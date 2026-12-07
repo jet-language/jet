@@ -672,7 +672,6 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.mem`
 - `core.mem.native`
 - `core.meta`
-- `core.mod`
 - `core.net`
 - `core.net.mime`
 - `core.net.url`
@@ -752,7 +751,7 @@ Core's built-in DSL heads (`SQL`, `HTML`, `Sh`, `URL`, `DateTime`, `Path`, `Rege
 
 ### Two-audience error boundaries (`Display` and `Debug`)
 
-Error types separate caller-safe text (`Display`: `"{error}"` / `error.display()`) from operator-facing diagnostics (`Debug`: `"{error:Debug}"` / `error.debug()`, including cause chains) on `Err` and Core's own error types (`IOError`, `DBError`, `HTTPError`, `NetError`, `AuthError`, `ServiceError`, `PluginError`, `EncodingError`, `DataError`, `TaskFailure`, `ParseError`, `SendError`, `RangeError`, `TextError`, `UTF8Error`, `EnvError`, `AllocError`, `RegexError`, `TimeError`, `URLError`, `MIMEError`, `WsError`, `ArchiveError`, `CryptoError`, `FileCryptoError`, `UUIDError`, `ModError`, `GitError`, `EventConfigError`, `ImageError`, `AppError`, `CallError`, `Notice`, `BlobError`). Core's HTTP, Web, CLI, Jobs, and MCP/tool boundaries accept `<E: [Display, Debug]>` (requiring an explicit `impl Display` on `#Error` types so caller text is never silently auto-derived), routing `Display` to external callers and `Debug` (with cause chains) to operators:
+Error types separate caller-safe text (`Display`: `"{error}"` / `error.display()`) from operator-facing diagnostics (`Debug`: `"{error:Debug}"` / `error.debug()`, including cause chains) on `Err` and Core's own error types (`IOError`, `DBError`, `HTTPError`, `NetError`, `AuthError`, `ServiceError`, `PluginError`, `EncodingError`, `DataError`, `TaskFailure`, `ParseError`, `SendError`, `RangeError`, `TextError`, `UTF8Error`, `EnvError`, `AllocError`, `RegexError`, `TimeError`, `URLError`, `MIMEError`, `WsError`, `ArchiveError`, `CryptoError`, `FileCryptoError`, `UUIDError`, `GitError`, `EventConfigError`, `ImageError`, `AppError`, `CallError`, `Notice`, `BlobError`). Core's HTTP, Web, CLI, Jobs, and MCP/tool boundaries accept `<E: [Display, Debug]>` (requiring an explicit `impl Display` on `#Error` types so caller text is never silently auto-derived), routing `Display` to external callers and `Debug` (with cause chains) to operators:
 
 - `core.http.server` / `core.web`: `HTTPErrorRecord`, `HTTPMux.on_error`, `HTTPMux.error_records`, `HTTPMux.respond_error`, `HTTPServer.on_error`, `HTTPServer.error_records`, `App.on_error`, `App.error_records`, `App.respond_error`.
 - `core.args`: `CLIErrorReport` (`from_error`, `log`, `emit`, `exit`), `ArgsSpec.report_error`, `ArgsSpec.fail_with_error`.
