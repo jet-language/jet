@@ -6796,9 +6796,7 @@ codec.
 
 Core source boundaries preserve their ownership and failure contracts:
 HTTP response construction moves each selected `Body` and `Headers` owner
-once, without flattening streaming bodies. The module loader
-catches provider refusal text at each loading stage and maps it to `ModError`;
-its lexical context still owns cleanup on every early return. Cryptographic
+once, without flattening streaming bodies. Cryptographic
 envelopes reuse the private fixed-limb primitives without exposing new expert
 exports, and data value serialization sorts owned object entries without a
 closure that consumes the object it must subsequently render.

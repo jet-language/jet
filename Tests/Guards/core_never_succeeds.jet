@@ -1,7 +1,7 @@
 // No public Core function can never succeed: every public fallible function
 // declared in a Core source module must have at least one non-Err exit path
-// that does not hinge on empty input, and runtime capability checks gating
-// `Unsupported` must not unconditionally return false on every target.
+// that does not hinge on empty input, and no runtime export a Core module
+// binds may refuse with `Unsupported` on every call.
 use {
     core_never_files: core.files
 }
@@ -406,6 +406,63 @@ core_never_block_empty_only: fn(inner: String) -> Bool {
     true
 }
 
+// Whether a runtime function body refuses with `Unsupported` on every call:
+// one of its top-level statements, outside any branch or loop, spells an
+// `Unsupported` reason.
+core_never_runtime_always_unsupported: fn(inner: String) -> Bool {
+    loop stmt in core_never_split_statements(core_never_clean(inner)) {
+        if !stmt.contains("\"Unsupported") { skip }
+        if core_never_contains_word(stmt, "if") || core_never_contains_word(stmt, "loop") || core_never_contains_word(stmt, "else") { skip }
+        if stmt.contains("??") || stmt.contains("!!") { skip }
+        return true
+    }
+    false
+}
+
+// Scan one runtime source for `#Export(c)` functions that refuse with
+// `Unsupported` on every call.
+core_never_scan_runtime: fn(file: String, source: String) -> [CoreNeverFinding] {
+    raw: source.bytes()
+    ^findings: [CoreNeverFinding]{}
+    ^offset: 0
+    loop (index, line) in source.lines() {
+        start: offset
+        offset += line.bytes().len() + 1
+        if !line.starts_with("#Export(c) ") || !line.contains(": fn") { skip }
+        name_start: "#Export(c) ".bytes().len()
+        lb: line.bytes()
+        ^name_end: name_start
+        loop name_end < lb.len() && core_never_ident_byte(lb[name_end]) { name_end += 1 }
+        ^h: start
+        ^pdepth: 0
+        ^bdepth: 0
+        ^body_open: -1
+        loop h < raw.len() {
+            ch: raw[h]
+            if ch == U8{34} {
+                h = core_never_skip_string(raw, h)
+                skip
+            }
+            if ch == U8{40} { pdepth += 1 }
+            if ch == U8{41} { pdepth -= 1 }
+            if ch == U8{91} { bdepth += 1 }
+            if ch == U8{93} { bdepth -= 1 }
+            if ch == U8{123} && pdepth == 0 && bdepth == 0 {
+                body_open = h
+                break
+            }
+            h += 1
+        }
+        if body_open < 0 { skip }
+        body_close: core_never_match_delim(raw, body_open, U8{123}, U8{125})
+        if body_close <= body_open { skip }
+        if core_never_runtime_always_unsupported(core_never_slice(raw, body_open + 1, body_close)) {
+            findings.push(CoreNeverFinding{file: file.copy(), name: core_never_slice(lb, name_start, name_end), line: index + 1, reason: "refuses with Unsupported on every call"})
+        }
+    }
+    findings
+}
+
 // Scan one Jet source file for public fallible functions that can never succeed.
 core_never_scan_source: fn(file: String, source: String) -> [CoreNeverFinding] {
     raw: source.bytes()
@@ -638,6 +695,16 @@ core_never_public_core_files: fn() -> [String] {
     assert_eq(core_never_scan_source("synthetic.jet", searching).len(), 0)
 }
 
+#Test("core_never_succeeds catches a runtime export that refuses with Unsupported on every call") {
+    refusal: "#Export(c) jet_x_open_raw: fn(id: I64, failure: I64) -> I64 {{\n    reason: rt_reason(rt_static_text(\"Unsupported: \"), rt_static_text(\"no loader\"))\n    jet_rt_string_builder_finish_into(failure, reason)\n    I64{{0}}\n}}\n"
+    f1: core_never_scan_runtime("synthetic.jet", refusal)
+    assert_eq(f1.len(), 1)
+    assert_eq(f1[0].name, "jet_x_open_raw")
+
+    gated: "#Export(c) jet_x_map_raw: fn(id: I64, failure: I64) -> I64 {{\n    if (id == I64{{0}}) {{\n        jet_rt_string_clone_into(failure, rt_static_text(\"Unsupported: no payload\"))\n        return I64{{0}}\n    }}\n    I64{{1}}\n}}\n"
+    assert_eq(core_never_scan_runtime("synthetic.jet", gated).len(), 0)
+}
+
 #Test("core_never_succeeds reports zero always-failing public Core functions") {
     guards_enter_root()
     core_files: core_never_public_core_files()
@@ -649,9 +716,18 @@ core_never_public_core_files: fn() -> [String] {
             violations.push("{finding.file}:{finding.line} `{finding.name}`: {finding.reason}")
         }
     }
-    // Verify the runtime capability hook behind `core.mod.load`'s `rt.supported()`
-    // does not unconditionally return `false` on every target.
-    route_mod: core_never_files.read("Compiler/JetRuntime/Source/RouteMod.jet") !! panic("read RouteMod.jet: {err}")
-    assert(route_mod.contains("jet_mod_supported_raw: fn() -> Bool {{ true }}"), "jet_mod_supported_raw must not unconditionally refuse every target")
+    // Core reaches the host through runtime exports; none may refuse every call.
+    ^runtime_files: 0
+    entries: core_never_files.walk_files("Compiler/JetRuntime/Source") !! panic("walk Compiler/JetRuntime/Source: {err}")
+    loop raw in entries {
+        entry: raw !! skip
+        if !entry.path.ends_with(".jet") { skip }
+        runtime_files += 1
+        text: core_never_files.read(entry.path) !! panic("read {entry.path}: {err}")
+        loop finding in core_never_scan_runtime(entry.path, text) {
+            violations.push("{finding.file}:{finding.line} `{finding.name}`: {finding.reason}")
+        }
+    }
+    assert(runtime_files > 50, "expected the runtime sources under Compiler/JetRuntime/Source, read {runtime_files}")
     assert_eq(violations.join("\n"), "")
 }

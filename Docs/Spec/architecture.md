@@ -189,7 +189,6 @@ class and semantic home (enforced by `Tests/Guards/architecture_rows.jet`):
 | `core.mem` | Intrinsic | `Core/Mem/Mem.jet`: allocator and pointer values are compiler-owned, and each raw memory primitive is a compiler intrinsic. |
 | `core.mem.native` | Jet | `Core/Mem/Native.jet` is the toolchain-private native tool seam that owner-admitted providers also reach: fill-once `Uninit` slots and bounds-checked `ByteExtent` loads. |
 | `core.meta` | Intrinsic | `Core/Meta/Meta.jet` declares the module and package metadata the compiler fills. |
-| `core.mod` | Host | `Core/Mod/Mod.jet` owns loader sequencing and typed refusals; mapping a compiled unit stays native. |
 | `core.net.dtls` | Mixed | `Core/Net/DTLS.jet` runs `core.net.tls`'s DTLS 1.2 engine (`Core/Net/TLS/DTLSEngine.jet`: framing, flights, handshakes, cookies and replay protection) over `core.net` UDP and the monotonic clock. |
 | `core.net.ip` | Jet | `Core/Net/IP.jet` owns IPv4 and IPv6 addresses and CIDR networks. |
 | `core.net.ws` | Mixed | `Core/Net/Ws.jet` owns the URL, the opening handshake, the frame codec and the live hub over a `core.net` TCP or `core.net.tls` stream. |

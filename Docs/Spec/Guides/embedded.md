@@ -157,18 +157,18 @@ function after unloading its library or while an owned buffer/handle is still
 in use. The generated header and library set are the ABI record; the source
 signature alone is not a license to reinterpret an opaque value.
 
-For a package-level loadable artifact, the canonical Jet-side loader is:
+A Jet program loads the same export surface at run time as a sandbox Component
+through `core.plugin`, with an explicit grant:
 
 ```jet
-use library: core.mod
+use plugin: core.plugin
 
-loaded: library.load(
-    ".jet/build/loadable.jetlib",
-    grant: { read: [".jet/build"] },
-)
+policy: Authority.from_rights(["FS.Read(\"repo\")"])
+library: plugin.load("build/library.wasm", policy)
+tick: library.on_tick(41) ?? panic("on_tick failed")
 ```
 
-The grant is explicit. A loadable package does not acquire arbitrary filesystem
+The grant is explicit. A loaded library does not acquire arbitrary filesystem
 or process access merely because the host has loaded it. The guarantees a host
 relies on (initialization, threads, re-entry, signals, panics and repeated
 loads) are the embedding contract in

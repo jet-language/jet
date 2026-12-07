@@ -2964,14 +2964,6 @@ swap: fn<T>(a: ^T, b: ^T) -[!Panic]>
 replace: fn<T>(target: ^T, value: ^^T) -[!Panic]> T
 ```
 
-### `core.mod`
-
-```text
-load: fn(lib_path: String, grant: ModGrant) -[FS, Exec]> Mod ModError!
-is_loaded: fn(compiled: CompiledModule) -> Bool
-path: fn(compiled: CompiledModule) -> String
-```
-
 ### `core.net`
 
 ```text
