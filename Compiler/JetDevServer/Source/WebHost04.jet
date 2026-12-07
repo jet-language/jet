@@ -5,7 +5,6 @@ use {
     webhost_files: core.files
     webhost_http: core.http
     webhost_server: core.http.server
-    webhost_text: core.text
     core.http.[HTTPResponse]
     jet_canvas.[read_file_without_symlinks]
     jet_foundation.[foundation_json_escape]
@@ -86,7 +85,7 @@ read_static_file_bounded: fn(root: String, relative: String, limit: Int) -> [U8]
 content_type_for: fn(relative: String) -> String {
     parts: webhost_files.basename(relative).split(".").to_list()
     if parts.len() < 2 { return "application/octet-stream" }
-    if webhost_text.lower(parts[parts.len() - 1]) == {
+    if parts[parts.len() - 1].to_lower() == {
         "html" | "htm" -> "text/html; charset=utf-8"
         "js" | "mjs" -> "application/javascript; charset=utf-8"
         "css" -> "text/css; charset=utf-8"
@@ -114,11 +113,13 @@ web_host_html: fn(status: Int, body: String) -> HTTPResponse {
     web_host_bytes(status, "text/html; charset=utf-8", body.bytes())
 }
 
-// Every answer is fresh: the preview never caches.
+// Every answer is fresh: the preview never caches. A content type that is no
+// header value answers 500.
 web_host_bytes: fn(status: Int, content_type: String, bytes: [U8]) -> HTTPResponse {
+    content: webhost_http.HeaderValue.parse(content_type) !! return webhost_server.response(500, "content type `{content_type}` is no header value")
     ^reply: webhost_server.response(status, "")
     reply.body = webhost_http.body_bytes(bytes)
-    typed: webhost_http.headers_set(reply.headers, "content-type", content_type)
+    typed: webhost_http.headers_set(reply.headers, "content-type", content)
     reply.headers = webhost_http.headers_set(typed, "cache-control", "no-store")
     reply
 }
@@ -127,7 +128,7 @@ web_host_bytes: fn(status: Int, content_type: String, bytes: [U8]) -> HTTPRespon
 webhost_is_html: fn(relative: String) -> Bool {
     parts: webhost_files.basename(relative).split(".").to_list()
     if parts.len() < 2 || (parts.len() == 2 && parts[0] == "") { return false }
-    webhost_text.lower(parts[parts.len() - 1]) == "html"
+    parts[parts.len() - 1].to_lower() == "html"
 }
 
 read_web_manifest: fn(root: String) -> String? {
@@ -172,6 +173,7 @@ live_reload_perf_script: fn(nonce: String) -> String {
     """
 }
 
+#Allow(Jet.RawMultilineHtml, "the dev server splices this script into the served page as text; its holes are a JSON-escaped secret and a script it builds itself")
 live_reload_script: fn(nonce: String, secret: String) -> String {
     perf_script: if nonce == "" { "" } else { live_reload_perf_script(nonce) }
     session_secret: foundation_json_escape(secret)

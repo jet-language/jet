@@ -48,9 +48,6 @@ files: module {
     // Whether the fault schedule fails the file operation `operation`.
     #Import(c) fault_should_fail: fn(operation: String) -> Bool = "jet_fault_should_fail"
 
-    // The host's OS family.
-    #Import(c) os_family: fn() -> String = "jet_std_os_family_into"
-
     // This process's id.
     #Import(c) process_id_raw: fn() -[FS]> Int = "jet_std_os_pid"
 
@@ -159,7 +156,7 @@ files: module {
     #Import(c) priv atomic_sync_parent: fn(parent: String, target: String) -[FS.Replace]> IOError! = "jet_files_atomic_sync_parent_raw"
 
     // Closes the held directory `handle`: the atomic write's parent, and a
-    // Directory or AdvisoryLock.
+    // Directory.
     #Import(c) priv atomic_close: fn(handle: Int) -[FS.Replace]> = "jet_fs_directory_close"
 
     #Import(c) priv close_directory: fn(handle: Int) -[FS.Read]> = "jet_fs_directory_close"
@@ -199,6 +196,12 @@ files: module {
     // The entries of the held directory `handle`, unsorted: each row is a
     // kind byte (1 for a directory) and then the entry's name bytes.
     #Import(c) priv list_directory: fn(handle: Int) -[FS.Read]> [[U8]] IOError! = "jet_fs_directory_list"
+
+    // The next entries of the held directory `handle`, in system order, read
+    // from its own descriptor: at least one row, or none at the end. Rows are
+    // list_directory's, except that kind byte 2 is a name whose type probe
+    // failed, followed by the probe's errno in two bytes, low byte first.
+    #Import(c) priv read_directory: fn(handle: Int) -[FS.Read]> [[U8]] IOError! = "jet_fs_directory_read"
 
     // The descriptor numbers of a reader, a writer and a lock.
     #Import(c) priv reader_fd: fn(reader: FileReader) -[FS.Read]> Int IOError! = "jet_std_file_reader_fd_raw"
@@ -291,12 +294,13 @@ files: module {
     #Import(c) priv open_writer_add: fn(handle: Int, name: String, append: Bool, if_exists: Int, mode: Int, links: Int) -[FS.Add]> FileWriter IOError! = "jet_std_files_open_writer"
 
     // Held directories: opens `name` under `handle` (its key), fsyncs it,
-    // flocks it with `flags`, and creates the directory `name` under it.
+    // opens the lock file `name` under it (the raw descriptor, which the
+    // caller's guard owns), and creates the directory `name` under it.
     #Import(c) priv open_directory: fn(handle: Int, name: String) -[FS.Read]> Int IOError! = "jet_fs_directory_open"
 
     #Import(c) priv fsync_directory: fn(handle: Int) -[FS.Add]> IOError! = "jet_fs_directory_fsync"
 
-    #Import(c) priv flock: fn(handle: Int, flags: Int) -[FS.Add]> IOError! = "jet_fs_flock"
+    #Import(c) priv lock_open_at: fn(handle: Int, name: String) -[FS.Add]> Int IOError! = "jet_fs_lock_open_at"
 
     #Import(c) priv create_directory: fn(handle: Int, name: String, mode: Int) -[FS.Add]> IOError! = "jet_fs_directory_create"
 
@@ -310,6 +314,11 @@ files: module {
     #Import(c) priv rename_at: fn(from_handle: Int, from: String, to_handle: Int, to: String, if_exists: Int) -[FS.Replace]> IOError! = "jet_fs_rename_at"
 
     #Import(c) priv remove_at: fn(handle: Int, name: String, directory: Bool) -[FS.Replace]> IOError! = "jet_fs_remove_at"
+
+    // Sets the modification and access times of `name` through one O_PATH
+    // descriptor; nanoseconds UTIME_OMIT keep a time, follow false refuses a
+    // final link. A negative handle takes `name` as a path.
+    #Import(c) priv set_times_at: fn(handle: Int, name: String, modified_s: Int, modified_ns: Int, accessed_s: Int, accessed_ns: Int, follow: Bool) -[FS.Replace]> IOError! = "jet_fs_set_times_at"
 
     #Import(c) priv read_link_at: fn(handle: Int, name: String) -[FS.Read]> String IOError! = "jet_fs_read_link_at"
 

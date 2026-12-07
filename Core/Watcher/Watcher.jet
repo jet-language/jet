@@ -14,37 +14,86 @@ use {
     rt: jet.runtime.watcher
 }
 
+/// A watch on the file or directory at `path`; each poll reports what was created, modified or removed there since the last.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("watch")
+/// handle: files(dir) !! panic("{err}")
+/// kind(handle) // => file
+/// target(handle) == dir // => true
+/// ```
 files: fn(path: String) -[FS]> WatchHandle IOError! { rt.files(path)! }
 
+/// A watch on process `pid`; a poll reports its exit.
+///
+/// ```jet
+/// handle: process_pid(4242)
+/// summary(handle) // => watch process 4242
+/// ```
 process_pid: fn(pid: Int) -> WatchHandle { rt.process_pid(pid) }
 
+/// A watch on TCP `port_number` at `host`; a poll reports when it starts accepting connections.
+///
+/// ```jet
+/// handle: port("127.0.0.1", 8080)
+/// summary(handle) // => watch port 127.0.0.1:8080
+/// ```
 port: fn(host: String, port_number: Int) -[Net]> WatchHandle { rt.port(host, port_number) }
 
+/// An empty watch set.
+///
+/// ```jet
+/// len(set()) // => 0
+/// ```
 set: fn() -> WatchSet { rt.set() }
 
+/// `watch_set` with `handle` added; the set is shared, so the result is the same set.
+///
+/// ```jet
+/// watches: add(set(), process_pid(4242))
+/// len(watches) // => 1
+/// ```
 add: fn(watch_set: WatchSet, handle: WatchHandle) -[IO]> WatchSet {
     watch_set.add(handle)
     watch_set.copy()
 }
 
-contains: fn(watch_set: WatchSet, target_path: String) -> Bool IOError! {
-    if target_path.len() == 0 { return Ok(false) }
-    Err(
-        IOError.Other(
-            IOContext{
-                operation: .Resolve,
-                resource: Val(target_path.copy()),
-                os_code: None,
-                cause: Val("watch sets do not expose target lookup"),
-            },
-        ),
-    )
+/// Whether a handle in `watch_set` watches `target_path`, spelled as `target(handle)` spells it: a file's path, a process's pid, a port's `host:port`.
+///
+/// ```jet
+/// watches: add(set(), process_pid(4242))
+/// contains(watches, "4242") // => true
+/// contains(watches, "4243") // => false
+/// ```
+contains: fn(watch_set: WatchSet, target_path: String) -> Bool {
+    loop index in 0..<rt.set_len(watch_set) {
+        if target(rt.set_get(watch_set, index)) == target_path { return true }
+    }
+    false
 }
 
+/// How many handles `watch_set` holds.
+///
+/// ```jet
+/// watches: add(add(set(), process_pid(1)), process_pid(2))
+/// len(watches) // => 2
+/// ```
 len: fn(watch_set: WatchSet) -> Int { summary_count(watch_set.summary()) }
 
+/// What `handle` watches: `file`, `process` or `port`.
+///
+/// ```jet
+/// kind(process_pid(4242)) // => process
+/// kind(port("127.0.0.1", 8080)) // => port
+/// ```
 kind: fn(handle: WatchHandle) -> String { summary_kind(handle.summary()) }
 
+/// The path, pid or `host:port` that `handle` watches.
+///
+/// ```jet
+/// target(process_pid(4242)) // => 4242
+/// target(port("127.0.0.1", 8080)) // => 127.0.0.1:8080
+/// ```
 target: fn(handle: WatchHandle) -> String { summary_target(handle.summary()) }
 
 WatchDomain: enum {
@@ -53,6 +102,12 @@ WatchDomain: enum {
     Port,
 
     impl Equatable {
+        /// True when both are the same domain.
+        ///
+        /// ```jet
+        /// WatchDomain.File.equal(WatchDomain.File) // => true
+        /// WatchDomain.File.equal(WatchDomain.Port) // => false
+        /// ```
         equal: fn(self, rhs: WatchDomain) -> Bool {
             watch_domain_tag(self) == watch_domain_tag(rhs)
         }
@@ -80,6 +135,12 @@ WatchKind: enum {
     Ready,
 
     impl Equatable {
+        /// True when both are the same kind.
+        ///
+        /// ```jet
+        /// WatchKind.Created.equal(WatchKind.Created) // => true
+        /// WatchKind.Created.equal(WatchKind.Removed) // => false
+        /// ```
         equal: fn(self, rhs: WatchKind) -> Bool { watch_kind_tag(self) == watch_kind_tag(rhs) }
     }
 }
@@ -139,6 +200,14 @@ WatchEvent: struct {
     }
 
     impl Equatable {
+        /// True when every field matches.
+        ///
+        /// ```jet
+        /// event: WatchEvent{domain: .File, kind: .Created, path: "a.txt", detail: "", pid: 0, port: 0}
+        /// moved: WatchEvent{domain: .File, kind: .Created, path: "b.txt", detail: "", pid: 0, port: 0}
+        /// event.equal(event.copy()) // => true
+        /// event.equal(moved) // => false
+        /// ```
         equal: fn(self, rhs: WatchEvent) -> Bool {
             self.domain == rhs.domain && self.kind == rhs.kind && self.path == rhs.path && self.detail == rhs.detail && self.pid == rhs.pid && self.port == rhs.port
         }
@@ -146,20 +215,20 @@ WatchEvent: struct {
 }
 
 priv watch_domain_of: fn(code: Int) -> WatchDomain {
-    if {
-        code == 1 -> WatchDomain.Process
-        code == 2 -> WatchDomain.Port
+    if code == {
+        1 -> WatchDomain.Process
+        2 -> WatchDomain.Port
         else -> WatchDomain.File
     }
 }
 
 priv watch_kind_named: fn(name: String) -> WatchKind {
-    if {
-        name == "Created" -> WatchKind.Created
-        name == "Modified" -> WatchKind.Modified
-        name == "Removed" -> WatchKind.Removed
-        name == "Error" -> WatchKind.Error
-        name == "Exited" -> WatchKind.Exited
+    if name == {
+        "Created" -> WatchKind.Created
+        "Modified" -> WatchKind.Modified
+        "Removed" -> WatchKind.Removed
+        "Error" -> WatchKind.Error
+        "Exited" -> WatchKind.Exited
         else -> WatchKind.Ready
     }
 }
@@ -169,6 +238,14 @@ priv watch_kind_named: fn(name: String) -> WatchKind {
 // event (kind, path, detail); the domain, pid and port come from the handle's
 // target.
 impl WatchHandle {
+    /// The changes since the last poll, each also emitted to the handle's subscribers.
+    ///
+    /// ```jet
+    /// dir: core.testing.temp_dir("watch")
+    /// handle: files(dir) !! panic("{err}")
+    /// seen: handle.poll()
+    /// seen.len() // => 0
+    /// ```
     poll: fn(self) -[IO]> [WatchEvent] {
         texts: rt.poll(self)
         target_kind: rt.target(self)
@@ -187,32 +264,94 @@ impl WatchHandle {
         out
     }
 
+    /// The changes since the last poll, as `poll`.
+    ///
+    /// ```jet
+    /// dir: core.testing.temp_dir("watch")
+    /// handle: files(dir) !! panic("{err}")
+    /// seen: handle.events()
+    /// seen.len() // => 0
+    /// ```
     events: fn(self) -[IO]> [WatchEvent] { self.poll() }
 
+    /// Calls `handler` with each event a poll reports, until `scope` ends.
+    ///
+    /// ```jet
+    /// dir: core.testing.temp_dir("watch")
+    /// handle: files(dir) !! panic("{err}")
+    /// app: core.event.scope()
+    /// _: handle.on(app, fn(event: WatchEvent) { assert(event.path != "") })
+    /// app.active_count() // => 1
+    /// ```
     on: fn(self, scope: EventScope, handler: fn(WatchEvent)) -> Subscription {
         rt.event(self).on(scope, handler)
     }
 
+    /// Calls `handler` with the next event a poll reports, once.
+    ///
+    /// ```jet
+    /// dir: core.testing.temp_dir("watch")
+    /// handle: files(dir) !! panic("{err}")
+    /// app: core.event.scope()
+    /// _: handle.once(app, fn(event: WatchEvent) { assert(event.path != "") })
+    /// app.active_count() // => 1
+    /// ```
     once: fn(self, scope: EventScope, handler: fn(WatchEvent)) -> Subscription {
         rt.event(self).once(scope, handler)
     }
 
+    /// Stops the watch; later polls report nothing.
+    ///
+    /// ```jet
+    /// handle: process_pid(4242)
+    /// handle.cancel()
+    /// handle.is_active() // => false
+    /// ```
     cancel: fn(self) -[IO]> { rt.cancel(self) }
 
+    /// True until the watch is cancelled.
+    ///
+    /// ```jet
+    /// handle: process_pid(4242)
+    /// handle.is_active() // => true
+    /// ```
     is_active: fn(self) -> Bool { rt.is_active(self) }
 
+    /// What the handle watches, as `watch file <path>`, `watch process <pid>` or `watch port <host>:<port>`.
+    ///
+    /// ```jet
+    /// handle: process_pid(4242)
+    /// handle.summary() // => watch process 4242
+    /// ```
     summary: fn(self) -> String {
         target_kind: rt.target(self)
-        if target_kind == 1 { return "watch process {rt.number(self)}" }
-        if target_kind == 2 { return "watch port {rt.text(self)}:{rt.number(self)}" }
+        if target_kind == {
+            1 -> return "watch process {rt.number(self)}"
+            2 -> return "watch port {rt.text(self)}:{rt.number(self)}"
+            else -> {}
+        }
         "watch file {rt.text(self)}"
     }
 }
 
 // WatchSet: a shared list of handles polled in order.
 impl WatchSet {
+    /// Adds `handle` to the set.
+    ///
+    /// ```jet
+    /// watches: set()
+    /// watches.add(process_pid(4242))
+    /// watches.summary() // => watchset handles=1
+    /// ```
     add: fn(self, handle: WatchHandle) -[IO]> { rt.set_add(self, handle) }
 
+    /// Every handle's changes since its last poll, in the order the handles were added.
+    ///
+    /// ```jet
+    /// watches: set()
+    /// seen: watches.poll()
+    /// seen.len() // => 0
+    /// ```
     poll: fn(self) -[IO]> [WatchEvent] {
         ^out: [WatchEvent]{}
         loop index in 0..<rt.set_len(self) {
@@ -221,8 +360,20 @@ impl WatchSet {
         out
     }
 
+    /// Every handle's changes since its last poll, as `poll`.
+    ///
+    /// ```jet
+    /// watches: set()
+    /// seen: watches.events()
+    /// seen.len() // => 0
+    /// ```
     events: fn(self) -[IO]> [WatchEvent] { self.poll() }
 
+    /// How many handles the set holds, as `watchset handles=<n>`.
+    ///
+    /// ```jet
+    /// set().summary() // => watchset handles=0
+    /// ```
     summary: fn(self) -> String { "watchset handles={rt.set_len(self)}" }
 }
 
@@ -257,21 +408,75 @@ impl WatchSet {
     assert(ready)
 }
 
+#Test("contains finds a handle by the target its summary spells") {
+    assert(!contains(set(), "4242"))
+    watched: add(set(), process_pid(4242))
+    assert(contains(watched, "4242"))
+    assert(!contains(watched, "4243"))
+    assert(!contains(watched, ""))
+}
+
+/// A watch on the directory at `path` and everything below it.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("watch")
+/// handle: recursive(dir) !! panic("{err}")
+/// kind(handle) // => file
+/// ```
 recursive: fn(path: String) -[FS]> WatchHandle IOError! {
     // The host file watcher already snapshots directories recursively.
     files(path)!
 }
 
+/// `handle.poll()`.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("watch")
+/// handle: files(dir) !! panic("{err}")
+/// seen: poll(handle)
+/// seen.len() // => 0
+/// ```
 poll: fn(handle: WatchHandle) -[IO]> [WatchEvent] { handle.poll() }
 
+/// `handle.events()`.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("watch")
+/// handle: files(dir) !! panic("{err}")
+/// seen: events(handle)
+/// seen.len() // => 0
+/// ```
 events: fn(handle: WatchHandle) -[IO]> [WatchEvent] { handle.events() }
 
+/// `handle.cancel()`.
+///
+/// ```jet
+/// handle: process_pid(4242)
+/// cancel(handle)
+/// is_active(handle) // => false
+/// ```
 cancel: fn(handle: WatchHandle) -[IO]> { handle.cancel() }
 
+/// `handle.is_active()`.
+///
+/// ```jet
+/// is_active(process_pid(4242)) // => true
+/// ```
 is_active: fn(handle: WatchHandle) -> Bool { handle.is_active() }
 
+/// `handle.summary()`.
+///
+/// ```jet
+/// summary(process_pid(4242)) // => watch process 4242
+/// ```
 summary: fn(handle: WatchHandle) -> String { handle.summary() }
 
+/// Every change the set's handles saw since their last poll, as `WatchSet.poll`.
+///
+/// ```jet
+/// seen: drain(set())
+/// seen.len() // => 0
+/// ```
 drain: fn(watch_set: WatchSet) -[IO]> [WatchEvent] { watch_set.poll() }
 
 priv summary_kind: fn(text: String) -> String {

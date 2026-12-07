@@ -5,6 +5,7 @@
 use {
     files: core.files
     process: core.process
+    tasks: core.tasks
     time: core.time
     net: core.net
 }
@@ -36,7 +37,7 @@ services_health_one: fn(project_dir: String, env: ^ShellEnv, plan: DevServicePla
     if services_validate_service_name(plan.name) == .Err(_) { return ServiceHealth.NotRunning }
     if !plan.enable { return ServiceHealth.Disabled }
     dir: services_service_dir(project_dir, plan.name)
-    if files.is_file(services_supervisor_error_path(dir)) { return ServiceHealth.Unhealthy }
+    if services_recorded_failure(dir) != None { return ServiceHealth.Unhealthy }
     record: (services_read_process_state(dir) !! None) ?? return ServiceHealth.NotRunning
     state: services_verified_state(record) ?? return ServiceHealth.NotRunning
     if !(services_process_matches_start(state) !! false) { return ServiceHealth.NotRunning }
@@ -122,11 +123,11 @@ services_probe_http: fn(url: String, expected_status: Int?) -[Net, Time, Time.Wa
 // fails or the reply is not HTTP.
 services_probe_http_status: fn(address: net.SocketAddr, host: String, path: String) -[Net, Time, Time.Wait]> Int {
     task.timeout(300ms)
-    stream: net.tcp_connect_addr(address) !! return -1
+    ^stream: net.tcp_connect_addr(address) !! return -1
     crlf: "{env_shell_control(13)}\n"
     request: "GET /{path} HTTP/1.1{crlf}Host: {host}{crlf}Connection: close{crlf}{crlf}"
-    net.tcp_write_all_bytes(stream, request.bytes()) !! return -1
-    bytes: net.tcp_read_bytes(stream, 1024) !! return -1
+    stream.write_bytes(request.bytes()) !! return -1
+    bytes: stream.read_bytes(1024) !! return -1
     response: String.from_bytes_lossy(bytes)
     if !response.starts_with("HTTP/") { return -1 }
     words: trust_text_words(response.removeprefix("HTTP/"))
@@ -138,6 +139,14 @@ services_probe_http_status: fn(address: net.SocketAddr, host: String, path: Stri
 
 SERVICES_MAX_READY_POLLS: 2000
 
+// How a readiness wait ended.
+ServiceReadiness: enum {
+    Ready,
+    NotReady,
+    // INT or TERM reached the command that waits.
+    Interrupted,
+}
+
 // Poll readiness until it passes, `timeout` elapses, or `SERVICES_MAX_READY_POLLS`
 // probes run; false on timeout or poll-bound exhaustion (the caller renders E1261).
 services_wait_healthy: fn(project_dir: String, env: ^ShellEnv, plan: DevServicePlan, timeout: Duration) -[FS, Env, Exec, Net, Time, Time.Wait]> Bool {
@@ -145,8 +154,15 @@ services_wait_healthy: fn(project_dir: String, env: ^ShellEnv, plan: DevServiceP
 }
 
 services_wait_healthy_bounded: fn(project_dir: String, env: ^ShellEnv, plan: DevServicePlan, timeout: Duration, max_polls: Int) -[FS, Env, Exec, Net, Time, Time.Wait]> Bool {
-    if !plan.enable { return true }
-    if max_polls <= 0 { return false }
+    services_wait_ready(project_dir, ^env, plan, timeout, max_polls, None) == ServiceReadiness.Ready
+}
+
+// The bounded readiness poll. With `interrupt`, each pause between probes
+// races the subscription's INT or TERM, and a signal ends the wait as
+// `Interrupted` instead of leaving it to run out its polls.
+services_wait_ready: fn(project_dir: String, env: ^ShellEnv, plan: DevServicePlan, timeout: Duration, max_polls: Int, interrupt: process.SignalSubscription?) -[FS, Env, Exec, Net, Time, Time.Wait]> ServiceReadiness {
+    if !plan.enable { return ServiceReadiness.Ready }
+    if max_polls <= 0 { return ServiceReadiness.NotReady }
     poll_cap: if max_polls > SERVICES_MAX_READY_POLLS { SERVICES_MAX_READY_POLLS } else { max_polls }
     // With no readiness probe and no port, a service is healthy only after
     // it stays alive for one bounded window, so a fast exit that a detached
@@ -159,15 +175,34 @@ services_wait_healthy_bounded: fn(project_dir: String, env: ^ShellEnv, plan: Dev
     ^polls: 0
     deadline: services_now_ms() + timeout.ns /% 1000000
     loop {
-        if services_supervisor_failure(project_dir, plan) != None { return false }
+        if services_supervisor_failure(project_dir, plan) != None { return ServiceReadiness.NotReady }
         polls += 1
         if services_health_one(project_dir, ^env, plan) == ServiceHealth.Healthy {
-            if !needs_stability { return true }
+            if !needs_stability { return ServiceReadiness.Ready }
             since: stable_since ?? services_now_ms()
             stable_since = Val(since)
-            if services_now_ms() - since >= SERVICES_NO_PROBE_STABILITY_MS { return true }
+            if services_now_ms() - since >= SERVICES_NO_PROBE_STABILITY_MS { return ServiceReadiness.Ready }
         } else { stable_since = None }
-        if polls >= poll_cap || services_now_ms() >= deadline { return false }
-        time.sleep(time.duration_ms(SERVICES_HEALTH_POLL_MS))
+        if polls >= poll_cap || services_now_ms() >= deadline { return ServiceReadiness.NotReady }
+        if services_pause_or_interrupt(interrupt, SERVICES_HEALTH_POLL_MS) { return ServiceReadiness.Interrupted }
     }
+}
+
+// Sleep `ms`, or less when `interrupt` takes INT or TERM first: the timer and
+// the subscription race as two tasks and the loser is canceled. True when a
+// signal ended the pause.
+services_pause_or_interrupt: fn(interrupt: process.SignalSubscription?, ms: Int) -[Time.Wait]> Bool {
+    if interrupt == .Val(taken) {
+        if taken.receiver.try_receive() != None { return true }
+        woke: #Task(.Race) {tasks.recv(taken.receiver), tasks.recv(tasks.after(time.duration_ms(ms), process.ProcessSignal.Alrm))} !! return true
+        return woke == .Val(.Int) || woke == .Val(.Term)
+    }
+    time.sleep(time.duration_ms(ms))
+    false
+}
+
+// Whether `interrupt` already holds an INT or TERM; it never waits.
+services_interrupt_pending: fn(interrupt: process.SignalSubscription?) -> Bool {
+    if interrupt == .Val(taken) { return taken.receiver.try_receive() != None }
+    false
 }

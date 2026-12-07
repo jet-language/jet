@@ -1,0 +1,1821 @@
+// `jet notebook [<file.jetnb>] [--protocol]`: the headless notebook session.
+// A `.jetnb` file holds only source: a `//% jetnb 1` header line, then each
+// cell as a marker line, `//% jet <id>` or `//% markdown <id>` (ending
+// `after <id> ...` for the edges its author wrote), followed by the cell's
+// source lines verbatim; a conflicted cell is followed by `//% theirs <id>`
+// and their source. Outputs live only in the session, keyed by each cell's
+// dependency closure, and are recomputed when cells run, so editing one cell
+// changes only that cell's lines. Jet cells run in one `jet repl` session
+// (Repl.jet): declaration and import cells are file-wide, every other cell is
+// a statement turn in document order. Each stdin line is one protocol
+// command; each command answers one JSON line,
+// `{"status":"ok"|"err","body":<text>}`. A typed argument of a function a
+// declaration cell declares is a control: `control <function> <argument>
+// <value>` sets it, and each function whose arguments all have values is
+// called with them, its text shown as its cell's output.
+use {
+    nb_files: core.files
+    nb_random: core.crypto.random
+    nb_term: core.term
+    nb_time: core.time
+    jet_driver.[JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USAGE, JET_DRIVER_EXIT_USER_ERROR]
+    jet_foundation.[ASTTables, AccessConvention, Diagnostic, NameTable, ParamZone, StmtNode, ast_name_text, build_options_value, diagnostic_render_all, foundation_json_integer, foundation_json_parse, sha256_hex, sha256_hex_bytes, type_name]
+    jet_lexer.[TOKEN_COLON, TOKEN_DOT, TOKEN_IDENT, lex, statement_starts]
+    jet_parser.[parse_source]
+    jet_pkg_model.[JET_VERSION, WorkspaceDeclarationCache]
+    jet_repl.[repl_classify]
+}
+
+// The cache policy a document's output keys follow, and the render policy
+// they bind.
+JET_CLI_NOTEBOOK_CACHE_POLICY: "closure-v1"
+JET_CLI_NOTEBOOK_TRUST_POLICY: "notebook-trust-1"
+
+// The most bytes of one text the state reply carries.
+JET_CLI_NOTEBOOK_TEXT_LIMIT: 65536
+
+// The MIME types a passive render shows; a quarantined output shows only
+// its plain text.
+JET_CLI_NOTEBOOK_PASSIVE_MIME: [String]{"text/plain", "text/markdown", "image/png", "image/jpeg", "image/svg+xml", "text/html", "application/json"}
+
+// Source spellings that mark a cell as possibly effectful before it has run:
+// a reactive rerun holds such a cell for confirmation.
+JET_CLI_NOTEBOOK_EFFECT_MARKERS: [String]{"print(", "println(", "eprint(", "io.", "fs.", "net.", "exec.", "write(", "save(", "stdin", "stdout", "stderr", "sleep(", "random(", "clock("}
+
+// The argument types a control takes a value for.
+JET_CLI_NOTEBOOK_CONTROL_TYPES: [String]{"Int", "Float", "Bool", "String"}
+
+// A `.jetnb` file's first line, and the start of every marker line.
+JET_CLI_NOTEBOOK_HEADER: "//% jetnb 1"
+JET_CLI_NOTEBOOK_MARK: "//%"
+
+JET_CLI_NOTEBOOK_IMPORTED: "imported notebook output is quarantined; run cells locally to create trusted cache"
+JET_CLI_NOTEBOOK_CONFLICTED: "merge conflicts are present; edit the marked cells before execution"
+
+JetCLINotebookMIME: struct {
+    mime: String,
+    data: String,
+}
+
+// A cell's output: its plain text, its MIME parts, and whether it came from
+// outside this session (an import), which keeps it plain text only.
+JetCLINotebookBundle: struct {
+    text: String,
+    mime: [JetCLINotebookMIME],
+    quarantined: Bool,
+}
+
+// `cache_key` is the closure key the output was made under; an output whose
+// key no longer matches its cell's closure is stale.
+JetCLINotebookOutput: struct {
+    bundle: JetCLINotebookBundle,
+    count: Int?,
+    cache_key: String?,
+}
+
+// `after` is the edges the cell's author wrote; `depends_on` adds the edges
+// inferred from the names the cell reads.
+JetCLINotebookCell: struct {
+    id: String,
+    markdown: Bool,
+    source: String,
+    after: [String],
+    depends_on: [String],
+    output: JetCLINotebookOutput?,
+}
+
+JetCLINotebookCacheEntry: struct {
+    key: String,
+    bundle: JetCLINotebookBundle,
+    count: Int?,
+}
+
+JetCLINotebookConflict: struct {
+    cell: String,
+    ours: String,
+    theirs: String,
+}
+
+JetCLINotebookDoc: struct {
+    env: String,
+    cells: [JetCLINotebookCell],
+    cache: [JetCLINotebookCacheEntry],
+    conflicts: [JetCLINotebookConflict],
+}
+
+// What a Jet cell is: file-wide declarations (functions, types, `#run`
+// constants), file-wide imports, or statements; the names it declares and
+// the names it reads.
+JetCLINotebookFacts: struct {
+    declaration: Bool,
+    imports_only: Bool,
+    declared: [String],
+    references: [String],
+}
+
+JetCLINotebookRank: struct {
+    id: String,
+    depth: Int,
+}
+
+JetCLINotebookCellError: struct {
+    id: String,
+    text: String,
+}
+
+// One cell run: its turn's text, whether it succeeded, and whether it showed
+// an effect.
+JetCLINotebookRun: struct {
+    ok: Bool,
+    text: String,
+    effect: Bool,
+}
+
+// One executed cell as the protocol reports it.
+JetCLINotebookExec: struct {
+    ok: Bool,
+    text: String,
+    count: Int,
+    turn: Int,
+    elapsed_ms: Int,
+}
+
+JetCLINotebookImport: struct {
+    doc: JetCLINotebookDoc,
+    loss: [String],
+}
+
+JetCLINotebookExport: struct {
+    text: String,
+    loss: [String],
+}
+
+JetCLINotebookIdentity: struct {
+    source: String,
+    build: String,
+    session: String,
+    authority: String,
+}
+
+// A typed argument as a control: the cell declaring its function, the
+// argument's public name and type, whether a call must pass it, and whether
+// it is passed by position. `supported` is false for an argument no control
+// can give a value: not a read `Int`, `Float`, `Bool` or `String`, a rest
+// argument, or one of a generic function.
+JetCLINotebookControlSpec: struct {
+    cell: String,
+    function: String,
+    name: String,
+    type_text: String,
+    supported: Bool,
+    required: Bool,
+    positional: Bool,
+}
+
+// A control's last accepted value, and the refusal of the last value its
+// type did not take.
+JetCLINotebookControl: struct {
+    function: String,
+    name: String,
+    value: String?,
+    error: String?,
+}
+
+JetCLINotebookKernel: struct {
+    doc: JetCLINotebookDoc,
+    path: String?,
+    base_dir: String,
+    notice: String?,
+    session: JetCLIReplSession,
+    count: Int,
+    stdin: [String],
+    interrupt: Bool,
+    debug: Bool,
+    perf: Bool,
+    effectful: [String],
+    lazy: [String],
+    pending: [String],
+    executed: [String],
+    errors: [JetCLINotebookCellError],
+    controls: [JetCLINotebookControl],
+    root: String?,
+    session_id: String,
+}
+
+// --- `jet notebook` -----------------------------------------------------------
+
+// `jet notebook [<file.jetnb>] [--protocol|--headless]`: the headless protocol
+// session. The browser client (`--bind`, `--token`) is not built.
+jet_cli_notebook_plan: fn(jet_argv: [String], args: [String], argv: [String], color: Bool) -> JetCLIPlan {
+    if jet_cli_check_flags(jet_argv, "notebook", color) == .Val(refusal) { return refusal }
+    if jet_argv.contains("--bind") { return jet_cli_not_ported("notebook --bind", color) }
+    if jet_argv.contains("--token") { return jet_cli_not_ported("notebook --token", color) }
+    if args.len() > 2 {
+        return jet_cli_fail("E2104", "`jet notebook` opens one document", jet_cli_why("E2104"), "name one `.jetnb` file, as `jet notebook <file.jetnb> --protocol`", color, JET_DRIVER_EXIT_USAGE)
+    }
+    ^path: String?{None}
+    if args.len() == 2 {
+        if !args[1].ends_with(".jetnb") {
+            return jet_cli_fail("E2104", "`jet notebook` opens a `.jetnb` document, not `{args[1]}`", jet_cli_why("E2104"), "name a `.jetnb` file, as `jet notebook <file.jetnb> --protocol`", color, JET_DRIVER_EXIT_USAGE)
+        }
+        path = Val(args[1].copy())  // copy: the argument list keeps its word.
+    }
+    JetCLIPlan.Session{mode: JetCLISessionMode.Notebook{path: path}, raw: argv.copy(), color: color}
+}
+
+// Open the document (a missing file is a new notebook at that path), then
+// answer stdin commands until end of input or `quit`.
+jet_cli_notebook_run: fn(path: String?, color: Bool) -> JetDriverVerbOutput Err! {
+    base_dir: if path == .Val(file) { jet_cli_notebook_base_dir(file) } else { "." }
+    env: jet_cli_notebook_env(base_dir)
+    ^doc: jet_cli_notebook_blank(env)
+    if path == .Val(file) {
+        if nb_files.exists(file) {
+            doc = jet_cli_notebook_read(file, env) !! return jet_cli_report_output("", "E2105", "notebook document failed to open: {err.message}", jet_cli_why("E2105"), "fix the `.jetnb` document or name another one", color, JET_DRIVER_EXIT_USER_ERROR)
+        }
+    }
+    session_id: jet_cli_notebook_mint_id() !! return jet_cli_report_output("", "E2105", "couldn't start the notebook session: {err.message}", jet_cli_why("E2105"), "check that the system can supply randomness", color, JET_DRIVER_EXIT_USER_ERROR)
+    session: jet_cli_repl_session(Val(base_dir.copy()), JetCLIReplOptions{}, false) ?? return jet_cli_repl_no_session(color)
+    ^kernel: JetCLINotebookKernel{
+        doc: doc,
+        path: path.copy(),
+        base_dir: base_dir,
+        notice: None,
+        session: session,
+        count: 0,
+        stdin: [String]{},
+        interrupt: false,
+        debug: false,
+        perf: false,
+        effectful: [String]{},
+        lazy: [String]{},
+        pending: [String]{},
+        executed: [String]{},
+        errors: [JetCLINotebookCellError]{},
+        controls: [JetCLINotebookControl]{},
+        root: None,
+        session_id: session_id,
+    }
+    input: nb_term.stdin()
+    loop {
+        ^line: ""
+        if input.read_line() == {
+            .Val(text) -> line = text
+            .None | .Err(_) -> break
+        }
+        command: line.trim()
+        if command == "" || command.starts_with("#") { skip }
+        if command == "quit" || command == ":quit" { break }
+        jet_cli_repl_out(jet_cli_notebook_reply(^kernel, command.copy()))
+    }
+    nb_files.remove_all(kernel.session.dir).drop("the session directory is private to this notebook")
+    JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+}
+
+// One command's reply line.
+jet_cli_notebook_reply: fn(k: ^JetCLINotebookKernel, line: String) -> String {
+    body: jet_cli_notebook_handle(^k, line) !! return jet_cli_notebook_reply_line(false, err.message)
+    jet_cli_notebook_reply_line(true, body)
+}
+
+jet_cli_notebook_reply_line: fn(ok: Bool, body: String) -> String {
+    "{{\"status\":{jet_cli_json_string(if ok { "ok" } else { "err" })},\"body\":{jet_cli_json_string(body)}}}\n"
+}
+
+// --- protocol commands ------------------------------------------------------
+
+// One command: its reply body, or the error its `err` reply carries.
+jet_cli_notebook_handle: fn(k: ^JetCLINotebookKernel, line: String) -> String Err! {
+    words: jet_cli_notebook_words(line)
+    command: words[0].copy()  // copy: the word list is read again below.
+    rest: jet_cli_notebook_after_word(line)
+    reply: if command == {
+        "add-jet" -> jet_cli_notebook_add(^k, false, rest)!
+        "add-md" -> jet_cli_notebook_add(^k, true, rest)!
+        "exec" -> {
+            jet_cli_notebook_check_client(jet_cli_notebook_word_at(words, 1) ?? "first")!
+            id: jet_cli_notebook_word_at(words, 2) ?? jet_cli_notebook_last_id(k, "exec")!
+            ran: jet_cli_notebook_execute(^k, id)!
+            "status={if ran.ok { "ok" } else { "error" }}; turn={ran.turn}; count={ran.count}; text={ran.text.replace("\n", "\\n")}"
+        }
+        "profile" -> {
+            jet_cli_notebook_check_client(jet_cli_notebook_word_at(words, 1) ?? "first")!
+            id: jet_cli_notebook_word_at(words, 2) ?? jet_cli_notebook_last_id(k, "profile")!
+            k.perf = true
+            ran: jet_cli_notebook_execute(^k, id)!
+            "profiled={id}; elapsed_ms={ran.elapsed_ms}; count={ran.count}"
+        }
+        "visible" -> {
+            jet_cli_notebook_check_client(jet_cli_notebook_word_at(words, 1) ?? "first")!
+            id: jet_cli_notebook_word_at(words, 2) ?? jet_cli_notebook_last_id(k, "visible")!
+            if jet_cli_notebook_visible(k.doc, id) == .Val(bundle) { bundle.text.replace("\n", "\\n") } else { "" }
+        }
+        "confirm" -> {
+            first: jet_cli_notebook_word_at(words, 1) ?? return Err("confirm needs cell id")
+            id: if jet_cli_notebook_is_client(first) { jet_cli_notebook_word_at(words, 2) ?? return Err("confirm needs cell id") } else { first }
+            ran: jet_cli_notebook_confirm(^k, id)!
+            "confirmed={id}; reran={ran.join(",")}"
+        }
+        "delete" -> {
+            removed: jet_cli_notebook_delete(^k, rest)!
+            "deleted={rest}; scrubbed={removed.join(",")}"
+        }
+        "lazy" -> {
+            id: jet_cli_notebook_word_at(words, 1) ?? return Err("lazy needs cell id")
+            setting: jet_cli_notebook_word_at(words, 2) ?? "on"
+            enabled: setting != "off" && setting != "false" && setting != "0"
+            jet_cli_notebook_set_lazy(^k, id, enabled)!
+            "lazy={id};enabled={if enabled { "true" } else { "false" }}"
+        }
+        "reconnect" -> {
+            source: jet_cli_notebook_word_at(words, 1) ?? return Err("reconnect needs source identity")
+            build: jet_cli_notebook_word_at(words, 2) ?? return Err("reconnect needs build identity")
+            session: jet_cli_notebook_word_at(words, 3) ?? return Err("reconnect needs session identity")
+            authority: jet_cli_notebook_word_at(words, 4) ?? return Err("reconnect needs authority identity")
+            jet_cli_notebook_reconnect(k, JetCLINotebookIdentity{source: source, build: build, session: session, authority: authority})!
+            "reconnected"
+        }
+        "interrupt" -> {
+            k.interrupt = true
+            "interrupt_requested"
+        }
+        "stdin" -> {
+            k.stdin.push(rest.copy())  // copy: the reply is built from the queue length.
+            "stdin_queued={k.stdin.len()}"
+        }
+        "debug" -> {
+            k.debug = true
+            "debug_attached"
+        }
+        "perf" -> {
+            k.perf = true
+            "perf_attached"
+        }
+        "open" -> {
+            jet_cli_notebook_open(^k, rest)!
+            "opened={rest}"
+        }
+        "reopen" -> {
+            path: k.path.copy() ?? return Err("no notebook path is open")
+            jet_cli_notebook_open(^k, path)!
+            "reopened"
+        }
+        "edit" -> {
+            id: jet_cli_notebook_word_at(words, 1) ?? return Err("edit needs cell id")
+            jet_cli_notebook_edit(^k, id, jet_cli_notebook_after_word(rest))!
+            "edited={id}"
+        }
+        "save" -> {
+            saved: jet_cli_notebook_save(^k, rest)!
+            "saved={saved}"
+        }
+        "merge" -> {
+            theirs: jet_cli_notebook_read(rest, k.doc.env)!
+            jet_cli_notebook_merge(^k.doc, theirs)!
+            k.notice = if k.doc.conflicts.len() > 0 { String?{Val(JET_CLI_NOTEBOOK_CONFLICTED)} } else { String?{None} }
+            jet_cli_notebook_clear_runtime(^k)
+            "cells={k.doc.cells.len()}"
+        }
+        "import-ipynb" -> {
+            imported: jet_cli_notebook_import_ipynb(rest)!
+            ^doc: imported.doc.copy()
+            doc.env = jet_cli_notebook_env(k.base_dir)
+            jet_cli_notebook_refresh(^doc)!
+            k.doc = doc
+            k.path = None
+            k.notice = Val(JET_CLI_NOTEBOOK_IMPORTED)
+            jet_cli_notebook_clear_runtime(^k)
+            "cells={k.doc.cells.len()}; {jet_cli_notebook_loss_text(imported.loss)}"
+        }
+        "export-ipynb" -> {
+            exported: jet_cli_notebook_export_ipynb(k.doc)
+            "ipynb_bytes={exported.text.count_bytes()}; {jet_cli_notebook_loss_text(exported.loss)}"
+        }
+        "export-jet" -> {
+            exported: jet_cli_notebook_export_jet(k.doc)
+            "jet_bytes={exported.text.count_bytes()}; {jet_cli_notebook_loss_text(exported.loss)}"
+        }
+        "state" -> jet_cli_notebook_state(k)
+        "inspect" -> {
+            id: if rest == "" { jet_cli_notebook_last_id(k, "inspect")! } else { rest.copy() }
+            index: jet_cli_notebook_index(k.doc, id) ?? return Err("unknown cell `{id}`")
+            kind: if k.doc.cells[index].markdown { "Markdown" } else { "Jet" }
+            shown: if jet_cli_notebook_visible(k.doc, id) == .Val(bundle) { bundle.text.copy() } else { "(no live output)" }
+            "id={id}; kind={kind}; source_len={k.doc.cells[index].source.count_bytes()}; output={shown.replace("\n", "\\n")}"
+        }
+        "complete" -> {
+            ^names: [String]{}
+            loop binding in k.session.bindings {
+                if binding.name.starts_with(rest) && !names.contains(binding.name) { names.push(binding.name.copy()) }
+            }
+            names.sort()
+            names.join(",")
+        }
+        "control" -> {
+            function: jet_cli_notebook_word_at(words, 1) ?? return Err("control needs function")
+            name: jet_cli_notebook_word_at(words, 2) ?? return Err("control needs argument")
+            value: jet_cli_notebook_after_word(jet_cli_notebook_after_word(rest))
+            reran: jet_cli_notebook_set_control(^k, function, name, value)!
+            ^failed: false
+            loop failure in k.errors {
+                if failure.id == reran[0] { failed = true }
+            }
+            shown: if jet_cli_notebook_visible(k.doc, reran[0]) == .Val(bundle) { bundle.text.copy() } else { "" }
+            "control={function}.{name}; value={value}; status={if failed { "error" } else { "ok" }}; reran={reran.join(",")}; text={shown.replace("\n", "\\n")}"
+        }
+        "grant" | "rerun" -> return Err("`{command}` is not built in the notebook protocol yet (card #6922)")
+        else -> return Err("unknown protocol command `{command}`")
+    }
+    reply
+}
+
+// The protocol's client names: the first-party notebook, the Canvas lens and
+// the Jupyter adapter each see the one passive projection of an output.
+jet_cli_notebook_is_client: fn(name: String) -> Bool {
+    name == "first" || name == "first-party" || name == "canvas" || name == "lens" || name == "jupyter" || name == "jp"
+}
+
+jet_cli_notebook_check_client: fn(name: String) Err! {
+    if !jet_cli_notebook_is_client(name) { return Err("unknown client `{name}`") }
+}
+
+// The words of `line`, split at spaces and tabs.
+jet_cli_notebook_words: fn(line: String) -> [String] {
+    ^words: [String]{}
+    bytes: line.bytes()
+    ^start: -1
+    loop index in 0..<bytes.len() {
+        blank: bytes[index] == 32 || bytes[index] == 9
+        if blank && start >= 0 {
+            words.push(jet_cli_repl_bytes(line, start, index))
+            start = -1
+        }
+        if !blank && start < 0 { start = index }
+    }
+    if start >= 0 { words.push(jet_cli_repl_bytes(line, start, bytes.len())) }
+    words
+}
+
+// The text after the first word of `line`, trimmed.
+jet_cli_notebook_after_word: fn(line: String) -> String {
+    text: line.trim_start()
+    bytes: text.bytes()
+    loop index in 0..<bytes.len() {
+        if bytes[index] == 32 || bytes[index] == 9 { return jet_cli_repl_bytes(text.copy(), index, bytes.len()).trim() }
+    }
+    ""
+}
+
+jet_cli_notebook_word_at: fn(words: [String], index: Int) -> String? {
+    if index < words.len() { return Val(words[index].copy()) }  // copy: the word list keeps its word.
+    None
+}
+
+// The last cell, the default target of `exec`, `profile`, `visible` and `inspect`.
+jet_cli_notebook_last_id: fn(k: JetCLINotebookKernel, command: String) -> String Err! {
+    if k.doc.cells.len() == 0 { return Err("{command} needs cell id") }
+    k.doc.cells[k.doc.cells.len() - 1].id.copy()  // copy: the document keeps its cell.
+}
+
+// "no loss" or each dropped meaning, on one line.
+jet_cli_notebook_loss_text: fn(loss: [String]) -> String {
+    if loss.len() == 0 { return "no loss | " }
+    ^text: "export loss: | "
+    loop item in loss { text = "{text}  - {item} | " }
+    text
+}
+
+// --- the kernel ---------------------------------------------------------------
+
+jet_cli_notebook_add: fn(k: ^JetCLINotebookKernel, markdown: Bool, source: String) -> String Err! {
+    id: jet_cli_notebook_mint_id()!
+    k.doc.cells.push(JetCLINotebookCell{id: id.copy(), markdown: markdown, source: source.copy(), after: [String]{}, depends_on: [String]{}, output: None})
+    jet_cli_notebook_refresh(^k.doc)!
+    "cell_id={id}"
+}
+
+// Open `path` as the session's document; its cells' runtime state starts over.
+jet_cli_notebook_open: fn(k: ^JetCLINotebookKernel, path: String) Err! {
+    base_dir: jet_cli_notebook_base_dir(path)
+    k.doc = jet_cli_notebook_read(path, jet_cli_notebook_env(base_dir))!
+    k.notice = None
+    k.path = Val(path.copy())
+    k.session.base_dir = base_dir.copy()
+    k.base_dir = base_dir
+    jet_cli_notebook_clear_runtime(^k)
+}
+
+// Write the document's source to `path` (or its own path); its outputs stay
+// in the session.
+jet_cli_notebook_save: fn(k: ^JetCLINotebookKernel, path: String) -> String Err! {
+    target: if path != "" { path.copy() } else { k.path.copy() ?? return Err("save needs a `.jetnb` path") }
+    base_dir: jet_cli_notebook_base_dir(target)
+    k.doc.env = jet_cli_notebook_env(base_dir)
+    jet_cli_notebook_refresh(^k.doc)!
+    nb_files.write(target, jet_cli_notebook_text(k.doc)!) !! return Err("couldn't write `{target}`: {jet_cli_io_error_text(err)}")
+    k.notice = None
+    k.path = Val(target.copy())
+    k.session.base_dir = base_dir.copy()
+    k.base_dir = base_dir
+    target
+}
+
+// Forget every cell's runtime state and every control's value, then the
+// session's.
+jet_cli_notebook_clear_runtime: fn(k: ^JetCLINotebookKernel) {
+    k.effectful = [String]{}
+    k.lazy = [String]{}
+    k.controls = [JetCLINotebookControl]{}
+    jet_cli_notebook_reset(^k)
+}
+
+// A fresh session: no statements, bindings or turns; nothing executed,
+// pending or failed; no attached debugger, profiler or interrupt.
+jet_cli_notebook_reset: fn(k: ^JetCLINotebookKernel) {
+    k.session.statements = [String]{}
+    k.session.bindings = [JetCLIReplBinding]{}
+    k.session.turns = [JetCLIReplTurn]{}
+    k.count = 0
+    k.stdin = [String]{}
+    k.interrupt = false
+    k.debug = false
+    k.perf = false
+    k.executed = [String]{}
+    k.pending = [String]{}
+    k.errors = [JetCLINotebookCellError]{}
+    k.root = None
+}
+
+// Change a cell's source. Its dependents' outputs go stale; its effectful
+// dependents wait for confirmation when it next runs.
+jet_cli_notebook_edit: fn(k: ^JetCLINotebookKernel, id: String, source: String) Err! {
+    if jet_cli_notebook_edit_doc(^k.doc, id, source)! {
+        jet_cli_notebook_reset(^k)
+        k.root = Val(id.copy())
+        descendants: jet_cli_notebook_descendants(k.doc, id)!
+        loop dependent in descendants {
+            if k.effectful.contains(dependent) && !k.pending.contains(dependent) { k.pending.push(dependent.copy()) }
+        }
+    }
+    if k.doc.conflicts.len() == 0 { k.notice = None }
+}
+
+// Remove a cell; its bindings leave the session and its dependents' outputs
+// go stale. The removed cell and its dependents are returned.
+jet_cli_notebook_delete: fn(k: ^JetCLINotebookKernel, id: String) -> [String] Err! {
+    removed: jet_cli_notebook_remove(^k.doc, id)!
+    k.effectful = jet_cli_notebook_without_all(k.effectful, removed)
+    k.lazy = jet_cli_notebook_without_all(k.lazy, removed)
+    jet_cli_notebook_reset(^k)
+    removed
+}
+
+jet_cli_notebook_set_lazy: fn(k: ^JetCLINotebookKernel, id: String, lazy: Bool) Err! {
+    if jet_cli_notebook_index(k.doc, id) == None {
+        return Err(jet_cli_notebook_problem("E2104", "notebook cell does not exist", "the requested lazy-cell control named `{id}`", "refresh notebook state and choose an existing cell"))
+    }
+    if lazy {
+        if !k.lazy.contains(id) { k.lazy.push(id.copy()) }
+        return
+    }
+    k.lazy = jet_cli_notebook_without(k.lazy, id)
+    k.pending = jet_cli_notebook_without(k.pending, id)
+}
+
+// --- controls -------------------------------------------------------------------
+
+// Every typed argument of every function a declaration cell declares, in
+// document and parameter order.
+jet_cli_notebook_control_specs: fn(doc: JetCLINotebookDoc) -> [JetCLINotebookControlSpec] {
+    ^specs: [JetCLINotebookControlSpec]{}
+    loop cell in doc.cells {
+        if cell.markdown || !jet_cli_notebook_facts(cell.source).declaration { skip }
+        text: "{cell.source.trim()}\n"
+        parsed: parse_source(text.bytes())
+        loop item in parsed.program.items {
+            if item == .Func(function) {
+                function_name: ast_name_text(parsed.names, function.name)
+                loop param in function.params {
+                    type_text: type_name(param.ty)
+                    supported: function.type_params.len() == 0 && param.convention == AccessConvention.Read && !param.variadic && JET_CLI_NOTEBOOK_CONTROL_TYPES.contains(type_text)
+                    name: if param.public_label == .Val(label) { ast_name_text(parsed.names, label.name) } else { ast_name_text(parsed.names, param.name) }
+                    specs.push(JetCLINotebookControlSpec{
+                        cell: cell.id.copy(),  // copy: the document keeps its cell.
+                        function: function_name.copy(),  // copy: each argument of the function names it.
+                        name: name,
+                        type_text: type_text,
+                        supported: supported,
+                        required: param.default == None && !param.variadic,
+                        positional: param.zone == ParamZone.PositionalOnly,
+                    })
+                }
+            }
+        }
+    }
+    specs
+}
+
+jet_cli_notebook_control_of: fn(k: JetCLINotebookKernel, function: String, name: String) -> JetCLINotebookControl? {
+    loop control in k.controls {
+        if control.function == function && control.name == name { return Val(control.copy()) }  // copy: the kernel keeps its control.
+    }
+    None
+}
+
+// The index of a control's entry, added empty when it has none.
+jet_cli_notebook_control_at: fn(k: ^JetCLINotebookKernel, function: String, name: String) -> Int {
+    loop (index, control) in k.controls {
+        if control.function == function && control.name == name { return index }
+    }
+    k.controls.push(JetCLINotebookControl{function: function.copy(), name: name.copy(), value: None, error: None})
+    k.controls.len() - 1
+}
+
+// Set a control. A value its type refuses keeps the control's last accepted
+// value, records the refusal and answers it as an error. An accepted value
+// runs the function's cell (after any cell it depends on that has not run)
+// and then, as an edit does, reruns that cell's pure dependents and holds
+// its effectful ones for confirmation. The cells run are returned, the
+// function's cell first.
+jet_cli_notebook_set_control: fn(k: ^JetCLINotebookKernel, function: String, name: String, value: String) -> [String] Err! {
+    jet_cli_notebook_refresh(^k.doc)!
+    specs: jet_cli_notebook_control_specs(k.doc)
+    ^found: -1
+    loop (index, spec) in specs {
+        if spec.function == function && spec.name == name { found = index }
+    }
+    if found < 0 {
+        return Err(jet_cli_notebook_problem("E2104", "notebook function argument does not exist", "no function a declaration cell declares has an argument `{function}.{name}`", "refresh notebook state and choose one of the controls it lists"))
+    }
+    spec: specs[found]
+    if !spec.supported {
+        return Err(jet_cli_notebook_problem("E2104", "notebook argument has no control", "`{function}.{name}` is a `{spec.type_text}` argument, and a control gives a value only to a read `Int`, `Float`, `Bool` or `String` argument of a non-generic function", "give the function a scalar argument, or call it from a statement cell"))
+    }
+    at: jet_cli_notebook_control_at(^k, function, name)
+    if jet_cli_notebook_control_literal(spec.type_text, value) == None {
+        why: "`{value}` is not a value of type `{spec.type_text}` for `{function}.{name}`"
+        k.controls[at].error = Val(why.copy())  // copy: the refusal also answers the command.
+        return Err(jet_cli_notebook_problem("E2104", "notebook control value has the wrong type", why, "enter a value the `{spec.type_text}` type accepts"))
+    }
+    k.controls[at].value = Val(value.copy())
+    k.controls[at].error = None
+    order: jet_cli_notebook_order(k.doc, spec.cell)!
+    loop step in order {
+        if step != spec.cell && !k.executed.contains(step) { _: jet_cli_notebook_execute_once(^k, step)! }
+    }
+    ran: jet_cli_notebook_execute_once(^k, spec.cell)!
+    ^reran: [String]{spec.cell.copy()}  // copy: the spec's cell also names the dependents' root.
+    if ran.ok {
+        loop dependent in jet_cli_notebook_rerun_dependents(^k, spec.cell, false)! { reran.push(dependent) }
+        // `confirm` reruns the effectful dependents held from this change.
+        if k.pending.len() > 0 { k.root = Val(spec.cell.copy()) }  // copy: the spec list is dropped with this call.
+    }
+    reran
+}
+
+// The calls cell `id` shows: one per function it declares with a control
+// set whose arguments a call must pass, and every positional one, all have
+// values their types still take. An argument with a default and no value is
+// left out; a function with no control set is not called.
+jet_cli_notebook_control_calls: fn(k: JetCLINotebookKernel, id: String) -> [String] {
+    if k.controls.len() == 0 { return [String]{} }
+    specs: jet_cli_notebook_control_specs(k.doc)
+    ^calls: [String]{}
+    ^done: [String]{}
+    loop spec in specs {
+        if spec.cell != id || done.contains(spec.function) { skip }
+        done.push(spec.function.copy())  // copy: the spec is read again below.
+        ^args: [String]{}
+        ^complete: true
+        loop argument in specs {
+            if argument.cell != id || argument.function != spec.function { skip }
+            ^literal: String?{None}
+            if jet_cli_notebook_control_of(k, argument.function, argument.name) == .Val(control) {
+                if control.value == .Val(value) { literal = jet_cli_notebook_control_literal(argument.type_text, value) }
+            }
+            if literal != None {
+                text: literal ?? ""
+                args.push(if argument.positional { text } else { "{argument.name}: {text}" })
+                skip
+            }
+            if argument.required || argument.positional { complete = false }
+        }
+        if complete && args.len() > 0 { calls.push("{spec.function}({args.join(", ")})") }
+    }
+    calls
+}
+
+// `value` as a Jet literal of the control type `type_text`, or None when
+// the type does not take it.
+jet_cli_notebook_control_literal: fn(type_text: String, value: String) -> String? {
+    if type_text == {
+        "Bool" -> if value == "true" || value == "false" { String?{Val("{value}")} } else { String?{None} }
+        "Int" -> {
+            number: Int.parse(value) !! return None
+            Val("{number}")
+        }
+        "Float" -> {
+            if !jet_cli_notebook_float_text(value) { return None }
+            if value.contains(".") || value.contains("e") || value.contains("E") { Val("{value}") } else { Val("{value}.0") }
+        }
+        "String" -> {
+            escaped: value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\t", "\\t").replace("{{", "{{{{").replace("}}", "}}}}")
+            Val("\"{escaped}\"")
+        }
+        else -> None
+    }
+}
+
+// A decimal float as a Jet literal spells one: an optional `-`, digits, an
+// optional `.` and digits, and an optional exponent.
+jet_cli_notebook_float_text: fn(value: String) -> Bool {
+    bytes: value.bytes()
+    ^at: 0
+    if at < bytes.len() && bytes[at] == 45 { at += 1 }
+    ^whole: 0
+    loop at < bytes.len() && bytes[at] >= 48 && bytes[at] <= 57 {
+        whole += 1
+        at += 1
+    }
+    if whole == 0 { return false }
+    if at < bytes.len() && bytes[at] == 46 {
+        at += 1
+        ^fraction: 0
+        loop at < bytes.len() && bytes[at] >= 48 && bytes[at] <= 57 {
+            fraction += 1
+            at += 1
+        }
+        if fraction == 0 { return false }
+    }
+    if at < bytes.len() && (bytes[at] == 101 || bytes[at] == 69) {
+        at += 1
+        if at < bytes.len() && (bytes[at] == 43 || bytes[at] == 45) { at += 1 }
+        ^exponent: 0
+        loop at < bytes.len() && bytes[at] >= 48 && bytes[at] <= 57 {
+            exponent += 1
+            at += 1
+        }
+        if exponent == 0 { return false }
+    }
+    at == bytes.len()
+}
+
+jet_cli_notebook_identity: fn(k: JetCLINotebookKernel) -> JetCLINotebookIdentity {
+    JetCLINotebookIdentity{
+        source: jet_cli_notebook_source_hash(k.doc),
+        build: sha256_hex("jet-notebook-build-v1|{JET_VERSION}|{k.doc.env}"),
+        session: k.session_id.copy(),
+        authority: sha256_hex("headless"),
+    }
+}
+
+// A client reattaches only to the same source, build, session and authority.
+jet_cli_notebook_reconnect: fn(k: JetCLINotebookKernel, claimed: JetCLINotebookIdentity) Err! {
+    expected: jet_cli_notebook_identity(k)
+    ^mismatched: [String]{}
+    if claimed.source != expected.source { mismatched.push("source") }
+    if claimed.build != expected.build { mismatched.push("build") }
+    if claimed.session != expected.session { mismatched.push("session") }
+    if claimed.authority != expected.authority { mismatched.push("authority") }
+    if mismatched.len() == 0 { return }
+    Err(jet_cli_notebook_problem("E2104", "notebook reconnect identity does not match", "the existing bounded kernel rejected {mismatched.join(", ")} identity fields", "refresh the notebook state and reconnect to the reported source, build, session, and authority"))
+}
+
+// A registered problem as an `err` reply body.
+jet_cli_notebook_problem: fn(code: String, what: String, why: String, fix: String) -> String {
+    "{{\"code\":{jet_cli_json_string(code)},\"what\":{jet_cli_json_string(what)},\"why\":{jet_cli_json_string(why)},\"fix\":{jet_cli_json_string(fix)}}}"
+}
+
+// Run a cell after the cells it depends on that have not run in this
+// session; a cell an edit made the reactive root then reruns its pure
+// dependents and holds its effectful ones for confirmation.
+jet_cli_notebook_execute: fn(k: ^JetCLINotebookKernel, id: String) -> JetCLINotebookExec Err! {
+    if k.interrupt {
+        k.interrupt = false
+        return Err("interrupted before execute")
+    }
+    jet_cli_notebook_refresh(^k.doc)!
+    order: jet_cli_notebook_order(k.doc, id)!
+    ^result: JetCLINotebookExec?{None}
+    loop step in order {
+        if step != id && k.executed.contains(step) { skip }
+        ran: jet_cli_notebook_execute_once(^k, step)!
+        if step == id { result = Val(ran) }
+    }
+    final: result ?? return Err("unknown cell `{id}`")
+    if k.root == .Val(current) && current == id && final.ok {
+        _: jet_cli_notebook_rerun_dependents(^k, id, false)!
+        if k.pending.len() == 0 { k.root = None }
+    }
+    final
+}
+
+// Rerun the held effectful dependents of the reactive root.
+jet_cli_notebook_confirm: fn(k: ^JetCLINotebookKernel, id: String) -> [String] Err! {
+    jet_cli_notebook_refresh(^k.doc)!
+    if k.pending.len() == 0 && k.root == None {
+        return Err(jet_cli_notebook_problem("E2104", "notebook has no effectful descendants awaiting confirmation", "cell `{id}` has no pending reactive rerun", "edit and run a source cell before confirming its effectful descendants"))
+    }
+    root: k.root.copy() ?? id.copy()
+    ran: jet_cli_notebook_rerun_dependents(^k, root, true)!
+    if k.pending.len() == 0 { k.root = None }
+    ran
+}
+
+// Rerun `root`'s dependents in dependency order. A lazy cell, and unless
+// `confirmed` an effectful one, waits for confirmation instead.
+jet_cli_notebook_rerun_dependents: fn(k: ^JetCLINotebookKernel, root: String, confirmed: Bool) -> [String] Err! {
+    dependents: jet_cli_notebook_descendants(k.doc, root)!
+    ^ran: [String]{}
+    loop id in dependents {
+        index: jet_cli_notebook_index(k.doc, id) ?? skip
+        if k.doc.cells[index].markdown { skip }
+        held: k.lazy.contains(id) || (!confirmed && (k.effectful.contains(id) || jet_cli_notebook_may_effect(k.doc.cells[index].source)))
+        if held {
+            if !k.pending.contains(id) { k.pending.push(id.copy()) }
+            skip
+        }
+        _: jet_cli_notebook_execute_once(^k, id)!
+        ran.push(id.copy())
+    }
+    ran
+}
+
+jet_cli_notebook_may_effect: fn(source: String) -> Bool {
+    loop marker in JET_CLI_NOTEBOOK_EFFECT_MARKERS {
+        if source.contains(marker) { return true }
+    }
+    false
+}
+
+// Run one Jet cell in the session and keep its output under the cell's
+// closure key.
+jet_cli_notebook_execute_once: fn(k: ^JetCLINotebookKernel, id: String) -> JetCLINotebookExec Err! {
+    index: jet_cli_notebook_index(k.doc, id) ?? return Err("unknown cell `{id}`")
+    if k.doc.cells[index].markdown { return Err("markdown cells are not executed") }
+    loop conflict in k.doc.conflicts {
+        if conflict.cell == id {
+            return Err("cell `{id}` has an unresolved merge conflict; edit it before execution (ours: {jet_cli_json_string(conflict.ours)}, theirs: {jet_cli_json_string(conflict.theirs)})")
+        }
+    }
+    source: k.doc.cells[index].source.copy()
+    started: nb_time.unix_ns()
+    ^ran: jet_cli_notebook_run_cell(^k, id, source)!
+    calls: if ran.ok { jet_cli_notebook_control_calls(k, id) } else { [String]{} }
+    if calls.len() > 0 {
+        // A control's call is not a statement of the notebook: later turns
+        // neither replay it nor see its echo's binding.
+        statements: k.session.statements.copy()  // copy: the session's statements return after the calls.
+        bindings: k.session.bindings.copy()  // copy: the session's bindings return after the calls.
+        loop call in calls {
+            view: jet_cli_notebook_run_cell(^k, id, call)!
+            ran = JetCLINotebookRun{ok: ran.ok && view.ok, text: "{ran.text}{view.text}", effect: ran.effect || view.effect}
+        }
+        k.session.statements = statements
+        k.session.bindings = bindings
+    }
+    elapsed: nb_time.unix_ns() - started
+    k.count += 1
+    k.effectful = jet_cli_notebook_without(k.effectful, id)
+    if ran.effect { k.effectful.push(id.copy()) }
+    k.pending = jet_cli_notebook_without(k.pending, id)
+    ^errors: [JetCLINotebookCellError]{}
+    loop failure in k.errors {
+        if failure.id != id { errors.push(failure.copy()) }
+    }
+    if !ran.ok { errors.push(JetCLINotebookCellError{id: id.copy(), text: ran.text.copy()}) }
+    k.errors = errors
+    bundle: jet_cli_notebook_bundle_for(ran.text)
+    shown: jet_cli_notebook_display(bundle)
+    jet_cli_notebook_store(^k.doc, id, bundle, k.count)
+    if !k.executed.contains(id) { k.executed.push(id.copy()) }
+    JetCLINotebookExec{ok: ran.ok, text: shown.text.copy(), count: k.count, turn: k.session.turns.len(), elapsed_ms: if elapsed > 0 { elapsed.div_nonneg(1000000) } else { 0 }}
+}
+
+// The session sees every declaration and import cell; `except` is left out
+// so the cell being checked is the one new item.
+jet_cli_notebook_scope: fn(k: ^JetCLINotebookKernel, except: String) {
+    ^items: [String]{}
+    ^imports: [String]{}
+    loop cell in k.doc.cells {
+        if cell.markdown || cell.id == except { skip }
+        facts: jet_cli_notebook_facts(cell.source)
+        if facts.declaration { items.push("{cell.source.trim()}\n") }
+        if facts.imports_only { imports.push("{cell.source.trim()}\n") }
+    }
+    k.session.items = items
+    k.session.imports = imports
+}
+
+// One turn of the session for a cell: a declaration or import cell is
+// checked with the notebook's other file-wide cells; any other cell runs its
+// statements after the earlier turns'.
+jet_cli_notebook_run_cell: fn(k: ^JetCLINotebookKernel, id: String, source: String) -> JetCLINotebookRun Err! {
+    k.session.step += 1
+    label: "<notebook:{id}>"
+    classified: repl_classify(source, k.session.step)
+    if classified == {
+        .Rejected(diagnostics) -> {
+            text: jet_cli_notebook_render(label, source.trim(), diagnostics)
+            jet_cli_repl_record_full(^k.session, source, JET_CLI_REPL_KIND_OTHER, text, jet_cli_repl_error_summary(diagnostics), JetCLIReplStatus.Error, false, [String]{})
+            JetCLINotebookRun{ok: false, text: text, effect: false}
+        }
+        .Accepted(input) -> {
+            if input == {
+                .Empty -> JetCLINotebookRun{ok: true, text: "", effect: false}
+                .Meta(command, _) -> {
+                    text: "notebook cells do not run REPL meta-command `:{command}`\n"
+                    jet_cli_repl_record_full(^k.session, source, JET_CLI_REPL_KIND_OTHER, text, jet_cli_repl_summary(text), JetCLIReplStatus.Error, false, [String]{})
+                    JetCLINotebookRun{ok: false, text: text, effect: false}
+                }
+                .Item(item) -> jet_cli_notebook_check_cell(^k, id, label, item, false)!
+                .Import(imported) -> jet_cli_notebook_check_cell(^k, id, label, imported, true)!
+                .Stmts(ast_names, tables, body, suppress, echo, check_source) -> {
+                    // A `NAME: #run expr` constant is a file-wide declaration.
+                    if jet_cli_notebook_facts(source).declaration {
+                        jet_cli_notebook_check_cell(^k, id, label, "{source.trim()}\n", false)!
+                    } else {
+                        jet_cli_notebook_run_statements(^k, label, source, ast_names, tables, body, suppress, echo, check_source)!
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A statement cell's turn, after the earlier turns' statements.
+jet_cli_notebook_run_statements: fn(k: ^JetCLINotebookKernel, label: String, source: String, ast_names: NameTable, tables: ASTTables, body: [StmtNode], suppress: Bool, echo: Bool, check_source: String) -> JetCLINotebookRun Err! {
+    jet_cli_notebook_scope(^k, "")
+    k.session.last_turn_effects = false
+    result: jet_cli_repl_stmts(^k.session, ast_names, tables, body, suppress, echo, check_source)!
+    if result == {
+        .Interrupted -> {
+            text: "{JET_CLI_REPL_INTERRUPTED}\n"
+            jet_cli_repl_record_full(^k.session, source, JET_CLI_REPL_KIND_STMTS, text, "Interrupted", JetCLIReplStatus.Interrupted, true, [String]{})
+            JetCLINotebookRun{ok: false, text: text, effect: true}
+        }
+        .Done(stdout, stderr, echo_report, shown) -> {
+            line: if echo_report == .Val(report) { "{jet_cli_repl_echo(shown, report.ty)}\n" } else { "" }
+            text: "{stdout}{stderr}{line}"
+            effect: jet_cli_repl_has_effect(source, stdout, stderr, k.session.last_turn_effects)
+            jet_cli_repl_record_full(^k.session, source, JET_CLI_REPL_KIND_STMTS, text, jet_cli_repl_summary(text), JetCLIReplStatus.Ok, effect, [String]{})
+            JetCLINotebookRun{ok: true, text: text, effect: effect}
+        }
+        .Failed(stdout, stderr, diagnostics, report) -> {
+            text: "{stdout}{stderr}{jet_cli_notebook_render(label, source.trim(), diagnostics)}{report}"
+            summary: if diagnostics.len() > 0 { jet_cli_repl_error_summary(diagnostics) } else { jet_cli_repl_summary(report) }
+            jet_cli_repl_record_full(^k.session, source, JET_CLI_REPL_KIND_STMTS, text, summary, JetCLIReplStatus.Error, false, [String]{})
+            JetCLINotebookRun{ok: false, text: text, effect: false}
+        }
+    }
+}
+
+// Check a declaration (or import) cell against the notebook's other
+// file-wide cells.
+jet_cli_notebook_check_cell: fn(k: ^JetCLINotebookKernel, id: String, label: String, text: String, as_import: Bool) -> JetCLINotebookRun Err! {
+    jet_cli_notebook_scope(^k, id)
+    program: if as_import {
+        jet_cli_repl_source(k.session, text, "", false, false, "", [JetCLIReplReport]{}, [String]{})
+    } else {
+        jet_cli_repl_source(k.session, "", text, false, false, "", [JetCLIReplReport]{}, [String]{})
+    }
+    checked: jet_cli_repl_check(k.session, program.text, if as_import { program.import_at } else { program.item_at })!
+    jet_cli_notebook_scope(^k, "")
+    kind: if as_import { JET_CLI_REPL_KIND_IMPORT } else { JET_CLI_REPL_KIND_ITEM }
+    if checked == {
+        .Checked(_, _) -> {
+            jet_cli_repl_record_full(^k.session, text, kind, "ok", "ok", JetCLIReplStatus.Ok, false, [String]{})
+            JetCLINotebookRun{ok: true, text: "", effect: false}
+        }
+        .Failed(diagnostics, _) -> {
+            rendered: jet_cli_notebook_render(label, text, diagnostics)
+            jet_cli_repl_record_full(^k.session, text, kind, rendered, jet_cli_repl_error_summary(diagnostics), JetCLIReplStatus.Error, false, [String]{})
+            JetCLINotebookRun{ok: false, text: rendered, effect: false}
+        }
+        .Refused(report) -> {
+            jet_cli_repl_record_full(^k.session, text, kind, report, jet_cli_repl_summary(report), JetCLIReplStatus.Error, false, [String]{})
+            JetCLINotebookRun{ok: false, text: report.copy(), effect: false}
+        }
+    }
+}
+
+// A cell's problems as `jet check` renders them, uncolored.
+jet_cli_notebook_render: fn(label: String, text: String, diagnostics: [Diagnostic]) -> String {
+    count: diagnostics.len()
+    if count == 0 { return "" }
+    plural: if count == 1 { "" } else { "s" }
+    "{diagnostic_render_all(label, text, diagnostics, false)}{count} problem{plural} found\n"
+}
+
+// --- outputs and rendering ----------------------------------------------------
+
+// A turn's text as an output: plain text, and SVG or HTML when the text is
+// that markup.
+jet_cli_notebook_bundle_for: fn(text: String) -> JetCLINotebookBundle {
+    plain: text.trim_end()
+    ^mime: [JetCLINotebookMIME]{JetCLINotebookMIME{mime: "text/plain", data: plain.copy()}}
+    lead: plain.trim_start()
+    if lead.starts_with("<svg") {
+        mime.push(JetCLINotebookMIME{mime: "image/svg+xml", data: plain.copy()})
+    } else {
+        loop tag in [String]{"html", "table", "div", "span", "pre", "section"} {
+            if lead.starts_with("<{tag}") {
+                mime.push(JetCLINotebookMIME{mime: "text/html", data: plain.copy()})
+                break
+            }
+        }
+    }
+    JetCLINotebookBundle{text: plain.copy(), mime: mime, quarantined: false}
+}
+
+// What every client shows of an output: a quarantined one as plain text
+// only, any other with its passive MIME parts.
+jet_cli_notebook_display: fn(bundle: JetCLINotebookBundle) -> JetCLINotebookBundle {
+    text: if bundle.text == "" { "(no text/plain)" } else { bundle.text.copy() }
+    ^mime: [JetCLINotebookMIME]{}
+    if !bundle.quarantined {
+        loop part in bundle.mime {
+            if JET_CLI_NOTEBOOK_PASSIVE_MIME.contains(part.mime) { mime.push(part.copy()) }
+        }
+    }
+    JetCLINotebookBundle{text: text, mime: mime, quarantined: bundle.quarantined}
+}
+
+// A cell's live output, as clients see it: its stored output only while the
+// cell's closure still has that output's key.
+jet_cli_notebook_visible: fn(doc: JetCLINotebookDoc, id: String) -> JetCLINotebookBundle? {
+    index: jet_cli_notebook_index(doc, id) ?? return None
+    output: doc.cells[index].output.copy() ?? return None
+    key: output.cache_key.copy() ?? return None
+    live: jet_cli_notebook_closure_key(doc, id) ?? return None
+    if key != live { return None }
+    loop entry in doc.cache {
+        if entry.key == key && entry.count == output.count && jet_cli_notebook_same_bundle(entry.bundle, output.bundle) {
+            return Val(jet_cli_notebook_display(output.bundle))
+        }
+    }
+    None
+}
+
+jet_cli_notebook_same_bundle: fn(left: JetCLINotebookBundle, right: JetCLINotebookBundle) -> Bool {
+    if left.text != right.text || left.quarantined != right.quarantined || left.mime.len() != right.mime.len() { return false }
+    loop index in 0..<left.mime.len() {
+        if left.mime[index].mime != right.mime[index].mime || left.mime[index].data != right.mime[index].data { return false }
+    }
+    true
+}
+
+// Keep a run's output under the cell's closure key.
+jet_cli_notebook_store: fn(doc: ^JetCLINotebookDoc, id: String, bundle: JetCLINotebookBundle, count: Int) {
+    index: jet_cli_notebook_index(doc, id) ?? return
+    key: jet_cli_notebook_closure_key(doc, id)
+    if key == .Val(fresh) {
+        ^cache: [JetCLINotebookCacheEntry]{}
+        loop entry in doc.cache {
+            if entry.key != fresh { cache.push(entry.copy()) }
+        }
+        cache.push(JetCLINotebookCacheEntry{key: fresh.copy(), bundle: bundle.copy(), count: Val(count)})
+        doc.cache = cache
+    }
+    doc.cells[index].output = Val(JetCLINotebookOutput{bundle: bundle.copy(), count: Val(count), cache_key: key})
+}
+
+// --- the document -------------------------------------------------------------
+
+jet_cli_notebook_blank: fn(env: String) -> JetCLINotebookDoc {
+    JetCLINotebookDoc{env: env.copy(), cells: [JetCLINotebookCell]{}, cache: [JetCLINotebookCacheEntry]{}, conflicts: [JetCLINotebookConflict]{}}
+}
+
+// The environment a document's outputs were made in: its directory.
+jet_cli_notebook_env: fn(root: String) -> String { sha256_hex("{root}|notebook-env-1") }
+
+jet_cli_notebook_base_dir: fn(path: String) -> String {
+    dir: nb_files.dirname(path)
+    if dir == "" { "." } else { dir }
+}
+
+jet_cli_notebook_index: fn(doc: JetCLINotebookDoc, id: String) -> Int? {
+    loop (index, cell) in doc.cells {
+        if cell.id == id { return Val(index) }
+    }
+    None
+}
+
+// A random (version 4) UUID.
+jet_cli_notebook_mint_id: fn() -> String Err! {
+    ^bytes: nb_random.bytes(16) !! return Err("the system gave no randomness for an id")
+    bytes[6] = U8{(Int{bytes[6]} & 15) | 64}
+    bytes[8] = U8{(Int{bytes[8]} & 63) | 128}
+    hex: sha256_hex_bytes(bytes)
+    "{jet_cli_repl_bytes(hex, 0, 8)}-{jet_cli_repl_bytes(hex, 8, 12)}-{jet_cli_repl_bytes(hex, 12, 16)}-{jet_cli_repl_bytes(hex, 16, 20)}-{jet_cli_repl_bytes(hex, 20, 32)}"
+}
+
+jet_cli_notebook_without: fn(ids: [String], id: String) -> [String] {
+    ^kept: [String]{}
+    loop entry in ids {
+        if entry != id { kept.push(entry.copy()) }
+    }
+    kept
+}
+
+jet_cli_notebook_without_all: fn(ids: [String], removed: [String]) -> [String] {
+    ^kept: [String]{}
+    loop entry in ids {
+        if !removed.contains(entry) { kept.push(entry.copy()) }
+    }
+    kept
+}
+
+// `text` framed by its byte length, so joined fields never run together.
+jet_cli_notebook_frame: fn(text: String) -> String { "{text.count_bytes()}:{text}" }
+
+// The identity of the document's source: every cell's id, kind, source and
+// edges, in order.
+jet_cli_notebook_source_hash: fn(doc: JetCLINotebookDoc) -> String {
+    ^text: "jetnb-source-v1|"
+    loop cell in doc.cells {
+        text = "{text}{jet_cli_notebook_frame(cell.id)}{jet_cli_notebook_frame(if cell.markdown { "markdown" } else { "jet" })}{jet_cli_notebook_frame(cell.source)}"
+        loop dependency in cell.depends_on { text = "{text}{jet_cli_notebook_frame(dependency)}" }
+        text = "{text};"
+    }
+    sha256_hex(text)
+}
+
+// The key a Jet cell's output is valid under: the environment, the render
+// policy, and the source of the cell and everything it depends on.
+jet_cli_notebook_closure_key: fn(doc: JetCLINotebookDoc, id: String) -> String? {
+    index: jet_cli_notebook_index(doc, id) ?? return None
+    if doc.cells[index].markdown { return None }
+    order: jet_cli_notebook_order(doc, id) !! return None
+    ^text: "{JET_CLI_NOTEBOOK_CACHE_POLICY}|{jet_cli_notebook_frame(doc.env)}{jet_cli_notebook_frame(JET_CLI_NOTEBOOK_TRUST_POLICY)}"
+    loop step in order {
+        at: jet_cli_notebook_index(doc, step) ?? return None
+        text = "{text}{jet_cli_notebook_frame(step)}{jet_cli_notebook_frame(doc.cells[at].source)}"
+    }
+    Val(sha256_hex(text))
+}
+
+// The facts of one Jet cell's source.
+jet_cli_notebook_facts: fn(source: String) -> JetCLINotebookFacts {
+    text: "{source.trim()}\n"
+    parsed: parse_source(text.bytes())
+    ^declaration: false
+    ^imports_only: false
+    if parsed.diagnostics.len() == 0 && parsed.program.script_body.len() == 0 {
+        if parsed.program.items.len() == 0 {
+            imports_only = parsed.program.imports.len() > 0
+        } else if parsed.program.imports.len() == 0 {
+            declaration = true
+            loop item in parsed.program.items {
+                if item == .Const(constant) {
+                    if !constant.is_comptime { declaration = false }
+                }
+            }
+        }
+    }
+    tokens: lex(text.bytes()).tokens
+    ^declared: [String]{}
+    if declaration {
+        starts: statement_starts(tokens)
+        loop index in 0..<tokens.len() {
+            if !starts.contains(tokens[index].span.start) { skip }
+            ^at: index
+            loop at + 1 < tokens.len() {
+                if at > index && starts.contains(tokens[at].span.start) { break }
+                if tokens[at].kind == TOKEN_IDENT && tokens[at + 1].kind == TOKEN_COLON {
+                    name: jet_cli_repl_bytes(text, tokens[at].span.start, tokens[at].span.end)
+                    if !declared.contains(name) { declared.push(name) }
+                    break
+                }
+                at += 1
+            }
+        }
+    }
+    ^references: [String]{}
+    loop index in 0..<tokens.len() {
+        if tokens[index].kind != TOKEN_IDENT { skip }
+        if index > 0 && tokens[index - 1].kind == TOKEN_DOT { skip }
+        name: jet_cli_repl_bytes(text, tokens[index].span.start, tokens[index].span.end)
+        if !declared.contains(name) && !references.contains(name) { references.push(name) }
+    }
+    JetCLINotebookFacts{declaration: declaration, imports_only: imports_only, declared: declared, references: references}
+}
+
+// Check the authored edges and add the inferred ones: a cell reading a name
+// a declaration cell declares depends on that cell (the nearest one before
+// it, else the first after). Statement cells are never inferred producers:
+// their order is the document's. An edge that would close a cycle is not
+// inferred. Each cell's edges are kept in document order.
+jet_cli_notebook_refresh: fn(doc: ^JetCLINotebookDoc) Err! {
+    loop index in 0..<doc.cells.len() {
+        loop dependency in doc.cells[index].after {
+            if jet_cli_notebook_index(doc, dependency) == None { return Err("cell `{doc.cells[index].id}` depends on unknown cell `{dependency}`") }
+        }
+        doc.cells[index].depends_on = doc.cells[index].after.copy()
+    }
+    ^facts: [JetCLINotebookFacts]{}
+    loop cell in doc.cells {
+        if cell.markdown {
+            facts.push(JetCLINotebookFacts{declaration: false, imports_only: false, declared: [String]{}, references: [String]{}})
+        } else {
+            facts.push(jet_cli_notebook_facts(cell.source))
+        }
+    }
+    loop index in 0..<doc.cells.len() {
+        loop name in facts[index].references {
+            producer: jet_cli_notebook_producer(facts, index, name) ?? skip
+            producer_id: doc.cells[producer].id.copy()
+            if doc.cells[index].depends_on.contains(producer_id) { skip }
+            if jet_cli_notebook_reaches(doc, producer_id, doc.cells[index].id) { skip }
+            doc.cells[index].depends_on.push(producer_id)
+        }
+    }
+    loop index in 0..<doc.cells.len() {
+        ^ordered: [String]{}
+        loop cell in doc.cells {
+            if doc.cells[index].depends_on.contains(cell.id) { ordered.push(cell.id.copy()) }
+        }
+        doc.cells[index].depends_on = ordered
+    }
+    loop cell in doc.cells {
+        _: jet_cli_notebook_order(doc, cell.id)!
+    }
+}
+
+// The declaration cell that gives `name` to the cell at `at`.
+jet_cli_notebook_producer: fn(facts: [JetCLINotebookFacts], at: Int, name: String) -> Int? {
+    ^found: Int?{None}
+    loop index in 0..<facts.len() {
+        if index == at || !facts[index].declaration || !facts[index].declared.contains(name) { skip }
+        if index > at && found == None { return Val(index) }
+        if index < at { found = Val(index) }
+    }
+    found
+}
+
+// Whether `from` depends on `to`, directly or through other cells.
+jet_cli_notebook_reaches: fn(doc: JetCLINotebookDoc, from: String, to: String) -> Bool {
+    ^work: [String]{from.copy()}
+    ^at: 0
+    loop at < work.len() {
+        if work[at] == to { return true }
+        if jet_cli_notebook_index(doc, work[at]) == .Val(index) {
+            loop dependency in doc.cells[index].depends_on {
+                if !work.contains(dependency) { work.push(dependency.copy()) }
+            }
+        }
+        at += 1
+    }
+    false
+}
+
+// The cells `id` runs after, dependencies first, ending with `id`.
+jet_cli_notebook_order: fn(doc: JetCLINotebookDoc, id: String) -> [String] Err! {
+    ^order: [String]{}
+    ^trail: [String]{}
+    jet_cli_notebook_visit(doc, id, ^order, ^trail)!
+    order
+}
+
+jet_cli_notebook_visit: fn(doc: JetCLINotebookDoc, id: String, order: ^[String], trail: ^[String]) Err! {
+    if order.contains(id) { return }
+    if trail.contains(id) {
+        ^cycle: [String]{}
+        ^inside: false
+        loop step in trail {
+            if step == id { inside = true }
+            if inside { cycle.push(step.copy()) }
+        }
+        cycle.push(id.copy())
+        return Err("notebook dependency cycle: {cycle.join(" -> ")}")
+    }
+    index: jet_cli_notebook_index(doc, id) ?? return Err("unknown cell `{id}`")
+    trail.push(id.copy())
+    loop dependency in doc.cells[index].depends_on {
+        jet_cli_notebook_visit(doc, dependency, ^order, ^trail)!
+    }
+    _: trail.pop()
+    order.push(id.copy())
+}
+
+// The cells that depend on `id`, nearest first, then in document order.
+jet_cli_notebook_descendants: fn(doc: JetCLINotebookDoc, id: String) -> [String] Err! {
+    ^ranks: [JetCLINotebookRank]{}
+    ^deepest: 0
+    loop cell in doc.cells {
+        if cell.id == id { skip }
+        order: jet_cli_notebook_order(doc, cell.id)!
+        if order.contains(id) {
+            ranks.push(JetCLINotebookRank{id: cell.id.copy(), depth: order.len()})
+            if order.len() > deepest { deepest = order.len() }
+        }
+    }
+    ^result: [String]{}
+    loop depth in 0..<deepest + 1 {
+        loop rank in ranks {
+            if rank.depth == depth { result.push(rank.id.copy()) }
+        }
+    }
+    result
+}
+
+// Change a cell's source; true when it changed. The cell's and its
+// dependents' cached outputs are dropped, and so is its merge conflict.
+jet_cli_notebook_edit_doc: fn(doc: ^JetCLINotebookDoc, id: String, source: String) -> Bool Err! {
+    index: jet_cli_notebook_index(doc, id) ?? return Err("unknown cell `{id}`")
+    if doc.cells[index].source == source { return false }
+    jet_cli_notebook_drop_cached(^doc, id)!
+    doc.cells[index].source = source.copy()
+    jet_cli_notebook_refresh(^doc)!
+    ^conflicts: [JetCLINotebookConflict]{}
+    loop conflict in doc.conflicts {
+        if conflict.cell != id { conflicts.push(conflict.copy()) }
+    }
+    doc.conflicts = conflicts
+    true
+}
+
+// Drop the cached outputs of `id` and its dependents.
+jet_cli_notebook_drop_cached: fn(doc: ^JetCLINotebookDoc, id: String) Err! {
+    ^stale: jet_cli_notebook_descendants(doc, id)!
+    stale.push(id.copy())
+    ^keys: [String]{}
+    loop cell in doc.cells {
+        if !stale.contains(cell.id) { skip }
+        if cell.output == .Val(output) {
+            if output.cache_key == .Val(key) { keys.push(key.copy()) }
+        }
+    }
+    ^cache: [JetCLINotebookCacheEntry]{}
+    loop entry in doc.cache {
+        if !keys.contains(entry.key) { cache.push(entry.copy()) }
+    }
+    doc.cache = cache
+}
+
+// Remove a cell, its edges and its conflict; its dependents' cached outputs
+// are dropped. Returns the cell and its dependents.
+jet_cli_notebook_remove: fn(doc: ^JetCLINotebookDoc, id: String) -> [String] Err! {
+    index: jet_cli_notebook_index(doc, id) ?? return Err("unknown cell `{id}`")
+    ^removed: [String]{id.copy()}
+    dependents: jet_cli_notebook_descendants(doc, id)!
+    loop dependent in dependents { removed.push(dependent.copy()) }
+    jet_cli_notebook_drop_cached(^doc, id)!
+    ^cells: [JetCLINotebookCell]{}
+    loop (at, cell) in doc.cells {
+        if at == index { skip }
+        ^kept: cell.copy()
+        kept.after = jet_cli_notebook_without(cell.after, id)
+        cells.push(kept)
+    }
+    doc.cells = cells
+    ^conflicts: [JetCLINotebookConflict]{}
+    loop conflict in doc.conflicts {
+        if conflict.cell != id { conflicts.push(conflict.copy()) }
+    }
+    doc.conflicts = conflicts
+    jet_cli_notebook_refresh(^doc)!
+    removed
+}
+
+// Merge `theirs` into `base` by cell id: an identical cell keeps its output;
+// a diverged cell loses its output and is marked conflicted; their new cells
+// are added.
+jet_cli_notebook_merge: fn(base: ^JetCLINotebookDoc, theirs: JetCLINotebookDoc) Err! {
+    loop conflict in theirs.conflicts {
+        if !jet_cli_notebook_conflicted(base, conflict.cell) { base.conflicts.push(conflict.copy()) }
+    }
+    loop index in 0..<base.cells.len() {
+        other: jet_cli_notebook_index(theirs, base.cells[index].id) ?? skip
+        same: base.cells[index].markdown == theirs.cells[other].markdown && base.cells[index].source == theirs.cells[other].source && jet_cli_notebook_same_ids(base.cells[index].after, theirs.cells[other].after)
+        if same { skip }
+        base.cells[index].output = None
+        if !jet_cli_notebook_conflicted(base, base.cells[index].id) {
+            base.conflicts.push(JetCLINotebookConflict{cell: base.cells[index].id.copy(), ours: base.cells[index].source.copy(), theirs: theirs.cells[other].source.copy()})
+        }
+    }
+    loop cell in theirs.cells {
+        if jet_cli_notebook_index(base, cell.id) == None { base.cells.push(cell.copy()) }
+    }
+    jet_cli_notebook_refresh(^base)!
+}
+
+jet_cli_notebook_conflicted: fn(doc: JetCLINotebookDoc, id: String) -> Bool {
+    loop conflict in doc.conflicts {
+        if conflict.cell == id { return true }
+    }
+    false
+}
+
+jet_cli_notebook_same_ids: fn(left: [String], right: [String]) -> Bool {
+    if left.len() != right.len() { return false }
+    loop index in 0..<left.len() {
+        if left[index] != right[index] { return false }
+    }
+    true
+}
+
+// --- `.jetnb` reading and writing -----------------------------------------------
+
+// The `.jetnb` file at `path`, its outputs to be made under `env`.
+jet_cli_notebook_read: fn(path: String, env: String) -> JetCLINotebookDoc Err! {
+    text: nb_files.read(path) !! return Err("couldn't read `{path}`: {jet_cli_io_error_text(err)}")
+    jet_cli_notebook_parse(text, env)!
+}
+
+// A `.jetnb` file: its header line, then marker lines, each followed by the
+// source lines of the cell (or of their side of a conflict) it marks. Cell
+// ids are unique and edges name known cells without a cycle.
+jet_cli_notebook_parse: fn(text: String, env: String) -> JetCLINotebookDoc Err! {
+    ^lines: text.split("\n").to_list()
+    if lines.len() > 0 && lines[lines.len() - 1] == "" { _: lines.pop() }
+    if lines.len() == 0 || lines[0] != JET_CLI_NOTEBOOK_HEADER { return Err("jetnb must start with the line `{JET_CLI_NOTEBOOK_HEADER}`") }
+    ^doc: jet_cli_notebook_blank(env)
+    ^marker: [String]{}
+    ^body: [String]{}
+    loop index in 1..<lines.len() {
+        if !lines[index].starts_with(JET_CLI_NOTEBOOK_MARK) {
+            if marker.len() == 0 { return Err("jetnb line {index + 1} is outside any cell") }
+            body.push(lines[index].copy())  // copy: the file's lines are read again.
+            skip
+        }
+        if marker.len() > 0 { jet_cli_notebook_block(^doc, marker, body.join("\n"))! }
+        marker = jet_cli_notebook_words(jet_cli_repl_bytes(lines[index], JET_CLI_NOTEBOOK_MARK.count_bytes(), lines[index].count_bytes()))
+        if marker.len() < 2 { return Err("jetnb line {index + 1}: a marker is `{JET_CLI_NOTEBOOK_MARK} jet|markdown|theirs <cell id>`") }
+        body = [String]{}
+    }
+    if marker.len() > 0 { jet_cli_notebook_block(^doc, marker, body.join("\n"))! }
+    jet_cli_notebook_refresh(^doc)!
+    doc
+}
+
+// One marked block of a `.jetnb` file: a cell, or their side of the
+// conflicted cell before it.
+jet_cli_notebook_block: fn(doc: ^JetCLINotebookDoc, marker: [String], source: String) Err! {
+    kind: marker[0].copy()  // copy: the marker is read again below.
+    id: marker[1].copy()  // copy: the marker is read again below.
+    if kind == "theirs" {
+        if marker.len() != 2 { return Err("jetnb marker `{JET_CLI_NOTEBOOK_MARK} theirs {id}` takes nothing after the cell id") }
+        index: jet_cli_notebook_index(doc, id) ?? return Err("jetnb marker `{JET_CLI_NOTEBOOK_MARK} theirs {id}` names no earlier cell")
+        if jet_cli_notebook_conflicted(doc, id) { return Err("jetnb repeats `{JET_CLI_NOTEBOOK_MARK} theirs {id}`") }
+        doc.conflicts.push(JetCLINotebookConflict{cell: id, ours: doc.cells[index].source.copy(), theirs: source.copy()})
+        return
+    }
+    if kind != "jet" && kind != "markdown" { return Err("jetnb marker `{JET_CLI_NOTEBOOK_MARK} {kind}` is not `jet`, `markdown` or `theirs`") }
+    if !jet_cli_notebook_valid_id(id) || jet_cli_notebook_index(doc, id) != None { return Err("jetnb has a duplicate or malformed cell id `{id}`") }
+    ^after: [String]{}
+    if marker.len() > 2 {
+        if marker[2] != "after" || marker.len() == 3 { return Err("jetnb marker of cell `{id}` ends `after <cell id> ...`") }
+        loop at in 3..<marker.len() { after.push(marker[at].copy()) }  // copy: the marker keeps its words.
+    }
+    doc.cells.push(JetCLINotebookCell{id: id, markdown: kind == "markdown", source: source.copy(), after: after, depends_on: [String]{}, output: None})
+}
+
+// An nbformat cell id: 1 to 64 letters, digits, `-` and `_`.
+jet_cli_notebook_valid_id: fn(id: String) -> Bool {
+    if id == "" || id.count_bytes() > 64 { return false }
+    loop byte in id.bytes() {
+        code: Int{byte}
+        if !((code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 45 || code == 95) { return false }
+    }
+    true
+}
+
+jet_cli_notebook_members: fn(value: Dyn) -> [{key: String, value: Dyn}]? {
+    if value == .Object(fields) { return Val(fields.copy()) }
+    None
+}
+
+jet_cli_notebook_items: fn(value: Dyn) -> [Dyn]? {
+    if value == .Array(values) { return Val(values.copy()) }
+    None
+}
+
+jet_cli_notebook_field: fn(fields: [{key: String, value: Dyn}], key: String) -> Dyn? {
+    loop field in fields {
+        if field.key == key { return Val(field.value.copy()) }
+    }
+    None
+}
+
+jet_cli_notebook_text_of: fn(fields: [{key: String, value: Dyn}], key: String) -> String? {
+    loop field in fields {
+        if field.key == key && field.value == .Text(text) { return Val(text.copy()) }
+    }
+    None
+}
+
+jet_cli_notebook_bool: fn(flag: Bool) -> String { if flag { "true" } else { "false" } }
+
+jet_cli_notebook_int_of: fn(fields: [{key: String, value: Dyn}], key: String) -> Int? {
+    loop field in fields {
+        if field.key == key { return foundation_json_integer(field.value) }
+    }
+    None
+}
+
+jet_cli_notebook_texts_of: fn(fields: [{key: String, value: Dyn}], key: String) -> [String] {
+    ^texts: [String]{}
+    loop field in fields {
+        if field.key != key { skip }
+        if field.value == .Array(values) {
+            loop value in values {
+                if value == .Text(text) { texts.push(text.copy()) }
+            }
+        }
+    }
+    texts
+}
+
+jet_cli_notebook_text_json: fn(value: String?) -> String { if value == .Val(text) { jet_cli_json_string(text) } else { "null" } }
+
+jet_cli_notebook_strings_json: fn(values: [String]) -> String {
+    ^parts: [String]{}
+    loop value in values { parts.push(jet_cli_json_string(value)) }
+    "[{parts.join(",")}]"
+}
+
+// The document as `.jetnb` text: the header line, then each cell's marker
+// line and source, a conflicted cell followed by their source.
+jet_cli_notebook_text: fn(doc: JetCLINotebookDoc) -> String Err! {
+    ^text: "{JET_CLI_NOTEBOOK_HEADER}\n"
+    loop cell in doc.cells {
+        ^marker: "{JET_CLI_NOTEBOOK_MARK} {if cell.markdown { "markdown" } else { "jet" }} {cell.id}"
+        if cell.after.len() > 0 { marker = "{marker} after {cell.after.join(" ")}" }
+        jet_cli_notebook_check_lines(cell.id, cell.source)!
+        text = "{text}{marker}\n{cell.source}\n"
+        loop conflict in doc.conflicts {
+            if conflict.cell != cell.id { skip }
+            jet_cli_notebook_check_lines(cell.id, conflict.theirs)!
+            text = "{text}{JET_CLI_NOTEBOOK_MARK} theirs {cell.id}\n{conflict.theirs}\n"
+        }
+    }
+    text
+}
+
+// A source line that starts like a marker would end the cell on reading.
+jet_cli_notebook_check_lines: fn(id: String, source: String) Err! {
+    loop line in source.split("\n") {
+        if line.starts_with(JET_CLI_NOTEBOOK_MARK) { return Err("cell `{id}` has a line starting `{JET_CLI_NOTEBOOK_MARK}`, which a `.jetnb` file keeps for cell markers") }
+    }
+}
+
+// --- the state reply ----------------------------------------------------------
+
+// `text` cut to the state reply's limit at a character boundary.
+jet_cli_notebook_bounded: fn(text: String) -> String {
+    if text.count_bytes() <= JET_CLI_NOTEBOOK_TEXT_LIMIT { return text.copy() }
+    bytes: text.bytes()
+    ^cut: JET_CLI_NOTEBOOK_TEXT_LIMIT
+    loop cut > 0 && (Int{bytes[cut]} & 192) == 128 { cut -= 1 }
+    "{jet_cli_repl_bytes(text, 0, cut)}… (truncated)"
+}
+
+jet_cli_notebook_status: fn(k: JetCLINotebookKernel, cell: JetCLINotebookCell) -> String {
+    if k.pending.contains(cell.id) { return "awaiting_confirmation" }
+    loop failure in k.errors {
+        if failure.id == cell.id && failure.text != "" { return "error" }
+    }
+    if jet_cli_notebook_visible(k.doc, cell.id) != None { return "live" }
+    if k.lazy.contains(cell.id) { return "stale_lazy" }
+    if cell.output != None { return "stale" }
+    "idle"
+}
+
+// The session as one JSON object: the document's identity and notice, each
+// cell's status and output projection, each control's type, value and
+// refusal, and the session's turns.
+jet_cli_notebook_state: fn(k: JetCLINotebookKernel) -> String {
+    ^cells: [String]{}
+    loop cell in k.doc.cells {
+        ^error: "null"
+        loop failure in k.errors {
+            if failure.id == cell.id { error = jet_cli_json_string(jet_cli_notebook_bounded(failure.text)) }
+        }
+        ^output: "null"
+        if cell.output == .Val(value) {
+            shown: jet_cli_notebook_visible(k.doc, cell.id)
+            live: shown != None
+            projected: shown ?? JetCLINotebookBundle{text: value.bundle.text.copy(), mime: [JetCLINotebookMIME]{}, quarantined: value.bundle.quarantined}
+            ^mime: [String]{}
+            loop part in projected.mime { mime.push("{{\"type\":{jet_cli_json_string(part.mime)},\"data\":{jet_cli_json_string(jet_cli_notebook_bounded(part.data))}}}") }
+            output = "{{\"text\":{jet_cli_json_string(jet_cli_notebook_bounded(projected.text))},\"quarantined\":{jet_cli_notebook_bool(projected.quarantined)},\"live\":{jet_cli_notebook_bool(live)},\"cache_key\":{jet_cli_notebook_text_json(value.cache_key)},\"mime\":[{mime.join(",")}]}}"
+        }
+        cells.push("{{\"id\":{jet_cli_json_string(cell.id)},\"kind\":{jet_cli_json_string(if cell.markdown { "markdown" } else { "jet" })},\"source\":{jet_cli_json_string(cell.source)},\"depends_on\":{jet_cli_notebook_strings_json(cell.depends_on)},\"status\":{jet_cli_json_string(jet_cli_notebook_status(k, cell))},\"effectful\":{jet_cli_notebook_bool(k.effectful.contains(cell.id))},\"lazy\":{jet_cli_notebook_bool(k.lazy.contains(cell.id))},\"pending_confirmation\":{jet_cli_notebook_bool(k.pending.contains(cell.id))},\"error\":{error},\"conflict\":{jet_cli_notebook_bool(jet_cli_notebook_conflicted(k.doc, cell.id))},\"output\":{output}}}")
+    }
+    ^turns: [String]{}
+    loop turn in k.session.turns {
+        status: if turn.status == {
+            .Ok -> "ok"
+            .Error -> "error"
+            .Interrupted -> "interrupted"
+        }
+        turns.push("{{\"id\":{turn.id},\"input\":{jet_cli_json_string(turn.source)},\"summary\":{jet_cli_json_string(jet_cli_notebook_bounded(turn.summary))},\"status\":{jet_cli_json_string(status)},\"stale\":{jet_cli_notebook_bool(turn.stale)},\"had_effect\":{jet_cli_notebook_bool(turn.has_effect)}}}")
+    }
+    ^controls: [String]{}
+    loop spec in jet_cli_notebook_control_specs(k.doc) {
+        control: jet_cli_notebook_control_of(k, spec.function, spec.name) ?? JetCLINotebookControl{function: "", name: "", value: None, error: None}
+        controls.push("{{\"cell\":{jet_cli_json_string(spec.cell)},\"function\":{jet_cli_json_string(spec.function)},\"name\":{jet_cli_json_string(spec.name)},\"type\":{jet_cli_json_string(spec.type_text)},\"supported\":{jet_cli_notebook_bool(spec.supported)},\"required\":{jet_cli_notebook_bool(spec.required)},\"value\":{jet_cli_notebook_text_json(control.value)},\"error\":{jet_cli_notebook_text_json(control.error)}}}")
+    }
+    identity: jet_cli_notebook_identity(k)
+    "{{\"environment_hash\":{jet_cli_json_string(k.doc.env)},\"path\":{jet_cli_notebook_text_json(k.path)},\"notice\":{jet_cli_notebook_text_json(k.notice)},\"cache_entries\":{k.doc.cache.len()},\"merge_conflicts\":{k.doc.conflicts.len()},\"execution_count\":{k.count},\"debug\":{jet_cli_notebook_bool(k.debug)},\"perf\":{jet_cli_notebook_bool(k.perf)},\"pending_stdin\":{k.stdin.len()},\"identity\":{{\"source\":{jet_cli_json_string(identity.source)},\"build\":{jet_cli_json_string(identity.build)},\"session\":{jet_cli_json_string(identity.session)},\"authority\":{jet_cli_json_string(identity.authority)}}},\"cells\":[{cells.join(",")}],\"controls\":[{controls.join(",")}],\"turns\":[{turns.join(",")}]}}"
+}
+
+// --- Jupyter and Jet exchange -------------------------------------------------
+
+// An `.ipynb` notebook as a document. Every dropped or changed meaning is a
+// loss line; imported outputs are quarantined.
+jet_cli_notebook_import_ipynb: fn(text: String) -> JetCLINotebookImport Err! {
+    root: foundation_json_parse(text) !! return Err("ipynb is not valid JSON; export a complete Jupyter notebook")
+    fields: jet_cli_notebook_members(root) ?? return Err("ipynb root must be an object")
+    ^loss: [String]{}
+    nbformat: jet_cli_notebook_int_of(fields, "nbformat") ?? 4
+    if nbformat < 4 { loss.push("nbformat {nbformat} upgraded to 4.5 semantics") }
+    ^doc: jet_cli_notebook_blank(sha256_hex("ipynb-import"))
+    cells: jet_cli_notebook_items(jet_cli_notebook_field(fields, "cells") ?? return Err("ipynb missing cells array")) ?? return Err("ipynb missing cells array")
+    loop item in cells {
+        cell_fields: jet_cli_notebook_members(item) ?? {
+            loss.push("skipped non-object cell")
+            skip
+        }
+        cell_type: jet_cli_notebook_text_of(cell_fields, "cell_type") ?? "code"
+        if cell_type == "raw" {
+            loss.push("raw cell imported as Markdown")
+        } else if cell_type != "code" && cell_type != "markdown" {
+            loss.push("unsupported cell type `{cell_type}` imported as Markdown")
+        }
+        ^id: jet_cli_notebook_text_of(cell_fields, "id") ?? ""
+        if !jet_cli_notebook_valid_id(id) {
+            reason: if id == "" { "source cell lacked nbformat 4.5 id" } else { "source cell id `{id}` is not letters, digits, `-` and `_`" }
+            id = jet_cli_notebook_mint_id()!
+            loss.push("cell `{id}`: minted cell id — {reason}")
+        }
+        if jet_cli_notebook_index(doc, id) != None { return Err("ipynb has duplicate cell id `{id}`") }
+        ^output: JetCLINotebookOutput?{None}
+        outputs: if jet_cli_notebook_field(cell_fields, "outputs") == .Val(value) { jet_cli_notebook_items(value) ?? [Dyn]{} } else { [Dyn]{} }
+        if outputs.len() > 0 {
+            loss.push("cell `{id}`: imported outputs quarantined (no ambient execution)")
+            output = Val(JetCLINotebookOutput{bundle: jet_cli_notebook_flatten(outputs), count: None, cache_key: None})
+        }
+        if jet_cli_notebook_field(cell_fields, "metadata") == .Val(metadata) {
+            if (jet_cli_notebook_members(metadata) ?? [{key: String, value: Dyn}]{}).len() > 0 {
+                loss.push("cell `{id}`: non-Jet metadata dropped on import")
+            }
+        }
+        doc.cells.push(JetCLINotebookCell{id: id, markdown: cell_type != "code", source: jet_cli_notebook_ipynb_source(cell_fields), after: [String]{}, depends_on: [String]{}, output: output})
+    }
+    JetCLINotebookImport{doc: doc, loss: loss}
+}
+
+// A cell's `source`: one string or the joined lines.
+jet_cli_notebook_ipynb_source: fn(fields: [{key: String, value: Dyn}]) -> String {
+    if jet_cli_notebook_text_of(fields, "source") == .Val(text) { return text.copy() }
+    jet_cli_notebook_texts_of(fields, "source").join("")
+}
+
+// Jupyter outputs as one quarantined bundle: each `data` part, and the plain
+// text of every result and stream.
+jet_cli_notebook_flatten: fn(outputs: [Dyn]) -> JetCLINotebookBundle {
+    ^text: ""
+    ^mime: [JetCLINotebookMIME]{}
+    loop output in outputs {
+        fields: jet_cli_notebook_members(output) ?? skip
+        if jet_cli_notebook_field(fields, "data") == .Val(data) {
+            parts: jet_cli_notebook_members(data) ?? [{key: String, value: Dyn}]{}
+            loop part in parts {
+                value: jet_cli_notebook_joined(part.value)
+                if part.key == "text/plain" { text = "{text}{value}" }
+                mime.push(JetCLINotebookMIME{mime: part.key.copy(), data: value})
+            }
+        }
+        if jet_cli_notebook_field(fields, "text") == .Val(stream) { text = "{text}{jet_cli_notebook_joined(stream)}" }
+    }
+    JetCLINotebookBundle{text: text, mime: mime, quarantined: true}
+}
+
+// Jupyter multiline text: one string, or the joined strings of an array.
+jet_cli_notebook_joined: fn(value: Dyn) -> String {
+    if value == .Text(one) { return one.copy() }
+    ^lines: [String]{}
+    if value == .Array(values) {
+        loop line in values {
+            if line == .Text(piece) { lines.push(piece.copy()) }
+        }
+    }
+    lines.join("")
+}
+
+// The document as `.ipynb` JSON (nbformat 4.5) and the meaning it drops.
+jet_cli_notebook_export_ipynb: fn(doc: JetCLINotebookDoc) -> JetCLINotebookExport {
+    ^loss: [String]{"Jet-specific depends_on / closure cache omitted from ipynb", "Jet cell execution events are projected to ipynb results; stream/error distinctions are not retained"}
+    ^cells: [String]{}
+    loop cell in doc.cells {
+        head: "\"id\":{jet_cli_json_string(cell.id)},\"metadata\":{{}},\"source\":[{jet_cli_json_string(cell.source)}]"
+        if cell.markdown {
+            cells.push("{{\"cell_type\":\"markdown\",{head}}}")
+            skip
+        }
+        ^outputs: [String]{}
+        if jet_cli_notebook_visible(doc, cell.id) == .Val(shown) {
+            ^data: "\"text/plain\":{jet_cli_json_string(shown.text)}"
+            loop part in shown.mime {
+                if part.mime != "text/plain" { data = "{data},{jet_cli_json_string(part.mime)}:{jet_cli_json_string(part.data)}" }
+            }
+            if shown.quarantined { loss.push("cell `{cell.id}`: quarantined output exported as text/plain only") }
+            outputs.push("{{\"data\":{{{data}}},\"execution_count\":null,\"metadata\":{{}},\"output_type\":\"execute_result\"}}")
+        } else if cell.output == .Val(value) {
+            if value.bundle.quarantined {
+                loss.push("cell `{cell.id}`: quarantined output exported as text/plain")
+                outputs.push("{{\"data\":{{\"text/plain\":{jet_cli_json_string(value.bundle.text)}}},\"metadata\":{{}},\"output_type\":\"display_data\"}}")
+            } else {
+                loss.push("cell `{cell.id}`: stale output omitted (closure key mismatch)")
+            }
+        }
+        cells.push("{{\"cell_type\":\"code\",\"execution_count\":null,{head},\"outputs\":[{outputs.join(",")}]}}")
+    }
+    text: "{{\"cells\":[{cells.join(",")}],\"metadata\":{{\"kernelspec\":{{\"display_name\":\"Jet\",\"language\":\"jet\",\"name\":\"jet\"}}}},\"nbformat\":4,\"nbformat_minor\":5}}\n"
+    JetCLINotebookExport{text: text, loss: loss}
+}
+
+// The document's Jet cells as the one program `jet run` runs for it
+// (jet_cli_notebook_program) and the meaning that program drops.
+jet_cli_notebook_export_jet: fn(doc: JetCLINotebookDoc) -> JetCLINotebookExport {
+    ^loss: [String]{}
+    loop cell in doc.cells {
+        if cell.markdown {
+            loss.push("markdown cells omitted")
+            break
+        }
+    }
+    loss.push("outputs / trust / cell ids omitted")
+    if doc.conflicts.len() > 0 { loss.push("{doc.conflicts.len()} unresolved merge conflict(s): our side exported, their side omitted") }
+    JetCLINotebookExport{text: "// Exported from a Jet notebook (.jetnb): the program `jet run` runs for it.\n\n{jet_cli_notebook_program(doc)}", loss: loss}
+}
+
+// The notebook as one Jet program, the one `jet run` compiles
+// and `export-jet` writes. Import cells open it; declaration cells, and the
+// declarations a mixed cell holds (EntryFile.jet jet_cli_eval_items), stay at
+// file scope, where a notebook's declarations are file-wide; every other
+// statement goes in the body of `run: fn`, in document order, as the cells
+// run in order. Markdown cells are not code.
+jet_cli_notebook_program: fn(doc: JetCLINotebookDoc) -> String {
+    ^uses: ""
+    ^items: ""
+    ^body: ""
+    loop cell in doc.cells {
+        if cell.markdown { skip }
+        facts: jet_cli_notebook_facts(cell.source)
+        if {
+            facts.imports_only -> { uses += "{cell.source.trim()}\n" }
+            facts.declaration -> { items += "{cell.source.trim()}\n\n" }
+            else -> {
+                split: jet_cli_eval_items(cell.source.trim())
+                items += split.items.copy()
+                body += "{split.body.trim_end()}\n"
+            }
+        }
+    }
+    "{uses}{if uses == "" { "" } else { "\n" }}{items}{JET_CLI_EVAL_HEAD}{body}}}\n"
+}
+
+// The entry file `jet run` and `jet build` compile for the notebook at
+// `path`: its program (jet_cli_notebook_program), written as the `notebook`
+// entry file of that program (EntryFile.jet jet_cli_entry_file). A notebook
+// with unresolved merge conflicts doesn't run.
+jet_cli_notebook_entry: fn(path: String) -> String Err! {
+    doc: jet_cli_notebook_read(path, "")!
+    if doc.conflicts.len() > 0 {
+        return Err("{doc.conflicts.len()} cell(s) hold unresolved merge conflicts; resolve them in `jet notebook {path}` first")
+    }
+    jet_cli_entry_file("notebook", jet_cli_notebook_program(doc)) ?? return Err("there is no user cache directory to write its program to; set `XDG_CACHE_HOME` or `HOME`")
+}
+
+// `jet build nb.jetnb`'s plan: the notebook's program (its entry file,
+// jet_cli_notebook_entry) built where and as `jet build` builds a file in the
+// notebook's place, `.jet/build/<stem>` under the notebook's package root,
+// else its directory, rather than beside the entry file. An `output_dir` or
+// `output_name` the build options already give is kept.
+jet_cli_notebook_build_plan: fn(plan: ^^JetCLIPlan, notebook: String) -[FS, Env]> JetCLIPlan {
+    if plan == .Build(file, source, color, options, threads, invocation, notice, json, sbom, quiet, verbose) {
+        ^named: options.move()
+        if build_options_value(named, "output_dir") == "" {
+            named = jet_cli_build_options_set(named, "output_dir", "{jet_cli_notebook_build_root(notebook)}/.jet/build")
+        }
+        if build_options_value(named, "output_name") == "" {
+            name: jet_cli_file_name(notebook)
+            named = jet_cli_build_options_set(named, "output_name", name.slice(0..<(name.len() - ".jetnb".len())))
+        }
+        return JetCLIPlan.Build{file: file.move(), source: source.move(), color: color, options: named, threads: threads, invocation: invocation.move(), notice: notice.move(), json: json, sbom: sbom, quiet: quiet, verbose: verbose}
+    }
+    plan
+}
+
+// The root `jet build` writes a build of the notebook at `notebook` under:
+// its package root, else its directory, as an absolute path.
+jet_cli_notebook_build_root: fn(notebook: String) -[FS, Env]> String {
+    parent: jet_cli_parent(notebook) ?? "."
+    directory: nb_files.canonicalize(parent.copy()) !! parent  // copy: `parent` is the fallback when it can't be resolved.
+    ^cache: WorkspaceDeclarationCache.new()
+    found: jet_cli_find_package_root_checked(^cache, directory.copy()) !! String?{None}  // copy: `directory` is the fallback root.
+    found ?? directory
+}

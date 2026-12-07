@@ -1,7 +1,9 @@
 // Ingest, snapshot, locked replay, and doctor claims.
 use {
+    jetpack_foundation.[Theme]
     files: core.files
     process: core.process
+    sys: core.sys
 }
 
 store_test_ingest_request: fn(name: String, reference: String, source: String, references: [String], provenance: String) -> IngestRequest {
@@ -239,7 +241,16 @@ store_test_assert_nothing_published: fn(verification: StoreVerification, roots: 
         .Ok(_) -> { panic("a reserved name must be refused") }
         .Err(error) -> {
             assert_eq(error.code(), "E1299")
-            assert(error.what().contains("store path") || error.why().contains("reserved") || error.why().contains("CON") || error.message().contains("reserved"))
+            // The report `error.report(theme)` prints, compared with its
+            // committed snapshot read from JETPACK_TEST_REPO_ROOT (the packages
+            // suite sets it to the checkout); `UPDATE_EXPECT` rewrites it first.
+            rendered: Theme.plain().render_error_coded(error.code(), error.what(), error.why(), error.fix())
+            repo: sys.get("JETPACK_TEST_REPO_ROOT") ?? panic("JETPACK_TEST_REPO_ROOT must name the Jet repository whose committed snapshots the claims read")
+            snapshot: files.join(repo, "Tests/Fixtures/JetpackDiagnostics/hangar_path_law_reserved.stderr")
+            if sys.get("UPDATE_EXPECT") != None {
+                files.write(snapshot, rendered) !! panic("write the snapshot")
+            }
+            assert_eq(rendered, files.read(snapshot) !! panic("missing diagnostic snapshot {snapshot}"))
         }
     }
     store_test_drop_roots(roots)

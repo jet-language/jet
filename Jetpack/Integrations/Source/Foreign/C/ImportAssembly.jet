@@ -35,7 +35,7 @@ use {
         pkg_bridge_error,
         pkg_bridge_foreign_host_target,
         pkg_bridge_text_lines,
-        pkg_cbind_generate_with_overlay,
+        pkg_cbind_generate,
         pkg_cbind_write_bind_hash,
         pkg_sha256_hex,
     ]
@@ -254,7 +254,7 @@ pkg_cffi_automatic_header_facade_from_result: fn(header_source: String, header_p
 }
 
 pkg_cffi_generate: fn(header_source: String, lib: String, overlay: HandleOverlay) -> CBindResult ForeignBridgeError! {
-    generated: pkg_cbind_generate_with_overlay(header_source, lib, overlay) !! return Err(pkg_bridge_error(err.message))
+    generated: pkg_cbind_generate(header_source, lib, overlay: overlay) !! return Err(pkg_bridge_error(err.message))
     Ok(generated)
 }
 
@@ -569,7 +569,7 @@ pkg_cffi_load_headerless_cache: fn(request: CBindingRequest, cache_path: String,
 // previous generation.
 pkg_cffi_generate_cache: fn(request: CBindingRequest, cache_path: String, header_path: String, header: String, preparation: ^CBindingPreparation) -[FS, Env, Exec, Time.Wait]> {
     lib: request.lib
-    result: if pkg_cbind_generate_with_overlay(header, lib, request.overlay) == {
+    result: if pkg_cbind_generate(header, lib, overlay: request.overlay) == {
         .Ok(generated) -> generated
         .Err(error) -> {
             preparation.diagnostics.push(pkg_cffi_e3208(header_path, lib, "{error.message}."))
@@ -584,7 +584,7 @@ pkg_cffi_generate_cache: fn(request: CBindingRequest, cache_path: String, header
         preparation.diagnostics.push(pkg_cffi_e3208(header_path, lib, "opaque handle bindings were unresolved: {details.join("; ")}"))
         return
     }
-    ^generated_source: result.source
+    ^generated_source: result.source.copy()
     ^automatic_facade: String?{None}
     if pkg_cffi_generated_facade(request, header_path, header, result, ^generated_source) == {
         .Ok(facade) -> { automatic_facade = facade }
@@ -605,7 +605,7 @@ pkg_cffi_generate_cache: fn(request: CBindingRequest, cache_path: String, header
     }
     pkg_cffi_collect_binding_metadata(^preparation.metadata, cache_path, lib, ^preparation.diagnostics)
     header_file: pkg_cffi_resolve_header_path(header_path, request.project_root)
-    if pkg_cffi_write_c_binding_provenance_with_boundary(request.project_root, lib, header_file, cache_path, request.entry, Val(result.boundary)) == .Err(error) {
+    if pkg_cffi_write_c_binding_provenance(request.project_root, lib, header_file, cache_path, entry: request.entry, supplied_boundary: Val(result.boundary)) == .Err(error) {
         preparation.diagnostics.push(pkg_cffi_e3208(header_path, lib, error.message))
         return
     }
@@ -636,7 +636,7 @@ pkg_cffi_load_fresh_cache: fn(request: CBindingRequest, cache_path: String, head
     if request.header_path == .Val(header_path) {
         if !files.is_file(pkg_cffi_sidecar(cache_path, "provenance")) {
             header_file: pkg_cffi_resolve_header_path(header_path, request.project_root)
-            if pkg_cffi_write_c_binding_provenance_with_entry(request.project_root, lib, header_file, cache_path, request.entry) == .Err(error) {
+            if pkg_cffi_write_c_binding_provenance(request.project_root, lib, header_file, cache_path, entry: request.entry) == .Err(error) {
                 preparation.diagnostics.push(pkg_cffi_e3208(header_path, lib, error.message))
                 return
             }

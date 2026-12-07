@@ -24,16 +24,58 @@ priv stream_error: fn(kind: DataErrorKind, reason: String, operation: String) ->
 // construct DataStream<T> before these operations are called, so this module
 // never coerces a String into T.
 
+/// A stream over `items`, which it takes.
+///
+/// ```jet
+/// items: [Int]{1, 2, 3}
+/// rows: from_items<Int>(^^items)
+/// len<Int>(rows) // => 3
+/// ```
 from_items: fn<T>(items: ^^[T]) -> DataStream<T> {
     DataStream<T>{items: items, index: 0, canceled: false, __source: None}
 }
 
+/// The next item, advancing the cursor; None once the stream is drained.
+///
+/// ```jet
+/// items: [Int]{7, 8}
+/// ^rows: from_items<Int>(^^items)
+/// first: next<Int>(^rows) !! None
+/// first ?? 0 // => 7
+/// len<Int>(rows) // => 1
+/// ```
 next: fn<T>(stream: ^DataStream<T>) -> T? DataError! { core.data.__stream_pull<T>(^stream)! }
 
+/// Every remaining item, draining the stream.
+///
+/// ```jet
+/// items: [Int]{1, 2, 3}
+/// ^rows: from_items<Int>(^^items)
+/// all: collect<Int>(^rows) !! [Int]{}
+/// all.len() // => 3
+/// is_empty<Int>(rows) // => true
+/// ```
 collect: fn<T>(stream: ^DataStream<T>) -> [T] DataError! { core.data.__stream_collect<T>(^stream)! }
 
+/// Ends the stream for good: a later `take_n` fails rather than returning nothing.
+///
+/// ```jet
+/// items: [Int]{1, 2}
+/// ^rows: from_items<Int>(^^items)
+/// cancel<Int>(^rows)
+/// taken: take_n<Int>(^rows, 1) !! [Int]{-1}
+/// taken[0] // => -1
+/// ```
 cancel: fn<T>(stream: ^DataStream<T>) { stream.canceled = true }
 
+/// Drops the next `count` items, stopping early at the end or on a failure.
+///
+/// ```jet
+/// items: [Int]{1, 2, 3}
+/// ^rows: from_items<Int>(^^items)
+/// skip<Int>(^rows, 2)
+/// len<Int>(rows) // => 1
+/// ```
 skip: fn<T>(stream: ^DataStream<T>, count: Int) {
     ^remaining: count
     loop remaining > 0 {
@@ -49,6 +91,16 @@ skip: fn<T>(stream: ^DataStream<T>, count: Int) {
     }
 }
 
+/// Up to `count` next items; fewer when the stream ends first.
+///
+/// ```jet
+/// items: [Int]{1, 2, 3}
+/// ^rows: from_items<Int>(^^items)
+/// front: take_n<Int>(^rows, 2) !! [Int]{}
+/// front.len() // => 2
+/// rest: take_n<Int>(^rows, 5) !! [Int]{}
+/// rest.len() // => 1
+/// ```
 take_n: fn<T>(stream: ^DataStream<T>, count: Int) -> [T] DataError! {
     if stream.canceled {
         return Err(stream_error(DataErrorKind.State, "stream was canceled", "data.stream"))
@@ -64,6 +116,20 @@ take_n: fn<T>(stream: ^DataStream<T>, count: Int) -> [T] DataError! {
     Ok(out)
 }
 
+/// How many items remain.
+///
+/// ```jet
+/// items: [Int]{4, 5}
+/// rows: from_items<Int>(^^items)
+/// len<Int>(rows) // => 2
+/// ```
 len: fn<T>(stream: DataStream<T>) -> Int { core.data.__stream_remaining<T>(stream) }
 
+/// Whether no items remain.
+///
+/// ```jet
+/// items: [Int]{}
+/// rows: from_items<Int>(^^items)
+/// is_empty<Int>(rows) // => true
+/// ```
 is_empty: fn<T>(stream: DataStream<T>) -> Bool { len<T>(stream) == 0 }

@@ -664,6 +664,7 @@ CROSS_DOMAIN_DISTINCT: [String]{
     "rpartition",
     "rsplit",
     "run",
+    "sample",
     "scan",
     "seek",
     "send",
@@ -1617,7 +1618,7 @@ jet_receiver_tables: fn(root: String, module_paths: [String:[String]]) -[FS]> Re
     loop line in split_lines(read_source(root, PRELUDE_PATH) !! return Err(err)) {
         alias: SIZE_ALIAS_ROW.match(line) ?? skip
         if (alias.group(2) ?? "") == "IEEE" && (alias.group(3) ?? "") == "11, 52" { skip }
-        method: "from_{(alias.group(1) ?? "").lower()}"
+        method: "from_{(alias.group(1) ?? "").to_lower()}"
         if !numeric.contains(method) { numeric.push(method) }
     }
     ^sema_names: [String:Bool]{}
@@ -1636,9 +1637,12 @@ receiver_source_methods: fn(root: String, tables: ReceiverTables, item: String, 
     kind: source.group(1) ?? ""
     key: source.group(2) ?? ""
     ^methods: [String]{}
-    if kind == "builtin" { methods = tables.builtin.get(key) ?? [String]{} }
-    if kind == "collection" { methods = tables.collection.get(key) ?? [String]{} }
-    if kind == "static" { methods = tables.statics.get(key) ?? [String]{} }
+    if kind == {
+        "builtin" -> methods = tables.builtin.get(key) ?? [String]{}
+        "collection" -> methods = tables.collection.get(key) ?? [String]{}
+        "static" -> methods = tables.statics.get(key) ?? [String]{}
+        else -> {}
+    }
     if kind == "numeric" && key == "conversions" { methods = tables.numeric.copy() }
     if kind == "source" && key == "Duration" { methods = tables.duration.copy() }
     if kind == "type" {
@@ -1665,16 +1669,19 @@ brace_delta: fn(line: String) -> Int {
             ^scan: index + 1
             loop scan < bytes.len() {
                 inner: Int{bytes[scan]}
-                if inner == 92 {
-                    if scan + 1 < bytes.len() && (Int{bytes[scan + 1]}) != 10 {
-                        scan += 2
-                        skip
+                if inner == {
+                    92 -> {
+                        if scan + 1 < bytes.len() && (Int{bytes[scan + 1]}) != 10 {
+                            scan += 2
+                            skip
+                        }
+                        break
                     }
-                    break
-                }
-                if inner == 34 {
-                    close = scan
-                    break
+                    34 -> {
+                        close = scan
+                        break
+                    }
+                    else -> {}
                 }
                 scan += 1
             }
@@ -1684,8 +1691,11 @@ brace_delta: fn(line: String) -> Int {
             }
         }
         if code == 47 && index + 1 < bytes.len() && (Int{bytes[index + 1]}) == 47 { break }
-        if code == 123 { delta += 1 }
-        if code == 125 { delta -= 1 }
+        if code == {
+            123 -> delta += 1
+            125 -> delta -= 1
+            else -> {}
+        }
         index += 1
     }
     delta
@@ -1855,7 +1865,7 @@ core_surface_inventory: fn(root: String, module_paths: [String:[String]], fixed_
     ^sorted_pairs: fixed_pairs.copy()
     sorted_pairs.sort()
     loop at in 0..<collections.len() { collections[at].methods.sort() }
-    order: collated([loop entry in collections { entry.type_name }])
+    order: collated([loop entry in collections { entry.type_name.copy() }])
     ^ordered: [Collection]{}
     loop type_name in order {
         loop entry in collections {
@@ -2373,7 +2383,7 @@ build_rows: fn(root: String, names: Synonyms, modules: [ModuleFact], inventory: 
             rows.push(row_for_collection(entry, method, surfaces, member_keys(names, side, container, method), qualifier_base(method, side_members(side, container)), fixtures))
         }
     }
-    order: collated([loop row in rows { row.id }])
+    order: collated([loop row in rows { row.id.copy() }])
     ^position: [String:Int]{}
     loop (at, row) in rows { position[row.id] = at }
     sorted: [loop id in order { rows[position.get(id) ?? 0].copy() }]
@@ -2877,7 +2887,7 @@ source_files: fn(root: String, bindings: [Binding]) -[FS]> Dyn LedgerError! {
         "Tests/UI/yield_type_mismatch.stderr",
         "Tests/UI/arg_label_missing.stderr",
     }) { paths.push(path) }
-    loop entry in SURFACE_FILES { paths.push(entry.path) }
+    loop entry in SURFACE_FILES { paths.push(entry.path.copy()) }
     ^out: [Dyn]{}
     loop path in paths {
         source: read_source(root, path) !! return Err(err)
@@ -2924,13 +2934,14 @@ cell: fn(record: [String:String], name: String) -> String {
 // adapter_stem mapping. This is only a path lookup; scoring stays in the
 // runner named by the frozen contract below.
 agent_adapter_stem: fn(task_id: String) -> String LedgerError! {
-    if task_id == "repository-marker-scan" || task_id == "repository-marker-scan-empty" {
-        return Ok("repository_marker_scan")
+    if task_id == {
+        "repository-marker-scan" | "repository-marker-scan-empty" -> return Ok("repository_marker_scan")
+        "repository-semantic-inspection" -> return Ok("repository_semantic_inspection")
+        "repository-semantic-edit" -> return Ok("repository_semantic_edit")
+        "git-diff-review" | "git-diff-empty" -> return Ok("git_diff_review")
+        "build-test-failure-recovery" -> return Ok("build_test_recovery")
+        else -> {}
     }
-    if task_id == "repository-semantic-inspection" { return Ok("repository_semantic_inspection") }
-    if task_id == "repository-semantic-edit" { return Ok("repository_semantic_edit") }
-    if task_id == "git-diff-review" || task_id == "git-diff-empty" { return Ok("git_diff_review") }
-    if task_id == "build-test-failure-recovery" { return Ok("build_test_recovery") }
     if task_id.starts_with("incident-report-") { return Ok("incident_report") }
     if task_id.starts_with("structured-data-") { return Ok("structured_data") }
     if task_id.starts_with("database-") { return Ok("database_access") }
@@ -2939,19 +2950,25 @@ agent_adapter_stem: fn(task_id: String) -> String LedgerError! {
     if task_id.starts_with("mcp-environment-") { return Ok("mcp_resource") }
     if task_id.starts_with("interactive-terminal-") { return Ok("interactive_terminal") }
     if task_id.starts_with("service-lifecycle-") { return Ok("service_lifecycle") }
-    if task_id == "browser-automation-preflight" { return Ok("browser_automation_preflight") }
-    if task_id == "desktop-interaction-focus" { return Ok("desktop_interaction_focus") }
-    if task_id == "document-markdown-inspection" { return Ok("document_markdown_inspection") }
-    if task_id == "media-asset-inventory" { return Ok("media_asset_inventory") }
+    if task_id == {
+        "browser-automation-preflight" -> return Ok("browser_automation_preflight")
+        "desktop-interaction-focus" -> return Ok("desktop_interaction_focus")
+        "document-markdown-inspection" -> return Ok("document_markdown_inspection")
+        "media-asset-inventory" -> return Ok("media_asset_inventory")
+        else -> {}
+    }
     Err(fail("frozen Core API fixture has no adapter stem: {task_id}"))
 }
 
 // The adapter file suffix the corpus runner gives each adapter; "" for none.
 adapter_suffix: fn(adapter: String) -> String {
-    if adapter == "jet" { return "jet" }
-    if adapter == "bash" { return "bash" }
-    if adapter == "python" { return "py" }
-    if adapter == "node" { return "mjs" }
+    if adapter == {
+        "jet" -> return "jet"
+        "bash" -> return "bash"
+        "python" -> return "py"
+        "node" -> return "mjs"
+        else -> {}
+    }
     ""
 }
 
@@ -3077,7 +3094,6 @@ without_trailing_newlines: fn(value: String) -> String {
         if !out.ends_with("\n") { return out }
         out = out.removesuffix("\n")
     }
-    Dyn.Null
 }
 
 core_api_fixture_contract: fn(root: String) -[FS]> Dyn LedgerError! {
@@ -4502,53 +4518,56 @@ validate_fresh_review: fn(root: String, ledger: Dyn, workflows: [Dyn]) -[FS]> In
     gate: field(ledger, "coreApiGate")
     review: field(gate, "freshReview")
     loop name in text_items(field(review, "checks")) {
-        if name == "workflow-closure" {
-            ^row_ids: [String:Bool]{}
-            loop row in items(field(ledger, "rows")) { row_ids[text_field(row, "id")] = true }
-            ^workflow_ids: [String:Bool]{}
-            loop workflow in workflows {
-                id: text_field(workflow, "id")
-                if !is_object(workflow) || !non_empty(field(workflow, "id")) || workflow_ids.get(id) != None || row_ids.get(id) == None || !text_is(workflow, "task", "core-api/{id}") || !truthy(field(workflow, "input")) || !text_is(field(workflow, "input"), "row", id) {
+        if name == {
+            "workflow-closure" -> {
+                ^row_ids: [String:Bool]{}
+                loop row in items(field(ledger, "rows")) { row_ids[text_field(row, "id")] = true }
+                ^workflow_ids: [String:Bool]{}
+                loop workflow in workflows {
+                    id: text_field(workflow, "id")
+                    if !is_object(workflow) || !non_empty(field(workflow, "id")) || workflow_ids.get(id) != None || row_ids.get(id) == None || !text_is(workflow, "task", "core-api/{id}") || !truthy(field(workflow, "input")) || !text_is(field(workflow, "input"), "row", id) {
+                        return Err(fail("fresh Core API review found workflow-closure drift"))
+                    }
+                    workflow_ids[id] = true
+                }
+                if workflow_ids.len() != row_ids.len() {
                     return Err(fail("fresh Core API review found workflow-closure drift"))
                 }
-                workflow_ids[id] = true
+                skip
             }
-            if workflow_ids.len() != row_ids.len() {
-                return Err(fail("fresh Core API review found workflow-closure drift"))
-            }
-            skip
-        }
-        if name == "construct-classifications" {
-            loop workflow in workflows {
-                evidence: field(workflow, "evidence")
-                if !text_is(evidence, "status", "measured") { skip }
-                loop construct in items(field(evidence, "extraConstructs")) {
-                    if !is_object(construct) || !EVIDENCE_CLASSIFICATIONS.contains(text_field(construct, "classification")) || text_is(construct, "classification", "incidental-ceremony") || no_benefit(construct) {
-                        return Err(fail("fresh Core API review found construct-classification drift: {text_field(workflow, "id")}"))
+            "construct-classifications" -> {
+                loop workflow in workflows {
+                    evidence: field(workflow, "evidence")
+                    if !text_is(evidence, "status", "measured") { skip }
+                    loop construct in items(field(evidence, "extraConstructs")) {
+                        if !is_object(construct) || !EVIDENCE_CLASSIFICATIONS.contains(text_field(construct, "classification")) || text_is(construct, "classification", "incidental-ceremony") || no_benefit(construct) {
+                            return Err(fail("fresh Core API review found construct-classification drift: {text_field(workflow, "id")}"))
+                        }
                     }
                 }
+                skip
             }
-            skip
-        }
-        if name == "reasoning-evidence" {
-            loop workflow in workflows {
-                evidence: field(workflow, "evidence")
-                if !text_is(evidence, "status", "measured") { skip }
-                burden: field(evidence, "reasoningBurden")
-                status: text_field(burden, "status")
-                if !truthy(burden) || (status != "better" && status != "equal" && status != "worse") || !non_empty(field(burden, "evidence")) || (status == "worse" && !bool_is(field(evidence, "jetWin"), "compensates", true)) {
-                    return Err(fail("fresh Core API review found reasoning-evidence drift: {text_field(workflow, "id")}"))
+            "reasoning-evidence" -> {
+                loop workflow in workflows {
+                    evidence: field(workflow, "evidence")
+                    if !text_is(evidence, "status", "measured") { skip }
+                    burden: field(evidence, "reasoningBurden")
+                    status: text_field(burden, "status")
+                    if !truthy(burden) || (status != "better" && status != "equal" && status != "worse") || !non_empty(field(burden, "evidence")) || (status == "worse" && !bool_is(field(evidence, "jetWin"), "compensates", true)) {
+                        return Err(fail("fresh Core API review found reasoning-evidence drift: {text_field(workflow, "id")}"))
+                    }
                 }
+                skip
             }
-            skip
-        }
-        if name == "syntax-coverage" {
-            validate_core_api_syntax_coverage(root) !! return Err(err)
-            skip
-        }
-        if name == "fixture-selection" {
-            validate_core_api_fixture_execution(root, field(gate, "fixtureContract")) !! return Err(err)
-            skip
+            "syntax-coverage" -> {
+                validate_core_api_syntax_coverage(root) !! return Err(err)
+                skip
+            }
+            "fixture-selection" -> {
+                validate_core_api_fixture_execution(root, field(gate, "fixtureContract")) !! return Err(err)
+                skip
+            }
+            else -> {}
         }
         return Err(fail("fresh Core API review names an unknown check: {name}"))
     }
@@ -4938,33 +4957,36 @@ validate_owners: fn(ledger: Dyn, board: Board) -> Int LedgerError! {
         number: int_of(field(cluster, "ownerCard")) ?? -1
         card: if board.readable && number >= 0 { board_card(board, number) } else { None }
         state: text_field(cluster, "ownerState")
-        if state == "live" {
-            if !board.readable {
-                return Err(fail("cluster claims a live owner but no board is readable: {container}"))
-            }
-            if card == .Val(found) {
-                if found.phase == "done" {
-                    return Err(fail("stale owner: {container} names closed card #{owner}"))
+        if state == {
+            "live" -> {
+                if !board.readable {
+                    return Err(fail("cluster claims a live owner but no board is readable: {container}"))
                 }
-            } else { return Err(fail("stale owner: {container} names missing card #{owner}")) }
-        }
-        // A closed cluster is a dead owner holding real losses. It was reported
-        // and never checked, so the card could be reopened, renumbered or deleted
-        // and the ledger would keep pointing at it.
-        if state == "closed" {
-            if !board.readable {
-                return Err(fail("cluster names a closed owner but no board is readable: {container}"))
+                if card == .Val(found) {
+                    if found.phase == "done" {
+                        return Err(fail("stale owner: {container} names closed card #{owner}"))
+                    }
+                } else { return Err(fail("stale owner: {container} names missing card #{owner}")) }
             }
-            if card == .Val(found) {
-                if found.phase != "done" {
-                    return Err(fail("stale owner: {container} reports card #{owner} as closed, but the board has it in {found.phase}"))
+            // A closed cluster is a dead owner holding real losses. It was reported
+            // and never checked, so the card could be reopened, renumbered or deleted
+            // and the ledger would keep pointing at it.
+            "closed" -> {
+                if !board.readable {
+                    return Err(fail("cluster names a closed owner but no board is readable: {container}"))
                 }
-            } else {
-                return Err(fail("stale owner: {container} reports closed card #{owner}, which is not on the board"))
+                if card == .Val(found) {
+                    if found.phase != "done" {
+                        return Err(fail("stale owner: {container} reports card #{owner} as closed, but the board has it in {found.phase}"))
+                    }
+                } else {
+                    return Err(fail("stale owner: {container} reports closed card #{owner}, which is not on the board"))
+                }
+                if int_is(cluster, "lossCount", 0) {
+                    return Err(fail("cluster {container} reports a closed owner with no losses"))
+                }
             }
-            if int_is(cluster, "lossCount", 0) {
-                return Err(fail("cluster {container} reports a closed owner with no losses"))
-            }
+            else -> {}
         }
         if state == "needs_card" && (!has_field(cluster, "ownerCard") || field(cluster, "ownerCard") != .Null) {
             return Err(fail("cluster {container} both names card #{owner} and claims to need one"))
@@ -5172,8 +5194,11 @@ edited: fn(value: Dyn, path: [String], kind: String, new_value: Dyn) -> Dyn {
     if path.len() == 0 {
         if kind == "set" { return new_value.copy() }
         ^list: items(value)
-        if kind == "pop" { _: list.pop() }
-        if kind == "push" { list.push(new_value.copy()) }
+        if kind == {
+            "pop" -> _: list.pop()
+            "push" -> list.push(new_value.copy())
+            else -> {}
+        }
         return Dyn.Array(list)
     }
     step: path[0]

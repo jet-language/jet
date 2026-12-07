@@ -298,7 +298,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
             return jet_driver_compiler_check_failure(load, JetDriverStage.Load, Val("an authorized source unit collides with the pinned compiler-owned Prelude effect source"))
         }
     }
-    load.generated_source_files.push(SourceFile{id: source_file_id(canonical.source_file), path: canonical.source_file, source: input.request.canonical_effects.source.copy()})
+    load.generated_source_files.push(SourceFile{id: source_file_id(canonical.source_file), path: canonical.source_file.copy(), source: input.request.canonical_effects.source.copy()})
     providers: jet_driver_assemble_foreign_providers(input.request.authorized_sources, ^load, jet_driver_host_is_windows(input.request))
     if (!load.complete || jet_driver_has_errors(load.diagnostics)) && !parse_only {
         return jet_driver_compiler_check_failure(load, JetDriverStage.Load, None)
@@ -370,7 +370,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
             if module_text(load.module_table, registration_inputs[index].module_identity) == row.module_identity {
                 registration_inputs[index].expand_binding_names.push("{row.name}")
                 if row.value == .Val(value) {
-                    registration_inputs[index].expanded_items.push(NamedCtValue{name: row.name, value: value})
+                    registration_inputs[index].expanded_items.push(NamedCtValue{name: row.name.copy(), value: value})
                 }
                 break
             }
@@ -395,11 +395,11 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
         jet_driver_build_facts(load, input.request, target),
         false,
         input.request.compiler_threads,
-        compilation_names: Val(loaded_names.move()),
+        compilation_names: ^^loaded_names,
     )!
     if input.retain_projection { registration.retain_programs = true }
     registration.plugin_facts = plugin_facts
-    registration.entry_run_module = load.entry_run_module
+    registration.entry_run_module = load.entry_run_module.copy()
     if input.request.mode == JetDriverCompileMode.Test {
         registration.test_mode = true
         sema_trait_laws_add(^td, ^registration)
@@ -447,7 +447,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
     }
     // Body/comptime stage callees read the complete load while appending
     // diagnostics, so this existing stage boundary travels beside the load.
-    ^stage_diagnostics: load.diagnostics
+    ^stage_diagnostics: load.diagnostics.copy()
     load.diagnostics = [Diagnostic]{}
     // The run owns this same graph and hands it back on every exit.
     declared_modules: stage.modules.move()
@@ -469,7 +469,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
         ^core_cache,
     )!
     jet_driver_comptime_return_declared(^stage, ^run)
-    load.diagnostics = stage_diagnostics
+    load.diagnostics = stage_diagnostics.copy()
     finished_registration: run.graph.move()
     run.graph = None
     partial_registration: run.partial_graph.move()
@@ -506,7 +506,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
     schema_check: jet_driver_check_schema_migrations(input.request, registration, graph, input.retain_projection)
     registration = schema_check.registration.move()
     loop diagnostic in schema_check.diagnostics { load.diagnostics.push(diagnostic) }
-    stage_diagnostics = load.diagnostics
+    stage_diagnostics = load.diagnostics.copy()
     load.diagnostics = [Diagnostic]{}
     ^body_run: jet_driver_orchestrate_comptime_bodies(
         registration,
@@ -536,7 +536,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
         return jet_driver_compiler_check_failure(load, JetDriverStage.Check, body_run.internal_problem)
     }
     graph = body_run.graph.move()
-    stage_diagnostics = load.diagnostics
+    stage_diagnostics = load.diagnostics.copy()
     load.diagnostics = [Diagnostic]{}
     ^validation: jet_driver_validate_dsl(
         registration,
@@ -570,7 +570,7 @@ jet_driver_compiler_check: fn(input: JetDriverCompilerCheckInput) -> JetDriverCo
     ^validated_functions: validation.functions.move()
     validation.functions = [SemaComptimeFunctionResult]{}
     // The settled round's hooks (SettledHooks.jet), as a compile runs them.
-    stage_diagnostics = load.diagnostics
+    stage_diagnostics = load.diagnostics.copy()
     load.diagnostics = [Diagnostic]{}
     settled: jet_driver_settled_hooks(registration, ^graph, ^validated_values, ^validated_functions, input.request, ^stage_diagnostics, ^core_cache)!
     load.diagnostics = stage_diagnostics

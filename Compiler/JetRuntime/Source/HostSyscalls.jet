@@ -1,0 +1,1371 @@
+// The runtime's counted system calls: `host_sys_<name>` makes Linux syscall
+// <name> through JetBackend OS/Linux.jet's typed `os_<name>_i64`, which
+// holds that syscall's only `#Unsafe` region and states its contract once.
+// The wrapper adds only what the runtime keeps around a call it makes for
+// the program: under `jet perf run` it counts the call at its calling stack
+// before it enters the kernel, so a successful execve, which never returns,
+// counts too, then times it (PerfSamples.jet perf_syscall_row,
+// perf_syscall_now, perf_syscall_spent); otherwise that is one load and
+// branch. host_write_line counts its writev the same way. Perf's report
+// leaves out every `host_sys_` frame as the counting's own (JetCLI
+// SourceSampling.jet jet_cli_perf_system_stack). Each returns the kernel's
+// result: a value, or `-errno` in -4095..-1.
+//
+// A few calls go straight to `os_<name>_i64`, uncounted, each with its
+// reason at its site: perf's and Observe's own, which are not the
+// program's; the code only a signal handler runs; the thread block's own GS
+// changes, before which the clock words a count reads are not this
+// thread's; and the fatal reports whose GS may be broken. So do the memory
+// family (mmap, mprotect, munmap, mremap, madvise), which the memory audit
+// reads at the raw call, and the other JetBackend leaves, which borrow stack
+// words (signal actions, stat facts, ioctl words, clone). Helpers that a
+// signal handler shares with other code (thread_tid, futex, write_all, the
+// stdout flush) count: a count is safe in a handler that interrupts another
+// count. A count allocates nothing and takes no lock. It reads the caller's
+// frames for its key and claims its row with a CAS; a handler that finds the
+// row it interrupted mid-claim only adds to its count. It reads the vDSO
+// clock into a word pair of this thread's own per nesting depth and adds the
+// time atomically. Neither the clock read nor the frame walk runs program
+// code (JetIR BuildLibrary.jet IR_STOP_LEAF_CODE): the count stops no more
+// than the raw call.
+
+// The perf row that counts syscall `number` from this calling stack; 0,
+// counting and timing nothing, outside `jet perf run`.
+host_sys_count: fn(number: I64) -> I64 {
+    table: perf_system
+    if (table == I64{0}) { return I64{0} }
+    perf_syscall_row(table, number)
+}
+
+// The clock a counted call's time starts from; 0, timing nothing, with no
+// row.
+host_sys_count_began: fn(row: I64) -> I64 {
+    if (row == I64{0}) { return I64{0} }
+    perf_syscall_now()
+}
+
+// read(2): at most `count` bytes of `fd` into the caller's buffer at
+// `buffer`.
+host_sys_read: fn(fd: I64, buffer: I64, count: I64) -> I64 {
+    row: host_sys_count(I64{0})
+    began: host_sys_count_began(row)
+    result: os_read_i64(fd, buffer, count)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// write(2): at most `count` bytes of the caller's buffer at `buffer` to `fd`.
+host_sys_write: fn(fd: I64, buffer: I64, count: I64) -> I64 {
+    row: host_sys_count(I64{1})
+    began: host_sys_count_began(row)
+    result: os_write_i64(fd, buffer, count)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// open(2) of the NUL-terminated path at `path`.
+host_sys_open: fn(path: I64, flags: I64, mode: I64) -> I64 {
+    row: host_sys_count(I64{2})
+    began: host_sys_count_began(row)
+    result: os_open_i64(path, flags, mode)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// close(2) of `fd`.
+host_sys_close: fn(fd: I64) -> I64 {
+    row: host_sys_count(I64{3})
+    began: host_sys_count_began(row)
+    result: os_close_i64(fd)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// openat(2) of the NUL-terminated path at `path`, relative to `directory`
+// (-100: the working directory).
+host_sys_openat: fn(directory: I64, path: I64, flags: I64, mode: I64) -> I64 {
+    row: host_sys_count(I64{257})
+    began: host_sys_count_began(row)
+    result: os_openat_i64(directory, path, flags, mode)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// ioctl(2) `request` on `fd`, with the word or the caller's buffer `arg`.
+host_sys_ioctl: fn(fd: I64, request: I64, arg: I64) -> I64 {
+    row: host_sys_count(I64{16})
+    began: host_sys_count_began(row)
+    result: os_ioctl_i64(fd, request, arg)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// sched_yield(2): this thread gives up the CPU.
+host_sys_sched_yield: fn() -> I64 {
+    row: host_sys_count(I64{24})
+    began: host_sys_count_began(row)
+    result: os_sched_yield_i64()
+    perf_syscall_spent(row, began)
+    result
+}
+
+// pause(2): this thread sleeps until a signal arrives.
+host_sys_pause: fn() -> I64 {
+    row: host_sys_count(I64{34})
+    began: host_sys_count_began(row)
+    result: os_pause_i64()
+    perf_syscall_spent(row, began)
+    result
+}
+
+// getpid(2): this process's id.
+host_sys_getpid: fn() -> I64 {
+    row: host_sys_count(I64{39})
+    began: host_sys_count_began(row)
+    result: os_getpid_i64()
+    perf_syscall_spent(row, began)
+    result
+}
+
+// socket(2): a new descriptor.
+host_sys_socket: fn(domain: I64, kind: I64, protocol: I64) -> I64 {
+    row: host_sys_count(I64{41})
+    began: host_sys_count_began(row)
+    result: os_socket_i64(domain, kind, protocol)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// fork(2): the child's id here, 0 in the child.
+host_sys_fork: fn() -> I64 {
+    row: host_sys_count(I64{57})
+    began: host_sys_count_began(row)
+    result: os_fork_i64()
+    perf_syscall_spent(row, began)
+    result
+}
+
+// execve(2) of the NUL-terminated path with NULL-ended argument and environment arrays; returns only on failure.
+host_sys_execve: fn(path: I64, argv: I64, envp: I64) -> I64 {
+    row: host_sys_count(I64{59})
+    began: host_sys_count_began(row)
+    result: os_execve_i64(path, argv, envp)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// wait4(2): a child's status at `status` and usage at `rusage`, each when non-zero.
+host_sys_wait4: fn(pid: I64, status: I64, options: I64, rusage: I64) -> I64 {
+    row: host_sys_count(I64{61})
+    began: host_sys_count_began(row)
+    result: os_wait4_i64(pid, status, options, rusage)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// kill(2): `signal` to process `pid`.
+host_sys_kill: fn(pid: I64, signal: I64) -> I64 {
+    row: host_sys_count(I64{62})
+    began: host_sys_count_began(row)
+    result: os_kill_i64(pid, signal)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// umask(2): the old file mode creation mask.
+host_sys_umask: fn(mask: I64) -> I64 {
+    row: host_sys_count(I64{95})
+    began: host_sys_count_began(row)
+    result: os_umask_i64(mask)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// getrlimit(2): `resource`'s two-word limit at `limit`.
+host_sys_getrlimit: fn(resource: I64, limit: I64) -> I64 {
+    row: host_sys_count(I64{97})
+    began: host_sys_count_began(row)
+    result: os_getrlimit_i64(resource, limit)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// getrusage(2): a struct rusage at `usage`.
+host_sys_getrusage: fn(who: I64, usage: I64) -> I64 {
+    row: host_sys_count(I64{98})
+    began: host_sys_count_began(row)
+    result: os_getrusage_i64(who, usage)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// sysinfo(2): a struct sysinfo at `info`.
+host_sys_sysinfo: fn(info: I64) -> I64 {
+    row: host_sys_count(I64{99})
+    began: host_sys_count_began(row)
+    result: os_sysinfo_i64(info)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// getuid(2): the real user id.
+host_sys_getuid: fn() -> I64 {
+    row: host_sys_count(I64{102})
+    began: host_sys_count_began(row)
+    result: os_getuid_i64()
+    perf_syscall_spent(row, began)
+    result
+}
+
+// getgid(2): the real group id.
+host_sys_getgid: fn() -> I64 {
+    row: host_sys_count(I64{104})
+    began: host_sys_count_began(row)
+    result: os_getgid_i64()
+    perf_syscall_spent(row, began)
+    result
+}
+
+// geteuid(2): the effective user id.
+host_sys_geteuid: fn() -> I64 {
+    row: host_sys_count(I64{107})
+    began: host_sys_count_began(row)
+    result: os_geteuid_i64()
+    perf_syscall_spent(row, began)
+    result
+}
+
+// getegid(2): the effective group id.
+host_sys_getegid: fn() -> I64 {
+    row: host_sys_count(I64{108})
+    began: host_sys_count_began(row)
+    result: os_getegid_i64()
+    perf_syscall_spent(row, began)
+    result
+}
+
+// setpgid(2): process `pid` into process group `group`.
+host_sys_setpgid: fn(pid: I64, group: I64) -> I64 {
+    row: host_sys_count(I64{109})
+    began: host_sys_count_began(row)
+    result: os_setpgid_i64(pid, group)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// getppid(2): the parent's id.
+host_sys_getppid: fn() -> I64 {
+    row: host_sys_count(I64{110})
+    began: host_sys_count_began(row)
+    result: os_getppid_i64()
+    perf_syscall_spent(row, began)
+    result
+}
+
+// getpgrp(2): this process's group id.
+host_sys_getpgrp: fn() -> I64 {
+    row: host_sys_count(I64{111})
+    began: host_sys_count_began(row)
+    result: os_getpgrp_i64()
+    perf_syscall_spent(row, began)
+    result
+}
+
+// setsid(2): this process leads a new session.
+host_sys_setsid: fn() -> I64 {
+    row: host_sys_count(I64{112})
+    began: host_sys_count_began(row)
+    result: os_setsid_i64()
+    perf_syscall_spent(row, began)
+    result
+}
+
+// getgroups(2): at most `size` 32-bit group ids at `list`.
+host_sys_getgroups: fn(size: I64, list: I64) -> I64 {
+    row: host_sys_count(I64{115})
+    began: host_sys_count_began(row)
+    result: os_getgroups_i64(size, list)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// getresuid(2): one 32-bit user id at each word.
+host_sys_getresuid: fn(real: I64, effective: I64, saved: I64) -> I64 {
+    row: host_sys_count(I64{118})
+    began: host_sys_count_began(row)
+    result: os_getresuid_i64(real, effective, saved)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// getresgid(2): one 32-bit group id at each word.
+host_sys_getresgid: fn(real: I64, effective: I64, saved: I64) -> I64 {
+    row: host_sys_count(I64{120})
+    began: host_sys_count_began(row)
+    result: os_getresgid_i64(real, effective, saved)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// getpgid(2): process `pid`'s group id.
+host_sys_getpgid: fn(pid: I64) -> I64 {
+    row: host_sys_count(I64{121})
+    began: host_sys_count_began(row)
+    result: os_getpgid_i64(pid)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// getsid(2): process `pid`'s session id.
+host_sys_getsid: fn(pid: I64) -> I64 {
+    row: host_sys_count(I64{124})
+    began: host_sys_count_began(row)
+    result: os_getsid_i64(pid)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// sigaltstack(2): installs the stack_t at `stack` and stores the old one at `old`, each when non-zero.
+host_sys_sigaltstack: fn(stack: I64, old: I64) -> I64 {
+    row: host_sys_count(I64{131})
+    began: host_sys_count_began(row)
+    result: os_sigaltstack_i64(stack, old)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// prctl(2) `option` with its word arguments.
+host_sys_prctl: fn(option: I64, a2: I64, a3: I64, a4: I64, a5: I64) -> I64 {
+    row: host_sys_count(I64{157})
+    began: host_sys_count_began(row)
+    result: os_prctl_i64(option, a2, a3, a4, a5)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// mount(2) of the NUL-terminated `source` at `target`, of file system `kind`, with `data_value` options.
+host_sys_mount: fn(source: I64, target: I64, kind: I64, flags: I64, data_value: I64) -> I64 {
+    row: host_sys_count(I64{165})
+    began: host_sys_count_began(row)
+    result: os_mount_i64(source, target, kind, flags, data_value)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// gettid(2): this thread's id.
+host_sys_gettid: fn() -> I64 {
+    row: host_sys_count(I64{186})
+    began: host_sys_count_began(row)
+    result: os_gettid_i64()
+    perf_syscall_spent(row, began)
+    result
+}
+
+// sched_setaffinity(2): `size` bytes of CPU mask from `mask`.
+host_sys_sched_setaffinity: fn(pid: I64, size: I64, mask: I64) -> I64 {
+    row: host_sys_count(I64{203})
+    began: host_sys_count_began(row)
+    result: os_sched_setaffinity_i64(pid, size, mask)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// sched_getaffinity(2): at most `size` bytes of CPU mask into `mask`.
+host_sys_sched_getaffinity: fn(pid: I64, size: I64, mask: I64) -> I64 {
+    row: host_sys_count(I64{204})
+    began: host_sys_count_began(row)
+    result: os_sched_getaffinity_i64(pid, size, mask)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// exit_group(2): ends every thread of this process; never returns.
+host_sys_exit_group: fn(status: I64) -> I64 {
+    row: host_sys_count(I64{231})
+    began: host_sys_count_began(row)
+    result: os_exit_group_i64(status)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// tgkill(2): `signal` to thread `tid` of thread group `tgid`.
+host_sys_tgkill: fn(tgid: I64, tid: I64, signal: I64) -> I64 {
+    row: host_sys_count(I64{234})
+    began: host_sys_count_began(row)
+    result: os_tgkill_i64(tgid, tid, signal)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// unshare(2): this thread leaves the `flags` namespaces and contexts it shared.
+host_sys_unshare: fn(flags: I64) -> I64 {
+    row: host_sys_count(I64{272})
+    began: host_sys_count_began(row)
+    result: os_unshare_i64(flags)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// rt_sigaction(2) of the action (handler, flags, restorer, mask) by value; the old action lands at `old` when non-zero.
+host_sys_rt_sigaction: fn(signal: I64, handler: I64, flags: I64, restorer: I64, mask: I64, old: I64) -> I64 {
+    row: host_sys_count(I64{13})
+    began: host_sys_count_began(row)
+    result: os_rt_sigaction_i64(signal, handler, flags, restorer, mask, old)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// rt_sigprocmask(2) of the mask word `set`: the old mask word.
+host_sys_rt_sigprocmask: fn(how: I64, set: I64) -> I64 {
+    row: host_sys_count(I64{14})
+    began: host_sys_count_began(row)
+    result: os_rt_sigprocmask_i64(how, set)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// mprotect(2) of the caller's whole pages in `address .. address + bytes`: 0, or -errno.
+host_sys_mprotect: fn(address: I64, bytes: I64, protection: I64) -> I64 {
+    row: host_sys_count(I64{10})
+    began: host_sys_count_began(row)
+    result: os_mprotect_i64(address, bytes, protection)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// msync(2) of the caller's file mapping in `address .. address + bytes`: 0, or -errno.
+host_sys_msync: fn(address: I64, bytes: I64, flags: I64) -> I64 {
+    row: host_sys_count(I64{26})
+    began: host_sys_count_began(row)
+    result: os_msync_i64(address, bytes, flags)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// madvise(2) of the caller's pages in `address .. address + bytes`: 0, or -errno.
+host_sys_madvise: fn(address: I64, bytes: I64, advice: I64) -> I64 {
+    row: host_sys_count(I64{28})
+    began: host_sys_count_began(row)
+    result: os_madvise_i64(address, bytes, advice)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// mlock(2) of the caller's pages in `address .. address + bytes`: 0, or -errno.
+host_sys_mlock: fn(address: I64, bytes: I64) -> I64 {
+    row: host_sys_count(I64{149})
+    began: host_sys_count_began(row)
+    result: os_mlock_i64(address, bytes)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// mlockall(2) with `flags`: 0, or -errno.
+host_sys_mlockall: fn(flags: I64) -> I64 {
+    row: host_sys_count(I64{151})
+    began: host_sys_count_began(row)
+    result: os_mlockall_i64(flags)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// membarrier(2) `command`: its result, or -errno.
+host_sys_membarrier: fn(command: I64, flags: I64) -> I64 {
+    row: host_sys_count(I64{324})
+    began: host_sys_count_began(row)
+    result: os_membarrier_i64(command, flags)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// mmap(2), untracked as os_map_untracked_i64 is: the mapped address, or
+// -errno.
+host_sys_mmap: fn(address: I64, size: I64, protection: I64, flags: I64, fd: I64, offset: I64) -> I64 {
+    row: host_sys_count(I64{9})
+    began: host_sys_count_began(row)
+    result: os_map_untracked_i64(address, size, protection, flags, fd, offset)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// sendfile(2) of at most `count` bytes from `in_fd` to `out_fd`: the bytes moved, or -errno.
+host_sys_sendfile: fn(out_fd: I64, in_fd: I64, offset: I64, count: I64) -> I64 {
+    row: host_sys_count(I64{40})
+    began: host_sys_count_began(row)
+    result: os_sendfile_i64(out_fd, in_fd, offset, count)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// connect(2) of socket `fd` to the sockaddr at `address`: 0, or -errno.
+host_sys_connect: fn(fd: I64, address: I64, length: I64) -> I64 {
+    row: host_sys_count(I64{42})
+    began: host_sys_count_began(row)
+    result: os_connect_i64(fd, address, length)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// sendto(2) of `length` bytes at `buffer`: the bytes sent, or -errno.
+host_sys_sendto: fn(fd: I64, buffer: I64, length: I64, flags: I64, address: I64, address_length: I64) -> I64 {
+    row: host_sys_count(I64{44})
+    began: host_sys_count_began(row)
+    result: os_sendto_i64(fd, buffer, length, flags, address, address_length)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// recvfrom(2) into `length` bytes at `buffer`: the bytes received, or -errno.
+host_sys_recvfrom: fn(fd: I64, buffer: I64, length: I64, flags: I64, address: I64, address_length: I64) -> I64 {
+    row: host_sys_count(I64{45})
+    began: host_sys_count_began(row)
+    result: os_recvfrom_i64(fd, buffer, length, flags, address, address_length)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// sendmsg(2) of the msghdr at `message`: the bytes sent, or -errno.
+host_sys_sendmsg: fn(fd: I64, message: I64, flags: I64) -> I64 {
+    row: host_sys_count(I64{46})
+    began: host_sys_count_began(row)
+    result: os_sendmsg_i64(fd, message, flags)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// recvmsg(2) into the msghdr at `message`: the bytes received, or -errno.
+host_sys_recvmsg: fn(fd: I64, message: I64, flags: I64) -> I64 {
+    row: host_sys_count(I64{47})
+    began: host_sys_count_began(row)
+    result: os_recvmsg_i64(fd, message, flags)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// shutdown(2) of socket `fd`: 0, or -errno.
+host_sys_shutdown: fn(fd: I64, how: I64) -> I64 {
+    row: host_sys_count(I64{48})
+    began: host_sys_count_began(row)
+    result: os_shutdown_i64(fd, how)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// bind(2) of socket `fd` to the sockaddr at `address`: 0, or -errno.
+host_sys_bind: fn(fd: I64, address: I64, length: I64) -> I64 {
+    row: host_sys_count(I64{49})
+    began: host_sys_count_began(row)
+    result: os_bind_i64(fd, address, length)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// listen(2) on socket `fd`: 0, or -errno.
+host_sys_listen: fn(fd: I64, backlog: I64) -> I64 {
+    row: host_sys_count(I64{50})
+    began: host_sys_count_began(row)
+    result: os_listen_i64(fd, backlog)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// getsockname(2) of socket `fd` into `address`: 0, or -errno.
+host_sys_getsockname: fn(fd: I64, address: I64, length: I64) -> I64 {
+    row: host_sys_count(I64{51})
+    began: host_sys_count_began(row)
+    result: os_getsockname_i64(fd, address, length)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// getpeername(2) of socket `fd` into `address`: 0, or -errno.
+host_sys_getpeername: fn(fd: I64, address: I64, length: I64) -> I64 {
+    row: host_sys_count(I64{52})
+    began: host_sys_count_began(row)
+    result: os_getpeername_i64(fd, address, length)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// socketpair(2) into the two descriptor words at `sv`: 0, or -errno.
+host_sys_socketpair: fn(domain: I64, kind: I64, protocol: I64, sv: I64) -> I64 {
+    row: host_sys_count(I64{53})
+    began: host_sys_count_began(row)
+    result: os_socketpair_i64(domain, kind, protocol, sv)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// setsockopt(2) from `length` bytes at `value`: 0, or -errno.
+host_sys_setsockopt: fn(fd: I64, level: I64, option: I64, value: I64, length: I64) -> I64 {
+    row: host_sys_count(I64{54})
+    began: host_sys_count_began(row)
+    result: os_setsockopt_i64(fd, level, option, value, length)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// getsockopt(2) into `value`: 0, or -errno.
+host_sys_getsockopt: fn(fd: I64, level: I64, option: I64, value: I64, length: I64) -> I64 {
+    row: host_sys_count(I64{55})
+    began: host_sys_count_began(row)
+    result: os_getsockopt_i64(fd, level, option, value, length)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// accept4(2) on socket `fd`: the accepted descriptor, or -errno.
+host_sys_accept4: fn(fd: I64, address: I64, length: I64, flags: I64) -> I64 {
+    row: host_sys_count(I64{288})
+    began: host_sys_count_began(row)
+    result: os_accept4_i64(fd, address, length, flags)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// copy_file_range(2) of at most `count` bytes: the bytes copied, or -errno.
+host_sys_copy_file_range: fn(in_fd: I64, in_offset: I64, out_fd: I64, out_offset: I64, count: I64, flags: I64) -> I64 {
+    row: host_sys_count(I64{326})
+    began: host_sys_count_began(row)
+    result: os_copy_file_range_i64(in_fd, in_offset, out_fd, out_offset, count, flags)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// stat(2) of the path at `path` into `buffer`: 0, or -errno.
+host_sys_stat: fn(path: I64, buffer: I64) -> I64 {
+    row: host_sys_count(I64{4})
+    began: host_sys_count_began(row)
+    result: os_stat_i64(path, buffer)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// fstat(2) of descriptor `fd` into `buffer`: 0, or -errno.
+host_sys_fstat: fn(fd: I64, buffer: I64) -> I64 {
+    row: host_sys_count(I64{5})
+    began: host_sys_count_began(row)
+    result: os_fstat_i64(fd, buffer)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// lstat(2) of the path at `path` into `buffer`: 0, or -errno.
+host_sys_lstat: fn(path: I64, buffer: I64) -> I64 {
+    row: host_sys_count(I64{6})
+    began: host_sys_count_began(row)
+    result: os_lstat_i64(path, buffer)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// poll(2) over `count` pollfd records at `fds`: the ready count, or -errno.
+host_sys_poll: fn(fds: I64, count: I64, timeout: I64) -> I64 {
+    row: host_sys_count(I64{7})
+    began: host_sys_count_began(row)
+    result: os_poll_i64(fds, count, timeout)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// lseek(2) of descriptor `fd`: the new offset, or -errno.
+host_sys_lseek: fn(fd: I64, offset: I64, whence: I64) -> I64 {
+    row: host_sys_count(I64{8})
+    began: host_sys_count_began(row)
+    result: os_lseek_i64(fd, offset, whence)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// access(2) of the path at `path`: 0, or -errno.
+host_sys_access: fn(path: I64, mode: I64) -> I64 {
+    row: host_sys_count(I64{21})
+    began: host_sys_count_began(row)
+    result: os_access_i64(path, mode)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// pipe(2) into the two descriptor words at `fds`: 0, or -errno.
+host_sys_pipe: fn(fds: I64) -> I64 {
+    row: host_sys_count(I64{22})
+    began: host_sys_count_began(row)
+    result: os_pipe_i64(fds)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// nanosleep(2) for the timespec at `request`: 0, or -errno.
+host_sys_nanosleep: fn(request: I64, remaining: I64) -> I64 {
+    row: host_sys_count(I64{35})
+    began: host_sys_count_began(row)
+    result: os_nanosleep_i64(request, remaining)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// flock(2) of descriptor `fd`: 0, or -errno.
+host_sys_flock: fn(fd: I64, operation: I64) -> I64 {
+    row: host_sys_count(I64{73})
+    began: host_sys_count_began(row)
+    result: os_flock_i64(fd, operation)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// fsync(2) of descriptor `fd`: 0, or -errno.
+host_sys_fsync: fn(fd: I64) -> I64 {
+    row: host_sys_count(I64{74})
+    began: host_sys_count_began(row)
+    result: os_fsync_i64(fd)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// ftruncate(2) of descriptor `fd`: 0, or -errno.
+host_sys_ftruncate: fn(fd: I64, length: I64) -> I64 {
+    row: host_sys_count(I64{77})
+    began: host_sys_count_began(row)
+    result: os_ftruncate_i64(fd, length)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// chdir(2) to the path at `path`: 0, or -errno.
+host_sys_chdir: fn(path: I64) -> I64 {
+    row: host_sys_count(I64{80})
+    began: host_sys_count_began(row)
+    result: os_chdir_i64(path)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// fchdir(2) to descriptor `fd`: 0, or -errno.
+host_sys_fchdir: fn(fd: I64) -> I64 {
+    row: host_sys_count(I64{81})
+    began: host_sys_count_began(row)
+    result: os_fchdir_i64(fd)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// rename(2) of the path at `from` to the path at `to`: 0, or -errno.
+host_sys_rename: fn(from: I64, to: I64) -> I64 {
+    row: host_sys_count(I64{82})
+    began: host_sys_count_began(row)
+    result: os_rename_i64(from, to)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// mkdir(2) of the path at `path`: 0, or -errno.
+host_sys_mkdir: fn(path: I64, mode: I64) -> I64 {
+    row: host_sys_count(I64{83})
+    began: host_sys_count_began(row)
+    result: os_mkdir_i64(path, mode)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// rmdir(2) of the path at `path`: 0, or -errno.
+host_sys_rmdir: fn(path: I64) -> I64 {
+    row: host_sys_count(I64{84})
+    began: host_sys_count_began(row)
+    result: os_rmdir_i64(path)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// link(2) of the path at `from` as the path at `to`: 0, or -errno.
+host_sys_link: fn(from: I64, to: I64) -> I64 {
+    row: host_sys_count(I64{86})
+    began: host_sys_count_began(row)
+    result: os_link_i64(from, to)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// unlink(2) of the path at `path`: 0, or -errno.
+host_sys_unlink: fn(path: I64) -> I64 {
+    row: host_sys_count(I64{87})
+    began: host_sys_count_began(row)
+    result: os_unlink_i64(path)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// chmod(2) of the path at `path`: 0, or -errno.
+host_sys_chmod: fn(path: I64, mode: I64) -> I64 {
+    row: host_sys_count(I64{90})
+    began: host_sys_count_began(row)
+    result: os_chmod_i64(path, mode)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// fchmod(2) of descriptor `fd`: 0, or -errno.
+host_sys_fchmod: fn(fd: I64, mode: I64) -> I64 {
+    row: host_sys_count(I64{91})
+    began: host_sys_count_began(row)
+    result: os_fchmod_i64(fd, mode)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// chown(2) of the path at `path`: 0, or -errno.
+host_sys_chown: fn(path: I64, user: I64, group: I64) -> I64 {
+    row: host_sys_count(I64{92})
+    began: host_sys_count_began(row)
+    result: os_chown_i64(path, user, group)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// fchown(2) of descriptor `fd`: 0, or -errno.
+host_sys_fchown: fn(fd: I64, user: I64, group: I64) -> I64 {
+    row: host_sys_count(I64{93})
+    began: host_sys_count_began(row)
+    result: os_fchown_i64(fd, user, group)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// times(2) into `buffer`: the clock ticks since boot, or -errno.
+host_sys_times: fn(buffer: I64) -> I64 {
+    row: host_sys_count(I64{100})
+    began: host_sys_count_began(row)
+    result: os_times_i64(buffer)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// mknod(2) of the path at `path`: 0, or -errno.
+host_sys_mknod: fn(path: I64, mode: I64, device: I64) -> I64 {
+    row: host_sys_count(I64{133})
+    began: host_sys_count_began(row)
+    result: os_mknod_i64(path, mode, device)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// statfs(2) of the path at `path` into `buffer`: 0, or -errno.
+host_sys_statfs: fn(path: I64, buffer: I64) -> I64 {
+    row: host_sys_count(I64{137})
+    began: host_sys_count_began(row)
+    result: os_statfs_i64(path, buffer)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// fstatfs(2) of descriptor `fd` into `buffer`: 0, or -errno.
+host_sys_fstatfs: fn(fd: I64, buffer: I64) -> I64 {
+    row: host_sys_count(I64{138})
+    began: host_sys_count_began(row)
+    result: os_fstatfs_i64(fd, buffer)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// getpriority(2): 20 minus the nice value, or -errno.
+host_sys_getpriority: fn(which: I64, who: I64) -> I64 {
+    row: host_sys_count(I64{140})
+    began: host_sys_count_began(row)
+    result: os_getpriority_i64(which, who)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// setpriority(2): 0, or -errno.
+host_sys_setpriority: fn(which: I64, who: I64, priority: I64) -> I64 {
+    row: host_sys_count(I64{141})
+    began: host_sys_count_began(row)
+    result: os_setpriority_i64(which, who, priority)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// sched_getparam(2) into `param`: 0, or -errno.
+host_sys_sched_getparam: fn(pid: I64, param: I64) -> I64 {
+    row: host_sys_count(I64{143})
+    began: host_sys_count_began(row)
+    result: os_sched_getparam_i64(pid, param)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// sched_setscheduler(2) from `param`: 0, or -errno.
+host_sys_sched_setscheduler: fn(pid: I64, policy: I64, param: I64) -> I64 {
+    row: host_sys_count(I64{144})
+    began: host_sys_count_began(row)
+    result: os_sched_setscheduler_i64(pid, policy, param)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// sched_getscheduler(2): the policy, or -errno.
+host_sys_sched_getscheduler: fn(pid: I64) -> I64 {
+    row: host_sys_count(I64{145})
+    began: host_sys_count_began(row)
+    result: os_sched_getscheduler_i64(pid)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// sched_rr_get_interval(2) into `interval`: 0, or -errno.
+host_sys_sched_rr_get_interval: fn(pid: I64, interval_ptr: I64) -> I64 {
+    row: host_sys_count(I64{148})
+    began: host_sys_count_began(row)
+    result: os_sched_rr_get_interval_i64(pid, interval_ptr)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// setrlimit(2) from the rlimit at `limit`: 0, or -errno.
+host_sys_setrlimit: fn(resource: I64, limit: I64) -> I64 {
+    row: host_sys_count(I64{160})
+    began: host_sys_count_began(row)
+    result: os_setrlimit_i64(resource, limit)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// sync(2): 0.
+host_sys_sync: fn() -> I64 {
+    row: host_sys_count(I64{162})
+    began: host_sys_count_began(row)
+    result: os_sync_i64()
+    perf_syscall_spent(row, began)
+    result
+}
+
+// lsetxattr(2) on the path at `path`: 0, or -errno.
+host_sys_lsetxattr: fn(path: I64, name: I64, value: I64, size: I64, flags: I64) -> I64 {
+    row: host_sys_count(I64{189})
+    began: host_sys_count_began(row)
+    result: os_lsetxattr_i64(path, name, value, size, flags)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// lgetxattr(2) on the path at `path` into `value`: the value's length, or -errno.
+host_sys_lgetxattr: fn(path: I64, name: I64, value: I64, size: I64) -> I64 {
+    row: host_sys_count(I64{192})
+    began: host_sys_count_began(row)
+    result: os_lgetxattr_i64(path, name, value, size)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// llistxattr(2) of the path at `path` into `list`: the list's length, or -errno.
+host_sys_llistxattr: fn(path: I64, list: I64, size: I64) -> I64 {
+    row: host_sys_count(I64{195})
+    began: host_sys_count_began(row)
+    result: os_llistxattr_i64(path, list, size)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// getdents64(2) of directory `fd` into `buffer`: the bytes filled, or -errno.
+host_sys_getdents64: fn(fd: I64, buffer: I64, count: I64) -> I64 {
+    row: host_sys_count(I64{217})
+    began: host_sys_count_began(row)
+    result: os_getdents64_i64(fd, buffer, count)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// fadvise64(2) on descriptor `fd`: 0, or -errno.
+host_sys_fadvise64: fn(fd: I64, offset: I64, length: I64, advice: I64) -> I64 {
+    row: host_sys_count(I64{221})
+    began: host_sys_count_began(row)
+    result: os_fadvise64_i64(fd, offset, length, advice)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// timer_delete(2) of `timer`: 0, or -errno.
+host_sys_timer_delete: fn(timer: I64) -> I64 {
+    row: host_sys_count(I64{226})
+    began: host_sys_count_began(row)
+    result: os_timer_delete_i64(timer)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// clock_settime(2) from the timespec at `timespec`: 0, or -errno.
+host_sys_clock_settime: fn(clock: I64, timespec: I64) -> I64 {
+    row: host_sys_count(I64{227})
+    began: host_sys_count_began(row)
+    result: os_clock_settime_i64(clock, timespec)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// epoll_wait(2) into `count` events at `events`: the ready count, or -errno.
+host_sys_epoll_wait: fn(epfd: I64, events: I64, count: I64, timeout: I64) -> I64 {
+    row: host_sys_count(I64{232})
+    began: host_sys_count_began(row)
+    result: os_epoll_wait_i64(epfd, events, count, timeout)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// epoll_ctl(2) of descriptor `fd`: 0, or -errno.
+host_sys_epoll_ctl: fn(epfd: I64, operation: I64, fd: I64, epoll_event: I64) -> I64 {
+    row: host_sys_count(I64{233})
+    began: host_sys_count_began(row)
+    result: os_epoll_ctl_i64(epfd, operation, fd, epoll_event)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// ioprio_set(2): 0, or -errno.
+host_sys_ioprio_set: fn(which: I64, who: I64, priority: I64) -> I64 {
+    row: host_sys_count(I64{251})
+    began: host_sys_count_began(row)
+    result: os_ioprio_set_i64(which, who, priority)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// mkdirat(2) of the path at `path`: 0, or -errno.
+host_sys_mkdirat: fn(dirfd: I64, path: I64, mode: I64) -> I64 {
+    row: host_sys_count(I64{258})
+    began: host_sys_count_began(row)
+    result: os_mkdirat_i64(dirfd, path, mode)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// newfstatat(2) of the path at `path` into `buffer`: 0, or -errno.
+host_sys_newfstatat: fn(dirfd: I64, path: I64, buffer: I64, flags: I64) -> I64 {
+    row: host_sys_count(I64{262})
+    began: host_sys_count_began(row)
+    result: os_newfstatat_i64(dirfd, path, buffer, flags)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// unlinkat(2) of the path at `path`: 0, or -errno.
+host_sys_unlinkat: fn(dirfd: I64, path: I64, flags: I64) -> I64 {
+    row: host_sys_count(I64{263})
+    began: host_sys_count_began(row)
+    result: os_unlinkat_i64(dirfd, path, flags)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// renameat(2) of the path at `from` to the path at `to`: 0, or -errno.
+host_sys_renameat: fn(from_dirfd: I64, from: I64, to_dirfd: I64, to: I64) -> I64 {
+    row: host_sys_count(I64{264})
+    began: host_sys_count_began(row)
+    result: os_renameat_i64(from_dirfd, from, to_dirfd, to)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// linkat(2) of the path at `from` as the path at `to`: 0, or -errno.
+host_sys_linkat: fn(from_dirfd: I64, from: I64, to_dirfd: I64, to: I64, flags: I64) -> I64 {
+    row: host_sys_count(I64{265})
+    began: host_sys_count_began(row)
+    result: os_linkat_i64(from_dirfd, from, to_dirfd, to, flags)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// readlinkat(2) of the path at `path` into `buffer`: the target's length, or -errno.
+host_sys_readlinkat: fn(dirfd: I64, path: I64, buffer: I64, size: I64) -> I64 {
+    row: host_sys_count(I64{267})
+    began: host_sys_count_began(row)
+    result: os_readlinkat_i64(dirfd, path, buffer, size)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// faccessat(2) of the path at `path`: 0, or -errno.
+host_sys_faccessat: fn(dirfd: I64, path: I64, mode: I64) -> I64 {
+    row: host_sys_count(I64{269})
+    began: host_sys_count_began(row)
+    result: os_faccessat_i64(dirfd, path, mode)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// ppoll(2) over `count` pollfd records at `fds`: the ready count, or -errno.
+host_sys_ppoll: fn(fds: I64, count: I64, timeout: I64, mask: I64, mask_size: I64) -> I64 {
+    row: host_sys_count(I64{271})
+    began: host_sys_count_began(row)
+    result: os_ppoll_i64(fds, count, timeout, mask, mask_size)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// utimensat(2) of the path at `path`: 0, or -errno.
+host_sys_utimensat: fn(dirfd: I64, path: I64, times: I64, flags: I64) -> I64 {
+    row: host_sys_count(I64{280})
+    began: host_sys_count_began(row)
+    result: os_utimensat_i64(dirfd, path, times, flags)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// fallocate(2) on descriptor `fd`: 0, or -errno.
+host_sys_fallocate: fn(fd: I64, mode: I64, offset: I64, length: I64) -> I64 {
+    row: host_sys_count(I64{285})
+    began: host_sys_count_began(row)
+    result: os_fallocate_i64(fd, mode, offset, length)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// epoll_create1(2): the new descriptor, or -errno.
+host_sys_epoll_create1: fn(flags: I64) -> I64 {
+    row: host_sys_count(I64{291})
+    began: host_sys_count_began(row)
+    result: os_epoll_create1_i64(flags)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// pipe2(2) into the two descriptor words at `fds`: 0, or -errno.
+host_sys_pipe2: fn(fds: I64, flags: I64) -> I64 {
+    row: host_sys_count(I64{293})
+    began: host_sys_count_began(row)
+    result: os_pipe2_i64(fds, flags)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// prlimit64(2): 0, or -errno.
+host_sys_prlimit64: fn(pid: I64, resource: I64, limit: I64, old: I64) -> I64 {
+    row: host_sys_count(I64{302})
+    began: host_sys_count_began(row)
+    result: os_prlimit64_i64(pid, resource, limit, old)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// syncfs(2) of descriptor `fd`'s file system: 0, or -errno.
+host_sys_syncfs: fn(fd: I64) -> I64 {
+    row: host_sys_count(I64{306})
+    began: host_sys_count_began(row)
+    result: os_syncfs_i64(fd)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// kcmp(2): 0, 1, 2 or 3 for the order, or -errno.
+host_sys_kcmp: fn(first: I64, second: I64, kind: I64, first_index: I64, second_index: I64) -> I64 {
+    row: host_sys_count(I64{312})
+    began: host_sys_count_began(row)
+    result: os_kcmp_i64(first, second, kind, first_index, second_index)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// renameat2(2) of the path at `from` to the path at `to`: 0, or -errno.
+host_sys_renameat2: fn(from_dirfd: I64, from: I64, to_dirfd: I64, to: I64, flags: I64) -> I64 {
+    row: host_sys_count(I64{316})
+    began: host_sys_count_began(row)
+    result: os_renameat2_i64(from_dirfd, from, to_dirfd, to, flags)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// seccomp(2): 0, or -errno.
+host_sys_seccomp: fn(operation: I64, flags: I64, args: I64) -> I64 {
+    row: host_sys_count(I64{317})
+    began: host_sys_count_began(row)
+    result: os_seccomp_i64(operation, flags, args)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// getrandom(2) into `count` bytes at `buffer`: the bytes filled, or -errno.
+host_sys_getrandom: fn(buffer: I64, count: I64, flags: I64) -> I64 {
+    row: host_sys_count(I64{318})
+    began: host_sys_count_began(row)
+    result: os_getrandom_i64(buffer, count, flags)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// statx(2) of the path at `path` into `buffer`: 0, or -errno.
+host_sys_statx: fn(dirfd: I64, path: I64, flags: I64, mask: I64, buffer: I64) -> I64 {
+    row: host_sys_count(I64{332})
+    began: host_sys_count_began(row)
+    result: os_statx_i64(dirfd, path, flags, mask, buffer)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// pidfd_open(2) of `pid`: the new descriptor, or -errno.
+host_sys_pidfd_open: fn(pid: I64, flags: I64) -> I64 {
+    row: host_sys_count(I64{434})
+    began: host_sys_count_began(row)
+    result: os_pidfd_open_i64(pid, flags)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// openat2(2) of the path at `path`: the new descriptor, or -errno.
+host_sys_openat2: fn(dirfd: I64, path: I64, how: I64, size: I64) -> I64 {
+    row: host_sys_count(I64{437})
+    began: host_sys_count_began(row)
+    result: os_openat2_i64(dirfd, path, how, size)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// faccessat2(2) of the path at `path`: 0, or -errno.
+host_sys_faccessat2: fn(dirfd: I64, path: I64, mode: I64, flags: I64) -> I64 {
+    row: host_sys_count(I64{439})
+    began: host_sys_count_began(row)
+    result: os_faccessat2_i64(dirfd, path, mode, flags)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// pread64(2) of at most `count` bytes at `offset` into `buffer`: the bytes read, or -errno.
+host_sys_pread64: fn(fd: I64, buffer: I64, count: I64, offset: I64) -> I64 {
+    row: host_sys_count(I64{17})
+    began: host_sys_count_began(row)
+    result: os_pread64_i64(fd, buffer, count, offset)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// pwrite64(2) of `count` bytes at `buffer` to `offset`: the bytes written, or -errno.
+host_sys_pwrite64: fn(fd: I64, buffer: I64, count: I64, offset: I64) -> I64 {
+    row: host_sys_count(I64{18})
+    began: host_sys_count_began(row)
+    result: os_pwrite64_i64(fd, buffer, count, offset)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// dup2(2) of `oldfd` onto `newfd`: `newfd`, or -errno.
+host_sys_dup2: fn(oldfd: I64, newfd: I64) -> I64 {
+    row: host_sys_count(I64{33})
+    began: host_sys_count_began(row)
+    result: os_dup2_i64(oldfd, newfd)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// fcntl(2) of descriptor `fd`: the command's result, or -errno.
+host_sys_fcntl: fn(fd: I64, command: I64, arg: I64) -> I64 {
+    row: host_sys_count(I64{72})
+    began: host_sys_count_began(row)
+    result: os_fcntl_i64(fd, command, arg)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// getcwd(2) into `size` bytes at `buffer`: the path's length with its NUL, or -errno.
+host_sys_getcwd: fn(buffer: I64, size: I64) -> I64 {
+    row: host_sys_count(I64{79})
+    began: host_sys_count_began(row)
+    result: os_getcwd_i64(buffer, size)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// readlink(2) of the path at `path` into `buffer`: the target's length, or -errno.
+host_sys_readlink: fn(path: I64, buffer: I64, size: I64) -> I64 {
+    row: host_sys_count(I64{89})
+    began: host_sys_count_began(row)
+    result: os_readlink_i64(path, buffer, size)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// clock_gettime(2) of `clock` into the timespec at `timespec`: 0, or -errno.
+host_sys_clock_gettime: fn(clock: I64, timespec: I64) -> I64 {
+    row: host_sys_count(I64{228})
+    began: host_sys_count_began(row)
+    result: os_clock_gettime_i64(clock, timespec)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// futex(2) `operation` on the word at `address`: the operation's result, or -errno.
+host_sys_futex: fn(address: I64, operation: I64, value: I64, timeout: I64, address2: I64, value3: I64) -> I64 {
+    row: host_sys_count(I64{202})
+    began: host_sys_count_began(row)
+    result: os_futex_i64(address, operation, value, timeout, address2, value3)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// fdatasync(2) of descriptor `fd`: 0, or -errno.
+host_sys_fdatasync: fn(fd: I64) -> I64 {
+    row: host_sys_count(I64{75})
+    began: host_sys_count_began(row)
+    result: os_fdatasync_i64(fd)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// symlink(2) of a link at `path` holding `target`: 0, or -errno.
+host_sys_symlink: fn(target: I64, path: I64) -> I64 {
+    row: host_sys_count(I64{88})
+    began: host_sys_count_began(row)
+    result: os_symlink_i64(target, path)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// memfd_create(2) of the NUL-terminated `name`: a new descriptor, or -errno.
+host_sys_memfd_create: fn(name: I64, flags: I64) -> I64 {
+    row: host_sys_count(I64{319})
+    began: host_sys_count_began(row)
+    result: os_memfd_create_i64(name, flags)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// setuid(2) of this thread's user IDs to `uid`: 0, or -errno.
+host_sys_setuid: fn(uid: I64) -> I64 {
+    row: host_sys_count(I64{105})
+    began: host_sys_count_began(row)
+    result: os_setuid_i64(uid)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// setgid(2) of this thread's group IDs to `gid`: 0, or -errno.
+host_sys_setgid: fn(gid: I64) -> I64 {
+    row: host_sys_count(I64{106})
+    began: host_sys_count_began(row)
+    result: os_setgid_i64(gid)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// setgroups(2) of this thread's `count` supplementary group IDs at `list`: 0, or -errno.
+host_sys_setgroups: fn(count: I64, list: I64) -> I64 {
+    row: host_sys_count(I64{116})
+    began: host_sys_count_began(row)
+    result: os_setgroups_i64(count, list)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// setresuid(2) of this thread's real, effective and saved user IDs: 0, or -errno.
+host_sys_setresuid: fn(real: I64, effective: I64, saved: I64) -> I64 {
+    row: host_sys_count(I64{117})
+    began: host_sys_count_began(row)
+    result: os_setresuid_i64(real, effective, saved)
+    perf_syscall_spent(row, began)
+    result
+}
+
+// setresgid(2) of this thread's real, effective and saved group IDs: 0, or -errno.
+host_sys_setresgid: fn(real: I64, effective: I64, saved: I64) -> I64 {
+    row: host_sys_count(I64{119})
+    began: host_sys_count_began(row)
+    result: os_setresgid_i64(real, effective, saved)
+    perf_syscall_spent(row, began)
+    result
+}

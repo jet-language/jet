@@ -156,7 +156,7 @@ use {
         ast_stmt_unsafe,
         ast_stmt_val,
         ast_stmt_while,
-        ast_stmt_yield,
+        ast_stmt_emit,
         ast_lvalue,
         ast_list_owned,
         ast_view_owned,
@@ -400,6 +400,7 @@ semindex_callable_kind: fn(ast_names: NameTable, tables: ASTTables, function: Fu
             generic_parameters: Val(generic_names),
             generic_unavailable: None,
             receiver: semindex_receiver_access(ast_names, function.params),
+            requires_unsafe: function.is_unsafe,
         },
     }
 }
@@ -589,7 +590,7 @@ semindex_declarations: fn(modules: [JetDriverDocModule]) -> SemDeclarations {
             head: semindex_type_head(doc_module.ast_names, item) ?? skip
             if declared.has_key(head.name) { skip }
             semindex_group_add(^holders, head.name, position)
-            declared[head.name] = SemAnchor{module_path: doc_module.path.copy(), kind: head.kind, def_span: head.span, semantic_identity: None}
+            declared[head.name] = SemAnchor{module_path: doc_module.path.copy(), kind: head.kind.copy(), def_span: head.span.copy(), semantic_identity: None}
         }
         by_module.push(declared)
     }
@@ -1065,10 +1066,10 @@ semindex_stmt_head: fn(tables: ASTTables, stmt: StmtNode) -> {name: String, span
             span: transact_view.span
             {name: "Transact", span: span}
         }
-        .Yield -> {
-            yield_view: ast_stmt_yield(tables, stmt)
+        .Emit -> {
+            yield_view: ast_stmt_emit(tables, stmt)
             span: yield_view.span
-            {name: "Yield", span: span}
+            {name: "Emit", span: span}
         }
         .ScopeMember -> {
             scope_member_view: ast_stmt_scope_member(tables, stmt)
@@ -1528,8 +1529,8 @@ semindex_stmt: fn(stmt: StmtNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
             expr: expr_view.expr
             semindex_scalar("value", expr, ^db, ^ctx, modules)
         }
-        .Yield -> {
-            yield_view: ast_stmt_yield(ctx.tables, stmt)
+        .Emit -> {
+            yield_view: ast_stmt_emit(ctx.tables, stmt)
             expr: yield_view.value
             semindex_scalar("value", expr, ^db, ^ctx, modules)
         }
@@ -1718,7 +1719,7 @@ semindex_stmt: fn(stmt: StmtNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
         .ContextBlock -> {
             fields: ast_view_owned(ast_stmt_context_block(ctx.tables, stmt).fields)
             body: ast_view_owned(ast_stmt_context_block(ctx.tables, stmt).body)
-            values: [loop field in fields { field.value }]
+            values: [loop field in fields { field.value.copy() }]
             semindex_list("fields", values, ^db, ^ctx, modules)
             semindex_body("body", body, ^db, ^ctx, modules)
         }
@@ -1803,15 +1804,15 @@ semindex_block_body: fn(slot: String, stmts: [StmtNode], db: ^SemDB, ctx: ^SemWa
             }
             .Expr -> {
                 expr_view: ast_stmt_expr(ctx.tables, stmt)
-                expr: expr_view.expr.move()
+                expr: expr_view.expr.copy()
                 semindex_expr(expr, ^db, ^ctx, modules)
             }
             .DeferClose -> {
                 defer_close_view: ast_stmt_defer_close(ctx.tables, stmt)
-                expr: defer_close_view.close.move()
+                expr: defer_close_view.close.copy()
                 semindex_expr(expr, ^db, ^ctx, modules)
             }
-            .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember -> {}
+            .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember -> {}
         }
     }
     semindex_slot_leave(^ctx, saved)
@@ -1858,7 +1859,7 @@ semindex_expr: fn(expr: ExprNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
             head: ast_expr_pipe(ctx.tables, expr).head
             steps: ast_view_owned(ast_expr_pipe(ctx.tables, expr).steps)
             semindex_scalar("head", head, ^db, ^ctx, modules)
-            values: [loop step in steps { step.value }]
+            values: [loop step in steps { step.value.copy() }]
             semindex_list("steps", values, ^db, ^ctx, modules)
         }
         .Ident -> {
@@ -1991,19 +1992,19 @@ semindex_expr: fn(expr: ExprNode, db: ^SemDB, ctx: ^SemWalk, modules: [JetDriver
         }
         .MapLit -> {
             entries: ast_view_owned(ast_expr_map_lit(ctx.tables, expr).entries)
-            keys: [loop entry in entries { entry.key }]
-            values: [loop entry in entries { entry.value }]
+            keys: [loop entry in entries { entry.key.copy() }]
+            values: [loop entry in entries { entry.value.copy() }]
             semindex_list("keys", keys, ^db, ^ctx, modules)
             semindex_list("values", values, ^db, ^ctx, modules)
         }
         .TupleLit -> {
             fields: ast_view_owned(ast_expr_tuple_lit(ctx.tables, expr).fields)
-            values: [loop field in fields { field.value }]
+            values: [loop field in fields { field.value.copy() }]
             semindex_list("fields", values, ^db, ^ctx, modules)
         }
         .StructLit -> {
             fields: ast_view_owned(ast_expr_struct_lit(ctx.tables, expr).fields)
-            values: [loop field in fields { field.value }]
+            values: [loop field in fields { field.value.copy() }]
             semindex_list("fields", values, ^db, ^ctx, modules)
         }
         .TypedLit -> {
@@ -2353,8 +2354,8 @@ SemFunctionKey: struct {
 semindex_function_key: fn(key: String, modules: [String:String]) -> SemFunctionKey? {
     known: symbol_key_parts(key, fn(text: String) { modules.has_key(text) || core_identity_is_module(text) })
     parts: known ?? symbol_key_parts(key, fn(text: String) { text != "" }) ?? return None
-    local: if parts.owner_name == "" { parts.name } else { "{parts.owner_name}.{parts.name}" }
-    Val(SemFunctionKey{module_identity: parts.module_identity, local: local})
+    local: if parts.owner_name == "" { parts.name.copy() } else { "{parts.owner_name}.{parts.name}" }
+    Val(SemFunctionKey{module_identity: parts.module_identity.copy(), local: local})
 }
 
 // An edge into a callee no indexed module defines: a Core callee under its
@@ -2424,7 +2425,7 @@ semindex_summaries: fn(modules: [JetDriverDocModule], name_ledger: NameLedger?{N
                     edge_locals.push("")
                     skip
                 }
-                edge_locals.push(edge_key.local)
+                edge_locals.push(edge_key.local.copy())
                 edge_alias: module_aliases.get(edge_key.module_identity) ?? {
                     edges.push(semindex_outside_edge(^^edge_key))
                     skip
@@ -2449,7 +2450,7 @@ semindex_summaries: fn(modules: [JetDriverDocModule], name_ledger: NameLedger?{N
             // copy: the summary stays in `summaries` under its qualified key (owner: summaries)
             // and its short-key twin is a second row (owner: shorts); both are read afterwards.
             ^short: summary.copy()
-            short.key = summary.local
+            short.key = summary.local.copy()
             shorts.push(short)
         }
     }
@@ -2823,7 +2824,7 @@ semindex_effects: fn(summaries: [SemSummary], modules: [JetDriverDocModule], nam
         ^provenance: [SemEffectProvenance]{}
         loop effect_name in summary.solved {
             found: semindex_witness(witnesses, summaries, summary.key, effect_name) ?? skip
-            provenance.push(SemEffectProvenance{effect_name: effect_name.copy(), call_path: found.path, spans: found.spans})
+            provenance.push(SemEffectProvenance{effect_name: effect_name.copy(), call_path: found.path.copy(), spans: found.spans.copy()})
         }
         output.push(SemEffect{function: summary.key.copy(), direct: summary.direct.copy(), callees: summary.edges.copy(), inferred: summary.solved.copy(), maximal: summary.maximal, provenance: provenance})
     }
@@ -2946,9 +2947,9 @@ semindex_apply_inferred_rows: fn(db: ^SemDB, doc_module: JetDriverDocModule, sum
     ^inferred_any: false
     loop index in first..<db.defs.len() {
         inferred: semindex_inferred_row(db.defs[index], doc_module, summaries, summary_rows, prefix, inline_keys, db.view_provenance) ?? skip
-        signatures[db.defs[index].identity] = inferred.signature
+        signatures[db.defs[index].identity] = inferred.signature.copy()
         inferred_any = true
-        db.defs[index].kind = SemKind.Function{callable: inferred.callable}
+        db.defs[index].kind = SemKind.Function{callable: inferred.callable.copy()}
     }
     if !inferred_any {
         return
@@ -3451,7 +3452,7 @@ semindex_definition_facts: fn(definitions: [SemDefinition], modules: [JetDriverD
                     name: definition.def.qualified_name.copy(),
                     kind: kind,
                     module_path: definition.def.module_path.copy(),
-                    span: declaration.span,
+                    span: declaration.span.copy(),
                 },
             )
         }
@@ -3609,13 +3610,13 @@ semindex_state_graphs: fn(modules: [JetDriverDocModule]) -> [SemStateGraph] {
                     ^span: Span{start: 0, end: 0}
                     loop entry in state.states {
                         if ast_name_text(doc_module.ast_names, entry.name) == node.name {
-                            span = entry.span
+                            span = entry.span.copy()
                             break
                         }
                     }
-                    states.push(SemStateNode{name: node.name, terminal: node.terminal, reachable: node.reachable, span: span})
+                    states.push(SemStateNode{name: node.name.copy(), terminal: node.terminal, reachable: node.reachable.copy(), span: span})
                 }
-                transitions: [loop transition in fact.transitions { SemStateTransition{operation: transition.operation, from: transition.from, to: transition.to} }]
+                transitions: [loop transition in fact.transitions { SemStateTransition{operation: transition.operation.copy(), from: transition.from.copy(), to: transition.to.copy()} }]
                 output.push(SemStateGraph{owner: def_name, module_path: doc_module.path.copy(), states: states, transitions: transitions})
                 break
             }
@@ -3880,7 +3881,7 @@ semindex_build: fn(modules: [JetDriverDocModule], interner: Interner, effect_pro
     // definition's, then each frame schedule's.
     ^derivations: derivation_store_new()
     loop fact in definition_facts {
-        record: derivation_record(fact.stable_id, fact.human_identity, "jet-sema", DerivationMethod.StaticDerivation, "checked-definition", [String]{fact.signature_id, fact.content_id}, derivation_identity(fact.content_id, fact.signature_id, "", fact.module_path))
+        record: derivation_record(fact.stable_id, fact.human_identity, "jet-sema", DerivationMethod.StaticDerivation, "checked-definition", [String]{fact.signature_id.copy(), fact.content_id.copy()}, derivation_identity(fact.content_id, fact.signature_id, "", fact.module_path))
         _: derivation_store_add(^derivations, record) !! panic("checked definition {fact.stable_id}: {err.message}")
     }
     semindex_frame_derivations(modules, ^derivations)
@@ -3894,13 +3895,13 @@ semindex_build: fn(modules: [JetDriverDocModule], interner: Interner, effect_pro
         outputs: semindex_outputs(modules),
         state_graphs: semindex_state_graphs(modules),
         effect_projection: effect_projection.copy(),
-        references: db.refs,
-        calls: db.calls,
+        references: db.refs.copy(),
+        calls: db.calls.copy(),
         effects: if effects { semindex_effects(summaries, modules, name_ledger) } else { [SemEffect]{} },
-        members: db.members,
-        nodes: db.nodes,
-        slot_boundaries: db.slot_boundaries,
-        bypasses: db.bypasses,
+        members: db.members.copy(),
+        nodes: db.nodes.copy(),
+        slot_boundaries: db.slot_boundaries.copy(),
+        bypasses: db.bypasses.copy(),
         display_paths: display_paths,
         local_obligations: semindex_local_obligations_build(modules),
     }
@@ -3928,13 +3929,13 @@ semindex_build_outline: fn(modules: [JetDriverDocModule]) -> SemIndex {
         outputs: [SemOutput]{},
         state_graphs: [SemStateGraph]{},
         effect_projection: SemEffectProjection{required: [String]{}, granted: [String]{}, denied: [String]{}, authority: ""},
-        references: db.refs,
-        calls: db.calls,
+        references: db.refs.copy(),
+        calls: db.calls.copy(),
         effects: [SemEffect]{},
-        members: db.members,
-        nodes: db.nodes,
-        slot_boundaries: db.slot_boundaries,
-        bypasses: db.bypasses,
+        members: db.members.copy(),
+        nodes: db.nodes.copy(),
+        slot_boundaries: db.slot_boundaries.copy(),
+        bypasses: db.bypasses.copy(),
         display_paths: SemaNamePaths{},
         local_obligations: semindex_local_obligations_unavailable("outline"),
     }

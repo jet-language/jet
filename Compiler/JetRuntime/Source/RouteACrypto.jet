@@ -52,7 +52,7 @@ jetc_open_path: fn(path: I64, flags: I64, mode: I64) -> I64 {
     if walk_has_nul(rt_text_data(path), rt_text_len(path)) { return I64{-5} }
     name: fd_c_path(path)
     ^fd: I64{-4}
-    loop fd == (I64{-4}) { fd = host_call(I64{2}, name, flags, mode) }
+    loop fd == (I64{-4}) { fd = host_sys_open(name, flags, mode) }
     fd_c_path_drop(name, path)
     fd
 }
@@ -77,7 +77,7 @@ jetc_open_path: fn(path: I64, flags: I64, mode: I64) -> I64 {
     if !jetc_fd_valid(native_parent) { return jetc_raw_new(I64{-1}, I64{9}) }
     if walk_has_nul(rt_text_data(name), rt_text_len(name)) { return jetc_raw_new(I64{-1}, I64{22}) }
     c_name: fd_c_path(name)
-    fd: host_call4(I64{257}, native_parent, c_name, JETC_O_CLOEXEC | JETC_O_NOFOLLOW | JETC_O_DIRECTORY, I64{0})
+    fd: host_sys_openat(native_parent, c_name, JETC_O_CLOEXEC | JETC_O_NOFOLLOW | JETC_O_DIRECTORY, I64{0})
     fd_c_path_drop(c_name, name)
     jetc_result(fd)
 }
@@ -90,7 +90,7 @@ jetc_open_path: fn(path: I64, flags: I64, mode: I64) -> I64 {
     dot: jet_rt_alloc(I64{2}, I64{1})
     rt_text_put(dot, I64{46})
     rt_text_put(wrapping(dot + I64{1}), I64{0})
-    fd: host_call4(I64{257}, native_parent, dot, I64{2} | JETC_O_TMPFILE | JETC_O_CLOEXEC, I64{384})
+    fd: host_sys_openat(native_parent, dot, I64{2} | JETC_O_TMPFILE | JETC_O_CLOEXEC, I64{384})
     jet_rt_free(dot, I64{2}, I64{1})
     jetc_result(fd)
 }
@@ -104,7 +104,7 @@ jetc_open_path: fn(path: I64, flags: I64, mode: I64) -> I64 {
     if !jetc_fd_valid(native_fd) { return jetc_raw_new(I64{-1}, I64{9}) }
     if (wanted < I64{0}) { return jetc_raw_new(I64{-1}, I64{22}) }
     buffer: if (wanted == I64{0}) { I64{0} } else { jet_rt_alloc(wanted * RT_HOST_U8_STRIDE, I64{8}) }
-    got: host_call(I64{0}, native_fd, buffer, wanted)
+    got: host_sys_read(native_fd, buffer, wanted)
     if (got < I64{0}) {
         if (wanted != I64{0}) { jet_rt_free(buffer, wanted * RT_HOST_U8_STRIDE, I64{8}) }
         return jetc_raw_new(I64{-1}, -got)
@@ -127,7 +127,7 @@ jetc_open_path: fn(path: I64, flags: I64, mode: I64) -> I64 {
     if (start < I64{0} || wanted < I64{0} || start > size || wanted > size - start) {
         return jetc_raw_new(I64{-1}, I64{22})
     }
-    jetc_result(host_call(I64{1}, native_fd, data_value + start * RT_HOST_U8_STRIDE, wanted))
+    jetc_result(host_sys_write(native_fd, data_value + start * RT_HOST_U8_STRIDE, wanted))
 }
 
 // lseek(fd, offset, SEEK_SET) for a u64 offset.
@@ -137,7 +137,7 @@ jetc_open_path: fn(path: I64, flags: I64, mode: I64) -> I64 {
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if !jetc_fd_valid(native_fd) { return jetc_raw_new(I64{-1}, I64{9}) }
     if (position < I64{0}) { return jetc_raw_new(I64{-1}, I64{22}) }
-    jetc_result(host_call(I64{8}, native_fd, position, I64{0}))
+    jetc_result(host_sys_lseek(native_fd, position, I64{0}))
 }
 
 jetc_stat_new: fn(status: I64, errno: I64) -> I64 {
@@ -156,7 +156,7 @@ jetc_stat_new: fn(status: I64, errno: I64) -> I64 {
     if !jetc_fd_valid(native_fd) { return jetc_stat_new(I64{-1}, I64{9}) }
     facts: jet_rt_alloc(I64{144}, I64{8})
     thread_zero(facts, I64{144})
-    status: host_call(I64{5}, native_fd, facts, I64{0})
+    status: host_sys_fstat(native_fd, facts)
     if (status < I64{0}) {
         jet_rt_free(facts, I64{144}, I64{8})
         return jetc_stat_new(I64{-1}, -status)
@@ -181,7 +181,7 @@ jetc_stat_new: fn(status: I64, errno: I64) -> I64 {
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if !jetc_fd_valid(native_fd) { return jetc_raw_new(I64{-1}, I64{9}) }
     ^status: I64{-4}
-    loop status == (I64{-4}) { status = host_call(I64{74}, native_fd, I64{0}, I64{0}) }
+    loop status == (I64{-4}) { status = host_sys_fsync(native_fd) }
     jetc_result(status)
 }
 
@@ -213,7 +213,7 @@ jetc_stat_new: fn(status: I64, errno: I64) -> I64 {
     rt_text_bytes_copy(wrapping(scratch + prefix_len), wrapping(scratch + end), count)
     rt_text_put(wrapping(wrapping(scratch + prefix_len) + count), I64{0})
     c_destination: fd_c_path(destination)
-    status: host_call5(I64{265}, JETC_AT_FDCWD, scratch, native_parent, c_destination, JETC_AT_SYMLINK_FOLLOW)
+    status: host_sys_linkat(JETC_AT_FDCWD, scratch, native_parent, c_destination, JETC_AT_SYMLINK_FOLLOW)
     fd_c_path_drop(c_destination, destination)
     jet_rt_free(scratch, I64{64}, I64{8})
     jetc_result(status)
@@ -225,7 +225,7 @@ jetc_stat_new: fn(status: I64, errno: I64) -> I64 {
     native_fd: jet_int_owned_to_i64(fd)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if !jetc_fd_valid(native_fd) { return jetc_raw_new(I64{-1}, I64{9}) }
-    ^_: host_call(I64{3}, native_fd, I64{0}, I64{0})
+    ^_: host_sys_close(native_fd)
     jetc_raw_new(I64{0}, I64{0})
 }
 

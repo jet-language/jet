@@ -559,7 +559,7 @@ sema_shared_access_field_type: fn(type_delta: ^[InternerDelta], owner_ty: TypeID
     }
     owner_symbol: owner ?? return type_none()
     definition: sema_scope_declaration_struct(environment, program, owner_symbol.id) ?? return type_none()
-    names: [loop parameter in definition.type_params { parameter.name }]
+    names: [loop parameter in definition.type_params { parameter.name.copy() }]
     loop field in definition.fields {
         if sema_program_name_text(program, field.name) == member {
             name_texts: [loop _n in names { sema_program_name_text(program, _n) }]
@@ -591,7 +591,7 @@ sema_shared_access_project_place: fn(type_delta: ^[InternerDelta], tables: ASTTa
             node: field_view.id
             projected: sema_shared_access_project_place(^type_delta, tables, ^own, ^context, base, environment, program, ^scopes) ?? return None
             place: ast_add_expr_field(^own, projected.place.move(), member, span, node)
-            return Val({handle: projected.handle, place: place, name: projected.name})
+            return Val({handle: projected.handle.copy(), place: place, name: projected.name.copy()})
         }
         .Index -> {
             index_view: ast_over_expr_index(tables, own, value)
@@ -602,7 +602,7 @@ sema_shared_access_project_place: fn(type_delta: ^[InternerDelta], tables: ASTTa
             node: index_view.id
             projected: sema_shared_access_project_place(^type_delta, tables, ^own, ^context, base, environment, program, ^scopes) ?? return None
             place: ast_add_expr_index(^own, projected.place.move(), index, span, kind, node)
-            return Val({handle: projected.handle, place: place, name: projected.name})
+            return Val({handle: projected.handle.copy(), place: place, name: projected.name.copy()})
         }
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, value)
@@ -632,13 +632,13 @@ sema_shared_access_write_place: fn(type_delta: ^[InternerDelta], tables: ASTTabl
             projected: sema_shared_access_project_place(^type_delta, tables, ^check.tables_own, ^check.context, base, environment, program, ^check.scopes) ?? return None
             field_view: ast_over_expr_field(tables, check.tables_own, place)
             written: ast_add_expr_field(^check.tables_own, projected.place.move(), field_view.member, span, AST_NODE_GENERATED)
-            return Val({handle: projected.handle, span: Span{start: sema_shared_access_place_start(tables, check.tables_own, base), end: span.end}, place: written, name: projected.name})
+            return Val({handle: projected.handle.copy(), span: Span{start: sema_shared_access_place_start(tables, check.tables_own, base), end: span.end}, place: written, name: projected.name.copy()})
         }
         .Index(base, _, span, _) -> {
             projected: sema_shared_access_project_place(^type_delta, tables, ^check.tables_own, ^check.context, base, environment, program, ^check.scopes) ?? return None
             index_view: ast_over_expr_index(tables, check.tables_own, place)
             written: ast_add_expr_index(^check.tables_own, projected.place.move(), index_view.index, span, index_view.kind.move(), AST_NODE_GENERATED)
-            return Val({handle: projected.handle, span: Span{start: sema_shared_access_place_start(tables, check.tables_own, base), end: span.end}, place: written, name: projected.name})
+            return Val({handle: projected.handle.copy(), span: Span{start: sema_shared_access_place_start(tables, check.tables_own, base), end: span.end}, place: written, name: projected.name.copy()})
         }
         .Local(_, _) -> {
             return None
@@ -686,7 +686,7 @@ sema_shared_access_call_place: fn(type_delta: ^[InternerDelta], tables: ASTTable
         if access != PlaceAccess.Write { return None }
         projected: sema_shared_access_project_place(^type_delta, tables, ^check.tables_own, ^check.context, value, environment, program, ^check.scopes) ?? return None
         if sema_shared_access_is_payload(program.registration_graph.interner.names, tables, check.tables_own, projected.place, projected.name) { return None }
-        return Val({handle: projected.handle, place: projected.place, place_span: place_span, span: Span{start: sema_shared_access_place_start(tables, check.tables_own, value), end: method_span.end}, name: projected.name})
+        return Val({handle: projected.handle.copy(), place: projected.place.copy(), place_span: place_span, span: Span{start: sema_shared_access_place_start(tables, check.tables_own, value), end: method_span.end}, name: projected.name.copy()})
     }
     None
 }
@@ -799,8 +799,8 @@ sema_shared_access_bind_first_target: fn(type_table: Interner, type_delta: ^[Int
             bound_base: sema_shared_access_bind_first_place(type_table, ^type_delta, ast_names, tables, ^own, ^context, index_view.base, ^bound, scopes)
             bound_index: sema_shared_access_bind_first(type_table, ^type_delta, ast_names, tables, ^own, ^context, index_view.index, ^bound, scopes)
             if bound_base == None && bound_index == None { return None }
-            base: bound_base ?? index_view.base
-            index: bound_index ?? index_view.index
+            base: bound_base ?? index_view.base.copy()
+            index: bound_index ?? index_view.index.copy()
             Val(ast_add_expr_index(^own, base, index, index_view.span, index_view.kind.move(), AST_NODE_GENERATED))
         }
         else -> None
@@ -965,13 +965,13 @@ sema_shared_access_busy_wait_edit: fn(type_table: Interner, type_delta: ^[Intern
     if kind == .Unary {
         unary_view: ast_over_expr_unary(tables, own, condition)
         if unary_view.op != UnOp.Not { return None }
-        field = unary_view.operand
+        field = unary_view.operand.copy()
         while_false = true
     }
     if kind == .Binary {
         binary_view: ast_over_expr_binary(tables, own, condition)
         if binary_view.op != BinOp.Eq || ast_over_expr_kind(tables, own, binary_view.right) != .Bool { return None }
-        field = binary_view.left
+        field = binary_view.left.copy()
         while_false = !ast_over_expr_bool(tables, own, binary_view.right).value
     }
     if ast_over_expr_kind(tables, own, field) != .Field { return None }
@@ -1235,7 +1235,7 @@ sema_shared_access_statement_writes_field: fn(ast_names: NameTable, tables: ASTT
             }
             false
         }
-        .Expr | .Val | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> false
+        .Expr | .Val | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Emit | .DeferClose -> false
     }
 }
 

@@ -1,0 +1,115 @@
+// The `api` lint group: the mechanical rules of the API review
+// (Docs/Spec/Contributing/api-review.md). `jet lint --api` lists the group.
+// Each rule reads one public function's declaration as parsed, so the
+// checker that reports it and a guard that ratchets a whole library apply
+// the same rule.
+
+// The group's diagnostic codes: a positional `Bool` (L2401), a wrapper that
+// only passes constants to a private worker (L2402), and a long positional
+// list (L2403).
+API_LINT_CODES: [String]{"L2401", "L2402", "L2403"}
+
+// Past this many required positional parameters a reader of a call cannot
+// tell which argument is which.
+API_LINT_POSITIONAL_LIMIT: 4
+
+// Whether `code` is one of the `api` group's diagnostics.
+api_lint_code: fn(code: String) -> Bool { API_LINT_CODES.contains(code) }
+
+// Whether `param` is a `Bool` that a caller must pass and may pass by
+// position (L2401): `connect(host, true, false)` is a guessing game.
+api_lint_positional_bool: fn(param: Param) -> Bool {
+    param.ty == Type.Bool && param.name != NAME_SELF && param.zone != .LabelOnly && param.default == None
+}
+
+// How many of the group's findings the public function `function` of
+// `items` earns: one per positional `Bool` (L2401), one when it is a
+// constant sibling (L2402) and one when its positional list is long
+// (L2403). A guard that ratchets a library counts these.
+api_lint_findings: fn(tables: ASTTables, own: ASTTables, items: [Item], function: Func) -> Int {
+    ^count: 0
+    loop param in function.params {
+        if api_lint_positional_bool(param) { count += 1 }
+    }
+    if api_lint_constant_sibling(tables, own, items, function) != None { count += 1 }
+    if api_lint_long_positional(function) { count += 1 }
+    count
+}
+
+// The parameters of `function` past its receiver that a caller must pass
+// and may pass by position: no default, not label-only, not variadic.
+api_lint_positional_count: fn(function: Func) -> Int {
+    ^count: 0
+    loop param in function.params {
+        if param.name == NAME_SELF || param.zone == .LabelOnly || param.default != None || param.variadic {
+            skip
+        }
+        count += 1
+    }
+    count
+}
+
+// Whether `function` asks for more required positional parameters than
+// API_LINT_POSITIONAL_LIMIT (L2403).
+api_lint_long_positional: fn(function: Func) -> Bool {
+    api_lint_positional_count(function) > API_LINT_POSITIONAL_LIMIT
+}
+
+// The private function of `items` that `function`'s whole body calls when it
+// passes that worker only its own parameters and at least one constant
+// (L2402): a variant sealed behind a wrapper, where the worker should be the
+// documented primitive and each constant one of its options. None otherwise.
+api_lint_constant_sibling: fn(tables: ASTTables, own: ASTTables, items: [Item], function: Func) -> Name? {
+    if function.body.len() != 1 { return None }
+    statement: function.body[0]
+    if ast_over_stmt_kind(tables, own, statement) != .Expr { return None }
+    value: ast_over_stmt_expr(tables, own, statement).expr
+    if ast_over_expr_kind(tables, own, value) != .Call { return None }
+    call: ast_over_expr_call(tables, own, value).call
+    if call.name == function.name || !api_lint_private_function(items, call.name) { return None }
+    ^constants: 0
+    loop arg in call.args {
+        if arg.spread { return None }
+        kind: ast_over_expr_kind(tables, own, arg.expr)
+        if kind == .Ident {
+            if !api_lint_names_param(function, ast_over_expr_ident(tables, own, arg.expr).name) { return None }
+            skip
+        }
+        if !api_lint_constant(tables, own, arg.expr, kind) { return None }
+        constants += 1
+    }
+    if constants == 0 { return None }
+    Val(call.name.copy())
+}
+
+// Whether `items` declares a private top-level function called `name`.
+api_lint_private_function: fn(items: [Item], name: Name) -> Bool {
+    loop item in items {
+        if item == .Func(declared) && declared.name == name { return !declared.is_pub }
+    }
+    false
+}
+
+// Whether `name` is one of `function`'s parameters.
+api_lint_names_param: fn(function: Func, name: Name) -> Bool {
+    loop param in function.params {
+        if param.name == name { return true }
+    }
+    false
+}
+
+// Whether the expression `node`, of kind `kind`, is a constant written in
+// place: a number, a `Bool`, a character, a case, a unit, or text with
+// nothing interpolated.
+api_lint_constant: fn(tables: ASTTables, own: ASTTables, node: ExprNode, kind: ASTExprKind) -> Bool {
+    if kind == {
+        .Int | .Float | .Bool | .Char | .Unit | .UnitLit | .EnumLit -> true
+        .Str -> {
+            loop part in ast_over_expr_str(tables, own, node).parts {
+                if part == .Interp(_, _) { return false }
+            }
+            true
+        }
+        .StrMatchLit | .BinMatchLit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> false
+    }
+}

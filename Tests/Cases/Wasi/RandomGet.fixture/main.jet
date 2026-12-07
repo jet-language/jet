@@ -1,0 +1,48 @@
+// One `core.crypto.random.bytes` draw in each phase of a program's life: the
+// main body, a joined task, and after the join. Each phase asks for its own
+// length (32, 33, 34), so a host can tell which phase a `random_get` call
+// came from. Each line prints the draw's typed outcome.
+package: {
+    name: "wasi_random_get"
+    authority: { allow: [IO, Rand] }
+}
+
+use {
+    random: core.crypto.random
+    core.crypto.[CryptoError]
+}
+
+nonzero: fn(bytes: [U8]) -> Bool {
+    loop byte in bytes {
+        if byte != U8{0} { return true }
+    }
+    false
+}
+
+named: fn(error: CryptoError) -> String {
+    if error == {
+        .Length -> "Length"
+        .Unavailable -> "Unavailable"
+        .OpenFailed | .VerifyFailed | .KeyRejected -> "{error:Debug}"
+    }
+}
+
+draw: fn(n: Int) -> String {
+    if random.bytes(n) == {
+        .Ok(bytes) -> "ok len={bytes.len()} nonzero={nonzero(bytes)}"
+        .Err(error) -> named(error)
+    }
+}
+
+in_task: fn() {
+    print("task: {draw(33)}")
+}
+
+run: fn() {
+    // Out-of-range and empty requests never reach the provider.
+    print("bounds: {draw(-1)} {draw(1048577)} {draw(0)}")
+    print("main: {draw(32)}")
+    child: task in_task()
+    child.join() !! panic("task lost")
+    print("after: {draw(34)}")
+}

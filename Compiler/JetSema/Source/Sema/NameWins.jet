@@ -84,7 +84,8 @@ sema_name_wins_frame0_binding: fn(scopes: SemaScopeTable, name: String) -> SemaS
     None
 }
 
-// Whether `candidate` is already taken anywhere in `scopes` or by the prelude.
+// Whether `candidate` is already taken anywhere in `scopes`, by a nested
+// block's local of the function, or by the prelude.
 sema_name_wins_local_taken: fn(scopes: SemaScopeTable, candidate: String) -> Bool {
     if candidate == "err" || SEMA_CALL_PRELUDE_NAMES.contains(candidate) { return true }
     hash: name_text_hash(candidate)
@@ -93,7 +94,11 @@ sema_name_wins_local_taken: fn(scopes: SemaScopeTable, candidate: String) -> Boo
             return true
         }
     }
-    sema_scope_name_slot_hashed(scopes, candidate, hash) != None
+    if sema_scope_name_slot_hashed(scopes, candidate, hash) != None { return true }
+    loop retired in scopes.retired_bindings {
+        if retired.symbol.name == candidate { return true }
+    }
+    false
 }
 
 // Picks a readable, collision-free rename for a local or parameter `name`.
@@ -334,7 +339,7 @@ sema_name_wins_type_param_builtin: fn(module_row: SemaRegistrationModule, name: 
 
 // Checks a function's locals, parameters, and generic type parameters for
 // silent-winner shadowing (L0511 and L0538).
-sema_name_wins_check_function: fn(func: Func, owner_generic_names: [String], bindings_start: Int, environment: SemaScopeEnvironment, program: SemaProgramTables, check: ^SemaBodyCheck) {
+sema_name_wins_check_function: fn(func: Func, owner_generic_names: [String], bindings_start: Int, retired_start: Int, environment: SemaScopeEnvironment, program: SemaProgramTables, check: ^SemaBodyCheck) {
     // A function another module's marker template wrote resolves its written
     // names in that module, and its spans are that module's text: the site
     // module's names never meet its locals.
@@ -377,55 +382,88 @@ sema_name_wins_check_function: fn(func: Func, owner_generic_names: [String], bin
         }
     }
 
-    // 2. Local bindings and parameters (including loop, pattern, and lambda bindings).
+    // 2. Local bindings and parameters: the rows still in scope (including
+    // loop and pattern bindings), then the rows a rollback dropped from a
+    // nested block (an `if` or match arm, a fallback route, a lambda body).
     start_index: if bindings_start >= 0 && bindings_start <= check.scopes.bindings.len() { bindings_start } else if check.scopes.base_binding_count > 0 { check.scopes.base_binding_count } else { 0 }
-    ^seen_starts: [Int]{}
-    ^seen_ends: [Int]{}
+    source: graph.modules[module_index].source
+    bytes: source.bytes()
+    ^seen: [Int:Bool]{}
     loop index in start_index..<check.scopes.bindings.len() {
-        if check.scopes.bindings[index].frame <= 0 || check.scopes.bindings[index].compiler_builtin { skip }
-        sym_kind: check.scopes.bindings[index].symbol.kind
-        if sym_kind != SymbolKind.Local && sym_kind != SymbolKind.Parameter { skip }
-        name: check.scopes.bindings[index].symbol.name
-        if sema_name_wins_skip_local_name(program.registration_graph.interner.names, name) { skip }
-        span: check.scopes.bindings[index].symbol.span
-        if !sema_name_wins_exact_span(span, name) { skip }
-        if sema_name_wins_is_ambient(check.state.declarations, check.scopes.bindings[index].symbol.id, span) { skip }
-        ^already_seen: false
-        loop i in 0..<seen_starts.len() {
-            if seen_starts[i] == span.start && seen_ends[i] == span.end {
-                already_seen = true
-                break
-            }
+        if check.scopes.bindings[index].frame <= 0 { skip }
+        if sema_name_wins_local_report(check.scopes.bindings[index], false, bytes, source, check_prelude, program, check, ^seen) == .Val(diagnostic) {
+            check.diagnostics.push(diagnostic)
         }
-        if already_seen { skip }
-        seen_starts.push(span.start)
-        seen_ends.push(span.end)
-
-        if name == "err" {
-            suggested: sema_name_wins_suggest_local(check.scopes, "err")
-            refs: sema_name_wins_local_ref_spans(check.scopes.bindings[index].symbol, graph.modules[module_index].source, check)
-            check.diagnostics.push(sema_name_wins_err_diagnostic(suggested, span, refs))
-            skip
-        }
-
-        kind: if sym_kind == SymbolKind.Parameter { "Parameter" } else { "Local" }
-        ^shadowed: ""
-        if sema_name_wins_frame0_binding(check.scopes, name) == .Val(outer) {
-            if outer.symbol.kind == {
-                .Import -> { shadowed = "the imported module `{name}`" }
-                .Module -> { shadowed = "the module `{name}`" }
-                .Function -> { shadowed = "the function `{name}` in this module" }
-                .Constant | .Type | .Trait | .Variant | .Field | .Local | .Parameter | .Impl | .Foreign | .Label -> {}
-            }
-        }
-        if shadowed == "" && check_prelude && SEMA_CALL_PRELUDE_NAMES.contains(name) {
-            shadowed = "the Core prelude alias `{name}`"
-        }
-        if shadowed == "" { skip }
-        suggested: sema_name_wins_suggest_local(check.scopes, name)
-        refs: sema_name_wins_local_ref_spans(check.scopes.bindings[index].symbol, graph.modules[module_index].source, check)
-        check.diagnostics.push(sema_name_wins_diagnostic(kind, name, shadowed, suggested, span, refs))
     }
+    retired_from: if retired_start >= 0 && retired_start <= check.scopes.retired_bindings.len() { retired_start } else { check.scopes.retired_bindings.len() }
+    loop index in retired_from..<check.scopes.retired_bindings.len() {
+        if sema_name_wins_local_report(check.scopes.retired_bindings[index], true, bytes, source, check_prelude, program, check, ^seen) == .Val(diagnostic) {
+            check.diagnostics.push(diagnostic)
+        }
+    }
+}
+
+// Whether `span` is also a read of another local named `name`: the
+// compiler's rebinding at a use (a presence test's narrowed payload), not a
+// written declaration.
+sema_name_wins_read_site: fn(check: SemaBodyCheck, id: SymbolID, name: String, span: Span) -> Bool {
+    loop reference in check.state.references {
+        if reference.def_id != id && reference.name == name && reference.use_span.start == span.start && reference.use_span.end == span.end { return true }
+    }
+    loop reference in check.context.name_references {
+        if reference.kind != Val(SymbolKind.Local) && reference.kind != Val(SymbolKind.Parameter) { skip }
+        if reference.symbol.id != id && reference.symbol.name == name && reference.span.start == span.start && reference.span.end == span.end { return true }
+    }
+    false
+}
+
+// Whether `span` lies inside a fallback (`??`, `!!`, a refutable binding's
+// miss route) whose ambient `err` the declarations record over its span.
+sema_name_wins_in_fallback: fn(declarations: [SemaOwnershipBindingFact], span: Span) -> Bool {
+    loop declaration in declarations {
+        if declaration.ambient && span.start >= declaration.span.start && span.end <= declaration.span.end { return true }
+    }
+    false
+}
+
+// L0511 or L0538 for one local or parameter row of the function being
+// checked, or None when it shadows nothing or `seen` already judged its
+// declaration. A `retired` row (a nested block's) counts only where its span
+// spells its name in this module's text: a compiler-declared row there (a
+// fallback's `err`, a default's binder) spans other text. A retired `err`
+// (an arm's `.Err(err)`) is L0511 only inside a fallback, where the
+// ambient report is in scope.
+sema_name_wins_local_report: fn(binding: SemaScopeBinding, retired: Bool, bytes: [U8], source: String, check_prelude: Bool, program: SemaProgramTables, check: SemaBodyCheck, seen: ^[Int:Bool]) -> Diagnostic? {
+    if binding.compiler_builtin { return None }
+    sym_kind: binding.symbol.kind
+    if sym_kind != SymbolKind.Local && sym_kind != SymbolKind.Parameter { return None }
+    name: binding.symbol.name
+    if sema_name_wins_skip_local_name(program.registration_graph.interner.names, name) { return None }
+    span: binding.symbol.span
+    if !sema_name_wins_exact_span(span, name) || sema_call_binder_ref_key(binding.key, name) { return None }
+    if retired && !sema_name_wins_span_matches(bytes, span, name) { return None }
+    if seen.get(span.start) != None { return None }
+    if sema_name_wins_is_ambient(check.state.declarations, binding.symbol.id, span) || sema_name_wins_read_site(check, binding.symbol.id, name, span) { return None }
+    seen[span.start] = true
+    if name == "err" {
+        if retired && !sema_name_wins_in_fallback(check.state.declarations, span) { return None }
+        return Val(sema_name_wins_err_diagnostic(sema_name_wins_suggest_local(check.scopes, "err"), span, sema_name_wins_local_ref_spans(binding.symbol, source, check)))
+    }
+    ^shadowed: ""
+    if sema_name_wins_frame0_binding(check.scopes, name) == .Val(outer) {
+        if outer.symbol.kind == {
+            .Import -> { shadowed = "the imported module `{name}`" }
+            .Module -> { shadowed = "the module `{name}`" }
+            .Function -> { shadowed = "the function `{name}` in this module" }
+            .Constant | .Type | .Trait | .Variant | .Field | .Local | .Parameter | .Impl | .Foreign | .Label -> {}
+        }
+    }
+    if shadowed == "" && check_prelude && SEMA_CALL_PRELUDE_NAMES.contains(name) {
+        shadowed = "the Core prelude alias `{name}`"
+    }
+    if shadowed == "" { return None }
+    kind: if sym_kind == SymbolKind.Parameter { "Parameter" } else { "Local" }
+    Val(sema_name_wins_diagnostic(kind, name, shadowed, sema_name_wins_suggest_local(check.scopes, name), span, sema_name_wins_local_ref_spans(binding.symbol, source, check)))
 }
 
 // Checks local marker declarations that shadow a Jet built-in Prelude marker
@@ -449,7 +487,7 @@ sema_name_wins_check_markers: fn(ast_names: NameTable, catalog: SemaScopeMembers
             loop application in applications {
                 if application.marker.name == name && application.marker.declaration_module == (Val(module_identity)) {
                     if sema_name_wins_exact_span(application.marker.name_span, ast_name_text(ast_names, name)) {
-                        extra.push(application.marker.name_span)
+                        extra.push(application.marker.name_span.copy())
                     }
                 }
             }

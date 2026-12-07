@@ -506,44 +506,28 @@ rstrip: fn(text: String) -> String {
 /// ```
 strip: fn(text: String) -> String { lstrip(rstrip(text)) }
 
-/// Pad on the right to `width` bytes with the first byte of `fill` (a space
-/// when `fill` is empty).
+/// `core.text.pad_end`: pad to `width` display columns, not bytes or scalars.
 ///
 /// ```jet
 /// ljust("a", 3, "_") // => a__
+/// ljust("界", 3, "_") // => 界_
 /// ```
-ljust: fn(text: String, width: Int, fill: String) -> String {
-    pad: fill_to(fill)
-    n: width - text.bytes().len()
-    if n <= 0 { return text.copy() }
-    "{text}{repeat_char(pad, n)}"
-}
+ljust: fn(text: String, width: Int, fill: String) -> String { unicode.pad_end(text, width, fill) }
 
-/// Pad on the left to `width` bytes with the first byte of `fill`.
+/// `core.text.pad_start`: pad to `width` display columns.
 ///
 /// ```jet
 /// rjust("7", 3, "0") // => 007
 /// ```
-rjust: fn(text: String, width: Int, fill: String) -> String {
-    pad: fill_to(fill)
-    n: width - text.bytes().len()
-    if n <= 0 { return text.copy() }
-    "{repeat_char(pad, n)}{text}"
-}
+rjust: fn(text: String, width: Int, fill: String) -> String { unicode.pad_start(text, width, fill) }
 
-/// Pad both sides to `width` bytes with the first byte of `fill`; an odd
+/// `core.text.center`: pad both sides to `width` display columns; an odd
 /// remainder goes to the right.
 ///
 /// ```jet
 /// center("a", 4, "_") // => _a__
 /// ```
-center: fn(text: String, width: Int, fill: String) -> String {
-    pad: fill_to(fill)
-    n: width - text.bytes().len()
-    if n <= 0 { return text.copy() }
-    left: n /% 2
-    "{repeat_char(pad, left)}{text}{repeat_char(pad, n - left)}"
-}
+center: fn(text: String, width: Int, fill: String) -> String { unicode.center(text, width, fill) }
 
 /// Pad with zeros on the left to `width` bytes, after any sign.
 ///
@@ -581,28 +565,14 @@ capitalize: fn(text: String) -> String {
     String.from_bytes(out) !! text.copy()
 }
 
-/// Each ASCII word starts uppercase and continues lowercase.
+/// Each UAX #29 word starts with its first cased scalar in title case and
+/// continues lowercase.
 ///
 /// ```jet
 /// title("hELLO wORLD") // => Hello World
+/// title("don't") // => Don't
 /// ```
-title: fn(text: String) -> String {
-    raw: text.bytes()
-    ^out: [U8]{}
-    ^word: true
-    loop b in raw {
-        n: b
-        letter: (n >= 65 && n <= 90) || (n >= 97 && n <= 122)
-        if letter {
-            out.push(ascii_case(b, word))
-            word = false
-        } else {
-            out.push(b)
-            word = true
-        }
-    }
-    String.from_bytes(out) !! text.copy()
-}
+title: fn(text: String) -> String { parse_unicode_string.title(text) }
 
 /// Python `string.capwords`: collapse whitespace and capitalize each word.
 ///
@@ -633,34 +603,6 @@ swapcase: fn(text: String) -> String {
             n >= 97 && n <= 122 -> { out.push(U8{n - 32}) }
             else -> { out.push(b) }
         }
-    }
-    String.from_bytes(out) !! text.copy()
-}
-
-/// ASCII letters lowercased; other bytes unchanged.
-///
-/// ```jet
-/// lower("HeLLo É") // => hello É
-/// ```
-lower: fn(text: String) -> String {
-    ^out: [U8]{}
-    loop b in text.bytes() {
-        n: b
-        if n >= 65 && n <= 90 { out.push(U8{n + 32}) } else { out.push(b) }
-    }
-    String.from_bytes(out) !! text.copy()
-}
-
-/// ASCII letters uppercased; other bytes unchanged.
-///
-/// ```jet
-/// upper("hello é") // => HELLO é
-/// ```
-upper: fn(text: String) -> String {
-    ^out: [U8]{}
-    loop b in text.bytes() {
-        n: b
-        if n >= 97 && n <= 122 { out.push(U8{n - 32}) } else { out.push(b) }
     }
     String.from_bytes(out) !! text.copy()
 }
@@ -746,62 +688,36 @@ is_hex_digit: fn(text: String) -> Bool {
     true
 }
 
-/// Some ASCII letter and no uppercase ASCII letter.
+/// Some Cased scalar, and every Cased scalar is Lowercase (Other_Lowercase
+/// included); uncased scalars are skipped and titlecase `ǅ` is neither.
 ///
 /// ```jet
 /// is_lower("abc1") // => true
 /// is_lower("aBc") // => false
 /// is_lower("123") // => false
 /// ```
-is_lower: fn(text: String) -> Bool {
-    ^any: false
-    loop b in text.bytes() {
-        n: b
-        if n >= 65 && n <= 90 { return false }
-        if n >= 97 && n <= 122 { any = true }
-    }
-    any
-}
+is_lower: fn(text: String) -> Bool { parse_unicode_string.is_lower(text) }
 
-/// Some ASCII letter and no lowercase ASCII letter.
+/// Some Cased scalar, and every Cased scalar is Uppercase (Other_Uppercase
+/// included).
 ///
 /// ```jet
 /// is_upper("ABC1") // => true
 /// is_upper("AbC") // => false
 /// ```
-is_upper: fn(text: String) -> Bool {
-    ^any: false
-    loop b in text.bytes() {
-        n: b
-        if n >= 97 && n <= 122 { return false }
-        if n >= 65 && n <= 90 { any = true }
-    }
-    any
-}
+is_upper: fn(text: String) -> Bool { parse_unicode_string.is_upper(text) }
 
-/// A titlecased word starts upper/title and continues lower; uncased text alone is false.
+/// In every UAX #29 word with a Cased scalar, the first is Uppercase or
+/// titlecase and the rest Lowercase: `They're`, `A1b` and `ǅabc` are titles,
+/// `AB` is not; text without a Cased scalar is false.
 ///
 /// ```jet
 /// is_title("Hello World") // => true
 /// is_title("Hello world") // => false
+/// is_title("AB") // => false
 /// is_title("123") // => false
 /// ```
-is_title: fn(text: String) -> Bool {
-    ^has_cased: false
-    ^expect_upper: true
-    loop ch in unicode.scalars(text) {
-        lowered: unicode.lower(ch)
-        uppered: unicode.upper(ch)
-        if lowered != uppered {
-            // Uppercase and titlecase scalars both have a distinct lowercase mapping.
-            starts_word: ch != lowered
-            if starts_word != expect_upper { return false }
-            has_cased = true
-            expect_upper = false
-        } else if unicode.is_alphabetic(ch) { return false } else { expect_upper = true }
-    }
-    has_cased
-}
+is_title: fn(text: String) -> Bool { parse_unicode_string.is_title(text) }
 
 /// Every byte is ASCII. Empty text is true.
 ///
@@ -1031,7 +947,7 @@ contains: fn(text: String, needle: String) -> Bool { find(text, needle) != None 
 /// ```
 parse_bool: fn(text: String) -> Bool? {
     stripped: strip(text) !! return None
-    t: lower(stripped) !! return None
+    t: stripped.to_ascii_lower()
     if t == {
         "true" | "1" | "yes" | "on" -> Val(true)
         "false" | "0" | "no" | "off" -> Val(false)
@@ -1095,12 +1011,12 @@ unescape_c: fn(text: String) -> String {
     loop i < raw.len() {
         if raw[i] == (U8{92}) && i + 1 < raw.len() {
             n: raw[i + 1]
-            if {
-                n == 110 -> { out.push(U8{10}) }
-                n == 116 -> { out.push(U8{9}) }
-                n == 114 -> { out.push(U8{13}) }
-                n == 92 -> { out.push(U8{92}) }
-                n == 34 -> { out.push(U8{34}) }
+            if n == {
+                110 -> { out.push(U8{10}) }
+                116 -> { out.push(U8{9}) }
+                114 -> { out.push(U8{13}) }
+                92 -> { out.push(U8{92}) }
+                34 -> { out.push(U8{34}) }
                 else -> { out.push(raw[i + 1]) }
             }
             i += 2
@@ -1112,10 +1028,12 @@ unescape_c: fn(text: String) -> String {
     String.from_bytes(out) !! text.copy()
 }
 
-/// `text` with LF, tab, CR, backslash and double quote written as C escapes.
+/// `text` with LF, tab, CR, backslash and double quote written as C escapes;
+/// every other byte, non-ASCII UTF-8 included, is kept as it is.
 ///
 /// ```jet
 /// escape_c("tab\there") == "tab\\there" // => true
+/// escape_c("é\t\"x\"") == "é\\t\\\"x\\\"" // => true
 /// ```
 escape_c: fn(text: String) -> String {
     // Escapes replace ASCII bytes only, so every other byte copies through and
@@ -1133,21 +1051,11 @@ escape_c: fn(text: String) -> String {
     String.from_bytes(out) !! panic("core.text.parse.escape_c: escaped UTF-8 text is not UTF-8: {err:Debug}")
 }
 
-// The byte-oriented padding contract retains the first fill byte, or a space.
-// Restored with ascii_case from the pre-merge implementation (2aa8b0349).
-priv fill_to: fn(fill: String) -> String {
-    if fill.bytes().len() == 0 { return " " }
-    slice_b(fill.bytes(), 0, 1)
-}
-
 priv repeat_char: fn(ch: String, n: Int) -> String {
-    ^s: ""
-    ^i: 0
-    loop i < n {
-        s = "{s}{ch}"
-        i += 1
-    }
-    s
+    unit: ch.bytes()
+    ^out: [U8]{}
+    loop _ in 0..<n { out.extend(unit.copy()) }
+    String.from_bytes(out) !! panic("repeating whole UTF-8 text keeps whole scalars")
 }
 
 priv ascii_case: fn(b: U8, to_upper: Bool) -> U8 {
@@ -1160,12 +1068,51 @@ priv ascii_case: fn(b: U8, to_upper: Bool) -> U8 {
     b
 }
 
-#Test("parse padding and ASCII capitalization retain their byte contract") {
+#Test("parse padding counts display columns and capitalization stays ASCII") {
     assert_eq(ljust("a", 3, ""), "a  ")
     assert_eq(rjust("a", 3, "_"), "__a")
     assert_eq(center("a", 4, "_"), "_a__")
+    assert_eq(ljust("界", 4, "."), "界..")
+    assert_eq(rjust("é", 3, "界"), "界é")
+    assert_eq(center("界", 5, "界"), " 界界")
+    assert_eq(unicode.pad_start("界", 3, "-"), "-界")
+    assert_eq(unicode.pad_end("ab", 5, "界"), "ab界 ")
+    assert_eq(zfill("-42", 6), "-00042")
+    assert_eq(escape_c("é\t\"x\"\n"), "é\\t\\\"x\\\"\\n")
     assert_eq(capitalize("hELLO"), "Hello")
     assert_eq(title("hELLO wORLD"), "Hello World")
+}
+
+#Test("case predicates read Lowercase, Uppercase, Lt and UAX 29 words") {
+    decomposed: "E\u{301}lan"
+    rows: [
+        {input: "", title: false, lower: false, upper: false},
+        {input: "123", title: false, lower: false, upper: false},
+        {input: "AB", title: false, lower: false, upper: true},
+        {input: "ǅ", title: true, lower: false, upper: false},
+        {input: "ǅabc", title: true, lower: false, upper: false},
+        {input: "界", title: false, lower: false, upper: false},
+        {input: "Abc", title: true, lower: false, upper: false},
+        {input: "They're", title: true, lower: false, upper: false},
+        {input: "A1b", title: true, lower: false, upper: false},
+        {input: "Mr. Smith", title: true, lower: false, upper: false},
+        {input: "Mr.Smith", title: false, lower: false, upper: false},
+        {input: "ª", title: false, lower: true, upper: false},
+        {input: "ᵃ", title: false, lower: true, upper: false},
+        {input: "Aª", title: true, lower: false, upper: false},
+        {input: "é界1", title: false, lower: true, upper: false},
+        {input: "Ⓐ", title: true, lower: false, upper: true},
+        {input: "Élan", title: true, lower: false, upper: false},
+        {input: decomposed, title: true, lower: false, upper: false},
+    ]
+    loop row in rows {
+        assert_eq("{row.input}: {is_title(row.input)} {is_lower(row.input)} {is_upper(row.input)}", "{row.input}: {row.title} {row.lower} {row.upper}")
+    }
+    assert_eq(title("they're"), "They're")
+    assert_eq(is_title(title("they're")), true)
+    assert_eq(title("ª"), "ª")
+    assert_eq(title("hello-world a1b 3rd ǆabc"), "Hello-World A1b 3Rd ǅabc")
+    assert_eq(title("ΟΣ ΟΣΑ"), "Οσ Οσα")
 }
 
 // String's line and field methods (BuiltinMethods CoreSource rows): the
@@ -1266,6 +1213,10 @@ priv ascii_case: fn(b: U8, to_upper: Bool) -> U8 {
     if order != 0 { return order <=> 0 }
     text <=> other
 }
+
+// `text.istitle()`: `is_title`, so the method reads the same generated
+// Lowercase, Uppercase and titlecase facts and UAX #29 words as the function.
+#Builtin.Role(.StringIsTitle) priv __string_is_title: fn(text: String) -> Bool { is_title(text) }
 
 // filevercmp: below zero when `a` sorts first, above zero when `b` does.
 priv version_file_order: fn(a: [U8], b: [U8]) -> Int {

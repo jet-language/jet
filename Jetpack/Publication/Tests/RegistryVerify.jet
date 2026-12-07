@@ -7,7 +7,7 @@ use {
         PublicationExampleCoverage,
         PublicationGateStatus,
         PublicationIndexEntry,
-        publication_community_with_name,
+        publication_community_gate,
         publication_core_reviewed,
         publication_e1234,
         publication_e1235,
@@ -22,7 +22,7 @@ use {
         publication_keygen,
         publication_read_entries,
         publication_sign,
-        publication_with_examples,
+        publication_examples_passed,
         publication_write_index_entry,
     ]
     files: core.files
@@ -119,7 +119,7 @@ publication_verify_test_refusal: fn(all: [PublicationIndexEntry], entry: Publica
     ^entry: publication_verify_test_entry("communitykit", "1.0.0", "sha256-abc", "", "")
     publication_verify_entry_tier(entry) !! panic("core")
     entry.tier = .Community
-    entry.gate_status = publication_community_with_name(.Blocked, .Blocked, .Blocked)
+    entry.gate_status = publication_community_gate(.Blocked, .Blocked, .Blocked)
     if publication_verify_entry_tier(entry) == {
         .Err(error) -> {
             assert_eq(error.diagnostic.code, "E2105")
@@ -129,15 +129,18 @@ publication_verify_test_refusal: fn(all: [PublicationIndexEntry], entry: Publica
         }
         .Ok(_) -> panic("closed community accepted")
     }
-    entry.gate_status = publication_with_examples(PublicationGateStatus{signature: .Passed, audit: .Passed, name: .Passed, liveness: .Passed, review: .NotRequired, examples: .Blocked, example_coverage: PublicationExampleCoverage{covered: 0, public: 0}}, PublicationExampleCoverage{covered: 1, public: 2})
+    entry.gate_status = publication_examples_passed(PublicationGateStatus{signature: .Passed, audit: .Passed, name: .Passed, liveness: .Passed, review: .NotRequired, examples: .Blocked, example_coverage: PublicationExampleCoverage{covered: 0, public: 0}}, PublicationExampleCoverage{covered: 1, public: 2})
     publication_verify_entry_tier(entry) !! panic("open community")
     loop gate in 0..<5 {
         ^closed: entry.copy()
-        if gate == 0 { closed.gate_status.signature = .NotRequired }
-        if gate == 1 { closed.gate_status.audit = .Blocked }
-        if gate == 2 { closed.gate_status.name = .NotRequired }
-        if gate == 3 { closed.gate_status.liveness = .Blocked }
-        if gate == 4 { closed.gate_status.examples = .Blocked }
+        if gate == {
+            0 -> closed.gate_status.signature = .NotRequired
+            1 -> closed.gate_status.audit = .Blocked
+            2 -> closed.gate_status.name = .NotRequired
+            3 -> closed.gate_status.liveness = .Blocked
+            4 -> closed.gate_status.examples = .Blocked
+            else -> {}
+        }
         if publication_verify_entry_tier(closed) == {
             .Err(error) -> { assert_eq(error.diagnostic.code, "E2105") }
             .Ok(_) -> panic("one closed gate accepted")
@@ -180,7 +183,7 @@ publication_verify_test_refusal: fn(all: [PublicationIndexEntry], entry: Publica
     files.remove_all(root).drop("fixture absent")
     files.create_dir_all(root) !! panic("root")
     previous_keys: sys.get("JET_KEYS_DIR")
-    sys.set("JET_KEYS_DIR", files.join(root, "keys"))
+    sys.set("JET_KEYS_DIR", files.join(root, "keys"))!
     key_a: publication_keygen("jet", false) !! panic("keygen a")
     original_seed: files.read_bytes(key_a.seed_path) !! panic("original seed")
     key_b: publication_keygen("other", false) !! panic("keygen b")
@@ -209,7 +212,7 @@ publication_verify_test_refusal: fn(all: [PublicationIndexEntry], entry: Publica
     assert_eq(publication_verify_index_entry(all, v2, false, "jet") !! panic("verify takeover"), [String]{})
     assert_eq(files.read_bytes(key_a.seed_path) !! panic("unchanged seed"), original_seed)
     if previous_keys == {
-        .Val(value) -> { sys.set("JET_KEYS_DIR", value) }
+        .Val(value) -> { sys.set("JET_KEYS_DIR", value)! }
         .None -> { _: sys.unset("JET_KEYS_DIR") !! panic("restore env") }
     }
     files.remove_all(root) !! panic("cleanup")
@@ -223,7 +226,7 @@ publication_verify_test_refusal: fn(all: [PublicationIndexEntry], entry: Publica
     files.remove_all(root).drop("fixture absent")
     files.create_dir_all(root) !! panic("root")
     previous_keys: sys.get("JET_KEYS_DIR")
-    sys.set("JET_KEYS_DIR", files.join(root, "keys"))
+    sys.set("JET_KEYS_DIR", files.join(root, "keys"))!
     generated: publication_keygen("jet", false) !! panic("keygen")
     hash: "sha256-0011223344556677"
     signature: publication_sign(generated.seed_path, hash) !! panic("sign")
@@ -234,7 +237,7 @@ publication_verify_test_refusal: fn(all: [PublicationIndexEntry], entry: Publica
     bad.content_hash = "sha256-TAMPEREDdeadbeef"
     publication_verify_test_refusal([PublicationIndexEntry]{bad.copy()}, bad, false, "E1246")
     if previous_keys == {
-        .Val(value) -> { sys.set("JET_KEYS_DIR", value) }
+        .Val(value) -> { sys.set("JET_KEYS_DIR", value)! }
         .None -> { _: sys.unset("JET_KEYS_DIR") !! panic("restore env") }
     }
     files.remove_all(root) !! panic("cleanup")

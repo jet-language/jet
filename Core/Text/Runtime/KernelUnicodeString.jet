@@ -9,6 +9,7 @@ use {
     text_unicode_alphabetic: core.text.runtime.assets.unicode_alphabetic
     text_unicode_numeric: core.text.runtime.assets.unicode_numeric
     text_unicode_category: core.text.runtime.assets.unicode_general_category
+    text_segments: core.text.runtime.kernel_text_segments
     // BEGIN GENERATED STRING ASSETS
     text_unicode_lower_pool: core.text.runtime.assets.unicode_lower_pool
     text_unicode_lower_index: core.text.runtime.assets.unicode_lower_index
@@ -76,15 +77,18 @@ final_sigma: fn(chars: [Int], at: Int, cased: [U8], ignorable: [U8]) -> Bool {
 scalar_at: fn(raw: [U8], at: Int) -> Int {
     width: utf8_width_at(raw, at)
     ^cp: Int{raw[at]}
-    if width == 2 { cp &= 31 }
-    if width == 3 { cp &= 15 }
-    if width == 4 { cp &= 7 }
+    if width == {
+        2 -> cp &= 31
+        3 -> cp &= 15
+        4 -> cp &= 7
+        else -> {}
+    }
     loop k in 1..<width { cp = (cp << 6) | (Int{raw[at + k]} & 63) }
     cp
 }
 
 // Only lowercase collects scalars.
-lower: fn(text: String) -> String {
+map_lower: fn(text: String) -> String {
     lower_index: text_unicode_lower_index.UNICODE_LOWER_INDEX
     lower_pool: text_unicode_lower_pool.UNICODE_LOWER_POOL
     cased_asset: text_unicode_cased.UNICODE_CASED
@@ -110,7 +114,7 @@ lower: fn(text: String) -> String {
 }
 
 // Streaming input, full expansion into one buffer.
-upper: fn(text: String) -> String {
+map_upper: fn(text: String) -> String {
     upper_index: text_unicode_upper_index.UNICODE_UPPER_INDEX
     upper_pool: text_unicode_upper_pool.UNICODE_UPPER_POOL
     map_stream(text, upper_index, upper_pool)
@@ -137,8 +141,18 @@ map_stream: fn(text: String, index_asset: [U8], pool_asset: [U8]) -> String {
     String.from_bytes(out) !! panic("Unicode mapping produced invalid UTF-8")
 }
 
-// Word membership is Alphabetic OR Numeric; interior lowercase is scalar-local
-// (NOT whole-word FinalSigma), including expansions.
+// UAX #29 words, as is_title reads them: the first Cased scalar of each word
+// takes its full title mapping and every other scalar its full lowercase
+// mapping, scalar-local (no Final_Sigma context). An apostrophe or digit
+// between letters stays inside the word ("they're" -> "They're", "a1b" ->
+// "A1b"); a space or hyphen starts a new one. No capital is invented for a
+// Cased scalar whose title mapping is itself (U+00AA stays as it is).
+/// `text` with the first cased scalar of each UAX #29 word titlecased and
+/// every other scalar lowercased.
+///
+/// ```jet
+/// title("they're wORLD") == "They're World" // => true
+/// ```
 title: fn(text: String) -> String {
     title_index_asset: text_unicode_title_index.UNICODE_TITLE_INDEX
     title_pool_asset: text_unicode_title_pool.UNICODE_TITLE_POOL
@@ -150,24 +164,20 @@ title: fn(text: String) -> String {
     title_pool: title_pool_asset[40..<title_pool_asset.len()]
     lower_index: lower_index_asset[40..<lower_index_asset.len()]
     lower_pool: lower_pool_asset[40..<lower_pool_asset.len()]
-    alphabetic: text_unicode_alphabetic.UNICODE_ALPHABETIC
-    numeric: text_unicode_numeric.UNICODE_NUMERIC
+    cased: text_unicode_cased.UNICODE_CASED
     raw: utf8_bytes(text)
     ^out: [U8]{}
-    ^word_start: true
     ^at: 0
-    loop at < raw.len() {
-        cp: scalar_at(raw, at)
-        if text_asset.asset_contains(alphabetic, cp) || text_asset.asset_contains(numeric, cp) {
-            if word_start { append_mapping(^out, cp, title_index, title_pool) } else {
-                append_mapping(^out, cp, lower_index, lower_pool)
-            }
-            word_start = false
-        } else {
-            append_cp(^out, cp)
-            word_start = true
+    loop end in text_segments.word_boundaries(raw) {
+        ^titled: false
+        loop at < end {
+            cp: scalar_at(raw, at)
+            if !titled && text_asset.asset_contains(cased, cp) {
+                append_mapping(^out, cp, title_index, title_pool)
+                titled = true
+            } else { append_mapping(^out, cp, lower_index, lower_pool) }
+            at += utf8_width_at(raw, at)
         }
-        at += utf8_width_at(raw, at)
     }
     String.from_bytes(out) !! panic("Unicode title mapping produced invalid UTF-8")
 }
@@ -184,7 +194,7 @@ capitalize: fn(text: String) -> String {
     ^out: [U8]{}
     append_mapping(^out, scalar_at(raw, 0), title_index, title_pool)
     rest: text.slice(1, text.len())  // #4303: String-typed lowercase input.
-    loop byte in utf8_bytes(lower(rest)) { out.push(byte) }
+    loop byte in utf8_bytes(map_lower(rest)) { out.push(byte) }
     String.from_bytes(out) !! panic("Unicode capitalization produced invalid UTF-8")
 }
 
@@ -219,25 +229,36 @@ swapcase: fn(text: String) -> String {
     String.from_bytes(out) !! panic("Unicode swapcase produced invalid UTF-8")
 }
 
-// Cased + changed opposite full mapping, not the Lowercase/Uppercase properties
-// used by istitle. Public cutover is owner-gated: titlecase digraph U+01C5 has
-// BOTH predicates true in this source contract.
-is_lower: fn(text: String) -> Bool {
-    index: text_unicode_upper_index.UNICODE_UPPER_INDEX
-    pool: text_unicode_upper_pool.UNICODE_UPPER_POOL
-    all_cased_change(text, index, pool)
-}
+// The generated Lowercase and Uppercase properties (Other_Lowercase and
+// Other_Uppercase included), never a case mapping: true when the text has a
+// Cased scalar and every Cased scalar has the property. Uncased scalars are
+// skipped, and a titlecase (Lt) scalar such as U+01C5 is neither.
+/// Whether `text` has a cased scalar and every cased scalar is Lowercase.
+///
+/// ```jet
+/// is_lower("abc 1") // => true
+/// is_lower("abC") // => false
+/// is_lower("ǅ") // => false
+/// is_lower("123") // => false
+/// ```
+is_lower: fn(text: String) -> Bool { all_cased_have(text, text_unicode_lowercase.UNICODE_LOWERCASE) }
 
-is_upper: fn(text: String) -> Bool {
-    index: text_unicode_lower_index.UNICODE_LOWER_INDEX
-    pool: text_unicode_lower_pool.UNICODE_LOWER_POOL
-    all_cased_change(text, index, pool)
-}
+/// Whether `text` has a cased scalar and every cased scalar is Uppercase.
+///
+/// ```jet
+/// is_upper("ABC 1") // => true
+/// is_upper("AbC") // => false
+/// ```
+is_upper: fn(text: String) -> Bool { all_cased_have(text, text_unicode_uppercase.UNICODE_UPPERCASE) }
 
-all_cased_change: fn(text: String, index_asset: [U8], pool_asset: [U8]) -> Bool {
-    assert(text_asset.valid(index_asset, 4, 11) && text_asset.valid(pool_asset, 1, 3), "invalid Unicode mapping assets")
-    index: index_asset[40..<index_asset.len()]
-    pool: pool_asset[40..<pool_asset.len()]
+/// Whether `text` has a cased scalar and every cased scalar is in the
+/// generated `property` set.
+///
+/// ```jet
+/// all_cased_have("abc", text_unicode_lowercase.UNICODE_LOWERCASE) // => true
+/// all_cased_have("aBc", text_unicode_lowercase.UNICODE_LOWERCASE) // => false
+/// ```
+all_cased_have: fn(text: String, property: [U8]) -> Bool {
     cased: text_unicode_cased.UNICODE_CASED
     raw: utf8_bytes(text)
     ^saw: false
@@ -245,7 +266,7 @@ all_cased_change: fn(text: String, index_asset: [U8], pool_asset: [U8]) -> Bool 
     loop at < raw.len() {
         cp: scalar_at(raw, at)
         if text_asset.asset_contains(cased, cp) {
-            if !mapping_changes(cp, index, pool) { return false }
+            if !text_asset.asset_contains(property, cp) { return false }
             saw = true
         }
         at += utf8_width_at(raw, at)
@@ -273,31 +294,37 @@ ascii_case: fn(text: String, to_upper: Bool) -> String {
     String.from_bytes(out) !! panic("ASCII mapping produced invalid UTF-8")
 }
 
-// Literal source, NOT equality with title(text). Owner gate: repeated uppercase
-// is accepted; uncased alphabetic is rejected.
+// Over UAX #29 words, as title() splits them: true when the text has a Cased
+// scalar and, in every word, the first Cased scalar is Uppercase or titlecase
+// (Lt) and every later one is Lowercase. Words without a Cased scalar are
+// ignored. Cased is exactly Lowercase, Uppercase or Lt, so a Cased scalar
+// that is not Lowercase is Uppercase or Lt.
+/// Whether `text` has a cased scalar and every UAX #29 word with one starts
+/// Uppercase or titlecase and continues Lowercase.
+///
+/// ```jet
+/// is_title("Hello World") // => true
+/// is_title("Hello world") // => false
+/// is_title("AB") // => false
+/// is_title("12") // => false
+/// ```
 is_title: fn(text: String) -> Bool {
-    uppercase: text_unicode_uppercase.UNICODE_UPPERCASE
+    cased: text_unicode_cased.UNICODE_CASED
     lowercase: text_unicode_lowercase.UNICODE_LOWERCASE
-    alphabetic: text_unicode_alphabetic.UNICODE_ALPHABETIC
     raw: utf8_bytes(text)
     ^has_cased: false
-    ^expect_upper: true
     ^at: 0
-    loop at < raw.len() {
-        cp: scalar_at(raw, at)
-        if {
-            text_asset.asset_contains(uppercase, cp) -> {
+    loop end in text_segments.word_boundaries(raw) {
+        ^first: true
+        loop at < end {
+            cp: scalar_at(raw, at)
+            if text_asset.asset_contains(cased, cp) {
+                if text_asset.asset_contains(lowercase, cp) == first { return false }
+                first = false
                 has_cased = true
-                expect_upper = false
             }
-            text_asset.asset_contains(lowercase, cp) -> {
-                has_cased = true
-                if expect_upper { return false }
-            }
-            text_asset.asset_contains(alphabetic, cp) -> return false
-            else -> { expect_upper = true }
+            at += utf8_width_at(raw, at)
         }
-        at += utf8_width_at(raw, at)
     }
     has_cased
 }
@@ -587,7 +614,7 @@ cut_last: fn(text: String, sep: String) -> {before: String, after: String}? {
     split_at(text, sep, true)
 }
 
-split_at: fn(text: String, sep: String, reverse: Bool) -> {before: String, after: String}? {
+priv split_at: fn(text: String, sep: String, reverse: Bool) -> {before: String, after: String}? {
     raw: utf8_bytes(text)
     separator: utf8_bytes(sep)
     at: find_bytes(raw, separator, 0, reverse) ?? return None

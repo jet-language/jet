@@ -1,0 +1,799 @@
+// `#Test(reruns: n)`: the test runs again and again, each time in another
+// task order, over the record/replay sync points (RecordReplay.jet). Under
+// REPLAY_SCHEDULE every sync point a task reaches (a task's start, a spawn,
+// a join, a Shared read or edit, a channel's send, receive, close or
+// endpoint drop, a select) is a pause point: the task stops there until the
+// schedule gives it the turn, and runs alone until its next one. One task
+// runs at a time, so the order the schedule picks at each pause point is the
+// order the tasks synchronized in. A wait at a lock, a channel, a select or a
+// join that can't go on (schedule_block) blocks the task in the schedule
+// until a step on that object (a release, a send, a receive, a close, the
+// joined task's end) lets it try again.
+//
+// A decision is a pause point where more than one task could take the turn.
+// Its candidates are ordered: the task that took the last turn first, then
+// in the order the tasks were spawned. The first run takes candidate 0 at
+// every decision: each task runs until it blocks or ends. Each later run is
+// the next order depth first: the deepest decision that has a candidate left
+// takes the next one, every decision before it is replayed and every one
+// after takes candidate 0. When no decision has a candidate left, every order
+// ran (`all N orders`). An order's number, its seed, is its choices in mixed
+// radix, the first decision the lowest digit: decoding the seed answers each
+// decision's choice, so one number replays one order (JET_TEST_RERUN_SEED).
+// A decision whose digit would take the seed past SCHEDULE_SEED_LIMIT always
+// takes candidate 0, in every run, so every order a run takes has a number.
+//
+// When every task left is blocked, the order deadlocked: the schedule writes
+// which task holds which Shared value and waits for which object, then lets
+// every task go on unpaused (`free`), where a checked lock's wait cycle
+// (WaitCycle.jet) stops a task of the real cycle. More than
+// SCHEDULE_STEPS_MAX turns in one run is a suspected livelock, reported the
+// same way. A turn that no pause point takes in SCHEDULE_STALL_NS (a task
+// waits on a clock, a file or another thread the schedule can't pause) lets
+// every task go on too; such a run isn't a failure, and the reruns stop
+// after it, since no later order can be held to.
+//
+// Tasks are named by their replay id (RecordReplay.jet replay_task), which
+// doesn't depend on timing; a report numbers them in the order the run met
+// them (`task 1` is the test's own), and Shared values and channels in the
+// order the run's steps first name them.
+
+REPLAY_SCHEDULE_ANY: I64{-1}
+
+// The most tasks one run follows; a task past them runs unpaused.
+SCHEDULE_TASKS_MAX: I64{64}
+
+// A task's row: replay id0, status8, kind16, object24 (the step it pauses
+// at, or the wait it blocks in), site32 (an owned `file:line`, or 0).
+SCHEDULE_TASK_BYTES: I64{40}
+
+SCHEDULE_RUNNING: I64{1}
+
+SCHEDULE_PENDING: I64{2}
+
+SCHEDULE_BLOCKED: I64{3}
+
+SCHEDULE_ENABLED: I64{4}
+
+SCHEDULE_DONE: I64{5}
+
+// The most decisions a run records.
+SCHEDULE_DEPTH_MAX: I64{4096}
+
+// Every seed stays below 2^62.
+SCHEDULE_SEED_LIMIT: I64{4611686018427387904}
+
+SCHEDULE_STEPS_MAX: I64{100000}
+
+// The most step lines a report shows.
+SCHEDULE_LINES_MAX: I64{2000}
+
+// Shared values and channels a report numbers: id0, noun8 (0 Shared, 1
+// channel), number16.
+SCHEDULE_OBJECTS_MAX: I64{256}
+
+SCHEDULE_OBJECT_BYTES: I64{24}
+
+// Read and edit permits held: object0, task index8.
+SCHEDULE_HOLDS_MAX: I64{256}
+
+SCHEDULE_HOLD_BYTES: I64{16}
+
+SCHEDULE_STALL_NS: I64{2000000000}
+
+SCHEDULE_POLL_NS: I64{50000000}
+
+// State: mutex0, seq8 (bumped and woken at each turn), free16, taskCount24,
+// tasks32, steps40, depth48, choices56, counts64, forcedCount72, forced80,
+// seeded88 (1: the choices decode `remainder`), remainder96, flagged104 (1
+// deadlock, 2 livelock), report112 (the deadlock's lines), stepLines120,
+// last128 (the row that took the last turn, -1), objects136, objectCount144,
+// holds152, holdCount160, stalled168, product176, capped184, seed192,
+// lineCount200, sharedCount208, channelCount216.
+SCHEDULE_STATE_BYTES: I64{224}
+
+^schedule_state: I64{0}
+
+schedule_word: fn(state: I64, at: I64) -> I64 { sync_load(wrapping(state + at)) }
+
+schedule_set: fn(state: I64, at: I64, value: I64) { sync_store(wrapping(state + at), value) }
+
+schedule_array: fn(bytes: I64) -> I64 {
+    array: jet_rt_alloc(bytes, I64{8})
+    thread_zero(array, bytes)
+    array
+}
+
+// The run's schedule, under REPLAY_SCHEDULE until schedule_end.
+schedule_begin: fn() -> I64 {
+    state: schedule_array(SCHEDULE_STATE_BYTES)
+    schedule_set(state, I64{32}, schedule_array(SCHEDULE_TASKS_MAX * SCHEDULE_TASK_BYTES))
+    schedule_set(state, I64{56}, schedule_array(SCHEDULE_DEPTH_MAX * I64{8}))
+    schedule_set(state, I64{64}, schedule_array(SCHEDULE_DEPTH_MAX * I64{8}))
+    schedule_set(state, I64{80}, schedule_array(SCHEDULE_DEPTH_MAX * I64{8}))
+    schedule_set(state, I64{136}, schedule_array(SCHEDULE_OBJECTS_MAX * SCHEDULE_OBJECT_BYTES))
+    schedule_set(state, I64{152}, schedule_array(SCHEDULE_HOLDS_MAX * SCHEDULE_HOLD_BYTES))
+    #Unsafe("the test harness runs one test at a time, with no task of it left") {
+        schedule_state = state
+    }
+    replay_schedule_start()
+    state
+}
+
+schedule_end: fn(state: I64) {
+    replay_schedule_end()
+    #Unsafe("the test harness runs one test at a time, with no task of it left") {
+        schedule_state = I64{0}
+    }
+    schedule_run_clear(state)
+    jet_rt_free(schedule_word(state, I64{32}), SCHEDULE_TASKS_MAX * SCHEDULE_TASK_BYTES, I64{8})
+    jet_rt_free(schedule_word(state, I64{56}), SCHEDULE_DEPTH_MAX * I64{8}, I64{8})
+    jet_rt_free(schedule_word(state, I64{64}), SCHEDULE_DEPTH_MAX * I64{8}, I64{8})
+    jet_rt_free(schedule_word(state, I64{80}), SCHEDULE_DEPTH_MAX * I64{8}, I64{8})
+    jet_rt_free(schedule_word(state, I64{136}), SCHEDULE_OBJECTS_MAX * SCHEDULE_OBJECT_BYTES, I64{8})
+    jet_rt_free(schedule_word(state, I64{152}), SCHEDULE_HOLDS_MAX * SCHEDULE_HOLD_BYTES, I64{8})
+    jet_rt_free(state, SCHEDULE_STATE_BYTES, I64{8})
+}
+
+// Drops what one run owns: its tasks' sites, its report and step lines.
+schedule_run_clear: fn(state: I64) {
+    ^index: I64{0}
+    count: schedule_word(state, I64{24})
+    loop index < count {
+        site: wrapping(schedule_task(state, index) + I64{32})
+        if (sync_load(site) != I64{0}) { jet_rt_string_drop(sync_swap(site, I64{0})) }
+        index += I64{1}
+    }
+    schedule_set(state, I64{24}, I64{0})
+    if (schedule_word(state, I64{112}) != I64{0}) { jet_rt_string_drop(sync_swap(wrapping(state + I64{112}), I64{0})) }
+    if (schedule_word(state, I64{120}) != I64{0}) { jet_rt_string_drop(sync_swap(wrapping(state + I64{120}), I64{0})) }
+}
+
+// A run's start: the test's own task (replay id 1) holds the turn, and the
+// choices are the `forced` ones, then the seed's (`seeded`), then 0.
+schedule_run_begin: fn(state: I64) {
+    schedule_run_clear(state)
+    schedule_set(state, I64{16}, I64{0})
+    schedule_set(state, I64{40}, I64{0})
+    schedule_set(state, I64{48}, I64{0})
+    schedule_set(state, I64{104}, I64{0})
+    schedule_set(state, I64{120}, jet_rt_string_builder_new())
+    schedule_set(state, I64{128}, I64{-1})
+    schedule_set(state, I64{144}, I64{0})
+    schedule_set(state, I64{160}, I64{0})
+    schedule_set(state, I64{168}, I64{0})
+    schedule_set(state, I64{176}, I64{1})
+    schedule_set(state, I64{184}, I64{0})
+    schedule_set(state, I64{192}, I64{0})
+    schedule_set(state, I64{200}, I64{0})
+    schedule_set(state, I64{208}, I64{0})
+    schedule_set(state, I64{216}, I64{0})
+    schedule_register(state, I64{1}, SCHEDULE_RUNNING)
+}
+
+// True while a test's reruns pause its tasks.
+schedule_paused: fn() -> Bool {
+    state: schedule_state
+    state != I64{0} && !schedule_free(state)
+}
+
+schedule_task: fn(state: I64, index: I64) -> I64 {
+    wrapping(schedule_word(state, I64{32}) + index * SCHEDULE_TASK_BYTES)
+}
+
+schedule_status: fn(state: I64, index: I64) -> I64 { sync_load(wrapping(schedule_task(state, index) + I64{8})) }
+
+schedule_register: fn(state: I64, id: I64, status: I64) {
+    count: schedule_word(state, I64{24})
+    if (count >= SCHEDULE_TASKS_MAX || schedule_find(state, id) >= I64{0}) {
+        return
+    }
+    task: schedule_task(state, count)
+    sync_store(task, id)
+    sync_store(wrapping(task + I64{8}), status)
+    sync_store(wrapping(task + I64{16}), I64{0})
+    sync_store(wrapping(task + I64{24}), I64{0})
+    sync_store(wrapping(task + I64{32}), I64{0})
+    schedule_set(state, I64{24}, count + I64{1})
+}
+
+// The row of the task whose replay id is `id`, -1 for one the run doesn't
+// follow.
+schedule_find: fn(state: I64, id: I64) -> I64 {
+    count: schedule_word(state, I64{24})
+    ^index: I64{0}
+    loop index < count {
+        if (sync_load(schedule_task(state, index)) == id) { return index }
+        index += I64{1}
+    }
+    I64{-1}
+}
+
+// The running task's row, -1 outside a followed task.
+schedule_current: fn(state: I64) -> I64 {
+    id: replay_task(scheduler_control_current())
+    if (id == I64{0}) { return I64{-1} }
+    schedule_find(state, id)
+}
+
+// Notes the step or wait the task at `index` stops at.
+schedule_note: fn(state: I64, index: I64, status: I64, kind: I64, object: I64, site: I64) {
+    task: schedule_task(state, index)
+    sync_store(wrapping(task + I64{8}), status)
+    sync_store(wrapping(task + I64{16}), kind)
+    sync_store(wrapping(task + I64{24}), object)
+    old: sync_swap(wrapping(task + I64{32}), site)
+    if (old != I64{0}) { jet_rt_string_drop(old) }
+}
+
+schedule_signal: fn(state: I64) {
+    sync_store(wrapping(state + I64{8}), wrapping(schedule_word(state, I64{8}) + I64{1}))
+    sync_wake(wrapping(state + I64{8}), I64{2147483647})
+}
+
+// Every task goes on unpaused.
+schedule_release_all: fn(state: I64) {
+    schedule_set(state, I64{16}, I64{1})
+    schedule_signal(state)
+}
+
+schedule_free: fn(state: I64) -> Bool { schedule_word(state, I64{16}) != I64{0} }
+
+schedule_candidate: fn(status: I64) -> Bool { status == SCHEDULE_PENDING || status == SCHEDULE_ENABLED }
+
+schedule_any_running: fn(state: I64) -> Bool {
+    count: schedule_word(state, I64{24})
+    ^index: I64{0}
+    loop index < count {
+        if (schedule_status(state, index) == SCHEDULE_RUNNING) { return true }
+        index += I64{1}
+    }
+    false
+}
+
+// Gives the turn to one waiting task, under the state's mutex, once no task
+// runs.
+schedule_decide: fn(state: I64) {
+    if schedule_free(state) {
+        return
+    }
+    count: schedule_word(state, I64{24})
+    last: schedule_word(state, I64{128})
+    ^choices: I64{0}
+    ^blocked: false
+    ^index: I64{0}
+    loop index < count {
+        status: schedule_status(state, index)
+        if schedule_candidate(status) { choices += I64{1} }
+        if (status == SCHEDULE_BLOCKED) { blocked = true }
+        index += I64{1}
+    }
+    if (choices == I64{0}) {
+        if blocked { schedule_deadlock(state) }
+        return
+    }
+    steps: schedule_word(state, I64{40})
+    if (steps >= SCHEDULE_STEPS_MAX) {
+        schedule_set(state, I64{104}, I64{2})
+        schedule_release_all(state)
+        return
+    }
+    choice: if (choices > I64{1}) { schedule_choose(state, choices) } else { I64{0} }
+    picked: schedule_pick(state, choice, last)
+    if (picked < I64{0}) {
+        return
+    }
+    schedule_step_line(state, picked)
+    sync_store(wrapping(schedule_task(state, picked) + I64{8}), SCHEDULE_RUNNING)
+    schedule_set(state, I64{128}, picked)
+    schedule_set(state, I64{40}, steps + I64{1})
+    schedule_signal(state)
+}
+
+// The `choice`th candidate: the task that took the last turn first, then in
+// row order.
+schedule_pick: fn(state: I64, choice: I64, last: I64) -> I64 {
+    first: last >= I64{0} && schedule_candidate(schedule_status(state, last))
+    if (first && choice == I64{0}) { return last }
+    ^seen: if first { I64{1} } else { I64{0} }
+    count: schedule_word(state, I64{24})
+    ^index: I64{0}
+    loop index < count {
+        if (schedule_candidate(schedule_status(state, index)) && !(first && index == last)) {
+            if (seen == choice) { return index }
+            seen += I64{1}
+        }
+        index += I64{1}
+    }
+    I64{-1}
+}
+
+// The candidate a decision among `choices` takes, recorded as the run's next
+// digit.
+schedule_choose: fn(state: I64, choices: I64) -> I64 {
+    if (schedule_word(state, I64{184}) != I64{0}) { return I64{0} }
+    depth: schedule_word(state, I64{48})
+    product: schedule_word(state, I64{176})
+    if (depth >= SCHEDULE_DEPTH_MAX || product > SCHEDULE_SEED_LIMIT /% choices) {
+        schedule_set(state, I64{184}, I64{1})
+        return I64{0}
+    }
+    ^choice: I64{0}
+    if (depth < schedule_word(state, I64{72})) {
+        choice = sync_load(wrapping(schedule_word(state, I64{80}) + depth * I64{8}))
+        if (choice >= choices) { choice = choices - I64{1} }
+    } else if (schedule_word(state, I64{88}) != I64{0}) {
+        remainder: schedule_word(state, I64{96})
+        choice = remainder % choices
+        schedule_set(state, I64{96}, remainder /% choices)
+    }
+    sync_store(wrapping(schedule_word(state, I64{56}) + depth * I64{8}), choice)
+    sync_store(wrapping(schedule_word(state, I64{64}) + depth * I64{8}), choices)
+    schedule_set(state, I64{192}, schedule_word(state, I64{192}) + choice * product)
+    schedule_set(state, I64{176}, product * choices)
+    schedule_set(state, I64{48}, depth + I64{1})
+    choice
+}
+
+// The next order depth first, as the forced choices of the next run: false
+// when every order ran.
+schedule_next: fn(state: I64) -> Bool {
+    choices: schedule_word(state, I64{56})
+    counts: schedule_word(state, I64{64})
+    forced: schedule_word(state, I64{80})
+    ^depth: schedule_word(state, I64{48}) - I64{1}
+    loop depth >= I64{0} {
+        choice: sync_load(wrapping(choices + depth * I64{8}))
+        if (choice + I64{1} < sync_load(wrapping(counts + depth * I64{8}))) {
+            ^at: I64{0}
+            loop at < depth {
+                sync_store(wrapping(forced + at * I64{8}), sync_load(wrapping(choices + at * I64{8})))
+                at += I64{1}
+            }
+            sync_store(wrapping(forced + depth * I64{8}), choice + I64{1})
+            schedule_set(state, I64{72}, depth + I64{1})
+            return true
+        }
+        depth -= I64{1}
+    }
+    false
+}
+
+// A step on `object` lets each task blocked on it (or in a select) try
+// again.
+schedule_progress: fn(state: I64, object: I64) {
+    count: schedule_word(state, I64{24})
+    ^index: I64{0}
+    loop index < count {
+        task: schedule_task(state, index)
+        if (sync_load(wrapping(task + I64{8})) == SCHEDULE_BLOCKED) {
+            waits: sync_load(wrapping(task + I64{24}))
+            if (waits == object || waits == REPLAY_SCHEDULE_ANY || object == REPLAY_SCHEDULE_ANY) {
+                sync_store(wrapping(task + I64{8}), SCHEDULE_ENABLED)
+            }
+        }
+        index += I64{1}
+    }
+}
+
+schedule_hold: fn(state: I64, object: I64, index: I64) {
+    count: schedule_word(state, I64{160})
+    if (count >= SCHEDULE_HOLDS_MAX) {
+        return
+    }
+    hold: wrapping(schedule_word(state, I64{152}) + count * SCHEDULE_HOLD_BYTES)
+    sync_store(hold, object)
+    sync_store(wrapping(hold + I64{8}), index)
+    schedule_set(state, I64{160}, count + I64{1})
+}
+
+schedule_unhold: fn(state: I64, object: I64, index: I64) {
+    holds: schedule_word(state, I64{152})
+    count: schedule_word(state, I64{160})
+    ^at: I64{0}
+    loop at < count {
+        hold: wrapping(holds + at * SCHEDULE_HOLD_BYTES)
+        if (sync_load(hold) == object && sync_load(wrapping(hold + I64{8})) == index) {
+            last: wrapping(holds + (count - I64{1}) * SCHEDULE_HOLD_BYTES)
+            sync_store(hold, sync_load(last))
+            sync_store(wrapping(hold + I64{8}), sync_load(wrapping(last + I64{8})))
+            schedule_set(state, I64{160}, count - I64{1})
+            return
+        }
+        at += I64{1}
+    }
+}
+
+// Holds the turn: under the state's mutex, which it gives up. True when the
+// task at `index` took the turn, false when every task goes on unpaused.
+schedule_await: fn(state: I64, index: I64) -> Bool {
+    if !schedule_any_running(state) { schedule_decide(state) }
+    ^seen: schedule_word(state, I64{8})
+    ^since: sync_now_ns()
+    loop {
+        if (schedule_free(state) || schedule_status(state, index) == SCHEDULE_RUNNING) {
+            break
+        }
+        seq: schedule_word(state, I64{8})
+        now: sync_now_ns()
+        if (seq != seen) {
+            seen = seq
+            since = now
+        } else if (now - since >= SCHEDULE_STALL_NS) {
+            schedule_set(state, I64{168}, I64{1})
+            schedule_release_all(state)
+            break
+        }
+        sync_mutex_unlock(state)
+        ^_: sync_wait(wrapping(state + I64{8}), seq, sync_deadline(SCHEDULE_POLL_NS))
+        sync_mutex_lock(state)
+    }
+    took: !schedule_free(state)
+    sync_mutex_unlock(state)
+    took
+}
+
+// A pause point (RecordReplay.jet jet_rt_replay_take_turn): the task waits
+// for the turn before its step, `kind` on `object`. Prints and inputs are not
+// pause points. Always -1: there is no ticket to give back.
+schedule_turn: fn(kind: I64, object: I64) -> I64 {
+    if (kind >= REPLAY_PRINT) { return I64{-1} }
+    schedule_pause(SCHEDULE_PENDING, kind, object)
+    I64{-1}
+}
+
+// A task's start (Task.jet task_run): its first pause point, which its
+// spawn noted (schedule_logged). A task the schedule already gave the turn
+// to goes on at once.
+schedule_task_start: fn() {
+    ^_: schedule_pause(SCHEDULE_PENDING, REPLAY_END, I64{0})
+}
+
+// A wait that can't go on (`kind` on `object`, REPLAY_SCHEDULE_ANY for a
+// select): the task blocks until a step on the object lets it try again.
+// True: try again; false: every task goes on unpaused, so the caller waits
+// as it would without a schedule.
+schedule_block: fn(kind: I64, object: I64) -> Bool { schedule_pause(SCHEDULE_BLOCKED, kind, object) }
+
+schedule_pause: fn(status: I64, kind: I64, object: I64) -> Bool {
+    state: schedule_state
+    if (state == I64{0} || schedule_free(state)) { return false }
+    id: replay_task(scheduler_control_current())
+    if (id == I64{0}) { return false }
+    start: kind == REPLAY_END
+    site: if start { I64{0} } else { wait_cycle_site() }
+    sync_mutex_lock(state)
+    index: schedule_find(state, id)
+    if (index < I64{0} || schedule_free(state)) {
+        sync_mutex_unlock(state)
+        if (site != I64{0}) { jet_rt_string_drop(site) }
+        return false
+    }
+    if !start { schedule_note(state, index, status, kind, object, site) }
+    schedule_await(state, index)
+}
+
+// A step that completed (RecordReplay.jet replay_log_event): a spawn adds
+// the task, waiting at its start; a read or edit permit is held; a channel
+// step lets the tasks blocked on the channel try again.
+schedule_logged: fn(kind: I64, object: I64) {
+    state: schedule_state
+    if (state == I64{0}) {
+        return
+    }
+    family: kind & I64{-16}
+    failed: (kind & I64{15}) != I64{0}
+    sync_mutex_lock(state)
+    if (family == REPLAY_SPAWN) {
+        schedule_register(state, object, SCHEDULE_PENDING)
+    } else if (family == REPLAY_READ || family == REPLAY_EDIT) {
+        index: schedule_current(state)
+        if (!failed && index >= I64{0}) { schedule_hold(state, object, index) }
+    } else if (family >= REPLAY_SEND && family < REPLAY_SELECT) {
+        if !failed { schedule_progress(state, object) }
+    } else if (family == REPLAY_SELECT) {
+        schedule_progress(state, REPLAY_SCHEDULE_ANY)
+    }
+    sync_mutex_unlock(state)
+}
+
+// A Shared value's permit given back (Shared.jet shared_release).
+schedule_released: fn(object: I64) {
+    state: schedule_state
+    if (state == I64{0}) {
+        return
+    }
+    sync_mutex_lock(state)
+    index: schedule_current(state)
+    if (index >= I64{0}) { schedule_unhold(state, object, index) }
+    schedule_progress(state, object)
+    sync_mutex_unlock(state)
+}
+
+// The end of the task whose replay id is `id` (Task.jet task_run; the
+// test's own at its root's end): its joiners try again, and the turn passes.
+schedule_task_end: fn(id: I64) {
+    state: schedule_state
+    if (state == I64{0} || id == I64{0}) {
+        return
+    }
+    sync_mutex_lock(state)
+    index: schedule_find(state, id)
+    if (index >= I64{0}) {
+        sync_store(wrapping(schedule_task(state, index) + I64{8}), SCHEDULE_DONE)
+        schedule_progress(state, id)
+        if !schedule_any_running(state) { schedule_decide(state) }
+    }
+    sync_mutex_unlock(state)
+}
+
+schedule_push: fn(text: I64, part: I64) { replay_push(text, part) }
+
+// `Shared value N` or `channel N`: numbered as the run first names it.
+schedule_push_object: fn(state: I64, text: I64, object: I64, noun: I64) {
+    schedule_push(text, if (noun == I64{0}) { rt_static_text("Shared value ") } else { rt_static_text("channel ") })
+    objects: schedule_word(state, I64{136})
+    count: schedule_word(state, I64{144})
+    ^at: I64{0}
+    loop at < count {
+        entry: wrapping(objects + at * SCHEDULE_OBJECT_BYTES)
+        if (sync_load(entry) == object && sync_load(wrapping(entry + I64{8})) == noun) {
+            rt_text_push_number(text, sync_load(wrapping(entry + I64{16})))
+            return
+        }
+        at += I64{1}
+    }
+    counter: if (noun == I64{0}) { I64{208} } else { I64{216} }
+    number: schedule_word(state, counter) + I64{1}
+    schedule_set(state, counter, number)
+    if (count < SCHEDULE_OBJECTS_MAX) {
+        entry: wrapping(objects + count * SCHEDULE_OBJECT_BYTES)
+        sync_store(entry, object)
+        sync_store(wrapping(entry + I64{8}), noun)
+        sync_store(wrapping(entry + I64{16}), number)
+        schedule_set(state, I64{144}, count + I64{1})
+    }
+    rt_text_push_number(text, number)
+}
+
+// `task N`, numbered in the order the run met the tasks.
+schedule_push_task: fn(state: I64, text: I64, id: I64) {
+    index: schedule_find(state, id)
+    if (index < I64{0}) {
+        schedule_push(text, rt_static_text("a task the reruns don't follow"))
+        return
+    }
+    schedule_push(text, rt_static_text("task "))
+    rt_text_push_number(text, index + I64{1})
+}
+
+// The step `kind` on `object`: `start`, `spawn of task 2`, `edit of Shared
+// value 1`, `send on channel 1`, `select`.
+schedule_push_step: fn(state: I64, text: I64, kind: I64, object: I64) {
+    family: kind & I64{-16}
+    if {
+        (family == REPLAY_END) -> schedule_push(text, rt_static_text("start"))
+        (family == REPLAY_SPAWN) -> {
+            schedule_push(text, rt_static_text("spawn of task "))
+            rt_text_push_number(text, schedule_word(state, I64{24}) + I64{1})
+        }
+        (family == REPLAY_JOIN) -> {
+            schedule_push(text, rt_static_text("join of "))
+            schedule_push_task(state, text, object)
+        }
+        (family == REPLAY_READ || family == REPLAY_EDIT) -> {
+            schedule_push(text, if (family == REPLAY_READ) { rt_static_text("read of ") } else { rt_static_text("edit of ") })
+            schedule_push_object(state, text, object, I64{0})
+        }
+        (family >= REPLAY_SEND && family < REPLAY_SELECT) -> {
+            schedule_push(text, replay_channel_verb(family, false))
+            schedule_push_object(state, text, object, I64{1})
+        }
+        else -> schedule_push(text, rt_static_text("select"))
+    }
+}
+
+// What a blocked task waits for: `Shared value 2`, `channel 1`, `task 3`, or
+// `a select's channels`.
+schedule_push_wait: fn(state: I64, text: I64, kind: I64, object: I64) {
+    family: kind & I64{-16}
+    if {
+        (family == REPLAY_JOIN) -> schedule_push_task(state, text, object)
+        (family == REPLAY_READ || family == REPLAY_EDIT) -> schedule_push_object(state, text, object, I64{0})
+        (family >= REPLAY_SEND && family < REPLAY_SELECT) -> schedule_push_object(state, text, object, I64{1})
+        else -> schedule_push(text, rt_static_text("a select's channels"))
+    }
+}
+
+schedule_push_site: fn(text: I64, task: I64) {
+    site: sync_load(wrapping(task + I64{32}))
+    if (site == I64{0}) {
+        return
+    }
+    schedule_push(text, rt_static_text("   "))
+    schedule_push(text, site)
+}
+
+// `3  task 2  edit of Shared value 1   run.jet:14`: the turn the task at
+// `index` takes.
+schedule_step_line: fn(state: I64, index: I64) {
+    lines: schedule_word(state, I64{200})
+    schedule_set(state, I64{200}, lines + I64{1})
+    text: schedule_word(state, I64{120})
+    if (lines > SCHEDULE_LINES_MAX) {
+        return
+    }
+    if (lines == SCHEDULE_LINES_MAX) {
+        schedule_push(text, rt_static_text("...\n"))
+        return
+    }
+    task: schedule_task(state, index)
+    rt_text_push_number(text, schedule_word(state, I64{40}) + I64{1})
+    schedule_push(text, rt_static_text("  task "))
+    rt_text_push_number(text, index + I64{1})
+    schedule_push(text, rt_static_text("  "))
+    schedule_push_step(state, text, sync_load(wrapping(task + I64{16})), sync_load(wrapping(task + I64{24})))
+    schedule_push_site(text, task)
+    schedule_push(text, rt_static_text("\n"))
+}
+
+// Every task left is blocked: `task 1 holds Shared value 1, waits for Shared
+// value 2   run.jet:14`, one line per blocked task. Then every task goes on.
+schedule_deadlock: fn(state: I64) {
+    report: jet_rt_string_builder_new()
+    holds: schedule_word(state, I64{152})
+    hold_count: schedule_word(state, I64{160})
+    count: schedule_word(state, I64{24})
+    ^index: I64{0}
+    loop index < count {
+        task: schedule_task(state, index)
+        if (sync_load(wrapping(task + I64{8})) == SCHEDULE_BLOCKED) {
+            schedule_push(report, rt_static_text("task "))
+            rt_text_push_number(report, index + I64{1})
+            ^held: false
+            ^at: I64{0}
+            loop at < hold_count {
+                hold: wrapping(holds + at * SCHEDULE_HOLD_BYTES)
+                if (sync_load(wrapping(hold + I64{8})) == index) {
+                    schedule_push(report, if held { rt_static_text(", ") } else { rt_static_text(" holds ") })
+                    schedule_push_object(state, report, sync_load(hold), I64{0})
+                    held = true
+                }
+                at += I64{1}
+            }
+            schedule_push(report, if held { rt_static_text(", waits for ") } else { rt_static_text(" waits for ") })
+            schedule_push_wait(state, report, sync_load(wrapping(task + I64{16})), sync_load(wrapping(task + I64{24})))
+            schedule_push_site(report, task)
+            schedule_push(report, rt_static_text("\n"))
+        }
+        index += I64{1}
+    }
+    old: sync_swap(wrapping(state + I64{112}), report)
+    if (old != I64{0}) { jet_rt_string_drop(old) }
+    schedule_set(state, I64{104}, I64{1})
+    schedule_release_all(state)
+}
+
+// A decimal environment value of at most 18 digits, -1 when it is unset or
+// not one.
+schedule_env_number: fn(key: I64) -> I64 {
+    value: rt_env_get(key)
+    if (value == I64{0}) { return I64{-1} }
+    data_value: rt_text_data(value)
+    length: rt_text_len(value)
+    ^number: if (length == I64{0} || length > I64{18}) { I64{-1} } else { I64{0} }
+    ^at: I64{0}
+    loop at < length && number >= I64{0} {
+        byte: rt_text_byte(wrapping(data_value + at))
+        if (byte < I64{48} || byte > I64{57}) {
+            number = I64{-1}
+        } else {
+            number = number * I64{10} + (byte - I64{48})
+        }
+        at += I64{1}
+    }
+    jet_rt_string_drop(value)
+    number
+}
+
+// `#Test(reruns: n)`: runs the test in up to `reruns` task orders
+// (JET_TEST_RERUNS in place of `reruns`), or in the one order
+// JET_TEST_RERUN_SEED numbers, until one fails. `replay` is the command
+// that runs the test alone; a failed rerun's report ends with it and the
+// order's `--seed`. The outcome carries the reruns that ran and why they
+// stopped (Test.jet TEST_RERUNS_*). Under `jet run --record` or `jet debug
+// --replay` the sync order is the recording's, so the test runs once.
+#Export(c) jet_rt_test_unit_reruns: fn(name: I64, expected: Bool, env: I64, invoke: I64, reruns: I64, replay: I64) -> I64 {
+    if (replay_mode != REPLAY_OFF) { return jet_rt_test_unit(name, expected, env, invoke) }
+    ^count: schedule_env_number(env_name_jet_test_reruns())
+    if (count < I64{1}) { count = reruns }
+    if (count < I64{1}) { count = I64{1} }
+    seed: schedule_env_number(env_name_jet_test_rerun_seed())
+    state: schedule_begin()
+    if (seed >= I64{0}) {
+        schedule_set(state, I64{88}, I64{1})
+        count = I64{1}
+    }
+    ^outcome: I64{0}
+    ^run: I64{0}
+    ^kind: TEST_RERUNS_COUNT
+    ^failed: false
+    loop run < count {
+        schedule_set(state, I64{96}, seed)
+        schedule_run_begin(state)
+        current: jet_rt_test_unit(name, false, env, invoke)
+        run += I64{1}
+        if (outcome != I64{0}) { jet_rt_test_outcome_drop(outcome) }
+        outcome = current
+        flags: trap_word(current)
+        if ((flags & I64{4}) != I64{0}) { break }
+        if ((flags & I64{1}) == I64{0} || schedule_word(state, I64{104}) != I64{0}) {
+            failed = true
+            schedule_report(state, current, run, count, replay)
+            break
+        }
+        if (schedule_word(state, I64{168}) != I64{0}) {
+            kind = TEST_RERUNS_STALLED
+            break
+        }
+        if (run == I64{1} && schedule_word(state, I64{48}) == I64{0} && seed < I64{0}) {
+            kind = TEST_RERUNS_ALONE
+            break
+        }
+        if (seed < I64{0} && !schedule_next(state)) {
+            kind = TEST_RERUNS_ALL
+            break
+        }
+    }
+    schedule_end(state)
+    flags: trap_word(outcome)
+    skipped: (flags & I64{4}) != I64{0}
+    ok: skipped || failed == expected
+    trap_store(outcome, (if ok { I64{1} } else { I64{0} }) | (if expected { I64{2} } else { I64{0} }) | (flags & I64{12}))
+    if !skipped { test_outcome_reruns(outcome, run, kind) }
+    outcome
+}
+
+// Heads a failed rerun's report: `rerun 37 of 100` (or the deadlock's or
+// livelock's own head and lines), the order number, its steps, and the
+// command that replays it; then the test's own failure.
+schedule_report: fn(state: I64, outcome: I64, run: I64, count: I64, replay: I64) {
+    seed: schedule_word(state, I64{192})
+    flagged: schedule_word(state, I64{104})
+    text: jet_rt_string_builder_new()
+    if {
+        (flagged == I64{1}) -> schedule_push(text, rt_static_text("deadlock in rerun "))
+        (flagged == I64{2}) -> schedule_push(text, rt_static_text("suspected livelock in rerun "))
+        else -> schedule_push(text, rt_static_text("rerun "))
+    }
+    rt_text_push_number(text, run)
+    schedule_push(text, rt_static_text(" of "))
+    rt_text_push_number(text, count)
+    if (flagged != I64{0}) {
+        schedule_push(text, rt_static_text(", seed "))
+        rt_text_push_number(text, seed)
+    }
+    if (flagged == I64{2}) {
+        schedule_push(text, rt_static_text(": more than "))
+        rt_text_push_number(text, SCHEDULE_STEPS_MAX)
+        schedule_push(text, rt_static_text(" steps"))
+    }
+    schedule_push(text, rt_static_text("\n"))
+    report: schedule_word(state, I64{112})
+    if (flagged == I64{1} && report != I64{0}) { schedule_push(text, report) }
+    schedule_push(text, rt_static_text("order number (seed): "))
+    rt_text_push_number(text, seed)
+    schedule_push(text, rt_static_text("\n"))
+    schedule_push(text, schedule_word(state, I64{120}))
+    schedule_push(text, rt_static_text("replay: "))
+    schedule_push(text, replay)
+    schedule_push(text, rt_static_text(" --seed "))
+    rt_text_push_number(text, seed)
+    stderr: trap_word(wrapping(outcome + I64{24}))
+    if (rt_text_len(stderr) != I64{0}) {
+        schedule_push(text, rt_static_text("\n"))
+        schedule_push(text, stderr)
+    }
+    test_text_drop(stderr)
+    trap_store(wrapping(outcome + I64{24}), text)
+}

@@ -5,6 +5,7 @@ use {
     files: core.files
     sys: core.sys
     process: core.process
+    tasks: core.tasks
     time: core.time
 }
 
@@ -16,12 +17,15 @@ SERVICES_MAX_WATCH_ENTRIES: 4096
 
 SERVICES_WATCH_DEBOUNCE_MS: 250
 
+SERVICES_WATCH_TICK_MS: 25
+
 SERVICES_STATE_LOCK_SCOPE: "services-state"
 
-// One started generation: the live child, its verified identity, the
-// authority that contains it, and the generation number it owns.
+// One started generation: the exit of its leader, its verified identity,
+// the authority that contains it, and the generation number it owns. A task
+// that owns the leader reaps it and sends its success on `exits` once.
 StartedService: struct {
-    child: ProcessChild,
+    exits: Receiver<Bool>,
     state: ServiceProcessState,
     authority: ServiceAuthority,
     generation: Int,
@@ -41,26 +45,42 @@ services_state_lock: fn(project_dir: String) -[FS, Env, Time]> RuntimeLock Servi
 // project's realized packages live on, so a preset binary resolves.
 services_up_one: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, plan: DevServicePlan) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> ServicesError! {
     if sys.get(SERVICES_SUPERVISOR_ENV) != None {
+        // INT and TERM reach the detached supervisor as values from before
+        // its start, so a terminated supervisor still stops its service and
+        // records the outcome instead of leaving its state to a later `down`.
+        terminate: services_take_supervisor_signals()
+        #Defer {
+            if terminate == .Val(taken) { taken.close() }
+        }
         started: services_start_one(host, project_dir, ^env, plan)!
         found: started ?? return
         ^restart_env: services_restart_env(env)
-        services_monitor_service(host, found, project_dir, ^restart_env, plan)
+        services_monitor_service(host, found, project_dir, ^restart_env, plan, terminate)
         return
     }
     if host == ServiceHost.Platform || plan.restart != None || plan.watch.len() > 0 {
         return services_spawn_service_supervisor(project_dir, ^env, plan)!
     }
-    started: services_start_one(host, project_dir, ^env, plan)!
-    found: started ?? return
-    // `services up` is a supervisor hand-off: keep the child reaped without
-    // making the caller wait for a long-lived service to exit.
-    child: found.child.move()
-    task { services_reap_child(child) }.detach()
+    // `services up` is a supervisor hand-off: the generation's own exit task
+    // reaps the leader, so the caller never waits for a long-lived service.
+    _: services_start_one(host, project_dir, ^env, plan)!
 }
 
-services_reap_child: fn(child: ^^ProcessChild) -[Exec, Time.Wait]> {
+// Reap `child` and send its success to the generation's monitor, if any.
+services_reap_child: fn(child: ^^ProcessChild, done: Sender<Bool>) -[Exec, Time.Wait]> {
     running: child
-    running.wait().drop("the reaper only collects the exit status")
+    success: if running.wait() == {
+        .Ok(receipt) -> receipt.success
+        .Err(_) -> false
+    }
+    done.send(success).drop("a hand-off start has no monitor")
+}
+
+// INT and TERM as values for the detached supervisor's whole life; a host
+// that cannot take them keeps their default effect.
+services_take_supervisor_signals: fn() -[Exec]> process.SignalSubscription? {
+    taken: process.signals([process.ProcessSignal]{.Int, .Term}) !! return None
+    Val(taken)
 }
 
 // Re-execute this program as the detached supervisor of `plan`, then wait
@@ -86,7 +106,7 @@ services_spawn_service_supervisor: fn(project_dir: String, env: ^ShellEnv, plan:
 }
 
 services_supervisor_published: fn(dir: String) -[FS]> Bool {
-    files.is_file(services_pid_path(dir)) || files.is_file(services_supervisor_error_path(dir))
+    files.is_file(services_pid_path(dir)) || services_recorded_failure(dir) != None
 }
 
 // The environment a restart composes: the same PATH and variables, without
@@ -104,17 +124,13 @@ services_restart_env: fn(env: ShellEnv) -> ShellEnv {
     }
 }
 
-services_start_one: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, plan: DevServicePlan) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> StartedService? ServicesError! {
-    services_start_one_with_recovery(host, project_dir, ^env, plan, "none")!
-}
-
-services_start_one_with_recovery: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, plan: DevServicePlan, recovery: String) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> StartedService? ServicesError! {
+services_start_one: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, plan: DevServicePlan, *, recovery: String{"none"}) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> StartedService? ServicesError! {
     _guard: services_state_lock(project_dir)!
     if !plan.enable { return Ok(None) }
     ^resolved: services_resolve(project_dir, plan)!
     files.create_dir_all(resolved.dir) !! return Err(ServicesError.new("{err:Debug}"))
     files.create_dir_all(resolved.data_dir) !! return Err(ServicesError.new("{err:Debug}"))
-    services_remove_quiet(services_supervisor_error_path(resolved.dir))
+    services_clear_failure(resolved.dir, "start")
     persisted: services_read_process_state(resolved.dir)!
     if persisted == .Val(state) {
         if state == .Verified(verified) {
@@ -129,7 +145,11 @@ services_start_one_with_recovery: fn(host: ServiceHost, project_dir: String, env
     previous: services_read_lifecycle(resolved.dir)!
     generation: if previous == .Val(facts) {
         if facts.generation >= SERVICES_MAX_GENERATION {
-            return Err(ServicesError.new("service `{plan.name}` generation {facts.generation} reached the bounded limit of {SERVICES_MAX_GENERATION}"))
+            // Kept as supervisor evidence: a detached supervisor's stderr
+            // reaches no one, and the parent `up` reads the supervisor log.
+            message: "generation {facts.generation} reached the bounded limit of {SERVICES_MAX_GENERATION}"
+            services_record_failure(resolved.dir, message)
+            return Err(ServicesError.new("service `{plan.name}` {message}"))
         }
         facts.generation + 1
     } else { 1 }
@@ -142,7 +162,7 @@ services_start_one_with_recovery: fn(host: ServiceHost, project_dir: String, env
         message: "dependency `{dependency}` failed"
         failed: services_lifecycle_for(ServiceAuthority.Unsupported, generation, ServicePhase.Failed, "dependency-failed", None, services_dependency_names(plan))
         services_write_lifecycle_quiet(resolved.dir, failed)
-        services_write_atomic(services_supervisor_error_path(resolved.dir), services_bound_failure_text(message).bytes()).drop("supervisor error evidence is best-effort")
+        services_record_failure(resolved.dir, message)
         return Err(ServicesError.new("service `{plan.name}` was not started: {message}"))
     }
     authority: services_authority_for(host, project_dir, plan, generation) !! {
@@ -156,7 +176,7 @@ services_start_one_with_recovery: fn(host: ServiceHost, project_dir: String, env
     if services_launch(project_dir, ^env, plan, ^resolved, authority, ^lifecycle) == {
         .Ok(started) -> Ok(started)
         .Err(error) -> {
-            services_record_start_failure(resolved.dir, ^lifecycle, error.message)
+            services_record_start_failure(resolved.dir, ^lifecycle, error)
             Err(error)
         }
     }
@@ -176,7 +196,7 @@ services_launch: fn(project_dir: String, env: ^ShellEnv, plan: DevServicePlan, r
     child: spec.spawn() !! return Err(ServicesError.new("couldn't start `{plan.name}`: {err:Debug}"))
     state: services_capture_process_state(child, authority) !! return Err(err)
     attached: services_attach_authority(authority) !! {
-        cleanup: services_cleanup_child_with_authority(child, authority)
+        cleanup: services_cleanup_authorized_child(child, authority)
         return Err(ServicesError.new("{err.message}{cleanup}"))
     }
     lifecycle.guardian = attached.guardian()
@@ -186,7 +206,7 @@ services_launch: fn(project_dir: String, env: ^ShellEnv, plan: DevServicePlan, r
         ^encoded: [String]{}
         loop port in resolved.ports { encoded.push("{port}") }
         if services_write_atomic(services_ports_path(resolved.dir), encoded.join("\n").bytes()) == .Err(error) {
-            cleanup: services_cleanup_child_with_authority(child, attached)
+            cleanup: services_cleanup_authorized_child(child, attached)
             services_remove_quiet(services_ports_path(resolved.dir))
             return Err(ServicesError.new("couldn't publish service ports: {error:Debug}{cleanup}"))
         }
@@ -200,19 +220,23 @@ services_launch: fn(project_dir: String, env: ^ShellEnv, plan: DevServicePlan, r
     lifecycle.pid = Val(state.pid)
     lifecycle.phase = ServicePhase.Running
     if services_write_lifecycle(resolved.dir, lifecycle) == .Err(error) {
-        cleanup: services_cleanup_child_with_authority(child, attached)
+        cleanup: services_cleanup_authorized_child(child, attached)
         services_remove_quiet(services_pid_path(resolved.dir))
         services_remove_quiet(services_supervisor_pid_path(resolved.dir))
         services_remove_quiet(services_ports_path(resolved.dir))
         return Err(ServicesError.new("couldn't publish service lifecycle state: {error:Debug}{cleanup}"))
     }
-    Ok(Val(StartedService{child: child, state: state, authority: attached, generation: lifecycle.generation}))
+    pair: channel<Bool>()
+    owned: child.move()
+    reaper: task { services_reap_child(owned, pair.sender) }
+    reaper.detach()
+    Ok(Val(StartedService{exits: pair.receiver, state: state, authority: attached, generation: lifecycle.generation}))
 }
 
 // The spawn specification: the preset rebuilt for allocated ports, preset
 // state prepared, logs opened, and the activation environment composed.
 services_service_spec: fn(env: ^ShellEnv, plan: DevServicePlan, resolved: ^ServiceResolved, authority: ServiceAuthority, allocated_ports: [Int], socket_paths: [String]) -[FS, Env, Exec, Time.Wait]> ProcessSpec ServicesError! {
-    preset: services_catalog(plan.name)
+    preset: services_plan_preset(plan)
     if allocated_ports != resolved.ports {
         resolved.ports = allocated_ports.copy()
         if preset == .Val(kind) {
@@ -302,7 +326,7 @@ services_capture_process_state: fn(child: ProcessChild, authority: ServiceAuthor
         }
         .Err(error) -> error.message
     }
-    cleanup: services_cleanup_child_with_authority(child, authority)
+    cleanup: services_cleanup_authorized_child(child, authority)
     Err(ServicesError.new("couldn't capture service process identity for {pid}: {problem}{cleanup}"))
 }
 
@@ -312,7 +336,7 @@ services_publish_identity: fn(child: ProcessChild, state: ServiceProcessState, p
     if services_write_atomic(path, state.encode().bytes()) == {
         .Ok(_) -> Ok(state.copy())
         .Err(error) -> {
-            cleanup: services_cleanup_child_with_authority(child, authority)
+            cleanup: services_cleanup_authorized_child(child, authority)
             Err(ServicesError.new("couldn't publish service process state to `{path}`: {error:Debug}{cleanup}"))
         }
     }
@@ -329,26 +353,31 @@ services_publish_process_state: fn(child: ProcessChild, path: String, authority:
 services_record_authority_failure: fn(dir: String, generation: Int, dependencies: [String], error: String) -[FS, Env]> {
     failed: services_lifecycle_for(ServiceAuthority.Unsupported, generation, ServicePhase.Failed, "authority-unavailable", None, dependencies)
     services_write_lifecycle_quiet(dir, failed)
-    services_write_atomic(services_supervisor_error_path(dir), services_bound_failure_text(error).bytes()).drop("supervisor error evidence is best-effort")
+    services_record_failure(dir, error)
 }
 
 // Terminal startup failure: the generation is failed, its runtime files are
-// gone, and the error is kept as supervisor evidence.
-services_record_start_failure: fn(dir: String, lifecycle: ^LifecycleFacts, error: String) -[FS, Env]> {
+// gone, the error is kept as supervisor evidence, and a reservation conflict
+// stays in the lifecycle record for the parent `up` to report by type.
+services_record_start_failure: fn(dir: String, lifecycle: ^LifecycleFacts, error: ServicesError) -[FS, Env]> {
     lifecycle.phase = ServicePhase.Failed
     lifecycle.recovery = "startup-failed"
     lifecycle.pid = None
+    lifecycle.conflict = error.conflict.copy() // copy: the caller still returns `error`
     services_remove_quiet(services_pid_path(dir))
     services_remove_quiet(services_ports_path(dir))
     services_remove_quiet(services_stopping_path(dir))
     services_write_lifecycle_quiet(dir, lifecycle)
-    services_write_atomic(services_supervisor_error_path(dir), services_bound_failure_text(error).bytes()).drop("supervisor error evidence is best-effort")
+    services_record_failure(dir, error.message)
 }
 
 // Supervise one service until it stops: restart on exit per the restart
-// policy, restart after a debounced watched-file change, and hand every
-// terminal outcome to `services_finish_supervisor`.
-services_monitor_service: fn(host: ServiceHost, first: StartedService, project_dir: String, env: ^ShellEnv, plan: DevServicePlan) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> {
+// policy, restart after a debounced watched-file change, stop the service
+// when `terminate` delivers INT or TERM, and hand every terminal outcome to
+// `services_finish_supervisor`. Between events the monitor waits on the
+// generation's exit and on `terminate`; only a watch keeps a clock, for its
+// debounce.
+services_monitor_service: fn(host: ServiceHost, first: StartedService, project_dir: String, env: ^ShellEnv, plan: DevServicePlan, terminate: process.SignalSubscription?) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> {
     ^started: first
     budget: services_restart_budget(plan)
     ^watched: [String]{}
@@ -357,47 +386,51 @@ services_monitor_service: fn(host: ServiceHost, first: StartedService, project_d
         services_finish_supervisor(host, project_dir, plan, started, Val(err.message))
         return
     }
+    tick: if watched.len() > 0 { Val(SERVICES_WATCH_TICK_MS) } else { Int?{None} }
     ^pending: WatchPending?{None}
     ^restarts: 0
     loop {
-        if services_stopping_requested(project_dir, plan) {
-            if services_stop_started_process(started, Val(ShutdownPolicy.Kill)) == .Err(error) {
+        woke: services_supervisor_idle(started.exits, terminate, tick)
+        if woke == .Terminated {
+            if services_stop_started_process(started, plan.shutdown) == .Err(error) {
                 services_finish_supervisor(host, project_dir, plan, started, Val(error.message))
                 return
             }
-            started.child.wait().drop("the stopped child is reaped")
+            _: services_wait_exit(started)
+            services_finish_supervisor(host, project_dir, plan, started, None, stop_reason: "supervisor-terminated")
+            return
+        }
+        exited: woke != .Tick
+        if services_stopping_requested(project_dir, plan) {
+            if !exited {
+                if services_stop_started_process(started, Val(ShutdownPolicy.Kill)) == .Err(error) {
+                    services_finish_supervisor(host, project_dir, plan, started, Val(error.message))
+                    return
+                }
+                _: services_wait_exit(started)
+            }
             services_finish_supervisor(host, project_dir, plan, started, None)
             return
         }
-        exited: started.child.exited() !! {
-            services_finish_supervisor(host, project_dir, plan, started, Val("supervisor could not inspect service: {err:Debug}"))
-            return
-        }
-        if exited {
-            receipt: started.child.wait() !! {
-                services_finish_supervisor(host, project_dir, plan, started, Val("supervisor could not inspect service: {err:Debug}"))
-                return
-            }
+        if woke == .Exited(success) {
             restart: if plan.restart == {
                 .Val(policy) -> if policy == {
                     .Always(_, _, _) -> true
-                    .OnFailure(_, _, _) -> !receipt.success
+                    .OnFailure(_, _, _) -> !success
                     .Never -> false
                 }
                 .None -> false
             }
-            stopping: services_stopping_requested(project_dir, plan)
-            if !restart || restarts >= budget.max || stopping {
-                error: if {
-                    stopping -> None
-                    restart && restarts >= budget.max -> Val("service restart limit exhausted")
-                    else -> Val("service exited unexpectedly")
-                }
+            if !restart || restarts >= budget.max {
+                error: if restart { Val("service restart limit exhausted") } else { Val("service exited unexpectedly") }
                 services_finish_supervisor(host, project_dir, plan, started, error)
                 return
             }
             restarts += 1
-            time.sleep(time.duration_ms(services_restart_delay(budget.backoff_ms, budget.exponential, restarts)))
+            if services_pause_or_interrupt(terminate, services_restart_delay(budget.backoff_ms, budget.exponential, restarts)) {
+                services_finish_supervisor(host, project_dir, plan, started, None, stop_reason: "supervisor-terminated")
+                return
+            }
             recovery: if services_read_lifecycle(services_service_dir(project_dir, plan.name)) == {
                 .Ok(found) -> if found == .Val(facts) && facts.phase == ServicePhase.Ready { "post-ready-crash" } else { "restart" }
                 .Err(_) -> "restart"
@@ -415,29 +448,25 @@ services_monitor_service: fn(host: ServiceHost, first: StartedService, project_d
                 return
             }
             if changed {
-                stopping: services_stopping_requested(project_dir, plan)
-                if restarts >= budget.max || stopping {
-                    error: if !stopping && restarts >= budget.max { Val("service watch restart limit exhausted") } else { None }
-                    services_finish_supervisor(host, project_dir, plan, started, error)
+                if restarts >= budget.max {
+                    services_finish_supervisor(host, project_dir, plan, started, Val("service watch restart limit exhausted"))
                     return
                 }
+                ^reaped: false
                 if services_stop_started_process(started, plan.shutdown) == .Err(error) {
-                    if started.child.exited() == {
-                        .Ok(done) -> {
-                            if !done {
-                                services_finish_supervisor(host, project_dir, plan, started, Val(error.message))
-                                return
-                            }
-                        }
-                        .Err(wait_error) -> {
-                            services_finish_supervisor(host, project_dir, plan, started, Val("{error.message}; couldn't reap service: {wait_error:Debug}"))
-                            return
-                        }
+                    // A leader that exited on its own is not a failed stop.
+                    if started.exits.try_receive() == None {
+                        services_finish_supervisor(host, project_dir, plan, started, Val(error.message))
+                        return
                     }
+                    reaped = true
                 }
-                started.child.wait().drop("the replaced child is reaped")
+                if !reaped { _: services_wait_exit(started) }
                 restarts += 1
-                time.sleep(time.duration_ms(services_restart_delay(budget.backoff_ms, budget.exponential, restarts)))
+                if services_pause_or_interrupt(terminate, services_restart_delay(budget.backoff_ms, budget.exponential, restarts)) {
+                    services_finish_supervisor(host, project_dir, plan, started, None, stop_reason: "supervisor-terminated")
+                    return
+                }
                 if services_restart_generation(host, project_dir, ^env, plan, "watch-restart", watched, ^started, "service watch restart did not produce a running process") == .Val(fresh) {
                     stamps = fresh
                 } else {
@@ -446,14 +475,58 @@ services_monitor_service: fn(host: ServiceHost, first: StartedService, project_d
                 skip
             }
         }
-        time.sleep(time.duration_ms(25))
     }
+}
+
+// What ended one idle wait of a supervisor.
+SupervisorWake: enum {
+    Exited(Bool),
+    Terminated,
+    Tick,
+}
+
+// Wait for the generation's exit (its success), a signal on `terminate`, or
+// `tick_ms`, whichever comes first; with neither a signal subscription nor a
+// tick, only the exit ends the wait.
+services_supervisor_idle: fn(exits: Receiver<Bool>, terminate: process.SignalSubscription?, tick_ms: Int?) -[Time.Wait]> SupervisorWake {
+    if exits.try_receive() == .Val(success) { return SupervisorWake.Exited(success) }
+    if services_interrupt_pending(terminate) { return SupervisorWake.Terminated }
+    if terminate == .Val(taken) {
+        if tick_ms == .Val(ms) {
+            return #Task(.Race) {services_exit_wake(exits), services_signal_wake(taken.receiver), services_tick_wake(ms)} !! SupervisorWake.Tick
+        }
+        return #Task(.Race) {services_exit_wake(exits), services_signal_wake(taken.receiver)} !! SupervisorWake.Tick
+    }
+    if tick_ms == .Val(ms) {
+        return #Task(.Race) {services_exit_wake(exits), services_tick_wake(ms)} !! SupervisorWake.Tick
+    }
+    services_exit_wake(exits)
+}
+
+services_exit_wake: fn(exits: Receiver<Bool>) -[Time.Wait]> SupervisorWake {
+    SupervisorWake.Exited(tasks.recv(exits) ?? false)
+}
+
+services_signal_wake: fn(signals: Receiver<process.ProcessSignal>) -[Time.Wait]> SupervisorWake {
+    _: tasks.recv(signals)
+    SupervisorWake.Terminated
+}
+
+services_tick_wake: fn(ms: Int) -[Time.Wait]> SupervisorWake {
+    _: tasks.recv(tasks.after(time.duration_ms(ms), 0))
+    SupervisorWake.Tick
+}
+
+// Wait until the generation's leader exits and is reaped; its success, or
+// None once the exit was already taken.
+services_wait_exit: fn(started: StartedService) -[Time.Wait]> Bool? {
+    tasks.recv(started.exits)
 }
 
 // Start the next generation in place of `started`, returning its fresh watch
 // stamps; None after a terminal outcome was handed to `services_finish_supervisor`.
 services_restart_generation: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, plan: DevServicePlan, recovery: String, watched: [String], started: ^StartedService, missing: String) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> [String]? {
-    if services_start_one_with_recovery(host, project_dir, ^env, plan, recovery) == {
+    if services_start_one(host, project_dir, ^env, plan, recovery: recovery) == {
         .Ok(found) -> {
             if found == .Val(next_generation) {
                 started = next_generation
@@ -534,7 +607,7 @@ services_stopping_requested: fn(project_dir: String, plan: DevServicePlan) -[FS]
 }
 
 services_stop_started_process: fn(started: StartedService, shutdown: ShutdownPolicy?) -[FS, Env, Exec, Time, Time.Wait]> ServicesError! {
-    services_stop_process_with_authority(started.state, shutdown, Val(started.authority))!
+    services_stop_authorized_process(started.state, shutdown, Val(started.authority))!
 }
 
 // Under the lock a supervisor holds while it publishes a generation, so the
@@ -564,8 +637,9 @@ services_remove_own_supervisor_pid: fn(dir: String) -[FS, Env]> {
 
 // Close one supervised generation under the services-state lock: stop its
 // persisted authority, record the outcome, remove runtime files, and on
-// failure stop every dependent.
-services_finish_supervisor: fn(host: ServiceHost, project_dir: String, plan: DevServicePlan, started: StartedService, error: String?) -[FS, Env, Exec, Rand, Time, Time.Wait]> {
+// failure stop every dependent. A clean stop records `stop_reason` as its
+// recovery.
+services_finish_supervisor: fn(host: ServiceHost, project_dir: String, plan: DevServicePlan, started: StartedService, error: String?, *, stop_reason: String{"none"}) -[FS, Env, Exec, Rand, Time, Time.Wait]> {
     dir: services_service_dir(project_dir, plan.name)
     if !files.is_dir(dir) {
         return
@@ -602,8 +676,7 @@ services_finish_supervisor: fn(host: ServiceHost, project_dir: String, plan: Dev
             services_remove_own_supervisor_pid(dir)
             return
         }
-        message: services_bound_failure_text(if error == .Val(text) { "{text}; supervisor cleanup failed: {cleanup_error.message}" } else { "supervisor cleanup failed: {cleanup_error.message}" })
-        services_write_atomic(services_supervisor_error_path(dir), message.bytes()).drop("supervisor error evidence is best-effort")
+        services_record_failure(dir, if error == .Val(text) { "{text}; supervisor cleanup failed: {cleanup_error.message}" } else { "supervisor cleanup failed: {cleanup_error.message}" })
         if services_read_lifecycle(dir) == .Ok(found) {
             if found == .Val(facts) {
                 ^updated: facts
@@ -618,13 +691,13 @@ services_finish_supervisor: fn(host: ServiceHost, project_dir: String, plan: Dev
     if !preserve_terminal_state {
         bounded_error: if error == .Val(text) { Val(services_bound_failure_text(text)) } else { String?{None} }
         if bounded_error == .Val(text) {
-            services_write_atomic(services_supervisor_error_path(dir), text.bytes()).drop("supervisor error evidence is best-effort")
-        } else { services_remove_quiet(services_supervisor_error_path(dir)) }
+            services_record_failure(dir, text)
+        } else { services_clear_failure(dir, "stopped") }
         if services_read_lifecycle(dir) == .Ok(found) {
             if found == .Val(facts) {
                 ^updated: facts
                 updated.phase = if bounded_error != None { ServicePhase.Failed } else { ServicePhase.Stopped }
-                updated.recovery = if bounded_error == .Val(text) && text != "" { text } else { "none" }
+                updated.recovery = if bounded_error == .Val(text) && text != "" { text } else { stop_reason.copy() }
                 updated.pid = None
                 services_write_lifecycle_quiet(dir, updated)
             }
@@ -673,7 +746,7 @@ services_stop_dependents: fn(project_dir: String, dependency: String, visited: ^
         // A Windows guardian observes the marker itself.
         ^stopped: true
         if authority.guardian() == None {
-            if services_stop_process_with_authority(state, Val(ShutdownPolicy.Kill), Val(authority)) == .Err(_) {
+            if services_stop_authorized_process(state, Val(ShutdownPolicy.Kill), Val(authority)) == .Err(_) {
                 stopped = false
             }
         }
@@ -681,8 +754,7 @@ services_stop_dependents: fn(project_dir: String, dependency: String, visited: ^
             services_remove_quiet(services_pid_path(dir))
             services_remove_quiet(services_ports_path(dir))
             services_remove_quiet(services_stopping_path(dir))
-            dep_message: services_bound_failure_text("dependency `{dependency}` failed")
-            services_write_atomic(services_supervisor_error_path(dir), dep_message.bytes()).drop("supervisor error evidence is best-effort")
+            services_record_failure(dir, "dependency `{dependency}` failed")
             ^updated: facts
             updated.phase = ServicePhase.Failed
             updated.recovery = "dependency-failed"
@@ -808,7 +880,7 @@ services_down_one: fn(host: ServiceHost, project_dir: String, plan: DevServicePl
     record: persisted ?? {
         services_remove_quiet(services_ports_path(dir))
         services_remove_quiet(services_stopping_path(dir))
-        services_remove_quiet(services_supervisor_error_path(dir))
+        services_clear_failure(dir, "down")
         close(guard)
         services_wait_supervisor_exit(dir, supervisor)
         return
@@ -822,7 +894,7 @@ services_down_one: fn(host: ServiceHost, project_dir: String, plan: DevServicePl
         }
         services_remove_quiet(services_stopping_path(dir))
         services_remove_quiet(services_ports_path(dir))
-        services_remove_quiet(services_supervisor_error_path(dir))
+        services_clear_failure(dir, "down")
         close(guard)
         services_wait_supervisor_exit(dir, supervisor)
         if removed == .Val(message) {
@@ -844,7 +916,7 @@ services_down_one: fn(host: ServiceHost, project_dir: String, plan: DevServicePl
         }
         services_remove_quiet(services_stopping_path(dir))
         services_remove_quiet(services_ports_path(dir))
-        services_remove_quiet(services_supervisor_error_path(dir))
+        services_clear_failure(dir, "down")
         if lifecycle == .Val(facts) {
             ^updated: facts
             updated.phase = ServicePhase.Stopped
@@ -862,7 +934,7 @@ services_down_one: fn(host: ServiceHost, project_dir: String, plan: DevServicePl
     if authority.guardian() != None {
         // The guardian's own supervisor must be able to take the lock.
         close(guard)
-        services_stop_process_with_authority(state, plan.shutdown, Val(authority))!
+        services_stop_authorized_process(state, plan.shutdown, Val(authority))!
         deadline: services_now_ms() + 5000
         loop services_process_matches_start(state)! {
             if services_now_ms() >= deadline {
@@ -871,14 +943,14 @@ services_down_one: fn(host: ServiceHost, project_dir: String, plan: DevServicePl
             time.sleep(time.duration_ms(50))
         }
         guard = env_acquire_lock(pkg_managed_dir(project_dir), SERVICES_STATE_LOCK_SCOPE) !! return Err(ServicesError.new("couldn't relock service state: {err:Debug}"))
-    } else { services_stop_process_with_authority(state, plan.shutdown, Val(authority))! }
+    } else { services_stop_authorized_process(state, plan.shutdown, Val(authority))! }
     removed: if services_remove_existing(services_pid_path(dir)) == {
         .Ok(_) -> String?{None}
         .Err(error) -> Val("{error:Debug}")
     }
     services_remove_quiet(services_ports_path(dir))
     services_remove_quiet(services_stopping_path(dir))
-    services_remove_quiet(services_supervisor_error_path(dir))
+    services_clear_failure(dir, "down")
     if services_read_lifecycle(dir) == .Ok(found) {
         if found == .Val(facts) {
             ^updated: facts

@@ -1,0 +1,78 @@
+// Appends a retention record to the store named by the first argument,
+// signed the way a key derived from the acceptance record's authority field
+// (field 2) would sign it. The store's own key never appears in the log, so
+// the record must be refused.
+use {
+    crypto: core.crypto
+    encoding: core.encoding
+    files: core.files
+    process: core.process
+}
+
+hex_value: fn(byte: U8) -> Int {
+    value: Int{byte}
+    if value >= 48 && value <= 57 { return value - 48 }
+    if value >= 97 && value <= 102 { return value - 87 }
+    if value >= 65 && value <= 70 { return value - 55 }
+    panic("record field is not hex")
+}
+
+// The bytes of field `index` of the record `line` (`OP|len:hex|len:hex…`).
+field_bytes: fn(line: [U8], index: Int) -> [U8] {
+    pipe: U8{0x7c}
+    colon_byte: U8{0x3a}
+    ^pipes: [Int]{}
+    loop (at, byte) in line {
+        if byte == pipe { pipes.push(at) }
+    }
+    start: pipes[index] + 1
+    end: if index + 1 < pipes.len() { pipes[index + 1] } else { line.len() }
+    ^at: start
+    loop line[at] != colon_byte { at += 1 }
+    at += 1
+    ^out: [U8]{}
+    loop at < end {
+        out.push(U8{hex_value(line[at]) * 16 + hex_value(line[at + 1])})
+        at += 2
+    }
+    out
+}
+
+frame: fn(input: ^[U8], field: [U8]) {
+    loop index in 0..<8 { input.push(U8{(field.len() >> ((7 - index) * 8)) & 255}) }
+    loop byte in field { input.push(byte) }
+}
+
+record_field: fn(value: [U8]) -> String { "|{value.len()}:{encoding.bytes_to_hex(value)}" }
+
+run: fn() {
+    path: process.args().get(0) ?? panic("missing store path")
+    log: files.read_bytes(path) !! panic("read store")
+    newline: U8{10}
+    letter_s: U8{83}
+    ^line: [U8]{}
+    loop byte in log {
+        if byte == newline { break }
+        line.push(byte)
+    }
+    if line[0] != letter_s { panic("the first record is not an acceptance") }
+    id: field_bytes(line, 0)
+    authority: String.from_bytes(field_bytes(line, 2)) !! panic("authority field is not UTF-8")
+    generation: field_bytes(line, 5)
+    derived: encoding.hex_to_bytes(authority) !! panic("authority field is not hex")
+    ^generation_input: [U8]{}
+    frame(^generation_input, "jet-service-delivery-generation-v1".bytes())
+    frame(^generation_input, generation)
+    generation_key: crypto.hmac_sha256(derived, generation_input)
+    until: "9000000000000000".bytes()
+    ^retention_input: [U8]{}
+    frame(^retention_input, "jet-service-delivery-retention-v1".bytes())
+    frame(^retention_input, id)
+    frame(^retention_input, until)
+    signature: encoding.bytes_to_hex(crypto.hmac_sha256(generation_key, retention_input))
+    record: "K{record_field(id)}{record_field(until)}{record_field(signature.bytes())}\n"
+    ^forged: log.copy()
+    loop byte in record.bytes() { forged.push(byte) }
+    files.write_bytes(path, forged) !! panic("write store")
+    print("forged:{authority.len()}")
+}

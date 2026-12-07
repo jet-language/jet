@@ -27,15 +27,16 @@ run: fn() (Closed | IOError | NetError | RangeError | TaskFailure)! {
     tcp_task: task {
         server_side: listener.move()
         ready_tx.send(addr_text) !! panic("ready")
-        stream: server_side.accept() !! panic("accept")
+        ^stream: server_side.accept() !! panic("accept")
         stream.write_bytes(C_PAYLOAD.bytes()) !! panic("tcp write")
         close(stream)
     }
     addr: ready_rx.receive() !! panic("ready")
-    client: net.tcp_connect(addr) !! panic("connect")
+    ^client: net.tcp_connect(addr) !! panic("connect")
     ^tcp_buffer: [U8]{}
     loop {
-        count: client.read_into(^tcp_buffer, 8, deadline: 5s) !! panic("tcp read_into")
+        ^count: 0
+        #Deadline(5s) { count = client.read_into(^tcp_buffer, 8) !! panic("tcp read_into") }
         if count == 0 { break }
         if count > 8 { panic("tcp read past its limit") }
     }
@@ -57,16 +58,15 @@ run: fn() (Closed | IOError | NetError | RangeError | TaskFailure)! {
     { sender: unix_tx, receiver: unix_rx }: channel<String>()
     unix_task: task {
         unix_tx.send("ready") !! panic("unix ready")
-        peer: net.unix_accept(unix_listener) !! panic("unix accept")
-        peer.set_timeout(5s) !! panic("unix timeout")
+        ^peer: net.unix_accept(unix_listener) !! panic("unix accept")
         _: peer.ready(.Write, deadline: 5s) !! panic("unix writable")
-        peer.write_bytes(C_PAYLOAD.bytes(), deadline: 5s) !! panic("unix write")
+        #Deadline(5s) { peer.write_bytes(C_PAYLOAD.bytes()) !! panic("unix write") }
         net.unix_close(peer) !! panic("unix close")
     }
     _ready: unix_rx.receive() !! panic("unix ready")
-    unix_client: net.unix_connect(path) !! panic("unix connect")
+    ^unix_client: net.unix_connect(path) !! panic("unix connect")
     ^unix_buffer: "unix> ".bytes()
-    read_until_end(unix_client, ^unix_buffer)
+    read_until_end(^unix_client, ^unix_buffer)
     print(String.from_bytes(unix_buffer) !! "?")
     net.unix_close(unix_client) !! panic("unix close")
     unix_task.join() !! panic("unix server")
@@ -83,19 +83,22 @@ run: fn() (Closed | IOError | NetError | RangeError | TaskFailure)! {
     https: mux.bind("127.0.0.1:0", tls: server.tls(cert, key)) !! panic("bind TLS server")
     https_addr: https.local_addr() !! panic("server address")
     serving: task { https.serve() !! panic("serve TLS") }
-    secure: tls.client(net.tcp_connect(https_addr) !! panic("connect loopback"), server_name: "localhost", config: config, deadline: 5s) !! panic("TLS handshake")
+    ^secure: tls.client(net.tcp_connect(https_addr) !! panic("connect loopback"), server_name: "localhost", config: config, deadline: 5s) !! panic("TLS handshake")
     crlf: "\r\n"
-    secure.write_bytes("GET / HTTP/1.1{crlf}Host: localhost{crlf}Connection: close{crlf}{crlf}".bytes(), deadline: 5s) !! panic("request")
+    #Deadline(5s) { secure.write_bytes("GET / HTTP/1.1{crlf}Host: localhost{crlf}Connection: close{crlf}{crlf}".bytes()) !! panic("request") }
     ^tls_buffer: [U8]{}
     loop {
-        count: secure.read_into(^tls_buffer, 64, deadline: 5s) !! panic("tls read_into")
+        ^count: 0
+        #Deadline(5s) { count = secure.read_into(^tls_buffer, 64) !! panic("tls read_into") }
         if count == 0 { break }
     }
     response: String.from_bytes(tls_buffer) !! "?"
     print("tls: status 200: {response.starts_with("HTTP/1.1 200")}, body ends the buffer: {response.ends_with("served by read_into")}")
-    if secure.read_into(^tls_buffer, 0, deadline: 5s) == {
-        .Ok(_) -> { print("tls limit 0: accepted") }
-        .Err(err) -> print("tls limit 0: {err:Debug}")
+    #Deadline(5s) {
+        if secure.read_into(^tls_buffer, 0) == {
+            .Ok(_) -> { print("tls limit 0: accepted") }
+            .Err(err) -> print("tls limit 0: {err:Debug}")
+        }
     }
     secure.finish() !! panic("close TLS")
     _: https.shutdown(100ms) !! panic("shutdown TLS server")
@@ -125,9 +128,10 @@ run: fn() (Closed | IOError | NetError | RangeError | TaskFailure)! {
 
 // Appends what `stream` sends to `buffer` until the peer closes, sixteen
 // bytes a read, each waiting at most five seconds.
-read_until_end: fn(stream: net.UnixStream, buffer: ^[U8]) {
+read_until_end: fn(stream: ^net.UnixStream, buffer: ^[U8]) {
     loop {
-        count: stream.read_into(^buffer, 16, deadline: 5s) !! panic("unix read_into")
+        ^count: 0
+        #Deadline(5s) { count = stream.read_into(^buffer, 16) !! panic("unix read_into") }
         if count == 0 { break }
     }
 }

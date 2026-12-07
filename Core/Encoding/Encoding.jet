@@ -73,6 +73,12 @@ ini: module
 
 bson: module
 
+msgpack: module
+
+beve: module
+
+plist: module
+
 /// Handle-free streaming events. Number is public; writers reject it as Unsupported.
 DataEvent: enum {
     Null,
@@ -101,6 +107,9 @@ EncodingFormat: enum {
     ETF,
     INI,
     BSON,
+    MSGPACK,
+    BEVE,
+    PLIST,
 
     /// The format's name as written in error text.
     ///
@@ -120,6 +129,9 @@ EncodingFormat: enum {
             .ETF -> "ETF"
             .INI -> "INI"
             .BSON -> "BSON"
+            .MSGPACK -> "MSGPACK"
+            .BEVE -> "BEVE"
+            .PLIST -> "PLIST"
         }
     }
 }
@@ -398,6 +410,74 @@ HexError: struct {
     assert(!HexError.new("odd digit count").transient())
 }
 
+/// What a caller-owned buffer call reports (`encode_to` and `decode_to` in
+/// `core.encoding.base64`, `core.encoding.base32` and `core.encoding.hex`):
+/// `.Limit` when `dst` is shorter than the output, with `needed` the exact
+/// size the output takes, or `.Syntax` when the input is not valid text for
+/// the codec, with the codec's reason and `needed` 0. A failed call leaves
+/// `dst` holding unspecified bytes.
+///
+/// ```jet
+/// short: BufferError.limit(8, 3)
+/// short.kind == .Limit && short.needed == 8 // => true
+/// "{short}" // => Output buffer too small.
+/// "{short:Debug}" // => dst holds 3 bytes; the output needs 8
+/// "{BufferError.syntax("odd digit count")}" // => Invalid encoded syntax.
+/// ```
+#Error
+BufferError: struct {
+    kind: EncodingErrorKind,
+    needed: Int,
+    reason: String,
+
+    impl Display {
+        /// One fixed sentence per kind.
+        ///
+        /// ```jet
+        /// BufferError.limit(4, 0).display() // => Output buffer too small.
+        /// ```
+        display: fn(self) -> String {
+            if self.kind == .Limit { "Output buffer too small." } else { "Invalid encoded syntax." }
+        }
+    }
+
+    impl Debug {
+        /// The reason.
+        ///
+        /// ```jet
+        /// BufferError.syntax("bad digit").debug() // => bad digit
+        /// ```
+        debug: fn(self) -> String { self.reason.copy() }
+    }
+
+    /// The `.Limit` error of a `dst` holding `available` bytes where the
+    /// output takes `needed`.
+    ///
+    /// ```jet
+    /// BufferError.limit(6, 2).reason // => dst holds 2 bytes; the output needs 6
+    /// ```
+    limit: fn(needed: Int, available: Int) -> BufferError {
+        BufferError{kind: .Limit, needed: needed, reason: "dst holds {available} bytes; the output needs {needed}"}
+    }
+
+    /// The `.Syntax` error of input the codec refuses, for `reason`.
+    ///
+    /// ```jet
+    /// BufferError.syntax("odd").kind == .Syntax // => true
+    /// ```
+    syntax: fn(reason: String) -> BufferError {
+        BufferError{kind: .Syntax, needed: 0, reason: reason.copy()}
+    }
+
+    // The same input fails the same way, and a short buffer stays short.
+    impl Transient {
+        /// ```jet
+        /// BufferError.limit(1, 0).transient() // => false
+        /// ```
+        transient: fn(self) -[]> Bool { false }
+    }
+}
+
 /// Convert one nibble to lowercase ASCII. Callers must pass `0..15`.
 ///
 /// ```jet
@@ -591,7 +671,7 @@ impl Dyn.Encode {
     if tree == {
         .Bytes(bytes) -> Ok(bytes.copy())
         .Text(text) -> {
-            bytes: base64.decode(text) !! return Err([FieldError]{FieldError{path: "", reason: err.reason}})
+            bytes: base64.decode(text) !! return Err([FieldError]{FieldError{path: "", reason: err.reason.copy()}})
             Ok(bytes)
         }
         .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .DateTime(_) | .Array(_) | .Object(_) -> __decode_list<U8>(tree)

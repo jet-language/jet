@@ -10,21 +10,46 @@ HexError: encoding.HexError
 
 // core.encoding.hex — RFC 4648 §8 hexadecimal alphabet.
 //
-// `encode` always emits lowercase `0-9a-f` with no whitespace, no `0x` prefix
-// and no separators. `decode` accepts mixed case and rejects every other byte
+// `encode` emits lowercase `0-9a-f` with no prefix and no separators unless its
+// `case`, `prefix` and `separator` options say otherwise. `decode` accepts mixed case and rejects every other byte
 // including whitespace and an odd number of digits. There is no ignore-whitespace
 // mode; strip input first if a wire format wrapped the hex.
 //
 
-// Both functions are pure. `encode` allocates `2 * data.len()` bytes of ASCII.
+// Both functions are pure. Plain `encode` allocates `2 * data.len()` bytes of ASCII.
 priv u8_int: fn(b: U8) -> Int { Int{b} }
 
-/// Encode `data` as lowercase hexadecimal text.
+/// The case of the letter digits `encode` writes.
+HexCase: enum {
+    Lower,
+    Upper,
+}
+
+/// Encode `data` as hexadecimal text: two digits per byte in `case`, after
+/// `prefix` and with `separator` between bytes.
 ///
 /// ```jet
 /// encode([U8]{0, 15, 255}) // => 000fff
+/// encode([U8]{10, 255}, case: .Upper) // => 0AFF
+/// encode([U8]{1, 171}, prefix: "0x") // => 0x01ab
+/// encode([U8]{0, 255, 16}, separator: ":") // => 00:ff:10
+/// encode([U8]{222, 173}, case: .Upper, separator: " ") // => DE AD
 /// ```
-encode: fn(data: [U8]) -> String { encoding.bytes_to_hex(data) }
+encode: fn(data: [U8], *, case: HexCase{.Lower}, prefix: String{""}, separator: String{""}) -> String {
+    if case == .Lower && prefix == "" && separator == "" { return encoding.bytes_to_hex(data) }
+    ^out: [U8]{}
+    loop b in prefix.bytes() { out.push(b) }
+    between: separator.bytes()
+    loop i in 0..<data.len() {
+        if i > 0 {
+            loop b in between { out.push(b) }
+        }
+        n: u8_int(data[i])
+        out.push(nibble(n >> 4, case))
+        out.push(nibble(n & 15, case))
+    }
+    String.from_bytes(out) !! panic("core.encoding.hex.encode: Core-built text is not UTF-8: {err:Debug}")
+}
 
 /// Decode hexadecimal text into bytes. Fails when the length is odd or a digit
 /// is outside `0-9A-Fa-f`.
@@ -35,6 +60,76 @@ encode: fn(data: [U8]) -> String { encoding.bytes_to_hex(data) }
 /// ```
 decode: fn(text: String) -> [U8] HexError! { encoding.hex_to_bytes(text)! }
 
+/// The exact length of the text `encode` makes of `count` bytes: two digits
+/// per byte.
+///
+/// ```jet
+/// encoded_len(3) // => 6
+/// ```
+encoded_len: fn(count: Int) -> Int { count * 2 }
+
+/// The exact byte count `decode` yields for `src`, or None when its length
+/// is odd, which no hex text has.
+///
+/// ```jet
+/// decoded_len("aF00".bytes()) == Val(2) // => true
+/// decoded_len("f".bytes()) == None // => true
+/// ```
+decoded_len: fn(src: [U8]) -> Int? {
+    if src.len() %% 2 != 0 { return None }
+    Val(src.len() /% 2)
+}
+
+/// `data` as lowercase hex written into the front of the caller's `dst`,
+/// without allocating; the result is the byte count written,
+/// `encoded_len(data.len())`. A shorter `dst` is a `.Limit` error naming the
+/// size it needs, and nothing is written. `encode` is the owning conversion.
+///
+/// ```jet
+/// ^dst: [U8]{0, 0, 0, 0}
+/// (encode_to([U8]{175, 0}, ^dst) !! -1) // => 4
+/// dst == "af00".bytes() // => true
+/// ^short: [U8]{0}
+/// (encode_to([U8]{175, 0}, ^short) !! err.needed) // => 4
+/// ```
+encode_to: fn(data: [U8], dst: ^[U8]) -> Int encoding.BufferError! {
+    needed: encoded_len(data.len())
+    if dst.len() < needed { return Err(encoding.BufferError.limit(needed, dst.len())) }
+    loop i in 0..<data.len() {
+        n: u8_int(data[i])
+        dst[2 * i] = encoding.hex_nibble(n >> 4)
+        dst[2 * i + 1] = encoding.hex_nibble(n & 15)
+    }
+    Ok(needed)
+}
+
+/// Hex `src` decoded into the front of the caller's `dst`, without
+/// allocating; the result is the byte count written, `decoded_len(src)`.
+/// `src` is a borrowed byte view, read in place and never copied. A `dst`
+/// shorter than `decoded_len(src)` is a `.Limit` error
+/// naming the size it needs, reported before any digit is read; input
+/// `decode` refuses is a `.Syntax` error with `decode`'s reason. `decode` is
+/// the owning conversion.
+///
+/// ```jet
+/// ^dst: [U8]{0, 0}
+/// (decode_to("aF00".bytes(), ^dst) !! -1) // => 2
+/// dst == [U8]{175, 0} // => true
+/// ^short: [U8]{0}
+/// (decode_to("aF00".bytes(), ^short) !! err.needed) // => 2
+/// decode_to("f".bytes(), ^dst) == .Err(_) // => true
+/// ```
+decode_to: fn(src: [U8], dst: ^[U8]) -> Int encoding.BufferError! {
+    needed: decoded_len(src) ?? return Err(encoding.BufferError.syntax("odd-length hex string; hex text encodes whole bytes, so the length must be even"))
+    if dst.len() < needed { return Err(encoding.BufferError.limit(needed, dst.len())) }
+    loop i in 0..<needed {
+        hi: encoding.hex_value(src[2 * i]) ?? return Err(encoding.BufferError.syntax("invalid hex digit; expected 0-9, a-f, or A-F"))
+        lo: encoding.hex_value(src[2 * i + 1]) ?? return Err(encoding.BufferError.syntax("invalid hex digit; expected 0-9, a-f, or A-F"))
+        dst[i] = U8{hi * 16 + lo}
+    }
+    Ok(needed)
+}
+
 priv digit: fn(b: U8) -> Int? {
     n: u8_int(b)
     if n >= 48 && n <= 57 { return Val(n - 48) }
@@ -43,27 +138,11 @@ priv digit: fn(b: U8) -> Int? {
     None
 }
 
-/// Encode `data` as uppercase hexadecimal text.
-///
-/// ```jet
-/// encode_upper([U8]{10, 255}) // => 0AFF
-/// ```
-encode_upper: fn(data: [U8]) -> String {
-    ^out: [U8]{}
-    loop b in data {
-        n: u8_int(b)
-        out.push(nibble_upper(n >> 4))
-        out.push(nibble_upper(n & 15))
-    }
-    String.from_bytes(out) !! panic("core.encoding.hex.encode_upper: Core-built text is not UTF-8: {err:Debug}")
+priv nibble: fn(n: Int, case: HexCase) -> U8 {
+    if case == .Lower { return encoding.hex_nibble(n) }
+    if n < 10 { return (U8{48 + n}) }
+    (U8{55 + n})
 }
-
-/// `encode` with a `0x` prefix.
-///
-/// ```jet
-/// encode_prefixed([U8]{1, 171}) // => 0x01ab
-/// ```
-encode_prefixed: fn(data: [U8]) -> String { "0x{encode(data)}" }
 
 /// Whether `text` is a non-empty, even-length run of hex digits.
 ///
@@ -79,11 +158,6 @@ is_hex: fn(text: String) -> Bool {
         if digit(b) == None { return false }
     }
     true
-}
-
-priv nibble_upper: fn(n: Int) -> U8 {
-    if n < 10 { return (U8{48 + n}) }
-    (U8{55 + n})
 }
 
 /// Python `binascii.hexlify`.
@@ -129,7 +203,7 @@ b2a_base64: fn(data: [U8]) -> String { "{core.encoding.base64.encode(data)}\n" }
 a2b_base64: fn(text: String) -> [U8] HexError! {
     if base64.decodebytes(text) == {
         .Ok(value) -> return Ok(value)
-        .Err(error) -> return Err(HexError{reason: error.reason})
+        .Err(error) -> return Err(HexError{reason: error.reason.copy()})
     }
 }
 
@@ -158,24 +232,27 @@ crc_hqx: fn(data: [U8], value: Int) -> Int {
 /// ```
 crc32: fn(data: [U8]) -> Int { zlib.crc32(data) }
 
-/// Python `binascii.b2a_qp` basic text form.
+/// Python `binascii.b2a_qp` basic text form: each byte outside printable
+/// ASCII, `=` included, becomes `=XX`, so a non-ASCII scalar becomes one
+/// escape per UTF-8 byte.
 ///
 /// ```jet
 /// b2a_qp("a=b".bytes()) // => a=3Db
+/// b2a_qp("café".bytes()) // => caf=C3=A9
 /// ```
 b2a_qp: fn(data: [U8]) -> String {
-    ^out: ""
+    ^out: [U8]{}
     loop byte in data {
         n: u8_int(byte)
-        if {
-            n == 10 -> { out = "{out}\n" }
-            (n >= 33 && n <= 60) || (n >= 62 && n <= 126) || n == 32 || n == 9 -> {
-                out = "{out}{String.from_bytes([U8]{byte}) !! panic("core.encoding.hex.b2a_qp: Core-built text is not UTF-8")}"
-            }
-            else -> { out = "{out}={qp_hex(n /% 16)}{qp_hex(n %% 16)}" }
+        if n == 10 || (n >= 33 && n <= 60) || (n >= 62 && n <= 126) || n == 32 || n == 9 {
+            out.push(byte)
+        } else {
+            out.push(U8{61})
+            out.push(nibble(n >> 4, .Upper))
+            out.push(nibble(n & 15, .Upper))
         }
     }
-    out
+    String.from_bytes(out) !! panic("core.encoding.hex.b2a_qp: Core-built text is not UTF-8: {err:Debug}")
 }
 
 /// Python `binascii.a2b_qp`: `=XX` escapes decoded and soft line breaks
@@ -288,10 +365,6 @@ a2b_uu: fn(text: String) -> [U8] {
     out
 }
 
-priv qp_hex: fn(n: Int) -> String {
-    String.from_bytes([U8]{nibble_upper(n)}) !! panic("core.encoding.hex.qp_hex: Core-built text is not UTF-8: {err:Debug}")
-}
-
 priv uu_char: fn(n: Int) -> U8 {
     if n == 0 { return (U8{96}) }
     U8{32 + ((n) & 63)}
@@ -301,25 +374,6 @@ priv uu_value: fn(byte: U8) -> Int {
     n: u8_int(byte)
     if n == 96 { return 0 }
     ((n - 32)) & 63
-}
-
-/// Lowercase hex digits of each byte, with `sep` between bytes.
-///
-/// ```jet
-/// encode_sep([U8]{0, 255, 16}, ":") // => 00:ff:10
-/// ```
-encode_sep: fn(data: [U8], sep: String) -> String {
-    ^out: [U8]{}
-    separator: sep.bytes()
-    loop i in 0..<data.len() {
-        if i > 0 {
-            loop b in separator { out.push(b) }
-        }
-        n: u8_int(data[i])
-        out.push(encoding.hex_nibble(n >> 4))
-        out.push(encoding.hex_nibble(n & 15))
-    }
-    String.from_bytes(out) !! panic("core.encoding.hex.encode_sep: Core-built text is not UTF-8: {err:Debug}")
 }
 
 /// 16-byte rows of offset, hex, and ASCII. Unprintable bytes become `.`.
@@ -363,7 +417,7 @@ dump: fn(data: [U8]) -> String {
 
 #Test("hex kernel vectors") {
     assert(encode([U8]{0, 15, 16, 255}) == "000f10ff")
-    assert(encode_upper([U8]{10, 255}) == "0AFF")
+    assert(encode([U8]{10, 255}, case: .Upper) == "0AFF")
     decoded: decode("aF00") !! panic("valid hex")
     assert(decoded == [U8]{175, 0})
     if decode("f") == {
@@ -379,9 +433,50 @@ dump: fn(data: [U8]) -> String {
     assert(!is_hex(""))
     assert(!is_hex("0"))
     assert(is_hex("aF"))
-    assert(encode_sep([U8]{0, 255}, ":") == "00:ff")
+    assert(encode([U8]{0, 255}, separator: ":") == "00:ff")
     assert(crc_hqx("123456789".bytes(), 0) == 12739)
     assert(crc32("123456789".bytes()) == 3421780262)
     assert(dump([U8]{}) == "")
     assert(dump([U8]{65}) == "00000000  41                                               A\n")
+}
+
+#Test("hex caller-owned buffers") {
+    loop data in [[U8]]{[U8]{}, [U8]{0}, [U8]{175, 0}, [U8]{0, 15, 16, 255}} {
+        encoded: encode(data)
+        assert_eq(encoded_len(data.len()), encoded.len())
+        assert_eq(decoded_len(encoded.bytes()), Val(data.len()))
+        ^text_out: [loop _ in 0..<encoded.len() + 1 { U8{0} }]
+        assert_eq(encode_to(data, ^text_out) !! panic("{err:Debug}"), encoded.len())
+        assert_eq(text_out.slice(0, encoded.len()), encoded.bytes())
+        ^bytes_out: [loop _ in 0..<data.len() { U8{0} }]
+        assert_eq(decode_to(encode(data, case: .Upper).bytes(), ^bytes_out) !! panic("{err:Debug}"), data.len())
+        assert_eq(bytes_out, data)
+    }
+    ^short: [U8]{0, 0, 0}
+    assert_eq(buffer_outcome(encode_to([U8]{175, 0}, ^short)), "Limit 4: dst holds 3 bytes; the output needs 4")
+    assert_eq(short, [U8]{0, 0, 0})
+    ^one: [U8]{0}
+    assert_eq(buffer_outcome(decode_to("aF00".bytes(), ^one)), "Limit 2: dst holds 1 bytes; the output needs 2")
+    ^room: [U8]{0, 0}
+    assert_eq(buffer_outcome(decode_to("f".bytes(), ^room)), "Syntax 0: {decode_refusal("f")}")
+    assert_eq(buffer_outcome(decode_to("xz".bytes(), ^room)), "Syntax 0: {decode_refusal("xz")}")
+    assert_eq(buffer_outcome(decode_to("0 ".bytes(), ^room)), "Syntax 0: {decode_refusal("0 ")}")
+}
+
+priv buffer_outcome: fn(got: Int encoding.BufferError!) -> String {
+    if got == {
+        .Ok(count) -> "Ok {count}"
+        .Err(error) -> if error.kind == .Limit {
+            "Limit {error.needed}: {error.reason}"
+        } else {
+            "Syntax {error.needed}: {error.reason}"
+        }
+    }
+}
+
+priv decode_refusal: fn(text: String) -> String {
+    if decode(text) == {
+        .Ok(_) -> "accepted"
+        .Err(error) -> error.reason.copy()
+    }
 }

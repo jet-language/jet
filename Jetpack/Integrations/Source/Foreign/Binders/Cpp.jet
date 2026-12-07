@@ -89,12 +89,17 @@ CppBindResult: struct {
     boundary: ForeignBoundaryContract,
 }
 
-pkg_cpp_bind: fn(header: String, cache: String, options: CppBindOptions) -[FS, Env, Exec, Time.Wait]> CppBindResult ForeignBindError! {
-    pkg_cpp_bind_with_overlay(header, cache, options, CppOverlay.default())!
+// Bind C++ under `overlay` (the default overlay when none is given), then
+// append only caller-selected, already-resolved adaptation facades from
+// `plans`. A plan stale against the generated boundary is rejected instead
+// of silently regenerating against a different artifact.
+pkg_cpp_bind: fn(header: String, cache: String, options: CppBindOptions, *, overlay: CppOverlay?{None}, plans: [String:BindingPlan]?{None}) -[FS, Env, Exec, Time.Wait]> CppBindResult ForeignBindError! {
+    ^result: pkg_cpp_bind_overlay(header, cache, options, overlay ?? CppOverlay.default())!
+    if plans == .Val(selected) { pkg_cpp_attach_plans(^result, selected)! }
+    Ok(result)
 }
 
-// Bind C++ with an explicit checked overlay identity.
-pkg_cpp_bind_with_overlay: fn(header: String, cache: String, options: CppBindOptions, overlay: CppOverlay) -[FS, Env, Exec, Time.Wait]> CppBindResult ForeignBindError! {
+priv pkg_cpp_bind_overlay: fn(header: String, cache: String, options: CppBindOptions, overlay: CppOverlay) -[FS, Env, Exec, Time.Wait]> CppBindResult ForeignBindError! {
     pkg_cpp_validate_options(options)!
     if pkg_cpp_has_line_break(overlay.identity) || pkg_cpp_has_line_break(overlay.source) {
         return Err(ForeignBindError.Source("C++ overlay identities cannot contain line breaks"))
@@ -155,7 +160,7 @@ pkg_cpp_bind_with_overlay: fn(header: String, cache: String, options: CppBindOpt
     loop directory in resolved.include_dirs { compiler_flags.push("-I{directory}") }
     loop directory in resolved.library_dirs { compiler_flags.push("-L{directory}") }
     loop library in resolved.libraries { compiler_flags.push("-l{library}") }
-    archive_digest: pkg_bridge_sha_file(archive) !! return Err(ForeignBindError.Source(err.message))
+    archive_digest: pkg_bridge_sha_file(archive) !! return Err(ForeignBindError.Source(err.message.copy()))
     coverage: ForeignArtifactCoverage.new("{archive}:sha256-{archive_digest}", resolved.target, boundary.identity.generator)
         .with_transitive_dependencies(dependencies)
         .with_reachable_callbacks([String]{})
@@ -163,7 +168,7 @@ pkg_cpp_bind_with_overlay: fn(header: String, cache: String, options: CppBindOpt
     boundary = boundary.with_artifact_coverage(coverage)
     trusted_assumptions: [String]{"native implementation is TRUSTED outside hardening", "descriptor and loaded artifact identities are exact"}
     loop obligation in FOREIGN_BOUNDARY_OBLIGATIONS {
-        boundary.set_obligation(obligation, FFIEvidenceBasis.Trusted, "cpp-clang-generated-shim", trusted_assumptions) !! return Err(ForeignBindError.Source(err.message))
+        boundary.set_obligation(obligation, FFIEvidenceBasis.Trusted, "cpp-clang-generated-shim", trusted_assumptions) !! return Err(ForeignBindError.Source(err.message.copy()))
     }
     jet: "// jet-ffi-boundary={boundary.stamp()}\n{jet_without_boundary}"
     pkg_cpp_materialize_projection(cache, archive, resolved, boundary)!
@@ -173,7 +178,7 @@ pkg_cpp_bind_with_overlay: fn(header: String, cache: String, options: CppBindOpt
         bound.push("new_{pkg_cpp_snake(class.name)}")
         loop method in class.methods { bound.push("{class.name}.{method.jet_name}") }
     }
-    loop function in surface.functions { bound.push(function.jet_name) }
+    loop function in surface.functions { bound.push(function.jet_name.copy()) }
     Ok(CppBindResult{source: jet, bound: bound, archive: archive, provenance: provenance, plans: [BindingPlan]{}, boundary: boundary})
 }
 
@@ -207,11 +212,7 @@ pkg_cpp_describe_boundary: fn(boundary: ^ForeignBoundaryContract, c_abi_carrier:
     boundary.assumptions = assumptions
 }
 
-// Bind C++ and append only caller-selected, already-resolved adaptation
-// facades. A plan stale against the generated boundary is rejected instead
-// of silently regenerating against a different artifact.
-pkg_cpp_bind_with_overlay_and_plans: fn(header: String, cache: String, options: CppBindOptions, overlay: CppOverlay, plans: [String:BindingPlan]) -[FS, Env, Exec, Time.Wait]> CppBindResult ForeignBindError! {
-    ^result: pkg_cpp_bind_with_overlay(header, cache, options, overlay)!
+priv pkg_cpp_attach_plans: fn(result: ^CppBindResult, plans: [String:BindingPlan]) ForeignBindError! {
     boundary_digest: result.boundary.digest()
     ^names: plans.keys().to_list()
     names.sort()
@@ -231,7 +232,6 @@ pkg_cpp_bind_with_overlay_and_plans: fn(header: String, cache: String, options: 
         selected.push(plan.copy())
     }
     result.plans = selected
-    Ok(result)
 }
 
 // The cache identity a header and options would produce with no AST, shim,
@@ -419,8 +419,8 @@ pkg_cpp_materialize_projection: fn(cache: String, archive: String, options: CppB
 
 pkg_cpp_render_provenance: fn(header: String, digest: String, surface: CppSurface, options: CppBindOptions, clang_version: [U8], archiver_version: [U8], archive: String, link: String, overlay: CppOverlay, boundary: ForeignBoundaryContract) -[FS, Env]> String ForeignBindError! {
     resolved_link: files.canonicalize(link) !! return Err(ForeignBindError.Source("could not resolve C++ link provenance: {err:Debug}"))
-    header_digest: pkg_bridge_sha_file(header) !! return Err(ForeignBindError.Source(err.message))
-    link_digest: pkg_bridge_sha_file(resolved_link) !! return Err(ForeignBindError.Source(err.message))
+    header_digest: pkg_bridge_sha_file(header) !! return Err(ForeignBindError.Source(err.message.copy()))
+    link_digest: pkg_bridge_sha_file(resolved_link) !! return Err(ForeignBindError.Source(err.message.copy()))
     carrier: surface.classes.len() == 0 && surface.functions.len() == 0
     ^fields: [{name: String, value: String}]{
         {name: "language", value: "cpp"},
@@ -453,17 +453,17 @@ pkg_cpp_render_provenance: fn(header: String, digest: String, surface: CppSurfac
         fields.push({name: "template", value: "{template.qualified_name}<{template.cpp_args.join(",")}> as {template.jet_name}"})
     }
     loop input in pkg_bridge_local_archive_inputs(options.library_dirs, options.libraries) {
-        fields.push({name: "linked-library", value: input.library})
-        fields.push({name: "linked-archive", value: input.path})
+        fields.push({name: "linked-library", value: input.library.copy()})
+        fields.push({name: "linked-archive", value: input.path.copy()})
         bytes_digest: if input.bytes == {
             .Val(bytes) -> pkg_sha256_hex(bytes)
             .None -> "missing"
         }
         fields.push({name: "linked-archive-sha256", value: bytes_digest})
     }
-    archive_digest: pkg_bridge_sha_file(archive) !! return Err(ForeignBindError.Source(err.message))
+    archive_digest: pkg_bridge_sha_file(archive) !! return Err(ForeignBindError.Source(err.message.copy()))
     artifacts: [{name: String, digest: String}]{{name: files.basename(archive), digest: archive_digest}}
-    rendered: pkg_bridge_render_provenance(digest, fields, artifacts) !! return Err(ForeignBindError.Source(err.message))
+    rendered: pkg_bridge_render_provenance(digest, fields, artifacts) !! return Err(ForeignBindError.Source(err.message.copy()))
     Ok(rendered)
 }
 
@@ -510,7 +510,7 @@ pkg_cpp_tool_version: fn(path: String, tool: String) -[Exec, Time.Wait]> [U8] Fo
     if !output.success {
         return Err(ForeignBindError.ToolchainRejected(pkg_cpp_launder(output.stderr)))
     }
-    ^identity: output.stdout
+    ^identity: output.stdout.copy()
     loop byte in output.stderr { identity.push(byte) }
     Ok(identity)
 }

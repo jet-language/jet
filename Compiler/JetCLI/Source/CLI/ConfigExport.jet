@@ -37,6 +37,7 @@ use {
         Variant,
         marker_find,
         marker_option_variant_string,
+        marker_option_variant_strings,
         marker_option_word,
         marker_unlabeled_word,
         NAME_MARKER_CODABLE,
@@ -277,7 +278,7 @@ jet_cli_config_export_host: fn(file: String, source: String, base_dir: String, n
     source_len: source.bytes().len()
     loop diagnostic in result.diagnostics {
         if diagnostic.severity != DIAGNOSTIC_ERROR { skip }
-        kept_span: if diagnostic.span == .Val(span) && span.end <= source_len { diagnostic.span } else { None }
+        kept_span: if diagnostic.span == .Val(span) && span.end <= source_len { diagnostic.span.copy() } else { None }
         errors.push(diagnostic_from_registry(diagnostic.code, kept_span, diagnostic.what, diagnostic.why, diagnostic.fix))
     }
     if errors.len() > 0 {
@@ -288,7 +289,7 @@ jet_cli_config_export_host: fn(file: String, source: String, base_dir: String, n
         if value.kind != SemaComptimeItemKind.Constant || !symbol_key_names(value.key, CONFIG_EXPORT_TYPED_NAME) {
             skip
         }
-        cfg_it: result.doc_interner ?? interner()
+        cfg_it: result.doc_interner.copy() ?? interner()
         value_ty: type_syntax(cfg_it, value.ty)
         if schema {
             schema_value: jet_config_export_schema_root(parsed.names, parsed.program.tables, value_ty, parsed.program.items)
@@ -296,11 +297,10 @@ jet_cli_config_export_host: fn(file: String, source: String, base_dir: String, n
         }
         converted: sema_user_template_ct_value(cfg_it, [InternerDelta]{}, value.value) ?? return jet_config_export_failure("E2105", "config value in `{file}` has a shape that cannot be exported as data", jet_cli_why("E2105"), "export a value made of structs, enums, lists, maps, options, or primitives", color)
         encoded: jet_config_export_ct_value(parsed.names, parsed.program.tables, converted, value_ty, parsed.program.items, format) ?? return jet_config_export_failure("E2105", "config value in `{file}` has a shape that cannot be encoded as {format}", jet_cli_why("E2105"), "export a value made of structs, enums, lists, maps, options, or primitives", color)
-        if format == "json" {
-            return JetDriverVerbOutput{stdout: "{jet_config_export_pretty_json(encoded, 0)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-        }
-        if format == "yaml" {
-            return JetDriverVerbOutput{stdout: "{jet_config_export_yaml(encoded, 0)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+        if format == {
+            "json" -> return JetDriverVerbOutput{stdout: "{jet_config_export_pretty_json(encoded, 0)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+            "yaml" -> return JetDriverVerbOutput{stdout: "{jet_config_export_yaml(encoded, 0)}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+            else -> {}
         }
         wire_json: jet_cli_status_json(encoded)
         tree: config_export_json.parse(wire_json) !! return jet_config_export_failure("E2105", "couldn't encode config value as {format}: {err.reason}", jet_cli_why("E2105"), "check that every value is valid data for {format}", color)
@@ -404,7 +404,7 @@ jet_config_export_find_ct_field: fn(ct_fields: [NamedCtValue], name: String) -> 
 
 jet_config_export_wire_name: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, field_index: Int, format: String) -> String {
     names: sema_checked_field_shape_names(ast_names, tables, tables, definition, definition.fields[field_index])
-    names.format_key(format) ?? names.text
+    names.format_key(format) ?? names.text.copy()
 }
 
 jet_config_export_ct_struct_fields: fn(ast_names: NameTable, tables: ASTTables, definition: StructDef, ct_fields: [NamedCtValue], items: [Item], format: String, out: ^[JetCLIStatusField]) -> Bool {
@@ -433,12 +433,18 @@ jet_config_export_ct_enum: fn(ast_names: NameTable, tables: ASTTables, type_name
     ^wire_name: "{variant_name}"
     ^tag_field: String?{None}
     ^untagged: false
+    // The content key of `tag: .Adjacent("t", "c")`; its tag key is `tag_field`.
+    ^content_field: String?{None}
     ^variant_def: Variant?{None}
     if jet_config_export_find_enum(ast_names, items, type_name) == .Val(definition) {
         style: sema_checked_rename_case(ast_names, tables, tables, definition.serde_markers)
         if marker_find(definition.type_markers, NAME_MARKER_CODABLE) == .Val(cm) {
             tag_field = marker_option_variant_string(ast_names, tables, tables, definition.type_markers[cm], NAME_CODABLE_TAG, NAME_FIELD)
             untagged = marker_option_word(tables, tables, definition.type_markers[cm], NAME_CODABLE_TAG) == Val(NAME_KW_NONE)
+            if marker_option_variant_strings(ast_names, tables, tables, definition.type_markers[cm], NAME_CODABLE_TAG, "Adjacent") == .Val(keys) && keys.len() == 2 {
+                tag_field = Val("{keys[0]}")
+                content_field = Val("{keys[1]}")
+            }
         }
         loop variant in definition.variants {
             if ast_name_text(ast_names, variant.name) == variant_name {
@@ -466,7 +472,7 @@ jet_config_export_ct_enum: fn(ast_names: NameTable, tables: ASTTables, type_name
             return Val(jet_cli_status_object(
                 [JetCLIStatusField]{
                     jet_cli_status_field("{tag_key}", jet_cli_status_text(wire_name)),
-                    jet_cli_status_field("value", payload),
+                    jet_cli_status_field(if content_field == .Val(content_key) { "{content_key}" } else { "value" }, payload),
                 },
             ))
         }
@@ -477,7 +483,7 @@ jet_config_export_ct_enum: fn(ast_names: NameTable, tables: ASTTables, type_name
         ))
     }
     ^fields: [JetCLIStatusField]{}
-    if tag_field == .Val(tag_key) {
+    if tag_field == .Val(tag_key) && content_field == None {
         fields.push(jet_cli_status_field("{tag_key}", jet_cli_status_text("{wire_name}")))
     }
     loop arg in args {
@@ -487,6 +493,14 @@ jet_config_export_ct_enum: fn(ast_names: NameTable, tables: ASTTables, type_name
         fields.push(jet_cli_status_field("{label}", encoded))
     }
     body: jet_cli_status_object(fields)
+    if tag_field == .Val(tag_key) && content_field == .Val(content_key) {
+        return Val(jet_cli_status_object(
+            [JetCLIStatusField]{
+                jet_cli_status_field("{tag_key}", jet_cli_status_text("{wire_name}")),
+                jet_cli_status_field("{content_key}", body),
+            },
+        ))
+    }
     if untagged || tag_field != None { return Val(body) }
     Val(jet_cli_status_object(
         [JetCLIStatusField]{
@@ -666,7 +680,7 @@ jet_config_export_append_struct_fields: fn(ast_names: NameTable, tables: ASTTabl
             }
         }
         names: sema_checked_field_shape_names(ast_names, tables, tables, definition, field)
-        wire_name: names.format_key("json") ?? names.text
+        wire_name: names.format_key("json") ?? names.text.copy()
         field_schema: if field.ty == .Option(inner) { jet_config_export_schema_type(ast_names, tables, inner, items, active) } else { jet_config_export_schema_type(ast_names, tables, field.ty, items, active) }
         props.push(jet_cli_status_field("{wire_name}", field_schema))
         if !(field.ty == .Option(_)) && field.default == None { required.push("{wire_name}") }
@@ -708,12 +722,17 @@ jet_config_export_schema_enum: fn(ast_names: NameTable, tables: ASTTables, defin
         )
     }
     cm: marker_find(definition.type_markers, NAME_MARKER_CODABLE)
-    tag_field: if cm == .Val(m) { marker_option_variant_string(ast_names, tables, tables, definition.type_markers[m], NAME_CODABLE_TAG, NAME_FIELD) } else { None }
+    ^tag_field: if cm == .Val(m) { marker_option_variant_string(ast_names, tables, tables, definition.type_markers[m], NAME_CODABLE_TAG, NAME_FIELD) } else { None }
+    ^content_field: String?{None}
+    if cm == .Val(m) && marker_option_variant_strings(ast_names, tables, tables, definition.type_markers[m], NAME_CODABLE_TAG, "Adjacent") == .Val(keys) && keys.len() == 2 {
+        tag_field = Val("{keys[0]}")
+        content_field = Val("{keys[1]}")
+    }
     untagged: if cm == .Val(m) { marker_option_word(tables, tables, definition.type_markers[m], NAME_CODABLE_TAG) == Val(NAME_KW_NONE) } else { false }
     ^branches: [JetCLIStatusValue]{}
     loop variant in definition.variants {
         wire_name: sema_checked_variant_wire_name(ast_names, tables, tables, variant, style)
-        branches.push(jet_config_export_schema_variant(ast_names, tables, variant, wire_name, tag_field, untagged, items, active))
+        branches.push(jet_config_export_schema_variant(ast_names, tables, variant, wire_name, tag_field, content_field, untagged, items, active))
     }
     jet_cli_status_object(
         [JetCLIStatusField]{
@@ -723,7 +742,9 @@ jet_config_export_schema_enum: fn(ast_names: NameTable, tables: ASTTables, defin
     )
 }
 
-jet_config_export_schema_variant: fn(ast_names: NameTable, tables: ASTTables, variant: Variant, wire_name: String, tag_field: String?, untagged: Bool, items: [Item], active: [String]) -> JetCLIStatusValue {
+// One enum case's schema; `content_field` is the content key of
+// `tag: .Adjacent`, whose tag key is `tag_field`.
+jet_config_export_schema_variant: fn(ast_names: NameTable, tables: ASTTables, variant: Variant, wire_name: String, tag_field: String?, content_field: String?, untagged: Bool, items: [Item], active: [String]) -> JetCLIStatusValue {
     if variant.payload == {
         .Unit -> {
             if tag_field == .Val(tag_key) {
@@ -752,6 +773,7 @@ jet_config_export_schema_variant: fn(ast_names: NameTable, tables: ASTTables, va
             payload_schema: jet_config_export_schema_type(ast_names, tables, ty, items, active)
             if untagged { return payload_schema }
             if tag_field == .Val(tag_key) {
+                payload_key: if content_field == .Val(content_key) { "{content_key}" } else { "value" }
                 return jet_cli_status_object(
                     [JetCLIStatusField]{
                         jet_cli_status_field("type", jet_cli_status_text("object")),
@@ -760,11 +782,11 @@ jet_config_export_schema_variant: fn(ast_names: NameTable, tables: ASTTables, va
                             jet_cli_status_object(
                                 [JetCLIStatusField]{
                                     jet_cli_status_field("{tag_key}", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("const", jet_cli_status_text(wire_name))})),
-                                    jet_cli_status_field("value", payload_schema),
+                                    jet_cli_status_field("{payload_key}", payload_schema),
                                 },
                             ),
                         ),
-                        jet_cli_status_field("required", jet_cli_status_texts([String]{"{tag_key}", "value"})),
+                        jet_cli_status_field("required", jet_cli_status_texts([String]{"{tag_key}", payload_key})),
                     },
                 )
             }
@@ -786,7 +808,7 @@ jet_config_export_schema_variant: fn(ast_names: NameTable, tables: ASTTables, va
         .Named(vfields) -> {
             ^props: [JetCLIStatusField]{}
             ^req: [String]{}
-            if tag_field == .Val(tag_key) {
+            if tag_field == .Val(tag_key) && content_field == None {
                 props.push(jet_cli_status_field("{tag_key}", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("const", jet_cli_status_text("{wire_name}"))})))
                 req.push("{tag_key}")
             }
@@ -803,6 +825,23 @@ jet_config_export_schema_variant: fn(ast_names: NameTable, tables: ASTTables, va
                 body_fields.push(jet_cli_status_field("required", jet_cli_status_texts(req)))
             }
             body: jet_cli_status_object(body_fields)
+            if tag_field == .Val(tag_key) && content_field == .Val(content_key) {
+                return jet_cli_status_object(
+                    [JetCLIStatusField]{
+                        jet_cli_status_field("type", jet_cli_status_text("object")),
+                        jet_cli_status_field(
+                            "properties",
+                            jet_cli_status_object(
+                                [JetCLIStatusField]{
+                                    jet_cli_status_field("{tag_key}", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("const", jet_cli_status_text("{wire_name}"))})),
+                                    jet_cli_status_field("{content_key}", body),
+                                },
+                            ),
+                        ),
+                        jet_cli_status_field("required", jet_cli_status_texts([String]{"{tag_key}", "{content_key}"})),
+                    },
+                )
+            }
             if untagged || tag_field != None { return body }
             jet_cli_status_object(
                 [JetCLIStatusField]{

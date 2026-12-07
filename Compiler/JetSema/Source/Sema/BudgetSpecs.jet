@@ -179,7 +179,7 @@ sema_budget_located_specs_graph: fn(type_delta: ^[InternerDelta], graph: SemaReg
     ^specs: [LocatedBudgetSpec]{}
     findings: sema_budget_graph_findings(^type_delta, graph, ^specs)
     if findings.len() > 0 {
-        diagnostics: [loop finding in findings { sema_diagnostic_with_source_location(finding.diagnostic, graph.modules[finding.module_index].source_segments) }]
+        diagnostics: [loop finding in findings { sema_diagnostic_with_source_location(finding.diagnostic.copy(), graph.modules[finding.module_index].source_segments) }]
         return Err(BudgetSpecError{diagnostics: diagnostics})
     }
     Ok(specs)
@@ -418,7 +418,7 @@ sema_budget_scene_attachments: fn(ast_names: NameTable, tables: ASTTables, stmts
                 body: ast_view_owned(authority_scope_view.body)
                 sema_budget_scene_attachments(ast_names, tables, body, ^scenes)
             }
-            .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .CountedLoop | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember -> {}
+            .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .CountedLoop | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember -> {}
         }
     }
 }
@@ -1154,11 +1154,11 @@ sema_budget_normalize_limit: fn(type_table: Interner, type_delta: ^[InternerDelt
     }
     if limit == "RegressionAtMost" || limit == "ImprovementAtLeast" {
         percent: sema_budget_normalize_percent(ast_names, tables, value) ?? return Err(sema_budget_fail(sema_budget_invalid(name, "relative limits use the `pct` unit with at most two decimal places", "write a percent such as `3pct` or `0.25pct`", ast_expr_span(tables, value))))
-        return Ok(BudgetLimitFact{kind: limit.copy(), quantity: BudgetQuantity.PercentBasisPoints{value: percent.basis_points}, raw: percent.raw})
+        return Ok(BudgetLimitFact{kind: limit.copy(), quantity: BudgetQuantity.PercentBasisPoints{value: percent.basis_points}, raw: percent.raw.copy()})
     }
     if metric == "Throughput" {
         rate: sema_budget_normalize_rate(type_table, ^type_delta, ast_names, tables, name, value)!
-        return Ok(BudgetLimitFact{kind: limit.copy(), quantity: rate.quantity, raw: rate.raw})
+        return Ok(BudgetLimitFact{kind: limit.copy(), quantity: rate.quantity.copy(), raw: rate.raw.copy()})
     }
     allowed: if {
         metric == "BinarySize" || metric == "ArtifactSize" || metric == "AllocationBytes" || metric == "MemoryHighWater" || metric == "SceneAssetBytes" -> sema_units_catalog_suffixes("DataSize", true, 0)
@@ -1246,7 +1246,7 @@ sema_budget_normalize_rate: fn(type_table: Interner, type_delta: ^[InternerDelta
             return Err(sema_budget_fail(sema_budget_invalid(name, "`{ast_name_text(ast_names, field.name)}` is not a Rate field", "use exactly `count` and `per`", ast_expr_span(tables, field.value))))
         }
         previous: if ast_name_is(ast_names, field.name, "count") { count.copy() } else { per.copy() }
-        if ast_name_is(ast_names, field.name, "count") { count = Val(field.value) } else { per = Val(field.value) }
+        if ast_name_is(ast_names, field.name, "count") { count = Val(field.value.copy()) } else { per = Val(field.value.copy()) }
         if previous != None {
             return Err(sema_budget_fail(sema_budget_invalid(name, "Rate `{ast_name_text(ast_names, field.name)}` is written more than once", "keep one value for each Rate field", ast_expr_span(tables, field.value))))
         }

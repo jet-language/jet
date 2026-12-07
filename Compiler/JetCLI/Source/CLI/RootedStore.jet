@@ -7,12 +7,12 @@
 // publication, and a staged file only ever becomes visible by one rename.
 use {
     cli_files: core.files
-    cli_time: core.time
     cli_process: core.process
 }
 
-// RECORD_INDEX_LOCK_ATTEMPTS, retried 5 ms apart.
-JET_CLI_ROOTED_LOCK_ATTEMPTS: 2000
+// The lock file every rooted store keeps for good: `lock` and
+// `transaction_lock` take it, and `list` leaves it out of the store's data.
+JET_CLI_ROOTED_LOCK: ".lock"
 
 // Fresh staging names one publication tries before it refuses.
 JET_CLI_ROOTED_STAGE_ATTEMPTS: 64
@@ -156,46 +156,34 @@ JetCLIRootedDirectory: struct {
         Ok(Val(bytes))
     }
 
-    // The entries held here whose names are valid UTF-8, in raw-name order.
-    // A link or a non-file entry is reported as such, never followed.
+    // The entries held here whose names are valid UTF-8, in raw-name order,
+    // without the store's lock file. A link or a non-file entry is reported
+    // as such, never followed.
     list: fn(self) -[FS]> [JetCLIRootedEntry] JetCLIReadError! {
         entries: self.handle.list() !! return Err(jet_cli_read_error("could not list `{self.path}`: {jet_cli_io_error_text(err)}"))
         ^rows: [JetCLIRootedEntry]{}
         loop entry in entries {
-            if !entry.name_is_unicode { skip }
+            if !entry.name_is_unicode || entry.name == JET_CLI_ROOTED_LOCK { skip }
             info: self.handle.entry_stat(entry.name) !! {
                 if err == .NotFound(_) { skip }
                 return Err(jet_cli_read_error("could not inspect `{entry.path}`: {jet_cli_io_error_text(err)}"))
             }
-            rows.push(JetCLIRootedEntry{name: entry.name, is_file: info.is_file && !info.is_symlink, is_dir: info.is_dir && !info.is_symlink, size: info.size})
+            rows.push(JetCLIRootedEntry{name: entry.name.copy(), is_file: info.is_file && !info.is_symlink, is_dir: info.is_dir && !info.is_symlink, size: info.size})
         }
         rows.sort_by(fn(left: JetCLIRootedEntry, right: JetCLIRootedEntry) { left.name <=> right.name })
         Ok(rows)
     }
 
-    // Hold this directory's exclusive advisory lock: contention is retried
-    // every 5 ms, 2000 times, then refused. The kernel releases the lock when
-    // its owner closes or the process ends, so no stale lock file is ever left
-    // behind to steal. Callers bind the owner to a local with `??`; it holds
-    // the lock until that local leaves scope.
-    lock: fn(self, what: String) -[FS, Time]> cli_files.AdvisoryLock JetCLIReadError! {
-        ^attempt: 0
-        loop {
-            // Bind the owner through `??`: returning it out of a match on the
-            // temporary result drops (releases) the lock on the way out.
-            held: self.handle.lock() !! {
-                if !jet_cli_rooted_contended(err) {
-                    return Err(jet_cli_read_error("could not lock {what}: {jet_cli_io_error_text(err)}"))
-                }
-                attempt += 1
-                if attempt >= JET_CLI_ROOTED_LOCK_ATTEMPTS {
-                    return Err(jet_cli_read_error("timed out waiting for {what} lock"))
-                }
-                cli_time.sleep(5ms)
-                skip
-            }
-            return Ok(held)
+    // Hold the store's lock file, waiting up to 10 seconds. The kernel
+    // releases the lock when its owner closes or the process ends, and the
+    // file stays, so no stale lock is ever stolen or removed. Callers bind the
+    // owner to a local; it holds the lock until that local leaves scope.
+    lock: fn(self, what: String) -[FS, Env]> cli_files.FileLock JetCLIReadError! {
+        held: self.handle.lock(JET_CLI_ROOTED_LOCK, timeout: Val(10000ms)) !! {
+            if err == .TimedOut(_) { return Err(jet_cli_read_error("timed out waiting for {what} lock")) }
+            return Err(jet_cli_read_error("could not lock {what}: {jet_cli_io_error_text(err)}"))
         }
+        Ok(held)
     }
 
     // Stage `bytes` beside `name` under a fresh exclusive name
@@ -356,8 +344,10 @@ JetCLIRootedDirectory: struct {
         Ok(true)
     }
 
-    transaction_lock: fn(self) -[FS]> cli_files.AdvisoryLock JetCLIReadError! {
-        self.handle.lock() !! return Err(jet_cli_read_error("another codemod holds `{self.path}`"))
+    transaction_lock: fn(self) -[FS, Env]> cli_files.FileLock JetCLIReadError! {
+        attempt: self.handle.try_lock(JET_CLI_ROOTED_LOCK) !! return Err(jet_cli_read_error("could not lock `{self.path}`: {jet_cli_io_error_text(err)}"))
+        held: attempt ?? return Err(jet_cli_read_error("another codemod holds `{self.path}`"))
+        Ok(held)
     }
 
     publish_staged: fn(self, temp: String, name: String, destination_id: cli_files.FileID, temp_id: cli_files.FileID) -[FS]> JetCLIReadError! {
@@ -434,12 +424,6 @@ jet_cli_rooted_missing: fn(error: IOError) -> Bool {
 
 jet_cli_rooted_exists: fn(error: IOError) -> Bool {
     if error == .AlreadyExists(_) { return true }
-    false
-}
-
-// flock(2) reports a held lock as EWOULDBLOCK, which Core maps to `Other`.
-jet_cli_rooted_contended: fn(error: IOError) -> Bool {
-    if error == .Other(_) { return true }
     false
 }
 

@@ -6,7 +6,7 @@
 PROCESS_STREAM_NULL: I64{4}
 
 // ONE private public ProcessSpec value carrier.
-PROCESS_SPEC_BYTES: I64{240}
+PROCESS_SPEC_BYTES: I64{272}
 
 PROCESS_SPEC_CMD: I64{0}
 
@@ -74,11 +74,35 @@ PROCESS_IO_PRIORITY_BEST_EFFORT: I64{2}
 
 PROCESS_IO_PRIORITY_LEVELS: I64{8}
 
-// `.memory_scope(bytes)`: 1 when set, and the cap as a saturated word,
-// checked at launch to be positive (ProcessScope.jet).
+// `.memory_scope(bytes, high:, swap:)`: the PROCESS_MEMORY_SCOPE_* bits (0
+// unset), the cap, memory.high and memory.swap.max as saturated words,
+// checked at launch (process_execution_memory_scope_refusal).
 PROCESS_SPEC_MEMORY_SCOPE: I64{168}
 
 PROCESS_SPEC_MEMORY_SCOPE_BYTES: I64{176}
+
+PROCESS_SPEC_MEMORY_SCOPE_HIGH: I64{256}
+
+PROCESS_SPEC_MEMORY_SCOPE_SWAP: I64{264}
+
+PROCESS_MEMORY_SCOPE_SET: I64{1}
+
+PROCESS_MEMORY_SCOPE_HAS_HIGH: I64{2}
+
+// `.isolate(ids:, network:)`: 0 unset, else PROCESS_ISOLATE_SET or'd with
+// PROCESS_ISOLATE_CALLER_IDS (the caller's uid and gid kept 1:1, not mapped
+// to 0) and PROCESS_ISOLATE_HOST_NETWORK (no network namespace of its own).
+PROCESS_SPEC_ISOLATE: I64{240}
+
+PROCESS_ISOLATE_SET: I64{1}
+
+PROCESS_ISOLATE_CALLER_IDS: I64{2}
+
+PROCESS_ISOLATE_HOST_NETWORK: I64{4}
+
+// `.bind(source, target)` rows in order: an owned list of source/target
+// String pairs (PROCESS_ENV_ROW_BYTES rows), or 0 when there is none.
+PROCESS_SPEC_BINDS: I64{248}
 
 // The first refused `.keep_open(handle, at:)`, reported by spawn, run,
 // run_checked and plan before any child exists: 0 none, an errno for a failed
@@ -163,14 +187,14 @@ process_text_list_clone: fn(value: I64, pairs: Bool) -> I64 {
 process_text_list_drop: fn(value: I64, pairs: Bool) {
     if !pairs { coll_text_list_drop(value) } else {
         length: encoding_word(wrapping(value + DATA_SEQUENCE_LENGTH))
-        data: encoding_word(wrapping(value + DATA_SEQUENCE_DATA))
+        buf_data: encoding_word(wrapping(value + DATA_SEQUENCE_DATA))
         ^at: I64{0}
         loop at < length * PROCESS_ENV_ROW_BYTES {
-            jet_rt_string_drop(wrapping(data + at))
+            jet_rt_string_drop(wrapping(buf_data + at))
             at += RT_TEXT_VALUE_BYTES
         }
         capacity: encoding_word(wrapping(value + DATA_SEQUENCE_CAPACITY))
-        if (capacity != I64{0}) { jet_rt_free(data, capacity * PROCESS_ENV_ROW_BYTES, I64{8}) }
+        if (capacity != I64{0}) { jet_rt_free(buf_data, capacity * PROCESS_ENV_ROW_BYTES, I64{8}) }
     }
     jet_rt_free(value, DATA_SEQUENCE_BYTES, I64{8})
 }
@@ -287,6 +311,8 @@ process_spec_clone: fn(value: I64, directories: Bool) -> I64 {
     process_optional_text_clone_into(result, value, PROCESS_SPEC_POLICY_WIRE, PROCESS_SPEC_POLICY_TEXT)
     encoding_store(wrapping(result + PROCESS_SPEC_DIRECTORIES), if directories { spawn_dirs_clone(encoding_word(wrapping(value + PROCESS_SPEC_DIRECTORIES))) } else { I64{0} })
     encoding_store(wrapping(result + PROCESS_SPEC_CPU_AFFINITY), process_word_list_clone(encoding_word(wrapping(value + PROCESS_SPEC_CPU_AFFINITY))))
+    binds: encoding_word(wrapping(value + PROCESS_SPEC_BINDS))
+    encoding_store(wrapping(result + PROCESS_SPEC_BINDS), if (binds == I64{0}) { I64{0} } else { process_text_list_clone(binds, true) })
     result
 }
 
@@ -307,6 +333,8 @@ process_spec_clone: fn(value: I64, directories: Bool) -> I64 {
     jet_rt_handle_drop_terminal_policy(encoding_word(wrapping(value + PROCESS_SPEC_TERMINAL)))
     jet_rt_string_drop(encoding_word(wrapping(value + PROCESS_SPEC_POLICY_WIRE)))
     process_word_list_drop(encoding_word(wrapping(value + PROCESS_SPEC_CPU_AFFINITY)))
+    binds: encoding_word(wrapping(value + PROCESS_SPEC_BINDS))
+    if (binds != I64{0}) { process_text_list_drop(binds, true) }
     directories: encoding_word(wrapping(value + PROCESS_SPEC_DIRECTORIES))
     if directories != (I64{0}) {
         ^index: I64{0}
@@ -372,6 +400,20 @@ process_spec_clone: fn(value: I64, directories: Bool) -> I64 {
     if encoding_word(wrapping(a + PROCESS_SPEC_MEMORY_SCOPE_BYTES)) != encoding_word(wrapping(b + PROCESS_SPEC_MEMORY_SCOPE_BYTES)) {
         return false
     }
+    if encoding_word(wrapping(a + PROCESS_SPEC_MEMORY_SCOPE_HIGH)) != encoding_word(wrapping(b + PROCESS_SPEC_MEMORY_SCOPE_HIGH)) {
+        return false
+    }
+    if encoding_word(wrapping(a + PROCESS_SPEC_MEMORY_SCOPE_SWAP)) != encoding_word(wrapping(b + PROCESS_SPEC_MEMORY_SCOPE_SWAP)) {
+        return false
+    }
+    if encoding_word(wrapping(a + PROCESS_SPEC_ISOLATE)) != encoding_word(wrapping(b + PROCESS_SPEC_ISOLATE)) {
+        return false
+    }
+    left_binds: encoding_word(wrapping(a + PROCESS_SPEC_BINDS))
+    right_binds: encoding_word(wrapping(b + PROCESS_SPEC_BINDS))
+    if (left_binds == I64{0} || right_binds == I64{0}) {
+        if left_binds != right_binds { return false }
+    } else if !process_text_list_eq(left_binds, right_binds, true) { return false }
     if encoding_word(wrapping(a + PROCESS_SPEC_KEEP_REFUSAL)) != encoding_word(wrapping(b + PROCESS_SPEC_KEEP_REFUSAL)) {
         return false
     }
@@ -632,13 +674,47 @@ jet_process_limit_i64: fn(value: I64) -> I64 {
     result
 }
 
-// `.memory_scope(bytes)`: the child and its descendants run in a cgroup v2
-// scope capped at `bytes` (ProcessScope.jet). Both words are plain, so clone
-// copies them; launch refuses a cap below 1.
-#Export(c) jet_process_spec_memory_scope: fn(value: I64, bytes: I64) -> I64 {
+// `.memory_scope(bytes, high:, swap:)`: the child and its descendants run in
+// a cgroup v2 scope capped at `bytes` (memory.max), throttled past `high`
+// (memory.high) when `has_high`, with `swap` bytes of swap (memory.swap.max)
+// (ProcessScope.jet). Every word is plain, so clone copies them; launch
+// refuses a cap below 1, a high outside 1..cap, and a negative swap.
+#Export(c) jet_process_spec_memory_scope: fn(value: I64, bytes: I64, has_high: Bool, high: I64, swap: I64) -> I64 {
     result: value
-    encoding_store(wrapping(result + PROCESS_SPEC_MEMORY_SCOPE), I64{1})
+    encoding_store(wrapping(result + PROCESS_SPEC_MEMORY_SCOPE), if has_high { PROCESS_MEMORY_SCOPE_SET | PROCESS_MEMORY_SCOPE_HAS_HIGH } else { PROCESS_MEMORY_SCOPE_SET })
     encoding_store(wrapping(result + PROCESS_SPEC_MEMORY_SCOPE_BYTES), int_saturated(bytes))
+    encoding_store(wrapping(result + PROCESS_SPEC_MEMORY_SCOPE_HIGH), if has_high { int_saturated(high) } else { I64{0} })
+    encoding_store(wrapping(result + PROCESS_SPEC_MEMORY_SCOPE_SWAP), int_saturated(swap))
+    result
+}
+
+// `.isolate(ids:, network:)`: the child starts in a user and a mount
+// namespace of its own, and a network namespace with only its loopback up
+// unless `host_network`; the caller's uid and gid map to 0, or to themselves
+// when `caller_ids` (process_execution_isolation, HostSpawn's child).
+#Export(c) jet_process_spec_isolate: fn(value: I64, caller_ids: Bool, host_network: Bool) -> I64 {
+    result: value
+    ^flags: PROCESS_ISOLATE_SET
+    if caller_ids { flags |= PROCESS_ISOLATE_CALLER_IDS }
+    if host_network { flags |= PROCESS_ISOLATE_HOST_NETWORK }
+    encoding_store(wrapping(result + PROCESS_SPEC_ISOLATE), flags)
+    result
+}
+
+// `.bind(source, target)`: one more bind mount of `source` onto `target`,
+// made in the child's own mount namespace after the ones before it, before
+// exec. Launch refuses it without `.isolate()`.
+#Export(c) jet_process_spec_bind: fn(value: I64, source: I64, target: I64) -> I64 {
+    result: value
+    ^list: encoding_word(wrapping(result + PROCESS_SPEC_BINDS))
+    if (list == I64{0}) {
+        list = data_sequence_new(I64{1}, PROCESS_ENV_ROW_BYTES)
+        encoding_store(wrapping(result + PROCESS_SPEC_BINDS), list)
+    }
+    slot: data_sequence_reserve(list, PROCESS_ENV_ROW_BYTES)
+    jet_rt_string_clone_into(slot, source)
+    jet_rt_string_clone_into(wrapping(slot + PROCESS_ENV_ROW_TEXT), target)
+    encoding_store(wrapping(list + DATA_SEQUENCE_LENGTH), encoding_word(wrapping(list + DATA_SEQUENCE_LENGTH)) + I64{1})
     result
 }
 

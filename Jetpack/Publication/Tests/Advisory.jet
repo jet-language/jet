@@ -39,7 +39,6 @@ use {
         publication_advisory_saturating_add,
         publication_audit_lockfile,
         publication_authorize_registry_candidate,
-        publication_authorize_registry_candidate_with_source_exception,
         publication_e2607,
         publication_e2609,
         publication_parse_advisory_feed,
@@ -50,7 +49,6 @@ use {
         publication_sign_bytes,
         publication_verify_advisory_feed,
         publication_audit_advisory_feed,
-        publication_audit_advisory_feed_with_source_exceptions,
         publication_e2604,
         publication_keygen,
         publication_load_advisory_policy,
@@ -124,7 +122,7 @@ publication_advisory_test_verify_error: fn(feed: PublicationAdvisoryFeed, trust:
 }
 
 publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPolicy, package: String, version: String, exception: PackagePolicyException?) -> Diagnostic {
-    if publication_authorize_registry_candidate_with_source_exception(policy, package, version, exception) == {
+    if publication_authorize_registry_candidate(policy, package, version, source_exception: exception) == {
         .Ok(_) -> panic("expected denied candidate")
         .Err(error) -> error.diagnostic
     }
@@ -226,7 +224,7 @@ publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPol
     assert_eq(publication_advisory_test_authorization_error(policy, "freshlib", "bad", None).code, "E2610")
     assert_eq(publication_advisory_test_authorization_error(policy, "freshlib", "1.2.1", None).code, "E2610")
     exception: PackagePolicyException{id: "JSA-2026-0001", scope: "freshlib#1.2.0", reason: "urgent security fix", expires_at: 1000}
-    publication_authorize_registry_candidate_with_source_exception(policy, "freshlib", "1.2.0", Val(exception)) !! panic("active source exception")
+    publication_authorize_registry_candidate(policy, "freshlib", "1.2.0", source_exception: Val(exception)) !! panic("active source exception")
     loop invalid in
         ([PackagePolicyException]{PackagePolicyException{id: "", scope: exception.scope, reason: exception.reason, expires_at: 1000}, PackagePolicyException{id: exception.id, scope: "freshlib#1.2.1", reason: exception.reason, expires_at: 1000}, PackagePolicyException{id: exception.id, scope: exception.scope, reason: " ", expires_at: 1000}, PackagePolicyException{id: exception.id, scope: exception.scope, reason: exception.reason, expires_at: 200}}) {
         assert_eq(publication_advisory_test_authorization_error(policy, "freshlib", "1.2.0", Val(invalid)).code, "E2610")
@@ -365,7 +363,7 @@ publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPol
     immature: publication_audit_advisory_feed(lock, feed, trust, 200) !! panic("audit")
     assert_eq(immature.maturity[0].code, "E2609")
     exception: PackagePolicyException{id: "JSA-2026-0001", scope: "mylib#1.0.0", reason: "urgent security fix", expires_at: 1000}
-    source: publication_audit_advisory_feed_with_source_exceptions(lock, feed, trust, 200, [PackagePolicyException]{exception.copy()}) !! panic("source exception")
+    source: publication_audit_advisory_feed(lock, feed, trust, 200, exceptions: [PackagePolicyException]{exception.copy()}) !! panic("source exception")
     assert_eq(source.maturity.len(), 0)
     assert_eq(source.source_exceptions[0], exception.summary())
     feed.exceptions = publication_advisory_test_feed("exception|mylib#1.0.0|urgent security fix|security-team|1000\n").exceptions
@@ -375,7 +373,7 @@ publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPol
     assert_eq(excepted.matches.len(), 0)
     feed.advisories = publication_advisory_test_feed("advisory|A|mylib|^1||risk|critical\n").advisories
     feed.signature = publication_sign_bytes(seed, publication_advisory_crypto.sha256(publication_advisory_feed_payload(feed).bytes()).hex()) !! panic("sign advisory")
-    risky: publication_audit_advisory_feed_with_source_exceptions(lock, feed, trust, 200, [PackagePolicyException]{exception}) !! panic("risky audit")
+    risky: publication_audit_advisory_feed(lock, feed, trust, 200, exceptions: [PackagePolicyException]{exception}) !! panic("risky audit")
     assert_eq(risky.maturity.len(), 0)
     assert_eq(risky.matches[0].severity, PublicationSeverity.Critical)
 }
@@ -391,23 +389,23 @@ publication_advisory_test_authorization_error: fn(policy: PublicationAdvisoryPol
         ([String]{"JET_KEYS_DIR", "JET_ADVISORY_DB", "JET_ADVISORY_PUBLIC_KEY", "JET_ADVISORY_TRUST"}) {
         previous[name] = sys.get(name)
     }
-    sys.set("JET_KEYS_DIR", files.join(root, "keys"))
+    sys.set("JET_KEYS_DIR", files.join(root, "keys"))!
     generated: publication_keygen("advisory", false) !! panic("native keygen #3597/#3593")
     ^feed: publication_advisory_test_feed("")
     feed.public_key = generated.public_key_hex
     feed.key_id = publication_advisory_key_id(feed.public_key) ?? panic("id")
     feed.signature = publication_sign_advisory_feed(feed, generated.seed_path) !! panic("sign")
     files.write(files.join(files.join(root, ".jet"), "advisories.db"), publication_advisory_feed_text(feed)) !! panic("feed")
-    sys.set("JET_ADVISORY_DB", files.join(files.join(root, ".jet"), "advisories.db"))
-    sys.set("JET_ADVISORY_PUBLIC_KEY", feed.public_key)
-    sys.set("JET_ADVISORY_TRUST", "environment path must not be trusted")
+    sys.set("JET_ADVISORY_DB", files.join(files.join(root, ".jet"), "advisories.db"))!
+    sys.set("JET_ADVISORY_PUBLIC_KEY", feed.public_key)!
+    sys.set("JET_ADVISORY_TRUST", "environment path must not be trusted")!
     if publication_load_advisory_policy(root) == {
         .Ok(_) -> { panic("key-only environment must not replace project trust") }
         .Err(error) -> assert(error.diagnostic.what.contains("Advisory trust root"))
     }
     loop name in previous.keys() {
         if previous[name] == {
-            .Val(value) -> { sys.set(name, value) }
+            .Val(value) -> { sys.set(name, value)! }
             .None -> { _: sys.unset(name) !! panic("restore env") }
         }
     }

@@ -20,7 +20,7 @@ extern void jet_rt_int_drop(int64_t);
     extern void jet_rt_handle_drop_##T(int64_t); \
     extern bool jet_rt_handle_eq_##T(int64_t, int64_t)
 DECLARE(terminal_mode); DECLARE(text_width_ambiguous); DECLARE(text_width_controls);
-DECLARE(jet_tui_direction); DECLARE(terminal_size); DECLARE(terminal_policy);
+DECLARE(terminal_size); DECLARE(terminal_policy);
 DECLARE(text_width);
 extern int64_t jet_rt_record_new_terminal_size(int64_t, int64_t);
 extern int64_t jet_rt_record_get_terminal_size_cols(int64_t);
@@ -110,7 +110,6 @@ int main(int argc, char **argv) {
     enum_pair(jet_rt_handle_clone_terminal_mode, jet_rt_handle_drop_terminal_mode, jet_rt_handle_eq_terminal_mode);
     enum_pair(jet_rt_handle_clone_text_width_ambiguous, jet_rt_handle_drop_text_width_ambiguous, jet_rt_handle_eq_text_width_ambiguous);
     enum_pair(jet_rt_handle_clone_text_width_controls, jet_rt_handle_drop_text_width_controls, jet_rt_handle_eq_text_width_controls);
-    enum_pair(jet_rt_handle_clone_jet_tui_direction, jet_rt_handle_drop_jet_tui_direction, jet_rt_handle_eq_jet_tui_direction);
 
     int64_t minimum = jet_int_owned_from_i64(INT64_MIN), maximum = jet_int_owned_from_i64(INT64_MAX);
     int64_t size = jet_rt_record_new_terminal_size(minimum, maximum);

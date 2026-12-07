@@ -335,8 +335,11 @@ x64_modrm_address: fn(code: ^[U8], reg: Int, base: Int, index: Int, scale: Int, 
         }
         x64_byte(^code, (shift << 6) | ((if index < 0 { 4 } else { index & 7 }) << 3) | (base & 7))
     }
-    if mode == 1 { x64_byte(^code, disp) }
-    if mode == 2 { x64_u32(^code, disp) }
+    if mode == {
+        1 -> x64_byte(^code, disp)
+        2 -> x64_u32(^code, disp)
+        else -> {}
+    }
 }
 
 // mov dst, src (REX.W 89 /r)
@@ -616,10 +619,13 @@ x64_store_indexed_imm: fn(code: ^X64Code, base: Int, index: Int, scale: Int, dis
     if wide || base >= 8 || index >= 8 { x64_rex_indexed(^code.bytes, wide, 0, base, index) }
     x64_byte(^code.bytes, if size == 1 { 0xc6 } else { 0xc7 })
     x64_modrm_indexed(^code, 0, base, index, scale, disp)
-    if size == 1 { return x64_byte(^code.bytes, value) }
-    if size == 2 {
-        x64_byte(^code.bytes, value)
-        return x64_byte(^code.bytes, value >> 8)
+    if size == {
+        1 -> return x64_byte(^code.bytes, value)
+        2 -> {
+            x64_byte(^code.bytes, value)
+            return x64_byte(^code.bytes, value >> 8)
+        }
+        else -> {}
     }
     x64_u32(^code.bytes, value)
 }
@@ -840,18 +846,18 @@ x64_nops: fn(code: ^[U8], count: Int) {
         if n == 1 || n == 2 { x64_byte(^code, 0x90) } else {
             x64_byte(^code, 0x0f)
             x64_byte(^code, 0x1f)
-            if {
-                n == 3 -> x64_byte(^code, 0x00)
-                n == 4 -> {
+            if n == {
+                3 -> x64_byte(^code, 0x00)
+                4 -> {
                     x64_byte(^code, 0x40)
                     x64_byte(^code, 0x00)
                 }
-                n == 5 || n == 6 -> {
+                5 | 6 -> {
                     x64_byte(^code, 0x44)
                     x64_byte(^code, 0x00)
                     x64_byte(^code, 0x00)
                 }
-                n == 7 -> {
+                7 -> {
                     x64_byte(^code, 0x80)
                     x64_u32(^code, 0)
                 }
@@ -1476,9 +1482,9 @@ x64_alu_rm: fn(code: ^X64Code, op: X64Alu, dst: Int, base: Int, disp: Int) {
 // Sized memory load of 1, 2, 4 or 8 bytes from [base + disp] into `dst`,
 // sign- or zero-extending into the 64-bit register.
 x64_load_sized: fn(code: ^X64Code, dst: Int, base: Int, disp: Int, width: Int, signed: Bool) {
-    if {
-        width == 8 -> { x64_load(^code, dst, base, disp) }
-        width == 4 -> {
+    if width == {
+        8 -> { x64_load(^code, dst, base, disp) }
+        4 -> {
             if {
                 signed -> {
                     x64_rex(^code.bytes, true, dst, base)
@@ -1492,7 +1498,7 @@ x64_load_sized: fn(code: ^X64Code, dst: Int, base: Int, disp: Int, width: Int, s
                 }
             }
         }
-        width == 2 -> {
+        2 -> {
             x64_rex(^code.bytes, true, dst, base)
             x64_byte(^code.bytes, 0x0f)
             x64_byte(^code.bytes, if signed { 0xbf } else { 0xb7 })
@@ -1509,14 +1515,14 @@ x64_load_sized: fn(code: ^X64Code, dst: Int, base: Int, disp: Int, width: Int, s
 
 // Sized memory store of 1, 2, 4 or 8 bytes from `src` into [base + disp].
 x64_store_sized: fn(code: ^X64Code, base: Int, disp: Int, src: Int, width: Int) {
-    if {
-        width == 8 -> { x64_store(^code, base, disp, src) }
-        width == 4 -> {
+    if width == {
+        8 -> { x64_store(^code, base, disp, src) }
+        4 -> {
             if src >= 8 || base >= 8 { x64_rex(^code.bytes, false, src, base) }
             x64_byte(^code.bytes, 0x89)
             x64_modrm_mem(^code, src, base, disp)
         }
-        width == 2 -> {
+        2 -> {
             x64_byte(^code.bytes, 0x66)
             if src >= 8 || base >= 8 { x64_rex(^code.bytes, false, src, base) }
             x64_byte(^code.bytes, 0x89)

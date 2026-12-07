@@ -268,7 +268,8 @@ Bare `jet`, with no command, prints the command palette: every command under
 its category, as static text, when no terminal is attached. On a terminal it
 opens the command picker instead: type to search, Tab for a command's usage
 and flags, F1 for the reference, Enter to pick, Escape to leave. `jet help`
-adds each command's usage and the flags. `--color never` or `NO_COLOR` keeps
+lists the most-used commands, `jet help <command>` one command's usage and
+flags, and `jet help --all` every command and flag. `--color never` or `NO_COLOR` keeps
 captured output plain. Only `jet repl` starts the REPL.
 
 

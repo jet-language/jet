@@ -186,7 +186,7 @@ jet_driver_build_service_call: fn(session: ^BuildSession, host: JetDriverBuildHo
 // underlines and the name a refusal spells, never a dispatch key.
 jet_driver_build_method_name: fn(member: String) -> String {
     cut: member.partition(".")
-    if cut.sep == "" { cut.head } else { cut.tail }
+    if cut.sep == "" { cut.head.copy() } else { cut.tail.copy() }
 }
 
 // Why a `Build` method is refused before the session sees it: its `b` is
@@ -1090,39 +1090,38 @@ jet_driver_build_checked_path: fn(host: JetDriverSharedBuildInputs, root: String
 jet_driver_build_segment_match: fn(pattern: [String], pi: Int, text: [String], ti: Int) -> Bool {
     if pi >= pattern.len() { return ti >= text.len() }
     head: pattern[pi]
-    if head == "*" {
-        return jet_driver_build_segment_match(pattern, pi + 1, text, ti) || (ti < text.len() && jet_driver_build_segment_match(pattern, pi, text, ti + 1))
-    }
-    if head == "?" {
-        return ti < text.len() && jet_driver_build_segment_match(pattern, pi + 1, text, ti + 1)
-    }
-    if head == "{{" || head == "[" {
-        close: if head == "{{" { "}}" } else { "]" }
-        ^end: -1
-        loop index in pi + 1..<pattern.len() {
-            if pattern[index] == close {
-                end = index
-                break
+    if head == {
+        "*" -> return jet_driver_build_segment_match(pattern, pi + 1, text, ti) || (ti < text.len() && jet_driver_build_segment_match(pattern, pi, text, ti + 1))
+        "?" -> return ti < text.len() && jet_driver_build_segment_match(pattern, pi + 1, text, ti + 1)
+        "{{" | "[" -> {
+            close: if head == "{{" { "}}" } else { "]" }
+            ^end: -1
+            loop index in pi + 1..<pattern.len() {
+                if pattern[index] == close {
+                    end = index
+                    break
+                }
             }
-        }
-        if end < 0 {
-            return ti < text.len() && text[ti] == head && jet_driver_build_segment_match(pattern, pi + 1, text, ti + 1)
-        }
-        if head == "[" {
-            return ti < text.len() && jet_driver_build_class(pattern, pi + 1, end, text[ti]) && jet_driver_build_segment_match(pattern, end + 1, text, ti + 1)
-        }
-        ^alternative: [String]{}
-        loop index in pi + 1..<end + 1 {
-            if index < end && pattern[index] != "," {
-                alternative.push(pattern[index].copy())
-                skip
+            if end < 0 {
+                return ti < text.len() && text[ti] == head && jet_driver_build_segment_match(pattern, pi + 1, text, ti + 1)
             }
-            ^candidate: alternative
-            loop rest in end + 1..<pattern.len() { candidate.push(pattern[rest].copy()) }
-            if jet_driver_build_segment_match(candidate, 0, text, ti) { return true }
-            alternative = [String]{}
+            if head == "[" {
+                return ti < text.len() && jet_driver_build_class(pattern, pi + 1, end, text[ti]) && jet_driver_build_segment_match(pattern, end + 1, text, ti + 1)
+            }
+            ^alternative: [String]{}
+            loop index in pi + 1..<end + 1 {
+                if index < end && pattern[index] != "," {
+                    alternative.push(pattern[index].copy())
+                    skip
+                }
+                ^candidate: alternative
+                loop rest in end + 1..<pattern.len() { candidate.push(pattern[rest].copy()) }
+                if jet_driver_build_segment_match(candidate, 0, text, ti) { return true }
+                alternative = [String]{}
+            }
+            return false
         }
-        return false
+        else -> {}
     }
     ti < text.len() && text[ti] == head && jet_driver_build_segment_match(pattern, pi + 1, text, ti + 1)
 }
@@ -1194,8 +1193,10 @@ jet_driver_build_find_path_problem: fn(glob: String, span: Span) -> BuildSession
 }
 
 // `find` -> `eval_locked_find`/`find_glob`: the sorted relative files the
-// glob `raw` matches below `base_dir`, each one readable within the
-// tree-file bound.
+// glob `raw` matches below `base_dir`. It reads none of them: `find` reads
+// and records each match itself (jet_driver_comptime_find), while a glob's
+// membership test (`jet dev`'s, the lock's) and a `#Dir` folder need only
+// the names.
 jet_driver_build_find: fn(host: JetDriverSharedBuildInputs, base_dir: String, raw: String, span: Span) -[FS.Read]> BuildSessionReply {
     glob: raw.replace("\\", "/")
     if jet_driver_build_find_path_problem(glob, span) == .Val(problem) { return problem }
@@ -1246,7 +1247,6 @@ jet_driver_build_find: fn(host: JetDriverSharedBuildInputs, base_dir: String, ra
     matches.sort()
     ^values: [BuildSessionValue]{}
     loop relative in matches.move() {
-        ^_: host.read_rooted(base_dir, relative, JET_DRIVER_BUILD_MAX_FILE_BYTES) !! return jet_driver_build_input_fail("E0955", "`find` can't open `{relative}`", "{err.message} (matched while expanding `{raw}`)", "check the path — it is relative to the file's own directory", span)
         values.push(BuildSessionValue{kind: BuildSessionValueKind.Text, text: relative.move()})
     }
     BuildSessionReply{kind: BuildSessionReplyKind.Value, value: BuildSessionValue{kind: BuildSessionValueKind.List, values: values.move()}}
@@ -1284,7 +1284,7 @@ jet_driver_build_http_length: fn(headers: [[U8]]) JetDriverBuildHTTPError! {
         line: String.from_bytes(bytes) !! skip
         colon: textparse.find(line, ":") ?? skip
         // `find` counts bytes, so the name and value are cut from the bytes.
-        if foundation_byte_text(bytes, 0, colon).lower() != "content-length" { skip }
+        if foundation_byte_text(bytes, 0, colon).to_lower() != "content-length" { skip }
         value: foundation_byte_text(bytes, colon + 1, bytes.len()).trim()
         length: Int.parse(value) !! return Err(JetDriverBuildHTTPError{message: "invalid Content-Length"})
         if length < 0 || length > 18446744073709551615 {
@@ -1303,7 +1303,7 @@ jet_driver_build_http_length: fn(headers: [[U8]]) JetDriverBuildHTTPError! {
 // here instead of making a host transport understand Jet errors.
 jet_driver_build_http_error: fn(url: String, detail: String, span: Span) -> BuildSessionReply {
     if !url.starts_with("https://") { return jet_driver_build_fetch_error(url, detail, span) }
-    lower: detail.lower()
+    lower: detail.to_lower()
     host: url.slice(8..<url.len()).split("/").to_list()[0].copy()
     if lower.contains("no valid certificates loaded") || lower.contains("no root cert") || lower.contains("no roots") || lower.contains("empty root") || lower.contains("trust store") {
         return jet_driver_build_input_fail("E3414", "HTTPS could not find system certificate roots", "Jet uses rustls with the system trust store for default HTTPS, but no usable roots were available", "install the system certificate bundle (for example `ca-certificates`) or run in an image that includes it", span)

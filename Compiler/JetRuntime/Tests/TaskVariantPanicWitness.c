@@ -84,7 +84,6 @@ extern int64_t jet_rt_record_new_encoding_limits(int64_t, int64_t, int64_t, int6
 extern int64_t jet_rt_record_new_log_span(int64_t, JetString *);
 extern int64_t jet_rt_record_new_plugin_frame(JetString *, JetString *, int64_t);
 extern void jet_string_repeat_into(JetString *, JetString *, int64_t);
-extern void jet_string_slice_builtin_into(JetString *, JetString *, int64_t, int64_t);
 extern void jet_rt_native_channel(int64_t, int64_t, int64_t, int64_t);
 extern int64_t jet_rt_native_receiver_clone(int64_t);
 extern void jet_rt_native_receiver_drop(int64_t);
@@ -246,8 +245,8 @@ static void run_int_stop(int64_t test) {
         /* A stopped String route leaves the empty text in its cell. */
         JetString out = jet_string_static("unwritten");
         if (test == 53) jet_string_repeat_into(&out, JET_STRING_ARG(WORD(&key)), big);
-        else if (test <= 56) jet_string_slice_into(&out, JET_STRING_ARG(WORD(&key)), test == 54 ? big : 0, test == 55 ? big : 1, JET_STRING_ARG(WORD(&key)), test == 56 ? big : 0);
-        else jet_string_slice_builtin_into(&out, JET_STRING_ARG(WORD(&key)), test == 57 ? big : 0, test == 58 ? big : 1);
+        /* 54 to 58: the start, the end, the line, both bounds, the end and the line past the host range. */
+        else jet_string_slice_into(&out, JET_STRING_ARG(WORD(&key)), test == 54 || test == 57 ? big : 0, test == 55 || test >= 57 ? big : 1, JET_STRING_ARG(WORD(&key)), test == 56 || test == 58 ? big : 0);
         assert(jet_string_is_inline(&out) && jet_string_len(&out) == 0);
     } else if (test == 59) jet_rt_native_channel(1, big, a, b);
     else if (test >= 60 && test <= 62) {
@@ -379,7 +378,7 @@ static void run_stop(int64_t mode) {
         /* Reject tags before touching borrowed text or optional slots. */
         /* Error adopts a real cause even when its tag validation fails. */
         int64_t cause = mode == 7 ? jet_rt_record_new_encoding_cause(JET_STRING_ARG(WORD(&key)), 0, JET_STRING_ARG(WORD(&other))) : 0;
-        assert(jet_rt_record_new_encoding_error(mode == 7 ? 10 : 0, mode == 8 ? 6 : 0,
+        assert(jet_rt_record_new_encoding_error(mode == 7 ? 13 : 0, mode == 8 ? 6 : 0,
             0, 0, 0, JET_STRING_ARG(WORD(&key)), JET_STRING_ARG(WORD(&other)), cause) == 0);
     } else if (mode == 9 || mode == 10) {
         assert(jet_rt_record_new_watch_event(mode == 9 ? 3 : 0, mode == 10 ? 6 : 0,

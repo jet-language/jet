@@ -216,9 +216,31 @@ ir_drop_name: fn(m: ^IRModule, row: Int) -> Name {
 }
 
 // The function name of a row's last-owner routine (ir_box_last_helper,
-// ir_buffer_last_helper): what a drop does once the count reaches zero.
-// Inlining never takes one (OptInline.jet).
+// ir_buffer_last_helper, BuildTraits.jet ir_trait_last_helper): what a drop
+// does once the count reaches zero. Inlining never takes one (OptInline.jet).
 IR_LAST_OWNER: "last"
+
+// The key of the last-owner routine of kind `kind` (`box`, `buffer` or
+// `trait`) for type row `row`, named by the row's content key.
+ir_last_key: fn(m: IRModule, kind: String, row: Int) -> String { "#{kind}.last<{ir_row_key(m, row)}>" }
+
+// Per function key (an id of `m.names`), the type row whose drop glue
+// (ir_drop_key) or last-owner routine (ir_last_key) that key names: a
+// debugger names the code by the type it serves (X64Module.jet
+// ir_x64_glue_name).
+ir_glue_rows: fn(m: IRModule) -> [Int:Int] {
+    ^rows: [Int:Int]{}
+    lasts: ir_interned_name(m, IR_LAST_OWNER) != None
+    loop (row, ty) in m.types {
+        if ty.drop == name_empty() { skip }
+        rows[Int{ty.drop.id}] = row
+        if !lasts { skip }
+        loop kind in ([String]{"box", "buffer", "trait"}) {
+            if ir_interned_name(m, ir_last_key(m, kind, row)) == .Val(id) { rows[id] = row }
+        }
+    }
+    rows
+}
 
 // `row`, a counted buffer header's row, drops through its glue.
 ir_mark_counted: fn(m: ^IRModule, row: Int) -> Int {
@@ -531,7 +553,7 @@ ir_box_shapes_drop: fn(m: IRModule, shapes: [IRBoxShape]) -> Bool {
 // active shape's members and frees the box. Built once per row and never
 // inlined (OptInline.jet), so the drop sites share one copy.
 ir_box_last_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, shapes: [IRBoxShape]) -> Int {
-    helper_key: "#box.last<{ir_row_key(m, row)}>"
+    helper_key: ir_last_key(m, "box", row)
     known: ir_keyed_function(m, helper_key) ?? -1
     if known >= 0 { return known }
     id: ir_reserve_slot(^m, helper_key)
@@ -752,22 +774,25 @@ ir_box_hand_over: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, boxed: Int, payl
 }
 
 // A new owner of the value in `slot` (type row `row`, which has a clone):
-// its runtime clone, or for a box, a trait value or a function value one
-// more owner of the same box (a null box stays null).
+// its runtime clone, a function value's box copied capture by capture
+// (ir_closure_copy), or for a box or a trait value one more owner of the
+// same box (a null box stays null).
 ir_clone: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, slot: Int, row: Int) -> Int {
     symbol: ir_name(m, m.types[row].clone)
     if !ir_clone_shares(symbol) { return ir_runtime(^m, ^b, symbol, [Int]{slot}, row) }
+    if symbol == ir_closure_share() { return ir_closure_copy(p, ^m, ^b, slot, row) }
     shared: ir_fresh_temp(m, ^b, row)
     ir_emit(^b.f, IROp.Move, shared, slot, -1, -1, b.line)
     present: ir_option_is_some(p, ^m, ^b, slot)
     ir_open_if(^b.f, present, b.line)
-    _: ir_runtime(^m, ^b, if symbol == ir_closure_share() { "jet_rt_native_closure_retain" } else { "jet_rt_block_retain" }, [Int]{slot}, -1)
+    _: ir_runtime(^m, ^b, "jet_rt_block_retain", [Int]{slot}, -1)
     ir_end(^b.f, b.line)
     shared
 }
 
-// Whether a clone key copies by sharing: the copy is the same box with one
-// more owner (its IR Copy aliases).
+// Whether a clone key's IR Copy aliases: the builder makes the copy's owner
+// itself (ir_clone), one more owner of the same box or a function value's
+// own box.
 ir_clone_shares: fn(symbol: String) -> Bool {
     symbol == ir_box_share() || symbol == ir_trait_share() || symbol == ir_closure_share()
 }
@@ -870,7 +895,7 @@ ir_release_buffer: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, entry
 // (row `entry`) and frees the buffer. Built once per row and never inlined
 // (OptInline.jet), so the release sites share one copy.
 ir_buffer_last_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, entry: Int) -> Int {
-    helper_key: "#buffer.last<{ir_row_key(m, row)}>"
+    helper_key: ir_last_key(m, "buffer", row)
     known: ir_keyed_function(m, helper_key) ?? -1
     if known >= 0 { return known }
     id: ir_reserve_slot(^m, helper_key)
@@ -1353,6 +1378,27 @@ ir_close_glue: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, members_o
         ir_fail(^b, span, a.error)
         return -1
     }
+    ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
+    m.functions[id] = a.f.move()
+    id
+}
+
+// The glue a stop edge runs on a Task handle of type row `row` that no join
+// has taken (ir_guard_operand): jet_rt_native_task_settle cancels the child
+// and waits for it to unwind, as a stopped join does, so it never outlives
+// the code that started it; the guard's drop then gives the handle back.
+// One per Task row.
+ir_task_settle_glue: fn(m: ^IRModule, row: Int) -> Int {
+    key: "#settle<{ir_row_key(m, row)}>"
+    known: name_column_value(m.close_glue_keys, m.close_glue, key) ?? -1
+    if known >= 0 { return known }
+    id: ir_reserve_slot(^m, key)
+    name_column_set(^m.close_glue_keys, ^m.close_glue, key, id)
+    ^a: ir_builder_new(ir_hashed_function(^m, "settle", key, "jet_ir_settle_", "", 0))
+    // The edge it runs on delivers no stop of its own.
+    a.stopping = true
+    child: ir_new_slot(^a, row, IRSlotKind.Param, ir_intern_name(^m, "child"))
+    _: ir_runtime(^m, ^a, "jet_rt_native_task_settle", [Int]{child}, -1)
     ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
     m.functions[id] = a.f.move()
     id

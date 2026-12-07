@@ -40,7 +40,7 @@ services_resolve: fn(project_dir: String, plan: DevServicePlan) -[FS, Env]> Serv
         services_ensure_project_path(project_dir, files.join(project_dir, socket), "socket")!
     }
     dir: services_service_dir(project_dir, plan.name)
-    preset: services_catalog(plan.name)
+    preset: services_plan_preset(plan)
     data_dir: if plan.data_dir == .Val(relative) { files.join(project_dir, relative) } else { files.join(dir, "data") }
     services_ensure_project_path(project_dir, data_dir, "data_dir")!
     ^declared_ports: plan.ports.copy()
@@ -49,9 +49,13 @@ services_resolve: fn(project_dir: String, plan: DevServicePlan) -[FS, Env]> Serv
     run_value: if plan.run == {
         .Val(command) -> command
         .None -> {
-            kind: preset ?? return Err(ServicesError.new("service `{plan.name}` has no `run:` command and isn't a known built-in service"))
-            kind.require_runtime(plan.name)!
-            kind.run(if ports.len() > 0 { ports[0] } else { kind.port() }, data_dir)
+            if plan.run_output == .Val(output) {
+                services_output_run(project_dir, output)
+            } else {
+                kind: preset ?? return Err(ServicesError.new("service `{plan.name}` has no `run:` command and isn't a known built-in service"))
+                kind.require_runtime(plan.name)!
+                kind.run(if ports.len() > 0 { ports[0] } else { kind.port() }, data_dir)
+            }
         }
     }
     services_validate_foreground_run(run_value, plan.name)!
@@ -60,6 +64,20 @@ services_resolve: fn(project_dir: String, plan: DevServicePlan) -[FS, Env]> Serv
         ready_probe = Val(kind.readiness(if ports.len() > 0 { ports[0] } else { kind.port() }))
     }
     Ok(ServiceResolved{run: run_value, ready: plan.ready.copy(), ready_probe: ready_probe, ports: ports, dir: dir, data_dir: data_dir, project_dir: project_dir.copy()})
+}
+
+// The built-in preset `plan` takes its defaults from: the catalog entry of its
+// name, unless it runs one of the package's own Service Outputs.
+services_plan_preset: fn(plan: DevServicePlan) -> ServicePresetKind? {
+    if plan.run_output != None { return None }
+    services_catalog(plan.name)
+}
+
+// The command that builds and runs the package's Service Output `output`:
+// `jet run` selects it by address, on the normal build path, so each start
+// runs the current sources.
+services_output_run: fn(project_dir: String, output: String) -[FS, Env]> [String] {
+    [String]{envmodel_find_jet_binary(), "run", "--quiet", "--output", output.copy(), project_dir.copy()}
 }
 
 // Ephemeral (`0`) ports resolve to the ports the running generation
@@ -249,6 +267,9 @@ services_allocate_ports: fn(ports: [Int]) -[Net, Time.Wait]> ServicePortReservat
             if requested == 0 {
                 return Err(ServicesError.new("couldn't allocate an ephemeral service port: {err:Debug}"))
             }
+            if err == .AddressInUse(_) {
+                return Err(ServicesError.in_use(.Port(requested), "service port {requested} is already in use"))
+            }
             return Err(ServicesError.new("service port {requested} is unavailable: {err:Debug}"))
         }
         address: net.listener_local_socket_addr(listener) !! return Err(ServicesError.new("couldn't read allocated service port: {err:Debug}"))
@@ -313,7 +334,7 @@ services_reserve_socket: fn(project_dir: String, socket: String, reservation: ^S
             return Err(ServicesError.new("service socket path `{path}` already names a non-socket file"))
         }
         if net.unix_connect(path) == .Ok(_) {
-            return Err(ServicesError.new("service socket `{path}` is already in use"))
+            return Err(ServicesError.in_use(.Socket(socket.copy()), "service socket `{path}` is already in use")) // copy: `socket` is the caller's declaration
         }
         if files.remove(path) == .Err(error) {
             return Err(ServicesError.new("couldn't remove stale service socket `{path}`: {error:Debug}"))

@@ -1,12 +1,14 @@
 // Return views: which parameter each view a function returns borrows from,
 // and the rounds that settle every function's view summary.
 use jet_foundation.[
+    AccessConvention,
     FnBody,
     CompilerTraceSink,
     Diagnostic,
     InternerDelta,
     module_index,
     Func,
+    NAME_SELF,
     Span,
     SymbolID,
     TFuncKind,
@@ -144,12 +146,12 @@ sema_function_return_view_provenance: fn(func: Func, inferred: ViewProvenanceMap
         ^published: [ViewProvenanceEntry]{}
         loop inferred_entry in inferred_map.entries {
             allowed: sema_function_view_contract_for_slot(declared, inferred_entry.slot)
-            ^sources: inferred_entry.value.sources
+            ^sources: inferred_entry.value.sources.copy()
             if allowed != None {
                 allowed_value: allowed
-                sources = allowed_value.sources
+                sources = allowed_value.sources.copy()
             }
-            published.push(ViewProvenanceEntry{slot: inferred_entry.slot, value: ViewProvenance{sources: sources, mutable: inferred_entry.value.mutable}})
+            published.push(ViewProvenanceEntry{slot: inferred_entry.slot.copy(), value: ViewProvenance{sources: sources, mutable: inferred_entry.value.mutable}})
         }
         loop declared_entry in declared.entries {
             if declared_entry.slot.len() == 0 { skip }
@@ -170,7 +172,7 @@ sema_function_return_view_provenance: fn(func: Func, inferred: ViewProvenanceMap
             loop declared_entry in declared.entries {
                 if {
                     declared_entry.slot.len() == 0 -> {
-                        merged.push(ViewProvenanceEntry{slot: declared_entry.slot, value: ViewProvenance{sources: declared_entry.value.sources, mutable: any_write}})
+                        merged.push(ViewProvenanceEntry{slot: declared_entry.slot.copy(), value: ViewProvenance{sources: declared_entry.value.sources.copy(), mutable: any_write}})
                     }
                     else -> { merged.push(declared_entry) }
                 }
@@ -649,7 +651,7 @@ sema_check_view_summary_function: fn(type_delta: ^[InternerDelta], tables: ASTTa
         if cached == .Val(checked_function) {
             if checked_function.function == .Val(function) {
                 ^_: sema_function_publish_return_views(program.registration_graph.interner, ^type_delta, ^scopes, ^return_view_rows, function, owner_id)
-                return function.return_view_provenance
+                return function.return_view_provenance.copy()
             }
             return None
         }
@@ -662,7 +664,7 @@ sema_check_view_summary_function: fn(type_delta: ^[InternerDelta], tables: ASTTa
         checked: sema_function_check_registered(^type_delta, tables, job, declaration, module_index_value, memory_plan, memory_position, owner_id, TFuncKind.TopLevel, false, ^environment, program, ^scopes, host_hooks, ^summary_diagnostics, ^summary_calls, ^summary_comptime_requests, ^summary_name_references)
         if checked.value == .Val(function) {
             ^_: sema_function_publish_return_views(program.registration_graph.interner, ^type_delta, ^scopes, ^return_view_rows, function, owner_id)
-            return function.return_view_provenance
+            return function.return_view_provenance.copy()
         }
     }
     None
@@ -720,7 +722,7 @@ sema_check_view_summary_method: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     scopes.location_function = previous_location
     environment.generic_params = base_generic_params.move()
     ^provenance: ViewProvenanceMap?{None}
-    if checked.value == .Val(function) { provenance = function.return_view_provenance }
+    if checked.value == .Val(function) { provenance = function.return_view_provenance.copy() }
     if provenance == .Val(map) { scopes.method_return_views[owner_id.id] = map }
     provenance
 }
@@ -738,19 +740,79 @@ sema_check_from_clauses: fn(type_delta: ^[InternerDelta], func: Func, graph: Sem
     raw: graph.modules[row].source_bytes
     loop param in func.params {
         ty_id: types_intern_syntax(graph.interner, ^type_delta, param.ty)
-        if param.declared_view_from_names != None && sema_type_has_no_borrowed_form(^type_delta, ty_id, graph, table, row, generic_params) {
-            sema_report_from_clause(param.ty_span, sema_from_clause_after(raw, param.ty_span.end), raw, ^diagnostics)
+        if param.declared_view_from_names == .Val(owners) {
+            clause: sema_from_clause_after(raw, param.ty_span.end)
+            if sema_type_has_no_borrowed_form(^type_delta, ty_id, graph, table, row, generic_params) {
+                sema_report_from_clause(param.ty_span, clause, raw, ^diagnostics)
+            } else {
+                loop owner in owners {
+                    if sema_from_owner_consumed(func, graph, owner) {
+                        sema_report_from_consumed_owner(param.ty_span, clause, raw, owner, ^diagnostics)
+                    }
+                }
+            }
         }
         sema_report_from_clauses_in_type(^type_delta, ty_id, param.ty_span, raw, graph, table, row, generic_params, ^diagnostics)
     }
     if func.return_type == .Val(written) {
         span: func.return_type_span.copy() ?? func.name_span
         written_id: types_intern_syntax(graph.interner, ^type_delta, written)
-        if func.declared_return_view_provenance != None && sema_type_has_no_borrowed_form(^type_delta, written_id, graph, table, row, generic_params) {
-            sema_report_from_clause(span, sema_from_clause_after(raw, span.end), raw, ^diagnostics)
+        if func.declared_return_view_provenance == .Val(declared) {
+            clause: sema_from_clause_after(raw, span.end)
+            if sema_type_has_no_borrowed_form(^type_delta, written_id, graph, table, row, generic_params) {
+                sema_report_from_clause(span, clause, raw, ^diagnostics)
+            } else {
+                ^reported: [String]{}
+                loop entry in declared.entries {
+                    loop source in entry.value.sources {
+                        owner: sema_from_source_owner(func, graph, source.source) ?? skip
+                        if reported.contains(owner) || !sema_from_owner_consumed(func, graph, owner) { skip }
+                        sema_report_from_consumed_owner(span, clause, raw, owner, ^diagnostics)
+                        reported.push(owner)
+                    }
+                }
+            }
         }
         sema_report_from_clauses_in_type(^type_delta, written_id, span, raw, graph, table, row, generic_params, ^diagnostics)
     }
+}
+
+// The name a declared view source names among `func`'s parameters: `self`
+// for the receiver, else the parameter at its index among the parameters
+// other than the receiver (parser_view_owner_names); None for a static.
+sema_from_source_owner: fn(func: Func, graph: SemaRegistrationGraph, source: ViewSource) -> String? {
+    if source == {
+        .Receiver -> Val("self")
+        .Parameter(index) -> {
+            ^at: 0
+            loop param in func.params {
+                if param.name == NAME_SELF { skip }
+                if at == index { return Val(sema_graph_name_text(graph, param.name)) }
+                at += 1
+            }
+            None
+        }
+        .Static(_, _) -> None
+    }
+}
+
+// Whether `owner` is a `^^` parameter of `func` (`self` for a `^^self`
+// receiver), which the function consumes and frees when it returns.
+sema_from_owner_consumed: fn(func: Func, graph: SemaRegistrationGraph, owner: String) -> Bool {
+    loop param in func.params {
+        if sema_graph_name_text(graph, param.name) == owner { return param.convention == AccessConvention.Move }
+    }
+    false
+}
+
+// E2305 for a `from` clause (`clause`, else `fallback`) that names `owner`, a
+// value the function consumes: nothing outlives the call for the value to
+// borrow from, so the declaration is refused before any call reads it.
+sema_report_from_consumed_owner: fn(fallback: Span, clause: Span?, raw: [U8], owner: String, diagnostics: ^[Diagnostic]) {
+    shown: if clause == .Val(cut) { Span{start: sema_source_skip_spaces(raw, cut.start), end: cut.end} } else { fallback }
+    named: if owner == "self" { "the `^^self` receiver" } else { "the `^^` parameter `{owner}`" }
+    instead: if owner == "self" { "take `self` as a read or `^self` receiver" } else { "take `{owner}` as a read or `^` parameter" }
+    diagnostics.push(sema_error("E2305", shown, "`from {owner}` lends from {named}, which this function consumes", "{named} moves into this function, which frees it when it returns, so nothing is left for the value to borrow from once the call ends", "{instead} so the caller keeps owning it, or delete the `from` clause and give back an owned value"))
 }
 
 // Whether a value of `ty` has no borrowed form for a `from` clause to lend: a

@@ -1,0 +1,47 @@
+// A task canceled while it builds a list or a struct of owned texts, 300
+// times: the first part is built and the second part parks until the
+// cancel unwinds the task there. The unwind frees the built first part,
+// as it frees any other temp the task owns.
+use core.perf
+use time: core.time
+
+Pair: struct {
+    first: String,
+    second: String,
+}
+
+list_text: fn(round: Int) -> String { "list element {round} is a text too long to sit inline" }
+
+field_text: fn(round: Int) -> String { "struct field {round} is a text too long to sit inline" }
+
+call_that_stops: fn(idle: Receiver<String>) -> String { idle.receive() !! "closed" }
+
+build_list: fn(round: Int, idle: Receiver<String>) -> Int {
+    texts: [list_text(round), call_that_stops(idle)]
+    texts.len()
+}
+
+build_struct: fn(round: Int, idle: Receiver<String>) -> Int {
+    pair: Pair{first: field_text(round), second: call_that_stops(idle)}
+    pair.first.len() + pair.second.len()
+}
+
+cancel_builder: fn(round: Int) -> Int {
+    { sender: tx, receiver: rx }: channel<String>(capacity: 1)
+    parked: if round % 2 == 0 { task build_list(round, rx) } else { task build_struct(round, rx) }
+    time.sleep(1ms)
+    parked.cancel()
+    result: if parked.join() == {
+        .Ok(n) -> n
+        .Err(_) -> 0
+    }
+    tx.close()
+    result
+}
+
+run: fn() {
+    ^joined: 0
+    loop round in 0..<300 { joined += cancel_builder(round) }
+    perf.heap_mark("done")
+    print("joined {joined}")
+}

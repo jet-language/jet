@@ -34,12 +34,15 @@ Dataset: struct {
 }
 
 generate_dataset: fn(seed: Int) -> Dataset {
-    if seed == 0 { return Dataset{items: [ItemRow]{}, tags: [TagRow]{}} }
-    if seed == 1 {
-        return Dataset{
-            items: [ItemRow]{ItemRow{id: 1, cat: None, score: None, active: Val(1)}},
-            tags: [TagRow]{},
+    if seed == {
+        0 -> return Dataset{items: [ItemRow]{}, tags: [TagRow]{}}
+        1 -> {
+            return Dataset{
+                items: [ItemRow]{ItemRow{id: 1, cat: None, score: None, active: Val(1)}},
+                tags: [TagRow]{},
+            }
         }
+        else -> {}
     }
     ^rng: random.rng(seed * 2654435761 + 97)
     cats: [String]{"a", "b", "c", "d"}
@@ -118,9 +121,9 @@ load_dataset: fn(store: db.Store, data: Dataset, with_index: Bool) -[DB, State]>
     Ok()
 }
 
-raw_sql: fn(text: String, reason: String) -> db.SQL db.DBError! {
+raw_sql: fn(text: String) -> db.SQL {
     #Unsafe("metamorphic SQL test harness") {
-        db.SQL.raw(text, reason)!
+        db.SQL.raw(text)
     }
 }
 
@@ -130,10 +133,7 @@ eval_dataset_sql: fn(data: Dataset, sql_text: String, cols: [String], with_index
         _: store.close()
         return Err(err)
     }
-    stmt: raw_sql(sql_text, "metamorphic generated query") !! {
-        _: store.close()
-        return Err(err)
-    }
+    stmt: raw_sql(sql_text)
     rows: store.query(stmt) !! {
         _: store.close()
         return Err(err)
@@ -309,25 +309,25 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
         "SELECT no_such_col FROM t",
     }
     loop q in bad_queries {
-        bad_stmt: raw_sql(q, "metamorphic invalid SQL probe") !! panic("raw: {err}")
+        bad_stmt: raw_sql(q)
         if sql_store.query(bad_stmt) == {
             .Ok(_) -> panic("malformed SQL `{q}` unexpectedly succeeded")
             .Err(.Failed(msg)) -> { assert(msg.count_bytes() > 0) }
-            .Err(.Exists | .Denied) -> panic("expected DBError.Failed for `{q}`")
+            .Err(.Exists | .Denied | .Busy(_) | .Locked(_) | .SnapshotConflict(_)) -> panic("expected DBError.Failed for `{q}`")
         }
     }
     // Wrong bind parameter count.
-    bad_bind: raw_sql("SELECT ? + ?", "metamorphic bind count probe") !! panic("raw: {err}")
+    bad_bind: raw_sql("SELECT ? + ?")
     if sql_store.query(bad_bind) == {
         .Ok(_) -> panic("wrong bind count unexpectedly succeeded")
         .Err(.Failed(msg)) -> { assert(msg.contains("Wrong number of parameters")) }
-        .Err(.Exists | .Denied) -> panic("expected DBError.Failed for wrong bind count")
+        .Err(.Exists | .Denied | .Busy(_) | .Locked(_) | .SnapshotConflict(_)) -> panic("expected DBError.Failed for wrong bind count")
     }
     // Duplicate PRIMARY KEY constraint violation.
     if sql_store.execute(SQL{INSERT INTO t (id, v) VALUES (1, 99)}) == {
         .Ok(_) -> panic("duplicate PK unexpectedly succeeded")
         .Err(.Failed(msg)) -> { assert(msg.count_bytes() > 0) }
-        .Err(.Exists | .Denied) -> panic("expected DBError.Failed for duplicate PK")
+        .Err(.Exists | .Denied | .Busy(_) | .Locked(_) | .SnapshotConflict(_)) -> panic("expected DBError.Failed for duplicate PK")
     }
     _: sql_store.close()
 
@@ -340,7 +340,7 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
     if s_bad.query(SQL{PRAGMA integrity_check}) == {
         .Ok(_) -> panic("garbage DB unexpectedly passed PRAGMA integrity_check")
         .Err(.Failed(msg)) -> { assert(msg.count_bytes() > 0) }
-        .Err(.Exists | .Denied) -> panic("expected DBError.Failed for garbage DB")
+        .Err(.Exists | .Denied | .Busy(_) | .Locked(_) | .SnapshotConflict(_)) -> panic("expected DBError.Failed for garbage DB")
     }
     _: s_bad.close()
 
@@ -366,7 +366,7 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
             assert(rows.len() == 0 || (db.row_text(rows[0], "integrity_check") !! "") != "ok")
         }
         .Err(.Failed(msg)) -> { assert(msg.count_bytes() > 0) }
-        .Err(.Exists | .Denied) -> panic("expected DBError.Failed for truncated DB")
+        .Err(.Exists | .Denied | .Busy(_) | .Locked(_) | .SnapshotConflict(_)) -> panic("expected DBError.Failed for truncated DB")
     }
     _: s_trunc.close()
 
@@ -383,7 +383,7 @@ reduce_failing_items: fn(items: [ItemRow], ref_sql: String, wrong_sql: String, c
             assert(report != "ok" && report.count_bytes() > 0)
         }
         .Err(.Failed(msg)) -> { assert(msg.count_bytes() > 0) }
-        .Err(.Exists | .Denied) -> panic("expected DBError.Failed for corrupt B-tree DB")
+        .Err(.Exists | .Denied | .Busy(_) | .Locked(_) | .SnapshotConflict(_)) -> panic("expected DBError.Failed for corrupt B-tree DB")
     }
     _: s_corrupt.close()
     files.remove_all(work_dir) !! ()

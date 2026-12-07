@@ -1,14 +1,11 @@
-// SPDX-License-Identifier: Apache-2.0
-// Translated from Mbed TLS 3.6.7 (library/x509_crl.c); Copyright The Mbed TLS Contributors; see LICENSE-mbedtls and NOTICE-mbedtls beside this file.
-// Private Core source part: X.509 certificate revocation lists.
+// Private Core source part: X.509 certificate revocation lists read from
+// DER or PEM.
 //
-// A port of mbedtls 3.6.7's x509_crl.c: CertificateList and TBSCertList
-// (RFC 5280 section 5.1) with their entries, PEM bundles, and
-// mbedtls_x509_crl_info. mbedtls reads no CRL or entry extension: it
-// checks that they are well formed and refuses a critical CRL extension.
-//
-// A CRL keeps its own copy of the DER (`raw`); every ASN1Buf in it is an
-// offset into `raw`. A chain is a list, in the order the CRLs were read.
+// Written for Jet from the specifications:
+//   RFC 5280 (Internet X.509 Public Key Infrastructure Certificate and CRL
+//     Profile), section 5;
+//   RFC 7468 section 5 for the PEM label;
+//   ITU-T X.690 (02/2021) for the DER encodings.
 use {
     core
     cipher: __core_crypto_cipher
@@ -20,9 +17,9 @@ use {
     x509: __core_crypto_x509
 }
 
-/// One revoked certificate (mbedtls_x509_crl_entry): the entry's DER, the
-/// serial number, the revocation date and the crlEntryExtensions, which
-/// are absent (p -1) when the entry has none.
+/// One revokedCertificates entry: the whole entry, the revoked serial
+/// number, the revocation date and the crlEntryExtensions, absent as
+/// `asn1.asn1_none()`.
 X509CrlEntry: struct {
     raw: asn1.ASN1Buf,
     serial: asn1.ASN1Buf,
@@ -30,12 +27,9 @@ X509CrlEntry: struct {
     entry_ext: asn1.ASN1Buf,
 }
 
-/// One parsed CRL (mbedtls_x509_crl).
-/// - `raw`: the CRL's DER, which every buffer below indexes.
-/// - `version`: 1 or 2.
-/// - `next_update`: all zero when the CRL has none.
-/// - `sig_md`, `sig_pk`, `sig_opts`: the signature algorithm, with the
-///   RSASSA-PSS options when it is RSASSA-PSS.
+/// A CertificateList (RFC 5280 section 5.1). Every buffer points into
+/// `raw`, the list's DER. A list without nextUpdate has the zero time
+/// there.
 X509Crl: struct {
     raw: [U8],
     tbs: asn1.ASN1Buf,
@@ -53,20 +47,17 @@ X509Crl: struct {
     sig_opts: pk.PSSOptions?,
 }
 
-// The SEQUENCE tag, constructed.
+/// The identifier octet of a SEQUENCE.
 X509CRL_SEQUENCE: 0x30
 
-// The PEM armor of a CRL.
 X509CRL_PEM_BEGIN: "-----BEGIN X509 CRL-----"
 
 X509CRL_PEM_END: "-----END X509 CRL-----"
 
-// The all-zero time of an absent nextUpdate.
-x509_crl_no_time: fn() -> x509.X509Time {
-    x509.X509Time{year: 0, mon: 0, day: 0, hour: 0, min: 0, sec: 0}
-}
+/// The time a list without nextUpdate holds there.
+x509_crl_no_time: fn() -> x509.X509Time { x509.X509Time{year: 0, mon: 0, day: 0, hour: 0, min: 0, sec: 0} }
 
-/// An empty CRL (mbedtls_x509_crl_init).
+/// A list holding nothing.
 x509_crl_new: fn() -> X509Crl {
     X509Crl{
         raw: [U8]{},
@@ -86,202 +77,186 @@ x509_crl_new: fn() -> X509Crl {
     }
 }
 
-// x509_crl_get_version: an INTEGER, v1 (0) when absent.
-x509_crl_get_version: fn(data: [U8], p: ^Int, end: Int) -> Int x509.X509Error! {
-    if asn1.get_int(data, ^p, end) == {
-        .Ok(ver) -> Ok(ver)
-        .Err(e) -> {
-            if e == .UnexpectedTag { return Ok(0) }
-            Err(.InvalidVersion(Val(e)))
-        }
-    }
+/// Whether the next item at the cursor is a Time.
+priv x509_crl_at_time: fn(data: [U8], p: Int, end: Int) -> Bool {
+    if p >= end { return false }
+    tag_id: Int{asn1.layout_byte(data, p)}
+    tag_id == asn1.ASN1_UTC_TIME || tag_id == asn1.ASN1_GENERALIZED_TIME
 }
 
-// x509_get_crl_ext: the [0] crlExtensions, each well formed and none
-// critical; their content is not read.
-x509_crl_get_ext: fn(data: [U8], p: ^Int, end: Int) -> asn1.ASN1Buf x509.X509Error! {
-    if p == end { return Ok(asn1.asn1_none()) }
-    ext: x509.x509_get_ext(data, ^p, end, 0)!
-    exts_end: ext.p + ext.len
-    loop p < exts_end {
-        ^len: asn1.get_tag(data, ^p, exts_end, X509CRL_SEQUENCE) !! return Err(.InvalidExtensions(Val(err)))
-        end_ext_data: p + len
-        len = asn1.get_tag(data, ^p, end_ext_data, asn1.ASN1_OID) !! return Err(.InvalidExtensions(Val(err)))
-        p += len
-        ^is_critical: false
-        if asn1.get_bool(data, ^p, end_ext_data) == {
-            .Ok(b) -> { is_critical = b }
-            .Err(e) -> {
-                if e != .UnexpectedTag { return Err(.InvalidExtensions(Val(e))) }
-            }
-        }
-        len = asn1.get_tag(data, ^p, end_ext_data, asn1.ASN1_OCTET_STRING) !! return Err(.InvalidExtensions(Val(err)))
-        p += len
-        if p != end_ext_data { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
-        if is_critical { return Err(.InvalidExtensions(Val(.UnexpectedTag))) }
-    }
-    if p != exts_end { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
-    Ok(ext)
-}
-
-// x509_get_crl_entry_ext: an entry's optional crlEntryExtensions, each
-// Extension only checked to be a SEQUENCE.
-x509_crl_get_entry_ext: fn(data: [U8], p: ^Int, end: Int) -> asn1.ASN1Buf x509.X509Error! {
-    if end <= p { return Ok(asn1.asn1_none()) }
-    ^ext: asn1.ASN1Buf{tag_id: Int{data[p]}, p: p, len: 0}
-    if asn1.get_tag(data, ^p, end, X509CRL_SEQUENCE) == {
-        .Ok(len) -> { ext.len = len }
-        .Err(e) -> {
-            if e == .UnexpectedTag { return Ok(asn1.ASN1Buf{tag_id: ext.tag_id, p: -1, len: 0}) }
-            return Err(.InvalidExtensions(Val(e)))
-        }
-    }
-    exts_end: p + ext.len
-    loop p < exts_end {
-        len: asn1.get_tag(data, ^p, exts_end, X509CRL_SEQUENCE) !! return Err(.InvalidExtensions(Val(err)))
-        p += len
-    }
-    if p != exts_end { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
-    Ok(ext)
-}
-
-// x509_get_entries: the optional revokedCertificates. A malformed SEQUENCE
-// fails with the bare ASN.1 code, as mbedtls returns it.
-x509_crl_get_entries: fn(data: [U8], p: ^Int, end: Int) -> [X509CrlEntry] x509.X509Error! {
+/// The revokedCertificates SEQUENCE at the cursor, if it is there:
+///   SEQUENCE OF SEQUENCE { userCertificate CertificateSerialNumber,
+///                          revocationDate Time,
+///                          crlEntryExtensions Extensions OPTIONAL }
+/// Entry extensions need a version 2 list (RFC 5280 section 5.1.2.6).
+priv x509_crl_get_entries: fn(data: [U8], p: ^Int, end: Int, version: Int) -> [X509CrlEntry] x509.X509Error! {
     ^entries: [X509CrlEntry]{}
-    if p == end { return Ok(entries) }
-    entry_len: if asn1.get_tag(data, ^p, end, X509CRL_SEQUENCE) == {
-        .Ok(len) -> len
-        .Err(e) -> {
-            if e == .UnexpectedTag { return Ok(entries) }
-            return Err(.Asn1(e))
-        }
-    }
-    list_end: p + entry_len
+    if p >= end || Int{asn1.layout_byte(data, p)} != X509CRL_SEQUENCE { return Ok(entries) }
+    len: asn1.get_tag(data, ^p, end, X509CRL_SEQUENCE) !! return Err(.InvalidFormat(Val(err)))
+    list_end: p + len
     loop p < list_end {
-        tag_id: Int{data[p]}
-        len2: asn1.get_tag(data, ^p, list_end, X509CRL_SEQUENCE) !! return Err(.Asn1(err))
-        raw: asn1.ASN1Buf{tag_id: tag_id, p: p, len: len2}
-        end2: p + len2
-        serial: x509.x509_get_serial(data, ^p, end2)!
-        date: x509.x509_get_time(data, ^p, end2)!
-        entry_ext: x509_crl_get_entry_ext(data, ^p, end2)!
-        entries.push(X509CrlEntry{raw: raw, serial: serial, revocation_date: date, entry_ext: entry_ext})
+        start: p
+        entry_len: asn1.get_tag(data, ^p, list_end, X509CRL_SEQUENCE) !! return Err(.InvalidFormat(Val(err)))
+        entry_end: p + entry_len
+        serial: x509.x509_get_serial(data, ^p, entry_end)!
+        date: x509.x509_get_time(data, ^p, entry_end)!
+        ^ext: asn1.asn1_none()
+        if p < entry_end {
+            if version < 2 { return Err(.InvalidExtensions(None)) }
+            len_ext: asn1.get_tag(data, ^p, entry_end, X509CRL_SEQUENCE) !! return Err(.InvalidExtensions(Val(err)))
+            ext = asn1.ASN1Buf{tag_id: X509CRL_SEQUENCE, p: p, len: len_ext}
+            p += len_ext
+        }
+        if p != entry_end { return Err(.InvalidFormat(Val(.LengthMismatch))) }
+        entries.push(X509CrlEntry{raw: asn1.ASN1Buf{tag_id: X509CRL_SEQUENCE, p: start, len: entry_end - start}, serial: serial, revocation_date: date, entry_ext: ext})
     }
     Ok(entries)
 }
 
-// mbedtls_x509_crl_parse_der's body: one CRL filling all of buf.
-x509_crl_parse_der_core: fn(buf: [U8]) -> X509Crl x509.X509Error! {
-    if buf.len() == 0 { return Err(.InvalidFormat(None)) }
+/// The CertificateList that is all of `data` (RFC 5280 section 5.1):
+///   CertificateList ::= SEQUENCE { tbsCertList, signatureAlgorithm,
+///                                  signatureValue BIT STRING }
+///   TBSCertList ::= SEQUENCE { version INTEGER OPTIONAL, signature,
+///       issuer Name, thisUpdate Time, nextUpdate Time OPTIONAL,
+///       revokedCertificates OPTIONAL, crlExtensions [0] OPTIONAL }
+/// The two signature algorithms must be the same.
+x509_crl_parse_der_core: fn(data: [U8]) -> X509Crl x509.X509Error! {
     ^crl: x509_crl_new()
-    data: buf.copy()
+    crl.raw = data.copy()
     ^p: 0
-    raw_end: data.len()
-    ^len: asn1.get_tag(data, ^p, raw_end, X509CRL_SEQUENCE) !! return Err(.InvalidFormat(None))
-    if len != raw_end - p { return Err(.InvalidFormat(Val(.LengthMismatch))) }
-    crl.tbs.p = p
-    len = asn1.get_tag(data, ^p, raw_end, X509CRL_SEQUENCE) !! return Err(.InvalidFormat(Val(err)))
-    end: p + len
-    crl.tbs.len = end - crl.tbs.p
-    crl.version = x509_crl_get_version(data, ^p, end)!
-    alg1: x509.x509_get_alg(data, ^p, end)!
-    crl.sig_oid = alg1.alg
-    if crl.version < 0 || crl.version > 1 { return Err(.UnknownVersion) }
-    crl.version += 1
-    sig_alg: x509.x509_get_sig_alg(data, crl.sig_oid, alg1.params) !! return Err(.UnknownSigAlg(None))
-    crl.sig_md = sig_alg.md
-    crl.sig_pk = Val(sig_alg.pk)
-    crl.sig_opts = sig_alg.pss
-    // issuer
-    crl.issuer_raw.p = p
-    len = asn1.get_tag(data, ^p, end, X509CRL_SEQUENCE) !! return Err(.InvalidFormat(Val(err)))
-    crl.issuer = x509.x509_get_name(data, ^p, p + len)!
-    crl.issuer_raw.len = p - crl.issuer_raw.p
-    // thisUpdate, and nextUpdate when one follows
-    crl.this_update = x509.x509_get_time(data, ^p, end)!
-    if x509.x509_get_time(data, ^p, end) == {
-        .Ok(t) -> { crl.next_update = t }
-        .Err(e) -> {
-            absent: if e == {
-                .InvalidDate(inner) -> inner == .Val(.UnexpectedTag) || inner == .Val(.OutOfData)
-                .FeatureUnavailable(_) | .UnknownOid | .InvalidFormat(_) | .InvalidVersion(_) | .InvalidSerial(_) | .InvalidAlg(_) | .InvalidAlgOid(_) | .InvalidName(_) | .InvalidSignature(_) | .InvalidExtensions(_) | .UnknownVersion | .UnknownSigAlg(_) | .SigMismatch | .CertVerifyFailed(_) | .CertUnknownFormat | .BadInput | .BufferTooSmall | .FatalError | .Callback(_) | .Asn1(_) | .PK(_) | .PEM(_) | .OID(_) -> false
-            }
-            if !absent { return Err(e) }
-        }
+    end: data.len()
+    len: asn1.get_tag(data, ^p, end, X509CRL_SEQUENCE) !! return Err(.InvalidFormat(Val(err)))
+    if p + len != end { return Err(.InvalidFormat(Val(.LengthMismatch))) }
+    tbs_start: p
+    tbs_len: asn1.get_tag(data, ^p, end, X509CRL_SEQUENCE) !! return Err(.InvalidFormat(Val(err)))
+    tbs_end: p + tbs_len
+    crl.tbs = asn1.ASN1Buf{tag_id: X509CRL_SEQUENCE, p: tbs_start, len: tbs_end - tbs_start}
+    crl.version = 1
+    if p < tbs_end && Int{asn1.layout_byte(data, p)} == asn1.ASN1_INTEGER {
+        v: asn1.get_int(data, ^p, tbs_end) !! return Err(.InvalidVersion(Val(err)))
+        if v != 1 { return Err(.UnknownVersion) }
+        crl.version = 2
     }
-    crl.entries = x509_crl_get_entries(data, ^p, end)!
-    if crl.version == 2 { crl.crl_ext = x509_crl_get_ext(data, ^p, end)! }
+    inner: x509.x509_get_alg(data, ^p, tbs_end)!
+    crl.sig_oid = inner.alg.copy()
+    alg: x509.x509_get_sig_alg(data, inner.alg, inner.params)!
+    crl.sig_md = alg.md.copy()
+    crl.sig_pk = Val(alg.pk.copy())
+    crl.sig_opts = alg.pss.copy()
+    issuer_start: p
+    issuer_len: asn1.get_tag(data, ^p, tbs_end, X509CRL_SEQUENCE) !! return Err(.InvalidName(Val(err)))
+    issuer_end: p + issuer_len
+    crl.issuer_raw = asn1.ASN1Buf{tag_id: X509CRL_SEQUENCE, p: issuer_start, len: issuer_end - issuer_start}
+    crl.issuer = x509.x509_get_name(data, ^p, issuer_end)!
+    crl.this_update = x509.x509_get_time(data, ^p, tbs_end)!
+    if x509_crl_at_time(data, p, tbs_end) { crl.next_update = x509.x509_get_time(data, ^p, tbs_end)! }
+    crl.entries = x509_crl_get_entries(data, ^p, tbs_end, crl.version)!
+    if p < tbs_end {
+        if crl.version < 2 { return Err(.InvalidExtensions(None)) }
+        crl.crl_ext = x509.x509_get_ext(data, ^p, tbs_end, 0)!
+        if crl.crl_ext.p < 0 { return Err(.InvalidExtensions(Val(.UnexpectedTag))) }
+        p = crl.crl_ext.p + crl.crl_ext.len
+    }
+    if p != tbs_end { return Err(.InvalidFormat(Val(.LengthMismatch))) }
+    outer: x509.x509_get_alg(data, ^p, end)!
+    if !x509_crl_same_bytes(data, inner.alg, outer.alg) || !x509_crl_same_bytes(data, inner.params, outer.params) || inner.params.tag_id != outer.params.tag_id {
+        return Err(.SigMismatch)
+    }
+    crl.sig = x509.x509_get_sig(data, ^p, end)!
     if p != end { return Err(.InvalidFormat(Val(.LengthMismatch))) }
-    // signatureAlgorithm, which must repeat the TBSCertList's, and
-    // signatureValue.
-    alg2: x509.x509_get_alg(data, ^p, raw_end)!
-    same_oid: crl.sig_oid.len == alg2.alg.len && cipher.bytes_of(data, crl.sig_oid.p, crl.sig_oid.len) == cipher.bytes_of(data, alg2.alg.p, alg2.alg.len)
-    same_params: alg1.params.len == alg2.params.len && (alg1.params.len == 0 || cipher.bytes_of(data, alg1.params.p, alg1.params.len) == cipher.bytes_of(data, alg2.params.p, alg2.params.len))
-    if !same_oid || !same_params { return Err(.SigMismatch) }
-    crl.sig = x509.x509_get_sig(data, ^p, raw_end)!
-    if p != raw_end { return Err(.InvalidFormat(Val(.LengthMismatch))) }
-    crl.raw = data
     Ok(crl)
 }
 
-/// Parse one DER CRL filling buf and append it to chain
-/// (mbedtls_x509_crl_parse_der); on failure the chain is unchanged.
-x509_crl_parse_der: fn(chain: ^[X509Crl], buf: [U8]) x509.X509Error! {
-    crl: x509_crl_parse_der_core(buf)!
-    chain.push(crl)
+/// Whether two buffers into `data` hold the same bytes.
+priv x509_crl_same_bytes: fn(data: [U8], a: asn1.ASN1Buf, b: asn1.ASN1Buf) -> Bool {
+    if a.len != b.len { return false }
+    loop i in 0..<a.len {
+        if asn1.layout_byte(data, a.p + i) != asn1.layout_byte(data, b.p + i) { return false }
+    }
+    true
 }
 
-/// One DER CRL, or one or more PEM ones, appended to chain
-/// (mbedtls_x509_crl_parse). The input is PEM when the first block of its
-/// text up to the first NUL byte reads; then each further block must read
-/// and parse until no text is left, the CRLs before a failure staying in
-/// the chain.
+/// Append the DER list `buf` to `chain`.
+x509_crl_parse_der: fn(chain: ^[X509Crl], buf: [U8]) x509.X509Error! {
+    chain.push(x509_crl_parse_der_core(buf)!)
+}
+
+/// Append the lists of `buf` to `chain`: every X509 CRL block when it holds
+/// PEM (RFC 7468 section 5), else the one DER list it is. Any list that
+/// does not read fails the whole.
 x509_crl_parse: fn(chain: ^[X509Crl], buf: [U8]) x509.X509Error! {
-    ^is_pem: false
-    ^rest: buf.copy()
-    loop {
-        if pem.pem_read_buffer(X509CRL_PEM_BEGIN, X509CRL_PEM_END, rest, None) == {
-            .Ok(block) -> {
-                is_pem = true
-                rest = cipher.bytes_of(rest, block.used, rest.len() - block.used)
-                x509_crl_parse_der(^chain, block.der)!
-            }
-            .Err(e) -> {
-                if is_pem { return Err(.PEM(e)) }
-            }
-        }
-        if !is_pem || pem.text_len(rest) == 0 { break }
-    }
-    if is_pem {
+    if !x509.x509_has_text(buf, X509CRL_PEM_BEGIN) {
+        x509_crl_parse_der(^chain, buf)!
         return
     }
-    x509_crl_parse_der(^chain, buf)!
+    ^from: 0
+    ^read: 0
+    loop from < buf.len() {
+        rest: cipher.bytes_of(buf, from, buf.len() - from)
+        if pem.pem_read_buffer(X509CRL_PEM_BEGIN, X509CRL_PEM_END, rest, None) == {
+            .Ok(block) -> {
+                x509_crl_parse_der(^chain, block.der)!
+                read += 1
+                from += block.used
+            }
+            .Err(e) -> {
+                if e == .NoHeaderFooterPresent && read > 0 { break }
+                return Err(.PEM(e))
+            }
+        }
+    }
 }
 
-/// The text mbedtls prints for a CRL, each line after `prefix`
-/// (mbedtls_x509_crl_info).
-x509_crl_info: fn(prefix: String, crl: X509Crl) -> [U8] x509.X509Error! {
-    data: crl.raw
-    ^out: [U8]{}
-    out.extend("{prefix}CRL version   : {crl.version}".bytes())
-    out.extend("\n{prefix}issuer name   : ".bytes())
-    out.extend(x509.x509_dn_gets(crl.issuer)!)
-    out.extend("\n{prefix}this update   : {x509.x509_time_text(crl.this_update)}".bytes())
-    out.extend("\n{prefix}next update   : {x509.x509_time_text(crl.next_update)}".bytes())
-    out.extend("\n{prefix}Revoked certificates:".bytes())
-    loop entry in crl.entries {
-        out.extend("\n{prefix}serial number: ".bytes())
-        out.extend(x509.x509_serial_gets(data, entry.serial))
-        out.extend(" revocation date: {x509.x509_time_text(entry.revocation_date)}".bytes())
-    }
-    out.extend("\n{prefix}signed using  : ".bytes())
-    if crl.sig_pk == {
-        .Val(kind) -> {
-            out.extend(x509.x509_sig_alg_gets(data, crl.sig_oid, x509.X509SigAlg{md: crl.sig_md.copy(), pk: kind, pss: crl.sig_opts.copy()}))
-        }
-        .None -> out.extend("???".bytes())
-    }
-    out.extend("\n".bytes())
-    Ok(out)
+// ---------------------------------------------------------------------------
+// Tests.
+
+/// The DER of a version 2 list with one entry and no signature that
+/// verifies: issuer CN=CA, thisUpdate 2024-01-01, nextUpdate 2024-02-01,
+/// serial 5 revoked 2024-01-02.
+priv x509_crl_test_der: fn() -> [U8] {
+    ^tbs: [U8]{0x02, 0x01, 0x01}
+    tbs.extend([U8]{0x30, 0x0A, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02})
+    tbs.extend([U8]{0x30, 0x0D, 0x31, 0x0B, 0x30, 0x09, 0x06, 0x03, 0x55, 0x04, 0x03, 0x0C, 0x02, 0x43, 0x41})
+    tbs.extend([U8]{0x17, 0x0D})
+    tbs.extend("240101000000Z".bytes())
+    tbs.extend([U8]{0x17, 0x0D})
+    tbs.extend("240201000000Z".bytes())
+    tbs.extend([U8]{0x30, 0x14, 0x30, 0x12, 0x02, 0x01, 0x05, 0x17, 0x0D})
+    tbs.extend("240102000000Z".bytes())
+    ^der: [U8]{0x30, U8{tbs.len()}}
+    der.extend(tbs)
+    der.extend([U8]{0x30, 0x0A, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02})
+    der.extend([U8]{0x03, 0x03, 0x00, 0x01, 0x02})
+    ^whole: [U8]{0x30, U8{der.len()}}
+    whole.extend(der)
+    whole
+}
+
+#Test("a version 2 list reads its issuer, dates and revoked serial") {
+    crl: x509_crl_parse_der_core(x509_crl_test_der()) !! panic("crl: {err:Debug}")
+    assert_eq(crl.version, 2)
+    assert_eq(crl.issuer.len(), 1)
+    assert_eq(crl.issuer[0].val, "CA".bytes())
+    assert(crl.this_update.year == 2024 && crl.next_update.mon == 2, "the update times")
+    assert_eq(crl.entries.len(), 1)
+    assert_eq(cipher.bytes_of(crl.raw, crl.entries[0].serial.p, crl.entries[0].serial.len), [U8]{0x05})
+    assert_eq(crl.entries[0].revocation_date.day, 2)
+    assert(crl.sig_pk == Val(.ECDSA) && crl.sig_md == Val(.SHA256), "ecdsa-with-SHA256")
+    assert_eq(crl.sig.len, 2)
+}
+
+#Test("a list whose outer signature algorithm differs from the inner one is refused") {
+    ^der: x509_crl_test_der()
+    // The outer AlgorithmIdentifier's last OID octet: SHA256 to SHA384.
+    der[der.len() - 6] = U8{0x03}
+    assert(x509_crl_parse_der_core(der) == .Err(.SigMismatch), "the algorithms must match")
+}
+
+#Test("a PEM list reads like its DER") {
+    der: x509_crl_test_der()
+    text: pem.pem_write_buffer("{X509CRL_PEM_BEGIN}\n", "{X509CRL_PEM_END}\n", der)
+    ^chain: [X509Crl]{}
+    x509_crl_parse(^chain, text) !! panic("pem: {err:Debug}")
+    assert_eq(chain.len(), 1)
+    assert_eq(chain[0].raw, der)
 }

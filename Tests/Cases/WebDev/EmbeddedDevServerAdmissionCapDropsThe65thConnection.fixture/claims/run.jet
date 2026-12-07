@@ -1,9 +1,10 @@
 use tasks: core.tasks
 
-s5_reset: fn(error: NetError) -> Bool {
+// A connection reset reads as IOError.Other.
+s5_reset: fn(error: IOError) -> Bool {
     if error == {
-        .ConnectionReset(_) -> true
-        .InvalidInput(_) | .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionRefused(_) | .NotConnected(_) | .Closed(_) | .Timeout(_) | .Canceled(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) | .DNS(_) -> false
+        .Other(_) -> true
+        .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> false
     }
 }
 
@@ -12,22 +13,24 @@ S5ReadEnd: struct {
     closed: Bool,
 }
 
-s5_read_end: fn(stream: net.TCPStream) -> S5ReadEnd {
+s5_read_end: fn(stream: ^net.TCPStream) -> S5ReadEnd {
     ^count: 0
     loop {
-        if stream.read_bytes(8192, deadline: 200ms) == {
-            .Ok(part) -> {
-                if part.is_empty() { return S5ReadEnd{bytes: count, closed: true} }
-                count += part.len()
+        #Deadline(200ms) {
+            if stream.read_bytes(8192) == {
+                .Ok(part) -> {
+                    if part.is_empty() { return S5ReadEnd{bytes: count, closed: true} }
+                    count += part.len()
+                }
+                .Err(error) -> return S5ReadEnd{bytes: count, closed: s5_reset(error)}
             }
-            .Err(error) -> return S5ReadEnd{bytes: count, closed: s5_reset(error)}
         }
     }
 }
 
-s5_probe_write: fn(probe: net.TCPStream) -> Bool {
+s5_probe_write: fn(probe: ^net.TCPStream) -> Bool {
     crlf: s5_web_crlf()
-    net.tcp_write_all_bytes(probe, "GET /__jet_dev_version HTTP/1.1{crlf}{crlf}".bytes()) ?? return false
+    probe.write_bytes("GET /__jet_dev_version HTTP/1.1{crlf}{crlf}".bytes()) ?? return false
     true
 }
 
@@ -36,24 +39,24 @@ s5_probe_write: fn(probe: net.TCPStream) -> Bool {
     s5_web_wait_up(port, 30000)
     ^holders: [net.TCPStream]{}
     loop index in 0..<64 {
-        holder: net.tcp_connect("127.0.0.1:{port}") ?? panic("connect holder")
-        holder.write_bytes("G".bytes(), deadline: 1s) ?? panic("holder write")
+        ^holder: net.tcp_connect("127.0.0.1:{port}") ?? panic("connect holder")
+        #Deadline(1s) { holder.write_bytes("G".bytes()) ?? panic("holder write") }
         holders.push(holder)
     }
     started: time.start()
     ^dropped: false
     loop time.elapsed(started).ns < 5000000000 {
-        probe: net.tcp_connect("127.0.0.1:{port}") ?? {
+        ^probe: net.tcp_connect("127.0.0.1:{port}") ?? {
             dropped = true
             break
         }
-        if !s5_probe_write(probe) {
+        if !s5_probe_write(^probe) {
             dropped = true
             net.tcp_close(probe).drop("original probe drop ignores close failure")
             break
         }
-        net.tcp_shutdown(probe, .Write).drop("original ignores probe half-close failure")
-        read: s5_read_end(probe)
+        probe.shutdown(.Write).drop("original ignores probe half-close failure")
+        read: s5_read_end(^probe)
         net.tcp_close(probe).drop("original probe drop ignores close failure")
         if read.bytes == 0 && read.closed {
             dropped = true

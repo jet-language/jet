@@ -55,7 +55,7 @@ pkg_parse_lints_policy: fn(body: String) -> [String]? PackageParseError! {
             if error.code == .Val(code) && error.name == .Val(name) {
                 return Err(PackageParseError.LintPolicyCode{code: code, name: name})
             }
-            Err(PackageParseError.Composition(error.detail))
+            Err(PackageParseError.Composition(error.detail.copy()))
         }
     }
 }
@@ -307,9 +307,10 @@ pkg_parse_policy_path: fn(input: String, field: String) -> String PackageParseEr
     }
     ^components: [String]{}
     loop component in value.split("/") {
-        if component == "" || component == "." { skip }
-        if component == ".." {
-            return Err(pkg_bad_policy("`{field}` must stay within the project root"))
+        if component == {
+            "" | "." -> skip
+            ".." -> return Err(pkg_bad_policy("`{field}` must stay within the project root"))
+            else -> {}
         }
         if pkg_text_has_control(component) {
             return Err(pkg_bad_policy("`{field}` contains an invalid project-relative path"))
@@ -376,10 +377,10 @@ pkg_parse_policy_exceptions: fn(raw: String) -> [PackagePolicyException] Package
                 return Err(pkg_bad_policy("`PolicyException.{field.key}` is declared more than once"))
             }
             if field.key == {
-                POLICY_EXCEPTION_FIELD_ID -> id_value = Val(field.value)
-                POLICY_EXCEPTION_FIELD_SCOPE -> scope_value = Val(field.value)
-                POLICY_EXCEPTION_FIELD_REASON -> reason_value = Val(field.value)
-                else -> expires_value = Val(field.value)
+                POLICY_EXCEPTION_FIELD_ID -> id_value = Val(field.value.copy())
+                POLICY_EXCEPTION_FIELD_SCOPE -> scope_value = Val(field.value.copy())
+                POLICY_EXCEPTION_FIELD_REASON -> reason_value = Val(field.value.copy())
+                else -> expires_value = Val(field.value.copy())
             }
         }
         id: pkg_exception_string(id_value, POLICY_EXCEPTION_FIELD_ID)!
@@ -545,7 +546,7 @@ pkg_parse_organization_document: fn(text: String) -> PackageOrganizationDocument
         if seen.contains(entry.key) {
             return Err(pkg_bad_mem("organization policy `{entry.key}` is declared more than once"))
         }
-        seen.push(entry.key)
+        seen.push(entry.key.copy())
         if entry.key == MANIFEST_BLOCK_POLICY {
             value: entry.value.trim()
             if !value.starts_with("{{") || !value.ends_with("}}") {
@@ -557,7 +558,7 @@ pkg_parse_organization_document: fn(text: String) -> PackageOrganizationDocument
             if authority.allow != None || authority.needs.len() > 0 || authority.grants.len() > 0 || authority.trust != None || authority.providers.len() > 0 {
                 return Err(pkg_bad_mem("organization `authority:` holds only `deny: [...]`; the organization narrows every package and grants nothing"))
             }
-            document.deny = authority.deny ?? [String]{}
+            document.deny = authority.deny.copy() ?? [String]{}
         } else {
             return Err(pkg_bad_mem("organization policy file may contain only the `policy` and `authority` blocks"))
         }

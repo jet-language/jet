@@ -95,6 +95,7 @@ use {
         interner_fork_delta,
         marker_find,
         marker_option_variant_string,
+        marker_option_variant_strings,
         marker_option_word,
         module_is_core,
         name_count,
@@ -148,9 +149,11 @@ SemaLazyDeriveProviders: struct {
     source_tables: ASTTables,
     encode_body: [DeriveBodyItem]{[DeriveBodyItem]{}},
     decode_body: [DeriveBodyItem]{[DeriveBodyItem]{}},
+    // The decode failure Core declares, which the expanded bodies build.
+    decode_shape: SemaDecodeShape{SemaDecodeShape.FieldList},
 }
 
-priv sema_lazy_derive_parse_embedded: fn(ast_names: ^NameTable) -> SemaLazyDeriveProviders {
+priv sema_lazy_derive_parse_embedded: fn(ast_names: ^NameTable, decode_shape: SemaDecodeShape) -> SemaLazyDeriveProviders {
     parsed: parse_source(SEMA_CODABLE_DERIVE_SOURCE.bytes())
     remap: name_table_merge(^ast_names, parsed.names, NAME_WELL_KNOWN_COUNT)
     remapped: ast_remap_program(parsed.program.move(), NAME_WELL_KNOWN_COUNT, remap)
@@ -160,12 +163,15 @@ priv sema_lazy_derive_parse_embedded: fn(ast_names: ^NameTable) -> SemaLazyDeriv
         if item == .MarkerDecl(decl) && decl.is_derive {
             if decl.body == .Val(body) {
                 dname: ast_name_text(ast_names, decl.name)
-                if dname == "Encode" { enc = body.copy() }
-                if dname == "Decode" { dec = body }
+                if dname == {
+                    "Encode" -> enc = body.copy()
+                    "Decode" -> dec = body
+                    else -> {}
+                }
             }
         }
     }
-    SemaLazyDeriveProviders{loaded: enc.len() > 0 && dec.len() > 0, source_tables: remapped.tables, encode_body: enc.move(), decode_body: dec.move()}
+    SemaLazyDeriveProviders{loaded: enc.len() > 0 && dec.len() > 0, source_tables: remapped.tables.copy(), encode_body: enc.move(), decode_body: dec.move(), decode_shape: decode_shape}
 }
 
 // ---------------------------------------------------------------------------
@@ -174,7 +180,7 @@ priv sema_lazy_derive_parse_embedded: fn(ast_names: ^NameTable) -> SemaLazyDeriv
 // Selects each declaration's codecs from its explicit derives and this module's
 // structural auto-derive fixed point, then appends header-only generated impls
 // (and migration helper functions) after the written items.
-sema_lazy_derive_register_module: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, items: ^[Item], foreign: SemaCodecNames) {
+sema_lazy_derive_register_module: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, items: ^[Item], foreign: SemaCodecNames, decode_shape: SemaDecodeShape) {
     facts: sema_derive_item_index(ast_names, items)
     auto_encode: sema_derive_auto_selected(type_table, ^type_delta, ast_names, tables, items, facts, "Encode", foreign)
     auto_decode: sema_derive_auto_selected(type_table, ^type_delta, ast_names, tables, items, facts, "Decode", foreign)
@@ -204,10 +210,10 @@ sema_lazy_derive_register_module: fn(type_table: Interner, type_delta: ^[Interne
                         generated.push(sema_lazy_struct_encode_header(type_table, ^type_delta, ^ast_names, tables, expanded, span))
                     }
                     if decode_ok {
-                        generated.push(sema_lazy_struct_decode_header(type_table, ^type_delta, ^ast_names, tables, expanded, items, span))
+                        generated.push(sema_lazy_struct_decode_header(type_table, ^type_delta, ^ast_names, tables, expanded, items, span, decode_shape))
                         plans: sema_lazy_migration_plans(ast_names, expanded, items)
                         if plans.len() > 0 {
-                            if providers == None { providers = Val(sema_lazy_derive_parse_embedded(^ast_names)) }
+                            if providers == None { providers = Val(sema_lazy_derive_parse_embedded(^ast_names, decode_shape)) }
                             if providers == .Val(embedded) {
                                 loop helper in sema_lazy_migration_helpers(type_table, ^type_delta, ^ast_names, ^tables, ^imports, embedded, expanded, items, plans, span) {
                                     generated.push(helper)
@@ -228,7 +234,7 @@ sema_lazy_derive_register_module: fn(type_table: Interner, type_delta: ^[Interne
                     generated.push(sema_lazy_enum_encode_header(type_table, ^type_delta, ^ast_names, definition, encode, decode, span))
                 }
                 if decode && !sema_lazy_generated(decode_impls) && sema_lazy_enum_valid(type_table, ^type_delta, ast_names, tables, items, facts, definition, "Decode", auto_decode) {
-                    generated.push(sema_lazy_enum_decode_header(type_table, ^type_delta, ^ast_names, tables, definition, encode, decode, span))
+                    generated.push(sema_lazy_enum_decode_header(type_table, ^type_delta, ^ast_names, tables, definition, encode, decode, span, decode_shape))
                 }
             }
             .Distinct(definition) -> {
@@ -249,7 +255,7 @@ sema_lazy_derive_register_module: fn(type_table: Interner, type_delta: ^[Interne
                     if !wanted || sema_lazy_generated(flags) || !base_codable {
                         skip
                     }
-                    generated.push(sema_lazy_distinct_header(type_table, ^type_delta, ^ast_names, definition, trait_name, span))
+                    generated.push(sema_lazy_distinct_header(type_table, ^type_delta, ^ast_names, definition, trait_name, span, decode_shape))
                 }
             }
             .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
@@ -554,13 +560,13 @@ priv sema_lazy_impl: fn(ast_names: ^NameTable, type_name_value: String, trait_na
     Item.Impl{value: ImplDef{span: s, type_name: name_intern(^ast_names, type_name_value), type_span: s, trait_name: name_intern(^ast_names, trait_name), trait_span: Val(s), operator_rhs: None, operator_marker: None, methods: visible.move(), delegation_field: name_empty(), assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}, is_generated_serde: true, os_target: name_empty()}}
 }
 
-priv sema_lazy_read_method: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, params: [TypeParam], target: TypeID, span: Span) -> Func {
+priv sema_lazy_read_method: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, params: [TypeParam], target: TypeID, span: Span, decode_shape: SemaDecodeShape) -> Func {
     ^read_params: sema_lazy_clone_type_params(params)
     s: Span{start: span.start, end: span.end}
     read_params.push(TypeParam{name: name_intern(^ast_names, SEMA_LAZY_DERIVE_SOURCE_PARAM), name_span: s, bounds: [String]{core_role_owner(CORE_ROLE_TYPED_DECODE_SOURCE)}, prep: None})
     ^reader: sema_lazy_param(type_table, type_delta, ^ast_names, SEMA_LAZY_DERIVE_READER_PARAM, types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_LAZY_DERIVE_SOURCE_PARAM}), s)
     reader.convention = AccessConvention.Write
-    err_ty: sema_data_decode_error(type_table, ^type_delta)
+    err_ty: sema_data_decode_error(type_table, ^type_delta, decode_shape)
     ret_ty: sema_data_result(type_table, ^type_delta, target, err_ty)
     sema_lazy_method(type_table, type_delta, ^ast_names, "__read", ^^read_params, [Param]{reader}, ret_ty, Span{start: span.end + 1, end: span.end + 1})
 }
@@ -592,19 +598,19 @@ priv sema_lazy_struct_encode_header: fn(type_table: Interner, type_delta: ^[Inte
     sema_lazy_impl(^ast_names, ast_name_text(ast_names, definition.name), "Encode", ^^methods, definition.is_pub, definition.is_package_pub, span)
 }
 
-priv sema_lazy_struct_decode_header: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ASTTables, definition: StructDef, items: [Item], span: Span) -> Item {
+priv sema_lazy_struct_decode_header: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ASTTables, definition: StructDef, items: [Item], span: Span, decode_shape: SemaDecodeShape) -> Item {
     wire: sema_lazy_struct_wire(type_table, ^type_delta, ast_names, tables, definition, false)
     params: sema_lazy_codec_params(type_table, type_delta, ast_names, definition.type_params, wire, false, true)
     target: sema_lazy_target_type(type_table, ^type_delta, ast_names, ast_name_text(ast_names, definition.name), definition.type_params)
     dyn_ty: sema_dyn_type(type_table, ^type_delta)
-    err_ty: sema_data_decode_error(type_table, ^type_delta)
+    err_ty: sema_data_decode_error(type_table, ^type_delta, decode_shape)
     ret_ty: sema_data_result(type_table, ^type_delta, target, err_ty)
     tree_p: sema_lazy_param(type_table, type_delta, ^ast_names, "tree", dyn_ty, span)
     dec_params: sema_lazy_clone_type_params(params)
     method: sema_lazy_method(type_table, type_delta, ^ast_names, "decode", ^^dec_params, [Param]{tree_p}, ret_ty, sema_lazy_decode_span(span))
     ^methods: [Func]{method}
     if sema_lazy_struct_streams(ast_names, tables, definition, items) {
-        methods.push(sema_lazy_read_method(type_table, ^type_delta, ^ast_names, params, target, span))
+        methods.push(sema_lazy_read_method(type_table, ^type_delta, ^ast_names, params, target, span, decode_shape))
     }
     if sema_lazy_has_secret(definition) {
         tree_p2: sema_lazy_param(type_table, type_delta, ^ast_names, "tree", dyn_ty, span)
@@ -614,9 +620,21 @@ priv sema_lazy_struct_decode_header: fn(type_table: Interner, type_delta: ^[Inte
     sema_lazy_impl(^ast_names, ast_name_text(ast_names, definition.name), "Decode", ^^methods, definition.is_pub, definition.is_package_pub, span)
 }
 
+// The key an enum's case name rides under: the key of `tag: .Field("kind")`
+// or the tag key of `tag: .Adjacent("t", "c")`.
 priv sema_lazy_enum_tag: fn(ast_names: NameTable, tables: ASTTables, definition: EnumDef) -> String? {
     marker: marker_find(definition.type_markers, NAME_MARKER_CODABLE) ?? return None
+    if sema_lazy_enum_adjacent(ast_names, tables, definition) == .Val(keys) { return Val("{keys[0]}") }
     marker_option_variant_string(ast_names, tables, tables, definition.type_markers[marker], NAME_CODABLE_TAG, NAME_FIELD)
+}
+
+// The tag and content keys of `tag: .Adjacent("t", "c")`; the marker checks
+// both are written, distinct strings.
+priv sema_lazy_enum_adjacent: fn(ast_names: NameTable, tables: ASTTables, definition: EnumDef) -> [String]? {
+    marker: marker_find(definition.type_markers, NAME_MARKER_CODABLE) ?? return None
+    keys: marker_option_variant_strings(ast_names, tables, tables, definition.type_markers[marker], NAME_CODABLE_TAG, "Adjacent") ?? return None
+    if keys.len() != 2 { return None }
+    Val(keys)
 }
 
 priv sema_lazy_enum_untagged: fn(tables: ASTTables, definition: EnumDef) -> Bool {
@@ -650,24 +668,24 @@ priv sema_lazy_enum_encode_header: fn(type_table: Interner, type_delta: ^[Intern
     sema_lazy_impl(^ast_names, ast_name_text(ast_names, definition.name), "Encode", [Func]{method}, definition.is_pub, definition.is_package_pub, span)
 }
 
-priv sema_lazy_enum_decode_header: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ASTTables, definition: EnumDef, encode: Bool, decode: Bool, span: Span) -> Item {
+priv sema_lazy_enum_decode_header: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ASTTables, definition: EnumDef, encode: Bool, decode: Bool, span: Span, decode_shape: SemaDecodeShape) -> Item {
     wire: sema_lazy_enum_wire(type_table, ^type_delta, definition)
     params: sema_lazy_codec_params(type_table, type_delta, ast_names, definition.type_params, wire, encode, decode)
     target: sema_lazy_target_type(type_table, ^type_delta, ast_names, ast_name_text(ast_names, definition.name), definition.type_params)
     dyn_ty: sema_dyn_type(type_table, ^type_delta)
-    err_ty: sema_data_decode_error(type_table, ^type_delta)
+    err_ty: sema_data_decode_error(type_table, ^type_delta, decode_shape)
     ret_ty: sema_data_result(type_table, ^type_delta, target, err_ty)
     tree_p: sema_lazy_param(type_table, type_delta, ^ast_names, "tree", dyn_ty, span)
     dec_params: sema_lazy_clone_type_params(params)
     method: sema_lazy_method(type_table, type_delta, ^ast_names, "decode", ^^dec_params, [Param]{tree_p}, ret_ty, sema_lazy_decode_span(span))
     ^methods: [Func]{method}
     if sema_lazy_enum_streams(ast_names, tables, definition) {
-        methods.push(sema_lazy_read_method(type_table, ^type_delta, ^ast_names, params, target, span))
+        methods.push(sema_lazy_read_method(type_table, ^type_delta, ^ast_names, params, target, span, decode_shape))
     }
     sema_lazy_impl(^ast_names, ast_name_text(ast_names, definition.name), "Decode", ^^methods, definition.is_pub, definition.is_package_pub, span)
 }
 
-priv sema_lazy_distinct_header: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, definition: DistinctDef, trait_name: String, span: Span) -> Item {
+priv sema_lazy_distinct_header: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, definition: DistinctDef, trait_name: String, span: Span, decode_shape: SemaDecodeShape) -> Item {
     tname: ast_name_text(ast_names, definition.name)
     if trait_name == "Encode" {
         dyn_ty: sema_dyn_type(type_table, ^type_delta)
@@ -678,11 +696,11 @@ priv sema_lazy_distinct_header: fn(type_table: Interner, type_delta: ^[InternerD
     }
     target: types_make(type_table, ^type_delta, TypeView.Named{name: "{tname}"})
     dyn_ty: sema_dyn_type(type_table, ^type_delta)
-    err_ty: sema_data_decode_error(type_table, ^type_delta)
+    err_ty: sema_data_decode_error(type_table, ^type_delta, decode_shape)
     ret_ty: sema_data_result(type_table, ^type_delta, target, err_ty)
     tree_p: sema_lazy_param(type_table, type_delta, ^ast_names, "tree", dyn_ty, span)
     method: sema_lazy_method(type_table, type_delta, ^ast_names, "decode", [TypeParam]{}, [Param]{tree_p}, ret_ty, sema_lazy_decode_span(span))
-    read_m: sema_lazy_read_method(type_table, ^type_delta, ^ast_names, [TypeParam]{}, target, span)
+    read_m: sema_lazy_read_method(type_table, ^type_delta, ^ast_names, [TypeParam]{}, target, span, decode_shape)
     sema_lazy_impl(^ast_names, tname, "Decode", [Func]{method, read_m}, definition.is_pub, definition.is_package_pub, span)
 }
 
@@ -733,7 +751,7 @@ priv sema_lazy_migration_helpers: fn(type_table: Interner, type_delta: ^[Interne
 
 priv sema_lazy_migration_codec: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, imports: ^SemaDeriveImports, providers: SemaLazyDeriveProviders, definition: StructDef, items: [Item], plans: [SemaMigrationPlan], stored: Bool, current_span: Span, walk_span: Span, helpers: ^[Item], span: Span) {
     tname: ast_name_text(ast_names, definition.name)
-    err_ty: sema_data_decode_error(type_table, ^type_delta)
+    err_ty: sema_data_decode_error(type_table, ^type_delta, providers.decode_shape)
     named_ty: types_make(type_table, ^type_delta, TypeView.Named{name: "{tname}"})
     target_res: sema_data_result(type_table, ^type_delta, named_ty, err_ty)
     dyn_ty: sema_dyn_type(type_table, ^type_delta)
@@ -898,6 +916,8 @@ priv SemaLazyEnumPlan: struct {
     wire: [TypeID],
     streams: Bool,
     tag_key: String?,
+    // The content key of `tag: .Adjacent`, under which every payload rides.
+    content_key: String?,
     untagged: Bool,
     variant_keys: [String],
 }
@@ -1087,10 +1107,11 @@ priv sema_lazy_enum_plan: fn(type_table: Interner, type_delta: ^[InternerDelta],
     wire: sema_lazy_enum_wire(type_table, ^type_delta, definition)
     streams: !encode && sema_lazy_enum_streams(ast_names, source_tables, definition)
     tag_key: sema_lazy_enum_tag(ast_names, source_tables, definition)
+    content_key: if sema_lazy_enum_adjacent(ast_names, source_tables, definition) == .Val(keys) { Val("{keys[1]}") } else { None }
     untagged: sema_lazy_enum_untagged(source_tables, definition)
     style: sema_checked_rename_case(ast_names, source_tables, source_tables, definition.serde_markers)
     variant_keys: [loop variant in definition.variants { sema_lazy_variant_key(ast_names, source_tables, variant, style) }]
-    SemaLazyEnumPlan{wire: wire, streams: streams, tag_key: tag_key, untagged: untagged, variant_keys: variant_keys}
+    SemaLazyEnumPlan{wire: wire, streams: streams, tag_key: tag_key, content_key: content_key, untagged: untagged, variant_keys: variant_keys}
 }
 
 priv sema_lazy_codec_plan: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, source_tables: ASTTables, items: [Item], position: Int, trait_name: String) -> SemaLazyCodecPlan {
@@ -1254,8 +1275,11 @@ priv sema_lazy_distinct_has_dsl: fn(ast_names: NameTable, definition: DistinctDe
                 ^has_parse: false
                 loop method in imp.methods {
                     mname: ast_name_text(ast_names, method.name)
-                    if mname == "build" { has_build = true }
-                    if mname == "parse" { has_parse = true }
+                    if mname == {
+                        "build" -> has_build = true
+                        "parse" -> has_parse = true
+                        else -> {}
+                    }
                 }
                 if has_parse && !has_build { return true }
             }
@@ -1519,6 +1543,9 @@ priv sema_lazy_enum_info: fn(type_table: Interner, type_delta: ^[InternerDelta],
     target_ty: sema_lazy_target_type(type_table, ^type_delta, ast_names, tname, definition.type_params)
     target_ty_str: sema_lazy_type_spelling(type_table, type_delta, target_ty)
     tag_key_str: if plan.tag_key == .Val(k) { "{k}" } else { "" }
+    // A single payload rides under the content key, or under `value` beside
+    // a `.Field` tag.
+    payload_key_str: if plan.content_key == .Val(k) { "{k}" } else { "value" }
     ^case_rows: [CtValue]{}
     loop (vi, variant) in definition.variants {
         vname: ast_name_text(ast_names, variant.name)
@@ -1613,6 +1640,8 @@ priv sema_lazy_enum_info: fn(type_table: Interner, type_delta: ^[InternerDelta],
             NamedCtValue{name: "untagged", value: CtValue.Bool{value: plan.untagged}},
             NamedCtValue{name: "has_tag_key", value: CtValue.Bool{value: plan.tag_key != None}},
             NamedCtValue{name: "tag_key", value: CtValue.Str{value: tag_key_str}},
+            NamedCtValue{name: "adjacent", value: CtValue.Bool{value: plan.content_key != None}},
+            NamedCtValue{name: "payload_key", value: CtValue.Str{value: payload_key_str}},
             NamedCtValue{name: "streams", value: CtValue.Bool{value: plan.streams}},
             NamedCtValue{name: "fields", value: CtValue.List{values: [CtValue]{}}},
             NamedCtValue{name: "cases", value: CtValue.List{values: case_rows.move()}},
@@ -1658,7 +1687,7 @@ priv sema_lazy_expand_template: fn(type_table: Interner, type_delta: ^[InternerD
         NamedCtValue{name: "target", value: target_info.move()},
     }
     ^diagnostics: [Diagnostic]{}
-    expanded: sema_derive_expand_scoped(type_table, ^type_delta, ^ast_names, ^tables, imports.templates[row].body, scope, [SemaDeriveReport]{}, None, "", ^diagnostics, None, true, "", expr_handles.move()) ?? return None
+    expanded: sema_derive_expand_scoped(type_table, ^type_delta, ^ast_names, ^tables, imports.templates[row].body, scope, [SemaDeriveReport]{}, None, "", ^diagnostics, None, true, "", expr_handles.move(), providers.decode_shape) ?? return None
     ^body: [StmtNode]{}
     ^read: [StmtNode]{}
     loop item in expanded.move() {
@@ -2235,7 +2264,7 @@ sema_codec_generated_body: fn(type_delta: ^[InternerDelta], tables: ^ASTTables, 
     trait_name: graph.modules[module_index].impls[row].trait_name ?? return None
     ^own_names: sema_lazy_clone_name_table(graph.interner.names)
     base_len: own_names.texts.len()
-    providers: sema_lazy_derive_parse_embedded(^own_names)
+    providers: sema_lazy_derive_parse_embedded(^own_names, graph.decode_shape)
     ^imports: SemaDeriveImports{}
     plan: sema_lazy_codec_plan(graph.interner, ^type_delta, own_names, graph.modules[module_index].program.tables, graph.modules[module_index].program.items, position, trait_name)
     generated: sema_lazy_codec_body_from_plan(graph.interner, ^type_delta, ^own_names, ^tables, ^imports, providers, ^^plan, graph.modules[module_index].program.items, position, trait_name, graph.modules[module_index].impls[row].declaration.span) ?? return None
@@ -2285,7 +2314,8 @@ sema_codec_fill_demanded: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrat
                 if !sema_codec_impl_pending(graph.modules[module_index].impls[row]) { skip }
                 sema_registration_flush_delta(^graph, ^type_delta)
                 if providers == None {
-                    providers = Val(sema_lazy_derive_parse_embedded(^graph.interner.names))
+                    decode_shape: graph.decode_shape
+                    providers = Val(sema_lazy_derive_parse_embedded(^graph.interner.names, decode_shape))
                 }
                 if indexed.get(module_index) == None {
                     sema_codec_index_module(graph.interner.names, graph.modules[module_index].program.items, module_index, ^position_names, ^positions)

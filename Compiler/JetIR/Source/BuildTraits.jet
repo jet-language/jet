@@ -387,7 +387,7 @@ ir_trait_drop_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, at: 
 // it out) and whose box (ir_trait_box_bytes) is freed. A key of no
 // implementer leaves the box as it is. Built once per row and never inlined.
 ir_trait_last_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int) -> Int {
-    helper_key: "#trait.last<{ir_row_key(m, row)}>"
+    helper_key: ir_last_key(m, "trait", row)
     known: ir_keyed_function(m, helper_key) ?? -1
     if known >= 0 { return known }
     id: ir_reserve_slot(^m, helper_key)
@@ -788,7 +788,7 @@ ir_trait_collect_targets_in: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, candi
             returned = ir_callee_fact(^m, p, b, pick.row, pick.args, declared, span)
         }
         if p.functions[pick.row].return_view_provenance != None { lent = true }
-        targets.push(IRTraitTarget{key: p.functions[pick.row].key.copy(), concrete: pick.concrete, access: ir_receiver_access(p.functions[pick.row].kind), args: pick.args})
+        targets.push(IRTraitTarget{key: p.functions[pick.row].key.copy(), concrete: pick.concrete.copy(), access: ir_receiver_access(p.functions[pick.row].kind), args: pick.args.copy()})
     }
     IRTraitDispatchTargets{targets: targets, returned: returned, lent: lent}
 }
@@ -1110,29 +1110,30 @@ ir_effect_installed: fn(p: IRProgram, effect_key: String) -> Bool {
 
 // An effect call no `#Context` block can override: a direct call of the
 // `default:` provider on a stack instance, with no context-chain lookup.
+// With one target there is no join: a value already of the result's row is
+// the result as the plain call's value is, keeping the ownership ir_call
+// gave it; only a value ir_adapt changes is copied into a result temp.
 ir_effect_default_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, target: IRTraitTarget, returned: TypeID, lent: Bool, method: TMethodRef, args: [BodyCallArg], ty: TypeID, span: Span) -> Int {
-    ^result: -1
-    if !ir_unit_type(m, p, returned) {
-        result_row: ir_value_type(^m, p, returned) ?? return ir_type_fail(m, p, ^b, span, returned)
-        result = ir_temp(m, ^b, result_row)
-    }
+    result_row: if ir_unit_type(m, p, returned) { -1 } else { ir_value_type(^m, p, returned) ?? return ir_type_fail(m, p, ^b, span, returned) }
     default_row: ir_value_type(^m, p, target.concrete) ?? return ir_type_fail(m, p, ^b, span, target.concrete)
     default_self: ir_temp(m, ^b, default_row)
     ir_emit(^b.f, IROp.StackAddress, default_self, m.types[default_row].size, 8, -1, b.line)
     value: ir_call(^m, p, ^b, target.key, target.args, default_self, [IRWriteBack]{}, args, span)
     if ir_failed(b) { return -1 }
-    if result >= 0 && value >= 0 {
-        result_row: b.f.slot_type[result]
-        adapted: ir_adapt(^m, p, ^b, value, result_row, span)
-        if ir_failed(b) { return -1 }
-        ir_emit(^b.f, IROp.Copy, result, adapted, -1, -1, b.line)
-        b.fresh[value] = false
-        b.fresh[adapted] = false
-    }
-    if result >= 0 {
+    if result_row < 0 { return ir_trait_propagate(^m, p, ^b, method, -1, ty, span) }
+    ^result: value
+    if value < 0 || b.f.slot_type[value] != result_row {
+        result = ir_temp(m, ^b, result_row)
+        if value >= 0 {
+            adapted: ir_adapt(^m, p, ^b, value, result_row, span)
+            if ir_failed(b) { return -1 }
+            ir_emit(^b.f, IROp.Copy, result, adapted, -1, -1, b.line)
+            b.fresh[value] = false
+            b.fresh[adapted] = false
+        }
         b.fresh[result] = ir_has_drop(m, b, result)
-        if lent { b.lent[result] = true }
     }
+    if lent { b.lent[result] = true }
     ir_trait_propagate(^m, p, ^b, method, result, ty, span)
 }
 

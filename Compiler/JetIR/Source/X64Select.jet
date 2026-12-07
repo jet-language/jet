@@ -1796,8 +1796,9 @@ ir_x64_block_retain: fn(e: ^IRX64Emitter, m: IRModule, f: IRFunction, al: IRX64A
     ir_x64_overflow_trap(^e, overflow)
 }
 
-// A 64-bit atomic of jet_rt_atomic_i64_* or jet_rt_atomic_u64_* (JetRuntime
-// Atomic.jet) inline (X64Alloc.jet ir_x64_inline_atomic), with the x86-64
+// A 64-bit atomic of jet_rt_atomic_i64_*, jet_rt_atomic_u64_* or a 64-bit
+// atomic word's jet_rt_atomic_word64_* (JetRuntime Atomic.jet) inline
+// (X64Alloc.jet ir_x64_inline_atomic), with the x86-64
 // sequentially consistent mapping the routine makes, on the word in place:
 // init and load a mov, store an xchg (of a cleared rax for a zero), add a
 // lock xadd (its old value, in the result's own register unless that is the
@@ -5774,11 +5775,14 @@ ir_x64_stop_poll: fn(m: IRModule, f: IRFunction, row: Int, counted: Bool{false})
 // pop, so no binding overwrites an argument not yet read. A logged leaf's
 // log holds one `asm` row: the checker refuses what a template does.
 ir_x64_simd_leaf_kind: fn(key: String) -> Int {
-    if key == "jet_rt_int_sum#asm" { return IR_REDUCE_SUM }
-    if key == "jet_rt_count_bytes#asm" { return IR_REDUCE_COUNT_BYTES }
-    if key == "jet_rt_count_ints#asm" { return IR_REDUCE_COUNT_INTS }
-    if key == "jet_rt_count_words#asm" { return IR_REDUCE_COUNT_WORDS }
-    if key == "jet_rt_count_widened#asm" { return IR_REDUCE_COUNT_WIDENED }
+    if key == {
+        "jet_rt_int_sum#asm" -> return IR_REDUCE_SUM
+        "jet_rt_count_bytes#asm" -> return IR_REDUCE_COUNT_BYTES
+        "jet_rt_count_ints#asm" -> return IR_REDUCE_COUNT_INTS
+        "jet_rt_count_words#asm" -> return IR_REDUCE_COUNT_WORDS
+        "jet_rt_count_widened#asm" -> return IR_REDUCE_COUNT_WIDENED
+        else -> {}
+    }
     return -1
 }
 
@@ -6672,7 +6676,7 @@ ir_x64_compile_body: fn(m: IRModule, f: IRFunction, tables: IRX64FunctionTables,
     assert(ir_x64_code_find(code, [U8]{0x49, 0xbb, 0x21, 0x6b, 0x74, 0x73, 0x5f, 0x74, 0x65, 0x6a}, 0) > 0)
     ^calls: [String]{}
     loop reloc in compiled.function.relocs {
-        if reloc.kind == X64_RELOC_RUNTIME { calls.push(reloc.symbol) } else if reloc.kind == X64_RELOC_FUNCTION {
+        if reloc.kind == X64_RELOC_RUNTIME { calls.push(reloc.symbol.copy()) } else if reloc.kind == X64_RELOC_FUNCTION {
             calls.push("f{reloc.target}")
         }
     }
@@ -7049,8 +7053,8 @@ ir_x64_test_leaf: fn(f: ^IRFunction, source: String, names: [String], returns: B
     assembled: x64_assemble_template(source, names, returns, false)
     assert(assembled.error == None)
     f.asm = true
-    f.asm_code = assembled.code
-    f.asm_regs = assembled.regs
+    f.asm_code = assembled.code.copy()
+    f.asm_regs = assembled.regs.copy()
     f.asm_result = assembled.result
     f.asm_quiet = assembled.quiet
 }

@@ -1,20 +1,41 @@
-// SPDX-License-Identifier: Apache-2.0
-// Translated from Mbed TLS 3.6.7 (library/asn1parse.c, library/asn1write.c); Copyright The Mbed TLS Contributors; see LICENSE-mbedtls and NOTICE-mbedtls beside this file.
-// Private Core source part: DER parsing and writing.
+// Private Core source part: reading and writing the Distinguished Encoding
+// Rules of ASN.1.
 //
-// A port of mbedtls 3.6.7's asn1parse.c and asn1write.c. A reader walks
-// `data` from the cursor `p` up to `end`, and each call moves the cursor past
-// what it took, as the C functions move `*p`. A writer fills `buf` backwards
-// from the cursor `p` down to `start` and returns the byte count it wrote, so
-// nested structures are written innermost first. Parsed items refer to their
-// bytes by offset into the parsed buffer.
+// Written for Jet from the specification: ITU-T X.690 (02/2021), "ASN.1
+// encoding rules: Specification of Basic Encoding Rules (BER), Canonical
+// Encoding Rules (CER) and Distinguished Encoding Rules (DER)", sections 8.1
+// (identifier and length octets), 8.2 (BOOLEAN), 8.3 (INTEGER), 8.4
+// (ENUMERATED), 8.6 (BIT STRING), 8.7 (OCTET STRING), 8.8 (NULL), 8.9 and
+// 8.10 (SEQUENCE and SEQUENCE OF), 8.19 (OBJECT IDENTIFIER), 8.23 (the
+// restricted character strings) and 10 and 11 (the DER restrictions); the
+// tag numbers are ITU-T X.680 section 8.6. AlgorithmIdentifier is RFC 5280
+// section 4.1.1.2.
+//
+// Reading: a reader takes the parsed bytes `data`, a cursor `p` and the
+// offset `end` its item must not pass. It reads one item at the cursor and
+// leaves the cursor after what it took; a reader that returns a length
+// leaves the cursor on the item's content. Parsed items name their content
+// by offset and length into `data` (ASN1Buf).
+//
+// Writing: a writer fills `buf` from the cursor `p` toward the lower bound
+// `start`, so an item's content is written before its length and tag and a
+// structure is written innermost first. Each writer returns the number of
+// bytes it put in front of the cursor and leaves the cursor on the first of
+// them.
+//
+// Secrets: a private key is parsed through these readers. Every decision a
+// reader makes reads the item's layout (its tag and length bytes, a small
+// INTEGER such as a version, a BIT STRING's unused-bits count) through
+// `layout_byte` alone; key material is copied out whole (cipher.bytes_of)
+// and read by its own parser.
 use {
     core
     cipher: __core_crypto_cipher
     bn: __core_crypto_bignum
 }
 
-/// DER tags (ITU X.690).
+/// Universal tag numbers (X.680 section 8.6), each as the identifier octet
+/// of a primitive item of class universal.
 ASN1_BOOLEAN: 0x01
 
 ASN1_INTEGER: 0x02
@@ -49,29 +70,38 @@ ASN1_UNIVERSAL_STRING: 0x1C
 
 ASN1_BMP_STRING: 0x1E
 
+/// The identifier octet's form bit (X.690 8.1.2.5) and class bits (8.1.2.2).
 ASN1_PRIMITIVE: 0x00
 
 ASN1_CONSTRUCTED: 0x20
 
 ASN1_CONTEXT_SPECIFIC: 0x80
 
-/// The class, primitive/constructed and number fields of a tag byte.
+/// The class, form and tag-number fields of an identifier octet.
 ASN1_TAG_CLASS_MASK: 0xC0
 
 ASN1_TAG_PC_MASK: 0x20
 
 ASN1_TAG_VALUE_MASK: 0x1F
 
-/// Why a DER item could not be read or written (MBEDTLS_ERR_ASN1_*).
+/// Why a DER item could not be read or written.
 #Error
 ASN1Error: enum {
+    // The input ends inside the item.
     OutOfData,
+    // The item carries another tag than the one asked for.
     UnexpectedTag,
+    // A length the reader cannot take, or a value out of the reader's range.
     InvalidLength,
+    // The item does not end where its container does.
     LengthMismatch,
+    // The content is not valid for the item's type.
     InvalidData,
+    // The output buffer has too little room before the cursor.
     BufTooSmall,
+    // A sequence visitor ended the walk with this code.
     Stopped(Int),
+    // Reading or writing a big number failed.
     Mpi(bn.MpiError),
 
     impl Display {
@@ -81,14 +111,14 @@ ASN1Error: enum {
     impl Debug {
         debug: fn(self) -> String {
             if self == {
-                .OutOfData -> "asn1 error: out of data"
+                .OutOfData -> "asn1 error: the input ends inside the item"
                 .UnexpectedTag -> "asn1 error: unexpected tag"
                 .InvalidLength -> "asn1 error: invalid length"
-                .LengthMismatch -> "asn1 error: length mismatch"
-                .InvalidData -> "asn1 error: invalid data"
-                .BufTooSmall -> "asn1 error: buffer too small"
-                .Stopped(code) -> "asn1 error: stopped ({code})"
-                .Mpi(inner) -> "asn1 mpi error: {inner.debug()}"
+                .LengthMismatch -> "asn1 error: the item does not end with its container"
+                .InvalidData -> "asn1 error: invalid content"
+                .BufTooSmall -> "asn1 error: output buffer too small"
+                .Stopped(code) -> "asn1 error: walk stopped ({code})"
+                .Mpi(inner) -> "asn1 big number error: {inner.debug()}"
             }
         }
     }
@@ -98,36 +128,28 @@ ASN1Error: enum {
     }
 }
 
-/// The input ends inside the item (OUT_OF_DATA).
-/// The item has another tag (UNEXPECTED_TAG).
-/// A malformed length, or a value out of range (INVALID_LENGTH).
-/// The item does not end where its container does (LENGTH_MISMATCH).
-/// The content is not valid for the type (INVALID_DATA).
-/// The output buffer has too little room (BUF_TOO_SMALL).
-/// A sequence visitor stopped the walk with this code.
-/// Reading or writing a big number failed.
-
-/// An item's tag and the offset and length of its content in the parsed
-/// buffer (mbedtls_asn1_buf). `p` is -1 for an absent item.
+/// An item's identifier octet and the offset and length of its content in
+/// the parsed bytes. `p` is -1 for an item that is absent.
 ASN1Buf: struct {
     tag_id: Int,
     p: Int,
     len: Int,
 }
 
-/// The absent item: no tag, no content.
+/// The absent item.
 asn1_none: fn() -> ASN1Buf { ASN1Buf{tag_id: 0, p: -1, len: 0} }
 
-/// A BIT STRING's content after the unused-bits byte (mbedtls_asn1_bitstring).
+/// A BIT STRING's bits: the offset and length of the octets after the
+/// unused-bits octet, and how many bits of the last octet are unused.
 ASN1Bitstring: struct {
     len: Int,
     unused_bits: Int,
     p: Int,
 }
 
-/// An OID and its value, one attribute of a name or one extension
-/// (mbedtls_asn1_named_data). In a list the first entry is the head;
-/// `next_merged` joins an entry with the next into one multi-valued RDN.
+/// One attribute of a name or one extension: an OID with its encoded value
+/// and the value's tag. In a name, `next_merged` joins the entry with the
+/// next into one multi-valued relative distinguished name.
 NamedData: struct {
     oid: [U8],
     val_tag: Int,
@@ -135,18 +157,16 @@ NamedData: struct {
     next_merged: Bool,
 }
 
-/// Whether `tag_id` is one of the string types X.509 names may hold
-/// (MBEDTLS_ASN1_IS_STRING_TAG).
+/// Whether `tag_id` is a character string type a directory name may hold
+/// (RFC 5280 section 4.1.2.4 DirectoryString, with IA5String and
+/// UniversalString).
 is_string_tag: fn(tag_id: Int) -> Bool {
-    if tag_id < 0 || tag_id >= 32 { return false }
-    strings: (1 << ASN1_BMP_STRING) | 1 << ASN1_UTF8_STRING | 1 << ASN1_T61_STRING | 1 << ASN1_IA5_STRING | 1 << ASN1_UNIVERSAL_STRING | 1 << ASN1_PRINTABLE_STRING
-    (1 << tag_id) & strings != 0
+    tag_id == ASN1_UTF8_STRING || tag_id == ASN1_PRINTABLE_STRING || tag_id == ASN1_T61_STRING || tag_id == ASN1_IA5_STRING || tag_id == ASN1_UNIVERSAL_STRING || tag_id == ASN1_BMP_STRING
 }
 
-/// Whether the content of `buf` in `data` is the encoded OID `oid`
-/// (the negation of MBEDTLS_OID_CMP).
+/// Whether the content `buf` names in `data` is exactly the encoded OID `oid`.
 oid_is: fn(oid: [U8], data: [U8], buf: ASN1Buf) -> Bool {
-    if buf.len != oid.len() || buf.p < 0 { return false }
+    if buf.p < 0 || buf.len != oid.len() { return false }
     loop i in 0..<oid.len() {
         if layout_byte(data, buf.p + i) != oid[i] { return false }
     }
@@ -154,153 +174,148 @@ oid_is: fn(oid: [U8], data: [U8], buf: ASN1Buf) -> Bool {
 }
 
 // ---------------------------------------------------------------------------
-// Parsing.
+// Reading.
 
-/// data[at], a byte of a DER item's layout: a tag or length byte, the
-/// content of a small INTEGER (a version or a count), a BIT STRING's
-/// unused-bits count or an OID byte. The parsers read the layout through it
-/// alone; key material is copied out whole (cipher.bytes_of) and read by
-/// its own parser. In a private key the layout around the key material
-/// holds no key bit, so the emission check takes this byte as public.
+/// data[at], one byte of an item's layout: an identifier or length octet,
+/// the content of a small INTEGER (a version or a count), a BIT STRING's
+/// unused-bits octet or an OID octet. The readers steer on these bytes
+/// alone; in a private key they hold no key bit, so the emission check takes
+/// this byte as public.
 layout_byte: fn(data: [U8], at: Int) -> U8 { data[at] }
 
-/// A definite length of at most four bytes, which must fit before `end`
-/// (mbedtls_asn1_get_len).
+/// The length octets at the cursor (X.690 8.1.3): the short form, or the
+/// long form with one to four length octets. The indefinite form (8.1.3.6)
+/// is not DER (10.1) and is refused, as is a content that runs past `end`.
 get_len: fn(data: [U8], p: ^Int, end: Int) -> Int ASN1Error! {
-    if end - p < 1 { return Err(.OutOfData) }
+    if p >= end { return Err(.OutOfData) }
     first: Int{layout_byte(data, p)}
+    p += 1
+    if first < 0x80 {
+        if first > end - p { return Err(.OutOfData) }
+        return Ok(first)
+    }
+    count: first & 0x7F
+    if count == 0 || count > 4 { return Err(.InvalidLength) }
+    if count > end - p { return Err(.OutOfData) }
     ^len: 0
-    if first & 0x80 == 0 {
-        len = first
+    loop _ in 0..<count {
+        len = (len << 8) | Int{layout_byte(data, p)}
         p += 1
-    } else {
-        n: first & 0x7F
-        if n == 0 || n > 4 { return Err(.InvalidLength) }
-        if end - p <= n { return Err(.OutOfData) }
-        p += 1
-        loop _ in 0..<n {
-            len = (len << 8) | Int{layout_byte(data, p)}
-            p += 1
-        }
     }
     if len > end - p { return Err(.OutOfData) }
     Ok(len)
 }
 
-/// The length of an item that must carry `tag_id` (mbedtls_asn1_get_tag).
+/// The content length of the item at the cursor, which must carry the
+/// identifier octet `tag_id`; the cursor is left on the content.
 get_tag: fn(data: [U8], p: ^Int, end: Int, tag_id: Int) -> Int ASN1Error! {
-    if end - p < 1 { return Err(.OutOfData) }
-    if (Int{layout_byte(data, p)}) != tag_id { return Err(.UnexpectedTag) }
+    if p >= end { return Err(.OutOfData) }
+    if Int{layout_byte(data, p)} != tag_id { return Err(.UnexpectedTag) }
     p += 1
-    len: get_len(data, ^p, end)!
-    Ok(len)
+    get_len(data, ^p, end)!
 }
 
-/// A BOOLEAN; any non-zero byte is true (mbedtls_asn1_get_bool).
+/// A BOOLEAN (X.690 8.2): one content octet, zero for false. DER writes
+/// TRUE as 0xFF (11.1); any non-zero octet is read as true.
 get_bool: fn(data: [U8], p: ^Int, end: Int) -> Bool ASN1Error! {
     len: get_tag(data, ^p, end, ASN1_BOOLEAN)!
     if len != 1 { return Err(.InvalidLength) }
-    val: data[p] != (U8{0})
+    value: layout_byte(data, p) != (U8{0})
     p += 1
-    Ok(val)
+    Ok(value)
 }
 
-/// A non-negative INTEGER or ENUMERATED that fits a 32-bit int; leading
-/// zero bytes are skipped, negative values refused.
+/// A non-negative INTEGER or ENUMERATED (X.690 8.3, 8.4) carrying `tag_id`
+/// whose value is below 2^31. The content is two's complement, at least one
+/// octet; a negative value or a larger one is InvalidLength.
 get_tagged_int: fn(data: [U8], p: ^Int, end: Int, tag_id: Int) -> Int ASN1Error! {
-    ^len: get_tag(data, ^p, end, tag_id)!
-    // An empty content is malformed: zero is 020100.
+    len: get_tag(data, ^p, end, tag_id)!
     if len == 0 { return Err(.InvalidLength) }
-    if layout_byte(data, p) & (U8{0x80}) != (U8{0}) { return Err(.InvalidLength) }
-    loop len > 0 && layout_byte(data, p) == (U8{0}) {
-        p += 1
-        len -= 1
-    }
-    if len > 4 { return Err(.InvalidLength) }
-    if len == 4 && layout_byte(data, p) & (U8{0x80}) != (U8{0}) { return Err(.InvalidLength) }
-    ^val: 0
-    loop _ in 0..<len {
-        val = (val << 8) | Int{layout_byte(data, p)}
+    content_end: p + len
+    if layout_byte(data, p) >= (U8{0x80}) { return Err(.InvalidLength) }
+    loop p < content_end && layout_byte(data, p) == (U8{0}) { p += 1 }
+    if content_end - p > 4 { return Err(.InvalidLength) }
+    ^value: 0
+    loop p < content_end {
+        value = (value << 8) | Int{layout_byte(data, p)}
         p += 1
     }
-    Ok(val)
+    if value >= 0x80000000 { return Err(.InvalidLength) }
+    Ok(value)
 }
 
-/// A non-negative INTEGER that fits a 32-bit int (mbedtls_asn1_get_int).
+/// A non-negative INTEGER below 2^31.
 get_int: fn(data: [U8], p: ^Int, end: Int) -> Int ASN1Error! {
-    val: get_tagged_int(data, ^p, end, ASN1_INTEGER)!
-    Ok(val)
+    get_tagged_int(data, ^p, end, ASN1_INTEGER)!
 }
 
-/// A non-negative ENUMERATED that fits a 32-bit int (mbedtls_asn1_get_enum).
+/// A non-negative ENUMERATED below 2^31.
 get_enum: fn(data: [U8], p: ^Int, end: Int) -> Int ASN1Error! {
-    val: get_tagged_int(data, ^p, end, ASN1_ENUMERATED)!
-    Ok(val)
+    get_tagged_int(data, ^p, end, ASN1_ENUMERATED)!
 }
 
-/// An INTEGER as a big number. The content is read as unsigned, so a
-/// negative INTEGER gives its two's-complement bytes, and an empty content
-/// gives zero (mbedtls_asn1_get_mpi).
+/// An INTEGER as a big number. Its content octets are taken as an unsigned
+/// big-endian magnitude, copied out whole without reading a byte of them.
 get_mpi: fn(data: [U8], p: ^Int, end: Int) -> bn.Mpi ASN1Error! {
     len: get_tag(data, ^p, end, ASN1_INTEGER)!
-    bytes: cipher.bytes_of(data, p, len)
+    magnitude: cipher.bytes_of(data, p, len)
     p += len
-    x: bn.read_binary(bytes)!
-    Ok(x)
+    value: bn.read_binary(magnitude)!
+    Ok(value)
 }
 
-/// A BIT STRING that must end at `end` (mbedtls_asn1_get_bitstring).
+/// A BIT STRING (X.690 8.6.2) that must end at `end`. Its first content
+/// octet counts the unused bits of the last octet, 0 to 7, and is 0 when no
+/// octet follows (8.6.2.3).
 get_bitstring: fn(data: [U8], p: ^Int, end: Int) -> ASN1Bitstring ASN1Error! {
-    ^len: get_tag(data, ^p, end, ASN1_BIT_STRING)!
-    if len < 1 { return Err(.OutOfData) }
-    len -= 1
+    len: get_tag(data, ^p, end, ASN1_BIT_STRING)!
+    if len == 0 { return Err(.InvalidData) }
     unused: Int{layout_byte(data, p)}
-    if unused > 7 { return Err(.InvalidLength) }
-    p += 1
-    bs: ASN1Bitstring{len: len, unused_bits: unused, p: p}
+    if unused > 7 || (len == 1 && unused != 0) { return Err(.InvalidData) }
+    bits: ASN1Bitstring{len: len - 1, unused_bits: unused, p: p + 1}
     p += len
     if p != end { return Err(.LengthMismatch) }
-    Ok(bs)
+    Ok(bits)
 }
 
-/// A BIT STRING with no unused bits, the cursor left on its content; the
-/// content length (mbedtls_asn1_get_bitstring_null).
+/// A BIT STRING of whole octets, such as a SubjectPublicKeyInfo's key: the
+/// cursor is left on the octet after the unused-bits octet, which must be
+/// 0, and the result is how many octets follow it.
 get_bitstring_null: fn(data: [U8], p: ^Int, end: Int) -> Int ASN1Error! {
-    ^len: get_tag(data, ^p, end, ASN1_BIT_STRING)!
-    if len == 0 { return Err(.InvalidData) }
-    len -= 1
-    if layout_byte(data, p) != (U8{0}) { return Err(.InvalidData) }
+    len: get_tag(data, ^p, end, ASN1_BIT_STRING)!
+    if len == 0 || layout_byte(data, p) != (U8{0}) { return Err(.InvalidData) }
     p += 1
-    Ok(len)
+    Ok(len - 1)
 }
 
-/// What mbedtls_asn1_traverse_sequence_of calls for each entry it accepts:
-/// the entry's tag and the offset and length of its content. A result other
-/// than 0 ends the walk with ASN1Error.Stopped of that code.
+/// What `traverse_sequence_of` hands each entry it shows: the entry's
+/// identifier octet and the offset and length of its content. A result
+/// other than 0 ends the walk with ASN1Error.Stopped of that code.
 SequenceVisitor: trait {
     visit: fn(^self, tag_id: Int, start: Int, len: Int) -> Int,
 }
 
-/// Walk a SEQUENCE that must end at `end`. Every entry's tag must satisfy
-/// tag & must_mask == must_val; `visitor` sees the entries whose tag
-/// satisfies tag & may_mask == may_val (mbedtls_asn1_traverse_sequence_of).
+/// Walk the SEQUENCE OF at the cursor, which must end at `end`. Every
+/// entry's identifier octet must satisfy tag & must_mask == must_val
+/// (UnexpectedTag otherwise); `visitor` is shown the entries whose octet
+/// satisfies tag & may_mask == may_val. The cursor ends at `end`.
 traverse_sequence_of: fn<V: SequenceVisitor>(data: [U8], p: ^Int, end: Int, must_mask: Int, must_val: Int, may_mask: Int, may_val: Int, visitor: ^V) ASN1Error! {
-    ^len: get_tag(data, ^p, end, ASN1_CONSTRUCTED | ASN1_SEQUENCE)!
+    len: get_tag(data, ^p, end, ASN1_CONSTRUCTED | ASN1_SEQUENCE)!
     if p + len != end { return Err(.LengthMismatch) }
     loop p < end {
         tag_id: Int{layout_byte(data, p)}
-        p += 1
         if tag_id & must_mask != must_val { return Err(.UnexpectedTag) }
-        len = get_len(data, ^p, end)!
+        p += 1
+        entry_len: get_len(data, ^p, end)!
         if tag_id & may_mask == may_val {
-            code: visitor.visit(tag_id, p, len)
+            code: visitor.visit(tag_id, p, entry_len)
             if code != 0 { return Err(.Stopped(code)) }
         }
-        p += len
+        p += entry_len
     }
 }
 
-/// Collects the entries of a SEQUENCE OF.
+/// The visitor that keeps every entry it is shown.
 SequenceItems: struct {
     items: [ASN1Buf],
 
@@ -312,24 +327,23 @@ SequenceItems: struct {
     }
 }
 
-/// The entries of a SEQUENCE OF items that all carry `tag_id`, in order;
-/// empty for an empty sequence (mbedtls_asn1_get_sequence_of).
+/// The entries of the SEQUENCE OF at the cursor, which must end at `end`
+/// and whose entries must all carry the identifier octet `tag_id`.
 get_sequence_of: fn(data: [U8], p: ^Int, end: Int, tag_id: Int) -> [ASN1Buf] ASN1Error! {
-    ^seq: SequenceItems{items: [ASN1Buf]{}}
-    traverse_sequence_of(data, ^p, end, 0xFF, tag_id, 0, 0, ^seq)!
-    Ok(seq.items.move())
+    ^kept: SequenceItems{items: [ASN1Buf]{}}
+    traverse_sequence_of(data, ^p, end, 0xFF, tag_id, 0, 0, ^kept)!
+    Ok(kept.items.copy())
 }
 
-/// An AlgorithmIdentifier: the OID, and the parameters, asn1_none() when there
-/// are none (mbedtls_asn1_get_alg).
+/// An AlgorithmIdentifier (RFC 5280 section 4.1.1.2): its OID and its
+/// parameters, `asn1_none()` when absent. The structure must end exactly
+/// after them.
 get_alg: fn(data: [U8], p: ^Int, end: Int) -> {alg: ASN1Buf, params: ASN1Buf} ASN1Error! {
     len: get_tag(data, ^p, end, ASN1_CONSTRUCTED | ASN1_SEQUENCE)!
-    if end - p < 1 { return Err(.OutOfData) }
-    alg_tag: Int{layout_byte(data, p)}
     seq_end: p + len
-    alg_len: get_tag(data, ^p, seq_end, ASN1_OID)!
-    alg: ASN1Buf{tag_id: alg_tag, p: p, len: alg_len}
-    p += alg_len
+    oid_len: get_tag(data, ^p, seq_end, ASN1_OID)!
+    alg: ASN1Buf{tag_id: ASN1_OID, p: p, len: oid_len}
+    p += oid_len
     if p == seq_end { return Ok({alg: alg, params: asn1_none()}) }
     params_tag: Int{layout_byte(data, p)}
     p += 1
@@ -340,18 +354,16 @@ get_alg: fn(data: [U8], p: ^Int, end: Int) -> {alg: ASN1Buf, params: ASN1Buf} AS
     Ok({alg: alg, params: params})
 }
 
-/// An AlgorithmIdentifier whose parameters are NULL or absent
-/// (mbedtls_asn1_get_alg_null).
+/// An AlgorithmIdentifier whose parameters are absent or NULL; its OID.
 get_alg_null: fn(data: [U8], p: ^Int, end: Int) -> ASN1Buf ASN1Error! {
     got: get_alg(data, ^p, end)!
-    if (got.params.tag_id != ASN1_NULL && got.params.tag_id != 0) || got.params.len != 0 {
-        return Err(.InvalidData)
-    }
-    Ok(got.alg)
+    absent: got.params.p < 0
+    null: got.params.tag_id == ASN1_NULL && got.params.len == 0
+    if !absent && !null { return Err(.InvalidData) }
+    Ok(got.alg.copy())
 }
 
-/// The index of the first entry of `list` with OID `oid`
-/// (mbedtls_asn1_find_named_data).
+/// The index of the first entry of `list` whose OID is `oid`.
 find_named_data: fn(list: [NamedData], oid: [U8]) -> Int? {
     loop i in 0..<list.len() {
         if list[i].oid == oid { return Val(i) }
@@ -359,253 +371,402 @@ find_named_data: fn(list: [NamedData], oid: [U8]) -> Int? {
     None
 }
 
-// ---------------------------------------------------------------------------
-// Writing: each call writes before the cursor and moves it back.
-
-/// A definite length, short form below 0x80 (mbedtls_asn1_write_len).
-write_len: fn(buf: ^[U8], p: ^Int, start: Int, len: Int) -> Int ASN1Error! {
-    if len < 0 || len > 0xFFFFFFFF { return Err(.InvalidLength) }
-    ^required: 1
-    if len >= 0x80 {
-        ^l: len
-        loop l != 0 {
-            required += 1
-            l >>= 8
+/// Give `list` the entry `oid` = `val`: the value of an entry with that OID
+/// is replaced, otherwise the entry is appended with no value tag. The
+/// entry's index.
+store_named_data: fn(list: ^[NamedData], oid: [U8], val: [U8]) -> Int {
+    if find_named_data(list, oid) == {
+        Val(at) -> {
+            list[at].val = val.copy()
+            at
+        }
+        None -> {
+            list.push(NamedData{oid: oid.copy(), val_tag: 0, val: val.copy(), next_merged: false})
+            list.len() - 1
         }
     }
-    if required > p - start { return Err(.BufTooSmall) }
-    ^v: len
-    p -= 1
-    buf[p] = U8{v & 0xFF}
-    v >>= 8
-    loop v != 0 {
-        p -= 1
-        buf[p] = U8{v & 0xFF}
-        v >>= 8
-    }
-    if required > 1 {
-        p -= 1
-        buf[p] = U8{0x80 + required - 1}
-    }
-    Ok(required)
 }
 
-/// One tag byte (mbedtls_asn1_write_tag).
+// ---------------------------------------------------------------------------
+// Writing.
+
+/// Room for `count` more bytes before the cursor.
+priv make_room: fn(p: Int, start: Int, count: Int) ASN1Error! {
+    if p - start < count { return Err(.BufTooSmall) }
+}
+
+/// The length octets of a content of `len` bytes (X.690 8.1.3, 10.1): the
+/// short form below 128, else the long form with the fewest octets.
+write_len: fn(buf: ^[U8], p: ^Int, start: Int, len: Int) -> Int ASN1Error! {
+    if len < 0 || len > 0xFFFFFFFF { return Err(.InvalidLength) }
+    if len < 0x80 {
+        make_room(p, start, 1)!
+        p -= 1
+        buf[p] = U8{len}
+        return Ok(1)
+    }
+    ^count: 0
+    ^rest: len
+    loop rest > 0 {
+        count += 1
+        rest = rest >> 8
+    }
+    make_room(p, start, count + 1)!
+    rest = len
+    loop _ in 0..<count {
+        p -= 1
+        buf[p] = U8{rest & 0xFF}
+        rest = rest >> 8
+    }
+    p -= 1
+    buf[p] = U8{0x80 | count}
+    Ok(count + 1)
+}
+
+/// One identifier octet.
 write_tag: fn(buf: ^[U8], p: ^Int, start: Int, tag_id: Int) -> Int ASN1Error! {
-    if p - start < 1 { return Err(.BufTooSmall) }
+    make_room(p, start, 1)!
     p -= 1
     buf[p] = U8{tag_id & 0xFF}
     Ok(1)
 }
 
-/// The length and tag before `len` content bytes already written; the total.
+/// The length octets of `len` bytes already written, then `tag_id`.
 write_len_and_tag: fn(buf: ^[U8], p: ^Int, start: Int, len: Int, tag_id: Int) -> Int ASN1Error! {
-    n: write_len(^buf, ^p, start, len)!
-    t: write_tag(^buf, ^p, start, tag_id)!
-    Ok(len + n + t)
+    ^n: write_len(^buf, ^p, start, len)!
+    n += write_tag(^buf, ^p, start, tag_id)!
+    Ok(n)
 }
 
-/// `bytes` verbatim (mbedtls_asn1_write_raw_buffer).
+/// `bytes` as they are.
 write_raw_buffer: fn(buf: ^[U8], p: ^Int, start: Int, bytes: [U8]) -> Int ASN1Error! {
-    if p < start || p - start < bytes.len() { return Err(.BufTooSmall) }
+    make_room(p, start, bytes.len())!
     p -= bytes.len()
     loop i in 0..<bytes.len() { buf[p + i] = bytes[i] }
     Ok(bytes.len())
 }
 
-/// An INTEGER holding |x|, with a leading zero byte when a non-negative
-/// value's top bit is set; zero is 020100 (mbedtls_asn1_write_mpi).
+/// A non-negative big number as an INTEGER (X.690 8.3.2): its magnitude in
+/// the fewest octets, behind a 0x00 octet when the top bit of the first one
+/// is set, and 0 as one 0x00 octet. The octets come from the number's bit
+/// length, never from a test of its bytes.
 write_mpi: fn(buf: ^[U8], p: ^Int, start: Int, x: bn.Mpi) -> Int ASN1Error! {
-    ^len: bn.size(x)
-    if len == 0 { len = 1 }
-    if p < start || p - start < len { return Err(.BufTooSmall) }
-    bytes: bn.write_binary(x, len)!
-    p -= len
-    loop i in 0..<len { buf[p + i] = bytes[i] }
-    if x.s == 1 && buf[p] & (U8{0x80}) != (U8{0}) {
-        if p - start < 1 { return Err(.BufTooSmall) }
+    bits: bn.bitlen(x)
+    size: (bits + 7) >> 3
+    padded: bits % 8 == 0
+    magnitude: bn.write_binary(x, size)!
+    ^n: write_raw_buffer(^buf, ^p, start, magnitude)!
+    if padded {
+        make_room(p, start, 1)!
         p -= 1
         buf[p] = U8{0}
-        len += 1
+        n += 1
     }
-    total: write_len_and_tag(^buf, ^p, start, len, ASN1_INTEGER)!
-    Ok(total)
+    n += write_len_and_tag(^buf, ^p, start, n, ASN1_INTEGER)!
+    Ok(n)
 }
 
-/// NULL (mbedtls_asn1_write_null).
+/// NULL (X.690 8.8): no content.
 write_null: fn(buf: ^[U8], p: ^Int, start: Int) -> Int ASN1Error! {
-    total: write_len_and_tag(^buf, ^p, start, 0, ASN1_NULL)!
-    Ok(total)
+    write_len_and_tag(^buf, ^p, start, 0, ASN1_NULL)!
 }
 
-/// An OBJECT IDENTIFIER from its encoded content (mbedtls_asn1_write_oid).
+/// An OBJECT IDENTIFIER whose content octets (X.690 8.19) are `oid`.
 write_oid: fn(buf: ^[U8], p: ^Int, start: Int, oid: [U8]) -> Int ASN1Error! {
-    len: write_raw_buffer(^buf, ^p, start, oid)!
-    total: write_len_and_tag(^buf, ^p, start, len, ASN1_OID)!
-    Ok(total)
+    ^n: write_raw_buffer(^buf, ^p, start, oid)!
+    n += write_len_and_tag(^buf, ^p, start, n, ASN1_OID)!
+    Ok(n)
 }
 
-/// An AlgorithmIdentifier around parameters of `par_len` bytes already
-/// written; with `has_par` and no parameters, a NULL is written for them
-/// (mbedtls_asn1_write_algorithm_identifier_ext).
+/// An AlgorithmIdentifier (RFC 5280 section 4.1.1.2) around parameters of
+/// `par_len` bytes the caller already wrote. With `has_par` and no
+/// parameter bytes it writes NULL parameters; without `has_par` the
+/// parameters are absent.
 write_algorithm_identifier_ext: fn(buf: ^[U8], p: ^Int, start: Int, oid: [U8], par_len: Int, has_par: Bool{true}) -> Int ASN1Error! {
-    ^len: 0
+    ^n: 0
     if has_par {
-        if par_len == 0 { len += write_null(^buf, ^p, start)! } else { len += par_len }
+        if par_len == 0 { n = write_null(^buf, ^p, start)! } else { n = par_len }
     }
-    len += write_oid(^buf, ^p, start, oid)!
-    total: write_len_and_tag(^buf, ^p, start, len, ASN1_CONSTRUCTED | ASN1_SEQUENCE)!
-    Ok(total)
+    n += write_oid(^buf, ^p, start, oid)!
+    n += write_len_and_tag(^buf, ^p, start, n, ASN1_CONSTRUCTED | ASN1_SEQUENCE)!
+    Ok(n)
 }
 
-/// An AlgorithmIdentifier with parameters (mbedtls_asn1_write_algorithm_identifier).
+/// An AlgorithmIdentifier with parameters (NULL when `par_len` is 0).
 write_algorithm_identifier: fn(buf: ^[U8], p: ^Int, start: Int, oid: [U8], par_len: Int) -> Int ASN1Error! {
-    total: write_algorithm_identifier_ext(^buf, ^p, start, oid, par_len)!
-    Ok(total)
+    write_algorithm_identifier_ext(^buf, ^p, start, oid, par_len, true)!
 }
 
-/// A BOOLEAN, true as 0xFF (mbedtls_asn1_write_bool).
+/// A BOOLEAN, TRUE written 0xFF (X.690 11.1).
 write_bool: fn(buf: ^[U8], p: ^Int, start: Int, value: Bool) -> Int ASN1Error! {
-    if p - start < 1 { return Err(.BufTooSmall) }
+    make_room(p, start, 1)!
     p -= 1
     buf[p] = if value { U8{0xFF} } else { U8{0} }
-    total: write_len_and_tag(^buf, ^p, start, 1, ASN1_BOOLEAN)!
-    Ok(total)
+    ^n: 1
+    n += write_len_and_tag(^buf, ^p, start, 1, ASN1_BOOLEAN)!
+    Ok(n)
 }
 
-/// An INTEGER or ENUMERATED of a 32-bit int. A negative value writes only
-/// its low byte, as mbedtls does.
+/// A non-negative Int as an INTEGER or ENUMERATED carrying `tag_id`, in the
+/// fewest two's-complement octets (X.690 8.3.2).
 write_tagged_int: fn(buf: ^[U8], p: ^Int, start: Int, value: Int, tag_id: Int) -> Int ASN1Error! {
-    ^len: 0
-    ^v: value
-    if p - start < 1 { return Err(.BufTooSmall) }
-    len += 1
-    p -= 1
-    buf[p] = U8{v & 0xFF}
-    v >>= 8
-    loop v > 0 {
-        if p - start < 1 { return Err(.BufTooSmall) }
-        len += 1
+    if value < 0 { return Err(.InvalidData) }
+    ^rest: value
+    ^n: 0
+    loop {
+        make_room(p, start, 1)!
         p -= 1
-        buf[p] = U8{v & 0xFF}
-        v >>= 8
+        buf[p] = U8{rest & 0xFF}
+        n += 1
+        rest = rest >> 8
+        if rest == 0 { break }
     }
-    if buf[p] & (U8{0x80}) != (U8{0}) {
-        if p - start < 1 { return Err(.BufTooSmall) }
+    if buf[p] >= (U8{0x80}) {
+        make_room(p, start, 1)!
         p -= 1
         buf[p] = U8{0}
-        len += 1
+        n += 1
     }
-    total: write_len_and_tag(^buf, ^p, start, len, tag_id)!
-    Ok(total)
+    n += write_len_and_tag(^buf, ^p, start, n, tag_id)!
+    Ok(n)
 }
 
-/// An INTEGER (mbedtls_asn1_write_int).
+/// A non-negative INTEGER.
 write_int: fn(buf: ^[U8], p: ^Int, start: Int, value: Int) -> Int ASN1Error! {
-    total: write_tagged_int(^buf, ^p, start, value, ASN1_INTEGER)!
-    Ok(total)
+    write_tagged_int(^buf, ^p, start, value, ASN1_INTEGER)!
 }
 
-/// An ENUMERATED (mbedtls_asn1_write_enum).
+/// A non-negative ENUMERATED.
 write_enum: fn(buf: ^[U8], p: ^Int, start: Int, value: Int) -> Int ASN1Error! {
-    total: write_tagged_int(^buf, ^p, start, value, ASN1_ENUMERATED)!
-    Ok(total)
+    write_tagged_int(^buf, ^p, start, value, ASN1_ENUMERATED)!
 }
 
-/// `text` under `tag_id` (mbedtls_asn1_write_tagged_string).
+/// `text` as the content of an item carrying `tag_id`.
 write_tagged_string: fn(buf: ^[U8], p: ^Int, start: Int, tag_id: Int, text: [U8]) -> Int ASN1Error! {
-    len: write_raw_buffer(^buf, ^p, start, text)!
-    total: write_len_and_tag(^buf, ^p, start, len, tag_id)!
-    Ok(total)
+    ^n: write_raw_buffer(^buf, ^p, start, text)!
+    n += write_len_and_tag(^buf, ^p, start, n, tag_id)!
+    Ok(n)
 }
 
-/// A UTF8String (mbedtls_asn1_write_utf8_string).
+/// A UTF8String.
 write_utf8_string: fn(buf: ^[U8], p: ^Int, start: Int, text: [U8]) -> Int ASN1Error! {
-    total: write_tagged_string(^buf, ^p, start, ASN1_UTF8_STRING, text)!
-    Ok(total)
+    write_tagged_string(^buf, ^p, start, ASN1_UTF8_STRING, text)!
 }
 
-/// A PrintableString (mbedtls_asn1_write_printable_string).
+/// A PrintableString.
 write_printable_string: fn(buf: ^[U8], p: ^Int, start: Int, text: [U8]) -> Int ASN1Error! {
-    total: write_tagged_string(^buf, ^p, start, ASN1_PRINTABLE_STRING, text)!
-    Ok(total)
+    write_tagged_string(^buf, ^p, start, ASN1_PRINTABLE_STRING, text)!
 }
 
-/// An IA5String (mbedtls_asn1_write_ia5_string).
+/// An IA5String.
 write_ia5_string: fn(buf: ^[U8], p: ^Int, start: Int, text: [U8]) -> Int ASN1Error! {
-    total: write_tagged_string(^buf, ^p, start, ASN1_IA5_STRING, text)!
-    Ok(total)
+    write_tagged_string(^buf, ^p, start, ASN1_IA5_STRING, text)!
 }
 
-/// A named BIT STRING of the first `bits` bits of `bytes`: trailing zero bits
-/// are dropped, as DER requires (mbedtls_asn1_write_named_bitstring).
+/// A BIT STRING holding a named bit list such as KeyUsage: the first `bits`
+/// bits of `bytes` with the trailing zero bits dropped (X.690 11.2.2).
 write_named_bitstring: fn(buf: ^[U8], p: ^Int, start: Int, bytes: [U8], bits: Int) -> Int ASN1Error! {
-    byte_len: (bits + 7) /% 8
-    unused_bits: byte_len * 8 - bits
-    ^n: bits
-    if n != 0 {
-        ^cur: byte_len - 1
-        ^shifted: bytes[cur] >> unused_bits
-        loop {
-            bit: shifted & U8{1}
-            shifted >>= 1
-            if bit != (U8{0}) { break }
-            n -= 1
-            if n == 0 { break }
-            if n %% 8 == 0 {
-                cur -= 1
-                shifted = bytes[cur]
-            }
-        }
+    ^kept: bits
+    loop kept > 0 {
+        last: bytes[(kept - 1) >> 3]
+        mask: U8{0x80 >> ((kept - 1) & 7)}
+        if last & mask != (U8{0}) { break }
+        kept -= 1
     }
-    total: write_bitstring(^buf, ^p, start, bytes, n)!
-    Ok(total)
+    write_bitstring(^buf, ^p, start, bytes, kept)!
 }
 
-/// A BIT STRING of the first `bits` bits of `bytes`, the unused bits of its
-/// last byte cleared (mbedtls_asn1_write_bitstring).
+/// A BIT STRING of the first `bits` bits of `bytes`: the unused-bits octet,
+/// then the octets with their unused bits written as zero (X.690 11.2.1).
 write_bitstring: fn(buf: ^[U8], p: ^Int, start: Int, bytes: [U8], bits: Int) -> Int ASN1Error! {
-    ^byte_len: (bits + 7) /% 8
-    unused_bits: byte_len * 8 - bits
-    if p < start || p - start < byte_len + 1 { return Err(.BufTooSmall) }
-    len: byte_len + 1
-    if byte_len > 0 {
-        byte_len -= 1
-        p -= 1
-        buf[p] = bytes[byte_len] &~ ((U8{1} << unused_bits) - U8{1})
-        p -= byte_len
-        loop i in 0..<byte_len { buf[p + i] = bytes[i] }
+    if bits < 0 { return Err(.InvalidData) }
+    count: (bits + 7) >> 3
+    if count > bytes.len() { return Err(.InvalidData) }
+    unused: count * 8 - bits
+    make_room(p, start, count + 1)!
+    p -= count
+    loop i in 0..<count { buf[p + i] = bytes[i] }
+    if unused > 0 {
+        keep: U8{(0xFF << unused) & 0xFF}
+        buf[p + count - 1] = buf[p + count - 1] & keep
     }
     p -= 1
-    buf[p] = U8{unused_bits}
-    total: write_len_and_tag(^buf, ^p, start, len, ASN1_BIT_STRING)!
-    Ok(total)
+    buf[p] = U8{unused}
+    ^n: count + 1
+    n += write_len_and_tag(^buf, ^p, start, n, ASN1_BIT_STRING)!
+    Ok(n)
 }
 
-/// An OCTET STRING (mbedtls_asn1_write_octet_string).
+/// An OCTET STRING.
 write_octet_string: fn(buf: ^[U8], p: ^Int, start: Int, bytes: [U8]) -> Int ASN1Error! {
-    len: write_raw_buffer(^buf, ^p, start, bytes)!
-    total: write_len_and_tag(^buf, ^p, start, len, ASN1_OCTET_STRING)!
-    Ok(total)
+    write_tagged_string(^buf, ^p, start, ASN1_OCTET_STRING, bytes)!
 }
 
-/// Set the value of the entry with OID `oid` to a copy of `val`, adding the
-/// entry at the head of `list` when there is none; the entry's index
-/// (mbedtls_asn1_store_named_data).
-store_named_data: fn(list: ^[NamedData], oid: [U8], val: [U8]) -> Int {
-    if find_named_data(list, oid) == .Val(at) {
-        list[at].val = val.copy()
-        return at
-    }
-    list.insert(0, NamedData{oid: oid.copy(), val_tag: 0, val: val.copy(), next_merged: false})
-    0
+// ---------------------------------------------------------------------------
+// Tests: the encodings X.690 gives as examples, and the DER rules.
+
+priv asn1_test_buf: fn() -> [U8] {
+    ^buf: [U8]{}
+    loop _ in 0..<32 { buf.push(U8{0}) }
+    buf
 }
 
-#Test("An INTEGER written backwards reads back to the same value and end") {
-    ^buf: cipher.zero_bytes(32)
+priv asn1_test_written: fn(buf: [U8], p: Int, count: Int) -> [U8] {
+    assert_eq(p, 32 - count)
+    buf[p..<32]
+}
+
+#Test("length octets take the short form below 128 and the fewest long-form octets above") {
+    ^buf: asn1_test_buf()
     ^p: 32
-    n: write_int(buf, p, 0, 0x1234) !! panic("write_int")
-    assert(n == 4 && p == 28)
-    v: get_int(buf, p, 32) !! panic("get_int")
-    assert(v == 0x1234 && p == 32)
+    n: write_len(^buf, ^p, 0, 127) !! panic("write: {err.debug()}")
+    assert_eq(asn1_test_written(buf, p, n), [U8]{0x7F})
+    p = 32
+    n1: write_len(^buf, ^p, 0, 128) !! panic("write: {err.debug()}")
+    assert_eq(asn1_test_written(buf, p, n1), [U8]{0x81, 0x80})
+    p = 32
+    n2: write_len(^buf, ^p, 0, 0x1234) !! panic("write: {err.debug()}")
+    assert_eq(asn1_test_written(buf, p, n2), [U8]{0x82, 0x12, 0x34})
+    ^at: 0
+    assert(get_len([U8]{0x80, 0x00}, ^at, 2) == .Err(.InvalidLength), "the indefinite form is refused")
+    at = 0
+    assert(get_len([U8]{0x85, 1, 2, 3, 4, 5}, ^at, 6) == .Err(.InvalidLength), "five length octets are refused")
+    at = 0
+    assert(get_len([U8]{0x03, 1, 2}, ^at, 3) == .Err(.OutOfData), "a content past the end is refused")
+    ^long: [U8]{0x82, 0x01, 0x00}
+    loop _ in 0..<256 { long.push(U8{7}) }
+    at = 0
+    assert_eq(get_len(long, ^at, long.len()) !! -1, 256)
+    assert_eq(at, 3)
+}
+
+#Test("INTEGERs are minimal two's complement and the readers keep their range") {
+    ^buf: asn1_test_buf()
+    ^p: 32
+    n0: write_int(^buf, ^p, 0, 0) !! panic("write: {err.debug()}")
+    assert_eq(asn1_test_written(buf, p, n0), [U8]{0x02, 0x01, 0x00})
+    p = 32
+    n1: write_int(^buf, ^p, 0, 127) !! panic("write: {err.debug()}")
+    assert_eq(asn1_test_written(buf, p, n1), [U8]{0x02, 0x01, 0x7F})
+    p = 32
+    n2: write_int(^buf, ^p, 0, 128) !! panic("write: {err.debug()}")
+    assert_eq(asn1_test_written(buf, p, n2), [U8]{0x02, 0x02, 0x00, 0x80})
+    p = 32
+    n3: write_int(^buf, ^p, 0, 256) !! panic("write: {err.debug()}")
+    assert_eq(asn1_test_written(buf, p, n3), [U8]{0x02, 0x02, 0x01, 0x00})
+    p = 32
+    n4: write_enum(^buf, ^p, 0, 2) !! panic("write: {err.debug()}")
+    assert_eq(asn1_test_written(buf, p, n4), [U8]{0x0A, 0x01, 0x02})
+    ^at: 0
+    assert_eq(get_int([U8]{0x02, 0x02, 0x00, 0x80}, ^at, 4) !! -1, 128)
+    at = 0
+    assert_eq(get_int([U8]{0x02, 0x04, 0x7F, 0xFF, 0xFF, 0xFF}, ^at, 6) !! -1, 0x7FFFFFFF)
+    at = 0
+    assert(get_int([U8]{0x02, 0x01, 0xFF}, ^at, 3) == .Err(.InvalidLength), "a negative INTEGER is refused")
+    at = 0
+    assert(get_int([U8]{0x02, 0x00}, ^at, 2) == .Err(.InvalidLength), "an empty INTEGER is refused")
+    at = 0
+    assert(get_int([U8]{0x02, 0x05, 0x00, 0x80, 0x00, 0x00, 0x00}, ^at, 7) == .Err(.InvalidLength), "2^31 is out of range")
+    at = 0
+    assert(get_int([U8]{0x0A, 0x01, 0x00}, ^at, 3) == .Err(.UnexpectedTag), "an ENUMERATED is not an INTEGER")
+    big: bn.read_binary([U8]{0x80, 0x01}) !! panic("read")
+    p = 32
+    n5: write_mpi(^buf, ^p, 0, big) !! panic("write: {err.debug()}")
+    assert_eq(asn1_test_written(buf, p, n5), [U8]{0x02, 0x03, 0x00, 0x80, 0x01})
+    zero: bn.read_binary([U8]{}) !! panic("read")
+    p = 32
+    n6: write_mpi(^buf, ^p, 0, zero) !! panic("write: {err.debug()}")
+    assert_eq(asn1_test_written(buf, p, n6), [U8]{0x02, 0x01, 0x00})
+    at = 0
+    back: get_mpi([U8]{0x02, 0x03, 0x00, 0x80, 0x01}, ^at, 5) !! panic("get_mpi")
+    assert_eq(bn.write_binary(back, 2) !! [U8]{}, [U8]{0x80, 0x01})
+}
+
+#Test("BIT STRING follows X.690 8.6.4.2 and DER drops a named list's trailing zero bits") {
+    ^buf: asn1_test_buf()
+    ^p: 32
+    n0: write_bitstring(^buf, ^p, 0, [U8]{0x0A, 0x3B, 0x5F, 0x29, 0x1C, 0xD7}, 44) !! panic("write: {err.debug()}")
+    assert_eq(asn1_test_written(buf, p, n0), [U8]{0x03, 0x07, 0x04, 0x0A, 0x3B, 0x5F, 0x29, 0x1C, 0xD0})
+    p = 32
+    n1: write_named_bitstring(^buf, ^p, 0, [U8]{0xA0, 0x00}, 16) !! panic("write: {err.debug()}")
+    assert_eq(asn1_test_written(buf, p, n1), [U8]{0x03, 0x02, 0x05, 0xA0})
+    p = 32
+    n2: write_named_bitstring(^buf, ^p, 0, [U8]{0x00}, 8) !! panic("write: {err.debug()}")
+    assert_eq(asn1_test_written(buf, p, n2), [U8]{0x03, 0x01, 0x00})
+    encoded: [U8]{0x03, 0x07, 0x04, 0x0A, 0x3B, 0x5F, 0x29, 0x1C, 0xD0}
+    ^at: 0
+    got: get_bitstring(encoded, ^at, encoded.len()) !! panic("get_bitstring")
+    assert_eq(got.len, 6)
+    assert_eq(got.unused_bits, 4)
+    assert_eq(got.p, 3)
+    at = 0
+    assert(get_bitstring([U8]{0x03, 0x01, 0x03}, ^at, 3) == .Err(.InvalidData), "unused bits with no octet are refused")
+    at = 0
+    assert(get_bitstring_null([U8]{0x03, 0x02, 0x01, 0x80}, ^at, 4) == .Err(.InvalidData), "a key's BIT STRING has no unused bits")
+}
+
+#Test("an AlgorithmIdentifier reads its parameters and writes NULL ones") {
+    oid: [U8]{0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b}
+    ^buf: asn1_test_buf()
+    ^p: 32
+    n0: write_algorithm_identifier(^buf, ^p, 0, oid, 0) !! panic("write: {err.debug()}")
+    with_null: asn1_test_written(buf, p, n0)
+    assert_eq(with_null, [U8]{0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b, 0x05, 0x00})
+    p = 32
+    n1: write_algorithm_identifier_ext(^buf, ^p, 0, oid, 0, false) !! panic("write: {err.debug()}")
+    without: asn1_test_written(buf, p, n1)
+    assert_eq(without, [U8]{0x30, 0x0b, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b})
+    ^at: 0
+    got: get_alg(with_null, ^at, with_null.len()) !! panic("get_alg")
+    assert(oid_is(oid, with_null, got.alg), "the OID is found")
+    assert_eq(got.params.tag_id, ASN1_NULL)
+    assert_eq(at, with_null.len())
+    at = 0
+    absent: get_alg(without, ^at, without.len()) !! panic("get_alg")
+    assert_eq(absent.params.p, -1)
+    at = 0
+    absent_oid: get_alg_null(without, ^at, without.len()) !! panic("absent parameters are accepted")
+    assert_eq(absent_oid.len, 9)
+}
+
+#Test("a SEQUENCE OF is walked entry by entry and keeps its tags") {
+    data: [U8]{0x30, 0x06, 0x06, 0x01, 0x2a, 0x06, 0x01, 0x2b}
+    ^at: 0
+    items: get_sequence_of(data, ^at, data.len(), ASN1_OID) !! panic("get_sequence_of")
+    assert_eq(items.len(), 2)
+    assert_eq(items[1].p, 7)
+    assert_eq(at, data.len())
+    at = 0
+    assert(get_sequence_of(data, ^at, data.len(), ASN1_INTEGER) == .Err(.UnexpectedTag), "an entry with another tag is refused")
+    short: [U8]{0x30, 0x03, 0x06, 0x01, 0x2a, 0x00}
+    at = 0
+    assert(get_sequence_of(short, ^at, short.len(), ASN1_OID) == .Err(.LengthMismatch), "the sequence must end with its container")
+}
+
+#Test("BOOLEAN, NULL, strings and the named data list") {
+    ^buf: asn1_test_buf()
+    ^p: 32
+    n0: write_bool(^buf, ^p, 0, true) !! panic("write: {err.debug()}")
+    assert_eq(asn1_test_written(buf, p, n0), [U8]{0x01, 0x01, 0xFF})
+    p = 32
+    n1: write_null(^buf, ^p, 0) !! panic("write: {err.debug()}")
+    assert_eq(asn1_test_written(buf, p, n1), [U8]{0x05, 0x00})
+    p = 32
+    n2: write_ia5_string(^buf, ^p, 0, "a@b".bytes()) !! panic("write: {err.debug()}")
+    assert_eq(asn1_test_written(buf, p, n2), [U8]{0x16, 0x03, 0x61, 0x40, 0x62})
+    ^at: 0
+    assert(!(get_bool([U8]{0x01, 0x01, 0x00}, ^at, 3) !! true), "0x00 is false")
+    ^tiny: [U8]{0}
+    ^q: 1
+    assert(write_int(^tiny, ^q, 0, 5) == .Err(.BufTooSmall), "a full buffer is refused")
+    ^list: [NamedData]{}
+    a: store_named_data(^list, [U8]{0x55, 0x04, 0x03}, "x".bytes())
+    b: store_named_data(^list, [U8]{0x55, 0x04, 0x06}, "y".bytes())
+    c: store_named_data(^list, [U8]{0x55, 0x04, 0x03}, "z".bytes())
+    assert_eq(a, c)
+    assert(a != b, "a new OID is a new entry")
+    assert_eq(list.len(), 2)
+    assert_eq(list[a].val, "z".bytes())
+    assert(find_named_data(list, [U8]{0x55, 0x04, 0x07}) == None, "an unknown OID is not found")
+    assert(is_string_tag(ASN1_PRINTABLE_STRING) && !is_string_tag(ASN1_OCTET_STRING), "only the character strings are strings")
 }

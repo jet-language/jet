@@ -9,7 +9,12 @@ package: {
     }
 }
 
-use game_rt: jet.runtime.rt
+use {
+    game_rt: jet.runtime.rt
+    // The tests build their scenes through the module's reserved
+    // `game.Scene.new`, which a program spells through its import.
+    game: core.game
+}
 
 // core.game — canonical scene/replay/backend handles.
 //
@@ -22,4 +27,26 @@ use game_rt: jet.runtime.rt
 // itself is the runtime's (jet.runtime.rt.game_run).
 run: fn(scene: GameScene, replay: GameReplay?{None}, backend: GameBackend?{None}, frames: Int?{None}) -> String {
     game_rt.game_run(scene, replay, backend, frames)
+}
+
+#Test("run plays three headless frames and lists what the scene holds") {
+    ^scene: game.Scene.new("probe")
+    scene.input.bind("jump", "Space")
+    transcript: run(scene)
+    assert_eq(transcript, "scene:probe\nbackend:headless/none/none\nreplay:<none>\nassets:none\ninput:jump=Space\ncomponents:none\nframe:0 input:none\nframe:1 input:none\nframe:2 input:none")
+}
+
+#Test("run stops at an explicit frame budget and closes with the transcript hash") {
+    scene: game.Scene.new("budget")
+    transcript: run(scene, frames: Val(2))
+    lines: transcript.split("\n").to_list()
+    assert_eq(lines.len(), 9)
+    assert_eq(lines[6], "frame:0 input:none")
+    assert_eq(lines[7], "frame:1 input:none")
+    assert(lines[8].starts_with("transcript_hash:"))
+    assert_eq(lines[8].bytes().len(), 32)
+    // The hash is a function of the scene and its frames, so a second run of
+    // the same scene and budget closes with the same line.
+    again: game.Scene.new("budget")
+    assert_eq(run(again, frames: Val(2)), transcript)
 }

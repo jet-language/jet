@@ -1,0 +1,149 @@
+// Private Core source part: the TLS 1.2 key derivation, bytes in and bytes
+// out: the PRF, the master secret (plain and extended), the key block of an
+// AEAD suite, and Finished.verify_data.
+//
+// Written for Jet from the specifications:
+// - TLS 1.2: RFC 5246 section 5 (the PRF and P_hash over HMAC), section
+//   6.3 (the key block), section 7.4.9 (Finished) and section 8.1 (the
+//   master secret).
+// - Extended master secret: RFC 7627 section 4 (the session hash) and
+//   section 5 (the derivation).
+// - AEAD suites: RFC 5288 section 3 and RFC 5289 section 3.2 (AES-GCM, a
+//   4-byte implicit nonce and the suite's PRF hash), RFC 7905 section 2
+//   (ChaCha20-Poly1305, a 12-byte implicit nonce).
+// - HMAC: RFC 2104 with SHA-256 or SHA-384 (FIPS 180-4).
+//
+// The handshake transcript is Schedule.jet's `Transcript`, selected with
+// the suite's PRF hash: TLS 1.2 hashes the same handshake messages, headers
+// included, for Finished and for the session hash.
+use {
+    core
+    hashes: __core_crypto_md
+    sched: __core_net_tls_schedule
+    wire: __core_net_tls_wire
+}
+
+/// Every TLS 1.2 master secret is 48 bytes (RFC 5246 section 8.1).
+MASTER_SECRET_LEN: 48
+
+/// Finished.verify_data is 12 bytes for every suite this engine runs
+/// (RFC 5246 section 7.4.9).
+VERIFY_DATA_LEN: 12
+
+/// PRF(secret, label, seed) = P_hash(secret, label || seed), its first
+/// `len` bytes (RFC 5246 section 5): A(0) = label || seed, A(i) =
+/// HMAC(secret, A(i-1)), and the output HMAC(secret, A(1) || label ||
+/// seed) || HMAC(secret, A(2) || label || seed) || ...
+prf: fn(md: hashes.Md, secret: [U8], label: String, seed: [U8], len: Int) -> [U8] {
+    key: hashes.hmac_key(md, secret)
+    ^labelled: label.bytes()
+    wire.put_bytes(^labelled, seed)
+    ^a: hashes.hmac_mac(key, labelled)
+    ^out: [U8]{}
+    loop out.len() < len {
+        ^inner: hashes.hash_clone(key.inner)
+        hashes.hash_update(^inner, a)
+        hashes.hash_update(^inner, labelled)
+        ^block: hashes.hmac_finish(key, ^inner)
+        take: if len - out.len() < block.len() { len - out.len() } else { block.len() }
+        loop i in 0..<take { out.push(block[i]) }
+        sched.wipe(^block)
+        next: hashes.hmac_mac(key, a)
+        sched.wipe(^a)
+        a = next
+    }
+    sched.wipe(^a)
+    out
+}
+
+/// master_secret = PRF(pre_master_secret, "master secret",
+/// ClientHello.random || ServerHello.random) (RFC 5246 section 8.1).
+master_secret: fn(md: hashes.Md, pre_master: [U8], client_random: [U8], server_random: [U8]) -> [U8] {
+    ^seed: client_random.copy()
+    wire.put_bytes(^seed, server_random)
+    prf(md, pre_master, "master secret", seed, MASTER_SECRET_LEN)
+}
+
+/// master_secret = PRF(pre_master_secret, "extended master secret",
+/// session_hash), where session_hash is the transcript hash through the
+/// ClientKeyExchange (RFC 7627 section 4).
+extended_master_secret: fn(md: hashes.Md, pre_master: [U8], session_hash: [U8]) -> [U8] {
+    prf(md, pre_master, "extended master secret", session_hash, MASTER_SECRET_LEN)
+}
+
+/// The traffic keys of an AEAD suite: no MAC keys (mac_key_length 0), each
+/// side's write key and its implicit nonce (RFC 5246 section 6.3).
+KeyBlock: struct {
+    client_key: [U8],
+    server_key: [U8],
+    client_iv: [U8],
+    server_iv: [U8],
+}
+
+/// key_block = PRF(master_secret, "key expansion", server_random ||
+/// client_random), cut into client_write_key, server_write_key,
+/// client_write_IV and server_write_IV.
+key_block: fn(md: hashes.Md, master: [U8], client_random: [U8], server_random: [U8], key_len: Int, iv_len: Int) -> KeyBlock {
+    ^seed: server_random.copy()
+    wire.put_bytes(^seed, client_random)
+    ^block: prf(md, master, "key expansion", seed, 2 * key_len + 2 * iv_len)
+    keys: KeyBlock{
+        client_key: block.slice(0, key_len),
+        server_key: block.slice(key_len, 2 * key_len),
+        client_iv: block.slice(2 * key_len, 2 * key_len + iv_len),
+        server_iv: block.slice(2 * key_len + iv_len, 2 * key_len + 2 * iv_len),
+    }
+    sched.wipe(^block)
+    keys
+}
+
+/// Zeroes every key of a key block once the record layer holds them.
+wipe_key_block: fn(keys: ^KeyBlock) {
+    sched.wipe(^keys.client_key)
+    sched.wipe(^keys.server_key)
+    sched.wipe(^keys.client_iv)
+    sched.wipe(^keys.server_iv)
+}
+
+/// verify_data = PRF(master_secret, finished_label,
+/// Hash(handshake_messages)), 12 bytes; the label is "client finished" or
+/// "server finished" for the side that sends it (RFC 5246 section 7.4.9).
+verify_data: fn(md: hashes.Md, master: [U8], client: Bool, transcript_hash: [U8]) -> [U8] {
+    label: if client { "client finished" } else { "server finished" }
+    prf(md, master, label, transcript_hash, VERIFY_DATA_LEN)
+}
+
+// ---- tests ------------------------------------------------------------------
+
+#Test("The PRF matches the published P_SHA256 and P_SHA384 test vectors") {
+    out: prf(hashes.Md.SHA256, wire.unhex("9bbe436ba940f017b17652849a71db35"), "test label", wire.unhex("a0ba9f936cda311827a6f796ffd5198c"), 100)
+    assert_eq(out, wire.unhex("e3f229ba727be17b8d122620557cd453c2aab21d07c3d495329b52d4e61edb5a6b301791e90d35c9c9a46b4e14baf9af0fa022f7077def17abfd3797c0564bab4fbc91666e9def9b97fce34f796789baa48082d122ee42c5a72e5a5110fff70187347b66"))
+    out384: prf(hashes.Md.SHA384, wire.unhex("b80b733d6ceefcdc71566ea48e5567df"), "test label", wire.unhex("cd665cf6a8447dd6ff8b27555edb7465"), 148)
+    assert_eq(out384, wire.unhex("7b0c18e9ced410ed1804f2cfa34a336a1c14dffb4900bb5fd7942107e81c83cde9ca0faa60be9fe34f82b1233c9146a0e534cb400fed2700884f9dc236f80edd8bfa961144c9e8d792eca722a7b32fc3d416d473ebc2c5fd4abfdad05d9184259b5bf8cd4d90fa0d31e2dec479e4f1a26066f2eea9a69236a3e52655c9e9aee691c8f3a26854308d5eaa3be85e0990703d73e56f"))
+    // A shorter output is a prefix of the longer one.
+    assert_eq(prf(hashes.Md.SHA256, wire.unhex("9bbe436ba940f017b17652849a71db35"), "test label", wire.unhex("a0ba9f936cda311827a6f796ffd5198c"), 7), out.slice(0, 7))
+}
+
+#Test("Master secrets, the key block and Finished follow their labels and seed orders") {
+    md: hashes.Md.SHA256
+    ^pre_master: [U8]{}
+    ^client_random: [U8]{}
+    ^server_random: [U8]{}
+    loop i in 0..<32 {
+        pre_master.push(U8{i})
+        client_random.push(U8{32 + i})
+        server_random.push(U8{64 + i})
+    }
+    master: master_secret(md, pre_master, client_random, server_random)
+    assert_eq(master, wire.unhex("518bc65fd30dabe86349152f98435c94d907b50c92a931c5a2f9e3a4d90f3439f2726c763fb1a40aec90b8bc60173f7c"))
+    assert_eq(master_secret(hashes.Md.SHA384, pre_master, client_random, server_random), wire.unhex("909490f0f47aee91bd8a00a8f1371a0f419ed788896cfaed9fb726fe7b9bce56af69b2924aebce67f95f8068856cc870"))
+    session_hash: hashes.hash(md, "handshake".bytes())
+    assert_eq(extended_master_secret(md, pre_master, session_hash), wire.unhex("7f4d93c007b440c188b5d4cdee6b98eae475bd534404fb92a96b2acb49fcf61efe152919e234c0390afb077711313fed"))
+    keys: key_block(md, master, client_random, server_random, 16, 4)
+    assert_eq(keys.client_key, wire.unhex("9052d2e0e4485b2e323effcbc8a47e08"))
+    assert_eq(keys.server_key, wire.unhex("39454ba1588ffbc35dccffd8fe8f67f3"))
+    assert_eq(keys.client_iv, wire.unhex("6aee3d73"))
+    assert_eq(keys.server_iv, wire.unhex("3b5a6abc"))
+    assert_eq(verify_data(md, master, true, session_hash), wire.unhex("d39d9c5fae9a6b7fd1f792ed"))
+    assert_eq(verify_data(md, master, false, session_hash), wire.unhex("e4a311fb3858bb95eb0462b3"))
+}

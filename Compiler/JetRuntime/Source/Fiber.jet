@@ -161,9 +161,7 @@ fiber_spin_yield: fn() {
         ^_: jet_rt_host_wait(I64{0}, I64{0}, I64{0})
         return
     }
-    #Unsafe("sched_yield retains no memory and yields this OS thread") {
-        ^_: host_syscall(I64{24}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
-    }
+    ^_: host_sys_sched_yield()
 }
 
 // A waker's half: exactly one wake readies a parked fiber (a ParkSlot's
@@ -557,9 +555,8 @@ fiber_new: fn(root: I64, pool: I64) -> I64 {
     ^bytes: reserved
     ^mapping: I64{-1}
     loop {
-        #Unsafe("a fresh private anonymous stack mapping, unreserved until touched") {
-            mapping = os_map_untracked_i64(I64{0}, bytes, I64{3}, I64{147490}, I64{-1}, I64{0})
-        }
+        // A fresh private anonymous stack mapping, unreserved until touched.
+        mapping = os_map_untracked_i64(I64{0}, bytes, I64{3}, I64{147490}, I64{-1}, I64{0})
         if (mapping >= I64{0} || bytes <= THREAD_STACK_FLOOR) { break }
         half: (bytes >> I64{1}) & I64{-4096}
         bytes = if (half > THREAD_STACK_FLOOR) { half } else { THREAD_STACK_FLOOR }
@@ -722,9 +719,8 @@ fiber_timer_disarm: fn(fiber: I64) {
     if (sync_load(wrapping(fiber + I64{72})) != I64{0}) { fiber_heap_remove(timers, fiber) }
     sync_thread_unlock(timers)
     loop sync_load(wrapping(fiber + (I64{136}))) != (I64{0}) {
-        #Unsafe("sched_yield retains no memory; the firing carrier clears the word right after its wake") {
-            ^_: host_syscall(I64{24}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
-        }
+        // The firing carrier clears the word right after its wake.
+        ^_: host_sys_sched_yield()
     }
     sync_store(wrapping(fiber + I64{88}), I64{0})
 }

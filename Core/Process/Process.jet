@@ -44,13 +44,27 @@ SignalSubscription: struct {
     id: Int,
     receiver: Receiver<ProcessSignal>,
 
-    // Ends the subscription: a signal no other subscription holds takes its
-    // earlier effect again, and `receiver` ends once its pending signals are read.
+    /// Ends the subscription: a signal no other subscription holds takes its
+    /// earlier effect again, and `receiver` ends once its pending signals are read.
+    ///
+    /// ```jet
+    /// taken: signals([ProcessSignal]{.Usr1}) !! panic("{err}")
+    /// taken.close()
+    /// ```
     close: fn(self) -[Exec]> { rt.signal_close(self.id) }
 }
 
-// Takes the signals of `kinds` until the subscription closes, as a shell
-// `trap` does, but as values a task receives.
+/// Takes the signals of `kinds` until the subscription closes, as a shell
+/// `trap` does, but as values a task receives.
+///
+/// ```jet
+/// taken: signals([ProcessSignal]{.Usr1}) !! panic("{err}")
+/// cmd(["kill", "-USR1", "{current_pid()}"]).run_checked() !! panic("{err}")
+/// got: taken.receiver.receive() !! panic("the signal receiver closed early")
+/// taken.close()
+/// signal_number(got) // => 10
+/// signals([ProcessSignal]{}) == .Err(.InvalidInput(_)) // => true
+/// ```
 signals: fn(kinds: [ProcessSignal]) -[Exec]> SignalSubscription IOError! {
     context: IOContext{operation: .Resolve, resource: Val("process.signals"), os_code: None, cause: None}
     if kinds.len() == 0 {
@@ -96,43 +110,113 @@ Sh: struct {
     priv argv: [String],
 
     impl Display {
+        /// The command's words joined by spaces.
+        ///
+        /// ```jet
+        /// command: Sh{git status --short}
+        /// text: "{command}"
+        /// text // => git status --short
+        /// ```
         display: fn(self) -> String { self.argv.join(" ") }
     }
 
     impl Debug {
+        /// The command's words joined by spaces, as `display` gives them.
+        ///
+        /// ```jet
+        /// command: Sh{git log -1}
+        /// text: command.debug()
+        /// text // => git log -1
+        /// ```
         debug: fn(^^self) -> String { self.argv.join(" ") }
     }
 
     impl Equatable {
+        /// Whether both commands have the same words.
+        ///
+        /// ```jet
+        /// first: Sh{echo hi}
+        /// same: first.equal(Sh{echo hi})
+        /// different: Sh{echo hi} == Sh{echo bye}
+        /// same // => true
+        /// different // => false
+        /// ```
         equal: fn(self, rhs: Sh) -> Bool { self.argv == rhs.argv }
     }
 
+    /// The command's argv: the program, then each argument.
+    ///
+    /// ```jet
+    /// message: "fix: a b"
+    /// words: Sh{git commit -m {message}}.args()
+    /// words.len() // => 4
+    /// words[3] // => fix: a b
+    /// ```
     args: fn(self) -> [String] { self.argv.copy() }
 
+    /// The command `text` splits into, as a shell splits and unquotes words,
+    /// without the literal's build-time checks.
+    ///
+    /// ```jet
+    /// #Unsafe("a doc example splits trusted text") {
+    ///     command: Sh.raw("echo 'a b' c")
+    ///     assert_eq(command.args(), [String]{"echo", "a b", "c"})
+    /// }
+    /// ```
     raw: fn(text: String) -> Sh { Sh{argv: sh_syntax.sh_raw_argv(text)} }
 
-    // The command with `items` appended, each one argv item (`"$@"`).
+    /// The command with `items` appended, each one argv item (`"$@"`).
+    ///
+    /// ```jet
+    /// command: Sh{printf %s,}.extend([String]{"a b", "c"})
+    /// command.args().len() // => 4
+    /// (command.text() !! "") // => a b,c,
+    /// ```
     extend: fn(self, items: [String]) -> Sh { Sh{argv: self.argv.concat(items)} }
 
-    // The command's ProcessSpec, for a run that sets a directory,
-    // environment, stdio or limit first.
+    /// The command's ProcessSpec, for a run that sets a directory,
+    /// environment, stdio or limit first.
+    ///
+    /// ```jet
+    /// receipt: Sh{pwd}.spec().cwd("/").run() !! panic("{err}")
+    /// lines: stdout_lines(receipt)
+    /// lines[0] // => /
+    /// ```
     spec: fn(self) -[Exec]> ProcessSpec { cmd(self.argv.copy()) }
 
-    // Runs with the terminal's stdin, stdout and stderr, as a shell runs a
-    // plain command line; its exit status as `exit_status` gives it.
+    /// Runs with the terminal's stdin, stdout and stderr, as a shell runs a
+    /// plain command line; its exit status as `exit_status` gives it.
+    ///
+    /// ```jet
+    /// script: "exit 3"
+    /// code: Sh{sh -c {script}}.status() !! -1
+    /// code // => 3
+    /// ```
     status: fn(self) -[Exec, Time.Wait]> Int IOError! {
         exit_status(self.spec().stdin(.Inherit).stdout(.Inherit).stderr(.Inherit).run()!)
     }
 
-    // Whether the command runs and exits 0; its stdout is discarded and its
-    // stderr passed through (`cmd >/dev/null`).
+    /// Whether the command runs and exits 0; its stdout is discarded and its
+    /// stderr passed through (`cmd >/dev/null`).
+    ///
+    /// ```jet
+    /// passed: Sh{true}.ok()
+    /// refused: Sh{false}.ok()
+    /// passed // => true
+    /// refused // => false
+    /// ```
     ok: fn(self) -[Exec, Time.Wait]> Bool {
         receipt: self.spec().stderr(.Inherit).run() !! return false
         receipt.success
     }
 
-    // The command's stdout without its trailing newlines, its stderr passed
-    // through, whatever its status (`$(cmd)`).
+    /// The command's stdout without its trailing newlines, its stderr passed
+    /// through, whatever its status (`$(cmd)`).
+    ///
+    /// ```jet
+    /// out: Sh{echo hello}.text() !! panic("{err}")
+    /// out // => hello
+    /// ```
     text: fn(self) -[Exec, Time.Wait]> String IOError! {
         output: self.spec().stderr(.Inherit).run()!.output
         bytes: output.bytes()
@@ -142,13 +226,25 @@ Sh: struct {
         String.from_bytes_lossy(bytes.slice(0, end))
     }
 
-    // The lines of the command's stdout, its stderr passed through, whatever
-    // its status.
+    /// The lines of the command's stdout, its stderr passed through, whatever
+    /// its status.
+    ///
+    /// ```jet
+    /// format: "%s\n"
+    /// rows: Sh{printf {format} a b}.lines() !! panic("{err}")
+    /// rows == [String]{"a", "b"} // => true
+    /// ```
     lines: fn(self) -[Exec, Time.Wait]> [String] IOError! {
         self.spec().stderr(.Inherit).run()!.output.lines()
     }
 
-    // The receipt of the command run with its stdout and stderr captured.
+    /// The receipt of the command run with its stdout and stderr captured.
+    ///
+    /// ```jet
+    /// script: "echo out; exit 4"
+    /// receipt: Sh{sh -c {script}}.run() !! panic("{err}")
+    /// receipt.code // => 4
+    /// ```
     run: fn(self) -[Exec, Time.Wait]> ProcessReceipt IOError! { self.spec().run()! }
 
     // A checked `Sh{…}` literal: the grammar splits and unquotes literal words at
@@ -160,10 +256,29 @@ Sh: struct {
         Slot: ShSlot,
         Shape: ShShape,
 
+        /// The offset of the `}` that closes a `Sh{…}` literal whose text
+        /// starts at `start`, skipping quoted and nested braces; None when it
+        /// never closes.
+        ///
+        /// ```jet
+        /// closed: Sh.scan_end("echo 'a}}' b}} rest", 0)
+        /// open: Sh.scan_end("echo a", 0)
+        /// closed == Val(11) // => true
+        /// open == None // => true
+        /// ```
         scan_end: fn(source: String, start: Int) -[]> Int? {
             sh_dsl_scan_end(source, start)
         }
 
+        /// The build-time argv plan of a `Sh{…}` literal's text, or the
+        /// errors that refuse it.
+        ///
+        /// ```jet
+        /// refused: (Sh.parse("ls | wc")!).errors.len() > 0
+        /// accepted: (Sh.parse("ls -l")!).errors.len() == 0
+        /// refused // => true
+        /// accepted // => true
+        /// ```
         parse: fn(raw: String) -[]> DSLParseResult<ShShape, ShSlot> {
             split: DSLSpan.split_holes(raw, true, false, true, false)
             tokens: sh_dsl_tokens(raw, split.hole_spans)
@@ -189,6 +304,14 @@ Sh: struct {
             DSLParseResult{shape: Val(shape), holes: holes, tokens: tokens, errors: [DSLError]{}}
         }
 
+        /// None when a hole of type `hole` may sit in `slot`, else why not.
+        ///
+        /// ```jet
+        /// word: Sh.accepts(ShSlot.Arg, Sh.reflect().identity)
+        /// program: Sh.accepts(ShSlot.Program, Sh.reflect().identity)
+        /// word == None // => true
+        /// program != None // => true
+        /// ```
         accepts: fn(slot: ShSlot, hole: Type) -[]> String? {
             if hole.kind == .List || hole.kind == .FixedList {
                 return Val("a list (`{hole.name}`) cannot sit in one `Sh` hole because `Sh` keeps each hole as one argv item without splitting; use `.extend(items)` instead")
@@ -199,8 +322,23 @@ Sh: struct {
             None
         }
 
+        /// A hole's value as the one argv text it becomes.
+        ///
+        /// ```jet
+        /// word: Sh.encode_hole(42, ShSlot.Arg)
+        /// word // => 42
+        /// ```
         encode_hole: fn<T: Display>(value: T, _slot: ShSlot) -[]> String { "{value}" }
 
+        /// The command a literal's plan makes with its holes' texts filled in.
+        ///
+        /// ```jet
+        /// shape: ShShape{texts: [String]{"echo", "a", "", "b"}, holes: [Int]{-1, -1, 0, -1}, word_counts: [Int]{1, 3}}
+        /// #Unsafe("a doc example fills a plan by hand") {
+        ///     built: Sh.build(shape, [String]{"MID"})
+        ///     assert_eq(built.args(), [String]{"echo", "aMIDb"})
+        /// }
+        /// ```
         build: fn(shape: ShShape, holes: [String]) -[]> Sh {
             ^argv: [String]{}
             ^at: 0
@@ -235,26 +373,29 @@ priv sh_dsl_scan_end: fn(source: String, start: Int) -[]> Int? {
             i += 2
             skip
         }
-        if b == 39 {
-            i += 1
-            loop i < n && (Int{bytes[i]}) != 39 { i += 1 }
-            if i < n { i += 1 }
-            skip
-        }
-        if b == 34 {
-            i += 1
-            loop i < n {
-                if (Int{bytes[i]}) == 92 && i + 1 < n {
-                    i += 2
-                    skip
-                }
-                if (Int{bytes[i]}) == 34 {
-                    i += 1
-                    break
-                }
+        if b == {
+            39 -> {
                 i += 1
+                loop i < n && (Int{bytes[i]}) != 39 { i += 1 }
+                if i < n { i += 1 }
+                skip
             }
-            skip
+            34 -> {
+                i += 1
+                loop i < n {
+                    if (Int{bytes[i]}) == 92 && i + 1 < n {
+                        i += 2
+                        skip
+                    }
+                    if (Int{bytes[i]}) == 34 {
+                        i += 1
+                        break
+                    }
+                    i += 1
+                }
+                skip
+            }
+            else -> {}
         }
         if b == 123 { depth += 1
         } else if b == 125 {
@@ -287,37 +428,40 @@ priv sh_dsl_tokens: fn(raw: String, holes: [DSLSpan]) -[]> [DSLToken] {
             skip
         }
         b: Int{bytes[i]}
-        if b == 32 || b == 9 || b == 10 || b == 13 {
-            i += 1
-            skip
-        }
-        if b == 39 {
-            start: i
-            i += 1
-            loop i < n && (Int{bytes[i]}) != 39 { i += 1 }
-            if i < n { i += 1 }
-            tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 7})
-            first_word = false
-            skip
-        }
-        if b == 34 {
-            start: i
-            i += 1
-            loop i < n {
-                if sh_dsl_in_hole(i, holes) > i { break }
-                if (Int{bytes[i]}) == 92 && i + 1 < n {
-                    i += 2
-                    skip
-                }
-                if (Int{bytes[i]}) == 34 {
-                    i += 1
-                    break
-                }
+        if b == {
+            32 | 9 | 10 | 13 -> {
                 i += 1
+                skip
             }
-            tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 7})
-            first_word = false
-            skip
+            39 -> {
+                start: i
+                i += 1
+                loop i < n && (Int{bytes[i]}) != 39 { i += 1 }
+                if i < n { i += 1 }
+                tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 7})
+                first_word = false
+                skip
+            }
+            34 -> {
+                start: i
+                i += 1
+                loop i < n {
+                    if sh_dsl_in_hole(i, holes) > i { break }
+                    if (Int{bytes[i]}) == 92 && i + 1 < n {
+                        i += 2
+                        skip
+                    }
+                    if (Int{bytes[i]}) == 34 {
+                        i += 1
+                        break
+                    }
+                    i += 1
+                }
+                tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 7})
+                first_word = false
+                skip
+            }
+            else -> {}
         }
         start: i
         loop i < n {
@@ -341,8 +485,23 @@ priv sh_dsl_tokens: fn(raw: String, holes: [DSLSpan]) -[]> [DSLToken] {
     tokens
 }
 
+/// This program's command-line arguments, without the program itself.
+///
+/// ```jet
+/// count: args().len()
+/// count >= 0 // => true
+/// ```
 args: fn() -[Exec.Args]> [String] { args_from_argv(rt.argv()) }
 
+/// `Ok` when `receipt` succeeded, else an `IOError` that names its exit
+/// code, signal or timeout and the last lines of its stderr.
+///
+/// ```jet
+/// passed: Sh{true}.run() !! panic("{err}")
+/// refused: Sh{false}.run() !! panic("{err}")
+/// check(passed) !! panic("{err}")
+/// check(refused) == .Err(_) // => true
+/// ```
 check: fn(receipt: ProcessReceipt) IOError! {
     if receipt.success { return Ok() }
     limit_hit: receipt.limit_hit
@@ -397,6 +556,12 @@ priv stderr_tail: fn(errors: String) -> String {
     kept.join("\n")
 }
 
+/// Runs `spec` with `text` as its stdin, then checks it as `check` does.
+///
+/// ```jet
+/// stdin_text(cmd(["cat"]), "hello") !! panic("{err}")
+/// stdin_text(cmd(["sh", "-c", "cat; exit 1"]), "x") == .Err(_) // => true
+/// ```
 stdin_text: fn(spec: ProcessSpec, text: String) -[Exec, Time.Wait]> IOError! {
     child: spec.copy().stdin(.Stream).spawn()!
     child.stdin.write_bytes(text.bytes())!
@@ -405,25 +570,53 @@ stdin_text: fn(spec: ProcessSpec, text: String) -[Exec, Time.Wait]> IOError! {
     check(receipt)!
 }
 
+/// Runs `spec` and gives its exit code and its stdout and stderr together,
+/// as `combined_output` joins them.
+///
+/// ```jet
+/// result: getstatusoutput(cmd(["sh", "-c", "echo out; echo err >&2; exit 2"])) !! panic("{err}")
+/// result.status // => 2
+/// result.output.contains("err") // => true
+/// ```
 getstatusoutput: fn(spec: ProcessSpec) -[Exec, Time.Wait]> {status: Int, output: String} IOError! {
     receipt: spec.run()!
     {status: receipt.code, output: combined_output(receipt)}
 }
 
+/// A spec that runs `line` with the host shell: `sh -c`, or `cmd /C` on
+/// Windows.
+///
+/// ```jet
+/// receipt: shell("echo $((6 * 7))").run() !! panic("{err}")
+/// lines: stdout_lines(receipt)
+/// lines[0] // => 42
+/// ```
 shell: fn(line: String) -[Exec, Env]> ProcessSpec {
     if core.sys.family() == "windows" { return cmd([String]{"cmd", "/C", line}) }
     cmd([String]{"sh", "-c", line})
 }
 
+/// A copy of `spec` with `extra` appended as one argument.
+///
+/// ```jet
+/// receipt: arg(cmd(["printf", "%s"]), "hi").run() !! panic("{err}")
+/// receipt.output // => hi
+/// ```
 arg: fn(spec: ProcessSpec, extra: String) -> ProcessSpec { spec.copy().arg(extra) }
 
+/// A copy of `spec` with each of `extra` appended as one argument.
+///
+/// ```jet
+/// receipt: args_extend(cmd(["printf", "%s,"]), [String]{"a", "b"}).run() !! panic("{err}")
+/// receipt.output // => a,b,
+/// ```
 args_extend: fn(spec: ProcessSpec, extra: [String]) -> ProcessSpec {
     spec.copy().args_extend(extra)
 }
 
 cmd: fn(argv: [String]) -[Exec]> ProcessSpec {
     fields: default_fields(argv)
-    terminal: fields.terminal ?? TerminalPolicy{size: TerminalSize{cols: 0, rows: 0}, mode: .Cooked}
+    terminal: fields.terminal.copy() ?? TerminalPolicy{size: TerminalSize{cols: 0, rows: 0}, mode: .Cooked}
     has_stdin: if fields.stdin == .Val(_) { true } else { false }
     has_terminal: if fields.terminal == .Val(_) { true } else { false }
     #Unsafe("transfer a fully initialized Jet process plan into the temporary native ProcessSpec carrier; paired environment columns have equal length") {
@@ -458,14 +651,37 @@ cmd: fn(argv: [String]) -[Exec]> ProcessSpec {
     }
 }
 
+/// This process's ID.
+///
+/// ```jet
+/// current_pid() == core.sys.getpid() // => true
+/// ```
 current_pid: fn() -[Env]> Int { core.sys.getpid() }
 
+/// A copy of `spec` that runs in the directory `path`.
+///
+/// ```jet
+/// receipt: cwd(cmd(["sh", "-c", "printf %s \"$PWD\""]), "/").run() !! panic("{err}")
+/// receipt.output // => /
+/// ```
 cwd: fn(spec: ProcessSpec, path: String) -> ProcessSpec { spec.copy().cwd(path) }
 
+/// A copy of `spec` whose child sees `key` set to `value`.
+///
+/// ```jet
+/// receipt: env(cmd(["sh", "-c", "printf %s \"$GREETING\""]), "GREETING", "hi").run() !! panic("{err}")
+/// receipt.output // => hi
+/// ```
 env: fn(spec: ProcessSpec, key: String, value: String) -> ProcessSpec {
     spec.copy().env(key, value)
 }
 
+/// The environment variable `name`, None when it is unset.
+///
+/// ```jet
+/// core.sys.set("JET_DOCTEST_ENV_GET", "on") !! panic("{err}")
+/// env_get("JET_DOCTEST_ENV_GET") == Val("on") // => true
+/// ```
 env_get: fn(name: String) -[Env]> String? { core.sys.get(name) }
 
 // Generated by Tools/Agent/RuntimeGenerators.jet from Compiler/JetFoundation/Source/Registry/ExitCodes.jet; do not edit.
@@ -553,6 +769,15 @@ on_signal: fn(signal: ProcessSignal) -[Exec]> {
     }
 }
 
+/// Runs `steps` as a shell pipeline, each one's stdout into the next one's
+/// stdin, and gives the last one's receipt.
+///
+/// ```jet
+/// receipt: pipeline([ProcessSpec]{cmd(["printf", "b\na\n"]), cmd(["sort"])}) !! panic("{err}")
+/// lines: stdout_lines(receipt)
+/// lines == [String]{"a", "b"} // => true
+/// pipeline([ProcessSpec]{}) == .Err(.InvalidInput(_)) // => true
+/// ```
 pipeline: fn(steps: [ProcessSpec]) -[Exec, Time.Wait]> ProcessReceipt IOError! {
     if steps.len() == 0 {
         return Err(
@@ -569,13 +794,28 @@ pipeline: fn(steps: [ProcessSpec]) -[Exec, Time.Wait]> ProcessReceipt IOError! {
     rt.pipeline(steps)!
 }
 
+/// Runs `spec` and gives its receipt, as `spec.run()` does.
+///
+/// ```jet
+/// receipt: run_spec(cmd(["printf", "%s", "hi"])) !! panic("{err}")
+/// receipt.output // => hi
+/// ```
 run_spec: fn(spec: ProcessSpec) -[Exec, Time.Wait]> ProcessReceipt IOError! { spec.run()! }
 
-// A bounded worker pool. At most `jobs` specs run at once
-// in one task group, and the results keep input order. A nonzero exit is an Ok
-// receipt (the caller checks `.success`); a spec that cannot start is an Err in
-// its own slot, so one bad spec never hides the others. Every child but a
-// detached one is marked to die with this process (Linux PR_SET_PDEATHSIG).
+/// A bounded worker pool. At most `jobs` specs run at once
+/// in one task group, and the results keep input order. A nonzero exit is an Ok
+/// receipt (the caller checks `.success`); a spec that cannot start is an Err in
+/// its own slot, so one bad spec never hides the others. Every child but a
+/// detached one is marked to die with this process (Linux PR_SET_PDEATHSIG).
+///
+/// ```jet
+/// results: run_all([ProcessSpec]{cmd(["true"]), cmd(["false"])}, 2) !! panic("{err}")
+/// ^passed: 0
+/// loop result in results { if (result !! panic("{err}")).success { passed += 1 } }
+/// results.len() // => 2
+/// passed // => 1
+/// run_all([ProcessSpec]{}, 0) == .Err(.InvalidInput(_)) // => true
+/// ```
 run_all: fn(specs: [ProcessSpec], jobs: Int) -[Exec, Time.Wait]> [ProcessReceipt IOError!] IOError! {
     if jobs < 1 {
         return Err(
@@ -596,7 +836,7 @@ run_all: fn(specs: [ProcessSpec], jobs: Int) -[Exec, Time.Wait]> [ProcessReceipt
             outcome: handle.join() !! {receipt: None, error: Val(run_all_canceled())}
             if outcome.receipt == {
                 .Val(receipt) -> { results.push(Ok(receipt)) }
-                .None -> results.push(Err(outcome.error ?? run_all_canceled()))
+                .None -> results.push(Err(outcome.error.copy() ?? run_all_canceled()))
             }
         }
     }
@@ -711,6 +951,12 @@ priv TerminalFactTypo: struct {
 TerminalFactSet: struct {
     priv facts: Set<String>,
 
+    /// Whether the launch supports the fact `key`.
+    ///
+    /// ```jet
+    /// facts: cmd(["true"]).abilities()
+    /// facts.has("terminal") // => true
+    /// ```
     #TerminalFactKey has: fn(self, key: String) -> Bool { self.facts.has(key) }
 }
 
@@ -750,82 +996,260 @@ priv KeepOpenArity: struct {
 // each launch step reads the spec directly.
 impl ProcessSpec {
     /// Sets the child's working directory.
+    ///
+    /// ```jet
+    /// receipt: cmd(["sh", "-c", "printf %s \"$PWD\""]).cwd("/").run() !! panic("{err}")
+    /// receipt.output // => /
+    /// ```
     cwd: fn(^^self, path: String) -> ProcessSpec { rt.spec_cwd(self, path) }
 
     /// Appends one argument to the child's command vector.
+    ///
+    /// ```jet
+    /// spec: cmd(["printf", "%s"])
+    /// receipt: spec.arg("hi").run() !! panic("{err}")
+    /// receipt.output // => hi
+    /// ```
     arg: fn(^^self, extra: String) -> ProcessSpec { rt.spec_arg(self, extra) }
 
     /// Appends each argument in `extra` to the child's command vector.
+    ///
+    /// ```jet
+    /// spec: cmd(["printf", "%s,"])
+    /// receipt: spec.args_extend([String]{"a", "b"}).run() !! panic("{err}")
+    /// receipt.output // => a,b,
+    /// ```
     args_extend: fn(^^self, extra: [String]) -> ProcessSpec {
         rt.spec_args_extend(self, extra)
     }
 
     /// Sets environment variable `name` to `value` for the child.
+    ///
+    /// ```jet
+    /// spec: cmd(["sh", "-c", "printf %s \"$GREETING\""])
+    /// receipt: spec.env("GREETING", "hi").run() !! panic("{err}")
+    /// receipt.output // => hi
+    /// ```
     env: fn(^^self, name: String, value: String) -> ProcessSpec {
         rt.spec_env(self, name, value)
     }
 
     /// Removes environment variable `name` from the child's environment.
+    ///
+    /// ```jet
+    /// core.sys.set("JET_DOCTEST_GONE", "here") !! panic("{err}")
+    /// spec: cmd(["sh", "-c", "printf %s \"${{JET_DOCTEST_GONE-unset}}\""])
+    /// receipt: spec.env_remove("JET_DOCTEST_GONE").run() !! panic("{err}")
+    /// receipt.output // => unset
+    /// ```
     env_remove: fn(^^self, name: String) -> ProcessSpec { rt.spec_env_remove(self, name) }
 
     /// Clears all inherited environment variables for the child.
+    ///
+    /// ```jet
+    /// spec: cmd(["/bin/sh", "-c", "printf %s \"${{HOME-unset}}\""])
+    /// receipt: spec.env_clear().run() !! panic("{err}")
+    /// receipt.output // => unset
+    /// ```
     env_clear: fn(^^self) -> ProcessSpec { rt.spec_env_clear(self) }
 
     /// Limits captured stdout and stderr bytes at `limit`.
+    ///
+    /// ```jet
+    /// spec: cmd(["printf", "%s", "hello"])
+    /// receipt: spec.output_limit(1 << 20).run() !! panic("{err}")
+    /// receipt.output // => hello
+    /// ```
     output_limit: fn(^^self, limit: Int) -> ProcessSpec { rt.spec_output_limit(self, limit) }
 
     /// Limits the child's address space at `limit` bytes.
+    ///
+    /// ```jet
+    /// spec: cmd(["printf", "%s", "ok"])
+    /// receipt: spec.memory_limit(1 << 30).run() !! panic("{err}")
+    /// receipt.output // => ok
+    /// ```
     memory_limit: fn(^^self, limit: Int) -> ProcessSpec { rt.spec_memory_limit(self, limit) }
 
-    /// Runs the child and its descendants in a memory scope capped at `bytes`.
-    memory_scope: fn(^^self, bytes: Int) -> ProcessSpec { rt.spec_memory_scope(self, bytes) }
+    /// Runs the child and its descendants in a cgroup v2 memory scope of their
+    /// own: capped at `bytes` (memory.max), throttled from `high` bytes
+    /// (memory.high) when given, allowed `swap` bytes of swap (memory.swap.max),
+    /// and killed together when the cap is overrun (memory.oom.group). A host
+    /// with no writable cgroup v2 parent with the memory controller refuses
+    /// with `.Unsupported`.
+    ///
+    /// ```jet
+    /// spec: cmd(["true"])
+    /// scoped: spec.memory_scope(1 << 30, high: 1 << 29)
+    /// scoped.plan() == .Err(.InvalidInput(_)) // => true
+    /// ```
+    memory_scope: fn(^^self, bytes: Int, /, *, high: Int?{None}, swap: Int{0}) -> ProcessSpec {
+        rt.spec_memory_scope(self, bytes, high != None, high ?? 0, swap)
+    }
 
     /// Limits the child's open file descriptors at `limit`.
+    ///
+    /// ```jet
+    /// spec: cmd(["sh", "-c", "ulimit -n"])
+    /// receipt: spec.open_file_limit(64).run() !! panic("{err}")
+    /// lines: stdout_lines(receipt)
+    /// lines[0] // => 64
+    /// ```
     open_file_limit: fn(^^self, limit: Int) -> ProcessSpec {
         rt.spec_open_file_limit(self, limit)
     }
 
     /// Pins the child to the listed CPU indices.
+    ///
+    /// ```jet
+    /// spec: cmd(["printf", "%s", "ok"])
+    /// receipt: spec.cpu_affinity([Int]{0}).run() !! panic("{err}")
+    /// receipt.output // => ok
+    /// ```
     cpu_affinity: fn(^^self, cpus: [Int]) -> ProcessSpec { rt.spec_cpu_affinity(self, cpus) }
 
     /// Sets the child's best-effort I/O scheduling priority level.
+    ///
+    /// ```jet
+    /// spec: cmd(["printf", "%s", "ok"])
+    /// receipt: spec.io_priority(4).run() !! panic("{err}")
+    /// receipt.output // => ok
+    /// ```
     io_priority: fn(^^self, level: Int) -> ProcessSpec { rt.spec_io_priority(self, level) }
 
     /// Places the child in the idle I/O scheduling class.
+    ///
+    /// ```jet
+    /// spec: cmd(["printf", "%s", "ok"])
+    /// receipt: spec.io_idle().run() !! panic("{err}")
+    /// receipt.output // => ok
+    /// ```
     io_idle: fn(^^self) -> ProcessSpec { rt.spec_io_idle(self) }
 
+    /// Runs the child in new Linux user and mount namespaces (and a network
+    /// namespace with only its loopback, up, unless `host_network`), set up in
+    /// the child before it execs in place: the child is the process the spec
+    /// starts. `ids` maps the caller's uid and gid to 0 (`.Root`) or to
+    /// themselves (`.Caller`). A host without the namespaces, or one that
+    /// refuses them to this process, refuses with `.Unsupported`.
+    ///
+    /// ```jet
+    /// spec: cmd(["true"])
+    /// isolated: spec.isolate(ids: .Caller)
+    /// isolated.plan() == .Err(.InvalidInput(_)) // => true
+    /// ```
+    isolate: fn(^^self, *, ids: IsolationIds{.Root}, host_network: Bool{false}) -> ProcessSpec {
+        rt.spec_isolate(self, ids == .Caller, host_network)
+    }
+
+    /// Bind-mounts `source` onto `target` in the child's own mount namespace
+    /// before it execs, so only the child sees it; needs `isolate()`. Binds
+    /// are made in the order given, and relative paths name the context
+    /// directory's entries.
+    ///
+    /// ```jet
+    /// spec: cmd(["true"])
+    /// bound: spec.bind("/tmp", "/mnt")
+    /// bound.run() == .Err(.InvalidInput(_)) // => true
+    /// ```
+    bind: fn(^^self, source: String, target: String) -> ProcessSpec { rt.spec_bind(self, source, target) }
+
     /// Runs the child detached from this process.
+    ///
+    /// ```jet
+    /// spec: cmd(["sh", "-c", "printf out"])
+    /// receipt: spec.detached().run() !! panic("{err}")
+    /// receipt.output == "" // => true
+    /// ```
     detached: fn(^^self) -> ProcessSpec { rt.spec_detached(self) }
 
     /// Runs the child attached to a pseudo-terminal, using portable defaults
     /// when `policy` is `None`.
+    ///
+    /// ```jet
+    /// spec: cmd(["sh", "-c", "test -t 0 && printf tty"])
+    /// receipt: spec.terminal().run() !! panic("{err}")
+    /// receipt.output.contains("tty") // => true
+    /// ```
     terminal: fn(^^self, policy: TerminalPolicy?{None}) -> ProcessSpec {
         if policy == .Val(configured) { return rt.spec_terminal_with_policy(self, configured) }
         rt.spec_terminal(self)
     }
 
     /// Delegates an authority policy to the child launch plan.
+    ///
+    /// ```jet
+    /// spec: cmd(["printf", "x"])
+    /// bound: spec.under(Authority.from_rights(["Net(\"example.com\")"]))
+    /// bound.plan() == .Err(_) // => true
+    /// ```
     under: fn(^^self, authority: Authority) -> ProcessSpec { rt.spec_under(self, authority) }
 
     /// Passes `handle` to the child process open at `at`, or at its own
     /// descriptor number when `at` is omitted.
+    ///
+    /// ```jet
+    /// dir: files.mkdtemp("process-") !! panic("{err}")
+    /// files.write("{dir}/marker.txt", "held") !! panic("{err}")
+    /// directory: files.open_directory(dir) !! panic("{err}")
+    /// spec: cmd(["sh", "-c", "cat /proc/self/fd/9/marker.txt"])
+    /// receipt: spec.keep_open(directory, at: 9).run() !! panic("{err}")
+    /// files.remove_all(dir).drop("the example's folder is scratch")
+    /// receipt.output // => held
+    /// ```
     #KeepOpenArgs keep_open: fn(^^self, handle: ^^files.Directory | files.FileLock | files.FileReader | files.FileWriter, *, at: Int?{None}) -[FS]> ProcessSpec {
         files.keep_open_spec(self, handle, at)
     }
 
     /// Configures the child's standard input stream mode.
+    ///
+    /// ```jet
+    /// spec: cmd(["cat"])
+    /// child: spec.stdin(.Stream).spawn() !! panic("{err}")
+    /// send: fn(input: ProcessStdin) -[Exec]> {
+    ///     input.write("hi") !! panic("{err}")
+    ///     input.close()
+    /// }
+    /// send(child.stdin)
+    /// receipt: child.wait() !! panic("{err}")
+    /// receipt.output // => hi
+    /// ```
     stdin: fn(^^self, mode: ProcessStreamMode) -> ProcessSpec { rt.spec_stdin(self, mode) }
 
     /// Configures the child's standard output stream mode.
+    ///
+    /// ```jet
+    /// spec: cmd(["printf", "%s", "hi"])
+    /// receipt: spec.stdout(.Capture).run() !! panic("{err}")
+    /// receipt.output // => hi
+    /// ```
     stdout: fn(^^self, mode: ProcessStreamMode) -> ProcessSpec { rt.spec_stdout(self, mode) }
 
     /// Configures the child's standard error stream mode.
+    ///
+    /// ```jet
+    /// spec: cmd(["sh", "-c", "printf err >&2"])
+    /// receipt: spec.stderr(.Stdout).run() !! panic("{err}")
+    /// receipt.output // => err
+    /// ```
     stderr: fn(^^self, mode: ProcessStreamMode) -> ProcessSpec { rt.spec_stderr(self, mode) }
 
     /// Limits the child's wall-clock run time at `limit`.
+    ///
+    /// ```jet
+    /// spec: cmd(["sleep", "10"])
+    /// receipt: spec.timeout(1s).run() !! panic("{err}")
+    /// receipt.timed_out // => true
+    /// ```
     timeout: fn(^^self, limit: Duration) -> ProcessSpec { rt.spec_timeout(self, limit.ns) }
 
     /// Limits the child's CPU time at `limit`.
+    ///
+    /// ```jet
+    /// spec: cmd(["printf", "%s", "ok"])
+    /// receipt: spec.cpu_time_limit(1s).run() !! panic("{err}")
+    /// receipt.output // => ok
+    /// ```
     cpu_time_limit: fn(^^self, limit: Duration) -> ProcessSpec {
         rt.spec_cpu_time_limit(self, limit.ns)
     }
@@ -840,15 +1264,41 @@ impl ProcessSpec {
     plan: fn(self) -> ProcessPlan IOError! { rt.spec_plan(self)! }
 
     /// The open keyed report of what a terminal-backed launch can use.
+    ///
+    /// ```jet
+    /// spec: cmd(["true"]).terminal()
+    /// facts: spec.abilities()
+    /// facts.has("resize") // => true
+    /// ```
     abilities: fn(self) -> TerminalFactSet { TerminalFactSet{facts: __spec_abilities(self)} }
 
     /// Runs the child, waits for it and answers its receipt.
+    ///
+    /// ```jet
+    /// receipt: cmd(["sh", "-c", "echo out; exit 4"]).run() !! panic("{err}")
+    /// receipt.code // => 4
+    /// ```
     run: fn(self) -[Exec]> ProcessReceipt IOError! { rt.spec_run(self)! }
 
     /// Runs the child and waits for it; a failed exit is an `IOError`.
+    ///
+    /// ```jet
+    /// spec: cmd(["printf", "%s", "ok"])
+    /// receipt: spec.run_checked() !! panic("{err}")
+    /// refused: cmd(["false"])
+    /// receipt.output // => ok
+    /// refused.run_checked() == .Err(_) // => true
+    /// ```
     run_checked: fn(self) -[Exec]> ProcessReceipt IOError! { rt.spec_run_checked(self)! }
 
     /// Starts the child and answers it for incremental interaction.
+    ///
+    /// ```jet
+    /// spec: cmd(["printf", "%s", "hi"])
+    /// child: spec.spawn() !! panic("{err}")
+    /// receipt: child.wait() !! panic("{err}")
+    /// receipt.output // => hi
+    /// ```
     spawn: fn(self) -[Exec]> ProcessChild IOError! { rt.spec_spawn(self)! }
 }
 
@@ -856,46 +1306,150 @@ impl ProcessSpec {
 // an Exec step.
 impl ProcessChild {
     /// The child's operating-system process id.
+    ///
+    /// ```jet
+    /// child: cmd(["true"]).spawn() !! panic("{err}")
+    /// pid: child.id()
+    /// _: child.wait() !! panic("{err}")
+    /// pid > 0 // => true
+    /// ```
     id: fn(self) -> Int { rt.child_id(self) }
 
     /// Waits for the child to exit and answers its receipt.
+    ///
+    /// ```jet
+    /// child: cmd(["sh", "-c", "exit 5"]).spawn() !! panic("{err}")
+    /// receipt: child.wait() !! panic("{err}")
+    /// receipt.code // => 5
+    /// ```
     wait: fn(self) -[Exec]> ProcessReceipt IOError! { rt.child_wait(self)! }
 
     /// Whether the child has exited, without waiting for it.
+    ///
+    /// ```jet
+    /// child: cmd(["sleep", "10"]).spawn() !! panic("{err}")
+    /// running: child.exited() !! true
+    /// child.kill() !! panic("{err}")
+    /// _: child.wait() !! panic("{err}")
+    /// running // => false
+    /// ```
     exited: fn(self) -[Exec]> Bool IOError! { rt.child_exited(self)! }
 
     /// Stops the child at once (SIGKILL).
+    ///
+    /// ```jet
+    /// child: cmd(["sleep", "10"]).spawn() !! panic("{err}")
+    /// child.kill() !! panic("{err}")
+    /// receipt: child.wait() !! panic("{err}")
+    /// exit_status(receipt) // => 137
+    /// ```
     kill: fn(self) -[Exec]> IOError! { rt.child_kill(self)! }
 
     /// Asks the child to stop (SIGTERM).
+    ///
+    /// ```jet
+    /// child: cmd(["sleep", "10"]).spawn() !! panic("{err}")
+    /// child.terminate() !! panic("{err}")
+    /// receipt: child.wait() !! panic("{err}")
+    /// exit_status(receipt) // => 143
+    /// ```
     terminate: fn(self) -[Exec]> IOError! { rt.child_terminate(self)! }
 
     /// Interrupts the child (SIGINT).
+    ///
+    /// ```jet
+    /// child: cmd(["sleep", "10"]).timeout(5s).spawn() !! panic("{err}")
+    /// child.interrupt() !! panic("{err}")
+    /// receipt: child.wait() !! panic("{err}")
+    /// exit_status(receipt) // => 130
+    /// ```
     interrupt: fn(self) -[Exec]> IOError! { rt.child_interrupt(self)! }
 }
 
 // A started child's input pipe. Each step is an Exec step on the pipe.
 impl ProcessStdin {
     /// Writes all of `text` to the child.
+    ///
+    /// ```jet
+    /// child: cmd(["cat"]).stdin(.Stream).spawn() !! panic("{err}")
+    /// send: fn(input: ProcessStdin) -[Exec]> {
+    ///     input.write("hello") !! panic("{err}")
+    ///     input.close()
+    /// }
+    /// send(child.stdin)
+    /// receipt: child.wait() !! panic("{err}")
+    /// receipt.output // => hello
+    /// ```
     write: fn(self, text: String) -[Exec]> IOError! { rt.stdin_write_text(self, text)! }
 
     /// Writes what the pipe takes of `bytes` in one write and answers how many
     /// it took.
+    ///
+    /// ```jet
+    /// child: cmd(["cat"]).stdin(.Stream).spawn() !! panic("{err}")
+    /// send: fn(input: ProcessStdin) -[Exec]> Int {
+    ///     sent: input.write_some("hi".bytes()) !! panic("{err}")
+    ///     input.close()
+    ///     sent
+    /// }
+    /// sent: send(child.stdin)
+    /// _: child.wait() !! panic("{err}")
+    /// sent // => 2
+    /// ```
     write_some: fn(self, bytes: [U8]) -[Exec]> Int IOError! { rt.stdin_write(self, bytes)! }
 
     /// Writes every byte of `bytes` to the child.
+    ///
+    /// ```jet
+    /// child: cmd(["cat"]).stdin(.Stream).spawn() !! panic("{err}")
+    /// send: fn(input: ProcessStdin) -[Exec]> {
+    ///     input.write_bytes("ping".bytes()) !! panic("{err}")
+    ///     input.close()
+    /// }
+    /// send(child.stdin)
+    /// receipt: child.wait() !! panic("{err}")
+    /// receipt.output // => ping
+    /// ```
     write_bytes: fn(self, bytes: [U8]) -[Exec]> IOError! { rt.stdin_write_all(self, bytes)! }
 
     /// Closes the pipe, so the child reads the end of its input.
+    ///
+    /// ```jet
+    /// child: cmd(["wc", "-c"]).stdin(.Stream).spawn() !! panic("{err}")
+    /// finish: fn(input: ProcessStdin) -[Exec]> { input.close() }
+    /// finish(child.stdin)
+    /// receipt: child.wait() !! panic("{err}")
+    /// receipt.success // => true
+    /// ```
     close: fn(self) -[Exec]> { rt.stdin_close(self) }
 }
 
 // A started child's output pipe, read in pieces; `lines()` walks its lines.
 impl ProcessStdoutStream {
     /// Up to `max` bytes of output; an empty list at the end of input.
+    ///
+    /// ```jet
+    /// child: cmd(["printf", "%s", "hello"]).stdout(.Stream).spawn() !! panic("{err}")
+    /// take: fn(output: ProcessStdoutStream) -[Exec]> [U8] { output.read_bytes(64) !! [U8]{} }
+    /// got: take(child.stdout)
+    /// _: child.wait() !! panic("{err}")
+    /// (String.from_bytes(got) !! "") // => hello
+    /// ```
     read_bytes: fn(self, max: Int) -[Exec]> [U8] IOError! { rt.stdout_read(self, max)! }
 
     /// The output as a loop source of pieces of at most `size` bytes.
+    ///
+    /// ```jet
+    /// child: cmd(["printf", "%s", "hello"]).stdout(.Stream).spawn() !! panic("{err}")
+    /// count: fn(output: ProcessStdoutStream) -[Exec]> Int {
+    ///     ^total: 0
+    ///     loop chunk in output.chunks(2) { total += chunk.len() }
+    ///     total
+    /// }
+    /// total: count(child.stdout)
+    /// _: child.wait() !! panic("{err}")
+    /// total // => 5
+    /// ```
     chunks: fn(self, size: Int{65536}) -> ProcessChunks {
         ProcessChunks{__stdout: Val(self.copy()), __size: size}
     }
@@ -904,9 +1458,29 @@ impl ProcessStdoutStream {
 // A started child's error-output pipe, read as its output pipe is.
 impl ProcessStderrStream {
     /// Up to `max` bytes of error output; an empty list at the end of input.
+    ///
+    /// ```jet
+    /// child: cmd(["sh", "-c", "printf oops >&2"]).stderr(.Stream).spawn() !! panic("{err}")
+    /// take: fn(errors: ProcessStderrStream) -[Exec]> [U8] { errors.read_bytes(64) !! [U8]{} }
+    /// got: take(child.stderr)
+    /// _: child.wait() !! panic("{err}")
+    /// (String.from_bytes(got) !! "") // => oops
+    /// ```
     read_bytes: fn(self, max: Int) -[Exec]> [U8] IOError! { rt.stderr_read(self, max)! }
 
     /// The error output as a loop source of pieces of at most `size` bytes.
+    ///
+    /// ```jet
+    /// child: cmd(["sh", "-c", "printf oops >&2"]).stderr(.Stream).spawn() !! panic("{err}")
+    /// count: fn(errors: ProcessStderrStream) -[Exec]> Int {
+    ///     ^total: 0
+    ///     loop chunk in errors.chunks(3) { total += chunk.len() }
+    ///     total
+    /// }
+    /// total: count(child.stderr)
+    /// _: child.wait() !! panic("{err}")
+    /// total // => 4
+    /// ```
     chunks: fn(self, size: Int{65536}) -> ProcessChunks {
         ProcessChunks{__stderr: Val(self.copy()), __size: size}
     }
@@ -915,11 +1489,32 @@ impl ProcessStderrStream {
 // A terminal child's session.
 impl TerminalSession {
     /// Gives the child's terminal the window size `size`.
+    ///
+    /// ```jet
+    /// child: cmd(["sh", "-c", "sleep 0.2; stty size"]).terminal().spawn() !! panic("{err}")
+    /// grow: fn(session: TerminalSession) -[IO]> { session.resize(TerminalSize{cols: 120, rows: 40}) !! panic("{err}") }
+    /// grow(child.terminal ?? panic("no terminal session"))
+    /// receipt: child.wait() !! panic("{err}")
+    /// receipt.output.contains("40 120") // => true
+    /// ```
     resize: fn(self, size: TerminalSize) -[IO]> IOError! { rt.terminal_session_resize(self, size)! }
 }
 
+/// Whether `receipt`'s child succeeded.
+///
+/// ```jet
+/// receipt: Sh{true}.run() !! panic("{err}")
+/// status_ok(receipt) // => true
+/// ```
 status_ok: fn(receipt: ProcessReceipt) -> Bool { receipt.success }
 
+/// The path a shell would run for `name`: `name` itself when it holds a path
+/// separator, else the first file of that name in a $PATH directory.
+///
+/// ```jet
+/// which("sh") != None // => true
+/// which("jet-doc-no-such-tool") == None // => true
+/// ```
 which: fn(name: String) -[FS, Env]> String? {
     if name.len() == 0 { return None }
     if contains_path_separator(name) || path_is_absolute(name) {
@@ -962,51 +1557,126 @@ priv path_separator_for_platform: fn(family: String) -> U8 {
     U8{58}
 }
 
+/// Runs `spec` and gives its exit code.
+///
+/// ```jet
+/// code: call(cmd(["sh", "-c", "exit 3"])) !! panic("{err}")
+/// code // => 3
+/// ```
 call: fn(spec: ProcessSpec) -[Exec, Time.Wait]> Int IOError! {
     receipt: spec.run()!
     receipt.code
 }
 
+/// Runs `spec` and gives its receipt, stdout and stderr captured.
+///
+/// ```jet
+/// receipt: capture(cmd(["printf", "%s", "hi"])) !! panic("{err}")
+/// receipt.output // => hi
+/// ```
 capture: fn(spec: ProcessSpec) -[Exec, Time.Wait]> ProcessReceipt IOError! { spec.run()! }
 
+/// Runs `spec` and gives its receipt; a failed exit is an `IOError`.
+///
+/// ```jet
+/// check_call(cmd(["false"])) == .Err(_) // => true
+/// ```
 check_call: fn(spec: ProcessSpec) -[Exec, Time.Wait]> ProcessReceipt IOError! { spec.run_checked()! }
 
+/// Runs `spec` and gives its stdout; a failed exit is an `IOError`.
+///
+/// ```jet
+/// out: check_output(cmd(["printf", "%s", "hi"])) !! panic("{err}")
+/// out // => hi
+/// ```
 check_output: fn(spec: ProcessSpec) -[Exec, Time.Wait]> String IOError! {
     receipt: check_call(spec)!
-    receipt.output
+    receipt.output.copy()
 }
 
+/// `receipt`'s stdout, then its stderr on the next line; either alone when
+/// the other is empty.
+///
+/// ```jet
+/// receipt: cmd(["sh", "-c", "printf out; printf err >&2"]).run() !! panic("{err}")
+/// combined: combined_output(receipt)
+/// combined.lines() == [String]{"out", "err"} // => true
+/// ```
 combined_output: fn(receipt: ProcessReceipt) -> String {
     if receipt.output.len() == 0 { return receipt.errors.copy() }
     if receipt.errors.len() == 0 { return receipt.output.copy() }
     "{receipt.output}\n{receipt.errors}"
 }
 
+/// The environment variable `name`, else `fallback` when it is unset.
+///
+/// ```jet
+/// env_get_or("JET_DOCTEST_UNSET_NAME", "fallback") // => fallback
+/// ```
 env_get_or: fn(name: String, fallback: String) -[Env]> String {
     core.sys.get(name) ?? return fallback
 }
 
 /// The environment variable `name` when it is set and not empty, as shell
 /// `${name:-…}` and JavaScript `env[name] || …` read it; None otherwise.
+///
+/// ```jet
+/// core.sys.set("JET_DOCTEST_NONEMPTY", "") !! panic("{err}")
+/// env_nonempty("JET_DOCTEST_NONEMPTY") == None // => true
+/// ```
 env_nonempty: fn(name: String) -[Env]> String? {
     value: core.sys.get(name) ?? return None
     if value == "" { None } else { Val(value) }
 }
 
+/// The names of every environment variable, as `core.sys.vars` gives them.
+///
+/// ```jet
+/// core.sys.set("JET_DOCTEST_KEYS", "1") !! panic("{err}")
+/// names: env_keys() !! panic("{err}")
+/// names.contains("JET_DOCTEST_KEYS") // => true
+/// ```
 env_keys: fn() -[Env]> [String] EnvError! { core.sys.vars()! }
 
+/// A copy of `spec` whose child sees `key` set to `value`, as `env` gives it.
+///
+/// ```jet
+/// receipt: env_set(cmd(["sh", "-c", "printf %s \"$GREETING\""]), "GREETING", "hi").run() !! panic("{err}")
+/// receipt.output // => hi
+/// ```
 env_set: fn(spec: ProcessSpec, key: String, value: String) -> ProcessSpec {
     spec.copy().env(key, value)
 }
 
+/// Whether the environment variable `name` reads as on: `1`, `true`, `yes`
+/// or `on` in any case.
+///
+/// ```jet
+/// core.sys.set("JET_DOCTEST_TRUTHY", "Yes") !! panic("{err}")
+/// env_truthy("JET_DOCTEST_TRUTHY") // => true
+/// env_truthy("JET_DOCTEST_UNSET_NAME") // => false
+/// ```
 env_truthy: fn(name: String) -[Env]> Bool {
     value: core.sys.get(name) ?? return false
-    lowered: value.lower()
+    lowered: value.to_lower()
     lowered == "1" || lowered == "true" || lowered == "yes" || lowered == "on"
 }
 
+/// Whether `receipt`'s child failed.
+///
+/// ```jet
+/// receipt: Sh{false}.run() !! panic("{err}")
+/// failed(receipt) // => true
+/// ```
 failed: fn(receipt: ProcessReceipt) -> Bool { !receipt.success }
 
+/// `argv` as one Windows command line, each item quoted as the C runtime
+/// splits it back.
+///
+/// ```jet
+/// line: list2cmdline([String]{"echo", "a b", "c"})
+/// line // => echo "a b" c
+/// ```
 list2cmdline: fn(argv: [String]) -> String {
     ^out: ""
     ^first: true
@@ -1018,7 +1688,11 @@ list2cmdline: fn(argv: [String]) -> String {
     out
 }
 
-// The signal's Linux number.
+/// The signal's Linux number.
+///
+/// ```jet
+/// signal_number(ProcessSignal.Term) // => 15
+/// ```
 signal_number: fn(signal: ProcessSignal) -> Int {
     if signal == {
         .Hup -> 1
@@ -1038,15 +1712,43 @@ signal_number: fn(signal: ProcessSignal) -> Int {
     }
 }
 
+/// The lines of `receipt`'s stderr.
+///
+/// ```jet
+/// receipt: cmd(["sh", "-c", "echo a >&2; echo b >&2"]).run() !! panic("{err}")
+/// lines: stderr_lines(receipt)
+/// lines == [String]{"a", "b"} // => true
+/// ```
 stderr_lines: fn(receipt: ProcessReceipt) -> [String] { split_lines(receipt.errors) }
 
+/// The lines of `receipt`'s stdout.
+///
+/// ```jet
+/// receipt: cmd(["printf", "a\nb\n"]).run() !! panic("{err}")
+/// lines: stdout_lines(receipt)
+/// lines == [String]{"a", "b"} // => true
+/// ```
 stdout_lines: fn(receipt: ProcessReceipt) -> [String] { split_lines(receipt.output) }
 
+/// Whether `receipt`'s child ended on its own: no signal and no timeout
+/// stopped it.
+///
+/// ```jet
+/// ended: Sh{true}.run() !! panic("{err}")
+/// killed: cmd(["sh", "-c", "kill -9 $$"]).run() !! panic("{err}")
+/// exited(ended) // => true
+/// exited(killed) // => false
+/// ```
 exited: fn(receipt: ProcessReceipt) -> Bool { receipt.signal == None && !receipt.timed_out }
 
 /// A finished child's exit status as the shell reports it in `$?`: 124 when
 /// its timeout stopped it (as `timeout(1)` reports one), 128 + n after
 /// signal n, else its exit code.
+///
+/// ```jet
+/// receipt: cmd(["sh", "-c", "kill -9 $$"]).run() !! panic("{err}")
+/// exit_status(receipt) // => 137
+/// ```
 exit_status: fn(receipt: ProcessReceipt) -> Int {
     if receipt.timed_out { return 124 }
     if receipt.signal == .Val(number) { return 128 + number }
@@ -1198,9 +1900,9 @@ priv args_from_argv: fn(values: [String]) -> [String] {
 }
 
 #Test("env_nonempty reads a variable only when it is set and not empty") {
-    core.sys.set("JET_ENV_NONEMPTY_PROBE", "")
+    core.sys.set("JET_ENV_NONEMPTY_PROBE", "")!
     assert(env_nonempty("JET_ENV_NONEMPTY_PROBE") == None)
-    core.sys.set("JET_ENV_NONEMPTY_PROBE", "value")
+    core.sys.set("JET_ENV_NONEMPTY_PROBE", "value")!
     assert_eq(env_nonempty("JET_ENV_NONEMPTY_PROBE"), Val("value"))
     assert(core.sys.unset("JET_ENV_NONEMPTY_PROBE") !! false)
     assert(env_nonempty("JET_ENV_NONEMPTY_PROBE") == None)
@@ -1280,6 +1982,13 @@ ProcessStreamMode: enum {
     Inherit,
     Capture,
     Stdout,
+}
+
+// How `.isolate()` maps the caller's uid and gid into the child's user
+// namespace: to 0, so the child is root inside it, or to the same ids.
+IsolationIds: enum {
+    Root,
+    Caller,
 }
 
 // The line discipline of a spawned child's pseudo-terminal.
@@ -1384,8 +2093,20 @@ ProcessChunks: struct {
     impl Iterable {
         Iter: ProcessChunkCursor,
 
+        /// The cursor a loop over the pieces walks.
+        ///
+        /// ```jet
+        /// child: cmd(["printf", "%s", "abc"]).stdout(.Stream).spawn() !! panic("{err}")
+        /// first: fn(pieces: ^^ProcessChunks) -[Exec, Time.Wait]> [U8] {
+        ///     ^cursor: pieces.iter()
+        ///     cursor.next() ?? [U8]{}
+        /// }
+        /// got: first(child.stdout.chunks(3))
+        /// _: child.wait() !! panic("{err}")
+        /// got.len() > 0 // => true
+        /// ```
         iter: fn(^^self) -> ProcessChunkCursor {
-            ProcessChunkCursor{stdout: self.__stdout, stderr: self.__stderr, size: self.__size, done: false}
+            ProcessChunkCursor{stdout: self.__stdout.copy(), stderr: self.__stderr.copy(), size: self.__size, done: false}
         }
     }
 }

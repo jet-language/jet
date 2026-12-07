@@ -1,8 +1,8 @@
 // Unix listener/stream routes over Listener8/Stream64 (HostNetCarriers.jet) and
-// FD72. Accept, shutdown, ready and deadlines share the TCP handle policy;
-// unlike TCP, the reference applies no OS socket timeouts and retries
-// Interrupted as well as WouldBlock on read/write. An inherited listener
-// descriptor and the SO_PEERCRED triple of a connected stream.
+// FD72. Accept, shutdown, ready, deadlines and the Interrupted/WouldBlock
+// retries share the TCP handle policy; unlike TCP, the reference applies no
+// OS socket timeouts. An inherited listener descriptor and the SO_PEERCRED
+// triple of a connected stream.
 
 net_unix_path_refused: fn(status: I64, operation: I64, path: I64, error: I64) -> I64 {
     message: if (status == HOST_UNIX_PATH_NUL) { rt_static_text(" failed: paths must not contain interior null bytes") } else { rt_static_text(" failed: path must be shorter than SUN_LEN") }
@@ -16,7 +16,7 @@ net_unix_path_refused: fn(status: I64, operation: I64, path: I64, error: I64) ->
     // std.fs.remove_file(path) first; its failure is ignored.
     if (net_unix_path_status(path) != HOST_UNIX_PATH_NUL) {
         name: fd_c_path(path)
-        ^_: host_call(I64{87}, name, I64{0}, I64{0})
+        ^_: host_sys_unlink(name)
         fd_c_path_drop(name, path)
     }
     scratch: jet_rt_alloc(I64{32}, I64{8})
@@ -149,6 +149,10 @@ net_unix_write_slice: fn(stream: I64, data_value: I64, length: I64, scratch: I64
 }
 
 net_unix_write_all: fn(stream: I64, data_value: I64, length: I64, error: I64) -> I64 {
+    // An empty write still needs an open write side, as every stream's does.
+    if (length == I64{0}) {
+        return if net_tcp_direction_open(stream, false, rt_static_text("unix write"), error) { I64{1} } else { I64{0} }
+    }
     scratch: jet_rt_alloc(I64{48}, I64{8})
     net_tcp_deadline(stream, false, wrapping(scratch + I64{32}))
     ^result: I64{1}
@@ -275,7 +279,7 @@ net_unix_send_fds_once: fn(stream: I64, data_value: I64, length: I64, fds: I64, 
     }
     loop {
         // MSG_NOSIGNAL: a closed peer is EPIPE, never a process-wide SIGPIPE.
-        sent: net_socket_call(jet_socket_stream_fd_raw(stream), I64{46}, scratch, I64{16384}, I64{0}, I64{0}, I64{0})
+        sent: net_socket_sendmsg(jet_socket_stream_fd_raw(stream), scratch, I64{16384})
         if (sent >= I64{0}) { return sent }
         if (sent != I64{-11} && sent != I64{-4}) {
             ^_: net_route_errno(operation, I64{0}, -sent, error)
@@ -356,7 +360,7 @@ net_unix_send_fds_once: fn(stream: I64, data_value: I64, length: I64, fds: I64, 
         net_put(scratch, I64{40}, net_unix_fd_space(NET_UNIX_MAX_FDS))
         net_put(scratch, I64{56}, bytes)
         net_put(scratch, I64{64}, cap)
-        count: net_socket_call(jet_socket_stream_fd_raw(stream), I64{47}, scratch, I64{1073741824}, I64{0}, I64{0}, I64{0})
+        count: net_socket_recvmsg(jet_socket_stream_fd_raw(stream), scratch, I64{1073741824})
         if (count >= I64{0}) {
             // MSG_CTRUNC: the kernel dropped descriptors that did not fit.
             truncated: net_word(scratch, I64{48}) & I64{8} != I64{0}
@@ -377,7 +381,7 @@ net_unix_send_fds_once: fn(stream: I64, data_value: I64, length: I64, fds: I64, 
                         filed: if (truncated || refused || fds >= NET_UNIX_MAX_FDS) { I64{-1} } else { host_descriptor_insert(descriptor, I64{0}, I64{0}) }
                         if (filed < I64{0}) {
                             refused = true
-                            ^_: host_call(I64{3}, descriptor, I64{0}, I64{0})
+                            ^_: host_sys_close(descriptor)
                         } else {
                             net_store_uint(wrapping(bytes + total), I64{8}, filed)
                             total += I64{8}
@@ -427,10 +431,8 @@ net_unix_fd_option: fn(descriptor: I64, option: I64) -> I64 {
     scratch: jet_rt_alloc(I64{16}, I64{8})
     thread_zero(scratch, I64{16})
     net_store_uint(wrapping(scratch + I64{8}), I64{4}, I64{4})
-    ^result: I64{0}
-    #Unsafe("private scratch lends one native int and its 4B socklen; getsockopt retains neither pointer") {
-        result = host_syscall(I64{55}, descriptor, I64{1}, option, scratch, scratch + I64{8}, I64{0})
-    }
+    // Private scratch lends one native int and its 4B socklen.
+    result: host_sys_getsockopt(descriptor, I64{1}, option, scratch, scratch + I64{8})
     value: net_load_uint(scratch, I64{4})
     jet_rt_free(scratch, I64{16}, I64{8})
     if (result < I64{0}) { I64{-1} } else { value }
@@ -452,10 +454,10 @@ net_unix_fd_option: fn(descriptor: I64, option: I64) -> I64 {
         jet_rt_string_builder_push(message, rt_static_text(" is not a listening Unix stream socket"))
         return net_route_fail_built(NET_ERROR_INVALID_INPUT, operation, I64{0}, message, I64{0}, error)
     }
-    ^status: host_call(I64{72}, descriptor, I64{2}, I64{1})
+    ^status: host_sys_fcntl(descriptor, I64{2}, I64{1})
     if (status >= I64{0}) {
-        flags: host_call(I64{72}, descriptor, I64{3}, I64{0})
-        status = if (flags < I64{0}) { flags } else { host_call(I64{72}, descriptor, I64{4}, flags | I64{2048}) }
+        flags: host_sys_fcntl(descriptor, I64{3}, I64{0})
+        status = if (flags < I64{0}) { flags } else { host_sys_fcntl(descriptor, I64{4}, flags | I64{2048}) }
     }
     if (status < I64{0}) { return net_route_errno(operation, I64{0}, -status, error) }
     net_put(output, I64{0}, jet_socket_listener_from_fd_raw(jet_fd_adopt_unbuffered_raw(descriptor, I64{0})))
@@ -470,7 +472,7 @@ net_unix_peer_field: fn(stream: I64, offset: I64, output: I64, error: I64) -> I6
     scratch: jet_rt_alloc(I64{24}, I64{8})
     thread_zero(scratch, I64{24})
     net_store_uint(wrapping(scratch + I64{16}), I64{4}, I64{12})
-    result: net_socket_call(jet_socket_stream_fd_raw(stream), I64{55}, I64{1}, I64{17}, scratch, scratch + I64{16}, I64{0})
+    result: net_socket_getsockopt(jet_socket_stream_fd_raw(stream), I64{1}, I64{17}, scratch, scratch + I64{16})
     value: net_load_uint(wrapping(scratch + offset), I64{4})
     jet_rt_free(scratch, I64{24}, I64{8})
     if (result < I64{0}) { return net_route_errno(operation, I64{0}, -result, error) }
@@ -548,9 +550,10 @@ net_unix_wait: fn(stream: I64, wake: I64, limit: I64, output: I64, error: I64) -
             // Each struct pollfd {fd, events: POLLIN} with revents cleared.
             net_put(scratch, I64{0}, fd_word(state, I64{8}) & I64{4294967295} | I64{1} << I64{32})
             net_put(scratch, I64{8}, wake & I64{4294967295} | I64{1} << I64{32})
-            #Unsafe("the FD72 lock keeps the stream's descriptor live and unreused for the whole ppoll; the caller's Fd keeps the wake descriptor open; scratch lends the pollfds and timespec") {
-                ready = host_syscall(I64{271}, scratch, I64{2}, if (left < I64{0}) { I64{0} } else { wrapping(scratch + I64{16}) }, I64{0}, I64{8}, I64{0})
-            }
+            // The FD72 lock keeps the stream's descriptor live and unreused for
+            // the whole ppoll; the caller's Fd keeps the wake descriptor open;
+            // scratch lends the pollfds and timespec.
+            ready = host_sys_ppoll(scratch, I64{2}, if (left < I64{0}) { I64{0} } else { wrapping(scratch + I64{16}) }, I64{0}, I64{8})
         }
         fd_unlock(state)
         if (ready == I64{-4}) { skip }

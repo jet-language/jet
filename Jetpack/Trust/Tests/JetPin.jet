@@ -23,7 +23,7 @@ use {
         trust_pin_toolchain_record,
         trust_pin_write_init,
     ]
-    jet_foundation.[diagnostic_display_name]
+    jet_foundation.[Diagnostic, diagnostic_render_all]
     jet_pkg_model.[pkg_lock_record_toolchain]
     files: core.files
     process: core.process
@@ -53,9 +53,18 @@ trust_pin_test_code: fn(result: String TrustError!) -> String {
     }
 }
 
-// The text of Tests/Fixtures/JetpackDiagnostics/E1224.stderr. It is written here
-// because an embed may not leave this package (E0957).
-TRUST_PIN_E1224_SNAPSHOT: "Error: Jet.PackageFileOperationFailed: Couldn't write .jet/lock\n Why: The lock file records exact toolchain identity\n Fix: Check write permissions: permission denied\nMore: jet-lang.dev/e/Jet.PackageFileOperationFailed\n"
+// Compare `diagnostic`'s report with the committed snapshot at `path`, read
+// from JETPACK_TEST_REPO_ROOT (the packages suite sets it to the checkout);
+// `UPDATE_EXPECT` rewrites the snapshot first.
+trust_pin_test_snapshot: fn(path: String, diagnostic: Diagnostic) -[FS, Env]> {
+    rendered: diagnostic_render_all("", "", [Diagnostic]{diagnostic}, false)
+    root: sys.get("JETPACK_TEST_REPO_ROOT") ?? panic("JETPACK_TEST_REPO_ROOT must name the Jet repository whose committed snapshots the claims read")
+    snapshot: files.join(root, path)
+    if sys.get("UPDATE_EXPECT") != None {
+        files.write(snapshot, rendered) !! panic("write the snapshot")
+    }
+    assert_eq(rendered, files.read(snapshot) !! panic("missing diagnostic snapshot {path}"))
+}
 
 // ── T1 ──
 
@@ -155,7 +164,7 @@ TRUST_PIN_E1224_SNAPSHOT: "Error: Jet.PackageFileOperationFailed: Couldn't write
     trust_pin_test_manifest(root, "payload: {{ name: \"x\", version: \"1\", jet: \"a0.4\" }}\n")
     pkg_lock_record_toolchain(root, trust_pin_toolchain_record("a0.4", "a0.4.0")) !! panic("valid test lock record")
 
-    sys.set(TOOLCHAIN_OBJECT_ENV, object)
+    sys.set(TOOLCHAIN_OBJECT_ENV, object)!
     sys.unset(TOOLCHAIN_EXEC_MARKER_ENV) !! panic("unset marker")
 
     if trust_pin_decide(root, "a9.9.9", false) == {
@@ -175,7 +184,7 @@ TRUST_PIN_E1224_SNAPSHOT: "Error: Jet.PackageFileOperationFailed: Couldn't write
     }
 
     // Re-exec guard: with the marker set, the pinned child runs natively.
-    sys.set(TOOLCHAIN_EXEC_MARKER_ENV, "a0.4.0")
+    sys.set(TOOLCHAIN_EXEC_MARKER_ENV, "a0.4.0")!
     assert(trust_pin_decide(root, "a0.4.0", false) == .RunNative)
     sys.unset(TOOLCHAIN_EXEC_MARKER_ENV) !! panic("unset marker")
     _: sys.unset(TOOLCHAIN_OBJECT_ENV) !! panic("unset object")
@@ -262,6 +271,5 @@ TRUST_PIN_E1224_SNAPSHOT: "Error: Jet.PackageFileOperationFailed: Couldn't write
     trust_pin_test_manifest(root, "payload: {{ name: \"x\", version: \"1\", jet: \"a0.4\" }}\n")
     files.create_dir_all(files.join(root, ".jet/lock")) !! panic("lock path held by a directory")
     assert_eq(trust_pin_test_code(trust_pin_move(root, Val("a0.7"), "a9.9.9")), "E1224")
-    diagnostic: trust_pin_lock_write_diagnostic("permission denied")
-    assert_eq(TRUST_PIN_E1224_SNAPSHOT, "Error: {diagnostic_display_name(diagnostic.code)}: {diagnostic.what}\n Why: {diagnostic.why}\n Fix: {diagnostic.fix}\nMore: jet-lang.dev/e/{diagnostic_display_name(diagnostic.code)}\n")
+    trust_pin_test_snapshot("Tests/Fixtures/JetpackDiagnostics/E1224.stderr", trust_pin_lock_write_diagnostic("permission denied"))
 }

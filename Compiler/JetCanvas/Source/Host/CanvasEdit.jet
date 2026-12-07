@@ -54,14 +54,16 @@ CanvasEdit: struct {
     reply: Sender<CanvasHostReply>,
 }
 
+// What the host's own checks made of a transaction: refused and answered (the
+// receipt is kept); admitted with the `candidate` text the dev loop checks
+// before it replaces `edit.before` (for `noop` the two texts are the same);
+// or admitted as an operation, whose JSON `request` the dev loop's edit
+// engine turns into source, checks and writes itself.
 CanvasEditStep: enum {
     Answered,
     Admitted(edit: CanvasEdit, candidate: String),
+    Operation(edit: CanvasEdit, request: String),
 }
-
-// Refused and answered; the receipt is kept.
-// `candidate` is the text the dev loop checks before it replaces
-// `edit.before`; for `noop` the two texts are the same.
 
 // One projected source-truth file of the project document: its path from the
 // project root, its source revision, and its kind ("package", "workspace",
@@ -74,7 +76,8 @@ CanvasProjectFile: struct {
 
 // The host's own checks of a transaction, in order: a JSON request, the entry
 // readable, a `revision` naming the entry's text now, schema 1, a `source_id`
-// (when given) naming the entry, and an operation this host applies.
+// (when given) naming the entry, and an operation: `noop` and a plain
+// `replace_source` the host applies, any other the dev loop's edit engine.
 canvas_host_edit_admit: fn(state: Shared<CanvasHostState>, taken: CanvasHostEdit) -> CanvasEditStep Err! {
     reply: taken.reply
     request: foundation_json_parse(taken.body) !! return canvas_host_edit_refused(state, reply, "", "", "", canvas_edit_error("bad_request", "Canvas edit request is not JSON: {err.message}"))!
@@ -99,20 +102,16 @@ canvas_host_edit_admit: fn(state: Shared<CanvasHostState>, taken: CanvasHostEdit
             return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("not_found", "Canvas source_id must name a projected Jet source file"))!
         }
     }
-    if op == "" {
-        return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("bad_request", "missing `op`"))!
-    }
-    if op == "noop" {
-        same: before.copy()  // copy: a noop checks the text it keeps
-        return CanvasEditStep.Admitted{edit: CanvasEdit{op: op.copy(), revision: revision.copy(), client: client.copy(), before: before.copy(), format: false, reply: reply.copy()}, candidate: same}
-    }
-    if op != "replace_source" {
-        return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("unsupported", "Canvas edit operation `{op}` is not one this jet applies; it applies `noop` and `replace_source`"))!
-    }
-    if canvas_edit_text(request, "source_edit") == .Val(kind) {
-        if kind == "exec_convergence" {
-            return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("unsupported", "Canvas `replace_source` with `source_edit:\"exec_convergence\"` is not built in this jet yet"))!
+    if op == {
+        "" -> return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("bad_request", "missing `op`"))!
+        "noop" -> {
+            same: before.copy()  // copy: a noop checks the text it keeps
+            return CanvasEditStep.Admitted{edit: CanvasEdit{op: op.copy(), revision: revision.copy(), client: client.copy(), before: before.copy(), format: false, reply: reply.copy()}, candidate: same}
         }
+        else -> {}
+    }
+    if op != "replace_source" || (canvas_edit_text(request, "source_edit") ?? "") == "exec_convergence" {
+        return CanvasEditStep.Operation{edit: CanvasEdit{op: op.copy(), revision: revision.copy(), client: client.copy(), before: before.copy(), format: false, reply: reply.copy()}, request: taken.body.copy()}  // copy: the engine reads the request the listener took
     }
     source: canvas_edit_text(request, "source") ?? return canvas_host_edit_refused(state, reply, op, revision, client, canvas_edit_error("bad_request", "missing `source`"))!
     // An undo restores the exact text it saved; every other replacement is
@@ -163,6 +162,36 @@ canvas_host_edit_accept: fn(state: Shared<CanvasHostState>, edit: CanvasEdit, ca
     payload: "{{\"protocol\":\"jet.canvas.edit\",\"schema_version\":{CANVAS_EDIT_SCHEMA_VERSION},\"changed\":{json_bool(changed)},\"revision\":{json_str(revision)},\"source_text\":{json_str(candidate)}}}"
     canvas_host_note_receipt(state, CanvasHostReceipt{kind: edit.op.copy(), status: "accepted", before: edit.revision.copy(), after: revision, client: edit.client.copy()})  // copy: the receipt keeps its own words
     edit.reply.send(CanvasHostReply{status: 200, body: canvas_machine_output("canvas.edit", true, payload)})!
+}
+
+// Answer an operation the dev loop's edit engine applied: `answer` is the
+// engine's `canvas.edit` answer, or its preview when the operation only
+// previews. An edit's receipt names the entry's revision now; a preview
+// writes nothing and keeps no receipt.
+canvas_host_edit_applied: fn(state: Shared<CanvasHostState>, edit: CanvasEdit, answer: String) Err! {
+    if !edit.op.starts_with("preview_") {
+        after: canvas_host_disk_revision(canvas_host_entry_path(state))
+        canvas_host_note_receipt(state, CanvasHostReceipt{kind: edit.op.copy(), status: "accepted", before: edit.revision.copy(), after: after, client: edit.client.copy()})  // copy: the receipt keeps its own words
+    }
+    edit.reply.send(CanvasHostReply{status: 200, body: canvas_machine_output("canvas.edit", true, answer)})!
+}
+
+// Refuse an operation the dev loop's edit engine refused: `refusal` is the
+// engine's `canvas.edit` refusal. The entry is not written.
+canvas_host_edit_refuse_operation: fn(state: Shared<CanvasHostState>, edit: CanvasEdit, refusal: String) {
+    canvas_host_edit_refused(state, edit.reply, edit.op, edit.revision, edit.client, refusal).drop("the dev loop goes on with its next transaction")
+}
+
+// Answer a project transaction (the `/project/transaction` route) the dev
+// loop's edit engine applied (`ok`) or refused: `answer` is the engine's
+// `canvas.project.edit` answer. Its receipt names the project revision it was
+// drawn on and the entry's revision now.
+canvas_host_project_answer: fn(state: Shared<CanvasHostState>, taken: CanvasHostEdit, ok: Bool, answer: String) Err! {
+    request: foundation_json_parse(taken.body) !! Dyn.Null
+    after: canvas_host_disk_revision(canvas_host_entry_path(state))
+    status: if ok { "accepted" } else { "refused" }
+    canvas_host_note_receipt(state, CanvasHostReceipt{kind: canvas_edit_text(request, "op") ?? "", status: status, before: canvas_edit_text(request, "project_revision") ?? "", after: after, client: canvas_edit_text(request, "client_id") ?? ""})
+    taken.reply.send(CanvasHostReply{status: if ok { 200 } else { 409 }, body: canvas_machine_output("canvas.project.edit", ok, answer)})!
 }
 
 canvas_host_edit_refused: fn(state: Shared<CanvasHostState>, reply: Sender<CanvasHostReply>, op: String, revision: String, client: String, payload: String) -> CanvasEditStep Err! {
@@ -267,14 +296,16 @@ canvas_host_project: fn(state: Shared<CanvasHostState>) -> HTTPResponse {
     canvas_host_response(200, CANVAS_HOST_JSON, permit.value.project.copy())  // copy: the session keeps the document it serves
 }
 
-// Hand a transaction (or, on the `/debug` and `/profile` routes, a debug or
-// profile request) to the dev loop and answer what it answers. The handler
-// waits while the loop checks, writes, debugs or profiles; a loop that has stopped never answers, and the request
-// is refused.
+// Hand a transaction (or, on the `/project/transaction`, `/debug`, `/profile`
+// and `/preview` routes, a project transaction or a debug, profile or preview
+// request) to the dev loop and answer what it answers. The handler waits while
+// the loop checks, writes, debugs, profiles or renders previews; a loop that
+// has stopped never answers, and the request is refused.
 canvas_host_transaction: fn(state: Shared<CanvasHostState>, request: HTTPRequest, edits: Sender<CanvasHostEdit>, route: CanvasHostRoute) -[Time.Wait, State.Replace]> HTTPResponse Err! {
     what: if {
         route == .Debug -> "debug request"
         route == .Profile -> "profile request"
+        route == .Preview -> "preview request"
         else -> "transaction"
     }
     body: canvas_host_body_text(request) ?? return canvas_host_response(400, CANVAS_HOST_TEXT, "a Canvas {what} must be UTF-8 JSON")
@@ -283,7 +314,7 @@ canvas_host_transaction: fn(state: Shared<CanvasHostState>, request: HTTPRequest
     answered: answer.receive() !! return canvas_host_response(503, CANVAS_HOST_TEXT, "the Canvas dev loop stopped before it answered this {what}")
     // A debug or profile answer names its own session (the debugged
     // program's); only a transaction carries the host's.
-    if route != .Transaction {
+    if route != .Transaction && route != .ProjectTransaction {
         return canvas_host_response(answered.status, CANVAS_HOST_JSON, answered.body)
     }
     canvas_host_response(answered.status, CANVAS_HOST_JSON, canvas_host_with_session(state, answered.body))

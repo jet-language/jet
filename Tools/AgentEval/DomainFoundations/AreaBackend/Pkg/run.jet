@@ -3,6 +3,7 @@ use {
     auth: core.auth
     db: core.db
     files: core.files
+    http: core.http
     http_client: core.http.client
     http_server: core.http.server
     log: core.log
@@ -181,10 +182,11 @@ run: fn() (HTTPError | IOError | NetError | TaskFailure | DBError)! {
 
     health_response: http_client.get("http://{address}/health") !! panic("health request")
     print("health:{health_response.status()}")
-    denied_request: http_client.request("POST", "http://{address}/orders").header("x-session", session_id).header("x-role", "reader").json(OrderRequest{item: "book"})
+    session_header: http.HeaderValue.parse(session_id) ?? panic("session header")
+    denied_request: http_client.request("POST", "http://{address}/orders").header("x-session", session_header).header("x-role", "reader").json(OrderRequest{item: "book"})
     denied_response: denied_request.send() ?? panic("denied request")
     print("denied:{denied_response.status()}")
-    order_request: http_client.request("POST", "http://{address}/orders").header("x-session", session_id).header("x-role", "writer").json(OrderRequest{item: "book"})
+    order_request: http_client.request("POST", "http://{address}/orders").header("x-session", session_header).header("x-role", "writer").json(OrderRequest{item: "book"})
     order_response: order_request.send() ?? panic("order request")
     print("order:{order_response.status()}")
     order_body: order_response.json<OrderResponse>() ?? panic("order decode")
@@ -202,7 +204,7 @@ run: fn() (HTTPError | IOError | NetError | TaskFailure | DBError)! {
     serve_result !! panic("server serve")
     tree.stop() !! panic("service stop")
     log.close(span)
-    log.info_fields("backend.summary", [log.counter("requests", metrics.guard_read().value.requests), log.counter("errors", metrics.guard_read().value.errors)])
+    log.info_fields("backend.summary", [log.LogField]{log.counter("requests", metrics.guard_read().value.requests), log.counter("errors", metrics.guard_read().value.errors)})
     log.flush()
     scoped.close()
 }

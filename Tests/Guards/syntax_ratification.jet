@@ -1,0 +1,183 @@
+// Each ratified syntax change lands with its chores: a Data/Syntax registry
+// row for each spelling it reads, a teaching section under `## Ratified` in
+// Docs/Spec/syntax-decisions.md that names those rows and spellings, each
+// highlighted spelling in the generated highlight sections of the editor
+// grammars (`jet self devtools grammars` writes them from the registry), and
+// no Jet source still writing a spelling the change retired. Snapshots a
+// change re-blesses are the UI and case suites' own check. A new syntax
+// ratification adds its row to SR_CHANGES.
+use sr_files: core.files
+
+SR_SPEC: "Docs/Spec/syntax-decisions.md"
+
+// The roots whose Jet sources must not write a retired spelling. The research
+// assets under Docs keep the probes that recorded the old forms.
+SR_SOURCE_ROOTS: [String]{"Compiler", "Core", "Examples", "Jetpack", "Tests", "Tools"}
+
+SR_SKIPPED: [String]{".jet", "target", "node_modules"}
+
+SyntaxRatificationRow: struct {
+    // The `### ` heading of the change's teaching section.
+    section: String,
+    // The registry constants the change reads, each with its spelling.
+    rows: [{name: String, value: String}],
+    // Spellings each generated highlight section carries.
+    highlighted: [String],
+    // Spellings the change retired: no Jet source line starts with one.
+    retired: [String],
+}
+
+SR_CHANGES: [SyntaxRatificationRow]{
+    SyntaxRatificationRow{
+        section: "Comments",
+        rows: [{name: String, value: String}]{
+            {name: "COMMENT_PREFIX", value: "//"},
+            {name: "DOC_COMMENT_PREFIX", value: "///"},
+            {name: "BLOCK_COMMENT_OPEN", value: "/*"},
+            {name: "BLOCK_COMMENT_CLOSE", value: "*/"},
+        },
+        highlighted: [String]{},
+        retired: [String]{"//!"},
+    },
+    SyntaxRatificationRow{
+        section: "Whole-number division",
+        rows: [{name: String, value: String}]{
+            {name: "OP_SLASH_PERCENT", value: "/%"},
+            {name: "OP_SLASH_PERCENT_EQ", value: "/%="},
+        },
+        highlighted: [String]{"/%", "/%="},
+        retired: [String]{},
+    },
+}
+
+// The body of the `### {section}` section inside `## Ratified` of `spec`, up to
+// the next heading; "" when `## Ratified` has no such section.
+sr_ratified_section: fn(spec: String, section: String) -> String {
+    heading: "### {section}"
+    ^in_ratified: false
+    ^in_section: false
+    ^out: [String]{}
+    loop line in spec.lines() {
+        if line.starts_with("## ") {
+            in_ratified = line == "## Ratified"
+            in_section = false
+            skip
+        }
+        if line.starts_with("### ") {
+            in_section = in_ratified && line == heading
+            skip
+        }
+        if in_section { out.push(line.copy()) }
+    }
+    out.join("\n")
+}
+
+// What `change` lacks, one line each: its teaching section in `spec`, a
+// registry row in `constants`, a row or spelling its section names, or a
+// highlighted spelling in a generated grammar section.
+sr_change_findings: fn(change: SyntaxRatificationRow, spec: String, constants: [{name: String, value: String}], grammars: [{path: String, section: String}]) -> [String] {
+    ^findings: [String]{}
+    text: sr_ratified_section(spec, change.section)
+    if text == "" {
+        findings.push("{SR_SPEC} has no `### {change.section}` section under `## Ratified`")
+    }
+    loop row in change.rows {
+        ^held: false
+        loop constant in constants {
+            if constant.name == row.name && constant.value == row.value { held = true }
+        }
+        if !held { findings.push("the syntax registry has no `{row.name}: \"{row.value}\"` row") }
+        if text == "" { skip }
+        if !text.contains("`{row.name}`") { findings.push("{change.section}: the section does not name `{row.name}`") }
+        if !text.contains(row.value) { findings.push("{change.section}: the section does not spell `{row.value}`") }
+    }
+    loop spelling in change.retired {
+        if text != "" && !text.contains(spelling) { findings.push("{change.section}: the section does not say what became of `{spelling}`") }
+    }
+    loop spelling in change.highlighted {
+        loop grammar in grammars {
+            if !gh_section_has_token(grammar.section, spelling) {
+                findings.push("{grammar.path}: the generated highlight section lacks `{spelling}`; run `jet self devtools grammars`")
+            }
+        }
+    }
+    findings
+}
+
+// The 1-based numbers of the lines of `source` that start, past their
+// indentation, with `spelling`.
+sr_retired_lines: fn(source: String, spelling: String) -> [Int] {
+    ^at: [Int]{}
+    loop (index, line) in source.lines() {
+        if line.trim_start().starts_with(spelling) { at.push(index + 1) }
+    }
+    at
+}
+
+sr_walk: fn(path: String, out: ^[String]) {
+    if !sr_files.is_dir(path) {
+        if path.ends_with(".jet") { out.push(path.copy()) }
+        return
+    }
+    loop child in (sr_files.list_dir(path) !! panic("list {path}: {err}")) {
+        if !SR_SKIPPED.contains(child.name) { sr_walk(child.path, ^out) }
+    }
+}
+
+#Test("syntax_ratification: each ratified syntax change has its registry rows, teaching section and grammar tokens") {
+    guards_enter_root()
+    spec: sr_files.read(SR_SPEC) !! panic("read {SR_SPEC}: {err}")
+    constants: gh_constants()
+    grammars: [{path: String, section: String}]{
+        {path: GH_VSCODE, section: gh_generated_section(GH_VSCODE)},
+        {path: GH_TREE_SITTER, section: gh_generated_section(GH_TREE_SITTER)},
+    }
+    ^findings: [String]{}
+    loop change in SR_CHANGES {
+        loop finding in sr_change_findings(change, spec, constants, grammars) { findings.push(finding) }
+    }
+    assert_eq(findings.join("\n"), "")
+}
+
+#Test("syntax_ratification: no Jet source writes a spelling a ratified change retired") {
+    guards_enter_root()
+    ^sources: [String]{}
+    loop root in SR_SOURCE_ROOTS { sr_walk(root, ^sources) }
+    assert(sources.len() > 1000, "the census found only {sources.len()} Jet sources")
+    ^findings: [String]{}
+    loop path in sources {
+        source: sr_files.read(path) !! panic("read {path}: {err}")
+        loop change in SR_CHANGES {
+            loop spelling in change.retired {
+                loop line in sr_retired_lines(source, spelling) {
+                    findings.push("{path}:{line}: a line starts with `{spelling}`, which the `{change.section}` ruling retired")
+                }
+            }
+        }
+    }
+    assert_eq(findings.join("\n"), "")
+}
+
+#Test("syntax_ratification: a change without its section, registry row or grammar token is reported") {
+    change: SyntaxRatificationRow{
+        section: "Probe",
+        rows: [{name: String, value: String}]{{name: "OP_PROBE", value: "~~"}},
+        highlighted: [String]{"~~"},
+        retired: [String]{"~!"},
+    }
+    landed: "## Ratified\n\n### Probe\n\nThe `~~` row is `OP_PROBE`; `~!` is gone.\n\n## Awaiting a ballot\n"
+    held: [{name: String, value: String}]{{name: "OP_PROBE", value: "~~"}}
+    colored: [{path: String, section: String}]{{path: "grammar", section: "a ~~ b"}}
+    assert_eq(sr_change_findings(change, landed, held, colored).join("\n"), "")
+    // The section sits outside `## Ratified`, the row holds another spelling
+    // and the grammar section lacks the token.
+    unlanded: "## Ratified\n\n### Other\n\n## Awaiting a ballot\n\n### Probe\n\nThe `~~` row is `OP_PROBE`; `~!` is gone.\n"
+    stale: [{name: String, value: String}]{{name: "OP_PROBE", value: "~"}}
+    uncolored: [{path: String, section: String}]{{path: "grammar", section: "a ~ b"}}
+    assert_eq(sr_change_findings(change, unlanded, stale, uncolored), [String]{
+        "{SR_SPEC} has no `### Probe` section under `## Ratified`",
+        "the syntax registry has no `OP_PROBE: \"~~\"` row",
+        "grammar: the generated highlight section lacks `~~`; run `jet self devtools grammars`",
+    })
+    assert_eq(sr_retired_lines("a\n  ~! x\nb ~! y\n~!\n", "~!"), [Int]{2, 4})
+}

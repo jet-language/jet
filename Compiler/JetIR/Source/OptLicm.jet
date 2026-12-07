@@ -15,7 +15,53 @@
 //   already loaded unconditionally at the loop header).
 // - Only instructions at top level of the loop (not inside an If or inner Loop)
 //   are hoisted, so cold error/bounds-stop paths never move into hot preheaders.
+// - A context lookup `jet_ctx_value_find(key)` is hoisted when `key` is a
+//   constant `#ContextKey`/`#Effect` word (above IR_CONTEXT_RUNTIME_KEY_MAX)
+//   and the loop itself neither pushes nor pops a context node. The lookup
+//   answers the innermost node of the task's chain holding `key`, and within
+//   one activation that node changes only at the activation's own pushes and
+//   pops: every callee pops each node it pushes before it returns, a spawned
+//   task gets its own record, and the runtime's other chain writes (the
+//   imperative dir, env and frame nodes, the stop handler's head swap) add,
+//   unlink or clone only nodes of the runtime's own keys. A key word's node
+//   is never cloned, so the hoisted lookup answers the very node each
+//   iteration's lookup would, even past opaque calls.
 use jet_foundation.[Type, compiler_threads_single, name_empty, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_INT]
+
+// The largest context key word the runtime itself writes (Runtime
+// Context.jet: on_stop 1, dir 2, env 3, frame 4); a `#ContextKey` or
+// `#Effect` word is above it (BuildScopes.jet ir_context_key_word).
+IR_CONTEXT_RUNTIME_KEY_MAX: 4
+
+// The runtime routes LICM moves or must see: `jet_char_len` and the context
+// chain's lookup, push and pop (-2: not interned in the module).
+IRLicmRoutes: struct {
+    char_len: Int,
+    ctx_find: Int,
+    ctx_push: Int,
+    ctx_pop: Int,
+}
+
+ir_licm_routes: fn(m: IRModule) -> IRLicmRoutes {
+    IRLicmRoutes{
+        char_len: ir_interned_name(m, "jet_char_len") ?? -2,
+        ctx_find: ir_interned_name(m, "jet_ctx_value_find") ?? -2,
+        ctx_push: ir_interned_name(m, "jet_ctx_value_push") ?? -2,
+        ctx_pop: ir_interned_name(m, "jet_ctx_value_pop") ?? -2,
+    }
+}
+
+ir_licm_routes_none: fn() -> IRLicmRoutes {
+    IRLicmRoutes{char_len: -2, ctx_find: -2, ctx_push: -2, ctx_pop: -2}
+}
+
+// Whether loop `(loop_at + 1)..<loop_end` pushes or pops no context node.
+ir_licm_context_stable: fn(f: IRFunction, routes: IRLicmRoutes, loop_at: Int, loop_end: Int) -> Bool {
+    loop k in (loop_at + 1)..<loop_end {
+        if f.op[k] == .CallRuntime && (f.a[k] == routes.ctx_push || f.a[k] == routes.ctx_pop) { return false }
+    }
+    true
+}
 
 // Whether `op` is a pure non-trapping operation whose value depends only on
 // its operands (never traps, never reads memory, never has side effects).
@@ -142,11 +188,10 @@ ir_opt_licm: fn(m: IRModule, stop_keys: [Bool], f: ^IRFunction) -> Int {
     }
     if !has_loop { return 0 }
     safe_routes: ir_licm_safe_routes(m)
-    char_len_route: ir_interned_name(m, "jet_char_len") ?? -2
-    ir_opt_licm_with(m, stop_keys, safe_routes, char_len_route, ^f)
+    ir_opt_licm_with(m, stop_keys, safe_routes, ir_licm_routes(m), ^f)
 }
 
-ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_len_route: Int, f: ^IRFunction) -> Int {
+ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], routes: IRLicmRoutes, f: ^IRFunction) -> Int {
     count: f.op.len()
     if count < 4 { return 0 }
     ^has_loop: false
@@ -162,6 +207,7 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
     ^writes: [loop _ in 0..<slots { 0 }]
     ^write_at: [loop _ in 0..<slots { -1 }]
     ^dropped: [loop _ in 0..<slots { false }]
+    ^has_find: false
     loop at in 0..<count {
         w: ir_x64_write(f, at)
         if w >= 0 {
@@ -172,6 +218,7 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
             s: f.a[at]
             if s >= 0 && s < slots { dropped[s] = true }
         }
+        if f.op[at] == .CallRuntime && f.a[at] == routes.ctx_find { has_find = true }
     }
 
     // Collect loops innermost-first (reverse order of Loop opener index).
@@ -191,6 +238,7 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
         loop_end: f.a[loop_at]
         if loop_end <= loop_at + 1 || loop_end >= count { skip }
         mem_pure: ir_licm_memory_pure(m, stop_keys, f, safe_routes, loop_at, loop_end)
+        ctx_stable: has_find && ir_licm_context_stable(f, routes, loop_at, loop_end)
 
         // Track which slots are currently written inside this loop (and not yet hoisted out).
         ^in_loop: [loop _ in 0..<slots { false }]
@@ -242,8 +290,9 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
                 // further out to this enclosing loop if its operands are invariant here.
                 if hoist_to[k] >= 0 && hoist_to[k] <= loop_at { skip }
                 op: f.op[k]
-                is_char_len: op == .CallRuntime && char_len_route >= 0 && f.a[k] == char_len_route && f.c[k] == 1
-                if op != .Load && !is_char_len && !ir_licm_pure_op(m, f, k) { skip }
+                is_char_len: op == .CallRuntime && routes.char_len >= 0 && f.a[k] == routes.char_len && f.c[k] == 1
+                is_ctx_find: op == .CallRuntime && ctx_stable && f.a[k] == routes.ctx_find && f.c[k] == 1
+                if op != .Load && !is_char_len && !is_ctx_find && !ir_licm_pure_op(m, f, k) { skip }
                 dst: ir_x64_write(f, k)
                 if dst < f.param_count || writes[dst] != 1 || dropped[dst] { skip }
                 dst_row: f.slot_type[dst]
@@ -267,6 +316,13 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
                     if arg >= f.param_count && !(writes[arg] == 1 && ir_licm_dominates(f, write_at[arg], loop_at)) {
                         skip
                     }
+                }
+
+                if is_ctx_find {
+                    key: f.args[f.b[k]]
+                    if key < f.param_count || writes[key] != 1 { skip }
+                    key_def: write_at[key]
+                    if f.op[key_def] != .Const || f.a[key_def] <= IR_CONTEXT_RUNTIME_KEY_MAX { skip }
                 }
 
                 if op == .Load {
@@ -479,4 +535,118 @@ ir_opt_licm_with: fn(m: IRModule, stop_keys: [Bool], safe_routes: [Int], char_le
     }
     assert_eq(loads_before, 1)
     assert_eq(loads_inside, 0)
+}
+
+// `scan(n, node)`: a loop of `n` turns that looks up key word 9001 (a
+// `#ContextKey` word) and the runtime's env key 3, makes an opaque runtime
+// call, and, when `pushes`, pushes `node` before the lookups and pops it
+// after. Returns the module optimized at O2 with IR Lint on every pass.
+ir_licm_test_lookups: fn(pushes: Bool) -> IRModule {
+    ^m: ir_module_new()
+    word: ir_scalar_type_row(^m, TYPE_ID_I64)
+    flag: ir_scalar_type_row(^m, TYPE_ID_BOOL)
+    pointer: ir_pointer_row(^m)
+    lookup: ir_intern_name(^m, "jet_ctx_value_find")
+    push: ir_intern_name(^m, "jet_ctx_value_push")
+    pop: ir_intern_name(^m, "jet_ctx_value_pop")
+    tick: ir_intern_name(^m, "tick")
+    ^g: ir_function_new(^m, "scan", "test:licm.jet.scan", "", "licm.jet", 1)
+    n: ir_slot(^g, word, IRSlotKind.Param, ir_intern_name(^m, "n"), 1)
+    node: ir_slot(^g, pointer, IRSlotKind.Param, ir_intern_name(^m, "node"), 1)
+    g.param_count = 2
+    g.result = word
+    i: ir_slot(^g, word, IRSlotKind.Local, ir_intern_name(^m, "i"), 2)
+    one: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    cell: ir_slot(^g, pointer, IRSlotKind.Temp, -1, 0)
+    done: ir_slot(^g, flag, IRSlotKind.Temp, -1, 0)
+    user_key: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    user: ir_slot(^g, pointer, IRSlotKind.Temp, -1, 0)
+    env_key: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    env: ir_slot(^g, pointer, IRSlotKind.Temp, -1, 0)
+    count: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    seen_user: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    seen_env: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    seen: ir_slot(^g, word, IRSlotKind.Temp, -1, 0)
+    ^_: ir_emit(^g, IROp.Const, i, 0, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.Const, one, 1, -1, -1, 2)
+    ^_: ir_emit(^g, IROp.StackAddress, cell, 16, 8, -1, 2)
+    ^_: ir_open(^g, IROp.Block, 3)
+    ^_: ir_open(^g, IROp.Loop, 3)
+    ^_: ir_emit(^g, IROp.Ge, done, i, n, -1, 3)
+    ^_: ir_emit(^g, IROp.BrIf, -1, done, 1, -1, 3)
+    if pushes {
+        pushed: ir_args(^g, [Int]{node})
+        ^_: ir_emit(^g, IROp.CallRuntime, -1, push, pushed, 1, 4)
+    }
+    ^_: ir_emit(^g, IROp.Const, user_key, 9001, -1, -1, 4)
+    user_args: ir_args(^g, [Int]{user_key})
+    ^_: ir_emit(^g, IROp.CallRuntime, user, lookup, user_args, 1, 4)
+    ^_: ir_emit(^g, IROp.Store, -1, cell, 0, user, 4)
+    ^_: ir_emit(^g, IROp.Const, env_key, 3, -1, -1, 4)
+    env_args: ir_args(^g, [Int]{env_key})
+    ^_: ir_emit(^g, IROp.CallRuntime, env, lookup, env_args, 1, 4)
+    ^_: ir_emit(^g, IROp.Store, -1, cell, 8, env, 4)
+    none: ir_args(^g, [Int]{})
+    ^_: ir_emit(^g, IROp.CallRuntime, -1, tick, none, 0, 4)
+    if pushes {
+        ^_: ir_emit(^g, IROp.Const, count, 1, -1, -1, 4)
+        popped: ir_args(^g, [Int]{count})
+        ^_: ir_emit(^g, IROp.CallRuntime, -1, pop, popped, 1, 4)
+    }
+    ^_: ir_emit(^g, IROp.Add, i, i, one, IR_OVERFLOW_WRAP, 4)
+    ^_: ir_emit(^g, IROp.Br, -1, 0, -1, -1, 4)
+    ir_end(^g, 4)
+    ir_end(^g, 4)
+    ^_: ir_emit(^g, IROp.Load, seen_user, cell, 0, -1, 5)
+    ^_: ir_emit(^g, IROp.Load, seen_env, cell, 8, -1, 5)
+    ^_: ir_emit(^g, IROp.Add, seen, seen_user, seen_env, IR_OVERFLOW_WRAP, 5)
+    ^_: ir_emit(^g, IROp.Return, -1, seen, -1, -1, 5)
+    m.entry = 0
+    ir_function_bind_name(^m, g.key, 0)
+    m.functions.push(g)
+    ^options: ir_opt_options(2)
+    options.verify = true
+    report: ir_optimize_module(^m, options, compiler_threads_single())
+    assert_eq(report.lint.len(), 0)
+    m
+}
+
+// The lookups of key word `key` before scan's first Loop and inside it.
+ir_licm_test_lookup_places: fn(m: IRModule, key: Int) -> {before: Int, inside: Int} {
+    f: m.functions[0]
+    lookup: ir_interned_name(m, "jet_ctx_value_find") ?? -2
+    ^loop_at: -1
+    loop at in 0..<f.op.len() {
+        if f.op[at] == .Loop && loop_at < 0 { loop_at = at }
+    }
+    assert(loop_at >= 0)
+    ^before: 0
+    ^inside: 0
+    loop at in 0..<f.a[loop_at] {
+        if f.op[at] != .CallRuntime || f.a[at] != lookup || f.c[at] != 1 { skip }
+        arg: f.args[f.b[at]]
+        ^held: -1
+        loop def in 0..<at {
+            if f.op[def] == .Const && f.dst[def] == arg { held = f.a[def] }
+        }
+        if held != key { skip }
+        if at < loop_at { before += 1 } else { inside += 1 }
+    }
+    {before: before, inside: inside}
+}
+
+#Test("LICM hoists a #ContextKey lookup past opaque calls, but not the runtime's env lookup") {
+    m: ir_licm_test_lookups(false)
+    user: ir_licm_test_lookup_places(m, 9001)
+    assert_eq(user.before, 1)
+    assert_eq(user.inside, 0)
+    env: ir_licm_test_lookup_places(m, 3)
+    assert_eq(env.inside, 1)
+}
+
+#Test("LICM keeps a context lookup in a loop that pushes and pops a context node") {
+    m: ir_licm_test_lookups(true)
+    user: ir_licm_test_lookup_places(m, 9001)
+    assert_eq(user.before, 0)
+    assert_eq(user.inside, 1)
 }

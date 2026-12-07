@@ -1,0 +1,65 @@
+# Each coverage state reads differently. A clean check with nothing to report
+# is current, checked and empty; a function past the point limit is truncated;
+# input that fails its check publishes no facts; editor input that fails
+# after a clean check is stale over that check; editor input that never
+# checked clean is invalid. Inside a point, a plane the checker does not
+# establish says unsupported or unavailable, never an empty fact.
+fixture: LocalObligationsCoverageStates.fixture
+env: NO_COLOR=1
+# Current and empty: a clean check, no local statement edge in empty.jet.
+step: jet inspect semindex empty.jet --json
+exit: 0
+json: stdout doc $.semindex.local_obligations.freshness = "current"
+json: stdout doc $.semindex.local_obligations.coverage = "checked"
+json: stdout doc $.semindex.local_obligations.truncated = false
+json: stdout doc $.semindex.local_obligations.points[?source.source_id$="empty.jet"] #= 0
+# Truncated: 141 statements make 281 edges; the function keeps the first 256.
+step: jet inspect semindex long.jet --json
+exit: 0
+json: stdout doc $.semindex.local_obligations.freshness = "current"
+json: stdout doc $.semindex.local_obligations.coverage = "truncated"
+json: stdout doc $.semindex.local_obligations.truncated = true
+json: stdout doc $.semindex.local_obligations.points[?source.source_id$="long.jet"] #= 256
+json: stdout doc $.semindex.local_obligations.points[?source.source_id$="long.jet"][*].limits.truncated = true
+# Within a checked point: an established empty plane against unsupported and
+# unavailable ones.
+json: stdout doc $.semindex.local_obligations.points[?source.source_id$="long.jet"][0].facts.read_views.coverage = "checked"
+json: stdout doc $.semindex.local_obligations.points[?source.source_id$="long.jet"][0].facts.read_views.active #= 0
+json: stdout doc $.semindex.local_obligations.points[?source.source_id$="long.jet"][0].facts.sendability.coverage = "unsupported"
+json: stdout doc $.semindex.local_obligations.points[?source.source_id$="long.jet"][0].facts.typestate.coverage = "unsupported"
+json: stdout doc $.semindex.local_obligations.points[?source.source_id$="long.jet"][0].facts.origin.coverage = "unavailable"
+# Invalid: the check fails, so the command reports diagnostics and no facts.
+step: jet inspect semindex broken.jet --json
+exit: 1
+stdout: !~ "\"local_obligations\""
+stdout: !~ "\"freshness\""
+# The editor route: stale over the last clean check, and invalid with none.
+session lsp content-length: jet self lsp
+stderr: null
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}"
+recv lsp until $.id = 1
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}"
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/edited.jet\",\"languageId\":\"jet\",\"version\":1,\"text\":\"run: fn() {\\n    ^values: [Int]{1, 2}\\n    values.push(3)\\n    print(values.len())\\n}\\n\"}}}"
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.reasoning\",\"arguments\":[\"file://{work}/edited.jet\"]}}"
+recv lsp until $.id = 2
+json: stdout doc $.result.local_obligations.freshness = "current"
+json: stdout doc $.result.local_obligations.coverage = "checked"
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/edited.jet\",\"version\":2},\"contentChanges\":[{\"text\":\"run: fn() {\\n    ^values: [Int]{1, 2}\\n    values.push(\\\"three\\\")\\n    print(values.len())\\n}\\n\"}]}}"
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.reasoning\",\"arguments\":[\"file://{work}/edited.jet\"]}}"
+recv lsp until $.id = 3
+json: stdout doc $.result.local_obligations.freshness = "stale"
+json: stdout doc $.result.local_obligations.coverage = "stale"
+json: stdout doc $.result.local_obligations.reason = "invalid_input_retained_last_clean_check"
+json: stdout doc $.result.local_obligations.points[?binding.name="values"] #>= 1 # the last clean check's points
+json: stdout doc $.result.local_obligations.points[*].freshness = "stale"
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/never_clean.jet\",\"languageId\":\"jet\",\"version\":1,\"text\":\"run: fn() {\\n    ^values: [Int]{1, 2}\\n    values.push(\\\"three\\\")\\n}\\n\"}}}"
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.reasoning\",\"arguments\":[\"file://{work}/never_clean.jet\"]}}"
+recv lsp until $.id = 4
+json: stdout doc $.result.local_obligations.freshness = "unavailable"
+json: stdout doc $.result.local_obligations.coverage = "invalid"
+json: stdout doc $.result.local_obligations.reason = "invalid_input_no_clean_check"
+json: stdout doc $.result.local_obligations.points #= 0
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"shutdown\",\"params\":{}}"
+recv lsp until $.id = 99
+close lsp
+exit: 0

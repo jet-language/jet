@@ -1,22 +1,29 @@
-// SPDX-License-Identifier: Apache-2.0
-// Translated from Mbed TLS 3.6.7 (library/lms.c, library/lmots.c); Copyright The Mbed TLS Contributors; see LICENSE-mbedtls and NOTICE-mbedtls beside this file.
-// Private Core source part: LMS and LM-OTS hash-based signatures (RFC 8554,
-// NIST SP 800-208).
+// Private Core source part: LMS and LM-OTS hash-based signatures.
 //
-// A port of mbedtls 3.6.7's lms.c and lmots.c, the private-key half
-// (MBEDTLS_LMS_PRIVATE) included. Only the parameter sets mbedtls has are
-// here: LMS_SHA256_M32_H10 over LMOTS_SHA256_N32_W8. Keys and signatures use
-// the RFC 8554 byte layouts. An LM-OTS private key signs once: signing wipes
-// it, and an LMS private key hands out its 1024 leaves in order.
+// Written for Jet from the specifications:
+// - RFC 8554, Leighton-Micali Hash-Based Signatures: LM-OTS (section 4),
+//   LMS (section 5), the parameter set codes (section 8), and the
+//   pseudorandom one-time keys of appendix A.
+// - NIST SP 800-208, which approves the SHA-256 parameter sets used here.
+//
+// Every SHA-256 parameter set with n = m = 32 is here: LM-OTS with
+// Winternitz width 1, 2, 4 or 8, and LMS trees of height 5 to 25. Keys and
+// signatures use the RFC 8554 byte layouts. An LMS private key keeps I, the
+// seed and its Merkle tree (2^(h+1) nodes, built when the key is made). It
+// derives a leaf's one-time key only when that leaf signs, and it hands out
+// leaves in order, so no leaf signs twice.
 use {
     core
-    cipher: __core_crypto_cipher
-    bn: __core_crypto_bignum
     __core_crypto_bignum.[RNG]
     hashes: __core_crypto_md
 }
 
-/// Why an LMS or LM-OTS operation failed (MBEDTLS_ERR_LMS_*).
+/// Why an LMS or LM-OTS operation failed.
+/// - BadInput: a malformed or unknown key, bad key material, or a one-time
+///   key that has already signed.
+/// - OutOfPrivateKeys: every leaf of the LMS key has signed.
+/// - VerifyFailed: the signature does not verify.
+/// - RandomFailed: the random generator failed.
 #Error
 LMSError: enum {
     BadInput,
@@ -27,8 +34,10 @@ LMSError: enum {
     impl Display {
         display: fn(self) -> String {
             if self == {
+                .BadInput -> "Invalid LMS key or input."
+                .OutOfPrivateKeys -> "The LMS key has no unused leaves."
                 .VerifyFailed -> "Signature verification failed."
-                .BadInput | .OutOfPrivateKeys | .RandomFailed -> "Cryptographic signature operation failed."
+                .RandomFailed -> "The random generator failed."
             }
         }
     }
@@ -36,134 +45,252 @@ LMSError: enum {
     impl Debug {
         debug: fn(self) -> String {
             if self == {
-                .BadInput -> "lms error: BadInput"
-                .OutOfPrivateKeys -> "lms error: OutOfPrivateKeys"
-                .VerifyFailed -> "lms error: VerifyFailed"
-                .RandomFailed -> "lms error: RandomFailed"
+                .BadInput -> "lms error: bad input"
+                .OutOfPrivateKeys -> "lms error: out of private keys"
+                .VerifyFailed -> "lms error: verify failed"
+                .RandomFailed -> "lms error: random failed"
             }
         }
     }
 }
 
-/// A malformed key, an unsupported type, or a used or absent private
-/// key (BAD_INPUT_DATA, -0x0011).
-/// Every leaf of the LMS key has signed (OUT_OF_PRIVATE_KEYS, -0x0013).
-/// The signature does not verify (VERIFY_FAILED, -0x0015).
-/// The random generator failed; C returns the generator's own code.
-
-/// The LM-OTS parameter set (mbedtls_lmots_algorithm_type_t).
+/// The LM-OTS parameter sets of RFC 8554 section 4.1 over SHA-256 with
+/// n = 32, by Winternitz width w.
 LMOTSType: enum {
+    SHA256N32W1,
+    SHA256N32W2,
+    SHA256N32W4,
     SHA256N32W8,
 }
 
-/// LMOTS_SHA256_N32_W8, IANA type 4: n = 32, w = 8, p = 34.
-
-/// The LMS parameter set (mbedtls_lms_algorithm_type_t).
+/// The LMS parameter sets of RFC 8554 section 5.1 over SHA-256 with m = 32,
+/// by tree height h.
 LMSType: enum {
+    SHA256M32H5,
     SHA256M32H10,
+    SHA256M32H15,
+    SHA256M32H20,
+    SHA256M32H25,
 }
-
-/// LMS_SHA256_M32_H10, IANA type 6: m = 32, a tree of height 10.
 
 /// The bytes of the key identifier I.
-KEY_ID_LEN: 16
+ID_LEN: 16
 
-/// The bytes of a leaf number q.
-LEAF_ID_LEN: 4
+/// n = m: the bytes of every hash, of the randomizer C and of the seed.
+HASH_LEN: 32
 
-/// The bytes of a type code.
-TYPE_LEN: 4
+/// The bytes of an LM-OTS public key (type, I, q, K) and of an LMS public
+/// key (type, LM-OTS type, I, T[1]).
+PUBLIC_KEY_LEN: 56
 
-/// n, the bytes of an LM-OTS hash and of the randomizer C.
-N_HASH_LEN: 32
+// The domain separators of RFC 8554 section 7.1.
+D_PBLC: 0x8080
 
-/// p, the Winternitz digits of a 32-byte hash and its checksum at w = 8.
-P_DIGITS: 34
+D_MESG: 0x8181
 
-/// m, the bytes of a Merkle tree node.
-M_NODE_LEN: 32
+D_LEAF: 0x8282
 
-/// h, the height of the Merkle tree.
-TREE_HEIGHT: 10
+D_INTR: 0x8383
 
-/// 2^h, the leaves of the Merkle tree.
-LEAF_COUNT: 1024
-
-/// The bytes of an LM-OTS public key: type, I, q and K.
-LMOTS_PUBLIC_KEY_LEN: 56
-
-/// The bytes of an LM-OTS signature: type, C and p hashes.
-LMOTS_SIG_LEN: 1124
-
-/// The bytes of an LMS public key: type, LM-OTS type, I and the root T[1].
-LMS_PUBLIC_KEY_LEN: 56
-
-/// The bytes of an LMS signature: q, the LM-OTS signature, type and h path nodes.
-LMS_SIG_LEN: 1452
-
-// The domain separators of RFC 8554 section 7.1 (D_PBLC, D_MESG, D_LEAF, D_INTR).
-D_PUBLIC: [U8]{0x80, 0x80}
-
-D_MESSAGE: [U8]{0x81, 0x81}
-
-D_LEAF: [U8]{0x82, 0x82}
-
-D_INTERNAL: [U8]{0x83, 0x83}
-
-// The largest Winternitz digit at w = 8.
-DIGIT_MAX: 255
-
-lmots_code: fn(kind: LMOTSType) -> Int {
-    if kind == { .SHA256N32W8 -> 4 }
+/// The registry code of an LM-OTS parameter set.
+ots_code: fn(kind: LMOTSType) -> Int {
+    if kind == {
+        .SHA256N32W1 -> 1
+        .SHA256N32W2 -> 2
+        .SHA256N32W4 -> 3
+        .SHA256N32W8 -> 4
+    }
 }
 
+ots_of_code: fn(code: Int) -> LMOTSType? {
+    if code == {
+        1 -> Val(.SHA256N32W1)
+        2 -> Val(.SHA256N32W2)
+        3 -> Val(.SHA256N32W4)
+        4 -> Val(.SHA256N32W8)
+        else -> None
+    }
+}
+
+// w, the bits of a Winternitz digit.
+width: fn(kind: LMOTSType) -> Int {
+    if kind == {
+        .SHA256N32W1 -> 1
+        .SHA256N32W2 -> 2
+        .SHA256N32W4 -> 4
+        .SHA256N32W8 -> 8
+    }
+}
+
+// p, the digits of a hash and its checksum: one hash chain each.
+digit_count: fn(kind: LMOTSType) -> Int {
+    if kind == {
+        .SHA256N32W1 -> 265
+        .SHA256N32W2 -> 133
+        .SHA256N32W4 -> 67
+        .SHA256N32W8 -> 34
+    }
+}
+
+// ls, the left shift that puts the checksum's digits at the top of its
+// 16 bits.
+checksum_shift: fn(kind: LMOTSType) -> Int {
+    if kind == {
+        .SHA256N32W1 -> 7
+        .SHA256N32W2 -> 6
+        .SHA256N32W4 -> 4
+        .SHA256N32W8 -> 0
+    }
+}
+
+/// The registry code of an LMS parameter set.
 lms_code: fn(kind: LMSType) -> Int {
-    if kind == { .SHA256M32H10 -> 6 }
+    if kind == {
+        .SHA256M32H5 -> 5
+        .SHA256M32H10 -> 6
+        .SHA256M32H15 -> 7
+        .SHA256M32H20 -> 8
+        .SHA256M32H25 -> 9
+    }
 }
 
-push_u32_be: fn(out: ^[U8], v: Int) {
+lms_of_code: fn(code: Int) -> LMSType? {
+    if code == {
+        5 -> Val(.SHA256M32H5)
+        6 -> Val(.SHA256M32H10)
+        7 -> Val(.SHA256M32H15)
+        8 -> Val(.SHA256M32H20)
+        9 -> Val(.SHA256M32H25)
+        else -> None
+    }
+}
+
+// h, the height of the tree; it has 2^h leaves.
+height: fn(kind: LMSType) -> Int {
+    if kind == {
+        .SHA256M32H5 -> 5
+        .SHA256M32H10 -> 10
+        .SHA256M32H15 -> 15
+        .SHA256M32H20 -> 20
+        .SHA256M32H25 -> 25
+    }
+}
+
+/// The bytes of an LM-OTS signature: type, C and p chain values.
+lmots_sig_len: fn(kind: LMOTSType) -> Int { 4 + HASH_LEN + digit_count(kind) * HASH_LEN }
+
+/// The bytes of an LMS signature: q, the LM-OTS signature, the LMS type and
+/// h path nodes.
+lms_sig_len: fn(kind: LMSType, ots: LMOTSType) -> Int { 4 + lmots_sig_len(ots) + 4 + height(kind) * HASH_LEN }
+
+push_u32: fn(out: ^[U8], v: Int) {
     out.push(U8{(v >> 24) & 0xFF})
     out.push(U8{(v >> 16) & 0xFF})
     out.push(U8{(v >> 8) & 0xFF})
     out.push(U8{v & 0xFF})
 }
 
-get_u32_be: fn(data: [U8], at: Int) -> Int {
-    (Int{data[at]} << 24) | Int{data[at + 1]} << 16 | Int{data[at + 2]} << 8 | Int{data[at + 3]}
+push_u16: fn(out: ^[U8], v: Int) {
+    out.push(U8{(v >> 8) & 0xFF})
+    out.push(U8{v & 0xFF})
 }
 
-u32_bytes: fn(v: Int) -> [U8] {
-    ^out: [U8]{}
-    push_u32_be(^out, v)
-    out
-}
-
-put_all: fn(out: ^[U8], src: [U8]) {
+push_all: fn(out: ^[U8], src: [U8]) {
     loop b in src { out.push(b) }
 }
 
-// ---------------------------------------------------------------------------
-// LM-OTS.
-
-/// The identity of one LM-OTS key (mbedtls_lmots_parameters_t): the key
-/// identifier I, the big-endian leaf number q (zero outside an LMS key) and
-/// the parameter set.
-LMOTSParams: struct {
-    key_id: [U8],
-    leaf_id: [U8],
-    kind: LMOTSType,
+read_u32: fn(data: [U8], at: Int) -> Int {
+    (Int{data[at]} << 24) | (Int{data[at + 1]} << 16) | (Int{data[at + 2]} << 8) | Int{data[at + 3]}
 }
 
-/// An LM-OTS public key, the hash K (mbedtls_lmots_public_t).
+slice: fn(data: [U8], from: Int, len: Int) -> [U8] {
+    ^out: [U8]{}
+    loop i in from..<(from + len) { out.push(data[i]) }
+    out
+}
+
+zeros: fn(len: Int) -> [U8] {
+    ^out: [U8]{}
+    loop _ in 0..<len { out.push(U8{0}) }
+    out
+}
+
+// I || u32str(q): the prefix of every hash a one-time key computes.
+ots_prefix: fn(key_id: [U8], leaf: Int) -> [U8] {
+    ^out: key_id.copy()
+    push_u32(^out, leaf)
+    out
+}
+
+/// coef(S, i, w) of RFC 8554 section 3.1.3: digit i of S read as w-bit
+/// digits, most significant first.
+coef: fn(s: [U8], i: Int, w: Int) -> Int {
+    bit: i * w
+    (Int{s[bit >> 3]} >> (8 - (bit & 7) - w)) & ((1 << w) - 1)
+}
+
+// Chain i of a one-time key from `start`, steps j = from..<to, each
+// tmp = H(I || u32str(q) || u16str(i) || u8str(j) || tmp).
+run_chain: fn(key_id: [U8], leaf: Int, i: Int, start: [U8], from: Int, to: Int) -> [U8] {
+    ^tmp: start.copy()
+    loop j in from..<to {
+        ^input: ots_prefix(key_id, leaf)
+        push_u16(^input, i)
+        input.push(U8{j})
+        push_all(^input, tmp)
+        core.crypto.wipe(^tmp)
+        tmp = hashes.hash(.SHA256, input)
+        core.crypto.wipe(^input)
+    }
+    tmp
+}
+
+// K = H(I || u32str(q) || u16str(D_PBLC) || y[0] || ... || y[p-1]) over
+// the chain ends.
+ots_public_hash: fn(key_id: [U8], leaf: Int, ends: [[U8]]) -> [U8] {
+    ^input: ots_prefix(key_id, leaf)
+    push_u16(^input, D_PBLC)
+    loop end in ends { push_all(^input, end) }
+    hashes.hash(.SHA256, input)
+}
+
+// The p digits that fix how far each chain runs for msg under randomizer c:
+// Q = H(I || u32str(q) || u16str(D_MESG) || C || msg), then Q followed by
+// u16str(Cksm(Q)), read as w-bit digits.
+message_digits: fn(kind: LMOTSType, key_id: [U8], leaf: Int, c: [U8], msg: [U8]) -> [Int] {
+    ^input: ots_prefix(key_id, leaf)
+    push_u16(^input, D_MESG)
+    push_all(^input, c)
+    push_all(^input, msg)
+    ^q: hashes.hash(.SHA256, input)
+    w: width(kind)
+    top: (1 << w) - 1
+    ^sum: 0
+    ^digit: 0
+    loop digit * w < HASH_LEN * 8 {
+        sum += top - coef(q, digit, w)
+        digit += 1
+    }
+    push_u16(^q, sum << checksum_shift(kind))
+    ^digits: [Int]{}
+    loop i in 0..<digit_count(kind) { digits.push(coef(q, i, w)) }
+    digits
+}
+
+/// An LM-OTS public key: the parameter set, I, the leaf number q and K.
 LMOTSPublic: struct {
-    params: LMOTSParams,
+    kind: LMOTSType,
+    key_id: [U8],
+    leaf: Int,
     key: [U8],
 }
 
-/// An LM-OTS private key (mbedtls_lmots_private_t): p secret hashes, wiped
-/// and marked unusable once it signs.
+/// An LM-OTS private key: the p chain starts x[i]. It signs once; signing
+/// wipes it, as does closing it.
 LMOTSPrivate: struct {
-    params: LMOTSParams,
+    kind: LMOTSType,
+    key_id: [U8],
+    leaf: Int,
     keys: [[U8]],
     usable: Bool,
 
@@ -175,408 +302,248 @@ LMOTSPrivate: struct {
     }
 }
 
-copy_params: fn(p: LMOTSParams) -> LMOTSParams {
-    LMOTSParams{key_id: p.key_id.copy(), leaf_id: p.leaf_id.copy(), kind: p.kind}
+/// Read an LM-OTS public key: u32str(type) || I || u32str(q) || K.
+lmots_import_public_key: fn(data: [U8]) -> LMOTSPublic LMSError! {
+    if data.len() != PUBLIC_KEY_LEN { return Err(.BadInput) }
+    kind: ots_of_code(read_u32(data, 0)) ?? return Err(.BadInput)
+    Ok(LMOTSPublic{kind: kind, key_id: slice(data, 4, ID_LEN), leaf: read_u32(data, 4 + ID_LEN), key: slice(data, 8 + ID_LEN, HASH_LEN)})
 }
 
-// SHA-256 over I || q || D_MESG || C || msg, then the 16-bit checksum of its
-// digits: the 34 digits a signature hashes (create_digit_array_with_checksum).
-digit_array: fn(params: LMOTSParams, msg: [U8], sig: [U8], c_at: Int) -> [U8] {
-    ^ctx: hashes.hash_start(.SHA256)
-    hashes.hash_update(^ctx, params.key_id)
-    hashes.hash_update(^ctx, params.leaf_id)
-    hashes.hash_update(^ctx, D_MESSAGE)
-    hashes.hash_update_range(^ctx, sig, c_at, N_HASH_LEN)
-    hashes.hash_update(^ctx, msg)
-    ^out: hashes.hash_finish(^ctx)
-    ^sum: 0
-    loop i in 0..<N_HASH_LEN { sum += DIGIT_MAX - (Int{out[i]}) }
-    out.push(U8{(sum >> 8) & 0xFF})
-    out.push(U8{sum & 0xFF})
-    out
-}
-
-// Each of the p chains: from x[i] (32 bytes at x_at + 32 i), steps
-// min[i] up to max[i] of tmp = H(I || q || u16 i || u8 j || tmp); a missing
-// bound is 0 or 255 (hash_digit_array).
-hash_chains: fn(params: LMOTSParams, x: [U8], x_at: Int, min: [U8]?, max: [U8]?) -> [U8] {
+/// The encoding lmots_import_public_key reads.
+lmots_export_public_key: fn(public: LMOTSPublic) -> [U8] {
     ^out: [U8]{}
-    ^block: [U8]{}
-    loop b in params.key_id { block.push(b) }
-    loop b in params.leaf_id { block.push(b) }
-    prefix: block.len()
-    loop _ in 0..<(3 + N_HASH_LEN) { block.push(U8{0}) }
-    loop i in 0..<P_DIGITS {
-        loop k in 0..<N_HASH_LEN { block[prefix + 3 + k] = x[x_at + i * N_HASH_LEN + k] }
-        block[prefix] = U8{(i >> 8) & 0xFF}
-        block[prefix + 1] = U8{i & 0xFF}
-        lo: if min == .Val(m) { (Int{m[i]}) } else { 0 }
-        hi: if max == .Val(m) { (Int{m[i]}) } else { DIGIT_MAX }
-        loop j in lo..<hi {
-            block[prefix + 2] = U8{j}
-            step: hashes.hash(.SHA256, block)
-            loop k in 0..<N_HASH_LEN { block[prefix + 3 + k] = step[k] }
-        }
-        loop k in 0..<N_HASH_LEN { out.push(block[prefix + 3 + k]) }
-    }
-    core.crypto.wipe(^block)
+    push_u32(^out, ots_code(public.kind))
+    push_all(^out, public.key_id)
+    push_u32(^out, public.leaf)
+    push_all(^out, public.key)
     out
 }
 
-// K = H(I || q || D_PBLC || y[0] || ... || y[p-1])
-// (public_key_from_hashed_digit_array).
-public_from_chains: fn(params: LMOTSParams, y: [U8]) -> [U8] {
-    ^ctx: hashes.hash_start(.SHA256)
-    hashes.hash_update(^ctx, params.key_id)
-    hashes.hash_update(^ctx, params.leaf_id)
-    hashes.hash_update(^ctx, D_PUBLIC)
-    hashes.hash_update(^ctx, y)
-    hashes.hash_finish(^ctx)
-}
-
-/// Read an LM-OTS public key: type, I, q and K (mbedtls_lmots_import_public_key).
-lmots_import_public_key: fn(key: [U8]) -> LMOTSPublic LMSError! {
-    if key.len() < TYPE_LEN || get_u32_be(key, 0) != lmots_code(.SHA256N32W8) {
-        return Err(.BadInput)
+// The public key an LM-OTS signature of msg implies (RFC 8554 algorithm
+// 4b), or VerifyFailed when the signature is malformed or of another
+// parameter set.
+ots_candidate: fn(kind: LMOTSType, key_id: [U8], leaf: Int, msg: [U8], sig: [U8]) -> [U8] LMSError! {
+    if sig.len() != lmots_sig_len(kind) || read_u32(sig, 0) != ots_code(kind) { return Err(.VerifyFailed) }
+    c: slice(sig, 4, HASH_LEN)
+    digits: message_digits(kind, key_id, leaf, c, msg)
+    top: (1 << width(kind)) - 1
+    ^ends: [[U8]]{}
+    loop i in 0..<digit_count(kind) {
+        y: slice(sig, 4 + HASH_LEN + i * HASH_LEN, HASH_LEN)
+        ends.push(run_chain(key_id, leaf, i, y, digits[i], top))
     }
-    if key.len() != LMOTS_PUBLIC_KEY_LEN { return Err(.BadInput) }
-    params: LMOTSParams{
-        key_id: cipher.bytes_of(key, TYPE_LEN, KEY_ID_LEN),
-        leaf_id: cipher.bytes_of(key, TYPE_LEN + KEY_ID_LEN, LEAF_ID_LEN),
-        kind: .SHA256N32W8,
-    }
-    Ok(LMOTSPublic{params: params, key: cipher.bytes_of(key, TYPE_LEN + KEY_ID_LEN + LEAF_ID_LEN, N_HASH_LEN)})
+    Ok(ots_public_hash(key_id, leaf, ends))
 }
 
-/// The encoding lmots_import_public_key reads (mbedtls_lmots_export_public_key).
-lmots_export_public_key: fn(ctx: LMOTSPublic) -> [U8] {
-    ^out: u32_bytes(lmots_code(ctx.params.kind))
-    put_all(^out, ctx.params.key_id)
-    put_all(^out, ctx.params.leaf_id)
-    put_all(^out, ctx.key)
-    out
+/// Check an LM-OTS signature of msg.
+lmots_verify: fn(public: LMOTSPublic, msg: [U8], sig: [U8]) LMSError! {
+    candidate: ots_candidate(public.kind, public.key_id, public.leaf, msg, sig)!
+    if candidate != public.key { return Err(.VerifyFailed) }
 }
 
-/// The public key a signature of msg implies, Kc
-/// (mbedtls_lmots_calculate_public_key_candidate). The signature's type is
-/// not checked here.
-lmots_public_key_candidate: fn(params: LMOTSParams, msg: [U8], sig: [U8]) -> [U8] LMSError! {
-    if sig.len() != LMOTS_SIG_LEN { return Err(.BadInput) }
-    digits: digit_array(params, msg, sig, TYPE_LEN)
-    y: hash_chains(params, sig, TYPE_LEN + N_HASH_LEN, Val(digits), None)
-    Ok(public_from_chains(params, y))
-}
-
-/// Check an LM-OTS signature of msg (mbedtls_lmots_verify).
-lmots_verify: fn(ctx: LMOTSPublic, msg: [U8], sig: [U8]) LMSError! {
-    if sig.len() < TYPE_LEN || get_u32_be(sig, 0) != lmots_code(.SHA256N32W8) {
-        return Err(.VerifyFailed)
-    }
-    candidate: lmots_public_key_candidate(ctx.params, msg, sig) !! return Err(.VerifyFailed)
-    if candidate != ctx.key { return Err(.VerifyFailed) }
-}
-
-/// The LM-OTS private key for I, leaf q and a secret seed: x[i] =
-/// H(I || q || u16 i || 0xFF || seed), as RFC 8554 appendix A derives
-/// them (mbedtls_lmots_generate_private_key).
+/// The one-time key of leaf q under I and a 32-byte secret seed, as RFC 8554
+/// appendix A derives it: x[i] = H(I || u32str(q) || u16str(i) || u8str(0xFF)
+/// || SEED).
 lmots_generate_private_key: fn(kind: LMOTSType, key_id: [U8], leaf: Int, seed: [U8]) -> LMOTSPrivate LMSError! {
-    if key_id.len() != KEY_ID_LEN || leaf < 0 || leaf > 0xFFFFFFFF { return Err(.BadInput) }
-    params: LMOTSParams{key_id: key_id.copy(), leaf_id: u32_bytes(leaf), kind: kind}
+    if key_id.len() != ID_LEN || seed.len() != HASH_LEN || leaf < 0 || leaf > 0xFFFFFFFF { return Err(.BadInput) }
     ^keys: [[U8]]{}
-    loop i in 0..<P_DIGITS {
-        ^ctx: hashes.hash_start(.SHA256)
-        hashes.hash_update(^ctx, params.key_id)
-        hashes.hash_update(^ctx, params.leaf_id)
-        hashes.hash_update_byte(^ctx, U8{(i >> 8) & 0xFF})
-        hashes.hash_update_byte(^ctx, U8{i & 0xFF})
-        hashes.hash_update_byte(^ctx, U8{0xFF})
-        hashes.hash_update(^ctx, seed)
-        keys.push(hashes.hash_finish(^ctx))
+    loop i in 0..<digit_count(kind) {
+        ^input: ots_prefix(key_id, leaf)
+        push_u16(^input, i)
+        input.push(U8{0xFF})
+        push_all(^input, seed)
+        keys.push(hashes.hash(.SHA256, input))
+        core.crypto.wipe(^input)
     }
-    Ok(LMOTSPrivate{params: params, keys: keys, usable: true})
+    Ok(LMOTSPrivate{kind: kind, key_id: key_id.copy(), leaf: leaf, keys: keys, usable: true})
 }
 
-// The p private hashes end to end.
-flat_keys: fn(ctx: LMOTSPrivate) -> [U8] {
-    ^out: [U8]{}
-    loop k in ctx.keys { put_all(^out, k) }
-    out
-}
-
-/// The public key of an unused private key (mbedtls_lmots_calculate_public_key).
+/// The public key of an unused one-time key (RFC 8554 algorithm 1): every
+/// chain run to its end, then hashed into K.
 lmots_calculate_public_key: fn(secret: LMOTSPrivate) -> LMOTSPublic LMSError! {
     if !secret.usable { return Err(.BadInput) }
-    ^x: flat_keys(secret)
-    ^y: hash_chains(secret.params, x, 0, None, None)
-    key: public_from_chains(secret.params, y)
-    core.crypto.wipe(^x)
-    core.crypto.wipe(^y)
-    Ok(LMOTSPublic{params: copy_params(secret.params), key: key})
+    top: (1 << width(secret.kind)) - 1
+    ^ends: [[U8]]{}
+    loop (i, x) in secret.keys { ends.push(run_chain(secret.key_id, secret.leaf, i, x, 0, top)) }
+    Ok(LMOTSPublic{kind: secret.kind, key_id: secret.key_id.copy(), leaf: secret.leaf, key: ots_public_hash(secret.key_id, secret.leaf, ends)})
 }
 
-/// Sign msg with a fresh randomizer C from rng, then wipe the private key
-/// so it never signs again (mbedtls_lmots_sign).
-lmots_sign: fn<R: RNG>(ctx: ^LMOTSPrivate, rng: ^R, msg: [U8]) -> [U8] LMSError! {
-    if !ctx.usable { return Err(.BadInput) }
-    ^c: cipher.zero_bytes(N_HASH_LEN)
+/// Sign msg with a fresh randomizer C from rng (RFC 8554 algorithm 3), then
+/// wipe the key so it never signs again.
+lmots_sign: fn<R: RNG>(secret: ^LMOTSPrivate, rng: ^R, msg: [U8]) -> [U8] LMSError! {
+    if !secret.usable { return Err(.BadInput) }
+    ^c: zeros(HASH_LEN)
     if !rng.fill(^c) { return Err(.RandomFailed) }
-    ^sig: u32_bytes(lmots_code(ctx.params.kind))
-    put_all(^sig, c)
-    digits: digit_array(ctx.params, msg, sig, TYPE_LEN)
-    ^x: flat_keys(ctx)
-    ^y: hash_chains(ctx.params, x, 0, None, Val(digits))
-    core.crypto.wipe(^x)
-    // The key is spent before the signature leaves.
-    ctx.usable = false
-    loop i in 0..<ctx.keys.len() { core.crypto.wipe(^ctx.keys[i]) }
-    put_all(^sig, y)
-    core.crypto.wipe(^y)
+    digits: message_digits(secret.kind, secret.key_id, secret.leaf, c, msg)
+    ^sig: [U8]{}
+    push_u32(^sig, ots_code(secret.kind))
+    push_all(^sig, c)
+    loop (i, x) in secret.keys { push_all(^sig, run_chain(secret.key_id, secret.leaf, i, x, 0, digits[i])) }
+    secret.usable = false
+    loop i in 0..<secret.keys.len() { core.crypto.wipe(^secret.keys[i]) }
     Ok(sig)
 }
 
-// ---------------------------------------------------------------------------
-// LMS.
-
-/// The identity of an LMS key (mbedtls_lms_parameters_t): the key
-/// identifier I and the two parameter sets.
-LMSParams: struct {
-    key_id: [U8],
-    ots: LMOTSType,
-    kind: LMSType,
-}
-
-/// An LMS public key, the Merkle root T[1] (mbedtls_lms_public_t).
+/// An LMS public key: the parameter sets, I and the root T[1].
 LMSPublic: struct {
-    params: LMSParams,
+    kind: LMSType,
+    ots: LMOTSType,
+    key_id: [U8],
     root: [U8],
 }
 
-/// An LMS private key (mbedtls_lms_private_t): one LM-OTS key pair per leaf
-/// and the next unused leaf.
+/// An LMS private key: I, the secret seed every one-time key derives from,
+/// the next unused leaf, and the Merkle tree, node r at index r (1 the root,
+/// 2^h + q the leaf of q, index 0 unused). Closing it wipes the seed.
 LMSPrivate: struct {
-    params: LMSParams,
+    kind: LMSType,
+    ots: LMOTSType,
+    key_id: [U8],
+    seed: [U8],
     next_leaf: Int,
-    ots_private: [LMOTSPrivate],
-    ots_public: [LMOTSPublic],
-}
+    tree: [[U8]],
 
-// T[r] for leaf r: H(I || u32 r || D_LEAF || K) (create_merkle_leaf_value).
-merkle_leaf: fn(key_id: [U8], ots_key: [U8], r: Int) -> [U8] {
-    ^ctx: hashes.hash_start(.SHA256)
-    hashes.hash_update(^ctx, key_id)
-    hashes.hash_update(^ctx, u32_bytes(r))
-    hashes.hash_update(^ctx, D_LEAF)
-    hashes.hash_update(^ctx, ots_key)
-    hashes.hash_finish(^ctx)
-}
-
-// T[r] for an inner node: H(I || u32 r || D_INTR || left || right)
-// (create_merkle_internal_value).
-merkle_internal: fn(key_id: [U8], left: [U8], right: [U8], r: Int) -> [U8] {
-    ^ctx: hashes.hash_start(.SHA256)
-    hashes.hash_update(^ctx, key_id)
-    hashes.hash_update(^ctx, u32_bytes(r))
-    hashes.hash_update(^ctx, D_INTERNAL)
-    hashes.hash_update(^ctx, left)
-    hashes.hash_update(^ctx, right)
-    hashes.hash_finish(^ctx)
-}
-
-/// Read an LMS public key: type, LM-OTS type, I and T[1]
-/// (mbedtls_lms_import_public_key).
-lms_import_public_key: fn(key: [U8]) -> LMSPublic LMSError! {
-    if key.len() < TYPE_LEN || get_u32_be(key, 0) != lms_code(.SHA256M32H10) {
-        return Err(.BadInput)
+    impl Close {
+        close: fn(^^self) {
+            ^seed: self.seed.move()
+            core.crypto.wipe(^seed)
+        }
     }
-    if key.len() != LMS_PUBLIC_KEY_LEN || get_u32_be(key, TYPE_LEN) != lmots_code(.SHA256N32W8) {
-        return Err(.BadInput)
-    }
-    params: LMSParams{key_id: cipher.bytes_of(key, 2 * TYPE_LEN, KEY_ID_LEN), ots: .SHA256N32W8, kind: .SHA256M32H10}
-    Ok(LMSPublic{params: params, root: cipher.bytes_of(key, 2 * TYPE_LEN + KEY_ID_LEN, M_NODE_LEN)})
 }
 
-/// The encoding lms_import_public_key reads (mbedtls_lms_export_public_key).
-lms_export_public_key: fn(ctx: LMSPublic) -> [U8] {
-    ^out: u32_bytes(lms_code(ctx.params.kind))
-    push_u32_be(^out, lmots_code(ctx.params.ots))
-    put_all(^out, ctx.params.key_id)
-    put_all(^out, ctx.root)
+// T[r] for leaf r: H(I || u32str(r) || u16str(D_LEAF) || K).
+leaf_node: fn(key_id: [U8], r: Int, ots_key: [U8]) -> [U8] {
+    ^input: ots_prefix(key_id, r)
+    push_u16(^input, D_LEAF)
+    push_all(^input, ots_key)
+    hashes.hash(.SHA256, input)
+}
+
+// T[r] for an inner node: H(I || u32str(r) || u16str(D_INTR) || left || right).
+inner_node: fn(key_id: [U8], r: Int, left: [U8], right: [U8]) -> [U8] {
+    ^input: ots_prefix(key_id, r)
+    push_u16(^input, D_INTR)
+    push_all(^input, left)
+    push_all(^input, right)
+    hashes.hash(.SHA256, input)
+}
+
+/// Read an LMS public key: u32str(type) || u32str(otstype) || I || T[1].
+lms_import_public_key: fn(data: [U8]) -> LMSPublic LMSError! {
+    if data.len() != PUBLIC_KEY_LEN { return Err(.BadInput) }
+    kind: lms_of_code(read_u32(data, 0)) ?? return Err(.BadInput)
+    ots: ots_of_code(read_u32(data, 4)) ?? return Err(.BadInput)
+    Ok(LMSPublic{kind: kind, ots: ots, key_id: slice(data, 8, ID_LEN), root: slice(data, 8 + ID_LEN, HASH_LEN)})
+}
+
+/// The encoding lms_import_public_key reads.
+lms_export_public_key: fn(public: LMSPublic) -> [U8] {
+    ^out: [U8]{}
+    push_u32(^out, lms_code(public.kind))
+    push_u32(^out, ots_code(public.ots))
+    push_all(^out, public.key_id)
+    push_all(^out, public.root)
     out
 }
 
-/// Check an LMS signature of msg: its leaf's LM-OTS candidate key, hashed
-/// up the authentication path, must give the root (mbedtls_lms_verify).
-lms_verify: fn(ctx: LMSPublic, msg: [U8], sig: [U8]) LMSError! {
-    if sig.len() != LMS_SIG_LEN { return Err(.VerifyFailed) }
-    if get_u32_be(sig, LEAF_ID_LEN) != lmots_code(.SHA256N32W8) { return Err(.VerifyFailed) }
-    type_at: LEAF_ID_LEN + LMOTS_SIG_LEN
-    if get_u32_be(sig, type_at) != lms_code(.SHA256M32H10) { return Err(.VerifyFailed) }
-    q: get_u32_be(sig, 0)
-    if q >= LEAF_COUNT { return Err(.VerifyFailed) }
-    ots_params: LMOTSParams{key_id: ctx.params.key_id.copy(), leaf_id: u32_bytes(q), kind: ctx.params.ots}
-    ots_sig: cipher.bytes_of(sig, LEAF_ID_LEN, LMOTS_SIG_LEN)
-    candidate: lmots_public_key_candidate(ots_params, msg, ots_sig) !! return Err(.VerifyFailed)
-    ^node: LEAF_COUNT + q
-    ^t: merkle_leaf(ctx.params.key_id, candidate, node)
-    path_at: type_at + TYPE_LEN
-    loop height in 0..<TREE_HEIGHT {
-        sibling: cipher.bytes_of(sig, path_at + height * M_NODE_LEN, M_NODE_LEN)
+/// Check an LMS signature of msg (RFC 8554 algorithm 6a): the leaf's
+/// candidate one-time key, hashed up the authentication path, must give the
+/// root.
+lms_verify: fn(public: LMSPublic, msg: [U8], sig: [U8]) LMSError! {
+    ots_len: lmots_sig_len(public.ots)
+    if sig.len() != lms_sig_len(public.kind, public.ots) || read_u32(sig, 4 + ots_len) != lms_code(public.kind) { return Err(.VerifyFailed) }
+    leaves: 1 << height(public.kind)
+    q: read_u32(sig, 0)
+    if q >= leaves { return Err(.VerifyFailed) }
+    candidate: ots_candidate(public.ots, public.key_id, q, msg, slice(sig, 4, ots_len))!
+    ^node: leaves + q
+    ^t: leaf_node(public.key_id, node, candidate)
+    ^at: 8 + ots_len
+    loop node > 1 {
+        sibling: slice(sig, at, HASH_LEN)
         parent: node >> 1
-        t = if node & 1 == 1 { merkle_internal(ctx.params.key_id, sibling, t, parent) } else { merkle_internal(ctx.params.key_id, t, sibling, parent) }
+        t = if node & 1 == 1 { inner_node(public.key_id, parent, sibling, t) } else { inner_node(public.key_id, parent, t, sibling) }
         node = parent
+        at += HASH_LEN
     }
-    if t != ctx.root { return Err(.VerifyFailed) }
+    if t != public.root { return Err(.VerifyFailed) }
 }
 
-/// A new LMS private key: I from rng and the LM-OTS keys of every leaf from
-/// seed, with their public keys (mbedtls_lms_generate_private_key).
-lms_generate_private_key: fn<R: RNG>(kind: LMSType, ots: LMOTSType, rng: ^R, seed: [U8]) -> LMSPrivate LMSError! {
-    ^key_id: cipher.zero_bytes(KEY_ID_LEN)
+/// A new LMS private key: I and the seed from rng, and the Merkle tree over
+/// every leaf's one-time public key. This runs every chain of every leaf,
+/// so its cost grows with 2^h.
+lms_generate_private_key: fn<R: RNG>(kind: LMSType, ots: LMOTSType, rng: ^R) -> LMSPrivate LMSError! {
+    ^key_id: zeros(ID_LEN)
     if !rng.fill(^key_id) { return Err(.RandomFailed) }
-    ^ots_private: [LMOTSPrivate]{}
-    ^ots_public: [LMOTSPublic]{}
-    loop leaf in 0..<LEAF_COUNT {
-        private: lmots_generate_private_key(ots, key_id, leaf, seed)!
-        public: lmots_calculate_public_key(private)!
-        ots_private.push(private)
-        ots_public.push(public)
+    ^seed: zeros(HASH_LEN)
+    if !rng.fill(^seed) {
+        core.crypto.wipe(^seed)
+        return Err(.RandomFailed)
     }
-    Ok(LMSPrivate{params: LMSParams{key_id: key_id, ots: ots, kind: kind}, next_leaf: 0, ots_private: ots_private, ots_public: ots_public})
-}
-
-// The whole Merkle tree, node r at index r (1 the root, LEAF_COUNT + q the
-// leaf of q; index 0 unused) (calculate_merkle_tree).
-merkle_tree: fn(ctx: LMSPrivate) -> [[U8]] {
+    leaves: 1 << height(kind)
     ^tree: [[U8]]{}
-    loop _ in 0..<(2 * LEAF_COUNT) { tree.push([U8]{}) }
-    loop q in 0..<LEAF_COUNT {
-        tree[LEAF_COUNT + q] = merkle_leaf(ctx.params.key_id, ctx.ots_public[q].key, LEAF_COUNT + q)
+    loop _ in 0..<(2 * leaves) { tree.push([U8]{}) }
+    loop q in 0..<leaves {
+        one_time: lmots_generate_private_key(ots, key_id, q, seed)!
+        public: lmots_calculate_public_key(one_time)!
+        tree[leaves + q] = leaf_node(key_id, leaves + q, public.key)
     }
-    ^r: LEAF_COUNT - 1
+    ^r: leaves - 1
     loop r > 0 {
-        tree[r] = merkle_internal(ctx.params.key_id, tree[2 * r], tree[2 * r + 1], r)
+        tree[r] = inner_node(key_id, r, tree[2 * r], tree[2 * r + 1])
         r -= 1
     }
-    tree
+    Ok(LMSPrivate{kind: kind, ots: ots, key_id: key_id, seed: seed, next_leaf: 0, tree: tree})
 }
 
-/// The public key, the root of the Merkle tree over every leaf's LM-OTS
-/// public key (mbedtls_lms_calculate_public_key).
+/// The public key: the parameter sets, I and the root of the tree.
 lms_calculate_public_key: fn(secret: LMSPrivate) -> LMSPublic {
-    tree: merkle_tree(secret)
-    LMSPublic{params: LMSParams{key_id: secret.params.key_id.copy(), ots: secret.params.ots, kind: secret.params.kind}, root: tree[1].copy()}
+    LMSPublic{kind: secret.kind, ots: secret.ots, key_id: secret.key_id.copy(), root: secret.tree[1].copy()}
 }
 
-/// Sign msg with the next unused leaf: q, its LM-OTS signature, the LMS type
-/// and the leaf's authentication path (mbedtls_lms_sign).
-lms_sign: fn<R: RNG>(ctx: ^LMSPrivate, rng: ^R, msg: [U8]) -> [U8] LMSError! {
-    if ctx.next_leaf >= LEAF_COUNT { return Err(.OutOfPrivateKeys) }
-    q: ctx.next_leaf
-    ctx.next_leaf += 1
-    ots_sig: lmots_sign(^ctx.ots_private[q], ^rng, msg)!
-    ^sig: u32_bytes(q)
-    put_all(^sig, ots_sig)
-    push_u32_be(^sig, lms_code(ctx.params.kind))
-    tree: merkle_tree(ctx)
-    ^node: LEAF_COUNT + q
-    loop _ in 0..<TREE_HEIGHT {
-        put_all(^sig, tree[node ~ 1])
-        node >>= 1
+/// Sign msg with the next unused leaf q (RFC 8554 section 5.4.1):
+/// u32str(q), the leaf's LM-OTS signature, u32str(type) and the path of
+/// sibling nodes from the leaf to the root.
+lms_sign: fn<R: RNG>(secret: ^LMSPrivate, rng: ^R, msg: [U8]) -> [U8] LMSError! {
+    leaves: 1 << height(secret.kind)
+    q: secret.next_leaf
+    if q >= leaves { return Err(.OutOfPrivateKeys) }
+    // The leaf is spent first, so a failure below never lets it sign twice.
+    secret.next_leaf = q + 1
+    ^one_time: lmots_generate_private_key(secret.ots, secret.key_id, q, secret.seed)!
+    ots_sig: lmots_sign(^one_time, ^rng, msg)!
+    ^sig: [U8]{}
+    push_u32(^sig, q)
+    push_all(^sig, ots_sig)
+    push_u32(^sig, lms_code(secret.kind))
+    ^node: leaves + q
+    loop node > 1 {
+        push_all(^sig, secret.tree[node ~ 1])
+        node = node >> 1
     }
     Ok(sig)
 }
 
-#Test("An LM-OTS key signs once, its signature verifies, and a changed message fails") {
-    key_id: [U8]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
-    ^private: lmots_generate_private_key(.SHA256N32W8, key_id, 7, "Lms.jet seed".bytes()) !! panic("generate")
-    public: lmots_calculate_public_key(private) !! panic("public")
-    assert(lmots_export_public_key(public).len() == LMOTS_PUBLIC_KEY_LEN)
-    assert((lmots_import_public_key(lmots_export_public_key(public)) !! panic("import")).key == public.key)
-    ^rng: hashes.hash_start(.SHA256)
-    hashes.hash_update(rng, "randomizer".bytes())
-    c: hashes.hash_finish(rng)
-    ^fixed: FixedRNG{bytes: c}
-    sig: lmots_sign(private, fixed, "message".bytes()) !! panic("sign")
-    assert(sig.len() == LMOTS_SIG_LEN)
-    if lmots_verify(public, "message".bytes(), sig) == .Err(_) {
-        panic("The signature does not verify")
+// The bytes spelled by hex text split into parts.
+unhex: fn(parts: [String]) -> [U8] {
+    ^out: [U8]{}
+    loop part in parts {
+        raw: part.bytes()
+        loop i in 0..<(raw.len() >> 1) {
+            high: raw[2 * i]
+            low: raw[2 * i + 1]
+            out.push((nibble(high) << 4) | nibble(low))
+        }
     }
-    assert(lmots_verify(public, "messagf".bytes(), sig) == .Err(.VerifyFailed))
-    assert(lmots_sign(private, fixed, "message".bytes()) == .Err(.BadInput))
-    assert(lmots_calculate_public_key(private) == .Err(.BadInput))
+    out
 }
 
-#Test("LMS public keys round-trip and malformed keys and signatures are refused") {
-    key: [U8]{
-        0,
-        0,
-        0,
-        6,
-        0,
-        0,
-        0,
-        4,
-        1,
-        2,
-        3,
-        4,
-        5,
-        6,
-        7,
-        8,
-        9,
-        10,
-        11,
-        12,
-        13,
-        14,
-        15,
-        16,
-        0,
-        1,
-        2,
-        3,
-        4,
-        5,
-        6,
-        7,
-        8,
-        9,
-        10,
-        11,
-        12,
-        13,
-        14,
-        15,
-        16,
-        17,
-        18,
-        19,
-        20,
-        21,
-        22,
-        23,
-        24,
-        25,
-        26,
-        27,
-        28,
-        29,
-        30,
-        31,
-    }
-    public: lms_import_public_key(key) !! panic("import")
-    assert(lms_export_public_key(public) == key)
-    assert(lms_import_public_key(cipher.bytes_of(key, 0, 3)) == .Err(.BadInput))
-    assert(lms_import_public_key(cipher.bytes_of(key, 0, 55)) == .Err(.BadInput))
-    ^wrong_ots: key.copy()
-    wrong_ots[7] = U8{5}
-    assert(lms_import_public_key(wrong_ots) == .Err(.BadInput))
-    assert(lms_verify(public, [U8]{}, cipher.zero_bytes(LMS_SIG_LEN - 1)) == .Err(.VerifyFailed))
-    assert(lms_verify(public, [U8]{}, cipher.zero_bytes(LMS_SIG_LEN)) == .Err(.VerifyFailed))
+nibble: fn(c: U8) -> U8 {
+    if c >= (U8{97}) { return c - U8{87} }
+    c - U8{48}
 }
 
-// A test generator that hands out one fixed buffer, repeated as needed.
+// A test generator that repeats one fixed buffer.
 FixedRNG: struct {
     bytes: [U8],
 
@@ -586,4 +553,242 @@ FixedRNG: struct {
             true
         }
     }
+}
+
+#Test("coef reads w-bit digits most significant first, as RFC 8554 section 3.1.3 shows") {
+    s: [U8]{0x12, 0x34}
+    assert(coef(s, 7, 1) == 0)
+    assert(coef(s, 0, 4) == 1)
+    assert(coef(s, 3, 4) == 4)
+    assert(coef(s, 1, 8) == 0x34)
+    assert(coef(s, 2, 2) == 0)
+    assert(coef(s, 3, 2) == 2)
+}
+
+#Test("The RFC 8554 test case 1 level-2 signature verifies (LMS_SHA256_M32_H5 over LMOTS_SHA256_N32_W8)") {
+    public: lms_import_public_key(unhex(TC1_PUBLIC)) !! panic("import")
+    assert(lms_export_public_key(public) == unhex(TC1_PUBLIC))
+    msg: unhex(TC1_MESSAGE)
+    ^sig: unhex(TC1_SIGNATURE)
+    assert(sig.len() == lms_sig_len(.SHA256M32H5, .SHA256N32W8))
+    if lms_verify(public, msg, sig) == .Err(_) { panic("test case 1 does not verify") }
+    ^changed: msg.copy()
+    changed[0] = changed[0] ~ U8{1}
+    assert(lms_verify(public, changed, sig) == .Err(.VerifyFailed))
+    sig[sig.len() - 1] = sig[sig.len() - 1] ~ U8{1}
+    assert(lms_verify(public, msg, sig) == .Err(.VerifyFailed))
+}
+
+#Test("The RFC 8554 test case 2 top-level signature verifies (LMS_SHA256_M32_H10 over LMOTS_SHA256_N32_W4)") {
+    public: lms_import_public_key(unhex(TC2_PUBLIC)) !! panic("import")
+    if lms_verify(public, unhex(TC2_MESSAGE), unhex(TC2_SIGNATURE)) == .Err(_) { panic("test case 2 does not verify") }
+    assert(lms_verify(public, unhex(TC1_MESSAGE), unhex(TC2_SIGNATURE)) == .Err(.VerifyFailed))
+}
+
+#Test("An LM-OTS key signs once, and its signature verifies only for its message") {
+    key_id: [U8]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+    seed: hashes.hash(.SHA256, "LMS.jet seed".bytes())
+    ^secret: lmots_generate_private_key(.SHA256N32W2, key_id, 7, seed) !! panic("generate")
+    public: lmots_calculate_public_key(secret) !! panic("public")
+    encoded: lmots_export_public_key(public)
+    assert(encoded.len() == PUBLIC_KEY_LEN)
+    assert((lmots_import_public_key(encoded) !! panic("import")).key == public.key)
+    ^rng: FixedRNG{bytes: hashes.hash(.SHA256, "randomizer".bytes())}
+    sig: lmots_sign(^secret, ^rng, "message".bytes()) !! panic("sign")
+    assert(sig.len() == lmots_sig_len(.SHA256N32W2))
+    if lmots_verify(public, "message".bytes(), sig) == .Err(_) { panic("the signature does not verify") }
+    assert(lmots_verify(public, "messagf".bytes(), sig) == .Err(.VerifyFailed))
+    assert(lmots_sign(^secret, ^rng, "message".bytes()) == .Err(.BadInput))
+    assert(lmots_calculate_public_key(secret) == .Err(.BadInput))
+    assert(lmots_generate_private_key(.SHA256N32W2, key_id, 7, "short".bytes()) == .Err(.BadInput))
+}
+
+#Test("An LMS key signs with each leaf in turn, then runs out") {
+    ^rng: FixedRNG{bytes: hashes.hash(.SHA256, "LMS.jet key".bytes())}
+    ^secret: lms_generate_private_key(.SHA256M32H5, .SHA256N32W1, ^rng) !! panic("generate")
+    public: lms_calculate_public_key(secret)
+    assert((lms_import_public_key(lms_export_public_key(public)) !! panic("import")).root == public.root)
+    first: lms_sign(^secret, ^rng, "first".bytes()) !! panic("sign first")
+    second: lms_sign(^secret, ^rng, "second".bytes()) !! panic("sign second")
+    assert(read_u32(first, 0) == 0)
+    assert(read_u32(second, 0) == 1)
+    if lms_verify(public, "first".bytes(), first) == .Err(_) { panic("first does not verify") }
+    if lms_verify(public, "second".bytes(), second) == .Err(_) { panic("second does not verify") }
+    assert(lms_verify(public, "second".bytes(), first) == .Err(.VerifyFailed))
+    loop _ in 2..<32 {
+        more: lms_sign(^secret, ^rng, "more".bytes()) !! panic("sign more")
+        assert(more.len() == first.len())
+    }
+    assert(lms_sign(^secret, ^rng, "one too many".bytes()) == .Err(.OutOfPrivateKeys))
+}
+
+#Test("Malformed LMS public keys and signatures are refused") {
+    key: unhex(TC1_PUBLIC)
+    assert(lms_import_public_key(slice(key, 0, 55)) == .Err(.BadInput))
+    ^unknown: key.copy()
+    unknown[3] = U8{10}
+    assert(lms_import_public_key(unknown) == .Err(.BadInput))
+    unknown[3] = U8{5}
+    unknown[7] = U8{5}
+    assert(lms_import_public_key(unknown) == .Err(.BadInput))
+    public: lms_import_public_key(key) !! panic("import")
+    sig: unhex(TC1_SIGNATURE)
+    assert(lms_verify(public, [U8]{}, slice(sig, 0, sig.len() - 1)) == .Err(.VerifyFailed))
+    ^far_leaf: sig.copy()
+    far_leaf[3] = U8{32}
+    assert(lms_verify(public, unhex(TC1_MESSAGE), far_leaf) == .Err(.VerifyFailed))
+}
+
+// RFC 8554 appendix F, test case 1: the second-level public key pub[1], the
+// message and the second-level signature sig[1].
+TC1_PUBLIC: [String]{
+    "0000000500000004d2f14ff6346af964569f7d6cb880a1b66c5004917da6eafe",
+    "4d9ef6c6407b3db0e5485b122d9ebe15cda93cfec582d7ab",
+}
+
+TC1_MESSAGE: [String]{
+    "54686520706f77657273206e6f742064656c65676174656420746f2074686520",
+    "556e69746564205374617465732062792074686520436f6e737469747574696f",
+    "6e2c206e6f722070726f6869626974656420627920697420746f207468652053",
+    "74617465732c2061726520726573657276656420746f20746865205374617465",
+    "7320726573706563746976656c792c206f7220746f207468652070656f706c65",
+    "2e0a",
+}
+
+TC1_SIGNATURE: [String]{
+    "0000000a000000040703c491e7558b35011ece3592eaa5da4d918786771233e8",
+    "353bc4f62323185c95cae05b899e35dffd717054706209988ebfdf6e37960bb5",
+    "c38d7657e8bffeef9bc042da4b4525650485c66d0ce19b317587c6ba4bffcc42",
+    "8e25d08931e72dfb6a120c5612344258b85efdb7db1db9e1865a73caf96557eb",
+    "39ed3e3f426933ac9eeddb03a1d2374af7bf77185577456237f9de2d60113c23",
+    "f846df26fa942008a698994c0827d90e86d43e0df7f4bfcdb09b86a373b98288",
+    "b7094ad81a0185ac100e4f2c5fc38c003c1ab6fea479eb2f5ebe48f584d7159b",
+    "8ada03586e65ad9c969f6aecbfe44cf356888a7b15a3ff074f771760b26f9c04",
+    "884ee1faa329fbf4e61af23aee7fa5d4d9a5dfcf43c4c26ce8aea2ce8a2990d7",
+    "ba7b57108b47dabfbeadb2b25b3cacc1ac0cef346cbb90fb044beee4fac2603a",
+    "442bdf7e507243b7319c9944b1586e899d431c7f91bcccc8690dbf59b28386b2",
+    "315f3d36ef2eaa3cf30b2b51f48b71b003dfb08249484201043f65f5a3ef6bbd",
+    "61ddfee81aca9ce60081262a00000480dcbc9a3da6fbef5c1c0a55e48a0e729f",
+    "9184fcb1407c31529db268f6fe50032a363c9801306837fafabdf957fd97eafc",
+    "80dbd165e435d0e2dfd836a28b354023924b6fb7e48bc0b3ed95eea64c2d402f",
+    "4d734c8dc26f3ac591825daef01eae3c38e3328d00a77dc657034f287ccb0f0e",
+    "1c9a7cbdc828f627205e4737b84b58376551d44c12c3c215c812a0970789c83d",
+    "e51d6ad787271963327f0a5fbb6b5907dec02c9a90934af5a1c63b72c8265360",
+    "5d1dcce51596b3c2b45696689f2eb382007497557692caac4d57b5de9f5569bc",
+    "2ad0137fd47fb47e664fcb6db4971f5b3e07aceda9ac130e9f38182de994cff1",
+    "92ec0e82fd6d4cb7f3fe00812589b7a7ce515440456433016b84a59bec6619a1",
+    "c6c0b37dd1450ed4f2d8b584410ceda8025f5d2d8dd0d2176fc1cf2cc06fa8c8",
+    "2bed4d944e71339ece780fd025bd41ec34ebff9d4270a3224e019fcb444474d4",
+    "82fd2dbe75efb20389cc10cd600abb54c47ede93e08c114edb04117d714dc1d5",
+    "25e11bed8756192f929d15462b939ff3f52f2252da2ed64d8fae88818b1efa2c",
+    "7b08c8794fb1b214aa233db3162833141ea4383f1a6f120be1db82ce3630b342",
+    "9114463157a64e91234d475e2f79cbf05e4db6a9407d72c6bff7d1198b5c4d6a",
+    "ad2831db61274993715a0182c7dc8089e32c8531deed4f7431c07c02195eba2e",
+    "f91efb5613c37af7ae0c066babc69369700e1dd26eddc0d216c781d56e4ce47e",
+    "3303fa73007ff7b949ef23be2aa4dbf25206fe45c20dd888395b2526391a7249",
+    "96a44156beac808212858792bf8e74cba49dee5e8812e019da87454bff9e847e",
+    "d83db07af313743082f880a278f682c2bd0ad6887cb59f652e155987d61bbf6a",
+    "88d36ee93b6072e6656d9ccbaae3d655852e38deb3a2dcf8058dc9fb6f2ab3d3",
+    "b3539eb77b248a661091d05eb6e2f297774fe6053598457cc61908318de4b826",
+    "f0fc86d4bb117d33e865aa805009cc2918d9c2f840c4da43a703ad9f5b580616",
+    "3d7161696b5a0adc00000005d5c0d1bebb06048ed6fe2ef2c6cef305b3ed6339",
+    "41ebc8b3bec9738754cddd60e1920ada52f43d055b5031cee6192520d6a51155",
+    "14851ce7fd448d4a39fae2ab2335b525f484e9b40d6a4a969394843bdcf6d14c",
+    "48e8015e08ab92662c05c6e9f90b65a7a6201689999f32bfd368e5e3ec9cb70a",
+    "c7b8399003f175c40885081a09ab3034911fe125631051df0408b3946b0bde79",
+    "0911e8978ba07dd56c73e7ee",
+}
+
+// RFC 8554 appendix F, test case 2: the top-level public key, and its
+// signature sig[0] of the second-level public key pub[1].
+TC2_PUBLIC: [String]{
+    "0000000600000003d08fabd4a2091ff0a8cb4ed834e7453432a58885cd9ba043",
+    "1235466bff9651c6c92124404d45fa53cf161c28f1ad5a8e",
+}
+
+TC2_MESSAGE: [String]{
+    "0000000500000004215f83b7ccb9acbcd08db97b0d04dc2ba1cd035833e0e900",
+    "59603f26e07ad2aad152338e7a5e5984bcd5f7bb4eba40b7",
+}
+
+TC2_SIGNATURE: [String]{
+    "00000003000000033d46bee8660f8f215d3f96408a7a64cf1c4da02b63a55f62",
+    "c666ef5707a914ce0674e8cb7a55f0c48d484f31f3aa4af9719a74f22cf823b9",
+    "4431d01c926e2a76bb71226d279700ec81c9e95fb11a0d10d065279a5796e265",
+    "ae17737c44eb8c594508e126a9a7870bf4360820bdeb9a01d9693779e416828e",
+    "75bddd7d8c70d50a0ac8ba39810909d445f44cb5bb58de737e60cb4345302786",
+    "ef2c6b14af212ca19edeaa3bfcfe8baa6621ce88480df2371dd37add732c9de4",
+    "ea2ce0dffa53c92649a18d39a50788f4652987f226a1d48168205df6ae7c58e0",
+    "49a25d4907edc1aa90da8aa5e5f7671773e941d8055360215c6b60dd35463cf2",
+    "240a9c06d694e9cb54e7b1e1bf494d0d1a28c0d31acc75161f4f485dfd3cb957",
+    "8e836ec2dc722f37ed30872e07f2b8bd0374eb57d22c614e09150f6c0d8774a3",
+    "9a6e168211035dc52988ab46eaca9ec597fb18b4936e66ef2f0df26e8d1e34da",
+    "28cbb3af752313720c7b345434f72d65314328bbb030d0f0f6d5e47b28ea9100",
+    "8fb11b05017705a8be3b2adb83c60a54f9d1d1b2f476f9e393eb5695203d2ba6",
+    "ad815e6a111ea293dcc21033f9453d49c8e5a6387f588b1ea4f706217c151e05",
+    "f55a6eb7997be09d56a326a32f9cba1fbe1c07bb49fa04cecf9df1a1b815483c",
+    "75d7a27cc88ad1b1238e5ea986b53e087045723ce16187eda22e33b2c70709e5",
+    "3251025abde8939645fc8c0693e97763928f00b2e3c75af3942d8ddaee81b59a",
+    "6f1f67efda0ef81d11873b59137f67800b35e81b01563d187c4a1575a1acb92d",
+    "087b517a8833383f05d357ef4678de0c57ff9f1b2da61dfde5d88318bcdde4d9",
+    "061cc75c2de3cd4740dd7739ca3ef66f1930026f47d9ebaa713b07176f76f953",
+    "e1c2e7f8f271a6ca375dbfb83d719b1635a7d8a13891957944b1c29bb101913e",
+    "166e11bd5f34186fa6c0a555c9026b256a6860f4866bd6d0b5bf90627086c614",
+    "9133f8282ce6c9b3622442443d5eca959d6c14ca8389d12c4068b503e4e3c39b",
+    "635bea245d9d05a2558f249c9661c0427d2e489ca5b5dde220a90333f4862aec",
+    "793223c781997da98266c12c50ea28b2c438e7a379eb106eca0c7fd6006e9bf6",
+    "12f3ea0a454ba3bdb76e8027992e60de01e9094fddeb3349883914fb17a9621a",
+    "b929d970d101e45f8278c14b032bcab02bd15692d21b6c5c204abbf077d46555",
+    "3bd6eda645e6c3065d33b10d518a61e15ed0f092c32226281a29c8a0f50cde0a",
+    "8c66236e29c2f310a375cebda1dc6bb9a1a01dae6c7aba8ebedc6371a7d52aac",
+    "b955f83bd6e4f84d2949dcc198fb77c7e5cdf6040b0f84faf82808bf985577f0",
+    "a2acf2ec7ed7c0b0ae8a270e951743ff23e0b2dd12e9c3c828fb5598a22461af",
+    "94d568f29240ba2820c4591f71c088f96e095dd98beae456579ebbba36f6d9ca",
+    "2613d1c26eee4d8c73217ac5962b5f3147b492e8831597fd89b64aa7fde82e19",
+    "74d2f6779504dc21435eb3109350756b9fdabe1c6f368081bd40b27ebcb9819a",
+    "75d7df8bb07bb05db1bab705a4b7e37125186339464ad8faaa4f052cc1272919",
+    "fde3e025bb64aa8e0eb1fcbfcc25acb5f718ce4f7c2182fb393a1814b0e94249",
+    "0e52d3bca817b2b26e90d4c9b0cc38608a6cef5eb153af0858acc867c9922aed",
+    "43bb67d7b33acc519313d28d41a5c6fe6cf3595dd5ee63f0a4c4065a083590b2",
+    "75788bee7ad875a7f88dd73720708c6c6c0ecf1f43bbaadae6f208557fdc07bd",
+    "4ed91f88ce4c0de842761c70c186bfdafafc444834bd3418be4253a71eaf41d7",
+    "18753ad07754ca3effd5960b0336981795721426803599ed5b2b7516920efcbe",
+    "32ada4bcf6c73bd29e3fa152d9adeca36020fdeeee1b739521d3ea8c0da49700",
+    "3df1513897b0f54794a873670b8d93bcca2ae47e64424b7423e1f078d9554bb5",
+    "232cc6de8aae9b83fa5b9510beb39ccf4b4e1d9c0f19d5e17f58e5b8705d9a68",
+    "37a7d9bf99cd13387af256a8491671f1f2f22af253bcff54b673199bdb7d05d8",
+    "1064ef05f80f0153d0be7919684b23da8d42ff3effdb7ca0985033f389181f47",
+    "659138003d712b5ec0a614d31cc7487f52de8664916af79c98456b2c94a80380",
+    "83db55391e3475862250274a1de2584fec975fb09536792cfbfcf6192856cc76",
+    "eb5b13dc4709e2f7301ddff26ec1b23de2d188c999166c74e1e14bbc15f457cf",
+    "4e471ae13dcbdd9c50f4d646fc6278e8fe7eb6cb5c94100fa870187380b777ed",
+    "19d7868fd8ca7ceb7fa7d5cc861c5bdac98e7495eb0a2ceec1924ae979f44c53",
+    "90ebedddc65d6ec11287d978b8df064219bc5679f7d7b264a76ff272b2ac9f2f",
+    "7cfc9fdcfb6a51428240027afd9d52a79b647c90c2709e060ed70f87299dd798",
+    "d68f4fadd3da6c51d839f851f98f67840b964ebe73f8cec41572538ec6bc1310",
+    "34ca2894eb736b3bda93d9f5f6fa6f6c0f03ce43362b8414940355fb54d3dfdd",
+    "03633ae108f3de3ebc85a3ff51efeea3bc2cf27e1658f1789ee612c83d0f5fd5",
+    "6f7cd071930e2946beeecaa04dccea9f97786001475e0294bc2852f62eb5d39b",
+    "b9fbeef75916efe44a662ecae37ede27e9d6eadfdeb8f8b2b2dbccbf96fa6dba",
+    "f7321fb0e701f4d429c2f4dcd153a2742574126e5eaccc77686acf6e3ee48f42",
+    "3766e0fc466810a905ff5453ec99897b56bc55dd49b991142f65043f2d744eeb",
+    "935ba7f4ef23cf80cc5a8a335d3619d781e7454826df720eec82e06034c44699",
+    "b5f0c44a8787752e057fa3419b5bb0e25d30981e41cb1361322dba8f69931cf4",
+    "2fad3f3bce6ded5b8bfc3d20a2148861b2afc14562ddd27f12897abf0685288d",
+    "cc5c4982f826026846a24bf77e383c7aacab1ab692b29ed8c018a65f3dc2b87f",
+    "f619a633c41b4fadb1c78725c1f8f922f6009787b1964247df0136b1bc614ab5",
+    "75c59a16d089917bd4a8b6f04d95c581279a139be09fcf6e98a470a0bceca191",
+    "fce476f9370021cbc05518a7efd35d89d8577c990a5e19961ba16203c959c918",
+    "29ba7497cffcbb4b294546454fa5388a23a22e805a5ca35f956598848bda6786",
+    "15fec28afd5da61a00000006b326493313053ced3876db9d237148181b7173bc",
+    "7d042cefb4dbe94d2e58cd21a769db4657a103279ba8ef3a629ca84ee836172a",
+    "9c50e51f45581741cf8083150b491cb4ecbbabec128e7c81a46e62a67b57640a",
+    "0a78be1cbf7dd9d419a10cd8686d16621a80816bfdb5bdc56211d72ca70b81f1",
+    "117d129529a7570cf79cf52a7028a48538ecdd3b38d3d5d62d26246595c4fb73",
+    "a525a5ed2c30524ebb1d8cc82e0c19bc4977c6898ff95fd3d310b0bae71696ce",
+    "f93c6a552456bf96e9d075e383bb7543c675842bafbfc7cdb88483b3276c29d4",
+    "f0a341c2d406e40d4653b7e4d045851acf6a0a0ea9c710b805cced4635ee8c10",
+    "7362f0fc8d80c14d0ac49c516703d26d14752f34c1c0d2c4247581c18c2cf4de",
+    "48e9ce949be7c888e9caebe4a415e291fd107d21dc1f084b1158208249f28f4f",
+    "7c7e931ba7b3bd0d824a4570",
 }

@@ -37,6 +37,7 @@ use {
         ast_add_expr_list_lit,
         ast_add_expr_method_call,
         ast_add_expr_struct_lit,
+        ast_add_expr_try,
         ast_add_stmt_expr,
         ast_empty_lambda_meta,
         Diagnostic,
@@ -62,7 +63,10 @@ use {
         TComptimeValue,
         TGenericParam,
         TextEdit,
+        TryConvert,
         Type,
+        TestDef,
+        type_is_failure_inferred_mark,
         type_identity_equal,
         UnOp,
         COMPILER_EVENTS,
@@ -163,7 +167,7 @@ use {
         ast_stmt_unsafe,
         ast_stmt_val,
         ast_stmt_while,
-        ast_stmt_yield,
+        ast_stmt_emit,
         ast_over_expr_binary,
         ast_over_expr_bool,
         ast_over_expr_call,
@@ -172,6 +176,7 @@ use {
         ast_over_expr_field,
         ast_over_expr_ident,
         ast_over_expr_kind,
+        ast_over_expr_int,
         ast_over_expr_list_lit,
         ast_over_expr_map_lit,
         ast_over_expr_method_call,
@@ -212,6 +217,7 @@ use {
         name_table_compilation,
         NAME_WELL_KNOWN_COUNT,
         ast_view_owned,
+        sema_collection_is_iter,
 ]
     jet_parser.[parser_marker_spells_service_import, parser_service_import]
 }
@@ -311,7 +317,7 @@ MARKER_RULE_SITES: [MarkerRuleSiteRow]{
 // Every RuleSite has its row above, so the loop always returns.
 sema_marker_rules_site_name: fn(site: RuleSite) -> String {
     loop row in MARKER_RULE_SITES {
-        if row.site == site { return row.name }
+        if row.site == site { return row.name.copy() }
     }
     ""
 }
@@ -332,12 +338,15 @@ sema_marker_rules_type_kind: fn(type_table: Interner, type_delta: [InternerDelta
     if ty == TYPE_ID_BOOL { return TAppliedRuleArgKind.Bool }
     if ty == TYPE_ID_INT { return TAppliedRuleArgKind.Int }
     if types_view(type_table, type_delta, ty) == .Named(name) {
-        if name == "Value" || name == "PolicySetting" { return TAppliedRuleArgKind.Any }
-        if name == "Path" { return TAppliedRuleArgKind.Path }
-        if name == "Ident" { return TAppliedRuleArgKind.Ident }
-        if name == "String" { return TAppliedRuleArgKind.String }
-        if name == "Bool" { return TAppliedRuleArgKind.Bool }
-        if name == "Int" { return TAppliedRuleArgKind.Int }
+        if name == {
+            "Value" | "PolicySetting" -> return TAppliedRuleArgKind.Any
+            "Path" -> return TAppliedRuleArgKind.Path
+            "Ident" -> return TAppliedRuleArgKind.Ident
+            "String" -> return TAppliedRuleArgKind.String
+            "Bool" -> return TAppliedRuleArgKind.Bool
+            "Int" -> return TAppliedRuleArgKind.Int
+            else -> {}
+        }
         return TAppliedRuleArgKind.Ident
     }
     if types_view(type_table, type_delta, ty) == .List(element) {
@@ -513,7 +522,7 @@ sema_marker_rules_applied_row: fn(type_table: Interner, type_delta: ^[InternerDe
         sites: sites,
         repeatable: repeatable,
         owns_menu: owns_menu,
-        companion_site: companion.site,
+        companion_site: companion.site.copy(),
         inherits: inherits,
         resolution: resolution,
         // A wrap's body is a closure, so no jump may leave it, whatever the
@@ -678,13 +687,8 @@ sema_marker_rules_marker_signature_bindings: fn(ast_names: NameTable, tables: AS
     if sema_marker_is_hook(marker, MarkerHook.Policy) {
         kind: signature.variadic ?? return None
         loop source_index in 0..<marker.args.len() {
-            label: sema_marker_rules_label(ast_names, marker, source_index)
-            if label != None {
-                name: label
-                if name != "copies" {
-                    return None
-                }
-            }
+            // No policy key takes a label; the parser has refused one.
+            if sema_marker_rules_label(ast_names, marker, source_index) != None { return None }
             bindings.push(SemaMarkerRuleArgumentBinding{source_index: source_index, parameter_index: None, kind: kind})
         }
         return Val(bindings)
@@ -1210,7 +1214,7 @@ sema_marker_rules_validate_argument_signature: fn(type_delta: ^[InternerDelta], 
         expression: sema_marker_rules_marker_expression(marker, binding.source_index)
         if expression == None {
             if sema_marker_is_hook(marker, MarkerHook.Interrupt) && binding.source_index == 1 {
-                pending_facts.push(SemaMarkerRuleArgumentFact{marker_span: marker.name_span, source_index: binding.source_index, parameter_index: binding.parameter_index, kind: binding.kind, ty: type_none(), constant: None, checked: false, comptime_requests: [SemaComptimeRequest]{}})
+                pending_facts.push(SemaMarkerRuleArgumentFact{marker_span: marker.name_span, source_index: binding.source_index, parameter_index: binding.parameter_index.copy(), kind: binding.kind.copy(), ty: type_none(), constant: None, checked: false, comptime_requests: [SemaComptimeRequest]{}})
                 skip
             }
             check.diagnostics.push(sema_marker_rules_signature_error(program.registration_graph.interner.names, marker, signature, declared))
@@ -1284,9 +1288,9 @@ sema_marker_rules_validate_argument_signature: fn(type_delta: ^[InternerDelta], 
             }
             sema_marker_rules_append_comptime_requests(^comptime_requests, observed.comptime_requests)
             observation_ty = if type_is_none(observed.ty) { Type?{None} } else { Val(types_syntax(program.registration_graph.interner, type_delta, observed.ty)) }
-            observation_constant = observed.constant
+            observation_constant = observed.constant.copy()
             observation_checked = observed.checked
-            observation_requests = observed.comptime_requests
+            observation_requests = observed.comptime_requests.copy()
         }
         matches: if {
             declared -> observation_checked
@@ -1308,8 +1312,8 @@ sema_marker_rules_validate_argument_signature: fn(type_delta: ^[InternerDelta], 
             SemaMarkerRuleArgumentFact{
                 marker_span: marker.name_span,
                 source_index: binding.source_index,
-                parameter_index: binding.parameter_index,
-                kind: binding.kind,
+                parameter_index: binding.parameter_index.copy(),
+                kind: binding.kind.copy(),
                 ty: if observation_ty == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() },
                 constant: observation_constant,
                 checked: observation_checked,
@@ -1435,8 +1439,8 @@ sema_marker_rules_check_moment_hook: fn(ast_names: NameTable, func: Func, marker
     ^answer: ""
     loop row in COMPILER_EVENTS {
         if row.name == moment {
-            payload = row.payload
-            answer = row.answer
+            payload = row.payload.copy()
+            answer = row.answer.copy()
         }
     }
     if payload == "" {
@@ -1565,8 +1569,8 @@ sema_marker_rules_check_context_fact: fn(type_delta: ^[InternerDelta], tables: A
 
 // A marker at a static-product site (the file, a type, a constant, a field, a
 // variant, a test) binds its signature in the module's own scope, where its
-// arguments can name only module items. A test's written name, `faults:` and
-// `expected_fail:` are its `#Test` marker's arguments.
+// arguments can name only module items. A test's written name, `faults:`,
+// `expected_fail:` and `reruns:` are its `#Test` marker's arguments.
 sema_marker_rules_check_static_sites: fn(type_delta: ^[InternerDelta], tables: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, module_index: Int, scopes: ^SemaScopeTable, diagnostics: ^[Diagnostic]) {
     graph: program.registration_graph
     if graph.marker_catalog == None {
@@ -1627,14 +1631,36 @@ sema_marker_rules_check_static_item: fn(type_delta: ^[InternerDelta], tables: AS
                 args.push(MarkerCallArg.Expr{value: expression})
                 labels.push(Val(CallLabel{name: Name{id: U32{302}}, span: ast_over_expr_span(tables, check.tables_own, expression)}))
             }
+            if test.reruns_expr == .Val(expression) {
+                args.push(MarkerCallArg.Expr{value: expression})
+                labels.push(Val(CallLabel{name: Name{id: U32{1358}}, span: ast_over_expr_span(tables, check.tables_own, expression)}))
+            }
             if args.len() == 0 {
                 return
             }
             marker: Marker{name: Name{id: U32{299}}, negated: false, name_span: test.span, args: args, arg_labels: labels, span: test.span, ct: None}
             ^_: sema_marker_rules_check_rule_signature(^type_delta, tables, marker, program, environment, ^check)
+            sema_marker_rules_check_test_reruns(tables, check.tables_own, test, ^check.diagnostics)
         }
         .Func(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
+}
+
+// A test's `reruns:` count is a whole-number literal of at least 1 (E0649),
+// and only a unit test takes one (E0650): a property test already reruns with
+// generated inputs, and one test does not search two spaces at once.
+sema_marker_rules_check_test_reruns: fn(tables: ASTTables, own: ASTTables, test: TestDef, diagnostics: ^[Diagnostic]) {
+    expression: test.reruns_expr ?? return
+    span: ast_over_expr_span(tables, own, expression)
+    if test.params.len() > 0 {
+        diagnostics.push(sema_error("E0650", span, "A property test can't take `reruns:`", "A property test already reruns its body with generated inputs; `reruns:` tries task orders of one unit test, and one test does not search both at once", "Remove `reruns:`, or move the task-order check into a `#Test(\"…\", reruns: N) {{ … }}` unit test."))
+        return
+    }
+    kind: ast_over_expr_kind(tables, own, expression)
+    if kind == .Int && ast_over_expr_int(tables, own, expression).value >= 1 { return }
+    // A literal of another type already fails the marker's `Int` parameter.
+    if kind == .Str || kind == .Bool || kind == .Float || kind == .Char || kind == .ListLit || kind == .MapLit { return }
+    diagnostics.push(sema_error("E0649", span, "`reruns:` needs a whole number of at least 1", "`reruns: N` runs the test up to N times, each in another task order, so N is a count written as a number", "Write a count such as `reruns: 100`."))
 }
 
 // A local binding's `#Meta(...)` repeats a field (E0346) or has an empty
@@ -2103,7 +2129,7 @@ sema_marker_rules_unknown_error: fn(ast_names: NameTable, registry: SemaScopeMem
 // The one repeated-rule diagnostic, named for the target it repeats on.
 sema_marker_rules_repeated_error: fn(ast_names: NameTable, marker: Marker, first: Marker, site: RuleSite?) -> Diagnostic {
     noun: if site == .Val(value) {
-        if value == RuleSite.Function || value == RuleSite.Method { "function" } else { sema_marker_rules_site_name(value).lower() }
+        if value == RuleSite.Function || value == RuleSite.Method { "function" } else { sema_marker_rules_site_name(value).to_lower() }
     } else { "target" }
     ^diagnostic: sema_error("E0999", marker.span, "`#{ast_name_text(ast_names, marker.name)}` is already applied to this {noun}", "`#{ast_name_text(ast_names, marker.name)}` is not a repeatable rule, so the second copy adds nothing and can only disagree with the first", "remove the repeated marker")
     diagnostic.detail = Val("second application span: the copy this report points at\nfirst application span: the earlier copy on the same target")
@@ -2175,7 +2201,7 @@ sema_marker_rules_collect_program: fn(ast_names: NameTable, program: Program) ->
     loop application in sema_marker_rules_applications(ast_names, program) {
         if application.target == None { skip }
         if sema_marker_rules_first_occurrence(ast_names, ^keys, application.marker) {
-            markers.push(application.marker)
+            markers.push(application.marker.copy())
         }
     }
     markers
@@ -2388,7 +2414,7 @@ sema_marker_rules_validate_repeatability: fn(ast_names: NameTable, registry: Sem
             skip
         }
         firsts[key] = seen_markers.len()
-        seen_markers.push(application.marker)
+        seen_markers.push(application.marker.copy())
     }
 }
 
@@ -2438,23 +2464,26 @@ SemaMarkerRulesDeclaredTypeCheck: struct {
 }
 
 sema_marker_rules_builtin_type: fn(type_table: Interner, type_delta: ^[InternerDelta], name: String) -> TypeID {
-    if name == "Int" { return TYPE_ID_INT }
-    if name == "Float" { return TYPE_ID_FLOAT }
-    if name == "Bool" { return TYPE_ID_BOOL }
-    if name == "String" { return TYPE_ID_STRING }
-    if name == "Char" { return TYPE_ID_CHAR }
-    if name == "F32" { return if Val(Type.Float32) == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() } }
-    if name == "I8" { return TYPE_ID_I8 }
-    if name == "I16" { return TYPE_ID_I16 }
-    if name == "I32" { return TYPE_ID_I32 }
-    if name == "I64" { return TYPE_ID_I64 }
-    if name == "U8" { return TYPE_ID_U8 }
-    if name == "U16" { return TYPE_ID_U16 }
-    if name == "U32" { return TYPE_ID_U32 }
-    if name == "U64" { return TYPE_ID_U64 }
-    if name == "F64" { return TYPE_ID_FLOAT }
-    if name == "Never" { return TYPE_ID_NEVER }
-    if name == "Unit" || name == "Err" { return types_make(type_table, ^type_delta, TypeView.Named{name: name.copy()}) }
+    if name == {
+        "Int" -> return TYPE_ID_INT
+        "Float" -> return TYPE_ID_FLOAT
+        "Bool" -> return TYPE_ID_BOOL
+        "String" -> return TYPE_ID_STRING
+        "Char" -> return TYPE_ID_CHAR
+        "F32" -> return if Val(Type.Float32) == .Val(each_type) { types_intern_syntax(type_table, ^type_delta, each_type) } else { type_none() }
+        "I8" -> return TYPE_ID_I8
+        "I16" -> return TYPE_ID_I16
+        "I32" -> return TYPE_ID_I32
+        "I64" -> return TYPE_ID_I64
+        "U8" -> return TYPE_ID_U8
+        "U16" -> return TYPE_ID_U16
+        "U32" -> return TYPE_ID_U32
+        "U64" -> return TYPE_ID_U64
+        "F64" -> return TYPE_ID_FLOAT
+        "Never" -> return TYPE_ID_NEVER
+        "Unit" | "Err" -> return types_make(type_table, ^type_delta, TypeView.Named{name: name.copy()})
+        else -> {}
+    }
     type_none()
 }
 
@@ -2506,7 +2535,7 @@ sema_inline_always_scan_statement: fn(type_table: Interner, type_delta: ^[Intern
         .Expr -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_expr(tables, statement).expr, ^scan)
         .DeferClose -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_defer_close(tables, statement).close, ^scan)
         .BreakValue -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_break_value(tables, statement).value, ^scan)
-        .Yield -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_yield(tables, statement).value, ^scan)
+        .Emit -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_emit(tables, statement).value, ^scan)
         .BreakLabelValue -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_break_label_value(tables, statement).value, ^scan)
         .Val -> sema_inline_always_scan_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_val(tables, statement).binding.init, ^scan)
         .Assign -> {
@@ -3015,8 +3044,9 @@ sema_marker_rules_no_prelude_error: fn(name: String, span: Span, fix: String) ->
 }
 
 // The marker's result-cache contract is proven from the declared signature
-// before lowering. A lazy `Iter`/`ViewIter` argument or result carries live
-// computation state (E0940); every other argument must be hashable and not a
+// before lowering. A lazy `Iter`/`ViewIter`/`Stream` argument or result
+// carries live computation state (E0940); every other argument must be
+// hashable and not a
 // list (E0939). A `#Memo` computed field's helper (Derives.jet
 // sema_computed_field_memo_helper_func) takes the fields its formula reads; its
 // store compares them by value, so each needs equality, not a hash. The first
@@ -3029,7 +3059,7 @@ sema_check_memoized_function: fn(type_delta: ^[InternerDelta], tables: ASTTables
         ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, func.params[parameter_index].ty)
         declared: if func.params[parameter_index].variadic { types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: ty_id}) } else { ty_id }
         ty: sema_function_resolve_declared(^type_delta, environment, program, declared, environment.module_identity, generic_params)
-        if sema_expression_zip_is_iter(program.registration_graph.interner, type_delta, ty) {
+        if sema_collection_is_iter(program.registration_graph.interner, type_delta, ty) {
             diagnostics.push(sema_error("E0940", marker.span, "`#Memo` cannot cache lazy `Iter` values", "a lazy iterator carries live computation state instead of one completed result", "materialize the iterator before the memoized boundary"))
             return
         }
@@ -3047,7 +3077,7 @@ sema_check_memoized_function: fn(type_delta: ^[InternerDelta], tables: ASTTables
     }
     declared_return: func.return_type ?? return
     declared_return_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, declared_return)
-    if sema_expression_zip_is_iter(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, declared_return_id, environment.module_identity, generic_params)) {
+    if sema_collection_is_iter(program.registration_graph.interner, type_delta, sema_function_resolve_declared(^type_delta, environment, program, declared_return_id, environment.module_identity, generic_params)) {
         diagnostics.push(sema_error("E0940", marker.span, "`#Memo` cannot cache a lazy `Iter` result", "a lazy iterator carries live computation state instead of one completed result", "materialize the iterator before returning from the memoized function"))
     }
 }
@@ -3116,27 +3146,30 @@ sema_marker_rules_wrap_declaration_check: fn(ast_names: NameTable, tables: ASTTa
     name: ast_name_text(ast_names, declaration.name)
     loop parameter in declaration.params {
         setting: ast_name_text(ast_names, parameter.name)
-        if setting == "$sites" {
-            sites: sema_marker_rules_metadata_names(ast_names, tables, declaration, "$sites", true) ?? skip
-            loop site in sites {
-                if sema_marker_rules_wrap_site(site) { skip }
-                diagnostics.push(sema_marker_rules_wrap_setting_error(name, parameter.name_span, "list `.{site}` in `sites`"))
+        if setting == {
+            "$sites" -> {
+                sites: sema_marker_rules_metadata_names(ast_names, tables, declaration, "$sites", true) ?? skip
+                loop site in sites {
+                    if sema_marker_rules_wrap_site(site) { skip }
+                    diagnostics.push(sema_marker_rules_wrap_setting_error(name, parameter.name_span, "list `.{site}` in `sites`"))
+                }
+                skip
             }
-            skip
-        }
-        if setting == "$inherits" {
-            inherits: sema_marker_rules_bool_fact(ast_names, tables, declaration, "$inherits") ?? skip
-            if inherits { diagnostics.push(sema_marker_rules_wrap_setting_error(name, parameter.name_span, "set `inherits: true`")) }
-            skip
-        }
-        if setting == "$resolution" || setting == "$scopes" {
-            key: setting.slice(1, setting.len())
-            diagnostics.push(sema_marker_rules_wrap_setting_error(name, parameter.name_span, "set `{key}`"))
-            skip
-        }
-        if setting == "$jumps" {
-            jumps: sema_marker_rules_jumps(ast_names, tables, declaration) ?? skip
-            if jumps != "Sealed" { diagnostics.push(sema_marker_rules_wrap_setting_error(name, parameter.name_span, "set `jumps: .{jumps}`")) }
+            "$inherits" -> {
+                inherits: sema_marker_rules_bool_fact(ast_names, tables, declaration, "$inherits") ?? skip
+                if inherits { diagnostics.push(sema_marker_rules_wrap_setting_error(name, parameter.name_span, "set `inherits: true`")) }
+                skip
+            }
+            "$resolution" | "$scopes" -> {
+                key: setting.slice(1, setting.len())
+                diagnostics.push(sema_marker_rules_wrap_setting_error(name, parameter.name_span, "set `{key}`"))
+                skip
+            }
+            "$jumps" -> {
+                jumps: sema_marker_rules_jumps(ast_names, tables, declaration) ?? skip
+                if jumps != "Sealed" { diagnostics.push(sema_marker_rules_wrap_setting_error(name, parameter.name_span, "set `jumps: .{jumps}`")) }
+            }
+            else -> {}
         }
     }
 }
@@ -3173,8 +3206,8 @@ SemaMarkerWrapApplication: struct {
     fields: [SemaMarkerWrapField],
     declaring_module: ModuleID,
     // Whether the wrap's `call` returns a failure contract (`call: fn() ->
-    // R F!`): a marked value then runs as `value!` inside the closure, so
-    // its failure passes up to `wrap`.
+    // R F!`): a marked block then runs as `block()!` inside the closure, so
+    // its failure passes up to `wrap`; a marked value writes its own `!`.
     fails: Bool{false},
 }
 
@@ -3266,17 +3299,35 @@ sema_marker_rules_wrap_block_value: fn(tables: ^ASTTables, statement: StmtNode, 
 // outermost: `#A #B fn f() { body }` is `A{…}.wrap(fn() { B{…}.wrap(fn() {
 // body }) })`, so A sees B's result and every entry runs both. The innermost
 // closure declares `result`; each outer one's result is the wrap it holds.
+// A body whose `Err!` is inferred writes no failure type a closure could
+// declare: its closure declares nothing and infers its failure from the body,
+// which a failing wrap (`call: fn() -> R F!`) binds to `F`. Each such wrap's
+// call then propagates with `!`, so the failure reaches the function's own
+// inferred route as a direct failing call's does.
 sema_marker_rules_wrap_body: fn(tables: ^ASTTables, applications: [SemaMarkerWrapApplication], wrap_name: Name, body: ^^[StmtNode], result: ^^Type?, span: Span) -> [StmtNode] {
     ^inner: body.move()
     ^declared: result.move()
+    inferred: sema_marker_rules_failure_inferred(declared)
+    if inferred { declared = None }
     ^index: applications.len()
     loop index > 0 {
         index -= 1
-        call: sema_marker_rules_wrap_call(^tables, applications[index], wrap_name, ^^inner, ^^declared, span)
+        wrapped: sema_marker_rules_wrap_call(^tables, applications[index], wrap_name, ^^inner, ^^declared, span)
+        call: if {
+            inferred && applications[index].fails -> ast_add_expr_try(^tables, wrapped, span, TryConvert.NoConversion, None, false, AST_NODE_GENERATED)
+            else -> wrapped
+        }
         inner = [StmtNode]{ast_add_stmt_expr(^tables, call)}
         declared = None
     }
     inner
+}
+
+// Whether a function's written `result` leaves its failure to inference
+// (`T Err!` parses to the inferred-failure mark).
+sema_marker_rules_failure_inferred: fn(result: Type?) -> Bool {
+    if result == .Val(.Result(_, error)) { return type_is_failure_inferred_mark(error) }
+    false
 }
 
 // `apply(A(args), …, f)`: the function value `fn(p…) -> R { A{…}.wrap(fn()
@@ -3287,7 +3338,7 @@ sema_marker_rules_wrap_body: fn(tables: ^ASTTables, applications: [SemaMarkerWra
 sema_marker_rules_apply_value: fn(own: ^ASTTables, applications: [SemaMarkerWrapApplication], wrap_name: Name, operand: ExprNode, params: ^^[LambdaParam], result: ^^Type?, span: Span) -> ExprNode {
     // Each argument reads its parameter at the parameter's own span, apart
     // from the call's: the body check files a checked value by its span.
-    arguments: [loop parameter in params { CallArg{convention: AccessConvention.Read, expr: ast_add_expr_ident(^own, parameter.name, parameter.name_span, AST_NODE_GENERATED), span: parameter.name_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false} }]
+    arguments: [loop parameter in params { CallArg{convention: AccessConvention.Read, expr: ast_add_expr_ident(^own, parameter.name, parameter.name_span, AST_NODE_GENERATED), span: parameter.name_span.copy(), flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false} }]
     call: ast_add_expr_call_value(^own, operand, ^^arguments, span, AST_NODE_GENERATED)
     body: [StmtNode]{ast_add_stmt_expr(^own, call)}
     // The function value declares `result`; the wraps inside it return
@@ -3313,7 +3364,7 @@ sema_marker_rules_apply_operands: fn(type_delta: ^[InternerDelta], graph: SemaRe
         }
         written: ast_over_name_text(graph.interner.names, own, marker.name)
         resolved: sema_marker_module_resolve_application(graph, module_identity, marker)
-        declaration: resolved.declaration ?? {
+        declaration: resolved.declaration.copy() ?? {
             diagnostics.push(sema_marker_rules_apply_operand_error(written, argument.span))
             return None
         }
@@ -3340,16 +3391,16 @@ sema_marker_rules_apply_marker: fn(tables: ASTTables, own: ASTTables, argument: 
     kind: ast_over_expr_kind(tables, own, argument.expr)
     if kind == .Ident {
         ident: ast_over_expr_ident(tables, own, argument.expr)
-        return Val(Marker{name: ident.name, negated: false, name_span: argument.span, args: [MarkerCallArg]{}, arg_labels: [CallLabel?]{}, span: argument.span, ct: None})
+        return Val(Marker{name: ident.name.copy(), negated: false, name_span: argument.span, args: [MarkerCallArg]{}, arg_labels: [CallLabel?]{}, span: argument.span, ct: None})
     }
     if kind != .Call { return None }
     written: ast_over_expr_call(tables, own, argument.expr).call
     Val(Marker{
-        name: written.name,
+        name: written.name.copy(),
         negated: false,
-        name_span: written.name_span,
-        args: [loop each in written.args { MarkerCallArg.Expr{value: each.expr} }],
-        arg_labels: [loop each in written.args { each.label }],
+        name_span: written.name_span.copy(),
+        args: [loop each in written.args { MarkerCallArg.Expr{value: each.expr.copy()} }],
+        arg_labels: [loop each in written.args { each.label.copy() }],
         span: argument.span,
         ct: None,
     })

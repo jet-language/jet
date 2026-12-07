@@ -209,7 +209,7 @@ AuthorityRequirement: struct {
     }
 
     validate: fn(self) PausedEvaluateError! {
-        valid_id(self.capability, "authority capability")!
+        valid_id(self.capability, "authority right")!
         valid_id(self.scope_id, "authority scope")!
         Ok()
     }
@@ -228,7 +228,7 @@ AuthorityGrant: struct {
 
     new: fn(capability: String, scope_id: String) -> AuthorityGrant PausedEvaluateError! {
         grant: AuthorityGrant{capability: capability.copy(), scope_id: scope_id.copy()}
-        valid_id(grant.capability, "authority capability")!
+        valid_id(grant.capability, "authority right")!
         valid_id(grant.scope_id, "authority scope")!
         Ok(grant)
     }
@@ -266,7 +266,7 @@ AuthoritySet: struct {
 
     validate: fn(self) PausedEvaluateError! {
         loop grant in self.grants {
-            valid_id(grant.capability, "authority capability")!
+            valid_id(grant.capability, "authority right")!
             valid_id(grant.scope_id, "authority scope")!
         }
         Ok()
@@ -935,7 +935,7 @@ inspect: fn(session: PausedSession, request: InspectRequest) -> InspectResponse 
     projected: project_scope(scope, session.identity, request.budget, request.value_id) !! return Err(reject("paused.inspect", request.request_id, request.identity, request.scope_id, authority, .InvalidEvaluatorResult, zero))
     stats: projected.stats
     audit: audit_receipt("paused.inspect", request.request_id, request.identity, request.scope_id, authority, .Accepted, None, stats.usage, stats.truncated, stats.published, stats.redacted, None)
-    Ok(InspectResponse{identity: request.identity.copy(), scope: projected.scope, selected_value_id: request.value_id.copy(), truncated: stats.truncated, audit: audit})
+    Ok(InspectResponse{identity: request.identity.copy(), scope: projected.scope.copy(), selected_value_id: request.value_id.copy(), truncated: stats.truncated, audit: audit})
 }
 
 evaluate: fn(session: PausedSession, request: EvaluateRequest, result: EvaluatorResult) -> EvaluateResponse RequestError! {
@@ -1061,7 +1061,7 @@ PausedEvaluateHost: struct {
     cancel_session: fn(^self, reason: String) PausedEvaluateHostError! {
         ^session: self.session.copy() ?? return Err(PausedEvaluateHostError.SessionUnavailable)
         if session.cancel(reason) == .Err(failure) {
-            return Err(PausedEvaluateHostError.InvalidRequest{detail: failure.message})
+            return Err(PausedEvaluateHostError.InvalidRequest{detail: failure.message.copy()})
         }
         self.session = Val(session)
         Ok()
@@ -1087,7 +1087,7 @@ PausedEvaluateHost: struct {
 
     inspect_request: fn(self, raw: String) -> InspectResponse PausedEvaluateHostError! {
         session: self.session ?? return Err(PausedEvaluateHostError.SessionUnavailable)
-        request: parse_inspect_request(raw) !! return Err(PausedEvaluateHostError.InvalidRequest{detail: err.message})
+        request: parse_inspect_request(raw) !! return Err(PausedEvaluateHostError.InvalidRequest{detail: err.message.copy()})
         Ok(inspect(session, request) !! return Err(PausedEvaluateHostError.Rejected{rejection: err}))
     }
 
@@ -1099,7 +1099,7 @@ PausedEvaluateHost: struct {
     // The injected evaluator result is consumed by the request it answers.
     evaluate_request: fn(^self, raw: String) -> EvaluateResponse PausedEvaluateHostError! {
         session: self.session ?? return Err(PausedEvaluateHostError.SessionUnavailable)
-        request: parse_evaluate_request(raw) !! return Err(PausedEvaluateHostError.InvalidRequest{detail: err.message})
+        request: parse_evaluate_request(raw) !! return Err(PausedEvaluateHostError.InvalidRequest{detail: err.message.copy()})
         result: self.evaluator_result ?? return Err(PausedEvaluateHostError.EvaluatorUnavailable)
         self.evaluator_result = None
         Ok(evaluate(session, request, result) !! return Err(PausedEvaluateHostError.Rejected{rejection: err}))

@@ -19,7 +19,7 @@ sema_variadic_bounds_expand: fn(type_table: Interner, type_delta: ^[InternerDelt
     loop item in program.items {
         if item == .Func(function) {
             if sema_variadic_bound_traits(type_table, ^type_delta, ast_names, program.tables, function, declared) != None {
-                name_column_set(^fixed_keys, ^fixed, ast_name_text(ast_names, function.name), function.params.len() - 1)
+                name_column_set(^fixed_keys, ^fixed, ast_name_text(ast_names, function.name), sema_variadic_param_index(function) ?? 0)
             }
         }
     }
@@ -50,12 +50,19 @@ sema_variadic_bounds_expand: fn(type_table: Interner, type_delta: ^[InternerDelt
     program.items = expanded.move()
 }
 
-// The traits bounding `function`'s trailing variadic, when it is one whose
+// The index of `function`'s variadic parameter; label-only parameters may
+// follow it.
+sema_variadic_param_index: fn(function: Func) -> Int? {
+    loop (index, param) in function.params {
+        if param.variadic { return index }
+    }
+    None
+}
+
+// The traits bounding `function`'s variadic, when it is one whose
 // body has the single direct `loop x in parts` shape.
 sema_variadic_bound_traits: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, function: Func, declared: NameTable) -> [String]? {
-    if function.params.len() == 0 { return None }
-    last: function.params[function.params.len() - 1]
-    if !last.variadic { return None }
+    last: function.params[sema_variadic_param_index(function) ?? return None]
     ^loops: 0
     ^uses: [Span]{}
     loop statement in function.body {
@@ -74,7 +81,7 @@ sema_variadic_bound_traits: fn(type_table: Interner, type_delta: ^[InternerDelta
     None
 }
 
-// The arity function a call of variadic `name` with `arity` trailing
+// The arity function a call of variadic `name` with `arity` bare variadic
 // arguments names; the first call of each arity notes it.
 sema_inline_note_variadic_arity: fn(rewrite: ^SemaInlineRewrite, name: String, arity: Int) -> String {
     id: name_index(name_intern(^rewrite.variadic_keys, name))
@@ -124,9 +131,11 @@ sema_variadic_bound_slot_name: fn(parameter: String, index: Int) -> String {
 }
 
 // The `arity` function of `function`: its fixed parameters, then one slot
-// per argument of its own generic type, and the loop unrolled over them.
+// per argument of its own generic type, then its label-only options, and
+// the loop unrolled over the slots.
 sema_variadic_bound_specialize: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, function: Func, bounds: [String], arity: Int) -> Func {
-    last: function.params[function.params.len() - 1]
+    at: sema_variadic_param_index(function) ?? return function
+    last: function.params[at]
     ^single_loop_var: String?{None}
     if arity == 1 {
         loop statement in function.body {
@@ -135,7 +144,8 @@ sema_variadic_bound_specialize: fn(type_table: Interner, type_delta: ^[InternerD
                     for_view: ast_stmt_for(tables, statement)
                     variable: for_view.var
                     ^collides: false
-                    loop index in 0..<(function.params.len() - 1) {
+                    loop index in 0..<function.params.len() {
+                        if index == at { skip }
                         if function.params[index].name == variable { collides = true }
                     }
                     if !collides { single_loop_var = Val(ast_name_text(ast_names, variable)) }
@@ -148,7 +158,7 @@ sema_variadic_bound_specialize: fn(type_table: Interner, type_delta: ^[InternerD
     interned_name_148_0: name_intern(^ast_names, "{ast_name_text(ast_names, function.name)}__va{arity}")
     updated.name = interned_name_148_0
     ^params: [Param]{}
-    loop index in 0..<(function.params.len() - 1) { params.push(function.params[index].copy()) }
+    loop index in 0..<at { params.push(function.params[index].copy()) }
     loop index in 0..<arity {
         type_name: "{ast_name_text(ast_names, last.name)}__Va{index}"
         slot_name: if index == 0 && single_loop_var == .Val(loop_var) { loop_var } else { sema_variadic_bound_slot_name(ast_name_text(ast_names, last.name), index) }
@@ -157,6 +167,7 @@ sema_variadic_bound_specialize: fn(type_table: Interner, type_delta: ^[InternerD
         interned_name_155_0: name_intern(^ast_names, slot_name)
         params.push(Param{convention: last.convention, root: false, name: interned_name_155_0, name_span: last.name_span, public_label: None, zone: ParamZone.PositionalOnly, ty: types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: type_name})), ty_span: last.ty_span, default: None, variadic: false, variadic_bound_list: None, declared_view_from_names: None, declared_footprint: None})
     }
+    loop index in (at + 1)..<function.params.len() { params.push(function.params[index].copy()) }
     updated.params = params.move()
     ^body: [StmtNode]{}
     loop statement in function.body {

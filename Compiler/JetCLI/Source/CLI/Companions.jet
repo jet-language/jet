@@ -1,0 +1,49 @@
+// A `jet build` image's expanded companions (JetDriver ExpandSource.jet
+// jet_driver_expand_companions): each function a marker made whole is
+// placed at its label's line in its file's companion, the text `jet
+// inspect expand --lens source` prints, which the build writes where that
+// lens does and records beside the image's sources.
+use {
+    companion_crypto: core.crypto
+    companion_files: core.files
+    jet_backend.[X64DebugSource]
+    jet_driver.[JetDriverCompanion]
+    jet_ir.[IRModule, ir_function_place, ir_name]
+}
+
+// Places each function `companions` name at its label's line of its
+// companion (ir_function_place), before the optimizer copies it anywhere;
+// the program's other functions keep their own files' lines.
+jet_cli_companions_place: fn(program: ^IRModule, companions: [JetDriverCompanion]) {
+    if companions.len() == 0 { return }
+    ^files: [String:Int]{}
+    ^lines: [String:Int]{}
+    loop (at, companion) in companions {
+        loop function in companion.functions {
+            files[function.key.copy()] = at  // copy: the map owns its keys.
+            lines[function.key.copy()] = function.line  // copy: the map owns its keys.
+        }
+    }
+    loop index in 0..<program.functions.len() {
+        key: ir_name(program, program.functions[index].key)
+        at: files.get(key) ?? skip
+        line: lines.get(key) ?? skip
+        ir_function_place(^program, index, companions[at].path, line)
+    }
+}
+
+// Writes each of `companions` under the entry's folder `root`
+// (jet_cli_expand_companion_path) and, when the image records its sources
+// (`sources` not empty), records each companion's sha256 by its path there.
+// Why a companion couldn't be written, else "".
+jet_cli_companions_write: fn(root: String, companions: [JetDriverCompanion], sources: ^[X64DebugSource]) -[FS]> String {
+    recorded: sources.len() > 0
+    loop companion in companions {
+        written: jet_cli_expand_companion_path(root, companion.source_file) ?? skip
+        folder: companion_files.dirname(written)
+        companion_files.create_dir_all(folder) !! return "couldn't create `{folder}` for the expanded companion of `{companion.source_file}`: {err:Debug}"
+        companion_files.write(written, companion.text) !! return "couldn't write the expanded companion `{written}`: {err:Debug}"
+        if recorded { sources.push(X64DebugSource{path: companion.path.copy(), digest: companion_crypto.sha256(companion.text).as_bytes()}) }  // copy: the record owns its paths.
+    }
+    ""
+}

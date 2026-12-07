@@ -5,8 +5,8 @@
 // compiler unit assembles TrustStore.jet for `jet inspect gates` alone.
 use {
     jetpack_foundation.[TRUST_SCOPE_REPO, TRUST_SCOPE_USER]
-    jet_pkg_model.[PackageGateError, pkg_check_project_gate]
-    jet_foundation.[PolicyKey]
+    jet_pkg_model.[PackageGateError, pkg_check_project_gate, pkg_io_cause]
+    jet_foundation.[Diagnostic, PolicyKey, diagnostic_from_registry]
 }
 
 trust_record_tree: fn(record: TrustRecord) -> Dyn {
@@ -75,7 +75,7 @@ trust_parse_grant_selector: fn(selector: String, scope: String) -> TrustGrant Tr
     if trust_text_split_first(trimmed.copy(), TRUST_COLON) == {
         .Val(parts) -> {
             if TrustAuthority.parse(parts.before) != None {
-                return Ok(TrustGrant{authority: parts.before, subject: parts.after, scope: scope.copy()})
+                return Ok(TrustGrant{authority: parts.before.copy(), subject: parts.after.copy(), scope: scope.copy()})
             }
         }
         .None -> {}
@@ -86,17 +86,35 @@ trust_parse_grant_selector: fn(selector: String, scope: String) -> TrustGrant Tr
 // Gate before even reading the store.
 trust_grant_hash: fn(store: String, project_dir: String, hash: String) -[FS, Env]> Bool PackageGateError! {
     pkg_check_project_gate(project_dir, PolicyKey.TrustGrant, "hash:{hash} -> {store}")!
-    Ok(trust_store_add_line(store, "{TRUST_HASH_PREFIX}{hash}"))
+    trust_store_grant_line(store, "{TRUST_HASH_PREFIX}{hash}")!
 }
 
 // False only when already present.
 trust_add_pattern: fn(store: String, project_dir: String, pattern: String) -[FS, Env]> Bool PackageGateError! {
     pkg_check_project_gate(project_dir, PolicyKey.TrustGrant, "pattern:{pattern} -> {store}")!
-    Ok(trust_store_add_line(store, "{TRUST_PATTERN_PREFIX}{pattern}"))
+    trust_store_grant_line(store, "{TRUST_PATTERN_PREFIX}{pattern}")!
 }
 
 // Keep the complete gate diagnostics.
 trust_add_grant: fn(store: String, project_dir: String, grant: TrustGrant) -[FS, Env]> Bool PackageGateError! {
     pkg_check_project_gate(project_dir, PolicyKey.TrustGrant, "{grant.key()} -> {store}")!
-    Ok(trust_store_add_line(store, grant.line()))
+    trust_store_grant_line(store, grant.line())!
+}
+
+// Store one grant line (trust_store_add_line). A grant the store could not
+// hold is the E2105 refusal, so no gate goes on as granted without it.
+trust_store_grant_line: fn(store: String, line: String) -[FS, Env]> Bool PackageGateError! {
+    trust_store_add_line(store, line) !! return Err(
+        PackageGateError{
+            diagnostics: [Diagnostic]{
+                diagnostic_from_registry(
+                    "E2105",
+                    None,
+                    "couldn't store the trust grant in `{store}`",
+                    "the trust store at `{store}` could not take the grant: {pkg_io_cause(err)}",
+                    "make `{store}` a regular file in a writable directory, then grant again",
+                ),
+            },
+        },
+    )
 }

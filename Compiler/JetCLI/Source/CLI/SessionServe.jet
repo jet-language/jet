@@ -164,7 +164,7 @@ jet_cli_session_listen_from: fn(jet_argv: [String]) -> String? {
 }
 
 // Whether `raw` is a CLI verb that supports transparent workspace session
-// attachment (`check`, `build`, `test`, `run`), excluding `--listen`, `--serve`,
+// attachment (`check`, `build`, `test`), excluding `--listen`, `--serve`,
 // `--help`, `--version`, and `--locked` (which invokes external engine fetch).
 jet_cli_session_attachable_verb: fn(raw: [String]) -> String? {
     if raw.len() == 0 { return None }
@@ -197,10 +197,12 @@ jet_cli_session_root_for_argv: fn(raw: [String]) -[FS, Env]> String {
 jet_cli_session_invoke_local: fn(argv: [String], req_cwd: String, req_env: [JetCLIEnvVar]) -> JetDriverVerbOutput {
     saved_cwd: cli_files.cwd() !! "."
     saved_env: jet_cli_session_capture_env()
-    // Apply request allowlisted env (clearing any allowlisted key absent from request).
+    // Apply request allowlisted env (clearing any allowlisted key absent from
+    // request). A value the environment refuses refuses the request.
+    ^refused: ""
     loop key in jet_cli_session_env_allowlist() {
         if jet_cli_session_env_get(req_env, key) == {
-            .Val(value) -> cli_sys.set(key, value)
+            .Val(value) -> { cli_sys.set(key, value) !! { refused = "the request's `{key}` can't be set: {err:Debug}" } }
             .None -> { cli_sys.unset(key).drop("clear allowlisted env key absent from request") }
         }
     }
@@ -208,6 +210,9 @@ jet_cli_session_invoke_local: fn(argv: [String], req_cwd: String, req_env: [JetC
 
     ^result: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     if {
+        refused != "" -> {
+            result = jet_cli_report_output("", "E2104", refused, jet_cli_why("E2104"), "Send the variable without a zero byte in its value, or leave it out of the request", false, JET_DRIVER_EXIT_USAGE)
+        }
         (cli_sys.get(ENV_JET_ICE_SELF_TEST) ?? "") == "1" -> {
             result = jet_cli_ice("ICE self-test triggered by JET_ICE_SELF_TEST")
         }
@@ -233,7 +238,7 @@ jet_cli_session_invoke_local: fn(argv: [String], req_cwd: String, req_env: [JetC
     ^_: jet_cli_session_chdir(saved_cwd)
     loop key in jet_cli_session_env_allowlist() {
         if jet_cli_session_env_get(saved_env, key) == {
-            .Val(value) -> cli_sys.set(key, value)
+            .Val(value) -> { cli_sys.set(key, value).drop("the owner's own value, read from this environment, sets again") }
             .None -> { cli_sys.unset(key).drop("restore owner env key") }
         }
     }
@@ -320,33 +325,36 @@ jet_cli_session_serve_client: fn(owner: ^JetSessionOwner, client_fd: Int) {
                 kind: compiler_service_text(obj, "kind") ?? ""
                 op: compiler_service_text(obj, "op") ?? kind
                 req_id: compiler_service_int(obj, "id")
-                if op == "exit" {
-                    ^_: jet_cli_session_send_line(client_fd, jet_cli_session_response_line(req_id, "ok", 0))
-                    break
-                }
-                if op == "cancel" {
-                    ^_: jet_cli_session_send_line(client_fd, jet_cli_session_response_line(req_id, "canceled", 0))
-                    skip
-                }
-                if op == "ping" {
-                    extra: "\"owner_pid\":{cli_sys.getpid()},\"session_id\":{jet_cli_json_control_quote(owner.session_id)}"
-                    if !jet_cli_session_send_line(client_fd, jet_cli_session_response_line(req_id, "ok", 0, "", "", extra)) { break }
-                    skip
-                }
-                if op == "invoke" {
-                    rid: req_id ?? 1
-                    ^seq: 1
-                    ^_: jet_cli_session_send_line(client_fd, jet_cli_session_event_line(rid, seq, "request.started"))
-                    argv: jet_cli_session_read_string_array(obj, "argv")
-                    req_cwd: compiler_service_text(obj, "cwd") ?? ""
-                    req_env: jet_cli_session_read_env_map(obj, "env")
-                    output: jet_cli_session_invoke_local(argv, req_cwd, req_env)
-                    if !jet_cli_session_stream_output(client_fd, rid, ^seq, "invoke.output", "stdout", output.stdout) { break }
-                    if !jet_cli_session_stream_output(client_fd, rid, ^seq, "invoke.output", "stderr", output.stderr) { break }
-                    status: if output.exit_code == 0 { "ok" } else { "failed" }
-                    extra: "\"owner_pid\":{cli_sys.getpid()}"
-                    if !jet_cli_session_send_line(client_fd, jet_cli_session_response_line(Val(rid), status, output.exit_code, "", "", extra)) { break }
-                    skip
+                if op == {
+                    "exit" -> {
+                        ^_: jet_cli_session_send_line(client_fd, jet_cli_session_response_line(req_id, "ok", 0))
+                        break
+                    }
+                    "cancel" -> {
+                        ^_: jet_cli_session_send_line(client_fd, jet_cli_session_response_line(req_id, "canceled", 0))
+                        skip
+                    }
+                    "ping" -> {
+                        extra: "\"owner_pid\":{cli_sys.getpid()},\"session_id\":{jet_cli_json_control_quote(owner.session_id)}"
+                        if !jet_cli_session_send_line(client_fd, jet_cli_session_response_line(req_id, "ok", 0, "", "", extra)) { break }
+                        skip
+                    }
+                    "invoke" -> {
+                        rid: req_id ?? 1
+                        ^seq: 1
+                        ^_: jet_cli_session_send_line(client_fd, jet_cli_session_event_line(rid, seq, "request.started"))
+                        argv: jet_cli_session_read_string_array(obj, "argv")
+                        req_cwd: compiler_service_text(obj, "cwd") ?? ""
+                        req_env: jet_cli_session_read_env_map(obj, "env")
+                        output: jet_cli_session_invoke_local(argv, req_cwd, req_env)
+                        if !jet_cli_session_stream_output(client_fd, rid, ^seq, "invoke.output", "stdout", output.stdout) { break }
+                        if !jet_cli_session_stream_output(client_fd, rid, ^seq, "invoke.output", "stderr", output.stderr) { break }
+                        status: if output.exit_code == 0 { "ok" } else { "failed" }
+                        extra: "\"owner_pid\":{cli_sys.getpid()}"
+                        if !jet_cli_session_send_line(client_fd, jet_cli_session_response_line(Val(rid), status, output.exit_code, "", "", extra)) { break }
+                        skip
+                    }
+                    else -> {}
                 }
                 report: jet_cli_session_report_line("E2104", "unknown workspace session operation `{op}`", jet_cli_why("E2104"), "send `invoke`, `ping`, `cancel`, or `exit`")
                 ^_: jet_cli_session_send_line(client_fd, report)
@@ -506,38 +514,42 @@ jet_cli_session_remote_invoke: fn(desc: JetSessionDescriptor, argv: [String], re
             .Line(text) -> {
                 obj: jet_cli_session_parse_object(text) ?? skip
                 kind: compiler_service_text(obj, "kind") ?? ""
-                if kind == "event" {
-                    ev: compiler_service_text(obj, "event") ?? ""
-                    if ev == "invoke.output" {
-                        if compiler_service_get(obj, "data") == .Val(data) {
-                            stream: compiler_service_text(data, "stream") ?? ""
-                            piece: compiler_service_text(data, "text") ?? ""
-                            if {
-                                stream == "stdout" -> {
-                                    if {
-                                        stream_to_stdio -> {
-                                            ^_: jet_cli_session_write_all(1, piece)
+                if kind == {
+                    "event" -> {
+                        ev: compiler_service_text(obj, "event") ?? ""
+                        if ev == "invoke.output" {
+                            if compiler_service_get(obj, "data") == .Val(data) {
+                                stream: compiler_service_text(data, "stream") ?? ""
+                                piece: compiler_service_text(data, "text") ?? ""
+                                if stream == {
+                                    "stdout" -> {
+                                        if {
+                                            stream_to_stdio -> {
+                                                ^_: jet_cli_session_write_all(1, piece)
+                                            }
+                                            else -> { out_chunks.push(piece) }
                                         }
-                                        else -> { out_chunks.push(piece) }
                                     }
-                                }
-                                stream == "stderr" -> {
-                                    if {
-                                        stream_to_stdio -> {
-                                            ^_: jet_cli_session_write_all(2, piece)
+                                    "stderr" -> {
+                                        if {
+                                            stream_to_stdio -> {
+                                                ^_: jet_cli_session_write_all(2, piece)
+                                            }
+                                            else -> { err_chunks.push(piece) }
                                         }
-                                        else -> { err_chunks.push(piece) }
                                     }
+                                    else -> {}
                                 }
                             }
                         }
+                        skip
                     }
-                    skip
-                }
-                if kind == "response" {
-                    exit_code = compiler_service_int(obj, "exit") ?? 1
-                    got_response = true
-                    break
+                    "response" -> {
+                        exit_code = compiler_service_int(obj, "exit") ?? 1
+                        got_response = true
+                        break
+                    }
+                    else -> {}
                 }
             }
         }
@@ -554,8 +566,11 @@ jet_cli_session_try_attach: fn(raw: [String]) -> JetSessionAttachResult {
     if jet_cli_session_attachable_verb(raw) == None { return JetSessionAttachResult.Fallback }
     owned: jet_cli_owned_flags(raw)
     verbose: owned.contains("--verbose") || owned.contains("-v")
-    color: (jet_cli_option_value(owned, "--color") ?? "") == "always"
     json: jet_cli_wants_json(owned)
+    // The output adapter's color (Front.jet jet_cli_output_settle); a color
+    // request or `TERM` it refuses runs locally, where the front door reports it.
+    color_request: jet_cli_color_request((jet_cli_option_value(owned, "--color") ?? "auto").bytes()) !! return JetSessionAttachResult.Fallback
+    color: (jet_cli_output_settle(color_request, json) !! return JetSessionAttachResult.Fallback).ansi_enabled
     ^policy: "auto"
     if jet_cli_session_policy_from(owned) == {
         .Policy(val) -> { policy = val }
@@ -598,7 +613,10 @@ jet_cli_session_try_attach: fn(raw: [String]) -> JetSessionAttachResult {
             }
             return JetSessionAttachResult.Fallback
         }
-        .Attached(desc, _) -> {
+        .Attached(desc, owner_pid) -> {
+            if verbose && !json {
+                ^_: jet_cli_session_write_all(2, "Note: attached to workspace session (owner pid {owner_pid})\n")
+            }
             cwd: cli_files.cwd() !! "."
             clean_argv: jet_cli_session_strip_policy_flag(raw)
             if jet_cli_session_remote_invoke(desc, clean_argv, cwd, true) == .Val(ran) {

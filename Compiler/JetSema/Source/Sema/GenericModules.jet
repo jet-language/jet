@@ -153,14 +153,14 @@ sema_generic_modules_collect: fn(graph: SemaRegistrationGraph, inputs: [SemaRegi
             templates = sema_genmod_collect_templates(graph.interner.names, inputs[index].program.tables, inputs[index].program.items, index, ^check)
         }
         templates_by_module.push(templates)
-        output.push(check.diagnostics)
+        output.push(check.diagnostics.copy())
     }
     loop (module_index, module_row) in graph.modules {
         ^check: SemaGenericModuleCheck{module_identity: module_row.module_identity, diagnostics: output[module_index].copy(), seen: SemaKeyRows{}}
         if sema_genmod_written_input(inputs, module_row.module_identity) == .Val(index) {
             sema_genmod_check_module(graph, inputs, index, module_row, inputs[index].program.items, templates_by_module, ^check)
         }
-        output[module_index] = check.diagnostics
+        output[module_index] = check.diagnostics.copy()
     }
     output
 }
@@ -328,11 +328,11 @@ sema_genmod_collect_enums: fn(ast_names: NameTable, items: [Item], enums: ^SemaG
 }
 
 // Constants evaluate in declaration order; each closed one is visible to
-// later constants and to module arguments.
+// later constants and to module arguments. A module variable is not closed.
 sema_genmod_const_values: fn(ast_names: NameTable, tables: ASTTables, items: [Item], inherited: SemaInlineTypes, enums: SemaGenericModuleEnums) -> SemaInlineTypes {
     ^values: inherited
     loop item in items {
-        if item == .Const(definition) {
+        if item == .Const(definition) && !definition.mutable {
             value_type: sema_genmod_value_type(ast_names, tables, tables, definition.value, values, enums) ?? skip
             sema_inline_type_put(^values, ast_name_text(ast_names, definition.name), value_type)
         }
@@ -637,9 +637,9 @@ sema_genmod_resolve_local: fn(ast_names: NameTable, alias: ModuleDef, aliases: [
         steps += 1
     }
     ^resolved: alias
-    resolved.target = current.target
-    resolved.target_span = current.target_span
-    resolved.args = current.args
+    resolved.target = current.target.copy()
+    resolved.target_span = current.target_span.copy()
+    resolved.args = current.args.copy()
     Val(resolved)
 }
 
@@ -890,7 +890,7 @@ sema_genmod_report_cycles: fn(ast_names: NameTable, items: [Item], check: ^SemaG
         nodes[node_index].edges = edges
     }
     ^names: [String]{}
-    loop node in nodes { names.push(node.name) }
+    loop node in nodes { names.push(node.name.copy()) }
     loop i in 1..<names.len() {
         name: names[i]
         ^j: i
@@ -1266,7 +1266,7 @@ sema_genmod_expand_items: fn(ast_names: ^NameTable, tables: ^ASTTables, items: ^
         expansion: sema_genmod_expand_alias(^ast_names, ^tables, resolved, source, binding, enums, nesting)
         sema_inline_alias_put(^instance_keys, binding.key, ast_name_text(ast_names, alias.name))
         name_column_set(^instances.aliases, ^instances.rows, ast_name_text(ast_names, alias.name), instances.modules.len())
-        instances.modules.push(expansion.instance)
+        instances.modules.push(expansion.instance.copy())
         expanded_names.push(ast_name_text(ast_names, alias.name))
         ^names: [String]{}
         loop declaration in expansion.declarations {
@@ -1326,7 +1326,7 @@ sema_genmod_expand_items: fn(ast_names: ^NameTable, tables: ^ASTTables, items: ^
         }
     }
     items.extend(^^declarations)
-    Val(SemaGenericModuleExpanded{instances: instances.aliases, canonical: canonical_names})
+    Val(SemaGenericModuleExpanded{instances: instances.aliases.copy(), canonical: canonical_names})
 }
 
 // The application name of alias `name` in the module body at `path`: the
@@ -1552,7 +1552,9 @@ sema_genmod_expand_alias: fn(ast_names: ^NameTable, tables: ^ASTTables, alias: M
         sema_genmod_push_declaration(^ast_names, ^tables, ^rewrite, item, ast_name_text(ast_names, alias.name), ^declarations)
     }
     // Template constants specialize in declaration order; each folded value
-    // is visible to later constants and to every member.
+    // is visible to later constants and to every member. A module variable
+    // never folds: each instance holds its own, and the members read and
+    // write it by its instance name.
     loop item in template_body {
         if item == .Const(definition) {
             value: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, definition.value)
@@ -1563,14 +1565,18 @@ sema_genmod_expand_alias: fn(ast_names: ^NameTable, tables: ^ASTTables, alias: M
             sema_inline_rewrite_markers(^ast_names, ^tables, ^rewrite, ^mapped.markers)
             mapped.meta = sema_inline_rewrite_meta(^ast_names, ^tables, ^rewrite, definition.meta)
             mapped.ct = None
-            folded: sema_genmod_fold(^ast_names, ^tables, value, rewrite.values, enums)
-            if folded == .Val(_) {
-                literal: folded ?? value
-                if mapped.ty == None { mapped.ty = sema_genmod_literal_type(ast_names, tables, literal) }
-                sema_inline_value_put(tables, ^rewrite.values, ast_name_text(ast_names, definition.name), literal)
-                mapped.value = literal
-            } else {
-                mapped.value = value
+            if {
+                definition.mutable -> {
+                    mapped.value = value
+                    member: ast_add_expr_ident(^tables, mapped.name, definition.name_span, AST_NODE_GENERATED)
+                    sema_inline_value_put(tables, ^rewrite.values, ast_name_text(ast_names, definition.name), member)
+                }
+                sema_genmod_fold(^ast_names, ^tables, value, rewrite.values, enums) == .Val(literal) -> {
+                    if mapped.ty == None { mapped.ty = sema_genmod_literal_type(ast_names, tables, literal) }
+                    sema_inline_value_put(tables, ^rewrite.values, ast_name_text(ast_names, definition.name), literal)
+                    mapped.value = literal
+                }
+                else -> mapped.value = value
             }
             declarations.push(Item.Const{value: mapped})
         }
@@ -1868,6 +1874,7 @@ sema_genmod_specialize_test: fn(ast_names: ^NameTable, tables: ^ASTTables, rewri
     }
     updated.faults_expr = sema_inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, definition.faults_expr)
     updated.expected_fail_expr = sema_inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, definition.expected_fail_expr)
+    updated.reruns_expr = sema_inline_rewrite_optional_expr(^ast_names, ^tables, ^rewrite, definition.reruns_expr)
     updated.expected_fail = false
     updated.faults = [String]{}
     saved: rewrite.locals.len()
@@ -1879,11 +1886,12 @@ sema_genmod_specialize_test: fn(ast_names: ^NameTable, tables: ^ASTTables, rewri
 }
 
 // Constants fold in declaration order; each closed one is visible to later
-// constants and to module arguments.
+// constants and to module arguments. A module variable is no closed value:
+// its initial value is not what a later read sees.
 sema_genmod_folded_consts: fn(ast_names: ^NameTable, tables: ^ASTTables, items: [Item], inherited: SemaInlineValues, enums: SemaGenericModuleEnums) -> SemaInlineValues {
     ^values: inherited
     loop item in items {
-        if item == .Const(definition) {
+        if item == .Const(definition) && !definition.mutable {
             folded: sema_genmod_fold(^ast_names, ^tables, definition.value, values, enums) ?? skip
             sema_inline_value_put(tables, ^values, ast_name_text(ast_names, definition.name), folded)
         }
@@ -1925,26 +1933,27 @@ sema_genmod_setting_literal: fn(ast_names: ^NameTable, tables: ^ASTTables, setti
     raw: setting.value.trim()
     ty: setting.ty.trim()
     span: Span{start: 0, end: 0}
-    if ty == "Int" {
-        number: Int.parse(raw) !! return None
-        return Val(ast_add_expr_int(^tables, number, span, None, name_empty(), AST_NODE_GENERATED))
-    }
-    if ty == "Bool" {
-        if raw != "true" && raw != "false" { return None }
-        return Val(ast_add_expr_bool(^tables, raw == "true", span, AST_NODE_GENERATED))
-    }
-    if ty == "String" {
-        return Val(ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: name_intern(^ast_names, sema_fact_build_setting_unquote(raw))}}, span, AST_NODE_GENERATED))
-    }
-    if ty == "Char" {
-        ^text: raw.copy()
-        if raw.count_bytes() >= 2 && raw.starts_with("'") && raw.ends_with("'") {
-            text = sema_fact_build_setting_unquote(raw.slice(1, raw.len() - 1))
+    if ty == {
+        "Int" -> {
+            number: Int.parse(raw) !! return None
+            return Val(ast_add_expr_int(^tables, number, span, None, name_empty(), AST_NODE_GENERATED))
         }
-        ^count: 0
-        loop _ in text.chars() { count += 1 }
-        if count != 1 { return None }
-        return Val(ast_add_expr_char(^tables, name_intern(^ast_names, text), span, AST_NODE_GENERATED))
+        "Bool" -> {
+            if raw != "true" && raw != "false" { return None }
+            return Val(ast_add_expr_bool(^tables, raw == "true", span, AST_NODE_GENERATED))
+        }
+        "String" -> return Val(ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: name_intern(^ast_names, sema_fact_build_setting_unquote(raw))}}, span, AST_NODE_GENERATED))
+        "Char" -> {
+            ^text: raw.copy()
+            if raw.count_bytes() >= 2 && raw.starts_with("'") && raw.ends_with("'") {
+                text = sema_fact_build_setting_unquote(raw.slice(1, raw.len() - 1))
+            }
+            ^count: 0
+            loop _ in text.chars() { count += 1 }
+            if count != 1 { return None }
+            return Val(ast_add_expr_char(^tables, name_intern(^ast_names, text), span, AST_NODE_GENERATED))
+        }
+        else -> {}
     }
     fieldless: sema_genmod_enum_fieldless(enums, ty)
     if !fieldless { return None }

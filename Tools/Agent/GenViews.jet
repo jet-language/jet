@@ -184,9 +184,9 @@ split_top: fn(text: String) -> [String] {
     ^i: 0
     loop i < bytes.len() {
         b: byte_at(bytes, i)
-        if {
-            b == 40 || b == 91 || b == 123 || b == 60 -> depth += 1
-            b == 41 || b == 93 || b == 125 || b == 62 -> depth -= 1
+        if b == {
+            40 | 91 | 123 | 60 -> depth += 1
+            41 | 93 | 125 | 62 -> depth -= 1
             else -> {}
         }
         if b == 44 && depth == 0 {
@@ -566,11 +566,14 @@ list_pool_name: fn(elem: String) -> String GenViewsError! {
 // (`expr_span_start`/`expr_span_end` or `expr_fact_id`) instead of payload words.
 expr_primary_field: fn(variant: String, field_name: String) -> String {
     if field_name == "id" { return "fact_id" }
-    if variant == "MethodCall" || variant == "OptMethodCall" {
-        if field_name == "method_span" { return "span" }
-        return ""
+    if variant == {
+        "MethodCall" | "OptMethodCall" -> {
+            if field_name == "method_span" { return "span" }
+            return ""
+        }
+        "Call" | "Lambda" -> return ""
+        else -> {}
     }
-    if variant == "Call" || variant == "Lambda" { return "" }
     if field_name == "span" { return "span" }
     ""
 }
@@ -832,15 +835,18 @@ emit_builders: fn(out: ^[String], enums: [String:[VariantDef]], scalars: [String
                     }
                     if cat.key == "expr" {
                         prim: expr_primary_field(variant.name, f.name)
-                        if prim == "fact_id" {
-                            id_expr = param
-                            fidx += 1
-                            skip
-                        }
-                        if prim == "span" {
-                            span_expr = param
-                            fidx += 1
-                            skip
+                        if prim == {
+                            "fact_id" -> {
+                                id_expr = param
+                                fidx += 1
+                                skip
+                            }
+                            "span" -> {
+                                span_expr = param
+                                fidx += 1
+                                skip
+                            }
+                            else -> {}
                         }
                         if variant.name == "Call" && f.name == "call" {
                             pre.push("    node_span: {param}.name_span")
@@ -1201,12 +1207,12 @@ render_views: fn() -[FS]> String GenViewsError! {
             out.push("{reader}: fn(tables: ASTTables, node: {cat.handle_type}) -> {view}{holds} {LBRACE}")
             out.push("    row: Int{LBRACE}node.id - tables.{cat.key}_base{RBRACE}")
             out.push("    if tables.{cat.key}_tag[row] != .{variant.name} {LBRACE} ast_view_kind_mismatch(\"{reader}\", \"{variant.name}\") {RBRACE}")
-            if {
-                total_words == 0 -> {}
-                total_words == 1 -> {
+            if total_words == {
+                0 -> {}
+                1 -> {
                     out.push("    w0: tables.{cat.key}_a[row]")
                 }
-                total_words == 2 -> {
+                2 -> {
                     out.push("    w0: tables.{cat.key}_a[row]")
                     out.push("    w1: tables.{cat.key}_b[row]")
                 }
@@ -1220,13 +1226,16 @@ render_views: fn() -[FS]> String GenViewsError! {
                 vt: view_type(f.ty)
                 if cat.key == "expr" {
                     prim: expr_primary_field(variant.name, f.name)
-                    if prim == "fact_id" {
-                        inits.push("{f.name}: tables.expr_fact_id[row]")
-                        skip
-                    }
-                    if prim == "span" {
-                        inits.push("{f.name}: Span{LBRACE}start: Int{LBRACE}tables.expr_span_start[row]{RBRACE}, end: Int{LBRACE}tables.expr_span_end[row]{RBRACE}{RBRACE}")
-                        skip
+                    if prim == {
+                        "fact_id" -> {
+                            inits.push("{f.name}: tables.expr_fact_id[row]")
+                            skip
+                        }
+                        "span" -> {
+                            inits.push("{f.name}: Span{LBRACE}start: Int{LBRACE}tables.expr_span_start[row]{RBRACE}, end: Int{LBRACE}tables.expr_span_end[row]{RBRACE}{RBRACE}")
+                            skip
+                        }
+                        else -> {}
                     }
                 }
                 wcount: field_word_count(vt)

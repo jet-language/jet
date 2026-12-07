@@ -278,7 +278,8 @@ IRBuilder: struct {
     // which builds their assignments.
     program: IRProgram?{None},
     // What a failed bounds check of this body does (ir_checked_address):
-    // the program's mode in a function of a module IRChecks names, else Fatal.
+    // Fatal, or Off inside an `#Unchecked(bounds)` block built on O1 or O2
+    // (ir_effect_scope_region).
     bounds: IRBoundsMode{IRBoundsMode.Fatal},
     // The index nodes (AutoVectorizationFacts.proven_indexes) of the loops
     // being built (ir_range_loop), each with the row of its loop's proof
@@ -370,6 +371,10 @@ IRBuilder: struct {
     // windows): stop edges restore each active gap from `holder` back into
     // `address` before any rollback, close, or drop runs.
     gap_restores: [IRGapRestore]{[IRGapRestore]{}},
+    // A probed function's first arm id, -1 when the body is not probed, and
+    // the arms numbered so far (BuildTests.jet ir_branch_probe).
+    branch_probe: Int{-1},
+    branch_arms: Int{0},
 }
 
 // One open moved-out gap in a borrowed writable place.
@@ -398,10 +403,9 @@ IRMapProbe: struct {
 }
 
 // A generic instance being built: the type parameters it binds
-// (ir_generic_names), their arguments, and sema's types of its checked
-// function's tree at those arguments, row for row with the tree's type table
-// (jet_sema sema_instance_types). The builder reads an instance type by row
-// and never substitutes one (ir_fact_type).
+// (ir_generic_names) and the projections of their bounds' associated types
+// (ir_instance_projections), with their arguments. ir_fact_type substitutes
+// each name of a checked fact by its argument.
 IRInstance: struct {
     names: [String],
     args: [TypeID],
@@ -416,29 +420,26 @@ IRDeferredCall: struct {
     args: [TypeID]{[TypeID]{}},
 }
 
-// The `bounds` build option (JetFoundation BuildOptions.jet): what a failed
-// list bounds check does. Fatal stops the program (ir_list_bounds_stop);
-// Report writes the failure (ir_list_bounds_report) and goes on with the
-// access; Off drops the check.
+// What a failed list bounds check does. Fatal stops the program
+// (ir_list_bounds_stop); Off, inside an `#Unchecked(bounds)` block on O1 or
+// O2 (FnBody.unchecked_bounds), drops the check.
 IRBoundsMode: enum {
     Fatal,
-    Report,
     Off,
 }
 
 // The runtime checks a program keeps, and what else of the build options the
-// builder reads. `bounds` holds in the functions of `modules` (module
-// identities: the code the built package wrote). Every other function keeps
-// Fatal, so a dependency's function, generic or not, keeps its writer's check
-// wherever it is instantiated or inlined. `backtrace` is the `backtrace`
-// build option (ir_entry_function passes it to the runtime); `keep` the
-// `dead_code: keep` option: every non-generic function of `modules` is built
+// builder reads. `unchecked` lets an `#Unchecked(bounds)` block drop its list
+// bounds checks (on O1 and O2; O0 keeps them). `backtrace` is the
+// `backtrace` build option (ir_entry_function passes it to the runtime);
+// `keep` the `dead_code: keep` option: every non-generic function of
+// `modules` (module identities: the code the built package wrote) is built
 // as a root next to the entry (ir_build_program).
 IRChecks: struct {
-    bounds: IRBoundsMode,
     modules: [U32:Bool],
     backtrace: IRBacktrace,
     keep: Bool,
+    unchecked: Bool{false},
     // The entry package's `allocator:` policy: Val(cap) wraps the system
     // heap in the counting allocator capped at `cap` bytes (0: no cap), so a
     // fallible allocation past the cap fails (ir_entry_function passes it to
@@ -465,6 +466,10 @@ IRChecks: struct {
     // `jet run --observe`: the entry calls jet_rt_observe_link, so the link
     // keeps the runtime's observation start (ir_observe_link).
     observe: Bool{false},
+    // `jet dev`'s rebuilds (BuildOptions.dev_state): the entry takes each
+    // `#Persist` cell's value from the run before and hands it back as the
+    // entry returns (ir_dev_state_cells).
+    dev_state: Bool{false},
     // The entry package's `log:` field and `jet run --log`: the level
     // filters the entry passes to the runtime (ir_log_configure).
     log_package: String{""},
@@ -557,35 +562,19 @@ IRBacktrace: enum {
 }
 
 ir_checks_stock: fn() -> IRChecks {
-    IRChecks{bounds: IRBoundsMode.Fatal, modules: [U32:Bool]{}, backtrace: IRBacktrace.Full, keep: false}
+    IRChecks{modules: [U32:Bool]{}, backtrace: IRBacktrace.Full, keep: false}
 }
 
-// The checks of the resolved `bounds` value (`fatal`, `report` or `off`),
-// `backtrace` value (`full`, `brief` or `off`) and `dead_code` value
-// (`remove` or `keep`) over `modules`.
-ir_checks_of: fn(bounds: String, backtrace: String, dead_code: String, modules: [U32:Bool]) -> IRChecks {
-    mode: if bounds == {
-        "fatal" -> IRBoundsMode.Fatal
-        "report" -> IRBoundsMode.Report
-        "off" -> IRBoundsMode.Off
-        else -> panic("`{bounds}` is not a value of the `bounds` build option")
-    }
+// The checks of the resolved `backtrace` value (`full`, `brief` or `off`)
+// and `dead_code` value (`remove` or `keep`) over `modules`.
+ir_checks_of: fn(backtrace: String, dead_code: String, modules: [U32:Bool]) -> IRChecks {
     trace: if backtrace == {
         "full" -> IRBacktrace.Full
         "brief" -> IRBacktrace.Brief
         "off" -> IRBacktrace.Off
         else -> panic("`{backtrace}` is not a value of the `backtrace` build option")
     }
-    IRChecks{bounds: mode, modules: modules.copy(), backtrace: trace, keep: dead_code == "keep"}
-}
-
-// The bounds mode of a body built from `function` (glue's names no module:
-// Fatal).
-ir_bounds_mode: fn(p: IRProgram, function: FnBody) -> IRBoundsMode {
-    if p.checks.bounds == .Fatal || p.checks.modules.get(function.module_identity.id) == None {
-        return IRBoundsMode.Fatal
-    }
-    p.checks.bounds
+    IRChecks{modules: modules.copy(), backtrace: trace, keep: dead_code == "keep"}
 }
 
 // Do the `#On(.Deep)` bodies of `function` emit code: the compile's
@@ -643,6 +632,12 @@ IRProgram: struct {
     impl_slots: [Int],
     impl_traits: [[String]],
     impl_methods: [IRImplMethod],
+    // The associated types each trait implementation chooses, by its owner's
+    // rendered type key (rows of `impl_associated_rows`), read by
+    // ir_instance_projections.
+    impl_associated_keys: NameTable{name_column_table()},
+    impl_associated: [Int]{name_column()},
+    impl_associated_rows: [[IRImplAssociated]]{[[IRImplAssociated]]{}},
     // The payload key of each type a trait implementation is declared for
     // (ir_trait_key_table, read by ir_trait_key), found once by
     // ir_program_declared.
@@ -725,6 +720,10 @@ IRProgram: struct {
     // `jet test --coverage`: the functions whose entry records its line
     // (ir_coverage_probe); empty for every other build.
     coverage: IRCoverage{ir_coverage()},
+    // `grade: generated`: the functions whose branch arms report to the
+    // guided generator, by probe base (ir_branch_probes_open); empty for
+    // every other build.
+    branches: IRCoverage{ir_coverage()},
     // The ordinal of each `task` spawn site among its file's spawn sites in
     // source order, by "{source file}:{span start}"
     // (ir_program_scan_bodies_apply), at
@@ -764,8 +763,8 @@ IRProgram: struct {
     // The ID index width of each element type a store of the program names
     // (BuildPools.jet ir_pool_facts); known only for a build with an entry.
     pools: IRPoolFacts{ir_pool_facts_none()},
-    // The runtime checks the built functions keep (ir_bounds_mode).
-    checks: IRChecks{IRChecks{bounds: IRBoundsMode.Fatal, modules: [U32:Bool]{}, backtrace: IRBacktrace.Full, keep: false}},
+    // The runtime checks the built functions keep (IRChecks).
+    checks: IRChecks{IRChecks{modules: [U32:Bool]{}, backtrace: IRBacktrace.Full, keep: false}},
 }
 
 // A Display, Close or user Comparable implementation: the
@@ -774,6 +773,14 @@ IRImplMethod: struct {
     method: String,
     trait_short: String,
     owner_key: String,
+}
+
+// An associated type a trait implementation chooses (`Item: Int`): its
+// trait's short name, the type's name and the chosen type.
+IRImplAssociated: struct {
+    trait_short: String,
+    name: String,
+    ty: TypeID,
 }
 
 // A trait implementation that declares no method: its trait's short name
@@ -1124,7 +1131,7 @@ ir_program_declared: fn(type_defs: ^^[TTypeDef], impl_defs: ^^[TImplDef], consta
         }
         owner: ir_type_identity_in(table, type_rows_keys, type_rows, types, implementation.self_type)
         loop constant in implementation.constants {
-            defs.push(TConstantDef{module_identity: implementation.module_identity, key: ir_trait_constant_key(ir_short_name(trait_name), owner, constant.name), name: "{owner}.{constant.name}", span: constant.span, visibility: NameVisibility.Public, ty: constant.ty.copy(), is_comptime: true, is_storage: false, value: constant.value.copy()})
+            defs.push(TConstantDef{module_identity: implementation.module_identity.copy(), key: ir_trait_constant_key(ir_short_name(trait_name), owner, constant.name), name: "{owner}.{constant.name}", span: constant.span.copy(), visibility: NameVisibility.Public, ty: constant.ty.copy(), is_comptime: true, is_storage: false, value: constant.value.copy()})
         }
     }
     // Each constant's key and name to its first row.
@@ -1149,6 +1156,9 @@ ir_program_declared: fn(type_defs: ^^[TTypeDef], impl_defs: ^^[TImplDef], consta
     ^impl_methods: [IRImplMethod]{}
     ^implementers: [{identity: String, first: Int}]{}
     ^empty_impls: [IREmptyImpl]{}
+    ^impl_associated_keys: name_column_table()
+    ^impl_associated: name_column()
+    ^impl_associated_rows: [[IRImplAssociated]]{}
     loop implementation in impls.move() {
         trait_name: if implementation.trait_ref == .Val(name) { name } else if implementation.trait_name == .Val(name) { name } else { "" }
         if trait_name == "" { skip }
@@ -1160,6 +1170,17 @@ ir_program_declared: fn(type_defs: ^^[TTypeDef], impl_defs: ^^[TImplDef], consta
         }
         trait_short: ir_short_name(trait_name)
         owner_key: ir_render_type_key_in(table, type_rows_keys, type_rows, types, implementation.self_type)
+        if implementation.associated_types.len() > 0 {
+            ^associated_row: name_column_value(impl_associated_keys, impl_associated, owner_key) ?? -1
+            if associated_row < 0 {
+                associated_row = impl_associated_rows.len()
+                name_column_set(^impl_associated_keys, ^impl_associated, owner_key, associated_row)
+                impl_associated_rows.push([IRImplAssociated]{})
+            }
+            loop associated in implementation.associated_types {
+                impl_associated_rows[associated_row].push(IRImplAssociated{trait_short: trait_short.copy(), name: associated.name.copy(), ty: associated.ty.copy()})
+            }
+        }
         loop key in implementation.methods {
             slot_key: "{implementation.module_identity.id}|{owner_key}|{ir_impl_method_leaf(key)}"
             ^slot: name_column_value(impl_slots_keys, impl_slots, slot_key) ?? -1
@@ -1171,7 +1192,7 @@ ir_program_declared: fn(type_defs: ^^[TTypeDef], impl_defs: ^^[TImplDef], consta
             impl_traits[slot].push(trait_short.copy())
         }
         if implementation.methods.len() == 0 {
-            empty_impls.push(IREmptyImpl{trait_short: ir_short_name(trait_name), owner: implementation.self_type.move()})
+            empty_impls.push(IREmptyImpl{trait_short: ir_short_name(trait_name), owner: implementation.self_type.copy()})
         }
         method: if trait_short == {
             "Display" -> "display"
@@ -1183,7 +1204,7 @@ ir_program_declared: fn(type_defs: ^^[TTypeDef], impl_defs: ^^[TImplDef], consta
         if method == "" { skip }
         impl_methods.push(IRImplMethod{method: method, trait_short: trait_short, owner_key: owner_key})
     }
-    IRProgram{functions: [FnBody]{}, rows: IRFunctionRows{keys: name_column_table(), rows: name_column()}, symbols: symbols.move(), interner: table.move(), types: types.move(), type_rows_keys: type_rows_keys, type_rows: type_rows, constants_keys: constants_keys, constants: constants, constant_defs: defs.move(), render_impls_keys: name_column_table(), render_impls: name_column(), close_methods_keys: name_column_table(), close_methods: name_column(), impl_slots_keys: impl_slots_keys, impl_slots: impl_slots, impl_traits: impl_traits, impl_methods: impl_methods, trait_keys: ir_trait_key_table(implementers), empty_impls: empty_impls, source_bytes: [[U8]]{}, source_lines: [[Int]]{}}
+    IRProgram{functions: [FnBody]{}, rows: IRFunctionRows{keys: name_column_table(), rows: name_column()}, symbols: symbols.move(), interner: table.move(), types: types.move(), type_rows_keys: type_rows_keys, type_rows: type_rows, constants_keys: constants_keys, constants: constants, constant_defs: defs.move(), render_impls_keys: name_column_table(), render_impls: name_column(), close_methods_keys: name_column_table(), close_methods: name_column(), impl_slots_keys: impl_slots_keys, impl_slots: impl_slots, impl_traits: impl_traits, impl_methods: impl_methods, impl_associated_keys: impl_associated_keys, impl_associated: impl_associated, impl_associated_rows: impl_associated_rows, trait_keys: ir_trait_key_table(implementers), empty_impls: empty_impls, source_bytes: [[U8]]{}, source_lines: [[Int]]{}}
 }
 
 #Test("a type jet_builtins declares priv claims no bare name") {
@@ -1341,7 +1362,7 @@ ir_program_bind: fn(p: ^IRProgram, functions: ^^[FnBody], decls: DeclTable, thre
         scanned: ir_program_bind_parallel(^p, owned, decls, workers, threads)
         p.functions = owned.move()
         p.quiet_points = ir_quiet_points(p)
-        ir_program_scan_bodies_apply(^p, scanned.spawns, scanned.boxed, scanned.print, scanned.installs)
+        ir_program_scan_bodies_apply(^p, scanned.spawns, scanned.boxed.copy(), scanned.print, scanned.installs)
         return
     }
     rows: ir_first_function_rows(owned)
@@ -1535,7 +1556,7 @@ ir_core_intrinsics: fn(table: Interner, functions: [FnBody]) -> IRIntrinsics {
         loop row in IR_CORE_INTRINSICS {
             if row.role != function.role { skip }
             if ir_core_intrinsic_shaped(table, function, row.intrinsic) {
-                ir_intrinsics_put(^intrinsics, function.key, IRRuntimeIntrinsic{kind: row.intrinsic})
+                ir_intrinsics_put(^intrinsics, function.key, IRRuntimeIntrinsic{kind: row.intrinsic.copy()})
             }
         }
     }
@@ -1883,7 +1904,7 @@ ir_body_scan_collect: fn(functions: [FnBody], check_boxed: [Bool], interner: Int
         loop part in parts.move() {
             loop s in part.spawns { spawns.push(s) }
             loop c in part.boxed.move() { candidates.push(c) }
-            if print_value == None { print_value = part.print }
+            if print_value == None { print_value = part.print.copy() }
             loop key in part.installs { installs.push(key) }
         }
     }
@@ -1920,7 +1941,7 @@ ir_program_scan_bodies_apply: fn(p: ^IRProgram, spawns: [IRBodyScanSpawn], candi
     p.spawn_sites = sites
     ^boxed: IRTraitBoxed{}
     ^seen: name_table_sized(8)
-    loop c in candidates.move() { ir_trait_boxed_put_short(p, ^boxed, ^seen, c.concrete, c.short) }
+    loop c in candidates.move() { ir_trait_boxed_put_short(p, ^boxed, ^seen, c.concrete.copy(), c.short) }
     p.trait_boxed = boxed
     p.print_style = print_value.copy()
     ^keys: installs
@@ -1942,7 +1963,7 @@ ir_program_scan_bodies: fn(p: ^IRProgram, threads: CompilerThreads) {
         check_boxed.push(p.functions[index].generic_params.len() == 0 && ir_owner_binders(p, p.functions[index]).len() == 0)
     }
     scanned: ir_body_scan_collect(p.functions, check_boxed, p.interner, threads)
-    ir_program_scan_bodies_apply(^p, scanned.spawns, scanned.boxed, scanned.print, scanned.installs)
+    ir_program_scan_bodies_apply(^p, scanned.spawns, scanned.boxed.copy(), scanned.print, scanned.installs)
 }
 
 // `definition` takes over `p`'s constant rows of its key and its symbol key
@@ -2115,7 +2136,7 @@ ir_keyed_nominals: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> TypeID {
             ir_type_make(^m, p, TypeView.Case{name: name, payload: kp})
         }
         .Tuple(fields) -> {
-            mapped: [loop field in fields { TypeIDTupleField{name: field.name, ty: ir_keyed_nominals(^m, p, field.ty)} }]
+            mapped: [loop field in fields { TypeIDTupleField{name: field.name.copy(), ty: ir_keyed_nominals(^m, p, field.ty)} }]
             ir_type_make(^m, p, TypeView.Tuple{fields: mapped})
         }
         .Int | .Float | .Bool | .String | .Char | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Quantity(_, _) | .Measure(_) -> ty
@@ -2194,9 +2215,41 @@ ir_function_row_id: fn(m: ^IRModule, p: IRProgram, row: Int, type_args: [TypeID]
 // own.
 ir_generic_names: fn(p: IRProgram, function: FnBody) -> [String] {
     ^names: [String]{}
-    loop binder in ir_owner_binders(p, function) { names.push(binder.name) }
+    loop binder in ir_owner_binders(p, function) { names.push(binder.name.copy()) }
     loop parameter in function.generic_params { names.push(parameter.name.copy()) }
     names
+}
+
+// The projections an instance of `function` binds besides its type
+// parameters (jet_sema sema_call_bound_receiver_names): a bounded
+// parameter's `P.Name` is the associated type `Name` its argument's
+// implementation of a bound chooses. `names` and `args` hold the instance's
+// parameters and arguments. A trait's implementation answers by its short
+// name; when no bound names one (a bound whose key holds no such name), each
+// implementation of the argument answers, its first `Name` binding.
+ir_instance_projections: fn(m: IRModule, p: IRProgram, function: FnBody, names: ^[String], args: ^[TypeID]) {
+    count: names.len()
+    loop parameter in function.generic_params {
+        if parameter.bounds.len() == 0 { skip }
+        ^index: 0
+        loop index < count && names[index] != parameter.name { index += 1 }
+        if index == count { skip }
+        owner_key: ir_render_type_key(m, p, p.type_rows_keys, p.type_rows, p.types, args[index])
+        row: name_column_value(p.impl_associated_keys, p.impl_associated, owner_key) ?? skip
+        bound_traits: [loop bound in parameter.bounds { ir_short_name(ir_symbol_key(p, bound)) }]
+        ^matched: false
+        loop associated in p.impl_associated_rows[row] {
+            if !bound_traits.contains(associated.trait_short) { skip }
+            names.push("{parameter.name}.{associated.name}")
+            args.push(associated.ty.copy())
+            matched = true
+        }
+        if matched { skip }
+        loop associated in p.impl_associated_rows[row] {
+            names.push("{parameter.name}.{associated.name}")
+            args.push(associated.ty.copy())
+        }
+    }
 }
 
 // A type parameter of a generic owner a method binds, at argument `index`
@@ -2366,7 +2419,7 @@ ir_symbol_name: fn(function: FnBody) -> String {
 // in module order; `sources` the checked source files' text (the
 // source locations of journeys and contract reports); `foreign` the checked
 // foreign functions; `checks` the runtime checks the program's functions
-// keep (ir_bounds_mode). Under `dead_code: keep` (checks.keep) every
+// keep (IRChecks). Under `dead_code: keep` (checks.keep) every
 // non-generic function of checks.modules is a root too, so the image carries
 // the package's unreached functions; with checks.debug_views each
 // non-generic DebugView implementation's `debug_view` is one, so a debugger
@@ -2443,7 +2496,7 @@ ir_build_program: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolT
     }
     loop hook in waves.program.checks.hooks.move() {
         at: ir_keyed_function(built.program, hook.key) ?? skip
-        built.program.hooks.push(IRLibraryExport{function: at, symbol: hook.symbol, init_priority: -1, fini_priority: -1, guards: [Int]{}})
+        built.program.hooks.push(IRLibraryExport{function: at, symbol: hook.symbol.copy(), init_priority: -1, fini_priority: -1, guards: [Int]{}})
     }
     if waves.program.checks.debug_views {
         loop view in waves.program.trait_methods.rows[ir_trait_method_slot(waves.program.trait_methods, "DebugView", "debug_view")] {
@@ -2675,10 +2728,12 @@ ir_held_append: fn(program: ^IRProgram, function: ^^FnBody, decl: DeclID, text: 
 // device store's package (ir_device_package), a `brief` or `off` backtrace to
 // the runtime (jet_rt_fault_backtrace, the IRBacktrace word) and a counting
 // program allocator's cap (jet_rt_program_allocator_configure,
-// IRChecks.counting), then runs the job the program's
-// first word names (jet_rt_entry_job_selected over
-// IRChecks.jobs), reports any other job word as unknown (E1294,
-// ir_entry_unknown_job) or else runs `entry`, through ir_entry_call.
+// IRChecks.counting), takes the `#Persist` cells a `jet dev` run carries
+// (ir_dev_state_cells) and starts the thread that hands them back on a stop
+// request (jet_rt_dev_state_watch), then runs the job the program's first
+// word names (jet_rt_entry_job_selected over IRChecks.jobs), reports any
+// other job word as unknown (E1294, ir_entry_unknown_job) or else runs
+// `entry`, through ir_entry_call, and hands the carried cells back.
 ir_entry_function: fn(m: ^IRModule, p: IRProgram, entry: Int, failures: ^[IRBuildFailure]) -> Int {
     if p.checks.type_info == "full" {
         loop definition in p.types {
@@ -2686,7 +2741,8 @@ ir_entry_function: fn(m: ^IRModule, p: IRProgram, entry: Int, failures: ^[IRBuil
         }
     }
     row: m.functions[entry].result
-    if m.functions[entry].param_count > 0 || (row < 0 && p.checks.backtrace == .Full && p.checks.counting == None && p.checks.temp_storage == 4096 && p.checks.jobs.len() == 0 && !p.checks.checked_alloc && !p.checks.observe && p.checks.log_package == "" && p.checks.log_flag == "" && p.checks.entry_package == "" && !ir_timing_admitted(p) && p.sentries && !p.checks.harden) {
+    carried: ir_dev_state_cells(p)
+    if m.functions[entry].param_count > 0 || (row < 0 && p.checks.backtrace == .Full && p.checks.counting == None && p.checks.temp_storage == 4096 && p.checks.jobs.len() == 0 && !p.checks.checked_alloc && !p.checks.observe && p.checks.log_package == "" && p.checks.log_flag == "" && p.checks.entry_package == "" && !ir_timing_admitted(p) && p.sentries && !p.checks.harden && carried.len() == 0) {
         return entry
     }
     ty: if row >= 0 { ir_row_ty(m, p, row) } else { TYPE_ID_UNIT }
@@ -2716,6 +2772,8 @@ ir_entry_function: fn(m: ^IRModule, p: IRProgram, entry: Int, failures: ^[IRBuil
         bytes: ir_word_const(^m, ^b, p.checks.temp_storage)
         _: ir_runtime(^m, ^b, "jet_rt_scratch_capacity", [Int]{bytes}, -1)
     }
+    ir_dev_state_call(^m, p, ^b, carried, "jet_rt_dev_state_restore", span)
+    if carried.len() > 0 { _: ir_runtime(^m, ^b, "jet_rt_dev_state_watch", [Int]{}, -1) }
     loop job in p.checks.jobs { ir_entry_job(^m, p, ^b, job, p.checks.declared_jobs, span) }
     ^selectable: false
     loop job in p.checks.jobs {
@@ -2728,9 +2786,10 @@ ir_entry_function: fn(m: ^IRModule, p: IRProgram, entry: Int, failures: ^[IRBuil
         ir_entry_unknown_job(p, ^m, ^b, p.checks.declared_jobs)
     }
     ir_entry_call(^m, p, ^b, entry, row, ty, span)
+    ir_dev_state_call(^m, p, ^b, carried, "jet_rt_dev_state_publish", span)
     ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, b.line)
     if b.error != "" {
-        failures.push(IRBuildFailure{key: key.copy(), name: "entry", message: b.error, source_file: source_file, span: b.error_span})
+        failures.push(IRBuildFailure{key: key.copy(), name: "entry", message: b.error.copy(), source_file: source_file, span: b.error_span.copy()})
     }
     ir_resolve_deferred(^m, p, ^b)
     id: m.functions.len()
@@ -2741,6 +2800,37 @@ ir_entry_function: fn(m: ^IRModule, p: IRProgram, entry: Int, failures: ^[IRBuil
 
 // The suffix ir_entry_function adds to the key of the entry it runs.
 IR_ENTRY_WRAPPER_SUFFIX: "#entry"
+
+// The `#Persist` cells a `jet dev` build carries from one run to the next
+// (IRChecks.dev_state): the constant rows of every mutable `#Persist`
+// binding (TConstantDef.persist), whose Int, Float or Bool value is one
+// word. Empty in any other build.
+ir_dev_state_cells: fn(p: IRProgram) -> [Int] {
+    ^cells: [Int]{}
+    if !p.checks.dev_state { return cells }
+    loop (at, definition) in p.constant_defs {
+        if definition.persist && definition.is_storage { cells.push(at) }
+    }
+    cells
+}
+
+// Calls the runtime's `symbol` (JetRuntime DevState.jet) for each carried
+// cell of `cells`: its key and its type's name as static texts, whether its
+// word is an exact Int (which may name a node no other run can read), then
+// its storage address.
+ir_dev_state_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, cells: [Int], symbol: String, span: Span) {
+    loop at in cells {
+        definition: p.constant_defs[at]
+        address: ir_storage_address(^m, p, ^b, definition, span)
+        if address < 0 { return }
+        ^args: ir_static_text(p, ^m, ^b, definition.key)
+        args.extend(ir_static_text(p, ^m, ^b, ir_type_name(m, p, definition.ty)))
+        exact: if ir_type_view(m, p, ir_untag(m, p, definition.ty)) == .Int { 1 } else { 0 }
+        args.push(ir_word_const(^m, ^b, exact))
+        args.push(address)
+        _: ir_runtime(^m, ^b, symbol, args, -1)
+    }
+}
 
 // The key of the entry a generated entry function runs, when `key` is one's.
 ir_entry_wrapped_key: fn(key: String) -> String? {
@@ -2954,9 +3044,9 @@ ir_build_queued: fn(m: ^IRModule, p: IRProgram, failures: ^[IRBuildFailure], que
     ^b: ir_builder_new(m.functions[queued.id].copy())
     if queued.lambda >= 0 {
         job: m.lambdas[queued.lambda].copy()
-        b.instance = job.instance
-        ir_builder_from(p, ^b, job.row)
-        b.made = job.made
+        b.instance = job.instance.copy()
+        ir_builder_from(^b, job.row)
+        b.made = job.made.copy()
         b.next_node = job.next_node
         ir_build_lambda(^m, p, ^b, job)
         ir_keep_failures(^failures, b, m, queued.id, job.source_file, job.lambda.source_span)
@@ -2965,10 +3055,12 @@ ir_build_queued: fn(m: ^IRModule, p: IRProgram, failures: ^[IRBuildFailure], que
         return
     }
     if queued.args.len() > 0 {
-        names: ir_generic_names(p, p.functions[queued.row])
-        b.instance = IRInstance{names: names, args: queued.args}
+        ^names: ir_generic_names(p, p.functions[queued.row])
+        ^args: queued.args.copy()
+        ir_instance_projections(m, p, p.functions[queued.row], ^names, ^args)
+        b.instance = IRInstance{names: names, args: args}
     }
-    ir_builder_from(p, ^b, Val(queued.row))
+    ir_builder_from(^b, Val(queued.row))
     b.entry = queued.row == p.entry && b.instance.args.len() == 0
     ir_build_function(^m, p, ^b, p.functions[queued.row])
     ir_keep_failures(^failures, b, m, queued.id, p.functions[queued.row].source_file, p.functions[queued.row].source_span)
@@ -3005,10 +3097,11 @@ ir_builder_new: fn(f: ^^IRFunction) -> IRBuilder {
 }
 
 // Makes `b` build from checked function `row` (None: glue): the body its
-// reads come from (ir_builder_body) and the bounds mode it builds under.
-ir_builder_from: fn(p: IRProgram, b: ^IRBuilder, row: Int?) {
+// reads come from (ir_builder_body). Its bounds checks are Fatal until an
+// `#Unchecked(bounds)` block (ir_effect_scope_region).
+ir_builder_from: fn(b: ^IRBuilder, row: Int?) {
     b.row = row.copy()
-    b.bounds = ir_bounds_mode(p, ir_builder_body(p, row)[0])
+    b.bounds = IRBoundsMode.Fatal
 }
 
 // The body a builder built from `row` (IRBuilder `row`) reads: its checked
@@ -3802,7 +3895,7 @@ ir_gap_place_key: fn(p: IRProgram, b: IRBuilder, place: Int) -> {root: Int, path
     }
     if node == .Field(receiver, field) {
         parent: ir_gap_place_key(p, b, receiver) ?? return None
-        joined: if parent.path == "" { field.name } else { "{parent.path}.{field.name}" }
+        joined: if parent.path == "" { field.name.copy() } else { "{parent.path}.{field.name}" }
         return Val({root: parent.root, path: joined})
     }
     None
@@ -4388,7 +4481,7 @@ ir_aggregate_take: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int, add
 // The most instructions one function's build may emit. A build that passes
 // it fails like any unsupported construct (its function is not built and
 // the census records it) instead of growing until the process dies.
-IR_BUILD_INSTRUCTION_BUDGET: 1000000
+IR_BUILD_INSTRUCTION_BUDGET: 4000000
 
 ir_new_slot: fn(b: ^IRBuilder, ty: Int, kind: IRSlotKind, name: Int) -> Int {
     emitted: b.f.op.len()
@@ -5806,16 +5899,31 @@ ir_load_at: fn(m: IRModule, b: ^IRBuilder, base: Int, offset: Int, row: Int) -> 
 // held without an owner (ir_view_result_store); its Err box keeps a 0
 // storage address.
 ir_result_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, success: Bool, payload: Int) -> Int {
-    line: b.line
     row: ir_value_type(^m, p, ty) ?? ir_pointer_row(^m)
+    size: ir_result_box_bytes(^m, p, ty)
+    boxed: ir_box_alloc(p, ^m, ^b, size, row)
+    ir_result_fill(^m, p, ^b, ty, boxed, success, payload)
+}
+
+// The byte size of a Result box of type `ty` (ir_result_box): its selector
+// word, then its widest payload, or a view Result's storage address after
+// its view.
+ir_result_box_bytes: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> Int {
+    if ir_view_result(m, p, ty) { return ir_align8(ir_view_result_tail(^m, p, ty) + 8) }
     ^widest: 0
     if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(ok_ty, err_ty) {
         ok_size: ir_type_size(^m, p, ok_ty)
         err_size: ir_type_size(^m, p, err_ty)
         widest = ir_align8(if ok_size > err_size { ok_size } else { err_size })
     }
+    8 + widest
+}
+
+// Writes the new Result box `boxed` of type `ty` (ir_result_box_bytes
+// long) as ir_result_box does; answers `boxed`.
+ir_result_fill: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, boxed: Int, success: Bool, payload: Int) -> Int {
+    line: b.line
     tail: if ir_view_result(m, p, ty) { ir_view_result_tail(^m, p, ty) } else { -1 }
-    boxed: ir_box_alloc(p, ^m, ^b, if tail >= 0 { tail + 8 } else { 8 + ir_align8(widest) }, row)
     selector: ir_word_const(^m, ^b, if success { 1 } else { 0 })
     ir_emit(^b.f, IROp.Store, -1, boxed, 0, selector, line)
     if payload >= 0 && success && tail >= 0 {
@@ -6321,16 +6429,13 @@ ir_checked_element: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, ind
 
 // The address of element `native` (a native word) of the list at `list`,
 // after the bounds check the builder's mode keeps (IRBuilder.bounds): Fatal
-// stops at a failed check (the stop's caret under `span`), Report reports it
-// and goes on, Off has none.
+// stops at a failed check (the stop's caret under `span`), Off has none.
 ir_checked_address: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, native: Int, row: Int, span: Span) -> Int {
-    if b.bounds != .Off {
+    if b.bounds == .Fatal {
         length: ir_list_length(p, ^m, ^b, list)
         bad: ir_index_order(p, ^m, ^b, IROp.Ge, native, length)
         ir_open_if(^b.f, bad, b.line)
-        if b.bounds == .Report { ir_list_bounds_report(p, ^m, ^b, length, native) } else {
-            ir_list_bounds_stop(^m, p, ^b, length, native, span)
-        }
+        ir_list_bounds_stop(^m, p, ^b, length, native, span)
         ir_end(^b.f, b.line)
     }
     data: ir_list_data(p, ^m, ^b, list)

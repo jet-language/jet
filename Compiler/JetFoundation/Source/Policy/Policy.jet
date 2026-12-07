@@ -23,7 +23,6 @@ policy_key_name: fn(key: PolicyKey) -> String {
         .LinkOverride -> "link_override"
         .HostFacts -> "host_facts"
         .ExplicitUnits -> "explicit_units"
-        .Copies -> "copies"
         .Runtime -> "runtime"
     }
 }
@@ -48,14 +47,25 @@ policy_key_parse: fn(name: String) -> PolicyKey? {
         "link_override" -> Val(PolicyKey.LinkOverride)
         "host_facts" -> Val(PolicyKey.HostFacts)
         "explicit_units" -> Val(PolicyKey.ExplicitUnits)
-        "copies" -> Val(PolicyKey.Copies)
+        else -> None
+    }
+}
+
+// The package guarantee dial (`policy.contain`, `policy.harden`) covers the
+// whole dependency graph and only tightens, so it is package-only and never
+// a source policy key. The `package.jet` spelling a source refusal teaches,
+// or None for any other name.
+policy_package_guarantee_spelling: fn(name: String) -> String? {
+    if name == {
+        "contain" -> Val("contain: [\"dep\"]")
+        "harden" -> Val("harden: true")
         else -> None
     }
 }
 
 policy_key_is_audited_gate: fn(key: PolicyKey) -> Bool {
     if key == {
-        .ExplicitUnits | .Copies | .Runtime -> false
+        .ExplicitUnits | .Runtime -> false
         .Unsafe | .Impure | .Nondeterministic | .DependencyGrant | .BuildFlag | .SessionFlag | .TrustGrant | .ForcePin | .TaintScrub | .DutyDrop | .StateTransition | .PrecisionDemotion | .Structure | .LintAllow | .CheckRemoval | .LinkOverride | .HostFacts -> true
     }
 }
@@ -73,7 +83,6 @@ policy_value_display: fn(value: PolicyValue) -> String {
         .Track -> ".Track"
         .Skip -> ".Skip"
         .Allow -> ".Allow"
-        .Explicit -> ".Explicit"
         .NoEager -> ".NoEager"
         .Only -> ".Only"
     }
@@ -166,7 +175,6 @@ POLICY_RULES: #run { [PolicyRule]{
     {key: PolicyKey.LinkOverride, scopes: POLICY_ALL_SCOPES, combine: PolicyCombine.Tighten},
     {key: PolicyKey.HostFacts, scopes: POLICY_ALL_SCOPES, combine: PolicyCombine.Tighten},
     {key: PolicyKey.ExplicitUnits, scopes: POLICY_PACKAGE_SCOPES, combine: PolicyCombine.Tighten},
-    {key: PolicyKey.Copies, scopes: POLICY_PACKAGE_SCOPES, combine: PolicyCombine.Tighten},
     // `#Runtime(.NoEager)` inside `#Runtime(.Only)` would widen it.
     {key: PolicyKey.Runtime, scopes: POLICY_BODY_SCOPES, combine: PolicyCombine.Tighten},
 } }
@@ -264,7 +272,6 @@ policy_key_debug_text: fn(key: PolicyKey) -> String {
         .LinkOverride -> "LinkOverride"
         .HostFacts -> "HostFacts"
         .ExplicitUnits -> "ExplicitUnits"
-        .Copies -> "Copies"
         .Runtime -> "Runtime"
     }
 }
@@ -282,7 +289,6 @@ policy_value_debug_text: fn(value: PolicyValue) -> String {
         .Track -> "Track"
         .Skip -> "Skip"
         .Allow -> "Allow"
-        .Explicit -> "Explicit"
         .NoEager -> "NoEager"
         .Only -> "Only"
     }
@@ -321,20 +327,20 @@ policy_resolve: fn(key: PolicyKey, declarations: [PolicyDeclaration]) -> Effecti
     ^effective: PolicyValue?{None}
     loop declaration in ordered {
         if !registry.scopes.contains(declaration.scope) {
-            return Err(PolicyError.ProhibitedScope{key: key, scope: declaration.scope, span: declaration.span})
+            return Err(PolicyError.ProhibitedScope{key: key, scope: declaration.scope.copy(), span: declaration.span.copy()})
         }
         loop previous in chain {
             if previous.scope == declaration.scope && previous.target == declaration.target {
-                return Err(PolicyError.Conflict{key: key, scope: declaration.scope, first: previous.span, second: declaration.span, outer_site: previous})
+                return Err(PolicyError.Conflict{key: key, scope: declaration.scope.copy(), first: previous.span.copy(), second: declaration.span.copy(), outer_site: previous})
             }
         }
         if effective == .Val(outer) {
             widens: policy_widens(key, outer, declaration.value)
             if registry.combine == PolicyCombine.Tighten && widens {
-                return Err(PolicyError.Widening{key: key, outer: outer, inner: declaration.value, span: declaration.span, outer_site: chain[chain.len() - 1].copy()})
+                return Err(PolicyError.Widening{key: key, outer: outer, inner: declaration.value.copy(), span: declaration.span.copy(), outer_site: chain[chain.len() - 1].copy()})
             }
         }
-        effective = Val(declaration.value)
+        effective = Val(declaration.value.copy())
         chain.push(declaration)
     }
     value: effective ?? return Ok(None)
@@ -344,9 +350,6 @@ policy_resolve: fn(key: PolicyKey, declarations: [PolicyDeclaration]) -> Effecti
 // The widening arm of policy resolution.
 policy_widens: fn(key: PolicyKey, outer: PolicyValue, inner: PolicyValue) -> Bool {
     if key == PolicyKey.ExplicitUnits && outer == PolicyValue.Enabled && inner == PolicyValue.Enabled {
-        return false
-    }
-    if key == PolicyKey.Copies && outer == PolicyValue.Explicit && inner == PolicyValue.Explicit {
         return false
     }
     if key == PolicyKey.Runtime { return outer == PolicyValue.Only && inner == PolicyValue.NoEager }
@@ -368,7 +371,7 @@ policy_gate_widens: fn(outer: PolicyValue, inner: PolicyValue) -> Bool {
     if outer == PolicyValue.Default || outer == PolicyValue.GateOnly || outer == PolicyValue.Relaxed {
         if inner == {
             .Track | .Obligations | .Default | .GateOnly | .Relaxed | .Skip -> return false
-            .Enabled | .Limit(_) | .Forbid | .PerSite | .Allow | .Explicit | .NoEager | .Only -> {}
+            .Enabled | .Limit(_) | .Forbid | .PerSite | .Allow | .NoEager | .Only -> {}
         }
     }
     if outer == PolicyValue.Track && inner == PolicyValue.Track { return false }
@@ -389,10 +392,6 @@ policy_parse_value: fn(key: PolicyKey, raw: String) -> PolicyValue PolicyValueEr
     value: raw.trim()
     if key == PolicyKey.ExplicitUnits && value.copy() == "true" {
         return Ok(PolicyValue.Enabled)
-    }
-    if key == PolicyKey.Copies {
-        if value.copy() == ".Explicit" { return Ok(PolicyValue.Explicit) }
-        return Err(PolicyValueError{detail: "`copies` must be `.Explicit`"})
     }
     if !policy_key_is_audited_gate(key) {
         return Err(PolicyValueError{detail: "package policy `{policy_key_name(key)}` has an unsupported value"})

@@ -1,6 +1,16 @@
+package: {
+    name: "path_components"
+    authority: { allow: [FS, FS.Add, FS.Read, FS.Replace, IO] }
+}
+
 // `path.parts` splits a path into its anchor and named parts; `root`, `anchor`
 // and `drive` read the anchor, and `from_parts` rebuilds the path. Empty parts
 // and `.` drop out, `..` stays, and a Windows drive counts as an absolute root.
+//
+// `Directory.entries` reads a folder's names lazily, in the order the system
+// gives them, and each item is an entry or that item's own error; `list` reads
+// every name and sorts them.
+use files: core.files
 use path: core.files.path
 
 row: fn(raw: String) {
@@ -27,4 +37,43 @@ run: fn() {
     // Drive prefixes, with backslashes and without a separator.
     row("C:\\x\\y")
     row("C:x")
+
+    scratch: files.temp_dir("path-components")!
+    files.write(files.join(scratch.path, "b.txt"), "")!
+    files.create_dir_all(files.join(scratch.path, "a"))!
+    files.write(files.join(scratch.path, "c.txt"), "")!
+    folder: files.open_directory(scratch.path)!
+
+    // No order is promised, so the names are sorted before they are shown.
+    ^seen: [String]{}
+    loop item in folder.entries() {
+        entry: item!
+        seen.push("{entry.name}:{entry.is_dir}")
+    }
+    seen.sort()
+    print("entries: {seen.join(", ")}")
+
+    // A loop can stop before the rest are read; leaving it closes the listing.
+    ^taken: 0
+    loop item in folder.entries() {
+        if item == .Ok(_) { taken += 1 }
+        if taken == 2 { break }
+    }
+    print("stopped after {taken} of {seen.len()}")
+
+    ^sorted: [String]{}
+    loop entry in folder.list()! { sorted.push(entry.name) }
+    print("list: {sorted.join(", ")}")
+
+    // A listing whose directory is already closed yields that one error and
+    // ends.
+    gone: files.open_directory(scratch.path)!
+    pending: gone.entries()
+    close(gone)
+    ^closed: 0
+    ^others: 0
+    loop item in pending {
+        if item == .Err(.Closed(_)) { closed += 1 } else { others += 1 }
+    }
+    print("closed directory: closed={closed} others={others}")
 }

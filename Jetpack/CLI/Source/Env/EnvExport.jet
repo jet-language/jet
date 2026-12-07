@@ -46,7 +46,7 @@ cli_cmd_env_export: fn(verification: StoreVerification, cache: ^WorkspaceDeclara
     active_hash: cli_nonempty_env(ENV_HOOK_ACTIVE_HASH_VAR)
     ^target_hash: String?{None}
     if target == .Val(root) {
-        target_hash = env_hook_definition_fingerprint_with_selections(root, parsed.flags.preset, parsed.flags.environment)
+        target_hash = env_hook_definition_fingerprint(root, requested_preset: parsed.flags.preset, requested_environment: parsed.flags.environment)
     }
     // Nothing changed since the last prompt: stay silent, so the hook is a
     // no-op on most prompts and never re-realizes.
@@ -57,7 +57,7 @@ cli_cmd_env_export: fn(verification: StoreVerification, cache: ^WorkspaceDeclara
     ^watched_reload_ready: false
     if target == active && target_hash != active_hash {
         if target == .Val(root) && target_hash == .Val(hash) {
-            if env_hook_reload_policy_with_environment(root, parsed.flags.environment) == {
+            if env_hook_reload_policy(root, requested_environment: parsed.flags.environment) == {
                 .Never -> return EXIT_OK
                 .Prompt -> {}
                 .Watch(_, debounce_ms) -> {
@@ -115,7 +115,7 @@ cli_env_export_activate: fn(verification: StoreVerification, cache: ^WorkspaceDe
     roots: pkg_resolve_roots()
     // A malformed or foreign-only env keeps the previous activation when one is
     // live; with no active environment, surface the invalid plan as EXIT_USAGE.
-    ^plan: cli_load_project_plan_with_selections(^cache, theme, parsed.flags.preset, parsed.flags.environment) !! return Err(if active { keep_value } else { EnvExportStop{code: EXIT_USAGE} })
+    ^plan: cli_load_project_plan(^cache, theme, requested_preset: parsed.flags.preset, requested_environment: parsed.flags.environment) !! return Err(if active { keep_value } else { EnvExportStop{code: EXIT_USAGE} })
     cli_apply_locked_channels(theme, root, ^plan.table, parsed.flags) !! return Err(keep_value)
     // Trust law: the first activation of an untrusted,
     // trust-sensitive env prompts (interactive) or is refused with a hint
@@ -125,8 +125,8 @@ cli_env_export_activate: fn(verification: StoreVerification, cache: ^WorkspaceDe
     sensitive: trust_is_typed_environment(plan.environment) || trust_is_trust_sensitive_ext(plan.refs, plan.secrets.len() > 0)
     trusted: !sensitive || trust_is_environment_trusted(store, root, hash, plan.refs, plan.secrets, plan.environment)
     if !trusted {
-        if term.stdin().is_tty() || parsed.flags.trust {
-            if trust_gate_with_environment(theme, store, root, plan.refs, plan.table, plan.secrets, plan.environment, parsed.flags.trust) != None {
+        if term.stdin().is_terminal() || parsed.flags.trust {
+            if trust_gate_environment(theme, store, root, plan.refs, plan.table, plan.secrets, plan.environment, parsed.flags.trust) != None {
                 return Err(keep_value)
             }
         } else {
@@ -141,8 +141,8 @@ cli_env_export_activate: fn(verification: StoreVerification, cache: ^WorkspaceDe
     }
     previous_receipt: cli_read_env_entry_receipt(root)
     reuse_verified_store: cli_receipt_secret_matches(previous_receipt, secret_identity)
-    cli_validate_declared_secrets_with_reuse(theme, root, plan.secrets, plan.environment.active_environment, reuse_verified_store) !! return Err(keep_value)
-    fingerprints: cli_environment_entry_definition_fingerprint_with_hook(parsed.flags.preset, parsed.flags.environment, plan, secret_identity, target_hash)
+    cli_validate_declared_secrets(theme, root, plan.secrets, plan.environment.active_environment, reuse_verified_store: reuse_verified_store) !! return Err(keep_value)
+    fingerprints: cli_environment_entry_fingerprint_from_hook(parsed.flags.preset, parsed.flags.environment, plan, secret_identity, target_hash)
     receipt_matches_plan: if previous_receipt == {
         .Val(receipt) -> cli_env_entry_matches_plan(receipt, plan)
         .None -> false
@@ -174,18 +174,18 @@ cli_env_export_activate: fn(verification: StoreVerification, cache: ^WorkspaceDe
             return Err(keep_value)
         }
     }
-    composed: cli_compose_env_scoped_with_warm(verification, theme, roots, parsed.flags, plan, RealizeScope.Project, false, warm, !warm_reused) !! return Err(keep_value)
+    composed: cli_compose_env_scoped_stats(verification, theme, roots, parsed.flags, plan, RealizeScope.Project, false, warm, !warm_reused) !! return Err(keep_value)
     ^env: composed.env.move()
     // Reconcile the source graph after realization. If a prompt races an
     // edit, keep the prior activation and let the next prompt retry the new
     // hash instead of emitting a plan assembled from mixed revisions.
-    if env_hook_definition_fingerprint_with_selections(root, parsed.flags.preset, parsed.flags.environment) != target_hash {
+    if env_hook_definition_fingerprint(root, requested_preset: parsed.flags.preset, requested_environment: parsed.flags.environment) != target_hash {
         return Err(keep_value)
     }
     plan_hash: target_hash.copy() ?? ""
     entry: cli_find_project_entry(root)
-    cli_run_lifecycle_hooks_silent(verification, ^cache, theme, parsed, roots, root, entry, ^env, plan.environment.lifecycle.on_enter, "on_enter") !! return Err(keep_value)
-    if env_hook_definition_fingerprint_with_selections(root, parsed.flags.preset, parsed.flags.environment) != target_hash {
+    cli_run_lifecycle_hooks(verification, ^cache, theme, parsed, roots, root, entry, ^env, plan.environment.lifecycle.on_enter, "on_enter", silent: true) !! return Err(keep_value)
+    if env_hook_definition_fingerprint(root, requested_preset: parsed.flags.preset, requested_environment: parsed.flags.environment) != target_hash {
         return Err(keep_value)
     }
     ^script: ""

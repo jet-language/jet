@@ -22,6 +22,12 @@ Actor: struct<M> {
 
     /// Queues `message` for the actor. Fails with the message back once the
     /// actor has stopped.
+    ///
+    /// ```jet
+    /// counter: spawn<Int, Int>(0, fn(total: Int, amount: Int) -> Int { total + amount })
+    /// counter.send(2) !! panic("the counter stopped")
+    /// counter.stop()
+    /// ```
     send: fn(self, message: ^^M) -[Time.Wait]> SendError<M>! {
         self.inbox.send(Envelope<M>{message: message, done: None}) !! return Err(SendError<M>{value: err.value.message})
     }
@@ -31,6 +37,15 @@ Actor: struct<M> {
     /// or None when the actor stopped first or its handler failed or
     /// returned without answering. A failure of `request` is this call's,
     /// unchanged, and sends nothing. `counter.ask(Count.Total)`.
+    ///
+    /// ```jet
+    /// totals: spawn<Int, Reply<Int>>(7, fn(total: Int, reply: Reply<Int>) -> Int {
+    ///     reply.answer(total)
+    ///     total
+    /// })
+    /// total: totals.ask(fn(reply: ^^Reply<Int>) -> Reply<Int> { reply }) ?? -1
+    /// total // => 7
+    /// ```
     ask: fn<R, E>(self, request: fn(^^Reply<R>) -> M E!) -[Time.Wait]> R? E! {
         { sender: reply, receiver: answer }: channel<R>(capacity: 1)
         { sender: done, receiver: handled }: channel<Bool>(capacity: 1)
@@ -42,6 +57,16 @@ Actor: struct<M> {
 
     /// Stops the actor once it has handled the messages already queued;
     /// later sends fail.
+    ///
+    /// ```jet
+    /// totals: spawn<Int, Reply<Int>>(7, fn(total: Int, reply: Reply<Int>) -> Int {
+    ///     reply.answer(total)
+    ///     total
+    /// })
+    /// totals.stop()
+    /// total: totals.ask(fn(reply: ^^Reply<Int>) -> Reply<Int> { reply }) ?? -1
+    /// total // => -1
+    /// ```
     stop: fn(self) { self.inbox.close() }
 }
 
@@ -52,6 +77,15 @@ Reply: struct<R> {
     priv sender: Sender<R>,
 
     /// Gives the asker `value`. Only the first answer counts.
+    ///
+    /// ```jet
+    /// totals: spawn<Int, Reply<Int>>(3, fn(total: Int, reply: Reply<Int>) -> Int {
+    ///     reply.answer(total * 2)
+    ///     total
+    /// })
+    /// doubled: totals.ask(fn(reply: ^^Reply<Int>) -> Reply<Int> { reply }) ?? -1
+    /// doubled // => 6
+    /// ```
     answer: fn(self, value: ^^R) -[Time.Wait]> { self.sender.send(value) !! return }
 }
 
@@ -65,6 +99,15 @@ Strategy: enum {
 /// Starts an actor whose state begins as `state`; each message replaces the
 /// state with `handler(state, message)`. The actor stops when its handler
 /// fails or when it is stopped.
+///
+/// ```jet
+/// totals: spawn<Int, Reply<Int>>(7, fn(total: Int, reply: Reply<Int>) -> Int {
+///     reply.answer(total)
+///     total
+/// })
+/// total: totals.ask(fn(reply: ^^Reply<Int>) -> Reply<Int> { reply }) ?? -1
+/// total // => 7
+/// ```
 spawn: fn<S, M>(state: ^^S, handler: ^^fn(S, M) -> S) -> Actor<M> {
     { sender: inbox, receiver: mailbox }: channel<Envelope<M>>()
     worker: task ^^mailbox {
@@ -84,6 +127,15 @@ spawn: fn<S, M>(state: ^^S, handler: ^^fn(S, M) -> S) -> Actor<M> {
 /// dropped and `strategy` decides: `.Stop` stops the actor, `.Restart(limit)`
 /// starts again from `start()` until it has restarted `limit` times, then
 /// stops.
+///
+/// ```jet
+/// worker: supervise<Int, Reply<Int>>(fn() -> Int Err! { 100 }, fn(total: Int, reply: Reply<Int>) -> Int Err! {
+///     reply.answer(total)
+///     total
+/// }, Strategy.Stop) !! panic("{err:Debug}")
+/// total: worker.ask(fn(reply: ^^Reply<Int>) -> Reply<Int> { reply }) ?? -1
+/// total // => 100
+/// ```
 supervise: fn<S, M>(start: ^^fn() -> S Err!, handler: ^^fn(S, M) -> S Err!, strategy: Strategy) -> Actor<M> Err! {
     { sender: inbox, receiver: mailbox }: channel<Envelope<M>>()
     worker: task ^^mailbox {

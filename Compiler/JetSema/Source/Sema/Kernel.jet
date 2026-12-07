@@ -1,10 +1,12 @@
 // The `#Kernel(.parallel)` safe-kernel proof. A marker is not a proof: sema
 // admits only a read-only, effect-free expression kernel over the audited Core
-// compute calls. The declaration and worker-boundary obligations are checked
+// compute calls and its module's own helpers, each helper proved under the
+// same obligations where the kernel reaches it. The declaration and
+// worker-boundary obligations are checked
 // with the function header (sema_kernel_check_declaration); the effect and body
 // obligations once the effect rows are known (sema_effect_check_node), effects
 // first. Each kernel reports its first unproved obligation (E1102).
-use jet_foundation.[AccessConvention, CallArg, Diagnostic, Func, KernelMarker, ModuleTable, PlaceAccess, Span, Type, ASTTables, ExprNode, StmtNode, ast_expr_binary, ast_expr_call, ast_expr_call_value, ast_expr_copy, ast_expr_err, ast_expr_field, ast_expr_ident, ast_expr_index, ast_expr_kind, ast_expr_lambda, ast_expr_list_lit, ast_expr_map_lit, ast_expr_method_call, ast_expr_ok, ast_expr_paren, ast_expr_place, ast_expr_present, ast_expr_slice, ast_expr_span, ast_expr_tainted, ast_expr_typed_lit, ast_expr_unary, ast_stmt_expr, ast_stmt_kind, ast_stmt_return, ast_stmt_val, TypeID, Interner, InternerDelta, interner, type_is_none, type_none, types_intern_syntax, NameTable, ast_name_text, ast_view_owned]
+use jet_foundation.[AccessConvention, CallArg, Diagnostic, Func, KernelMarker, ModuleTable, PlaceAccess, Span, SymbolTable, Type, ASTTables, ExprNode, StmtNode, ast_expr_binary, ast_expr_call, ast_expr_call_value, ast_expr_copy, ast_expr_err, ast_expr_field, ast_expr_ident, ast_expr_index, ast_expr_kind, ast_expr_lambda, ast_expr_list_lit, ast_expr_map_lit, ast_expr_method_call, ast_expr_ok, ast_expr_paren, ast_expr_place, ast_expr_present, ast_expr_slice, ast_expr_span, ast_expr_tainted, ast_expr_typed_lit, ast_expr_unary, ast_stmt_expr, ast_stmt_kind, ast_stmt_return, ast_stmt_val, symbol_table_key, TypeID, Interner, InternerDelta, interner, type_is_none, type_none, types_intern_syntax, NameTable, ast_name_text, ast_view_owned]
 
 SEMA_KERNEL_SAFE_COMPUTE_CALLS: [String]{
     "abs",
@@ -45,12 +47,25 @@ SemaKernelFailure: struct {
 }
 
 // A kernel whose declaration obligations hold, waiting for its effect row:
-// the marker, whether it declares a non-empty effect row, and its first body
-// obligation failure.
+// the marker, whether it declares a non-empty effect row, its first body
+// obligation failure, and the keys of the module helpers its body calls
+// (their call edges are proved calls, not opaque ones).
 SemaKernelPending: struct {
     span: Span,
     declared_effects: Bool,
     body_failure: SemaKernelFailure?,
+    helpers: [String],
+}
+
+// The module's own top-level functions a kernel body calls as helpers, by
+// row of the module's `functions`: an ordinary helper is proved where it is
+// reached, held to the kernel's obligations, not marked. `reached` holds
+// every helper the body calls, `proving` those whose proof is open (a call
+// back into one is recursion), `proved` those proved, each once.
+SemaKernelHelpers: struct {
+    reached: [Int],
+    proving: [Int],
+    proved: [Int],
 }
 
 sema_kernel_failure: fn(obligation: String, span: Span) -> Diagnostic {
@@ -59,16 +74,17 @@ sema_kernel_failure: fn(obligation: String, span: Span) -> Diagnostic {
 
 // The declaration obligations read from the header alone, in order: a
 // top-level declaration, a safe boundary, an effect-free kind of body, and
-// read-only monomorphic parameters.
-sema_kernel_declaration_failure: fn(func: Func, kernel: KernelMarker, method: Bool) -> SemaKernelFailure? {
+// read-only monomorphic parameters. Each is reported `at` the kernel marker,
+// or at a helper's name.
+sema_kernel_declaration_failure: fn(func: Func, at: Span, method: Bool) -> SemaKernelFailure? {
     if method {
-        return Val(SemaKernelFailure{obligation: "top-level declaration", span: kernel.span})
+        return Val(SemaKernelFailure{obligation: "top-level declaration", span: at})
     }
     if func.is_unsafe {
-        return Val(SemaKernelFailure{obligation: "safe memory boundary", span: func.unsafe_span.copy() ?? kernel.span})
+        return Val(SemaKernelFailure{obligation: "safe memory boundary", span: func.unsafe_span.copy() ?? at})
     }
     if func.is_reactive || func.is_job || func.inline_foreign != None {
-        return Val(SemaKernelFailure{obligation: "effect-free function body", span: kernel.span})
+        return Val(SemaKernelFailure{obligation: "effect-free function body", span: at})
     }
     read_only: loop param in func.params {
         if param.variadic || param.convention != AccessConvention.Read {
@@ -76,7 +92,7 @@ sema_kernel_declaration_failure: fn(func: Func, kernel: KernelMarker, method: Bo
         }
     } ?? true
     if func.type_params.len() > 0 || !read_only {
-        return Val(SemaKernelFailure{obligation: "read-only, monomorphic parameters", span: kernel.span})
+        return Val(SemaKernelFailure{obligation: "read-only, monomorphic parameters", span: at})
     }
     None
 }
@@ -85,7 +101,7 @@ sema_kernel_declaration_failure: fn(func: Func, kernel: KernelMarker, method: Bo
 // parameter and the declared result as a sendable kernel boundary value.
 // False when one fails, reported.
 sema_kernel_check_declaration: fn(type_delta: [InternerDelta], func: Func, kernel: KernelMarker, method: Bool, params: [TParameter], result: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, scopes: SemaScopeTable, context: SemaCheckContext, diagnostics: ^[Diagnostic]) -> Bool {
-    if sema_kernel_declaration_failure(func, kernel, method) == .Val(failure) {
+    if sema_kernel_declaration_failure(func, kernel.span, method) == .Val(failure) {
         diagnostics.push(sema_kernel_failure(failure.obligation, failure.span))
         return false
     }
@@ -106,78 +122,118 @@ sema_kernel_check_declaration: fn(type_delta: [InternerDelta], func: Func, kerne
 // The pending effect and body obligations of a top-level kernel whose header
 // obligations hold, or None. `body` is its body (a registration row's
 // declaration may hold none); `compute_aliases` are the module's aliases of
-// `core.compute`.
-sema_kernel_pending: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, func: Func, body: [StmtNode], compute_aliases: [String]) -> SemaKernelPending? {
+// `core.compute`; `module_row` is its module, whose top-level functions the
+// body may call as helpers, keyed in `symbols`.
+sema_kernel_pending: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, func: Func, body: [StmtNode], compute_aliases: [String], module_row: SemaRegistrationModule, symbols: SymbolTable) -> SemaKernelPending? {
     kernel: func.kernel ?? return None
-    if sema_kernel_declaration_failure(func, kernel, false) != None { return None }
+    if sema_kernel_declaration_failure(func, kernel.span, false) != None { return None }
     ^names: ([loop param in func.params { ast_name_text(ast_names, param.name) }])
+    // The kernel's own row is open from the start: calling itself is recursion.
+    own: [loop (row, function) in module_row.functions if function.declaration.span == func.span { row }]
+    ^helpers: SemaKernelHelpers{reached: [Int]{}, proving: own, proved: [Int]{}}
     ^body_failure: SemaKernelFailure?{None}
     loop statement in body {
-        body_failure = sema_kernel_prove_statement(type_table, ^type_delta, ast_names, tables, statement, ^names, compute_aliases)
+        body_failure = sema_kernel_prove_statement(type_table, ^type_delta, ast_names, tables, statement, ^names, compute_aliases, module_row, ^helpers)
         if body_failure != None { break }
     }
     declared: if func.declared_effects == .Val(row) { row.len() > 0 } else { false }
-    Val(SemaKernelPending{span: kernel.span, declared_effects: declared, body_failure: body_failure})
+    keys: [loop row in helpers.reached { symbol_table_key(symbols, module_row.functions[row].symbol.id) }]
+    Val(SemaKernelPending{span: kernel.span, declared_effects: declared, body_failure: body_failure, helpers: keys})
 }
 
-sema_kernel_prove_statement: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, statement: StmtNode, names: ^[String], compute_aliases: [String]) -> SemaKernelFailure? {
+// The row in `module_row.functions` of the module's top-level function
+// `name`, or None.
+sema_kernel_helper_row: fn(ast_names: NameTable, module_row: SemaRegistrationModule, name: String) -> Int? {
+    loop (row, function) in module_row.functions {
+        if ast_name_text(ast_names, function.declaration.name) == name { return Val(row) }
+    }
+    None
+}
+
+// The helper at `row` of `module_row.functions`, called at `call_span`, held
+// to the kernel's own obligations: its declaration (reported at its name), no
+// declared effects, and its body proved as a kernel body over its
+// parameters. A failure inside it keeps its own span.
+sema_kernel_prove_helper: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, row: Int, call_span: Span, compute_aliases: [String], module_row: SemaRegistrationModule, helpers: ^SemaKernelHelpers) -> SemaKernelFailure? {
+    if !helpers.reached.contains(row) { helpers.reached.push(row) }
+    if helpers.proved.contains(row) { return None }
+    if helpers.proving.contains(row) { return Val(SemaKernelFailure{obligation: "recursion-free helper calls", span: call_span}) }
+    function: module_row.functions[row]
+    helper: function.declaration
+    if sema_kernel_declaration_failure(helper, helper.name_span, false) == .Val(failure) { return Val(failure) }
+    if helper.declared_effects == .Val(declared) && declared.len() > 0 {
+        return Val(SemaKernelFailure{obligation: "no reachable effects or opaque calls", span: helper.name_span})
+    }
+    helpers.proving.push(row)
+    ^names: ([loop param in helper.params { ast_name_text(ast_names, param.name) }])
+    ^failure: SemaKernelFailure?{None}
+    loop statement in sema_registration_function_body(module_row, function) {
+        failure = sema_kernel_prove_statement(type_table, ^type_delta, ast_names, tables, statement, ^names, compute_aliases, module_row, ^helpers)
+        if failure != None { break }
+    }
+    _: helpers.proving.pop()
+    if failure == None { helpers.proved.push(row) }
+    failure
+}
+
+sema_kernel_prove_statement: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, statement: StmtNode, names: ^[String], compute_aliases: [String], module_row: SemaRegistrationModule, helpers: ^SemaKernelHelpers) -> SemaKernelFailure? {
     if ast_stmt_kind(tables, statement) == {
-        .Expr -> return sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_expr(tables, statement).expr, names, compute_aliases)
+        .Expr -> return sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_expr(tables, statement).expr, names, compute_aliases, module_row, ^helpers)
         .Return -> {
             return_view: ast_stmt_return(tables, statement)
-            return if return_view.value == .Val(returned) { sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, returned, names, compute_aliases) } else { None }
+            return if return_view.value == .Val(returned) { sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, returned, names, compute_aliases, module_row, ^helpers) } else { None }
         }
         .Val -> {
             binding: ast_stmt_val(tables, statement).binding
             if binding.mutable || binding.pattern != None {
-                return Val(SemaKernelFailure{obligation: "immutable scalar locals", span: binding.name_span})
+                return Val(SemaKernelFailure{obligation: "immutable scalar locals", span: binding.name_span.copy()})
             }
-            failure: sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, binding.init, names, compute_aliases)
+            failure: sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, binding.init, names, compute_aliases, module_row, ^helpers)
             if failure != None { return failure }
             names.push(ast_name_text(ast_names, binding.name))
             return None
         }
-        .Assign | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> return Val(SemaKernelFailure{obligation: "uniform straight-line control flow", span: sema_user_text_stmt_span(tables, statement)})
+        .Assign | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> return Val(SemaKernelFailure{obligation: "uniform straight-line control flow", span: sema_user_text_stmt_span(tables, statement)})
     }
 }
 
-sema_kernel_prove_args: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, args: [CallArg], names: [String], compute_aliases: [String]) -> SemaKernelFailure? {
+sema_kernel_prove_args: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, args: [CallArg], names: [String], compute_aliases: [String], module_row: SemaRegistrationModule, helpers: ^SemaKernelHelpers) -> SemaKernelFailure? {
     loop argument in args {
-        failure: sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, argument.expr, names, compute_aliases)
+        failure: sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, argument.expr, names, compute_aliases, module_row, ^helpers)
         if failure != None { return failure }
     }
     None
 }
 
-sema_kernel_prove_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expression: ExprNode, names: [String], compute_aliases: [String]) -> SemaKernelFailure? {
+sema_kernel_prove_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expression: ExprNode, names: [String], compute_aliases: [String], module_row: SemaRegistrationModule, helpers: ^SemaKernelHelpers) -> SemaKernelFailure? {
     if ast_expr_kind(tables, expression) == {
         .Int | .Float | .Bool | .Char -> return None
         .Ident -> {
             ident_view: ast_expr_ident(tables, expression)
-            return if names.contains(ast_name_text(ast_names, ident_view.name)) { None } else { Val(SemaKernelFailure{obligation: "closed captures", span: ident_view.span}) }
+            return if names.contains(ast_name_text(ast_names, ident_view.name)) { None } else { Val(SemaKernelFailure{obligation: "closed captures", span: ident_view.span.copy()}) }
         }
-        .Unary -> return sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, ast_expr_unary(tables, expression).operand, names, compute_aliases)
-        .Paren -> return sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, ast_expr_paren(tables, expression).value, names, compute_aliases)
-        .Copy -> return sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, ast_expr_copy(tables, expression).value, names, compute_aliases)
-        .Ok -> return sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, ast_expr_ok(tables, expression).value, names, compute_aliases)
-        .Err -> return sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, ast_expr_err(tables, expression).value, names, compute_aliases)
-        .Present -> return sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, ast_expr_present(tables, expression).value, names, compute_aliases)
-        .Tainted -> return sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, ast_expr_tainted(tables, expression).value, names, compute_aliases)
-        .Field -> return sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, ast_expr_field(tables, expression).base, names, compute_aliases)
+        .Unary -> return sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, ast_expr_unary(tables, expression).operand, names, compute_aliases, module_row, ^helpers)
+        .Paren -> return sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, ast_expr_paren(tables, expression).value, names, compute_aliases, module_row, ^helpers)
+        .Copy -> return sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, ast_expr_copy(tables, expression).value, names, compute_aliases, module_row, ^helpers)
+        .Ok -> return sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, ast_expr_ok(tables, expression).value, names, compute_aliases, module_row, ^helpers)
+        .Err -> return sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, ast_expr_err(tables, expression).value, names, compute_aliases, module_row, ^helpers)
+        .Present -> return sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, ast_expr_present(tables, expression).value, names, compute_aliases, module_row, ^helpers)
+        .Tainted -> return sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, ast_expr_tainted(tables, expression).value, names, compute_aliases, module_row, ^helpers)
+        .Field -> return sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, ast_expr_field(tables, expression).base, names, compute_aliases, module_row, ^helpers)
         .Place -> {
             place_view: ast_expr_place(tables, expression)
-            return if place_view.access == PlaceAccess.Read { sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, place_view.value, names, compute_aliases) } else { Val(SemaKernelFailure{obligation: "race-free straight-line body", span: place_view.span}) }
+            return if place_view.access == PlaceAccess.Read { sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, place_view.value, names, compute_aliases, module_row, ^helpers) } else { Val(SemaKernelFailure{obligation: "race-free straight-line body", span: place_view.span.copy()}) }
         }
         .Binary -> {
             binary_view: ast_expr_binary(tables, expression)
-            failure: sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, binary_view.left, names, compute_aliases)
+            failure: sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, binary_view.left, names, compute_aliases, module_row, ^helpers)
             if failure != None { return failure }
-            return sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, binary_view.right, names, compute_aliases)
+            return sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, binary_view.right, names, compute_aliases, module_row, ^helpers)
         }
         .ListLit -> {
             list_lit_view: ast_expr_list_lit(tables, expression)
             loop item in list_lit_view.elements {
-                failure: sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, item, names, compute_aliases)
+                failure: sema_kernel_prove_expr(type_table, ^type_delta, ast_names, tables, item, names, compute_aliases, module_row, ^helpers)
                 if failure != None { return failure }
             }
             return None
@@ -187,10 +243,20 @@ sema_kernel_prove_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], a
             receiver: method_call_view.receiver
             audited: if ast_expr_kind(tables, receiver) == .Ident { compute_aliases.contains(ast_name_text(ast_names, ast_expr_ident(tables, receiver).name)) && SEMA_KERNEL_SAFE_COMPUTE_CALLS.contains(ast_name_text(ast_names, method_call_view.method)) } else { false }
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-            if audited { return sema_kernel_prove_args(type_table, ^type_delta, ast_names, tables, ast_view_owned(method_call_view.args), names, compute_aliases) }
-            return Val(SemaKernelFailure{obligation: "audited Core compute calls only", span: method_call_view.method_span})
+            if audited { return sema_kernel_prove_args(type_table, ^type_delta, ast_names, tables, ast_view_owned(method_call_view.args), names, compute_aliases, module_row, ^helpers) }
+            return Val(SemaKernelFailure{obligation: "audited Core compute calls only", span: method_call_view.method_span.copy()})
         }
-        .Call -> return Val(SemaKernelFailure{obligation: "closed captures and provider calls", span: ast_expr_call(tables, expression).call.name_span})
+        // A call of the module's own top-level function proves it as a
+        // helper; a local value, an import or a provider is no closed call.
+        .Call -> {
+            call: ast_expr_call(tables, expression).call
+            callee: ast_name_text(ast_names, call.name)
+            if names.contains(callee) { return Val(SemaKernelFailure{obligation: "closed captures and provider calls", span: call.name_span.copy()}) }
+            row: sema_kernel_helper_row(ast_names, module_row, callee) ?? return Val(SemaKernelFailure{obligation: "closed captures and provider calls", span: call.name_span.copy()})
+            failure: sema_kernel_prove_helper(type_table, ^type_delta, ast_names, tables, row, call.name_span, compute_aliases, module_row, ^helpers)
+            if failure != None { return failure }
+            return sema_kernel_prove_args(type_table, ^type_delta, ast_names, tables, call.args, names, compute_aliases, module_row, ^helpers)
+        }
         .Index -> return Val(SemaKernelFailure{obligation: "statically proved bounds", span: ast_expr_index(tables, expression).span})
         .Slice -> return Val(SemaKernelFailure{obligation: "statically proved bounds", span: ast_expr_slice(tables, expression).span})
         .Lambda -> return Val(SemaKernelFailure{obligation: "no captures", span: ast_expr_lambda(tables, expression).lambda.span})
@@ -205,9 +271,9 @@ sema_kernel_prove_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], a
                 .Fields(_) | .Value(_) | .Empty -> false
             }
             if collection && !fixed {
-                return Val(SemaKernelFailure{obligation: "an allocation-free body: this literal allocates new collection storage", span: typed_lit_view.span})
+                return Val(SemaKernelFailure{obligation: "an allocation-free body: this literal allocates new collection storage", span: typed_lit_view.span.copy()})
             }
-            return Val(SemaKernelFailure{obligation: "race-free straight-line body", span: typed_lit_view.span})
+            return Val(SemaKernelFailure{obligation: "race-free straight-line body", span: typed_lit_view.span.copy()})
         }
         .MapLit -> return Val(SemaKernelFailure{obligation: "an allocation-free body: this literal allocates new collection storage", span: ast_expr_map_lit(tables, expression).span})
         .Str | .StrMatchLit | .BinMatchLit | .Unit | .MemberSpread | .Spread | .Range | .CompareChain | .UnitLit | .Deref | .RawOf | .OptField | .OptMethodCall | .StructLit | .EnumLit | .Absent | .Todo | .NoElse | .PatternTest | .Try | .OrFallback | .If | .TupleLit | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> return Val(SemaKernelFailure{obligation: "race-free straight-line body", span: ast_expr_span(tables, expression)})
@@ -216,16 +282,17 @@ sema_kernel_prove_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], a
 
 // The effect and body obligations of a pending kernel, with its solved
 // effect facts: no declared, direct, called or opaque effects, then the body.
-// A Panic stop alone (an index, a slice, a `panic` call) always
-// comes with a body failure at its own site ("statically proved bounds", a
-// call), so that failure is the report rather than the effect row.
-sema_kernel_check_effects: fn(pending: SemaKernelPending, direct: [String], call_edges: [String], maximal: Bool, diagnostics: ^[Diagnostic]) -> Bool {
-    ^effect_edges: call_edges.len()
-    if pending.body_failure != None {
-        effect_edges = 0
-        loop edge in call_edges {
-            if edge != "__jet_panic__" { effect_edges += 1 }
-        }
+// A call edge to one of its helpers is no opaque call; what the helpers
+// reach is in the kernel's `solved` row. A Panic stop alone (an index, a
+// slice, a `panic` call) always comes with a body failure at its own site
+// ("statically proved bounds", a call), so that failure is the report rather
+// than the effect row.
+sema_kernel_check_effects: fn(pending: SemaKernelPending, direct: [String], solved: [String], call_edges: [String], maximal: Bool, diagnostics: ^[Diagnostic]) -> Bool {
+    ^effect_edges: 0
+    loop edge in call_edges {
+        if pending.helpers.contains(edge) { skip }
+        if pending.body_failure != None && edge == "__jet_panic__" { skip }
+        effect_edges += 1
     }
     // The deny-only Unsafe fact an `#Unsafe` gate records is no effect.
     direct_effects: loop name in direct {
@@ -233,7 +300,13 @@ sema_kernel_check_effects: fn(pending: SemaKernelPending, direct: [String], call
             break true
         }
     } ?? false
-    if pending.declared_effects || direct_effects || effect_edges > 0 || maximal {
+    solved_effects: loop name in solved {
+        if name != "Unsafe" {
+            break true
+        }
+    } ?? false
+    helper_effects: pending.helpers.len() > 0 && pending.body_failure == None && solved_effects
+    if pending.declared_effects || direct_effects || helper_effects || effect_edges > 0 || maximal {
         diagnostics.push(sema_kernel_failure("no reachable effects or opaque calls", pending.span))
         return false
     }
@@ -246,6 +319,6 @@ sema_kernel_check_effects: fn(pending: SemaKernelPending, direct: [String], call
 
 // The module's local aliases of `core.compute`.
 sema_kernel_compute_aliases: fn(ast_names: NameTable, module_row: SemaRegistrationModule, table: ModuleTable) -> [String] {
-    aliases: [loop row in sema_core_registration_imports(ast_names, module_row, table) if row.module_name == "core.compute" && row.item == None { row.alias }]
+    aliases: [loop row in sema_core_registration_imports(ast_names, module_row, table) if row.module_name == "core.compute" && row.item == None { row.alias.copy() }]
     aliases
 }

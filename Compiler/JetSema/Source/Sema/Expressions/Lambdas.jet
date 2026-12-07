@@ -161,7 +161,7 @@ use jet_foundation.[
     ast_over_stmt_unsafe,
     ast_over_stmt_val,
     ast_over_stmt_while,
-    ast_over_stmt_yield,
+    ast_over_stmt_emit,
     ast_view_owned,
     ast_visit_expr,
     ast_visit_statement,
@@ -970,8 +970,8 @@ sema_expression_lambda_statement_use_outer: fn(type_table: Interner, type_delta:
             body: transact_view.body
             sema_expression_lambda_statements_use_outer(type_table, ^type_delta, ast_names, tables, own, body.copy(), frame, params, ^scopes)
         }
-        .Yield -> {
-            yield_view: ast_over_stmt_yield(tables, own, statement)
+        .Emit -> {
+            yield_view: ast_over_stmt_emit(tables, own, statement)
             value: yield_view.value
             sema_expression_lambda_uses_outer(type_table, ^type_delta, ast_names, tables, own, value, frame, params, ^scopes)
         }
@@ -1029,7 +1029,7 @@ sema_expression_lambda_add_call_effects: fn(fact: SemaCallSiteFact, callee_key: 
         // A foreign body adds its one effect root; a C binding whose row
         // no descriptor owns is open-world as well.
         detail.foreign_effect_root != None -> {
-            root: detail.foreign_effect_root ?? ""
+            root: detail.foreign_effect_root.copy() ?? ""
             sema_expression_lambda_append_name(^direct, root)
             spans.push(TEffectSpan{name: root, span: fact.span})
             detail.foreign_opaque
@@ -1046,7 +1046,7 @@ sema_expression_lambda_add_call_effects: fn(fact: SemaCallSiteFact, callee_key: 
             loop entry in row {
                 if entry.name.starts_with("!") || entry.name.starts_with("..") { skip }
                 sema_expression_lambda_append_name(^direct, entry.name)
-                spans.push(TEffectSpan{name: entry.name, span: fact.span})
+                spans.push(TEffectSpan{name: entry.name.copy(), span: fact.span})
             }
             false
         }
@@ -1473,8 +1473,8 @@ sema_expression_lambda_bound_statement_use: fn(ast_names: NameTable, tables: AST
             }
             return sema_expression_lambda_bound_statements_use(ast_names, tables, own, body.copy(), name)
         }
-        .Yield -> {
-            yield_view: ast_over_stmt_yield(tables, own, statement)
+        .Emit -> {
+            yield_view: ast_over_stmt_emit(tables, own, statement)
             value: yield_view.value
             return sema_expression_lambda_bound_expr_use(ast_names, tables, own, value, name)
         }
@@ -1512,10 +1512,12 @@ sema_expression_lambda_bound_direct_callee: fn(ast_names: NameTable, tables: AST
 }
 
 // A writer lambda, or one that reads a guard (`forward`), handed by its bare
-// name to a call is lent to that call as one written there is, which runs it
-// before it returns: the call checks that its callee keeps no copy of it
-// (E0233, E0236), that no task the callee starts runs it (E0234, E1102), and
-// that no other argument reaches what it changes.
+// name to a call or a method call is lent to that call as one written there
+// is, which runs it before it returns: the call checks that its callee keeps
+// no copy of it (E0233, E0236), that no task the callee starts runs it
+// (E0234, E1102), and that no other argument reaches what it changes. A
+// built-in method that keeps it (`fns.push(read)`) is refused where it is
+// handed (sema_writer_bound_unlent_reads).
 sema_expression_lambda_bound_forwarded_argument: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, argument: CallArg, name: String, forward: Bool) -> Bool {
     forward && argument.mark == None && !argument.spread && sema_expression_lambda_bound_direct_callee(ast_names, tables, own, argument.expr, name)
 }
@@ -1523,7 +1525,7 @@ sema_expression_lambda_bound_forwarded_argument: fn(ast_names: NameTable, tables
 // One statement's uses of the bound lambda `name`, counted over the shared
 // AST walk so that no expression form hides one. A use is direct when it
 // calls the lambda (`name(…)`, `(name)(…)`, `name.reflect()`) or lends a
-// writer lambda by its bare name to a call
+// writer or guard lambda by its bare name to a call or a method call
 // (sema_expression_lambda_bound_forwarded_argument); a direct call stays
 // direct inside a larger expression (`read() + guard.value`). Every other
 // mention lets the lambda's value out (stored in a field, a tuple, a list,
@@ -1567,11 +1569,17 @@ sema_expression_lambda_bound_scan_node: fn(ast_names: NameTable, tables: ASTTabl
             if method_call_view.args.len() == 0 && ast_over_name_text(ast_names, own, method_call_view.method) == "reflect" && sema_expression_lambda_bound_direct_callee(ast_names, tables, own, method_call_view.receiver, name) {
                 scan.direct += 1
             }
+            loop argument in method_call_view.args {
+                if sema_expression_lambda_bound_forwarded_argument(ast_names, tables, own, argument, name, forward) { scan.direct += 1 }
+            }
         }
         .OptMethodCall -> {
             opt_method_call_view: ast_over_expr_opt_method_call(tables, own, value)
             if opt_method_call_view.args.len() == 0 && ast_over_name_text(ast_names, own, opt_method_call_view.method) == "reflect" && sema_expression_lambda_bound_direct_callee(ast_names, tables, own, opt_method_call_view.receiver, name) {
                 scan.direct += 1
+            }
+            loop argument in opt_method_call_view.args {
+                if sema_expression_lambda_bound_forwarded_argument(ast_names, tables, own, argument, name, forward) { scan.direct += 1 }
             }
         }
         .Lambda -> {
@@ -1624,6 +1632,15 @@ sema_expression_lambda_bound_tail_use: fn(ast_names: NameTable, tables: ASTTable
         index += 1
     }
     SemaLambdaBoundTailUse{non_direct: false, saw_use: saw_use}
+}
+
+// A body's trailing value (its last line, checked after its statements)
+// read as one more statement of its tail.
+sema_expression_lambda_bound_trailing_use: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, trailing: ExprNode, name: String, forward: Bool) -> SemaLambdaBoundTailUse {
+    ^scan: sema_expression_lambda_bound_scan_empty()
+    ast_visit_expr(tables, own, trailing, fn(^scan, value: ExprNode) { sema_expression_lambda_bound_scan_node(ast_names, tables, own, name, forward, ^scan, value) })
+    non_direct: scan.nested || scan.mentions > scan.direct
+    SemaLambdaBoundTailUse{non_direct: non_direct, saw_use: non_direct || scan.called || scan.direct > 0}
 }
 
 sema_expression_lambda_bound_expr_mut_use: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expr: ExprNode, name: String) -> Bool {
@@ -1775,8 +1792,8 @@ sema_expression_lambda_bound_statement_mut_use: fn(ast_names: NameTable, tables:
             value: expr_view.expr
             return sema_expression_lambda_bound_expr_mut_use(ast_names, tables, own, value, name)
         }
-        .Yield -> {
-            yield_view: ast_over_stmt_yield(tables, own, statement)
+        .Emit -> {
+            yield_view: ast_over_stmt_emit(tables, own, statement)
             value: yield_view.value
             return sema_expression_lambda_bound_expr_mut_use(ast_names, tables, own, value, name)
         }
@@ -2096,21 +2113,36 @@ sema_expression_lambda_bound_escapes: fn(type_delta: ^[InternerDelta], tables: A
     bound_view: ast_over_expr_lambda(tables, check.tables_own, binding.init)
     bound_lambda: bound_view.lambda
     forward: bound_lambda.write_names.len() > 0 || sema_expression_lambda_bound_holds_guard(^type_delta, tables, bound_lambda, program, environment, ^check)
+    name: sema_name_text(program, check.context, binding.name)
     ^saw_use: false
-    first_tail: sema_expression_lambda_bound_tail_use(program.registration_graph.interner.names, tables, check.tables_own, statements, start_index, sema_name_text(program, check.context, binding.name), forward)
+    first_tail: sema_expression_lambda_bound_tail_use(program.registration_graph.interner.names, tables, check.tables_own, statements, start_index, name, forward)
     if first_tail.saw_use { saw_use = true }
     if first_tail.non_direct { return Val(true) }
-    ^tail_index: 0
-    tail_count: check.context.lambda_statement_tails.len()
-    last_tail: tail_count - 1
-    loop tail_index < last_tail {
+    // The binding is in scope through the rest of its body, that body's
+    // trailing value (a closure's or an arm's last line) included, and in an
+    // enclosing body that binds into the same scope (statements a check
+    // injects there). An enclosing block, or the function around a closure,
+    // names another binding.
+    scope: check.scopes.current
+    last_tail: check.context.lambda_statement_tails.len() - 1
+    ^tail_index: last_tail
+    loop tail_index >= 0 {
+        at: tail_index
+        tail_index -= 1
+        if check.context.lambda_statement_tails[at].scope != scope { skip }
         // The tail body is read in place: binding it copied its statements.
-        body_id: check.context.lambda_statement_tails[tail_index].body_id
-        tail_start: check.context.lambda_statement_tails[tail_index].start_index
-        next_tail: sema_expression_lambda_bound_tail_use(program.registration_graph.interner.names, tables, check.tables_own, check.tail_store.bodies[body_id].statements, tail_start, sema_name_text(program, check.context, binding.name), forward)
-        if next_tail.saw_use { saw_use = true }
-        if next_tail.non_direct { return Val(true) }
-        tail_index += 1
+        body_id: check.context.lambda_statement_tails[at].body_id
+        if at < last_tail {
+            tail_start: check.context.lambda_statement_tails[at].start_index
+            next_tail: sema_expression_lambda_bound_tail_use(program.registration_graph.interner.names, tables, check.tables_own, check.tail_store.bodies[body_id].statements, tail_start, name, forward)
+            if next_tail.saw_use { saw_use = true }
+            if next_tail.non_direct { return Val(true) }
+        }
+        if check.tail_store.bodies[body_id].trailing == .Val(trailing) {
+            trailing_use: sema_expression_lambda_bound_trailing_use(program.registration_graph.interner.names, tables, check.tables_own, trailing, name, forward)
+            if trailing_use.saw_use { saw_use = true }
+            if trailing_use.non_direct { return Val(true) }
+        }
     }
     if !saw_use {
         // A lambda bound to a `_` name is declared never to run: like a
@@ -2118,7 +2150,7 @@ sema_expression_lambda_bound_escapes: fn(type_delta: ^[InternerDelta], tables: A
         // keeping a copy whose writes the owner never sees. Any other unused
         // binding stays stored, since the scan of its uses is no proof that
         // nothing calls it.
-        if sema_name_text(program, check.context, binding.name).starts_with("_") && ast_over_expr_kind(tables, check.tables_own, binding.init) == .Lambda {
+        if name.starts_with("_") && ast_over_expr_kind(tables, check.tables_own, binding.init) == .Lambda {
             sema_ownership_note_direct_call_lambda(^check.state, ast_over_expr_lambda(tables, check.tables_own, binding.init).lambda.span)
         }
         return Val(true)
@@ -2548,9 +2580,9 @@ sema_expression_lambda_collect_tree_expr: fn(value: TExpr, frame: Int, scopes: ^
         .TaskGroupAll(tasks) | .TaskGroupRace(tasks) | .TaskGroupAny(tasks) -> {
             sema_expression_lambda_collect_tree_expr(tasks, frame, ^scopes, ^keys)
         }
-        .SelectRecv(builder, channel) -> {
+        .SelectRecv(builder, chan) -> {
             sema_expression_lambda_collect_tree_expr(builder, frame, ^scopes, ^keys)
-            sema_expression_lambda_collect_tree_expr(channel, frame, ^scopes, ^keys)
+            sema_expression_lambda_collect_tree_expr(chan, frame, ^scopes, ^keys)
         }
         .SelectAfter(builder, duration, after_value) -> {
             sema_expression_lambda_collect_tree_expr(builder, frame, ^scopes, ^keys)
@@ -2749,10 +2781,10 @@ sema_expression_lambda_block_value_type: fn(statements: [TStmt], fallback: ^^Typ
             .Return(value, _) -> {
                 if value != None {
                     actual: value
-                    return actual.ty
+                    return actual.ty.copy()
                 }
             }
-            .ExprStmt(value, _) -> return value.ty
+            .ExprStmt(value, _) -> return value.ty.copy()
             .Contract(_) | .ContractScope(_, _, _, _, _) | .Let(_, _, _, _) | .RefutableBind(_, _, _, _) | .TupleDestructure(_, _, _, _, _) | .StructDestructure(_, _, _, _, _) | .ListDestructure(_, _, _, _, _, _) | .Assign(_, _, _, _, _) | .CountedLoop(_, _, _, _, _, _, _) | .ForRange(_, _, _, _, _, _, _, _, _) | .Range(_, _, _, _, _, _, _, _, _, _) | .TaskGroup(_, _, _, _) | .DeferClose(_, _, _) | .If(_, _, _, _, _) | .Loop(_, _, _) | .While(_, _, _, _) | .Break(_, _) | .BreakValue(_, _, _) | .Continue(_, _) | .Match(_, _, _, _) | .EnumMatch(_, _, _, _, _) | .RangeSwitch(_, _, _, _) | .ForIn(_, _, _, _, _, _, _, _, _, _, _, _) | .Inline(_, _) | .DebugOnly(_, _) | .DeepCheck(_, _) | .MixedSwitch(_, _, _, _, _) | .Unsafe(_, _) | .UnsafeBlock(_, _, _) | .Impure(_, _) | .Reactive(_, _) | .Region(_, _) | .Layout(_, _, _, _) | .ContextBlock(_, _, _) | .Live(_, _) | .Shield(_, _) | .Defer(_, _, _) | .ScopeMember(_, _, _) | .Transact(_, _, _, _) -> {}
         }
         index -= 1
@@ -2880,6 +2912,7 @@ sema_expression_lambda_merge_context_facts: fn(source: ^SemaCheckContext, target
     loop proof_index in 0..<source.index_proofs.len() {
         target.index_proofs.push(source.index_proofs[proof_index])
     }
+    loop span in source.unchecked_bounds { target.unchecked_bounds.push(span) }
     // A snapshot starts with no `T.reflect()` reads, so every one it holds
     // is this lambda's, and the compile-time site around it reads them.
     target.generic_reflections.extend(source.generic_reflections.copy())
@@ -3166,7 +3199,7 @@ priv sema_expression_lambda_rewrite_loop_label_statement: fn(tables: ASTTables, 
             ^body: ast_view_owned(defer_view.body)
             w: defer_view.when
             ws: defer_view.when_span
-            ^sc: defer_view.scope
+            ^sc: defer_view.scope.copy()
             sic: defer_view.scope_is_case
             scs: defer_view.scope_span
             span: defer_view.span
@@ -3274,7 +3307,7 @@ priv sema_expression_lambda_rewrite_loop_label_statement: fn(tables: ASTTables, 
             if sema_expression_lambda_rewrite_loop_label(tables, ^own, ^body, old_label, new_label) { return ast_add_stmt_scope_member(^own, v_name, v_name_span, v_args, v_args_span, body, v_dsl, v_dot_span, span) }
             statement
         }
-        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .Yield | .DeferClose -> statement
+        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .Emit | .DeferClose -> statement
     }
 }
 
@@ -3356,7 +3389,7 @@ sema_expression_lambda_install_loop_label: fn(ast_names: NameTable, tables: ASTT
                     if previous != None { old_label = Val(previous.name) }
                     updated_statements[0] = ast_add_stmt_counted_loop(^check.tables_own, init, condition, step, body, span, arrow_body, new_label)
                 }
-                .Expr | .Val | .Assign | .Return | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {}
+                .Expr | .Val | .Assign | .Return | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {}
             }
             if old_label == .Val(old) && old != label.name {
                 ^_: sema_expression_lambda_rewrite_loop_label(tables, ^check.tables_own, ^updated_statements, old, label.name)
@@ -3488,7 +3521,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                 ^offered: [String]{}
                 ^allowed: [String]{}
                 loop entry in written { offered.push(entry.name.copy()) }
-                loop entry in bound { allowed.push(entry.name) }
+                loop entry in bound { allowed.push(entry.name.copy()) }
                 if !sema_effect_check_callback_bound(offered, allowed, lambda.span, ^check.diagnostics) {
                     return None
                 }
@@ -3516,7 +3549,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
         binding: ast_over_stmt_val(tables, check.tables_own, statements[0]).binding
         if !binding.mutable && binding.pattern == None && !sema_name_text(program, check.context, binding.name).starts_with("_") {
             unread: sema_lint("L0101", binding.name_span, "Local binding `{sema_name_text(program, check.context, binding.name)}` is never read.", "A binding that no later expression reads adds dead code and may hide a computed result that should have been used.", "To give back a record, write `{{ {{{sema_name_text(program, check.context, binding.name)}: value}} }}`; otherwise remove the binding, or rename `{sema_name_text(program, check.context, binding.name)}` to `_{sema_name_text(program, check.context, binding.name)}` when the value must be computed.")
-            check.diagnostics.push(diagnostic_with_edit(unread, TextEdit{span: binding.name_span, new_text: "_{sema_name_text(program, check.context, binding.name)}"}))
+            check.diagnostics.push(diagnostic_with_edit(unread, TextEdit{span: binding.name_span.copy(), new_text: "_{sema_name_text(program, check.context, binding.name)}"}))
         }
     }
     // The arity mismatch is reported and the lambda is still checked under its
@@ -3829,7 +3862,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
                 check.diagnostics.push(sema_error("E0113", lambda.span, "this block closure can fall through without returning its value", "a non-Unit closure needs a return on every reachable path", "return a value from every path or make the closure return Unit"))
                 return None
             }
-            ^checked_body: checked_block.value
+            ^checked_body: checked_block.value.copy()
             // A last line whose value the closure does not return (a Unit
             // closure) is a statement of its own: a writing call there on a
             // place inside a cell binds the values that may lock ahead of the
@@ -3982,7 +4015,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
     lambda_work.meta.effect_call_edges = effect_edges
     lambda_work.meta.effect_direct_spans = [EffectRowEntry]{}
     loop effect_span in effect_spans {
-        lambda_work.meta.effect_direct_spans.push(EffectRowEntry{name: effect_span.name, span: effect_span.span})
+        lambda_work.meta.effect_direct_spans.push(EffectRowEntry{name: effect_span.name.copy(), span: effect_span.span.copy()})
     }
     lambda_work.meta.effect_maximal = effect_maximal
 
@@ -4503,7 +4536,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
     ret_slot_id: if ret_slot == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
     param_types_id: [loop each_type in param_types { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
     fn_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: param_types_id, ret: ret_slot_id, effect_bound: effect_bound, param_contract: expected_contract, call_metadata: lambda_metadata, return_view_provenance: lambda_return_provenance})
-    captures_facts: TCaptureFacts{escapes: escapes, needs_fn_mut: lambda_work.meta.needs_fn_mut, mutable: lambda_work.meta.mut_captures, cloned: lambda_work.meta.cloned_captures, frozen: lambda_work.meta.frozen_captures, materialized: lambda_work.meta.materialized_captures, moved: lambda_work.meta.moved_captures, lent: left_captures, runs_once: takes_captures, confined: confined_captures, guards: guard_captures}
+    captures_facts: TCaptureFacts{escapes: escapes, needs_fn_mut: lambda_work.meta.needs_fn_mut, mutable: lambda_work.meta.mut_captures.copy(), cloned: lambda_work.meta.cloned_captures.copy(), frozen: lambda_work.meta.frozen_captures.copy(), materialized: lambda_work.meta.materialized_captures.copy(), moved: lambda_work.meta.moved_captures.copy(), lent: left_captures, runs_once: takes_captures, confined: confined_captures, guards: guard_captures}
     sema_ownership_note_lambda_facts(^check.state, lambda.span, captures_facts)
     sema_ownership_keep_mutations(^check.state, lambda_state)
     // A deferred body's reads and writes of enclosing bindings count for
@@ -4529,8 +4562,8 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
     lambda_value: TLambda{
         executable: if inline_loop { executable_value } else { sema_expression_lambda_lift_returns(program.registration_graph.interner, type_delta, executable_value, ret_ty) },
         source_span: lambda.span,
-        frame_schedule: lambda_work.meta.frame_schedule,
-        frame_schedule_derivation: lambda_work.meta.frame_schedule_derivation,
+        frame_schedule: lambda_work.meta.frame_schedule.copy(),
+        frame_schedule_derivation: lambda_work.meta.frame_schedule_derivation.copy(),
         capture_facts: captures_facts,
         failure_carrier: sema_expression_failure_carrier(program.registration_graph.interner, type_delta, ret_ty),
         effects: lambda_effects,
@@ -4543,8 +4576,8 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
         boxed: false,
         rc: false,
         captures: captures,
-        materialized_captures: lambda_work.meta.materialized_captures,
-        frozen_captures: lambda_work.meta.frozen_captures,
+        materialized_captures: lambda_work.meta.materialized_captures.copy(),
+        frozen_captures: lambda_work.meta.frozen_captures.copy(),
         uses_stack_sentry: false,
         effect_scope: effect_scope_descriptor("a lambda in {check.context.function_name}", "", false, written_row),
     }
@@ -4560,16 +4593,16 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
         sema_ownership_join_paths(^check.state, lambda_parent_state, lambda_state, lambda_parent_state, true)
         // An inline loop body's `return` leaves its owner's body.
         loop exit_move in lambda_state.exit_moves { check.state.exit_moves.push(sema_ownership_moved_snapshot(exit_move)) }
-        check.context.loop_value_frames = lambda_context.loop_value_frames
-        check.context.loop_break_flows = lambda_context.loop_break_flows
-        check.context.pending_loop_value = lambda_context.pending_loop_value
-        check.context.collect_item_types = lambda_context.collect_item_types
+        check.context.loop_value_frames = lambda_context.loop_value_frames.copy()
+        check.context.loop_break_flows = lambda_context.loop_break_flows.copy()
+        check.context.pending_loop_value = lambda_context.pending_loop_value.copy()
+        check.context.collect_item_types = lambda_context.collect_item_types.copy()
         check.context.last_loop_result_type = parent_last_loop_result
         check.context.arrow_loop_body = parent_arrow_loop_body
         // An inline loop shares its owner's failure route, including an
         // adopted open-callback carrier.
-        check.context.inferred_failure_carrier = lambda_context.inferred_failure_carrier
-        check.context.callback_return_row = lambda_context.callback_return_row
+        check.context.inferred_failure_carrier = lambda_context.inferred_failure_carrier.copy()
+        check.context.callback_return_row = lambda_context.callback_return_row.copy()
     }
     sema_ownership_note_lambda_body(^check.state, ^^lambda_state)
     sema_expression_lambda_merge_context_facts(^lambda_context, ^check.context, call_fact_start, name_reference_start, comptime_request_start, body_source_start, compute_call_start, autodiff_obligation_start, copy_event_start)
@@ -4592,7 +4625,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
     check.context.recorded_calls.extend(lambda_context.recorded_calls.move())
     // A state write in the body belongs to the function that writes the
     // lambda, as its effects do: the body runs on the function's behalf, so
-    // a pure function may not hide a write in a lambda (E3401).
+    // the write's `State.Replace` is in the function's row.
     ^added_writes: [TEffectSpan]{}
     loop lambda_context.module_writes.len() > module_write_start {
         added_writes.push(lambda_context.module_writes.pop() ?? break)
@@ -4614,7 +4647,7 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
     // #3708: the callback's propagated failures stay rows of the enclosing
     // body; a callback that propagates into its own inferred carrier is a
     // failure source. Statement direct sources stay in the lambda body, inline
-    // loops included: a collecting loop's item `Yield` or a `return` inside it
+    // loops included: a collecting loop's item `Emit` or a `return` inside it
     // never makes the owner fallible.
     if !task_result_carrier {
         loop edge_index in failure_edge_start..<lambda_context.failure_edges.len() {
@@ -4642,9 +4675,9 @@ sema_expression_lambda_with_host_in_frame: fn(type_delta: ^[InternerDelta], tabl
     if inline_loop {
         // An inline loop body is the owner's body: its default-route failures
         // join the owner's failure-union row.
-        check.context.failure_union_members = lambda_context.failure_union_members
-        check.context.failure_union_cases = lambda_context.failure_union_cases
-        check.context.failure_union_edges = lambda_context.failure_union_edges
+        check.context.failure_union_members = lambda_context.failure_union_members.copy()
+        check.context.failure_union_cases = lambda_context.failure_union_cases.copy()
+        check.context.failure_union_edges = lambda_context.failure_union_edges.copy()
         check.context.failure_union_general = check.context.failure_union_general || lambda_context.failure_union_general
     }
     Val(checked)

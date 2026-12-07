@@ -12,6 +12,13 @@ WebStoreError: enum {
     Invalid,
 
     impl Display {
+        /// The caller-facing sentence for each case.
+        ///
+        /// ```jet
+        /// error: WebStoreError.NotFound
+        /// shown: "{error}"
+        /// shown // => Stored item not found.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .NotFound -> "Stored item not found."
@@ -21,6 +28,12 @@ WebStoreError: enum {
     }
 
     impl Debug {
+        /// The case, in a log's terms.
+        ///
+        /// ```jet
+        /// error: WebStoreError.Invalid
+        /// error.debug() // => web store error: invalid operation
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .NotFound -> "web store error: item not found"
@@ -43,32 +56,133 @@ WebStore: struct<T> {
     history_limit: Int,
     subs: Int,
 
+    /// The current value.
+    ///
+    /// ```jet
+    /// store: new("counter", 3)
+    /// store.value() // => 3
+    /// ```
     value: fn(self) -> T { value<T>(self) }
 
+    /// The current value, as `value` returns it.
+    ///
+    /// ```jet
+    /// store: new("counter", 3)
+    /// store.get() // => 3
+    /// ```
     get: fn(self) -> T { value<T>(self) }
 
+    /// The store's name, cursor, generation and history length as JSON, as `facts_json` writes them.
+    ///
+    /// ```jet
+    /// ^store: new("counter", 0)
+    /// _: store.set(5)
+    /// facts: store.facts_json()
+    /// facts.contains("\"cursor\":1,\"generation\":2,\"history\":2") // => true
+    /// ```
     facts_json: fn(self) -> String { facts_json<T>(self) }
 
+    /// The store's name, cursor and generation as JSON, as `event_json` writes them.
+    ///
+    /// ```jet
+    /// store: new("counter", 0)
+    /// event: store.event_json()
+    /// event.contains("\"name\":\"counter\",\"cursor\":0,\"generation\":1") // => true
+    /// ```
     event_json: fn(self) -> String { event_json<T>(self) }
 
+    /// Every retained transaction, oldest first.
+    ///
+    /// ```jet
+    /// ^store: new("counter", 0)
+    /// _: store.set(5)
+    /// _: store.set(7)
+    /// entries: store.history()
+    /// entries.len() // => 2
+    /// entries[1].before // => 5
+    /// ```
     history: fn(self) -> [WebStoreTransaction<T>] { history<T>(self) }
 
+    /// Every retained commit event, oldest first.
+    ///
+    /// ```jet
+    /// ^store: new("counter", 0)
+    /// _: store.set(5)
+    /// log: store.events()
+    /// log[0].kind // => commit
+    /// log[0].transaction // => set#1
+    /// ```
     events: fn(self) -> [WebStoreEvent] { events<T>(self) }
 
+    /// The signal that holds the current value.
+    ///
+    /// ```jet
+    /// store: new("counter", 3)
+    /// reactive.get(store.signal()) // => 3
+    /// ```
     signal: fn(self) -> Signal<T> { signal<T>(self) }
 
+    /// The signal that holds the current value, as `signal` returns it.
+    ///
+    /// ```jet
+    /// store: new("counter", 3)
+    /// reactive.get(store.state_signal()) // => 3
+    /// ```
     state_signal: fn(self) -> Signal<T> { state_signal<T>(self) }
 
+    /// Replaces the value and records the transaction, labeled `set`.
+    ///
+    /// ```jet
+    /// ^store: new("counter", 0)
+    /// txn: store.set(5)
+    /// txn.before // => 0
+    /// txn.after // => 5
+    /// store.value() // => 5
+    /// ```
     set: fn(^self, next: T) -> WebStoreTransaction<T> { set<T>(^self, next) }
 
+    /// Changes a working copy of the value with `apply` and records the transaction, labeled `label`; a failure of `apply` leaves the store as it was.
+    ///
+    /// ```jet
+    /// ^store: new("counter", 1)
+    /// txn: store.transact("bump", fn(n: ^Int) { n += 1 })
+    /// txn.action // => bump
+    /// store.value() // => 2
+    /// ```
     transact: fn<E>(^self, label: String, apply: fn(^T) E!) -> WebStoreTransaction<T> E! {
         transaction<T, E>(^self, label, [String]{}, apply)!
     }
 
+    /// Steps back one value in the history; `None` at the start.
+    ///
+    /// ```jet
+    /// ^store: new("counter", 0)
+    /// _: store.set(5)
+    /// _: store.back()
+    /// store.value() // => 0
+    /// ```
     back: fn(^self) -> WebStore<T>? { back<T>(^self) }
 
+    /// Steps forward one value in the history; `None` at the end.
+    ///
+    /// ```jet
+    /// ^store: new("counter", 0)
+    /// _: store.set(5)
+    /// _: store.back()
+    /// _: store.forward()
+    /// store.value() // => 5
+    /// ```
     forward: fn(^self) -> WebStore<T>? { forward<T>(^self) }
 
+    /// Moves to the value at `index` in the history, where 0 is the base value; `None` past either end.
+    ///
+    /// ```jet
+    /// ^store: new("counter", 0)
+    /// _: store.set(5)
+    /// _: store.set(7)
+    /// _: store.jump(1)
+    /// store.value() // => 5
+    /// ```
     jump: fn(^self, index: Int) -> WebStore<T>? { jump<T>(^self, index) }
 }
 
@@ -112,13 +226,32 @@ WebStoreInspection: struct {
 Derived: struct<T> {
     value: T,
 
+    /// The projected value.
+    ///
+    /// ```jet
+    /// view: Derived<Int>{value: 4}
+    /// view.get() // => 4
+    /// ```
     get: fn(self) -> T { self.value.copy() }
 }
 
+/// A store named `name` holding `initial`, with history on and kept to 1000 transactions.
+///
+/// ```jet
+/// store: new("counter", 0)
+/// value(store) // => 0
+/// history_limit(store) // => 1000
+/// ```
 new: fn<T>(name: String, initial: T) -> WebStore<T> {
     WebStore<T>{name: name.copy(), state: reactive.signal(initial), initial: initial.copy(), history: [T]{}, transactions: [WebStoreTransaction<T>]{}, event_log: [WebStoreEvent]{}, cursor: 0, generation: 0, history_enabled: true, history_limit: 1000, subs: 0}
 }
 
+/// A store that keeps at most `limit` transactions, clamped to 1..1000.
+///
+/// ```jet
+/// store: with_history("counter", 0, 5000)
+/// history_limit(store) // => 1000
+/// ```
 with_history: fn<T>(name: String, initial: T, limit: Int) -> WebStore<T> {
     ^store: new<T>(name, initial)
     ^n: limit
@@ -128,17 +261,48 @@ with_history: fn<T>(name: String, initial: T, limit: Int) -> WebStore<T> {
     store
 }
 
+/// The current value.
+///
+/// ```jet
+/// store: new("counter", 3)
+/// value(store) // => 3
+/// ```
 value: fn<T>(store: WebStore<T>) -> T { reactive.get(store.state) }
 
+/// The current value, as `value` returns it.
+///
+/// ```jet
+/// store: new("counter", 3)
+/// get(store) // => 3
+/// ```
 get: fn<T>(store: WebStore<T>) -> T { value<T>(store) }
 
+/// The signal that holds the current value.
+///
+/// ```jet
+/// store: new("counter", 3)
+/// reactive.get(signal(store)) // => 3
+/// ```
 signal: fn<T>(store: WebStore<T>) -> Signal<T> { store.state.copy() }
 
+/// The signal that holds the current value, as `signal` returns it.
+///
+/// ```jet
+/// store: new("counter", 3)
+/// reactive.get(state_signal(store)) // => 3
+/// ```
 state_signal: fn<T>(store: WebStore<T>) -> Signal<T> { signal<T>(store) }
 
-// `apply` changes a working copy of the current value; the store then holds
-// the changed copy and records one transaction from the value before it. A
-// failure of `apply` is this call's, unchanged, and leaves the store as it was.
+/// `apply` changes a working copy of the current value; the store then holds
+/// the changed copy and records one transaction from the value before it. A
+/// failure of `apply` is this call's, unchanged, and leaves the store as it was.
+///
+/// ```jet
+/// ^store: new("counter", 1)
+/// txn: transaction(^store, "bump", ["count"], fn(n: ^Int) { n += 1 })
+/// txn.changed_fields[0] // => count
+/// value(store) // => 2
+/// ```
 transaction: fn<T, E>(store: ^WebStore<T>, label: String, values: [String], apply: fn(^T) E!) -> WebStoreTransaction<T> E! {
     before: value<T>(store.copy())
     ^next: value<T>(store.copy())
@@ -147,14 +311,37 @@ transaction: fn<T, E>(store: ^WebStore<T>, label: String, values: [String], appl
     record<T>(^store, label, values, before)
 }
 
+/// The transaction of `transaction`, under another name.
+///
+/// ```jet
+/// ^store: new("counter", 1)
+/// txn: update(^store, "bump", ["count"], fn(n: ^Int) { n += 1 })
+/// txn.generation // => 1
+/// value(store) // => 2
+/// ```
 update: fn<T, E>(store: ^WebStore<T>, label: String, values: [String], apply: fn(^T) E!) -> WebStoreTransaction<T> E! {
     transaction<T, E>(^store, label, values, apply)!
 }
 
+/// The transaction of `transaction`, under another name: one `apply` that changes several fields is one transaction.
+///
+/// ```jet
+/// ^store: new("counter", 1)
+/// txn: batch(^store, "double", ["count"], fn(n: ^Int) { n *= 2 })
+/// txn.after // => 2
+/// ```
 batch: fn<T, E>(store: ^WebStore<T>, label: String, values: [String], apply: fn(^T) E!) -> WebStoreTransaction<T> E! {
     transaction<T, E>(^store, label, values, apply)!
 }
 
+/// Replaces the value and records the transaction, labeled `set`.
+///
+/// ```jet
+/// ^store: new("counter", 0)
+/// txn: set(^store, 5)
+/// txn.action // => set
+/// value(store) // => 5
+/// ```
 set: fn<T>(store: ^WebStore<T>, next: T) -> WebStoreTransaction<T> {
     // The transaction of update/batch with label set, no changed field names,
     // and the root replaced.
@@ -163,35 +350,98 @@ set: fn<T>(store: ^WebStore<T>, next: T) -> WebStoreTransaction<T> {
     record<T>(^store, "set", [String]{}, before)
 }
 
+/// Replaces the value, as `set` does.
+///
+/// ```jet
+/// ^store: new("counter", 0)
+/// txn: set_state(^store, 5)
+/// txn.after // => 5
+/// ```
 set_state: fn<T>(store: ^WebStore<T>, next: T) -> WebStoreTransaction<T> {
     set<T>(^store, next)
 }
 
-// The changed value is live at once; the patch keeps the value before it, and
-// until patch_commit, patch_rollback returns the store with that value restored.
+/// The changed value is live at once; the patch keeps the value before it, and
+/// until patch_commit, patch_rollback returns the store with that value restored.
+///
+/// ```jet
+/// ^store: new("counter", 1)
+/// ^pending: optimistic(^store, "bump", ["count"], fn(n: ^Int) { n += 1 })
+/// bumped: value(store)
+/// restored: patch_rollback(^pending) ?? panic("already settled")
+/// bumped // => 2
+/// value(restored) // => 1
+/// ```
 optimistic: fn<T, E>(store: ^WebStore<T>, label: String, values: [String], apply: fn(^T) E!) -> WebStorePatch<T> E! {
     backup: value<T>(store.copy())
     txn: transaction<T, E>(^store, label, values, apply)!
     WebStorePatch<T>{store: store.copy(), backup: backup, transaction: txn, active: true}
 }
 
+/// The patch of `optimistic`, under another name.
+///
+/// ```jet
+/// ^store: new("counter", 1)
+/// pending: patch(^store, "bump", ["count"], fn(n: ^Int) { n += 1 })
+/// patch_active(pending) // => true
+/// value(store) // => 2
+/// ```
 patch: fn<T, E>(store: ^WebStore<T>, label: String, values: [String], apply: fn(^T) E!) -> WebStorePatch<T> E! {
     optimistic<T, E>(^store, label, values, apply)!
 }
 
+/// The store's generation when the patch was made.
+///
+/// ```jet
+/// ^store: new("counter", 1)
+/// pending: patch(^store, "bump", ["count"], fn(n: ^Int) { n += 1 })
+/// patch_generation(pending) // => 1
+/// ```
 patch_generation: fn<T>(pending: WebStorePatch<T>) -> Int { pending.store.generation }
 
+/// Whether the patch is neither committed nor rolled back.
+///
+/// ```jet
+/// ^store: new("counter", 1)
+/// pending: patch(^store, "bump", ["count"], fn(n: ^Int) { n += 1 })
+/// patch_active(pending) // => true
+/// ```
 patch_active: fn<T>(pending: WebStorePatch<T>) -> Bool { pending.active }
 
+/// The transaction the patch recorded.
+///
+/// ```jet
+/// ^store: new("counter", 1)
+/// pending: patch(^store, "bump", ["count"], fn(n: ^Int) { n += 1 })
+/// patch_transaction(pending).after // => 2
+/// ```
 patch_transaction: fn<T>(pending: WebStorePatch<T>) -> WebStoreTransaction<T> {
     pending.transaction.copy()
 }
 
+/// Keeps the patch's value and returns its transaction; the patch can no longer roll back.
+///
+/// ```jet
+/// ^store: new("counter", 1)
+/// ^pending: patch(^store, "bump", ["count"], fn(n: ^Int) { n += 1 })
+/// txn: patch_commit(^pending)
+/// txn.action // => bump
+/// patch_active(pending) // => false
+/// ```
 patch_commit: fn<T>(pending: ^WebStorePatch<T>) -> WebStoreTransaction<T> {
     pending.active = false
     patch_transaction<T>(pending)
 }
 
+/// The store with the value before the patch restored, recorded as `rollback`; `None` once the patch is committed or rolled back.
+///
+/// ```jet
+/// ^store: new("counter", 1)
+/// ^pending: patch(^store, "bump", ["count"], fn(n: ^Int) { n += 1 })
+/// restored: patch_rollback(^pending) ?? panic("already settled")
+/// value(restored) // => 1
+/// patch_active(pending) // => false
+/// ```
 patch_rollback: fn<T>(pending: ^WebStorePatch<T>) -> WebStore<T>? {
     if !pending.active { return None }
     ^store: pending.store.copy()
@@ -202,21 +452,57 @@ patch_rollback: fn<T>(pending: ^WebStorePatch<T>) -> WebStore<T>? {
     Val(store)
 }
 
+/// Steps back one value in the history; `None` at the start.
+///
+/// ```jet
+/// ^store: new("counter", 0)
+/// _: set(^store, 5)
+/// _: back(^store)
+/// value(store) // => 0
+/// cursor(store) // => 0
+/// ```
 back: fn<T>(store: ^WebStore<T>) -> WebStore<T>? {
     position: store.cursor
     jump<T>(^store, position - 1)
 }
 
+/// Steps forward one value in the history; `None` at the end.
+///
+/// ```jet
+/// ^store: new("counter", 0)
+/// _: set(^store, 5)
+/// _: back(^store)
+/// _: forward(^store)
+/// value(store) // => 5
+/// ```
 forward: fn<T>(store: ^WebStore<T>) -> WebStore<T>? {
     position: store.cursor
     jump<T>(^store, position + 1)
 }
 
+/// Restores the value at the cursor, as a new generation.
+///
+/// ```jet
+/// ^store: new("counter", 0)
+/// _: set(^store, 5)
+/// _: restore(^store)
+/// value(store) // => 5
+/// current_generation(store) // => 2
+/// ```
 restore: fn<T>(store: ^WebStore<T>) -> WebStore<T>? {
     position: store.cursor
     jump<T>(^store, position)
 }
 
+/// Moves to the value at `index` in the history, where 0 is the base value; `None` past either end.
+///
+/// ```jet
+/// ^store: new("counter", 0)
+/// _: set(^store, 5)
+/// _: set(^store, 7)
+/// _: jump(^store, 1)
+/// value(store) // => 5
+/// ```
 jump: fn<T>(store: ^WebStore<T>, index: Int) -> WebStore<T>? {
     if index < 0 || index > store.history.len() { return None }
     store.state = reactive.set(store.state, if index == 0 { store.initial } else { store.history[index - 1] })
@@ -225,17 +511,60 @@ jump: fn<T>(store: ^WebStore<T>, index: Int) -> WebStore<T>? {
     Val(store)
 }
 
+/// Moves to the value at `index`, as `jump` does.
+///
+/// ```jet
+/// ^store: new("counter", 0)
+/// _: set(^store, 5)
+/// _: set(^store, 7)
+/// _: scrub(^store, 0)
+/// value(store) // => 0
+/// ```
 scrub: fn<T>(store: ^WebStore<T>, index: Int) -> WebStore<T>? { jump<T>(^store, index) }
 
+/// Every retained transaction, oldest first.
+///
+/// ```jet
+/// ^store: new("counter", 0)
+/// _: set(^store, 5)
+/// _: set(^store, 7)
+/// entries: history(store)
+/// entries[0].after // => 5
+/// ```
 history: fn<T>(store: WebStore<T>) -> [WebStoreTransaction<T>] { store.transactions.copy() }
 
+/// The retained transaction at `index`; `None` past the end.
+///
+/// ```jet
+/// ^store: new("counter", 0)
+/// _: set(^store, 5)
+/// _: set(^store, 7)
+/// entry: history_at(store, 1) ?? panic("no entry")
+/// entry.before // => 5
+/// ```
 history_at: fn<T>(store: WebStore<T>, index: Int) -> WebStoreTransaction<T>? {
     if index < 0 || index >= store.transactions.len() { return None }
     Val(store.transactions[index].copy())
 }
 
+/// Every retained commit event, oldest first.
+///
+/// ```jet
+/// ^store: new("counter", 0)
+/// _: set(^store, 5)
+/// _: set(^store, 7)
+/// events(store).len() // => 2
+/// ```
 events: fn<T>(store: WebStore<T>) -> [WebStoreEvent] { store.event_log.copy() }
 
+/// The retained events at cursor `since` or later.
+///
+/// ```jet
+/// ^store: new("counter", 0)
+/// _: set(^store, 5)
+/// _: set(^store, 7)
+/// events_since(store, 2).len() // => 1
+/// ```
 events_since: fn<T>(store: WebStore<T>, since: Int) -> [WebStoreEvent] {
     ^out: [WebStoreEvent]{}
     loop event in events<T>(store) {
@@ -244,6 +573,15 @@ events_since: fn<T>(store: WebStore<T>, since: Int) -> [WebStoreEvent] {
     out
 }
 
+/// Drops every transaction and event; the current value becomes the base value.
+///
+/// ```jet
+/// ^store: new("counter", 0)
+/// _: set(^store, 5)
+/// clear_history(^store)
+/// history(store).len() // => 0
+/// value(store) // => 5
+/// ```
 clear_history: fn<T>(store: ^WebStore<T>) {
     store.initial = value<T>(store.copy())
     store.history = [T]{}
@@ -253,6 +591,17 @@ clear_history: fn<T>(store: ^WebStore<T>) {
     store.generation += 1
 }
 
+/// Keeps at most `limit` transactions, clamped to 1..1000, dropping the oldest.
+///
+/// ```jet
+/// ^store: new("counter", 0)
+/// _: set(^store, 5)
+/// _: set(^store, 7)
+/// _: set(^store, 9)
+/// set_history_limit(^store, 2)
+/// history_limit(store) // => 2
+/// history(store).len() // => 2
+/// ```
 set_history_limit: fn<T>(store: ^WebStore<T>, limit: Int) {
     ^n: limit
     if n < 1 { n = 1 }
@@ -265,14 +614,49 @@ set_history_limit: fn<T>(store: ^WebStore<T>, limit: Int) {
     store.generation += 1
 }
 
+/// Whether the store records transactions.
+///
+/// ```jet
+/// store: new("counter", 0)
+/// history_enabled(store) // => true
+/// ```
 history_enabled: fn<T>(store: WebStore<T>) -> Bool { store.history_enabled }
 
+/// The most transactions the store keeps.
+///
+/// ```jet
+/// history_limit(with_history("counter", 0, 5)) // => 5
+/// ```
 history_limit: fn<T>(store: WebStore<T>) -> Int { store.history_limit }
 
+/// The current value's index in the history, where 0 is the base value.
+///
+/// ```jet
+/// ^store: new("counter", 0)
+/// _: set(^store, 5)
+/// cursor(store) // => 1
+/// ```
 cursor: fn<T>(store: WebStore<T>) -> Int { store.cursor }
 
+/// How many times the store has changed.
+///
+/// ```jet
+/// ^store: new("counter", 0)
+/// fresh: current_generation(store)
+/// _: set(^store, 5)
+/// fresh // => 0
+/// current_generation(store) // => 1
+/// ```
 current_generation: fn<T>(store: WebStore<T>) -> Int { store.generation }
 
+/// Calls `callback` with the current value and returns an active subscription.
+///
+/// ```jet
+/// ^store: new("counter", 3)
+/// sub: listen(^store, fn(n: Int) { assert_eq(n, 3) })
+/// subscription_active(sub) // => true
+/// sub.id // => 1
+/// ```
 listen: fn<T, E>(store: ^WebStore<T>, callback: fn(T) E!) -> WebStoreSubscription E! {
     if store.subs >= C_MAX_STORE_SUBSCRIBERS {
         return WebStoreSubscription{id: store.subs, active: false, selector: ""}
@@ -282,12 +666,33 @@ listen: fn<T, E>(store: ^WebStore<T>, callback: fn(T) E!) -> WebStoreSubscriptio
     WebStoreSubscription{id: store.subs, active: true, selector: ""}
 }
 
+/// Marks the subscription inactive.
+///
+/// ```jet
+/// ^sub: WebStoreSubscription{id: 1, active: true, selector: ""}
+/// subscription_unsubscribe(^sub)
+/// subscription_active(sub) // => false
+/// ```
 subscription_unsubscribe: fn(subscription: ^WebStoreSubscription) {
     subscription.active = false
 }
 
+/// Whether the subscription is still active.
+///
+/// ```jet
+/// sub: WebStoreSubscription{id: 1, active: true, selector: ""}
+/// subscription_active(sub) // => true
+/// ```
 subscription_active: fn(subscription: WebStoreSubscription) -> Bool { subscription.active }
 
+/// Calls `callback` with `project` of the current value and returns an active subscription.
+///
+/// ```jet
+/// ^store: new("counter", 3)
+/// double: fn(n: Int) -> Int { n * 2 }
+/// sub: listen_selector(^store, double, fn(n: Int) { assert_eq(n, 6) })
+/// sub.selector // => derived
+/// ```
 listen_selector: fn<T, U, E>(store: ^WebStore<T>, project: fn(T) -> U E!, callback: fn(U) E!) -> WebStoreSubscription E! {
     if store.subs >= C_MAX_STORE_SUBSCRIBERS {
         return WebStoreSubscription{id: store.subs, active: false, selector: "derived"}
@@ -297,29 +702,66 @@ listen_selector: fn<T, U, E>(store: ^WebStore<T>, project: fn(T) -> U E!, callba
     WebStoreSubscription{id: store.subs, active: true, selector: "derived"}
 }
 
+/// `project` of the current value.
+///
+/// ```jet
+/// store: new("counter", 3)
+/// double: fn(n: Int) -> Int { n * 2 }
+/// doubled: derived(store, double)
+/// doubled.get() // => 6
+/// ```
 derived: fn<T, U, E>(store: WebStore<T>, project: fn(T) -> U E!) -> Derived<U> E! {
     Derived<U>{value: project(value<T>(store))!}
 }
 
+/// `project` of the current value, as `derived` returns it.
+///
+/// ```jet
+/// store: new("counter", 3)
+/// double: fn(n: Int) -> Int { n * 2 }
+/// doubled: selector(store, double)
+/// doubled.get() // => 6
+/// ```
 selector: fn<T, U, E>(store: WebStore<T>, project: fn(T) -> U E!) -> Derived<U> E! {
     derived<T, U, E>(store, project)!
 }
 
+/// The store's name, cursor, generation and history length.
+///
+/// ```jet
+/// ^store: new("counter", 0)
+/// _: set(^store, 5)
+/// facts: inspect(store)
+/// facts.name // => counter
+/// facts.history_len // => 1
+/// ```
 inspect: fn<T>(store: WebStore<T>) -> WebStoreInspection {
     WebStoreInspection{name: store.name.copy(), cursor: store.cursor, generation: store.generation, history_len: store.history.len()}
 }
 
-// The summaries (Examples/Apps/Web/StoreHistory.out) describe
-// the store's value timeline: its base value and every retained transaction's
-// value, of which the last `history_limit` are summarized. `history` is that
-// window's length, `cursor` the current value's index in it, and `generation`
-// counts the store's creation as generation 1.
+/// The summaries (Examples/Apps/Web/StoreHistory.out) describe
+/// the store's value timeline: its base value and every retained transaction's
+/// value, of which the last `history_limit` are summarized. `history` is that
+/// window's length, `cursor` the current value's index in it, and `generation`
+/// counts the store's creation as generation 1.
+///
+/// ```jet
+/// store: new("counter", 0)
+/// facts: facts_json(store)
+/// facts.contains("\"cursor\":0,\"generation\":1,\"history\":1") // => true
+/// ```
 facts_json: fn<T>(store: WebStore<T>) -> String {
     timeline: store.history.len() + 1
     window: if timeline > store.history_limit { store.history_limit } else { timeline }
     "{{\"name\":\"{esc_json(store.name)}\",\"cursor\":{store.cursor - (timeline - window)},\"generation\":{store.generation + 1},\"history\":{window}}}"
 }
 
+/// The store's name, cursor and generation as JSON, counted as `facts_json` counts them.
+///
+/// ```jet
+/// store: new("counter", 0)
+/// event_json(store).contains("\"generation\":1") // => true
+/// ```
 event_json: fn<T>(store: WebStore<T>) -> String {
     timeline: store.history.len() + 1
     window: if timeline > store.history_limit { store.history_limit } else { timeline }
@@ -382,30 +824,38 @@ priv esc_json: fn(text: String) -> String {
     ^i: 0
     loop i < raw.len() {
         b: raw[i]
-        ^escaped: ""
         if {
-            b == (U8{34}) -> escaped = "\\\""
-            b == (U8{92}) -> escaped = "\\\\"
-            b == (U8{10}) -> escaped = "\\n"
-            b == (U8{13}) -> escaped = "\\r"
-            b == (U8{9}) -> escaped = "\\t"
-            b < (U8{32}) || b == (U8{127}) -> escaped = control_escape(Int{b})
+            b == (U8{34}) -> push_escape(^out, U8{34})
+            b == (U8{92}) -> push_escape(^out, U8{92})
+            b == (U8{10}) -> push_escape(^out, U8{110})
+            b == (U8{13}) -> push_escape(^out, U8{114})
+            b == (U8{9}) -> push_escape(^out, U8{116})
+            b < (U8{32}) || b == (U8{127}) -> push_control_escape(^out, Int{b})
             b == (U8{194}) && i + 1 < raw.len() && raw[i + 1] >= (U8{128}) && raw[i + 1] <= (U8{159}) -> {
-                escaped = control_escape(Int{raw[i + 1]})
+                push_control_escape(^out, Int{raw[i + 1]})
                 i += 1
             }
-        }
-        if escaped == "" { out.push(b) } else {
-            loop e in escaped.bytes() { out.push(e) }
+            else -> out.push(b)
         }
         i += 1
     }
     String.from_bytes(out) !! panic("core.web.store.esc_json: Core-built text is not UTF-8: {err:Debug}")
 }
 
-priv control_escape: fn(code: Int) -> String {
+// `\` and the escape letter `letter`.
+priv push_escape: fn(out: ^[U8], letter: U8) {
+    out.push(U8{92})
+    out.push(letter)
+}
+
+// `\u00XX` for the control scalar `value` (below 256).
+priv push_control_escape: fn(out: ^[U8], code: Int) {
     digits: "0123456789abcdef".bytes()
-    String.from_bytes([U8]{U8{92}, U8{117}, U8{48}, U8{48}, digits[code /% 16], digits[code % 16]}) !! panic("core.web.store.control_escape: Core-built text is not UTF-8: {err:Debug}")
+    push_escape(^out, U8{117})
+    out.push(U8{48})
+    out.push(U8{48})
+    out.push(digits[code /% 16])
+    out.push(digits[code % 16])
 }
 
 #Test("store facts quoting preserves Unicode and escapes Rust control scalars") {

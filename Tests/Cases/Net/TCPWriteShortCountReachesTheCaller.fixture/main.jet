@@ -1,0 +1,87 @@
+// A TCP write has one spelling that drops nothing. `write_some` writes once
+// and returns the count the stream took, which is short while the peer
+// reads nothing; the caller writes the rest. `write_bytes` writes all of its
+// bytes or fails. Each peer counts every byte and checks that each one is
+// where it was sent.
+use net: core.net
+
+// 32 MiB: more than the kernel buffers hold while the peer reads nothing.
+BLOCKS: 512
+
+ALPHABET: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+payload: fn() -> [U8] {
+    ^block: [U8]{}
+    loop _ in 0..<1024 { block.extend(ALPHABET.bytes()) }
+    ^bytes: [U8]{}
+    loop _ in 0..<BLOCKS { bytes.extend(block.copy()) }
+    bytes
+}
+
+// Waits for `go`, then reads to the end of the stream and replies with the
+// count and whether every byte matched the payload.
+drain: fn(stream: ^net.TCPStream) -> String {
+    pattern: ALPHABET.bytes()
+    ^total: 0
+    ^intact: true
+    loop {
+        ^chunk: [U8]{}
+        #Deadline(30s) { chunk = stream.read_bytes(65536) !! panic("peer read") }
+        if chunk.len() == 0 { break }
+        loop index in 0..<chunk.len() {
+            if chunk[index] != pattern[(total + index) & 63] { intact = false }
+        }
+        total += chunk.len()
+    }
+    verdict: if intact { "intact" } else { "damaged" }
+    "{total} {verdict}"
+}
+
+reply: fn(stream: ^net.TCPStream) -> String {
+    ^parts: [String]{}
+    loop {
+        ^part: ""
+        #Deadline(30s) { part = stream.read(64) !! panic("reply read") }
+        if part == "" { break }
+        parts.push(part)
+    }
+    parts.join("")
+}
+
+run: fn() {
+    bytes: payload()
+    listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
+    addr: listener.local_addr() !! panic("address")
+    { sender: go_tx, receiver: go_rx }: channel<Int>()
+    peer: task {
+        loop _ in 0..<2 {
+            ^stream: listener.accept() !! panic("accept")
+            _go: go_rx.receive() !! panic("go")
+            tally: drain(^stream)
+            stream.write(tally) !! panic("peer reply")
+            stream.shutdown(.Write) !! panic("peer shutdown")
+        }
+    }
+
+    ^some: net.tcp_connect(addr) !! panic("connect")
+    ^first: 0
+    #Deadline(10s) { first = some.write_some(bytes) !! panic("first write_some") }
+    print("write_some returned a short count: {first > 0 && first < bytes.len()}")
+    go_tx.send(1) !! panic("go")
+    ^sent: first
+    loop sent < bytes.len() {
+        ^taken: 0
+        #Deadline(30s) { taken = some.write_some(bytes.slice(sent, bytes.len())) !! panic("write_some") }
+        if taken == 0 { panic("write_some took nothing") }
+        sent += taken
+    }
+    some.shutdown(.Write) !! panic("shutdown")
+    print("write_some loop: sent {sent}, peer read {reply(^some)}")
+
+    ^all: net.tcp_connect(addr) !! panic("connect")
+    go_tx.send(1) !! panic("go")
+    #Deadline(30s) { all.write_bytes(bytes) !! panic("write_bytes") }
+    all.shutdown(.Write) !! panic("shutdown")
+    print("write_bytes: sent {bytes.len()}, peer read {reply(^all)}")
+    peer.join() !! panic("peer")
+}

@@ -741,9 +741,10 @@ the spawning stack, and fills it as it runs: its kernel id, the function
 it runs, its stack's bytes, its time alive and, as it ends, its CPU time;
 a thread still running at the exit has its CPU time read then, from its
 own CPU-time clock. The main thread's row has its stack limit. Every system
-call the runtime makes for the program through its syscall gate
-(HostProcess.jet `host_syscall`), and every unbuffered line's `writev`, is
-counted in a row keyed by its number and its calling stack, with its time.
+call the runtime makes for the program through its counted syscall
+wrappers (HostSyscalls.jet `host_sys_<name>`), and every unbuffered line's
+`writev`, is counted in a row keyed by its number and its calling stack,
+with its time.
 Not counted: the calls of perf and Observe themselves, of `jet test`'s read
 recorder, of code only a signal handler runs and of a fatal report; the
 memory family (`mmap`, `mprotect`, `munmap`, `mremap`, `madvise`), which
@@ -1509,9 +1510,11 @@ metadata, but never payload bytes or error text.
 The canonical panel catalog has these IDs: `Build`, `Routes`, `Queries`,
 `Mutations`, `Forms`, `Table`, `Store`, `Traces`, `Cost`, `Gates`, `Structure`,
 `Tests`, `Jobs`, `UiTree`, `Database`, `Topology`, `Game`, `World`, and
-`Profiler`. A checked capability can make a panel available, unavailable with
-a reason, or omitted from a host projection; unavailable is never a silent
-no-op.
+`Profiler`. A checked devtools grant can make a panel available, unavailable
+with a reason, or omitted from a host projection; unavailable is never a silent
+no-op. A panel the session holds no grant for is unavailable with the reason
+`missing-authority`, and the release projection lists each panel's grants
+under `authority`.
 
 | Host | Entry point | Shared behavior |
 |---|---|---|

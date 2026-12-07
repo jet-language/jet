@@ -1,0 +1,44 @@
+// Cartesian products run rightmost fastest. The left side of `cartesian` is a
+// one-shot source pulled once per row, so it may be unbounded under `take`;
+// every replayed dimension is a list, so a one-shot `Iter` there is a type
+// error rather than a silent single pass.
+use iter: core.collections.iter
+
+show: fn(label: String, items: ^^Stream<[Int]>) {
+    ^out: [String]{}
+    loop row in items { out.push("{row}") }
+    print("{label} ({out.len()}): {out.join(" ")}")
+}
+
+run: fn() {
+    ^pairs: [String]{}
+    loop pair in iter.cartesian(["x", "y"].lazy(), [1, 2, 3]) { pairs.push("{pair.a}{pair.b}") }
+    print("pairs: {pairs.join(" ")}")
+
+    show("three dimensions", iter.cartesian_all([[0, 1], [5], [7, 8]]))
+    show("zero dimensions", iter.cartesian_all([[Int]]{}))
+    show("an empty dimension", iter.cartesian_all([[1, 2], [Int]{}, [3]]))
+
+    // An empty right side gives no pairs; the left side is still read to
+    // its end, one pull per row.
+    ^lefts: 0
+    tally: [1, 2, 3].lazy().map(fn(^lefts, x: Int) {
+        lefts += 1
+        x
+    })
+    ^none: 0
+    loop _ in iter.cartesian(tally, [String]{}) { none += 1 }
+    print("empty right: {none} pairs after {lefts} left pulls")
+
+    // An unbounded left side (a counter that never ends in practice):
+    // `take` stops the product, and the left side has been pulled only as far
+    // as the rows it reached.
+    ^pulled: 0
+    naturals: [0].lazy().cycle(Int.MAX).map(fn(^pulled, _: Int) {
+        pulled += 1
+        pulled
+    })
+    ^first: [String]{}
+    loop pair in iter.take(iter.cartesian(naturals, ["a", "b"]), 5) { first.push("{pair.a}{pair.b}") }
+    print("take 5: {first.join(" ")} after {pulled} left pulls")
+}

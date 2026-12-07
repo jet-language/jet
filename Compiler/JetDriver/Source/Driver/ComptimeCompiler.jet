@@ -87,33 +87,30 @@ JetDriverComptimeCompiler: struct {
 
     impl JetEvalCompilerQueryHost {
         compiler_query: fn(self, query: String, args: [TComptimeValue], span: Span) -[Env, Exec, FFI, FS, Net, Time, Rand, State]> JetEvalBuildReply? {
-            if query == "lex" {
-                source: jet_driver_compiler_query_text(args) ?? return Val(jet_driver_compiler_query_lost(query, span))
-                lexed: jet_eval_compiler_services_lex(jet_driver_compiler_source_input(source)) ?? return Val(jet_driver_compiler_query_lost(query, span))
-                return Val(JetEvalBuildReply.Value{value: TComptimeValue.Present{value: lexed.value}})
-            }
-            if query == "parse" {
-                source: jet_driver_compiler_query_text(args) ?? return Val(jet_driver_compiler_query_lost(query, span))
-                parsed: jet_eval_compiler_services_parse(jet_driver_compiler_source_input(source)) ?? return Val(jet_driver_compiler_query_lost(query, span))
-                return Val(JetEvalBuildReply.Value{value: TComptimeValue.Present{value: parsed.value}})
-            }
-            if query == "check" {
-                return Val(jet_driver_compiler_query_check(self.context, args, span))
-            }
-            if query == "source_map" {
-                source: jet_driver_compiler_query_text(args) ?? return Val(jet_driver_compiler_query_lost(query, span))
-                map: jet_eval_compiler_services_source_map_value(jet_eval_compiler_services_source_map(source))
-                return Val(JetEvalBuildReply.Value{value: TComptimeValue.Present{value: map}})
-            }
-            if query == "manifest" || query == "package" || query == "lock" || query == "profiles" {
-                return Val(JetEvalBuildReply.Value{value: jet_driver_compiler_package_view(query, args, self.context.root)})
-            }
-            if query == "schema" {
-                return Val(JetEvalBuildReply.Value{value: jet_driver_compiler_schema()})
-            }
-            if query == "receipt" {
-                path: jet_driver_compiler_query_text(args) ?? return Val(jet_driver_compiler_query_lost(query, span))
-                return Val(JetEvalBuildReply.Value{value: jet_driver_compiler_receipt(path, self.context.root, span)})
+            if query == {
+                "lex" -> {
+                    source: jet_driver_compiler_query_text(args) ?? return Val(jet_driver_compiler_query_lost(query, span))
+                    lexed: jet_eval_compiler_services_lex(jet_driver_compiler_source_input(source)) ?? return Val(jet_driver_compiler_query_lost(query, span))
+                    return Val(JetEvalBuildReply.Value{value: TComptimeValue.Present{value: lexed.value.copy()}})
+                }
+                "parse" -> {
+                    source: jet_driver_compiler_query_text(args) ?? return Val(jet_driver_compiler_query_lost(query, span))
+                    parsed: jet_eval_compiler_services_parse(jet_driver_compiler_source_input(source)) ?? return Val(jet_driver_compiler_query_lost(query, span))
+                    return Val(JetEvalBuildReply.Value{value: TComptimeValue.Present{value: parsed.value.copy()}})
+                }
+                "check" -> return Val(jet_driver_compiler_query_check(self.context, args, span))
+                "source_map" -> {
+                    source: jet_driver_compiler_query_text(args) ?? return Val(jet_driver_compiler_query_lost(query, span))
+                    map: jet_eval_compiler_services_source_map_value(jet_eval_compiler_services_source_map(source))
+                    return Val(JetEvalBuildReply.Value{value: TComptimeValue.Present{value: map}})
+                }
+                "manifest" | "package" | "lock" | "profiles" -> return Val(JetEvalBuildReply.Value{value: jet_driver_compiler_package_view(query, args, self.context.root)})
+                "schema" -> return Val(JetEvalBuildReply.Value{value: jet_driver_compiler_schema()})
+                "receipt" -> {
+                    path: jet_driver_compiler_query_text(args) ?? return Val(jet_driver_compiler_query_lost(query, span))
+                    return Val(JetEvalBuildReply.Value{value: jet_driver_compiler_receipt(path, self.context.root, span)})
+                }
+                else -> {}
             }
             None
         }
@@ -239,7 +236,7 @@ jet_driver_compiler_receipt: fn(path: String, root: String, span: Span) -[FS, En
     resolver: AuthorityResolver.open(root) !! return jet_driver_compiler_receipt_denied(root, err, span)
     ^bytes: [U8]{}
     if resolver.checked_file(path) == {
-        .Ok(file) -> { bytes = file.bytes }
+        .Ok(file) -> { bytes = file.bytes.copy() }
         .Err(error) -> {
             if !error.is_missing() { return jet_driver_compiler_receipt_denied(root, error, span) }
             stage: TComptimeValue.Enum{type_name: CORE_COMPILER_COMPILER_STAGE, variant: "Emitted", args: [TComptimeEnumArg]{}}
@@ -366,7 +363,7 @@ jet_driver_compiler_query_check: fn(context: JetDriverComptimeCompilerContext, a
         return JetEvalBuildReply.Failure{diagnostic: diagnostic_from_registry("E0003", Val(span), "`compiler.check` failed inside the compiler", problem, "report this compiler bug")}
     }
     if result.product == {
-        .CheckedCompilerValue(checked) -> JetEvalBuildReply.Value{value: TComptimeValue.Present{value: checked.value}}
+        .CheckedCompilerValue(checked) -> JetEvalBuildReply.Value{value: TComptimeValue.Present{value: checked.value.copy()}}
         .RetainedCheckedProjection(_) -> JetEvalBuildReply.Failure{diagnostic: diagnostic_from_registry("E0003", Val(span), "`compiler.check` returned a retained projection", "a compile-time check query asks for its compiler value", "report this compiler bug")}
         .Failed -> JetEvalBuildReply.Value{value: TComptimeValue.Present{value: jet_eval_compiler_services_failed_check(text, parsed.value, result.diagnostics, sema_diagnostic_loaded_origins(result.diagnostics, result.sources, JET_DRIVER_COMPILER_SOURCE_FILE, text, None))}}
     }

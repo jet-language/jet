@@ -175,27 +175,30 @@ NixEvalLexer: struct {
         ^interpolated: false
         loop self.position < self.bytes.len() {
             byte: self.at(0)
-            if byte == 34 {
-                self.position += 1
-                text: String.from_bytes(literal) !! panic("nix lexer: string literal of whole scalars and ASCII escapes is UTF-8")
-                if !interpolated { return Ok(NixEvalToken.Str(text)) }
-                if text != "" { parts.push(NixEvalStringTokenPart.Literal(text)) }
-                return Ok(NixEvalToken.Interpolated(parts))
-            }
-            if byte == 92 {
-                self.position += 1
-                escaped: self.at(0)
-                if escaped == {
-                    110 -> nixeval_push_byte(^literal, 10)
-                    114 -> nixeval_push_byte(^literal, 13)
-                    116 -> nixeval_push_byte(^literal, 9)
-                    34 -> nixeval_push_byte(^literal, 34)
-                    92 -> nixeval_push_byte(^literal, 92)
-                    36 -> nixeval_push_byte(^literal, 36)
-                    else -> return Err(NixEvalError.Syntax("invalid string escape"))
+            if byte == {
+                34 -> {
+                    self.position += 1
+                    text: String.from_bytes(literal) !! panic("nix lexer: string literal of whole scalars and ASCII escapes is UTF-8")
+                    if !interpolated { return Ok(NixEvalToken.Str(text)) }
+                    if text != "" { parts.push(NixEvalStringTokenPart.Literal(text)) }
+                    return Ok(NixEvalToken.Interpolated(parts))
                 }
-                self.position += 1
-                skip
+                92 -> {
+                    self.position += 1
+                    escaped: self.at(0)
+                    if escaped == {
+                        110 -> nixeval_push_byte(^literal, 10)
+                        114 -> nixeval_push_byte(^literal, 13)
+                        116 -> nixeval_push_byte(^literal, 9)
+                        34 -> nixeval_push_byte(^literal, 34)
+                        92 -> nixeval_push_byte(^literal, 92)
+                        36 -> nixeval_push_byte(^literal, 36)
+                        else -> return Err(NixEvalError.Syntax("invalid string escape"))
+                    }
+                    self.position += 1
+                    skip
+                }
+                else -> {}
             }
             if byte == 36 && self.at(1) == 123 {
                 interpolated = true
@@ -374,14 +377,17 @@ nixeval_double_string_end: fn(bytes: [U8], start: Int) -> Int NixEvalError! {
     ^position: start + 1
     loop position < bytes.len() {
         byte: nixeval_byte(bytes, position)
-        if byte == 92 {
-            if position + 1 >= bytes.len() {
-                return Err(NixEvalError.Syntax("unterminated string escape"))
+        if byte == {
+            92 -> {
+                if position + 1 >= bytes.len() {
+                    return Err(NixEvalError.Syntax("unterminated string escape"))
+                }
+                position += 2
+                skip
             }
-            position += 2
-            skip
+            34 -> return Ok(position + 1)
+            else -> {}
         }
-        if byte == 34 { return Ok(position + 1) }
         position += nixeval_scalar_width(bytes, position)
     }
     Err(NixEvalError.Syntax("unterminated string interpolation expression"))

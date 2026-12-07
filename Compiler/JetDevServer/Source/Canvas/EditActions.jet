@@ -21,9 +21,9 @@ use {
         write_source_if_unchanged,
     ]
     jet_driver.[jet_driver_apply_edits]
-    jet_foundation.[ast_module_is_code, NameTable, ast_name_text, COMMENT_PREFIX, Item, NameLedger, Span, TextEdit, TraitMethodSig, core_module_for_alias, foundation_byte_text, sha256_hex, type_name]
+    jet_foundation.[ast_module_is_code, NameTable, ast_name_text, BLOCK_COMMENT_CLOSE, BLOCK_COMMENT_OPEN, COMMENT_PREFIX, Item, NameLedger, Span, TextEdit, TraitMethodSig, core_module_for_alias, foundation_byte_text, sha256_hex, type_name]
     jet_lsp.[LSPChecker]
-    jet_parser.[jet_format_source]
+    jet_parser.[jet_format_source, parse_source]
     jet_semindex.[SemIndex]
 }
 
@@ -89,12 +89,12 @@ apply_edit_transaction: fn(checker: LSPChecker, path: String, request: String) -
             validate_qualified_name(replacement)!
             return rewrite_wire_expr(checker, path, src, wire_id, replacement)!
         }
-        "reorder_statements" -> {
+        "reorder_statements" | "preview_reorder_statements" -> {
             graph_id: required_string(request, "graph_id")!
             moved: required_span(request, "moved")!
             anchor: required_span(request, "anchor")!
             position: json_string_field(request, "position") ?? "after"
-            return apply_reorder_statements(checker, path, src, graph_id, moved, anchor, position)!
+            return apply_reorder_statements(checker, path, src, graph_id, moved, anchor, position, op == "preview_reorder_statements")!
         }
         "add_pattern_arm" -> {
             graph_id: required_string(request, "graph_id")!
@@ -151,6 +151,10 @@ apply_edit_transaction: fn(checker: LSPChecker, path: String, request: String) -
             graph_id: required_string(request, "graph_id")!
             return apply_insert_structural(checker, path, src, graph_id, op, json_string_field(request, "wire_origin_pin_id"), json_string_field(request, "wire_target_pin"))!
         }
+        "insert_task_spawn" | "insert_task_join" | "insert_channel" | "insert_channel_send" | "insert_channel_receive" | "insert_deadline" -> {
+            graph_id: required_string(request, "graph_id")!
+            return apply_insert_task_form(checker, path, src, graph_id, op, json_string_field(request, "receiver"), json_string_field(request, "wire_origin_pin_id"), json_string_field(request, "wire_target_pin"))!
+        }
         "create_comment_region" -> {
             graph_id: required_string(request, "graph_id")!
             title: required_string(request, "title")!
@@ -180,13 +184,18 @@ apply_edit_transaction: fn(checker: LSPChecker, path: String, request: String) -
             region_id: required_string(request, "region_id")!
             return apply_delete_hint_region(checker, path, src, region_id, "collapse")!
         }
+        "extract_collapsed_region" -> {
+            region_id: required_string(request, "region_id")!
+            function: required_string(request, "function")!
+            return apply_extract_collapsed_region(checker, path, src, region_id, function)!
+        }
         "extract_inline_expr" | "preview_extract_inline_expr" -> {
             inline_id: required_string(request, "inline_expr_id")!
             function: required_string(request, "function")!
             validate_ident(function)!
             ret_type: json_string_field(request, "ret_type") ?? "Int"
             candidate: extract_inline_candidate(checker, path, src, inline_id, function, ret_type)!
-            if op == "preview_extract_inline_expr" { return Ok(preview_ok(src, candidate)) }
+            if op == "preview_extract_inline_expr" { return Ok(preview_ok(path, src, candidate)) }
             return write_checked_formatted(checker, path, src, candidate)!
         }
         "inline_helper_call" -> {
@@ -242,10 +251,24 @@ write_checked_formatted: fn(checker: LSPChecker, path: String, src: String, cand
     write_checked_source(checker, path, src, formatted.text)!
 }
 
+// The formatted `candidate` once it checks in place of `path`; nothing is
+// written.
+checked_formatted: fn(checker: LSPChecker, path: String, candidate: String) -> String Err! {
+    formatted: jet_format_source(candidate, false)
+    if !formatted.ok { return Err(diagnostics_error(path, candidate, formatted.diagnostics)) }
+    _: checked_source(checker, path, formatted.text)!
+    Ok(formatted.text.copy())
+}
+
 // Check `candidate` in place of `path`, then write it unless the file is no
 // longer `src`.
 write_checked_source: fn(checker: LSPChecker, path: String, src: String, candidate: String) -> String Err! {
     _: checked_source(checker, path, candidate)!
+    write_candidate(path, src, candidate)!
+}
+
+// Write the already checked `candidate` unless the file is no longer `src`.
+write_candidate: fn(path: String, src: String, candidate: String) -> String Err! {
     changed: candidate != src
     if changed && write_source_if_unchanged(path, src, candidate) == .Err(failure) {
         if failure == .Failed(error) { return Err(edit_error("io", error.message)) }
@@ -337,14 +360,15 @@ apply_edit_function_signature: fn(checker: LSPChecker, path: String, src: String
 }
 
 // Where an `impl` of a trait goes: the trait's required methods as stub
-// source, the scope the trait's display path names, and the closing brace
-// of the code module that holds it.
+// source indented under the impl, the scope the trait's display path names,
+// the closing brace of the code module that holds it, and the indentation
+// of the trait's own line.
 TraitLocation: struct {
     has_assoc_types: Bool,
     methods_source: String,
     scope: String,
     module_close: Int,
-    trait_start: Int,
+    indent: String,
 }
 
 apply_create_trait_impl: fn(checker: LSPChecker, path: String, src: String, type_name_value: String, trait_name: String) -> String Err! {
@@ -360,10 +384,8 @@ apply_create_trait_impl: fn(checker: LSPChecker, path: String, src: String, type
     }
     bytes: src.bytes()
     insert_at: if location.scope == "" { bytes.len() } else { line_start(src, location.module_close) }
-    item_indent: if location.scope == "" { "" } else { indentation_at(src, location.trait_start) }
     prefix: if insert_at == 0 || bytes[insert_at - 1] == (U8{10}) { "" } else { "\n" }
-    method_lines: [loop line in location.methods_source.lines() { "{item_indent}{line}\n" }]
-    impl_block: "{prefix}{item_indent}impl {type_name_value}.{local_name} {{\n{method_lines.join("")}{item_indent}}}\n"
+    impl_block: "{prefix}{location.indent}impl {type_name_value}.{local_name} {{\n{location.methods_source}{location.indent}}}\n"
     changed: jet_driver_apply_edits(src, [TextEdit]{edit(Span{start: insert_at, end: insert_at}, impl_block)}) !! return Err(edit_error("overlap", "Canvas trait impl edit overlapped"))
     write_checked_formatted(checker, path, src, changed)!
 }
@@ -388,7 +410,9 @@ find_trait_location: fn(ast_names: NameTable, items: [Item], scope: String, clos
                 display: source_item_path(ledger, request.module_index, request.module_alias, dname, definition.name_span, scope)
                 fallback: dname == request.local_name && scope == request.scope
                 if display != request.name && !fallback { skip }
-                return Val(TraitLocation{has_assoc_types: definition.assoc_types.len() > 0, methods_source: trait_impl_methods(src, definition.methods), scope: path_scope(display), module_close: close, trait_start: definition.span.start})
+                trait_scope: path_scope(display)
+                item_indent: if trait_scope == "" { "" } else { indentation_at(src, definition.span.start) }
+                return Val(TraitLocation{has_assoc_types: definition.assoc_types.len() > 0, methods_source: trait_impl_methods(src, definition.methods, item_indent), scope: trait_scope, module_close: close, indent: item_indent})
             }
             item == .Module(code) && ast_module_is_code(code) -> {
                 if code.body == .Val(body) {
@@ -403,17 +427,18 @@ find_trait_location: fn(ast_names: NameTable, items: [Item], scope: String, clos
     None
 }
 
-// A stub body for each trait method without a default body.
-trait_impl_methods: fn(src: String, methods: [TraitMethodSig]) -> String {
+// A stub body for each trait method without a default body, each line
+// starting with `indent`.
+trait_impl_methods: fn(src: String, methods: [TraitMethodSig], indent: String) -> String {
     ^lines: [String]{}
     loop method in methods {
         if method.default_body != None { skip }
-        lines.push("    {trait_method_signature(src, method)} {{\n")
+        lines.push("{indent}    {trait_method_signature(src, method)} {{\n")
         if method.return_type == .Val(ret) {
             shown: type_name(ret)
-            if shown != "Void" { lines.push("        return {default_arg_for_type(shown)}\n") }
+            if shown != "Void" { lines.push("{indent}        return {default_arg_for_type(shown)}\n") }
         }
-        lines.push("    }}\n")
+        lines.push("{indent}    }}\n")
     }
     lines.join("")
 }
@@ -481,7 +506,7 @@ extract_inline_candidate: fn(checker: LSPChecker, path: String, src: String, inl
     }
     params: extract_params(projection.json, expression)
     signature: [loop param in params { "{param.name}: {param.ty}" }]
-    args: [loop param in params { param.name }]
+    args: [loop param in params { param.name.copy() }]
     helper: "{function}: fn({signature.join(", ")}) -> {ret_type} {{\n    return {expression}\n}}\n\n"
     changed: jet_driver_apply_edits(src, [TextEdit]{edit(Span{start: 0, end: 0}, helper), edit(span, "{function}({args.join(", ")})")}) !! return Err(edit_error("overlap", "Canvas extract edits overlapped"))
     Ok(changed)
@@ -496,10 +521,15 @@ inline_helper_candidate: fn(checker: LSPChecker, path: String, src: String, inli
     if helper.params.len() != call.args.len() {
         return Err(edit_error("diagnostic", "Canvas inline helper argument count changed"))
     }
-    ^expression: helper.returned
-    loop at in 0..<helper.params.len() {
-        expression = replace_ident(expression, helper.params[at], call.args[at])
+    // The helper ran each argument once; inlining keeps that only where a
+    // parameter is read once or its argument has no effect to repeat.
+    loop (at, param) in helper.params {
+        uses: ident_uses(helper.returned, param)
+        if uses != 1 && !plain_operand(call.args[at]) {
+            return Err(edit_error("diagnostic", "Canvas inline would evaluate `{call.args[at]}` {uses} times instead of once; bind it to a name first"))
+        }
     }
+    expression: substitute_params(helper.returned, helper.params, call.args)
     changed: jet_driver_apply_edits(src, [TextEdit]{edit(span, expression)}) !! return Err(edit_error("overlap", "Canvas inline helper edit overlapped"))
     Ok(changed)
 }
@@ -529,10 +559,10 @@ PinNode: struct {
 
 pin_node: fn(pin_id: String) -> PinNode? {
     if pin_id.cut_last(":input:") == .Val(parts) {
-        return Val(PinNode{node_id: parts.before, direction: "input"})
+        return Val(PinNode{node_id: parts.before.copy(), direction: "input"})
     }
     if pin_id.cut_last(":output:") == .Val(parts) {
-        return Val(PinNode{node_id: parts.before, direction: "output"})
+        return Val(PinNode{node_id: parts.before.copy(), direction: "output"})
     }
     None
 }
@@ -689,7 +719,7 @@ imported_core_prefix: fn(src: String, module_ref: String) -> String? {
     ^best: String?{None}
     ^best_len: -1
     loop import in core_imports(src) {
-        if import.module_ref == module_ref { return Val(import.alias) }
+        if import.module_ref == module_ref { return Val(import.alias.copy()) }
         prefix: "{import.module_ref}."
         if module_ref.starts_with(prefix) && import.module_ref.len() > best_len {
             best_len = import.module_ref.len()
@@ -704,39 +734,30 @@ CoreImport: struct {
     alias: String,
 }
 
-// A `use` line or a row of a `use {` block: `alias: core.x`, or `core.x`
-// named by its last segment.
+// The core modules the parsed imports name, each with the name the source
+// reads it by: an `alias: core.x` row, or `core.x` named by its last segment.
 core_imports: fn(src: String) -> [CoreImport] {
+    parsed: parse_source(src.bytes())
     ^imports: [CoreImport]{}
-    ^in_block: false
-    loop line in src.lines() {
-        code: if line.index_of(COMMENT_PREFIX) == .Val(at) { line.slice(0, at).trim() } else { line.trim() }
-        if in_block && code.starts_with("}}") {
-            in_block = false
-            skip
-        }
-        if !in_block && code.starts_with("use {{") {
-            in_block = true
-            skip
-        }
-        if !in_block && !code.starts_with("use ") { skip }
-        row: if in_block { code } else { code.remove_prefix("use ") }
-        if {
-            row.split_once(": ") == .Val(named) -> {
-                module_ref: named.after.trim()
-                alias: ident_prefix(named.before.trim())
+    loop decl in parsed.program.imports {
+        if decl.kind == {
+            .Module(name, _) -> {
+                module_ref: ast_name_text(parsed.names, name)
+                alias: ast_name_text(parsed.names, decl.alias)
                 if module_ref.starts_with("core.") && alias != "" {
                     imports.push(CoreImport{module_ref: module_ref, alias: alias})
                 }
             }
-            else -> {
-                // The import keeps its own module path; the alias reads it.
-                module_ref: row.trim().copy()
-                alias: default_core_alias(module_ref)
-                if module_ref.starts_with("core.") && alias != "" {
-                    imports.push(CoreImport{module_ref: module_ref.move(), alias: alias})
+            .Unqualified(module_alias, _, items, _, _) -> {
+                // `core.x` reads as one member of `core`: the module `x`.
+                if items.len() == 1 && ast_name_text(parsed.names, module_alias) == "core" {
+                    original: ast_name_text(parsed.names, items[0].original)
+                    renamed: ast_name_text(parsed.names, items[0].alias)
+                    alias: if renamed == "" { original.copy() } else { renamed }
+                    imports.push(CoreImport{module_ref: "core.{original}", alias: alias})
                 }
             }
+            .File(_, _) -> {}
         }
     }
     imports
@@ -750,42 +771,72 @@ ident_prefix: fn(text: String) -> String {
 }
 
 default_core_alias: fn(module_ref: String) -> String {
-    if module_ref.cut_last(".") == .Val(parts) { return parts.after }
+    if module_ref.cut_last(".") == .Val(parts) { return parts.after.copy() }
     "{module_ref}"
 }
 
-// Where a new `use` line goes: after the leading imports, where a `use {`
-// block's rows and closing brace count as import lines.
+// Where a new `use` line goes: on the line after the leading imports and the
+// closing brace of their `use {` block, else at the line of the first code.
 CoreImportPoint: struct {
     offset: Int,
     joins_use_block: Bool,
 }
 
 core_import_insert_point: fn(src: String) -> CoreImportPoint {
-    ^offset: 0
-    ^insert_at: 0
-    ^saw_use: false
+    bytes: src.bytes()
+    parsed: parse_source(bytes)
+    ^at: code_after(bytes, 0)
+    ^end: -1
     ^in_block: false
-    loop line in src.split("\n") {
-        trimmed: line.trim()
-        line_end: clamp_to_source(src, offset + line.len() + 1)
-        if {
-            in_block -> {
-                if trimmed.starts_with("}}") { in_block = false }
-                insert_at = line_end
-            }
-            trimmed.starts_with("use ") -> {
-                saw_use = true
-                if trimmed.starts_with("use {{") { in_block = true }
-                insert_at = line_end
-            }
-            saw_use -> { break }
-            trimmed.copy() == "" || trimmed.starts_with(COMMENT_PREFIX) -> { insert_at = line_end }
-            else -> { break }
+    loop decl in parsed.program.imports {
+        if decl.span.start != at {
+            // Only the first row of a `use {` block starts past its `use`.
+            if in_block || !spelled_at(bytes, at, "use") { break }
+            open: code_after(bytes, at + 3)
+            if !spelled_at(bytes, open, "{{") || code_after(bytes, open + 1) != decl.span.start { break }
+            in_block = true
         }
-        offset = line_end
+        end = decl.span.end
+        at = code_after(bytes, end)
+        if in_block && spelled_at(bytes, at, "}}") {
+            in_block = false
+            end = at + 1
+            at = code_after(bytes, end)
+        }
     }
-    CoreImportPoint{offset: insert_at, joins_use_block: saw_use}
+    if end < 0 { return CoreImportPoint{offset: line_start(src, at), joins_use_block: false} }
+    CoreImportPoint{offset: line_after(src, end), joins_use_block: true}
+}
+
+// The first offset at or after `from` that is not whitespace or a comment.
+code_after: fn(bytes: [U8], from: Int) -> Int {
+    ^at: from
+    loop at < bytes.len() {
+        byte: bytes[at]
+        if {
+            byte == (U8{32}) || byte == (U8{9}) || byte == (U8{10}) || byte == (U8{13}) -> { at += 1 }
+            spelled_at(bytes, at, COMMENT_PREFIX) -> {
+                loop at < bytes.len() && bytes[at] != (U8{10}) { at += 1 }
+            }
+            spelled_at(bytes, at, BLOCK_COMMENT_OPEN) -> {
+                at += BLOCK_COMMENT_OPEN.count_bytes()
+                loop at < bytes.len() && !spelled_at(bytes, at, BLOCK_COMMENT_CLOSE) { at += 1 }
+                at = if at < bytes.len() { at + BLOCK_COMMENT_CLOSE.count_bytes() } else { bytes.len() }
+            }
+            else -> { return at }
+        }
+    }
+    at
+}
+
+// Whether `bytes` spell `word` at `at`.
+spelled_at: fn(bytes: [U8], at: Int, word: String) -> Bool {
+    spelled: word.bytes()
+    if at < 0 || at + spelled.len() > bytes.len() { return false }
+    loop i in 0..<spelled.len() {
+        if bytes[at + i] != spelled[i] { return false }
+    }
+    true
 }
 
 // ---- Actions ----
@@ -805,7 +856,7 @@ canvas_action_candidate: fn(checker: LSPChecker, path: String, src: String, grap
     formatted: jet_format_source(changed, false)
     if !formatted.ok { return Err(diagnostics_error(path, src, formatted.diagnostics)) }
     _: checked_source(checker, path, formatted.text)!
-    Ok(formatted.text)
+    Ok(formatted.text.copy())
 }
 
 // ---- Structural inserts ----
@@ -816,19 +867,19 @@ apply_insert_structural: fn(checker: LSPChecker, path: String, src: String, grap
     target: structural_insert_target(src, graph_id, projection, anchor, origin_pin_id, target_pin)!
     indent: target.indent
     ^statement: ""
-    if {
-        op == "insert_branch" -> {
+    if op == {
+        "insert_branch" -> {
             statement = "{indent}if true {{\n{indent}    print(\"branch\")\n{indent}}} else {{\n{indent}    print(\"else\")\n{indent}}}\n"
         }
-        op == "insert_switch" -> {
+        "insert_switch" -> {
             statement = "{indent}if 0 == {{\n{indent}    0 -> {{ print(\"case\") }}\n{indent}    else -> {{ print(\"else\") }}\n{indent}}}\n"
         }
-        op == "insert_loop" -> { statement = "{indent}loop {{\n{indent}    break\n{indent}}}\n" }
-        op == "insert_fallible_rail" -> {
+        "insert_loop" -> { statement = "{indent}loop {{\n{indent}    break\n{indent}}}\n" }
+        "insert_fallible_rail" -> {
             if !anchor.fallible {
                 return Err(edit_error("unavailable", "needs a fallible function"))
             }
-            statement = "{indent}fallible_value: Int.parse(\"1\")\n{indent}unwrapped: fallible_value ?? 0\n"
+            statement = "{indent}parsed: Int.parse(\"1\")!\n"
         }
         else -> { return Err(edit_error("unsupported", "unknown Canvas structural operation")) }
     }
@@ -906,12 +957,12 @@ apply_create_comment_region: fn(checker: LSPChecker, path: String, src: String, 
 apply_update_comment_region: fn(checker: LSPChecker, path: String, src: String, region_id: String, title: String?, color: String?, alpha: String?, bounds: String?) -> String Err! {
     projection: projection_for_edit(checker, path, src)!
     hint: find_comment_hint(src, projection.json, region_id) ?? return Err(edit_error("not_found", "Canvas comment region no longer exists"))
-    new_color: color.copy() ?? hint.color
-    new_alpha: alpha.copy() ?? hint.alpha
+    new_color: color.copy() ?? hint.color.copy()
+    new_alpha: alpha.copy() ?? hint.alpha.copy()
     validate_comment_color(new_color)!
     validate_comment_alpha(new_alpha)!
     new_bounds: normalize_bounds(bounds ?? "{hint.bounds.x},{hint.bounds.y},{hint.bounds.w},{hint.bounds.h}")!
-    new_title: title.copy() ?? hint.title
+    new_title: title.copy() ?? hint.title.copy()
     replacement: "// canvas:comment span={hint.anchor.start}..{hint.anchor.end} title={quoted_attr(new_title)} color={quoted_attr(new_color)} alpha={new_alpha} bounds=({new_bounds})"
     changed: jet_driver_apply_edits(src, [TextEdit]{edit(hint.hint_span, replacement)}) !! return Err(edit_error("overlap", "Canvas comment edit overlapped"))
     write_checked_formatted(checker, path, src, changed)!

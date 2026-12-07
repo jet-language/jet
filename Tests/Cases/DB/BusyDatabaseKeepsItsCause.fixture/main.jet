@@ -1,0 +1,39 @@
+// Two connections to one file: while the first holds a write transaction,
+// the second's write waits out its connection's busy wait and fails with the
+// engine's cause, `DBError.Busy`, not free text. The cause does not claim
+// the statement is safe to run again, and once the first commits the same
+// write goes through.
+use db: core.db
+
+cause: fn(failure: db.DBError) -> String {
+    if failure == {
+        .Busy(message) -> "busy ({message})"
+        .Locked(message) -> "locked ({message})"
+        .SnapshotConflict(message) -> "snapshot conflict ({message})"
+        .Failed(message) -> "failed ({message})"
+        .Exists | .Denied -> "refused"
+    }
+}
+
+run: fn() {
+    first: db.open("busy.db")
+    _: db.migrate(first.all_rows(), "notes-v1", [SQL{CREATE TABLE notes (id INTEGER)}]) !! panic("migrate: {err}")
+    second: db.open("busy.db")
+    tx: first.begin() !! panic("begin: {err}")
+    _: first.execute(SQL{INSERT INTO notes (id) VALUES (1)}) !! panic("first write: {err}")
+    if second.execute(SQL{INSERT INTO notes (id) VALUES (2)}) == {
+        .Ok(_) -> print("second write: ran")
+        .Err(failure) -> {
+            print("second write: {cause(failure)}")
+            print("transient: {failure.transient()}")
+            print("shown: {failure}")
+        }
+    }
+    tx.commit() !! panic("commit: {err}")
+    if second.execute(SQL{INSERT INTO notes (id) VALUES (2)}) == {
+        .Ok(_) -> print("after commit: ran")
+        .Err(failure) -> print("after commit: {cause(failure)}")
+    }
+    _: second.close()
+    _: first.close()
+}

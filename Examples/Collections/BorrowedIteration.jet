@@ -1,0 +1,139 @@
+// Three ways to walk a list. An owned loop over a fresh list takes each item.
+// A shared loop reads each item where it is stored. An exclusive cursor,
+// `iter_mut()`, hands out one-item write views: a write reaches the list, and
+// a replaced item closes exactly once, as it is replaced. Two write views of
+// one item are never open at once: the cursor stays lent to the item it
+// handed out.
+//
+// Borrowed producers cut views of a view instead of copies. `chunks(width)`
+// cuts from the front, never overlapping, the last piece short;
+// `rchunks(width)` cuts from the back, the short piece at the front;
+// `chunks_exact(width)` keeps the short tail apart as `remainder()`;
+// `windows(width)` overlap, so they are read-only; `chunks_mut(width)` cuts
+// non-overlapping write pieces of a list or write view. `next_back()` takes
+// the piece at the other end. A width of zero or below stops the program.
+// Cutting views allocates nothing per piece: the allocator below serves no
+// block while every piece and window is read.
+use core.mem
+
+Ticket: struct {
+    name: String,
+
+    impl Close {
+        close: fn(^^self) { print("closed {self.name}") }
+    }
+}
+
+// Counts the blocks it serves, as Examples/Memory/Allocation shows.
+Counter: struct {
+    region: mem.Region,
+    kept: [mem.Block],
+    taken: Int,
+
+    impl mem.Allocator {
+        allocate: fn(^self, size: Int, align: Int) -> mem.Block mem.AllocError! {
+            block: self.region.claim(size, align) ?? return Err(mem.AllocError{requested_bytes: size, allocator: "Counter"})
+            self.taken += 1
+            Ok(block)
+        }
+
+        release: fn(^self, block: ^^mem.Block) {
+            self.kept.push(block)
+        }
+
+        resize: fn(^self, block: ^mem.Block, new_size: Int) -> Bool {
+            if new_size <= 0 || new_size >= block.size() { return false }
+            self.kept.push(block.split(new_size))
+            true
+        }
+    }
+}
+
+fresh_tickets: fn() -> [Ticket] {
+    [Ticket]{{name: "a"}, {name: "b"}}
+}
+
+ticket_names: fn(tickets: [Ticket]) -> [String] {
+    tickets.map(fn(t: Ticket) { t.name.copy() })
+}
+
+// Each piece's items, as a list per piece.
+show_pieces: fn(pieces: [View<Int>]) -> [[Int]] {
+    [loop piece in pieces { [loop item in piece { item }] }]
+}
+
+// The pieces and windows of `window`, a read view of the caller's list.
+cut_pieces: fn(window: View<Int>) {
+    halves: window.chunks(2)
+    print(show_pieces(halves.to_views()))
+    tails: window.rchunks(2)
+    print(show_pieces(tails.to_views()))
+    exact: window.chunks_exact(2)
+    print(show_pieces(exact.to_views()))
+    print([loop item in exact.remainder() { item }])
+    runs: window.windows(3)
+    print(show_pieces(runs.to_views()))
+    wide: window.windows(9)
+    print(show_pieces(wide.to_views()))
+    ^ends: window.chunks(2)
+    if ends.next_back() == .Val(last) { print([loop item in last { item }]) }
+    if ends.next() == .Val(first) { print([loop item in first { item }]) }
+}
+
+// Reads every piece and window of `window`, adding up their first items.
+sum_firsts: fn(window: View<Int>) -> Int {
+    ^total: 0
+    ^halves: window.chunks(2)
+    loop halves.next() == .Val(piece) { total += piece[0] }
+    ^runs: window.windows(3)
+    loop runs.next() == .Val(run) { total += run[0] }
+    ^tails: window.rchunks(2)
+    loop tails.next() == .Val(piece) { total += piece[0] }
+    total
+}
+
+// Writes the first item of the last piece of `window`, a write view.
+mark_last_piece: fn(window: ViewMut<Int>) {
+    ^pieces: window.chunks_mut(2)
+    if pieces.next_back() == .Val(piece) { piece[0] = 9 }
+}
+
+run: fn() {
+    // Owned: each Ticket moves into the loop and closes there.
+    loop ticket in fresh_tickets() { print("took {ticket.name}") }
+
+    // Shared: the list keeps every Ticket.
+    desk: [Ticket]{{name: "c"}, {name: "d"}}
+    loop ticket in desk { print("read {ticket.name}") }
+    print(desk.len())
+
+    // Exclusive: a write through the cursor replaces the stored Ticket,
+    // which closes once, there.
+    ^shelf: [Ticket]{{name: "e"}, {name: "f"}}
+    ^writer: shelf.iter_mut()
+    if writer.next() == .Val(slot) { slot[0] = Ticket{name: "g"} }
+    print(ticket_names(shelf))
+
+    numbers: [1, 2, 3, 4, 5]
+    cut_pieces(numbers[0..<numbers.len()])
+
+    // Write pieces never overlap; each write reaches the list.
+    ^cells: [1, 2, 3, 4, 5]
+    ^pieces: cells.chunks_mut(2)
+    loop pieces.next() == .Val(piece) { piece[0] = 0 }
+    print(cells)
+    mark_last_piece(cells[0..<4].in_place())
+    print(cells)
+
+    region: mem.Region.reserve(1 << 20) !! panic("reserve")
+    ^counter: Counter{region: region, kept: [mem.Block]{}, taken: 0}
+    ^firsts: 0
+    #Context(allocator: counter) {
+        firsts = sum_firsts(numbers[0..<numbers.len()])
+    }
+    print("sum {firsts}, blocks served {counter.taken}")
+    #Unsafe("the counter's kept blocks were claimed from its region, which unmaps them all") {
+        consume(counter)
+    }
+    print("end")
+}

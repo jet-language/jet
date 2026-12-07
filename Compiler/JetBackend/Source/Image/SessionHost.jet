@@ -144,10 +144,8 @@ x64_comptime_spawn: fn(image: X64Executable, stdout: Bool, tracer: Int{0}) -> X6
 // (PR_SET_PTRACER), set before the filter.
 x64_comptime_filter_child: fn(child: ^X64ComptimeChild, stdout: Bool, tracer: Int{0}) -> Bool {
     loop child.cookie == 0 {
-        ^filled: 0
-        #Unsafe("getrandom fills the first word of our scratch page") {
-            filled = os_syscall(OS_SYS_GETRANDOM, child.scratch, 8, 0, 0, 0, 0)
-        }
+        // getrandom fills the first word of our scratch page.
+        filled: Int{os_getrandom_i64(I64{child.scratch}, I64{8}, I64{0})}
         if filled != 8 {
             child.failure = "the comptime child's cookie can't be drawn ({-filled})"
             return false
@@ -191,17 +189,15 @@ x64_comptime_end_text: fn(child: X64ComptimeChild, when: String) -> String {
 
 #Unsafe("pipe2 writes two descriptors into the first word of the caller's scratch page")
 x64_comptime_pipe: fn(scratch: Int) -> [Int] {
-    result: os_syscall(293, scratch, 524288, 0, 0, 0, 0)
+    result: Int{os_pipe2_i64(I64{scratch}, I64{524288})}
     if os_failed(result) { return [Int]{} }
     packed: os_load_word(scratch)
     ^ends: [Int]{}
     lows: [Int]{packed & 4294967295, (packed >> 32) & 4294967295}
     loop low in lows {
         // F_DUPFD_CLOEXEC above every descriptor the child is given.
-        ^high: 0
-        #Unsafe("fcntl duplicates our own descriptor") {
-            high = os_syscall(72, low, 1030, X64_COMPTIME_FD_FLOOR, 0, 0, 0)
-        }
+        // fcntl duplicates our own descriptor.
+        high: Int{os_fcntl_i64(I64{low}, I64{1030}, I64{X64_COMPTIME_FD_FLOOR})}
         x64_comptime_close_fd(low)
         if os_failed(high) { return [Int]{} }
         ends.push(high)
@@ -213,7 +209,8 @@ x64_comptime_close_fd: fn(fd: Int) {
     if fd < 0 {
         return
     }
-    #Unsafe("closes our own descriptor") { ^_: os_syscall(3, fd, 0, 0, 0, 0, 0) }
+    // Closes our own descriptor.
+    ^_: os_close_i64(I64{fd})
 }
 
 // Ties child `pid` to this process through its lifeline's read end `fd`,
@@ -228,15 +225,12 @@ x64_comptime_close_fd: fn(fd: Int) {
 // follows the thread that spawned the child, which may end first. 0, or the
 // failed call's result.
 x64_comptime_tie: fn(fd: Int, pid: Int) -> Int {
-    ^owned: 0
-    #Unsafe("fcntl F_SETOWN names our own child as the owner of our own descriptor's signals") {
-        owned = os_syscall(72, fd, 8, pid, 0, 0, 0)
-    }
+    // fcntl F_SETOWN names our own child as the owner of our own descriptor's
+    // signals.
+    owned: Int{os_fcntl_i64(I64{fd}, I64{8}, I64{pid})}
     if os_failed(owned) { return owned }
-    ^flagged: 0
-    #Unsafe("fcntl F_SETFL sets O_ASYNC on our own descriptor") {
-        flagged = os_syscall(72, fd, 4, 8192, 0, 0, 0)
-    }
+    // fcntl F_SETFL sets O_ASYNC on our own descriptor.
+    flagged: Int{os_fcntl_i64(I64{fd}, I64{4}, I64{8192})}
     if os_failed(flagged) { return flagged }
     0
 }
@@ -251,7 +245,7 @@ x64_comptime_write_all: fn(fd: Int, bytes: [U8], buffer: Int, size: Int) -> Int 
         os_copy_in_range(buffer, bytes, at, count)
         ^done: 0
         loop done < count {
-            moved: os_write(fd, buffer + done, count - done)
+            moved: Int{os_write_i64(I64{fd}, I64{buffer + done}, I64{count - done})}
             if moved == -4 { skip }
             if os_failed(moved) { return moved }
             done += moved
@@ -294,7 +288,7 @@ x64_comptime_receive_bytes: fn(child: ^X64ComptimeChild, count: Int) -> [U8]? {
             os_store_word(poll, child.reply & 4294967295 | 1 << 32)
             os_store_word(poll + 8, child.output & 4294967295 | 1 << 32)
             os_store_word(poll + 16, child.errors & 4294967295 | 1 << 32)
-            ready = os_syscall(7, poll, 3, -1, 0, 0, 0)
+            ready = Int{os_poll_i64(I64{poll}, I64{3}, I64{-1})}
         }
         if ready == -4 { skip }
         if os_failed(ready) {
@@ -310,14 +304,14 @@ x64_comptime_receive_bytes: fn(child: ^X64ComptimeChild, count: Int) -> [U8]? {
         if events[2] != 0 { ^_: x64_comptime_drain(^child, true) }
         if events[0] != 0 {
             want: if count - bytes.len() < X64_COMPTIME_BUFFER { count - bytes.len() } else { X64_COMPTIME_BUFFER }
-            moved: os_read(child.reply, child.scratch + 4096, want)
+            moved: Int{os_read_i64(I64{child.reply}, I64{child.scratch + 4096}, I64{want})}
             if moved == -4 { skip }
             if moved <= 0 {
                 x64_comptime_reap(^child, false)
                 return None
             }
             ^appended: false
-            #Unsafe("os_read just wrote `moved` bytes past the scratch page's first page") {
+            #Unsafe("os_read_i64 just wrote `moved` bytes past the scratch page's first page") {
                 appended = x64_comptime_take(child.scratch + 4096, moved, ^bytes)
             }
             if !appended {
@@ -347,10 +341,8 @@ x64_comptime_settle: fn(child: ^X64ComptimeChild, wait: Bool{false}) {
             os_store_word(poll, child.output & 4294967295 | 1 << 32)
             os_store_word(poll + 8, child.errors & 4294967295 | 1 << 32)
         }
-        ^ready: 0
-        #Unsafe("poll reads and writes the two entries of our scratch page") {
-            ready = os_syscall(7, poll, 2, timeout, 0, 0, 0)
-        }
+        // poll reads and writes the two entries of our scratch page.
+        ready: Int{os_poll_i64(I64{poll}, I64{2}, I64{timeout})}
         if ready == -4 { skip }
         if ready <= 0 {
             return
@@ -369,7 +361,7 @@ x64_comptime_settle: fn(child: ^X64ComptimeChild, wait: Bool{false}) {
 x64_comptime_drain: fn(child: ^X64ComptimeChild, errors: Bool) -> Bool {
     fd: if errors { child.errors } else { child.output }
     if fd < 0 { return false }
-    moved: os_read(fd, child.scratch + 4096, X64_COMPTIME_BUFFER)
+    moved: Int{os_read_i64(I64{fd}, I64{child.scratch + 4096}, I64{X64_COMPTIME_BUFFER})}
     if moved == -4 { return true }
     if moved <= 0 {
         x64_comptime_close_fd(fd)
@@ -377,7 +369,7 @@ x64_comptime_drain: fn(child: ^X64ComptimeChild, errors: Bool) -> Bool {
         return false
     }
     ^appended: false
-    #Unsafe("os_read just wrote `moved` bytes past the scratch page's first page") {
+    #Unsafe("os_read_i64 just wrote `moved` bytes past the scratch page's first page") {
         appended = if errors { x64_comptime_take(child.scratch + 4096, moved, ^child.stderr) } else { x64_comptime_take(child.scratch + 4096, moved, ^child.stdout) }
     }
     if !appended {
@@ -407,16 +399,16 @@ x64_comptime_reap: fn(child: ^X64ComptimeChild, kill: Bool) {
     x64_comptime_close_fd(child.command)
     child.command = -1
     if kill {
-        #Unsafe("kills our own child") { ^_: os_syscall(62, child.pid, 9, 0, 0, 0, 0) }
+        // Kills our own child.
+        ^_: os_kill_i64(I64{child.pid}, I64{9})
     }
     // Drain stdout and stderr together via poll so a full stderr pipe cannot
     // block the child while we wait for stdout EOF.
     x64_comptime_settle(^child, wait: true)
     ^result: 0
     loop {
-        #Unsafe("wait4 writes the status word into our scratch page") {
-            result = os_syscall(61, child.pid, child.scratch + 80, 0, 0, 0, 0)
-        }
+        // wait4 writes the status word into our scratch page.
+        result = Int{os_wait4_i64(I64{child.pid}, I64{child.scratch + 80}, I64{0}, I64{0})}
         if result != -4 { break }
     }
     #Unsafe("wait4 wrote the status word") {
@@ -567,7 +559,7 @@ X64ComptimeCode: struct {
 
 x64_comptime_code: fn(exe: X64Executable, from: Int) -> X64ComptimeCode {
     parsed: loader_segments(x64_executable_header(exe), exe.tail, exe.tail_at, exe.tail_at + exe.tail.len())
-    ^code: X64ComptimeCode{segments: [X64Segment]{}, bytes: [U8]{}, high: from, failure: parsed.failure}
+    ^code: X64ComptimeCode{segments: [X64Segment]{}, bytes: [U8]{}, high: from, failure: parsed.failure.copy()}
     if parsed.failure != "" { return code }
     ^first: -1
     ^last: 0
@@ -834,3 +826,70 @@ x64_comptime_function_at: fn(functions: [X64ComptimeFunction], address: Int) -> 
     if low == 0 || address >= functions[low - 1].end { return None }
     Val(functions[low - 1].name)
 }
+
+// `jet dev`'s state pipe (JetCLI Host.jet jet_cli_dev_loop): the program it
+// starts holds the write end as descriptor 3 and reports its `#Persist`
+// cells there (JetRuntime DevState.jet). The stop pipe
+// (x64_dev_stop_pipe) with its read end non-blocking: reading it never
+// waits. Empty when the pipe can't be made.
+x64_dev_state_pipe: fn() -> [Int] {
+    ends: x64_dev_stop_pipe()
+    if ends.len() != 2 { return [Int]{} }
+    // fcntl F_SETFL makes our own read end non-blocking.
+    set: Int{os_fcntl_i64(I64{ends[0]}, I64{4}, I64{2048})}
+    if os_failed(set) {
+        loop fd in ends { x64_comptime_close_fd(fd) }
+        return [Int]{}
+    }
+    ends
+}
+
+// `jet dev`'s stop pipe: the program holds the read end as descriptor 4,
+// and closing the write end asks it to hand its `#Persist` cells back
+// (JetRuntime DevState.jet jet_rt_dev_state_watcher). [read end, write
+// end], both close-on-exec and above every descriptor a child is given.
+// Empty when the pipe can't be made.
+x64_dev_stop_pipe: fn() -> [Int] {
+    scratch: os_map(4096, OS_PROT_READ + OS_PROT_WRITE)
+    if os_failed(scratch) { return [Int]{} }
+    ^ends: [Int]{}
+    #Unsafe("the scratch page is this call's own, mapped above") {
+        ends = x64_comptime_pipe(scratch)
+    }
+    ^_: os_unmap(scratch, 4096)
+    ends
+}
+
+X64_DEV_STATE_BUFFER: 65536
+
+// Appends what the state pipe's read end `fd` (x64_dev_state_pipe) holds
+// now to `bytes`. False, and `fd` closed, once the pipe has ended: every
+// write end closed and every byte read.
+x64_dev_state_read: fn(fd: Int, bytes: ^[U8]) -> Bool {
+    buffer: os_map(X64_DEV_STATE_BUFFER, OS_PROT_READ + OS_PROT_WRITE)
+    if os_failed(buffer) { return true }
+    ^open: true
+    loop {
+        moved: Int{os_read_i64(I64{fd}, I64{buffer}, I64{X64_DEV_STATE_BUFFER})}
+        if moved == -4 { skip }
+        if moved == -11 { break }
+        if moved <= 0 {
+            open = false
+            break
+        }
+        ^appended: false
+        #Unsafe("os_read_i64 just wrote `moved` bytes into the buffer mapped above") {
+            appended = x64_comptime_take(buffer, moved, ^bytes)
+        }
+        if !appended {
+            open = false
+            break
+        }
+    }
+    ^_: os_unmap(buffer, X64_DEV_STATE_BUFFER)
+    if !open { x64_comptime_close_fd(fd) }
+    open
+}
+
+// Closes a state or stop pipe end this process holds.
+x64_dev_state_close: fn(fd: Int) { x64_comptime_close_fd(fd) }

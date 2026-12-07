@@ -1,0 +1,89 @@
+// Sorted merges hold one frontier item per source and hand out the least,
+// the earlier source winning ties. An unsorted source or a failing comparator
+// ends the stream with a stated `IterError`; nothing is re-sorted.
+use iter: core.collections.iter
+
+Tagged: struct {
+    key: Int,
+    from: String,
+}
+
+traced: fn(name: String, xs: [Int]) -> Iter<Int> {
+    xs.lazy().map(fn(x: Int) {
+        print("  pull {name} {x}")
+        x
+    })
+}
+
+by_key: fn(a: Tagged, b: Tagged) -> Ordering Err! { a.key <=> b.key }
+
+// Fails whenever 4 takes part in a comparison.
+no_fours: fn(a: Int, b: Int) -> Ordering Err! {
+    if a == 4 || b == 4 { return Err("cannot order 4") }
+    a <=> b
+}
+
+show: fn(label: String, items: ^^Stream<Int iter.IterError!>) {
+    ^parts: [String]{}
+    loop item in items {
+        if item == {
+            .Ok(value) -> parts.push("{value}")
+            .Err(fault) -> parts.push("<{fault}>")
+        }
+    }
+    print("{label}: {parts.join(" ")}")
+}
+
+run: fn() {
+    // One pull per source fills the frontier; after that only the source
+    // whose item was handed out is pulled, and only when the next item is
+    // demanded. Stopping after three items leaves the rest unread.
+    print("frontier trace:")
+    ^taken: 0
+    loop item in iter.merge_sorted(traced("L", [0, 2, 4, 6]), traced("R", [1, 3, 5])) {
+        value: item !! break
+        print("got {value}")
+        taken += 1
+        if taken == 3 { break }
+    }
+
+    // Equal keys keep source order: the left item goes first.
+    ^ties: [String]{}
+    left: [Tagged]{{key: 1, from: "L"}, {key: 2, from: "L"}}
+    right: [Tagged]{{key: 1, from: "R"}, {key: 2, from: "R"}}
+    loop item in iter.merge_sorted_by(left.lazy(), right.lazy(), by_key) {
+        tagged: item !! break
+        ties.push("{tagged.key}{tagged.from}")
+    }
+    print("ties: {ties.join(" ")}")
+
+    // k-way: one frontier per source, the lowest source index wins ties.
+    show("k-way", iter.merge_sorted_all([[1, 4, 7].lazy(), [2, 4, 5].lazy(), [0, 3, 4, 8].lazy()]))
+    ^kway_ties: [String]{}
+    sources: [
+        [Tagged]{{key: 1, from: "A"}, {key: 2, from: "A"}}.lazy(),
+        [Tagged]{{key: 1, from: "B"}}.lazy(),
+        [Tagged]{{key: 0, from: "C"}, {key: 1, from: "C"}}.lazy(),
+    ]
+    loop item in iter.merge_sorted_all_by(sources, by_key) {
+        tagged: item !! break
+        kway_ties.push("{tagged.key}{tagged.from}")
+    }
+    print("k-way ties: {kway_ties.join(" ")}")
+    show("one source", iter.merge_sorted_all([[1, 2].lazy()]))
+    show("no sources", iter.merge_sorted_all([Iter<Int>]{}))
+    show("empty sides", iter.merge_sorted([Int]{}.lazy(), [Int]{}.lazy()))
+
+    // Source 0 goes 5 -> 3 at its position 2: everything merged before the
+    // break is delivered, then the stream ends with the error.
+    show("unsorted", iter.merge_sorted([1, 5, 3, 7].lazy(), [2, 4].lazy()))
+    show("unsorted k-way", iter.merge_sorted_all([[1, 2].lazy(), [3, 0].lazy()]))
+
+    // The comparator fails while placing source 0's frontier item 4.
+    show("comparator", iter.merge_sorted_by([1, 4].lazy(), [2, 3].lazy(), no_fours))
+
+    // A checked stream drains to its successes or its first error.
+    words: iter.try_collect(iter.merge_sorted(["ant", "cat"].lazy(), ["bee"].lazy())) !! panic("sorted")
+    print("words: {words}")
+    if iter.try_collect(iter.merge_sorted([2, 1].lazy(), [Int]{}.lazy())) == .Err(fault) { print("first error: {fault}") }
+}

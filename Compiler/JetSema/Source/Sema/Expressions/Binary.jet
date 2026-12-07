@@ -298,7 +298,7 @@ sema_expr_check_binary_operands_marked: fn(type_delta: ^[InternerDelta], tables:
         // when the right one is no number name, so one operator adapts one side.
         right_number: sema_expr_number_operand_read(^type_delta, tables, right, checked_lhs.ty, false, program, environment, ^check)
         right_handled: right_number.handled
-        ^rhs_checked: right_number.value
+        ^rhs_checked: right_number.value.copy()
         if right_handled && rhs_checked == None { return None }
         rhs_expected_id: rhs_expected
         if !right_handled { rhs_checked = sema_expr_check_operand(^type_delta, tables, op, right, rhs_expected_id, program, environment, ^check) }
@@ -311,7 +311,7 @@ sema_expr_check_binary_operands_marked: fn(type_delta: ^[InternerDelta], tables:
             // The left operand is read again after the mark: its reads stay.
             if operand_fork != None { sema_ownership_fork_commit(^check.state) }
             operand_fork = None
-            checked_lhs = left_number.value ?? return None
+            checked_lhs = left_number.value.copy() ?? return None
         }
     }
     // A fractional literal before a Dyn, Complex, or Quaternion operand is a Float, not a Decimal.
@@ -324,8 +324,8 @@ sema_expr_check_binary_operands_marked: fn(type_delta: ^[InternerDelta], tables:
     // the lift below turns it into an optional comparison (#6122).
     if op == BinOp.Eq || op == BinOp.Ne {
         compared: if {
-            sema_expression_absent_none(program.registration_graph.interner.names, tables, check.tables_own, right) -> Val(checked_lhs.ty)
-            sema_expression_absent_none(program.registration_graph.interner.names, tables, check.tables_own, left) -> Val(checked_rhs.ty)
+            sema_expression_absent_none(program.registration_graph.interner.names, tables, check.tables_own, right) -> Val(checked_lhs.ty.copy())
+            sema_expression_absent_none(program.registration_graph.interner.names, tables, check.tables_own, left) -> Val(checked_rhs.ty.copy())
             else -> TypeID?{None}
         }
         if compared == .Val(value_ty) {
@@ -372,7 +372,7 @@ sema_expr_check_binary_operands_marked: fn(type_delta: ^[InternerDelta], tables:
     // `a.width + 16.0`, `a.right <= b.left`: layout values combine into
     // layout values and compare into a Constraint (E2932 across axes).
     layout: sema_expr_check_layout_binary(^type_delta, op, lhs, rhs, span, line, expected, program, environment, ^check)
-    if layout.handled { return layout.value }
+    if layout.handled { return layout.value.copy() }
     if sema_dyn_is_type(program.registration_graph.interner, type_delta, sema_expr_expected_type(^type_delta, lhs.ty, environment, program)) || sema_dyn_is_type(program.registration_graph.interner, type_delta, sema_expr_expected_type(^type_delta, rhs.ty, environment, program)) {
         if op == BinOp.And || op == BinOp.Or {
             check.diagnostics.push(sema_dyn_condition_error(span))
@@ -419,7 +419,7 @@ sema_expr_check_binary_operands_marked: fn(type_delta: ^[InternerDelta], tables:
     // `Int / Int` is the exact Fraction quotient; IR stops a zero divisor at
     // the operator (`Fraction.from_parts` names the same parts with no operator).
     if op == BinOp.Div && lhs.ty == TYPE_ID_INT && rhs.ty == TYPE_ID_INT {
-        value: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_FRACTION}), TExprKind.PreciseBuiltin{type_name: "Fraction", function: "quotient", args: [TExpr]{lhs, rhs}}, span)
+        value: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_FRACTION}), TExprKind.PreciseBuiltin{type_name: "Fraction", function: "quotient", args: [TExpr]{lhs.copy(), rhs.copy()}}, span)
         return sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
     }
     // E2512: `Matrix * Matrix` matches the left column measure against the
@@ -434,7 +434,7 @@ sema_expr_check_binary_operands_marked: fn(type_delta: ^[InternerDelta], tables:
         }
         product_type: sema_expr_matrix_product_type(program.registration_graph.interner, ^type_delta, lhs.ty, rhs.ty)
         if !type_is_none(product_type) {
-            product: sema_call_core_source(^type_delta, "core.compute", "matmul", [TExpr]{lhs, rhs}, product_type, false, span, program, environment, ^check) ?? return None
+            product: sema_call_core_source(^type_delta, "core.compute", "matmul", [TExpr]{lhs.copy(), rhs.copy()}, product_type, false, span, program, environment, ^check) ?? return None
             return sema_expr_expected_owned(^type_delta, product, expected, environment, program, ^check.diagnostics)
         }
     }
@@ -448,7 +448,7 @@ sema_expr_check_binary_operands_marked: fn(type_delta: ^[InternerDelta], tables:
             }
             if operand.ty == TYPE_ID_FLOAT {
                 zero: sema_node(program.registration_graph.interner, ^check.context, TYPE_ID_FLOAT, NodeKind.FloatLit{value: 0.0}, span)
-                operand = sema_expression_measurement_source_call(^type_delta, "MeasurementNew", [TExpr]{operand, zero}, measured_type, span, program, environment, ^check) ?? return None
+                operand = sema_expression_measurement_source_call(^type_delta, "MeasurementNew", [TExpr]{operand.copy(), zero}, measured_type, span, program, environment, ^check) ?? return None
             }
             if !type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, operand.ty), types_syntax(program.registration_graph.interner, type_delta, measured_type)) {
                 ^_: sema_expr_binary_type(program.registration_graph.interner, ^type_delta, op, lhs.ty, rhs.ty, span, ^check.diagnostics)
@@ -539,7 +539,7 @@ sema_expr_check_binary_operands_marked: fn(type_delta: ^[InternerDelta], tables:
         return None
     }
     endian_binary: sema_expr_endian_binary(^type_delta, tables, op, left, right, lhs, rhs, span, expected, program, environment, ^check)
-    if endian_binary.handled { return endian_binary.value }
+    if endian_binary.handled { return endian_binary.value.copy() }
     // An exact number (`Decimal`, `Fraction`, `Complex`, `Quaternion`) mixed
     // with a plain operand or a different precise type takes the precise route
     // below, which lifts integers/Complex into the wider exact carrier.

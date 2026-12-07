@@ -63,15 +63,35 @@ JobError: struct {
     /// Builds a two-audience job failure from any `Display` + `Debug` error:
     /// `reason` (exposed on `JobQueueReceipt.error_reason` and `JobQueueEvent.reason`)
     /// carries only `"{error}"` (`Display`), while `detail` carries `"{error:Debug}"` (`Debug`) for operators.
+    ///
+    /// ```jet
+    /// cause: JobError{type_id: "store.Write", reason: "disk full", detail: None}
+    /// failure: JobError.from_error("app.Upload", cause)
+    /// failure.reason // => Background job failed.
+    /// failure.detail ?? "" // => job error [store.Write]: disk full
+    /// ```
     from_error: fn<E: [Display, Debug]>(type_id: String, error: E) -> JobError {
         JobError{type_id: type_id.copy(), reason: "{error}", detail: Val("{error:Debug}")}
     }
 
     impl Display {
+        /// The caller-facing sentence; the reason stays in the operator text.
+        ///
+        /// ```jet
+        /// failure: JobError{type_id: "app.Upload", reason: "disk full", detail: None}
+        /// shown: "{failure}"
+        /// shown // => Background job failed.
+        /// ```
         display: fn(self) -> String { "Background job failed." }
     }
 
     impl Debug {
+        /// The type, reason and any detail, for operators.
+        ///
+        /// ```jet
+        /// failure: JobError{type_id: "app.Upload", reason: "disk full", detail: Val("ENOSPC")}
+        /// failure.debug() // => job error [app.Upload]: disk full (ENOSPC)
+        /// ```
         debug: fn(self) -> String {
             if self.detail == .Val(op) && op != "" { return "job error [{self.type_id}]: {self.reason} ({op})" }
             "job error [{self.type_id}]: {self.reason}"
@@ -148,9 +168,9 @@ JobQueueStatus: struct {
 // enqueue/delay/receipt/inspect/events/claim/heartbeat/acknowledge/fail/cancel/
 // dead_letter/recover_expired/status/pause/resume/wait/prune methods retain
 // ServiceError failures; mutation is committed by the provider before return.
-// The queue binds to the package endpoint, whose private authority file sits
-// beside the database (`<database>.authority`), so every run of the package
-// reaches the same rows.
+// The queue binds to the package endpoint, whose private key file sits
+// beside the database (`<database>.key`), so every run of the package
+// reaches the same rows; the endpoint's authority is the key's public id.
 queue: fn() -[DB, Env, FS, Rand, Time, State.Replace]> JobQueue ServiceError! {
     name: "default"
     queue_validate_text(name, "job queue", 256, false) !! return Err(err)
@@ -161,7 +181,7 @@ queue: fn() -[DB, Env, FS, Rand, Time, State.Replace]> JobQueue ServiceError! {
         }
     }
     files_rt.create_dir_all_raw(files.dirname(path)) !! return Err(queue_mkdir_error(err))
-    endpoint: core.service.__active_endpoint("{path}.authority") !! return Err(err)
+    endpoint: core.service.__active_endpoint("{path}.key") !! return Err(err)
     service.__authority_validate(endpoint) !! return Err(err)
     authority: core.service.__endpoint_authority(endpoint)
     ^driver: db.__driver_open(path) ?? return Err(queue_unavailable("queue SQLite open failed"))
@@ -284,14 +304,14 @@ JobQueue: struct {
         service.__authority_validate(self.endpoint) !! return Err(err)
         committed: queue_claim_transaction(self, worker, limit) !! return Err(err)
         queue_publish_transitions(committed.observations)
-        Ok(committed.claims)
+        Ok(committed.claims.copy())
     }
 
     heartbeat: fn(self, claim: JobQueueClaim) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
         service.__authority_validate(self.endpoint) !! return Err(err)
         committed: queue_heartbeat_transaction(self, claim) !! return Err(err)
         queue_publish_optional_transition(committed.observation)
-        Ok(committed.receipt)
+        Ok(committed.receipt.copy())
     }
 
     acknowledge: fn(self, claim: JobQueueClaim, result: JobResult) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
@@ -299,7 +319,7 @@ JobQueue: struct {
         service.__authority_validate(self.endpoint) !! return Err(err)
         committed: queue_acknowledge_transaction(self, claim, result) !! return Err(err)
         queue_publish_optional_transition(committed.observation)
-        Ok(committed.receipt)
+        Ok(committed.receipt.copy())
     }
 
     fail: fn(self, claim: JobQueueClaim, failure: JobError) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
@@ -307,7 +327,7 @@ JobQueue: struct {
         service.__authority_validate(self.endpoint) !! return Err(err)
         committed: queue_fail_transaction(self, claim, failure) !! return Err(err)
         queue_publish_optional_transition(committed.observation)
-        Ok(committed.receipt)
+        Ok(committed.receipt.copy())
     }
 
     /// Records a job failure from any `Display` + `Debug` error: caller-facing receipt
@@ -321,7 +341,7 @@ JobQueue: struct {
     /// carrying `"{error:Debug}"` (`Debug`) for operators.
     fail_with_error_logged: fn<E: [Display, Debug]>(self, claim: JobQueueClaim, type_id: String, error: E) -[DB, Log, Time, State.Replace]> JobQueueReceipt ServiceError! {
         failure: JobError.from_error(type_id, error)
-        detail_text: failure.detail ?? ""
+        detail_text: failure.detail.copy() ?? ""
         log.error_fields(
             "job execution failed",
             [log.LogField]{
@@ -341,7 +361,7 @@ JobQueue: struct {
         service.__authority_validate(self.endpoint) !! return Err(err)
         committed: queue_cancel_transaction(self, id, reason, lease_token) !! return Err(err)
         queue_publish_optional_transition(committed.observation)
-        Ok(committed.receipt)
+        Ok(committed.receipt.copy())
     }
 
     dead_letter: fn(self, id: String, reason: String, lease_token: String?{None}) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
@@ -350,7 +370,7 @@ JobQueue: struct {
         service.__authority_validate(self.endpoint) !! return Err(err)
         committed: queue_dead_letter_transaction(self, id, reason, lease_token) !! return Err(err)
         queue_publish_optional_transition(committed.observation)
-        Ok(committed.receipt)
+        Ok(committed.receipt.copy())
     }
 
     recover_expired: fn(self) -[DB, Time, State.Replace]> ServiceError! {
@@ -659,7 +679,7 @@ priv queue_json_text: fn(value: String) -> String {
 }
 
 priv queue_json_optional: fn(value: String?) -> String {
-    if value == .Val(text) { return queue_json_text(text) }
+    if value == .Val(text_value) { return queue_json_text(text_value) }
     "null"
 }
 
@@ -722,7 +742,7 @@ priv queue_publish_status: fn(status: JobQueueStatus) -[DB, Time]> {
 #Test("committed queue transition projection preserves the exact inspector event text") {
     observation: QueueTransition{
         event: "start",
-        authority: "sa-test",
+        authority: "0123456789abcdef0123456789abcdef",
         queue: "default",
         job_type: "process",
         job_id: "jq-test",
@@ -735,15 +755,27 @@ priv queue_publish_status: fn(status: JobQueueStatus) -[DB, Time]> {
         worker: Val("worker"),
         request_id: None,
     }
-    assert_eq(queue_transition_fields(observation), "{{\"event\":\"start\",\"state\":\"started\",\"job_id\":\"jq-test\",\"name\":\"process\",\"queue\":\"default\",\"attempts\":1,\"duration_ms\":null,\"worker\":\"worker\",\"request_id\":null,\"failure\":null,\"reason\":\"claimed\",\"sequence\":2,\"authority\":\"sa-test\",\"labels\":{{}}}}")
+    assert_eq(queue_transition_fields(observation), "{{\"event\":\"start\",\"state\":\"started\",\"job_id\":\"jq-test\",\"name\":\"process\",\"queue\":\"default\",\"attempts\":1,\"duration_ms\":null,\"worker\":\"worker\",\"request_id\":null,\"failure\":null,\"reason\":\"claimed\",\"sequence\":2,\"authority\":\"0123456789abcdef0123456789abcdef\",\"labels\":{{}}}}")
 }
 
 // Pure state policy belongs in Jet. The provider owns atomic transitions, not
 // an independently mutable copy of a queue's records.
+/// True for a state no transition leaves: completed, failed, dead-lettered or canceled.
+///
+/// ```jet
+/// is_terminal(JobQueueState.Completed) // => true
+/// is_terminal(JobQueueState.Retrying) // => false
+/// ```
 is_terminal: fn(state: JobQueueState) -> Bool {
     state == JobQueueState.Completed || state == JobQueueState.Failed || state == JobQueueState.DeadLettered || state == JobQueueState.Canceled
 }
 
+/// True for the canceled state.
+///
+/// ```jet
+/// is_canceled(JobQueueState.Canceled) // => true
+/// is_canceled(JobQueueState.Failed) // => false
+/// ```
 is_canceled: fn(state: JobQueueState) -> Bool { state == JobQueueState.Canceled }
 
 // The durable queue keeps its SQLite bindings and row projections in this
@@ -890,8 +922,11 @@ priv queue_row_optional_blob: fn(row: [String:DBValue], name: String) -> [U8]? S
 
 priv queue_row_bool: fn(row: [String:DBValue], name: String) -> Bool ServiceError! {
     value: queue_row_int(row, name) !! return Err(err)
-    if value == 0 { return Ok(false) }
-    if value == 1 { return Ok(true) }
+    if value == {
+        0 -> return Ok(false)
+        1 -> return Ok(true)
+        else -> {}
+    }
     Err(queue_unavailable("queue column `{name}` is not a boolean integer"))
 }
 
@@ -1138,7 +1173,7 @@ priv queue_id: fn(authority: String, name: String, sequence: Int, job_type: Stri
     "jq-{crypto.sha256(input).hex()}"
 }
 
-priv queue_signature: fn(key: [U8], authority: String, id: String, name: String, job_type: String, sequence: Int, due: Int, payload: [U8]) -> String {
+priv queue_signature: fn(authority: String, id: String, name: String, job_type: String, sequence: Int, due: Int, payload: [U8]) -> String ServiceError! {
     ^input: [U8]{}
     queue_frame(^input, "jet-job-queue-v1".bytes())
     queue_frame(^input, authority.bytes())
@@ -1148,14 +1183,14 @@ priv queue_signature: fn(key: [U8], authority: String, id: String, name: String,
     queue_frame(^input, "{sequence}".bytes())
     queue_frame(^input, "{due}".bytes())
     queue_frame(^input, crypto.sha256(payload).bytes)
-    bytes: crypto.hmac_sha256(key, input)
+    bytes: service.__authority_mac(authority, input)!
     alphabet: "0123456789abcdef".bytes()
     ^out: [U8]{}
     loop byte in bytes {
         out.push(alphabet[Int{byte} /% 16])
         out.push(alphabet[Int{byte} % 16])
     }
-    String.from_bytes(out) !! panic("queue hexadecimal signature must be UTF-8")
+    Ok(String.from_bytes(out) !! panic("queue hexadecimal signature must be UTF-8"))
 }
 
 priv queue_sql_error: fn(operation: String, detail: ServiceError) -> ServiceError {
@@ -1475,8 +1510,7 @@ priv queue_enqueue_on_driver: fn(driver: ^db.DBDriver, authority: String, name: 
         }
         next_sequence += 1
         id: queue_id(authority, name, sequence, request.job_type, request.payload.bytes)
-        signing_key: service.__authority_signing_key(authority) !! return Err(err)
-        signature: queue_signature(signing_key, authority, id, name, request.job_type, sequence, due, request.payload.bytes)
+        signature: queue_signature(authority, id, name, request.job_type, sequence, due, request.payload.bytes) !! return Err(err)
         record: StoredJob{
             id: id,
             authority: authority.copy(),
@@ -1512,12 +1546,12 @@ priv queue_enqueue_on_driver: fn(driver: ^db.DBDriver, authority: String, name: 
             ^driver,
             "INSERT INTO jet_job_queue_jobs (id, authority, queue, job_type, payload_type, payload, payload_public, idempotency_key, request_id, sequence, state, due_at_ms, accepted_at_ms, started_at_ms, finished_at_ms, attempts, lease_owner, lease_token, lease_until_ms, result_type, result, result_public, error_type, error_reason, error_detail, retry_at_ms, updated_at_ms, signature, event_sequence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [DBValue]{
-                .Text(record.id),
-                .Text(record.authority),
-                .Text(record.queue),
-                .Text(record.job_type),
-                .Text(record.payload_type),
-                .Blob(record.payload),
+                .Text(record.id.copy()),
+                .Text(record.authority.copy()),
+                .Text(record.queue.copy()),
+                .Text(record.job_type.copy()),
+                .Text(record.payload_type.copy()),
+                .Blob(record.payload.copy()),
                 .Int(if record.payload_public { 1 } else { 0 }),
                 queue_text_binding(record.idempotency_key),
                 queue_text_binding(record.request_id),
@@ -1539,7 +1573,7 @@ priv queue_enqueue_on_driver: fn(driver: ^db.DBDriver, authority: String, name: 
                 .Null,
                 .Null,
                 .Int(record.updated_at_ms),
-                .Text(record.signature),
+                .Text(record.signature.copy()),
                 .Int(1),
             },
             "enqueue",
@@ -2003,7 +2037,7 @@ priv queue_events_on_driver: fn(driver: ^db.DBDriver, authority: String, name: S
     rows: queue_query(
         ^driver,
         "SELECT event_sequence, state, attempts, timestamp_ms, reason, duration_ms, worker FROM jet_job_queue_events WHERE authority = ? AND queue = ? AND job_id = ? ORDER BY event_sequence",
-        [DBValue]{.Text(authority.copy()), .Text(name.copy()), .Text(record.id)},
+        [DBValue]{.Text(authority.copy()), .Text(name.copy()), .Text(record.id.copy())},
         "events",
     ) !! return Err(err)
     ^events: [JobQueueEvent]{}
@@ -2146,7 +2180,7 @@ priv queue_claim_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
         claims.push(
             JobQueueClaim{
                 receipt: queue_receipt(record, false),
-                payload: JobPayload{type_id: record.payload_type, bytes: record.payload, publish: record.payload_public},
+                payload: JobPayload{type_id: record.payload_type.copy(), bytes: record.payload.copy(), publish: record.payload_public},
                 worker: worker.copy(),
                 lease_token: token,
                 lease_until_ms: until,
@@ -2185,7 +2219,9 @@ priv queue_claim_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
 
 #Test("described job failures keep public text on receipts and events while preserving operator detail and cause chain") {
     ^driver: db.__driver_open(":memory:") ?? panic("open memory db")
-    authority: "sa-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    dir: files.mkdtemp("jet-jobs-described-failure") !! panic("temp: {err:Debug}")
+    endpoint: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("endpoint: {err:Debug}")
+    authority: core.service.__endpoint_authority(endpoint)
     queue_name: "sync"
     queue_initialize_on_driver(driver, authority, queue_name, 16) !! panic("init: {err:Debug}")
     payload: JobPayload{type_id: "String", bytes: [U8]{1, 2, 3}, publish: false}
@@ -2223,4 +2259,5 @@ priv queue_claim_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
     assert(op_detail.contains(secret_sql))
     assert(op_detail.contains("caused by:"))
     assert(op_detail.contains(secret_path))
+    files.remove_all(dir) !! ()
 }

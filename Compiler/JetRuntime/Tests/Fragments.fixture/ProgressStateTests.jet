@@ -1,4 +1,5 @@
-// Link beside real runtime; stderr must be redirected or machine output=1.
+// Link beside real runtime; stderr must not be a terminal (redirected, or
+// machine output=1), so no frame is ever drawn in place.
 progress_fixture_render: fn(description: I64, template: I64, count: I64, total: I64, elapsed: Float, color: Bool, expected: I64) -> Bool {
     text: progress_render(description, template, count, total, elapsed, color)
     same: jet_rt_string_eq(text, expected)
@@ -7,7 +8,7 @@ progress_fixture_render: fn(description: I64, template: I64, count: I64, total: 
 }
 
 #Export(c) jet_rt_progress_state_fixture: fn() -> I64 {
-    if progress_enabled() { return I64{1} }
+    if ((progress_mode() & PROGRESS_MODE_TERMINAL) != I64{0}) { return I64{1} }
     if !progress_fixture_render(
         rt_static_text("work"),
         rt_static_text(""),
@@ -44,14 +45,18 @@ progress_fixture_render: fn(description: I64, template: I64, count: I64, total: 
     if !correct { return I64{5} }
     state: jet_rt_progress_state_new(rt_static_text("work"), rt_static_text("{{count}}"), I64{2})
     jet_rt_progress_state_advance(state)
-    if (rt_text_word(state + PROGRESS_STATE_COUNT) != I64{1} || rt_text_word(state + PROGRESS_STATE_DISPLAYED) != I64{1} || rt_text_word(state + PROGRESS_STATE_FINISHED) != I64{0}) {
+    if (rt_text_word(state + PROGRESS_STATE_COUNT) != I64{1} || rt_text_word(state + PROGRESS_STATE_DISPLAYED) != I64{0} || rt_text_word(state + PROGRESS_STATE_FINISHED) != I64{0}) {
         return I64{6}
     }
+    // The count follows every advance past the total, which only estimates
+    // the work, and reaching or passing it never ends the traversal.
     jet_rt_progress_state_advance(state)
     jet_rt_progress_state_advance(state)
-    if (rt_text_word(state + PROGRESS_STATE_COUNT) != I64{2} || rt_text_word(state + PROGRESS_STATE_FINISHED) != I64{1}) {
+    if (rt_text_word(state + PROGRESS_STATE_COUNT) != I64{3} || rt_text_word(state + PROGRESS_STATE_FINISHED) != I64{0}) {
         return I64{7}
     }
+    jet_rt_progress_state_finish(state)
+    if (rt_text_word(state + PROGRESS_STATE_FINISHED) != I64{1}) { return I64{13} }
     jet_rt_progress_state_finish(state)
     jet_rt_progress_state_drop(state)
     unknown: jet_rt_progress_state_new(rt_static_text(""), rt_static_text(""), I64{-1})

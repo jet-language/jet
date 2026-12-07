@@ -10,11 +10,7 @@ use {
 }
 
 // `jet run <entry> -- <name> <job-args>`.
-cli_run_project_job: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed, roots: HangarRoots, project_dir: String, entry: String, job: String) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
-    cli_run_project_job_with_mode(verification, ^cache, theme, parsed, roots, project_dir, entry, job, false, false)
-}
-
-cli_run_project_job_with_mode: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed, roots: HangarRoots, project_dir: String, entry: String, job: String, clean: Bool, silent: Bool) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
+cli_run_project_job: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed, roots: HangarRoots, project_dir: String, entry: String, job: String, *, clean: Bool{false}, silent: Bool{false}) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     registry: cli_checked_project_job_registry(entry) !! {
         loop diagnostic in err.diagnostics {
             theme.error_coded(diagnostic.code, diagnostic.what, diagnostic.why, diagnostic.fix)
@@ -71,7 +67,7 @@ cli_run_project_job_leaf: fn(verification: StoreVerification, cache: ^WorkspaceD
     has_env: files.is_file(EnvFile.path_in(project_dir))
     ^plan: RunPlan.empty(cli_current_dir(), cli_builtin_table())
     if has_env {
-        plan = cli_load_project_plan_with_selections(^cache, theme, parsed.flags.preset, parsed.flags.environment) !! return cli_exit_for(theme, err)
+        plan = cli_load_project_plan(^cache, theme, requested_preset: parsed.flags.preset, requested_environment: parsed.flags.environment) !! return cli_exit_for(theme, err)
     }
     cli_apply_locked_channels(theme, project_dir, ^plan.table, parsed.flags) !! return cli_exit_for(theme, err)
     loop raw in metadata.packages {
@@ -85,7 +81,7 @@ cli_run_project_job_leaf: fn(verification: StoreVerification, cache: ^WorkspaceD
         }
         if !known { plan.refs.push(spec) }
     }
-    if trust_gate_with_environment(theme, trust_store_path(), project_dir, plan.refs, plan.table, plan.secrets, plan.environment, parsed.flags.trust) == .Val(code) {
+    if trust_gate_environment(theme, trust_store_path(), project_dir, plan.refs, plan.table, plan.secrets, plan.environment, parsed.flags.trust) == .Val(code) {
         return code
     }
     cli_validate_declared_secrets(theme, project_dir, plan.secrets, plan.environment.active_environment) !! return cli_exit_for(theme, err)
@@ -131,7 +127,7 @@ cli_run_project_job_leaf: fn(verification: StoreVerification, cache: ^WorkspaceD
             return EXIT_USAGE
         }
         jet_binary = compiler.program
-        environment_hash: cli_task_environment_hash_with_env(plan.refs, plan.table, plan.secrets, plan.environment, env)
+        environment_hash: cli_task_environment_hash(plan.refs, plan.table, plan.secrets, plan.environment, env.vars)
         key: cli_task_cache_key(project_dir, entry, job, compiler.build, metadata, task_args, plan.refs, plan.table, environment_hash) !! {
             theme.error_coded("E1330", "job `{job}` has invalid cache inputs or outputs", err.message(), "use existing project-relative input and output paths.")
             return EXIT_USAGE
@@ -154,7 +150,7 @@ cli_run_project_job_leaf: fn(verification: StoreVerification, cache: ^WorkspaceD
         // A strict cache key must describe the complete job environment, so
         // cached jobs run in the clean composed environment whose values are
         // in the key rather than inheriting host variables.
-        code = cli_run_job_with_access_trace(^env, argv, project_dir, true, silent, trace_path) !! {
+        code = cli_run_job_traced(^env, argv, project_dir, true, silent, trace_path) !! {
             theme.error_coded("E1330", "job `{job}` cannot prove strict cache access", err.message(), "run the cached job on a host with file-access tracing, or use `cache: .Uncached`.")
             return EXIT_USAGE
         }

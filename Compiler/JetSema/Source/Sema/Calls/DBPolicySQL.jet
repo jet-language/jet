@@ -570,11 +570,11 @@ sema_policy_eval_expr: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr:
         if cond_val.kind == POLICY_SYM_BOOL {
             if cond_val.flag {
                 block: sema_policy_eval_stmts(^type_delta, tables, then_body, ^env, ^state, depth, program, environment, ^check)
-                if block.returned { return block.value }
+                if block.returned { return block.value.copy() }
                 return sema_policy_eval_expr(^type_delta, tables, then_val, ^env, ^state, depth, program, environment, ^check)
             } else {
                 block: sema_policy_eval_stmts(^type_delta, tables, else_body, ^env, ^state, depth, program, environment, ^check)
-                if block.returned { return block.value }
+                if block.returned { return block.value.copy() }
                 return sema_policy_eval_expr(^type_delta, tables, else_val, ^env, ^state, depth, program, environment, ^check)
             }
         }
@@ -647,7 +647,7 @@ sema_policy_eval_call_func: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     }
     result: sema_policy_eval_stmts(^type_delta, tables, func.body, ^inner_env, ^state, depth, program, environment, ^check)
     if sema_policy_fallible(func.return_type) { return sema_policy_success(result.value) }
-    result.value
+    result.value.copy()
 }
 
 // Whether a function's declared return is fallible (`T E!`).
@@ -933,13 +933,13 @@ sema_policy_eval_stmts: fn(type_delta: ^[InternerDelta], tables: ASTTables, stmt
             if subj.kind == POLICY_SYM_WHO {
                 res: sema_policy_eval_who_switch(^type_delta, tables, arms, ast_list_owned(else_body), ^env, ^state, depth, program, environment, ^check)
                 if res.returned { return res }
-                last = res.value
+                last = res.value.copy()
                 skip
             }
             if subj.kind == POLICY_SYM_LOOKUP {
                 res: sema_policy_eval_lookup_switch(^type_delta, tables, subj.lookup_index, arms, ^env, ^state, depth, program, environment, ^check)
                 if res.returned { return res }
-                last = res.value
+                last = res.value.copy()
                 skip
             }
             if subj.kind == POLICY_SYM_BOOL && subj.flag {
@@ -950,7 +950,7 @@ sema_policy_eval_stmts: fn(type_delta: ^[InternerDelta], tables: ASTTables, stmt
                         if cond_val.flag {
                             res: sema_policy_eval_stmts(^type_delta, tables, arm.body, ^env, ^state, depth, program, environment, ^check)
                             if res.returned { return res }
-                            last = res.value
+                            last = res.value.copy()
                             matched = true
                             break
                         }
@@ -962,7 +962,7 @@ sema_policy_eval_stmts: fn(type_delta: ^[InternerDelta], tables: ASTTables, stmt
                 if !matched && else_body == .Val(body) {
                     res: sema_policy_eval_stmts(^type_delta, tables, body.copy(), ^env, ^state, depth, program, environment, ^check)
                     if res.returned { return res }
-                    last = res.value
+                    last = res.value.copy()
                 }
                 skip
             }
@@ -1018,7 +1018,7 @@ sema_db_policy_plan: fn(type_delta: ^[InternerDelta], tables: ASTTables, policy_
         policy_name = "{sema_name_text(program, check.context, name)}"
         func: sema_db_policy_find_func(sema_name_text(program, check.context, name), "", program, environment, check) ?? return SemaDBPolicyPlan{policy_name: policy_name, join_spec: "per_row\tpolicy function `{sema_name_text(program, check.context, name)}` is not visible as source"}
         loop param in func.params { params.push("{sema_name_text(program, check.context, param.name)}") }
-        body = func.body
+        body = func.body.copy()
     } else if ast_over_expr_kind(tables, check.tables_own, policy_arg) == .Field && ast_over_expr_kind(tables, check.tables_own, ast_over_expr_field(tables, check.tables_own, policy_arg).base) == .Ident {
         field_view: ast_over_expr_field(tables, check.tables_own, policy_arg)
         name: field_view.member
@@ -1026,7 +1026,7 @@ sema_db_policy_plan: fn(type_delta: ^[InternerDelta], tables: ASTTables, policy_
         policy_name = "{sema_name_text(program, check.context, alias)}.{sema_name_text(program, check.context, name)}"
         func: sema_db_policy_find_func(sema_name_text(program, check.context, name), sema_name_text(program, check.context, alias), program, environment, check) ?? return SemaDBPolicyPlan{policy_name: policy_name, join_spec: "per_row\tpolicy function `{sema_name_text(program, check.context, alias)}.{sema_name_text(program, check.context, name)}` is not visible as source"}
         loop param in func.params { params.push("{sema_name_text(program, check.context, param.name)}") }
-        body = func.body
+        body = func.body.copy()
     } else if ast_over_expr_kind(tables, check.tables_own, policy_arg) == .Lambda {
         lambda_view: ast_over_expr_lambda(tables, check.tables_own, policy_arg)
         lambda: lambda_view.lambda

@@ -21,8 +21,9 @@ typedef struct {
     int64_t *in; int64_t out, err; int64_t *timeout, *output, *cpu, *memory, *files;
     int64_t detached; Policy *terminal; JetString *wire; void *directories; int64_t parent_death; Words *cpu_affinity; int64_t io_class, io_level, memory_scope, memory_scope_bytes, keep_refusal;
     JetString cwd_text, wire_text;
+    int64_t isolate; List *binds; int64_t memory_scope_high, memory_scope_swap;
 } Spec;
-_Static_assert(sizeof(Spec)==240 && offsetof(Spec,terminal)==112 && offsetof(Spec,wire)==120 && offsetof(Spec,directories)==128 && offsetof(Spec,parent_death)==136 && offsetof(Spec,cpu_affinity)==144 && offsetof(Spec,io_class)==152 && offsetof(Spec,io_level)==160 && offsetof(Spec,memory_scope)==168 && offsetof(Spec,memory_scope_bytes)==176 && offsetof(Spec,keep_refusal)==184 && offsetof(Spec,cwd_text)==192 && offsetof(Spec,wire_text)==216, "native Spec240");
+_Static_assert(sizeof(Spec)==272 && offsetof(Spec,terminal)==112 && offsetof(Spec,wire)==120 && offsetof(Spec,directories)==128 && offsetof(Spec,parent_death)==136 && offsetof(Spec,cpu_affinity)==144 && offsetof(Spec,io_class)==152 && offsetof(Spec,io_level)==160 && offsetof(Spec,memory_scope)==168 && offsetof(Spec,memory_scope_bytes)==176 && offsetof(Spec,keep_refusal)==184 && offsetof(Spec,cwd_text)==192 && offsetof(Spec,wire_text)==216 && offsetof(Spec,isolate)==240 && offsetof(Spec,binds)==248 && offsetof(Spec,memory_scope_high)==256 && offsetof(Spec,memory_scope_swap)==264, "native Spec272");
 _Static_assert(sizeof(Row)==48, "env row");
 _Static_assert(sizeof(List)==24 && sizeof(Policy)==24, "canonical nested carriers");
 extern void jet_rt_alloc_init(void);
@@ -59,7 +60,9 @@ extern Spec *jet_process_spec_cpu_time_limit(Spec *,int64_t);
 extern Spec *jet_process_spec_cpu_affinity(Spec *,const int64_t *,int64_t);
 extern Spec *jet_process_spec_io_priority(Spec *,int64_t);
 extern Spec *jet_process_spec_io_idle(Spec *);
-extern Spec *jet_process_spec_memory_scope(Spec *,int64_t);
+extern Spec *jet_process_spec_memory_scope(Spec *,int64_t,bool,int64_t,int64_t);
+extern Spec *jet_process_spec_isolate(Spec *,bool,bool);
+extern Spec *jet_process_spec_bind(Spec *,const JetString *,const JetString *);
 extern Spec *jet_process_spec_terminal(Spec *);
 extern Spec *jet_process_spec_terminal_with_policy(Spec *,const Policy *);
 static struct { void *p; int64_t bytes,align; unsigned frees; } watched[256];
@@ -74,17 +77,14 @@ static void observe_free(void *p,int64_t bytes,int64_t align) {
         assert(++watched[i].frees==1);
     }
 }
-// A block watched again before it is freed is another owner of the same
-// refcounted text: it stays one entry that must be freed exactly once.
+// Every block has one owner (a String value's clone copies its bytes), so
+// no block is watched twice.
 static void watch(void *p,int64_t bytes,int64_t align) {
     assert(count<256);
-    for(size_t i=0;i<count;++i) if(watched[i].p==p) { assert(!watched[i].frees && bytes==watched[i].bytes && align==watched[i].align); return; }
+    for(size_t i=0;i<count;++i) assert(watched[i].p!=p);
     watched[count].p=p; watched[count].bytes=bytes; watched[count].align=align; watched[count++].frees=0;
 }
-// Heap text is [count][data,len,cap,cache,hi,lo][buffer]; the owner count is the word before.
-static int64_t owners(Text *t) { return *(int64_t *)((char *)t-8)&INT64_C(0x3fffffffffffffff); }
-// A text whose first byte differs from v's: values share their owner's bytes,
-// so a differing field is a different text, never a write through a shared one.
+// A text whose first byte differs from v's, to stand in for a field's value.
 static Text *flipped(const JetString *v) {
     char raw[64]; int64_t n=jet_string_len(v); assert(n>0 && n<=64);
     memcpy(raw,jet_string_data(v),(size_t)n); raw[0]^=1;
@@ -109,11 +109,15 @@ static void watch_spec(Spec *s) {
     if(s->terminal) watch(s->terminal,24,8);
     if(s->wire) jet_string_watch_blocks(s->wire,watch);
     if(s->cpu_affinity) { watch(s->cpu_affinity,24,8); if(s->cpu_affinity->capacity) watch(s->cpu_affinity->data,s->cpu_affinity->capacity*8,8); }
+    if(s->binds) watch_list(s->binds);
 }
 static void done(void) { assert(intercepted>0); for(size_t i=0;i<count;++i) assert(watched[i].frees==1); count=0; }
 static Text *text(const char *s) { return jet_rt_string_from_static(s,(int64_t)strlen(s)); }
 static bool value_bytes(const JetString *v,const void *s,size_t n) { return jet_string_len(v)==(int64_t)n && memcmp(jet_string_data(v),s,n)==0; }
 static bool value_is(const JetString *v,const char *s) { return value_bytes(v,s,strlen(s)); }
+// A spec field holds its own copy of a long text: an owned value whose owner
+// is not the caller's text `t`.
+static bool copied(const JetString *v,const Text *t,const char *s) { return jet_string_is_owned(v) && jet_string_owner(v)!=(uintptr_t)t && value_is(v,s); }
 // The render is a String value the caller owns.
 static void shows(const Spec *s,const char *expected) {
     JetString v=jet_rt_handle_show_process_spec(s);
@@ -128,6 +132,7 @@ static void defaults(Spec *s) {
     assert(s->cmd->len==0 && !s->cwd && !s->env_clear && s->env_set->len==0 && s->env_remove->len==0);
     assert(!s->in && s->out==2 && s->err==2 && !s->timeout && *s->output==67108864);
     assert(!s->cpu && !s->memory && !s->files && !s->detached && !s->terminal && !s->wire && !s->cpu_affinity && !s->io_class && !s->io_level && !s->memory_scope && !s->memory_scope_bytes);
+    assert(!s->isolate && !s->binds && !s->memory_scope_high && !s->memory_scope_swap);
     assert((const void *)jet_rt_handle_field_process_spec_env_clear(s)==(const void *)&s->env_clear);
     assert((const void *)jet_rt_handle_field_process_spec_detached(s)==(const void *)&s->detached);
     assert(!*jet_rt_handle_field_process_spec_env_clear(s) && !*jet_rt_handle_field_process_spec_detached(s));
@@ -135,19 +140,20 @@ static void defaults(Spec *s) {
 static void clone_cases(void) {
     Spec *a=jet_std_process_cmd(NULL,0); defaults(a);
     shows(a,"ProcessSpec([])");
-    // The cwd, an env value and the wire are long enough to share their owner.
+    // The cwd, an env value and the wire are too long to copy inline.
     static const char CWD[]="/secret/workspace/for/the/process/witness", VALUE[]="credential-value-long-enough-to-be-shared", WIRE[]="hidden-policy-wire-fixture-text";
     Text *arg=text("run"), *cwd=text(CWD), *name=text("TOKEN"), *value=text(VALUE), *other=text("PATH"), *gone=text("GONE");
-    // A short word is copied into the command inline; the caller's text keeps its one owner.
-    Spec *b=jet_process_spec_arg(own(a),JET_STRING_ARG(arg)); defaults(a); assert(b!=a && b->cmd->len==1 && jet_string_is_inline(&b->cmd->data[0]) && owners(arg)==1); assert(value_is(&b->cmd->data[0],"run"));
-    replace(&b,jet_process_spec_cwd(b,JET_STRING_ARG(cwd))); assert(b->cwd==&b->cwd_text && jet_string_owner(b->cwd)==(uintptr_t)cwd && owners(cwd)==2 && value_is(b->cwd,CWD));
+    // A short word is copied into the command inline.
+    Spec *b=jet_process_spec_arg(own(a),JET_STRING_ARG(arg)); defaults(a); assert(b!=a && b->cmd->len==1 && jet_string_is_inline(&b->cmd->data[0])); assert(value_is(&b->cmd->data[0],"run"));
+    // Builders borrow their texts and keep a copy; the caller's texts stay its own.
+    replace(&b,jet_process_spec_cwd(b,JET_STRING_ARG(cwd))); assert(b->cwd==&b->cwd_text && copied(b->cwd,cwd,CWD));
     replace(&b,jet_process_spec_env(b,JET_STRING_ARG(name),JET_STRING_ARG(arg))); replace(&b,jet_process_spec_env(b,JET_STRING_ARG(gone),JET_STRING_ARG(value)));
     // The last env for a name wins: its earlier row is forgotten and the new row is appended.
     replace(&b,jet_process_spec_env(b,JET_STRING_ARG(name),JET_STRING_ARG(value))); List *set=b->env_set;
     assert(set->len==2 && value_is(&set->data[0].name,"GONE") && value_is(&set->data[1].name,"TOKEN") && jet_string_is_inline(&set->data[1].name));
-    assert(jet_string_owner(&set->data[0].value)==(uintptr_t)value && jet_string_owner(&set->data[1].value)==(uintptr_t)value && owners(value)==3 && owners(name)==1);
+    assert(copied(&set->data[0].value,value,VALUE) && copied(&set->data[1].value,value,VALUE) && jet_string_owner(&set->data[0].value)!=jet_string_owner(&set->data[1].value));
     // env_remove forgets the earlier set row for its name.
-    replace(&b,jet_process_spec_env_remove(b,JET_STRING_ARG(gone))); assert(set->len==1 && value_is(&set->data[0].name,"TOKEN") && owners(value)==2 && b->env_remove->len==1 && value_is(&b->env_remove->data[0],"GONE"));
+    replace(&b,jet_process_spec_env_remove(b,JET_STRING_ARG(gone))); assert(set->len==1 && value_is(&set->data[0].name,"TOKEN") && copied(&set->data[0].value,value,VALUE) && b->env_remove->len==1 && value_is(&b->env_remove->data[0],"GONE"));
     replace(&b,jet_process_spec_env(b,JET_STRING_ARG(other),JET_STRING_ARG(arg))); assert(set->len==2 && value_is(&set->data[1].name,"PATH") && value_is(&set->data[1].value,"run"));
     replace(&b,jet_process_spec_env_clear(b)); replace(&b,jet_process_spec_detached(b));
     replace(&b,jet_process_spec_stdin(b,0)); replace(&b,jet_process_spec_stdout(b,1)); replace(&b,jet_process_spec_stderr(b,0));
@@ -159,17 +165,17 @@ static void clone_cases(void) {
     replace(&b,jet_process_spec_terminal(b)); assert(b->terminal->cols==80 && b->terminal->rows==24 && b->terminal->mode==1);
     Policy policy={100,40,0}; replace(&b,jet_process_spec_terminal_with_policy(b,&policy)); assert(b->terminal!=&policy && b->terminal->cols==100);
     // Native owned wire fixture adds no constructor/export and is cloned/dropped
-    // normally: the spec's value takes this reference to the text.
+    // normally: the spec's owned value takes the text over, and its drop frees it.
     Text *wire=text(WIRE);
     b->wire_text=jet_string_of_handle(wire); b->wire_text.w2=(b->wire_text.w2&JET_STRING_OWNER_BITS)|JET_STRING_OWNED; b->wire=&b->wire_text;
     Spec *c=jet_rt_handle_clone_process_spec(b); assert(c!=b && jet_rt_handle_eq_process_spec(b,c));
-    // The clone reallocates the record, lists and boxed words, holds its own
-    // cwd and wire values, and shares every long text by owner count.
-    assert(c->cmd!=b->cmd && c->cmd->data!=b->cmd->data && value_is(&c->cmd->data[0],"run") && owners(arg)==1);
-    assert(c->cwd==&c->cwd_text && jet_string_owner(c->cwd)==(uintptr_t)cwd && owners(cwd)==3);
-    assert(c->env_set->data!=b->env_set->data && jet_string_owner(&c->env_set->data[0].value)==(uintptr_t)value && owners(value)==3);
-    assert(value_is(&c->env_remove->data[0],"GONE") && owners(name)==1 && owners(other)==1 && owners(gone)==1);
-    assert(c->in!=b->in && c->output!=b->output && c->terminal!=b->terminal && c->wire==&c->wire_text && jet_string_owner(c->wire)==(uintptr_t)wire && owners(wire)==2);
+    // The clone reallocates the record, lists and boxed words, and holds its
+    // own copy of every long text: no two values share an owner.
+    assert(c->cmd!=b->cmd && c->cmd->data!=b->cmd->data && value_is(&c->cmd->data[0],"run"));
+    assert(c->cwd==&c->cwd_text && copied(c->cwd,cwd,CWD) && jet_string_owner(c->cwd)!=jet_string_owner(b->cwd));
+    assert(c->env_set->data!=b->env_set->data && copied(&c->env_set->data[0].value,value,VALUE) && jet_string_owner(&c->env_set->data[0].value)!=jet_string_owner(&b->env_set->data[0].value));
+    assert(value_is(&c->env_remove->data[0],"GONE"));
+    assert(c->in!=b->in && c->output!=b->output && c->terminal!=b->terminal && c->wire==&c->wire_text && copied(c->wire,wire,WIRE));
     // Every stored field, including omitted secrets and optional presence, participates.
     JetString *slots[]={c->cwd,&c->env_set->data[0].name,&c->env_set->data[0].value,c->wire};
     for(size_t i=0;i<4;++i) { JetString kept=*slots[i]; Text *diff=flipped(&kept); *slots[i]=jet_string_of_handle(diff); assert(!jet_rt_handle_eq_process_spec(b,c)); *slots[i]=kept; jet_rt_string_drop(diff); }
@@ -194,15 +200,16 @@ static void clone_cases(void) {
     saved=c->output; c->output=NULL; assert(!jet_rt_handle_eq_process_spec(b,c)); c->output=saved;
     assert(jet_rt_handle_eq_process_spec(b,c));
     shows(c,"ProcessSpec([\"run\"])");
+    // The C texts were only lent: no spec drop frees one, and each one's own
+    // drop frees it exactly once.
+    Text *lent[]={arg,cwd,name,value,other,gone};
     watch_spec(a); watch_spec(b); watch_spec(c);
+    for(size_t i=0;i<6;++i) jet_text_watch_blocks(lent[i],watch);
     jet_rt_handle_drop_process_spec(a); jet_rt_handle_drop_process_spec(b);
-    assert(owners(cwd)==2 && owners(value)==2 && owners(wire)==1);
     assert(value_is(c->cwd,CWD) && value_is(&c->env_set->data[0].value,VALUE) && value_is(c->wire,WIRE));
     jet_rt_handle_drop_process_spec(c);
-    // Only the C owners remain; their releases free each text exactly once.
-    assert(owners(arg)==1 && owners(cwd)==1 && owners(name)==1 && owners(value)==1 && owners(other)==1 && owners(gone)==1);
-    jet_rt_string_drop(arg); jet_rt_string_drop(cwd); jet_rt_string_drop(name); jet_rt_string_drop(value);
-    jet_rt_string_drop(other); jet_rt_string_drop(gone); done();
+    for(size_t i=0;i<6;++i) jet_rt_string_drop(lent[i]);
+    done();
 }
 static void limits(void) {
     Spec *a=jet_std_process_cmd(NULL,0);
@@ -261,32 +268,58 @@ static void io_priority(void) {
     jet_rt_handle_drop_process_spec(a); jet_rt_handle_drop_process_spec(idle); jet_rt_handle_drop_process_spec(best); jet_rt_handle_drop_process_spec(c); jet_rt_handle_drop_process_spec(far);
     jet_rt_int_drop(hi); jet_rt_int_drop(above);
 }
-// `.memory_scope(bytes)` sets the flag and keeps the cap as given, larger Ints
-// saturated, for the launch check; both plain words take part in clone and
+// `.memory_scope(bytes, high:, swap:)` sets the scope bit, and the has-high
+// bit with a high, and keeps the cap, high and swap as given, larger Ints
+// saturated, for the launch check; every plain word takes part in clone and
 // equality.
 static void memory_scope(void) {
     Spec *a=jet_std_process_cmd(NULL,0);
     int64_t hi=jet_int_owned_from_i64(INT64_MAX), above=jet_int_add(hi,1);
-    Spec *b=jet_process_spec_memory_scope(own(a),1<<20); defaults(a);
-    assert(b->memory_scope==1 && b->memory_scope_bytes==(1<<20) && !jet_rt_handle_eq_process_spec(a,b));
+    Spec *b=jet_process_spec_memory_scope(own(a),1<<20,false,0,0); defaults(a);
+    assert(b->memory_scope==1 && b->memory_scope_bytes==(1<<20) && !b->memory_scope_high && !b->memory_scope_swap && !jet_rt_handle_eq_process_spec(a,b));
     Spec *c=jet_rt_handle_clone_process_spec(b); assert(c->memory_scope==1 && c->memory_scope_bytes==(1<<20) && jet_rt_handle_eq_process_spec(b,c));
     ++c->memory_scope_bytes; assert(!jet_rt_handle_eq_process_spec(b,c));
-    replace(&c,jet_process_spec_memory_scope(c,1<<20)); assert(jet_rt_handle_eq_process_spec(b,c));
-    Spec *zero=jet_process_spec_memory_scope(own(a),0); assert(zero->memory_scope==1 && zero->memory_scope_bytes==0);
-    Spec *far=jet_process_spec_memory_scope(own(a),above); assert(far->memory_scope==1 && far->memory_scope_bytes==INT64_MAX);
-    jet_rt_handle_drop_process_spec(a); jet_rt_handle_drop_process_spec(b); jet_rt_handle_drop_process_spec(c); jet_rt_handle_drop_process_spec(zero); jet_rt_handle_drop_process_spec(far);
+    replace(&c,jet_process_spec_memory_scope(c,1<<20,false,0,0)); assert(jet_rt_handle_eq_process_spec(b,c));
+    Spec *soft=jet_process_spec_memory_scope(own(a),1<<20,true,1<<19,1<<18);
+    assert(soft->memory_scope==3 && soft->memory_scope_high==(1<<19) && soft->memory_scope_swap==(1<<18) && !jet_rt_handle_eq_process_spec(b,soft));
+    ++c->memory_scope_swap; assert(!jet_rt_handle_eq_process_spec(b,c));
+    replace(&c,jet_process_spec_memory_scope(c,1<<20,true,1<<19,1<<18)); assert(jet_rt_handle_eq_process_spec(soft,c));
+    ++c->memory_scope_high; assert(!jet_rt_handle_eq_process_spec(soft,c));
+    Spec *zero=jet_process_spec_memory_scope(own(a),0,false,0,0); assert(zero->memory_scope==1 && zero->memory_scope_bytes==0);
+    Spec *far=jet_process_spec_memory_scope(own(a),above,true,above,above); assert(far->memory_scope==3 && far->memory_scope_bytes==INT64_MAX && far->memory_scope_high==INT64_MAX && far->memory_scope_swap==INT64_MAX);
+    jet_rt_handle_drop_process_spec(a); jet_rt_handle_drop_process_spec(b); jet_rt_handle_drop_process_spec(c); jet_rt_handle_drop_process_spec(soft); jet_rt_handle_drop_process_spec(zero); jet_rt_handle_drop_process_spec(far);
     jet_rt_int_drop(hi); jet_rt_int_drop(above);
+}
+// `.isolate(ids:, network:)` keeps its bits (1 set, 2 caller ids, 4 host
+// network) and `.bind(source, target)` appends an owned source/target row in
+// order; both take part in clone and equality, and a clone owns its rows.
+static void isolation(void) {
+    Spec *a=jet_std_process_cmd(NULL,0);
+    Spec *root=jet_process_spec_isolate(own(a),false,false); defaults(a);
+    assert(root->isolate==1 && !root->binds && !jet_rt_handle_eq_process_spec(a,root));
+    Spec *caller=jet_process_spec_isolate(own(a),true,true); assert(caller->isolate==7 && !jet_rt_handle_eq_process_spec(root,caller));
+    Text *source=text("/a/source/path/long/enough/to/be/owned"), *target=text("/b");
+    JetString s=jet_string_of_handle(source), t=jet_string_of_handle(target);
+    Spec *bound=jet_process_spec_bind(own(caller),&s,&t); replace(&bound,jet_process_spec_bind(bound,&t,&s));
+    assert(bound->binds && bound->binds->len==2 && copied(&bound->binds->data[0].name,source,"/a/source/path/long/enough/to/be/owned") && value_is(&bound->binds->data[0].value,"/b"));
+    assert(value_is(&bound->binds->data[1].name,"/b") && copied(&bound->binds->data[1].value,source,"/a/source/path/long/enough/to/be/owned"));
+    assert(!jet_rt_handle_eq_process_spec(caller,bound));
+    Spec *c=jet_rt_handle_clone_process_spec(bound); assert(c->binds!=bound->binds && c->binds->data!=bound->binds->data && jet_rt_handle_eq_process_spec(bound,c));
+    replace(&c,jet_process_spec_bind(c,&s,&t)); assert(c->binds->len==3 && bound->binds->len==2 && !jet_rt_handle_eq_process_spec(bound,c));
+    watch_spec(a); watch_spec(root); watch_spec(caller); watch_spec(bound); watch_spec(c);
+    jet_rt_handle_drop_process_spec(a); jet_rt_handle_drop_process_spec(root); jet_rt_handle_drop_process_spec(caller); jet_rt_handle_drop_process_spec(bound); jet_rt_handle_drop_process_spec(c);
+    jet_rt_string_drop(source); jet_rt_string_drop(target); done();
 }
 static void modes_and_debug(void) {
     static const unsigned char raw[]={'\0','\t','\n','\r','"','\\','\'',0xcc,0x81};
     Text *input=jet_rt_string_from_static(raw,(int64_t)sizeof(raw)); Text *plain=text("x");
     JetString args[]={jet_string_of_handle(input),jet_string_of_handle(plain)};
-    // The command's elements are String values; a short one (inline) is
-    // copied into the list, so the caller's texts keep their one owner.
-    Spec *a=jet_std_process_cmd(args,2); assert(jet_string_is_inline(&a->cmd->data[0]) && value_bytes(&a->cmd->data[0],raw,sizeof(raw)) && owners(input)==1);
+    // The command's elements are String values; a short one is copied into
+    // the list inline.
+    Spec *a=jet_std_process_cmd(args,2); assert(jet_string_is_inline(&a->cmd->data[0]) && value_bytes(&a->cmd->data[0],raw,sizeof(raw)));
     shows(a,"ProcessSpec([\"\\0\\t\\n\\r\\\"\\\\'\\u{301}\", \"x\"])");
     Spec *extended=jet_process_spec_args_extend(own(a),args,2); assert(a->cmd->len==2 && extended->cmd->len==4);
-    assert(value_bytes(&extended->cmd->data[0],raw,sizeof(raw)) && value_bytes(&extended->cmd->data[2],raw,sizeof(raw)) && value_is(&extended->cmd->data[3],"x") && owners(input)==1);
+    assert(value_bytes(&extended->cmd->data[0],raw,sizeof(raw)) && value_bytes(&extended->cmd->data[2],raw,sizeof(raw)) && value_is(&extended->cmd->data[3],"x"));
     jet_rt_handle_drop_process_spec(extended);
     extended=jet_process_spec_args_extend(own(a),NULL,9); assert(jet_rt_handle_eq_process_spec(a,extended)); jet_rt_handle_drop_process_spec(extended);
     extended=jet_process_spec_args_extend(own(a),args,-1); assert(jet_rt_handle_eq_process_spec(a,extended)); jet_rt_handle_drop_process_spec(extended);
@@ -311,6 +344,6 @@ int main(int argc,char **argv) {
         else return 64;
         assert(!"range stop returned");
     }
-    clone_cases(); limits(); affinity(); io_priority(); memory_scope(); modes_and_debug(); jet_rt_handle_drop_process_spec(NULL);
+    clone_cases(); limits(); affinity(); io_priority(); memory_scope(); isolation(); modes_and_debug(); jet_rt_handle_drop_process_spec(NULL);
     puts("ProcessSpec producers/ownership/equality/render OK");
 }

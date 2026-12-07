@@ -116,7 +116,7 @@ sema_http_marker_leaf: fn(name: String) -> String {
 
 sema_http_route_marker_verb: fn(marker: Marker, graph: SemaRegistrationGraph, module_identity: ModuleID) -> String? {
     if marker.negated { return None }
-    leaf_verb: sema_http_marker_leaf(sema_graph_name_text(graph, marker.name)).lower()
+    leaf_verb: sema_http_marker_leaf(sema_graph_name_text(graph, marker.name)).to_lower()
     if leaf_verb != sema_http_route_custom_verb() && !sema_http_route_verbs().contains(leaf_verb) {
         return None
     }
@@ -127,7 +127,7 @@ sema_http_route_marker_verb: fn(marker: Marker, graph: SemaRegistrationGraph, mo
     if graph.modules[module_index].module_name != "core.http.server" { return None }
     // A route marker is named for its `Method` case: `#Get` registers `get`,
     // and `#Custom(token, path)` the custom method `token`.
-    verb: sema_graph_name_text(graph, declaration.name).lower()
+    verb: sema_graph_name_text(graph, declaration.name).to_lower()
     if verb != sema_http_route_custom_verb() && !sema_http_route_verbs().contains(verb) {
         return None
     }
@@ -863,7 +863,7 @@ sema_call_http_mount: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiv
                     invocation: ast_add_expr_method_call(^check.tables_own, receiver_read, Name{id: method.name.id}, method.name_span, [Type]{}, [Type]{}, call_args, AST_NODE_GENERATED)
                     ^meta: ast_empty_lambda_meta()
                     meta.http_route_source = sema_app_mount_route_source(graph, nominal_row, method)
-                    handler_lambda: Lambda{take_names: [NamedSpan]{}, params: params, effects: None, body: LambdaBody.Expr{value: invocation}, span: marker.span, meta: meta}
+                    handler_lambda: Lambda{take_names: [NamedSpan]{}, params: params, effects: None, body: LambdaBody.Expr{value: invocation}, span: marker.span.copy(), meta: meta}
                     handler: ast_add_expr_lambda(^check.tables_own, handler_lambda, AST_NODE_GENERATED)
                     marked.push(sema_http_mount_arg(handler, marker.span))
                     sema_sync_own_names(^check)
@@ -883,7 +883,7 @@ sema_call_http_mount: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiv
                         if sema_call_rules_hold(hearing, held, ^check) { skip }
                     }
                     if registration.value == .Val(value) {
-                        body.push(TStmt.ExprStmt{value: value, span: marker.span})
+                        body.push(TStmt.ExprStmt{value: value, span: marker.span.copy()})
                     }
                 }
                 // `#Server.WebSocket(path)` stands for the call
@@ -896,7 +896,7 @@ sema_call_http_mount: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiv
                     }
                     mux_node: sema_tree_node(program.registration_graph.interner, type_delta, receiver_value.ty, TExprKind.Local{local: mux_local.copy()}, span)
                     socket: sema_app_mount_websocket(^type_delta, tables, receiver, receiver_value, mux_node, call_frame, value_name, method, method_module, sema_app_mount_route_source(graph, nominal_row, method), marker, prefix, span, program, environment, ^check) ?? skip
-                    body.push(TStmt.ExprStmt{value: socket, span: marker.span})
+                    body.push(TStmt.ExprStmt{value: socket, span: marker.span.copy()})
                 }
             }
         } else {
@@ -1884,8 +1884,8 @@ sema_call_http_mux_source_call: fn(type_delta: ^[InternerDelta], tables: ASTTabl
                 if params[slot].name == "handler" {
                     if handler_fact == .Val(fn_info) {
                         prepared_slots.push(slot)
-                        prepared_values.push(fn_info.info)
-                        prepared_sources.push(Val(fn_info.source))
+                        prepared_values.push(fn_info.info.copy())
+                        prepared_sources.push(Val(fn_info.source.copy()))
                         handler_fact = None
                     }
                 } else if params[slot].name == "__schemas" {
@@ -2044,8 +2044,8 @@ sema_http_route_shape: fn(type_delta: ^[InternerDelta], tables: ASTTables, expre
                 resolved: sema_type_resolve_declared(^type_delta, graph, ty_id2, function.symbol.module_identity)
                 SemaHTTPRouteParameter{name: sema_name_text(program, check.context, parameter.name), ty: resolved}
             }]
-            body: if sema_registration_module_index(graph, function.symbol.module_identity) == .Val(owner_row) { sema_registration_function_body(graph.modules[owner_row], function) } else { function.declaration.body }
-            Val(SemaHTTPRouteShape{params: params, body: LambdaBody.Block{body: body}, module_identity: function.symbol.module_identity})
+            body: if sema_registration_module_index(graph, function.symbol.module_identity) == .Val(owner_row) { sema_registration_function_body(graph.modules[owner_row], function) } else { function.declaration.body.copy() }
+            Val(SemaHTTPRouteShape{params: params, body: LambdaBody.Block{body: body}, module_identity: function.symbol.module_identity.copy()})
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
     }
@@ -2379,15 +2379,14 @@ sema_http_route_schema_type_graph: fn(type_delta: ^[InternerDelta], ty: TypeID, 
         .Named(_) | .Apply(_, _) | .Never -> {
             name: type_written_head(types_syntax(graph.interner, type_delta, ty))
             leaf: sema_call_http_nominal_leaf(graph.interner, type_delta, types_make(graph.interner, ^type_delta, TypeView.Named{name: name}))
-            if leaf == "Any" { return Val("{{}}") }
-            if leaf == "Null" || leaf == "Unit" { return Val("{{\"type\":\"null\"}}") }
-            if leaf == "String" { return Val("{{\"type\":\"string\"}}") }
-            if leaf == "Bool" { return Val("{{\"type\":\"boolean\"}}") }
-            if leaf == "Int" || leaf == "I8" || leaf == "I16" || leaf == "I32" || leaf == "I64" || leaf == "U8" || leaf == "U16" || leaf == "U32" || leaf == "U64" {
-                return Val("{{\"type\":\"integer\",\"format\":\"int64\"}}")
-            }
-            if leaf == "Float" || leaf == "F32" || leaf == "F64" {
-                return Val("{{\"type\":\"number\",\"format\":\"double\"}}")
+            if leaf == {
+                "Any" -> return Val("{{}}")
+                "Null" | "Unit" -> return Val("{{\"type\":\"null\"}}")
+                "String" -> return Val("{{\"type\":\"string\"}}")
+                "Bool" -> return Val("{{\"type\":\"boolean\"}}")
+                "Int" | "I8" | "I16" | "I32" | "I64" | "U8" | "U16" | "U32" | "U64" -> return Val("{{\"type\":\"integer\",\"format\":\"int64\"}}")
+                "Float" | "F32" | "F64" -> return Val("{{\"type\":\"number\",\"format\":\"double\"}}")
+                else -> {}
             }
             nominal_row: sema_type_resolve_nominal_row(^type_delta, graph, ty, module_identity) ?? return None
             nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
@@ -2453,7 +2452,7 @@ sema_http_route_collect_type_id_schemas: fn(type_delta: ^[InternerDelta], graph:
             if resolved_ty == None {
                 loop mod_row in graph.modules {
                     loop nom in mod_row.nominals {
-                        if nom.kind == SemaRegistrationNominalKind.Struct && "{mod_row.module_name}.{nom.symbol.name}" == identity {
+                        if nom.kind == SemaRegistrationNominalKind.Struct && identity.ends_with(nom.symbol.name) && sema_comptime_reflection_declared_identity(graph, mod_row, nom.symbol.name) == identity {
                             resolved_ty = Val(nom.ty)
                             resolved_mod = mod_row.module_identity
                             break
@@ -2537,13 +2536,13 @@ SEMA_HTTP_ROUTE_CUSTOM_CASE: "Custom"
 
 sema_http_route_verbs: fn() -> [String] {
     variants: core_enum_cases("Method") ?? [String]{}
-    verbs: [loop variant in variants if variant != SEMA_HTTP_ROUTE_CUSTOM_CASE { variant.lower() }]
+    verbs: [loop variant in variants if variant != SEMA_HTTP_ROUTE_CUSTOM_CASE { variant.to_lower() }]
     verbs
 }
 
-sema_http_route_custom_verb: fn() -> String { SEMA_HTTP_ROUTE_CUSTOM_CASE.lower() }
+sema_http_route_custom_verb: fn() -> String { SEMA_HTTP_ROUTE_CUSTOM_CASE.to_lower() }
 
-sema_http_route_method_name: fn(method: String) -> String { method.upper() }
+sema_http_route_method_name: fn(method: String) -> String { method.to_upper() }
 
 // Lowers an `App` or `HTTPRouter` route registration after Core's
 // `StaticRoutes` rule checks route grammar, static paths, custom method tokens,
@@ -2607,7 +2606,7 @@ sema_call_try_http_router: fn(type_delta: ^[InternerDelta], tables: ASTTables, r
     ^typed: [SemaHTTPRouteParameter]{}
     loop parameter in handler_shape.params {
         if sema_call_http_nominal_leaf(program.registration_graph.interner, type_delta, parameter.ty) == "HTTPRequest" {
-            request_names.push(parameter.name)
+            request_names.push(parameter.name.copy())
         } else {
             typed.push(parameter)
         }
@@ -2640,7 +2639,7 @@ sema_call_try_http_router: fn(type_delta: ^[InternerDelta], tables: ASTTables, r
         loop parameter in typed {
             if parameter.name == field.name && !sema_codec_trait_satisfied(^type_delta, environment, program, parameter.ty, SemaCodecDirection.Decode) {
                 handler_issue = "HTTP route `{pattern}` path field `{field.name}` cannot decode text into handler type `{type_name(types_syntax(program.registration_graph.interner, type_delta, parameter.ty))}`"
-                issue_why = "path parameters use the same checked Decode capability as request decoding"
+                issue_why = "path parameters decode through the same checked `Decode` implementation as request decoding"
                 issue_fix = "give `{type_name(types_syntax(program.registration_graph.interner, type_delta, parameter.ty))}` a `Decode` implementation, or use a decodable parameter type"
                 issue_span = updated_args[0].span
             }
@@ -2749,7 +2748,7 @@ sema_http_mux_route_handler: fn(type_table: Interner, type_delta: [InternerDelta
                 loop statement in statements { body.push(statement) }
             }
         }
-        wrapped: Lambda{take_names: lambda.take_names, write_names: lambda.write_names, params: [LambdaParam]{request_param}, effects: lambda.effects, body: LambdaBody.Block{body: body}, span: lambda.span, meta: lambda.meta}
+        wrapped: Lambda{take_names: lambda.take_names.copy(), write_names: lambda.write_names.copy(), params: [LambdaParam]{request_param.copy()}, effects: lambda.effects.copy(), body: LambdaBody.Block{body: body.copy()}, span: lambda.span.copy(), meta: lambda.meta.copy()}
         sema_sync_own_names(^check)
         return Val(ast_add_expr_lambda(^check.tables_own, wrapped, AST_NODE_GENERATED))
     }

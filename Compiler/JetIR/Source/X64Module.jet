@@ -6,7 +6,7 @@
 // big-integer decimals); the debug files and types; and per IR function its
 // name, file, line and debug variables.
 use {
-    jet_foundation.[interner_empty, CompilerThreads, CompilerTraceSink, FnBody, Name, NameTable, TConstantDef, TImplDef, TTypeDef, Type, compiler_apply_order, compiler_take_rows, compiler_threads_admit, compiler_threads_failure_text, compiler_threads_joined, compiler_threads_taken, compiler_threads_heaviest_first, compiler_threads_single, compiler_transfer_rows, module_none, name_count, name_find, name_index, name_intern, name_table_sized, sha256_hex, symbol_table, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_INT, TYPE_ID_STRING, TypeID, TypeView, type_carrier_identity, interner, type_make]
+    jet_foundation.[interner_empty, CompilerThreads, CompilerTraceSink, FnBody, Name, NameTable, TConstantDef, TImplDef, TTypeDef, Type, compiler_apply_order, compiler_take_rows, compiler_threads_admit, compiler_threads_failure_text, compiler_threads_joined, compiler_threads_taken, compiler_threads_heaviest_first, compiler_threads_single, compiler_transfer_rows, module_none, name_count, name_empty, name_find, name_index, name_intern, name_table_sized, sha256_hex, symbol_table, TYPE_ID_BOOL, TYPE_ID_I64, TYPE_ID_INT, TYPE_ID_STRING, TypeID, TypeView, type_carrier_identity, interner, type_make]
     jet_sema.[sema_inline_member_module, sema_inline_member_source_name]
     jet_backend.[
         X64CompiledFunction,
@@ -1494,10 +1494,10 @@ ir_x64_fast_module_new: fn(m: IRModule, use_indexed_rt: Bool) -> IRX64FastModule
             "jet_rt_alloc" -> O0_RTTAG_ALLOC
             "jet_rt_alloc_value" -> O0_RTTAG_ALLOC_VALUE
             "jet_rt_free" -> O0_RTTAG_FREE
-            "jet_rt_atomic_i64_init" | "jet_rt_atomic_u64_init" -> O0_RTTAG_ATOMIC_INIT
-            "jet_rt_atomic_i64_load" | "jet_rt_atomic_u64_load" -> O0_RTTAG_ATOMIC_LOAD
-            "jet_rt_atomic_i64_store" | "jet_rt_atomic_u64_store" -> O0_RTTAG_ATOMIC_STORE
-            "jet_rt_atomic_i64_add" | "jet_rt_atomic_u64_add" -> O0_RTTAG_ATOMIC_ADD
+            "jet_rt_atomic_i64_init" | "jet_rt_atomic_u64_init" | "jet_rt_atomic_word64_init" -> O0_RTTAG_ATOMIC_INIT
+            "jet_rt_atomic_i64_load" | "jet_rt_atomic_u64_load" | "jet_rt_atomic_word64_load" -> O0_RTTAG_ATOMIC_LOAD
+            "jet_rt_atomic_i64_store" | "jet_rt_atomic_u64_store" | "jet_rt_atomic_word64_store" -> O0_RTTAG_ATOMIC_STORE
+            "jet_rt_atomic_i64_add" | "jet_rt_atomic_u64_add" | "jet_rt_atomic_word64_fetch_add_relaxed" -> O0_RTTAG_ATOMIC_ADD
             "jet_rt_atomic_i64_compare_exchange" | "jet_rt_atomic_u64_compare_exchange" -> O0_RTTAG_ATOMIC_CAS
             "jet_rt_cleanup_enter" -> O0_RTTAG_CLEANUP_ENTER
             "jet_rt_cleanup_leave" -> O0_RTTAG_CLEANUP_LEAVE
@@ -1765,10 +1765,10 @@ ir_x64_object: fn(compiled: ^^IRX64Result, debug_info: Bool, split: Bool{false})
     kept_roots: compiler_take_rows<Int>(^owned.program.kept)
     ^exports: [X64RuntimeExport]{X64RuntimeExport{function: X64FunctionID{value: -1}, symbol: "main"}}
     loop hook in compiler_take_rows<IRLibraryExport>(^owned.program.hooks) {
-        exports.push(X64RuntimeExport{function: X64FunctionID{value: hook.function}, symbol: hook.symbol})
+        exports.push(X64RuntimeExport{function: X64FunctionID{value: hook.function}, symbol: hook.symbol.copy()})
     }
     cells: if debug_info { ir_debug_cell_exports(owned.program) } else { [X64DataExport]{} }
-    threads: CompilerThreads{cap: owned.threads.cap, cores: owned.threads.cores, memory_available: owned.threads.memory_available}
+    threads: CompilerThreads{cap: owned.threads.cap.copy(), cores: owned.threads.cores, memory_available: owned.threads.memory_available.copy()}
     // What is left of the compile (its IR module above all) is read no more.
     // When its instructions admit threads (ir_x64_release_ways) it drops on
     // tasks of their own while the object is written; a smaller compile
@@ -1815,7 +1815,7 @@ ir_x64_program: fn(compiled: ^^IRX64Result) -> IRX64Program {
         program: X64ObjectModule{data: compiler_take_rows<X64Data>(^owned.tables.data), debug: X64ModuleDebug{directory: "", files: [String]{}, types: [X64DebugType]{}}, functions: [X64FunctionSource]{}, runtime_symbols: compiler_take_rows<String>(^owned.tables.runtime_symbols)},
         functions: functions.move(),
         debug: debug_value.move(),
-        threads: CompilerThreads{cap: owned.threads.cap, cores: owned.threads.cores, memory_available: owned.threads.memory_available},
+        threads: CompilerThreads{cap: owned.threads.cap.copy(), cores: owned.threads.cores, memory_available: owned.threads.memory_available.copy()},
         errors: errors.move(),
     }
 }
@@ -1834,7 +1834,7 @@ ir_x64_debug_program: fn(compiled: ^^IRX64Result) -> IRX64Program {
         program: ir_x64_object_module(^owned),
         functions: functions.move(),
         debug: debug_value.move(),
-        threads: CompilerThreads{cap: owned.threads.cap, cores: owned.threads.cores, memory_available: owned.threads.memory_available},
+        threads: CompilerThreads{cap: owned.threads.cap.copy(), cores: owned.threads.cores, memory_available: owned.threads.memory_available.copy()},
         errors: errors.move(),
     }
 }
@@ -2213,7 +2213,7 @@ ir_x64_library_object: fn(compiled: ^^IRX64Result, exports: [IRLibraryExport], d
     ^debug_value: compiler_take_rows<X64FunctionDebug>(^owned.debug)
     ^functions: compiler_take_rows<X64CompiledFunction>(^owned.functions)
     globals: ir_x64_library_globals(owned.program, ^functions, ^debug_value, exports)
-    threads: CompilerThreads{cap: owned.threads.cap, cores: owned.threads.cores, memory_available: owned.threads.memory_available}
+    threads: CompilerThreads{cap: owned.threads.cap.copy(), cores: owned.threads.cores, memory_available: owned.threads.memory_available.copy()}
     ways: ir_x64_release_ways(owned.program, threads)
     ir_x64_write_with_release(owned, program, functions, debug_value, globals, data_exports, threads, debug_info, own_sections, false, ways)
 }
@@ -2244,13 +2244,13 @@ ir_x64_zone_sites_symbol: fn(m: IRModule) -> String {
 }
 
 // The object writer's module of `owned`: its data, debug files, types and
-// sources (taken) and per IR function its name as its source spells it
-// (ir_x64_member_name), file, line, debug variables (taken) and inline
-// sites.
+// sources (taken) and per IR function its debugger name (ir_x64_debug_name),
+// file, line, debug variables (taken) and inline sites.
 ir_x64_object_module: fn(owned: ^IRX64Result) -> X64ObjectModule {
     // Popped in function order.
     ^variables: compiler_take_rows<[X64DebugVariable]>(^owned.variables)
     variables.reverse()
+    glue: ir_glue_rows(owned.program)
     ^sources: [X64FunctionSource]{}
     sources.try_reserve(owned.program.functions.len()) !! ()
     loop f in owned.program.functions {
@@ -2267,9 +2267,10 @@ ir_x64_object_module: fn(owned: ^IRX64Result) -> X64ObjectModule {
                 skip
             }
             callee: owned.program.functions[row]
-            inlines.push(X64InlineSite{function: row, name: ir_x64_source_name(owned.program, callee.name), file: ir_x64_file_row(owned.tables, callee.source_file), line: callee.line, parent: parent, call_line: call_line})
+            name: ir_x64_glue_name(owned.program, callee, glue) ?? ir_x64_source_name(owned.program, callee.name)
+            inlines.push(X64InlineSite{function: row, name: name, file: ir_x64_file_row(owned.tables, callee.source_file), line: callee.line, parent: parent, call_line: call_line})
         }
-        sources.push(X64FunctionSource{name: ir_x64_source_name(owned.program, f.name), file: file, line: f.line, variables: listed.move(), inlines: inlines.move()})
+        sources.push(X64FunctionSource{name: ir_x64_debug_name(owned.program, f, file, glue), file: file, line: f.line, variables: listed.move(), inlines: inlines.move()})
     }
     X64ObjectModule{
         data: compiler_take_rows<X64Data>(^owned.tables.data),
@@ -2291,6 +2292,43 @@ ir_x64_object_module: fn(owned: ^IRX64Result) -> X64ObjectModule {
 // Function name `name` of `m` as its source spells it (ir_x64_member_name).
 ir_x64_source_name: fn(m: IRModule, name: Name) -> String {
     ir_x64_member_name(m.names.texts[Int{name.id}]) ?? ir_name(m, name)
+}
+
+// The name a debugger shows for `f`, a function of `m` whose debug file row
+// is `file` (X64FunctionSource.name): its source name (ir_x64_source_name);
+// for generated code (no file) the type it serves (ir_x64_glue_name), else
+// none, and its symbol names it.
+ir_x64_debug_name: fn(m: IRModule, f: IRFunction, file: Int, glue: [Int:Int]) -> String {
+    if file >= 0 { return ir_x64_source_name(m, f.name) }
+    ir_x64_glue_name(m, f, glue) ?? ""
+}
+
+// Drop glue's or a last-owner routine's name (BuildOwn.jet ir_glue_rows,
+// `glue`): its role and the type it serves as Jet spells it, `drop Point`,
+// `last [Point]`. None for any other function.
+ir_x64_glue_name: fn(m: IRModule, f: IRFunction, glue: [Int:Int]) -> String? {
+    if f.source_file != name_empty() { return None }
+    row: glue.get(Int{f.key.id}) ?? return None
+    role: ir_name(m, f.name)
+    if role != "drop" && role != IR_LAST_OWNER { return None }
+    Val("{role} {ir_module_row_identity(m, row)}")
+}
+
+// A debugger names drop glue and a last-owner routine by the type they
+// serve; any other generated code has no name, so its symbol names it.
+#Test("Drop glue and a last-owner routine are named by the type they serve") {
+    ^m: ir_module_new()
+    tid: ir_module_intern_tid(^m, Type.Named{name: "Zone"})
+    drop: ir_name_of(^m, "#drop<Zone>")
+    zone: ir_intern_type(^m, "Zone", ir_layout(IRTypeKind.Aggregate, tid, 8, 8, IRClass.Memory, false, 0, drop))
+    glue: ir_hashed_function(^m, "drop", "#drop<Zone>", "jet_ir_drop_", "", 0)
+    last_key: ir_last_key(m, "box", zone)
+    last: ir_hashed_function(^m, IR_LAST_OWNER, last_key, "jet_ir_last_", "", 0)
+    unique: ir_hashed_function(^m, "unique", "#unique<Zone>", "jet_ir_unique_", "", 0)
+    rows: ir_glue_rows(m)
+    assert_eq(ir_x64_debug_name(m, glue, -1, rows), "drop Zone")
+    assert_eq(ir_x64_debug_name(m, last, -1, rows), "last Zone")
+    assert_eq(ir_x64_debug_name(m, unique, -1, rows), "")
 }
 
 // A lifted module member's name as its source spells it, its module path

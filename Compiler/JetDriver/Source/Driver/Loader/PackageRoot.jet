@@ -224,6 +224,7 @@ jet_driver_parse_package_root: fn(snapshot: JetDriverAuthorizedSourceSnapshot, r
     ^purposes: [String]{}
     ^machine_profile: ""
     ^policy_expert: Bool?{None}
+    ^policy_deps: [String]?{None}
     ^policy_lints_deny: [String]{}
     ^policy_harden: false
     ^strictness: PackageStrictness?{None}
@@ -345,9 +346,9 @@ jet_driver_parse_package_root: fn(snapshot: JetDriverAuthorizedSourceSnapshot, r
                                     jet_driver_validate_authority_fields(tokens, lexed.tables, authority_open_index, authority_close, token.span, ^diagnostics)
                                     authority_needs = jet_driver_parse_authority_needs(source, tokens, lexed.tables, authority_open_index, authority_close, token.span, ^diagnostics)
                                     authority_bound: jet_driver_parse_authority_bound(source, tokens, lexed.tables, authority_open_index, authority_close, token.span, ^diagnostics)
-                                    authority_allow = authority_bound.allow
-                                    authority_deny = authority_bound.deny
-                                    authority_grants = authority_bound.grants
+                                    authority_allow = authority_bound.allow.copy()
+                                    authority_deny = authority_bound.deny.copy()
+                                    authority_grants = authority_bound.grants.copy()
                                     index = authority_close
                                 }
                             }
@@ -367,8 +368,9 @@ jet_driver_parse_package_root: fn(snapshot: JetDriverAuthorizedSourceSnapshot, r
                             if policy.memory_kernel != None {
                                 policy_memory_kernel = policy.memory_kernel.move()
                             }
-                            policy_expert = policy.expert
-                            policy_lints_deny = policy.lints_deny ?? [String]{}
+                            policy_expert = policy.expert.copy()
+                            policy_deps = policy.deps.move()
+                            policy_lints_deny = policy.lints_deny.copy() ?? [String]{}
                             policy_harden = policy.harden
                             loop declaration_index in 0..<policy_declarations.len() {
                                 policy_declarations[declaration_index].source = root.files[manifest].path.copy()
@@ -520,7 +522,7 @@ jet_driver_parse_package_root: fn(snapshot: JetDriverAuthorizedSourceSnapshot, r
                         if jet_driver_is_manifest_string(config_token.kind) {
                             config_path: token_decoded(lexed.tables, config_token)
                             path: jet_driver_file_import_path("package.jet", config_path)
-                            if path.valid { configs.push(path.path) } else {
+                            if path.valid { configs.push(path.path.copy()) } else {
                                 // A configuration that leaves the package root is refused, never dropped:
                                 // an inline body reports its carrier row, package.jet its field row.
                                 escape_code: if inline_carrier != None { "E1362" } else { "E0003" }
@@ -631,6 +633,7 @@ jet_driver_parse_package_root: fn(snapshot: JetDriverAuthorizedSourceSnapshot, r
         }
     }
     jet_driver_check_profile_settings(settings, profile_settings, ^diagnostics)
+    if policy_deps == .Val(allowed) { jet_driver_check_dependency_policy(dependencies, allowed, manifest_path, ^diagnostics) }
     if edition != JET_DRIVER_EDITION {
         diagnostics.push(jet_driver_diagnostic_without_span("E2001", "package manifest requests an unsupported language edition", "this compiler supports edition 2026", "set `edition: \"2026\"` in package.jet"))
     }

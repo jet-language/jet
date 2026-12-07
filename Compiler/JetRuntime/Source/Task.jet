@@ -299,9 +299,10 @@ task_state_new: fn(site: I64, label: I64, env: I64, invoke: I64, release: I64, m
 }
 
 // A deterministic world schedules every task it counts, so under one the
-// task is submitted as jet_rt_native_group_spawn's is.
+// task is submitted as jet_rt_native_group_spawn's is; so do a test's
+// reruns (TestSchedule.jet), whose tasks each take their own turns.
 #Export(c) jet_rt_native_group_spawn_joined: fn(group: I64, site: I64, label: I64, env: I64, invoke: I64, release: I64, meta: I64) -> I64 {
-    if (world_current() != I64{0}) {
+    if (world_current() != I64{0} || replay_mode == REPLAY_SCHEDULE) {
         return jet_rt_native_group_spawn(group, site, label, env, invoke, release, meta)
     }
     state: sync_load(group)
@@ -327,6 +328,18 @@ task_spawn_refused: fn(state: I64, permit: I64, env: I64, release: I64) {
 
 #Export(c) jet_rt_native_task_cancel: fn(child: I64) {
     scheduler_control_cancel(sync_load(wrapping(child + I64{8})))
+}
+
+// A Task handle a stop edge abandons before any join took it (JetIR
+// ir_task_settle_glue): the child is canceled and drained, as a stopped
+// join does, so it never outlives the code that started it. The handle's
+// drop follows.
+#Export(c) jet_rt_native_task_settle: fn(child: I64) {
+    if (child == I64{0}) {
+        return
+    }
+    scheduler_control_cancel(sync_load(wrapping(child + I64{8})))
+    task_drain(child)
 }
 
 #Export(c) jet_rt_native_task_pause: fn(child: I64) {
@@ -395,6 +408,9 @@ task_run: fn(child: I64) {
     // before the start wins: the body never runs. A shield the body opens
     // holds only the cancels that come once it is inside.
     ^_: scheduler_wait_while_paused()
+    // A test's reruns (TestSchedule.jet): the task's start is its first
+    // pause point.
+    if (replay_mode == REPLAY_SCHEDULE) { schedule_task_start() }
     aborted: sync_load(wrapping(control + I64{8})) != I64{0} && sync_load(wrapping(control + I64{16})) != I64{0}
     if aborted { scheduler_deliver_cancel() }
     frame: scheduler_task_completion_begin()
@@ -466,6 +482,7 @@ task_run: fn(child: I64) {
     // The joiner's wake is this task's, though its carrier's control is back.
     sync_park_wake_as(sync_load(wrapping(child + I64{104})), sync_load(wrapping(control + I64{56})))
     sync_wake(child + I64{24}, I64{2147483647})
+    if (replay_mode == REPLAY_SCHEDULE) { schedule_task_end(sync_load(wrapping(control + I64{192}))) }
     task_drop(child)
 }
 
@@ -616,6 +633,8 @@ task_join_wait: fn(child: I64) -> I64 {
             }
             timeout = deadline_ms_to_ns(remaining)
         }
+        // A test's reruns: blocked in the schedule until the child ends.
+        if (replay_mode == REPLAY_SCHEDULE && schedule_block(REPLAY_JOIN, sync_load(wrapping(sync_load(wrapping(child + I64{8})) + I64{192})))) { skip }
         ^_: scheduler_yield_policy(kind, sync_load(wrapping(child + I64{104})), timeout, false, awaited)
         if (observes && !task_join_returned(child) && jet_deadline_remaining_ms() <= I64{0}) {
             scheduler_deliver_deadline(kind)
@@ -766,14 +785,15 @@ task_take_outcome: fn(child: I64, flatten: Bool, out: I64) -> I64 {
 
 // A deferred task its join claims runs here, unless the joiner is already
 // stopping, whose join cancels and drains it on a carrier. A submitted one
-// no carrier is left to start runs here too (task_run_stolen).
+// no carrier is left to start runs here too (task_run_stolen), except while
+// a test's reruns pause it: its start waits for its own turn.
 #Export(c) jet_rt_native_task_join: fn(child: I64, flatten: I64, out: I64) -> I64 {
     if (child != I64{0}) {
         if task_claim(child) {
             if (jet_scheduler_native_propagate() != I64{0} || !task_run_joined(child)) {
                 scheduler_submit(child)
             }
-        } else { task_run_stolen(child) }
+        } else if !schedule_paused() { task_run_stolen(child) }
     }
     if (task_join_wait(child) != I64{0}) {
         scheduler_control_cancel(sync_load(wrapping(child + I64{8})))
@@ -1036,10 +1056,19 @@ TASK_EXIT_DRAIN_NS: I64{1000000000}
 // cancel every live task, then let them run until none is queued, ready or
 // running, or TASK_EXIT_DRAIN_NS of monotonic time has passed. A waiting
 // task unwinds at its wait and runs its cleanup; one that reaches no wait
-// point in that time is abandoned. A task started meanwhile is canceled on
+// point in that time is abandoned, and the checked heap's leak witness
+// names it (task_live_witness). A task started meanwhile is canceled on
 // the next pass. Returns how many tasks have not finished.
 #Export(c) jet_rt_task_exit_settle: fn(_unused: I64) -> I64 {
     root: scheduler_root_required()
+    unfinished: task_live_settle(root)
+    if (unfinished != I64{0}) { alloc_check_witness_abandoned(root) }
+    unfinished
+}
+
+// Cancel every live task and let them unwind (jet_rt_task_exit_settle);
+// how many have not finished.
+task_live_settle: fn(root: I64) -> I64 {
     deadline: time_host_monotonic_i64() + TASK_EXIT_DRAIN_NS
     loop {
         task_live_cancel(root)
@@ -1054,6 +1083,25 @@ TASK_EXIT_DRAIN_NS: I64{1000000000}
     task_live_unfinished(root)
 }
 
+// The leak witness's report of the live tasks the exit abandons, with all
+// they hold (Alloc.jet alloc_check_witness_abandoned, in a checked build
+// alone): their count, then each one's code and where it was started.
+task_live_witness: fn(root: I64) {
+    image: alloc_check_witness_tasks(task_live_unfinished(root))
+    sync_mutex_lock(wrapping(root + I64{240}))
+    ^node: sync_load(wrapping(root + I64{248}))
+    loop node != (I64{0}) {
+        if (sync_load(wrapping(node + I64{24})) == I64{0}) {
+            alloc_check_witness_task(image, wrapping(node + TASK_INVOKE), node)
+        }
+        node = sync_load(wrapping(node + I64{200}))
+    }
+    sync_mutex_unlock(wrapping(root + I64{240}))
+}
+
+// TaskStateLayout.invoke's offset: the code the task runs.
+TASK_INVOKE: I64{72}
+
 // Waits for any leftover tasks a test started before the test harness resets
 // module globals, Shared holders and `#Memo` stores for the next test.
 // Zero-cost when no scheduler was started or every task already finished.
@@ -1066,7 +1114,7 @@ task_test_drain: fn() {
         sync_thread_unlock(root)
         if settled { return }
     }
-    ^_: jet_rt_task_exit_settle(I64{0})
+    ^_: task_live_settle(root)
 }
 
 // RuntimeLower resolves this checked address through its sole intrinsic table.

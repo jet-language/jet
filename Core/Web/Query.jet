@@ -14,6 +14,13 @@ WebQueryError: enum {
     Invalid,
 
     impl Display {
+        /// The caller-facing sentence for each case.
+        ///
+        /// ```jet
+        /// error: WebQueryError.Offline
+        /// shown: "{error}"
+        /// shown // => Service is currently offline.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .Offline -> "Service is currently offline."
@@ -24,6 +31,12 @@ WebQueryError: enum {
     }
 
     impl Debug {
+        /// The case, in a log's terms.
+        ///
+        /// ```jet
+        /// error: WebQueryError.Conflict
+        /// error.debug() // => web query error: conflict
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .Offline -> "web query error: offline"
@@ -73,40 +86,161 @@ WebQuery: struct {
     online: Bool,
     subscribers: Int,
 
+    /// The cached data.
+    ///
+    /// ```jet
+    /// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+    /// q: new("user:1", seed)
+    /// q.get() // => ada
+    /// ```
     get: fn(self) -> String { self.data.copy() }
 
+    /// `key=data`.
+    ///
+    /// ```jet
+    /// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+    /// q: new("user:1", seed)
+    /// q.show() // => user:1=ada
+    /// ```
     show: fn(self) -> String { "{self.key}={self.data}" }
 
+    /// The entry's status, generation and whether it is online.
+    ///
+    /// ```jet
+    /// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+    /// q: new("user:1", seed)
+    /// q.state().generation // => 1
+    /// q.state().status == WebQueryStatus.Fresh // => true
+    /// ```
     state: fn(self) -> WebQueryState { state(self) }
 
+    /// `key:status:generation`.
+    ///
+    /// ```jet
+    /// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+    /// q: new("user:1", seed)
+    /// q.state_signal() // => user:1:fresh:1
+    /// ```
     state_signal: fn(self) -> String { state_signal(self) }
 
+    /// The entry as a mutation's state: pending while fetching, an error when offline or failed, success when fresh.
+    ///
+    /// ```jet
+    /// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+    /// q: new("user:1", seed)
+    /// q.mutation_state().status == WebMutationStatus.Success // => true
+    /// ```
     mutation_state: fn(self) -> WebMutationState { mutation_state(self) }
 
+    /// `status:generation`.
+    ///
+    /// ```jet
+    /// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+    /// q: new("user:1", seed)
+    /// q.mutation_signal() // => fresh:1
+    /// ```
     mutation_signal: fn(self) -> String { mutation_signal(self) }
 
+    /// The entry's key, status, generation, online flag and watcher count as JSON.
+    ///
+    /// ```jet
+    /// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+    /// q: new("user:1", seed)
+    /// facts: q.facts()
+    /// facts.contains("\"status\":\"fresh\",\"generation\":1,\"online\":true") // => true
+    /// ```
     facts: fn(self) -> String { facts(self) }
 
+    /// Marks the entry stale and returns its new generation.
+    ///
+    /// ```jet
+    /// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+    /// ^q: new("user:1", seed)
+    /// generation: q.mark_stale()
+    /// generation // => 2
+    /// q.state_signal() // => user:1:stale:2
+    /// ```
     mark_stale: fn(^self) -> Int { mark_stale(^self) }
 
+    /// Starts a fetch; a fetch already running is `WebQueryError.Invalid`, and an offline entry is `WebQueryError.Offline`.
+    ///
+    /// ```jet
+    /// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+    /// ^q: new("user:1", seed)
+    /// q.refresh() !! panic("offline")
+    /// q.state_signal() // => user:1:fetching:2
+    /// ```
     refresh: fn(^self) WebQueryError! { refresh(^self)! }
 
+    /// Stops a running fetch or queued write, leaving the entry stale; false when nothing is running.
+    ///
+    /// ```jet
+    /// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+    /// ^q: new("user:1", seed)
+    /// q.refresh() !! panic("offline")
+    /// canceled: q.cancel()
+    /// canceled // => true
+    /// q.state_signal() // => user:1:stale:3
+    /// ```
     cancel: fn(^self) -> Bool { cancel(^self) }
 
+    /// Holds `data` as a pending write and returns the new generation; a fetch already running is `WebQueryError.Invalid`.
+    ///
+    /// ```jet
+    /// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+    /// ^q: new("user:1", seed)
+    /// generation: q.queue("grace") !! panic("busy")
+    /// generation // => 2
+    /// q.get() // => grace
+    /// ```
     queue: fn(^self, data: String) -> Int WebQueryError! { queue(^self, data)! }
 
+    /// Fetches again, calling `replay` with the key, and returns the new generation.
+    ///
+    /// ```jet
+    /// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+    /// ^q: new("user:1", seed)
+    /// replay: fn(key: String) Err! { if key == "user:1" { return Ok() } else { return Err("unknown key") } }
+    /// generation: q.retry(replay) !! panic("retry failed")
+    /// generation // => 2
+    /// q.state_signal() // => user:1:fetching:2
+    /// ```
     retry: fn<E>(^self, replay: fn(String) E!) -> Int (E | WebQueryError)! { retry(^self, replay)! }
 
+    /// Marks the entry online or offline.
+    ///
+    /// ```jet
+    /// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+    /// ^q: new("user:1", seed)
+    /// q.set_online(false)
+    /// q.state_signal() // => user:1:offline:2
+    /// ```
     set_online: fn(^self, online: Bool) { set_online(^self, online) }
 
+    /// Sets when the entry may fetch while offline.
+    ///
+    /// ```jet
+    /// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+    /// ^q: new("user:1", seed)
+    /// q.set_mode(WebQueryNetworkMode.Always)
+    /// q.state().generation // => 2
+    /// ```
     set_mode: fn(^self, mode: WebQueryNetworkMode) { set_mode(^self, mode) }
 
-    mutate: fn<E>(^self, key: String, expected: String?, mutation: fn(String) -> String E!) -> WebMutationState E! {
-        mutate<E>(^self, key, expected, mutation)!
-    }
-
-    mutate_with_invalidations: fn<E>(^self, key: String, expected: String?, invalidations: [String], mutation: fn(String) -> String E!) -> WebMutationState E! {
-        mutate_with_invalidations<E>(^self, key, expected, invalidations, mutation)!
+    /// Replaces the data with `mutation` of it, when `key` matches and the data is still `expected`; a success that names `invalidations` is settled.
+    ///
+    /// ```jet
+    /// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+    /// ^q: new("user:1", seed)
+    /// rename: fn(data: String) -> String { "{data} lovelace" }
+    /// result: q.mutate("user:1", Val("ada"), rename)
+    /// result.data // => ada lovelace
+    /// result.status == WebMutationStatus.Success // => true
+    /// settled: q.mutate("user:1", None, rename, invalidations: ["users"])
+    /// settled.status == WebMutationStatus.Settled // => true
+    /// ```
+    mutate: fn<E>(^self, key: String, expected: String?, mutation: fn(String) -> String E!, *, invalidations: [String]{[]}) -> WebMutationState E! {
+        mutate<E>(^self, key, expected, mutation, invalidations: invalidations)!
     }
 }
 
@@ -122,6 +256,15 @@ WebQuerySeed: struct {
     subscribers: Int,
 }
 
+/// A fresh entry for `key` holding the seed's data; an invalid key or oversized data gives an entry in error.
+///
+/// ```jet
+/// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+/// q: new("user:1", seed)
+/// state_signal(q) // => user:1:fresh:1
+/// bad: new("has space", seed)
+/// bad.error // => invalid
+/// ```
 new: fn(key: String, initial: WebQuerySeed) -> WebQuery {
     ^generation: initial.generation
     if generation < 1 { generation = 1 }
@@ -137,8 +280,16 @@ new: fn(key: String, initial: WebQuerySeed) -> WebQuery {
     WebQuery{key: key.copy(), data: initial.data.copy(), status: status, error: error, generation: generation, mode: WebQueryNetworkMode.Online, online: true, subscribers: subscribers}
 }
 
-// A query entry for `key` holding `data`, or what `loader` returns when the
-// entry has a `url` to load from.
+/// A query entry for `key` holding `data`, or what `loader` returns when the
+/// entry has a `url` to load from.
+///
+/// ```jet
+/// loader: fn() -> String { "from server" }
+/// q: load("user:1", "cached", "/users/1", loader)
+/// get(q) // => from server
+/// local: load("user:1", "cached", "", loader)
+/// get(local) // => cached
+/// ```
 load: fn<E>(key: String, data: String, url: String, loader: fn() -> String E!) -> WebQuery E! {
     ^loaded: data
     if url.len() > 0 { loaded = loader()! }
@@ -151,16 +302,52 @@ load: fn<E>(key: String, data: String, url: String, loader: fn() -> String E!) -
     WebQuery{key: key.copy(), data: loaded, status: status, error: error, generation: 1, mode: WebQueryNetworkMode.Online, online: true, subscribers: 0}
 }
 
+/// The cached data.
+///
+/// ```jet
+/// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+/// q: new("user:1", seed)
+/// get(q) // => ada
+/// ```
 get: fn(q: WebQuery) -> String { q.data.copy() }
 
+/// `key=data`.
+///
+/// ```jet
+/// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+/// q: new("user:1", seed)
+/// show(q) // => user:1=ada
+/// ```
 show: fn(q: WebQuery) -> String { "{q.key}={q.data}" }
 
+/// The entry's status, generation and whether it is online.
+///
+/// ```jet
+/// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+/// q: new("user:1", seed)
+/// state(q).online // => true
+/// ```
 state: fn(q: WebQuery) -> WebQueryState {
     WebQueryState{status: q.status, generation: q.generation, online: q.online}
 }
 
+/// `key:status:generation`.
+///
+/// ```jet
+/// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+/// q: new("user:1", seed)
+/// state_signal(q) // => user:1:fresh:1
+/// ```
 state_signal: fn(q: WebQuery) -> String { "{q.key}:{status_name(q.status)}:{q.generation}" }
 
+/// The entry as a mutation's state: pending while fetching, an error when offline or failed, success when fresh.
+///
+/// ```jet
+/// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+/// ^q: new("user:1", seed)
+/// _: queue(^q, "grace") !! panic("busy")
+/// mutation_state(q).status == WebMutationStatus.Pending // => true
+/// ```
 mutation_state: fn(q: WebQuery) -> WebMutationState {
     ^status: WebMutationStatus.Idle
     if q.status == WebQueryStatus.Pending || q.status == WebQueryStatus.Fetching {
@@ -173,9 +360,22 @@ mutation_state: fn(q: WebQuery) -> WebMutationState {
     WebMutationState{status: status, data: q.data.copy(), error: q.error.copy()}
 }
 
+/// `status:generation`.
+///
+/// ```jet
+/// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+/// q: new("user:1", seed)
+/// mutation_signal(q) // => fresh:1
+/// ```
 mutation_signal: fn(q: WebQuery) -> String { "{status_name(q.status)}:{q.generation}" }
 
-// A stale entry for `key` with one watcher and no data yet.
+/// A stale entry for `key` with one watcher and no data yet.
+///
+/// ```jet
+/// q: watch("user:1")
+/// state_signal(q) // => user:1:stale:1
+/// q.subscribers // => 1
+/// ```
 watch: fn(key: String) -> WebQuery {
     ^status: WebQueryStatus.Stale
     ^error: ""
@@ -186,13 +386,29 @@ watch: fn(key: String) -> WebQuery {
     WebQuery{key: key.copy(), data: "", status: status, error: error, generation: 1, mode: WebQueryNetworkMode.Online, online: true, subscribers: 1}
 }
 
-// Marks the entry stale and returns its new generation.
+/// Marks the entry stale and returns its new generation.
+///
+/// ```jet
+/// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+/// ^q: new("user:1", seed)
+/// generation: mark_stale(^q)
+/// generation // => 2
+/// ```
 mark_stale: fn(q: ^WebQuery) -> Int {
     q.status = WebQueryStatus.Stale
     q.generation += 1
     q.generation
 }
 
+/// Starts a fetch; a fetch already running is `WebQueryError.Invalid`, and an offline entry is `WebQueryError.Offline`.
+///
+/// ```jet
+/// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+/// ^q: new("user:1", seed)
+/// set_online(^q, false)
+/// refresh(^q) !! ()
+/// state_signal(q) // => user:1:offline:3
+/// ```
 refresh: fn(q: ^WebQuery) WebQueryError! {
     if q.status == WebQueryStatus.Fetching || q.status == WebQueryStatus.Pending {
         return Err(WebQueryError.Invalid)
@@ -209,6 +425,16 @@ refresh: fn(q: ^WebQuery) WebQueryError! {
     return Ok()
 }
 
+/// Stops a running fetch or queued write, leaving the entry stale; false when nothing is running.
+///
+/// ```jet
+/// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+/// ^q: new("user:1", seed)
+/// refresh(^q) !! panic("offline")
+/// canceled: cancel(^q)
+/// canceled // => true
+/// q.error // => canceled
+/// ```
 cancel: fn(q: ^WebQuery) -> Bool {
     if q.status == WebQueryStatus.Fetching || q.status == WebQueryStatus.Pending {
         q.status = WebQueryStatus.Stale
@@ -219,6 +445,15 @@ cancel: fn(q: ^WebQuery) -> Bool {
     false
 }
 
+/// Holds `data` as a pending write and returns the new generation; a fetch already running is `WebQueryError.Invalid`.
+///
+/// ```jet
+/// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+/// ^q: new("user:1", seed)
+/// generation: queue(^q, "grace") !! panic("busy")
+/// generation // => 2
+/// state_signal(q) // => user:1:pending:2
+/// ```
 queue: fn(q: ^WebQuery, data: String) -> Int WebQueryError! {
     if data.len() > C_MAX_QUERY_PAYLOAD { return Err(WebQueryError.Invalid) }
     if q.status == WebQueryStatus.Fetching || q.status == WebQueryStatus.Pending {
@@ -231,6 +466,15 @@ queue: fn(q: ^WebQuery, data: String) -> Int WebQueryError! {
     q.generation
 }
 
+/// Fetches again, calling `replay` with the key, and returns the new generation.
+///
+/// ```jet
+/// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+/// ^q: new("user:1", seed)
+/// replay: fn(key: String) Err! { if key == "user:1" { return Ok() } else { return Err("unknown key") } }
+/// generation: retry(^q, replay) !! panic("retry failed")
+/// generation // => 2
+/// ```
 retry: fn<E>(q: ^WebQuery, replay: fn(String) E!) -> Int (E | WebQueryError)! {
     if q.status == WebQueryStatus.Fetching || q.status == WebQueryStatus.Pending {
         return Err(WebQueryError.Invalid)
@@ -243,7 +487,42 @@ retry: fn<E>(q: ^WebQuery, replay: fn(String) E!) -> Int (E | WebQueryError)! {
     q.generation
 }
 
-mutate: fn<E>(q: ^WebQuery, key: String, expected: String?, mutation: fn(String) -> String E!) -> WebMutationState E! {
+/// Replaces the data with `mutation` of it, when `key` matches and the data is still `expected`; otherwise the state is an error. A success that names `invalidations` is settled; more invalidations than subscribers allow, or one that is no key, is an error.
+///
+/// ```jet
+/// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+/// ^q: new("user:1", seed)
+/// rename: fn(data: String) -> String { "{data} lovelace" }
+/// result: mutate(^q, "user:1", Val("ada"), rename)
+/// result.data // => ada lovelace
+/// stale: mutate(^q, "user:1", Val("old"), rename)
+/// stale.error // => conflict
+/// settled: mutate(^q, "user:1", None, rename, invalidations: ["users"])
+/// settled.status == WebMutationStatus.Settled // => true
+/// ```
+mutate: fn<E>(q: ^WebQuery, key: String, expected: String?, mutation: fn(String) -> String E!, *, invalidations: [String]{[]}) -> WebMutationState E! {
+    if invalidations.len() > C_MAX_QUERY_SUBSCRIBERS {
+        q.status = WebQueryStatus.Error
+        q.error = "invalidations"
+        q.generation += 1
+        return WebMutationState{status: WebMutationStatus.Error, data: q.data.copy(), error: q.error.copy()}
+    }
+    loop target in invalidations {
+        if !valid_key(target) {
+            q.status = WebQueryStatus.Error
+            q.error = "invalidations"
+            q.generation += 1
+            return WebMutationState{status: WebMutationStatus.Error, data: q.data.copy(), error: q.error.copy()}
+        }
+    }
+    result: apply_mutation<E>(^q, key, expected, mutation)!
+    if result.status == WebMutationStatus.Success && invalidations.len() > 0 {
+        return WebMutationState{status: WebMutationStatus.Settled, data: result.data.copy(), error: ""}
+    }
+    result
+}
+
+priv apply_mutation: fn<E>(q: ^WebQuery, key: String, expected: String?, mutation: fn(String) -> String E!) -> WebMutationState E! {
     if !valid_key(key) || key != q.key {
         q.status = WebQueryStatus.Error
         q.error = "key"
@@ -284,28 +563,17 @@ mutate: fn<E>(q: ^WebQuery, key: String, expected: String?, mutation: fn(String)
     WebMutationState{status: WebMutationStatus.Success, data: q.data.copy(), error: ""}
 }
 
-mutate_with_invalidations: fn<E>(q: ^WebQuery, key: String, expected: String?, invalidations: [String], mutation: fn(String) -> String E!) -> WebMutationState E! {
-    if invalidations.len() > C_MAX_QUERY_SUBSCRIBERS {
-        q.status = WebQueryStatus.Error
-        q.error = "invalidations"
-        q.generation += 1
-        return WebMutationState{status: WebMutationStatus.Error, data: q.data.copy(), error: q.error.copy()}
-    }
-    loop target in invalidations {
-        if !valid_key(target) {
-            q.status = WebQueryStatus.Error
-            q.error = "invalidations"
-            q.generation += 1
-            return WebMutationState{status: WebMutationStatus.Error, data: q.data.copy(), error: q.error.copy()}
-        }
-    }
-    result: mutate<E>(^q, key, expected, mutation)!
-    if result.status == WebMutationStatus.Success && invalidations.len() > 0 {
-        return WebMutationState{status: WebMutationStatus.Settled, data: result.data, error: ""}
-    }
-    result
-}
-
+/// Marks the entry online or offline; back online, an offline entry turns stale.
+///
+/// ```jet
+/// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+/// ^q: new("user:1", seed)
+/// set_online(^q, false)
+/// offline: state_signal(q)
+/// set_online(^q, true)
+/// offline // => user:1:offline:2
+/// state_signal(q) // => user:1:stale:3
+/// ```
 set_online: fn(q: ^WebQuery, online: Bool) {
     if q.online == online {
         return
@@ -321,6 +589,15 @@ set_online: fn(q: ^WebQuery, online: Bool) {
     }
 }
 
+/// Sets when the entry may fetch while offline; `.Always` turns an offline entry stale.
+///
+/// ```jet
+/// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+/// ^q: new("user:1", seed)
+/// set_online(^q, false)
+/// set_mode(^q, WebQueryNetworkMode.Always)
+/// state_signal(q) // => user:1:stale:3
+/// ```
 set_mode: fn(q: ^WebQuery, mode: WebQueryNetworkMode) {
     if q.mode == mode {
         return
@@ -336,6 +613,13 @@ set_mode: fn(q: ^WebQuery, mode: WebQueryNetworkMode) {
     }
 }
 
+/// The entry's key, status, generation, online flag and watcher count as JSON.
+///
+/// ```jet
+/// seed: WebQuerySeed{data: "ada", generation: 1, subscribers: 0}
+/// q: new("user:1", seed)
+/// facts(q).contains("\"key\":\"user:1\",\"status\":\"fresh\"") // => true
+/// ```
 facts: fn(q: WebQuery) -> String {
     "{{\"key\":\"{esc_json(q.key)}\",\"status\":\"{status_name(q.status)}\",\"generation\":{q.generation},\"online\":{bool_json(q.online)},\"subscribers\":{q.subscribers}}}"
 }

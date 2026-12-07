@@ -36,7 +36,7 @@ lsp_inlay_hint_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String 
     }
     ^hints: lsp_checked_inlay_hints(view)
     staged: server.stage_items(view, TOOL_STAGE_LSP_INLAY_HINTS)
-    loop row in staged.move() { hints.push(LSPInlayHint{at: row.at, label: row.label, kind: None}) }
+    loop row in staged.move() { hints.push(LSPInlayHint{at: row.at, label: row.label.copy(), kind: None}) }
     hints.sort_by(fn(left: LSPInlayHint, right: LSPInlayHint) { left.at <=> right.at })
     ^rows: [String]{}
     loop hint in hints {
@@ -210,6 +210,9 @@ lsp_checked_type: fn(def: SemDef) -> Type? {
 lsp_argument_marks: fn(lexed: Lexed, callable: SemCallable, first_token: Int, marks: ^[LSPCallMark]) {
     tokens: lexed.tokens
     params: callable.params
+    variadic: loop (index, param) in params {
+        if param.variadic { break Val(index) }
+    } ?? None
     loop (argument, first) in lsp_call_arguments(lexed, first_token) {
         if first + 1 < tokens.len() && tokens[first].kind == TOKEN_IDENT && tokens[first + 1].kind == TOKEN_COLON {
             // A labeled argument binds the parameter its label names.
@@ -224,11 +227,10 @@ lsp_argument_marks: fn(lexed: Lexed, callable: SemCallable, first_token: Int, ma
             skip
         }
         ^bound: argument
-        if bound >= params.len() {
-            // Each argument past the last parameter is its rest parameter's.
-            if params.len() == 0 || !params[params.len() - 1].variadic { break }
-            bound = params.len() - 1
-        }
+        // Each bare argument from the variadic on is the variadic's, even
+        // when label-only options follow it.
+        if variadic == .Val(rest) && bound >= rest { bound = rest }
+        if bound >= params.len() { break }
         param: params[bound]
         if param.zone == ParamZone.LabelOnly { break }
         expr_first: if (tokens[first].kind == TOKEN_CARET || tokens[first].kind == TOKEN_CARET_CARET) && first + 1 < tokens.len() { first + 1 } else { first }

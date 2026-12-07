@@ -77,6 +77,7 @@ use {
         ast_over_stmt_kind,
         marker_find,
         marker_option_variant_string,
+        marker_option_variant_strings,
         marker_option_word,
         marker_unlabeled_word,
         NAME_MARKER_CODABLE,
@@ -449,7 +450,7 @@ jfmt_decode_named_shapes_inner: fn(names: NameTable, tables: ASTTables, own: AST
                         return None
                     }
                     cm: marker_find(def.type_markers, NAME_MARKER_CODABLE)
-                    if cm == .Val(m) && marker_option_variant_string(names, tables, own, def.type_markers[m], NAME_CODABLE_TAG, NAME_FIELD) != None {
+                    if cm == .Val(m) && (marker_option_variant_string(names, tables, own, def.type_markers[m], NAME_CODABLE_TAG, NAME_FIELD) != None || marker_option_variant_strings(names, tables, own, def.type_markers[m], NAME_CODABLE_TAG, "Adjacent") != None) {
                         return Val([SerdeWireShape]{SerdeWireShape.Object})
                     }
                     ^shapes: [SerdeWireShape]{}
@@ -1379,14 +1380,21 @@ jfmt_fmt_test: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, t: TestDef) {
             }
             if t.expected_fail_expr == .Val(expected_fail) {
                 if listed { jfmt_write(^f, ", ") }
+                listed = true
                 jfmt_write(^f, "expected_fail")
                 jfmt_write(^f, ": ")
                 jfmt_fmt_expr(tables, own, ^f, expected_fail, JFMT_PREC_OR_FALLBACK)
             }
+            if t.reruns_expr == .Val(reruns) {
+                if listed { jfmt_write(^f, ", ") }
+                jfmt_write(^f, "reruns")
+                jfmt_write(^f, ": ")
+                jfmt_fmt_expr(tables, own, ^f, reruns, JFMT_PREC_OR_FALLBACK)
+            }
             jfmt_write(^f, ")")
         }
         else -> {
-            if t.faults_expr != None || t.expected_fail_expr != None {
+            if t.faults_expr != None || t.expected_fail_expr != None || t.reruns_expr != None {
                 jfmt_write(^f, "(")
                 if t.faults_expr == .Val(faults) {
                     jfmt_write(^f, "faults")
@@ -1398,6 +1406,14 @@ jfmt_fmt_test: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, t: TestDef) {
                     jfmt_write(^f, "expected_fail")
                     jfmt_write(^f, ": ")
                     jfmt_fmt_expr(tables, own, ^f, expected_fail, JFMT_PREC_OR_FALLBACK)
+                }
+                // A property test does not take `reruns:` (E0650); the
+                // formatter keeps what was written.
+                if t.reruns_expr == .Val(reruns) {
+                    if t.faults_expr != None || t.expected_fail_expr != None { jfmt_write(^f, ", ") }
+                    jfmt_write(^f, "reruns")
+                    jfmt_write(^f, ": ")
+                    jfmt_fmt_expr(tables, own, ^f, reruns, JFMT_PREC_OR_FALLBACK)
                 }
                 jfmt_write(^f, ")")
             }

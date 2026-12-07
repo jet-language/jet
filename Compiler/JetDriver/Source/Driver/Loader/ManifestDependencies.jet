@@ -43,6 +43,22 @@ jet_driver_valid_dependency_name: fn(name: String) -> Bool {
     name.len() > 0 && name != "." && name != ".." && !name.contains("/") && !name.contains("\\") && !name.contains(":")
 }
 
+// `policy.deps: .List([...])` allows only the dependencies it names: each
+// other entry of `deps` is E2960 at the entry, once per name, in name order,
+// whatever its source (a path, a registry package or a system library).
+jet_driver_check_dependency_policy: fn(dependencies: [JetDriverPackageDependency], allowed: [String], manifest_path: String, diagnostics: ^[Diagnostic]) {
+    ^refused: [JetDriverPackageDependency]{}
+    loop dependency in dependencies {
+        if !allowed.contains(dependency.name) { refused.push(dependency.copy()) }
+    }
+    refused.sort_by(fn(a: JetDriverPackageDependency, b: JetDriverPackageDependency) { a.name <=> b.name })
+    loop dependency in refused {
+        what: "Package policy `policy.deps` rejects `{dependency.name}` at `{manifest_path}`"
+        why: "The package policy gives `{manifest_path}` an explicit ceiling, so this source use is outside the team's declared boundary."
+        diagnostics.push(jet_driver_diagnostic_at_source("E2960", dependency.span, manifest_path, 0, what, why, "Change the source or update `policy.deps` in `package.jet`."))
+    }
+}
+
 jet_driver_parse_dependency_entries: fn(source: String, source_path: String, tokens: [Token], tables: TokenTables, open_index: Int, close_index: Int, diagnostics: ^[Diagnostic]) -> [JetDriverPackageDependency] {
     ^dependencies: [JetDriverPackageDependency]{}
     source_bytes: source.bytes()
@@ -523,7 +539,7 @@ jet_driver_package_scope_paths: fn(paths: ^^[String], directory: String) -> [Str
         resolved: jet_driver_dependency_path(directory, path)
         if {
             path.starts_with("/") -> scope.push(path)
-            resolved.valid -> scope.push(resolved.path)
+            resolved.valid -> scope.push(resolved.path.copy())
             // A `..` above the file-system root: the kernel resolves it.
             else -> scope.push("{directory}/{path}")
         }
@@ -556,7 +572,7 @@ jet_driver_resolve_package_dependencies: fn(packages: ^[JetDriverPackageInfo], s
                 }
                 resolved: jet_driver_dependency_path(entry_root, dependency.source)
                 if !resolved.valid { skip }
-                reach_declared.push(resolved.path)
+                reach_declared.push(resolved.path.copy())
                 if !jet_driver_path_within(resolved.path, entry_root) {
                     reach_sibling_dirs.push(jet_driver_parent_path(resolved.path))
                 }

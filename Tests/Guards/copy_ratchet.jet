@@ -11,7 +11,7 @@ use {
 // of their own. Each compiler source file may hold at most as many
 // implicit copies as that ledger's row names, counted as `jet audit copies`
 // lists them for the compiler's workspace (sema's one copy-site rule, each
-// site an E0120 under `#Policy(copies: .Explicit)`). Once a file's count
+// site an E0120 with a Safe `.copy()` edit). Once a file's count
 // drops, its ceiling drops to match, so either count only shrinks.
 COPY_RATCHET_ROOT: "Compiler"
 
@@ -94,51 +94,57 @@ copy_ratchet_scan_code: fn(bytes: [U8], start: Int, stop_on_close_brace: Bool, c
             }
             skip
         }
-        if b == 96 {
-            ^fence: 0
-            loop copy_ratchet_byte(bytes, cursor + fence) == 96 { fence += 1 }
-            cursor += fence
-            loop cursor < bytes.len() {
-                if copy_ratchet_byte(bytes, cursor) != 96 {
+        if b == {
+            96 -> {
+                ^fence: 0
+                loop copy_ratchet_byte(bytes, cursor + fence) == 96 { fence += 1 }
+                cursor += fence
+                loop cursor < bytes.len() {
+                    if copy_ratchet_byte(bytes, cursor) != 96 {
+                        cursor += 1
+                        skip
+                    }
+                    ^run: 0
+                    loop copy_ratchet_byte(bytes, cursor + run) == 96 { run += 1 }
+                    cursor += run
+                    if run == fence { break }
+                }
+                skip
+            }
+            39 -> {
+                cursor += 1
+                loop cursor < bytes.len() {
+                    cb: copy_ratchet_byte(bytes, cursor)
+                    if cb == 92 {
+                        cursor += 2
+                        skip
+                    }
+                    cursor += 1
+                    if cb == 39 || cb == 10 { break }
+                }
+                skip
+            }
+            34 -> {
+                triple: copy_ratchet_byte(bytes, cursor + 1) == 34 && copy_ratchet_byte(bytes, cursor + 2) == 34
+                cursor = copy_ratchet_skip_string(bytes, cursor, triple, ^count)
+                skip
+            }
+            else -> {}
+        }
+        if stop_on_close_brace {
+            if b == {
+                123 -> {
+                    brace_depth += 1
                     cursor += 1
                     skip
                 }
-                ^run: 0
-                loop copy_ratchet_byte(bytes, cursor + run) == 96 { run += 1 }
-                cursor += run
-                if run == fence { break }
-            }
-            skip
-        }
-        if b == 39 {
-            cursor += 1
-            loop cursor < bytes.len() {
-                cb: copy_ratchet_byte(bytes, cursor)
-                if cb == 92 {
-                    cursor += 2
+                125 -> {
+                    if brace_depth == 0 { return cursor + 1 }
+                    brace_depth -= 1
+                    cursor += 1
                     skip
                 }
-                cursor += 1
-                if cb == 39 || cb == 10 { break }
-            }
-            skip
-        }
-        if b == 34 {
-            triple: copy_ratchet_byte(bytes, cursor + 1) == 34 && copy_ratchet_byte(bytes, cursor + 2) == 34
-            cursor = copy_ratchet_skip_string(bytes, cursor, triple, ^count)
-            skip
-        }
-        if stop_on_close_brace {
-            if b == 123 {
-                brace_depth += 1
-                cursor += 1
-                skip
-            }
-            if b == 125 {
-                if brace_depth == 0 { return cursor + 1 }
-                brace_depth -= 1
-                cursor += 1
-                skip
+                else -> {}
             }
         }
         if b == 46 && copy_ratchet_matches_call(bytes, cursor) {

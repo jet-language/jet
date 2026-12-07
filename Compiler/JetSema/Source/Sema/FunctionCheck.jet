@@ -154,7 +154,7 @@ sema_register_item: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_n
     key: symbol_key_text(symbol.kind, module_name, "", symbol.name)
     symbol.id = symbol_intern(^symbols, key)
     if sema_scope_add_module_symbol(^scopes, symbol, key) {
-        declarations.push(SemaScopeDeclaration{symbol_id: symbol.id, item: item.copy()})
+        declarations.push(SemaScopeDeclaration{symbol_id: symbol.id.copy(), item: item.copy()})
         return true
     }
     diagnostics.push(sema_defined_twice(symbol.name, "module declarations share one name space", symbol.span))
@@ -493,7 +493,7 @@ sema_function_check_generics: fn(type_delta: ^[InternerDelta], func: Func, envir
     enclosing_names: [loop param in environment.generic_params { param.name.copy() }]
     own_result: sema_function_generic_params(^type_delta, func, program.registration_graph, environment.module_identity, ^diagnostics)
     merged: sema_function_merge_generic_params(environment.generic_params, own_result.params)
-    SemaFunctionCheckGenerics{own: own_result.params, merged: merged, enclosing_names: enclosing_names, diagnostics: diagnostics, complete: own_result.complete}
+    SemaFunctionCheckGenerics{own: own_result.params.copy(), merged: merged, enclosing_names: enclosing_names, diagnostics: diagnostics, complete: own_result.complete}
 }
 
 // The checks of one function (sema_function_check): again while a use decides
@@ -542,7 +542,7 @@ sema_function_check_passes: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
             if name_delta.pop() == .Val(nd) {
                 nremap: sema_merge_delta_into(program, ^module_scopes.type_delta, ^^nd)
                 if nremap.names.len() > 0 {
-                    name_only: InternerRemap{marks: nremap.marks, names: nremap.names, types: [TypeID]{}}
+                    name_only: InternerRemap{marks: nremap.marks.copy(), names: nremap.names.copy(), types: [TypeID]{}}
                     if checked.value.in_place() == .Val(body) { fn_body_remap_types(^body, name_only) }
                     sema_remap_check_rows(name_only, ^pass_comptime_requests, 0, ^checked.comptime_body_sources, ^checked.recorded_calls)
                 }
@@ -599,7 +599,7 @@ sema_function_resolve_declared: fn(type_delta: ^[InternerDelta], environment: Se
 sema_function_type_names_nothing: fn(type_delta: ^[InternerDelta], ty: TypeID, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     if types_view(program.registration_graph.interner, type_delta, ty) == {
         .Never -> sema_failure_written_name_unknown(^type_delta, "Never", generic_names, environment, program)
-        .Named(name) -> sema_failure_written_name_unknown(^type_delta, name, generic_names, environment, program) || sema_failure_core_leaf_unanswered(^type_delta, name, generic_names, environment, program)
+        .Named(name) -> sema_type_written_projection(name, generic_names) != None || sema_failure_written_name_unknown(^type_delta, name, generic_names, environment, program) || sema_failure_core_leaf_unanswered(^type_delta, name, generic_names, environment, program)
         .Apply(name, args) -> {
             if sema_failure_written_name_unknown(^type_delta, name, generic_names, environment, program) || sema_failure_core_leaf_unanswered(^type_delta, name, generic_names, environment, program) {
                 return true
@@ -778,6 +778,11 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     ^effective_return: sema_checked_return_type(program.registration_graph.interner, ^type_delta, written_ret_id, raw_protocol_return)
     effective_return = sema_function_resolve_declared(^type_delta, updated, program, effective_return, module_identity, generic_params)
     body_bindings_start: check.scopes.bindings.len()
+    // The local rows a rollback drops from here on are this body's nested
+    // blocks' (SemaScopeTable.retired_bindings), judged by the name-wins check.
+    retired_start: check.scopes.retired_bindings.len()
+    retiring: check.scopes.retire_bindings
+    check.scopes.retire_bindings = true
     sema_scope_enter(^check.scopes, ^check.state, owner_key)
     check.scopes.return_type = effective_return
     check.scopes.failure_carrier = Val(sema_failure_carrier(program.registration_graph.interner, ^type_delta, effective_return))
@@ -850,7 +855,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     }
     // The declared signature's failure
     // domains and `Never` slots (E2417, E2422).
-    generic_names: [loop param in generic_params { param.name }]
+    generic_names: [loop param in generic_params { param.name.copy() }]
     if !sema_check_function_failure_contracts(^type_delta, func, updated, program, generic_names, ^check.diagnostics) {
         complete = false
     }
@@ -911,6 +916,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
         complete = false
     }
     sema_function_header_lint_positional_bools(func, is_method, updated, program, ^check.diagnostics)
+    sema_function_header_lint_api(func, is_method, tables, check.tables_own, updated, program, ^check.diagnostics)
     if !sema_function_header_supported(program.registration_graph.interner.names, tables, func, ^check.context) { complete = false }
     // `self` is only a method's receiver; outside a type body or `impl` it
     // would silently be an ordinary parameter. An external `Type.method`
@@ -971,11 +977,11 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
         // knows; each call checks either where it is made.
         if !func.params[param_index].script_variable && !func.params[param_index].default_run && !forward_defaults.contains(param_index) && func.params[param_index].default == .Val(declared_default) {
             ^default_context: sema_check_context_init()
-            default_context.interner_marks = check.context.interner_marks
+            default_context.interner_marks = check.context.interner_marks.copy()
             default_context.is_snapshot = true
             default_context.unsafe_depth = check.context.unsafe_depth
             default_context.generic_params = generic_params.copy()
-            default_context.host_hooks = check.context.host_hooks
+            default_context.host_hooks = check.context.host_hooks.copy()
             // The default's node ids are the function's ids.
             default_context.next_expr_id = check.context.next_expr_id
             // The default's TypeIDs are the function's: it interns into the
@@ -983,7 +989,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
             // The default's flat nodes are rows of the function's arena: the
             // two contexts trade arenas for the default's check and trade back.
             function_arena: check.context.arena
-            check.context.arena = default_context.arena
+            check.context.arena = default_context.arena.copy()
             default_context.arena = function_arena.copy()
             // Checked on the live ownership state inside a fork and rolled back.
             default_fork: sema_ownership_fork(^check.state)
@@ -1000,7 +1006,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
                 sema_sync_own_names(^check)
             }
             default_arena: check.context.arena
-            check.context.arena = default_context.arena
+            check.context.arena = default_context.arena.copy()
             default_context.arena = default_arena.copy()
             sema_ownership_fork_rollback(^check.state, default_fork)
             sema_ownership_fork_close(^check.state, default_fork)
@@ -1067,7 +1073,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
             public_label: func.params[param_index].public_label.map(fn(label) { label.name }) ?? func.params[param_index].name
             params.push(TParameter{local: local, name: sema_name_text(program, check.context, func.params[param_index].name), span: func.params[param_index].name_span, ty: types_intern_syntax(program.registration_graph.interner, ^type_delta, parameter_ty), convention: func.params[param_index].convention, public_label: sema_name_text(program, check.context, public_label), zone: func.params[param_index].zone, default: default_expr, variadic: func.params[param_index].variadic})
         } else if func.params[param_index].convention == AccessConvention.Read {
-            place_borrow_receiver = param_symbol.id
+            place_borrow_receiver = param_symbol.id.copy()
         }
         param_index += 1
     }
@@ -1189,7 +1195,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
             body = [TStmt]{TStmt.ContextBlock{guards: deadline_guards, body: body, span: func.span}}
         }
         if contract.complete && contract.post.len() > 0 {
-            body = [TStmt]{TStmt.ContractScope{pre: [TContract]{}, body: body, post: contract.post, result: contract.result, span: func.span}}
+            body = [TStmt]{TStmt.ContractScope{pre: [TContract]{}, body: body.copy(), post: contract.post.copy(), result: contract.result.copy(), span: func.span}}
         }
     }
     // Unused-binding lints and E0514 address authored code; a
@@ -1210,8 +1216,10 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
         }
     }
     if !check.context.compiler_generated && stand_in == None {
-        sema_name_wins_check_function(func, generics.enclosing_names, body_bindings_start, updated, program, ^check)
+        sema_name_wins_check_function(func, generics.enclosing_names, body_bindings_start, retired_start, updated, program, ^check)
     }
+    loop check.scopes.retired_bindings.len() > retired_start { ^_: check.scopes.retired_bindings.pop() }
+    check.scopes.retire_bindings = retiring
     // The context's facts move to the caller's lists; each emptied field is
     // set again so the spent context still moves whole into the result.
     call_facts.extend(check.context.call_facts.move())
@@ -1244,7 +1252,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     ^return_view_provenance: ViewProvenanceMap?{None}
     if stand_in == None {
         provenance_result: sema_function_return_view_provenance(func, check.context.return_view_provenance, ^check.diagnostics)
-        return_view_provenance = provenance_result.provenance
+        return_view_provenance = provenance_result.provenance.copy()
         if !provenance_result.complete { complete = false }
     }
     // The pass reports nothing further and checks no more code: the findings
@@ -1269,7 +1277,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     ^effects: TEffectFacts{direct: [String]{}, solved: [String]{}, call_edges: [String]{}, maximal: false, direct_spans: [TEffectSpan]{}, module_writes: check.context.module_writes.move(), module_reads: check.context.module_reads.move()}
     check.context.module_writes = [TEffectSpan]{}
     check.context.module_reads = [TEffectSpan]{}
-    if stand_in == .Val(seal_facts) { effects = seal_facts.effects }
+    if stand_in == .Val(seal_facts) { effects = seal_facts.effects.copy() }
     ^unsafe_gate: TUnsafeGate?{None}
     if func.is_unsafe && unsafe_gate_valid && func.unsafe_reason != name_empty() {
         reason: sema_name_text(program, check.context, func.unsafe_reason)
@@ -1327,10 +1335,10 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
         is_unsafe: func.is_unsafe,
         unsafe_gate: unsafe_gate,
         is_pure: func.is_pure,
-        memo_bound: memo.bound,
+        memo_bound: memo.bound.copy(),
         memo_unbounded: memo.unbounded,
         is_reactive: func.is_reactive,
-        reactive_upgrades: check.context.reactive_upgrades,
+        reactive_upgrades: check.context.reactive_upgrades.copy(),
         body: body.move(),
         is_inline: func.is_inline,
         is_inline_always: func.is_inline_always,
@@ -1346,6 +1354,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
         pre: if contract.complete { contract.pre.move() } else { [TContract]{} },
         effect_scope: effect_scope,
         effect_scope_regions: effect_scope_regions.move(),
+        unchecked_bounds: check.context.unchecked_bounds.move(),
         local_obligations: check.context.local_obligations.move(),
         local_obligations_truncated: check.context.local_obligations_truncated,
     }
@@ -1355,6 +1364,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     check.context.typed_goals = [TTypedGoal]{}
     check.context.catch_alls = [TCatchAllFact]{}
     check.context.index_proofs = [TIndexProof]{}
+    check.context.unchecked_bounds = [Span]{}
     check.context.local_obligations = [LocalObligationPoint]{}
     check.context.local_obligations_truncated = false
     arena_tree: check.context.arena.tree.move()
@@ -1364,8 +1374,8 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     ^flat: body_flat_function(type_delta, ^^built, ^^arena_tree, ^^arena_syntax, program, ^check.context)
     if contract.complete { flat.predicates = contract.predicates.move() }
     if sema_footprint_has_receiver(func) {
-        if sema_registration_module_index(graph, flat.module_identity) == .Val(module_index) {
-            flat.receiver_footprint = sema_footprint_for_method_span(graph.modules[module_index], func.span)
+        if sema_registration_module_index(graph, flat.module_identity) == .Val(module_index_value) {
+            flat.receiver_footprint = sema_footprint_for_method_span(graph.modules[module_index_value], func.span)
         }
     }
     if stand_in == None && !func.compiler_generated && !has_initial_own && markers_valid && !sema_has_error_since(diagnostics, diagnostics_start) {
@@ -1377,7 +1387,7 @@ sema_function_check_pass: fn(caller_delta: [InternerDelta], name_delta: ^[Intern
     if stand_in == None { return sema_function_result(Val(flat), owner_key, check.context.move()) }
     flat.stand_in = true
     ^result: sema_function_result(Val(flat), owner_key, check.context.move())
-    result.failure = Val(stand_in.failure)
+    result.failure = Val(stand_in.failure.copy())
     result
 }
 
@@ -1434,8 +1444,8 @@ sema_function_trait_block_method: fn(program: SemaProgramTables, owner_key: Stri
     graph: program.registration_graph
     id: sema_symbol_find(program, owner_key) ?? return false
     row: sema_registration_callable_row_of(graph, id) ?? return false
-    if row == .NominalMethod(module_index, owner, index) {
-        return graph.modules[module_index].nominals[owner].methods[index].trait_block_index >= 0
+    if row == .NominalMethod(module_index_value, owner, index) {
+        return graph.modules[module_index_value].nominals[owner].methods[index].trait_block_index >= 0
     }
     false
 }

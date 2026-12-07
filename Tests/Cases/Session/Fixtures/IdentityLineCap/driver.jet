@@ -1,0 +1,93 @@
+// A toolchain mismatch on hello refuses the attach: the CLI runs a fresh
+// compiler and says why only under `--verbose`. A session line of 1 MiB + 1
+// byte is refused with a report and the session keeps answering.
+use {
+    files: core.files
+    process: core.process
+    sys: core.sys
+    time: core.time
+}
+
+// A private scratch workspace and runtime directory for one driver.
+scratch: fn(tag: String) -> {root: String, ws: String, xdg: String} {
+    root: "{sys.temp_dir()}/jet-session-{tag}-{sys.getpid()}"
+    files.remove_all(root).drop("clear the prior scratch")
+    ws: "{root}/ws"
+    xdg: "{root}/xdg"
+    files.create_dir_all(ws) !! panic("create the workspace: {err}")
+    files.create_dir_all(xdg) !! panic("create the runtime directory: {err}")
+    files.set_mode(xdg, 0o700) !! panic("make the runtime directory private: {err}")
+    files.write("{ws}/package.jet", "name: \"session_{tag}\"\nversion: \"0.1.0\"\n") !! panic("write package.jet: {err}")
+    {root: root, ws: ws, xdg: xdg}
+}
+
+// `jet <args>` in the workspace, with its private runtime directory.
+jet_in: fn(jet: String, ws: String, xdg: String, args: [String]) -> ProcessSpec {
+    ^argv: [String]{jet}
+    loop arg in args { argv.push("{arg}") }
+    process.cmd(argv).cwd(ws).env("XDG_RUNTIME_DIR", xdg).env("NO_COLOR", "1").stdout(.Capture).stderr(.Capture)
+}
+
+// Start `jet self lsp --serve` and wait for its descriptor.
+start_owner: fn(jet: String, ws: String, xdg: String) -> ProcessChild {
+    owner: process.cmd([String]{jet, "self", "lsp", "--serve"}).cwd(ws).env("XDG_RUNTIME_DIR", xdg).env("NO_COLOR", "1").stdin(.Stream).stdout(.Capture).stderr(.Capture).spawn() !! panic("spawn jet self lsp --serve: {err}")
+    loop _ in 0..<400 {
+        if files.exists("{ws}/.jet/session") { return owner }
+        time.sleep(50ms)
+    }
+    panic("jet self lsp --serve did not publish .jet/session")
+}
+
+// Close the owner's stdin (its LSP stream) and wait for it to leave.
+stop_owner: fn(owner: ProcessChild) {
+    owner.stdin.close()
+    owner.wait().drop("wait for the owner to close")
+}
+
+run: fn() {
+    jet: sys.get("JET_BIN") ?? "jet"
+    dirs: scratch("identity")
+    ws: dirs.ws
+    xdg: dirs.xdg
+    files.write("{ws}/main.jet", "run: fn() {{\n    print(\"identity\")\n}}\n") !! panic("write main.jet: {err}")
+    owner: start_owner(jet, ws, xdg)
+
+    quiet: jet_in(jet, ws, xdg, [String]{"check", "main.jet"}).env("JET_COMPILER_IDENTITY", "jet@mismatch-e2e").run() !! panic("mismatched quiet check: {err}")
+    assert(quiet.code == 0, "a mismatched client still checks fresh: {quiet.errors}")
+    assert(!quiet.errors.contains("Note:"), "without --verbose the fallback is silent: {quiet.errors}")
+    print("mismatch-runs-fresh-quietly")
+
+    verbose: jet_in(jet, ws, xdg, [String]{"check", "main.jet", "--verbose"}).env("JET_COMPILER_IDENTITY", "jet@mismatch-e2e").run() !! panic("mismatched verbose check: {err}")
+    assert(verbose.code == 0, "a mismatched verbose check still checks fresh: {verbose.errors}")
+    assert(verbose.errors.contains("toolchain mismatch") && verbose.errors.contains("running a fresh compiler"), "--verbose says why: {verbose.errors}")
+    assert(!verbose.errors.contains("attached to workspace session"), "a mismatched client never attaches: {verbose.errors}")
+    print("mismatch-explained-under-verbose")
+
+    required: jet_in(jet, ws, xdg, [String]{"check", "main.jet", "--session", "required"}).env("JET_COMPILER_IDENTITY", "jet@mismatch-e2e").run() !! panic("mismatched required check: {err}")
+    assert(required.code == 2 && required.errors.contains("toolchain mismatch"), "--session required refuses the mismatched attach: {required.errors}")
+    stop_owner(owner)
+
+    // A line of exactly 1 MiB is read; one byte more is refused with a report.
+    ^pad: "x"
+    loop _ in 0..<20 { pad = "{pad}{pad}" }
+    assert(pad.len() == 1048576, "the pad is 1 MiB")
+    session: process.cmd([String]{jet, "check", "main.jet", "--listen", "-", "--session", "off"}).cwd(ws).env("NO_COLOR", "1").stdin(.Stream).stdout(.Capture).stderr(.Capture).spawn() !! panic("spawn jet check --listen -: {err}")
+    session.stdin.write("{pad}\n") !! panic("send the 1 MiB line: {err}")
+    session.stdin.write("{pad}x\n") !! panic("send the 1 MiB + 1 line: {err}")
+    session.stdin.write("{{\"schema\":\"jet.session.v1\",\"kind\":\"request\",\"id\":2,\"op\":\"update\"}}\n") !! panic("send update: {err}")
+    session.stdin.write("{{\"schema\":\"jet.session.v1\",\"kind\":\"request\",\"id\":3,\"op\":\"exit\"}}\n") !! panic("send exit: {err}")
+    session.stdin.close()
+    receipt: session.wait() !! panic("wait for the session: {err}")
+    assert(receipt.code == 0, "the session exits 0: {receipt.errors}")
+    ^too_long: 0
+    loop line in receipt.output.split("\n") {
+        if line.contains("line limit") { too_long += 1 }
+    }
+    assert(too_long == 1, "only the 1 MiB + 1 line is refused, got {too_long} refusals")
+    assert(receipt.output.contains("(1048577 bytes)"), "the refusal names the line's size: {receipt.output}")
+    assert(receipt.output.contains("malformed jet.session.v1 JSON message"), "the 1 MiB line is read (and is not JSON)")
+    assert(receipt.output.contains("\"kind\":\"response\",\"id\":2,\"status\":\"ok\""), "the session answers the update after the refusal")
+    assert(receipt.output.contains("\"kind\":\"response\",\"id\":3,\"status\":\"ok\""), "the session answers exit")
+    print("line-cap-refused-and-session-continued")
+    files.remove_all(dirs.root).drop("remove the scratch")
+}

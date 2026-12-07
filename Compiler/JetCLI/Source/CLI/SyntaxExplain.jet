@@ -4,6 +4,7 @@ use {
     jet_foundation.[
         CORE_MODULE_EXPORTS,
         DiagnosticExplanation,
+        SYNTAX_LEXICAL_LEDGER,
         TAppliedRule,
         TAppliedRuleSignature,
         applied_rule_signature_render,
@@ -57,12 +58,30 @@ jet_cli_explain_syntax: fn(query: String, verbose: Bool, color: Bool, json: Bool
         }
         return Val(jet_cli_explanation_output(explanation, color, json))
     }
+    if jet_cli_ledger_explanation(query) == .Val(explanation) {
+        return Val(jet_cli_explanation_output(explanation, color, json))
+    }
     if jet_cli_syntax_query(query) {
         row: diagnostic_registry_row("E2106") ?? panic("syntax query diagnostic is registered")
         closest: jet_cli_syntax_nearest(query)
         what: row.what.replace("{{token}}", query)
         fix: row.fix.replace("{{closest}}", closest)
         return Val(jet_cli_inspect_b_report("E2106", what, row.why, fix, color, json, JET_DRIVER_EXIT_USER_ERROR))
+    }
+    None
+}
+
+// A written form with no dictionary token, explained by its
+// SYNTAX_LEXICAL_LEDGER row: the row's whole spelling, or one of its
+// ` / `-separated forms, when the row writes its own meaning. A name such as
+// `café` reads the row for names, whose meaning is the identifier rule the
+// character table's generator writes.
+jet_cli_ledger_explanation: fn(query: String) -> DiagnosticExplanation? {
+    wanted: query.trim()
+    loop entry in SYNTAX_LEXICAL_LEDGER {
+        if entry.meaning == "" { skip }
+        if entry.spelling != wanted && !entry.spelling.split(" / ").to_list().contains(wanted) { skip }
+        return Val(DiagnosticExplanation{code: query.trim(), stage: "syntax registry", meaning: entry.meaning.copy(), what: Val(entry.meaning.copy()), why: None, fix: None, example: None})
     }
     None
 }
@@ -110,7 +129,7 @@ jet_cli_explain_strictness: fn(color: Bool, json: Bool) -> JetCLIPlan {
 jet_cli_rule_argument_declarations: fn(signature: TAppliedRuleSignature) -> String {
     ^menus: [String]{}
     loop module_row in CORE_MODULE_EXPORTS {
-        if module_row.module_name == "core.compiler.lang" { menus = module_row.members }
+        if module_row.module_name == "core.compiler.lang" { menus = module_row.members.copy() }
     }
     ^named: [String]{}
     loop param in signature.params { named.push(param.source_type.copy()) }

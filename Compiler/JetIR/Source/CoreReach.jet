@@ -363,6 +363,8 @@ ir_core_reach_expr_keys: fn(interner: Interner, tree: BodyTree, expression: Int,
                     ir_core_reach_add(^keys, ir_core_reach_source_key(source_keys, role) ?? "")
                 }
             }
+            if operation == .IteratorIter(next) { ir_core_reach_add(^keys, next) }
+            if operation == .IteratorFlatten(next) { ir_core_reach_add(^keys, next) }
             if operation == .LinesIter {
                 ir_core_reach_add(^keys, ir_line_reader_key(interner, functions, body_type(interner, tree, receiver)))
             }
@@ -505,7 +507,7 @@ ir_named_function_keys: fn(tree: BodyTree, roots: [Int], body: [Int], decls: Dec
         if statement == .ForIn(_, _, _, _, _, _, method_kind, _, _, _, _, _) {
             if method_kind == .Val(kind) {
                 if kind == .Iterable(_, _, iter_symbol, next_symbol, _, failure) {
-                    if !keys.contains(iter_symbol) { keys.push(iter_symbol.copy()) }
+                    if iter_symbol != "" && !keys.contains(iter_symbol) { keys.push(iter_symbol.copy()) }
                     if !keys.contains(next_symbol) { keys.push(next_symbol.copy()) }
                     ir_named_conversion_key(failure, ^keys)
                 }
@@ -518,7 +520,7 @@ ir_named_function_keys: fn(tree: BodyTree, roots: [Int], body: [Int], decls: Dec
 ir_named_function_tree: fn(tree: BodyTree, expression: Int, keys: ^[String], decls: DeclTable, symbols: SymbolTable) {
     idx: body_node_index(tree, expression)
     if failure_into_err_node(tree, tree.nodes[idx].kind) == .Val(read) {
-        if !keys.contains(read.key) { keys.push(read.key) }
+        if !keys.contains(read.key) { keys.push(read.key.copy()) }
     }
     if tree.nodes[idx].kind == {
         .ConstRef(symbol) -> {
@@ -531,7 +533,17 @@ ir_named_function_tree: fn(tree: BodyTree, expression: Int, keys: ^[String], dec
         }
         .Try(_, conversion, _) -> { ir_named_conversion_key(conversion, ^keys) }
         .TryWithContext(_, _, conversion, _, _, _) -> ir_named_conversion_key(conversion, ^keys)
-        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
+        // The canonical Iter of an Iterator value pulls with its `next`, as
+        // a flatten over Iterator items pulls with theirs.
+        .HandleMethod(_, operation, _) -> {
+            if operation == .IteratorIter(next) {
+                if !keys.contains(next) { keys.push(next.copy()) }
+            }
+            if operation == .IteratorFlatten(next) {
+                if !keys.contains(next) { keys.push(next.copy()) }
+            }
+        }
+        .IntLit(_, _) | .FloatLit(_) | .BoolLit(_) | .CharLit(_) | .StrLit(_) | .Local(_) | .Unit | .InlineBlock(_) | .Uninit | .CtLit(_) | .TraitConst(_, _, _) | .GlobalShared(_, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .DistinctConvert(_, _, _, _, _) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .Binary(_, _, _, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .EnumCtor(_, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardMap(_, _, _) | .SharedGuardSplit(_, _, _, _) | .SharedGuardWait(_, _, _) | .ConditionNotify(_, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .DecodeUnder(_, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .InvariantViolation(_, _) | .DistinctRaw(_) | .Present(_) | .Absent | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .PatternMatches(_, _) | .OptionLift2(_, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectStart | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .SelectWait(_, _) | .FnValue(_) | .Never(_, _) | .TypeTest(_, _) | .TypePath(_) | .NumberParam(_) | .CopyPhase(_, _, _, _) -> {}
     }
     body_each_expr_child(tree, tree.nodes[idx], fn(^keys, child: Int) { ir_named_function_tree(tree, child, ^keys, decls, symbols) })
 }
@@ -625,10 +637,13 @@ ir_core_reach_template_key: fn(key: String) -> String {
     ^position: bytes.len() - 1
     loop position >= 0 {
         byte: Int{bytes[position]}
-        if byte == 62 { depth += 1 }
-        if byte == 60 {
-            depth -= 1
-            if depth == 0 { return foundation_byte_text(bytes, 0, position) }
+        if byte == {
+            62 -> depth += 1
+            60 -> {
+                depth -= 1
+                if depth == 0 { return foundation_byte_text(bytes, 0, position) }
+            }
+            else -> {}
         }
         position -= 1
     }

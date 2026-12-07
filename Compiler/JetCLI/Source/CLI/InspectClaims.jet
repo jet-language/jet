@@ -284,37 +284,40 @@ jet_cli_claim_validate_relation: fn(manifest: JetCLIStatusValue, relation: JetCL
                 if disposition != "passed" && !jet_cli_claim_nonempty(jet_cli_status_get(row, "owner_link")) {
                     errors.push("non-pass row has no owner link: {id}")
                 }
-                if disposition == "passed" {
-                    passed: jet_cli_status_string(jet_cli_status_nested(row, "evidence", "status")) == (Val("passed"))
-                    oracle: jet_cli_status_boolean(jet_cli_status_nested(row, "oracle", "independent_expected_behavior")) == (Val(true))
-                    observable: jet_cli_status_boolean(jet_cli_status_nested(row, "observable", "value_consuming")) == (Val(true))
-                    if !passed || !oracle || !observable {
-                        errors.push("passed row lacks evidence, independent oracle, or observable value: {id}")
-                    }
-                    identity: jet_cli_status_get(row, "identity") ?? JetCLIStatusValue.Null
-                    exact: jet_cli_status_string(jet_cli_status_nested(identity, "candidate", "status")) == (Val("available"))
-                    ^concrete: true
-                    loop field in ([String]{"compiler_identity", "tool_identity", "target_identity"}) {
-                        if !jet_cli_status_is_object(jet_cli_status_get(row, field)) {
-                            concrete = false
+                if disposition == {
+                    "passed" -> {
+                        passed: jet_cli_status_string(jet_cli_status_nested(row, "evidence", "status")) == (Val("passed"))
+                        oracle: jet_cli_status_boolean(jet_cli_status_nested(row, "oracle", "independent_expected_behavior")) == (Val(true))
+                        observable: jet_cli_status_boolean(jet_cli_status_nested(row, "observable", "value_consuming")) == (Val(true))
+                        if !passed || !oracle || !observable {
+                            errors.push("passed row lacks evidence, independent oracle, or observable value: {id}")
+                        }
+                        identity: jet_cli_status_get(row, "identity") ?? JetCLIStatusValue.Null
+                        exact: jet_cli_status_string(jet_cli_status_nested(identity, "candidate", "status")) == (Val("available"))
+                        ^concrete: true
+                        loop field in ([String]{"compiler_identity", "tool_identity", "target_identity"}) {
+                            if !jet_cli_status_is_object(jet_cli_status_get(row, field)) {
+                                concrete = false
+                            }
+                        }
+                        candidate: jet_cli_status_string(jet_cli_status_nested(row, "candidate_identity", "status"))
+                        if !exact || !concrete || candidate != Val("available") {
+                            errors.push("passed row lacks exact candidate identity: {id}")
+                        }
+                        if candidate == (Val("stale")) {
+                            errors.push("stale candidate is marked passed: {id}")
                         }
                     }
-                    candidate: jet_cli_status_string(jet_cli_status_nested(row, "candidate_identity", "status"))
-                    if !exact || !concrete || candidate != Val("available") {
-                        errors.push("passed row lacks exact candidate identity: {id}")
-                    }
-                    if candidate == (Val("stale")) {
-                        errors.push("stale candidate is marked passed: {id}")
-                    }
-                }
-                if disposition == "owner-ratified-not-applicable" {
-                    ^ratified: true
-                    loop field in ([String]{"reason", "owner", "decision"}) {
-                        if !jet_cli_claim_nonempty(jet_cli_status_nested(row, "exclusion", field)) {
-                            ratified = false
+                    "owner-ratified-not-applicable" -> {
+                        ^ratified: true
+                        loop field in ([String]{"reason", "owner", "decision"}) {
+                            if !jet_cli_claim_nonempty(jet_cli_status_nested(row, "exclusion", field)) {
+                                ratified = false
+                            }
                         }
+                        if !ratified { errors.push("capability exclusion is not owner-ratified: {id}") }
                     }
-                    if !ratified { errors.push("capability exclusion is not owner-ratified: {id}") }
+                    else -> {}
                 }
             }
             else -> { errors.push("row disposition is missing: {id}") }
@@ -524,7 +527,7 @@ jet_cli_inspect_claims_manifest: fn(file: String, json: Bool, color: Bool) -[FS,
     ^floor: ClaimsGrade?{None}
     if jet_cli_inspect_claims_floor(root) == {
         .Ok(found) -> floor = found
-        .Err(error) -> return JetCLIPlan.Refused{report: error.diagnostic, color: color, exit_code: JET_DRIVER_EXIT_USER_ERROR, notice: ""}
+        .Err(error) -> return JetCLIPlan.Refused{report: error.diagnostic.copy(), color: color, exit_code: JET_DRIVER_EXIT_USER_ERROR, notice: ""}
     }
     grade: jet_cli_inspect_claims_grade(file, floor)
     if json {

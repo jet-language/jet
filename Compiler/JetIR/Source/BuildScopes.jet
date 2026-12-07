@@ -258,6 +258,31 @@ ir_context_block: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, guards: [BodyCon
     ir_tx_leave_scopes(^m, ^b, frame)
 }
 
+// Registers the storage at `slot`, which a call is about to lend to a write
+// parameter or hand to a move parameter, with the innermost open
+// `#Context(allocator: a)` block of this body when the block reserved it in
+// this frame (ir_young_storage) and it can hold a part `a` serves
+// (ir_move_needs): a container there that the callee grows then grows from
+// `a`, as it does in the block's own code (JetRuntime Alloc.jet
+// jet_rt_alloc_young; the runtime's address test alone cannot tell that
+// storage from the frame's older storage).
+ir_young_lend: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int) {
+    if !m.user_values || slot < 0 || b.young_slots == 0 || ir_failed(b) {
+        return
+    }
+    row: b.f.slot_type[slot]
+    if m.types[row].kind != .Aggregate || !ir_young_storage(b, slot) || !ir_move_needs(^m, p, row) {
+        return
+    }
+    ^index: b.transactions.len() - 1
+    loop index >= 0 && b.transactions[index].allocator < 0 { index -= 1 }
+    if index < 0 {
+        return
+    }
+    size: ir_word_const(^m, ^b, m.types[row].size)
+    _: ir_runtime(^m, ^b, "jet_rt_alloc_young", [Int]{b.transactions[index].allocator, slot, size}, -1)
+}
+
 // Whether a guard value of type `ty` is a `mem.Arena` (ir_allocator_family).
 ir_context_arena: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Bool {
     ir_type_view(m, p, ty) == .Named(_) && ir_allocator_family(m, p, ty) == Val("Arena")
@@ -280,15 +305,17 @@ ir_context_scratch: fn(p: IRProgram, b: IRBuilder, value: Int) -> Bool {
 
 // The runtime word naming the key whose text is `key`: the stop handler's
 // CONTEXT_ON_STOP_KEY is 1, CONTEXT_DIR_KEY is 2, CONTEXT_ENV_KEY is 3
-// (Runtime Context.jet); a `#ContextKey` constant's SymbolID key text is its
-// stable hash kept to 62 bits, so one positive machine word >= 4 and never
-// colliding with 0 ("not set") or 1..3.
+// (Runtime Context.jet; the runtime's own frame nodes take 4); any other
+// key text (a `#ContextKey` constant's SymbolID text, an `#Effect` key) is
+// its stable hash kept to 62 bits, so one positive machine word above
+// IR_CONTEXT_RUNTIME_KEY_MAX, never colliding with 0 ("not set") or a
+// runtime key.
 ir_context_key_word: fn(key: String) -> Int {
     if key == CONTEXT_ON_STOP_KEY { return 1 }
     if key == CONTEXT_DIR_KEY { return 2 }
     if key == CONTEXT_ENV_KEY { return 3 }
     word: Int{stable_id("context.key", key) & U64{4611686018427387903}}
-    if word <= 3 { 4 } else { word }
+    if word <= IR_CONTEXT_RUNTIME_KEY_MAX { IR_CONTEXT_RUNTIME_KEY_MAX + 1 } else { word }
 }
 
 // Installs `value` (-1: a Unit value; else fresh, its ownership moving
@@ -442,13 +469,16 @@ ir_context_lookup: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, key
 // word.
 ir_context_read: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, field: String, span: Span) -> Int {
     row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
-    if field == "trace" { return ir_runtime(^m, ^b, "jet_rt_context_trace_into", [Int]{}, row) }
-    if field == "scratch" {
-        pointer_row: ir_pointer_row(^m)
-        address: ir_runtime(^m, ^b, "jet_ctx_scratch", [Int]{}, pointer_row)
-        view: ir_allocator_view(m, ^b, address, row)
-        if view >= 0 { b.fresh[view] = false }
-        return view
+    if field == {
+        "trace" -> return ir_runtime(^m, ^b, "jet_rt_context_trace_into", [Int]{}, row)
+        "scratch" -> {
+            pointer_row: ir_pointer_row(^m)
+            address: ir_runtime(^m, ^b, "jet_ctx_scratch", [Int]{}, pointer_row)
+            view: ir_allocator_view(m, ^b, address, row)
+            if view >= 0 { b.fresh[view] = false }
+            return view
+        }
+        else -> {}
     }
     int_row: ir_type_row(^m, TYPE_ID_INT) ?? return ir_type_fail(m, p, ^b, span, TYPE_ID_INT)
     word_row: ir_word_row(^m)
@@ -550,7 +580,26 @@ ir_effect_scope_frame: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, descriptor:
 // A `#FX(…)` block whose caps scope FS or Net (FnBody.effect_scope_regions)
 // runs inside its frame, entered before the body and left after it, or by
 // an early exit (ir_tx_unwind) or a stop edge; any other region is its body.
+// An `#Unchecked(bounds)` block (FnBody.unchecked_bounds) built on O1 or O2
+// (IRChecks.unchecked) builds its body with no list bounds checks.
 ir_effect_scope_region: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, body: [Int], span: Span) {
+    outer_bounds: b.bounds
+    if p.checks.unchecked && ir_span_listed(ir_builder_body(p, b.row)[0].unchecked_bounds, span) {
+        b.bounds = IRBoundsMode.Off
+    }
+    ir_effect_scope_region_body(^m, p, ^b, body, span)
+    b.bounds = outer_bounds
+}
+
+// Whether `spans` holds `span`.
+ir_span_listed: fn(spans: [Span], span: Span) -> Bool {
+    loop listed in spans {
+        if listed.start == span.start && listed.end == span.end { return true }
+    }
+    false
+}
+
+ir_effect_scope_region_body: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, body: [Int], span: Span) {
     ^found: -1
     regions: ir_builder_body(p, b.row)[0].effect_scope_regions.copy()
     loop index in 0..<regions.len() {

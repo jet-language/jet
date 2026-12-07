@@ -8,50 +8,50 @@ use {
     json: core.encoding.json
 }
 
-make_blank_reason: fn() -> String { "   " }
-
-raw_sql: fn(text: String, reason: String) -> db.SQL db.DBError! {
+raw_sql: fn(text: String) -> db.SQL {
     #Unsafe("audited dynamic SQL test") {
-        db.SQL.raw(text, reason)!
+        db.SQL.raw(text)
     }
+}
+
+refusal: fn(result: [[String:db.DBValue]] db.DBError!) -> String {
+    if result == .Err(failure) { failure.message() } else { "accepted" }
 }
 
 run: fn() {
     store: db.open_memory()
-    _: store.execute_schema(SQL{CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)}) !! panic("create: {err}")
-    _: store.execute(SQL{INSERT INTO items (id, name) VALUES (1, {"alpha"})}) !! panic("i1: {err}")
-    _: store.execute(SQL{INSERT INTO items (id, name) VALUES (2, {"beta"})}) !! panic("i2: {err}")
-
-    // Dynamic blank reason is refused at runtime too.
-    blank: make_blank_reason()
-    if raw_sql("SELECT 1", blank) == {
-        .Ok(_) -> print("blank_reason=accepted")
-        .Err(_) -> print("blank_reason=refused")
+    _: db.migrate(store.all_rows(), "items-v1", [SQL{CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)}]) !! panic("create: {err}")
+    loop (id, name) in [String]{"alpha", "beta"} {
+        _: store.execute(SQL{INSERT INTO items (id, name) VALUES ({id + 1}, {name})}) !! panic("insert: {err}")
     }
 
-    // Valid audited SQL.raw produces Dynamic class with recorded reason surviving transport.
-    raw_q: raw_sql("SELECT name FROM items ORDER BY id", "dynamic report projection") !! panic("raw_q: {err}")
-    print("before={raw_q.statement_class()}:{raw_q.raw_gate_reason() ?? ""}")
-    wire: json.to_string(raw_q) !! panic("encode: {err}")
-    tree: json.parse(wire) !! panic("parse: {err}")
-    decoded: db.SQL.decode(tree) !! panic("decode")
-    print("after={decoded.statement_class()}:{decoded.raw_gate_reason() ?? ""}")
-
-    rows: store.query(decoded) !! panic("query decoded: {err}")
+    // `SQL.raw` makes a Dynamic statement whose record carries its audit.
+    projection: raw_sql("SELECT name FROM items ORDER BY name")
+    print("class={projection.statement_class()}")
+    wire: json.to_string(projection) !! panic("encode: {err}")
+    print("wire={wire}")
+    decoded: db.SQL.decode(json.parse(wire) !! panic("parse: {err}")) !! panic("decode")
+    print("same_after_decode={decoded == projection}")
+    rows: store.query(decoded) !! panic("query: {err}")
     print("rows={rows.len()}:{db.row_text(rows[0], "name") !! "?"},{db.row_text(rows[1], "name") !! "?"}")
 
-    // Tampering with raw_reason in wire JSON is refused by seal verification.
-    tampered_wire: wire.replace("dynamic report projection", "forged reason")
-    tampered_tree: json.parse(tampered_wire) !! panic("parse tampered: {err}")
-    if db.SQL.decode(tampered_tree) == {
-        .Ok(_) -> print("tampered_reason=accepted")
-        .Err(_) -> print("tampered_reason=refused")
+    // A Dynamic record without its audit is refused.
+    audit_at: wire.find("\"audit\":") ?? panic("no audit")
+    intent_at: wire.find(",\"intent_all_rows\"") ?? panic("no intent")
+    unaudited: "{wire.slice(0, audit_at)}\"audit\":null{wire.slice(intent_at, wire.len())}"
+    if db.SQL.decode(json.parse(unaudited) !! panic("parse unaudited: {err}")) == {
+        .Ok(_) -> print("unaudited=accepted")
+        .Err(problems) -> print("unaudited={problems[0].path}: {problems[0].reason}")
     }
 
-    // Dynamic SQL still enforces statement verb at receiving methods.
-    raw_del: raw_sql("DELETE FROM items WHERE id = 1", "audit delete") !! panic("raw_del: {err}")
-    if store.query(raw_del) == {
-        .Ok(_) -> print("raw_del_on_query=accepted")
-        .Err(_) -> print("raw_del_on_query=refused")
+    // The statement checker reads a Dynamic statement each time it runs.
+    print("raw_delete_on_query={refusal(store.query(raw_sql("DELETE FROM items WHERE id = 1")))}")
+    print("raw_two_statements={refusal(store.query(raw_sql("SELECT 1; DROP TABLE items")))}")
+    print("raw_transaction={refusal(store.query(raw_sql("BEGIN")))}")
+    if store.execute(raw_sql("DROP TABLE items")) == {
+        .Ok(_) -> print("raw_drop_on_execute=accepted")
+        .Err(failure) -> print("raw_drop_on_execute={failure.message()}")
     }
+    indexed: db.migrate(store.all_rows(), "items-v2", [raw_sql("CREATE INDEX items_name ON items (name)")]) !! panic("raw migrate: {err}")
+    print("raw_migrate={indexed}")
 }

@@ -28,6 +28,7 @@ Run a lesson from the repository root, for example `jet run Examples/Metaprogram
 
 ## Comptime
 
+- [AssetDirs](Comptime/AssetDirs.jet) — `#Dir("Assets")` reads the folder beside this file while the program builds and makes it a value: a field for each file, holding the file's path…
 - [BuildFactPrecedence](Comptime/BuildFactPrecedence.jet) — Every build fact follows one source-scope and layer law.
 - [BuildStamp](Comptime/BuildStamp.jet) — Provenance is a locked build input, not a wall-clock read.
 - [ComptimeIf](Comptime/ComptimeIf.jet) — `#if` selects a branch at compile time.

@@ -127,14 +127,14 @@ ir_map_helper: fn(m: ^IRModule, p: IRProgram, map_row: Int, name: String) -> Int
             }
         } else if name == "map.set" || name == "map.insert" {
             value: ir_new_slot(^a, shape.value.ty, IRSlotKind.Param, ir_intern_name(^m, "value"))
-            option_id: ir_type_make(^m, p, TypeView.Option{inner: shape.value_ty})
+            option_id: ir_type_make(^m, p, TypeView.Option{inner: shape.value_ty.copy()})
             option_row: if name == "map.insert" { ir_value_type(^m, p, option_id) ?? -1 } else { -1 }
             ir_map_insert_body(^m, p, ^a, shape, map_row, map, probe_key, value, option_row)
         } else if name == "map.add" {
             value: ir_new_slot(^a, shape.value.ty, IRSlotKind.Param, ir_intern_name(^m, "value"))
             ir_map_add_body(^m, p, ^a, shape, map_row, map, probe_key, value)
         } else {
-            option_id2: ir_type_make(^m, p, TypeView.Option{inner: shape.value_ty})
+            option_id2: ir_type_make(^m, p, TypeView.Option{inner: shape.value_ty.copy()})
             option_row: ir_value_type(^m, p, option_id2) ?? -1
             ir_map_take_body(^m, p, ^a, shape, map_row, map, probe_key, option_row, name == "map.remove")
         }
@@ -2271,251 +2271,254 @@ ir_map_clear_index: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, shape: IRMapSh
 ir_map_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, symbol: String, subject: Int, operands: [Int], span: Span) -> Int? {
     row: b.f.slot_type[subject]
     shape: ir_map_shape(^m, p, row) ?? return None
-    if symbol == "jet_map_len" {
-        int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
-        return Val(ir_load_at(m, ^b, subject, 0, int_row))
-    }
-    if symbol == "jet_map_is_empty" {
-        length: ir_load_word(p, ^m, ^b, subject, 0)
-        zero: ir_word_const(^m, ^b, 0)
-        return Val(ir_bool_op(p, ^m, ^b, IROp.Eq, length, zero))
-    }
-    if symbol == "jet_map_keys" || symbol == "jet_map_values" {
-        if operands.len() != 1 {
-            return Val(ir_fail_slot(^b, span, "Map {symbol} with {operands.len() - 1} arguments"))
+    if symbol == {
+        "jet_map_len" -> {
+            int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
+            return Val(ir_load_at(m, ^b, subject, 0, int_row))
         }
-        return Val(ir_map_view(^m, p, ^b, ty, shape, subject, symbol == "jet_map_keys", span))
-    }
-    if symbol == "jet_map_top_n" {
-        if operands.len() != 2 || operands[1] < 0 {
-            return Val(ir_fail_slot(^b, span, "Map top_n without a count"))
+        "jet_map_is_empty" -> {
+            length: ir_load_word(p, ^m, ^b, subject, 0)
+            zero: ir_word_const(^m, ^b, 0)
+            return Val(ir_bool_op(p, ^m, ^b, IROp.Eq, length, zero))
         }
-        return Val(ir_map_top_n(^m, p, ^b, ty, shape, subject, operands[1], span))
-    }
-    // `clear()`: each entry drops and the map is left empty; its buffer stays
-    // for later inserts, as the priority queue's `clear` does.
-    if symbol == "std.collections.HashMap.clear" {
-        if operands.len() != 1 {
-            return Val(ir_fail_slot(^b, span, "Map clear with {operands.len() - 1} arguments"))
+        "jet_map_keys" | "jet_map_values" -> {
+            if operands.len() != 1 {
+                return Val(ir_fail_slot(^b, span, "Map {symbol} with {operands.len() - 1} arguments"))
+            }
+            return Val(ir_map_view(^m, p, ^b, ty, shape, subject, symbol == "jet_map_keys", span))
         }
-        if m.types[shape.entry].drop.id != U32{0} {
-            walk: ir_walk_open(p, ^m, ^b, subject, shape.entry)
-            ir_emit(^b.f, IROp.Drop, -1, walk.item, -1, -1, b.line)
+        "jet_map_top_n" -> {
+            if operands.len() != 2 || operands[1] < 0 {
+                return Val(ir_fail_slot(^b, span, "Map top_n without a count"))
+            }
+            return Val(ir_map_top_n(^m, p, ^b, ty, shape, subject, operands[1], span))
+        }
+        // `clear()`: each entry drops and the map is left empty; its buffer stays
+        // for later inserts, as the priority queue's `clear` does.
+        "std.collections.HashMap.clear" -> {
+            if operands.len() != 1 {
+                return Val(ir_fail_slot(^b, span, "Map clear with {operands.len() - 1} arguments"))
+            }
+            if m.types[shape.entry].drop.id != U32{0} {
+                walk: ir_walk_open(p, ^m, ^b, subject, shape.entry)
+                ir_emit(^b.f, IROp.Drop, -1, walk.item, -1, -1, b.line)
+                ir_walk_close(p, ^m, ^b, walk)
+            }
+            zero: ir_word_const(^m, ^b, 0)
+            ir_emit(^b.f, IROp.Store, -1, subject, 0, zero, b.line)
+            if ir_map_hashed(shape) { ir_map_clear_index(p, ^m, ^b, shape, subject) }
+            return Val(-1)
+        }
+        // `equal(other)` is the maps' equality; `merge(other)` is a copy of the
+        // receiver with each entry of `other` set as a copy: the right side wins
+        // (each key once, so the walk's order is never seen).
+        "jet_map_equal" | "jet_map_merge" -> {
+            if operands.len() != 2 || operands[1] < 0 {
+                return Val(ir_fail_slot(^b, span, "Map {symbol} with {operands.len() - 1} arguments"))
+            }
+            other: ir_adapt(^m, p, ^b, operands[1], row, span)
+            if ir_failed(b) { return Val(-1) }
+            if symbol == "jet_map_equal" {
+                same: ir_equal(^m, p, ^b, subject, other, span)
+                ir_release(m, ^b, other)
+                return Val(same)
+            }
+            target: ir_copy_value(^m, p, ^b, subject, span)
+            // The copy shares the receiver's buffer until it is the target's own.
+            ir_make_unique(^m, p, ^b, target)
+            walk: ir_walk_open(p, ^m, ^b, other, shape.entry)
+            key: ir_load_at(m, ^b, walk.item, shape.key.offset, shape.key.ty)
+            value: ir_load_at(m, ^b, walk.item, shape.value.offset, shape.value.ty)
+            ir_map_set(^m, p, ^b, row, target, key, value)
             ir_walk_close(p, ^m, ^b, walk)
-        }
-        zero: ir_word_const(^m, ^b, 0)
-        ir_emit(^b.f, IROp.Store, -1, subject, 0, zero, b.line)
-        if ir_map_hashed(shape) { ir_map_clear_index(p, ^m, ^b, shape, subject) }
-        return Val(-1)
-    }
-    // `equal(other)` is the maps' equality; `merge(other)` is a copy of the
-    // receiver with each entry of `other` set as a copy: the right side wins
-    // (each key once, so the walk's order is never seen).
-    if symbol == "jet_map_equal" || symbol == "jet_map_merge" {
-        if operands.len() != 2 || operands[1] < 0 {
-            return Val(ir_fail_slot(^b, span, "Map {symbol} with {operands.len() - 1} arguments"))
-        }
-        other: ir_adapt(^m, p, ^b, operands[1], row, span)
-        if ir_failed(b) { return Val(-1) }
-        if symbol == "jet_map_equal" {
-            same: ir_equal(^m, p, ^b, subject, other, span)
             ir_release(m, ^b, other)
-            return Val(same)
+            return Val(target)
         }
-        target: ir_copy_value(^m, p, ^b, subject, span)
-        // The copy shares the receiver's buffer until it is the target's own.
-        ir_make_unique(^m, p, ^b, target)
-        walk: ir_walk_open(p, ^m, ^b, other, shape.entry)
-        key: ir_load_at(m, ^b, walk.item, shape.key.offset, shape.key.ty)
-        value: ir_load_at(m, ^b, walk.item, shape.value.offset, shape.value.ty)
-        ir_map_set(^m, p, ^b, row, target, key, value)
-        ir_walk_close(p, ^m, ^b, walk)
-        ir_release(m, ^b, other)
-        return Val(target)
-    }
-    // `update(other)`: each entry of `other` set in the receiver as a copy,
-    // in place, the right side winning as in `merge`. The checker keeps
-    // `other` from being the receiver itself (E0204).
-    if symbol == "jet_map_update_all" {
-        if operands.len() != 2 || operands[1] < 0 {
-            return Val(ir_fail_slot(^b, span, "Map update with {operands.len() - 1} arguments"))
+        // `update(other)`: each entry of `other` set in the receiver as a copy,
+        // in place, the right side winning as in `merge`. The checker keeps
+        // `other` from being the receiver itself (E0204).
+        "jet_map_update_all" -> {
+            if operands.len() != 2 || operands[1] < 0 {
+                return Val(ir_fail_slot(^b, span, "Map update with {operands.len() - 1} arguments"))
+            }
+            other: ir_adapt(^m, p, ^b, operands[1], row, span)
+            if ir_failed(b) { return Val(-1) }
+            walk: ir_walk_open(p, ^m, ^b, other, shape.entry)
+            key: ir_load_at(m, ^b, walk.item, shape.key.offset, shape.key.ty)
+            value: ir_load_at(m, ^b, walk.item, shape.value.offset, shape.value.ty)
+            ir_map_set(^m, p, ^b, row, subject, key, value)
+            ir_walk_close(p, ^m, ^b, walk)
+            ir_release(m, ^b, other)
+            return Val(-1)
         }
-        other: ir_adapt(^m, p, ^b, operands[1], row, span)
-        if ir_failed(b) { return Val(-1) }
-        walk: ir_walk_open(p, ^m, ^b, other, shape.entry)
-        key: ir_load_at(m, ^b, walk.item, shape.key.offset, shape.key.ty)
-        value: ir_load_at(m, ^b, walk.item, shape.value.offset, shape.value.ty)
-        ir_map_set(^m, p, ^b, row, subject, key, value)
-        ir_walk_close(p, ^m, ^b, walk)
-        ir_release(m, ^b, other)
-        return Val(-1)
-    }
-    if symbol == "jet_map_first_key" || symbol == "jet_map_min_value_kernel" || symbol == "jet_map_max_value_kernel" {
-        if operands.len() != 1 {
-            return Val(ir_fail_slot(^b, span, "Map {symbol} with {operands.len() - 1} arguments"))
+        "jet_map_first_key" | "jet_map_min_value_kernel" | "jet_map_max_value_kernel" -> {
+            if operands.len() != 1 {
+                return Val(ir_fail_slot(^b, span, "Map {symbol} with {operands.len() - 1} arguments"))
+            }
+            return Val(ir_map_pick(^m, p, ^b, ty, shape, subject, symbol, span))
         }
-        return Val(ir_map_pick(^m, p, ^b, ty, shape, subject, symbol, span))
-    }
-    if symbol == "jet_map_merge_with" {
-        if operands.len() != 3 || operands[1] < 0 || operands[2] < 0 {
-            return Val(ir_fail_slot(^b, span, "Map merge_with with {operands.len() - 1} arguments"))
+        "jet_map_merge_with" -> {
+            if operands.len() != 3 || operands[1] < 0 || operands[2] < 0 {
+                return Val(ir_fail_slot(^b, span, "Map merge_with with {operands.len() - 1} arguments"))
+            }
+            other: ir_adapt(^m, p, ^b, operands[1], row, span)
+            if ir_failed(b) { return Val(-1) }
+            return Val(ir_map_merge_with(^m, p, ^b, shape, row, subject, other, operands[2], span))
         }
-        other: ir_adapt(^m, p, ^b, operands[1], row, span)
-        if ir_failed(b) { return Val(-1) }
-        return Val(ir_map_merge_with(^m, p, ^b, shape, row, subject, other, operands[2], span))
-    }
-    // `to_list()` / `items()`: the `(key, value)` entries in key order, as
-    // copies.
-    if symbol == "jet_map_to_list" {
-        if operands.len() != 1 {
-            return Val(ir_fail_slot(^b, span, "Map to_list with {operands.len() - 1} arguments"))
+        // `to_list()` / `items()`: the `(key, value)` entries in key order, as
+        // copies.
+        "jet_map_to_list" -> {
+            if operands.len() != 1 {
+                return Val(ir_fail_slot(^b, span, "Map to_list with {operands.len() - 1} arguments"))
+            }
+            result_row: ir_value_type(^m, p, ty) ?? return Val(ir_type_fail(m, p, ^b, span, ty))
+            result: ir_list_empty(^m, p, ^b, result_row)
+            if ir_list_element(^m, p, b, result) != Val(shape.entry) {
+                return Val(ir_fail_slot(^b, span, "Map to_list entries as {ir_type_name(m, p, ty)}"))
+            }
+            ordered: ir_map_ordered(^m, p, ^b, subject)
+            walk: ir_walk_open(p, ^m, ^b, ordered, shape.entry)
+            ir_list_push(^m, p, ^b, result, shape.entry, walk.item)
+            ir_walk_close(p, ^m, ^b, walk)
+            ir_map_ordered_end(m, ^b, subject, ordered)
+            return Val(result)
         }
-        result_row: ir_value_type(^m, p, ty) ?? return Val(ir_type_fail(m, p, ^b, span, ty))
-        result: ir_list_empty(^m, p, ^b, result_row)
-        if ir_list_element(^m, p, b, result) != Val(shape.entry) {
-            return Val(ir_fail_slot(^b, span, "Map to_list entries as {ir_type_name(m, p, ty)}"))
-        }
-        ordered: ir_map_ordered(^m, p, ^b, subject)
-        walk: ir_walk_open(p, ^m, ^b, ordered, shape.entry)
-        ir_list_push(^m, p, ^b, result, shape.entry, walk.item)
-        ir_walk_close(p, ^m, ^b, walk)
-        ir_map_ordered_end(m, ^b, subject, ordered)
-        return Val(result)
-    }
-    // `intersection(other)`: a new Map of copies of the receiver's entries
-    // whose key `other` holds too.
-    if symbol == "jet_map_intersection" {
-        if operands.len() != 2 || operands[1] < 0 {
-            return Val(ir_fail_slot(^b, span, "Map intersection without an operand"))
-        }
-        other: ir_adapt(^m, p, ^b, operands[1], row, span)
-        if ir_failed(b) { return Val(-1) }
-        target: ir_list_empty(^m, p, ^b, row)
-        walk: ir_walk_open(p, ^m, ^b, subject, shape.entry)
-        key: ir_load_at(m, ^b, walk.item, shape.key.offset, shape.key.ty)
-        word_row: ir_word_row(^m)
-        found: ir_map_call(^m, p, ^b, row, "map.find", [Int]{other, key}, word_row)
-        none: ir_word_const(^m, ^b, 0)
-        shared: ir_bool_op(p, ^m, ^b, IROp.Ge, found, none)
-        ir_open_if(^b.f, shared, b.line)
-        value: ir_load_at(m, ^b, walk.item, shape.value.offset, shape.value.ty)
-        ir_map_set(^m, p, ^b, row, target, key, value)
-        ir_end(^b.f, b.line)
-        ir_walk_close(p, ^m, ^b, walk)
-        ir_release(m, ^b, other)
-        return Val(target)
-    }
-    // `contains_value(v)`: whether an entry's value equals `v`.
-    if symbol == "jet_map_contains_value" {
-        if operands.len() != 2 || operands[1] < 0 {
-            return Val(ir_fail_slot(^b, span, "Map contains_value without a value"))
-        }
-        needle: ir_adapt(^m, p, ^b, operands[1], shape.value.ty, span)
-        if ir_failed(b) { return Val(-1) }
-        bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-        found: ir_temp(m, ^b, bool_row)
-        ir_emit(^b.f, IROp.Const, found, 0, -1, -1, b.line)
-        walk: ir_walk_open(p, ^m, ^b, subject, shape.entry)
-        value: ir_load_at(m, ^b, walk.item, shape.value.offset, shape.value.ty)
-        same: ir_route_equal(^m, p, ^b, value, needle, span)
-        if ir_failed(b) { return Val(-1) }
-        ir_open_if(^b.f, same, b.line)
-        ir_emit(^b.f, IROp.Const, found, 1, -1, -1, b.line)
-        ir_emit(^b.f, IROp.Br, -1, 2, -1, -1, b.line)
-        ir_end(^b.f, b.line)
-        ir_walk_close(p, ^m, ^b, walk)
-        ir_release(m, ^b, needle)
-        return Val(found)
-    }
-    // `pop_first()`: the least key's entry leaves the map, its value the
-    // result; None when the map is empty.
-    if symbol == "jet_map_pop_first" {
-        if operands.len() != 1 {
-            return Val(ir_fail_slot(^b, span, "Map pop_first with {operands.len() - 1} arguments"))
-        }
-        option_id: ir_type_make(^m, p, TypeView.Option{inner: shape.value_ty})
-        option_row: ir_value_type(^m, p, option_id) ?? return Val(ir_fail_slot(^b, span, "map builtin {symbol} result"))
-        result: ir_fresh_temp(m, ^b, option_row)
-        ir_option_none(m, ^b, result)
-        length: ir_load_word(p, ^m, ^b, subject, 0)
-        zero: ir_word_const(^m, ^b, 0)
-        present: ir_bool_op(p, ^m, ^b, IROp.Gt, length, zero)
-        ir_open_if(^b.f, present, b.line)
-        data: ir_load_word(p, ^m, ^b, subject, 16)
-        pointer_row: ir_pointer_row(^m)
-        chosen: ir_temp(m, ^b, pointer_row)
-        ir_emit(^b.f, IROp.Copy, chosen, data, -1, -1, b.line)
-        if ir_map_hashed(shape) {
-            // The appended entries are out of order: the least of all.
+        // `intersection(other)`: a new Map of copies of the receiver's entries
+        // whose key `other` holds too.
+        "jet_map_intersection" -> {
+            if operands.len() != 2 || operands[1] < 0 {
+                return Val(ir_fail_slot(^b, span, "Map intersection without an operand"))
+            }
+            other: ir_adapt(^m, p, ^b, operands[1], row, span)
+            if ir_failed(b) { return Val(-1) }
+            target: ir_list_empty(^m, p, ^b, row)
             walk: ir_walk_open(p, ^m, ^b, subject, shape.entry)
-            entry: ir_element_address(p, ^m, ^b, data, walk.index, shape.stride)
-            candidate: ir_load_at(m, ^b, entry, shape.key.offset, shape.key.ty)
-            incumbent: ir_load_at(m, ^b, chosen, shape.key.offset, shape.key.ty)
-            order: ir_order_compare(^m, p, ^b, shape.kind, candidate, incumbent)
-            ir_open_if(^b.f, order.less, b.line)
-            ir_emit(^b.f, IROp.Copy, chosen, entry, -1, -1, b.line)
+            key: ir_load_at(m, ^b, walk.item, shape.key.offset, shape.key.ty)
+            word_row: ir_word_row(^m)
+            found: ir_map_call(^m, p, ^b, row, "map.find", [Int]{other, key}, word_row)
+            none: ir_word_const(^m, ^b, 0)
+            shared: ir_bool_op(p, ^m, ^b, IROp.Ge, found, none)
+            ir_open_if(^b.f, shared, b.line)
+            value: ir_load_at(m, ^b, walk.item, shape.value.offset, shape.value.ty)
+            ir_map_set(^m, p, ^b, row, target, key, value)
             ir_end(^b.f, b.line)
             ir_walk_close(p, ^m, ^b, walk)
+            ir_release(m, ^b, other)
+            return Val(target)
         }
-        least: ir_load_at(m, ^b, chosen, shape.key.offset, shape.key.ty)
-        probe: ir_copy_value(^m, p, ^b, least, span)
-        removed: ir_map_call(^m, p, ^b, row, "map.remove", [Int]{subject, probe}, option_row)
-        ir_option_set(m, ^b, result, removed)
-        ir_release(m, ^b, probe)
-        ir_end(^b.f, b.line)
-        return Val(result)
-    }
-    // `swap(a, b)`: both keys must be present (a missing key stops, as
-    // `m[key]` does); their values trade places in storage with no clone,
-    // drop, or allocation. Swapping a key with itself is a safe no-op.
-    if symbol == "jet_map_swap" {
-        if operands.len() != 3 || operands[1] < 0 || operands[2] < 0 {
-            return Val(ir_fail_slot(^b, span, "Map swap without two keys"))
-        }
-        first_key: ir_adapt(^m, p, ^b, operands[1], shape.key.ty, span)
-        second_key: ir_adapt(^m, p, ^b, operands[2], shape.key.ty, span)
-        if ir_failed(b) { return Val(-1) }
-        ir_make_unique(^m, p, ^b, subject)
-        left: ir_map_value_address(^m, p, ^b, row, subject, first_key)
-        right: ir_map_value_address(^m, p, ^b, row, subject, second_key)
-        ir_release(m, ^b, first_key)
-        ir_release(m, ^b, second_key)
-        if ir_failed(b) || left < 0 || right < 0 { return Val(-1) }
-        val_size: m.types[shape.value.ty].size
-        if val_size > 0 {
-            diff: ir_bool_op(p, ^m, ^b, IROp.Ne, left, right)
-            ir_open_if(^b.f, diff, b.line)
-            width: ir_word_const(^m, ^b, val_size)
-            held: ir_out_slot(p, ^m, ^b, (val_size + 7) /% 8)
-            ir_list_swap_bytes(p, ^m, ^b, left, right, held, width)
+        // `contains_value(v)`: whether an entry's value equals `v`.
+        "jet_map_contains_value" -> {
+            if operands.len() != 2 || operands[1] < 0 {
+                return Val(ir_fail_slot(^b, span, "Map contains_value without a value"))
+            }
+            needle: ir_adapt(^m, p, ^b, operands[1], shape.value.ty, span)
+            if ir_failed(b) { return Val(-1) }
+            bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+            found: ir_temp(m, ^b, bool_row)
+            ir_emit(^b.f, IROp.Const, found, 0, -1, -1, b.line)
+            walk: ir_walk_open(p, ^m, ^b, subject, shape.entry)
+            value: ir_load_at(m, ^b, walk.item, shape.value.offset, shape.value.ty)
+            same: ir_route_equal(^m, p, ^b, value, needle, span)
+            if ir_failed(b) { return Val(-1) }
+            ir_open_if(^b.f, same, b.line)
+            ir_emit(^b.f, IROp.Const, found, 1, -1, -1, b.line)
+            ir_emit(^b.f, IROp.Br, -1, 2, -1, -1, b.line)
             ir_end(^b.f, b.line)
+            ir_walk_close(p, ^m, ^b, walk)
+            ir_release(m, ^b, needle)
+            return Val(found)
         }
-        return Val(-1)
-    }
-    // `slice(keys)`: a new Map of copies of the entries under the listed keys.
-    if symbol == "jet_map_slice_keys_kernel" {
-        if operands.len() != 2 || operands[1] < 0 {
-            return Val(ir_fail_slot(^b, span, "Map slice without keys"))
+        // `pop_first()`: the least key's entry leaves the map, its value the
+        // result; None when the map is empty.
+        "jet_map_pop_first" -> {
+            if operands.len() != 1 {
+                return Val(ir_fail_slot(^b, span, "Map pop_first with {operands.len() - 1} arguments"))
+            }
+            option_id: ir_type_make(^m, p, TypeView.Option{inner: shape.value_ty.copy()})
+            option_row: ir_value_type(^m, p, option_id) ?? return Val(ir_fail_slot(^b, span, "map builtin {symbol} result"))
+            result: ir_fresh_temp(m, ^b, option_row)
+            ir_option_none(m, ^b, result)
+            length: ir_load_word(p, ^m, ^b, subject, 0)
+            zero: ir_word_const(^m, ^b, 0)
+            present: ir_bool_op(p, ^m, ^b, IROp.Gt, length, zero)
+            ir_open_if(^b.f, present, b.line)
+            data: ir_load_word(p, ^m, ^b, subject, 16)
+            pointer_row: ir_pointer_row(^m)
+            chosen: ir_temp(m, ^b, pointer_row)
+            ir_emit(^b.f, IROp.Copy, chosen, data, -1, -1, b.line)
+            if ir_map_hashed(shape) {
+                // The appended entries are out of order: the least of all.
+                walk: ir_walk_open(p, ^m, ^b, subject, shape.entry)
+                entry: ir_element_address(p, ^m, ^b, data, walk.index, shape.stride)
+                candidate: ir_load_at(m, ^b, entry, shape.key.offset, shape.key.ty)
+                incumbent: ir_load_at(m, ^b, chosen, shape.key.offset, shape.key.ty)
+                order: ir_order_compare(^m, p, ^b, shape.kind, candidate, incumbent)
+                ir_open_if(^b.f, order.less, b.line)
+                ir_emit(^b.f, IROp.Copy, chosen, entry, -1, -1, b.line)
+                ir_end(^b.f, b.line)
+                ir_walk_close(p, ^m, ^b, walk)
+            }
+            least: ir_load_at(m, ^b, chosen, shape.key.offset, shape.key.ty)
+            probe: ir_copy_value(^m, p, ^b, least, span)
+            removed: ir_map_call(^m, p, ^b, row, "map.remove", [Int]{subject, probe}, option_row)
+            ir_option_set(m, ^b, result, removed)
+            ir_release(m, ^b, probe)
+            ir_end(^b.f, b.line)
+            return Val(result)
         }
-        keys: operands[1]
-        keys_name: ir_type_name(m, p, ir_row_ty(m, p, b.f.slot_type[keys]))
-        if ir_list_element(^m, p, b, keys) != Val(shape.key.ty) {
-            return Val(ir_fail_slot(^b, span, "Map slice keys of {keys_name}"))
+        // `swap(a, b)`: both keys must be present (a missing key stops, as
+        // `m[key]` does); their values trade places in storage with no clone,
+        // drop, or allocation. Swapping a key with itself is a safe no-op.
+        "jet_map_swap" -> {
+            if operands.len() != 3 || operands[1] < 0 || operands[2] < 0 {
+                return Val(ir_fail_slot(^b, span, "Map swap without two keys"))
+            }
+            first_key: ir_adapt(^m, p, ^b, operands[1], shape.key.ty, span)
+            second_key: ir_adapt(^m, p, ^b, operands[2], shape.key.ty, span)
+            if ir_failed(b) { return Val(-1) }
+            ir_make_unique(^m, p, ^b, subject)
+            left: ir_map_value_address(^m, p, ^b, row, subject, first_key)
+            right: ir_map_value_address(^m, p, ^b, row, subject, second_key)
+            ir_release(m, ^b, first_key)
+            ir_release(m, ^b, second_key)
+            if ir_failed(b) || left < 0 || right < 0 { return Val(-1) }
+            val_size: m.types[shape.value.ty].size
+            if val_size > 0 {
+                diff: ir_bool_op(p, ^m, ^b, IROp.Ne, left, right)
+                ir_open_if(^b.f, diff, b.line)
+                width: ir_word_const(^m, ^b, val_size)
+                held: ir_out_slot(p, ^m, ^b, (val_size + 7) /% 8)
+                ir_list_swap_bytes(p, ^m, ^b, left, right, held, width)
+                ir_end(^b.f, b.line)
+            }
+            return Val(-1)
         }
-        target: ir_list_empty(^m, p, ^b, row)
-        word_row: ir_word_row(^m)
-        walk: ir_walk_open(p, ^m, ^b, keys, shape.key.ty)
-        found: ir_map_call(^m, p, ^b, row, "map.find", [Int]{subject, walk.item}, word_row)
-        none: ir_word_const(^m, ^b, 0)
-        held: ir_bool_op(p, ^m, ^b, IROp.Ge, found, none)
-        ir_open_if(^b.f, held, b.line)
-        entries: ir_load_word(p, ^m, ^b, subject, 16)
-        entry: ir_element_address(p, ^m, ^b, entries, found, shape.stride)
-        value: ir_load_at(m, ^b, entry, shape.value.offset, shape.value.ty)
-        ir_map_set(^m, p, ^b, row, target, walk.item, value)
-        ir_end(^b.f, b.line)
-        ir_walk_close(p, ^m, ^b, walk)
-        return Val(target)
+        // `slice(keys)`: a new Map of copies of the entries under the listed keys.
+        "jet_map_slice_keys_kernel" -> {
+            if operands.len() != 2 || operands[1] < 0 {
+                return Val(ir_fail_slot(^b, span, "Map slice without keys"))
+            }
+            keys: operands[1]
+            keys_name: ir_type_name(m, p, ir_row_ty(m, p, b.f.slot_type[keys]))
+            if ir_list_element(^m, p, b, keys) != Val(shape.key.ty) {
+                return Val(ir_fail_slot(^b, span, "Map slice keys of {keys_name}"))
+            }
+            target: ir_list_empty(^m, p, ^b, row)
+            word_row: ir_word_row(^m)
+            walk: ir_walk_open(p, ^m, ^b, keys, shape.key.ty)
+            found: ir_map_call(^m, p, ^b, row, "map.find", [Int]{subject, walk.item}, word_row)
+            none: ir_word_const(^m, ^b, 0)
+            held: ir_bool_op(p, ^m, ^b, IROp.Ge, found, none)
+            ir_open_if(^b.f, held, b.line)
+            entries: ir_load_word(p, ^m, ^b, subject, 16)
+            entry: ir_element_address(p, ^m, ^b, entries, found, shape.stride)
+            value: ir_load_at(m, ^b, entry, shape.value.offset, shape.value.ty)
+            ir_map_set(^m, p, ^b, row, target, walk.item, value)
+            ir_end(^b.f, b.line)
+            ir_walk_close(p, ^m, ^b, walk)
+            return Val(target)
+        }
+        else -> {}
     }
     keyed: symbol == "jet_map_has_key" || symbol == "jet_map_get_opt" || symbol == "jet_map_pop_kernel"
     if !keyed && symbol != "jet_map_insert" && symbol != "jet_map_try_insert" && symbol != "jet_map_add_new" {
@@ -2526,90 +2529,83 @@ ir_map_builtin: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, symbol
     }
     key: ir_adapt(^m, p, ^b, operands[1], shape.key.ty, span)
     if ir_failed(b) { return Val(-1) }
-    option_id2: ir_type_make(^m, p, TypeView.Option{inner: shape.value_ty})
+    option_id2: ir_type_make(^m, p, TypeView.Option{inner: shape.value_ty.copy()})
     option_row: ir_value_type(^m, p, option_id2) ?? return Val(ir_fail_slot(^b, span, "map builtin {symbol} result"))
-    if symbol == "jet_map_insert" {
-        if operands.len() != 3 || operands[2] < 0 {
-            return Val(ir_fail_slot(^b, span, "map insert without a value"))
+    if symbol == {
+        "jet_map_insert" -> {
+            if operands.len() != 3 || operands[2] < 0 {
+                return Val(ir_fail_slot(^b, span, "map insert without a value"))
+            }
+            value: ir_adapt(^m, p, ^b, operands[2], shape.value.ty, span)
+            owned_key: ir_own(^m, p, ^b, key)
+            owned_value: ir_own(^m, p, ^b, value)
+            old: ir_map_call(^m, p, ^b, row, "map.insert", [Int]{subject, owned_key, owned_value}, option_row)
+            b.fresh[owned_key] = false
+            b.fresh[owned_value] = false
+            return Val(old)
         }
-        value: ir_adapt(^m, p, ^b, operands[2], shape.value.ty, span)
-        owned_key: ir_own(^m, p, ^b, key)
-        owned_value: ir_own(^m, p, ^b, value)
-        old: ir_map_call(^m, p, ^b, row, "map.insert", [Int]{subject, owned_key, owned_value}, option_row)
-        b.fresh[owned_key] = false
-        b.fresh[owned_value] = false
-        return Val(old)
-    }
-    // `try_insert(key, value)`: `insert` in a Result, as `String.try_push`:
-    // Err(AllocError) naming one entry's bytes, with the Map untouched and the
-    // key and value dropped, when the allocation-failure hook refuses; else
-    // Ok holding the replaced value.
-    if symbol == "jet_map_try_insert" {
-        if operands.len() != 3 || operands[2] < 0 {
-            return Val(ir_fail_slot(^b, span, "map try_insert without a value"))
+        // `try_insert(key, value)`: `insert` in a Result, as `String.try_push`:
+        // Err(AllocError) naming one entry's bytes, with the Map untouched and the
+        // key and value dropped, when the allocation-failure hook refuses; else
+        // Ok holding the replaced value.
+        "jet_map_try_insert" -> {
+            if operands.len() != 3 || operands[2] < 0 {
+                return Val(ir_fail_slot(^b, span, "map try_insert without a value"))
+            }
+            err_ty: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(_, err) { err } else {
+                return Val(ir_fail_slot(^b, span, "try_insert without its checked Result"))
+            }
+            result_row: ir_value_type(^m, p, ty) ?? return Val(ir_type_fail(m, p, ^b, span, ty))
+            value: ir_adapt(^m, p, ^b, operands[2], shape.value.ty, span)
+            if ir_failed(b) { return Val(-1) }
+            owned_key: ir_own(^m, p, ^b, key)
+            owned_value: ir_own(^m, p, ^b, value)
+            int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
+            bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+            result: ir_fresh_temp(m, ^b, result_row)
+            refused: ir_runtime(^m, ^b, "jet_fault_should_fail_allocation", [Int]{}, bool_row)
+            ir_open_if(^b.f, refused, b.line)
+            ir_release(m, ^b, owned_key)
+            ir_release(m, ^b, owned_value)
+            requested: ir_int_constant(p, ^m, ^b, int_row, shape.stride)
+            ir_alloc_refusal(^m, p, ^b, ty, err_ty, requested, "Map", result, span)
+            ir_else(^b.f, b.line)
+            old: ir_map_call(^m, p, ^b, row, "map.insert", [Int]{subject, owned_key, owned_value}, option_row)
+            inserted: ir_result_box(^m, p, ^b, ty, true, old)
+            ir_emit(^b.f, IROp.Copy, result, inserted, -1, -1, b.line)
+            b.fresh[inserted] = false
+            ir_end(^b.f, b.line)
+            b.fresh[owned_key] = false
+            b.fresh[owned_value] = false
+            return Val(result)
         }
-        err_ty: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(_, err) { err } else {
-            return Val(ir_fail_slot(^b, span, "try_insert without its checked Result"))
+        // `add_new(key, value)`: inserts only under a missing key, whether it was
+        // missing; the copies made for the insert are dropped when the key is
+        // there.
+        "jet_map_add_new" -> {
+            if operands.len() != 3 || operands[2] < 0 {
+                return Val(ir_fail_slot(^b, span, "map add_new without a value"))
+            }
+            value: ir_adapt(^m, p, ^b, operands[2], shape.value.ty, span)
+            if ir_failed(b) { return Val(-1) }
+            owned_key: ir_own(^m, p, ^b, key)
+            owned_value: ir_own(^m, p, ^b, value)
+            word_row: ir_word_row(^m)
+            found: ir_map_call(^m, p, ^b, row, "map.find", [Int]{subject, owned_key}, word_row)
+            zero: ir_word_const(^m, ^b, 0)
+            missing: ir_bool_op(p, ^m, ^b, IROp.Lt, found, zero)
+            ir_open_if(^b.f, missing, b.line)
+            old: ir_map_call(^m, p, ^b, row, "map.insert", [Int]{subject, owned_key, owned_value}, option_row)
+            ir_release(m, ^b, old)
+            ir_else(^b.f, b.line)
+            ir_release(m, ^b, owned_key)
+            ir_release(m, ^b, owned_value)
+            ir_end(^b.f, b.line)
+            b.fresh[owned_key] = false
+            b.fresh[owned_value] = false
+            return Val(missing)
         }
-        result_row: ir_value_type(^m, p, ty) ?? return Val(ir_type_fail(m, p, ^b, span, ty))
-        value: ir_adapt(^m, p, ^b, operands[2], shape.value.ty, span)
-        if ir_failed(b) { return Val(-1) }
-        owned_key: ir_own(^m, p, ^b, key)
-        owned_value: ir_own(^m, p, ^b, value)
-        string_row: ir_string_row(^m)
-        int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
-        bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-        pointer_row: ir_pointer_row(^m)
-        result: ir_fresh_temp(m, ^b, result_row)
-        refused: ir_runtime(^m, ^b, "jet_fault_should_fail_allocation", [Int]{}, bool_row)
-        ir_open_if(^b.f, refused, b.line)
-        ir_release(m, ^b, owned_key)
-        ir_release(m, ^b, owned_value)
-        requested: ir_int_constant(p, ^m, ^b, int_row, shape.stride)
-        map_text: ir_static_text(p, ^m, ^b, "Map")
-        allocator: ir_runtime(^m, ^b, "jet_rt_string_from_static_into", map_text, string_row)
-        record: ir_runtime(^m, ^b, "jet_rt_record_new_alloc_error", [Int]{requested, allocator}, pointer_row)
-        ir_release(m, ^b, requested)
-        ir_release(m, ^b, allocator)
-        failed: ir_result_box(^m, p, ^b, ty, false, -1)
-        ir_record_in(^m, p, ^b, err_ty, record, failed, 8, span)
-        ir_emit(^b.f, IROp.Copy, result, failed, -1, -1, b.line)
-        b.fresh[failed] = false
-        ir_else(^b.f, b.line)
-        old: ir_map_call(^m, p, ^b, row, "map.insert", [Int]{subject, owned_key, owned_value}, option_row)
-        inserted: ir_result_box(^m, p, ^b, ty, true, old)
-        ir_emit(^b.f, IROp.Copy, result, inserted, -1, -1, b.line)
-        b.fresh[inserted] = false
-        ir_end(^b.f, b.line)
-        b.fresh[owned_key] = false
-        b.fresh[owned_value] = false
-        return Val(result)
-    }
-    // `add_new(key, value)`: inserts only under a missing key, whether it was
-    // missing; the copies made for the insert are dropped when the key is
-    // there.
-    if symbol == "jet_map_add_new" {
-        if operands.len() != 3 || operands[2] < 0 {
-            return Val(ir_fail_slot(^b, span, "map add_new without a value"))
-        }
-        value: ir_adapt(^m, p, ^b, operands[2], shape.value.ty, span)
-        if ir_failed(b) { return Val(-1) }
-        owned_key: ir_own(^m, p, ^b, key)
-        owned_value: ir_own(^m, p, ^b, value)
-        word_row: ir_word_row(^m)
-        found: ir_map_call(^m, p, ^b, row, "map.find", [Int]{subject, owned_key}, word_row)
-        zero: ir_word_const(^m, ^b, 0)
-        missing: ir_bool_op(p, ^m, ^b, IROp.Lt, found, zero)
-        ir_open_if(^b.f, missing, b.line)
-        old: ir_map_call(^m, p, ^b, row, "map.insert", [Int]{subject, owned_key, owned_value}, option_row)
-        ir_release(m, ^b, old)
-        ir_else(^b.f, b.line)
-        ir_release(m, ^b, owned_key)
-        ir_release(m, ^b, owned_value)
-        ir_end(^b.f, b.line)
-        b.fresh[owned_key] = false
-        b.fresh[owned_value] = false
-        return Val(missing)
+        else -> {}
     }
     ^result: -1
     if symbol == "jet_map_has_key" {

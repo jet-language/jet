@@ -94,22 +94,25 @@ jet_cli_debug: fn(jet_argv: [String], args: [String], passthrough: [String]?, co
         if flag == "--" { break }
         value_next = jet_cli_value_flag(flag)
         value: if value_next && index + 1 < jet_argv.len() { jet_argv[index + 1].copy() } else { "" }
-        if flag == "--do" {
-            if value.trim() == "" {
-                return jet_cli_fail("E2104", "`--do` needs a COMMAND", jet_cli_why("E2104"), "write `--do COMMAND` with a console command, as `--do symbols` or `--do 'disas main'`", color, JET_DRIVER_EXIT_USAGE)
+        if flag == {
+            "--do" -> {
+                if value.trim() == "" {
+                    return jet_cli_fail("E2104", "`--do` needs a COMMAND", jet_cli_why("E2104"), "write `--do COMMAND` with a console command, as `--do symbols` or `--do 'disas main'`", color, JET_DRIVER_EXIT_USAGE)
+                }
+                dos.push("{value.trim()}")
+                skip
             }
-            dos.push("{value.trim()}")
-            skip
+            "--attach" -> {
+                attach = Int.parse(value) !! return jet_cli_fail("E2104", "`--attach {value}` isn't a process id", jet_cli_why("E2104"), "name the running program's process id, as `jet debug --attach 4242`", color, JET_DRIVER_EXIT_USAGE)
+                skip
+            }
+            "--raw-frames" -> return jet_cli_not_ported("debug --raw-frames", color)
+            "--replay" -> replay_at = index
+            "--stdin" -> stdin_at = index
+            "--dap" -> dap = true
+            "--build" -> build = true
+            else -> {}
         }
-        if flag == "--attach" {
-            attach = Int.parse(value) !! return jet_cli_fail("E2104", "`--attach {value}` isn't a process id", jet_cli_why("E2104"), "name the running program's process id, as `jet debug --attach 4242`", color, JET_DRIVER_EXIT_USAGE)
-            skip
-        }
-        if flag == "--raw-frames" { return jet_cli_not_ported("debug --raw-frames", color) }
-        if flag == "--replay" { replay_at = index }
-        if flag == "--stdin" { stdin_at = index }
-        if flag == "--dap" { dap = true }
-        if flag == "--build" { build = true }
         if flag != "--break" { skip }
         wanted: jet_cli_debug_break(value) ?? return jet_cli_fail("E2104", "`--break {value}` isn't a breakpoint jet understands", jet_cli_why("E2104"), "write the file and the line, as `--break main.jet:12`", color, JET_DRIVER_EXIT_USAGE)
         breaks.push(wanted)
@@ -189,7 +192,7 @@ jet_cli_debug: fn(jet_argv: [String], args: [String], passthrough: [String]?, co
     if input != "" && !cli_files.can_read(input) {
         return jet_cli_fail("E2105", "couldn't open `{input}`, the program's standard input", jet_cli_why("E2105"), "check that the file exists and is readable, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
     }
-    if input != "" && !cli_term.stdin().is_tty() && (cli_files.samefile(input, "/dev/stdin") !! false) {
+    if input != "" && !cli_term.stdin().is_terminal() && (cli_files.samefile(input, "/dev/stdin") !! false) {
         return jet_cli_fail("E2104", "`--stdin {input}` names the console's own stdin, which carries its commands", jet_cli_why("E2104"), "give the program another file, or the console its commands through another pipe", color, JET_DRIVER_EXIT_USAGE)
     }
     scratch: cli_files.temp_dir("jet-debug") !! return jet_cli_fail("E2105", "couldn't create the debug build directory: {err:Debug}", jet_cli_why("E2105"), "check that the temporary directory is writable, then run the command again", color, JET_DRIVER_EXIT_USER_ERROR)
@@ -211,7 +214,7 @@ jet_cli_debug: fn(jet_argv: [String], args: [String], passthrough: [String]?, co
 jet_cli_debug_target: fn(entry: String, scratch: String, deep_checks: DeepChecks, breaks: [NativeBreak], program_args: [String], input: String, dap: Bool, replay: String, record: String, dos: [String], color: Bool) -[FS, Env, Exec, IO, Net, Time, Rand, FFI, State]> JetCLIPlan {
     if record != "" {
         made: jet_cli_debug_record_begin(record, entry, scratch) !! return jet_cli_debug_unbegun(err, dap: dap, color: color)
-        env: jet_cli_launch_env([JetCLIEnvVar]{JetCLIEnvVar{name: ENV_JET_RECORD, value: made.log}, JetCLIEnvVar{name: ENV_JET_REPLAY, value: ""}}) ?? [String]{}
+        env: jet_cli_launch_env([JetCLIEnvVar]{JetCLIEnvVar{name: ENV_JET_RECORD, value: made.log.copy()}, JetCLIEnvVar{name: ENV_JET_REPLAY, value: ""}}) ?? [String]{}
         return jet_cli_debug_launch(entry, scratch, deep_checks, breaks, program_args, input, dap, Val(env), Val(made), dos, color)
     }
     if replay == "" {
@@ -405,7 +408,7 @@ jet_cli_debug_session: fn(image: String, entry: String, lines: [String], scratch
     // DebugDap.jet) names its input, and the console's answer to a command
     // it doesn't know says how to give it one. Under `--do` the console
     // reads no commands from it.
-    piped: !dap && !cli_term.stdin().is_tty()
+    piped: !dap && !cli_term.stdin().is_terminal()
     if input != "" { session.input_path = input.copy() }
     if input == "" && !dap && !piped { session.input_path = "/dev/stdin" }
     if piped && dos.len() == 0 { session.unknown_note = JET_CLI_DEBUG_STDIN_NOTE }
@@ -445,7 +448,7 @@ jet_cli_debug_recorded: fn(status: Int, argv: ^^[String], record: JetCLIDebugRec
         if index > 0 { args.push(arg) }
     }
     path: jet_cli_replay_record_run(made.record, status, sync, args) !! return Val(err)
-    cli_term.eprint("jet debug: recorded replay `{path}`")
+    jet_cli_status_line("jet debug: recorded replay `{path}`")
     None
 }
 
@@ -455,7 +458,7 @@ jet_cli_debug_recorded: fn(status: Int, argv: ^^[String], record: JetCLIDebugRec
 // it go on.
 jet_cli_debug_attach: fn(pid: Int, scratch: String, deep_checks: DeepChecks, dos: [String], color: Bool) -[FS, Env, Exec, IO, Net, Time, FFI, Rand, State]> JetCLIPlan {
     binary: native_attach_program(pid, "") !! return jet_cli_debug_refused(err, color)
-    ^session: NativeSession.start(binary, cli_files.join(scratch, "output.txt")) !! return jet_cli_debug_refused(NativeAttachRefused{code: NATIVE_ATTACH_FAILED, detail: err.detail}, color)
+    ^session: NativeSession.start(binary, cli_files.join(scratch, "output.txt")) !! return jet_cli_debug_refused(NativeAttachRefused{code: NATIVE_ATTACH_FAILED, detail: err.detail.copy()}, color)
     source_file: session.entry_file()
     level: session.level()
     argv: jet_cli_debug_eval_argv(deep_checks, level)
@@ -573,7 +576,7 @@ jet_cli_debug_file_answers: fn(image: String, entry: String, lines: [String], do
 jet_cli_debug_commands: fn(session: ^NativeSession, first: NativeDebugStep, file: String, lines: [String], attached: Int, entry: String, scratch: String, deep_checks: DeepChecks, script: [String], color: Bool) -[FS, Env, Exec, IO, Net, Time, FFI, Rand, State]> JetCLIPlan {
     scripted: script.len() > 0
     session.scripted = scripted
-    echo: !scripted && !cli_term.stdin().is_tty()
+    echo: !scripted && !cli_term.stdin().is_terminal()
     jet_cli_debug_write(first.text)
     ^stop: first.stop.copy()
     input: cli_term.stdin()
@@ -635,7 +638,7 @@ jet_cli_debug_commands: fn(session: ^NativeSession, first: NativeDebugStep, file
         step: session.command(command, stop, file, if edited.len() > 0 { edited } else { lines }) !! return jet_cli_debug_unavailable(err, color)
         jet_cli_debug_write(step.text)
         refused = refused || step.refused
-        stop = step.stop
+        stop = step.stop.copy()
     }
     if !scripted { return jet_cli_done("", "", JET_DRIVER_EXIT_OK) }
     loop index in done..<script.len() {
@@ -653,9 +656,9 @@ jet_cli_debug_commands: fn(session: ^NativeSession, first: NativeDebugStep, file
 // `deep_checks` the first time, its image then in `recovery`.
 jet_cli_debug_why: fn(session: ^NativeSession, operand: String, entry: String, scratch: String, deep_checks: DeepChecks, recovery: ^String) -[FS, Env, Exec, IO, Net, Time, FFI, Rand, State]> String NativeDebugError! {
     asked: session.why(operand) !! return Err(err)
-    if !asked.recover || entry != "" { return Ok(asked.text) }
+    if !asked.recover || entry != "" { return Ok(asked.text.copy()) }
     source: session.entry_source()
-    if source == "" || !cli_files.exists(source) { return Ok(asked.text) }
+    if source == "" || !cli_files.exists(source) { return Ok(asked.text.copy()) }
     if recovery == "" {
         out_dir: cli_files.join(scratch, "why")
         built: cli_process.cmd(native_debug_build_argv(cli_sys.executable(), source, out_dir, deep_checks)).stdout(.Capture).stderr(.Capture).run() !! return Ok("{asked.text}The -O0 build of `{source}` couldn't run: {err:Debug}\n")

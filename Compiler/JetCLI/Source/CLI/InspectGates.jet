@@ -20,7 +20,6 @@ use {
         BuildOptionChoice,
         BuildOptionLayer,
         build_option_flags,
-        build_option_removes_check,
     ]
     jetpack_trust.[TrustRecord]
 }
@@ -45,10 +44,8 @@ jet_cli_gate_external: fn(kind: GateKind, scope: String, source: String, subject
     GateEntry{kind: kind, domain: "security", scope: scope.copy(), source: source.copy(), span: None, subject: subject.copy(), reason: None, status: Val("recorded"), detail: detail.copy(), provenance: provenance.copy(), operations: []}
 }
 
-// The gate of a build option value: `check_removal` for one that removes a
-// runtime check (BuildOptionRow.removes_check), `link_override` for
-// `link_args`, as the command line, a `package.jet` profile or `build: fn`
-// wrote it.
+// The gate of a build option value: `link_override` for `link_args`, as the
+// command line, a `package.jet` profile or `build: fn` wrote it.
 jet_cli_build_option_gate: fn(kind: GateKind, choice: BuildOptionChoice, detail: String) -> GateEntry {
     source: if choice.layer == BuildOptionLayer.Flag { "command line" } else { "build options" }
     subject: if choice.site == "" { choice.written.copy() } else { "{choice.written} {choice.site}" }
@@ -79,12 +76,11 @@ jet_cli_gate_trust_entries: fn(path: String, records: [TrustRecord]) -> [GateEnt
 }
 
 jet_cli_gate_invocation_kind: fn(argument: String) -> GateKind? {
-    if argument == "--force" { return Val(GateKind.ForcePin) }
-    if argument == "--gate" || argument == "--allow" || argument == "--allow-all" || argument == "-A" || argument == "--release" || argument == "--target" || argument == "--profile" {
-        return Val(GateKind.BuildFlag)
-    }
-    if argument == "--deny" || argument == "--trust" || argument == "--online" || argument == "--try-anyway" || argument == "--offline" || argument == "--locked" {
-        return Val(GateKind.SessionFlag)
+    if argument == {
+        "--force" -> return Val(GateKind.ForcePin)
+        "--gate" | "--allow" | "--allow-all" | "-A" | "--release" | "--target" | "--profile" -> return Val(GateKind.BuildFlag)
+        "--deny" | "--trust" | "--online" | "--try-anyway" | "--offline" | "--locked" -> return Val(GateKind.SessionFlag)
+        else -> {}
     }
     None
 }
@@ -104,9 +100,6 @@ jet_cli_gate_append_invocation: fn(ledger: ^GateLedger, args: [String]) {
     }
     if build_option_flags(args) == .Resolved(flags, _) {
         loop choice in flags.written {
-            if build_option_removes_check(choice) {
-                gate_ledger_push(^ledger, jet_cli_build_option_gate(GateKind.CheckRemoval, choice, "build option that removes a runtime check"))
-            }
             if choice.name == "link_args" {
                 gate_ledger_push(^ledger, jet_cli_build_option_gate(GateKind.LinkOverride, choice, "build option that adds native link inputs"))
             }
@@ -240,7 +233,8 @@ jet_cli_gates_diagnostics: fn(result: JetDriverGateQueryResult, snapshot: JetDri
     diagnostics: jet_driver_present_diagnostics(result.diagnostics, snapshot, [SourceFile]{})
     loop (index, diagnostic) in diagnostics {
         path: if diagnostic.origin == .Val(origin) { origin.display } else { file.copy() }
-        source: if diagnostic.origin == .Val(origin) { origin.source } else { jet_cli_gates_source(result.source.modules, path) }
+        // A placed diagnostic reads its origin's text; the batch text is for one with none.
+        source: if diagnostic.origin != None { "" } else { jet_cli_gates_source(result.source.modules, path) }
         if {
             json -> {
                 loop report in jet_cli_reports_json(base, path, source, [Diagnostic]{diagnostic}) {

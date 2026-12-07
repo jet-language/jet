@@ -340,7 +340,7 @@ s2_syntax_syntax_status_matrix_covers_unbuilt_notes: fn() {
     // Every ratified-but-unbuilt note must name the card that gates it.
     lines: spec.lines()
     loop (index, line) in lines {
-        lower: s2_syntax_parse.lower(line)
+        lower: line.to_ascii_lower()
         if !lower.contains("unbuilt") && !lower.contains("not yet implemented") { skip }
         if index < 20 || lower.contains("have/have-not ledger") { skip }
         if !lower.contains("ratified") && !lower.contains("not yet implemented") { skip }
@@ -479,4 +479,34 @@ s2_syntax_artifact_extensions_are_one_closed_kind_specific_family: fn() {
 #Test("artifact_extensions_are_one_closed_kind_specific_family") {
     guards_enter_root()
     s2_syntax_artifact_extensions_are_one_closed_kind_specific_family()
+}
+
+// The identifier rule has one source, the generated identifier table
+// (Names/IdentifierChars.jet). The spec's rule is the IDENT_RULE_TEXT the
+// table's generator writes beside the classes, the lexical ledger's row for
+// names reads that text, and the tree-sitter name rules read the classes
+// `jet self devtools grammars` writes from the table. No copy spells name
+// characters by hand.
+s2_syntax_identifier_rule_comes_from_the_one_table: fn() {
+    table: s2_syntax_files_api.read("Compiler/JetFoundation/Source/Names/IdentifierChars.jet") !! panic("read the identifier table")
+    head: "\nIDENT_RULE_TEXT: \""
+    at: s2_syntax_parse.find_from(table, head, 0) ?? panic("the identifier table writes IDENT_RULE_TEXT")
+    from: at + head.bytes().len()
+    end: s2_syntax_parse.find_from(table, "\"\n", from) ?? panic("IDENT_RULE_TEXT is one line")
+    rule: String.from_bytes_lossy(table.bytes()[from..<end])
+    spec: s2_syntax_files_api.read("Docs/Spec/spec.md") !! panic("read the spec")
+    assert(spec.contains("<!-- BEGIN GENERATED IDENTIFIER RULE: jet Tools/Agent/UnicodeTables.jet -->\n- Source is UTF-8. An identifier is {rule}. "), "the spec's identifier rule is the table's IDENT_RULE_TEXT; run jet Tools/Agent/UnicodeTables.jet")
+    ledger: s2_syntax_files_api.read("Compiler/JetFoundation/Data/Syntax/Spellings.jet") !! panic("read the syntax registry")
+    assert(ledger.contains("meaning: IDENT_RULE_TEXT}},"), "the lexical ledger's row for names reads IDENT_RULE_TEXT")
+    grammar: s2_syntax_files_api.read("Tools/Editors/TreeSitter/grammar.js") !! panic("read the tree-sitter grammar")
+    assert(grammar.contains("\nconst JET_IDENT_START = \"") && grammar.contains("\nconst JET_IDENT_CONTINUE = \""), "the tree-sitter grammar's generated section holds the name classes; run jet self devtools grammars")
+    assert(grammar.contains("identifier: (_) => ({{ type: \"PATTERN\", value: `[${{JET_IDENT_START}}][${{JET_IDENT_CONTINUE}}]*` }}),"), "the tree-sitter identifier rule reads the generated classes")
+    loop needle in [String]{"XID_", "\\u2070", "\\u2202"} {
+        assert(!grammar.contains(needle), "the tree-sitter grammar spells name characters by hand: {needle}")
+    }
+}
+
+#Test("identifier_rule_comes_from_the_one_table") {
+    guards_enter_root()
+    s2_syntax_identifier_rule_comes_from_the_one_table()
 }

@@ -1,0 +1,205 @@
+// The grammar arm of the rfc3339 grammar pair (Tools/Perf/GrammarPair.jet):
+// the pair's corpus of timestamps read N times the way a checked
+// `DateTime{"…"}` literal is built now, through the Timestamp `Grammar`
+// literal of Core/Time/Syntax/RFC3339.jet and the head's calendar checks.
+// Hand/main.jet runs core.time's hand-written `parse_rfc3339`, which that
+// path replaced, and both print the same digest.
+use {
+    core.grammar.[Grammar]
+    files: core.files
+    time: core.time
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+Stamp: struct {
+    secs: Int,
+    nanos: Int,
+}
+
+// copy: Core/Time/Syntax/RFC3339.jet `Timestamp`, `RFC3339Parts`,
+// `digit_val`, `two_val`, `year_val` and `parse_rfc3339_parts`.
+Timestamp: Grammar{
+        timestamp : y=year '-' m=two '-' d=two sep=T_SEP hh=two ':' mm=two ':' ss=two frac=fraction? zone=tz EOF ;
+        year      : a=DIGIT b=DIGIT c=DIGIT d=DIGIT ;
+        two       : a=DIGIT b=DIGIT ;
+        fraction  : '.' digits+=DIGIT+ ;
+        tz        : z=UTC # Utc
+                  | sign=('+' | '-') hh=two ':' mm=two # Offset
+                  ;
+        T_SEP     : [T] ;
+        UTC       : [Z] ;
+        DIGIT     : [0-9] ;
+}
+
+RFC3339Parts: struct {
+    year: Int,
+    month: Int,
+    day: Int,
+    hour: Int,
+    minute: Int,
+    second: Int,
+    nanos: Int,
+    offset_hour: Int,
+    offset_minute: Int,
+    offset_neg: Bool,
+    time_text: String,
+}
+
+digit_val: fn(s: String) -> Int {
+    b: s.bytes()
+    if b.len() == 1 { Int{b[0]} - 48 } else { 0 }
+}
+
+two_val: fn(t: Two) -> Int {
+    digit_val(t.a) * 10 + digit_val(t.b)
+}
+
+year_val: fn(y: Year) -> Int {
+    digit_val(y.a) * 1000 + digit_val(y.b) * 100 + digit_val(y.c) * 10 + digit_val(y.d)
+}
+
+parse_rfc3339_parts: fn(text: String) -> RFC3339Parts? {
+    ts: if Timestamp.parse(text) == {
+        .Ok(parsed) -> parsed
+        .Err(_) -> return None
+    }
+    ^nanos: 0
+    ^frac_text: ""
+    if ts.frac == .Val(f) {
+        if f.digits.len() == 0 || f.digits.len() > 9 { return None }
+        frac_text = "."
+        loop d in f.digits {
+            nanos = nanos * 10 + digit_val(d)
+            frac_text = "{frac_text}{d}"
+        }
+        ^pad: f.digits.len()
+        loop pad < 9 {
+            nanos *= 10
+            pad += 1
+        }
+    }
+    ^offset_hour: 0
+    ^offset_minute: 0
+    ^offset_neg: false
+    if ts.zone == {
+        .Utc(_) -> {}
+        .Offset(sign, hh, mm) -> {
+            offset_neg = sign == "-"
+            offset_hour = two_val(hh)
+            offset_minute = two_val(mm)
+        }
+    }
+    time_text: "{ts.hh.a}{ts.hh.b}:{ts.mm.a}{ts.mm.b}:{ts.ss.a}{ts.ss.b}{frac_text}"
+    Val(RFC3339Parts{
+        year: year_val(ts.y),
+        month: two_val(ts.m),
+        day: two_val(ts.d),
+        hour: two_val(ts.hh),
+        minute: two_val(ts.mm),
+        second: two_val(ts.ss),
+        nanos: nanos,
+        offset_hour: offset_hour,
+        offset_minute: offset_minute,
+        offset_neg: offset_neg,
+        time_text: time_text,
+    })
+}
+
+// copy: core.time `civil_month_offset` and `civil_day`, over a year, month
+// and day where Core takes a LocalDate.
+civil_month_offset: fn(year: Int, month: Int) -> Int {
+    offset: (367 * month - 362) /% 12
+    if month <= 2 { return offset }
+    if time.is_leap_year(year) { return offset - 1 }
+    offset - 2
+}
+
+civil_day: fn(year: Int, month: Int, day: Int) -> Int {
+    y: year - 1
+    365 * y + y /% 4 - y /% 100 + y /% 400 + civil_month_offset(year, month) + day - 1
+}
+
+// copy: core.time `datetime_from_rfc3339_parts`, with None for each of its
+// faults and the instant as a Unix second and nanosecond, computed as
+// core.time's `civil_rfc3339_fixed` does for in-range fields. The corpus
+// holds no leap second, so Core's leap-second table check is not copied and
+// a leap second is refused.
+read_stamp: fn(text: String) -> Stamp? {
+    p: parse_rfc3339_parts(text) ?? return None
+    if p.month < 1 || p.month > 12 || p.day < 1 || p.day > time.days_in_month(p.year, p.month) { return None }
+    if p.hour < 0 || p.hour > 23 || p.minute < 0 || p.minute > 59 || p.second < 0 || p.second > 60 || (p.second == 60 && (p.hour != 23 || p.minute != 59)) {
+        return None
+    }
+    if p.offset_hour > 23 || p.offset_minute > 59 { return None }
+    raw_offset: p.offset_hour * 3600 + p.offset_minute * 60
+    offset: if p.offset_neg { -raw_offset } else { raw_offset }
+    if p.second == 60 { return None }
+    seconds: (civil_day(p.year, p.month, p.day) - 719162) * 86400 + p.hour * 3600 + p.minute * 60 + p.second - offset
+    Val(Stamp{secs: seconds, nanos: p.nanos})
+}
+
+// copy: Hand/main.jet `corpus_stamps`, `read_all`, `stamp_sum`, `mix`,
+// `digest` and `run`.
+corpus_stamps: fn(text: String) -> [String] {
+    ^stamps: [String]{}
+    loop line in text.split("\n") {
+        if line != "" { stamps.push(line) }
+    }
+    stamps
+}
+
+read_all: fn(stamps: [String]) -> [Stamp?] {
+    ^out: [Stamp?]{}
+    loop stamp in stamps { out.push(read_stamp(stamp)) }
+    out
+}
+
+// The instants read: each pass sums them, so none is dead work.
+stamp_sum: fn(rows: [Stamp?]) -> Int {
+    ^sum: 0
+    loop row in rows {
+        if row == .Val(stamp) { sum += 1 + stamp.secs %% 1000 + stamp.nanos %% 1000 }
+    }
+    sum
+}
+
+// A polynomial hash of one text's bytes, folded into `hash`, with a
+// separator so that adjacent texts cannot trade bytes.
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [Stamp?]) -> String {
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        stamp: row.copy() ?? {
+            refused += 1
+            hash = mix(hash, "refused")
+            skip
+        }
+        hash = mix(hash, "{stamp.secs} {stamp.nanos}")
+    }
+    "stamps {rows.len()} refused {refused} hash {hash}"
+}
+
+// The digest is taken once, so the timed work is the reading.
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    stamps: corpus_stamps(text)
+    first: read_all(stamps)
+    per_pass: stamp_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += stamp_sum(read_all(stamps))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

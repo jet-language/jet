@@ -49,7 +49,7 @@ dc_walk: fn(directory: String, out: ^[String]) {
                 dc_walk(child.path, ^out)
             }
         } else if child.name.ends_with(".jet") && !dc_has(DC_REGISTRY_FILES, child.path) {
-            out.push(child.path)
+            out.push(child.path.copy())
         }
     }
 }
@@ -119,25 +119,107 @@ dc_contains_any: fn(text: String, needles: [String]) -> Bool {
     false
 }
 
-// every user-facing rendered snapshot
-dc_snapshot_texts: fn() -> [{path: String, text: String}] {
-    ^out: [{path: String, text: String}]{}
-    loop directory in
-        ["Tests/UI", "Tests/UILint", "Tests/Cases/UILintStyle", "Tests/Fixtures/JetpackDiagnostics", "Tests/Fixtures/ModuleEvalDiagnostics"] {
-        if !dc_files.exists(directory) { skip }
-        loop child in (dc_files.list_dir(directory) !! panic("list {directory}: {err}")) {
-            if child.is_dir {
-                nested: dc_files.join(child.path, "stderr")
-                if dc_files.exists(nested) { out.push({path: nested, text: dc_read(nested)}) }
-            } else if child.name.ends_with(".stderr") || child.name.ends_with(".warn") {
-                out.push({path: child.path, text: dc_read(child.path)})
+// A test source that compares a committed snapshot with a live run, as its
+// code lines: a whole-line comment checks nothing, so it is dropped.
+DcProducer: struct {
+    path: String,
+    code: String,
+}
+
+// `text` without its whole-line comments (`comment` opens one).
+dc_code_lines: fn(text: String, comment: String) -> String {
+    ^kept: [String]{}
+    loop line in text.split("\n") {
+        if !line.trim().starts_with(comment) { kept.push(line.copy()) }
+    }
+    kept.join("\n")
+}
+
+// The producers under `directory`: every `.case` (the cases suite runs each)
+// and every `.jet` under a package's `Tests` directory (its package suite
+// runs each), skipping dot directories.
+dc_producer_walk: fn(directory: String, tests: Bool, out: ^[DcProducer]) {
+    if !dc_files.exists(directory) {
+        return
+    }
+    loop child in (dc_files.list_dir(directory) !! panic("list {directory}: {err}")) {
+        if {
+            child.is_dir -> {
+                if !child.name.starts_with(".") { dc_producer_walk(child.path, tests || child.name == "Tests", ^out) }
             }
+            child.name.ends_with(".case") -> out.push(DcProducer{path: child.path.copy(), code: dc_code_lines(dc_read(child.path), "#")})
+            tests && child.name.ends_with(".jet") -> out.push(DcProducer{path: child.path.copy(), code: dc_code_lines(dc_read(child.path), "//")})
+            else -> {}
         }
     }
-    loop name in
-        ["bind_missing_e3208.txt", "bind_data_invalid_e3208.txt", "doctor_l2101.txt", "fetch_no_git_e1203.txt", "prove_artifact_corrupt_e3611.txt", "prove_artifact_unsafe_e3614.txt", "unknown_target_e3302.txt"] {
-        path: "Tests/CLI/{name}"
+}
+
+// Every live producer: the Tests/Cases cases and the compiler's and package
+// manager's package tests.
+dc_producers: fn() -> [DcProducer] {
+    ^out: [DcProducer]{}
+    loop root in ["Tests/Cases", "Compiler", "Jetpack"] { dc_producer_walk(root, false, ^out) }
+    assert(out.len() > 1000, "the snapshot producers must be readable")
+    out
+}
+
+// The test package a producer belongs to: its path through `/Tests/`, or ""
+// for a case.
+dc_producer_package: fn(path: String) -> String {
+    at: path.index("/Tests/") ?? return ""
+    dc_slice(path, 0, at + 7)
+}
+
+// Whether a live producer compares the report fixture `name` in `directory`:
+// a producer's code names the file, or a producer builds the path from the
+// directory and an interpolated name (`"{directory}/{code}.stderr"`) and a
+// producer of its package quotes the fixture's `stem` (`"E1327"`).
+dc_producer_checked: fn(producers: [DcProducer], directory: String, name: String, stem: String) -> Bool {
+    loop producer in producers {
+        if producer.code.contains(name) { return true }
+    }
+    template: "{directory}/{{"
+    quoted: "\"{stem}\""
+    loop producer in producers {
+        package: dc_producer_package(producer.path)
+        if package == "" || !producer.code.contains(template) { skip }
+        loop other in producers {
+            if other.path.starts_with(package) && other.code.contains(quoted) { return true }
+        }
+    }
+    false
+}
+
+// The report fixture directories whose files a producer compares by name: the
+// ones diagnostics_snapshots.jet lists, and the lint-style case corpus.
+dc_report_fixture_dirs: fn() -> [{directory: String, suffix: String}] {
+    ^dirs: [{directory: String, suffix: String}]{{directory: "Tests/Cases/UILintStyle", suffix: ".warn"}}
+    loop row in DS_REPORT_FIXTURE_DIRS { dirs.push(row.copy()) }
+    dirs
+}
+
+// Every user-facing rendered snapshot a live producer checks: each UI and
+// lint entry's expected snapshot, which the UI harness compares, and each
+// report fixture a producer names (dc_producer_checked).
+dc_snapshot_texts: fn() -> [{path: String, text: String}] {
+    ^out: [{path: String, text: String}]{}
+    ^expected: [String]{}
+    ds_ui_expected("Tests/UI", false, ^expected)
+    ds_ui_expected("Tests/UILint", true, ^expected)
+    loop path in expected {
         if dc_files.exists(path) { out.push({path: path, text: dc_read(path)}) }
+    }
+    producers: dc_producers()
+    loop row in dc_report_fixture_dirs() {
+        if !dc_files.exists(row.directory) { skip }
+        loop child in (dc_files.list_dir(row.directory) !! panic("list {row.directory}: {err}")) {
+            if child.is_dir || !child.name.ends_with(row.suffix) { skip }
+            stem: dc_slice(child.name, 0, child.name.count_bytes() - row.suffix.count_bytes())
+            if dc_producer_checked(producers, row.directory, child.name, stem) {
+                path: dc_files.join(row.directory, child.name)
+                out.push({path: path, text: dc_read(path)})
+            }
+        }
     }
     assert(out.len() > 1000, "the rendered snapshot corpus must be readable")
     out

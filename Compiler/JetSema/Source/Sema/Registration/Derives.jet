@@ -33,7 +33,6 @@ use {
         DeriveBodyItem,
         Diagnostic,
         DiagnosticLabel,
-        DiagnosticOrigin,
         DistinctDef,
         EffectRowEntry,
         EnumDef,
@@ -175,7 +174,7 @@ use {
         ast_add_stmt_unsafe,
         ast_add_stmt_val,
         ast_add_stmt_while,
-        ast_add_stmt_yield,
+        ast_add_stmt_emit,
         ast_comptime_value_debug,
         ast_comptime_value_type,
         ast_copy_expr,
@@ -271,7 +270,7 @@ use {
         ast_stmt_unsafe,
         ast_stmt_val,
         ast_stmt_while,
-        ast_stmt_yield,
+        ast_stmt_emit,
         build_debug_ask,
         build_debug_waits,
         compiler_threads_admit,
@@ -281,6 +280,7 @@ use {
         core_record_field_types,
         core_record_literal_fields,
         diagnostic_from_registry,
+        diagnostic_origin,
         diagnostic_registry_row,
         diagnostic_sentence_case_line,
         diagnostic_with_origin,
@@ -302,7 +302,6 @@ use {
         owned_trait_implies,
         owned_trait_requested,
         owned_trait_structural_names,
-        sha256_hex,
         type_is_none,
         type_name,
         type_none,
@@ -365,6 +364,9 @@ SemaDeriveExpansion: struct {
     package_version: String{""},
     // Pre-built AST expression handles spliced by Core derive templates via `__expr(idx)`.
     expr_handles: [ExprNode]{[ExprNode]{}},
+    // The decode failure Core declares, which `__decode_shape_fail` and
+    // `__decode_shape_fields` in Core's codec template spell.
+    decode_shape: SemaDecodeShape{SemaDecodeShape.FieldList},
 }
 
 // A marker body's source file, that file's line starts and the marker's
@@ -534,9 +536,9 @@ sema_derive_static_value: fn(type_table: Interner, type_delta: ^[InternerDelta],
         }
         .StructLit -> {
             struct_lit_view: ast_expr_struct_lit(tables, expression)
-            type_name: struct_lit_view.type_name
+            type_name_value: struct_lit_view.type_name
             fields: struct_lit_view.fields
-            sema_derive_static_struct(type_table, ^type_delta, ast_names, tables, expansion, ast_name_text(ast_names, type_name), fields.copy())
+            sema_derive_static_struct(type_table, ^type_delta, ast_names, tables, expansion, ast_name_text(ast_names, type_name_value), fields.copy())
         }
         .TypedLit -> {
             typed_lit_view: ast_expr_typed_lit(tables, expression)
@@ -547,7 +549,7 @@ sema_derive_static_value: fn(type_table: Interner, type_delta: ^[InternerDelta],
         }
         .EnumLit -> {
             enum_lit_view: ast_expr_enum_lit(tables, expression)
-            type_name: enum_lit_view.type_name
+            type_name_value: enum_lit_view.type_name
             variant: enum_lit_view.variant
             args: enum_lit_view.args
             if args.len() == 1 && ast_name_text(ast_names, variant) == "Val" {
@@ -569,7 +571,7 @@ sema_derive_static_value: fn(type_table: Interner, type_delta: ^[InternerDelta],
                     }
                 }
             }
-            Val(CtValue.Enum{type_name: ast_name_text(ast_names, type_name), variant: sema_derive_bare(ast_name_text(ast_names, variant)), args: ct_args.move()})
+            Val(CtValue.Enum{type_name: ast_name_text(ast_names, type_name_value), variant: sema_derive_bare(ast_name_text(ast_names, variant)), args: ct_args.move()})
         }
         .Present -> {
             present_view: ast_expr_present(tables, expression)
@@ -783,10 +785,10 @@ sema_derive_none_literal: fn(tables: ASTTables, own: ASTTables, expression: Expr
     if ast_over_expr_kind(tables, own, expression) == .Absent { return true }
     if ast_over_expr_kind(tables, own, expression) == .EnumLit {
         enum_lit_view: ast_over_expr_enum_lit(tables, own, expression)
-        type_name: enum_lit_view.type_name
+        type_name_value: enum_lit_view.type_name
         variant: enum_lit_view.variant
         args: enum_lit_view.args
-        return type_name == name_empty() && variant == NAME_KW_NONE && args.len() == 0
+        return type_name_value == name_empty() && variant == NAME_KW_NONE && args.len() == 0
     }
     false
 }
@@ -848,22 +850,6 @@ sema_derive_static_length: fn(owner: CtValue) -> CtValue? {
     Val(CtValue.Int{value: count})
 }
 
-priv sema_derive_ascii_lower: fn(text: String) -> String {
-    ^out: [U8]{}
-    loop byte in text.bytes() {
-        if byte >= (U8{65}) && byte <= (U8{90}) { out.push(byte + U8{32}) } else { out.push(byte) }
-    }
-    String.from_bytes(out) !! "{text}"
-}
-
-priv sema_derive_ascii_upper: fn(text: String) -> String {
-    ^out: [U8]{}
-    loop byte in text.bytes() {
-        if byte >= (U8{97}) && byte <= (U8{122}) { out.push(byte - U8{32}) } else { out.push(byte) }
-    }
-    String.from_bytes(out) !! "{text}"
-}
-
 // `.len()`, `T.reflect()` over the handle itself, String/List comptime helpers,
 // and the reflection metadata predicates over the handle's own rows.
 sema_derive_static_method: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: NameTable, tables: ASTTables, expansion: SemaDeriveExpansion, receiver: ExprNode, method: String, args: [CallArg]) -> CtValue? {
@@ -881,19 +867,27 @@ sema_derive_static_method: fn(type_table: Interner, type_delta: ^[InternerDelta]
     // String helpers over known-time text.
     if owner == .Str(text) {
         if args.len() == 0 {
-            if method == "lower" || method == "to_ascii_lower" { return Val(CtValue.Str{value: sema_derive_ascii_lower(text)}) }
-            if method == "upper" || method == "to_ascii_upper" { return Val(CtValue.Str{value: sema_derive_ascii_upper(text)}) }
-            if method == "bytes" { return Val(CtValue.Bytes{value: text.bytes()}) }
-            if method == "copy" { return Val(CtValue.Str{value: "{text}"}) }
-            if method == "len" { return sema_derive_static_length(owner) }
+            if method == {
+                "to_lower" -> return Val(CtValue.Str{value: text.to_lower()})
+                "to_upper" -> return Val(CtValue.Str{value: text.to_upper()})
+                "to_ascii_lower" -> return Val(CtValue.Str{value: text.to_ascii_lower()})
+                "to_ascii_upper" -> return Val(CtValue.Str{value: text.to_ascii_upper()})
+                "bytes" -> return Val(CtValue.Bytes{value: text.bytes()})
+                "copy" -> return Val(CtValue.Str{value: "{text}"})
+                "len" -> return sema_derive_static_length(owner)
+                else -> {}
+            }
             return None
         }
         if args.len() == 1 && (method == "contains" || method == "starts_with" || method == "ends_with") {
             part: sema_derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, args[0].expr) ?? return None
             if part == .Str(needle) {
                 ^found: text.contains(needle)
-                if method == "starts_with" { found = text.starts_with(needle) }
-                if method == "ends_with" { found = text.ends_with(needle) }
+                if method == {
+                    "starts_with" -> found = text.starts_with(needle)
+                    "ends_with" -> found = text.ends_with(needle)
+                    else -> {}
+                }
                 return Val(CtValue.Bool{value: found})
             }
             return None
@@ -923,8 +917,11 @@ sema_derive_static_method: fn(type_table: Interner, type_delta: ^[InternerDelta]
     // List helpers over known-time lists.
     if owner == .List(values) {
         if args.len() == 0 {
-            if method == "len" { return Val(CtValue.Int{value: values.len()}) }
-            if method == "copy" { return Val(owner) }
+            if method == {
+                "len" -> return Val(CtValue.Int{value: values.len()})
+                "copy" -> return Val(owner)
+                else -> {}
+            }
             return None
         }
         if args.len() == 1 && method == "contains" {
@@ -950,23 +947,29 @@ sema_derive_static_method: fn(type_table: Interner, type_delta: ^[InternerDelta]
     }
     if args.len() == 0 {
         if owner == .Enum(_, variant, enum_args) {
-            if method == "variant" { return Val(CtValue.Str{value: "{variant}"}) }
-            if method == "args" {
-                values: [loop item in enum_args { item.value }]
-                return Val(CtValue.List{values: values})
+            if method == {
+                "variant" -> return Val(CtValue.Str{value: "{variant}"})
+                "args" -> {
+                    values: [loop item in enum_args { item.value.copy() }]
+                    return Val(CtValue.List{values: values})
+                }
+                else -> {}
             }
         }
-        if method == "len" { return sema_derive_static_length(owner) }
-        if method == "copy" { return Val(owner) }
-        if method == "record_kind" {
-            kind_name: if owner == {
-                .Str(_) -> "String"
-                .Int(_) -> "Int"
-                .Bool(_) -> "Bool"
-                .Unit -> "Unit"
-                .Float(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Closure(_) -> sema_derive_named_type(owner)
+        if method == {
+            "len" -> return sema_derive_static_length(owner)
+            "copy" -> return Val(owner)
+            "record_kind" -> {
+                kind_name: if owner == {
+                    .Str(_) -> "String"
+                    .Int(_) -> "Int"
+                    .Bool(_) -> "Bool"
+                    .Unit -> "Unit"
+                    .Float(_) | .Char(_) | .BigInt(_) | .Bytes(_) | .List(_) | .Map(_) | .Struct(_, _) | .Enum(_, _, _) | .Present(_) | .Failed(_) | .Closure(_) -> sema_derive_named_type(owner)
+                }
+                return Val(CtValue.Str{value: kind_name})
             }
-            return Val(CtValue.Str{value: kind_name})
+            else -> {}
         }
         if method == "reflect" && sema_derive_named_type(owner) == "TypeInfo" { return Val(owner) }
         return None
@@ -979,9 +982,10 @@ sema_derive_static_method: fn(type_table: Interner, type_delta: ^[InternerDelta]
     argument: sema_derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, args[0].expr) ?? return None
     wanted: if argument == .Str(text) { text } else { "" }
     if wanted == "" { return None }
-    if method == "key" { return Val(sema_derive_format_key(type_table, type_delta, owner, wanted)) }
-    if method == "has_method" {
-        return Val(CtValue.Bool{value: sema_derive_named_row(owner, "methods", wanted) != None})
+    if method == {
+        "key" -> return Val(sema_derive_format_key(type_table, type_delta, owner, wanted))
+        "has_method" -> return Val(CtValue.Bool{value: sema_derive_named_row(owner, "methods", wanted) != None})
+        else -> {}
     }
     None
 }
@@ -1328,10 +1332,10 @@ sema_derive_literal_expr: fn(type_table: Interner, type_delta: ^[InternerDelta],
             element: sema_derive_literal_expr(type_table, ^type_delta, ^ast_names, ^tables, inner, span) ?? return None
             Val(ast_add_expr_present(^tables, element, span, AST_NODE_GENERATED))
         }
-        .Struct(type_name, fields) -> {
+        .Struct(type_name_value, fields) -> {
             // A compiler-owned record no program literal can name (a field's
             // DefaultInfo, a Type) stays the embedded value sema types.
-            if core_record_literal_fields(type_name) == None && core_record_field_types(type_name) != None {
+            if core_record_literal_fields(type_name_value) == None && core_record_field_types(type_name_value) != None {
                 return Val(ast_add_expr_comptime_name(^tables, name_empty(), span, Val(value), AST_NODE_GENERATED))
             }
             expanded: [loop field in fields {
@@ -1339,7 +1343,7 @@ sema_derive_literal_expr: fn(type_table: Interner, type_delta: ^[InternerDelta],
                 ExprField{name: name_intern(^ast_names, field.name), name_span: span, value: element}
             }]
             // copy: `ast_add_expr_struct_lit` stores its own `type_name`; the caller keeps it.
-            Val(ast_add_expr_struct_lit(^tables, name_intern(^ast_names, type_name), [Type]{}, name_empty(), name_empty(), expanded, false, span, AST_NODE_GENERATED))
+            Val(ast_add_expr_struct_lit(^tables, name_intern(^ast_names, type_name_value), [Type]{}, name_empty(), name_empty(), expanded, false, span, AST_NODE_GENERATED))
         }
         .Float(_) | .BigInt(_) | .Map(_) | .Closure(_) -> None
     }
@@ -1479,7 +1483,7 @@ sema_derive_expand_type: fn(type_table: Interner, type_delta: ^[InternerDelta], 
             types_make(type_table, ^type_delta, TypeView.Apply{name: sema_derive_expand_name(^expansion, name, zero), args: expanded.move()})
         }
         .Tuple(fields) -> {
-            expanded: [loop field in fields { TypeIDTupleField{name: field.name, ty: sema_derive_expand_type(type_table, ^type_delta, ^expansion, field.ty)} }]
+            expanded: [loop field in fields { TypeIDTupleField{name: field.name.copy(), ty: sema_derive_expand_type(type_table, ^type_delta, ^expansion, field.ty)} }]
             types_make(type_table, ^type_delta, TypeView.Tuple{fields: expanded})
         }
         .Union(members) -> {
@@ -1595,8 +1599,8 @@ sema_derive_case_spelling: fn(expansion: SemaDeriveExpansion, value: CtValue) ->
 // The `cases` list of a `TypeInfo` value is searched in place: copying it
 // out would copy the whole reflected type once per case arm.
 sema_derive_type_info_variant_payload: fn(value: CtValue, variant: String) -> [CtValue]? {
-    if value == .Struct(type_name, fields) {
-        if type_name != "TypeInfo" { return None }
+    if value == .Struct(type_name_value, fields) {
+        if type_name_value != "TypeInfo" { return None }
         loop field in fields {
             if field.name != "cases" { skip }
             if field.value == .List(cases) {
@@ -1657,8 +1661,11 @@ sema_derive_loop_side: fn(ast_names: NameTable, tables: ASTTables, subject: Expr
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .Paren | .Pipe | .TypeValue -> return None
     }
-    if name == "self" { return Val("left") }
-    if name == "rhs" { return Val("right") }
+    if name == {
+        "self" -> return Val("left")
+        "rhs" -> return Val("right")
+        else -> {}
+    }
     Val(sema_derive_bare(name))
 }
 
@@ -1672,21 +1679,24 @@ sema_derive_side_payload_owner: fn(expansion: SemaDeriveExpansion, side: String,
     if sema_derive_scope_value(expansion, "right") == .Val(value) {
         right = sema_derive_reflected_variant_name(expansion, value)
     }
-    if side == "left" {
-        if left == .Val(name) { return "left_{name}" }
-        return "left_{key}"
-    }
-    if side == "right" {
-        if left == .Val(left_name) {
-            if right == .Val(right_name) { return "right_{left_name}_{right_name}" }
+    if side == {
+        "left" -> {
+            if left == .Val(name) { return "left_{name}" }
+            return "left_{key}"
         }
-        if right == .Val(right_name) { return "right_{right_name}" }
-        // `if rhs == { .#{left} -> … }` matches `rhs` against the arm's own
-        // variant; the field reads below name the same locals.
-        if left == .Val(left_name) {
-            if key == "left" { return "right_{left_name}" }
+        "right" -> {
+            if left == .Val(left_name) {
+                if right == .Val(right_name) { return "right_{left_name}_{right_name}" }
+            }
+            if right == .Val(right_name) { return "right_{right_name}" }
+            // `if rhs == { .#{left} -> … }` matches `rhs` against the arm's own
+            // variant; the field reads below name the same locals.
+            if left == .Val(left_name) {
+                if key == "left" { return "right_{left_name}" }
+            }
+            return "right_{key}"
         }
-        return "right_{key}"
+        else -> {}
     }
     sema_derive_payload_binding_owner(expansion, variant)
 }
@@ -2035,6 +2045,29 @@ sema_derive_expand_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], 
     sema_derive_expand_expr_node(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, expression)
 }
 
+// `__decode_shape_fields(failure)` in Core's codec template: the field list a
+// decode failure holds, the failure itself or its `ValidationError.fields`.
+// A taken (`failure.move()`) or copied (`failure.copy()`) failure takes or
+// copies only that field.
+sema_derive_decode_shape_fields: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, expansion: ^SemaDeriveExpansion, failure: ExprNode, span: Span) -> ExprNode {
+    if expansion.decode_shape == SemaDecodeShape.FieldList { return sema_derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, failure) }
+    fields: name_intern(^ast_names, "fields")
+    if ast_expr_kind(tables, failure) == .Place {
+        place_view: ast_expr_place(tables, failure)
+        held: sema_derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, place_view.value)
+        held_fields: ast_add_expr_field(^tables, held, fields, span, AST_NODE_GENERATED)
+        return ast_add_expr_place(^tables, held_fields, place_view.access, place_view.span, AST_NODE_GENERATED)
+    }
+    if ast_expr_kind(tables, failure) == .Copy {
+        copy_view: ast_expr_copy(tables, failure)
+        held: sema_derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, copy_view.value)
+        held_fields: ast_add_expr_field(^tables, held, fields, span, AST_NODE_GENERATED)
+        return ast_add_expr_copy(^tables, held_fields, copy_view.span, AST_NODE_GENERATED)
+    }
+    held: sema_derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, failure)
+    ast_add_expr_field(^tables, held, fields, span, AST_NODE_GENERATED)
+}
+
 sema_derive_expand_expr_node: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, expansion: ^SemaDeriveExpansion, expression: ExprNode) -> ExprNode {
     if ast_expr_kind(tables, expression) == {
         .Str -> {
@@ -2147,28 +2180,40 @@ sema_derive_expand_expr_node: fn(type_table: Interner, type_delta: ^[InternerDel
                 }
             }
             if expansion.reserved_pastes && call.args.len() == 1 {
-                if raw_call_name == "__ident" {
-                    if sema_derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
-                        return ast_add_expr_ident(^tables, name_intern(^ast_names, text), call.name_span, AST_NODE_GENERATED)
-                    }
-                }
-                if raw_call_name == "__move" {
-                    if sema_derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
-                        ident: ast_add_expr_ident(^tables, name_intern(^ast_names, text), call.name_span, AST_NODE_GENERATED)
-                        return ast_add_expr_place(^tables, ident, PlaceAccess.Take, call.name_span, AST_NODE_GENERATED)
-                    }
-                }
-                if raw_call_name == "__expr" {
-                    if sema_derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Int(idx)) {
-                        if idx >= 0 && idx < expansion.expr_handles.len() {
-                            return expansion.expr_handles[idx]
+                if raw_call_name == {
+                    "__ident" -> {
+                        if sema_derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
+                            return ast_add_expr_ident(^tables, name_intern(^ast_names, text), call.name_span, AST_NODE_GENERATED)
                         }
                     }
-                }
-                if raw_call_name == "__str" {
-                    if sema_derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
-                        return ast_add_expr_str(^tables, [StrPart.Lit{text: name_intern(^ast_names, text)}], call.name_span, AST_NODE_GENERATED)
+                    "__move" -> {
+                        if sema_derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
+                            ident: ast_add_expr_ident(^tables, name_intern(^ast_names, text), call.name_span, AST_NODE_GENERATED)
+                            return ast_add_expr_place(^tables, ident, PlaceAccess.Take, call.name_span, AST_NODE_GENERATED)
+                        }
                     }
+                    "__expr" -> {
+                        if sema_derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Int(idx)) {
+                            if idx >= 0 && idx < expansion.expr_handles.len() {
+                                return expansion.expr_handles[idx]
+                            }
+                        }
+                    }
+                    "__str" -> {
+                        if sema_derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, call.args[0].expr) == .Val(.Str(text)) {
+                            return ast_add_expr_str(^tables, [StrPart.Lit{text: name_intern(^ast_names, text)}], call.name_span, AST_NODE_GENERATED)
+                        }
+                    }
+                    "__decode_shape_fail" -> {
+                        failed: sema_derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, call.args[0].expr)
+                        if expansion.decode_shape == SemaDecodeShape.FieldList { return failed }
+                        failure_fields: [ExprField]{ExprField{name: name_intern(^ast_names, "fields"), name_span: call.name_span, value: failed}}
+                        return ast_add_expr_struct_lit(^tables, name_intern(^ast_names, "ValidationError"), [Type]{}, name_empty(), name_empty(), failure_fields, false, call.name_span, AST_NODE_GENERATED)
+                    }
+                    "__decode_shape_fields" -> {
+                        return sema_derive_decode_shape_fields(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, call.args[0].expr, call.name_span)
+                    }
+                    else -> {}
                 }
             }
             ^updated: call.copy()
@@ -2320,7 +2365,7 @@ sema_derive_expand_expr_node: fn(type_table: Interner, type_delta: ^[InternerDel
             return ast_add_expr_opt_method_call(^tables, opt_method_call_receiver, name_intern(^ast_names, sema_derive_expand_name(^expansion, ast_name_text(ast_names, method), method_span)), method_span, sema_derive_expand_types(type_table, ^type_delta, ^expansion, type_args), opt_method_call_args, span, node)
         }
         .StructLit -> {
-            type_name: ast_expr_struct_lit(tables, expression).type_name
+            type_name_value: ast_expr_struct_lit(tables, expression).type_name
             type_args: ast_view_owned(ast_expr_struct_lit(tables, expression).type_args)
             import_ns: ast_expr_struct_lit(tables, expression).import_ns
             as_trait: ast_expr_struct_lit(tables, expression).as_trait
@@ -2329,7 +2374,7 @@ sema_derive_expand_expr_node: fn(type_table: Interner, type_delta: ^[InternerDel
             span: ast_expr_struct_lit(tables, expression).span
             node: ast_expr_struct_lit(tables, expression).id
             struct_lit_fields: sema_derive_expand_fields(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, fields)
-            return ast_add_expr_struct_lit(^tables, name_intern(^ast_names, sema_derive_expand_name(^expansion, ast_name_text(ast_names, type_name), span)), sema_derive_expand_types(type_table, ^type_delta, ^expansion, type_args), import_ns, as_trait, struct_lit_fields, inferred, span, node)
+            return ast_add_expr_struct_lit(^tables, name_intern(^ast_names, sema_derive_expand_name(^expansion, ast_name_text(ast_names, type_name_value), span)), sema_derive_expand_types(type_table, ^type_delta, ^expansion, type_args), import_ns, as_trait, struct_lit_fields, inferred, span, node)
         }
         .TypedLit -> {
             typed_lit_view: ast_expr_typed_lit(tables, expression)
@@ -2371,13 +2416,13 @@ sema_derive_expand_expr_node: fn(type_table: Interner, type_delta: ^[InternerDel
             return ast_add_expr_typed_lit(^tables, head.map(fn(^type_delta, ^expansion, value) { v_id: types_intern_syntax(type_table, ^type_delta, value); types_syntax(type_table, type_delta, sema_derive_expand_type(type_table, ^type_delta, ^expansion, v_id)) }), typed_lit_body, span, node)
         }
         .EnumLit -> {
-            type_name: ast_expr_enum_lit(tables, expression).type_name
+            type_name_value: ast_expr_enum_lit(tables, expression).type_name
             variant: ast_expr_enum_lit(tables, expression).variant
             variant_span: ast_expr_enum_lit(tables, expression).variant_span
             args: ast_view_owned(ast_expr_enum_lit(tables, expression).args)
             leading_dot: ast_expr_enum_lit(tables, expression).leading_dot
             span: ast_expr_enum_lit(tables, expression).span
-            return sema_derive_expand_enum_lit(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, ast_name_text(ast_names, type_name), ast_name_text(ast_names, variant), variant_span, args, leading_dot, span)
+            return sema_derive_expand_enum_lit(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, ast_name_text(ast_names, type_name_value), ast_name_text(ast_names, variant), variant_span, args, leading_dot, span)
         }
         .Tainted -> {
             tainted_view: ast_expr_tainted(tables, expression)
@@ -2470,7 +2515,7 @@ sema_derive_expand_expr_node: fn(type_table: Interner, type_delta: ^[InternerDel
             span: ast_expr_tuple_lit(tables, expression).span
             ty: ast_expr_tuple_lit(tables, expression).ty
             node: ast_expr_tuple_lit(tables, expression).id
-            expanded: [loop field in fields { TupleField{name: field.name, value: sema_derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, field.value)} }]
+            expanded: [loop field in fields { TupleField{name: field.name.copy(), value: sema_derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, field.value)} }]
             return ast_add_expr_tuple_lit(^tables, expanded, span, ty, node)
         }
         .Lambda -> {
@@ -2531,7 +2576,7 @@ sema_derive_expand_expr_node: fn(type_table: Interner, type_delta: ^[InternerDel
             span: ast_expr_pipe(tables, expression).span
             node: ast_expr_pipe(tables, expression).id
             expanded_head: sema_derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, head)
-            expanded: [loop step in steps { PipeStep{name: step.name, value: sema_derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, step.value), reads: step.reads, span: step.span} }]
+            expanded: [loop step in steps { PipeStep{name: step.name.copy(), value: sema_derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, step.value), reads: step.reads, span: step.span.copy()} }]
             return ast_add_expr_pipe(^tables, expanded_head, expanded, span, node)
         }
         .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .UnitLit | .Absent | .Todo | .NoElse | .TypeValue -> {}
@@ -2557,8 +2602,8 @@ sema_derive_reflect_literal: fn(type_table: Interner, type_delta: ^[InternerDelt
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .Paren | .Pipe | .TypeValue -> return None
     }
     value: sema_derive_scope_value(expansion, name) ?? return None
-    if value == .Struct(type_name, _) {
-        if type_name == "TypeInfo" { return sema_derive_literal_expr(type_table, ^type_delta, ^ast_names, ^tables, value, span) }
+    if value == .Struct(type_name_value, _) {
+        if type_name_value == "TypeInfo" { return sema_derive_literal_expr(type_table, ^type_delta, ^ast_names, ^tables, value, span) }
     }
     None
 }
@@ -2799,7 +2844,7 @@ sema_derive_expand_stmt_into: fn(type_table: Interner, type_delta: ^[InternerDel
             }
             sema_derive_expand_loop_block(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, body, span, ^out)
         }
-        .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeSwitch | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {
+        .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeSwitch | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {
             out.push(sema_derive_expand_stmt(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, stmt))
         }
     }
@@ -2905,7 +2950,7 @@ sema_derive_expand_binding: fn(type_table: Interner, type_delta: ^[InternerDelta
     updated.ty = binding.ty.map(fn(^type_delta, ^expansion, value) { v_id: types_intern_syntax(type_table, ^type_delta, value); types_syntax(type_table, type_delta, sema_derive_expand_type(type_table, ^type_delta, ^expansion, v_id)) })
     if binding.pattern == .Val(pattern) {
         updated.pattern = Val(if pattern == {
-            .Struct(type_name, type_span, fields, rest, span) -> BindPattern.Struct{type_name: name_intern(^ast_names, sema_derive_expand_name(^expansion, ast_name_text(ast_names, type_name), type_span)), type_span: type_span, fields: fields.copy(), rest: rest.copy(), span: span}
+            .Struct(type_name_value, type_span, fields, rest, span) -> BindPattern.Struct{type_name: name_intern(^ast_names, sema_derive_expand_name(^expansion, ast_name_text(ast_names, type_name_value), type_span)), type_span: type_span, fields: fields.copy(), rest: rest.copy(), span: span}
             .Refutable(inner, fallback, names, span) -> BindPattern.Refutable{pattern: sema_derive_expand_pattern(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, inner, None), fallback: sema_derive_expand_or_fallback(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, fallback), names: names.copy(), span: span}
             // copy: the binding pattern is unchanged by expansion, but it is a payload view in the
             // derive template, which keeps it for the next deriving declaration.
@@ -3212,7 +3257,7 @@ sema_derive_expand_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], 
             fields: ast_view_owned(ast_stmt_context_block(tables, stmt).fields)
             body: ast_view_owned(ast_stmt_context_block(tables, stmt).body)
             span: ast_stmt_context_block(tables, stmt).span
-            expanded: [loop field in fields { ContextField{name: field.name, value: sema_derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, field.value), span: field.span} }]
+            expanded: [loop field in fields { ContextField{name: field.name.copy(), value: sema_derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, field.value), span: field.span.copy()} }]
             context_block_body: sema_derive_expand_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, body)
             ast_add_stmt_context_block(^tables, expanded, context_block_body, span)
         }
@@ -3238,12 +3283,12 @@ sema_derive_expand_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], 
             transact_body: sema_derive_expand_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, body)
             ast_add_stmt_transact(^tables, transact_body, implicit, span)
         }
-        .Yield -> {
-            yield_view: ast_stmt_yield(tables, stmt)
+        .Emit -> {
+            yield_view: ast_stmt_emit(tables, stmt)
             value: yield_view.value
             span: yield_view.span
             yield_value: sema_derive_expand_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, value)
-            ast_add_stmt_yield(^tables, yield_value, span)
+            ast_add_stmt_emit(^tables, yield_value, span)
         }
         .ScopeMember -> {
             name: ast_stmt_scope_member(tables, stmt).name
@@ -3418,6 +3463,7 @@ sema_derive_expand_item: fn(type_table: Interner, type_delta: ^[InternerDelta], 
             updated.name_expr = sema_derive_expand_optional_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, definition.name_expr)
             updated.faults_expr = sema_derive_expand_optional_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, definition.faults_expr)
             updated.expected_fail_expr = sema_derive_expand_optional_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, definition.expected_fail_expr)
+            updated.reruns_expr = sema_derive_expand_optional_expr(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, definition.reruns_expr)
             sema_derive_expand_params(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, ^updated.params)
             updated.pre = sema_derive_expand_clauses(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, definition.pre)
             updated.body = sema_derive_expand_stmts(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, definition.body)
@@ -3449,11 +3495,11 @@ sema_derive_expand_item: fn(type_table: Interner, type_delta: ^[InternerDelta], 
                     expansion.scope.push(NamedCtValue{name: "{loop_var_name}", value: value.copy()})
                     if value == .Struct(_, entries) {
                         loop entry in entries {
-                            expansion.scope.push(NamedCtValue{name: "{loop_var_name}_{entry.name}", value: entry.value})
+                            expansion.scope.push(NamedCtValue{name: "{loop_var_name}_{entry.name}", value: entry.value.copy()})
                             if entry.value == .Struct(_, sub_entries) {
                                 loop sub in sub_entries {
                                     if sub.name == "name" {
-                                        expansion.scope.push(NamedCtValue{name: "{loop_var_name}_{entry.name}_name", value: sub.value})
+                                        expansion.scope.push(NamedCtValue{name: "{loop_var_name}_{entry.name}_name", value: sub.value.copy()})
                                     }
                                 }
                             }
@@ -3682,6 +3728,20 @@ sema_derive_binding_failure: fn(type_table: Interner, type_delta: ^[InternerDelt
             }
         }
     }
+    // `target.reflect().unknown`: a read of a fact the reflected record does
+    // not carry is refused by that name.
+    if ast_expr_kind(tables, init) == .Field {
+        field_view: ast_expr_field(tables, init)
+        base: field_view.base
+        if ast_expr_kind(tables, base) == .MethodCall && ast_name_text(ast_names, ast_expr_method_call(tables, base).method) == "reflect" {
+            member: ast_name_text(ast_names, field_view.member)
+            if sema_derive_static_value(type_table, ^type_delta, ast_names, tables, expansion, base) == .Val(owner) {
+                if owner == .Struct(_, _) && sema_derive_struct_field(owner, member) == None {
+                    return sema_error("E0302", span, "the reflected value has no fact `{member}`", "a template binding reads a fact the reflection carries, and this one carries no `{member}`", "read a fact it carries, such as `T.reflect().fields` or `T.reflect().layout`")
+                }
+            }
+        }
+    }
     sema_error("E0956", span, "a derive template binding is not a known-time value", "a template binding names a reflected fact or literal the expansion reads directly", "bind a reflected fact such as `T.reflect().fields` or a literal")
 }
 
@@ -3707,7 +3767,7 @@ sema_derive_stmt_span: fn(tables: ASTTables, stmt: StmtNode) -> Span {
             span: switch_view.span
             span
         }
-        .Assign | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> Span{start: 0, end: 0}
+        .Assign | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> Span{start: 0, end: 0}
     }
 }
 
@@ -3911,7 +3971,7 @@ sema_derive_exec_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], as
         }
         .Break -> { expansion.loop_control = 2 }
         .Continue -> { expansion.loop_control = 1 }
-        .Return | .BreakValue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {
+        .Return | .BreakValue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {
             sema_derive_fail(^expansion, sema_error("E0956", sema_derive_stmt_span(tables, stmt), "a derive template statement is not a binding", "between template items, a derive body only binds known-time values", "move the statement into a generated function body"))
         }
     }
@@ -4174,8 +4234,8 @@ sema_derive_expand_template_body: fn(type_table: Interner, type_delta: ^[Interne
     sema_derive_expand_scoped(type_table, ^type_delta, ^ast_names, ^tables, body, scope, [SemaDeriveReport]{}, None, "", ^diagnostics, None, reserved_pastes)
 }
 
-sema_derive_expand_scoped: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, body: [DeriveBodyItem], scope: [NamedCtValue], reports: [SemaDeriveReport], site: Span?, definition_module: String, diagnostics: ^[Diagnostic], origin: SemaTemplateOrigin?{None}, reserved_pastes: Bool{true}, package_version: String{""}, expr_handles: [ExprNode]{[ExprNode]{}}) -> [Item]? {
-    ^expansion: SemaDeriveExpansion{scope: scope.copy(), reports: reports.copy(), site: site.copy(), definition_module: "{definition_module}", origin: origin.copy(), reserved_pastes: reserved_pastes, package_version: "{package_version}", expr_handles: expr_handles.copy()}
+sema_derive_expand_scoped: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, body: [DeriveBodyItem], scope: [NamedCtValue], reports: [SemaDeriveReport], site: Span?, definition_module: String, diagnostics: ^[Diagnostic], origin: SemaTemplateOrigin?{None}, reserved_pastes: Bool{true}, package_version: String{""}, expr_handles: [ExprNode]{[ExprNode]{}}, decode_shape: SemaDecodeShape{SemaDecodeShape.FieldList}) -> [Item]? {
+    ^expansion: SemaDeriveExpansion{scope: scope.copy(), reports: reports.copy(), site: site.copy(), definition_module: "{definition_module}", origin: origin.copy(), reserved_pastes: reserved_pastes, package_version: "{package_version}", expr_handles: expr_handles.copy(), decode_shape: decode_shape}
     ^items: [Item]{}
     sema_derive_expand_body(type_table, ^type_delta, ^ast_names, ^tables, ^expansion, body, ^items)
     if expansion.failures.len() > 0 {
@@ -4221,7 +4281,7 @@ sema_derive_builtin_parse: fn() -> Program SemaPreludeTextError! {
     if parsed.diagnostics.len() != 0 {
         return Err(sema_prelude_text_error("Prelude/Derives.jet", SEMA_PRELUDE_DERIVE_SOURCE, parsed.diagnostics))
     }
-    Ok(parsed.program)
+    Ok(parsed.program.copy())
 }
 
 // The Prelude derive markers that carry an `expand` template.
@@ -4237,7 +4297,7 @@ sema_derive_builtin_providers: fn() -> [MarkerDecl] SemaPreludeTextError! {
 // The AST tables the Prelude derive markers' template bodies index.
 sema_derive_builtin_provider_tables: fn() -> ASTTables SemaPreludeTextError! {
     program: sema_derive_builtin_parse() !! return Err(err)
-    Ok(program.tables)
+    Ok(program.tables.copy())
 }
 
 sema_derive_provider: fn(ast_names: NameTable, providers: [MarkerDecl], trait_name: String) -> MarkerDecl? {
@@ -4443,7 +4503,7 @@ sema_derive_replace_provider_type: fn(type_table: Interner, type_delta: ^[Intern
             types_make(type_table, ^type_delta, TypeView.Union{members: replaced})
         }
         .Tuple(fields) -> {
-            replaced: [loop field in fields { TypeIDTupleField{name: field.name, ty: sema_derive_replace_provider_type(type_table, ^type_delta, field.ty, type_param, owner_type)} }]
+            replaced: [loop field in fields { TypeIDTupleField{name: field.name.copy(), ty: sema_derive_replace_provider_type(type_table, ^type_delta, field.ty, type_param, owner_type)} }]
             types_make(type_table, ^type_delta, TypeView.Tuple{fields: replaced})
         }
         // copy: other type kinds are unchanged, but `ty` stays in the provider signature (the
@@ -4473,9 +4533,12 @@ sema_derive_expand_builtin_provider: fn(type_table: Interner, type_delta: ^[Inte
     provider: sema_derive_provider(ast_names, providers, trait_name) ?? return None
     ^failed: [Diagnostic]{}
     expansion: sema_derive_memo_expand(type_table, ^type_delta, ^ast_names, ^tables, ^memo, ^imports, trait_name, provider.body ?? [DeriveBodyItem]{}, type_info, ^failed)
-    loop index in 0..<failed.len() {
-        origin: DiagnosticOrigin{display: SEMA_PRELUDE_DERIVE_SOURCE_PATH, path: SEMA_PRELUDE_DERIVE_SOURCE_PATH, source: SEMA_PRELUDE_DERIVE_SOURCE, revision: sha256_hex(SEMA_PRELUDE_DERIVE_SOURCE)}
-        diagnostics.push(diagnostic_with_origin(diagnostic_with_source_path(failed[index].copy(), SEMA_PRELUDE_DERIVE_SOURCE_PATH, 0), origin))
+    if failed.len() > 0 {
+        // One origin for the template's text, shared by every failure placed in it.
+        origin: diagnostic_origin(SEMA_PRELUDE_DERIVE_SOURCE_PATH, SEMA_PRELUDE_DERIVE_SOURCE_PATH, SEMA_PRELUDE_DERIVE_SOURCE)
+        loop index in 0..<failed.len() {
+            diagnostics.push(diagnostic_with_origin(diagnostic_with_source_path(failed[index].copy(), SEMA_PRELUDE_DERIVE_SOURCE_PATH, 0), origin.copy()))
+        }
     }
     expanded: expansion ?? return None
     ^methods: [Func]{}
@@ -4720,12 +4783,11 @@ sema_derive_builtin_supports: fn(name: String, trait_name: String) -> Bool {
         }
         return name == "Decimal" || name == "Date" || name == "LocalDate" || name == "LocalTime" || name == "DateTime" || name == "Duration" || name == "ZonedDateTime"
     }
-    if name == "Int" || name == "Bool" || name == "String" || name == "Char" || name == "U8" || name == "Ordering" || name == "Float" || name == "Float32" {
-        return true
-    }
-    // The Prelude carriers with registered value equality and order.
-    if name == "DateTime" || name == "LocalDate" || name == "LocalTime" || name == "Duration" || name == "Instant" || name == "ZonedDateTime" {
-        return true
+    if name == {
+        "Int" | "Bool" | "String" | "Char" | "U8" | "Ordering" | "Float" | "Float32" -> return true
+        // The Prelude carriers with registered value equality and order.
+        "DateTime" | "LocalDate" | "LocalTime" | "Duration" | "Instant" | "ZonedDateTime" -> return true
+        else -> {}
     }
     if trait_name == "Comparable" { return name == "Decimal" }
     name == "Range" || name == "TLSVersion" || name == "EncodingErrorKind" || name == "EncodingFormat" || name == "EncodingCause" || name == "EncodingError" || name == "EncodingLimits" || name == "DataError" || name == "DataErrorKind" || name == "DataLimits" || name == "ComputeError"
@@ -5423,12 +5485,12 @@ sema_derive_check_distinct_forwards: fn(type_delta: ^[InternerDelta], tables: AS
 }
 
 sema_derive_distinct_base_has: fn(type_delta: ^[InternerDelta], tables: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, trait_name: String, base: TypeID) -> Bool {
-    if {
-        trait_name == "Comparable" -> !type_is_none(sema_derive_unordered_type(program.registration_graph.interner, type_delta, base)) || sema_type_comparable(^type_delta, tables, tables, environment, program, base)
-        trait_name == "Display" -> sema_call_ambient_displayable(^type_delta, base, environment, program)
-        trait_name == "Numeric" -> sema_derive_numeric_base(program.registration_graph.interner, type_delta, base)
-        trait_name == "Encode" -> sema_codec_trait_satisfied(^type_delta, environment, program, base, SemaCodecDirection.Encode)
-        trait_name == "Decode" -> sema_codec_trait_satisfied(^type_delta, environment, program, base, SemaCodecDirection.Decode)
+    if trait_name == {
+        "Comparable" -> !type_is_none(sema_derive_unordered_type(program.registration_graph.interner, type_delta, base)) || sema_type_comparable(^type_delta, tables, tables, environment, program, base)
+        "Display" -> sema_call_ambient_displayable(^type_delta, base, environment, program)
+        "Numeric" -> sema_derive_numeric_base(program.registration_graph.interner, type_delta, base)
+        "Encode" -> sema_codec_trait_satisfied(^type_delta, environment, program, base, SemaCodecDirection.Encode)
+        "Decode" -> sema_codec_trait_satisfied(^type_delta, environment, program, base, SemaCodecDirection.Decode)
         else -> true
     }
 }
@@ -5714,11 +5776,11 @@ sema_derive_computed_getters: fn(type_table: Interner, type_delta: ^[InternerDel
                             convention: AccessConvention.Read,
                             root: false,
                             name: NAME_SELF,
-                            name_span: field.name_span,
+                            name_span: field.name_span.copy(),
                             public_label: None,
                             zone: ParamZone.Either,
                             ty: types_syntax(type_table, type_delta, types_make(type_table, ^type_delta, TypeView.Named{name: ""})),
-                            ty_span: field.name_span,
+                            ty_span: field.name_span.copy(),
                             default: None,
                             variadic: false,
                             variadic_bound_list: None,
@@ -5727,8 +5789,8 @@ sema_derive_computed_getters: fn(type_table: Interner, type_delta: ^[InternerDel
                         },
                     }
                     reads_only: sema_computed_formula_reads_only(tables, formula, definition.fields, 0)
-                    getter.return_type = Val(field.ty)
-                    getter.return_type_span = Val(field.ty_span)
+                    getter.return_type = Val(field.ty.copy())
+                    getter.return_type_span = Val(field.ty_span.copy())
                     ^value: sema_inline_rewrite_expr(^ast_names, ^tables, ^rewrite, formula)
                     // A field `#Memo` with arguments is refused (E0382) and keeps no store.
                     if sema_checked_marker(ast_names, field.serde_markers, MARKER_MEMO) == .Val(marker) && marker.args.len() == 0 {
@@ -5758,7 +5820,7 @@ sema_derive_computed_getters: fn(type_table: Interner, type_delta: ^[InternerDel
 // The helper's failure contract is the field's written type, like the
 // getter's: a field type that writes no contract permits no errors.
 sema_computed_field_memo_helper_func: fn(type_table: Interner, type_delta: ^[InternerDelta], ast_names: ^NameTable, tables: ^ASTTables, definition: StructDef, field: Field, marker: Marker, formula: ExprNode) -> Func {
-    named: [loop site in comptime_walk_identifiers(tables, tables, formula) { site.name }]
+    named: [loop site in comptime_walk_identifiers(tables, tables, formula) { site.name.copy() }]
     interned_name_4810_0: name_intern(^ast_names, sema_computed_field_memo_helper(ast_name_text(ast_names, field.name)))
     ^helper: ast_func(interned_name_4810_0, field.name_span, field.name_span)
     helper.compiler_generated = true

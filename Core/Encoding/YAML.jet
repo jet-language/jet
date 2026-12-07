@@ -104,6 +104,15 @@ Codec: struct {
     }
 }
 
+#Test("YAML reads back the block sequences it writes at a key's indent") {
+    tree: json.parse("{{\"shapes\":[\"Dot\",{{\"Circle\":3}}],\"grid\":[[1,2],[]],\"after\":1}}") !! panic("JSON")
+    text: to_string(tree)
+    back: parse(text) !! panic("{text:Debug}: {err:Debug}")
+    assert_eq(to_string(back), text)
+    hand: parse("a:\n- 1\n-\n  b: 2\nc: 3\n") !! panic("{err:Debug}")
+    assert_eq(json.to_string(hand) !! "", "{{\"a\":[1,{{\"b\":2}}],\"c\":3}}")
+}
+
 // Where a row starts in the source: its line, the column of its first byte
 // and its byte offset.
 priv YAMLPlace: struct {
@@ -215,19 +224,22 @@ priv parse_block: fn(rows: [String], places: [YAMLPlace], allow_duplicates: Bool
     }
     if first.len() == 0 { return Ok(Dyn.Null) }
     first_body: trim_yaml(strip_inline_comment(first))
-    if first_body == "---" {
-        if first_index + 1 >= rows.len() { return Ok(Dyn.Null) }
-        ^document: [String]{}
-        loop j in first_index + 1..<rows.len() { document.push(rows[j].copy()) }
-        start: places[first_index + 1]
-        return parse_yaml(join_lines(document), start.line, start.offset, allow_duplicates)!
-    }
-    if first_body == "|" || first_body == ">" || first_body == "!!binary |" || first_body == "!!binary >" {
-        block: parse_block_scalar(rows, first_index, leading_spaces(first), first_body == ">" || first_body == "!!binary >")
-        if first_body.starts_with("!!binary") {
-            return parse_scalar("!!binary {block.value}", row_place(places[first_index], first), allow_duplicates)!
+    if first_body == {
+        "---" -> {
+            if first_index + 1 >= rows.len() { return Ok(Dyn.Null) }
+            ^document: [String]{}
+            loop j in first_index + 1..<rows.len() { document.push(rows[j].copy()) }
+            start: places[first_index + 1]
+            return parse_yaml(join_lines(document), start.line, start.offset, allow_duplicates)!
         }
-        return Ok(Dyn.Text(block.value))
+        "|" | ">" | "!!binary |" | "!!binary >" -> {
+            block: parse_block_scalar(rows, first_index, leading_spaces(first), first_body == ">" || first_body == "!!binary >")
+            if first_body.starts_with("!!binary") {
+                return parse_scalar("!!binary {block.value}", row_place(places[first_index], first), allow_duplicates)!
+            }
+            return Ok(Dyn.Text(block.value))
+        }
+        else -> {}
     }
     if starts_list(first) {
         return parse_list(rows, places, leading_spaces(first), allow_duplicates)!
@@ -236,11 +248,13 @@ priv parse_block: fn(rows: [String], places: [YAMLPlace], allow_duplicates: Bool
     parse_map(rows, places, leading_spaces(first), allow_duplicates)!
 }
 
+// A block sequence row: `- item`, or a bare `-` whose item is the deeper
+// rows below it.
 priv starts_list: fn(line: String) -> Bool {
     s: lstrip(line)
     bytes: s.bytes()
-    if bytes.len() < 2 { return false }
-    bytes[0] == (U8{45}) && (bytes[1] == (U8{32}) || bytes[1] == (U8{9}))
+    if bytes.len() == 0 || bytes[0] != (U8{45}) { return false }
+    bytes.len() == 1 || bytes[1] == (U8{32}) || bytes[1] == (U8{9})
 }
 
 // A timestamp's internal colons are not YAML mapping separators.
@@ -347,15 +361,23 @@ priv parse_map: fn(rows: [String], places: [YAMLPlace], indent: Int, allow_dupli
             value = Dyn.Text(block.value)
             i = block.next
         } else if rest.len() == 0 {
+            // The value is the deeper rows, or a block sequence written at
+            // the key's own indent, as the writer renders a list value.
             ^child_rows: [String]{}
             ^child_places: [YAMLPlace]{}
+            ^indentless: false
             loop i < rows.len() {
                 child: rows[i]
                 if is_blank_or_comment(child) {
                     i += 1
                     skip
                 }
-                if leading_spaces(child) <= pad { break }
+                child_pad: leading_spaces(child)
+                if child_pad < pad { break }
+                if child_pad == pad {
+                    if !starts_list(child) || (child_rows.len() > 0 && !indentless) { break }
+                    indentless = true
+                }
                 child_rows.push(child.copy())
                 child_places.push(places[i])
                 i += 1

@@ -14,10 +14,11 @@ connect: fn(name: String, config: ClientConfig) -[Net, FS.Read, Time, Rand, Env.
 }
 
 exchange: fn(secure: ^TLSStream) -[Net, Time.Wait, State.Replace]> String {
-    secure.write_bytes("ping\n".bytes(), deadline: 5s) !! panic("write: {err}")
+    #Deadline(5s) { secure.write_bytes("ping\n".bytes()) !! panic("write: {err}") }
     ^reply: [U8]{}
     loop reply.len() < 5 {
-        chunk: secure.read_bytes(64, deadline: 5s) !! panic("read: {err}")
+        ^chunk: [U8]{}
+        #Deadline(5s) { chunk = secure.read_bytes(64) !! panic("read: {err}") }
         if chunk.len() == 0 { panic("early end of stream") }
         loop b in chunk { reply.push(b) }
     }
@@ -53,7 +54,7 @@ run: fn() {
     print(exchange(^secure))
     secure.finish() !! panic("close: {err}")
     print(secure.finish() == .Ok(_))
-    print(secure.write_bytes("late".bytes(), deadline: 5s) == .Err(_))
+    print(secure.write_bytes("late".bytes()) == .Err(_))
 
     tls12: config.with_version_bounds(min: TLSVersion.TLS12, max: TLSVersion.TLS12) !! panic("version policy")
     ^older: connect("localhost", tls12) !! panic("TLS 1.2 handshake: {err}")

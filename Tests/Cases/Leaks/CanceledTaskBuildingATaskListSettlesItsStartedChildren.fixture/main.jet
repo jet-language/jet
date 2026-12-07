@@ -1,0 +1,50 @@
+// A task canceled while it builds a list of tasks, 300 times. Even
+// rounds start the first element's child and park in the second element
+// until the cancel unwinds the builder there; odd rounds cancel a
+// `#Task { … }` at once, as it starts its branches. Either unwind cancels,
+// drains and drops every child already started, so none outlives it.
+use core.perf
+use time: core.time
+
+worker: fn(round: Int) -> Int {
+    held: "worker {round} holds a text too long to sit inline"
+    time.sleep(5000ms)
+    held.len()
+}
+
+stalled: fn(round: Int, idle: Receiver<Int>) -> Task<Int> {
+    waited: idle.receive() !! 0
+    task worker(round + waited)
+}
+
+build_list: fn(round: Int, idle: Receiver<Int>) -> Int {
+    started: [task worker(round), stalled(round, idle)]
+    ^total: 0
+    loop handle in started { total += handle.join() !! 0 }
+    total
+}
+
+build_group: fn(round: Int) -> Int {
+    results: (#Task { worker(round), worker(round + 1) }) !! []
+    results.len()
+}
+
+cancel_builder: fn(round: Int) -> Int {
+    { sender: tx, receiver: rx }: channel<Int>(capacity: 1)
+    parked: if round % 2 == 0 { task build_list(round, rx) } else { task build_group(round) }
+    if round % 2 == 0 { time.sleep(1ms) }
+    parked.cancel()
+    result: if parked.join() == {
+        .Ok(n) -> n
+        .Err(_) -> 0
+    }
+    tx.close()
+    result
+}
+
+run: fn() {
+    ^joined: 0
+    loop round in 0..<300 { joined += cancel_builder(round) }
+    perf.heap_mark("done")
+    print("joined {joined}")
+}

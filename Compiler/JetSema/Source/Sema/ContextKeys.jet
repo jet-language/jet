@@ -46,6 +46,7 @@ use jet_foundation.[
     types_make,
     types_intern_syntax,
     types_syntax,
+    types_view,
 ]
 
 // The names of the context's own fields and of `context.get`, which a key
@@ -145,14 +146,11 @@ SemaContextFieldKey: struct {
 sema_context_field_key: fn(type_delta: ^[InternerDelta], name: String, program: SemaProgramTables) -> SemaContextFieldKey? {
     module_name: sema_context_field_module(name) ?? return None
     graph: program.registration_graph
-    if name == "on_stop" {
-        return sema_context_role_field_key(^type_delta, graph, "ContextOnStop", CONTEXT_ON_STOP_KEY, false)
-    }
-    if name == "print" {
-        return sema_context_role_field_key(^type_delta, graph, "ContextPrint", CONTEXT_PRINT_KEY, true)
-    }
-    if name == "interaction" {
-        return sema_context_role_field_key(^type_delta, graph, "ContextInteraction", CONTEXT_INTERACTION_KEY, true)
+    if name == {
+        "on_stop" -> return sema_context_role_field_key(^type_delta, graph, "ContextOnStop", CONTEXT_ON_STOP_KEY, false)
+        "print" -> return sema_context_role_field_key(^type_delta, graph, "ContextPrint", CONTEXT_PRINT_KEY, true)
+        "interaction" -> return sema_context_role_field_key(^type_delta, graph, "ContextInteraction", CONTEXT_INTERACTION_KEY, true)
+        else -> {}
     }
     loop module_index in 0..<graph.modules.len() {
         if graph.modules[module_index].module_name != module_name { skip }
@@ -207,13 +205,14 @@ sema_context_field_default: fn(type_delta: [InternerDelta], type_table: Interner
 // keys (a `String` and a String-to-String map), any other Core-carried field resolves
 // via `sema_context_field_key`, else a `#ContextKey` constant in scope.
 sema_context_label_key: fn(type_delta: ^[InternerDelta], name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaContextKey? {
-    if name == "dir" { return Val(SemaContextKey{key: CONTEXT_DIR_KEY, ty: TYPE_ID_STRING}) }
-    if name == "env" {
-        return Val(SemaContextKey{key: CONTEXT_ENV_KEY, ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Map{key: TYPE_ID_STRING, key_span: None, value: TYPE_ID_STRING})})
+    if name == {
+        "dir" -> return Val(SemaContextKey{key: CONTEXT_DIR_KEY, ty: TYPE_ID_STRING})
+        "env" -> return Val(SemaContextKey{key: CONTEXT_ENV_KEY, ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Map{key: TYPE_ID_STRING, key_span: None, value: TYPE_ID_STRING})})
+        else -> {}
     }
     if sema_context_field_module(name) != None {
         field: sema_context_field_key(^type_delta, name, program) ?? return None
-        return Val(field.key)
+        return Val(field.key.copy())
     }
     sema_context_key_resolve(^type_delta, name, program, environment, check)
 }
@@ -303,9 +302,9 @@ sema_context_root: fn(type_delta: ^[InternerDelta], root: String, root_span: Spa
 // `context.get(key)`: the value the innermost `#Context` block of this
 // task, or of the task it was spawned from, set for the `#ContextKey`
 // constant `key`, else the constant itself. Like a `context.<field>` read
-// it is an implicit input, not an effect: its site records an empty row,
-// and a `#Memo` key holds the value (Effects/Checks.jet
-// sema_effect_context_reach), compared by the type's equality.
+// its site records `Context.Read`, and a `#Memo` key holds the value
+// (Effects/Checks.jet sema_effect_context_reach), compared as
+// sema_context_key_comparable says.
 // Unhandled unless the receiver names the task context (sema_context_root).
 sema_context_get: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     unhandled: SemaDirectSpecialCheck{handled: false, value: None}
@@ -347,9 +346,22 @@ sema_context_get: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: 
     if !sema_effect_record_intrinsic_effects(program, environment, ^check, "context.get", span, [EffectRowEntry]{EffectRowEntry{name: "Context.Read", span: span}}) {
         return failed
     }
-    equatable: sema_type_equatable(^type_delta, environment, program, found.ty)
-    read: sema_tree_node(program.registration_graph.interner, type_delta, found.ty, TExprKind.HostCall{call: THostCall.ContextGet{key: found.key, default: default, equatable: equatable}}, span)
+    equatable: sema_context_key_comparable(^type_delta, environment, program, found.ty)
+    read: sema_tree_node(program.registration_graph.interner, type_delta, found.ty, TExprKind.HostCall{call: THostCall.ContextGet{key: found.key.copy(), default: default, equatable: equatable}}, span)
     SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(^type_delta, read, expected, environment, program, ^check.diagnostics)}
+}
+
+// Whether a `#Memo` key can compare a context value of type `ty`: by the
+// type's equality, or, for a function value (`context.on_stop`) or a trait
+// value (`context.interaction`), which have none, by identity: each is one
+// counted box a copy shares, so two reads of what one `#Context` block set
+// are the same box (JetIR BuildTypes.jet ir_equal_into). A type that is
+// neither, such as a struct holding a function value, can't key a store.
+sema_context_key_comparable: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, ty: TypeID) -> Bool {
+    if types_view(program.registration_graph.interner, type_delta, ty) == {
+        .Fn(_, _, _, _, _, _) | .TraitObject(_) -> true
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Apply(_, _) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> sema_type_equatable(^type_delta, environment, program, ty)
+    }
 }
 
 // Whether `name` binds a constant whose type a value computed while building

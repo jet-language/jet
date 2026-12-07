@@ -22,6 +22,7 @@ use {
     service_files_rt: jet.runtime.files
     service_sys_rt: jet.runtime.sys
     service_time_rt: jet.runtime.time
+    service_parse: core.text.parse
     record_syntax: __core_service_syntax_record
     core.prelude.[TaskFailure, Transient]
 }
@@ -42,6 +43,14 @@ ServiceError: enum {
     Expired(String),
 
     impl Display {
+        /// The refusal as a caller may see it: a fixed sentence per kind, without
+        /// the detail it carries.
+        ///
+        /// ```jet
+        /// shown: fn(error: ServiceError) -> String { "{error}" }
+        /// shown(ServiceError.Full("mailbox for api is full")) // => Service capacity exceeded.
+        /// shown(ServiceError.Partitioned("peer unreachable")) // => Service is temporarily unreachable.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .Full(_) -> "Service capacity exceeded."
@@ -59,6 +68,12 @@ ServiceError: enum {
     }
 
     impl Debug {
+        /// The detail the refusal carries, for operators.
+        ///
+        /// ```jet
+        /// detail: fn(error: ServiceError) -> String { error.debug() }
+        /// detail(ServiceError.Full("mailbox for api is full")) // => mailbox for api is full
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .Full(message) -> message.copy()
@@ -80,6 +95,13 @@ ServiceError: enum {
     // included, so it can't say the failure may clear; `Ambiguous` may have
     // been delivered, and `Full` is backpressure the caller decides on.
     impl Transient {
+        /// Whether trying again may succeed: true only for `Partitioned`.
+        ///
+        /// ```jet
+        /// may_clear: fn(error: ServiceError) -> Bool { error.transient() }
+        /// may_clear(ServiceError.Partitioned("peer unreachable")) // => true
+        /// may_clear(ServiceError.Full("mailbox for api is full")) // => false
+        /// ```
         transient: fn(self) -[]> Bool {
             if self == {
                 .Partitioned(_) -> true
@@ -99,15 +121,34 @@ Refused: struct<Q> {
     value: Q?,
 
     impl Display {
+        /// The reason's caller-facing sentence.
+        ///
+        /// ```jet
+        /// refusal: Refused<Int>{reason: ServiceError.Full("mailbox for api is full"), value: Val(3)}
+        /// text: "{refusal}"
+        /// text // => Service capacity exceeded.
+        /// ```
         display: fn(self) -> String { self.reason.display() }
     }
 
     impl Debug {
+        /// The reason's operator detail.
+        ///
+        /// ```jet
+        /// refusal: Refused<Int>{reason: ServiceError.Full("mailbox for api is full"), value: Val(3)}
+        /// refusal.debug() // => mailbox for api is full
+        /// ```
         debug: fn(self) -> String { self.reason.debug() }
     }
 
     // A refusal is as transient as its reason.
     impl Transient {
+        /// Whether trying again may succeed, as its reason says.
+        ///
+        /// ```jet
+        /// refusal: Refused<Int>{reason: ServiceError.Partitioned("peer unreachable"), value: Val(3)}
+        /// refusal.transient() // => true
+        /// ```
         transient: fn(self) -[]> Bool { self.reason.transient() }
     }
 }
@@ -136,22 +177,53 @@ ToolErrorReport: struct {
     public_content: String,
     operator_detail: String,
 
+    /// A successful tool result that shows `content` to the caller.
+    ///
+    /// ```jet
+    /// report: ToolErrorReport.ok("search", "3 results")
+    /// report.is_error // => false
+    /// report.public_content // => 3 results
+    /// ```
     ok: fn(tool: String, content: String) -> ToolErrorReport {
         ToolErrorReport{tool: tool.copy(), is_error: false, public_content: content.copy(), operator_detail: ""}
     }
 
+    /// A failed tool result: the caller sees `error`'s display text and the
+    /// operator its debug text.
+    ///
+    /// ```jet
+    /// report: ToolErrorReport.from_error("search", ServiceError.Unavailable("index offline"))
+    /// report.is_error // => true
+    /// report.public_content // => Service is temporarily unavailable.
+    /// report.operator_detail // => index offline
+    /// ```
     from_error: fn<E: [Display, Debug]>(tool: String, error: E) -> ToolErrorReport {
         ToolErrorReport{tool: tool.copy(), is_error: true, public_content: "{error}", operator_detail: "{error:Debug}"}
     }
 
     /// Renders the caller-facing MCP tool result JSON (`isError` + `content`)
     /// strictly from `public_content`, never including `operator_detail`.
+    ///
+    /// ```jet
+    /// report: ToolErrorReport.ok("search", "3 results")
+    /// json: report.caller_json()
+    /// json.contains("\"isError\":false") // => true
+    /// json.contains("\"text\":\"3 results\"") // => true
+    /// ```
     caller_json: fn(self) -> String {
         flag: if self.is_error { "true" } else { "false" }
         encoded: service_json.to_string(service_encoding.Dyn.Text(self.public_content.copy())) !! "\"An internal error occurred.\""
         "{{\"isError\":{flag},\"content\":[{{\"type\":\"text\",\"text\":{encoded}}}]}}"
     }
 
+    /// Logs a failed tool call at error level with its tool, public text and
+    /// operator detail.
+    ///
+    /// ```jet
+    /// report: ToolErrorReport.from_error("search", ServiceError.Unavailable("index offline"))
+    /// report.log()
+    /// report.operator_detail // => index offline
+    /// ```
     log: fn(self) -[Log]> {
         service_log.error_fields(
             "tool call failed",
@@ -172,6 +244,12 @@ DeliveryState: enum {
     DeadLettered,
     Canceled,
 
+    /// The state's name.
+    ///
+    /// ```jet
+    /// name: fn(state: DeliveryState) -> String { state.show() }
+    /// name(DeliveryState.DeadLettered) // => DeadLettered
+    /// ```
     show: fn(self) -> String { delivery_state_show(self) }
 }
 
@@ -194,20 +272,33 @@ DeliveryReceipt: struct {
     deadline: Int,
     idempotency_key: String,
     duplicate: Bool,
-    authority: String,
     generation: Int,
     signature: String,
 
+    /// Every field of the receipt, labeled.
+    ///
+    /// ```jet
+    /// receipt: DeliveryReceipt{id: "d1", state: DeliveryState.Delivered, attempts: 1, retention_until: -1, deadline: 0, idempotency_key: "greeting", duplicate: false, generation: 1, signature: "s1"}
+    /// shown: receipt.show()
+    /// shown // => DeliveryReceipt(id=d1, state=Delivered, attempts=1, retention_until=-1, deadline=0, key=greeting, duplicate=false, generation=1, signature=s1)
+    /// ```
     show: fn(self) -> String { delivery_receipt_show(self) }
 
     impl Display {
+        /// The same text as `show`.
+        ///
+        /// ```jet
+        /// receipt: DeliveryReceipt{id: "d1", state: DeliveryState.Delivered, attempts: 1, retention_until: -1, deadline: 0, idempotency_key: "greeting", duplicate: false, generation: 1, signature: "s1"}
+        /// text: "{receipt}"
+        /// text.starts_with("DeliveryReceipt(id=d1, state=Delivered") // => true
+        /// ```
         display: fn(self) -> String { delivery_receipt_show(self) }
     }
 }
 
 priv delivery_receipt_show: fn(receipt: DeliveryReceipt) -> String {
     state: delivery_state_show(receipt.state)
-    "DeliveryReceipt(id={receipt.id}, state={state}, attempts={receipt.attempts}, retention_until={receipt.retention_until}, deadline={receipt.deadline}, key={receipt.idempotency_key}, duplicate={receipt.duplicate}, authority={receipt.authority}, generation={receipt.generation}, signature={receipt.signature})"
+    "DeliveryReceipt(id={receipt.id}, state={state}, attempts={receipt.attempts}, retention_until={receipt.retention_until}, deadline={receipt.deadline}, key={receipt.idempotency_key}, duplicate={receipt.duplicate}, generation={receipt.generation}, signature={receipt.signature})"
 }
 
 // The runtime's workflow provider reads and writes a status by position.
@@ -224,10 +315,24 @@ TaskOutcome: enum {
     Failed(TaskFailure),
 
     impl Display {
+        /// The outcome's name; a panic shows its reason as written.
+        ///
+        /// ```jet
+        /// text: fn(outcome: TaskOutcome) -> String { "{outcome}" }
+        /// text(TaskOutcome.Finished) // => Finished
+        /// text(TaskOutcome.Failed(TaskFailure.Panicked("out of stock"))) // => Panicked(out of stock)
+        /// ```
         display: fn(self) -> String { task_outcome_show(self) }
     }
 
     impl Debug {
+        /// The outcome's name; a panic shows its reason quoted.
+        ///
+        /// ```jet
+        /// detail: fn(outcome: ^^TaskOutcome) -> String { outcome.debug() }
+        /// detail(TaskOutcome.Failed(TaskFailure.Canceled)) // => Canceled
+        /// detail(TaskOutcome.Failed(TaskFailure.Panicked("boom"))) // => Panicked("boom")
+        /// ```
         debug: fn(^^self) -> String {
             if self == {
                 .Failed(.Panicked(reason)) -> "Panicked({reason:Debug})"
@@ -255,21 +360,62 @@ priv task_outcome_show: fn(outcome: TaskOutcome) -> String {
     assert("{outcome:Debug}" == "Panicked(\"a\\\"b\")")
 }
 
-// Byte-exact current token-derived key. This intentionally does not introduce
-// a signing-key registry or strengthen the existing authority proof.
-priv __authority_signing_key: fn(authority: String) -> [U8] ServiceError! {
-    raw: authority.bytes()
-    if raw.len() != 67 || raw[0] != (U8{115}) || raw[1] != (U8{97}) || raw[2] != (U8{45}) {
-        return Err(ServiceError.Revoked("service authority proof is malformed"))
-    }
-    ^key: [U8]{}
-    loop i in 0..<32 {
-        high: authority_hex_digit(Int{raw[3 + i * 2]}) ?? return Err(ServiceError.Revoked("service authority proof is malformed"))
-        low: authority_hex_digit(Int{raw[4 + i * 2]}) ?? return Err(ServiceError.Revoked("service authority proof is malformed"))
-        key.push(U8{high * 16 + low})
-    }
-    key
+// A tree's or a package's signing key is 32 random bytes from the OS CSPRNG.
+// Endpoints, routes and durable records name it by its public id: SHA-256
+// over a fixed label and the key, cut to 16 bytes, as lowercase hex. Nothing
+// derives a key from an id; the key stays in this process's key registry.
+priv authority_public_id: fn(key: [U8]) -> String {
+    ^input: delivery_signature_payload([String]{"jet-service-authority-id-v1"})
+    loop index in 0..<8 { input.push(U8{(key.len() >> ((7 - index) * 8)) & 255}) }
+    loop byte in key { input.push(byte) }
+    digest: service_crypto.sha256(input).bytes
+    ^id: [U8]{}
+    loop index in 0..<16 { id.push(digest[index]) }
+    service_encoding.bytes_to_hex(id)
 }
+
+priv AuthorityKey: struct {
+    id: String,
+    key: service_crypto.Secret,
+}
+
+priv AuthorityKeys: struct {
+    keys: [AuthorityKey],
+}
+
+priv init_authority_keys: fn() -> Shared<AuthorityKeys> { Shared{AuthorityKeys{keys: [AuthorityKey]{}}} }
+
+priv authority_keys: fn() -> Shared<AuthorityKeys> { core.mem.__world_shared(init_authority_keys) }
+
+// Registers `key` under its public id, once, and answers the id.
+priv authority_key_register: fn(key: [U8]) -> String {
+    id: authority_public_id(key)
+    ^registry: authority_keys().guard_edit()
+    loop entry in registry.value.keys {
+        if entry.id == id { return id }
+    }
+    registry.value.keys.push(AuthorityKey{id: id.copy(), key: service_crypto.Secret.from_bytes(key.copy())})
+    id
+}
+
+// HMAC-SHA256 of `payload` under the key the public id `authority` names. A
+// key this process neither issued nor loaded is Revoked.
+priv authority_mac: fn(authority: String, payload: [U8]) -> [U8] ServiceError! {
+    registry: authority_keys().guard_read()
+    loop entry in registry.value.keys {
+        if entry.id == authority {
+            ^key: service_crypto.__secret_borrow(entry.key)
+            mac: service_crypto.hmac_sha256(key, payload)
+            service_crypto.wipe(^key)
+            return Ok(mac)
+        }
+    }
+    Err(ServiceError.Revoked("service authority is not registered by this provider"))
+}
+
+// The same MAC for Core providers (core.jobs) that sign their rows with
+// their package key.
+priv __authority_mac: fn(authority: String, payload: [U8]) -> [U8] ServiceError! { authority_mac(authority, payload)! }
 
 priv authority_hex_digit: fn(value: Int) -> Int? {
     if value >= 48 && value <= 57 { return Val(value - 48) }
@@ -327,8 +473,8 @@ priv endpoint_state_fixture: fn(authority: String, service_tree: String, worker:
 }
 
 #Test("endpoint snapshot preserves mismatch partition stale and stopped priorities") {
-    token: "sa-000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-    identity: ServiceEndpoint{tree: "tree", worker: "worker", generation: 2, authority: token}
+    token: "000102030405060708090a0b0c0d0e0f"
+    identity: ServiceEndpoint{tree: "tree", worker: "worker", generation: 2, authority: token.copy()}
     empty: [EndpointState]{}
     wrong_tree: endpoint_state_fixture(token, "other", "worker", 1, false, true)
     wrong_worker: endpoint_state_fixture(token, "tree", "other", 1, false, true)
@@ -385,7 +531,7 @@ priv endpoint_state_fixture: fn(authority: String, service_tree: String, worker:
             .Ok(_) | .Err(_) -> false
         },
     )
-    peers.push(endpoint_state_fixture("sa-ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "tree", "worker", 2, false, false))
+    peers.push(endpoint_state_fixture("ffffffffffffffffffffffffffffffff", "tree", "worker", 2, false, false))
     assert(
         if authority_validate_snapshot(identity, None, peers) == {
             .Err(.Revoked(message)) -> message == "service endpoint authority does not match the registered worker"
@@ -401,22 +547,19 @@ priv validate_endpoint_identity: fn(authority: String, service_tree: String, wor
     if !valid_service_text(worker, 256) {
         return Err(ServiceError.Policy("service worker is empty, too long, or contains control characters"))
     }
-    if !valid_authority_token(authority) {
-        return Err(ServiceError.Policy("service authority must be a provider-issued opaque token"))
-    }
-    if __authority_signing_key(authority) == {
-        .Err(error) -> return Err(error)
-        .Ok(_) -> {}
+    if !valid_authority_id(authority) {
+        return Err(ServiceError.Policy("service authority must be a provider-issued public id"))
     }
     if generation < 1 {
         return Err(ServiceError.Policy("service endpoint generation must be positive"))
     }
 }
 
-priv valid_authority_token: fn(authority: String) -> Bool {
+// A public id: 32 lowercase hexadecimal digits.
+priv valid_authority_id: fn(authority: String) -> Bool {
     raw: authority.bytes()
-    if raw.len() != 67 || !authority.starts_with("sa-") { return false }
-    loop i in 3..<67 {
+    if raw.len() != 32 { return false }
+    loop i in 0..<32 {
         value: Int{raw[i]}
         if !((value >= 48 && value <= 57) || (value >= 97 && value <= 102)) { return false }
     }
@@ -424,7 +567,7 @@ priv valid_authority_token: fn(authority: String) -> Bool {
 }
 
 #Test("endpoint identity checks preserve native order and lowercase issuance") {
-    token: "sa-000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+    token: "000102030405060708090a0b0c0d0e0f"
     assert(
         if validate_endpoint_identity(token, " ", "worker", 1) == {
             .Ok(_) -> true
@@ -444,8 +587,14 @@ priv valid_authority_token: fn(authority: String) -> Bool {
         },
     )
     assert(
-        if validate_endpoint_identity("sa-000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F", "tree", "worker", 1) == {
-            .Err(.Policy(message)) -> message == "service authority must be a provider-issued opaque token"
+        if validate_endpoint_identity("000102030405060708090A0B0C0D0E0F", "tree", "worker", 1) == {
+            .Err(.Policy(message)) -> message == "service authority must be a provider-issued public id"
+            .Ok(_) | .Err(_) -> false
+        },
+    )
+    assert(
+        if validate_endpoint_identity("sa-000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "tree", "worker", 1) == {
+            .Err(.Policy(message)) -> message == "service authority must be a provider-issued public id"
             .Ok(_) | .Err(_) -> false
         },
     )
@@ -647,7 +796,7 @@ priv workflow_outcome: fn(service_tree: ServiceTree, run: Int | ServiceWorkflow)
     run_id: workflow_run_id(run)
     loop workflow in workflow_replay(service_tree)! {
         if workflow.run_id == run_id {
-            return workflow.outcome ?? return Err(ServiceError.Policy("workflow run {run_id} has no recorded terminal outcome"))
+            return workflow.outcome.copy() ?? return Err(ServiceError.Policy("workflow run {run_id} has no recorded terminal outcome"))
         }
     }
     Err(ServiceError.Policy("workflow run {run_id} has no recorded terminal outcome"))
@@ -706,16 +855,17 @@ priv observe: fn(service_tree: ServiceTree) -> String {
     )
 }
 
-#Test("service authority key decodes the existing token, including uppercase hex") {
-    key: __authority_signing_key("sa-000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F") !! panic("key")
-    assert(key.len() == 32)
-    loop i in 0..<32 { assert(Int{key[i]} == i) }
-    assert(
-        if __authority_signing_key("bad") == {
-            .Err(.Revoked(message)) -> message == "service authority proof is malformed"
-            .Ok(_) | .Err(_) -> false
-        },
-    )
+#Test("an authority's public id names its key and only a registered key signs") {
+    ^key: [U8]{}
+    loop i in 0..<32 { key.push(U8{i}) }
+    id: authority_public_id(key)
+    assert_eq(id, "3b95e9dec84c6a4ee1fa3a319697c961")
+    assert(valid_authority_id(id))
+    assert(authority_mac(id, "payload".bytes()) == .Err(.Revoked(_)))
+    assert_eq(authority_key_register(key), id)
+    assert_eq(authority_key_register(key), id)
+    mac: authority_mac(id, "payload".bytes()) !! panic("mac: {err:Debug}")
+    assert_eq(mac, service_crypto.hmac_sha256(key, "payload".bytes()))
 }
 
 #Test("service errors keep every message and delivery receipts keep every field") {
@@ -729,8 +879,8 @@ priv observe: fn(service_tree: ServiceTree) -> String {
     assert((ServiceError.Revoked("revoked")).debug() == "revoked")
     assert((ServiceError.Stale("stale")).debug() == "stale")
     assert((ServiceError.Expired("expired")).debug() == "expired")
-    receipt: DeliveryReceipt{id: "id", state: DeliveryState.Delivered, attempts: 3, retention_until: 4, deadline: 5, idempotency_key: "key", duplicate: true, authority: "authority", generation: 6, signature: "signature"}
-    assert(delivery_receipt_show(receipt) == "DeliveryReceipt(id=id, state=Delivered, attempts=3, retention_until=4, deadline=5, key=key, duplicate=true, authority=authority, generation=6, signature=signature)")
+    receipt: DeliveryReceipt{id: "id", state: DeliveryState.Delivered, attempts: 3, retention_until: 4, deadline: 5, idempotency_key: "key", duplicate: true, generation: 6, signature: "signature"}
+    assert(delivery_receipt_show(receipt) == "DeliveryReceipt(id=id, state=Delivered, attempts=3, retention_until=4, deadline=5, key=key, duplicate=true, generation=6, signature=signature)")
 }
 
 // core.service owns its runtime in source: trees, mailboxes, the process
@@ -753,19 +903,135 @@ ServiceRuntime: struct {
     store: String,
     retention_ms: Int,
 
+    /// Durably queues `message` for `endpoint` under the idempotency `key`,
+    /// in this runtime's store; the worker's handler runs on it and commits it.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-runtime-send")
+    /// services.set_delivery(delivery_durable()) !! panic("{err:Debug}")
+    /// store: state_store("{dir}/state.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "events", 1, "reversible") !! panic("{err:Debug}")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// queue: runtime("{dir}/state.log.delivery", 3600s)
+    /// sent: queue.send<String, String>(shout, "hi", key: "greeting") !! panic("{err:Debug}")
+    /// state_of: fn(delivery: ^^Delivery) -> DeliveryState { delivery.status() !! DeliveryState.Pending }
+    /// ^state: DeliveryState.Pending
+    /// ^tries: 0
+    /// loop state != DeliveryState.Delivered && tries < 500 {
+    ///     service_time.sleep(10ms)
+    ///     state = state_of(sent.copy())
+    ///     tries += 1
+    /// }
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// state.show() // => Delivered
+    /// ```
     send: fn<Q: [Encode, Decode], R>(self, endpoint: Endpoint<Q, R>, message: ^^Q, *, key: String) -> Delivery ServiceError! {
         endpoint_ensure_feeder<Q, R>(endpoint)
         endpoint_typed_runtime_send<Q, R>(self, endpoint, message, key)!
     }
 
+    /// Acknowledges a delivered receipt; acknowledging it again does nothing.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-runtime-commit")
+    /// services.set_delivery(delivery_durable()) !! panic("{err:Debug}")
+    /// store: state_store("{dir}/state.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "events", 1, "reversible") !! panic("{err:Debug}")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// queue: runtime("{dir}/state.log.delivery", 3600s)
+    /// sent: shout.send_durable("hi", key: "greeting") !! panic("{err:Debug}")
+    /// state_of: fn(delivery: ^^Delivery) -> DeliveryState { delivery.status() !! DeliveryState.Pending }
+    /// ^state: DeliveryState.Pending
+    /// ^tries: 0
+    /// loop state != DeliveryState.Delivered && tries < 500 {
+    ///     service_time.sleep(10ms)
+    ///     state = state_of(sent.copy())
+    ///     tries += 1
+    /// }
+    /// queue.commit(sent.copy()) !! panic("{err:Debug}")
+    /// settled: state_of(sent)
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// settled.show() // => Delivered
+    /// ```
     commit: fn(self, delivery: Delivery) ServiceError! { runtime_commit(self, delivery)! }
 
+    /// Accepts a receipt that was handed out but not committed again and queues
+    /// it; a committed receipt is answered as it is.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-runtime-retry")
+    /// services.set_delivery(delivery_durable()) !! panic("{err:Debug}")
+    /// store: state_store("{dir}/state.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "events", 1, "reversible") !! panic("{err:Debug}")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// queue: runtime("{dir}/state.log.delivery", 3600s)
+    /// sent: shout.send_durable("hi", key: "greeting") !! panic("{err:Debug}")
+    /// state_of: fn(delivery: ^^Delivery) -> DeliveryState { delivery.status() !! DeliveryState.Pending }
+    /// ^state: DeliveryState.Pending
+    /// ^tries: 0
+    /// loop state != DeliveryState.Delivered && tries < 500 {
+    ///     service_time.sleep(10ms)
+    ///     state = state_of(sent.copy())
+    ///     tries += 1
+    /// }
+    /// again: queue.retry(sent.copy()) !! panic("{err:Debug}")
+    /// settled: state_of(again)
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// settled.show() // => Delivered
+    /// ```
     retry: fn(self, delivery: Delivery) -> Delivery ServiceError! { runtime_retry(self, delivery)! }
 
+    /// Gives up on a receipt: it leaves the queue and is never retried.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-runtime-dead")
+    /// services.set_delivery(delivery_durable()) !! panic("{err:Debug}")
+    /// store: state_store("{dir}/state.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "events", 1, "reversible") !! panic("{err:Debug}")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// queue: runtime("{dir}/state.log.delivery", 3600s)
+    /// sent: shout.send_durable("hi", key: "greeting") !! panic("{err:Debug}")
+    /// state_of: fn(delivery: ^^Delivery) -> DeliveryState { delivery.status() !! DeliveryState.Pending }
+    /// dead: queue.dead_letter(sent.copy()) !! panic("{err:Debug}")
+    /// settled: state_of(dead)
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// settled.show() // => DeadLettered
+    /// ```
     dead_letter: fn(self, delivery: Delivery) -> Delivery ServiceError! {
         runtime_dead_letter(self, delivery)!
     }
 
+    /// Keeps a receipt's record for the runtime's retention from now on.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-runtime-retain")
+    /// services.set_delivery(delivery_durable()) !! panic("{err:Debug}")
+    /// store: state_store("{dir}/state.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "events", 1, "reversible") !! panic("{err:Debug}")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// queue: runtime("{dir}/state.log.delivery", 3600s)
+    /// sent: shout.send_durable("hi", key: "greeting") !! panic("{err:Debug}")
+    /// kept: queue.retain(sent.copy()) !! panic("{err:Debug}")
+    /// until: fn(delivery: ^^Delivery) -> Int { (delivery.receipt() !! panic("{err:Debug}")).retention_until }
+    /// kept_until: until(kept)
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// kept_until > 0 // => true
+    /// ```
     retain: fn(self, delivery: Delivery) -> Delivery ServiceError! {
         runtime_retain(self, delivery)!
     }
@@ -802,22 +1068,67 @@ ServiceTree: struct {
     priv previous_generation: Int,
     priv last_upgrade: ServiceUpgradeReceipt?,
 
+    /// Sets which workers restart when one fails; only before `start`.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-set-restart")
+    /// services.set_restart(restart_one_for_all()) !! panic("{err:Debug}")
+    /// shown: services.show()
+    /// shown.contains("restart=OneForAll") // => true
+    /// ```
     set_restart: fn(^self, restart: ServiceRestart) ServiceError! { set_restart(^self, restart)! }
 
     /// Configures the restart budget (limit, window, backoff) for workers in
     /// this tree and its groups before `start()`.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-restart-policy")
+    /// services.set_restart_policy(3, 10s) !! panic("{err:Debug}")
+    /// shown: services.show()
+    /// shown.contains("budget=3/10000ms") // => true
+    /// ```
     set_restart_policy: fn(^self, limit: Int, window: service_time.Duration, backoff: service_time.Duration{0ms}) ServiceError! {
         set_restart_policy(^self, limit, window, backoff)!
     }
 
+    /// Sets how the tree's messages are delivered; only before `start`.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-set-delivery")
+    /// services.set_delivery(delivery_durable()) !! panic("{err:Debug}")
+    /// shown: services.show()
+    /// shown.contains("delivery=DurableAtLeastOnce") // => true
+    /// ```
     set_delivery: fn(^self, delivery: ServiceDelivery) ServiceError! {
         set_delivery(^self, delivery)!
     }
 
+    /// Supervises the named workers together under the name `name`.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-group")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.group("front", [String]{"shout"}) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// answer: shout.call("hi") !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// answer // => HI
+    /// ```
     #ServiceGroupShape group: fn(^self, name: String, workers: [String]) ServiceError! {
         group(^self, name, workers)!
     }
 
+    /// Declares a worker that runs the top-level function `handler` on each
+    /// message, one at a time, holding at most `capacity` waiting messages.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-worker")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// answer: shout.call("hi") !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// answer // => HI
+    /// ```
     #ServiceWorkerShape worker: fn<Q, R>(^self, name: String, handler: ^^fn(Q) -> R Err!, *, capacity: Int, handler_name: String{#run (handler.reflect()).name}) -> Endpoint<Q, R> ServiceError! {
         typed_declare(^self, name, handler_name, capacity, false, fn(state: ^Bool, message: Q) -> R Err! { handler(message)! })!
     }
@@ -830,8 +1141,28 @@ ServiceTree: struct {
         batched_declare(^self, name, handler, handler_name, batch, wait, capacity)!
     }
 
+    /// Starts every declared worker; the tree's settings are fixed from here.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-start")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// shown: services.show()
+    /// services.stop() !! panic("{err:Debug}")
+    /// shown.contains("started=true") // => true
+    /// ```
     start: fn(^self) ServiceError! { start(^self)! }
 
+    /// Stops every worker; their endpoints refuse messages after this.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-stop")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// refused: shout.call("hi") == .Err(_)
+    /// refused // => true
+    /// ```
     stop: fn(^self) ServiceError! { stop(^self)! }
 
     #ServiceEndpointSend send: fn<Q, R>(self, endpoint: Endpoint<Q, R>, message: ^^Q) Refused<Q>! {
@@ -841,6 +1172,17 @@ ServiceTree: struct {
         endpoint_typed_send<Q, R>(endpoint, message)!
     }
 
+    /// Sends `message` to the worker behind `endpoint` and waits for its
+    /// handler's answer.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-call")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// answer: services.call<String, String>(shout, "hi") !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// answer // => HI
+    /// ```
     call: fn<Q, R>(self, endpoint: Endpoint<Q, R>, message: ^^Q) -> R Refused<Q>! {
         if tree_check_endpoint(self, endpoint.id) == .Err(error) {
             return Err(Refused<Q>{reason: error, value: Val(message)})
@@ -848,6 +1190,24 @@ ServiceTree: struct {
         endpoint_typed_call<Q, R>(endpoint, message)!
     }
 
+    /// Durably queues `message` for `endpoint` under the idempotency `key`; the
+    /// tree must deliver `DurableAtLeastOnce`.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-tree-durable")
+    /// services.set_delivery(delivery_durable()) !! panic("{err:Debug}")
+    /// store: state_store("{dir}/state.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "events", 1, "reversible") !! panic("{err:Debug}")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// sent: services.send_durable<String, String>(shout, "hi", key: "greeting") !! panic("{err:Debug}")
+    /// key_of: fn(delivery: ^^Delivery) -> String { (delivery.receipt() !! panic("{err:Debug}")).idempotency_key }
+    /// key: key_of(sent)
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// key // => greeting
+    /// ```
     send_durable: fn<Q: [Encode, Decode], R>(^self, endpoint: Endpoint<Q, R>, message: ^^Q, *, key: String) -> Delivery ServiceError! {
         if self.delivery != ServiceDelivery.DurableAtLeastOnce {
             return Err(ServiceError.Policy("send_durable requires DurableAtLeastOnce delivery"))
@@ -857,102 +1217,524 @@ ServiceTree: struct {
         endpoint_typed_send_durable<Q, R>(endpoint, message, key)!
     }
 
+    /// How many messages wait in the worker's mailbox.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-mailbox")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// depth: services.mailbox_depth<Endpoint<String, String>>(shout) !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// depth // => 0
+    /// ```
     mailbox_depth: fn<W: ServiceWorkerRef>(self, endpoint: W) -> Int ServiceError! {
         mailbox_depth(self, tree_ref_endpoint(self, endpoint))!
     }
 
+    /// How many times the worker restarted within its restart budget's window.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-restarts")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// before: services.restarts<Endpoint<String, String>>(shout.copy()) !! panic("{err:Debug}")
+    /// services.fail_worker<Endpoint<String, String>>(shout.copy()) !! panic("{err:Debug}")
+    /// after: services.restarts<Endpoint<String, String>>(shout) !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// before // => 0
+    /// after // => 1
+    /// ```
     restarts: fn<W: ServiceWorkerRef>(self, endpoint: W) -> Int ServiceError! {
         restarts(self, tree_ref_endpoint(self, endpoint))!
     }
 
+    /// Fails the worker as a crash would, so the tree restarts it under its
+    /// restart policy, or escalates once its budget is spent.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-fail")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// services.fail_worker<Endpoint<String, String>>(shout.copy()) !! panic("{err:Debug}")
+    /// answer: shout.call("hi") !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// answer // => HI
+    /// ```
     fail_worker: fn<W: ServiceWorkerRef>(^self, endpoint: W) ServiceError! {
         fail_worker(^self, tree_ref_endpoint(self, endpoint))!
     }
 
+    /// Closes the worker to new messages ahead of a handoff; what it holds
+    /// still runs.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-drain")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// services.drain_worker<Endpoint<String, String>>(shout) !! panic("{err:Debug}")
+    /// seen: services.observe()
+    /// services.stop() !! panic("{err:Debug}")
+    /// seen.contains("draining=1") // => true
+    /// ```
     drain_worker: fn<W: ServiceWorkerRef>(^self, endpoint: W) ServiceError! {
         drain_worker(^self, tree_ref_endpoint(self, endpoint))!
     }
 
+    /// Cuts the worker off: messages to it are refused as `Partitioned` until
+    /// `reconcile_worker`.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-partition")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// services.partition_worker<Endpoint<String, String>>(shout.copy()) !! panic("{err:Debug}")
+    /// refused: shout.call("hi") == .Err(_)
+    /// services.stop() !! panic("{err:Debug}")
+    /// refused // => true
+    /// ```
     partition_worker: fn<W: ServiceWorkerRef>(^self, endpoint: W) ServiceError! {
         partition_worker(^self, tree_ref_endpoint(self, endpoint))!
     }
 
+    /// Rejoins a partitioned worker.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-reconcile")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// services.partition_worker<Endpoint<String, String>>(shout.copy()) !! panic("{err:Debug}")
+    /// services.reconcile_worker<Endpoint<String, String>>(shout.copy()) !! panic("{err:Debug}")
+    /// answer: shout.call("hi") !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// answer // => HI
+    /// ```
     reconcile_worker: fn<W: ServiceWorkerRef>(^self, endpoint: W) ServiceError! {
         reconcile_worker(^self, tree_ref_endpoint(self, endpoint))!
     }
 
+    /// How many messages the tree holds as dead letters.
+    ///
+    /// ```jet
+    /// services: tree("doc-dead-letters")
+    /// services.dead_letter_count() // => 0
+    /// ```
     dead_letter_count: fn(self) -> Int { dead_letter_count(self) }
 
+    /// How many records the tree's event log holds.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-event-count")
+    /// store: state_store("{dir}/events.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "events", 1, "reversible") !! panic("{err:Debug}")
+    /// _shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// services.append_event("first") !! panic("{err:Debug}")
+    /// services.append_event("second") !! panic("{err:Debug}")
+    /// count: services.event_count()
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// count // => 2
+    /// ```
     event_count: fn(self) -> Int { event_count(self) }
 
+    /// The tree's current route generation; a handoff raises it.
+    ///
+    /// ```jet
+    /// services: tree("doc-generation")
+    /// services.directory_generation() // => 1
+    /// ```
     directory_generation: fn(self) -> Int { directory_generation(self) }
 
+    /// Discards every dead letter and answers how many there were.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-drain-dead")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// drained: services.drain_dead_letters() !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// drained // => 0
+    /// ```
     drain_dead_letters: fn(^self) -> Int ServiceError! { drain_dead_letters(^self)! }
 
+    /// Keeps no state: snapshots and events are refused. Only before `start`.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-state-empty")
+    /// services.set_state_empty() !! panic("{err:Debug}")
+    /// _shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// refused: services.append_event("first") == .Err(_)
+    /// services.stop() !! panic("{err:Debug}")
+    /// refused // => true
+    /// ```
     set_state_empty: fn(^self) ServiceError! { set_state_empty(^self)! }
 
+    /// Keeps the tree's state as one snapshot in `store`, under `schema` at
+    /// `version`; `migration` is `reversible`, `dual_write` or `forward_only`.
+    /// Only before `start`.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-set-snapshot")
+    /// store: state_store("{dir}/snapshot.log") !! panic("{err:Debug}")
+    /// services.set_state_snapshot(store, "orders", 1, "reversible") !! panic("{err:Debug}")
+    /// _shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// services.commit_snapshot("state-v1") !! panic("{err:Debug}")
+    /// restored: services.restore_snapshot() !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// restored // => state-v1
+    /// ```
     set_state_snapshot: fn(^self, store: ServiceStateStore, schema: String, version: Int, migration: String) ServiceError! {
         set_state_snapshot(^self, store, schema, version, migration)!
     }
 
+    /// Keeps the tree's state as a log of events in `store`, under `schema` at
+    /// `version`; `migration` is `reversible`, `dual_write` or `forward_only`.
+    /// Only before `start`.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-set-events")
+    /// store: state_store("{dir}/events.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "events", 1, "reversible") !! panic("{err:Debug}")
+    /// _shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// services.append_event("first") !! panic("{err:Debug}")
+    /// services.append_event("second") !! panic("{err:Debug}")
+    /// replayed: services.replay_events()
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// replayed // => first|second
+    /// ```
     set_state_event_log: fn(^self, store: ServiceStateStore, schema: String, version: Int, migration: String) ServiceError! {
         set_state_event_log(^self, store, schema, version, migration)!
     }
 
+    /// Replaces the stored snapshot with `payload`.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-commit-snapshot")
+    /// store: state_store("{dir}/snapshot.log") !! panic("{err:Debug}")
+    /// services.set_state_snapshot(store, "orders", 1, "reversible") !! panic("{err:Debug}")
+    /// _shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// services.commit_snapshot("state-v1") !! panic("{err:Debug}")
+    /// restored: services.restore_snapshot() !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// restored // => state-v1
+    /// ```
     commit_snapshot: fn(^self, payload: String) ServiceError! { commit_snapshot(^self, payload)! }
 
+    /// Appends `event` to the stored event log.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-append-event")
+    /// store: state_store("{dir}/events.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "events", 1, "reversible") !! panic("{err:Debug}")
+    /// _shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// services.append_event("first") !! panic("{err:Debug}")
+    /// services.append_event("second") !! panic("{err:Debug}")
+    /// replayed: services.replay_events()
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// replayed // => first|second
+    /// ```
     append_event: fn(^self, event: String) ServiceError! { append_event(^self, event)! }
 
+    /// The stored snapshot, read back from its store.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-restore-snapshot")
+    /// store: state_store("{dir}/snapshot.log") !! panic("{err:Debug}")
+    /// services.set_state_snapshot(store, "orders", 1, "reversible") !! panic("{err:Debug}")
+    /// _shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// services.commit_snapshot("state-v1") !! panic("{err:Debug}")
+    /// restored: services.restore_snapshot() !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// restored // => state-v1
+    /// ```
     restore_snapshot: fn(self) -> String ServiceError! { restore_snapshot(self)! }
 
+    /// The tree's events in order, joined by `|`.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-replay-events")
+    /// store: state_store("{dir}/events.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "events", 1, "reversible") !! panic("{err:Debug}")
+    /// _shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// services.append_event("first") !! panic("{err:Debug}")
+    /// services.append_event("second") !! panic("{err:Debug}")
+    /// replayed: services.replay_events()
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// replayed // => first|second
+    /// ```
     replay_events: fn(self) -> String { replay_events(self) }
 
+    /// A one-line summary of the tree's workers, rollout and workflows.
+    ///
+    /// ```jet
+    /// services: tree("doc-observe")
+    /// seen: services.observe()
+    /// seen.starts_with("Observe(workers=0, started=false, generation=1") // => true
+    /// ```
     observe: fn(self) -> String { observe(self) }
 
+    /// Starts the workflow `id` at `version`, or answers the run already
+    /// started under that id; another version of a started id is refused.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-workflow-start")
+    /// store: state_store("{dir}/workflow.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "workflow-events", 1, "reversible") !! panic("{err:Debug}")
+    /// _shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// run: services.workflow_start("checkout", 1) !! panic("{err:Debug}")
+    /// same: services.workflow_start("checkout", 1) !! panic("{err:Debug}")
+    /// other: services.workflow_start("checkout", 2) == .Err(_)
+    /// first: "{run}"
+    /// again: "{same}"
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// first // => 1
+    /// again // => 1
+    /// other // => true
+    /// ```
     #ServiceWorkflowShape workflow_start: fn(^self, id: String, version: Int) -> ServiceWorkflow ServiceError! {
         workflow_start(^self, id, version)!
     }
 
+    /// Records `step` in the run's history.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-workflow-step")
+    /// store: state_store("{dir}/workflow.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "workflow-events", 1, "reversible") !! panic("{err:Debug}")
+    /// _shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// run: services.workflow_start("checkout", 1) !! panic("{err:Debug}")
+    /// services.workflow_step(run, "charge") !! panic("{err:Debug}")
+    /// history: services.workflow_history(run) !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// history // => start@v1|step:charge
+    /// ```
     workflow_step: fn(^self, run: Int | ServiceWorkflow, step: String) ServiceError! {
         workflow_step(^self, run, step)!
     }
 
+    /// Records the activity `activity` under the idempotency `key`, with at
+    /// most `max_attempts` tries; the run is Running until it completes.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-workflow-activity")
+    /// store: state_store("{dir}/workflow.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "workflow-events", 1, "reversible") !! panic("{err:Debug}")
+    /// _shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// run: services.workflow_start("checkout", 1) !! panic("{err:Debug}")
+    /// status: services.workflow_activity(run, "charge", "charge-1", 3) !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// status == TaskStatus.Running // => true
+    /// ```
     workflow_activity: fn(^self, run: Int | ServiceWorkflow, activity: String, key: String, max_attempts: Int) -> TaskStatus ServiceError! {
         workflow_activity(^self, run, activity, key, max_attempts)!
     }
 
+    /// Records a failed try of the activity under `key` and pauses the run for
+    /// the next; a finished activity is not retried.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-workflow-retry")
+    /// store: state_store("{dir}/workflow.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "workflow-events", 1, "reversible") !! panic("{err:Debug}")
+    /// _shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// run: services.workflow_start("checkout", 1) !! panic("{err:Debug}")
+    /// _: services.workflow_activity(run, "charge", "charge-1", 3) !! panic("{err:Debug}")
+    /// status: services.workflow_activity_retry(run, "charge-1", TaskOutcome.Failed(TaskFailure.Canceled)) !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// status == TaskStatus.Paused // => true
+    /// ```
     workflow_activity_retry: fn(^self, run: Int | ServiceWorkflow, key: String, outcome: TaskOutcome) -> TaskStatus ServiceError! {
         workflow_activity_retry(^self, run, key, outcome)!
     }
 
+    /// Records how the activity under `key` ended; once every activity has
+    /// ended, so has the run.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-workflow-complete")
+    /// store: state_store("{dir}/workflow.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "workflow-events", 1, "reversible") !! panic("{err:Debug}")
+    /// _shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// run: services.workflow_start("checkout", 1) !! panic("{err:Debug}")
+    /// _: services.workflow_activity(run, "charge", "charge-1", 3) !! panic("{err:Debug}")
+    /// done: services.workflow_activity_complete(run, "charge-1", TaskOutcome.Finished) !! panic("{err:Debug}")
+    /// text: "{done}"
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// text // => Finished
+    /// ```
     workflow_activity_complete: fn(^self, run: Int | ServiceWorkflow, key: String, outcome: TaskOutcome) -> TaskOutcome ServiceError! {
         workflow_activity_complete(^self, run, key, outcome)!
     }
 
+    /// The run's history, read back from its store and joined by `|`.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-workflow-history")
+    /// store: state_store("{dir}/workflow.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "workflow-events", 1, "reversible") !! panic("{err:Debug}")
+    /// _shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// run: services.workflow_start("checkout", 1) !! panic("{err:Debug}")
+    /// services.workflow_step(run, "charge") !! panic("{err:Debug}")
+    /// history: services.workflow_history(run) !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// history // => start@v1|step:charge
+    /// ```
     workflow_history: fn(self, run: Int | ServiceWorkflow) -> String ServiceError! {
         workflow_history(self, run)!
     }
 
+    /// How the run ended; a run that has not ended is refused.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-workflow-outcome")
+    /// store: state_store("{dir}/workflow.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "workflow-events", 1, "reversible") !! panic("{err:Debug}")
+    /// _shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// run: services.workflow_start("checkout", 1) !! panic("{err:Debug}")
+    /// _: services.workflow_activity(run, "charge", "charge-1", 3) !! panic("{err:Debug}")
+    /// _: services.workflow_activity_complete(run, "charge-1", TaskOutcome.Finished) !! panic("{err:Debug}")
+    /// outcome: services.workflow_outcome(run) !! panic("{err:Debug}")
+    /// text: "{outcome}"
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// text // => Finished
+    /// ```
     workflow_outcome: fn(self, run: Int | ServiceWorkflow) -> TaskOutcome ServiceError! {
         workflow_outcome(self, run)!
     }
 
+    /// Names the worker behind `endpoint` in the tree's directory.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-register")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// services.directory_register("api", shout.copy()) !! panic("{err:Debug}")
+    /// current: services.directory_resolve("api") !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// current.show() // => Endpoint(doc-register/shout@g1)
+    /// ```
     #ServiceDirectoryName directory_register: fn<W: ServiceWorkerRef>(^self, name: String, endpoint: W) ServiceError! {
         directory_register(^self, name, tree_ref_endpoint(self, endpoint))!
     }
 
+    /// The endpoint the directory holds under `name`, at its current
+    /// generation.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-resolve")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// services.directory_register("api", shout.copy()) !! panic("{err:Debug}")
+    /// current: services.directory_resolve("api") !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// current.show() // => Endpoint(doc-resolve/shout@g1)
+    /// ```
     #ServiceDirectoryName directory_resolve: fn(self, name: String) -> ServiceEndpoint ServiceError! {
         directory_resolve(self, name)!
     }
 
+    /// Moves the drained workers to the next route generation and answers it.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-handoff")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// services.drain_worker<Endpoint<String, String>>(shout) !! panic("{err:Debug}")
+    /// handed: services.handoff_generation() !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// handed // => 2
+    /// ```
     handoff_generation: fn(^self) -> Int ServiceError! { handoff_generation(^self)! }
 
+    /// Returns to the generation before the last handoff and answers it.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-rollback")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// services.drain_worker<Endpoint<String, String>>(shout) !! panic("{err:Debug}")
+    /// _: services.handoff_generation() !! panic("{err:Debug}")
+    /// rolled: services.rollback_generation() !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// rolled // => 1
+    /// ```
     rollback_generation: fn(^self) -> Int ServiceError! { rollback_generation(^self)! }
 
+    /// Fails the first running worker as a crash would, for chaos testing,
+    /// and answers how many such failures the tree has had.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-chaos")
+    /// _shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// count: services.chaos_fail() !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// count // => 1
+    /// ```
     chaos_fail: fn(^self) -> Int ServiceError! { chaos_fail(^self)! }
 
+    /// What the last handoff did: its generations, migration and rollback.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-upgrade")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// services.drain_worker<Endpoint<String, String>>(shout) !! panic("{err:Debug}")
+    /// _: services.handoff_generation() !! panic("{err:Debug}")
+    /// receipt: services.upgrade_receipt() !! panic("{err:Debug}")
+    /// shown: "{receipt}"
+    /// services.stop() !! panic("{err:Debug}")
+    /// shown.contains("from=1, to=2") // => true
+    /// ```
     upgrade_receipt: fn(self) -> ServiceUpgradeReceipt ServiceError! { upgrade_receipt(self)! }
 
+    /// The tree's name, workers and settings.
+    ///
+    /// ```jet
+    /// services: tree("doc-show")
+    /// services.show() // => ServiceTree(name=doc-show, workers=0, handlers=[], started=false, restart=OneForOne, budget=5/60000ms, delivery=AtMostOnce)
+    /// ```
     show: fn(self) -> String { tree_show(self) }
 }
 
@@ -963,6 +1745,17 @@ ServiceEndpoint: struct {
     priv generation: Int,
     priv authority: String,
 
+    /// The endpoint as `Endpoint(tree/worker@gGENERATION)`.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-endpoint")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// services.directory_register("api", shout.copy()) !! panic("{err:Debug}")
+    /// current: services.directory_resolve("api") !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// current.show() // => Endpoint(doc-endpoint/shout@g1)
+    /// ```
     show: fn(self) -> String { endpoint_show(self) }
 
     impl ServiceWorkerRef {
@@ -1034,6 +1827,19 @@ ServiceUpgradeReceipt: struct {
     priv pinned_shards: [String],
 
     impl Display {
+        /// Every field of the receipt, labeled.
+        ///
+        /// ```jet
+        /// ^services: tree("doc-upgrade-display")
+        /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+        /// services.start() !! panic("{err:Debug}")
+        /// services.drain_worker<Endpoint<String, String>>(shout) !! panic("{err:Debug}")
+        /// _: services.handoff_generation() !! panic("{err:Debug}")
+        /// receipt: services.upgrade_receipt() !! panic("{err:Debug}")
+        /// text: "{receipt}"
+        /// services.stop() !! panic("{err:Debug}")
+        /// text // => ServiceUpgradeReceipt(from=1, to=2, migration=none, rollback_available=false, pinned=)
+        /// ```
         display: fn(self) -> String { __upgrade_receipt_display(self) }
     }
 }
@@ -1045,21 +1851,188 @@ Delivery: struct {
     priv authority: String,
     priv generation: Int,
 
+    /// The delivery as `Delivery(ID)`.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-delivery-show")
+    /// services.set_delivery(delivery_durable()) !! panic("{err:Debug}")
+    /// store: state_store("{dir}/state.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "events", 1, "reversible") !! panic("{err:Debug}")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// sent: shout.send_durable("hi", key: "greeting") !! panic("{err:Debug}")
+    /// text: sent.show()
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// text.starts_with("Delivery(") // => true
+    /// ```
     show: fn(self) -> String { "Delivery({self.id})" }
 
+    /// The delivery's state now: one sample, not a wait.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-delivery-wait")
+    /// services.set_delivery(delivery_durable()) !! panic("{err:Debug}")
+    /// store: state_store("{dir}/state.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "events", 1, "reversible") !! panic("{err:Debug}")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// sent: shout.send_durable("hi", key: "greeting") !! panic("{err:Debug}")
+    /// sample: fn(delivery: ^^Delivery) -> DeliveryState { delivery.wait() !! DeliveryState.Pending }
+    /// ^state: DeliveryState.Pending
+    /// ^tries: 0
+    /// loop state != DeliveryState.Delivered && tries < 500 {
+    ///     service_time.sleep(10ms)
+    ///     state = sample(sent.copy())
+    ///     tries += 1
+    /// }
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// state.show() // => Delivered
+    /// ```
     wait: fn(^^self) -> DeliveryState ServiceError! { delivery_wait(self)! }
 
+    /// The delivery's state, read from its store.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-delivery-status")
+    /// services.set_delivery(delivery_durable()) !! panic("{err:Debug}")
+    /// store: state_store("{dir}/state.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "events", 1, "reversible") !! panic("{err:Debug}")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// sent: shout.send_durable("hi", key: "greeting") !! panic("{err:Debug}")
+    /// state_of: fn(delivery: ^^Delivery) -> DeliveryState { delivery.status() !! DeliveryState.Pending }
+    /// ^state: DeliveryState.Pending
+    /// ^tries: 0
+    /// loop state != DeliveryState.Delivered && tries < 500 {
+    ///     service_time.sleep(10ms)
+    ///     state = state_of(sent.copy())
+    ///     tries += 1
+    /// }
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// state.show() // => Delivered
+    /// ```
     status: fn(^^self) -> DeliveryState ServiceError! { delivery_status(self)! }
 
+    /// Accepts the delivery again if it was handed out but not committed; a
+    /// committed delivery is answered as it is.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-delivery-retry")
+    /// services.set_delivery(delivery_durable()) !! panic("{err:Debug}")
+    /// store: state_store("{dir}/state.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "events", 1, "reversible") !! panic("{err:Debug}")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// sent: shout.send_durable("hi", key: "greeting") !! panic("{err:Debug}")
+    /// state_of: fn(delivery: ^^Delivery) -> DeliveryState { delivery.status() !! DeliveryState.Pending }
+    /// ^state: DeliveryState.Pending
+    /// ^tries: 0
+    /// loop state != DeliveryState.Delivered && tries < 500 {
+    ///     service_time.sleep(10ms)
+    ///     state = state_of(sent.copy())
+    ///     tries += 1
+    /// }
+    /// again: fn(delivery: ^^Delivery) -> Delivery { delivery.retry() !! panic("{err:Debug}") }
+    /// settled: state_of(again(sent))
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// settled.show() // => Delivered
+    /// ```
     retry: fn(^^self) -> Delivery ServiceError! { delivery_retry(self)! }
 
+    /// Cancels a delivery that has not been delivered; a delivered or
+    /// dead-lettered one is refused.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-delivery-cancel")
+    /// services.set_delivery(delivery_durable()) !! panic("{err:Debug}")
+    /// store: state_store("{dir}/state.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "events", 1, "reversible") !! panic("{err:Debug}")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// sent: shout.send_durable("hi", key: "greeting") !! panic("{err:Debug}")
+    /// state_of: fn(delivery: ^^Delivery) -> DeliveryState { delivery.status() !! DeliveryState.Pending }
+    /// ^state: DeliveryState.Pending
+    /// ^tries: 0
+    /// loop state != DeliveryState.Delivered && tries < 500 {
+    ///     service_time.sleep(10ms)
+    ///     state = state_of(sent.copy())
+    ///     tries += 1
+    /// }
+    /// refuse: fn(delivery: ^^Delivery) -> Bool { delivery.cancel() == .Err(_) }
+    /// refused: refuse(sent)
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// refused // => true
+    /// ```
     cancel: fn(^^self) -> Delivery ServiceError! { delivery_cancel(self)! }
 
+    /// The delivery's receipt: its state, attempts, deadlines, key and
+    /// signature.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-delivery-receipt")
+    /// services.set_delivery(delivery_durable()) !! panic("{err:Debug}")
+    /// store: state_store("{dir}/state.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "events", 1, "reversible") !! panic("{err:Debug}")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// sent: shout.send_durable("hi", key: "greeting") !! panic("{err:Debug}")
+    /// receipt_of: fn(delivery: ^^Delivery) -> DeliveryReceipt { delivery.receipt() !! panic("{err:Debug}") }
+    /// receipt: receipt_of(sent)
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// receipt.idempotency_key // => greeting
+    /// receipt.duplicate // => false
+    /// ```
     receipt: fn(^^self) -> DeliveryReceipt ServiceError! { delivery_receipt(self)! }
 
+    /// The delivery's signed history, oldest first; the first is its
+    /// acceptance.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-delivery-events")
+    /// services.set_delivery(delivery_durable()) !! panic("{err:Debug}")
+    /// store: state_store("{dir}/state.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "events", 1, "reversible") !! panic("{err:Debug}")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// sent: shout.send_durable("hi", key: "greeting") !! panic("{err:Debug}")
+    /// history: fn(delivery: ^^Delivery) -> [DeliveryEvent] { delivery.events() !! panic("{err:Debug}") }
+    /// events: history(sent)
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// events[0].state.show() // => Accepted
+    /// ```
     events: fn(^^self) -> [DeliveryEvent] ServiceError! { delivery_events(self)! }
 
     impl Display {
+        /// The same text as `show`.
+        ///
+        /// ```jet
+        /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+        /// ^services: tree("doc-delivery-display")
+        /// services.set_delivery(delivery_durable()) !! panic("{err:Debug}")
+        /// store: state_store("{dir}/state.log") !! panic("{err:Debug}")
+        /// services.set_state_event_log(store, "events", 1, "reversible") !! panic("{err:Debug}")
+        /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+        /// services.start() !! panic("{err:Debug}")
+        /// sent: shout.send_durable("hi", key: "greeting") !! panic("{err:Debug}")
+        /// text: "{sent}"
+        /// services.stop() !! panic("{err:Debug}")
+        /// service_files.remove_all(dir).drop("the example's scratch directory")
+        /// text.starts_with("Delivery(") // => true
+        /// ```
         display: fn(self) -> String { self.show() }
     }
 }
@@ -1243,6 +2216,13 @@ priv ServiceEndpointSend: struct {
     }
 }
 
+/// A new service tree named `name`: no workers, not started, restarting one
+/// for one, delivering at most once.
+///
+/// ```jet
+/// services: tree("doc-tree")
+/// services.show() // => ServiceTree(name=doc-tree, workers=0, handlers=[], started=false, restart=OneForOne, budget=5/60000ms, delivery=AtMostOnce)
+/// ```
 #ServiceTreeName tree: fn(name: String) -> ServiceTree {
     ServiceTree{
         name: name.copy(),
@@ -1282,12 +2262,21 @@ priv service_now: fn() -> Int {
     sample.epoch_seconds * 1000 + millis
 }
 
+// A fresh tree key from the OS CSPRNG, registered in this process; the
+// answer is its public id.
 priv service_issue_authority: fn() -> String ServiceError! {
+    ^key: service_issue_key()!
+    id: authority_key_register(key)
+    service_crypto.wipe(^key)
+    Ok(id)
+}
+
+priv service_issue_key: fn() -> [U8] ServiceError! {
     bytes: service_sys_rt.service_entropy(32) ?? return Err(ServiceError.Policy("service authority cannot obtain cryptographic entropy"))
     if bytes.len() != 32 {
         return Err(ServiceError.Policy("service authority cannot obtain cryptographic entropy"))
     }
-    Ok("sa-{service_encoding.bytes_to_hex(bytes)}")
+    Ok(bytes)
 }
 
 priv service_sleep_ms: fn(millis: Int) { service_time_rt.sleep_ns(millis * 1000000) }
@@ -1370,9 +2359,10 @@ priv service_current_dir: fn() -> String? {
     assert(service_now() >= stamp + 30)
     assert_eq(service_time_rt.workflow_sleep_wait(1000000), 0)
     authority: service_issue_authority() !! panic("authority: {err:Debug}")
-    assert_eq(authority.len(), 67)
-    assert(authority.starts_with("sa-"))
+    assert(valid_authority_id(authority))
     assert(authority != (service_issue_authority() !! panic("authority: {err:Debug}")))
+    assert(authority_mac(authority, "payload".bytes()) == .Ok(_))
+    assert_eq((service_issue_key() !! panic("key: {err:Debug}")).len(), 32)
     assert_eq(service_pid(), service_sys.pid())
     assert_eq(service_current_dir() ?? "", service_sys.current_dir() !! panic("current_dir: {err:Debug}"))
     dir: service_files.mkdtemp("jet-service-leaves") !! panic("no temp dir: {err:Debug}")
@@ -1410,10 +2400,13 @@ priv authority_store_identity: fn(store: String) -> String {
     }
     ^parts: [String]{}
     loop part in absolute.split("/") {
-        if part == "" || part == "." { skip }
-        if part == ".." {
-            if parts.len() > 0 { _: parts.pop() }
-            skip
+        if part == {
+            "" | "." -> skip
+            ".." -> {
+                if parts.len() > 0 { _: parts.pop() }
+                skip
+            }
+            else -> {}
         }
         parts.push(part)
     }
@@ -1729,7 +2722,7 @@ priv feed_current: fn(endpoint: ServiceEndpoint) -> ServiceEndpoint? {
     registry: service_registry().guard_read()
     loop state in registry.value.endpoints {
         if state.authority == endpoint.authority && state.tree == endpoint.tree && state.worker == endpoint.worker && state.started && !state.partitioned {
-            return Val(ServiceEndpoint{tree: state.tree, worker: state.worker, generation: state.generation, authority: state.authority})
+            return Val(ServiceEndpoint{tree: state.tree.copy(), worker: state.worker.copy(), generation: state.generation, authority: state.authority.copy()})
         }
     }
     None
@@ -1782,31 +2775,36 @@ priv __authority_validate: fn(endpoint: ServiceEndpoint) ServiceError! {
     authority_validate_snapshot(endpoint, exact, registry.value.endpoints)!
 }
 
-// The package endpoint core.jobs binds a queue to (durable jobs
-// with no service setup). Its authority is a private secret kept at
-// `secret_path`, beside the queue database, so every run of the package
-// reaches the same queue rows and verifies the same receipts. The first run
-// writes a fresh authority to a private (0600) exclusive temporary and
-// publishes it with a no-replace rename, so the secret is never visible at a
-// wider mode or half-written; a run that loses that race reads the winner's
-// file. An existing file that is not a regular file owned by this user with
-// no group or other permission bits is refused, never overwritten.
-priv __active_endpoint: fn(secret_path: String) -[Env, FS, Rand]> ServiceEndpoint ServiceError! {
-    authority: package_authority(secret_path) !! return Err(err)
+// The package endpoint core.jobs binds a queue to (durable jobs with no
+// service setup). Its key is the private file `key_path`, beside the queue
+// database, so every run of the package reaches the same queue rows and
+// signs them with the same key; the endpoint's authority is the key's public
+// id.
+priv __active_endpoint: fn(key_path: String) -[Env, FS, Rand]> ServiceEndpoint ServiceError! {
+    ^key: private_key_file(key_path, "job queue key") !! return Err(err)
+    authority: authority_key_register(key)
+    service_crypto.wipe(^key)
     endpoint: endpoint_new("jobs", "package", 1, authority) !! return Err(err)
     authority_register(endpoint, true) !! return Err(err)
     Ok(endpoint)
 }
 
-priv package_authority: fn(path: String) -[Env, FS, Rand]> String ServiceError! {
+// A private key file at `path`: 32 random bytes. The first run writes them to
+// a private (0600) exclusive temporary and publishes it with a no-replace
+// rename, so the key is never visible at a wider mode or half-written; a run
+// that loses that race reads the winner's file. An existing file that is not
+// a regular file owned by this user with no group or other permission bits,
+// or that is not 32 bytes, is refused, never overwritten. `what` names the
+// key in each refusal.
+priv private_key_file: fn(path: String, what: String) -[Env, FS, Rand]> [U8] ServiceError! {
     if service_files.exists(path) == false {
-        issued: service_issue_authority() !! return Err(err)
-        nonce: service_issue_authority() !! return Err(err)
-        temporary: "{path}.{nonce}.tmp"
-        if package_authority_write(temporary, issued) == {
+        issued: service_issue_key() !! return Err(err)
+        nonce: service_issue_key() !! return Err(err)
+        temporary: "{path}.{service_encoding.bytes_to_hex(nonce)}.tmp"
+        if private_key_write(temporary, issued) == {
             .Err(error) -> {
                 service_files.remove(temporary).drop("the private temporary is removed best-effort")
-                return Err(package_authority_io(temporary, error))
+                return Err(private_key_io(what, temporary, error))
             }
             .Ok(_) -> {}
         }
@@ -1815,48 +2813,131 @@ priv package_authority: fn(path: String) -[Env, FS, Rand]> String ServiceError! 
             .Err(.AlreadyExists(_)) -> {}
             .Err(error) -> {
                 service_files.remove(temporary).drop("the private temporary is removed best-effort")
-                return Err(package_authority_io(path, error))
+                return Err(private_key_io(what, path, error))
             }
         }
-        // Another run published first: its authority is the package's.
+        // Another run published first: its key is the one.
         service_files.remove(temporary).drop("the losing temporary is removed best-effort")
     }
-    package_authority_read(path)!
+    private_key_read(path, what)!
 }
 
-priv package_authority_write: fn(path: String, authority: String) -[FS.Add]> IOError! {
+priv private_key_write: fn(path: String, key: [U8]) -[FS.Add]> IOError! {
     ^writer: service_files.create_new(path, mode: Val(0o600), links: .Refuse) !! return Err(err)
-    writer.write_bytes(authority.bytes()) !! return Err(err)
+    writer.write_bytes(key) !! return Err(err)
     writer.fsync()!
 }
 
-priv package_authority_read: fn(path: String) -[Env, FS]> String ServiceError! {
-    info: service_files.stat(path, links: .Refuse) !! return Err(package_authority_io(path, err))
+priv private_key_read: fn(path: String, what: String) -[Env, FS]> [U8] ServiceError! {
+    info: service_files.stat(path, links: .Refuse) !! return Err(private_key_io(what, path, err))
     if !info.is_file {
-        return Err(ServiceError.Policy("job queue authority `{path}` is not a regular file; remove it so the next run can create a private one"))
+        return Err(ServiceError.Policy("{what} `{path}` is not a regular file"))
     }
     if info.owner != Val(service_sys.geteuid()) {
-        return Err(ServiceError.Policy("job queue authority `{path}` is not owned by this user; remove it so the next run can create a private one"))
+        return Err(ServiceError.Policy("{what} `{path}` is not owned by this user"))
     }
     if info.mode & 0o077 != 0 {
-        return Err(ServiceError.Policy("job queue authority `{path}` is readable or writable by group or others; restrict it with `chmod 600` or remove it"))
+        return Err(ServiceError.Policy("{what} `{path}` is readable or writable by group or others; restrict it with `chmod 600`"))
     }
-    raw: service_files.read_bytes(path) !! return Err(package_authority_io(path, err))
-    authority: String.from_bytes(raw) !! return Err(ServiceError.Policy("job queue authority `{path}` is malformed; remove it so the next run can create a fresh one"))
-    if !valid_authority_token(authority) {
-        return Err(ServiceError.Policy("job queue authority `{path}` is malformed; remove it so the next run can create a fresh one"))
+    key: service_files.read_bytes(path) !! return Err(private_key_io(what, path, err))
+    if key.len() != 32 {
+        return Err(ServiceError.Policy("{what} `{path}` is not a 32-byte key"))
     }
-    Ok(authority)
+    Ok(key)
 }
 
-priv package_authority_io: fn(path: String, error: IOError) -> ServiceError {
-    ServiceError.Unavailable("job queue authority `{path}` cannot be read or created: {error:Debug}")
+priv private_key_io: fn(what: String, path: String, error: IOError) -> ServiceError {
+    ServiceError.Unavailable("{what} `{path}` cannot be read or created: {error:Debug}")
 }
 
-// The issuing authority token of an endpoint, for Core providers (core.jobs)
-// that bind durable state to the service authority.
+// A durable store's signing key: the private key file `<store>.key` beside
+// the log, created with the store's first record. Records name their tree by
+// its public id and are signed with this key, so nothing in the log yields
+// it. A log whose key file is missing is refused, never re-keyed: a store
+// moves or copies together with its key.
+priv store_signing_key: fn(store: String, create: Bool) -> service_crypto.Secret ServiceError! {
+    path: "{authority_store_identity(store)}.key"
+    if !create && !service_files.exists(path) {
+        return Err(ServiceError.Policy("service store `{store}` has records but no signing key `{path}`; a store moves or copies together with its key file"))
+    }
+    Ok(service_crypto.Secret.from_bytes(private_key_file(path, "service store key")!))
+}
+
+#Test("a store's signing key is created once, private, and a store without it is refused") {
+    dir: service_files.mkdtemp("jet-service-store-key") !! panic("no temp dir: {err:Debug}")
+    store: "{dir}/authority.log"
+    assert(
+        if store_signing_key(store, false) == {
+            .Err(.Policy(message)) -> message.contains("authority.log.key")
+            .Ok(_) | .Err(_) -> false
+        },
+    )
+    first: store_signing_key(store, true) !! panic("create: {err:Debug}")
+    again: store_signing_key(store, false) !! panic("read: {err:Debug}")
+    assert(service_crypto.constant_time_equal(first, again))
+    row: service_stat("{store}.key") !! panic("stat: {err:Debug}")
+    assert_eq(row[1], 32)
+    assert_eq(row[2] % 512, 384)
+    service_files.remove_all(dir) !! ()
+}
+
+#Test("a private key file is issued once and refused when shared, short, missing or not a regular file") {
+    dir: service_files.mkdtemp("jet-service-private-key") !! panic("no temp dir: {err:Debug}")
+    path: "{dir}/package.key"
+    issued: private_key_file(path, "test key") !! panic("issue: {err:Debug}")
+    again: private_key_file(path, "test key") !! panic("reread: {err:Debug}")
+    assert(issued == again)
+    fresh: service_issue_key() !! panic("entropy: {err:Debug}")
+    assert_eq(fresh.len(), 32)
+    assert(fresh != issued)
+    id: authority_key_register(issued)
+    ^found: false
+    registry: authority_keys().guard_read()
+    loop entry in registry.value.keys {
+        if entry.id == id { found = true }
+    }
+    assert(found)
+    empty: init_authority_keys()
+    nothing: empty.guard_read()
+    assert_eq(nothing.value.keys.len(), 0)
+    service_files.set_mode(path, 0o644) !! panic("chmod: {err:Debug}")
+    shared: "test key `{path}` is readable or writable by group or others; restrict it with `chmod 600`"
+    assert(
+        if private_key_read(path, "test key") == {
+            .Err(.Policy(message)) -> message == shared
+            .Ok(_) | .Err(_) -> false
+        },
+    )
+    short: "{dir}/short.key"
+    private_key_write(short, [U8]{1, 2, 3}) !! panic("write: {err:Debug}")
+    too_short: "test key `{short}` is not a 32-byte key"
+    assert(
+        if private_key_read(short, "test key") == {
+            .Err(.Policy(message)) -> message == too_short
+            .Ok(_) | .Err(_) -> false
+        },
+    )
+    not_file: "test key `{dir}` is not a regular file"
+    assert(
+        if private_key_read(dir, "test key") == {
+            .Err(.Policy(message)) -> message == not_file
+            .Ok(_) | .Err(_) -> false
+        },
+    )
+    missing: "{dir}/missing.key"
+    assert(
+        if private_key_read(missing, "test key") == {
+            .Err(.Unavailable(message)) -> message.contains("test key `{missing}` cannot be read or created")
+            .Ok(_) | .Err(_) -> false
+        },
+    )
+    service_files.remove_all(dir) !! ()
+}
+
+// The public id of an endpoint's key, for Core providers (core.jobs) that
+// bind durable state to the service authority.
 priv __endpoint_authority: fn(endpoint: ServiceEndpoint) -> String {
-    endpoint.authority.copy()  // copy: the caller keeps the token past the borrowed endpoint
+    endpoint.authority.copy()  // copy: the caller keeps the id past the borrowed endpoint
 }
 
 priv authority_bound_store: fn(endpoint: ServiceEndpoint) -> String? ServiceError! {
@@ -1870,7 +2951,7 @@ priv registry_store: fn(endpoint: ServiceEndpoint) -> String? ServiceError! {
     index: registry_row(registry.value.endpoints, endpoint)!
     state: registry.value.endpoints[index].copy()
     if state.store_generation != endpoint.generation { return Ok(None) }
-    Ok(state.store)
+    Ok(state.store.copy())
 }
 
 priv authority_bind_store: fn(service_runtime: ServiceRuntime, endpoint: ServiceEndpoint) -> String ServiceError! {
@@ -2010,10 +3091,30 @@ priv authority_has_uncommitted: fn(endpoint: ServiceEndpoint) -> Bool ServiceErr
     assert(dead_letter_count(fresh) == 0)
 }
 
+/// A durable delivery runtime over the authority store `store`, keeping
+/// records for `retention`.
+///
+/// ```jet
+/// queue: runtime("orders.delivery", 3600s)
+/// queue.store // => orders.delivery
+/// queue.retention_ms // => 3600000
+/// ```
 runtime: fn(store: String, retention: Duration) -> ServiceRuntime {
     ServiceRuntime{store: store.copy(), retention_ms: retention.ns /% 1000000}
 }
 
+/// A state store at `path`; refused when the path is empty or a symlink,
+/// or a parent is not a directory.
+///
+/// ```jet
+/// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+/// store: state_store("{dir}/state.log") !! panic("{err:Debug}")
+/// named: store.path.ends_with("/state.log")
+/// empty: state_store("") == .Err(_)
+/// service_files.remove_all(dir).drop("the example's scratch directory")
+/// named // => true
+/// empty // => true
+/// ```
 state_store: fn(path: String) -[FS.Read]> ServiceStateStore ServiceError! {
     if !valid_store_text(path) {
         return Err(ServiceError.Policy("service state store is empty, too long, or contains control characters"))
@@ -2051,14 +3152,39 @@ state_store: fn(path: String) -[FS.Read]> ServiceStateStore ServiceError! {
 // the constructor's native symlink_metadata contract never had.
 priv state_path_kind: fn(path: String) -[FS.Read]> Int IOError! { service_files_rt.path_kind(path)! }
 
+/// Restart only the worker that failed.
+///
+/// ```jet
+/// restart_one_for_one() == ServiceRestart.OneForOne // => true
+/// ```
 restart_one_for_one: fn() -> ServiceRestart { ServiceRestart.OneForOne }
 
+/// Restart every worker when one fails.
+///
+/// ```jet
+/// restart_one_for_all() == ServiceRestart.OneForAll // => true
+/// ```
 restart_one_for_all: fn() -> ServiceRestart { ServiceRestart.OneForAll }
 
+/// Restart the failed worker and every worker declared after it.
+///
+/// ```jet
+/// restart_rest_for_one() == ServiceRestart.RestForOne // => true
+/// ```
 restart_rest_for_one: fn() -> ServiceRestart { ServiceRestart.RestForOne }
 
+/// Deliver each message at most once, from memory.
+///
+/// ```jet
+/// delivery_at_most_once() == ServiceDelivery.AtMostOnce // => true
+/// ```
 delivery_at_most_once: fn() -> ServiceDelivery { ServiceDelivery.AtMostOnce }
 
+/// Deliver each durable message at least once, from its store.
+///
+/// ```jet
+/// delivery_durable() == ServiceDelivery.DurableAtLeastOnce // => true
+/// ```
 delivery_durable: fn() -> ServiceDelivery { ServiceDelivery.DurableAtLeastOnce }
 
 priv directory_generation: fn(service_tree: ServiceTree) -> Int { service_tree.generation }
@@ -2112,7 +3238,7 @@ priv stat_cause: fn(error: IOError) -> String {
         .Unsupported(value) -> Val(value)
         .ResourceLimit(_) -> None
     } ?? return "{error:Debug}"
-    context.cause ?? "{error:Debug}"
+    context.cause.copy() ?? "{error:Debug}"
 }
 
 // The path grammar of the machine running the call: a state path names a
@@ -2631,8 +3757,11 @@ priv rollout_read_count: fn(lines: ^RolloutLines, label: String) -> Int ServiceE
 
 priv rollout_read_bool: fn(lines: ^RolloutLines, label: String) -> Bool ServiceError! {
     text: rollout_read_line(^lines, label)!
-    if text == "0" { return Ok(false) }
-    if text == "1" { return Ok(true) }
+    if text == {
+        "0" -> return Ok(false)
+        "1" -> return Ok(true)
+        else -> {}
+    }
     Err(state_error("rollout journal {label} is invalid"))
 }
 
@@ -2643,7 +3772,7 @@ priv rollout_read_frame: fn(lines: ^RolloutLines, label: String) -> String Servi
     if length != parts.after.bytes().len() || length > 1048576 || !workflow_visible(parts.after, 1048576) {
         return Err(state_error("rollout journal {label} frame is invalid"))
     }
-    Ok(parts.after)
+    Ok(parts.after.copy())
 }
 
 priv rollout_name: fn(value: String, label: String) ServiceError! {
@@ -2927,9 +4056,9 @@ priv restore_rollout_state: fn(service_tree: ^ServiceTree) ServiceError! {
     }
     service_tree.generation = state.generation
     service_tree.previous_generation = state.previous_generation
-    service_tree.last_upgrade = state.last_upgrade
-    service_tree.draining = state.draining
-    service_tree.partitioned = state.partitioned
+    service_tree.last_upgrade = state.last_upgrade.copy()
+    service_tree.draining = state.draining.copy()
+    service_tree.partitioned = state.partitioned.copy()
     loop index in 0..<service_tree.workers.len() {
         service_tree.workers[index].endpoint.generation = generations[index]
         endpoint: service_tree.workers[index].endpoint
@@ -2944,7 +4073,7 @@ priv restore_rollout_state: fn(service_tree: ^ServiceTree) ServiceError! {
         if endpoint.generation != entry.generation {
             return Err(state_error("rollout journal directory generation does not match its worker"))
         }
-        service_tree.directory.push(DirectoryRecord{name: entry.name, endpoint: endpoint.copy(), proof: directory_sign(service_tree.authority, service_tree.name, entry.name, endpoint)!})
+        service_tree.directory.push(DirectoryRecord{name: entry.name.copy(), endpoint: endpoint.copy(), proof: directory_sign(service_tree.authority, service_tree.name, entry.name, endpoint)!})
     }
 }
 
@@ -2974,15 +4103,78 @@ ServiceWorkflow: struct {
     priv authority: TreeStateAuthority,
     priv state: Shared<TreeWorkflowState>,
 
+    /// Records a durable sleep of `duration` in the run's history.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-workflow-sleep")
+    /// store: state_store("{dir}/workflow.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "workflow-events", 1, "reversible") !! panic("{err:Debug}")
+    /// _shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// run: services.workflow_start("checkout", 1) !! panic("{err:Debug}")
+    /// run.sleep(0ms) !! panic("{err:Debug}")
+    /// history: services.workflow_history(run) !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// history // => start@v1|sleep:0
+    /// ```
     sleep: fn(self, duration: Duration) ServiceError! { workflow_sleep(self, duration)! }
 
+    /// Records a call of the activity `activity` on `argument` and answers
+    /// the argument.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-workflow-wait")
+    /// store: state_store("{dir}/workflow.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "workflow-events", 1, "reversible") !! panic("{err:Debug}")
+    /// _shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// run: services.workflow_start("checkout", 1) !! panic("{err:Debug}")
+    /// answer: run.activity("charge", "charge-1") !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// answer // => charge-1
+    /// ```
     activity: fn(self, activity: String, argument: String) -> String ServiceError! {
         workflow_activity_wait(self, activity, argument)!
     }
 
+    /// Records a join of `values` and answers them.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-workflow-all")
+    /// store: state_store("{dir}/workflow.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "workflow-events", 1, "reversible") !! panic("{err:Debug}")
+    /// _shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// run: services.workflow_start("checkout", 1) !! panic("{err:Debug}")
+    /// joined: run.all([String]{"charge-1"}) !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// joined.len() // => 1
+    /// joined[0] // => charge-1
+    /// ```
     all: fn(self, values: [String]) -> [String] ServiceError! { workflow_all(self, values)! }
 
     impl Display {
+        /// The run's id.
+        ///
+        /// ```jet
+        /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+        /// ^services: tree("doc-workflow-display")
+        /// store: state_store("{dir}/workflow.log") !! panic("{err:Debug}")
+        /// services.set_state_event_log(store, "workflow-events", 1, "reversible") !! panic("{err:Debug}")
+        /// _shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+        /// services.start() !! panic("{err:Debug}")
+        /// run: services.workflow_start("checkout", 1) !! panic("{err:Debug}")
+        /// text: "{run}"
+        /// services.stop() !! panic("{err:Debug}")
+        /// service_files.remove_all(dir).drop("the example's scratch directory")
+        /// text // => 1
+        /// ```
         display: fn(self) -> String { "{self.run_id}" }
     }
 }
@@ -3064,7 +4256,7 @@ priv workflow_field: fn(input: String, label: String) -> String ServiceError! {
     if length != parts.after.bytes().len() || !workflow_visible(parts.after, 9223372036854775807) {
         return Err(state_error("workflow {label} length or contents are invalid"))
     }
-    Ok(parts.after)
+    Ok(parts.after.copy())
 }
 
 priv WorkflowField: struct {
@@ -3094,9 +4286,12 @@ priv workflow_token_valid: fn(text: String) -> Bool {
 }
 
 priv workflow_outcome_from_wire: fn(value: String) -> TaskOutcome ServiceError! {
-    if value == "Finished" { return Ok(TaskOutcome.Finished) }
-    if value == "Canceled" { return Ok(TaskOutcome.Failed(.Canceled)) }
-    if value == "DeadlineBlown" { return Ok(TaskOutcome.Failed(.DeadlineBlown)) }
+    if value == {
+        "Finished" -> return Ok(TaskOutcome.Finished)
+        "Canceled" -> return Ok(TaskOutcome.Failed(.Canceled))
+        "DeadlineBlown" -> return Ok(TaskOutcome.Failed(.DeadlineBlown))
+        else -> {}
+    }
     if !value.starts_with("Panicked:") { return Err(state_error("unknown task outcome")) }
     outcome: TaskOutcome.Failed(.Panicked(workflow_field(value.removeprefix("Panicked:"), "panic reason")!))
     if !workflow_valid_outcome(outcome) { return Err(state_error("invalid task outcome")) }
@@ -3114,7 +4309,7 @@ priv workflow_step_valid: fn(step: String) -> Bool {
 
 priv workflow_split: fn(text: String, label: String) -> WorkflowField ServiceError! {
     parts: text.split_once(":") ?? return Err(state_error("workflow {label} is missing"))
-    Ok(WorkflowField{value: parts.before, rest: parts.after})
+    Ok(WorkflowField{value: parts.before.copy(), rest: parts.after.copy()})
 }
 
 priv workflow_parse_int: fn(text: String, label: String) -> Int ServiceError! {
@@ -3241,14 +4436,14 @@ priv workflow_apply: fn(workflows: ^[TreeWorkflowState], payload: String) Servic
             return Err(state_error("workflow all wait count is outside the bounded range"))
         }
         ^values: [String]{}
-        ^rest: count_field.rest
+        ^rest: count_field.rest.copy()
         loop _ in 0..<count {
             field: workflow_take_field(rest, "all wait value")!
             if field.value.bytes().len() > 1048576 {
                 return Err(state_error("workflow all wait value is too large"))
             }
-            values.push(field.value)
-            rest = field.rest
+            values.push(field.value.copy())
+            rest = field.rest.copy()
         }
         if rest != "" { return Err(state_error("workflow all wait contains trailing fields")) }
         index: workflow_index_of(workflows, run_id, "all wait")!
@@ -3319,7 +4514,7 @@ priv workflow_apply: fn(workflows: ^[TreeWorkflowState], payload: String) Servic
         }
         workflows[index].history.push("activity-done:{key.value}")
         workflows[index].history.push("activity-result:{task_outcome_show(outcome)}")
-        workflows[index].activity_outcomes.push(ActivityOutcome{key: key.value, outcome: outcome})
+        workflows[index].activity_outcomes.push(ActivityOutcome{key: key.value.copy(), outcome: outcome})
         workflow_refresh_outcome(^workflows[index])
     } else { return Err(state_error("workflow log contains an unknown record")) }
     // One bound for every record kind: history carries the start entry and
@@ -3725,25 +4920,10 @@ priv workflow_activity_outcome: fn(outcomes: [ActivityOutcome], key: String) -> 
     None
 }
 
+// A signed decimal that fits an i64.
 priv workflow_i64: fn(text: String) -> Int? {
-    raw: text.bytes()
-    if raw.len() == 0 { return None }
-    ^start_at: 0
-    ^negative: false
-    if raw[0] == (U8{43}) { start_at = 1 }
-    if raw[0] == (U8{45}) {
-        start_at = 1
-        negative = true
-    }
-    if start_at == raw.len() { return None }
-    limit: if negative { 9223372036854775808 } else { 9223372036854775807 }
-    ^value: 0
-    loop i in start_at..<raw.len() {
-        digit: Int{raw[i]} - 48
-        if digit < 0 || digit > 9 || value > (limit - digit) /% 10 { return None }
-        value = value * 10 + digit
-    }
-    Val(if negative { -value } else { value })
+    value: service_parse.parse_int(text) ?? return None
+    if value < -9223372036854775808 || value > 9223372036854775807 { None } else { Val(value) }
 }
 
 // Retry records carry the attempt assigned by the durable log; replay
@@ -4008,8 +5188,7 @@ priv directory_sign: fn(authority: String, tree_name: String, name: String, endp
     if endpoint.authority != authority || endpoint.tree != tree_name {
         return Err(ServiceError.Revoked("service directory endpoint is outside its authority tree"))
     }
-    key: __authority_signing_key(authority)!
-    Ok(service_encoding.bytes_to_hex(service_crypto.hmac_sha256(key, directory_payload(authority, tree_name, name, endpoint))))
+    Ok(service_encoding.bytes_to_hex(authority_mac(authority, directory_payload(authority, tree_name, name, endpoint))!))
 }
 
 priv directory_validate: fn(authority: String, tree_name: String, name: String, endpoint: ServiceEndpoint, signature: String) ServiceError! {
@@ -4020,8 +5199,7 @@ priv directory_validate: fn(authority: String, tree_name: String, name: String, 
     }
     authority_require_registered(endpoint)!
     supplied: service_encoding.hex_to_bytes(signature) !! return Err(ServiceError.Revoked("service directory proof is malformed"))
-    key: __authority_signing_key(authority)!
-    expected: service_crypto.hmac_sha256(key, directory_payload(authority, tree_name, name, endpoint))
+    expected: authority_mac(authority, directory_payload(authority, tree_name, name, endpoint))!
     if supplied.len() != expected.len() || !service_crypto.constant_time_equal_bytes(expected, supplied) {
         return Err(ServiceError.Revoked("service directory proof does not validate"))
     }
@@ -4319,7 +5497,7 @@ priv authority_append: fn(service_runtime: ServiceRuntime, op: String, fields: [
 }
 
 // Receipt ids name the logical operation: store, tree, worker, message and
-// key, never the generation-scoped authority token.
+// key, never the tree's authority id, which each run issues afresh.
 priv authority_delivery_id: fn(store: String, service_tree: String, worker: String, message: String, key: String) -> String {
     digest: service_crypto.sha256(delivery_signature_payload([String]{authority_store_identity(store), service_tree, worker, message, key})).bytes
     "svc-{service_encoding.bytes_to_hex(digest)}"
@@ -4341,16 +5519,16 @@ priv delivery_transition_allowed: fn(entry: DeliveryEntry, state: DeliveryState,
     }
 }
 
-priv delivery_acceptance_signature: fn(authority: String, generation: Int, id: String, key: String, service_tree: String, worker: String, message: String, created: Int, expires: Int) -> [U8] ServiceError! {
-    signing_key: delivery_generation_key(authority, generation)!
+priv delivery_acceptance_signature: fn(store_key: service_crypto.Secret, authority: String, generation: Int, id: String, key: String, service_tree: String, worker: String, message: String, created: Int, expires: Int) -> [U8] {
+    signing_key: delivery_generation_key(store_key, generation)
     fields: [String]{"jet-service-delivery-acceptance-v2", id, key, authority, service_tree, worker, "{generation}", message, "{created}", "{expires}"}
-    Ok(service_crypto.hmac_sha256(signing_key, delivery_signature_payload(fields)))
+    service_crypto.hmac_sha256(signing_key, delivery_signature_payload(fields))
 }
 
-priv delivery_retention_signature: fn(entry: DeliveryEntry, retained_until: Int) -> [U8] ServiceError! {
-    signing_key: delivery_generation_key(entry.authority, entry.generation)!
+priv delivery_retention_signature: fn(store_key: service_crypto.Secret, entry: DeliveryEntry, retained_until: Int) -> [U8] {
+    signing_key: delivery_generation_key(store_key, entry.generation)
     fields: [String]{"jet-service-delivery-retention-v1", entry.id.copy(), "{retained_until}"}
-    Ok(service_crypto.hmac_sha256(signing_key, delivery_signature_payload(fields)))
+    service_crypto.hmac_sha256(signing_key, delivery_signature_payload(fields))
 }
 
 priv delivery_signature_matches: fn(expected: [U8], supplied: String, malformed: String, invalid: String) ServiceError! {
@@ -4371,6 +5549,8 @@ priv delivery_entry_index: fn(entries: [DeliveryEntry], id: String) -> Int? {
 // events, each validated before it changes an entry.
 priv authority_entries: fn(service_runtime: ServiceRuntime, records: [DeliveryRecord]) -> [DeliveryEntry] ServiceError! {
     ^entries: [DeliveryEntry]{}
+    if records.len() == 0 { return Ok(entries) }
+    store_key: store_signing_key(service_runtime.store, false)!
     loop record in records {
         fields: record.fields
         if record.op == "S" && fields.len() == 10 {
@@ -4383,7 +5563,7 @@ priv authority_entries: fn(service_runtime: ServiceRuntime, records: [DeliveryRe
             if fields[0] != authority_delivery_id(service_runtime.store, fields[3], fields[4], fields[6], fields[1]) {
                 return Err(authority_error("service receipt identity does not match its authority fields"))
             }
-            expected: delivery_acceptance_signature(fields[2], generation, fields[0], fields[1], fields[3], fields[4], fields[6], created, expires)!
+            expected: delivery_acceptance_signature(store_key, fields[2], generation, fields[0], fields[1], fields[3], fields[4], fields[6], created, expires)
             delivery_signature_matches(expected, fields[9], "service acceptance signature is malformed", "service acceptance signature does not validate")!
             loop previous in entries {
                 if previous.id == fields[0] {
@@ -4399,7 +5579,7 @@ priv authority_entries: fn(service_runtime: ServiceRuntime, records: [DeliveryRe
         } else if record.op == "K" && fields.len() == 3 {
             until: workflow_i64(fields[1]) ?? return Err(authority_error("service retention deadline is malformed"))
             index: delivery_entry_index(entries, fields[0]) ?? return Err(authority_error("service retention references an unknown id"))
-            expected: delivery_retention_signature(entries[index], until)!
+            expected: delivery_retention_signature(store_key, entries[index], until)
             delivery_signature_matches(expected, fields[2], "service retention signature is malformed", "service retention signature does not validate")!
             entries[index].retained_until = Val(until)
         } else if record.op == "E" && fields.len() == 6 {
@@ -4412,7 +5592,7 @@ priv authority_entries: fn(service_runtime: ServiceRuntime, records: [DeliveryRe
                 return Err(authority_error("delivery event sequence is not monotonic"))
             }
             delivery_transition_allowed(entries[index], state, attempts)!
-            expected: delivery_event_signature(entries[index].authority, entries[index].generation, fields[0], sequence, state, attempts, timestamp)!
+            expected: delivery_event_signature(store_key, entries[index].generation, fields[0], sequence, state, attempts, timestamp)
             delivery_signature_matches(expected, fields[5], "delivery event signature is malformed", "delivery event signature does not validate")!
             entries[index].event_sequence = sequence
             entries[index].attempts = attempts
@@ -4442,7 +5622,8 @@ priv delivery_for_entry: fn(service_runtime: ServiceRuntime, entry: DeliveryEntr
 priv authority_append_event: fn(service_runtime: ServiceRuntime, entry: DeliveryEntry, state: DeliveryState, attempts: Int, timestamp: Int) ServiceError! {
     delivery_transition_allowed(entry, state, attempts)!
     sequence: service_saturating_add(entry.event_sequence, 1)
-    signature: delivery_event_signature(entry.authority, entry.generation, entry.id, sequence, state, attempts, timestamp)!
+    store_key: store_signing_key(service_runtime.store, false)!
+    signature: delivery_event_signature(store_key, entry.generation, entry.id, sequence, state, attempts, timestamp)
     authority_append(service_runtime, "E", [String]{entry.id.copy(), "{sequence}", delivery_state_show(state), "{attempts}", "{timestamp}", service_encoding.bytes_to_hex(signature)})!
 }
 
@@ -4551,8 +5732,8 @@ priv authority_route_scan: fn(entry: DeliveryEntry) -> RouteScan {
     loop state in registry.value.endpoints {
         if state.tree != entry.tree || state.worker != entry.worker || state.partitioned { skip }
         if state.generation > entry.generation && state.started { scan.newer_generation = true }
-        bound: if state.store_generation == state.generation { state.store } else { None }
-        candidate: RouteCandidate{authority: state.authority, tree: state.tree, worker: state.worker, generation: state.generation, store: bound}
+        bound: if state.store_generation == state.generation { state.store.copy() } else { None }
+        candidate: RouteCandidate{authority: state.authority.copy(), tree: state.tree.copy(), worker: state.worker.copy(), generation: state.generation, store: bound}
         if state.authority == entry.authority {
             if state.generation == entry.generation {
                 if state.started { scan.exact = Val(candidate) } else { scan.exact_stopped = true }
@@ -4681,7 +5862,7 @@ priv authority_take_pending: fn(endpoint: ServiceEndpoint, capacity: Int, skip_i
         if pending.value.queues[slot].entries.len() >= 100000 {
             return Err(ServiceError.Full("service authority pending delivery queue is full"))
         }
-        pending.value.queues[slot].entries.push(PendingEntry{id: entry.id, message: entry.message, store: store.copy()})
+        pending.value.queues[slot].entries.push(PendingEntry{id: entry.id.copy(), message: entry.message.copy(), store: store.copy()})
     }
     ^selected: [PendingEntry]{}
     ^retained: [PendingEntry]{}
@@ -4768,12 +5949,13 @@ priv delivery_wait: fn(delivery: Delivery) -> DeliveryState ServiceError! {
 
 priv delivery_receipt: fn(delivery: Delivery) -> DeliveryReceipt ServiceError! {
     entry: delivery_entry(delivery)!.entry
-    signature: delivery_receipt_signature(entry, delivery.duplicate)!
-    Ok(DeliveryReceipt{id: entry.id, state: entry.state, attempts: entry.attempts, retention_until: entry.retained_until ?? -1, deadline: entry.expires, idempotency_key: entry.key, duplicate: delivery.duplicate, authority: entry.authority, generation: entry.generation, signature: signature})
+    signature: delivery_receipt_signature(store_signing_key(delivery.store, false)!, entry, delivery.duplicate)
+    Ok(DeliveryReceipt{id: entry.id.copy(), state: entry.state.copy(), attempts: entry.attempts, retention_until: entry.retained_until ?? -1, deadline: entry.expires, idempotency_key: entry.key.copy(), duplicate: delivery.duplicate, generation: entry.generation, signature: signature})
 }
 
 priv delivery_events: fn(delivery: Delivery) -> [DeliveryEvent] ServiceError! {
     read: delivery_entry(delivery)!
+    store_key: store_signing_key(delivery.store, false)!
     entry: read.entry
     ^events: [DeliveryEvent]{}
     loop record in read.records {
@@ -4786,7 +5968,7 @@ priv delivery_events: fn(delivery: Delivery) -> [DeliveryEvent] ServiceError! {
             }
             events.push(DeliveryEvent{sequence: 1, state: DeliveryState.Accepted, attempts: 0, timestamp: timestamp, signature: fields[9].copy()})
             expires: workflow_i64(fields[8]) ?? return Err(authority_error("delivery acceptance expiry is malformed"))
-            expected: delivery_acceptance_signature(fields[2], generation, fields[0], fields[1], fields[3], fields[4], fields[6], timestamp, expires)!
+            expected: delivery_acceptance_signature(store_key, fields[2], generation, fields[0], fields[1], fields[3], fields[4], fields[6], timestamp, expires)
             delivery_signature_matches(expected, fields[9], "delivery acceptance signature is malformed", "delivery acceptance history signature does not validate")!
         } else if record.op == "E" && fields.len() == 6 && fields[0] == delivery.id {
             sequence: workflow_i64(fields[1]) ?? return Err(authority_error("delivery event sequence is malformed"))
@@ -4797,7 +5979,7 @@ priv delivery_events: fn(delivery: Delivery) -> [DeliveryEvent] ServiceError! {
             if sequence != expected_sequence {
                 return Err(authority_error("delivery event sequence is not monotonic"))
             }
-            expected: delivery_event_signature(entry.authority, entry.generation, fields[0], sequence, state, attempts, timestamp)!
+            expected: delivery_event_signature(store_key, entry.generation, fields[0], sequence, state, attempts, timestamp)
             delivery_signature_matches(expected, fields[5], "delivery event signature is malformed", "delivery event signature does not validate")!
             events.push(DeliveryEvent{sequence: sequence, state: state, attempts: attempts, timestamp: timestamp, signature: fields[5].copy()})
         }
@@ -4851,7 +6033,7 @@ priv runtime_send_checked: fn(service_runtime: ServiceRuntime, endpoint: Service
     }
     loop entry in entries {
         if entry.key != key || entry.authority == "" { skip }
-        // The authority token is generation-scoped; the logical tree/worker
+        // Each run issues the tree a fresh authority id; the logical tree/worker
         // operation still resolves to this receipt. Route or message reuse
         // is rejected before anything is appended or queued.
         if entry.tree != endpoint.tree || entry.worker != endpoint.worker || entry.message != message {
@@ -4868,7 +6050,7 @@ priv runtime_send_checked: fn(service_runtime: ServiceRuntime, endpoint: Service
     }
     id: authority_delivery_id(service_runtime.store, endpoint.tree, endpoint.worker, message, key)
     expires: authority_retention_deadline(now, service_runtime.retention_ms)
-    signature: delivery_acceptance_signature(endpoint.authority, endpoint.generation, id, key, endpoint.tree, endpoint.worker, message, now, expires)!
+    signature: delivery_acceptance_signature(store_signing_key(service_runtime.store, true)!, endpoint.authority, endpoint.generation, id, key, endpoint.tree, endpoint.worker, message, now, expires)
     authority_append(service_runtime, "S", [String]{id.copy(), key, endpoint.authority.copy(), endpoint.tree.copy(), endpoint.worker.copy(), "{endpoint.generation}", message, "{now}", "{expires}", service_encoding.bytes_to_hex(signature)})!
     authority_enqueue(service_runtime, endpoint, id, message)!
     Ok(Delivery{id: id, store: authority_store_identity(service_runtime.store), duplicate: false, authority: endpoint.authority.copy(), generation: endpoint.generation})
@@ -4951,7 +6133,7 @@ priv runtime_retain: fn(service_runtime: ServiceRuntime, delivery: Delivery) -> 
         return Err(ServiceError.Policy("canceled delivery cannot be retained"))
     }
     until: authority_retention_deadline(service_now(), service_runtime.retention_ms)
-    signature: delivery_retention_signature(entry, until)!
+    signature: delivery_retention_signature(store_signing_key(service_runtime.store, false)!, entry, until)
     authority_append(service_runtime, "K", [String]{id.copy(), "{until}", service_encoding.bytes_to_hex(signature)})!
     Ok(delivery_for_entry(service_runtime, entry, false))
 }
@@ -4994,32 +6176,25 @@ priv authority_commit: fn(service_runtime: ServiceRuntime, id: String) ServiceEr
     pending_remove_entry(service_runtime, entry)
 }
 
-priv delivery_receipt_signature: fn(entry: DeliveryEntry, duplicate: Bool) -> String ServiceError! {
-    key: delivery_generation_key(entry.authority, entry.generation)!
+priv delivery_receipt_signature: fn(store_key: service_crypto.Secret, entry: DeliveryEntry, duplicate: Bool) -> String {
+    key: delivery_generation_key(store_key, entry.generation)
     fields: [String]{"jet-service-delivery-receipt-v2", entry.id.copy(), entry.key.copy(), "{duplicate}", entry.tree.copy(), entry.worker.copy(), entry.message.copy(), delivery_state_show(entry.state), "{entry.attempts}", "{entry.expires}", "{entry.retained_until ?? -1}", "{entry.generation}"}
-    Ok(service_encoding.bytes_to_hex(service_crypto.hmac_sha256(key, delivery_signature_payload(fields))))
+    service_encoding.bytes_to_hex(service_crypto.hmac_sha256(key, delivery_signature_payload(fields)))
 }
 
-priv delivery_event_signature: fn(authority: String, generation: Int, id: String, sequence: Int, state: DeliveryState, attempts: Int, timestamp: Int) -> [U8] ServiceError! {
-    key: if delivery_generation_key(authority, generation) == {
-        .Ok(value) -> value
-        .Err(error) -> {
-            return Err(error)
-        }
-    }
+priv delivery_event_signature: fn(store_key: service_crypto.Secret, generation: Int, id: String, sequence: Int, state: DeliveryState, attempts: Int, timestamp: Int) -> [U8] {
+    key: delivery_generation_key(store_key, generation)
     fields: [String]{"jet-service-delivery-event-v2", id, "{sequence}", delivery_state_show(state), "{attempts}", "{timestamp}"}
-    Ok(service_crypto.hmac_sha256(key, delivery_signature_payload(fields)))
+    service_crypto.hmac_sha256(key, delivery_signature_payload(fields))
 }
 
-priv delivery_generation_key: fn(authority: String, generation: Int) -> [U8] ServiceError! {
-    key: if __authority_signing_key(authority) == {
-        .Ok(value) -> value
-        .Err(error) -> {
-            return Err(error)
-        }
-    }
+// The per-generation key under the store's signing key.
+priv delivery_generation_key: fn(store_key: service_crypto.Secret, generation: Int) -> [U8] {
+    ^key: service_crypto.__secret_borrow(store_key)
     fields: [String]{"jet-service-delivery-generation-v1", "{generation}"}
-    Ok(service_crypto.hmac_sha256(key, delivery_signature_payload(fields)))
+    derived: service_crypto.hmac_sha256(key, delivery_signature_payload(fields))
+    service_crypto.wipe(^key)
+    derived
 }
 
 priv delivery_signature_payload: fn(fields: [String]) -> [U8] {
@@ -5034,12 +6209,15 @@ priv delivery_signature_payload: fn(fields: [String]) -> [U8] {
 }
 
 priv delivery_parse_state: fn(text: String) -> DeliveryState? {
-    if text == "Pending" { return Val(DeliveryState.Pending) }
-    if text == "Accepted" { return Val(DeliveryState.Accepted) }
-    if text == "Delivering" { return Val(DeliveryState.Delivering) }
-    if text == "Delivered" { return Val(DeliveryState.Delivered) }
-    if text == "DeadLettered" { return Val(DeliveryState.DeadLettered) }
-    if text == "Canceled" { return Val(DeliveryState.Canceled) }
+    if text == {
+        "Pending" -> return Val(DeliveryState.Pending)
+        "Accepted" -> return Val(DeliveryState.Accepted)
+        "Delivering" -> return Val(DeliveryState.Delivering)
+        "Delivered" -> return Val(DeliveryState.Delivered)
+        "DeadLettered" -> return Val(DeliveryState.DeadLettered)
+        "Canceled" -> return Val(DeliveryState.Canceled)
+        else -> {}
+    }
     None
 }
 
@@ -5100,13 +6278,15 @@ priv delivery_parse_state: fn(text: String) -> DeliveryState? {
 // event signatures computed the same way (HMAC-SHA256 over the framing).
 // Native framing: each length is u64 BE UTF8 bytes.
 #Test("delivery receipt and event signatures match observed fixed-key framing vectors") {
-    authority: "sa-000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-    generation_key: delivery_generation_key(authority, 7) !! panic("fixed key")
+    ^raw: [U8]{}
+    loop i in 0..<32 { raw.push(U8{i}) }
+    store_key: service_crypto.Secret.from_bytes(raw)
+    generation_key: delivery_generation_key(store_key, 7)
     assert(service_encoding.bytes_to_hex(generation_key) == "0efa1cbc75008d741cc1cdfb5a9b4512112201437413147ff3a5bdaabc65699e")
-    entry: DeliveryEntry{id: "d1", key: "k1", tree: "tree", worker: "worker", authority: authority, generation: 7, message: "λ", created: 0, expires: 1700000000999, retained_until: Val(1700000010000), attempts: 3, state: DeliveryState.Delivered, event_sequence: 4, delivered_to_worker: true, delivered: true, dead: false}
-    receipt: delivery_receipt_signature(entry, true) !! panic("receipt vector")
+    entry: DeliveryEntry{id: "d1", key: "k1", tree: "tree", worker: "worker", authority: "3b95e9dec84c6a4ee1fa3a319697c961", generation: 7, message: "λ", created: 0, expires: 1700000000999, retained_until: Val(1700000010000), attempts: 3, state: DeliveryState.Delivered, event_sequence: 4, delivered_to_worker: true, delivered: true, dead: false}
+    receipt: delivery_receipt_signature(store_key, entry, true)
     assert(receipt == "1cef25fefb7a29e25b3e369c50436ed21900de68531e6897bb51976e5e1328a8")
-    event: delivery_event_signature(authority, 7, "d1", 4, DeliveryState.Delivered, 3, 1700000000123) !! panic("event vector")
+    event: delivery_event_signature(store_key, 7, "d1", 4, DeliveryState.Delivered, 3, 1700000000123)
     assert(service_encoding.bytes_to_hex(event) == "cc9a4e99bc0965d18e25288b0eafcce74a83e0c4736aa823e2db4ab6ad6152d7")
 }
 
@@ -5287,15 +6467,15 @@ priv supervise_worker_box: fn<S, M>(start_fn: ^^fn() -> S Err!, handler: ^^fn(S,
     worker_open: open.copy()
     worker: task ^^mailbox {
         ^current: start_fn()!
-        ^restarts: [Int]{}
+        ^restarts_value: [Int]{}
         loop envelope in mailbox {
             if !supervised_worker_turn(^current, handler, envelope)! {
                 budget: policy.guard_read().value
                 now: service_now()
-                if worker_spent(restarts, now, budget.window_ms) >= budget.limit { break }
+                if worker_spent(restarts_value, now, budget.window_ms) >= budget.limit { break }
                 if budget.backoff_ms > 0 { service_time.sleep(service_time.duration_ms(budget.backoff_ms)) }
-                restarts = worker_pruned(restarts, service_now(), budget.window_ms)
-                worker_record_live_restarts(live_restarts, restarts)
+                restarts_value = worker_pruned(restarts_value, service_now(), budget.window_ms)
+                worker_record_live_restarts(live_restarts, restarts_value)
                 current = start_fn()!
             }
         }
@@ -5353,6 +6533,15 @@ Endpoint: struct<Q, R> {
     /// Sends `message` and waits for the handler's answer. Refusal before
     /// admission returns `message` in `Refused.value`; a handler that fails
     /// after admission leaves the outcome unknown (`Ambiguous`, `value: None`).
+    ///
+    /// ```jet
+    /// ^services: tree("doc-endpoint-call")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// answer: shout.call("hi") !! panic("{err:Debug}")
+    /// services.stop() !! panic("{err:Debug}")
+    /// answer // => HI
+    /// ```
     call: fn(self, message: ^^Q) -> R Refused<Q>! {
         endpoint_typed_call<Q, R>(self, message)!
     }
@@ -5368,6 +6557,22 @@ impl Endpoint<Q: [Encode, Decode], R> {
     /// it as JSON until the worker's handler succeeds on it, across restarts. A
     /// key already used answers its first receipt; a full mailbox is Full before
     /// the authority keeps anything.
+    ///
+    /// ```jet
+    /// dir: service_files.mkdtemp("service-doc") !! panic("{err:Debug}")
+    /// ^services: tree("doc-endpoint-durable")
+    /// services.set_delivery(delivery_durable()) !! panic("{err:Debug}")
+    /// store: state_store("{dir}/state.log") !! panic("{err:Debug}")
+    /// services.set_state_event_log(store, "events", 1, "reversible") !! panic("{err:Debug}")
+    /// shout: services.worker("shout", core.text.parse.swapcase, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// sent: shout.send_durable("hi", key: "greeting") !! panic("{err:Debug}")
+    /// key_of: fn(delivery: ^^Delivery) -> String { (delivery.receipt() !! panic("{err:Debug}")).idempotency_key }
+    /// key: key_of(sent)
+    /// services.stop() !! panic("{err:Debug}")
+    /// service_files.remove_all(dir).drop("the example's scratch directory")
+    /// key // => greeting
+    /// ```
     send_durable: fn(self, message: ^^Q, *, key: String) -> Delivery ServiceError! {
         endpoint_ensure_feeder<Q, R>(self)
         endpoint_typed_send_durable<Q, R>(self, message, key)!
@@ -5691,7 +6896,7 @@ priv registry_resolve_typed: fn(endpoints: [EndpointState], endpoint: ServiceEnd
         if state.draining && !allow_draining {
             return Err(ServiceError.NotStarted("worker `{endpoint.worker}` is not running"))
         }
-        return Ok(ServiceEndpoint{tree: state.tree, worker: state.worker, generation: state.generation, authority: state.authority})
+        return Ok(ServiceEndpoint{tree: state.tree.copy(), worker: state.worker.copy(), generation: state.generation, authority: state.authority.copy()})
     }
     if any_partitioned {
         return Err(ServiceError.Partitioned("service endpoint authority is partitioned"))
@@ -7031,7 +8236,7 @@ priv handoff_generation: fn(service_tree: ^ServiceTree) -> Int ServiceError! {
         at -= 1
         if !worker_contains(pinned, service_tree.draining[at]) { _: service_tree.draining.remove(at, .Slot) }
     }
-    service_tree.last_upgrade = Val(ServiceUpgradeReceipt{from_generation: from, to_generation: to, migration: rollback.migration, rollback_store: rollback.store, rollback_available: rollback.available, pinned_shards: pinned})
+    service_tree.last_upgrade = Val(ServiceUpgradeReceipt{from_generation: from, to_generation: to, migration: rollback.migration.copy(), rollback_store: rollback.store.copy(), rollback_available: rollback.available, pinned_shards: pinned})
     rollout_store_write(service_tree)!
     loop worker in service_tree.workers { feed_wake(worker.endpoint) }
     Ok(service_tree.generation)

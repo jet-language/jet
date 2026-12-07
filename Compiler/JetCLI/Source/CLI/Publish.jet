@@ -77,7 +77,7 @@ use {
         publication_trusted_publish,
         publication_validate_published_license,
         publication_validate_takeover,
-        publication_with_examples,
+        publication_examples_passed,
         publication_write_api_snapshot,
         publication_write_index_entry,
         publication_parse_semver,
@@ -200,9 +200,9 @@ jet_cli_publish_hashes: fn(root: String, name: String) -[FS, Env]> {content_hash
             }
             if package.name != name && !is_root { skip }
             if package.fingerprint == "" { break }
-            recorded: package.content_hash ?? ""
+            recorded: package.content_hash.copy() ?? ""
             content_hash: if recorded != "" { recorded } else { publication_registry_artifact_hash(root) !! foundation_tree_hash(root) }
-            return {content_hash: content_hash, fingerprint: package.fingerprint}
+            return {content_hash: content_hash, fingerprint: package.fingerprint.copy()}
         }
     }
     content_hash: publication_registry_artifact_hash(root) !! foundation_tree_hash(root)
@@ -214,7 +214,7 @@ jet_cli_publish_self: fn(root: String, args: [String]) -[Env, Exec, Time.Wait]> 
     ^argv: [String]{publish_sys.executable()}
     loop arg in args { argv.push(arg.copy()) }
     ran: publish_process.cmd(argv).cwd(root).stdout(.Capture).stderr(.Capture).run() !! return None
-    Val({success: ran.success, code: ran.code, stdout: ran.output, stderr: ran.errors})
+    Val({success: ran.success, code: ran.code, stdout: ran.output.copy(), stderr: ran.errors.copy()})
 }
 
 // The removal failure of a checkout, reported before the primary failure.
@@ -281,7 +281,7 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
     ^entry_notices: [String]{}
     ^entry: ""
     if jet_cli_find_project_entry(root, "publish", color, ^entry_notices) == {
-        .Entry(found) -> entry = found.path
+        .Entry(found) -> entry = found.path.copy()
         .Refused(plan) -> return jet_cli_publish_refusal(plan, color)
         .Absent -> {}
     }
@@ -311,8 +311,8 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
     if !no_sign && !publication_key_exists(registry.name) {
         if publication_keygen(registry.name, false) == {
             .Ok(key) -> {
-                generated_seed = key.seed_path
-                generated_public = key.public_key_hex
+                generated_seed = key.seed_path.copy()
+                generated_public = key.public_key_hex.copy()
             }
             .Err(error) -> {
                 log.render(error.diagnostic)
@@ -575,7 +575,7 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
         }
     }
 
-    ^gate_status: publication_with_examples(publication_core_reviewed(), coverage)
+    ^gate_status: publication_examples_passed(publication_core_reviewed(), coverage)
     if registry.tier == {
         .Core -> {
             if publication_require_core_review(repo, name, version) == .Err(error) {
@@ -583,9 +583,9 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
             }
         }
         .Community -> {
-            candidate: PublicationIndexEntry{name: name.copy(), version: version.copy(), content_hash: hashes.content_hash, fingerprint: hashes.fingerprint, yanked: false, tier: .Community, gate_status: publication_core_reviewed(), public_key: public_key.copy(), signature: signature.copy()}
+            candidate: PublicationIndexEntry{name: name.copy(), version: version.copy(), content_hash: hashes.content_hash.copy(), fingerprint: hashes.fingerprint.copy(), yanked: false, tier: .Community, gate_status: publication_core_reviewed(), public_key: public_key.copy(), signature: signature.copy()}
             chain: jet_cli_publish_has_metadata_chain(repo)
-            status: publication_with_examples(publication_community_gate_status(root, existing_entries, candidate, registry.name, chain, name_policy), coverage)
+            status: publication_examples_passed(publication_community_gate_status(root, existing_entries, candidate, registry.name, chain, name_policy), coverage)
             if !publication_community_open(status) {
                 return jet_cli_publish_checkout_failed(log, checkout, publication_community_gate_error(name, version, status))
             }
@@ -605,7 +605,7 @@ jet_cli_publish: fn(force: Bool, no_sign: Bool, quiet: Bool, color: Bool) -> Jet
             return jet_cli_publish_checkout_failed(log, checkout, publication_e2607("registry API snapshot", "{error:Debug}"))
         }
     }
-    entry_record: PublicationIndexEntry{name: name.copy(), version: version.copy(), content_hash: hashes.content_hash, fingerprint: hashes.fingerprint, yanked: false, tier: registry.tier, gate_status: gate_status, public_key: public_key, signature: signature, publisher: publisher}
+    entry_record: PublicationIndexEntry{name: name.copy(), version: version.copy(), content_hash: hashes.content_hash.copy(), fingerprint: hashes.fingerprint.copy(), yanked: false, tier: registry.tier.copy(), gate_status: gate_status, public_key: public_key, signature: signature, publisher: publisher}
     if publication_validate_takeover(repo, existing_entries, entry_record) == .Err(error) {
         return jet_cli_publish_checkout_failed(log, checkout, error.diagnostic)
     }

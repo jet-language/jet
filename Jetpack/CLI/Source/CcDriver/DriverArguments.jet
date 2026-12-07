@@ -621,9 +621,9 @@ cli_cc_parse_response_words: fn(bytes: [U8], source: String) -> [String] CLITool
                 started = true
             }
             34 -> {
-                if {
-                    code == 34 -> quote = 0
-                    code == 92 -> escaped = true
+                if code == {
+                    34 -> quote = 0
+                    92 -> escaped = true
                     else -> word.push(byte)
                 }
                 started = true
@@ -735,16 +735,19 @@ cli_cc_absolutize_lexically: fn(base: String, raw: String, label: String) -> Str
     base_components: cli_cc_path_components(base)
     ^output: if absolute { [String]{} } else { base_components.copy() }
     loop part in raw.split("/") {
-        if part == "" || part == "." { skip }
-        if part == ".." {
-            if output.len() == 0 {
-                return Err(CLIToolError.new("{label} path {raw} escapes its scope"))
+        if part == {
+            "" | "." -> skip
+            ".." -> {
+                if output.len() == 0 {
+                    return Err(CLIToolError.new("{label} path {raw} escapes its scope"))
+                }
+                _: output.pop()
+                if !absolute && output.len() < base_components.len() {
+                    return Err(CLIToolError.new("{label} path {raw} escapes its scope"))
+                }
+                skip
             }
-            _: output.pop()
-            if !absolute && output.len() < base_components.len() {
-                return Err(CLIToolError.new("{label} path {raw} escapes its scope"))
-            }
-            skip
+            else -> {}
         }
         output.push(part)
     }
@@ -790,8 +793,11 @@ cli_cc_reject_symlinks_in_path: fn(path: String, label: String) -[FS]> CLIToolEr
     rooted: path.starts_with("/")
     ^current: [String]{}
     loop part in path.split("/") {
-        if part == "" || part == "." { skip }
-        if part == ".." { return Err(CLIToolError.new("{label} {path} is not normalized")) }
+        if part == {
+            "" | "." -> skip
+            ".." -> return Err(CLIToolError.new("{label} {path} is not normalized"))
+            else -> {}
+        }
         current.push(part)
         if files.stat(cli_cc_path_render(rooted, current)) == {
             .Ok(metadata) -> {

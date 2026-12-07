@@ -104,13 +104,13 @@ The registry's `.User` rows are the variables a person sets.
 | `JET_FFI_CACHE_DIR` | `Compiler/JetCLI` | path | `<home>/.cache/jet/ffi` |  | Overrides the directory hidden Rust FFI bridges are built in, with the Cargo target directory they share. |
 | `JET_FUZZ_ITERATIONS` | `Compiler/JetCLI` | positive integer | 200 | `jet test --iterations` (the `test.iterations` setting) sets it on the test harness | Sets the generated fuzz-case limit: the cases each property test runs. `jet test --grade generated --iterations <n>` sets it on the test harness (1000 when `--iterations` is unset). |
 | `JET_JOB_QUEUE_DB` | `Core/Jobs` | path | `.jet/state/jobs.db` |  | The job queue database `core.jobs` opens by default, read from the program's startup environment only. |
-| `JET_KEYS_DIR` | `Jetpack/CLI` | path | `<home>/.jet/keys` |  | Overrides the signing-key directory used by publishing and secrets tooling. |
+| `JET_KEYS_DIR` | `Jetpack/Foundation` | path | `<home>/.config/jet/keys` |  | Overrides the signing-key directory used by publishing and secrets tooling. |
 | `JET_LOG` | `Compiler/JetCLI` | log filter pairs | no filter below the command line's | `jet log`'s command-line filter wins over it | The log filter pairs below the command-line filter in `jet log`'s ladder. |
-| `JET_PACKAGE_STORE_DIR` | `Jetpack/PackageModel` | path | `<home>/.jet/store` |  | Overrides the package-store directory. |
+| `JET_PACKAGE_STORE_DIR` | `Jetpack/PackageModel` | path | `<home>/.cache/jet/sources` |  | Overrides the package-store directory. |
 | `JET_PROP_SEED` | `Compiler/JetCLI` | integer from 0 to 2^63-1 | 0 | `jet test --seed` (the `test.seed` setting) sets it on the test harness | Replays a property-test run with the seed its failure report printed. `jet test --grade generated --seed <n>` sets it on the test harness (the fixed 0 when `--seed` is unset and the caller sets none). `jet prove` runs every property from this seed, else from one derived from the program's inputs, and names it in each property row as `effectiveSeed`. |
 | `JET_RECORD_BUDGET_BYTES` | `Compiler/JetCLI` | positive byte count | 256 MiB |  | Sets the byte retention budget for disposable records in `.jet/records/index.jsonl`; oldest unreferenced disposable groups evict in FIFO order when the budget is exceeded. |
 | `JET_REGISTRY_*` | `Jetpack/PackageModel` | URL, or `true` |  |  | `JET_REGISTRY_<NAME>_URL` names the endpoint of the registry `<name>` (in lowercase); `JET_REGISTRY_<NAME>_MIRROR=true` marks that registry a mirror. No Git that `jetpack` runs sees a `JET_REGISTRY_` variable. |
-| `JET_REGISTRY_CACHE_DIR` | `Jetpack/Publication` | path | `<home>/.jet/registry-index` |  | Overrides the local registry-index cache. |
+| `JET_REGISTRY_CACHE_DIR` | `Jetpack/Publication` | path | `<home>/.cache/jet/registry-index` |  | Overrides the local registry-index cache. |
 | `JET_REGISTRY_NAME` | `Jetpack/CLI` | registry name | `jet` |  | Selects the named registry used by Jetpack doctor checks. |
 | `JET_REGISTRY_ROOT_KEY` | `Jetpack/Publication` | path | the registry's own key path |  | Names the pinned registry root key, instead of the registry's own key path. A configured key that is missing refuses. |
 | `JET_REGISTRY_TIER` | `Jetpack/PackageModel` | `core`, `community`, … | `core`, also for an unknown value |  | Selects the publication registry tier. |
@@ -142,7 +142,7 @@ The registry's `.User` rows are the variables a person sets.
 | `JET_TEST_WEB_SERVER_REUSE` | `Core/Browser` | `1`, `true`, `yes` or `on`; `0`, `false`, `no` or `off` | browser-tests.conf `server = reuse`, else off | browser-tests.conf `server` | Reuses a web server already running instead of starting one. |
 | `JET_TEST_WEB_SERVER_URL` | `Core/Browser` | URL | `JET_BROWSER_TEST_SERVER_URL`, else browser-tests.conf `server-url`, else none | browser-tests.conf `server-url` | The base URL a browser test resolves a relative page against. |
 | `JET_TOOLCHAIN_ENDPOINT` | `Jetpack/Recipe` | URL | the project's configured endpoint, else `https://dl.jet-lang.dev` | the project's toolchain endpoint | Names the toolchain update endpoint, instead of the project's configured one and `https://dl.jet-lang.dev`. |
-| `JET_TUI_ASCII` | `Core/TUI` | any value but `0` | off |  | Tells `core.tui`'s terminal capability probe to draw with ASCII only. |
+| `JET_TUI_ASCII` | `Core/UI` | any value but `0` | off |  | Tells `core.ui`'s terminal backend and the `tui` package's capability probe to draw with ASCII only. |
 | `JET_TZDB_DIR` | `Core/Time` | path | the bundled timezone database |  | Overrides the timezone database read by generated programs. |
 
 ## Automation inputs
@@ -303,6 +303,7 @@ undocumented user controls.
 | `JET_DEVTOOLS_RELAY_SOURCE_ID` | `Compiler/JetCLI` | id |  |  | The source of the devtools relay an observed `jet run` hands its program. |
 | `JET_DEVTOOLS_RELAY_WORLD_ID` | `Compiler/JetCLI` | id |  |  | The world of the devtools relay an observed `jet run` hands its program. |
 | `JET_DEV_PORT` | `Compiler/JetCLI` | port |  |  | The port `jet dev` hands the program it launches. |
+| `JET_DEV_STATE` | `Compiler/JetRuntime` | store rows |  |  | The `#Persist` values `jet dev` hands the program it starts, which reports its cells back on descriptor 3, also when `jet dev` closes its stop pipe, descriptor 4. |
 | `JET_EVIDENCE_BUILD_REVISION` | `Compiler/JetFoundation` | hex digest |  |  | The build revision an evidence report records: the digest of the build that produced it. |
 | `JET_EVIDENCE_PROFILE` | `Compiler/JetFoundation` | profile name |  |  | The build profile an evidence report records. |
 | `JET_EVIDENCE_REPORT` | `Compiler/JetFoundation` | path |  |  | The file a test child hands its evidence report to, for the parent run to persist. |
@@ -320,6 +321,9 @@ undocumented user controls.
 | `JET_FRONT_RUNTIME_IMAGE_OUTPUT` | `Compiler/JetCLI` | path |  |  | The file the runtime pack prelinked at the run base is written to. |
 | `JET_FRONT_RUNTIME_PACK_OUTPUT` | `Compiler/JetCLI` | path |  |  | The file the runtime library object, linked alone into the runtime pack, is written to. |
 | `JET_FRONT_RUNTIME_WEB_OUTPUT` | `Compiler/JetCLI` | path |  |  | The path prefix the runtime's web partition and its receipt are written to. |
+| `JET_FUZZ_CORPUS` | `Compiler/JetCLI` | path |  |  | The file listing the fuzz corpus inputs a test program's property tests replay before generating cases. |
+| `JET_FUZZ_KEEP` | `Compiler/JetCLI` | path |  |  | The file a test program's guided property tests append the inputs they keep to: those reaching new branches and minimized failures. |
+| `JET_FUZZ_TIME_MS` | `Compiler/JetCLI` | milliseconds |  |  | The time budget, in milliseconds, of each property test in a test program run with `jet test --grade generated --time <duration>`. |
 | `JET_HELP_SHELL_PREFILL` | `Compiler/JetCLI` | any value | a picked line is only named on stderr |  | Set by the `jet env hook` and branded-shell widgets (bare `jet`, Alt-?) when they run bare `jet` with stdout captured: the command picker still opens while stdin and stderr are a terminal, and prints the picked command line on stdout for the shell to put in its edit buffer, never running it. |
 | `JET_INTERNAL_ROOT_DISPATCH_PID` | `Compiler/JetCLI` | process id |  |  | The PID of the root `jet` that dispatched an engine process. |
 | `JET_MACHINE_OUTPUT` | `Compiler/JetRuntime` | `1` |  |  | With `1`, a program writes no progress display and keeps its terminal output machine-readable. |
@@ -357,6 +361,8 @@ undocumented user controls.
 | `JET_TEST_MEASURE` | `Compiler/JetCLI` | `1` |  |  | With `1`, a test program measures each test. |
 | `JET_TEST_PLAN` | `Compiler/JetFoundation` | path |  |  | The file each `t.<setting>(…)` call of a test's plan step appends its setting to. |
 | `JET_TEST_PROFILE` | `Compiler/JetCLI` | profile name |  |  | The test profile `jet test` hands each child of a profile run. |
+| `JET_TEST_RERUNS` | `Compiler/JetCLI` | positive integer |  |  | How many times `jet test` has each `#Test(reruns:)` test of its child run, each in another task order: the decided `reruns` setting (`--reruns`, `t.reruns(n)`, a TestProfile's `reruns:`), which replaces the count the test names. |
+| `JET_TEST_RERUN_SEED` | `Compiler/JetCLI` | order number |  |  | The order number `jet test --seed <n>` has each `#Test(reruns:)` test of its child replay: the one task order a failed rerun's report printed, run once. |
 | `JET_TEST_SETTINGS` | `Compiler/JetFoundation` | `name<TAB>value<TAB>source` lines |  |  | The decided settings of a run, one `name<TAB>value<TAB>source` line each, handed to each child. |
 | `JET_TEST_SIBLING_PACKAGE` | `Compiler/JetCLI` | any non-empty value |  |  | Marks a child of a package-plus-sibling-Tests fan-out so the package child does not fan out a second time. |
 | `JET_TEST_SUITE` | `Compiler/JetCLI` | suite name |  |  | The code suite a child `jet test` of a profile run runs. |
@@ -404,7 +410,7 @@ test clocks.
 | `JET_CODEMOD_CRASH_AFTER_JOURNAL` | `Compiler/JetCLI` | `1` |  |  | Fault injection: with `1`, a source transaction exits after writing its journal. |
 | `JET_CODEMOD_CRASH_AFTER_RENAME` | `Compiler/JetCLI` | positive integer |  |  | Fault injection: a source transaction exits after the rename this number counts, from 1. |
 | `JET_COMPILER_EXTENSION` | `Compiler/JetTestKit` | any value |  |  | Kept out of every test-kit child. |
-| `JET_DUDECT_SOAK` | `Core/Net/SSL` | `1` | the soak tier is skipped |  | Runs the TLS dudect soak tier: the elliptic-curve and RSA constant-time runs over ten times the samples. It takes minutes. |
+| `JET_DUDECT_SOAK` | `Core/Crypto` | `1` | the soak tier is skipped |  | Runs the dudect soak tier: the elliptic-curve and RSA constant-time runs over ten times the samples. It takes minutes. |
 | `JET_ENC_HOSTILE_FAIL_READ_AFTER` | `Compiler/JetRuntime` | byte count |  |  | Fault injection: where the encoding route's reads start to fail. |
 | `JET_ENC_HOSTILE_FAIL_WRITE_AFTER` | `Compiler/JetRuntime` | byte count |  |  | Fault injection: where the encoding route's writes start to fail. |
 | `JET_ENC_HOSTILE_INTERRUPT_READS` | `Compiler/JetRuntime` | integer |  |  | Fault injection: how many of the encoding route's reads are interrupted (at most 255). |
@@ -414,7 +420,6 @@ test clocks.
 | `JET_ENC_HOSTILE_READ_PLAN` | `Compiler/JetRuntime` | comma-separated byte counts |  |  | Fault injection: the comma-separated sizes of the encoding route's reads. |
 | `JET_ENC_HOSTILE_WRITE_MAX` | `Compiler/JetRuntime` | byte count |  |  | Fault injection: the largest write the encoding route makes. |
 | `JET_ENC_HOSTILE_WRITE_PLAN` | `Compiler/JetRuntime` | comma-separated byte counts |  |  | Fault injection: the comma-separated sizes of the encoding route's writes; the last repeats. |
-| `JET_HOME` | `Compiler/JetTestKit` | path |  |  | Set by the test kit to each case's own `.jet` under its scratch directory. |
 | `JET_ICE_SELF_TEST` | `Compiler/JetCLI` | `1` |  |  | **Internal** check of the internal compiler error report: `jet` reports one before it reads its command line and exits 101, so a test proves the report without a defect in the compiler. |
 | `JET_INLINE_DEPS_FIXTURES` | `Jetpack/PackageModel` | path |  |  | Isolates the inline-dependency fixtures of repository tests from user state. |
 | `JET_RECHECK_VERIFY` | `Compiler/JetCLI` | `1` |  |  | **Internal** compiler test switch: each body comptime pass that lands its local values in the bodies holding them, instead of checking the whole program again (`Compiler/JetSema/Source/Sema/Comptime/LocalSplice.jet`), also checks the whole program again, and any difference between the two results stops the compile as an internal compiler problem that names the first differing rows. |
@@ -423,9 +428,9 @@ test clocks.
 | `JET_TEST_STATE_DIR` | `Compiler/JetTestKit` | path |  |  | Where the test kit keeps what outlives a run: suite measurements and the FFI directory, whose Cargo targets build Rust helpers incrementally. |
 | `JET_TOOLCHAIN_FIXTURE` | `Compiler/JetFoundation` | Hangar object path |  |  | Points toolchain realization at a Hangar object holding prebuilt ring artifacts. |
 
-The test kit starts every case child with `HOME`, `JET_HOME`, and the
-`XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, and `XDG_STATE_HOME`
-roots under that case's scratch directory. A child whose `HOME` would be the
-invoking user's home, or whose `JET_HOME` would be that user's `~/.jet`, is
-not started and its row is `REFUSED`, so a suite run never reads or writes the
-user's `~/.jet`, configuration, or caches.
+The test kit starts every case child with `HOME` and the `XDG_CONFIG_HOME`,
+`XDG_CACHE_HOME`, `XDG_DATA_HOME`, and `XDG_STATE_HOME` roots under that
+case's scratch directory. A child whose `HOME` would be the invoking user's
+home, or whose `XDG_CONFIG_HOME` or `XDG_CACHE_HOME` would be that user's
+`~/.config` or `~/.cache`, is not started and its row is `REFUSED`, so a suite
+run never reads or writes the user's Jet configuration or caches.

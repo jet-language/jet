@@ -323,15 +323,14 @@ jet_cli_web_labeled_bool: fn(ast_names: NameTable, tables: ASTTables, args: [Cal
 // ---- render modes, cache facts and identities ----
 
 jet_cli_web_mode_parse: fn(name: String) -> String? {
-    if name == "static" || name == "Static" || name == "ssg" { return Val("static") }
-    if name == "server" || name == "Server" || name == "ssr" { return Val("server") }
-    if name == "server+stream" || name == "ServerStream" || name == "Stream" || name == "stream" || name == "streaming" {
-        return Val("server+stream")
+    if name == {
+        "static" | "Static" | "ssg" -> return Val("static")
+        "server" | "Server" | "ssr" -> return Val("server")
+        "server+stream" | "ServerStream" | "Stream" | "stream" | "streaming" -> return Val("server+stream")
+        "server+island" | "ServerIsland" | "Island" | "island" -> return Val("server+island")
+        "client" | "Client" | "csr" -> return Val("client")
+        else -> {}
     }
-    if name == "server+island" || name == "ServerIsland" || name == "Island" || name == "island" {
-        return Val("server+island")
-    }
-    if name == "client" || name == "Client" || name == "csr" { return Val("client") }
     None
 }
 
@@ -347,9 +346,12 @@ jet_cli_web_legacy_mode: fn(mode: String) -> String {
 }
 
 jet_cli_web_cache_parse: fn(policy: String) -> String? {
-    if policy == "immutable" || policy == "static" { return Val("immutable") }
-    if policy == "revalidate" || policy == "stream" { return Val("revalidate") }
-    if policy == "private" || policy == "no-store" { return Val("private") }
+    if policy == {
+        "immutable" | "static" -> return Val("immutable")
+        "revalidate" | "stream" -> return Val("revalidate")
+        "private" | "no-store" -> return Val("private")
+        else -> {}
+    }
     None
 }
 
@@ -606,7 +608,7 @@ jet_cli_web_contract: fn(ast_names: NameTable, function: Func?) -> JetCLIWebCont
     }
     ^effects: [String]{}
     if known.declared_effects == .Val(entries) {
-        loop entry in entries { effects.push(entry.name) }
+        loop entry in entries { effects.push(entry.name.copy()) }
     }
     JetCLIWebContract{input: input, output: output, error: error, effects: effects, middleware: JET_CLI_WEB_MIDDLEWARE.copy()}
 }
@@ -661,7 +663,7 @@ jet_cli_web_is_app_receiver: fn(ast_names: NameTable, tables: ASTTables, express
 jet_cli_web_on_app: fn(ast_names: NameTable, tables: ASTTables, expression: ExprNode, app_names: [String]) -> Bool {
     if ast_expr_kind(tables, expression) == .MethodCall {
         method_call_view: ast_expr_method_call(tables, expression)
-        receiver: method_call_view.receiver.move()
+        receiver: method_call_view.receiver.copy()
         method: ast_name_text(ast_names, method_call_view.method)
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         args: ast_view_owned(method_call_view.args)
@@ -697,7 +699,7 @@ jet_cli_web_on_app: fn(ast_names: NameTable, tables: ASTTables, expression: Expr
 // The verb of a single-route registration (`app.get`, `app.post`, ...).
 jet_cli_web_verb: fn(method: String) -> String? {
     if method == "get" || method == "post" || method == "put" || method == "patch" || method == "delete" || method == "head" || method == "options" {
-        return Val(method.upper())
+        return Val(method.to_upper())
     }
     None
 }
@@ -719,8 +721,8 @@ jet_cli_web_struct_mount: fn(ast_names: NameTable, tables: ASTTables, args: [Cal
     value: args[args.len() - 1].expr
     if ast_expr_kind(tables, value) == .StructLit {
         struct_lit_view: ast_expr_struct_lit(tables, value)
-        type_name: ast_name_text(ast_names, struct_lit_view.type_name)
-        return Val(type_name)
+        struct_name: ast_name_text(ast_names, struct_lit_view.type_name)
+        return Val(struct_name)
     }
     // `Orders{}` parses as a literal headed by its type.
     if ast_expr_kind(tables, value) == .TypedLit {
@@ -819,104 +821,110 @@ jet_cli_web_apply: fn(ast_names: NameTable, tables: ASTTables, method: String, a
         walk.graph.table.push(jet_cli_web_row("GET", "{prefix}/*", jet_cli_web_const_text(ast_names, tables, args, 1) ?? "<dynamic>", "static", span))
         return
     }
-    if method == "action" || method == "form" || method == "data" || method == "loader" {
-        ^name: jet_cli_web_const_text(ast_names, tables, args, 0) ?? method.copy()
-        if method == "loader" {
-            name = jet_cli_web_handler(ast_names, tables, args, 0) ?? jet_cli_web_const_text(ast_names, tables, args, 0) ?? method.copy()
-        }
-        handler: jet_cli_web_handler(ast_names, tables, args, 1) ?? "<dynamic>"
-        if method != "loader" {
-            walk.graph.table.push(jet_cli_web_row("POST", "/actions/{name}", handler, "action", span))
-        }
-        preload: method == "loader" && jet_cli_web_labeled_bool(ast_names, tables, args, "preload")
-        contract: jet_cli_web_contract(ast_names, jet_cli_web_function(ast_names, functions, handler))
-        walk.graph.actions.push(JetCLIWebAction{name: name, handler: handler, kind: method.copy(), preload: preload, contract: contract, provenance: "builder", span: span})
-        return
-    }
-    if method == "pending" || method == "not_found" || method == "error" {
-        handler: jet_cli_web_handler(ast_names, tables, args, 0) ?? "<dynamic>"
-        last: walk.graph.routes.len() - 1
-        if last < 0 {
+    if method == {
+        "action" | "form" | "data" | "loader" -> {
+            ^name: jet_cli_web_const_text(ast_names, tables, args, 0) ?? method.copy()
+            if method == "loader" {
+                name = jet_cli_web_handler(ast_names, tables, args, 0) ?? jet_cli_web_const_text(ast_names, tables, args, 0) ?? method.copy()
+            }
+            handler: jet_cli_web_handler(ast_names, tables, args, 1) ?? "<dynamic>"
+            if method != "loader" {
+                walk.graph.table.push(jet_cli_web_row("POST", "/actions/{name}", handler, "action", span))
+            }
+            preload: method == "loader" && jet_cli_web_labeled_bool(ast_names, tables, args, "preload")
+            contract: jet_cli_web_contract(ast_names, jet_cli_web_function(ast_names, functions, handler))
+            walk.graph.actions.push(JetCLIWebAction{name: name, handler: handler, kind: method.copy(), preload: preload, contract: contract, provenance: "builder", span: span})
             return
         }
-        if method == {
-            "pending" -> walk.graph.routes[last].pending = Val(handler)
-            "not_found" -> walk.graph.routes[last].not_found = Val(handler)
-            else -> walk.graph.routes[last].error = Val(handler)
-        }
-        return
-    }
-    if method == "mount" {
-        if jet_cli_web_struct_mount(ast_names, tables, args, functions) == .Val(mounted) {
-            prefix: if args.len() == 2 { jet_cli_web_const_text(ast_names, tables, args, 0) ?? "<dynamic>" } else { "" }
-            target: if mounted == "" { "<value>" } else { mounted.copy() }
-            ^row: jet_cli_web_row("", jet_cli_web_trim_slashes(prefix), target, "marked", span)
-            row.mounted = mounted
-            walk.graph.table.push(row)
+        "pending" | "not_found" | "error" -> {
+            handler: jet_cli_web_handler(ast_names, tables, args, 0) ?? "<dynamic>"
+            last: walk.graph.routes.len() - 1
+            if last < 0 {
+                return
+            }
+            if method == {
+                "pending" -> walk.graph.routes[last].pending = Val(handler)
+                "not_found" -> walk.graph.routes[last].not_found = Val(handler)
+                else -> walk.graph.routes[last].error = Val(handler)
+            }
             return
         }
-        ^effects: [String]{}
-        ^security: [String]{}
-        if jet_cli_web_const_text(ast_names, tables, args, 2) == .Val(row) { effects.push(row) }
-        if jet_cli_web_const_text(ast_names, tables, args, 3) == .Val(rule) { security.push(rule) }
-        prefix: jet_cli_web_const_text(ast_names, tables, args, 0) ?? "/"
-        handler: jet_cli_web_handler(ast_names, tables, args, 1) ?? "<mount>"
-        base: jet_cli_web_trim_slashes(prefix)
-        walk.graph.table.push(jet_cli_web_row("GET", "{base}/*", handler, "mount", span))
-        walk.graph.table.push(jet_cli_web_row("POST", "{base}/*", handler, "mount", span))
-        walk.graph.mounts.push(JetCLIWebMount{prefix: prefix, handler: handler, effects: effects, security: security, provenance: "builder", span: span})
-        return
-    }
-    if method == "routes" {
-        root: jet_cli_web_labeled_text(ast_names, tables, args, "from") ?? jet_cli_web_const_text(ast_names, tables, args, 0) ?? ""
-        if root != "" { walk.graph.routes_from.push(JetCLIWebRoot{root: root, span: span}) }
-        return
-    }
-    if method == "csr" || method == "ssr" || method == "ssg" || method == "stream" || method == "streaming" || method == "island" {
-        legacy: if method == "streaming" { "stream" } else { method.copy() }
-        walk.render = legacy.copy()
-        walk.next_override = jet_cli_web_mode_parse(legacy)
-        return
-    }
-    if method == "render" {
-        spelled: jet_cli_web_const_text(ast_names, tables, args, 0) ?? jet_cli_web_handler(ast_names, tables, args, 0) ?? return
-        mode: jet_cli_web_mode_parse(spelled) ?? return
-        legacy: jet_cli_web_legacy_mode(mode)
-        walk.render = legacy.copy()
-        walk.next_override = Val(mode)
-        last: walk.graph.routes.len() - 1
-        if last >= 0 {
-            walk.graph.routes[last].render = legacy
-            walk.graph.routes[last].mode = mode.copy()
-            walk.graph.routes[last].reason = [String]{"explicit render mode `{mode}`"}
-            walk.graph.routes[last].override_mode = Val(mode)
-            walk.graph.routes[last].cache = "unspecified"
+        "mount" -> {
+            if jet_cli_web_struct_mount(ast_names, tables, args, functions) == .Val(mounted) {
+                prefix: if args.len() == 2 { jet_cli_web_const_text(ast_names, tables, args, 0) ?? "<dynamic>" } else { "" }
+                target: if mounted == "" { "<value>" } else { mounted.copy() }
+                ^row: jet_cli_web_row("", jet_cli_web_trim_slashes(prefix), target, "marked", span)
+                row.mounted = mounted
+                walk.graph.table.push(row)
+                return
+            }
+            ^effects: [String]{}
+            ^security: [String]{}
+            if jet_cli_web_const_text(ast_names, tables, args, 2) == .Val(row) { effects.push(row) }
+            if jet_cli_web_const_text(ast_names, tables, args, 3) == .Val(rule) { security.push(rule) }
+            prefix: jet_cli_web_const_text(ast_names, tables, args, 0) ?? "/"
+            handler: jet_cli_web_handler(ast_names, tables, args, 1) ?? "<mount>"
+            base: jet_cli_web_trim_slashes(prefix)
+            walk.graph.table.push(jet_cli_web_row("GET", "{base}/*", handler, "mount", span))
+            walk.graph.table.push(jet_cli_web_row("POST", "{base}/*", handler, "mount", span))
+            walk.graph.mounts.push(JetCLIWebMount{prefix: prefix, handler: handler, effects: effects, security: security, provenance: "builder", span: span})
+            return
         }
-        return
-    }
-    if method == "cache" {
-        if {
-            jet_cli_web_const_text(ast_names, tables, args, 1) == .Val(policy) -> {
-                last: walk.graph.routes.len() - 1
-                if last >= 0 && jet_cli_web_const_text(ast_names, tables, args, 0) == .Val(target) && target == walk.graph.routes[last].path {
-                    if jet_cli_web_cache_parse(policy) == .Val(cache) {
-                        walk.graph.routes[last].cache = cache
+        "routes" -> {
+            root: jet_cli_web_labeled_text(ast_names, tables, args, "from") ?? jet_cli_web_const_text(ast_names, tables, args, 0) ?? ""
+            if root != "" { walk.graph.routes_from.push(JetCLIWebRoot{root: root, span: span}) }
+            return
+        }
+        "csr" | "ssr" | "ssg" | "stream" | "streaming" | "island" -> {
+            legacy: if method == "streaming" { "stream" } else { method.copy() }
+            walk.render = legacy.copy()
+            walk.next_override = jet_cli_web_mode_parse(legacy)
+            return
+        }
+        "render" -> {
+            spelled: jet_cli_web_const_text(ast_names, tables, args, 0) ?? jet_cli_web_handler(ast_names, tables, args, 0) ?? return
+            mode: jet_cli_web_mode_parse(spelled) ?? return
+            legacy: jet_cli_web_legacy_mode(mode)
+            walk.render = legacy.copy()
+            walk.next_override = Val(mode)
+            last: walk.graph.routes.len() - 1
+            if last >= 0 {
+                walk.graph.routes[last].render = legacy
+                walk.graph.routes[last].mode = mode.copy()
+                walk.graph.routes[last].reason = [String]{"explicit render mode `{mode}`"}
+                walk.graph.routes[last].override_mode = Val(mode)
+                walk.graph.routes[last].cache = "unspecified"
+            }
+            return
+        }
+        "cache" -> {
+            if {
+                jet_cli_web_const_text(ast_names, tables, args, 1) == .Val(policy) -> {
+                    last: walk.graph.routes.len() - 1
+                    if last >= 0 && jet_cli_web_const_text(ast_names, tables, args, 0) == .Val(target) && target == walk.graph.routes[last].path {
+                        if jet_cli_web_cache_parse(policy) == .Val(cache) {
+                            walk.graph.routes[last].cache = cache
+                        }
                     }
+                    walk.graph.cache.push(policy)
                 }
-                walk.graph.cache.push(policy)
+                jet_cli_web_const_text(ast_names, tables, args, 0) == .Val(policy) -> {
+                    walk.graph.cache.push(policy)
+                }
             }
-            jet_cli_web_const_text(ast_names, tables, args, 0) == .Val(policy) -> {
-                walk.graph.cache.push(policy)
-            }
+            return
         }
-        return
+        else -> {}
     }
     if on_app && method == "images" {
         jet_cli_web_images_apply(ast_names, tables, args, ^walk.graph.image_settings)
         return
     }
-    if method == "hydration_release" { walk.graph.hydration = "release-keep-server" }
-    if method == "hydration_dev" { walk.graph.hydration = "dev-overlay" }
+    if method == {
+        "hydration_release" -> walk.graph.hydration = "release-keep-server"
+        "hydration_dev" -> walk.graph.hydration = "dev-overlay"
+        else -> {}
+    }
     value: jet_cli_web_const_text(ast_names, tables, args, 0) ?? return
     if method == "assets" && walk.graph.assets.len() == 0 {
         walk.graph.table.push(jet_cli_web_row("GET", "/assets/*", value, "static", span))
@@ -1039,7 +1047,7 @@ jet_cli_web_walk_run: fn(ast_names: NameTable, tables: ASTTables, run: Func, wal
         if ast_stmt_kind(tables, statement) == {
             .Expr -> {
                 expr_view: ast_stmt_expr(tables, statement)
-                expression: expr_view.expr.move()
+                expression: expr_view.expr.copy()
                 jet_cli_web_walk(ast_names, tables, expression, ^walk, functions)
             }
             .Return -> {
@@ -1059,10 +1067,10 @@ jet_cli_web_walk_run: fn(ast_names: NameTable, tables: ASTTables, run: Func, wal
             }
             .Assign -> {
                 assign_view: ast_stmt_assign(tables, statement)
-                value: assign_view.value.move()
+                value: assign_view.value.copy()
                 jet_cli_web_walk(ast_names, tables, value, ^walk, functions)
             }
-            .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {}
+            .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {}
         }
     }
 }
@@ -1098,7 +1106,7 @@ jet_cli_web_marker_route: fn(ast_names: NameTable, tables: ASTTables, marker: Ma
     if marker.negated { return None }
     parts: ast_name_text(ast_names, marker.name).split(".").to_list()
     if parts.len() < 2 { return None }
-    verb: parts[parts.len() - 1].lower()
+    verb: parts[parts.len() - 1].to_lower()
     ^texts: [String]{}
     loop argument in marker.args {
         if argument == .Expr(value) { texts.push(jet_cli_web_literal(ast_names, tables, value) ?? "<dynamic>") }
@@ -1108,7 +1116,7 @@ jet_cli_web_marker_route: fn(ast_names: NameTable, tables: ASTTables, marker: Ma
         return Val(texts)
     }
     if jet_cli_web_verb(verb) == None || texts.len() != 1 { return None }
-    Val([String]{verb.upper(), texts[0].copy()})
+    Val([String]{verb.to_upper(), texts[0].copy()})
 }
 
 // `mount(value)`: each marked method of the value's struct is one row under
@@ -1407,19 +1415,17 @@ jet_cli_web_namespace_call: fn(ast_names: NameTable, tables: ASTTables, expressi
         call: call_view.call
         name: ast_name_text(ast_names, call.name)
         if member == "query" {
-            if name == "query.load" || name == "web.query.load" || name == "core.web.query.load" {
-                return Val(JetCLIWebNamespaceCall{kind: "load", args: call.args.copy()})
-            }
-            if name == "query.watch" || name == "web.query.watch" || name == "core.web.query.watch" {
-                return Val(JetCLIWebNamespaceCall{kind: "watch", args: call.args.copy()})
+            if name == {
+                "query.load" | "web.query.load" | "core.web.query.load" -> return Val(JetCLIWebNamespaceCall{kind: "load", args: call.args.copy()})
+                "query.watch" | "web.query.watch" | "core.web.query.watch" -> return Val(JetCLIWebNamespaceCall{kind: "watch", args: call.args.copy()})
+                else -> {}
             }
             return None
         }
-        if name == "store" || name == "web.store" || name == "core.web.store" {
-            return Val(JetCLIWebNamespaceCall{kind: "default", args: call.args.copy()})
-        }
-        if name == "store.with_history" || name == "web.store.with_history" || name == "core.web.store.with_history" {
-            return Val(JetCLIWebNamespaceCall{kind: "with_history", args: call.args.copy()})
+        if name == {
+            "store" | "web.store" | "core.web.store" -> return Val(JetCLIWebNamespaceCall{kind: "default", args: call.args.copy()})
+            "store.with_history" | "web.store.with_history" | "core.web.store.with_history" -> return Val(JetCLIWebNamespaceCall{kind: "with_history", args: call.args.copy()})
+            else -> {}
         }
         return None
     }
@@ -1435,9 +1441,10 @@ jet_cli_web_namespace_call: fn(ast_names: NameTable, tables: ASTTables, expressi
                 }
                 return None
             }
-            if method == "new" { return Val(JetCLIWebNamespaceCall{kind: "default", args: args.copy()}) }
-            if method == "with_history" {
-                return Val(JetCLIWebNamespaceCall{kind: "with_history", args: args.copy()})
+            if method == {
+                "new" -> return Val(JetCLIWebNamespaceCall{kind: "default", args: args.copy()})
+                "with_history" -> return Val(JetCLIWebNamespaceCall{kind: "with_history", args: args.copy()})
+                else -> {}
             }
         }
     }
@@ -1481,7 +1488,7 @@ jet_cli_web_form_label: fn(name: String) -> String {
     ^words: [String]{}
     loop part in name.split("_") {
         if part == "" { skip }
-        words.push("{part.slice(0, 1).upper()}{part.slice(1, part.len())}")
+        words.push("{part.slice(0, 1).to_upper()}{part.slice(1, part.len())}")
     }
     words.join(" ")
 }
@@ -1503,7 +1510,7 @@ jet_cli_web_form: fn(ast_names: NameTable, tables: ASTTables, modules: [JetDrive
     ^fields: [JetCLIWebFormField]{}
     loop field in record.definition.fields {
         if field.computed != None { skip }
-        base: if field.ty == .Option(inner) { inner } else { field.ty }
+        base: if field.ty == .Option(inner) { inner } else { field.ty.copy() }
         ^ty: type_name(base)
         ^control: "Text"
         if base == {
@@ -1543,7 +1550,7 @@ jet_cli_web_query: fn(ast_names: NameTable, tables: ASTTables, expression: ExprN
         }
     }
     if key.trim() == "" || footprint.trim() == "" { return None }
-    Val(JetCLIWebQuery{key: key, footprint: footprint, source: source.copy(), kind: found.kind})
+    Val(JetCLIWebQuery{key: key, footprint: footprint, source: source.copy(), kind: found.kind.copy()})
 }
 
 jet_cli_web_store: fn(ast_names: NameTable, tables: ASTTables, expression: ExprNode, source: String) -> JetCLIWebStore? {
@@ -1557,7 +1564,7 @@ jet_cli_web_store: fn(ast_names: NameTable, tables: ASTTables, expression: ExprN
             limit = "{count}"
         }
     }
-    Val(JetCLIWebStore{name: name, source: source.copy(), kind: found.kind, history_limit: limit})
+    Val(JetCLIWebStore{name: name, source: source.copy(), kind: found.kind.copy(), history_limit: limit})
 }
 
 // The query, store, form and image calls one walk over the user functions
@@ -1621,8 +1628,8 @@ jet_cli_web_collect_uses: fn(modules: [JetDriverDocModule], functions: [Func], g
             ast_visit_body(doc_module.tables, doc_module.tables, function.body, fn(^uses, expression: ExprNode) { jet_cli_web_note_use(doc_module.ast_names, doc_module.tables, ^uses, expression, modules, functions, fn_name) }, true)
         }
     }
-    ^queries: uses.queries
-    ^stores: uses.stores
+    ^queries: uses.queries.copy()
+    ^stores: uses.stores.copy()
     forms: uses.forms
     queries.sort_by(fn(left: JetCLIWebQuery, right: JetCLIWebQuery) { (left.key <=> right.key).then(left.footprint <=> right.footprint).then(left.source <=> right.source).then(left.kind <=> right.kind) })
     loop fact in queries {
@@ -1654,7 +1661,7 @@ jet_cli_web_collect_uses: fn(modules: [JetDriverDocModule], functions: [Func], g
     kept.sort_by(fn(left: JetCLIWebForm, right: JetCLIWebForm) { (left.model <=> right.model).then(left.action <=> right.action).then(left.provenance <=> right.provenance) })
     graph.forms = kept
     // One node per (source, function).
-    ^images: uses.images
+    ^images: uses.images.copy()
     images.sort_by(fn(left: JetCLIWebImage, right: JetCLIWebImage) { (left.source <=> right.source).then(left.provenance <=> right.provenance) })
     loop fact in images {
         last: graph.images.len() - 1
@@ -1692,7 +1699,7 @@ jet_cli_web_graph: fn(modules: [JetDriverDocModule], entry_identity: String) -> 
     }
     jet_cli_web_expand_roots(^walk, entry.app_route_roots)
     jet_cli_web_expand_mounts(modules, ^walk.graph.table)
-    ^graph: walk.graph
+    ^graph: walk.graph.copy()
     jet_cli_web_route_contracts(entry.ast_names, modules, functions, ^graph)
     jet_cli_web_sort_routes(^graph.routes)
     ^serializable: [String]{}
@@ -2059,7 +2066,7 @@ jet_cli_web_routes_report: fn(result: JetDriverCompileResult, json: Bool) -> Jet
     found: graph ?? return JetDriverVerbOutput{stdout: "(none)\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     base: jet_cli_relative_parent(found.entry)
     sites: [loop row in found.table {
-        file: if row.file == "" { found.entry } else { row.file }
+        file: if row.file == "" { found.entry.copy() } else { row.file.copy() }
         site: jet_cli_web_relative(base, jet_cli_web_row_path(result.doc_modules, file))
         "{site}:{jet_cli_web_row_line(result.doc_modules, file, row)}"
     }]
@@ -2141,7 +2148,7 @@ jet_cli_expand_web: fn(modules: [JetDriverDocModule], entry_identity: String, js
     graph: jet_cli_web_graph(modules, entry_identity) ?? return [JetCLIExpandFact]{}
     if !json {
         lines: jet_cli_web_lines(graph)
-        return [loop (index, line) in lines { JetCLIExpandFact{source: graph.entry, offset: index, name: "web", text: line, value: JetCLIStatusValue.Null} }]
+        return [loop (index, line) in lines { JetCLIExpandFact{source: graph.entry.copy(), offset: index, name: "web", text: line, value: JetCLIStatusValue.Null} }]
     }
     source: jet_cli_expand_source(modules, graph.entry)
     routes: [loop route in graph.routes {
@@ -2181,5 +2188,5 @@ jet_cli_expand_web: fn(modules: [JetDriverDocModule], entry_identity: String, js
             jet_cli_status_field("image_settings", jet_cli_web_image_settings_value(graph.image_settings)),
         },
     )
-    [JetCLIExpandFact]{JetCLIExpandFact{source: graph.entry, offset: 0, name: "web", text: "web application graph — {graph.entry}", value: value}}
+    [JetCLIExpandFact]{JetCLIExpandFact{source: graph.entry.copy(), offset: 0, name: "web", text: "web application graph — {graph.entry}", value: value}}
 }

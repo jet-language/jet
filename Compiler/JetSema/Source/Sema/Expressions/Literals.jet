@@ -102,6 +102,7 @@ use jet_foundation.[
     types_make,
     types_syntax,
     types_view,
+    sema_collection_is_iter,
     ast_view_owned,
 ]
 
@@ -123,18 +124,18 @@ sema_expression_unit_literal_time_fact: fn(suffix: String, graph: SemaRegistrati
         loop item_index in 0..<graph.modules[module_row_index].program.items.len() {
             if graph.modules[module_row_index].program.items[item_index] == {
                 .UnitFamily(definition) -> {
-                    owner: definition.resolved_owner ?? ""
+                    owner: definition.resolved_owner.copy() ?? ""
                     if definition.family != NAME_TIME || owner != "core.units" { skip }
                     loop member in definition.members {
                         if sema_graph_name_text(graph, member.name) == suffix {
                             return Val(SemaRegistrationUnitFact{
                                 name: "Duration",
-                                package: definition.resolved_owner ?? "core.units",
+                                package: definition.resolved_owner.copy() ?? "core.units",
                                 family: "Time",
                                 member: sema_graph_name_text(graph, member.name),
-                                dimension: definition.resolved_dimension,
-                                scale: member.scale,
-                                scale_provenance: member.scale_provenance,
+                                dimension: definition.resolved_dimension.copy(),
+                                scale: member.scale.copy(),
+                                scale_provenance: member.scale_provenance.copy(),
                                 offset: UnitRatio{numerator: 0, denominator: 1},
                                 kind: QuantityKind.Delta,
                             })
@@ -250,24 +251,27 @@ sema_expression_unit_literal: fn(type_delta: ^[InternerDelta], raw: String, int_
                 return None
             }
             numeric: if float_value != None { sema_node(program.registration_graph.interner, ^check.context, TYPE_ID_FLOAT, NodeKind.FloatLit{value: float_value}, span) } else { sema_node(program.registration_graph.interner, ^check.context, TYPE_ID_FLOAT, NodeKind.FloatLit{value: approx(int_value ?? 0)}, span) }
-            value: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: unit.name}), TExprKind.DistinctCtor{argument: numeric}, span)
+            value: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: unit.name.copy()}), TExprKind.DistinctCtor{argument: numeric}, span)
             return sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
         }
-        if suffix == "i" {
-            check.diagnostics.push(sema_error("E0134", suffix_span, "imaginary suffix `i` was retired in favor of `Complex{{...}}`", "complex numbers are constructed through the `Complex` DSL literal rather than a global numeric suffix", "write `Complex{{{raw}i}}` instead (for example `Complex{{3 + 4i}}` or `Complex{{x + y * i}}`)"))
-            return None
-        }
-        if suffix == "j" || suffix == "k" {
-            check.diagnostics.push(sema_error("E0134", suffix_span, "quaternion suffix `{suffix}` was retired in favor of `Quaternion{{...}}`", "quaternions are constructed through the `Quaternion` DSL literal rather than global numeric suffixes", "write `Quaternion{{{raw}{suffix}}}` instead (for example `Quaternion{{1 + 2i + 3j + 4k}}`)"))
-            return None
-        }
-        if suffix == "h" {
-            check.diagnostics.push(sema_error("E0134", suffix_span, "time unit suffix `h` was renamed to `hour`", "single-letter `h` was retired from `#UnitFamily(Time)` in favor of the unambiguous `hour` suffix", "write `hour` instead (for example `{raw}hour`)"))
-            return None
-        }
-        if suffix == "d" {
-            check.diagnostics.push(sema_error("E0134", suffix_span, "time unit suffix `d` was renamed to `day`", "single-letter `d` was retired from `#UnitFamily(Time)` in favor of the unambiguous `day` suffix", "write `day` instead (for example `{raw}day`)"))
-            return None
+        if suffix == {
+            "i" -> {
+                check.diagnostics.push(sema_error("E0134", suffix_span, "imaginary suffix `i` was retired in favor of `Complex{{...}}`", "complex numbers are constructed through the `Complex` DSL literal rather than a global numeric suffix", "write `Complex{{{raw}i}}` instead (for example `Complex{{3 + 4i}}` or `Complex{{x + y * i}}`)"))
+                return None
+            }
+            "j" | "k" -> {
+                check.diagnostics.push(sema_error("E0134", suffix_span, "quaternion suffix `{suffix}` was retired in favor of `Quaternion{{...}}`", "quaternions are constructed through the `Quaternion` DSL literal rather than global numeric suffixes", "write `Quaternion{{{raw}{suffix}}}` instead (for example `Quaternion{{1 + 2i + 3j + 4k}}`)"))
+                return None
+            }
+            "h" -> {
+                check.diagnostics.push(sema_error("E0134", suffix_span, "time unit suffix `h` was renamed to `hour`", "single-letter `h` was retired from `#UnitFamily(Time)` in favor of the unambiguous `hour` suffix", "write `hour` instead (for example `{raw}hour`)"))
+                return None
+            }
+            "d" -> {
+                check.diagnostics.push(sema_error("E0134", suffix_span, "time unit suffix `d` was renamed to `day`", "single-letter `d` was retired from `#UnitFamily(Time)` in favor of the unambiguous `day` suffix", "write `day` instead (for example `{raw}day`)"))
+                return None
+            }
+            else -> {}
         }
         check.diagnostics.push(sema_error("E0134", suffix_span, "`{suffix}` isn't a unit in scope", "a unit suffix names a member of a `#UnitFamily` you've imported; this suffix isn't one here", "import the family that defines `{suffix}`, or write the number without a suffix"))
         return None
@@ -744,6 +748,10 @@ sema_expression_list: fn(type_delta: ^[InternerDelta], tables: ASTTables, elemen
                     check.diagnostics.push(sema_error("E1311", span, "list spread can't build a fixed-size `[T#N]` list", "spread expands a growable list — a `[T#N]` has a fixed compile-time length", "use a growable `[T]` binding (`:`/`^`) instead of `[T#N]`"))
                     return None
                 }
+                if sema_expression_number_parameter_measure_name(len, check.context.generic_params) == .Val(parameter) {
+                    check.diagnostics.push(sema_error("E0963", span, "a list literal can't fill `[T#{measure_expression(len)}]`", "`{parameter}` is a number parameter, so each instance has its own length, and items written once fit at most one of them", "take the `[T#{measure_expression(len)}]` as a parameter, or write the length as a number"))
+                    return None
+                }
                 expected_element = Val(types_syntax(program.registration_graph.interner, type_delta, element))
                 if measure_literal_value(len) == .Val(expected_len) && expected_len != elements.len() {
                     element_suffix: if elements.len() == 1 { "" } else { "s" }
@@ -808,7 +816,7 @@ sema_expression_list: fn(type_delta: ^[InternerDelta], tables: ASTTables, elemen
         element_type_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, element_type))
         if !sema_expression_list_check_clone(^type_delta, element_type_id, span, program, environment, ^check) { return None }
         ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, ty))
-        return sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, ty_id, TExprKind.ListSpread{parts: checked.parts}, span), expected, environment, program, ^check.diagnostics)
+        return sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, ty_id, TExprKind.ListSpread{parts: checked.parts.copy()}, span), expected, environment, program, ^check.diagnostics)
     }
     ^values: [TExpr]{}
     loop part in checked.parts {
@@ -823,6 +831,24 @@ sema_expression_list: fn(type_delta: ^[InternerDelta], tables: ASTTables, elemen
     trait_coercion: sema_expression_list_trait_coercion(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, ty)))
     ty_id2: types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, ty))
     sema_expr_expected_owned(^type_delta, sema_tree_node(program.registration_graph.interner, type_delta, ty_id2, TExprKind.List{values: values, trait_coercion: trait_coercion}, span), expected, environment, program, ^check.diagnostics)
+}
+
+// The first number parameter of the declaration being checked that fixed
+// length `measure` reads; None when it reads none.
+sema_expression_number_parameter_measure_name: fn(measure: Measure, parameters: [TGenericParam]) -> String? {
+    if measure == {
+        .Symbol(_, name) -> {
+            loop parameter in parameters {
+                if parameter.number && parameter.name == name { return Val(name.copy()) }
+            }
+            None
+        }
+        .Combined(_, _, left, right) -> {
+            if sema_expression_number_parameter_measure_name(left, parameters) == .Val(name) { return Val(name) }
+            sema_expression_number_parameter_measure_name(right, parameters)
+        }
+        .Literal(_, _) | .SignedLiteral(_, _) -> None
+    }
 }
 
 // The first name in fixed length `measure` that is a run-time local or
@@ -1102,7 +1128,7 @@ sema_expression_tuple: fn(type_delta: ^[InternerDelta], tables: ASTTables, field
         if expected_fields == .Val(rows) {
             loop row in rows {
                 if row.name == sema_name_text(program, check.context, field.name) {
-                    field_expected = row.ty
+                    field_expected = row.ty.copy()
                     break
                 }
             }
@@ -1250,7 +1276,7 @@ sema_expression_index_inner: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     // Direct `u[.address.city]` selector indexing lowers to `u.address.city`.
     if read_only {
         kp_sel: sema_key_path_index_selector_read(^type_delta, tables, base, base_ty, index, span, expected, program, environment, ^check)
-        if kp_sel.handled { return kp_sel.value }
+        if kp_sel.handled { return kp_sel.value.copy() }
     }
     index_expected: if types_view(program.registration_graph.interner, type_delta, base_ty) == {
         .List(_) -> Val(TYPE_ID_INT)
@@ -1294,7 +1320,7 @@ sema_expression_index_inner: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     }
     if read_only {
         kp_read: sema_key_path_index_read(^type_delta, tables, base, base_ty, index, inferred_index.ty, span, expected, program, environment, ^check)
-        if kp_read.handled { return kp_read.value }
+        if kp_read.handled { return kp_read.value.copy() }
     }
     // A `distinct Int(lo..hi)` position on a `[T#N]` indexes by its raw Int,
     // and its declared range is the interval the bounds proof reads.
@@ -1377,7 +1403,7 @@ sema_expression_index_inner: fn(type_delta: ^[InternerDelta], tables: ASTTables,
             }
         }
         lane_array: sema_expression_field_checked(^type_delta, tables, check.tables_own, checked_base, "lanes", span, type_none(), environment, program, ^check.scopes, ^check.context, ^check.diagnostics) ?? return None
-        base_ty = lane_array.ty
+        base_ty = lane_array.ty.copy()
         checked_base = lane_array
     }
     ^result_ty: Type?{None}
@@ -1470,7 +1496,7 @@ sema_expression_index_inner: fn(type_delta: ^[InternerDelta], tables: ASTTables,
                     return None
                 }
                 location: sema_expression_panic_location(environment, program, check.scopes, span)
-                slot: sema_tree_node(program.registration_graph.interner, type_delta, element_id, TExprKind.PoolSlot{pool: checked_base, id: checked_index, mutable: false, field: None, line: location.line, source_line: location.source_line}, span)
+                slot: sema_tree_node(program.registration_graph.interner, type_delta, element_id, TExprKind.PoolSlot{pool: checked_base.copy(), id: checked_index.copy(), mutable: false, field: None, line: location.line, source_line: location.source_line.copy()}, span)
                 return sema_expr_expected_owned(^type_delta, slot, expected, environment, program, ^check.diagnostics)
             }
             // `table[row]` on a Core `Rows<T>` reads (or, as an
@@ -1498,11 +1524,9 @@ sema_expression_index_inner: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     }
     if result_ty == None {
         // An iterator has no positions: it yields its items once, in order.
-        if types_view(program.registration_graph.interner, type_delta, base_ty) == .Apply(iter_name, _) {
-            if iter_name == "Iter" {
-                check.diagnostics.push(sema_error("E0505", span, "only lists and maps can be indexed, not {type_name(types_syntax(program.registration_graph.interner, type_delta, checked_base.ty))}", "an iterator yields its items one at a time and has no positions to index", "collect it into a list first with `.to_list()`, e.g. `items.to_list()[0]`"))
-                return None
-            }
+        if sema_collection_is_iter(program.registration_graph.interner, type_delta, base_ty) {
+            check.diagnostics.push(sema_error("E0505", span, "only lists and maps can be indexed, not {type_name(types_syntax(program.registration_graph.interner, type_delta, checked_base.ty))}", "an iterator yields its items one at a time and has no positions to index", "collect it into a list first with `.to_list()`, e.g. `items.to_list()[0]`"))
+            return None
         }
         check.diagnostics.push(sema_error("E0505", span, "only lists and maps can be indexed, not {type_name(types_syntax(program.registration_graph.interner, type_delta, checked_base.ty))}", "indexing needs a collection with a declared element or value type", "use `[ ]` on a List or Map"))
         return None
@@ -1536,7 +1560,7 @@ sema_expression_get_place: fn(type_delta: ^[InternerDelta], base_ty: TypeID, che
                 check.diagnostics.push(sema_error("E0112", index_span, "`Slots` indexes need a matching `ID<T>`, not {sema_type_show(program.registration_graph.interner, type_delta, checked_index.ty)}", "a slot is only reached through the `ID<T>` its own `.add()` returned", "index with the `ID<T>` handle from `.add(...)`"))
                 return None
             }
-            element = Val(store.element)
+            element = Val(store.element.copy())
         }
     }
     item: element ?? {
@@ -1661,7 +1685,7 @@ sema_expression_rows_type: fn(type_delta: ^[InternerDelta], name: String, kind: 
     }
     symbol: owner ?? return false
     declared: sema_scope_declaration_struct(environment, program, symbol.id) ?? return false
-    fields: [loop field in declared.fields { field.name }]
+    fields: [loop field in declared.fields { field.name.copy() }]
     interned_name_1594_0: sema_intern_name(program, ^check.context, "__slot")
     fields.contains(if kind == "Rows" { sema_intern_name(program, ^check.context, "__rows") } else { interned_name_1594_0 })
 }
@@ -1894,9 +1918,8 @@ sema_expression_distinct_bundles: fn(type_delta: ^[InternerDelta], name: String,
 // The call that turns a one-pass source into a showable value, when it has one.
 sema_expression_one_pass_fix: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String {
     if types_view(type_table, type_delta, ty) == {
-        .Apply(name, _) -> {
-            leaf: sema_call_reflection_leaf_name(name)
-            if leaf == "Iter" || leaf == "ViewIter" {
+        .Apply(_, _) -> {
+            if sema_collection_is_iter(type_table, type_delta, ty) {
                 return "materialize it first: add `.to_list()` before the interpolation"
             }
         }

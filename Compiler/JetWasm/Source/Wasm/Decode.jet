@@ -12,9 +12,12 @@ WASM_CORE_VERSION: 1
 // The order rank of each known section id; custom sections (0) may appear anywhere.
 wasm_section_rank: fn(id: Int) -> Int {
     if id >= 1 && id <= 9 { return id }
-    if id == 12 { return 10 }
-    if id == 10 { return 11 }
-    if id == 11 { return 12 }
+    if id == {
+        12 -> return 10
+        10 -> return 11
+        11 -> return 12
+        else -> {}
+    }
     return -1
 }
 
@@ -51,7 +54,7 @@ wasm_decode_module_body: fn(bytes: ^^[U8], start: Int, end: Int) -> WasmModule W
         if size > reader.end - body_start {
             return Err(WasmError.new("section size mismatch: unexpected end", body_start))
         }
-        ^section: WasmReader{bytes: reader.bytes, at: body_start, end: body_start + size}
+        ^section: WasmReader{bytes: reader.bytes.copy(), at: body_start, end: body_start + size}
         reader.at = body_start + size
         if id == 0 {
             wasm_decode_custom(^wm, ^section)!
@@ -61,24 +64,24 @@ wasm_decode_module_body: fn(bytes: ^^[U8], start: Int, end: Int) -> WasmModule W
         if rank < 0 { return Err(WasmError.new("malformed section id {id}", id_at)) }
         if rank <= last_rank { return Err(WasmError.new("section {id} out of order", id_at)) }
         last_rank = rank
-        if {
-            id == 1 -> wasm_decode_types(^wm, ^section)!
-            id == 2 -> { wasm_decode_imports(^wm, ^section)! }
-            id == 3 -> { wasm_decode_functions(^wm, ^section)! }
-            id == 4 -> { wasm_decode_tables(^wm, ^section)! }
-            id == 5 -> { wasm_decode_memories(^wm, ^section)! }
-            id == 6 -> { wasm_decode_globals(^wm, ^section)! }
-            id == 7 -> { wasm_decode_exports(^wm, ^section)! }
-            id == 8 -> {
+        if id == {
+            1 -> wasm_decode_types(^wm, ^section)!
+            2 -> { wasm_decode_imports(^wm, ^section)! }
+            3 -> { wasm_decode_functions(^wm, ^section)! }
+            4 -> { wasm_decode_tables(^wm, ^section)! }
+            5 -> { wasm_decode_memories(^wm, ^section)! }
+            6 -> { wasm_decode_globals(^wm, ^section)! }
+            7 -> { wasm_decode_exports(^wm, ^section)! }
+            8 -> {
                 index: section.u32()!
                 wm.start = Val(index)
             }
-            id == 9 -> { wasm_decode_elems(^wm, ^section)! }
-            id == 12 -> {
+            9 -> { wasm_decode_elems(^wm, ^section)! }
+            12 -> {
                 count: section.u32()!
                 wm.data_count = Val(count)
             }
-            id == 10 -> {
+            10 -> {
                 wasm_decode_codes(^wm, ^section, ops)!
                 code_seen = true
             }
@@ -376,12 +379,12 @@ wasm_decode_names: fn(wm: ^WasmModule, section: ^WasmReader) {
         }
         ^sub: WasmReader{bytes: section.bytes.copy(), at: section.at, end: section.at + size}
         section.at += size
-        if {
-            id == 0 -> {
+        if id == {
+            0 -> {
                 text: sub.name() !! return
                 wm.name = text
             }
-            id == 1 -> {
+            1 -> {
                 count: sub.u32() !! return
                 loop _ in 0..<count {
                     index: sub.u32() !! return
@@ -389,6 +392,7 @@ wasm_decode_names: fn(wm: ^WasmModule, section: ^WasmReader) {
                     wm.function_names[index] = text
                 }
             }
+            else -> {}
         }
     }
 }
@@ -432,17 +436,18 @@ wasm_decode_body: fn(body: ^WasmReader, ops: WasmOpTable, has_data_count: Bool) 
         }
         first: body.byte()!
         ^op: first
-        if {
-            first == 0xfc -> {
+        if first == {
+            0xfc -> {
                 sub: body.u32()!
                 op = 0xfc00 + sub
             }
-            first == 0xfd -> {
+            0xfd -> {
                 return Err(WasmError.new("SIMD instructions are not supported by the plugin engine", at))
             }
-            first == 0xfe -> {
+            0xfe -> {
                 return Err(WasmError.new("atomic instructions (threads) are not supported by the plugin engine", at))
             }
+            else -> {}
         }
         info: ops.info(op) ?? return Err(wasm_unsupported_opcode(op, at))
         ^a: 0
@@ -538,11 +543,10 @@ wasm_unsupported_opcode: fn(op: Int, at: Int) -> WasmError {
     if (op >= 0x06 && op <= 0x0a) || op == 0x18 || op == 0x19 || op == 0x1f {
         return WasmError.new("exception-handling instructions are not supported by the plugin engine", at)
     }
-    if op == 0x12 || op == 0x13 {
-        return WasmError.new("tail calls are not supported by the plugin engine", at)
-    }
-    if op == 0xfb {
-        return WasmError.new("GC instructions are not supported by the plugin engine", at)
+    if op == {
+        0x12 | 0x13 -> return WasmError.new("tail calls are not supported by the plugin engine", at)
+        0xfb -> return WasmError.new("GC instructions are not supported by the plugin engine", at)
+        else -> {}
     }
     WasmError.new("illegal opcode 0x{wasm_hex(op)}", at)
 }

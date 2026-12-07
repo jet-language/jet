@@ -169,10 +169,13 @@ rl_close: fn(text: String, open: Int) -> Int {
     ^depth: 0
     loop (at, byte) in text.bytes() {
         if at < open { skip }
-        if byte == 40 || byte == 91 || byte == 123 { depth += 1 }
-        if byte == 41 || byte == 93 || byte == 125 {
-            depth -= 1
-            if depth == 0 { return at }
+        if byte == {
+            40 | 91 | 123 -> depth += 1
+            41 | 93 | 125 -> {
+                depth -= 1
+                if depth == 0 { return at }
+            }
+            else -> {}
         }
     }
     -1
@@ -186,8 +189,11 @@ rl_split: fn(text: String, separator: U8) -> [String] {
     ^depth: 0
     ^start: 0
     loop (at, byte) in text.bytes() {
-        if byte == 40 || byte == 91 || byte == 123 { depth += 1 }
-        if byte == 41 || byte == 93 || byte == 125 { depth -= 1 }
+        if byte == {
+            40 | 91 | 123 -> depth += 1
+            41 | 93 | 125 -> depth -= 1
+            else -> {}
+        }
         if depth == 0 && byte == separator {
             parts.push(text.slice(start, at).trim())
             start = at + 1
@@ -294,17 +300,23 @@ rl_carrier: fn(ty: String) -> String {
     if ty.ends_with("?") { return "Option" }
     if ty.starts_with("{{") { return "Tuple" }
     if ty.starts_with("[") || ty.starts_with("View<") { return "List" }
-    if ty == "Bool" { return "Flag" }
-    if ty == "Float" || ty == "F64" || ty == "F32" { return "Float" }
-    if ty == "String" { return "Text" }
+    if ty == {
+        "Bool" -> return "Flag"
+        "Float" | "F64" | "F32" -> return "Float"
+        "String" -> return "Text"
+        else -> {}
+    }
     if RL_WORDS.contains(ty) { return "Word" }
     "Handle"
 }
 
 // The C type of one word a carrier crosses as.
 rl_width: fn(carrier: String) -> String {
-    if carrier == "Flag" { return "Bool" }
-    if carrier == "Float" { return "Float" }
+    if carrier == {
+        "Flag" -> return "Bool"
+        "Float" -> return "Float"
+        else -> {}
+    }
     "I64"
 }
 
@@ -321,12 +333,15 @@ rl_tuple: fn(ty: String) -> [[String]] {
 // The out words a result item takes (JetIR ir_route_carrier_slots).
 rl_words: fn(ty: String) -> Int {
     carrier: rl_carrier(ty)
-    if carrier == "Option" { return 1 + rl_words(ty.slice(0, ty.len() - 1)) }
-    if carrier == "List" { return 2 }
-    if carrier == "Tuple" {
-        ^words: 0
-        loop field in rl_tuple(ty) { words += rl_words(field[1]) }
-        return words
+    if carrier == {
+        "Option" -> return 1 + rl_words(ty.slice(0, ty.len() - 1))
+        "List" -> return 2
+        "Tuple" -> {
+            ^words: 0
+            loop field in rl_tuple(ty) { words += rl_words(field[1]) }
+            return words
+        }
+        else -> {}
     }
     1
 }
@@ -386,23 +401,22 @@ rl_shape: fn(declaration: String, symbol: String) -> RLShape? {
         return Val(RLShape{inputs: inputs.copy(), outs: ok + 1, fields: fields.copy(), returned: "I64", lent: lent.copy(), owned: owned.copy()})
     }
     carrier: rl_carrier(rest)
-    if carrier == "Unit" {
-        return Val(RLShape{inputs: inputs, outs: 0, fields: fields, returned: "", lent: lent, owned: owned})
-    }
-    if carrier == "Tuple" {
-        rl_fields(rest, start, ^fields)
-        return Val(RLShape{inputs: inputs, outs: rl_words(rest), fields: fields, returned: "", lent: lent, owned: owned})
-    }
-    if carrier == "Option" {
-        some: rest.slice(0, rest.len() - 1)
-        inner: rl_carrier(some)
-        if inner == "Tuple" { rl_fields(some, start, ^fields) }
-        words: if inner == "Tuple" || inner == "List" { rl_words(some) } else { 1 }
-        return Val(RLShape{inputs: inputs, outs: words, fields: fields, returned: "I64", lent: lent, owned: owned})
-    }
-    // A List result writes its data word and returns its length.
-    if carrier == "List" {
-        return Val(RLShape{inputs: inputs, outs: 1, fields: fields, returned: "I64", lent: lent, owned: owned})
+    if carrier == {
+        "Unit" -> return Val(RLShape{inputs: inputs, outs: 0, fields: fields, returned: "", lent: lent, owned: owned})
+        "Tuple" -> {
+            rl_fields(rest, start, ^fields)
+            return Val(RLShape{inputs: inputs, outs: rl_words(rest), fields: fields, returned: "", lent: lent, owned: owned})
+        }
+        "Option" -> {
+            some: rest.slice(0, rest.len() - 1)
+            inner: rl_carrier(some)
+            if inner == "Tuple" { rl_fields(some, start, ^fields) }
+            words: if inner == "Tuple" || inner == "List" { rl_words(some) } else { 1 }
+            return Val(RLShape{inputs: inputs, outs: words, fields: fields, returned: "I64", lent: lent, owned: owned})
+        }
+        // A List result writes its data word and returns its length.
+        "List" -> return Val(RLShape{inputs: inputs, outs: 1, fields: fields, returned: "I64", lent: lent, owned: owned})
+        else -> {}
     }
     // A String result is written into the value cell its `_into` export
     // takes first (JetIR Build.jet ir_runtime_text).
@@ -486,8 +500,8 @@ rl_binding_findings: fn(binding: RLBinding, export: RLExport?, rows: [RLRow], fi
         }
     }
     if shape.returned != found.returned {
-        returned: if shape.returned == "" { "nothing" } else { shape.returned }
-        given: if found.returned == "" { "nothing" } else { found.returned }
+        returned: if shape.returned == "" { "nothing" } else { shape.returned.copy() }
+        given: if found.returned == "" { "nothing" } else { found.returned.copy() }
         findings.push("{name} reads {returned} back; {binding.symbol} returns {given}")
     }
     loop row in rows {
@@ -743,10 +757,13 @@ rl_call_of: fn(body: String, at: Int, end: Int) -> RLCall? {
     ^open: at - 1
     loop open >= 0 {
         byte: bytes[open]
-        if byte == 41 || byte == 93 || byte == 125 { depth += 1 }
-        if byte == 40 || byte == 91 || byte == 123 {
-            if depth == 0 { break }
-            depth -= 1
+        if byte == {
+            41 | 93 | 125 -> depth += 1
+            40 | 91 | 123 -> {
+                if depth == 0 { break }
+                depth -= 1
+            }
+            else -> {}
         }
         open -= 1
     }
@@ -824,8 +841,11 @@ rl_statements: fn(body: String) -> [String] {
     ^depth: 0
     ^start: 0
     loop (at, byte) in body.bytes() {
-        if byte == 40 || byte == 91 || byte == 123 { depth += 1 }
-        if byte == 41 || byte == 93 || byte == 125 { depth -= 1 }
+        if byte == {
+            40 | 91 | 123 -> depth += 1
+            41 | 93 | 125 -> depth -= 1
+            else -> {}
+        }
         if byte == 10 && depth == 0 {
             line: body.slice(start, at).trim()
             if line != "" { out.push(line) }
@@ -870,8 +890,11 @@ rl_arms: fn(functions: [String:RLFunction], expr: String, name: String, depth: I
     ^level: 0
     loop (at, byte) in bytes {
         if level == 0 && byte == 123 && at > 0 && bytes[at - 1] == 32 { bodies.push(at) }
-        if byte == 40 || byte == 91 || byte == 123 { level += 1 }
-        if byte == 41 || byte == 93 || byte == 125 { level -= 1 }
+        if byte == {
+            40 | 91 | 123 -> level += 1
+            41 | 93 | 125 -> level -= 1
+            else -> {}
+        }
     }
     if bodies.len() == 0 { return [String]{"{name}: `{expr}` is native"} }
     ^reasons: [String]{}
@@ -1004,13 +1027,16 @@ rl_stores: fn(functions: [String:RLFunction], name: String, param: String, depth
 rl_int_slots: fn(ty: String, start: Int, out: ^[Int]) {
     carrier: rl_carrier(ty)
     if ty == "Int" { out.push(start) }
-    if carrier == "Option" { rl_int_slots(ty.slice(0, ty.len() - 1), start + 1, ^out) }
-    if carrier == "Tuple" {
-        ^at: start
-        loop field in rl_tuple(ty) {
-            rl_int_slots(field[1], at, ^out)
-            at += rl_words(field[1])
+    if carrier == {
+        "Option" -> rl_int_slots(ty.slice(0, ty.len() - 1), start + 1, ^out)
+        "Tuple" -> {
+            ^at: start
+            loop field in rl_tuple(ty) {
+                rl_int_slots(field[1], at, ^out)
+                at += rl_words(field[1])
+            }
         }
+        else -> {}
     }
 }
 

@@ -158,7 +158,7 @@ pkg_parse_authority: fn(body: String) -> AuthorityBlock PackageParseError! {
         if seen.contains(entry.key) {
             return Err(pkg_authority_bad("authority.{entry.key} is declared more than once"))
         }
-        seen.push(entry.key)
+        seen.push(entry.key.copy())
         if entry.key == {
             AUTHORITY_FIELD_ALLOW -> authority.allow = Val(pkg_authority_effect_list("authority.allow", entry.value.trim())!)
             AUTHORITY_FIELD_DENY -> authority.deny = Val(pkg_authority_effect_list("authority.deny", entry.value.trim())!)
@@ -195,7 +195,7 @@ pkg_parse_authority_trust_body: fn(body: String) -> TrustPolicy PackageParseErro
         if seen.contains(entry.key) {
             return Err(pkg_authority_bad("authority.trust.{entry.key} is declared more than once"))
         }
-        seen.push(entry.key)
+        seen.push(entry.key.copy())
         if entry.key == {
             AUTHORITY_TRUST_FIELD_DEFAULT -> {
                 if pkg_parse_trust_decision(entry.value) == {
@@ -245,7 +245,7 @@ pkg_parse_provider_authority_body: fn(providers: String) -> [ProviderAuthority] 
             if seen_fields.contains(field.key) {
                 return Err(pkg_authority_bad("authority.providers.{provider}.{field.key} is declared more than once"))
             }
-            seen_fields.push(field.key)
+            seen_fields.push(field.key.copy())
             if field.key == {
                 PROVIDER_FIELD_REGISTRY -> {
                     value: field.value.trim()
@@ -288,7 +288,7 @@ pkg_parse_ci_trust_prompt: fn(value: String) -> TrustDecision PackageParseError!
         if seen.contains(entry.key) {
             return Err(PackageParseError.Composition("authority.trust.ci.{entry.key} is declared more than once"))
         }
-        seen.push(entry.key)
+        seen.push(entry.key.copy())
         if entry.key != AUTHORITY_TRUST_FIELD_PROMPT {
             return Err(PackageParseError.Composition("unknown `authority.trust.ci` field `{entry.key}` — allowed: `prompt`"))
         }
@@ -352,7 +352,7 @@ pkg_parse_grant_line: fn(package: String, value: String) -> PackageGrant Package
         if fields.contains(field.key) {
             return Err(pkg_authority_bad("authority.grants.{grant.package}.{field.key} is declared more than once"))
         }
-        fields.push(field.key)
+        fields.push(field.key.copy())
         if field.key == {
             AUTHORITY_FIELD_ALLOW -> grant.allow = Val(pkg_parse_effect_list(grant.package, field.value.trim())!)
             AUTHORITY_FIELD_DENY -> grant.deny = pkg_parse_effect_list("{grant.package}.deny", field.value.trim())!
@@ -449,11 +449,10 @@ pkg_authority_ffi_library: fn(name: String) -> String? {
 pkg_authority_needs_argument: fn(name: String) -> String {
     right: String.from_bytes_lossy(name.bytes()[0..<(textparse.find(name, "(") ?? name.count_bytes())])
     root: authority_root(name)
-    if root == "FFI" {
-        return "`{name}` is the foreign-call effect `{right}` with a library argument; `authority.needs` names a right without an argument, so write `{right}`"
-    }
-    if root == "Mem" {
-        return "`{name}` is a parameterized memory denial and cannot be declared in `authority.needs`"
+    if root == {
+        "FFI" -> return "`{name}` is the foreign-call effect `{right}` with a library argument; `authority.needs` names a right without an argument, so write `{right}`"
+        "Mem" -> return "`{name}` is a parameterized memory denial and cannot be declared in `authority.needs`"
+        else -> {}
     }
     "`{name}` is the right `{right}` with a scope argument; `authority.needs` names a right without an argument, so write `{right}`"
 }
@@ -463,6 +462,10 @@ pkg_parse_authority_needs: fn(value: String) -> [String] PackageParseError! {
     needs: pkg_provider_roots(written)
     loop name in needs {
         if syntax_is_ui_capability(name) { skip }
+        // A deny-only bundle (`Ambient`) is no grant, as its members are not.
+        if effect_vocabulary_bundle_members(name) != None && authority_is_deny_only(name) {
+            return Err(PackageParseError.BadEffectsBlock("`{name}` is deny-only and cannot be declared in `authority.needs`"))
+        }
         if !pkg_effect_root_known(authority_root(name)) {
             return Err(PackageParseError.BadEffectsBlock("`{name}` isn't a known effect or UI capability"))
         }

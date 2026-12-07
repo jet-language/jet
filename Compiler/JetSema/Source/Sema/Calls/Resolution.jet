@@ -329,7 +329,7 @@ sema_call_resolve_direct: fn(type_delta: ^[InternerDelta], name: String, type_ar
     }
     symbol: sema_scope_binding_symbol(environment, check.scopes, nearest)
     if symbol.kind != SymbolKind.Function {
-        ty: symbol.ty ?? {
+        ty: symbol.ty.copy() ?? {
             // A binding whose type was already lost to a reported error is
             // poisoned: calling it adds no second report.
             if check.diagnostics.len() == 0 {
@@ -346,7 +346,7 @@ sema_call_resolve_direct: fn(type_delta: ^[InternerDelta], name: String, type_ar
         check.diagnostics.push(sema_call_not_callable_value(type_delta, name, types_intern_syntax(program.registration_graph.interner, ^type_delta, ty), program, span))
         return None
     }
-    signature: symbol.ty ?? {
+    signature: symbol.ty.copy() ?? {
         check.diagnostics.push(sema_call_not_callable(program.registration_graph.interner, type_delta, name, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Unknown"}), span))
         return None
     }
@@ -369,10 +369,10 @@ sema_call_resolve_direct: fn(type_delta: ^[InternerDelta], name: String, type_ar
             check.diagnostics.push(sema_call_not_generic_diagnostic(name, span))
             return None
         }
-        return SemaCallDirectTarget{symbol: symbol, signature: types_intern_syntax(program.registration_graph.interner, ^type_delta, signature), type_args: [TypeID]{}, generic_params: [SemaInferenceTypeParam]{}, generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}}
+        return SemaCallDirectTarget{symbol: symbol.copy(), signature: types_intern_syntax(program.registration_graph.interner, ^type_delta, signature), type_args: [TypeID]{}, generic_params: [SemaInferenceTypeParam]{}, generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}}
     }
     if type_args.len() == 0 {
-        return SemaCallDirectTarget{symbol: symbol, signature: types_intern_syntax(program.registration_graph.interner, ^type_delta, signature), type_args: [TypeID]{}, generic_params: generic_params, generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}}
+        return SemaCallDirectTarget{symbol: symbol, signature: types_intern_syntax(program.registration_graph.interner, ^type_delta, signature), type_args: [TypeID]{}, generic_params: generic_params.copy(), generic_substitutions: [SemaInferenceBinding]{}, generic_evidence: [SemaInferenceBoundEvidence]{}}
     }
     if type_args.len() != generic_params.len() {
         check.diagnostics.push(sema_call_direct_type_arg_count_diagnostic(name, generic_params.len(), type_args.len(), span))
@@ -388,7 +388,7 @@ sema_call_resolve_direct: fn(type_delta: ^[InternerDelta], name: String, type_ar
     result: sema_infer_validate_explicit(^type_delta, program.registration_graph, ^context, type_args, span, ^check.diagnostics) ?? return None
     signature_id3: types_intern_syntax(program.registration_graph.interner, ^type_delta, signature)
     specialized: sema_inference_substitute_type_bindings(program.registration_graph.interner, ^type_delta, signature_id3, result.substitutions)
-    SemaCallDirectTarget{symbol: symbol, signature: specialized, type_args: result.type_args, generic_params: generic_params, generic_substitutions: result.substitutions, generic_evidence: result.evidence}
+    SemaCallDirectTarget{symbol: symbol, signature: specialized, type_args: result.type_args.copy(), generic_params: generic_params, generic_substitutions: result.substitutions.copy(), generic_evidence: result.evidence.copy()}
 }
 
 priv sema_call_direct_bound_module: fn(program: SemaProgramTables, environment: SemaScopeEnvironment, symbol: Symbol) -> ModuleID {
@@ -521,7 +521,7 @@ sema_call_direct_target_from_registration: fn(type_delta: ^[InternerDelta], func
     ^context: sema_inference_context(caller_module_identity, caller_package_identity, generic_params, lexical_generic_params, type_none())
     result: sema_infer_validate_explicit(^type_delta, graph, ^context, type_args, span, ^diagnostics) ?? return None
     signature: sema_inference_substitute_type_bindings(graph.interner, ^type_delta, function.signature, result.substitutions)
-    SemaCallDirectTarget{symbol: function.symbol.copy(), signature: signature, type_args: result.type_args, generic_params: generic_params, generic_substitutions: result.substitutions, generic_evidence: result.evidence}
+    SemaCallDirectTarget{symbol: function.symbol.copy(), signature: signature, type_args: result.type_args.copy(), generic_params: generic_params, generic_substitutions: result.substitutions.copy(), generic_evidence: result.evidence.copy()}
 }
 
 // `signature` is the registered function's signature as the caller
@@ -542,7 +542,7 @@ sema_call_method_candidate_from_registration: fn(type_delta: ^[InternerDelta], s
     ^context: sema_inference_context(caller_module_identity, caller_package_identity, generic_params, lexical_generic_params, type_none())
     result: sema_infer_validate_explicit(^type_delta, graph, ^context, type_args, span, ^diagnostics) ?? return None
     substituted: sema_inference_substitute_type_bindings(graph.interner, ^type_delta, signature, result.substitutions)
-    SemaCallMethodCandidate{method: method.copy(), signature: substituted, receiver_type: receiver_type, receiver_convention: receiver_convention, receiver_offset: receiver_offset, type_args: result.type_args, generic_params: generic_params, generic_substitutions: result.substitutions, generic_evidence: result.evidence}
+    SemaCallMethodCandidate{method: method.copy(), signature: substituted, receiver_type: receiver_type, receiver_convention: receiver_convention, receiver_offset: receiver_offset, type_args: result.type_args.copy(), generic_params: generic_params, generic_substitutions: result.substitutions.copy(), generic_evidence: result.evidence.copy()}
 }
 
 sema_call_method_receiver_candidate_type: fn(type_table: Interner, type_delta: [InternerDelta], candidate: SemaCallMethodCandidate) -> TypeID {
@@ -678,6 +678,41 @@ sema_call_trait_signature_with_receiver: fn(type_table: Interner, type_delta: ^[
     }
 }
 
+// The associated types `trait_nominal` declares (`Item`): its declaration's,
+// or the row's of a compiler-owned trait.
+sema_call_trait_associated_names: fn(graph: SemaRegistrationGraph, trait_nominal: SemaRegistrationNominal) -> [String] {
+    if trait_nominal.source == {
+        .SourceAST(item) -> if item == .Trait(definition) { [loop assoc in definition.assoc_types { sema_graph_name_text(graph, assoc.name) }] } else { [String]{} }
+        .CompilerBuiltinTrait(_) -> sema_call_owned_associated_names(trait_nominal.symbol.name)
+        .ForeignHandle(_) -> [String]{}
+    }
+}
+
+// The associated types the row of compiler-owned trait `trait_name` declares
+// (`Iterator`'s `Item` and `Error`).
+sema_call_owned_associated_names: fn(trait_name: String) -> [String] {
+    owned: owned_trait(trait_name) ?? return [String]{}
+    if owned.contract == .Methods(_, associated, _) { associated.copy() } else { [String]{} }
+}
+
+// What a call through type parameter `receiver_type` binds in a signature
+// its bound declares: `Self` to the parameter, and each of the bound's
+// `associated` types (`Item`) to the parameter's projection `S.Item`. No
+// written type spells a projection (sema_type_written_projection); each
+// instance replaces it with its implementation's choice
+// (ir_instance_projections). A receiver naming no parameter projects nothing.
+sema_call_bound_receiver_names: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, receiver_type: TypeID, associated: [String]) -> {names: [String], actuals: [TypeID]} {
+    ^names: [String]{"Self"}
+    ^actuals: [TypeID]{receiver_type.copy()}
+    if sema_call_generic_receiver_name(graph.interner, type_delta, receiver_type) == .Val(parameter) {
+        loop name in associated {
+            actuals.push(types_make(graph.interner, ^type_delta, TypeView.Named{name: "{parameter}.{name}"}))
+            names.push(name.copy())
+        }
+    }
+    {names: names, actuals: actuals}
+}
+
 sema_call_trait_method_candidate_from_registration: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, trait_nominal: SemaRegistrationNominal, method: SemaRegistrationTraitMethod, receiver_type: TypeID, type_args: [TypeID], caller_module: ModuleID, generic_params: [TGenericParam], span: Span, diagnostics: ^[Diagnostic]) -> SemaCallMethodCandidate? {
     if type_args.len() > 0 {
         diagnostics.push(sema_error("E0119", span, "`{sema_graph_name_text(graph, method.declaration.name)}` is not generic", "trait method declarations do not carry independent type parameters", "remove the explicit method type arguments"))
@@ -691,10 +726,14 @@ sema_call_trait_method_candidate_from_registration: fn(type_delta: ^[InternerDel
     // trait object is failure-checked as a direct call is: a method that can
     // fail needs the call's `!`. A call on a bounded type parameter hands
     // back that parameter where the trait writes `Self`, so
-    // `fn<T: Roundable>(n: T) -> T { n.rounded(mode) }` returns a T. A trait
-    // object keeps `Self`.
+    // `fn<T: Roundable>(n: T) -> T { n.rounded(mode) }` returns a T, and
+    // each associated type the trait writes (`Item`) the parameter's
+    // projection (sema_call_bound_receiver_names). A trait object keeps `Self`.
     // copy: the trait keeps its registered signature; the candidate owns this one.
-    own: if types_view(graph.interner, type_delta, receiver_type) == .TraitObject(_) { method.signature.copy() } else { sema_inference_substitute_type(graph.interner, ^type_delta, method.signature, [String]{"Self"}, [TypeID]{receiver_type.copy()}) }
+    own: if types_view(graph.interner, type_delta, receiver_type) == .TraitObject(_) { method.signature.copy() } else {
+        bound: sema_call_bound_receiver_names(^type_delta, graph, receiver_type, sema_call_trait_associated_names(graph, trait_nominal))
+        sema_inference_substitute_type(graph.interner, ^type_delta, method.signature, bound.names, bound.actuals)
+    }
     declared_signature: sema_type_resolve_declared_with_generics(^type_delta, graph, own, caller_module, generic_params)
     signature: sema_call_trait_signature_with_receiver(graph.interner, ^type_delta, declared_signature, receiver_type)
     if type_is_none(signature) { return None }
@@ -790,7 +829,9 @@ sema_call_owned_trait_method_candidate: fn(type_delta: ^[InternerDelta], graph: 
     if builtin.id != bound { return None }
     owned: owned_trait(trait_name) ?? return None
     ^wanted: OwnedMethod?{None}
-    if owned.contract == .Methods(methods, _, _) {
+    ^associated: [String]{}
+    if owned.contract == .Methods(methods, declared_associated, _) {
+        associated = declared_associated.copy()
         loop declared in methods {
             if declared.name == method {
                 wanted = Val(declared)
@@ -810,11 +851,14 @@ sema_call_owned_trait_method_candidate: fn(type_delta: ^[InternerDelta], graph: 
     }
     // The row's return is the written one, a `T E!` included, as a registered
     // trait method's is (sema_call_trait_method_candidate_from_registration),
-    // so `source.read(n) ?? ...` takes the read's IOError.
+    // so `source.read(n) ?? ...` takes the read's IOError; its `Self` and
+    // associated types bind as that one's do (sema_call_bound_receiver_names).
+    bound_names: sema_call_bound_receiver_names(^type_delta, graph, receiver_type, associated)
     ret: if !type_is_none(if found.returns == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }) {
         returned: found.returns
         returned_id: if returned == .Val(each_type) { types_intern_syntax(graph.interner, ^type_delta, each_type) } else { type_none() }
-        Val(sema_type_resolve_declared_with_generics(^type_delta, graph, returned_id, caller_module, generic_params))
+        bound_return: sema_inference_substitute_type(graph.interner, ^type_delta, returned_id, bound_names.names, bound_names.actuals)
+        Val(sema_type_resolve_declared_with_generics(^type_delta, graph, bound_return, caller_module, generic_params))
     } else {
         None
     }
@@ -824,16 +868,17 @@ sema_call_owned_trait_method_candidate: fn(type_delta: ^[InternerDelta], graph: 
     // move: `found` is this call's own row; its parameter names become the metadata's.
     loop param in found.params.move() {
         ty_id: types_intern_syntax(graph.interner, ^type_delta, param.ty)
-        params.push(sema_type_resolve_declared_with_generics(^type_delta, graph, ty_id, caller_module, generic_params))
-        conventions.push(param.access)
-        names.push(param.name)
+        bound_param: sema_inference_substitute_type(graph.interner, ^type_delta, ty_id, bound_names.names, bound_names.actuals)
+        params.push(sema_type_resolve_declared_with_generics(^type_delta, graph, bound_param, caller_module, generic_params))
+        conventions.push(param.access.copy())
+        names.push(param.name.copy())
     }
     count: params.len()
     defaults: [loop _ in 0..<count { FunctionDefaultRef?{None} }]
     variadic: [loop _ in 0..<count { false }]
     metadata: FunctionCallMetadata{names: names, defaults: defaults, variadic: variadic, conventions: conventions}
     SemaCallMethodCandidate{
-        method: TMethodRef{symbol: symbol_builtin_method(trait_name, method) ?? return None, name: method.copy(), mangled: false, trait_owner: Val(builtin.id.move()), operator_identity: None},
+        method: TMethodRef{symbol: symbol_builtin_method(trait_name, method) ?? return None, name: method.copy(), mangled: false, trait_owner: Val(builtin.id.copy()), operator_identity: None},
         signature: types_make(graph.interner, ^type_delta, TypeView.Fn{params: [loop each_type in params.move() { 
             _tid_791: each_type
             _tid_791

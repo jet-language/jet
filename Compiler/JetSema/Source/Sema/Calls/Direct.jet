@@ -101,6 +101,8 @@ use {
         types_make,
         types_syntax,
         types_view,
+        sema_collection_is_iter,
+        sema_collection_iter_element,
         ast_view_owned,
 ]
     jet_parser.[parser_service_import]
@@ -163,7 +165,7 @@ sema_call_check_special_overflow: fn(type_delta: ^[InternerDelta], tables: ASTTa
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     line: sema_source_line_at(environment.source_segments, call.name_span) ?? 0
-    result_ty: if sema_name_is(program, check.context, call.name, "checked") { types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: lhs_value.ty}) } else { lhs_value.ty }
+    result_ty: if sema_name_is(program, check.context, call.name, "checked") { types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: lhs_value.ty.copy()}) } else { lhs_value.ty.copy() }
     value: sema_tree_node(program.registration_graph.interner, type_delta, result_ty, TExprKind.OverflowOpt{prefix: sema_name_text(program, check.context, call.name), operation: sema_call_overflow_operation_name(operation_value), line: line, lhs: lhs_value, rhs: rhs_value}, call.name_span)
     checked: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)
     SemaDirectSpecialCheck{handled: true, value: checked}
@@ -520,7 +522,7 @@ sema_call_emit_probe_type: fn(type_delta: ^[InternerDelta], tables: ASTTables, a
     if args.len() != 1 { return type_none() }
     ^probe_diagnostics: [Diagnostic]{}
     offered: sema_probe_expression(^type_delta, tables, args[0].expr, type_none(), program, environment, ^check, ^probe_diagnostics) ?? return type_none()
-    offered.ty
+    offered.ty.copy()
 }
 
 sema_call_emit_borrow_element: fn(borrows: [SemaOwnershipContextBorrow], index: Int) -> TypeID {
@@ -765,9 +767,8 @@ sema_call_ambient_print_refusal: fn(type_table: Interner, type_delta: [InternerD
     if sema_call_reflection_one_pass(type_table, type_delta, ty) {
         ^fix: "consume it with a `loop` and print each item instead"
         if types_view(type_table, type_delta, ty) == {
-            .Apply(name, _) -> {
-                leaf: sema_call_reflection_leaf_name(name)
-                if leaf == "Iter" || leaf == "ViewIter" {
+            .Apply(_, _) -> {
+                if sema_collection_is_iter(type_table, type_delta, ty) {
                     fix = "materialize it first: add `.to_list()` before printing; `.lazy()` or another Iter source enters the one-pass plane"
                 }
             }
@@ -835,7 +836,7 @@ sema_call_check_ambient_print: fn(type_delta: ^[InternerDelta], tables: ASTTable
     SemaDirectSpecialCheck{handled: true, value: Val(sema_tree_node(program.registration_graph.interner, type_delta, unit, TExprKind.InlineBlock{body: body}, call.name_span))}
 }
 
-// `jet -e CODE` runs CODE as the body of `run: fn` (JetCLI EntryFile.jet
+// `jet eval CODE` runs CODE as the body of `run: fn` (JetCLI EntryFile.jet
 // jet_cli_eval_file), and its compile request's `eval_entry` asks for the
 // value its last statement leaves: when that statement is an expression with
 // a value (any expression but an `if` without `else`), the parsed entry's
@@ -891,7 +892,7 @@ sema_eval_entry_valueless: fn(tables: ASTTables, expr: ExprNode) -> Bool {
 // `print` shows it, under `print`'s display rule (E0112).
 sema_call_check_eval_show: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if call.args.len() != 1 {
-        check.diagnostics.push(sema_error("E0104", call.name_span, "`__jet_eval_show` expects 1 argument, got {call.args.len()}", "it shows the one value the code of `jet -e` ends in", "pass the one value to show"))
+        check.diagnostics.push(sema_error("E0104", call.name_span, "`__jet_eval_show` expects 1 argument, got {call.args.len()}", "it shows the one value the code of `jet eval` ends in", "pass the one value to show"))
         return SemaDirectSpecialCheck{handled: true, value: None}
     }
     checked: sema_check_expression(^type_delta, tables, call.args[0].expr, type_none(), program, environment, ^check) ?? return SemaDirectSpecialCheck{handled: true, value: None}
@@ -921,12 +922,13 @@ sema_call_check_eval_show: fn(type_delta: ^[InternerDelta], tables: ASTTables, c
     SemaDirectSpecialCheck{handled: true, value: Val(sema_tree_node(program.registration_graph.interner, type_delta, unit, TExprKind.InlineBlock{body: [TStmt]{walk}}, span))}
 }
 
-// The item type of a value `jet -e` shows one item per line: a List's element
-// or an Iter's item; None for any other value.
+// The item type of a value `jet eval` shows one item per line: a List's element
+// or a native iterator's item (an Iter, a Stream or a ViewIter); None for any
+// other value.
 sema_call_eval_show_item: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
     if types_view(type_table, type_delta, ty) == {
         .List(element) -> element
-        .Apply(name, args) -> if name == "Iter" && args.len() == 1 { args[0] } else { type_none() }
+        .Apply(_, _) -> sema_collection_iter_element(type_table, type_delta, ty)
         .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
     }
 }
@@ -1066,7 +1068,7 @@ sema_call_check_term_progress_iter: fn(type_delta: ^[InternerDelta], tables: AST
     }
     declared: sema_call_params_from_type(program.registration_graph.interner, type_delta, target.signature) ?? return rejected
     callee: sema_call_callee_decl(program, target.symbol.id, span, ^check.diagnostics) ?? return rejected
-    made: sema_tree_node(program.registration_graph.interner, type_delta, result, TExprKind.Call{callee: callee, type_args: target.type_args, args: sema_call_core_source_arguments(^type_delta, values, declared, program, environment, check)}, span)
+    made: sema_tree_node(program.registration_graph.interner, type_delta, result, TExprKind.Call{callee: callee, type_args: target.type_args.copy(), args: sema_call_core_source_arguments(^type_delta, values, declared, program, environment, check)}, span)
     SemaDirectSpecialCheck{handled: true, value: sema_expression_call_expected(^type_delta, made, expected, program, environment, ^check)}
 }
 
@@ -1097,11 +1099,11 @@ sema_call_check_reflect_of: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     ^declared_effects: [String]{}
     function: SemaCoreRoleFunction{module_identity: target.symbol.module_identity, name: target.symbol.name.copy()}
     if !sema_call_core_function_effects(function, program, environment, check, ^declared_effects) { return None }
-    instance: sema_call_core_source_target(^type_delta, environment, program, target.symbol.module_identity, target.symbol.name, [TypeID]{checked.ty}, span, true, ^check.diagnostics) ?? return None
+    instance: sema_call_core_source_target(^type_delta, environment, program, target.symbol.module_identity, target.symbol.name, [TypeID]{checked.ty.copy()}, span, true, ^check.diagnostics) ?? return None
     result: sema_call_signature_return(program.registration_graph.interner, type_delta, instance.signature)
     if type_is_none(result) { return None }
     effects: [loop name in declared_effects { EffectRowEntry{name: name, span: span} }]
-    facts: SemaCallFacts{return_type: result, failure_carrier: TFailureCarrier.Infallible, effect_bound: Val(effects), type_args: instance.type_args, default_refs: [FunctionDefaultRef]{}}
+    facts: SemaCallFacts{return_type: result, failure_carrier: TFailureCarrier.Infallible, effect_bound: Val(effects), type_args: instance.type_args.copy(), default_refs: [FunctionDefaultRef]{}}
     if !sema_effect_record_intrinsic_fact(environment, program, check.scopes, ^check.context, SEMA_CALL_REFLECT_OF_API, span, facts, ^check.diagnostics) {
         return None
     }
@@ -1114,7 +1116,7 @@ sema_call_check_reflect_of: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     loop name in names {
         call_args.push(TCallArg{value: name, template_items: [SymbolID]{}, borrow: false, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: type_none(), box_as_trait: type_none(), label: None, spread: false})
     }
-    made: sema_tree_node(program.registration_graph.interner, type_delta, result, TExprKind.Call{callee: callee, type_args: instance.type_args, args: call_args}, span)
+    made: sema_tree_node(program.registration_graph.interner, type_delta, result, TExprKind.Call{callee: callee, type_args: instance.type_args.copy(), args: call_args}, span)
     sema_expression_call_expected(^type_delta, made, expected, program, environment, ^check)
 }
 
@@ -1283,7 +1285,7 @@ sema_call_assert_eq_hook: fn(type_delta: ^[InternerDelta], left: TExpr, right: T
     if sema_expr_distinct_facts(^type_delta, left.ty, program, environment, ^check) != None { return None }
     resolved: sema_expr_equality_resolution(^type_delta, graph, BinOp.Eq, left.ty, right.ty, span, environment, program, ^check.scopes, ^check.diagnostics) ?? return None
     if !resolved.receiver_is_left || resolved.derived { return None }
-    Val(resolved.candidate.method)
+    Val(resolved.candidate.method.copy())
 }
 
 sema_call_try_core_direct_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, call: Call, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
@@ -1308,7 +1310,7 @@ sema_call_core_direct_checked: fn(type_delta: ^[InternerDelta], tables: ASTTable
             return SemaDirectSpecialCheck{handled: false, value: None}
         }
         imported: sema_call_core_import_target(environment, program, sema_name_text(program, check.context, call.name)) ?? return SemaDirectSpecialCheck{handled: false, value: None}
-        member = imported.item ?? return SemaDirectSpecialCheck{handled: false, value: None}
+        member = imported.item.copy() ?? return SemaDirectSpecialCheck{handled: false, value: None}
     }
     module_name: sema_call_core_import_module(environment, program, sema_name_text(program, check.context, alias)) ?? return SemaDirectSpecialCheck{handled: false, value: None}
     if sema_call_core_math_exact_crossing(^type_delta, tables, module_name, member, call.args, program, environment, ^check) == .Val(crossed) {
@@ -1377,7 +1379,7 @@ priv sema_call_core_direct_dispatch: fn(type_delta: ^[InternerDelta], tables: AS
         }
         .Source(target) -> {
             place: sema_call_try_memory_place(^type_delta, tables, target, call.args, call.name_span, expected, program, environment, ^check)
-            if place.handled { return SemaDirectSpecialCheck{handled: true, value: place.value} }
+            if place.handled { return SemaDirectSpecialCheck{handled: true, value: place.value.copy()} }
             type_args_id9: [loop each_type in call.type_args { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
             math_abs: sema_call_try_core_math_abs(^type_delta, tables, module_name, member, type_args_id9, call.args, call.name_span, expected, program, environment, ^check)
             if math_abs.handled { return math_abs }
@@ -1393,7 +1395,7 @@ priv sema_call_core_direct_dispatch: fn(type_delta: ^[InternerDelta], tables: AS
             type_args_id13: [loop each_type in call.type_args { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
             compute_alias: sema_call_try_compute_alias(^type_delta, tables, module_name, member, target, type_args_id13, call.args, call.name_span, expected, program, environment, ^check)
             if compute_alias.handled {
-                return SemaDirectSpecialCheck{handled: true, value: compute_alias.value}
+                return SemaDirectSpecialCheck{handled: true, value: compute_alias.value.copy()}
             }
             check.scopes.ownership_call_depth += 1
             type_args_id14: [loop each_type in call.type_args { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
@@ -1677,10 +1679,10 @@ sema_call_inference_needs_context: fn(ast_names: NameTable, tables: ASTTables, o
         }
         .EnumLit -> {
             enum_lit_view: ast_over_expr_enum_lit(tables, own, expr)
-            type_name: enum_lit_view.type_name
+            type_name_value: enum_lit_view.type_name
             variant: enum_lit_view.variant
             args: enum_lit_view.args
-            type_name == name_empty() && variant == NAME_KW_NONE && args.len() == 0
+            type_name_value == name_empty() && variant == NAME_KW_NONE && args.len() == 0
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .Tainted | .Present | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
@@ -1711,6 +1713,24 @@ SemaCallDeferredSelector: struct {
     index: Int,
     required: TypeID,
     ref_type: TypeID,
+}
+
+// The type parameters `pattern` (a plain argument's parameter type) names
+// where `actual` (that argument's type) has the same shape, for a deferred
+// field selector's root: `root: T` against `User` names `T` as `User`, and
+// `form: ^WebFormTyped<Model>` against `WebFormTyped<Profile>` names `Model`
+// as `Profile`.
+sema_call_selector_bindings: fn(type_table: Interner, type_delta: [InternerDelta], pattern: TypeID, actual: TypeID, names: ^[String], types: ^[Type]) {
+    if types_view(type_table, type_delta, pattern) == .Named(param_name) {
+        names.push("{param_name}")
+        types.push(types_syntax(type_table, type_delta, actual))
+        return
+    }
+    if types_view(type_table, type_delta, pattern) == .Apply(head, args) && types_view(type_table, type_delta, actual) == .Apply(other_head, other_args) && head == other_head && args.len() == other_args.len() {
+        loop index in 0..<args.len() {
+            sema_call_selector_bindings(type_table, type_delta, args[index], other_args[index], ^names, ^types)
+        }
+    }
 }
 
 sema_call_collect_inference_facts: fn(type_delta: ^[InternerDelta], tables: ASTTables, params: [SemaCallParam], binding: SemaCallBinding, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaCallInferenceFacts {
@@ -1765,7 +1785,7 @@ sema_call_collect_inference_facts: fn(type_delta: ^[InternerDelta], tables: ASTT
                     value: sema_probe_expression(^type_delta, tables, args[index].expr, type_none(), program, environment, ^check, ^probe_diagnostics)
                     if value == .Val(checked) {
                         parameter_types.push(required2)
-                        argument_types.push(checked.ty)
+                        argument_types.push(checked.ty.copy())
                     } else {
                         named: sema_call_function_name_value(^type_delta, tables, args[index].expr, program, environment, ^check)
                         if !type_is_none(named) {
@@ -1812,19 +1832,16 @@ sema_call_collect_inference_facts: fn(type_delta: ^[InternerDelta], tables: ASTT
         ^subst_names: [String]{}
         ^subst_types: [Type]{}
         loop pos in 0..<parameter_types.len() {
-            if types_view(program.registration_graph.interner, type_delta, parameter_types[pos]) == .Named(param_name) {
-                subst_names.push("{param_name}")
-                subst_types.push(types_syntax(program.registration_graph.interner, type_delta, argument_types[pos]))
-            }
+            sema_call_selector_bindings(program.registration_graph.interner, type_delta, parameter_types[pos], argument_types[pos], ^subst_names, ^subst_types)
         }
         loop sel in deferred_selectors {
             subst_types_id: [loop each_type in subst_types { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) }]
-            target_ref: if subst_names.len() > 0 { sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, sel.ref_type, subst_names, subst_types_id) } else { sel.ref_type }
+            target_ref: if subst_names.len() > 0 { sema_inference_substitute_type(program.registration_graph.interner, ^type_delta, sel.ref_type, subst_names, subst_types_id) } else { sel.ref_type.copy() }
             ^probe_diagnostics: [Diagnostic]{}
             found: sema_field_ref_probe(^type_delta, tables, check.tables_own, args[sel.index].expr, target_ref, environment, program, ^check.scopes, ^check.context, ^probe_diagnostics)
             if !type_is_none(found) {
                 field_ref: found
-                parameter_types.push(sel.required)
+                parameter_types.push(sel.required.copy())
                 argument_types.push(field_ref)
             } else if failed == None {
                 failed = Val(sel.index)
@@ -1841,8 +1858,8 @@ sema_call_collect_inference_facts: fn(type_delta: ^[InternerDelta], tables: ASTT
     loop parameter in lambda_parameters { parameter_types.push(types_intern_syntax(program.registration_graph.interner, ^type_delta, parameter)) }
     loop argument in lambda_arguments { argument_types.push(types_intern_syntax(program.registration_graph.interner, ^type_delta, argument)) }
     loop row in lambda_returns {
-        parameter_types.push(row.required)
-        argument_types.push(row.value)
+        parameter_types.push(row.required.copy())
+        argument_types.push(row.value.copy())
     }
     SemaCallInferenceFacts{parameter_types: [loop each_type in parameter_types { types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, each_type)) }], argument_types: [loop each_type in argument_types { types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, each_type)) }], waiting: waiting, failed: failed, failed_expected: if failed_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }, lambda_returns: lambda_returns}
 }
@@ -1994,7 +2011,11 @@ sema_call_lambda_return_conflicts: fn(type_table: Interner, type_delta: ^[Intern
 // A lambda argument fills a failure-type parameter `E`
 // written as `fn(..) -> U E!` with the failure its body really has. The lambda
 // is probed on its own; a body that cannot fail, or one that cannot be typed
-// before the other type parameters are known, binds `E` to `Never`.
+// before the other type parameters are known, binds `E` to `Never`. A body
+// that propagates a callee whose `Err!` the failure solve has not inferred
+// yet binds `E` to `Never` too, so that callee joins this body's failure
+// union as an edge: the call hands its `E` on to this body, and the module is
+// checked again once the callee's failure is known.
 sema_call_lambda_failure_facts: fn(type_delta: ^[InternerDelta], tables: ASTTables, facts: ^SemaCallInferenceFacts, generic_params: [SemaInferenceTypeParam], params: [SemaCallParam], binding: SemaCallBinding, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
     loop index in 0..<args.len() {
         slot: if index < binding.slots.len() { binding.slots[index] } else { -1 }
@@ -2023,6 +2044,10 @@ sema_call_lambda_failure_facts: fn(type_delta: ^[InternerDelta], tables: ASTTabl
                                                 }
                                             }
                                         }
+                                    }
+                                    mark: sema_failure_obligation_mark()
+                                    loop diagnostic in probe_diagnostics {
+                                        if sema_failure_obligation_callee(diagnostic, mark) == .Val(key) { check.context.failure_union_edges.push(key) }
                                     }
                                     facts.parameter_types.push(error)
                                     facts.argument_types.push(failure)
@@ -2131,8 +2156,8 @@ sema_call_direct_checked_from_target: fn(type_delta: ^[InternerDelta], tables: A
         sema_call_lambda_failure_facts(^type_delta, tables, ^inferred_facts, target.generic_params, params, binding, source_args, program, environment, ^check)
         open_returns: sema_call_lambda_open_returns(^type_delta, tables, target.generic_params, type_none(), type_none(), inferred_facts.parameter_types, inferred_facts.argument_types, params, binding, source_args, program, environment, ^check)
         loop row in open_returns {
-            inferred_facts.parameter_types.push(row.required)
-            inferred_facts.argument_types.push(row.value)
+            inferred_facts.parameter_types.push(row.required.copy())
+            inferred_facts.argument_types.push(row.value.copy())
         }
         if target.symbol.name == "json" && sema_call_core_module_is(program, environment, check, "core.http.server", target.symbol.module_identity) {
             loop parameter in target.generic_params {
@@ -2271,8 +2296,8 @@ sema_call_direct_checked_resolved: fn(type_delta: ^[InternerDelta], tables: ASTT
         // copy: the contract check may stage this call again by name; the call keeps its written type arguments and its checked type.
         recall: SemaContractRecall{call: Call{name: call.name, name_span: call.name_span, type_args: call.type_args.copy(), args: [CallArg]{}}, result_type: result_type.copy()}
         checked_contract: sema_contract_check_call(^type_delta, tables, contract, candidate.symbol.id, Val(recall), ^lowered, slots, call.name_span, program, environment, ^check) ?? return None
-        contract_bindings = checked_contract.bindings
-        contract_nodes = checked_contract.contracts
+        contract_bindings = checked_contract.bindings.copy()
+        contract_nodes = checked_contract.contracts.copy()
     }
     callee: sema_call_callee_decl(program, candidate.symbol.id, call.name_span, ^check.diagnostics) ?? return None
     call_value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.Call{callee: callee, type_args: candidate.type_args.copy(), args: lowered}, call.name_span)

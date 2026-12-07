@@ -57,7 +57,7 @@ try:
             stat = Path(f"/proc/{child}/stat")
             if stat.exists() and stat.read_text().split(") ", 1)[1].split()[0] != "Z":
                 raise SystemExit("failed service retained descendant")
-        if not (project / ".jet/services/timeout/supervisor.error").is_file():
+        if not (project / ".jet/services/timeout/supervisor.log").is_file():
             raise SystemExit("failed service lost supervisor receipt")
         print("service=failed\nerror=E1261\nlimit=bounded\ndescendants=contained\nreceipt=startup-failed")
     else:

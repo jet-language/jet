@@ -1,7 +1,7 @@
 // The data side of a graph: value providers, operator and call nodes, and the
 // wires from them into the pins that read them.
 use {
-    jet_foundation.[NameTable, ast_name_text, ASTTables, Binding, ExprNode, Span, access_sigil, ast_expr_span, ast_expr_binary, ast_expr_call, ast_expr_field, ast_expr_ident, ast_expr_kind, ast_expr_list_lit, ast_expr_method_call, ast_expr_or_fallback, ast_expr_paren, ast_expr_place, ast_expr_try, ast_view_owned]
+    jet_foundation.[NameTable, ast_name_text, ASTTables, Binding, ExprNode, OrFallback, Span, access_sigil, ast_expr_span, ast_expr_binary, ast_expr_call, ast_expr_field, ast_expr_ident, ast_expr_kind, ast_expr_list_lit, ast_expr_method_call, ast_expr_or_fallback, ast_expr_paren, ast_expr_place, ast_expr_try, ast_view_owned]
     jet_parser.[jfmt_bin_op_spell]
     jet_semindex.[SemIndex]
 }
@@ -217,6 +217,9 @@ project_expr_node: fn(g: ^GraphBuilder, index: SemIndex, src: String, expr: Expr
         .Call -> {
             call_view: ast_expr_call(g.tables, expr)
             call: call_view.call
+            if channel_call_form(g, index, expr) == .Val(form) {
+                return Val(project_core_form(^g, index, src, form, None, call.args, call.name_span, ordinal, x, y))
+            }
             cname: ast_name_text(g.ast_names, call.name)
             node_id: "{g.graph_id}:expr:{ordinal}:call:{cname}"
             exec: placement == .Exec || call_has_effects(index, cname)
@@ -234,6 +237,9 @@ project_expr_node: fn(g: ^GraphBuilder, index: SemIndex, src: String, expr: Expr
             method: ast_name_text(g.ast_names, ast_expr_method_call(g.tables, expr).method)
             method_span: ast_expr_method_call(g.tables, expr).method_span
             args: ast_view_owned(ast_expr_method_call(g.tables, expr).args)
+            if core_method_form(g, index, receiver, ast_expr_method_call(g.tables, expr).method, ast_view_owned(ast_expr_method_call(g.tables, expr).type_args)) == .Val(form) {
+                return Val(project_core_form(^g, index, src, form, Val(receiver), args, method_span, ordinal, x, y))
+            }
             node_id: "{g.graph_id}:expr:{ordinal}:method:{method}"
             variant_like: starts_uppercase(method)
             archetype: if variant_like || method_is_pure(index, method_span) { "function_pure" } else { "function_exec" }
@@ -268,7 +274,11 @@ project_expr_node: fn(g: ^GraphBuilder, index: SemIndex, src: String, expr: Expr
         .OrFallback -> {
             or_fallback_view: ast_expr_or_fallback(g.tables, expr)
             value: or_fallback_view.value
-            project_expr_node(^g, index, src, value, ordinal, x, y, placement)
+            out: project_expr_node(^g, index, src, value, ordinal, x, y, placement) ?? return None
+            // The fallback is an inline of the value node it guards: the
+            // failure rail leaves that node and lands on this text.
+            add_inline(^g, pin_owner(g, out), ordinal * 1000 + 999, "fallback", src, fallback_span(g.tables, or_fallback_view.fallback, or_fallback_view.span))
+            Val(out)
         }
         .ListLit -> {
             items: ast_view_owned(ast_expr_list_lit(g.tables, expr).elements)
@@ -291,9 +301,32 @@ project_expr_node: fn(g: ^GraphBuilder, index: SemIndex, src: String, expr: Expr
             span: ast_expr_span(g.tables, expr)
             title: expr_title(g.tables, expr)
             add_node(^g, node_id, "expression", title, span, x, y, [String]{"expression"}, [String]{"edit_inline_expr", "source_jump"})
+            set_node_meta(^g, node_id, Val("{{\"form\":{json_str(canvas_expr_form(ast_expr_kind(g.tables, expr)))}}}"))
             add_inline(^g, node_id, ordinal, "value", src, span)
             ty: expr_type(g, index, expr)
             Val(add_pin(^g, node_id, "value", "output", ty, "", false))
         }
     }
+}
+
+// The text after `!!` (or `??`): the fallback value, block, or jump.
+fallback_span: fn(tables: ASTTables, fallback: OrFallback, whole: Span) -> Span {
+    if fallback == {
+        .Value(value) -> ast_expr_span(tables, value)
+        .Block(_, _, span) -> span
+        .Return(_, span) -> span
+        .Break(span) -> span
+        .Continue(span) -> span
+        .BreakLabel(_, span) -> span
+        .ContinueLabel(_, span) -> span
+        .Panic(name_span, _) -> Span{start: name_span.start, end: whole.end}
+    }
+}
+
+// The node a pin belongs to.
+pin_owner: fn(g: GraphBuilder, pin_id: String) -> String {
+    loop pin in g.pins {
+        if pin.id == pin_id { return "{pin.node_id}" }
+    }
+    "{pin_id}"
 }

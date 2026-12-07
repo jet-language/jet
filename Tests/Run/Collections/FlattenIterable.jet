@@ -1,0 +1,75 @@
+// `flatten()` pulls through items that are Iters themselves (a list's Iter, a
+// generator's Stream) or values with their own Iterator `next`, in order, and
+// builds no List between them: each child is reached only once the one before
+// it ends, is pulled only as far as the consumer asks, and closes when it is
+// done or when the flattened Iter is dropped early.
+Count: struct {
+    label: String,
+    n: Int,
+    limit: Int,
+
+    impl Iterator {
+        Item: Int,
+        next: fn(^self) -> Int? {
+            if self.n >= self.limit { return None }
+            self.n += 1
+            print("pull {self.label} {self.n}")
+            Val(self.n)
+        }
+    }
+
+    impl Close {
+        close: fn(^^self) -[IO]> { print("close {self.label}") }
+    }
+}
+
+Endless: struct {
+    label: String,
+    n: Int,
+
+    impl Iterator {
+        Item: Int,
+        next: fn(^self) -> Int? {
+            self.n += 1
+            print("pull {self.label} {self.n}")
+            Val(self.n)
+        }
+    }
+
+    impl Close {
+        close: fn(^^self) -[IO]> { print("close {self.label}") }
+    }
+}
+
+evens: fn(limit: Int) -> Stream<Int> {
+    ^i: 0
+    loop i < limit {
+        emit(i * 2)
+        i += 1
+    }
+}
+
+words: fn(count: Int) -> Stream<String> {
+    ^i: 0
+    loop i < count {
+        emit("w{count}.{i}")
+        i += 1
+    }
+}
+
+run: fn() {
+    // Stream children, the middle one empty.
+    print([3, 0, 2].lazy().map(fn(n) { evens(n) }).flatten().to_list())
+    // A list's own Iter as each child.
+    print([1, 2].lazy().map(fn(n) { [n, n * 10].lazy() }).flatten().to_list())
+    // String items move out of each child into the result.
+    print([2, 1].lazy().map(fn(n) { words(n) }).flatten().to_list())
+
+    // Iterator children, one empty: each closes as it ends, before the next
+    // child is made.
+    print([2, 0, 1].lazy().map(fn(n) { Count{label: "c{n}", n: 0, limit: n} }).flatten().to_list())
+
+    // An endless first child: `take` stops pulling it at three items, the
+    // second child is never made, and the first closes with the flatten.
+    print([1, 2].lazy().map(fn(n) { Endless{label: "e{n}", n: 0} }).flatten().take(3).to_list())
+}

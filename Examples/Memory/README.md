@@ -17,6 +17,7 @@ Run a lesson from the repository root, for example `jet run Examples/Memory/<Les
 - [EntityTree](EntityTree.jet)
 - [EntityWorld](EntityWorld.jet) — Slots: `Slots<T>`/`ID<T>` — a generational value store.
 - [ExpiringSecret](ExpiringSecret.jet)
+- [HandleNavigation](HandleNavigation.jet) — A relationship held as an `ID<T>` handle is followed through its store at every hop (`people[who].parent`); `get` with `?.` and `??` skips a removed entry on reads and writes, and `people[id]` stops on one.
 - [InspectMemoryReport](InspectMemoryReport.jet) — `jet inspect memory` prints the worst-case stack and heap of each entry point.
 - [IntrusiveList](IntrusiveList.jet) — Intrusive ready-queue links embedded directly in `Job` records inside `Slots<Job>`.
 - [LocalCache](LocalCache.jet)
@@ -35,6 +36,7 @@ Run a lesson from the repository root, for example `jet run Examples/Memory/<Les
 - [StreamStore](StreamStore.jet) — `mem.stream_store(dst, value)` is `dst = value` written without filling the cache.
 - [StringStorage](StringStorage.jet) — Where a String's bytes live: in the String itself up to 23 bytes, in the program image for a literal, else a range of a buffer that String alone owns; a local slice view reads its source's bytes, a slice that leaves owns a copy, and appends and prepends grow into the owner's room.
 - [TakeLastUse](TakeLastUse.jet) — Call-site moves: an unmarked argument to a take (`^^T`) parameter moves when the call is the name's last use, exactly as `name.move()` would.
+- [UncheckedBoundsScope](UncheckedBoundsScope.jet) — `#Unchecked(bounds)` inside `#Unsafe` drops the list bounds checks of its own block on O1 and O2; O0 keeps them, and an index after the block stops on every tier.
 - [ZeroCopyParser](ZeroCopyParser.jet) — A zero-copy parser and a borrowing deserializer hand back `View<U8>` tokens and fields into the caller's buffers, with no copy, raw pointer or lifetime syntax.
 
 ## Relationship Matrix

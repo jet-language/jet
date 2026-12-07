@@ -6,12 +6,18 @@ use {
     time: core.time
 }
 
+// What a timed-out stream wait reports.
+waited: fn(error: IOError) -> String {
+    if error == .TimedOut(context) { return context.cause ?? "timed out" }
+    "not a timeout: {error:Debug}"
+}
+
 run: fn() {
     listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
     typed_address: net.listener_local_socket_addr(listener) !! panic("address")
     address: net.socket_to_string(typed_address)
     server: task {
-        stream: net.tcp_accept(listener) !! return
+        ^stream: net.tcp_accept(listener) !! return
         loop {
             chunk: stream.read_bytes(65536) !! return
             if chunk.len() == 0 {
@@ -20,11 +26,13 @@ run: fn() {
             time.sleep(15ms)
         }
     }
-    client: net.tcp_connect(address) !! panic("connect")
+    ^client: net.tcp_connect(address) !! panic("connect")
     started: time.unix_ns() /% 1_000_000
-    if client.write("x".repeat(16000000), deadline: 80ms) == {
-        .Ok(_) -> { print("unexpected write") }
-        .Err(error) -> print(net.error_message(error))
+    #Deadline(80ms) {
+        if client.write("x".repeat(16000000)) == {
+            .Ok(_) -> { print("unexpected write") }
+            .Err(error) -> print(waited(error))
+        }
     }
     elapsed: time.unix_ns() /% 1_000_000 - started
     print(elapsed < 300)

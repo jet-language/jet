@@ -1,0 +1,33 @@
+use process: core.process
+
+// One authority-bound launch three ways: its plan, a run, and a spawned child
+// waited to its receipt. Each receipt carries the plan's policy digest and
+// records the authority, backend, descendants, limits and outputs the plan
+// enforced.
+run: fn() {
+    policy: Authority.from_rights(["Exec", "IO"])
+    spec: process.cmd(["sh", "-c", "printf agent"])
+        .timeout(30s)
+        .output_limit(1 << 20)
+        .under(policy)
+    plan: spec.plan() !! panic("the launch plan was refused: {err}")
+    ran: spec.run_checked() !! panic("the run failed: {err}")
+    child: spec.spawn() !! panic("the spawn failed: {err}")
+    waited: child.wait() !! panic("the spawned child's wait failed: {err}")
+    print("backend: {plan.backend}")
+    print("descendants: {plan.descendants}")
+    print("digest: {plan.policy_digest != ""}")
+    report("run", plan, ran)
+    report("spawn", plan, waited)
+}
+
+report: fn(launch: String, plan: ProcessPlan, receipt: ProcessReceipt) {
+    print("{launch} output: {receipt.output}")
+    print("{launch} policy digest: {receipt.policy_digest == plan.policy_digest}")
+    print("{launch} input digest: {receipt.input_digest == plan.input_digest}")
+    print("{launch} authority: {receipt.authority == plan.authority}")
+    print("{launch} backend: {receipt.backend == plan.backend}")
+    print("{launch} descendants: {receipt.descendants == plan.descendants}")
+    print("{launch} limits: {receipt.limits == plan.limits}")
+    print("{launch} outputs: {receipt.outputs[0] == plan.outputs[0] && receipt.outputs[1] == plan.outputs[1]}")
+}

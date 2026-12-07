@@ -123,7 +123,7 @@ JetCLIManifest: struct {
     // `build: { fast: Build{ optimize: O2 } }`: each profile's fields that
     // name a build-option row (JET_BUILD_OPTIONS), as written.
     profiles: [JetCLIBuildProfile],
-    // `policy: { build_options: { optimize: O2, bounds: .Forbid } }`: build
+    // `policy: { build_options: { optimize: O2, backtrace: .Forbid } }`: build
     // option pins and forbids enforced by this package's policy.
     option_policies: [BuildOptionPolicyRule]{[BuildOptionPolicyRule]{}},
 }
@@ -147,12 +147,14 @@ JetCLIMemberRef: struct {
 }
 
 // One `outputs` row: its key, its kind (`Executable`, `Library`), its
-// `entry:` and its `name:` (`artifact`, the name a Library's files carry).
+// `entry:`, its `name:` (`artifact`, the name a Library's files carry) and
+// the foreign projections its `bindings:` list names.
 JetCLIOutputFact: struct {
     name: String,
     kind: String,
     entry: String?,
     artifact: String?,
+    bindings: [String],
 }
 
 JetCLIWorkspaceMember: struct {
@@ -293,6 +295,27 @@ jet_cli_output_field: fn(tokens: [Token], tables: TokenTables, open: Int, close:
     None
 }
 
+// The names `field: [c, "python"]` lists inside one output body: its
+// identifiers and strings, in order; empty when the body has no such list.
+jet_cli_output_list: fn(tokens: [Token], tables: TokenTables, open: Int, close: Int, field: String) -> [String] {
+    ^names: [String]{}
+    loop index in open + 1..<close {
+        if tokens[index].kind != TOKEN_IDENT || token_decoded(tables, tokens[index]) != field || index + 2 >= close || tokens[index + 1].kind != TOKEN_COLON || tokens[index + 2].kind != TOKEN_LBRACKET {
+            skip
+        }
+        list_close: jet_cli_matching_close(tokens, index + 2)
+        if list_close < 0 { return names }
+        loop item in index + 3..<list_close {
+            token: tokens[item]
+            if token.kind == TOKEN_IDENT || jet_cli_is_manifest_string(token.kind) {
+                names.push(token_decoded(tables, token))
+            }
+        }
+        return names
+    }
+    names
+}
+
 // `outputs: { app: .Executable{ entry: app.run }, lib: .Library{} }`.
 jet_cli_outputs: fn(tokens: [Token], tables: TokenTables, open: Int, close: Int) -> [JetCLIOutputFact] {
     ^outputs: [JetCLIOutputFact]{}
@@ -312,15 +335,17 @@ jet_cli_outputs: fn(tokens: [Token], tables: TokenTables, open: Int, close: Int)
         kind: token_decoded(tables, tokens[kind_index])
         ^entry: String?{None}
         ^artifact: String?{None}
+        ^bindings: [String]{}
         index = kind_index + 1
         if index < close && tokens[index].kind == TOKEN_LBRACE {
             body_close: jet_cli_matching_close(tokens, index)
             if body_close < 0 { break }
             entry = jet_cli_output_field(tokens, tables, index, body_close, "entry")
             artifact = jet_cli_output_field(tokens, tables, index, body_close, "name")
+            bindings = jet_cli_output_list(tokens, tables, index, body_close, "bindings")
             index = body_close + 1
         }
-        outputs.push(JetCLIOutputFact{name: name, kind: kind, entry: entry, artifact: artifact})
+        outputs.push(JetCLIOutputFact{name: name, kind: kind, entry: entry, artifact: artifact, bindings: bindings})
     }
     outputs
 }
@@ -367,7 +392,7 @@ jet_cli_build_profiles: fn(tokens: [Token], tables: TokenTables, open: Int, clos
                         }
                         kind == TOKEN_IDENT -> {
                             path: jet_cli_manifest_path(tokens, tables, at, list_close)
-                            items.push(path.text)
+                            items.push(path.text.copy())
                             strings = false
                             at = path.end
                             skip
@@ -423,7 +448,7 @@ jet_cli_build_profiles: fn(tokens: [Token], tables: TokenTables, open: Int, clos
     profiles
 }
 
-// `policy: { build_options: { optimize: O2, bounds: .Forbid } }`: build-option
+// `policy: { build_options: { optimize: O2, backtrace: .Forbid } }`: build-option
 // pins and forbids declared in a package manifest or inline package block.
 jet_cli_policy_build_options: fn(tokens: [Token], tables: TokenTables, open: Int, close: Int, origin: String) -> [BuildOptionPolicyRule] {
     ^rules: [BuildOptionPolicyRule]{}
@@ -806,7 +831,7 @@ jet_cli_output_entry_file: fn(root: String, output: JetCLIOutputFact) -[FS]> Jet
         ^found: [String]{}
         loop file in files {
             declared: jet_cli_top_level_function_lines(file.source, parts[0]).len()
-            loop _index in 0..<declared { found.push(file.path) }
+            loop _index in 0..<declared { found.push(file.path.copy()) }
         }
         if found.len() != 1 { return None }
         return Val(JetCLIEntry{path: found[0].copy(), callable: Val(parts[0].copy())})
@@ -843,7 +868,7 @@ jet_cli_resolve_run_entry: fn(root: String, manifest: JetCLIManifest?, _notices:
     facts: manifest.copy() ?? return JetCLIStockEntry.Absent
     ^compatible: [String]{}
     loop output in facts.outputs {
-        if jet_cli_runnable_kind(output.kind) { compatible.push(output.name) }
+        if jet_cli_runnable_kind(output.kind) { compatible.push(output.name.copy()) }
     }
     if compatible.len() == 0 { return JetCLIStockEntry.Absent }
     compatible.sort()
@@ -905,7 +930,7 @@ jet_cli_package_run_member: fn(root: String) -[FS]> String? {
         if jet_cli_file_name(file.relative_path) == JET_CLI_PACKAGE_FILE { skip }
         if !jet_cli_source_may_declare_run(file.source) { skip }
         parsed: jet_cli_parsed_program(file.source) ?? skip
-        if jet_cli_function_count(parsed.names, parsed.program, "run") > 0 { return Val(file.path) }
+        if jet_cli_function_count(parsed.names, parsed.program, "run") > 0 { return Val(file.path.copy()) }
     }
     None
 }
@@ -1273,7 +1298,7 @@ jet_cli_workspace_members: fn(root: String, index_path: String, command: String,
     ^paths: [String]{}
     loop member in refs {
         if !member.find {
-            paths.push(member.path)
+            paths.push(member.path.copy())
             skip
         }
         found: jet_cli_find_member_dirs(root, member.path) ?? return JetCLIWorkspacePlan.Refused{plan: jet_cli_entry_not_ported(command, "workspace whose `find` directory is missing", color)}
@@ -1298,7 +1323,7 @@ jet_cli_workspace_members: fn(root: String, index_path: String, command: String,
             }
         }
         seen.push(canonical)
-        members.push(JetCLIWorkspaceMember{name: manifest.name, path: path})
+        members.push(JetCLIWorkspaceMember{name: manifest.name.copy(), path: path})
     }
     JetCLIWorkspacePlan.Members{members: members}
 }
@@ -1327,7 +1352,7 @@ jet_cli_find_package_root: fn(start: String, color: Bool) -[FS, Env]> JetCLIRoot
             if found == .Val(root) { return JetCLIRootFound.Root{path: root} }
             JetCLIRootFound.Absent
         }
-        .Err(error) -> JetCLIRootFound.Refused{plan: JetCLIPlan.Diagnostics{file: JET_CLI_PACKAGE_FILE, source: "", report: error.diagnostic, color: color, notice: ""}}
+        .Err(error) -> JetCLIRootFound.Refused{plan: JetCLIPlan.Diagnostics{file: JET_CLI_PACKAGE_FILE, source: "", report: error.diagnostic.copy(), color: color, notice: ""}}
     }
 }
 
@@ -1434,7 +1459,7 @@ jet_cli_resolve_bare_entry: fn(command: String, cwd: String, member_flag: String
                 }
             }
             ^names: [String]{}
-            loop member in members_plan { names.push(member.name) }
+            loop member in members_plan { names.push(member.name.copy()) }
             return JetCLIEntryFound.Refused{plan: jet_cli_fail("E2104", "no workspace member named `{want}`", jet_cli_why("E2104"), "pick one of: {names.join(", ")}", color, JET_DRIVER_EXIT_USAGE)}
         }
         if runnable.len() == 1 {
@@ -1547,7 +1572,7 @@ jet_cli_workspace_fan_out_members: fn(dir: String, command: String, argv: [Strin
     ^runnable: [JetCLIWorkspaceMember]{}
     if jet_cli_workspace_runnable(root, members, command, use_override, color, ^notices) == {
         .Refused(refusal) -> return JetCLIWorkspaceTest.Refused{plan: refusal}
-        .Found(scanned) -> runnable = scanned.members
+        .Found(scanned) -> runnable = scanned.members.copy()
     }
     ^picks: [Int]{}
     ^picked: false
@@ -1572,7 +1597,7 @@ jet_cli_workspace_fan_out_members: fn(dir: String, command: String, argv: [Strin
     ^at: 0
     loop member in runnable {
         if !picked || picks.contains(at) {
-            names.push(member.name)
+            names.push(member.name.copy())
             directories.push(jet_cli_entry_join(root, member.path))
         }
         at += 1
@@ -1612,7 +1637,7 @@ jet_cli_resolve_directory_target: fn(command: String, raw: String, member_flag: 
     if resolved == {
         .Entry(entry) -> {
             if cli_files.is_file(entry.path) {
-                return JetCLITarget.File{path: entry.path, callable: entry.callable, notice: notices.join("")}
+                return JetCLITarget.File{path: entry.path.copy(), callable: entry.callable.copy(), notice: notices.join("")}
             }
         }
         .Refused(plan) -> return JetCLITarget.Refused{plan: jet_cli_with_notices(notices, plan)}
@@ -1631,7 +1656,7 @@ jet_cli_resolve_source_path: fn(command: String, raw: String, color: Bool, notic
     ^entry: ""
     found_entry: jet_cli_find_project_entry(root, command, color, ^written)
     if found_entry == {
-        .Entry(found) -> { entry = found.path }
+        .Entry(found) -> { entry = found.path.copy() }
         .Refused(plan) -> return JetCLITarget.Refused{plan: jet_cli_with_notices(written, plan)}
         .Absent -> entry = jet_cli_entry_join(root, JET_CLI_DEFAULT_ENTRY_FILE)
     }
@@ -1701,7 +1726,7 @@ jet_cli_project_entry_callable: fn(file: String) -[FS, Env]> String {
     facts: jet_cli_root_manifest(root) ?? return "run"
     ^notices: [String]{}
     if jet_cli_resolve_run_entry(root, Val(facts), ^notices) == .Found(entry) {
-        if entry.path == file { return entry.callable ?? "run" }
+        if entry.path == file { return entry.callable.copy() ?? "run" }
     }
     "run"
 }

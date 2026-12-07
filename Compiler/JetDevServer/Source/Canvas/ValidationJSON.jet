@@ -220,11 +220,13 @@ SimpleHelper: struct {
     returned: String,
 }
 
-// A one-line helper `name: fn(a: T, ...) -> R { return expr }` in `src`.
+// A one-expression helper `name: fn(a: T, ...) -> R { expr }` (or
+// `{ return expr }`) in `src`.
 find_simple_helper: fn(src: String, name: String) -> SimpleHelper? {
     needle: "{name}: fn("
-    start: src.index_of(needle) ?? return None
-    rest: src.slice(start + needle.len(), src.len())
+    start: ident_offset(src, needle) ?? return None
+    bytes: src.bytes()
+    rest: foundation_byte_text(bytes, start + needle.count_bytes(), bytes.len())
     params_end: rest.index_of(")") ?? return None
     ^params: [String]{}
     loop param in rest.slice(0, params_end).split(",") {
@@ -235,11 +237,35 @@ find_simple_helper: fn(src: String, name: String) -> SimpleHelper? {
     body_text: after_params.slice(body_start + 1, after_params.len())
     body_end: body_text.index_of("}}") ?? return None
     body: body_text.slice(0, body_end).trim()
-    if !body.starts_with("return ") { return None }
-    Val(SimpleHelper{params: params, returned: body.remove_prefix("return ").trim()})
+    returned: if body.starts_with("return ") { body.remove_prefix("return ").trim() } else { body.copy() }
+    if returned == "" || returned.contains("\n") { return None }
+    Val(SimpleHelper{params: params, returned: returned})
 }
 
-replace_ident: fn(expr: String, ident: String, replacement: String) -> String {
+// The byte offset of the first `needle` in `src` that does not continue an
+// identifier.
+ident_offset: fn(src: String, needle: String) -> Int? {
+    bytes: src.bytes()
+    want: needle.bytes()
+    if want.len() == 0 || want.len() > bytes.len() { return None }
+    loop at in 0..<(bytes.len() - want.len() + 1) {
+        if at > 0 && ident_byte(Int{bytes[at - 1]}, false) { skip }
+        ^same: true
+        loop k in 0..<want.len() {
+            if bytes[at + k] != want[k] {
+                same = false
+                break
+            }
+        }
+        if same { return Val(at) }
+    }
+    None
+}
+
+// `expr` with every free occurrence of a name in `params` replaced at once by
+// the argument at the same index. An argument other than a plain name or
+// literal is parenthesized so it stays one operand.
+substitute_params: fn(expr: String, params: [String], args: [String]) -> String {
     ^out: [String]{}
     bytes: expr.bytes()
     ^start: -1
@@ -256,13 +282,61 @@ replace_ident: fn(expr: String, ident: String, replacement: String) -> String {
         }
         if start >= 0 {
             word: foundation_byte_text(bytes, start, i)
-            out.push(if word == ident { replacement.copy() } else { word })
+            field: start > 0 && bytes[start - 1] == 46
+            ^replacement: word.copy()
+            if !field {
+                loop (at, param) in params {
+                    if param == word {
+                        replacement = if plain_operand(args[at]) { args[at].copy() } else { "({args[at]})" }
+                        break
+                    }
+                }
+            }
+            out.push(replacement)
             start = -1
             plain = i
         }
     }
     out.push(foundation_byte_text(bytes, plain, bytes.len()))
     out.join("").trim_end()
+}
+
+// How many times `expr` reads the free name `name`.
+ident_uses: fn(expr: String, name: String) -> Int {
+    bytes: expr.bytes()
+    ^uses: 0
+    ^start: -1
+    stop: bytes.len() + 1
+    loop i in 0..<stop {
+        byte: if i < bytes.len() { (Int{bytes[i]}) } else { 32 }
+        if ident_byte(byte, false) {
+            if start < 0 { start = i }
+            skip
+        }
+        if start >= 0 {
+            if (start == 0 || bytes[start - 1] != 46) && foundation_byte_text(bytes, start, i) == name { uses += 1 }
+            start = -1
+        }
+    }
+    uses
+}
+
+// A name, number, boolean or uninterpolated string: an argument with no
+// effect to evaluate, so evaluating it any number of times is the same.
+plain_operand: fn(arg: String) -> Bool {
+    if is_jet_ident(arg) { return true }
+    bytes: arg.bytes()
+    if bytes.len() == 0 { return false }
+    if bytes.len() >= 2 && bytes[0] == 34 && bytes[bytes.len() - 1] == 34 {
+        loop at in 1..<(bytes.len() - 1) {
+            if bytes[at] == 123 || bytes[at] == 92 || bytes[at] == 34 { return false }
+        }
+        return true
+    }
+    loop byte in bytes {
+        if !((byte >= 48 && byte <= 57) || byte == 46 || byte == 95) { return false }
+    }
+    bytes[0] >= 48 && bytes[0] <= 57
 }
 
 required_string: fn(text: String, key: String) -> String Err! {
@@ -289,7 +363,7 @@ json_field_value: fn(text: String, key: String) -> String? {
 json_string_field: fn(text: String, key: String) -> String? {
     value: json_field_value(text, key) ?? return None
     parsed: parse_json_string(value) ?? return None
-    Val(parsed.value)
+    Val(parsed.value.copy())
 }
 
 json_bool_field: fn(text: String, key: String) -> Bool? {
@@ -320,7 +394,7 @@ json_string_array: fn(text: String, key: String) -> [String] {
         rest = rest.trim_start()
         if rest.starts_with("]") { break }
         parsed: parse_json_string(rest) ?? break
-        out.push(parsed.value)
+        out.push(parsed.value.copy())
         rest = foundation_byte_text(rest.bytes(), parsed.consumed, rest.count_bytes()).trim_start()
         if rest.starts_with(",") { rest = rest.remove_prefix(",") }
     }
@@ -370,11 +444,14 @@ json_array_body: fn(text: String, key: String) -> String? {
             }
             skip
         }
-        if byte == 34 { in_string = true }
-        if byte == 91 { depth += 1 }
-        if byte == 93 {
-            depth -= 1
-            if depth == 0 { return Val(foundation_byte_text(bytes, 1, i)) }
+        if byte == {
+            34 -> in_string = true
+            91 -> depth += 1
+            93 -> {
+                depth -= 1
+                if depth == 0 { return Val(foundation_byte_text(bytes, 1, i)) }
+            }
+            else -> {}
         }
     }
     None
@@ -398,10 +475,13 @@ json_object_bodies: fn(text: String) -> [String] {
             }
             skip
         }
-        if byte == 34 { in_string = true }
-        if byte == 123 {
-            if depth == 0 { start = i + 1 }
-            depth += 1
+        if byte == {
+            34 -> in_string = true
+            123 -> {
+                if depth == 0 { start = i + 1 }
+                depth += 1
+            }
+            else -> {}
         }
         if byte == 125 && depth > 0 {
             depth -= 1

@@ -4,6 +4,9 @@
 // (MARKER_INBODY_SEPARATOR) and Prelude/Markers.jet (its marker structs) are
 // the authority; there is no second token inventory. Which words tree-sitter
 // parses as anonymous literals comes from its generated src/node-types.json.
+// The tree-sitter section also carries the name character classes, written
+// from the identifier table this compiler was built with
+// (Names/IdentifierChars.jet).
 // The targets are rewritten relative to the current directory, from the start
 // marker's line through the end marker's line. Every section renders before
 // any file is written.
@@ -11,7 +14,21 @@ use {
     cli_files: core.files
     cli_grammar_json: core.encoding.json
     jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR]
-    jet_foundation.[COMMENT_PREFIX, CORE_BARE_MARKERS, KEYWORD_NAMES, effect_vocabulary_list_view_count, foundation_json_quote]
+    jet_foundation.[
+        COMMENT_PREFIX,
+        CORE_BARE_MARKERS,
+        IDENT_CONTINUE_ASCII,
+        IDENT_CONTINUE_COUNT,
+        IDENT_CONTINUE_RANGES,
+        IDENT_START_ASCII,
+        IDENT_START_COUNT,
+        IDENT_START_RANGES,
+        KEYWORD_NAMES,
+        diagnostic_lower_hex,
+        effect_vocabulary_list_view_count,
+        foundation_json_quote,
+        ident_table_scalar,
+    ]
 }
 
 JET_CLI_GRAMMAR_SYNTAX_DIR: "Compiler/JetFoundation/Data/Syntax"
@@ -316,7 +333,7 @@ jet_cli_grammar_constants: fn(root: String) -[FS]> [JetCLIGrammarConstant] JetCL
                 known = true
             }
             if !known {
-                constants.push(JetCLIGrammarConstant{name: found.name, path: path.copy(), value: value})
+                constants.push(JetCLIGrammarConstant{name: found.name.copy(), path: path.copy(), value: value})
             }
         }
     }
@@ -606,7 +623,64 @@ jet_cli_grammar_render_tree_sitter: fn(tokens: [JetCLIGrammarToken], separator: 
         out = "{out}const {class.tree_sitter} = [{quoted.join(", ")}];\n"
     }
     out = "{out}const JET_MARKER_INBODY_SEPARATOR = {foundation_json_quote(separator)};\n"
+    start_class: jet_cli_grammar_ident_class(IDENT_START_ASCII, IDENT_START_RANGES, IDENT_START_COUNT)
+    continue_class: jet_cli_grammar_ident_class(IDENT_CONTINUE_ASCII, IDENT_CONTINUE_RANGES, IDENT_CONTINUE_COUNT)
+    out = "{out}const JET_IDENT_START = {foundation_json_quote(start_class)};\n"
+    out = "{out}const JET_IDENT_CONTINUE = {foundation_json_quote(continue_class)};\n"
     "{out}// {JET_CLI_GRAMMAR_END}\n"
+}
+
+// The body of a tree-sitter character class (regex-syntax) holding one class
+// of the identifier table: the scalars of its ASCII row, then its ranges above
+// U+007F. The table's ranges ascend but may touch or share an end scalar, so
+// touching and overlapping runs are merged and each scalar is written once.
+jet_cli_grammar_ident_class: fn(ascii: String, ranges: String, count: Int) -> String {
+    row: ascii.bytes()
+    table: ranges.bytes()
+    ^bounds: [Int]{}
+    loop at in 0..<row.len() {
+        if row[at] == (U8{49}) {
+            bounds.push(at)
+            bounds.push(at)
+        }
+    }
+    loop index in 0..<count {
+        bounds.push(ident_table_scalar(table, index * 8))
+        bounds.push(ident_table_scalar(table, index * 8 + 4))
+    }
+    ^parts: [String]{}
+    ^at: 0
+    loop at < bounds.len() {
+        lo: bounds[at]
+        ^hi: bounds[at + 1]
+        at += 2
+        loop at < bounds.len() && bounds[at] <= hi + 1 {
+            if bounds[at + 1] > hi { hi = bounds[at + 1] }
+            at += 2
+        }
+        parts.push(jet_cli_grammar_class_run(lo, hi))
+    }
+    parts.join("")
+}
+
+// One run of a character class: one scalar, two, or `lo-hi`.
+jet_cli_grammar_class_run: fn(lo: Int, hi: Int) -> String {
+    if lo == hi { return jet_cli_grammar_class_scalar(lo) }
+    if hi == lo + 1 { return "{jet_cli_grammar_class_scalar(lo)}{jet_cli_grammar_class_scalar(hi)}" }
+    "{jet_cli_grammar_class_scalar(lo)}-{jet_cli_grammar_class_scalar(hi)}"
+}
+
+// An ASCII name character as itself; any other scalar as a `\x{…}` escape,
+// which a JavaScript regex literal without the `u` flag can't hold, so the
+// grammar keeps the class as pattern text.
+jet_cli_grammar_class_scalar: fn(scalar: Int) -> String {
+    if scalar < 128 {
+        byte: checked(U8{scalar}) ?? panic("an ASCII scalar is one byte")
+        if jet_cli_grammar_is_ident_byte(byte, false) {
+            return String.from_bytes([U8]{byte}) !! panic("an ASCII byte is UTF-8")
+        }
+    }
+    [String]{"\\x{{", diagnostic_lower_hex(scalar, 2), "}}"}.join("")
 }
 
 jet_cli_grammar_render_zed: fn(tokens: [JetCLIGrammarToken], anonymous: [String]) -> String {

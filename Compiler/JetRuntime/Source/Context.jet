@@ -341,15 +341,15 @@ context_imperative_node_free: fn(node: I64) {
     if (key == CONTEXT_ENV_KEY) {
         len: sync_load(wrapping(node + I64{40}))
         cap: sync_load(wrapping(node + I64{48}))
-        data: sync_load(wrapping(node + I64{56}))
+        buf_data: sync_load(wrapping(node + I64{56}))
         ^at: I64{0}
         loop at < len {
-            row: wrapping(data + at * CONTEXT_ENV_ROW)
+            row: wrapping(buf_data + at * CONTEXT_ENV_ROW)
             jet_rt_string_drop(row)
             jet_rt_string_drop(wrapping(row + CONTEXT_ENV_ROW_VALUE))
             at += I64{1}
         }
-        if (cap > I64{0} && data != I64{0}) { jet_rt_free(data, wrapping(cap * CONTEXT_ENV_ROW), I64{8}) }
+        if (cap > I64{0} && buf_data != I64{0}) { jet_rt_free(buf_data, wrapping(cap * CONTEXT_ENV_ROW), I64{8}) }
         jet_rt_free(node, I64{64}, I64{8})
     }
 }
@@ -433,7 +433,7 @@ context_os_getcwd: fn() -> I64 {
     ^capacity: I64{512}
     loop {
         bytes: jet_rt_alloc(capacity, I64{8})
-        result: host_call(I64{79}, bytes, capacity, I64{0})
+        result: host_sys_getcwd(bytes, capacity)
         if (result > I64{0}) {
             if (rt_text_byte(bytes) == I64{47}) {
                 text: rt_text_lossy(bytes, result - I64{1})
@@ -591,11 +591,11 @@ context_env_validate_node: fn(node: I64) {
         k: row
         v: wrapping(row + CONTEXT_ENV_ROW_VALUE)
         if !logical_environment_valid_name(k) {
-            walk_panic(rt_static_text("core.sys.set: invalid environment variable name"))
+            walk_panic(rt_static_text("#Context(env:): invalid environment variable name"))
             return
         }
         if walk_has_nul(rt_text_data(v), rt_text_len(v)) {
-            walk_panic(rt_static_text("core.sys.set: invalid environment variable value"))
+            walk_panic(rt_static_text("#Context(env:): invalid environment variable value"))
             return
         }
         at += I64{1}
@@ -615,10 +615,10 @@ context_env_lookup: fn(bytes: I64, length: I64) -> I64 {
     loop at != (I64{0}) {
         if ((sync_load(wrapping(at + CONTEXT_NODE_KEY)) & CONTEXT_KEY_MASK) == CONTEXT_ENV_KEY) {
             len: sync_load(wrapping(at + I64{40}))
-            data: sync_load(wrapping(at + I64{56}))
+            buf_data: sync_load(wrapping(at + I64{56}))
             ^i: len - I64{1}
             loop i >= (I64{0}) {
-                row: wrapping(data + i * CONTEXT_ENV_ROW)
+                row: wrapping(buf_data + i * CONTEXT_ENV_ROW)
                 if (rt_text_len(row) == length && rt_text_equal_bytes(rt_text_data(row), bytes, length)) {
                     v: wrapping(row + CONTEXT_ENV_ROW_VALUE)
                     if context_env_is_tombstone(v) { return CONTEXT_ENV_UNSET }
@@ -641,10 +641,10 @@ context_env_set_imperative: fn(key: I64, value: I64) {
     if (head != I64{0} && sync_load(wrapping(head + CONTEXT_NODE_KEY)) == (CONTEXT_ENV_KEY | CONTEXT_IMPERATIVE_FLAG) && sync_load(head) == I64{1}) {
         len: sync_load(wrapping(head + I64{40}))
         cap: sync_load(wrapping(head + I64{48}))
-        ^data: sync_load(wrapping(head + I64{56}))
+        ^buf_data: sync_load(wrapping(head + I64{56}))
         ^i: I64{0}
         loop i < len {
-            row: wrapping(data + i * CONTEXT_ENV_ROW)
+            row: wrapping(buf_data + i * CONTEXT_ENV_ROW)
             if jet_rt_string_eq(row, key) {
                 slot: wrapping(row + CONTEXT_ENV_ROW_VALUE)
                 // Setting a row to its own value (a lookup's borrow) changes nothing.
@@ -659,15 +659,15 @@ context_env_set_imperative: fn(key: I64, value: I64) {
         if (len == cap) {
             grown: if (cap == I64{0}) { I64{4} } else { cap * I64{2} }
             next_data: jet_rt_alloc(wrapping(grown * CONTEXT_ENV_ROW), I64{8})
-            if (len > I64{0}) { coll_copy(data, next_data, wrapping(len * CONTEXT_ENV_ROW)) }
-            if (cap > I64{0} && data != I64{0}) {
-                jet_rt_free(data, wrapping(cap * CONTEXT_ENV_ROW), I64{8})
+            if (len > I64{0}) { coll_copy(buf_data, next_data, wrapping(len * CONTEXT_ENV_ROW)) }
+            if (cap > I64{0} && buf_data != I64{0}) {
+                jet_rt_free(buf_data, wrapping(cap * CONTEXT_ENV_ROW), I64{8})
             }
-            data = next_data
+            buf_data = next_data
             sync_store(wrapping(head + I64{48}), grown)
-            sync_store(wrapping(head + I64{56}), data)
+            sync_store(wrapping(head + I64{56}), buf_data)
         }
-        row: wrapping(data + len * CONTEXT_ENV_ROW)
+        row: wrapping(buf_data + len * CONTEXT_ENV_ROW)
         jet_rt_string_clone_into(row, key)
         context_env_value_into(wrapping(row + CONTEXT_ENV_ROW_VALUE), value)
         sync_store(wrapping(head + I64{40}), len + I64{1})

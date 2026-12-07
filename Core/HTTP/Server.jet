@@ -10,6 +10,7 @@ use {
     core.encoding.[Dyn]
     core.prelude.[SourceLocation]
     rt: jet.runtime.time
+    net_rt: jet.runtime.net
     realtime_rt: jet.runtime.rt
     sys_rt: jet.runtime.sys
     term_rt: jet.runtime.term
@@ -134,6 +135,10 @@ priv C_MAX_LINE_BYTES: 8192
 priv C_MAX_FIELDS: 100
 
 priv C_MAX_BODY_BYTES: 1048576
+
+// A request body of more bytes than this is read as the handler takes it
+// (body_pump); a smaller one is read whole before the handler runs.
+priv C_HELD_BODY_BYTES: 65536
 
 priv C_MAX_CHUNK_DIGITS: 8
 
@@ -582,13 +587,13 @@ HTTPServer: struct {
                     } else if admit(self.__state, peer) {
                         state: self.__state
                         mux: self.__mux
-                        tls: self.__tls
+                        tls_value: self.__tls
                         deadline: self.__deadline
                         // The stream reaches its task in a one-item list,
                         // as it reaches the TLS handshake.
                         handoff: Shared{[TCPStream]{stream}}
                         connection: task ^^handoff {
-                            serve_admitted(state, handoff, peer, tls, mux, deadline)
+                            serve_admitted(state, handoff, peer, tls_value, mux, deadline)
                         }
                         connection.detach()
                     } else {
@@ -666,13 +671,14 @@ HTTPServer: struct {
     // most `grace` (none by default), and shutdown waits for that report.
     shutdown: fn(self, grace: Duration{0ms}) -[Net, State.Replace]> HTTPShutdownReport HTTPError! {
         phase: server_request_stop(self, grace)
-        if phase == 0 {
-            return Ok(HTTPShutdownReport{accepted: 0, overloaded: 0, completed: 0, canceled: 0})
-        }
-        if phase == 1 {
-            // A closed channel means every worker already finished: nothing to wait for.
-            _: self.__finished.receive() !! 0
-            server_signal_done(self.__done).drop("the server holds its own finish end")
+        if phase == {
+            0 -> return Ok(HTTPShutdownReport{accepted: 0, overloaded: 0, completed: 0, canceled: 0})
+            1 -> {
+                // A closed channel means every worker already finished: nothing to wait for.
+                _: self.__finished.receive() !! 0
+                server_signal_done(self.__done).drop("the server holds its own finish end")
+            }
+            else -> {}
         }
         Ok(server_report(self))
     }
@@ -877,10 +883,10 @@ priv take_while_draining: fn(server: HTTPServer, stream: ^^TCPStream) -[Net, FS.
     if admit_refusing(server.__state, peer) {
         state: server.__state
         mux: server.__mux
-        tls: server.__tls
+        tls_value: server.__tls
         deadline: server.__deadline
         handoff: Shared{[TCPStream]{stream}}
-        refusal: task ^^handoff { serve_refusing(state, handoff, peer, tls, mux, deadline) }
+        refusal: task ^^handoff { serve_refusing(state, handoff, peer, tls_value, mux, deadline) }
         refusal.detach()
     } else { refuse(stream, server.__tls) }
 }
@@ -926,12 +932,14 @@ priv settle: fn(state: Shared<HTTPServerState>, peer: String, refusing: Bool, an
 priv refuse: fn(stream: ^^TCPStream, tls_settings: HTTPServerTLS?) -[Net, Time]> {
     plain: tls_settings == None
     if plain {
-        if stream.write_bytes(error_wire(503), deadline: Duration{ns: C_ACCEPT_POLL_NS}) == {
-            .Ok(_) -> {}
-            .Err(_) -> {}
+        #Deadline(Duration{ns: C_ACCEPT_POLL_NS}) {
+            if net_rt.tcp_write_all_bytes(stream, error_wire(503)) == {
+                .Ok(_) -> {}
+                .Err(_) -> {}
+            }
         }
     }
-    if stream.shutdown(.Both) == {
+    if net_rt.tcp_shutdown(stream, .Both) == {
         .Ok(_) -> {}
         .Err(_) -> {}
     }
@@ -1097,8 +1105,8 @@ priv server_on: fn(listener: TCPListener, mux: HTTPMux, tls_settings: HTTPServer
         __mux: mux.copy(),
         __deadline: deadline.copy(),
         __tls: tls_settings.copy(),
-        __done: pair.sender,
-        __finished: pair.receiver,
+        __done: pair.sender.copy(),
+        __finished: pair.receiver.copy(),
     }
 }
 
@@ -1139,17 +1147,17 @@ priv status_page: fn(status: Int) -> HTTPResponse { response(status, status_text
     response_body(status, payload, fields)
 }
 
-static_file: fn(path: String, content_type: String) -[FS.Read]> HTTPResponse HTTPError! {
+static_file: fn(path: String, content_type: http.HeaderValue) -[FS.Read]> HTTPResponse HTTPError! {
     bytes: file_read(path) ?? return Err(.IO{operation: "static file `{path}` could not be opened with held identity"})
     Ok(bytes_response(200, bytes, content_type))
 }
 
-static_file_range: fn(request: HTTPRequest, path: String, content_type: String) -[FS.Read]> HTTPResponse HTTPError! {
+static_file_range: fn(request: HTTPRequest, path: String, content_type: http.HeaderValue) -[FS.Read]> HTTPResponse HTTPError! {
     bytes: file_read(path) ?? return Err(.IO{operation: "static file `{path}` could not be opened with held identity"})
     spec: request.header("range") ?? return Ok(bytes_response(200, bytes, content_type))
     span: range_spec(spec, bytes.len()) ?? return Ok(response(416, "range not satisfiable"))
     ^partial: bytes_response(206, bytes.slice(span.start, span.end + 1), content_type)
-    partial.headers = http.headers_set(partial.headers, "content-range", "bytes {span.start}-{span.end}/{bytes.len()}")
+    partial.headers = http.headers_set(partial.headers, "content-range", built_value("bytes {span.start}-{span.end}/{bytes.len()}"))
     Ok(partial)
 }
 
@@ -1249,17 +1257,20 @@ priv cors_allow_origin: fn(policy: HTTPCorsPolicy, origin: String) -> String? {
 
 priv cors_apply: fn(policy: HTTPCorsPolicy, next: HTTPHandler, request: HTTPRequest) -> HTTPResponse HTTPError! {
     origin: request.header("origin") ?? return next.handle(request)!
-    allowed: cors_allow_origin(policy, origin) ?? return next.handle(request)!
+    allowed_text: cors_allow_origin(policy, origin) ?? return next.handle(request)!
+    // The policy's fields and the request's origin are text, converted once
+    // here; one that is no field value fails the request with InvalidHeader.
+    allowed: http.HeaderValue.parse(allowed_text)!
     if request.method == "OPTIONS" && request.header("access-control-request-method") != None {
         ^fields: http.headers_set(http.headers(), "vary", "origin")
         fields = http.headers_set(fields, "access-control-allow-origin", allowed)
-        fields = http.headers_set(fields, "access-control-allow-methods", policy.allow_methods)
-        fields = http.headers_set(fields, "access-control-allow-headers", policy.allow_headers)
+        fields = http.headers_set(fields, "access-control-allow-methods", http.HeaderValue.parse(policy.allow_methods)!)
+        fields = http.headers_set(fields, "access-control-allow-headers", http.HeaderValue.parse(policy.allow_headers)!)
         if policy.credentials {
             fields = http.headers_set(fields, "access-control-allow-credentials", "true")
         }
         if policy.max_age_secs > 0 {
-            fields = http.headers_set(fields, "access-control-max-age", "{policy.max_age_secs}")
+            fields = http.headers_set(fields, "access-control-max-age", http.HeaderValue.number(policy.max_age_secs))
         }
         empty: http.body_empty()
         return Ok(response_body(204, empty, fields))
@@ -1268,7 +1279,7 @@ priv cors_apply: fn(policy: HTTPCorsPolicy, next: HTTPHandler, request: HTTPRequ
     answered.headers = http.headers_set(answered.headers, "access-control-allow-origin", allowed)
     vary: answered.header("vary") ?? ""
     if vary == "" { answered.headers = http.headers_set(answered.headers, "vary", "origin") } else if !list_has_token(vary, "origin") {
-        answered.headers = http.headers_set(answered.headers, "vary", "{vary}, origin")
+        answered.headers = http.headers_set(answered.headers, "vary", http.HeaderValue.parse("{vary}, origin")!)
     }
     if policy.credentials {
         answered.headers = http.headers_set(answered.headers, "access-control-allow-credentials", "true")
@@ -1284,7 +1295,7 @@ priv request_id_apply: fn(next: HTTPHandler, request: HTTPRequest) -> HTTPRespon
     id: request.header("x-request-id") ?? ""
     ^answered: next.handle(request) !! return Err(err)
     if id != "" && answered.header("x-request-id") == None {
-        answered.headers = http.headers_set(answered.headers, "x-request-id", id)
+        answered.headers = http.headers_set(answered.headers, "x-request-id", http.HeaderValue.parse(id)!)
     }
     Ok(answered)
 }
@@ -1315,10 +1326,14 @@ priv dispatch_shielded: fn(mux: HTTPMux, request: HTTPRequest) -[Net, FS.Read, S
     reply
 }
 
+// A route's failure is answered inside every layer, so each layer gets a
+// response either way and what it adds to one (a security header, CORS, a
+// request id) survives the failure; only a layer's own failure is answered
+// outside them all.
 priv __dispatch: fn(mux: HTTPMux, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse {
     tagged: with_request_id(mux, request)
     layers: mux_layers(mux)
-    ^current: __handler(fn(routed: HTTPRequest) { select(mux, routed)! })
+    ^current: __handler(fn(routed: HTTPRequest) { Ok(select_answered(mux, routed)) })
     ^i: layers.len()
     loop i > 0 {
         i -= 1
@@ -1328,6 +1343,14 @@ priv __dispatch: fn(mux: HTTPMux, request: HTTPRequest) -[Net, FS.Read, State]> 
     if current.handle(tagged) == {
         .Ok(answered) -> answered
         .Err(error) -> mux_error_response(mux, tagged, error)
+    }
+}
+
+// The route's answer, or the response its failure gets.
+priv select_answered: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPResponse {
+    if select(mux, request) == {
+        .Ok(answered) -> answered
+        .Err(error) -> mux_error_response(mux, request, error)
     }
 }
 
@@ -1402,7 +1425,7 @@ priv mux_record_error_response: fn<E: [Display, Debug]>(mux: HTTPMux, request: H
 priv http_error_status: fn(error: HTTPError) -> Int {
     if error == {
         .BodyTooLarge(_) -> 413
-        .InvalidFraming -> 400
+        .InvalidFraming | .Decode(_) -> 400
         .UnsupportedEncoding -> 415
         .InvalidMethod | .InvalidURL | .InvalidHeader | .InvalidStatus | .BodyConsumed | .Canceled | .Resolve(_) | .Connect(_) | .TLS(_) | .Timeout(_) | .Proxy(_) | .Redirect(_) | .Protocol(_) | .IO(_) | .Policy(_) | .ResourceUnavailable(_) | .Internal(_) | .UnsupportedTarget(_) -> 500
     }
@@ -1434,7 +1457,7 @@ priv with_request_id: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPRequest {
     }
     seq: mux_next_seq(mux)
     ^out: request.copy()
-    out.headers = http.headers_set(out.headers, "x-request-id", "req-{__hex(rt.clock_mono_ns())}-{__hex(seq)}")
+    out.headers = http.headers_set(out.headers, "x-request-id", built_value("req-{__hex(rt.clock_mono_ns())}-{__hex(seq)}"))
     out
 }
 
@@ -1453,11 +1476,11 @@ priv mux_pick: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPPick {
         ^everything: [String]{}
         ^head: false
         loop route in routes {
-            if !list_contains(everything, route.method) { everything.push(route.method) }
+            if !list_contains(everything, route.method) { everything.push(route.method.copy()) }
             if route.method == "GET" && !route.websocket { head = true }
         }
         ^allowed: empty_response(204)
-        allowed.headers = http.headers_set(allowed.headers, "Allow", allow_value(everything, head))
+        allowed.headers = http.headers_set(allowed.headers, "Allow", built_value(allow_value(everything, head)))
         return HTTPPick{answer: Val(allowed), index: -1, request: request.copy(), routes: routes}
     }
     segments: path_segments(access_log_path(request.path)) ?? return HTTPPick{answer: Val(status_page(400)), index: -1, request: request.copy(), routes: routes}
@@ -1482,7 +1505,7 @@ priv mux_pick: fn(mux: HTTPMux, request: HTTPRequest) -> HTTPPick {
             return HTTPPick{answer: Val(status_page(404)), index: -1, request: request.copy(), routes: routes}
         }
         ^refused: status_page(405)
-        refused.headers = http.headers_set(refused.headers, "Allow", allow_value(matched, head))
+        refused.headers = http.headers_set(refused.headers, "Allow", built_value(allow_value(matched, head)))
         return HTTPPick{answer: Val(refused), index: -1, request: request.copy(), routes: routes}
     }
     ^routed: request.copy()
@@ -1549,7 +1572,7 @@ priv list_contains: fn(values: [String], wanted: String) -> Bool {
 // Whether a comma-separated header list names `token`, ignoring case.
 priv list_has_token: fn(list: String, token: String) -> Bool {
     loop item in comma_items(list) {
-        if http.ascii_lower(item) == token { return true }
+        if item.to_ascii_lower() == token { return true }
     }
     false
 }
@@ -1607,8 +1630,11 @@ priv route_fault: fn(raw: [U8], at: Int) -> RouteFault {
     first: Int{piece[0]}
     if first == 42 && piece.len() == 1 { return .BareCatchAll }
     if first == 42 && at == end && end < raw.len() { return .CatchAllNotLast }
-    if first == 58 { return .BadParamName }
-    if first == 42 { return .BadCatchAllName }
+    if first == {
+        58 -> return .BadParamName
+        42 -> return .BadCatchAllName
+        else -> {}
+    }
     .BadStatic(piece)
 }
 
@@ -1636,14 +1662,14 @@ priv route_parse: fn(pattern: String) -> HTTPParsedRoute {
                     return route_problem("parameter `{seg.text}` appears twice")
                 }
                 names.push(seg.text.copy())
-                segments.push(HTTPSegment.Param(seg.text))
+                segments.push(HTTPSegment.Param(seg.text.copy()))
             }
             .CatchAll -> {
                 if list_contains(names, seg.text) {
                     return route_problem("parameter `{seg.text}` appears twice")
                 }
                 names.push(seg.text.copy())
-                segments.push(HTTPSegment.CatchAll(seg.text))
+                segments.push(HTTPSegment.CatchAll(seg.text.copy()))
             }
             .Static -> {
                 text: segment_decode(seg.text.bytes()) ?? return route_problem("invalid static segment")
@@ -2266,9 +2292,10 @@ priv HTTPServed: struct {
 priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, server: Shared<HTTPServerState>?, refusing: Bool) -[Net, FS.Read, Time, State]> HTTPServed {
     budget: if deadline == .Val(limit) { limit.ns } else { C_IO_NS }
     ^wire: HTTPWire{buffer: [U8]{}, end_ns: rt.clock_mono_ns() + budget}
+    ^pump: HTTPPumpTo?{None}
     ^answered: false
     ^upgraded: false
-    if read_request(stream, ^wire, mux) == {
+    if read_request(stream, ^wire, ^pump, mux) == {
         .Ok(received) -> {
             own: server_answer(server, mux, received, refusing)
             if own == .Val(answer) {
@@ -2287,11 +2314,27 @@ priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, s
                 // connection is.
                 routed: request.copy()
                 upgrade: server_upgrade_track(server, cell)
+                // A body read as the handler takes it comes off the wire on a
+                // task of its own while the handler runs. Once the handler
+                // answers, that task stops, and what is left unread is
+                // linger_close's.
+                ^pumping: [Task<Int>]{}
+                if pump != None {
+                    pumped: HTTPPump{stream: stream.copy(), wire: wire, to: replace(^pump, None)}
+                    pumping.push(task ^^pumped { body_pump(pumped) })
+                }
                 handling: task { dispatch_shielded(mux, routed) }
                 ^failed: false
                 reply: handling.join() !! {
                     failed = true
                     mux_record_error_response(mux, request, 500, err)
+                }
+                loop running in pumping {
+                    running.cancel()
+                    if running.join() == {
+                        .Ok(_) -> {}
+                        .Err(_) -> {}
+                    }
                 }
                 server_upgrade_untrack(server, upgrade)
                 upgraded = http.cell_upgraded(cell)
@@ -2337,7 +2380,7 @@ priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, s
         // Past the drain, the socket closes at once.
         if drain_ended(server) {
             socket: plain.guard_read()
-            if socket.value.shutdown(.Both) == {
+            if net_rt.tcp_shutdown(socket.value, .Both) == {
                 .Ok(_) -> {}
                 .Err(_) -> {}
             }
@@ -2358,7 +2401,7 @@ priv serve_connection: fn(stream: HTTPConn, mux: HTTPMux, deadline: Duration?, s
 // The connection's count is given back before it lingers, so neither the
 // drain nor the per-peer limit waits on a client slow to end its side.
 priv linger_close: fn(plain: TCPStream) -[Net, Time.Wait]> {
-    if plain.shutdown(.Write) == {
+    if net_rt.tcp_shutdown(plain, .Write) == {
         .Ok(_) -> {
             end_ns: rt.clock_mono_ns() + C_LINGER_NS
             ^dropped: [U8]{}
@@ -2366,7 +2409,10 @@ priv linger_close: fn(plain: TCPStream) -[Net, Time.Wait]> {
             loop read < C_LINGER_BYTES {
                 remaining: end_ns - rt.clock_mono_ns()
                 if remaining <= 0 { break }
-                count: plain.read_into(^dropped, C_READ_BYTES, deadline: Duration{ns: remaining}) !! break
+                ^count: 0
+                #Deadline(Duration{ns: remaining}) {
+                    count = net_rt.tcp_read_into(plain, ^dropped, C_READ_BYTES) !! break
+                }
                 if count == 0 { break }
                 read += count
                 dropped.clear()
@@ -2374,7 +2420,7 @@ priv linger_close: fn(plain: TCPStream) -[Net, Time.Wait]> {
         }
         .Err(_) -> {}
     }
-    if plain.shutdown(.Both) == {
+    if net_rt.tcp_shutdown(plain, .Both) == {
         .Ok(_) -> {}
         .Err(_) -> {}
     }
@@ -2406,10 +2452,14 @@ priv __send: fn(stream: HTTPConn, bytes: [U8], end_ns: Int) -[Net, Time.Wait, St
     }
     if stream.tcp == .Val(plain) {
         socket: plain.guard_read()
-        return if socket.value.write_bytes(bytes, deadline: Duration{ns: remaining}) == {
-            .Ok(_) -> true
-            .Err(_) -> false
+        ^sent: false
+        #Deadline(Duration{ns: remaining}) {
+            sent = if net_rt.tcp_write_all_bytes(socket.value, bytes) == {
+                .Ok(_) -> true
+                .Err(_) -> false
+            }
         }
+        return sent
     }
     false
 }
@@ -2432,9 +2482,12 @@ priv wire_fill: fn(stream: HTTPConn, wire: ^HTTPWire) -[Net, Time.Wait, State.Re
     }
     if stream.tcp == .Val(plain) {
         socket: plain.guard_read()
-        count: socket.value.read_into(^wire.buffer, C_READ_BYTES, deadline: Duration{ns: remaining}) !! {
-            if accept_timed_out(err) { return Err(.Reply(408)) }
-            return Ok(false)
+        ^count: 0
+        #Deadline(Duration{ns: remaining}) {
+            count = net_rt.tcp_read_into(socket.value, ^wire.buffer, C_READ_BYTES) !! {
+                if accept_timed_out(err) { return Err(.Reply(408)) }
+                return Ok(false)
+            }
         }
         return Ok(count > 0)
     }
@@ -2479,12 +2532,14 @@ priv forbidden_trailer: fn(lower: String) -> Bool {
 priv field_line: fn(raw: [U8]) -> Header? {
     text: String.from_bytes(raw) !! return None
     field: head_syntax.parse_field_line(text) ?? return None
-    Val(Header{name: field.name, value: field.value})
+    Val(Header{name: field.name.copy(), value: field.value.copy()})
 }
 
 // One request off the wire. When a route of `mux` admits requests by their
-// head (`mux_admit`), the head is checked before the body is read.
-priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS.Read, Time, State]> HTTPRequest HTTPFault! {
+// head (`mux_admit`), the head is checked before the body is read. A body
+// past C_HELD_BODY_BYTES is left on the wire, and `pump` names where its
+// bytes go (body_pump).
+priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, pump: ^HTTPPumpTo?, mux: HTTPMux) -[Net, FS.Read, Time, State]> HTTPRequest HTTPFault! {
     ^split: http.find_double_crlf(wire.buffer)
     loop split < 0 {
         if wire.buffer.len() > C_MAX_HEAD_BYTES { return Err(.Reply(431)) }
@@ -2520,7 +2575,7 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS
     if !parsed.fields_ok { return Err(.Reply(400)) }
     ^fields: http.headers()
     loop field in parsed.headers {
-        fields.fields.push(Header{name: field.name, value: field.value})
+        fields.fields.push(Header{name: field.name.copy(), value: field.value.copy()})
     }
     hosts: http.headers_all(fields, "host")
     if hosts.len() > 1 || (http11 && hosts.len() == 0) { return Err(.Reply(400)) }
@@ -2530,7 +2585,7 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS
     if codings.len() > 0 && lengths.len() > 0 { return Err(.Reply(400)) }
     ^chunked: false
     if codings.len() == 1 {
-        if !http11 || http.ascii_lower(codings[0]) != "chunked" { return Err(.Reply(400)) }
+        if !http11 || codings[0].to_ascii_lower() != "chunked" { return Err(.Reply(400)) }
         chunked = true
     }
     ^length: 0
@@ -2561,21 +2616,21 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS
             return Err(.Refuse(wire_bytes))
         }
         limit = admitted.admit.max_body
-        spool_cell = admitted.cell
+        spool_cell = admitted.cell.copy()
     }
     if length > limit { return Err(.Reply(413)) }
     if http.headers_get(fields, "content-encoding") != None { return Err(.Reply(415)) }
     ^declared: [String]{}
     loop value in http.headers_all(fields, "trailer") {
         loop name in comma_items(value) {
-            lower: http.ascii_lower(name)
+            lower: name.to_ascii_lower()
             if !http.valid_header_name(name) || forbidden_trailer(lower) { return Err(.Reply(400)) }
             declared.push(lower)
         }
     }
     if declared.len() > 0 && !chunked { return Err(.Reply(400)) }
     if http.headers_get(fields, "expect") == .Val(expect) {
-        if !http11 || http.ascii_lower(expect) != "100-continue" { return Err(.Reply(417)) }
+        if !http11 || expect.to_ascii_lower() != "100-continue" { return Err(.Reply(417)) }
         if !__send(stream, "HTTP/1.1 100 Continue\r\n\r\n".bytes(), wire.end_ns) {
             return Err(.Drop)
         }
@@ -2617,12 +2672,19 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS
             }
         }
     }
+    // A request that asks to upgrade keeps its body whole: the upgraded
+    // protocol takes the connection over.
+    if !chunked && length > C_HELD_BODY_BYTES && http.headers_get(fields, "upgrade") == None {
+        sent: http.body_sent(length)
+        pump = Val(HTTPPumpTo{sender: sent.sender.copy(), start: split, length: length})
+        return Ok(http.server_request(method, target, sent.body, fields))
+    }
     ^content: [U8]{}
     ^trailers: Headers?{None}
     if chunked {
         decoded: read_chunked(stream, ^wire, split, declared, limit, None) !! return Err(err)
-        content = decoded.body
-        trailers = Val(decoded.trailers)
+        content = decoded.body.copy()
+        trailers = Val(decoded.trailers.copy())
     } else if length > 0 {
         wire_need(stream, ^wire, split + length) !! return Err(err)
         content = wire.buffer.slice(split, split + length)
@@ -2643,10 +2705,60 @@ priv read_request: fn(stream: HTTPConn, wire: ^HTTPWire, mux: HTTPMux) -[Net, FS
 priv spool_read: fn(stream: HTTPConn, wire: ^HTTPWire, start: Int, length: Int, chunked: Bool, declared: [String], limit: Int, to: HTTPSpoolTo) -[Net, FS.Read, Time.Wait, State.Replace]> Headers? HTTPFault! {
     if chunked {
         decoded: read_chunked(stream, ^wire, start, declared, limit, Val(to)) !! return Err(err)
-        return Ok(Val(decoded.trailers))
+        return Ok(Val(decoded.trailers.copy()))
     }
     _: spool_pass(stream, ^wire, start, length, to) !! return Err(err)
     Ok(None)
+}
+
+// Where a request body read as the handler takes it goes, and where it
+// starts in the wire (read_request).
+priv HTTPPumpTo: struct {
+    sender: http.HTTPBodySender,
+    start: Int,
+    length: Int,
+}
+
+// What the task that reads such a body owns (body_pump). The sending end
+// moves in, so the body ends when that task does.
+priv HTTPPump: struct {
+    stream: HTTPConn,
+    wire: HTTPWire,
+    to: HTTPPumpTo?,
+}
+
+// A request body of `length` bytes from `start` in the wire, sent on as it
+// arrives while the handler runs: the count sent. A body that ends short is
+// InvalidFraming to the handler's read, and one still arriving when the
+// connection's budget runs out a Timeout; a handler that takes no more
+// stops it.
+priv body_pump: fn(pumped: ^^HTTPPump) -[Net, Time.Wait, State.Replace]> Int {
+    ^own: pumped
+    to: replace(^own.to, None) ?? return 0
+    ^at: to.start
+    ^sent: 0
+    loop sent < to.length {
+        have: own.wire.buffer.len()
+        if have > at {
+            end: if have - at > to.length - sent { at + to.length - sent } else { have }
+            piece: own.wire.buffer.slice(at, end)
+            sent += end - at
+            own.wire.buffer.clear()
+            at = 0
+            if !http.body_send(to.sender, piece) { return sent }
+            skip
+        }
+        more: wire_fill(own.stream, ^own.wire) !! {
+            failure: if err == .Reply(408) { HTTPError.Timeout{phase: "request body"} } else { HTTPError.InvalidFraming }
+            http.body_send_failure(to.sender, failure)
+            return sent
+        }
+        if !more {
+            http.body_send_failure(to.sender, HTTPError.InvalidFraming)
+            return sent
+        }
+    }
+    sent
 }
 
 // Whether a route of `mux` admits requests by their head.
@@ -2727,7 +2839,7 @@ priv read_chunked: fn(stream: HTTPConn, wire: ^HTTPWire, start: Int, declared: [
         line_end: wire_line(stream, ^wire, at) !! return Err(err)
         if line_end == at { break }
         field: field_line(wire.buffer.slice(at, line_end)) ?? return Err(.Reply(400))
-        if !list_contains(declared, http.ascii_lower(field.name)) { return Err(.Reply(400)) }
+        if !list_contains(declared, field.name.to_ascii_lower()) { return Err(.Reply(400)) }
         if trailers.fields.len() >= C_MAX_FIELDS { return Err(.Reply(431)) }
         trailers.fields.push(field)
         at = line_end + 2
@@ -2801,19 +2913,19 @@ priv response_wire: fn(method: String, reply: HTTPResponse) -[Net, Time, State]>
     no_body: (status >= 100 && status < 200) || status == 204 || status == 304
     ^skipped: [String]{"content-length", "transfer-encoding", "trailer", "connection"}
     loop value in http.headers_all(reply.headers, "connection") {
-        loop name in comma_items(value) { skipped.push(http.ascii_lower(name)) }
+        loop name in comma_items(value) { skipped.push(name.to_ascii_lower()) }
     }
     trailer_fields: reply.__trailers.copy() ?? http.headers()
     ^trailer_names: [String]{}
     ^trailer_lowers: [String]{}
     loop field in trailer_fields.fields {
-        lower: http.ascii_lower(field.name)
+        lower: field.name.to_ascii_lower()
         if !http.client_header_name(field.name) || !http.client_header_value(field.value) || forbidden_trailer(lower) {
             return Err(.InvalidHeader)
         }
         if !list_contains(trailer_lowers, lower) {
             trailer_lowers.push(lower)
-            trailer_names.push(field.name)
+            trailer_names.push(field.name.copy())
         }
     }
     if trailer_names.len() > 0 && (no_body || status == 205) { return Err(.InvalidFraming) }
@@ -2823,7 +2935,7 @@ priv response_wire: fn(method: String, reply: HTTPResponse) -[Net, Time, State]>
     push_text(^out, "HTTP/1.1 {status} {http.reason_phrase(status)}\r\n")
     if http.headers_get(reply.headers, "date") == None { push_text(^out, "Date: {imf_now()}\r\n") }
     loop field in reply.headers.fields {
-        if list_contains(skipped, http.ascii_lower(field.name)) { skip }
+        if list_contains(skipped, field.name.to_ascii_lower()) { skip }
         push_text(^out, "{field.name}: {field.value}\r\n")
     }
     if chunked {
@@ -2884,11 +2996,16 @@ priv file_read: fn(path: String) -[FS.Read]> [U8]? {
     Val(bytes)
 }
 
-priv bytes_response: fn(status: Int, bytes: [U8], content_type: String) -> HTTPResponse {
+priv bytes_response: fn(status: Int, bytes: [U8], content_type: http.HeaderValue) -> HTTPResponse {
     payload: http.body_bytes(bytes)
     fields: http.headers_set(http.headers(), "content-type", content_type)
     response_body(status, payload, fields)
 }
+
+// A field value this module built only from decimal and hex digits, checked
+// method tokens, HTTP dates and the media types of core.net.mime's extension
+// table, so it holds no control byte and needs no check.
+priv built_value: fn(text: String) -> http.HeaderValue { http.HeaderValue{__text: text.copy()} }
 
 // `bytes=a-b`, `bytes=a-` or `bytes=-n` against `length` bytes; one range.
 priv range_spec: fn(spec: String, length: Int) -> HTTPRange? {
@@ -2915,29 +3032,18 @@ priv range_spec: fn(spec: String, length: Int) -> HTTPRange? {
     Val(HTTPRange{start: first, end: last})
 }
 
-priv mime: fn(path: String) -> String {
+// The content type of the file at `path`, from core.net.mime's extension
+// table; a text type is served as UTF-8, and an extension the table lacks
+// is `application/octet-stream`.
+priv mime: fn(path: String) -> http.HeaderValue {
     raw: path.bytes()
     ^dot: raw.len() - 1
     loop dot >= 0 && raw[dot] != (U8{46}) && raw[dot] != (U8{47}) { dot -= 1 }
     if dot < 0 || raw[dot] != (U8{46}) { return "application/octet-stream" }
-    extension: http.ascii_lower(String.from_bytes(raw.slice(dot + 1, raw.len())) !! panic("core.http.server.mime: Core-built text is not UTF-8: {err:Debug}"))
-    if extension == "css" { return "text/css; charset=utf-8" }
-    if extension == "html" || extension == "htm" { return "text/html; charset=utf-8" }
-    if extension == "js" || extension == "mjs" { return "text/javascript; charset=utf-8" }
-    if extension == "txt" { return "text/plain; charset=utf-8" }
-    if extension == "gif" { return "image/gif" }
-    if extension == "jpeg" || extension == "jpg" { return "image/jpeg" }
-    if extension == "json" { return "application/json" }
-    if extension == "png" { return "image/png" }
-    if extension == "svg" { return "image/svg+xml" }
-    if extension == "webp" { return "image/webp" }
-    if extension == "ico" { return "image/x-icon" }
-    if extension == "woff2" { return "font/woff2" }
-    if extension == "woff" { return "font/woff" }
-    if extension == "ttf" { return "font/ttf" }
-    if extension == "otf" { return "font/otf" }
-    if extension == "wasm" { return "application/wasm" }
-    "application/octet-stream"
+    extension: String.from_bytes(raw.slice(dot + 1, raw.len())) !! panic("core.http.server.mime: Core-built text is not UTF-8: {err:Debug}")
+    essence: core.net.mime.from_extension(extension) ?? return "application/octet-stream"
+    if essence.starts_with("text/") { return built_value("{essence}; charset=utf-8") }
+    built_value(essence)
 }
 
 // ---- Hashed names ----
@@ -2949,9 +3055,6 @@ priv mime: fn(path: String) -> String {
 // name is not found and the new bytes have a new one. `static_hashed` gives
 // the name a page links to (core.web's `assets` root does this for every
 // page it serves).
-
-// A year, never revalidated: a hashed name names its bytes.
-priv C_STATIC_IMMUTABLE: "public, max-age=31536000, immutable"
 
 // The hex digits of the SHA-256 of a file's bytes that its hashed name holds.
 priv C_STATIC_HASH_DIGITS: 16
@@ -3004,7 +3107,8 @@ priv static_hashed_serve: fn(mount: HTTPStaticMount, relative: String) -[FS.Read
     bytes: core.files.read_bytes(target.path) !! return status_page(404)
     if static_hash(bytes) != hash { return status_page(404) }
     ^fields: http.headers_set(http.headers(), "content-type", mime(target.path))
-    fields = http.headers_set(fields, "cache-control", C_STATIC_IMMUTABLE)
+    // A year, never revalidated: a hashed name names its bytes.
+    fields = http.headers_set(fields, "cache-control", "public, max-age=31536000, immutable")
     response_body(200, http.body_bytes(bytes), fields)
 }
 
@@ -3013,8 +3117,11 @@ priv static_hashed_serve: fn(mount: HTTPStaticMount, relative: String) -[FS.Read
 priv static_target: fn(mount: HTTPStaticMount, relative: String) -[FS.Read]> HTTPStaticFile? {
     ^current: trim_trailing_slashes(mount.root)
     loop segment in relative.split("/").to_list() {
-        if segment == "" { skip }
-        if segment == "." || segment == ".." { return None }
+        if segment == {
+            "" -> skip
+            "." | ".." -> return None
+            else -> {}
+        }
         if http.index_byte_str(segment, 92) >= 0 || http.index_byte_str(segment, 0) >= 0 {
             return None
         }
@@ -3055,8 +3162,8 @@ priv static_serve: fn(mount: HTTPStaticMount, request: HTTPRequest) -[FS.Read]> 
     modified: imf_date(seconds)
     ^fields: http.headers_set(http.headers(), "content-type", mime(target.path))
     fields = http.headers_set(fields, "accept-ranges", "bytes")
-    fields = http.headers_set(fields, "etag", etag)
-    fields = http.headers_set(fields, "last-modified", modified)
+    fields = http.headers_set(fields, "etag", built_value(etag))
+    fields = http.headers_set(fields, "last-modified", built_value(modified))
     ^fresh: false
     if request.header("if-none-match") == .Val(tags) { fresh = etag_matches(tags, etag) } else if request.header("if-modified-since") == .Val(since) {
         fresh = since == modified
@@ -3077,13 +3184,13 @@ priv static_serve: fn(mount: HTTPStaticMount, request: HTTPRequest) -[FS.Read]> 
 priv range_response: fn(bytes: [U8], spec: String, fields: Headers) -> HTTPResponse {
     total: bytes.len()
     picked: range_spec(spec, total) ?? return range_unsatisfiable(total, fields)
-    ranged: http.headers_set(fields, "content-range", "bytes {picked.start}-{picked.end}/{total}")
+    ranged: http.headers_set(fields, "content-range", built_value("bytes {picked.start}-{picked.end}/{total}"))
     payload: http.body_bytes(bytes.slice(picked.start, picked.end + 1))
     response_body(206, payload, ranged)
 }
 
 priv range_unsatisfiable: fn(total: Int, fields: Headers) -> HTTPResponse {
-    unsatisfied: http.headers_set(fields, "content-range", "bytes */{total}")
+    unsatisfied: http.headers_set(fields, "content-range", built_value("bytes */{total}"))
     empty: http.body_empty()
     response_body(416, empty, unsatisfied)
 }

@@ -1,93 +1,68 @@
-// SPDX-License-Identifier: Apache-2.0
-// Translated from Mbed TLS 3.6.7 (library/constant_time.c, library/constant_time_impl.h); Copyright The Mbed TLS Contributors; see LICENSE-mbedtls and NOTICE-mbedtls beside this file.
-// Private Core source part: constant-time selection, comparison and copying.
+// Private Core source part: branch-free selection, comparison and copying
+// for code that handles secrets.
+// Jet-original: specified by this file and Docs/Spec/Reference/constant-time.md (Core's constant-time code).
 //
-// A port of mbedtls 3.6.7's constant_time.c and the portable branches of
-// constant_time_impl.h. A condition is a CtCond whose mask has every bit set
-// (true) or none (false); every operation here runs the same instructions and
-// touches the same memory whatever the secret values, so the choice is made
-// with masks, never with a branch. The word primitives under it are Bignum's
-// (ct_bool, ct_lt, ct_mask, ct_select). Lengths and offsets are Int; the ones
-// a caller passes as secrets (an unpadding's payload offset, a MAC's position)
-// go through U64 masks like every other secret.
+// Written for Jet from first principles. The word-level identities are the
+// standard two's-complement ones (H. S. Warren, "Hacker's Delight", 2nd ed.,
+// sections 2-12 and 2-13): x | -x has its top bit set exactly when x is not
+// zero, and the borrow out of x - y is the top bit of
+// (~x & y) | (~(x ^ y) & (x - y)).
 //
-// Every secret here is `#Secret`, whose `timing: .Fixed` makes the checker
-// refuse a branch, an index, a division or a stop that depends on it, and the
-// build validate the emitted code the same way. The `#Scrub(Secret)` forms
-// (cond_is_true, memcmp, memcmp_partial, error_if, error_if_else_0) are where
-// the outcome of a finished computation becomes public.
+// A condition is a CtCond whose mask is all ones (true) or all zeros
+// (false). Every function here executes the same instructions and touches
+// the same addresses whatever the secret values are: choices are made by
+// and-ing with masks, loops run over public bounds, and every candidate
+// position is read. Secret operands are `#Secret`, whose fixed-timing rule
+// makes the checker refuse a branch, an index, a division or a stop that
+// depends on them. The `#Scrub(Secret)` functions (cond_is_true, error_if,
+// memcmp) are the points where a finished computation's verdict becomes
+// public.
 use {
     core
-    bn: __core_crypto_bignum
 }
 
-/// A secret condition: all ones when true, zero when false
-/// (mbedtls_ct_condition_t). A condition carries the tags of the values it
-/// is built from; the operations take its secret operands `#Secret`.
+/// A secret truth value: `mask` is all ones when true and zero when false.
 CtCond: struct {
     mask: U64,
 }
 
-/// The true condition.
+/// The condition that always holds.
 ct_true: fn() -> CtCond { CtCond{mask: ~U64{0}} }
 
-/// The false condition.
+/// The condition that never holds.
 ct_false: fn() -> CtCond { CtCond{mask: U64{0}} }
 
-/// True when x is not zero (mbedtls_ct_bool).
-cond_of: fn(x: #Secret U64) -> CtCond { CtCond{mask: bn.ct_mask(bn.ct_bool(x))} }
+/// All ones when the low bit of `bit` (0 or 1) is set, else zero.
+spread_bit: fn(bit: #Secret U64) -> U64 { wrapping(U64{0} - bit) }
 
-/// True when x is not zero, for a non-negative Int.
-cond_of_int: fn(x: Int) -> CtCond { cond_of(U64{x}) }
+/// True when x is not zero.
+cond_of: fn(x: #Secret U64) -> CtCond {
+    CtCond{mask: spread_bit((x | wrapping(U64{0} - x)) >> 63)}
+}
 
-/// The public truth of a condition's mask: for the end of a computation, once
-/// its outcome may be revealed.
+/// Whether a finished computation's condition holds, published.
 #Scrub(Secret) cond_is_true: fn(mask: #Secret U64) -> Bool { mask != U64{0} }
-
-/// The public 0 or 1 of a condition's mask, computed without a branch: for
-/// a verdict a caller reads as a number.
-#Scrub(Secret) cond_bit: fn(mask: #Secret U64) -> U8 { low_byte(mask) & U8{1} }
 
 /// x != y.
 uint_ne: fn(x: #Secret U64, y: #Secret U64) -> CtCond { cond_of(x ~ y) }
 
 /// x == y.
-uint_eq: fn(x: #Secret U64, y: #Secret U64) -> CtCond { bool_not(uint_ne(x, y)) }
+uint_eq: fn(x: #Secret U64, y: #Secret U64) -> CtCond { bool_not(cond_of(x ~ y)) }
 
-/// x < y.
+/// x < y, unsigned: the borrow out of x - y.
 uint_lt: fn(x: #Secret U64, y: #Secret U64) -> CtCond {
-    CtCond{mask: bn.ct_mask(bn.ct_lt(x, y))}
+    borrow: ((~x & y) | (~(x ~ y) & wrapping(x - y))) >> 63
+    CtCond{mask: spread_bit(borrow)}
 }
 
-/// x > y.
+/// x > y, unsigned.
 uint_gt: fn(x: #Secret U64, y: #Secret U64) -> CtCond { uint_lt(x: y, y: x) }
 
-/// x >= y.
+/// x >= y, unsigned.
 uint_ge: fn(x: #Secret U64, y: #Secret U64) -> CtCond { bool_not(uint_lt(x, y)) }
 
-/// x <= y.
-uint_le: fn(x: #Secret U64, y: #Secret U64) -> CtCond { bool_not(uint_gt(x, y)) }
-
-/// x == y for non-negative Int sizes.
-size_eq: fn(x: Int, y: Int) -> CtCond { uint_eq(U64{x}, U64{y}) }
-
-/// x != y for non-negative Int sizes.
+/// x != y for non-negative Int lengths.
 size_ne: fn(x: Int, y: Int) -> CtCond { uint_ne(U64{x}, U64{y}) }
-
-/// x < y for non-negative Int sizes.
-size_lt: fn(x: Int, y: Int) -> CtCond { uint_lt(U64{x}, U64{y}) }
-
-/// x > y for non-negative Int sizes.
-size_gt: fn(x: Int, y: Int) -> CtCond { uint_gt(U64{x}, U64{y}) }
-
-/// x >= y for non-negative Int sizes.
-size_ge: fn(x: Int, y: Int) -> CtCond { uint_ge(U64{x}, U64{y}) }
-
-/// x <= y for non-negative Int sizes.
-size_le: fn(x: Int, y: Int) -> CtCond { uint_le(U64{x}, U64{y}) }
-
-/// x xor y.
-bool_ne: fn(x: CtCond, y: CtCond) -> CtCond { CtCond{mask: x.mask ~ y.mask} }
 
 /// x and y.
 bool_and: fn(x: CtCond, y: CtCond) -> CtCond { CtCond{mask: x.mask & y.mask} }
@@ -98,199 +73,180 @@ bool_or: fn(x: CtCond, y: CtCond) -> CtCond { CtCond{mask: x.mask | y.mask} }
 /// Not x.
 bool_not: fn(x: CtCond) -> CtCond { CtCond{mask: ~x.mask} }
 
-/// if1 when c is true, else if0 (mbedtls_ct_if and its size, uint and
-/// mpi_uint forms).
-select: fn(c: CtCond, if1: #Secret U64, if0: #Secret U64) -> U64 {
-    if1 & c.mask | if0 &~ c.mask
+/// a when c holds, else b.
+select: fn(c: CtCond, a: #Secret U64, b: #Secret U64) -> U64 {
+    b ~ ((a ~ b) & c.mask)
 }
 
-/// if1 when c is true, else zero.
-if_else_0: fn(c: CtCond, if1: #Secret U64) -> U64 { if1 & c.mask }
+/// a when c holds, else zero.
+if_else_0: fn(c: CtCond, a: #Secret U64) -> U64 { a & c.mask }
 
-/// if1 when c is true, else if0, for conditions.
-bool_if: fn(c: CtCond, if1: CtCond, if0: CtCond) -> CtCond {
-    CtCond{mask: select(c, if1.mask, if0.mask)}
-}
+/// The low byte of a mask, for byte-wide selections.
+byte_mask: fn(mask: U64) -> U8 { wrapping(U8{mask}) }
 
-/// if1 when c is true, else false.
-bool_if_else_0: fn(c: CtCond, if1: CtCond) -> CtCond { CtCond{mask: if_else_0(c, if1.mask)} }
-
-/// The low byte of a word, for a secret mask a byte operation uses (a total
-/// helper: a typed narrowing takes an untagged word).
-low_byte: fn(x: U64) -> U8 { wrapping(U8{x}) }
-
-/// if1 when c is true, else if0, for a byte.
-byte_if: fn(c: CtCond, if1: #Secret U8, if0: #Secret U8) -> U8 {
-    m: low_byte(c.mask)
-    if1 & m | if0 &~ m
-}
-
-/// A byte as a word, for a secret byte a word operation uses (a total helper:
-/// a typed widening takes an untagged byte).
-byte_word: fn(x: U8) -> U64 { U64{x} }
-
-/// t when low <= c <= high, else zero (mbedtls_ct_uchar_in_range_if).
+/// t when low <= c <= high, else zero. Both differences are taken in 64 bits,
+/// where a value below zero has every bit from 8 up set.
 uchar_in_range_if: fn(low: U8, high: U8, c: #Secret U8, t: #Secret U8) -> U8 {
-    co: byte_word(c)
-    // All ones from bit 8 up when the subtraction borrows.
-    low_mask: wrapping(co - U64{low}) >> 8
-    high_mask: wrapping(U64{high} - co) >> 8
-    low_byte(~(low_mask | high_mask)) & t
+    wide: U64{c}
+    below: wrapping(wide - U64{low}) >> 8
+    above: wrapping(U64{high} - wide) >> 8
+    byte_mask(spread_bit(((below | above) & U64{1}) ~ U64{1})) & t
 }
 
-/// if1 when the mask is all ones, else if0, for mbedtls-style error codes
-/// (mbedtls_ct_error_if): the code is the published outcome.
-#Scrub(Secret) error_if: fn(mask: #Secret U64, if1: Int, if0: Int) -> Int {
-    if cond_is_true(mask) { if1 } else { if0 }
+/// a when the mask is all ones, else b: a finished verdict chooses between
+/// two public codes.
+#Scrub(Secret) error_if: fn(mask: #Secret U64, a: Int, b: Int) -> Int {
+    if cond_is_true(mask) { a } else { b }
 }
 
-/// if1 when the mask is all ones, else zero, for an mbedtls-style error code,
-/// published like error_if.
-#Scrub(Secret) error_if_else_0: fn(mask: #Secret U64, if1: Int) -> Int {
-    if cond_is_true(mask) { if1 } else { 0 }
-}
-
-/// Zero buf[off..<off+len] when c is true; leave it when false.
+/// Clear buf[off..<off+len] when c holds; leave it otherwise.
 zeroize_if: fn(c: CtCond, buf: ^[#Secret U8], off: Int, len: Int) {
-    keep: low_byte(~c.mask)
+    keep: byte_mask(~c.mask)
     loop i in off..<(off + len) { buf[i] = buf[i] & keep }
 }
 
-/// Shift buf[start..<start+total] left by the secret `offset` (at most total)
-/// and zero the vacated tail, touching every byte the same way whatever the
-/// offset: total passes, each a whole-window one-byte shift that the first
-/// total - offset passes discard.
+/// Move buf[start+offset..<start+total] to buf[start..] and zero the last
+/// `offset` bytes, for a secret offset no larger than total. The window is
+/// rotated one byte at a time, `total` times; a pass applies only while fewer
+/// than `offset` passes have run, so every pass reads and writes every byte.
 memmove_left: fn(buf: ^[#Secret U8], start: Int, total: Int, offset: #Secret U64) {
     if total == 0 {
         return
     }
-    last: start + total - 1
-    kept: wrapping(wrapping(U64{total}) - offset)
-    loop i in 0..<total {
-        no_op: uint_gt(kept, wrapping(U64{i}))
-        loop n in start..<last {
-            current: buf[n]
-            following: buf[n + 1]
-            buf[n] = byte_if(no_op, current, following)
+    end: start + total
+    loop pass in 0..<total {
+        apply: byte_mask(uint_lt(U64{pass}, offset).mask)
+        loop i in start..<end {
+            next: if i + 1 < end { buf[i + 1] } else { U8{0} }
+            buf[i] = buf[i] ~ ((buf[i] ~ next) & apply)
         }
-        buf[last] = byte_if(no_op, buf[last], U8{0})
     }
 }
 
-/// dest[doff..<doff+len] = src[soff..<soff+len] when c is true; unchanged
-/// otherwise (mbedtls_ct_memcpy_if with a NULL src2).
+/// dest[doff..<doff+len] = src[soff..<soff+len] when c holds; unchanged
+/// otherwise.
 memcpy_if: fn(c: CtCond, dest: ^[#Secret U8], doff: Int, src: [#Secret U8], soff: Int, len: Int) {
-    m: low_byte(c.mask)
-    nm: ~m
-    loop i in 0..<len { dest[doff + i] = src[soff + i] & m | dest[doff + i] & nm }
+    m: byte_mask(c.mask)
+    loop i in 0..<len {
+        d: dest[doff + i]
+        dest[doff + i] = d ~ ((src[soff + i] ~ d) & m)
+    }
 }
 
-/// dest[doff..<doff+len] = c ? src1[off1..] : src2[off2..], len bytes
-/// (mbedtls_ct_memcpy_if with both sources).
-memcpy_if_else: fn(c: CtCond, dest: ^[#Secret U8], doff: Int, src1: [#Secret U8], off1: Int, src2: [#Secret U8], off2: Int, len: Int) {
-    m: low_byte(c.mask)
-    nm: ~m
-    loop i in 0..<len { dest[doff + i] = src1[off1 + i] & m | src2[off2 + i] & nm }
+/// dest[doff..<doff+len] = a[aoff..] when c holds, else b[boff..].
+memcpy_if_else: fn(c: CtCond, dest: ^[#Secret U8], doff: Int, a: [#Secret U8], aoff: Int, b: [#Secret U8], boff: Int, len: Int) {
+    m: byte_mask(c.mask)
+    loop i in 0..<len {
+        y: b[boff + i]
+        dest[doff + i] = y ~ ((a[aoff + i] ~ y) & m)
+    }
 }
 
-/// dest[doff..<doff+len] = src[soff+offset..], for a secret offset (a word,
-/// compared under masks only) in offset_min..offset_max: every candidate
-/// offset is read (mbedtls_ct_memcpy_offset).
+/// dest[doff..<doff+len] = src[soff+offset..<soff+offset+len] for a secret
+/// offset in offset_min...offset_max: every candidate window is read and the
+/// matching one kept.
 memcpy_offset: fn(dest: ^[#Secret U8], doff: Int, src: [#Secret U8], soff: Int, offset: #Secret U64, offset_min: Int, offset_max: Int, len: Int) {
-    loop v in offset_min..offset_max {
-        memcpy_if(uint_eq(U64{v}, offset), ^dest, doff, src, soff + v, len)
+    loop candidate in offset_min..offset_max {
+        memcpy_if(uint_eq(U64{candidate}, offset), ^dest, doff, src, soff + candidate, len)
     }
 }
 
 /// True when a[aoff..<aoff+n] and b[boff..<boff+n] differ; every byte is
-/// read and the outcome stays secret (the mask form of mbedtls_ct_memcmp).
+/// read and the result stays secret.
 mem_ne: fn(a: [#Secret U8], aoff: Int, b: [#Secret U8], boff: Int, n: Int) -> CtCond {
-    ^diff: U64{0}
-    loop i in 0..<n { diff |= U64{a[aoff + i] ~ b[boff + i]} }
-    cond_of(diff)
+    ^acc: U8{0}
+    loop i in 0..<n { acc |= a[aoff + i] ~ b[boff + i] }
+    cond_of(U64{acc})
 }
 
-/// Zero when a[aoff..<aoff+n] equals b[boff..<boff+n], else one; every byte
-/// is read and only the outcome is published (mbedtls_ct_memcmp).
+/// 0 when a[aoff..<aoff+n] equals b[boff..<boff+n], else 1; every byte is
+/// read and only the verdict is published.
 #Scrub(Secret) memcmp: fn(a: [#Secret U8], aoff: Int, b: [#Secret U8], boff: Int, n: Int) -> Int {
-    Int{cond_bit(mem_ne(a, aoff, b, boff, n).mask)}
+    Int{verdict_bit(mem_ne(a, aoff, b, boff, n).mask)}
 }
 
-/// mbedtls_ct_memcmp over a[0..<n] and b[0..<n], ignoring the first
-/// skip_head and last skip_tail bytes, with every byte read: zero when equal,
-/// else one, and only the outcome published.
-#Scrub(Secret) memcmp_partial: fn(a: [#Secret U8], b: [#Secret U8], n: Int, skip_head: Int, skip_tail: Int) -> Int {
-    valid_end: n - skip_tail
-    ^diff: U64{0}
-    loop i in 0..<n {
-        d: U64{a[i] ~ b[i]}
-        valid: bool_and(size_ge(i, skip_head), size_lt(i, valid_end))
-        diff |= if_else_0(valid, d)
-    }
-    Int{cond_bit(cond_of(diff).mask)}
-}
+/// The published 0 or 1 of a finished condition, computed without a branch.
+#Scrub(Secret) verdict_bit: fn(mask: #Secret U64) -> U8 { wrapping(U8{mask}) & U8{1} }
 
-/// Entry x of a table packed 1 << per_log entries to a word (entry i in
-/// bits (64 >> per_log) * (i %% per) of word i >> per_log), for a secret x
-/// below the table's entry count: every word is read and the entry picked
-/// with masks, so no address or branch depends on x. The S-box lookups of
-/// the table-driven ciphers (DES, ARIA, Camellia) run through it; per_log is
-/// 3 for byte entries and 1 for 32-bit ones.
+/// Entry x of a packed table for a secret x: entry i sits in bits
+/// width * (i % per) of word i / per, where per = 1 << per_log entries share
+/// a 64-bit word and width = 64 >> per_log. Every word and every lane is
+/// read and the wanted one kept by mask, so neither an address nor a branch
+/// depends on x. The S-box lookups of the table-driven block ciphers use it
+/// with byte (per_log 3) and 32-bit (per_log 1) entries.
 table_entry: fn(packed: [U64], per_log: Int, x: #Secret U64) -> U64 {
     per: 1 << per_log
     width: 64 >> per_log
-    hi: x >> per_log
+    word_index: x >> per_log
     ^word: U64{0}
-    // All ones when the index matches: the xor is small, so subtracting one
-    // borrows into bit 63 only from zero.
-    loop i in 0..<packed.len() { word |= packed[i] & wrapping(U64{0} - (wrapping((wrapping(U64{i}) ~ hi) - U64{1}) >> 63)) }
-    lo: x & wrapping(U64{per - 1})
-    entry_bits: wrapping((U64{1} << width) - U64{1})
+    loop i in 0..<packed.len() {
+        word |= if_else_0(uint_eq(U64{i}, word_index), packed[i])
+    }
+    lane: x & U64{per - 1}
+    lane_bits: if width == 64 { ~U64{0} } else { (U64{1} << width) - U64{1} }
     ^out: U64{0}
     loop k in 0..<per {
-        hit: wrapping(U64{0} - (wrapping((wrapping(U64{k}) ~ lo) - U64{1}) >> 63))
-        out |= (word >> (width * k)) & entry_bits & hit
+        out |= if_else_0(uint_eq(U64{k}, lane), (word >> (width * k)) & lane_bits)
     }
     out
 }
 
-#Test("Conditions, comparisons and selections agree with their plain forms at the word edges") {
-    big: ~U64{0}
-    assert(!cond_is_true(cond_of(U64{0}).mask))
-    assert(cond_is_true(cond_of(U64{4}).mask))
-    assert(cond_is_true(cond_of(big).mask))
-    // A mask with every bit set picks one code whole, never a mix of the two.
-    assert(error_if(cond_of(U64{4}).mask, -0x4100, -0x4400) == -0x4100)
-    assert(cond_is_true(uint_lt(U64{1}, big).mask))
-    assert(!cond_is_true(uint_lt(big, U64{1}).mask))
-    assert(cond_is_true(uint_ge(U64{6}, U64{6}).mask))
-    assert(cond_is_true(uint_gt(U64{256}, U64{138}).mask))
+#Test("Masks, comparisons and selections match the plain operators at the word edges") {
+    top: ~U64{0}
+    edges: [U64]{U64{0}, U64{1}, U64{2}, U64{0x7FFFFFFFFFFFFFFF}, U64{0x8000000000000000}, top - U64{1}, top}
+    loop x in edges {
+        assert(cond_is_true(cond_of(x).mask) == (x != U64{0}))
+        loop y in edges {
+            assert(cond_is_true(uint_lt(x, y).mask) == (x < y))
+            assert(cond_is_true(uint_gt(x, y).mask) == (x > y))
+            assert(cond_is_true(uint_ge(x, y).mask) == (x >= y))
+            assert(cond_is_true(uint_eq(x, y).mask) == (x == y))
+            assert(cond_is_true(uint_ne(x, y).mask) == (x != y))
+        }
+    }
+    // A mask is all ones or all zeros, so a selection never mixes its inputs.
+    assert(cond_of(U64{4}).mask == top)
     assert(select(ct_true(), U64{7}, U64{9}) == U64{7})
     assert(select(ct_false(), U64{7}, U64{9}) == U64{9})
-    assert(error_if(ct_true().mask, -0x4100, -0x4400) == -0x4100)
-    assert(error_if_else_0(ct_false().mask, -0x4100) == 0)
+    assert(if_else_0(ct_false(), U64{7}) == U64{0})
+    assert(error_if(ct_true().mask, -1, -2) == -1)
+    assert(error_if(ct_false().mask, -1, -2) == -2)
+    assert(cond_is_true(size_ne(3, 4).mask))
+    assert(!cond_is_true(bool_and(ct_true(), ct_false()).mask))
+    assert(cond_is_true(bool_or(ct_true(), ct_false()).mask))
 }
 
-#Test("The helper uchar_in_range_if gives t inside the range and zero outside it") {
-    assert(uchar_in_range_if(U8{65}, U8{90}, U8{70}, U8{100}) == U8{100})
+#Test("A byte range check keeps t inside the closed range and gives zero outside") {
+    assert(uchar_in_range_if(U8{65}, U8{90}, U8{65}, U8{100}) == U8{100})
+    assert(uchar_in_range_if(U8{65}, U8{90}, U8{90}, U8{100}) == U8{100})
     assert(uchar_in_range_if(U8{65}, U8{90}, U8{91}, U8{100}) == U8{0})
     assert(uchar_in_range_if(U8{65}, U8{90}, U8{64}, U8{100}) == U8{0})
     assert(uchar_in_range_if(U8{0}, U8{255}, U8{255}, U8{255}) == U8{255})
 }
 
-#Test("The memory operations move, copy, zero and compare as their plain forms do") {
+#Test("Moves, copies, clears and compares give the plain results") {
     ^buf: [U8]{1, 2, 3, 4, 5}
-    memmove_left(buf, 0, 5, U64{2})
+    memmove_left(^buf, 0, 5, U64{2})
     assert(memcmp(buf, 0, [U8]{3, 4, 5, 0, 0}, 0, 5) == 0)
+    ^whole: [U8]{1, 2, 3}
+    memmove_left(^whole, 0, 3, U64{0})
+    assert(memcmp(whole, 0, [U8]{1, 2, 3}, 0, 3) == 0)
+    memmove_left(^whole, 0, 3, U64{3})
+    assert(memcmp(whole, 0, [U8]{0, 0, 0}, 0, 3) == 0)
     ^dst: [U8]{0, 0}
-    memcpy_offset(dst, 0, [U8]{9, 8, 7, 6}, 0, U64{1}, 0, 2, 2)
+    memcpy_offset(^dst, 0, [U8]{9, 8, 7, 6}, 0, U64{1}, 0, 2, 2)
     assert(memcmp(dst, 0, [U8]{8, 7}, 0, 2) == 0)
-    zeroize_if(ct_true(), dst, 0, 2)
+    memcpy_if(ct_false(), ^dst, 0, [U8]{1, 1}, 0, 2)
+    assert(memcmp(dst, 0, [U8]{8, 7}, 0, 2) == 0)
+    memcpy_if_else(ct_false(), ^dst, 0, [U8]{1, 1}, 0, [U8]{5, 6}, 0, 2)
+    assert(memcmp(dst, 0, [U8]{5, 6}, 0, 2) == 0)
+    zeroize_if(ct_true(), ^dst, 0, 2)
     assert(memcmp(dst, 0, [U8]{0, 0}, 0, 2) == 0)
-    assert(memcmp([U8]{1, 2, 3}, 0, [U8]{1, 2, 3}, 0, 3) == 0)
-    assert(memcmp([U8]{1, 2, 3}, 0, [U8]{1, 2, 4}, 0, 3) != 0)
-    assert(memcmp_partial([U8]{1, 2, 3}, [U8]{9, 2, 3}, 3, 1, 0) == 0)
-    // A packed lookup reads each entry, bytes and 32-bit words alike.
+    assert(memcmp([U8]{1, 2, 3}, 0, [U8]{1, 2, 4}, 0, 3) == 1)
+    assert(!cond_is_true(mem_ne([U8]{0, 1, 2}, 1, [U8]{1, 2}, 0, 2).mask))
+}
+
+#Test("A packed table lookup returns each byte and 32-bit entry") {
     bytes: [U64]{0x0706050403020100, 0xFFFEFDFCFBFAF9F8}
     loop i in 0..<16 {
         want: if i < 8 { i } else { 240 + i }

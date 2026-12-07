@@ -1,0 +1,132 @@
+// The grammar arm of the json grammar pair (Tools/Perf/GrammarPair.jet):
+// the pair's corpus of one JSON document per line read N times through
+// `json.parse`, the JSON grammar of Core/Encoding/Syntax/JSON.jet.
+// Hand/main.jet runs the hand-written Parser it replaced, and both print the
+// same digest.
+use {
+    core.encoding.[Dyn]
+    json: core.encoding.json
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+read_doc: fn(text: String) -> Dyn? {
+    value: json.parse(text) !! return None
+    Val(value)
+}
+
+// copy: Hand/main.jet `corpus_docs`, `read_all`, `root_sum`, `mix`, `spell`,
+// `spell_text`, `digest` and `run`.
+// One document per line.
+corpus_docs: fn(text: String) -> [String] {
+    ^docs: [String]{}
+    loop line in text.split("\n") {
+        if line != "" { docs.push(line) }
+    }
+    docs
+}
+
+read_all: fn(docs: [String]) -> [Dyn?] {
+    ^out: [Dyn?]{}
+    loop doc in docs { out.push(read_doc(doc)) }
+    out
+}
+
+// The members of each tree's root: each pass sums them, so no tree is
+// dead work.
+root_sum: fn(rows: [Dyn?]) -> Int {
+    ^sum: 0
+    loop row in rows {
+        if row == .Val(tree) {
+            sum += if tree == {
+                .Array(items) -> 1 + items.len()
+                .Object(entries) -> 1 + entries.len()
+                .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) -> 1
+            }
+        }
+    }
+    sum
+}
+
+// A polynomial hash of bytes, folded into `hash`, with a separator so that
+// adjacent byte runs cannot trade bytes.
+mix: fn(hash: Int, bytes: [U8]) -> Int {
+    ^h: hash
+    loop b in bytes { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+// One canonical spelling of a tree: `n`, `t`, `f`, `s<len>:<text>`,
+// `#<lexeme>` for a number, `[...]` and `{<key>:<value>...}` with each
+// key spelled as a string.
+spell: fn(out: ^[U8], tree: Dyn) {
+    if tree == {
+        .Null -> out.push(U8{110})
+        .Bool(b) -> out.push(if b { U8{116} } else { U8{102} })
+        .Number(lexeme) -> {
+            out.push(U8{35})
+            loop b in lexeme.bytes() { out.push(b) }
+        }
+        .Bytes(lexeme) -> {
+            out.push(U8{35})
+            loop b in lexeme { out.push(b) }
+        }
+        .Text(text) -> spell_text(^out, text)
+        .Array(items) -> {
+            out.push(U8{91})
+            loop item in items { spell(^out, item) }
+            out.push(U8{93})
+        }
+        .Object(entries) -> {
+            out.push(U8{123})
+            loop entry in entries {
+                spell_text(^out, entry.key)
+                out.push(U8{58})
+                spell(^out, entry.value)
+            }
+            out.push(U8{125})
+        }
+        .Int(_) | .Float(_) | .DateTime(_) -> panic("a JSON read made a {tree:Debug}")
+    }
+}
+
+spell_text: fn(out: ^[U8], text: String) {
+    out.push(U8{115})
+    loop b in "{text.count_bytes()}:".bytes() { out.push(b) }
+    loop b in text.bytes() { out.push(b) }
+}
+
+digest: fn(rows: [Dyn?]) -> String {
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        tree: row.copy() ?? {
+            refused += 1
+            hash = mix(hash, "refused".bytes())
+            skip
+        }
+        ^out: [U8]{}
+        spell(^out, tree)
+        hash = mix(hash, out)
+    }
+    "docs {rows.len()} refused {refused} hash {hash}"
+}
+
+// The digest is taken once, so the timed work is the reading.
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    docs: corpus_docs(text)
+    first: read_all(docs)
+    per_pass: root_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += root_sum(read_all(docs))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

@@ -1,0 +1,81 @@
+// The stock build profile names have one home: JET_BUILD_STOCK_PROFILES,
+// beside JET_BUILD_OPTIONS in Registry/BuildOptions.jet. A Jet source line in
+// the compiler, Core, Jetpack or Tools that quotes three or more of those
+// names is a hand copy of the table, and a copy drifts from it (the inspect
+// planes once accepted `hardened` and `ci` while the build front end did not).
+// Such a line names JET_BUILD_STOCK_PROFILES or build_stock_profile instead.
+// Component tests (a `Tests` folder), build output and installed packages are
+// left out.
+use stock_profile_files: core.files
+
+STOCK_PROFILE_HOME: "Compiler/JetFoundation/Source/Registry/BuildOptions.jet"
+
+STOCK_PROFILE_TABLE: "JET_BUILD_STOCK_PROFILES: [String]{{"
+
+STOCK_PROFILE_ROOTS: [String]{"Compiler", "Core", "Jetpack", "Tools"}
+
+STOCK_PROFILE_SKIPPED: [String]{"Tests", ".jet", "target", "node_modules"}
+
+// The pieces of `line` between double quotes.
+stock_profile_quoted: fn(line: String) -> [String] {
+    ^quoted: [String]{}
+    loop (index, piece) in line.split("\"").to_list() {
+        if index % 2 == 1 { quoted.push(piece.copy()) }
+    }
+    quoted
+}
+
+// The names the home's table lists.
+stock_profile_names: fn(home: String) -> [String] {
+    loop line in home.lines() {
+        if line.starts_with(STOCK_PROFILE_TABLE) { return stock_profile_quoted(line) }
+    }
+    [String]{}
+}
+
+// Each line of `text` that quotes three or more of `names`.
+stock_profile_copies: fn(path: String, text: String, names: [String], out: ^[String]) {
+    loop (index, line) in text.lines() {
+        ^held: [String]{}
+        loop piece in stock_profile_quoted(line) {
+            if names.contains(piece) && !held.contains(piece) { held.push(piece.copy()) }
+        }
+        if held.len() >= 3 {
+            listed: held.join(", ")
+            out.push("{path}:{index + 1} quotes the stock profiles {listed}; name JET_BUILD_STOCK_PROFILES or build_stock_profile from {STOCK_PROFILE_HOME} instead")
+        }
+    }
+}
+
+stock_profile_walk: fn(path: String, out: ^[String]) {
+    if !stock_profile_files.is_dir(path) {
+        if path.ends_with(".jet") { out.push(path.copy()) }
+        return
+    }
+    loop child in (stock_profile_files.list_dir(path) !! panic("list {path}: {err}")) {
+        if !STOCK_PROFILE_SKIPPED.contains(child.name) { stock_profile_walk("{path}/{child.name}", ^out) }
+    }
+}
+
+#Test("single_source_build_profiles: stock build profile names have one home") {
+    guards_enter_root()
+    home: stock_profile_files.read(STOCK_PROFILE_HOME) !! panic("read {STOCK_PROFILE_HOME}: {err}")
+    names: stock_profile_names(home)
+    assert(names.len() >= 3, "{STOCK_PROFILE_HOME} declares no JET_BUILD_STOCK_PROFILES table")
+    ^sources: [String]{}
+    loop root in STOCK_PROFILE_ROOTS { stock_profile_walk(root, ^sources) }
+    assert(sources.len() > 1000, "the census found only {sources.len()} Jet sources")
+    ^copies: [String]{}
+    loop path in sources {
+        if path == STOCK_PROFILE_HOME { skip }
+        text: stock_profile_files.read(path) !! panic("read {path}: {err}")
+        stock_profile_copies(path, text, names, ^copies)
+    }
+    loop found in copies { print(found) }
+    assert_eq(copies.len(), 0)
+    // A hand copy fails, naming its line; a two-name match arm passes.
+    ^probe: [String]{}
+    stock_profile_copies("p.jet", "if p == {{\n    \"release\" | \"hardened\" -> {{}}\n}}\nPROFILES: [String]{{\"debug\", \"release\", \"ci\"}}\n", names, ^probe)
+    assert_eq(probe.len(), 1)
+    assert(probe[0].starts_with("p.jet:4 "), probe[0])
+}

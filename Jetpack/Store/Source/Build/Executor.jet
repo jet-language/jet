@@ -19,7 +19,7 @@ use {
         foundation_library_folders,
         foundation_native_sandbox_command,
         foundation_native_sandbox_finish,
-        foundation_run_native_sandboxed_with_timeout_and_mounts,
+        foundation_run_native_sandboxed,
         foundation_sandbox_program_argument,
     ]
     files: core.files
@@ -445,12 +445,12 @@ build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, p
         return Err(BuildExecutionError.InvalidGraph(HermeticBuildError.UnknownAction(handle.id)))
     }
     inputs: build_snapshot_declared_inputs(project_root, action) !! return Err(build_io_action(action, err))
-    ^snapshots: [loop input in inputs { input.snapshot }]
+    ^snapshots: [loop input in inputs { input.snapshot.copy() }]
     snapshots.extend(build_snapshot_folders(project_root, action) !! return Err(build_io_action(action, err)))
     // A tool another step makes is a declared input, run from the work
     // tree; any other tool is looked up through the action's toolchain.
     made_tool: action.inputs.contains(action.argv[0])
-    ^executable: if made_tool { files.join(project_root, action.argv[0]) } else { build_resolve_program_path(plan, action.toolchain, action.argv[0]) ?? return Err(BuildExecutionError.IO{action: action.name, detail: "tool {action.argv[0]} was not found"}) }
+    ^executable: if made_tool { files.join(project_root, action.argv[0]) } else { build_resolve_program_path(plan, action.toolchain, action.argv[0]) ?? return Err(BuildExecutionError.IO{action: action.name.copy(), detail: "tool {action.argv[0]} was not found"}) }
     executable_digest: build_tool_digest(action, inputs, executable) !! return Err(err)
     ^action_probe_names: [String]{}
     loop probe in action.probes { action_probe_names.push(plan.probes[probe.id].name.copy()) }
@@ -480,7 +480,7 @@ build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, p
     ^mounts: [NativeSandboxMount]{}
     if plan.toolchain(action.toolchain) == .Val(toolchain) {
         loop mount in toolchain.mounts {
-            mounts.push(NativeSandboxMount{source: mount.source, destination: mount.destination})
+            mounts.push(NativeSandboxMount{source: mount.source.copy(), destination: mount.destination.copy()})
         }
     }
     ^staged_inputs: [ActionInputCapture]{}
@@ -492,7 +492,7 @@ build_start_action: fn(plan: HermeticBuildPlan, declared: HermeticBuildAction, p
                 if build_stage_folder(sandbox, input) == .Val(error) {
                     return Err(build_io_action(action, error))
                 }
-                mounts.push(NativeSandboxMount{source: input.source, destination: build_folder_mount(input.snapshot.path)})
+                mounts.push(NativeSandboxMount{source: input.source.copy(), destination: build_folder_mount(input.snapshot.path)})
             }
         }
     } else { staged_inputs = inputs }
@@ -773,9 +773,9 @@ build_execute_probes: fn(plan: HermeticBuildPlan, selected: [Int]) -[FS, Env, Ex
                 build_run_compile_probe(plan, probe.toolchain, source)!
             }
         }
-        facts.push(BuildProbeFact{name: probe.name.copy(), success: result.success, detail: result.detail, reproducibility: probe.reproducibility, toolchain: probe.toolchain, toolchain_provenance: build_toolchain_provenance_digest(plan, probe.toolchain)})
+        facts.push(BuildProbeFact{name: probe.name.copy(), success: result.success, detail: result.detail.copy(), reproducibility: probe.reproducibility, toolchain: probe.toolchain, toolchain_provenance: build_toolchain_provenance_digest(plan, probe.toolchain)})
         if !result.success {
-            return Err(BuildExecutionError.ProbeFailed{probe: probe.name.copy(), detail: result.detail})
+            return Err(BuildExecutionError.ProbeFailed{probe: probe.name.copy(), detail: result.detail.copy()})
         }
     }
     Ok(facts)
@@ -817,7 +817,7 @@ build_run_probe_sandboxed: fn(executable: String, args: [String], source: {path:
             return Err(BuildExecutionError.IO{action: "build probe input", detail: "{error:Debug}"})
         }
     }
-    if foundation_run_native_sandboxed_with_timeout_and_mounts(executable, args, root, None, [String:String]{}, false, [NativeSandboxMount]{}, Val(timeout)) == {
+    if foundation_run_native_sandboxed(executable, args, root, None, [String:String]{}, false, timeout: Val(timeout)) == {
         .Ok(output) -> {
             files.remove_all(root).drop("the probe root is removed best-effort after the run")
             Ok(output.receipt)

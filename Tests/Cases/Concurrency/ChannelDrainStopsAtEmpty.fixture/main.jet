@@ -1,0 +1,63 @@
+// A non-blocking drain reads what is buffered and stops at the first empty
+// read. It never closes the channel, so later sends stay readable. After a
+// drain, a channel that is only empty, one whose senders closed it, one its
+// receiver canceled and one whose producer failed each read differently.
+use tasks: core.tasks
+
+drain: fn(rx: Receiver<Int>) -> [Int] {
+    ^got: [Int]{}
+    loop {
+        value: rx.try_receive() ?? break
+        got.push(value)
+    }
+    got
+}
+
+// A drained receiver buffers nothing, so it is ready only when a receive
+// would return at once, which only a closed channel does.
+drained_state: fn(rx: Receiver<Int>) -> String {
+    if {
+        rx.is_canceled() -> "canceled"
+        rx.is_ready() -> "closed"
+        else -> "empty"
+    }
+}
+
+produce_then_fail: fn(tx: Sender<Int>) -> Int {
+    tx.send(1) !! return 0
+    tx.send(2) !! return 0
+    panic("the producer stops after two values")
+}
+
+run: fn() {
+    { sender: tx, receiver: rx }: channel<Int>(capacity: 4)
+    tx.send(1)!
+    tx.send(2)!
+    tx.send(3)!
+    print("drained {drain(rx)} state={drained_state(rx)}")
+    print("drained again {drain(rx)} state={drained_state(rx)}")
+    tx.send(4)!
+    print("later send {drain(rx)} state={drained_state(rx)}")
+    tx.send(5)!
+    tx.close()
+    print("after close {drain(rx)} state={drained_state(rx)}")
+    print("receive after close = {rx.receive() !! -1}")
+
+    { sender: ctx, receiver: crx }: channel<Int>(capacity: 2)
+    ctx.send(6)!
+    print("before cancel {drain(crx)} state={drained_state(crx)}")
+    _: tasks.cancel(crx)
+    print("after cancel state={drained_state(crx)}")
+    ctx.send(7) !! print("send after cancel refused {err.value}")
+
+    { sender: ftx, receiver: frx }: channel<Int>(capacity: 4)
+    producer: task produce_then_fail(ftx)
+    if producer.join() == {
+        .Ok(value) -> print("producer finished {value}")
+        .Err(.Panicked(_)) -> print("producer failed")
+        .Err(.Canceled) -> print("producer canceled")
+        .Err(.DeadlineBlown) -> print("producer deadline")
+    }
+    print("after failure {drain(frx)} canceled={frx.is_canceled()}")
+    print("process continued: ok")
+}

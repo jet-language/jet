@@ -78,10 +78,10 @@ pkg_lock_load_strict: fn(project_root: String) -[FS]> LockFile? LockError! {
 // Load a project lock with the registered diagnostic for each reader
 // outcome. A missing lock stays optional; a present unsupported or corrupt
 // lock stops the strict caller before it can resolve or write anything.
-pkg_lock_load_strict_with_path: fn(project_root: String) -[FS]> LockFile? LockError! {
+pkg_lock_load_strict_reported: fn(project_root: String) -[FS]> LockFile? LockError! {
     path: pkg_lock_file_path(project_root)
     if pkg_lock_read_text(path) == {
-        .Ok(raw) -> Ok(Val(pkg_lock_parse_with_path(raw, path)!))
+        .Ok(raw) -> Ok(Val(pkg_lock_parse_at(raw, path)!))
         .Err(error) -> {
             if error.is_not_found() { return Ok(None) }
             Err(LockError.Reported(pkg_lock_e1205_lock_corrupt(path)))
@@ -224,7 +224,7 @@ pkg_lock_record_nix_realization: fn(project_root: String, name: String, version:
                 if locked_closure != nix_closure || !pkg_lock_envelope_output_is(package, envelope.output_hash) {
                     skip
                 }
-                existing_receipt = package.receipt
+                existing_receipt = package.receipt.copy()
                 break
             }
             .Root | .Path(_) | .Git(_, _) | .Cran(_, _, _, _, _) | .LuaRocks(_, _, _, _, _) | .Registry(_, _, _, _, _, _, _, _) | .Foreign(_, _, _) -> {}
@@ -239,7 +239,7 @@ pkg_lock_record_nix_realization: fn(project_root: String, name: String, version:
 // The source token of `reference` (`…@<source>#…`), defaulting to Jetpack.
 pkg_lock_reference_source_name: fn(reference: String) -> String {
     halves: reference.cut_last(REF_PROVIDER_AT) ?? return REF_SOURCE_JETPACK
-    source: halves.after.split_once(REF_CHANNEL_MARKER)?.before ?? halves.after
+    source: halves.after.split_once(REF_CHANNEL_MARKER)?.before ?? halves.after.copy()
     if source == "" { return REF_SOURCE_JETPACK }
     source
 }
@@ -256,7 +256,7 @@ pkg_lock_record_foreign_realization: fn(project_root: String, name: String, vers
     ^existing_receipt: String?{None}
     loop package in lock.packages {
         if package.name == name && package.version == version && package.source == source && pkg_lock_envelope_output_is(package, envelope.output_hash) {
-            existing_receipt = package.receipt
+            existing_receipt = package.receipt.copy()
             break
         }
     }
@@ -310,7 +310,7 @@ pkg_lock_nix_realization_strict: fn(project_root: String, reference: String) -[F
     // `??` would fold a LockError into the miss; let the error propagate.
     found: pkg_lock_locked_nix_package_strict(project_root, reference)!
     record: found ?? return Ok(None)
-    Ok(Val({closure: record.closure, envelope: record.envelope}))
+    Ok(Val({closure: record.closure.copy(), envelope: record.envelope.copy()}))
 }
 
 // The package identity with its complete portable Nix lock record; None
@@ -334,7 +334,7 @@ pkg_lock_locked_nix_package_strict: fn(project_root: String, reference_input: St
                 if closure.output != output {
                     return Err(LockError.Invalid("Nix source output disagrees with its closure record"))
                 }
-                ^envelope: package.envelope ?? LockEnvelope.empty()
+                ^envelope: package.envelope.copy() ?? LockEnvelope.empty()
                 if package.envelope == None {
                     envelope.output_hash = closure.output.copy()
                     envelope.platform = closure.system.copy()
@@ -343,7 +343,7 @@ pkg_lock_locked_nix_package_strict: fn(project_root: String, reference_input: St
                     return Err(LockError.Invalid("Nix envelope identity disagrees with its closure record"))
                 }
                 envelope.validate_nix_catalog()!
-                return Ok(Val({closure: closure.copy(), envelope: envelope, name: package.name, version: package.version}))
+                return Ok(Val({closure: closure.copy(), envelope: envelope, name: package.name.copy(), version: package.version.copy()}))
             }
             .Root | .Path(_) | .Git(_, _) | .Cran(_, _, _, _, _) | .LuaRocks(_, _, _, _, _) | .Registry(_, _, _, _, _, _, _, _) | .Foreign(_, _, _) -> {}
         }

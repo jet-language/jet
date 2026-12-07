@@ -144,6 +144,12 @@ MetadataError: struct {
     source: SourceSpan?,
 
     impl Display {
+        /// The failure in one sentence, without the query.
+        ///
+        /// ```jet
+        /// error: MetadataError{kind: MetadataFailure.Truncated{limit: 10, observed: 12}, query: "markers", source: None}
+        /// "{error}" // => Compiler metadata result exceeded limit.
+        /// ```
         display: fn(self) -> String {
             if self.kind == {
                 .Unavailable(_, _) -> "Compiler metadata is unavailable."
@@ -157,6 +163,12 @@ MetadataError: struct {
     }
 
     impl Debug {
+        /// The query and the failure's details.
+        ///
+        /// ```jet
+        /// error: MetadataError{kind: MetadataFailure.Truncated{limit: 10, observed: 12}, query: "markers", source: None}
+        /// "{error:Debug}" // => metadata error: markers: 12 rows match, over the limit of 10
+        /// ```
         debug: fn(self) -> String {
             detail_msg: if self.kind == {
                 .Unavailable(stage, reason) -> {
@@ -486,10 +498,10 @@ query: fn(source: FactSource, kind: FactKind, at: QueryTime?{None}, limit: Int?{
                 return Err(fact_kind_refusal(kind, "program"))
             }
             revision: SnapshotID{digest: program.revision()}
-            loop package in program.packages() {
-                loop info in package.types {
+            loop package_value in program.packages() {
+                loop info in package_value.types {
                     ^seen: [String]{}
-                    scope: FactScope{package: package.name.copy(), module: info.module.copy(), item: info.name.copy()}
+                    scope: FactScope{package: package_value.name.copy(), module: info.module.copy(), item: info.name.copy()}
                     if kind == FactKind.Marker {
                         loop marker in info.markers {
                             rows.push(program_fact(kind, marker.name, info.identity.identity, scope, revision, ^seen))
@@ -508,10 +520,10 @@ query: fn(source: FactSource, kind: FactKind, at: QueryTime?{None}, limit: Int?{
                 }
             }
             if kind == FactKind.Read {
-                loop package in program.packages() {
-                    loop function in package.functions {
+                loop package_value in program.packages() {
+                    loop function in package_value.functions {
                         ^seen: [String]{}
-                        scope: FactScope{package: package.name.copy(), module: function.module.copy(), item: function.name.copy()}
+                        scope: FactScope{package: package_value.name.copy(), module: function.module.copy(), item: function.name.copy()}
                         loop fact in function.facts {
                             rows.push(program_fact(kind, fact.name, function.identity, scope, revision, ^seen))
                         }
@@ -519,25 +531,25 @@ query: fn(source: FactSource, kind: FactKind, at: QueryTime?{None}, limit: Int?{
                 }
             }
         }
-        .Run(receipt) -> {
+        .Run(receipt_value) -> {
             if at != None {
                 return Err(MetadataError{kind: MetadataFailure.Unsupported{capability: "a time view of a run receipt"}, query: "query", source: None})
             }
-            digest: SnapshotID{digest: receipt.digest.copy()}
+            digest: SnapshotID{digest: receipt_value.digest.copy()}
             if kind == {
-                .Claim -> rows.push(run_fact(kind, receipt.claim.left, receipt.claim.right, receipt.claim.left, digest))
+                .Claim -> rows.push(run_fact(kind, receipt_value.claim.left, receipt_value.claim.right, receipt_value.claim.left, digest))
                 .Section -> {
-                    loop section in receipt.sections {
+                    loop section in receipt_value.sections {
                         rows.push(run_fact(kind, section.left, section.right, section.left, digest))
                     }
                 }
                 .Consumed -> {
-                    loop link in receipt.consumed {
+                    loop link in receipt_value.consumed {
                         rows.push(run_fact(kind, link.right, link.left, "{link.left}/{link.right}", digest))
                     }
                 }
                 .Produced -> {
-                    loop link in receipt.produced {
+                    loop link in receipt_value.produced {
                         rows.push(run_fact(kind, link.right, link.left, "{link.left}/{link.right}", digest))
                     }
                 }

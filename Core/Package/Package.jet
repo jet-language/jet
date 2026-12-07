@@ -37,10 +37,23 @@ LicenseError: enum {
     TooFewOperands(String),
 
     impl Display {
+        /// The refusal, in a person's terms.
+        ///
+        /// ```jet
+        /// error: LicenseError.Syntax("a ) has no matching (")
+        /// shown: "{error}"
+        /// shown // => a ) has no matching (
+        /// ```
         display: fn(self) -> String { license_error_text(self) }
     }
 
     impl Debug {
+        /// The refusal, in a log's terms.
+        ///
+        /// ```jet
+        /// error: LicenseError.Syntax("a ) has no matching (")
+        /// error.debug() // => a ) has no matching (
+        /// ```
         debug: fn(self) -> String { license_error_text(self) }
     }
 }
@@ -55,23 +68,43 @@ LicenseError: enum {
 // `WITH` on a parenthesized or compound expression.
 // `AND` or `OR` with fewer than two operands.
 
-// The SPDX License List version the ids are checked against, such as
-// `3.29.0`.
+/// The SPDX License List version the ids are checked against, such as
+/// `3.29.0`.
+///
+/// ```jet
+/// spdx_list_version().starts_with("3.") // => true
+/// ```
 spdx_list_version: fn() -> String { spdx_catalog.SPDX_LIST_VERSION }
 
-// Every license id of the list in its canonical spelling, deprecated ones
-// included. Allocates one list per call.
+/// Every license id of the list in its canonical spelling, deprecated ones
+/// included. Allocates one list per call.
+///
+/// ```jet
+/// ids: spdx_license_ids()
+/// ids.contains("Apache-2.0") // => true
+/// ```
 spdx_license_ids: fn() -> [String] { spdx_catalog.SPDX_LICENSE_IDS }
 
-// Every exception id of the list in its canonical spelling, deprecated ones
-// included. Allocates one list per call.
+/// Every exception id of the list in its canonical spelling, deprecated ones
+/// included. Allocates one list per call.
+///
+/// ```jet
+/// ids: spdx_exception_ids()
+/// ids.contains("LLVM-exception") // => true
+/// ```
 spdx_exception_ids: fn() -> [String] { spdx_catalog.SPDX_EXCEPTION_IDS }
 
 // One license id of the SPDX License List, in the list's spelling.
 SpdxID: struct {
     priv id: String,
 
-    // The listed license `text` names, matched ignoring case.
+    /// The listed license `text` names, matched ignoring case.
+    ///
+    /// ```jet
+    /// id: SpdxID.parse("apache-2.0") !! panic("{err}")
+    /// id.to_string() // => Apache-2.0
+    /// SpdxID.parse("Acme-1.0") == .Err(_) // => true
+    /// ```
     parse: fn(text: String) -> SpdxID LicenseError! {
         if license_fold_eq(text, "NONE") || license_fold_eq(text, "NOASSERTION") {
             return Err(LicenseError.NoLicense(text.copy()))
@@ -80,10 +113,22 @@ SpdxID: struct {
         Ok(SpdxID{id: found})
     }
 
-    // The canonical spelling, such as `Apache-2.0`.
+    /// The canonical spelling, such as `Apache-2.0`.
+    ///
+    /// ```jet
+    /// id: SpdxID.parse("mit") !! panic("{err}")
+    /// id.to_string() // => MIT
+    /// ```
     to_string: fn(self) -> String { self.id.copy() }
 
-    // Whether the list marks the id deprecated.
+    /// Whether the list marks the id deprecated.
+    ///
+    /// ```jet
+    /// old: SpdxID.parse("GPL-2.0") !! panic("{err}")
+    /// old.is_deprecated() // => true
+    /// current: SpdxID.parse("GPL-2.0-only") !! panic("{err}")
+    /// current.is_deprecated() // => false
+    /// ```
     is_deprecated: fn(self) -> Bool { license_catalog_find(spdx_catalog.SPDX_DEPRECATED_LICENSE_IDS, self.id) != None }
 }
 
@@ -91,16 +136,31 @@ SpdxID: struct {
 ExceptionID: struct {
     priv id: String,
 
-    // The listed exception `text` names, matched ignoring case.
+    /// The listed exception `text` names, matched ignoring case.
+    ///
+    /// ```jet
+    /// id: ExceptionID.parse("llvm-exception") !! panic("{err}")
+    /// id.to_string() // => LLVM-exception
+    /// ```
     parse: fn(text: String) -> ExceptionID LicenseError! {
         found: license_catalog_find(spdx_catalog.SPDX_EXCEPTION_IDS, text) ?? return Err(LicenseError.UnknownException(text.copy()))
         Ok(ExceptionID{id: found})
     }
 
-    // The canonical spelling, such as `LLVM-exception`.
+    /// The canonical spelling, such as `LLVM-exception`.
+    ///
+    /// ```jet
+    /// id: ExceptionID.parse("classpath-exception-2.0") !! panic("{err}")
+    /// id.to_string() // => Classpath-exception-2.0
+    /// ```
     to_string: fn(self) -> String { self.id.copy() }
 
-    // Whether the list marks the id deprecated.
+    /// Whether the list marks the id deprecated.
+    ///
+    /// ```jet
+    /// id: ExceptionID.parse("LLVM-exception") !! panic("{err}")
+    /// id.is_deprecated() // => false
+    /// ```
     is_deprecated: fn(self) -> Bool { license_catalog_find(spdx_catalog.SPDX_DEPRECATED_EXCEPTION_IDS, self.id) != None }
 }
 
@@ -110,8 +170,15 @@ License: enum {
     Spdx(SpdxID),
     Custom(String),
 
-    // The one license `text` names: a listed id, matched ignoring case, or
-    // a custom reference.
+    /// The one license `text` names: a listed id, matched ignoring case, or
+    /// a custom reference.
+    ///
+    /// ```jet
+    /// listed: License.parse("mit") !! panic("{err}")
+    /// listed.to_string() // => MIT
+    /// custom: License.parse("LicenseRef-Acme") !! panic("{err}")
+    /// custom.to_string() // => LicenseRef-Acme
+    /// ```
     parse: fn(text: String) -> License LicenseError! {
         if license_is_custom_spelling(text) {
             if !license_custom_valid(text) { return Err(LicenseError.MalformedCustom(text.copy())) }
@@ -120,8 +187,13 @@ License: enum {
         Ok(License.Spdx(SpdxID.parse(text)!))
     }
 
-    // Refuse a value no parse could produce: an unlisted id or a malformed
-    // custom reference.
+    /// Refuse a value no parse could produce: an unlisted id or a malformed
+    /// custom reference.
+    ///
+    /// ```jet
+    /// License.Custom("LicenseRef-Acme").check() !! panic("{err}")
+    /// License.Custom("Acme").check() == .Err(_) // => true
+    /// ```
     check: fn(self) LicenseError! {
         if self == {
             .Spdx(id) -> {
@@ -133,8 +205,13 @@ License: enum {
         }
     }
 
-    // The canonical spelling: the list's spelling of a listed id, or the
-    // custom reference as written.
+    /// The canonical spelling: the list's spelling of a listed id, or the
+    /// custom reference as written.
+    ///
+    /// ```jet
+    /// license: License.parse("apache-2.0") !! panic("{err}")
+    /// license.to_string() // => Apache-2.0
+    /// ```
     to_string: fn(self) -> String {
         if self == {
             .Spdx(id) -> id.to_string()
@@ -158,8 +235,14 @@ LicenseExpr: enum {
     And([LicenseExpr]),
     Or([LicenseExpr]),
 
-    // The expression `text` spells. Operands of a repeated `AND` or `OR`,
-    // parenthesized or not, collect into one `And` or `Or`.
+    /// The expression `text` spells. Operands of a repeated `AND` or `OR`,
+    /// parenthesized or not, collect into one `And` or `Or`.
+    ///
+    /// ```jet
+    /// expr: LicenseExpr.parse("mit OR (Apache-2.0 AND BSD-3-Clause)") !! panic("{err}")
+    /// expr.to_string() // => MIT OR Apache-2.0 AND BSD-3-Clause
+    /// LicenseExpr.parse("MIT or Apache-2.0") == .Err(_) // => true
+    /// ```
     parse: fn(text: String) -> LicenseExpr LicenseError! {
         tokens: license_tokens(text)!
         if tokens.len() == 0 { return Err(LicenseError.Empty) }
@@ -177,9 +260,15 @@ LicenseExpr: enum {
         Ok(expr)
     }
 
-    // Refuse a value no parse could produce: `+` on a custom license, `WITH`
-    // on a compound base, `AND`/`OR` with fewer than two operands, or an
-    // unlisted id or malformed reference anywhere inside.
+    /// Refuse a value no parse could produce: `+` on a custom license, `WITH`
+    /// on a compound base, `AND`/`OR` with fewer than two operands, or an
+    /// unlisted id or malformed reference anywhere inside.
+    ///
+    /// ```jet
+    /// mit: License.parse("MIT") !! panic("{err}")
+    /// single: LicenseExpr.And([LicenseExpr]{LicenseExpr.One(mit)})
+    /// single.check() == .Err(_) // => true
+    /// ```
     check: fn(self) LicenseError! {
         if self == {
             .One(license) -> license.check()!
@@ -199,9 +288,14 @@ LicenseExpr: enum {
         }
     }
 
-    // The canonical spelling: listed ids in the list's spelling, single
-    // spaces around operators, and parentheses only where precedence needs
-    // them.
+    /// The canonical spelling: listed ids in the list's spelling, single
+    /// spaces around operators, and parentheses only where precedence needs
+    /// them.
+    ///
+    /// ```jet
+    /// expr: LicenseExpr.parse("(MIT OR Apache-2.0) AND Zlib") !! panic("{err}")
+    /// expr.to_string() // => (MIT OR Apache-2.0) AND Zlib
+    /// ```
     to_string: fn(self) -> String {
         if self == {
             .One(license) -> license.to_string()
@@ -219,10 +313,16 @@ LicenseExpr: enum {
         }
     }
 
-    // Every license and exception the expression names, sorted, each once:
-    // the canonical spelling of each license, `id+` for an or-later one, and
-    // each exception id. Every `OR` branch counts, so a policy that allows
-    // each identity allows the expression whichever branch a user takes.
+    /// Every license and exception the expression names, sorted, each once:
+    /// the canonical spelling of each license, `id+` for an or-later one, and
+    /// each exception id. Every `OR` branch counts, so a policy that allows
+    /// each identity allows the expression whichever branch a user takes.
+    ///
+    /// ```jet
+    /// expr: LicenseExpr.parse("MIT OR GPL-2.0-or-later WITH Classpath-exception-2.0") !! panic("{err}")
+    /// ids: expr.identities()
+    /// ids.join(",") // => Classpath-exception-2.0,GPL-2.0-or-later,MIT
+    /// ```
     identities: fn(self) -> [String] {
         ^found: [String]{}
         license_collect(self, ^found)
@@ -298,8 +398,11 @@ priv license_tokens: fn(text: String) -> [String] LicenseError! {
                 tokens.push(license_text(word))
                 word = [U8]{}
             }
-            if n == 40 { tokens.push("(") }
-            if n == 41 { tokens.push(")") }
+            if n == {
+                40 -> tokens.push("(")
+                41 -> tokens.push(")")
+                else -> {}
+            }
             skip
         }
         if !license_word_byte(n) {
@@ -396,13 +499,14 @@ priv license_parse_with: fn(parser: ^LicenseParser) -> LicenseExpr LicenseError!
 
 priv license_parse_primary: fn(parser: ^LicenseParser) -> LicenseExpr LicenseError! {
     word: license_next(^parser) ?? return Err(LicenseError.Syntax("the expression ends where a license id belongs"))
-    if word == "(" {
-        inner: license_parse_or(^parser)!
-        if !license_take(^parser, ")") { return Err(LicenseError.Syntax("a `(` has no matching `)`")) }
-        return Ok(inner)
-    }
-    if word == ")" || word == "AND" || word == "OR" || word == "WITH" {
-        return Err(LicenseError.Syntax("`{word}` appears where a license id belongs"))
+    if word == {
+        "(" -> {
+            inner: license_parse_or(^parser)!
+            if !license_take(^parser, ")") { return Err(LicenseError.Syntax("a `(` has no matching `)`")) }
+            return Ok(inner)
+        }
+        ")" | "AND" | "OR" | "WITH" -> return Err(LicenseError.Syntax("`{word}` appears where a license id belongs"))
+        else -> {}
     }
     license_simple(word)!
 }

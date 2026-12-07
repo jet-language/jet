@@ -5,9 +5,8 @@
 // Compiler gate #4303: borrowed String.trim -> bytes ABI. Keep the exact
 // trimmed-hex original acceptance; never copy trim to hide the compiler defect.
 use {
-    jet_environment_names.[ENV_JET_KEYS_DIR]
     jet_foundation.[Diagnostic, diagnostic_from_registry, diagnostic_registry_row]
-    jetpack_foundation.[FoundationPublicationPolicy, MAX_TREE_FILE_BYTES, foundation_open_file_authority, foundation_read_file_nofollow_at_root, foundation_write_file_nofollow_at_root]
+    jetpack_foundation.[FoundationPublicationPolicy, MAX_TREE_FILE_BYTES, foundation_open_file_authority, foundation_read_file_nofollow_at_root, foundation_user_keys_dir, foundation_write_file_nofollow_at_root]
     base64: core.encoding.base64
     crypto: core.crypto
     files: core.files
@@ -29,16 +28,8 @@ PublicationGeneratedKey: struct {
     public_key_hex: String,
 }
 
-// keys_dir / key_paths. Empty HOME remains a supplied value, not absence.
-publication_keys_dir: fn() -[Env]> String {
-    override: sys.get(ENV_JET_KEYS_DIR) ?? ""
-    if override != "" { return override }
-    home: sys.get("HOME") ?? (sys.get("USERPROFILE") ?? ".")
-    files.join(files.join(home, ".jet"), "keys")
-}
-
 publication_key_paths: fn(registry: String) -[Env]> PublicationKeyPaths {
-    root: publication_keys_dir()
+    root: foundation_user_keys_dir()
     PublicationKeyPaths{seed_path: files.join(root, "{registry}.ed25519"), public_key_path: files.join(root, "{registry}.ed25519.pub")}
 }
 
@@ -48,7 +39,7 @@ publication_key_exists: fn(registry: String) -[FS, Env]> Bool {
 }
 
 publication_read_public_key: fn(registry: String) -[FS, Env]> String? {
-    bytes: foundation_read_file_nofollow_at_root(publication_keys_dir(), "{registry}.ed25519.pub", MAX_TREE_FILE_BYTES) !! return None
+    bytes: foundation_read_file_nofollow_at_root(foundation_user_keys_dir(), "{registry}.ed25519.pub", MAX_TREE_FILE_BYTES) !! return None
     text: String.from_bytes(bytes) !! return None
     key: text.trim()
     if key.copy() == "" { return None }
@@ -87,7 +78,7 @@ publication_keygen: fn(registry: String, force: Bool) -[FS, Env, Time, Rand]> Pu
             }
         }
     }
-    Ok(PublicationGeneratedKey{seed_path: paths.seed_path, public_key_path: paths.public_key_path, public_key_hex: public})
+    Ok(PublicationGeneratedKey{seed_path: paths.seed_path.copy(), public_key_path: paths.public_key_path.copy(), public_key_hex: public})
 }
 
 // keygen's write step: the seed through write_private_seed, then the
@@ -234,7 +225,7 @@ publication_sign_io_error: fn(what: String, detail: String) -> PublicationDiagno
             "E0704",
             None,
             "couldn't write the {what}: {detail}",
-            "signing keys live under `~/.jet/keys` (or `$JET_KEYS_DIR`)",
+            "signing keys live under `~/.config/jet/keys` (or `$JET_KEYS_DIR`)",
             "check disk permissions and try again",
         ),
     }

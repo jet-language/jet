@@ -68,10 +68,22 @@ DataErrorKind: enum {
     InvalidValue,
 
     impl Display {
+        /// The kind's name.
+        ///
+        /// ```jet
+        /// text: fn(kind: DataErrorKind) -> String { "{kind}" }
+        /// text(DataErrorKind.NonFinite) // => NonFinite
+        /// ```
         display: fn(self) -> String { data_error_kind_text(self) }
     }
 
     impl Debug {
+        /// The kind's name, as `display` gives it.
+        ///
+        /// ```jet
+        /// detail: fn(kind: DataErrorKind) -> String { kind.debug() }
+        /// detail(DataErrorKind.StaleRevision) // => StaleRevision
+        /// ```
         debug: fn(^^self) -> String { data_error_kind_text(self) }
     }
 }
@@ -107,10 +119,23 @@ DataError: struct {
     cause: EncodingError?,
 
     impl Display {
+        /// The fixed caller-facing sentence; the detail stays in `debug`.
+        ///
+        /// ```jet
+        /// error: data_error(DataErrorKind.Empty, "mean of empty data is undefined", "mean")
+        /// text: "{error}"
+        /// text // => Data processing failed.
+        /// ```
         display: fn(self) -> String { "Data processing failed." }
     }
 
     impl Debug {
+        /// The kind, the operation, any row, column or index, and the reason.
+        ///
+        /// ```jet
+        /// error: data_error(DataErrorKind.Empty, "mean of empty data is undefined", "mean")
+        /// error.debug() // => Empty mean: mean of empty data is undefined
+        /// ```
         debug: fn(self) -> String { data_error_text(self) }
     }
 
@@ -118,6 +143,12 @@ DataError: struct {
     // groups every reader failure, and a stale revision stays stale until
     // the caller reads again: none may clear on an unchanged request.
     impl Transient {
+        /// Always false: the same data fails the same way again.
+        ///
+        /// ```jet
+        /// error: data_error(DataErrorKind.IO, "file missing", "data.load")
+        /// error.transient() // => false
+        /// ```
         transient: fn(self) -[]> Bool {
             if self.kind == {
                 .Decode | .Limit | .IO | .Empty | .InvalidArgument | .NonFinite | .Overflow | .State | .Bridge | .Unsupported | .DuplicateKey | .MissingKey | .WrongOwner | .StaleRevision | .InvalidValue -> false
@@ -125,6 +156,15 @@ DataError: struct {
         }
     }
 
+    /// A failure of `kind` with the reason `message` in the operation `path`, at
+    /// no row, column or index.
+    ///
+    /// ```jet
+    /// error: DataError.new(DataErrorKind.IO, "file missing", "rows.csv")
+    /// error.operation // => rows.csv
+    /// error.reason // => file missing
+    /// error.row == None // => true
+    /// ```
     new: fn(kind: DataErrorKind, message: String, path: String) -> DataError {
         return DataError{
             kind: kind,
@@ -138,6 +178,14 @@ DataError: struct {
     }
 }
 
+/// A failure of `kind` with the reason `message` in `operation`, at no row,
+/// column or index.
+///
+/// ```jet
+/// error: data_error(DataErrorKind.Limit, "too many rows", "data.track")
+/// error.kind == DataErrorKind.Limit // => true
+/// error.debug() // => Limit data.track: too many rows
+/// ```
 data_error: fn(kind: DataErrorKind, message: String, operation: String) -> DataError {
     DataError{
         kind: kind,
@@ -233,7 +281,14 @@ DataLimits: struct {
     max_join_rows: Int,
     max_output_rows: Int,
 
-    // Typed data declarations and provider-backed boundaries.
+    /// The default limits: Core's safe encoding limits, 100000 groups, and a
+    /// million rows to sort, join or give.
+    ///
+    /// ```jet
+    /// limits: DataLimits.safe()
+    /// limits.max_groups // => 100000
+    /// limits.max_output_rows // => 1000000
+    /// ```
     safe: fn() -> DataLimits {
         DataLimits{
             encoding: encoding.EncodingLimits.safe(),
@@ -347,10 +402,28 @@ DataWatchStatus: struct {
     canceled: Bool,
 
     impl Display {
+        /// Every field of the status, labeled.
+        ///
+        /// ```jet
+        /// rows: track<Int, Int>([Int]{1, 2}, fn(n) { n }) !! panic("{err:Debug}")
+        /// watch: rows.query().watch() !! panic("{err:Debug}")
+        /// status: watch.status()
+        /// text: "{status}"
+        /// labeled: text.starts_with("DataWatchStatus{{mode: ")
+        /// labeled // => true
+        /// ```
         display: fn(self) -> String { data_watch_status_text(self) }
     }
 
     impl Debug {
+        /// The same text as `display`.
+        ///
+        /// ```jet
+        /// rows: track<Int, Int>([Int]{1, 2}, fn(n) { n }) !! panic("{err:Debug}")
+        /// watch: rows.query().watch() !! panic("{err:Debug}")
+        /// status: watch.status()
+        /// status.debug().contains("revision: 0") // => true
+        /// ```
         debug: fn(^^self) -> String { data_watch_status_text(self) }
     }
 }
@@ -459,11 +532,18 @@ Query: struct<T> {
     __take: Int?,
     __live: Shared<QueryLive<T>>?,
 
-    // The first `count` rows the query gives, in its order; a count below
-    // one gives none. A table's query gives the rows its row policy let the
-    // caller read, so a limit counts those and a page is full whenever the
-    // caller may read enough rows. The limited query reads its source as
-    // the source reads, without a filter after it narrowing that read.
+    /// The first `count` rows the query gives, in its order; a count below
+    /// one gives none. A table's query gives the rows its row policy let the
+    /// caller read, so a limit counts those and a page is full whenever the
+    /// caller may read enough rows. The limited query reads its source as
+    /// the source reads, without a filter after it narrowing that read.
+    ///
+    /// ```jet
+    /// all: query([Int]{5, 3, 8})
+    /// first: all.limit(2).collect() !! panic("{err:Debug}")
+    /// first.len() // => 2
+    /// first[1] // => 3
+    /// ```
     limit: fn(self, total: Int) -> Query<T> {
         most: if self.__take == .Val(held) && held < total { held } else { total }
         live: query_live_derived<T, T>(self, fn(entries: [WatchEntry<T>]) {
@@ -477,44 +557,116 @@ Query: struct<T> {
         Query<T>{__steps: query_steps(self.__steps, "limit"), __one_shot: self.__one_shot, __limits: self.__limits.copy(), __state: self.__state.copy(), __cell: self.__cell.copy(), __take: Val(most), __live: live}
     }
 
-    // The steps the query runs, from its source on (`"scan"`, `"filter"`,
-    // `"sql"`, …).
+    /// The steps the query runs, from its source on (`"scan"`, `"filter"`,
+    /// `"sql"`, …).
+    ///
+    /// ```jet
+    /// all: query([Int]{5, 3, 8})
+    /// steps: all.plan()
+    /// steps.len() // => 1
+    /// steps[0] // => scan
+    /// ```
     plan: fn(self) -> [String] { self.__steps.copy() }
 
-    // A watch over the query (DataWatch), which keeps its rows and maintains
-    // them from the edits of the `data.track` rows the query reads. Only
-    // such a query can be watched.
+    /// A watch over the query (DataWatch), which keeps its rows and maintains
+    /// them from the edits of the `data.track` rows the query reads. Only
+    /// such a query can be watched.
+    ///
+    /// ```jet
+    /// rows: track<Int, Int>([Int]{1, 2}, fn(n) { n }) !! panic("{err:Debug}")
+    /// all: rows.query()
+    /// watch: all.watch() !! panic("{err:Debug}")
+    /// rows.insert(3) !! panic("{err:Debug}")
+    /// kept: watch.get() !! panic("{err:Debug}")
+    /// kept.len() // => 3
+    /// ```
     watch: fn(self) -[Time, State.Replace]> DataWatch<T> DataError! { query_watch<T>(self)! }
 
-    // The rows in a stable order of `key`'s text, at most `max_sort_rows`.
+    /// The rows in a stable order of `key`'s text, at most `max_sort_rows`.
+    ///
+    /// ```jet
+    /// fruits: query([String]{"pear", "apple", "fig"})
+    /// sorted: fruits.sort_by(fn(name) { name.copy() }).collect() !! panic("{err:Debug}")
+    /// sorted[0] // => apple
+    /// sorted[2] // => pear
+    /// ```
     sort_by: fn(self, key: ^^fn(T) -[]> String) -> Query<T> { __query_sort_by<T>(self, key) }
 
-    // The value `mapper` gives for each row, in the rows' order.
+    /// The value `mapper` gives for each row, in the rows' order.
+    ///
+    /// ```jet
+    /// numbers: query([Int]{1, 2, 3})
+    /// doubled: numbers.map(fn(n) { n * 2 }).collect() !! panic("{err:Debug}")
+    /// doubled[2] // => 6
+    /// ```
     #ReplaySafe map: fn<U>(self, mapper: ^^fn(T) -[]> U) -> Query<U> { __query_map<T, U>(self, mapper) }
 
-    // The least value `key` gives over the rows, as a one-row query that
-    // fails to collect when there are no rows.
+    /// The least value `key` gives over the rows, as a one-row query that
+    /// fails to collect when there are no rows.
+    ///
+    /// ```jet
+    /// numbers: query([Int]{5, 3, 8})
+    /// least: numbers.min(fn(n) { n }).collect() !! panic("{err:Debug}")
+    /// least[0] // => 3
+    /// none: query([Int]{}).min(fn(n) { n }).collect() == .Err(_)
+    /// none // => true
+    /// ```
     #ReplaySafe min: fn<V: Comparable>(self, key: ^^fn(T) -[]> V) -> Query<V> { query_extreme<T, V>(self, key, false) }
 
-    // The greatest value `key` gives over the rows, as `min` gives the least.
+    /// The greatest value `key` gives over the rows, as `min` gives the least.
+    ///
+    /// ```jet
+    /// numbers: query([Int]{5, 3, 8})
+    /// most: numbers.max(fn(n) { n }).collect() !! panic("{err:Debug}")
+    /// most[0] // => 8
+    /// ```
     #ReplaySafe max: fn<V: Comparable>(self, key: ^^fn(T) -[]> V) -> Query<V> { query_extreme<T, V>(self, key, true) }
 
-    // Each pair of a row and a `right` row whose keys are equal.
+    /// Each pair of a row and a `right` row whose keys are equal.
+    ///
+    /// ```jet
+    /// names: query([String]{"ada", "bo"})
+    /// known: query([String]{"ada", "cy"})
+    /// pairs: names.inner_join(known, fn(name) { name.copy() }, fn(name) { name.copy() }).collect() !! panic("{err:Debug}")
+    /// pairs.len() // => 1
+    /// pairs[0].right // => ada
+    /// ```
     #ReplaySafe inner_join: fn<U>(self, right: Query<U>, left_key: ^^fn(T) -[]> String, right_key: ^^fn(U) -[]> String) -> Query<DataJoin<T, U>> {
         __query_inner_join<T, U>(self, right, left_key, right_key)
     }
 
-    // Each row with the `right` row whose key equals its own, or with None
-    // when no `right` row's does.
+    /// Each row with the `right` row whose key equals its own, or with None
+    /// when no `right` row's does.
+    ///
+    /// ```jet
+    /// names: query([String]{"ada", "bo"})
+    /// known: query([String]{"ada", "cy"})
+    /// pairs: names.left_join(known, fn(name) { name.copy() }, fn(name) { name.copy() }).collect() !! panic("{err:Debug}")
+    /// pairs.len() // => 2
+    /// pairs[1].right == None // => true
+    /// ```
     #ReplaySafe left_join: fn<U>(self, right: Query<U>, left_key: ^^fn(T) -[]> String, right_key: ^^fn(U) -[]> String) -> Query<DataJoin<T, U?>> {
         __query_left_join<T, U>(self, right, left_key, right_key)
     }
 
-    // The rows grouped by the key `key` gives each, for a grouped `count`,
-    // `sum` or `mean`.
+    /// The rows grouped by the key `key` gives each, for a grouped `count`,
+    /// `sum` or `mean`.
+    ///
+    /// ```jet
+    /// names: query([String]{"a", "b", "a"})
+    /// counts: names.group_by(fn(name) { name.copy() }).count().collect() !! panic("{err:Debug}")
+    /// counts[0].key // => a
+    /// counts[0].value // => 2
+    /// ```
     #ReplaySafe group_by: fn<K: Comparable>(self, key: ^^fn(T) -[]> K) -> DataGroupedQuery<T, K> { __query_group_by<T, K>(self, key) }
 
-    // The rows, at most `max_output_rows` of them.
+    /// The rows, at most `max_output_rows` of them.
+    ///
+    /// ```jet
+    /// all: query([Int]{5, 3, 8})
+    /// rows: all.collect() !! panic("{err:Debug}")
+    /// rows.len() // => 3
+    /// ```
     collect: fn(self) -> [T] DataError! { __query_collect<T>(self)! }
 
     // Grouped row counts over an `Int` key: runs a single SQL `GROUP BY` query
@@ -646,11 +798,26 @@ DataGroupedQuery: struct<T, K: Comparable> {
     __query: Query<T>,
     __key: Shared<QueryKeyCell<T, K>>,
 
-    // How many rows each key has, one group per key in key order.
+    /// How many rows each key has, one group per key in key order.
+    ///
+    /// ```jet
+    /// grouped: query([String]{"a", "b", "a"}).group_by(fn(name) { name.copy() })
+    /// counts: grouped.count().collect() !! panic("{err:Debug}")
+    /// counts.len() // => 2
+    /// counts[1].value // => 1
+    /// ```
     count: fn(self) -> Query<Group<K, Int>> { __group_count<T, K>(self) }
 
-    // The mean of the values `value` gives each key's rows, one group per
-    // key in key order.
+    /// The mean of the values `value` gives each key's rows, one group per
+    /// key in key order.
+    ///
+    /// ```jet
+    /// grouped: query([Int]{1, 2, 3, 6}).group_by(fn(n) { if n % 2 == 0 { "even" } else { "odd" } })
+    /// means: grouped.mean(fn(n) { Float{n} }).collect() !! panic("{err:Debug}")
+    /// means[0].key // => even
+    /// means[0].value // => 4.0
+    /// means[1].value // => 2.0
+    /// ```
     #ReplaySafe mean: fn(self, pick: ^^fn(T) -[]> Float) -> Query<Group<K, Float>> { __group_mean<T, K>(self, pick) }
 }
 
@@ -702,17 +869,47 @@ priv NotReplaySafe: struct {
 DataTracked: struct<T, K: Comparable> {
     __table: Shared<TrackedTable<T, K>>,
 
-    // A reusable scan of the tracked rows, in the order they were added.
+    /// A reusable scan of the tracked rows, in the order they were added.
+    ///
+    /// ```jet
+    /// rows: track<Int, Int>([Int]{1, 2}, fn(n) { n }) !! panic("{err:Debug}")
+    /// kept: rows.query().collect() !! panic("{err:Debug}")
+    /// kept.len() // => 2
+    /// ```
     query: fn(self) -> Query<T> { __query_tracked<T, K>(self) }
 
-    // Adds `row`, whose key must not be tracked yet.
+    /// Adds `row`, whose key must not be tracked yet.
+    ///
+    /// ```jet
+    /// rows: track<Int, Int>([Int]{1, 2}, fn(n) { n }) !! panic("{err:Debug}")
+    /// rows.insert(3) !! panic("{err:Debug}")
+    /// again: rows.insert(3) == .Err(_)
+    /// kept: rows.query().collect() !! panic("{err:Debug}")
+    /// kept.len() // => 3
+    /// again // => true
+    /// ```
     insert: fn(self, row: T) DataError! { tracked_insert<T, K>(self, row)! }
 
-    // Replaces the row tracked under `key` with `row`, whose own key must be
-    // `key`: a replace never adds a row.
+    /// Replaces the row tracked under `key` with `row`, whose own key must be
+    /// `key`: a replace never adds a row.
+    ///
+    /// ```jet
+    /// rows: track<String, Int>([String]{"a", "bb"}, fn(word) { word.len() }) !! panic("{err:Debug}")
+    /// rows.replace(2, "cc") !! panic("{err:Debug}")
+    /// kept: rows.query().collect() !! panic("{err:Debug}")
+    /// kept[1] // => cc
+    /// ```
     replace: fn(self, key: K, row: T) DataError! { tracked_replace<T, K>(self, key, row)! }
 
-    // Removes the row tracked under `key`.
+    /// Removes the row tracked under `key`.
+    ///
+    /// ```jet
+    /// rows: track<String, Int>([String]{"a", "bb"}, fn(word) { word.len() }) !! panic("{err:Debug}")
+    /// rows.remove(1) !! panic("{err:Debug}")
+    /// kept: rows.query().collect() !! panic("{err:Debug}")
+    /// kept.len() // => 1
+    /// kept[0] // => bb
+    /// ```
     remove: fn(self, key: K) DataError! { tracked_remove<T, K>(self, key)! }
 }
 
@@ -862,10 +1059,38 @@ DataWatch: struct<T> {
     __source: Shared<WatchSource<T>>,
     __state: Shared<WatchState<T>>,
 
+    /// The query's rows, brought up to the tracked rows' latest edit.
+    ///
+    /// ```jet
+    /// rows: track<Int, Int>([Int]{1, 2}, fn(n) { n }) !! panic("{err:Debug}")
+    /// watch: rows.query().watch() !! panic("{err:Debug}")
+    /// rows.insert(3) !! panic("{err:Debug}")
+    /// kept: watch.get() !! panic("{err:Debug}")
+    /// kept.len() // => 3
+    /// ```
     get: fn(self) -[Time, State.Replace]> [T] DataError! { watch_get<T>(self)! }
 
+    /// How the watch keeps its rows: its mode, the revision it holds, and
+    /// whether it is dirty or canceled.
+    ///
+    /// ```jet
+    /// rows: track<Int, Int>([Int]{1, 2}, fn(n) { n }) !! panic("{err:Debug}")
+    /// watch: rows.query().watch() !! panic("{err:Debug}")
+    /// status: watch.status()
+    /// status.revision // => 0
+    /// status.canceled // => false
+    /// ```
     status: fn(self) -[Time]> DataWatchStatus { watch_status<T>(self) }
 
+    /// Ends the watch: a later `get` fails.
+    ///
+    /// ```jet
+    /// rows: track<Int, Int>([Int]{1, 2}, fn(n) { n }) !! panic("{err:Debug}")
+    /// watch: rows.query().watch() !! panic("{err:Debug}")
+    /// watch.cancel()
+    /// failed: watch.get() == .Err(_)
+    /// failed // => true
+    /// ```
     cancel: fn(self) { watch_cancel<T>(self) }
 }
 
@@ -875,6 +1100,12 @@ JetDataPlotMark: enum {
     Bar,
     Point,
 
+    /// The mark's name in a plot's JSON.
+    ///
+    /// ```jet
+    /// name: fn(value: JetDataPlotMark) -> String { value.as_str() }
+    /// name(JetDataPlotMark.Point) // => point
+    /// ```
     as_str: fn(self) -> String {
         if self == {
             .Line -> "line"
@@ -893,6 +1124,12 @@ JetDataPlotChannel: enum {
     Text,
     Detail,
 
+    /// The channel's name in a plot's JSON.
+    ///
+    /// ```jet
+    /// name: fn(value: JetDataPlotChannel) -> String { value.as_str() }
+    /// name(JetDataPlotChannel.Color) // => color
+    /// ```
     as_str: fn(self) -> String {
         if self == {
             .X -> "x"
@@ -922,6 +1159,12 @@ JetDataPlotFilterOp: enum {
     Greater,
     GreaterEqual,
 
+    /// The operator's short name in a plot's JSON.
+    ///
+    /// ```jet
+    /// name: fn(value: JetDataPlotFilterOp) -> String { value.as_str() }
+    /// name(JetDataPlotFilterOp.GreaterEqual) // => gte
+    /// ```
     as_str: fn(self) -> String {
         if self == {
             .Equal -> "eq"
@@ -953,6 +1196,12 @@ JetDataPlotScaleKind: enum {
     Band,
     Point,
 
+    /// The scale's name in a plot's JSON.
+    ///
+    /// ```jet
+    /// name: fn(value: JetDataPlotScaleKind) -> String { value.as_str() }
+    /// name(JetDataPlotScaleKind.Log) // => log
+    /// ```
     as_str: fn(self) -> String {
         if self == {
             .Linear -> "linear"
@@ -962,6 +1211,13 @@ JetDataPlotScaleKind: enum {
         }
     }
 
+    /// Whether the scale needs numbers: true for `Linear` and `Log`.
+    ///
+    /// ```jet
+    /// numeric: fn(kind: JetDataPlotScaleKind) -> Bool { kind.needs_numeric() }
+    /// numeric(JetDataPlotScaleKind.Log) // => true
+    /// numeric(JetDataPlotScaleKind.Band) // => false
+    /// ```
     needs_numeric: fn(self) -> Bool { self == .Linear || self == .Log }
 }
 
@@ -977,6 +1233,12 @@ JetDataPlotLegendPosition: enum {
     Bottom,
     Left,
 
+    /// The position's name in a plot's JSON.
+    ///
+    /// ```jet
+    /// name: fn(value: JetDataPlotLegendPosition) -> String { value.as_str() }
+    /// name(JetDataPlotLegendPosition.Bottom) // => bottom
+    /// ```
     as_str: fn(self) -> String {
         if self == {
             .Top -> "top"
@@ -992,6 +1254,12 @@ JetDataPlotFacetKind: enum {
     Row,
     Column,
 
+    /// The facet's name in a plot's JSON.
+    ///
+    /// ```jet
+    /// name: fn(value: JetDataPlotFacetKind) -> String { value.as_str() }
+    /// name(JetDataPlotFacetKind.Column) // => column
+    /// ```
     as_str: fn(self) -> String {
         if self == {
             .Row -> "row"
@@ -1008,6 +1276,12 @@ JetDataPlotInteraction: enum {
     Pan,
     Brush,
 
+    /// The interaction's name in a plot's JSON.
+    ///
+    /// ```jet
+    /// name: fn(value: JetDataPlotInteraction) -> String { value.as_str() }
+    /// name(JetDataPlotInteraction.Brush) // => brush
+    /// ```
     as_str: fn(self) -> String {
         if self == {
             .Hover -> "hover"
@@ -1026,6 +1300,12 @@ JetDataPlotBackend: enum {
     Native,
     Export,
 
+    /// The backend's name in a plot's JSON.
+    ///
+    /// ```jet
+    /// name: fn(value: JetDataPlotBackend) -> String { value.as_str() }
+    /// name(JetDataPlotBackend.Terminal) // => terminal
+    /// ```
     as_str: fn(self) -> String {
         if self == {
             .Terminal -> "terminal"
@@ -1042,6 +1322,12 @@ JetDataPlotSupport: enum {
     Degraded,
     Unsupported,
 
+    /// The support level's name in a plot's JSON.
+    ///
+    /// ```jet
+    /// name: fn(value: JetDataPlotSupport) -> String { value.as_str() }
+    /// name(JetDataPlotSupport.Degraded) // => degraded
+    /// ```
     as_str: fn(self) -> String {
         if self == {
             .Supported -> "supported"
@@ -1128,10 +1414,23 @@ JetDataPlotError: struct {
     message: String,
 
     impl Display {
+        /// The fixed caller-facing sentence; the detail stays in `debug`.
+        ///
+        /// ```jet
+        /// error: JetDataPlotError{kind: JetDataPlotErrorKind.Render, message: "no rows"}
+        /// text: "{error}"
+        /// text // => Plot generation failed.
+        /// ```
         display: fn(self) -> String { "Plot generation failed." }
     }
 
     impl Debug {
+        /// The failure's message.
+        ///
+        /// ```jet
+        /// error: JetDataPlotError{kind: JetDataPlotErrorKind.Render, message: "no rows"}
+        /// error.debug() // => data plot error: no rows
+        /// ```
         debug: fn(self) -> String { "data plot error: {self.message}" }
     }
 }
@@ -1168,8 +1467,16 @@ JetDataPlotPlan: struct {
     schema: JetDataPlotSchema,
 }
 
-// The rows of `rows` tracked under `key`; two rows with one key fail, and so
-// do more rows than `max_output_rows`.
+/// The rows of `rows` tracked under `key`; two rows with one key fail, and so
+/// do more rows than `max_output_rows`.
+///
+/// ```jet
+/// rows: track<String, Int>([String]{"a", "bb"}, fn(word) { word.len() }) !! panic("{err:Debug}")
+/// kept: rows.query().collect() !! panic("{err:Debug}")
+/// clash: track<String, Int>([String]{"a", "b"}, fn(word) { word.len() }) == .Err(_)
+/// kept.len() // => 2
+/// clash // => true
+/// ```
 track: fn<T, K: Comparable>(rows: [T], key: ^^fn(T) -> K Err!) -> DataTracked<T, K> DataError! {
     limit: DataLimits.safe().max_output_rows
     if rows.len() > limit {
@@ -1184,8 +1491,8 @@ track: fn<T, K: Comparable>(rows: [T], key: ^^fn(T) -> K Err!) -> DataTracked<T,
         revision: 0,
         changes: [TrackedChange<T>]{},
         key: fn(row: T) {
-            value: key(row) !! return Err(data_error(DataErrorKind.State, "track key callback failed", "data.track"))
-            Ok(value)
+            datum: key(row) !! return Err(data_error(DataErrorKind.State, "track key callback failed", "data.track"))
+            Ok(datum)
         },
     }
     loop row in rows {
@@ -1374,7 +1681,12 @@ priv __query_narrowed: fn<T>(step: String, read: ^^fn(String, [String]) -> [T] D
     query_narrowing_grouped<T>([String]{step}, false, DataLimits.safe(), ^^read, ^^count_by)
 }
 
-// `data.query(rows)`: a reusable scan of an in-memory row list.
+/// `data.query(rows)`: a reusable scan of an in-memory row list.
+///
+/// ```jet
+/// rows: query([Int]{5, 3, 8}).collect() !! panic("{err:Debug}")
+/// rows[1] // => 3
+/// ```
 query: fn<T>(rows: [T]) -> Query<T> {
     query_make<T>([String]{"scan"}, false, DataLimits.safe(), fn() { Ok(rows.copy()) })
 }
@@ -1404,7 +1716,6 @@ query: fn<T>(rows: [T]) -> Query<T> {
                 .Err(failure) -> return Err(failure)
             }
         }
-        Ok(out)
     })
 }
 
@@ -1423,17 +1734,17 @@ priv __stream_pull: fn<T>(stream: ^DataStream<T>) -> T? DataError! {
     }
     if stream.index < 0 { stream.index = 0 }
     if stream.index < stream.items.len() {
-        value: stream.items[stream.index].copy()
+        datum: stream.items[stream.index].copy()
         stream.index += 1
-        return Ok(Val(value))
+        return Ok(Val(datum))
     }
     if stream.__source == {
         .Val(source) -> {
             ^cell: source.guard_edit()
             if cell.value.ahead_index < cell.value.ahead.len() {
-                value: cell.value.ahead[cell.value.ahead_index].copy()
+                datum: cell.value.ahead[cell.value.ahead_index].copy()
                 cell.value.ahead_index += 1
-                return Ok(Val(value))
+                return Ok(Val(datum))
             }
             if cell.value.terminal == {
                 .Val(failure) -> return Err(failure.copy())
@@ -1767,8 +2078,8 @@ priv __query_collect: fn<T>(base: Query<T>) -> [T] DataError! {
 priv __query_sort_by: fn<T>(base: Query<T>, key: ^^fn(T) -[]> String Err!) -> Query<T> {
     key_cell: Shared{QueryKeyCell<T, String>{
         key: fn(row: T) {
-            text: key(row) !! return Err(data_error(DataErrorKind.State, "sort key callback failed", "query.sort_by"))
-            Ok(text)
+            text_value: key(row) !! return Err(data_error(DataErrorKind.State, "sort key callback failed", "query.sort_by"))
+            Ok(text_value)
         },
     }}
     batch_key: key_cell.copy()
@@ -1781,8 +2092,8 @@ priv __query_sort_by: fn<T>(base: Query<T>, key: ^^fn(T) -[]> String Err!) -> Qu
         held: derive_key.guard_read()
         ^keys: [String]{}
         loop entry in entries {
-            text: held.value.key(entry.value.copy()) !! return Err(err)
-            keys.push(text)
+            text_value: held.value.key(entry.value.copy()) !! return Err(err)
+            keys.push(text_value)
         }
         ^out: [WatchEntry<T>]{}
         loop index in query_merge_order(keys, false, false) { out.push(entries[index].copy()) }
@@ -1797,8 +2108,8 @@ priv __query_sort_by: fn<T>(base: Query<T>, key: ^^fn(T) -[]> String Err!) -> Qu
         held: batch_key.guard_read()
         ^keys: [String]{}
         loop row in rows {
-            text: held.value.key(row.copy()) !! return Err(err)
-            keys.push(text)
+            text_value: held.value.key(row.copy()) !! return Err(err)
+            keys.push(text_value)
         }
         ^out: [T]{}
         loop index in query_merge_order(keys, false, false) { out.push(rows[index].copy()) }
@@ -1875,8 +2186,8 @@ priv query_merge_order: fn(keys: [String], sql_order: Bool, descending: Bool) ->
 priv __query_map: fn<T, U>(base: Query<T>, mapper: ^^fn(T) -> U Err!) -> Query<U> {
     map_cell: Shared{QueryKeyCell<T, U>{
         key: fn(row: T) {
-            value: mapper(row) !! return Err(data_error(DataErrorKind.State, "map callback failed", "query.map"))
-            Ok(value)
+            datum: mapper(row) !! return Err(data_error(DataErrorKind.State, "map callback failed", "query.map"))
+            Ok(datum)
         },
     }}
     derive_map: map_cell.copy()
@@ -1884,8 +2195,8 @@ priv __query_map: fn<T, U>(base: Query<T>, mapper: ^^fn(T) -> U Err!) -> Query<U
         held: derive_map.guard_read()
         ^out: [WatchEntry<U>]{}
         loop entry in entries {
-            value: held.value.key(entry.value.copy()) !! return Err(err)
-            out.push(WatchEntry<U>{order: entry.order, keys: [String]{}, value: value})
+            datum: held.value.key(entry.value.copy()) !! return Err(err)
+            out.push(WatchEntry<U>{order: entry.order, keys: [String]{}, value: datum})
         }
         Ok(out)
     })
@@ -1894,8 +2205,8 @@ priv __query_map: fn<T, U>(base: Query<T>, mapper: ^^fn(T) -> U Err!) -> Query<U
         held: map_cell.guard_read()
         ^out: [U]{}
         loop row in rows {
-            value: held.value.key(row.copy()) !! return Err(err)
-            out.push(value)
+            datum: held.value.key(row.copy()) !! return Err(err)
+            out.push(datum)
         }
         Ok(out)
     })
@@ -2041,8 +2352,8 @@ priv __query_group_by: fn<T, K: Comparable>(base: Query<T>, key: ^^fn(T) -> K Er
         __query: base.copy(),
         __key: Shared{QueryKeyCell<T, K>{
             key: fn(row: T) {
-                value: key(row) !! return Err(data_error(DataErrorKind.State, "group key callback failed", "query.group_by"))
-                Ok(value)
+                datum: key(row) !! return Err(data_error(DataErrorKind.State, "group key callback failed", "query.group_by"))
+                Ok(datum)
             },
         }},
     }
@@ -2400,8 +2711,8 @@ priv watch_place: fn<T>(steps: [WatchStep<T>], row: T, keys: ^[String]) -> Bool 
         }
         key: step.key.copy()
         if key == .Val(cell) {
-            text: cell.guard_read().value.key(row.copy()) !! return Err(err)
-            keys.insert(0, text)
+            text_value: cell.guard_read().value.key(row.copy()) !! return Err(err)
+            keys.insert(0, text_value)
         }
     }
     Ok(true)
@@ -2943,16 +3254,23 @@ priv watch_cancel: fn<T>(watch: DataWatch<T>) {
     state.value.publications += 1
 }
 
-// `data.schema(rows)`: the columns of the row type `T`, read while compiling,
-// so empty rows still describe theirs. A record row (schema_record) is one
-// column per stored field, named and typed as the field declares it; any
-// other row is one `value` column of the row's type. Column types drop module
-// qualifiers, and a `?` type is a nullable column. A call whose `rows` are
-// not a list is refused where they are written (SchemaRows).
+/// `data.schema(rows)`: the columns of the row type `T`, read while compiling,
+/// so empty rows still describe theirs. A record row (schema_record) is one
+/// column per stored field, named and typed as the field declares it; any
+/// other row is one `value` column of the row's type. Column types drop module
+/// qualifiers, and a `?` type is a nullable column. A call whose `rows` are
+/// not a list is refused where they are written (SchemaRows).
+///
+/// ```jet
+/// columns: schema([Int]{1, 2})
+/// columns.len() // => 1
+/// columns[0].name // => value
+/// columns[0].type_name // => Int
+/// ```
 #SchemaRows schema: fn<T>(_rows: [T]) -> [DataColumn] {
     #if schema_record(Type{T}) {
         fields: #run T.reflect().fields
-        type_names: #run [loop field in T.reflect().fields { field.type.name }]
+        type_names: #run [loop field in T.reflect().fields { field.type.name.copy() }]
         ^columns: [DataColumn]{}
         loop (index, field) in fields { columns.push(schema_column(field.name, type_names[index])) }
         return columns
@@ -3281,14 +3599,42 @@ priv __watch_test_items: fn(rows: [QueryTestSale]) -> [String] {
     assert_eq(schema_unqualified("Int(1..10)"), "Int(1..10)")
 }
 
+/// A loader for the file at `path`, read as `format` (`csv`, `json`, `jsonl`,
+/// `parquet` or `arrow`) under `limits`; nothing is read until a snapshot.
+///
+/// ```jet
+/// loader: file<Int>("rows.json", "json", DataLimits.safe()) !! panic("{err:Debug}")
+/// unknown: file<Int>("rows.txt", "txt", DataLimits.safe()) == .Err(_)
+/// loader.source.locator // => rows.json
+/// loader.format == Val(DataFormat.JSON) // => true
+/// unknown // => true
+/// ```
 file: fn<T>(path: String, format: String, limits: DataLimits) -> DataLoader<T> DataError! {
     make_loader<T>(DataLoaderKind.File, path, "", [String]{}, format, "local", limits)!
 }
 
+/// A loader for the archive member `member` of the file at `path`, read as
+/// `format` under `limits`.
+///
+/// ```jet
+/// loader: file_member<Int>("rows.zip", "rows.csv", "csv", DataLimits.safe()) !! panic("{err:Debug}")
+/// loader.source.member // => rows.csv
+/// loader.format == Val(DataFormat.CSV) // => true
+/// ```
 file_member: fn<T>(path: String, member: String, format: String, limits: DataLimits) -> DataLoader<T> DataError! {
     make_loader<T>(DataLoaderKind.File, path, member, [String]{}, format, "local", limits)!
 }
 
+/// A loader for the URL `href`, read as `format` under the authority
+/// `authority`; the locator it keeps drops any user info and redacts secret
+/// query parameters.
+///
+/// ```jet
+/// loader: url<Int>("https://ada@example.test/rows.json?token=abc", "json", "network", DataLimits.safe()) !! panic("{err:Debug}")
+/// local: url<Int>("https://example.test/rows.json", "json", "local", DataLimits.safe()) == .Err(_)
+/// loader.source.locator // => https://example.test/rows.json?token=<redacted>
+/// local // => true
+/// ```
 url: fn<T>(href: String, format: String, authority: String, limits: DataLimits) -> DataLoader<T> DataError! {
     make_loader<T>(DataLoaderKind.URL, href, "", [String]{}, format, authority, limits)!
 }
@@ -3297,6 +3643,12 @@ url: fn<T>(href: String, format: String, authority: String, limits: DataLimits) 
 /// Core's: `file_as<Row, msgpack.Codec>("rows.msgpack", limits)`. Once
 /// `core.files.data.read` reads the file, its rows come from
 /// `core.data.loader.stream_as<Row, F>`.
+///
+/// ```jet
+/// loader: file_as<Int, json_codec.Codec>("rows.json", DataLimits.safe()) !! panic("{err:Debug}")
+/// loader.codec == Val("json") // => true
+/// loader.format == None // => true
+/// ```
 file_as: fn<T, F: Format>(path: String, limits: DataLimits) -> DataLoader<T> DataError! {
     ^loader: make_loader<T>(DataLoaderKind.File, path, "", [String]{}, "json", "local", limits) !! return Err(err)
     loader.format = None
@@ -3305,6 +3657,12 @@ file_as: fn<T, F: Format>(path: String, limits: DataLimits) -> DataLoader<T> Dat
 }
 
 /// A URL loader whose payload the `Format` `F` reads; see `file_as`.
+///
+/// ```jet
+/// loader: url_as<Int, json_codec.Codec>("https://example.test/rows", "network", DataLimits.safe()) !! panic("{err:Debug}")
+/// loader.codec == Val("json") // => true
+/// loader.authority.scope // => network
+/// ```
 url_as: fn<T, F: Format>(href: String, authority: String, limits: DataLimits) -> DataLoader<T> DataError! {
     ^loader: make_loader<T>(DataLoaderKind.URL, href, "", [String]{}, "json", authority, limits) !! return Err(err)
     loader.format = None
@@ -3312,10 +3670,29 @@ url_as: fn<T, F: Format>(href: String, authority: String, limits: DataLimits) ->
     Ok(loader)
 }
 
+/// A loader for the rows the query `sql` gives with `parameters` bound, under
+/// `authority`; the locator keeps only a hash of the query, and a secret
+/// parameter is redacted.
+///
+/// ```jet
+/// loader: database<Int>("SELECT id FROM users WHERE name = ?", [String]{"name=ada", "token=abc"}, "db", DataLimits.safe()) !! panic("{err:Debug}")
+/// loader.source.locator.starts_with("query-") // => true
+/// loader.source.parameters[0] // => name=ada
+/// loader.source.parameters[1] // => token=<redacted>
+/// ```
 database: fn<T>(sql: String, parameters: [String], authority: String, limits: DataLimits) -> DataLoader<T> DataError! {
     make_loader<T>(DataLoaderKind.Database, sql, "", parameters, "json", authority, limits)!
 }
 
+/// A loader over `input` itself: its encoding is the payload, checked
+/// against `limits`.
+///
+/// ```jet
+/// loader: value<[Int]>([Int]{1, 2}, DataLimits.safe()) !! panic("{err:Debug}")
+/// payload: loader.payload ?? [U8]{}
+/// loader.source.locator // => value
+/// payload.len() > 0 // => true
+/// ```
 value: fn<T: Encode>(input: T, limits: DataLimits) -> DataLoader<T> DataError! {
     ^payload: [U8]{}
     data_loader_render(^payload, input.encode())
@@ -3327,15 +3704,32 @@ value: fn<T: Encode>(input: T, limits: DataLimits) -> DataLoader<T> DataError! {
 
 /// Infer a core format from the final path extension, without reading the
 /// source. Query/fragment suffixes do not participate in format detection.
+///
+/// ```jet
+/// loader: load_default<Int>("rows.csv") !! panic("{err:Debug}")
+/// remote: load_default<Int>("https://example.test/rows.jsonl") !! panic("{err:Debug}")
+/// loader.format == Val(DataFormat.CSV) // => true
+/// remote.authority.scope // => network
+/// ```
 load_default: fn<T>(locator: String) -[FS, Net, DB]> DataLoader<T> DataError! {
     load<T>(locator, DataLimits.safe())!
 }
 
+/// A loader for `locator` under `limits`: an `http://` or `https://` locator
+/// is a URL under the `network` authority and anything else a local file; the
+/// format comes from the final extension.
+///
+/// ```jet
+/// loader: load<Int>("rows.json", DataLimits.safe()) !! panic("{err:Debug}")
+/// unknown: load<Int>("rows.txt", DataLimits.safe()) == .Err(_)
+/// loader.authority.scope // => local
+/// unknown // => true
+/// ```
 load: fn<T>(locator: String, limits: DataLimits) -[FS, Net, DB]> DataLoader<T> DataError! {
     format: locator_format(locator)!
     if locator.starts_with("http://") || locator.starts_with("https://") {
         if url<T>(locator, format, "network", limits) == {
-            .Ok(loader) -> return Ok(loader)
+            .Ok(loader_value) -> return Ok(loader_value)
             .Err(error) -> return Err(load_format_error(error, format))
         }
     }
@@ -3393,17 +3787,41 @@ priv locator_format: fn(locator: String) -> String DataError! {
     }
 }
 
-// Typed CSV and JSON input report one DataError (kind Decode) that keeps
-// every field failure of the codec decode.
+/// Typed CSV and JSON input report one DataError (kind Decode) that keeps
+/// every field failure of the codec decode.
+///
+/// ```jet
+/// error: data_decode_error([FieldError]{FieldError{path: "minutes", reason: "expected a number"}, FieldError{path: "", reason: "no header"}}, "data.csv")
+/// error.kind == DataErrorKind.Decode // => true
+/// error.reason // => minutes: expected a number; no header
+/// ```
 data_decode_error: fn(errors: [FieldError], operation: String) -> DataError {
     reasons: [loop error in errors { if error.path == "" { error.reason.copy() } else { "{error.path}: {error.reason}" } }]
     data_error(DataErrorKind.Decode, reasons.join("; "), operation)
 }
 
+/// The rows of the CSV text `body`, decoded as `T` by its header; every
+/// field failure is in one `Decode` error.
+///
+/// ```jet
+/// rows: csv<Dyn>("name,qty\npen,2\ncup,5") !! panic("{err:Debug}")
+/// broken: csv<Dyn>("a,b\n1\n") == .Err(_)
+/// rows.len() // => 2
+/// broken // => true
+/// ```
 csv: fn<T: Decode>(body: String) -> [T] DataError! {
     csv_codec.decode<T>(body) !! return Err(data_decode_error(err, "data.csv"))
 }
 
+/// The rows of the JSON array `body`, decoded as `T`; every field failure is
+/// in one `Decode` error.
+///
+/// ```jet
+/// rows: json<Int>("[1, 2, 3]") !! panic("{err:Debug}")
+/// broken: json<Int>("[\"x\"]") == .Err(_)
+/// rows[2] // => 3
+/// broken // => true
+/// ```
 json: fn<T: Decode>(body: String) -> [T] DataError! {
     json_codec.decode<[T]>(body) !! return Err(data_decode_error(err, "data.json"))
 }
@@ -3413,7 +3831,15 @@ json: fn<T: Decode>(body: String) -> [T] DataError! {
     assert_eq(rows, [Int]{9007199254740993, 100, -9007199254740993})
 }
 
-// The checked `DataLimits` of a reader or snapshot.
+/// The checked `DataLimits` of a reader or snapshot.
+///
+/// ```jet
+/// data_limits_check(DataLimits.safe()) !! panic("{err:Debug}")
+/// ^limits: DataLimits.safe()
+/// limits.max_groups = 0
+/// refused: data_limits_check(limits) == .Err(_)
+/// refused // => true
+/// ```
 data_limits_check: fn(limits: DataLimits) DataError! {
     if !valid_encoding_limits(limits.encoding) {
         return Err(data_error(DataErrorKind.Limit, "encoding limits are outside their safe ranges", "DataLimits"))
@@ -3424,11 +3850,18 @@ data_limits_check: fn(limits: DataLimits) DataError! {
     Ok()
 }
 
-// A typed snapshot of a loader's payload. The payload is the bound bytes (a
-// local file's bytes once `core.files.data.read` reads it) or the offline/value
-// last-good bytes; it parses by format, decodes to `T`, and commits as the new
-// last-good snapshot. Any failure is recorded in the loader status before it
-// returns.
+/// A typed snapshot of a loader's payload. The payload is the bound bytes (a
+/// local file's bytes once `core.files.data.read` reads it) or the offline/value
+/// last-good bytes; it parses by format, decodes to `T`, and commits as the new
+/// last-good snapshot. Any failure is recorded in the loader status before it
+/// returns.
+///
+/// ```jet
+/// ^loader: value<[Int]>([Int]{1, 2}, DataLimits.safe()) !! panic("{err:Debug}")
+/// taken: snapshot<[Int]>(^loader) !! panic("{err:Debug}")
+/// taken.value.len() // => 2
+/// taken.identity.format == DataFormat.JSON // => true
+/// ```
 snapshot: fn<T: [Encode, Decode]>(loader: ^DataLoader<T>) -[FS, Net, DB]> DataSnapshot<T> DataError! {
     if loader.canceled {
         return Err(data_loader_fail<T>(^loader, data_loader_error(DataErrorKind.State, "data.loader", "loader was canceled before snapshot")))
@@ -3442,7 +3875,7 @@ snapshot: fn<T: [Encode, Decode]>(loader: ^DataLoader<T>) -[FS, Net, DB]> DataSn
     decoded: if data_loader_decode<T>(tree, format == DataFormat.CSV) == {
         .Ok(result) -> result
         .Err(failures) -> {
-            reasons: [loop failure in failures { if failure.path == "" { failure.reason } else { "{failure.path}: {failure.reason}" } }]
+            reasons: [loop failure in failures { if failure.path == "" { failure.reason.copy() } else { "{failure.path}: {failure.reason}" } }]
             return Err(data_loader_fail<T>(^loader, data_loader_error(DataErrorKind.Decode, "data.loader", reasons.join("; "))))
         }
     }
@@ -3495,15 +3928,34 @@ snapshot: fn<T: [Encode, Decode]>(loader: ^DataLoader<T>) -[FS, Net, DB]> DataSn
     Ok(DataSnapshot<T>{value: decoded, identity: identity, provenance: provenance, schema: loader_schema, status: loader.status.copy(), content: canonical})
 }
 
+/// How many rows there are.
+///
+/// ```jet
+/// rows: [String]{"a", "b"}
+/// count(rows) // => 2
+/// ```
 count: fn<T>(rows: [T]) -> Int { rows.len() }
 
+/// The count, sum, mean, extremes, median, variance and standard deviation
+/// of `values`; empty or non-finite values fail.
+///
+/// ```jet
+/// values: [Float]{2.0, 4.0, 6.0}
+/// summary: describe(values) !! panic("{err:Debug}")
+/// empty: describe([Float]{}) == .Err(_)
+/// summary.count // => 3
+/// summary.mean // => 4.0
+/// summary.median // => 4.0
+/// summary.max // => 6.0
+/// empty // => true
+/// ```
 describe: fn(values: [Float]) -> DataSummary DataError! {
     if values.len() == 0 {
         return Err(data_error(DataErrorKind.Empty, "describe of empty data is undefined", "describe"))
     }
     ^total: Float{0.0}
     if compensated_sum(values, "describe") == {
-        .Ok(value) -> total = value
+        .Ok(datum) -> total = datum
         .Err(error) -> return Err(error)
     }
     mean_value: total / Float{values.len()}
@@ -3524,7 +3976,7 @@ describe: fn(values: [Float]) -> DataSummary DataError! {
     middle: finite_quantile(values, Float{0.5}) !! return Err(data_error(DataErrorKind.Empty, "median failed while describing data", "describe"))
     ^spread: Float{0.0}
     if variance(values) == {
-        .Ok(value) -> spread = value
+        .Ok(datum) -> spread = datum
         .Err(error) -> return Err(error)
     }
     deviation: math.sqrt(spread)
@@ -3545,8 +3997,25 @@ describe: fn(values: [Float]) -> DataSummary DataError! {
     )
 }
 
+/// The sum of `values`, compensated against rounding; a non-finite value or
+/// an overflow fails.
+///
+/// ```jet
+/// values: [Float]{2.0, 4.0, 6.0}
+/// total: sum(values) !! panic("{err:Debug}")
+/// total // => 12.0
+/// ```
 sum: fn(values: [Float]) -> Float DataError! { compensated_sum(values, "sum")! }
 
+/// The mean of `values`; no values fail.
+///
+/// ```jet
+/// values: [Float]{2.0, 4.0, 6.0}
+/// average: mean(values) !! panic("{err:Debug}")
+/// empty: mean([Float]{}) == .Err(_)
+/// average // => 4.0
+/// empty // => true
+/// ```
 mean: fn(values: [Float]) -> Float DataError! {
     if values.len() == 0 {
         return Err(data_error(DataErrorKind.Empty, "mean of empty data is undefined", "mean"))
@@ -3554,7 +4023,7 @@ mean: fn(values: [Float]) -> Float DataError! {
     ^total: Float{0.0}
     // The checked mean reports its summation failures as `sum`.
     if compensated_sum(values, "sum") == {
-        .Ok(value) -> total = value
+        .Ok(datum) -> total = datum
         .Err(error) -> return Err(error)
     }
     mean_value: total / Float{values.len()}
@@ -3564,6 +4033,13 @@ mean: fn(values: [Float]) -> Float DataError! {
     Ok(normalize_zero(mean_value))
 }
 
+/// The least of `values`; no values or a non-finite value fail.
+///
+/// ```jet
+/// values: [Float]{2.0, 4.0, 6.0}
+/// least: min(values) !! panic("{err:Debug}")
+/// least // => 2.0
+/// ```
 min: fn(values: [Float]) -> Float DataError! {
     if values.len() == 0 {
         return Err(data_error(DataErrorKind.Empty, "min of empty data is undefined", "min"))
@@ -3582,6 +4058,13 @@ min: fn(values: [Float]) -> Float DataError! {
     Ok(normalize_zero(out))
 }
 
+/// The greatest of `values`; no values or a non-finite value fail.
+///
+/// ```jet
+/// values: [Float]{2.0, 4.0, 6.0}
+/// most: max(values) !! panic("{err:Debug}")
+/// most // => 6.0
+/// ```
 max: fn(values: [Float]) -> Float DataError! {
     if values.len() == 0 {
         return Err(data_error(DataErrorKind.Empty, "max of empty data is undefined", "max"))
@@ -3600,6 +4083,14 @@ max: fn(values: [Float]) -> Float DataError! {
     Ok(normalize_zero(out))
 }
 
+/// The population variance of `values`; no values or a non-finite value
+/// fail.
+///
+/// ```jet
+/// values: [Float]{1.0, 3.0}
+/// spread: variance(values) !! panic("{err:Debug}")
+/// spread // => 1.0
+/// ```
 variance: fn(values: [Float]) -> Float DataError! {
     if values.len() == 0 {
         return Err(data_error(DataErrorKind.Empty, "variance of empty data is undefined", "variance"))
@@ -3628,6 +4119,13 @@ variance: fn(values: [Float]) -> Float DataError! {
     Ok(normalize_zero(result))
 }
 
+/// The population standard deviation of `values`, as `variance` fails.
+///
+/// ```jet
+/// values: [Float]{1.0, 3.0}
+/// deviation: stddev(values) !! panic("{err:Debug}")
+/// deviation // => 1.0
+/// ```
 stddev: fn(values: [Float]) -> Float DataError! {
     ^computed: Float{0.0}
     if variance(values) == {
@@ -3641,6 +4139,18 @@ stddev: fn(values: [Float]) -> Float DataError! {
     Ok(normalize_zero(result))
 }
 
+/// The value at the fraction `q` of `values` in order, `q` from 0.0 through
+/// 1.0; no values, a non-finite value or a `q` outside that range fail.
+///
+/// ```jet
+/// values: [Float]{3.0, 1.0, 2.0}
+/// middle: quantile(values, 0.5) !! panic("{err:Debug}")
+/// top: quantile(values, 1.0) !! panic("{err:Debug}")
+/// outside: quantile(values, 1.5) == .Err(_)
+/// middle // => 2.0
+/// top // => 3.0
+/// outside // => true
+/// ```
 quantile: fn(values: [Float], q: Float) -> Float DataError! {
     if nonfinite(q) || q < (Float{0.0}) || q > (Float{1.0}) {
         return Err(data_error(DataErrorKind.InvalidArgument, "quantile q must be a finite value in 0.0 through 1.0", "quantile"))
@@ -3660,6 +4170,15 @@ quantile: fn(values: [Float], q: Float) -> Float DataError! {
     finite_quantile(values, q)!
 }
 
+/// The mean of each value with the up to `window - 1` values before it; a
+/// `window` below one or a non-finite value fail.
+///
+/// ```jet
+/// values: [Float]{2.0, 4.0, 6.0}
+/// smoothed: rolling_mean(values, 2) !! panic("{err:Debug}")
+/// smoothed[0] // => 2.0
+/// smoothed[2] // => 5.0
+/// ```
 rolling_mean: fn(values: [Float], window: Int) -> [Float] DataError! {
     if window < 1 {
         return Err(data_error(DataErrorKind.InvalidArgument, "rolling width must be positive", "rolling_mean"))
@@ -3681,7 +4200,7 @@ rolling_mean: fn(values: [Float], window: Int) -> [Float] DataError! {
         // Each window sums through the shared summing kernel, so a window
         // that overflows fails as `sum`, the same failure `data.sum` gives.
         if compensated_sum_range(values, start, i + 1, "sum") == {
-            .Ok(value) -> total = value
+            .Ok(datum) -> total = datum
             .Err(error) -> return Err(error)
         }
         n: i + 1 - start
@@ -3694,8 +4213,16 @@ rolling_mean: fn(values: [Float], window: Int) -> [Float] DataError! {
     Ok(out)
 }
 
-// The rows of `left` and `right` whose keys are equal, paired. A key that
-// fails fails the join with that failure, unchanged.
+/// The rows of `left` and `right` whose keys are equal, paired. A key that
+/// fails fails the join with that failure, unchanged.
+///
+/// ```jet
+/// names: [String]{"ada", "bo"}
+/// known: [String]{"ada", "cy"}
+/// pairs: inner_join(names, known, fn(name) { name.copy() }, fn(name) { name.copy() }) !! panic("{err:Debug}")
+/// pairs.len() // => 1
+/// pairs[0].left // => ada
+/// ```
 inner_join: fn<T, U, E>(left: [T], right: [U], left_key: fn(T) -> String E!, right_key: fn(U) -> String E!) -> [DataJoin<T, U>] (DataError | E)! {
     ^left_keys: [String]{}
     loop row in left { left_keys.push(left_key(row)!) }
@@ -3732,8 +4259,17 @@ priv inner_join_keyed: fn<T, U>(left: [T], right: [U], left_keys: [String], righ
     Ok(out)
 }
 
-// inner_join that keeps each left row without a match, paired with None. A
-// key that fails fails the join with that failure, unchanged.
+/// inner_join that keeps each left row without a match, paired with None. A
+/// key that fails fails the join with that failure, unchanged.
+///
+/// ```jet
+/// names: [String]{"ada", "bo"}
+/// known: [String]{"ada", "cy"}
+/// pairs: left_join(names, known, fn(name) { name.copy() }, fn(name) { name.copy() }) !! panic("{err:Debug}")
+/// pairs.len() // => 2
+/// pairs[1].left // => bo
+/// pairs[1].right == None // => true
+/// ```
 left_join: fn<T, U, E>(left: [T], right: [U], left_key: fn(T) -> String E!, right_key: fn(U) -> String E!) -> [DataJoin<T, U?>] (DataError | E)! {
     ^left_keys: [String]{}
     loop row in left { left_keys.push(left_key(row)!) }
@@ -3801,8 +4337,17 @@ priv join_match_count: fn(index: DataJoinIndex, key: String) -> Int {
     index.rows[position].len()
 }
 
-// Sums `value_fn` over the rows of each (row key, column key) cell. A
-// callback that fails fails the pivot with that failure, unchanged.
+/// Sums `value_fn` over the rows of each (row key, column key) cell. A
+/// callback that fails fails the pivot with that failure, unchanged.
+///
+/// ```jet
+/// sales: [String]{"pen", "pen", "cup"}
+/// cells: pivot_sum(sales, fn(item) { item.copy() }, fn(_item) { "all" }, fn(_item) { 1.5 }) !! panic("{err:Debug}")
+/// cells.len() // => 2
+/// cells[0].row_key // => cup
+/// cells[1].count // => 2
+/// cells[1].sum // => 3.0
+/// ```
 pivot_sum: fn<T, E>(rows: [T], row_key: fn(T) -> String E!, column_key: fn(T) -> String E!, value_fn: fn(T) -> Float E!) -> [DataPivotCell] (DataError | E)! {
     limits: DataLimits.safe()
     ^cells: [DataPivotCell]{}
@@ -3853,32 +4398,93 @@ pivot_sum: fn<T, E>(rows: [T], row_key: fn(T) -> String E!, column_key: fn(T) ->
     Ok(cells)
 }
 
+/// A chart of `rows`.
+///
+/// ```jet
+/// chart: plot<Int>([Int]{3, 1}) !! panic("{err:Debug}")
+/// chart.rows.len() // => 2
+/// ```
 plot: fn<T: Encode>(rows: [T]) -> JetDataPlot<T> DataError! { core.data.plot<T>(rows)! }
 
+/// A one-line summary of the chart: its mark, rows, labels and size.
+///
+/// ```jet
+/// plan: JetDataPlotPlan{mark: JetDataPlotMark.Line, labels: [String]{"a", "b"}, values: [Float]{2.0, 1.0}, layout: JetDataPlotLayout{width: 320, height: 120}, encoding: JetDataPlotEncoding{x: "x", y: "y", mark: JetDataPlotMark.Line}, schema: JetDataPlotSchema{fields: [JetDataPlotField]{}}}
+/// chart: JetDataPlot<String>{rows: [String]{"a", "b"}, plan: plan}
+/// seen: inspect(chart) !! panic("{err:Debug}")
+/// seen.text // => plot mark=line rows=2 labels=2 width=320 height=120
+/// ```
 inspect: fn<T>(chart: JetDataPlot<T>) -> JetDataPlotInspection DataError! {
     plan: normalize_plot_plan(chart.plan)!
     Ok(JetDataPlotInspection{text: plot_inspection_text(plan, chart.rows.len())})
 }
 
+/// The chart's mark, label count and size as JSON.
+///
+/// ```jet
+/// plan: JetDataPlotPlan{mark: JetDataPlotMark.Line, labels: [String]{"a", "b"}, values: [Float]{2.0, 1.0}, layout: JetDataPlotLayout{width: 320, height: 120}, encoding: JetDataPlotEncoding{x: "x", y: "y", mark: JetDataPlotMark.Line}, schema: JetDataPlotSchema{fields: [JetDataPlotField]{}}}
+/// chart: JetDataPlot<String>{rows: [String]{"a", "b"}, plan: plan}
+/// facts: inspect_json(chart) !! panic("{err:Debug}")
+/// facts.contains("\"mark\":\"line\"") // => true
+/// facts.contains("\"n\":2") // => true
+/// ```
 inspect_json: fn<T>(chart: JetDataPlot<T>) -> String DataError! {
     plan: normalize_plot_plan(chart.plan)!
     Ok(plot_plan_json(plan))
 }
 
+/// The chart as text: a line chart one `label=value` line per point.
+///
+/// ```jet
+/// plan: JetDataPlotPlan{mark: JetDataPlotMark.Line, labels: [String]{"a", "b"}, values: [Float]{2.0, 1.0}, layout: JetDataPlotLayout{width: 320, height: 120}, encoding: JetDataPlotEncoding{x: "x", y: "y", mark: JetDataPlotMark.Line}, schema: JetDataPlotSchema{fields: [JetDataPlotField]{}}}
+/// chart: JetDataPlot<String>{rows: [String]{"a", "b"}, plan: plan}
+/// drawn: text(chart) !! panic("{err:Debug}")
+/// lines: drawn.split("\n").to_list()
+/// lines[0] // => a=2.0
+/// lines[1] // => b=1.0
+/// ```
 text: fn<T>(chart: JetDataPlot<T>) -> String DataError! {
     plan: normalize_plot_plan(chart.plan)!
     Ok(render_plot_text(plan))
 }
 
+/// The chart as SVG.
+///
+/// ```jet
+/// plan: JetDataPlotPlan{mark: JetDataPlotMark.Line, labels: [String]{"a", "b"}, values: [Float]{2.0, 1.0}, layout: JetDataPlotLayout{width: 320, height: 120}, encoding: JetDataPlotEncoding{x: "x", y: "y", mark: JetDataPlotMark.Line}, schema: JetDataPlotSchema{fields: [JetDataPlotField]{}}}
+/// chart: JetDataPlot<String>{rows: [String]{"a", "b"}, plan: plan}
+/// drawing: svg(chart) !! panic("{err:Debug}")
+/// drawing.starts_with("<svg") // => true
+/// drawing.contains("polyline") // => true
+/// ```
 svg: fn<T>(chart: JetDataPlot<T>) -> String DataError! {
     plan: normalize_plot_plan(chart.plan)!
     Ok(render_plot_svg(plan))
 }
 
+/// The chart rendered for a browser: SVG.
+///
+/// ```jet
+/// plan: JetDataPlotPlan{mark: JetDataPlotMark.Line, labels: [String]{"a", "b"}, values: [Float]{2.0, 1.0}, layout: JetDataPlotLayout{width: 320, height: 120}, encoding: JetDataPlotEncoding{x: "x", y: "y", mark: JetDataPlotMark.Line}, schema: JetDataPlotSchema{fields: [JetDataPlotField]{}}}
+/// chart: JetDataPlot<String>{rows: [String]{"a", "b"}, plan: plan}
+/// shown: show(chart) !! panic("{err:Debug}")
+/// shown.body.starts_with("<svg") // => true
+/// ```
 show: fn<T>(chart: JetDataPlot<T>) -> JetDataPlotRender DataError! {
     render<T>(chart, JetDataPlotBackend.Browser)!
 }
 
+/// The chart rendered for `backend`: text for a terminal, SVG for any
+/// other.
+///
+/// ```jet
+/// plan: JetDataPlotPlan{mark: JetDataPlotMark.Line, labels: [String]{"a", "b"}, values: [Float]{2.0, 1.0}, layout: JetDataPlotLayout{width: 320, height: 120}, encoding: JetDataPlotEncoding{x: "x", y: "y", mark: JetDataPlotMark.Line}, schema: JetDataPlotSchema{fields: [JetDataPlotField]{}}}
+/// chart: JetDataPlot<String>{rows: [String]{"a", "b"}, plan: plan}
+/// terminal: render(chart, JetDataPlotBackend.Terminal) !! panic("{err:Debug}")
+/// browser: render(chart, JetDataPlotBackend.Browser) !! panic("{err:Debug}")
+/// terminal.body.starts_with("a=2.0") // => true
+/// browser.body.starts_with("<svg") // => true
+/// ```
 render: fn<T>(chart: JetDataPlot<T>, backend: JetDataPlotBackend) -> JetDataPlotRender DataError! {
     plan: normalize_plot_plan(chart.plan)!
     if backend == JetDataPlotBackend.Terminal {
@@ -3887,10 +4493,18 @@ render: fn<T>(chart: JetDataPlot<T>, backend: JetDataPlotBackend) -> JetDataPlot
     Ok(JetDataPlotRender{format: JetDataPlotRenderFormat.SVG, body: render_plot_svg(plan)})
 }
 
-// One row per group: the key, a bar of one `#` per count (at most 40), then
-// the count.
+/// One row per group: the key, a bar of one `#` per count (at most 40), then
+/// the count.
+///
+/// ```jet
+/// groups: [Group<String, Int>]{Group<String, Int>{key: "core", value: 2}, Group<String, Int>{key: "tools", value: 3}}
+/// bars: bar_text(groups) !! panic("{err:Debug}")
+/// lines: bars.split("\n").to_list()
+/// lines[0] // => core | ## 2
+/// lines[1] // => tools | ### 3
+/// ```
 bar_text: fn(groups: [Group<String, Int>]) -> String DataError! {
-    _: validate_bar_counts(groups, "bar_text")!
+    validate_bar_counts(groups, "bar_text")!
     ^out: ""
     loop index in 0..<groups.len() {
         group: groups[index]
@@ -3903,10 +4517,17 @@ bar_text: fn(groups: [Group<String, Int>]) -> String DataError! {
     Ok(out)
 }
 
-// A 320-wide chart: one 24px row per group, bars scaled to the largest count
-// over 200px, the count printed after each bar.
+/// A 320-wide chart: one 24px row per group, bars scaled to the largest count
+/// over 200px, the count printed after each bar.
+///
+/// ```jet
+/// groups: [Group<String, Int>]{Group<String, Int>{key: "core", value: 2}, Group<String, Int>{key: "tools", value: 3}}
+/// drawing: bar_svg(groups) !! panic("{err:Debug}")
+/// drawing.starts_with("<svg") // => true
+/// drawing.contains(">tools</text>") // => true
+/// ```
 bar_svg: fn(groups: [Group<String, Int>]) -> String DataError! {
-    _: validate_bar_counts(groups, "bar_svg")!
+    validate_bar_counts(groups, "bar_svg")!
     height: 24 + 24 * groups.len()
     ^maximum: 1
     loop group in groups {
@@ -3933,8 +4554,21 @@ priv validate_bar_counts: fn(groups: [Group<String, Int>], operation: String) Da
     Ok()
 }
 
+/// The line chart of `groups` as text: the title, the labels, the points with
+/// six decimals, then the line's style and any reference and legend.
+///
+/// ```jet
+/// points: [Group<String, Float>]{Group<String, Float>{key: "mon", value: 1.5}, Group<String, Float>{key: "tue", value: 2.0}}
+/// options: DataLineOptions{title: "Latency", x_label: "day", y_label: "ms", markers: true, reference: None, style: "solid", color: "teal", legend: ""}
+/// drawn: line_text(points, options) !! panic("{err:Debug}")
+/// lines: drawn.split("\n").to_list()
+/// lines[0] // => Latency
+/// lines[1] // => day: mon | tue
+/// lines[2] // => ms: 1.500000 -> 2.000000
+/// lines[3] // => line: style=solid color=teal markers=on
+/// ```
 line_text: fn(groups: [Group<String, Float>], options: DataLineOptions) -> String DataError! {
-    _: validate_line_options(options, "line_text")!
+    validate_line_options(options, "line_text")!
     ^labels: [String]{}
     ^values: [Float]{}
     loop index in 0..<groups.len() {
@@ -3948,8 +4582,17 @@ line_text: fn(groups: [Group<String, Float>], options: DataLineOptions) -> Strin
     Ok(render_line_options_text(labels, values, options))
 }
 
+/// The line chart of `groups` as a 640 by 360 SVG, styled by `options`.
+///
+/// ```jet
+/// points: [Group<String, Float>]{Group<String, Float>{key: "mon", value: 1.5}, Group<String, Float>{key: "tue", value: 2.0}}
+/// options: DataLineOptions{title: "Latency", x_label: "day", y_label: "ms", markers: true, reference: None, style: "solid", color: "teal", legend: ""}
+/// drawing: line_svg(points, options) !! panic("{err:Debug}")
+/// drawing.contains("<title>Latency</title>") // => true
+/// drawing.contains("stroke=\"teal\"") // => true
+/// ```
 line_svg: fn(groups: [Group<String, Float>], options: DataLineOptions) -> String DataError! {
-    _: validate_line_options(options, "line_svg")!
+    validate_line_options(options, "line_svg")!
     ^labels: [String]{}
     ^values: [Float]{}
     loop index in 0..<groups.len() {
@@ -4038,8 +4681,8 @@ priv public_parameter: fn(item: String) -> String {
     ^value_parts: [String]{}
     loop i in 1..<parts.len() { value_parts.push(parts[i].copy()) }
     parameter_value: trim(value_parts.join("="))
-    upper_key: upper(key)
-    upper_value: upper(parameter_value)
+    upper_key: key.to_ascii_upper()
+    upper_value: parameter_value.to_ascii_upper()
     sensitive_key: upper_key.contains("PASSWORD") || upper_key.contains("PASSWD") || upper_key.contains("PWD") || upper_key.contains("SECRET") || upper_key.contains("TOKEN") || upper_key.contains("CREDENTIAL") || upper_key.contains("AUTH") || upper_key.contains("API_KEY") || upper_key.contains("API-KEY") || upper_key.contains("APIKEY") || upper_key.contains("ACCESS_KEY") || upper_key.contains("ACCESS-KEY") || upper_key.contains("ACCESS-TOKEN") || upper_key.contains("SECRET-KEY") || upper_key.contains("AUTH-TOKEN") || upper_key.contains("SIGNATURE") || upper_key.contains("COOKIE") || upper_key.contains("SESSION") || upper_key.contains("PRIVATE_KEY") || upper_key.contains("PRIVATE-KEY") || upper_key.contains("BEARER")
     sensitive_value: upper_value.contains("BEARER ") || upper_value.contains("BASIC ") || upper_value.contains("-----BEGIN") || upper_value.contains("PASSWORD=") || upper_value.contains("PASSWORD:") || upper_value.contains("PASSWD=") || upper_value.contains("PASSWD:") || upper_value.contains("PWD=") || upper_value.contains("PWD:") || upper_value.contains("SECRET=") || upper_value.contains("SECRET:") || upper_value.contains("TOKEN=") || upper_value.contains("TOKEN:") || upper_value.contains("CREDENTIAL=") || upper_value.contains("CREDENTIAL:") || upper_value.contains("AUTHORIZATION=") || upper_value.contains("AUTHORIZATION:") || upper_value.contains("API_KEY=") || upper_value.contains("API_KEY:") || upper_value.contains("API-KEY=") || upper_value.contains("API-KEY:") || upper_value.contains("APIKEY=") || upper_value.contains("APIKEY:") || upper_value.contains("ACCESS_KEY=") || upper_value.contains("ACCESS_KEY:") || upper_value.contains("ACCESS-KEY=") || upper_value.contains("ACCESS-KEY:") || upper_value.contains("SECRET-KEY=") || upper_value.contains("SECRET-KEY:") || upper_value.contains("AUTH-TOKEN=") || upper_value.contains("AUTH-TOKEN:") || upper_value.contains("COOKIE:") || upper_value.contains("SESSION:") || upper_value.contains("SIGNATURE:") || upper_value.contains("PRIVATE_KEY:") || upper_value.contains("PRIVATE-KEY:")
     if sensitive_key || sensitive_value { return "{key}=<redacted>" }
@@ -4096,7 +4739,7 @@ priv valid_public_text: fn(body: String, allow_empty: Bool) -> Bool {
 }
 
 priv valid_authority: fn(body: String) -> Bool {
-    normalized: upper(body)
+    normalized: body.to_ascii_upper()
     if normalized.starts_with("BEARER ") || normalized.starts_with("BASIC ") || normalized.contains("BEARER ") || normalized.contains("BASIC ") || normalized.contains("-----BEGIN") {
         return false
     }
@@ -4113,7 +4756,7 @@ priv valid_authority: fn(body: String) -> Bool {
 }
 
 priv authority_covers_source: fn(kind: DataLoaderKind, member: String, scope: String) -> Bool {
-    normalized: upper(trim(scope))
+    normalized: trim(scope).to_ascii_upper()
     if normalized.len() == 0 { return false }
     if normalized == "NONE" || normalized == "DENY" || normalized == "DENIED" || normalized == "UNTRUSTED" || normalized == "FORBIDDEN" || normalized == "UNAUTHORIZED" || normalized == "PUBLIC" {
         return false
@@ -4149,7 +4792,7 @@ priv __valid_loader_authority: fn(scope: String, revision: String) -> Bool {
 }
 
 priv parse_format: fn(name: String) -> DataFormat? {
-    normalized: upper(name)
+    normalized: name.to_ascii_upper()
     if normalized == {
         "CSV" -> Val(DataFormat.CSV)
         "JSON" -> Val(DataFormat.JSON)
@@ -4605,7 +5248,8 @@ priv render_bar_text: fn(labels: [String], values: [Float]) -> String {
             loop _ in 0..<width { bar = "{bar}#" }
         } else {
             ^width: 0
-            if minimum < (Float{0.0}) { width = scale_between(v, minimum, Float{0.0}, baseline) }
+            if minimum < (Float{0.0}) { width = baseline - scale_between(v, minimum, Float{0.0}, baseline) }
+            loop _ in 0..<(baseline - width) { bar = "{bar} " }
             loop _ in 0..<width { bar = "{bar}<" }
         }
         out = "{out}{labels[i]} | {bar} {v}\n"
@@ -4629,7 +5273,7 @@ priv render_bar_svg: fn(labels: [String], values: [Float]) -> String {
         if v >= (Float{0.0}) {
             if maximum > (Float{0.0}) { bw = scale_between(v, Float{0.0}, maximum, 200 - baseline) }
         } else {
-            if minimum < (Float{0.0}) { bw = scale_between(v, minimum, Float{0.0}, baseline) }
+            if minimum < (Float{0.0}) { bw = baseline - scale_between(v, minimum, Float{0.0}, baseline) }
             x -= bw
         }
         out = "{out}<text x=\"4\" y=\"{y + 12}\" font-size=\"12\">{xml_escape(labels[i])}</text>"
@@ -4722,7 +5366,7 @@ priv normalize_plot_plan: fn(plan: JetDataPlotPlan) -> JetDataPlotPlan DataError
         if nonfinite(item) {
             return Err(data_error_at(DataErrorKind.NonFinite, "plot values must be finite", "plot", i))
         }
-        values.push(item)
+        values.push(normalize_zero(item))
     }
     ^height: 24 * plan.labels.len() + 16
     if plan.mark == JetDataPlotMark.Line || plan.mark == JetDataPlotMark.Point { height = 120 }
@@ -4886,6 +5530,11 @@ priv xml_escape: fn(body: String) -> String {
     out
 }
 
+/// `body` without leading or trailing spaces, tabs or line breaks.
+///
+/// ```jet
+/// trim("  pen \n") // => pen
+/// ```
 trim: fn(body: String) -> String {
     raw: body.bytes()
     ^s: 0
@@ -4901,15 +5550,6 @@ trim: fn(body: String) -> String {
     if s == 0 && e == raw.len() { return String.from_bytes(raw) !! panic("core.data.data.trim: Core-built text is not UTF-8: {err:Debug}") }
     if e <= s { return "" }
     String.from_bytes(raw[s..(e - 1)]) !! panic("core.data.data.trim: Core-built text is not UTF-8: {err:Debug}")
-}
-
-upper: fn(body: String) -> String {
-    ^out: [U8]{}
-    loop b in body.bytes() {
-        n: b
-        if n >= 97 && n <= 122 { out.push(U8{n - 32}) } else { out.push(b) }
-    }
-    String.from_bytes(out) !! panic("core.data.data.upper: Core-built text is not UTF-8: {err:Debug}")
 }
 
 // Native `jet_data_loader_canonical_tree` sorts object keys by UTF-8 lexical
@@ -4952,8 +5592,8 @@ priv data_loader_quote: fn(out: ^[U8], body: String) {
 
 priv data_loader_render: fn(out: ^[U8], tree: encoding.Dyn) {
     #Unsafe("inspect existing private Decode carriers only inside checked Core data source") {
-        if tree == .Number(text) {
-            data_loader_put_text(^out, text)
+        if tree == .Number(text_value) {
+            data_loader_put_text(^out, text_value)
             return
         }
         if tree == .Bytes(bytes) {
@@ -4968,15 +5608,15 @@ priv data_loader_render: fn(out: ^[U8], tree: encoding.Dyn) {
     }
     if tree == {
         .Null -> { data_loader_put_text(^out, "null") }
-        .Bool(value) -> { data_loader_put_text(^out, if value { "true" } else { "false" }) }
-        .Int(value) -> { data_loader_put_text(^out, "{value}") }
-        .Float(value) -> { data_loader_put_text(^out, "{value:Debug}") }
-        .Text(value) -> { data_loader_quote(^out, value) }
+        .Bool(datum) -> { data_loader_put_text(^out, if datum { "true" } else { "false" }) }
+        .Int(datum) -> { data_loader_put_text(^out, "{datum}") }
+        .Float(datum) -> { data_loader_put_text(^out, "{datum:Debug}") }
+        .Text(datum) -> { data_loader_quote(^out, datum) }
         .Array(values) -> {
             out.push(U8{91})
-            loop (index, value) in values {
+            loop (index, datum) in values {
                 if index != 0 { out.push(U8{44}) }
-                data_loader_render(^out, value)
+                data_loader_render(^out, datum)
             }
             out.push(U8{93})
         }
@@ -5189,7 +5829,7 @@ priv data_loader_tree: fn(payload: [U8], format: DataFormat, limits: DataLimits)
     ^tree: Dyn.Null
     if format == DataFormat.JSON {
         if json_codec.parse(body) == {
-            .Ok(value) -> tree = value
+            .Ok(datum) -> tree = datum
             .Err(failure) -> return Err(data_loader_error(DataErrorKind.Decode, "data.loader.json", data_loader_json_reason("invalid JSON", failure)))
         }
     } else if format == DataFormat.CSV {
@@ -5213,15 +5853,15 @@ priv data_loader_json_reason: fn(prefix: String, failure: EncodingError) -> Stri
 priv data_loader_decode: fn<T: Decode>(tree: Dyn, text_cells: Bool) -> T [FieldError]! {
     if !text_cells {
         if tree.decode<T>() == {
-            .Ok(value) -> { return Ok(value) }
+            .Ok(datum) -> { return Ok(datum) }
             .Err(failures) -> { return Err(failures) }
         }
     }
     previous: rt.text_cells_enter()
     if tree.decode<T>() == {
-        .Ok(value) -> {
+        .Ok(datum) -> {
             rt.text_cells_leave(previous)
-            return Ok(value)
+            return Ok(datum)
         }
         .Err(failures) -> {
             rt.text_cells_leave(previous)
@@ -5273,7 +5913,7 @@ priv data_loader_jsonl_tree: fn(body: String, limits: DataLimits) -> Dyn DataErr
             return Err(data_loader_error(DataErrorKind.Limit, "data.loader.jsonl", "max_output_rows {limits.max_output_rows} exceeded"))
         }
         if json_codec.parse(line) == {
-            .Ok(value) -> values.push(value)
+            .Ok(datum) -> values.push(datum)
             .Err(failure) -> return Err(data_loader_error(DataErrorKind.Decode, "data.loader.jsonl", data_loader_json_reason("invalid JSONL record at line {index + 1}", failure)))
         }
     }
@@ -5294,9 +5934,9 @@ priv data_loader_schema: fn(tree: Dyn, format: DataFormat) -> DataSchema {
         }
         .Array(values) -> {
             ^rows_seen: 0
-            loop value in values {
-                if value == .Object(_) {
-                    entries: encoding_stream.object_entries(value)
+            loop datum in values {
+                if datum == .Object(_) {
+                    entries: encoding_stream.object_entries(datum)
                     loop entry in entries {
                         data_schema_absorb(^fields, entry.key, entry.value, rows_seen > 0 || entry.value == .Null)
                     }
@@ -5309,7 +5949,7 @@ priv data_loader_schema: fn(tree: Dyn, format: DataFormat) -> DataSchema {
                             fields[index] = {name: fields[index].name.copy(), type_name: fields[index].type_name.copy(), nullable: true}
                         }
                     }
-                } else { data_schema_absorb(^fields, "$", value, rows_seen > 0 || value == .Null) }
+                } else { data_schema_absorb(^fields, "$", datum, rows_seen > 0 || datum == .Null) }
                 rows_seen += 1
             }
         }
@@ -5337,7 +5977,7 @@ priv data_schema_absorb: fn(fields: ^[{name: String, type_name: String, nullable
     loop index in 0..<fields.len() {
         if fields[index].name == name {
             merged: data_schema_merge(fields[index].type_name, current)
-            fields[index] = {name: name.copy(), type_name: merged.type_name, nullable: fields[index].nullable || nullable || merged.nullable}
+            fields[index] = {name: name.copy(), type_name: merged.type_name.copy(), nullable: fields[index].nullable || nullable || merged.nullable}
             return
         }
     }

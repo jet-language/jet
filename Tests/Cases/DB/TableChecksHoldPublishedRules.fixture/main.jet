@@ -1,0 +1,47 @@
+// A table holds the rules its row type publishes as CHECK constraints: the
+// `#Check` rule and the `Int(lo..hi)` range are created with the table, so
+// a row written past Jet (raw SQL) that breaks one is refused by the
+// database itself, and one that keeps them is stored.
+package: {
+    name: "table_checks_hold_published_rules"
+    authority: { allow: [DB, DB.Add, DB.Read, DB.Replace, IO] }
+}
+
+use db: core.db
+
+#Check(.end > .start, "ends after it starts")
+Booking: struct {
+    id: Int,
+    start: Int,
+    end: Int,
+    seats: Int(1..8),
+}
+
+raw_sql: fn(text: String, reason: String) -> db.SQL db.DBError! {
+    #Unsafe("a raw write past the table's typed rows") {
+        db.SQL.raw(text, reason)!
+    }
+}
+
+run: fn() {
+    store: db.open_memory()
+    bookings: store.table("bookings", key: fn(booking: Booking) { booking.id })
+    _: bookings.add(Booking{id: 1, start: 1, end: 3, seats: 2}) !! panic("add: {err}")
+    read: raw_sql("SELECT sql FROM sqlite_master WHERE name = 'bookings'", "read the created table") !! panic("read: {err}")
+    rows: store.query(read) !! panic("schema: {err}")
+    created: db.row_text(rows[0], "sql") !! panic("schema text: {err}")
+    print(created.contains("CHECK (\"jet_row.end\" > \"jet_row.start\")"))
+    print(created.contains("CHECK (\"jet_row.seats\" >= CAST('1' AS INTEGER) AND \"jet_row.seats\" <= CAST('8' AS INTEGER))"))
+    broken: raw_sql("INSERT INTO bookings (\"key\", jet_row, \"jet_row.start\", \"jet_row.end\") VALUES (2, 'raw', 5, 4)", "write a row that ends before it starts") !! panic("broken: {err}")
+    if store.execute(broken) == .Err(failed) {
+        print("ends before it starts: refused, {failed.message().contains("CHECK constraint failed")}")
+    } else {
+        print("ends before it starts: stored")
+    }
+    kept: raw_sql("INSERT INTO bookings (\"key\", jet_row, \"jet_row.start\", \"jet_row.end\", \"jet_row.seats\") VALUES (3, 'raw', 1, 4, 8)", "write a row that keeps the rules") !! panic("kept: {err}")
+    if store.execute(kept) == .Err(failed) {
+        print("keeps the rules: refused, {failed.message()}")
+    } else {
+        print("keeps the rules: stored")
+    }
+}

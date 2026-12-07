@@ -42,7 +42,7 @@ kit_steps_terminal_line: fn(plan: KitPlan, key: String, original: String, joined
     i: result.steps.len() - 1
     tokens: kit_steps_tokens(kit_steps_body(original)) ?? return Err("invalid process wiring")
     ^words: [String]{}
-    loop token in tokens { words.push(token.text) }
+    loop token in tokens { words.push(token.text.copy()) }
     if key == "pty" {
         if words[0] != "true" {
             result.steps[i].refused_capability = "pty-stdio"
@@ -89,22 +89,21 @@ kit_steps_terminal_line: fn(plan: KitPlan, key: String, original: String, joined
 kit_steps_wiring_valid: fn(key: String, original: String) -> Bool {
     tokens: kit_steps_tokens(kit_steps_body(original)) ?? return false
     ^words: [String]{}
-    loop token in tokens { words.push(token.text) }
-    if key == "stderr-to-stdout" { return words == ["true"] }
-    if key == "pty" {
-        if words.len() == 0 { return false }
-        if words[0] != "true" {
-            loop fd in words[0].split(",") {
-                if !kit_expect_named(["stdin", "stdout", "stderr"], fd) { return false }
+    loop token in tokens { words.push(token.text.copy()) }
+    if key == {
+        "stderr-to-stdout" -> return words == ["true"]
+        "pty" -> {
+            if words.len() == 0 { return false }
+            if words[0] != "true" {
+                loop fd in words[0].split(",") {
+                    if !kit_expect_named(["stdin", "stdout", "stderr"], fd) { return false }
+                }
             }
+            return words.len() == 1 || (words.len() == 3 && words[1] == "size" && kit_steps_terminal_size(words[2]))
         }
-        return words.len() == 1 || (words.len() == 3 && words[1] == "size" && kit_steps_terminal_size(words[2]))
-    }
-    if key == "pty-send" {
-        return words.len() == 3 && words[1] == "after" && original.starts_with("\"") && kit_steps_offset_ns(words[2]) != None
-    }
-    if key == "pty-close" {
-        return words.len() == 2 && words[0] == "after" && kit_steps_offset_ns(words[1]) != None
+        "pty-send" -> return words.len() == 3 && words[1] == "after" && original.starts_with("\"") && kit_steps_offset_ns(words[2]) != None
+        "pty-close" -> return words.len() == 2 && words[0] == "after" && kit_steps_offset_ns(words[1]) != None
+        else -> {}
     }
     words.len() == 3 && kit_steps_terminal_size(words[0]) && words[1] == "at" && kit_steps_offset_ns(words[2]) != None
 }
@@ -121,7 +120,7 @@ kit_steps_wiring_finish: fn(step: KitStep, context: KitStepCtx, state: KitStepSt
         path: kit_steps_work_path(target, context.env, context.work, context.scratch, state.built) ?? return kit_steps_action_error(state, "output file escapes work")
         files.create_dir_all(files.dirname(path)) !! return kit_steps_action_error(state, "output file parent: {err:Debug}")
         // The file holds the bytes the child wrote, not their decoding.
-        bytes: if stream == "stdout" { result.last.stdout_bytes ?? result.last.stdout.bytes() } else { result.last.stderr_bytes ?? result.last.stderr.bytes() }
+        bytes: if stream == "stdout" { result.last.stdout_bytes.copy() ?? result.last.stdout.bytes() } else { result.last.stderr_bytes.copy() ?? result.last.stderr.bytes() }
         files.write_bytes(path, bytes) !! return kit_steps_action_error(state, "output file write: {err:Debug}")
     }
     if step.stdout_target == "null" { result.last.stdout = "" }

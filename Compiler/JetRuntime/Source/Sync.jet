@@ -36,6 +36,31 @@ priv sync_cas: fn(address: I64, expected: I64, desired: I64) -> I64 {
     }
 }
 
+// The 4-byte forms, for a core.mem.native AtomicWord32 at its own width and
+// alignment: each touches those four bytes only and answers the word
+// zero-extended.
+priv sync_store_u32: fn(address: I64, value: I64) {
+    #Unsafe("initializes caller-owned unpublished 4-byte word storage") { os_store_u32(address, value) }
+}
+
+priv sync_load_u32: fn(address: I64) -> I64 {
+    #Unsafe("borrows an aligned live 4-byte atomic word") { return os_load_u32(address) }
+}
+
+priv sync_swap_u32: fn(address: I64, value: I64) -> I64 {
+    #Unsafe("atomic exchange on an aligned live 4-byte atomic word") { return os_swap_u32(address, value) }
+}
+
+priv sync_add_u32: fn(address: I64, value: I64) -> I64 {
+    #Unsafe("atomic fetch-add on an aligned live 4-byte atomic word") { return os_fetch_add_u32(address, value) }
+}
+
+priv sync_cas_u32: fn(address: I64, expected: I64, desired: I64) -> I64 {
+    #Unsafe("atomic compare-exchange on an aligned live 4-byte atomic word") {
+        return os_cas_u32(address, expected, desired)
+    }
+}
+
 // Wakes up to `count` waiters on `address`: parked fibers first, then
 // threads on the futex. When the fibers take the whole count the futex is
 // still woken: a thread waiter may be the carrier a woken fiber needs (a task
@@ -62,9 +87,7 @@ sync_futex_wake: fn(address: I64, count: I64) {
     if (sync_sole != I64{0}) {
         return
     }
-    #Unsafe("futex wake borrows a live aligned word and retains no pointer") {
-        ^_: host_syscall(I64{202}, address, I64{129}, count, I64{0}, I64{0}, I64{0})
-    }
+    ^_: host_sys_futex(address, I64{129}, count, I64{0}, I64{0}, I64{0})
 }
 
 // deadline_ns = -1 means unbounded. An absolute monotonic deadline survives
@@ -85,14 +108,14 @@ sync_futex_wait: fn(address: I64, expected: I64, deadline_ns: I64) -> I64 {
     if (jet_rt_host_can_wait() != I64{0}) {
         return jet_rt_host_wait(address, expected, deadline_ns)
     }
-    #Unsafe("futex borrows live state; timed wait uses this attached thread's reserved TCB scratch until the syscall returns") {
-        if (deadline_ns < I64{0}) {
-            return host_syscall(I64{202}, address, I64{128}, expected, I64{0}, I64{0}, I64{0})
-        }
+    if (deadline_ns < I64{0}) {
+        return host_sys_futex(address, I64{128}, expected, I64{0}, I64{0}, I64{0})
+    }
+    #Unsafe("the timed wait's timespec lives in this attached thread's reserved TCB scratch until the syscall returns") {
         timeout: wrapping(os_tls_base_i64() + I64{216})
         os_store_i64(timeout, deadline_ns /% I64{1000000000})
         os_store_i64(wrapping(timeout + I64{8}), deadline_ns % I64{1000000000})
-        return host_syscall(I64{202}, address, I64{137}, expected, timeout, I64{0}, I64{4294967295})
+        return host_sys_futex(address, I64{137}, expected, timeout, I64{0}, I64{4294967295})
     }
 }
 
@@ -101,9 +124,7 @@ sync_futex_wait: fn(address: I64, expected: I64, deadline_ns: I64) -> I64 {
 // host's wait, as in sync_futex_wait.
 sync_futex_wait_shared: fn(address: I64, expected: I64) -> I64 {
     if (jet_rt_host_can_wait() != I64{0}) { return jet_rt_host_wait(address, expected, I64{-1}) }
-    #Unsafe("futex borrows a live aligned word and retains no pointer") {
-        return host_syscall(I64{202}, address, I64{0}, expected, I64{0}, I64{0}, I64{0})
-    }
+    host_sys_futex(address, I64{0}, expected, I64{0}, I64{0}, I64{0})
 }
 
 // The host's wait seam (JetIR IR.jet IR_HOST_PROVIDER). A host whose event
@@ -186,7 +207,7 @@ sync_vdso_lookup: fn() -> I64 {
         info: net_load_uint(wrapping(symbol + I64{4}), I64{1})
         // Compared one by one, not as musl's masks: a shift by a count read
         // from the image is checked, and its stop report allocates, which
-        // would link the heap into every program (host_syscall's timing
+        // would link the heap into every program (a counted call's timing
         // links this lookup).
         kind: info & I64{15}
         binding: info >> I64{4}
@@ -239,7 +260,7 @@ sync_clock_read: fn(clock: I64, timespec: I64) {
         }
     }
     if (status != I64{0} && status != I64{-22}) {
-        // Not counted (HostProcess.jet host_syscall): perf's sampler handler
+        // Not counted (HostSyscalls.jet): perf's sampler handler
         // reads its clock here (PerfSamples.jet perf_samples_read), and so
         // does a counted call where the vDSO has no clock (perf_syscall_now).
         status = os_clock_gettime_i64(clock, timespec)
@@ -431,8 +452,8 @@ sync_sole_end: fn() {
     if (sync_sole_drained != I64{0}) {
         return
     }
-    #Unsafe("getpid, membarrier and sched_yield retain no memory; sync_sole only ever goes from 1 to 0 and sync_sole_drained from 0 to 1") {
-        pid: host_syscall(I64{39}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    #Unsafe("sync_sole only ever goes from 1 to 0 and sync_sole_drained from 0 to 1, and sync_sole_clearer names the process that cleared it") {
+        pid: host_sys_getpid()
         if (sync_sole == I64{0}) {
             loop {
                 if (sync_sole_drained != I64{0}) { break }
@@ -440,20 +461,20 @@ sync_sole_end: fn() {
                     sync_sole_drained = I64{1}
                     break
                 }
-                ^_: host_syscall(I64{24}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+                ^_: host_sys_sched_yield()
             }
             return
         }
         sync_sole_clearer = pid
         sync_sole = I64{0}
-        ^fenced: host_syscall(I64{324}, I64{16}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}) == I64{0}
+        ^fenced: host_sys_membarrier(I64{16}, I64{0}) == I64{0}
         if fenced {
-            fenced = host_syscall(I64{324}, I64{8}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}) == I64{0}
+            fenced = host_sys_membarrier(I64{8}, I64{0}) == I64{0}
         }
-        if !fenced { ^_: host_syscall(I64{324}, I64{1}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}) }
+        if !fenced { ^_: host_sys_membarrier(I64{1}, I64{0}) }
         loop {
             if (sync_sole_inflight == I64{0}) { break }
-            ^_: host_syscall(I64{24}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+            ^_: host_sys_sched_yield()
         }
         sync_sole_drained = I64{1}
     }

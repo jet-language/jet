@@ -127,11 +127,12 @@ ALLOC_CLASS_LIMIT: I64{4096}
 
 ^alloc_check_give_observer: I64{0}
 
-// The checked heap's live list under the alloc lens (alloc_check_track_start):
-// 2 once the observation start arms it, 1 once the entry starts it
-// (alloc_check_track_entry), its first block, and the heap snapshots taken
-// so far (alloc_check_track_hold). The quarantine lock guards all but the
-// switch, which each take loads once.
+// The checked heap's live list, armed by checked mode's start and the alloc
+// lens (alloc_check_track_start): 2 once armed, when a take links a block
+// as the runtime's own, 1 once the entry starts it (alloc_check_track_entry),
+// when a take links one as the program's; its first block, and the heap
+// snapshots taken so far (alloc_check_track_hold). The quarantine lock
+// guards all but the switch, which each take loads once.
 ^alloc_check_tracking: I64{0}
 
 ^alloc_check_live_head: I64{0}
@@ -242,9 +243,9 @@ alloc_align: fn(address: I64, align: I64) -> I64 {
 // `flags`, MAP_PRIVATE|MAP_ANONYMOUS among them: the address, or mmap's
 // negative errno. The memory sentry is not told (os_map_untracked_i64).
 alloc_map_anonymous: fn(hint: I64, bytes: I64, flags: I64) -> I64 {
-    #Unsafe("anonymous private mmap owns fresh writable bytes and cannot alias a live heap block; a failed syscall produces no allocation") {
-        return os_map_untracked_i64(hint, bytes, I64{3}, flags, I64{-1}, I64{0})
-    }
+    // Anonymous private mmap owns fresh writable bytes and cannot alias a live
+    // heap block; a failed syscall produces no allocation.
+    return os_map_untracked_i64(hint, bytes, I64{3}, flags, I64{-1}, I64{0})
 }
 
 // `bytes` of fresh private read-write pages, or 0. The sentry is not told:
@@ -262,9 +263,8 @@ alloc_map: fn(bytes: I64, failed_size: I64) -> I64 {
 }
 
 alloc_unmap: fn(address: I64, bytes: I64) {
-    #Unsafe("the caller owns this mapping and uses no pointer into it again") {
-        ^_: os_unmap_untracked_i64(address, bytes)
-    }
+    // The caller owns this mapping and uses no pointer into it again.
+    ^_: os_unmap_untracked_i64(address, bytes)
 }
 
 // A fresh read/write shared mapping of `bytes` of the open `descriptor`, or
@@ -272,9 +272,9 @@ alloc_unmap: fn(address: I64, bytes: I64) {
 // alloc_unmap and this size. Untracked: only the runtime's shared-memory
 // calls read and write it, each within the descriptor's size.
 alloc_map_shared: fn(bytes: I64, descriptor: I64) -> I64 {
-    #Unsafe("a fresh shared mapping of the descriptor aliases no heap block; a failed syscall maps nothing") {
-        return os_map_untracked_i64(I64{0}, bytes, I64{3}, I64{1}, descriptor, I64{0})
-    }
+    // A fresh shared mapping of the descriptor aliases no heap block; a failed
+    // syscall maps nothing.
+    return os_map_untracked_i64(I64{0}, bytes, I64{3}, I64{1}, descriptor, I64{0})
 }
 
 // The open `descriptor`'s first `bytes`, mapped read/write and shared over
@@ -284,14 +284,32 @@ alloc_map_shared: fn(bytes: I64, descriptor: I64) -> I64 {
 // (PerfSamples.jet perf_live_open) reads and writes it, within the
 // descriptor's size.
 alloc_map_shared_at: fn(address: I64, bytes: I64, descriptor: I64) -> I64 {
-    #Unsafe("the caller owns the reservation the fixed mapping replaces, and a shared mapping of the descriptor aliases no heap block") {
-        return os_map_untracked_i64(address, bytes, I64{3}, I64{17}, descriptor, I64{0})
-    }
+    // The caller owns the reservation the fixed mapping replaces, and a shared
+    // mapping of the descriptor aliases no heap block.
+    return os_map_untracked_i64(address, bytes, I64{3}, I64{17}, descriptor, I64{0})
 }
 
 // Makes `bytes` at the page-aligned `address` of a mapping the caller owns
 // inaccessible, as a stack guard.
 alloc_guard: fn(address: I64, bytes: I64) { ^_: os_mprotect_i64(address, bytes, I64{0}) }
+
+// `bytes` of fresh inaccessible address space (PROT_NONE with
+// MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE: nothing is committed until a
+// part is opened), or mmap's negative errno. The sentry is not told; the
+// caller registers what it hands out.
+alloc_map_inaccessible: fn(bytes: I64) -> I64 {
+    // A fresh inaccessible NORESERVE mapping aliases no heap block and holds no
+    // readable byte; a failed syscall maps nothing.
+    return os_map_untracked_i64(I64{0}, bytes, I64{0}, I64{16418}, I64{-1}, I64{0})
+}
+
+// Makes `bytes` at the page-aligned `address` of a mapping the caller owns
+// readable and writable; false when the system refuses.
+alloc_open: fn(address: I64, bytes: I64) -> Bool { os_mprotect_i64(address, bytes, I64{3}) == I64{0} }
+
+// Makes `bytes` at the page-aligned `address` of a mapping the caller owns
+// read-only; false when the system refuses.
+alloc_seal: fn(address: I64, bytes: I64) -> Bool { os_mprotect_i64(address, bytes, I64{1}) == I64{0} }
 
 // The page map: every region core.mem.Region.reserve maps
 // is registered by address, so growth and drop find the allocator that
@@ -467,20 +485,22 @@ alloc_window: fn() -> I64 {
     kept: sync_load(word)
     if (kept != I64{0}) { return kept }
     bytes: wrapping(ALLOC_WINDOW_BYTES + ALLOC_PAGE_UNIT)
-    #Unsafe("a fresh inaccessible NORESERVE mapping aliases nothing; its link and record units are remapped writable inside it and its span tables mapped before its base is published, and a caller that loses the publication unmaps only its own mapping") {
-        mapping: os_map_untracked_i64(I64{0}, bytes, I64{0}, I64{16418}, I64{-1}, I64{0})
-        if (mapping < I64{0}) { return I64{0} }
-        base: alloc_align(mapping, ALLOC_PAGE_UNIT)
-        links: os_map_untracked_i64(base, wrapping(ALLOC_WINDOW_LINK_UNITS * ALLOC_PAGE_UNIT), I64{3}, I64{16434}, I64{-1}, I64{0})
-        lock: wrapping(alloc_root + ALLOC_PAGE_LOCK)
-        alloc_lock(lock)
-        spans: links == base && alloc_page_spans(base, ALLOC_WINDOW_BYTES)
-        alloc_unlock(lock)
-        won: if spans { sync_cas(word, I64{0}, base) } else { I64{-1} }
-        if (won == I64{0}) { return base }
-        ^_: os_unmap_untracked_i64(mapping, bytes)
-        return if (won == I64{-1}) { I64{0} } else { won }
-    }
+    // A fresh inaccessible NORESERVE mapping aliases nothing; its link and
+    // record units are remapped writable inside it and its span tables mapped
+    // before its base is published, and a caller that loses the publication
+    // unmaps only its own mapping.
+    mapping: os_map_untracked_i64(I64{0}, bytes, I64{0}, I64{16418}, I64{-1}, I64{0})
+    if (mapping < I64{0}) { return I64{0} }
+    base: alloc_align(mapping, ALLOC_PAGE_UNIT)
+    links: os_map_untracked_i64(base, wrapping(ALLOC_WINDOW_LINK_UNITS * ALLOC_PAGE_UNIT), I64{3}, I64{16434}, I64{-1}, I64{0})
+    lock: wrapping(alloc_root + ALLOC_PAGE_LOCK)
+    alloc_lock(lock)
+    spans: links == base && alloc_page_spans(base, ALLOC_WINDOW_BYTES)
+    alloc_unlock(lock)
+    won: if spans { sync_cas(word, I64{0}, base) } else { I64{-1} }
+    if (won == I64{0}) { return base }
+    ^_: os_unmap_untracked_i64(mapping, bytes)
+    return if (won == I64{-1}) { I64{0} } else { won }
 }
 
 // Whether `address` lies in the region window.
@@ -550,10 +570,10 @@ priv alloc_window_take: fn(bytes: I64) -> I64 {
     }
     address: wrapping(window + wrapping(unit * ALLOC_PAGE_UNIT))
     // A run the system will not map stays inaccessible and out of the stacks.
-    #Unsafe("the fresh run is this caller's alone, inside the window and inaccessible; the fixed mapping replaces only its own units") {
-        if (os_map_untracked_i64(address, wrapping(size * ALLOC_PAGE_UNIT), I64{3}, I64{50}, I64{-1}, I64{0}) == address) {
-            return address
-        }
+    // The fresh run is this caller's alone, inside the window and inaccessible;
+    // the fixed mapping replaces only its own units.
+    if (os_map_untracked_i64(address, wrapping(size * ALLOC_PAGE_UNIT), I64{3}, I64{50}, I64{-1}, I64{0}) == address) {
+        return address
     }
     I64{0}
 }
@@ -891,7 +911,7 @@ priv alloc_lock: fn(root: I64) {
             spins = wrapping(spins + I64{1})
         }
         loop os_swap_i64(root, I64{2}) != (I64{0}) {
-            ^_: host_syscall(I64{202}, root, I64{128}, I64{2}, I64{0}, I64{0}, I64{0})
+            ^_: host_sys_futex(root, I64{128}, I64{2}, I64{0}, I64{0}, I64{0})
         }
     }
 }
@@ -901,7 +921,7 @@ priv alloc_try_lock: fn(root: I64) -> Bool { sync_cas(root, I64{0}, I64{1}) == I
 alloc_unlock: fn(root: I64) {
     #Unsafe("the calling thread holds this lock; xchg publishes its completed metadata updates and reports sleepers, and the futex wake only names the word") {
         if (os_swap_i64(root, I64{0}) == I64{2}) {
-            ^_: host_syscall(I64{202}, root, I64{129}, I64{1}, I64{0}, I64{0}, I64{0})
+            ^_: host_sys_futex(root, I64{129}, I64{1}, I64{0}, I64{0}, I64{0})
         }
     }
 }
@@ -1870,7 +1890,11 @@ priv alloc_counter_add: fn(cell: I64, value: I64) {
     }
 }
 
-alloc_reserve: fn(requested: I64) -> I64 {
+// The counted policy's reservation of `requested` bytes: 1 when counted, 0
+// under the system policy, -1 when refused. With `capped` false the bytes
+// count as every reservation's do but the cap never refuses them
+// (jet_rt_alloc_report).
+alloc_reserve: fn(requested: I64, capped: Bool) -> I64 {
     #Unsafe("the aligned mode word is read atomically on x86; system allocation needs no policy lock") {
         if (os_load_i64(wrapping(alloc_root + I64{144})) == I64{0}) { return I64{0} }
     }
@@ -1883,7 +1907,7 @@ alloc_reserve: fn(requested: I64) -> I64 {
             cap: os_load_i64(wrapping(alloc_root + I64{152}))
             next_live: wrapping(live + requested)
             if alloc_unsigned_less(next_live, live) { tracked = I64{-1} } else {
-                if (cap != I64{0} && alloc_unsigned_less(cap, next_live)) { tracked = I64{-1} } else {
+                if (capped && cap != I64{0} && alloc_unsigned_less(cap, next_live)) { tracked = I64{-1} } else {
                     os_store_i64(wrapping(alloc_root + I64{176}), next_live)
                     alloc_counter_add(wrapping(alloc_root + I64{160}), I64{1})
                     alloc_counter_add(wrapping(alloc_root + I64{168}), requested)
@@ -2009,7 +2033,7 @@ alloc_untrack: fn(pointer: I64) -> I64 {
 
 alloc_try_reserved: fn(size: I64, align: I64) -> I64 {
     requested: if (size == I64{0}) { I64{1} } else { size }
-    tracked: alloc_reserve(requested)
+    tracked: alloc_reserve(requested, true)
     if (tracked < I64{0}) { return I64{0} }
     pointer: alloc_try_validated(size, align)
     if (pointer == I64{0}) {
@@ -2044,17 +2068,19 @@ alloc_try: fn(size: I64, align: I64) -> I64 {
 // rt_string_append_value and rt_string_serve) and its growth
 // (alloc_grow_bytes). The runtime's own allocations always come from the
 // heap. The record's allocator slot names a carrier, a runtime block [refs
-// 0][handler 8][outer 16][mark 24][arena 32][entry 40][held 48]: refs
-// counts the records naming it, the region records naming it (the page map
-// above) and the carriers whose outer it is; handler is a function value
-// fn(op: Int, x: Int, y: Int) -> Int that calls `a` (op ALLOC_USER_TAKE:
-// allocate x bytes at align y, the address or 0; op ALLOC_USER_GIVE:
-// release the x bytes at address y), 0 for an arena block (below); outer
-// is the carrier that was current when the block began (0: the program
-// heap), whose allocator the handler's own allocations use; mark is the
-// stack pointer of the block's code (JetIR Build.jet ir_stack_mark): the
-// frames of the functions it calls lie below it, its own frame and the
-// older ones above. arena, entry and held are an arena block's.
+// 0][handler 8][outer 16][mark 24][arena 32][entry 40][held 48][young 56]:
+// refs counts the records naming it, the region records naming it (the
+// page map above) and the carriers whose outer it is; handler is a function
+// value fn(op: Int, x: Int, y: Int) -> Int that calls `a` (op
+// ALLOC_USER_TAKE: allocate x bytes at align y, the address or 0; op
+// ALLOC_USER_GIVE: release the x bytes at address y), 0 for an arena block
+// (below); outer is the carrier that was current when the block began (0:
+// the program heap), whose allocator the handler's own allocations use;
+// mark is the stack pointer of the block's code (JetIR Build.jet
+// ir_stack_mark): the frames of the functions it calls lie below it, its
+// own frame and the older ones above. arena, entry and held are an arena
+// block's. young is the block's young ranges (jet_rt_alloc_young), 0 until
+// its first.
 //
 // A served block is [count 0][0 at 8][block at 16] then the payload at
 // block + 24, as an align-8 heap block lays out its count word and
@@ -2102,7 +2128,7 @@ ALLOC_USER_GIVE: I64{1}
 
 ALLOC_USER_HEADER: I64{24}
 
-ALLOC_USER_CARRIER_BYTES: I64{56}
+ALLOC_USER_CARRIER_BYTES: I64{64}
 
 ALLOC_ARENA_BYTES: I64{268435456}
 
@@ -2123,6 +2149,7 @@ alloc_user_carrier_new: fn(handler: I64, outer: I64, mark: I64) -> I64 {
     sync_store(wrapping(carrier + I64{32}), I64{0})
     sync_store(wrapping(carrier + I64{40}), I64{0})
     sync_store(wrapping(carrier + I64{48}), I64{0})
+    sync_store(wrapping(carrier + I64{56}), I64{0})
     if (outer != I64{0}) { jet_rt_native_closure_retain(outer) }
     carrier
 }
@@ -2139,6 +2166,7 @@ alloc_user_drop: fn(carrier: I64) {
         handler: sync_load(wrapping(at + I64{8}))
         outer: sync_load(wrapping(at + I64{16}))
         held: sync_load(wrapping(at + I64{48}))
+        young: sync_load(wrapping(at + I64{56}))
         if (handler != I64{0} && jet_rt_native_closure_unref(handler)) {
             helper: sync_load(wrapping(handler + I64{16}))
             if (helper != I64{0}) {
@@ -2148,6 +2176,7 @@ alloc_user_drop: fn(carrier: I64) {
             }
         }
         if (held != I64{0}) { jet_rt_handle_drop_jet_arena(held) }
+        if (young != I64{0}) { alloc_free_validated(young, alloc_young_bytes(sync_load(wrapping(young + I64{8}))), I64{8}) }
         alloc_free_validated(at, ALLOC_USER_CARRIER_BYTES, I64{8})
         at = outer
     }
@@ -2277,8 +2306,9 @@ alloc_user_owner: fn(address: I64) -> I64 {
 // The carrier owning the data at `address`, whose allocator a value stored
 // there comes from: a served block's carrier (the page map); for an address
 // on this thread's stack, the innermost carrier whose mark lies above it,
-// whose block's code called the frame holding it; else 0, the program heap,
-// which an older frame's data lives as long as.
+// whose block's code called the frame holding it, or that registered it as
+// storage its block reserved in its own frame (jet_rt_alloc_young); else 0,
+// the program heap, which an older frame's data lives as long as.
 alloc_owner: fn(address: I64) -> I64 {
     served: alloc_user_owner(address)
     if (served != I64{0}) { return served }
@@ -2292,10 +2322,76 @@ alloc_owner: fn(address: I64) -> I64 {
     }
     if (address < top) { return I64{0} }
     loop at != (I64{0}) {
-        if (address < sync_load(wrapping(at + I64{24}))) { return at }
+        if (address < sync_load(wrapping(at + I64{24})) || alloc_young_holds(at, address)) { return at }
         at = sync_load(wrapping(at + I64{16}))
     }
     I64{0}
+}
+
+// The bytes of a young-range table of `capacity` ranges: [count 0]
+// [capacity 8], then each range's [start][end] from 16.
+alloc_young_bytes: fn(capacity: I64) -> I64 { wrapping(I64{16} + wrapping(capacity * I64{16})) }
+
+// Whether `address` lies in a young range of `carrier` (jet_rt_alloc_young).
+alloc_young_holds: fn(carrier: I64, address: I64) -> Bool {
+    table: sync_load(wrapping(carrier + I64{56}))
+    if (table == I64{0}) { return false }
+    count: sync_load(table)
+    ^index: I64{0}
+    loop index < count {
+        range: wrapping(table + wrapping(I64{16} + wrapping(index * I64{16})))
+        if (address >= sync_load(range) && address < sync_load(wrapping(range + I64{8}))) { return true }
+        index = wrapping(index + I64{1})
+    }
+    false
+}
+
+// Registers [address, address + size) as storage the block whose two
+// stack words are at `save` (Context.jet jet_ctx_push_allocator) reserved
+// in its own frame, which its code lends or hands to a callee (JetIR
+// BuildScopes.jet ir_young_lend): alloc_owner then answers the block's
+// carrier for it, so a container there grows from the block's allocator
+// in the callee too. The mark alone cannot tell that storage from the
+// frame's older storage. The range lives as long as the carrier; a block
+// that kept the current allocator (word 8 is 0) registers nothing, and a
+// range already registered is not added again.
+#Export(c) jet_rt_alloc_young: fn(save: I64, address: I64, size: I64) {
+    carrier: sync_load(wrapping(save + I64{8}))
+    if (carrier == I64{0}) {
+        return
+    }
+    end: wrapping(address + size)
+    ^table: sync_load(wrapping(carrier + I64{56}))
+    count: if (table == I64{0}) { I64{0} } else { sync_load(table) }
+    ^index: I64{0}
+    loop index < count {
+        range: wrapping(table + wrapping(I64{16} + wrapping(index * I64{16})))
+        if (sync_load(range) == address && sync_load(wrapping(range + I64{8})) == end) {
+            return
+        }
+        index = wrapping(index + I64{1})
+    }
+    capacity: if (table == I64{0}) { I64{0} } else { sync_load(wrapping(table + I64{8})) }
+    if (count == capacity) {
+        grown: if (capacity == I64{0}) { I64{4} } else { wrapping(capacity * I64{2}) }
+        bytes: alloc_young_bytes(grown)
+        fresh: alloc_try_validated(bytes, I64{8})
+        if (fresh == I64{0}) { alloc_out_of_memory(bytes) }
+        sync_store(wrapping(fresh + I64{8}), grown)
+        ^moved: I64{0}
+        loop moved < wrapping(count * I64{2}) {
+            word: wrapping(I64{16} + wrapping(moved * I64{8}))
+            sync_store(wrapping(fresh + word), sync_load(wrapping(table + word)))
+            moved = wrapping(moved + I64{1})
+        }
+        if (table != I64{0}) { alloc_free_validated(table, alloc_young_bytes(capacity), I64{8}) }
+        sync_store(wrapping(carrier + I64{56}), fresh)
+        table = fresh
+    }
+    range: wrapping(table + wrapping(I64{16} + wrapping(count * I64{16})))
+    sync_store(range, address)
+    sync_store(wrapping(range + I64{8}), end)
+    sync_store(table, wrapping(count + I64{1}))
 }
 
 // Whether a part `owner` served (0: the heap) moves to live in `target`'s
@@ -2574,6 +2670,34 @@ alloc_need: fn(size: I64, align: I64) -> I64 {
     // Allocation failure is terminal SIGABRT.
     pointer: alloc_try_reserved(size, align)
     if (pointer == I64{0}) { alloc_out_of_memory(if (size == I64{0}) { I64{1} } else { size }) }
+    pointer
+}
+
+// The storage, `size` bytes at align 8, of what a refused allocation
+// answers: its AllocError record (AllocError.jet
+// jet_rt_record_new_alloc_error) and the Err box holding it (JetIR
+// BuildRoutes.jet ir_alloc_refusal). It comes from the program heap
+// whatever `#Context(allocator:)` block runs, and a capped program
+// allocator counts its bytes without refusing them, so answering a refusal
+// never needs the room that was refused, and the next ordinary request is
+// refused at the cap as before. Only a heap the system refuses stops here.
+#Export(c) priv jet_rt_alloc_report: fn(size: I64) -> I64 {
+    if !alloc_layout_valid(size, I64{8}) {
+        rt_trap_invalid_box_layout()
+        return I64{0}
+    }
+    requested: if (size == I64{0}) { I64{1} } else { size }
+    tracked: alloc_reserve(requested, false)
+    pointer: alloc_try_validated(size, I64{8})
+    if (pointer == I64{0}) {
+        if (tracked != I64{0}) { alloc_release(requested) }
+        alloc_out_of_memory(requested)
+    }
+    if (tracked != I64{0} && !alloc_track(pointer, requested)) {
+        alloc_free_validated(pointer, size, I64{8})
+        alloc_release(requested)
+        alloc_out_of_memory(requested)
+    }
     pointer
 }
 
@@ -3019,8 +3143,11 @@ alloc_check_start: fn() {
     #Unsafe("the fresh state page is private to initialization, which precedes every allocation") {
         os_store_i64(wrapping(alloc_root + I64{24}), ring)
     }
+    // The live list is armed: the entry starts it (alloc_check_track_entry),
+    // and the exit's leak witness walks it (alloc_check_witness).
     #Unsafe("checked-heap start runs during runtime-init, before any other thread exists") {
         alloc_class_limit = I64{0}
+        alloc_check_tracking = I64{2}
     }
 }
 
@@ -3151,14 +3278,17 @@ alloc_check_notify: fn(observer: I64, pointer: I64, size: I64, align: I64) {
         os_store_i64(wrapping(pointer + size), pointer ~ ALLOC_CHECK_TAIL)
     }
     alloc_check_frames(wrapping(pointer - I64{120}), I64{10})
-    if (alloc_check_tracking == I64{1} && alloc_check_track_thread()) {
+    tracking: alloc_check_tracking
+    if (tracking != I64{0} && alloc_check_track_thread()) {
         // Under the alloc lens the take also counts its allocation at its
         // call sites, timed from here (PerfSamples.jet perf_samples_alloc_site).
-        began: perf_samples_alloc_began()
+        began: if (tracking == I64{1}) { perf_samples_alloc_began() } else { I64{0} }
         lock: wrapping(alloc_root + I64{16})
         alloc_lock(lock)
-        alloc_check_track(pointer)
-        perf_samples_alloc_site(alloc_check_live_chain(pointer), size, began)
+        if (tracking == I64{1}) {
+            alloc_check_track(pointer, ALLOC_CHECK_LINKED)
+            perf_samples_alloc_site(alloc_check_live_chain(pointer), size, began)
+        } else { alloc_check_track(pointer, ALLOC_CHECK_LINKED_BEFORE) }
         alloc_unlock(lock)
     }
     observer: alloc_check_take_observer
@@ -3244,20 +3374,24 @@ alloc_check_notify: fn(observer: I64, pointer: I64, size: I64, align: I64) {
 
 // Under the alloc lens (PerfSamples.jet perf_samples_start): arm the live
 // list, which the entry starts (alloc_check_track_entry). False outside
-// checked mode, which has no prefix to link through.
+// checked mode, which has no prefix to link through. Checked mode's start
+// arms it too (alloc_check_start), for the exit's leak witness.
 alloc_check_track_start: fn() -> Bool {
     if (alloc_class_limit != I64{0}) { return false }
-    #Unsafe("the observation start runs before the entry; a take links a block only once the entry starts the list") {
+    #Unsafe("the observation start runs before the entry; a take links a block of the runtime's own until the entry starts the list") {
         alloc_check_tracking = I64{2}
     }
     true
 }
 
 // At the entry (Main.jet jet_rt_main): an armed live list links every
-// checked block allocated from now on, so a heap snapshot holds the blocks
-// the program allocated, not the runtime's and the observation's own, which
-// were taken before it. A block a take left unlinked is no block of the
-// list's (alloc_check_untrack).
+// checked block allocated from now on as the program's, so a heap snapshot
+// holds the blocks the program allocated, not the runtime's and the
+// observation's own: those taken while it was armed are linked as the
+// runtime's (ALLOC_CHECK_LINKED_BEFORE), which a snapshot passes over
+// (alloc_check_live_next) and the leak witness reads as roots; those taken
+// before it was armed are not linked. A block a take left unlinked is no
+// block of the list's (alloc_check_untrack).
 alloc_check_track_entry: fn() {
     if (alloc_check_tracking != I64{2}) {
         return
@@ -3269,6 +3403,18 @@ alloc_check_track_entry: fn() {
 
 // Whether the live list links blocks: the entry has started it.
 alloc_check_track_on: fn() -> Bool { alloc_check_tracking == I64{1} }
+
+// Whether the exit runs the leak witness (alloc_check_witness): a checked
+// build whose entry started the live list, unless `jet perf run` samples
+// it, whose heap snapshots stand in its place.
+alloc_check_witness_on: fn() -> Bool { alloc_check_tracking == I64{1} && perf_samples_fd < I64{0} }
+
+// A live block's link word (pointer - 144): 0 unlinked, ALLOC_CHECK_LINKED
+// for a block the program took once the entry started the live list,
+// ALLOC_CHECK_LINKED_BEFORE for one the runtime took while it was armed.
+ALLOC_CHECK_LINKED: I64{1}
+
+ALLOC_CHECK_LINKED_BEFORE: I64{2}
 
 // The observation writer (ObserveLive.jet jet_rt_observe_writer), as it
 // starts: the live list leaves out every block it takes from now on.
@@ -3319,14 +3465,14 @@ priv alloc_check_own_add: fn(delta: I64) {
     }
 }
 
-// Link the fresh payload `pointer` at the head of the live list. The caller
-// holds the quarantine lock.
-priv alloc_check_track: fn(pointer: I64) {
+// Link the fresh payload `pointer` at the head of the live list, `linked`
+// its link word. The caller holds the quarantine lock.
+priv alloc_check_track: fn(pointer: I64, linked: I64) {
     #Unsafe("pointer is this take's fresh checked payload, whose freeing-chain words are unused while it lives; the held quarantine lock guards the list and its blocks' link words") {
         head: alloc_check_live_head
         os_store_i64(wrapping(pointer - I64{128}), head)
         os_store_i64(wrapping(pointer - I64{136}), I64{0})
-        os_store_i64(wrapping(pointer - I64{144}), I64{1})
+        os_store_i64(wrapping(pointer - I64{144}), linked)
         if (head != I64{0}) { os_store_i64(wrapping(head - I64{136}), pointer) }
         alloc_check_live_head = pointer
     }
@@ -3336,7 +3482,7 @@ priv alloc_check_track: fn(pointer: I64) {
 // linked it. The caller holds the quarantine lock.
 priv alloc_check_untrack: fn(pointer: I64) {
     #Unsafe("the live canary proves pointer a checked payload; the held quarantine lock guards the list and its blocks' link words") {
-        if (os_load_i64(wrapping(pointer - I64{144})) == I64{1}) {
+        if (os_load_i64(wrapping(pointer - I64{144})) != I64{0}) {
             next: os_load_i64(wrapping(pointer - I64{128}))
             previous: os_load_i64(wrapping(pointer - I64{136}))
             if (previous == I64{0}) { alloc_check_live_head = next } else {
@@ -3366,13 +3512,18 @@ alloc_check_track_lock: fn() { alloc_lock(wrapping(alloc_root + I64{16})) }
 
 alloc_check_track_release: fn() { alloc_unlock(wrapping(alloc_root + I64{16})) }
 
-// The live block after `pointer` on the live list, its first for 0, and 0
-// past its end. The caller holds the list (alloc_check_track_hold), or is a
-// snapshot's forked child, whose one thread is the holder.
+// The live block of the program's after `pointer` on the live list, its
+// first for 0, and 0 past its end: the runtime's own blocks
+// (ALLOC_CHECK_LINKED_BEFORE) are passed over. The caller holds the list
+// (alloc_check_track_hold), or is a snapshot's forked child, whose one
+// thread is the holder.
 #Unsafe("pointer is 0 or a tracked live payload of the held live list")
 alloc_check_live_next: fn(pointer: I64) -> I64 {
-    if (pointer == I64{0}) { return alloc_check_live_head }
-    os_load_i64(wrapping(pointer - I64{128}))
+    ^following: if (pointer == I64{0}) { alloc_check_live_head } else { os_load_i64(wrapping(pointer - I64{128})) }
+    loop following != (I64{0}) && os_load_i64(wrapping(following - I64{144})) == ALLOC_CHECK_LINKED_BEFORE {
+        following = os_load_i64(wrapping(following - I64{128}))
+    }
+    following
 }
 
 // A tracked live block's payload size.
@@ -3482,8 +3633,9 @@ alloc_check_block_take: fn(bytes: I64, align: I64) -> I64 {
     if (slot == I64{0}) { alloc_large(bytes, align) } else { alloc_small(alloc_arena(), bytes, align, slot) }
 }
 
-// Main's normal return (Main.jet jet_rt_main) inspects every block still
-// parked, so a write after one of the last frees is not missed.
+// Main's normal return (Main.jet jet_rt_main), once every task has ended,
+// inspects every block still parked, so a write after one of the last frees
+// is not missed, then runs the leak witness (alloc_check_witness).
 alloc_check_sweep: fn() {
     code: alloc_check_sweep_code
     if (alloc_class_limit != I64{0} || code == I64{0}) {
@@ -3492,7 +3644,23 @@ alloc_check_sweep: fn() {
     ^_: coll_call1(code, I64{0})
 }
 
-#Export(c) jet_rt_alloc_check_sweep: fn(_unused: I64) -> I64 {
+// The exit's task step (Task.jet jet_rt_task_exit_settle) when it abandons
+// a task: under the leak witness, the sweep's code word, which only a
+// checked build installs, names each one (Task.jet task_live_witness).
+alloc_check_witness_abandoned: fn(root: I64) {
+    code: alloc_check_sweep_code
+    if (code == I64{0} || !alloc_check_witness_on()) {
+        return
+    }
+    ^_: coll_call1(code, root)
+}
+
+// The sweep with 0, the abandoned tasks' names with the scheduler root.
+#Export(c) jet_rt_alloc_check_sweep: fn(root: I64) -> I64 {
+    if (root != I64{0}) {
+        task_live_witness(root)
+        return I64{0}
+    }
     lock: wrapping(alloc_root + I64{16})
     alloc_lock(lock)
     #Unsafe("the quarantine lock owns the ring and its counters") {
@@ -3506,20 +3674,323 @@ alloc_check_sweep: fn() {
         }
     }
     alloc_unlock(lock)
+    alloc_check_witness()
     I64{0}
+}
+
+// The leak witness of a checked build, at Main's normal return once every
+// task has ended: each block the program took since its entry that is still
+// live and that nothing the program or the runtime holds reaches, directly
+// or through other live blocks, is a leak (alloc_check_witness_walk). What
+// a global or the runtime still reaches is the program's own (a global's
+// value, the runtime's caches and pools); a block nothing reaches can no
+// longer be dropped. Every leak is reported on stderr, grouped by
+// allocating call chain, and the exit status is left as it is. The live
+// list is held throughout, and the walk allocates nothing from the heap:
+// its index is a mapping of its own.
+alloc_check_witness: fn() {
+    if (!alloc_check_witness_on()) {
+        return
+    }
+    image: alloc_check_image()
+    if (image == I64{0}) {
+        return
+    }
+    bias: alloc_check_bias(image)
+    // Pending output goes first, so the report follows what the program wrote.
+    host_stdout_drain()
+    // The thread registry before the live list: a thread that registers
+    // holds the registry while it allocates.
+    registry: thread_tls_registry
+    if (registry != I64{0}) { sync_mutex_lock(registry) }
+    alloc_check_track_lock()
+    ^count: I64{0}
+    #Unsafe("the held quarantine lock guards the live list and its blocks' link words") {
+        ^block: alloc_check_live_head
+        loop block != (I64{0}) {
+            count = wrapping(count + I64{1})
+            block = os_load_i64(wrapping(block - I64{128}))
+        }
+    }
+    // Per block: its payload address and size (sorted by address), then its
+    // mark (0 unreached, 1 reached, 2 reported) and a slot of the walk's stack.
+    index_bytes: wrapping(count * I64{32})
+    sorted: if (count == I64{0}) { I64{0} } else { alloc_map_try(index_bytes) }
+    if (sorted != I64{0}) {
+        alloc_check_witness_walk(image, bias, registry, sorted, count)
+        alloc_check_witness_report(image, bias, sorted, count)
+        alloc_unmap(sorted, index_bytes)
+    }
+    alloc_check_track_release()
+    if (registry != I64{0}) { sync_mutex_unlock(registry) }
+}
+
+// Mark every block of the witness's index of the held live list of `count`
+// blocks that something the program or the runtime holds reaches: the
+// runtime's own blocks (ALLOC_CHECK_LINKED_BEFORE), the words of the
+// image's writable segments, of the thread registry's root and of every
+// registered thread's TCB (a fiber's with its header, Fiber.jet), then the
+// words of every block reached.
+priv alloc_check_witness_walk: fn(image: I64, bias: I64, registry: I64, sorted: I64, count: I64) {
+    marks: wrapping(sorted + wrapping(count * I64{16}))
+    stack: wrapping(marks + wrapping(count * I64{8}))
+    #Unsafe("sorted is this walk's fresh mapping of count entries; the held lock guards the list") {
+        ^at: sorted
+        ^block: alloc_check_live_head
+        loop block != (I64{0}) {
+            os_store_i64(at, block)
+            os_store_i64(wrapping(at + I64{8}), os_load_i64(wrapping(block - I64{32})))
+            at = wrapping(at + I64{16})
+            block = os_load_i64(wrapping(block - I64{128}))
+        }
+    }
+    perf_samples_heap_sort(sorted, count)
+    ^depth: I64{0}
+    ^index: I64{0}
+    loop index < count {
+        #Unsafe("index is below count: its entry, its mark and the stack's next slot lie in the walk's mapping, and its block is a live payload of the held list") {
+            if (os_load_i64(wrapping(os_load_i64(wrapping(sorted + (index << I64{4}))) - I64{144})) == ALLOC_CHECK_LINKED_BEFORE) {
+                os_store_i64(wrapping(marks + (index << I64{3})), I64{1})
+                os_store_i64(wrapping(stack + (depth << I64{3})), index)
+                depth = wrapping(depth + I64{1})
+            }
+        }
+        index = wrapping(index + I64{1})
+    }
+    // The list's own head is no reference the program holds.
+    head: alloc_check_live_head
+    #Unsafe("the held quarantine lock guards the head, which goes back below") {
+        alloc_check_live_head = I64{0}
+    }
+    ^headers: I64{0}
+    ^entry: I64{0}
+    ^segments: I64{0}
+    #Unsafe("image is a read-only private mapping of this executable's ELF64 file; its program header table lies inside it") {
+        headers = os_load_i64(wrapping(image + I64{32}))
+        entry = os_load_i64(wrapping(image + I64{54})) & I64{65535}
+        segments = os_load_i64(wrapping(image + I64{56})) & I64{65535}
+    }
+    index = I64{0}
+    loop index < segments {
+        ^kind: I64{0}
+        ^start: I64{0}
+        ^bytes: I64{0}
+        #Unsafe("each program header lies inside the image's table") {
+            header: wrapping(image + wrapping(headers + wrapping(index * entry)))
+            kind = os_load_i64(header)
+            start = wrapping(os_load_i64(wrapping(header + I64{16})) + bias)
+            bytes = os_load_i64(wrapping(header + I64{40}))
+        }
+        // A PT_LOAD segment both readable (PF_R) and writable (PF_W).
+        if (kind & I64{4294967295} == I64{1} && (kind >> I64{32}) & I64{6} == I64{6}) {
+            depth = alloc_check_witness_words(sorted, count, start, bytes, depth)
+        }
+        index = wrapping(index + I64{1})
+    }
+    #Unsafe("the head this walk took from the live list goes back before the list is let go") {
+        alloc_check_live_head = head
+    }
+    if (registry != I64{0}) {
+        depth = alloc_check_witness_words(sorted, count, registry, THREAD_ROOT_BYTES, depth)
+        // The live TCBs: [tid, tcb] word pairs, [tcb, tcb] for a fiber's.
+        live: wrapping(registry + I64{64})
+        ^pairs: I64{0}
+        ^rows: I64{0}
+        #Unsafe("the held registry mutex guards its live-TCB list") {
+            pairs = os_load_i64(live)
+            rows = os_load_i64(wrapping(live + I64{16}))
+        }
+        ^at: I64{0}
+        loop wrapping(at + I64{1}) < pairs {
+            ^first: I64{0}
+            ^tcb: I64{0}
+            #Unsafe("at + 1 is below the live-TCB list's length") {
+                first = os_load_i64(wrapping(rows + (at << I64{3})))
+                tcb = os_load_i64(wrapping(rows + (wrapping(at + I64{1}) << I64{3})))
+            }
+            if (tcb != I64{0}) {
+                from: if (first == tcb) { wrapping(tcb - FIBER_TCB) } else { tcb }
+                depth = alloc_check_witness_words(sorted, count, from, wrapping(wrapping(tcb - from) + context_tcb_bytes()), depth)
+            }
+            at = wrapping(at + I64{2})
+        }
+    }
+    loop depth > (I64{0}) {
+        depth = wrapping(depth - I64{1})
+        ^block: I64{0}
+        ^size: I64{0}
+        #Unsafe("the stack and index words lie in this walk's mapping") {
+            entry_at: wrapping(sorted + (os_load_i64(wrapping(stack + (depth << I64{3}))) << I64{4}))
+            block = os_load_i64(entry_at)
+            size = os_load_i64(wrapping(entry_at + I64{8}))
+        }
+        depth = alloc_check_witness_words(sorted, count, block, size, depth)
+    }
+}
+
+// Reach (alloc_check_witness_reach) what each whole word of the `bytes`
+// bytes at `start` points into; the walk's stack depth then.
+priv alloc_check_witness_words: fn(sorted: I64, count: I64, start: I64, bytes: I64, depth: I64) -> I64 {
+    ^reached: depth
+    ^slot: wrapping(start + I64{7}) & I64{-8}
+    end: wrapping(start + bytes)
+    loop wrapping(slot + I64{8}) <= end {
+        ^word: I64{0}
+        #Unsafe("slot is a word of a loaded writable segment, of a runtime root or TCB, or of a live payload of the held list") {
+            word = os_load_i64(slot)
+        }
+        reached = alloc_check_witness_reach(sorted, count, word, reached)
+        slot = wrapping(slot + I64{8})
+    }
+    reached
+}
+
+// Mark the unreached live block of the witness's index that `word` points
+// into, pushing it on the walk's stack; the stack's depth then.
+priv alloc_check_witness_reach: fn(sorted: I64, count: I64, word: I64, depth: I64) -> I64 {
+    ^low: I64{0}
+    ^high: count
+    // The last entry that starts at or below the word.
+    loop low < high {
+        middle: wrapping(low + ((high - low) >> I64{1}))
+        ^start: I64{0}
+        #Unsafe("middle is below count, an entry of the witness's index") {
+            start = os_load_i64(wrapping(sorted + (middle << I64{4})))
+        }
+        if (start <= word) { low = wrapping(middle + I64{1}) } else { high = middle }
+    }
+    if (low == I64{0}) {
+        return depth
+    }
+    found: wrapping(low - I64{1})
+    marks: wrapping(sorted + wrapping(count * I64{16}))
+    #Unsafe("found is below count; its entry, mark and the stack's next slot lie in the witness's mapping") {
+        entry_at: wrapping(sorted + (found << I64{4}))
+        if (word >= wrapping(os_load_i64(entry_at) + os_load_i64(wrapping(entry_at + I64{8})))) {
+            return depth
+        }
+        mark_at: wrapping(marks + (found << I64{3}))
+        if (os_load_i64(mark_at) != I64{0}) {
+            return depth
+        }
+        os_store_i64(mark_at, I64{1})
+        os_store_i64(wrapping(wrapping(marks + wrapping(count * I64{8})) + (depth << I64{3})), found)
+    }
+    wrapping(depth + I64{1})
+}
+
+// The witness's report of the index's unreached blocks: a line of their
+// count and bytes, then for each allocating call chain (at most
+// ALLOC_CHECK_WITNESS_CHAINS of them) its blocks, their bytes and the chain.
+priv alloc_check_witness_report: fn(image: I64, bias: I64, sorted: I64, count: I64) {
+    marks: wrapping(sorted + wrapping(count * I64{16}))
+    ^leaked: I64{0}
+    ^bytes: I64{0}
+    ^index: I64{0}
+    loop index < count {
+        #Unsafe("index is below count; its entry and mark lie in the witness's mapping") {
+            if (os_load_i64(wrapping(marks + (index << I64{3}))) == I64{0}) {
+                leaked = wrapping(leaked + I64{1})
+                bytes = wrapping(bytes + os_load_i64(wrapping(wrapping(sorted + (index << I64{4})) + I64{8})))
+            }
+        }
+        index = wrapping(index + I64{1})
+    }
+    if (leaked == I64{0}) {
+        return
+    }
+    alloc_check_say(rt_static_text("jet checked allocator: "))
+    alloc_write_size(leaked)
+    alloc_check_say(if (leaked == I64{1}) { rt_static_text(" block (") } else { rt_static_text(" blocks (") })
+    alloc_write_size(bytes)
+    alloc_check_say(rt_static_text(" bytes) live at exit, which nothing the program holds reaches\n"))
+    ^chains: I64{0}
+    ^shown: I64{0}
+    index = I64{0}
+    loop index < count && chains < ALLOC_CHECK_WITNESS_CHAINS {
+        ^first: I64{0}
+        #Unsafe("index is below count; its entry and mark lie in the witness's mapping") {
+            if (os_load_i64(wrapping(marks + (index << I64{3}))) == I64{0}) { first = os_load_i64(wrapping(sorted + (index << I64{4}))) }
+        }
+        if (first != I64{0}) {
+            ^blocks: I64{0}
+            ^group_bytes: I64{0}
+            ^other: index
+            loop other < count {
+                #Unsafe("other is below count; its entry and mark lie in the witness's mapping, and its block is a live payload of the held list") {
+                    mark_at: wrapping(marks + (other << I64{3}))
+                    entry_at: wrapping(sorted + (other << I64{4}))
+                    if (os_load_i64(mark_at) == I64{0} && alloc_check_witness_same(first, os_load_i64(entry_at))) {
+                        os_store_i64(mark_at, I64{2})
+                        blocks = wrapping(blocks + I64{1})
+                        group_bytes = wrapping(group_bytes + os_load_i64(wrapping(entry_at + I64{8})))
+                    }
+                }
+                other = wrapping(other + I64{1})
+            }
+            alloc_check_say(rt_static_text("  "))
+            alloc_write_size(blocks)
+            alloc_check_say(if (blocks == I64{1}) { rt_static_text(" block (") } else { rt_static_text(" blocks (") })
+            alloc_write_size(group_bytes)
+            alloc_check_say(rt_static_text(" bytes) allocated at:\n"))
+            alloc_check_chain(image, bias, alloc_check_live_chain(first), I64{10})
+            chains = wrapping(chains + I64{1})
+            shown = wrapping(shown + blocks)
+        }
+        index = wrapping(index + I64{1})
+    }
+    if (shown < leaked) {
+        alloc_check_say(rt_static_text("  and "))
+        alloc_write_size(wrapping(leaked - shown))
+        alloc_check_say(rt_static_text(" more\n"))
+    }
+}
+
+// The allocating call chains the leak witness lists at most.
+ALLOC_CHECK_WITNESS_CHAINS: I64{16}
+
+// Whether two live payloads' allocating call chains are the same.
+#Unsafe("first and second are live payloads of the held list")
+priv alloc_check_witness_same: fn(first: I64, second: I64) -> Bool {
+    ^at: I64{120}
+    loop at > (I64{40}) {
+        if (os_load_i64(wrapping(first - at)) != os_load_i64(wrapping(second - at))) { return false }
+        at = wrapping(at - I64{8})
+    }
+    true
+}
+
+// The leak witness's line for the `count` tasks still live at exit, which
+// the exit abandons with all they hold (Task.jet task_live_witness); the
+// image its lines name code by (alloc_check_witness_task).
+alloc_check_witness_tasks: fn(count: I64) -> I64 {
+    host_stdout_drain()
+    alloc_check_say(rt_static_text("jet checked allocator: "))
+    alloc_write_size(count)
+    alloc_check_say(if (count == I64{1}) { rt_static_text(" task") } else { rt_static_text(" tasks") })
+    alloc_check_say(rt_static_text(" still running at exit, each abandoned with what it holds\n"))
+    alloc_check_image()
+}
+
+// One abandoned task's lines: the code it runs (the word at `body`) and
+// where it was started, its checked state block `state`'s allocating chain.
+alloc_check_witness_task: fn(image: I64, body: I64, state: I64) {
+    bias: alloc_check_bias(image)
+    alloc_check_say(rt_static_text("  task running:\n"))
+    alloc_check_chain(image, bias, body, I64{1})
+    alloc_check_say(rt_static_text("  started at:\n"))
+    alloc_check_chain(image, bias, alloc_check_live_chain(state), I64{10})
 }
 
 alloc_check_write: fn(data_value: I64, length: I64) {
     ^at: I64{0}
-    #Unsafe("data lends length readable bytes; write retains no pointer") {
-        loop at < length {
-            written: host_syscall(I64{1}, I64{2}, wrapping(data_value + at), wrapping(length - at), I64{0}, I64{0}, I64{0})
-            if (written == I64{-4}) { skip }
-            if (written <= I64{0}) {
-                return
-            }
-            at = wrapping(at + written)
+    loop at < length {
+        written: host_sys_write(I64{2}, wrapping(data_value + at), wrapping(length - at))
+        if (written == I64{-4}) { skip }
+        if (written <= I64{0}) {
+            return
         }
+        at = wrapping(at + written)
     }
 }
 
@@ -3552,14 +4023,14 @@ alloc_check_image: fn() -> I64 {
         // "/proc/self/exe\0", little-endian.
         os_store_i64(path, I64{7310238724270485551})
         os_store_i64(wrapping(path + I64{8}), I64{111567768086124})
-        fd: host_syscall(I64{257}, I64{-100}, path, I64{524288}, I64{0}, I64{0}, I64{0})
+        fd: host_sys_openat(I64{-100}, path, I64{524288}, I64{0})
         if (fd >= I64{0}) {
-            length: host_syscall(I64{8}, fd, I64{0}, I64{2}, I64{0}, I64{0}, I64{0})
+            length: host_sys_lseek(fd, I64{0}, I64{2})
             if (length > I64{64}) {
                 mapped: os_map_untracked_i64(I64{0}, length, I64{1}, I64{2}, fd, I64{0})
                 if (mapped > I64{0}) { image = mapped }
             }
-            ^_: host_syscall(I64{3}, fd, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+            ^_: host_sys_close(fd)
         }
     }
     alloc_unmap(path, I64{4096})
@@ -3739,21 +4210,20 @@ alloc_write_word: fn(word: I64, count: I64) {
     }
     ^remaining: count
     ^bytes: word
-    #Unsafe("remaining is in 1..=8, so write borrows only the initialized stack word; a short write advances within it") {
-        loop remaining > (I64{0}) {
-            written: os_write_word_i64(I64{2}, bytes, remaining)
-            if (written == I64{-4}) { skip }
-            if (written <= I64{0}) {
-                return
-            }
-            remaining = wrapping(remaining - written)
-            // Byte by byte: a constant shift cannot stop, so this raw path
-            // links no shift-stop report.
-            ^dropped: I64{0}
-            loop dropped < written {
-                bytes = bytes >> I64{8}
-                dropped = wrapping(dropped + I64{1})
-            }
+    // remaining is in 1..=8; a short write advances within the word.
+    loop remaining > (I64{0}) {
+        written: os_writev_i64(I64{2}, I64{0}, I64{0}, bytes, remaining)
+        if (written == I64{-4}) { skip }
+        if (written <= I64{0}) {
+            return
+        }
+        remaining = wrapping(remaining - written)
+        // Byte by byte: a constant shift cannot stop, so this raw path
+        // links no shift-stop report.
+        ^dropped: I64{0}
+        loop dropped < written {
+            bytes = bytes >> I64{8}
+            dropped = wrapping(dropped + I64{1})
         }
     }
 }
@@ -3805,16 +4275,16 @@ alloc_abort: fn() {
     // process-directed kill from a task thread may land on another thread,
     // and this thread would reach the exit fallback before the core dump ends it.
     // Raw, not through HostProcess.jet's gate: the process's last calls,
-    // which may come from any thread in any state.
-    #Unsafe("the stack-word syscalls unblock SIGABRT and, if necessary, restore its default disposition before raising it again; no heap pointer is needed") {
-        pid: os_getpid_i64()
-        tid: os_gettid_i64()
-        ^_: os_syscall_stack4_i64(I64{14}, I64{1}, I64{32}, I64{0}, I64{0}, I64{0}, I64{8})
-        ^_: os_tgkill_i64(pid, tid, I64{6})
-        ^_: os_syscall_stack4_i64(I64{13}, I64{6}, I64{0}, I64{0}, I64{0}, I64{0}, I64{8})
-        ^_: os_tgkill_i64(pid, tid, I64{6})
-        ^_: os_exit_group_i64(I64{127})
-    }
+    // which may come from any thread in any state. The by-value signal calls
+    // need no heap: unblock SIGABRT and, if necessary, restore its default
+    // disposition before raising it again.
+    pid: os_getpid_i64()
+    tid: os_gettid_i64()
+    ^_: os_rt_sigprocmask_i64(I64{1}, I64{32})
+    ^_: os_tgkill_i64(pid, tid, I64{6})
+    ^_: os_rt_sigaction_i64(I64{6}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    ^_: os_tgkill_i64(pid, tid, I64{6})
+    ^_: os_exit_group_i64(I64{127})
     loop {
 
     }

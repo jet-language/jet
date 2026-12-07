@@ -76,19 +76,24 @@ LETTER: Regex{\p{L}}
 
 LETTER_OR_NUMBER: Regex{[\p{L}\p{N}]}
 
-// The vetted runtime boundary for signal handlers: an `#Unsafe` region outside
-// these paths may not install a signal handler, whatever the baseline says.
-// The runtime owns the process's signal hub, and the image loader sets the
-// loaded program's initial dispositions before the runtime starts. Programs
-// reach signals through core.process.signals, core.process.on_signal and
-// core.sys.on_interrupt, which that hub serves.
-SIGNAL_BOUNDARY: ["Compiler/JetRuntime/", "Compiler/JetBackend/Source/Image/Loader.jet"]
+// The vetted runtime boundary for signal handlers: an `#Unsafe` region or a
+// call of the typed rt_sigaction wrappers outside these paths may not install
+// a signal handler, whatever the baseline says. The runtime owns the
+// process's signal hub, the image loader sets the loaded program's initial
+// dispositions before the runtime starts, and the OS layer holds the one
+// rt_sigaction wrapper. Programs reach signals through core.process.signals,
+// core.process.on_signal and core.sys.on_interrupt, which that hub serves.
+SIGNAL_BOUNDARY: ["Compiler/JetRuntime/", "Compiler/JetBackend/Source/Image/Loader.jet", "Compiler/JetBackend/Source/OS/Linux.jet"]
 
 // rt_sigaction (by name, by its x86-64 number 13 as the first syscall argument,
 // or by its OS_SYS constant), the C signal family, and the Core calls that
 // register a handler. core.sys.reset_signal only restores the default action;
 // it is a POSIX control, gated like the others.
 SIGNAL_REGISTRATION: Regex{\b(?:rt_sigaction|sigaction|bsd_signal|sysv_signal|sigset|signal|on_signal|on_interrupt)\s*\(|\b(?:OS_SYS_RT_SIGACTION|SYS_rt_sigaction)\b|\bos_syscall\w*\s*\(\s*(?:I64\s*\{\s*)?13\s*[},]}
+
+// A call of the OS layer's typed rt_sigaction wrappers, which hold their own
+// `#Unsafe` region, so the call registers a handler with none at its site.
+SIGNAL_WRAPPER_CALL: Regex{\b(?:os_rt_sigaction_i64|os_sigaction_stack_i64|host_sys_rt_sigaction)\s*\(}
 
 // The baseline line for the outside-kernel count, closed by ` -->`.
 MEMORY_BASELINE: "<!-- memory-kernel:outside "
@@ -142,7 +147,7 @@ FOREIGN_CROSSING: 8
 
 // The classes of a region that performs no raw memory action, in the order a
 // region takes the first that fits:
-// - syscall: spells a Linux system call (`os_syscall*`, `host_syscall`, an
+// - syscall: spells a Linux system call (`os_syscall*`, an
 //   `OS_SYS_*` number, a `syscall` instruction in an `#FFI(asm)` template);
 // - CPU instruction: an `#FFI(asm)` leaf that makes no system call (pause,
 //   cpuid, rdtsc, a TLS base read);
@@ -207,7 +212,7 @@ CONTRACT_CALL_CLASS: 14
 
 NO_OPERATION_CLASS: 15
 
-SYSCALL_CALL: Regex{\bos_syscall\w*\s*\(|\bhost_syscall\s*\(|\bhost_call\d*\s*\(|\bobserve_syscall\s*\(|\bx64_trace_call\s*\(|\b[A-Z][A-Z0-9]*_SYS_[A-Z0-9_]+\b}
+SYSCALL_CALL: Regex{\bos_syscall\w*\s*\(|\bx64_trace_call\s*\(|\b[A-Z][A-Z0-9]*_SYS_[A-Z0-9_]+\b}
 
 // The `syscall` instruction of an `#FFI(asm)` template.
 ASM_SYSCALL: Regex{\bsyscall\b}
@@ -635,7 +640,6 @@ skip_space: fn(source: [U8], start: Int) -> Int {
         if width == 0 { return index }
         index += width
     }
-    index
 }
 
 skip_comment: fn(source: [U8], start: Int) -> Int {
@@ -670,7 +674,6 @@ skip_layout: fn(source: [U8], start: Int) -> Int {
             index = skip_comment(source, index)
         } else { return index }
     }
-    index
 }
 
 // The end of quoted text opened at `start`; unterminated text runs to the end.
@@ -903,7 +906,7 @@ marker_group_at: fn(source: [U8], start: Int) -> MarkerGroup? {
         if byte_at(source, index) == OPEN_PAREN {
             if is_unsafe {
                 arguments: unsafe_arguments_at(source, index) ?? UnsafeArguments{end: skip_balanced(source, index, OPEN_PAREN, CLOSE_PAREN), reason: None}
-                reason = arguments.reason
+                reason = arguments.reason.copy()
                 index = arguments.end
             } else { index = skip_balanced(source, index, OPEN_PAREN, CLOSE_PAREN) }
         }
@@ -1116,29 +1119,40 @@ region_end: fn(code: [U8], start: Int) -> Int {
 }
 
 // The regions of `source` whose code (comments and quoted text aside)
-// registers a signal handler, pushed onto `out`.
+// registers a signal handler, and its calls of the typed rt_sigaction
+// wrappers, pushed onto `out`.
 signal_registrations: fn(source: [U8], file: String, owner: String, out: ^[Region]) {
     text: String.from_bytes_lossy(source)
-    if !text.contains("Unsafe") {
-        return
-    }
     if !text.contains("sig") && !text.contains("SIG") && !text.contains("syscall") && !text.contains("interrupt") {
         return
     }
     code: blank_literals(source)
-    ^cursor: LineCursor{offset: 0, line: 1, line_start: 0}
-    loop marker in unsafe_markers(source) {
-        body: String.from_bytes_lossy(code[marker.end..<region_end(code, marker.end)])
-        if SIGNAL_REGISTRATION.is_match(body) {
-            at: locate(source, ^cursor, marker.start)
+    if text.contains("Unsafe") {
+        ^cursor: LineCursor{offset: 0, line: 1, line_start: 0}
+        loop marker in unsafe_markers(source) {
+            body: String.from_bytes_lossy(code[marker.end..<region_end(code, marker.end)])
+            if SIGNAL_REGISTRATION.is_match(body) {
+                at: locate(source, ^cursor, marker.start)
+                // copy: the row outlives this file's scan
+                out.push(Region{package: owner.copy(), file: file.copy(), line: at.line, column: at.column, reason: marker.reason.copy()})
+            }
+        }
+    }
+    if text.contains("sigaction") {
+        // ASCII, so a match's offset is the source's.
+        ^ascii: [U8]{}
+        loop byte in code { ascii.push(if byte < 128 { byte } else { U8{1} }) }
+        ^cursor: LineCursor{offset: 0, line: 1, line_start: 0}
+        loop found in SIGNAL_WRAPPER_CALL.matches(String.from_bytes_lossy(ascii)) {
+            at: locate(source, ^cursor, found.start)
             // copy: the row outlives this file's scan
-            out.push(Region{package: owner.copy(), file: file.copy(), line: at.line, column: at.column, reason: marker.reason.copy()})
+            out.push(Region{package: owner.copy(), file: file.copy(), line: at.line, column: at.column, reason: "a call of the typed rt_sigaction wrapper"})
         }
     }
 }
 
 format_signals: fn(regions: [Region]) -> String RatchetError! {
-    ^lines: [String]{"unsafe ratchet: #Unsafe regions outside the vetted runtime boundary register a signal handler:"}
+    ^lines: [String]{"unsafe ratchet: #Unsafe regions and typed rt_sigaction calls outside the vetted runtime boundary register a signal handler:"}
     loop region in regions { lines.push(region_line(region) !! return Err(err)) }
     lines.push("register handlers through core.process.signals, core.process.on_signal or core.sys.on_interrupt; only")
     lines.push("{SIGNAL_BOUNDARY.join(", ")} may install one (SIGNAL_BOUNDARY in Tools/Agent/UnsafeRatchet.jet)")
@@ -1357,7 +1371,6 @@ package_global: fn(declared: [String:Bool], package: String, name: String) -> Bo
         parent: directory.rpartition("/").head
         directory = parent
     }
-    false
 }
 
 // The directory of the nearest package.jet above `file`, relative to `root`
@@ -2524,6 +2537,10 @@ signals_in: fn(text: String) -> [Region] {
     declared: signals_in("#[Unsafe(\"abi\"), FFI(c)]\nsigaction: fn(n: Int) -> Int\n\nrun: fn() {{\n    #Unsafe(\"call\") {{ ^_: sigaction(2) }}\n}}\n")
     assert_eq(declared.len(), 1)
     assert_eq(declared[0].line, 5)
+    typed: signals_in("main: fn() {{\n    // os_rt_sigaction_i64(2)\n    ^_: os_rt_sigaction_i64(I64{{2}}, h, 0, 0, 0, 0)\n}}\n")
+    assert_eq(typed.len(), 1)
+    assert_eq(typed[0].line, 3)
+    assert_eq(typed[0].column, 9)
     assert(signal_boundary("Compiler/JetRuntime/Source/Fault.jet") && !signal_boundary("Core/UI/Dbus.jet"))
 }
 
@@ -2581,7 +2598,7 @@ inventoried: fn(text: String, file: String) -> [MemoryRow] {
     ^memory: MemoryScan{rows: [MemoryRow]{}, globals: [FileGlobal]{}}
     memory_regions(text.bytes(), file, memory_area(file), ^memory)
     classify_regions(^memory.rows, memory.globals)
-    memory.rows
+    memory.rows.copy()
 }
 
 #Test("the memory inventory tags each region with the raw memory actions its code spells") {

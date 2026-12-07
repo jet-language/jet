@@ -1,0 +1,86 @@
+// How many blocks `retain` and `filter` take from the allocator serving
+// them, counted by a user allocator like the one in
+// Examples/Memory/Allocation/ContextAllocator.jet. `retain` on a list no
+// other name shares keeps the items in the list's own storage and takes no
+// block. A list that shares its storage keeps sharing when every item stays,
+// and takes its own storage once when an item drops. `filter` always builds
+// a new list. Each count is read between blocks, never inside one.
+use core.mem
+
+Counter: struct {
+    region: mem.Region,
+    kept: [mem.Block],
+    taken: Int,
+    given: Int,
+
+    impl mem.Allocator {
+        allocate: fn(^self, size: Int, align: Int) -> mem.Block mem.AllocError! {
+            block: self.region.claim(size, align) ?? return Err(mem.AllocError{requested_bytes: size, allocator: "Counter"})
+            self.taken += 1
+            Ok(block)
+        }
+
+        release: fn(^self, block: ^^mem.Block) {
+            self.given += 1
+            self.kept.push(block)
+        }
+
+        resize: fn(^self, block: ^mem.Block, new_size: Int) -> Bool {
+            if new_size <= 0 || new_size >= block.size() { return false }
+            self.kept.push(block.split(new_size))
+            true
+        }
+    }
+}
+
+run: fn() {
+    region: mem.Region.reserve(1 << 20) !! panic("reserve")
+    ^counter: Counter{region: region, kept: [mem.Block]{}, taken: 0, given: 0}
+    ^values: [Int]{}
+    loop i in 0..<1000 { values.push(i) }
+
+    // A list no other name shares: kept in place.
+    #Context(allocator: counter) {
+        values.retain(fn(n) { n % 2 == 0 })
+    }
+    print("{values.len()} kept in place, {counter.taken} blocks taken")
+
+    // A new list for the survivors.
+    ^filtered: 0
+    #Context(allocator: counter) {
+        evens: values.filter(fn(n) { n % 4 == 0 })
+        filtered = evens.len()
+    }
+    after_filter: counter.taken
+    print("{filtered} kept by filter, a new list taken: {after_filter > 0}")
+
+    // What the copy alone takes, so the counts below are retain's own.
+    ^copied: 0
+    #Context(allocator: counter) {
+        shared: values.copy()
+        copied = shared.len()
+    }
+    after_copy: counter.taken
+    copy_cost: after_copy - after_filter
+
+    ^kept_all: 0
+    #Context(allocator: counter) {
+        ^shared: values.copy()
+        shared.retain(fn(n) { n >= 0 })
+        kept_all = shared.len()
+    }
+    after_keep: counter.taken
+    print("shared, all {kept_all} of {copied} kept: {after_keep - after_copy - copy_cost} blocks taken by retain")
+
+    ^dropped: 0
+    #Context(allocator: counter) {
+        ^shared: values.copy()
+        shared.retain(fn(n) { n > 0 })
+        dropped = shared.len()
+    }
+    print("shared, {dropped} of {copied} kept: {counter.taken - after_keep - copy_cost} block taken by retain")
+    print("all given back: {counter.taken == counter.given}")
+    #Unsafe("the counter's kept blocks were claimed from its region, which unmaps them all") {
+        consume(counter)
+    }
+}

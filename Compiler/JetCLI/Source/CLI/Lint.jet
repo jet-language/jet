@@ -1,5 +1,6 @@
-// Lint's reports (the advice), --complexity, the JSON-aware --a11y host and
-// the typed cost views: `lint --cost` and `explain --cost`.
+// Lint's reports (the advice), --complexity, the JSON-aware --a11y host,
+// the `api` group (--api) and the typed cost views: `lint --cost` and
+// `explain --cost`.
 use {
     jet_foundation.[JET_BUILD_DEFAULT_PROFILE]
     cli_time: core.time
@@ -19,7 +20,7 @@ use {
         JET_DRIVER_EXIT_USAGE,
         JET_DRIVER_EXIT_USER_ERROR,
     ]
-    jet_foundation.[Diagnostic, DIAGNOSTIC_LINT, TCostState, diagnostic_from_registry, diagnostic_headline, diagnostic_line_at, diagnostic_render_all]
+    jet_foundation.[Diagnostic, DIAGNOSTIC_LINT, TCostState, api_lint_code, diagnostic_from_registry, diagnostic_headline, diagnostic_line_at, diagnostic_render_all]
 }
 
 jet_cli_lint_errors: fn(file: String, source: String, diagnostics: [Diagnostic], color: Bool, json: Bool) -> JetDriverVerbOutput {
@@ -114,6 +115,36 @@ jet_cli_lint_cost: fn(file: String, source: String, color: Bool, json: Bool) -> 
     output
 }
 
+// `jet lint --api <file>`: the `api` group's lints of the file's checked
+// program (API_LINT_CODES), the mechanical rules of the API review; exits 1
+// when there is one.
+jet_cli_lint_api: fn(file: String, source: String, color: Bool, json: Bool) -> JetDriverVerbOutput Err! {
+    ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    compiled: jet_cli_compile_entry(file, color, None, JetDriverCompileMode.Check, None, None)!
+    if compiled == {
+        .Refused(refusal) -> { output = refusal.move() }
+        .Compiled(result, snapshot) -> {
+            diagnostics: jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
+            errors: jet_cli_errors(diagnostics)
+            if errors.len() > 0 {
+                jet_cli_finish(jet_cli_lint_errors(file, source, errors, color, json))
+            }
+            if result.internal_problem == .Val(problem) { jet_cli_finish(jet_cli_ice(problem)) }
+            ^lints: [Diagnostic]{}
+            loop diagnostic in jet_driver_present_diagnostics(result.advice, snapshot, result.generated_source_files) {
+                if api_lint_code(diagnostic.code) { lints.push(diagnostic) }
+            }
+            if lints.len() == 0 {
+                jet_cli_finish(JetDriverVerbOutput{stdout: if json { jet_cli_render_all_json(jet_cli_report_base(file), file, source, lints) } else { "OK: `{file}` has no API review findings\n" }, stderr: "", exit_code: JET_DRIVER_EXIT_OK})
+            }
+            count: lints.len()
+            stderr: if json { jet_cli_render_all_json(jet_cli_report_base(file), file, source, lints) } else { "{diagnostic_render_all(file, source, lints, color)}\n{count} API review warning{if count == 1 { "" } else { "s" }} found\n" }
+            jet_cli_finish(JetDriverVerbOutput{stdout: "", stderr: stderr, exit_code: JET_DRIVER_EXIT_USER_ERROR})
+        }
+    }
+    output
+}
+
 // `jet explain --cost <file>`: every typed cost site of the file's checked
 // program, one line each (or the `explain.cost` envelope under `--json`): its
 // line, function, kind (with the type a copy copies), whether it remains, and
@@ -137,7 +168,7 @@ jet_cli_explain_cost: fn(file: String, source: String, color: Bool, json: Bool, 
                 jet_cli_finish(jet_cli_lint_errors(file, source, errors, color, json))
             }
             if result.internal_problem == .Val(problem) { jet_cli_finish(jet_cli_ice(problem)) }
-            report: result.cost_report ?? jet_cli_finish(jet_cli_ice("a checked program kept no typed cost report"))
+            report: result.cost_report.copy() ?? jet_cli_finish(jet_cli_ice("a checked program kept no typed cost report"))
             // A site's path is relative to the entry's source root; the
             // entry's own sites name it as it was typed.
             entry: jet_driver_display_path(if snapshot.roots.len() > 0 { snapshot.roots[0].canonical_path } else { "" }, snapshot.entry_path)
@@ -147,7 +178,7 @@ jet_cli_explain_cost: fn(file: String, source: String, color: Bool, json: Bool, 
             loop site in report.sites {
                 kind: jet_driver_cost_kind_label(site.kind)
                 state: jet_driver_cost_state_label(site.state)
-                place: if site.path == entry { file.copy() } else { site.path }
+                place: if site.path == entry { file.copy() } else { site.path.copy() }
                 repeats: site.loop_depth > 0 && site.state == TCostState.SemanticRemainder
                 if {
                     json -> {

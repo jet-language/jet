@@ -26,6 +26,13 @@ WsError: enum {
     IO(operation: String),
 
     impl Display {
+        /// The caller-facing sentence.
+        ///
+        /// ```jet
+        /// error: WsError.MessageTooLarge{limit: 1024}
+        /// shown: "{error}"
+        /// shown // => WebSocket message too large.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .InvalidURL -> "Invalid WebSocket URL."
@@ -42,6 +49,11 @@ WsError: enum {
     }
 
     impl Debug {
+        /// The fault with its payload, for operators.
+        ///
+        /// ```jet
+        /// WsError.MessageTooLarge{limit: 1024}.debug() // => WebSocket message exceeded limit of 1024 bytes
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .InvalidURL -> "invalid WebSocket URL"
@@ -61,6 +73,12 @@ WsError: enum {
     // resets included, and `Closed` folds a reset into a local close, so
     // neither can say the failure may clear.
     impl Transient {
+        /// True only for `Timeout`.
+        ///
+        /// ```jet
+        /// WsError.Timeout.transient() // => true
+        /// WsError.Closed.transient() // => false
+        /// ```
         transient: fn(self) -[]> Bool {
             if self == {
                 .Timeout -> true
@@ -267,6 +285,11 @@ priv ws_io: fn(stream: http.HTTPStream, buffer: ^^[U8], mask_key: ^^hashes.HMACK
 /// given), then the opening handshake. A wss:// URL is `connect_secure`'s.
 /// Control bytes and spaces are refused in the text as written: parsing
 /// percent-encodes them, which would carry a hostile URL into the handshake.
+///
+/// ```jet
+/// connect("http://example.com/chat") == .Err(_) // => true
+/// connect("ws://example.com/a b") == .Err(_) // => true
+/// ```
 connect: fn(url_text: String) -[Net, Time.Wait, Rand, State.Replace]> WsConn WsError! {
     target: ws_target(url_text, "ws", 80)!
     socket: net.tcp_connect(net.format_host_port(target.host, target.port)) !! return Err(connect_error(err))
@@ -276,6 +299,10 @@ connect: fn(url_text: String) -[Net, Time.Wait, Rand, State.Replace]> WsConn WsE
 /// Opens a wss:// connection: TCP to the URL's host and port (443 unless
 /// given), the TLS handshake under `config` naming the host, then the
 /// opening handshake over the TLS stream.
+///
+/// ```jet
+/// connect_secure("ws://example.com/chat") == .Err(_) // => true
+/// ```
 connect_secure: fn(url_text: String, config: tls.ClientConfig{tls.ClientConfig.default()}) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> WsConn WsError! {
     target: ws_target(url_text, "wss", 443)!
     socket: net.tcp_connect(net.format_host_port(target.host, target.port)) !! return Err(connect_error(err))
@@ -349,9 +376,9 @@ priv origin_allowed: fn(request: HTTPRequest, origins: [String]) -> Bool {
     origin: request.header("origin") ?? return true
     if origins.contains("*") || origins.contains(origin) { return true }
     host: request.header("host") ?? return false
-    given: ascii_lower(origin)
+    given: origin.to_ascii_lower()
     bare: if given.starts_with("https://") { given.removeprefix("https://") } else if given.starts_with("http://") { given.removeprefix("http://") } else { return false }
-    bare == ascii_lower(host)
+    bare == host.to_ascii_lower()
 }
 
 priv accept_key: fn(key: String) -> String {
@@ -469,9 +496,9 @@ priv reply_accepts: fn(head: String, expected: String) -> Bool {
             }
         }
         if colon < 0 { skip }
-        name: ascii_lower(trim_ascii(slice(line, 0, colon)))
+        name: trim_ascii(slice(line, 0, colon)).to_ascii_lower()
         value: trim_ascii(slice(line, colon + 1, line.len()))
-        if name == "upgrade" && ascii_lower(value) == "websocket" { upgrades = true }
+        if name == "upgrade" && value.to_ascii_lower() == "websocket" { upgrades = true }
         if name == "connection" && header_has_token(value, "upgrade") { connection = true }
         if name == "sec-websocket-accept" && value == expected { accepted = true }
     }
@@ -853,10 +880,10 @@ priv hub_watch: fn(conn: WsConn, topic: String) -[Net, State.Read, State.Replace
 // The connection's hub key, given with its outlet and the task that sends
 // its outbox the first time it watches.
 priv hub_attach: fn(io: WsIO) -[Net, State.Read, State.Replace]> Int {
-    ^guard: io.shared.guard_edit()
+    guard: io.shared.guard_edit()
     if guard.value.hub_id != 0 { return guard.value.hub_id }
     pair: channel<Bool>(capacity: 1)
-    id: hub_open(io.outbox.copy(), pair.sender)
+    id: hub_open(io.outbox.copy(), pair.sender.copy())
     guard.value.hub_id = id
     writer: io.copy()
     draining: task { hub_drain(writer, pair.receiver) }
@@ -968,8 +995,8 @@ priv hub_left: fn() -[State.Read, State.Replace]> String {
 }
 
 priv header_has_token: fn(value: String, wanted: String) -> Bool {
-    raw: ascii_lower(value).bytes()
-    target: ascii_lower(wanted)
+    raw: value.to_ascii_lower().bytes()
+    target: wanted.to_ascii_lower()
     ^start: 0
     ^i: 0
     loop i <= raw.len() {
@@ -997,15 +1024,6 @@ priv trim_ascii: fn(text: String) -> String {
     }
     if end <= start { return "" }
     slice(raw, start, end)
-}
-
-priv ascii_lower: fn(text: String) -> String {
-    ^out: [U8]{}
-    loop b in text.bytes() {
-        n: Int{b}
-        if n >= 65 && n <= 90 { out.push(U8{n + 32}) } else { out.push(b) }
-    }
-    String.from_bytes(out) !! panic("core.net.ws.ascii_lower: Core-built text is not UTF-8: {err:Debug}")
 }
 
 priv slice: fn(raw: [U8], start: Int, end: Int) -> String {

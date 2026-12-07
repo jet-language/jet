@@ -15,8 +15,8 @@ typedef struct { int64_t len,capacity; void *data; } List;
 typedef struct { void *owner; int64_t child,as_cwd; } Directory;
 // The cwd and the policy wire are String values in place at the record's
 // tail; their words hold that value's address when set and NULL when not.
-typedef struct { List *cmd; JetString *cwd; int64_t clear; List *set,*remove; int64_t *in,out,err,*timeout,*output,*cpu,*memory,*files,detached; void *terminal; JetString *wire; List *directories; int64_t parent_death; List *cpu_affinity; int64_t io_class,io_level,memory_scope,memory_scope_bytes,keep_refusal; JetString cwd_text,wire_text; } Spec;
-_Static_assert(sizeof(Spec)==240 && sizeof(Directory)==24,"native carriers");
+typedef struct { List *cmd; JetString *cwd; int64_t clear; List *set,*remove; int64_t *in,out,err,*timeout,*output,*cpu,*memory,*files,detached; void *terminal; JetString *wire; List *directories; int64_t parent_death; List *cpu_affinity; int64_t io_class,io_level,memory_scope,memory_scope_bytes,keep_refusal; JetString cwd_text,wire_text; int64_t isolate; List *binds; int64_t memory_scope_high,memory_scope_swap; } Spec;
+_Static_assert(sizeof(Spec)==272 && sizeof(Directory)==24,"native carriers");
 extern void jet_rt_alloc_init(void);
 extern void jet_rt_host_arguments(int64_t,char **,char **);
 extern Text *jet_rt_string_from_static(const void *,int64_t);

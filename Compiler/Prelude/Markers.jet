@@ -31,9 +31,9 @@
 //   timing       .Fixed: the value's timing must not depend on it
 //   protects     .Integrity: it guards what may flow into a trusted place
 
-/// `#Policy(key: value, …)` sets lexical policy for a package, module,
-/// function or block: each setting is a registered policy key, and a nested
-/// writing may only tighten what an outer one set.
+/// `#Policy(key, …)` sets lexical policy for a package, module, function or
+/// block: each setting is a registered policy key, written bare, and a
+/// nested writing may only tighten what an outer one set.
 Policy: struct {
     settings: [PolicySetting],
 
@@ -69,6 +69,19 @@ Unsafe: struct {
 
     impl Marker {
         sites: [.Function, .Method, .Block, .Expression],
+        jumps: .Transparent,
+    }
+}
+
+/// `#Unchecked(bounds) { … }`, written inside `#Unsafe("reason")`, drops the
+/// list bounds checks of its own body on O1 and O2; O0 and compile-time runs
+/// keep them. It is the audited `check_removal` gate, so a package or
+/// organization policy that forbids check removal refuses it.
+Unchecked: struct {
+    check: Ident,
+
+    impl Marker {
+        sites: [.Block],
         jumps: .Transparent,
     }
 }
@@ -594,6 +607,22 @@ Todo: struct {
     }
 }
 
+/// `#Dir("Assets")` is the folder beside the file, read while the program
+/// builds: a named tuple whose fields are its files (each the path of the
+/// file, from this file's directory) and its subfolders (each a named tuple
+/// of its own). A field is the file's name without its extension, its words
+/// in lower case joined by `_`, so `assets.boss_fight` names
+/// `Assets/BossFight.png` and naming a file the folder doesn't hold fails to
+/// compile. The folder is a build input:
+/// adding, removing or renaming a file in it rebuilds the value.
+Dir: struct {
+    path: String,
+
+    impl Marker {
+        sites: [.Expression],
+    }
+}
+
 /// `#Shield { … }` holds a task cancel that arrives while the task is inside
 /// the block until the block ends, so cleanup inside it runs to completion.
 Shield: struct {
@@ -785,11 +814,14 @@ On: struct {
 
 /// `#Test("name") { … }` declares a test. `faults:` substitutes test-only
 /// effect failures the harness schedules, and `expected_fail` marks a known
-/// bug the test still reproduces.
+/// bug the test still reproduces. `reruns: N` runs a unit test up to N times,
+/// each time in a different order of its tasks' turns, and reports the order
+/// that fails with its replay seed.
 Test: struct {
     name: String{"function name"},
     faults: [Effect]{[]},
     expected_fail: Bool{false},
+    reruns: Int{1},
 
     impl Marker {
         sites: [.Test],

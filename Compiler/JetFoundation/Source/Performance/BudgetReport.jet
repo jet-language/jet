@@ -148,7 +148,7 @@ perf_validate_statistics: fn(value: CanonicalJSON) PerfBudgetError! {
         }
         actual: perf_statistics(samples)!
         keys: [String]{"p50", "p90", "p95", "p99", "p999", "mean", "mad"}
-        wants: [PerfRational]{actual.p50, actual.p90, actual.p95, actual.p99, actual.p999, actual.mean, actual.mad}
+        wants: [PerfRational]{actual.p50.copy(), actual.p90.copy(), actual.p95.copy(), actual.p99.copy(), actual.p999.copy(), actual.mean.copy(), actual.mad.copy()}
         loop (index, key) in keys {
             if perf_validate_rational(f[perf_report_index(f, key)!].value, true, "statistics.{key}")! != wants[index] {
                 return Err(perf_error("statistics.{key} does not match independent recomputation"))
@@ -255,30 +255,33 @@ perf_validate_comparison: fn(value: CanonicalJSON) PerfBudgetError! {
     if value == .Object(f) {
         k: perf_report_find(f, "kind") ?? return Err(perf_error("comparison missing kind"))
         kind: perf_report_text(f[k].value, "comparison.kind")!
-        if kind == "absolute" || kind == "absolute_from" {
-            keys: if {
-                kind == "absolute" -> [String]{"kind", "limit", "direction"}
-                else -> [String]{"kind", "baseline", "limit", "direction"}
+        if kind == {
+            "absolute" | "absolute_from" -> {
+                keys: if {
+                    kind == "absolute" -> [String]{"kind", "limit", "direction"}
+                    else -> [String]{"kind", "baseline", "limit", "direction"}
+                }
+                name: if {
+                    kind == "absolute" -> "absolute comparison"
+                    else -> "absolute_from comparison"
+                }
+                perf_report_object(value, name, keys)!
+                if kind == "absolute_from" {
+                    _: perf_report_text(f[perf_report_index(f, "baseline")!].value, "comparison.baseline")!
+                }
+                _: perf_validate_rational(f[perf_report_index(f, "limit")!].value, true, "comparison.limit")!
+                perf_report_one_of(f[perf_report_index(f, "direction")!].value, "comparison.direction", [String]{"at_most", "at_least"})!
+                return
             }
-            name: if {
-                kind == "absolute" -> "absolute comparison"
-                else -> "absolute_from comparison"
-            }
-            perf_report_object(value, name, keys)!
-            if kind == "absolute_from" {
+            "relative_to" -> {
+                perf_report_object(value, "relative_to comparison", [String]{"kind", "baseline", "limit_basis_points", "goal", "direction"})!
                 _: perf_report_text(f[perf_report_index(f, "baseline")!].value, "comparison.baseline")!
+                _: perf_report_unsigned(f[perf_report_index(f, "limit_basis_points")!].value, "comparison.limit_basis_points")!
+                perf_report_one_of(f[perf_report_index(f, "goal")!].value, "comparison.goal", [String]{"regression_at_most", "improvement_at_least"})!
+                perf_report_one_of(f[perf_report_index(f, "direction")!].value, "comparison.direction", [String]{"lower_is_better", "higher_is_better"})!
+                return
             }
-            _: perf_validate_rational(f[perf_report_index(f, "limit")!].value, true, "comparison.limit")!
-            perf_report_one_of(f[perf_report_index(f, "direction")!].value, "comparison.direction", [String]{"at_most", "at_least"})!
-            return
-        }
-        if kind == "relative_to" {
-            perf_report_object(value, "relative_to comparison", [String]{"kind", "baseline", "limit_basis_points", "goal", "direction"})!
-            _: perf_report_text(f[perf_report_index(f, "baseline")!].value, "comparison.baseline")!
-            _: perf_report_unsigned(f[perf_report_index(f, "limit_basis_points")!].value, "comparison.limit_basis_points")!
-            perf_report_one_of(f[perf_report_index(f, "goal")!].value, "comparison.goal", [String]{"regression_at_most", "improvement_at_least"})!
-            perf_report_one_of(f[perf_report_index(f, "direction")!].value, "comparison.direction", [String]{"lower_is_better", "higher_is_better"})!
-            return
+            else -> {}
         }
         return Err(perf_error("comparison has unknown kind `{kind}`"))
     }
@@ -629,34 +632,37 @@ perf_report_parse_enforcement: fn(value: CanonicalJSON) -> PerfEnforcement PerfB
 perf_report_parse_comparison: fn(value: CanonicalJSON) -> PerfComparison PerfBudgetError! {
     if value == .Object(f) {
         kind: perf_report_text(f[perf_report_index(f, "kind")!].value, "comparison.kind")!
-        if kind == "absolute" || kind == "absolute_from" {
-            limit: perf_validate_rational(f[perf_report_index(f, "limit")!].value, true, "comparison.limit")!
-            d: perf_report_text(f[perf_report_index(f, "direction")!].value, "comparison.direction")!
-            direction: if d == {
-                "at_most" -> PerfLimitDirection.AtMost
-                "at_least" -> PerfLimitDirection.AtLeast
-                else -> {
-                    return Err(perf_error("unknown limit direction"))
+        if kind == {
+            "absolute" | "absolute_from" -> {
+                limit: perf_validate_rational(f[perf_report_index(f, "limit")!].value, true, "comparison.limit")!
+                d: perf_report_text(f[perf_report_index(f, "direction")!].value, "comparison.direction")!
+                direction: if d == {
+                    "at_most" -> PerfLimitDirection.AtMost
+                    "at_least" -> PerfLimitDirection.AtLeast
+                    else -> {
+                        return Err(perf_error("unknown limit direction"))
+                    }
                 }
+                return Ok(
+                    if {
+                        kind == "absolute" -> PerfComparison.Absolute{limit: limit, direction: direction}
+                        else -> PerfComparison.AbsoluteFrom{limit: limit, direction: direction}
+                    },
+                )
             }
-            return Ok(
-                if {
-                    kind == "absolute" -> PerfComparison.Absolute{limit: limit, direction: direction}
-                    else -> PerfComparison.AbsoluteFrom{limit: limit, direction: direction}
-                },
-            )
-        }
-        if kind == "relative_to" {
-            limit: perf_report_unsigned(f[perf_report_index(f, "limit_basis_points")!].value, "comparison.limit_basis_points")!
-            g: perf_report_text(f[perf_report_index(f, "goal")!].value, "comparison.goal")!
-            goal: if g == {
-                "regression_at_most" -> PerfRelativeGoal.RegressionAtMost
-                "improvement_at_least" -> PerfRelativeGoal.ImprovementAtLeast
-                else -> {
-                    return Err(perf_error("unknown relative goal"))
+            "relative_to" -> {
+                limit: perf_report_unsigned(f[perf_report_index(f, "limit_basis_points")!].value, "comparison.limit_basis_points")!
+                g: perf_report_text(f[perf_report_index(f, "goal")!].value, "comparison.goal")!
+                goal: if g == {
+                    "regression_at_most" -> PerfRelativeGoal.RegressionAtMost
+                    "improvement_at_least" -> PerfRelativeGoal.ImprovementAtLeast
+                    else -> {
+                        return Err(perf_error("unknown relative goal"))
+                    }
                 }
+                return Ok(PerfComparison.RelativeTo{limit_basis_points: limit, goal: goal})
             }
-            return Ok(PerfComparison.RelativeTo{limit_basis_points: limit, goal: goal})
+            else -> {}
         }
         return Err(perf_error("unknown comparison kind"))
     }

@@ -448,10 +448,10 @@ sema_checked_field_shape_names: fn(ast_names: NameTable, tables: ASTTables, own:
     ^names: sema_checked_shape_names(shared)
     if rename == .Val(rename_marker) {
         names = TShapeFieldNames{
-            text: names.text,
+            text: names.text.copy(),
             formats: sema_checked_rename_formats(ast_names, tables, own, rename_marker),
-            args: sema_checked_marker_text_label(ast_names, tables, own, rename_marker, "args") ?? names.args,
-            env: sema_checked_marker_text_label(ast_names, tables, own, rename_marker, "env") ?? names.env,
+            args: sema_checked_marker_text_label(ast_names, tables, own, rename_marker, "args") ?? names.args.copy(),
+            env: sema_checked_marker_text_label(ast_names, tables, own, rename_marker, "env") ?? names.env.copy(),
             db: sema_checked_marker_text_label(ast_names, tables, own, rename_marker, "db"),
             layout: sema_checked_marker_text_label(ast_names, tables, own, rename_marker, "layout"),
         }
@@ -486,7 +486,7 @@ sema_checked_serde_attributes: fn(ast_names: NameTable, tables: ASTTables, own: 
 
 sema_checked_effects: fn(effects: [EffectRowEntry]?) -> [TEffectSpan]? {
     effect_row: effects.copy() ?? return None
-    spans: [loop effect_entry in effect_row { TEffectSpan{name: effect_entry.name, span: effect_entry.span} }]
+    spans: [loop effect_entry in effect_row { TEffectSpan{name: effect_entry.name.copy(), span: effect_entry.span.copy()} }]
     Val(spans)
 }
 
@@ -1141,10 +1141,13 @@ sema_checked_foreign_c_struct_field_size: fn(type_delta: ^[InternerDelta], graph
         .Tagged(_, inner) -> sema_checked_foreign_c_struct_field_size(^type_delta, graph, inner, module_identity)
         .Named(_) | .Never -> {
             name: type_written_head(types_syntax(graph.interner, type_delta, qualified))
-            if name == "Int" || name == "Char" || name == "I64" || name == "U64" || name == "ISize" || name == "USize" { return Val(8) }
-            if name == "I32" || name == "U32" { return Val(4) }
-            if name == "I16" || name == "U16" { return Val(2) }
-            if name == "I8" || name == "U8" || name == "Bool" { return Val(1) }
+            if name == {
+                "Int" | "Char" | "I64" | "U64" | "ISize" | "USize" -> return Val(8)
+                "I32" | "U32" -> return Val(4)
+                "I16" | "U16" -> return Val(2)
+                "I8" | "U8" | "Bool" -> return Val(1)
+                else -> {}
+            }
             nominal_row: sema_type_resolve_nominal_row(^type_delta, graph, qualified, module_identity) ?? return None
             nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
             if nominal.source == .SourceAST(item) {
@@ -1203,10 +1206,11 @@ sema_checked_foreign_c_marshals: fn(type_delta: ^[InternerDelta], graph: SemaReg
         .Tagged(_, inner) -> sema_checked_foreign_c_marshals(^type_delta, graph, inner, module_identity, written)
         .Named(_) | .Never -> {
             name: type_written_head(types_syntax(graph.interner, type_delta, qualified))
-            if name == "Int" || name == "String" || name == "Char" || name == "Bool" {
-                return !written
+            if name == {
+                "Int" | "String" | "Char" | "Bool" -> return !written
+                "F32" -> return true
+                else -> {}
             }
-            if name == "F32" { return true }
             if sema_checked_foreign_builtin_type(name) { return true }
             nominal_row: sema_type_resolve_nominal_row(^type_delta, graph, qualified, module_identity) ?? return true
             nominal: graph.modules[nominal_row.module_index].nominals[nominal_row.row]
@@ -1497,44 +1501,47 @@ sema_checked_foreign_managed_task_return: fn(type_delta: ^[InternerDelta], graph
 sema_checked_foreign_managed_callback_signature: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_identity: ModuleID, registered: SemaRegistrationForeignFunction, handles: [SemaCheckedForeignHandle]) -> Bool {
     if !registered.declaration.generated { return false }
     transport: registered.declaration.callback_transport ?? return false
-    if transport == "managed" || transport == "native-start" {
-        ^has_callback: false
-        loop parameter in registered.declaration.params {
-            ty_id: types_intern_syntax(graph.interner, ^type_delta, parameter.ty)
-            if sema_checked_foreign_managed_callback_param(^type_delta, graph, module_identity, ty_id, handles) {
-                has_callback = true
-            } else if !sema_checked_foreign_type(^type_delta, graph, ty_id, module_identity, true, true, handles, [SymbolID]{}) {
+    if transport == {
+        "managed" | "native-start" -> {
+            ^has_callback: false
+            loop parameter in registered.declaration.params {
+                ty_id: types_intern_syntax(graph.interner, ^type_delta, parameter.ty)
+                if sema_checked_foreign_managed_callback_param(^type_delta, graph, module_identity, ty_id, handles) {
+                    has_callback = true
+                } else if !sema_checked_foreign_type(^type_delta, graph, ty_id, module_identity, true, true, handles, [SymbolID]{}) {
+                    return false
+                }
+            }
+            if !has_callback { return false }
+            returned: registered.declaration.return_type ?? return false
+            if transport == "managed" {
+                return returned == (Type.Named{name: "FfiCallbackRegistration"})
+            }
+            returned_id: types_intern_syntax(graph.interner, ^type_delta, returned)
+            return if returned == .Apply(name, args) { name == "Ptr" && args.len() == 1 } else { sema_checked_foreign_type(^type_delta, graph, returned_id, module_identity, true, true, handles, [SymbolID]{}) }
+        }
+        "managed-close" -> {
+            if registered.declaration.params.len() != 1 { return false }
+            param: registered.declaration.params[0]
+            if param.convention != AccessConvention.Move || param.ty != (Type.Named{name: "FfiCallbackRegistration"}) {
                 return false
             }
+            returned: registered.declaration.return_type ?? return false
+            returned_id2: types_intern_syntax(graph.interner, ^type_delta, returned)
+            return sema_checked_foreign_managed_task_return(^type_delta, graph, module_identity, returned_id2, handles, true)
         }
-        if !has_callback { return false }
-        returned: registered.declaration.return_type ?? return false
-        if transport == "managed" {
-            return returned == (Type.Named{name: "FfiCallbackRegistration"})
-        }
-        returned_id: types_intern_syntax(graph.interner, ^type_delta, returned)
-        return if returned == .Apply(name, args) { name == "Ptr" && args.len() == 1 } else { sema_checked_foreign_type(^type_delta, graph, returned_id, module_identity, true, true, handles, [SymbolID]{}) }
-    }
-    if transport == "managed-close" {
-        if registered.declaration.params.len() != 1 { return false }
-        param: registered.declaration.params[0]
-        if param.convention != AccessConvention.Move || param.ty != (Type.Named{name: "FfiCallbackRegistration"}) {
-            return false
-        }
-        returned: registered.declaration.return_type ?? return false
-        returned_id2: types_intern_syntax(graph.interner, ^type_delta, returned)
-        return sema_checked_foreign_managed_task_return(^type_delta, graph, module_identity, returned_id2, handles, true)
-    }
-    if transport == "emit-task" {
-        loop parameter in registered.declaration.params {
-            ty_id2: types_intern_syntax(graph.interner, ^type_delta, parameter.ty)
-            if !sema_checked_foreign_type(^type_delta, graph, ty_id2, module_identity, true, true, handles, [SymbolID]{}) {
-                return false
+        "emit-task" -> {
+            loop parameter in registered.declaration.params {
+                ty_id2: types_intern_syntax(graph.interner, ^type_delta, parameter.ty)
+                if !sema_checked_foreign_type(^type_delta, graph, ty_id2, module_identity, true, true, handles, [SymbolID]{}) {
+                    return false
+                }
             }
+            returned: registered.declaration.return_type ?? return false
+            returned_id3: types_intern_syntax(graph.interner, ^type_delta, returned)
+            return sema_checked_foreign_managed_task_return(^type_delta, graph, module_identity, returned_id3, handles, false)
         }
-        returned: registered.declaration.return_type ?? return false
-        returned_id3: types_intern_syntax(graph.interner, ^type_delta, returned)
-        return sema_checked_foreign_managed_task_return(^type_delta, graph, module_identity, returned_id3, handles, false)
+        else -> {}
     }
     false
 }
@@ -3296,7 +3303,7 @@ sema_checked_type_def: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
             published_schema = value.is_published_schema
             linear = value.is_linear
             must_use = value.is_must_use
-            layout = value.layout
+            layout = value.layout.copy()
             serde = sema_checked_serde_attributes(graph.interner.names, tables, own, value.serde_markers, value.type_markers)
             cli_bindings = sema_checked_cli_bindings(graph.interner.names, tables, own, module_text(graph.module_table, module_row.module_identity), value)
             ownership = sema_checked_ownership(linear)
@@ -3363,7 +3370,7 @@ sema_checked_type_def: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
             kind = Val(TTypeDefKind.Alias{target: sema_checked_qualify_type_with_generics(^type_delta, graph, target_id3, module_row.module_identity, generic_params)})
         }
         .UnitFamily(value) -> {
-            members: [loop member in value.members { member.name }]
+            members: [loop member in value.members { member.name.copy() }]
             ^base: String?{None}
             if value.base == .Val(named) { base = Val(sema_graph_name_text(graph, named.name)) }
             kind = Val(TTypeDefKind.UnitFamily{members: [loop _n in members { sema_graph_name_text(graph, _n) }], base: base})
@@ -3396,7 +3403,7 @@ sema_checked_type_def: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: 
         specified: if definition == .Enum(value) { sema_enum_numbers_marker(graph.interner.names, value.type_markers, "Specified") != None } else { false },
         boxed_edges: boxed_edges,
         shown: if leaf == name { "" } else { leaf },
-        path: if sema_comptime_reflection_bare_module(module_row) { "" } else { sema_comptime_reflection_declared_identity(graph.interner.names, module_row, name) },
+        path: if sema_comptime_reflection_bare_module(module_row) { "" } else { sema_comptime_reflection_declared_identity(graph, module_row, name) },
         enum_fields: enum_fields,
         predicates: predicates,
         kind: type_kind,
@@ -3528,6 +3535,14 @@ sema_checked_trait_nominal_row: fn(type_delta: ^[InternerDelta], graph: SemaRegi
 
 sema_checked_validate_impl: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, implementation: SemaRegistrationImpl, diagnostics: ^[Diagnostic]) {
     trait_name: implementation.trait_name ?? return
+    // A trait names no type, so `impl Shown.Back` (or `impl lib.Shown.Back`)
+    // implements `Back` for nothing, as `impl Shown {}` does. A trait's
+    // `impl Shown.Derive` is its derive template, which a trait does write.
+    if sema_call_reflection_leaf_name(trait_name) != "Derive" && sema_checked_trait_nominal_row(^type_delta, graph, module_row.module_identity, implementation.target_type_name) != None {
+        target: implementation.target_type_name
+        diagnostics.push(sema_error("E0301", implementation.declaration.type_span, "`impl {target}.{trait_name}` needs a user-defined type", "`{target}` is a trait, and a trait names no type to implement `{trait_name}` for, so these methods would belong to no type", "write `impl Type.{trait_name} {{ … }}` for each type that implements `{target}`"))
+        return
+    }
     // A generated codec is its own type's codec: asking the bound would only
     // demand its body (sema_codec_demand_type) for no use.
     bound: if implementation.declaration.is_generated_serde { Bool?{Val(true)} } else { sema_type_bound_satisfied(^type_delta, graph, implementation.target_type, trait_name, module_row.module_identity) }
@@ -3853,7 +3868,7 @@ sema_checked_coherence_state: fn(type_table: Interner, type_delta: ^[InternerDel
             }
             .Distinct(value) -> {
                 ^_: name_intern(^state.local_types, ast_name_text(ast_names, value.name))
-                sema_inline_type_put(^state.distinct_bases, ast_name_text(ast_names, value.name), value.base)
+                sema_inline_type_put(^state.distinct_bases, ast_name_text(ast_names, value.name), value.base.copy())
             }
             .UnitFamily(value) -> {
                 loop member in value.members { ^_: name_intern(^state.local_types, ast_name_text(ast_names, member.name)) }
@@ -3993,7 +4008,7 @@ sema_checked_coherence_register: fn(type_delta: ^[InternerDelta], tables: ASTTab
         return
     }
     type_of: if sema_inline_type_of(state.distinct_bases, owner_name) == .Val(written) { types_intern_syntax(graph.interner, ^type_delta, written) } else { type_none() }
-    valid: sema_owned_check_impl(graph.interner, ^type_delta, graph.interner.names, owned, owner_type, rhs, methods, associated, sibling, type_of, span, ^diagnostics, defaults_unknown: sema_trait_defaults_unknown(module_row.trait_defaults_unread, trait_name))
+    valid: sema_owned_check_impl(graph.interner, ^type_delta, graph.interner.names, owned, owner_type, rhs, methods, associated, sibling, type_of, span, ^diagnostics, defaults_unknown: sema_trait_defaults_unknown(module_row.trait_defaults_unread, trait_name), decode_shape: graph.decode_shape)
     if keyed && valid { sema_checked_coherence_add_operator(graph.interner, type_delta, ^state, owner_name, trait_name, rhs) }
     if key_by && valid { sema_key_by_alone(^type_delta, tables, graph, module_row, owner_name, span, ^diagnostics) }
 }
@@ -4170,12 +4185,17 @@ sema_checked_member_names: fn(type_delta: ^[InternerDelta], graph: SemaRegistrat
     ^hooks: [Int:Bool]{}
     loop nominal_index in 0..<module_row.nominals.len() {
         owner: symbol_table_key(graph.symbols, module_row.nominals[nominal_index].symbol.id)
+        ^repeated: [Span]{}
+        if module_row.nominals[nominal_index].source == .SourceAST(item) {
+            if item == .Struct(value) { sema_checked_repeated_trait_methods(graph, value.trait_impls, ^repeated) }
+            if item == .Enum(value) { sema_checked_repeated_trait_methods(graph, value.trait_impls, ^repeated) }
+        }
         loop method in module_row.nominals[nominal_index].methods {
             key: name_pair_slot(^names, owner, method.symbol.name)
             hook: method.symbol.owner != Val(owner)
             previous: hooks.get(key)
             first_hook: previous ?? false
-            if previous != None && !(hook && first_hook) && !sema_checked_generated_helper(method) {
+            if previous != None && !(hook && first_hook) && !sema_checked_generated_helper(method) && !repeated.contains(method.symbol.span) {
                 diagnostics.push(sema_method_defined_twice(method.symbol.name, module_row.nominals[nominal_index].symbol.name, method.symbol.span))
             }
             if previous == None { hooks[key] = hook }
@@ -4210,6 +4230,23 @@ sema_checked_member_names: fn(type_delta: ^[InternerDelta], graph: SemaRegistrat
 
 sema_checked_generated_helper: fn(method: SemaRegistrationFunction) -> Bool {
     method.declaration.compiler_generated && method.symbol.name.starts_with("__")
+}
+
+// The methods of an inline trait block that repeats an earlier block's trait:
+// sema_checked_coherence_register reports the repeat once, as E0908 at the
+// block, so its methods are not each reported again as E0105. An operator
+// hook or conversion repeats with another right-hand type, so it is not one.
+sema_checked_repeated_trait_methods: fn(graph: SemaRegistrationGraph, blocks: [TraitImplBlock], spans: ^[Span]) {
+    ^seen: [String]{}
+    loop block in blocks {
+        trait_name: sema_graph_name_text(graph, block.trait_name)
+        if owned_trait_keyed_by_argument(trait_name) { skip }
+        if seen.contains(trait_name) {
+            loop method in block.methods { spans.push(method.name_span) }
+            skip
+        }
+        seen.push(trait_name)
+    }
 }
 
 sema_checked_impl_coherence: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph: SemaRegistrationGraph, module_row: SemaRegistrationModule, diagnostics: ^[Diagnostic]) {
@@ -4338,14 +4375,14 @@ sema_checked_comptime_key: fn(key: CtKey) -> TComptimeKey? {
             }]
             Val(TComptimeKey.Tuple{fields: result})
         }
-        .Struct(type_name, fields) -> {
+        .Struct(type_name_value, fields) -> {
             result: [loop field in fields {
                 nested: sema_checked_comptime_key(field.value) ?? return None
                 TComptimeKeyField{name: field.name.copy(), key: nested}
             }]
-            Val(TComptimeKey.Struct{type_name: type_name.copy(), fields: result})
+            Val(TComptimeKey.Struct{type_name: type_name_value.copy(), fields: result})
         }
-        .Enum(type_name, variant) -> Val(TComptimeKey.Enum{type_name: type_name.copy(), variant: variant.copy()})
+        .Enum(type_name_value, variant) -> Val(TComptimeKey.Enum{type_name: type_name_value.copy(), variant: variant.copy()})
     }
 }
 
@@ -4376,19 +4413,19 @@ sema_checked_comptime: fn(type_table: Interner, type_delta: ^[InternerDelta], so
             }]
             Val(TComptimeValue.Map{entries: result})
         }
-        .Struct(type_name, fields) -> {
+        .Struct(type_name_value, fields) -> {
             result: [loop field in fields {
                 item: sema_checked_comptime(type_table, ^type_delta, field.value) ?? return None
                 TComptimeField{name: field.name.copy(), value: item}
             }]
-            Val(TComptimeValue.Struct{type_name: type_name.copy(), fields: result})
+            Val(TComptimeValue.Struct{type_name: type_name_value.copy(), fields: result})
         }
-        .Enum(type_name, variant, args) -> {
+        .Enum(type_name_value, variant, args) -> {
             result: [loop argument in args {
                 item: sema_checked_comptime(type_table, ^type_delta, argument.value) ?? return None
                 TComptimeEnumArg{name: argument.label.copy(), value: item}
             }]
-            Val(TComptimeValue.Enum{type_name: type_name.copy(), variant: variant.copy(), args: result})
+            Val(TComptimeValue.Enum{type_name: type_name_value.copy(), variant: variant.copy(), args: result})
         }
         .Present(inner) -> sema_checked_comptime(type_table, ^type_delta, inner).map(fn(item) { TComptimeValue.Present{value: item.copy()} })
         .Failed(report) -> if report == {
@@ -4481,7 +4518,8 @@ sema_checked_constant: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph
         return None
     }
     module_name: module_text(graph.module_table, module_row.module_identity)
-    TConstantDef{module_identity: module_row.module_identity, key: sema_checked_module_key(module_name, sema_graph_name_text(graph, definition.name)), name: sema_graph_name_text(graph, definition.name), symbol_key: symbol_key_text(SymbolKind.Constant, module_name, "", sema_graph_name_text(graph, definition.name)), span: definition.span, visibility: NameVisibility.Public, ty: sema_checked_qualify_type(^type_delta, graph, ty, module_row.module_identity, definition.definition_module, definition.site_names), is_comptime: definition.is_comptime, is_storage: !definition.is_comptime && (definition.is_persist || definition.mutable), value: checked_value}
+    is_storage: !definition.is_comptime && (definition.is_persist || definition.mutable)
+    TConstantDef{module_identity: module_row.module_identity, key: sema_checked_module_key(module_name, sema_graph_name_text(graph, definition.name)), name: sema_graph_name_text(graph, definition.name), symbol_key: symbol_key_text(SymbolKind.Constant, module_name, "", sema_graph_name_text(graph, definition.name)), span: definition.span, visibility: NameVisibility.Public, ty: sema_checked_qualify_type(^type_delta, graph, ty, module_row.module_identity, definition.definition_module, definition.site_names), is_comptime: definition.is_comptime, is_storage: is_storage, value: checked_value, persist: is_storage && definition.is_persist && definition.mutable}
 }
 
 // A module binding starts from any folded value: an immutable constant
@@ -4536,7 +4574,7 @@ sema_checked_constant_from_value: fn(type_delta: ^[InternerDelta], tables: ASTTa
     // one, `#Persist` included, is a holder every read shares.
     is_storage: !constant.declaration.is_comptime && !pinned && (constant.declaration.is_persist || constant.declaration.mutable)
     _tid_4613: types_intern_syntax(graph.interner, ^type_delta, types_syntax(graph.interner, type_delta, ty))
-    TConstantDef{module_identity: module_row.module_identity, key: sema_checked_module_key(module_name, sema_graph_name_text(graph, constant.declaration.name)), name: sema_graph_name_text(graph, constant.declaration.name), symbol_key: symbol_key_text(SymbolKind.Constant, module_name, "", sema_graph_name_text(graph, constant.declaration.name)), span: constant.declaration.span, visibility: NameVisibility.Public, ty: sema_checked_qualify_type(^type_delta, graph, _tid_4613, module_row.module_identity, constant.declaration.definition_module, constant.declaration.site_names), is_comptime: constant.declaration.is_comptime, is_storage: is_storage, value: value.value.copy(), shared_holder: value.shared_holder && !is_storage}
+    TConstantDef{module_identity: module_row.module_identity, key: sema_checked_module_key(module_name, sema_graph_name_text(graph, constant.declaration.name)), name: sema_graph_name_text(graph, constant.declaration.name), symbol_key: symbol_key_text(SymbolKind.Constant, module_name, "", sema_graph_name_text(graph, constant.declaration.name)), span: constant.declaration.span, visibility: NameVisibility.Public, ty: sema_checked_qualify_type(^type_delta, graph, _tid_4613, module_row.module_identity, constant.declaration.definition_module, constant.declaration.site_names), is_comptime: constant.declaration.is_comptime, is_storage: is_storage, value: value.value.copy(), shared_holder: value.shared_holder && !is_storage, persist: is_storage && constant.declaration.is_persist && constant.declaration.mutable}
 }
 
 // `staged` is the constant's staged value, if it has one.

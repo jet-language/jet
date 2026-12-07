@@ -1,0 +1,201 @@
+// The Canvas parity ratchet: every AST item, statement, expression, pattern
+// and type form has exactly one row in the Canvas parity table
+// (Compiler/JetCanvas/Source/Projection/Parity.jet) naming what Canvas draws
+// for it, the transactions that edit it, and whether Canvas supports it. The
+// forms are read from the AST enums themselves, so a new form with no row
+// fails here, and so does a row for a form the AST no longer has.
+//
+// Each row must also hold: support is `supported` or `unsupported`, an
+// unsupported row gives the reason Canvas reports and a supported one gives
+// none, every `node:` names a NodeCatalog descriptor, every `region:` kind is
+// one the projection writes, and every edit is a transaction the dev server
+// applies. The `ux` rows carry the gestures no single form owns.
+use canvas_parity_files: core.files
+
+CanvasParityEnum: struct {
+    family: String,
+    path: String,
+    header: String,
+}
+
+CanvasParityFamily: struct {
+    family: String,
+    forms: [String],
+}
+
+CANVAS_PARITY_TABLE: "Compiler/JetCanvas/Source/Projection/Parity.jet"
+
+CANVAS_PARITY_CATALOG: "Compiler/JetCanvas/Source/Projection/NodeCatalog.jet"
+
+CANVAS_PARITY_PROJECTION_DIR: "Compiler/JetCanvas/Source/Projection"
+
+CANVAS_PARITY_EDIT_DIR: "Compiler/JetDevServer/Source/Canvas"
+
+CANVAS_PARITY_ENUMS: [CanvasParityEnum]{
+    CanvasParityEnum{family: "item", path: "Compiler/JetFoundation/Source/AST/Items.jet", header: "Item: enum {{"},
+    CanvasParityEnum{family: "stmt", path: "Compiler/JetFoundation/Source/AST/Nodes.jet", header: "ASTStmtKind: enum {{"},
+    CanvasParityEnum{family: "expr", path: "Compiler/JetFoundation/Source/AST/Nodes.jet", header: "ASTExprKind: enum {{"},
+    CanvasParityEnum{family: "pattern", path: "Compiler/JetFoundation/Source/AST/Nodes.jet", header: "ASTPatternKind: enum {{"},
+    CanvasParityEnum{family: "type", path: "Compiler/JetFoundation/Source/Types/Types.jet", header: "Type: enum {{"},
+}
+
+// The projection words that name no descriptor or region.
+CANVAS_PARITY_SHAPES: ["graph:function", "graph:test", "view:type", "view:module", "pin:arm", "pin:type", "inline"]
+
+#Test("canvas_parity_ratchet: every AST form has one Canvas parity row and every row resolves") {
+    guards_enter_root()
+    ^families: [CanvasParityFamily]{}
+    loop source in CANVAS_PARITY_ENUMS {
+        text: canvas_parity_files.read(source.path) !! panic("read {source.path}: {err}")
+        forms: canvas_parity_enum_variants(text, source.header)
+        assert(forms.len() > 0, "{source.path} declares no `{source.header}` variants the guard can read")
+        families.push(CanvasParityFamily{family: source.family.copy(), forms: forms})
+    }
+    table: canvas_parity_files.read(CANVAS_PARITY_TABLE) !! panic("read {CANVAS_PARITY_TABLE}: {err}")
+    catalog: canvas_parity_files.read(CANVAS_PARITY_CATALOG) !! panic("read {CANVAS_PARITY_CATALOG}: {err}")
+    projection: canvas_parity_sources(CANVAS_PARITY_PROJECTION_DIR, "Parity.jet")
+    edits: canvas_parity_sources(CANVAS_PARITY_EDIT_DIR, "")
+    assert_eq(canvas_parity_problems(families, table, catalog, projection, edits).join("\n"), "")
+}
+
+#Test("canvas_parity_ratchet: a missing, stale, duplicate or unresolved row fails") {
+    families: [CanvasParityFamily]{
+        CanvasParityFamily{family: "expr", forms: [String]{"Int", "Call", "Lambda"}},
+    }
+    table: "    [CanvasParityRow]{{\n        CanvasParityRow{{family: \"expr\", form: \"Int\", projection: \"node:constant|inline\", edit: \"edit_inline_expr\", support: \"supported\", reason: \"\"}},\n        CanvasParityRow{{family: \"expr\", form: \"Int\", projection: \"node:constant\", edit: \"edit_inline_expr\", support: \"supported\", reason: \"\"}},\n        CanvasParityRow{{family: \"expr\", form: \"Call\", projection: \"node:nowhere|region:nowhere\", edit: \"insert_nothing\", support: \"supported\", reason: \"\"}},\n        CanvasParityRow{{family: \"expr\", form: \"Gone\", projection: \"inline\", edit: \"edit_inline_expr\", support: \"unsupported\", reason: \"\"}},\n"
+    catalog: "node_descriptor(\"constant\", \"constant\", \"value\")"
+    projection: "add_region(^g, ordinal, \"unsafe\", title, span)"
+    edits: "\"edit_inline_expr\" -> {{}}"
+    problems: canvas_parity_problems(families, table, catalog, projection, edits)
+    assert_eq(problems.join("\n"), [String]{
+        "expr.Call edits through `insert_nothing`, which no dev server transaction applies",
+        "expr.Call projects `node:nowhere`, which no NodeCatalog descriptor declares",
+        "expr.Call projects `region:nowhere`, a region kind the projection never writes",
+        "expr.Gone has a parity row but the AST has no such form",
+        "expr.Gone is unsupported but gives no reason",
+        "expr.Int has 2 parity rows",
+        "expr.Lambda has no Canvas parity row",
+    }.join("\n"))
+}
+
+// Every `.jet` file of `dir` but `except`, joined: the text the guard looks a
+// region kind or a transaction up in.
+canvas_parity_sources: fn(dir: String, except: String) -> String {
+    entries: canvas_parity_files.list_dir(dir) !! panic("list {dir}: {err}")
+    ^texts: [String]{}
+    loop entry in entries {
+        if !entry.name.ends_with(".jet") || entry.name == except { skip }
+        texts.push(canvas_parity_files.read(entry.path) !! panic("read {entry.path}: {err}"))
+    }
+    texts.join("\n")
+}
+
+// The variants of the enum `header` opens: the leading name of each line up
+// to the enum's closing brace, comment lines skipped.
+canvas_parity_enum_variants: fn(text: String, header: String) -> [String] {
+    ^forms: [String]{}
+    ^inside: false
+    loop line in text.lines() {
+        if !inside {
+            if line == header { inside = true }
+            skip
+        }
+        if line.starts_with("}}") { break }
+        trimmed: line.trim()
+        if trimmed == "" || trimmed.starts_with("//") { skip }
+        forms.push(canvas_parity_leading_name(trimmed.copy()))
+    }
+    forms
+}
+
+canvas_parity_leading_name: fn(line: String) -> String {
+    ^end: line.len()
+    loop stop in [String]{"(", ",", " "} {
+        if line.index_of(stop) == .Val(at) {
+            if at < end { end = at }
+        }
+    }
+    line.slice(0, end).copy()
+}
+
+// The value of `key: "…"` in one parity row line.
+canvas_parity_field: fn(line: String, key: String) -> String {
+    marker: "{key}: \""
+    at: line.index_of(marker) ?? return ""
+    start: at + marker.len()
+    close: line.slice(start, line.len()).index_of("\"") ?? return ""
+    line.slice(start, start + close).copy()
+}
+
+canvas_parity_problems: fn(families: [CanvasParityFamily], table: String, catalog: String, projection: String, edits: String) -> [String] {
+    ^problems: [String]{}
+    ^counts: [String:Int]{}
+    loop line in table.lines() {
+        if !line.trim().starts_with("CanvasParityRow{{family: \"") { skip }
+        row: line.trim().copy()
+        family: canvas_parity_field(row, "family")
+        form: canvas_parity_field(row, "form")
+        name: "{family}.{form}"
+        counts[name] = (counts.get(name) ?? 0) + 1
+        if family != "ux" && !canvas_parity_has_form(families, family, form) {
+            problems.push("{name} has a parity row but the AST has no such form")
+        }
+        support: canvas_parity_field(row, "support")
+        reason: canvas_parity_field(row, "reason")
+        if support == {
+            "supported" -> {
+                if reason != "" { problems.push("{name} is supported but gives a reason") }
+            }
+            "unsupported" -> {
+                if reason == "" { problems.push("{name} is unsupported but gives no reason") }
+            }
+            else -> problems.push("{name} has support `{support}`, not `supported` or `unsupported`")
+        }
+        shapes: canvas_parity_field(row, "projection")
+        if shapes == "" { problems.push("{name} names no projection") }
+        loop shape in shapes.split("|") {
+            if shape == "" { skip }
+            if {
+                shape.starts_with("node:") -> {
+                    id: shape.slice(5, shape.len())
+                    if !catalog.contains("node_descriptor(\"{id}\"") {
+                        problems.push("{name} projects `{shape}`, which no NodeCatalog descriptor declares")
+                    }
+                }
+                shape.starts_with("region:") -> {
+                    kind: shape.slice(7, shape.len())
+                    if !projection.contains("\"{kind}\"") && !projection.contains("\\\"kind\\\":\\\"{kind}\\\"") {
+                        problems.push("{name} projects `{shape}`, a region kind the projection never writes")
+                    }
+                }
+                !CANVAS_PARITY_SHAPES.contains(shape) -> problems.push("{name} projects `{shape}`, which the parity table does not define")
+                else -> {}
+            }
+        }
+        operations: canvas_parity_field(row, "edit")
+        if operations == "" { problems.push("{name} names no edit") }
+        loop operation in operations.split("|") {
+            if operation == "" { skip }
+            if !edits.contains("\"{operation}\"") {
+                problems.push("{name} edits through `{operation}`, which no dev server transaction applies")
+            }
+        }
+    }
+    loop name in counts.keys().to_list() {
+        if counts[name] > 1 { problems.push("{name} has {counts[name]} parity rows") }
+    }
+    loop family in families {
+        loop form in family.forms {
+            if !counts.has_key("{family.family}.{form}") { problems.push("{family.family}.{form} has no Canvas parity row") }
+        }
+    }
+    problems.sort()
+    problems
+}
+
+canvas_parity_has_form: fn(families: [CanvasParityFamily], family: String, form: String) -> Bool {
+    loop entry in families {
+        if entry.family == family { return entry.forms.contains(form) }
+    }
+    false
+}

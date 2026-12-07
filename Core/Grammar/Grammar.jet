@@ -50,7 +50,7 @@ analyze: fn(text: String, start: String, imports: [GrammarSource]) -> GrammarPla
     ^decision_of: [Int]{}
     loop _ in work.tree.nodes { decision_of.push(-1) }
     loop (d, decision) in work.decisions { decision_of[decision.node] = d }
-    Ok(GrammarPlan{tree: work.tree, start: work.start, parent: work.parent, nullable: work.nullable, operators: work.operators, tokens: work.tokens, decisions: work.decisions, decision_of: decision_of, lexer: lexer, keywords: keywords, shapes: shapes, kind_names: kind_names, printer: printer})
+    Ok(GrammarPlan{tree: work.tree.copy(), start: work.start, parent: work.parent.copy(), nullable: work.nullable.copy(), operators: work.operators.copy(), tokens: work.tokens.copy(), decisions: work.decisions.copy(), decision_of: decision_of, lexer: lexer, keywords: keywords, shapes: shapes, kind_names: kind_names, printer: printer})
 }
 
 /// A checked grammar: the plan of its literal's rule notation, built while
@@ -152,35 +152,38 @@ priv grammar_notation_scan_end: fn(source: String, start: Int) -[]> Int? {
             if i + 1 < n { i += 2 }
             skip
         }
-        if b == 39 {
-            i += 1
-            loop i < n {
-                if (Int{bytes[i]}) == 92 && i + 1 < n {
-                    i += 2
-                    skip
-                }
-                if (Int{bytes[i]}) == 39 {
-                    i += 1
-                    break
-                }
+        if b == {
+            39 -> {
                 i += 1
-            }
-            skip
-        }
-        if b == 91 {
-            i += 1
-            loop i < n {
-                if (Int{bytes[i]}) == 92 && i + 1 < n {
-                    i += 2
-                    skip
-                }
-                if (Int{bytes[i]}) == 93 {
+                loop i < n {
+                    if (Int{bytes[i]}) == 92 && i + 1 < n {
+                        i += 2
+                        skip
+                    }
+                    if (Int{bytes[i]}) == 39 {
+                        i += 1
+                        break
+                    }
                     i += 1
-                    break
                 }
-                i += 1
+                skip
             }
-            skip
+            91 -> {
+                i += 1
+                loop i < n {
+                    if (Int{bytes[i]}) == 92 && i + 1 < n {
+                        i += 2
+                        skip
+                    }
+                    if (Int{bytes[i]}) == 93 {
+                        i += 1
+                        break
+                    }
+                    i += 1
+                }
+                skip
+            }
+            else -> {}
         }
         if b == 123 { depth += 1
         } else if b == 125 {
@@ -194,33 +197,36 @@ priv grammar_notation_scan_end: fn(source: String, start: Int) -[]> Int? {
 
 priv grammar_word_is_keyword: fn(bytes: [U8], start: Int, end: Int) -> Bool {
     len: end - start
-    if len == 4 {
-        b0: Int{bytes[start]}
-        b1: Int{bytes[start + 1]}
-        b2: Int{bytes[start + 2]}
-        b3: Int{bytes[start + 3]}
-        if b0 == 115 && b1 == 107 && b2 == 105 && b3 == 112 { return true }
-        if b0 == 108 && b1 == 101 && b2 == 102 && b3 == 116 { return true }
-        return false
-    }
-    if len == 5 {
-        b0: Int{bytes[start]}
-        b1: Int{bytes[start + 1]}
-        b2: Int{bytes[start + 2]}
-        b3: Int{bytes[start + 3]}
-        b4: Int{bytes[start + 4]}
-        if b0 == 97 && b1 == 115 && b2 == 115 && b3 == 111 && b4 == 99 { return true }
-        if b0 == 114 && b1 == 105 && b2 == 103 && b3 == 104 && b4 == 116 { return true }
-        return false
-    }
-    if len == 6 {
-        b0: Int{bytes[start]}
-        b1: Int{bytes[start + 1]}
-        b2: Int{bytes[start + 2]}
-        b3: Int{bytes[start + 3]}
-        b4: Int{bytes[start + 4]}
-        b5: Int{bytes[start + 5]}
-        if b0 == 105 && b1 == 109 && b2 == 112 && b3 == 111 && b4 == 114 && b5 == 116 { return true }
+    if len == {
+        4 -> {
+            b0: Int{bytes[start]}
+            b1: Int{bytes[start + 1]}
+            b2: Int{bytes[start + 2]}
+            b3: Int{bytes[start + 3]}
+            if b0 == 115 && b1 == 107 && b2 == 105 && b3 == 112 { return true }
+            if b0 == 108 && b1 == 101 && b2 == 102 && b3 == 116 { return true }
+            return false
+        }
+        5 -> {
+            b0: Int{bytes[start]}
+            b1: Int{bytes[start + 1]}
+            b2: Int{bytes[start + 2]}
+            b3: Int{bytes[start + 3]}
+            b4: Int{bytes[start + 4]}
+            if b0 == 97 && b1 == 115 && b2 == 115 && b3 == 111 && b4 == 99 { return true }
+            if b0 == 114 && b1 == 105 && b2 == 103 && b3 == 104 && b4 == 116 { return true }
+            return false
+        }
+        6 -> {
+            b0: Int{bytes[start]}
+            b1: Int{bytes[start + 1]}
+            b2: Int{bytes[start + 2]}
+            b3: Int{bytes[start + 3]}
+            b4: Int{bytes[start + 4]}
+            b5: Int{bytes[start + 5]}
+            if b0 == 105 && b1 == 109 && b2 == 112 && b3 == 111 && b4 == 114 && b5 == 116 { return true }
+        }
+        else -> {}
     }
     false
 }
@@ -251,48 +257,51 @@ priv grammar_notation_tokens: fn(raw: String) -[]> [DSLToken] {
             tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 9})
             skip
         }
-        if b == 39 {
-            start: i
-            i += 1
-            loop i < n {
-                if (Int{bytes[i]}) == 92 && i + 1 < n {
-                    i += 2
-                    skip
-                }
-                if (Int{bytes[i]}) == 39 {
-                    i += 1
-                    break
-                }
+        if b == {
+            39 -> {
+                start: i
                 i += 1
-            }
-            if i < n && (Int{bytes[i]}) == 105 { i += 1 }
-            tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 7})
-            skip
-        }
-        if b == 91 {
-            start: i
-            i += 1
-            loop i < n {
-                if (Int{bytes[i]}) == 92 && i + 1 < n {
-                    i += 2
-                    skip
-                }
-                if (Int{bytes[i]}) == 93 {
+                loop i < n {
+                    if (Int{bytes[i]}) == 92 && i + 1 < n {
+                        i += 2
+                        skip
+                    }
+                    if (Int{bytes[i]}) == 39 {
+                        i += 1
+                        break
+                    }
                     i += 1
-                    break
                 }
-                i += 1
+                if i < n && (Int{bytes[i]}) == 105 { i += 1 }
+                tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 7})
+                skip
             }
-            tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 12})
-            skip
-        }
-        if b == 35 {
-            start: i
-            i += 1
-            loop i < n && ((Int{bytes[i]}) == 32 || (Int{bytes[i]}) == 9) { i += 1 }
-            loop i < n && grammar_ident_byte(Int{bytes[i]}) { i += 1 }
-            tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 6})
-            skip
+            91 -> {
+                start: i
+                i += 1
+                loop i < n {
+                    if (Int{bytes[i]}) == 92 && i + 1 < n {
+                        i += 2
+                        skip
+                    }
+                    if (Int{bytes[i]}) == 93 {
+                        i += 1
+                        break
+                    }
+                    i += 1
+                }
+                tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 12})
+                skip
+            }
+            35 -> {
+                start: i
+                i += 1
+                loop i < n && ((Int{bytes[i]}) == 32 || (Int{bytes[i]}) == 9) { i += 1 }
+                loop i < n && grammar_ident_byte(Int{bytes[i]}) { i += 1 }
+                tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 6})
+                skip
+            }
+            else -> {}
         }
         if grammar_ident_start(b) {
             start: i
@@ -347,16 +356,19 @@ priv grammar_dsl_scan_end: fn(plan: GrammarPlan, source: String, start: Int) -[]
             skip
         }
         b: Int{bytes[pos]}
-        if b == 125 {
-            depth -= 1
-            if depth == 0 { return Val(pos) }
-            pos += 1
-            skip
-        }
-        if b == 123 {
-            depth += 1
-            pos += 1
-            skip
+        if b == {
+            125 -> {
+                depth -= 1
+                if depth == 0 { return Val(pos) }
+                pos += 1
+                skip
+            }
+            123 -> {
+                depth += 1
+                pos += 1
+                skip
+            }
+            else -> {}
         }
         ^best_end: pos
         loop k in 1..<plan.tokens.len() {

@@ -54,29 +54,18 @@ static void watch(void *shell, int64_t bytes, const JetString *text) {
     watch_block(shell, bytes, 8);
     jet_string_watch_blocks(text, watch_block);
 }
-// The record shell is freed once while another owner keeps its text alive.
-static void shell_only(void) {
-    assert(watched[0].frees == 1);
-    for (unsigned i = 1; i < watched_count; ++i) assert(watched[i].frees == 0);
-}
 static void done(void) {
     for (unsigned i = 0; i < watched_count; ++i) assert(watched[i].frees == 1);
     memset(watched, 0, sizeof(watched)); watched_count = 0;
-}
-// An owned heap text is [count][data,len,cap,cache]; the owner count is the
-// word before. The non-empty text here is past the compact sizes.
-static int64_t owners(const JetString *t) {
-    assert(jet_string_is_owned(t) && !(t->w2 & JET_STRING_COMPACT));
-    return *(const int64_t *)(uintptr_t)(jet_string_owner(t) - 8) & INT64_C(0x3fffffffffffffff);
 }
 static void text(const JetString *value, const char *expected, size_t length) {
     assert(jet_string_len(value) == (int64_t)length);
     if (length) assert(memcmp(jet_string_data(value), expected, length) == 0);
 }
 // A field or read of `source`'s text: the empty text is inline, a long one
-// shares its owner.
-static void shares(const JetString *field, const JetString *source) {
-    if (jet_string_is_owned(source)) assert(jet_string_owner(field) == jet_string_owner(source));
+// is a copy in an owner of its own.
+static void copies(const JetString *field, const JetString *source) {
+    if (jet_string_is_owned(source)) assert(jet_string_is_owned(field) && jet_string_owner(field) != jet_string_owner(source));
     else assert(jet_string_is_inline(field) && jet_string_len(field) == 0);
 }
 // Two renders of one record are apart from each other and from its text `held`:
@@ -110,7 +99,7 @@ int main(int argc, char **argv) {
         return 99; // Canonical narrowing stop must occur in the real constructor.
     }
     assert(argc == 1);
-    // Past the compact sizes, so the records share it by owner count.
+    // Past the compact sizes, so each copy is a heap text of its own.
     static const char raw[] = "path\0\xe9\x9b\xaa of a service store past the compact sizes";
     static const int64_t values[] = {INT64_MIN, -1, 0, INT64_MAX};
     static const char *const decimals[] = {"-9223372036854775808)", "-1)", "0)", "9223372036854775807)"};
@@ -120,25 +109,23 @@ int main(int argc, char **argv) {
         jet_rt_string_from_static_into(&input, raw, (int64_t)length);
         Store *a = jet_rt_record_new_jet_service_state_store(&input);
         Store *b = jet_rt_handle_clone_jet_service_state_store(a);
-        // Records are reallocated; constructor and clone share the long text
-        // by owner count, and the empty one is inline.
-        assert(a != b); shares(&a->path, &input); shares(&b->path, &input);
-        if (!empty) assert(owners(&input) == 3);
+        // Records are reallocated; constructor and clone each copy the long
+        // text, and the empty one is inline.
+        assert(a != b); copies(&a->path, &input); copies(&b->path, &input); copies(&b->path, &a->path);
         jet_rt_string_drop(&input);
         assert(jet_rt_handle_eq_jet_service_state_store(a, b));
         Store fixture = {.path = jet_string_static("other")};
         assert(!jet_rt_handle_eq_jet_service_state_store(a, &fixture));
-        // A read of the long path is one more owner of the records' text.
+        // A read of the long path is another copy of the record's text.
         JetString getter = jet_rt_record_get_jet_service_state_store_path(a);
-        shares(&getter, &a->path);
-        if (!empty) assert(owners(&a->path) == 3);
+        copies(&getter, &a->path); copies(&getter, &b->path);
         text(&a->path, raw, length); text(&b->path, raw, length);
         JetString show = jet_rt_handle_show_jet_service_state_store(a), display = jet_rt_handle_display_jet_service_state_store(a);
         apart(&show, &display, &a->path);
         render(show, "ServiceStateStore(", raw, length, ")");
         render(display, "ServiceStateStore(", raw, length, ")");
-        watch(a, sizeof(Store), &a->path); jet_rt_handle_drop_jet_service_state_store(a); shell_only();
-        render(getter, "", raw, length, ""); shell_only();
+        watch(a, sizeof(Store), &a->path); jet_rt_handle_drop_jet_service_state_store(a); done();
+        render(getter, "", raw, length, "");
         watch(b, sizeof(Store), &b->path); jet_rt_handle_drop_jet_service_state_store(b); done();
         for (unsigned i = 0; i < 4; ++i) {
             JetString source;
@@ -148,8 +135,7 @@ int main(int argc, char **argv) {
             assert(jet_int_owned_to_i64(argument) == values[i]);
             jet_rt_int_drop(argument);
             Runtime *clone = jet_rt_handle_clone_jet_service_runtime(r);
-            assert(clone != r); shares(&clone->store, &source); shares(&r->store, &source);
-            if (!empty) assert(owners(&source) == 3);
+            assert(clone != r); copies(&clone->store, &source); copies(&r->store, &source); copies(&clone->store, &r->store);
             jet_rt_string_drop(&source);
             assert(r->retention == values[i] && clone->retention == values[i]);
             int64_t first = jet_rt_record_get_jet_service_runtime_retention_ms(r);
@@ -158,16 +144,15 @@ int main(int argc, char **argv) {
             if (values[i] == INT64_MIN || values[i] == INT64_MAX) assert(first != second);
             jet_rt_int_drop(first); jet_rt_int_drop(second);
             JetString fresh = jet_rt_record_get_jet_service_runtime_store(r);
-            shares(&fresh, &r->store);
-            if (!empty) assert(owners(&r->store) == 3);
+            copies(&fresh, &r->store); copies(&fresh, &clone->store);
             text(&r->store, raw, length); text(&clone->store, raw, length);
             JetString rs = jet_rt_handle_show_jet_service_runtime(r), rd = jet_rt_handle_display_jet_service_runtime(r);
             apart(&rs, &rd, &r->store);
             char suffix[80]; (void)snprintf(suffix, sizeof(suffix), ", retention_ms=%s", decimals[i]);
             render(rs, "ServiceRuntime(store=", raw, length, suffix);
             render(rd, "ServiceRuntime(store=", raw, length, suffix);
-            watch(r, sizeof(Runtime), &r->store); jet_rt_handle_drop_jet_service_runtime(r); shell_only();
-            render(fresh, "", raw, length, ""); shell_only(); text(&clone->store, raw, length);
+            watch(r, sizeof(Runtime), &r->store); jet_rt_handle_drop_jet_service_runtime(r); done();
+            render(fresh, "", raw, length, ""); text(&clone->store, raw, length);
             watch(clone, sizeof(Runtime), &clone->store); jet_rt_handle_drop_jet_service_runtime(clone); done();
         }
     }

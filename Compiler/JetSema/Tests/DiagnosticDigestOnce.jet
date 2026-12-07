@@ -3,7 +3,7 @@
 // is not on disk, so a re-read could not answer.
 use {
     jet_driver.[JetDriverAuthorizedSourceFile, JetDriverAuthorizedSourceRoot, JetDriverAuthorizedSourceSnapshot, JetDriverPresentOrigins, jet_driver_present_diagnostic]
-    jet_foundation.[DIAGNOSTIC_ERROR, Diagnostic, DiagnosticOrigin, SourceFile, Span, sha256_hex, source_file_id]
+    jet_foundation.[DIAGNOSTIC_ERROR, Diagnostic, SourceFile, Span, diagnostic_origin, sha256_hex, source_file_id]
     jet_sema.[sema_diagnostic_loaded_origins, sema_diagnostic_origin_row]
 }
 
@@ -50,14 +50,16 @@ digest_require: fn(ok: Bool, name: String) {
     loop index in 0..<5 {
         placed: presented[index].origin ?? panic("diagnostic digest: a located diagnostic lost its origin")
         held: if placed.display == "main.jet" { DIGEST_MAIN } else { DIGEST_HELPER }
-        digest_require(placed.source == held, "an origin holds the snapshot's own bytes")
+        digest_require(placed.text.bytes == held.bytes(), "an origin holds the snapshot's own bytes")
         digest_require(placed.revision == sha256_hex(held), "an origin's digest is the snapshot's SHA-256")
     }
     digest_require(presented[5].origin == None, "a source-free diagnostic takes no digest")
 
     // The public origins reuse the digest the presentation took; they never
     // hash again. The first diagnostic of a file names its origin.
-    presented[0].origin = Val(DiagnosticOrigin{display: "main.jet", path: "{DIGEST_ROOT}/main.jet", source: DIGEST_MAIN, revision: "already-taken"})
+    ^taken: diagnostic_origin("main.jet", "{DIGEST_ROOT}/main.jet", DIGEST_MAIN)
+    taken.revision = "already-taken"
+    presented[0].origin = Val(taken)
     public: sema_diagnostic_loaded_origins(presented, [SourceFile]{}, "main.jet", DIGEST_MAIN, None)
     digest_require(public.len() == 2, "one public origin per snapshot")
     digest_require(public[sema_diagnostic_origin_row(public, presented[0])].digest == "already-taken", "a placed origin's digest is reused, not recomputed")

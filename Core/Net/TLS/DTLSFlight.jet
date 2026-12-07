@@ -1,0 +1,703 @@
+// Private Core source part: DTLS 1.2 handshake flights.
+//
+// Written for Jet from the specifications:
+// - DTLS 1.2: RFC 6347 section 4.2.2 (the 12-byte handshake header with
+//   message_seq, fragment_offset and fragment_length; each side numbers its
+//   messages from 0; a stateless server answers with the ClientHello's
+//   message_seq), section 4.2.3 (fragmenting messages to fit the
+//   datagram, and reassembling fragments that arrive out of order,
+//   overlapping or twice), section 4.2.4 (flights, the retransmission
+//   timer and the rule that a retransmitted peer flight makes this end
+//   resend its last one), section 4.2.4.1 (a 1 second initial timer,
+//   doubled on each retransmission up to 60 seconds), section 4.2.1 (the
+//   HelloVerifyRequest with server_version {254, 255} and a cookie of at
+//   most 255 bytes, a cookie bound to the client's address and ClientHello
+//   parameters made from a keyed MAC over a rotating secret, and the
+//   HelloVerifyRequest record reusing the ClientHello's record sequence
+//   number) and section 4.2.6 (the handshake hash covers each message in
+//   its unfragmented DTLS form, except the first ClientHello and the
+//   HelloVerifyRequest).
+// - HMAC: RFC 2104, with SHA-256 (FIPS 180-4).
+//
+// Sans-IO: the TLS 1.2 state machines exchange whole messages with the
+// 4-byte TLS header. `queue_message` and `queue_ccs` build the flight being
+// sent, `send_flight` writes it through a DTLS record layer and arms the
+// retransmission timer, `on_timer` retransmits when the caller's clock
+// passes `retransmit_due`, `receive` takes the handshake content of a
+// record, and `next_message` hands out completed peer messages in order.
+// The cookie helpers let a server answer a ClientHello without keeping
+// any state for it.
+use {
+    core
+    hashes: __core_crypto_md
+    wire: __core_net_tls_wire
+    sched: __core_net_tls_schedule
+    msgs: __core_net_tls_messages
+    drec: __core_net_tls_dtls_record
+}
+
+/// The HelloVerifyRequest handshake type.
+HS_HELLO_VERIFY_REQUEST: 3
+
+/// The DTLS handshake header: type, length, message_seq, fragment_offset,
+/// fragment_length.
+DTLS_HS_HEADER_LEN: 12
+
+/// The default retransmission timer bounds, in milliseconds.
+RETRANSMIT_MIN_MS: 1000
+RETRANSMIT_MAX_MS: 60000
+
+// The largest handshake message reassembled.
+MESSAGE_MAX: 262144
+
+// Peer messages buffered beyond the next one expected.
+RECEIVE_AHEAD: 8
+
+// A cookie: a 4-byte time in seconds, then HMAC-SHA256.
+COOKIE_TIME_LEN: 4
+COOKIE_MAC_LEN: 32
+
+/// A completed peer message.
+Received: struct {
+    // The message with its 4-byte TLS header.
+    message: [U8],
+    message_seq: Int,
+}
+
+// One entry of the flight being sent: a handshake message with its 4-byte
+// TLS header, or a change_cipher_spec, under the write epoch it was first
+// sent in.
+FlightEntry: struct {
+    ccs: Bool,
+    epoch: Int,
+    message_seq: Int,
+    message: [U8],
+}
+
+// A peer message being reassembled.
+Partial: struct {
+    message_seq: Int,
+    kind: Int,
+    length: Int,
+    body: [U8],
+    // The bytes received, as sorted, disjoint start and end pairs.
+    ranges: [Int],
+}
+
+/// The flight state of one DTLS handshake.
+DTLSFlights: struct {
+    // The message_seq of the next message this end sends.
+    send_seq: Int,
+    // The last flight sent, kept for retransmission.
+    flight: [FlightEntry],
+    // A peer message completed since the flight was sent: the flight got
+    // through, and the next queued message starts a new one.
+    flight_answered: Bool,
+    // When the flight is retransmitted (-1: never), and the timer's
+    // current and bounding values.
+    due_ms: Int,
+    timeout_ms: Int,
+    min_ms: Int,
+    max_ms: Int,
+    retransmissions: Int,
+    // The message_seq of the next peer message to complete.
+    receive_seq: Int,
+    partial: [Partial],
+    ready: [Received],
+    ready_at: Int,
+    // A server takes its numbering from the first ClientHello it accepts.
+    adopt_first: Bool,
+}
+
+/// The flights of a client, or of a server when `server` is set, with a
+/// retransmission timer starting at `min_ms` and doubling up to `max_ms`
+/// (0 or less: the defaults).
+dtls_flights: fn(server: Bool, min_ms: Int, max_ms: Int) -> DTLSFlights {
+    low: if min_ms > 0 { min_ms } else { RETRANSMIT_MIN_MS }
+    high: if max_ms > 0 { max_ms } else { RETRANSMIT_MAX_MS }
+    DTLSFlights{
+        send_seq: 0,
+        flight: [FlightEntry]{},
+        flight_answered: false,
+        due_ms: -1,
+        timeout_ms: low,
+        min_ms: low,
+        max_ms: if high < low { low } else { high },
+        retransmissions: 0,
+        receive_seq: 0,
+        partial: [Partial]{},
+        ready: [Received]{},
+        ready_at: 0,
+        adopt_first: server,
+    }
+}
+
+/// `message` (with its 4-byte TLS header) in the unfragmented DTLS form the
+/// handshake hash covers: message_seq, offset 0, fragment_length = length.
+dtls_form: fn(message: [U8], message_seq: Int) -> [U8] {
+    length: message.len() - wire.HS_HEADER_LEN
+    ^out: [U8]{}
+    wire.put_u8(^out, Int{message[0]})
+    wire.put_u24(^out, length)
+    wire.put_u16(^out, message_seq)
+    wire.put_u24(^out, 0)
+    wire.put_u24(^out, length)
+    wire.put_bytes(^out, message.slice(wire.HS_HEADER_LEN, message.len()))
+    out
+}
+
+// Start a new flight when the last one was answered.
+open_flight: fn(f: ^DTLSFlights) {
+    if f.flight_answered {
+        f.flight = [FlightEntry]{}
+        f.flight_answered = false
+    }
+}
+
+/// Add `message` (with its 4-byte TLS header) to the flight, to go under
+/// write `epoch`; its message_seq, for the handshake hash.
+queue_message: fn(f: ^DTLSFlights, epoch: Int, message: [U8]) -> Int {
+    open_flight(^f)
+    seq: f.send_seq
+    f.flight.push(FlightEntry{ccs: false, epoch: epoch, message_seq: seq, message: message.copy()})
+    f.send_seq += 1
+    seq
+}
+
+/// Add a change_cipher_spec to the flight, under write `epoch` (the one
+/// before the key change).
+queue_ccs: fn(f: ^DTLSFlights, epoch: Int) {
+    open_flight(^f)
+    f.flight.push(FlightEntry{ccs: true, epoch: epoch, message_seq: -1, message: [U8]{}})
+}
+
+// Write one flight entry, fragmented to the datagram size.
+send_entry: fn(rl: ^drec.DTLSRecordLayer, entry: FlightEntry) wire.TLSFailure! {
+    if entry.ccs {
+        drec.send_ccs(^rl, entry.epoch)!
+        return Ok()
+    }
+    kind: Int{entry.message[0]}
+    length: entry.message.len() - wire.HS_HEADER_LEN
+    room: drec.payload_room(rl, entry.epoch) - DTLS_HS_HEADER_LEN
+    step: if room < 1 { 1 } else { room }
+    ^offset: 0
+    loop {
+        n: if length - offset > step { step } else { length - offset }
+        ^fragment: [U8]{}
+        wire.put_u8(^fragment, kind)
+        wire.put_u24(^fragment, length)
+        wire.put_u16(^fragment, entry.message_seq)
+        wire.put_u24(^fragment, offset)
+        wire.put_u24(^fragment, n)
+        wire.put_bytes(^fragment, entry.message.slice(wire.HS_HEADER_LEN + offset, wire.HS_HEADER_LEN + offset + n))
+        drec.send_handshake(^rl, entry.epoch, fragment)!
+        offset += n
+        if offset >= length { break }
+    }
+}
+
+// Write every entry of the flight.
+write_flight: fn(f: DTLSFlights, rl: ^drec.DTLSRecordLayer) wire.TLSFailure! {
+    loop entry in f.flight { send_entry(^rl, entry)! }
+}
+
+/// Write the flight at `now_ms`. Unless it is the `last` of the handshake,
+/// the retransmission timer starts at its initial value; the last flight
+/// is only resent when the peer resends its own.
+send_flight: fn(f: ^DTLSFlights, rl: ^drec.DTLSRecordLayer, now_ms: Int, last: Bool) wire.TLSFailure! {
+    write_flight(f, ^rl)!
+    f.timeout_ms = f.min_ms
+    f.due_ms = if last { -1 } else { now_ms + f.timeout_ms }
+}
+
+/// When the flight is retransmitted, -1 when no timer runs.
+retransmit_due: fn(f: DTLSFlights) -> Int { f.due_ms }
+
+/// The number of flights retransmitted.
+retransmissions: fn(f: DTLSFlights) -> Int { f.retransmissions }
+
+/// Retransmit the flight when the timer has run out at `now_ms`, doubling
+/// the timer up to its bound; whether it did.
+on_timer: fn(f: ^DTLSFlights, rl: ^drec.DTLSRecordLayer, now_ms: Int) -> Bool wire.TLSFailure! {
+    if f.due_ms < 0 || now_ms < f.due_ms { return Ok(false) }
+    doubled: f.timeout_ms * 2
+    f.timeout_ms = if doubled > f.max_ms { f.max_ms } else { doubled }
+    write_flight(f, ^rl)!
+    f.retransmissions += 1
+    f.due_ms = now_ms + f.timeout_ms
+    Ok(true)
+}
+
+// `ranges` with [start, end) added and merged.
+add_range: fn(ranges: [Int], start: Int, end: Int) -> [Int] {
+    ^merged: [Int]{}
+    ^low: start
+    ^high: end
+    ^placed: false
+    loop i in 0..<(ranges.len() /% 2) {
+        a: ranges[2 * i]
+        b: ranges[2 * i + 1]
+        if b < low {
+            merged.push(a)
+            merged.push(b)
+        } else if high < a {
+            if !placed {
+                merged.push(low)
+                merged.push(high)
+                placed = true
+            }
+            merged.push(a)
+            merged.push(b)
+        } else {
+            if a < low { low = a }
+            if b > high { high = b }
+        }
+    }
+    if !placed {
+        merged.push(low)
+        merged.push(high)
+    }
+    merged
+}
+
+// Whether every byte of `p` arrived.
+complete: fn(p: Partial) -> Bool {
+    p.length == 0 || (p.ranges.len() == 2 && p.ranges[0] == 0 && p.ranges[1] == p.length)
+}
+
+// Hand out the peer messages that completed in order.
+drain: fn(f: ^DTLSFlights) {
+    loop {
+        ^found: -1
+        loop i in 0..<f.partial.len() {
+            if f.partial[i].message_seq == f.receive_seq && complete(f.partial[i]) { found = i }
+        }
+        if found < 0 { return }
+        ^kept: [Partial]{}
+        loop i in 0..<f.partial.len() {
+            if i == found {
+                f.ready.push(Received{message: msgs.message(f.partial[i].kind, f.partial[i].body), message_seq: f.receive_seq})
+            } else {
+                kept.push(f.partial[i].copy())
+            }
+        }
+        f.partial = kept
+        f.receive_seq += 1
+        // The peer answered: the flight got through.
+        f.flight_answered = true
+        f.due_ms = -1
+    }
+}
+
+// Take one fragment of message `seq`.
+take_fragment: fn(f: ^DTLSFlights, rl: ^drec.DTLSRecordLayer, kind: Int, length: Int, seq: Int, offset: Int, bytes: [U8]) wire.TLSFailure! {
+    if length > MESSAGE_MAX || offset + bytes.len() > length { return Ok() }
+    if f.adopt_first {
+        if kind != wire.HS_CLIENT_HELLO || seq > RECEIVE_AHEAD { return Ok() }
+        f.adopt_first = false
+        f.receive_seq = seq
+        f.send_seq = seq
+    }
+    if seq < f.receive_seq {
+        // The peer resent the last message it sent, so it lacks this end's
+        // answer: resend the flight that answered it.
+        if seq == f.receive_seq - 1 && offset == 0 && !f.flight_answered && f.flight.len() > 0 {
+            write_flight(f, ^rl)!
+            f.retransmissions += 1
+        }
+        return Ok()
+    }
+    if seq >= f.receive_seq + RECEIVE_AHEAD { return Ok() }
+    ^at: -1
+    loop i in 0..<f.partial.len() {
+        if f.partial[i].message_seq == seq { at = i }
+    }
+    if at < 0 {
+        f.partial.push(Partial{message_seq: seq, kind: kind, length: length, body: sched.zeros(length), ranges: [Int]{}})
+        at = f.partial.len() - 1
+    }
+    // A fragment that disagrees with earlier ones on the message is dropped.
+    if f.partial[at].kind != kind || f.partial[at].length != length { return Ok() }
+    if bytes.len() > 0 {
+        loop i in 0..<bytes.len() { f.partial[at].body[offset + i] = bytes[i] }
+        f.partial[at].ranges = add_range(f.partial[at].ranges, offset, offset + bytes.len())
+    }
+    drain(^f)
+}
+
+/// Take the handshake content of one record: DTLS handshake fragments.
+/// A truncated fragment ends the record; fragments of messages already
+/// taken are dropped, and the peer resending its last message makes this
+/// end resend its answering flight through `rl`.
+receive: fn(f: ^DTLSFlights, rl: ^drec.DTLSRecordLayer, content: [U8]) wire.TLSFailure! {
+    ^r: wire.reader(content)
+    loop wire.left(r) >= DTLS_HS_HEADER_LEN {
+        kind: wire.read_u8(content, ^r) ?? return Ok()
+        length: wire.read_u24(content, ^r) ?? return Ok()
+        seq: wire.read_u16(content, ^r) ?? return Ok()
+        offset: wire.read_u24(content, ^r) ?? return Ok()
+        bytes: wire.read_vec_bytes(content, ^r, 3) ?? return Ok()
+        take_fragment(^f, ^rl, kind, length, seq, offset, bytes)!
+    }
+}
+
+/// The next completed peer message, in order, or None.
+next_message: fn(f: ^DTLSFlights) -> Received? {
+    if f.ready_at == f.ready.len() {
+        f.ready = [Received]{}
+        f.ready_at = 0
+        return None
+    }
+    out: f.ready[f.ready_at].copy()
+    f.ready_at += 1
+    Val(out)
+}
+
+// ---- HelloVerifyRequest and cookies -----------------------------------------
+
+/// A HelloVerifyRequest carrying `cookie`, with its 4-byte TLS header.
+encode_hello_verify_request: fn(cookie: [U8]) -> [U8] {
+    ^body: [U8]{}
+    wire.put_u16(^body, drec.DTLS10_VERSION)
+    wire.put_vec(^body, cookie, 1)
+    msgs.message(HS_HELLO_VERIFY_REQUEST, body)
+}
+
+/// The cookie of a HelloVerifyRequest (with its 4-byte TLS header).
+decode_hello_verify_request: fn(message: [U8]) -> [U8] wire.TLSFailure! {
+    ^r: wire.reader(message)
+    kind: wire.read_u8(message, ^r) ?? return Err(wire.malformed("HelloVerifyRequest"))
+    length: wire.read_u24(message, ^r) ?? return Err(wire.malformed("HelloVerifyRequest"))
+    if kind != HS_HELLO_VERIFY_REQUEST || length != wire.left(r) { return Err(wire.malformed("HelloVerifyRequest")) }
+    version: wire.read_u16(message, ^r) ?? return Err(wire.malformed("HelloVerifyRequest"))
+    cookie: wire.read_vec_bytes(message, ^r, 1) ?? return Err(wire.malformed("HelloVerifyRequest"))
+    if wire.left(r) != 0 { return Err(wire.malformed("HelloVerifyRequest")) }
+    if version != drec.DTLS10_VERSION && version != drec.DTLS12_VERSION {
+        return Err(wire.failure(wire.ALERT_PROTOCOL_VERSION, "the HelloVerifyRequest is for version {version}"))
+    }
+    Ok(cookie)
+}
+
+/// A ClientHello's cookie and the rest of its body, which the cookie is
+/// bound to.
+HelloParts: struct {
+    cookie: [U8],
+    params: [U8],
+}
+
+/// Split a DTLS ClientHello (with its 4-byte TLS header) around its cookie;
+/// None when it is too short to hold one.
+client_hello_parts: fn(hello: [U8]) -> HelloParts? {
+    ^r: wire.reader(hello)
+    kind: wire.read_u8(hello, ^r) ?? return None
+    length: wire.read_u24(hello, ^r) ?? return None
+    if kind != wire.HS_CLIENT_HELLO || length != wire.left(r) { return None }
+    _: wire.read_bytes(hello, ^r, 2 + 32) ?? return None
+    _: wire.read_vec_bytes(hello, ^r, 1) ?? return None
+    cookie_at: r.at
+    cookie: wire.read_vec_bytes(hello, ^r, 1) ?? return None
+    ^params: hello.slice(wire.HS_HEADER_LEN, cookie_at)
+    wire.put_bytes(^params, hello.slice(r.at, hello.len()))
+    Val(HelloParts{cookie: cookie, params: params})
+}
+
+/// The secret a server makes cookies with, and the one before it, which
+/// stays valid for one rotation; cookies expire after `lifetime_sec`
+/// seconds (0: never).
+CookieKeeper: struct {
+    secret: [U8],
+    previous: [U8],
+    lifetime_sec: Int,
+}
+
+/// A cookie keeper with `secret` (random bytes from the caller).
+cookie_keeper: fn(secret: [U8], lifetime_sec: Int) -> CookieKeeper {
+    CookieKeeper{secret: secret.copy(), previous: [U8]{}, lifetime_sec: lifetime_sec}
+}
+
+/// Make cookies with `secret` from now on; cookies of the current secret
+/// stay valid until the next rotation.
+rotate_cookie_secret: fn(keeper: ^CookieKeeper, secret: [U8]) {
+    sched.wipe(^keeper.previous)
+    keeper.previous = replace(^keeper.secret, secret.copy())
+}
+
+// The MAC of a cookie made at `stamp` for `client_id` and `params`.
+cookie_mac: fn(secret: [U8], stamp: [U8], client_id: [U8], params: [U8]) -> [U8] {
+    ^data: stamp.copy()
+    wire.put_vec(^data, client_id, 2)
+    wire.put_bytes(^data, params)
+    hashes.hmac(hashes.Md.SHA256, secret, data)
+}
+
+/// The cookie for a ClientHello (with its 4-byte TLS header) from the
+/// client at transport address `client_id`, at `now_ms`; None when the
+/// ClientHello does not parse.
+cookie_for: fn(keeper: CookieKeeper, client_id: [U8], hello: [U8], now_ms: Int) -> [U8]? {
+    parts: client_hello_parts(hello) ?? return None
+    ^cookie: [U8]{}
+    wire.put_uint(^cookie, (now_ms /% 1000) & 0xFFFFFFFF, COOKIE_TIME_LEN)
+    mac: cookie_mac(keeper.secret, cookie, client_id, parts.params)
+    wire.put_bytes(^cookie, mac)
+    Val(cookie)
+}
+
+/// Whether a ClientHello (with its 4-byte TLS header) from `client_id`
+/// carries a cookie this server made for it, unexpired at `now_ms`.
+cookie_valid: fn(keeper: CookieKeeper, client_id: [U8], hello: [U8], now_ms: Int) -> Bool {
+    parts: client_hello_parts(hello) ?? return false
+    if parts.cookie.len() != COOKIE_TIME_LEN + COOKIE_MAC_LEN { return false }
+    stamp: parts.cookie.slice(0, COOKIE_TIME_LEN)
+    made: (Int{stamp[0]} << 24) | (Int{stamp[1]} << 16) | (Int{stamp[2]} << 8) | Int{stamp[3]}
+    now: (now_ms /% 1000) & 0xFFFFFFFF
+    if made > now || (keeper.lifetime_sec > 0 && now - made > keeper.lifetime_sec) { return false }
+    mac: parts.cookie.slice(COOKIE_TIME_LEN, parts.cookie.len())
+    if sched.mac_equal(mac, cookie_mac(keeper.secret, stamp, client_id, parts.params)) { return true }
+    keeper.previous.len() > 0 && sched.mac_equal(mac, cookie_mac(keeper.previous, stamp, client_id, parts.params))
+}
+
+/// A ClientHello at the start of a datagram: its record sequence number,
+/// message_seq, and the message with its 4-byte TLS header.
+HelloProbe: struct {
+    record_seq: Int,
+    message_seq: Int,
+    hello: [U8],
+}
+
+/// The unfragmented epoch-0 ClientHello that opens `datagram`, for a
+/// server to check its cookie before keeping any state; None for
+/// anything else.
+probe_client_hello: fn(datagram: [U8]) -> HelloProbe? {
+    ^r: wire.reader(datagram)
+    kind: wire.read_u8(datagram, ^r) ?? return None
+    version: wire.read_u16(datagram, ^r) ?? return None
+    epoch: wire.read_u16(datagram, ^r) ?? return None
+    record_seq: wire.read_uint(datagram, ^r, 6) ?? return None
+    content: wire.read_vec_bytes(datagram, ^r, 2) ?? return None
+    if kind != wire.CT_HANDSHAKE || epoch != 0 || (version != drec.DTLS12_VERSION && version != drec.DTLS10_VERSION) { return None }
+    ^h: wire.reader(content)
+    hs_kind: wire.read_u8(content, ^h) ?? return None
+    length: wire.read_u24(content, ^h) ?? return None
+    message_seq: wire.read_u16(content, ^h) ?? return None
+    offset: wire.read_u24(content, ^h) ?? return None
+    body: wire.read_vec_bytes(content, ^h, 3) ?? return None
+    if hs_kind != wire.HS_CLIENT_HELLO || offset != 0 || body.len() != length { return None }
+    hello: msgs.message(hs_kind, body)
+    if client_hello_parts(hello) == None { return None }
+    Val(HelloProbe{record_seq: record_seq, message_seq: message_seq, hello: hello})
+}
+
+/// The datagram answering `probe` with a HelloVerifyRequest carrying
+/// `cookie`: its message_seq and record sequence number are the
+/// ClientHello's, and no state is kept.
+hello_verify_datagram: fn(probe: HelloProbe, cookie: [U8]) -> [U8] {
+    drec.plaintext_record(wire.CT_HANDSHAKE, probe.record_seq, dtls_form(encode_hello_verify_request(cookie), probe.message_seq))
+}
+
+// ---- tests ------------------------------------------------------------------
+
+// For the tests: a handshake message of `kind` with `length` body bytes.
+test_message: fn(kind: Int, length: Int) -> [U8] {
+    ^body: [U8]{}
+    loop i in 0..<length { body.push(U8{(i * 7 + 3) & 255}) }
+    msgs.message(kind, body)
+}
+
+// For the tests: `datagrams` read through record layer `rl` into `f`.
+deliver_all: fn(datagrams: [[U8]], rl: ^drec.DTLSRecordLayer, f: ^DTLSFlights) {
+    loop datagram in datagrams { drec.push_datagram(^rl, datagram) }
+    loop {
+        unit: drec.next(^rl) !! panic("record: {err.message}")
+        if unit == {
+            .Val(inbound) -> if inbound == {
+                .Handshake(content) -> receive(^f, ^rl, content) !! panic("receive: {err.message}")
+                .ChangeCipherSpec | .AppData(_) | .Closed -> panic("not handshake data")
+            }
+            None -> return
+        }
+    }
+}
+
+// For the tests: a DTLS ClientHello with `cookie`.
+test_hello: fn(cookie: [U8]) -> [U8] {
+    ^ch: msgs.client_hello_new()
+    ch.legacy_version = drec.DTLS12_VERSION
+    ch.dtls = true
+    ch.dtls_cookie = cookie.copy()
+    ch.random = sched.zeros(32)
+    ch.suites = [Int]{wire.SUITE_ECDHE_RSA_AES_128_GCM_SHA256}
+    msgs.encode_client_hello(ch)
+}
+
+#Test("The handshake hash form of a message has its message_seq, offset 0 and the whole length") {
+    assert(dtls_form(test_message(wire.HS_FINISHED, 3), 5) == wire.unhex("140000030005000000000003030a11"))
+}
+
+#Test("A message larger than the datagram is fragmented and reassembled from reordered and repeated fragments") {
+    message: test_message(wire.HS_CERTIFICATE, 1000)
+    ^sender: dtls_flights(false, 0, 0)
+    ^tx: drec.dtls_record_layer(200)
+    assert(queue_message(^sender, 0, message) == 0)
+    send_flight(^sender, ^tx, 0, false) !! panic("send: {err.message}")
+    datagrams: drec.take_datagrams(^tx)
+    assert(datagrams.len() > 5)
+    loop datagram in datagrams { assert(datagram.len() <= 200) }
+    ^reversed: [[U8]]{}
+    loop i in 0..<datagrams.len() { reversed.push(datagrams[datagrams.len() - 1 - i].copy()) }
+    reversed.push(datagrams[1].copy())
+    ^receiver: dtls_flights(false, 0, 0)
+    ^rx: drec.dtls_record_layer(200)
+    drec.set_anti_replay(^rx, false)
+    deliver_all(reversed, ^rx, ^receiver)
+    got: next_message(^receiver) ?? panic("no message")
+    assert(got.message == message && got.message_seq == 0)
+    assert(next_message(^receiver) == None)
+}
+
+#Test("Overlapping fragments complete a message and a fragment that disagrees on its length is dropped") {
+    message: test_message(wire.HS_CERTIFICATE, 100)
+    body: message.slice(wire.HS_HEADER_LEN, message.len())
+    ^first: [U8]{}
+    wire.put_u8(^first, wire.HS_CERTIFICATE)
+    wire.put_u24(^first, 100)
+    wire.put_u16(^first, 0)
+    wire.put_u24(^first, 0)
+    wire.put_vec(^first, body.slice(0, 60), 3)
+    ^bad: [U8]{}
+    wire.put_u8(^bad, wire.HS_CERTIFICATE)
+    wire.put_u24(^bad, 90)
+    wire.put_u16(^bad, 0)
+    wire.put_u24(^bad, 40)
+    wire.put_vec(^bad, body.slice(40, 90), 3)
+    ^second: [U8]{}
+    wire.put_u8(^second, wire.HS_CERTIFICATE)
+    wire.put_u24(^second, 100)
+    wire.put_u16(^second, 0)
+    wire.put_u24(^second, 40)
+    wire.put_vec(^second, body.slice(40, 100), 3)
+    ^f: dtls_flights(false, 0, 0)
+    ^rl: drec.dtls_record_layer(0)
+    receive(^f, ^rl, first) !! panic("first: {err.message}")
+    receive(^f, ^rl, bad) !! panic("bad: {err.message}")
+    assert(next_message(^f) == None)
+    receive(^f, ^rl, second) !! panic("second: {err.message}")
+    got: next_message(^f) ?? panic("not reassembled")
+    assert(got.message == message)
+}
+
+#Test("The retransmission timer doubles up to its bound and stops when the peer answers") {
+    ^client: dtls_flights(false, 1000, 4000)
+    ^tx: drec.dtls_record_layer(0)
+    _: queue_message(^client, 0, test_message(wire.HS_CLIENT_HELLO, 10))
+    send_flight(^client, ^tx, 0, false) !! panic("send: {err.message}")
+    _: drec.take_datagrams(^tx)
+    assert(retransmit_due(client) == 1000)
+    assert(!(on_timer(^client, ^tx, 999) !! panic("timer")))
+    assert(drec.take_datagrams(^tx).len() == 0)
+    assert(on_timer(^client, ^tx, 1000) !! panic("timer"))
+    assert(drec.take_datagrams(^tx).len() == 1)
+    assert(retransmit_due(client) == 3000)
+    assert(on_timer(^client, ^tx, 3000) !! panic("timer"))
+    assert(retransmit_due(client) == 7000)
+    assert(on_timer(^client, ^tx, 7000) !! panic("timer"))
+    assert(retransmit_due(client) == 11000)
+    assert(retransmissions(client) == 3)
+    // The server's first message stops the timer.
+    ^server: dtls_flights(true, 0, 0)
+    ^server_tx: drec.dtls_record_layer(0)
+    _: queue_message(^server, 0, test_message(wire.HS_SERVER_HELLO, 10))
+    send_flight(^server, ^server_tx, 0, false) !! panic("send: {err.message}")
+    ^rx: drec.dtls_record_layer(0)
+    deliver_all(drec.take_datagrams(^server_tx), ^rx, ^client)
+    assert(retransmit_due(client) == -1)
+    assert((next_message(^client) ?? panic("no ServerHello")).message == test_message(wire.HS_SERVER_HELLO, 10))
+}
+
+#Test("A peer resending its last message makes this end resend the flight that answered it, and nothing older") {
+    ^client: dtls_flights(false, 0, 0)
+    ^client_rl: drec.dtls_record_layer(0)
+    ^server: dtls_flights(true, 0, 0)
+    ^server_rl: drec.dtls_record_layer(0)
+    _: queue_message(^client, 0, test_message(wire.HS_CLIENT_HELLO, 20))
+    send_flight(^client, ^client_rl, 0, false) !! panic("send: {err.message}")
+    hello: drec.take_datagrams(^client_rl)
+    deliver_all(hello, ^server_rl, ^server)
+    assert((next_message(^server) ?? panic("no ClientHello")).message_seq == 0)
+    assert(queue_message(^server, 0, test_message(wire.HS_SERVER_HELLO, 20)) == 0)
+    assert(queue_message(^server, 0, test_message(wire.HS_SERVER_HELLO_DONE, 0)) == 1)
+    send_flight(^server, ^server_rl, 0, false) !! panic("send: {err.message}")
+    first: drec.take_datagrams(^server_rl)
+    assert(first.len() == 1)
+    // The client's timer runs out: the server sees the ClientHello again.
+    assert(on_timer(^client, ^client_rl, 1000) !! panic("timer"))
+    deliver_all(drec.take_datagrams(^client_rl), ^server_rl, ^server)
+    assert(drec.take_datagrams(^server_rl).len() == 1)
+    assert(retransmissions(server) == 1)
+    assert(next_message(^server) == None)
+    // The client takes the server's flight. Until it answers, the server
+    // resending that flight gets the older ClientHello flight back.
+    ^client_in: drec.dtls_record_layer(0)
+    deliver_all(first, ^client_in, ^client)
+    assert((next_message(^client) ?? panic("ServerHello")).message_seq == 0)
+    assert((next_message(^client) ?? panic("ServerHelloDone")).message_seq == 1)
+    assert(on_timer(^server, ^server_rl, 1000) !! panic("timer"))
+    deliver_all(drec.take_datagrams(^server_rl), ^client_in, ^client)
+    assert(drec.take_datagrams(^client_in).len() == 0)
+    assert(retransmissions(client) == 1)
+}
+
+#Test("A cookie is bound to the client, its ClientHello and its time, and survives one secret rotation") {
+    ^keeper: cookie_keeper(wire.unhex("0102030405060708090a0b0c0d0e0f10"), 60)
+    client: "192.0.2.1:4433".bytes()
+    first: test_hello([U8]{})
+    cookie: cookie_for(keeper, client, first, 1000000) ?? panic("no cookie")
+    assert(cookie.len() == COOKIE_TIME_LEN + COOKIE_MAC_LEN)
+    second: test_hello(cookie)
+    assert(cookie_valid(keeper, client, second, 1030000))
+    assert(!cookie_valid(keeper, "192.0.2.2:4433".bytes(), second, 1030000))
+    assert(!cookie_valid(keeper, client, second, 1061000))
+    assert(!cookie_valid(keeper, client, first, 1030000))
+    ^other: msgs.client_hello_new()
+    other.legacy_version = drec.DTLS12_VERSION
+    other.dtls = true
+    other.dtls_cookie = cookie.copy()
+    other.random = sched.zeros(32)
+    other.suites = [Int]{wire.SUITE_ECDHE_RSA_CHACHA20_POLY1305_SHA256}
+    assert(!cookie_valid(keeper, client, msgs.encode_client_hello(other), 1030000))
+    rotate_cookie_secret(^keeper, wire.unhex("1112131415161718191a1b1c1d1e1f20"))
+    assert(cookie_valid(keeper, client, second, 1030000))
+    rotate_cookie_secret(^keeper, wire.unhex("2122232425262728292a2b2c2d2e2f30"))
+    assert(!cookie_valid(keeper, client, second, 1030000))
+}
+
+#Test("A stateless HelloVerifyRequest echoes the ClientHello's numbers and the client reads its cookie") {
+    ^client: dtls_flights(false, 0, 0)
+    ^client_rl: drec.dtls_record_layer(0)
+    _: queue_message(^client, 0, test_hello([U8]{}))
+    send_flight(^client, ^client_rl, 0, false) !! panic("send: {err.message}")
+    datagram: drec.take_datagrams(^client_rl)[0].copy()
+    probe: probe_client_hello(datagram) ?? panic("no ClientHello")
+    assert(probe.record_seq == 0 && probe.message_seq == 0 && probe.hello == test_hello([U8]{}))
+    keeper: cookie_keeper(wire.unhex("0102030405060708090a0b0c0d0e0f10"), 0)
+    cookie: cookie_for(keeper, "client".bytes(), probe.hello, 5000) ?? panic("no cookie")
+    reply: hello_verify_datagram(probe, cookie)
+    deliver_all([[U8]]{reply}, ^client_rl, ^client)
+    got: next_message(^client) ?? panic("no HelloVerifyRequest")
+    assert(got.message_seq == 0)
+    assert((decode_hello_verify_request(got.message) !! panic("decode: {err.message}")) == cookie)
+    assert(retransmit_due(client) == -1)
+    // The second ClientHello is message 1 and carries the cookie.
+    assert(queue_message(^client, 0, test_hello(cookie)) == 1)
+    send_flight(^client, ^client_rl, 0, false) !! panic("send: {err.message}")
+    second: probe_client_hello(drec.take_datagrams(^client_rl)[0]) ?? panic("no second ClientHello")
+    assert(second.message_seq == 1 && second.record_seq == 1)
+    assert(cookie_valid(keeper, "client".bytes(), second.hello, 9000))
+    // A server adopting the second ClientHello answers with message_seq 1.
+    ^server: dtls_flights(true, 0, 0)
+    ^server_rl: drec.dtls_record_layer(0)
+    drec.start_write_seq(^server_rl, second.record_seq)
+    deliver_all([[U8]]{drec.plaintext_record(wire.CT_HANDSHAKE, second.record_seq, dtls_form(second.hello, 1))}, ^server_rl, ^server)
+    assert((next_message(^server) ?? panic("no ClientHello")).message_seq == 1)
+    assert(queue_message(^server, 0, test_message(wire.HS_SERVER_HELLO, 4)) == 1)
+}

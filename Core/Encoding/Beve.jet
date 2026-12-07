@@ -1,0 +1,771 @@
+package: {
+    name: "core.encoding.beve"
+    version: "0.0.1"
+    edition: "2026"
+    description: "BEVE Version 2 values as one strict profile over Dyn and Codable."
+    license: "MIT"
+    outputs: {
+        beve: .Library{ entry: beve }
+    }
+}
+
+// core.encoding.beve — BEVE Version 2, one strict profile.
+//
+// `parse` reads one BEVE value into a `Dyn` tree, `decode<T>` reads it into
+// a `Codable` type, and `encode` writes a value. The wire is little-endian;
+// every value opens with a header byte whose low three bits are its type,
+// and SIZE is the compressed count whose low two bits select a 1-, 2-, 4- or
+// 8-byte field holding the count shifted left by two. The profile:
+// - The input is exactly one complete value: short input is `Truncated` and
+//   bytes after the value are a `Syntax` error. Every SIZE is checked against
+//   the bytes that remain before anything is kept, multiplied by the element
+//   width for a typed array.
+// - A header bit BEVE leaves unspecified must be zero, and type 7, number
+//   kind 3, object key kind 3 and the typed-array subtypes past aligned are
+//   reserved: each is a `Syntax` error. So are nonzero padding bits after
+//   the last Bool of a packed Bool array.
+// - Numbers are exact: int8 to int128 and uint8 to uint128 read as `Int`,
+//   float32 and float64 as `Float`. bfloat16, float16, float128 and
+//   integers wider than 128 bits are `Unsupported`, as is a nonfinite float.
+//   A typed target checks its own bounds (`I32`, `U8`, ...).
+// - A string, object key or string-array element is strict UTF-8. Objects
+//   need string keys: an integer-keyed object is `Unsupported`, never turned
+//   into text, and a repeated key is an error.
+// - Typed arrays of numbers, Bools and strings read as an Array of their
+//   values; a generic array is an Array. An aligned typed array and every
+//   extension (data delimiter, the Version 1 type tag, matrix, complex) are
+//   `Unsupported`: Version 1 type tags are never read in place of a
+//   Version 2 value.
+// - The writer emits Version 2 only: null, Bool, an Int as the narrowest of
+//   int32, int64, uint64, int128 and uint128 that holds it, a Float as
+//   float64, Text as a string, Bytes as a uint8 typed array, Arrays as
+//   generic arrays and Objects with string keys, each SIZE in its smallest
+//   field. A `Number`, a `DateTime`, a nonfinite Float, an Int beyond 128
+//   bits and a repeated key are `Unsupported`.
+// - `EncodingLimits` bounds the input (`max_total_bytes`), nesting
+//   (`max_depth`), every string and typed-array payload (`max_item_bytes`)
+//   and the output.
+use {
+    core.encoding.[Dyn, EncodingError, EncodingErrorKind, EncodingFormat, EncodingLimits, bytes_to_hex]
+    math: core.math
+    time: core.time
+}
+
+priv U64_MAX: 18446744073709551615
+
+priv I64_MIN: -9223372036854775808
+
+priv I64_MAX: 9223372036854775807
+
+priv TWO_64: 18446744073709551616
+
+priv I128_MIN: -170141183460469231731687303715884105728
+
+priv I128_MAX: 170141183460469231731687303715884105727
+
+priv U128_MAX: 340282366920938463463374607431768211455
+
+// The largest count a SIZE field holds: 2^62 - 1.
+priv SIZE_MAX: 4611686018427387903
+
+/// One BEVE value as a `Dyn` tree.
+///
+/// ```jet
+/// tree: parse([U8]{3, 4, 20, 99, 111, 117, 110, 116, 73, 2, 0, 0, 0}) !! panic("{err}")
+/// tree == Dyn.Object([{key: String, value: Dyn}]{{key: "count", value: Dyn.Int(2)}}) // => true
+/// parse([U8]{0, 0}) == .Err(_) // => true
+/// ```
+parse: fn(bytes: [U8], limits: EncodingLimits{EncodingLimits.safe()}) -> Dyn EncodingError! {
+    read_root(bytes, limits)!
+}
+
+/// One BEVE value as a `T`.
+///
+/// ```jet
+/// counts: decode<[String: Int]>([U8]{3, 4, 20, 99, 111, 117, 110, 116, 73, 2, 0, 0, 0}) !! panic("decode")
+/// counts["count"] // => 2
+/// ```
+decode: fn<T: Decode>(bytes: [U8], limits: EncodingLimits{EncodingLimits.safe()}) -> T [FieldError]! {
+    tree: read_root(bytes, limits) !! return Err([FieldError]{FieldError{path: err.path.copy(), reason: "{err.kind:Debug}: {err.reason}"}})
+    value: tree.decode<T>() !! return Err(err)
+    Ok(value)
+}
+
+/// The BEVE Version 2 bytes of `value`.
+///
+/// ```jet
+/// (encode(["count": 2]) !! [U8]{}) == [U8]{3, 4, 20, 99, 111, 117, 110, 116, 73, 2, 0, 0, 0} // => true
+/// (encode(true) !! [U8]{}) == [U8]{24} // => true
+/// ```
+encode: fn<T: Encode>(value: T, limits: EncodingLimits{EncodingLimits.safe()}) -> [U8] EncodingError! {
+    ^writer: BeveWriter{out: [U8]{}, limits: limits.copy()}
+    writer.value(value.encode(), "$", 1) !! return Err(err)
+    Ok(writer.out.copy())
+}
+
+priv beve_error: fn(kind: EncodingErrorKind, offset: Int, path: String, reason: String) -> EncodingError {
+    EncodingError{format: .BEVE, kind: kind, byte_offset: offset, line: None, column: None, path: path.copy(), reason: reason.copy(), cause: None}
+}
+
+priv reserved: fn(header: Int, offset: Int, path: String) -> EncodingError {
+    beve_error(.Syntax, offset, path, "the header 0x{bytes_to_hex([U8]{U8{header}})} sets bits BEVE reserves")
+}
+
+// The little-endian unsigned integer in `width` bytes of `bytes` at `start`.
+priv le: fn(bytes: [U8], start: Int, width: Int) -> Int {
+    ^value: 0
+    loop i in 0..<width { value = value | (Int{bytes[start + i]} << (8 * i)) }
+    value
+}
+
+// `value`, at most `width` bytes wide and not negative, as little-endian
+// bytes.
+priv le_bytes: fn(value: Int, width: Int) -> [U8] {
+    [loop i in 0..<width { U8{(value >> (8 * i)) & 255} }]
+}
+
+// The bytes one number of `kind` (0 float, 1 signed, 2 unsigned) takes at
+// BYTE COUNT `count`; a float's count 0 is the 2-byte bfloat16.
+priv number_width: fn(kind: Int, count: Int) -> Int {
+    if kind == 0 && count == 0 { return 2 }
+    1 << count
+}
+
+// Why a number of `kind` at BYTE COUNT `count` is not read, if it is not.
+priv number_problem: fn(kind: Int, count: Int) -> EncodingError? {
+    bits: 8 * number_width(kind, count)
+    if kind == 0 {
+        if count == 2 || count == 3 { return None }
+        if count > 4 { return Val(beve_error(.Syntax, 0, "", "BEVE defines no {bits}-bit float")) }
+        name: if count == {
+            0 -> "bfloat16"
+            1 -> "float16"
+            else -> "float128"
+        }
+        return Val(beve_error(.Unsupported, 0, "", "a {name} has no Float in this profile, which reads float32 and float64"))
+    }
+    if count <= 4 { return None }
+    Val(beve_error(.Unsupported, 0, "", "a {bits}-bit integer is beyond this profile's 128 bits"))
+}
+
+// The one reader behind `parse` and `decode`.
+priv read_root: fn(bytes: [U8], limits: EncodingLimits) -> Dyn EncodingError! {
+    if limits.max_total_bytes == Val(total) && bytes.len() > total {
+        return Err(beve_error(.Limit, total, "$", "max_total_bytes {total} exceeded by {bytes.len()} input bytes"))
+    }
+    ^reader: BeveReader{bytes: bytes.copy(), at: 0, limits: limits.copy()}
+    tree: reader.value("$", 1) !! return Err(err)
+    if reader.at != reader.bytes.len() {
+        return Err(beve_error(.Syntax, reader.at, "$", "trailing bytes after the {reader.at}-byte value"))
+    }
+    Ok(tree)
+}
+
+priv BeveReader: struct {
+    bytes: [U8],
+    at: Int,
+    limits: EncodingLimits,
+
+    // `count` more bytes for the value that starts at `start`.
+    need: fn(self, count: Int, start: Int, path: String) EncodingError! {
+        left: self.bytes.len() - self.at
+        if count > left {
+            return Err(beve_error(.Truncated, start, path, "the value needs {count} more bytes but {left} remain"))
+        }
+    }
+
+    // A `count`-byte payload within `max_item_bytes`.
+    item: fn(self, count: Int, start: Int, path: String) EncodingError! {
+        if count > self.limits.max_item_bytes {
+            return Err(beve_error(.Limit, start, path, "max_item_bytes {self.limits.max_item_bytes} exceeded by a {count}-byte value"))
+        }
+    }
+
+    // A little-endian unsigned integer `width` bytes wide; `need` checked it.
+    take: fn(^self, width: Int) -> Int {
+        value: le(self.bytes, self.at, width)
+        self.at += width
+        value
+    }
+
+    // A SIZE: the low two bits of its first byte select its width.
+    size: fn(^self, start: Int, path: String) -> Int EncodingError! {
+        self.need(1, start, path) !! return Err(err)
+        width: 1 << (Int{self.bytes[self.at]} & 3)
+        self.need(width, start, path) !! return Err(err)
+        Ok(self.take(width) >> 2)
+    }
+
+    // The container at `start`, `depth` deep counting the root as 1.
+    nest: fn(self, start: Int, path: String, depth: Int) EncodingError! {
+        if depth > self.limits.max_depth {
+            return Err(beve_error(.Limit, start, path, "max_depth {self.limits.max_depth} exceeded"))
+        }
+    }
+
+    // `count` entries of at least `per` bytes each fit in what remains.
+    fits: fn(self, count: Int, per: Int, start: Int, path: String) EncodingError! {
+        left: self.bytes.len() - self.at
+        if count > left /% per {
+            return Err(beve_error(.Truncated, start, path, "{count} entries need at least {count * per} more bytes but {left} remain"))
+        }
+    }
+
+    // A SIZE and that many UTF-8 bytes.
+    text: fn(^self, start: Int, path: String) -> String EncodingError! {
+        size: self.size(start, path) !! return Err(err)
+        self.need(size, start, path) !! return Err(err)
+        self.item(size, start, path) !! return Err(err)
+        raw: self.bytes.slice(self.at, self.at + size)
+        self.at += size
+        text: String.from_bytes(raw) !! return Err(beve_error(.Syntax, start, path, "a string is not valid UTF-8"))
+        Ok(text)
+    }
+
+    // The value at `at`, nested `depth` deep counting the root as 1.
+    value: fn(^self, path: String, depth: Int) -> Dyn EncodingError! {
+        start: self.at
+        self.need(1, start, path) !! return Err(err)
+        header: self.take(1)
+        type: header & 7
+        if type == 0 {
+            if header == 0 { return Ok(Dyn.Null) }
+            if header == 0x08 || header == 0x18 { return Ok(Dyn.Bool(header == 0x18)) }
+            return Err(reserved(header, start, path))
+        }
+        if type == 1 { return Ok(self.number(header, start, path)!) }
+        if type == 2 {
+            if header != 2 { return Err(reserved(header, start, path)) }
+            return Ok(Dyn.Text(self.text(start, path)!))
+        }
+        if type == 3 { return Ok(self.object(header, start, path, depth)!) }
+        if type == 4 { return Ok(self.typed(header, start, path, depth)!) }
+        if type == 5 {
+            if header != 5 { return Err(reserved(header, start, path)) }
+            return Ok(self.generic(start, path, depth)!)
+        }
+        if type == 6 {
+            id: header >> 3
+            reason: if id == {
+                0 -> "a data delimiter (extension 0) separates values in a stream; parse reads exactly one value"
+                1 -> "extension 1 is the Version 1 type tag, which a Version 2 read never takes as a value"
+                2 -> "a matrix (extension 2) needs shape and layout support this profile does not have"
+                3 -> "a complex number (extension 3) has no Dyn category"
+                else -> {
+                    return Err(beve_error(.Syntax, start, path, "BEVE Version 2 defines no extension {id}"))
+                }
+            }
+            return Err(beve_error(.Unsupported, start, path, reason))
+        }
+        Err(reserved(header, start, path))
+    }
+
+    number: fn(^self, header: Int, start: Int, path: String) -> Dyn EncodingError! {
+        kind: (header >> 3) & 3
+        if kind == 3 { return Err(reserved(header, start, path)) }
+        width: number_width(kind, header >> 5)
+        self.need(width, start, path) !! return Err(err)
+        if number_problem(kind, header >> 5) == Val(problem) {
+            return Err(beve_error(problem.kind, start, path, problem.reason))
+        }
+        self.scalar(kind, width, start, path)!
+    }
+
+    // One number of `kind`, `width` bytes wide; `need` checked it.
+    scalar: fn(^self, kind: Int, width: Int, start: Int, path: String) -> Dyn EncodingError! {
+        raw: self.take(width)
+        if kind == 2 { return Ok(Dyn.Int(raw)) }
+        if kind == 1 {
+            half: 1 << (8 * width - 1)
+            return Ok(Dyn.Int(if raw >= half { raw - 2 * half } else { raw }))
+        }
+        value: if width == 4 {
+            Float{math.f32_from_bits(U32{raw})}
+        } else {
+            math.from_bits(if raw > I64_MAX { raw - TWO_64 } else { raw })
+        }
+        if !math.is_finite(value) {
+            return Err(beve_error(.Unsupported, start, path, "the nonfinite float {value} has no value in this profile"))
+        }
+        Ok(Dyn.Float(value))
+    }
+
+    object: fn(^self, header: Int, start: Int, path: String, depth: Int) -> Dyn EncodingError! {
+        keys: (header >> 3) & 3
+        if keys == 3 || (keys == 0 && header != 3) { return Err(reserved(header, start, path)) }
+        self.nest(start, path, depth) !! return Err(err)
+        count: self.size(start, path) !! return Err(err)
+        self.fits(count, 2, start, path) !! return Err(err)
+        if keys != 0 {
+            sign: if keys == 1 { "signed" } else { "unsigned" }
+            return Err(beve_error(.Unsupported, start, path, "an object with {sign} integer keys; a Jet map key is a String"))
+        }
+        ^entries: [{key: String, value: Dyn}]{}
+        ^seen: [String:Bool]{}
+        loop _ in 0..<count {
+            key_at: self.at
+            key: self.text(key_at, "{path}.<key>") !! return Err(err)
+            child: "{path}.{key}"
+            if seen.get(key) != None {
+                return Err(beve_error(.Syntax, key_at, child, "the key {key} is repeated in one object"))
+            }
+            value: self.value(child, depth + 1) !! return Err(err)
+            seen[key.copy()] = true
+            entries.push({key: key, value: value})
+        }
+        Ok(Dyn.Object(entries))
+    }
+
+    typed: fn(^self, header: Int, start: Int, path: String, depth: Int) -> Dyn EncodingError! {
+        kind: (header >> 3) & 3
+        sub: header >> 5
+        if kind == 3 && sub > 2 { return Err(reserved(header, start, path)) }
+        if kind == 3 && sub == 2 {
+            return Err(beve_error(.Unsupported, start, path, "an aligned typed array needs layout support this profile does not have"))
+        }
+        self.nest(start, path, depth) !! return Err(err)
+        count: self.size(start, path) !! return Err(err)
+        ^items: [Dyn]{}
+        if kind == 3 && sub == 1 {
+            self.fits(count, 1, start, path) !! return Err(err)
+            loop i in 0..<count {
+                element: self.text(self.at, "{path}[{i}]") !! return Err(err)
+                items.push(Dyn.Text(element))
+            }
+            return Ok(Dyn.Array(items))
+        }
+        if kind == 3 {
+            packed: (count + 7) /% 8
+            self.need(packed, start, path) !! return Err(err)
+            self.item(packed, start, path) !! return Err(err)
+            used: count % 8
+            if used != 0 && (Int{self.bytes[self.at + packed - 1]} >> used) != 0 {
+                return Err(beve_error(.Syntax, start, path, "the padding bits after the last of {count} Bools are not zero"))
+            }
+            loop i in 0..<count {
+                items.push(Dyn.Bool(((Int{self.bytes[self.at + i /% 8]} >> (i % 8)) & 1) == 1))
+            }
+            self.at += packed
+            return Ok(Dyn.Array(items))
+        }
+        width: number_width(kind, sub)
+        self.need(count * width, start, path) !! return Err(err)
+        self.item(count * width, start, path) !! return Err(err)
+        if number_problem(kind, sub) == Val(problem) {
+            return Err(beve_error(problem.kind, start, path, problem.reason))
+        }
+        loop i in 0..<count {
+            item: self.scalar(kind, width, start, "{path}[{i}]") !! return Err(err)
+            items.push(item)
+        }
+        Ok(Dyn.Array(items))
+    }
+
+    generic: fn(^self, start: Int, path: String, depth: Int) -> Dyn EncodingError! {
+        self.nest(start, path, depth) !! return Err(err)
+        count: self.size(start, path) !! return Err(err)
+        self.fits(count, 1, start, path) !! return Err(err)
+        ^items: [Dyn]{}
+        loop i in 0..<count {
+            item: self.value("{path}[{i}]", depth + 1) !! return Err(err)
+            items.push(item)
+        }
+        Ok(Dyn.Array(items))
+    }
+}
+
+priv BeveWriter: struct {
+    out: [U8],
+    limits: EncodingLimits,
+
+    fail: fn(self, kind: EncodingErrorKind, path: String, reason: String) -> EncodingError {
+        beve_error(kind, self.out.len(), path, reason)
+    }
+
+    put: fn(^self, value: Int, width: Int) {
+        loop b in le_bytes(value, width) { self.out.push(b) }
+    }
+
+    // A header byte, then `value` in `width` little-endian bytes.
+    lead: fn(^self, header: Int, value: Int, width: Int) {
+        self.out.push(U8{header})
+        self.put(if value < 0 { value + (1 << (8 * width)) } else { value }, width)
+    }
+
+    // `count` as a SIZE in its smallest field.
+    size: fn(^self, count: Int, path: String) EncodingError! {
+        if count < 64 { self.put(count << 2, 1) } else if count < 16384 {
+            self.put((count << 2) | 1, 2)
+        } else if count < 1073741824 { self.put((count << 2) | 2, 4) } else if count <= SIZE_MAX {
+            self.put((count << 2) | 3, 8)
+        } else {
+            return Err(self.fail(.Limit, path, "a count of {count} is beyond BEVE's 62-bit SIZE"))
+        }
+    }
+
+    // `count` payload bytes within `max_item_bytes` and the output within
+    // `max_total_bytes`.
+    room: fn(self, count: Int, path: String) EncodingError! {
+        if count > self.limits.max_item_bytes {
+            return Err(self.fail(.Limit, path, "max_item_bytes {self.limits.max_item_bytes} exceeded by a {count}-byte value"))
+        }
+        if self.limits.max_total_bytes == Val(total) && self.out.len() + count > total {
+            return Err(self.fail(.Limit, path, "max_total_bytes {total} exceeded by the BEVE output"))
+        }
+    }
+
+    nest: fn(self, depth: Int, path: String) EncodingError! {
+        if depth > self.limits.max_depth {
+            return Err(self.fail(.Limit, path, "max_depth {self.limits.max_depth} exceeded"))
+        }
+    }
+
+    // A SIZE and the UTF-8 bytes of `text`, without a header.
+    text: fn(^self, text: String, path: String) EncodingError! {
+        bytes: text.bytes()
+        self.room(bytes.len(), path) !! return Err(err)
+        self.size(bytes.len(), path) !! return Err(err)
+        loop b in bytes { self.out.push(b) }
+    }
+
+    value: fn(^self, tree: Dyn, path: String, depth: Int) EncodingError! {
+        self.room(0, path) !! return Err(err)
+        if tree == {
+            .Null -> self.out.push(U8{0})
+            .Bool(flag) -> self.out.push(U8{if flag { 0x18 } else { 0x08 }})
+            .Int(n) -> self.int(n, path) !! return Err(err)
+            .Float(f) -> {
+                if !math.is_finite(f) {
+                    return Err(self.fail(.Unsupported, path, "the nonfinite Float {f} has no value in this profile"))
+                }
+                self.lead(0x61, math.to_bits(f), 8)
+            }
+            .Number(text) -> return Err(self.fail(.Unsupported, path, "the Number {text} has no BEVE category; write an Int or a Float"))
+            .Text(text) -> {
+                self.out.push(U8{2})
+                self.text(text, path) !! return Err(err)
+            }
+            .Bytes(bytes) -> {
+                self.room(bytes.len(), path) !! return Err(err)
+                self.out.push(U8{0x14})
+                self.size(bytes.len(), path) !! return Err(err)
+                loop b in bytes { self.out.push(b) }
+            }
+            .DateTime(_) -> return Err(self.fail(.Unsupported, path, "BEVE has no date category; write the DateTime as Text"))
+            .Array(items) -> {
+                self.nest(depth, path) !! return Err(err)
+                self.out.push(U8{5})
+                self.size(items.len(), path) !! return Err(err)
+                loop i in 0..<items.len() {
+                    self.value(items[i], "{path}[{i}]", depth + 1) !! return Err(err)
+                }
+            }
+            .Object(entries) -> {
+                self.nest(depth, path) !! return Err(err)
+                self.out.push(U8{3})
+                self.size(entries.len(), path) !! return Err(err)
+                ^seen: [String:Bool]{}
+                loop entry in entries {
+                    child: "{path}.{entry.key}"
+                    if seen.get(entry.key) != None {
+                        return Err(self.fail(.Unsupported, child, "the key {entry.key} is repeated in one object"))
+                    }
+                    seen[entry.key.copy()] = true
+                    self.text(entry.key, child) !! return Err(err)
+                    self.value(entry.value, child, depth + 1) !! return Err(err)
+                }
+            }
+        }
+    }
+
+    // The narrowest of int32, int64, uint64, int128 and uint128 that holds
+    // `n`.
+    int: fn(^self, n: Int, path: String) EncodingError! {
+        if n >= -2147483648 && n <= 2147483647 { self.lead(0x49, n, 4) } else if n >= I64_MIN && n <= I64_MAX {
+            self.lead(0x69, n, 8)
+        } else if n >= 0 && n <= U64_MAX { self.lead(0x71, n, 8) } else if n >= I128_MIN && n <= I128_MAX {
+            self.lead(0x89, n, 16)
+        } else if n >= 0 && n <= U128_MAX { self.lead(0x91, n, 16) } else {
+            return Err(self.fail(.Unsupported, path, "the Int {n} is beyond BEVE's 128-bit integers"))
+        }
+    }
+}
+
+// Test helper: the error reading `bytes` under `limits`.
+priv read_failure: fn(bytes: [U8], limits: EncodingLimits) -> String {
+    if read_root(bytes, limits) == {
+        .Ok(tree) -> "ok {tree:Debug}"
+        .Err(failure) -> "{failure.kind:Debug} @{failure.byte_offset} {failure.path}: {failure.reason}"
+    }
+}
+
+priv write_failure: fn(result: [U8] EncodingError!) -> String {
+    if result == {
+        .Ok(bytes) -> "ok {bytes:Debug}"
+        .Err(failure) -> "{failure.kind:Debug} {failure.path}: {failure.reason}"
+    }
+}
+
+#Codable
+priv BeveCount: struct {
+    count: I32,
+}
+
+#Codable
+priv BeveNative: struct {
+    nothing: Int?,
+    flag: Bool,
+    small: I8,
+    top: Int,
+    bottom: Int,
+    huge: Int,
+    ratio: Float,
+    text: String,
+    raw: [U8],
+    list: [Int],
+    nested: [String:Int],
+}
+
+#Codable
+priv BeveTyped: struct {
+    ints: [I32],
+    wide: [U64],
+    floats: [Float],
+    flags: [Bool],
+    names: [String],
+}
+
+#Codable
+priv BeveName: struct {
+    name: String,
+}
+
+#Codable(unknown: .Deny)
+priv BeveStrictName: struct {
+    name: String,
+}
+
+#Test("BEVE reads and writes the signed int32 count fixture byte for byte") {
+    count: [U8]{0x03, 0x04, 0x14, 0x63, 0x6F, 0x75, 0x6E, 0x74, 0x49, 0x02, 0, 0, 0}
+    assert_eq(parse(count) !! panic("{err}"), Dyn.Object([{key: String, value: Dyn}]{{key: "count", value: Dyn.Int(2)}}))
+    assert_eq((decode<BeveCount>(count) !! panic("{err:Debug}")).count, I32{2})
+    assert_eq(encode(BeveCount{count: I32{2}}) !! panic("{err}"), count)
+    assert_eq(encode(["count": 2]) !! panic("{err}"), count)
+}
+
+#Test("BEVE round-trips every category it holds with its exact value") {
+    value: BeveNative{
+        nothing: None,
+        flag: true,
+        small: I8{-128},
+        top: 18446744073709551615,
+        bottom: -9223372036854775808,
+        huge: -170141183460469231731687303715884105728,
+        ratio: -0.1,
+        text: "jét",
+        raw: [U8]{0, 255},
+        list: [Int]{1, -1, 65536},
+        nested: ["k": 300],
+    }
+    bytes: encode(value) !! panic("{err}")
+    back: decode<BeveNative>(bytes) !! panic("{err:Debug}")
+    assert_eq(back.nothing, None)
+    assert(back.flag)
+    assert_eq(back.small, I8{-128})
+    assert_eq(back.top, 18446744073709551615)
+    assert_eq(back.bottom, -9223372036854775808)
+    assert_eq(back.huge, -170141183460469231731687303715884105728)
+    assert_eq(back.ratio, -0.1)
+    assert_eq(back.text, "jét")
+    assert_eq(back.raw, [U8]{0, 255})
+    assert_eq(back.list, [Int]{1, -1, 65536})
+    assert_eq(back.nested["k"], 300)
+    assert_eq(encode(back) !! panic("{err}"), bytes)
+    // Each category's Version 2 form.
+    forms: [{tree: Dyn, bytes: [U8]}]{
+        {tree: Dyn.Null, bytes: [U8]{0x00}},
+        {tree: Dyn.Bool(false), bytes: [U8]{0x08}},
+        {tree: Dyn.Bool(true), bytes: [U8]{0x18}},
+        {tree: Dyn.Int(-1), bytes: [U8]{0x49, 0xFF, 0xFF, 0xFF, 0xFF}},
+        {tree: Dyn.Int(2147483648), bytes: [U8]{0x69, 0, 0, 0, 0x80, 0, 0, 0, 0}},
+        {tree: Dyn.Int(9223372036854775808), bytes: [U8]{0x71, 0, 0, 0, 0, 0, 0, 0, 0x80}},
+        {tree: Dyn.Int(-9223372036854775809), bytes: [U8]{0x89, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}},
+        {tree: Dyn.Int(340282366920938463463374607431768211455), bytes: [U8]{0x91, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}},
+        {tree: Dyn.Float(1.5), bytes: [U8]{0x61, 0, 0, 0, 0, 0, 0, 0xF8, 0x3F}},
+        {tree: Dyn.Text("a"), bytes: [U8]{0x02, 0x04, 0x61}},
+        {tree: Dyn.Array([Dyn]{Dyn.Null, Dyn.Bool(true)}), bytes: [U8]{0x05, 0x08, 0x00, 0x18}},
+        {tree: Dyn.Object([{key: String, value: Dyn}]{}), bytes: [U8]{0x03, 0x00}},
+    }
+    loop form in forms {
+        assert_eq(encode(form.tree) !! panic("{err}"), form.bytes)
+        assert_eq(parse(form.bytes) !! panic("{err}"), form.tree)
+    }
+    // Bytes write as a uint8 typed array, which reads back as an Array.
+    assert_eq(encode(Dyn.Bytes([U8]{1, 2})) !! panic("{err}"), [U8]{0x14, 0x08, 1, 2})
+    assert_eq(parse([U8]{0x14, 0x08, 1, 2}) !! panic("{err}"), Dyn.Array([Dyn]{Dyn.Int(1), Dyn.Int(2)}))
+    // Every legal number width reads as its exact value.
+    widths: [{bytes: [U8], tree: Dyn}]{
+        {bytes: [U8]{0x09, 0x80}, tree: Dyn.Int(-128)},
+        {bytes: [U8]{0x11, 0xFF}, tree: Dyn.Int(255)},
+        {bytes: [U8]{0x29, 0x00, 0x80}, tree: Dyn.Int(-32768)},
+        {bytes: [U8]{0x31, 0xFF, 0xFF}, tree: Dyn.Int(65535)},
+        {bytes: [U8]{0x51, 0xFF, 0xFF, 0xFF, 0xFF}, tree: Dyn.Int(4294967295)},
+        {bytes: [U8]{0x69, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}, tree: Dyn.Int(-1)},
+        {bytes: [U8]{0x41, 0, 0, 0xC0, 0x3F}, tree: Dyn.Float(1.5)},
+    }
+    loop case in widths { assert_eq(parse(case.bytes) !! panic("{err}"), case.tree) }
+}
+
+#Test("BEVE typed arrays read numbers, packed Bools and strings at their declared widths") {
+    // An object of five typed arrays, one field per row.
+    rows: [[U8]]{
+        [U8]{0x03, 0x14},
+        [U8]{0x10, 0x69, 0x6E, 0x74, 0x73, 0x4C, 0x0C, 0x01, 0, 0, 0, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F},
+        [U8]{0x10, 0x77, 0x69, 0x64, 0x65, 0x74, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF},
+        [U8]{0x18, 0x66, 0x6C, 0x6F, 0x61, 0x74, 0x73, 0x44, 0x04, 0, 0, 0xC0, 0x3F},
+        [U8]{0x14, 0x66, 0x6C, 0x61, 0x67, 0x73, 0x1C, 0x24, 0x05, 0x01},
+        [U8]{0x14, 0x6E, 0x61, 0x6D, 0x65, 0x73, 0x3C, 0x08, 0x04, 0x61, 0x00},
+    }
+    ^typed: [U8]{}
+    loop row in rows {
+        loop b in row { typed.push(b) }
+    }
+    back: decode<BeveTyped>(typed) !! panic("{err:Debug}")
+    assert_eq(back.ints, [I32]{1, -2, 2147483647})
+    assert_eq(back.wide, [U64]{U64{18446744073709551615}})
+    assert_eq(back.floats, [Float]{1.5})
+    assert_eq(back.flags, [Bool]{true, false, true, false, false, false, false, false, true})
+    assert_eq(back.names, [String]{"a", ""})
+    // A typed array of an unsupported float width or of 256-bit integers is
+    // bounds-checked, then Unsupported.
+    assert_eq(read_failure([U8]{0x04, 0x04, 0x00, 0x00}, EncodingLimits.safe()), "Unsupported @0 $: a bfloat16 has no Float in this profile, which reads float32 and float64")
+    assert_eq(read_failure([U8]{0xAC, 0x04}, EncodingLimits.safe()), "Truncated @0 $: the value needs 32 more bytes but 0 remain")
+}
+
+#Test("BEVE compressed sizes hold each field's boundary and read the wider fields") {
+    sizes: [{count: Int, field: [U8]}]{
+        {count: 63, field: [U8]{0xFC}},
+        {count: 64, field: [U8]{0x01, 0x01}},
+        {count: 16383, field: [U8]{0xFD, 0xFF}},
+        {count: 16384, field: [U8]{0x02, 0x00, 0x01, 0x00}},
+    }
+    loop case in sizes {
+        text: [loop _ in 0..<case.count { "a" }].join("")
+        bytes: encode(text) !! panic("{err}")
+        assert_eq(bytes.slice(1, 1 + case.field.len()), case.field)
+        assert_eq(bytes.len(), 1 + case.field.len() + case.count)
+        assert_eq(parse(bytes) !! panic("{err}"), Dyn.Text(text))
+    }
+    // A count in a wider field than it needs reads the same.
+    wide: [[U8]]{
+        [U8]{0x02, 0x05, 0x00, 0x61},
+        [U8]{0x02, 0x06, 0x00, 0x00, 0x00, 0x61},
+        [U8]{0x02, 0x07, 0, 0, 0, 0, 0, 0, 0, 0x61},
+    }
+    loop bytes in wide { assert_eq(parse(bytes) !! panic("{err}"), Dyn.Text("a")) }
+}
+
+#Test("BEVE refuses reserved bits, bad padding, overflow and trailing input") {
+    cases: [{bytes: [U8], want: String}]{
+        {bytes: [U8]{}, want: "Truncated @0 $: the value needs 1 more bytes but 0 remain"},
+        {bytes: [U8]{0x00, 0x00}, want: "Syntax @1 $: trailing bytes after the 1-byte value"},
+        {bytes: [U8]{0x20}, want: "Syntax @0 $: the header 0x20 sets bits BEVE reserves"},
+        {bytes: [U8]{0x28}, want: "Syntax @0 $: the header 0x28 sets bits BEVE reserves"},
+        {bytes: [U8]{0x19}, want: "Syntax @0 $: the header 0x19 sets bits BEVE reserves"},
+        {bytes: [U8]{0x0A, 0x00}, want: "Syntax @0 $: the header 0x0a sets bits BEVE reserves"},
+        {bytes: [U8]{0x1B, 0x00}, want: "Syntax @0 $: the header 0x1b sets bits BEVE reserves"},
+        {bytes: [U8]{0x23, 0x00}, want: "Syntax @0 $: the header 0x23 sets bits BEVE reserves"},
+        {bytes: [U8]{0x7C, 0x00}, want: "Syntax @0 $: the header 0x7c sets bits BEVE reserves"},
+        {bytes: [U8]{0x0D, 0x00}, want: "Syntax @0 $: the header 0x0d sets bits BEVE reserves"},
+        {bytes: [U8]{0x07}, want: "Syntax @0 $: the header 0x07 sets bits BEVE reserves"},
+        {bytes: [U8]{0xA1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, want: "Syntax @0 $: BEVE defines no 256-bit float"},
+        {bytes: [U8]{0x26}, want: "Syntax @0 $: BEVE Version 2 defines no extension 4"},
+        {bytes: [U8]{0x1C, 0x0C, 0x09}, want: "Syntax @0 $: the padding bits after the last of 3 Bools are not zero"},
+        {bytes: [U8]{0x1C, 0x0C}, want: "Truncated @0 $: the value needs 1 more bytes but 0 remain"},
+        {bytes: [U8]{0x02, 0x08, 0x61}, want: "Truncated @0 $: the value needs 2 more bytes but 1 remain"},
+        {bytes: [U8]{0x02, 0x01}, want: "Truncated @0 $: the value needs 2 more bytes but 1 remain"},
+        {bytes: [U8]{0x02, 0x04, 0xFF}, want: "Syntax @0 $: a string is not valid UTF-8"},
+        {bytes: [U8]{0x6C, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00}, want: "Truncated @0 $: the value needs 36893488147419103224 more bytes but 1 remain"},
+        {bytes: [U8]{0x05, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00}, want: "Truncated @0 $: 4611686018427387903 entries need at least 4611686018427387903 more bytes but 1 remain"},
+        {bytes: [U8]{0x03, 0x08, 0x04, 0x6B, 0x00, 0x04, 0x6B, 0x00}, want: "Syntax @5 $.k: the key k is repeated in one object"},
+        {bytes: [U8]{0x05, 0x04, 0x49, 0x01}, want: "Truncated @2 $[0]: the value needs 4 more bytes but 1 remain"},
+    }
+    ^got: [String]{}
+    ^want: [String]{}
+    loop case in cases {
+        got.push(read_failure(case.bytes, EncodingLimits.safe()))
+        want.push(case.want.copy())
+    }
+    assert_eq(got, want)
+    if parse([U8]{0x07}) == .Err(error) { assert_eq(error.format, EncodingFormat.BEVE) } else {
+        panic("type 7 read")
+    }
+}
+
+#Test("BEVE reports categories outside the profile as Unsupported") {
+    cases: [{bytes: [U8], want: String}]{
+        {bytes: [U8]{0x0B, 0x04, 0x01, 0x00}, want: "Unsupported @0 $: an object with signed integer keys; a Jet map key is a String"},
+        {bytes: [U8]{0x53, 0x04, 0x01, 0, 0, 0, 0x00}, want: "Unsupported @0 $: an object with unsigned integer keys; a Jet map key is a String"},
+        {bytes: [U8]{0x01, 0x80, 0x3F}, want: "Unsupported @0 $: a bfloat16 has no Float in this profile, which reads float32 and float64"},
+        {bytes: [U8]{0x21, 0x00, 0x3C}, want: "Unsupported @0 $: a float16 has no Float in this profile, which reads float32 and float64"},
+        {bytes: [U8]{0x81, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, want: "Unsupported @0 $: a float128 has no Float in this profile, which reads float32 and float64"},
+        {bytes: [U8]{0xA9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, want: "Unsupported @0 $: a 256-bit integer is beyond this profile's 128 bits"},
+        {bytes: [U8]{0x61, 0, 0, 0, 0, 0, 0, 0xF0, 0x7F}, want: "Unsupported @0 $: the nonfinite float inf has no value in this profile"},
+        {bytes: [U8]{0x06}, want: "Unsupported @0 $: a data delimiter (extension 0) separates values in a stream; parse reads exactly one value"},
+        {bytes: [U8]{0x0E, 0x00, 0x00}, want: "Unsupported @0 $: extension 1 is the Version 1 type tag, which a Version 2 read never takes as a value"},
+        {bytes: [U8]{0x16}, want: "Unsupported @0 $: a matrix (extension 2) needs shape and layout support this profile does not have"},
+        {bytes: [U8]{0x1E, 0x41}, want: "Unsupported @0 $: a complex number (extension 3) has no Dyn category"},
+        {bytes: [U8]{0x5C, 0x4C, 0x04, 0x00}, want: "Unsupported @0 $: an aligned typed array needs layout support this profile does not have"},
+    }
+    ^got: [String]{}
+    ^want: [String]{}
+    loop case in cases {
+        got.push(read_failure(case.bytes, EncodingLimits.safe()))
+        want.push(case.want.copy())
+    }
+    assert_eq(got, want)
+    refused: [String]{
+        write_failure(encode(Dyn.Int(340282366920938463463374607431768211456))),
+        write_failure(encode(Dyn.Int(-170141183460469231731687303715884105729))),
+        write_failure(encode(math.INFINITY)),
+        write_failure(encode(Dyn.DateTime(time.zoned(time.from_unix_nanoseconds(0), time.utc())))),
+        write_failure(encode(Dyn.Object([{key: String, value: Dyn}]{{key: "k", value: Dyn.Null}, {key: "k", value: Dyn.Null}}))),
+    }
+    assert_eq(
+        refused,
+        [String]{
+            "Unsupported $: the Int 340282366920938463463374607431768211456 is beyond BEVE's 128-bit integers",
+            "Unsupported $: the Int -170141183460469231731687303715884105729 is beyond BEVE's 128-bit integers",
+            "Unsupported $: the nonfinite Float inf has no value in this profile",
+            "Unsupported $: BEVE has no date category; write the DateTime as Text",
+            "Unsupported $.k: the key k is repeated in one object",
+        },
+    )
+}
+
+#Test("BEVE limits bound input, nesting, items and output") {
+    ^small: EncodingLimits.safe()
+    small.max_total_bytes = Val(4)
+    assert_eq(read_failure([U8]{0x49, 2, 0, 0, 0}, small), "Limit @4 $: max_total_bytes 4 exceeded by 5 input bytes")
+    assert_eq(write_failure(encode("abcd", small)), "Limit $: max_total_bytes 4 exceeded by the BEVE output")
+    ^shallow: EncodingLimits.safe()
+    shallow.max_depth = 1
+    assert_eq(read_failure([U8]{0x05, 0x04, 0x05, 0x00}, shallow), "Limit @2 $[0]: max_depth 1 exceeded")
+    assert_eq(write_failure(encode([[Int]]{[Int]{}}, shallow)), "Limit $[0]: max_depth 1 exceeded")
+    ^item: EncodingLimits.safe()
+    item.max_item_bytes = 2
+    assert_eq(read_failure([U8]{0x02, 0x0C, 0x61, 0x62, 0x63}, item), "Limit @0 $: max_item_bytes 2 exceeded by a 3-byte value")
+    assert_eq(read_failure([U8]{0x4C, 0x04, 1, 0, 0, 0}, item), "Limit @0 $: max_item_bytes 2 exceeded by a 4-byte value")
+    assert_eq(write_failure(encode("abc", item)), "Limit $: max_item_bytes 2 exceeded by a 3-byte value")
+}
+
+#Test("BEVE typed targets follow their own bounds and unknown-field policy") {
+    named: [U8]{0x03, 0x08, 0x10, 0x6E, 0x61, 0x6D, 0x65, 0x02, 0x0C, 0x6A, 0x65, 0x74, 0x14, 0x65, 0x78, 0x74, 0x72, 0x61, 0x00}
+    assert_eq((decode<BeveName>(named) !! panic("{err:Debug}")).name, "jet")
+    assert(decode<BeveStrictName>(named) == .Err(_))
+    assert(decode<I32>([U8]{0x71, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}) == .Err(_))
+    assert_eq(decode<U8>([U8]{0x11, 0xFF}) !! panic("u8"), U8{255})
+    if decode<Int>([U8]{0x07}) == .Err(errors) {
+        assert_eq(errors[0].reason, "Syntax: the header 0x07 sets bits BEVE reserves")
+    } else { panic("type 7 decoded") }
+}

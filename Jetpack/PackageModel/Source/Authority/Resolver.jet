@@ -166,14 +166,14 @@ AuthorityResolver: struct {
         canonical: self.probe_file(pkg_authority_relative_join(relative, PACKAGE_FILE))!
         file: canonical ?? return Err(AuthorityError.Missing{path: files.join(pkg_authority_join(self.root, relative), PACKAGE_FILE), cause: "no regular `{PACKAGE_FILE}` entry"})
         text: file.text()!
-        facts: PackageFacts.parse_uncomposed(text, file.path) !! return Err(AuthorityError.ManifestParse{path: file.path, error: err})
+        facts: PackageFacts.parse_uncomposed(text, file.path) !! return Err(AuthorityError.ManifestParse{path: file.path.copy(), error: err})
         ^code_suites: [String]{}
         if self.probe_file(pkg_authority_relative_join(relative, TEST_CODE_SUITES_FILE))! == .Val(test_file) {
             code_suites = pkg_test_code_suites(test_file.text()!)
             self.revalidate_file(test_file)!
         }
         if facts.test_suites_refusal(code_suites) == .Val(refusal) {
-            return Err(AuthorityError.ManifestParse{path: file.path, error: PackageParseError.Composition(refusal)})
+            return Err(AuthorityError.ManifestParse{path: file.path.copy(), error: PackageParseError.Composition(refusal)})
         }
         self.revalidate_file(file)!
         self.revalidate_root()!
@@ -199,7 +199,7 @@ AuthorityResolver: struct {
     // and no sibling inspection. Compiler/tool views use this boundary.
     checked_root_package: fn(self) -[FS, Env]> CheckedPackage AuthorityError! {
         member: self.checked_member(".")!
-        ^facts: member.manifest.facts
+        ^facts: member.manifest.facts.copy()
         manifest_path: member.manifest.file.path
         facts.compose_configs_checked(self, member.directory) !! return Err(AuthorityError.Invalid{path: manifest_path.copy(), detail: err.message()})
         facts.validate_guarantees() !! return Err(AuthorityError.Invalid{path: manifest_path.copy(), detail: err.message()})
@@ -212,7 +212,7 @@ AuthorityResolver: struct {
     // Config paths and a Package's own membership are relative to that
     // Package root; the checked directory carries its opened handle.
     complete_checked_package: fn(self, member: ^^CheckedMember) -[FS, Env]> CheckedPackage AuthorityError! {
-        ^facts: member.manifest.facts
+        ^facts: member.manifest.facts.copy()
         manifest_path: member.manifest.file.path
         facts.compose_configs_checked(self, member.directory) !! return Err(AuthorityError.Invalid{path: manifest_path.copy(), detail: err.message()})
         facts.validate_defaults() !! return Err(AuthorityError.Invalid{path: manifest_path.copy(), detail: err.message()})
@@ -229,7 +229,7 @@ AuthorityResolver: struct {
         entries: pkg_authority_read_sorted_entries(self.directory_handle(scan), scan.path, ^budget)!
         ^members: [CheckedMember]{}
         loop entry in entries {
-            if entry.info.is_symlink { return Err(AuthorityError.Symlink(entry.path)) }
+            if entry.info.is_symlink { return Err(AuthorityError.Symlink(entry.path.copy())) }
             if !entry.info.is_dir { skip }
             relative: pkg_authority_relative_join(scan.relative, entry.name)
             // The member is moved into the list (`member.move()`): a copying push
@@ -350,7 +350,7 @@ AuthorityResolver: struct {
             if pkg_declares_workspace_module(^cache, source) {
                 role: if name == WORKSPACE_FILE || pkg_declares_workspace_members(^cache, source) { WorkspaceSourceRole.Index } else { WorkspaceSourceRole.Authority }
                 // `file.move()` moves the checked file in; a plain read would copy its FileReader.
-                candidate: WorkspaceSource{path: file.path, source: source, role: role, checked: file.move()}
+                candidate: WorkspaceSource{path: file.path.copy(), source: source, role: role, checked: file.move()}
                 self.revalidate_source(candidate)!
                 if role == WorkspaceSourceRole.Index { indexes.push(candidate) } else {
                     authorities.push(candidate)

@@ -65,32 +65,35 @@ canonical_json_parse: fn(bytes: [U8]) -> CanonicalJSON CanonicalJSONError! {
 canonical_json_value: fn(parser: ^CanonicalJSONParser) -> CanonicalJSON CanonicalJSONError! {
     byte: canonical_json_peek(parser)
     if byte == -1 { return Err(canonical_json_error("unexpected end of JSON")) }
-    if byte == 34 { return Ok(CanonicalJSON.String(canonical_json_string(^parser)!)) }
-    if byte == 91 { return canonical_json_array(^parser)! }
-    if byte == 123 { return canonical_json_parse_object(^parser)! }
-    if byte == 110 || byte == 116 || byte == 102 {
-        word: if {
-            byte == 110 -> "null"
-            byte == 116 -> "true"
-            else -> "false"
-        }
-        raw: word.bytes()
-        if parser.at + raw.len() > parser.bytes.len() {
-            return Err(canonical_json_error("invalid JSON literal"))
-        }
-        loop index in 0..<raw.len() {
-            if parser.bytes[parser.at + index] != raw[index] {
+    if byte == {
+        34 -> return Ok(CanonicalJSON.String(canonical_json_string(^parser)!))
+        91 -> return canonical_json_array(^parser)!
+        123 -> return canonical_json_parse_object(^parser)!
+        110 | 116 | 102 -> {
+            word: if {
+                byte == 110 -> "null"
+                byte == 116 -> "true"
+                else -> "false"
+            }
+            raw: word.bytes()
+            if parser.at + raw.len() > parser.bytes.len() {
                 return Err(canonical_json_error("invalid JSON literal"))
             }
+            loop index in 0..<raw.len() {
+                if parser.bytes[parser.at + index] != raw[index] {
+                    return Err(canonical_json_error("invalid JSON literal"))
+                }
+            }
+            parser.at += raw.len()
+            return Ok(
+                if {
+                    byte == 110 -> CanonicalJSON.Null
+                    byte == 116 -> CanonicalJSON.Bool(true)
+                    else -> CanonicalJSON.Bool(false)
+                },
+            )
         }
-        parser.at += raw.len()
-        return Ok(
-            if {
-                byte == 110 -> CanonicalJSON.Null
-                byte == 116 -> CanonicalJSON.Bool(true)
-                else -> CanonicalJSON.Bool(false)
-            },
-        )
+        else -> {}
     }
     if byte == 45 || (byte >= 48 && byte <= 57) {
         start: parser.at

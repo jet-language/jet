@@ -1,5 +1,5 @@
 // Built-in value receiver methods: `String`, `Bytes`, the numeric scalars,
-// `Ordering`, and `Atomic<T>`. Collection receivers keep their own table in
+// `Ordering`, `Atomic<T>` and core.mem.native's atomic words. Collection receivers keep their own table in
 // Collections.jet (COLLECTION_OPERATIONS).
 //
 // The rows mirror the bootstrap's `Collections.builtin_method_return`, its
@@ -22,6 +22,8 @@ BuiltinMethodReceiver: enum {
     Atomic,
     AtomicAdd,
     AtomicInt,
+    AtomicWord64,
+    AtomicWord32,
 }
 
 // Int, Float, Bool, Char, the fixed widths, F32 and inline ranges.
@@ -32,6 +34,7 @@ BuiltinMethodReceiver: enum {
 // The `Range` value (`lo..hi`).
 // `Atomic<T>` over a lock-free scalar; `AtomicAdd` also needs an addable
 // scalar and `AtomicInt` an exact Int.
+// core.mem.native's `AtomicWord64` and `AtomicWord32` (atomic_word_bits).
 
 BuiltinMethodLowering: enum {
     Builtin(operation: TBuiltinOp),
@@ -52,7 +55,7 @@ BuiltinMethodLowering: enum {
     CoreSource(owner: String, role: String),
 }
 
-// `s.slice(a, b)`: TBuiltinOp.Slice carrying the receiver line.
+// `s.slice(a, b)`: the checked slice expression `s[a..<b]`.
 // `s.slice(range)`: the checked Range slice expression.
 // Optional `(before, after)` splits; the op names the result tuple struct.
 // `n.to_radix(base)`: TBuiltinOp.IntToRadix carrying the call line.
@@ -63,7 +66,7 @@ BuiltinMethodLowering: enum {
 // Exact Int Euclidean quotient and remainder (NumericBinaryMethod).
 // Fixed-width rotation (`rotate_left`, `rotate_right`) on the overflow-word seam.
 // An Atomic method: the runtime operation it performs on the scalar's lane
-// (`observe` is a `load`, `publish` a `store`).
+// (`observe` is a `load`, `publish` a `store`), or on an atomic word.
 // A call of the Core source helper `owner.member(receiver, args…)`: the
 // method's body is Jet in the `owner` module (String's pattern methods
 // run the one core.regex engine), and the loader loads `owner` for the
@@ -134,7 +137,7 @@ BUILTIN_METHOD_ROWS: #run { [BuiltinMethodRow]{
     {receiver: BuiltinMethodReceiver.String, name: "isnumeric", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_isnumeric"}}},
     {receiver: BuiltinMethodReceiver.String, name: "isprintable", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_isprintable"}}},
     {receiver: BuiltinMethodReceiver.String, name: "isspace", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_is_whitespace"}}},
-    {receiver: BuiltinMethodReceiver.String, name: "istitle", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_istitle"}}},
+    {receiver: BuiltinMethodReceiver.String, name: "istitle", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.CoreSource{owner: "core.text.parse", role: "StringIsTitle"}},
     {receiver: BuiltinMethodReceiver.String, name: "isupper", parameters: [Type]{}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.StringMethod{symbol: "jet_text_is_upper"}}},
     // String: owned transforms.
     {receiver: BuiltinMethodReceiver.String, name: "trim", parameters: [Type]{}, result: Type.String, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Builtin{operation: TBuiltinOp.Trim}},
@@ -328,6 +331,25 @@ BUILTIN_METHOD_ROWS: #run { [BuiltinMethodRow]{
     {receiver: BuiltinMethodReceiver.AtomicAdd, name: "add", parameters: [Type]{Type.Named{name: "T"}}, result: Type.Named{name: "T"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "add"}},
     {receiver: BuiltinMethodReceiver.AtomicInt, name: "try_add", parameters: [Type]{Type.Int}, result: Type.Result{ok: Type.Int, err: core_type("AllocError")}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "try_add"}},
     {receiver: BuiltinMethodReceiver.Atomic, name: "compare_exchange", parameters: [Type]{Type.Named{name: "T"}, Type.Named{name: "T"}}, result: Type.Bool, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "compare_exchange"}},
+    // core.mem.native's AtomicWord64 and AtomicWord32: one inline word read
+    // and written in place through a shared receiver. Each order is typed by
+    // the operation that takes it (LoadOrder, StoreOrder, Order), so an
+    // order an operation does not take is a type error at its argument.
+    {receiver: BuiltinMethodReceiver.AtomicWord64, name: "load", parameters: [Type]{builtin_method_native_type("LoadOrder")}, result: Type.IntN{signed: false, bits: 64}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "load"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord64, name: "store", parameters: [Type]{Type.IntN{signed: false, bits: 64}, builtin_method_native_type("StoreOrder")}, result: Type.Named{name: "Unit"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "store"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord64, name: "swap", parameters: [Type]{Type.IntN{signed: false, bits: 64}, builtin_method_native_type("Order")}, result: Type.IntN{signed: false, bits: 64}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "swap"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord64, name: "fetch_add_relaxed", parameters: [Type]{Type.IntN{signed: false, bits: 64}}, result: Type.IntN{signed: false, bits: 64}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "fetch_add_relaxed"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord64, name: "compare_exchange", parameters: [Type]{Type.IntN{signed: false, bits: 64}, Type.IntN{signed: false, bits: 64}, builtin_method_native_type("Order"), builtin_method_native_type("LoadOrder")}, result: builtin_method_word_exchange(Type.IntN{signed: false, bits: 64}), access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "compare_exchange"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord64, name: "compare_exchange_weak", parameters: [Type]{Type.IntN{signed: false, bits: 64}, Type.IntN{signed: false, bits: 64}, builtin_method_native_type("Order"), builtin_method_native_type("LoadOrder")}, result: builtin_method_word_exchange(Type.IntN{signed: false, bits: 64}), access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "compare_exchange_weak"}},
+    // The exact Int a word publishes, read under the runtime's exact-Int
+    // hazard; core.mem.native's ExactWord.clone_from_atomic is its one caller.
+    {receiver: BuiltinMethodReceiver.AtomicWord64, name: "clone_exact_int", parameters: [Type]{}, result: Type.Int, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "clone_exact_int"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord32, name: "load", parameters: [Type]{builtin_method_native_type("LoadOrder")}, result: Type.IntN{signed: false, bits: 32}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "load"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord32, name: "store", parameters: [Type]{Type.IntN{signed: false, bits: 32}, builtin_method_native_type("StoreOrder")}, result: Type.Named{name: "Unit"}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "store"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord32, name: "swap", parameters: [Type]{Type.IntN{signed: false, bits: 32}, builtin_method_native_type("Order")}, result: Type.IntN{signed: false, bits: 32}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "swap"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord32, name: "fetch_add_relaxed", parameters: [Type]{Type.IntN{signed: false, bits: 32}}, result: Type.IntN{signed: false, bits: 32}, access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "fetch_add_relaxed"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord32, name: "compare_exchange", parameters: [Type]{Type.IntN{signed: false, bits: 32}, Type.IntN{signed: false, bits: 32}, builtin_method_native_type("Order"), builtin_method_native_type("LoadOrder")}, result: builtin_method_word_exchange(Type.IntN{signed: false, bits: 32}), access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "compare_exchange"}},
+    {receiver: BuiltinMethodReceiver.AtomicWord32, name: "compare_exchange_weak", parameters: [Type]{Type.IntN{signed: false, bits: 32}, Type.IntN{signed: false, bits: 32}, builtin_method_native_type("Order"), builtin_method_native_type("LoadOrder")}, result: builtin_method_word_exchange(Type.IntN{signed: false, bits: 32}), access: AccessConvention.Read, lowering: BuiltinMethodLowering.Atomic{operation: "compare_exchange_weak"}},
 } }
 
 builtin_method_strip_tags: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
@@ -348,6 +370,23 @@ builtin_method_atomic_scalar: fn(type_table: Interner, type_delta: [InternerDelt
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
     }
+}
+
+// The width of the core.mem.native atomic word a receiver is, 0 for any
+// other type (atomic_word_bits).
+builtin_method_atomic_word_bits: fn(type_table: Interner, type_delta: [InternerDelta], receiver: TypeID) -> Int {
+    if types_view(type_table, type_delta, receiver) == .Named(name) { return atomic_word_bits(name) }
+    0
+}
+
+// A core.mem.native type an atomic word row names: an order or the word's
+// exchange record.
+builtin_method_native_type: fn(leaf: ^^String) -> Type { Type.Named{name: core_module_type_head(ATOMIC_WORD_MODULE, leaf)} }
+
+// What a word's compare-exchange answers: whether it exchanged, and the word
+// it observed (the expected word when it did).
+builtin_method_word_exchange: fn(word: ^^Type) -> Type {
+    Type.Tuple{fields: [TypeTupleField]{TypeTupleField{name: "exchanged", ty: Type.Bool}, TypeTupleField{name: "observed", ty: word}}}
 }
 
 builtin_method_receiver_accepts: fn(type_table: Interner, type_delta: [InternerDelta], family: BuiltinMethodReceiver, receiver: TypeID) -> Bool {
@@ -382,6 +421,8 @@ builtin_method_receiver_accepts: fn(type_table: Interner, type_delta: [InternerD
             if type_is_none(scalar) { return false }
             builtin_method_strip_tags(type_table, type_delta, scalar) == TYPE_ID_INT && jet_target_layout_atomic_add_type(type_table, type_delta, scalar)
         }
+        .AtomicWord64 -> builtin_method_atomic_word_bits(type_table, type_delta, ty) == 64
+        .AtomicWord32 -> builtin_method_atomic_word_bits(type_table, type_delta, ty) == 32
     }
 }
 
@@ -436,11 +477,14 @@ builtin_method_bind: fn(type_table: Interner, type_delta: ^[InternerDelta], ty: 
     self_type: builtin_method_strip_tags(type_table, type_delta, receiver)
     if ty == {
         .Named(name) -> {
-            if name == "Self" { return self_type }
-            if name == "T" {
-                scalar: builtin_method_atomic_scalar(type_table, type_delta, self_type)
-                if !type_is_none(scalar) { return scalar }
-                return types_intern_syntax(type_table, ^type_delta, ty)
+            if name == {
+                "Self" -> return self_type
+                "T" -> {
+                    scalar: builtin_method_atomic_scalar(type_table, type_delta, self_type)
+                    if !type_is_none(scalar) { return scalar }
+                    return types_intern_syntax(type_table, ^type_delta, ty)
+                }
+                else -> {}
             }
             types_intern_syntax(type_table, ^type_delta, ty)
         }

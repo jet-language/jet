@@ -293,6 +293,28 @@ trust_test_write_refusal: fn(error: PackageGateError, site: String, root: String
     files.remove_all(root).drop("test cleanup")
 }
 
+// A store that is a link is refused, never written through: the grant is the
+// E2105 refusal, not a silent success, and the link's target is unchanged.
+#Test("trust writers refuse a store that is a link and leave its target unchanged") {
+    root: trust_test_gate_dir("grant-store-link")
+    files.write(files.join(root, PACKAGE_FILE), "name: \"law\"\npolicy: {{ trust_grant: .GateOnly }}\n") !! panic("gate policy")
+    target: files.join(root, "elsewhere")
+    prior: "hash:prior\npattern:/reviewed/*\n"
+    files.write(target, prior) !! panic("link target")
+    store: files.join(root, "trust")
+    files.symlink(target, store) !! panic("store link")
+    if trust_grant_hash(store, root, "audited") == {
+        .Ok(_) -> { panic("a grant through a linked store succeeded") }
+        .Err(error) -> assert_eq(error.diagnostics[0].code, "E2105")
+    }
+    if trust_remove_pattern(store, "/reviewed/*") == {
+        .Ok(_) -> { panic("a removal through a linked store succeeded") }
+        .Err(_) -> {}
+    }
+    assert_eq(files.read(target) !! panic("link target kept"), prior)
+    files.remove_all(root).drop("test cleanup")
+}
+
 // A repo build grant authorizes only its exact identity, and a hostile identity
 // is never run through a shell.
 #Test("core_build_hook_requires_the_exact_trust_identity") {

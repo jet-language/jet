@@ -1,0 +1,65 @@
+# Every `jet inspect code` record names the stage of the code it shows: a
+# build's final linked image is `final-linked-artifact`, an observed run's
+# capture is `captured-code-generation`, and the views a build never retains
+# say so with their own stage (`pre-link` asm, `intermediate` backend IR and
+# MIR) and point at the command that prints them from source, never passing
+# one stage off as another. `jet emit --asm` stays the pre-link view.
+write: main.jet = "add: fn(a: Int, b: Int) -> Int {\n    a + b\n}\n\nrun: fn() {\n    print(add(20, 22))\n}\n"
+
+step build: jet build -O0 main.jet
+env: NO_COLOR=1
+exit: 0
+
+step final: jet inspect code main.jet --symbol add --json
+env: NO_COLOR=1
+exit: 0
+json: stdout doc $ valid
+json: stdout doc $.records[0].status = "available"
+json: stdout doc $.records[0].stage = "final-linked-artifact"
+json: stdout doc $.records[0].view = "disasm"
+json: stdout doc $.records[0].ranges[0].symbol = "add"
+json: stdout doc $.records[0].ranges[0].decl = 1
+
+step final_text: jet inspect code main.jet --symbol add
+env: NO_COLOR=1
+exit: 0
+stdout: ~ "code `add`: available, stage final-linked-artifact, view disasm"
+stdout: ~ "add [standalone]"
+stdout: ~ "line 2"
+
+step asm: jet inspect code main.jet --view asm --json
+env: NO_COLOR=1
+exit: 1
+json: stdout doc $.records[0].status = "missing"
+json: stdout doc $.records[0].stage = "pre-link"
+stdout: ~ "jet emit --asm FILE"
+
+step backend_ir: jet inspect code main.jet --view backend-ir --json
+env: NO_COLOR=1
+exit: 1
+json: stdout doc $.records[0].status = "missing"
+json: stdout doc $.records[0].stage = "intermediate"
+stdout: ~ "jet emit --ir FILE"
+
+step mir: jet inspect code main.jet --view mir --json
+env: NO_COLOR=1
+exit: 1
+json: stdout doc $.records[0].status = "unsupported"
+json: stdout doc $.records[0].stage = "intermediate"
+
+step captured: jet run --observe --capture-code main.jet
+env: NO_COLOR=1
+exit: 0
+capture: run = text stderr.after_first("captured code of run ").split(" ", 0)
+
+step captured_view: jet inspect code --run {cap:run} --generation 1 --symbol add --json
+env: NO_COLOR=1
+exit: 0
+json: stdout doc $.records[0].status = "available"
+json: stdout doc $.records[0].stage = "captured-code-generation"
+json: stdout doc $.records[0].ranges[0].symbol = "add"
+
+step emit: jet emit --asm -O0 main.jet --symbol add
+env: NO_COLOR=1
+exit: 0
+stdout: ~ "; stage: pre-link asm"

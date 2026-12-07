@@ -40,7 +40,13 @@ use {
     // A row policy is asked as an account by its id.
     auth: core.auth
     sql_syntax: __core_db_syntax_sql
+    // The settled-program hook that reports a query run once per row.
+    compiler: core.compiler
 }
+
+// The sqllogictest runner that proves the SQL engine against SQLite's public
+// corpus, for the Jet distribution's own tools and tests.
+priv(toolchain) logictest: module
 
 // core.db owns its SQL values, typed row selection and conversion. The private
 // SQLite driver alone holds the engine connection; fallible row reads use DBError.
@@ -55,19 +61,52 @@ DBValue: enum {
     Blob([U8]),
 
     impl Display {
+        /// The value as SQL shows it: `null`, a number, the text itself, or the bytes.
+        ///
+        /// ```jet
+        /// row: [String:DBValue]{"n": DBValue.Int(3)}
+        /// value: row_value(row, "n") !! DBValue.Null
+        /// text: "{value}"
+        /// text // => 3
+        /// ```
         display: fn(self) -> String { render_value(self) }
     }
 
+    /// Whether the value is SQL `NULL`.
+    ///
+    /// ```jet
+    /// row: [String:DBValue]{"gone": DBValue.Null, "n": DBValue.Int(3)}
+    /// gone: row_value(row, "gone") !! DBValue.Int(0)
+    /// n: row_value(row, "n") !! DBValue.Null
+    /// gone.is_null() // => true
+    /// n.is_null() // => false
+    /// ```
     is_null: fn(self) -> Bool {
         if self == .Null { return true }
         false
     }
 
+    /// The value as an `Int`; any other kind is an error.
+    ///
+    /// ```jet
+    /// row: [String:DBValue]{"n": DBValue.Int(3)}
+    /// value: row_value(row, "n") !! DBValue.Null
+    /// (value.int() !! 0) // => 3
+    /// ```
     int: fn(self) -> Int Err! {
         if self == .Int(number) { return Ok(number) }
         Err("expected an int, got {render_value(self)}")
     }
 
+    /// The value as a `Float`, an `Int` widened; any other kind is an error.
+    ///
+    /// ```jet
+    /// row: [String:DBValue]{"x": DBValue.Float(1.5), "name": DBValue.Text("a")}
+    /// x: row_value(row, "x") !! DBValue.Null
+    /// name: row_value(row, "name") !! DBValue.Null
+    /// (x.float() !! 0.0) // => 1.5
+    /// name.float() == .Err(_) // => true
+    /// ```
     float: fn(self) -> Float Err! {
         if self == {
             .Float(number) -> Ok(number)
@@ -76,23 +115,49 @@ DBValue: enum {
         }
     }
 
+    /// The value as text; any other kind is an error.
+    ///
+    /// ```jet
+    /// row: [String:DBValue]{"name": DBValue.Text("jet")}
+    /// value: row_value(row, "name") !! DBValue.Null
+    /// (value.text() !! "") // => jet
+    /// ```
     text: fn(self) -> String Err! {
         if self == .Text(text) { return Ok(text.copy()) }
         Err("expected text, got {render_value(self)}")
     }
 
+    /// The value as a `Bool`, where `0` and `1` read as false and true; any
+    /// other kind is an error.
+    ///
+    /// ```jet
+    /// row: [String:DBValue]{"done": DBValue.Int(1)}
+    /// value: row_value(row, "done") !! DBValue.Null
+    /// (value.bool() !! false) // => true
+    /// ```
     bool: fn(self) -> Bool Err! {
         if self == {
             .Bool(value) -> Ok(value)
             .Int(number) -> {
-                if number == 0 { return Ok(false) }
-                if number == 1 { return Ok(true) }
+                if number == {
+                    0 -> return Ok(false)
+                    1 -> return Ok(true)
+                    else -> {}
+                }
                 Err("expected a bool, got {render_value(self)}")
             }
             .Null | .Float(_) | .Text(_) | .Blob(_) -> Err("expected a bool, got {render_value(self)}")
         }
     }
 
+    /// The value's bytes; any other kind is an error.
+    ///
+    /// ```jet
+    /// row: [String:DBValue]{"data": DBValue.Blob([U8]{1, 2})}
+    /// value: row_value(row, "data") !! DBValue.Null
+    /// bytes: value.blob() !! [U8]{}
+    /// bytes.len() // => 2
+    /// ```
     blob: fn(self) -> [U8] Err! {
         if self == .Blob(bytes) { return Ok(bytes.copy()) }
         Err("expected a blob, got {render_value(self)}")
@@ -125,10 +190,26 @@ DBPoolReceipt: struct {
     replacement_failures: Int,
 
     impl Display {
+        /// One line of the pool's lifecycle and every counter.
+        ///
+        /// ```jet
+        /// connections: pool(":memory:", max: 1) !! panic("{err:Debug}")
+        /// receipt: connections.receipt()
+        /// text: "{receipt}"
+        /// text.starts_with("db.pool lifecycle=open max=1") // => true
+        /// ```
         display: fn(self) -> String { pool_receipt_text(self) }
     }
 
     impl Debug {
+        /// The same line `display` gives.
+        ///
+        /// ```jet
+        /// connections: pool(":memory:", max: 2) !! panic("{err:Debug}")
+        /// receipt: connections.receipt()
+        /// text: receipt.debug()
+        /// text.starts_with("db.pool lifecycle=open max=2") // => true
+        /// ```
         debug: fn(^^self) -> String { pool_receipt_text(self) }
     }
 }
@@ -170,49 +251,94 @@ priv pool_receipt_text: fn(receipt: DBPoolReceipt) -> String {
 // A database operation's failure. `Failed` carries the engine's or the API's
 // message; `Exists` is `Table.add` finding a row that holds the key already,
 // one the caller may read; `Denied` is a table's row policy refusing a write,
-// or `Table.add` finding the key in a row the caller may not read.
+// or `Table.add` finding the key in a row the caller may not read. `Busy`
+// (another connection holds the lock past the connection's wait), `Locked`
+// (a table is locked inside this connection) and `SnapshotConflict` (the
+// transaction read a snapshot another connection has since written past)
+// keep the engine's cause, read from its result code, with its message: a
+// caller handles them at the boundary that can recover, and a snapshot
+// conflict needs a fresh transaction, not the same statement again.
 #[Error, Equatable]
 DBError: enum {
     Failed(String),
     Exists,
     Denied,
+    Busy(String),
+    Locked(String),
+    SnapshotConflict(String),
 
-    // The failure in one line.
+    /// The failure in one line.
+    ///
+    /// ```jet
+    /// line: fn(failure: DBError) -> String { failure.message() }
+    /// line(DBError.Exists) // => a row with that key exists
+    /// line(DBError.Failed("disk full")) // => disk full
+    /// line(DBError.Busy("database is locked")) // => database is locked
+    /// ```
     message: fn(self) -> String {
         if self == {
-            .Failed(text) -> text.copy()
+            .Failed(text) | .Busy(text) | .Locked(text) | .SnapshotConflict(text) -> text.copy()
             .Exists -> "a row with that key exists"
             .Denied -> "the table's row policy refused this write"
         }
     }
 
     impl Display {
+        /// The failure as a user may see it, without the engine's text.
+        ///
+        /// ```jet
+        /// shown: fn(failure: DBError) -> String { "{failure}" }
+        /// shown(DBError.Denied) // => Permission denied.
+        /// shown(DBError.Failed("disk full")) // => A database error occurred.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .Failed(_) -> "A database error occurred."
                 .Exists -> "The record already exists."
                 .Denied -> "Permission denied."
+                .Busy(_) | .Locked(_) -> "The database is busy."
+                .SnapshotConflict(_) -> "The data changed during this transaction."
             }
         }
     }
 
     impl Debug {
+        /// The failure in one line, as `message` gives it.
+        ///
+        /// ```jet
+        /// line: fn(failure: DBError) -> String { failure.debug() }
+        /// line(DBError.Failed("disk full")) // => disk full
+        /// ```
         debug: fn(self) -> String { self.message() }
     }
 
-    // `Failed` carries the engine's text, which can't tell a busy or locked
-    // database from a failure that stays; `Exists` and `Denied` stay as
-    // long as the data does. None may clear.
+    // `Failed` carries the engine's text, which can't tell a failure that
+    // stays from one that clears; `Exists` and `Denied` stay as long as the
+    // data does. A busy or locked database may clear, but the statement that
+    // met it may sit inside a transaction whose earlier work the engine has
+    // already dropped or must restart, so replaying that statement alone is
+    // not known to recover; a snapshot conflict needs a fresh transaction.
+    // None answers true.
     impl Transient {
+        /// Never: no database failure is known to clear by making the same
+        /// call again; a caller that owns the transaction retries it whole.
+        ///
+        /// ```jet
+        /// retried: fn(failure: DBError) -> Bool { failure.transient() }
+        /// retried(DBError.Failed("database is locked")) // => false
+        /// retried(DBError.Busy("database is locked")) // => false
+        /// ```
         transient: fn(self) -[]> Bool {
             if self == {
-                .Failed(_) | .Exists | .Denied -> false
+                .Failed(_) | .Exists | .Denied | .Busy(_) | .Locked(_) | .SnapshotConflict(_) -> false
             }
         }
     }
 }
 
 impl Err.From(DBError) {
+    /// The failure as an `Err`, carrying its message: what `!` gives when a
+    /// `DBError` leaves a function that fails with `Err`.
     from: fn(error: DBError) -> Err { Err(error.message()) }
 }
 
@@ -220,13 +346,38 @@ impl Err.From(DBError) {
     assert(!DBError.Failed("database is locked").transient())
     assert(!DBError.Exists.transient())
     assert(!DBError.Denied.transient())
+    assert(!DBError.Busy("database is locked").transient())
+    assert(!DBError.Locked("database table is locked").transient())
+    assert(!DBError.SnapshotConflict("database is locked").transient())
 }
 
+#Test("an engine cause keeps its message and hides it from users") {
+    busy: DBError.Busy("database is locked")
+    assert_eq(busy.message(), "database is locked")
+    assert_eq("{busy}", "The database is busy.")
+    stale: DBError.SnapshotConflict("database is locked")
+    assert_eq("{stale}", "The data changed during this transaction.")
+}
+
+/// The value of `column` in `row`; a missing column is an error.
+///
+/// ```jet
+/// row: [String:DBValue]{"id": DBValue.Int(7)}
+/// row_value(row, "id") == .Ok(DBValue.Int(7)) // => true
+/// row_value(row, "age") == .Err(_) // => true
+/// ```
 row_value: fn(row: [String:DBValue], column: String) -> DBValue DBError! {
     value: row.get(column) ?? return Err(db_error("missing column `{column}`"))
     Ok(value)
 }
 
+/// The `Int` in `column` of `row`; a missing column or another kind is an error.
+///
+/// ```jet
+/// row: [String:DBValue]{"id": DBValue.Int(7), "name": DBValue.Text("Ann")}
+/// (row_int(row, "id") !! 0) // => 7
+/// row_int(row, "name") == .Err(_) // => true
+/// ```
 row_int: fn(row: [String:DBValue], column: String) -> Int DBError! {
     value: row_value(row, column)!
     if value == {
@@ -235,6 +386,13 @@ row_int: fn(row: [String:DBValue], column: String) -> Int DBError! {
     }
 }
 
+/// The `Float` in `column` of `row`, an `Int` widened; a missing column or
+/// another kind is an error.
+///
+/// ```jet
+/// row: [String:DBValue]{"score": DBValue.Float(2.5)}
+/// (row_float(row, "score") !! 0.0) // => 2.5
+/// ```
 row_float: fn(row: [String:DBValue], column: String) -> Float DBError! {
     value: row_value(row, column)!
     if value == {
@@ -244,6 +402,12 @@ row_float: fn(row: [String:DBValue], column: String) -> Float DBError! {
     }
 }
 
+/// The text in `column` of `row`; a missing column or another kind is an error.
+///
+/// ```jet
+/// row: [String:DBValue]{"name": DBValue.Text("Ann")}
+/// (row_text(row, "name") !! "") // => Ann
+/// ```
 row_text: fn(row: [String:DBValue], column: String) -> String DBError! {
     value: row_value(row, column)!
     if value == {
@@ -252,13 +416,23 @@ row_text: fn(row: [String:DBValue], column: String) -> String DBError! {
     }
 }
 
+/// The `Bool` in `column` of `row`, where `0` and `1` read as false and true;
+/// a missing column or another kind is an error.
+///
+/// ```jet
+/// row: [String:DBValue]{"done": DBValue.Int(0)}
+/// (row_bool(row, "done") !! true) // => false
+/// ```
 row_bool: fn(row: [String:DBValue], column: String) -> Bool DBError! {
     value: row_value(row, column)!
     if value == {
         .Bool(boolean) -> Ok(boolean)
         .Int(number) -> {
-            if number == 0 { return Ok(false) }
-            if number == 1 { return Ok(true) }
+            if number == {
+                0 -> return Ok(false)
+                1 -> return Ok(true)
+                else -> {}
+            }
             Err(db_error("expected a bool, got {number}"))
         }
         .Null | .Float(_) | .Text(_) | .Blob(_) -> Err(db_error("expected a bool, got {render_value(value)}"))
@@ -341,17 +515,48 @@ SQLName: struct {
     name: String,
 
     impl Display {
+        /// The identifier as written.
+        ///
+        /// ```jet
+        /// name: SQLName.new("user table") !! panic("{err:Debug}")
+        /// text: "{name}"
+        /// text // => user table
+        /// ```
         display: fn(self) -> String { self.name.copy() }
     }
 
     impl Debug {
+        /// The identifier double-quoted, as SQL splices it.
+        ///
+        /// ```jet
+        /// name: SQLName.new("users") !! panic("{err:Debug}")
+        /// text: name.debug()
+        /// text // => "users"
+        /// ```
         debug: fn(^^self) -> String { self.quoted() }
     }
 
     impl Equatable {
+        /// Whether both name the same identifier.
+        ///
+        /// ```jet
+        /// name: SQLName.new("users") !! panic("{err:Debug}")
+        /// other: SQLName.new("Users") !! panic("{err:Debug}")
+        /// same: name.equal(SQLName.new("users") !! panic("{err:Debug}"))
+        /// different: name.equal(other)
+        /// same // => true
+        /// different // => false
+        /// ```
         equal: fn(self, rhs: SQLName) -> Bool { self.name == rhs.name }
     }
 
+    /// The identifier `text`; an empty one or one holding NUL is an error.
+    ///
+    /// ```jet
+    /// name: SQLName.new("users") !! panic("{err:Debug}")
+    /// name.text() // => users
+    /// SQLName.new("") == .Err(_) // => true
+    /// ```
     new: fn(text: String) -> SQLName DBError! {
         raw: text.bytes()
         if raw.len() == 0 {
@@ -365,8 +570,20 @@ SQLName: struct {
         Ok(SQLName{name: text.copy()})
     }
 
+    /// The identifier as written.
+    ///
+    /// ```jet
+    /// name: SQLName.new("order") !! panic("{err:Debug}")
+    /// name.text() // => order
+    /// ```
     text: fn(self) -> String { self.name.copy() }
 
+    /// The identifier double-quoted, each `"` in it doubled.
+    ///
+    /// ```jet
+    /// name: SQLName.new("say \"hi\"") !! panic("{err:Debug}")
+    /// name.quoted() // => "say ""hi"""
+    /// ```
     quoted: fn(self) -> String { "\"{self.name.replace("\"", "\"\"")}\"" }
 }
 
@@ -394,11 +611,15 @@ priv sql_slot_from_code: fn(code: Int) -> SQLSlot {
     }
 }
 
-/// The inferred statement class of a checked or raw `SQL` value:
-/// - `Query`: read-only queries (`SELECT`, `VALUES`, read `PRAGMA`, `EXPLAIN`)
-/// - `Mutation`: data writes (`INSERT`, `UPDATE`, `DELETE`, `REPLACE`)
-/// - `Schema`: DDL and schema changes (`CREATE`, `ALTER`, `DROP`, `VACUUM`, etc.)
-/// - `Dynamic`: runtime-assembled SQL created through the audited `SQL.raw` gate
+/// The statement class of a `SQL` value, which decides the receiving
+/// methods that take it and the DB effect it needs:
+/// - `Query`: reads rows (`SELECT`, `VALUES`, a reading `PRAGMA`, `EXPLAIN`)
+/// - `Mutation`: writes rows (`INSERT`, `REPLACE`, `UPDATE`, `DELETE`); one
+///   with `RETURNING` also reads the rows it wrote
+/// - `Schema`: changes tables or the database (`CREATE`, `ALTER`, `DROP`,
+///   `VACUUM`, `REINDEX`, `ANALYZE`, `ATTACH`, `DETACH`, a `PRAGMA` that sets)
+/// - `Dynamic`: text from the audited `SQL.raw` gate, which the statement
+///   checker reads again each time it runs
 #Equatable
 SQLClass: enum {
     Query,
@@ -406,6 +627,13 @@ SQLClass: enum {
     Schema,
     Dynamic,
 
+    /// The class's name: `Query`, `Mutation`, `Schema` or `Dynamic`.
+    ///
+    /// ```jet
+    /// query: SQL{DELETE FROM notes WHERE id = 1}
+    /// kind: query.statement_class()
+    /// kind.name() // => Mutation
+    /// ```
     name: fn(self) -> String {
         if self == {
             .Query -> "Query"
@@ -416,11 +644,25 @@ SQLClass: enum {
     }
 
     impl Display {
+        /// The class's name, as `name` gives it.
+        ///
+        /// ```jet
+        /// query: SQL{CREATE TABLE notes (body TEXT)}
+        /// kind: query.statement_class()
+        /// text: "{kind}"
+        /// text // => Schema
+        /// ```
         display: fn(self) -> String { self.name() }
     }
 }
 
-priv SQL_SEAL_EPOCH: "v1"
+// The dialect and the SQL-rules provider whose statement checker read a
+// statement. No schema map is admitted, so a statement's schema identity is
+// empty; a statement that names another identity was checked against facts
+// this build does not hold.
+priv SQL_DIALECT_ID: "sqlite-3.45.0"
+priv SQL_PROVIDER_IDENTITY: "core.db.sql-rules.sqlite-3.45.0"
+priv SQL_SCHEMA_IDENTITY: ""
 
 priv sql_class_from_code: fn(code: Int) -> SQLClass {
     if code == {
@@ -441,72 +683,300 @@ priv sql_class_parse: fn(text: String) -> SQLClass? {
     }
 }
 
-priv sql_compute_identity: fn(text: String, kind: SQLClass, purge_granted: Bool, purge_reason: String, raw_reason: String) -> String {
-    ^h: hash_field(fnv_offset(), "jet.sql.identity.v1")
-    h = hash_field(h, kind.name())
-    h = hash_field(h, text)
-    h = hash_field(h, if purge_granted { "P1" } else { "P0" })
-    h = hash_field(h, purge_reason)
-    h = hash_field(h, raw_reason)
-    "{SQL_SEAL_EPOCH}:{kind.name()}:{hex16(h)}"
+// Where a `SQL.raw` statement was made: its call site, the reason of the
+// `#Unsafe` region around it and the digest of the package it is in. The
+// call site comes from the call; the reason and the digest are the
+// compiler's to record, and are empty until it does.
+#Equatable
+priv SQLAudit: struct {
+    site: String,
+    reason: String,
+    package_digest: String,
 }
 
-priv sql_compute_seal: fn(text: String, values: [DBValue], kind: SQLClass, purge_granted: Bool, purge_reason: String, raw_reason: String, identity: String) -> String {
-    ^h1: hash_field(fnv_offset(), "jet.sql.seal.v1.a")
-    h1 = hash_field(h1, identity)
-    h1 = hash_field(h1, kind.name())
-    h1 = hash_field(h1, text)
-    h1 = hash_field(h1, if purge_granted { "P1" } else { "P0" })
-    h1 = hash_field(h1, purge_reason)
-    h1 = hash_field(h1, raw_reason)
-    h1 = hash_field(h1, "{values.len()}")
-    loop v in values { h1 = hash_value(h1, v) }
-    ^h2: hash_field(fnv_offset(), "jet.sql.seal.v1.b")
-    h2 = hash_field(h2, hex16(h1))
-    h2 = hash_field(h2, identity)
-    h2 = hash_field(h2, text)
-    "{hex16(h1)}{hex16(h2)}"
-}
-
-priv sql_seal_new: fn(text: String, values: [DBValue], kind: SQLClass, purge_granted: Bool, purge_reason: String, raw_reason: String) -> SQL {
-    identity: sql_compute_identity(text, kind, purge_granted, purge_reason, raw_reason)
-    seal: sql_compute_seal(text, values, kind, purge_granted, purge_reason, raw_reason, identity)
+// A checked statement: `text` with `values` bound to its `?` placeholders,
+// with the class, result kind and effects the statement checker read.
+priv sql_checked: fn(text: String, values: [DBValue], class: SQLClass, rows: Bool, effect_bits: Int) -> SQL {
     SQL{
+        class: class,
+        dialect_id: SQL_DIALECT_ID,
         text: text.copy(),
         values: values.copy(),
-        kind: kind,
-        purge_granted: purge_granted,
-        purge_reason: purge_reason.copy(),
-        raw_reason: raw_reason.copy(),
-        identity: identity,
-        seal: seal,
+        effect_bits: effect_bits,
+        rows: rows,
+        provider_identity: SQL_PROVIDER_IDENTITY,
+        schema_identity: SQL_SCHEMA_IDENTITY,
+        audit: None,
+        intent_all_rows: false,
     }
 }
 
-priv sql_verify_integrity: fn(sql: SQL) -> String? {
-    if sql.seal.len() == 0 || sql.identity.len() == 0 {
-        return Val("SQL statement lacks a verified provenance seal")
+// `sql` with its text and bindings replaced (a row policy's rewrite), every
+// other fact kept.
+priv sql_rewritten: fn(sql: SQL, text: String, values: [DBValue]) -> SQL {
+    SQL{
+        class: sql.class,
+        dialect_id: sql.dialect_id.copy(),
+        text: text.copy(),
+        values: values.copy(),
+        effect_bits: sql.effect_bits,
+        rows: sql.rows,
+        provider_identity: sql.provider_identity.copy(),
+        schema_identity: sql.schema_identity.copy(),
+        audit: sql.audit.copy(),
+        intent_all_rows: sql.intent_all_rows,
     }
-    if !sql.identity.starts_with("{SQL_SEAL_EPOCH}:") {
-        return Val("stale SQL statement identity `{sql.identity}`")
+}
+
+// The statement internal to core.db that `text` spells (the migration
+// ledger, its reads): checked like any other, and `Dynamic` with a
+// core.db audit when the checker refuses it, so its run reports why.
+priv sql_raw: fn(text: String, values: [DBValue]{}) -> SQL {
+    if sql_syntax.sql_statement_facts(text) == .Ok(facts) {
+        return sql_checked(text, values, sql_class_from_code(facts.class), facts.rows, facts.effect_bits)
     }
-    expected_id: sql_compute_identity(sql.text, sql.kind, sql.purge_granted, sql.purge_reason, sql.raw_reason)
-    if sql.identity != expected_id {
-        return Val("stale or mismatched SQL statement identity")
+    SQL{
+        class: SQLClass.Dynamic,
+        dialect_id: SQL_DIALECT_ID,
+        text: text.copy(),
+        values: values.copy(),
+        effect_bits: 0,
+        rows: false,
+        provider_identity: SQL_PROVIDER_IDENTITY,
+        schema_identity: SQL_SCHEMA_IDENTITY,
+        audit: Val(SQLAudit{site: "core.db", reason: "core.db internal statement", package_digest: ""}),
+        intent_all_rows: false,
     }
-    if sql.kind == .Dynamic {
-        if sql.raw_reason.trim().len() == 0 {
-            return Val("Dynamic SQL statement is missing its audited `SQL.raw` reason")
+}
+
+// The facts a statement runs with: the class it carries, or for a `Dynamic`
+// one, what the statement checker reads from its text now.
+priv SQLRunFacts: struct {
+    class: SQLClass,
+    rows: Bool,
+    missing_where: String,
+}
+
+priv sql_run_facts: fn(sql: SQL) -> SQLRunFacts DBError! {
+    if sql.class != .Dynamic {
+        return Ok(SQLRunFacts{class: sql.class, rows: sql.rows, missing_where: ""})
+    }
+    facts: sql_syntax.sql_statement_facts(sql.text) !! return Err(db_error("`SQL.raw` text does not check: {err.reason}"))
+    if facts.missing_where != "" && !sql.intent_all_rows {
+        return Err(db_error("{sql_syntax.sql_missing_where_reason(facts.missing_where)}; pass `omit_where: true` to `SQL.raw` to change every row on purpose"))
+    }
+    Ok(SQLRunFacts{class: sql_class_from_code(facts.class), rows: facts.rows, missing_where: facts.missing_where.copy()})
+}
+
+// The rows a reading route (`query`, `query_one`) takes: a Query, or a
+// Mutation with RETURNING.
+priv sql_rows_facts: fn(sql: SQL, route: String) -> SQLRunFacts DBError! {
+    facts: sql_run_facts(sql) !! return Err(err)
+    if !facts.rows || facts.class == .Schema {
+        return Err(db_error("`{route}` reads rows, so it takes a Query statement or a Mutation with RETURNING, not {sql_class_label(sql, facts)}"))
+    }
+    Ok(facts)
+}
+
+// How a refusal names a statement's class: a Dynamic statement by the class
+// its text reads as.
+priv sql_class_label: fn(sql: SQL, facts: SQLRunFacts) -> String {
+    rows: if facts.class == .Mutation && !facts.rows { " without RETURNING" } else { "" }
+    if sql.class == .Dynamic { "a Dynamic {facts.class} statement{rows}" } else { "a {facts.class} statement{rows}" }
+}
+
+// The statement facts of `text`, or None when the checker refuses it.
+priv sql_text_facts: fn(text: String) -> sql_syntax.SQLStatementFacts? {
+    if sql_syntax.sql_statement_facts(text) == .Ok(facts) { Val(facts) } else { None }
+}
+
+// A database method's statement class is checked where its SQL is written:
+// a `SQL{…}` literal handed straight to `query` or `query_one` reads rows (a
+// Query, or a Mutation with RETURNING), one handed to `live` is a Query and
+// one handed to `execute` is a Mutation. A statement the call does not spell
+// (a binding, a call's result, `SQL.raw`) is checked by the method when it
+// runs.
+priv SQLRoute: struct {
+    impl Marker {
+        sites: [.Method],
+
+        check: fn(self, call: CompilerCall) {
+            if sql_route_misuse(call) == .Val(misuse) { reject(misuse, at: call.name) }
         }
-    } else {
-        inferred: sql_class_from_code(sql_syntax.sql_classify_text(sql.text))
-        if inferred != sql.kind {
-            return Val("forged SQL statement class tag `{sql.kind}` does not match `{inferred}`")
+    }
+}
+
+priv SQLClassMismatch: struct {
+    route: String,
+    wants: String,
+    actual: String,
+
+    impl Diagnostic {
+        code: "E2728",
+
+        what: fn(self) -> String { "`{self.route}` takes {self.wants}, but this `SQL` value is {self.actual}" }
+
+        why: fn(self) -> String {
+            "A `SQL{{...}}` literal's statement class (`Query`, `Mutation` or `Schema`) is read from its statement when it is compiled, and each database method takes only the classes it can run"
+        }
+
+        fix: fn(self) -> String {
+            "Use `query` or `query_one` for a `Query` or a `Mutation` with `RETURNING`, `live` for a `Query`, `execute` for a `Mutation`, and `db.migrate` for `Schema` statements"
         }
     }
-    expected_seal: sql_compute_seal(sql.text, sql.values, sql.kind, sql.purge_granted, sql.purge_reason, sql.raw_reason, sql.identity)
-    if sql.seal != expected_seal {
-        return Val("SQL statement seal failed verification (forged tag, grant, or altered bindings)")
+}
+
+// The text of the SQL literal `call` hands its method, each hole as the `?`
+// it binds; None when that argument is no literal.
+priv sql_written_text: fn(call: CompilerCall) -> String? {
+    if call.args.len() == 0 { return None }
+    parts: call.args[call.args.len() - 1].written ?? return None
+    ^text: ""
+    loop part in parts {
+        if part == {
+            .Text(run) -> { text = "{text}{run}" }
+            .Hole(_, _) -> { text = "{text}?" }
+        }
+    }
+    Val(text)
+}
+
+// The class misuse of the literal `call` hands its method: None when the call
+// spells no literal, the checker refuses it (`SQL.DSL.parse` reports that
+// where it is written) or the method takes its class.
+priv sql_route_misuse: fn(call: CompilerCall) -> SQLClassMismatch? {
+    facts: sql_text_facts(sql_written_text(call) ?? return None) ?? return None
+    class: sql_class_from_code(facts.class)
+    route: call.name.text
+    takes: if route == {
+        "query" | "query_one" -> class == .Query || (class == .Mutation && facts.rows)
+        "live" -> class == .Query
+        else -> class == .Mutation
+    }
+    if takes { return None }
+    wants: if route == {
+        "query" | "query_one" -> "a `Query` statement or a `Mutation` with `RETURNING`"
+        "live" -> "a `Query` statement"
+        else -> "a `Mutation` statement"
+    }
+    actual: if class == .Mutation && !facts.rows { "a `Mutation` without `RETURNING`" } else { "a `{class}` statement" }
+    Val(SQLClassMismatch{route: route.copy(), wants: wants, actual: actual})
+}
+
+priv SQLQueryInRowLoop: struct {
+    impl Diagnostic {
+        code: "L0308",
+        severity: .Lint,
+        tier: .Tidy,
+        lint_name: "sql_query_in_row_loop",
+
+        what: fn(self) -> String { "This query runs once for every row of the loop around it" }
+
+        why: fn(self) -> String {
+            "Each pass of the loop makes one more round trip to the database, so N rows cost N + 1 queries, and the loop slows down as the table grows"
+        }
+
+        fix: fn(self) -> String {
+            "Read what the loop needs in one query before it: `WHERE key IN (…)` over the keys the rows hold, or a JOIN with the query that produced the rows"
+        }
+    }
+}
+
+// L0308 over the settled program: a Query-class `SQL{…}` literal handed to
+// `query`, `query_one` or `live` inside a loop over database rows (a list of
+// `[String:DBValue]` rows or a typed table's `Query`) runs once per row.
+#On(compiler.settled) priv sql_row_loop_audit: fn(round: compiler.Round) -> [CompilerRejection] {
+    ^found: [CompilerRejection]{}
+    loop function in round.functions {
+        loop call in function.recorded {
+            if call.name.text == "execute" || !sql_loops_over_rows(call.loops) { skip }
+            facts: sql_text_facts(sql_written_text(call) ?? skip) ?? skip
+            if facts.class == sql_syntax.SQL_CLASS_QUERY { found.push(reject(SQLQueryInRowLoop{}, at: call.name)) }
+        }
+    }
+    found
+}
+
+// Whether one of the loops `loops` around a call walks database rows: a
+// list of `[String:DBValue]` rows, or a typed table's `Query`.
+priv sql_loops_over_rows: fn(loops: [Type]) -> Bool {
+    loop over in loops {
+        if sql_type_head(over.name) == "Query" || sql_type_head(over.identity).ends_with(".Query") { return true }
+        if over.kind != .List { skip }
+        loop binding in over.generic_bindings {
+            if binding.name == "element" && sql_is_row(binding.type) { return true }
+        }
+    }
+    false
+}
+
+// Whether `row` is one `[String:DBValue]` row.
+priv sql_is_row: fn(row: Type) -> Bool {
+    if row.kind != .Map { return false }
+    ^key: false
+    ^value: false
+    loop binding in row.generic_bindings {
+        if binding.name == "key" && binding.type.name == "String" { key = true }
+        if binding.name == "value" && sql_type_head(binding.type.name) == "DBValue" { value = true }
+    }
+    key && value
+}
+
+// A type's name up to its generic arguments: `Query` for `Query<Row>`.
+priv sql_type_head: fn(name: String) -> String {
+    bytes: name.bytes()
+    loop (at, byte) in bytes {
+        if byte == 60 { return bytes_text(bytes, 0, at) }
+    }
+    name.copy()
+}
+
+// Why the version1 record of a statement is refused, or None: the statement
+// checker runs again on its text, and every fact the record carries has to
+// be the one the checker reads.
+priv sql_verify: fn(sql: SQL) -> FieldError? {
+    if sql.dialect_id != SQL_DIALECT_ID {
+        return Val(FieldError{path: "dialect_id", reason: "stale SQL dialect `{sql.dialect_id}`; this build checks `{SQL_DIALECT_ID}`"})
+    }
+    if sql.provider_identity != SQL_PROVIDER_IDENTITY {
+        return Val(FieldError{path: "provider_identity", reason: "stale SQL rules provider `{sql.provider_identity}`; this build checks with `{SQL_PROVIDER_IDENTITY}`"})
+    }
+    if sql.schema_identity != SQL_SCHEMA_IDENTITY {
+        return Val(FieldError{path: "schema_identity", reason: "stale schema identity `{sql.schema_identity}`; this build holds no schema map"})
+    }
+    if sql.class == .Dynamic {
+        audit: sql.audit ?? return Val(FieldError{path: "audit", reason: "a Dynamic statement carries the audit of the `SQL.raw` call that made it"})
+        if audit.site.trim().len() == 0 {
+            return Val(FieldError{path: "audit", reason: "a Dynamic statement's audit names the call site of its `SQL.raw`"})
+        }
+        if sql.values.len() > 0 {
+            return Val(FieldError{path: "bindings", reason: "a Dynamic statement binds no values"})
+        }
+        checked: sql_text_facts(sql.text)
+        rows: if checked == .Val(facts) { facts.rows } else { false }
+        bits: if checked == .Val(facts) { facts.effect_bits } else { 0 }
+        if sql.rows != rows { return Val(FieldError{path: "result_kind", reason: "the result kind does not match the statement's text"}) }
+        if sql.effect_bits != bits { return Val(FieldError{path: "effect_bits", reason: "the effects do not match the statement's text"}) }
+        return None
+    }
+    facts: sql_syntax.sql_statement_facts(sql.text) !! return Val(FieldError{path: "template", reason: "the statement does not check: {err.reason}"})
+    found: sql_class_from_code(facts.class)
+    if found != sql.class {
+        return Val(FieldError{path: "class", reason: "forged statement class `{sql.class}` for a `{found}` statement"})
+    }
+    if sql.rows != facts.rows { return Val(FieldError{path: "result_kind", reason: "the result kind does not match the statement's text"}) }
+    if sql.effect_bits != facts.effect_bits { return Val(FieldError{path: "effect_bits", reason: "the effects do not match the statement's text"}) }
+    if sql.audit != None {
+        return Val(FieldError{path: "audit", reason: "only a Dynamic statement carries a raw audit"})
+    }
+    if sql.values.len() != facts.placeholders {
+        return Val(FieldError{path: "bindings", reason: "{sql.values.len()} bindings for {facts.placeholders} placeholders"})
+    }
+    if sql.intent_all_rows != (facts.missing_where != "") {
+        if sql.intent_all_rows {
+            return Val(FieldError{path: "intent_all_rows", reason: "all-rows intent on a statement that has its own WHERE"})
+        }
+        return Val(FieldError{path: "intent_all_rows", reason: sql_syntax.sql_missing_where_reason(facts.missing_where)})
     }
     None
 }
@@ -606,176 +1076,300 @@ priv sql_decode_dbvalue: fn(tree: Dyn, index: Int) -> DBValue FieldError! {
     Err(FieldError{path: path, reason: "expected encoded DBValue object"})
 }
 
-// Checked SQL: the template text with `?` placeholders plus its bound values,
-// inferred statement class (`Query`, `Mutation`, `Schema`, or `Dynamic`),
-// omission/raw audit facts, and authenticated provenance seal.
-// `SQL{… {value} …}` checks SQLite 3.45.0 syntax at build time, binds every
-// value hole as a `?` parameter, and requires `SQLName` in identifier slots.
+// The fields of a statement's version1 record.
+priv sql_record_field: fn(key: String) -> Bool {
+    if key == {
+        "class" | "dialect_id" | "template" | "bindings" | "effect_bits" | "result_kind" | "provider_identity" | "schema_identity" | "audit" | "intent_all_rows" -> true
+        else -> false
+    }
+}
+
+priv sql_dyn_text: fn(fields: [{key: String, value: Dyn}], name: String) -> String FieldError! {
+    value: sql_dyn_field(fields, name) ?? return Err(FieldError{path: name.copy(), reason: "missing `{name}`"})
+    if value == .Text(text) { return Ok(text.copy()) }
+    Err(FieldError{path: name.copy(), reason: "`{name}` must be a string"})
+}
+
+// One SQL statement, checked: its template text with `?` placeholders,
+// the values bound to them, and the facts the statement checker read from
+// the text (class, result kind, effects), with the dialect, rules provider
+// and schema identities it was checked against. A `Dynamic` statement from
+// `SQL.raw` also carries its audit, and an UPDATE or DELETE without WHERE
+// its all-rows intent. `SQL{… {value} …}` checks SQLite 3.45.0 syntax at
+// build time, binds every value hole as a `?` parameter, and requires
+// `SQLName` in identifier slots. Its version1 record (Encode/Decode) holds
+// exactly these facts, and decoding runs the checker again.
 SQL: struct {
+    priv class: SQLClass,
+    priv dialect_id: String,
     priv text: String,
     priv values: [DBValue],
-    priv kind: SQLClass{SQLClass.Dynamic},
-    priv purge_granted: Bool{false},
-    priv purge_reason: String{""},
-    priv raw_reason: String{""},
-    priv identity: String{""},
-    priv seal: String{""},
+    priv effect_bits: Int,
+    priv rows: Bool,
+    priv provider_identity: String,
+    priv schema_identity: String,
+    priv audit: SQLAudit?,
+    priv intent_all_rows: Bool,
 
     impl Display {
+        /// The statement's text, each bound value a `?`.
+        ///
+        /// ```jet
+        /// id: 7
+        /// query: SQL{SELECT name FROM users WHERE id = {id}}
+        /// text: "{query}"
+        /// text // => SELECT name FROM users WHERE id = ?
+        /// ```
         display: fn(self) -> String { self.text.copy() }
     }
 
     impl Equatable {
+        /// Whether both are the same statement with the same values and the
+        /// same checked facts.
+        ///
+        /// ```jet
+        /// first: SQL{SELECT 1}
+        /// same: first.equal(SQL{SELECT 1})
+        /// different: first.equal(SQL{SELECT 2})
+        /// same // => true
+        /// different // => false
+        /// ```
         equal: fn(self, rhs: SQL) -> Bool {
-            self.text == rhs.text && self.values == rhs.values && self.kind == rhs.kind && self.purge_granted == rhs.purge_granted && self.purge_reason == rhs.purge_reason && self.raw_reason == rhs.raw_reason && self.identity == rhs.identity && self.seal == rhs.seal
+            self.class == rhs.class && self.dialect_id == rhs.dialect_id && self.text == rhs.text && self.values == rhs.values && self.effect_bits == rhs.effect_bits && self.rows == rhs.rows && self.provider_identity == rhs.provider_identity && self.schema_identity == rhs.schema_identity && self.audit == rhs.audit && self.intent_all_rows == rhs.intent_all_rows
         }
     }
 
     impl Encode {
+        /// The statement as its version1 record, which `decode` checks
+        /// again.
+        ///
+        /// ```jet
+        /// query: SQL{SELECT 1}
+        /// text: json.to_string(query.encode()) !! ""
+        /// text.contains("SELECT 1") // => true
+        /// ```
         encode: fn(self) -> Dyn {
-            ^obj: [{key: String, value: Dyn}]{}
-            obj.push({key: "text", value: Dyn.Text(self.text.copy())})
             ^encoded_values: [Dyn]{}
             loop v in self.values { encoded_values.push(sql_encode_dbvalue(v)) }
-            obj.push({key: "values", value: Dyn.Array(encoded_values)})
-            obj.push({key: "class", value: Dyn.Text(self.kind.name())})
-            obj.push({key: "purge_granted", value: Dyn.Bool(self.purge_granted)})
-            obj.push({key: "purge_reason", value: Dyn.Text(self.purge_reason.copy())})
-            obj.push({key: "raw_reason", value: Dyn.Text(self.raw_reason.copy())})
-            obj.push({key: "identity", value: Dyn.Text(self.identity.copy())})
-            obj.push({key: "seal", value: Dyn.Text(self.seal.copy())})
-            Dyn.Object(obj)
+            audit: if self.audit == .Val(found) {
+                Dyn.Object([{key: String, value: Dyn}]{
+                    {key: "site", value: Dyn.Text(found.site.copy())},
+                    {key: "reason", value: Dyn.Text(found.reason.copy())},
+                    {key: "package_digest", value: Dyn.Text(found.package_digest.copy())},
+                })
+            } else { Dyn.Null }
+            Dyn.Object([{key: String, value: Dyn}]{
+                {key: "class", value: Dyn.Text(self.class.name())},
+                {key: "dialect_id", value: Dyn.Text(self.dialect_id.copy())},
+                {key: "template", value: Dyn.Text(self.text.copy())},
+                {key: "bindings", value: Dyn.Array(encoded_values)},
+                {key: "effect_bits", value: Dyn.Int(self.effect_bits)},
+                {key: "result_kind", value: Dyn.Text(if self.rows { "Rows" } else { "Count" })},
+                {key: "provider_identity", value: Dyn.Text(self.provider_identity.copy())},
+                {key: "schema_identity", value: Dyn.Text(self.schema_identity.copy())},
+                {key: "audit", value: audit},
+                {key: "intent_all_rows", value: Dyn.Bool(self.intent_all_rows)},
+            })
         }
     }
 
     impl Decode {
+        /// The statement `tree` holds, refused when the statement checker
+        /// does not read the same facts from its text.
+        ///
+        /// ```jet
+        /// query: SQL{SELECT 1}
+        /// back: SQL.decode(query.encode()) !! panic("{err:Debug}")
+        /// back == query // => true
+        /// SQL.decode(Dyn.Null) == .Err(_) // => true
+        /// ```
         decode: fn(tree: Dyn) -> SQL [FieldError]! {
-            if tree == .Object(fields) {
-                text_val: sql_dyn_field(fields, "text") ?? return Err([FieldError{path: "text", reason: "missing SQL text"}])
-                text: if text_val == .Text(s) { s.copy() } else { return Err([FieldError{path: "text", reason: "SQL text must be a string"}]) }
-                class_val: sql_dyn_field(fields, "class") ?? return Err([FieldError{path: "class", reason: "missing SQL statement class"}])
-                class_text: if class_val == .Text(s) { s.copy() } else { return Err([FieldError{path: "class", reason: "SQL statement class must be a string"}]) }
-                kind: sql_class_parse(class_text) ?? return Err([FieldError{path: "class", reason: "unknown SQL statement class `{class_text}`"}])
-                values_val: sql_dyn_field(fields, "values") ?? return Err([FieldError{path: "values", reason: "missing SQL bindings"}])
-                ^values: [DBValue]{}
-                if values_val == .Array(items) {
-                    loop (index, item) in items {
-                        decoded: sql_decode_dbvalue(item, index) !! return Err([err])
-                        values.push(decoded)
-                    }
-                } else {
-                    return Err([FieldError{path: "values", reason: "SQL bindings must be an array"}])
+            fields: if tree == .Object(found) { found } else { return Err([FieldError{path: "", reason: "expected an encoded SQL statement object"}]) }
+            loop entry in fields {
+                if !sql_record_field(entry.key) {
+                    return Err([FieldError{path: entry.key.copy(), reason: "unknown SQL statement field"}])
                 }
-                purge_granted: if sql_dyn_field(fields, "purge_granted") == .Val(.Bool(flag)) { flag } else { false }
-                purge_reason: if sql_dyn_field(fields, "purge_reason") == .Val(.Text(s)) { s.copy() } else { "" }
-                raw_reason: if sql_dyn_field(fields, "raw_reason") == .Val(.Text(s)) { s.copy() } else { "" }
-                identity: if sql_dyn_field(fields, "identity") == .Val(.Text(s)) { s.copy() } else { return Err([FieldError{path: "identity", reason: "missing SQL statement identity"}]) }
-                seal: if sql_dyn_field(fields, "seal") == .Val(.Text(s)) { s.copy() } else { return Err([FieldError{path: "seal", reason: "missing SQL provenance seal"}]) }
-                candidate: SQL{
-                    text: text,
-                    values: values,
-                    kind: kind,
-                    purge_granted: purge_granted,
-                    purge_reason: purge_reason,
-                    raw_reason: raw_reason,
-                    identity: identity,
-                    seal: seal,
-                }
-                if sql_verify_integrity(candidate) == .Val(problem) {
-                    return Err([FieldError{path: "seal", reason: problem}])
-                }
-                return Ok(candidate)
             }
-            Err([FieldError{path: "", reason: "expected encoded SQL object"}])
+            class_text: sql_dyn_text(fields, "class") !! return Err([err])
+            class: sql_class_parse(class_text) ?? return Err([FieldError{path: "class", reason: "unknown SQL statement class `{class_text}`"}])
+            dialect_id: sql_dyn_text(fields, "dialect_id") !! return Err([err])
+            text: sql_dyn_text(fields, "template") !! return Err([err])
+            bindings: sql_dyn_field(fields, "bindings") ?? return Err([FieldError{path: "bindings", reason: "missing SQL bindings"}])
+            ^values: [DBValue]{}
+            if bindings == .Array(items) {
+                loop (index, item) in items {
+                    decoded: sql_decode_dbvalue(item, index) !! return Err([err])
+                    values.push(decoded)
+                }
+            } else {
+                return Err([FieldError{path: "bindings", reason: "SQL bindings must be an array"}])
+            }
+            bits_value: sql_dyn_field(fields, "effect_bits") ?? return Err([FieldError{path: "effect_bits", reason: "missing SQL effect bits"}])
+            effect_bits: sql_dyn_int(bits_value) ?? return Err([FieldError{path: "effect_bits", reason: "SQL effect bits must be an integer"}])
+            result_kind: sql_dyn_text(fields, "result_kind") !! return Err([err])
+            rows: if result_kind == {
+                "Rows" -> true
+                "Count" -> false
+                else -> return Err([FieldError{path: "result_kind", reason: "unknown SQL result kind `{result_kind}`"}])
+            }
+            provider_identity: sql_dyn_text(fields, "provider_identity") !! return Err([err])
+            schema_identity: sql_dyn_text(fields, "schema_identity") !! return Err([err])
+            audit_value: sql_dyn_field(fields, "audit") ?? return Err([FieldError{path: "audit", reason: "missing SQL audit"}])
+            ^audit: SQLAudit?{None}
+            if audit_value == .Object(audit_fields) {
+                site: sql_dyn_text(audit_fields, "site") !! return Err([err])
+                reason: sql_dyn_text(audit_fields, "reason") !! return Err([err])
+                digest: sql_dyn_text(audit_fields, "package_digest") !! return Err([err])
+                audit = Val(SQLAudit{site: site, reason: reason, package_digest: digest})
+            } else if audit_value != .Null {
+                return Err([FieldError{path: "audit", reason: "a SQL audit is an object or null"}])
+            }
+            intent: if sql_dyn_field(fields, "intent_all_rows") == .Val(.Bool(flag)) { flag } else { return Err([FieldError{path: "intent_all_rows", reason: "missing SQL all-rows intent"}]) }
+            candidate: SQL{
+                class: class,
+                dialect_id: dialect_id,
+                text: text,
+                values: values,
+                effect_bits: effect_bits,
+                rows: rows,
+                provider_identity: provider_identity,
+                schema_identity: schema_identity,
+                audit: audit,
+                intent_all_rows: intent,
+            }
+            if sql_verify(candidate) == .Val(problem) { return Err([problem]) }
+            Ok(candidate)
         }
     }
 
-    /// The one audited escape for runtime-assembled SQL. Requires an `#Unsafe`
-    /// gate and a non-empty audit reason; produces a `Dynamic`-class `SQL`
-    /// whose reason and provenance seal survive transport.
-    raw: fn(text: String, reason: String) -> SQL DBError! {
-        trimmed: reason.trim()
-        if trimmed.len() == 0 {
-            return Err(db_error("SQL.raw requires a non-empty audit reason"))
+    /// The one audited gate for SQL text built at run time, allowed only
+    /// inside `#Unsafe("reason") { … }`. It makes a `Dynamic` statement,
+    /// which the statement checker reads again each time it runs; an
+    /// `UPDATE` or `DELETE` without its own `WHERE` runs only when
+    /// `omit_where` is true. `at` is the call site its audit records.
+    ///
+    /// ```jet
+    /// #Unsafe("a doc example builds SQL from a constant") {
+    ///     table: "notes"
+    ///     query: SQL.raw("SELECT count(*) FROM {table}")
+    ///     assert_eq(query.statement_class(), SQLClass.Dynamic)
+    /// }
+    /// ```
+    raw: fn(text: String, omit_where: Bool{false}, *, at: SourceLocation{#caller}) -> SQL {
+        checked: sql_text_facts(text)
+        SQL{
+            class: SQLClass.Dynamic,
+            dialect_id: SQL_DIALECT_ID,
+            text: text.copy(),
+            values: [DBValue]{},
+            effect_bits: if checked == .Val(facts) { facts.effect_bits } else { 0 },
+            rows: if checked == .Val(facts) { facts.rows } else { false },
+            provider_identity: SQL_PROVIDER_IDENTITY,
+            schema_identity: SQL_SCHEMA_IDENTITY,
+            audit: Val(SQLAudit{site: "{at.file}:{at.line}:{at.column}", reason: "", package_digest: ""}),
+            intent_all_rows: omit_where,
         }
-        Ok(sql_seal_new(text.copy(), [DBValue]{}, SQLClass.Dynamic, false, "", trimmed.copy()))
     }
 
+    /// The checked identifier `text`, as `SQLName.new` gives it.
+    ///
+    /// ```jet
+    /// name: SQL.ident("notes") !! panic("{err:Debug}")
+    /// name.quoted() // => "notes"
+    /// ```
     ident: fn(text: String) -> SQLName DBError! { SQLName.new(text)! }
 
+    /// The statement's text, each bound value a `?`.
+    ///
+    /// ```jet
+    /// title: "milk"
+    /// query: SQL{INSERT INTO notes (title) VALUES ({title})}
+    /// query.template() // => INSERT INTO notes (title) VALUES (?)
+    /// ```
     template: fn(self) -> String { self.text.copy() }
 
+    /// The values bound to the statement's `?`s, in order.
+    ///
+    /// ```jet
+    /// id: 7
+    /// query: SQL{SELECT title FROM notes WHERE id = {id}}
+    /// bound: query.params() == [DBValue]{DBValue.Int(7)}
+    /// bound // => true
+    /// ```
     params: fn(self) -> [DBValue] { self.values.copy() }
 
-    /// The inferred statement class (`Query`, `Mutation`, `Schema`, or `Dynamic`).
-    statement_class: fn(self) -> SQLClass { self.kind }
-
-    /// True when this statement carries an explicit purge-intent grant for an
-    /// unfiltered `DELETE` or `UPDATE`.
-    is_purge_granted: fn(self) -> Bool { self.purge_granted }
-
-    /// The recorded audit reason for an explicit purge-intent grant, if any.
-    purge_note: fn(self) -> String? {
-        if self.purge_granted { Val(self.purge_reason.copy()) } else { None }
-    }
-
-    /// The recorded audit reason for a `SQL.raw` statement, if any.
-    raw_gate_reason: fn(self) -> String? {
-        if self.raw_reason.len() > 0 { Val(self.raw_reason.copy()) } else { None }
-    }
-
-    /// The sealed statement identity recorded for transport verification.
-    statement_identity: fn(self) -> String { self.identity.copy() }
-
-    /// Marks explicit purge intent on a `DELETE`/`UPDATE` statement lacking a
-    /// `WHERE` clause, recording `reason` in the sealed SQL identity so the
-    /// exact omission grant survives transport.
-    allow_purge: fn(self, reason: String) -> SQL DBError! {
-        if sql_verify_integrity(self) == .Val(problem) {
-            return Err(db_error(problem))
-        }
-        trimmed: reason.trim()
-        if trimmed.len() == 0 {
-            return Err(db_error("allow_purge requires a non-empty reason"))
-        }
-        if self.kind != .Mutation && self.kind != .Dynamic {
-            return Err(db_error("allow_purge applies only to DELETE or UPDATE statements, not {self.kind}"))
-        }
-        Ok(sql_seal_new(self.text.copy(), self.values.copy(), self.kind, true, trimmed.copy(), self.raw_reason.copy()))
-    }
+    /// The statement class (`Query`, `Mutation`, `Schema`, or `Dynamic`).
+    ///
+    /// ```jet
+    /// query: SQL{SELECT 1}
+    /// query.statement_class() // => Query
+    /// ```
+    statement_class: fn(self) -> SQLClass { self.class }
 
     impl DSL {
         Hole: SQLHole,
         Slot: SQLSlot,
-        Shape: [String],
+        Shape: SQLShape,
 
+        /// The offset of the `}` that closes a `SQL{…}` literal whose text
+        /// starts at `start`, skipping quoted text and comments; None when it
+        /// never closes.
+        ///
+        /// ```jet
+        /// closed: SQL.scan_end("SELECT '}}' FROM t}} rest", 0)
+        /// open: SQL.scan_end("SELECT 1", 0)
+        /// closed == Val(17) // => true
+        /// open == None // => true
+        /// ```
         scan_end: fn(source: String, start: Int) -[]> Int? {
             sql_dsl_scan_end(source, start)
         }
 
-        parse: fn(raw: String) -[]> DSLParseResult<[String], SQLSlot> {
+        /// The build-time plan of a `SQL{…}` literal's text, or the errors
+        /// that refuse it.
+        ///
+        /// ```jet
+        /// accepted: (SQL.parse("SELECT 1")!).errors.len() == 0
+        /// refused: (SQL.parse("SELECT 1 FROM")!).errors.len() > 0
+        /// accepted // => true
+        /// refused // => true
+        /// ```
+        parse: fn(raw: String) -[]> DSLParseResult<SQLShape, SQLSlot> {
             split: DSLSpan.split_holes(raw, false, false, false, true)
             tokens: sql_dsl_tokens(raw, split.hole_spans)
-            codes: sql_syntax.sql_check_parts(split.parts) !! {
+            checked: sql_syntax.sql_check_parts(split.parts) !! {
                 off: DSLSpan.part_offset(split, err.part, err.offset)
                 raw_len: raw.count_bytes()
                 clamped: if off < 0 { 0 } else { if off > raw_len { raw_len } else { off } }
                 end_off: if clamped < raw_len { clamped + 1 } else { clamped }
+                why: if err.why != "" { err.why.copy() } else { err.reason.copy() }
+                fix: if err.fix != "" { err.fix.copy() } else { "fix the SQL syntax inside `SQL{{...}}`" }
                 return DSLParseResult{
-                    shape: [String]?{None},
+                    shape: SQLShape?{None},
                     holes: [DSLHoleSpec<SQLSlot>]{},
                     tokens: tokens,
-                    errors: [DSLError]{DSLError{span: DSLSpan{start: clamped, end: end_off}, message: err.reason.copy(), why: err.reason.copy(), fix: "fix the SQL syntax inside `SQL{{...}}`"}},
+                    errors: [DSLError]{DSLError{span: DSLSpan{start: clamped, end: end_off}, message: err.reason.copy(), why: why, fix: fix}},
                 }
             }
+            codes: checked.slots
             ^holes: [DSLHoleSpec<SQLSlot>]{}
             loop (idx, hspan) in split.hole_spans {
                 slot: if idx < codes.len() { sql_slot_from_code(codes[idx]) } else { SQLSlot.Operand }
                 holes.push(DSLHoleSpec{span: hspan, slot: slot})
             }
-            DSLParseResult{shape: Val(split.parts), holes: holes, tokens: tokens, errors: [DSLError]{}}
+            facts: checked.facts
+            shape: SQLShape{parts: split.parts.copy(), class: sql_class_from_code(facts.class), rows: facts.rows, effect_bits: facts.effect_bits}
+            DSLParseResult{shape: Val(shape), holes: holes, tokens: tokens, errors: [DSLError]{}}
         }
 
+        /// None when a hole of type `hole` may sit in `slot`, else why not.
+        ///
+        /// ```jet
+        /// name: SQL.accepts(SQLSlot.Name, SQLName.reflect().identity)
+        /// quoted: SQL.accepts(SQLSlot.InString, SQLName.reflect().identity)
+        /// name == None // => true
+        /// quoted != None // => true
+        /// ```
         accepts: fn(slot: SQLSlot, hole: Type) -[]> String? {
             if slot == {
                 .InString -> Val("a hole cannot sit inside a SQL string literal; drop the quotes and write `{{value}}` so it binds as a parameter")
@@ -793,9 +1387,14 @@ SQL: struct {
             }
         }
 
-        // A SQLName splices as a double-quoted identifier; a DBValue binds as-is;
-        // Int, Float, Bool and `[U8]` bind as their own variant; anything else
-        // binds its display text.
+        /// A SQLName splices as a double-quoted identifier; a DBValue binds as-is;
+        /// Int, Float, Bool and `[U8]` bind as their own variant; anything else
+        /// binds its display text.
+        ///
+        /// ```jet
+        /// hole: SQL.encode_hole(42, SQLSlot.Operand)
+        /// hole == SQLHole.Value(DBValue.Int(42)) // => true
+        /// ```
         encode_hole: fn<T: Display>(value: T, _slot: SQLSlot) -[]> SQLHole {
             if T == {
                 SQLName -> SQLHole.Name(value.copy())
@@ -808,8 +1407,28 @@ SQL: struct {
             }
         }
 
-        build: fn(shape: [String], holes: [SQLHole]) -[]> SQL { __sql_build(shape, holes) }
+        /// The statement a checked literal's plan makes with its holes
+        /// between its pieces.
+        ///
+        /// ```jet
+        /// #Unsafe("a doc example fills a plan by hand") {
+        ///     shape: (SQL.parse("SELECT 1")!).shape ?? panic("the statement checks")
+        ///     query: SQL.build(shape, [SQLHole]{})
+        ///     assert_eq(query.template(), "SELECT 1")
+        /// }
+        /// ```
+        build: fn(shape: SQLShape, holes: [SQLHole]) -[]> SQL { __sql_build(shape, holes) }
     }
+}
+
+/// The checked form of a `SQL{…}` literal that `parse` hands `build`: the
+/// text around its holes and the facts the statement checker read from it,
+/// so a literal is checked once, when it is compiled.
+SQLShape: struct {
+    priv parts: [String],
+    priv class: SQLClass,
+    priv rows: Bool,
+    priv effect_bits: Int,
 }
 
 priv sql_dsl_scan_end: fn(source: String, start: Int) -[]> Int? {
@@ -829,35 +1448,38 @@ priv sql_dsl_scan_end: fn(source: String, start: Int) -[]> Int? {
             if i + 1 < n { i += 2 }
             skip
         }
-        if b == 39 {
-            i += 1
-            loop i < n {
-                if (Int{bytes[i]}) == 39 {
-                    if i + 1 < n && (Int{bytes[i + 1]}) == 39 {
-                        i += 2
-                        skip
+        if b == {
+            39 -> {
+                i += 1
+                loop i < n {
+                    if (Int{bytes[i]}) == 39 {
+                        if i + 1 < n && (Int{bytes[i + 1]}) == 39 {
+                            i += 2
+                            skip
+                        }
+                        i += 1
+                        break
                     }
                     i += 1
-                    break
                 }
-                i += 1
+                skip
             }
-            skip
-        }
-        if b == 34 {
-            i += 1
-            loop i < n {
-                if (Int{bytes[i]}) == 34 {
-                    if i + 1 < n && (Int{bytes[i + 1]}) == 34 {
-                        i += 2
-                        skip
+            34 -> {
+                i += 1
+                loop i < n {
+                    if (Int{bytes[i]}) == 34 {
+                        if i + 1 < n && (Int{bytes[i + 1]}) == 34 {
+                            i += 2
+                            skip
+                        }
+                        i += 1
+                        break
                     }
                     i += 1
-                    break
                 }
-                i += 1
+                skip
             }
-            skip
+            else -> {}
         }
         if b == 123 { depth += 1
         } else if b == 125 {
@@ -961,7 +1583,8 @@ priv sql_dsl_tokens: fn(raw: String, holes: [DSLSpan]) -[]> [DSLToken] {
     tokens
 }
 
-priv __sql_build: fn(literals: [String], holes: [SQLHole]) -> SQL {
+priv __sql_build: fn(shape: SQLShape, holes: [SQLHole]) -> SQL {
+    literals: shape.parts
     if literals.len() != holes.len() + 1 {
         panic("typed SQL literal pieces do not match its holes")
     }
@@ -977,28 +1600,7 @@ priv __sql_build: fn(literals: [String], holes: [SQLHole]) -> SQL {
         }
         pieces.push(literals[index + 1].copy())
     }
-    text: pieces.join("")
-    kind: sql_class_from_code(sql_syntax.sql_classify_text(text))
-    purge: sql_syntax.sql_has_purge_comment(text)
-    purge_note: if purge { "@purge" } else { "" }
-    sql_seal_new(text, values, kind, purge, purge_note, "")
-}
-
-priv __sql_literal: fn(literals: [String], values: [DBValue]) -> SQL {
-    if literals.len() != values.len() + 1 {
-        panic("typed SQL literal pieces do not match its holes")
-    }
-    ^text: literals[0].copy()
-    loop index in 0..<values.len() { text = "{text}?{literals[index + 1]}" }
-    kind: sql_class_from_code(sql_syntax.sql_classify_text(text))
-    purge: sql_syntax.sql_has_purge_comment(text)
-    purge_note: if purge { "@purge" } else { "" }
-    sql_seal_new(text, values.copy(), kind, purge, purge_note, "")
-}
-
-priv sql_raw: fn(text: String) -> SQL {
-    kind: sql_class_from_code(sql_syntax.sql_classify_text(text))
-    sql_seal_new(text.copy(), [DBValue]{}, kind, true, "internal", "")
+    sql_checked(pieces.join(""), values, shape.class, shape.rows, shape.effect_bits)
 }
 
 // Row policies: a table plus either `true` (allow all) or `owner == user`.
@@ -1016,6 +1618,14 @@ priv policy_predicate: fn(row_policy: RowPolicy) -> String {
     if row_policy.owner { "owner = ?" } else { "true" }
 }
 
+/// The row policy of `table` that `expression` writes: `true` lets every row
+/// through, and `owner == user` only the rows the scope's user owns.
+///
+/// ```jet
+/// owned: policy("tasks", "owner == user") !! panic("{err:Debug}")
+/// policy_show(owned) // => RowPolicy(table=tasks, expr=owner == user)
+/// policy("tasks", "owner != user") == .Err(_) // => true
+/// ```
 policy: fn(table: String, expression: String) -[DB.Read]> RowPolicy DBError! {
     name: table.trim()
     expr: expression.trim()
@@ -1032,15 +1642,37 @@ policy: fn(table: String, expression: String) -[DB.Read]> RowPolicy DBError! {
     Err(db_error("unsupported row policy expression `{expr}`; supported forms are `true` and `owner == user`"))
 }
 
+/// The policy in one line: its table and expression.
+///
+/// ```jet
+/// everyone: policy("notes", "true") !! panic("{err:Debug}")
+/// policy_show(everyone) // => RowPolicy(table=notes, expr=true)
+/// ```
 policy_show: fn(row_policy: RowPolicy) -> String {
     "RowPolicy(table={row_policy.table}, expr={policy_expression(row_policy)})"
 }
 
+/// Whether the policy lets `user` reach a row that `owner` owns.
+///
+/// ```jet
+/// owned: policy("tasks", "owner == user") !! panic("{err:Debug}")
+/// policy_allows(owned, user: "ann", owner: "ann") // => true
+/// policy_allows(owned, user: "bo", owner: "ann") // => false
+/// ```
 policy_allows: fn(row_policy: RowPolicy, *, user: String, owner: String) -> Bool {
     if !row_policy.owner { return true }
     user == owner
 }
 
+/// The scope's policy in one line: its table, user, expression and the SQL
+/// condition it adds.
+///
+/// ```jet
+/// owned: policy("tasks", "owner == user") !! panic("{err:Debug}")
+/// store: open_memory()
+/// scope: store.with_policy(owned, "ann")
+/// policy_audit(scope) // => DBPolicy(table=tasks, user=ann, expr=owner == user, predicate=owner = ?)
+/// ```
 policy_audit: fn(scope: DBScope) -[DB.Read]> String {
     "DBPolicy(table={scope.policy.table}, user={scope.user}, expr={policy_expression(scope.policy)}, predicate={policy_predicate(scope.policy)})"
 }
@@ -1237,24 +1869,25 @@ priv sql_simple_target: fn(raw: [U8], tokens: [SQLToken], kind: String) -> Bool 
     if target < 0 { return false }
     target_end: tokens[target].end
     first: target + 1
-    if kind == "select" || kind == "delete" {
-        ^clause: raw.len()
-        loop index in first..<tokens.len() {
-            if sql_clause_word(tokens[index].word, true) {
-                clause = tokens[index].start
-                break
+    if kind == {
+        "select" | "delete" -> {
+            ^clause: raw.len()
+            loop index in first..<tokens.len() {
+                if sql_clause_word(tokens[index].word, true) {
+                    clause = tokens[index].start
+                    break
+                }
             }
+            return sql_blank(raw, target_end, clause)
         }
-        return sql_blank(raw, target_end, clause)
-    }
-    if kind == "update" {
-        loop index in first..<tokens.len() {
-            if tokens[index].word == "set" { return sql_blank(raw, target_end, tokens[index].start) }
+        "update" -> {
+            loop index in first..<tokens.len() {
+                if tokens[index].word == "set" { return sql_blank(raw, target_end, tokens[index].start) }
+            }
+            return false
         }
-        return false
-    }
-    if kind == "insert" {
-        return sql_count(tokens, "values") == 1 && sql_count(tokens, "select") == 0
+        "insert" -> return sql_count(tokens, "values") == 1 && sql_count(tokens, "select") == 0
+        else -> {}
     }
     false
 }
@@ -1324,9 +1957,9 @@ priv sql_placeholders: fn(raw: [U8], end: Int) -> Int {
     ^at: 0
     loop at < end {
         byte: Int{raw[at]}
-        if {
-            byte == 39 || byte == 34 || byte == 96 -> { at = sql_skip_quoted(raw, at, byte, end) }
-            byte == 91 -> {
+        if byte == {
+            39 | 34 | 96 -> { at = sql_skip_quoted(raw, at, byte, end) }
+            91 -> {
                 at += 1
                 loop at < end && (Int{raw[at]}) != 93 { at += 1 }
                 if at < end { at += 1 }
@@ -1414,7 +2047,7 @@ priv policy_apply: fn(sql: SQL, row_policy: RowPolicy, user: String, allow_schem
         }
         ^values: sql.values.copy()
         values[shape.owner] = DBValue.Text(user.copy())
-        return Ok(sql_seal_new(sql.text.copy(), values, sql.kind, sql.purge_granted, sql.purge_reason.copy(), sql.raw_reason.copy()))
+        return Ok(sql_rewritten(sql, sql.text.copy(), values))
     }
     if kind == "update" && sql_update_mutates_owner(tokens) {
         return Err(db_error("owner policy does not allow changing the owner column"))
@@ -1442,11 +2075,11 @@ priv policy_apply: fn(sql: SQL, row_policy: RowPolicy, user: String, allow_schem
         if condition.len() == 0 {
             return Err(db_error("policy-scoped SQL has an empty WHERE clause"))
         }
-        return Ok(sql_seal_new("{bytes_text(raw, 0, tokens[where_index].start)}WHERE ({condition}) AND owner = ?{suffix}", values, sql.kind, sql.purge_granted, sql.purge_reason.copy(), sql.raw_reason.copy()))
+        return Ok(sql_rewritten(sql, "{bytes_text(raw, 0, tokens[where_index].start)}WHERE ({condition}) AND owner = ?{suffix}", values))
     }
     ^head_end: insertion
     loop head_end > 0 && sql_space(Int{raw[head_end - 1]}) { head_end -= 1 }
-    Ok(sql_seal_new("{bytes_text(raw, 0, head_end)} WHERE owner = ?{suffix}", values, sql.kind, sql.purge_granted, sql.purge_reason.copy(), sql.raw_reason.copy()))
+    Ok(sql_rewritten(sql, "{bytes_text(raw, 0, head_end)} WHERE owner = ?{suffix}", values))
 }
 
 // ---- connections and scopes ----------------------------------------------
@@ -1576,22 +2209,58 @@ priv db_live_wrote: fn(driver: ^DBDriver, table: String, rows: [String]?) {
 Store: struct {
     priv state: Shared<DBState>,
 
+    /// The scope that reads and writes this store as `user`, under `row_policy`.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// owned: policy("tasks", "owner == user") !! panic("{err:Debug}")
+    /// ann: store.with_policy(owned, "ann")
+    /// _: migrate(ann, "tasks-v1", [SQL]{SQL{CREATE TABLE tasks (owner TEXT, title TEXT)}}) !! panic("{err:Debug}")
+    /// _: store.execute(SQL{INSERT INTO tasks (owner, title) VALUES ('ann', 'one'), ('bo', 'two')}) !! panic("{err:Debug}")
+    /// rows: ann.query(SQL{SELECT title FROM tasks}) !! panic("{err:Debug}")
+    /// rows.len() // => 1
+    /// ```
     with_policy: fn(self, row_policy: RowPolicy, user: String) -[DB.Read]> DBScope {
         DBScope{state: self.state.copy(), policy: RowPolicy{table: row_policy.table.copy(), owner: row_policy.owner}, user: user.copy()}
     }
 
-    // The scope over every row: no row policy narrows what it reads or
-    // writes, so a helper written for a `DBScope` serves a script's
-    // connection as well as a server's policy scope.
+    /// The scope over every row: no row policy narrows what it reads or
+    /// writes, so a helper written for a `DBScope` serves a script's
+    /// connection as well as a server's policy scope.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// everything: store.all_rows()
+    /// _: migrate(everything, "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+    /// _: everything.execute(SQL{INSERT INTO notes (body) VALUES ('milk')}) !! panic("{err:Debug}")
+    /// rows: everything.query(SQL{SELECT body FROM notes}) !! panic("{err:Debug}")
+    /// rows.len() // => 1
+    /// ```
     all_rows: fn(self) -> DBScope {
         DBScope{state: self.state.copy(), policy: RowPolicy{table: "", owner: false}, user: ""}
     }
 
+    /// Closes the connection; whether it was open.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// closed: store.close()
+    /// text: "{store}"
+    /// closed // => true
+    /// text.ends_with("closed)") // => true
+    /// ```
     close: fn(self) -[DB.Read, State.Replace]> Bool { db_shutdown(self.state) }
 
-    // How many statements the connection has run: each read and write, a row
-    // policy's included, and the catalog reads that come with them, but no
-    // begin, commit or rollback. Two counts around a call give its cost.
+    /// How many statements the connection has run: each read and write, a row
+    /// policy's included, and the catalog reads that come with them, but no
+    /// begin, commit or rollback. Two counts around a call give its cost.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// before: store.statements()
+    /// _: store.query(SQL{SELECT 1}) !! panic("{err:Debug}")
+    /// store.statements() > before // => true
+    /// ```
     statements: fn(self) -> Int {
         guard: self.state.guard_read()
         guard.value.driver.statements
@@ -1616,19 +2285,21 @@ Store: struct {
         }
     }
 
-    // The typed table `name`: rows of type `T`, each found by the key that
-    // the pure function `key` computes from it. It has no row policy until
-    // `guard` gives it one. With `search`, the table keeps a search index:
-    // the words of the text `search` gives for each row, which
-    // `Table.search` looks words up in.
+    /// The typed table `name`: rows of type `T`, each found by the key that
+    /// the pure function `key` computes from it. It has no row policy until
+    /// `guard` gives it one. With `search`, the table keeps a search index:
+    /// the words of the text `search` gives for each row, which
+    /// `Table.search` looks words up in.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// uploads: store.table("uploads", key: fn(row: app.Upload) { row.name.copy() })
+    /// _: uploads.put(app.Upload{name: "a.png", bytes: 2048}) !! panic("{err:Debug}")
+    /// found: uploads.get("a.png") !! panic("{err:Debug}")
+    /// (found ?? panic("a.png is stored")).bytes // => 2048
+    /// ```
     table: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(self, name: String, key: ^^fn(T) -[]> K, search: ^^(fn(T) -[]> String)?{None}) -> Table<K, T> {
         Table<K, T>{state: self.state.copy(), name: name.copy(), key_of: key.move(), search_of: search.move(), policy: None, policy_join: None}
-    }
-
-    // Runs a Schema-class SQL statement (`CREATE`, `ALTER`, `DROP`, etc.)
-    // under the `DB.Schema` authority leaf (enforced by Sema).
-    execute_schema: fn(self, sql: SQL) -> Int DBError! {
-        scope_execute_schema(self.all_rows(), sql)!
     }
 
     // An opened connection queries directly, meaning every row: `query`
@@ -1636,23 +2307,62 @@ Store: struct {
     // `begin` opens a transaction; the `DBTransaction` it returns has to be
     // committed or rolled back.
     impl Driver {
-        query: fn(self, sql: SQL) -[DB.Read, State]> [[String:DBValue]] DBError! {
+        /// The rows `sql` reads, every row of the store.
+        ///
+        /// ```jet
+        /// store: open_memory()
+        /// rows: store.query(SQL{SELECT 1 + 1 AS two}) !! panic("{err:Debug}")
+        /// (row_int(rows[0], "two") !! 0) // => 2
+        /// ```
+        #[Recorded, SQLRoute] query: fn(self, sql: SQL) -[DB.Read, State]> [[String:DBValue]] DBError! {
             scope_query(self.all_rows(), sql, false)!
         }
 
-        query_one: fn(self, sql: SQL) -[DB.Read, State]> [String:DBValue]? DBError! {
+        /// The first row `sql` reads, or None.
+        ///
+        /// ```jet
+        /// store: open_memory()
+        /// row: store.query_one(SQL{SELECT 'jet' AS name}) !! panic("{err:Debug}")
+        /// (row_text(row ?? panic("one row"), "name") !! "") // => jet
+        /// ```
+        #[Recorded, SQLRoute] query_one: fn(self, sql: SQL) -[DB.Read, State]> [String:DBValue]? DBError! {
             scope_query_one(self.all_rows(), sql)!
         }
 
-        execute: fn(self, sql: SQL) -[DB.Replace, State]> Int DBError! {
+        /// Runs the write `sql` and answers how many rows it changed.
+        ///
+        /// ```jet
+        /// store: open_memory()
+        /// _: migrate(store.all_rows(), "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+        /// changed: store.execute(SQL{INSERT INTO notes (body) VALUES ('milk'), ('eggs')}) !! panic("{err:Debug}")
+        /// changed // => 2
+        /// ```
+        #SQLRoute execute: fn(self, sql: SQL) -[DB.Replace, State]> Int DBError! {
             scope_execute(self.all_rows(), sql, false)!
         }
 
+        /// Opens a transaction, which has to be committed or rolled back.
+        ///
+        /// ```jet
+        /// store: open_memory()
+        /// _: migrate(store.all_rows(), "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+        /// tx: store.begin() !! panic("{err:Debug}")
+        /// _: store.execute(SQL{INSERT INTO notes (body) VALUES ('milk')}) !! panic("{err:Debug}")
+        /// tx.rollback() !! panic("{err:Debug}")
+        /// rows: store.query(SQL{SELECT body FROM notes}) !! panic("{err:Debug}")
+        /// rows.len() // => 0
+        /// ```
         begin: fn(self) -[DB, State]> DBTransaction DBError! { db_begin(self.state, false)! }
     }
 
     // One line: where the database lives and whether it is still open.
     impl Display {
+        /// ```jet
+        /// store: open_memory()
+        /// text: "{store}"
+        /// text.starts_with("Store(:memory:") // => true
+        /// text.ends_with("open)") // => true
+        /// ```
         display: fn(self) -> String {
             guard: self.state.guard_edit()
             status: if driver_closed(guard.value.driver) { "closed" } else { "open" }
@@ -1666,13 +2376,22 @@ DBScope: struct {
     priv policy: RowPolicy,
     priv user: String,
 
-    // A live binding over one policy-checked SELECT. `app.state` reads
-    // it; each re-run applies this scope's policy again, and a write to the
-    // table it reads (or a rollback of one) re-runs it on the next read. The
-    // user, the policy-applied SQL and its values identify the binding.
-    live: fn(self, sql: SQL) -[DB.Read, State]> Live<[[String:DBValue]], DBError> DBError! {
-        if sql_verify_integrity(sql) == .Val(problem) { return Err(db_error(problem)) }
-        if sql.kind != .Query && sql.kind != .Dynamic {
+    /// A live binding over one policy-checked SELECT. `app.state` reads
+    /// it; each re-run applies this scope's policy again, and a write to the
+    /// table it reads (or a rollback of one) re-runs it on the next read. The
+    /// user, the policy-applied SQL and its values identify the binding.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// scope: store.all_rows()
+    /// _: migrate(scope, "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+    /// rows: scope.live(SQL{SELECT body FROM notes}) !! panic("{err:Debug}")
+    /// loaded: app.state(rows) == .Loaded(_)
+    /// loaded // => true
+    /// ```
+    #[Recorded, SQLRoute] live: fn(self, sql: SQL) -[DB.Read, State]> Live<[[String:DBValue]], DBError> DBError! {
+        facts: sql_run_facts(sql) !! return Err(err)
+        if facts.class != .Query {
             return Err(db_error("a live query must be one SELECT"))
         }
         scoped: policy_apply(sql, self.policy, self.user, false) !! return Err(err)
@@ -1687,25 +2406,66 @@ DBScope: struct {
         Ok(app.__live_bind<[[String:DBValue]], DBError>(live_source(sql_table(scoped) ?? ""), key, fn() { scope_query(scope, query, false)! }))
     }
 
-    // Runs a Schema-class SQL statement under the `DB.Schema` authority leaf.
-    execute_schema: fn(self, sql: SQL) -> Int DBError! {
-        scope_execute_schema(self, sql)!
-    }
-
+    /// Closes the scope's connection; whether it was open.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// scope: store.all_rows()
+    /// scope.close() // => true
+    /// ```
     close: fn(self) -[DB.Read, State.Replace]> Bool { db_shutdown(self.state) }
 
     // A policy scope is the typed-SQL driver a generic `<T: Driver>` takes.
     impl Driver {
-        query: fn(self, sql: SQL) -[DB.Read, State]> [[String:DBValue]] DBError! {
+        /// The rows `sql` reads that the scope's policy lets its user see.
+        ///
+        /// ```jet
+        /// store: open_memory()
+        /// scope: store.all_rows()
+        /// rows: scope.query(SQL{SELECT 'jet' AS name}) !! panic("{err:Debug}")
+        /// rows.len() // => 1
+        /// ```
+        #[Recorded, SQLRoute] query: fn(self, sql: SQL) -[DB.Read, State]> [[String:DBValue]] DBError! {
             scope_query(self, sql, false)!
         }
 
-        query_one: fn(self, sql: SQL) -[DB.Read, State]> [String:DBValue]? DBError! {
+        /// The first row `sql` reads that the scope's policy lets its user
+        /// see, or None.
+        ///
+        /// ```jet
+        /// store: open_memory()
+        /// scope: store.all_rows()
+        /// row: scope.query_one(SQL{SELECT 2 AS n}) !! panic("{err:Debug}")
+        /// (row_int(row ?? panic("one row"), "n") !! 0) // => 2
+        /// ```
+        #[Recorded, SQLRoute] query_one: fn(self, sql: SQL) -[DB.Read, State]> [String:DBValue]? DBError! {
             scope_query_one(self, sql)!
         }
 
-        execute: fn(self, sql: SQL) -[DB.Replace, State]> Int DBError! { scope_execute(self, sql, false)! }
+        /// Runs the write `sql` under the scope's policy and answers how many
+        /// rows it changed.
+        ///
+        /// ```jet
+        /// store: open_memory()
+        /// scope: store.all_rows()
+        /// _: migrate(scope, "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+        /// changed: scope.execute(SQL{INSERT INTO notes (body) VALUES ('milk')}) !! panic("{err:Debug}")
+        /// changed // => 1
+        /// ```
+        #SQLRoute execute: fn(self, sql: SQL) -[DB.Replace, State]> Int DBError! { scope_execute(self, sql, false)! }
 
+        /// Opens a transaction on the scope's connection.
+        ///
+        /// ```jet
+        /// store: open_memory()
+        /// scope: store.all_rows()
+        /// _: migrate(scope, "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+        /// tx: scope.begin() !! panic("{err:Debug}")
+        /// _: scope.execute(SQL{INSERT INTO notes (body) VALUES ('milk')}) !! panic("{err:Debug}")
+        /// tx.commit() !! panic("{err:Debug}")
+        /// rows: scope.query(SQL{SELECT body FROM notes}) !! panic("{err:Debug}")
+        /// rows.len() // => 1
+        /// ```
         begin: fn(self) -[DB, State]> DBTransaction DBError! { db_begin(self.state, false)! }
     }
 }
@@ -1720,8 +2480,31 @@ DBScope: struct {
     priv state: Shared<DBState>,
     priv number: Int,
 
+    /// Ends the transaction keeping its writes; a commit that fails is
+    /// rolled back.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// _: migrate(store.all_rows(), "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+    /// tx: store.begin() !! panic("{err:Debug}")
+    /// _: store.execute(SQL{INSERT INTO notes (body) VALUES ('milk')}) !! panic("{err:Debug}")
+    /// tx.commit() !! panic("{err:Debug}")
+    /// rows: store.query(SQL{SELECT body FROM notes}) !! panic("{err:Debug}")
+    /// rows.len() // => 1
+    /// ```
     commit: fn(^^self) -[DB, State]> DBError! { db_commit(self.state)! }
 
+    /// Ends the transaction dropping its writes.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// _: migrate(store.all_rows(), "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+    /// tx: store.begin() !! panic("{err:Debug}")
+    /// _: store.execute(SQL{INSERT INTO notes (body) VALUES ('milk')}) !! panic("{err:Debug}")
+    /// tx.rollback() !! panic("{err:Debug}")
+    /// rows: store.query(SQL{SELECT body FROM notes}) !! panic("{err:Debug}")
+    /// rows.len() // => 0
+    /// ```
     rollback: fn(^^self) -[DB, State]> DBError! { db_rollback(self.state)! }
 
     priv commit_schema: fn(^^self) DBError! { db_commit(self.state)! }
@@ -1729,6 +2512,17 @@ DBScope: struct {
     priv rollback_schema: fn(^^self) DBError! { db_rollback(self.state)! }
 
     impl Close {
+        /// Rolls back a transaction still open when it is dropped.
+        ///
+        /// ```jet
+        /// store: open_memory()
+        /// _: migrate(store.all_rows(), "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+        /// tx: store.begin() !! panic("{err:Debug}")
+        /// _: store.execute(SQL{INSERT INTO notes (body) VALUES ('milk')}) !! panic("{err:Debug}")
+        /// tx.close()
+        /// rows: store.query(SQL{SELECT body FROM notes}) !! panic("{err:Debug}")
+        /// rows.len() // => 0
+        /// ```
         close: fn(^^self) {
             if !db_open_is(self.state, self.number) {
                 return
@@ -1831,7 +2625,7 @@ priv WhereSQL: struct {
             if rule.value == .Val(.Text(source)) {
                 if predicate.sql_where(predicate.lift(source, "", None), TABLE_ROW_COLUMN) == {
                     .Ok(_) -> {}
-                    .Err(failure) -> reject(PredicateNotSQL{leaf: failure.leaf, reason: failure.reason}, at: rule)
+                    .Err(failure) -> reject(PredicateNotSQL{leaf: failure.leaf.copy(), reason: failure.reason.copy()}, at: rule)
                 }
             }
         }
@@ -1863,9 +2657,22 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
     priv policy: (fn(T, Op, Who, Store) -[DB.Read, State]> Bool DBError!)?,
     priv policy_join: TablePolicyJoin?,
 
-    // This table judged by the row policy `policy`, in place of any it had.
-    // A policy reads tables, and every table read reaches `State` (the
-    // store's own cell), so the policy's row allows it.
+    /// This table judged by the row policy `policy`, in place of any it had.
+    /// A policy reads tables, and every table read reaches `State` (the
+    /// store's own cell), so the policy's row allows it.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// uploads: store.table("uploads", key: fn(row: app.Upload) { row.name.copy() })
+    /// read_only: fn(_row: app.Upload, op: Op, _who: Who, _store: Store) -[DB.Read, State]> Bool DBError! { Ok(op == Op.Read) }
+    /// guarded: uploads.guard(read_only)
+    /// refused: if guarded.put(app.Upload{name: "a.png", bytes: 2048}) == {
+    ///     .Err(.Denied) -> true
+    ///     .Err(_) -> false
+    ///     .Ok(_) -> false
+    /// }
+    /// refused // => true
+    /// ```
     guard: fn(self, check: ^^fn(T, Op, Who, Store) -[DB.Read, State]> Bool DBError!) -> Table<K, T> {
         Table<K, T>{state: self.state.copy(), name: self.name.copy(), key_of: self.key_of.copy(), search_of: self.search_of.copy(), policy: Val(check.move()), policy_join: None}
     }
@@ -1882,8 +2689,18 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
         Table<K, T>{state: self.state.copy(), name: self.name.copy(), key_of: self.key_of.copy(), search_of: self.search_of.copy(), policy: self.policy.copy(), policy_join: self.policy_join.copy()}
     }
 
-    // The row whose key is `key`, or None, also when the policy refuses to
-    // let the caller read it.
+    /// The row whose key is `key`, or None, also when the policy refuses to
+    /// let the caller read it.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// uploads: store.table("uploads", key: fn(row: app.Upload) { row.name.copy() })
+    /// _: uploads.put(app.Upload{name: "a.png", bytes: 2048}) !! panic("{err:Debug}")
+    /// found: uploads.get("a.png") !! panic("{err:Debug}")
+    /// missing: uploads.get("b.png") !! panic("{err:Debug}")
+    /// (found ?? panic("a.png is stored")).bytes // => 2048
+    /// missing == None // => true
+    /// ```
     get: fn(self, key: K) -[DB.Read, State]> T? DBError! {
         cells: table_cells(self.name, key.encode()) !! return Err(err)
         if table_stored<K, T>(self, cells) == {
@@ -1897,12 +2714,22 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
         Ok(None)
     }
 
-    // The rows under `keys` that the caller may read, in key order, each
-    // once; a key no row holds, or whose row the policy refuses, gives none.
-    // It is how a list loads the rows it refers to, such as the profiles of
-    // a project's members: one read for up to TABLE_KEYS_PER_READ keys, not
-    // one per key. The row policy judges each row as `get` judges one, and
-    // reads a key it looks up once for all of them.
+    /// The rows under `keys` that the caller may read, in key order, each
+    /// once; a key no row holds, or whose row the policy refuses, gives none.
+    /// It is how a list loads the rows it refers to, such as the profiles of
+    /// a project's members: one read for up to TABLE_KEYS_PER_READ keys, not
+    /// one per key. The row policy judges each row as `get` judges one, and
+    /// reads a key it looks up once for all of them.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// uploads: store.table("uploads", key: fn(row: app.Upload) { row.name.copy() })
+    /// _: uploads.put(app.Upload{name: "a.png", bytes: 2048}) !! panic("{err:Debug}")
+    /// _: uploads.put(app.Upload{name: "b.png", bytes: 512}) !! panic("{err:Debug}")
+    /// found: uploads.get_many([String]{"b.png", "a.png", "c.png", "a.png"}) !! panic("{err:Debug}")
+    /// found.len() // => 2
+    /// found[0].name // => a.png
+    /// ```
     get_many: fn(self, keys: [K]) -[DB.Read, State]> [T] DBError! {
         ^sorted: keys.copy()
         sorted.sort_by(fn(left: K, right: K) { left <=> right })
@@ -1930,10 +2757,22 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
         table_readable<K, T>(self, stored, table_who())!
     }
 
-    // Adds `row`, whose key no row may hold yet. A taken key is `Exists`
-    // when the caller may read the row that holds it, and `Denied` when it
-    // may not, as a refused write is, so a key a client chose (such as an
-    // `app.new_id()`) tells it nothing of a row it can't see.
+    /// Adds `row`, whose key no row may hold yet. A taken key is `Exists`
+    /// when the caller may read the row that holds it, and `Denied` when it
+    /// may not, as a refused write is, so a key a client chose (such as an
+    /// `app.new_id()`) tells it nothing of a row it can't see.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// uploads: store.table("uploads", key: fn(row: app.Upload) { row.name.copy() })
+    /// _: uploads.add(app.Upload{name: "a.png", bytes: 2048}) !! panic("{err:Debug}")
+    /// again: if uploads.add(app.Upload{name: "a.png", bytes: 1}) == {
+    ///     .Err(.Exists) -> true
+    ///     .Err(_) -> false
+    ///     .Ok(_) -> false
+    /// }
+    /// again // => true
+    /// ```
     add: fn(self, row: T) -[DB.Read, DB.Add, State]> T DBError! {
         allowed: table_allows<K, T>(self, row.copy(), Op.Insert) !! return Err(err)
         if !allowed { return Err(DBError.Denied) }
@@ -1951,7 +2790,16 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
         table_write<K, T>(self, row, false)!
     }
 
-    // Adds `row`, or replaces the row that holds its key.
+    /// Adds `row`, or replaces the row that holds its key.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// uploads: store.table("uploads", key: fn(row: app.Upload) { row.name.copy() })
+    /// _: uploads.put(app.Upload{name: "a.png", bytes: 2048}) !! panic("{err:Debug}")
+    /// _: uploads.put(app.Upload{name: "a.png", bytes: 4096}) !! panic("{err:Debug}")
+    /// found: uploads.get("a.png") !! panic("{err:Debug}")
+    /// (found ?? panic("a.png is stored")).bytes // => 4096
+    /// ```
     put: fn(self, row: T) -[DB.Read, DB.Replace, State]> T DBError! {
         if self.policy == .Val(_) {
             cells: table_cells(self.name, self.key_of(row.copy()).encode()) !! return Err(err)
@@ -1971,7 +2819,16 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
         table_write<K, T>(self, row, true)!
     }
 
-    // Removes the row whose key is `key`, if there is one.
+    /// Removes the row whose key is `key`, if there is one.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// uploads: store.table("uploads", key: fn(row: app.Upload) { row.name.copy() })
+    /// _: uploads.put(app.Upload{name: "a.png", bytes: 2048}) !! panic("{err:Debug}")
+    /// uploads.delete("a.png") !! panic("{err:Debug}")
+    /// gone: uploads.get("a.png") !! panic("{err:Debug}")
+    /// gone == None // => true
+    /// ```
     delete: fn(self, key: K) -[DB.Read, DB.Replace, State]> DBError! {
         cells: table_cells(self.name, key.encode()) !! return Err(err)
         if self.policy == .Val(_) {
@@ -2001,11 +2858,22 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
         Ok()
     }
 
-    // Every row the caller may read, in key order, as a data query. The
-    // query is read as it is collected, judged by the row policy as the
-    // caller this task acts for now, in key order too. A filter the compiler
-    // writes as SQL over the field columns (`__query_filter`) narrows what the
-    // read selects, and a live binding's read set to the rows it holds for.
+    /// Every row the caller may read, in key order, as a data query. The
+    /// query is read as it is collected, judged by the row policy as the
+    /// caller this task acts for now, in key order too. A filter the compiler
+    /// writes as SQL over the field columns (`__query_filter`) narrows what the
+    /// read selects, and a live binding's read set to the rows it holds for.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// uploads: store.table("uploads", key: fn(row: app.Upload) { row.name.copy() })
+    /// _: uploads.put(app.Upload{name: "b.png", bytes: 512}) !! panic("{err:Debug}")
+    /// _: uploads.put(app.Upload{name: "a.png", bytes: 2048}) !! panic("{err:Debug}")
+    /// every: uploads.query() !! panic("{err:Debug}")
+    /// rows: every.collect() !! panic("{err:Debug}")
+    /// rows.len() // => 2
+    /// rows[0].name // => a.png
+    /// ```
     query: fn(self) -[DB.Read, State]> Query<T> DBError! {
         if !sql_identifier(self.name.bytes()) { return Err(table_name_error(self.name)) }
         who: table_who()
@@ -2037,28 +2905,48 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
         Ok(deferred)
     }
 
-    // The rows `rule` holds for, which the caller may read, in key order, as
-    // a data query. The rule runs in SQL as the condition it writes over the
-    // field columns (`predicate.sql_where`), and its compiled function then
-    // tests each row read, so a row is kept by exactly the rule `test` asks.
-    // A rule with no exact SQL condition is refused where it is written
-    // (`WhereSQL`), and one assembled at run time fails here, never reading
-    // the whole table behind the caller's back.
+    /// The rows `rule` holds for, which the caller may read, in key order, as
+    /// a data query. The rule runs in SQL as the condition it writes over the
+    /// field columns (`predicate.sql_where`), and its compiled function then
+    /// tests each row read, so a row is kept by exactly the rule `test` asks.
+    /// A rule with no exact SQL condition is refused where it is written
+    /// (`WhereSQL`), and one assembled at run time fails here, never reading
+    /// the whole table behind the caller's back.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// uploads: store.table("uploads", key: fn(row: app.Upload) { row.name.copy() })
+    /// _: uploads.put(app.Upload{name: "a.png", bytes: 2048}) !! panic("{err:Debug}")
+    /// _: uploads.put(app.Upload{name: "b.png", bytes: 512}) !! panic("{err:Debug}")
+    /// large: uploads.where(.bytes > 1000) !! panic("{err:Debug}")
+    /// rows: large.collect() !! panic("{err:Debug}")
+    /// rows.len() // => 1
+    /// ```
     #WhereSQL where: fn(self, rule: ^^predicate.Predicate<T>) -[DB.Read, State]> Query<T> DBError! {
         sql: predicate.sql_where(rule.expr, TABLE_ROW_COLUMN) !! return Err(db_error("{err:Debug}; {predicate.sql_fix()}"))
         rows: self.query() !! return Err(err)
         Ok(data.__query_filter<T>(rows, sql.condition, sql.values, fn(row: T) -> Bool Err! { Ok(rule.test(row)) }))
     }
 
-    // The rows whose search text (the table's `search` function) holds
-    // every word of `words`, which the caller may read, in key order, as a
-    // data query. A word matches whole and caseless (`search_terms`), so
-    // `Ship` finds "ship it" and `shi` does not. No words match every row.
-    // It reads the table's search index once for the rows that hold every
-    // word, then each of those rows; the row policy judges each, as the
-    // caller this task acts for now. A live binding that searches re-runs
-    // after any write to the table. A table made without `search` has no
-    // index, and searching it is an error.
+    /// The rows whose search text (the table's `search` function) holds
+    /// every word of `words`, which the caller may read, in key order, as a
+    /// data query. A word matches whole and caseless (`search_terms`), so
+    /// `Ship` finds "ship it" and `shi` does not. No words match every row.
+    /// It reads the table's search index once for the rows that hold every
+    /// word, then each of those rows; the row policy judges each, as the
+    /// caller this task acts for now. A live binding that searches re-runs
+    /// after any write to the table. A table made without `search` has no
+    /// index, and searching it is an error.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// uploads: store.table("uploads", key: fn(row: app.Upload) { row.name.copy() }, search: fn(row: app.Upload) { row.name.copy() })
+    /// _: uploads.put(app.Upload{name: "beach photo", bytes: 2048}) !! panic("{err:Debug}")
+    /// _: uploads.put(app.Upload{name: "tax form", bytes: 512}) !! panic("{err:Debug}")
+    /// found: uploads.search("Photo") !! panic("{err:Debug}")
+    /// rows: found.collect() !! panic("{err:Debug}")
+    /// rows.len() // => 1
+    /// ```
     search: fn(self, words: String) -[DB.Read, State]> Query<T> DBError! {
         if !sql_identifier(self.name.bytes()) { return Err(table_name_error(self.name)) }
         if self.search_of == .None {
@@ -2077,17 +2965,25 @@ Table: struct<K: [Encode, Decode, Comparable], T: [Encode, Decode]> {
         Ok(deferred)
     }
 
-    // Rewrites each stored row that an older version of its row type wrote
-    // into the current shape, and answers how many it rewrote. A row type's
-    // `Migration` is its table's history: every read already decodes
-    // an older row through it, and this stores what that read gives, so the
-    // migration's steps are the table's steps. A row already in the current shape
-    // is left alone, so a second call rewrites none. A table with a search
-    // function also indexes each row's search text again, so the rows
-    // written before it had one, or before the function changed, are found
-    // by their words. Each row is its own write: a failure part way leaves
-    // every row readable, and calling again finishes. It is a schema step, so
-    // it runs as the system: the row policy judges none of it.
+    /// Rewrites each stored row that an older version of its row type wrote
+    /// into the current shape, and answers how many it rewrote. A row type's
+    /// `Migration` is its table's history: every read already decodes
+    /// an older row through it, and this stores what that read gives, so the
+    /// migration's steps are the table's steps. A row already in the current shape
+    /// is left alone, so a second call rewrites none. A table with a search
+    /// function also indexes each row's search text again, so the rows
+    /// written before it had one, or before the function changed, are found
+    /// by their words. Each row is its own write: a failure part way leaves
+    /// every row readable, and calling again finishes. It is a schema step, so
+    /// it runs as the system: the row policy judges none of it.
+    ///
+    /// ```jet
+    /// store: open_memory()
+    /// uploads: store.table("uploads", key: fn(row: app.Upload) { row.name.copy() })
+    /// _: uploads.put(app.Upload{name: "a.png", bytes: 2048}) !! panic("{err:Debug}")
+    /// rewritten: uploads.upgrade() !! panic("{err:Debug}")
+    /// rewritten // => 0
+    /// ```
     upgrade: fn(self) -[DB.Read, DB.Replace, State]> Int DBError! {
         rows: table_rows<K, T>(self, "", [DBValue]{}, None) !! return Err(err)
         ^rewritten: 0
@@ -2313,10 +3209,10 @@ priv table_count_by_sql: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]
     if table.policy != None && who != Who.System {
         join: table.policy_join ?? return Ok(None)
         built: table_policy_sql(table.name, join, who)
-        policy_sql = built.sql
-        policy_values = built.values
+        policy_sql = built.sql.copy()
+        policy_values = built.values.copy()
         policy_denied = built.denied
-        policy_tables = built.tables
+        policy_tables = built.tables.copy()
     }
     ^guard: table.state.guard_edit()
     call: app.transactions.current() ?? 0
@@ -2673,13 +3569,14 @@ priv table_write: fn<K: [Encode, Decode, Comparable], T: [Encode, Decode]>(table
     names: columns.join(", ")
     ^created: [String]{}
     loop field in fields { created.push(", \"{field.column}\"") }
+    checks: table_checks<T>(fields)
     terms: if table.search_of == .Val(text_of) { Val(search_terms(text_of(row.copy()))) } else { None }
     ^guard: table.state.guard_edit()
     call: app.transactions.current() ?? 0
     guard.wait(db_ended(guard.value), fn(held) { db_free(held, call) }) !! return Err(db_waited())
     db_join(^guard.value, table.state, call) !! return Err(err)
     table_blob_known<K, T>(table, guard.value.store)
-    _: __driver_execute(^guard.value.driver, "CREATE TABLE IF NOT EXISTS \"{table.name}\" ({names}, {TABLE_ROW_COLUMN} TEXT NOT NULL{created.join("")}, PRIMARY KEY ({names}))", [DBValue]{}) !! return Err(err)
+    _: __driver_execute(^guard.value.driver, "CREATE TABLE IF NOT EXISTS \"{table.name}\" ({names}, {TABLE_ROW_COLUMN} TEXT NOT NULL{created.join("")}, PRIMARY KEY ({names}){checks.join("")})", [DBValue]{}) !! return Err(err)
     kept: table_columns(^guard.value.driver, table.name, fields) !! return Err(err)
     held: __driver_query(^guard.value.driver, "SELECT {TABLE_ROW_COLUMN} FROM \"{table.name}\" WHERE {table_match(cells)}", table_values(cells)) !! return Err(err)
     if !replace && held.len() > 0 { return Err(DBError.Exists) }
@@ -2747,6 +3644,36 @@ priv table_fields: fn(row: Dyn) -> [{column: String, value: DBValue}] {
     }
     cells
 }
+
+// The CHECK constraints (each as `, CHECK (…)`) a table of row type `T`
+// holds: of each rule `T` publishes (`#Check`, an `Int(lo..hi)` field;
+// `T.reflect().predicates()`), the conjuncts with an exact SQL form
+// (predicate.sql_check), kept when every field the rule reads is one of the
+// field columns `fields` the table is created with (`table_fields`). The
+// rules are read while compiling; a row that is not a record has none.
+priv table_checks: fn<T>(fields: [{column: String, value: DBValue}]) -> [String] {
+    ^out: [String]{}
+    #if table_record(Type{T}) {
+        checks: #run [loop rule in T.reflect().predicates() { predicate.sql_check(rule, TABLE_ROW_COLUMN) ?? "" }]
+        reads: #run [loop rule in T.reflect().predicates() { rule.expr.paths() }]
+        loop (index, check) in checks {
+            if check == "" { skip }
+            ^known: true
+            loop path in reads[index] {
+                ^found: false
+                loop field in fields {
+                    if field.column == ("{TABLE_ROW_COLUMN}.{path}") { found = true }
+                }
+                if !found { known = false }
+            }
+            if known { out.push(", {check}") }
+        }
+    }
+    out
+}
+
+// Whether rows of type `id` are records, whose fields a rule reads.
+priv table_record: fn(id: Type) -> Bool { id.kind == .Struct }
 
 // The field columns of `fields` that table `name` has. A table has those of
 // the first row written to it, as it was created; one created before it kept
@@ -2875,8 +3802,27 @@ priv db_open: fn(path: String, failure: String) -> Store {
     Store{state: state}
 }
 
+/// The database in the file `path`, made when it does not exist.
+///
+/// ```jet
+/// dir: files.mkdtemp("db-") !! panic("{err:Debug}")
+/// store: open("{dir}/app.db")
+/// _: migrate(store.all_rows(), "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+/// closed: store.close()
+/// kept: files.exists("{dir}/app.db")
+/// files.remove_all(dir).drop("the example's folder is scratch")
+/// closed // => true
+/// kept // => true
+/// ```
 open: fn(path: String) -[DB.Read, State]> Store { db_open(path, "database open failed") }
 
+/// A database that lives in memory and ends when it closes.
+///
+/// ```jet
+/// store: open_memory()
+/// rows: store.query(SQL{SELECT 1 AS one}) !! panic("{err:Debug}")
+/// rows.len() // => 1
+/// ```
 open_memory: fn() -[DB.Read, State]> Store { db_open(":memory:", "in-memory database open failed") }
 
 // A `begin` waits for a call's transaction on the connection to end first
@@ -2890,7 +3836,7 @@ priv db_begin: fn(state: Shared<DBState>, immediate: Bool) -> DBTransaction DBEr
     db_join(^guard.value, state, 0) !! return Err(err)
     began: if immediate { __driver_begin_immediate(^guard.value.driver) } else { __driver_begin(^guard.value.driver) }
     if !began {
-        return Err(db_error("could not begin a transaction: one is already open, or the database is busy"))
+        return Err(control_error(guard.value.driver, "could not begin a transaction: one is already open, or the database is busy"))
     }
     guard.value.written = [DBWritten]{}
     guard.value.looked = [DBLooked]{}
@@ -2920,6 +3866,8 @@ priv db_commit: fn(state: Shared<DBState>) DBError! {
         return Err(db_error("could not commit: the database is closed"))
     }
     committed: __driver_commit(^guard.value.driver)
+    // The engine's cause is read before the rollback resets it.
+    failure: if committed { DBError?{None} } else { Val(control_error(guard.value.driver, "could not commit, so the transaction was rolled back")) }
     if !committed { _: __driver_rollback(^guard.value.driver) }
     loop written in guard.value.written {
         db_live_wrote(^guard.value.driver, written.table, written.rows)
@@ -2928,7 +3876,7 @@ priv db_commit: fn(state: Shared<DBState>) DBError! {
     if committed && guard.value.written.len() > 0 { db_kept_written(^guard.value) }
     guard.value.written = [DBWritten]{}
     guard.value.looked = [DBLooked]{}
-    if !committed { return Err(db_error("could not commit, so the transaction was rolled back")) }
+    if failure.move() == .Val(cause) { return Err(cause) }
     Ok()
 }
 
@@ -3695,18 +4643,9 @@ priv db_shutdown: fn(state: Shared<DBState>) -> Bool {
 // A write that changed no row leaves its table's live bindings current; one
 // that changed a row, or a schema statement, marks them (DBState.wrote).
 priv scope_execute: fn(scope: DBScope, sql: SQL, allow_schema: Bool) -> Int DBError! {
-    if sql_verify_integrity(sql) == .Val(problem) { return Err(db_error(problem)) }
-    if !allow_schema {
-        effective: if sql.kind == .Dynamic { sql_class_from_code(sql_syntax.sql_classify_text(sql.text)) } else { sql.kind }
-        if effective != .Mutation {
-            return Err(db_error("`execute` requires a Mutation SQL statement, got {effective}"))
-        }
-        if scope.policy.table == "" && !sql.purge_granted {
-            missing: sql_syntax.sql_missing_where_verb(sql.text)
-            if missing.len() > 0 {
-                return Err(db_error("{missing} without WHERE requires explicit purge intent (call `.allow_purge(reason)` or add a WHERE clause)"))
-            }
-        }
+    facts: sql_run_facts(sql) !! return Err(err)
+    if !allow_schema && facts.class != .Mutation {
+        return Err(db_error("`execute` takes a Mutation statement, not {sql_class_label(sql, facts)}"))
     }
     scoped: policy_apply(sql, scope.policy, scope.user, allow_schema) !! return Err(err)
     ^guard: scope.state.guard_edit()
@@ -3725,15 +4664,6 @@ priv scope_execute: fn(scope: DBScope, sql: SQL, allow_schema: Bool) -> Int DBEr
         guard.value.writes += 1
     }
     Ok(changed)
-}
-
-priv scope_execute_schema: fn(scope: DBScope, sql: SQL) -> Int DBError! {
-    if sql_verify_integrity(sql) == .Val(problem) { return Err(db_error(problem)) }
-    effective: if sql.kind == .Dynamic { sql_class_from_code(sql_syntax.sql_classify_text(sql.text)) } else { sql.kind }
-    if effective != .Schema {
-        return Err(db_error("`execute_schema` requires a Schema SQL statement, got {effective}"))
-    }
-    scope_execute(scope, sql, true)!
 }
 
 // A scope with a row policy is confined to the policy's table (E2477). The
@@ -3764,16 +4694,14 @@ priv scope_confine: fn(driver: ^DBDriver, row_policy: RowPolicy, scoped: SQL, al
 
 // A read made while a live binding's source runs joins that binding's read
 // set first (app.live_reads), so a write to its table re-runs the binding.
+// A Mutation with RETURNING reads the rows it writes; once it has written
+// any, it marks its table's live bindings as `execute` does.
 priv scope_query: fn(scope: DBScope, sql: SQL, allow_schema: Bool) -> [[String:DBValue]] DBError! {
-    if sql_verify_integrity(sql) == .Val(problem) { return Err(db_error(problem)) }
-    if !allow_schema {
-        effective: if sql.kind == .Dynamic { sql_class_from_code(sql_syntax.sql_classify_text(sql.text)) } else { sql.kind }
-        if effective != .Query {
-            return Err(db_error("`query` requires a Query SQL statement, got {effective}"))
-        }
-    }
+    route: if allow_schema { "migrate" } else { "query" }
+    facts: if allow_schema { sql_run_facts(sql) !! return Err(err) } else { sql_rows_facts(sql, route) !! return Err(err) }
+    writes: facts.class == .Mutation
     scoped: policy_apply(sql, scope.policy, scope.user, allow_schema) !! return Err(err)
-    read: if app.live_reads.running() { sql_table(scoped) } else { None }
+    read: if !writes && app.live_reads.running() { sql_table(scoped) } else { None }
     if read == .Val(table) { app.live_reads.record(live_source(table)) }
     ^guard: scope.state.guard_edit()
     call: app.transactions.current() ?? 0
@@ -3783,7 +4711,16 @@ priv scope_query: fn(scope: DBScope, sql: SQL, allow_schema: Bool) -> [[String:D
         return Err(refused)
     }
     if read == .Val(table) { db_live_watch(^guard.value, scope.state, table) }
-    __driver_query(^guard.value.driver, scoped.text, scoped.values)!
+    rows: __driver_query(^guard.value.driver, scoped.text, scoped.values) !! return Err(err)
+    if writes && (rows.len() > 0 || sql_schema(scoped)) {
+        if sql_table(scoped) == .Val(table) {
+            guard.value.wrote(table, None)
+        } else {
+            guard.value.looked = [DBLooked]{}
+            guard.value.writes += 1
+        }
+    }
+    Ok(rows)
 }
 
 // The first row `sql` reads through `scope`, or None when it reads none.
@@ -3940,7 +4877,7 @@ priv db_live_polled: fn(path: String) -> [String]? {
         watch.value = kept
         return None
     }
-    guard.wait(db_ended(guard.value), fn(open) { db_free(open, 0) }) !! return Val([String]{})
+    guard.wait(db_ended(guard.value), fn(open_value) { db_free(open_value, 0) }) !! return Val([String]{})
     ^written: [String]{}
     ^watch: LIVE_WATCH.guard_edit()
     loop index in 0..<watch.value.len() {
@@ -4219,6 +5156,16 @@ priv sql_schema: fn(sql: SQL) -> Bool {
 
 // ---- transactions and migrations -----------------------------------------
 
+/// Runs `steps` in one transaction and answers how many ran; a failing step
+/// rolls back every one.
+///
+/// ```jet
+/// store: open_memory()
+/// scope: store.all_rows()
+/// _: migrate(scope, "notes-v1", [SQL]{SQL{CREATE TABLE notes (body TEXT)}}) !! panic("{err:Debug}")
+/// done: transaction(scope, "seed", [SQL]{SQL{INSERT INTO notes (body) VALUES ('milk')}, SQL{INSERT INTO notes (body) VALUES ('eggs')}}) !! panic("{err:Debug}")
+/// done // => 2
+/// ```
 transaction: fn(scope: DBScope, name: String, steps: [SQL]) -[DB, Time.Wait, State]> Int DBError! {
     tx: db_begin(scope.state, false) !! return Err(db_error("could not begin transaction: {name}"))
     done: transaction_steps(scope, steps) !! {
@@ -4458,19 +5405,31 @@ priv migration_apply: fn(scope: DBScope, name: String, steps: [SQL]) -> Int DBEr
         .Int(0),
         .Null,
     }
-    insert: sql_seal_new("INSERT INTO __jet_migrations (transition_key, migration_key, target, target_identity, database_identity, source_identity, schema_identity, tool_identity, operation, status, from_version, to_version, step_count, step_ids, checksum, lock_mode, risk, started_unix_ms, finished_unix_ms, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", values, SQLClass.Mutation, true, "migration ledger", "")
+    insert: sql_raw("INSERT INTO __jet_migrations (transition_key, migration_key, target, target_identity, database_identity, source_identity, schema_identity, tool_identity, operation, status, from_version, to_version, step_count, step_ids, checksum, lock_mode, risk, started_unix_ms, finished_unix_ms, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", values)
     _: scope_execute(scope, insert, true) !! return Err(err)
     Ok(steps.len())
 }
 
-// Requires `DB.Schema`, `DB.Read`, `DB.Add` (the ledger row it records),
-// `DB.Replace` (the steps), and `Time.Wait` (`DB.Schema` is added by Sema on
-// every `migrate` call).
+/// Requires `DB.Schema`, `DB.Read`, `DB.Add` (the ledger row it records),
+/// `DB.Replace` (the steps), and `Time.Wait` (`DB.Schema` is added by Sema on
+/// every `migrate` call). Each step is a Schema statement, or a Dynamic one
+/// whose text is not a Query.
+///
+/// ```jet
+/// store: open_memory()
+/// steps: [SQL]{SQL{CREATE TABLE notes (body TEXT)}}
+/// applied: migrate(store.all_rows(), "notes-v1", steps.copy()) !! panic("{err:Debug}")
+/// again: migrate(store.all_rows(), "notes-v1", steps) !! panic("{err:Debug}")
+/// applied // => 1
+/// again // => 0
+/// ```
 migrate: fn(scope: DBScope, name: String, steps: [SQL]) -[DB.Read, DB.Add, DB.Replace, Time.Wait, State]> Int DBError! {
     if migration_validate(name, steps) == .Val(failure) { return Err(failure.copy()) }
     loop step in steps {
-        if sql_verify_integrity(step) == .Val(problem) { return Err(db_error(problem)) }
-        if step.kind == .Query { return Err(db_error("migration step cannot be a Query statement")) }
+        facts: sql_run_facts(step) !! return Err(err)
+        if step.class == .Query || step.class == .Mutation || facts.class == .Query {
+            return Err(db_error("a migration step is a Schema statement, not {sql_class_label(step, facts)}"))
+        }
     }
     tx: db_begin(scope.state, true) !! return Err(db_error("could not begin migration `{name}`"))
     applied: migration_apply(scope, name, steps) !! {
@@ -4593,6 +5552,16 @@ priv PoolState: struct {
 DBPool: struct {
     state: Shared<PoolState>,
 
+    /// A connection leased from the pool, waiting until `deadline` for one
+    /// to be free.
+    ///
+    /// ```jet
+    /// connections: pool(":memory:", max: 1) !! panic("{err:Debug}")
+    /// lease: connections.acquire() !! panic("{err:Debug}")
+    /// lease.close() !! panic("{err:Debug}")
+    /// receipt: connections.receipt()
+    /// receipt.acquires // => 1
+    /// ```
     acquire: fn(self, *, deadline: Duration{30000ms}) -[DB, Time.Wait, State.Replace]> DBLease DBError! {
         deadline_ns: pool_deadline(deadline)
         ^waiter: PoolWaiter{pool: self.state.copy(), ticket: -1}
@@ -4609,15 +5578,34 @@ DBPool: struct {
         }
     }
 
+    /// Whether the pool is open and can lease a connection.
+    ///
+    /// ```jet
+    /// connections: pool(":memory:", max: 1) !! panic("{err:Debug}")
+    /// ready: connections.ready() !! false
+    /// ready // => true
+    /// ```
     ready: fn(self) -[DB, Time.Wait, State.Replace]> Bool DBError! {
         state: pool_ready_state(self.state)
-        if state == 0 { return Ok(false) }
-        if state == 1 { return Ok(true) }
+        if state == {
+            0 -> return Ok(false)
+            1 -> return Ok(true)
+            else -> {}
+        }
         lease: self.acquire() !! return Err(err)
         lease.close() !! return Err(err)
         Ok(true)
     }
 
+    /// Stops leasing, waits until `deadline` for every lease to close and
+    /// answers the pool's final counters.
+    ///
+    /// ```jet
+    /// connections: pool(":memory:", max: 1) !! panic("{err:Debug}")
+    /// receipt: connections.drain() !! panic("{err:Debug}")
+    /// text: "{receipt}"
+    /// text.starts_with("db.pool lifecycle=drained") // => true
+    /// ```
     drain: fn(self, *, deadline: Duration{30000ms}) -[DB, Time.Wait, State.Replace]> DBPoolReceipt DBError! {
         deadline_ns: pool_deadline(deadline)
         loop {
@@ -4631,6 +5619,14 @@ DBPool: struct {
         }
     }
 
+    /// The pool's lifecycle and counters now.
+    ///
+    /// ```jet
+    /// connections: pool(":memory:", max: 3) !! panic("{err:Debug}")
+    /// receipt: connections.receipt()
+    /// receipt.max // => 3
+    /// receipt.leased // => 0
+    /// ```
     receipt: fn(self) -[DB]> DBPoolReceipt {
         guard: self.state.guard_read()
         pool_receipt(guard.value)
@@ -4672,6 +5668,15 @@ priv PoolWaiter: struct {
 DBLease: struct {
     state: Shared<LeaseState>,
 
+    /// Returns the connection to its pool.
+    ///
+    /// ```jet
+    /// connections: pool(":memory:", max: 1) !! panic("{err:Debug}")
+    /// lease: connections.acquire() !! panic("{err:Debug}")
+    /// lease.close() !! panic("{err:Debug}")
+    /// receipt: connections.receipt()
+    /// receipt.leased // => 0
+    /// ```
     close: fn(self) -[DB.Read, State.Replace]> DBError! {
         ^guard: self.state.guard_edit()
         if guard.value.drivers.len() == 0 { return Ok() }
@@ -4681,6 +5686,15 @@ DBLease: struct {
     }
 
     impl Display {
+        /// The fixed text `db.lease`.
+        ///
+        /// ```jet
+        /// connections: pool(":memory:", max: 1) !! panic("{err:Debug}")
+        /// lease: connections.acquire() !! panic("{err:Debug}")
+        /// text: "{lease}"
+        /// lease.close() !! panic("{err:Debug}")
+        /// text // => db.lease
+        /// ```
         display: fn(self) -> String { "db.lease" }
     }
 }
@@ -4874,6 +5888,15 @@ priv pool_ready_state: fn(pool_state: Shared<PoolState>) -> Int {
     2
 }
 
+/// A pool of at most `max` connections to the database at `url`, opened as
+/// leases need them.
+///
+/// ```jet
+/// connections: pool(":memory:", max: 2) !! panic("{err:Debug}")
+/// receipt: connections.receipt()
+/// receipt.max // => 2
+/// pool(":memory:", max: 0) == .Err(_) // => true
+/// ```
 pool: fn(url: String, *, max: Int) -[DB]> DBPool DBError! {
     if max <= 0 { return Err(db_error("database pool max must be greater than zero")) }
     Ok(
@@ -4899,6 +5922,104 @@ pool: fn(url: String, *, max: Int) -[DB]> DBPool DBError! {
     )
 }
 
+// Shut the pool's idle connection down in place, as a connection the server
+// dropped looks to the next checkout.
+priv pool_test_break_idle: fn(connections: DBPool) {
+    ^guard: connections.state.guard_edit()
+    ^idle: guard.value.available.pop() ?? panic("the pool holds no idle connection")
+    _: __driver_shutdown(^idle)
+    guard.value.available.push(idle)
+}
+
+// Shut the leased connection down in place.
+priv pool_test_break_lease: fn(lease: DBLease) {
+    ^guard: lease.state.guard_edit()
+    ^driver: guard.value.drivers.pop() ?? panic("the lease holds no connection")
+    _: __driver_shutdown(^driver)
+    guard.value.drivers.push(driver)
+}
+
+// Begin a transaction on the leased connection and leave it open.
+priv pool_test_lease_begin: fn(lease: DBLease) -> Bool {
+    ^guard: lease.state.guard_edit()
+    ^driver: guard.value.drivers.pop() ?? panic("the lease holds no connection")
+    begun: __driver_begin(^driver)
+    guard.value.drivers.push(driver)
+    begun
+}
+
+priv pool_test_lease_in_transaction: fn(lease: DBLease) -> Bool {
+    guard: lease.state.guard_read()
+    !prep.get_autocommit(guard.value.drivers[0].database)
+}
+
+#Test("pool checkout replaces an idle connection that fails its health check") {
+    connections: pool(":memory:", max: 1) !! panic("{err:Debug}")
+    first: connections.acquire() !! panic("{err:Debug}")
+    first.close() !! panic("{err:Debug}")
+    pool_test_break_idle(connections)
+    second: connections.acquire(deadline: 1000ms) !! panic("{err:Debug}")
+    receipt: connections.receipt()
+    assert_eq(receipt.unhealthy, 1)
+    assert_eq(receipt.acquires, 2)
+    assert_eq(receipt.leased, 1)
+    assert_eq(receipt.timeouts, 0)
+    second.close() !! panic("{err:Debug}")
+}
+
+#Test("pool release rolls back an open transaction before the connection is leased again") {
+    connections: pool(":memory:", max: 1) !! panic("{err:Debug}")
+    first: connections.acquire() !! panic("{err:Debug}")
+    assert(pool_test_lease_begin(first))
+    assert(pool_test_lease_in_transaction(first))
+    first.close() !! panic("{err:Debug}")
+    second: connections.acquire() !! panic("{err:Debug}")
+    assert(!pool_test_lease_in_transaction(second))
+    receipt: connections.receipt()
+    assert_eq(receipt.unhealthy, 0)
+    assert_eq(receipt.replacements, 0)
+    assert_eq(receipt.acquires, 2)
+    second.close() !! panic("{err:Debug}")
+}
+
+#Test("pool release replaces a connection that can't be reset") {
+    connections: pool(":memory:", max: 1) !! panic("{err:Debug}")
+    first: connections.acquire() !! panic("{err:Debug}")
+    pool_test_break_lease(first)
+    first.close() !! panic("{err:Debug}")
+    receipt: connections.receipt()
+    assert_eq(receipt.unhealthy, 1)
+    assert_eq(receipt.replacements, 1)
+    assert_eq(receipt.available, 1)
+    assert_eq(receipt.leased, 0)
+    second: connections.acquire() !! panic("{err:Debug}")
+    assert_eq(connections.receipt().unhealthy, 1)
+    second.close() !! panic("{err:Debug}")
+}
+
+#Test("pool checkout serves waiters first come, first served") {
+    connections: pool(":memory:", max: 1) !! panic("{err:Debug}")
+    held: connections.acquire() !! panic("{err:Debug}")
+    far: pool_deadline(60000ms)
+    first: pool_claim(connections.state, -1, far)
+    second: pool_claim(connections.state, -1, far)
+    assert(first.ticket >= 0 && second.ticket > first.ticket)
+    held.close() !! panic("{err:Debug}")
+    early: pool_claim(connections.state, second.ticket, far)
+    assert_eq(early.drivers.len(), 0)
+    ^served: pool_claim(connections.state, first.ticket, far)
+    assert_eq(served.drivers.len(), 1)
+    waiting: pool_claim(connections.state, second.ticket, far)
+    assert_eq(waiting.drivers.len(), 0)
+    driver: served.drivers.remove(0, .Slot) ?? panic("the first waiter holds no connection")
+    pool_release(connections.state, driver)
+    ^next: pool_claim(connections.state, second.ticket, far)
+    assert_eq(next.drivers.len(), 1)
+    returned: next.drivers.remove(0, .Slot) ?? panic("the second waiter holds no connection")
+    pool_release(connections.state, returned)
+    assert_eq(connections.receipt().acquires, 3)
+}
+
 // ---- typed rows ----------------------------------------------------------
 
 priv dyn_value: fn(value: DBValue) -> Dyn {
@@ -4916,9 +6037,15 @@ priv dyn_value: fn(value: DBValue) -> Dyn {
     }
 }
 
-// Typed `decode<T>(row)`: sema supplies `names`, the column name and decode
-// key of each of T's fields whose column differs from its key; every other
-// column decodes under its own name.
+/// Typed `decode<T>(row)`: sema supplies `names`, the column name and decode
+/// key of each of T's fields whose column differs from its key; every other
+/// column decodes under its own name.
+///
+/// ```jet
+/// row: [String:DBValue]{"name": DBValue.Text("a.png"), "bytes": DBValue.Int(2048)}
+/// upload: decode<app.Upload>(row, [{db_name: String, key: String}]{}) !! panic("{err:Debug}")
+/// upload.bytes // => 2048
+/// ```
 decode: fn<T: Decode>(row: [String:DBValue], names: [{db_name: String, key: String}]) -> T [FieldError]! {
     ^entries: [{key: String, value: Dyn}]{}
     loop (column, value) in row {
@@ -4972,12 +6099,32 @@ priv DBDriver: struct {
 
 priv driver_closed: fn(driver: DBDriver) -> Bool { !driver.live }
 
-priv error: fn(driver: DBDriver) -> DBError { DBError.Failed(prep.errmsg(driver.database)) }
+// The engine's last failure on `driver`, by its extended result code: a
+// busy or locked database and a stale snapshot keep their cause
+// (SQLITE_BUSY, SQLITE_LOCKED, SQLITE_BUSY_SNAPSHOT); every other code is
+// `Failed` with the engine's text.
+priv error: fn(driver: DBDriver) -> DBError {
+    message: prep.errmsg(driver.database)
+    code: prep.extended_errcode(driver.database)
+    if code == base.BUSY_SNAPSHOT { return DBError.SnapshotConflict(message) }
+    primary: code & 255
+    if primary == base.BUSY { return DBError.Busy(message) }
+    if primary == base.LOCKED { return DBError.Locked(message) }
+    DBError.Failed(message)
+}
+
+// A failed BEGIN or COMMIT: the engine's cause when its code names one,
+// otherwise `Failed` with `text`, which says what could not be done.
+priv control_error: fn(driver: DBDriver, text: String) -> DBError {
+    failure: error(driver)
+    if failure == .Failed(_) { return db_error(text) }
+    failure
+}
 
 // Backend open reports None; public open preserves E3001, while the queue maps
 // None to its existing Unavailable error. Failed opens close their connection.
 priv nul_text: fn() -> String {
-    String.from_bytes([U8]{0}) !! panic("NUL is one ASCII byte")
+    "\u{0}"
 }
 
 priv __has_nul: fn(text: String) -> Bool {
@@ -5036,7 +6183,9 @@ priv __driver_commit: fn(driver: ^DBDriver) -> Bool { control(^driver, "COMMIT")
 
 priv __driver_rollback: fn(driver: ^DBDriver) -> Bool { control(^driver, "ROLLBACK") }
 
+// A shut connection can't be reset, so the pool replaces it.
 priv __driver_reset: fn(driver: ^DBDriver) -> Bool {
+    if !driver.live { return false }
     if prep.get_autocommit(driver.database) { return true }
     __driver_rollback(^driver)
 }
@@ -5301,7 +6450,9 @@ priv __driver_query_one: fn(driver: ^DBDriver, sql: String, params: [DBValue]) -
     Ok(Val(first))
 }
 
+// A shut connection is not healthy.
 priv __driver_health: fn(driver: ^DBDriver) -> Bool {
+    if !driver.live { return false }
     if __driver_query_one(^driver, "SELECT 1", [DBValue]{}) == {
         .Ok(found) -> found != None
         .Err(_) -> false
@@ -5317,26 +6468,26 @@ priv __driver_health: fn(driver: ^DBDriver) -> Bool {
     assert_eq(row_bool(row, "one") !! false, true)
     if row_value(row, "absent") == {
         .Ok(_) -> { assert(false) }
-        .Err(error) -> assert_eq(error.message(), "missing column `absent`")
+        .Err(error_value) -> assert_eq(error_value.message(), "missing column `absent`")
     }
     if row_int(row, "text") == {
         .Ok(_) -> { assert(false) }
-        .Err(error) -> assert_eq(error.message(), "expected an int, got jet")
+        .Err(error_value) -> assert_eq(error_value.message(), "expected an int, got jet")
     }
     floating: [String:DBValue]{"value": DBValue.Float(1.0)}
     if row_int(floating, "value") == {
         .Ok(_) -> { assert(false) }
-        .Err(error) -> assert_eq(error.message(), "expected an int, got 1")
+        .Err(error_value) -> assert_eq(error_value.message(), "expected an int, got 1")
     }
     large: [String:DBValue]{"value": DBValue.Float(1e21)}
     if row_int(large, "value") == {
         .Ok(_) -> { assert(false) }
-        .Err(error) -> assert_eq(error.message(), "expected an int, got 1000000000000000000000")
+        .Err(error_value) -> assert_eq(error_value.message(), "expected an int, got 1000000000000000000000")
     }
     blob: [String:DBValue]{"value": DBValue.Blob([U8]{1, 2})}
     if row_text(blob, "value") == {
         .Ok(_) -> { assert(false) }
-        .Err(error) -> assert_eq(error.message(), "expected text, got [1, 2]")
+        .Err(error_value) -> assert_eq(error_value.message(), "expected text, got [1, 2]")
     }
 }
 
@@ -5368,7 +6519,7 @@ priv __driver_health: fn(driver: ^DBDriver) -> Bool {
     // TEXT that is not UTF-8 is refused, never read as "".
     if __driver_query(^driver, "SELECT CAST(X'ff' AS TEXT) AS value", [DBValue]{}) == {
         .Ok(_) -> panic("TEXT that is not UTF-8 was read")
-        .Err(error) -> assert(error.message().contains("not UTF-8"))
+        .Err(error_value) -> assert(error_value.message().contains("not UTF-8"))
     }
     if __driver_query_one(^driver, "SELECT value FROM values_store WHERE value = 0", [DBValue]{}) == {
         .Val(_) -> { assert(false) }
@@ -5396,12 +6547,12 @@ priv __driver_health: fn(driver: ^DBDriver) -> Bool {
     assert_eq(row_text(schema[0], "sql") !! panic("core.db.db test: {err:Debug}"), "CREATE INDEX jobs_due ON jobs (queue, state, due, sequence)")
     if __driver_execute(^driver, "CREATE UNIQUE INDEX jobs_queue ON jobs (queue)", [DBValue]{}) == {
         .Ok(_) -> { assert(false) }
-        .Err(error) -> assert(error.message().contains("UNIQUE constraint failed: jobs.queue"))
+        .Err(error_value) -> assert(error_value.message().contains("UNIQUE constraint failed: jobs.queue"))
     }
     _: __driver_execute(^driver, "CREATE UNIQUE INDEX jobs_sequence ON jobs (sequence)", [DBValue]{}) !! panic("SQLite unique index failed")
     if __driver_execute(^driver, "INSERT INTO jobs VALUES ('q0', 'ready', 5, 3)", [DBValue]{}) == {
         .Ok(_) -> { assert(false) }
-        .Err(error) -> assert(error.message().contains("UNIQUE constraint failed: jobs.sequence"))
+        .Err(error_value) -> assert(error_value.message().contains("UNIQUE constraint failed: jobs.sequence"))
     }
     assert(__driver_shutdown(^driver))
 }
@@ -5463,27 +6614,31 @@ priv driver_cache_parity_probe: fn() {
     if __driver_open("/") == .Val(_) { assert(false) }
 }
 
-#Test("typed SQL literals join their pieces with placeholders") {
-    sql: __sql_literal([String]{"SELECT ", " FROM t WHERE a = ", ""}, [DBValue]{.Int(1), .Text("x")})
+#Test("typed SQL literals join their pieces with placeholders and keep their checked facts") {
+    shape: SQLShape{parts: [String]{"SELECT ", " FROM t WHERE a = ", ""}, class: SQLClass.Query, rows: true, effect_bits: sql_syntax.SQL_EFFECT_READ}
+    sql: __sql_build(shape, [SQLHole]{.Value(.Int(1)), .Value(.Text("x"))})
     assert_eq(sql.text, "SELECT ? FROM t WHERE a = ?")
     assert_eq(sql.values, [DBValue]{.Int(1), .Text("x")})
-    assert_eq(__sql_literal([String]{"SELECT 1"}, [DBValue]{}).text, "SELECT 1")
+    assert_eq(sql.class, SQLClass.Query)
+    assert(sql_verify(sql) == None)
+    single: SQLShape{parts: [String]{"SELECT 1"}, class: SQLClass.Query, rows: true, effect_bits: sql_syntax.SQL_EFFECT_READ}
+    assert_eq(__sql_build(single, [SQLHole]{}).text, "SELECT 1")
 }
 
 #Test("row policies scope SQL to one table and bind the owner") {
     owned: RowPolicy{table: "tasks", owner: true}
-    select: policy_apply(SQL{text: "SELECT title FROM tasks WHERE done = ? ORDER BY title", values: [DBValue]{.Int(0)}}, owned, "alice", false) !! panic("select")
+    select: policy_apply(sql_raw("SELECT title FROM tasks WHERE done = ? ORDER BY title", [DBValue]{.Int(0)}), owned, "alice", false) !! panic("select")
     assert_eq(select.text, "SELECT title FROM tasks WHERE (done = ?) AND owner = ? ORDER BY title")
     assert_eq(select.values, [DBValue]{.Int(0), .Text("alice")})
     bare: policy_apply(sql_raw("SELECT title FROM tasks"), owned, "alice", false) !! panic("bare")
     assert_eq(bare.text, "SELECT title FROM tasks WHERE owner = ?")
     assert_eq(bare.values, [DBValue]{.Text("alice")})
-    insert: policy_apply(SQL{text: "INSERT INTO tasks (owner, title) VALUES (?, ?)", values: [DBValue]{.Text("bob"), .Text("one")}}, owned, "alice", false) !! panic("insert")
+    insert: policy_apply(sql_raw("INSERT INTO tasks (owner, title) VALUES (?, ?)", [DBValue]{.Text("bob"), .Text("one")}), owned, "alice", false) !! panic("insert")
     assert_eq(insert.values, [DBValue]{.Text("alice"), .Text("one")})
-    open: RowPolicy{table: "tasks", owner: false}
-    same: policy_apply(sql_raw("SELECT * FROM tasks LIMIT 1"), open, "alice", false) !! panic("open")
+    open_value: RowPolicy{table: "tasks", owner: false}
+    same: policy_apply(sql_raw("SELECT * FROM tasks LIMIT 1"), open_value, "alice", false) !! panic("open")
     assert_eq(same.text, "SELECT * FROM tasks LIMIT 1")
-    schema: policy_apply(sql_raw("CREATE TABLE tasks (owner TEXT)"), open, "alice", true) !! panic("schema")
+    schema: policy_apply(sql_raw("CREATE TABLE tasks (owner TEXT)"), open_value, "alice", true) !! panic("schema")
     assert_eq(schema.text, "CREATE TABLE tasks (owner TEXT)")
     // SQL that targets no table or another table passes unchanged; the
     // scope's confinement judges it when it runs (scope_confine).
@@ -5510,7 +6665,7 @@ priv driver_cache_parity_probe: fn() {
     assert_eq(policy_show(owned), "RowPolicy(table=tasks, expr=owner == user)")
     assert(policy_allows(owned, user: "alice", owner: "alice"))
     assert(!policy_allows(owned, user: "alice", owner: "bob"))
-    assert(policy_allows(open, user: "alice", owner: "bob"))
+    assert(policy_allows(open_value, user: "alice", owner: "bob"))
 }
 
 #Test("a policy scope reaches no table outside its own") {
@@ -5863,8 +7018,8 @@ priv durable_at_boundary: fn(base_files: [DiskFile], events: [VfsEvent], boundar
 // subset `kept_unsynced` of unsynced operations to their own inodes/links.
 priv materialize_image: fn(base_files: [DiskFile], events: [VfsEvent], boundary: Int, kept_unsynced: [Int]) -> [DiskFile] {
     state: durable_at_boundary(base_files, events, boundary)
-    ^links: state.links
-    ^inodes: state.inodes
+    ^links: state.links.copy()
+    ^inodes: state.inodes.copy()
     loop idx in kept_unsynced {
         pe: events[idx]
         if pe.kind == {
@@ -5891,8 +7046,8 @@ priv materialize_image: fn(base_files: [DiskFile], events: [VfsEvent], boundary:
     loop link in links {
         if link.inode > 0 {
             slot: inode_find(inodes, link.inode)
-            data: if slot >= 0 { inodes[slot].data.copy() } else { [U8]{} }
-            disk.push(DiskFile{name: link.name.copy(), exists: true, data: data})
+            data_value: if slot >= 0 { inodes[slot].data.copy() } else { [U8]{} }
+            disk.push(DiskFile{name: link.name.copy(), exists: true, data: data_value})
         }
     }
     disk
@@ -6021,19 +7176,11 @@ priv record_two_tx_workload: fn(work_dir: String, journal_mode: String, sync_mod
     ]) !! panic("migrate: {err:Debug}")
     _: init_store.execute(SQL{INSERT INTO accounts (id, owner, balance) VALUES (1, 'alice', 1000), (2, 'bob', 1000)}) !! panic("seed accounts: {err:Debug}")
     _: init_store.execute(SQL{INSERT INTO transfers (id, amount, note) VALUES (1, 0, 'opening')}) !! panic("seed transfers: {err:Debug}")
-    ^jm_sql: SQL{SELECT 1}
-    #Unsafe("configure journal_mode pragma for crash-reopen test") {
-        jm_sql = SQL.raw("PRAGMA journal_mode = {journal_mode}", "configure journal_mode") !! panic("raw pragma: {err:Debug}")
-    }
-    jm_rows: scope_query(init_store.all_rows(), jm_sql, true) !! panic("journal_mode: {err:Debug}")
+    jm_rows: scope_query(init_store.all_rows(), sql_raw("PRAGMA journal_mode = {journal_mode}"), true) !! panic("journal_mode: {err:Debug}")
     assert_eq(jm_rows.len(), 1)
     _: init_store.close()
     store: open(db_path)
-    ^sync_sql: SQL{SELECT 1}
-    #Unsafe("configure synchronous pragma for crash-reopen test") {
-        sync_sql = SQL.raw("PRAGMA synchronous = {sync_mode}", "configure synchronous") !! panic("raw pragma: {err:Debug}")
-    }
-    _: store.execute_schema(sync_sql) !! panic("synchronous: {err:Debug}")
+    _: scope_execute(store.all_rows(), sql_raw("PRAGMA synchronous = {sync_mode}"), true) !! panic("synchronous: {err:Debug}")
     // Snapshot every durable DB file present at the moment tracing begins
     // (in WAL mode, opening the store already creates the empty 0-byte -wal file).
     ^base_files: [DiskFile]{DiskFile{name: "ledger.db", exists: true, data: files.read_bytes(db_path) !! panic("read base db: {err:Debug}")}}

@@ -37,18 +37,19 @@ CRLF: "\r\n"
 
 // A connection that has sent the head of a POST of the note `name`, with the
 // framing field `framing`.
-posting: fn(addr: String, name: String, framing: String) -> TCPStream NetError! {
-    stream: net.tcp_connect(addr) !! return Err(err)
+posting: fn(addr: String, name: String, framing: String) -> TCPStream (NetError | IOError)! {
+    ^stream: net.tcp_connect(addr) !! return Err(err)
     head: "POST /api/add?args=%5B%5D&name={name} HTTP/1.1{CRLF}Host: {addr}{CRLF}{framing}{CRLF}Connection: close{CRLF}{CRLF}"
     stream.write_bytes(head.bytes()) !! return Err(err)
     Ok(stream)
 }
 
 // The answer's status line and body, read within five seconds.
-answer: fn(stream: TCPStream) -> String {
+answer: fn(stream: ^TCPStream) -> String {
     ^got: [U8]{}
     loop _ in 0..<20 {
-        more: stream.read_bytes(8192, deadline: time.duration_ms(5000)) !! break
+        ^more: [U8]{}
+        #Deadline(time.duration_ms(5000)) { more = stream.read_bytes(8192) !! break }
         if more.len() == 0 { break }
         loop b in more { got.push(b) }
     }
@@ -79,7 +80,7 @@ staged_holding: fn(bytes: Int) -> [Int] {
     staged()
 }
 
-run: fn() (HTTPError | NetError | TaskFailure)! {
+run: fn() (HTTPError | IOError | NetError | TaskFailure)! {
     _: app.new("Notes").api<Notes>("/api", max_upload: 64)
     served: web.app().mount("/api", Notes{shelf: app.blobs("notes")})
     listener: net.tcp_listen("127.0.0.1:0")!
@@ -87,13 +88,13 @@ run: fn() (HTTPError | NetError | TaskFailure)! {
     serving: task {
         loop _ in 0..<3 { served.serve_once(listener)! }
     }
-    announced: posting(addr, "big.txt", "Content-Length: 100") !! {
+    ^announced: posting(addr, "big.txt", "Content-Length: 100") !! {
         serving.detach()
         return Err(err)
     }
-    print("announces 100 bytes: {answer(announced)}")
+    print("announces 100 bytes: {answer(^announced)}")
     print("staged: {staged()}")
-    chunked: posting(addr, "chunks.txt", "Transfer-Encoding: chunked") !! {
+    ^chunked: posting(addr, "chunks.txt", "Transfer-Encoding: chunked") !! {
         serving.detach()
         return Err(err)
     }
@@ -101,10 +102,10 @@ run: fn() (HTTPError | NetError | TaskFailure)! {
         serving.detach()
         return Err(err)
     }
-    print("a chunk passes 64 bytes: {answer(chunked)}")
+    print("a chunk passes 64 bytes: {answer(^chunked)}")
     print("staged: {staged()}")
     note: "a note of forty bytes sent in two parts\n"
-    sending: posting(addr, "note.txt", "Content-Length: {note.len()}") !! {
+    ^sending: posting(addr, "note.txt", "Content-Length: {note.len()}") !! {
         serving.detach()
         return Err(err)
     }
@@ -117,7 +118,7 @@ run: fn() (HTTPError | NetError | TaskFailure)! {
         serving.detach()
         return Err(err)
     }
-    print("the note: {answer(sending)}")
+    print("the note: {answer(^sending)}")
     serving.join()!
     print("staged after: {staged()}")
 }

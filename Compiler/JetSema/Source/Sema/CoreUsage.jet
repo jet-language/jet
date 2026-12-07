@@ -118,7 +118,7 @@ use jet_foundation.[
     ast_stmt_unsafe,
     ast_stmt_val,
     ast_stmt_while,
-    ast_stmt_yield,
+    ast_stmt_emit,
     atomic_carrier_named,
     boundary_head_owner_module,
     core_input_method_module,
@@ -563,14 +563,15 @@ sema_core_note_usage: fn(used: ^[String], spans: ^[SemaCoreUsageSpan], usage: St
 }
 
 // The public `core.text.fmt` formatter an interpolation selector with its
-// own meaning calls: Pretty, padding and units. A style selector needs its
-// trait's module instead (`:Hex(n)` is HexFormat, whose Core impls live in
-// core.text.fmt), and Debug renders through the typed route.
+// own meaning calls: Pretty, padding and units. A padding selector runs the
+// helper filling its role (FormatPad, FormatPadLeft), so its public `pad`
+// brings the module in. A style selector needs its trait's module instead
+// (`:Hex(n)` is HexFormat, whose Core impls live in core.text.fmt), and
+// Debug renders through the typed route.
 sema_core_format_selector_member: fn(ast_names: NameTable, selector: StrSelector) -> String? {
     if ast_name_text(ast_names, selector.name) == {
         "Pretty" -> Val("pretty")
-        "Pad" -> Val("pad")
-        "PadLeft" -> Val("pad_left")
+        "Pad" | "PadLeft" -> Val("pad")
         "Unit" -> Val("quantity")
         else -> None
     }
@@ -695,7 +696,7 @@ sema_core_check_ui_usage: fn(ui_index: SemaCoreUIIndex, id: Int, span: Span?, ne
         }
         reported.push(capability.copy())
         registry: sema_diagnostic_row("E2937")
-        diagnostics.push(sema_error_optional("E2937", span, registry.what.replace("{{service}}", usage).replace("{{capability}}", capability), registry.why, registry.fix.replace("{{capability}}", capability)))
+        diagnostics.push(sema_error_optional("E2937", span, registry.what.replace("{{service}}", usage).replace("{{right}}", capability), registry.why, registry.fix.replace("{{right}}", capability)))
     }
 }
 
@@ -767,13 +768,6 @@ sema_core_is_math_type: fn(name: String) -> Bool {
 sema_core_is_geometry_type: fn(name: String) -> Bool {
     if name == {
         "Point2" | "Delta2" | "Transform" | "Transform2" | "Ray2" | "ScreenPoint" | "WorldPoint" | "ViewPoint" | "CameraPoint" | "DevicePoint" | "ScreenDelta" | "WorldDelta" | "ViewDelta" | "CameraDelta" | "DeviceDelta" -> true
-        else -> false
-    }
-}
-
-sema_core_is_http_nominal: fn(name: String) -> Bool {
-    if name == {
-        "HTTPMethod" | "HTTPStatus" | "HTTPVersion" | "HTTPHeaderName" | "HTTPHeaderValue" | "HTTPHeaders" | "HTTPBody" -> true
         else -> false
     }
 }
@@ -1267,9 +1261,6 @@ sema_core_collect_method_call: fn(type_table: Interner, type_delta: ^[InternerDe
         if sema_core_is_internal_task_key(recv_name, "") {
             sema_core_note_usage(^used, ^spans, "core.concurrency.task", Val(method_span))
         }
-        if sema_core_is_http_nominal(recv_name) {
-            sema_core_note_usage(^used, ^spans, "core.http.__nominal__", Val(method_span))
-        }
         // A receiver naming a Core type (`Duration.seconds(5)`) is
         // that type's use.
         sema_core_note_type_modules(recv_name, registered, ^used, ^spans, Val(method_span))
@@ -1355,7 +1346,7 @@ sema_core_collect_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], a
                     sema_core_note_usage(^used, ^spans, "core.text.fmt.interpolation", Val(call.name_span))
                 }
             }
-            // The value `jet -e` shows prints as `print` prints a value.
+            // The value `jet eval` shows prints as `print` prints a value.
             if ast_name_is(ast_names, call.name, "__jet_eval_show") {
                 sema_core_note_usage(^used, ^spans, "core.text.fmt.interpolation", Val(call.name_span))
             }
@@ -1769,8 +1760,8 @@ sema_core_collect_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], a
             .Expr -> {
                 sema_core_collect_expr(type_table, ^type_delta, ast_names, ast_stmt_expr(tables, statement).expr, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
-            .Yield -> {
-                sema_core_collect_expr(type_table, ^type_delta, ast_names, ast_stmt_yield(tables, statement).value, tables, imports, registered, ^used, ^spans, ^callbacks)
+            .Emit -> {
+                sema_core_collect_expr(type_table, ^type_delta, ast_names, ast_stmt_emit(tables, statement).value, tables, imports, registered, ^used, ^spans, ^callbacks)
             }
             .DeferClose -> {
                 sema_core_collect_expr(type_table, ^type_delta, ast_names, ast_stmt_defer_close(tables, statement).close, tables, imports, registered, ^used, ^spans, ^callbacks)
@@ -2037,11 +2028,11 @@ sema_core_module_usage_assemble: fn(type_table: Interner, type_delta: ^[Interner
     expanded: sema_expand_core_reachable_closure(collected.used)
     SemaCoreModuleUsageResult{
         module_identity: registration_module.module_identity,
-        used_core: expanded.used,
+        used_core: expanded.used.copy(),
         usage_spans: collected.spans.move(),
         ffi_callback_keys: collected.callbacks.move(),
-        closure: expanded.used,
-        inferred_layer: expanded.layer,
+        closure: expanded.used.copy(),
+        inferred_layer: expanded.layer.copy(),
     }
 }
 

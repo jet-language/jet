@@ -1,0 +1,26 @@
+# A readiness probe that never returns is cut at its 750 ms probe bound,
+# and the readiness wait ends at its deadline: `up` reports the service
+# never became ready, well before the probe's own 30 s, and stops it.
+requires: os-name:linux
+env: JETPACK_ROOT={work}/root
+env: HOME={work}/home
+env: PATH={work}/bin:{env:PATH}
+env: JETPACK_FAKE_SYSTEMD_STATE={work}/state
+env: JETPACK_SERVICE_HEALTH_TIMEOUT_MS=1000
+mkdir: root
+mkdir: home
+mkdir: state
+mkdir: project
+copy: {root}/Tests/Cases/JetpackServices/ServicesUpHealthLogsDownRoundtrip.fixture/bin bin
+chmod: bin/systemd-run 755
+chmod: bin/systemctl 755
+write: project/env.jet bounded_readiness_wait_ends_at_its_deadline.env.template
+write: project/run.jet bounded_readiness_wait_ends_at_its_deadline.run.template
+step: jetpack config trust add {work}/project
+step wait: jetpack services up --no-color
+cwd: project
+exit: nonzero
+elapsed: wait < 10s
+stderr: ~ "Jet.ServiceNeverHealthy" # the deadline, not the probe, ended the wait
+file: project/.jet/services/api/pid absent # the never-ready service was stopped
+file: project/.jet/services/api/lifecycle !~ "phase=ready" # it never moved to ready

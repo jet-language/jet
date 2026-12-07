@@ -232,8 +232,29 @@ jet_target_layout_known_triple: fn(triple: String) -> Bool {
     triple.starts_with("x86_64-") || triple.starts_with("aarch64-") || triple.starts_with("wasm32-") || triple.starts_with("i686-") || triple.starts_with("arm-") || triple.starts_with("armv7-") || triple.starts_with("thumb")
 }
 
+// The bytes a pointer and C's `size_t` take on `triple`'s machine, read from
+// its architecture (the triple's first part) in one table. None for an
+// architecture outside the table, and for an ABI whose pointers are narrower
+// than its architecture's (x32, ILP32): target selection refuses both, so no
+// width is ever guessed.
+jet_target_layout_pointer_bytes: fn(triple: String) -> Int? {
+    parts: triple.split("-").to_list()
+    if parts.len() < 2 || triple.ends_with("x32") || triple.contains("ilp32") { return None }
+    arch: parts[0]
+    if arch == "x86_64" || arch == "aarch64" || arch == "arm64" || arch == "wasm64" || arch == "spirv64" || arch.starts_with("riscv64") {
+        return Val(8)
+    }
+    if arch == "i386" || arch == "i586" || arch == "i686" || arch == "wasm32" || arch == "spirv32" || arch == "arm" || arch.starts_with("armv") || arch.starts_with("thumb") || arch.starts_with("riscv32") {
+        return Val(4)
+    }
+    None
+}
+
+// The pointer width of a triple the table names; 0, which no pointer layout
+// reads, for one it does not. Target selection refuses such a triple before
+// a build reads any layout.
 jet_target_layout_pointer_size: fn(triple: String) -> Int {
-    if triple.starts_with("wasm32-") || triple.starts_with("i686-") || triple.starts_with("arm-") || triple.starts_with("armv7-") || triple.starts_with("thumb") { 4 } else { 8 }
+    jet_target_layout_pointer_bytes(triple) ?? 0
 }
 
 // The bytes one cache line of `triple`'s CPU holds: Apple's arm64 cores fetch
@@ -733,10 +754,13 @@ jet_target_layout_native_named: fn(type_table: Interner, type_delta: ^[InternerD
     if !type_is_none(numeric) {
         return jet_target_layout_native_type(type_table, ^type_delta, engine, numeric, owner_qualified_name, ^query)
     }
-    if name == "Bool" { return Val(jet_target_layout_scalar(1)) }
-    if name == "Char" { return Val(jet_target_layout_scalar(8)) }
-    if name == "String" { return Val(ByteLayout{size: 24, alignment: 8, stride: 24}) }
-    if name == "Unit" || name == "()" { return Val(ByteLayout{size: 0, alignment: 1, stride: 0}) }
+    if name == {
+        "Bool" -> return Val(jet_target_layout_scalar(1))
+        "Char" -> return Val(jet_target_layout_scalar(8))
+        "String" -> return Val(ByteLayout{size: 24, alignment: 8, stride: 24})
+        "Unit" | "()" -> return Val(ByteLayout{size: 0, alignment: 1, stride: 0})
+        else -> {}
+    }
     resolved_name: jet_target_layout_resolved_name(engine, owner_qualified_name, name)
     numeric_resolved: jet_target_layout_numeric_type(resolved_name)
     if !type_is_none(numeric_resolved) {
@@ -998,9 +1022,14 @@ jet_target_layout_type_inner: fn(type_table: Interner, type_delta: ^[InternerDel
         }
         .InlineRange(base, _, _) | .Tagged(_, base) | .Quantity(base, _) -> jet_target_layout_type_inner(type_table, ^type_delta, engine, base, owner_qualified_name, ^query)
         .Never -> jet_target_layout_named_type(type_table, ^type_delta, engine, "Never", [TypeID]{}, owner_qualified_name, ^query)
-        .Named(name) -> jet_target_layout_named_type(type_table, ^type_delta, engine, name, [TypeID]{}, owner_qualified_name, ^query)
+        .Named(name) -> {
+            bits: atomic_word_bits(name)
+            if bits > 0 { return jet_target_layout_atomic_word_layout(engine, bits) }
+            jet_target_layout_named_type(type_table, ^type_delta, engine, name, [TypeID]{}, owner_qualified_name, ^query)
+        }
         .Apply(name, args) -> {
             if name == "Ptr" && args.len() == 1 {
+                if engine.target.pointer_size == 0 { return None }
                 return Val(ByteLayout{size: engine.target.pointer_size, alignment: engine.target.pointer_alignment, stride: engine.target.pointer_size})
             }
             if jet_target_layout_bit_set(type_table, type_delta, engine, name, args, owner_qualified_name) {
@@ -1026,6 +1055,13 @@ jet_target_layout_atomic_layout: fn(type_table: Interner, type_delta: [InternerD
         jet_target_layout_atomic_scalar_type(type_table, type_delta, args[0]) -> Val(jet_target_layout_scalar(8))
         else -> None
     }
+}
+
+// A core.mem.native atomic word (atomic_word_bits): `bits / 8` bytes at
+// their own alignment, on a target whose atomics act on words in place.
+jet_target_layout_atomic_word_layout: fn(engine: TargetLayoutEngine, bits: Int) -> ByteLayout? {
+    if !jet_target_layout_supports_atomic_word(engine.target) { return None }
+    Val(jet_target_layout_scalar(bits /% 8))
 }
 
 // Whether `Set<args[0]>` is stored as bits, one 8-byte word with a bit per
@@ -1119,10 +1155,13 @@ jet_target_layout_named_type: fn(type_table: Interner, type_delta: ^[InternerDel
     if !type_is_none(numeric) {
         return jet_target_layout_type_inner(type_table, ^type_delta, engine, numeric, owner_qualified_name, ^query)
     }
-    if name == "Bool" { return Val(jet_target_layout_scalar(1)) }
-    if name == "Char" { return Val(jet_target_layout_scalar(4)) }
-    if name == "String" || name == "List" { return jet_target_layout_pointer_layout(engine.target) }
-    if name == "Unit" || name == "()" { return Val(ByteLayout{size: 0, alignment: 1, stride: 0}) }
+    if name == {
+        "Bool" -> return Val(jet_target_layout_scalar(1))
+        "Char" -> return Val(jet_target_layout_scalar(4))
+        "String" | "List" -> return jet_target_layout_pointer_layout(engine.target)
+        "Unit" | "()" -> return Val(ByteLayout{size: 0, alignment: 1, stride: 0})
+        else -> {}
+    }
 
     resolved_name: jet_target_layout_resolved_name(engine, owner_qualified_name, name)
     if resolved_name != name {
@@ -1141,6 +1180,7 @@ jet_target_layout_named_type: fn(type_table: Interner, type_delta: ^[InternerDel
 }
 
 jet_target_layout_pointer_layout: fn(target: JetTargetLayout) -> ByteLayout? {
+    if target.pointer_size == 0 { return None }
     size: jet_layout_checked_mul(target.pointer_size, 3) ?? return None
     Val(ByteLayout{size: size, alignment: target.pointer_alignment, stride: size})
 }
@@ -1177,9 +1217,9 @@ jet_target_layout_scalar: fn(size: Int) -> ByteLayout {
 }
 
 jet_target_layout_scalar_alignment: fn(size: Int) -> Int {
-    if {
-        size == 0 -> 1
-        size == 1 || size == 2 || size == 4 || size == 8 -> size
+    if size == {
+        0 -> 1
+        1 | 2 | 4 | 8 -> size
         else -> 8
     }
 }
@@ -1315,4 +1355,20 @@ jet_layout_align_up: fn(value: Int, alignment: Int) -> Int? {
             assert(jet_target_layout_type_facts(type_table, ^type_delta, engine, bad_ptr) == None)
         }
     }
+}
+
+#Test("pointer width comes from the target table, never a default") {
+    assert(jet_target_layout_pointer_bytes("x86_64-unknown-linux-gnu") == Val(8))
+    assert(jet_target_layout_pointer_bytes("aarch64-apple-darwin") == Val(8))
+    assert(jet_target_layout_pointer_bytes("riscv64gc-unknown-unknown") == Val(8))
+    assert(jet_target_layout_pointer_bytes("wasm32-wasip2") == Val(4))
+    assert(jet_target_layout_pointer_bytes("thumbv7em-none-eabihf") == Val(4))
+    assert(jet_target_layout_pointer_bytes("i686-pc-windows-msvc") == Val(4))
+    // An ABI narrower than its architecture, and an unknown architecture.
+    assert(jet_target_layout_pointer_bytes("x86_64-unknown-linux-gnux32") == None)
+    assert(jet_target_layout_pointer_bytes("aarch64-unknown-linux-gnu_ilp32") == None)
+    assert(jet_target_layout_pointer_bytes("mips-unknown-linux-gnu") == None)
+    assert(jet_target_layout_pointer_bytes("") == None)
+    unknown: jet_target_layout_from_triple("mips-unknown-linux-gnu", "0.0.1")
+    assert(jet_target_layout_pointer_layout(unknown) == None)
 }

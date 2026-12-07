@@ -1,0 +1,42 @@
+# TERM to a service's detached supervisor stops the service's whole process
+# tree and records the generation as stopped by that termination, instead of
+# killing the supervisor and leaving its state to a later `down`.
+requires: os-name:linux
+env: JETPACK_ROOT={work}/root
+env: HOME={work}/home
+env: PATH={work}/bin:{env:PATH}
+env: JETPACK_FAKE_SYSTEMD_STATE={work}/state
+mkdir: root
+mkdir: home
+mkdir: state
+mkdir: project
+copy: {root}/Tests/Cases/JetpackServices/ServicesUpHealthLogsDownRoundtrip.fixture/bin bin
+chmod: bin/systemd-run 755
+chmod: bin/systemctl 755
+write: project/env.jet supervisor_term_stops_service_tree.env.template
+write: project/run.jet supervisor_term_stops_service_tree.run.template
+step: jetpack config trust add {work}/project
+step: jetpack services up --no-color
+cwd: project
+exit: 0
+await: file project/.jet/services/api/data/grandchild.pid lines >= 1 timeout 60s every 50ms # the service's child forked its own child
+await: file project/.jet/services/api/supervisor.pid lines >= 1 timeout 60s every 50ms
+capture: grandchild = text file.trim project/.jet/services/api/data/grandchild.pid
+cap:grandchild: is-u32
+capture: supervisor = text file.strip_prefix_lines("pid=").line(0) project/.jet/services/api/supervisor.pid
+cap:supervisor: is-u32
+process {cap:grandchild}: alive-nonzombie
+process {cap:supervisor}: alive-nonzombie
+step: kill -TERM {cap:supervisor}
+repeat while process {cap:supervisor} alive-nonzombie timeout 30s every 25ms fail "the supervisor ignored TERM"
+end repeat
+repeat while process {cap:grandchild} alive-nonzombie timeout 10s every 25ms fail "the terminated supervisor left the service's grandchild running"
+end repeat
+file: project/.jet/services/api/pid absent # no process identity outlives the tree
+file: project/.jet/services/api/supervisor.pid absent
+file: project/.jet/services/api/lifecycle ~ "phase=stopped"
+file: project/.jet/services/api/lifecycle ~ "recovery=supervisor-terminated"
+step: jetpack services logs api --no-color
+cwd: project
+stdout: ~ "info: lifecycle event=lifecycle"
+stdout: ~ "phase=stopped recovery=supervisor-terminated"

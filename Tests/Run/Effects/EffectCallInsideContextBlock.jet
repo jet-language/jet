@@ -1,0 +1,101 @@
+// Effect calls written directly inside the `#Context` block that installs
+// their handler. Each must reach the handler innermost at run time, also
+// where that is not the block's: a closure made in the block and called in
+// a nested one, and a deferred body that runs after the block ends.
+
+#Effect
+WallClock: trait {
+    now: fn(self) -> Int
+}
+
+FixedClock: struct {
+    at: Int,
+
+    impl WallClock {
+        now: fn(self) -> Int { self.at }
+    }
+}
+
+#Effect
+Counter: trait {
+    next: fn(^self) -> Int
+}
+
+Steps: struct {
+    count: Int,
+
+    impl Counter {
+        next: fn(^self) -> Int {
+            self.count += 1
+            self.count
+        }
+    }
+}
+
+read_clock: fn() -[WallClock]> Int {
+    WallClock.now()
+}
+
+// Direct calls in nested blocks: the innermost block's handler, then the
+// outer one again once the inner block ends.
+nested: fn() -[]> String {
+    ^seen: [Int]{}
+    #Context(WallClock: FixedClock{at: 1}) {
+        seen.push(WallClock.now())
+        #Context(WallClock: FixedClock{at: 2}) {
+            seen.push(WallClock.now())
+            seen.push(read_clock())
+        }
+        seen.push(WallClock.now())
+    }
+    "{seen[0]} {seen[1]} {seen[2]} {seen[3]}"
+}
+
+// A borrowed handler whose operation writes it: the calls change the local.
+borrowed: fn() -[]> String {
+    ^steps: Steps{count: 10}
+    ^last: 0
+    #Context(Counter: ^steps) {
+        _: Counter.next()
+        last = Counter.next()
+    }
+    "{last} {steps.count}"
+}
+
+// A deferred body declared before the block runs when the return out of
+// the block leaves the function, after the block's handler is gone.
+deferred: fn(log: ^[Int]) -[WallClock]> {
+    #Defer { log.push(WallClock.now()) }
+    #Context(WallClock: FixedClock{at: 4}) {
+        log.push(WallClock.now())
+        return
+    }
+}
+
+deferred_test: fn() -[]> String {
+    ^log: [Int]{}
+    #Context(WallClock: FixedClock{at: 3}) {
+        deferred(^log)
+    }
+    "{log[0]} {log[1]}"
+}
+
+// A closure made inside a block reads the handler innermost where it is
+// called, here a nested block's.
+closure_test: fn() -[]> String {
+    ^value: 0
+    #Context(WallClock: FixedClock{at: 6}) {
+        reader: fn() -> Int { WallClock.now() }
+        #Context(WallClock: FixedClock{at: 7}) {
+            value = reader()
+        }
+    }
+    "{value}"
+}
+
+run: fn() -[IO]> {
+    print(nested())
+    print(borrowed())
+    print(deferred_test())
+    print(closure_test())
+}

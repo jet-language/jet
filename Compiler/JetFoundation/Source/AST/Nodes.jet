@@ -302,7 +302,7 @@ ASTStmtKind: enum {
     Live = 29,
     AssumeDet = 30,
     Transact = 31,
-    Yield = 32,
+    Emit = 32,
     ScopeMember = 33,
     DeferClose = 34,
     Defer = 35,
@@ -351,6 +351,35 @@ ast_expr_span: fn(tables: ASTTables, node: ExprNode) -> Span {
 // The expression's NodeId (`AST_NODE_GENERATED` for a compiler-built one).
 ast_expr_id: fn(tables: ASTTables, node: ExprNode) -> Int {
     tables.expr_fact_id[Int{node.id - tables.expr_base}]
+}
+
+// Every expression of `kind` in `tables`, in row order: a pass that reads
+// one kind of expression wherever the file writes it (in a function, a
+// method, a constant or the script) without walking the tree.
+ast_expr_nodes_of_kind: fn(tables: ASTTables, kind: ASTExprKind) -> [ExprNode] {
+    ^nodes: [ExprNode]{}
+    loop row in 0..<tables.expr_tag.len() {
+        if tables.expr_tag[row] == kind { nodes.push(ExprNode{id: tables.expr_base + U32{row}}) }
+    }
+    nodes
+}
+
+// Makes `site` read as `value`, an expression built in the same tables: the
+// kind and payload of `value`'s row move into `site`'s, which keeps its own
+// span and NodeId, so the node that holds `site` reads the new expression
+// and a diagnostic about it points where `site` is written. `value`'s own
+// row is left with nothing that reads it.
+ast_replace_expr: fn(t: ^ASTTables, site: ExprNode, value: ExprNode) {
+    at: Int{site.id - t.expr_base}
+    from: Int{value.id - t.expr_base}
+    t.expr_tag[at] = t.expr_tag[from].copy()
+    t.expr_a[at] = t.expr_a[from]
+    t.expr_b[at] = t.expr_b[from]
+}
+
+// Retags the tagged expression `site` (`#Name value`) as `tag`.
+ast_retag_expr: fn(t: ^ASTTables, site: ExprNode, tag: Name) {
+    t.expr_b[Int{site.id - t.expr_base}] = tag.id
 }
 
 // The first source byte of an expression. A method call is spanned at its
@@ -419,15 +448,15 @@ ast_lvalue: fn(tables: ASTTables, place: ExprNode) -> LValue {
     if {
         kind == .Ident -> {
             ident_view: ast_expr_ident(tables, place)
-            LValue.Local{name: ident_view.name, name_span: ident_view.span}
+            LValue.Local{name: ident_view.name.copy(), name_span: ident_view.span.copy()}
         }
         kind == .Field -> {
             field_view: ast_expr_field(tables, place)
-            LValue.Field{base: field_view.base, field: field_view.member, span: field_view.span}
+            LValue.Field{base: field_view.base.copy(), field: field_view.member.copy(), span: field_view.span.copy()}
         }
         kind == .Index -> {
             index_view: ast_expr_index(tables, place)
-            LValue.Index{base: index_view.base, index: index_view.index, span: index_view.span, kind: index_view.kind}
+            LValue.Index{base: index_view.base.copy(), index: index_view.index.copy(), span: index_view.span.copy(), kind: index_view.kind.copy()}
         }
         else -> LValue.Local{name: NAME_JET_ERROR, name_span: ast_expr_span(tables, place)}
     }

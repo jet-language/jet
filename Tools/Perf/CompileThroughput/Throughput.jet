@@ -96,8 +96,11 @@
 // The --batch form is the batch build's speed gate. It reads two batch
 // builds of `jet build --profile dev Compiler`, the previous batch's
 // (directory PREVIOUS) and this one's (CURRENT). Each directory holds the
-// build's trace (`trace.txt`, from --trace), GNU `time -v`'s report on it
-// (`time.txt`), the trace `jet perf attach --lens counts --out
+// build's trace (`trace.txt`, from --trace), its process receipt's usage
+// (`usage.txt`, one `KEY: VALUE` line each: `code`, `wall_ns`,
+// `user_cpu_ns`, `system_cpu_ns` and, when the receipt has one,
+// `peak_memory_bytes`, the receipt's fields of those names and the run's
+// wall time), the trace `jet perf attach --lens counts --out
 // counts.jettrace` wrote of it (`counts.jettrace`), and the compiler the
 // batch built (`tree/Compiler/JetCLI/.jet/build/jet`). It judges only what
 // load cannot move much. First, the builds' user-mode instructions: one
@@ -113,7 +116,7 @@
 // current compiler. Per mode the A/B judges instructions, failing over +3%
 // (one input, so only the compiler moves them), and cycles under the
 // --against rules: the median and the spread of the per-round ratios, +10%,
-// at least 3 rounds. CPU (user + system, as time -v counts it), traced CPU,
+// at least 3 rounds. CPU (user + system, as the receipt counts it), traced CPU,
 // and the own-thread CPU (the span end's `cpu_ns`) of each top-level phase of
 // every process with at least 0.5 s in either build are reported, never
 // judged; so are wall, parallelism (traced CPU over wall) and peak memory.
@@ -122,8 +125,8 @@
 // A phase counts its own thread, not its process: one process can run two
 // compiles at once, and a phase's process CPU then counts the other
 // compile's threads. Traced CPU sums every process's top-level phases'
-// process CPU, so it counts the build step children, which time -v leaves
-// out (the batch builds' time -v reports only the build process's own CPU).
+// process CPU, so it counts the build step children, which the receipt
+// leaves out (the batch builds' receipts report only the build process's own CPU).
 // A phase only one build ran is `new` or `gone`. The table leaves out the
 // phases under the floor. After the A/B, per mode, the current compiler's
 // median compile shows its phase budgets: each Tools/Perf/Budget/budget.json
@@ -133,7 +136,7 @@
 // a phase over budget that names no owner card is FAIL. The verdict line
 // reads `batch speed gate: PASS`, `FAIL` or `INCONCLUSIVE`. A failed A/B
 // compile is FAIL. A missing or
-// unreadable file, a build whose time.txt exit status is not 0, a missing
+// unreadable file, a build whose usage.txt code is not 0, a missing
 // instructions count, or an A/B quantity the --against rules leave
 // unjudged gives INCONCLUSIVE. --out FILE appends a `batch` row for each
 // build quantity, floored ones included (unix seconds, PREVIOUS, CURRENT,
@@ -378,43 +381,43 @@ parse_options: fn(args: [String]) -> Options {
         if index + 1 >= args.len() { usage("{flag} needs a value") }
         value: args[index + 1]
         index += 2
-        if {
-            flag == "--tree" -> options.tree = value.copy()
-            flag == "--modes" -> {
+        if flag == {
+            "--tree" -> options.tree = value.copy()
+            "--modes" -> {
                 options.modes = parse_list(value)
                 modes_given = true
             }
-            flag == "--cpus" -> options.cpus = parse_cpus(value)
-            flag == "--threads" -> {
+            "--cpus" -> options.cpus = parse_cpus(value)
+            "--threads" -> {
                 options.threads = Int.parse(value) !! usage("--threads takes a count")
             }
-            flag == "--memory" -> {
+            "--memory" -> {
                 options.memory = memory_bytes(value) ?? usage("--memory takes a size such as 16G")
             }
-            flag == "--timeout" -> {
+            "--timeout" -> {
                 options.timeout = Int.parse(value) !! usage("--timeout takes seconds")
             }
-            flag == "--work" -> options.work = value.copy()
-            flag == "--out" -> options.out = value.copy()
-            flag == "--tool" -> options.tool = value.copy()
-            flag == "--budget" -> options.budget = value.copy()
-            flag == "--runs" -> options.runs = Int.parse(value) !! usage("--runs takes a count")
-            flag == "--lane" -> options.lane = value.copy()
-            flag == "--programs" -> options.programs = parse_list(value)
-            flag == "--arms" -> options.arms = parse_list(value)
-            flag == "--samples" -> {
+            "--work" -> options.work = value.copy()
+            "--out" -> options.out = value.copy()
+            "--tool" -> options.tool = value.copy()
+            "--budget" -> options.budget = value.copy()
+            "--runs" -> options.runs = Int.parse(value) !! usage("--runs takes a count")
+            "--lane" -> options.lane = value.copy()
+            "--programs" -> options.programs = parse_list(value)
+            "--arms" -> options.arms = parse_list(value)
+            "--samples" -> {
                 options.samples = Int.parse(value) !! usage("--samples takes a count")
             }
-            flag == "--warmups" -> {
+            "--warmups" -> {
                 options.warmups = Int.parse(value) !! usage("--warmups takes a count")
             }
-            flag == "--receipt" -> options.receipt = value.copy()
-            flag == "--baseline" -> options.baseline = value.copy()
-            flag == "--write-baseline" -> options.write_baseline = value.copy()
-            flag == "--profile" -> options.profile = value.copy()
-            flag == "--against" -> options.against = value.copy()
-            flag == "--batch" -> options.batch = value.copy()
-            flag == "--current" -> options.current = value.copy()
+            "--receipt" -> options.receipt = value.copy()
+            "--baseline" -> options.baseline = value.copy()
+            "--write-baseline" -> options.write_baseline = value.copy()
+            "--profile" -> options.profile = value.copy()
+            "--against" -> options.against = value.copy()
+            "--batch" -> options.batch = value.copy()
+            "--current" -> options.current = value.copy()
             else -> usage("unknown option {flag}")
         }
     }
@@ -454,11 +457,11 @@ parse_options: fn(args: [String]) -> Options {
 mode_args: fn(mode: String, threads: Int) -> [String] {
     if mode == "check" { return [String]{"check", "Compiler"} }
     ^build: [String]{"build", "--threads", "{threads}"}
-    if {
-        mode == "O0" -> build.push("-O0")
-        mode == "O1" -> build.push("-O1")
-        mode == "O2" -> build.push("-O2")
-        mode == "release" -> build.push("--release")
+    if mode == {
+        "O0" -> build.push("-O0")
+        "O1" -> build.push("-O1")
+        "O2" -> build.push("-O2")
+        "release" -> build.push("--release")
         else -> {}
     }
     build.push("Compiler")
@@ -1167,8 +1170,11 @@ run_gate: fn(options: Options, jet: String, identity: String) -> Int {
     print("traces: {options.work}/<seed|new>-<mode>.<run>/trace.jsonl")
     loop line in named { print(line) }
     print("speed gate: {verdict}")
-    if verdict == "PASS" { return 0 }
-    if verdict == "FAIL" { return 1 }
+    if verdict == {
+        "PASS" -> return 0
+        "FAIL" -> return 1
+        else -> {}
+    }
     3
 }
 
@@ -1182,9 +1188,9 @@ BATCH_JET: "tree/Compiler/JetCLI/.jet/build/jet"
 AB_INSTRUCTIONS_LIMIT: 1.03
 
 // One batch build as its directory records it: CPU (user + system), wall,
-// peak memory and exit status from time.txt, user-mode instructions from
-// counts.jettrace (-1 when not counted), and every process's top-level
-// phases from trace.txt.
+// peak memory (0 when the receipt has none) and exit code from usage.txt,
+// user-mode instructions from counts.jettrace (-1 when not counted), and
+// every process's top-level phases from trace.txt.
 BatchBuild: struct {
     cpu_ns: Int,
     wall_ns: Int,
@@ -1194,25 +1200,19 @@ BatchBuild: struct {
     phases: [Phase],
 }
 
-// The value of a `time -v` report line `KEY: VALUE`; None when it has none.
-time_value: fn(report_value: String, key: String) -> String? {
+// The value of a usage.txt line `KEY: VALUE`; None when it has none.
+usage_value: fn(usage_text: String, key: String) -> String? {
     prefix: "{key}: "
-    loop raw in report_value.split("\n") {
+    loop raw in usage_text.split("\n") {
         line: raw.trim()
         if line.starts_with(prefix) { return Val(line.copy().remove_prefix(prefix)) }
     }
     None
 }
 
-// Seconds (`148.96`, or a `time -v` clock such as `2:18.09` or
-// `1:02:18.09`) in nanoseconds; None when it is not a number.
-clock_ns: fn(text: String) -> Int? {
-    ^total: Float{0.0}
-    loop part in text.split(":") {
-        value: Float.parse(part) !! return None
-        total = total * 60.0 + value
-    }
-    Val(nearest(total * 1e9))
+// The Int of a usage.txt line `KEY: VALUE`; None when it has none.
+usage_int: fn(usage_text: String, key: String) -> Int? {
+    Val(Int.parse(usage_value(usage_text, key) ?? return None) !! return None)
 }
 
 // Every process's top-level phases in a build's trace: each process's
@@ -1264,25 +1264,25 @@ build_phases: fn(text: String) -> [Phase] {
     phases
 }
 
-// A batch build from its time.txt and trace.txt text and its user-mode
-// instructions (-1 when not counted); None when the report lacks the CPU,
-// wall or exit status line.
-batch_build: fn(report_value: String, trace: String, instructions: Int) -> BatchBuild? {
-    user: clock_ns(time_value(report_value, "User time (seconds)") ?? return None) ?? return None
-    system: clock_ns(time_value(report_value, "System time (seconds)") ?? return None) ?? return None
-    wall: clock_ns(time_value(report_value, "Elapsed (wall clock) time (h:mm:ss or m:ss)") ?? return None) ?? return None
-    status: Int.parse(time_value(report_value, "Exit status") ?? return None) !! return None
-    peak_kb: Int.parse(time_value(report_value, "Maximum resident set size (kbytes)") ?? "0") !! return None
-    Val(BatchBuild{cpu_ns: user + system, wall_ns: wall, peak_bytes: peak_kb * 1024, status: status, instructions: instructions, phases: build_phases(trace)})
+// A batch build from its usage.txt and trace.txt text and its user-mode
+// instructions (-1 when not counted); None when the usage lacks the code,
+// wall or CPU line.
+batch_build: fn(usage_text: String, trace: String, instructions: Int) -> BatchBuild? {
+    user: usage_int(usage_text, "user_cpu_ns") ?? return None
+    system: usage_int(usage_text, "system_cpu_ns") ?? return None
+    wall: usage_int(usage_text, "wall_ns") ?? return None
+    status: usage_int(usage_text, "code") ?? return None
+    peak: Int.parse(usage_value(usage_text, "peak_memory_bytes") ?? "0") !! return None
+    Val(BatchBuild{cpu_ns: user + system, wall_ns: wall, peak_bytes: peak, status: status, instructions: instructions, phases: build_phases(trace)})
 }
 
-// The build DIR records; None, with the reason on stderr, when time.txt or
+// The build DIR records; None, with the reason on stderr, when usage.txt or
 // trace.txt is missing or unreadable, or the build failed. A missing
 // counts.jettrace, or one without a count, leaves the instructions
 // uncounted.
 batch_dir: fn(dir: String) -> BatchBuild? {
-    report_value: files.read(files.join(dir, "time.txt")) !! {
-        term.eprint("Throughput.jet: cannot read {dir}/time.txt: {err:Debug}")
+    usage_text: files.read(files.join(dir, "usage.txt")) !! {
+        term.eprint("Throughput.jet: cannot read {dir}/usage.txt: {err:Debug}")
         return None
     }
     trace: files.read(files.join(dir, "trace.txt")) !! {
@@ -1293,8 +1293,8 @@ batch_dir: fn(dir: String) -> BatchBuild? {
         term.eprint("Throughput.jet: cannot read {dir}/counts.jettrace: {err:Debug}")
         ""
     }
-    build: batch_build(report_value, trace, trace_counts(counts).instructions_u ?? -1) ?? {
-        term.eprint("Throughput.jet: {dir}/time.txt is not a `time -v` report")
+    build: batch_build(usage_text, trace, trace_counts(counts).instructions_u ?? -1) ?? {
+        term.eprint("Throughput.jet: {dir}/usage.txt lacks its code, wall_ns, user_cpu_ns or system_cpu_ns line")
         return None
     }
     if build.status != 0 {
@@ -1508,8 +1508,11 @@ run_batch: fn(options: Options) -> Int {
     verdicts.push(batch_ab(options))
     verdict: combined_verdict(verdicts)
     print("batch speed gate: {verdict}")
-    if verdict == "PASS" { return 0 }
-    if verdict == "FAIL" { return 1 }
+    if verdict == {
+        "PASS" -> return 0
+        "FAIL" -> return 1
+        else -> {}
+    }
     3
 }
 
@@ -2883,9 +2886,9 @@ planted_counts: fn(instructions: String, cycles: String) -> String {
     assert_eq(gate_compiler_line("seed", "/s/jet", ""), "seed jet: /s/jet (no IDENTITY)")
 }
 
-// A planted `time -v` report of a build.
+// A planted usage.txt of a build, its CPU in whole seconds.
 batch_report: fn(user: String, system: String, status: Int) -> String {
-    "\tCommand being timed: \"jet build --profile dev Compiler\"\n\tUser time (seconds): {user}\n\tSystem time (seconds): {system}\n\tElapsed (wall clock) time (h:mm:ss or m:ss): 2:18.09\n\tMaximum resident set size (kbytes): 2048\n\tExit status: {status}\n"
+    "code: {status}\nwall_ns: 138090000000\nuser_cpu_ns: {user}000000000\nsystem_cpu_ns: {system}000000000\npeak_memory_bytes: 2097152\n"
 }
 
 // A planted build trace: the build's own sema.finalize and a core-record
@@ -2907,31 +2910,30 @@ batch_trace: fn(finalize_ms: Int, record_ms: Int, record_thread_ms: Int) -> Stri
 }
 
 #Test("the batch gate judges the builds' instructions and reports their CPU and every process's phases") {
-    previous: batch_build(batch_report("150.00", "10.00", 0), batch_trace(70000, 60000, 60000), 1000000000000) ?? panic("previous")
+    previous: batch_build(batch_report("150", "10", 0), batch_trace(70000, 60000, 60000), 1000000000000) ?? panic("previous")
     assert_eq(previous.cpu_ns, 160000000000)
     assert_eq(previous.wall_ns, 138090000000)
     assert_eq(previous.peak_bytes, 2097152)
     assert_eq(previous.instructions, 1000000000000)
     assert_eq(previous.phases.map(fn(p) { "{p.kind}={p.cpu_ns /% 1000000}/{p.thread_cpu_ns /% 1000000}/{p.wall_ns /% 1000}" }).join(","), "core-record: jet-bare/sema.finalize=60000/60000/3000,build.step=300/300/8000,sema.finalize=70000/70000/3000")
-    steady: batch_build(batch_report("155.00", "10.00", 0), batch_trace(74000, 62000, 62000), 1020000000000) ?? panic("steady")
+    steady: batch_build(batch_report("155", "10", 0), batch_trace(74000, 62000, 62000), 1020000000000) ?? panic("steady")
     steady_rows: batch_rows(previous, steady)
     assert_eq(steady_rows.map(fn(r) { "{r.metric}={r.status}" }).join(","), "instructions=pass,cpu=-,traced cpu=-,phase core-record: jet-bare/sema.finalize=-,phase build.step=below floor,phase sema.finalize=-")
     assert_eq(batch_cells(steady_rows[0]).join(" "), "instructions 1000000000000 1020000000000 2.0% pass")
     assert_eq(batch_cells(steady_rows[1]).join(" "), "cpu 160.00 165.00 3.1% -")
     // CPU and a phase far past +10% are load's to move: reported, never judged.
-    loaded: batch_build(batch_report("190.00", "10.00", 0), batch_trace(70000, 90000, 90000), 1010000000000) ?? panic("loaded")
+    loaded: batch_build(batch_report("190", "10", 0), batch_trace(70000, 90000, 90000), 1010000000000) ?? panic("loaded")
     loaded_rows: batch_rows(previous, loaded)
     assert_eq(loaded_rows.map(fn(r) { "{r.metric}={r.status}" }).join(","), "instructions=pass,cpu=-,traced cpu=-,phase core-record: jet-bare/sema.finalize=-,phase build.step=below floor,phase sema.finalize=-")
-    risen: batch_build(batch_report("150.00", "10.00", 0), batch_trace(70000, 60000, 60000), 1120000000000) ?? panic("risen")
+    risen: batch_build(batch_report("150", "10", 0), batch_trace(70000, 60000, 60000), 1120000000000) ?? panic("risen")
     assert_eq(batch_rows(previous, risen)[0].status, "FAIL")
-    uncounted: batch_build(batch_report("150.00", "10.00", 0), batch_trace(70000, 60000, 60000), -1) ?? panic("uncounted")
+    uncounted: batch_build(batch_report("150", "10", 0), batch_trace(70000, 60000, 60000), -1) ?? panic("uncounted")
     uncounted_rows: batch_rows(previous, uncounted)
     assert_eq(uncounted_rows[0].status, "INCONCLUSIVE (not measured)")
     assert_eq(batch_cells(uncounted_rows[0]).join(" "), "instructions 1000000000000 - - INCONCLUSIVE (not measured)")
     assert_eq(batch_row("phase comptime.precheck", 0, 900000000, GATE_PHASE_FLOOR_NS).status, "new")
     assert_eq(batch_row("phase core-record: jet-bare/load", 900000000, 0, GATE_PHASE_FLOOR_NS).status, "gone")
-    assert_eq(batch_build("\tUser time (seconds): 1.0\n", "", -1) == None, true)
-    assert_eq(clock_ns("1:02:18.5"), Val(3738500000000))
+    assert_eq(batch_build("user_cpu_ns: 1000000000\n", "", -1) == None, true)
     assert_eq(combined_verdict([String]{"PASS", "INCONCLUSIVE"}), "INCONCLUSIVE")
     assert_eq(combined_verdict([String]{"INCONCLUSIVE", "FAIL"}), "FAIL")
     assert_eq(combined_verdict([String]{"PASS", "PASS"}), "PASS")

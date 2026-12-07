@@ -24,7 +24,7 @@ use {
         publication_advisory_feed_path,
         publication_advisory_now,
         publication_advisory_trust_path,
-        publication_audit_advisory_feed_with_source_exceptions,
+        publication_audit_advisory_feed,
         publication_e2610,
         publication_e2611,
         publication_parse_advisory_feed,
@@ -84,7 +84,7 @@ jet_cli_advisory_audit: fn(root: String, args: [String], color: Bool, json: Bool
     ^cache: WorkspaceDeclarationCache.new()
     ^exceptions: [PackagePolicyException]{}
     if pkg_package_facts_for_root(^cache, root) == {
-        .Val(facts) -> exceptions = facts.policy.exceptions
+        .Val(facts) -> exceptions = facts.policy.exceptions.copy()
         .None -> {}
         .Err(error) -> return jet_cli_advisory_audit_fail_one(error.diagnostic, color, json)
     }
@@ -103,17 +103,17 @@ jet_cli_advisory_audit: fn(root: String, args: [String], color: Bool, json: Bool
     trust_path: publication_advisory_trust_path(root)
     trust_text: cli_files.read(trust_path) !! return jet_cli_advisory_audit_fail_one(publication_e2610("advisory trust root", "could not read `{trust_path}`: {jet_cli_io_error_text(err)}"), color, json)
     trust: publication_parse_advisory_trust(trust_text) !! return jet_cli_advisory_audit_fail_one(err.diagnostic, color, json)
-    report: publication_audit_advisory_feed_with_source_exceptions(lock, feed, trust, publication_advisory_now(), exceptions) !! return jet_cli_advisory_audit_fail_one(err.diagnostic, color, json)
+    report: publication_audit_advisory_feed(lock, feed, trust, publication_advisory_now(), exceptions: exceptions) !! return jet_cli_advisory_audit_fail_one(err.diagnostic, color, json)
     if explain == .Val(id) {
         loop advisory in feed.advisories {
             if advisory.id == id { return jet_cli_advisory_audit_explain(advisory, json) }
         }
         return jet_cli_advisory_audit_usage("the verified advisory feed has no advisory `{id}`", JET_DRIVER_EXIT_USER_ERROR, color, json)
     }
-    ^diagnostics: report.maturity
+    ^diagnostics: report.maturity.copy()
     ^critical: 0
     loop found in report.matches {
-        diagnostics.push(found.diagnostic)
+        diagnostics.push(found.diagnostic.copy())
         if found.severity == .Critical { critical += 1 }
     }
     failed: critical > 0 || report.maturity.len() > 0

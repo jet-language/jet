@@ -45,20 +45,15 @@ with another value is E2113. `jet run` reads profiles and flags, not
 `build: fn`. Example:
 [`Examples/Tooling/Build/BuildOptions`](../../../Examples/Tooling/Build/BuildOptions/run.jet).
 
-The `bounds` row says what a failed list bounds check does: `fatal` (the
-stock everywhere) stops the program, `report` writes the failure to stderr and
-goes on with the access unchecked, `off` drops the check. It applies only to
-the built package's own code; dependencies and Core keep their fatal checks.
-`report` and `off` remove a memory-safety check, so each is a `check_removal`
-gate (see One audited-gate law): the command prints a `note:` naming it
-(`--quiet` drops it), `jet inspect gates FILE --bounds off` lists it, and a
-package or organization `policy: { check_removal: .Forbid }` refuses it with
-E3415 before the native program is built; a single file's inline `package:`
-block is that package's policy too. Jai's `null` and `casts` checks have no row: a
+No build option turns a runtime check off. Every list index is checked on O0,
+O1, O2 and `--release`, and an index out of range stops the program; the one
+place a check can go is an `#Unchecked(bounds)` block inside `#Unsafe` (see
+[Unchecked blocks](../spec.md#unchecked-blocks)), the audited `check_removal`
+gate. Jai's `null` and `casts` checks have no row: a
 reference is never null and a raw pointer's validity is the `#Unsafe` author's
 obligation, and a conversion is total or returns an Optional, so there is no check to switch. A profile field, flag or
 `build: fn` call of either name is refused with that law. Example:
-[`Tests/Run/Tooling/BuildBounds`](../../../Tests/Run/Tooling/BuildBounds/run.jet).
+[`Tests/Cases/BuildEntry/build_option_refusals_name_their_law.case`](../../../Tests/Cases/BuildEntry/build_option_refusals_name_their_law.case).
 
 The `debug_info` and `small` rows hold a Bool: a profile field writes
 `debug_info: false`, `build: fn` writes `b.debug_info(false)`, and the flag
@@ -314,12 +309,21 @@ out, a free with another size or alignment than the allocation's, a write
 past a block's end or a write into a freed block (freed blocks wait in a
 quarantine and are checked as they leave it and when `main` returns) stops
 the program with a report that names the block and the call sites, then
-aborts. With `false` the image holds none of the checked allocator, and the
-program reads nothing at start to decide it. `jet build --checked-alloc`,
-`jet run --checked-alloc` and `jet test --checked-alloc` are `true`, and
-`build: fn` writes `b.checked_alloc(true)`. The row is part of every build
-key, so a checked build never reuses an unchecked one's outputs. A web build
-has no checked allocator: `true` with `os: web` is refused (E2104).
+aborts. When `run` returns normally, the checked allocator's leak witness
+looks at every block the program allocated that is still live: a block
+nothing the program holds reaches (no global's value, no block of the
+runtime's own, no block those reach) is a leak, and the witness writes
+their count and bytes to stderr, then each allocating call chain with its
+blocks. A task the exit abandons (still running a second after its cancel)
+is named too, by the code it runs and where it was started. The witness
+leaves the exit status as it is, and the entry's own drops run under it,
+so `run`'s locals are freed before it looks. With `false` the image holds
+none of the checked allocator or its witness, and the program reads
+nothing at start to decide it. `jet build --checked-alloc`, `jet run
+--checked-alloc` and `jet test --checked-alloc` are `true`, and `build: fn`
+writes `b.checked_alloc(true)`. The row is part of every build key, so a
+checked build never reuses an unchecked one's outputs. A web build has no
+checked allocator: `true` with `os: web` is refused (E2104).
 
 ### Output places, link inputs and targets
 
@@ -481,9 +485,9 @@ A package manifest or inline `package:` block can pin or forbid any row of the
 build-option table under `policy: { build_options: { <option>: <value> | .Forbid } }`.
 Any profile, `build: fn`, or CLI flag that sets a forbidden option or changes a
 pinned option is refused with E2113, naming both the policy rule and where the
-conflicting value was written. Options that relax a safety check (`bounds: off`
-or `bounds: report`) remain audited `check_removal` gates requiring an explicit
-recorded opt-in and subject to `policy: { check_removal: .Forbid }` (E3415).
+conflicting value was written. No option relaxes a safety check; an
+`#Unchecked(bounds)` block is the source-level `check_removal` gate, subject to
+`policy: { check_removal: .Forbid }` (E3415).
 Examples:
 [`Tests/UI/build_option_policy_forbid`](../../../Tests/UI/build_option_policy_forbid.jet),
 [`Tests/Cases/BuildEntry/build_options_extended.case`](../../../Tests/Cases/BuildEntry/build_options_extended.case).

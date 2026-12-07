@@ -16,8 +16,8 @@ reported source name. These commands lay source out with the lexer, parser,
 and printer, and insert the required marks from a checked compile of the
 file's package, so a file that does not check keeps its text and reports why.
 
-The formatter also accepts `--lang`, `--simplify`, `--changed`, and
-`--explicit-copies`. `--simplify` opts into the
+The formatter also accepts `--lang`, `--simplify` and `--changed`.
+`--simplify` opts into the
 ratified simplest spellings; the default output does not depend on it.
 Among them, `--simplify` writes a value block's old tail shapes in the
 current form: a fallback-free table whose arms each only `return` a value,
@@ -34,8 +34,7 @@ branch's statements: `if !ok { return err }`, then the work. A nested chain
 unwinds one guard at a time. A body is left as written when the work would
 bind a name the body already holds or holds a `#Defer`, or when a comment
 sits in the part that moves.
-`--changed` selects changed project files. `--explicit-copies` keeps copy
-operations explicit where that mode requires them. As part of normal formatting
+`--changed` selects changed project files. As part of normal formatting
 on files, `jet fmt` inserts missing failure marks (`!`, `loop!`, `(…!)`) and
 removes stale `!` and `?` marks (L0537) in one checked compile per package. For a
 write-free preview, use `--check` and optionally `--diff`; the public help
@@ -93,7 +92,7 @@ the body on 200 generated cases, each behind the same unwind boundary as a
 claim; the generated grade, `jet test --grade generated`, runs each property
 on `--iterations <n>` cases instead (1000 when unset) from the base seed
 `--seed <n>` (the fixed 0 when unset, unless `JET_PROP_SEED` names one), so a
-graded run is reproducible; `iterations` or `seed` without `grade` is refused.
+graded run is reproducible; `iterations` or `time` without `grade` is refused.
 Every generated value comes from one recorded sequence of bounded
 choices. The first failing case is shrunk: spans of choices are deleted and
 single choices lowered while the case still fails, so integers move toward
@@ -104,6 +103,20 @@ report; only that case's output is
 captured. Outside the generated grade a seed is fresh entropy unless
 `JET_PROP_SEED` (an integer from 0 to 2^63-1) names one; rerunning with the
 printed seed reproduces the run.
+The generated grade is coverage-guided: it records the branch arms each case
+reaches in the package's own functions, and after its first 100 fresh cases
+also runs variations of the inputs that reached a new arm. `--time <duration>`
+bounds each property's run by wall-clock time (alone, it runs cases until the
+time is up, and a failure reads `failed on case N within its time budget`).
+The grade keeps every input that reached a new arm, and the minimized input of
+a failure, in the fuzz corpus: one file per input under
+`testdata/fuzz/<test>/`, or under the directory `--corpus <dir>` names, each the
+line `jet test fuzz v1` and then the input's choices (`3,0,9`). Every later
+`jet test` run, graded or not, replays a property's stored inputs before its
+generated cases, outside the case budget; the report adds a row such as
+`fuzz parse_header: replayed 2 stored inputs from testdata/fuzz/parse_header/`,
+and a failing stored input fails the property with `property failed on the
+stored input <file>`. A corpus file in any other form fails the run.
 A `#Pre(condition, "reason")` marker on a property test is its precondition: a
 generated case that fails it is rejected before the body runs, never counts
 toward the case budget, and is never a shrink target; a failure report names
@@ -130,6 +143,46 @@ listed as `Trait.law for Type, waived: <reason>`; the reason is required. A
 law the compiler cannot make into a test is an internal compiler error, never
 a skip: that law's test fails with the report, every other test still runs,
 and `jet test` exits 101.
+
+### Task orders
+
+A unit test that starts tasks can pass in the order its tasks happened to run
+and fail in another. `#Test("name", reruns: N)` runs it up to N times, each in
+another order of its tasks' turns. Only one task the test follows runs at a
+time; each runs until a pause point (its start, a spawn or join, a `Shared`
+read or edit, a channel send or receive, a `select`), where the next order
+picks which task takes the next turn. The orders are tried depth-first from
+the one where each task runs on as long as it can, so a test with fewer
+orders than N runs each once and passes as `name: pass (all K orders)`; one
+that ran N orders passes as `name: pass (N reruns)`, and a test that starts
+no task, which has one order, passes as `name: pass (1 run, no tasks take
+turns)`. The first order that fails fails the test, and the failure report
+begins with the rerun, the order number (its seed), each turn of that order
+and the command that replays it:
+
+```text
+rerun 3 of 20
+order number (seed): 2
+1  task 2  start
+2  task 3  start
+3  task 2  read of Shared value 1   race.jet:11
+...
+replay: jet test race.jet "two bumps keep both increments" --seed 2
+```
+
+`jet test FILE "name" --seed N` runs that one order once and fails the same
+way. When every task the test follows is blocked, the rerun fails as a
+deadlock, naming each task, the `Shared` values it holds and what it waits
+for; a rerun of more than 100000 turns fails as a suspected livelock. A wait
+the reruns don't order (a sleep, IO, a `Condition`, a timer) lets every task
+run freely for the rest of that rerun, and the pass says so: `, then a wait
+the reruns can't order`.
+
+N is a whole-number literal of at least 1 (E0649), and a property test takes no
+`reruns:` (E0650). The run's `reruns` setting, `--reruns <n>`, replaces N for
+every test that writes `reruns:` and changes no other test; `--seed <n>` runs
+the one order it numbers. Under `jet run --record` or `jet debug --replay`
+the test runs once, in the recording's order.
 
 For an explicit file, `jet test <file.jet>` builds one generated AOT harness for
 that file. Each claim runs behind a process-local unwind boundary, and the
@@ -224,7 +277,10 @@ package's checked project set, not only the entry file, and run the aggregate
 `#Test` and contract harness exactly once. Documentation examples remain
 file-local and run once per member. A directory without a package manifest is
 walked recursively for `*.jet` files. A package-level `test: fn` override owns
-the command unless `--show-default` requests the stock harness.
+the command unless `--show-default` requests the stock harness: the tests run
+where it calls `t.run()`, which answers their failure count, and a
+`testing.test_suite()` taken afterwards holds the run's `iteration` and
+`result`. An override that never calls `t.run()` runs no test.
 The default child-output policy is `--capture failed`; choose `all` or `none`
 explicitly. Every `jet test` runs its tests: no result is stored, and no
 stored result stands in for a run. `--docs` selects checked documentation examples.

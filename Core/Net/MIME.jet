@@ -1,9 +1,14 @@
 // core.net.mime — `type/subtype` values and a small extension table.
 //
-// `parse` accepts `type/subtype` plus `; name=value` parameters. Type
-// subtype, and parameter names are folded to lowercase. The extension
-// table is the same one CoreLib uses for static HTTP files; unknown
-// extensions are absent, never `application/octet-stream`.
+// `parse` accepts `type/subtype` plus `; name=value` parameters. Type,
+// subtype, and parameter names are folded to lowercase. A value is a bare
+// token or an RFC 9110 quoted-string, read by the one scanner in
+// Syntax/MIME.jet: a quoted `;` is text, `\` escapes the next character, an
+// unclosed quote is MIMEError.UnterminatedQuote, and a name given twice is
+// MIMEError.DuplicateParameter. An extended name such as `title*` is kept
+// under its own name with its value undecoded. The extension table is the
+// one core.http.server serves static files by; unknown extensions are
+// absent, never `application/octet-stream`.
 use {
     core.prelude.[Transient]
     mime_syntax: __core_net_syntax_mime
@@ -12,17 +17,54 @@ use {
 #Error
 MIMEError: enum {
     Syntax,
+    UnterminatedQuote,
+    DuplicateParameter,
 
     impl Display {
-        display: fn(self) -> String { "Invalid media type." }
+        /// The caller-facing sentence.
+        ///
+        /// ```jet
+        /// error: MIMEError.Syntax
+        /// shown: "{error}"
+        /// shown // => Invalid media type.
+        /// MIMEError.UnterminatedQuote.display() // => A media type parameter opens a quoted string and never closes it.
+        /// MIMEError.DuplicateParameter.display() // => A media type names the same parameter twice.
+        /// ```
+        display: fn(self) -> String {
+            if self == {
+                .Syntax -> "Invalid media type."
+                .UnterminatedQuote -> "A media type parameter opens a quoted string and never closes it."
+                .DuplicateParameter -> "A media type names the same parameter twice."
+            }
+        }
     }
 
     impl Debug {
-        debug: fn(self) -> String { "invalid MIME syntax" }
+        /// The error, in a log's terms.
+        ///
+        /// ```jet
+        /// error: MIMEError.Syntax
+        /// error.debug() // => invalid MIME syntax
+        /// MIMEError.UnterminatedQuote.debug() // => unterminated MIME quoted string
+        /// MIMEError.DuplicateParameter.debug() // => duplicate MIME parameter
+        /// ```
+        debug: fn(self) -> String {
+            if self == {
+                .Syntax -> "invalid MIME syntax"
+                .UnterminatedQuote -> "unterminated MIME quoted string"
+                .DuplicateParameter -> "duplicate MIME parameter"
+            }
+        }
     }
 
     // The same text never parses on a second try.
     impl Transient {
+        /// Always false.
+        ///
+        /// ```jet
+        /// error: MIMEError.Syntax
+        /// error.transient() // => false
+        /// ```
         transient: fn(self) -[]> Bool { false }
     }
 }
@@ -33,17 +75,38 @@ MIME: struct {
     priv parameters: [[String]],
 
     /// The lowercase top-level type, such as `text`.
+    ///
+    /// ```jet
+    /// mime: parse("Text/HTML; Charset=UTF-8") !! panic("bad media type")
+    /// mime.media_type() // => text
+    /// ```
     media_type: fn(self) -> String { self.top.copy() }
 
     /// The lowercase subtype, such as `html`.
+    ///
+    /// ```jet
+    /// mime: parse("Text/HTML; Charset=UTF-8") !! panic("bad media type")
+    /// mime.subtype() // => html
+    /// ```
     subtype: fn(self) -> String { self.sub.copy() }
 
     /// `type/subtype` without parameters.
+    ///
+    /// ```jet
+    /// mime: parse("Text/HTML; Charset=UTF-8") !! panic("bad media type")
+    /// mime.essence() // => text/html
+    /// ```
     essence: fn(self) -> String { "{self.top}/{self.sub}" }
 
     /// The value of the named parameter; names compare case-insensitively.
+    ///
+    /// ```jet
+    /// mime: parse("Text/HTML; Charset=UTF-8") !! panic("bad media type")
+    /// mime.param("CHARSET") ?? "none" // => UTF-8
+    /// mime.param("boundary") ?? "none" // => none
+    /// ```
     param: fn(self, name: String) -> String? {
-        key: ascii_lower(name)
+        key: name.to_ascii_lower()
         loop row in self.parameters {
             if row[0] == key { return Val(row[1].copy()) }
         }
@@ -51,25 +114,63 @@ MIME: struct {
     }
 
     /// Validated `[name, value]` parameter rows in source order.
+    ///
+    /// ```jet
+    /// mime: parse("Text/HTML; Charset=UTF-8") !! panic("bad media type")
+    /// rows: mime.params()
+    /// rows[0][0] // => charset
+    /// rows[0][1] // => UTF-8
+    /// ```
     params: fn(self) -> [[String]] { self.parameters.copy() }
 
-    /// Canonical essence followed by parameters in their original order.
+    /// Canonical essence followed by parameters in their original order; a
+    /// value that is not a token is written as a quoted-string.
+    ///
+    /// ```jet
+    /// mime: parse("Text/HTML; Charset=UTF-8") !! panic("bad media type")
+    /// mime.to_string() // => text/html; charset=UTF-8
+    /// parted: parse("multipart/mixed; boundary=\"a;b\"") !! panic("bad media type")
+    /// parted.to_string() // => multipart/mixed; boundary="a;b"
+    /// ```
     to_string: fn(self) -> String {
         ^out: self.essence()
         loop row in self.parameters {
-            if row.len() == 2 { out = "{out}; {row[0]}={row[1]}" }
+            if row.len() == 2 { out = "{out}; {row[0]}={mime_syntax.mime_value_text(row[1])}" }
         }
         out
     }
 }
 
+/// The media type in `text`, with its type, subtype and parameter names lowercased. Malformed text is `MIMEError.Syntax`, a quoted value that never closes is `MIMEError.UnterminatedQuote`, and a parameter named twice (in any case) is `MIMEError.DuplicateParameter`.
+///
+/// ```jet
+/// mime: parse("Text/HTML; Charset=UTF-8") !! panic("bad media type")
+/// mime.essence() // => text/html
+/// mime.param("charset") ?? "none" // => UTF-8
+/// quoted: parse("text/plain; title=\"say \\\"hi\\\"; bye\"") !! panic("bad media type")
+/// quoted.param("title") ?? "none" // => say "hi"; bye
+/// parse("text/plain; title=\"open") == .Err(.UnterminatedQuote) // => true
+/// parse("text/plain; charset=utf-8; Charset=latin1") == .Err(.DuplicateParameter) // => true
+/// ```
 parse: fn(text: String) -> MIME MIMEError! {
     parsed: mime_syntax.mime_parse_media_type(text) ?? return Err(MIMEError.Syntax)
-    Ok(MIME{top: parsed.top, sub: parsed.sub, parameters: parsed.params})
+    if parsed.unterminated { return Err(MIMEError.UnterminatedQuote) }
+    ^seen: [String:Bool]{}
+    loop row in parsed.params {
+        if seen.has_key(row[0]) { return Err(MIMEError.DuplicateParameter) }
+        seen[row[0].copy()] = true
+    }
+    Ok(MIME{top: parsed.top.copy(), sub: parsed.sub.copy(), parameters: parsed.params.copy()})
 }
 
+/// The media type for file extension `ext`, with or without its dot, in any case; None for an extension the table lacks.
+///
+/// ```jet
+/// from_extension(".PNG") ?? "unknown" // => image/png
+/// from_extension("exe") ?? "unknown" // => unknown
+/// ```
 from_extension: fn(ext: String) -> String? {
-    key: ascii_lower(trim_dot(ext))
+    key: trim_dot(ext).to_ascii_lower()
     if key == {
         "html" | "htm" -> Val("text/html")
         "css" -> Val("text/css")
@@ -92,12 +193,22 @@ from_extension: fn(ext: String) -> String? {
         "zip" -> Val("application/zip")
         "gz" -> Val("application/gzip")
         "tar" -> Val("application/x-tar")
+        "woff2" -> Val("font/woff2")
+        "woff" -> Val("font/woff")
+        "ttf" -> Val("font/ttf")
+        "otf" -> Val("font/otf")
         else -> None
     }
 }
 
+/// The file extension for media type `mime`, ignoring its parameters; None for a type the table lacks.
+///
+/// ```jet
+/// extension("Text/HTML; charset=utf-8") ?? "unknown" // => html
+/// extension("text/x-unknown") ?? "unknown" // => unknown
+/// ```
 extension: fn(mime: String) -> String? {
-    essence: ascii_lower(trim_params(mime))
+    essence: trim_params(mime).to_ascii_lower()
     if essence == {
         "text/html" -> Val("html")
         "text/css" -> Val("css")
@@ -119,6 +230,10 @@ extension: fn(mime: String) -> String? {
         "application/zip" -> Val("zip")
         "application/gzip" -> Val("gz")
         "application/x-tar" -> Val("tar")
+        "font/woff2" -> Val("woff2")
+        "font/woff" -> Val("woff")
+        "font/ttf" -> Val("ttf")
+        "font/otf" -> Val("otf")
         else -> None
     }
 }
@@ -156,15 +271,6 @@ priv trim_ascii: fn(text: String) -> String {
     slice(raw, start, end)
 }
 
-priv ascii_lower: fn(text: String) -> String {
-    ^out: [U8]{}
-    loop b in text.bytes() {
-        n: b
-        if n >= 65 && n <= 90 { out.push(U8{n + 32}) } else { out.push(b) }
-    }
-    String.from_bytes(out) !! panic("core.net.mime.ascii_lower: Core-built text is not UTF-8: {err:Debug}")
-}
-
 priv slice: fn(raw: [U8], start: Int, end: Int) -> String {
     ^out: [U8]{}
     ^i: start
@@ -195,5 +301,23 @@ priv slice: fn(raw: [U8], start: Int, end: Int) -> String {
     loop bad in for_bad {
         if parse(bad) == .Ok(_) { panic("expected MIME parse to reject `{bad}`") }
     }
+}
+
+#Test("MIME parameters have one outcome for each hostile shape") {
+    quoted: parse("multipart/form-data; boundary=\"a;b\"; title=\"say \\\"hi\\\"\"") !! panic("quoted parameters")
+    assert_eq(quoted.param("boundary"), Val("a;b"))
+    assert_eq(quoted.param("title"), Val("say \"hi\""))
+    assert_eq(quoted.to_string(), "multipart/form-data; boundary=\"a;b\"; title=\"say \\\"hi\\\"\"")
+    again: parse(quoted.to_string()) !! panic("canonical text parses again")
+    assert_eq(again.params(), quoted.params())
+    assert(parse("text/plain; charset=utf-8; CHARSET=utf-8") == .Err(.DuplicateParameter))
+    assert(parse("text/plain; title=\"open; charset=utf-8") == .Err(.UnterminatedQuote))
+    assert(parse("text/plain; title=\"a\r\nb\"") == .Err(.Syntax))
+    extended: parse("text/plain; title=plain; title*=UTF-8''%E2%82%AC") !! panic("extended parameter")
+    assert_eq(extended.param("title*"), Val("UTF-8''%E2%82%AC"))
+    assert_eq(extended.param("title"), Val("plain"))
+    assert_eq(from_extension("xyz"), None)
+    assert_eq(from_extension("WOFF2"), Val("font/woff2"))
+    assert_eq(extension("font/woff2"), Val("woff2"))
 }
 

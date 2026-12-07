@@ -63,7 +63,7 @@ jet_cli_doctor_problem: fn(section: String, label: String, detail: String, fix: 
 // Every check in report order.
 jet_cli_doctor_run: fn(online: Bool, cross_target: String?) -[FS, Env, Exec, Time, Time.Wait, Rand]> [JetCLIDoctorCheck] {
     ^out: [JetCLIDoctorCheck]{}
-    out.push(jet_cli_doctor_cache_dir("ffi cache", jet_cli_doctor_ffi_cache_dir()))
+    out.push(jet_cli_doctor_cache_dir("ffi cache", jet_cli_rust_foreign_cache()))
     out.push(jet_cli_doctor_cache_dir("package store", pkg_source_store_dir()))
     out.push(jet_cli_doctor_check_path())
     out.push(jet_cli_doctor_check_lsp())
@@ -160,7 +160,7 @@ jet_cli_doctor_check_registry: fn() -[FS, Env, Exec, Time.Wait]> JetCLIDoctorChe
         }
         return jet_cli_doctor_problem("registry", registry.name, "{safe_url} (local index is missing)", "create the configured local registry or set JET_REGISTRY_URL to a reachable index", false)
     }
-    ^git: doctor_process.cmd([String]{"git", "-c", "credential.useHttpPath=true", "ls-remote", "--", registry.url}).env("GIT_TERMINAL_PROMPT", "0")
+    ^git: doctor_process.cmd([String]{"git", "-c", "credential.useHttpPath=true", "ls-remote", "--", registry.url.copy()}).env("GIT_TERMINAL_PROMPT", "0")
     names: doctor_sys.vars() !! [String]{}
     loop name in names {
         if name.starts_with(ENV_PREFIX_JET_REGISTRY) { git = git.env_remove(name) }
@@ -275,14 +275,6 @@ jet_cli_doctor_remove: fn(path: String) -[FS]> Bool {
     }
 }
 
-jet_cli_doctor_home: fn() -[Env]> String {
-    doctor_sys.get("HOME") ?? doctor_sys.get("USERPROFILE") ?? "/tmp"
-}
-
-jet_cli_doctor_ffi_cache_dir: fn() -[Env]> String {
-    doctor_files.join(doctor_files.join(doctor_files.join(jet_cli_doctor_home(), ".cache"), "jet"), "ffi")
-}
-
 // A `--target` machine: the plan admitted only declared target machines.
 jet_cli_doctor_check_cross_target: fn(name: String) -> JetCLIDoctorCheck {
     machine: jet_driver_target_machine_by_name(name, JET_VERSION) ?? {
@@ -308,7 +300,7 @@ jet_cli_doctor: fn(online: Bool, apply: Bool, cross_target: String?, color: Bool
     loop check in checks {
         if check.section != last_section {
             out = "{out}\n{diagnostic_theme_paint(color, "1", check.section)}\n"
-            last_section = check.section
+            last_section = check.section.copy()
         }
         mark: if check.health == {
             .Ok -> diagnostic_theme_paint(color, "32", "ok  ")
@@ -381,7 +373,7 @@ jet_cli_doctor_plan: fn(raw: [String], jet_argv: [String], color: Bool, json: Bo
             machine: jet_driver_target_machine_by_name(name, JET_VERSION) ?? {
                 return jet_cli_fail("E3302", "target `{name}` is not available", "the name is not a declared target machine", "use one of {JET_DRIVER_TARGET_MACHINE_NAMES.join(", ")}", color, JET_DRIVER_EXIT_USAGE)
             }
-            cross_target = Val(machine.name)
+            cross_target = Val(machine.name.copy())
         }
     }
     JetCLIPlan.Doctor{online: raw.contains("--online"), apply: raw.contains("--fix"), cross_target: cross_target, color: color, json: json}

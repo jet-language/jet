@@ -1,0 +1,569 @@
+// Private Core source part: the TLS 1.3 record layer.
+//
+// Written for Jet from the specifications:
+// - TLS 1.3: RFC 8446 section 5 (the record protocol), section 5.1 (record
+//   framing, content types, fragmentation, and handshake messages that
+//   span records but never interleave with other types or a key change),
+//   section 5.2 (TLSInnerPlaintext, the outer application_data type,
+//   padding and its removal, record_overflow), section 5.3 (the per-record
+//   nonce: the IV XOR the 64-bit sequence number, left-padded), section 5.4
+//   (padding), section 5.5 (the sequence number must not wrap), section 6
+//   (alerts: close_notify, user_canceled, fatal alerts) and appendix D.4
+//   (a change_cipher_spec record during the handshake is dropped).
+// - Test vector: RFC 8448 section 3 (the client Finished record).
+//
+// Sans-IO: bytes read from the peer go in with `rx_push`, and `rx_next`
+// hands out one whole unit at a time: a whole handshake message (header
+// included, reassembled across records), application data, or the peer's
+// close_notify. Outbound messages are framed (and sealed once write keys
+// are set) into a buffer `take_output` empties. Each direction's sequence
+// number starts at 0 with its keys.
+use {
+    core
+    wire: __core_net_tls_wire
+    sched: __core_net_tls_schedule
+    prim: __core_net_tls_primitives
+}
+
+/// The longest handshake message accepted; a longer one is decode_error.
+HS_MESSAGE_MAX: 262144
+
+// The sequence numbers a direction may use before it must stop: the
+// counter is 64 bits and never wraps (RFC 8446 section 5.3); Int ends
+// first.
+SEQ_LIMIT: 0x7FFFFFFFFFFFFFFF
+
+/// One unit of received data.
+Inbound: enum {
+    // A whole handshake message: type, 24-bit length and body.
+    Handshake([U8]),
+    // Application data, never empty.
+    AppData([U8]),
+    // The peer's close_notify: it sends nothing more.
+    Closed,
+}
+
+// One direction's keys: the AEAD keyed for it, the IV and the sequence
+// number of the next record. A TLS 1.2 direction (`v12`) seals each record
+// under its real content type with the sequence number, type, version and
+// length as additional data; with AES-GCM (`explicit`) the IV is the 4-byte
+// salt and the nonce's other 8 bytes, the sequence number, travel ahead of
+// the ciphertext (RFC 5288 section 3), with ChaCha20-Poly1305 the nonce is
+// built as in TLS 1.3 (RFC 7905 section 2).
+Protection: struct {
+    aead: prim.Aead,
+    iv: [U8],
+    seq: Int,
+    v12: Bool,
+    explicit: Bool,
+}
+
+/// The record layer of one connection.
+RecordLayer: struct {
+    // Received bytes; those before rx_at are used.
+    rx: [U8],
+    rx_at: Int,
+    // Handshake bytes waiting to make up a whole message.
+    hs_in: [U8],
+    // Bytes to send.
+    tx: [U8],
+    read: Protection?,
+    write: Protection?,
+    // TLS 1.2: a change_cipher_spec switches reading to `pending_read`.
+    tls12: Bool,
+    pending_read: Protection?,
+    // Plaintext records go out with version 0x0301 (a first ClientHello).
+    initial_version: Bool,
+    // The handshake is over: change_cipher_spec is unexpected and
+    // application data is allowed.
+    handshake_done: Bool,
+    // close_notify received.
+    closed: Bool,
+}
+
+/// A record layer with no keys and nothing buffered.
+record_layer: fn() -> RecordLayer {
+    RecordLayer{rx: [U8]{}, rx_at: 0, hs_in: [U8]{}, tx: [U8]{}, read: None, write: None, tls12: false, pending_read: None, initial_version: false, handshake_done: false, closed: false}
+}
+
+/// Send plaintext records with version 0x0301 (`on`) or 0x0303: the first
+/// ClientHello may use 0x0301 for middleboxes (RFC 8446 section 5.1).
+set_initial_version: fn(rl: ^RecordLayer, on: Bool) {
+    rl.initial_version = on
+}
+
+/// The handshake is over: from now on a change_cipher_spec record is
+/// unexpected_message and application data is accepted.
+set_handshake_done: fn(rl: ^RecordLayer) {
+    rl.handshake_done = true
+}
+
+/// Read under `suite`'s AEAD with `key` and `iv` from the next record on,
+/// sequence number 0. A key change while a handshake message is split
+/// across records is unexpected_message (RFC 8446 section 5.1).
+set_read_keys: fn(rl: ^RecordLayer, suite: Int, key: [U8], iv: [U8]) wire.TLSFailure! {
+    if rl.hs_in.len() > 0 {
+        return Err(wire.failure(wire.ALERT_UNEXPECTED_MESSAGE, "a handshake message spans a key change"))
+    }
+    aead: prim.aead_for(suite, key, false)!
+    rl.read = Val(Protection{aead: aead, iv: iv.copy(), seq: 0, v12: false, explicit: false})
+}
+
+/// Write under `suite`'s AEAD with `key` and `iv` from the next record on,
+/// sequence number 0.
+set_write_keys: fn(rl: ^RecordLayer, suite: Int, key: [U8], iv: [U8]) wire.TLSFailure! {
+    aead: prim.aead_for(suite, key, true)!
+    rl.write = Val(Protection{aead: aead, iv: iv.copy(), seq: 0, v12: false, explicit: false})
+}
+
+// The per-record nonce: the IV XOR the sequence number as a big-endian
+// number left-padded with zeros to the IV's length.
+nonce_for: fn(iv: [U8], seq: Int) -> [U8] {
+    ^nonce: iv.copy()
+    n: nonce.len()
+    loop i in 0..<8 {
+        nonce[n - 1 - i] = nonce[n - 1 - i] ~ U8{(seq >> (8 * i)) & 0xFF}
+    }
+    nonce
+}
+
+// ---- TLS 1.2 protection (RFC 5246 section 6.2.3.3, RFC 5288, RFC 7905) -----
+
+/// From now on the connection runs TLS 1.2: plaintext records carry
+/// version 0x0303 and a change_cipher_spec is the switch to the pending
+/// read keys (RFC 5246 section 7.1), unexpected_message without them.
+set_tls12: fn(rl: ^RecordLayer) {
+    rl.tls12 = true
+    rl.initial_version = false
+}
+
+// TLS 1.2 keys for `suite`: `iv` is its fixed IV (client_write_IV or
+// server_write_IV).
+protection12: fn(suite: Int, key: [U8], iv: [U8], sealing: Bool) -> Protection wire.TLSFailure! {
+    info: prim.suite12_info(suite) ?? return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "no TLS 1.2 cipher suite {suite}"))
+    if iv.len() != info.fixed_iv_len { return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "a {iv.len()}-byte IV for cipher suite {suite}")) }
+    aead: prim.aead12_for(suite, key, sealing)!
+    Ok(Protection{aead: aead, iv: iv.copy(), seq: 0, v12: true, explicit: info.fixed_iv_len == 4})
+}
+
+/// Write under TLS 1.2 `suite` with `key` and fixed `iv` from the next
+/// record on, sequence number 0; the change_cipher_spec goes out first.
+set_write_keys12: fn(rl: ^RecordLayer, suite: Int, key: [U8], iv: [U8]) wire.TLSFailure! {
+    rl.write = Val(protection12(suite, key, iv, true)!)
+}
+
+/// Read under TLS 1.2 `suite` with `key` and fixed `iv` once the peer's
+/// change_cipher_spec arrives, sequence number 0.
+set_pending_read_keys12: fn(rl: ^RecordLayer, suite: Int, key: [U8], iv: [U8]) wire.TLSFailure! {
+    rl.pending_read = Val(protection12(suite, key, iv, false)!)
+    rl.tls12 = true
+}
+
+/// Whether records are read protected: in TLS 1.2, whether the peer's
+/// change_cipher_spec came, which must precede its Finished.
+read_protected: fn(rl: RecordLayer) -> Bool { rl.read != None }
+
+// The additional data of a TLS 1.2 record: seq_num, type, version and the
+// plaintext length (RFC 5246 section 6.2.3.3).
+aad12: fn(seq: Int, kind: Int, len: Int) -> [U8] {
+    ^aad: [U8]{}
+    wire.put_uint(^aad, seq, 8)
+    wire.put_u8(^aad, kind)
+    wire.put_u16(^aad, wire.VERSION_TLS12)
+    wire.put_u16(^aad, len)
+    aad
+}
+
+// The nonce of TLS 1.2 record `seq`: the salt and the 8-byte explicit part
+// for AES-GCM (`explicit`), the IV XOR the sequence number for
+// ChaCha20-Poly1305.
+nonce12: fn(iv: [U8], explicit: Bool, explicit_part: [U8], seq: Int) -> [U8] {
+    if !explicit { return nonce_for(iv, seq) }
+    ^nonce: iv.copy()
+    wire.put_bytes(^nonce, explicit_part)
+    nonce
+}
+
+// The sequence number as the 8-byte explicit nonce part.
+seq_bytes: fn(seq: Int) -> [U8] {
+    ^out: [U8]{}
+    wire.put_uint(^out, seq, 8)
+    out
+}
+
+// ---- outbound ---------------------------------------------------------------
+
+// One record of `kind` holding `fragment` (at most 2^14 bytes): sealed as
+// TLSInnerPlaintext with no padding under an outer application_data type
+// once write keys are set, plain before. TLS 1.2 seals the fragment itself
+// under its own type.
+put_record: fn(rl: ^RecordLayer, kind: Int, fragment: [U8]) wire.TLSFailure! {
+    ^record: [U8]{}
+    if rl.write.in_place() == {
+        .Val(w) -> {
+            if w.seq >= SEQ_LIMIT { return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "the write sequence number is used up")) }
+            if w.v12 {
+                explicit_part: if w.explicit { seq_bytes(w.seq) } else { [U8]{} }
+                sealed12: prim.aead_seal(^w.aead, nonce12(w.iv, w.explicit, explicit_part, w.seq), aad12(w.seq, kind, fragment.len()), fragment)!
+                w.seq += 1
+                wire.put_u8(^record, kind)
+                wire.put_u16(^record, wire.RECORD_VERSION)
+                wire.put_u16(^record, explicit_part.len() + sealed12.len())
+                wire.put_bytes(^record, explicit_part)
+                wire.put_bytes(^record, sealed12)
+                wire.put_bytes(^rl.tx, record)
+                return
+            }
+            ^inner: fragment.copy()
+            wire.put_u8(^inner, kind)
+            wire.put_u8(^record, wire.CT_APPLICATION_DATA)
+            wire.put_u16(^record, wire.RECORD_VERSION)
+            wire.put_u16(^record, inner.len() + prim.AEAD_TAG_LEN)
+            sealed: prim.aead_seal(^w.aead, nonce_for(w.iv, w.seq), record, inner) !! {
+                sched.wipe(^inner)
+                return Err(err)
+            }
+            sched.wipe(^inner)
+            w.seq += 1
+            wire.put_bytes(^record, sealed)
+        }
+        None -> {
+            wire.put_u8(^record, kind)
+            wire.put_u16(^record, if rl.initial_version { wire.RECORD_VERSION_INITIAL } else { wire.RECORD_VERSION })
+            wire.put_vec(^record, fragment, 2)
+        }
+    }
+    wire.put_bytes(^rl.tx, record)
+}
+
+// `data` as records of `kind` of at most 2^14 bytes each.
+put_fragments: fn(rl: ^RecordLayer, kind: Int, data: [U8]) wire.TLSFailure! {
+    ^at: 0
+    loop at < data.len() {
+        n: if data.len() - at > wire.MAX_PLAINTEXT { wire.MAX_PLAINTEXT } else { data.len() - at }
+        put_record(^rl, kind, data.slice(at, at + n))!
+        at += n
+    }
+}
+
+/// Queue one whole handshake message (header included).
+send_handshake: fn(rl: ^RecordLayer, message: [U8]) wire.TLSFailure! {
+    put_fragments(^rl, wire.CT_HANDSHAKE, message)!
+}
+
+/// Queue application data; nothing for an empty `data`.
+send_app: fn(rl: ^RecordLayer, data: [U8]) wire.TLSFailure! {
+    put_fragments(^rl, wire.CT_APPLICATION_DATA, data)!
+}
+
+/// Queue an alert, sealed once write keys are set.
+send_alert: fn(rl: ^RecordLayer, level: Int, description: Int) wire.TLSFailure! {
+    put_record(^rl, wire.CT_ALERT, [U8]{U8{level}, U8{description}})!
+}
+
+/// Queue the compatibility change_cipher_spec record, always plain
+/// (RFC 8446 appendix D.4).
+send_ccs: fn(rl: ^RecordLayer) {
+    wire.put_u8(^rl.tx, wire.CT_CHANGE_CIPHER_SPEC)
+    wire.put_u16(^rl.tx, wire.RECORD_VERSION)
+    wire.put_vec(^rl.tx, [U8]{U8{1}}, 2)
+}
+
+/// Take the bytes queued for the peer.
+take_output: fn(rl: ^RecordLayer) -> [U8] {
+    out: rl.tx.move()
+    rl.tx = [U8]{}
+    out
+}
+
+// ---- inbound ----------------------------------------------------------------
+
+/// Add bytes read from the peer.
+rx_push: fn(rl: ^RecordLayer, bytes: [U8]) {
+    wire.put_bytes(^rl.rx, bytes)
+}
+
+// unexpected_message with `what`.
+unexpected: fn(what: String) -> wire.TLSFailure {
+    wire.failure(wire.ALERT_UNEXPECTED_MESSAGE, "unexpected {what}")
+}
+
+// The first whole handshake message buffered, if one is complete.
+take_handshake_message: fn(rl: ^RecordLayer) -> [U8]? wire.TLSFailure! {
+    if rl.hs_in.len() < wire.HS_HEADER_LEN { return Ok(None) }
+    body_len: (Int{rl.hs_in[1]} << 16) | (Int{rl.hs_in[2]} << 8) | Int{rl.hs_in[3]}
+    if body_len > HS_MESSAGE_MAX { return Err(wire.malformed("handshake message: {body_len} bytes is over the limit")) }
+    end: wire.HS_HEADER_LEN + body_len
+    if rl.hs_in.len() < end { return Ok(None) }
+    message: rl.hs_in.slice(0, end)
+    rl.hs_in = rl.hs_in.slice(end, rl.hs_in.len())
+    Ok(Val(message))
+}
+
+// Drop the used bytes of rx once they are all used or outweigh the rest.
+compact_rx: fn(rl: ^RecordLayer) {
+    if rl.rx_at == rl.rx.len() {
+        rl.rx = [U8]{}
+        rl.rx_at = 0
+    } else if rl.rx_at > rl.rx.len() - rl.rx_at {
+        rl.rx = rl.rx.slice(rl.rx_at, rl.rx.len())
+        rl.rx_at = 0
+    }
+}
+
+// Open a protected record: its real content type and content.
+// bad_record_mac when it does not authenticate, record_overflow for an
+// inner plaintext over 2^14 + 1 bytes, unexpected_message when it is all
+// padding. A TLS 1.2 record keeps its outer type and has no padding.
+open_record: fn(rl: ^RecordLayer, header: [U8], sealed: [U8]) -> {kind: Int, content: [U8]} wire.TLSFailure! {
+    if rl.read.in_place() == {
+        .Val(r) -> {
+            if r.seq >= SEQ_LIMIT { return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "the read sequence number is used up")) }
+            if r.v12 {
+                outer: Int{header[0]}
+                explicit_len: if r.explicit { 8 } else { 0 }
+                if sealed.len() < explicit_len + prim.AEAD_TAG_LEN { return Err(wire.failure(wire.ALERT_BAD_RECORD_MAC, "a record is too short to authenticate")) }
+                ciphertext: sealed.slice(explicit_len, sealed.len())
+                nonce: nonce12(r.iv, r.explicit, sealed.slice(0, explicit_len), r.seq)
+                plain: prim.aead_open(^r.aead, nonce, aad12(r.seq, outer, ciphertext.len() - prim.AEAD_TAG_LEN), ciphertext) ?? return Err(wire.failure(wire.ALERT_BAD_RECORD_MAC, "a record failed authentication"))
+                r.seq += 1
+                if plain.len() > wire.MAX_PLAINTEXT { return Err(wire.failure(wire.ALERT_RECORD_OVERFLOW, "a protected record holds over 2^14 bytes")) }
+                return Ok({kind: outer, content: plain})
+            }
+            ^inner: prim.aead_open(^r.aead, nonce_for(r.iv, r.seq), header, sealed) ?? return Err(wire.failure(wire.ALERT_BAD_RECORD_MAC, "a record failed authentication"))
+            r.seq += 1
+            if inner.len() > wire.MAX_PLAINTEXT + 1 {
+                sched.wipe(^inner)
+                return Err(wire.failure(wire.ALERT_RECORD_OVERFLOW, "a protected record holds over 2^14 bytes"))
+            }
+            // The content type is the last non-zero byte; zeros after it
+            // are padding.
+            ^end: inner.len()
+            loop end > 0 && inner[end - 1] == U8{0} { end -= 1 }
+            if end == 0 { return Err(unexpected("protected record with no content type")) }
+            kind: Int{inner[end - 1]}
+            content: inner.slice(0, end - 1)
+            sched.wipe(^inner)
+            Ok({kind: kind, content: content})
+        }
+        None -> Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "no read keys"))
+    }
+}
+
+/// The next whole unit the buffered bytes hold, or None until more
+/// arrive. Records are taken in order: a dropped compatibility
+/// change_cipher_spec, user_canceled and empty application data give
+/// nothing and the next record is read. A fatal alert from the peer is a
+/// received failure. After close_notify every call gives Closed.
+rx_next: fn(rl: ^RecordLayer) -> Inbound? wire.TLSFailure! {
+    loop {
+        if rl.closed { return Ok(Val(.Closed)) }
+        if take_handshake_message(^rl)! == {
+            .Val(message) -> return Ok(Val(.Handshake(message)))
+            None -> {}
+        }
+        avail: rl.rx.len() - rl.rx_at
+        if avail < wire.RECORD_HEADER_LEN { return Ok(None) }
+        at: rl.rx_at
+        kind: Int{rl.rx[at]}
+        len: (Int{rl.rx[at + 3]} << 8) | Int{rl.rx[at + 4]}
+        if kind != wire.CT_CHANGE_CIPHER_SPEC && kind != wire.CT_ALERT && kind != wire.CT_HANDSHAKE && kind != wire.CT_APPLICATION_DATA {
+            return Err(unexpected("record of type {kind}"))
+        }
+        keyed: if rl.read == { .Val(_) -> true None -> false }
+        // TLS 1.2 protects every record but change_cipher_spec under its
+        // own type; TLS 1.3 hides them all as application data.
+        reading12: if rl.read == { .Val(r) -> r.v12 None -> false }
+        protected: keyed && kind != wire.CT_CHANGE_CIPHER_SPEC && (reading12 || kind == wire.CT_APPLICATION_DATA)
+        limit: if protected { wire.MAX_CIPHERTEXT } else { wire.MAX_PLAINTEXT }
+        if len > limit { return Err(wire.failure(wire.ALERT_RECORD_OVERFLOW, "a record of {len} bytes is over the limit")) }
+        if avail < wire.RECORD_HEADER_LEN + len { return Ok(None) }
+        header: rl.rx.slice(at, at + wire.RECORD_HEADER_LEN)
+        fragment: rl.rx.slice(at + wire.RECORD_HEADER_LEN, at + wire.RECORD_HEADER_LEN + len)
+        rl.rx_at = at + wire.RECORD_HEADER_LEN + len
+        compact_rx(^rl)
+        if kind == wire.CT_CHANGE_CIPHER_SPEC {
+            if rl.handshake_done || len != 1 || fragment[0] != U8{1} { return Err(unexpected("change_cipher_spec")) }
+            if rl.tls12 {
+                // The switch to the pending read keys (RFC 5246 section
+                // 7.1), never inside a split handshake message.
+                if rl.pending_read == None { return Err(unexpected("change_cipher_spec with no keys to change to")) }
+                if rl.hs_in.len() > 0 { return Err(unexpected("change_cipher_spec inside a split handshake message")) }
+                rl.read = replace(^rl.pending_read, None)
+            }
+            skip
+        }
+        ^content_type: kind
+        ^content: [U8]{}
+        if protected {
+            opened: open_record(^rl, header, fragment)!
+            content_type = opened.kind
+            content = opened.content.copy()
+        } else {
+            // A peer that failed before it had keys sends its alert in the
+            // clear; nothing else may arrive unprotected after a key change.
+            if keyed && kind != wire.CT_ALERT { return Err(unexpected("plaintext record after the key change")) }
+            if kind == wire.CT_APPLICATION_DATA { return Err(unexpected("application data before the keys")) }
+            content = fragment
+        }
+        if rl.hs_in.len() > 0 && content_type != wire.CT_HANDSHAKE {
+            return Err(unexpected("record inside a split handshake message"))
+        }
+        if content_type == wire.CT_HANDSHAKE {
+            if content.len() == 0 { return Err(unexpected("empty handshake record")) }
+            wire.put_bytes(^rl.hs_in, content)
+        } else if content_type == wire.CT_ALERT {
+            if content.len() == 0 { return Err(unexpected("empty alert record")) }
+            if content.len() != 2 { return Err(wire.malformed("alert")) }
+            description: Int{content[1]}
+            // close_notify and user_canceled count only when protected
+            // once there are keys: a forged plaintext one could cut the
+            // stream short.
+            if description == wire.ALERT_CLOSE_NOTIFY || description == wire.ALERT_USER_CANCELED {
+                if keyed && !protected { return Err(unexpected("plaintext {wire.alert_name(description)} after the key change")) }
+                if description == wire.ALERT_USER_CANCELED { skip }
+                rl.closed = true
+                return Ok(Val(.Closed))
+            }
+            return Err(wire.TLSFailure{alert: description, received: true, message: "the peer sent {wire.alert_name(description)}"})
+        } else if content_type == wire.CT_APPLICATION_DATA {
+            if !rl.handshake_done { return Err(unexpected("application data before the handshake is over")) }
+            if content.len() > 0 { return Ok(Val(.AppData(content))) }
+        } else {
+            return Err(unexpected("protected record of type {content_type}"))
+        }
+    }
+}
+
+// For the tests: the next handshake message, None when more bytes are
+// needed; anything else panics.
+next_message: fn(rl: ^RecordLayer) -> [U8]? {
+    unit: rx_next(^rl) !! panic("rx_next failed: {err.message}")
+    if unit == {
+        .Val(inbound) -> if inbound == {
+            .Handshake(message) -> Val(message)
+            .AppData(_) | .Closed -> panic("not a handshake message")
+        }
+        None -> None
+    }
+}
+
+// For the tests: the alert of the failure the next unit gives; a unit
+// panics.
+next_failure: fn(rl: ^RecordLayer) -> Int {
+    if rx_next(^rl) == {
+        .Ok(_) -> panic("rx_next did not fail")
+        .Err(e) -> e.alert
+    }
+}
+
+#Test("A record sealed under RFC 8448's client handshake keys matches its client Finished record and opens back") {
+    key: wire.unhex("dbfaa693d1762c5b666af5d950258d01")
+    iv: wire.unhex("5bd3c71b836e0b76bb73265f")
+    finished: wire.unhex("14000020a8ec436d677634ae525ac1fcebe11a039ec17694fac6e98527b642f2edd5ce61")
+    record: wire.unhex("170303003575ec4dc238cce60b298044a71e219c56cc77b0517fe9b93c7a4bfc44d87f38f80338ac98fc46deb384bd1caeacab6867d726c40546")
+    ^client: record_layer()
+    set_write_keys(^client, wire.SUITE_AES_128_GCM_SHA256, key, iv) !! panic("write keys: {err.message}")
+    send_handshake(^client, finished) !! panic("seal: {err.message}")
+    assert(take_output(^client) == record)
+    ^server: record_layer()
+    set_read_keys(^server, wire.SUITE_AES_128_GCM_SHA256, key, iv) !! panic("read keys: {err.message}")
+    // The record arrives in two pieces.
+    rx_push(^server, record.slice(0, 10))
+    assert(next_message(^server) == None)
+    rx_push(^server, record.slice(10, record.len()))
+    assert((next_message(^server) ?? panic("no message")) == finished)
+}
+
+#Test("A tampered record is bad_record_mac and a compatibility change_cipher_spec is dropped only during the handshake") {
+    key: wire.unhex("dbfaa693d1762c5b666af5d950258d01")
+    iv: wire.unhex("5bd3c71b836e0b76bb73265f")
+    ^tampered: wire.unhex("170303003575ec4dc238cce60b298044a71e219c56cc77b0517fe9b93c7a4bfc44d87f38f80338ac98fc46deb384bd1caeacab6867d726c40546")
+    tampered[20] = tampered[20] ~ U8{1}
+    ^reader: record_layer()
+    set_read_keys(^reader, wire.SUITE_AES_128_GCM_SHA256, key, iv) !! panic("read keys: {err.message}")
+    rx_push(^reader, wire.unhex("140303000101"))
+    rx_push(^reader, tampered)
+    assert(next_failure(^reader) == wire.ALERT_BAD_RECORD_MAC)
+    ^done: record_layer()
+    set_handshake_done(^done)
+    rx_push(^done, wire.unhex("140303000101"))
+    assert(next_failure(^done) == wire.ALERT_UNEXPECTED_MESSAGE)
+}
+
+#Test("A plaintext handshake message split across records comes out whole, and an alert inside a split message is refused") {
+    ^rl: record_layer()
+    // The first message, 01 000002 0304, spans two records; the second
+    // record also starts the next message, which stays incomplete.
+    rx_push(^rl, wire.unhex("16030300030100001603030006020304020000"))
+    assert((next_message(^rl) ?? panic("no message")) == wire.unhex("010000020304"))
+    assert(next_message(^rl) == None)
+    rx_push(^rl, wire.unhex("15030300020100"))
+    assert(next_failure(^rl) == wire.ALERT_UNEXPECTED_MESSAGE)
+}
+
+#Test("TLS 1.2 ChaCha20-Poly1305 records seal under their own type with the sequence number in the additional data, and a change_cipher_spec switches to the pending read keys") {
+    suite: wire.SUITE_ECDHE_RSA_CHACHA20_POLY1305_SHA256
+    key: wire.unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    iv: wire.unhex("a0a1a2a3a4a5a6a7a8a9aaab")
+    done_message: wire.unhex("0e000000")
+    ^writer: record_layer()
+    set_tls12(^writer)
+    set_write_keys12(^writer, suite, key, iv) !! panic("write keys: {err.message}")
+    send_handshake(^writer, done_message) !! panic("seal: {err.message}")
+    first: take_output(^writer)
+    // Sequence number 1, type 23: computed independently from RFC 8439
+    // and RFC 7905 section 2.
+    send_app(^writer, "hello".bytes()) !! panic("seal: {err.message}")
+    assert(take_output(^writer) == wire.unhex("17030300151a10a09f800297f9ae0e48b378d8eb05f698bb45e6"))
+    ^early: record_layer()
+    set_tls12(^early)
+    rx_push(^early, wire.unhex("140303000101"))
+    assert(next_failure(^early) == wire.ALERT_UNEXPECTED_MESSAGE)
+    ^reader: record_layer()
+    set_pending_read_keys12(^reader, suite, key, iv) !! panic("read keys: {err.message}")
+    rx_push(^reader, wire.unhex("140303000101"))
+    rx_push(^reader, first)
+    assert((next_message(^reader) ?? panic("no message")) == done_message)
+    assert(read_protected(reader))
+    set_handshake_done(^reader)
+    rx_push(^reader, wire.unhex("17030300151a10a09f800297f9ae0e48b378d8eb05f698bb45e6"))
+    got: rx_next(^reader) !! panic("rx_next failed: {err.message}")
+    if got == {
+        .Val(inbound) -> if inbound == {
+            .AppData(data) -> assert(data == "hello".bytes())
+            .Handshake(_) | .Closed -> panic("not application data")
+        }
+        None -> panic("no unit")
+    }
+}
+
+#Test("A TLS 1.2 AES-GCM record carries its sequence number as the explicit nonce, and a tampered one is bad_record_mac") {
+    suite: wire.SUITE_ECDHE_ECDSA_AES_128_GCM_SHA256
+    key: wire.unhex("000102030405060708090a0b0c0d0e0f")
+    iv: wire.unhex("a0a1a2a3")
+    done_message: wire.unhex("0e000000")
+    ^writer: record_layer()
+    set_tls12(^writer)
+    set_write_keys12(^writer, suite, key, iv) !! panic("write keys: {err.message}")
+    send_handshake(^writer, done_message) !! panic("seal: {err.message}")
+    send_handshake(^writer, done_message) !! panic("seal: {err.message}")
+    ^out: take_output(^writer)
+    // Header, explicit nonce, 4 bytes sealed and the 16-byte tag.
+    assert(out.len() == 66)
+    assert(out.slice(0, 13) == wire.unhex("160303001c0000000000000000"))
+    assert(out.slice(33, 46) == wire.unhex("160303001c0000000000000001"))
+    ^reader: record_layer()
+    set_pending_read_keys12(^reader, suite, key, iv) !! panic("read keys: {err.message}")
+    rx_push(^reader, wire.unhex("140303000101"))
+    rx_push(^reader, out)
+    assert((next_message(^reader) ?? panic("no message")) == done_message)
+    assert((next_message(^reader) ?? panic("no message")) == done_message)
+    out[65] = out[65] ~ U8{1}
+    ^tampered: record_layer()
+    set_pending_read_keys12(^tampered, suite, key, iv) !! panic("read keys: {err.message}")
+    rx_push(^tampered, wire.unhex("140303000101"))
+    rx_push(^tampered, out)
+    assert((next_message(^tampered) ?? panic("no message")) == done_message)
+    assert(next_failure(^tampered) == wire.ALERT_BAD_RECORD_MAC)
+}

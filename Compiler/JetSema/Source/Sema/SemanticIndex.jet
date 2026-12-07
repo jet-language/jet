@@ -129,7 +129,7 @@ use jet_foundation.[
     ast_over_stmt_unsafe,
     ast_over_stmt_val,
     ast_over_stmt_while,
-    ast_over_stmt_yield,
+    ast_over_stmt_emit,
     ast_stmt_assign,
     ast_stmt_assume_det,
     ast_stmt_authority_scope,
@@ -162,7 +162,7 @@ use jet_foundation.[
     ast_stmt_unsafe,
     ast_stmt_val,
     ast_stmt_while,
-    ast_stmt_yield,
+    ast_stmt_emit,
     authority_grantable_roots,
     derivation_identity,
     derivation_payload_json,
@@ -327,14 +327,14 @@ sema_compiler_identity: fn(registration: SemaRegistrationGraph, key: String) -> 
             declaring = registration.modules[row].module_name.copy()
             declared_row = Val(row)
         }
-        owner = parts.owner
+        owner = parts.owner.copy()
     } else {
         head: foundation_byte_text(rest.bytes(), 0, name_start - 1)
         split: head.cut_last(".")
         if split == .Val(_) {
             parts: split ?? {before: "", after: ""}
-            declaring = parts.before
-            owner = parts.after
+            declaring = parts.before.copy()
+            owner = parts.after.copy()
         } else {
             declaring = head
             owner = ""
@@ -743,7 +743,7 @@ sema_compiler_call_heard: fn(type_table: Interner, type_delta: ^[InternerDelta],
             TComptimeField{name: "receiver", value: sema_comptime_reflection_none(types_make(type_table, ^type_delta, TypeView.Named{name: "CompilerArg"}))},
             TComptimeField{name: "source", value: sema_comptime_reflection_none(TYPE_ID_STRING)},
             TComptimeField{name: "type_args", value: TComptimeValue.List{values: [TComptimeValue]{}}},
-            TComptimeField{name: "loops", value: TComptimeValue.Int{value: 0}},
+            TComptimeField{name: "loops", value: TComptimeValue.List{values: [TComptimeValue]{}}},
         },
     }
 }
@@ -932,9 +932,9 @@ SemaCompilerFactRegistryRow: struct {
 }
 
 sema_compiler_index_fact_kind_order: fn(kind: String) -> Int {
-    if {
-        kind == "Effect" -> 0
-        kind == "State" -> 1
+    if kind == {
+        "Effect" -> 0
+        "State" -> 1
         else -> 2
     }
 }
@@ -969,7 +969,7 @@ sema_compiler_index_fact_registry: fn(registration: SemaRegistrationGraph) -> TC
         }
     }
     loop fact in sema_state_graph_facts(registration.interner.names, all_items) {
-        members: [loop node in fact.states { node.name }]
+        members: [loop node in fact.states { node.name.copy() }]
         rows.push(
             SemaCompilerFactRegistryRow{
                 kind: "State",
@@ -985,7 +985,7 @@ sema_compiler_index_fact_registry: fn(registration: SemaRegistrationGraph) -> TC
         rows.push(
             SemaCompilerFactRegistryRow{
                 kind: "Tag",
-                name: builtin.name,
+                name: builtin.name.copy(),
                 members: [String]{},
                 deny: sema_compiler_index_sorted_strings(builtin.deny),
                 from: sema_compiler_index_sorted_strings(builtin.from),
@@ -1210,7 +1210,7 @@ sema_compiler_index_stmt_shape: fn(tables: ASTTables, statement: StmtNode) -> St
         .Live -> 29
         .AssumeDet -> 30
         .Transact -> 31
-        .Yield -> 32
+        .Emit -> 32
         .ScopeMember -> 33
         .DeferClose -> 34
     }
@@ -1258,7 +1258,7 @@ sema_compiler_index_stmt_span: fn(tables: ASTTables, own: ASTTables, statement: 
         .Live -> ast_over_stmt_live(tables, own, statement).span
         .AssumeDet -> ast_over_stmt_assume_det(tables, own, statement).span
         .Transact -> ast_over_stmt_transact(tables, own, statement).span
-        .Yield -> ast_over_stmt_yield(tables, own, statement).span
+        .Emit -> ast_over_stmt_emit(tables, own, statement).span
         .ScopeMember -> ast_over_stmt_scope_member(tables, own, statement).span
         .DeferClose -> ast_over_stmt_defer_close(tables, own, statement).span
     }
@@ -1401,7 +1401,7 @@ sema_compiler_index_walk_expr: fn(type_table: Interner, type_delta: ^[InternerDe
         .Pipe -> {
             pipe: ast_expr_pipe(tables, expression)
             sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "head", pipe.head)
-            sema_compiler_index_walk_expr_list(type_table, ^type_delta, ^state, tables, "steps", [loop step in pipe.steps { step.value }])
+            sema_compiler_index_walk_expr_list(type_table, ^type_delta, ^state, tables, "steps", [loop step in pipe.steps { step.value.copy() }])
         }
         .Field -> {
             sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "base", ast_expr_field(tables, expression).base)
@@ -1654,8 +1654,8 @@ sema_compiler_index_walk_stmt: fn(type_table: Interner, type_delta: ^[InternerDe
         .Expr -> {
             sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", ast_stmt_expr(tables, statement).expr)
         }
-        .Yield -> {
-            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", ast_stmt_yield(tables, statement).value)
+        .Emit -> {
+            sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "value", ast_stmt_emit(tables, statement).value)
         }
         .DeferClose -> { sema_compiler_index_walk_expr_slot(type_table, ^type_delta, ^state, tables, "close", ast_stmt_defer_close(tables, statement).close) }
         .Assign -> {
@@ -2624,12 +2624,12 @@ sema_compiler_semantic_index_from_checked: fn(type_delta: ^[InternerDelta], regi
             TComptimeField{name: "definitions", value: TComptimeValue.List{values: definitions}},
             TComptimeField{name: "references", value: TComptimeValue.List{values: references}},
             TComptimeField{name: "calls", value: TComptimeValue.List{values: calls}},
-            TComptimeField{name: "structural_nodes", value: TComptimeValue.List{values: walk.nodes}},
+            TComptimeField{name: "structural_nodes", value: TComptimeValue.List{values: walk.nodes.copy()}},
             TComptimeField{name: "effects", value: TComptimeValue.List{values: effects}},
             TComptimeField{name: "outputs", value: TComptimeValue.List{values: outputs}},
             TComptimeField{name: "state_graphs", value: TComptimeValue.List{values: state_graphs}},
             TComptimeField{name: "fact_registry", value: sema_compiler_index_fact_registry(registration)},
-            TComptimeField{name: "derivations", value: derivations.value},
+            TComptimeField{name: "derivations", value: derivations.value.copy()},
             TComptimeField{name: "local_obligations", value: TComptimeValue.List{values: local_obligations}},
         },
     }

@@ -1,0 +1,159 @@
+package: {
+    name: "main"
+    authority: { allow: [Env, FS, FS.Add, FS.Read, FS.Replace, IO] }
+}
+
+// `Directory.entries` reads a folder lazily in system order: every name
+// arrives once across many reads, each item is an entry or its own error, a
+// failed directory read is one error that ends the listing, and leaving the
+// loop early or dropping the cursor closes the listing's descriptor.
+use files: core.files
+
+kind: fn(error: IOError) -> String {
+    if error == {
+        .InvalidInput(_) -> "InvalidInput"
+        .NotFound(_) -> "NotFound"
+        .PermissionDenied(_) -> "PermissionDenied"
+        .TimedOut(_) -> "TimedOut"
+        .Canceled(_) -> "Canceled"
+        .Closed(_) -> "Closed"
+        .Protocol(_) -> "Protocol"
+        .Other(_) -> "Other"
+        .ResourceLimit(_) -> "ResourceLimit"
+        .AlreadyExists(_) -> "AlreadyExists"
+        .Unsupported(_) -> "Unsupported"
+    }
+}
+
+fd_count: fn() -> Int {
+    entries: files.list_dir("/proc/self/fd") !! return -1
+    entries.len()
+}
+
+// Every item of a full loop over `folder.entries()`: the entries' shown
+// names, sorted, and the kinds of the errors in the order they came.
+drain: fn(folder: files.Directory) -> String {
+    ^names: [String]{}
+    ^errors: [String]{}
+    loop item in folder.entries() {
+        if item == {
+            .Ok(entry) -> { names.push("{entry.name}:{entry.is_dir}:{entry.name_is_unicode}") }
+            .Err(error) -> { errors.push(kind(error)) }
+        }
+    }
+    names.sort()
+    "names=[{names.join(", ")}] errors=[{errors.join(", ")}]"
+}
+
+first_name: fn(folder: files.Directory) -> String {
+    loop item in folder.entries() {
+        entry: item !! return kind(err)
+        return entry.name
+    }
+    "<empty>"
+}
+
+stepped_name: fn(folder: files.Directory) -> String {
+    ^cursor: folder.entries().iter()
+    if cursor.next() == {
+        .Val(item) -> {
+            entry: item !! return kind(err)
+            entry.name
+        }
+        .None -> "<empty>"
+    }
+}
+
+run: fn() {
+    scratch: files.temp_dir("directory-entries") !! panic("temp dir")
+    base: scratch.path
+
+    // Kinds and raw names, the same set `list` gives in byte order.
+    small: files.join(base, "small")
+    files.create_dir_all(files.join(small, "sub")) !! panic("mkdir sub")
+    files.write(files.join(small, "b.txt"), "") !! panic("write b")
+    files.write(files.join(small, "a.txt"), "") !! panic("write a")
+    folder: files.open_directory(small) !! panic("open small")
+    raw: folder.create_raw([U8]{122, 255}) !! panic("create raw")
+    close(raw)
+    print("small: {drain(folder)}")
+    sorted: folder.list() !! panic("list")
+    ^listed: [String]{}
+    loop entry in sorted { listed.push(entry.name) }
+    print("list: [{listed.join(", ")}]")
+
+    // An empty directory yields nothing.
+    empty: files.join(base, "empty")
+    files.create_dir_all(empty) !! panic("mkdir empty")
+    empty_folder: files.open_directory(empty) !! panic("open empty")
+    print("empty: {drain(empty_folder)}")
+
+    // More names than one system read returns: each arrives exactly once.
+    many: files.join(base, "many")
+    files.create_dir_all(many) !! panic("mkdir many")
+    loop i in 0..<700 { files.write(files.join(many, "entry-number-{i}.txt"), "") !! panic("write many") }
+    many_folder: files.open_directory(many) !! panic("open many")
+    ^seen: [String]{}
+    loop item in many_folder.entries() {
+        seen.push((item !! panic("{err}")).name)
+    }
+    seen.sort()
+    ^unique: 0
+    loop i in 0..<seen.len() {
+        if i == 0 || seen[i] != seen[i - 1] { unique += 1 }
+    }
+    print("many: items={seen.len()} unique={unique}")
+
+    // Leaving the loop early, or dropping a cursor after one step, closes
+    // the listing's descriptor.
+    before: fd_count()
+    loop _ in 0..<5 {
+        if first_name(folder) == "<empty>" { panic("no first name") }
+    }
+    print("descriptors left after 5 early exits: {fd_count() - before}")
+    loop _ in 0..<5 {
+        if stepped_name(folder) == "<empty>" { panic("no stepped name") }
+    }
+    print("descriptors left after 5 dropped cursors: {fd_count() - before}")
+    loop _ in 0..<5 {
+        if drain(folder) == "" { panic("no listing") }
+    }
+    print("descriptors left after 5 full loops: {fd_count() - before}")
+
+    // A listing of a closed directory yields that one error and ends.
+    gone: files.open_directory(small) !! panic("open gone")
+    pending: gone.entries()
+    close(gone)
+    ^closed: [String]{}
+    loop item in pending {
+        if item == {
+            .Ok(entry) -> { closed.push(entry.name) }
+            .Err(error) -> { closed.push(kind(error)) }
+        }
+    }
+    print("closed: [{closed.join(", ")}]")
+
+    // A directory removed while it is read: the names already read still
+    // arrive, then the failed read is one error and the listing ends.
+    doomed: files.join(base, "doomed")
+    files.create_dir_all(doomed) !! panic("mkdir doomed")
+    files.write(files.join(doomed, "one"), "") !! panic("write one")
+    files.write(files.join(doomed, "two"), "") !! panic("write two")
+    held: files.open_directory(doomed) !! panic("open doomed")
+    ^arrived: 0
+    ^failures: [String]{}
+    loop item in held.entries() {
+        if item == {
+            .Ok(_) -> {
+                if arrived == 0 {
+                    files.remove(files.join(doomed, "one")) !! panic("remove one")
+                    files.remove(files.join(doomed, "two")) !! panic("remove two")
+                    files.remove_dir(doomed) !! panic("remove doomed")
+                }
+                arrived += 1
+            }
+            .Err(error) -> { failures.push(kind(error)) }
+        }
+    }
+    print("removed while read: entries={arrived} errors=[{failures.join(", ")}]")
+}

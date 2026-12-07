@@ -1,0 +1,150 @@
+use {
+    ncw_files: core.files
+}
+
+// The word for a permission is `authority`, an effect, or the access itself
+// (write access, ownership access); no error or devtools text calls one a
+// capability. The scan reads the text a user meets: the string literals of
+// the diagnostic rows, of the sema sources and the driver's manifest loader,
+// which build report text, and of the devtools panel catalog, its terminal
+// host, its browser adapter and the canvas preview. An interpolation hole
+// (`{capability.name}`) is code, not text, and is left out. Two kinds of
+// text keep the word because they name no permission: the target rows about
+// a machine service a target profile must provide, and the Core type
+// `UICapability` that the driver looks up.
+NCW_FILES: [String]{
+    "Compiler/Prelude/Diagnostics.jet",
+    "Compiler/JetDevServer/Source/BrowserWebAdapter.jet",
+    "Compiler/JetDevServer/Source/TerminalHost.jet",
+    "Compiler/JetDevServer/Source/Canvas/Preview.jet",
+}
+
+NCW_DIRECTORIES: [String]{
+    "Compiler/JetSema/Source",
+    "Compiler/JetDriver/Source/Driver/Loader",
+    "Compiler/JetDevServer/Source/Devtools",
+}
+
+// Diagnostic rows whose `capability` is a machine service of a target profile.
+NCW_TARGET_ROWS: [String]{"MissingTargetCapability", "InvalidProviderDigest"}
+
+// Literals that name a type rather than describe a permission.
+NCW_TYPE_NAMES: [String]{"UICapability"}
+
+ncw_walk: fn(path: String, out: ^[String]) {
+    if !ncw_files.is_dir(path) {
+        if path.ends_with(".jet") { out.push(path.copy()) }
+        return
+    }
+    loop child in (ncw_files.list_dir(path) !! panic("list {path}: {err}")) { ncw_walk(child.path, ^out) }
+}
+
+// The text of each string literal on `line`, with interpolation holes left
+// out and `{{`/`}}` read as the braces they write.
+ncw_literals: fn(line: String) -> [String] {
+    ^found: [String]{}
+    ^current: ""
+    ^inside: false
+    ^depth: 0
+    ^escaped: false
+    ^brace: ""
+    loop character in line.chars() {
+        text: "{character}"
+        if !inside {
+            if text == "\"" {
+                inside = true
+                current = ""
+            }
+            skip
+        }
+        if escaped {
+            escaped = false
+            if depth == 0 { current = "{current}{text}" }
+            skip
+        }
+        if text == "\\" {
+            escaped = true
+            skip
+        }
+        if brace != "" {
+            pending: brace
+            brace = ""
+            if text == pending {
+                if depth == 0 { current = "{current}{text}" }
+                skip
+            }
+            if {
+                pending == "{{" -> depth += 1
+                depth > 0 -> depth -= 1
+            }
+        }
+        if text == "{{" || text == "}}" {
+            brace = text
+            skip
+        }
+        if depth > 0 { skip }
+        if text == "\"" {
+            inside = false
+            found.push(current.copy())
+            skip
+        }
+        current = "{current}{text}"
+    }
+    found
+}
+
+// The first literal on `line` that calls a permission a capability, or None.
+ncw_line_hit: fn(line: String) -> String? {
+    loop literal in ncw_literals(line) {
+        if NCW_TYPE_NAMES.contains(literal) { skip }
+        if literal.to_lower().contains("capabilit") { return Val(literal) }
+    }
+    None
+}
+
+// The row a `Name: struct {` line opens, or None.
+ncw_row_name: fn(line: String) -> String? {
+    opened: line.partition(": struct {{")
+    if opened.sep == "" || opened.head.contains(" ") || opened.head == "" { return None }
+    Val(opened.head.copy())
+}
+
+ncw_findings: fn() -[FS]> [String] {
+    ^paths: [String]{}
+    loop path in NCW_FILES { paths.push(path.copy()) }
+    loop directory in NCW_DIRECTORIES { ncw_walk(directory, ^paths) }
+    ^findings: [String]{}
+    loop path in paths {
+        source: ncw_files.read(path) !! panic("read {path}: {err}")
+        ^number: 0
+        ^row: ""
+        loop line in source.lines() {
+            number += 1
+            if ncw_row_name(line) == .Val(name) { row = name }
+            if NCW_TARGET_ROWS.contains(row) { skip }
+            if line.trim().starts_with("//") { skip }
+            if ncw_line_hit(line) == .Val(literal) {
+                findings.push("{path}:{number}: \"{literal}\" calls a permission a capability; write authority, an effect, or the access it grants")
+            }
+        }
+    }
+    findings.sort()
+    findings
+}
+
+#Test("no_capability_word: no error or devtools text calls a permission a capability") {
+    guards_enter_root()
+    findings: ncw_findings()
+    assert(findings.len() == 0, "error or devtools text says capability:\n{findings.join("\n")}")
+}
+
+#Test("no_capability_word: the scan reads literal text, skips holes and type names, and catches the word") {
+    assert_eq(ncw_line_hit("    meaning: \"A UI host service is used without its declared package capability\","), Val("A UI host service is used without its declared package capability"))
+    assert_eq(ncw_line_hit("        .MissingAuthority(_) -> \"missing-capability\""), Val("missing-capability"))
+    assert_eq(ncw_line_hit("    x: \"call `{{capability.name}}` passes `{{capability.sigil}}` access\""), None)
+    assert_eq(ncw_line_hit("    x: \"{{{{\\\"capabilities\\\":[]}}}}\""), Val("{{\"capabilities\":[]}}"))
+    assert_eq(ncw_line_hit("    cases: core_module_enum_cases(\"core.ui.host\", \"UICapability\")"), None)
+    assert_eq(ncw_line_hit("    capability: fn(self) -> JetDevtoolsPanelCapability? {{"), None)
+    assert_eq(ncw_row_name("MissingTargetCapability: struct {{"), Val("MissingTargetCapability"))
+    assert_eq(ncw_row_name("    inner: struct {{"), None)
+}

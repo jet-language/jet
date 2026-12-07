@@ -1,0 +1,88 @@
+// `para_fold(start, step, merge)` folds fixed 64-item chunks, each from its
+// own start that the start function makes, and merges the chunk results with
+// an adjacent-pair tree. The result is the sequential fold's whenever merge
+// is associative, every start is merge's identity and step agrees with
+// merge; it never depends on how many workers ran the chunks.
+#Error
+FoldStop: struct {
+    message: String,
+}
+
+// 130 items make chunks of 64, 64 and 2, merged as (c0 merge c1) merge c2.
+laws: fn(items: [Int]) {
+    sum: items.para_fold(fn() { 0 }, fn(acc: Int, n: Int) { acc + n }, fn(left: Int, right: Int) { left + right })
+    print("sum: {sum}, fold {items.fold(0, fn(acc: Int, n: Int) { acc + n })}")
+    // Subtraction is not associative, so the merge tree shows.
+    minus: items.para_fold(fn() { 0 }, fn(acc: Int, n: Int) { acc - n }, fn(left: Int, right: Int) { left - right })
+    print("minus: {minus}, fold {items.fold(0, fn(acc: Int, n: Int) { acc - n })}")
+    // Joining text is associative but not commutative: the order holds.
+    digits: items.para_fold(fn() { "" }, fn(acc: String, n: Int) { "{acc}{n % 10}" }, fn(left: String, right: String) { "{left}{right}" })
+    joined: items.fold("", fn(acc: String, n: Int) { "{acc}{n % 10}" })
+    print("digits: {digits.len()} characters, same as fold: {digits == joined}")
+    // Empty input runs the start function once.
+    none: [Int]{}
+    print("empty: {none.para_fold(fn() { 7 }, fn(acc: Int, n: Int) { acc + n }, fn(left: Int, right: Int) { left + right })}")
+}
+
+stop_at_ten_or_seventy: fn(acc: Int, n: Int) -> Int FoldStop! {
+    if n == 10 || n == 70 { return Err(FoldStop{message: "at {n}"}) }
+    Ok(acc + n)
+}
+
+guarded_total: fn(items: [Int]) -> Int FoldStop! {
+    Ok(items.para_fold(fn() { 0 }, stop_at_ten_or_seventy, fn(left: Int, right: Int) { left + right })!)
+}
+
+// A failing step stops the fold; the lowest failing item wins, whichever
+// chunk finished first.
+failures: fn(items: [Int]) {
+    loop list in [[Int]]{items.copy(), [Int]{1, 2, 3}} {
+        if guarded_total(list) == {
+            .Ok(total) -> print("guarded: total {total}")
+            .Err(err) -> print("guarded: stopped {err.message}")
+        }
+    }
+}
+
+// A Float sum: the same chunks and tree on every worker count, so the same
+// bits as the chunked reference below; that grouping rounds differently from
+// a left fold over the whole list.
+float_sum: fn() {
+    ^values: [Float]{}
+    ^x: Float{0.0}
+    step: Float{0.1}
+    loop _n in 0..1000 {
+        values.push(x)
+        x = x + step
+    }
+    total: values.para_fold(fn() { Float{0.0} }, fn(acc: Float, v: Float) { acc + v }, fn(left: Float, right: Float) { left + right })
+    ^partials: [Float]{}
+    ^at: 0
+    loop at < values.len() {
+        end: if at + 64 < values.len() { at + 64 } else { values.len() }
+        ^chunk: Float{0.0}
+        loop i in at..end { chunk = chunk + values[i] }
+        partials.push(chunk)
+        at = end
+    }
+    loop partials.len() > 1 {
+        ^paired: [Float]{}
+        ^i: 0
+        loop i < partials.len() {
+            if i + 1 < partials.len() { paired.push(partials[i] + partials[i + 1]) } else { paired.push(partials[i]) }
+            i += 2
+        }
+        partials = paired
+    }
+    ^left_fold: Float{0.0}
+    loop v in values { left_fold = left_fold + v }
+    print("float sum: equals the chunk tree {total == partials[0]}, equals a left fold {total == left_fold}")
+}
+
+run: fn() {
+    ^items: [Int]{}
+    loop i in 0..130 { items.push(i) }
+    laws(items)
+    failures(items)
+    float_sum()
+}

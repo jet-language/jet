@@ -49,6 +49,8 @@ Every function below is verified across its committed corpus (`Tests/Cases/Math/
 | `exp2` | 874 / 7603 | `0x4080202ff1388649` | `0x6030430115918f99` | `0x6030430115918f98` |
 | `expm1` (`exp_m1`) | 1016 / 7808 | `0x3ff0000000000000` | `0x3ffb7e151628aed3` | `0x3ffb7e151628aed2` |
 | `hypot` | 1012 / 10603 | `0x3ff8000000000000`, `0x3fb999999999999a` | `0x3ff80da360d9e626` | `0x3ff80da360d9e625` |
+| `j0` (`bessel_j(0, x)`) | 1281 / 2817 | `0x3f2fffffffffffff` | `0x3feffffff8000001` | `0x3feffffff8000000` |
+| `j1` (`bessel_j(1, x)`) | 1295 / 2888 | `0x000fffffffffffff` | `0x0007ffffffffffff` | `0x0008000000000000` |
 | `lgamma` | 2014 / 7733 | `0xc004000000000000` | `0xbfaccbf9f5ed0f16` | `0xbfaccbf9f5ed0f20` |
 | `log` (`ln`) | 987 / 8748 | `0x401e56c8f99c683e` | `0x40003588c70fba6b` | `0x40003588c70fba6a` |
 | `log10` | 1021 / 7674 | `0x02433f31a0be9a29` | `0xc0729094f488c359` | `0xc0729094f488c35a` |
@@ -60,6 +62,8 @@ Every function below is verified across its committed corpus (`Tests/Cases/Math/
 | `tan` | 2325 / 13325 | `0x401c000000000000` | `0x3febe2e6e13eea79` | `0x3febe2e6e13eea78` |
 | `tanh` | 1869 / 7637 | `0x3f6000b47bdb383f` | `0x3f6000b32658e41f` | `0x3f6000b32658e420` |
 | `tgamma` (`gamma`) | 2098 / 7705 | `0xc000000000000001` | `0xc30ffffffffffffc` | `0xc30ffffffffffff7` |
+| `y0` (`bessel_y(0, x)`) | 1240 / 2828 | `0x000fffffffffffff` | `0xc07c30d8f820740d` | `0xc07c30d8f820740e` |
+| `y1` (`bessel_y(1, x)`) | 1374 / 2857 | `0x3fe0000000000000` | `0xbff78b26a2b7c4df` | `0xbff78b26a2b7c4e0` |
 
 ## Binary32 (`F32`) corpus summary
 
@@ -99,6 +103,8 @@ committed binary32 corpus. The C23 half-turn (`*_pi`), `exp2_m1`, `exp10_m1`,
 `log2_1p`, `log10_1p`, `pow_n`, `pow_r`, `root_n`, `compound_n`, and `rsqrt`
 functions are not provided by musl 1.2.5 and are implemented directly from
 CORE-MATH in [`Core/Math/Math.jet`](../../../Core/Math/Math.jet). `lerp`,
-`degrees`, `radians`, `hypot3`, `log(n, base)` (`logbase.txt`) and `cot` have no
-musl counterpart either; they are correctly rounded in `Core/Math/Math.jet` and
-checked against MPFR in the binary64 corpus.
+`degrees`, `radians`, `hypot3`, `log(n, base)` (`logbase.txt`), `cot`, `fsum`,
+`sumprod` and `dist` have no musl counterpart either; they are correctly rounded
+in `Core/Math/Math.jet` and checked against MPFR in the binary64 corpus.
+`bessel_j` and `bessel_y` of orders 2 and above (musl's `jn` and `yn`) are not
+correctly rounded.

@@ -223,8 +223,11 @@ fake_globals: fn(mode: FakeMode) -> [String] {
 fake_fractional: fn(mode: FakeMode) -> Bool { mode == .Fractional || mode == .Resize }
 
 fake_version: fn(mode: FakeMode, interface: String) -> Int {
-    if interface == "wl_compositor" { return if mode == .Outputs { 4 } else { 6 } }
-    if interface == "wl_output" { return 2 }
+    if interface == {
+        "wl_compositor" -> return if mode == .Outputs { 4 } else { 6 }
+        "wl_output" -> return 2
+        else -> {}
+    }
     1
 }
 
@@ -256,10 +259,13 @@ fake_configure: fn(f: ^Fake, width: Int, height: Int, resizing: Bool) {
     xdg_surface: f.xdg_surface
     ^args: fake_words([Int]{width, height})
     // states: [resizing (3)] or none.
-    if resizing {
-        fake_put(^args, 4)
-        fake_put(^args, 3)
-    } else { fake_put(^args, 0) }
+    if {
+        resizing -> {
+            fake_put(^args, 4)
+            fake_put(^args, 3)
+        }
+        else -> fake_put(^args, 0)
+    }
     fake_event(^f, toplevel, 0, args)
     fake_event(^f, xdg_surface, 0, fake_words([Int]{serial}))
 }
@@ -349,11 +355,9 @@ fake_commit: fn(f: ^Fake) {
     want_w: fake_pixels(f.logical_w, scale120)
     want_h: fake_pixels(f.logical_h, scale120)
     matches: buffer.width == want_w && buffer.height == want_h
-    ^mapped: true
-    if fake_fractional(f.mode) {
-        mapped = f.destination_w == f.logical_w && f.destination_h == f.logical_h
-    } else {
-        mapped = buffer.width == f.logical_w * f.buffer_scale && buffer.height == f.logical_h * f.buffer_scale
+    mapped: if {
+        fake_fractional(f.mode) -> f.destination_w == f.logical_w && f.destination_h == f.logical_h
+        else -> buffer.width == f.logical_w * f.buffer_scale && buffer.height == f.logical_h * f.buffer_scale
     }
     if acked >= 0 && !matches {
         fake_fail(^f, "ack {acked} committed with a {buffer.width}x{buffer.height} buffer, not {want_w}x{want_h}")
@@ -383,16 +387,20 @@ fake_commit: fn(f: ^Fake) {
         f.settled += 1
     }
     if f.reached && f.settled >= 3 && !f.closing {
-        if f.step + 1 < f.steps.len() {
-            f.step += 1
-            fake_begin(^f)
-        } else if f.pointer == 0 || f.cursor_done || f.settled >= 60 {
-            if f.pointer != 0 && !f.cursor_done {
-                fake_fail(^f, "the cursor was not set again at the second enter")
+        if {
+            f.step + 1 < f.steps.len() -> {
+                f.step += 1
+                fake_begin(^f)
             }
-            f.closing = true
-            toplevel: f.toplevel
-            fake_event(^f, toplevel, 1, [U8]{})
+            f.pointer == 0 || f.cursor_done || f.settled >= 60 -> {
+                if f.pointer != 0 && !f.cursor_done {
+                    fake_fail(^f, "the cursor was not set again at the second enter")
+                }
+                f.closing = true
+                toplevel: f.toplevel
+                fake_event(^f, toplevel, 1, [U8]{})
+            }
+            else -> {}
         }
     }
 }
@@ -415,12 +423,16 @@ fake_cursor: fn(f: ^Fake, serial: Int, shape: Int) {
     if serial != f.enter_serial {
         fake_fail(^f, "cursor set at serial {serial}, the latest enter is {f.enter_serial}")
     }
-    if shape == 0 && f.enters == 1 {
-        pointer: f.pointer
-        surface: f.surface
-        fake_event(^f, pointer, 1, fake_words([Int]{serial, surface}))
-        fake_enter(^f)
-    } else if shape == 0 && f.enters == 2 { f.cursor_done = true }
+    if {
+        shape == 0 && f.enters == 1 -> {
+            pointer: f.pointer
+            surface: f.surface
+            fake_event(^f, pointer, 1, fake_words([Int]{serial, surface}))
+            fake_enter(^f)
+        }
+        shape == 0 && f.enters == 2 -> f.cursor_done = true
+        else -> {}
+    }
 }
 
 fake_pool: fn(f: Fake, object: Int) -> Int {
@@ -462,31 +474,34 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
         if name < 1 || name > f.globals.len() || f.globals[name - 1] != interface {
             fake_fail(^f, "bound global {name} as {interface}")
         }
-        if interface == "wl_compositor" { f.compositor = id }
-        if interface == "wl_shm" {
-            f.shm = id
-            fake_event(^f, id, 0, fake_words([Int]{1}))
-        }
-        if interface == "xdg_wm_base" { f.wm_base = id }
-        if interface == "wp_fractional_scale_manager_v1" { f.fractional_manager = id }
-        if interface == "wp_viewporter" { f.viewporter = id }
-        if interface == "wp_cursor_shape_manager_v1" { f.cursor_manager = id }
-        if interface == "xdg_toplevel_icon_manager_v1" {
-            f.icon_manager = id
-            // icon_size 32, done.
-            fake_event(^f, id, 0, fake_words([Int]{32}))
-            fake_event(^f, id, 1, [U8]{})
-        }
-        if interface == "wl_seat" {
-            f.seat = id
-            // capabilities: a pointer.
-            fake_event(^f, id, 0, fake_words([Int]{1}))
-        }
-        if interface == "wl_output" {
-            f.output = id
-            fake_event(^f, id, 1, fake_words([Int]{3, 1920, 1080, 60000}))
-            fake_event(^f, id, 3, fake_words([Int]{1}))
-            fake_event(^f, id, 2, [U8]{})
+        if interface == {
+            "wl_compositor" -> f.compositor = id
+            "wl_shm" -> {
+                f.shm = id
+                fake_event(^f, id, 0, fake_words([Int]{1}))
+            }
+            "xdg_wm_base" -> f.wm_base = id
+            "wp_fractional_scale_manager_v1" -> f.fractional_manager = id
+            "wp_viewporter" -> f.viewporter = id
+            "wp_cursor_shape_manager_v1" -> f.cursor_manager = id
+            "xdg_toplevel_icon_manager_v1" -> {
+                f.icon_manager = id
+                // icon_size 32, done.
+                fake_event(^f, id, 0, fake_words([Int]{32}))
+                fake_event(^f, id, 1, [U8]{})
+            }
+            "wl_seat" -> {
+                f.seat = id
+                // capabilities: a pointer.
+                fake_event(^f, id, 0, fake_words([Int]{1}))
+            }
+            "wl_output" -> {
+                f.output = id
+                fake_event(^f, id, 1, fake_words([Int]{3, 1920, 1080, 60000}))
+                fake_event(^f, id, 3, fake_words([Int]{1}))
+                fake_event(^f, id, 2, [U8]{})
+            }
+            else -> {}
         }
         return
     }
@@ -510,8 +525,11 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
         return
     }
     if object == f.xdg_surface {
-        if opcode == 1 { f.toplevel = fake_u32(body, 0) }
-        if opcode == 4 { f.acked = fake_u32(body, 0) }
+        if opcode == {
+            1 -> f.toplevel = fake_u32(body, 0)
+            4 -> f.acked = fake_u32(body, 0)
+            else -> {}
+        }
         return
     }
     if object == f.toplevel && opcode == 3 {
@@ -526,31 +544,34 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
         return
     }
     if f.icon != 0 && object == f.icon {
-        if opcode == 1 { f.icon_name = fake_string(body, 0) }
-        if opcode == 2 {
-            buffer: fake_buffer(f, fake_u32(body, 0)) ?? {
-                fake_fail(^f, "an icon buffer that is no wl_buffer")
-                return
+        if opcode == {
+            1 -> f.icon_name = fake_string(body, 0)
+            2 -> {
+                buffer: fake_buffer(f, fake_u32(body, 0)) ?? {
+                    fake_fail(^f, "an icon buffer that is no wl_buffer")
+                    return
+                }
+                if buffer.width != buffer.height || buffer.format != 0 {
+                    fake_fail(^f, "icon buffer {buffer.width}x{buffer.height} in format {buffer.format}, not square ARGB8888")
+                }
+                f.icon_sides.push(buffer.width)
+                if buffer.pool >= f.fds.len() {
+                    fake_fail(^f, "icon pool {buffer.pool} came without its descriptor")
+                    return
+                }
+                at: Int(0..9223372036854775807).from_int(buffer.offset) !! {
+                    fake_fail(^f, "icon buffer {buffer.id} starts before its pool")
+                    return
+                }
+                first: f.fds[buffer.pool].read_at(at, 4) !! {
+                    fake_fail(^f, "reading the icon pool failed: {err}")
+                    return
+                }
+                f.icon_first.push("{first}")
             }
-            if buffer.width != buffer.height || buffer.format != 0 {
-                fake_fail(^f, "icon buffer {buffer.width}x{buffer.height} in format {buffer.format}, not square ARGB8888")
-            }
-            f.icon_sides.push(buffer.width)
-            if buffer.pool >= f.fds.len() {
-                fake_fail(^f, "icon pool {buffer.pool} came without its descriptor")
-                return
-            }
-            at: Int(0..9223372036854775807).from_int(buffer.offset) !! {
-                fake_fail(^f, "icon buffer {buffer.id} starts before its pool")
-                return
-            }
-            first: f.fds[buffer.pool].read_at(at, 4) !! {
-                fake_fail(^f, "reading the icon pool failed: {err}")
-                return
-            }
-            f.icon_first.push("{first}")
+            0 -> f.icon = 0
+            else -> {}
         }
-        if opcode == 0 { f.icon = 0 }
         return
     }
     if object == f.icon_manager && opcode == 2 {
@@ -596,23 +617,26 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
         return
     }
     if object == f.surface {
-        if opcode == 1 { f.attached = fake_u32(body, 0) }
-        if opcode == 3 { f.callbacks.push(fake_u32(body, 0)) }
-        if opcode == 8 { f.buffer_scale = fake_u32(body, 0) }
-        if opcode == 6 {
-            first: f.commits == 0
-            if first && f.mode == .ShortEvent {
-                toplevel: f.toplevel
-                fake_event(^f, toplevel, 0, fake_words([Int]{640}))
-                return
+        if opcode == {
+            1 -> f.attached = fake_u32(body, 0)
+            3 -> f.callbacks.push(fake_u32(body, 0))
+            8 -> f.buffer_scale = fake_u32(body, 0)
+            6 -> {
+                first: f.commits == 0
+                if first && f.mode == .ShortEvent {
+                    toplevel: f.toplevel
+                    fake_event(^f, toplevel, 0, fake_words([Int]{640}))
+                    return
+                }
+                if first {
+                    // The initial commit: the first step's scale, then its configure.
+                    f.commits += 1
+                    fake_begin(^f)
+                    return
+                }
+                fake_commit(^f)
             }
-            if first {
-                // The initial commit: the first step's scale, then its configure.
-                f.commits += 1
-                fake_begin(^f)
-                return
-            }
-            fake_commit(^f)
+            else -> {}
         }
         return
     }
@@ -728,7 +752,7 @@ fake_serve: fn(listener: net.UnixListener, mode: FakeMode, steps: [FakeStep]) -[
 // A window that presents a frame of its current size until `.Close`.
 client: fn(label: String) -[Env, IO, Net, Time, State.Replace]> {
     window: ui.open(width: 300, height: 200, title: "configure test") !! {
-        print("{label}: open failed: {err}")
+        print("{label}: open failed: {err:Debug}")
         return
     }
     ^frames: 0
@@ -779,12 +803,12 @@ client: fn(label: String) -[Env, IO, Net, Time, State.Replace]> {
 // app_id and a short or oversized image are refused before they reach the
 // display.
 identity: fn(window: ui.Window) -[Env, IO, State.Replace]> {
-    if window.set_app_id("") == .Err(error) { print("empty app_id: {error}") }
+    if window.set_app_id("") == .Err(error) { print("empty app_id: {error:Debug}") }
     window.set_app_id("dev.jet.fakewl") !! print("set_app_id failed: {err}")
     short: ui.UIIcon{name: "jet", images: [ui.UIIconImage]{ui.UIIconImage{side: 16, pixels: icon_pixels(15)}}}
-    if window.set_icon(short) == .Err(error) { print("short icon: {error}") }
+    if window.set_icon(short) == .Err(error) { print("short icon: {error:Debug}") }
     huge: ui.UIIcon{name: "jet", images: [ui.UIIconImage]{ui.UIIconImage{side: 1025, pixels: [U8]{}}}}
-    if window.set_icon(huge) == .Err(error) { print("huge icon: {error}") }
+    if window.set_icon(huge) == .Err(error) { print("huge icon: {error:Debug}") }
     icon: ui.UIIcon{name: "jet", images: [ui.UIIconImage]{ui.UIIconImage{side: 16, pixels: icon_pixels(16)}, ui.UIIconImage{side: 32, pixels: icon_pixels(32)}}}
     window.set_icon(icon) !! print("set_icon failed: {err}")
 }

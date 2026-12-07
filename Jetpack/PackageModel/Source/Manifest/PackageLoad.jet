@@ -38,19 +38,16 @@ pkg_has_both_manifests: fn(dir: String) -[FS, Env]> Bool {
     }
 }
 
-// Load and parse the package manifest in a directory; None when absent.
-pkg_manifest_load: fn(dir: String) -[FS, Env]> Manifest? ManifestError! {
-    pkg_manifest_load_with_hardlink_policy(dir, false)!
-}
-
 // A sealed Hangar object's manifest: its payload files are shared hard links
 // (the CAS and the build-deps materialization), so the one-link rule of a
 // mutable source tree does not apply.
 pkg_store_manifest_load: fn(dir: String) -[FS, Env]> Manifest? ManifestError! {
-    pkg_manifest_load_with_hardlink_policy(dir, true)!
+    pkg_manifest_load(dir, allow_hardlinks: true)!
 }
 
-pkg_manifest_load_with_hardlink_policy: fn(dir: String, allow_hardlinks: Bool) -[FS, Env]> Manifest? ManifestError! {
+// Load and parse the package manifest in a directory; None when absent.
+// `allow_hardlinks` lifts the one-link rule of a mutable source tree.
+pkg_manifest_load: fn(dir: String, *, allow_hardlinks: Bool{false}) -[FS, Env]> Manifest? ManifestError! {
     resolver: AuthorityResolver.open_with_hardlink_policy(dir, allow_hardlinks) !! {
         if err.is_missing() { return Ok(None) }
         return Err(ManifestError{diagnostic: err.diagnostic()})
@@ -108,7 +105,7 @@ impl PackageFacts {
         if resolver.revalidate_file(checked.file) == .Err(error) {
             return Err(pkg_authority_package_error(error))
         }
-        ^facts: checked.facts
+        ^facts: checked.facts.copy()
         ^compose_error: PackageParseError?{None}
         if pkg_load_compose_and_validate(^facts, resolver) == .Err(error) {
             compose_error = Val(error)
@@ -212,7 +209,7 @@ impl PackageFacts {
             }
             loop candidate in candidates.move() {
                 if candidate.manifest.facts.members.len() > 0 {
-                    return Err(AuthorityError.NestedMembers{root: self.origin.copy(), member: candidate.manifest.file.path})
+                    return Err(AuthorityError.NestedMembers{root: self.origin.copy(), member: candidate.manifest.file.path.copy()})
                 }
                 package: resolver.complete_checked_package(candidate)!
                 canonical: resolver.relative_identity(package.member.directory)!
@@ -227,7 +224,7 @@ impl PackageFacts {
                     return Err(AuthorityError.Invalid{path: manifest_path.copy(), detail: "member Package name `{package.facts.name}` is declared more than once"})
                 }
                 physical.push(canonical)
-                names.push(package.facts.name)
+                names.push(package.facts.name.copy())
                 packages.push(package)
             }
         }
@@ -259,7 +256,7 @@ impl PackageFacts {
         resolver: AuthorityResolver.open(root) !! return Err(pkg_entry_error(self.origin, err.message()))
         resolved: self.resolve_run_entry_checked(resolver)!
         entry: resolved ?? return Ok(None)
-        Ok(Val(entry.file.path))
+        Ok(Val(entry.file.path.copy()))
     }
 
     // The canonical `run.jet` (root, then `src/`) wins; otherwise the selected
@@ -306,7 +303,7 @@ impl PackageFacts {
         resolver: AuthorityResolver.open(root) !! return Err(pkg_entry_error(self.origin, err.message()))
         resolved: self.resolve_build_entry_checked(resolver)!
         file: resolved ?? return Ok(None)
-        Ok(Val(file.path))
+        Ok(Val(file.path.copy()))
     }
 
     // The one package-wide build selection seam: an unimported source file
@@ -342,7 +339,7 @@ impl PackageFacts {
         resolver: AuthorityResolver.open(root) !! return Err(pkg_entry_error(self.origin, err.message()))
         resolved: self.resolve_command_entry_checked(resolver, command)!
         file: resolved ?? return Ok(None)
-        Ok(Val(file.path))
+        Ok(Val(file.path.copy()))
     }
 
     resolve_command_entry_checked: fn(self, resolver: AuthorityResolver, command: String) -[FS, Env]> CheckedFile? PackageEntryError! {
@@ -439,7 +436,7 @@ impl PackageFacts {
                 loop source in sources {
                     if source.path != targets[0] { skip }
                     if pkg_unique_top_level_function(source.names, source.program, parts[1]) == .Val(function) {
-                        if function.is_pub { matched.push(source.path) }
+                        if function.is_pub { matched.push(source.path.copy()) }
                     }
                 }
                 if matched.len() == 1 { selected = Val(matched[0].copy()) }

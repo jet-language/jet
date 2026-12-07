@@ -14,6 +14,7 @@ use {
     jet_driver.[
         JetDriverAuthorizedSourceSnapshot,
         JetDriverCompileResult,
+        JetDriverComptimeInputRecord,
         JetDriverIceRow,
         JetDriverLoweringInputs,
         JetDriverVerbOutput,
@@ -113,8 +114,8 @@ jet_cli_web_binding: fn(app: [U8], partition: [U8]) -> WebTargetBinding? {
     dossier: jet_target_machine_dossier_json(machine) ?? ""
     layer: if machine.no_os { "no-os" } else { "hosted" }
     Val(WebTargetBinding{
-        machine: machine.name,
-        triple: machine.triple,
+        machine: machine.name.copy(),
+        triple: machine.triple.copy(),
         environment: environment,
         runtime_layer: layer,
         provider_identity: provider,
@@ -199,16 +200,19 @@ jet_cli_web_write_text: fn(file: String, color: Bool, path: String, text: String
 // `jet dev` of a browser program (Front.jet jet_cli_dev_web_selected): the
 // web build `jet build --target web` writes, served from its directory on
 // 127.0.0.1:`port` (0: the listener picks one) and rebuilt on every change
-// to the package's sources. Each good build writes its revision beside the
-// build as `__jet_dev_version`, so `GET /__jet_dev_version` answers the
-// revision of the last good build. A failed rebuild prints its report and the
-// last good build stays served; a first build that fails ends the session
-// with its report, and so does a preview server that stops.
+// to the package's sources or to the comptime inputs its last build read (a
+// `#Dir` folder's membership among them), as the native loop is. Each good
+// build writes its revision beside the build as `__jet_dev_version`, so
+// `GET /__jet_dev_version` answers the revision of the last good build. A
+// failed rebuild prints its report and the last good build stays served; a
+// first build that fails ends the session with its report, and so does a
+// preview server that stops.
 jet_cli_dev_web_loop: fn(file: String, color: Bool, options: BuildOptions, threads: Int?, invocation: JetCLIInvocationAuthority?, port: Int, trace_sink: JetCLITraceSink?) -> JetDriverVerbOutput Err! {
     root: jet_cli_manifest_root(jet_cli_parent(file) ?? ".") ?? (jet_cli_parent(file) ?? ".")
     ^stamp: jet_cli_dev_stamp(root, [String]{})
     first: jet_cli_dev_web_build(file, color, options, threads, invocation, trace_sink)!
-    if first.output.exit_code != JET_DRIVER_EXIT_OK { return first.output }
+    if first.output.exit_code != JET_DRIVER_EXIT_OK { return first.output.copy() }
+    ^read: first.comptime_inputs.copy()
     jet_cli_write_output(first.output)
     ^revision: 1
     version_path: "{first.build_dir}/__jet_dev_version"
@@ -230,14 +234,20 @@ jet_cli_dev_web_loop: fn(file: String, color: Bool, options: BuildOptions, threa
             }
         }
         loop jet_cli_dev_web_stopped(state) == None {
-            cli_term.eprint("jet dev: watching {root} (Ctrl-C to stop)")
-            loop jet_cli_dev_stamp(root, [String]{}) == stamp && jet_cli_dev_web_stopped(state) == None {
-                cli_time.sleep(200ms)
+            // The inputs' stamp is taken before their bytes are checked, so
+            // an edit made after the check still moves it.
+            inputs_stamp: jet_cli_dev_inputs_stamp(read)
+            jet_cli_status_line("jet dev: watching {root} (Ctrl-C to stop)")
+            if jet_cli_dev_inputs_current(read) {
+                loop jet_cli_dev_stamp(root, [String]{}) == stamp && jet_cli_dev_inputs_stamp(read) == inputs_stamp && jet_cli_dev_web_stopped(state) == None {
+                    cli_time.sleep(200ms)
+                }
             }
             if jet_cli_dev_web_stopped(state) != None { break }
             stamp = jet_cli_dev_stamp(root, [String]{})
-            cli_term.eprint("jet dev: change detected, rebuilding")
+            jet_cli_status_line("jet dev: change detected, rebuilding")
             built: jet_cli_dev_web_build(file, color, options, threads, invocation, trace_sink)!
+            read = built.comptime_inputs.copy()
             jet_cli_write_output(built.output)
             if built.output.exit_code != JET_DRIVER_EXIT_OK { skip }
             revision += 1
@@ -266,22 +276,24 @@ jet_cli_dev_web_stop: fn(state: Shared<JetCLIDevWebState>, reason: String) {
     permit.value.stopped = Val(reason)
 }
 
-// One web build of `file` (jet_cli_build_result under `os: web`) and the
-// directory it writes.
+// One web build of `file` (jet_cli_build_result under `os: web`), the
+// directory it writes and the comptime inputs its compile read.
 JetCLIDevWebBuilt: struct {
     output: JetDriverVerbOutput,
     build_dir: String,
+    comptime_inputs: [JetDriverComptimeInputRecord],
 }
 
 jet_cli_dev_web_build: fn(file: String, color: Bool, options: BuildOptions, threads: Int?, invocation: JetCLIInvocationAuthority?, trace_sink: JetCLITraceSink?) -> JetCLIDevWebBuilt Err! {
     compiled: jet_cli_compile_executable_file(file, None, color, threads, options, trace_sink)!
     if compiled.move() == {
-        .Refused(refusal) -> JetCLIDevWebBuilt{output: refusal, build_dir: ""}
+        .Refused(refusal) -> JetCLIDevWebBuilt{output: refusal, build_dir: "", comptime_inputs: [JetDriverComptimeInputRecord]{}}
         .Checked(result, inputs, snapshot) -> {
             build_dir: jet_cli_output_dir_path(snapshot, options)
             source: cli_files.read(file) !! ""
+            read: result.comptime_inputs.copy()
             output: jet_cli_build_result(file, jet_cli_stem(file), source, color, options, invocation, false, false, true, false, true, result, inputs, snapshot)
-            JetCLIDevWebBuilt{output: output, build_dir: build_dir}
+            JetCLIDevWebBuilt{output: output, build_dir: build_dir, comptime_inputs: read}
         }
     }
 }

@@ -1,0 +1,74 @@
+// No help line passes 80 columns, and bare help fits one screen. The jet
+// under test (JET, else `jet` on PATH) prints bare `jet help`, `jet help
+// --sort az`, `jet help --all`, the command palette (bare `jet` off a
+// terminal) and `jet help <command>` for every command `jet help --all`
+// lists. A line wider than 80 columns fails when it holds a space, so a wrap
+// at a space could have broken it; one word too long for any line stands
+// alone. Bare `jet help` is at most 50 lines: the common commands, one row
+// each.
+use help_width_process: core.process
+
+HELP_WIDTH_COLUMNS: 80
+
+HELP_WIDTH_SCREEN: 50
+
+// The commands the `Usage:` block of `jet help --all` lists, one per row.
+help_width_commands: fn(all: String) -> [String] {
+    ^names: [String]{}
+    ^inside: false
+    loop line in all.lines() {
+        if line == "Usage:" {
+            inside = true
+            skip
+        }
+        if !inside { skip }
+        if line == "" { break }
+        if !line.starts_with("  jet ") { skip }
+        names.push(line.slice(6..<line.len()).split(" ").to_list()[0].copy())  // copy: the name list keeps its name.
+    }
+    names
+}
+
+// Each line of `text` past HELP_WIDTH_COLUMNS that a wrap could have broken.
+help_width_long_lines: fn(what: String, text: String, out: ^[String]) {
+    loop line in text.lines() {
+        if line.len() > HELP_WIDTH_COLUMNS && line.trim().contains(" ") { out.push("`{what}`: {line}") }
+    }
+}
+
+#Test("help_lines_fit_80_columns: every help line fits 80 columns and bare help fits a screen") {
+    guards_enter_root()
+    jet: md_jet()
+    all: help_width_process.cmd([String]{jet.copy(), "help", "--all"}).env("NO_COLOR", "1").stdout(.Capture).stderr(.Capture).run() !! panic("run `jet help --all`: {err}")
+    assert(all.code == 0, "`jet help --all` exited {all.code}")
+    names: help_width_commands(all.output)
+    assert(names.len() > 30, "`jet help --all` lists only {names.len()} commands")
+    ^pages: [[String]]{[String]{"help"}, [String]{"help", "--sort", "az"}, [String]{}}
+    loop name in names { pages.push([String]{"help", name.copy()}) }
+    ^specs: [ProcessSpec]{}
+    loop args in pages {
+        ^argv: [String]{jet.copy()}
+        loop arg in args { argv.push(arg.copy()) }
+        specs.push(help_width_process.cmd(argv).env("NO_COLOR", "1").stdout(.Capture).stderr(.Capture))
+    }
+    results: help_width_process.run_all(specs, 8) !! panic("run_all jet help: {err}")
+    ^long: [String]{}
+    help_width_long_lines("jet help --all", all.output, ^long)
+    loop at in 0..<results.len() {
+        what: "jet {pages[at].join(" ")}"
+        if results[at] == {
+            .Ok(ran) -> {
+                assert(ran.code == 0, "`{what}` exited {ran.code}")
+                help_width_long_lines(what, ran.output, ^long)
+                if at == 0 {
+                    ^count: 0
+                    loop _line in ran.output.lines() { count += 1 }
+                    assert(count <= HELP_WIDTH_SCREEN, "bare `jet help` prints {count} lines, past one {HELP_WIDTH_SCREEN}-line screen")
+                }
+            }
+            .Err(err) -> panic("run `{what}`: {err}")
+        }
+    }
+    loop found in long { print(found) }
+    assert_eq(long.len(), 0)
+}

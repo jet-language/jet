@@ -11,18 +11,28 @@ use {
         OS_EINTR,
         OS_PROT_READ,
         OS_PROT_WRITE,
-        OS_SYS_CLOSE,
-        OS_SYS_GETRANDOM,
-        OS_SYS_OPENAT,
-        OS_SYS_POLL,
-        OS_SYS_RT_SIGPROCMASK,
+        os_accept4_i64,
+        os_bind_i64,
+        os_chdir_i64,
+        os_chmod_i64,
+        os_close_i64,
+        os_connect_i64,
         os_copy_in,
         os_failed,
+        os_flock_i64,
+        os_getrandom_i64,
+        os_getsockopt_i64,
+        os_listen_i64,
         os_load_byte,
         os_map,
+        os_openat_i64,
+        os_poll_i64,
+        os_rt_sigprocmask_i64,
+        os_signalfd4_i64,
+        os_socket_i64,
         os_store_byte,
         os_store_word,
-        os_syscall,
+        os_unlink_i64,
         os_unmap,
     ]
     jet_foundation.[
@@ -32,19 +42,7 @@ use {
     ]
 }
 
-// Linux x86-64 syscall numbers and socket/lock constants.
-SESSION_SYS_SOCKET: 41
-SESSION_SYS_CONNECT: 42
-SESSION_SYS_BIND: 49
-SESSION_SYS_LISTEN: 50
-SESSION_SYS_GETSOCKOPT: 55
-SESSION_SYS_FLOCK: 73
-SESSION_SYS_CHDIR: 80
-SESSION_SYS_UNLINK: 87
-SESSION_SYS_CHMOD: 90
-SESSION_SYS_ACCEPT4: 288
-SESSION_SYS_SIGNALFD4: 289
-
+// Linux x86-64 socket and lock constants.
 SESSION_AF_UNIX: 1
 SESSION_SOCK_STREAM: 1
 SESSION_SOCK_NONBLOCK: 2048
@@ -173,9 +171,8 @@ jet_cli_session_load_u16: fn(addr: Int) -> Int {
 // Close a raw file descriptor if non-negative.
 jet_cli_session_close_fd: fn(fd: Int) {
     if fd < 0 { return }
-    #Unsafe("closes a raw file descriptor owned by the session layer") {
-        ^_: os_syscall(OS_SYS_CLOSE, fd, 0, 0, 0, 0, 0)
-    }
+    // Closes a raw file descriptor owned by the session layer.
+    ^_: Int{os_close_i64(I64{fd})}
 }
 
 // Write a NUL-terminated path into mapped memory, returning false if too large.
@@ -203,10 +200,8 @@ jet_cli_session_chdir: fn(path: String) -> Bool {
         ^_: os_unmap(buf, 4096)
         return false
     }
-    ^res: -1
-    #Unsafe("chdir(2) with a NUL-terminated path in a live mapped buffer") {
-        res = os_syscall(SESSION_SYS_CHDIR, buf, 0, 0, 0, 0, 0)
-    }
+    // chdir(2) with a NUL-terminated path in a live mapped buffer.
+    res: Int{os_chdir_i64(I64{buf})}
     ^_: os_unmap(buf, 4096)
     res == 0
 }
@@ -223,10 +218,8 @@ jet_cli_session_chmod: fn(path: String, mode: Int) -> Bool {
         ^_: os_unmap(buf, 4096)
         return false
     }
-    ^res: -1
-    #Unsafe("chmod(2) with a NUL-terminated path in a live mapped buffer") {
-        res = os_syscall(SESSION_SYS_CHMOD, buf, mode, 0, 0, 0, 0)
-    }
+    // chmod(2) with a NUL-terminated path in a live mapped buffer.
+    res: Int{os_chmod_i64(I64{buf}, I64{mode})}
     ^_: os_unmap(buf, 4096)
     res == 0
 }
@@ -243,10 +236,8 @@ jet_cli_session_unlink: fn(path: String) -> Bool {
         ^_: os_unmap(buf, 4096)
         return false
     }
-    ^res: -1
-    #Unsafe("unlink(2) with a NUL-terminated path in a live mapped buffer") {
-        res = os_syscall(SESSION_SYS_UNLINK, buf, 0, 0, 0, 0, 0)
-    }
+    // unlink(2) with a NUL-terminated path in a live mapped buffer.
+    res: Int{os_unlink_i64(I64{buf})}
     ^_: os_unmap(buf, 4096)
     res == 0
 }
@@ -266,17 +257,15 @@ jet_cli_session_try_lock_file: fn(path: String) -> Int {
         return -2
     }
     flags: SESSION_O_RDWR | SESSION_O_CREAT | SESSION_O_NOFOLLOW | SESSION_O_CLOEXEC
-    ^fd: -1
-    #Unsafe("openat(2) with O_NOFOLLOW|O_CLOEXEC on a NUL-terminated path in mapped memory") {
-        fd = os_syscall(OS_SYS_OPENAT, OS_AT_FDCWD, buf, flags, 0o600, 0, 0)
-    }
+    // openat(2) with O_NOFOLLOW|O_CLOEXEC on a NUL-terminated path in mapped
+    // memory.
+    fd: Int{os_openat_i64(I64{OS_AT_FDCWD}, I64{buf}, I64{flags}, I64{0o600})}
     ^_: os_unmap(buf, 4096)
     if fd < 0 { return -2 }
     ^locked: -OS_EINTR
     loop locked == -OS_EINTR {
-        #Unsafe("flock(2) LOCK_EX|LOCK_NB on the lock descriptor") {
-            locked = os_syscall(SESSION_SYS_FLOCK, fd, SESSION_LOCK_EX_NB, 0, 0, 0, 0)
-        }
+        // flock(2) LOCK_EX|LOCK_NB on the lock descriptor.
+        locked = Int{os_flock_i64(I64{fd}, I64{SESSION_LOCK_EX_NB})}
     }
     if locked == 0 { return fd }
     jet_cli_session_close_fd(fd)
@@ -289,10 +278,8 @@ jet_cli_session_random_nonce: fn() -> String {
     if os_failed(buf) { return sha256_hex("fallback-{cli_sys.getpid()}") }
     ^filled: 0
     loop filled < 32 {
-        ^got: 0
-        #Unsafe("getrandom(2) into a 32-byte slice of a mapped page") {
-            got = os_syscall(OS_SYS_GETRANDOM, buf + filled, 32 - filled, 0, 0, 0, 0)
-        }
+        // getrandom(2) into a 32-byte slice of a mapped page.
+        got: Int{os_getrandom_i64(I64{buf + filled}, I64{32 - filled}, I64{0})}
         if got == -OS_EINTR { skip }
         if got <= 0 { break }
         filled += got
@@ -387,10 +374,9 @@ jet_cli_session_open_dir: fn(dir: String) -> Int {
         return -1
     }
     flags: SESSION_O_PATH | SESSION_O_DIRECTORY | SESSION_O_NOFOLLOW | SESSION_O_CLOEXEC
-    ^fd: -1
-    #Unsafe("openat(2) with O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC on a NUL-terminated path in mapped memory") {
-        fd = os_syscall(OS_SYS_OPENAT, OS_AT_FDCWD, buf, flags, 0, 0, 0)
-    }
+    // openat(2) with O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC on a NUL-terminated
+    // path in mapped memory.
+    fd: Int{os_openat_i64(I64{OS_AT_FDCWD}, I64{buf}, I64{flags}, I64{0})}
     ^_: os_unmap(buf, 4096)
     if fd < 0 { return -1 }
     fd
@@ -422,10 +408,8 @@ jet_cli_session_unix_listen: fn(socket_path: String) -> Int {
     }
     address: jet_cli_session_address(socket_path) ?? return -1
     sock_type: SESSION_SOCK_STREAM | SESSION_SOCK_NONBLOCK | SESSION_SOCK_CLOEXEC
-    ^fd: -1
-    #Unsafe("socket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0)") {
-        fd = os_syscall(SESSION_SYS_SOCKET, SESSION_AF_UNIX, sock_type, 0, 0, 0, 0)
-    }
+    // socket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0).
+    fd: Int{os_socket_i64(I64{SESSION_AF_UNIX}, I64{sock_type}, I64{0})}
     if fd < 0 {
         jet_cli_session_close_fd(address.dir_fd)
         return -1
@@ -446,10 +430,8 @@ jet_cli_session_unix_listen: fn(socket_path: String) -> Int {
         jet_cli_session_close_fd(fd)
         return -1
     }
-    ^bound: -1
-    #Unsafe("bind(2) AF_UNIX sockaddr_un in live mapped memory") {
-        bound = os_syscall(SESSION_SYS_BIND, fd, buf, addrlen, 0, 0, 0)
-    }
+    // bind(2) AF_UNIX sockaddr_un in live mapped memory.
+    bound: Int{os_bind_i64(I64{fd}, I64{buf}, I64{addrlen})}
     ^_: os_unmap(buf, 4096)
     jet_cli_session_close_fd(address.dir_fd)
     if bound < 0 {
@@ -461,10 +443,8 @@ jet_cli_session_unix_listen: fn(socket_path: String) -> Int {
         jet_cli_session_close_fd(fd)
         return -1
     }
-    ^listening: -1
-    #Unsafe("listen(2) on owned AF_UNIX socket") {
-        listening = os_syscall(SESSION_SYS_LISTEN, fd, 16, 0, 0, 0, 0)
-    }
+    // listen(2) on owned AF_UNIX socket.
+    listening: Int{os_listen_i64(I64{fd}, I64{16})}
     if listening < 0 {
         ^_: jet_cli_session_unlink(socket_path)
         jet_cli_session_close_fd(fd)
@@ -478,9 +458,8 @@ jet_cli_session_unix_listen: fn(socket_path: String) -> Int {
 jet_cli_session_unix_accept: fn(listen_fd: Int) -> Int {
     ^fd: -OS_EINTR
     loop fd == -OS_EINTR {
-        #Unsafe("accept4(2) with SOCK_CLOEXEC on owned listener fd") {
-            fd = os_syscall(SESSION_SYS_ACCEPT4, listen_fd, 0, 0, SESSION_SOCK_CLOEXEC, 0, 0)
-        }
+        // accept4(2) with SOCK_CLOEXEC on owned listener fd.
+        fd = Int{os_accept4_i64(I64{listen_fd}, I64{0}, I64{0}, I64{SESSION_SOCK_CLOEXEC})}
     }
     if fd >= 0 { return fd }
     if fd == -SESSION_EAGAIN { return -1 } else { return -2 }
@@ -490,10 +469,8 @@ jet_cli_session_unix_accept: fn(listen_fd: Int) -> Int {
 jet_cli_session_unix_connect: fn(socket_path: String) -> Int {
     address: jet_cli_session_address(socket_path) ?? return -1
     sock_type: SESSION_SOCK_STREAM | SESSION_SOCK_CLOEXEC
-    ^fd: -1
-    #Unsafe("socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0)") {
-        fd = os_syscall(SESSION_SYS_SOCKET, SESSION_AF_UNIX, sock_type, 0, 0, 0, 0)
-    }
+    // socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0).
+    fd: Int{os_socket_i64(I64{SESSION_AF_UNIX}, I64{sock_type}, I64{0})}
     if fd < 0 {
         jet_cli_session_close_fd(address.dir_fd)
         return -1
@@ -516,9 +493,8 @@ jet_cli_session_unix_connect: fn(socket_path: String) -> Int {
     }
     ^res: -OS_EINTR
     loop res == -OS_EINTR {
-        #Unsafe("connect(2) AF_UNIX sockaddr_un in live mapped memory") {
-            res = os_syscall(SESSION_SYS_CONNECT, fd, buf, addrlen, 0, 0, 0)
-        }
+        // connect(2) AF_UNIX sockaddr_un in live mapped memory.
+        res = Int{os_connect_i64(I64{fd}, I64{buf}, I64{addrlen})}
     }
     ^_: os_unmap(buf, 4096)
     jet_cli_session_close_fd(address.dir_fd)
@@ -539,7 +515,7 @@ jet_cli_session_peer_uid: fn(fd: Int) -> Int? {
     ^optlen: 0
     #Unsafe("getsockopt(SO_PEERCRED) into a live mapped ucred buffer") {
         jet_cli_session_store_u32(buf + 16, 12)
-        res = os_syscall(SESSION_SYS_GETSOCKOPT, fd, SESSION_SOL_SOCKET, SESSION_SO_PEERCRED, buf, buf + 16, 0)
+        res = Int{os_getsockopt_i64(I64{fd}, I64{SESSION_SOL_SOCKET}, I64{SESSION_SO_PEERCRED}, I64{buf}, I64{buf + 16})}
         uid = jet_cli_session_load_u32(buf + 4)
         optlen = jet_cli_session_load_u32(buf + 16)
     }
@@ -558,19 +534,11 @@ jet_cli_session_peer_allowed: fn(peer_uid: Int?, expected_uid: Int) -> Bool {
 jet_cli_session_signalfd_open: fn() -> Int {
     buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
     if os_failed(buf) { return -1 }
-    ^blocked: -1
-    #Unsafe("rt_sigprocmask(SIG_BLOCK, SIGINT and SIGTERM) with 8-byte sigset") {
+    ^_: os_rt_sigprocmask_i64(I64{SESSION_SIG_BLOCK}, I64{SESSION_SIG_MASK})
+    #Unsafe("the 8-byte sigset goes at the start of the fresh page") {
         os_store_word(buf, SESSION_SIG_MASK)
-        blocked = os_syscall(OS_SYS_RT_SIGPROCMASK, SESSION_SIG_BLOCK, buf, 0, 8, 0, 0)
     }
-    if blocked < 0 {
-        ^_: os_unmap(buf, 4096)
-        return -1
-    }
-    ^sfd: -1
-    #Unsafe("signalfd4(-1, SIGINT and SIGTERM, 8, SFD_NONBLOCK|SFD_CLOEXEC)") {
-        sfd = os_syscall(SESSION_SYS_SIGNALFD4, -1, buf, 8, SESSION_SFD_NONBLOCK | SESSION_SFD_CLOEXEC, 0, 0)
-    }
+    sfd: Int{os_signalfd4_i64(I64{-1}, I64{buf}, I64{8}, I64{SESSION_SFD_NONBLOCK | SESSION_SFD_CLOEXEC})}
     ^_: os_unmap(buf, 4096)
     sfd
 }
@@ -580,13 +548,7 @@ jet_cli_session_signalfd_close: fn(sig_fd: Int) {
     if sig_fd >= 0 {
         jet_cli_session_close_fd(sig_fd)
     }
-    buf: os_map(4096, OS_PROT_READ | OS_PROT_WRITE)
-    if os_failed(buf) { return }
-    #Unsafe("rt_sigprocmask(SIG_UNBLOCK, SIGINT and SIGTERM) with 8-byte sigset") {
-        os_store_word(buf, SESSION_SIG_MASK)
-        ^_: os_syscall(OS_SYS_RT_SIGPROCMASK, SESSION_SIG_UNBLOCK, buf, 0, 8, 0, 0)
-    }
-    ^_: os_unmap(buf, 4096)
+    ^_: os_rt_sigprocmask_i64(I64{SESSION_SIG_UNBLOCK}, I64{SESSION_SIG_MASK})
 }
 
 // Poll up to three file descriptors (`fd < 0` ignored) for POLLIN/POLLHUP/POLLERR
@@ -628,9 +590,8 @@ jet_cli_session_poll3: fn(fd0: Int, fd1: Int, fd2: Int, timeout_ms: Int) -> Int 
     }
     ^ready: -OS_EINTR
     loop ready == -OS_EINTR {
-        #Unsafe("poll(2) on up to 3 pollfd entries in mapped memory") {
-            ready = os_syscall(OS_SYS_POLL, buf, count, timeout_ms, 0, 0, 0)
-        }
+        // poll(2) on up to 3 pollfd entries in mapped memory.
+        ready = Int{os_poll_i64(I64{buf}, I64{count}, I64{timeout_ms})}
     }
     ^mask: 0
     if {
@@ -791,11 +752,11 @@ jet_cli_session_owner_acquire: fn(workspace_root: String, owner_kind: String) ->
     sig_fd: jet_cli_session_signalfd_open()
     JetSessionAcquire.Owned{
         owner: JetSessionOwner{
-            socket_path: desc.socket,
+            socket_path: desc.socket.copy(),
             descriptor_path: desc_path,
-            nonce: desc.nonce,
-            session_id: desc.session_id,
-            toolchain: desc.toolchain,
+            nonce: desc.nonce.copy(),
+            session_id: desc.session_id.copy(),
+            toolchain: desc.toolchain.copy(),
             listen_fd: listen_fd,
             lock_fd: lock_fd,
             sig_fd: sig_fd,

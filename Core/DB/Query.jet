@@ -114,6 +114,19 @@ priv query_sql_cell: fn(tree: Dyn, field: String) -> String? [FieldError]! {
     Ok(None)
 }
 
+// The cell of a row's field at ORDER BY column number `column`, counted from
+// one in the row's field order; a row that is not an object is one column.
+priv query_sql_column_cell: fn(tree: Dyn, column: Int) -> String? [FieldError]! {
+    ^width: if tree == .Object(_) { 0 } else { 1 }
+    if tree == .Object(_) {
+        loop entry in encoding_stream.object_entries(tree) {
+            width += 1
+            if width == column { return Ok(query_sql_cell(tree, entry.key)!) }
+        }
+    } else if column == 1 { return Ok(None) }
+    Err(query_field_error("SQL ORDER BY column {column} is outside the SELECT list, which has {width} columns"))
+}
+
 // WHERE keeps rows whose cell compares true, ORDER BY sorts the kept
 // positions, and LIMIT keeps a prefix.
 priv query_sql_select: fn(trees: [Dyn], spec: sql_kernel.JetSQLQuery) -> [Int] [FieldError]! {
@@ -127,9 +140,10 @@ priv query_sql_select: fn(trees: [Dyn], spec: sql_kernel.JetSQLQuery) -> [Int] [
         selected.push(index)
     }
     if spec.order == .Val(order) {
+        column: core.db.sql.__order_column(spec)
         ^keys: [String]{}
         loop index in selected {
-            key: query_sql_cell(trees[index], order.field)!
+            key: if column == .Val(at) { query_sql_column_cell(trees[index], at)! } else { query_sql_cell(trees[index], order.field)! }
             keys.push(key ?? "")
         }
         ^ordered: [Int]{}
@@ -141,7 +155,7 @@ priv query_sql_select: fn(trees: [Dyn], spec: sql_kernel.JetSQLQuery) -> [Int] [
     if spec.limit == .Val(limit) {
         ^kept: [Int]{}
         loop index in selected {
-            if (checked(U64{kept.len()}) ?? U64{0}) >= limit { break }
+            if kept.len() >= limit { break }
             kept.push(index)
         }
         selected = kept
@@ -152,7 +166,7 @@ priv query_sql_select: fn(trees: [Dyn], spec: sql_kernel.JetSQLQuery) -> [Int] [
 /// Typed CSV query with the same SQL grammar and result carrier as rows.query.
 #AnalyticsSQLSchema query: fn<T: [Decode, Encode]>(path: String, sql: SQL) -[FS]> Query<T> [FieldError]! {
     text: query_text(path) !! return Err(err)
-    physical: csv.typed_records(text) !! return Err([FieldError]{FieldError{path: "", reason: err.reason}})
+    physical: csv.typed_records(text) !! return Err([FieldError]{FieldError{path: "", reason: err.reason.copy()}})
     header: if physical.len() == 0 { [String]{} } else { physical[0].copy() }
     query_validate_fields(header, sql) !! return Err(err)
     values: csv.decode<T>(text) !! return Err(err)

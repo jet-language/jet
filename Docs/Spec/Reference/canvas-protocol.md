@@ -136,10 +136,12 @@ The supported project operations are:
 | `rename_binding` / `rename_function` | `source_id`, `from`, `to` | Renames the selected definition and resolved project references through one checked multi-file source transaction. |
 
 A preview or successful edit response uses `jet.canvas.project.edit` and records
-the authority, touched files, and write class:
+the authority, touched files, and write class. Its `diff` is the unified diff
+of each touched file, without context lines, as `jet fmt --check --diff`
+prints it:
 
 ```json
-{"protocol":"jet.canvas.project.edit","schema_version":1,"ok":true,"op":"add_dependency","preview":true,"changed":true,"project_revision":"sha256-...","after_project_revision":"sha256-...","writes":"preview_only","authority":["canvas.source_edit:project"],"audit":{"touched_files":[{"path":"packages/app/package.jet","revision":"sha256-...","changed":true}],"diagnostics":[]},"diff":"diff -- packages/app/package.jet\n--- before\n+++ after\n+    logging: ../logging,\n"}
+{"protocol":"jet.canvas.project.edit","schema_version":1,"ok":true,"op":"add_dependency","preview":true,"changed":true,"project_revision":"sha256-...","after_project_revision":"sha256-...","writes":"preview_only","authority":["canvas.source_edit:project"],"audit":{"touched_files":[{"path":"packages/app/package.jet","revision":"sha256-...","changed":true}],"diagnostics":[]},"diff":"--- packages/app/package.jet\n+++ packages/app/package.jet\n@@ -4,0 +5,1 @@\n+    logging: ../logging,\n"}
 ```
 
 A stale `project_revision` or touched-file `revision` fails before any write:
@@ -277,9 +279,18 @@ Collapsed views persist as ordinary comments:
 // canvas:collapse span=120..260 title="validated path"
 ```
 
+A collapsed region is a view over its source span. Every wire that crosses the
+span is drawn on a tunnel pin of the collapsed node, named for the value it
+carries. `extract_collapsed_region` turns the region into an ordinary helper:
+values read from outside become parameters, and the bindings later source
+reads become its result, one value or a record the call destructures. A region
+that returns, breaks or continues out of its function is refused.
+
 `extract_inline_expr` writes an ordinary helper function and replaces the
-selected expression with a helper call. `inline_helper_call` replaces a helper
-call with its single return expression after the front end accepts the rewrite.
+selected expression with a helper call. `inline_helper_call` replaces a call of
+a one-expression helper with that expression. It is refused when a parameter
+is read more or fewer times than once and its argument is not a plain name or
+literal, and the front end must accept the rewrite.
 
 Clients ignore unknown top-level and nested fields. Unknown fields are
 forward-compatible only when they are non-semantic; a new field must not carry
@@ -434,6 +445,59 @@ keeps no instruction samples of what `instructions` names is refused
 `instructions`, its message starting `Jet.PerfNoInstructions: ` and naming
 functions the trace does keep.
 
+## Preview
+
+`POST /__jet_canvas/preview`, `POST /canvas/preview`, and `/panel/preview`
+return `jet.canvas.preview`: the entry's named previews and playgrounds,
+rendered as HTML.
+
+An entry declares them as ordinary `core.ui` values, with no syntax of its
+own: a top-level `previews` function with no parameters returns a
+`ui.UIPreviewRegistry`, optionally fallible, built by `ui.previews` from
+`ui.preview(name, body, viewport:)` and `ui.playground(name, body,
+viewport:)` values. Each value keeps the place of its call. One run checks
+the entry, calls `previews` once, so a fixture it builds is shared by every
+variant, and renders every variant once, in registration order. Each body
+works on what it captured; a variant that changes its own copy of a shared
+value changes no other variant. `jet dev <file.jet> --preview` makes the same
+run and prints it; with `--json` it prints one `jet.preview` document with
+the fields below, less `source_id`, `runs`, `frames_revision` and `selected`,
+plus `ok`.
+
+```jet
+use ui: core.ui
+
+previews: fn() -> ui.UIPreviewRegistry ui.UIPreviewError! {
+    orders: [String]{"tea", "cake"}
+    ui.previews([ui.UIPreview]{
+        ui.preview("Empty", fn() -> ui.UINode { ui.text("no orders yet") }),
+        ui.preview("Full", fn() -> ui.UINode { ui.text("{orders.len()} orders") }, viewport: ui.phone()),
+    })!
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `schema_version` | Preview schema version, `1`. |
+| `source_id` | The projected entry. |
+| `preview` | Optional name of the variant to select; the answer's `selected` is then its frame. |
+
+```json
+{"protocol":"jet.canvas.preview","schema_version":1,"source_id":"main.jet","revision":"sha256-...","runs":1,"frames_revision":"sha256-...","frames":[{"kind":"preview","name":"Empty","device":"desktop","width":1280,"height":800,"scale":1,"line":5,"column":9,"html":"<p>no orders yet</p>"}],"selected":null,"console":{"revision":"sha256-...","stdout":"","stderr":""},"problems":null}
+```
+
+The server runs the previews again only when the entry's text changed since
+its last run; selecting another variant of the same revision runs nothing
+again. `revision` is the entry's revision now. `frames` are the frames of the
+last run that rendered, and `frames_revision` its revision (`null` before
+one). `console` is the last run's own output and `problems` what kept it from
+rendering (`null` when it rendered), each naming the revision that ran: a
+malformed preview answers its errors there while the last good frames stay
+served. `problems.code` is the first error's code and `problems.report` the
+report `jet check` prints. A request in another `schema_version` is refused
+`schema`; another `source_id`, or a `preview` no frame of the last good run
+names, is refused `not_found`, with HTTP 409.
+
 ## Edit transactions
 
 `POST /__jet_canvas/transaction`, `POST /canvas/transaction`, and
@@ -456,6 +520,7 @@ The `jet.canvas.edit` operation set is:
 | `break_link` | `wire_id`; replaces the source expression behind a wire with `#Todo`. |
 | `move_link` | `wire_id`, `replacement`; rewrites the source expression to another visible name or path. |
 | `reorder_statements` | Graph and statement spans plus optional `position` (`before`/`after`); moves one statement in the same checked block. Cross-block moves are refused. |
+| `preview_reorder_statements` | Same fields; returns the checked, formatted reorder diff without writing. |
 | `add_pattern_arm` | Graph/node spans and `pattern`; appends a checked pattern arm. |
 | `edit_pattern_arm` | Graph and pattern spans plus `pattern`; replaces an arm pattern, then formats and checks. |
 | `remove_pattern_arm` | Graph and pattern spans; removes an arm, but not the last remaining arm. |
@@ -476,9 +541,10 @@ The `jet.canvas.edit` operation set is:
 | `delete_comment_region` | Region ID; removes one comment hint while leaving program source intact. |
 | `create_collapsed_region` | Graph, source span, and title; inserts a `// canvas:collapse` view hint. |
 | `expand_collapsed_region` | Region ID; removes one collapse hint without changing program semantics. |
+| `extract_collapsed_region` | Region ID and `function`; moves the region's statements into an ordinary helper and replaces them with a call. |
 | `preview_extract_inline_expr` | `inline_expr_id`, `function`, `ret_type`; returns an exact extraction diff without writing. |
 | `extract_inline_expr` | Same fields; inserts an ordinary helper function and replaces the expression with a call. |
-| `inline_helper_call` | `inline_expr_id` or `start`/`end`; replaces a direct helper call with its return expression. |
+| `inline_helper_call` | `inline_expr_id` or `start`/`end`; replaces a direct call of a one-expression helper with that expression. |
 | `create_trait_impl` | `type_name`, `trait_name`; appends an ordinary `impl Type.Trait { ... }` with checked stubs. Traits with associated-type choices are refused. |
 | `preview_canvas_action` | Action ID, graph, callee, and arguments; checks an action candidate and returns a source diff without writing. |
 
@@ -491,8 +557,9 @@ returns the committed `source_text` used by local undo/redo.
 A pin-drag insertion remains source truth. `wire_expr` becomes a call argument
 or `wire_inline_expr_id` replaces an input expression in the same transaction.
 The returned graph projects the real wire from source; Canvas never stores a
-semantic edge in a graph asset. Control-wire endpoint dragging sends
-`reorder_statements` with the source spans of the connected statements.
+semantic edge in a graph asset. Control-wire endpoint dragging first sends
+`preview_reorder_statements` with the source spans of the connected statements
+and shows the diff; Apply sends the same request as `reorder_statements`.
 
 Successful and failure shapes are:
 
@@ -528,7 +595,7 @@ project before returning mixed-source results.
 | `source_to_graph` | Maps a source byte range to matching nodes and inline expressions. |
 | `preview_rename` | Returns a single-file diff or, with a current `project_revision`, a per-file atomic rename diff. |
 | `actions` / `palette_entries` | Returns source-backed `project_functions` metadata and one ranked Canvas action list. |
-| `core_catalog` / `corelib_catalog` | Returns read-only `core.*` modules and members from the canonical Core reference. |
+| `core_catalog` / `corelib_catalog` | Returns read-only `core.*` modules and members: the names from the Core export registry, each with the signature, parameters, result, purity and availability its Core declaration gives, for the Core modules the checked file imports. A member of a module the file does not import reports `needs_import`. |
 
 Project query results include `result_limit` and `truncated`; the server keeps
 at most 200 result sites and the client discloses when a search must narrow.
@@ -563,7 +630,7 @@ The preview server checks that `callee` exactly matches the descriptor encoded b
 path:
 
 ```json
-{"protocol":"jet.canvas.action","schema_version":1,"ok":true,"changed":true,"engine":"checked+jit","execution":"preview","writes":"source_transaction_only","authority":["canvas.source_edit:package"],"audit":{"package_id":"app","version":"0.1.0","hash":"sha256-...","touched_files":["main.jet"],"diagnostics":[]},"diff":"--- before\n+++ after\n+    square(1)\n"}
+{"protocol":"jet.canvas.action","schema_version":1,"ok":true,"changed":true,"engine":"checked+jit","execution":"preview","writes":"source_transaction_only","authority":["canvas.source_edit:package"],"audit":{"package_id":"app","version":"0.1.0","hash":"sha256-...","touched_files":["main.jet"],"diagnostics":[]},"diff":"--- main.jet\n+++ main.jet\n@@ -2,0 +3,1 @@\n+    square(1)\n"}
 ```
 
 A Canvas action never gets a private runtime, compiler, or graph asset store. An
@@ -637,6 +704,23 @@ callback boundary. A function such as `on_start` can project:
 ```
 
 The callback view does not create an event sidecar or alter saved Jet text.
+
+## Doc comments
+
+The `///` doc comment above a declaration travels with its view. A function
+graph carries it as `function.docs`. The declaration node of each type and
+trait view in `declarations` carries it as `meta.docs`, next to
+`meta.pin_type`, the type name a pin of that type shows:
+
+```json
+{"view_id":"type:main.jet:Point","kind":"type","title":"struct Point","decl_node":"type:main.jet:Point:decl","nodes":[{"node_id":"type:main.jet:Point:decl","title":"struct Point","meta":{"form":"Struct","declaration_span":{"start":26,"end":58},"pin_type":"Point","docs":"A point on the plane.","trait_methods":[]}}]}
+```
+
+The page shows these as tooltips. Hovering a call node shows the callee's
+docs. Hovering a pin shows its name, its type and the docs of that type,
+when the source declares the type. In Details, a pin whose type is declared
+in the source links to that declaration. The text is read-only here; edits
+to a doc comment are source edits.
 
 ## Source control
 

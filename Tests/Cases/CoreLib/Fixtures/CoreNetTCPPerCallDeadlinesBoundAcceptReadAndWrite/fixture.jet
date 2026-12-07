@@ -1,5 +1,17 @@
 use net: core.net
 
+// The stream operation a timed-out wait names, as the accept line does.
+timed_out_in: fn(error: IOError) -> String {
+    if error == .TimedOut(context) {
+        return if {
+            context.operation == .Read -> "tcp read"
+            context.operation == .Write -> "tcp write"
+            else -> "tcp other"
+        }
+    }
+    "not a timeout: {error:Debug}"
+}
+
 run: fn() {
     listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
     expired: Duration.milliseconds(0) !! panic("duration")
@@ -8,15 +20,19 @@ run: fn() {
         .Err(error) -> print(net.error_operation(error))
     }
     address: net.socket_to_string(net.listener_local_socket_addr(listener) !! panic("address"))
-    client: net.tcp_connect(address) !! panic("connect")
-    server: listener.accept() !! panic("accept")
-    if server.read_bytes(1, deadline: expired) == {
-        .Ok(_) -> { panic("expired read succeeded") }
-        .Err(error) -> print(net.error_operation(error))
+    ^client: net.tcp_connect(address) !! panic("connect")
+    ^server: listener.accept() !! panic("accept")
+    #Deadline(expired) {
+        if server.read_bytes(1) == {
+            .Ok(_) -> { panic("expired read succeeded") }
+            .Err(error) -> print(timed_out_in(error))
+        }
     }
     byte: [U8]{1}
-    if client.write_some(byte, deadline: expired) == {
-        .Ok(_) -> { panic("expired write succeeded") }
-        .Err(error) -> print(net.error_operation(error))
+    #Deadline(expired) {
+        if client.write_some(byte) == {
+            .Ok(_) -> { panic("expired write succeeded") }
+            .Err(error) -> print(timed_out_in(error))
+        }
     }
 }

@@ -276,7 +276,7 @@ priv TERMINAL_REGION: Shared{TerminalRegion{text: "", rows: 0}}
 terminal_write_output: fn(text: String) -[IO, Time.Wait, State]> {
     ^held: TERMINAL_REGION.guard_edit()
     write: terminal_region_print(held.value, text)
-    held.value = write.region
+    held.value = write.region.copy()
     terminal_write_stderr(write.output)
 }
 
@@ -285,7 +285,7 @@ terminal_write_output: fn(text: String) -[IO, Time.Wait, State]> {
 terminal_region_show: fn(lines: [String]) -[IO, Time.Wait, State]> {
     ^held: TERMINAL_REGION.guard_edit()
     write: terminal_region_replace(held.value, lines)
-    held.value = write.region
+    held.value = write.region.copy()
     if write.output != "" { terminal_write_stderr(write.output) }
 }
 
@@ -294,7 +294,7 @@ terminal_region_show: fn(lines: [String]) -[IO, Time.Wait, State]> {
 terminal_region_end: fn(text: String) -[IO, Time.Wait, State]> {
     ^held: TERMINAL_REGION.guard_edit()
     write: terminal_region_replace(held.value, [String]{})
-    held.value = write.region
+    held.value = write.region.copy()
     output: "{write.output}{text}"
     if output != "" { terminal_write_stderr(output) }
 }
@@ -474,7 +474,7 @@ Theme: struct {
 
     // The shared explicit > NO_COLOR > FORCE_COLOR > TTY policy for stderr.
     resolve_choice: fn(choice: ColorChoice) -[IO, Env]> Theme {
-        Theme.resolve_for(choice, term.stderr().is_tty())
+        Theme.resolve_for(choice, term.stderr().is_terminal())
     }
 
     // Resolve against the stream that will actually receive the bytes.
@@ -506,7 +506,7 @@ Theme: struct {
     border: fn(self, text: String) -> String { self.palette().border(text) }
 
     live_enabled: fn(self) -[IO, Env]> Bool {
-        terminal_live_output_enabled(self.color, term.stderr().is_tty(), sys.get("CI") != None)
+        terminal_live_output_enabled(self.color, term.stderr().is_terminal(), sys.get("CI") != None)
     }
 
     // The aligned `jetpack` gutter every status line shares.
@@ -656,7 +656,7 @@ Theme: struct {
             self.status("applying plan (--yes)")
             return true
         }
-        if !term.stdin().is_tty() {
+        if !term.stdin().is_terminal() {
             self.status("plan only; pass -y or --yes to apply in a non-interactive shell.")
             return false
         }
@@ -683,7 +683,7 @@ Theme: struct {
                 self.status("using and remembering the detected local catalog (--yes)")
                 return Val(path.copy())
             }
-            if !term.stdin().is_tty() {
+            if !term.stdin().is_terminal() {
                 self.error_coded("E1340", "the detected local catalog needs approval and cannot prompt here", "local-unofficial catalogs require an explicit first-use choice", "rerun in a terminal, pass -y, or pass --local-nix-catalog <dir>")
                 return None
             }
@@ -1037,13 +1037,13 @@ ByteProgress: struct {
         if !(structural || byte_redraw) {
             return
         }
-        permit.value.last_rendered_phase = current.phase
+        permit.value.last_rendered_phase = current.phase.copy()
         permit.value.last_rendered_package_done = current.package_done
         permit.value.last_rendered_package_total = current.package_total
         permit.value.last_rendered_object_done = current.object_done
         permit.value.last_rendered_object_total = current.object_total
-        permit.value.last_rendered_transferred = current.transferred
-        permit.value.last_rendered_total = current.total
+        permit.value.last_rendered_transferred = current.transferred.copy()
+        permit.value.last_rendered_total = current.total.copy()
         renderer: current.renderer ?? return
         if !renderer.tty && !structural {
             return

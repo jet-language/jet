@@ -8,8 +8,9 @@
 // transactions the page posts, one at a time: each candidate text is checked
 // before it replaces the entry. It answers the page's debug requests from its
 // debug sessions too (JetCanvas CanvasDebugSession.jet, with this `jet` as
-// their host, CanvasDebug.jet), and its profile requests from a trace
-// (CanvasProfile.jet). The session ends only when its
+// their host, CanvasDebug.jet), its profile requests from a trace
+// (CanvasProfile.jet), and its preview requests from the entry's named
+// previews (Previews.jet). The session ends only when its
 // server stops, or with the process on Ctrl-C.
 use {
     cli_files: core.files
@@ -29,16 +30,20 @@ use {
         canvas_host_bound,
         canvas_host_edit_accept,
         canvas_host_edit_admit,
+        canvas_host_edit_applied,
         canvas_host_edit_refuse,
         canvas_host_edit_refuse_check,
+        canvas_host_edit_refuse_operation,
         canvas_host_edit_write,
         canvas_host_new,
+        canvas_host_project_answer,
         canvas_host_publish_failure,
         canvas_host_publish_graph,
         canvas_host_publish_project,
         canvas_host_tick,
         canvas_host_url,
         canvas_host_url_host,
+        read_source_without_symlinks,
         source_revision,
     ]
     jet_driver.[
@@ -50,6 +55,7 @@ use {
         JET_DRIVER_EXIT_USER_ERROR,
         jet_driver_present_diagnostics,
     ]
+    jet_devserver.[apply_edit_transaction, apply_project_transaction]
     jet_environment_names.[ENV_JET_CANVAS_BROWSER]
     jet_foundation.[diagnostic_render_all]
 }
@@ -128,7 +134,7 @@ jet_cli_dev_canvas_loop: fn(file: String, color: Bool, host: String, port: Int) 
     cli_term.print("Canvas: {url}")
     if jet_cli_dev_canvas_open_browser(url) == .Val(failure) {
         cli_term.eprint(jet_cli_report("E2105", "Canvas browser launch failed: {failure}", jet_cli_why("E2105"), "open `{url}` in a browser, or set JET_CANVAS_BROWSER to a browser command", color))
-        cli_term.eprint("Canvas: {url}")
+        jet_cli_status_line("Canvas: {url}")
     }
     stop: Shared{JetCLIDevWebState{stopped: None}}
     // Ctrl-C stops the session itself, so it works where the process started
@@ -139,6 +145,7 @@ jet_cli_dev_canvas_loop: fn(file: String, color: Bool, host: String, port: Int) 
     })
     ^debugs: canvas_debug_sessions(cli_sys.executable())
     ^profiles: jet_cli_canvas_profiles()
+    ^previews: jet_cli_canvas_previews()
     dev_canvas: #Task(.Group) {
         serving: #Task {
             if bound.serve() == {
@@ -146,7 +153,7 @@ jet_cli_dev_canvas_loop: fn(file: String, color: Bool, host: String, port: Int) 
                 .Err(error) -> jet_cli_dev_web_stop(stop, "{error:Debug}")
             }
         }
-        cli_term.eprint("jet dev: watching {root} (Ctrl-C to stop)")
+        jet_cli_status_line("jet dev: watching {root} (Ctrl-C to stop)")
         ^ticks: 0
         loop jet_cli_dev_web_stopped(stop) == None {
             cli_time.sleep(80ms)
@@ -162,7 +169,12 @@ jet_cli_dev_canvas_loop: fn(file: String, color: Bool, host: String, port: Int) 
                     jet_cli_canvas_profile_answer(^profiles, file, source_id, edit)!
                     skip
                 }
-                if jet_cli_dev_canvas_transact(state, file, source_id, edit)! {
+                if edit.route == .Preview {
+                    jet_cli_canvas_preview_answer(^previews, file, source_id, edit)!
+                    skip
+                }
+                written: if edit.route == .ProjectTransaction { jet_cli_dev_canvas_project_transact(state, file, source_id, edit)! } else { jet_cli_dev_canvas_transact(state, file, source_id, edit)! }
+                if written {
                     stamp = jet_cli_dev_stamp(root, [String]{})
                 }
             }
@@ -171,7 +183,7 @@ jet_cli_dev_canvas_loop: fn(file: String, color: Bool, host: String, port: Int) 
             now: jet_cli_dev_stamp(root, [String]{})
             if now == stamp { skip }
             stamp = now
-            cli_term.eprint("jet dev: change detected, checking again")
+            jet_cli_status_line("jet dev: change detected, checking again")
             jet_cli_dev_canvas_project(state, file, source_id)!
         }
         if jet_cli_dev_web_stopped(stop) == .Val(reason) && reason == JET_CLI_CANVAS_INTERRUPTED {
@@ -203,8 +215,11 @@ jet_cli_dev_canvas_browser: fn() -[Env]> String {
     if cli_sys.get(ENV_JET_CANVAS_BROWSER) == .Val(explicit) && explicit != "" { return explicit }
     if cli_sys.get("BROWSER") == .Val(preferred) && preferred != "" { return preferred }
     os: cli_sys.name()
-    if os == "macos" { return "open" }
-    if os == "windows" { return "explorer.exe" }
+    if os == {
+        "macos" -> return "open"
+        "windows" -> return "explorer.exe"
+        else -> {}
+    }
     "xdg-open"
 }
 
@@ -284,16 +299,61 @@ jet_cli_dev_canvas_publish_project: fn(state: Shared<CanvasHostState>, snapshot:
     canvas_host_publish_project(state, root.canonical_path, entry, files)
 }
 
-// Apply one Canvas source transaction: the host's own checks, the formatter
-// (unless the transaction restores an undo), then the same Doc-mode check
-// the dev loop projects with, over the candidate text in place of the entry.
-// A clean candidate replaces the entry when it is still the text the
-// transaction was made against, and the graph is projected again before the
-// transaction is answered. The answer is whether the entry was written.
+// Apply one Canvas source transaction: the host's own checks, then for `noop`
+// and a plain `replace_source` the formatter (unless the transaction restores
+// an undo) and the same Doc-mode check the dev loop projects with, over the
+// candidate text in place of the entry. A clean candidate replaces the entry
+// when it is still the text the transaction was made against. Any other
+// operation goes to the Canvas edit engine (jet_cli_dev_canvas_operate). The
+// graph is projected again before a written transaction is answered. The
+// answer is whether the entry was written.
 jet_cli_dev_canvas_transact: fn(state: Shared<CanvasHostState>, file: String, source_id: String, taken: CanvasHostEdit) -> Bool Err! {
     if canvas_host_edit_admit(state, taken)! == {
         .Answered -> false
         .Admitted(edit, text) -> jet_cli_dev_canvas_apply(state, file, source_id, edit, text)!
+        .Operation(edit, request) -> jet_cli_dev_canvas_operate(state, file, source_id, edit, request)!
+    }
+}
+
+// Apply a graph operation with the Canvas edit engine (JetDevServer
+// EditActions.jet): it turns the operation into source, formats it, checks it
+// in place of the entry and writes it while the entry is still the text the
+// operation was drawn on. A preview operation writes nothing. The answer is
+// whether the entry was written.
+jet_cli_dev_canvas_operate: fn(state: Shared<CanvasHostState>, file: String, source_id: String, edit: CanvasEdit, request: String) -> Bool Err! {
+    if apply_edit_transaction(JetCLILSPChecker{}, file, request) == {
+        .Err(refusal) -> {
+            canvas_host_edit_refuse_operation(state, edit, refusal.message)
+            false
+        }
+        .Ok(answer) -> {
+            written: (read_source_without_symlinks(file) !! edit.before.copy()) != edit.before  // copy: an unreadable entry counts as unwritten
+            if written { jet_cli_dev_canvas_project(state, file, source_id)! }
+            canvas_host_edit_applied(state, edit, answer)!
+            written
+        }
+    }
+}
+
+// Apply one Canvas project transaction (`/project/transaction`, a rename
+// across the project's sources or a package, workspace or env edit) with the
+// Canvas edit engine (JetDevServer ProjectTransactions.jet), which checks its
+// project revision and the revisions of the files it touches before it
+// writes. The graph is projected again before a written transaction is
+// answered. The answer is whether the entry was written.
+jet_cli_dev_canvas_project_transact: fn(state: Shared<CanvasHostState>, file: String, source_id: String, taken: CanvasHostEdit) -> Bool Err! {
+    before: read_source_without_symlinks(file) !! ""
+    if apply_project_transaction(JetCLILSPChecker{}, file, taken.body) == {
+        .Err(refusal) -> {
+            canvas_host_project_answer(state, taken, false, refusal.message)!
+            false
+        }
+        .Ok(answer) -> {
+            written: (read_source_without_symlinks(file) !! before.copy()) != before  // copy: an unreadable entry counts as unwritten
+            if written { jet_cli_dev_canvas_project(state, file, source_id)! }
+            canvas_host_project_answer(state, taken, true, answer)!
+            written
+        }
     }
 }
 

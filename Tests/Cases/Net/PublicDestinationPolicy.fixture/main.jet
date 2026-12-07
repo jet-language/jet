@@ -1,0 +1,113 @@
+// An HTTP client's destination rule, redirect target rule and body cap,
+// against two loopback servers. `first` answers `/ok`, redirects `/away` to
+// `/ok` on `second`, and serves a 12-byte body with its length (`/big`) and
+// chunked (`/chunked`). A refused destination is Policy before any
+// connection; a redirect to a target the rule does not list is Redirect
+// "target" before the next hop; a body past its cap is BodyTooLarge (and
+// InvalidInput through Reader), before any byte when its length says so.
+use net: core.net
+use http: core.http.client
+
+head_of: fn(stream: ^net.TCPStream) -[Net, Time.Wait]> String {
+    ^head: ""
+    loop !head.contains("\r\n\r\n") {
+        part: stream.read(1024) !! panic("server read")
+        if part == "" { break }
+        head = "{head}{part}"
+    }
+    head
+}
+
+// Serves `count` connections, one request each.
+serve: fn(listener: net.TCPListener, count: Int, other: String) -[Net, Time.Wait]> {
+    loop _ in 0..<count {
+        ^stream: listener.accept() !! panic("accept")
+        head: head_of(^stream)
+        reply: if {
+            head.starts_with("GET /away ") -> "HTTP/1.1 302 Found\r\nLocation: http://{other}/ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            head.starts_with("GET /big ") -> "HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nhello, world"
+            head.starts_with("GET /chunked ") -> "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n7\r\n, world\r\n0\r\n\r\n"
+            else -> "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"
+        }
+        stream.write(reply) !! panic("server write")
+        stream.close()
+    }
+}
+
+outcome: fn(client: http.Client, url: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> String {
+    if client.send(http.request("GET", url)) == {
+        .Ok(response) -> {
+            text: response.body().text(16) !! return "body failed"
+            "{response.status()} {text}"
+        }
+        .Err(error) -> {
+            if error == .Policy(reason) { return "Policy: {reason}" }
+            if error == .Redirect(reason) { return "Redirect: {reason}" }
+            "other error"
+        }
+    }
+}
+
+// The body of `url` read 5 bytes at a time under a cap of `limit` bytes.
+capped: fn(client: http.Client, url: String, limit: Int) -[Net, Time, Rand, Env.Read, FS.Read, State]> String {
+    response: client.send(http.request("GET", url)) !! return "send failed"
+    ^got: 0
+    loop piece in response.body(limit: limit).chunks(5) {
+        if piece == {
+            .Ok(bytes) -> got += bytes.len()
+            .Err(error) -> {
+                if error == .BodyTooLarge(cap) { return "BodyTooLarge {cap} after {got} bytes" }
+                return "other error after {got} bytes"
+            }
+        }
+    }
+    "{got} bytes"
+}
+
+// One Reader read of up to 16 bytes of `url`'s body under a cap of `limit`.
+read_capped: fn(client: http.Client, url: String, limit: Int) -[Net, Time, Rand, Env.Read, FS.Read, State]> String {
+    response: client.send(http.request("GET", url)) !! return "send failed"
+    ^body: response.body(limit: limit)
+    if body.read_bytes(16) == {
+        .Ok(bytes) -> "read {bytes.len()} bytes"
+        .Err(error) -> {
+            if error == .InvalidInput(context) {
+                cause: context.cause ?? "no cause"
+                return "InvalidInput: {cause}; resource is the URL: {context.resource == Val((url))}"
+            }
+            "other error"
+        }
+    }
+}
+
+run: fn() {
+    first: net.tcp_listen("127.0.0.1:0") !! panic("listen")
+    second: net.tcp_listen("127.0.0.1:0") !! panic("listen")
+    first_addr: first.local_addr() !! panic("address")
+    second_addr: second.local_addr() !! panic("address")
+    first_server: task { serve(first, 8, second_addr) }
+    second_server: task { serve(second, 1, "") }
+    base: http.Client.new().protocols(false, true, false).proxy(None)
+
+    loopback: base.destinations(.Loopback)
+    print("loopback rule, loopback host: {outcome(loopback, "http://{first_addr}/ok")}")
+    public: base.destinations(.Public)
+    print("public rule, loopback host: {outcome(public, "http://{first_addr}/ok")}")
+    proxied: base.destinations(.Loopback).proxy(Val(.URL("http://{first_addr}")))
+    print("loopback rule through a proxy: {outcome(proxied, "http://{second_addr}/ok")}")
+
+    same_origin: base.redirects(.Follow{max: 2, same_origin_credentials: false, to: .SameOrigin})
+    print("same-origin redirects, other port: {outcome(same_origin, "http://{first_addr}/away")}")
+    listed: base.redirects(.Follow{max: 2, same_origin_credentials: false, to: .Hosts([String]{second_addr.copy()})})
+    print("listed redirect target: {outcome(listed, "http://{first_addr}/away")}")
+    default_port: base.redirects(.Follow{max: 2, same_origin_credentials: false, to: .Hosts([String]{"127.0.0.1"})})
+    print("listed host on its default port: {outcome(default_port, "http://{first_addr}/away")}")
+
+    print("length past the cap: {capped(base, "http://{first_addr}/big", 4)}")
+    print("chunked past the cap: {capped(base, "http://{first_addr}/chunked", 8)}")
+    print("chunked at the cap: {capped(base, "http://{first_addr}/chunked", 12)}")
+    print("reader past the cap: {read_capped(base, "http://{first_addr}/big", 8)}")
+
+    first_server.join() !! panic("first server")
+    second_server.join() !! panic("second server")
+}

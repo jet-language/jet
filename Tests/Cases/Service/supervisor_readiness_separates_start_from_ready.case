@@ -1,0 +1,37 @@
+# The supervisor starts a service before the service is ready. While the
+# readiness probe fails, the process runs, its lifecycle record says
+# `running`, and `jetpack services health` reports it unhealthy;
+# `jetpack services up` is still waiting. Once the probe passes, `up`
+# returns and the record says `ready`.
+requires: os-name:linux
+env: JETPACK_ROOT={work}/root
+env: HOME={work}/home
+env: PATH={work}/bin:{env:PATH}
+env: JETPACK_FAKE_SYSTEMD_STATE={work}/state
+env: JETPACK_SERVICE_HEALTH_TIMEOUT_MS=120000
+mkdir: root
+mkdir: home
+mkdir: state
+mkdir: project
+copy: {root}/Tests/Cases/JetpackServices/ServicesUpHealthLogsDownRoundtrip.fixture/bin bin
+chmod: bin/systemd-run 755
+chmod: bin/systemctl 755
+write: project/env.jet supervisor_readiness_separates_start_from_ready.env.template
+write: project/run.jet supervisor_readiness_separates_start_from_ready.run.template
+step: jetpack config trust add {work}/project
+session up line: jetpack services up --no-color
+cwd: project
+poll started: sh -c 'cat {work}/project/.jet/services/api/lifecycle' until exit: 0 && stdout: ~ "phase=running" timeout 60s every 50ms # the process started
+file: project/.jet/services/api/pid exists # a started process has a recorded identity
+file: project/.jet/services/api/lifecycle !~ "phase=ready" # started is not ready
+step unready: jetpack services health api --no-color
+cwd: project
+exit: nonzero
+stderr: ~ "ervice `api`: unhealthy" # running, but the probe has not passed (the report capitalizes its first word)
+step: touch {work}/project/go
+wait: up
+exit: 0
+stderr: ~ "service `api` is up" # `up` returned once the probe passed
+file: project/.jet/services/api/lifecycle ~ "phase=ready" # the record moved from running to ready
+step: jetpack services down --no-color
+cwd: project

@@ -1,0 +1,34 @@
+// The same calls across the network: a Crew mounted at /api answers a
+// Remote that `app.remote_at` made. Each call posts its typed TaskID, and
+// the reply decodes to the Task or to the TaskError the method returned,
+// payload and all. The server has no sign-in, so the move is SignedOut.
+use {
+    app
+    net: core.net
+    web: core.web
+    logic
+}
+
+lookup: fn(crew: app.Remote<logic.Crew>, name: String) -> String {
+    found: crew.lookup(logic.TaskID{name: name.copy()}) !! return logic.reason(err)
+    "{found.title} in {found.column}"
+}
+
+move: fn(crew: app.Remote<logic.Crew>, name: String) -> String {
+    moved: crew.move_task(logic.TaskID{name: name.copy()}) !! return logic.reason(err)
+    "{moved.title} in {moved.column}"
+}
+
+run: fn() (HTTPError | NetError | TaskFailure)! {
+    served: web.app().mount("/api", logic.Crew{gate: "Fix the gate"})
+    listener: net.tcp_listen("127.0.0.1:0")!
+    addr: listener.local_addr()!
+    serving: task {
+        loop _ in 0..<3 { served.serve_once(listener)! }
+    }
+    crew: app.remote_at<logic.Crew>("http://{addr}/api")
+    print(lookup(crew, "gate"))
+    print(lookup(crew, "missing"))
+    print(move(crew, "gate"))
+    serving.join()!
+}

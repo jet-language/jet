@@ -3,7 +3,7 @@
 // facts Canvas reads beside the graphs.
 use {
     jet_driver.[JetDriverDocModule]
-    jet_foundation.[ast_module_is_code, NameLedger, NameTable, ast_name_text, name_empty, name_table_compilation, ASTTables, Func, Item, Span, Type, access_sigil, type_name]
+    jet_foundation.[ast_module_is_code, NameLedger, NameTable, ast_name_text, name_empty, name_table_compilation, ASTTables, Func, ImportDecl, Item, Span, Type, access_sigil, type_name]
     jet_parser.[jet_format_source]
     jet_semindex.[SEMINDEX_SCHEMA_VERSION, SemEffectProjection, SemIndex]
 }
@@ -51,6 +51,9 @@ GraphBuilder: struct {
     local_types: [String:String]{[String:String]{}},
     getter_pins: [String:String]{[String:String]{}},
     next_wire: Int{0},
+    // The module's `use` aliases, alias to module path: `event` for
+    // `use event: core.event`.
+    module_aliases: [String:String]{[String:String]{}},
 }
 
 NodeRec: struct {
@@ -109,13 +112,14 @@ canvas_graph_projection: fn(source_id: String, src: String, modules: [JetDriverD
     loop doc in modules {
         if doc.alias != "" { skip }
         collect_item_graphs(index, doc, doc.module_identity == entry_identity, doc.items, None, ^sink, name_ledger)
+        collect_declarations(index, doc, doc.items, "", Span{start: 0, end: doc.source.count_bytes()}, ^sink)
     }
     formatted: jet_format_source(src, false)
-    fmt: if formatted.ok { formatted.text } else { src.copy() }
+    fmt: if formatted.ok { formatted.text.copy() } else { src.copy() }
     enum_catalog: enum_catalog_json(modules)
     pattern_catalog: pattern_catalog_json(modules)
-    json: "{{\"protocol\":\"jet.canvas.graph\",\"schema_version\":{GRAPH_SCHEMA_VERSION},\"source_id\":{json_str(source_id)},\"revision\":{json_str(source_revision(src))},\"fmt_fingerprint\":{json_str(source_revision(fmt))},\"source_text\":{json_str(src)},\"node_descriptors\":{catalog_json()},\"graphs\":[{sink.graphs.join(",")}],\"diagnostics\":[],\"facts\":{{\"semindex_schema_version\":{SEMINDEX_SCHEMA_VERSION},\"handles\":[\"definitions\",\"references\",\"calls\",\"effects\",\"members\",\"outputs\",\"state_graphs\",\"assets\",\"components\"],\"effect_projection\":{effect_projection_json(index.effect_projection)},\"enum_variants\":{enum_catalog},\"pattern_variants\":{pattern_catalog}}}}}"
-    Projection{json: json, inline_exprs: sink.inline_exprs, graph_anchors: sink.anchors, node_refs: sink.node_refs}
+    json: "{{\"protocol\":\"jet.canvas.graph\",\"schema_version\":{GRAPH_SCHEMA_VERSION},\"source_id\":{json_str(source_id)},\"revision\":{json_str(source_revision(src))},\"fmt_fingerprint\":{json_str(source_revision(fmt))},\"source_text\":{json_str(src)},\"node_descriptors\":{catalog_json()},\"graphs\":[{sink.graphs.join(",")}],\"test_graphs\":[{sink.tests.join(",")}],\"declarations\":[{sink.views.join(",")}],\"diagnostics\":[{sink.diagnostics.join(",")}],\"facts\":{{\"semindex_schema_version\":{SEMINDEX_SCHEMA_VERSION},\"handles\":[\"definitions\",\"references\",\"calls\",\"effects\",\"members\",\"outputs\",\"state_graphs\",\"assets\",\"components\"],\"effect_projection\":{effect_projection_json(index.effect_projection)},\"enum_variants\":{enum_catalog},\"pattern_variants\":{pattern_catalog}}}}}"
+    Projection{json: json, inline_exprs: sink.inline_exprs.copy(), graph_anchors: sink.anchors.copy(), node_refs: sink.node_refs.copy()}
 }
 
 // Where the graphs of the walked modules go.
@@ -124,6 +128,11 @@ GraphSink: struct {
     inline_exprs: [InlineExpr],
     anchors: [GraphEditAnchor],
     node_refs: [NodeQueryRef],
+    // The module and type declaration views, the test graphs, and the Canvas
+    // errors of unsupported forms.
+    views: [String]{[String]{}},
+    tests: [String]{[String]{}},
+    diagnostics: [String]{[String]{}},
 }
 
 effect_projection_json: fn(projection: SemEffectProjection) -> String {
@@ -167,12 +176,12 @@ collect_item_graphs: fn(index: SemIndex, doc: JetDriverDocModule, entry: Bool, i
 }
 
 add_function_graph: fn(index: SemIndex, doc: JetDriverDocModule, entry: Bool, f: Func, ledger_name: String, sink: ^GraphSink, name_ledger: NameLedger?{None}) {
-    graph: project_func(index, doc.ast_names, doc.tables, doc.path, doc.source, f)
+    graph: project_func(index, doc.ast_names, doc.tables, doc.path, doc.source, f, doc.imports)
     loop inline in graph.inline_exprs {
-        sink.inline_exprs.push(InlineExpr{id: inline.id, span: inline.span})
+        sink.inline_exprs.push(InlineExpr{id: inline.id.copy(), span: inline.span.copy()})
     }
     if entry {
-        sink.anchors.push(GraphEditAnchor{graph_id: graph.graph_id, insert_offset: insert_offset(doc.tables, doc.source, f), fallible: function_is_fallible(f)})
+        sink.anchors.push(GraphEditAnchor{graph_id: graph.graph_id.copy(), insert_offset: insert_offset(doc.tables, doc.source, f), fallible: function_is_fallible(f)})
     }
     collect_node_refs(graph, ^sink.node_refs)
     sink.graphs.push(graph_to_json(graph, f, doc.source, module_function_visibility(doc, ledger_name, name_ledger)))
@@ -262,13 +271,13 @@ collect_pattern_variants: fn(ast_names: NameTable, items: [Item], catalog: ^[Str
     }
 }
 
-project_func: fn(index: SemIndex, ast_names: NameTable, tables: ASTTables, module_display: String, module_src: String, f: Func) -> GraphBuilder {
+project_func: fn(index: SemIndex, ast_names: NameTable, tables: ASTTables, module_display: String, module_src: String, f: Func, imports: [ImportDecl]) -> GraphBuilder {
     id: graph_id(ast_names, module_display, f)
-    ^g: GraphBuilder{ast_names: ast_names.copy(), graph_id: id.copy(), tables: tables.copy()}
+    ^g: GraphBuilder{ast_names: ast_names.copy(), graph_id: id.copy(), tables: tables.copy(), module_aliases: module_aliases_of(ast_names, imports)}
     entry_id: "{id}:entry"
     entry_descriptor: descriptor_for_id("entry")
     fname: ast_name_text(g.ast_names, f.name)
-    g.nodes.push(NodeRec{id: entry_id.copy(), kind: entry_descriptor.kind, archetype: entry_descriptor.archetype, title: ast_name_text(g.ast_names, f.name), span: f.name_span, x: 40, y: 40, badges: effect_badges(index, fname), affordances: [String]{"source_jump", "insert_call", "rename_function", "edit_function_signature", "create_function"}, meta_json: meta_attr_json(ast_names, tables, f.meta)})
+    g.nodes.push(NodeRec{id: entry_id.copy(), kind: entry_descriptor.kind.copy(), archetype: entry_descriptor.archetype.copy(), title: ast_name_text(g.ast_names, f.name), span: f.name_span, x: 40, y: 40, badges: effect_badges(index, fname), affordances: [String]{"source_jump", "insert_call", "rename_function", "edit_function_signature", "create_function"}, meta_json: meta_attr_json(ast_names, tables, f.meta)})
     loop p in f.params {
         pname: ast_name_text(g.ast_names, p.name)
         pin_id: "{entry_id}:out:{pname}"

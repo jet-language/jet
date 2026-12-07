@@ -49,7 +49,7 @@ Run a lesson from the repository root, for example `jet run Examples/Systems/<Le
 - [FilesStatLinks](Files/FilesStatLinks.jet)
 - [FilesStorePrimitives](Files/FilesStorePrimitives.jet)
 - [Path](Files/Path.jet) — Typed Path API — construction, decomposition, and directory listing.
-- [PathComponents](Files/PathComponents.jet) — `path.parts` splits a path into its anchor and named parts, and `root`, `anchor`, `drive` and `from_parts` read and rebuild it.
+- [PathComponents](Files/PathComponents.jet) — `path.parts` splits a path into its anchor and named parts, and `root`, `anchor`, `drive` and `from_parts` read and rebuild it; `Directory.entries` lists a folder lazily, in system order, with an error per item.
 - [PathWithin](Files/PathWithin.jet) — Lexical containment compares normalized components.
 - [ReadBytesPaths](Files/ReadBytesPaths.jet)
 - [RunTempFolder](Files/RunTempFolder.jet) — `files.temp_dir` and `files.temp_file` live in the run's own temp folder: `jet-run-<pid>-<nanos>` in the host's temp directory, open only to its owner, made by the first call and removed with everything in it when the run exits, also after a panic or `process.exit`.
@@ -75,6 +75,7 @@ Run a lesson from the repository root, for example `jet run Examples/Systems/<Le
 - [OSScheduling](Process/OSScheduling.jet) — `core.sys.scheduling` reads a process's CPU policy and `set_scheduling` changes it under `#Unsafe`; real time needs privilege.
 - [ProcessAffinity](Process/ProcessAffinity.jet) — `.cpu_affinity(cpus)` runs the child only on the listed CPUs.
 - [ProcessBuilder](Process/ProcessBuilder.jet)
+- [ProcessBytes](Process/ProcessBytes.jet) — A child's pipes carry raw bytes both ways: `stdin.write_bytes` writes every byte, `stdout.read_bytes(limit)` reads up to `limit` and an empty list at the end, and `stdout.chunks(size)` is the loop form.
 - [ProcessExec](Process/ProcessExec.jet) — `process.exec(argv, env: …)` is a script's last line `NAME=value cmd args`: the child runs on the terminal's stdio and the program ends with its status (128 + n after signal n).
 - [ProcessExitCleanup](Process/ProcessExitCleanup.jet) — Explicit process termination runs the one cleanup boundary.
 - [ProcessExitUnmapped](Process/ProcessExitUnmapped.jet) — `process.exit(101)` ends a program with the user-error status 1, since 101 is the status of a Jet defect.
@@ -83,6 +84,7 @@ Run a lesson from the repository root, for example `jet run Examples/Systems/<Le
 - [ProcessKeepOpen](Process/ProcessKeepOpen.jet) — `spec.keep_open(handle, at:)` keeps a file, writer or directory open in the child at a chosen descriptor; `directory.duplicate()` passes one while the parent keeps its own.
 - [ProcessRunAll](Process/ProcessRunAll.jet) — process.run_all runs a list of specs through a bounded worker pool.
 - [ProcessRunAllParentDeath](Process/ProcessRunAllParentDeath.jet) — A program killed while its process.run_all pool runs leaves no job behind.
+- [ProcessSignals](Process/ProcessSignals.jet) — `process.signals(kinds)` takes the listed signals as values on a receiver until `close()` gives them back; an empty list is refused as invalid input.
 - [ProcessStdinClose](Process/ProcessStdinClose.jet) — A spawned child owns an explicit closeable stdin pipe.
 - [ProcessUsage](Process/ProcessUsage.jet) — A finished child's receipt says what it used, read from the kernel when the child is reaped.
 - [ResourceLimits](Process/ResourceLimits.jet) — This program's resource limits and usage live in core.sys.
@@ -93,17 +95,26 @@ Run a lesson from the repository root, for example `jet run Examples/Systems/<Le
 - [SystemPrivilegedEntry](Process/SystemPrivilegedEntry.jet) — Audited identity/session controls for a disposable user namespace only.
 - [SystemProjection](Process/SystemProjection.jet) — Process directories, timestamps, signals, and child reaping.
 
+## Runtime
+
+- [OneCallPerCoreModule](Runtime/OneCallPerCoreModule.jet) — Each Core module reaches the runtime through an ordinary `jet.runtime` import; one call per module, on every tier.
+
+## Sys
+
+- [EnvSetError](Sys/EnvSetError.jet) — `sys.set` returns `EnvError!`: a refused name is `.InvalidName`, a value holding a zero byte is `.InvalidValue`, and a refused set leaves the variable as it was.
+
 ## Terminal
 
 - [GrepScan](Terminal/GrepScan.jet) — Parallel directory queue + regex file scan.
 - [InputLines](Terminal/InputLines.jet) — The ambient `input` reads the files the arguments name, in order, else standard input.
-- [Progress](Terminal/Progress.jet) — io.progress wraps a List/Iter and updates as the loop pulls.
+- [Progress](../IO/Progress.jet) — io.progress wraps a List or an Iter and reports each item as the consumer pulls it.
 - [ReadSentinel](Terminal/ReadSentinel.jet) — Pull one stdin line per turn and stop on the blank sentinel.
 - [StdinFilter](Terminal/StdinFilter.jet) — Streaming line-by-line stdin.
 - [StdinInput](Terminal/StdinInput.jet) — The ambient `input` is every line of the program's input, read lazily: the files its arguments name, else standard input.
 - [StdinTTY](Terminal/StdinTTY.jet) — Every standard stream answers whether it is a terminal.
 - [StdoutBytes](Terminal/StdoutBytes.jet) — `Stdout.write_bytes` sends raw bytes to standard output.
 - [StdoutFlush](Terminal/StdoutFlush.jet) — Standard output is buffered when it goes to a pipe or a file: bytes leave when the buffer fills or the program ends.
+- [StreamingConsumers](../IO/StreamingConsumers.jet) — Line, JSON and CSV consumers stop where they choose, under stated buffer and size limits; oversize or malformed input stops the reader with the same typed error each time.
 - [Terminal](Terminal/Terminal.jet) — terminal direct-input control.
 - [TerminalParity](Terminal/TerminalParity.jet) — Terminal facts, streams, and interactive prompts.
 

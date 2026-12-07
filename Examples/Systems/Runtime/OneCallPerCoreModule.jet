@@ -1,0 +1,67 @@
+// Each Core module below reaches the runtime through an ordinary
+// `use … : jet.runtime.<module>` import; one call per module, on every tier.
+package: {
+    name: "one_call_per_core_module"
+    authority: { allow: [DB, DB.Add, DB.Read, DB.Replace, Env, Exec, Exec.Args, FS, IO, Log, Rand, State, Time] }
+}
+
+use {
+    args: core.args
+    compute: core.compute
+    crypto: core.crypto
+    db: core.db
+    event: core.event
+    files: core.files
+    game: core.game
+    log: core.log
+    core.math.random
+    mem: core.mem
+    perf: core.perf
+    process: core.process
+    sys: core.sys
+    tasks: core.tasks
+    term: core.term
+    time: core.time
+    watcher: core.watcher
+}
+
+run: fn() {
+    term.print("core.term: print")
+    print("core.args: argv names the program {args.raw_argv().len() >= 1}")
+    print("core.process: args {process.args().len()}")
+    print("core.sys: unset variable reads None {sys.get("JET_ONE_CALL_PER_CORE_MODULE_UNSET") == None}")
+    print("core.crypto: {crypto.sha256("hello".bytes())}")
+    print("core.compute: {compute.profile_f32_strict().starts_with("backend=cpu-oracle;")}")
+    arena: mem.Arena.new()
+    print("core.mem: {arena.alloc(42)}")
+    perf.override_fidelity(0.5) !! panic("fidelity refused")
+    print("core.perf: {perf.fidelity()}")
+    perf.reset_fidelity()
+    print("core.log: sink errors {log.stats().sink_errors}")
+    print("core.event: listeners {event.with_policy<Int>(event.policy_sync()).listener_count()}")
+    print("core.watcher: handles {watcher.len(watcher.set())}")
+    me: tasks.current_task()
+    print("core.tasks: one task {me == tasks.current_task()}")
+    print("core.time: {time.elapsed(time.start()).ns >= 0}")
+    random.seed(42)
+    first: random.int(0, 1000000)
+    random.seed(42)
+    print("core.math.random: replays {random.int(0, 1000000) == first}")
+    dir: files.temp_dir("one-call") !! panic("temp_dir failed")
+    note: files.join(dir.path, "note.txt")
+    files.write(note, "runtime") !! panic("write failed")
+    print("core.files: {files.read(note) !! panic("read failed")}")
+    conn: db.open_memory()
+    policy: db.policy("greet", "true") !! panic("policy failed")
+    scoped: conn.with_policy(policy, "owner")
+    _created: db.migrate(scoped, "greet-v1", [SQL{CREATE TABLE greet (id INTEGER PRIMARY KEY, msg TEXT)}]) !! panic("create failed")
+    hello: "one call"
+    _inserted: scoped.execute(SQL{INSERT INTO greet (msg) VALUES ({hello})}) !! panic("insert failed")
+    count_opt: scoped.query_one(SQL{SELECT COUNT(*) AS n FROM greet}) !! panic("count failed")
+    if count_opt == .Val(count_row) {
+        n_val: count_row.get("n") ?? panic("missing n")
+        print("core.db: rows {n_val.int() !! panic("n is not an int")}")
+    }
+    scene: game.Scene.new("one-call")
+    print(game.run(scene))
+}

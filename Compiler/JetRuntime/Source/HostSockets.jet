@@ -7,14 +7,52 @@ net_socket_domain: fn(family: I64) -> I64 {
     if (family == I64{4}) { I64{2} } else if (family == I64{6}) { I64{10} } else { family }
 }
 
-net_socket_call: fn(state: I64, number: I64, a2: I64, a3: I64, a4: I64, a5: I64, a6: I64) -> I64 {
-    fd_lock(state)
-    ^result: I64{-9}
-    if (fd_word(state, I64{16}) == I64{0}) {
-        #Unsafe("the FD72 lock prevents native descriptor close/reuse throughout this nonblocking syscall") {
-            result = host_syscall(number, fd_word(state, I64{8}), a2, a3, a4, a5, a6)
-        }
-    }
+// sendto(2) on socket `state` under its FD72 lock: the bytes sent, or -errno.
+net_socket_sendto: fn(state: I64, buffer: I64, length: I64, flags: I64, address: I64, address_length: I64) -> I64 {
+    fd: fd_hold(state)
+    result: if (fd < I64{0}) { fd } else { host_sys_sendto(fd, buffer, length, flags, address, address_length) }
+    fd_unlock(state)
+    result
+}
+
+// recvfrom(2) on socket `state` under its FD72 lock: the bytes received, or
+// -errno.
+net_socket_recvfrom: fn(state: I64, buffer: I64, length: I64, flags: I64, address: I64, address_length: I64) -> I64 {
+    fd: fd_hold(state)
+    result: if (fd < I64{0}) { fd } else { host_sys_recvfrom(fd, buffer, length, flags, address, address_length) }
+    fd_unlock(state)
+    result
+}
+
+// sendmsg(2) on socket `state` under its FD72 lock: the bytes sent, or -errno.
+net_socket_sendmsg: fn(state: I64, message: I64, flags: I64) -> I64 {
+    fd: fd_hold(state)
+    result: if (fd < I64{0}) { fd } else { host_sys_sendmsg(fd, message, flags) }
+    fd_unlock(state)
+    result
+}
+
+// recvmsg(2) on socket `state` under its FD72 lock: the bytes received, or
+// -errno.
+net_socket_recvmsg: fn(state: I64, message: I64, flags: I64) -> I64 {
+    fd: fd_hold(state)
+    result: if (fd < I64{0}) { fd } else { host_sys_recvmsg(fd, message, flags) }
+    fd_unlock(state)
+    result
+}
+
+// setsockopt(2) on socket `state` under its FD72 lock: 0, or -errno.
+net_socket_setsockopt: fn(state: I64, level: I64, option: I64, value: I64, length: I64) -> I64 {
+    fd: fd_hold(state)
+    result: if (fd < I64{0}) { fd } else { host_sys_setsockopt(fd, level, option, value, length) }
+    fd_unlock(state)
+    result
+}
+
+// getsockopt(2) on socket `state` under its FD72 lock: 0, or -errno.
+net_socket_getsockopt: fn(state: I64, level: I64, option: I64, value: I64, length: I64) -> I64 {
+    fd: fd_hold(state)
+    result: if (fd < I64{0}) { fd } else { host_sys_getsockopt(fd, level, option, value, length) }
     fd_unlock(state)
     result
 }
@@ -22,18 +60,18 @@ net_socket_call: fn(state: I64, number: I64, a2: I64, a3: I64, a4: I64, a5: I64,
 #Export(c) jet_socket_create_raw: fn(family: I64, kind: I64, protocol: I64, error: I64) -> I64 {
     jet_rt_world_reject_uncontrolled(I64{1})
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    result: host_call(I64{41}, net_socket_domain(family), (kind & I64{15}) | I64{526336}, protocol)
+    result: host_sys_socket(net_socket_domain(family), (kind & I64{15}) | I64{526336}, protocol)
     ^_: fd_error(result, error)
     if (result < I64{0}) { I64{0} } else { jet_fd_adopt_unbuffered_raw(result, I64{0}) }
 }
 
-net_socket_address_call: fn(state: I64, address: I64, number: I64) -> I64 {
-    fd_lock(state)
-    ^result: I64{-9}
-    if (fd_word(state, I64{16}) == I64{0}) {
+net_socket_address_call: fn(state: I64, address: I64, binding: Bool) -> I64 {
+    fd: fd_hold(state)
+    ^result: fd
+    if (fd >= I64{0}) {
         scratch: jet_rt_alloc(I64{128}, I64{8})
         length: jet_socket_address_encode_raw(address, scratch)
-        result = host_call(number, fd_word(state, I64{8}), scratch, length)
+        result = if binding { host_sys_bind(fd, scratch, length) } else { host_sys_connect(fd, scratch, length) }
         jet_rt_free(scratch, I64{128}, I64{8})
     }
     fd_unlock(state)
@@ -41,36 +79,37 @@ net_socket_address_call: fn(state: I64, address: I64, number: I64) -> I64 {
 }
 
 #Export(c) jet_socket_bind_raw: fn(state: I64, address: I64, error: I64) -> I64 {
-    fd_error(net_socket_address_call(state, address, I64{49}), error)
+    fd_error(net_socket_address_call(state, address, true), error)
 }
 
 #Export(c) jet_socket_connect_raw: fn(state: I64, address: I64, error: I64) -> I64 {
     // EINPROGRESS is an errno fact, not a successful connection. Core waits for
     // writable readiness and reads SO_ERROR before reporting connected.
-    fd_error(net_socket_address_call(state, address, I64{42}), error)
+    fd_error(net_socket_address_call(state, address, false), error)
 }
 
 #Export(c) jet_socket_listen_raw: fn(state: I64, backlog: I64, error: I64) -> I64 {
-    fd_error(net_socket_call(state, I64{50}, backlog, I64{0}, I64{0}, I64{0}, I64{0}), error)
+    fd: fd_hold(state)
+    result: if (fd < I64{0}) { fd } else { host_sys_listen(fd, backlog) }
+    fd_unlock(state)
+    fd_error(result, error)
 }
 
 #Export(c) jet_socket_accept_raw: fn(state: I64, address_out: I64, error: I64) -> I64 {
     fd_lock(state)
     ^result: I64{-9}
     if (fd_word(state, I64{16}) == I64{0}) {
+        // accept4 atomically sets CLOEXEC/NONBLOCK on the accepted socket.
         if (address_out == I64{0}) {
-            #Unsafe("accept4 retains no address pointers and atomically sets CLOEXEC/NONBLOCK on the accepted socket") {
-                result = host_syscall(I64{288}, fd_word(state, I64{8}), I64{0}, I64{0}, I64{526336}, I64{0}, I64{0})
-            }
+            result = host_sys_accept4(fd_word(state, I64{8}), I64{0}, I64{0}, I64{526336})
         } else {
+            // Private scratch lends sockaddr bytes and their exact 4B socklen.
             scratch: jet_rt_alloc(I64{128}, I64{8})
             size: wrapping(scratch + I64{32})
             net_store_uint(size, I64{4}, I64{32})
-            #Unsafe("private scratch lends sockaddr bytes and its exact 4B socklen; accept4 retains neither pointer") {
-                result = host_syscall(I64{288}, fd_word(state, I64{8}), scratch, size, I64{526336}, I64{0}, I64{0})
-            }
+            result = host_sys_accept4(fd_word(state, I64{8}), scratch, size, I64{526336})
             if (result >= I64{0} && !net_socket_decode(scratch, net_load_uint(size, I64{4}), address_out)) {
-                ^_: host_call(I64{3}, result, I64{0}, I64{0})
+                ^_: host_sys_close(result)
                 result = I64{-22}
             }
             jet_rt_free(scratch, I64{128}, I64{8})
@@ -88,7 +127,7 @@ net_socket_address_call: fn(state: I64, address: I64, number: I64) -> I64 {
         scratch: jet_rt_alloc(I64{128}, I64{8})
         size: wrapping(scratch + I64{32})
         net_store_uint(size, I64{4}, I64{32})
-        result = host_call(if peer { I64{52} } else { I64{51} }, fd_word(state, I64{8}), scratch, size)
+        result = if peer { host_sys_getpeername(fd_word(state, I64{8}), scratch, size) } else { host_sys_getsockname(fd_word(state, I64{8}), scratch, size) }
         if (result >= I64{0} && !net_socket_decode(scratch, net_load_uint(size, I64{4}), address_out)) {
             result = I64{-22}
         }
@@ -105,9 +144,8 @@ net_socket_address_call: fn(state: I64, address: I64, number: I64) -> I64 {
         scratch: jet_rt_alloc(I64{128}, I64{8})
         size: wrapping(scratch + I64{8})
         net_store_uint(size, I64{4}, I64{4})
-        #Unsafe("private scratch lends one native int and its 4B socklen; getsockopt retains neither pointer") {
-            result = host_syscall(I64{55}, fd_word(state, I64{8}), level, option, scratch, size, I64{0})
-        }
+        // Private scratch lends one native int and its 4B socklen.
+        result = host_sys_getsockopt(fd_word(state, I64{8}), level, option, scratch, size)
         if (result >= I64{0}) { net_put(value_out, I64{0}, net_load_uint(scratch, I64{4})) }
         jet_rt_free(scratch, I64{128}, I64{8})
     }
@@ -121,9 +159,7 @@ net_socket_address_call: fn(state: I64, address: I64, number: I64) -> I64 {
     if (fd_word(state, I64{16}) == I64{0}) {
         scratch: jet_rt_alloc(I64{128}, I64{8})
         net_store_uint(scratch, I64{4}, value)
-        #Unsafe("private scratch lends exactly one native int; setsockopt retains no pointer") {
-            result = host_syscall(I64{54}, fd_word(state, I64{8}), level, option, scratch, I64{4}, I64{0})
-        }
+        result = host_sys_setsockopt(fd_word(state, I64{8}), level, option, scratch, I64{4})
         jet_rt_free(scratch, I64{128}, I64{8})
     }
     fd_unlock(state)
@@ -131,7 +167,10 @@ net_socket_address_call: fn(state: I64, address: I64, number: I64) -> I64 {
 }
 
 #Export(c) jet_socket_shutdown_raw: fn(state: I64, how: I64, error: I64) -> I64 {
-    fd_error(net_socket_call(state, I64{48}, how, I64{0}, I64{0}, I64{0}, I64{0}), error)
+    fd: fd_hold(state)
+    result: if (fd < I64{0}) { fd } else { host_sys_shutdown(fd, how) }
+    fd_unlock(state)
+    fd_error(result, error)
 }
 
 #Export(c) jet_socket_mark_closed_raw: fn(state: I64) {
@@ -163,9 +202,8 @@ net_socket_transfer: fn(state: I64, data_value: I64, length: I64, reading: Bool,
         temporary: RT_HOST_U8_STRIDE != I64{1} && length != I64{0}
         packed: if temporary { jet_rt_alloc(length, I64{8}) } else { data_value }
         if (!reading && temporary) { net_copy_packed(data_value, length, packed) }
-        #Unsafe("the held FD72 lock lends its live nonblocking socket; packed lends exactly length bytes; no pointer survives recvfrom/sendto") {
-            result = host_syscall(if reading { I64{45} } else { I64{44} }, fd_word(state, I64{8}), packed, length, if reading { I64{0} } else { I64{16384} }, I64{0}, I64{0})
-        }
+        // Packed lends exactly length bytes.
+        result = if reading { host_sys_recvfrom(fd_word(state, I64{8}), packed, length, I64{0}, I64{0}, I64{0}) } else { host_sys_sendto(fd_word(state, I64{8}), packed, length, I64{16384}, I64{0}, I64{0}) }
         if reading { result = replay_read(packed, length, result) }
         if (temporary && reading && result > I64{0}) {
             ^at: I64{0}
@@ -205,9 +243,8 @@ net_socket_transfer: fn(state: I64, data_value: I64, length: I64, reading: Bool,
         packed: if (RT_HOST_U8_STRIDE == I64{1}) { data_value } else { wrapping(scratch + I64{128}) }
         if (RT_HOST_U8_STRIDE != I64{1}) { net_copy_packed(data_value, length, packed) }
         address_length: jet_socket_address_encode_raw(address, scratch)
-        #Unsafe("the FD72 lock retains the socket; private scratch lends sockaddr bytes; packed lends length bytes; sendto retains no pointers") {
-            result = host_syscall(I64{44}, fd_word(state, I64{8}), packed, length, I64{16384}, scratch, address_length)
-        }
+        // Private scratch lends sockaddr bytes; packed lends length bytes.
+        result = host_sys_sendto(fd_word(state, I64{8}), packed, length, I64{16384}, scratch, address_length)
         perf_samples_io(began, PERF_SAMPLES_IO_WRITE, result, PERF_SAMPLES_TARGET_SOCKET, scratch, address_length)
         jet_rt_free(scratch, size, I64{8})
     }
@@ -225,9 +262,10 @@ net_socket_transfer: fn(state: I64, data_value: I64, length: I64, reading: Bool,
         packed: if (RT_HOST_U8_STRIDE == I64{1}) { data_value } else { wrapping(scratch + I64{128}) }
         address_length: wrapping(scratch + I64{32})
         net_store_uint(address_length, I64{4}, I64{32})
-        #Unsafe("private scratch lends sockaddr/socklen and packed lends length mutable bytes; MSG_TRUNC returns the complete datagram length while writing at most length bytes") {
-            result = host_syscall(I64{45}, fd_word(state, I64{8}), packed, length, I64{32}, scratch, address_length)
-        }
+        // Private scratch lends sockaddr/socklen and packed lends length
+        // mutable bytes; MSG_TRUNC returns the complete datagram length
+        // while writing at most length bytes.
+        result = host_sys_recvfrom(fd_word(state, I64{8}), packed, length, I64{32}, scratch, address_length)
         if (result >= I64{0}) {
             if !net_socket_decode(scratch, net_load_uint(address_length, I64{4}), address_out) {
                 result = I64{-22}
@@ -294,7 +332,7 @@ net_unix_long_alias: fn(path: I64, address: I64) -> I64 {
     rt_text_bytes_copy(directory, data_value, directory_length)
     net_store_uint(wrapping(directory + directory_length), I64{1}, I64{0})
     // openat(AT_FDCWD, directory, O_PATH | O_DIRECTORY | O_CLOEXEC).
-    descriptor: host_call(I64{257}, I64{-100}, directory, I64{2686976})
+    descriptor: host_sys_openat(I64{-100}, directory, I64{2686976}, I64{0})
     jet_rt_free(directory, directory_length + I64{1}, I64{8})
     if (descriptor < I64{0}) { return descriptor }
     prefix: rt_static_text("/proc/self/fd/")
@@ -322,7 +360,7 @@ net_unix_long_alias: fn(path: I64, address: I64) -> I64 {
     descriptor
 }
 
-net_socket_unix_call: fn(state: I64, path: I64, number: I64, error: I64) -> I64 {
+net_socket_unix_call: fn(state: I64, path: I64, binding: Bool, error: I64) -> I64 {
     ^refusal: net_unix_path_status(path)
     scratch: jet_rt_alloc(I64{128}, I64{8})
     ^alias: I64{-1}
@@ -355,18 +393,18 @@ net_socket_unix_call: fn(state: I64, path: I64, number: I64, error: I64) -> I64 
         // Empty path is addrlen=2, exactly std's SUN_PATH_OFFSET; no invented
         // pathname, abstract-name policy, unlink or terminator-length change.
         address_length: I64{2} + length + (if (length == I64{0}) { I64{0} } else { I64{1} })
-        result = host_call(number, fd_word(state, I64{8}), scratch, address_length)
+        result = if binding { host_sys_bind(fd_word(state, I64{8}), scratch, address_length) } else { host_sys_connect(fd_word(state, I64{8}), scratch, address_length) }
     }
     fd_unlock(state)
-    if (alias >= I64{0}) { ^_: host_call(I64{3}, alias, I64{0}, I64{0}) }
+    if (alias >= I64{0}) { ^_: host_sys_close(alias) }
     jet_rt_free(scratch, I64{128}, I64{8})
     fd_error(result, error)
 }
 
 #Export(c) jet_socket_unix_bind_raw: fn(state: I64, path: I64, error: I64) -> I64 {
-    net_socket_unix_call(state, path, I64{49}, error)
+    net_socket_unix_call(state, path, true, error)
 }
 
 #Export(c) jet_socket_unix_connect_raw: fn(state: I64, path: I64, error: I64) -> I64 {
-    net_socket_unix_call(state, path, I64{42}, error)
+    net_socket_unix_call(state, path, false, error)
 }

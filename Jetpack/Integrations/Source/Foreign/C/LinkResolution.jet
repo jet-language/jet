@@ -137,15 +137,12 @@ pkg_cffi_e3210: fn(lib: String, attr: String, reason: String) -> Diagnostic {
 // Linker arguments for every C library this program uses, ready to append
 // to a `rustc` command; any unresolved library is an E3201.
 pkg_cffi_rustc_link_args: fn(cffi: CFFI, project_root: String) -[FS, Env, Exec, Time, Time.Wait]> [String] CFFIError! {
-    pkg_cffi_rustc_link_args_for_target_with_entry(cffi, project_root, pkg_ffi_host_target(), None)!
+    pkg_cffi_rustc_link_args_for_target(cffi, project_root, pkg_ffi_host_target())!
 }
 
-pkg_cffi_rustc_link_args_for_target: fn(cffi: CFFI, project_root: String, target: String) -[FS, Env, Exec, Time, Time.Wait]> [String] CFFIError! {
-    pkg_cffi_rustc_link_args_for_target_with_entry(cffi, project_root, target, None)!
-}
-
-// Link arguments using an optional entry source for an inline package.
-pkg_cffi_rustc_link_args_for_target_with_entry: fn(cffi: CFFI, project_root: String, target: String, entry: String?) -[FS, Env, Exec, Time, Time.Wait]> [String] CFFIError! {
+// Link arguments for `target`, using an optional entry source for an inline
+// package.
+pkg_cffi_rustc_link_args_for_target: fn(cffi: CFFI, project_root: String, target: String, *, entry: String?{None}) -[FS, Env, Exec, Time, Time.Wait]> [String] CFFIError! {
     ^args: [String]{}
     ^diagnostics: [Diagnostic]{}
     ^direct: cffi.link_closure.direct.copy()
@@ -153,7 +150,7 @@ pkg_cffi_rustc_link_args_for_target_with_entry: fn(cffi: CFFI, project_root: Str
         loop linked in cffi.libs { direct.push(linked.lib.copy()) }
     }
     loop lib in direct {
-        if pkg_cffi_resolve_link_for_target_with_entry(lib, project_root, target, entry) == {
+        if pkg_cffi_resolve_link_for_target(lib, project_root, target, entry: entry) == {
             .Ok(flags) -> {
                 if pkg_cffi_validate_link_inputs(lib, project_root, target, flags, cffi.overlay_overrides, entry) == {
                     .Ok(_) -> { pkg_cffi_append_link_flags(^args, flags) }
@@ -170,7 +167,7 @@ pkg_cffi_rustc_link_args_for_target_with_entry: fn(cffi: CFFI, project_root: Str
     // Overlay-declared transitive libraries are explicit link inputs, but they
     // own no generated C binding and skip C artifact validation.
     loop lib in cffi.link_closure.transitive {
-        if pkg_cffi_resolve_link_for_target_with_entry(lib, project_root, target, entry) == {
+        if pkg_cffi_resolve_link_for_target(lib, project_root, target, entry: entry) == {
             .Ok(flags) -> { pkg_cffi_append_link_flags(^args, flags) }
             .Err(error) -> {
                 loop diagnostic in error.diagnostics { diagnostics.push(diagnostic) }
@@ -198,11 +195,7 @@ pkg_cffi_append_link_flags: fn(args: ^[String], flags: LinkFlags) {
 
 // Link flags for one library on the host target.
 pkg_cffi_resolve_link: fn(lib: String, project_root: String) -[FS, Env, Exec, Time, Time.Wait]> LinkFlags CFFIError! {
-    pkg_cffi_resolve_link_for_target_with_entry(lib, project_root, pkg_ffi_host_target(), None)!
-}
-
-pkg_cffi_resolve_link_for_target: fn(lib: String, project_root: String, target: String) -[FS, Env, Exec, Time, Time.Wait]> LinkFlags CFFIError! {
-    pkg_cffi_resolve_link_for_target_with_entry(lib, project_root, target, None)!
+    pkg_cffi_resolve_link_for_target(lib, project_root, pkg_ffi_host_target())!
 }
 
 // The root of the foreign language whose generated bridge prefix names
@@ -216,9 +209,9 @@ pkg_cffi_generated_link_language: fn(lib: String) -> String? {
     None
 }
 
-// Link flags for one library: a generated foreign binding's own archive, a
-// declared `c@…` dependency, else pkg-config, else E3201.
-pkg_cffi_resolve_link_for_target_with_entry: fn(lib: String, project_root: String, target: String, entry: String?) -[FS, Env, Exec, Time, Time.Wait]> LinkFlags CFFIError! {
+// Link flags for one library on `target`: a generated foreign binding's own
+// archive, a declared `c@…` dependency, else pkg-config, else E3201.
+pkg_cffi_resolve_link_for_target: fn(lib: String, project_root: String, target: String, *, entry: String?{None}) -[FS, Env, Exec, Time, Time.Wait]> LinkFlags CFFIError! {
     if pkg_cffi_generated_link_language(lib) == .Val(language) {
         actual: lib.removeprefix(pkg_foreign_bridge_prefix(language))
         dir: files.join(files.join(project_root, SOURCE_ROOT_DIR), pkg_foreign_bindings_subdir(language))

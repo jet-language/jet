@@ -40,9 +40,22 @@ priv C_MAX_REPORT_BYTES: 16777216
 
 priv C_MAX_SERVER_LOG_BYTES: 65536
 
+/// A browser failure: `kind` names it, Display gives the short sentence and
+/// Debug the detail.
+///
+/// ```jet
+/// error: BrowserError{kind: "timeout"}
+/// error.display() // => Browser operation timed out.
+/// error.debug() // => browser error (timeout): browser operation timed out
+/// error.transient() // => false
+/// ```
 #Error
 BrowserError: struct {
     kind: String,
+    // The peer's own word for a failure it reported (a BiDi error code, a
+    // driver's refusal) with the command it answered; "" when it gave none.
+    // Codes only: a peer's free-text message can carry page data.
+    detail: String{""},
 
     impl Display {
         display: fn(self) -> String {
@@ -74,7 +87,8 @@ BrowserError: struct {
                 "invalid lock" -> "browser lock entry is incomplete"
                 else -> "browser protocol failed"
             }
-            "browser error ({self.kind}): {detail_msg}"
+            shown: if self.detail == "" { detail_msg } else { "{detail_msg} ({self.detail})" }
+            "browser error ({self.kind}): {shown}"
         }
     }
 
@@ -101,6 +115,15 @@ BrowserProfile: struct {
     version: String,
 }
 
+/// What a connected session speaks: BiDi, the `goog:cdp` extension, and its
+/// profile.
+///
+/// ```jet
+/// abilities: BrowserAbilities{bidi: true, cdp: false, profile: "bidi-2025.5"}
+/// abilities.bidi() // => true
+/// abilities.cdp() // => false
+/// abilities.profile() // => bidi-2025.5
+/// ```
 BrowserAbilities: struct {
     bidi: Bool,
     cdp: Bool,
@@ -113,8 +136,15 @@ BrowserAbilities: struct {
     profile: fn(self) -> String { self.profile.copy() }
 }
 
-// Privacy defaults of a connected session: isolated user contexts, redacted
-// receipts, and no shared profiles.
+/// Privacy defaults of a connected session: isolated user contexts, redacted
+/// receipts, and no shared profiles.
+///
+/// ```jet
+/// privacy: BrowserPrivacy{isolated_profiles: true, redact_receipts: true, shared_profiles: false}
+/// privacy.isolated_profiles() // => true
+/// privacy.redact_receipts() // => true
+/// privacy.shared_profiles() // => false
+/// ```
 BrowserPrivacy: struct {
     isolated_profiles: Bool,
     redact_receipts: Bool,
@@ -127,8 +157,24 @@ BrowserPrivacy: struct {
     shared_profiles: fn(self) -> Bool { self.shared_profiles }
 }
 
-// One bounded, redacted event: method name, request facts, debugger facts, and
-// hashes only.
+/// One bounded, redacted event: method name, request facts, debugger facts, and
+/// hashes only.
+///
+/// ```jet
+/// event: BrowserEvent{method: "network.responseStarted", request_id: "r1", request_method: "GET", url_hash: fact_hash("https://example.com/"), is_blocked: false, status_code: 200, download_id: "", suggested_filename_hash: "", frame_line: -1, frame_column: -1, frame_function_hash: "", source_map_url_hash: "", __session: ""}
+/// event.kind() // => network.responseStarted
+/// event.request_id() // => r1
+/// event.request_method() // => GET
+/// event.url_hash() // => 0c8b41cfdcb3c914
+/// event.is_blocked() // => false
+/// event.status_code() // => 200
+/// event.download_id().len() // => 0
+/// event.suggested_filename_hash().len() // => 0
+/// event.frame_line() // => -1
+/// event.frame_column() // => -1
+/// event.frame_function_hash().len() // => 0
+/// event.source_map_url_hash().len() // => 0
+/// ```
 BrowserEvent: struct {
     method: String,
     request_id: String,
@@ -176,6 +222,16 @@ BrowserEvent: struct {
     source_map_url_hash: fn(self) -> String { self.source_map_url_hash.copy() }
 }
 
+/// A session's bounded trace. Redacted entries are `connect`, `event:<hash>`,
+/// and `send|recv|error:<id>:<hash>`.
+///
+/// ```jet
+/// trace: BrowserTrace{entries: [String]{"connect", "send:1:df5f02965b7be30d", "recv:1:df5f02965b7be30d"}}
+/// trace.entry_count() // => 3
+/// trace.redacted() // => true
+/// trace.summary() // => connect,send:1:df5f02965b7be30d,recv:1:df5f02965b7be30d
+/// BrowserTrace{entries: [String]{"send:1:session.status"}}.redacted() // => false
+/// ```
 BrowserTrace: struct {
     entries: [String],
 
@@ -186,6 +242,17 @@ BrowserTrace: struct {
     summary: fn(self) -> String { self.entries.join(",") }
 }
 
+/// What a closed session leaves: its redacted trace, and whether its context
+/// was isolated and cleaned up.
+///
+/// ```jet
+/// receipt: BrowserReceipt{entries: [String]{"connect"}, isolated: true, cleaned: true}
+/// receipt.entry_count() // => 1
+/// receipt.redacted() // => true
+/// receipt.summary() // => connect
+/// receipt.isolated() // => true
+/// receipt.cleaned() // => true
+/// ```
 BrowserReceipt: struct {
     entries: [String],
     isolated: Bool,
@@ -813,6 +880,17 @@ priv protocol_session: fn(protocol: BrowserProtocol) -[Net, Time, State.Replace]
     Ok(Val(session))
 }
 
+/// One `[[browser]]` entry of the project's `.jet/lock`. `verify` checks the
+/// pinned binary, and driver if any, still exist at their locked sizes.
+///
+/// ```jet
+/// pin: BrowserLocked{engine: "firefox", version: "128.0", binary: "/no/such/firefox", protocol: "bidi-2025.5", size: 0, output_hash: "", driver: "", driver_size: 0}
+/// pin.engine() // => firefox
+/// pin.version() // => 128.0
+/// pin.binary() // => /no/such/firefox
+/// pin.protocol() // => bidi-2025.5
+/// pin.verify() == .Err(_) // => true
+/// ```
 BrowserLocked: struct {
     engine: String,
     version: String,
@@ -841,8 +919,33 @@ BrowserLocked: struct {
     }
 }
 
-// `enabled` is false when the run turns the browser tests off
-// (`jet test --no-browser`): every case then counts as skipped.
+/// A browser test run's settings, read by `config` from the environment and
+/// `browser-tests.conf`. `enabled` is false when the run turns the browser
+/// tests off (`jet test --no-browser`): every case then counts as skipped.
+///
+/// ```jet
+/// ^test_config: config() !! panic("{err}")
+/// test_config.engines = [String]{"firefox"}
+/// test_config.retries = 2
+/// test_config.filter = "login*"
+/// test_config.reporter = "json"
+/// test_config.ui = true
+/// test_config.visual = false
+/// test_config.watch = false
+/// test_config.server_url = "http://127.0.0.1:8080"
+/// test_config.artifact_dir = "out/artifacts"
+/// test_config.report_path = "out/report.json"
+/// test_config.engines() == [String]{"firefox"} // => true
+/// test_config.retries() // => 2
+/// test_config.filter() // => login*
+/// test_config.reporter() // => json
+/// test_config.ui() // => true
+/// test_config.visual() // => false
+/// test_config.watch() // => false
+/// test_config.server_url() // => http://127.0.0.1:8080
+/// test_config.artifact_dir() // => out/artifacts
+/// test_config.report_path() // => out/report.json
+/// ```
 BrowserTestConfig: struct {
     enabled: Bool,
     engines: [String],
@@ -947,6 +1050,20 @@ BrowserTestCase: struct {
     attempts: [BrowserTestAttempt],
 }
 
+/// A browser run's report: its cases in name order, rendered as text, the
+/// `jet.browser.test/v1` JSON document, or the HTML viewer.
+///
+/// ```jet
+/// skipped: BrowserTestCase{name: "search", selected: false, attempts: [BrowserTestAttempt]{}}
+/// unrun: BrowserTestCase{name: "checkout", selected: true, attempts: [BrowserTestAttempt]{}}
+/// report: report_add_case(report_add_case(report_new(config() !! panic("{err}")), skipped), unrun)
+/// report.exit_code() // => 1
+/// report.failures().len() // => 1
+/// report.failures()[0] // => `checkout` ran no attempt
+/// report.text().starts_with("Browser tests: 0 passed, 1 failed, 1 skipped") // => true
+/// report.json().contains("jet.browser.test/v1") // => true
+/// report.html().contains("jet.browser.test/v1") // => true
+/// ```
 BrowserTestReport: struct {
     source_root: String,
     reporter: String,
@@ -978,8 +1095,20 @@ priv BrowserServerState: struct {
     logs: String,
 }
 
-// The test web server: a spawned command, or a reused server already
-// listening at the configured URL.
+/// The test web server: a spawned command, or a reused server already
+/// listening at the configured URL.
+///
+/// ```jet
+/// listener: net.tcp_listen("127.0.0.1:0") !! panic("{err}")
+/// port: net.socket_port(net.listener_local_socket_addr(listener) !! panic("{err}"))
+/// ^test_config: config() !! panic("{err}")
+/// test_config.server_url = "http://127.0.0.1:{port}"
+/// test_config.server_reuse = true
+/// server: server_start(test_config) !! panic("{err}")
+/// server.stop()
+/// server.url() == ("http://127.0.0.1:{port}") // => true
+/// server.logs().len() // => 0
+/// ```
 BrowserTestServer: struct {
     __url: String,
     __state: Shared<BrowserServerState>,
@@ -1005,18 +1134,44 @@ BrowserTestServer: struct {
     }
 }
 
+/// The browser test settings of this run: `config_from_env`.
+///
+/// ```jet
+/// test_config: config() !! panic("{err}")
+/// test_config.retries() >= 0 // => true
+/// ```
 config: fn() -> BrowserTestConfig BrowserError! { config_from_env()! }
 
+/// The browser test settings `JET_TEST_*` variables and the project's
+/// `browser-tests.conf` give, the variables first. Defaults: chromium, no
+/// retries, a 30 s timeout, and the text reporter.
+///
+/// ```jet
+/// test_config: config_from_env() !! panic("{err}")
+/// test_config.engines().len() > 0 // => true
+/// ```
 config_from_env: fn() -[Env, FS]> BrowserTestConfig BrowserError! {
     env: core.sys.__startup_env()
     root: env_value(env, "JET_PROJECT_ROOT") ?? "."
     config_from_snapshot(root, env)!
 }
 
+/// `profile` under another name.
+///
+/// ```jet
+/// (make_profile("bidi-2024.11") !! panic("{err}")).version // => 2024.11
+/// make_profile("bidi") == .Err(_) // => true
+/// ```
 make_profile: fn(name: String) -> BrowserProfile BrowserError! { profile(name)! }
 
-// No trimming, case folding, timeout clamping, or fallback. Profile refusal uses
-// the BrowserError kind carrier, not protocol enum variants.
+/// A supported WebDriver BiDi profile: "bidi-2025.5" or "bidi-2024.11". No
+/// trimming, case folding, timeout clamping, or fallback. Profile refusal uses
+/// the BrowserError kind carrier, not protocol enum variants.
+///
+/// ```jet
+/// (profile("bidi-2025.5") !! panic("{err}")).version // => 2025.5
+/// profile("BIDI-2025.5") == .Err(_) // => true
+/// ```
 profile: fn(name: String) -> BrowserProfile BrowserError! {
     version: if name == {
         "bidi-2025.5" -> "2025.5"
@@ -1028,13 +1183,25 @@ profile: fn(name: String) -> BrowserProfile BrowserError! {
     Ok(BrowserProfile{name: name.copy(), version: version})
 }
 
+/// A per-command deadline of 1 to 600000 milliseconds.
+///
+/// ```jet
+/// (timeout(250) !! panic("{err}")).milliseconds // => 250
+/// timeout(0) == .Err(_) // => true
+/// timeout(600001) == .Err(_) // => true
+/// ```
 timeout: fn(ms: Int) -> BrowserTimeout BrowserError! {
     if ms < 1 || ms > 600000 { return Err(BrowserError{kind: "invalid timeout"}) }
     Ok(BrowserTimeout{milliseconds: ms})
 }
 
-// The project's pin, read through FS alone (architecture.md:1287-1288): the
-// `.jet/lock` of the working directory, the project root a program runs from.
+/// The project's pin, read through FS alone (architecture.md:1287-1288): the
+/// `.jet/lock` of the working directory, the project root a program runs from.
+/// Only chromium, firefox and webkit are engines.
+///
+/// ```jet
+/// locked("opera") == .Err(_) // => true
+/// ```
 locked: fn(engine: String) -[FS, IO]> BrowserLocked BrowserError! {
     if engine != "chromium" && engine != "firefox" && engine != "webkit" {
         return Err(BrowserError{kind: "unknown engine"})
@@ -1057,12 +1224,16 @@ priv verify_driver: fn(entry: BrowserLocked) -[FS]> BrowserError! {
     Ok()
 }
 
-// Start the engine pinned by `locked(engine)` headless on a throwaway profile
-// and connect over WebDriver BiDi. Firefox serves BiDi itself; Chromium goes
-// through the chromedriver the lock pins beside it and refuses with
-// "missing driver" when none is pinned. The profile directory's one owner is
-// the engine: it outlives this call (the engine keeps its storage there), and
-// the session's last owner, or close, stops the engine and removes it.
+/// Start the engine pinned by `locked(engine)` headless on a throwaway profile
+/// and connect over WebDriver BiDi. Firefox serves BiDi itself; Chromium goes
+/// through the chromedriver the lock pins beside it and refuses with
+/// "missing driver" when none is pinned. The profile directory's one owner is
+/// the engine: it outlives this call (the engine keeps its storage there), and
+/// the session's last owner, or close, stops the engine and removes it.
+///
+/// ```jet
+/// launch("opera") == .Err(_) // => true
+/// ```
 launch: fn(engine: String) -[Exec, FS, IO, Net, Time, Time.Wait, Rand, Env.Read, State]> Browser BrowserError! {
     launch_within(engine, BrowserTimeout{milliseconds: 30000})!
 }
@@ -1079,7 +1250,7 @@ priv launch_within: fn(engine: String, t: BrowserTimeout) -[Exec, FS, IO, Net, T
     // Port 0 picks a free port, which Firefox records in the profile. The
     // session bus stays off: a desktop D-Bus can stall Firefox's startup
     // after its BiDi server listens and before it answers.
-    spec: process.cmd([String]{pin.binary, "--headless", "--no-remote", "--profile", dir.copy(), "--remote-debugging-port=0", "about:blank"})
+    spec: process.cmd([String]{pin.binary.copy(), "--headless", "--no-remote", "--profile", dir.copy(), "--remote-debugging-port=0", "about:blank"})
         .env("DBUS_SESSION_BUS_ADDRESS", "disabled:").stdout(.Capture).stderr(.Capture)
     child: spec.spawn() !! {
         files.remove_all(dir).drop("a failed launch leaves no profile")
@@ -1123,9 +1294,9 @@ priv launch_chromium: fn(pin: BrowserLocked, p: BrowserProfile, t: BrowserTimeou
     request: json.dumps(obj([{key: "capabilities", value: obj([{key: "alwaysMatch", value: always}])}])) !! return Err(BrowserError{kind: "protocol"})
     response: http.post("{driver_url}/session", request) !! return Err(BrowserError{kind: "transport"})
     body: response.body.text(C_MAX_SOURCE_BYTES) !! return Err(BrowserError{kind: "transport"})
-    reply: json.parse(body) !! return Err(BrowserError{kind: "protocol"})
-    value: browser_get(reply, "value") ?? return Err(BrowserError{kind: "protocol"})
-    session_id: browser_text(value, "sessionId") ?? return Err(BrowserError{kind: "protocol"})
+    reply: json.parse(body) !! return Err(BrowserError{kind: "protocol", detail: "POST /session: the driver's reply is not JSON"})
+    value: browser_get(reply, "value") ?? return Err(BrowserError{kind: "protocol", detail: "POST /session: the driver's reply has no value"})
+    session_id: browser_text(value, "sessionId") ?? return Err(BrowserError{kind: "protocol", detail: "POST /session: {browser_text(value, "error") ?? "no session id"}"})
     held.session_url = "{driver_url}/session/{session_id}"
     capabilities: browser_get(value, "capabilities") ?? return Err(BrowserError{kind: "protocol"})
     socket: browser_text(capabilities, "webSocketUrl") ?? return Err(BrowserError{kind: "protocol"})
@@ -1182,10 +1353,23 @@ priv launched_bidi_port: fn(engine: BrowserEngine, path: String) -[Exec, FS, Tim
     }
 }
 
+/// Connects a WebDriver BiDi endpoint with the bidi-2025.5 profile and a 30 s
+/// command deadline, and starts a session.
+///
+/// ```jet
+/// connect("ws://127.0.0.1:1/session") == .Err(_) // => true
+/// ```
 connect: fn(endpoint: String) -[Net, Time, Rand, State.Replace]> Browser BrowserError! {
     connect_profile(endpoint, profile("bidi-2025.5")!, BrowserTimeout{milliseconds: 30000})!
 }
 
+/// `connect` with an explicit profile and command deadline.
+///
+/// ```jet
+/// p: profile("bidi-2024.11") !! panic("{err}")
+/// t: timeout(500) !! panic("{err}")
+/// connect_profile("ws://127.0.0.1:1/session", p, t) == .Err(_) // => true
+/// ```
 connect_profile: fn(endpoint: String, p: BrowserProfile, t: BrowserTimeout) -[Net, Time, Rand, State.Replace]> Browser BrowserError! {
     conn: if ws.connect(endpoint) == {
         .Ok(value) -> value
@@ -1260,6 +1444,13 @@ priv browser_session_cdp: fn(session: Dyn) -> Bool BrowserError! {
     Err(BrowserError{kind: "protocol"})
 }
 
+/// `connect_profile` at the profile's own name as the endpoint; a profile name
+/// is not a ws:// URL, so this connects nothing.
+///
+/// ```jet
+/// p: profile("bidi-2025.5") !! panic("{err}")
+/// connect_browser_profile(p, timeout(500) !! panic("{err}")) == .Err(_) // => true
+/// ```
 connect_browser_profile: fn(p: BrowserProfile, t: BrowserTimeout) -[Net, Time, Rand, State.Replace]> Browser BrowserError! {
     connect_profile(p.name, p, t)!
 }
@@ -1410,13 +1601,13 @@ priv browser_command_with_timeout: fn(browser: Browser, method: String, params: 
         response: browser_recv_json(browser, started, timeout_ms)!
         if browser_capture_event(browser, response)! { skip }
         if browser_late_reply(response, id) { skip }
-        if browser_id(response) != Val(id) { return Err(BrowserError{kind: "protocol"}) }
+        if browser_id(response) != Val(id) { return Err(BrowserError{kind: "protocol", detail: "{method}: a reply without its id"}) }
         response_type: browser_string(response, "type")!
         if response_type == "error" || browser_get(response, "error") != None {
             browser_trace_push(browser, "error:{id}:{method_hash}")
-            return Err(BrowserError{kind: "protocol"})
+            return Err(BrowserError{kind: "protocol", detail: "{method}: {browser_text(response, "error") ?? "error"}"})
         }
-        if response_type != "success" { return Err(BrowserError{kind: "protocol"}) }
+        if response_type != "success" { return Err(BrowserError{kind: "protocol", detail: "{method}: a reply of type {response_type}"}) }
         result: browser_get(response, "result") ?? return Err(BrowserError{kind: "protocol"})
         browser_trace_push(browser, "recv:{id}:{method_hash}")
         return Ok(result)
@@ -1446,8 +1637,8 @@ priv browser_recv_json: fn(browser: Browser, started: Instant, timeout_ms: Int) 
     state: browser.__state.guard_read()
     message: state.value.conn.recv() !! return Err(browser_ws_error(err))
     body: message.text() !! return Err(browser_ws_error(err))
-    value: json.parse(body) !! return Err(BrowserError{kind: "protocol"})
-    if !(value == .Object(_)) { return Err(BrowserError{kind: "protocol"}) }
+    value: json.parse(body) !! return Err(BrowserError{kind: "protocol", detail: "a message that is not JSON"})
+    if !(value == .Object(_)) { return Err(BrowserError{kind: "protocol", detail: "a message that is not an object"}) }
     Ok(value)
 }
 
@@ -1640,9 +1831,14 @@ priv browser_peek_id: fn(browser: Browser) -> Int {
     guard.value.next_id
 }
 
-// FNV-1a 64 of the UTF-8 bytes as 16 lowercase hex digits: the hash every
-// event and trace fact carries. Public, so a caller compares a fact against
-// text it already holds without the text ever being kept.
+/// FNV-1a 64 of the UTF-8 bytes as 16 lowercase hex digits: the hash every
+/// event and trace fact carries. Public, so a caller compares a fact against
+/// text it already holds without the text ever being kept.
+///
+/// ```jet
+/// fact_hash("") // => cbf29ce484222325
+/// fact_hash("a") // => af63dc4c8601ec8c
+/// ```
 fact_hash: fn(value: String) -> String { bytes_fact_hash(value.bytes()) }
 
 // fact_hash over raw bytes, for a page payload such as a screenshot.
@@ -1694,9 +1890,9 @@ priv trace_redacted: fn(entries: [String]) -> Bool {
     true
 }
 
-priv ascii_upper: fn(b: U8) -> Bool { b >= 65 && b <= 90 }
+priv ascii_capital: fn(b: U8) -> Bool { b >= 65 && b <= 90 }
 
-priv ascii_alpha: fn(b: U8) -> Bool { ascii_upper(b) || (b >= 97 && b <= 122) }
+priv ascii_alpha: fn(b: U8) -> Bool { ascii_capital(b) || (b >= 97 && b <= 122) }
 
 priv ascii_alnum: fn(b: U8) -> Bool { ascii_alpha(b) || (b >= 48 && b <= 57) }
 
@@ -1713,7 +1909,7 @@ priv cdp_method_ok: fn(method: String) -> Bool {
         }
     }
     if dot <= 0 || dot == raw.len() - 1 { return false }
-    if !ascii_upper(raw[0]) || !ascii_alpha(raw[dot + 1]) { return false }
+    if !ascii_capital(raw[0]) || !ascii_alpha(raw[dot + 1]) { return false }
     loop index in 1..<raw.len() {
         if index != dot && !ascii_alnum(raw[index]) { return false }
     }
@@ -1793,8 +1989,11 @@ priv cookie_string_value: fn(cookie: Dyn) -> String BrowserError! {
 }
 
 priv storage_name: fn(kind: String) -> String? {
-    if kind == "local" { return Val("localStorage") }
-    if kind == "session" { return Val("sessionStorage") }
+    if kind == {
+        "local" -> return Val("localStorage")
+        "session" -> return Val("sessionStorage")
+        else -> {}
+    }
     None
 }
 
@@ -1948,6 +2147,16 @@ priv C_FILL_FUNCTION: "function(el, value) {{el.focus();if ('value' in el) {{ el
 
 // ---- Browser tests ----------------------------------------------------------
 
+/// Whether the run's filter selects the test `name`: an empty filter selects
+/// everything; otherwise any comma- or whitespace-separated glob matches.
+///
+/// ```jet
+/// ^test_config: config() !! panic("{err}")
+/// test_config.filter = "login*, checkout"
+/// selected(test_config, "login form") // => true
+/// selected(test_config, "checkout") // => true
+/// selected(test_config, "search") // => false
+/// ```
 selected: fn(test_config: BrowserTestConfig, name: String) -> Bool {
     // An empty filter selects everything; otherwise any comma- or
     // ASCII-whitespace-separated glob pattern may match the name.
@@ -1999,12 +2208,17 @@ priv test_endpoint: fn(engine: String) -[Env]> String? BrowserError! {
     Err(BrowserError{kind: "transport"})
 }
 
-// Connects the engine's locked profile at its configured endpoint, or
-// launches the locked engine when no endpoint is configured, opens an
-// isolated context and page, and subscribes to the console and network
-// events a report records. Every command, the BiDi handshake's included,
-// waits up to the run's own `timeout-ms`. A failed page open closes the
-// context and browser it opened.
+/// Connects the engine's locked profile at its configured endpoint, or
+/// launches the locked engine when no endpoint is configured, opens an
+/// isolated context and page, and subscribes to the console and network
+/// events a report records. Every command, the BiDi handshake's included,
+/// waits up to the run's own `timeout-ms`. A failed page open closes the
+/// context and browser it opened.
+///
+/// ```jet
+/// test_config: config() !! panic("{err}")
+/// begin_named(test_config, "login", "opera", 0, "login_test.jet", 1, 1) == .Err(_) // => true
+/// ```
 begin_named: fn(test_config: BrowserTestConfig, test: String, engine: String, attempt: Int, source_path: String, line: Int, column: Int) -[Env, Exec, FS, IO, Net, Time, Time.Wait, Rand, State]> BrowserTestFixture BrowserError! {
     entry: locked(engine)!
     if test_endpoint(engine)! == .Val(endpoint) {
@@ -2034,13 +2248,21 @@ fixture_context: fn(fixture: BrowserTestFixture) -> BrowserContext { fixture.__c
 
 fixture_page: fn(fixture: BrowserTestFixture) -> BrowserPage { fixture.__page.copy() }
 
-// One browser test, run on each configured engine in the configured order.
-// Each attempt gets its own browser, isolated context and page: it runs
-// `body` on the page and then closes all three, so no attempt sees another's
-// state. A failed attempt runs again on the same engine, up to
-// `config.retries` more times. The test's source position is the call's. A
-// test the filter doesn't select, or any test of a run with the browser
-// tests off, runs nothing.
+/// One browser test, run on each configured engine in the configured order.
+/// Each attempt gets its own browser, isolated context and page: it runs
+/// `body` on the page and then closes all three, so no attempt sees another's
+/// state. A failed attempt runs again on the same engine, up to
+/// `config.retries` more times. The test's source position is the call's. A
+/// test the filter doesn't select, or any test of a run with the browser
+/// tests off, runs nothing.
+///
+/// ```jet
+/// ^test_config: config() !! panic("{err}")
+/// test_config.enabled = false
+/// case: run_case(test_config, "home", fn(page: BrowserPage) -[Env, Net, Time, Time.Wait]> BrowserError! { page.goto("https://example.com")! })
+/// case.selected // => false
+/// case.attempts.len() // => 0
+/// ```
 run_case: fn(test_config: BrowserTestConfig, test: String, body: fn(BrowserPage) -[Env, Exec, FS, IO, Net, Time, Time.Wait]> BrowserError!, at: SourceLocation{#caller}) -[Env, Exec, FS, IO, Net, Time, Time.Wait, Rand, State]> BrowserTestCase {
     ^case: BrowserTestCase{name: test.copy(), selected: test_config.enabled && selected(test_config, test), attempts: [BrowserTestAttempt]{}}
     if !case.selected { return case }
@@ -2157,10 +2379,25 @@ priv record_snapshot: fn(out: ^BrowserTestAttempt, kind: String, bytes: [U8], pa
     out.snapshots.push(BrowserTestSnapshot{kind: kind.copy(), hash: hash, bytes: bytes.len(), path: kept, source: out.source.copy()})
 }
 
+/// `generate_source` with the default base URL "/".
+///
+/// ```jet
+/// source: fixture_source("smoke", "") !! panic("{err}")
+/// source.contains("smoke: fn()") // => true
+/// source.contains("_: \"/\"") // => true
+/// ```
 fixture_source: fn(name: String, body: String) -> String BrowserError! {
     generate_source(name, body, "")!
 }
 
+/// A generated browser test's source: a function named after `name` (other
+/// bytes become `_`) that holds the base URL and runs `body`.
+///
+/// ```jet
+/// source: generate_source("sign in", "page.goto(\"/login\")", "/login") !! panic("{err}")
+/// source.starts_with("// generated browser test\nsign_in: fn()") // => true
+/// generate_source("", "", "") == .Err(_) // => true
+/// ```
 generate_source: fn(name: String, body: String, base_url: String) -> String BrowserError! {
     if name.len() == 0 || name.len() > C_MAX_SOURCE_NAME || body.len() > C_MAX_SOURCE_BYTES || base_url.len() > C_MAX_SOURCE_BYTES {
         return Err(BrowserError{kind: "protocol"})
@@ -2174,10 +2411,26 @@ generate_source: fn(name: String, body: String, base_url: String) -> String Brow
     Ok(out)
 }
 
+/// An empty report for the run's reporter and source root.
+///
+/// ```jet
+/// report: report_new(config() !! panic("{err}"))
+/// report.cases.len() // => 0
+/// report_exit_code(report) // => 0
+/// ```
 report_new: fn(test_config: BrowserTestConfig) -> BrowserTestReport {
     BrowserTestReport{source_root: test_config.source_root.copy(), reporter: test_config.reporter.copy(), ui: test_config.ui, watch: test_config.watch, cases: [BrowserTestCase]{}}
 }
 
+/// The report with `case` added, its cases ordered by name.
+///
+/// ```jet
+/// report: report_new(config() !! panic("{err}"))
+/// one: report_add_case(report, BrowserTestCase{name: "search", selected: false, attempts: [BrowserTestAttempt]{}})
+/// two: report_add_case(one, BrowserTestCase{name: "checkout", selected: false, attempts: [BrowserTestAttempt]{}})
+/// two.cases[0].name // => checkout
+/// two.cases.len() // => 2
+/// ```
 report_add_case: fn(report: BrowserTestReport, case: BrowserTestCase) -> BrowserTestReport {
     // Append, then order the cases by name.
     ^out: report
@@ -2186,8 +2439,15 @@ report_add_case: fn(report: BrowserTestReport, case: BrowserTestCase) -> Browser
     out
 }
 
-// A selected case passes when each engine's last attempt passed; a case that
-// ran no attempt fails.
+/// 0 when the run passed, else 1. A selected case passes when each engine's
+/// last attempt passed; a case that ran no attempt fails.
+///
+/// ```jet
+/// report: report_new(config() !! panic("{err}"))
+/// report_exit_code(report) // => 0
+/// unrun: report_add_case(report, BrowserTestCase{name: "checkout", selected: true, attempts: [BrowserTestAttempt]{}})
+/// report_exit_code(unrun) // => 1
+/// ```
 report_exit_code: fn(report: BrowserTestReport) -> Int {
     loop case in report.cases {
         if case.selected && !case_passed(case) { return 1 }
@@ -2207,9 +2467,14 @@ priv report_summary: fn(report: BrowserTestReport) -> String {
     "{passed} passed, {failed} failed, {skipped} skipped"
 }
 
-// One line per failure, in report order, each at the test's source position:
-// every engine whose last attempt failed, and a selected case that ran no
-// attempt. Empty when the run passed.
+/// One line per failure, in report order, each at the test's source position:
+/// every engine whose last attempt failed, and a selected case that ran no
+/// attempt. Empty when the run passed.
+///
+/// ```jet
+/// report: report_add_case(report_new(config() !! panic("{err}")), BrowserTestCase{name: "checkout", selected: true, attempts: [BrowserTestAttempt]{}})
+/// report_failures(report) == [String]{"`checkout` ran no attempt"} // => true
+/// ```
 report_failures: fn(report: BrowserTestReport) -> [String] {
     ^lines: [String]{}
     loop case in report.cases {
@@ -2284,7 +2549,13 @@ priv report_attempt_value: fn(attempt: BrowserTestAttempt) -> Dyn {
     )
 }
 
-// The `jet.browser.test/v1` document, pretty-rendered with keys in schema order.
+/// The `jet.browser.test/v1` document, pretty-rendered with keys in schema order.
+///
+/// ```jet
+/// rendered: report_json(report_new(config() !! panic("{err}")))
+/// rendered.contains("jet.browser.test/v1") // => true
+/// rendered.contains("0 passed, 0 failed, 0 skipped") // => true
+/// ```
 report_json: fn(report: BrowserTestReport) -> String {
     ^cases: [Dyn]{}
     loop case in report.cases {
@@ -2308,6 +2579,12 @@ report_json: fn(report: BrowserTestReport) -> String {
     json.to_string_pretty(document) !! panic("core.browser.report_json: a Float-free document did not render: {err:Debug}")
 }
 
+/// The plain-text report: a summary line, then each case's attempts.
+///
+/// ```jet
+/// report: report_add_case(report_new(config() !! panic("{err}")), BrowserTestCase{name: "search", selected: false, attempts: [BrowserTestAttempt]{}})
+/// report_text(report) == "Browser tests: 0 passed, 0 failed, 1 skipped\nSKIP search\n" // => true
+/// ```
 report_text: fn(report: BrowserTestReport) -> String {
     ^lines: [String]{"Browser tests: {report_summary(report)}\n"}
     loop case in report.cases {
@@ -2338,8 +2615,13 @@ report_text: fn(report: BrowserTestReport) -> String {
     lines.join("")
 }
 
-// The viewer embeds the JSON document with `&`, `<`, `>`, U+2028, and U+2029
-// escaped so the data block cannot close its script element.
+/// The HTML viewer. It embeds the JSON document with `&`, `<`, `>`, U+2028,
+/// and U+2029 escaped so the data block cannot close its script element.
+///
+/// ```jet
+/// rendered: report_html(report_new(config() !! panic("{err}")))
+/// rendered.contains("jet.browser.test/v1") // => true
+/// ```
 report_html: fn(report: BrowserTestReport) -> String {
     raw: report_json(report).bytes()
     ^out: [U8]{}
@@ -2360,9 +2642,21 @@ report_html: fn(report: BrowserTestReport) -> String {
     String.from_bytes(out) !! panic("core.browser.browser.report_html: Core-built text is not UTF-8: {err:Debug}")
 }
 
+/// Writes the report in its configured format, creating the folder; the HTML
+/// viewer companion follows for `ui` runs, HTML reports and runs that
+/// recorded a trace.
+///
+/// ```jet
+/// ^test_config: config() !! panic("{err}")
+/// test_config.reporter = "json"
+/// dir: files.mkdtemp("browser-report-") !! panic("{err}")
+/// path: files.join(dir, "out/report.json")
+/// write_report(report_new(test_config), path) !! panic("{err}")
+/// saved: files.read(path) !! ""
+/// files.remove_all(dir).drop("the example's folder is scratch")
+/// saved.contains("jet.browser.test/v1") // => true
+/// ```
 write_report: fn(report: BrowserTestReport, path: String) -[FS]> BrowserError! {
-    // The configured format is written first; the HTML viewer companion
-    // follows for `ui` runs, HTML reports and runs that recorded a trace.
     rendered: if report.reporter == {
         "json" -> report_json(report)
         "html" -> report_html(report)
@@ -2399,8 +2693,20 @@ priv write_report_bytes: fn(path: String, bytes: [U8]) -[FS]> BrowserError! {
     Ok()
 }
 
-// Reuse a listening server when configured; otherwise spawn the server
-// command and wait for its port. A server that never listens is stopped.
+/// Reuse a listening server when configured; otherwise spawn the server
+/// command and wait for its port. A server that never listens is stopped.
+///
+/// ```jet
+/// listener: net.tcp_listen("127.0.0.1:0") !! panic("{err}")
+/// port: net.socket_port(net.listener_local_socket_addr(listener) !! panic("{err}"))
+/// ^test_config: config() !! panic("{err}")
+/// test_config.server_url = "http://127.0.0.1:{port}"
+/// test_config.server_reuse = true
+/// server: server_start(test_config) !! panic("{err}")
+/// server_stop(server)
+/// server_url(server) == ("http://127.0.0.1:{port}") // => true
+/// server_logs(server).len() // => 0
+/// ```
 server_start: fn(test_config: BrowserTestConfig) -[Exec, Net, Time, Time.Wait, State.Replace]> BrowserTestServer BrowserError! {
     if test_config.server_url.len() == 0 { return Err(BrowserError{kind: "transport"}) }
     reusable: test_config.server_reuse && server_wait_ready(test_config.server_url, 100) == .Ok(_)
@@ -2443,7 +2749,7 @@ priv server_host_port: fn(url: String) -> {host: String, port: Int}? {
     if colon.head.len() == 0 { return None }
     port: parse_i64(colon.tail) ?? return None
     if port < 0 || port > 65535 { return None }
-    Val({host: colon.head, port: port})
+    Val({host: colon.head.copy(), port: port})
 }
 
 priv bounded_text: fn(value: String, limit: Int) -> String {
@@ -2457,15 +2763,54 @@ priv bounded_text: fn(value: String, limit: Int) -> String {
     String.from_bytes(out) !! panic("core.browser.browser.bounded_text: Core-built text is not UTF-8: {err:Debug}")
 }
 
+/// Whether `path` changed since `last_modified_ms`; a missing file counts as
+/// changed unless no time was ever recorded (a negative `last_modified_ms`).
+///
+/// ```jet
+/// watch_changed("no-such-file.jet", 0) !! panic("{err}") // => true
+/// watch_changed("no-such-file.jet", -1) !! panic("{err}") // => false
+/// ```
 watch_changed: fn(path: String, last_modified_ms: Int) -[FS, Net]> Bool BrowserError! {
     modified: files.getmtime(path) !! return Ok(last_modified_ms >= 0)
     Ok(modified > last_modified_ms)
 }
 
+/// `server.stop()`: kills a spawned server and keeps its logs.
+///
+/// ```jet
+/// listener: net.tcp_listen("127.0.0.1:0") !! panic("{err}")
+/// port: net.socket_port(net.listener_local_socket_addr(listener) !! panic("{err}"))
+/// ^test_config: config() !! panic("{err}")
+/// test_config.server_url = "http://127.0.0.1:{port}"
+/// test_config.server_reuse = true
+/// server: server_start(test_config) !! panic("{err}")
+/// server_stop(server)
+/// server_logs(server).len() // => 0
+/// ```
 server_stop: fn(server: BrowserTestServer) -[Exec, Time.Wait, State.Replace]> { server.stop() }
 
+/// `server.url()`.
+///
+/// ```jet
+/// listener: net.tcp_listen("127.0.0.1:0") !! panic("{err}")
+/// port: net.socket_port(net.listener_local_socket_addr(listener) !! panic("{err}"))
+/// ^test_config: config() !! panic("{err}")
+/// test_config.server_url = "http://127.0.0.1:{port}"
+/// test_config.server_reuse = true
+/// server_url(server_start(test_config) !! panic("{err}")) == ("http://127.0.0.1:{port}") // => true
+/// ```
 server_url: fn(server: BrowserTestServer) -> String { server.url() }
 
+/// `server.logs()`: empty until a spawned server stopped.
+///
+/// ```jet
+/// listener: net.tcp_listen("127.0.0.1:0") !! panic("{err}")
+/// port: net.socket_port(net.listener_local_socket_addr(listener) !! panic("{err}"))
+/// ^test_config: config() !! panic("{err}")
+/// test_config.server_url = "http://127.0.0.1:{port}"
+/// test_config.server_reuse = true
+/// server_logs(server_start(test_config) !! panic("{err}")).len() // => 0
+/// ```
 server_logs: fn(server: BrowserTestServer) -> String { server.logs() }
 
 priv push_str: fn(out: ^[U8], s: String) {
@@ -2659,7 +3004,7 @@ priv C_REPORT_HTML_TAIL: "</script><script>\nconst data=JSON.parse(document.getE
 #Test("a cross-browser case passes only when each engine's last attempt passed") {
     source: BrowserTestSource{path: "home_test.jet", line: 7, column: 5}
     tried: fn(engine: String, attempt: Int, error: String) -> BrowserTestAttempt {
-        BrowserTestAttempt{test: "home", engine: engine, attempt: attempt, passed: error == "", expected_failure: false, duration_ms: 0, source: source, actions: [BrowserTestAction]{}, snapshots: [BrowserTestSnapshot]{}, events: [BrowserTestEventFact]{}, artifacts: [BrowserTestArtifact]{}, trace: [String]{}, error: error}
+        BrowserTestAttempt{test: "home", engine: engine.copy(), attempt: attempt, passed: error == "", expected_failure: false, duration_ms: 0, source: source.copy(), actions: [BrowserTestAction]{}, snapshots: [BrowserTestSnapshot]{}, events: [BrowserTestEventFact]{}, artifacts: [BrowserTestArtifact]{}, trace: [String]{}, error: error.copy()}
     }
     retried: BrowserTestCase{name: "home", selected: true, attempts: [BrowserTestAttempt]{tried("chromium", 0, "boom"), tried("chromium", 1, ""), tried("firefox", 0, "")}}
     passing: report_add_case(BrowserTestReport{source_root: ".", reporter: "text", ui: false, watch: false, cases: [BrowserTestCase]{}}, retried)
@@ -2716,32 +3061,17 @@ priv source_position: fn(value: Int) -> Int {
     value
 }
 
-// A negative accumulator accepts i64::MIN without an overflowing magnitude.
+// A signed decimal that fits an i64.
 priv parse_i64: fn(value: String) -> Int? {
-    raw: value.bytes()
-    if raw.len() == 0 { return None }
-    negative: raw[0] == (U8{45})
-    ^i: if negative || raw[0] == (U8{43}) { 1 } else { 0 }
-    if i == raw.len() { return None }
-    limit: if negative { -9223372036854775808 } else { -9223372036854775807 }
-    ^n: 0
-    loop i < raw.len() {
-        d: Int{raw[i]} - 48
-        if d < 0 || d > 9 { return None }
-        if n < limit /% 10 { return None }
-        n *= 10
-        if n < limit + d { return None }
-        n -= d
-        i += 1
-    }
-    Val(if negative { n } else { -n })
+    n: parse.parse_int(value) ?? return None
+    if n < -9223372036854775808 || n > 9223372036854775807 { None } else { Val(n) }
 }
 
 priv config_value: fn(root: String, key: String) -[FS]> String? {
     raw: files.read(files.join(root, "browser-tests.conf")) !! return None
     loop line in parse.split(raw, "\n") {
         pair: parse.split_once(text.trim(line), "=")
-        if pair.found && parse.lower(text.trim(pair.head)) == parse.lower(key) {
+        if pair.found && text.trim(pair.head).to_ascii_lower() == key.to_ascii_lower() {
             return Val(text.trim(pair.tail))
         }
     }
@@ -2752,8 +3082,8 @@ priv env_value: fn(env: [{name: [U8], value: [U8]}], variable: String) -> String
     key: variable.bytes()
     loop entry in env {
         if entry.name == key {
-            text: String.from_bytes(entry.value) !! return None
-            return Val(text)
+            text_value: String.from_bytes(entry.value) !! return None
+            return Val(text_value)
         }
     }
     None
@@ -2766,12 +3096,11 @@ priv setting: fn(root: String, env: [{name: [U8], value: [U8]}], variable: Strin
 
 priv env_bool: fn(env: [{name: [U8], value: [U8]}], variable: String, default: Bool) -> Bool {
     value: env_value(env, variable) ?? return default
-    normalized: parse.lower(text.trim(value))
-    if normalized == "1" || normalized == "true" || normalized == "yes" || normalized == "on" {
-        return true
-    }
-    if normalized == "0" || normalized == "false" || normalized == "no" || normalized == "off" {
-        return false
+    normalized: text.trim(value).to_ascii_lower()
+    if normalized == {
+        "1" | "true" | "yes" | "on" -> return true
+        "0" | "false" | "no" | "off" -> return false
+        else -> {}
     }
     default
 }
@@ -2790,7 +3119,7 @@ priv test_engines: fn(raw: String) -> [String] BrowserError! {
             token.push(bytes[i])
             skip
         }
-        value: parse.lower(text.trim(String.from_bytes(token) !! panic("core.browser.browser.test_engines: Core-built text is not UTF-8: {err:Debug}")))
+        value: text.trim(String.from_bytes(token) !! panic("core.browser.browser.test_engines: Core-built text is not UTF-8: {err:Debug}")).to_ascii_lower()
         token = [U8]{}
         if value == "" { skip }
         if value != "chromium" && value != "firefox" && value != "webkit" {
@@ -2836,7 +3165,7 @@ priv config_from_snapshot: fn(root: String, env: [{name: [U8], value: [U8]}]) -[
     if retries < 0 || retries > 5 { return Err(BrowserError{kind: "protocol"}) }
     timeout_ms: parse_i64(setting(root, env, "JET_TEST_TIMEOUT_MS", "timeout-ms") ?? "") ?? 30000
     validated_timeout: timeout(timeout_ms)!
-    reporter: parse.lower(setting(root, env, "JET_TEST_REPORTER", "reporter") ?? "text")
+    reporter: (setting(root, env, "JET_TEST_REPORTER", "reporter") ?? "text").to_ascii_lower()
     if reporter != "text" && reporter != "json" && reporter != "html" {
         return Err(BrowserError{kind: "protocol"})
     }
@@ -2844,7 +3173,7 @@ priv config_from_snapshot: fn(root: String, env: [{name: [U8], value: [U8]}]) -[
     report_path: setting(root, env, "JET_TEST_REPORT", "report") ?? files.join(root, ".jet/browser-tests/report.json")
     server_address: env_value(env, "JET_TEST_WEB_SERVER_URL") ?? setting(root, env, "JET_BROWSER_TEST_SERVER_URL", "server-url") ?? ""
     command: env_value(env, "JET_TEST_WEB_SERVER_CMD") ?? env_value(env, "JET_BROWSER_TEST_SERVER_CMD") ?? config_value(root, "webServer") ?? config_value(root, "web_server") ?? ""
-    reuse: if env_value(env, "JET_TEST_WEB_SERVER_REUSE") != None { env_bool(env, "JET_TEST_WEB_SERVER_REUSE", false) } else { parse.lower(config_value(root, "server") ?? "") == "reuse" }
+    reuse: if env_value(env, "JET_TEST_WEB_SERVER_REUSE") != None { env_bool(env, "JET_TEST_WEB_SERVER_REUSE", false) } else { (config_value(root, "server") ?? "").to_ascii_lower() == "reuse" }
     cwd: setting(root, env, "JET_TEST_WEB_SERVER_CWD", "server-cwd") ?? root.copy()
     filter: setting(root, env, "JET_TEST_FILTER", "filter") ?? ""
     Ok(

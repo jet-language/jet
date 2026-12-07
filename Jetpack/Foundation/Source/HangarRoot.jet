@@ -1,8 +1,12 @@
-// Where the resolved Jetpack root and its Hangar live. PackageModel's
-// HangarRoots builds on these, and Foundation's own Hangar users (the pinned
-// Bubblewrap, NativeSandbox.jet) reach the same directory through them.
+// Where Jet's user homes, the resolved Jetpack root and its Hangar live.
+// On Linux Jet keeps two user homes: the protected configuration home
+// (keys, trust, settings, installed-tool and retention records, which a
+// cache cleanup must never erase) and the disposable cache home (replaceable
+// package payloads and fetched content). PackageModel's HangarRoots builds
+// on these, and Foundation's own Hangar users (the pinned Bubblewrap,
+// NativeSandbox.jet) reach the same directory through them.
 use {
-    jet_environment_names.[ENV_JETPACK_ROOT]
+    jet_environment_names.[ENV_JETPACK_ROOT, ENV_JET_KEYS_DIR]
     sys: core.sys
     files: core.files
 }
@@ -32,10 +36,10 @@ foundation_explicit_jetpack_root: fn() -[Env]> String? {
     foundation_environment_path(HANGAR_ROOT_ENV)
 }
 
-// The resolved root's Hangar: `<JETPACK_ROOT>/hangar`, else the native leaf
-// of the user data directory (PackageModel `pkg_resolve_roots().hangar_dir()`).
+// The resolved root's Hangar: `<JETPACK_ROOT>/hangar`, else the default
+// user Hangar (PackageModel `pkg_resolve_roots().hangar_dir()`).
 foundation_hangar_dir: fn() -[Env]> String {
-    explicit: foundation_explicit_jetpack_root() ?? return files.join(foundation_user_data_root(), foundation_hangar_subdir())
+    explicit: foundation_explicit_jetpack_root() ?? return foundation_user_hangar_dir()
     files.join(explicit, HANGAR_SUBDIR)
 }
 
@@ -60,7 +64,35 @@ foundation_absolute_environment_path: fn(name: String) -[Env]> String? {
     Val(value)
 }
 
-foundation_user_data_root: fn() -[Env]> String {
+// An XDG base directory: the variable's value when it is absolute, else
+// `fallback` under the home directory. Empty or relative values select
+// nothing else.
+foundation_xdg_dir: fn(name: String, fallback: String) -[Env]> String {
+    foundation_absolute_environment_path(name) ?? files.join(foundation_home_dir(), fallback)
+}
+
+// Jet's protected user home: signing and secrets keys, trust, settings,
+// installed-tool declarations and retention records. On Linux
+// `$XDG_CONFIG_HOME/jet`, else `~/.config/jet`; macOS and Windows keep
+// `~/.jet`.
+foundation_user_config_root: fn() -[Env]> String {
+    if sys.is_macos() || sys.is_windows() { return files.join(foundation_home_dir(), ".jet") }
+    files.join(foundation_xdg_dir("XDG_CONFIG_HOME", ".config"), "jet")
+}
+
+// Jet's disposable user cache: replaceable package payloads, fetched Git
+// and index content. On Linux `$XDG_CACHE_HOME/jet`, else `~/.cache/jet`;
+// macOS and Windows keep `~/.jet`.
+foundation_user_cache_root: fn() -[Env]> String {
+    if sys.is_macos() || sys.is_windows() { return files.join(foundation_home_dir(), ".jet") }
+    files.join(foundation_xdg_dir("XDG_CACHE_HOME", ".cache"), "jet")
+}
+
+// The default Jetpack root: the Hangar's durable records (leases, settings,
+// trust pins, locks). On Linux `<config home>/hangar`, beside the user's
+// other protected records; macOS and Windows keep the native data
+// directory.
+foundation_user_store_root: fn() -[Env]> String {
     if sys.is_macos() {
         return files.join(files.join(files.join(foundation_home_dir(), "Library"), "Application Support"), "Jet")
     }
@@ -68,6 +100,21 @@ foundation_user_data_root: fn() -[Env]> String {
         local: foundation_environment_path("LOCALAPPDATA") ?? files.join(files.join(foundation_home_dir(), "AppData"), "Local")
         return files.join(local, "Jet")
     }
-    data: foundation_absolute_environment_path("XDG_DATA_HOME") ?? files.join(files.join(foundation_home_dir(), ".local"), "share")
-    files.join(data, "jet")
+    files.join(foundation_user_config_root(), HANGAR_SUBDIR)
+}
+
+// The default root's Hangar payloads, which are replaceable: on Linux
+// `<cache home>/hangar`; macOS and Windows keep the native leaf under the
+// default root.
+foundation_user_hangar_dir: fn() -[Env]> String {
+    if sys.is_macos() || sys.is_windows() { return files.join(foundation_user_store_root(), foundation_hangar_subdir()) }
+    files.join(foundation_user_cache_root(), HANGAR_SUBDIR)
+}
+
+// The user's signing and secrets keys: `JET_KEYS_DIR` when set and
+// non-empty, else `<config home>/keys`. Never project-relative.
+foundation_user_keys_dir: fn() -[Env]> String {
+    override: sys.get(ENV_JET_KEYS_DIR) ?? ""
+    if override != "" { return override }
+    files.join(foundation_user_config_root(), "keys")
 }

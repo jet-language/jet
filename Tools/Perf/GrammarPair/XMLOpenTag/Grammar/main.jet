@@ -1,0 +1,236 @@
+// The grammar arm of the xml_open_tag grammar pair
+// (Tools/Perf/GrammarPair.jet): the pair's corpus of tag interiors read N
+// times through the OpenTag `Grammar` literal of Core/Encoding/Syntax/XML.jet
+// and its zero-copy sink, then checked as core.encoding.xml's `Scanner.open`
+// does. Hand/main.jet runs the hand-written scanner that grammar replaced,
+// and both print the same digest.
+use {
+    core.grammar.[Grammar]
+    core.grammar.sink.[GrammarSink]
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// copy: Core/Encoding/Syntax/XML.jet `OpenTagAttr`, `OpenTagResult`,
+// `OpenTag`, `OpenTagSink` and `parse_open_tag`.
+OpenTagAttr: struct {
+    key: String,
+    value: String,
+    value_offset: Int,
+    quote: String,
+    raw: String,
+}
+
+OpenTagResult: enum {
+    Parsed(raw_name: String, attrs: [OpenTagAttr]),
+    Error(offset: Int, reason: String),
+}
+
+OpenTag: Grammar{
+        open_tag : name=TAG_TOK attrs+=tag_attr* EOF ;
+        tag_attr : key=TAG_TOK '=' val=TAG_VAL ;
+
+        TAG_VAL  : '"' [^"]* '"' | '\'' [^']* '\'' ;
+        TAG_TOK  : [^="' \t\r\n\u{0085}\u{00A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}]+ ;
+        TAG_WS   : [ \t\r\n\u{0085}\u{00A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}]+ -> skip ;
+}
+
+OpenTagSink: struct {
+    bytes: [U8],
+    in_attr: Bool,
+    raw_name: String,
+    cur_key: String,
+    cur_key_start: Int,
+    attrs: [OpenTagAttr],
+
+    impl GrammarSink {
+        open: fn(^self, rule: Int) {
+            r: OpenTagRule.from_int(rule) !! return
+            if r == .TagAttr { self.in_attr = true }
+        }
+
+        close: fn(^self, rule: Int) {
+            r: OpenTagRule.from_int(rule) !! return
+            if r == .TagAttr { self.in_attr = false }
+        }
+
+        token: fn(^self, kind: Int, start: Int, end: Int) {
+            t: OpenTagToken.from_int(kind) !! return
+            if t == {
+                .TagTok -> {
+                    text: String.from_bytes(self.bytes[start..<end]) !! panic("token: built text is not UTF-8: {err:Debug}")
+                    if {
+                        !self.in_attr -> self.raw_name = text
+                        else -> {
+                            self.cur_key = text
+                            self.cur_key_start = start
+                        }
+                    }
+                }
+                .TagVal -> {
+                    if end - start >= 2 {
+                        quote: if self.bytes[start] == (U8{39}) { "'" } else { "\"" }
+                        value: String.from_bytes(self.bytes[(start + 1)..<(end - 1)]) !! panic("token: built text is not UTF-8: {err:Debug}")
+                        raw: String.from_bytes(self.bytes[self.cur_key_start..<end]) !! panic("token: built text is not UTF-8: {err:Debug}")
+                        self.attrs.push(OpenTagAttr{
+                            key: self.cur_key.copy(),
+                            value: value,
+                            value_offset: start + 1,
+                            quote: quote,
+                            raw: raw,
+                        })
+                    }
+                }
+                .Equals | .TagWs | .Eof -> {}
+            }
+        }
+    }
+}
+
+parse_open_tag: fn(inner: String) -> OpenTagResult {
+    ^sink: OpenTagSink{
+        bytes: inner.bytes(),
+        in_attr: false,
+        raw_name: "",
+        cur_key: "",
+        cur_key_start: 0,
+        attrs: [OpenTagAttr]{},
+    }
+    if OpenTag.parse_into(inner, ^sink) == {
+        .Ok(_) -> OpenTagResult.Parsed{raw_name: sink.raw_name, attrs: sink.attrs}
+        .Err(err) -> OpenTagResult.Error{offset: err.offset, reason: "malformed XML opening tag"}
+    }
+}
+
+// copy: Hand/main.jet `Attr`, `Tag` and `byte_text`.
+Attr: struct {
+    key: String,
+    value: String,
+    value_offset: Int,
+    quote: String,
+    raw: String,
+}
+
+Tag: struct {
+    name: String,
+    attrs: [Attr],
+}
+
+byte_text: fn(bytes: [U8], start: Int, end: Int) -> String {
+    if start == end { return "" }
+    ^owned: [U8]{}
+    loop index in start..<end { owned.push(bytes[index]) }
+    String.from_bytes(owned) !! panic("byte_text: a tag window is not UTF-8: {err:Debug}")
+}
+
+// copy: core.encoding.xml `Scanner.open`'s name and attribute step on its
+// OpenTag grammar: the interior's text, the grammar read, and the `<` check
+// on each value, with None for each of its faults.
+read_tag: fn(text: String) -> Tag? {
+    bytes: text.bytes()
+    inner_text: byte_text(bytes, 0, bytes.len())
+    if parse_open_tag(inner_text) == {
+        .Parsed(tag_name, attrs) -> {
+            ^raw_attrs: [Attr]{}
+            loop a in attrs {
+                if a.value.contains("<") { return None }
+                raw_attrs.push(Attr{key: a.key, value: a.value, value_offset: a.value_offset, quote: a.quote, raw: a.raw})
+            }
+            Val(Tag{name: tag_name, attrs: raw_attrs})
+        }
+        .Error(_, _) -> None
+    }
+}
+
+// copy: Hand/main.jet `unescape`, `corpus_tags`, `read_all`, `attr_sum`,
+// `mix`, `digest` and `run`.
+unescape: fn(line: String) -> String {
+    raw: line.bytes()
+    ^out: [U8]{}
+    ^i: 0
+    loop i < raw.len() {
+        b: raw[i]
+        if b == (U8{92}) && i + 1 < raw.len() {
+            next: raw[i + 1]
+            code: if {
+                next == (U8{110}) -> U8{10}
+                next == (U8{114}) -> U8{13}
+                else -> next
+            }
+            out.push(code)
+            i += 2
+            skip
+        }
+        out.push(b)
+        i += 1
+    }
+    String.from_bytes(out) !! panic("unescape: a corpus line is not UTF-8: {err:Debug}")
+}
+
+corpus_tags: fn(text: String) -> [String] {
+    ^tags: [String]{}
+    loop line in text.split("\n") {
+        if line != "" { tags.push(unescape(line)) }
+    }
+    tags
+}
+
+read_all: fn(tags: [String]) -> [Tag?] {
+    ^out: [Tag?]{}
+    loop tag in tags { out.push(read_tag(tag)) }
+    out
+}
+
+attr_sum: fn(rows: [Tag?]) -> Int {
+    ^sum: 0
+    loop row in rows {
+        if row == .Val(tag) {
+            loop a in tag.attrs { sum += 1 + a.value_offset }
+        }
+    }
+    sum
+}
+
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [Tag?]) -> String {
+    ^attrs: 0
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        tag: row.copy() ?? {
+            refused += 1
+            hash = mix(hash, "refused")
+            skip
+        }
+        hash = mix(hash, tag.name)
+        loop a in tag.attrs {
+            attrs += 1
+            hash = mix(mix(mix(mix(mix(hash, a.key), a.value), "{a.value_offset}"), a.quote), a.raw)
+        }
+    }
+    "tags {rows.len()} attrs {attrs} refused {refused} hash {hash}"
+}
+
+// The digest is taken once, so the timed work is the reading.
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    tags: corpus_tags(text)
+    first: read_all(tags)
+    per_pass: attr_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += attr_sum(read_all(tags))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

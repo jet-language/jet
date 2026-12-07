@@ -353,7 +353,7 @@ dwarf_eh_frame_threads: fn(debug_value: [X64FunctionDebug], offsets: [Int], size
     relas.try_reserve(total_relas) !! ()
     loop chunk in chunks.move() {
         base: eh.len()
-        eh.extend(chunk.bytes)
+        eh.extend(chunk.bytes.copy())
         loop p in chunk.patches {
             at: base + p
             dwarf_patch_u32(^eh, at, at)
@@ -894,7 +894,7 @@ dwarf_variable_ranges: fn(ranges: [X64VariableRange]) -> [X64VariableRange] {
             end = sorted[index + 1].start
         }
         if end > range.start {
-            trimmed.push(X64VariableRange{variable: range.variable, start: range.start, end: end, location: range.location})
+            trimmed.push(X64VariableRange{variable: range.variable, start: range.start, end: end, location: range.location.copy()})
         }
     }
     trimmed
@@ -1305,7 +1305,8 @@ dwarf_info_function: fn(info: ^[U8], relas: ^[X64ObjectRela], refs: ^[Int], list
     if facts.file < 0 {
         sited: debug_value.allocs.len() > 0
         dwarf_uleb(^info, if sited { DWARF_ABBREV_GENERATED_SITES } else { DWARF_ABBREV_GENERATED })
-        dwarf_string(^info, function.name)
+        // Glue by the type it serves (X64FunctionSource.name), else the symbol.
+        dwarf_string(^info, if facts.name == "" { function.name } else { facts.name })
         dwarf_uleb(^info, slot)
         dwarf_uleb(^info, size)
         // Frame base: DW_OP_reg6 (rbp).
@@ -1634,7 +1635,7 @@ dwarf_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunction
     if workers <= 1 {
         body: dwarf_line_range(program, functions, debug_value, offsets, sizes, symbols, 0, count)
         base: line.len()
-        line.extend(body.bytes)
+        line.extend(body.bytes.copy())
         loop r in body.relas {
             relas.push(X64ObjectRela{at: base + r.at, symbol: r.symbol, kind: r.kind, addend: r.addend})
         }
@@ -1653,7 +1654,7 @@ dwarf_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunction
     relas.try_reserve(total_relas) !! ()
     loop chunk in chunks.move() {
         base: line.len()
-        line.extend(chunk.bytes)
+        line.extend(chunk.bytes.copy())
         loop r in chunk.relas {
             relas.push(X64ObjectRela{at: base + r.at, symbol: r.symbol, kind: r.kind, addend: r.addend})
         }
@@ -1776,8 +1777,8 @@ dwarf_jet_line_threads: fn(program: X64ObjectModule, functions: [X64CompiledFunc
             loop c in chunks { total_row_bytes += c.rows.len() }
             rows.try_reserve(total_row_bytes) !! ()
             loop chunk in chunks.move() {
-                rows.extend(chunk.rows)
-                row_lens.extend(chunk.lens)
+                rows.extend(chunk.rows.copy())
+                row_lens.extend(chunk.lens.copy())
             }
             ^row_off: 0
             loop (pos, index) in kept {
@@ -2121,7 +2122,7 @@ dwarf_test_list: fn(bytes: [U8], from: Int, exprs: Bool{false}) -> [Int] {
     // Linked with every debug section at 0, f0 at 0x100 and f1 at 0x200.
     ^info: dwarf_test_bytes(built.info)
     loop rela in built.info_relas { dwarf_patch_u32(^info, rela.at, rela.addend) }
-    ^addr: built.addr
+    ^addr: built.addr.copy()
     loop rela in built.addr_relas {
         start: if rela.symbol == 10 { 0x100 } else { 0x200 }
         loop k in 0..<8 { addr[rela.at + k] = U8{((start + rela.addend) >> (8 * k)) & 255} }

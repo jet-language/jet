@@ -1,0 +1,365 @@
+use math: core.math
+
+// core.game.wav: basic WAV sound files, read and written as ordinary game
+// assets. A WAV file is a RIFF container: a `fmt ` chunk names the sample
+// encoding, the channels and the rate, and a `data` chunk holds the samples,
+// interleaved by frame. The two encodings games ship read and write here:
+// 16-bit signed PCM (format tag 1) and 32-bit IEEE float (format tag 3),
+// also when a WAVE_FORMAT_EXTENSIBLE header names one of them. A compressed
+// encoding, another bit depth, or a chunk that runs past the end of the file
+// is a `WavError`, never a panic or a partial clip. Nothing here processes
+// audio: no resampling, mixing or channel conversion.
+//
+// A `Clip` holds its samples as Floats. A PCM16 sample `s` reads as
+// `s / 32768`, so a PCM16 file writes back byte for byte; writing PCM16
+// clamps to -1..1 and rounds to the nearest step. Float32 samples read
+// exactly, and every sample read or written must be finite.
+//
+// Every read takes a `Limits`, checked before the samples are allocated.
+// Reading is pure: the caller reads the bytes, and
+// `core.files.read_at(path, 0, limits.max_input_bytes + 1)` bounds that read.
+
+// Why a WAV read or write failed: the bytes are not a well-formed WAV file
+// or a chunk runs past its end (`Malformed`), an encoding or bit depth this
+// module does not read (`Unsupported`), or the input, its channels or its
+// samples exceed their budget (`TooLarge`).
+#Error
+WavError: enum {
+    Malformed,
+    Unsupported,
+    TooLarge,
+
+    impl Display {
+        /// The caller-facing sentence.
+        ///
+        /// ```jet
+        /// error: WavError.TooLarge
+        /// shown: "{error}"
+        /// shown // => WAV file exceeds its limits.
+        /// ```
+        display: fn(self) -> String {
+            if self == {
+                .Malformed -> "Invalid WAV data."
+                .Unsupported -> "Unsupported WAV sample format."
+                .TooLarge -> "WAV file exceeds its limits."
+            }
+        }
+    }
+
+    impl Debug {
+        /// What the read refused, for operators.
+        ///
+        /// ```jet
+        /// WavError.Malformed.debug() // => wav read failed: malformed or truncated RIFF data
+        /// ```
+        debug: fn(self) -> String {
+            if self == {
+                .Malformed -> "wav read failed: malformed or truncated RIFF data"
+                .Unsupported -> "wav read failed: compressed encoding or unsupported bit depth"
+                .TooLarge -> "wav read failed: bytes, channels or samples exceed limit"
+            }
+        }
+    }
+}
+
+// The sample encodings a clip is read from and written as.
+WavFormat: enum {
+    PCM16,
+    Float32,
+}
+
+// The budgets a read keeps within, each a count that must be at least 1:
+// the encoded bytes, the channels of one frame and the samples of all
+// channels together.
+Limits: struct {
+    max_input_bytes: Int,
+    max_channels: Int,
+    max_samples: Int,
+
+    /// 64 MiB of input, 8 channels, and as many samples as 64 MiB of PCM16.
+    ///
+    /// ```jet
+    /// limits: Limits.safe()
+    /// limits.max_channels // => 8
+    /// ```
+    safe: fn() -> Limits {
+        Limits{max_input_bytes: 67108864, max_channels: 8, max_samples: 33554432}
+    }
+}
+
+// What the header of a WAV file says, read without its samples.
+WavInfo: struct {
+    format: WavFormat,
+    channels: Int,
+    rate: Int,
+    frames: Int,
+}
+
+// A sound: `rate` frames a second, each of `channels` samples, interleaved
+// in `samples`. `format` is the encoding it was read from and the one
+// `write` uses.
+Clip: struct {
+    format: WavFormat,
+    channels: Int,
+    rate: Int,
+    samples: [Float],
+}
+
+/// The header of `data`, checked against `limits` the way `read` checks it.
+///
+/// ```jet
+/// clip: Clip{format: WavFormat.PCM16, channels: 1, rate: 8000, samples: [Float]{0.0, 0.5}}
+/// bytes: write(clip) !! panic("{err:Debug}")
+/// info: inspect(bytes) !! panic("{err:Debug}")
+/// info.frames // => 2
+/// info.rate // => 8000
+/// ```
+inspect: fn(data: [U8], limits: Limits{Limits.safe()}) -> WavInfo WavError! {
+    layout: read_layout(data, limits) !! return Err(err)
+    Ok(layout.info.copy())
+}
+
+/// The clip `data` holds, within `limits`.
+///
+/// ```jet
+/// clip: Clip{format: WavFormat.PCM16, channels: 1, rate: 8000, samples: [Float]{0.0, 0.5}}
+/// bytes: write(clip) !! panic("{err:Debug}")
+/// back: read(bytes) !! panic("{err:Debug}")
+/// back.samples[1] // => 0.5
+/// ```
+read: fn(data: [U8], limits: Limits{Limits.safe()}) -> Clip WavError! {
+    layout: read_layout(data, limits) !! return Err(err)
+    info: layout.info
+    count: info.frames * info.channels
+    ^samples: [Float]{}
+    if info.format == {
+        .PCM16 -> {
+            loop i in 0..<count {
+                word: le16(data, layout.data_at + i * 2)
+                level: if word >= 32768 { word - 65536 } else { word }
+                samples.push(Float{level} / 32768.0)
+            }
+        }
+        .Float32 -> {
+            loop i in 0..<count {
+                word: le32(data, layout.data_at + i * 4)
+                value: Float.from_f32(math.f32_from_bits(wrapping(U32{word})))
+                if !math.is_finite(value) { return Err(.Malformed) }
+                samples.push(value)
+            }
+        }
+    }
+    Ok(Clip{format: info.format, channels: info.channels, rate: info.rate, samples: samples})
+}
+
+/// `clip` as WAV bytes: the canonical 44-byte header (`fmt ` then `data`)
+/// and its samples in `clip.format`. A clip with no channels or no rate,
+/// samples that are not whole frames, or a sample that is not finite (or,
+/// for Float32, outside the F32 range) is `Malformed`; one whose header
+/// fields or data pass the RIFF 32-bit sizes is `TooLarge`.
+///
+/// ```jet
+/// clip: Clip{format: WavFormat.PCM16, channels: 1, rate: 8000, samples: [Float]{0.0, 0.5}}
+/// bytes: write(clip) !! panic("{err:Debug}")
+/// bytes.len() // => 48
+/// ```
+write: fn(clip: Clip) -> [U8] WavError! {
+    if clip.channels < 1 || clip.rate < 1 { return Err(.Malformed) }
+    if clip.samples.len() %% clip.channels != 0 { return Err(.Malformed) }
+    width: sample_bytes(clip.format)
+    block: clip.channels * width
+    data_len: clip.samples.len() * width
+    if block > C_U16_MAX || clip.rate > C_U32_MAX /% block || data_len > C_U32_MAX - 36 {
+        return Err(.TooLarge)
+    }
+    ^out: [U8]{}
+    push_tag(^out, "RIFF")
+    push_le32(^out, 36 + data_len)
+    push_tag(^out, "WAVE")
+    push_tag(^out, "fmt ")
+    push_le32(^out, 16)
+    push_le16(^out, format_tag(clip.format))
+    push_le16(^out, clip.channels)
+    push_le32(^out, clip.rate)
+    push_le32(^out, clip.rate * block)
+    push_le16(^out, block)
+    push_le16(^out, width * 8)
+    push_tag(^out, "data")
+    push_le32(^out, data_len)
+    loop sample in clip.samples {
+        if !math.is_finite(sample) { return Err(.Malformed) }
+        if clip.format == {
+            .PCM16 -> push_le16(^out, pcm16_word(sample))
+            .Float32 -> {
+                single: F32.from_float(sample) !! return Err(.Malformed)
+                push_le32(^out, Int{math.f32_to_bits(single)})
+            }
+        }
+    }
+    Ok(out)
+}
+
+priv C_U16_MAX: 65535
+
+priv C_U32_MAX: 4294967295
+
+priv C_FORMAT_PCM: 1
+
+priv C_FORMAT_FLOAT: 3
+
+priv C_FORMAT_EXTENSIBLE: 0xFFFE
+
+// The KSDATAFORMAT_SUBTYPE GUID bytes after its leading format tag.
+priv C_SUBTYPE_TAIL: [Int]{0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113}
+
+// Where a file's samples start, and its header facts.
+priv Layout: struct {
+    info: WavInfo,
+    data_at: Int,
+}
+
+priv byte_at: fn(data: [U8], at: Int) -> Int { Int{data[at]} }
+
+priv le16: fn(data: [U8], at: Int) -> Int {
+    byte_at(data, at) + (byte_at(data, at + 1) << 8)
+}
+
+priv le32: fn(data: [U8], at: Int) -> Int {
+    le16(data, at) + (le16(data, at + 2) << 16)
+}
+
+priv tag_at: fn(data: [U8], at: Int, tag: String) -> Bool {
+    loop (offset, byte) in tag.bytes() {
+        if data[at + offset] != byte { return false }
+    }
+    true
+}
+
+priv push_tag: fn(out: ^[U8], tag: String) {
+    loop byte in tag.bytes() { out.push(byte) }
+}
+
+priv push_le16: fn(out: ^[U8], value: Int) {
+    out.push(U8{value & 255})
+    out.push(U8{(value >> 8) & 255})
+}
+
+priv push_le32: fn(out: ^[U8], value: Int) {
+    push_le16(^out, value & 65535)
+    push_le16(^out, (value >> 16) & 65535)
+}
+
+priv sample_bytes: fn(format: WavFormat) -> Int {
+    if format == {
+        .PCM16 -> 2
+        .Float32 -> 4
+    }
+}
+
+priv format_tag: fn(format: WavFormat) -> Int {
+    if format == {
+        .PCM16 -> C_FORMAT_PCM
+        .Float32 -> C_FORMAT_FLOAT
+    }
+}
+
+// `sample` clamped to -1..1 as the unsigned 16-bit word of its nearest
+// PCM16 step, +1.0 being the top step.
+priv pcm16_word: fn(sample: Float) -> Int {
+    clamped: if {
+        sample > 1.0 -> 1.0
+        sample < -1.0 -> -1.0
+        else -> sample
+    }
+    step: math.round_to_signed(clamped * 32768.0, .TiesToEven, 32) ?? 0
+    level: if step > 32767 { 32767 } else { step }
+    if level < 0 { level + 65536 } else { level }
+}
+
+// The encoding the `fmt ` chunk at `at`, `size` bytes long, names. A
+// WAVE_FORMAT_EXTENSIBLE header names it in its sub-format GUID.
+priv read_format: fn(data: [U8], at: Int, size: Int) -> WavFormat WavError! {
+    ^tag: le16(data, at)
+    if tag == C_FORMAT_EXTENSIBLE {
+        if size < 40 || le16(data, at + 16) < 22 { return Err(.Malformed) }
+        loop (offset, byte) in C_SUBTYPE_TAIL {
+            if byte_at(data, at + 26 + offset) != byte { return Err(.Unsupported) }
+        }
+        tag = le16(data, at + 24)
+    }
+    if tag == C_FORMAT_PCM { return Ok(.PCM16) }
+    if tag == C_FORMAT_FLOAT { return Ok(.Float32) }
+    Err(.Unsupported)
+}
+
+// Checks the budgets and the input size, walks the RIFF chunks, and reads
+// the `fmt ` chunk and where the `data` chunk lies. A RIFF size or a chunk
+// past the bytes held is a truncated file: `Malformed`.
+priv read_layout: fn(data: [U8], limits: Limits) -> Layout WavError! {
+    if limits.max_input_bytes < 1 || limits.max_channels < 1 || limits.max_samples < 1 {
+        return Err(.TooLarge)
+    }
+    if data.len() > limits.max_input_bytes { return Err(.TooLarge) }
+    if data.len() < 12 || !tag_at(data, 0, "RIFF") || !tag_at(data, 8, "WAVE") {
+        return Err(.Malformed)
+    }
+    riff_len: le32(data, 4)
+    if riff_len < 4 || riff_len > data.len() - 8 { return Err(.Malformed) }
+    end: riff_len + 8
+    ^at: 12
+    ^fmt_at: -1
+    ^fmt_len: 0
+    ^data_at: -1
+    ^data_len: 0
+    loop at + 8 <= end {
+        size: le32(data, at + 4)
+        body: at + 8
+        if size > end - body { return Err(.Malformed) }
+        if {
+            fmt_at < 0 && tag_at(data, at, "fmt ") -> {
+                fmt_at = body
+                fmt_len = size
+            }
+            data_at < 0 && tag_at(data, at, "data") -> {
+                data_at = body
+                data_len = size
+            }
+            else -> {}
+        }
+        at = body + size + size %% 2
+    }
+    if fmt_at < 0 || data_at < 0 || fmt_len < 16 { return Err(.Malformed) }
+    format: read_format(data, fmt_at, fmt_len) !! return Err(err)
+    channels: le16(data, fmt_at + 2)
+    rate: le32(data, fmt_at + 4)
+    block: le16(data, fmt_at + 12)
+    bits: le16(data, fmt_at + 14)
+    width: sample_bytes(format)
+    if bits != width * 8 { return Err(.Unsupported) }
+    if channels < 1 || rate < 1 || block != channels * width || data_len %% block != 0 {
+        return Err(.Malformed)
+    }
+    if channels > limits.max_channels { return Err(.TooLarge) }
+    frames: data_len /% block
+    if frames > limits.max_samples /% channels { return Err(.TooLarge) }
+    Ok(Layout{info: WavInfo{format: format, channels: channels, rate: rate, frames: frames}, data_at: data_at})
+}
+
+#Test("a PCM16 clip writes back byte for byte") {
+    clip: Clip{format: .PCM16, channels: 2, rate: 22050, samples: [Float]{0.0, -0.5, 0.25, 1.0, -1.0, 0.5}}
+    bytes: write(clip) !! panic("write: {err}")
+    assert_eq(bytes.len(), 56)
+    back: read(bytes) !! panic("read: {err}")
+    assert_eq(back.rate, 22050)
+    assert_eq(back.samples.len(), 6)
+    again: write(back) !! panic("write again: {err}")
+    assert(again == bytes)
+}
+
+#Test("a file cut inside its data chunk is malformed, not a shorter clip") {
+    clip: Clip{format: .Float32, channels: 1, rate: 48000, samples: [Float]{0.125, -0.75, 1.5, 0.0}}
+    bytes: write(clip) !! panic("write: {err}")
+    cut: [loop i in 0..<(bytes.len() - 2) { bytes[i] }]
+    assert(read(cut) == .Err(.Malformed))
+    assert(inspect(bytes, Limits{max_input_bytes: 60, max_channels: 1, max_samples: 3}) == .Err(.TooLarge))
+}

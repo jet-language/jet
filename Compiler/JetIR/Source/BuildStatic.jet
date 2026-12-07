@@ -580,6 +580,7 @@ ir_static_into: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, o
 
 // The word of a non-aggregate value (ir_comptime's scalars and boxes).
 ir_static_word: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, ty: TypeID, row: Int, value: TComptimeValue) -> IRStaticWord? {
+    if ir_host_value_row(m, p, row) != None || ir_type_handle_row(m, p, row) { return None }
     kind: m.types[row].kind
     if ir_type_token_row(m, p, row) {
         token: ir_type_token_of(^m, value) ?? return None
@@ -687,8 +688,8 @@ ir_static_enum: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, ty: TypeID, sl
             .Named(fields) -> {
                 loop field in fields {
                     if field.computed { skip }
-                    names.push(field.name)
-                    types.push(field.ty)
+                    names.push(field.name.copy())
+                    types.push(field.ty.copy())
                 }
             }
         }
@@ -907,7 +908,7 @@ ir_static_struct_laid: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object:
 ir_static_struct: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int, offset: Int, ty: TypeID, members: [IRMember], plan: ^[IRStaticField], fields: [TComptimeField]) -> Bool {
     loop (position, field) in fields {
         answered: ir_comptime_answered_member(m, p, ty, field.name)
-        if answered && (p.comptime_values || p.invocation) { return false }
+        if answered && !(p.comptime_values || p.invocation) { skip }
         if position >= plan.len() || plan[position].name != field.name {
             ^found: -1
             loop (index, member) in members {
@@ -919,7 +920,7 @@ ir_static_struct: fn(m: ^IRModule, p: IRProgram, s: ^IRStaticBuild, object: Int,
             known: IRStaticField{name: field.name.copy(), member: found, ty: field_ty, row: -1}
             if position < plan.len() { plan[position] = known } else { plan.push(known) }
         }
-        if field.value == .Unit || answered { skip }
+        if field.value == .Unit { skip }
         if plan[position].row < 0 {
             plan[position].row = ir_value_type(^m, p, plan[position].ty) ?? return false
         }

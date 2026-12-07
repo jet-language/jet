@@ -135,7 +135,7 @@ native_panel_jet_frame: fn(session: ^NativeSession) -> NativePanelJet? NativeDeb
     loop index in from..<levels.len() {
         at: native_panel_level(^session, frames, levels[index].frame, levels[index].site)
         function: native_function_at(session.image, at.lookup) ?? skip
-        return Ok(Val(NativePanelJet{at: at, function: function.name, moved: index != from}))
+        return Ok(Val(NativePanelJet{at: at, function: function.name.copy(), moved: index != from}))
     }
     Ok(None)
 }
@@ -223,7 +223,7 @@ native_register_locals: fn(image: NativeImage, at: NativePanelFrame) -> [Int:Str
             else -> -1
         }
         if index < 0 { skip }
-        held[index] = if held.get(index) == .Val(names) { "{names}, {variable.name}" } else { variable.name }
+        held[index] = if held.get(index) == .Val(names) { "{names}, {variable.name}" } else { variable.name.copy() }
     }
     held
 }
@@ -269,17 +269,17 @@ native_memory_spans: fn(session: NativeSession, at: NativePanelFrame) -> [Native
     memory: native_panel_memory(session)
     loop variable in function.variables {
         if variable.site != at.site || variable.list < 0 { skip }
-        path: NativeWatchPath{root: variable.name, fields: [String]{}, index: -1, refusal: ""}
+        path: NativeWatchPath{root: variable.name.copy(), fields: [String]{}, index: -1, refusal: ""}
         found: native_watch_place(session.image, memory, at.frame, at.lookup, at.site, path)
         if found.refusal != "" { skip }
         own: native_memory_own(session.image, memory, at.frame, found) ?? skip
         size: native_type_size(session.image, own.ty)
         if size <= 0 { skip }
         secret: native_panel_secret(session.image, variable.ty)
-        spans.push(NativeMemorySpan{address: own.address, size: size, name: variable.name, secret: secret})
+        spans.push(NativeMemorySpan{address: own.address, size: size, name: variable.name.copy(), secret: secret})
         list: native_memory_list(session.image, memory, own) ?? skip
         if list.length > 0 && list.stride > 0 {
-            spans.push(NativeMemorySpan{address: list.data, size: list.length * list.stride, name: variable.name, stride: list.stride, secret: secret})
+            spans.push(NativeMemorySpan{address: list.data, size: list.length * list.stride, name: variable.name.copy(), stride: list.stride, secret: secret})
         }
     }
     spans
@@ -761,7 +761,7 @@ native_memory_read: fn(session: ^NativeSession, ask: NativeMemoryAsk, path: Nati
 native_memory_answer: fn(session: ^NativeSession, ask: NativeMemoryAsk, path: NativeWatchPath) -> NativeAnswer NativeDebugError! {
     read: native_memory_read(^session, ask, path) !! return Err(err)
     if read.aim.answer != "" {
-        return Ok(NativeAnswer{text: read.aim.answer, refused: read.aim.refused})
+        return Ok(NativeAnswer{text: read.aim.answer.copy(), refused: read.aim.refused})
     }
     heading: "{x64_hex(read.aim.address)}  {read.aim.heading}\n"
     view: read.view ?? return Ok(NativeAnswer{text: "{heading}{read.after}"})
@@ -953,19 +953,26 @@ native_gdb_word: fn(command: String) -[]> String? {
     trimmed: command.trim()
     word: trimmed.before(" ")
     operand: if trimmed.contains(" ") { trimmed.after(" ").trim() } else { "" }
-    if word.copy() == "info" {
-        return if operand == {
-            "registers" | "reg" | "r" -> Val("registers")
-            "all-registers" -> Val("registers --all")
-            "breakpoints" | "break" | "b" | "watchpoints" -> Val("breaks")
-            "threads" -> Val("tasks")
-            "locals" | "args" -> Val("locals")
-            "frame" -> Val("frame")
-            "sharedlibrary" | "files" -> Val("segments")
-            else -> None
+    if word == {
+        "info" -> {
+            return if operand == {
+                "registers" | "reg" | "r" -> Val("registers")
+                "all-registers" -> Val("registers --all")
+                "breakpoints" | "break" | "b" | "watchpoints" -> Val("breaks")
+                "threads" -> Val("tasks")
+                "locals" | "args" -> Val("locals")
+                "frame" -> Val("frame")
+                "sharedlibrary" | "files" -> Val("segments")
+                else -> None
+            }
         }
+        // gdb's bare `thread` shows the thread it stopped in: `tasks` marks it.
+        "thread" -> {
+            if operand == "" { return Val("tasks") }
+        }
+        "dprintf" -> return Val("log FILE:LINE \"TEXT {{EXPR}}\"")
+        else -> {}
     }
-    if word.copy() == "dprintf" { return Val("log FILE:LINE \"TEXT {{EXPR}}\"") }
     if word.copy() == "x" || word.starts_with("x/") {
         if operand == "" { return Val("memory WHERE [COUNT] [as TYPE]") }
         format: if word.starts_with("x/") { word.copy().slice(2, word.len()) } else { "" }
@@ -985,8 +992,11 @@ native_gdb_word: fn(command: String) -[]> String? {
                 else -> { letter = text }
             }
         }
-        if letter == "i" { return Val("disassemble") }
-        if letter == "s" { return Val("print or memory {operand}") }
+        if letter == {
+            "i" -> return Val("disassemble")
+            "s" -> return Val("print or memory {operand}")
+            else -> {}
+        }
         size: if {
             unit == "b" || letter == "c" -> 1
             unit == "h" -> 2
@@ -1082,6 +1092,7 @@ native_gdb_answer: fn(command: String) -[]> String? {
     assert_eq(native_gdb_word("info all-registers"), String?{Val("registers --all")})
     assert_eq(native_gdb_word("info breakpoints"), String?{Val("breaks")})
     assert_eq(native_gdb_word("info threads"), String?{Val("tasks")})
+    assert_eq(native_gdb_word("thread"), String?{Val("tasks")})
     assert_eq(native_gdb_word("x/16xb $rsp"), String?{Val("memory $rsp 16")})
     assert_eq(native_gdb_word("x/3dg $r12"), String?{Val("memory $r12 3 as Int")})
     assert_eq(native_gdb_word("x/2fg $rsp"), String?{Val("memory $rsp 2 as Float")})

@@ -101,7 +101,6 @@ SemaCollectionKind: enum {
 SemaCollectionOperation: enum {
     Builtin(operation: TBuiltinOp),
     Closure(operation: TClosureOp),
-    ListShuffle,
     SetClosure(operation: TClosureOp),
     SetMinimum,
     IterToSet,
@@ -167,6 +166,8 @@ CollectionArg: enum {
     EntryAccumulator,
     EntryFlatMap,
     EntryMerge,
+    // `fn() -> item`: a factory that makes one item per call.
+    Factory,
 }
 
 // Result projections over the receiver element, key, callback result and seed.
@@ -206,7 +207,9 @@ CollectionResult: enum {
     FlatMapped,
     Flattened,
     Folded,
-    Sorted,
+    // Unit, or Unit E! when the callback can fail: the in-place edits
+    // (sort_by, retain) that rewrite the receiver and return nothing.
+    Edited,
     Grouped,
     CountedBy,
     Partitioned,
@@ -233,7 +236,6 @@ CollectionOp: enum {
     SetMinimum,
     IterToSet,
     SetBits,
-    ListShuffle,
     Copy,
     SeqMap,
     SeqFilter,
@@ -244,6 +246,7 @@ CollectionOp: enum {
     SetEach,
     SortBy,
     SortByDesc,
+    Retain,
     Sum,
     Product,
     Min,
@@ -282,6 +285,7 @@ CollectionLaw: enum {
     Drain,
     Reorder,
     SortBy,
+    Retain,
     Search,
     MergeEntries,
     Pull,
@@ -342,18 +346,19 @@ COLLECTION_LAWS: #run { [CollectionLawFacts]{
     {law: CollectionLaw.TryMutate, timing: "eager, in place", result: "a Result", callbacks: "none", stop: "not applicable", failure: "AllocError when storage cannot grow", buffering: "the receiver's own storage"},
     {law: CollectionLaw.Build, timing: "eager", result: "a fresh owned collection", callbacks: "none", stop: "the whole receiver is read", failure: "none", buffering: "the whole output"},
     {law: CollectionLaw.Copy, timing: "eager", result: "an independent value; storage is shared until the first write", callbacks: "none", stop: "not applicable", failure: "none", buffering: "none until the first write"},
-    {law: CollectionLaw.Adapt, timing: "lazy", result: "an iterator that owns the adapted source", callbacks: "none", stop: "pulls only the items it yields or skips; drop_last reads its count ahead", failure: "none", buffering: "none, except the items drop_last holds back and the copies repeat and cycle replay"},
+    {law: CollectionLaw.Adapt, timing: "lazy", result: "an iterator that owns the adapted source", callbacks: "none", stop: "pulls only the items it yields or skips; drop_last reads its count ahead", failure: "none", buffering: "none, except the items drop_last holds back and the copies repeat and a counted cycle replay"},
     {law: CollectionLaw.Window, timing: "lazy", result: "an iterator of lists", callbacks: "none", stop: "pulls one window or chunk at a time", failure: "none", buffering: "one window or chunk"},
     {law: CollectionLaw.Disjoint, timing: "eager proof, borrowed windows", result: "tracked exclusive ViewMut slots; edit_disjoint returns Unit", callbacks: "edit_disjoint invokes a callback with two lent views; the other methods have none", stop: "no callback runs for an invalid selection", failure: "String error for invalid bounds or overlapping selections", buffering: "view descriptors only; the owner's elements are never copied"},
     {law: CollectionLaw.Visit, timing: "eager on lists and maps, lazy on iterators", result: "a List or Map on eager receivers, an iterator on iterator receivers", callbacks: "once per item, in source order", stop: "every item is visited", failure: "a callback Err is the whole result; no partial output", buffering: "eager receivers buffer the output; iterators buffer nothing"},
     {law: CollectionLaw.Each, timing: "eager", result: "Unit", callbacks: "once per item, in source order", stop: "every item is visited", failure: "none", buffering: "none"},
     {law: CollectionLaw.Decide, timing: "eager", result: "a Bool, Option or position", callbacks: "once per item, in source order, until the answer is known", stop: "the deciding item is consumed; later items are never read and an iterator receiver is dropped", failure: "none", buffering: "none"},
-    {law: CollectionLaw.Stream, timing: "lazy", result: "an iterator", callbacks: "once per pulled item, in source order", stop: "the item that ends take_while is consumed and not yielded", failure: "none", buffering: "the current item or group"},
+    {law: CollectionLaw.Stream, timing: "lazy", result: "an iterator", callbacks: "once per pulled item, in source order; intersperse_with's factory once per separator it yields", stop: "the item that ends take_while is consumed and not yielded", failure: "none", buffering: "the current item or group"},
     {law: CollectionLaw.Fold, timing: "eager", result: "the accumulator or chosen item; the seed or None when empty", callbacks: "once per item, in source order", stop: "every item is read; equal keys keep the last item", failure: "none", buffering: "none"},
     {law: CollectionLaw.Group, timing: "eager", result: "a fresh map, tuple or lists", callbacks: "once per item, in source order, when a key callback is given", stop: "every item is read", failure: "none", buffering: "every item is buffered into the output"},
     {law: CollectionLaw.Drain, timing: "eager", result: "a fresh value", callbacks: "none", stop: "the whole source is consumed", failure: "none", buffering: "the output"},
     {law: CollectionLaw.Reorder, timing: "eager: the whole source is read before the first result", result: "the reordered or trimmed items", callbacks: "none", stop: "the whole source is consumed", failure: "none", buffering: "the whole source"},
     {law: CollectionLaw.SortBy, timing: "eager, in place", result: "Unit, or a Result when the key callback can fail", callbacks: "key or comparator calls in the sort's order; count and order are unspecified", stop: "not applicable", failure: "the first callback Err is the result", buffering: "the list and its keys"},
+    {law: CollectionLaw.Retain, timing: "eager, in place", result: "Unit, or a Result when the predicate can fail", callbacks: "once per item, in source order", stop: "every item is decided", failure: "the first predicate Err is the result and leaves the list untouched", buffering: "the list's own storage; a fallible predicate's verdicts take one bit per item"},
     {law: CollectionLaw.Search, timing: "eager", result: "an optional index", callbacks: "once per probed item, in binary-search order", stop: "stops at the match", failure: "absence is None", buffering: "none"},
     {law: CollectionLaw.MergeEntries, timing: "eager", result: "a fresh map", callbacks: "once per key present in both maps", stop: "every entry is read", failure: "none", buffering: "the output map"},
     {law: CollectionLaw.Pull, timing: "one item per call", result: "an Option of the next item", callbacks: "none", stop: "exactly the returned item is consumed; the remainder stays in the source", failure: "end is None", buffering: "none"},
@@ -405,7 +410,6 @@ COLLECTION_OPERATIONS: #run { [CollectionOperationRow]{
     {receivers: CollectionReceivers.Set, name: "first", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Read, args: [CollectionArg]{}, result: CollectionResult.OptionElement, op: CollectionOp.Builtin{op: TBuiltinOp.SetFirst}, law: CollectionLaw.Lookup, empty: "None", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.Set, name: "values", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Read, args: [CollectionArg]{}, result: CollectionResult.ElementIter, op: CollectionOp.Builtin{op: TBuiltinOp.SetValues}, law: CollectionLaw.Adapt, empty: "empty iterator", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.Set, name: "sort", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Read, args: [CollectionArg]{}, result: CollectionResult.ElementList, op: CollectionOp.Builtin{op: TBuiltinOp.SetSort}, law: CollectionLaw.Reorder, empty: "empty list", status: CollectionStatus.Current},
-    {receivers: CollectionReceivers.Set, name: "shuffle", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Read, args: [CollectionArg]{}, result: CollectionResult.ElementList, op: CollectionOp.Builtin{op: TBuiltinOp.SetShuffle}, law: CollectionLaw.Reorder, empty: "empty list", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.Rank, name: "add", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Write, args: [CollectionArg]{CollectionArg.Element}, result: CollectionResult.Bool, op: CollectionOp.Builtin{op: TBuiltinOp.SortedSetInsert}, law: CollectionLaw.Mutate, empty: "true", status: CollectionStatus.Current, stores: true},
     {receivers: CollectionReceivers.Rank, name: "remove", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Write, args: [CollectionArg]{CollectionArg.Element}, result: CollectionResult.Unit, op: CollectionOp.Builtin{op: TBuiltinOp.SortedSetRemove}, law: CollectionLaw.Mutate, empty: "Unit", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.Rank, name: "has", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Read, args: [CollectionArg]{CollectionArg.Element}, result: CollectionResult.Bool, op: CollectionOp.Builtin{op: TBuiltinOp.Contains}, law: CollectionLaw.Measure, empty: "false", status: CollectionStatus.Current},
@@ -515,6 +519,7 @@ COLLECTION_OPERATIONS: #run { [CollectionOperationRow]{
     {receivers: CollectionReceivers.List, name: "contains", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Read, args: [CollectionArg]{CollectionArg.Element}, result: CollectionResult.Bool, op: CollectionOp.Builtin{op: TBuiltinOp.Contains}, law: CollectionLaw.Measure, empty: "false", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.List, name: "count", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Read, args: [CollectionArg]{CollectionArg.Element}, result: CollectionResult.Int, op: CollectionOp.Builtin{op: TBuiltinOp.CountList}, law: CollectionLaw.Measure, empty: "0", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.List, name: "update_first", minimum_arity: 2, maximum_arity: 2, access: CollectionAccess.Write, args: [CollectionArg]{CollectionArg.ItemPredicate, CollectionArg.Element}, result: CollectionResult.Bool, op: CollectionOp.Closure{op: TClosureOp.UpdateFirst}, law: CollectionLaw.Decide, empty: "false", status: CollectionStatus.Current},
+    {receivers: CollectionReceivers.List, name: "retain", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Write, args: [CollectionArg]{CollectionArg.ItemPredicate}, result: CollectionResult.Edited, op: CollectionOp.Retain, law: CollectionLaw.Retain, empty: "Unit", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.List, name: "split_write", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Write, args: [CollectionArg]{CollectionArg.Integer}, result: CollectionResult.WriteViewPair, op: CollectionOp.SplitWrite, law: CollectionLaw.Disjoint, empty: "Ok(two empty write views) at zero", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.List, name: "get_disjoint_write", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Write, args: [CollectionArg]{CollectionArg.IntegerList}, result: CollectionResult.WriteViewList, op: CollectionOp.Builtin{op: TBuiltinOp.GetDisjointWrite}, law: CollectionLaw.Disjoint, empty: "Ok(empty view list) for no indexes", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.List, name: "edit_disjoint", minimum_arity: 2, maximum_arity: 2, access: CollectionAccess.Write, args: [CollectionArg]{CollectionArg.IntegerList, CollectionArg.DisjointFn}, result: CollectionResult.DisjointUnit, op: CollectionOp.Closure{op: TClosureOp.EditDisjoint}, law: CollectionLaw.Disjoint, empty: "Err for a selection that does not name two items", status: CollectionStatus.Current},
@@ -524,12 +529,11 @@ COLLECTION_OPERATIONS: #run { [CollectionOperationRow]{
     {receivers: CollectionReceivers.List, name: "random", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Read, args: [CollectionArg]{}, result: CollectionResult.OptionElement, op: CollectionOp.Builtin{op: TBuiltinOp.ListRandom}, law: CollectionLaw.Lookup, empty: "None", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.List, name: "min_max", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Read, args: [CollectionArg]{}, result: CollectionResult.MinMax, op: CollectionOp.ListMinMax, law: CollectionLaw.Lookup, empty: "None", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.List, name: "min_max_by", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Read, args: [CollectionArg]{CollectionArg.ItemFn}, result: CollectionResult.MinMax, op: CollectionOp.ListMinMaxBy, law: CollectionLaw.Fold, empty: "None", status: CollectionStatus.Current},
-    {receivers: CollectionReceivers.List, name: "sort_by", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Write, args: [CollectionArg]{CollectionArg.Comparator}, result: CollectionResult.Sorted, op: CollectionOp.SortBy, law: CollectionLaw.SortBy, empty: "Unit", status: CollectionStatus.Current},
-    {receivers: CollectionReceivers.List, name: "sort_by_desc", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Write, args: [CollectionArg]{CollectionArg.SortKey}, result: CollectionResult.Sorted, op: CollectionOp.SortByDesc, law: CollectionLaw.SortBy, empty: "Unit", status: CollectionStatus.Current},
-    {receivers: CollectionReceivers.List, name: "sort", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Write, args: [CollectionArg]{}, result: CollectionResult.Sorted, op: CollectionOp.Builtin{op: TBuiltinOp.Sort}, law: CollectionLaw.Mutate, empty: "Unit", status: CollectionStatus.Current},
-    {receivers: CollectionReceivers.List, name: "sort_desc", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Write, args: [CollectionArg]{}, result: CollectionResult.Sorted, op: CollectionOp.Builtin{op: TBuiltinOp.SortDesc}, law: CollectionLaw.Mutate, empty: "Unit", status: CollectionStatus.Current},
+    {receivers: CollectionReceivers.List, name: "sort_by", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Write, args: [CollectionArg]{CollectionArg.Comparator}, result: CollectionResult.Edited, op: CollectionOp.SortBy, law: CollectionLaw.SortBy, empty: "Unit", status: CollectionStatus.Current},
+    {receivers: CollectionReceivers.List, name: "sort_by_desc", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Write, args: [CollectionArg]{CollectionArg.SortKey}, result: CollectionResult.Edited, op: CollectionOp.SortByDesc, law: CollectionLaw.SortBy, empty: "Unit", status: CollectionStatus.Current},
+    {receivers: CollectionReceivers.List, name: "sort", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Write, args: [CollectionArg]{}, result: CollectionResult.Edited, op: CollectionOp.Builtin{op: TBuiltinOp.Sort}, law: CollectionLaw.Mutate, empty: "Unit", status: CollectionStatus.Current},
+    {receivers: CollectionReceivers.List, name: "sort_desc", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Write, args: [CollectionArg]{}, result: CollectionResult.Edited, op: CollectionOp.Builtin{op: TBuiltinOp.SortDesc}, law: CollectionLaw.Mutate, empty: "Unit", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.List, name: "lazy", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Read, args: [CollectionArg]{}, result: CollectionResult.ElementIter, op: CollectionOp.Builtin{op: TBuiltinOp.ListLazy}, law: CollectionLaw.Adapt, empty: "empty iterator", status: CollectionStatus.Current},
-    {receivers: CollectionReceivers.List, name: "shuffle", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Read, args: [CollectionArg]{}, result: CollectionResult.Lazy, op: CollectionOp.ListShuffle, law: CollectionLaw.Reorder, empty: "empty iterator", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.List, name: "to_set", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Read, args: [CollectionArg]{}, result: CollectionResult.ElementSet, op: CollectionOp.Builtin{op: TBuiltinOp.SetFrom}, law: CollectionLaw.Build, empty: "empty Set", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.List, name: "concat", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Read, args: [CollectionArg]{CollectionArg.ElementList}, result: CollectionResult.ElementList, op: CollectionOp.Builtin{op: TBuiltinOp.ConcatList}, law: CollectionLaw.Build, empty: "the argument", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.List, name: "extend", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Write, args: [CollectionArg]{CollectionArg.ElementList}, result: CollectionResult.Unit, op: CollectionOp.Builtin{op: TBuiltinOp.ExtendList}, law: CollectionLaw.Mutate, empty: "Unit", status: CollectionStatus.Current, stores: true},
@@ -540,7 +544,6 @@ COLLECTION_OPERATIONS: #run { [CollectionOperationRow]{
     {receivers: CollectionReceivers.List, name: "intersection", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Read, args: [CollectionArg]{CollectionArg.ElementList}, result: CollectionResult.ElementList, op: CollectionOp.Builtin{op: TBuiltinOp.ListIntersection}, law: CollectionLaw.Build, empty: "empty list", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.List, name: "difference", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Read, args: [CollectionArg]{CollectionArg.ElementList}, result: CollectionResult.ElementList, op: CollectionOp.Builtin{op: TBuiltinOp.ListDifference}, law: CollectionLaw.Build, empty: "empty list", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.List, name: "slice", minimum_arity: 2, maximum_arity: 2, access: CollectionAccess.Read, args: [CollectionArg]{CollectionArg.Integer, CollectionArg.Integer}, result: CollectionResult.ElementList, op: CollectionOp.Builtin{op: TBuiltinOp.ListSlice}, law: CollectionLaw.Build, empty: "empty list", status: CollectionStatus.Current},
-    {receivers: CollectionReceivers.Iter, name: "shuffle", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Move, args: [CollectionArg]{}, result: CollectionResult.Lazy, op: CollectionOp.Builtin{op: TBuiltinOp.IterShuffle}, law: CollectionLaw.Reorder, empty: "empty iterator", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.Iter, name: "to_list", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Move, args: [CollectionArg]{}, result: CollectionResult.ElementList, op: CollectionOp.Builtin{op: TBuiltinOp.IterToList}, law: CollectionLaw.Drain, empty: "empty list", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.Iter, name: "collect", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Move, args: [CollectionArg]{}, result: CollectionResult.ElementList, op: CollectionOp.Builtin{op: TBuiltinOp.IterCollect}, law: CollectionLaw.Drain, empty: "empty list", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.Iter, name: "next", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Write, args: [CollectionArg]{}, result: CollectionResult.OptionElement, op: CollectionOp.Builtin{op: TBuiltinOp.IterNext}, law: CollectionLaw.Pull, empty: "None", status: CollectionStatus.Current},
@@ -559,8 +562,8 @@ COLLECTION_OPERATIONS: #run { [CollectionOperationRow]{
     {receivers: CollectionReceivers.Sequence, name: "dedup_by", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Sequence, args: [CollectionArg]{CollectionArg.ItemFn}, result: CollectionResult.Lazy, op: CollectionOp.Closure{op: TClosureOp.DedupBy}, law: CollectionLaw.Stream, empty: "empty iterator", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.Sequence, name: "chunk_while", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Sequence, args: [CollectionArg]{CollectionArg.PairPredicate}, result: CollectionResult.LazyChunks, op: CollectionOp.Closure{op: TClosureOp.ChunkWhile}, law: CollectionLaw.Stream, empty: "empty iterator", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.Sequence, name: "scan", minimum_arity: 2, maximum_arity: 2, access: CollectionAccess.Sequence, args: [CollectionArg]{CollectionArg.Seed, CollectionArg.Accumulator}, result: CollectionResult.LazyScan, op: CollectionOp.Closure{op: TClosureOp.Scan}, law: CollectionLaw.Stream, empty: "empty iterator", status: CollectionStatus.Current},
-    {receivers: CollectionReceivers.Sequence, name: "min_by", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Sequence, args: [CollectionArg]{CollectionArg.ItemFn}, result: CollectionResult.OptionElement, op: CollectionOp.Closure{op: TClosureOp.MinBy}, law: CollectionLaw.Fold, empty: "None", status: CollectionStatus.Current},
-    {receivers: CollectionReceivers.Sequence, name: "max_by", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Sequence, args: [CollectionArg]{CollectionArg.ItemFn}, result: CollectionResult.OptionElement, op: CollectionOp.Closure{op: TClosureOp.MaxBy}, law: CollectionLaw.Fold, empty: "None", status: CollectionStatus.Current},
+    {receivers: CollectionReceivers.Sequence, name: "min_by", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Sequence, args: [CollectionArg]{CollectionArg.Comparator}, result: CollectionResult.OptionElement, op: CollectionOp.Closure{op: TClosureOp.MinBy}, law: CollectionLaw.Fold, empty: "None", status: CollectionStatus.Current},
+    {receivers: CollectionReceivers.Sequence, name: "max_by", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Sequence, args: [CollectionArg]{CollectionArg.Comparator}, result: CollectionResult.OptionElement, op: CollectionOp.Closure{op: TClosureOp.MaxBy}, law: CollectionLaw.Fold, empty: "None", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.Sequence, name: "count_where", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Sequence, args: [CollectionArg]{CollectionArg.ItemPredicate}, result: CollectionResult.Int, op: CollectionOp.Closure{op: TClosureOp.CountWhere}, law: CollectionLaw.Fold, empty: "0", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.Sequence, name: "reduce", minimum_arity: 2, maximum_arity: 2, access: CollectionAccess.Sequence, args: [CollectionArg]{CollectionArg.Seed, CollectionArg.Accumulator}, result: CollectionResult.Folded, op: CollectionOp.Closure{op: TClosureOp.Reduce}, law: CollectionLaw.Fold, empty: "the seed", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.Sequence, name: "fold", minimum_arity: 2, maximum_arity: 2, access: CollectionAccess.Sequence, args: [CollectionArg]{CollectionArg.Seed, CollectionArg.Accumulator}, result: CollectionResult.Folded, op: CollectionOp.SeqFold, law: CollectionLaw.Fold, empty: "the seed", status: CollectionStatus.Current},
@@ -573,7 +576,7 @@ COLLECTION_OPERATIONS: #run { [CollectionOperationRow]{
     {receivers: CollectionReceivers.Sequence, name: "skip", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Sequence, args: [CollectionArg]{CollectionArg.Integer}, result: CollectionResult.Lazy, op: CollectionOp.Builtin{op: TBuiltinOp.Skip}, law: CollectionLaw.Adapt, empty: "empty iterator", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.Sequence, name: "step_by", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Sequence, args: [CollectionArg]{CollectionArg.Integer}, result: CollectionResult.Lazy, op: CollectionOp.Builtin{op: TBuiltinOp.StepBy}, law: CollectionLaw.Adapt, empty: "empty iterator", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.Sequence, name: "repeat", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Sequence, args: [CollectionArg]{CollectionArg.Integer}, result: CollectionResult.Lazy, op: CollectionOp.Builtin{op: TBuiltinOp.IterRepeat}, law: CollectionLaw.Adapt, empty: "empty iterator", status: CollectionStatus.Current},
-    {receivers: CollectionReceivers.Sequence, name: "cycle", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Sequence, args: [CollectionArg]{CollectionArg.Integer}, result: CollectionResult.Lazy, op: CollectionOp.Builtin{op: TBuiltinOp.IterCycle}, law: CollectionLaw.Adapt, empty: "empty iterator", status: CollectionStatus.Current},
+    {receivers: CollectionReceivers.Sequence, name: "cycle", minimum_arity: 0, maximum_arity: 1, access: CollectionAccess.Sequence, args: [CollectionArg]{CollectionArg.Integer}, result: CollectionResult.Lazy, op: CollectionOp.Builtin{op: TBuiltinOp.IterCycle}, law: CollectionLaw.Adapt, empty: "empty iterator", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.Sequence, name: "drop_last", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Sequence, args: [CollectionArg]{CollectionArg.Integer}, result: CollectionResult.Lazy, op: CollectionOp.Builtin{op: TBuiltinOp.IterDropLast}, law: CollectionLaw.Adapt, empty: "empty iterator", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.Sequence, name: "chunks", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Sequence, args: [CollectionArg]{CollectionArg.Integer}, result: CollectionResult.LazyChunks, op: CollectionOp.Builtin{op: TBuiltinOp.Chunks}, law: CollectionLaw.Window, empty: "empty iterator", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.Sequence, name: "windows", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Sequence, args: [CollectionArg]{CollectionArg.Integer}, result: CollectionResult.LazyChunks, op: CollectionOp.Builtin{op: TBuiltinOp.Windows}, law: CollectionLaw.Window, empty: "empty iterator", status: CollectionStatus.Current},
@@ -582,6 +585,7 @@ COLLECTION_OPERATIONS: #run { [CollectionOperationRow]{
     {receivers: CollectionReceivers.Sequence, name: "indexed", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Sequence, args: [CollectionArg]{}, result: CollectionResult.LazyIndexed, op: CollectionOp.Indexed, law: CollectionLaw.Adapt, empty: "empty iterator", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.Sequence, name: "indexes", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Sequence, args: [CollectionArg]{}, result: CollectionResult.LazyIndexes, op: CollectionOp.Builtin{op: TBuiltinOp.Indexes}, law: CollectionLaw.Adapt, empty: "empty iterator", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.Sequence, name: "intersperse", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Sequence, args: [CollectionArg]{CollectionArg.Element}, result: CollectionResult.Lazy, op: CollectionOp.Builtin{op: TBuiltinOp.Intersperse}, law: CollectionLaw.Adapt, empty: "empty iterator", status: CollectionStatus.Current},
+    {receivers: CollectionReceivers.Sequence, name: "intersperse_with", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Sequence, args: [CollectionArg]{CollectionArg.Factory}, result: CollectionResult.Lazy, op: CollectionOp.Closure{op: TClosureOp.IntersperseWith}, law: CollectionLaw.Stream, empty: "empty iterator", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.Sequence, name: "first", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Sequence, args: [CollectionArg]{}, result: CollectionResult.OptionElement, op: CollectionOp.Builtin{op: TBuiltinOp.First}, law: CollectionLaw.Lookup, empty: "None", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.List, name: "last", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Read, args: [CollectionArg]{}, result: CollectionResult.OptionElement, op: CollectionOp.Builtin{op: TBuiltinOp.Last}, law: CollectionLaw.Lookup, empty: "None", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.Iter, name: "to_set", minimum_arity: 0, maximum_arity: 0, access: CollectionAccess.Move, args: [CollectionArg]{}, result: CollectionResult.ElementSet, op: CollectionOp.IterToSet, law: CollectionLaw.Drain, empty: "empty Set", status: CollectionStatus.Current},
@@ -631,7 +635,9 @@ sema_collection_kind: fn(type_table: Interner, type_delta: [InternerDelta], ty: 
         .FixedList(element, _) -> Val(SemaCollectionKind.FixedList{element: element})
         .Map(key, _, value) -> Val(SemaCollectionKind.Map{key: key, value: value})
         .Apply(name, args) -> {
-            if name == "Iter" && args.len() == 1 {
+            // A generator's `Stream<T>` is the same native iterator as an
+            // `Iter<T>` (one runtime node), so it takes the same adapters.
+            if (name == "Iter" || name == "Stream") && args.len() == 1 {
                 return Val(SemaCollectionKind.Iter{element: args[0]})
             }
             if name == "ViewIter" && args.len() == 1 {
@@ -686,6 +692,22 @@ sema_collection_kind_key: fn(kind: SemaCollectionKind) -> TypeID {
     }
 }
 
+// A native iterator: the one Iter family (`Iter<T>`, a generator's
+// `Stream<T>` and the borrowed-view `ViewIter<T>`), which every Iter adapter,
+// terminal and loop reads through the same runtime node.
+sema_collection_is_iter: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
+    kind: sema_collection_kind(type_table, type_delta, ty) ?? return false
+    sema_collection_family(kind) == CollectionReceivers.Iter
+}
+
+// The item of a native iterator (sema_collection_is_iter); None for any
+// other type.
+sema_collection_iter_element: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> TypeID {
+    kind: sema_collection_kind(type_table, type_delta, ty) ?? return type_none()
+    if sema_collection_family(kind) != CollectionReceivers.Iter { return type_none() }
+    sema_collection_kind_element(kind)
+}
+
 sema_collection_family: fn(kind: SemaCollectionKind) -> CollectionReceivers {
     if kind == {
         .List(_) | .FixedList(_) -> CollectionReceivers.List
@@ -715,7 +737,7 @@ collection_window_write: fn(type_table: Interner, type_delta: [InternerDelta], r
     if !window { return false }
     if row.op == {
         .Builtin(op) -> op == TBuiltinOp.Sort || op == TBuiltinOp.SortDesc || op == TBuiltinOp.Reverse
-        .Closure(_) | .SetClosure(_) | .SetMinimum | .IterToSet | .SetBits | .ListShuffle | .Copy | .SeqMap | .SeqFilter | .SeqEach | .SeqFold | .SetMap | .SetFilter | .SetEach | .SortBy | .SortByDesc | .Sum | .Product | .Min | .Max | .Average | .Indexed | .Unzip | .Split | .SplitWrite | .Partition | .ListRemove | .PriorityQueueRemove | .MapMerge | .MapTopN | .MapToList | .ListMinMax | .ListMinMaxBy -> false
+        .Closure(_) | .SetClosure(_) | .SetMinimum | .IterToSet | .SetBits | .Copy | .SeqMap | .SeqFilter | .SeqEach | .SeqFold | .SetMap | .SetFilter | .SetEach | .SortBy | .SortByDesc | .Retain | .Sum | .Product | .Min | .Max | .Average | .Indexed | .Unzip | .Split | .SplitWrite | .Partition | .ListRemove | .PriorityQueueRemove | .MapMerge | .MapTopN | .MapToList | .ListMinMax | .ListMinMaxBy -> false
     }
 }
 
@@ -730,7 +752,7 @@ collection_access_convention: fn(access: CollectionAccess, family: CollectionRec
 
 collection_arg_is_callback: fn(arg: CollectionArg) -> Bool {
     if arg == {
-        .ItemFn | .ItemPredicate | .ItemOrdering | .PairPredicate | .DisjointFn | .Accumulator | .Comparator | .SortKey | .EntryFn | .EntryPredicate | .EntryAccumulator | .EntryFlatMap | .EntryMerge -> true
+        .ItemFn | .ItemPredicate | .ItemOrdering | .PairPredicate | .DisjointFn | .Accumulator | .Comparator | .SortKey | .EntryFn | .EntryPredicate | .EntryAccumulator | .EntryFlatMap | .EntryMerge | .Factory -> true
         .Element | .Key | .Value | .Integer | .Text | .IntegerList | .RemoveBy | .ElementList | .KeyList | .SameKind | .Entries | .Seed | .Range -> false
     }
 }
@@ -744,7 +766,7 @@ collection_row_takes_argument: fn(row: CollectionOperationRow, index: Int) -> Bo
     if !row.stores || index >= row.args.len() { return false }
     if row.args[index] == {
         .Element | .Key | .Value | .ElementList | .SameKind | .Entries -> true
-        .Integer | .Text | .IntegerList | .RemoveBy | .KeyList | .Seed | .ItemFn | .ItemPredicate | .ItemOrdering | .PairPredicate | .DisjointFn | .Accumulator | .Comparator | .SortKey | .EntryFn | .EntryPredicate | .EntryAccumulator | .EntryFlatMap | .EntryMerge | .Range -> false
+        .Integer | .Text | .IntegerList | .RemoveBy | .KeyList | .Seed | .ItemFn | .ItemPredicate | .ItemOrdering | .PairPredicate | .DisjointFn | .Accumulator | .Comparator | .SortKey | .EntryFn | .EntryPredicate | .EntryAccumulator | .EntryFlatMap | .EntryMerge | .Factory | .Range -> false
     }
 }
 
@@ -756,7 +778,7 @@ collection_row_stores_element: fn(row: CollectionOperationRow, index: Int) -> Bo
     if !collection_row_takes_argument(row, index) { return false }
     if row.args[index] == {
         .Element | .Key | .Value -> true
-        .ElementList | .SameKind | .Entries | .Integer | .Text | .IntegerList | .RemoveBy | .KeyList | .Seed | .ItemFn | .ItemPredicate | .ItemOrdering | .PairPredicate | .DisjointFn | .Accumulator | .Comparator | .SortKey | .EntryFn | .EntryPredicate | .EntryAccumulator | .EntryFlatMap | .EntryMerge | .Range -> false
+        .ElementList | .SameKind | .Entries | .Integer | .Text | .IntegerList | .RemoveBy | .KeyList | .Seed | .ItemFn | .ItemPredicate | .ItemOrdering | .PairPredicate | .DisjointFn | .Accumulator | .Comparator | .SortKey | .EntryFn | .EntryPredicate | .EntryAccumulator | .EntryFlatMap | .EntryMerge | .Factory | .Range -> false
     }
 }
 
@@ -959,6 +981,7 @@ sema_collection_method_argument_type: fn(type_table: Interner, type_delta: ^[Int
             sema_collection_fn(type_table, ^type_delta, [TypeID]{key, element}, map_id)
         }
         .EntryMerge -> sema_collection_fn(type_table, ^type_delta, [TypeID]{key, element, element}, element)
+        .Factory -> sema_collection_fn(type_table, ^type_delta, [TypeID]{}, element)
     }
 }
 
@@ -1076,13 +1099,19 @@ sema_collection_method_result_type: fn(type_table: Interner, type_delta: ^[Inter
         }
         .Flattened -> if types_view(type_table, type_delta, element) == {
             .List(inner) | .FixedList(inner, _) -> if family == CollectionReceivers.List { types_make(type_table, ^type_delta, TypeView.List{element: inner}) } else { sema_collection_output_iter(type_table, ^type_delta, contract, inner) }
-            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
+            // An Iter's items that are Iters themselves (an Iter, a
+            // generator's Stream, a ViewIter) flatten as it is pulled.
+            .Apply(_, _) -> {
+                inner: sema_collection_iter_element(type_table, type_delta, element)
+                if family == CollectionReceivers.Iter && !type_is_none(inner) { sema_collection_output_iter(type_table, ^type_delta, contract, inner) } else { type_none() }
+            }
+            .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
         }
         .Folded -> {
             if !type_is_none(callback_return) { return callback }
             seed
         }
-        .Sorted -> if types_view(type_table, type_delta, callback) == {
+        .Edited -> if types_view(type_table, type_delta, callback) == {
             .Result(_, err) -> types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_UNIT, err: err})
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> TYPE_ID_UNIT
         }
@@ -1099,7 +1128,7 @@ sema_collection_method_result_type: fn(type_table: Interner, type_delta: ^[Inter
         .Counts -> types_make(type_table, ^type_delta, TypeView.Map{key: element, key_span: None, value: TYPE_ID_INT})
         .Unzipped -> if types_view(type_table, type_delta, element) == {
             .Tuple(fields) -> {
-                output: [loop field in fields { TypeIDTupleField{name: field.name, ty: types_make(type_table, ^type_delta, TypeView.List{element: field.ty})} }]
+                output: [loop field in fields { TypeIDTupleField{name: field.name.copy(), ty: types_make(type_table, ^type_delta, TypeView.List{element: field.ty.copy()})} }]
                 types_make(type_table, ^type_delta, TypeView.Tuple{fields: output})
             }
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> type_none()
@@ -1171,12 +1200,19 @@ sema_collection_method_operation: fn(type_table: Interner, type_delta: [Interner
     remove_mode: if argument_count == 1 { TListRemoveMode.Value } else { literal_remove_mode.copy() ?? TListRemoveMode.Dynamic }
     if contract.row.op == {
         .Builtin(op) -> SemaCollectionOperation.Builtin{operation: op.copy()}
-        .Closure(op) -> SemaCollectionOperation.Closure{operation: op}
+        // `min_by`/`max_by` take a key or, as `sort_by` does, a binary
+        // `Ordering` comparator.
+        .Closure(op) -> SemaCollectionOperation.Closure{
+            operation: if {
+                comparator && op == .MinBy -> TClosureOp.MinByCompare
+                comparator && op == .MaxBy -> TClosureOp.MaxByCompare
+                else -> op
+            },
+        }
         .SetClosure(op) -> SemaCollectionOperation.SetClosure{operation: op}
         .SetMinimum -> SemaCollectionOperation.SetMinimum
         .IterToSet -> SemaCollectionOperation.IterToSet
         .SetBits -> SemaCollectionOperation.SetBits
-        .ListShuffle -> SemaCollectionOperation.ListShuffle
         .Copy -> panic("copy rows are checked by the explicit copy path before operation selection")
         .SeqMap -> SemaCollectionOperation.Closure{
             operation: if {
@@ -1214,6 +1250,7 @@ sema_collection_method_operation: fn(type_table: Interner, type_delta: [Interner
             },
         }
         .SortByDesc -> SemaCollectionOperation.Closure{operation: if fallible { TClosureOp.TrySortByDesc } else { TClosureOp.SortByDesc }}
+        .Retain -> SemaCollectionOperation.Closure{operation: if fallible { TClosureOp.TryRetain } else { TClosureOp.Retain }}
         .Sum -> SemaCollectionOperation.Builtin{operation: TBuiltinOp.Sum{float: is_float, f32: is_f32}}
         .Product -> SemaCollectionOperation.Builtin{operation: TBuiltinOp.Product{float: is_float}}
         .Min -> SemaCollectionOperation.Builtin{operation: TBuiltinOp.Min{float: is_float}}

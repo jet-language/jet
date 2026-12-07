@@ -10,8 +10,8 @@
 //       [--cpu C] [--modes default,release] [--cells hello,fib] [--perf PATH] [--gate]
 //
 // `--jet` must run with the compiler's environment already set
-// (JET_TOOLCHAIN_ROOT, JET_COMPILER_IDENTITY); `as`, `objcopy`, `perf`,
-// `taskset` and `python3` come from PATH.
+// (JET_TOOLCHAIN_ROOT, JET_COMPILER_IDENTITY); `as`, `objcopy`, `perf`
+// and `python3` come from PATH.
 //
 // Per cell:
 // - the reference: `as` assembles ref.S, `objcopy -O binary` takes its .text,
@@ -35,7 +35,7 @@
 //   `expect_file`) with exit status 0 (exit 1 otherwise);
 // - size: file bytes, and Jet / reference;
 // - speed: `perf stat -e cycles:u,instructions:u`, N runs (default and least
-//   21) of every binary of the cell interleaved, pinned by `taskset -c` to the
+//   21) of every binary of the cell interleaved, each pinned before exec to the
 //   CPUs of `--cpu` (default 8): the table's cycles and instructions are each
 //   the median over the runs, and the ratios are Jet / reference of those
 //   medians.
@@ -398,6 +398,18 @@ must: fn(argv: [String], cwd: String) -[Exec, Time.Wait]> ProcessReceipt IOError
     process.cmd(argv).cwd(cwd).output_limit(OUTPUT_LIMIT).run_checked()!
 }
 
+// A CPU list ("24-31,40") as its CPUs.
+parse_cpus: fn(text: String) -> [Int] {
+    ^cpus: [Int]{}
+    loop part in text.split(",") {
+        span: part.trim().partition("-")
+        first: Int.parse(span.head) !! skip
+        last: if span.sep == "" { first } else { Int.parse(span.tail) !! first }
+        loop cpu in first..<(last + 1) { cpus.push(cpu) }
+    }
+    cpus
+}
+
 // The blob behind an ELF header, one R+X PT_LOAD over the whole file and
 // PT_GNU_STACK (read+write, so the stack is never executable).
 elf: fn(blob: [U8]) -> [U8] Err! {
@@ -603,7 +615,7 @@ sample: fn(o: Options, exe: String, s: Setup) -[Exec, FS, Time.Wait]> Counts Err
     prepare(o, s)!
     ^totals: Counts{cycles: 0, instructions: 0}
     loop args in s.plan {
-        receipt: process.cmd(["taskset", "-c", o.cpu.copy(), o.perf.copy(), "stat", "-x,", "-e", "cycles:u,instructions:u", exe].concat(args)).cwd(s.cwd).output_limit(OUTPUT_LIMIT).run()!
+        receipt: process.cmd([o.perf.copy(), "stat", "-x,", "-e", "cycles:u,instructions:u", exe].concat(args)).cpu_affinity(parse_cpus(o.cpu)).cwd(s.cwd).output_limit(OUTPUT_LIMIT).run()!
         // perf stat -x, writes one `count,unit,event,...` line per event.
         ^counted: [String:String]{}
         loop line in receipt.errors.lines() {
@@ -811,7 +823,7 @@ timed: fn(o: Options, launcher: String, exe: String, s: Setup) -[Exec, FS, Time.
     prepare(o, s)!
     ^totals: Timed{ns: 0, rss: 0, code: 0}
     loop args in s.plan {
-        fields: must(["taskset", "-c", o.cpu.copy(), "python3", "-c", TIMED, launcher, exe].concat(args), s.cwd)!.output.trim().split(" ").to_list()
+        fields: process.cmd(["python3", "-c", TIMED, launcher, exe].concat(args)).cpu_affinity(parse_cpus(o.cpu)).cwd(s.cwd).output_limit(OUTPUT_LIMIT).run_checked()!.output.trim().split(" ").to_list()
         totals.ns += integer(fields[0], "the launcher gave no time")!
         totals.rss = max(totals.rss, integer(fields[1], "the launcher gave no peak RSS")!)
         code: integer(fields[2], "the launcher gave no exit code")!

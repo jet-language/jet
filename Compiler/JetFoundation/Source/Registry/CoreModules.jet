@@ -244,7 +244,7 @@ intrinsic_bare_names: fn(text: String) -> [CoreBareSourceModule] {
         module_name: line.removeprefix("bare_names ").partition(" ").head
         loop entry in intrinsic_row_names(line, "bare_names {module_name}") {
             pair: entry.partition(":")
-            rows.push(CoreBareSourceModule{name: pair.head, module_name: module_name.copy(), declared: pair.tail})
+            rows.push(CoreBareSourceModule{name: pair.head.copy(), module_name: module_name.copy(), declared: pair.tail.copy()})
         }
     }
     rows
@@ -319,7 +319,7 @@ CORE_INPUT_METHODS: [CoreInputMethod]{
 // The role that `input.<method>` calls, when `method` is one of these methods.
 core_input_method_role: fn(method: String) -> String? {
     loop row in CORE_INPUT_METHODS {
-        if row.method == method { return Val(row.role) }
+        if row.method == method { return Val(row.role.copy()) }
     }
     None
 }
@@ -328,7 +328,71 @@ core_input_method_role: fn(method: String) -> String? {
 // these methods.
 core_input_method_module: fn(method: String) -> String? {
     loop row in CORE_INPUT_METHODS {
-        if row.method == method { return Val(row.module_name) }
+        if row.method == method { return Val(row.module_name.copy()) }
+    }
+    None
+}
+
+// The receiver a CORE_COLLECTION_METHODS row takes: an `Iter<T>`, a list
+// (`[T]`, a range place or write window over one included), a read view
+// `View<T>`, or a write view `ViewMut<T>`.
+CoreMethodReceiver: enum {
+    Iter,
+    List,
+    View,
+    ViewMut,
+}
+
+// `items.<method>(…)` whose body is Jet in core.collections: the member
+// function that runs it, with the receiver as its first argument. The
+// member's declaration gives the receiver's access (`peekable` takes the
+// Iter over, `read_exact` advances a held one, `iter_mut` writes the list).
+// A list keeps its owning `chunks`, `windows` and `chunk_while`; on a view
+// they cut borrowed pieces. A write view takes only the write producers:
+// it is not a read view's type. The Loader loads the module where the
+// source spells the call.
+CoreCollectionMethod: struct {
+    receiver: CoreMethodReceiver,
+    method: String,
+    member: String,
+}
+
+CORE_COLLECTION_METHOD_MODULE: "core.collections"
+
+CORE_COLLECTION_METHODS: [CoreCollectionMethod]{
+    {receiver: CoreMethodReceiver.Iter, method: "peekable", member: "iter_peekable"},
+    {receiver: CoreMethodReceiver.Iter, method: "read_exact", member: "iter_read_exact"},
+    {receiver: CoreMethodReceiver.Iter, method: "collect_exact", member: "iter_collect_exact"},
+    {receiver: CoreMethodReceiver.List, method: "iter", member: "slice_iter"},
+    {receiver: CoreMethodReceiver.List, method: "iter_mut", member: "slice_iter_mut"},
+    {receiver: CoreMethodReceiver.List, method: "chunks_exact", member: "slice_chunks_exact"},
+    {receiver: CoreMethodReceiver.List, method: "rchunks", member: "slice_rchunks"},
+    {receiver: CoreMethodReceiver.List, method: "chunk_by", member: "slice_chunk_by"},
+    {receiver: CoreMethodReceiver.List, method: "chunks_mut", member: "slice_chunks_mut"},
+    {receiver: CoreMethodReceiver.List, method: "smallest_views", member: "view_smallest"},
+    {receiver: CoreMethodReceiver.List, method: "largest_views", member: "view_largest"},
+    {receiver: CoreMethodReceiver.List, method: "smallest_views_by", member: "view_smallest_by"},
+    {receiver: CoreMethodReceiver.List, method: "largest_views_by", member: "view_largest_by"},
+    {receiver: CoreMethodReceiver.View, method: "iter", member: "slice_iter"},
+    {receiver: CoreMethodReceiver.View, method: "chunks", member: "slice_chunks"},
+    {receiver: CoreMethodReceiver.View, method: "chunks_exact", member: "slice_chunks_exact"},
+    {receiver: CoreMethodReceiver.View, method: "rchunks", member: "slice_rchunks"},
+    {receiver: CoreMethodReceiver.View, method: "windows", member: "slice_windows"},
+    {receiver: CoreMethodReceiver.View, method: "chunk_by", member: "slice_chunk_by"},
+    {receiver: CoreMethodReceiver.View, method: "chunk_while", member: "slice_chunk_by"},
+    {receiver: CoreMethodReceiver.View, method: "smallest_views", member: "view_smallest"},
+    {receiver: CoreMethodReceiver.View, method: "largest_views", member: "view_largest"},
+    {receiver: CoreMethodReceiver.View, method: "smallest_views_by", member: "view_smallest_by"},
+    {receiver: CoreMethodReceiver.View, method: "largest_views_by", member: "view_largest_by"},
+    {receiver: CoreMethodReceiver.ViewMut, method: "iter_mut", member: "window_iter_mut"},
+    {receiver: CoreMethodReceiver.ViewMut, method: "chunks_mut", member: "window_chunks_mut"},
+}
+
+// The core.collections function that runs `.<method>(…)` on a `receiver`,
+// when a row names that pair.
+core_collection_method_member: fn(receiver: CoreMethodReceiver, method: String) -> String? {
+    loop row in CORE_COLLECTION_METHODS {
+        if row.receiver == receiver && row.method == method { return Val(row.member.copy()) }
     }
     None
 }
@@ -337,7 +401,7 @@ core_input_method_module: fn(method: String) -> String? {
 // `name` is one.
 core_bare_source_declared: fn(name: String) -> String? {
     loop row in CORE_BARE_SOURCE_MODULES {
-        if row.name == name && row.declared != "" { return Val(row.declared) }
+        if row.name == name && row.declared != "" { return Val(row.declared.copy()) }
     }
     None
 }
@@ -405,6 +469,29 @@ atomic_carrier_named: fn(name: String) -> Bool {
     if !name.starts_with(MODULE_CORE_PREFIX) { return false }
     leaf: name.rpartition(".").tail
     ATOMIC_CARRIERS.contains(leaf) && core_identity_names_bare_export(name, leaf)
+}
+
+// The width in bits of a core.mem.native atomic word: 64 for `AtomicWord64`
+// and 32 for `AtomicWord32`, named by its bare export or its Core identity
+// (`<corelib>/core.mem.native.AtomicWord64`); 0 for any other name. Each is
+// one inline word of its own width and alignment, which the checker types
+// and the builder lowers itself (Core/Builtins/Builtins.jet).
+atomic_word_bits: fn(name: String) -> Int {
+    if name.starts_with(MODULE_CORE_PREFIX) {
+        if !name.starts_with("{MODULE_CORE_PREFIX}{ATOMIC_WORD_MODULE}.") { return 0 }
+        return atomic_word_leaf_bits(name.rpartition(".").tail)
+    }
+    atomic_word_leaf_bits(name)
+}
+
+ATOMIC_WORD_MODULE: "core.mem.native"
+
+atomic_word_leaf_bits: fn(leaf: String) -> Int {
+    if leaf == {
+        "AtomicWord64" -> 64
+        "AtomicWord32" -> 32
+        else -> 0
+    }
 }
 
 // Whether `leaf` is a core.math exact number (`Decimal`).
@@ -483,7 +570,7 @@ core_precise_yields: fn(leaf: String, trait_name: String) -> String {
     entry: core_precise_trait(leaf, trait_name) ?? return leaf.copy()
     split: entry.partition(":")
     if split.sep == "" { return leaf.copy() }
-    split.tail
+    split.tail.copy()
 }
 
 // Whether `leaf` is an exact core.math number a bare spelling names wherever
@@ -520,7 +607,7 @@ intrinsic_bare_word_rows: fn(text: String) -> [IntrinsicBareWords] {
 // The words whose spelling loads the module declaring bare Core type `name`.
 intrinsic_bare_words: fn(name: String) -> [String] {
     loop row in INTRINSIC_BARE_WORDS {
-        if row.name == name { return row.words }
+        if row.name == name { return row.words.copy() }
     }
     [String]{}
 }
@@ -531,6 +618,8 @@ intrinsic_bare_words: fn(name: String) -> [String] {
     assert(intrinsic_type_named("Unit") && intrinsic_type_named("Bytes") && !intrinsic_type_named("Atomic"))
     assert(atomic_carrier_named("Atomic") && atomic_carrier_named("<corelib>/core.mem.Atomic") && !atomic_carrier_named("Task") && !atomic_carrier_named("Atomics"))
     assert(!atomic_carrier_named("mem.Atomic") && !atomic_carrier_named("module:3:app:src/cells.jet.Atomic") && !atomic_carrier_named("<corelib>/core.time.Atomic"))
+    assert(atomic_word_bits("AtomicWord64") == 64 && atomic_word_bits("<corelib>/core.mem.native.AtomicWord32") == 32)
+    assert(atomic_word_bits("Atomic") == 0 && atomic_word_bits("<corelib>/core.mem.AtomicWord64") == 0 && atomic_word_bits("AtomicWord16") == 0)
     assert_eq(intrinsic_precise_role_types("precise_types {{ Decimal, Fraction }}\nprecise_role_types {{ F16 }}\n"), [String]{"Decimal", "Fraction", "F16"})
     assert(intrinsic_precise_type_named("Decimal") && intrinsic_precise_type_named("Quaternion") && !intrinsic_precise_type_named("F16") && !intrinsic_precise_type_named("BF16"))
     assert(PRECISE_ROLE_TYPES.contains("F16") && PRECISE_ROLE_TYPES.contains("BF16") && PRECISE_ROLE_TYPES.contains("Complex"))
@@ -558,10 +647,13 @@ intrinsic_bare_words: fn(name: String) -> [String] {
 // one whose last segment is the name (`mem`, `archive`), or the conventional
 // short alias of a module (`fs`, `ar`, `gz`, `re`).
 core_module_for_alias: fn(name: String) -> String? {
-    if name == "fs" { return Val("core.files") }
-    if name == "ar" { return Val("core.archive") }
-    if name == "gz" { return Val("core.compress.gzip") }
-    if name == "re" { return Val("core.regex") }
+    if name == {
+        "fs" -> return Val("core.files")
+        "ar" -> return Val("core.archive")
+        "gz" -> return Val("core.compress.gzip")
+        "re" -> return Val("core.regex")
+        else -> {}
+    }
     suffix: ".{name}"
     loop row in CORE_MODULE_EXPORTS {
         if row.module_name.starts_with("core.") && row.module_name.ends_with(suffix) {
@@ -655,8 +747,8 @@ core_role_spellings: fn(source: String, roles: [String]) -> [CoreRoleSpelling] {
         if !indented && declared.name != "" { owner = "{declared.name}" }
         if declared.role == "" || declared.name == "" || !roles.contains(declared.role) { skip }
         spelling: if {
-            indented -> CoreRoleSpelling{role: declared.role, owner: "{owner}", member: declared.name}
-            else -> CoreRoleSpelling{role: declared.role, owner: declared.name, member: ""}
+            indented -> CoreRoleSpelling{role: declared.role.copy(), owner: "{owner}", member: declared.name.copy()}
+            else -> CoreRoleSpelling{role: declared.role.copy(), owner: declared.name.copy(), member: ""}
         }
         found.push(spelling)
     }
@@ -720,7 +812,7 @@ core_source_value_hook: fn(name: String, operation: String) -> String? {
 core_enum_payload_variants: fn(name: String) -> [String]? {
     ^variants: [String]{}
     loop row in CORE_ENUM_PAYLOAD_ROWS {
-        if row.enum_name == name { variants.push(row.variant) }
+        if row.enum_name == name { variants.push(row.variant.copy()) }
     }
     if variants.len() > 0 { return Val(variants) }
     loop (index, row) in CORE_ENUM_CASE_ROWS {
@@ -740,7 +832,7 @@ core_enum_variant_payload: fn(name: String, variant: String) -> [Type]? {
     ^family: false
     loop row in CORE_ENUM_PAYLOAD_ROWS {
         if row.enum_name != name { skip }
-        if row.variant == variant { return Val(row.payload) }
+        if row.variant == variant { return Val(row.payload.copy()) }
         family = true
     }
     if family { return None }
@@ -842,7 +934,7 @@ core_identity_is_module: fn(identity: String) -> Bool {
 // `Core/Crypto/Vault.jet`), from the Core source table.
 core_module_source_path: fn(module_name: String) -> String? {
     loop row in CORE_SOURCE_OWNED_ROWS {
-        if row.module_name == module_name { return Val(row.path) }
+        if row.module_name == module_name { return Val(row.path.copy()) }
     }
     None
 }
@@ -931,7 +1023,7 @@ core_record_field_table: fn(owners: [String], fields: [[String]]) -> [[Type?]] {
     loop row in CORE_RECORD_FIELD_ROWS {
         k: name_column_get(owner_names, at, row.owner) ?? skip
         loop (f, field) in fields[k] {
-            if field == row.field && table[k][f] == None { table[k][f] = Val(row.ty) }
+            if field == row.field && table[k][f] == None { table[k][f] = Val(row.ty.copy()) }
         }
     }
     table
@@ -1151,6 +1243,8 @@ core_type_leaf_unowned: fn(leaf: String) -> Bool {
     assert(core_type_leaf_unowned("App") && core_type_leaf_unowned("Signature") && core_type_leaf_unowned("Codec"))
     assert(!core_type_leaf_unowned("Clock") && !core_type_leaf_unowned("Reader") && !core_type_leaf_unowned("NotAnExport"))
     assert(core_export_is_bare_declaration("core.term", "Reader"))
+    assert(core_export_is_bare_declaration("core.regex", "Regex") && !core_export_is_bare_declaration("core.encoding.bson", "Regex"))
+    assert(!core_type_leaf_unowned("Regex"))
 }
 
 // Parameter arity and borrow mask for a source-owned Core role call.

@@ -239,7 +239,7 @@ sema_reactive_signal_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     target: sema_call_core_source_target(^type_delta, environment, program, identity, "signal", [TypeID]{element}, span, false, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     callee: sema_call_callee_decl(program, target.symbol.id, span, ^check.diagnostics) ?? return SemaDirectSpecialCheck{handled: true, value: None}
     argument: TCallArg{value: value, template_items: [SymbolID]{}, borrow: false, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: type_none(), box_as_trait: type_none(), label: None, spread: false}
-    call: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.Call{callee: callee, type_args: target.type_args, args: [TCallArg]{argument}}, span)
+    call: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.Call{callee: callee, type_args: target.type_args.copy(), args: [TCallArg]{argument}}, span)
     SemaDirectSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, call, expected, environment, program, ^check.diagnostics)}
 }
 
@@ -251,14 +251,11 @@ sema_reactive_loadable_value: fn(type_delta: ^[InternerDelta], tables: ASTTables
 
 sema_call_try_reactive_core_call: fn(type_delta: ^[InternerDelta], tables: ASTTables, module_name: String, member: String, args: [CallArg], type_args: [TypeID], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {
     if module_name == "core.reactive" {
-        if member == "signal" {
-            return sema_reactive_signal_value(^type_delta, tables, type_args, span, expected, program, environment, ^check, args)
-        }
-        if member == "derived" || member == "computed" {
-            return sema_reactive_derived_value(^type_delta, tables, member, type_args, span, expected, program, environment, ^check, args)
-        }
-        if member == "autorun" {
-            return sema_reactive_autorun_value(^type_delta, tables, type_args, span, expected, program, environment, ^check, args)
+        if member == {
+            "signal" -> return sema_reactive_signal_value(^type_delta, tables, type_args, span, expected, program, environment, ^check, args)
+            "derived" | "computed" -> return sema_reactive_derived_value(^type_delta, tables, member, type_args, span, expected, program, environment, ^check, args)
+            "autorun" -> return sema_reactive_autorun_value(^type_delta, tables, type_args, span, expected, program, environment, ^check, args)
+            else -> {}
         }
     }
     if module_name == "core.reactive.loadable" && (member == "idle" || member == "loading" || member == "loaded" || member == "failed") {
@@ -277,15 +274,21 @@ sema_reactive_type_name: fn(type_table: Interner, type_delta: [InternerDelta], t
 }
 
 sema_reactive_handle_member: fn(owner: String, method: String) -> Bool {
-    if owner == "Signal" { return method == "get" || method == "set" }
-    if owner == "Derived" || owner == "Computed" { return method == "get" }
-    if owner == "Effect" { return method == "unsubscribe" || method == "is_active" }
+    if owner == {
+        "Signal" -> return method == "get" || method == "set"
+        "Derived" | "Computed" -> return method == "get"
+        "Effect" -> return method == "unsubscribe" || method == "is_active"
+        else -> {}
+    }
     false
 }
 
 sema_reactive_handle_result: fn(type_table: Interner, type_delta: [InternerDelta], owner: String, method: String, receiver_type: TypeID) -> TypeID {
-    if method == "get" { return sema_reactive_element_type(type_table, type_delta, receiver_type, owner, TYPE_ID_INT) }
-    if method == "is_active" { return TYPE_ID_BOOL }
+    if method == {
+        "get" -> return sema_reactive_element_type(type_table, type_delta, receiver_type, owner, TYPE_ID_INT)
+        "is_active" -> return TYPE_ID_BOOL
+        else -> {}
+    }
     sema_reactive_unit_type()
 }
 
@@ -309,7 +312,7 @@ sema_reactive_checked_handle_args: fn(type_delta: ^[InternerDelta], tables: ASTT
     typed: sema_call_typecheck_bound_arguments(^type_delta, tables, "{owner}.{method}", params, None, false, binding, ^checked_args, program, environment, ^check, span, false) ?? return None
     ownership: sema_ownership_check_method_call(^type_delta, tables, program, environment, ^check, "{owner}.{method}", receiver, AccessConvention.Read, params, ^checked_args, span)
     if !ownership.accepted || !ownership.complete { return None }
-    Val(typed.values)
+    Val(typed.values.copy())
 }
 
 sema_call_try_reactive_handle_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {

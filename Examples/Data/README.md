@@ -21,6 +21,7 @@ Run a lesson from the repository root, for example `jet run Examples/Data/<Lesso
 - [EncodingStreamTypes](EncodingStreamTypes.jet) — Shared encoding values reachable from Jet.
 - [HandCodec](HandCodec.jet) — Hand-written and derived codecs share one public protocol.
 - [Migrations](Migrations/) — #Codable(published) structs + `Migration` bindings.
+- [PlotSVG](PlotSVG.jet) — One plot plan, two projections: the text and the SVG of a chart both draw from the same plan, through core.data's one renderer.
 - [SerdeGeneric](SerdeGeneric.jet) — generic #Codable.
 - [ShapeProjection](ShapeProjection.jet) — One shape fact feeds every projection.
 - [TableMigration](TableMigration.jet) — A typed table upgrades across a change to its row type through the type's one `Migration`.

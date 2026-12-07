@@ -125,7 +125,7 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
     assert_eq(facts.phase, ServicePhase.Failed)
     assert_eq(facts.recovery, "startup-failed")
     assert(facts.pid == None)
-    assert(files.is_file(services_supervisor_error_path(services_service_dir(dir, "fixture"))))
+    assert(services_recorded_failure(services_service_dir(dir, "fixture")) != None)
 }
 
 // A failed dependency stops its live dependents once, under the state lock; a
@@ -149,7 +149,7 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
     assert_eq(facts.phase, ServicePhase.Failed)
     assert_eq(facts.recovery, "dependency-failed")
     assert(!files.exists(services_pid_path(api_dir)))
-    supervisor: files.read(services_supervisor_error_path(api_dir)) !! panic("read supervisor error")
+    supervisor: services_recorded_failure(api_dir) ?? panic("the refused dependent must record its failure")
     assert_eq(supervisor, "dependency `database` failed")
 }
 
@@ -298,7 +298,7 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
         .Err(failure) -> panic("start")
     }
     started: found ?? panic("fixture must start")
-    services_monitor_service(services_test_host(), started, dir, ^env, service)
+    services_monitor_service(services_test_host(), started, dir, ^env, service, None)
     assert(
         (if services_read_process_state(services_service_dir(dir, "fixture")) == {
             .Ok(present) -> present
@@ -363,7 +363,7 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
     dir: services_test_scratch("probe-ready")
     plan: services_test_plan("fixture", "sleep 30")
     ^env: services_test_env()
-    error: (if services_measure_readiness_with_timeout(services_test_host(), dir, ^env, plan, 1, time.duration_ms(100)) == {
+    error: (if services_measure_readiness_within(services_test_host(), dir, ^env, plan, 1, time.duration_ms(100)) == {
         .Ok(value) -> panic("expected a services error")
         .Err(failure) -> failure.message
     })
@@ -379,7 +379,7 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
         files.write(ready, "ready") !! panic("signal ready")
     }
     ^ready_env: services_test_env()
-    samples: services_measure_readiness_with_timeout(services_test_host(), dir, ^ready_env, declared, 1, time.duration_seconds(1)) !! panic("measure readiness")
+    samples: services_measure_readiness_within(services_test_host(), dir, ^ready_env, declared, 1, time.duration_seconds(1)) !! panic("measure readiness")
     signal.join() !! panic("ready signal task")
     assert_eq(samples.len(), 1)
     assert(files.exists(observed), "ServiceProbe must execute the declared ready event")
@@ -390,7 +390,7 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
     ^plan: services_test_plan("fixture", "sleep 30")
     plan.ready = Val("false")
     ^env: services_test_env()
-    error: (if services_measure_readiness_with_timeout(services_test_host(), dir, ^env, plan, 1, time.duration_ms(100)) == {
+    error: (if services_measure_readiness_within(services_test_host(), dir, ^env, plan, 1, time.duration_ms(100)) == {
         .Ok(value) -> panic("expected a services error")
         .Err(failure) -> failure.message
     })
@@ -446,7 +446,7 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
     }
     started: found ?? panic("fixture must start")
     child_pid: services_test_wait_child_pid(files.join(services_service_dir(dir, "fixture"), "data/child.pid"))
-    started.child.wait() !! panic("leader exit")
+    _: services_wait_exit(started) ?? panic("leader exit")
     assert(!services_test_is_alive(started.state.pid), "the recorded leader must exit")
     services_test_wait_swept(child_pid)
 
@@ -475,7 +475,7 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
     started: found ?? panic("fixture must start")
     service_dir: services_service_dir(dir, "fixture")
     child_pid: services_test_wait_child_pid(files.join(service_dir, "data/child.pid"))
-    started.child.wait() !! panic("leader exit")
+    _: services_wait_exit(started) ?? panic("leader exit")
     services_test_wait_swept(child_pid)
 
     running: if services_read_lifecycle(service_dir) == {
@@ -517,7 +517,7 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
     // and its stop request; cleanup must fall back to the persisted authority.
     started.state.start_identity = "linux-proc-start:race-after-identity-check"
     services_finish_supervisor(services_test_host(), dir, plan, started, Val("service exited unexpectedly"))
-    started.child.wait() !! panic("reap leader")
+    _: services_wait_exit(started) ?? panic("reap leader")
     assert(!services_test_is_alive(child_pid), "supervisor cleanup must stop the authority")
     assert(
         (if services_read_process_state(services_service_dir(dir, "fixture")) == {
@@ -914,6 +914,7 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
         unit: Val("jetpack-test.scope"),
         guardian: None,
         dependencies: [String]{"database", "cache"},
+        conflict: None,
     }
     services_write_lifecycle(dir, facts) !! panic("write lifecycle")
     assert_eq(
@@ -937,6 +938,7 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
         unit: Val("jetpack-test.scope"),
         guardian: None,
         dependencies: [String]{},
+        conflict: None,
     }
     services_write_lifecycle(dir, facts) !! panic("write lifecycle")
     error: (if services_read_lifecycle(dir) == {
@@ -944,6 +946,17 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
         .Err(failure) -> failure.message
     })
     assert(error.contains("inconsistent authority facts"), error)
+}
+
+#Test("a start failure keeps its reservation conflict in the lifecycle record") {
+    dir: services_test_scratch("lifecycle-conflict")
+    loop conflict in [ServiceConflict.Port(5432), ServiceConflict.Socket("run/api.sock")] {
+        ^lifecycle: services_lifecycle_for(ServiceAuthority.TestProcessGroup, 1, ServicePhase.Starting, "none", None, [String]{})
+        services_record_start_failure(dir, ^lifecycle, ServicesError.in_use(conflict.copy(), "service address is already in use")) // copy: the loop compares `conflict` after the record
+        parsed: (services_read_lifecycle(dir) !! panic("read lifecycle")) ?? panic("missing lifecycle")
+        assert_eq(parsed.phase, ServicePhase.Failed)
+        assert_eq(parsed.conflict, Val(conflict))
+    }
 }
 
 #Test("shell readiness probe is bounded and kills descendants") {
@@ -974,10 +987,10 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
     assert(!files.exists(services_supervisor_pid_path(service_dir)), "supervisor.pid was left behind")
     dummy_sup.wait().drop("reap dummy supervisor")
 
-    // Deleting the service dir and running a late supervisor finish must NOT recreate supervisor.error.
+    // Deleting the service dir and running a late supervisor finish must NOT recreate supervisor.log.
     files.remove_all(project) !! panic("remove project")
     services_finish_supervisor(ServiceHost.Platform, project, plan, started, Val("service exited unexpectedly"))
-    assert(!files.exists(services_supervisor_error_path(service_dir)), "late supervisor recreated supervisor.error in deleted project")
+    assert(!files.exists(services_supervisor_log_path(service_dir)), "late supervisor recreated supervisor.log in deleted project")
 }
 
 #Test("restart budget and backoff bounds reject out-of-range inputs and cap delays") {
@@ -1106,12 +1119,12 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
     first: (services_start_one(services_test_host(), dir2, ^env2, plan2) !! panic("start gen 1")) ?? panic("gen 1 missing")
     assert_eq(first.generation, 1)
     services_down_one(services_test_host(), dir2, plan2) !! panic("stop gen 1")
-    first.child.wait().drop("reap gen 1")
+    _: services_wait_exit(first)
     second: (services_start_one(services_test_host(), dir2, ^env2, plan2) !! panic("start gen 2")) ?? panic("gen 2 missing")
     assert_eq(second.generation, 2)
     #Defer {
         services_down_one(services_test_host(), dir2, plan2).drop("cleanup gen 2")
-        second.child.wait().drop("reap gen 2")
+        _: services_wait_exit(second)
     }
     services_finish_supervisor(services_test_host(), dir2, plan2, first, Val("stale exit"))
     svc_dir: services_service_dir(dir2, "svc")
@@ -1119,7 +1132,21 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
     assert_eq(current.generation, 2)
     assert_eq(current.phase, ServicePhase.Running)
     assert_eq(current.pid, Val(second.state.pid))
-    assert(!files.exists(services_supervisor_error_path(svc_dir)), "stale generation finish wrote supervisor.error")
+    assert(services_recorded_failure(svc_dir) == None, "stale generation finish recorded a failure")
+}
+
+#Test("a recorded failure stays current until a clear record follows it") {
+    dir: services_test_scratch("failure-record-clear")
+    files.create_dir_all(dir) !! panic("create dir")
+    services_record_failure(dir, "service exited unexpectedly")
+    services_write_lifecycle(dir, services_lifecycle_for(ServiceAuthority.TestProcessGroup, 1, ServicePhase.Failed, "service exited unexpectedly", None, [String]{})) !! panic("write lifecycle")
+    assert_eq(services_recorded_failure(dir) ?? "", "service exited unexpectedly")
+    text: services_supervisor_log_text(dir)
+    assert(text.contains("error: service exited unexpectedly event=failure\n"), text)
+    assert(text.contains("error: lifecycle event=lifecycle generation=1 phase=failed"), text)
+    services_clear_failure(dir, "down")
+    assert(services_recorded_failure(dir) == None)
+    assert(services_supervisor_log_text(dir).contains("info: down event=clear\n"))
 }
 
 #Test("failure states bound oversized multi-line errors and reject oversized lifecycle files") {
@@ -1135,8 +1162,8 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
     assert(!lifecycle.recovery.contains("\r"))
     assert(lifecycle.recovery.ends_with("... (truncated)"))
 
-    services_record_start_failure(dir, ^lifecycle, big)
-    err_text: files.read(services_supervisor_error_path(dir)) !! panic("read supervisor.error")
+    services_record_start_failure(dir, ^lifecycle, ServicesError.new(big))
+    err_text: services_recorded_failure(dir) ?? panic("startup failure must be recorded")
     assert(err_text.bytes().len() <= SERVICES_MAX_FAILURE_BYTES)
     assert(!err_text.contains("\n"))
     assert(!err_text.contains("\r"))
@@ -1167,7 +1194,7 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
     started: (services_start_one(services_test_host(), dir, ^env, plan) !! panic("start api")) ?? panic("missing started")
     #Defer {
         services_down_one(services_test_host(), dir, plan).drop("cleanup api")
-        started.child.wait().drop("reap api")
+        _: services_wait_exit(started)
     }
     svc_dir: services_service_dir(dir, "api")
     before_ready: (services_read_lifecycle(svc_dir) !! panic("read running lifecycle")) ?? panic("missing lifecycle")
@@ -1265,7 +1292,7 @@ services_test_has_pair: fn(command: [String], first: String, second: String) -> 
     assert_eq(facts.recovery, "authority-unavailable")
     assert_eq(facts.pid, None)
     assert_eq(facts.dependencies, [String]{"db"})
-    err_text: files.read(services_supervisor_error_path(dir)) !! panic("read supervisor.error")
+    err_text: services_recorded_failure(dir) ?? panic("authority failure must be recorded")
     assert(!err_text.contains("\n"))
     assert(err_text.contains("authority is unavailable"), err_text)
 

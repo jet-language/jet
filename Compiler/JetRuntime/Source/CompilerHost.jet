@@ -113,15 +113,6 @@ compiler_process_status_text: fn(status: I64) -> I64 {
     I64{1}
 }
 
-// These match std.env.consts for this pack's Linux x86-64 OS seed; they are
-// the build target identity, not uname's machine/release or the compiler target.
-#Export(c) jet_std_os_name_into: fn(out: I64) { jet_rt_string_clone_into(out, rt_static_text("linux")) }
-
-#Export(c) jet_std_os_arch_into: fn(out: I64) { jet_rt_string_clone_into(out, rt_static_text("x86_64")) }
-
-// std.env.consts.FAMILY of the Linux build target.
-#Export(c) jet_std_os_family_into: fn(out: I64) { jet_rt_string_clone_into(out, rt_static_text("unix")) }
-
 // An entry of the start stack's auxiliary vector, 0 when it has none, as
 // musl's getauxval reads it: the vector follows the startup environment's
 // terminating null (HostStartup.jet host_envp, which the program's main
@@ -161,22 +152,20 @@ host_getauxval_kernel: fn(kind: I64) -> I64 {
     // "/proc/self/auxv\0", little-endian, at the start of the fresh private page.
     rt_text_store(page, I64{7310238724270485551})
     rt_text_store(wrapping(page + I64{8}), I64{33346492788860524})
-    #Unsafe("page is a fresh private page: the path, then the [type, value] pairs read into it") {
-        fd: host_syscall(I64{257}, I64{-100}, page, I64{524288}, I64{0}, I64{0}, I64{0})
-        if (fd >= I64{0}) {
-            length: host_syscall(I64{0}, fd, wrapping(page + I64{16}), I64{4080}, I64{0}, I64{0}, I64{0})
-            ^_: host_syscall(I64{3}, fd, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
-            ^at: I64{16}
-            // The pair at `at` (from 16) is whole when at + 16 <= 16 + length.
-            loop at <= length {
-                entry: rt_text_word(wrapping(page + at))
-                if (entry == I64{0}) { break }
-                if (entry == kind) {
-                    found = rt_text_word(wrapping(page + wrapping(at + I64{8})))
-                    break
-                }
-                at = wrapping(at + I64{16})
+    fd: host_sys_openat(I64{-100}, page, I64{524288}, I64{0})
+    if (fd >= I64{0}) {
+        length: host_sys_read(fd, wrapping(page + I64{16}), I64{4080})
+        ^_: host_sys_close(fd)
+        ^at: I64{16}
+        // The pair at `at` (from 16) is whole when at + 16 <= 16 + length.
+        loop at <= length {
+            entry: rt_text_word(wrapping(page + at))
+            if (entry == I64{0}) { break }
+            if (entry == kind) {
+                found = rt_text_word(wrapping(page + wrapping(at + I64{8})))
+                break
             }
+            at = wrapping(at + I64{16})
         }
     }
     alloc_unmap(page, I64{4096})
@@ -339,7 +328,7 @@ sys_current_dir: fn(ok: I64, error_value: I64) -> I64 {
     ^capacity: I64{512}
     loop {
         bytes: jet_rt_alloc(capacity, I64{8})
-        result: host_call(I64{79}, bytes, capacity, I64{0})
+        result: host_sys_getcwd(bytes, capacity)
         ^failure: I64{0}
         if (result > I64{0}) {
             if (rt_text_byte(bytes) == I64{47}) {

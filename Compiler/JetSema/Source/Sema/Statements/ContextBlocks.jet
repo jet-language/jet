@@ -21,6 +21,7 @@ use {
         SymbolKind,
         TFieldRef,
         TGenericParam,
+        type_nominal_heads_equal,
         TMethodRef,
         Type,
         AST_EMPTY_CALL_ARG_FLAGS,
@@ -109,7 +110,7 @@ sema_context_resolve_effect_trait: fn(type_delta: ^[InternerDelta], written: Str
     trait_symbol: resolved_symbol ?? return None
     trait_module: sema_registration_module_index(graph, trait_symbol.module_identity) ?? return None
     ^found_meta: SemaEffectTraitMeta?{None}
-    ^trait_def_name: trait_symbol.name
+    ^trait_def_name: trait_symbol.name.copy()
     ^is_prelude_emit: false
     loop item in graph.modules[trait_module].program.items {
         if item == .Trait(definition) && sema_name_text(program, check.context, definition.name) == trait_symbol.name && definition.type_params.len() == 0 {
@@ -298,8 +299,8 @@ sema_call_effect_trait_method: fn(type_delta: ^[InternerDelta], tables: ASTTable
         elem_ty: resolved.emit_element
         call_type_args = [TypeID]{elem_ty}
     }
-    method_ref: TMethodRef{symbol: trait_method.symbol.id, name: method.copy(), mangled: false, trait_owner: Val(resolved.trait_symbol.id), operator_identity: None}
-    call_node: sema_tree_node(program.registration_graph.interner, type_delta, result_ty, TExprKind.HostCall{call: THostCall.EffectCall{effect_key: resolved.effect_key, effect_token: resolved.effect_token, trait_name: resolved.trait_name, default_provider: resolved.meta.default_provider, method: method_ref, type_args: call_type_args, args: checked_args}}, span)
+    method_ref: TMethodRef{symbol: trait_method.symbol.id.copy(), name: method.copy(), mangled: false, trait_owner: Val(resolved.trait_symbol.id.copy()), operator_identity: None}
+    call_node: sema_tree_node(program.registration_graph.interner, type_delta, result_ty, TExprKind.HostCall{call: THostCall.EffectCall{effect_key: resolved.effect_key.copy(), effect_token: resolved.effect_token.copy(), trait_name: resolved.trait_name.copy(), default_provider: resolved.meta.default_provider.copy(), method: method_ref, type_args: call_type_args, args: checked_args}}, span)
     SemaDirectSpecialCheck{handled: true, value: sema_expr_expected_owned(^type_delta, call_node, expected, environment, program, ^check.diagnostics)}
 }
 
@@ -363,14 +364,14 @@ sema_stmt_check_context_block: fn(type_delta: ^[InternerDelta], tables: ASTTable
                     if sema_stmt_context_dir_path(program.registration_graph.interner, type_delta, checked_dir.ty) {
                         reference: TFieldRef{owner: None, name: "raw", ty: TYPE_ID_STRING, boxed: false}
                         raw_dir: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_STRING, TExprKind.Field{receiver: checked_dir, field: reference}, field.span)
-                        guards.push(TContextGuard{field: sema_name_text(program, check.context, field.name), value: raw_dir, key: found.key})
+                        guards.push(TContextGuard{field: sema_name_text(program, check.context, field.name), value: raw_dir, key: found.key.copy()})
                         skip
                     }
                     dir_val: sema_expr_expected_owned(^type_delta, checked_dir, found.ty, environment, program, ^check.diagnostics) ?? {
                         complete = false
                         skip
                     }
-                    guards.push(TContextGuard{field: sema_name_text(program, check.context, field.name), value: dir_val, key: found.key})
+                    guards.push(TContextGuard{field: sema_name_text(program, check.context, field.name), value: dir_val, key: found.key.copy()})
                     skip
                 }
                 checked_opt: if field.name == Name{id: U32{265}} && sema_stmt_context_env_desugar(tables, ^check.tables_own, field.value) == .Val(desugared) {
@@ -388,7 +389,7 @@ sema_stmt_check_context_block: fn(type_delta: ^[InternerDelta], tables: ASTTable
                     complete = false
                     skip
                 }
-                guards.push(TContextGuard{field: sema_name_text(program, check.context, field.name), value: value, key: found.key})
+                guards.push(TContextGuard{field: sema_name_text(program, check.context, field.name), value: value, key: found.key.copy()})
                 skip
             }
             if sema_context_non_swappable_builtin(sema_name_text(program, check.context, field.name)) {
@@ -428,14 +429,14 @@ sema_stmt_check_context_block: fn(type_delta: ^[InternerDelta], tables: ASTTable
                         place_name = sema_ownership_place_name(places[0])
                         place_id = SymbolID{id: places[0].root_id.id}
                     }
-                    pending_borrows.push(SemaOwnershipContextBorrow{effect_name: sema_name_text(program, check.context, field.name), effect_token: resolved.effect_token, place_name: place_name, place_id: place_id, has_write_receiver: resolved.meta.has_write_receiver, borrowed: true, emit_element: resolved.emit_element})
-                    guards.push(TContextGuard{field: sema_name_text(program, check.context, field.name), value: checked_handler, key: resolved.effect_key, effect_trait: resolved.trait_key, effect_token: resolved.effect_token, borrowed: true, concrete_type: fit.concrete})
+                    pending_borrows.push(SemaOwnershipContextBorrow{effect_name: sema_name_text(program, check.context, field.name), effect_token: resolved.effect_token.copy(), place_name: place_name, place_id: place_id, has_write_receiver: resolved.meta.has_write_receiver, borrowed: true, emit_element: resolved.emit_element.copy()})
+                    guards.push(TContextGuard{field: sema_name_text(program, check.context, field.name), value: checked_handler, key: resolved.effect_key.copy(), effect_trait: resolved.trait_key.copy(), effect_token: resolved.effect_token.copy(), borrowed: true, concrete_type: fit.concrete.copy()})
                 } else {
                     if resolved.meta.has_write_receiver {
-                        pending_borrows.push(SemaOwnershipContextBorrow{effect_name: sema_name_text(program, check.context, field.name), effect_token: resolved.effect_token, place_name: "", place_id: symbol_none(), has_write_receiver: true, borrowed: false, emit_element: resolved.emit_element})
+                        pending_borrows.push(SemaOwnershipContextBorrow{effect_name: sema_name_text(program, check.context, field.name), effect_token: resolved.effect_token.copy(), place_name: "", place_id: symbol_none(), has_write_receiver: true, borrowed: false, emit_element: resolved.emit_element.copy()})
                     }
-                    boxed_value: if types_view(program.registration_graph.interner, type_delta, actual) == .TraitObject(_) { checked_handler } else { sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.TraitObject{bounds: [String]{resolved.trait_name}}), TExprKind.TraitBox{value: checked_handler.copy(), target: types_make(program.registration_graph.interner, ^type_delta, TypeView.TraitObject{bounds: [String]{resolved.trait_name}})}, field.span) }
-                    guards.push(TContextGuard{field: sema_name_text(program, check.context, field.name), value: boxed_value, key: resolved.effect_key, effect_trait: resolved.trait_key, effect_token: resolved.effect_token, borrowed: false, concrete_type: fit.concrete})
+                    boxed_value: if types_view(program.registration_graph.interner, type_delta, actual) == .TraitObject(_) { checked_handler } else { sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.TraitObject{bounds: [String]{resolved.trait_name.copy()}}), TExprKind.TraitBox{value: checked_handler.copy(), target: types_make(program.registration_graph.interner, ^type_delta, TypeView.TraitObject{bounds: [String]{resolved.trait_name.copy()}})}, field.span) }
+                    guards.push(TContextGuard{field: sema_name_text(program, check.context, field.name), value: boxed_value, key: resolved.effect_key.copy(), effect_trait: resolved.trait_key.copy(), effect_token: resolved.effect_token.copy(), borrowed: false, concrete_type: fit.concrete.copy()})
                 }
                 skip
             }
@@ -519,7 +520,7 @@ sema_stmt_check_context_block: fn(type_delta: ^[InternerDelta], tables: ASTTable
     check.scopes.context_allocation = previous_allocation
     if !nested.complete { return false }
     if !complete { return false }
-    output.push(TStmt.ContextBlock{guards: guards, body: nested.value, span: span})
+    output.push(TStmt.ContextBlock{guards: guards, body: nested.value.copy(), span: span})
     true
 }
 
@@ -545,12 +546,11 @@ sema_stmt_deadline_guard: fn(type_table: Interner, type_delta: [InternerDelta], 
     TContextGuard{field: if at { "deadline_at_ns" } else { "deadline_after_ns" }, value: sema_tree_node(type_table, type_delta, TYPE_ID_INT, TExprKind.Field{receiver: limit, field: reference}, span)}
 }
 
-// Whether a `#Deadline` bound is an `Instant`: the built-in time point or
-// Core/Time's source struct (`<corelib>/....Instant`), which `time.instant()`
-// returns.
+// Whether a `#Deadline` bound is an `Instant`, under any spelling of Core's
+// declaration, which `time.instant()` returns.
 sema_stmt_deadline_instant: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
     if types_view(type_table, type_delta, ty) == .Named(name) {
-        return name == "Instant" || (name.ends_with(".Instant") && core_source_owns_type(name))
+        return type_nominal_heads_equal(name, SEMA_CORE_INSTANT)
     }
     false
 }

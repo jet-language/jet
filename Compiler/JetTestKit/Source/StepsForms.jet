@@ -45,60 +45,61 @@ kit_steps_batch_assertion: fn(stream: String, path: String, transform: String, o
     ^assertion: KitAssertion{stream: stream.copy(), path: path.copy(), mode: mode.copy(), value: "", transform: transform.copy()}
     partial: !kit_expect_named(["numeric-lines", "lines", "machine-output"], mode) || !(body.contains("[") && body.contains("="))
     if partial && !kit_steps_reason(original) { return None }
-    if mode == "is-i64" || mode == "is-u32" {
-        return if words.len() == 1 { Val(assertion) } else { None }
-    }
-    if mode == "delta" {
-        if words.len() != 4 || words[2].text != "<=" || (Int.parse(words[3].text) !! -1) < 0 {
-            return None
-        }
-        assertion.value = words[1].text.copy()
-        assertion.extra = words[3].text.copy()
-        return Val(assertion)
-    }
-    if mode == "any-line" {
-        if words.len() < 3 || words[1].text != "words-prefix" { return None }
-        assertion.value = kit_steps_byte_slice(body, words[2].start, body.count_bytes()).trim().copy()
-        if kit_steps_string_array(assertion.value) == None { return None }
-        return Val(assertion)
-    }
-    if mode == "each-line" {
-        if words.len() == 2 && words[1].text == "hex" {
-            assertion.extra = "hex"
-            return Val(assertion)
-        }
-        if words.len() < 3 { return None }
-        assertion.extra = words[1].text.copy()
-        if assertion.extra == "where" {
-            assertion.value = kit_steps_byte_slice(body, words[2].start, body.count_bytes())
-            if kit_steps_expression(assertion.value, "") == None { return None }
-        } else {
-            if words.len() != 3 || !kit_expect_named(["~", "^=", "!~"], assertion.extra) {
+    if mode == {
+        "is-i64" | "is-u32" -> return if words.len() == 1 { Val(assertion) } else { None }
+        "delta" -> {
+            if words.len() != 4 || words[2].text != "<=" || (Int.parse(words[3].text) !! -1) < 0 {
                 return None
             }
+            assertion.value = words[1].text.copy()
+            assertion.extra = words[3].text.copy()
+            return Val(assertion)
+        }
+        "any-line" -> {
+            if words.len() < 3 || words[1].text != "words-prefix" { return None }
+            assertion.value = kit_steps_byte_slice(body, words[2].start, body.count_bytes()).trim().copy()
+            if kit_steps_string_array(assertion.value) == None { return None }
+            return Val(assertion)
+        }
+        "each-line" -> {
+            if words.len() == 2 && words[1].text == "hex" {
+                assertion.extra = "hex"
+                return Val(assertion)
+            }
+            if words.len() < 3 { return None }
+            assertion.extra = words[1].text.copy()
+            if assertion.extra == "where" {
+                assertion.value = kit_steps_byte_slice(body, words[2].start, body.count_bytes())
+                if kit_steps_expression(assertion.value, "") == None { return None }
+            } else {
+                if words.len() != 3 || !kit_expect_named(["~", "^=", "!~"], assertion.extra) {
+                    return None
+                }
+                assertion.value = words[2].text.copy()
+            }
+            return Val(assertion)
+        }
+        "count-lines" -> {
+            ^at: 1
+            if words.len() > at && kit_expect_named(["trim", "trim_start", "trim_end"], words[at].text) {
+                assertion.alternatives = [words[at].text.copy()]
+                at += 1
+            }
+            if words.len() != at + 4 || !kit_expect_named(["^=", "~", "="], words[at].text) || words[at + 2].text != "=" {
+                return None
+            }
+            assertion.extra = words[at].text.copy()
+            assertion.value = words[at + 1].text.copy()
+            assertion.alternatives.push(words[at + 3].text.copy())
+            if !kit_steps_count_target_valid(words[at + 3].text) { return None }
+            return Val(assertion)
+        }
+        "word" -> {
+            if words.len() != 3 || words[1].text != "=" { return None }
             assertion.value = words[2].text.copy()
+            return Val(assertion)
         }
-        return Val(assertion)
-    }
-    if mode == "count-lines" {
-        ^at: 1
-        if words.len() > at && kit_expect_named(["trim", "trim_start", "trim_end"], words[at].text) {
-            assertion.alternatives = [words[at].text.copy()]
-            at += 1
-        }
-        if words.len() != at + 4 || !kit_expect_named(["^=", "~", "="], words[at].text) || words[at + 2].text != "=" {
-            return None
-        }
-        assertion.extra = words[at].text.copy()
-        assertion.value = words[at + 1].text.copy()
-        assertion.alternatives.push(words[at + 3].text.copy())
-        if !kit_steps_count_target_valid(words[at + 3].text) { return None }
-        return Val(assertion)
-    }
-    if mode == "word" {
-        if words.len() != 3 || words[1].text != "=" { return None }
-        assertion.value = words[2].text.copy()
-        return Val(assertion)
+        else -> {}
     }
     if kit_expect_named(["has-line", "unique-after", "in-order-of", "$="], mode) {
         if words.len() != 2 { return None }
@@ -191,20 +192,23 @@ kit_steps_batch_test: fn(actual: String, assertion: KitAssertion, value: String,
     ^matches: false
     // What a failed count compared: its operator, bound and actual count.
     ^compared: ""
-    if mode == "delta" {
-        left: Int.parse(actual) !! return Val(kit_expect_verdict("FAIL", "delta subject is not an integer"))
-        right: Int.parse(value) !! return Val(kit_expect_verdict("FAIL", "delta reference is not an integer"))
-        bound: Int.parse(extra) !! return Val(kit_expect_verdict("ERROR", "delta bound is not an integer"))
-        within: if left < 0 && right >= 0 { left >= -bound && right <= bound + left } else if right < 0 && left >= 0 { right >= -bound && left <= bound + right } else if left >= right { left - right <= bound } else { right - left <= bound }
-        return Val(if within { kit_expect_verdict("PASS", "") } else { kit_expect_verdict("FAIL", "integer absolute difference exceeds bound: |{left} - {right}| <= {bound} is false") })
-    }
-    if mode == "machine-output" {
-        failure: kit_steps_machine_output(actual, assertion.alternatives)
-        verdict: if failure == {
-            .Val(detail) -> kit_expect_verdict("FAIL", detail)
-            .None -> kit_expect_verdict("PASS", "")
+    if mode == {
+        "delta" -> {
+            left: Int.parse(actual) !! return Val(kit_expect_verdict("FAIL", "delta subject is not an integer"))
+            right: Int.parse(value) !! return Val(kit_expect_verdict("FAIL", "delta reference is not an integer"))
+            bound: Int.parse(extra) !! return Val(kit_expect_verdict("ERROR", "delta bound is not an integer"))
+            within: if left < 0 && right >= 0 { left >= -bound && right <= bound + left } else if right < 0 && left >= 0 { right >= -bound && left <= bound + right } else if left >= right { left - right <= bound } else { right - left <= bound }
+            return Val(if within { kit_expect_verdict("PASS", "") } else { kit_expect_verdict("FAIL", "integer absolute difference exceeds bound: |{left} - {right}| <= {bound} is false") })
         }
-        return Val(verdict)
+        "machine-output" -> {
+            failure: kit_steps_machine_output(actual, assertion.alternatives)
+            verdict: if failure == {
+                .Val(detail) -> kit_expect_verdict("FAIL", detail)
+                .None -> kit_expect_verdict("PASS", "")
+            }
+            return Val(verdict)
+        }
+        else -> {}
     }
     if mode == "is-i64" { matches = kit_steps_i64(actual) } else if mode == "is-u32" {
         matches = kit_steps_i64(actual) && !actual.starts_with("-") && (Int.parse(actual) !! -1) >= 0 && (Int.parse(actual) !! -1) <= 4294967295

@@ -1,0 +1,131 @@
+// The Canvas doc scenario. Over Tests/Cases/Canvas/CanvasDocs.fixture/docs.jet
+// it hovers a node and pins and reads the tooltips their `///` doc comments
+// give, follows a pin's type link to the type's declaration, and dismisses
+// the first-run tour, which must keep its state in the page's local storage
+// and send nothing to the server.
+
+// Before the page's first script runs: keep every error the page doesn't
+// catch and every request it sends with a method other than GET or HEAD.
+DOC_PAGE: """
+() => {{
+  window.__pageErrors = [];
+  addEventListener("error", (e) => window.__pageErrors.push(String(e.message) + " at " + e.filename + ":" + e.lineno));
+  addEventListener("unhandledrejection", (e) => window.__pageErrors.push("unhandled rejection: " + String(e.reason && (e.reason.stack || e.reason))));
+  window.__writes = [];
+  const real = window.fetch.bind(window);
+  window.fetch = (input, init) => {{
+    const method = String((init && init.method) || (typeof input === "object" && input.method) || "GET").toUpperCase();
+    if (method !== "GET" && method !== "HEAD") window.__writes.push(method + " " + String(typeof input === "string" ? input : input.url));
+    return real(input, init);
+  }};
+}}
+"""
+
+node_doc_hover: fn(c: Ctx) Failure! {
+    set_viewport(c, 1440, 900)!
+    add_preload(c, DOC_PAGE)!
+    open_canvas(c)!
+    // A first visit: no state an earlier visit kept.
+    eval(c, "(localStorage.clear(), true)")!
+    open_canvas(c)!
+    doc_no_page_errors(c, "loading the Canvas")!
+
+    // The tour opens on a first visit; dismissing it writes only local state.
+    wait_js(c, "!!window.__jetCanvasTourState && window.__jetCanvasTourState.dismissed === false && !!document.getElementById('first-run-tour')?.classList.contains('is-open')", "the first-run tour open on a first visit")!
+    sent: int(eval(c, "window.__writes.length")!)
+    click_element(c, "document.getElementById('tour-dismiss')", "dismiss the first-run tour")!
+    wait_js(c, "window.__jetCanvasTourState.dismissed === true && !document.getElementById('first-run-tour').classList.contains('is-open')", "the first-run tour closed")!
+    sleep_ms(500)
+    posted: js(eval(c, "window.__writes.slice({sent})")!)
+    check(posted == "[]", "dismissing the tour must send nothing to the server; it sent {posted}")!
+    kept: eval_bool(c, "Object.keys(localStorage).some((k) => k.startsWith('jet.canvas.editor:') && (JSON.parse(localStorage.getItem(k) || 'null') || {{}}).tourDismissed === true)")!
+    check(kept, "the dismissed tour must be kept in the page's local storage")!
+    open_canvas(c)!
+    wait_js(c, "!!window.__jetCanvasTourState && window.__jetCanvasTourState.dismissed === true && !document.getElementById('first-run-tour').classList.contains('is-open')", "the first-run tour still dismissed after a reload")!
+
+    // A call node shows the doc comment of the function it calls.
+    show_graph(c, "run")!
+    call: node(c, "shift")!
+    mouse(c, "move", call.x, call.y)!
+    wait_js(c, "(window.__jetCanvasTest || {{}}).hoveredNodeDescription === 'Moves the point right by a step.'", "the docs of shift on its call node")!
+    doc_status_shows(c, "Moves the point right by a step.", "a hovered call node")!
+
+    // A pin shows the doc comment of the type it carries; a pin of a type the
+    // source doesn't declare shows what the type is for.
+    show_graph(c, "shift")!
+    p: doc_entry_pin(c, "p")!
+    mouse(c, "move", p.x, p.y)!
+    wait_js(c, "(() => {{ const t = (window.__jetCanvasTest || {{}}).hoveredPinTooltip || ''; return t.includes('Point') && t.includes('A point on the plane.'); }})()", "the docs of Point on the pin p")!
+    doc_status_shows(c, "A point on the plane.", "the hovered pin p")!
+    dx: doc_entry_pin(c, "dx")!
+    mouse(c, "move", dx.x, dx.y)!
+    wait_js(c, "(window.__jetCanvasTest || {{}}).hoveredPinName === 'dx'", "the hovered pin dx")!
+    plain: eval_text(c, "window.__jetCanvasTest.hoveredPinTooltip")!
+    check(plain.contains("Int") && !plain.contains("A point on the plane."), "the pin dx must show its Int type and no other type's docs; it shows {q(plain)}")!
+
+    // In Details the declared type links to its declaration and its docs.
+    select_node(c, doc_entry_id(c)!)!
+    show_details(c)!
+    wait_js(c, "!!document.querySelector('#details [data-type-docs=Point]')", "a link on the Point type of the pin p")!
+    link: eval(c, "(() => {{ const a = document.querySelector('#details [data-type-docs=Point]'); return {{ title: a.title, href: a.getAttribute('href') }}; }})()")!
+    check(text(at(link, "title")).contains("A point on the plane."), "the Point link must carry the docs of Point; it carries {js(link)}")!
+    unlinked: eval_bool(c, "!document.querySelector('#details [data-type-docs=Int]')")!
+    check(unlinked, "the Int type of the pin dx must not link; the source doesn't declare it")!
+    click_element(c, "document.querySelector('#details [data-type-docs=Point]')", "the Point type link")!
+    wait_js(c, "(window.__jetCanvasTypeDocs || {{}}).type === 'Point'", "the Point link followed")!
+    landed: eval_bool(
+        c,
+        """
+        (() => {{
+          const span = window.__jetCanvasTypeDocs.source_span;
+          const source = String(window.__jetCanvasTest.sourceText || "");
+          const declared = new TextDecoder().decode(new TextEncoder().encode(source).slice(span.start, span.end));
+          return location.hash === "#span-" + span.start + "-" + span.end && declared.startsWith("Point: struct");
+        }})()
+        """,
+    )!
+    check(landed, "the Point link must select the declaration of Point; the hash is {eval_text(c, "location.hash")!}")!
+    toast: eval_text(c, "window.__jetCanvasTest.lastToast || ''")!
+    check(toast.contains("A point on the plane."), "following the Point link must show its docs; the toast reads {q(toast)}")!
+    doc_no_page_errors(c, "the scenario")!
+}
+
+// The status bar reads `needle` for `label`.
+doc_status_shows: fn(c: Ctx, needle: String, label: String) Failure! {
+    shown: eval_text(c, "document.getElementById('hover-status')?.textContent || ''")!
+    check(shown.contains(needle), "the status bar must show the docs of {label}; it shows {q(shown)}")!
+}
+
+// The entry node of the shown graph.
+doc_entry_id: fn(c: Ctx) -> String Failure! {
+    id: eval_text(c, "(((window.__jetCanvasTest || {{}}).hitMap || {{}}).nodes || []).find((n) => n.kind === 'entry')?.node_id || ''")!
+    if id == "" { return Err(fail_with("the shown graph has no entry node")) }
+    Ok(id)
+}
+
+// The viewport point of the parameter pin `name` on the shown graph's entry.
+doc_entry_pin: fn(c: Ctx, name: String) -> Point Failure! {
+    found: eval(
+        c,
+        """
+        (() => {{
+          const s = window.__jetCanvasTest || {{}};
+          const hit = s.hitMap || {{}};
+          const entry = (hit.nodes || []).find((n) => n.kind === "entry");
+          if (!entry) return {{ error: "the shown graph has no entry node" }};
+          const pin = (hit.pins || []).find((p) => p.node_id === entry.node_id && p.name === {q(name)});
+          if (!pin) return {{ error: "the entry has no pin " + {q(name)} }};
+          const point = s.pinPoints && s.pinPoints[pin.pin_id];
+          if (point && Number.isFinite(point.client_x) && Number.isFinite(point.client_y)) return {{ x: point.client_x, y: point.client_y }};
+          const r = document.getElementById("jet-canvas-view").getBoundingClientRect();
+          return {{ x: r.left + pin.cx, y: r.top + pin.cy }};
+        }})()
+        """,
+    )!
+    point_or_error(found)!
+}
+
+doc_no_page_errors: fn(c: Ctx, label: String) Failure! {
+    thrown: js(eval(c, "window.__pageErrors || []")!)
+    check(thrown == "[]", "the Canvas threw while {label}: {thrown}")!
+}

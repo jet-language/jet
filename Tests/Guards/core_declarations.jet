@@ -1,7 +1,8 @@
 // Docs/Spec/Reference/core-library.md documents public Core functions and
-// methods with the exact signatures Core declares. This guard extracts every
-// documented signature and call form from core-library.md and verifies each
-// against the live Core source declarations.
+// methods with the exact signatures Core declares. This guard checks the
+// signature listing (every function a Core.rows `source_module` row owns,
+// one declared header per line) against the Core sources, and verifies every
+// signature and call form the prose documents against the live declarations.
 use {
     core_doc_sig_files: core.files
 }
@@ -300,10 +301,13 @@ core_doc_sig_header_matches: fn(header: String, check: CoreDocSigCheck) -> Bool 
     ^param_names: [String]{}
     ^after_star: false
     loop p in params {
-        if p == "/" { skip }
-        if p == "*" {
-            after_star = true
-            skip
+        if p == {
+            "/" -> skip
+            "*" -> {
+                after_star = true
+                skip
+            }
+            else -> {}
         }
         if p == "self" || p == "^self" || p == "^^self" || p.starts_with("self:") || p.starts_with("^self.") {
             skip
@@ -372,21 +376,23 @@ core_doc_sig_target: fn(prefix: String) -> {file: String, receiver: String}? {
 }
 
 // Parse documented bullet items and inline signatures from `doc_text` (excluding
-// the generated collection-operations block) and check every one against `Core/`.
+// the generated collection-operations block and the signature listing) and
+// check every one against `Core/`.
 core_doc_sig_problems: fn(doc_text: String) -> [String] {
     ^problems: [String]{}
     ^checks: [CoreDocSigCheck]{}
-    // Split out the generated collection-operations table, which CoreSourceRows checks.
+    // Split out the generated collection-operations table, which CoreSourceRows
+    // checks, and the signature listing, which core_fn_sig_problems checks.
     ^in_generated: false
     ^paragraphs: [String]{}
     ^current: ""
     loop raw_line in doc_text.lines() {
         trimmed: raw_line.trim()
-        if trimmed.copy() == "<!-- BEGIN GENERATED COLLECTION OPERATIONS -->" {
+        if trimmed.copy() == "<!-- BEGIN GENERATED COLLECTION OPERATIONS -->" || trimmed.copy() == CORE_FN_SIG_BEGIN {
             in_generated = true
             skip
         }
-        if trimmed.copy() == "<!-- END GENERATED COLLECTION OPERATIONS -->" {
+        if trimmed.copy() == "<!-- END GENERATED COLLECTION OPERATIONS -->" || trimmed.copy() == CORE_FN_SIG_END {
             in_generated = false
             skip
         }
@@ -460,10 +466,10 @@ core_doc_sig_problems: fn(doc_text: String) -> [String] {
                 expected_ret = core_doc_sig_prose_return(para)
             }
             checks.push(CoreDocSigCheck{
-                module_file: target.file,
+                module_file: target.file.copy(),
                 label: span.copy(),
                 fn_name: member,
-                receiver_type: target.receiver,
+                receiver_type: target.receiver.copy(),
                 min_positional: min_pos,
                 required_keywords: keywords,
                 expected_return: expected_ret,
@@ -535,6 +541,456 @@ core_doc_sig_prose_return: fn(para: String) -> String {
     ""
 }
 
+// The signature listing: under a "### `core.x`" heading, a `text` fence holds
+// one declared header per function the module's Core.rows row owns.
+CORE_FN_SIG_BEGIN: "<!-- BEGIN CORE FUNCTION SIGNATURES -->"
+CORE_FN_SIG_END: "<!-- END CORE FUNCTION SIGNATURES -->"
+
+// One Core.rows `source_module` row: the module, its source and the public
+// top-level functions it owns.
+CoreFnSigModule: struct {
+    module_name: String,
+    path: String,
+    owns: [String],
+}
+
+// One owned function's declaration header, spelled for the listing.
+CoreFnSigDecl: struct {
+    name: String,
+    display: String,
+}
+
+// One signature line of the listing and the module heading it sits under.
+CoreFnSigDocLine: struct {
+    module_name: String,
+    name: String,
+    text: String,
+}
+
+core_fn_sig_blank: fn(b: U8) -> Bool {
+    b == U8{32} || b == U8{9} || b == U8{10} || b == U8{13}
+}
+
+core_fn_sig_quote: fn(b: U8) -> Bool {
+    b == U8{34} || b == U8{96}
+}
+
+// The index just past the string literal that opens at `i` (a `"` string,
+// whose `\` escapes the next byte, or a backtick string, which has no escapes).
+core_fn_sig_skip_string: fn(src: [U8], i: Int) -> Int {
+    quote: src[i]
+    ^j: i + 1
+    loop j < src.len() {
+        if src[j] == U8{92} && quote != U8{96} {
+            j += 2
+            skip
+        }
+        if src[j] == quote { return j + 1 }
+        j += 1
+    }
+    src.len()
+}
+
+// The index of the `}` closing the `{` at `i`, skipping strings.
+core_fn_sig_match_brace: fn(src: [U8], i: Int) -> Int {
+    ^depth: 0
+    ^k: i
+    loop k < src.len() {
+        c: src[k]
+        if core_fn_sig_quote(c) {
+            k = core_fn_sig_skip_string(src, k)
+            skip
+        }
+        if c == U8{123} { depth += 1 }
+        if c == U8{125} {
+            depth -= 1
+            if depth == 0 { return k }
+        }
+        k += 1
+    }
+    src.len() - 1
+}
+
+// Whether a `{` stands in [start, end) of `src` before any `//` comment.
+core_fn_sig_brace_before_comment: fn(src: [U8], start: Int, end: Int) -> Bool {
+    ^k: start
+    loop k < end {
+        c: src[k]
+        if core_fn_sig_quote(c) {
+            k = core_fn_sig_skip_string(src, k)
+            skip
+        }
+        if c == U8{47} && k + 1 < end && src[k + 1] == U8{47} { return false }
+        if c == U8{123} { return true }
+        k += 1
+    }
+    false
+}
+
+// Whether the depth-0 `{` at `i` opens a record type rather than the body:
+// the header so far ends with `->`, `|`, `<` or `,`, or ends with `]>` and a
+// body `{` follows the record's closing `}` on the same line.
+core_fn_sig_record_brace: fn(src: [U8], i: Int, out: [U8]) -> Bool {
+    ^e: out.len()
+    loop e > 0 && core_fn_sig_blank(out[e - 1]) { e -= 1 }
+    if e == 0 { return false }
+    last: out[e - 1]
+    if last == U8{124} || last == U8{60} || last == U8{44} { return true }
+    if e >= 2 && out[e - 2] == U8{45} && last == U8{62} { return true }
+    if e >= 2 && out[e - 2] == U8{93} && last == U8{62} {
+        close: core_fn_sig_match_brace(src, i)
+        ^line_end: close + 1
+        loop line_end < src.len() && src[line_end] != U8{10} { line_end += 1 }
+        return core_fn_sig_brace_before_comment(src, close + 1, line_end)
+    }
+    false
+}
+
+// The declaration header that starts at the name at `start`: the parameters,
+// effect row, result and error type, up to the body `{`, a `=`, or the end of
+// the line once the parameters close (a bodyless `#Import` declaration). A
+// comment reads as one space; strings and `'x'` byte literals are copied whole.
+core_fn_sig_header: fn(src: [U8], start: Int) -> [U8] {
+    ^out: [U8]{}
+    ^i: start
+    ^depth: 0
+    ^closed: false
+    n: src.len()
+    loop i < n {
+        c: src[i]
+        if core_fn_sig_quote(c) {
+            stop: core_fn_sig_skip_string(src, i)
+            loop k in i..<stop { out.push(src[k]) }
+            i = stop
+            skip
+        }
+        if c == U8{39} && i + 2 < n && (src[i + 2] == U8{39} || (src[i + 1] == U8{92} && i + 3 < n && src[i + 3] == U8{39})) {
+            stop: if src[i + 2] == U8{39} { i + 3 } else { i + 4 }
+            loop k in i..<stop { out.push(src[k]) }
+            i = stop
+            skip
+        }
+        if c == U8{47} && i + 1 < n && src[i + 1] == U8{47} {
+            loop i < n && src[i] != U8{10} { i += 1 }
+            out.push(U8{32})
+            skip
+        }
+        if c == U8{10} && depth == 0 && closed { break }
+        if c == U8{123} && depth == 0 {
+            if !core_fn_sig_record_brace(src, i, out) { break }
+            close: core_fn_sig_match_brace(src, i)
+            loop k in i..<(close + 1) { out.push(src[k]) }
+            i = close + 1
+            skip
+        }
+        if c == U8{61} && depth == 0 && i + 1 < n && i > 0 {
+            next: src[i + 1]
+            before: src[i - 1]
+            if next != U8{61} && next != U8{62} && before != U8{61} && before != U8{33} && before != U8{60} && before != U8{62} { break }
+        }
+        if c == U8{40} || c == U8{91} { depth += 1 }
+        if c == U8{41} || c == U8{93} {
+            depth -= 1
+            if depth == 0 && c == U8{41} { closed = true }
+        }
+        out.push(c)
+        i += 1
+    }
+    out
+}
+
+// A header as the listing spells it: whitespace outside strings collapsed to
+// one space, none just inside `(` and `[` or before `)` and `]`, and no
+// trailing comma before `)` or `]`.
+core_fn_sig_display: fn(header: [U8]) -> String {
+    ^flat: [U8]{}
+    ^i: 0
+    loop i < header.len() {
+        c: header[i]
+        if core_fn_sig_quote(c) {
+            stop: core_fn_sig_skip_string(header, i)
+            loop k in i..<stop { flat.push(header[k]) }
+            i = stop
+            skip
+        }
+        if core_fn_sig_blank(c) {
+            loop i < header.len() && core_fn_sig_blank(header[i]) { i += 1 }
+            flat.push(U8{32})
+            skip
+        }
+        flat.push(c)
+        i += 1
+    }
+    ^first: 0
+    ^last: flat.len()
+    loop first < last && flat[first] == U8{32} { first += 1 }
+    loop last > first && flat[last - 1] == U8{32} { last -= 1 }
+    ^out: [U8]{}
+    ^j: first
+    loop j < last {
+        c: flat[j]
+        if core_fn_sig_quote(c) {
+            stop: core_fn_sig_skip_string(flat, j)
+            loop k in j..<stop { out.push(flat[k]) }
+            j = stop
+            skip
+        }
+        if c == U8{32} {
+            next: if j + 1 < last { flat[j + 1] } else { U8{0} }
+            before: if out.len() > 0 { out[out.len() - 1] } else { U8{0} }
+            if next == U8{41} || next == U8{93} || before == U8{40} || before == U8{91} {
+                j += 1
+                skip
+            }
+        }
+        if c == U8{44} {
+            ^k: j + 1
+            loop k < last && flat[k] == U8{32} { k += 1 }
+            if k < last && (flat[k] == U8{41} || flat[k] == U8{93}) {
+                j += 1
+                skip
+            }
+        }
+        out.push(c)
+        j += 1
+    }
+    String.from_bytes_lossy(out)
+}
+
+// The comparison key of a signature: no whitespace outside strings and no
+// comma just before `)`, `]` or `}`, so line wrapping never reads as drift.
+core_fn_sig_key: fn(text: String) -> String {
+    raw: text.bytes()
+    ^tight: [U8]{}
+    ^i: 0
+    loop i < raw.len() {
+        c: raw[i]
+        if core_fn_sig_quote(c) {
+            stop: core_fn_sig_skip_string(raw, i)
+            loop k in i..<stop { tight.push(raw[k]) }
+            i = stop
+            skip
+        }
+        if !core_fn_sig_blank(c) { tight.push(c) }
+        i += 1
+    }
+    ^out: [U8]{}
+    loop (index, c) in tight {
+        if c == U8{44} && index + 1 < tight.len() {
+            next: tight[index + 1]
+            if next == U8{41} || next == U8{93} || next == U8{125} { skip }
+        }
+        out.push(c)
+    }
+    String.from_bytes_lossy(out)
+}
+
+// The name a top-level `name: fn` declaration on the line [start, end) of
+// `src` declares after optional `#Marker(...)` prefixes, as a byte range.
+core_fn_sig_decl_name: fn(src: [U8], start: Int, end: Int) -> {name_start: Int, name_end: Int}? {
+    ^i: start
+    loop i < end && src[i] == U8{35} {
+        ^j: i + 1
+        loop j < end && (core_doc_sig_ident_byte(src[j]) || src[j] == U8{46}) { j += 1 }
+        if j < end && src[j] == U8{40} {
+            ^depth: 0
+            loop j < end {
+                c: src[j]
+                if core_fn_sig_quote(c) {
+                    j = core_fn_sig_skip_string(src, j)
+                    skip
+                }
+                if c == U8{40} { depth += 1 }
+                if c == U8{41} {
+                    depth -= 1
+                    if depth == 0 {
+                        j += 1
+                        break
+                    }
+                }
+                j += 1
+            }
+        }
+        if j < end && src[j] != U8{32} && src[j] != U8{9} { return None }
+        loop j < end && (src[j] == U8{32} || src[j] == U8{9}) { j += 1 }
+        i = j
+    }
+    name_start: i
+    loop i < end && core_doc_sig_ident_byte(src[i]) { i += 1 }
+    if i == name_start { return None }
+    name_end: i
+    loop i < end && (src[i] == U8{32} || src[i] == U8{9}) { i += 1 }
+    if i >= end || src[i] != U8{58} { return None }
+    i += 1
+    loop i < end && (src[i] == U8{32} || src[i] == U8{9}) { i += 1 }
+    if i + 1 >= end || src[i] != U8{102} || src[i + 1] != U8{110} { return None }
+    if i + 2 < end && core_doc_sig_ident_byte(src[i + 2]) { return None }
+    Val({name_start: name_start, name_end: name_end})
+}
+
+// Whether the line at `start` opens with `priv ` or `priv` and a tab.
+core_fn_sig_priv_line: fn(src: [U8], start: Int, end: Int) -> Bool {
+    if start + 5 > end { return false }
+    src[start] == U8{112} && src[start + 1] == U8{114} && src[start + 2] == U8{105} && src[start + 3] == U8{118} && (src[start + 4] == U8{32} || src[start + 4] == U8{9})
+}
+
+// Every top-level public `name: fn` declaration in `source` whose name `owns`
+// holds, in source order, with its header as the listing spells it.
+core_fn_sig_declared: fn(source: String, owns: [String]) -> [CoreFnSigDecl] {
+    src: source.bytes()
+    ^decls: [CoreFnSigDecl]{}
+    ^line_start: 0
+    loop line_start < src.len() {
+        ^line_end: line_start
+        loop line_end < src.len() && src[line_end] != U8{10} { line_end += 1 }
+        if line_end > line_start && src[line_start] != U8{32} && src[line_start] != U8{9} && !core_fn_sig_priv_line(src, line_start, line_end) {
+            if core_fn_sig_decl_name(src, line_start, line_end) == .Val(found) {
+                name: core_doc_sig_slice(src, found.name_start, found.name_end)
+                if owns.contains(name) {
+                    decls.push(CoreFnSigDecl{name: name.copy(), display: core_fn_sig_display(core_fn_sig_header(src, found.name_start))})
+                }
+            }
+        }
+        line_start = line_end + 1
+    }
+    decls
+}
+
+// The Core.rows `source_module` rows that own at least one function.
+core_fn_sig_modules: fn(rows_text: String) -> [CoreFnSigModule] {
+    ^modules: [CoreFnSigModule]{}
+    loop line in rows_text.lines() {
+        trimmed: line.trim()
+        if !trimmed.starts_with("source_module ") || !trimmed.contains(" owns {{ ") { skip }
+        words: trimmed.split(" ").to_list()
+        if words.len() < 4 || words[2] != "path" { skip }
+        owned_text: trimmed.partition(" owns {{ ").tail.partition(" }}").head
+        ^owns: [String]{}
+        loop name in owned_text.split(",").to_list() {
+            owned: name.trim()
+            if owned != "" { owns.push(owned.copy()) }
+        }
+        if owns.len() > 0 {
+            modules.push(CoreFnSigModule{module_name: words[1].copy(), path: words[3].copy(), owns: owns})
+        }
+    }
+    modules
+}
+
+// The name a listing line declares: the identifier before its `:`, else "".
+core_fn_sig_entry_name: fn(line: String) -> String {
+    raw: line.bytes()
+    ^i: 0
+    loop i < raw.len() && core_doc_sig_ident_byte(raw[i]) { i += 1 }
+    if i == 0 || i >= raw.len() || raw[i] != U8{58} { return "" }
+    core_doc_sig_slice(raw, 0, i)
+}
+
+// The signature lines of the listing in `doc_text`, and its shape problems.
+core_fn_sig_doc_lines: fn(doc_text: String) -> {lines: [CoreFnSigDocLine], problems: [String]} {
+    ^lines: [CoreFnSigDocLine]{}
+    ^problems: [String]{}
+    ^inside: false
+    ^began: false
+    ^ended: false
+    ^fenced: false
+    ^module_name: ""
+    loop raw_line in doc_text.lines() {
+        trimmed: raw_line.trim()
+        if trimmed == CORE_FN_SIG_BEGIN {
+            inside = true
+            began = true
+            skip
+        }
+        if trimmed == CORE_FN_SIG_END {
+            inside = false
+            ended = true
+            skip
+        }
+        if !inside { skip }
+        if trimmed.starts_with("```") {
+            fenced = !fenced
+            skip
+        }
+        if !fenced {
+            if trimmed.starts_with("### `") && trimmed.ends_with("`") {
+                module_name = trimmed.removeprefix("### `").removesuffix("`").copy()
+            }
+            skip
+        }
+        if trimmed == "" { skip }
+        name: core_fn_sig_entry_name(trimmed.copy())
+        if name == "" || module_name == "" {
+            problems.push("core-library.md lists `{trimmed}`, which is no `name: fn` line under a module heading")
+            skip
+        }
+        lines.push(CoreFnSigDocLine{module_name: module_name.copy(), name: name.copy(), text: trimmed.copy()})
+    }
+    if !began || !ended {
+        problems.push("core-library.md has no {CORE_FN_SIG_BEGIN} ... {CORE_FN_SIG_END} listing")
+    }
+    {lines: lines, problems: problems}
+}
+
+// Every way the listing in `doc_text` differs from what `modules` own and
+// their sources declare: a missing function (with the line to add), a drifted
+// signature, a repeated or stray line, and an owned name its source does not
+// declare exactly once.
+core_fn_sig_problems: fn(doc_text: String, modules: [CoreFnSigModule]) -> [String] {
+    parsed: core_fn_sig_doc_lines(doc_text)
+    ^problems: [String]{}
+    loop problem in parsed.problems { problems.push(problem.copy()) }
+    ^listed_count: [String:Int]{}
+    ^listed_text: [String:String]{}
+    loop line in parsed.lines {
+        key: "{line.module_name}.{line.name}"
+        listed_count[key] = (listed_count.get(key) ?? 0) + 1
+        listed_text[key] = line.text.copy()
+    }
+    ^owned: [String:Int]{}
+    ^known_modules: [String:Int]{}
+    loop row in modules {
+        known_modules[row.module_name] = 1
+        source: core_doc_sig_files.read(row.path) !! panic("read {row.path}: {err}")
+        decls: core_fn_sig_declared(source, row.owns)
+        loop name in row.owns {
+            key: "{row.module_name}.{name}"
+            owned[key] = 1
+            ^hits: [String]{}
+            loop decl in decls {
+                if decl.name == name { hits.push(decl.display.copy()) }
+            }
+            if hits.len() != 1 {
+                problems.push("{row.path} declares `{name}` {hits.len()} times at top level, but Core.rows says {row.module_name} owns one")
+                skip
+            }
+            count: listed_count.get(key) ?? 0
+            if count == 0 {
+                problems.push("core-library.md lists no signature for {key}; add under ### `{row.module_name}`: {hits[0]}")
+                skip
+            }
+            if count > 1 {
+                problems.push("core-library.md lists {key} {count} times; keep one line: {hits[0]}")
+                skip
+            }
+            listed: listed_text.get(key) ?? ""
+            if core_fn_sig_key(listed) != core_fn_sig_key(hits[0]) {
+                problems.push("signature drift for {key}: core-library.md has `{listed}`, Core declares `{hits[0]}`")
+            }
+        }
+    }
+    loop line in parsed.lines {
+        if (known_modules.get(line.module_name) ?? 0) == 0 {
+            problems.push("core-library.md lists `{line.text}` under {line.module_name}, which no Core.rows source_module row owns functions for")
+            skip
+        }
+        if (owned.get("{line.module_name}.{line.name}") ?? 0) == 0 {
+            problems.push("core-library.md lists `{line.text}` under {line.module_name}, but Core.rows says {line.module_name} owns no public function {line.name}")
+        }
+    }
+    problems
+}
+
 #Test("core_declarations verifies Docs/Spec/Reference/core-library.md signatures match Core") {
     guards_enter_root()
     doc: core_doc_sig_files.read("Docs/Spec/Reference/core-library.md") !! panic("read core-library.md: {err}")
@@ -545,4 +1001,44 @@ core_doc_sig_prose_return: fn(para: String) -> String {
     drifted_problems: core_doc_sig_problems(drifted)
     assert(drifted_problems.len() > 0, "guard must reject drifted endpoint.call signature")
     assert(drifted_problems.join("\n").contains("endpoint.call"), "drift report must name endpoint.call")
+}
+
+#Test("the signature reader takes each declaration header the way Core spells it") {
+    source: "#Marker(\"a)b\") multi: fn(\n    first: Int, // the first\n    second: [String],\n) -[FS.Read]> {{count: Int}} Err! {{\n    body()\n}}\nrecord: fn() -> {{a: Int}} {{\n    {{a: 1}}\n}}\n#Import(c) bare: fn(x: Int) -> Int\nnext: fn() {{}}\npriv hidden: fn() {{}}\n    nested: fn() {{}}\nbyte: fn(sep: U8{{'('}}) -> Bool {{ true }}\n"
+    decls: core_fn_sig_declared(source, [String]{"multi", "record", "bare", "next", "hidden", "nested", "byte"})
+    names: [loop decl in decls { decl.name.copy() }]
+    assert_eq(names.join(","), "multi,record,bare,next,byte")
+    assert_eq(decls[0].display, "multi: fn(first: Int, second: [String]) -[FS.Read]> {{count: Int}} Err!")
+    assert_eq(decls[1].display, "record: fn() -> {{a: Int}}")
+    assert_eq(decls[2].display, "bare: fn(x: Int) -> Int")
+    assert_eq(decls[3].display, "next: fn()")
+    assert_eq(decls[4].display, "byte: fn(sep: U8{{'('}}) -> Bool")
+    assert_eq(core_fn_sig_key("f: fn(a: Int, ) -> X"), core_fn_sig_key("f:fn(a:Int)->X"))
+    assert(core_fn_sig_key("f: fn(a: Int) -[FS]> X") != core_fn_sig_key("f: fn(a: Int) -[FS.Read]> X"))
+}
+
+#Test("core-library.md lists every public Core function with the signature Core declares") {
+    guards_enter_root()
+    doc: core_doc_sig_files.read("Docs/Spec/Reference/core-library.md") !! panic("read core-library.md: {err}")
+    rows: core_doc_sig_files.read("Compiler/Prelude/Core.rows") !! panic("read Core.rows: {err}")
+    modules: core_fn_sig_modules(rows)
+    assert(modules.len() > 100, "expected more than 100 Core modules that own functions, read {modules.len()}")
+    assert_eq(core_fn_sig_problems(doc, modules).join("\n"), "")
+    // A dropped function is reported with the declared line to add.
+    dropped: doc.replace("contains: fn(watch_set: WatchSet, target_path: String) -> Bool\n", "")
+    assert(dropped != doc, "negative fixture must drop core.watcher.contains")
+    assert(core_fn_sig_problems(dropped, modules).join("\n").contains("lists no signature for core.watcher.contains; add under ### `core.watcher`: contains: fn(watch_set: WatchSet, target_path: String) -> Bool"))
+    // A parameter type that drifts from the declaration is reported.
+    retyped: doc.replace("contains: fn(watch_set: WatchSet, target_path: String) -> Bool\n", "contains: fn(watch_set: WatchSet, target_path: Int) -> Bool\n")
+    assert(core_fn_sig_problems(retyped, modules).join("\n").contains("signature drift for core.watcher.contains"))
+    // An effect row that drifts from the declaration is reported.
+    widened: doc.replace("open_directory: fn(path: String) -[FS.Read]> Directory IOError!\n", "open_directory: fn(path: String) -[FS]> Directory IOError!\n")
+    assert(widened != doc, "negative fixture must mutate core.files.open_directory")
+    assert(core_fn_sig_problems(widened, modules).join("\n").contains("signature drift for core.files.open_directory"))
+    // A line for a function the module does not own is reported.
+    stray: doc.replace("contains: fn(watch_set: WatchSet, target_path: String) -> Bool\n", "contains: fn(watch_set: WatchSet, target_path: String) -> Bool\ninvented: fn() -> Int\n")
+    assert(core_fn_sig_problems(stray, modules).join("\n").contains("core.watcher owns no public function invented"))
+    // Rewrapping a line is no drift.
+    wrapped: doc.replace("contains: fn(watch_set: WatchSet, target_path: String) -> Bool\n", "contains: fn( watch_set: WatchSet,  target_path: String, ) -> Bool\n")
+    assert_eq(core_fn_sig_problems(wrapped, modules).join("\n"), "")
 }

@@ -50,13 +50,13 @@ db_vfs_fd_valid: fn(fd: I64) -> Bool { fd >= I64{0} && fd <= I64{2147483647} }
     exclusive_create: DB_VFS_O_EXCL | DB_VFS_O_CREAT
     ^fd: DB_VFS_EINTR
     loop {
-        fd = host_call(I64{2}, name, native_flags | DB_VFS_O_CLOEXEC, create_mode)
+        fd = host_sys_open(name, native_flags | DB_VFS_O_CLOEXEC, create_mode)
         if (fd == DB_VFS_EINTR) { skip }
         if (fd < I64{0} || fd >= DB_VFS_MINIMUM_FD) { break }
         if (native_flags & exclusive_create == exclusive_create) {
-            ^_: host_call(I64{87}, name, I64{0}, I64{0})
+            ^_: host_sys_unlink(name)
         }
-        ^_: host_call(I64{3}, fd, I64{0}, I64{0})
+        ^_: host_sys_close(fd)
         fd = db_vfs_open_dev_null(native_mode)
         if (fd < I64{0}) { break }
     }
@@ -64,8 +64,8 @@ db_vfs_fd_valid: fn(fd: I64) -> Bool { fd >= I64{0} && fd <= I64{2147483647} }
     if (fd >= I64{0} && native_mode != I64{0}) {
         facts: jet_rt_alloc(I64{144}, I64{8})
         thread_zero(facts, I64{144})
-        if (host_call(I64{5}, fd, facts, I64{0}) == I64{0} && rt_text_word(wrapping(facts + I64{48})) == I64{0} && rt_text_word(wrapping(facts + I64{24})) & I64{511} != native_mode) {
-            ^_: host_call(I64{91}, fd, native_mode, I64{0})
+        if (host_sys_fstat(fd, facts) == I64{0} && rt_text_word(wrapping(facts + I64{48})) == I64{0} && rt_text_word(wrapping(facts + I64{24})) & I64{511} != native_mode) {
+            ^_: host_sys_fchmod(fd, native_mode)
         }
         jet_rt_free(facts, I64{144}, I64{8})
     }
@@ -80,7 +80,7 @@ db_vfs_open_dev_null: fn(mode: I64) -> I64 {
     // "/dev/nul" then "l\0", little-endian words.
     rt_text_store(name, I64{7815273878500238383})
     rt_text_store(wrapping(name + I64{8}), I64{108})
-    fd: host_call(I64{2}, name, I64{0}, mode)
+    fd: host_sys_open(name, I64{0}, mode)
     jet_rt_free(name, I64{16}, I64{8})
     fd
 }
@@ -90,7 +90,7 @@ db_vfs_open_dev_null: fn(mode: I64) -> I64 {
     native_fd: jet_int_owned_to_i64(fd)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if !db_vfs_fd_valid(native_fd) { return jet_int_owned_from_i64(I64{-9}) }
-    jet_int_owned_from_i64(host_call(I64{3}, native_fd, I64{0}, I64{0}))
+    jet_int_owned_from_i64(host_sys_close(native_fd))
 }
 
 // seekAndRead: pread64(2) of `count` bytes at `offset` into the borrowed
@@ -110,7 +110,7 @@ db_vfs_open_dev_null: fn(mode: I64) -> I64 {
     buffer: wrapping(rt_text_word(wrapping(header + DATA_SEQUENCE_DATA)) + start * RT_HOST_U8_STRIDE)
     ^total: I64{0}
     loop total < wanted {
-        got: host_call4(I64{17}, native_fd, wrapping(buffer + total), wanted - total, position)
+        got: host_sys_pread64(native_fd, wrapping(buffer + total), wanted - total, position)
         if (got == DB_VFS_EINTR) { skip }
         if (got < I64{0}) { return jet_int_owned_from_i64(got) }
         if (got == I64{0}) { break }
@@ -137,7 +137,7 @@ db_vfs_open_dev_null: fn(mode: I64) -> I64 {
     source: wrapping(data_value + start * RT_HOST_U8_STRIDE)
     ^total: I64{0}
     loop total < wanted {
-        put: host_call4(I64{18}, native_fd, wrapping(source + total), wanted - total, position)
+        put: host_sys_pwrite64(native_fd, wrapping(source + total), wanted - total, position)
         if (put == DB_VFS_EINTR) { skip }
         if (put < I64{0}) { return jet_int_owned_from_i64(put) }
         if (put == I64{0}) { break }
@@ -153,7 +153,7 @@ db_vfs_open_dev_null: fn(mode: I64) -> I64 {
     native_fd: jet_int_owned_to_i64(fd)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if !db_vfs_fd_valid(native_fd) { return jet_int_owned_from_i64(I64{-9}) }
-    jet_int_owned_from_i64(host_call(I64{74}, native_fd, I64{0}, I64{0}))
+    jet_int_owned_from_i64(host_sys_fsync(native_fd))
 }
 
 // robust_ftruncate: ftruncate(2), retried after EINTR.
@@ -164,7 +164,7 @@ db_vfs_open_dev_null: fn(mode: I64) -> I64 {
     if !db_vfs_fd_valid(native_fd) { return jet_int_owned_from_i64(I64{-9}) }
     if (native_size < I64{0}) { return jet_int_owned_from_i64(DB_VFS_EINVAL) }
     ^status: DB_VFS_EINTR
-    loop status == DB_VFS_EINTR { status = host_call(I64{77}, native_fd, native_size, I64{0}) }
+    loop status == DB_VFS_EINTR { status = host_sys_ftruncate(native_fd, native_size) }
     jet_int_owned_from_i64(status)
 }
 
@@ -175,7 +175,7 @@ db_vfs_open_dev_null: fn(mode: I64) -> I64 {
     if !db_vfs_fd_valid(native_fd) { return jet_int_owned_from_i64(I64{-9}) }
     facts: jet_rt_alloc(I64{144}, I64{8})
     thread_zero(facts, I64{144})
-    status: host_call(I64{5}, native_fd, facts, I64{0})
+    status: host_sys_fstat(native_fd, facts)
     size: if (status < I64{0}) { status } else { rt_text_word(wrapping(facts + I64{48})) }
     jet_rt_free(facts, I64{144}, I64{8})
     jet_int_owned_from_i64(size)
@@ -189,7 +189,7 @@ db_vfs_path_fact: fn(path: I64, call: I64, offset: I64, mask: I64) -> I64 {
     name: fd_c_fs_path(path)
     facts: jet_rt_alloc(I64{144}, I64{8})
     thread_zero(facts, I64{144})
-    status: host_call(call, name, facts, I64{0})
+    status: if (call == I64{6}) { host_sys_lstat(name, facts) } else { host_sys_stat(name, facts) }
     fd_c_fs_path_drop(name)
     fact: if (status < I64{0}) { status } else { rt_text_word(wrapping(facts + offset)) & mask }
     jet_rt_free(facts, I64{144}, I64{8})
@@ -221,14 +221,14 @@ db_vfs_path_fact: fn(path: I64, call: I64, offset: I64, mask: I64) -> I64 {
     native_fd: jet_int_owned_to_i64(fd)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if !db_vfs_fd_valid(native_fd) { return jet_int_owned_from_i64(I64{-9}) }
-    if (host_call(I64{107}, I64{0}, I64{0}, I64{0}) != I64{0}) {
+    if (host_sys_geteuid() != I64{0}) {
         return jet_int_owned_from_i64(I64{0})
     }
     owner: db_vfs_path_fact(path, I64{4}, I64{28}, I64{-1})
     if (owner < I64{0}) { return jet_int_owned_from_i64(owner) }
     uid: owner & I64{4294967295}
     gid: (owner /% I64{4294967296}) & I64{4294967295}
-    jet_int_owned_from_i64(host_call(I64{93}, native_fd, uid, gid))
+    jet_int_owned_from_i64(host_sys_fchown(native_fd, uid, gid))
 }
 
 // findInodeInfo: fstat(2)'s st_ino of the open file, or the negated code.
@@ -238,7 +238,7 @@ db_vfs_path_fact: fn(path: I64, call: I64, offset: I64, mask: I64) -> I64 {
     if !db_vfs_fd_valid(native_fd) { return jet_int_owned_from_i64(I64{-9}) }
     facts: jet_rt_alloc(I64{144}, I64{8})
     thread_zero(facts, I64{144})
-    status: host_call(I64{5}, native_fd, facts, I64{0})
+    status: host_sys_fstat(native_fd, facts)
     inode: if (status < I64{0}) { status } else { rt_text_word(wrapping(facts + I64{8})) }
     jet_rt_free(facts, I64{144}, I64{8})
     jet_int_owned_from_i64(inode)
@@ -264,7 +264,7 @@ db_vfs_path_fact: fn(path: I64, call: I64, offset: I64, mask: I64) -> I64 {
     rt_text_store(lock, native_kind)
     rt_text_store(wrapping(lock + I64{8}), native_start)
     rt_text_store(wrapping(lock + I64{16}), native_len)
-    status: host_call(I64{72}, native_fd, native_command, lock)
+    status: host_sys_fcntl(native_fd, native_command, lock)
     found: rt_text_word(lock) & I64{65535}
     jet_rt_free(lock, I64{32}, I64{8})
     if (status < I64{0}) { return jet_int_owned_from_i64(status) }
@@ -280,7 +280,7 @@ db_vfs_path_fact: fn(path: I64, call: I64, offset: I64, mask: I64) -> I64 {
         return jet_int_owned_from_i64(DB_VFS_EINVAL)
     }
     name: fd_c_fs_path(path)
-    status: host_call(I64{87}, name, I64{0}, I64{0})
+    status: host_sys_unlink(name)
     fd_c_fs_path_drop(name)
     jet_int_owned_from_i64(status)
 }
@@ -293,7 +293,7 @@ db_vfs_path_fact: fn(path: I64, call: I64, offset: I64, mask: I64) -> I64 {
         return jet_int_owned_from_i64(DB_VFS_EINVAL)
     }
     name: fd_c_fs_path(path)
-    status: host_call(I64{21}, name, native_mode, I64{0})
+    status: host_sys_access(name, native_mode)
     fd_c_fs_path_drop(name)
     jet_int_owned_from_i64(status)
 }
@@ -306,7 +306,7 @@ db_vfs_path_fact: fn(path: I64, call: I64, offset: I64, mask: I64) -> I64 {
     name: fd_c_fs_path(path)
     facts: jet_rt_alloc(I64{144}, I64{8})
     thread_zero(facts, I64{144})
-    status: host_call(I64{4}, name, facts, I64{0})
+    status: host_sys_stat(name, facts)
     fd_c_fs_path_drop(name)
     kind: rt_text_word(wrapping(facts + I64{24})) & I64{61440}
     size: rt_text_word(wrapping(facts + I64{48}))
@@ -324,7 +324,7 @@ db_vfs_path_fact: fn(path: I64, call: I64, offset: I64, mask: I64) -> I64 {
     ^got: DB_VFS_EINVAL
     if !walk_has_nul(rt_text_data(path), rt_text_len(path)) {
         name: fd_c_fs_path(path)
-        got = host_call(I64{89}, name, buffer, I64{4097})
+        got = host_sys_readlink(name, buffer, I64{4097})
         fd_c_fs_path_drop(name)
     }
     length: if (got < I64{0} || got > I64{4096}) { I64{0} } else { got }
@@ -341,7 +341,7 @@ db_vfs_path_fact: fn(path: I64, call: I64, offset: I64, mask: I64) -> I64 {
         return
     }
     buffer: jet_rt_alloc(I64{4097}, I64{1})
-    got: host_call(I64{79}, buffer, I64{4097}, I64{0})
+    got: host_sys_getcwd(buffer, I64{4097})
     length: if (got <= I64{0}) { I64{0} } else { got - I64{1} }
     rt_text_lossy_into(out, buffer, length)
     jet_rt_free(buffer, I64{4097}, I64{1})
@@ -356,7 +356,7 @@ db_vfs_path_fact: fn(path: I64, call: I64, offset: I64, mask: I64) -> I64 {
     request: jet_rt_alloc(I64{16}, I64{8})
     rt_text_store(request, span /% I64{1000000})
     rt_text_store(wrapping(request + I64{8}), (span %% I64{1000000}) * I64{1000})
-    ^_: host_call(I64{35}, request, I64{0}, I64{0})
+    ^_: host_sys_nanosleep(request, I64{0})
     jet_rt_free(request, I64{16}, I64{8})
     jet_int_owned_from_i64(span)
 }
@@ -369,7 +369,7 @@ db_vfs_path_fact: fn(path: I64, call: I64, offset: I64, mask: I64) -> I64 {
     buffer: rt_text_word(wrapping(header + DATA_SEQUENCE_DATA))
     ^total: I64{0}
     loop total < length {
-        got: host_call(I64{318}, wrapping(buffer + total), length - total, I64{0})
+        got: host_sys_getrandom(wrapping(buffer + total), length - total, I64{0})
         if (got == DB_VFS_EINTR) { skip }
         if (got < I64{0}) { return jet_int_owned_from_i64(got) }
         total += got
@@ -382,7 +382,7 @@ db_vfs_path_fact: fn(path: I64, call: I64, offset: I64, mask: I64) -> I64 {
 #Export(c) jet_db_vfs_now_ms: fn() -> I64 {
     clock: jet_rt_alloc(I64{16}, I64{8})
     thread_zero(clock, I64{16})
-    ^_: host_call(I64{228}, I64{0}, clock, I64{0})
+    ^_: host_sys_clock_gettime(I64{0}, clock)
     ms: rt_text_word(clock) * I64{1000} + rt_text_word(wrapping(clock + I64{8})) /% I64{1000000}
     jet_rt_free(clock, I64{16}, I64{8})
     jet_int_owned_from_i64(ms)

@@ -55,7 +55,7 @@ jet_driver_gate_query: fn(request: JetDriverCompileRequest) -> JetDriverGateQuer
     load: jet_driver_load_with_names(request)!
     source: jet_driver_source_query_loaded(load, request)
     if !source.complete {
-        return JetDriverGateQueryResult{source: source.copy(), ledger: GateLedger{}, diagnostics: source.diagnostics, complete: false}
+        return JetDriverGateQueryResult{source: source.copy(), ledger: GateLedger{}, diagnostics: source.diagnostics.copy(), complete: false}
     }
     ^modules: [SemaGateModule]{}
     ^programs: [Program]{}
@@ -63,10 +63,10 @@ jet_driver_gate_query: fn(request: JetDriverCompileRequest) -> JetDriverGateQuer
     loop (index, module_row) in source.modules {
         if jet_driver_unit_is_core(load.source_units[load.modules[index].source_unit_index]) { skip }
         if index == source.entry_module_index { entry_index = modules.len() }
-        ^row: SemaGateModule{source: module_row.path, program: module_row.program}
+        ^row: SemaGateModule{source: module_row.path.copy(), program: module_row.program.copy()}
         jet_driver_gate_module_policy(^row, request, load.packages, module_row.package_identity, module_row.physical_path)
         modules.push(row)
-        programs.push(module_row.program)
+        programs.push(module_row.program.copy())
     }
     names: source.names ?? panic("completed load lost its canonical name facts")
     ^td: [InternerDelta]{}
@@ -74,16 +74,16 @@ jet_driver_gate_query: fn(request: JetDriverCompileRequest) -> JetDriverGateQuer
     loop diagnostic in sema_gate_policy_diagnostics(ledger, modules, entry_index) {
         ledger.diagnostic_rows.push(diagnostic)
     }
-    ^diagnostics: source.diagnostics
+    ^diagnostics: source.diagnostics.copy()
     loop entry in ledger.diagnostic_rows {
-        ^path: entry.source
+        ^path: entry.source.copy()
         loop module_row in source.modules {
             if module_row.path == entry.source {
-                path = module_row.physical_path
+                path = module_row.physical_path.copy()
                 break
             }
         }
-        diagnostics.push(diagnostic_with_source_path(entry.diagnostic, path, 0))
+        diagnostics.push(diagnostic_with_source_path(entry.diagnostic.copy(), path, 0))
     }
     gate_ledger_sort(^ledger)
     JetDriverGateQueryResult{source: source, ledger: ledger, diagnostics: diagnostics.copy(), complete: !jet_driver_has_errors(diagnostics)}
@@ -172,11 +172,11 @@ jet_driver_unsafe_check: fn(request: JetDriverCompileRequest, load: ^JetDriverLo
         compiler_transfer_rows<AppliedRuleApplication>(^load.modules[owners[position]].program.rule_facts, ^modules[position].program.rule_facts)
     }
     loop entry in inspection.diagnostics {
-        source_path: if name_column_get(unit_paths, unit_rows, entry.source) == .Val(row) { unit_sources[row].copy() } else { entry.source }
-        load.diagnostics.push(diagnostic_with_source_path(entry.diagnostic, source_path, 0))
+        source_path: if name_column_get(unit_paths, unit_rows, entry.source) == .Val(row) { unit_sources[row].copy() } else { entry.source.copy() }
+        load.diagnostics.push(diagnostic_with_source_path(entry.diagnostic.copy(), source_path, 0))
     }
     loop entry in refusals {
-        source_path: if name_column_get(unit_paths, unit_rows, entry.source) == .Val(row) { unit_sources[row].copy() } else { entry.source }
-        load.diagnostics.push(diagnostic_with_source_path(entry.diagnostic, source_path, 0))
+        source_path: if name_column_get(unit_paths, unit_rows, entry.source) == .Val(row) { unit_sources[row].copy() } else { entry.source.copy() }
+        load.diagnostics.push(diagnostic_with_source_path(entry.diagnostic.copy(), source_path, 0))
     }
 }

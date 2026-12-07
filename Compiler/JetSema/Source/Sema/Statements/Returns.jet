@@ -590,10 +590,10 @@ sema_stmt_check_returned_value: fn(type_delta: ^[InternerDelta], tables: ASTTabl
             ok_view: ast_over_expr_ok(tables, check.tables_own, value)
             ok_value: ok_view.value
             ok_checked: sema_stmt_check_ok_view_payload(^type_delta, tables, ok_value, return_type, program, environment, ^check)
-            if ok_checked.handled { return ok_checked.value }
+            if ok_checked.handled { return ok_checked.value.copy() }
         } else if ast_over_expr_kind(tables, check.tables_own, value) == .Call && ast_over_expr_call(tables, check.tables_own, value).call.name == NAME_OK && ast_over_expr_call(tables, check.tables_own, value).call.args.len() == 1 {
             ok_checked: sema_stmt_check_ok_view_payload(^type_delta, tables, ast_over_expr_call(tables, check.tables_own, value).call.args[0].expr, return_type, program, environment, ^check)
-            if ok_checked.handled { return ok_checked.value }
+            if ok_checked.handled { return ok_checked.value.copy() }
         }
     }
     diagnostics_before: check.diagnostics.len()
@@ -664,7 +664,7 @@ sema_stmt_record_returned_value_views: fn(type_delta: ^[InternerDelta], tables: 
     ^recorded_ty: checked.ty
     if types_view(program.registration_graph.interner, type_delta, checked.ty) == .Result(ok_ty, _) && (sema_stmt_return_success_is_view(program.registration_graph.interner, type_delta, return_type) || sema_stmt_view_access(program.registration_graph.interner, type_delta, ok_ty) != None) {
         if sema_stmt_result_carrier(program.registration_graph.interner.names, tables, check.tables_own, value, check.scopes, check.context) == .Val(ok_carrier) && !ok_carrier.failure {
-            recorded_value = ok_carrier.value
+            recorded_value = ok_carrier.value.copy()
             recorded_ty = ok_ty
         } else if checked.kind == .Ok(_) || ast_over_expr_kind(tables, check.tables_own, value) == .Place || one_value_window {
             recorded_ty = ok_ty
@@ -764,6 +764,36 @@ sema_stmt_denied_err_failure: fn(type_delta: ^[InternerDelta], tables: ASTTables
     sema_failure_conversion_leaf(program.registration_graph.interner, type_delta, probed.ty)
 }
 
+// A closure that infers its failure route takes it from a returned
+// `Err(payload)` as from a propagated failure (sema_failure_parent_error):
+// the payload's type, or the default `Err` for a message, becomes the
+// closure's inferred failure when it has none yet. A payload whose type
+// needs a contract (`Err(.Empty)`) leaves the route as it was.
+sema_stmt_return_err_infers_failure: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: ExprNode, return_type: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    if !check.context.failure_inference || check.context.inferred_failure_carrier != None || check.scopes.failure_carrier != None { return }
+    if !type_is_none(return_type) || check.context.callback_return_open || check.context.callback_return_closed { return }
+    kind: ast_over_expr_kind(tables, check.tables_own, value)
+    ^payload: ExprNode?{None}
+    if {
+        kind == .Err -> { payload = Val(ast_over_expr_err(tables, check.tables_own, value).value) }
+        kind == .Call -> {
+            call: ast_over_expr_call(tables, check.tables_own, value).call
+            if call.name != NAME_ERR || call.args.len() != 1 || call.args[0].label != None { return }
+            if sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, call.name)) == .Val(index) {
+                if !sema_scope_binding_is_compiler_builtin(check.scopes.bindings[index], "Err") { return }
+            }
+            payload = Val(call.args[0].expr)
+        }
+        else -> return
+    }
+    found: payload ?? return
+    ^probe_diagnostics: [Diagnostic]{}
+    probed: sema_probe_expression(^type_delta, tables, found, type_none(), program, environment, ^check, ^probe_diagnostics) ?? return
+    if type_is_none(probed.ty) || sema_has_error_since(probe_diagnostics, 0) { return }
+    error: if sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, probed.ty) == TYPE_ID_STRING { types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Err"}) } else { probed.ty.copy() }
+    check.context.inferred_failure_carrier = Val(TFailureCarrier.Result{success: TYPE_ID_UNIT, error: error})
+}
+
 // Whether the returned `checked` is a write borrow of a place, bare or as the
 // payload of the success rail: the one-value window a `^map[key]` name turns
 // into where a `ViewMut` is expected (sema_expr_check_ident).
@@ -809,7 +839,7 @@ sema_stmt_check_open_callback_return: fn(type_delta: ^[InternerDelta], tables: A
         }
         return Val(checked)
     }
-    check.context.callback_return_row = checked.ty
+    check.context.callback_return_row = checked.ty.copy()
     Val(checked)
 }
 
@@ -988,7 +1018,7 @@ sema_stmt_return_call_widening: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     if !sema_expr_is_numeric(program.registration_graph.interner, type_delta, success) || !sema_stmt_return_call_shape(tables, check.tables_own, value) { return type_none() }
     ^probe_diagnostics: [Diagnostic]{}
     probe: sema_probe_expression(^type_delta, tables, value, type_none(), program, environment, ^check, ^probe_diagnostics) ?? return type_none()
-    ^own: probe.ty
+    ^own: probe.ty.copy()
     unwrapped: sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, probe.ty)
     if types_view(program.registration_graph.interner, type_delta, unwrapped) == .Result(ok, _) { own = ok }
     if !sema_expr_is_numeric(program.registration_graph.interner, type_delta, own) || type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, own), types_syntax(program.registration_graph.interner, type_delta, success)) { return type_none() }

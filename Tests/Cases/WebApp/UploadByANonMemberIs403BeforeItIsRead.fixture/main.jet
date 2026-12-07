@@ -118,11 +118,12 @@ Crew: struct {
 // and sends none of it, as the first line of its answer, read within five
 // seconds.
 announced: fn(addr: String, session: String) -> String {
-    stream: net.tcp_connect(addr) !! return "no connection: {err}"
+    ^stream: net.tcp_connect(addr) !! return "no connection: {err}"
     crlf: "\r\n"
     head: "POST /api/attach?args=%5B1%5D&name=plan.pdf HTTP/1.1{crlf}Host: {addr}{crlf}Authorization: Bearer {session}{crlf}Content-Length: 100000{crlf}Connection: close{crlf}{crlf}"
     stream.write_bytes(head.bytes()) !! return "no request: {err}"
-    answer: stream.read_bytes(8192, deadline: time.duration_ms(5000)) !! return "no answer: {err}"
+    ^answer: [U8]{}
+    #Deadline(time.duration_ms(5000)) { answer = stream.read_bytes(8192) !! return "no answer: {err}" }
     text: String.from_bytes(answer) !! return "an answer that is not text"
     text.partition("\r\n").head
 }
@@ -130,7 +131,7 @@ announced: fn(addr: String, session: String) -> String {
 // POSTs `body` to `attach` for task 1 as the file `name` under `session`,
 // as the status and body it is answered with.
 attached: fn(addr: String, session: String, name: String, body: String) -> String HTTPError! {
-    fields: http.headers_set(http.headers(), "authorization", "Bearer {session}")
+    fields: http.headers_set(http.headers(), "authorization", http.HeaderValue.parse("Bearer {session}")!)
     answer: http.send_request(http.request_with(.Post, "http://{addr}/api/attach?args=%5B1%5D&name={name}", fields, http.body_text(body)))!
     Ok("{answer.status} {answer.text()!}")
 }

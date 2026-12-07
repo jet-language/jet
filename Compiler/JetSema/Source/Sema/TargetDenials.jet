@@ -5,14 +5,35 @@
 // effect enters the program's own code, a use in its body or its call into
 // Core; a call into another program function reports there instead. On a
 // machine with no OS, each Core operation the program's own code uses is
-// validated against the machine's declared services, and a service it lacks
-// is E3311 where the code first uses it.
+// validated against the machine's declared services and runtime layers: a
+// service it lacks is E3311, and an operation of the hosted layer E3310, where
+// the code first uses it; a volatile access at a literal address is held to
+// the machine's MMIO facts (E3313).
 use jet_foundation.[
     symbol_is_local,
     symbol_table_key,
+    body_node_index,
+    BodyTree,
+    ByteSize,
     Diagnostic,
+    MMIOAccess,
     Span,
+    TEffectFacts,
+    TLocal,
+    TUnsafeGate,
     TargetMachineError,
+    TargetUnsafeGate,
+    TypeID,
+    TYPE_ID_CHAR,
+    TYPE_ID_FLOAT,
+    TYPE_ID_FLOAT32,
+    TYPE_ID_I16,
+    TYPE_ID_I32,
+    TYPE_ID_I64,
+    TYPE_ID_INT,
+    TYPE_ID_U16,
+    TYPE_ID_U32,
+    TYPE_ID_U64,
     authority_own_process_leaf,
     core_path_parts,
     foundation_byte_text,
@@ -22,6 +43,9 @@ use jet_foundation.[
     jet_target_machine_use_from_core_apis,
     jet_target_machine_validate,
     jet_target_allocator_provides_heap,
+    jet_target_hosted_effects,
+    jet_target_max_runtime_layer,
+    jet_target_validate_mmio,
     module_is_core,
     name_column,
     name_column_get,
@@ -182,6 +206,137 @@ sema_target_no_os_reach_check: fn(modules: [SemaGraphModuleResult], graph: SemaR
     }
 }
 
+// On a machine with no OS, each volatile read or write outside Core whose
+// pointer is a literal address (`mem.Ptr<T>.from_addr(0x…)`, as written or
+// through an immutable binding of one) is an MMIO access the
+// machine's facts must allow (jet_target_validate_mmio): inside one declared
+// MMIO region, under an `#Unsafe` gate with a reason. Each failure is E3313
+// at the access. An address computed at run time is not judged here.
+sema_target_mmio_check: fn(modules: [SemaGraphModuleResult], graph: SemaRegistrationGraph, diagnostics: ^[Diagnostic]) {
+    machine: graph.target_machine
+    if !machine.no_os {
+        return
+    }
+    // The keys of Core's volatile operations, found by the roles they fill.
+    ^volatile_keys: [String]{}
+    loop module_row in modules {
+        if !module_is_core(module_row.module_identity) { skip }
+        loop function in module_row.functions {
+            if function.role == "InlineVolatileRead" || function.role == "InlineVolatileWrite" {
+                volatile_keys.push(function.key.copy())
+            }
+        }
+    }
+    if volatile_keys.len() == 0 {
+        return
+    }
+    // Each function once: a key two module results hold is judged at its first.
+    ^judged: name_table()
+    loop module_row in modules {
+        if module_is_core(module_row.module_identity) { skip }
+        ^found: [Diagnostic]{}
+        loop function in module_row.functions {
+            if name_find(judged, function.key) != None { skip }
+            ^_: name_intern(^judged, function.key)
+            loop node in function.tree.nodes {
+                if node.kind == .Call(callee, _, args) {
+                    if args.len() == 0 { skip }
+                    if !volatile_keys.contains(symbol_table_key(graph.symbols, graph.decls.rows[callee.row].symbol)) { skip }
+                    pointer: sema_target_mmio_pointer(function.tree, args[0].value) ?? skip
+                    ^usage: jet_target_machine_use_default()
+                    usage.mmio = [MMIOAccess]{MMIOAccess{address: pointer.address, size: ByteSize{bytes: sema_target_mmio_bytes(pointer.element)}, unsafe_gate: sema_target_mmio_gate(function.tree, function.unsafe_gate, node.span)}}
+                    ^errors: [TargetMachineError]{}
+                    jet_target_validate_mmio(machine, usage, ^errors)
+                    loop error in errors {
+                        ^diagnostic: jet_target_machine_error_diagnostic(machine, error)
+                        diagnostic.span = Val(node.span)
+                        found.push(diagnostic)
+                    }
+                }
+            }
+        }
+        if found.len() == 0 { skip }
+        registration: sema_registration_module_index(graph, module_row.module_identity) ?? skip
+        sema_attach_diagnostic_source_locations(^found, 0, graph.modules[registration].source_segments)
+        loop diagnostic in found { diagnostics.push(diagnostic) }
+    }
+}
+
+// A literal MMIO address and the type a volatile access moves there.
+SemaTargetMMIOPointer: struct {
+    address: Int,
+    element: TypeID,
+}
+
+// The literal address node `id` points at (sema_target_mmio_check): a
+// `Ptr<T>.from_addr` of an integer literal, as written, copied or borrowed,
+// or read through an immutable binding of one; None for any other pointer.
+sema_target_mmio_pointer: fn(tree: BodyTree, id: Int) -> SemaTargetMMIOPointer? {
+    kind: tree.nodes[body_node_index(tree, id)].kind
+    if kind == .PtrFromAddr(address, element) {
+        if tree.nodes[body_node_index(tree, address)].kind == .IntLit(value, _) {
+            return Val(SemaTargetMMIOPointer{address: value, element: element})
+        }
+        return None
+    }
+    if kind == .Clone(value, _) { return sema_target_mmio_pointer(tree, value) }
+    if kind == .ExplicitCopy(value) { return sema_target_mmio_pointer(tree, value) }
+    if kind == .Move(value) { return sema_target_mmio_pointer(tree, value) }
+    if kind == .Borrow(place, _) { return sema_target_mmio_pointer(tree, place) }
+    if kind == .Local(local) {
+        loop statement in tree.stmts {
+            if statement == .Let(bound, _, init, _) {
+                if !sema_target_same_local(bound, local) { skip }
+                if bound.mutable { return None }
+                return sema_target_mmio_pointer(tree, init)
+            }
+        }
+    }
+    None
+}
+
+// Whether two checked locals name one binding: by symbol when both have
+// one, else by name and binding span.
+sema_target_same_local: fn(left: TLocal, right: TLocal) -> Bool {
+    if left.symbol_id == .Val(left_symbol) {
+        if right.symbol_id == .Val(right_symbol) { return left_symbol == right_symbol }
+    }
+    left.name == right.name && left.span == right.span
+}
+
+// The `#Unsafe` gate an access at `span` runs under: the innermost
+// `#Unsafe` block around it, else the function's own gate.
+sema_target_mmio_gate: fn(tree: BodyTree, function_gate: TUnsafeGate?, span: Span) -> TargetUnsafeGate? {
+    ^innermost: -1
+    ^reason: ""
+    loop statement in tree.stmts {
+        if statement == .UnsafeBlock(gate, _, block) {
+            if block.start <= span.start && span.end <= block.end && block.start > innermost {
+                innermost = block.start
+                reason = gate.reason.copy()
+            }
+        }
+    }
+    if innermost >= 0 {
+        return Val(TargetUnsafeGate{reason: reason})
+    }
+    if function_gate == .Val(gate) {
+        return Val(TargetUnsafeGate{reason: gate.reason.copy()})
+    }
+    None
+}
+
+// The bytes one volatile access of `element` covers: a scalar's width. A
+// type of no fixed scalar width is judged at its first byte.
+sema_target_mmio_bytes: fn(element: TypeID) -> Int {
+    if {
+        element == TYPE_ID_INT || element == TYPE_ID_FLOAT || element == TYPE_ID_I64 || element == TYPE_ID_U64 -> 8
+        element == TYPE_ID_I32 || element == TYPE_ID_U32 || element == TYPE_ID_FLOAT32 || element == TYPE_ID_CHAR -> 4
+        element == TYPE_ID_I16 || element == TYPE_ID_U16 -> 2
+        else -> 1
+    }
+}
+
 // The row of `rows` (sema_target_no_os_reach_check) of the function whose
 // key is `key`, by its id in `keys`; None for a key no function has.
 sema_target_position: fn(keys: NameTable, key: String) -> Int? {
@@ -293,13 +448,27 @@ sema_target_denied_diagnostic: fn(function: String, denied: String, target: Stri
 // `typed_head`) needs no service, and `#Live`'s terminal (a row naming only
 // `core.term`) is refused at the block (E3301). A module no machine without
 // an OS can serve is refused at each call instead (E3301,
-// sema_call_core_no_os_hint), the validator's runtime-layer rows are those
-// E3301 reports and its allocator rows the heap proof's E3303
-// (sema_effect_check_heap_free), so only its capability rows are reported
-// here.
-sema_target_capability_check: fn(graph: SemaRegistrationGraph, core_usage: SemaCoreUsageResult, diagnostics: ^[Diagnostic]) -> Bool {
+// sema_call_core_no_os_hint), and the validator's allocator rows are the heap
+// proof's E3303 (sema_effect_check_heap_free), which refuses the alloc layer
+// where code allocates. Of its runtime-layer rows, an operation of any other
+// module whose solved row uses an effect only an OS serves
+// (jet_target_hosted_effects) is the hosted layer: E3310 at its first site.
+sema_target_capability_check: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleResult], core_usage: SemaCoreUsageResult, diagnostics: ^[Diagnostic]) -> Bool {
     machine: graph.target_machine
     if !machine.no_os { return true }
+    available: jet_target_max_runtime_layer(machine)
+    hosted: jet_target_hosted_effects()
+    // Each Core operation once, by its `module.name` path: its row of
+    // `operations`. Row 0 stands for id 0, the empty path.
+    ^operation_paths: name_table()
+    ^operations: [SemaTargetSlot]{SemaTargetSlot{module_index: -1, row: -1}}
+    loop module_index in 0..<modules.len() {
+        loop (row, function) in modules[module_index].functions {
+            if !module_is_core(function.module_identity) { skip }
+            if name_index(name_intern(^operation_paths, "{function.module_name}.{function.name}")) < operations.len() { skip }
+            operations.push(SemaTargetSlot{module_index: module_index, row: row})
+        }
+    }
     // The profile's own gaps hold for every program; only what a use adds is
     // the program's.
     declared: jet_target_machine_validate(machine, jet_target_machine_use_default())
@@ -310,7 +479,7 @@ sema_target_capability_check: fn(graph: SemaRegistrationGraph, core_usage: SemaC
         ^reported: [TargetMachineError]{}
         loop site in module_usage.usage_spans {
             parts: core_path_parts(site.usage)
-            member_head: if parts.member.split_once(".") == .Val(cut) { cut.before } else { parts.member }
+            member_head: if parts.member.split_once(".") == .Val(cut) { cut.before } else { parts.member.copy() }
             if member_head == "" || member_head == "__type__" || member_head == "typed_head" { skip }
             if sema_call_core_no_os_hint(parts.module_name) != None { skip }
             loop error in jet_target_machine_validate(machine, jet_target_machine_use_from_core_apis([String]{site.usage.copy()})) {
@@ -321,6 +490,14 @@ sema_target_capability_check: fn(graph: SemaRegistrationGraph, core_usage: SemaC
                 diagnostic.span = Val(site.span)
                 found.push(diagnostic)
             }
+            position: sema_target_position(operation_paths, site.usage) ?? skip
+            if !sema_target_uses_hosted(modules[operations[position].module_index].functions[operations[position].row].effects, hosted) { skip }
+            layer_error: TargetMachineError.CoreAPIUnavailable{api: site.usage.copy(), required: .Std, available: available}
+            if reported.contains(layer_error) { skip }
+            ^layer_diagnostic: jet_target_machine_error_diagnostic(machine, layer_error)
+            reported.push(layer_error)
+            layer_diagnostic.span = Val(site.span)
+            found.push(layer_diagnostic)
         }
         if found.len() == 0 { skip }
         complete = false
@@ -329,4 +506,16 @@ sema_target_capability_check: fn(graph: SemaRegistrationGraph, core_usage: SemaC
         loop diagnostic in found { diagnostics.push(diagnostic) }
     }
     complete
+}
+
+// Whether an operation's effects use one only an OS serves: its solved row,
+// and its declared row where Core is sealed and nothing is solved.
+sema_target_uses_hosted: fn(effects: TEffectFacts, hosted: [String]) -> Bool {
+    loop effect_name in effects.solved {
+        if sema_target_denied_by_index(effect_name, hosted) != None { return true }
+    }
+    loop effect_name in effects.direct {
+        if sema_target_denied_by_index(effect_name, hosted) != None { return true }
+    }
+    false
 }

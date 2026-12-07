@@ -1,0 +1,147 @@
+// The `api` lint group's ratchet over Core and Jetpack. Each library source
+// file may earn at most as many of the group's findings (L2401, L2402 and
+// L2403, the rules of Compiler/JetFoundation/Source/Policy/APILints.jet that
+// `jet lint --api` reports) as its ledger row names, and a file with no row
+// earns none. The guard parses each file as the compiler reads it and judges
+// each public function and each public method of a type the file declares.
+// An entry file (one with `run: fn`) and a dedicated test file have no
+// outside callers, so the guard does not judge them, as the lint does not.
+// Once a file's count drops, its ceiling drops to match, so the count only
+// shrinks.
+use {
+    jet_foundation.[Func, NAME_RUN, ParseResult, Program, api_lint_findings, name_empty]
+    jet_parser.[parse_generated_source]
+    corpus_manifest.[guards_enter_root]
+    api_lints_files: core.files
+}
+
+API_LINTS_ROOTS: [String]{"Core", "Jetpack"}
+
+API_LINTS_LEDGER: "Tests/Guards/APILints/ceilings.tsv"
+
+// Whether `path` names a dedicated test file, as the checker reads it: under
+// a `Tests/` or `tests/` folder, or named `test.jet`, `*_test.jet`,
+// `*_tests.jet`, `*.test.jet`, `*Test.jet` or `*Tests.jet`.
+api_lints_test_path: fn(path: String) -> Bool {
+    if path.contains("/Tests/") || path.contains("/tests/") { return true }
+    path.ends_with("/test.jet") || path.ends_with("_test.jet") || path.ends_with("_tests.jet") || path.ends_with(".test.jet") || path.ends_with("Test.jet") || path.ends_with("Tests.jet")
+}
+
+// Whether the file at `path`, parsed as `program`, has no outside callers:
+// an entry file (its `run: fn` written, or top-level statements), or a
+// dedicated test file holding `#Test` items.
+api_lints_exempt: fn(path: String, program: Program) -> Bool {
+    if !program.script_body.is_empty() { return true }
+    ^has_tests: false
+    loop item in program.items {
+        if item == .Func(function) && function.name == NAME_RUN { return true }
+        if item == .Test(_) { has_tests = true }
+    }
+    has_tests && api_lints_test_path(path)
+}
+
+// The public methods of one type.
+api_lints_methods: fn(parsed: ParseResult, methods: [Func]) -> Int {
+    ^count: 0
+    loop method in methods {
+        if method.is_pub { count += api_lint_findings(parsed.program.tables, parsed.program.tables, parsed.program.items, method) }
+    }
+    count
+}
+
+// The group's findings in `source`, the text of the file at `path`.
+api_lints_count: fn(path: String, source: String) -> Int {
+    parsed: parse_generated_source(source.bytes())
+    if api_lints_exempt(path, parsed.program) { return 0 }
+    ^count: 0
+    loop item in parsed.program.items {
+        if item == .Func(function) && function.is_pub {
+            count += api_lint_findings(parsed.program.tables, parsed.program.tables, parsed.program.items, function)
+        }
+        if item == .Struct(value) { count += api_lints_methods(parsed, value.methods) }
+        if item == .Enum(value) { count += api_lints_methods(parsed, value.methods) }
+        if item == .Impl(value) && value.trait_name == name_empty() { count += api_lints_methods(parsed, value.methods) }
+    }
+    count
+}
+
+api_lints_scan: fn(path: String, counts: ^[String:Int]) {
+    kind: api_lints_files.stat(path) !! return
+    if kind.is_symlink { return }
+    if kind.is_dir {
+        loop child in (api_lints_files.list_dir(path) !! panic("list {path}: {err}")) {
+            if child.name.starts_with(".") || child.name == "target" || child.name == "build" || child.name == "node_modules" {
+                skip
+            }
+            api_lints_scan("{path}/{child.name}", ^counts)
+        }
+        return
+    }
+    if !path.ends_with(".jet") { return }
+    found: api_lints_count(path, api_lints_files.read(path) !! panic("read {path}: {err}"))
+    if found > 0 { counts[path] = found }
+}
+
+// Every file whose count differs from its ceiling, and every ledger row
+// that is malformed, repeated or names a file without findings.
+api_lints_problems: fn(counts: [String:Int], ledger: String) -> [String] {
+    ^problems: [String]{}
+    ^ceilings: [String:Int]{}
+    loop line in ledger.lines() {
+        if line == "" || line.starts_with("#") { skip }
+        row: line.split("\t").to_list()
+        ceiling: if row.len() == 2 { Int.parse(row[1]) !! -1 } else { -1 }
+        if ceiling < 0 {
+            problems.push("malformed ledger row `{line}`: write the path, a tab and the ceiling")
+            skip
+        }
+        if ceilings.get(row[0]) != None {
+            problems.push("{row[0]}: the ledger names it twice")
+            skip
+        }
+        ceilings[row[0]] = ceiling
+    }
+    loop (path, found) in counts {
+        ceiling: ceilings.get(path) ?? 0
+        if found > ceiling {
+            problems.push("{path}: {found} API review findings over its ceiling of {ceiling}; run `jet lint --api {path}` and follow each fix")
+        }
+        if found < ceiling {
+            problems.push("{path}: {found} API review findings under its ceiling of {ceiling}; lower the ceiling to {found}")
+        }
+    }
+    loop (path, ceiling) in ceilings {
+        if counts.get(path) == None && ceiling > 0 {
+            problems.push("{path}: no API review findings left; delete its ledger row")
+        }
+        if ceiling == 0 { problems.push("{path}: a zero ceiling is no row; delete it") }
+    }
+    problems.sort()
+    problems
+}
+
+// The ledger that matches `counts`, one sorted row per file.
+api_lints_ledger: fn(counts: [String:Int]) -> String {
+    ^rows: [loop (path, found) in counts { "{path}\t{found}" }]
+    rows.sort()
+    rows.join("\n")
+}
+
+#Test("api_lints: no Core or Jetpack file earns more API review findings than its ledger ceiling, and every ceiling matches its file") {
+    guards_enter_root()
+    ^counts: [String:Int]{}
+    loop root in API_LINTS_ROOTS {
+        assert(api_lints_files.is_dir(root), "the API lint root {root} must exist")
+        api_lints_scan(root, ^counts)
+    }
+    ledger: api_lints_files.read(API_LINTS_LEDGER) !! panic("read {API_LINTS_LEDGER}: {err}")
+    problems: api_lints_problems(counts, ledger)
+    assert(problems.is_empty(), "{problems.join("\n")}\n\nThe ledger these files match:\n{api_lints_ledger(counts)}")
+}
+
+#Test("api_lints: each rule counts on a planted library, and an entry file is not judged") {
+    planted: "send: fn(host: String, port: Int, path: String, body: String, retries: Int) -> Int {{ port }}\nencode: fn(data: String) -> String {{ encode_alphabet(data, \"+/\", true) }}\npriv encode_alphabet: fn(data: String, alphabet: String, padding: Bool) -> String {{ data }}\ntoggle: fn(on: Bool, *, quiet: Bool) -> Int {{ 0 }}\nencode_url: fn(data: String, *, alphabet: String{{\"-_\"}}) -> String {{ encode(data) }}\nquiet: fn(host: String, port: Int, path: String, body: String, *, retries: Int) -> Int {{ port }}\n"
+    assert_eq(api_lints_count("Planted/planted.jet", planted), 3)
+    assert_eq(api_lints_count("Planted/run.jet", "{planted}run: fn() {{}}\n"), 0)
+    assert_eq(api_lints_problems([String:Int]{"Planted/planted.jet": 3}, "Planted/planted.jet\t4\n"), [String]{"Planted/planted.jet: 3 API review findings under its ceiling of 4; lower the ceiling to 3"})
+}

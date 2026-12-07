@@ -11,11 +11,11 @@
 // $JET_SCRATCH_ROOT. `small` gives four slots capped at LANES_MEM (1G..8G,
 // default 3G); `heavy` gives two slots capped at GB (at most 12). A busy lane
 // waits for the first free slot. Slots are exclusive file locks, so the lock
-// dies with its holder. Every job runs without core dumps. With a systemd
-// user session (systemd-run on PATH and the user manager running) it runs in
-// its own user scope in jetwork.slice with MemoryMax set to the cap and no
-// swap, which caps its whole process tree. Without one it runs directly, each
-// of its processes' address space capped at the cap; the verdict is the same.
+// dies with its holder. Every job runs without core dumps, in a memory scope
+// of its own (a cgroup v2 scope, ProcessSpec.memory_scope) capped at the cap
+// with no swap, which caps its whole process tree. Where this user has no
+// cgroup v2 scope it runs directly, each of its processes' address space
+// capped at the cap; the verdict is the same.
 //
 // `guard` protects the orchestrator from a global OOM: every 2 s, below 7 GiB
 // of available memory it kills the largest-RSS compiler, build or test job
@@ -85,10 +85,6 @@ run_in_lane: fn(lane: Lane, argv: [String]) -[Env, Exec, FS, IO, Time, Time.Wait
         files.append_all(path, "") !! return lane_error(lane, "cannot open slot {path}: {err:Debug}")
     }
     sys.set_core_file_limit(Val(0), None) !! ()
-    // Failed transient scopes linger and collide with reused PIDs ("already loaded").
-    if user_scopes() {
-        process.cmd([String]{"systemctl", "--user", "reset-failed"}).run().drop("clearing failed scopes is best effort")
-    }
     loop {
         loop path in lane.slots {
             held: if files.try_lock(path) == { .Val(held) -> held, .None -> skip, .Err(_) -> skip }
@@ -96,17 +92,6 @@ run_in_lane: fn(lane: Lane, argv: [String]) -[Env, Exec, FS, IO, Time, Time.Wait
         }
         time.sleep(time.duration_ms(lane.wait_ms))
     }
-}
-
-// Is a memory-capped systemd user scope available: systemd-run on PATH and
-// the user manager's runtime directory present?
-user_scopes: fn() -[Env, FS]> Bool {
-    runtime: process.env_nonempty("XDG_RUNTIME_DIR") ?? ""
-    if runtime == "" || !files.exists("{runtime}/systemd") { return false }
-    loop dir in (process.env_nonempty("PATH") ?? "").split(":") {
-        if dir != "" && files.exists("{dir}/systemd-run") { return true }
-    }
-    false
 }
 
 // A lane cap (`6G`, `512M`) in bytes, or None when it is not one of those.
@@ -122,25 +107,24 @@ cap_bytes: fn(memory: String) -> Int? {
 
 // The lane's slot lock `_slot` stays held until the job ends.
 run_job: fn(lane: Lane, argv: [String], _slot: FileLock) -[Env, Exec, FS, Time, Time.Wait, IO]> Int {
-    ^scoped: [String]{}
-    scopes: user_scopes()
-    if scopes {
-        unit: "jw-{lane.name}-{sys.pid()}-{time.unix_ns()}"
-        scoped.extend([String]{"systemd-run", "--user", "--slice=jetwork.slice", "--scope", "-q", "--expand-environment=no", "--unit={unit}", "-p", "MemoryMax={lane.memory}", "-p", "MemorySwapMax=0"})
-    }
-    loop arg in argv { scoped.push(arg.copy()) }
-    ^spec: process.cmd(scoped).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit)
-    if !scopes {
-        if cap_bytes(lane.memory) == .Val(bytes) { spec = spec.memory_limit(bytes) }
-    }
+    bytes: cap_bytes(lane.memory) ?? return refuse("{lane.name}: the cap {lane.memory} is not a size such as 6G or 512M", 64)
+    ^spec: process.cmd(argv).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit)
     if lane.timeout_s == .Val(seconds) { spec = spec.timeout(time.duration_seconds(seconds)) }
     loop pair in lane.env { spec = spec.env(pair.name, pair.value) }
-    results: process.run_all([ProcessSpec]{spec}, 1) !! return refuse("{lane.name}: {argv[0]} could not start: {err:Debug}", 127)
-    if results[0] == {
-        .Ok(receipt) -> job_code(receipt)
+    if run_capped(lane, argv[0], spec.copy().memory_scope(bytes)) == .Val(code) { return code }
+    // No cgroup v2 scope for this user here: each process's address space
+    // takes the cap.
+    run_capped(lane, argv[0], spec.memory_limit(bytes)) ?? refuse("{lane.name}: {argv[0]} could not start: this host supports neither cap", 127)
+}
+
+// The job's exit code, or None when this host cannot cap it this way.
+run_capped: fn(lane: Lane, program: String, spec: ProcessSpec) -[Env, Exec, FS, Time, Time.Wait, IO]> Int? {
+    if spec.run() == {
+        .Ok(receipt) -> Val(job_code(receipt))
         .Err(error) -> if error == {
-            .ResourceLimit(_) -> refuse("{lane.name}: {argv[0]} stopped at its {lane.memory} cap: {error}", 125)
-            .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .AlreadyExists(_) | .Unsupported(_) -> refuse("{lane.name}: {argv[0]} could not start: {error}", 127)
+            .Unsupported(_) -> None
+            .ResourceLimit(_) -> Val(refuse("{lane.name}: {program} stopped at its {lane.memory} cap: {error}", 125))
+            .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .AlreadyExists(_) -> Val(refuse("{lane.name}: {program} could not start: {error}", 127))
         }
     }
 }
@@ -225,10 +209,11 @@ Victim: struct {
 // A compiler, build or test job the guard may stop: the process name, or a
 // cargo test binary (`deps/jet-<hash>`) anywhere in its command line.
 eligible: fn(comm: String, cmdline: String) -> Bool {
-    if comm == "jetc0" || comm == "jetc1" || comm == "rustc" || comm == "cargo" || comm == "jet" {
-        return true
+    if comm == {
+        "jetc0" | "jetc1" | "rustc" | "cargo" | "jet" -> return true
+        "ld" | "cc" | "lld" | "perf" -> return true
+        else -> {}
     }
-    if comm == "ld" || comm == "cc" || comm == "lld" || comm == "perf" { return true }
     if comm.starts_with("jet-") && comm.len() > 4 && lower_alnum_dash(comm[4..<comm.len()]) {
         return true
     }

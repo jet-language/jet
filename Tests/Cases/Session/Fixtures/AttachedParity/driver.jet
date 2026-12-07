@@ -1,0 +1,172 @@
+// Attached `jet build` equals a fresh build for every corpus program across
+// success, error and ICE: the same exit code, the same binary bytes, and the
+// same stdout and stderr (plain and `--json`) once observation fields
+// (elapsed times, durations, RSS, timestamps) are masked.
+use {
+    files: core.files
+    process: core.process
+    sys: core.sys
+    time: core.time
+}
+
+// A private scratch workspace and runtime directory for one driver.
+scratch: fn(tag: String) -> {root: String, ws: String, xdg: String} {
+    root: "{sys.temp_dir()}/jet-session-{tag}-{sys.getpid()}"
+    files.remove_all(root).drop("clear the prior scratch")
+    ws: "{root}/ws"
+    xdg: "{root}/xdg"
+    files.create_dir_all(ws) !! panic("create the workspace: {err}")
+    files.create_dir_all(xdg) !! panic("create the runtime directory: {err}")
+    files.set_mode(xdg, 0o700) !! panic("make the runtime directory private: {err}")
+    files.write("{ws}/package.jet", "name: \"session_{tag}\"\nversion: \"0.1.0\"\n") !! panic("write package.jet: {err}")
+    {root: root, ws: ws, xdg: xdg}
+}
+
+// `jet <args>` in the workspace, with its private runtime directory.
+jet_in: fn(jet: String, ws: String, xdg: String, args: [String]) -> ProcessSpec {
+    ^argv: [String]{jet}
+    loop arg in args { argv.push("{arg}") }
+    process.cmd(argv).cwd(ws).env("XDG_RUNTIME_DIR", xdg).env("NO_COLOR", "1").stdout(.Capture).stderr(.Capture)
+}
+
+// Start `jet self lsp --serve` and wait for its descriptor.
+start_owner: fn(jet: String, ws: String, xdg: String) -> ProcessChild {
+    owner: process.cmd([String]{jet, "self", "lsp", "--serve"}).cwd(ws).env("XDG_RUNTIME_DIR", xdg).env("NO_COLOR", "1").stdin(.Stream).stdout(.Capture).stderr(.Capture).spawn() !! panic("spawn jet self lsp --serve: {err}")
+    loop _ in 0..<400 {
+        if files.exists("{ws}/.jet/session") { return owner }
+        time.sleep(50ms)
+    }
+    panic("jet self lsp --serve did not publish .jet/session")
+}
+
+// Close the owner's stdin (its LSP stream) and wait for it to leave.
+stop_owner: fn(owner: ProcessChild) {
+    owner.stdin.close()
+    owner.wait().drop("wait for the owner to close")
+}
+
+OBSERVATION_KEYS: [String]{"elapsed_ms", "duration_ms", "wall_ms", "total_ms", "timestamp", "started_at", "peak_rss_bytes", "rss_bytes", "pid"}
+
+// The byte length of the JSON string or number at the start of `bytes`.
+value_end: fn(bytes: [U8]) -> Int {
+    ^end: 0
+    if bytes.len() > 0 && bytes[0] == (U8{34}) {
+        end = 1
+        loop end < bytes.len() && bytes[end] != (U8{34}) { end += 1 }
+        if end < bytes.len() { end += 1 }
+        return end
+    }
+    loop end < bytes.len() && ((bytes[end] >= (U8{48}) && bytes[end] <= (U8{57})) || bytes[end] == (U8{46}) || bytes[end] == (U8{45})) { end += 1 }
+    end
+}
+
+// `text` with the value of every observation field masked.
+mask_field: fn(text: String, key: String) -> String {
+    marker: "\"{key}\":"
+    ^out: ""
+    ^rest: "{text}"
+    loop {
+        if rest.split_once(marker) == {
+            .Val(parts) -> {
+                out = "{out}{parts.before}{marker}0"
+                tail: parts.after
+                end: value_end(tail.bytes())
+                rest = tail.slice(end..<tail.len())
+            }
+            None -> break
+        }
+    }
+    "{out}{rest}"
+}
+
+masked: fn(text: String) -> String {
+    ^out: "{text}"
+    loop key in OBSERVATION_KEYS { out = mask_field(out, key) }
+    out
+}
+
+Outcome: struct {
+    code: Int,
+    out: String,
+    err: String,
+    bin: [U8]?,
+}
+
+build_once: fn(jet: String, ws: String, xdg: String, program: String, json: Bool, ice: Bool, session: String) -> Outcome {
+    bin_path: "{ws}/.jet/build/{program}"
+    files.remove(bin_path).drop("no artifact from an earlier build")
+    ^args: [String]{"build", "{program}.jet", "--session", session}
+    if json { args.push("--json") }
+    ^spec: jet_in(jet, ws, xdg, args)
+    if ice { spec = spec.env("JET_ICE_SELF_TEST", "1") }
+    receipt: spec.run() !! panic("jet build {program}: {err}")
+    bin: if files.exists(bin_path) { [U8]?{Val(files.read_bytes(bin_path) !! panic("read {bin_path}: {err}"))} } else { [U8]?{None} }
+    Outcome{code: receipt.code, out: receipt.output, err: receipt.errors, bin: bin}
+}
+
+run: fn() {
+    jet: sys.get("JET_BIN") ?? "jet"
+    dirs: scratch("parity")
+    ws: dirs.ws
+    xdg: dirs.xdg
+    sources: [{name: String, text: String}]{
+        {name: "ok_hello", text: "run: fn() {{\n    print(\"hello-parity\")\n}}\n"},
+        {name: "ok_loop", text: "Point: struct {{\n    x: Int,\n    y: Int,\n}}\n\nrun: fn() {{\n    ^total: 0\n    loop i in 0..<10 {{ total += i }}\n    p: Point{{x: total, y: 2}}\n    print(\"sum:{{p.x}} y:{{p.y}}\")\n}}\n"},
+        {name: "helper", text: "value: fn() -> Int {{ 40 }}\n"},
+        {name: "ok_import", text: "use \"helper\"\n\nrun: fn() {{\n    print(helper.value() + 2)\n}}\n"},
+        {name: "err_type", text: "run: fn() {{\n    print(missing_symbol_parity)\n}}\n"},
+        {name: "err_parse", text: "run: fn( {{\n"},
+    }
+    loop source in sources {
+        files.write("{ws}/{source.name}.jet", source.text) !! panic("write {source.name}.jet: {err}")
+    }
+    // Every corpus program, plain and `--json`; the ICE rows force an internal error.
+    cells: [{program: String, json: Bool, ice: Bool, success: Bool}]{
+        {program: "ok_hello", json: false, ice: false, success: true},
+        {program: "ok_hello", json: true, ice: false, success: true},
+        {program: "ok_loop", json: false, ice: false, success: true},
+        {program: "ok_loop", json: true, ice: false, success: true},
+        {program: "ok_import", json: false, ice: false, success: true},
+        {program: "ok_import", json: true, ice: false, success: true},
+        {program: "err_type", json: false, ice: false, success: false},
+        {program: "err_type", json: true, ice: false, success: false},
+        {program: "err_parse", json: false, ice: false, success: false},
+        {program: "err_parse", json: true, ice: false, success: false},
+        {program: "ok_hello", json: false, ice: true, success: false},
+        {program: "ok_import", json: true, ice: true, success: false},
+    }
+    ^fresh: [Outcome]{}
+    loop cell in cells {
+        fresh.push(build_once(jet, ws, xdg, cell.program, cell.json, cell.ice, "off"))
+    }
+    owner: start_owner(jet, ws, xdg)
+    ^successes: 0
+    ^errors: 0
+    ^ices: 0
+    loop (index, cell) in cells {
+        before: fresh[index]
+        attached: build_once(jet, ws, xdg, cell.program, cell.json, cell.ice, "required")
+        label: "{cell.program} json={cell.json} ice={cell.ice}"
+        assert(attached.code == before.code, "{label}: attached exit {attached.code} != fresh exit {before.code}: {attached.err}")
+        assert(masked(attached.out) == masked(before.out), "{label}: stdout differs\nfresh: {before.out}\nattached: {attached.out}")
+        assert(masked(attached.err) == masked(before.err), "{label}: stderr differs\nfresh: {before.err}\nattached: {attached.err}")
+        assert(attached.bin == before.bin, "{label}: the attached binary's bytes differ from the fresh build's")
+        if {
+            cell.ice -> {
+                assert(before.code == 101, "{label}: the ICE row exits 101, got {before.code}")
+                ices += 1
+            }
+            cell.success -> {
+                assert(before.code == 0 && before.bin != None, "{label}: the success row builds a binary: {before.err}")
+                successes += 1
+            }
+            else -> {
+                assert(before.code != 0 && before.bin == None, "{label}: the error row fails without a binary")
+                errors += 1
+            }
+        }
+    }
+    stop_owner(owner)
+    files.remove_all(dirs.root).drop("remove the scratch")
+    print("attached-equals-fresh success={successes} error={errors} ice={ices}")
+}

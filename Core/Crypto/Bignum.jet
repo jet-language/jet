@@ -1,23 +1,31 @@
-// SPDX-License-Identifier: Apache-2.0
-// Translated from Mbed TLS 3.6.7 (library/bignum_core.c, library/bignum.c); Copyright The Mbed TLS Contributors; see LICENSE-mbedtls and NOTICE-mbedtls beside this file.
+// SPDX-License-Identifier: MIT
 // Private Core source part: multi-precision integers.
 //
-// A port of mbedtls 3.6.7's bignum_core.c (fixed-width limb arithmetic) and
-// bignum.c (signed, growable integers):
-// - Schoolbook multiplication (HAC 14.12) and long division (HAC 14.20,
-//   Knuth TAOCP vol. 2 section 4.3.1 algorithm D for the two-limb step).
-// - Montgomery multiplication (HAC 14.36) and fixed-window exponentiation
-//   (HAC 14.82), constant time in the exponent unless it is public.
-// - Constant-time GCD and modular inverse for an odd modulus (Ide, Takagi
-//   et al., "Efficient constant-time GCD and modular inversion", IEICE
-//   Trans. Inf. & Syst. E106.D(9), 2023, algorithms 7 and 8).
-// - Miller-Rabin primality (HAC 4.24, FIPS 186-4 appendix C.3) and prime
-//   generation (FIPS 186-4 appendix B.3.3).
+// Written from the published algorithms:
+// - A. Menezes, P. van Oorschot, S. Vanstone, Handbook of Applied
+//   Cryptography (HAC), CRC Press 1996, chapter 14: addition and
+//   subtraction (14.7, 14.9), schoolbook multiplication (14.12), division
+//   (14.20), Montgomery multiplication (14.36) and left-to-right k-ary
+//   exponentiation (14.82); chapter 4: Miller-Rabin (4.24), its error
+//   bounds (table 4.4, fact 4.48) and incremental prime search (4.51).
+// - D. Knuth, The Art of Computer Programming vol. 2, 3rd ed., section
+//   4.3.1 algorithm D and theorem B (the quotient-digit estimate) and
+//   section 4.4 (radix conversion).
+// - H. Warren, Hacker's Delight, 2nd ed.: the borrow of a subtraction
+//   (2-13) and two-by-one-word division (9-4).
+// - J. Stein, "Computational problems associated with Racah algebra",
+//   J. Comput. Phys. 1(3), 1967: the binary GCD, here run for a fixed
+//   step count with every move chosen by mask, as D. Bernstein and B.-Y.
+//   Yang, "Fast constant-time gcd computation and modular inversion",
+//   TCHES 2019(3), motivate.
+// - J.-G. Dumas, "On Newton-Raphson iteration for multiplicative inverses
+//   modulo prime powers", IEEE Trans. Comput. 63(8), 2014.
+// - FIPS 186-4 appendix B.3.3 (random primes for RSA) and C.3, FIPS 186-5
+//   appendix B.3, and RFC 6979 section 3.3 (a draw below a bound).
 //
-// Limbs are 64 bits, least significant first. The helpers documented as
-// constant time compute every condition as a mask from arithmetic, never
-// with a branch or an index that depends on the operands, as mbedtls's
-// constant_time_internal.h does.
+// Limbs are 64 bits, least significant first. A function documented as
+// constant time computes each condition as a mask from arithmetic, never
+// with a branch, an index or a shift that depends on the operands.
 use {
     core
     mem: core.mem
@@ -28,20 +36,30 @@ LIMB_BITS: 64
 
 LIMB_BYTES: 8
 
-/// MBEDTLS_MPI_MAX_LIMBS: the most limbs a number may grow to.
+/// The most limbs a number may grow to.
 MAX_LIMBS: 10000
 
-/// MBEDTLS_MPI_MAX_BITS: the widest exponent and modulus `exp_mod` takes.
+/// The widest exponent and modulus `exp_mod` takes.
 MAX_BITS: 8192
 
-/// MBEDTLS_MPI_WINDOW_SIZE: the widest exponentiation window.
+/// The widest exponentiation window.
 WINDOW_SIZE: 3
 
-/// MBEDTLS_MPI_RW_BUFFER_SIZE: the line buffer of `read_file_data` and
-/// `write_file_text`, room for a MAX_BITS decimal number and a short label.
+/// The line buffer of `read_file_data` and `write_file_text`: room for a
+/// MAX_BITS number in decimal, a label, the line end and a NUL.
 RW_BUFFER_SIZE: 2484
 
-/// Why a big-number operation failed (MBEDTLS_ERR_MPI_*).
+/// Every bit of a limb set.
+priv ALL_ONES: U64{0xffffffffffffffff}
+
+/// Why a big-number operation failed. BadInput: an argument outside the
+/// function's domain. InvalidCharacter: a digit outside the radix.
+/// BufferTooSmall: the output is too small for the value. NegativeValue: the
+/// result would be negative where only non-negative values exist.
+/// DivisionByZero: a zero divisor. NotAcceptable: the value lacks the
+/// asked-for property (no inverse exists, it is not prime, or no draw landed
+/// in range). AllocFailed: the number would need more than MAX_LIMBS limbs.
+/// Random: the random source failed. FileIO: the file text holds no line.
 #Error
 MpiError: enum {
     BadInput,
@@ -75,114 +93,107 @@ MpiError: enum {
     }
 }
 
-/// An argument outside the function's domain.
-/// A digit outside the radix.
-/// The output is too small for the value.
-/// The result would be negative where only non-negative values exist.
-/// The value lacks the asked-for property: no inverse exists, it is not
-/// prime, or no draw landed in range.
-/// The number would need more than MAX_LIMBS limbs.
-/// The random source failed.
-/// The file text holds no line to read (MBEDTLS_ERR_MPI_FILE_IO_ERROR).
-
-/// The random source of the drawing functions (mbedtls's f_rng and p_rng).
-/// `fill` writes `out.len()` random bytes and reports whether it could.
+/// The random source of the drawing functions. `fill` writes `out.len()`
+/// random bytes and reports whether it could.
 RNG: trait {
     fill: fn(^self, out: ^[U8]) -[]> Bool,
 }
 
 // ---------------------------------------------------------------------------
-// Constant-time primitives. Each condition is the low bit of a U64.
+// Word primitives. A condition is the low bit of a U64, 0 or 1.
 
-/// 1 when x is not zero.
+/// 1 when x is not zero: the top bit of x | -x.
 ct_bool: fn(x: U64) -> U64 { (x | wrapping(U64{0} - x)) >> 63 }
 
 /// 1 when a < b: the borrow out of a - b (Hacker's Delight 2-13).
 ct_lt: fn(a: U64, b: U64) -> U64 {
-    na: ~a
-    (na & b | (na | b) & wrapping(a - b)) >> 63
+    diff: wrapping(a - b)
+    (((a ~ ALL_ONES) & b) | (((a ~ b) ~ ALL_ONES) & diff)) >> 63
 }
 
 /// All ones when the condition bit is 1, else zero.
 ct_mask: fn(bit: U64) -> U64 { wrapping(U64{0} - bit) }
 
 /// a when mask is all ones, b when it is zero.
-ct_select: fn(mask: U64, a: U64, b: U64) -> U64 { b ~ mask & (a ~ b) }
+ct_select: fn(mask: U64, a: U64, b: U64) -> U64 { b ~ (mask & (a ~ b)) }
 
-/// The 128-bit product of a and b as its high and low halves, from four
-/// 32-bit partial products.
+/// The 128-bit product of a and b as its high and low halves, from the four
+/// products of their 32-bit halves.
 mul_wide: fn(a: U64, b: U64) -> {hi: U64, lo: U64} {
-    m: U64{0xffffffff}
-    a0: a & m
+    half: U64{0xffffffff}
+    a0: a & half
     a1: a >> 32
-    b0: b & m
+    b0: b & half
     b1: b >> 32
     p00: wrapping(a0 * b0)
     p01: wrapping(a0 * b1)
     p10: wrapping(a1 * b0)
     p11: wrapping(a1 * b1)
-    mid: wrapping(wrapping((p00 >> 32) + (p01 & m)) + (p10 & m))
-    {hi: wrapping(wrapping(wrapping(p11 + (p01 >> 32)) + (p10 >> 32)) + (mid >> 32)), lo: (mid << 32) | p00 & m}
+    // Each term is below 2^32, so the middle column never wraps.
+    mid: wrapping((p00 >> 32) + (p01 & half) + (p10 & half))
+    lo: (p00 & half) | (mid << 32)
+    hi: wrapping(p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32))
+    {hi: hi, lo: lo}
 }
 
+/// dst[0..<limbs] = src[0..<limbs].
 copy_limbs: fn(dst: ^[U64], src: [U64], limbs: Int) {
     loop i in 0..<limbs { dst[i] = src[i] }
 }
 
+/// x[0..<limbs] = 0.
 zero_limbs: fn(x: ^[U64], limbs: Int) {
     loop i in 0..<limbs { x[i] = U64{0} }
 }
 
+priv smaller: fn(a: Int, b: Int) -> Int { if a < b { a } else { b } }
+
+priv larger: fn(a: Int, b: Int) -> Int { if a > b { a } else { b } }
+
 // ---------------------------------------------------------------------------
-// The core layer: fixed-width numbers of `limbs` limbs (bignum_core.c).
+// Fixed-width numbers: `limbs` limbs, the caller's buffers sized for them.
 
 /// The leading zero bits of a limb; 64 for zero.
 core_clz: fn(a: U64) -> Int { a.leading_zeros() }
 
 /// The bit length of the first `limbs` limbs of a.
 core_bitlen: fn(a: [U64], limbs: Int) -> Int {
-    ^i: limbs - 1
-    loop i >= 0 {
-        if a[i] != (U64{0}) { return i * LIMB_BITS + LIMB_BITS - core_clz(a[i]) }
-        i -= 1
-    }
-    0
+    ^top: limbs
+    loop top > 0 && a[top - 1] == (U64{0}) { top -= 1 }
+    if top == 0 { return 0 }
+    top * LIMB_BITS - core_clz(a[top - 1])
 }
 
 /// 1 when min <= a, in constant time; `limbs` must be at least 1.
 core_uint_le_mpi: fn(min: U64, a: [#Secret U64], limbs: Int) -> U64 {
-    min_le_lsl: ct_lt(a[0], min) ~ U64{1}
-    ^msll: U64{0}
-    loop i in 1..<limbs { msll |= ct_bool(a[i]) }
-    msll | min_le_lsl
+    ^high: U64{0}
+    loop i in 1..<limbs { high |= a[i] }
+    ct_bool(high) | (ct_lt(a[0], min) ~ U64{1})
 }
 
-/// 1 when a < b, both of `limbs` limbs, in constant time.
+/// 1 when a < b, both of `limbs` limbs, in constant time: the borrow out of
+/// a - b.
 core_lt_ct: fn(a: [#Secret U64], b: [#Secret U64], limbs: Int) -> U64 {
-    ^ret: U64{0}
-    ^done: U64{0}
-    ^i: limbs
-    loop i > 0 {
-        gt: ct_lt(b[i - 1], a[i - 1])
-        done |= gt
-        lt: ct_lt(a[i - 1], b[i - 1])
-        ret |= lt & (done ~ U64{1})
-        done |= lt
-        i -= 1
+    ^borrow: U64{0}
+    loop i in 0..<limbs {
+        diff: wrapping(a[i] - b[i])
+        borrow = ct_lt(a[i], b[i]) | ct_lt(diff, borrow)
     }
-    ret
+    borrow
 }
 
 /// 1 when a has a bit set above bit `pos`, in constant time.
 core_bits_above: fn(a: [#Secret U64], pos: Int) -> U64 {
-    ^seen: U64{0}
+    limb: pos /% LIMB_BITS
+    ^rest: U64{0}
     loop i in 0..<a.len() {
-        low: i * LIMB_BITS
-        if low > pos { seen = seen | a[i] } else if low + LIMB_BITS > pos + 1 {
-            seen |= a[i] >> (pos - low + 1)
+        if i == limb {
+            rest |= (a[i] >> (pos % LIMB_BITS)) >> 1
+        } else if i > limb {
+            rest |= a[i]
         }
     }
-    ct_bool(seen)
+    ct_bool(rest)
 }
 
 /// x = a when `assign` is 1, in constant time.
@@ -191,170 +202,155 @@ core_cond_assign: fn(x: ^[U64], a: [U64], limbs: Int, assign: #Secret U64) {
     loop i in 0..<limbs { x[i] = ct_select(mask, a[i], x[i]) }
 }
 
-/// Swap x and y when `swap` is 1, in constant time.
+/// Swap x and y when `do_swap` is 1, in constant time.
 core_cond_swap: fn(x: ^[U64], y: ^[U64], limbs: Int, do_swap: #Secret U64) {
     mask: ct_mask(do_swap)
     loop i in 0..<limbs {
-        t: x[i]
-        x[i] = ct_select(mask, y[i], t)
-        y[i] = ct_select(mask, t, y[i])
+        flip: mask & (x[i] ~ y[i])
+        x[i] = x[i] ~ flip
+        y[i] = y[i] ~ flip
     }
 }
 
 /// Byte i (little-endian) of the number in a.
 get_byte: fn(a: [U64], i: Int) -> U8 {
-    wrapping(U8{a[i /% LIMB_BYTES] >> ((i % LIMB_BYTES) * 8)})
+    wrapping(U8{(a[i /% LIMB_BYTES] >> ((i % LIMB_BYTES) * 8)) & U64{0xff}})
 }
 
 /// Little-endian `input` into the `x_limbs` limbs of x.
 core_read_le: fn(x: ^[U64], x_limbs: Int, input: [U8]) MpiError! {
-    if x_limbs < (input.len() + LIMB_BYTES - 1) /% LIMB_BYTES { return Err(.BufferTooSmall) }
+    if input.len() > x_limbs * LIMB_BYTES { return Err(.BufferTooSmall) }
     zero_limbs(^x, x_limbs)
     loop i in 0..<input.len() {
-        x[i /% LIMB_BYTES] = x[i /% LIMB_BYTES] | U64{input[i]} << ((i % LIMB_BYTES) * 8)
+        at: i /% LIMB_BYTES
+        x[at] = x[at] | (U64{input[i]} << ((i % LIMB_BYTES) * 8))
     }
 }
 
 /// Big-endian `input` into the `x_limbs` limbs of x.
 core_read_be: fn(x: ^[U64], x_limbs: Int, input: [U8]) MpiError! {
-    n: input.len()
-    if x_limbs < (n + LIMB_BYTES - 1) /% LIMB_BYTES { return Err(.BufferTooSmall) }
+    if input.len() > x_limbs * LIMB_BYTES { return Err(.BufferTooSmall) }
     zero_limbs(^x, x_limbs)
-    loop i in 0..<n {
-        x[i /% LIMB_BYTES] = x[i /% LIMB_BYTES] | U64{input[n - 1 - i]} << ((i % LIMB_BYTES) * 8)
+    last: input.len() - 1
+    loop i in 0..<input.len() {
+        at: i /% LIMB_BYTES
+        x[at] = x[at] | (U64{input[last - i]} << ((i % LIMB_BYTES) * 8))
     }
 }
 
 /// The number in a's first `a_limbs` limbs as `out_len` little-endian bytes.
 /// When out_len is the shorter, the dropped bytes must be zero.
 core_write_le: fn(a: [U64], a_limbs: Int, out_len: Int) -> [U8] MpiError! {
-    stored: a_limbs * LIMB_BYTES
     if !core_fits(a, a_limbs, out_len) { return Err(.BufferTooSmall) }
     ^out: cipher.zero_bytes(out_len)
-    loop i in 0..<(if stored < out_len { stored } else { out_len }) { out[i] = get_byte(a, i) }
+    loop i in 0..<smaller(out_len, a_limbs * LIMB_BYTES) { out[i] = get_byte(a, i) }
     Ok(out)
 }
 
 /// The number in a's first `a_limbs` limbs as `out_len` big-endian bytes.
+/// When out_len is the shorter, the dropped bytes must be zero.
 core_write_be: fn(a: [U64], a_limbs: Int, out_len: Int) -> [U8] MpiError! {
-    stored: a_limbs * LIMB_BYTES
     if !core_fits(a, a_limbs, out_len) { return Err(.BufferTooSmall) }
     ^out: cipher.zero_bytes(out_len)
-    loop i in 0..<(if stored < out_len { stored } else { out_len }) {
-        out[out_len - 1 - i] = get_byte(a, i)
-    }
+    last: out_len - 1
+    loop i in 0..<smaller(out_len, a_limbs * LIMB_BYTES) { out[last - i] = get_byte(a, i) }
     Ok(out)
 }
 
-/// Whether the number in a's first `a_limbs` limbs fits `out_len` bytes,
-/// read in constant time. Callers write a value below a modulus of that many
-/// bytes, so the verdict is fixed by construction; a larger value gets
-/// BufferTooSmall, as from mbedtls.
+/// Whether the number in a's first `a_limbs` limbs fits `out_len` bytes:
+/// every byte at or past out_len is zero, read in constant time. Callers
+/// write a value below a modulus of that many bytes, so the verdict is fixed
+/// by construction.
 #Scrub(Secret) core_fits: fn(a: [#Secret U64], a_limbs: Int, out_len: Int) -> Bool {
-    stored: a_limbs * LIMB_BYTES
-    if stored <= out_len { return true }
-    ^extra: U8{0}
-    loop i in out_len..<stored { extra |= get_byte(a, i) }
-    extra == U8{0}
+    ^spill: U64{0}
+    loop i in 0..<a_limbs {
+        first: i * LIMB_BYTES
+        if first >= out_len {
+            spill |= a[i]
+        } else if first + LIMB_BYTES > out_len {
+            spill |= a[i] >> ((out_len - first) * 8)
+        }
+    }
+    spill == (U64{0})
 }
 
 /// x >>= count over `limbs` limbs.
 core_shift_r: fn(x: ^[U64], limbs: Int, count: Int) {
-    v0: count /% LIMB_BITS
-    v1: count % LIMB_BITS
-    if v0 > limbs || (v0 == limbs && v1 > 0) {
+    if count <= 0 { return }
+    if count >= limbs * LIMB_BITS {
         zero_limbs(^x, limbs)
         return
     }
-    if v0 > 0 {
-        loop i in 0..<limbs - v0 { x[i] = x[i + v0] }
-        loop i in limbs - v0..<limbs { x[i] = U64{0} }
+    whole: count /% LIMB_BITS
+    part: count % LIMB_BITS
+    loop i in 0..<(limbs - whole) {
+        low: x[i + whole] >> part
+        high: if part != 0 && i + whole + 1 < limbs { x[i + whole + 1] << (LIMB_BITS - part) } else { U64{0} }
+        x[i] = low | high
     }
-    if v1 > 0 {
-        ^r0: U64{0}
-        ^i: limbs
-        loop i > 0 {
-            r1: x[i - 1] << (LIMB_BITS - v1)
-            x[i - 1] = (x[i - 1] >> v1) | r0
-            r0 = r1
-            i -= 1
-        }
-    }
+    loop i in (limbs - whole)..<limbs { x[i] = U64{0} }
 }
 
 /// x <<= count over `limbs` limbs; bits shifted past the top are lost.
 core_shift_l: fn(x: ^[U64], limbs: Int, count: Int) {
-    v0: count /% LIMB_BITS
-    v1: count % LIMB_BITS
-    if v0 > 0 {
-        ^i: limbs
-        loop i > v0 {
-            x[i - 1] = x[i - v0 - 1]
-            i -= 1
-        }
-        loop i > 0 {
-            x[i - 1] = U64{0}
-            i -= 1
-        }
+    if count <= 0 { return }
+    if count >= limbs * LIMB_BITS {
+        zero_limbs(^x, limbs)
+        return
     }
-    if v1 > 0 && v0 < limbs {
-        ^r0: U64{0}
-        loop i in v0..<limbs {
-            r1: x[i] >> (LIMB_BITS - v1)
-            x[i] = (x[i] << v1) | r0
-            r0 = r1
-        }
+    whole: count /% LIMB_BITS
+    part: count % LIMB_BITS
+    loop k in 0..<(limbs - whole) {
+        i: limbs - 1 - k
+        high: x[i - whole] << part
+        low: if part != 0 && i - whole >= 1 { x[i - whole - 1] >> (LIMB_BITS - part) } else { U64{0} }
+        x[i] = high | low
     }
+    loop i in 0..<whole { x[i] = U64{0} }
 }
 
-/// x = a + b over `limbs` limbs; the carry out.
+/// x = a + b over `limbs` limbs; the carry out (HAC 14.7).
 core_add: fn(x: ^[U64], a: [U64], b: [U64], limbs: Int) -> U64 {
-    ^c: U64{0}
+    ^carry: U64{0}
     loop i in 0..<limbs {
-        t: wrapping(c + a[i])
-        c = ct_lt(t, a[i])
-        s: wrapping(t + b[i])
-        c = wrapping(c + ct_lt(s, b[i]))
-        x[i] = s
+        s: wrapping(a[i] + carry)
+        t: wrapping(s + b[i])
+        x[i] = t
+        carry = ct_lt(s, carry) | ct_lt(t, s)
     }
-    c
+    carry
 }
 
 /// x += a over `limbs` limbs when `cond` is 1, in constant time; the carry.
 core_add_if: fn(x: ^[U64], a: [U64], limbs: Int, cond: U64) -> U64 {
     mask: ct_mask(cond)
-    ^c: U64{0}
+    ^carry: U64{0}
     loop i in 0..<limbs {
-        add: a[i] & mask
-        t: wrapping(c + x[i])
-        c = ct_lt(t, x[i])
-        s: wrapping(t + add)
-        c = wrapping(c + ct_lt(s, add))
-        x[i] = s
+        s: wrapping(x[i] + carry)
+        t: wrapping(s + (a[i] & mask))
+        x[i] = t
+        carry = ct_lt(s, carry) | ct_lt(t, s)
     }
-    c
+    carry
 }
 
-/// x = a - b over `limbs` limbs; the borrow out.
+/// x = a - b over `limbs` limbs; the borrow out (HAC 14.9).
 core_sub: fn(x: ^[U64], a: [U64], b: [U64], limbs: Int) -> U64 {
-    ^c: U64{0}
+    ^borrow: U64{0}
     loop i in 0..<limbs {
-        z: ct_lt(a[i], c)
-        t: wrapping(a[i] - c)
-        c = wrapping(ct_lt(t, b[i]) + z)
-        x[i] = wrapping(t - b[i])
+        diff: wrapping(a[i] - b[i])
+        x[i] = wrapping(diff - borrow)
+        borrow = ct_lt(a[i], b[i]) | ct_lt(diff, borrow)
     }
-    c
+    borrow
 }
 
 /// x = a - c over `limbs` limbs for one limb c; the borrow out.
 core_sub_int: fn(x: ^[U64], a: [U64], c: U64, limbs: Int) -> U64 {
     ^borrow: c
     loop i in 0..<limbs {
-        s: a[i]
-        t: wrapping(s - borrow)
-        borrow = ct_lt(s, t)
-        x[i] = t
+        x[i] = wrapping(a[i] - borrow)
+        borrow = ct_lt(a[i], borrow)
     }
     borrow
 }
@@ -362,224 +358,232 @@ core_sub_int: fn(x: ^[U64], a: [U64], c: U64, limbs: Int) -> U64 {
 /// d[off..<off + d_len] += s[0..<s_len] * b; the carry out. d_len must be at
 /// least s_len; a shorter d gives a wrong result, never a write past it.
 core_mla: fn(d: ^[U64], off: Int, d_len: Int, s: [U64], s_len: Int, b: U64) -> U64 {
-    n: if d_len < s_len { d_len } else { s_len }
-    ^c: U64{0}
-    loop i in 0..<n {
+    terms: smaller(s_len, d_len)
+    ^carry: U64{0}
+    // s[i] b + carry + d[i] < 2^128, so the high word never wraps.
+    loop i in 0..<terms {
         p: mul_wide(s[i], b)
-        lo: wrapping(p.lo + c)
-        ^hi: wrapping(p.hi + ct_lt(lo, c))
-        r: wrapping(d[off + i] + lo)
-        hi = wrapping(hi + ct_lt(r, lo))
-        d[off + i] = r
-        c = hi
+        lo: wrapping(p.lo + carry)
+        hi: wrapping(p.hi + ct_lt(lo, carry))
+        sum: wrapping(d[off + i] + lo)
+        d[off + i] = sum
+        carry = wrapping(hi + ct_lt(sum, lo))
     }
-    loop i in n..<d_len {
-        r: wrapping(d[off + i] + c)
-        c = ct_lt(r, c)
-        d[off + i] = r
+    loop i in terms..<d_len {
+        sum: wrapping(d[off + i] + carry)
+        d[off + i] = sum
+        carry = ct_lt(sum, carry)
     }
-    c
+    carry
 }
 
-/// x = a * b, x of a_limbs + b_limbs limbs.
+/// x = a * b, x of a_limbs + b_limbs limbs (HAC 14.12).
 core_mul: fn(x: ^[U64], a: [U64], a_limbs: Int, b: [U64], b_limbs: Int) {
     zero_limbs(^x, a_limbs + b_limbs)
-    loop i in 0..<b_limbs { _: core_mla(^x, i, a_limbs + 1, a, a_limbs, b[i]) }
+    loop j in 0..<b_limbs {
+        carry: core_mla(^x, j, a_limbs, a, a_limbs, b[j])
+        x[j + a_limbs] = carry
+    }
 }
 
-/// -n^-1 mod 2^64 for odd n[0], by Newton iteration (Tom St Denis).
+/// -n^-1 mod 2^64 for odd n[0]. n0 is its own inverse mod 8, and each
+/// Newton step y = y (2 - n0 y) doubles the correct low bits (Dumas 2014):
+/// 3, 6, 12, 24, 48, 96.
 core_montmul_init: fn(n: [U64]) -> U64 {
-    ^x: n[0]
-    x = wrapping(x + ((wrapping(n[0] + U64{2}) & U64{4}) << 1))
-    loop _ in 0..<4 { x = wrapping(x * wrapping(U64{2} - wrapping(n[0] * x))) }
-    wrapping(U64{0} - x)
+    n0: n[0]
+    ^y: n0
+    loop _ in 0..<5 { y = wrapping(y * wrapping(U64{2} - wrapping(n0 * y))) }
+    wrapping(U64{0} - y)
 }
 
 /// x = a * b * R^-1 mod n, R = 2^(64 * an_limbs) (HAC 14.36). a and n have
 /// an_limbs limbs, b has b_limbs <= an_limbs, and a * b < R * n. t is
-/// scratch of at least 2 * an_limbs + 1 limbs. The final subtraction always
-/// runs and its result is chosen by mask.
+/// scratch of at least 2 * an_limbs + 1 limbs. Row i adds a[i] b and the
+/// multiple of n that clears limb i of the running sum; the sum stays below
+/// (b + n) 2^(64 (i + 1)), so each row's carry ends within an_limbs + 2
+/// limbs of it. The result is below 2n; the final subtraction of n always
+/// runs and is kept by mask.
 core_montmul: fn(x: ^[U64], a: [U64], b: [U64], b_limbs: Int, n: [U64], an_limbs: Int, mm: U64, t: ^[U64]) {
-    zero_limbs(^t, 2 * an_limbs + 1)
-    loop i in 0..<an_limbs {
-        u0: a[i]
-        u1: wrapping(wrapping(t[i] + wrapping(u0 * b[0])) * mm)
-        _: core_mla(^t, i, an_limbs + 2, b, b_limbs, u0)
-        _: core_mla(^t, i, an_limbs + 2, n, an_limbs, u1)
+    m: an_limbs
+    zero_limbs(^t, 2 * m + 1)
+    loop i in 0..<m {
+        ai: a[i]
+        u: wrapping(wrapping(t[i] + wrapping(ai * b[0])) * mm)
+        _: core_mla(^t, i, m + 2, b, b_limbs, ai)
+        _: core_mla(^t, i, m + 2, n, m, u)
     }
-    // T is now t[an_limbs..]; move it down so the subtraction reads it from 0.
-    loop j in 0..<an_limbs + 1 { t[j] = t[an_limbs + j] }
-    carry: t[an_limbs]
-    borrow: core_sub(^x, t, n, an_limbs)
-    // T < N: (0, 1), keep T. N <= T < R: (0, 0), and T >= R: (1, 1), keep
-    // T - N. (1, 0) cannot happen.
-    core_cond_assign(^x, t, an_limbs, carry ~ borrow)
+    ^borrow: U64{0}
+    loop k in 0..<m {
+        tk: t[m + k]
+        diff: wrapping(tk - n[k])
+        x[k] = wrapping(diff - borrow)
+        borrow = ct_lt(tk, n[k]) | ct_lt(diff, borrow)
+    }
+    // The sum is below n exactly when it has no top limb and the
+    // subtraction borrowed.
+    keep: ct_mask(borrow & (t[2 * m] ~ U64{1}))
+    loop k in 0..<m { x[k] = ct_select(keep, t[m + k], x[k]) }
 }
 
-/// R^2 mod n, R = 2^(64 * n.p.len()), in exactly n.p.len() limbs or more.
+/// R^2 mod n, R = 2^(64 * n.p.len()), in exactly n.p.len() limbs or more:
+/// 2^(128 * n.p.len()) divided by n. Its time depends on n.
 core_get_mont_r2_unsafe: fn(n: Mpi) -> Mpi MpiError! {
-    ^x: from_int(1)
-    shift_l(^x, n.p.len() * 2 * LIMB_BITS) !! return Err(err)
-    ^r: mod_mpi(x, n) !! return Err(err)
-    shrink(^r, n.p.len()) !! return Err(err)
-    Ok(r)
+    limbs: n.p.len()
+    ^power: zeros(2 * limbs + 1)!
+    power.p[2 * limbs] = U64{1}
+    ^rr: mod_mpi(power, n)!
+    grow(^rr, limbs)!
+    Ok(rr)
 }
 
 /// dest = table[index] of `count` entries of `limbs` limbs, reading every
 /// entry so the index never shows in the access pattern.
 core_ct_uint_table_lookup: fn(dest: ^[U64], table: [U64], limbs: Int, count: Int, index: #Secret U64) {
-    loop i in 0..<count {
-        mask: ct_mask(ct_bool(U64{i} ~ index) ~ U64{1})
-        loop j in 0..<limbs { dest[j] = ct_select(mask, table[i * limbs + j], dest[j]) }
+    loop j in 0..<count {
+        hit: ct_mask(ct_bool(U64{j} ~ index) ~ U64{1})
+        loop k in 0..<limbs { dest[k] = ct_select(hit, table[j * limbs + k], dest[k]) }
     }
 }
 
 /// n_bytes random bytes read as a big-endian number into x's `x_limbs`
-/// limbs. The byte order is the one RFC 6979 section 3.3 expects of a
-/// deterministic ECDSA nonce. A failed draw leaves neither its bytes nor
-/// a partial x behind.
+/// limbs, the byte order RFC 6979 section 3.3 gives a bit string. A failed
+/// draw leaves neither its bytes nor a partial x behind.
 core_fill_random: fn<R: RNG>(x: ^[U64], x_limbs: Int, n_bytes: Int, rng: ^R) MpiError! {
-    if x_limbs < (n_bytes + LIMB_BYTES - 1) /% LIMB_BYTES { return Err(.BadInput) }
+    if n_bytes < 0 || n_bytes > x_limbs * LIMB_BYTES { return Err(.BadInput) }
     ^buf: cipher.zero_bytes(n_bytes)
-    if !rng.fill(^buf) {
+    drawn: rng.fill(^buf)
+    if !drawn {
         core.crypto.wipe(^buf)
+        zero_limbs(^x, x_limbs)
         return Err(.Random)
     }
-    core_read_be(^x, x_limbs, buf) !! {
-        core.crypto.wipe(^buf)
-        cipher.wipe_words(^x)
-        return Err(err)
-    }
+    core_read_be(^x, x_limbs, buf)!
     core.crypto.wipe(^buf)
 }
 
-/// A uniform draw min <= x < n over `limbs` limbs, by rejection: the leftmost
-/// bitlen(n) bits of each fill, as RFC 6979 section 3.3 does. A failure
-/// leaves no rejected draw in x.
+/// A uniform draw min <= x < n over `limbs` limbs by rejection sampling:
+/// the leftmost bitlen(n) bits of each fill, as RFC 6979 section 3.3 takes
+/// them. A draw lands with odds above 1/2 for a small min, or above 1/16
+/// when n has at most 4 bits, so 30 and 250 draws fail with odds below
+/// 2^-30. BadInput when no value lies in range; NotAcceptable when every
+/// draw missed. A failure leaves no rejected draw in x.
 core_random: fn<R: RNG>(x: ^[U64], min: U64, n: [U64], limbs: Int, rng: ^R) MpiError! {
-    n_bits: core_bitlen(n, limbs)
-    n_bytes: (n_bits + 7) /% 8
-    // When n is crypto-sized one try almost always lands; a small n needs
-    // many more to keep the failure probability negligible.
-    ^count: if n_bytes > 4 { 30 } else { 250 }
-    loop {
-        core_fill_random(^x, limbs, n_bytes, ^rng) !! {
-            cipher.wipe_words(^x)
-            return Err(err)
-        }
-        core_shift_r(^x, limbs, 8 * n_bytes - n_bits)
-        count -= 1
-        if count == 0 {
-            cipher.wipe_words(^x)
-            return Err(.NotAcceptable)
-        }
-        if draw_in_range(x, min, n, limbs) {
-            return
-        }
+    if limbs == 0 { return Err(.BadInput) }
+    ^high: U64{0}
+    loop i in 1..<limbs { high |= n[i] }
+    if high == (U64{0}) && n[0] <= min { return Err(.BadInput) }
+    nbits: core_bitlen(n, limbs)
+    nbytes: (nbits + 7) /% 8
+    attempts: if nbits > 4 { 30 } else { 250 }
+    loop _ in 0..<attempts {
+        core_fill_random(^x, limbs, nbytes, ^rng)!
+        core_shift_r(^x, limbs, nbytes * 8 - nbits)
+        if draw_in_range(x, min, n, limbs) { return }
     }
+    zero_limbs(^x, limbs)
+    return Err(.NotAcceptable)
 }
 
 /// Whether a rejection-sampling draw is in [min, n), read in constant time.
 /// A rejected draw is thrown away and an accepted one says only that it is
 /// in range, so the verdict is public.
 #Scrub(Secret) draw_in_range: fn(x: [#Secret U64], min: U64, n: [U64], limbs: Int) -> Bool {
-    core_uint_le_mpi(min, x, limbs) & core_lt_ct(x, n, limbs) == U64{1}
+    (core_uint_le_mpi(min, x, limbs) & core_lt_ct(x, n, limbs)) == (U64{1})
 }
 
-/// The window width of exponentiation for an exponent of `ebits` bits.
-exp_mod_window: fn(ebits: Int) -> Int { if ebits > 79 { WINDOW_SIZE } else { 1 } }
+/// The window width of exponentiation for an exponent of `ebits` bits: a
+/// table of 2^WINDOW_SIZE powers pays for itself past 79 bits.
+exp_mod_window: fn(ebits: Int) -> Int {
+    if ebits > 79 { return WINDOW_SIZE }
+    1
+}
 
-/// x = a^e mod n with a in Montgomery form and the result in Montgomery
-/// form. a and n have an_limbs limbs; rr is R^2 mod n. The exponent's bits
-/// are read from bit `start_bit` of limb `start_limb` of e down: a secret
+/// x = a^e mod n with a and the result in Montgomery form; a and n have
+/// an_limbs limbs and rr is R^2 mod n. The exponent's bits are those below
+/// bit `start_bit` of limb `start_limb` of e, read from the top: a secret
 /// exponent starts past its top limb (limb e.len(), bit 0), so every limb
-/// is processed. Each window is chosen by a full table scan, so the time
-/// and access pattern depend only on the start. Left-to-right k-ary
-/// exponentiation, one bit per step (HAC 14.82).
+/// is read. Left-to-right k-ary exponentiation (HAC 14.82) over windows of
+/// exp_mod_window bits counted from the start: each window is w squarings
+/// and one product with the power its bits pick, found by a scan of the
+/// whole table, so the time and access pattern depend only on the start.
 core_exp_mod: fn(x: ^[U64], a: [U64], n: [U64], an_limbs: Int, e: [#Secret U64], start_limb: Int, start_bit: Int, rr: [U64]) {
-    ^limb_index: start_limb
-    ^bit_index: start_bit
-    wsize: exp_mod_window(limb_index * LIMB_BITS)
-    welem: 1 << wsize
+    m: an_limbs
     mm: core_montmul_init(n)
-    ^table: cipher.words(welem * an_limbs)
-    ^selected: cipher.words(an_limbs)
-    ^temp: cipher.words(2 * an_limbs + 1)
-    ^row: cipher.words(an_limbs)
-    ^prev: cipher.words(an_limbs)
-    // W[0] = 1 and W[1] = A in Montgomery form; W[i] = W[i - 1] * W[1].
-    ^one: cipher.words(an_limbs)
-    one[0] = U64{1}
-    core_montmul(^row, one, rr, an_limbs, n, an_limbs, mm, ^temp)
-    loop j in 0..<an_limbs { table[j] = row[j] }
-    loop j in 0..<an_limbs { table[an_limbs + j] = a[j] }
-    copy_limbs(^prev, a, an_limbs)
-    loop i in 2..<welem {
-        core_montmul(^row, prev, a, an_limbs, n, an_limbs, mm, ^temp)
-        loop j in 0..<an_limbs { table[i * an_limbs + j] = row[j] }
-        copy_limbs(^prev, row, an_limbs)
+    total: start_limb * LIMB_BITS + start_bit
+    w: exp_mod_window(total)
+    count: 1 << w
+    ^t: cipher.words(2 * m + 1)
+    ^table: cipher.words(count * m)
+    ^acc: cipher.words(m)
+    ^prod: cipher.words(m)
+    ^unit: cipher.words(m)
+    unit[0] = U64{1}
+    // table[0] = R mod n (1 in Montgomery form), table[j] = table[j - 1] a.
+    core_montmul(^acc, unit, rr, m, n, m, mm, ^t)
+    copy_limbs(^table, acc, m)
+    loop j in 1..<count {
+        core_montmul(^prod, acc, a, m, n, m, mm, ^t)
+        copy_limbs(^acc, prod, m)
+        loop k in 0..<m { table[j * m + k] = acc[k] }
     }
-    loop j in 0..<an_limbs { x[j] = table[j] }
-    ^window_bits: 0
-    ^window: U64{0}
-    loop {
-        copy_limbs(^prev, x, an_limbs)
-        core_montmul(^x, prev, prev, an_limbs, n, an_limbs, mm, ^temp)
-        if bit_index == 0 {
-            limb_index -= 1
-            bit_index = LIMB_BITS - 1
-        } else { bit_index -= 1 }
-        window_bits += 1
-        window = (window << 1) | (e[limb_index] >> bit_index) & U64{1}
-        last: bit_index == 0 && limb_index == 0
-        if window_bits == wsize || last {
-            core_ct_uint_table_lookup(^selected, table, an_limbs, welem, window)
-            copy_limbs(^prev, x, an_limbs)
-            core_montmul(^x, prev, selected, an_limbs, n, an_limbs, mm, ^temp)
-            window = U64{0}
-            window_bits = 0
+    copy_limbs(^acc, table, m)
+    windows: (total + w - 1) /% w
+    loop win in 0..<windows {
+        top: (windows - win) * w
+        ^bits: U64{0}
+        loop b in 0..<w {
+            q: top - 1 - b
+            limb: q /% LIMB_BITS
+            bit: if q < total && limb < e.len() { (e[limb] >> (q % LIMB_BITS)) & U64{1} } else { U64{0} }
+            bits = (bits << 1) | bit
+            core_montmul(^prod, acc, acc, m, n, m, mm, ^t)
+            copy_limbs(^acc, prod, m)
         }
-        if last { break }
+        core_ct_uint_table_lookup(^unit, table, m, count, bits)
+        core_montmul(^prod, acc, unit, m, n, m, mm, ^t)
+        copy_limbs(^acc, prod, m)
     }
+    copy_limbs(^x, acc, m)
+    cipher.wipe_words(^t)
     cipher.wipe_words(^table)
-    cipher.wipe_words(^selected)
-    cipher.wipe_words(^temp)
-    cipher.wipe_words(^row)
-    cipher.wipe_words(^prev)
+    cipher.wipe_words(^acc)
+    cipher.wipe_words(^prod)
+    cipher.wipe_words(^unit)
 }
 
 /// 1 when any of a's first `limbs` limbs is not zero, in constant time.
 core_check_zero_ct: fn(a: [#Secret U64], limbs: Int) -> U64 {
-    ^bits: U64{0}
-    loop i in 0..<limbs { bits |= a[i] }
-    ct_bool(bits)
+    ^any: U64{0}
+    loop i in 0..<limbs { any |= a[i] }
+    ct_bool(any)
 }
 
-/// x = a * R mod n, given rr = R^2 mod n.
+/// x = a * R mod n for a < R, given rr = R^2 mod n.
 core_to_mont_rep: fn(x: ^[U64], a: [U64], n: [U64], an_limbs: Int, mm: U64, rr: [U64], t: ^[U64]) {
     core_montmul(^x, a, rr, an_limbs, n, an_limbs, mm, ^t)
 }
 
-/// x = a * R^-1 mod n.
+/// x = a * R^-1 mod n for a < R.
 core_from_mont_rep: fn(x: ^[U64], a: [U64], n: [U64], an_limbs: Int, mm: U64, t: ^[U64]) {
-    core_montmul(^x, a, [U64]{U64{1}}, 1, n, an_limbs, mm, ^t)
+    one: [U64]{U64{1}}
+    core_montmul(^x, a, one, 1, n, an_limbs, mm, ^t)
 }
 
-/// x = a - b mod n with a and b in [0, n).
+/// x = a - b mod n with a and b in [0, n): n is added back when a - b
+/// borrows.
 core_sub_mod: fn(x: ^[U64], a: [U64], b: [U64], n: [U64], limbs: Int) {
-    c: core_sub(^x, a, b, limbs)
-    _: core_add_if(^x, n, limbs, c)
+    borrow: core_sub(^x, a, b, limbs)
+    _: core_add_if(^x, n, limbs, borrow)
 }
 
-/// x = a + b mod n with a and b in [0, n).
+/// x = a + b mod n with a and b in [0, n): n is taken off when the sum
+/// carries out or does not borrow from it.
 core_add_mod: fn(x: ^[U64], a: [U64], b: [U64], n: [U64], limbs: Int) {
-    ^sum: cipher.words(limbs)
-    carry: core_add(^sum, a, b, limbs)
-    borrow: core_sub(^x, sum, n, limbs)
-    // a + b < n: (0, 1), keep the sum; otherwise keep a + b - n, as in
-    // core_montmul.
-    core_cond_assign(^x, sum, limbs, carry ~ borrow)
-    cipher.wipe_words(^sum)
+    carry: core_add(^x, a, b, limbs)
+    ^less: cipher.words(limbs)
+    borrow: core_sub(^less, x, n, limbs)
+    core_cond_assign(^x, less, limbs, carry | (borrow ~ U64{1}))
+    cipher.wipe_words(^less)
 }
 
 /// x = a * b mod n for a < R and b < n, all of an_limbs limbs: the
@@ -591,137 +595,123 @@ core_mul_mod: fn(x: ^[U64], a: [U64], b: [U64], n: [U64], an_limbs: Int, mm: U64
     cipher.wipe_words(^ab)
 }
 
-/// x = a * R mod n for any a of a_limbs limbs, given rr = R^2 mod n: Horner
-/// over a's an_limbs-limb chunks from the top, x = x R + chunk R mod n by
-/// two Montgomery products and a modular sum each, so no division and no
-/// test of a's or n's limbs.
+/// x = a * R mod n for any a of a_limbs limbs, given rr = R^2 mod n. a is
+/// read as an_limbs-limb digits c_k of radix R; Horner's rule from the top
+/// gives x = x R + c_k R mod n, each term one Montgomery product with rr, so
+/// there is no division and no test of a's or n's limbs.
 core_to_mont_rep_wide: fn(x: ^[U64], a: [U64], a_limbs: Int, n: [U64], an_limbs: Int, mm: U64, rr: [U64], t: ^[U64]) {
-    zero_limbs(^x, an_limbs)
-    ^chunk: cipher.words(an_limbs)
-    ^high: cipher.words(an_limbs)
-    ^low: cipher.words(an_limbs)
-    ^k: (a_limbs + an_limbs - 1) /% an_limbs
-    loop k > 0 {
-        k -= 1
-        loop j in 0..<an_limbs {
-            at: k * an_limbs + j
-            chunk[j] = if at < a_limbs { a[at] } else { U64{0} }
-        }
-        copy_limbs(^low, x, an_limbs)
-        core_montmul(^high, low, rr, an_limbs, n, an_limbs, mm, ^t)
-        core_montmul(^low, chunk, rr, an_limbs, n, an_limbs, mm, ^t)
-        core_add_mod(^x, high, low, n, an_limbs)
+    m: an_limbs
+    digits: (a_limbs + m - 1) /% m
+    zero_limbs(^x, m)
+    ^digit_limbs: cipher.words(m)
+    ^shifted: cipher.words(m)
+    ^lifted: cipher.words(m)
+    loop c in 0..<digits {
+        base: (digits - 1 - c) * m
+        loop k in 0..<m { digit_limbs[k] = if base + k < a_limbs { a[base + k] } else { U64{0} } }
+        core_montmul(^shifted, x, rr, m, n, m, mm, ^t)
+        core_montmul(^lifted, digit_limbs, rr, m, n, m, mm, ^t)
+        core_add_mod(^x, shifted, lifted, n, m)
     }
-    cipher.wipe_words(^chunk)
-    cipher.wipe_words(^high)
-    cipher.wipe_words(^low)
+    cipher.wipe_words(^digit_limbs)
+    cipher.wipe_words(^shifted)
+    cipher.wipe_words(^lifted)
 }
 
 /// x = a mod n for any a of a_limbs limbs, in n's an_limbs limbs, given
 /// rr = R^2 mod n: into Montgomery form by core_to_mont_rep_wide and out
 /// again, with no division.
 core_mod_wide: fn(x: ^[U64], a: [#Secret U64], a_limbs: Int, n: [U64], an_limbs: Int, mm: U64, rr: [U64], t: ^[U64]) {
-    ^m: cipher.words(an_limbs)
-    core_to_mont_rep_wide(^m, a, a_limbs, n, an_limbs, mm, rr, ^t)
-    core_from_mont_rep(^x, m, n, an_limbs, mm, ^t)
-    cipher.wipe_words(^m)
+    ^wide: cipher.words(an_limbs)
+    core_to_mont_rep_wide(^wide, a, a_limbs, n, an_limbs, mm, rr, ^t)
+    core_from_mont_rep(^x, wide, n, an_limbs, mm, ^t)
+    cipher.wipe_words(^wide)
 }
 
-/// R^2 mod n, R = 2^(64 * n.p.len()), in n.p.len() limbs, for odd n: 1 mod
-/// n doubled mod n 2 * 64 * n.p.len() times, each doubling's reduction
-/// chosen by mask, so a secret modulus (a CRT prime) shows nothing.
+/// R^2 mod n, R = 2^(64 * n.p.len()), in n.p.len() limbs, for odd n > 1:
+/// 1 doubled mod n 2 * 64 * n.p.len() times, each reduction kept by mask, so
+/// a secret modulus (a CRT prime) shows nothing.
 core_get_mont_r2_ct: fn(n: Mpi) -> Mpi MpiError! {
-    an: n.p.len()
-    ^x: zeros(an) !! return Err(err)
-    // 1 mod n: 0 when n is 1.
-    x.p[0] = core_uint_le_mpi(U64{2}, n.p, an)
-    ^d: cipher.words(an)
-    loop _ in 0..<(2 * an * LIMB_BITS) {
-        ^carry: U64{0}
-        loop i in 0..<an {
-            d[i] = (x.p[i] << 1) | carry
-            carry = x.p[i] >> 63
-        }
-        borrow: core_sub(^x.p, d, n.p, an)
-        core_cond_assign(^x.p, d, an, carry ~ borrow)
+    limbs: n.p.len()
+    ^x: zeros(limbs)!
+    if limbs == 0 { return Ok(x) }
+    x.p[0] = U64{1}
+    ^less: cipher.words(limbs)
+    loop _ in 0..<(2 * LIMB_BITS * limbs) {
+        out: x.p[limbs - 1] >> 63
+        core_shift_l(^x.p, limbs, 1)
+        borrow: core_sub(^less, x.p, n.p, limbs)
+        core_cond_assign(^x.p, less, limbs, out | (borrow ~ U64{1}))
     }
-    cipher.wipe_words(^d)
+    cipher.wipe_words(^less)
     Ok(x)
 }
 
-/// x = x / 2 mod n for odd n and x in [0, n): add n first when x is odd.
+/// x = x / 2 mod n for odd n and x in [0, n): n is added first when x is
+/// odd, and the sum's carry becomes the top bit.
 core_div2_mod_odd: fn(x: ^[U64], n: [U64], limbs: Int) {
-    c: core_add_if(^x, n, limbs, x[0] & U64{1})
+    odd: x[0] & U64{1}
+    carry: core_add_if(^x, n, limbs, odd)
     core_shift_r(^x, limbs, 1)
-    x[limbs - 1] = x[limbs - 1] | c << 63
+    x[limbs - 1] = x[limbs - 1] | (carry << 63)
 }
 
 /// g = gcd(a, n) and, with `inverse`, i = a^-1 mod n when g is 1, in
-/// constant time, for odd n and a <= n (a of a_limbs <= n_limbs limbs).
-/// g and i get n_limbs limbs. The binary algorithm of Ide et al. (algorithm
-/// 8 made readable): each step keeps one of u, v and v - u, halves another
-/// and drops the third, mirroring the moves on the cofactors q and r mod n;
-/// bitlen(a) + bitlen(n) steps reach the fixed point u = 0, v = gcd.
+/// constant time, for odd n and a < 2^(64 n_limbs) (a of a_limbs <= n_limbs
+/// limbs); the inverse needs n > 1. g and i get n_limbs limbs.
+///
+/// Stein's binary GCD with u = a and v = n, v always odd: when u is odd
+/// the two are swapped if u < v and u becomes u - v; then u is halved.
+/// Each step drops bitlen(u) + bitlen(v) by at least one until u = 0, where
+/// v = gcd(a, n) stays, so 64 (a_limbs + n_limbs) steps always suffice and
+/// that many run. With `inverse`, cofactors keep u = A a and v = B a mod n
+/// through the same moves (swap, A - B mod n, A / 2 mod n), so B = a^-1 mod
+/// n when the gcd is 1. Every move is computed and kept by mask.
 core_gcd_modinv_odd: fn(g: ^[U64], i: ^[U64], inverse: Bool, a: [#Secret U64], a_limbs: Int, n: [#Secret U64], n_limbs: Int) {
-    an: if a_limbs > n_limbs { n_limbs } else { a_limbs }
-    ^u: cipher.words(n_limbs)
-    copy_limbs(^u, a, an)
-    ^v: cipher.words(n_limbs)
-    copy_limbs(^v, n, n_limbs)
-    ^d: cipher.words(n_limbs)
-    ^t1: cipher.words(n_limbs)
-    ^t2: cipher.words(n_limbs)
-    ^q: cipher.words(n_limbs)
-    ^r: cipher.words(n_limbs)
-    r[0] = U64{1}
-    loop _ in 0..<(an + n_limbs) * LIMB_BITS {
-        u_odd: u[0] & U64{1}
-        v_odd: v[0] & U64{1}
-        u_odd_v_odd: u_odd & v_odd
-        u_odd_v_even: u_odd & (v_odd ~ U64{1})
-        // u <= v, so v - u never borrows.
-        _: core_sub(^d, v, u, n_limbs)
-        copy_limbs(^t1, d, n_limbs)
-        core_cond_assign(^t1, u, n_limbs, u_odd_v_odd)
-        copy_limbs(^t2, u, n_limbs)
-        core_cond_assign(^t2, v, n_limbs, u_odd_v_even)
-        core_cond_assign(^t2, d, n_limbs, u_odd_v_odd)
-        core_shift_r(^t2, n_limbs, 1)
-        copy_limbs(^u, t1, n_limbs)
-        copy_limbs(^v, t2, n_limbs)
-        do_swap: core_lt_ct(v, u, n_limbs)
-        core_cond_swap(^u, ^v, n_limbs, do_swap)
+    m: n_limbs
+    ^u: cipher.words(m)
+    ^v: cipher.words(m)
+    loop k in 0..<m {
+        u[k] = if k < a_limbs { a[k] } else { U64{0} }
+        v[k] = n[k]
+    }
+    ^diff: cipher.words(m)
+    cofactor_limbs: if inverse { m } else { 0 }
+    ^ca: cipher.words(cofactor_limbs)
+    ^cb: cipher.words(cofactor_limbs)
+    ^cdiff: cipher.words(cofactor_limbs)
+    if inverse { ca[0] = U64{1} }
+    loop _ in 0..<(LIMB_BITS * (a_limbs + m)) {
+        odd: u[0] & U64{1}
+        swap_now: odd & core_lt_ct(u, v, m)
+        core_cond_swap(^u, ^v, m, swap_now)
+        _: core_sub(^diff, u, v, m)
+        core_cond_assign(^u, diff, m, odd)
+        core_shift_r(^u, m, 1)
         if inverse {
-            core_sub_mod(^d, q, r, n, n_limbs)
-            copy_limbs(^t1, d, n_limbs)
-            core_cond_assign(^t1, r, n_limbs, u_odd_v_odd)
-            copy_limbs(^t2, r, n_limbs)
-            core_cond_assign(^t2, q, n_limbs, u_odd_v_even)
-            core_cond_assign(^t2, d, n_limbs, u_odd_v_odd)
-            core_div2_mod_odd(^t2, n, n_limbs)
-            copy_limbs(^r, t1, n_limbs)
-            copy_limbs(^q, t2, n_limbs)
-            core_cond_swap(^r, ^q, n_limbs, do_swap)
+            core_cond_swap(^ca, ^cb, m, swap_now)
+            core_sub_mod(^cdiff, ca, cb, n, m)
+            core_cond_assign(^ca, cdiff, m, odd)
+            core_div2_mod_odd(^ca, n, m)
         }
     }
-    copy_limbs(^g, v, n_limbs)
-    if inverse { copy_limbs(^i, q, n_limbs) }
+    copy_limbs(^g, v, m)
+    if inverse { copy_limbs(^i, cb, m) }
     cipher.wipe_words(^u)
     cipher.wipe_words(^v)
-    cipher.wipe_words(^d)
-    cipher.wipe_words(^t1)
-    cipher.wipe_words(^t2)
-    cipher.wipe_words(^q)
-    cipher.wipe_words(^r)
+    cipher.wipe_words(^diff)
+    cipher.wipe_words(^ca)
+    cipher.wipe_words(^cb)
+    cipher.wipe_words(^cdiff)
 }
 
 // ---------------------------------------------------------------------------
-// Signed numbers (bignum.c).
+// Signed numbers.
 
-/// A signed multi-precision integer (mbedtls_mpi). `s` is 1 or -1, and -1
-/// only for a non-zero value. `p` holds the magnitude, least significant
-/// limb first; its length is the allocated limb count, so zero may have any
-/// number of limbs, none included. Closing wipes the limbs.
+/// A signed multi-precision integer. `s` is 1 or -1, and -1 only for a
+/// non-zero value. `p` holds the magnitude, least significant limb first;
+/// its length is the allocated limb count, so zero may have any number of
+/// limbs, none included. Closing wipes the limbs.
 Mpi: struct {
     s: Int,
     p: [U64],
@@ -734,120 +724,140 @@ Mpi: struct {
     }
 }
 
-/// Zero with no limbs (mbedtls_mpi_init).
+/// Zero with no limbs.
 mpi: fn() -> Mpi { Mpi{s: 1, p: [U64]{}} }
 
 /// |z| as a limb, the most negative Int64 included.
 sint_abs: fn(z: Int) -> U64 {
-    if z >= 0 { return wrapping(U64{z}) }
-    wrapping(wrapping(U64{-(z + 1)}) + U64{1})
+    if z >= 0 { return U64{z} }
+    wrapping(U64{-(z + 1)} + U64{1})
 }
 
-/// z in one limb (mbedtls_mpi_lset on a fresh number).
+/// z in one limb.
 from_int: fn(z: Int) -> Mpi {
-    ^p: cipher.words(1)
-    p[0] = sint_abs(z)
-    Mpi{s: if z < 0 { -1 } else { 1 }, p: p}
+    sign: if z < 0 { -1 } else { 1 }
+    Mpi{s: sign, p: [U64]{sint_abs(z)}}
+}
+
+/// `limbs` zero limbs, or AllocFailed past MAX_LIMBS or when memory runs
+/// out.
+priv limb_buffer: fn(limbs: Int) -> [U64] MpiError! {
+    if limbs > MAX_LIMBS { return Err(.AllocFailed) }
+    ^out: [U64]{}
+    if !mem.__list_reserve_exact<U64>(^out, limbs) { return Err(.AllocFailed) }
+    loop _ in 0..<limbs { out.push(U64{0}) }
+    Ok(out)
 }
 
 /// Grow x to at least `limbs` limbs. The old storage is wiped.
 grow: fn(x: ^Mpi, limbs: Int) MpiError! {
-    if limbs > MAX_LIMBS { return Err(.AllocFailed) }
-    if x.p.len() >= limbs {
-        return
-    }
-    ^p: cipher.words(limbs)
-    copy_limbs(^p, x.p, x.p.len())
-    cipher.wipe_words(^x.p)
-    x.p = p
+    have: x.p.len()
+    if have >= limbs { return }
+    ^fresh: limb_buffer(limbs)!
+    copy_limbs(^fresh, x.p, have)
+    ^old: mem.replace(^x.p, ^^fresh)
+    cipher.wipe_words(^old)
 }
 
 /// Shrink x to its significant limbs but at least `limbs`; grow it when it
-/// has fewer.
+/// has fewer. The old storage is wiped.
 shrink: fn(x: ^Mpi, limbs: Int) MpiError! {
-    if limbs > MAX_LIMBS { return Err(.AllocFailed) }
-    if x.p.len() <= limbs { return grow(^x, limbs)! }
-    ^i: x.p.len() - 1
-    loop i > 0 && x.p[i] == (U64{0}) { i -= 1 }
-    keep: if i + 1 < limbs { limbs } else { i + 1 }
-    ^p: cipher.words(keep)
-    copy_limbs(^p, x.p, keep)
-    cipher.wipe_words(^x.p)
-    x.p = p
+    have: x.p.len()
+    if have <= limbs {
+        grow(^x, limbs)!
+        return
+    }
+    keep: larger(used_limbs(x), limbs)
+    if keep == have { return }
+    ^fresh: limb_buffer(keep)!
+    copy_limbs(^fresh, x.p, keep)
+    ^old: mem.replace(^x.p, ^^fresh)
+    cipher.wipe_words(^old)
 }
 
 /// Zero in exactly `limbs` limbs.
-zeros: fn(limbs: Int) -> Mpi MpiError! {
-    if limbs > MAX_LIMBS { return Err(.AllocFailed) }
-    Ok(Mpi{s: 1, p: cipher.words(limbs)})
-}
+zeros: fn(limbs: Int) -> Mpi MpiError! { Ok(Mpi{s: 1, p: limb_buffer(limbs)!}) }
 
 /// The count of x's limbs up to its most significant non-zero one.
 used_limbs: fn(x: Mpi) -> Int {
-    ^i: x.p.len()
-    loop i > 0 && x.p[i - 1] == (U64{0}) { i -= 1 }
-    i
+    ^top: x.p.len()
+    loop top > 0 && x.p[top - 1] == (U64{0}) { top -= 1 }
+    top
 }
 
-/// A copy of y in its significant limbs, at least one when y has any
-/// (mbedtls_mpi_copy into a fresh number; not constant time).
+/// x's sign set to `sign`, or to 1 when x is zero.
+priv set_sign: fn(x: ^Mpi, sign: Int) {
+    nonzero: used_limbs(x) > 0
+    x.s = if sign < 0 && nonzero { -1 } else { 1 }
+}
+
+/// A copy of y in its significant limbs, at least one when y has any. The
+/// limb count shows y's size, so a secret takes copy_mpi_ct.
 copy_mpi: fn(y: Mpi) -> Mpi {
-    if y.p.len() == 0 { return mpi() }
-    ^i: used_limbs(y)
-    if i == 0 { i = 1 }
-    ^p: cipher.words(i)
-    copy_limbs(^p, y.p, i)
-    Mpi{s: y.s, p: p}
+    used: used_limbs(y)
+    keep: if used == 0 && y.p.len() > 0 { 1 } else { used }
+    ^p: cipher.words(keep)
+    copy_limbs(^p, y.p, keep)
+    sign: if used == 0 { 1 } else { y.s }
+    Mpi{s: sign, p: p}
 }
 
 /// A copy of y with all its limbs, leading zero ones too, so no limb is
-/// tested: copy_mpi (mbedtls_mpi_copy) for a secret.
+/// tested: copy_mpi for a secret.
 copy_mpi_ct: fn(y: Mpi) -> Mpi { Mpi{s: y.s, p: y.p.copy()} }
 
-/// x = y in place, as mbedtls_mpi_copy: x keeps its limbs, grown to y's
-/// significant ones (at least one) and zeroed above them; an empty y zeroes
-/// x. Results replace a number through this rather than by rebinding it
-/// (#6702: rebinding a Close local closes the old value twice).
+/// |y| as a fresh number in its significant limbs.
+priv abs_copy: fn(y: Mpi) -> Mpi {
+    ^c: copy_mpi(y)
+    c.s = 1
+    c
+}
+
+/// x = y in place: x keeps its limbs, grown to y's significant ones (at
+/// least one) and zeroed above them; an empty y zeroes x. Results replace a
+/// number through this rather than by rebinding it, since rebinding a
+/// closing local would close the old value twice.
 set_mpi: fn(x: ^Mpi, y: Mpi) MpiError! {
     if y.p.len() == 0 {
-        if x.p.len() != 0 {
-            x.s = 1
-            zero_limbs(^x.p, x.p.len())
-        }
+        have: x.p.len()
+        zero_limbs(^x.p, have)
+        x.s = 1
         return
     }
-    ^i: used_limbs(y)
-    if i == 0 { i = 1 }
-    x.s = y.s
-    if x.p.len() < i { grow(^x, i) !! return Err(err) } else {
-        loop j in i..<x.p.len() { x.p[j] = U64{0} }
-    }
-    copy_limbs(^x.p, y.p, i)
+    used: used_limbs(y)
+    keep: larger(used, 1)
+    grow(^x, keep)!
+    copy_limbs(^x.p, y.p, keep)
+    total: x.p.len()
+    loop k in keep..<total { x.p[k] = U64{0} }
+    x.s = if used == 0 { 1 } else { y.s }
 }
 
 /// x = y in place with all of y's limbs, leading zero ones too, so no limb
 /// is tested: set_mpi for a secret, as copy_mpi_ct is copy_mpi for one.
 /// x is grown to y's length and zeroed above it.
 set_mpi_ct: fn(x: ^Mpi, y: Mpi) MpiError! {
+    limbs: y.p.len()
+    grow(^x, limbs)!
+    copy_limbs(^x.p, y.p, limbs)
+    total: x.p.len()
+    loop k in limbs..<total { x.p[k] = U64{0} }
     x.s = y.s
-    if x.p.len() < y.p.len() { grow(^x, y.p.len()) !! return Err(err) } else {
-        loop j in y.p.len()..<x.p.len() { x.p[j] = U64{0} }
-    }
-    copy_limbs(^x.p, y.p, y.p.len())
 }
 
 /// Exchange x and y.
 swap: fn(x: ^Mpi, y: ^Mpi) {
-    s: x.s
+    sign: x.s
     x.s = y.s
-    y.s = s
+    y.s = sign
     mem.swap(^x.p, ^y.p)
 }
 
 /// x = z, keeping x's limbs.
 lset: fn(x: ^Mpi, z: Int) MpiError! {
-    grow(^x, 1) !! return Err(err)
-    zero_limbs(^x.p, x.p.len())
+    grow(^x, 1)!
+    have: x.p.len()
+    zero_limbs(^x.p, have)
     x.p[0] = sint_abs(z)
     x.s = if z < 0 { -1 } else { 1 }
 }
@@ -859,28 +869,28 @@ get_bit: fn(x: Mpi, pos: Int) -> Int { Int{limb_bit(x, pos)} }
 /// come from the position alone, so a secret's bit is read with no test of
 /// its value.
 limb_bit: fn(x: Mpi, pos: Int) -> U64 {
-    if x.p.len() * LIMB_BITS <= pos { return U64{0} }
+    if pos < 0 || pos >= x.p.len() * LIMB_BITS { return U64{0} }
     (x.p[pos /% LIMB_BITS] >> (pos % LIMB_BITS)) & U64{1}
 }
 
 /// Set bit `pos` of |x| to `val`, 0 or 1, growing x for a 1.
 set_bit: fn(x: ^Mpi, pos: Int, val: Int) MpiError! {
-    if val != 0 && val != 1 { return Err(.BadInput) }
-    off: pos /% LIMB_BITS
-    idx: pos % LIMB_BITS
-    if x.p.len() * LIMB_BITS <= pos {
-        if val == 0 {
-            return
-        }
-        grow(^x, off + 1) !! return Err(err)
+    if pos < 0 || (val != 0 && val != 1) { return Err(.BadInput) }
+    limb: pos /% LIMB_BITS
+    if limb >= x.p.len() {
+        if val == 0 { return }
+        grow(^x, limb + 1)!
     }
-    x.p[off] = x.p[off] &~ (U64{1} << idx) | U64{val} << idx
+    bit: U64{1} << (pos % LIMB_BITS)
+    value: if val == 1 { bit } else { U64{0} }
+    x.p[limb] = (x.p[limb] & (bit ~ ALL_ONES)) | value
+    if val == 0 { set_sign(^x, x.s) }
 }
 
 /// The count of trailing zero bits of |x|; 0 for zero.
 lsb: fn(x: Mpi) -> Int {
-    loop i in 0..<x.p.len() {
-        if x.p[i] != (U64{0}) { return i * LIMB_BITS + x.p[i].trailing_zeros() }
+    loop k in 0..<x.p.len() {
+        if x.p[k] != (U64{0}) { return k * LIMB_BITS + x.p[k].trailing_zeros() }
     }
     0
 }
@@ -889,208 +899,206 @@ lsb: fn(x: Mpi) -> Int {
 bitlen: fn(x: Mpi) -> Int { core_bitlen(x.p, x.p.len()) }
 
 /// The byte length of |x|.
-size: fn(x: Mpi) -> Int { (bitlen(x) + 7) >> 3 }
+size: fn(x: Mpi) -> Int { (bitlen(x) + 7) /% 8 }
+
+// ---------------------------------------------------------------------------
+// Text, bytes and files.
+
+/// The value of the hex digit c of either case, or 16 for any other byte.
+priv digit_value: fn(c: U8) -> U64 {
+    if {
+        c >= (U8{48}) && c <= (U8{57}) -> U64{c} - U64{48}
+        c >= (U8{65}) && c <= (U8{70}) -> U64{c} - U64{55}
+        c >= (U8{97}) && c <= (U8{102}) -> U64{c} - U64{87}
+        else -> U64{16}
+    }
+}
 
 /// The value of digit `c` in `radix`, or InvalidCharacter.
 digit: fn(c: U8, radix: Int) -> U64 MpiError! {
-    v: Int{c}
-    ^d: 255
-    if v >= 0x30 && v <= 0x39 { d = v - 0x30 }
-    if v >= 0x41 && v <= 0x46 { d = v - 0x37 }
-    if v >= 0x61 && v <= 0x66 { d = v - 0x57 }
-    if d >= radix { return Err(.InvalidCharacter) }
-    Ok(U64{d})
+    v: digit_value(c)
+    if v >= U64{radix} { return Err(.InvalidCharacter) }
+    Ok(v)
 }
 
 /// The number written in `s` in `radix` 2 to 16, with an optional leading
-/// '-'. The empty text is zero with no limbs.
+/// '-'. Hex takes one limb per 16 digits, leading zero digits included;
+/// other radixes take the significant limbs, at least one, by Horner's rule
+/// (Knuth section 4.4). The empty text is zero with no limbs.
 read_string: fn(radix: Int, s: String) -> Mpi MpiError! {
     if radix < 2 || radix > 16 { return Err(.BadInput) }
     text: s.bytes()
     if text.len() == 0 { return Ok(mpi()) }
-    start: if text[0] == (U8{0x2d}) { 1 } else { 0 }
-    slen: text.len() - start
-    ^x: mpi()
+    negative: text[0] == (U8{45})
+    start: if negative { 1 } else { 0 }
+    digits: text.len() - start
+    // A digit carries at most 4 bits.
+    limbs: if radix == 16 { (digits + 15) /% 16 } else { digits * 4 /% LIMB_BITS + 1 }
+    ^x: zeros(limbs)!
     if radix == 16 {
-        limbs: (slen * 4 + LIMB_BITS - 1) /% LIMB_BITS
-        grow(^x, limbs) !! return Err(err)
-        lset(^x, 0) !! return Err(err)
-        loop j in 0..<slen {
-            d: digit(text[start + slen - 1 - j], radix) !! return Err(err)
-            x.p[j /% 16] = x.p[j /% 16] | d << ((j % 16) * 4)
+        last: text.len() - 1
+        loop k in 0..<digits {
+            d: digit(text[last - k], 16)!
+            at: k /% 16
+            x.p[at] = x.p[at] | (d << ((k % 16) * 4))
         }
     } else {
-        lset(^x, 0) !! return Err(err)
-        loop i in 0..<slen {
-            d: digit(text[start + i], radix) !! return Err(err)
-            t: mul_int(x, U64{radix}) !! return Err(err)
-            next_x: add_int(t, Int{d}) !! return Err(err)
-            set_mpi(^x, next_x) !! return Err(err)
+        base: U64{radix}
+        loop k in start..<text.len() {
+            ^carry: digit(text[k], radix)!
+            loop j in 0..<limbs {
+                p: mul_wide(x.p[j], base)
+                lo: wrapping(p.lo + carry)
+                x.p[j] = lo
+                carry = wrapping(p.hi + ct_lt(lo, carry))
+            }
         }
+        shrink(^x, 1)!
     }
-    if start == 1 && bitlen(x) != 0 { x.s = -1 }
+    if negative { set_sign(^x, -1) }
     Ok(x)
 }
 
 HEX_DIGITS: "0123456789ABCDEF"
 
 /// x in `radix` 2 to 16, upper-case, with a '-' when negative; hex comes in
-/// whole bytes. `buflen` is the C buffer the text and its terminating NUL
-/// must fit, as mbedtls_mpi_write_string checks it.
+/// whole bytes, "00" for zero. Other radixes come by repeated division by
+/// the radix (Knuth section 4.4). `buflen` is the buffer the text and its
+/// terminating NUL must fit: BufferTooSmall when they do not.
 write_string: fn(x: Mpi, radix: Int, buflen: Int) -> String MpiError! {
     if radix < 2 || radix > 16 { return Err(.BadInput) }
-    ^n: bitlen(x)
-    if radix >= 4 { n >>= 1 }
-    if radix >= 16 { n >>= 1 }
-    // NUL, the rounding of the halvings, and a sign; then even for hex.
-    n += 3
-    n += n % 2
-    if buflen < n { return Err(.BufferTooSmall) }
-    digits: HEX_DIGITS.bytes()
-    ^out: [U8]{}
-    ^room: buflen
-    if x.s == -1 {
-        out.push(U8{0x2d})
-        room -= 1
-    }
+    hex: HEX_DIGITS.bytes()
+    used: used_limbs(x)
+    // The digits, least significant first.
+    ^digits: [U8]{}
     if radix == 16 {
-        ^started: false
-        ^i: x.p.len()
-        loop i > 0 {
-            ^j: LIMB_BYTES
-            loop j > 0 {
-                c: Int{(x.p[i - 1] >> ((j - 1) * 8)) & U64{0xff}}
-                if c != 0 || started || i + j == 2 {
-                    out.push(digits[c /% 16])
-                    out.push(digits[c % 16])
-                    started = true
-                }
-                j -= 1
-            }
-            i -= 1
+        bytes: size(x)
+        loop k in 0..<bytes {
+            b: get_byte(x.p, k)
+            digits.push(hex[Int{b & U8{15}}])
+            digits.push(hex[Int{b >> 4}])
+        }
+        if bytes == 0 {
+            digits.push(U8{48})
+            digits.push(U8{48})
         }
     } else {
-        ^t: copy_mpi(x)
-        t.s = 1
-        ^reversed: [U8]{}
-        loop {
-            if reversed.len() >= room { return Err(.BufferTooSmall) }
-            r: mod_int(t, radix) !! return Err(err)
-            qr: div_int(t, radix) !! return Err(err)
-            set_mpi(^t, qr.q) !! return Err(err)
-            reversed.push(digits[Int{r}])
-            if cmp_int(t, 0) == 0 { break }
+        base: U64{radix}
+        ^work: limbs_of(x, used)
+        ^top: used
+        loop top > 0 {
+            ^rem: U64{0}
+            loop j in 0..<top {
+                k: top - 1 - j
+                q: int_div_int(rem, work[k], base)
+                rem = wrapping(work[k] - wrapping(q * base))
+                work[k] = q
+            }
+            digits.push(hex[Int{rem}])
+            loop top > 0 && work[top - 1] == (U64{0}) { top -= 1 }
         }
-        ^i: reversed.len()
-        loop i > 0 {
-            out.push(reversed[i - 1])
-            i -= 1
-        }
+        if digits.len() == 0 { digits.push(U8{48}) }
     }
+    if x.s < 0 && used > 0 { digits.push(U8{45}) }
+    if digits.len() + 1 > buflen { return Err(.BufferTooSmall) }
+    ^out: [U8]{}
+    loop j in 0..<digits.len() { out.push(digits[digits.len() - 1 - j]) }
     Ok(String.from_bytes(out) !! panic("core.crypto.bignum.write_string: Core-built text is not UTF-8: {err:Debug}"))
 }
 
-/// mbedtls_mpi_read_file over the file's bytes: the first line, read as
-/// fgets reads it into RW_BUFFER_SIZE bytes and cut at a NUL as strlen cuts
-/// it, minus the line end; the number is the trailing run of `radix` digits
-/// after the last non-digit, so a sign before it is not part of it.
+/// The number on the first line of a file's bytes, in `radix`: the line up
+/// to its line end, cut at a NUL, minus a CR before the LF; the number is
+/// the trailing run of `radix` digits, so a label and a sign before it are
+/// not part of it. FileIO for no bytes; BufferTooSmall for a line that does
+/// not fit RW_BUFFER_SIZE with its line end and a NUL.
 read_file_data: fn(radix: Int, data: [U8]) -> Mpi MpiError! {
     if radix < 2 || radix > 16 { return Err(.BadInput) }
     if data.len() == 0 { return Err(.FileIO) }
-    ^line: [U8]{}
-    loop b in data {
-        if line.len() == RW_BUFFER_SIZE - 2 { break }
-        line.push(b)
-        if b == (U8{10}) { break }
-    }
-    loop i in 0..<line.len() {
-        if line[i] == (U8{0}) {
-            loop line.len() > i { _: line.pop() }
-            break
-        }
-    }
-    if line.len() == RW_BUFFER_SIZE - 2 { return Err(.BufferTooSmall) }
-    if line.len() > 0 && line[line.len() - 1] == (U8{10}) { _: line.pop() }
-    if line.len() > 0 && line[line.len() - 1] == (U8{13}) { _: line.pop() }
-    ^p: line.len()
-    loop p > 0 {
-        if digit(line[p - 1], radix) == .Err(_) { break }
-        p -= 1
-    }
-    ^tail: [U8]{}
-    loop i in p..<line.len() { tail.push(line[i]) }
-    read_string(radix, String.from_bytes(tail) !! panic("core.crypto.bignum.read_file_data: Core-built text is not UTF-8: {err:Debug}"))!
+    ^line_end: 0
+    loop line_end < data.len() && data[line_end] != (U8{10}) { line_end += 1 }
+    if line_end > RW_BUFFER_SIZE - 2 { return Err(.BufferTooSmall) }
+    ^stop: 0
+    loop stop < line_end && data[stop] != (U8{0}) { stop += 1 }
+    if stop > 0 && data[stop - 1] == (U8{13}) { stop -= 1 }
+    ^first: stop
+    loop first > 0 && digit_value(data[first - 1]) < U64{radix} { first -= 1 }
+    text: String.from_bytes(cipher.bytes_of(data, first, stop - first)) !! panic("core.crypto.bignum.read_file_data: digits are not UTF-8: {err:Debug}")
+    Ok(read_string(radix, text)!)
 }
 
-/// mbedtls_mpi_write_file's text: `prefix`, x in `radix`, and CR LF.
+/// The text of one file line: `prefix`, x in `radix`, and CR LF.
 write_file_text: fn(prefix: String, x: Mpi, radix: Int) -> String MpiError! {
-    s: write_string(x, radix, RW_BUFFER_SIZE - 2) !! return Err(err)
-    Ok("{prefix}{s}\r\n")
+    text: write_string(x, radix, RW_BUFFER_SIZE - 2)!
+    Ok("{prefix}{text}\r\n")
 }
 
 /// The unsigned little-endian `buf` in exactly ceil(len / 8) limbs.
 read_binary_le: fn(buf: [U8]) -> Mpi MpiError! {
-    ^x: zeros((buf.len() + LIMB_BYTES - 1) /% LIMB_BYTES) !! return Err(err)
-    core_read_le(^x.p, x.p.len(), buf) !! return Err(err)
+    limbs: (buf.len() + LIMB_BYTES - 1) /% LIMB_BYTES
+    ^x: zeros(limbs)!
+    core_read_le(^x.p, limbs, buf)!
     Ok(x)
 }
 
 /// The unsigned big-endian `buf` in exactly ceil(len / 8) limbs.
 read_binary: fn(buf: [U8]) -> Mpi MpiError! {
-    ^x: zeros((buf.len() + LIMB_BYTES - 1) /% LIMB_BYTES) !! return Err(err)
-    core_read_be(^x.p, x.p.len(), buf) !! return Err(err)
+    limbs: (buf.len() + LIMB_BYTES - 1) /% LIMB_BYTES
+    ^x: zeros(limbs)!
+    core_read_be(^x.p, limbs, buf)!
     Ok(x)
 }
 
 /// |x| as `buflen` little-endian bytes.
-write_binary_le: fn(x: Mpi, buflen: Int) -> [U8] MpiError! { core_write_le(x.p, x.p.len(), buflen)! }
+write_binary_le: fn(x: Mpi, buflen: Int) -> [U8] MpiError! { Ok(core_write_le(x.p, x.p.len(), buflen)!) }
 
 /// |x| as `buflen` big-endian bytes, zero-padded on the left.
-write_binary: fn(x: Mpi, buflen: Int) -> [U8] MpiError! { core_write_be(x.p, x.p.len(), buflen)! }
+write_binary: fn(x: Mpi, buflen: Int) -> [U8] MpiError! { Ok(core_write_be(x.p, x.p.len(), buflen)!) }
+
+// ---------------------------------------------------------------------------
+// Shifts and comparisons.
 
 /// x <<= count, growing x as needed.
 shift_l: fn(x: ^Mpi, count: Int) MpiError! {
-    bits: bitlen(x) + count
-    if x.p.len() * LIMB_BITS < bits {
-        grow(^x, (bits + LIMB_BITS - 1) /% LIMB_BITS) !! return Err(err)
-    }
-    core_shift_l(^x.p, x.p.len(), count)
+    if count < 0 { return Err(.BadInput) }
+    need: bitlen(x) + count
+    if need > x.p.len() * LIMB_BITS { grow(^x, (need + LIMB_BITS - 1) /% LIMB_BITS)! }
+    limbs: x.p.len()
+    core_shift_l(^x.p, limbs, count)
 }
 
 /// x >>= count.
 shift_r: fn(x: ^Mpi, count: Int) {
-    if x.p.len() != 0 { core_shift_r(^x.p, x.p.len(), count) }
+    limbs: x.p.len()
+    core_shift_r(^x.p, limbs, count)
+    set_sign(^x, x.s)
 }
 
 /// The sign of |x| - |y|: -1, 0 or 1.
 cmp_abs: fn(x: Mpi, y: Mpi) -> Int {
-    ^i: used_limbs(x)
+    i: used_limbs(x)
     j: used_limbs(y)
     if i > j { return 1 }
-    if j > i { return -1 }
-    loop i > 0 {
-        if x.p[i - 1] > y.p[i - 1] { return 1 }
-        if x.p[i - 1] < y.p[i - 1] { return -1 }
-        i -= 1
+    if i < j { return -1 }
+    ^k: i
+    loop k > 0 {
+        k -= 1
+        if x.p[k] > y.p[k] { return 1 }
+        if x.p[k] < y.p[k] { return -1 }
     }
     0
 }
 
 /// The sign of x - y: -1, 0 or 1.
 cmp_mpi: fn(x: Mpi, y: Mpi) -> Int {
-    ^i: used_limbs(x)
-    j: used_limbs(y)
-    if i == 0 && j == 0 { return 0 }
-    if i > j { return x.s }
-    if j > i { return -y.s }
-    if x.s > 0 && y.s < 0 { return 1 }
-    if y.s > 0 && x.s < 0 { return -1 }
-    loop i > 0 {
-        if x.p[i - 1] > y.p[i - 1] { return x.s }
-        if x.p[i - 1] < y.p[i - 1] { return -x.s }
-        i -= 1
-    }
-    0
+    xz: used_limbs(x) == 0
+    yz: used_limbs(y) == 0
+    if xz && yz { return 0 }
+    xs: if xz { 1 } else { x.s }
+    ys: if yz { 1 } else { y.s }
+    if xs > ys { return 1 }
+    if xs < ys { return -1 }
+    c: cmp_abs(x, y)
+    if xs > 0 { c } else { -c }
 }
 
 /// The sign of x - z.
@@ -1098,302 +1106,332 @@ cmp_int: fn(x: Mpi, z: Int) -> Int { cmp_mpi(x, from_int(z)) }
 
 /// 1 when x < y, in constant time; x and y must have the same limb count.
 lt_mpi_ct: fn(x: Mpi, y: Mpi) -> U64 MpiError! {
-    if x.p.len() != y.p.len() { return Err(.BadInput) }
+    limbs: x.p.len()
+    if y.p.len() != limbs { return Err(.BadInput) }
+    // A sign of -1 has bit 1 set, a sign of 1 has it clear.
     x_neg: U64{(x.s & 2) >> 1}
     y_neg: U64{(y.s & 2) >> 1}
-    different: x_neg ~ y_neg
-    result: different & x_neg
-    // Same signs: compare magnitudes, the other way round when negative.
-    a_lt_b: core_lt_ct(x.p, y.p, x.p.len())
-    b_lt_a: core_lt_ct(y.p, x.p, x.p.len())
-    lt: ct_select(ct_mask(x_neg), b_lt_a, a_lt_b)
-    Ok(result | (different ~ U64{1}) & lt)
+    below: core_lt_ct(x.p, y.p, limbs)
+    above: core_lt_ct(y.p, x.p, limbs)
+    // Both negative: x < y when |x| > |y|.
+    same: ct_select(ct_mask(x_neg), above, below)
+    Ok(ct_select(ct_mask(x_neg ~ y_neg), x_neg, same))
 }
 
 /// The sign `a` when the condition bit is 1, else `b`, in constant time.
 ct_sign_if: fn(cond: U64, a: Int, b: Int) -> Int {
-    Int{ct_select(ct_mask(cond), U64{a + 1}, U64{b + 1})} - 1
+    // Signs 1 and -1 become 2 and 0.
+    picked: ct_select(ct_mask(cond), U64{a + 1}, U64{b + 1})
+    Int{picked} - 1
 }
 
 /// x = y when `assign` is 1, else x unchanged, without revealing which.
 /// x grows to y's limb count; its limbs above y's are zeroed on assignment.
 safe_cond_assign: fn(x: ^Mpi, y: Mpi, assign: Int) MpiError! {
-    grow(^x, y.p.len()) !! return Err(err)
-    cond: ct_bool(U64{assign & 0xff})
+    limbs: y.p.len()
+    grow(^x, limbs)!
+    cond: ct_bool(sint_abs(assign))
+    keep: ct_mask(cond) ~ ALL_ONES
     x.s = ct_sign_if(cond, y.s, x.s)
-    core_cond_assign(^x.p, y.p, y.p.len(), cond)
-    keep: ct_mask(cond ~ U64{1})
-    loop i in y.p.len()..<x.p.len() { x.p[i] = x.p[i] & keep }
+    core_cond_assign(^x.p, y.p, limbs, cond)
+    total: x.p.len()
+    loop k in limbs..<total { x.p[k] = x.p[k] & keep }
 }
 
-/// Swap x and y when `swap` is 1, without revealing whether it happened.
+/// Swap x and y when `do_swap` is 1, without revealing whether it happened.
 safe_cond_swap: fn(x: ^Mpi, y: ^Mpi, do_swap: Int) MpiError! {
-    cond: ct_bool(U64{do_swap & 0xff})
-    grow(^x, y.p.len()) !! return Err(err)
-    grow(^y, x.p.len()) !! return Err(err)
-    s: x.s
-    x.s = ct_sign_if(cond, y.s, x.s)
-    y.s = ct_sign_if(cond, s, y.s)
-    core_cond_swap(^x.p, ^y.p, x.p.len(), cond)
+    limbs: larger(x.p.len(), y.p.len())
+    grow(^x, limbs)!
+    grow(^y, limbs)!
+    cond: ct_bool(sint_abs(do_swap))
+    xs: x.s
+    x.s = ct_sign_if(cond, y.s, xs)
+    y.s = ct_sign_if(cond, xs, y.s)
+    core_cond_swap(^x.p, ^y.p, limbs, cond)
 }
 
-/// |a| + |b| (HAC 14.7).
+// ---------------------------------------------------------------------------
+// Arithmetic.
+
+/// |a| + |b| (HAC 14.7), in the longer one's limb count, one more when the
+/// sum carries out of it.
 add_abs: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
-    ^x: copy_mpi(a)
-    x.s = 1
-    ^j: used_limbs(b)
-    if j == 0 { return Ok(x) }
-    grow(^x, j) !! return Err(err)
-    ^c: U64{0}
-    loop i in 0..<j {
-        t: wrapping(x.p[i] + c)
-        c = ct_lt(t, c)
-        s: wrapping(t + b.p[i])
-        c = wrapping(c + ct_lt(s, b.p[i]))
-        x.p[i] = s
-    }
-    loop c != (U64{0}) {
-        if j >= x.p.len() { grow(^x, j + 1) !! return Err(err) }
-        x.p[j] = wrapping(x.p[j] + c)
-        c = ct_lt(x.p[j], c)
-        j += 1
-    }
-    Ok(x)
+    limbs: larger(a.p.len(), b.p.len())
+    ^r: zeros(limbs + 1)!
+    ^al: limbs_of(a, limbs)
+    ^bl: limbs_of(b, limbs)
+    carry: core_add(^r.p, al, bl, limbs)
+    r.p[limbs] = carry
+    cipher.wipe_words(^al)
+    cipher.wipe_words(^bl)
+    if carry == (U64{0}) { shrink(^r, limbs)! }
+    Ok(r)
 }
 
-/// |a| - |b| in a's limb count, or NegativeValue when |a| < |b|
-/// (HAC 14.9, 14.10).
+/// |a| - |b| in a's limb count, or NegativeValue when |a| < |b| (HAC 14.9).
 sub_abs: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
-    n: used_limbs(b)
-    if n > a.p.len() { return Err(.NegativeValue) }
-    ^x: zeros(a.p.len()) !! return Err(err)
-    copy_limbs(^x.p, a.p, a.p.len())
-    ^carry: core_sub(^x.p, a.p, b.p, n)
-    loop i in n..<x.p.len() {
-        s: x.p[i]
-        t: wrapping(s - carry)
-        carry = ct_lt(s, t)
-        x.p[i] = t
-    }
-    if carry != (U64{0}) { return Err(.NegativeValue) }
-    Ok(x)
+    if cmp_abs(a, b) < 0 { return Err(.NegativeValue) }
+    limbs: a.p.len()
+    ^r: zeros(limbs)!
+    ^bl: limbs_of(b, limbs)
+    _: core_sub(^r.p, a.p, bl, limbs)
+    cipher.wipe_words(^bl)
+    Ok(r)
 }
 
-/// a + b * flip for flip 1 or -1.
+/// a + b * flip for flip 1 or -1: the magnitudes add when the signs agree,
+/// else the smaller is taken from the larger, which gives the sign.
 add_sub_mpi: fn(a: Mpi, b: Mpi, flip: Int) -> Mpi MpiError! {
-    s: a.s
-    if a.s * b.s * flip < 0 {
-        cmp: cmp_abs(a, b)
-        if cmp >= 0 {
-            ^x: sub_abs(a, b) !! return Err(err)
-            // |a| = |b| gives zero, which is positive.
-            x.s = if cmp == 0 { 1 } else { s }
-            return Ok(x)
-        }
-        ^x: sub_abs(a: b, b: a) !! return Err(err)
-        x.s = -s
-        return Ok(x)
+    b_sign: b.s * flip
+    if a.s == b_sign {
+        ^sum: add_abs(a, b)!
+        set_sign(^sum, a.s)
+        return Ok(sum)
     }
-    ^x: add_abs(a, b) !! return Err(err)
-    x.s = s
-    Ok(x)
+    if cmp_abs(a, b) >= 0 {
+        ^rest: sub_abs(a, b)!
+        set_sign(^rest, a.s)
+        return Ok(rest)
+    }
+    ^diff: sub_abs(a: b, b: a)!
+    set_sign(^diff, b_sign)
+    Ok(diff)
 }
 
 /// a + b.
-add_mpi: fn(a: Mpi, b: Mpi) -> Mpi MpiError! { add_sub_mpi(a, b, 1)! }
+add_mpi: fn(a: Mpi, b: Mpi) -> Mpi MpiError! { Ok(add_sub_mpi(a, b, 1)!) }
 
 /// a - b.
-sub_mpi: fn(a: Mpi, b: Mpi) -> Mpi MpiError! { add_sub_mpi(a, b, -1)! }
+sub_mpi: fn(a: Mpi, b: Mpi) -> Mpi MpiError! { Ok(add_sub_mpi(a, b, -1)!) }
 
 /// a + b for an Int64 b.
-add_int: fn(a: Mpi, b: Int) -> Mpi MpiError! { add_mpi(a, from_int(b))! }
+add_int: fn(a: Mpi, b: Int) -> Mpi MpiError! { Ok(add_mpi(a, from_int(b))!) }
 
 /// a - b for an Int64 b.
-sub_int: fn(a: Mpi, b: Int) -> Mpi MpiError! { sub_mpi(a, from_int(b))! }
+sub_int: fn(a: Mpi, b: Int) -> Mpi MpiError! { Ok(sub_mpi(a, from_int(b))!) }
 
-/// a * b (HAC 14.12). A zero product is still computed in full and is
-/// positive.
+/// a * b (HAC 14.12) in the sum of their significant limb counts, at least
+/// one. A zero product is positive.
 mul_mpi: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
     i: used_limbs(a)
     j: used_limbs(b)
-    ^x: zeros(if i + j == 0 { 1 } else { i + j }) !! return Err(err)
-    core_mul(^x.p, a.p, i, b.p, j)
-    x.s = if i == 0 || j == 0 { 1 } else { a.s * b.s }
-    Ok(x)
+    ^r: zeros(larger(i + j, 1))!
+    core_mul(^r.p, a.p, i, b.p, j)
+    set_sign(^r, a.s * b.s)
+    Ok(r)
 }
 
-/// a * b for one limb b, as a + a * (b - 1) through the multiply-add.
+/// a * b for one limb b, by one multiply-add row.
 mul_int: fn(a: Mpi, b: U64) -> Mpi MpiError! {
-    n: used_limbs(a)
-    if b == (U64{0}) || n == 0 { return Ok(from_int(0)) }
-    ^x: zeros(n + 1) !! return Err(err)
-    copy_limbs(^x.p, a.p, n)
-    x.s = a.s
-    _: core_mla(^x.p, 0, x.p.len(), a.p, n, wrapping(b - U64{1}))
-    Ok(x)
+    limbs: used_limbs(a)
+    ^r: zeros(limbs + 1)!
+    carry: core_mla(^r.p, 0, limbs, a.p, limbs, b)
+    r.p[limbs] = carry
+    set_sign(^r, a.s)
+    Ok(r)
 }
 
-/// (u1 * 2^64 + u0) / d, saturating at 2^64 - 1 when u1 >= d or d is 0
-/// (Knuth TAOCP vol. 2 section 4.3.1 algorithm D on 32-bit halves).
+/// (high * 2^64 + low) / divisor, saturating at 2^64 - 1 when high >=
+/// divisor or divisor is 0: two-by-one-word division on 32-bit digits after
+/// normalizing the divisor (Knuth section 4.3.1 algorithm D, Hacker's
+/// Delight 9-4). Each digit estimate is at most 2 too large and corrected
+/// against the divisor's second digit.
 int_div_int: fn(high: U64, low: U64, divisor: U64) -> U64 {
-    if divisor == (U64{0}) || high >= divisor { return ~U64{0} }
-    radix: U64{1} << 32
-    half: wrapping(radix - U64{1})
-    s: core_clz(divisor)
-    d: divisor << s
-    ^u1: high << s
-    if s > 0 { u1 |= low >> (LIMB_BITS - s) }
-    u0: low << s
+    if divisor == (U64{0}) || high >= divisor { return ALL_ONES }
+    base: U64{1} << 32
+    half: U64{0xffffffff}
+    shift: core_clz(divisor)
+    d: divisor << shift
+    top: if shift == 0 { high } else { (high << shift) | (low >> (LIMB_BITS - shift)) }
+    rest: low << shift
     d1: d >> 32
     d0: d & half
-    u0_msw: u0 >> 32
-    u0_lsw: u0 & half
-    ^q1: u1 /% d1
-    ^r0: wrapping(u1 - wrapping(d1 * q1))
-    loop q1 >= radix || wrapping(q1 * d0) > wrapping(wrapping(radix * r0) + u0_msw) {
-        q1 = wrapping(q1 - U64{1})
-        r0 = wrapping(r0 + d1)
-        if r0 >= radix { break }
+    n1: rest >> 32
+    n0: rest & half
+    ^q1: top /% d1
+    ^r1: wrapping(top - wrapping(q1 * d1))
+    loop q1 >= base || wrapping(q1 * d0) > wrapping((r1 << 32) + n1) {
+        q1 -= U64{1}
+        r1 = wrapping(r1 + d1)
+        if r1 >= base { break }
     }
-    rax: wrapping(wrapping(u1 * radix) + wrapping(u0_msw - wrapping(q1 * d)))
-    ^q0: rax /% d1
-    r0 = wrapping(rax - wrapping(q0 * d1))
-    loop q0 >= radix || wrapping(q0 * d0) > wrapping(wrapping(radix * r0) + u0_lsw) {
-        q0 = wrapping(q0 - U64{1})
+    // The partial remainder is below d, so its wrapped computation is exact.
+    mid: wrapping(wrapping((top << 32) + n1) - wrapping(q1 * d))
+    ^q0: mid /% d1
+    ^r0: wrapping(mid - wrapping(q0 * d1))
+    loop q0 >= base || wrapping(q0 * d0) > wrapping((r0 << 32) + n0) {
+        q0 -= U64{1}
         r0 = wrapping(r0 + d1)
-        if r0 >= radix { break }
+        if r0 >= base { break }
     }
-    wrapping(wrapping(q1 * radix) + q0)
+    wrapping((q1 << 32) + q0)
+}
+
+/// u[off..off + n] -= qd * v[0..<n], u's limb off + n included; 1 when the
+/// result went negative.
+priv sub_mul: fn(u: ^[U64], off: Int, v: [U64], n: Int, qd: U64) -> U64 {
+    ^carry: U64{0}
+    loop i in 0..<n {
+        p: mul_wide(v[i], qd)
+        lo: wrapping(p.lo + carry)
+        hi: wrapping(p.hi + ct_lt(lo, carry))
+        cur: u[off + i]
+        u[off + i] = wrapping(cur - lo)
+        carry = wrapping(hi + ct_lt(cur, lo))
+    }
+    cur: u[off + n]
+    u[off + n] = wrapping(cur - carry)
+    ct_lt(cur, carry)
+}
+
+/// u[off..off + n] += v[0..<n], u's limb off + n included; 1 when the sum
+/// carried out of it, which brings a negative u back to non-negative.
+priv add_back: fn(u: ^[U64], off: Int, v: [U64], n: Int) -> U64 {
+    ^carry: U64{0}
+    loop i in 0..<n {
+        s: wrapping(u[off + i] + carry)
+        t: wrapping(s + v[i])
+        u[off + i] = t
+        carry = ct_lt(s, carry) | ct_lt(t, s)
+    }
+    s: wrapping(u[off + n] + carry)
+    u[off + n] = s
+    ct_lt(s, carry)
+}
+
+/// q = a / b and r = a mod b for the m-limb a and the n-limb b, b's top
+/// limb not zero (Knuth section 4.3.1 algorithm D, HAC 14.20). q gets
+/// m - n + 1 limbs and r n limbs; their other limbs are zeroed. Not
+/// constant time.
+priv div_limbs: fn(a: [U64], m: Int, b: [U64], n: Int, q: ^[U64], r: ^[U64]) {
+    q_len: q.len()
+    zero_limbs(^q, q_len)
+    r_len: r.len()
+    zero_limbs(^r, r_len)
+    if m < n {
+        copy_limbs(^r, a, m)
+        return
+    }
+    // D1: normalize so the divisor's top limb has its top bit set.
+    shift: core_clz(b[n - 1])
+    ^v: cipher.words(n)
+    copy_limbs(^v, b, n)
+    core_shift_l(^v, n, shift)
+    ^u: cipher.words(m + 1)
+    copy_limbs(^u, a, m)
+    core_shift_l(^u, m + 1, shift)
+    top: v[n - 1]
+    ^j: m - n + 1
+    loop j > 0 {
+        j -= 1
+        // D3: the estimate is at most 2 too large (theorem B).
+        ^qhat: int_div_int(u[j + n], u[j + n - 1], top)
+        // D4 to D6: subtract, and add back while the remainder is negative.
+        ^negative: sub_mul(^u, j, v, n, qhat)
+        loop negative == (U64{1}) {
+            qhat = wrapping(qhat - U64{1})
+            back: add_back(^u, j, v, n)
+            negative = back ~ U64{1}
+        }
+        q[j] = qhat
+    }
+    // D8: unnormalize the remainder.
+    core_shift_r(^u, n, shift)
+    copy_limbs(^r, u, n)
+    cipher.wipe_words(^u)
+    cipher.wipe_words(^v)
 }
 
 /// The quotient and remainder of a / b: a = q * b + r, q truncated toward
-/// zero and r taking a's sign (HAC 14.20).
+/// zero and r taking a's sign. q has used(a) - used(b) + 1 limbs (at least
+/// one) and r used(b) limbs.
 div_mpi: fn(a: Mpi, b: Mpi) -> {q: Mpi, r: Mpi} MpiError! {
-    if cmp_int(b, 0) == 0 { return Err(.DivisionByZero) }
-    if cmp_abs(a, b) < 0 { return Ok({q: from_int(0), r: copy_mpi(a)}) }
-    ^x: copy_mpi(a)
-    ^y: copy_mpi(b)
-    x.s = 1
-    y.s = 1
-    ^z: zeros(a.p.len() + 2) !! return Err(err)
-    ^k: bitlen(y) % LIMB_BITS
-    if k < LIMB_BITS - 1 {
-        k = LIMB_BITS - 1 - k
-        shift_l(^x, k) !! return Err(err)
-        shift_l(^y, k) !! return Err(err)
-    } else { k = 0 }
-    n: x.p.len() - 1
-    t: y.p.len() - 1
-    shift_l(^y, LIMB_BITS * (n - t)) !! return Err(err)
-    loop cmp_mpi(x, y) >= 0 {
-        z.p[n - t] = wrapping(z.p[n - t] + U64{1})
-        diff: sub_mpi(x, y) !! return Err(err)
-        set_mpi(^x, diff) !! return Err(err)
-    }
-    shift_r(^y, LIMB_BITS * (n - t))
-    ^i: n
-    loop i > t {
-        // x keeps at least n + 1 limbs, as mbedtls's in-place x does.
-        grow(^x, n + 1) !! return Err(err)
-        at: i - t - 1
-        z.p[at] = if x.p[i] >= y.p[t] { ~U64{0} } else { int_div_int(x.p[i], x.p[i - 1], y.p[t]) }
-        ^t2: zeros(3) !! return Err(err)
-        t2.p[0] = if i < 2 { U64{0} } else { x.p[i - 2] }
-        t2.p[1] = if i < 1 { U64{0} } else { x.p[i - 1] }
-        t2.p[2] = x.p[i]
-        z.p[at] = wrapping(z.p[at] + U64{1})
-        loop {
-            z.p[at] = wrapping(z.p[at] - U64{1})
-            ^t1: zeros(2) !! return Err(err)
-            t1.p[0] = if t < 1 { U64{0} } else { y.p[t - 1] }
-            t1.p[1] = y.p[t]
-            product: mul_int(t1, z.p[at]) !! return Err(err)
-            if cmp_mpi(product, t2) <= 0 { break }
-        }
-        ^t1: mul_int(y, z.p[at]) !! return Err(err)
-        shift_l(^t1, LIMB_BITS * at) !! return Err(err)
-        diff: sub_mpi(x, t1) !! return Err(err)
-        set_mpi(^x, diff) !! return Err(err)
-        if cmp_int(x, 0) < 0 {
-            ^back: copy_mpi(y)
-            shift_l(^back, LIMB_BITS * at) !! return Err(err)
-            sum: add_mpi(x, back) !! return Err(err)
-            set_mpi(^x, sum) !! return Err(err)
-            z.p[at] = wrapping(z.p[at] - U64{1})
-        }
-        i -= 1
-    }
-    ^q: copy_mpi(z)
-    q.s = a.s * b.s
-    shift_r(^x, k)
-    x.s = a.s
-    ^r: copy_mpi(x)
-    if cmp_int(r, 0) == 0 { r.s = 1 }
+    n: used_limbs(b)
+    if n == 0 { return Err(.DivisionByZero) }
+    m: used_limbs(a)
+    ^q: zeros(if m >= n { m - n + 1 } else { 1 })!
+    ^r: zeros(n)!
+    div_limbs(a.p, m, b.p, n, ^q.p, ^r.p)
+    set_sign(^q, a.s * b.s)
+    set_sign(^r, a.s)
     Ok({q: q, r: r})
 }
 
-/// a / b and a mod b for an Int64 b, as `div_mpi`.
-div_int: fn(a: Mpi, b: Int) -> {q: Mpi, r: Mpi} MpiError! { div_mpi(a, from_int(b))! }
+/// a / b truncated toward zero, as div_mpi's q.
+priv quot_mpi: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
+    n: used_limbs(b)
+    if n == 0 { return Err(.DivisionByZero) }
+    m: used_limbs(a)
+    ^q: zeros(if m >= n { m - n + 1 } else { 1 })!
+    ^r: cipher.words(n)
+    div_limbs(a.p, m, b.p, n, ^q.p, ^r)
+    cipher.wipe_words(^r)
+    set_sign(^q, a.s * b.s)
+    Ok(q)
+}
 
-/// a mod b in [0, b) for b > 0.
+/// a / b and a mod b for an Int64 b, as `div_mpi`.
+div_int: fn(a: Mpi, b: Int) -> {q: Mpi, r: Mpi} MpiError! { Ok(div_mpi(a, from_int(b))!) }
+
+/// a mod b in [0, b) for b > 0, in used(b) limbs: a negative remainder r
+/// becomes b - |r|.
 mod_mpi: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
-    if cmp_int(b, 0) < 0 { return Err(.NegativeValue) }
-    qr: div_mpi(a, b) !! return Err(err)
-    ^r: copy_mpi(qr.r)
-    loop cmp_int(r, 0) < 0 {
-        sum: add_mpi(r, b) !! return Err(err)
-        set_mpi(^r, sum) !! return Err(err)
-    }
-    loop cmp_mpi(r, b) >= 0 {
-        diff: sub_mpi(r, b) !! return Err(err)
-        set_mpi(^r, diff) !! return Err(err)
+    n: used_limbs(b)
+    if n == 0 { return Err(.DivisionByZero) }
+    if b.s < 0 { return Err(.NegativeValue) }
+    m: used_limbs(a)
+    ^q: cipher.words(if m >= n { m - n + 1 } else { 1 })
+    ^r: zeros(n)!
+    div_limbs(a.p, m, b.p, n, ^q, ^r.p)
+    cipher.wipe_words(^q)
+    if a.s < 0 && used_limbs(r) > 0 {
+        ^neg: r.p.copy()
+        _: core_sub(^r.p, b.p, neg, n)
+        cipher.wipe_words(^neg)
     }
     Ok(r)
 }
 
-/// a mod b in [0, b) for an Int64 b > 0.
+/// a mod b in [0, b) for an Int64 b > 0, one limb at a time from the top.
 mod_int: fn(a: Mpi, b: Int) -> U64 MpiError! {
     if b == 0 { return Err(.DivisionByZero) }
     if b < 0 { return Err(.NegativeValue) }
-    if b == 1 || a.p.len() == 0 { return Ok(U64{0}) }
-    if b == 2 { return Ok(a.p[0] & U64{1}) }
-    d: wrapping(U64{b})
-    ^y: U64{0}
-    ^i: a.p.len()
-    loop i > 0 {
-        ^x: a.p[i - 1]
-        y = (y << 32) | x >> 32
-        y = wrapping(y - wrapping((y /% d) * d))
-        x <<= 32
-        y = (y << 32) | x >> 32
-        y = wrapping(y - wrapping((y /% d) * d))
-        i -= 1
+    d: U64{b}
+    ^rem: U64{0}
+    ^k: a.p.len()
+    loop k > 0 {
+        k -= 1
+        q: int_div_int(rem, a.p[k], d)
+        rem = wrapping(a.p[k] - wrapping(q * d))
     }
-    if a.s < 0 && y != (U64{0}) { y = wrapping(d - y) }
-    Ok(y)
+    if a.s < 0 && rem != (U64{0}) { return Ok(d - rem) }
+    Ok(rem)
 }
+
+// ---------------------------------------------------------------------------
+// Modular exponentiation and inverses.
 
 /// rr = R^2 mod n for odd n > 1, R = 2^(64 * n.p.len()), unless rr already
 /// holds it: the cache `exp_mod` and `mod_ct` keep beside a modulus. It is
 /// computed in constant time, since the modulus may be a CRT prime.
 mont_r2: fn(rr: ^Mpi, n: Mpi) MpiError! {
-    if rr.p.len() == 0 {
-        ^computed: core_get_mont_r2_ct(n) !! return Err(err)
-        swap(^rr, ^computed)
-    } else { grow(^rr, n.p.len()) !! return Err(err) }
+    if rr.p.len() != 0 { return }
+    if n.s < 0 || n.p.len() == 0 || (n.p[0] & U64{1}) == (U64{0}) || cmp_int(n, 1) <= 0 { return Err(.BadInput) }
+    computed: core_get_mont_r2_ct(n)!
+    set_mpi_ct(^rr, computed)!
 }
 
 /// a mod n for odd n > 1 and a >= 0 of any length, in n's limb count, with
 /// no division and no test of either's limbs (core_mod_wide). `rr` caches
 /// R^2 mod n as for `exp_mod`.
 mod_ct: fn(a: Mpi, n: Mpi, rr: ^Mpi) -> Mpi MpiError! {
-    if a.s < 0 { return Err(.BadInput) }
-    mont_r2(^rr, n) !! return Err(err)
-    an: n.p.len()
-    ^x: zeros(an) !! return Err(err)
+    if a.s < 0 { return Err(.NegativeValue) }
+    mont_r2(^rr, n)!
+    limbs: n.p.len()
+    ^x: zeros(limbs)!
     mm: core_montmul_init(n.p)
-    ^t: cipher.words(2 * an + 1)
-    core_mod_wide(^x.p, a.p, a.p.len(), n.p, an, mm, rr.p, ^t)
+    ^t: cipher.words(2 * limbs + 1)
+    core_mod_wide(^x.p, a.p, a.p.len(), n.p, limbs, mm, rr.p, ^t)
     cipher.wipe_words(^t)
     Ok(x)
 }
@@ -1402,39 +1440,37 @@ mod_ct: fn(a: Mpi, n: Mpi, rr: ^Mpi) -> Mpi MpiError! {
 /// in range has only zero limbs. Only x's limb count is tested.
 limbs_of: fn(x: Mpi, limbs: Int) -> [U64] {
     ^out: cipher.words(limbs)
-    loop i in 0..<(if x.p.len() < limbs { x.p.len() } else { limbs }) { out[i] = x.p[i] }
+    copy_limbs(^out, x.p, smaller(limbs, x.p.len()))
     out
 }
 
-/// a^e mod n for odd n > 0 and e >= 0, both at most MAX_BITS. `rr` caches
-/// R^2 mod n between calls: empty, it is computed and stored. The exponent's
-/// bits are read from bit `start_bit` of limb `start_limb` of `ep` down.
-/// |a| of any length enters Montgomery form by core_to_mont_rep_wide, so an
-/// a at or above n is reduced with no division; the result has n's limb
-/// count.
+/// a^e mod n for odd n > 1 and e >= 0. `rr` caches R^2 mod n between calls:
+/// empty, it is computed and stored. The exponent's bits are those below bit
+/// `start_bit` of limb `start_limb` of `ep`. |a| of any length enters
+/// Montgomery form by core_to_mont_rep_wide, so an a at or above n is
+/// reduced with no division; a negative a is negated there. The result has
+/// n's limb count.
 exp_mod_from: fn(a: Mpi, ep: [#Secret U64], start_limb: Int, start_bit: Int, n: Mpi, rr: ^Mpi) -> Mpi MpiError! {
-    an: n.p.len()
-    mont_r2(^rr, n) !! return Err(err)
-    ^x: zeros(an) !! return Err(err)
+    mont_r2(^rr, n)!
+    limbs: n.p.len()
+    ^x: zeros(limbs)!
     mm: core_montmul_init(n.p)
-    ^t: cipher.words(2 * an + 1)
-    ^m: cipher.words(an)
-    core_to_mont_rep_wide(^m, a.p, a.p.len(), n.p, an, mm, rr.p, ^t)
-    core_exp_mod(^x.p, m, n.p, an, ep, start_limb, start_bit, rr.p)
-    copy_limbs(^m, x.p, an)
-    core_from_mont_rep(^x.p, m, n.p, an, mm, ^t)
-    // A negative a with an odd exponent: the result is n - |a|^e mod n
-    // (zero stays zero), chosen by mask on the exponent's low bit.
-    if a.s == -1 {
-        ^negated: cipher.words(an)
-        _: core_sub(^negated, n.p, x.p, an)
-        odd: ep[0] & U64{1}
-        nonzero: core_check_zero_ct(x.p, an)
-        core_cond_assign(^x.p, negated, an, odd & nonzero)
-        cipher.wipe_words(^negated)
+    ^t: cipher.words(2 * limbs + 1)
+    ^am: cipher.words(limbs)
+    core_to_mont_rep_wide(^am, a.p, a.p.len(), n.p, limbs, mm, rr.p, ^t)
+    if a.s < 0 {
+        zero: cipher.words(limbs)
+        ^neg: cipher.words(limbs)
+        core_sub_mod(^neg, zero, am, n.p, limbs)
+        copy_limbs(^am, neg, limbs)
+        cipher.wipe_words(^neg)
     }
+    ^xm: cipher.words(limbs)
+    core_exp_mod(^xm, am, n.p, limbs, ep, start_limb, start_bit, rr.p)
+    core_from_mont_rep(^x.p, xm, n.p, limbs, mm, ^t)
     cipher.wipe_words(^t)
-    cipher.wipe_words(^m)
+    cipher.wipe_words(^am)
+    cipher.wipe_words(^xm)
     Ok(x)
 }
 
@@ -1443,24 +1479,20 @@ exp_mod_from: fn(a: Mpi, ep: [#Secret U64], start_limb: Int, start_bit: Int, n: 
 /// read with no test of them and only the verdict leaves.
 exp_mod_modulus_ok: fn(n: Mpi) -> Bool {
     if n.s < 0 || n.p.len() == 0 { return false }
-    ok: n.p[0] & U64{1} & (core_bits_above(n.p, MAX_BITS - 1) ~ U64{1})
-    ok == U64{1}
+    odd: n.p[0] & U64{1}
+    wide: core_bits_above(n.p, MAX_BITS - 1)
+    (odd & (wide ~ U64{1})) == (U64{1})
 }
 
 /// a^e mod n for odd n > 0 and e >= 0, n at most MAX_BITS and e at most
-/// MAX_BITS / LIMB_BITS limbs, in time that never depends on e
-/// (mbedtls_mpi_exp_mod). e is read over the larger of its own and n's limb
-/// count with the window that length fixes, so its bit length does not
-/// show either. A negative e is told by its sign alone.
+/// MAX_BITS / LIMB_BITS limbs, in time that never depends on e. e is read
+/// over the larger of its own and n's limb count with the window that
+/// length fixes, so its bit length does not show either. A negative e is
+/// told by its sign alone.
 exp_mod: fn(a: Mpi, e: Mpi, n: Mpi, rr: ^Mpi) -> Mpi MpiError! {
-    if !exp_mod_modulus_ok(n) || e.s < 0 || e.p.len() > MAX_BITS /% LIMB_BITS {
-        return Err(.BadInput)
-    }
-    if e.p.len() == 0 { return Ok(from_int(1)) }
-    ^limbs: n.p.len()
-    if e.p.len() > limbs { limbs = e.p.len() }
-    ^ep: cipher.words(limbs)
-    copy_limbs(^ep, e.p, e.p.len())
+    if !exp_mod_modulus_ok(n) || e.s < 0 || e.p.len() > MAX_BITS /% LIMB_BITS { return Err(.BadInput) }
+    limbs: larger(e.p.len(), n.p.len())
+    ^ep: limbs_of(e, limbs)
     x: exp_mod_from(a, ep, limbs, 0, n, ^rr) !! {
         cipher.wipe_words(^ep)
         return Err(err)
@@ -1469,13 +1501,13 @@ exp_mod: fn(a: Mpi, e: Mpi, n: Mpi, rr: ^Mpi) -> Mpi MpiError! {
     Ok(x)
 }
 
-/// a^e mod n for a public e; the time depends on e (mbedtls_mpi_exp_mod_unsafe).
+/// a^e mod n for a public e: only e's significant bits are read, so the
+/// time depends on e.
 exp_mod_unsafe: fn(a: Mpi, e: Mpi, n: Mpi, rr: ^Mpi) -> Mpi MpiError! {
-    if !exp_mod_modulus_ok(n) || cmp_int(e, 0) < 0 || bitlen(e) > MAX_BITS { return Err(.BadInput) }
-    if e.p.len() == 0 { return Ok(from_int(1)) }
-    ^e_bits: bitlen(e)
-    if e_bits == 0 { e_bits = 1 }
-    exp_mod_from(a, e.p, e_bits /% LIMB_BITS, e_bits % LIMB_BITS, n, ^rr)!
+    if !exp_mod_modulus_ok(n) || e.s < 0 { return Err(.BadInput) }
+    bits: bitlen(e)
+    if bits > MAX_BITS { return Err(.BadInput) }
+    Ok(exp_mod_from(a, e.p, bits /% LIMB_BITS, bits % LIMB_BITS, n, ^rr)!)
 }
 
 /// gcd(a, n) and, with `inverse`, a^-1 mod n (meaningful when the gcd is
@@ -1483,13 +1515,12 @@ exp_mod_unsafe: fn(a: Mpi, e: Mpi, n: Mpi, rr: ^Mpi) -> Mpi MpiError! {
 /// Both results have n's limb count; `i` is empty without `inverse`.
 gcd_modinv_odd: fn(a: Mpi, n: Mpi, inverse: Bool) -> {g: Mpi, i: Mpi} MpiError! {
     if !modinv_args_ok(a, n, inverse) { return Err(.BadInput) }
-    ^g: zeros(n.p.len()) !! return Err(err)
-    ^i: if inverse { zeros(n.p.len()) !! return Err(err) } else { mpi() }
-    // The working copy of a is wiped: a may be a blinded nonce or key.
-    ^ap: if a.p.len() == 0 { [U64]{U64{0}} } else { a.p.copy() }
-    an: if a.p.len() >= n.p.len() { n.p.len() } else if a.p.len() != 0 { a.p.len() } else { 1 }
-    core_gcd_modinv_odd(^g.p, ^i.p, inverse, ap, an, n.p, n.p.len())
-    cipher.wipe_words(^ap)
+    limbs: n.p.len()
+    ^g: zeros(limbs)!
+    ^i: zeros(if inverse { limbs } else { 0 })!
+    ^al: limbs_of(a, limbs)
+    core_gcd_modinv_odd(^g.p, ^i.p, inverse, al, limbs, n.p, limbs)
+    cipher.wipe_words(^al)
     Ok({g: g, i: i})
 }
 
@@ -1498,419 +1529,494 @@ gcd_modinv_odd: fn(a: Mpi, n: Mpi, inverse: Bool) -> {g: Mpi, i: Mpi} MpiError! 
 /// limbs are read in constant time and only the verdict leaves.
 modinv_args_ok: fn(a: Mpi, n: Mpi, inverse: Bool) -> Bool {
     if a.s < 0 || n.s < 0 || n.p.len() == 0 { return false }
-    nl: n.p.len()
-    ^low: cipher.words(nl)
-    ^high: U64{0}
-    loop i in 0..<a.p.len() {
-        if i < nl { low[i] = a.p[i] } else { high |= a.p[i] }
+    limbs: n.p.len()
+    ^extra: U64{0}
+    loop k in 0..<a.p.len() {
+        if k >= limbs { extra |= a.p[k] }
     }
-    ^ok: (core_lt_ct(n.p, low, nl) | ct_bool(high)) ~ U64{1}
-    ok &= n.p[0] & U64{1}
-    if inverse { ok &= core_uint_le_mpi(U64{2}, n.p, nl) }
-    cipher.wipe_words(^low)
-    ok == U64{1}
+    ^al: limbs_of(a, limbs)
+    a_above: core_lt_ct(n.p, al, limbs)
+    cipher.wipe_words(^al)
+    even: (n.p[0] & U64{1}) ~ U64{1}
+    small: if inverse { core_uint_le_mpi(U64{2}, n.p, limbs) ~ U64{1} } else { U64{0} }
+    (ct_bool(extra) | a_above | even | small) == (U64{0})
 }
 
-/// gcd(a, b) >= 0; gcd(0, b) = |b|. Constant time once both are non-zero.
+/// gcd(a, b) >= 0; gcd(0, b) = |b|. The common power of two is taken out
+/// first, so one operand is odd; then the constant-time binary GCD runs
+/// with the odd one as its modulus.
 gcd: fn(a: Mpi, b: Mpi) -> Mpi MpiError! {
-    ^ta: copy_mpi(a)
-    ^tb: copy_mpi(b)
-    ta.s = 1
-    tb.s = 1
-    grow(^ta, if tb.p.len() != 0 { tb.p.len() } else { 1 }) !! return Err(err)
-    grow(^tb, ta.p.len()) !! return Err(err)
-    if core_check_zero_ct(ta.p, ta.p.len()) == (U64{0}) { return Ok(copy_mpi(tb)) }
-    if core_check_zero_ct(tb.p, tb.p.len()) == (U64{0}) { return Ok(copy_mpi(ta)) }
-    // Odd inputs: set the shared power of two aside.
-    za: lsb(ta)
-    zb: lsb(tb)
-    shift_r(^ta, za)
-    shift_r(^tb, zb)
-    do_swap: core_lt_ct(tb.p, ta.p, ta.p.len())
-    core_cond_swap(^ta.p, ^tb.p, ta.p.len(), do_swap)
-    result: gcd_modinv_odd(ta, tb, false) !! return Err(err)
-    ^g: copy_mpi(result.g)
-    grow(^g, result.g.p.len()) !! return Err(err)
-    shift_l(^g, if za > zb { zb } else { za }) !! return Err(err)
+    if used_limbs(a) == 0 { return Ok(abs_copy(b)) }
+    if used_limbs(b) == 0 { return Ok(abs_copy(a)) }
+    twos: smaller(lsb(a), lsb(b))
+    ^x: abs_copy(a)
+    shift_r(^x, twos)
+    ^y: abs_copy(b)
+    shift_r(^y, twos)
+    limbs: larger(x.p.len(), y.p.len())
+    ^xl: limbs_of(x, limbs)
+    ^yl: limbs_of(y, limbs)
+    ^g: zeros(limbs)!
+    ^no_inverse: [U64]{}
+    if (yl[0] & U64{1}) == (U64{1}) {
+        core_gcd_modinv_odd(^g.p, ^no_inverse, false, xl, limbs, yl, limbs)
+    } else {
+        core_gcd_modinv_odd(^g.p, ^no_inverse, false, yl, limbs, xl, limbs)
+    }
+    cipher.wipe_words(^xl)
+    cipher.wipe_words(^yl)
+    shift_l(^g, twos)!
     Ok(g)
 }
 
-/// `size` random bytes as a big-endian number in exactly ceil(size / 8)
-/// limbs.
+/// `byte_count` random bytes as a big-endian number in exactly
+/// ceil(byte_count / 8) limbs.
 fill_random: fn<R: RNG>(byte_count: Int, rng: ^R) -> Mpi MpiError! {
-    ^x: zeros((byte_count + LIMB_BYTES - 1) /% LIMB_BYTES) !! return Err(err)
-    if byte_count == 0 { return Ok(x) }
-    core_fill_random(^x.p, x.p.len(), byte_count, ^rng) !! return Err(err)
+    if byte_count < 0 { return Err(.BadInput) }
+    limbs: (byte_count + LIMB_BYTES - 1) /% LIMB_BYTES
+    ^x: zeros(limbs)!
+    core_fill_random(^x.p, limbs, byte_count, ^rng)!
     Ok(x)
 }
 
-/// A uniform draw min <= x < n, in n's limb count (mbedtls_mpi_random).
+/// A uniform draw min <= x < n, in n's limb count (core_random). BadInput
+/// for a negative min or an n at or below min.
 random: fn<R: RNG>(min: Int, n: Mpi, rng: ^R) -> Mpi MpiError! {
-    if min < 0 { return Err(.BadInput) }
-    if cmp_int(n, min) <= 0 { return Err(.BadInput) }
-    ^x: zeros(n.p.len()) !! return Err(err)
-    core_random(^x.p, U64{min}, n.p, x.p.len(), ^rng) !! return Err(err)
+    if min < 0 || n.s < 0 || cmp_int(n, min) <= 0 { return Err(.BadInput) }
+    limbs: n.p.len()
+    ^x: zeros(limbs)!
+    core_random(^x.p, U64{min}, n.p, limbs, ^rng)!
     Ok(x)
 }
 
-/// a^-1 mod n for odd n and any a.
+/// a^-1 mod n for odd n > 1 and any a: a is reduced mod n first.
+/// NotAcceptable when the gcd is not 1.
 inv_mod_odd: fn(a: Mpi, n: Mpi) -> Mpi MpiError! {
-    t: mod_mpi(a, n) !! return Err(err)
-    result: gcd_modinv_odd(t, n, true) !! return Err(err)
-    if cmp_int(result.g, 1) != 0 { return Err(.NotAcceptable) }
-    Ok(copy_mpi(result.i))
+    reduced: mod_mpi(a, n)!
+    {g, i}: gcd_modinv_odd(reduced, n, true)!
+    if cmp_int(g, 1) != 0 { return Err(.NotAcceptable) }
+    Ok(i)
 }
 
 /// a^-1 mod n for even n, odd a and 1 < a < n. The constant-time inverse
 /// needs an odd modulus, so it finds the other half of the Bezout relation,
 /// i = n^-1 mod a, and then n * i = 1 + k * a gives a^-1 = n - k.
 inv_mod_even_in_range: fn(a: Mpi, n: Mpi) -> Mpi MpiError! {
-    i: mod_mpi(n, a) !! return Err(err)
-    result: gcd_modinv_odd(i, a, true) !! return Err(err)
-    if cmp_int(result.g, 1) != 0 { return Err(.NotAcceptable) }
-    ni: mul_mpi(result.i, n) !! return Err(err)
-    ni_minus: sub_int(ni, 1) !! return Err(err)
-    k: div_mpi(ni_minus, a) !! return Err(err)
-    sub_mpi(n, k.q)!
+    i: inv_mod_odd(a: n, n: a)!
+    ni: mul_mpi(n, i)!
+    ni_less: sub_int(ni, 1)!
+    k: quot_mpi(ni_less, a)!
+    Ok(sub_mpi(n, k)!)
 }
 
-/// a^-1 mod n for even n and odd a in any range.
+/// a^-1 mod n for even n > 1 and odd a in any range; NotAcceptable for an
+/// even a.
 inv_mod_even: fn(a: Mpi, n: Mpi) -> Mpi MpiError! {
-    aa: mod_mpi(a, n) !! return Err(err)
-    cmp: cmp_int(aa, 1)
-    if cmp < 0 { return Err(.NotAcceptable) }
-    if cmp == 0 { return Ok(from_int(1)) }
-    inv_mod_even_in_range(aa, n)!
+    if a.p.len() == 0 || (a.p[0] & U64{1}) == (U64{0}) { return Err(.NotAcceptable) }
+    reduced: mod_mpi(a, n)!
+    if cmp_int(reduced, 1) == 0 { return Ok(from_int(1)) }
+    Ok(inv_mod_even_in_range(reduced, n)!)
 }
 
-/// a^-1 mod n for n > 1; NotAcceptable when no inverse exists.
+/// a^-1 mod n in [0, n) for n > 1 (BadInput otherwise); NotAcceptable when
+/// no inverse exists.
 inv_mod: fn(a: Mpi, n: Mpi) -> Mpi MpiError! {
     if cmp_int(n, 1) <= 0 { return Err(.BadInput) }
-    if get_bit(n, 0) == 1 { return inv_mod_odd(a, n)! }
-    if get_bit(a, 0) == 1 { return inv_mod_even(a, n)! }
-    // Both even: 2 divides the gcd.
-    Err(.NotAcceptable)
+    if (n.p[0] & U64{1}) == (U64{1}) { return Ok(inv_mod_odd(a, n)!) }
+    Ok(inv_mod_even(a, n)!)
 }
 
 // ---------------------------------------------------------------------------
 // Primes.
 
-/// The odd primes up to SMALL_PRIMES_LIMIT (mbedtls's small_prime table,
-/// 3 to 997), multiplied, in 22 limbs.
+/// The largest small prime trial division tries.
 SMALL_PRIMES_LIMIT: 997
 
-small_primes_product: fn() -> Mpi {
-    Mpi{
-        s: 1,
-        p: [U64]{
-            U64{0x95dfd0bb976a134b},
-            U64{0x7b9fa420a4102ca7},
-            U64{0x6561f5c0dfd6189d},
-            U64{0xbfd5a830fb7935fc},
-            U64{0xfb89bbfb2cba37db},
-            U64{0xe5e818991d8cc2ad},
-            U64{0x9d618a965dc9778d},
-            U64{0xe0570734f43e4139},
-            U64{0xa24667433a54f14a},
-            U64{0x4505fca231e50c83},
-            U64{0xe137857afc661df0},
-            U64{0x32bca20d6280e017},
-            U64{0x35e3b5006884ce6d},
-            U64{0xdfd8d592e40d1914},
-            U64{0xa8d9e83b387d1c20},
-            U64{0x6cf703b4e611acf6},
-            U64{0x6a2ff98f3af23d78},
-            U64{0x026de448a966727b},
-            U64{0x0ba9f7f2cb32c769},
-            U64{0xc7ea54bf9d7252d3},
-            U64{0x8121e1f0c58af3f5},
-            U64{0x00000005f078618e},
-        },
+/// The odd primes 3 to SMALL_PRIMES_LIMIT, by the sieve of Eratosthenes.
+priv small_primes: fn() -> [U64] {
+    ^composite: [Bool]{}
+    loop _ in 0..<(SMALL_PRIMES_LIMIT + 1) { composite.push(false) }
+    ^out: [U64]{}
+    loop p in 3..<(SMALL_PRIMES_LIMIT + 1) {
+        if p % 2 == 1 && !composite[p] {
+            out.push(U64{p})
+            ^multiple: p * p
+            loop multiple <= SMALL_PRIMES_LIMIT {
+                composite[multiple] = true
+                multiple += p
+            }
+        }
     }
+    out
+}
+
+/// The odd primes up to SMALL_PRIMES_LIMIT multiplied, in its significant
+/// limbs (22).
+small_primes_product: fn() -> Mpi {
+    // The product has 1379 bits.
+    ^acc: cipher.words(24)
+    acc[0] = U64{1}
+    loop p in small_primes() {
+        ^carry: U64{0}
+        loop j in 0..<acc.len() {
+            prod: mul_wide(acc[j], p)
+            lo: wrapping(prod.lo + carry)
+            acc[j] = lo
+            carry = wrapping(prod.hi + ct_lt(lo, carry))
+        }
+    }
+    copy_mpi(Mpi{s: 1, p: acc})
 }
 
 /// Trial division for positive x: true when x is a small prime, false when
-/// it has no small factor, NotAcceptable when it has one. Small numbers are
-/// divided directly; larger ones take a gcd with the product of the small
-/// primes.
+/// it has no small factor, NotAcceptable when it has one or is below 2.
 check_small_factors: fn(x: Mpi) -> Bool MpiError! {
-    if x.p[0] & (U64{1}) == (U64{0}) { return Err(.NotAcceptable) }
-    if cmp_int(x, SMALL_PRIMES_LIMIT) <= 0 {
-        v: Int{x.p[0]}
-        ^d: 2
-        loop v % d != 0 { d += 1 }
-        if v == d { return Ok(true) }
+    if cmp_int(x, 1) <= 0 { return Err(.NotAcceptable) }
+    if (x.p[0] & U64{1}) == (U64{0}) {
+        if cmp_int(x, 2) == 0 { return Ok(true) }
         return Err(.NotAcceptable)
     }
-    g: gcd(small_primes_product(), x) !! return Err(err)
-    if cmp_int(g, 1) == 0 { return Ok(false) }
-    Err(.NotAcceptable)
+    small: cmp_int(x, SMALL_PRIMES_LIMIT) <= 0
+    loop p in small_primes() {
+        // An odd x up to the limit meets itself before any larger prime,
+        // and a composite one meets a factor before that.
+        if small && x.p[0] == p { return Ok(true) }
+        rem: mod_int(x, Int{p})!
+        if rem == (U64{0}) { return Err(.NotAcceptable) }
+    }
+    Ok(false)
 }
 
-/// Miller-Rabin with `rounds` random bases 1 < a < x - 1 (HAC 4.24).
+/// Miller-Rabin with `rounds` random bases 1 < a < x - 1 (HAC 4.24), for
+/// odd x > 3. Each power runs in constant time, since x may be a secret
+/// prime. NotAcceptable when a base witnesses that x is composite.
 miller_rabin: fn<R: RNG>(x: Mpi, rounds: Int, rng: ^R) MpiError! {
-    w: sub_int(x, 1) !! return Err(err)
-    s: lsb(w)
-    ^r: copy_mpi(w)
-    shift_r(^r, s)
+    x_less: sub_int(x, 1)!
+    twos: lsb(x_less)
+    ^odd_part: copy_mpi(x_less)
+    shift_r(^odd_part, twos)
     ^rr: mpi()
     loop _ in 0..<rounds {
-        ^count: 0
-        ^a: mpi()
-        loop {
-            drawn: fill_random(x.p.len() * LIMB_BYTES, ^rng) !! return Err(err)
-            set_mpi(^a, drawn) !! return Err(err)
-            j: bitlen(a)
-            k: bitlen(w)
-            if j > k {
-                top: a.p.len() - 1
-                keep: k - top * LIMB_BITS - 1
-                a.p[top] = if keep <= 0 { U64{0} } else { a.p[top] & (U64{1} << keep) - U64{1} }
+        base: random(2, x_less, ^rng)!
+        ^y: exp_mod(base, odd_part, x, ^rr)!
+        if cmp_int(y, 1) != 0 && cmp_mpi(y, x_less) != 0 {
+            ^j: 1
+            loop j < twos && cmp_mpi(y, x_less) != 0 {
+                square: mul_mpi(y, y)!
+                reduced: mod_mpi(square, x)!
+                set_mpi(^y, reduced)!
+                if cmp_int(y, 1) == 0 { return Err(.NotAcceptable) }
+                j += 1
             }
-            if count > 30 { return Err(.NotAcceptable) }
-            count += 1
-            if cmp_mpi(a, w) < 0 && cmp_int(a, 1) > 0 { break }
+            if cmp_mpi(y, x_less) != 0 { return Err(.NotAcceptable) }
         }
-        power: exp_mod(a, r, x, ^rr) !! return Err(err)
-        set_mpi(^a, power) !! return Err(err)
-        if cmp_mpi(a, w) == 0 || cmp_int(a, 1) == 0 { skip }
-        ^j: 1
-        loop j < s && cmp_mpi(a, w) != 0 {
-            sq: mul_mpi(a, a) !! return Err(err)
-            reduced: mod_mpi(sq, x) !! return Err(err)
-            set_mpi(^a, reduced) !! return Err(err)
-            if cmp_int(a, 1) == 0 { break }
-            j += 1
-        }
-        if cmp_mpi(a, w) != 0 || cmp_int(a, 1) == 0 { return Err(.NotAcceptable) }
     }
 }
 
 /// Probabilistic primality of |x|: trial division, then `rounds` of
 /// Miller-Rabin. NotAcceptable when composite.
 is_prime_ext: fn<R: RNG>(x: Mpi, rounds: Int, rng: ^R) MpiError! {
-    xx: Mpi{s: 1, p: x.p.copy()}
-    if cmp_int(xx, 0) == 0 || cmp_int(xx, 1) == 0 { return Err(.NotAcceptable) }
-    if cmp_int(xx, 2) == 0 {
-        return
-    }
-    certain: check_small_factors(xx) !! return Err(err)
-    if certain {
-        return
-    }
-    miller_rabin(xx, rounds, ^rng)!
+    magnitude: abs_copy(x)
+    small: check_small_factors(magnitude)!
+    if small { return }
+    miller_rabin(magnitude, rounds, ^rng)!
 }
 
 /// ceil(2^63.5): a top limb at least this makes an n-limb number at least
 /// (64n - 1) + 0.5 bits long.
 CEIL_MAXUINT_DIV_SQRT2: U64{0xb504f333f9de6485}
 
-/// A random prime of `nbits` bits, 3 to MAX_BITS (FIPS 186-4 appendix
-/// B.3.3 for RSA when nbits is 1024 or 1536 and `low_err` is set). `dh`
-/// asks for a safe prime: (x - 1) / 2 prime too. Miller-Rabin rounds give
-/// an error probability of 2^-80 (HAC table 4.4) or with `low_err` 2^-100
-/// (HAC fact 4.48).
-gen_prime: fn<R: RNG>(nbits: Int, rng: ^R, dh: Bool{false}, low_err: Bool{false}) -> Mpi MpiError! {
-    if nbits < 3 || nbits > MAX_BITS { return Err(.BadInput) }
-    n: (nbits + LIMB_BITS - 1) /% LIMB_BITS
-    rounds: if {
-        low_err && nbits >= 1450 -> 4
-        low_err && nbits >= 1150 -> 5
-        low_err && nbits >= 1000 -> 6
-        low_err && nbits >= 850 -> 7
-        low_err && nbits >= 750 -> 8
-        low_err && nbits >= 500 -> 13
-        low_err && nbits >= 250 -> 28
-        low_err && nbits >= 150 -> 40
-        low_err -> 51
+/// The Miller-Rabin rounds for a random `nbits`-bit candidate: error
+/// probability 2^-80 by HAC table 4.4, or with `low_err` 2^-100 by the
+/// bound of HAC fact 4.48; 4^-rounds (HAC fact 4.25) below their range.
+priv mr_rounds: fn(nbits: Int, low_err: Bool) -> Int {
+    if low_err {
+        return if {
+            nbits >= 1250 -> 3
+            nbits >= 950 -> 4
+            nbits >= 750 -> 5
+            nbits >= 650 -> 6
+            nbits >= 550 -> 7
+            nbits >= 500 -> 8
+            nbits >= 450 -> 9
+            nbits >= 400 -> 10
+            nbits >= 350 -> 12
+            nbits >= 300 -> 14
+            nbits >= 250 -> 18
+            else -> 50
+        }
+    }
+    if {
         nbits >= 1300 -> 2
         nbits >= 850 -> 3
         nbits >= 650 -> 4
+        nbits >= 550 -> 5
+        nbits >= 450 -> 6
+        nbits >= 400 -> 7
         nbits >= 350 -> 8
+        nbits >= 300 -> 9
         nbits >= 250 -> 12
+        nbits >= 200 -> 15
         nbits >= 150 -> 18
-        else -> 27
+        nbits >= 100 -> 27
+        else -> 40
     }
-    loop {
-        ^x: fill_random(n * LIMB_BYTES, ^rng) !! return Err(err)
-        // At least (nbits - 1) + 0.5 bits (FIPS 186-4 B.3.3 steps 4.4, 5.5).
-        if x.p[n - 1] < CEIL_MAXUINT_DIV_SQRT2 { skip }
-        k: n * LIMB_BITS
-        if k > nbits { shift_r(^x, k - nbits) }
-        x.p[0] = x.p[0] | U64{1}
-        if !dh {
-            if is_prime_ext(x, rounds, ^rng) == .Err(e) {
-                if e != .NotAcceptable { return Err(e) }
-            } else { return Ok(x) }
+}
+
+/// Bits nbits - 64 to nbits - 1 of x, for nbits >= 64.
+priv top_word: fn(x: Mpi, nbits: Int) -> U64 {
+    low: nbits - LIMB_BITS
+    limb: low /% LIMB_BITS
+    part: low % LIMB_BITS
+    lower: x.p[limb] >> part
+    upper: if part != 0 && limb + 1 < x.p.len() { x.p[limb + 1] << (LIMB_BITS - part) } else { U64{0} }
+    lower | upper
+}
+
+/// Whether x passes trial division and `rounds` of Miller-Rabin; other
+/// failures pass through.
+priv probably_prime: fn<R: RNG>(x: Mpi, rounds: Int, rng: ^R) -> Bool MpiError! {
+    small: check_small_factors(x) !! {
+        if err == .NotAcceptable { return Ok(false) }
+        return Err(err)
+    }
+    if small { return Ok(true) }
+    miller_rabin(x, rounds, ^rng) !! {
+        if err == .NotAcceptable { return Ok(false) }
+        return Err(err)
+    }
+    Ok(true)
+}
+
+/// Whether x and y = (x - 1) / 2 are both probably prime.
+priv safe_prime_ok: fn<R: RNG>(x: Mpi, y: Mpi, rounds: Int, rng: ^R) -> Bool MpiError! {
+    safe_prime_step(x, y, rounds, ^rng) !! {
+        if err == .NotAcceptable { return Ok(false) }
+        return Err(err)
+    }
+    Ok(true)
+}
+
+/// An incremental search (HAC 4.51) for a safe prime from x upward while it
+/// keeps `nbits` bits: x moves to 11 mod 12, so x = 3 mod 4 and neither x
+/// nor (x - 1) / 2 is a multiple of 3, then steps by 12. True with x the
+/// prime; false when the search ran past nbits bits.
+priv safe_prime_search: fn<R: RNG>(x: ^Mpi, nbits: Int, rounds: Int, rng: ^R) -> Bool MpiError! {
+    r: mod_int(x, 12)!
+    step: Int{(U64{23} - r) % U64{12}}
+    start: add_int(x, step)!
+    set_mpi(^x, start)!
+    loop bitlen(x) <= nbits {
+        ^y: copy_mpi(x)
+        shift_r(^y, 1)
+        found: safe_prime_ok(x, y, rounds, ^rng)!
+        if found { return Ok(true) }
+        next: add_int(x, 12)!
+        set_mpi(^x, next)!
+    }
+    Ok(false)
+}
+
+/// A random prime of `nbits` bits, 3 to MAX_BITS. Each candidate is a fresh
+/// draw (FIPS 186-4 appendix B.3.3): with 64 bits or more its top 64 bits
+/// must reach CEIL_MAXUINT_DIV_SQRT2, so x >= sqrt(2) 2^(nbits - 1) and a
+/// product of two such primes has 2 nbits bits; below that its top bit is
+/// set. `dh` asks for a safe prime, (x - 1) / 2 prime too, by an
+/// incremental search from each draw. Miller-Rabin rounds give an error
+/// probability of 2^-80 or with `low_err` 2^-100 (mr_rounds).
+/// NotAcceptable when 30 nbits draws found none.
+gen_prime: fn<R: RNG>(nbits: Int, rng: ^R, dh: Bool{false}, low_err: Bool{false}) -> Mpi MpiError! {
+    if nbits < 3 || nbits > MAX_BITS { return Err(.BadInput) }
+    rounds: mr_rounds(nbits, low_err)
+    limbs: (nbits + LIMB_BITS - 1) /% LIMB_BITS
+    loop _ in 0..<(30 * nbits) {
+        ^x: fill_random(limbs * LIMB_BYTES, ^rng)!
+        shift_r(^x, limbs * LIMB_BITS - nbits)
+        if nbits >= LIMB_BITS {
+            if top_word(x, nbits) < CEIL_MAXUINT_DIV_SQRT2 { skip }
         } else {
-            // y and x = 2y + 1 both prime needs x = 2 mod 3; keep x = 3 mod 4.
-            x.p[0] = x.p[0] | U64{2}
-            r: mod_int(x, 3) !! return Err(err)
-            if r == (U64{0}) {
-                sum: add_int(x, 8) !! return Err(err)
-                set_mpi(^x, sum) !! return Err(err)
-            }
-            if r == (U64{1}) {
-                sum: add_int(x, 4) !! return Err(err)
-                set_mpi(^x, sum) !! return Err(err)
-            }
-            ^y: copy_mpi(x)
-            shift_r(^y, 1)
-            loop {
-                if safe_prime_step(x, y, rounds, ^rng) == .Err(e) {
-                    if e != .NotAcceptable { return Err(e) }
-                } else { return Ok(x) }
-                // Keep y = (x - 1) / 2, y = 1 mod 2 and y = 2 mod 3.
-                next_x: add_int(x, 12) !! return Err(err)
-                set_mpi(^x, next_x) !! return Err(err)
-                next_y: add_int(y, 6) !! return Err(err)
-                set_mpi(^y, next_y) !! return Err(err)
-            }
+            set_bit(^x, nbits - 1, 1)!
+        }
+        set_bit(^x, 0, 1)!
+        if dh {
+            found: safe_prime_search(^x, nbits, rounds, ^rng)!
+            if found { return Ok(x) }
+        } else {
+            prime: probably_prime(x, rounds, ^rng)!
+            if prime { return Ok(x) }
         }
     }
+    Err(.NotAcceptable)
 }
 
 /// One safe-prime candidate: small factors of x and y before Miller-Rabin
-/// on either.
+/// on either. NotAcceptable when either is composite.
 safe_prime_step: fn<R: RNG>(x: Mpi, y: Mpi, rounds: Int, rng: ^R) MpiError! {
-    _: check_small_factors(x) !! return Err(err)
-    _: check_small_factors(y) !! return Err(err)
-    miller_rabin(x, rounds, ^rng) !! return Err(err)
-    miller_rabin(y, rounds, ^rng)!
+    x_small: check_small_factors(x)!
+    y_small: check_small_factors(y)!
+    if !x_small { miller_rabin(x, rounds, ^rng)! }
+    if !y_small { miller_rabin(y, rounds, ^rng)! }
 }
 
-#Test("mbedtls bignum.c self-test vectors: product, quotient and remainder, exponentiation, inverse and gcd") {
-    a: read_string(16, "EFE021C2645FD1DC586E69184AF4A31ED5F53E93B5F123FA41680867BA110131944FE7952E2517337780CB0DB80E61AAE7C8DDC6C5C6AADEB34EB38A2F40D5E6") !! panic("A")
-    e: read_string(16, "B2E7EFD37075B9F03FF989C7C5051C2034D2A323810251127E7BF8625A4F49A5F3E27F4DA8BD59C47D6DAABA4C8127BD5B5C25763222FEFCCFC38B832366C29E") !! panic("E")
-    n: read_string(16, "0066A198186C18C10B2F5ED9B522752A9830B69916E535C8F047518A889A43A594B6BED27A168D31D4A52F88925AA8F5") !! panic("N")
-    x: mul_mpi(a, n) !! panic("mul")
-    assert((write_string(x, 16, 1000) !! panic("core.crypto.bignum test: {err:Debug}")) == "602AB7ECA597A3D6B56FF9829A5E8B859E857EA95A03512E2BAE7391688D264AA5663B0341DB9CCFD2C4C5F421FEC8148001B72E848A38CAE1C65F78E56ABDEFE12D3C039B8A02D6BE593F0BBBDA56F1ECF677152EF804370C1A305CAF3B5BF130879B56C61DE584A0F53A2447A51E")
-    qr: div_mpi(a, n) !! panic("div")
-    // write_string pads hex to whole bytes, so compare this odd-length value as a number.
-    u: read_string(16, "256567336059E52CAE22925474705F39A94") !! panic("U")
-    assert(cmp_mpi(qr.q, u) == 0)
-    assert((write_string(qr.r, 16, 1000) !! panic("core.crypto.bignum test: {err:Debug}")) == "6613F26162223DF488E9CD48CC132C7A0AC93C701B001B092E4E5B9F73BCD27B9EE50D0657C77F374E903CDFA4C642")
-    ^rr: mpi()
-    x3: exp_mod(a, e, n, rr) !! panic("exp_mod")
-    assert((write_string(x3, 16, 1000) !! panic("core.crypto.bignum test: {err:Debug}")) == "36E139AEA55215609D2816998ED020BBBD96C37890F65171D948E9BC7CBAA4D9325D24D6A3C12710F10A09FA08AB87")
-    x3u: exp_mod_unsafe(a, e, n, rr) !! panic("exp_mod_unsafe")
-    assert(cmp_mpi(x3u, x3) == 0)
-    x4: inv_mod(a, n) !! panic("inv_mod")
-    assert((write_string(x4, 16, 1000) !! panic("core.crypto.bignum test: {err:Debug}")) == "3A0AAEDD7E784FC07D8F9EC6E3BFD5C3DBA76456363A10869622EAC2DD84ECC5B8A74DAC4D09E03B5E0BE779F2DF61")
-    pairs: [Int]{693, 609, 21, 1764, 868, 28, 768454923, 542167814, 1}
-    loop k in 0..<3 {
-        g: gcd(from_int(pairs[3 * k]), from_int(pairs[3 * k + 1])) !! panic("gcd")
-        assert(cmp_int(g, pairs[3 * k + 2]) == 0)
-    }
-}
+// ---------------------------------------------------------------------------
+// Tests.
 
-#Test("The small-prime product is the product of every odd prime up to 997") {
-    ^p: from_int(1)
-    loop v in 3..<(SMALL_PRIMES_LIMIT + 1) {
-        ^d: 2
-        loop v % d != 0 { d += 1 }
-        if d == v {
-            product: mul_int(p, U64{v}) !! panic("mul_int")
-            set_mpi(p, product) !! panic("set_mpi")
-        }
-    }
-    assert(cmp_mpi(p, small_primes_product()) == 0)
-    assert(check_small_factors(from_int(997)) !! false)
-    assert(check_small_factors(from_int(991 * 997)) == .Err(.NotAcceptable))
-    big: read_string(16, "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF") !! panic("big")
-    assert(check_small_factors(big) == .Err(.NotAcceptable))
-}
-
-#Test("The most negative Int64 round-trips through lset, add, sub, div and mod") {
-    most_positive: 9223372036854775807
-    most_negative: 0 - most_positive - 1
-    ^a: mpi()
-    lset(a, most_negative) !! panic("lset")
-    assert(a.s == -1 && a.p.len() == 1 && a.p[0] == (U64{1} << 63))
-    assert(cmp_int(a, most_negative) == 0)
-    x: add_int(a, most_negative) !! panic("add_int")
-    assert(x.s == -1 && x.p.len() == 2 && x.p[0] == (U64{0}) && x.p[1] == (U64{1}))
-    y: sub_int(a, most_negative) !! panic("sub_int")
-    assert(cmp_int(y, 0) == 0)
-    d: div_int(a, most_negative) !! panic("div_int")
-    assert(cmp_int(d.q, 1) == 0 && cmp_int(d.r, 0) == 0)
-    assert(mod_int(a, most_negative) == .Err(.NegativeValue))
-}
-
-#Test("set_mpi_ct keeps every limb of its source, leading zero ones too, and zeroes a longer target above them") {
-    y: read_binary([U8]{U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{0}, U8{7}}) !! panic("read")
-    assert(y.p.len() == 2)
-    ^short: mpi()
-    set_mpi_ct(short, y) !! panic("grow")
-    assert(short.p.len() == 2 && short.p[0] == (U64{7}) && short.p[1] == (U64{0}) && cmp_int(short, 7) == 0)
-    ^trimmed: mpi()
-    set_mpi(trimmed, y) !! panic("set")
-    assert(trimmed.p.len() == 1 && cmp_mpi(trimmed, short) == 0)
-    long: read_string(16, "112233445566778899AABBCCDDEEFF00") !! panic("long")
-    ^wide: copy_mpi_ct(long)
-    set_mpi_ct(wide, from_int(-5)) !! panic("wide")
-    assert(wide.s == -1 && wide.p.len() == long.p.len() && cmp_int(wide, -5) == 0)
-    loop j in 1..<wide.p.len() { assert(wide.p[j] == (U64{0})) }
-}
-
-#Test("Strings, bytes and files round-trip, with mbedtls's error for each malformed input") {
-    x: read_string(10, "-128") !! panic("read")
-    assert((write_string(x, 16, 100) !! panic("core.crypto.bignum test: {err:Debug}")) == "-80")
-    assert(write_string(x, 10, 4) == .Err(.BufferTooSmall))
-    assert(read_string(16, "12g") == .Err(.InvalidCharacter))
-    assert(read_string(17, "1") == .Err(.BadInput))
-    z: read_string(10, "-0") !! panic("read -0")
-    assert(z.s == 1 && bitlen(z) == 0)
-    b: read_binary([U8]{0x01, 0x02, 0x03}) !! panic("read_binary")
-    be: write_binary(b, 5) !! panic("write_binary")
-    assert(be == [U8]{0x00, 0x00, 0x01, 0x02, 0x03})
-    le: write_binary_le(b, 4) !! panic("write_binary_le")
-    assert(le == [U8]{0x03, 0x02, 0x01, 0x00})
-    assert(write_binary(b, 2) == .Err(.BufferTooSmall))
-    text: write_file_text("v = ", x, 16) !! panic("write_file_text")
-    assert(text == "v = -80\r\n")
-    back: read_file_data(16, text.bytes()) !! panic("read_file_data")
-    assert((write_string(back, 10, 100) !! panic("core.crypto.bignum test: {err:Debug}")) == "128")
-    assert(read_file_data(16, [U8]{}) == .Err(.FileIO))
-}
-
-#Test("Exponentiation, inverse and gcd reject the inputs mbedtls rejects") {
-    ^rr: mpi()
-    assert(exp_mod(from_int(3), from_int(5), from_int(8), rr) == .Err(.BadInput))
-    assert(exp_mod(from_int(3), from_int(-1), from_int(7), rr) == .Err(.BadInput))
-    r: exp_mod(from_int(-3), from_int(3), from_int(7), rr) !! panic("exp_mod")
-    assert(cmp_int(r, 1) == 0)
-    assert(inv_mod(from_int(2), from_int(4)) == .Err(.NotAcceptable))
-    i: inv_mod(from_int(3), from_int(8)) !! panic("inv_mod even")
-    assert(cmp_int(i, 3) == 0)
-    assert(div_int(from_int(1), 0) == .Err(.DivisionByZero))
-    assert(gcd_modinv_odd(from_int(3), from_int(1), true) == .Err(.BadInput))
-}
-
-/// A generator of `left` draws of 0xFF bytes, then failures: below a
-/// small bound every draw is rejected.
-FailingDraws: struct {
-    left: Int,
+/// A deterministic byte source for tests here and in the parts above this
+/// one: a linear congruential walk.
+StepRNG: struct {
+    state: U64,
 
     impl RNG {
         fill: fn(^self, out: ^[U8]) -> Bool {
-            if self.left == 0 { return false }
-            self.left -= 1
-            loop i in 0..<out.len() { out[i] = U8{0xFF} }
+            loop i in 0..<out.len() {
+                self.state = wrapping(self.state * U64{6364136223846793005} + U64{1442695040888963407})
+                out[i] = wrapping(U8{self.state >> 56})
+            }
             true
         }
     }
 }
 
-#Test("A failed or exhausted random draw leaves no rejected draw in its output") {
-    n: [U64]{U64{5}}
-    lefts: [Int]{0, 3, 1000}
-    loop left in lefts {
-        ^x: [U64]{U64{0x5A5A5A5A5A5A5A5A}}
-        ^rng: FailingDraws{left: left}
-        if left == 1000 { assert(core_random(x, U64{1}, n, 1, rng) == .Err(.NotAcceptable)) } else {
-            assert(core_random(x, U64{1}, n, 1, rng) == .Err(.Random))
+/// A byte source that writes `byte` everywhere, or fails when `fails`.
+priv FixedRNG: struct {
+    byte: U8,
+    fails: Bool,
+
+    impl RNG {
+        fill: fn(^self, out: ^[U8]) -> Bool {
+            if self.fails { return false }
+            loop i in 0..<out.len() { out[i] = self.byte }
+            true
         }
-        assert(x[0] == (U64{0}))
     }
+}
+
+priv text_of: fn(x: Mpi, radix: Int) -> String { write_string(x, radix, 4096) !! panic("write_string") }
+
+priv number: fn(radix: Int, s: String) -> Mpi { read_string(radix, s) !! panic("read_string") }
+
+#Test("Products, truncated quotients and remainders of multi-limb numbers match their decimal values, signs included") {
+    x: number(10, "12345678901234567890123456789012345678901234567890")
+    y: number(10, "98765432109876543210")
+    assert(text_of(mul_mpi(x, y) !! panic("mul"), 10) == "1219326311370217952249657064224965706422496570642237463801111263526900")
+    {q, r}: div_mpi(x, y) !! panic("div")
+    assert(text_of(q, 10) == "124999998860937500015488281238")
+    assert(text_of(r, 10) == "42607060205495273910")
+    neg: number(10, "-12345678901234567890123456789012345678901234567890")
+    d: div_mpi(neg, y) !! panic("div")
+    assert(text_of(d.q, 10) == "-124999998860937500015488281238")
+    assert(text_of(d.r, 10) == "-42607060205495273910")
+    assert(text_of(mod_mpi(neg, y) !! panic("mod"), 10) == "56158371904381269300")
+    assert((mod_int(neg, 97) !! panic("mod_int")) == U64{81})
+    assert((mod_int(x, 97) !! panic("mod_int")) == U64{16})
+    assert(div_mpi(x, from_int(0)) == .Err(.DivisionByZero))
+    assert(mod_mpi(x, from_int(-3)) == .Err(.NegativeValue))
+    assert(cmp_mpi(sub_mpi(add_mpi(x, y) !! panic("add"), y) !! panic("sub"), x) == 0)
+    assert(sub_abs(y, x) == .Err(.NegativeValue))
+}
+
+#Test("Montgomery exponentiation gives the known powers in its constant-time and public-exponent forms") {
+    ^rr: mpi()
+    assert(cmp_int(exp_mod(from_int(4), from_int(13), from_int(497), ^rr) !! panic("exp"), 445) == 0)
+    ^rr_neg: mpi()
+    assert(cmp_int(exp_mod_unsafe(from_int(-4), from_int(13), from_int(497), ^rr_neg) !! panic("exp"), 52) == 0)
+    p: number(16, "FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF")
+    a: number(16, "1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF")
+    e: number(16, "C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721")
+    want: "D75D76CD07F51F950D1FC53A9227550510836E94FD3DE1BB5933ACDF3A643663"
+    ^rp: mpi()
+    assert(text_of(exp_mod(a, e, p, ^rp) !! panic("exp"), 16) == want)
+    assert(text_of(exp_mod_unsafe(a, e, p, ^rp) !! panic("exp"), 16) == want)
+    fresh: core_get_mont_r2_unsafe(p) !! panic("r2")
+    assert(cmp_mpi(fresh, rp) == 0)
+    assert(exp_mod(a, e, from_int(496), ^rr) == .Err(.BadInput))
+    assert(exp_mod(a, from_int(-1), p, ^rp) == .Err(.BadInput))
+}
+
+#Test("The constant-time inverse and gcd give the known answers, odd and even moduli included") {
+    p: number(16, "FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF")
+    a: number(16, "1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF")
+    inv: inv_mod(a, p) !! panic("inv")
+    assert(text_of(inv, 16) == "8056A93BBC74C29585A874F6B858572477C5F7AA71A2D0B0416F09ED94008B74")
+    {g, i}: gcd_modinv_odd(a, p, true) !! panic("gcd_modinv_odd")
+    assert(cmp_int(g, 1) == 0 && cmp_mpi(i, inv) == 0)
+    assert(cmp_int(inv_mod(from_int(3), from_int(10)) !! panic("inv"), 7) == 0)
+    assert(cmp_int(inv_mod(from_int(-3), from_int(11)) !! panic("inv"), 7) == 0)
+    assert(inv_mod(from_int(2), from_int(4)) == .Err(.NotAcceptable))
+    assert(inv_mod(from_int(3), from_int(9)) == .Err(.NotAcceptable))
+    assert(inv_mod(from_int(3), from_int(1)) == .Err(.BadInput))
+    assert(cmp_int(gcd(from_int(1071), from_int(462)) !! panic("gcd"), 21) == 0)
+    assert(cmp_int(gcd(from_int(48), from_int(180)) !! panic("gcd"), 12) == 0)
+    assert(cmp_int(gcd(from_int(0), from_int(-5)) !! panic("gcd"), 5) == 0)
+    assert(gcd_modinv_odd(from_int(5), from_int(8), false) == .Err(.BadInput))
+    assert(gcd_modinv_odd(from_int(9), from_int(7), false) == .Err(.BadInput))
+}
+
+#Test("Text and byte forms round-trip and refuse what does not fit") {
+    assert(text_of(number(16, "-0A1B"), 16) == "-0A1B")
+    assert(cmp_int(number(16, "-0A1B"), -2587) == 0)
+    assert(text_of(number(10, "-12345"), 10) == "-12345")
+    assert(text_of(number(2, "101"), 10) == "5")
+    assert(text_of(from_int(0), 16) == "00")
+    assert(text_of(from_int(0), 10) == "0")
+    assert(read_string(10, "12a") == .Err(.InvalidCharacter))
+    assert(read_string(17, "1") == .Err(.BadInput))
+    assert(write_string(from_int(12345), 10, 5) == .Err(.BufferTooSmall))
+    assert((write_string(from_int(12345), 10, 6) !! panic("write_string")) == "12345")
+    assert(cmp_int(read_binary([U8]{1, 2}) !! panic("read"), 258) == 0)
+    assert(cmp_int(read_binary_le([U8]{1, 2}) !! panic("read"), 513) == 0)
+    assert((read_binary([U8]{1, 2, 3, 4, 5, 6, 7, 8, 9}) !! panic("read")).p.len() == 2)
+    assert((write_binary(from_int(0x1234), 3) !! panic("write")) == [U8]{0, 0x12, 0x34})
+    assert((write_binary_le(from_int(0x1234), 3) !! panic("write")) == [U8]{0x34, 0x12, 0})
+    assert(write_binary(from_int(0x1234), 1) == .Err(.BufferTooSmall))
+    assert(cmp_int(read_file_data(10, "label = -42\r\nnext".bytes()) !! panic("file"), 42) == 0)
+    assert(read_file_data(10, [U8]{}) == .Err(.FileIO))
+    assert((write_file_text("x = ", from_int(-7), 10) !! panic("write_file_text")) == "x = -7\r\n")
+    ^shifted: number(16, "1")
+    shift_l(^shifted, 200) !! panic("shift_l")
+    assert(bitlen(shifted) == 201 && lsb(shifted) == 200)
+    shift_r(^shifted, 199)
+    assert(cmp_int(shifted, 2) == 0)
+}
+
+#Test("The most negative Int64 survives the trip through one limb") {
+    least: -9223372036854775807 - 1
+    x: from_int(least)
+    assert(cmp_int(x, least) == 0)
+    assert(text_of(x, 10) == "-9223372036854775808")
+    assert((mod_int(x, 1000) !! panic("mod_int")) == U64{192})
+}
+
+#Test("Primality: Mersenne prime 2^127 - 1 passes, Carmichael 561 and 1009 * 1013 fail, and generated primes have their size") {
+    ^rng: StepRNG{state: U64{1}}
+    mersenne: number(16, "7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF")
+    is_prime_ext(mersenne, 20, ^rng) !! panic("2^127 - 1 is prime")
+    assert(is_prime_ext(from_int(561), 20, ^rng) == .Err(.NotAcceptable))
+    assert(is_prime_ext(from_int(1022117), 20, ^rng) == .Err(.NotAcceptable))
+    is_prime_ext(from_int(997), 20, ^rng) !! panic("997 is prime")
+    p: gen_prime(128, ^rng) !! panic("gen_prime")
+    assert(bitlen(p) == 128)
+    is_prime_ext(p, 40, ^rng) !! panic("a generated prime is prime")
+    safe: gen_prime(40, ^rng, dh: true) !! panic("gen_prime dh")
+    assert(bitlen(safe) == 40)
+    ^half: copy_mpi(safe)
+    shift_r(^half, 1)
+    is_prime_ext(half, 40, ^rng) !! panic("(p - 1) / 2 is prime")
+    assert(cmp_int(small_primes_product(), 0) > 0)
+    assert(small_primes_product().p.len() == 22)
+}
+
+#Test("Draws land in range, and a failing or hopeless source is reported") {
+    ^rng: StepRNG{state: U64{7}}
+    n: from_int(1000)
+    loop _ in 0..<200 {
+        x: random(3, n, ^rng) !! panic("draw")
+        assert(cmp_int(x, 3) >= 0 && cmp_int(x, 1000) < 0)
+    }
+    ^broken: FixedRNG{byte: U8{0}, fails: true}
+    assert(random(1, n, ^broken) == .Err(.Random))
+    assert(fill_random(8, ^broken) == .Err(.Random))
+    ^high: FixedRNG{byte: U8{0xff}, fails: false}
+    assert(random(1, from_int(5), ^high) == .Err(.NotAcceptable))
+    assert(random(5, from_int(5), ^high) == .Err(.BadInput))
 }

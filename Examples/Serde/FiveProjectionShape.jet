@@ -1,0 +1,51 @@
+// One Shape fixture over five projections. `Service` names each field once
+// per projection with `#Rename`: the text formats (JSON, and TOML from the
+// same tree) use the `json:` key, the environment the `env:` name after the
+// prefix, the command line the `args:` flag, a DB row the `db:` column and
+// layout reflection the `layout:` slot. No consumer recases or re-derives a
+// name; each line prints what one projection read through its own name. The
+// case runs it with `--listen-port 7000 --bind-host args-host` and
+// FIVE_SERVICE_PORT=7100, so the env host falls back to its default.
+package: {
+    name: "five_projection_shape"
+    authority: { allow: [DB, Env, Exec, FS.Read] }
+}
+
+use {
+    args: core.args
+    env: core.sys
+    json: core.encoding.json
+    toml: core.encoding.toml
+    db: core.db
+}
+
+#[Codable, CLI]
+Service: struct {
+    #[Doc("port to listen on"), Rename(name: "port", json: "port_json", args: "listen-port", env: "SERVICE_PORT", db: "port_col", layout: "port_slot")] port: Int{8080},
+    #[Doc("host to bind"), Rename(name: "host", json: "host_json", args: "bind-host", env: "SERVICE_HOST", db: "host_col", layout: "host_slot")] host: String{"localhost"},
+}
+
+SERVICE_LAYOUT: #run Service.reflect().layout
+
+run: fn() [FieldError]! {
+    text: json.decode<Service>("{{\"port_json\": 9000, \"host_json\": \"json-host\"}}")!
+    print("json: {text.port} {text.host}")
+    print("json out: {json.to_string(text) !! panic("encode")}")
+    loop line in toml.to_string(text).lines() { print("toml out: {line}") }
+    flags: args.decode<Service>()!
+    print("args: {flags.port} {flags.host}")
+    settings: env.decode<Service>(prefix: "FIVE_", file: "")!
+    print("env: {settings.port} {settings.host}")
+    conn: db.open_memory()
+    policy: db.policy("five_service", "true") !! panic("policy")
+    scoped: conn.with_policy(policy, "owner")
+    _created: db.migrate(scoped, "five-service-v1", [SQL{CREATE TABLE five_service (port_col INTEGER, host_col TEXT)}]) !! panic("migrate")
+    _inserted: scoped.execute(SQL{INSERT INTO five_service (port_col, host_col) VALUES (9100, 'db-host')}) !! panic("insert")
+    row: (scoped.query_one(SQL{SELECT port_col, host_col FROM five_service}) !! None) ?? panic("query")
+    stored: db.decode<Service>(row)!
+    print("db: {stored.port} {stored.host}")
+    _closed: scoped.close()
+    ^slots: [String]{}
+    loop member in SERVICE_LAYOUT.fields { slots.push(member.name.copy()) }
+    print("layout: {slots.join(" ")}")
+}

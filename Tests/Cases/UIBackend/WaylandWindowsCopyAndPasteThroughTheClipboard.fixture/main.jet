@@ -270,18 +270,21 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
         if name < 1 || name > GLOBALS.len() || GLOBALS[name - 1] != interface {
             fake_fail(^f, "bound global {name} as {interface}")
         }
-        if interface == "wl_compositor" { f.compositor = id }
-        if interface == "wl_shm" {
-            f.shm = id
-            fake_event(^f, id, 0, fake_words([Int]{1}))
+        if interface == {
+            "wl_compositor" -> f.compositor = id
+            "wl_shm" -> {
+                f.shm = id
+                fake_event(^f, id, 0, fake_words([Int]{1}))
+            }
+            "xdg_wm_base" -> f.wm_base = id
+            "wl_seat" -> {
+                f.seat = id
+                // capabilities: a keyboard.
+                fake_event(^f, id, 0, fake_words([Int]{2}))
+            }
+            "wl_data_device_manager" -> f.manager = id
+            else -> {}
         }
-        if interface == "xdg_wm_base" { f.wm_base = id }
-        if interface == "wl_seat" {
-            f.seat = id
-            // capabilities: a keyboard.
-            fake_event(^f, id, 0, fake_words([Int]{2}))
-        }
-        if interface == "wl_data_device_manager" { f.manager = id }
         return
     }
     if object == f.compositor && opcode == 0 {
@@ -310,15 +313,18 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
     }
     if object == f.manager {
         // get_data_device(id, seat) and create_data_source(id).
-        if opcode == 1 {
-            f.device = fake_u32(body, 0)
-            if fake_u32(body, 4) != f.seat {
-                fake_fail(^f, "a data device for object {fake_u32(body, 4)}, not the seat")
+        if opcode == {
+            1 -> {
+                f.device = fake_u32(body, 0)
+                if fake_u32(body, 4) != f.seat {
+                    fake_fail(^f, "a data device for object {fake_u32(body, 4)}, not the seat")
+                }
             }
-        }
-        if opcode == 0 {
-            f.source = fake_u32(body, 0)
-            f.source_types = [String]{}
+            0 -> {
+                f.source = fake_u32(body, 0)
+                f.source_types = [String]{}
+            }
+            else -> {}
         }
         return
     }
@@ -327,40 +333,49 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
         return
     }
     if object == f.source && f.source != 0 {
-        if opcode == 0 { f.source_types.push(fake_string(body, 0)) }
-        if opcode == 1 { f.records.push("source destroyed") }
+        if opcode == {
+            0 -> f.source_types.push(fake_string(body, 0))
+            1 -> f.records.push("source destroyed")
+            else -> {}
+        }
         return
     }
     if object == FIRST_OFFER || object == SECOND_OFFER {
         which: if object == FIRST_OFFER { "first" } else { "second" }
-        if opcode == 1 {
-            // receive(mime_type, fd): the text goes through the pipe.
-            kind: fake_string(body, 0)
-            f.records.push("{which} offer received as {kind}")
-            fd: f.fds.pop() ?? {
-                fake_fail(^f, "receive without a descriptor")
-                return
+        if opcode == {
+            1 -> {
+                // receive(mime_type, fd): the text goes through the pipe.
+                kind: fake_string(body, 0)
+                f.records.push("{which} offer received as {kind}")
+                fd: f.fds.pop() ?? {
+                    fake_fail(^f, "receive without a descriptor")
+                    return
+                }
+                fake_write_all(^f, fd, "pasted:{digits(600)}".bytes())
             }
-            fake_write_all(^f, fd, "pasted:{digits(600)}".bytes())
+            2 -> f.records.push("{which} offer destroyed")
+            else -> {}
         }
-        if opcode == 2 { f.records.push("{which} offer destroyed") }
         return
     }
     if object == f.surface {
-        if opcode == 1 { f.attached = fake_u32(body, 0) }
-        if opcode == 3 { f.callbacks.push(fake_u32(body, 0)) }
-        if opcode == 6 {
-            if !f.configured {
-                // The initial commit: the first configure, activated.
-                f.configured = true
-                f.serial += 1
-                toplevel: f.toplevel
-                xdg_surface: f.xdg_surface
-                fake_event(^f, toplevel, 0, fake_words([Int]{200, 100, 4, 4}))
-                fake_event(^f, xdg_surface, 0, fake_words([Int]{f.serial}))
-                return
+        if opcode == {
+            1 -> f.attached = fake_u32(body, 0)
+            3 -> f.callbacks.push(fake_u32(body, 0))
+            6 -> {
+                if !f.configured {
+                    // The initial commit: the first configure, activated.
+                    f.configured = true
+                    f.serial += 1
+                    toplevel: f.toplevel
+                    xdg_surface: f.xdg_surface
+                    fake_event(^f, toplevel, 0, fake_words([Int]{200, 100, 4, 4}))
+                    fake_event(^f, xdg_surface, 0, fake_words([Int]{f.serial}))
+                    return
+                }
+                fake_commit(^f)
             }
-            fake_commit(^f)
+            else -> {}
         }
     }
 }

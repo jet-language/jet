@@ -141,7 +141,8 @@ style and cost lints are warnings like L0103 and L0104: a struct field no
 code reads (L0106), an enum case no code builds (L0107), an arm for a failure
 type that can no longer arrive (L0304), a query run once per row (L0308), a
 struct that only groups static functions (L0309), a `!` on a site that
-cannot fail (L0537) and a hidden copy a loop repeats (L2511). `jet check`
+cannot fail (L0537), a list rebuilt by `filter` into its own name that
+`retain` keeps in place (L0542) and a hidden copy a loop repeats (L2511). `jet check`
 reports them and succeeds, `jet build` succeeds, `--deny-warnings` refuses them, a
 `--release` build keeps them advisory, and `jet fix` applies the Safe edit of
 each one that has one (L0304 deletes the arm, L0537 removes the mark).
@@ -168,8 +169,10 @@ controls.
 While a module's check is incomplete no member is judged, since a body that
 failed to check records no uses. A library's
 public members are exempt; an application's members and a library's private
-ones are judged. The public-API lints L2401 (positional `Bool`, a `.Report`
-that only `jet lint` lists) and L2421
+ones are judged. The public-API lints L2401 (positional `Bool`), L2402 (a
+wrapper over a private worker) and L2403 (a long positional list), the `api`
+group that `jet lint --api` lists, are `.Report` lints that only `jet lint`
+lists; they and L2421
 (inferred `Never`) judge only a library's public API: an entry file (a
 written `run: fn` or top-level statements) and a dedicated test file (`#Test`
 items in a test-named file) are exempt. `#Allow(Jet.Name, "why")` silences one lint, tidy error or
@@ -437,10 +440,21 @@ members exceed is a different rule (E0749 and its siblings), never E0785.
 ## Explain and website output
 
 `jet explain Jet.Name` and `jet explain <CODE>` resolve the same registry rows offline through
-[`Explain.jet`](../../Compiler/JetCLI/Source/CLI/Explain.jet). The website is another
+[`Explain.jet`](../../Compiler/JetCLI/Source/CLI/Explain.jet), and stay concise. The website is another
 projection of that data: [`Docs/Site/generate.jet`](../Site/generate.jet) writes
-the error index and renders each code page from registry rows and snapshots.
-Neither CLI help nor a website page is an alternate diagnostic catalog.
+the error index and one guide page per registered row. A guide page is
+derived, never authored: What, Why and Fix come from the row; Causes give the
+row's moment and stages and the distinct reports its UI snapshots show; Pitfalls
+come from the row's tier, lint policy, fix or `no_fix` reason, `jet fmt`
+behavior, safety class and expert path, plus the notes its reports add; the
+exercised example is the first UI snapshot that names the row, with the source
+that prints it, or an honest N/A; and the status line comes from
+`Tests/diagnostics_uncovered.tsv` (a `dead` row is no longer emitted). An internal
+error has no row and so no page. Neither CLI help nor a website page is an
+alternate diagnostic catalog. `jet test Tests/Guards --filter
+diagnostic_guide_pages` runs the generator and checks that every row has
+exactly one guide page with every section, that each code page only sends a
+reader on, and that every link resolves inside the site.
 
 `jet explain <token>` answers a sigil or operator from the syntax dictionary
 ([`SyntaxDictionaryData.jet`](../../Compiler/JetCLI/Source/CLI/SyntaxDictionaryData.jet)) in
@@ -472,7 +486,7 @@ constant and owning decision appear only with `--verbose`.
    shows with every source line that emits it, or as `dead`; refresh it with
    `jet Tools/Agent/DiagnosticEmitters.jet --write`, and `--check` it.
    The row itself has no copy to regenerate: the build refuses a row
-   with neither a structured edit nor a `no_fix` reason. The explain page
+   with neither a structured edit nor a `no_fix` reason. The guide page
    `Docs/Site/Dist/e/<Jet.Name>/index.html`, and under
    `Docs/Site/Dist/e/<code>/index.html` a page that sends an older link to it,
    are written by `jet generate.jet` in `Docs/Site`; never edit them by hand.

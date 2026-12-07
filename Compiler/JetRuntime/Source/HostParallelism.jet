@@ -156,14 +156,14 @@ cpu_path_terminate: fn(ctx: I64) -> I64 {
 // "not there" for these callers.
 cpu_exists: fn(ctx: I64) -> Bool {
     if (cpu_word(wrapping(ctx + CPU_CTX_OVERFLOW)) != I64{0}) { return false }
-    host_call(I64{4}, cpu_path_terminate(ctx), cpu_word(wrapping(ctx + CPU_CTX_SCRATCH)), I64{0}) == I64{0}
+    host_sys_stat(cpu_path_terminate(ctx), cpu_word(wrapping(ctx + CPU_CTX_SCRATCH))) == I64{0}
 }
 
 // File.open (O_RDONLY|O_CLOEXEC) + read_to_end, EINTR retried. The bytes
 // stay in the context's reusable buffer.
 cpu_read: fn(ctx: I64) -> Bool {
     if (cpu_word(wrapping(ctx + CPU_CTX_OVERFLOW)) != I64{0}) { return false }
-    fd: host_call(I64{2}, cpu_path_terminate(ctx), I64{524288}, I64{0})
+    fd: host_sys_open(cpu_path_terminate(ctx), I64{524288}, I64{0})
     if (fd < I64{0}) { return false }
     ^used: I64{0}
     ^ok: true
@@ -181,7 +181,7 @@ cpu_read: fn(ctx: I64) -> Bool {
             cpu_put(wrapping(ctx + CPU_CTX_FILE), bytes)
             cpu_put(wrapping(ctx + CPU_CTX_FILE_CAP), grown)
         }
-        count: host_call(I64{0}, fd, cpu_word(wrapping(ctx + CPU_CTX_FILE)) + used, cpu_word(wrapping(ctx + CPU_CTX_FILE_CAP)) - used)
+        count: host_sys_read(fd, cpu_word(wrapping(ctx + CPU_CTX_FILE)) + used, cpu_word(wrapping(ctx + CPU_CTX_FILE_CAP)) - used)
         if (count == I64{-4}) { skip }
         if (count < I64{0}) {
             ok = false
@@ -190,7 +190,7 @@ cpu_read: fn(ctx: I64) -> Bool {
         if (count == I64{0}) { break }
         used += count
     }
-    ^_: host_call(I64{3}, fd, I64{0}, I64{0})
+    ^_: host_sys_close(fd)
     cpu_put(wrapping(ctx + CPU_CTX_FILE_LEN), used)
     ok
 }
@@ -252,17 +252,17 @@ cpu_quota_v2: fn(ctx: I64) -> I64 {
     loop cpu_path_within_mount(ctx) {
         cpu_path_append_text(ctx, rt_static_text("cpu.max"))
         if cpu_read(ctx) {
-            data: cpu_word(wrapping(ctx + CPU_CTX_FILE))
+            buf_data: cpu_word(wrapping(ctx + CPU_CTX_FILE))
             length: cpu_word(wrapping(ctx + CPU_CTX_FILE_LEN))
             if (length == I64{0}) { return quota }
-            ^line: cpu_find(data, I64{0}, length, I64{10})
-            if (line < length && line > I64{0} && rt_text_byte(wrapping(wrapping(data + line) - I64{1})) == I64{13}) {
+            ^line: cpu_find(buf_data, I64{0}, length, I64{10})
+            if (line < length && line > I64{0} && rt_text_byte(wrapping(wrapping(buf_data + line) - I64{1})) == I64{13}) {
                 line -= I64{1}
             }
-            first: cpu_find(data, I64{0}, line, I64{32})
+            first: cpu_find(buf_data, I64{0}, line, I64{32})
             if (first == line) { return quota }
-            second: cpu_find(data, first + I64{1}, line, I64{32})
-            if (cpu_parse(data, first, values) && cpu_parse(wrapping(wrapping(data + first) + I64{1}), second - first - I64{1}, wrapping(values + I64{8}))) {
+            second: cpu_find(buf_data, first + I64{1}, line, I64{32})
+            if (cpu_parse(buf_data, first, values) && cpu_parse(wrapping(wrapping(buf_data + first) + I64{1}), second - first - I64{1}, wrapping(values + I64{8}))) {
                 period: cpu_word(wrapping(values + I64{8}))
                 if (period > I64{0}) { quota = cpu_min(quota, cpu_word(values) / period) }
             }
@@ -481,10 +481,8 @@ cpu_quota: fn(ctx: I64) -> I64 {
 cpu_affinity_count: fn() -> I64 {
     mask: jet_rt_alloc(I64{128}, I64{8})
     thread_zero(mask, I64{128})
-    ^result: I64{0}
-    #Unsafe("sched_getaffinity writes at most the owned 128-byte mask; pid0 names this thread") {
-        result = host_syscall(I64{204}, I64{0}, I64{128}, mask, I64{0}, I64{0}, I64{0})
-    }
+    // pid 0 names this thread; the mask is the owned 128 bytes.
+    result: host_sys_sched_getaffinity(I64{0}, I64{128}, mask)
     ^count: I64{0}
     if (result > I64{0}) {
         ^at: I64{0}

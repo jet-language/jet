@@ -18,7 +18,7 @@ use {
         SourceTable,
         pkg_provider_is_external,
         pkg_split_channel_ref,
-        pkg_with_default_source,
+        pkg_default_source_ref,
     ]
     jetpack_foundation.[
         DEFAULT_SOURCE,
@@ -63,33 +63,19 @@ envmodel_is_module_surface: fn(src: String) -> Bool {
 // Evaluate a typed `env.jet` into an `EnvPlan`. Sources merge across modules
 // by key (U5); package sugar resolves to `package@source` refs; the `prompt`
 // fact becomes the label. Module values run through the Compiler's comptime
-// driver (dynamic host calls), so this chain declares no effect row.
-envmodel_evaluate_env: fn(src: String, base_dir: String) -> EnvPlan EnvModelEvalError! {
-    Ok(envmodel_evaluate_env_with_selections(src, base_dir, None, None)!)
-}
-
-// Evaluate a typed environment with one authoritative preset selection. An
-// explicit CLI choice is resolved before ambient hostname/user matching, so
-// an unrelated ambient preset cannot reject or augment the requested plan.
-envmodel_evaluate_env_with_preset: fn(src: String, base_dir: String, requested_preset: String?) -> EnvPlan EnvModelEvalError! {
-    Ok(envmodel_evaluate_env_with_selections(src, base_dir, requested_preset, None)!)
-}
-
-// Evaluate an environment while explicitly selecting one `env.<name>` module.
-// The ordinary CLI uses the deterministic default (`dev`, then `default`,
-// then lexical order) when it has no selector.
-envmodel_evaluate_env_with_environment: fn(src: String, base_dir: String, requested_environment: String?) -> EnvPlan EnvModelEvalError! {
-    Ok(envmodel_evaluate_env_with_selections(src, base_dir, None, requested_environment)!)
+// driver (dynamic host calls), so this chain declares no effect row. An
+// explicit preset is resolved before ambient hostname/user matching, so an
+// unrelated ambient preset cannot reject or augment the requested plan; with
+// no environment selector the deterministic default (`dev`, then `default`,
+// then lexical order) applies.
+envmodel_evaluate_env: fn(src: String, base_dir: String, *, requested_preset: String?{None}, requested_environment: String?{None}) -> EnvPlan EnvModelEvalError! {
+    environment_root: envmodel_plan_files.canonicalize(base_dir) !! return Err(envmodel_unresolved_root(base_dir, err))
+    ^loader: FileSystemSourceLoader{root: environment_root.copy()}
+    Ok(envmodel_evaluate_env_loaded(src, environment_root, ^loader, requested_preset: requested_preset, requested_environment: requested_environment)!)
 }
 
 envmodel_unresolved_root: fn(base_dir: String, cause: IOError) -> EnvModelEvalError {
     envmodel_error("E1331", "environment root `{base_dir}` cannot be resolved: {cause}", "one environment graph must resolve from a real project directory before it follows imports or path-backed facts", "run the command from an existing project directory", None)
-}
-
-envmodel_evaluate_env_with_selections: fn(src: String, base_dir: String, requested_preset: String?, requested_environment: String?) -> EnvPlan EnvModelEvalError! {
-    environment_root: envmodel_plan_files.canonicalize(base_dir) !! return Err(envmodel_unresolved_root(base_dir, err))
-    ^loader: FileSystemSourceLoader{root: environment_root.copy()}
-    Ok(envmodel_evaluate_env_with_source_loader(src, environment_root, ^loader, requested_preset, requested_environment)!)
 }
 
 // Evaluate one source-backed package generation without realizing or mutating
@@ -104,7 +90,7 @@ envmodel_evaluate_package_profile: fn(src: String, base_dir: String, name: Strin
     }
     resolved: profiles.resolve(name) !! return Err(envmodel_error("E1332", "package generation `{name}` could not be resolved: {err.message()}", "generation inheritance is resolved parent-first and must remain acyclic", "fix the generation name, parent reference, or inheritance cycle", None))
     ^package_names: [String]{}
-    loop package in resolved.packages { package_names.push(package.raw) }
+    loop package in resolved.packages { package_names.push(package.raw.copy()) }
     loop path in envmodel_sorted_keys_of(resolved.collisions) {
         provider: resolved.collisions[path]
         if !package_names.contains(provider) {
@@ -155,9 +141,9 @@ envmodel_evaluate_package_profile: fn(src: String, base_dir: String, name: Strin
             ^details: [String]{}
             loop loss in facts.losses {
                 if loss.reason.contains("ambiguous provider fact") { ambiguous = true }
-                details.push(loss.reason)
+                details.push(loss.reason.copy())
             }
-            loop conflict in facts.conflicts { details.push(conflict.right) }
+            loop conflict in facts.conflicts { details.push(conflict.right.copy()) }
             message: if ambiguous { "package generation `{name}` has ambiguous provider fact: {details.join("; ")}" } else { "package generation `{name}` has lossy or conflicting provider fact: {details.join("; ")}" }
             return Err(envmodel_error("E1335", message, "provider identity, selector, and native meaning must remain explicit across planning and locking", "pin the provider with an exact version, revision, or digest, or declare a lossless built-in source", None))
         }
@@ -165,15 +151,15 @@ envmodel_evaluate_package_profile: fn(src: String, base_dir: String, name: Strin
             .Val(value) -> Val(value.as_str())
             .None -> None
         }
-        packages.push(PackageProfileFact{raw: package.raw, target: target.copy(), source: source, upstream: upstream, provider: provider, channel: channel_text, declared_by: package.declared_by, provider_facts: facts})
+        packages.push(PackageProfileFact{raw: package.raw.copy(), target: target.copy(), source: source, upstream: upstream, provider: provider, channel: channel_text, declared_by: package.declared_by.copy(), provider_facts: facts})
     }
     plan: PackageProfilePlan{
-        name: resolved.name,
-        selected_profiles: resolved.selected_profiles,
-        applied: resolved.applied,
+        name: resolved.name.copy(),
+        selected_profiles: resolved.selected_profiles.copy(),
+        applied: resolved.applied.copy(),
         packages: packages,
-        collisions: resolved.collisions,
-        sources: resolved.sources,
+        collisions: resolved.collisions.copy(),
+        sources: resolved.sources.copy(),
     }
     Ok(plan.finalize())
 }
@@ -222,7 +208,7 @@ envmodel_classify_profile_ref: fn(raw: String, table: SourceTable) -> RefSpec Re
                     .Val(parts) -> "{package}{REF_CHANNEL_MARKER}{parts.after}"
                     .None -> package.copy()
                 }
-                return Ok(RefSpec{source: RefSource.Jetpack, package: qualified.copy(), raw: pkg_with_default_source(qualified)})
+                return Ok(RefSpec{source: RefSource.Jetpack, package: qualified.copy(), raw: pkg_default_source_ref(qualified)})
             }
         }
         .None -> {}
@@ -231,17 +217,17 @@ envmodel_classify_profile_ref: fn(raw: String, table: SourceTable) -> RefSpec Re
 }
 
 // Evaluate an environment with caller-owned, authority-checked source access.
-// This is the same graph evaluator as `envmodel_evaluate_env_with_selections`;
-// only the file and directory boundary changes. Package tooling uses it to
-// keep every imported profile source inside the already-pinned package root.
-envmodel_evaluate_env_with_source_loader: fn<L: SourceLoader>(src: String, base_dir: String, loader: ^L, requested_preset: String?, requested_environment: String?) -> EnvPlan EnvModelEvalError! {
+// This is the same graph evaluator as `envmodel_evaluate_env`; only the file
+// and directory boundary changes. Package tooling uses it to keep every
+// imported profile source inside the already-pinned package root.
+envmodel_evaluate_env_loaded: fn<L: SourceLoader>(src: String, base_dir: String, loader: ^L, *, requested_preset: String?{None}, requested_environment: String?{None}) -> EnvPlan EnvModelEvalError! {
     parsed: envmodel_parse_program(src)!
     program: parsed.program
     environment_root: envmodel_plan_files.canonicalize(base_dir) !! return Err(envmodel_unresolved_root(base_dir, err))
     // The root `env.jet` plus every file reachable through `imports: find(…)`
     // (U4). Each unit owns its source text (spans index into it) and the dir
     // its relative refs / `embed_file` resolve against.
-    ^units: [EvalUnit]{EvalUnit{names: parsed.names, tables: program.tables.move(), items: program.items.copy(), src: src.copy(), base_dir: environment_root.copy(), source_path: envmodel_plan_files.join(environment_root, ENV_FILE)}}
+    ^units: [EvalUnit]{EvalUnit{names: parsed.names.copy(), tables: program.tables.move(), items: program.items.copy(), src: src.copy(), base_dir: environment_root.copy(), source_path: envmodel_plan_files.join(environment_root, ENV_FILE)}}
     loop unit in envmodel_discover_imports(units[0], environment_root, ^loader)! { units.push(unit) }
     ^source_files: [String]{}
     loop unit in units {
@@ -277,7 +263,7 @@ envmodel_evaluate_env_with_source_loader: fn<L: SourceLoader>(src: String, base_
     loop evaluated in modules {
         loop keyed in evaluated.entries {
             if keyed.key.namespace == Namespace.Env && !environment_names.contains(keyed.key.path) {
-                environment_names.push(keyed.key.path)
+                environment_names.push(keyed.key.path.copy())
             }
         }
     }
@@ -362,7 +348,7 @@ envmodel_evaluate_env_with_source_loader: fn<L: SourceLoader>(src: String, base_
             loop file in integration.files { envmodel_merge_managed_file(^managed_files, file)! }
             loop task_name in integration.tasks {
                 envmodel_push_unique(^integration_facts.tasks, task_name)
-                fact: IntegrationTaskFact{name: task_name, integration: integration.kind, packages: integration.packages, secrets: integration.secrets, providers: integration.providers, host_checks: integration.host_checks, grants: integration.grants}
+                fact: IntegrationTaskFact{name: task_name, integration: integration.kind.copy(), packages: integration.packages.copy(), secrets: integration.secrets.copy(), providers: integration.providers.copy(), host_checks: integration.host_checks.copy(), grants: integration.grants.copy()}
                 if !integration_facts.task_facts.contains(fact) {
                     integration_facts.task_facts.push(fact)
                 }
@@ -444,7 +430,7 @@ envmodel_evaluate_env_with_source_loader: fn<L: SourceLoader>(src: String, base_
                 loop keyed in evaluated.entries {
                     if keyed.key == key { contributed = true }
                 }
-                if contributed { active_environment_provenance.push(evaluated.name) }
+                if contributed { active_environment_provenance.push(evaluated.name.copy()) }
             }
             entry: envmodel_merged_entry(merged, key) ?? panic("the active environment is a merged entry key")
             loop pkg in entry.packages { envmodel_push_unique(^package_refs, envmodel_pkg_ref(pkg)) }

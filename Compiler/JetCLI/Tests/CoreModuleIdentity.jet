@@ -25,14 +25,16 @@ use {
         jet_driver_core_text,
         jet_driver_load,
         jet_driver_lowering_inputs,
+        jet_driver_registration_module_inputs,
         jet_driver_runtime_interface_sources,
     ]
     jet_foundation.[
+        Diagnostic,
         compiler_threads_single,
         module_text,
     ]
     jet_ir.[ir_core_symbol]
-    jet_sema.[SchemaSnapshots]
+    jet_sema.[SchemaSnapshots, SemaForeignProviderInput]
 }
 
 CORE_IDENTITY_OK_MAIN: "use color: core.color\n\ndemo: fn() -> Int {{\n    c: color.Color.from_hex(\"#112233\") !! panic(\"hex\")\n    Int{{c.r}}\n}}\n\nrun: fn() {{\n    _: demo()\n}}\n"
@@ -76,11 +78,11 @@ core_identity_color_row: fn(color_path: String) -> [JetDriverCoreSource] {
         if row.module_name == "core.color" {
             return [JetDriverCoreSource]{
                 JetDriverCoreSource{
-                    module_name: row.module_name,
-                    alias: row.alias,
+                    module_name: row.module_name.copy(),
+                    alias: row.alias.copy(),
                     path: color_path.copy(),
-                    owner: row.owner,
-                    owned_members: row.owned_members,
+                    owner: row.owner.copy(),
+                    owned_members: row.owned_members.copy(),
                     runtime: row.runtime,
                     text: jet_driver_core_text(row.source()),
                 },
@@ -144,6 +146,21 @@ core_identity_semindex_ids: fn(request: ^^JetDriverCompileRequest, color_path: S
     ids
 }
 
+// core.color's registration module path and loaded source identity: the
+// names sema keys the module's symbols, name facts and failure provenance by.
+core_identity_registered: fn(request: JetDriverCompileRequest) -> {module_path: String, source_identity: String} Err! {
+    ^load: jet_driver_load(request)!
+    assert(load.complete, "core identity load must complete")
+    ^diagnostics: [Diagnostic]{}
+    inputs: jet_driver_registration_module_inputs(^load.modules, load.source_units, load.source_files, load.packages, [SemaForeignProviderInput]{}, ^diagnostics, request.core_sources, false) ?? panic("core identity registration inputs missing")
+    loop (position, row) in inputs {
+        if row.module_name == "core.color" {
+            return {module_path: row.module_path.copy(), source_identity: load.modules[position].source_identity.copy()}
+        }
+    }
+    panic("core.color has no registration input")
+}
+
 #Test("core_module_identity_ignores_file_path") {
     path_a: "Core/Color/Color.jet"
     path_b: "Core/Relocated/Nested/MovedColor.jet"
@@ -158,7 +175,7 @@ core_identity_semindex_ids: fn(request: ^^JetDriverCompileRequest, color_path: S
     loop m in load_a.modules {
         if m.module_name == "core.color" {
             mod_id_a = module_text(load_a.module_table, m.module_identity)
-            pkg_id_a = m.package_identity
+            pkg_id_a = m.package_identity.copy()
         }
     }
     ^mod_id_b: ""
@@ -166,7 +183,7 @@ core_identity_semindex_ids: fn(request: ^^JetDriverCompileRequest, color_path: S
     loop m in load_b.modules {
         if m.module_name == "core.color" {
             mod_id_b = module_text(load_b.module_table, m.module_identity)
-            pkg_id_b = m.package_identity
+            pkg_id_b = m.package_identity.copy()
         }
     }
     assert_eq(mod_id_a, "<corelib>/core.color")
@@ -186,6 +203,18 @@ core_identity_semindex_ids: fn(request: ^^JetDriverCompileRequest, color_path: S
     sem_b: core_identity_semindex_ids(core_identity_request(CORE_IDENTITY_OK_MAIN, path_b, JetDriverCompileMode.Program), path_b)!
     assert(sem_a.len() > 0, "expected core.color SemIndex definitions")
     assert_eq(sem_a, sem_b)
+
+    // The module path sema registers core.color under, and the loaded
+    // module's source identity, are its module name on both paths.
+    reg_a: core_identity_registered(core_identity_request(CORE_IDENTITY_OK_MAIN, path_a, JetDriverCompileMode.Program))!
+    reg_b: core_identity_registered(core_identity_request(CORE_IDENTITY_OK_MAIN, path_b, JetDriverCompileMode.Program))!
+    assert_eq(reg_a.module_path, "core.color")
+    assert_eq(reg_a.module_path, reg_b.module_path)
+    assert_eq(reg_a.source_identity, reg_b.source_identity)
+    assert(reg_a.source_identity.ends_with(":core.color"), "core.color source identity must be keyed by module name: {reg_a.source_identity}")
+    loop key in [String]{reg_a.source_identity.copy(), reg_b.source_identity.copy()} {
+        assert(!key.contains("Color.jet") && !key.contains("Relocated") && !key.contains("MovedColor"), "source identity must not embed file path: {key}")
+    }
 
     // 2. core.interface cache bytes and cache lookups are identical when the
     //    Core source file moves without changing its module_name.

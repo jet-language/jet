@@ -13,6 +13,13 @@ WebFormError: enum {
     Validation,
 
     impl Display {
+        /// The caller-facing sentence for each case.
+        ///
+        /// ```jet
+        /// error: WebFormError.Missing
+        /// shown: "{error}"
+        /// shown // => Required form field is missing.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .Invalid -> "Invalid form submission."
@@ -23,6 +30,12 @@ WebFormError: enum {
     }
 
     impl Debug {
+        /// The case, in a log's terms.
+        ///
+        /// ```jet
+        /// error: WebFormError.Validation
+        /// error.debug() // => web form error: validation failed
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .Invalid -> "web form error: invalid form"
@@ -122,54 +135,181 @@ WebFormTyped: struct<Model> {
     action: String,
     input: WebFormInput,
 
-    // Sets `field` to `value`, as the browser would.
+    /// Sets `field` to `value`, as the browser would.
+    ///
+    /// ```jet
+    /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+    /// form_input: input("Person", [spec]) !! panic("bad input")
+    /// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+    /// form.set(.name, "Ada") !! panic("no field")
+    /// form.state() // => dirty
+    /// ```
     set: fn<T>(^self, key_path: KeyPath<Model, T>, value: String) WebFormError! {
-        typed_set(^self, key_path.name(), value)!
+        typed_set(^self, key_path, value)!
     }
 
-    // Runs `validator` on field `name`'s value and marks the field's result;
-    // `timing` and `delay_ms` name when a browser would run it.
-    set_async_validator: fn<E>(^self, name: String, timing: WebFormValidationTiming, delay_ms: Int, validator: fn(String) E!) (E | WebFormError)! {
-        typed_set_async_validator(^self, name, timing, delay_ms, validator)!
+    /// Runs `validator` on `field`'s value and marks the field's result;
+    /// `timing` and `delay_ms` name when a browser would run it.
+    ///
+    /// ```jet
+    /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+    /// form_input: input("Person", [spec]) !! panic("bad input")
+    /// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+    /// form.set(.name, "Ada") !! panic("no field")
+    /// accept: fn(value: String) Err! { if value == "bad" { return Err("name rejected") } else { return Ok() } }
+    /// form.set_async_validator(.name, .Blur, 50, accept) !! panic("rejected")
+    /// form.state() // => dirty
+    /// ```
+    set_async_validator: fn<T, E>(^self, key_path: KeyPath<Model, T>, timing: WebFormValidationTiming, delay_ms: Int, validator: fn(String) E!) (E | WebFormError)! {
+        typed_set_async_validator(^self, key_path, timing, delay_ms, validator)!
     }
 
-    // Calls `handler` with the form's decoded input.
+    /// Calls `handler` with the form's decoded input.
+    ///
+    /// ```jet
+    /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+    /// form_input: input("Person", [spec]) !! panic("bad input")
+    /// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+    /// form.set(.name, "Ada") !! panic("no field")
+    /// handler: fn(decoded: WebFormDecodedInput) -> String Err! { Ok(decoded.values.get("name") ?? "") }
+    /// form.set_action(handler) !! panic("action failed")
+    /// form.state() // => dirty
+    /// ```
     set_action: fn<E>(self, handler: fn(WebFormDecodedInput) -> String E!) E! {
         typed_set_action(self, handler)!
     }
 
-    // Runs `with` on `field`'s value and marks the field's result; `on`
-    // names when a browser would run it.
+    /// Runs `with` on `field`'s value and marks the field's result; `on`
+    /// names when a browser would run it.
+    ///
+    /// ```jet
+    /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+    /// form_input: input("Person", [spec]) !! panic("bad input")
+    /// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+    /// form.set(.name, "Ada") !! panic("no field")
+    /// accept: fn(value: String) Err! { if value == "bad" { return Err("name rejected") } else { return Ok() } }
+    /// chain: form.validate(.name, .Blur, accept) !! panic("rejected")
+    /// chain.render() // => name:valid
+    /// ```
     validate: fn<T, E>(self, key_path: KeyPath<Model, T>, on: WebFormValidationTiming, with: fn(String) E!) -> WebFormValidationChain<Model> (E | WebFormError)! {
-        typed_validate_field(self, key_path.name(), on, with)!
+        typed_validate_field(self, key_path, on, with)!
     }
 
-    // Leaves `field`, which validates it.
-    blur: fn<T>(^self, key_path: KeyPath<Model, T>) WebFormError! { typed_blur(^self, key_path.name())! }
+    /// Leaves `field`, which validates it.
+    ///
+    /// ```jet
+    /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+    /// form_input: input("Person", [spec]) !! panic("bad input")
+    /// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+    /// form.set(.name, "Ada") !! panic("no field")
+    /// form.blur(.name) !! panic("invalid")
+    /// form.form.fields[0].touched // => true
+    /// ```
+    blur: fn<T>(^self, key_path: KeyPath<Model, T>) WebFormError! { typed_blur(^self, key_path)! }
 
-    // Moves the focus to `field`.
-    focus: fn<T>(^self, key_path: KeyPath<Model, T>) WebFormError! { typed_focus(^self, key_path.name())! }
+    /// Moves the focus to `field`.
+    ///
+    /// ```jet
+    /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+    /// form_input: input("Person", [spec]) !! panic("bad input")
+    /// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+    /// form.focus(.name) !! panic("no field")
+    /// form.render().contains(" autofocus") // => true
+    /// ```
+    focus: fn<T>(^self, key_path: KeyPath<Model, T>) WebFormError! { typed_focus(^self, key_path)! }
 
-    // Decodes a script-free POST body against the model and encodes it back.
+    /// Decodes a script-free POST body against the model and encodes it back.
+    ///
+    /// ```jet
+    /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+    /// form_input: input("Person", [spec]) !! panic("bad input")
+    /// form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+    /// form.post("name=Ada%20Lovelace") !! panic("bad body") // => name=Ada+Lovelace
+    /// ```
     post: fn(self, body: String) -> String WebFormError! { typed_post(self, body)! }
 
-    // Drops a pending submission and its form error.
+    /// Drops a pending submission and its form error.
+    ///
+    /// ```jet
+    /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+    /// form_input: input("Person", [spec]) !! panic("bad input")
+    /// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+    /// form.set(.name, "Ada") !! panic("no field")
+    /// form.cancel()
+    /// form.state() // => idle
+    /// ```
     cancel: fn(^self) { typed_cancel(^self) }
 
-    // Validates every field, then submits and renders the form.
+    /// Validates every field, then submits and renders the form.
+    ///
+    /// ```jet
+    /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+    /// form_input: input("Person", [spec]) !! panic("bad input")
+    /// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+    /// form.set(.name, "Ada") !! panic("no field")
+    /// html: form.submit() !! panic("invalid")
+    /// form.state() // => submitted
+    /// html.contains("<output aria-live=\"polite\">success</output>") // => true
+    /// ```
     submit: fn(^self) -> String WebFormError! { typed_submit(^self)! }
 
-    // The form as script-free HTML.
+    /// The POST body a browser without scripts sends for the form: each
+    /// field's wire name and value, once every field passes validation.
+    ///
+    /// ```jet
+    /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+    /// form_input: input("Person", [spec]) !! panic("bad input")
+    /// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+    /// form.set(.name, "Ada Lovelace") !! panic("no field")
+    /// form.no_script() !! panic("invalid") // => name=Ada+Lovelace
+    /// ```
     no_script: fn(self) -> String WebFormError! { typed_no_script(self)! }
 
-    // The form's status by name.
+    /// The form's status by name.
+    ///
+    /// ```jet
+    /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+    /// form_input: input("Person", [spec]) !! panic("bad input")
+    /// form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+    /// form.state() // => idle
+    /// ```
     state: fn(self) -> String { typed_state(self) }
 
+    /// Where the form is in its submit lifecycle.
+    ///
+    /// ```jet
+    /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+    /// form_input: input("Person", [spec]) !! panic("bad input")
+    /// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+    /// form.set(.name, "Ada") !! panic("no field")
+    /// _: form.submit() !! panic("invalid")
+    /// form.lifecycle().status == WebFormLifecycleStatus.Success // => true
+    /// ```
     lifecycle: fn(self) -> WebFormLifecycle { typed_lifecycle(self) }
 
-    // The field errors by field name, and the form's own errors.
+    /// The field errors by field name, and the form's own errors.
+    ///
+    /// ```jet
+    /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+    /// form_input: input("Person", [spec]) !! panic("bad input")
+    /// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+    /// typed_validate(^form) !! ()
+    /// errors: form.errors()
+    /// missing: errors.fields.get("name") ?? panic("no errors")
+    /// missing[0] // => required
+    /// ```
     errors: fn(self) -> WebFormErrorState { typed_errors(self) }
 
+    /// The form as accessible HTML, as `typed_html` renders it.
+    ///
+    /// ```jet
+    /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+    /// form_input: input("Person", [spec]) !! panic("bad input")
+    /// form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+    /// html: form.render()
+    /// html.starts_with("<form method=\"post\" action=\"/actions/save\" aria-busy=\"false\">") // => true
+    /// html.contains("<label for=\"Person-name\">Name</label>") // => true
+    /// ```
     render: fn(self) -> String { typed_html(self) }
 }
 
@@ -179,10 +319,23 @@ WebFormActionError: struct {
     form_errors: [String],
 
     impl Display {
+        /// The fixed caller-facing sentence; the errors stay in `debug`.
+        ///
+        /// ```jet
+        /// error: action_form_error(action_error(), "Try again later.")
+        /// shown: "{error}"
+        /// shown // => Form submission failed validation.
+        /// ```
         display: fn(self) -> String { "Form submission failed validation." }
     }
 
     impl Debug {
+        /// The counts of form and field errors, then the errors.
+        ///
+        /// ```jet
+        /// error: action_form_error(action_error(), "Try again later.")
+        /// error.debug().starts_with("web form action error: 1 form errors, 0 field errors") // => true
+        /// ```
         debug: fn(self) -> String {
             "web form action error: {self.form_errors.len()} form errors, {self.field_errors.len()} field errors ({self.form_errors:Debug}, {self.field_errors:Debug})"
         }
@@ -200,7 +353,16 @@ WebFormValidationChain: struct<Model> {
     field: String,
     valid: Bool,
 
-    // `field:valid` or `field:invalid`.
+    /// `field:valid` or `field:invalid`.
+    ///
+    /// ```jet
+    /// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+    /// form_input: input("Person", [spec]) !! panic("bad input")
+    /// form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+    /// accept: fn(value: String) Err! { if value == "bad" { return Err("name rejected") } else { return Ok() } }
+    /// chain: form.validate(.name, .Submit, accept) !! panic("rejected")
+    /// chain.render() // => name:invalid
+    /// ```
     render: fn(self) -> String { typed_validation_render(self) }
 }
 
@@ -235,10 +397,24 @@ WebFormLifecycle: struct {
     generation: Int,
 }
 
+/// An empty form that posts to `action`.
+///
+/// ```jet
+/// form: new("/signup")
+/// form.method // => POST
+/// form.fields.len() // => 0
+/// ```
 new: fn(action: String) -> WebForm {
     WebForm{action: action.copy(), method: "POST", fields: [WebFormFieldState]{}, status: WebFormStatus.Idle, form_error: "", focused: ""}
 }
 
+/// `form` with one more field of `kind` (`string`, `int`, `bool` or `float`); an invalid name or kind, or a name already taken, is `WebFormError.Invalid`.
+///
+/// ```jet
+/// form: field(new("/signup"), "age", "int", true) !! panic("bad field")
+/// form.fields[0].name // => age
+/// form.fields[0].required // => true
+/// ```
 field: fn(form: WebForm, name: String, kind: String, required: Bool) -> WebForm WebFormError! {
     if name.len() == 0 || name.len() > 128 || !valid_name(name) || !valid_kind(kind) {
         return Err(WebFormError.Invalid)
@@ -252,6 +428,13 @@ field: fn(form: WebForm, name: String, kind: String, required: Bool) -> WebForm 
     Ok(out)
 }
 
+/// Sets field `name` to `value` and marks it touched; a name the form has no field for is `WebFormError.Missing`.
+///
+/// ```jet
+/// ^form: field(new("/signup"), "age", "int", true) !! panic("bad field")
+/// set(^form, "age", "42") !! panic("no field")
+/// form.fields[0].value // => 42
+/// ```
 set: fn(form: ^WebForm, name: String, value: String) WebFormError! {
     if value.len() > C_MAX_FORM_TEXT { return Err(WebFormError.Invalid) }
     loop i in 0..<form.fields.len() {
@@ -267,6 +450,14 @@ set: fn(form: ^WebForm, name: String, value: String) WebFormError! {
     return Err(WebFormError.Missing)
 }
 
+/// Leaves field `name`, which validates it.
+///
+/// ```jet
+/// ^form: field(new("/signup"), "age", "int", true) !! panic("bad field")
+/// set(^form, "age", "42") !! panic("no field")
+/// blur(^form, "age") !! panic("invalid")
+/// form.fields[0].touched // => true
+/// ```
 blur: fn(form: ^WebForm, name: String) WebFormError! {
     ^found: false
     ^valid: false
@@ -284,29 +475,74 @@ blur: fn(form: ^WebForm, name: String) WebFormError! {
     return Ok()
 }
 
+/// Validates every field, marking each failure on its field; any failure is `WebFormError.Validation`.
+///
+/// ```jet
+/// ^form: field(new("/signup"), "age", "int", true) !! panic("bad field")
+/// validate(^form) !! ()
+/// form.fields[0].errors[0] // => required
+/// ```
 validate: fn(form: ^WebForm) WebFormError! {
     if !apply_validation(^form) { return Err(WebFormError.Validation) }
     return Ok()
 }
 
+/// The form, marked as validating.
+///
+/// ```jet
+/// checking: validate_async(new("/signup"))
+/// checking.status == WebFormStatus.Validating // => true
+/// ```
 validate_async: fn(form: WebForm) -> WebForm {
     ^out: form.copy()
     out.status = WebFormStatus.Validating
     out
 }
 
+/// Validates every field, then marks the form submitted and renders it.
+///
+/// ```jet
+/// ^form: field(new("/signup"), "age", "int", true) !! panic("bad field")
+/// set(^form, "age", "42") !! panic("no field")
+/// html: submit(^form) !! panic("invalid")
+/// form.status == WebFormStatus.Submitted // => true
+/// html.ends_with("<button type=\"submit\">Submit</button></form>") // => true
+/// ```
 submit: fn(form: ^WebForm) -> String WebFormError! {
     if !apply_validation(^form) { return Err(WebFormError.Validation) }
     form.status = WebFormStatus.Submitted
     html(form)
 }
 
+/// The form's HTML, which works without scripts.
+///
+/// ```jet
+/// no_script(new("/signup")) !! panic("unreachable") // => <form action="/signup" method="POST"><button type="submit">Submit</button></form>
+/// ```
 no_script: fn(form: WebForm) -> String WebFormError! { html(form) }
 
+/// The form as HTML.
+///
+/// ```jet
+/// html(new("/signup")) // => <form action="/signup" method="POST"><button type="submit">Submit</button></form>
+/// ```
 html: fn(form: WebForm) -> String { render_html(form) }
 
+/// The form as HTML, as `html` renders it.
+///
+/// ```jet
+/// show(new("/signup")) // => <form action="/signup" method="POST"><button type="submit">Submit</button></form>
+/// ```
 show: fn(form: WebForm) -> String { render_html(form) }
 
+/// The input of form type `name` with `fields`; a bad or repeated name, a bad default, or no fields is `WebFormError.Invalid`.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// form_input.type_name // => Person
+/// form_input.fields[0].wire_name // => name
+/// ```
 input: fn(name: String, fields: [WebFormFieldSpec]) -> WebFormInput WebFormError! {
     if !valid_name(name) || fields.len() == 0 || fields.len() > C_MAX_FORM_FIELDS {
         return Err(WebFormError.Invalid)
@@ -331,6 +567,14 @@ input: fn(name: String, fields: [WebFormFieldSpec]) -> WebFormInput WebFormError
     Ok(WebFormInput{type_name: name.copy(), fields: copy_fields(fields)})
 }
 
+/// The input with field `old_name` named `new_name`, on the wire too.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// renamed: input_rename(form_input, "name", "full_name") !! panic("no field")
+/// renamed.fields[0].wire_name // => full_name
+/// ```
 input_rename: fn(form_input: WebFormInput, old_name: String, new_name: String) -> WebFormInput WebFormError! {
     if !valid_name(new_name) { return Err(WebFormError.Invalid) }
     ^out: form_input.copy()
@@ -347,6 +591,15 @@ input_rename: fn(form_input: WebFormInput, old_name: String, new_name: String) -
     Ok(out)
 }
 
+/// The input without field `name`.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// note: WebFormFieldSpec{name: "note", value_type: .String, required: false, default: None, label: "Note", control: .Text, group: None, wire_name: "note"}
+/// form_input: input("Person", [spec, note]) !! panic("bad input")
+/// kept: input_exclude(form_input, "note") !! panic("no field")
+/// kept.fields.len() // => 1
+/// ```
 input_exclude: fn(form_input: WebFormInput, name: String) -> WebFormInput WebFormError! {
     if name.len() == 0 { return Err(WebFormError.Invalid) }
     ^fields: [WebFormFieldSpec]{}
@@ -359,6 +612,14 @@ input_exclude: fn(form_input: WebFormInput, name: String) -> WebFormInput WebFor
     Ok(WebFormInput{type_name: form_input.type_name.copy(), fields: fields})
 }
 
+/// The input with every field name and wire name between `prefix` and `suffix`.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// grouped: input_group(form_input, "billing_", "") !! panic("bad group")
+/// grouped.fields[0].wire_name // => billing_name
+/// ```
 input_group: fn(form_input: WebFormInput, prefix: String, suffix: String) -> WebFormInput WebFormError! {
     if prefix.len() == 0 && suffix.len() == 0 { return Err(WebFormError.Invalid) }
     ^fields: [WebFormFieldSpec]{}
@@ -369,6 +630,15 @@ input_group: fn(form_input: WebFormInput, prefix: String, suffix: String) -> Web
     Ok(WebFormInput{type_name: form_input.type_name.copy(), fields: fields})
 }
 
+/// The input with field `name` replaced by `replacement`.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// wide: WebFormFieldSpec{name: "full_name", value_type: .String, required: true, default: None, label: "Full name", control: .Text, group: None, wire_name: "full_name"}
+/// replaced: input_replace(form_input, "name", wide) !! panic("no field")
+/// replaced.fields[0].label // => Full name
+/// ```
 input_replace: fn(form_input: WebFormInput, name: String, replacement: WebFormFieldSpec) -> WebFormInput WebFormError! {
     if !valid_name(name) || !valid_name(replacement.name) || !valid_name(replacement.wire_name) {
         return Err(WebFormError.Invalid)
@@ -386,24 +656,55 @@ input_replace: fn(form_input: WebFormInput, name: String, replacement: WebFormFi
     Ok(out.copy())
 }
 
-// A form for `Model`'s fields, which `input` describes. `web.form(Model,
-// action: …)` derives the input and calls this.
+/// A form for `Model`'s fields, which `input` describes. `web.form(Model,
+/// action: …)` derives the input and calls this. The form posts to `action`
+/// when it is a path or URL, else to the action's endpoint `/actions/<action>`.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// form.form.action // => /actions/save
+/// direct: typed<WebFormFieldState>(form_input, "/people") !! panic("bad form")
+/// direct.form.action // => /people
+/// ```
 typed: fn<Model>(form_input: WebFormInput, action: String) -> WebFormTyped<Model> WebFormError! {
     if action.len() == 0 || action.len() > C_MAX_FORM_TEXT || !fields_valid(form_input.fields) {
         return Err(WebFormError.Invalid)
     }
+    endpoint: if action.starts_with("/") || action.contains("://") { action.copy() } else { "/actions/{action}" }
     states: states_from_specs(form_input.fields)
-    Ok(WebFormTyped<Model>{form: WebForm{action: action.copy(), method: "POST", fields: states, status: WebFormStatus.Idle, form_error: "", focused: ""}, action: action.copy(), input: form_input.copy()})
+    Ok(WebFormTyped<Model>{form: WebForm{action: endpoint, method: "POST", fields: states, status: WebFormStatus.Idle, form_error: "", focused: ""}, action: action.copy(), input: form_input.copy()})
 }
 
-typed_set: fn<Model>(form: ^WebFormTyped<Model>, name: String, value: String) WebFormError! {
-    set(^form.form, name, value)!
+/// Sets field `key_path` to `value`, as the browser would.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// typed_set(^form, KeyPath<WebFormFieldState, String>{.name}, "Ada") !! panic("no field")
+/// form.form.fields[0].value // => Ada
+/// ```
+typed_set: fn<Model, T>(form: ^WebFormTyped<Model>, key_path: KeyPath<Model, T>, value: String) WebFormError! {
+    set(^form.form, key_path.name(), value)!
 }
 
-typed_set_async_validator: fn<Model, E>(form: ^WebFormTyped<Model>, name: String, timing: WebFormValidationTiming, delay_ms: Int, validator: fn(String) E!) (E | WebFormError)! {
+/// Runs `validator` on field `key_path`'s value and marks the field's result; `timing` and `delay_ms` name when a browser would run it.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// form.set(.name, "Ada") !! panic("no field")
+/// accept: fn(value: String) Err! { if value == "bad" { return Err("name rejected") } else { return Ok() } }
+/// typed_set_async_validator(^form, KeyPath<WebFormFieldState, String>{.name}, .Blur, 50, accept) !! panic("rejected")
+/// typed_state(form) // => dirty
+/// ```
+typed_set_async_validator: fn<Model, T, E>(form: ^WebFormTyped<Model>, key_path: KeyPath<Model, T>, timing: WebFormValidationTiming, delay_ms: Int, validator: fn(String) E!) (E | WebFormError)! {
     _: timing.copy()
     _: delay_ms
-    if name.len() == 0 { return Err(WebFormError.Missing) }
+    name: key_path.name()
     loop i in 0..<form.form.fields.len() {
         if form.form.fields[i].name == name {
             if form.form.fields[i].value.len() > C_MAX_FORM_TEXT { return Err(WebFormError.Invalid) }
@@ -421,15 +722,40 @@ typed_set_async_validator: fn<Model, E>(form: ^WebFormTyped<Model>, name: String
     return Err(WebFormError.Missing)
 }
 
+/// Calls `handler` with the form's decoded input.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// form.set(.name, "Ada") !! panic("no field")
+/// handler: fn(decoded: WebFormDecodedInput) -> String Err! { Ok(decoded.values.get("name") ?? "") }
+/// typed_set_action(form, handler) !! panic("action failed")
+/// typed_state(form) // => dirty
+/// ```
 typed_set_action: fn<Model, E>(form: WebFormTyped<Model>, handler: fn(WebFormDecodedInput) -> String E!) E! {
     decoded: decoded_from_input(form)
     _: handler(decoded)!
 }
 
+/// A form action's errors, with none yet.
+///
+/// ```jet
+/// error: action_error()
+/// error.form_errors.len() // => 0
+/// error.field_errors.len() // => 0
+/// ```
 action_error: fn() -> WebFormActionError {
     WebFormActionError{field_errors: [String:[String]]{}, form_errors: [String]{}}
 }
 
+/// `error` with `message` added against field `field_name`; an empty or oversized name or message leaves it as it was.
+///
+/// ```jet
+/// error: action_field_error(action_error(), "email", "taken")
+/// taken: error.field_errors.get("email") ?? panic("no errors")
+/// taken[0] // => taken
+/// ```
 action_field_error: fn(error: WebFormActionError, field_name: String, message: String) -> WebFormActionError {
     if field_name.len() == 0 || field_name.len() > 128 || message.len() == 0 || message.len() > C_MAX_FORM_TEXT {
         return error.copy()
@@ -445,6 +771,12 @@ action_field_error: fn(error: WebFormActionError, field_name: String, message: S
     out
 }
 
+/// `error` with `message` added against the whole form; an empty or oversized message leaves it as it was.
+///
+/// ```jet
+/// error: action_form_error(action_error(), "Try again later.")
+/// error.form_errors[0] // => Try again later.
+/// ```
 action_form_error: fn(error: WebFormActionError, message: String) -> WebFormActionError {
     if message.len() == 0 || message.len() > C_MAX_FORM_TEXT { return error.copy() }
     ^out: error.copy()
@@ -462,7 +794,15 @@ action_checked: fn<Model: Validate>(value: Model) -> Model WebFormActionError! {
     value.copy()
 }
 
-// A failed `validate()` as a form action's errors (action_checked).
+/// A failed `validate()` as a form action's errors (action_checked).
+///
+/// ```jet
+/// failed: ValidationError{fields: [FieldError]{FieldError{path: "email", reason: "taken"}, FieldError{path: "", reason: "dates overlap"}}}
+/// error: action_validation(failed)
+/// taken: error.field_errors.get("email") ?? panic("no errors")
+/// taken[0] // => taken
+/// error.form_errors[0] // => dates overlap
+/// ```
 action_validation: fn(failed: ValidationError) -> WebFormActionError {
     ^out: action_error()
     loop failure in failed.fields {
@@ -471,22 +811,62 @@ action_validation: fn(failed: ValidationError) -> WebFormActionError {
     out
 }
 
-typed_blur: fn<Model>(form: ^WebFormTyped<Model>, name: String) WebFormError! {
-    blur(^form.form, name)!
+/// Leaves field `key_path`, which validates it.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// form.set(.name, "Ada") !! panic("no field")
+/// typed_blur(^form, KeyPath<WebFormFieldState, String>{.name}) !! panic("invalid")
+/// form.form.fields[0].touched // => true
+/// ```
+typed_blur: fn<Model, T>(form: ^WebFormTyped<Model>, key_path: KeyPath<Model, T>) WebFormError! {
+    blur(^form.form, key_path.name())!
 }
 
+/// Validates every field, marking each failure on its field; any failure is `WebFormError.Validation`.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// typed_validate(^form) !! ()
+/// typed_state(form) // => invalid
+/// ```
 typed_validate: fn<Model>(form: ^WebFormTyped<Model>) WebFormError! { validate(^form.form)! }
 
+/// The form, marked as validating, with the check pending.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// checking: typed_validate_async(form)
+/// checking.pending // => true
+/// typed_state(checking.form) // => validating
+/// ```
 typed_validate_async: fn<Model>(form: WebFormTyped<Model>) -> WebFormValidation<Model> {
     ^out: form.copy()
     out.form.status = WebFormStatus.Validating
     WebFormValidation<Model>{form: out, pending: true}
 }
 
-// Runs `validator` on field `name`'s value and marks the field's result. A
-// name the form has no field for is WebFormError.Missing.
-typed_validate_field: fn<Model, E>(form: WebFormTyped<Model>, name: String, timing: WebFormValidationTiming, validator: fn(String) E!) -> WebFormValidationChain<Model> (E | WebFormError)! {
+/// Runs `validator` on field `key_path`'s value and marks the field's
+/// result. A field the form has no input for is WebFormError.Missing.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// form.set(.name, "Ada") !! panic("no field")
+/// accept: fn(value: String) Err! { if value == "bad" { return Err("name rejected") } else { return Ok() } }
+/// chain: typed_validate_field(form, KeyPath<WebFormFieldState, String>{.name}, .Blur, accept) !! panic("rejected")
+/// typed_validation_render(chain) // => name:valid
+/// ```
+typed_validate_field: fn<Model, T, E>(form: WebFormTyped<Model>, key_path: KeyPath<Model, T>, timing: WebFormValidationTiming, validator: fn(String) E!) -> WebFormValidationChain<Model> (E | WebFormError)! {
     _: timing.copy()
+    name: key_path.name()
     ^out: form.copy()
     ^found: false
     ^valid: false
@@ -505,49 +885,156 @@ typed_validate_field: fn<Model, E>(form: WebFormTyped<Model>, name: String, timi
         }
     }
     if !found { return Err(WebFormError.Missing) }
-    WebFormValidationChain<Model>{form: out, field: name.copy(), valid: valid}
+    WebFormValidationChain<Model>{form: out, field: name, valid: valid}
 }
 
+/// `field:valid` or `field:invalid`.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// accept: fn(value: String) Err! { if value == "bad" { return Err("name rejected") } else { return Ok() } }
+/// chain: typed_validate_field(form, KeyPath<WebFormFieldState, String>{.name}, .Submit, accept) !! panic("rejected")
+/// typed_validation_render(chain) // => name:invalid
+/// ```
 typed_validation_render: fn<Model>(chain: WebFormValidationChain<Model>) -> String {
     if chain.valid { return "{chain.field}:valid" }
     "{chain.field}:invalid"
 }
 
+/// Validates every field, then marks the form submitted and renders it.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// form.set(.name, "Ada") !! panic("no field")
+/// html: typed_submit(^form) !! panic("invalid")
+/// typed_state(form) // => submitted
+/// html.contains("success") // => true
+/// ```
 typed_submit: fn<Model>(form: ^WebFormTyped<Model>) -> String WebFormError! {
     if !apply_validation(^form.form) { return Err(WebFormError.Validation) }
     form.form.status = WebFormStatus.Submitted
     typed_html(form)
 }
 
-typed_no_script: fn<Model>(form: WebFormTyped<Model>) -> String WebFormError! { typed_html(form) }
+/// The POST body a browser without scripts sends for the form, once every field passes validation.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// form.set(.name, "Ada Lovelace") !! panic("no field")
+/// typed_no_script(form) !! panic("invalid") // => name=Ada+Lovelace
+/// ```
+typed_no_script: fn<Model>(form: WebFormTyped<Model>) -> String WebFormError! {
+    ^checked: form.form.copy()
+    if !apply_validation(^checked) { return Err(WebFormError.Validation) }
+    encode_typed_input(form.input, decoded_from_input(form))
+}
 
+/// The form, marked as submitting, with the submission pending.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// sending: typed_submit_async(form)
+/// sending.pending // => true
+/// typed_state(sending.form) // => submitting
+/// ```
 typed_submit_async: fn<Model>(form: WebFormTyped<Model>) -> WebFormTypedSubmission<Model> {
     ^out: form.copy()
     out.form.status = WebFormStatus.Submitting
     WebFormTypedSubmission<Model>{form: out, pending: true}
 }
 
+/// Decodes a script-free POST body against the form's input and encodes it back; a body that does not decode is `WebFormError.Invalid`.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// typed_post(form, "name=Ada%20L") !! panic("bad body") // => name=Ada+L
+/// ```
 typed_post: fn<Model>(form: WebFormTyped<Model>, body: String) -> String WebFormError! {
     if body.len() > C_MAX_FORM_BYTES || !valid_encoding(body) { return Err(WebFormError.Invalid) }
     decoded: decode_typed_input(form.input, body) ?? return Err(WebFormError.Invalid)
     encode_typed_input(form.input, decoded)
 }
 
+/// Decodes a script-free POST body against the form's input; a body that does not decode is `WebFormError.Invalid`.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// decoded: typed_decode_post(form, "name=Ada") !! panic("bad body")
+/// decoded.values.get("name") ?? "none" // => Ada
+/// ```
 typed_decode_post: fn<Model>(form: WebFormTyped<Model>, body: String) -> WebFormDecodedInput WebFormError! {
     if body.len() > C_MAX_FORM_BYTES || !valid_encoding(body) { return Err(WebFormError.Invalid) }
     decode_typed_input(form.input, body) ?? return Err(WebFormError.Invalid)
 }
 
+/// The form as accessible HTML.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// typed_html(form).contains("id=\"Person-name\"") // => true
+/// ```
 typed_html: fn<Model>(form: WebFormTyped<Model>) -> String { render_typed_html(form) }
 
+/// The form as accessible HTML, as `typed_html` renders it.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// typed_show(form) == typed_html(form) // => true
+/// ```
 typed_show: fn<Model>(form: WebFormTyped<Model>) -> String { render_typed_html(form) }
 
+/// The form's status by name.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// before: typed_state(form)
+/// form.set(.name, "Ada") !! panic("no field")
+/// before // => idle
+/// typed_state(form) // => dirty
+/// ```
 typed_state: fn<Model>(form: WebFormTyped<Model>) -> String { status_name(form.form.status) }
 
+/// Where the form is in its submit lifecycle.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// typed_lifecycle(form).status == WebFormLifecycleStatus.Idle // => true
+/// ```
 typed_lifecycle: fn<Model>(form: WebFormTyped<Model>) -> WebFormLifecycle {
     lifecycle(form.form.status)
 }
 
+/// The field errors by field name, and the form's own errors.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// typed_validate(^form) !! ()
+/// errors: typed_errors(form)
+/// missing: errors.fields.get("name") ?? panic("no errors")
+/// missing[0] // => required
+/// ```
 typed_errors: fn<Model>(form: WebFormTyped<Model>) -> WebFormErrorState {
     ^names: [String:[String]]{}
     loop entry in form.form.fields {
@@ -558,8 +1045,17 @@ typed_errors: fn<Model>(form: WebFormTyped<Model>) -> WebFormErrorState {
     WebFormErrorState{fields: names, form: form_errors}
 }
 
-typed_focus: fn<Model>(form: ^WebFormTyped<Model>, name: String) WebFormError! {
-    if name.len() == 0 { return Err(WebFormError.Missing) }
+/// Moves the focus to field `key_path`; a field the form has no input for is `WebFormError.Missing`.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// typed_focus(^form, KeyPath<WebFormFieldState, String>{.name}) !! panic("no field")
+/// form.form.focused // => name
+/// ```
+typed_focus: fn<Model, T>(form: ^WebFormTyped<Model>, key_path: KeyPath<Model, T>) WebFormError! {
+    name: key_path.name()
     loop item in form.form.fields {
         if item.name == name {
             form.form.focused = name.copy()
@@ -569,75 +1065,190 @@ typed_focus: fn<Model>(form: ^WebFormTyped<Model>, name: String) WebFormError! {
     return Err(WebFormError.Missing)
 }
 
+/// Drops a pending submission and its form error.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// form.set(.name, "Ada") !! panic("no field")
+/// typed_cancel(^form)
+/// typed_state(form) // => idle
+/// ```
 typed_cancel: fn<Model>(form: ^WebFormTyped<Model>) {
     form.form.status = WebFormStatus.Idle
     form.form.form_error = ""
 }
 
-typed_select_field: fn<Model>(form: WebFormTyped<Model>, name: String) -> WebFormFieldState WebFormError! {
+/// The state of field `key_path`; a field the form has no input for is `WebFormError.Missing`.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// field_state: typed_select_field(form, KeyPath<WebFormFieldState, String>{.name}) !! panic("no field")
+/// field_state.required // => true
+/// ```
+typed_select_field: fn<Model, T>(form: WebFormTyped<Model>, key_path: KeyPath<Model, T>) -> WebFormFieldState WebFormError! {
+    name: key_path.name()
     loop entry in form.form.fields {
         if entry.name == name { return Ok(entry.copy()) }
     }
     return Err(WebFormError.Missing)
 }
 
+/// Finishes a pending check: validates every field and clears `pending`.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// form.set(.name, "Ada") !! panic("no field")
+/// ^checking: typed_validate_async(form)
+/// typed_validation_wait(^checking) !! panic("invalid")
+/// checking.pending // => false
+/// ```
 typed_validation_wait: fn<Model>(validation: ^WebFormValidation<Model>) WebFormError! {
     result: validate(^validation.form.form)!
     validation.pending = false
     result
 }
 
+/// Drops a pending check and returns the form to idle.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// ^checking: typed_validate_async(form)
+/// typed_validation_cancel(^checking)
+/// typed_state(checking.form) // => idle
+/// ```
 typed_validation_cancel: fn<Model>(validation: ^WebFormValidation<Model>) {
     validation.pending = false
     validation.form.form.status = WebFormStatus.Idle
 }
 
+/// Finishes a pending submission: validates, submits and renders the form, and clears `pending`.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// ^form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// form.set(.name, "Ada") !! panic("no field")
+/// ^sending: typed_submit_async(form)
+/// _: typed_submission_wait(^sending) !! panic("invalid")
+/// typed_state(sending.form) // => submitted
+/// ```
 typed_submission_wait: fn<Model>(submission: ^WebFormTypedSubmission<Model>) -> String WebFormError! {
     result: typed_submit(^submission.form)!
     submission.pending = false
     result
 }
 
+/// Drops a pending submission and returns the form to idle.
+///
+/// ```jet
+/// spec: WebFormFieldSpec{name: "name", value_type: .String, required: true, default: None, label: "Name", control: .Text, group: None, wire_name: "name"}
+/// form_input: input("Person", [spec]) !! panic("bad input")
+/// form: typed<WebFormFieldState>(form_input, "save") !! panic("bad form")
+/// ^sending: typed_submit_async(form)
+/// typed_submission_cancel(^sending)
+/// sending.pending // => false
+/// ```
 typed_submission_cancel: fn<Model>(submission: ^WebFormTypedSubmission<Model>) {
     submission.pending = false
     submission.form.form.status = WebFormStatus.Idle
 }
 
+// The form as accessible HTML: it posts to its endpoint, ties each field's
+// label, input and error together by the id `<Model>-<wire name>`, marks
+// each invalid field, and is busy while a check or submission is pending.
 priv render_typed_html: fn<Model>(form: WebFormTyped<Model>) -> String {
-    ^out: "<form action=\"{esc(form.form.action)}\" method=\"{esc(form.form.method)}\">"
+    status: lifecycle(form.form.status).status
+    busy: status == WebFormLifecycleStatus.Pending || status == WebFormLifecycleStatus.Submitting
+    ^out: "<form method=\"post\" action=\"{esc(form.form.action)}\" aria-busy=\"{busy}\">"
+    ^open_group: ""
     loop spec in form.input.fields {
+        group: spec.group.copy() ?? ""
+        if group != open_group {
+            if open_group.len() > 0 { out = "{out}</fieldset>" }
+            if group.len() > 0 { out = "{out}<fieldset><legend>{esc(group)}</legend>" }
+            open_group = group.copy()
+        }
         ^value: ""
         ^errors: [String]{}
+        ^found: false
         loop entry in form.form.fields {
             if entry.name == spec.name {
                 value = entry.value.copy()
                 errors = entry.errors.copy()
+                found = true
                 break
             }
         }
-        ^typ: "text"
-        if spec.control == WebFormControl.Email { typ = "email" }
-        if spec.control == WebFormControl.URL { typ = "url" }
-        if spec.control == WebFormControl.Password { typ = "password" }
-        if spec.control == WebFormControl.Number { typ = "number" }
-        if spec.control == WebFormControl.Date { typ = "date" }
-        if spec.control == WebFormControl.Checkbox { typ = "checkbox" }
-        if spec.control == WebFormControl.Hidden { typ = "hidden" }
-        ^req: ""
-        if spec.required { req = " required" }
-        ^checked: ""
-        if spec.control == WebFormControl.Checkbox && (value == "true" || value == "1") {
-            checked = " checked"
-        }
+        if !found { skip }
+        id: field_id(form.input.type_name, spec.wire_name)
         ^label: spec.label.copy()
         if label.len() == 0 { label = spec.name.copy() }
-        out = "{out}<label>{esc(label)}<input name=\"{esc(spec.wire_name)}\" type=\"{typ}\" value=\"{esc(value)}\"{req}{checked}></label>"
-        if errors.len() > 0 { out = "{out}<span class=\"error\">{esc(errors[0])}</span>" }
+        invalid: errors.len() > 0
+        out = "{out}<div class=\"field\" data-field=\"{esc(spec.name)}\">"
+        if spec.control != WebFormControl.Hidden { out = "{out}<label for=\"{id}\">{esc(label)}</label>" }
+        out = "{out}<input name=\"{esc(spec.wire_name)}\" id=\"{id}\" type=\"{control_type(spec.control)}\" aria-label=\"{esc(label)}\" aria-invalid=\"{invalid}\""
+        if invalid { out = "{out} aria-describedby=\"{id}-error\"" }
+        if spec.required { out = "{out} required" }
+        if form.form.focused == spec.name { out = "{out} autofocus" }
+        if spec.control == WebFormControl.Checkbox {
+            out = "{out} value=\"true\""
+            if value == "true" || value == "1" { out = "{out} checked" }
+        } else { out = "{out} value=\"{esc(value)}\"" }
+        out = "{out}>"
+        if invalid { out = "{out}<span id=\"{id}-error\" role=\"alert\" class=\"error\">{esc(errors.join("; "))}</span>" }
+        out = "{out}</div>"
     }
+    if open_group.len() > 0 { out = "{out}</fieldset>" }
     if form.form.form_error.len() > 0 {
-        out = "{out}<p class=\"error\">{esc(form.form.form_error)}</p>"
+        out = "{out}<div role=\"alert\" class=\"form-error\" aria-live=\"assertive\">{esc(form.form.form_error)}</div>"
     }
-    "{out}<button type=\"submit\">Submit</button></form>"
+    disabled: if busy { " disabled" } else { "" }
+    "{out}<button type=\"submit\"{disabled}>Submit</button><output aria-live=\"polite\">{lifecycle_name(status)}</output></form>"
+}
+
+// A field's element id: `<Model>-<wire name>`, each byte outside
+// `[A-Za-z0-9_-]` written `-`.
+priv field_id: fn(type_name: String, wire_name: String) -> String {
+    ^out: [U8]{}
+    loop b in "{type_name}-{wire_name}".bytes() {
+        n: Int{b}
+        if (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || (n >= 48 && n <= 57) || n == 45 || n == 95 { out.push(b) } else {
+            out.push(U8{45})
+        }
+    }
+    String.from_bytes(out) !! panic("core.web.forms.field_id: Core-built text is not UTF-8: {err:Debug}")
+}
+
+priv control_type: fn(control: WebFormControl) -> String {
+    if control == {
+        .Text -> "text"
+        .Email -> "email"
+        .URL -> "url"
+        .Password -> "password"
+        .Number -> "number"
+        .Date -> "date"
+        .Checkbox -> "checkbox"
+        .Hidden -> "hidden"
+    }
+}
+
+priv lifecycle_name: fn(status: WebFormLifecycleStatus) -> String {
+    if status == {
+        .Idle -> "idle"
+        .Pending -> "pending"
+        .Submitting -> "submitting"
+        .Success -> "success"
+        .Failure -> "failure"
+        .Canceled -> "canceled"
+    }
 }
 
 priv render_html: fn(form: WebForm) -> String {
@@ -668,9 +1279,12 @@ priv valid_kind: fn(kind: String) -> Bool {
 }
 
 priv parse_kind: fn(kind: String) -> WebFormValueType {
-    if kind == "int" { return WebFormValueType.Int }
-    if kind == "bool" { return WebFormValueType.Bool }
-    if kind == "float" { return WebFormValueType.Float }
+    if kind == {
+        "int" -> return WebFormValueType.Int
+        "bool" -> return WebFormValueType.Bool
+        "float" -> return WebFormValueType.Float
+        else -> {}
+    }
     WebFormValueType.String
 }
 
@@ -845,16 +1459,28 @@ priv split_amp: fn(text: String) -> [String] {
     out
 }
 
+// `application/x-www-form-urlencoded` text: unreserved ASCII as is, space
+// as `+`, every other byte (each byte of a non-ASCII scalar) as `%XX`,
+// built as one byte run.
 priv url_encode: fn(text: String) -> String {
-    ^out: ""
+    digits: "0123456789ABCDEF".bytes()
+    ^out: [U8]{}
     loop b in text.bytes() {
         n: Int{b}
         if (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || (n >= 48 && n <= 57) || n == 45 || n == 46 || n == 95 || n == 126 {
-            ch: String.from_bytes([U8]{b}) !! panic("core.web.forms.url_encode: Core-built text is not UTF-8: {err:Debug}")
-            out = "{out}{ch}"
-        } else if n == 32 { out = "{out}+" } else { out = "{out}%{hex(n /% 16)}{hex(n %% 16)}" }
+            out.push(b)
+        } else if n == 32 { out.push(U8{43}) } else {
+            out.push(U8{37})
+            out.push(digits[n /% 16])
+            out.push(digits[n %% 16])
+        }
     }
-    out
+    String.from_bytes(out) !! panic("core.web.forms.url_encode: Core-built text is not UTF-8: {err:Debug}")
+}
+
+#Test("form encoding writes each byte of a non-ASCII scalar as its percent pair") {
+    assert_eq(url_encode("café ü-x"), "caf%C3%A9+%C3%BC-x")
+    assert_eq(url_decode(url_encode("日本 😀&=")), "日本 😀&=")
 }
 
 priv url_decode: fn(text: String) -> String {
@@ -937,11 +1563,6 @@ priv has_control_text: fn(text: String) -> Bool {
         if n < 32 || n == 127 { return true }
     }
     false
-}
-
-priv hex: fn(n: Int) -> String {
-    digits: "0123456789ABCDEF"
-    slice_text(digits, n, n + 1)
 }
 
 priv hex_value: fn(b: U8) -> Int {

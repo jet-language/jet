@@ -37,7 +37,7 @@ extern void jet_rt_free(void *,W,W);
 extern Text *jet_rt_string_from_static(const char *,W);
 extern void jet_rt_string_drop(Text *);
 extern void jet_rt_string_from_static_into(JetString *,const void *,int64_t);
-extern Err *jet_rt_record_new_jet_err(JetString *,Text **,Err *);
+extern Err *jet_rt_record_new_jet_err(JetString *,JetString **,Err *);
 extern Err *jet_err_from_message(JetString *);
 extern Err *jet_rt_handle_clone_jet_err(Err *);
 extern void jet_rt_handle_drop_jet_err(Err *);
@@ -55,7 +55,6 @@ extern void jet_rt_program_allocator_configure(W,W);
 extern void jet_rt_program_allocator_restore(W,W);
 extern W jet_rt_program_allocator_fact(W);
 static Text *text(const char *s) { return jet_rt_string_from_static(s,(W)strlen(s)); }
-static W owners(const Text *t) { return *(const W *)((const char *)t-8) & 0x3fffffffffffffff; }
 static void equal(Text *value,const char *expected) {
     assert(value->length==(W)strlen(expected));
     assert(!memcmp(value->data,expected,(size_t)value->length));
@@ -222,11 +221,12 @@ int main(void) {
     Text *message=text("outer"), *code=text("E42"), *cause_message=text("inner");
     Err *cause=jet_err_from_message(JET_STRING_ARG(cause_message));
     jet_rt_string_drop(cause_message);
-    // cause TAKEN; message and code are borrowed and cloned into the record's
-    // own String values: short texts copy inline and share no owner.
-    assert(owners(message)==1 && owners(code)==1);
-    Err *value=jet_rt_record_new_jet_err(JET_STRING_ARG(message),&code,cause);
-    assert(value->cause==cause && value->has_code==1 && jet_string_is_inline(&value->message) && jet_string_is_inline(&value->code) && owners(message)==1 && owners(code)==1);
+    // cause TAKEN; message and code are borrowed and copied into the record's
+    // own String values: short texts copy inline. The code's option box holds
+    // the address of a borrowed String value.
+    JetString code_value=jet_string_of_handle(code), *code_box=&code_value;
+    Err *value=jet_rt_record_new_jet_err(JET_STRING_ARG(message),&code_box,cause);
+    assert(value->cause==cause && value->has_code==1 && jet_string_is_inline(&value->message) && jet_string_is_inline(&value->code));
     same(&value->message,"outer"); same(&value->code,"E42");
     jet_rt_string_drop(message); jet_rt_string_drop(code);
     Text *source=text("Source"), *target=text("Target");
@@ -271,7 +271,7 @@ int main(void) {
     jet_rt_handle_drop_jet_err(clone);
     // Empty code differs from None in projections; a report heading names no
     // empty code, so it renders as None does. Absent projections never initialize slots.
-    message=text(""); code=text(""); value=jet_rt_record_new_jet_err(JET_STRING_ARG(message),&code,NULL);
+    message=text(""); code=text(""); code_value=jet_string_of_handle(code); value=jet_rt_record_new_jet_err(JET_STRING_ARG(message),&code_box,NULL);
     jet_rt_string_drop(message); jet_rt_string_drop(code);
     equal(jet_render_err(value),"Error: ");
     projected_cause=NULL; assert(!jet_rt_record_get_jet_err_cause(value,&projected_cause) && !projected_cause);

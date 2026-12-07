@@ -1,13 +1,10 @@
-use {
-    net: core.net
-    tasks: core.tasks
-}
+use net: core.net
 
-receive: fn<T: Reader>(stream: ^T, limit: Int) -[IO]> [U8] IOError! { return stream.read(limit) }
+receive: fn<T: Reader>(stream: ^T, limit: Int) -> [U8] IOError! { stream.read_bytes(limit)! }
 
-send_four: fn<T: Writer>(stream: ^T) -[IO]> Int IOError! {
-    stream.write_all([1, 2, 3, 4])
-    return Ok(4)
+send_four: fn<T: Writer>(stream: ^T) -> Int IOError! {
+    stream.write_bytes([U8]{1, 2, 3, 4})!
+    Ok(4)
 }
 
 run: fn() {
@@ -16,17 +13,17 @@ run: fn() {
     address: net.socket_to_string(typed_address)
     server: task {
         ^stream: net.tcp_accept(listener) !! panic("accept")
-        if receive(stream, 0) == {
-            .Ok(_) -> { panic("zero limit looked like EOF") }
+        if receive(^stream, 0) == {
+            .Ok(_) -> panic("zero limit looked like EOF")
             .Err(_) -> print("invalid")
         }
-        bytes: receive(stream, 4) ?? panic("read")
+        bytes: receive(^stream, 4) !! panic("read")
         print("read:{bytes.len()}")
-        eof: receive(stream, 4) ?? panic("eof")
+        eof: receive(^stream, 4) !! panic("eof")
         if eof.len() == 0 { print("eof") }
     }
     ^client: net.tcp_connect(address) !! panic("connect")
-    _count: send_four(client) ?? panic("write")
-    close(client)
-    server.join() ?? panic("server task failed")
+    _count: send_four(^client) !! panic("write")
+    client.close()
+    server.join() !! panic("server task failed")
 }

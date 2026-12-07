@@ -1,0 +1,41 @@
+// A relationship is held as a handle: the people live in one `Slots<Person>`
+// and a parent is an `ID<Person>?` field. Following a handle names its store
+// at every hop (`people[who].parent`), so each read shows which store it
+// reads. A handle whose person may have been removed is followed through
+// `get`: `?.` and `??` skip a removed person, for reads and writes alike.
+// `people[id]` is for a handle the code knows is live, and it stops on a
+// removed one (Allocation/PoolStaleID.jet). One value that many names share
+// needs no store at all: it is a `Shared{…}` (SharedLinks.jet).
+Person: struct {
+    name: String,
+    hp: Int,
+    parent: ID<Person>?,
+}
+
+// The name of `who`'s parent: "nobody" when `who` or the parent was removed,
+// or `who` has no parent.
+parent_name: fn(people: Slots<Person>, who: ID<Person>) -> String {
+    person: people.get(who) ?? return "nobody"
+    parent: person.parent ?? return "nobody"
+    found: people.get(parent) ?? return "nobody"
+    "{found.name}"
+}
+
+run: fn() {
+    ^people: Slots<Person>.new()
+    ada: people.add(Person{name: "Ada", hp: 10, parent: None})
+    ben: people.add(Person{name: "Ben", hp: 8, parent: Val(ada.copy())})
+    print("{people[ben].name}'s parent is {parent_name(people, ben)}")
+
+    // A write through a handle that may be stale names its store too.
+    people.get(ben)?.hp -= 1
+    print("Ben hp={people[ben].hp}")
+
+    // Removing Ada leaves Ben's parent handle stale: following it finds
+    // nobody, and a write through it is skipped.
+    gone: people.remove(ada)
+    print("removed {gone?.name ?? "nobody"}")
+    print("{people[ben].name}'s parent is {parent_name(people, ben)}")
+    people.get(ada)?.hp -= 1
+    print("Ada live: {people.has(ada)}, Ben live: {people.has(ben)}")
+}

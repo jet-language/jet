@@ -1,0 +1,141 @@
+// Fuzzes core.ui.xkb over a fixed seed budget: every input compiles to a
+// keymap or is refused with an error, and nothing panics or hangs. The
+// inputs are us.xkb itself, mutants of it (bytes changed, the file cut short,
+// spans cut out or doubled, keymap tokens and hostile numbers spliced in),
+// soups of keymap tokens, and plain random bytes. Every keymap that compiles
+// then takes random wl_keyboard.modifiers events with any uint32 field, key
+// presses and releases of any code, keysym, keysym name, layout and modifier
+// questions, and repeat timing with any int32 rate and delay.
+use {
+    files: core.files
+    xkb: core.ui.xkb
+}
+
+SEED: 6703
+
+MUTANTS: 200
+
+SOUPS: 400
+
+NOISE: 1000
+
+// State questions each compiled keymap takes.
+QUESTIONS: 64
+
+TOKENS: [String]{"xkb_keymap", "xkb_keycodes", "xkb_types", "xkb_compatibility", "xkb_symbols", "include", "augment", "override", "replace", "default", "key", "type", "interpret", "virtual_modifiers", "modifier_map", "indicator", "alias", "action", "actions", "SetMods", "LatchMods", "LockMods", "SetGroup", "LatchGroup", "LockGroup", "RedirectKey", "modifiers", "level_name", "map", "preserve", "symbols", "repeat", "useModMapMods", "group", "groupsRedirect", "groupsClamp", "name", "Group1", "Group4", "Group9", "Level1", "Level999", "Shift", "Lock", "Control", "Mod1", "Mod5", "Any", "AnyOfOrNone", "Exactly", "NumLock", "LevelThree", "<AE01>", "<LFSH>", "<>", "<", ">", "{{", "}}", "[", "]", "(", ")", "=", "+", "-", "!", "~", ",", ";", ".", "\"", "\"\"", "0", "1", "-1", "0x", "0xFFFFFFFF", "0x1FFFFFFFF", "4294967295", "4294967296", "999999999999", "9999999999999", "NoSymbol", "VoidSymbol", "a", "eacute", "dead_acute", "Multi_key", "U20AC", "U110000", "0x10000000", "//", "/*", "*/", "#", "\n", " ", "\t", "\\", "\\n"}
+
+// A 31-bit linear congruential generator: the same seed gives the same inputs.
+Draws: struct {
+    state: Int,
+
+    // A number in 0..<n, for n from 1 to 2^23.
+    below: fn(^self, n: Int) -> Int {
+        self.state = (self.state * 1103515245 + 12345) %% 2147483648
+        (self.state >> 8) %% n
+    }
+
+    // Any 32-bit value, read unsigned.
+    word: fn(^self) -> Int { self.below(65536) * 65536 + self.below(65536) }
+
+    // Any int32.
+    int32: fn(^self) -> Int { self.word() - 2147483648 }
+}
+
+// `bytes` with `from..<to` replaced by `insert`.
+splice: fn(bytes: [U8], from: Int, to: Int, insert: [U8]) -> [U8] {
+    ^out: [U8]{}
+    loop b in bytes[0..<from] { out.push(b) }
+    loop b in insert { out.push(b) }
+    loop b in bytes[to..<bytes.len()] { out.push(b) }
+    out
+}
+
+// us.xkb with one to four mutations.
+mutant: fn(base: [U8], rng: ^Draws) -> [U8] {
+    ^out: base.copy()
+    loop _ in 0..<(1 + rng.below(4)) {
+        if out.len() == 0 { return out }
+        at: rng.below(out.len())
+        span: 1 + rng.below(64)
+        end: if at + span < out.len() { at + span } else { out.len() }
+        kind: rng.below(5)
+        if kind == {
+            0 -> { out[at] = U8{rng.below(256)} }
+            1 -> { out = out[0..<at].copy() }
+            2 -> { out = splice(out, at, end, [U8]{}) }
+            3 -> {
+                doubled: out[at..<end].copy()
+                out = splice(out, at, at, doubled)
+            }
+            else -> { out = splice(out, at, at, TOKENS[rng.below(TOKENS.len())].bytes()) }
+        }
+    }
+    out
+}
+
+// Up to 200 keymap tokens joined by spaces, inside an xkb_keymap block half
+// the time.
+soup: fn(rng: ^Draws) -> [U8] {
+    ^words: [String]{}
+    if rng.below(2) == 0 { words.push("xkb_keymap {{") }
+    loop _ in 0..<rng.below(200) { words.push(TOKENS[rng.below(TOKENS.len())].copy()) }
+    words.join(" ").bytes()
+}
+
+// Up to 256 random bytes.
+noise: fn(rng: ^Draws) -> [U8] {
+    ^out: [U8]{}
+    loop _ in 0..<rng.below(257) { out.push(U8{rng.below(256)}) }
+    out
+}
+
+// Random state questions to a compiled keymap; the length of the text and
+// names it answered, so every answer is read.
+exercise: fn(km: ^xkb.Keymap, rng: ^Draws) -> Int {
+    names: [String]{"Shift", "Lock", "Control", "Mod1", "Mod5", "Alt", "NumLock", "LevelThree", "Super", ""}
+    ^read: km.codes().len()
+    loop _ in 0..<QUESTIONS {
+        code: rng.below(300) - 8
+        choice: rng.below(7)
+        if choice == {
+            0 -> { km.modifiers(depressed: rng.word(), latched: rng.word(), locked: rng.word(), group: rng.word()) }
+            1 -> { read += km.press(code, true).text.len() }
+            2 -> { read += km.press(code, false).text.len() }
+            3 -> { read += km.keysym_name(km.keysym(code)).len() }
+            4 -> { read += km.keysym_name(rng.word()).len() + km.layout().len() }
+            5 -> {
+                if km.repeats(code) || km.active(names[rng.below(names.len())]) { read += 1 }
+            }
+            else -> {
+                repeat: xkb.Repeat{rate: rng.int32(), delay: rng.int32()}
+                held: rng.word() >> 1
+                read += repeat.between(held /% 2, held)
+            }
+        }
+    }
+    read
+}
+
+run: fn() {
+    base: files.read_bytes("us.xkb") !! {
+        print("cannot read us.xkb: {err}")
+        return
+    }
+    ^rng: Draws{state: SEED}
+    ^inputs: [[U8]]{base.copy()}
+    loop _ in 0..<MUTANTS { inputs.push(mutant(base, ^rng)) }
+    loop _ in 0..<SOUPS { inputs.push(soup(^rng)) }
+    loop _ in 0..<NOISE { inputs.push(noise(^rng)) }
+    ^compiled: 0
+    ^answered: 0
+    loop input in inputs {
+        ^km: xkb.keymap(input) !! skip
+        compiled += 1
+        answered += exercise(^km, ^rng)
+    }
+    if compiled == 0 || answered == 0 {
+        print("us.xkb did not compile, so the fuzz reached no keymap state")
+        return
+    }
+    print("xkb fuzz: seed {SEED}, {inputs.len()} inputs, each compiled or refused, no panic")
+}

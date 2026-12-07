@@ -1,23 +1,28 @@
 // DELETE: a port of SQLite 3.45.0 delete.c, the code generator for DELETE
 // statements (sqlite3DeleteFrom with sqlite3GenerateRowDelete and
 // sqlite3GenerateRowIndexDelete), and the helpers INSERT and UPDATE share
-// with it: sqlite3SrcListLookup, sqlite3IsReadOnly, sqlite3CodeChangeCount,
-// and insert.c's sqlite3OpenTableAndIndices and sqlite3AutoincrementEnd,
-// which DELETE calls and so live in this lower part. sqlite3GenerateIndexKey
-// and sqlite3ResolvePartIdxLabel are Where's; sqlite3OpenTable is Expr's.
+// with it: sqlite3SrcListLookup, sqlite3IsReadOnly, sqlite3MaterializeView,
+// sqlite3CodeChangeCount, insert.c's sqlite3OpenTableAndIndices and
+// sqlite3AutoincrementEnd, and trigger.c's coding of row triggers
+// (sqlite3TriggersExist, sqlite3CodeRowTrigger, sqlite3TriggerColmask,
+// sqlite3TriggerStepSrc) and of the RETURNING trigger (codeReturningTrigger),
+// which DELETE calls and so live in this lower part.
+// sqlite3GenerateIndexKey and sqlite3ResolvePartIdxLabel are Where's;
+// sqlite3OpenTable is Expr's. A trigger's program is coded through
+// Gen.code_trigger_program, since its steps are INSERT, UPDATE, DELETE and
+// SELECT statements.
 //
-// This build of the engine has no triggers, foreign-key enforcement,
-// RETURNING or writable virtual tables, and no
-// SQLITE_ENABLE_UPDATE_DELETE_LIMIT or SQLITE_ENABLE_PREUPDATE_HOOK: the
-// trigger list is always empty, sqlite3FkRequired is always false, so a
-// view (which has no INSTEAD OF triggers to fire) is never modified and
-// sqlite3MaterializeView is not needed, and every virtual table is
-// read-only (as C's are when their module has no xUpdate). The table lock
+// This build of the engine has no writable virtual tables,
+// and no SQLITE_ENABLE_UPDATE_DELETE_LIMIT or SQLITE_ENABLE_PREUPDATE_HOOK:
+// every virtual table is read-only (as C's are when their module has no
+// xUpdate). The foreign key checks and actions of fkey.c live here too,
+// below the row triggers they code their actions with. The table lock
 // sqlite3TableLock takes is a no-op without shared cache; VdbeComment and
 // VdbeCoverage code nothing.
 use {
     base: __core_db_base
     ast: __core_db_ast
+    tk: __core_db_tokenize
     util: __core_db_util
     conn: __core_db_conn
     btree: __core_db_btree
@@ -75,18 +80,946 @@ tab_is_read_only: fn(p: cg.Parse, a: ast.AST, t: Int) -> Bool {
 }
 
 // sqlite3IsReadOnly: an error, and true, when table t may not be modified.
-// With no triggers a view never may be.
-is_read_only: fn(p: cg.Parse, a: ^ast.AST, t: Int) -> Bool {
+// A view may be only through the triggers in `trigger`.
+is_read_only: fn(p: cg.Parse, a: ^ast.AST, t: Int, trigger: Int) -> Bool {
     name: ast.text(p.db.tables[t].name)
     if tab_is_read_only(p, a, t) {
         ast.error(^a, "table {name} may not be modified")
         return true
     }
-    if p.db.tables[t].tab_type == conn.TABTYP_VIEW {
+    if p.db.tables[t].tab_type == conn.TABTYP_VIEW && (trigger < 0 || (p.db.triggers[trigger].b_returning && p.db.triggers[trigger].next < 0)) {
         ast.error(^a, "cannot modify {name} because it is a view")
         return true
     }
     false
+}
+
+// sqlite3MaterializeView: the rows of view t that where_expr (-1 for all)
+// selects, into a new ephemeral table at cursor `cur`.
+materialize_view: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, *, where_expr: Int, cur: Int) -[DB]> {
+    i_db: conn.schema_to_index(p.db, p.db.tables[t].schema)
+    w: ast.expr_dup(^a, where_expr, 0)
+    from: ast.src_list_append(^a, -1, None, None)
+    si: ast.src_item(a, from, 0)
+    a.items[si].name = Val(p.db.tables[t].name.copy())
+    a.items[si].database = Val(p.db.dbs[i_db].name.copy())
+    s: ast.select_new(^a, -1, from, w, -1, -1, -1, ast.SF_INCLUDE_HIDDEN, -1)
+    ^dest: ex.select_dest_init(cg.SRT_EPHEM_TAB, cur)
+    _: sel.select(^p, ^a, s, ^dest)
+    ast.select_delete(^a, s)
+}
+
+// ---------------------------------------------------------------------------
+// Row triggers (trigger.c). A table's triggers are a list through
+// Trigger.next; a trigger program coded for a statement is a TriggerPrg of
+// its toplevel Parse, whose SubProgram the toplevel Vdbe holds.
+
+// sqlite3TriggerList: the triggers of table t, preceded by the TEMP
+// triggers on it that belong to another schema's table.
+trigger_list: fn(p: ^cg.Parse, t: Int) -> Int {
+    tmp: p.db.dbs[1].schema
+    ^list: p.db.tables[t].trigger
+    loop tr in conn.hash_values(p.db.schemas[tmp].trig_hash) {
+        if p.db.triggers[tr].tab_schema == p.db.tables[t].schema && util.str_icmp(p.db.triggers[tr].table, p.db.tables[t].name) == 0 && (p.db.triggers[tr].tab_schema != tmp || p.db.triggers[tr].b_returning) {
+            p.db.triggers[tr].next = list
+            list = tr
+        } else if p.db.triggers[tr].op == tk.TK_RETURNING {
+            // The statement's RETURNING trigger, first seen: it is on t.
+            p.db.triggers[tr].table = p.db.tables[t].name.copy()
+            p.db.triggers[tr].tab_schema = p.db.tables[t].schema
+            p.db.triggers[tr].next = list
+            list = tr
+        }
+    }
+    list
+}
+
+// checkColumnOverlap: whether an UPDATE OF column list (-1 for none) names
+// a column the changes list (-1 for none) sets.
+check_column_overlap: fn(a: ast.AST, id_list: Int, changes: Int) -> Bool {
+    if id_list < 0 || changes < 0 { return true }
+    loop e in 0..<ast.list_len(a, changes) {
+        if ast.id_list_index(a, id_list, a.lists[changes].items[e].ename ?? [U8]{}) >= 0 { return true }
+    }
+    false
+}
+
+// sqlite3TriggersExist: the trigger list of table t when one of them fires
+// on `op` (TK_DELETE, TK_INSERT or TK_UPDATE, which changes the columns of
+// `changes`), else -1; with the TRIGGER_BEFORE and TRIGGER_AFTER bits of
+// those that do.
+triggers_exist: fn(p: ^cg.Parse, a: ast.AST, t: Int, *, op: Int, changes: Int) -> {list: Int, mask: Int} {
+    tmp: p.db.dbs[1].schema
+    if (p.db.tables[t].trigger < 0 && p.db.schemas[tmp].trig_hash.count == 0) || p.f.disable_triggers {
+        return {list: -1, mask: 0}
+    }
+    list: trigger_list(^p, t)
+    if p.db.flags & conn.SQLITE_ENABLE_TRIGGER == 0 && p.db.tables[t].trigger >= 0 {
+        // Only the TEMP triggers fire while triggers are disabled.
+        if list == p.db.tables[t].trigger { return {list: -1, mask: 0} }
+        ^x: list
+        loop p.db.triggers[x].next >= 0 && p.db.triggers[x].next != p.db.tables[t].trigger { x = p.db.triggers[x].next }
+        p.db.triggers[x].next = -1
+    }
+    ^mask: 0
+    ^tr: list
+    loop tr >= 0 {
+        if p.db.triggers[tr].op == op && check_column_overlap(a, p.db.triggers[tr].columns, changes) {
+            mask |= p.db.triggers[tr].tr_tm
+        } else if p.db.triggers[tr].op == tk.TK_RETURNING {
+            // The RETURNING trigger takes the op of the statement it is
+            // first seen by. It runs after the row is changed: no table
+            // here is virtual, so none is BEFORE.
+            p.db.triggers[tr].op = op
+            p.db.triggers[tr].tr_tm = ast.TRIGGER_AFTER
+            mask |= ast.TRIGGER_AFTER
+        } else if p.db.triggers[tr].b_returning && p.db.triggers[tr].op == tk.TK_INSERT && op == tk.TK_UPDATE && cg.is_toplevel(p) {
+            // The UPDATE of an upsert returns its rows too.
+            mask |= p.db.triggers[tr].tr_tm
+        }
+        tr = p.db.triggers[tr].next
+    }
+    {list: if mask != 0 { list } else { -1 }, mask: mask}
+}
+
+// sqlite3TriggerStepSrc: the FROM clause of trigger step `step`'s
+// statement: its target table, in the trigger's schema unless that is
+// TEMP, then the step's own FROM clause, if any.
+trigger_step_src: fn(p: cg.Parse, a: ^ast.AST, step: Int) -> Int {
+    ^s: ast.src_list_append(^a, -1, None, None)
+    si: ast.src_item(a, s, 0)
+    a.items[si].name = a.steps[step].target.copy()
+    schema: p.db.triggers[a.steps[step].trig].schema
+    if schema != p.db.dbs[1].schema { a.items[si].schema = schema }
+    if a.steps[step].from >= 0 {
+        ^dup: ast.src_list_dup(^a, a.steps[step].from, 0)
+        if a.srclists[dup].items.len() > 1 && !ast.in_rename(a) {
+            sub: ast.select_new(^a, -1, dup, -1, -1, -1, -1, ast.SF_NESTED_FROM, -1)
+            dup = ast.src_list_append_from_term(^a, -1, None, None, [U8]{}, sub, -1, -1)
+        }
+        s = ast.src_list_append_list(^a, s, dup)
+    }
+    s
+}
+
+// codeRowTrigger: code trigger tr's program for table t with conflict
+// policy orconf in a sub-program of the statement; its TriggerPrg.
+priv code_trigger_prg: fn(p: ^cg.Parse, a: ^ast.AST, tr: Int, t: Int, orconf: Int) -[DB]> Int {
+    prg: p.trigger_prgs.len()
+    placeholder: conn.SubProgram{ops: [conn.VdbeOp]{}, n_mem: 0, n_csr: 0, token: tr}
+    linked: if p.outer.len() > 0 { aux.link_sub_program(^p.outer[0].v, placeholder) } else { aux.link_sub_program(^p.f.v, placeholder) }
+    p.trigger_prgs.push(cg.TriggerPrg{trigger: tr, next: cg.top_trigger_prg(p), linked: linked, orconf: orconf, colmask: [Int]{4294967295, 4294967295}})
+    cg.top_set_trigger_prg(^p, prg)
+
+    // The sub-program's Parse.
+    n_query_loop: p.f.n_query_loop
+    prep_flags: p.f.prep_flags
+    nested: a.ctx.nested
+    explain: a.ctx.explain
+    cur_with: a.ctx.cur_with
+    cg.frame_push(^p)
+    p.f.trigger_tab = t
+    // A foreign key action's trigger has no name, no authorization
+    // context and no comment.
+    has_name: p.db.triggers[tr].name.len() > 0
+    p.f.auth_context = if has_name { Val(p.db.triggers[tr].name.copy()) } else { None }
+    p.f.e_trigger_op = p.db.triggers[tr].op
+    p.f.n_query_loop = n_query_loop
+    p.f.prep_flags = prep_flags
+    a.ctx.nested = 0
+    a.ctx.explain = 0
+    a.ctx.cur_with = -1
+    cg.get_vdbe(^p)
+    if has_name {
+        ^comment: "-- TRIGGER ".bytes()
+        loop b in p.db.triggers[tr].name { comment.push(b) }
+        cg.v_change_p4(^p, -1, conn.P4.Text(comment))
+    }
+
+    // A false WHEN clause skips the program.
+    when: p.db.triggers[tr].when
+    ^end_trigger: 0
+    ^has_end: false
+    if when >= 0 {
+        w: ast.expr_dup(^a, when, 0)
+        mark: p.ncs.len()
+        nc: rs.nc_push(^p, rs.nc_new(-1, 0))
+        if rs.resolve_expr_names(^p, ^a, nc, w) == 0 {
+            end_trigger = cg.v_make_label(^p)
+            has_end = true
+            ex.expr_if_false(^p, ^a, w, end_trigger, cg.JUMPIFNULL)
+        }
+        rs.nc_release(^p, mark)
+        ast.expr_delete(^a, w)
+    }
+    g: p.up
+    g.code_trigger_program(^p, ^a, p.db.triggers[tr].step_list, orconf)
+    if has_end { cg.v_resolve_label(^p, end_trigger) }
+    _: cg.op0(^p, opc.OP_HALT)
+
+    ^max_arg: 0
+    ^ops: [conn.VdbeOp]{}
+    v: p.f.v.copy()
+    p.f.v = conn.vdbe_new()
+    p.f.has_vdbe = false
+    if cg.n_err(a) == 0 { ops = aux.take_op_array(^p.db, v, ^max_arg) } else { conn.vdbe_release(^p.db, v.slot) }
+    sub: cg.frame_pop(^p)
+    cg.top_raise_max_arg(^p, max_arg)
+    a.ctx.nested = nested
+    a.ctx.explain = explain
+    a.ctx.cur_with = cur_with
+    program: conn.SubProgram{ops: ops, n_mem: sub.n_mem, n_csr: sub.n_tab, token: tr}
+    if p.outer.len() > 0 { p.outer[0].v.programs[linked] = program } else { p.f.v.programs[linked] = program }
+    p.trigger_prgs[prg].colmask = [Int]{sub.oldmask, sub.newmask}
+    prg
+}
+
+// getRowTrigger: the TriggerPrg of trigger tr with conflict policy orconf,
+// coded the first time it is needed.
+priv get_row_trigger: fn(p: ^cg.Parse, a: ^ast.AST, tr: Int, t: Int, orconf: Int) -[DB]> Int {
+    ^x: cg.top_trigger_prg(p)
+    loop x >= 0 {
+        if p.trigger_prgs[x].trigger == tr && p.trigger_prgs[x].orconf == orconf { return x }
+        x = p.trigger_prgs[x].next
+    }
+    prg: code_trigger_prg(^p, ^a, tr, t, orconf)
+    a.err_offset = -1
+    prg
+}
+
+// sqlite3CodeRowTriggerDirect: an OP_Program that runs trigger tr on the
+// row whose OLD and NEW values start at register reg; RAISE(IGNORE) jumps
+// to ignore_jump. Without recursive triggers a named trigger already
+// running is not entered again; a foreign key action always may be.
+priv code_row_trigger_direct: fn(p: ^cg.Parse, a: ^ast.AST, tr: Int, t: Int, reg: Int, orconf: Int, ignore_jump: Int) -[DB]> {
+    prg: get_row_trigger(^p, ^a, tr, t, orconf)
+    p.f.n_mem += 1
+    _: cg.op4(^p, opc.OP_PROGRAM, reg, ignore_jump, p.f.n_mem, conn.P4.Program(p.trigger_prgs[prg].linked))
+    no_reentry: p.db.triggers[tr].name.len() > 0 && p.db.flags & conn.SQLITE_REC_TRIGGERS == 0
+    cg.v_change_p5(^p, if no_reentry { 1 } else { 0 })
+}
+
+// sqlite3CodeRowTrigger: run the triggers of list `trigger` that fire on
+// `op` at time tr_tm (TRIGGER_BEFORE or TRIGGER_AFTER) for the row of table
+// t whose OLD and NEW values start at register reg. The RETURNING trigger
+// of an INSERT fires for the UPDATE of its upsert too, and is coded in line
+// at the toplevel only.
+code_row_trigger: fn(p: ^cg.Parse, a: ^ast.AST, trigger: Int, *, op: Int, changes: Int, tr_tm: Int, t: Int, reg: Int, orconf: Int, ignore_jump: Int) -[DB]> {
+    ^tr: trigger
+    loop tr >= 0 {
+        t_op: p.db.triggers[tr].op
+        is_ret: p.db.triggers[tr].b_returning
+        if (t_op == op || (is_ret && t_op == tk.TK_INSERT && op == tk.TK_UPDATE)) && p.db.triggers[tr].tr_tm == tr_tm && check_column_overlap(a, p.db.triggers[tr].columns, changes) {
+            if !is_ret {
+                code_row_trigger_direct(^p, ^a, tr, t, reg, orconf, ignore_jump)
+            } else if cg.is_toplevel(p) {
+                code_returning_trigger(^p, ^a, tr, t, reg)
+            }
+        }
+        tr = p.db.triggers[tr].next
+    }
+}
+
+// sqlite3ExpandReturning: a copy of the RETURNING list `list` with each *
+// expanded to the columns of table t.
+priv expand_returning: fn(p: cg.Parse, a: ^ast.AST, list: Int, t: Int) -> Int {
+    ^out: -1
+    loop i in 0..<ast.list_len(a, list) {
+        old: ast.list_expr(a, list, i)
+        if old < 0 { skip }
+        if is_asterisk_term(^a, old) {
+            loop jj in 0..<p.db.tables[t].cols.len() {
+                if sel.is_hidden_column(p.db.tables[t].cols[jj]) { skip }
+                name: p.db.tables[t].cols[jj].name.copy()
+                col: ast.expr(^a, tk.TK_ID, name.copy())
+                out = ast.expr_list_append(^a, out, col)
+                last: ast.list_len(a, out) - 1
+                a.lists[out].items[last].ename = Val(name)
+                a.lists[out].items[last].eename = ast.ENAME_NAME
+            }
+        } else {
+            dup: ast.expr_dup(^a, old, 0)
+            out = ast.expr_list_append(^a, out, dup)
+            last: ast.list_len(a, out) - 1
+            a.lists[out].items[last].ename = a.lists[list].items[i].ename.copy()
+            a.lists[out].items[last].eename = a.lists[list].items[i].eename
+        }
+    }
+    out
+}
+
+// isAsteriskTerm: whether RETURNING term e is a *; a TABLE.* is an error.
+priv is_asterisk_term: fn(a: ^ast.AST, e: Int) -> Bool {
+    if a.exprs[e].op == tk.TK_ASTERISK { return true }
+    if a.exprs[e].op != tk.TK_DOT { return false }
+    if a.exprs[a.exprs[e].right].op != tk.TK_ASTERISK { return false }
+    ast.error(^a, "RETURNING may not use \"TABLE.*\" wildcards")
+    true
+}
+
+// codeReturningTrigger: the statement's RETURNING trigger tr, coded in
+// line for the row of table t whose OLD and NEW values start at register
+// reg: the RETURNING values go into a row of the RETURNING table, which
+// finish_coding returns once every row is changed. The statement's column
+// names come from the list with its * expanded.
+priv code_returning_trigger: fn(p: ^cg.Parse, a: ^ast.AST, tr: Int, t: Int, reg: Int) -[DB]> {
+    if !p.f.b_returning { return }
+    r: p.f.returning
+    if tr != p.returnings[r].ret_trig { return }
+    ret_el: p.returnings[r].return_el
+    el: ast.expr_list_dup(^a, ret_el, 0)
+    src: ast.src_list_append(^a, -1, None, None)
+    si: ast.src_item(a, src, 0)
+    a.items[si].tab = t
+    ast.tab_ref(^a, t)
+    a.items[si].cursor = -1
+    s: ast.select_new(^a, el, src, -1, -1, -1, -1, 0, -1)
+    sel.select_prep(^p, ^a, s, -1)
+    if a.ctx.nerr == 0 { sel.generate_column_names(^p, a, s) }
+    ast.select_delete(^a, s)
+    new_list: expand_returning(p, ^a, ret_el, t)
+    if a.ctx.nerr == 0 {
+        if p.returnings[r].n_ret_col == 0 {
+            p.returnings[r].n_ret_col = ast.list_len(a, new_list)
+            p.returnings[r].i_ret_cur = p.f.n_tab
+            p.f.n_tab += 1
+        }
+        mark: p.ncs.len()
+        nc: rs.nc_push(^p, rs.nc_new(-1, ast.NC_UBASE_REG))
+        p.ncs[nc].u = reg
+        p.f.e_trigger_op = p.db.triggers[tr].op
+        p.f.trigger_tab = t
+        if rs.resolve_expr_list_names(^p, ^a, nc, new_list) == ast.WRC_CONTINUE && !p.db.malloc_failed {
+            n_col: ast.list_len(a, new_list)
+            first: p.f.n_mem + 1
+            p.f.n_mem += n_col + 2
+            p.returnings[r].i_ret_reg = first
+            loop i in 0..<n_col {
+                col: ast.list_expr(a, new_list, i)
+                ex.expr_code_factorable(^p, ^a, col, first + i)
+                if ex.expr_affinity(p.db, a, col) == base.AFF_REAL { _: cg.op1(^p, opc.OP_REAL_AFFINITY, first + i) }
+            }
+            cur: p.returnings[r].i_ret_cur
+            _: cg.op3(^p, opc.OP_MAKE_RECORD, first, n_col, first + n_col)
+            _: cg.op2(^p, opc.OP_NEW_ROWID, cur, first + n_col + 1)
+            _: cg.op3(^p, opc.OP_INSERT, cur, first + n_col, first + n_col + 1)
+        }
+        rs.nc_release(^p, mark)
+    }
+    ast.expr_list_delete(^a, new_list)
+    p.f.e_trigger_op = 0
+    p.f.trigger_tab = -1
+}
+
+// sqlite3TriggerColmask: the columns of table t whose OLD (is_new 0) or NEW
+// (is_new 1) values the triggers of list `trigger` firing at the times of
+// tr_tm read, as a mask with bit 31 for every column from 31 on. `changes`
+// is the UPDATE's (-1 for a DELETE).
+trigger_colmask: fn(p: ^cg.Parse, a: ^ast.AST, trigger: Int, *, changes: Int, is_new: Int, tr_tm: Int, t: Int, orconf: Int) -[DB]> Int {
+    if p.db.tables[t].tab_type == conn.TABTYP_VIEW { return 4294967295 }
+    op: if changes >= 0 { tk.TK_UPDATE } else { tk.TK_DELETE }
+    ^mask: 0
+    ^tr: trigger
+    loop tr >= 0 {
+        if p.db.triggers[tr].op == op && tr_tm & p.db.triggers[tr].tr_tm != 0 && check_column_overlap(a, p.db.triggers[tr].columns, changes) {
+            if p.db.triggers[tr].b_returning {
+                mask = 4294967295
+            } else {
+                prg: get_row_trigger(^p, ^a, tr, t, orconf)
+                mask |= p.trigger_prgs[prg].colmask[is_new]
+            }
+        }
+        tr = p.db.triggers[tr].next
+    }
+    mask
+}
+
+// ---------------------------------------------------------------------------
+// Foreign keys (fkey.c). A table's foreign keys are a list through
+// FKey.next_from; those that refer to a table, found by its name in its
+// schema's fkey_hash, are a list through FKey.next_to. A statement that
+// changes a child or a parent table counts the violations it makes and
+// repairs in the VDBE's constraint counter, or the connection's for a
+// deferred key, and fails when the count is not zero at its end (or, for a
+// deferred key, at COMMIT). ON DELETE and ON UPDATE actions are trigger
+// programs coded once per foreign key and cached in FKey.triggers.
+
+// The parent key of a foreign key (sqlite3FkLocateIndex): idx is the
+// parent table's UNIQUE index on the columns the key names, -1 for its
+// INTEGER PRIMARY KEY; for a key of more than one column, cols is the
+// child column of each index column (C's aiCol), else empty. err is set
+// when the parent has no such key.
+FkParentKey: struct {
+    err: Bool,
+    idx: Int,
+    cols: [Int],
+}
+
+// sqlite3FkLocateIndex: the parent key of foreign key fk in table parent.
+// A parent without one is the error "foreign key mismatch", unless the
+// statement is one whose errors foreign keys ignore (disable_triggers).
+fk_locate_index: fn(p: ^cg.Parse, a: ^ast.AST, parent: Int, fk: Int) -> FkParentKey {
+    n_col: p.db.fkeys[fk].cols.len()
+    key: p.db.fkeys[fk].cols[0].col.copy()
+    ^cols: [Int]{}
+    if n_col == 1 {
+        ipk: p.db.tables[parent].ipkey
+        if ipk >= 0 {
+            if key == .Val(k) {
+                if util.str_icmp(p.db.tables[parent].cols[ipk].name, k) == 0 { return FkParentKey{err: false, idx: -1, cols: cols} }
+            } else { return FkParentKey{err: false, idx: -1, cols: cols} }
+        }
+    } else { loop _ in 0..<n_col { cols.push(0) } }
+    ^ix: p.db.tables[parent].index
+    loop ix >= 0 {
+        if p.db.indexes[ix].n_key_col == n_col && p.db.indexes[ix].on_error != ast.OE_NONE && p.db.indexes[ix].part_idx_where < 0 {
+            if key == None {
+                // The key names no columns: the parent's PRIMARY KEY.
+                if p.db.indexes[ix].idx_type == ast.IDXTYPE_PRIMARYKEY {
+                    if n_col > 1 { loop i in 0..<n_col { cols[i] = p.db.fkeys[fk].cols[i].i_from } }
+                    break
+                }
+            } else {
+                // Every index column must be a key column, with the
+                // column's own collation.
+                ^i: 0
+                loop i < n_col {
+                    i_col: p.db.indexes[ix].ai_column[i]
+                    if i_col < 0 { break }
+                    dflt: cat.column_coll(p.db.tables[parent].cols[i_col]) ?? "BINARY".bytes()
+                    if util.str_icmp(p.db.indexes[ix].coll[i], dflt) != 0 { break }
+                    ^j: 0
+                    loop j < n_col {
+                        if p.db.fkeys[fk].cols[j].col == .Val(c) && util.str_icmp(c, p.db.tables[parent].cols[i_col].name) == 0 {
+                            if n_col > 1 { cols[i] = p.db.fkeys[fk].cols[j].i_from }
+                            break
+                        }
+                        j += 1
+                    }
+                    if j == n_col { break }
+                    i += 1
+                }
+                if i == n_col { break }
+            }
+        }
+        ix = p.db.indexes[ix].next
+    }
+    if ix < 0 {
+        if !p.f.disable_triggers {
+            from_name: pf_w(p.db.tables[p.db.fkeys[fk].from].name)
+            to_name: pf_w(p.db.fkeys[fk].to)
+            ast.error(^a, "foreign key mismatch - \"{from_name}\" referencing \"{to_name}\"")
+        }
+        return FkParentKey{err: true, idx: -1, cols: [Int]{}}
+    }
+    FkParentKey{err: false, idx: ix, cols: cols}
+}
+
+// printf's %w: an identifier with its double quotes doubled.
+priv pf_w: fn(z: [U8]) -> String {
+    ^out: [U8]{}
+    loop b in z {
+        out.push(b)
+        if b == (U8{34}) { out.push(b) }
+    }
+    ast.text(out)
+}
+
+// The deferred flag of foreign key fk as OP_FkCounter's and OP_FkIfZero's
+// P1.
+priv fk_deferred: fn(db: conn.Conn, fk: Int) -> Int { if db.fkeys[fk].is_deferred { 1 } else { 0 } }
+
+// fkLookupParent: count a violation (n_incr 1) or a repair (n_incr -1)
+// unless the parent table t has a row whose key (index idx, -1 for the
+// rowid) is the child key of foreign key fk in the row whose registers
+// start at reg_data (its rowid, then its columns in storage order);
+// ai_col is the child column of each key column, -1 for the rowid. An
+// immediate key of a single-row statement fails at once instead of
+// counting. is_ignore (the authorizer's SQLITE_IGNORE) skips the lookup.
+priv fk_lookup_parent: fn(p: ^cg.Parse, a: ^ast.AST, i_db: Int, t: Int, idx: Int, fk: Int, ai_col: [Int], *, reg_data: Int, n_incr: Int, is_ignore: Bool) -[DB]> {
+    i_cur: p.f.n_tab - 1
+    i_ok: cg.v_make_label(^p)
+    from: p.db.fkeys[fk].from
+    deferred: fk_deferred(p.db, fk)
+    n_col: p.db.fkeys[fk].cols.len()
+    if n_incr < 0 { _: cg.op2(^p, opc.OP_FK_IF_ZERO, deferred, i_ok) }
+    // A NULL in the child key matches no parent and violates nothing.
+    loop i in 0..<n_col {
+        i_reg: cat.table_column_to_storage(p.db, from, ai_col[i]) + reg_data + 1
+        _: cg.op2(^p, opc.OP_IS_NULL, i_reg, i_ok)
+    }
+    if !is_ignore {
+        if idx < 0 {
+            // The parent key is the rowid: seek it.
+            reg_temp: cg.get_temp_reg(^p)
+            _: cg.op2(^p, opc.OP_SCOPY, cat.table_column_to_storage(p.db, from, ai_col[0]) + 1 + reg_data, reg_temp)
+            i_must_be_int: cg.op2(^p, opc.OP_MUST_BE_INT, reg_temp, 0)
+            // A row of a self-referencing table may be its own parent.
+            if t == from && n_incr == 1 {
+                _: cg.op3(^p, opc.OP_EQ, reg_data, i_ok, reg_temp)
+                cg.v_change_p5(^p, conn.CMP_NOTNULL)
+            }
+            ex.open_table(^p, ^a, i_cur, i_db, t, opc.OP_OPEN_READ)
+            _: cg.op3(^p, opc.OP_NOT_EXISTS, i_cur, 0, reg_temp)
+            _: cg.goto(^p, i_ok)
+            addr: cg.v_current_addr(p) - 2
+            cg.v_jump_here(^p, addr)
+            cg.v_jump_here(^p, i_must_be_int)
+            cg.release_temp_reg(^p, reg_temp)
+        } else {
+            // The parent key is an index: look the child key up in it.
+            reg_temp: cg.get_temp_range(^p, n_col)
+            _: cg.op3(^p, opc.OP_OPEN_READ, i_cur, p.db.indexes[idx].tnum, i_db)
+            ex.set_p4_key_info(^p, ^a, idx)
+            loop i in 0..<n_col {
+                _: cg.op2(^p, opc.OP_COPY, cat.table_column_to_storage(p.db, from, ai_col[i]) + 1 + reg_data, reg_temp + i)
+            }
+            // A row of a self-referencing table may be its own parent.
+            if t == from && n_incr == 1 {
+                i_jump: cg.v_current_addr(p) + n_col + 1
+                loop i in 0..<n_col {
+                    i_child: cat.table_column_to_storage(p.db, from, ai_col[i]) + 1 + reg_data
+                    ^i_parent: 1 + reg_data + cat.table_column_to_storage(p.db, p.db.indexes[idx].table, p.db.indexes[idx].ai_column[i])
+                    if p.db.indexes[idx].ai_column[i] == p.db.tables[t].ipkey { i_parent = reg_data }
+                    _: cg.op3(^p, opc.OP_NE, i_child, i_jump, i_parent)
+                    cg.v_change_p5(^p, conn.CMP_JUMPIFNULL)
+                }
+                _: cg.goto(^p, i_ok)
+            }
+            aff: wh.index_affinity_str(^p.db, a, idx)
+            _: cg.op4(^p, opc.OP_AFFINITY, reg_temp, n_col, 0, conn.P4.Text(aff[0..<n_col].copy()))
+            _: cg.op4_int(^p, opc.OP_FOUND, i_cur, i_ok, reg_temp, n_col)
+            cg.release_temp_range(^p, reg_temp, n_col)
+        }
+    }
+    if !p.db.fkeys[fk].is_deferred && p.db.flags & conn.SQLITE_DEFER_FKS == 0 && cg.is_toplevel(p) && !p.f.is_multi_write {
+        // An immediate key of a single-row write fails at once.
+        cg.halt_constraint(^p, base.CONSTRAINT_FOREIGNKEY, ast.OE_ABORT, None, cg.P5_CONSTRAINT_FK)
+    } else {
+        if n_incr > 0 && !p.db.fkeys[fk].is_deferred { cg.may_abort(^p) }
+        _: cg.op2(^p, opc.OP_FK_COUNTER, deferred, n_incr)
+    }
+    cg.v_resolve_label(^p, i_ok)
+    _: cg.op1(^p, opc.OP_CLOSE, i_cur)
+}
+
+// exprTableRegister: an expression for column i_col (-1 for the rowid) of
+// table t's row in the registers from reg_base, with the column's affinity
+// and collation.
+priv expr_table_register: fn(db: conn.Conn, a: ^ast.AST, t: Int, reg_base: Int, i_col: Int) -> Int {
+    ^e: ast.expr_alloc(^a, tk.TK_REGISTER, None, false)
+    if i_col >= 0 && i_col != db.tables[t].ipkey {
+        a.exprs[e].itable = reg_base + cat.table_column_to_storage(db, t, i_col) + 1
+        a.exprs[e].aff = db.tables[t].cols[i_col].affinity
+        coll: cat.column_coll(db.tables[t].cols[i_col]) ?? "BINARY".bytes()
+        e = ast.expr_add_collate_string(^a, e, coll)
+    } else {
+        a.exprs[e].itable = reg_base
+        a.exprs[e].aff = base.AFF_INTEGER
+    }
+    e
+}
+
+// exprTableColumn: an expression for column i_col (-1 for the rowid) of
+// table t at cursor cur.
+priv expr_table_column: fn(a: ^ast.AST, t: Int, cur: Int, i_col: Int) -> Int {
+    e: ast.expr_alloc(^a, tk.TK_COLUMN, None, false)
+    a.exprs[e].y = t
+    a.exprs[e].itable = cur
+    a.exprs[e].icolumn = i_col
+    e
+}
+
+// fkScanChildren: count a violation (n_incr 1) or a repair (n_incr -1)
+// for every row of the child table of foreign key fk (the one item of
+// src) whose child key is the parent key (index idx, -1 for the rowid;
+// ai_col as FkParentKey.cols) of parent table t's row in the registers from
+// reg_data. A self-referencing row does not count against itself.
+priv fk_scan_children: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, t: Int, idx: Int, fk: Int, ai_col: [Int], *, reg_data: Int, n_incr: Int) -[DB]> {
+    from: p.db.fkeys[fk].from
+    deferred: fk_deferred(p.db, fk)
+    i_fk_if_zero: if n_incr < 0 { cg.op2(^p, opc.OP_FK_IF_ZERO, deferred, 0) } else { 0 }
+
+    // WHERE parent-key = child-key, column by column.
+    ^where_e: -1
+    loop i in 0..<p.db.fkeys[fk].cols.len() {
+        l_col: if idx >= 0 { p.db.indexes[idx].ai_column[i] } else { -1 }
+        left: expr_table_register(p.db, ^a, t, reg_data, l_col)
+        i_col: if ai_col.len() > 0 { ai_col[i] } else { p.db.fkeys[fk].cols[0].i_from }
+        right: ast.expr(^a, tk.TK_ID, p.db.tables[from].cols[i_col].name.copy())
+        eq: ast.pexpr(^a, tk.TK_EQ, left, right)
+        where_e = ast.expr_and(^a, where_e, eq)
+    }
+
+    // AND NOT this row, when the table refers to itself.
+    if t == from && n_incr > 0 {
+        ^ne: -1
+        if ex.has_rowid(p.db, t) {
+            left: expr_table_register(p.db, ^a, t, reg_data, -1)
+            cur: a.items[ast.src_item(a, src, 0)].cursor
+            right: expr_table_column(^a, t, cur, -1)
+            ne = ast.pexpr(^a, tk.TK_NE, left, right)
+        } else {
+            ^all: -1
+            loop i in 0..<p.db.indexes[idx].n_key_col {
+                i_col: p.db.indexes[idx].ai_column[i]
+                left: expr_table_register(p.db, ^a, t, reg_data, i_col)
+                right: ast.expr(^a, tk.TK_ID, p.db.tables[t].cols[i_col].name.copy())
+                eq: ast.pexpr(^a, tk.TK_IS, left, right)
+                all = ast.expr_and(^a, all, eq)
+            }
+            ne = ast.pexpr(^a, tk.TK_NOT, all, -1)
+        }
+        where_e = ast.expr_and(^a, where_e, ne)
+    }
+
+    mark: p.ncs.len()
+    nc: rs.nc_push(^p, rs.nc_new(src, 0))
+    _: rs.resolve_expr_names(^p, ^a, nc, where_e)
+    rs.nc_release(^p, mark)
+    if cg.n_err(a) == 0 {
+        wr: wh.where_begin(^p, ^a, src, where_e, -1, -1, -1, 0, 0)
+        _: cg.op2(^p, opc.OP_FK_COUNTER, deferred, n_incr)
+        if wr == .Val(w0) {
+            ^w: w0
+            wh.where_end(^p, ^a, ^w)
+        }
+    }
+    ast.expr_delete(^a, where_e)
+    if i_fk_if_zero != 0 { cg.v_jump_here_or_pop_inst(^p, i_fk_if_zero) }
+}
+
+// sqlite3FkReferences: the first of the foreign keys that refer to table
+// t, or -1.
+fk_references: fn(db: conn.Conn, t: Int) -> Int {
+    conn.hash_find(db.schemas[db.tables[t].schema].fkey_hash, db.tables[t].name)
+}
+
+// sqlite3FkDropTable: before DROP TABLE drops table t (the one item of
+// src_name), delete its rows so that the foreign keys that refer to it see
+// them go; an immediate violation that leaves fails the DROP.
+fk_drop_table: fn(p: ^cg.Parse, a: ^ast.AST, src_name: Int, t: Int) -[DB]> {
+    if p.db.flags & conn.SQLITE_FOREIGN_KEYS == 0 || p.db.tables[t].tab_type != conn.TABTYP_NORM { return }
+    ^i_skip: 0
+    if fk_references(p.db, t) < 0 {
+        // Only the table's own deferred keys can matter: skip the DELETE
+        // when no deferred violation is outstanding.
+        ^x: p.db.tables[t].fkey
+        loop x >= 0 {
+            if p.db.fkeys[x].is_deferred || p.db.flags & conn.SQLITE_DEFER_FKS != 0 { break }
+            x = p.db.fkeys[x].next_from
+        }
+        if x < 0 { return }
+        i_skip = cg.v_make_label(^p)
+        _: cg.op2(^p, opc.OP_FK_IF_ZERO, 1, i_skip)
+    }
+    p.f.disable_triggers = true
+    dup: ast.src_list_dup(^a, src_name, 0)
+    delete_from(^p, ^a, dup, -1)
+    p.f.disable_triggers = false
+    if p.db.flags & conn.SQLITE_DEFER_FKS == 0 {
+        addr: cg.v_current_addr(p) + 2
+        _: cg.op2(^p, opc.OP_FK_IF_ZERO, 0, addr)
+        cg.halt_constraint(^p, base.CONSTRAINT_FOREIGNKEY, ast.OE_ABORT, None, cg.P5_CONSTRAINT_FK)
+    }
+    if i_skip != 0 { cg.v_resolve_label(^p, i_skip) }
+}
+
+// fkChildIsModified: whether an UPDATE that sets the columns with
+// changes[i] >= 0 (and the rowid, when chng_rowid) changes the child key
+// of foreign key fk of table t.
+priv fk_child_is_modified: fn(db: conn.Conn, t: Int, fk: Int, changes: [Int], chng_rowid: Bool) -> Bool {
+    loop c in db.fkeys[fk].cols {
+        if changes[c.i_from] >= 0 { return true }
+        if c.i_from == db.tables[t].ipkey && chng_rowid { return true }
+    }
+    false
+}
+
+// fkParentIsModified: whether such an UPDATE changes the parent key of
+// foreign key fk, which refers to table t.
+priv fk_parent_is_modified: fn(db: conn.Conn, t: Int, fk: Int, changes: [Int], chng_rowid: Bool) -> Bool {
+    loop c in db.fkeys[fk].cols {
+        loop i_key in 0..<db.tables[t].cols.len() {
+            if changes[i_key] >= 0 || (i_key == db.tables[t].ipkey && chng_rowid) {
+                if c.col == .Val(z) {
+                    if util.str_icmp(db.tables[t].cols[i_key].name, z) == 0 { return true }
+                } else if db.tables[t].cols[i_key].col_flags & conn.COLFLAG_PRIMKEY != 0 { return true }
+            }
+        }
+    }
+    false
+}
+
+// isSetNullAction: whether the statement is the ON DELETE or ON UPDATE
+// SET NULL action of foreign key fk, whose new child keys are NULL and so
+// need no parent.
+priv is_set_null_action: fn(p: cg.Parse, fk: Int) -> Bool {
+    x: cg.top_trigger_prg(p)
+    if x < 0 { return false }
+    tr: p.trigger_prgs[x].trigger
+    (tr == p.db.fkeys[fk].triggers[0] && p.db.fkeys[fk].actions[0] == ast.OE_SET_NULL) || (tr == p.db.fkeys[fk].triggers[1] && p.db.fkeys[fk].actions[1] == ast.OE_SET_NULL)
+}
+
+// sqlite3FkCheck: the foreign key checks of a row of table t that is
+// deleted (its registers from reg_old), inserted (from reg_new), or, by an
+// UPDATE that sets the columns with changes[i] >= 0 (and the rowid when
+// chng_rowid), both. As a child, the row needs a parent; as a parent, the
+// rows that refer to it need it.
+fk_check: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, *, reg_old: Int, reg_new: Int, changes: [Int]?, chng_rowid: Bool) -[DB]> {
+    if p.db.flags & conn.SQLITE_FOREIGN_KEYS == 0 || p.db.tables[t].tab_type != conn.TABTYP_NORM { return }
+    is_ignore_errors: p.f.disable_triggers
+    i_db: conn.schema_to_index(p.db, p.db.tables[t].schema)
+    z_db: p.db.dbs[i_db].name.copy()
+    has_changes: changes != None
+    chng: changes.copy() ?? [Int]{}
+
+    // The row as a child: its parent must exist.
+    ^fk: p.db.tables[t].fkey
+    loop fk >= 0 {
+        cur: fk
+        fk = p.db.fkeys[cur].next_from
+        if has_changes && util.str_icmp(p.db.tables[t].name, p.db.fkeys[cur].to) != 0 && !fk_child_is_modified(p.db, t, cur, chng, chng_rowid) { skip }
+        to_name: p.db.fkeys[cur].to.copy()
+        to: if p.f.disable_triggers { conn.find_table(p.db, to_name, Val(z_db.copy())) } else { cat.locate_table(^p, ^a, 0, to_name, Val(z_db.copy())) }
+        ^key: FkParentKey{err: true, idx: -1, cols: [Int]{}}
+        if to >= 0 { key = fk_locate_index(^p, ^a, to, cur) }
+        if to < 0 || key.err {
+            // Without the parent (DROP TABLE's DELETE ignores the error),
+            // a deleted row with a non-NULL key repairs a violation.
+            if !is_ignore_errors || p.db.malloc_failed { return }
+            if to < 0 {
+                n_col: p.db.fkeys[cur].cols.len()
+                i_jump: cg.v_current_addr(p) + n_col + 1
+                loop i in 0..<n_col {
+                    i_reg: cat.table_column_to_storage(p.db, p.db.fkeys[cur].from, p.db.fkeys[cur].cols[i].i_from) + reg_old + 1
+                    _: cg.op2(^p, opc.OP_IS_NULL, i_reg, i_jump)
+                }
+                _: cg.op2(^p, opc.OP_FK_COUNTER, fk_deferred(p.db, cur), -1)
+            }
+            skip
+        }
+        ^ai_col: if key.cols.len() > 0 { key.cols.copy() } else { [Int]{p.db.fkeys[cur].cols[0].i_from} }
+        ^b_ignore: false
+        loop i in 0..<ai_col.len() {
+            if ai_col[i] == p.db.tables[t].ipkey { ai_col[i] = -1 }
+            // The authorizer may hide the parent key column.
+            pc: if key.idx >= 0 { p.db.indexes[key.idx].ai_column[i] } else { p.db.tables[to].ipkey }
+            tname: p.db.tables[to].name.copy()
+            cname: p.db.tables[to].cols[pc].name.copy()
+            b_ignore = cg.auth_read_col(^p, ^a, tname, cname, i_db) == conn.AUTH_IGNORE
+        }
+        p.f.n_tab += 1
+        if reg_old != 0 { fk_lookup_parent(^p, ^a, i_db, to, key.idx, cur, ai_col, reg_data: reg_old, n_incr: -1, is_ignore: b_ignore) }
+        if reg_new != 0 && !is_set_null_action(p, cur) { fk_lookup_parent(^p, ^a, i_db, to, key.idx, cur, ai_col, reg_data: reg_new, n_incr: 1, is_ignore: b_ignore) }
+    }
+
+    // The row as a parent: the rows that refer to it.
+    ^r: fk_references(p.db, t)
+    loop r >= 0 {
+        cur: r
+        r = p.db.fkeys[cur].next_to
+        if has_changes && !fk_parent_is_modified(p.db, t, cur, chng, chng_rowid) { skip }
+        // Inserting one row into a parent cannot make or repair an
+        // immediate violation.
+        if !p.db.fkeys[cur].is_deferred && p.db.flags & conn.SQLITE_DEFER_FKS == 0 && cg.is_toplevel(p) && !p.f.is_multi_write { skip }
+        key: fk_locate_index(^p, ^a, t, cur)
+        if key.err {
+            if !is_ignore_errors || p.db.malloc_failed { return }
+            skip
+        }
+        from: p.db.fkeys[cur].from
+        src: ast.src_list_append(^a, -1, None, None)
+        if src < 0 { skip }
+        si: ast.src_item(a, src, 0)
+        a.items[si].tab = from
+        a.items[si].name = Val(p.db.tables[from].name.copy())
+        ast.tab_ref(^a, from)
+        a.items[si].cursor = p.f.n_tab
+        p.f.n_tab += 1
+        if reg_new != 0 { fk_scan_children(^p, ^a, src, t, key.idx, cur, key.cols, reg_data: reg_new, n_incr: -1) }
+        if reg_old != 0 {
+            ^e_action: p.db.fkeys[cur].actions[if has_changes { 1 } else { 0 }]
+            if p.db.flags & conn.SQLITE_FK_NO_ACTION != 0 { e_action = ast.OE_NONE }
+            fk_scan_children(^p, ^a, src, t, key.idx, cur, key.cols, reg_data: reg_old, n_incr: 1)
+            // A CASCADE or SET NULL action repairs what this counts; any
+            // other violation may abort the statement.
+            if !p.db.fkeys[cur].is_deferred && e_action != ast.OE_CASCADE && e_action != ast.OE_SET_NULL { cg.may_abort(^p) }
+        }
+        ast.src_list_delete(^a, src)
+    }
+}
+
+// COLUMN_MASK: the bit of column i in a 32-bit column mask, every bit
+// from column 31 on.
+priv column_mask: fn(i: Int) -> Int { if i > 31 { 4294967295 } else { 1 << i } }
+
+// sqlite3FkOldmask: the columns of table t a DELETE or UPDATE must load
+// into the OLD registers for the foreign key checks: its child keys and
+// the parent keys that refer to it.
+fk_oldmask: fn(p: ^cg.Parse, a: ^ast.AST, t: Int) -> Int {
+    ^mask: 0
+    if p.db.flags & conn.SQLITE_FOREIGN_KEYS == 0 || p.db.tables[t].tab_type != conn.TABTYP_NORM { return mask }
+    ^fk: p.db.tables[t].fkey
+    loop fk >= 0 {
+        loop c in p.db.fkeys[fk].cols { mask |= column_mask(c.i_from) }
+        fk = p.db.fkeys[fk].next_from
+    }
+    ^r: fk_references(p.db, t)
+    loop r >= 0 {
+        key: fk_locate_index(^p, ^a, t, r)
+        if key.idx >= 0 {
+            loop i in 0..<p.db.indexes[key.idx].n_key_col { mask |= column_mask(p.db.indexes[key.idx].ai_column[i]) }
+        }
+        r = p.db.fkeys[r].next_to
+    }
+    mask
+}
+
+// sqlite3FkRequired: whether a write to table t needs foreign key
+// processing. For an UPDATE (changes given, as fk_check's) 2 says the row
+// must be deleted and re-inserted rather than overwritten: a child key
+// refers to its own table, or a parent key change has an action.
+fk_required: fn(db: conn.Conn, t: Int, *, changes: [Int]?, chng_rowid: Bool) -> Int {
+    if db.flags & conn.SQLITE_FOREIGN_KEYS == 0 || db.tables[t].tab_type != conn.TABTYP_NORM { return 0 }
+    if changes == .Val(chng) {
+        ^e_ret: 1
+        ^have: false
+        ^fk: db.tables[t].fkey
+        loop fk >= 0 {
+            if fk_child_is_modified(db, t, fk, chng, chng_rowid) {
+                if util.str_icmp(db.tables[t].name, db.fkeys[fk].to) == 0 { e_ret = 2 }
+                have = true
+            }
+            fk = db.fkeys[fk].next_from
+        }
+        ^r: fk_references(db, t)
+        loop r >= 0 {
+            if fk_parent_is_modified(db, t, r, chng, chng_rowid) {
+                if db.flags & conn.SQLITE_FK_NO_ACTION == 0 && db.fkeys[r].actions[1] != ast.OE_NONE { return 2 }
+                have = true
+            }
+            r = db.fkeys[r].next_to
+        }
+        return if have { e_ret } else { 0 }
+    }
+    if fk_references(db, t) >= 0 || db.tables[t].fkey >= 0 { 1 } else { 0 }
+}
+
+// An expression for `left`.`right`, as the parser builds old.x and new.x.
+priv dot_expr: fn(a: ^ast.AST, left: String, right: [U8]) -> Int {
+    l: ast.expr_alloc(^a, tk.TK_ID, Val(left.bytes()), false)
+    r: ast.expr_alloc(^a, tk.TK_ID, Val(right.copy()), false)
+    ast.pexpr(^a, tk.TK_DOT, l, r)
+}
+
+// fkActionTrigger: the trigger that carries out the ON DELETE (changes
+// -1) or ON UPDATE action of foreign key fk, which refers to table t, or
+// -1 for none: a DELETE (CASCADE) or an UPDATE (SET NULL, SET DEFAULT,
+// CASCADE) of the child rows of the OLD parent row, or for RESTRICT a
+// SELECT RAISE(ABORT) of them. It is coded once and kept in FKey.triggers.
+priv fk_action_trigger: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, fk: Int, changes: Int) -[DB]> Int {
+    i_action: if changes >= 0 { 1 } else { 0 }
+    ^action: p.db.fkeys[fk].actions[i_action]
+    if p.db.flags & conn.SQLITE_FK_NO_ACTION != 0 { action = ast.OE_NONE }
+    if action == ast.OE_RESTRICT && p.db.flags & conn.SQLITE_DEFER_FKS != 0 { return -1 }
+    cached: p.db.fkeys[fk].triggers[i_action]
+    if action == ast.OE_NONE || cached >= 0 { return cached }
+    key: fk_locate_index(^p, ^a, t, fk)
+    if key.err { return -1 }
+    from: p.db.fkeys[fk].from
+    ^where_e: -1
+    ^when: -1
+    ^list: -1
+    loop i in 0..<p.db.fkeys[fk].cols.len() {
+        i_from_col: if key.cols.len() > 0 { key.cols[i] } else { p.db.fkeys[fk].cols[0].i_from }
+        to_col_i: if key.idx >= 0 { p.db.indexes[key.idx].ai_column[i] } else { p.db.tables[t].ipkey }
+        to_col: p.db.tables[t].cols[to_col_i].name.copy()
+        from_col: p.db.tables[from].cols[i_from_col].name.copy()
+
+        // WHERE old.to_col = from_col
+        old_to: dot_expr(^a, "old", to_col)
+        from_id: ast.expr_alloc(^a, tk.TK_ID, Val(from_col.copy()), false)
+        eq: ast.pexpr(^a, tk.TK_EQ, old_to, from_id)
+        where_e = ast.expr_and(^a, where_e, eq)
+
+        // An UPDATE acts only when the parent key changes: WHEN NOT
+        // (old.to_col IS new.to_col AND ...).
+        if changes >= 0 {
+            old_e: dot_expr(^a, "old", to_col)
+            new_e: dot_expr(^a, "new", to_col)
+            is_e: ast.pexpr(^a, tk.TK_IS, old_e, new_e)
+            when = ast.expr_and(^a, when, is_e)
+        }
+
+        // SET from_col = new.to_col, its DEFAULT or NULL.
+        if action != ast.OE_RESTRICT && (action != ast.OE_CASCADE || changes >= 0) {
+            ^new_val: -1
+            if action == ast.OE_CASCADE { new_val = dot_expr(^a, "new", to_col) } else if action == ast.OE_SET_DFLT {
+                ^dflt: -1
+                if p.db.tables[from].cols[i_from_col].col_flags & conn.COLFLAG_GENERATED == 0 { dflt = cat.column_expr(p.db, a, from, i_from_col) }
+                new_val = if dflt >= 0 { ast.expr_dup(^a, dflt, 0) } else { ast.expr_alloc(^a, tk.TK_NULL, None, false) }
+            } else { new_val = ast.expr_alloc(^a, tk.TK_NULL, None, false) }
+            list = ast.expr_list_append(^a, list, new_val)
+            ast.expr_list_set_name(^a, list, from_col, false)
+        }
+    }
+    z_from: p.db.tables[from].name.copy()
+
+    // RESTRICT: SELECT RAISE(ABORT, ...) FROM the child table WHERE ...
+    ^select: -1
+    if action == ast.OE_RESTRICT {
+        i_db: conn.schema_to_index(p.db, p.db.tables[t].schema)
+        raise: ast.expr(^a, tk.TK_RAISE, "FOREIGN KEY constraint failed".bytes())
+        if raise >= 0 { a.exprs[raise].aff = ast.OE_ABORT }
+        src: ast.src_list_append(^a, -1, None, None)
+        if src >= 0 {
+            si: ast.src_item(a, src, 0)
+            a.items[si].name = Val(z_from.copy())
+            a.items[si].database = Val(p.db.dbs[i_db].name.copy())
+        }
+        el: ast.expr_list_append(^a, -1, raise)
+        select = ast.select_new(^a, el, src, where_e, -1, -1, -1, 0, -1)
+        where_e = -1
+    }
+
+    tr: conn.trigger_alloc(^p.db)
+    step_op: if action == ast.OE_RESTRICT { tk.TK_SELECT } else if action == ast.OE_CASCADE && changes < 0 { tk.TK_DELETE } else { tk.TK_UPDATE }
+    ^step: ast.new_step(step_op)
+    step.target = Val(z_from)
+    step.where_expr = where_e
+    step.elist = list
+    step.select = select
+    step.trig = tr
+    a.steps.push(step)
+    if when >= 0 { when = ast.pexpr(^a, tk.TK_NOT, when, -1) }
+    schema: p.db.tables[t].schema
+    p.db.triggers[tr].when = when
+    p.db.triggers[tr].step_list = a.steps.len() - 1
+    p.db.triggers[tr].schema = schema
+    p.db.triggers[tr].tab_schema = schema
+    p.db.triggers[tr].op = if changes >= 0 { tk.TK_UPDATE } else { tk.TK_DELETE }
+    p.db.fkeys[fk].triggers[i_action] = tr
+    tr
+}
+
+// sqlite3FkActions: run the ON DELETE (changes -1) or ON UPDATE actions of
+// the foreign keys that refer to table t, for its OLD row in the registers
+// from reg_old; an UPDATE (chng as fk_check's changes) runs only those
+// whose parent key it changes.
+fk_actions: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, *, changes: Int, reg_old: Int, chng: [Int]?, chng_rowid: Bool) -[DB]> {
+    if p.db.flags & conn.SQLITE_FOREIGN_KEYS == 0 { return }
+    ^fk: fk_references(p.db, t)
+    loop fk >= 0 {
+        cur: fk
+        fk = p.db.fkeys[cur].next_to
+        ^modified: true
+        if chng == .Val(c) { modified = fk_parent_is_modified(p.db, t, cur, c, chng_rowid) }
+        if modified {
+            act: fk_action_trigger(^p, ^a, t, cur, changes)
+            if act >= 0 { code_row_trigger_direct(^p, ^a, act, t, reg_old, ast.OE_ABORT, 0) }
+        }
+    }
 }
 
 // sqlite3OpenTableAndIndices (insert.c): open write (or read) cursors on
@@ -192,28 +1125,58 @@ generate_row_index_delete: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, i_data_cur: Int
 }
 
 // sqlite3GenerateRowDelete: delete one row of table t and its index
-// entries. The row's key is the n_pk registers from i_pk (one record
-// register when n_pk is 0); with e_mode ONEPASS_OFF the data cursor is
-// first moved to it, else it is already there. count makes the OP_Delete
-// count the change. C's onconf only matters to triggers, which this build
-// has none of; with no triggers or foreign keys there are no OLD.*
-// registers to fill.
-generate_row_delete: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, i_data_cur: Int, i_idx_cur: Int, i_pk: Int, n_pk: Int, count: Bool, e_mode: Int, i_idx_no_seek: Int) -[DB]> {
+// entries, firing the DELETE triggers of list `trigger` (-1 for none). The
+// row's key is the n_pk registers from i_pk (one record register when n_pk
+// is 0); with e_mode ONEPASS_OFF the data cursor is first moved to it, else
+// it is already there. count makes the OP_Delete count the change; onconf
+// is the triggers' default conflict policy. A view's row is only the
+// triggers' OLD values.
+generate_row_delete: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, trigger: Int, i_data_cur: Int, i_idx_cur: Int, i_pk: Int, n_pk: Int, count: Bool, onconf: Int, e_mode: Int, i_idx_no_seek: Int) -[DB]> {
     i_label: cg.v_make_label(^p)
     op_seek: if ex.has_rowid(p.db, t) { opc.OP_NOT_EXISTS } else { opc.OP_NOT_FOUND }
     if e_mode == we.ONEPASS_OFF { _: cg.op4_int(^p, op_seek, i_data_cur, i_label, i_pk, n_pk) }
+    ^no_seek: i_idx_no_seek
+    ^i_old: 0
+    fk_needed: fk_required(p.db, t, changes: None, chng_rowid: false) != 0
+    if fk_needed || trigger >= 0 {
+        // The OLD.* registers: the rowid or key, then the columns the
+        // triggers and the foreign key checks read.
+        mask: trigger_colmask(^p, ^a, trigger, changes: -1, is_new: 0, tr_tm: ast.TRIGGER_BEFORE | ast.TRIGGER_AFTER, t: t, orconf: onconf) | fk_oldmask(^p, ^a, t)
+        n_col: p.db.tables[t].cols.len()
+        i_old = p.f.n_mem + 1
+        p.f.n_mem += 1 + n_col
+        _: cg.op2(^p, opc.OP_COPY, i_pk, i_old)
+        loop i_col in 0..<n_col {
+            if mask == 4294967295 || (i_col <= 31 && mask & (1 << i_col) != 0) {
+                kk: cat.table_column_to_storage(p.db, t, i_col)
+                ex.expr_code_get_column_of_table(^p, ^a, t, i_data_cur, i_col, i_old + kk + 1)
+            }
+        }
+        // BEFORE triggers may move the cursor or delete the row.
+        addr_start: cg.v_current_addr(p)
+        code_row_trigger(^p, ^a, trigger, op: tk.TK_DELETE, changes: -1, tr_tm: ast.TRIGGER_BEFORE, t: t, reg: i_old, orconf: onconf, ignore_jump: i_label)
+        if addr_start < cg.v_current_addr(p) {
+            _: cg.op4_int(^p, op_seek, i_data_cur, i_label, i_pk, n_pk)
+            no_seek = -1
+        }
+        fk_check(^p, ^a, t, reg_old: i_old, reg_new: 0, changes: None, chng_rowid: false)
+    }
     if p.db.tables[t].tab_type != conn.TABTYP_VIEW {
-        generate_row_index_delete(^p, ^a, t, i_data_cur, i_idx_cur, None, i_idx_no_seek)
+        generate_row_index_delete(^p, ^a, t, i_data_cur, i_idx_cur, None, no_seek)
         _: cg.op2(^p, opc.OP_DELETE, i_data_cur, if count { conn.OPFLAG_NCHANGE } else { 0 })
         if a.ctx.nested == 0 || util.str_icmp(p.db.tables[t].name, "sqlite_stat1".bytes()) == 0 {
             cg.v_append_p4(^p, conn.P4.Table(t))
         }
         if e_mode != we.ONEPASS_OFF { cg.v_change_p5(^p, conn.OPFLAG_AUXDELETE) }
-        if i_idx_no_seek >= 0 && i_idx_no_seek != i_data_cur {
-            _: cg.op1(^p, opc.OP_DELETE, i_idx_no_seek)
+        if no_seek >= 0 && no_seek != i_data_cur {
+            _: cg.op1(^p, opc.OP_DELETE, no_seek)
         }
         p5: if e_mode == we.ONEPASS_MULTI { conn.OPFLAG_SAVEPOSITION } else { 0 }
         cg.v_change_p5(^p, p5)
+    }
+    fk_actions(^p, ^a, t, changes: -1, reg_old: i_old, chng: None, chng_rowid: false)
+    if trigger >= 0 {
+        code_row_trigger(^p, ^a, trigger, op: tk.TK_DELETE, changes: -1, tr_tm: ast.TRIGGER_AFTER, t: t, reg: i_old, orconf: onconf, ignore_jump: i_label)
     }
     cg.v_resolve_label(^p, i_label)
 }
@@ -223,7 +1186,9 @@ generate_row_delete: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, i_data_cur: Int, i_id
 // SQLITE_ENABLE_UPDATE_DELETE_LIMIT the grammar takes no ORDER BY or
 // LIMIT on DELETE. The statement owns src and where_expr and deletes them.
 delete_from: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, where_expr: Int) -[DB]> {
+    saved_auth: p.f.auth_context
     if cg.n_err(a) == 0 { delete_body(^p, ^a, src, where_expr) }
+    cg.auth_context_pop(^p, saved_auth)
     ast.src_list_delete(^a, src)
     ast.expr_delete(^a, where_expr)
 }
@@ -234,12 +1199,14 @@ delete_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, where_expr: Int) -[DB]> {
     if t < 0 {
         return
     }
-    ^b_complex: false
+    trigger: triggers_exist(^p, a, t, op: tk.TK_DELETE, changes: -1).list
+    is_view: p.db.tables[t].tab_type == conn.TABTYP_VIEW
+    ^b_complex: trigger >= 0 || fk_required(p.db, t, changes: None, chng_rowid: false) != 0
     g: p.up
     if g.view_get_column_names(^p, ^a, t) != 0 {
         return
     }
-    if is_read_only(p, ^a, t) {
+    if is_read_only(p, ^a, t, trigger) {
         return
     }
     i_db: conn.schema_to_index(p.db, p.db.tables[t].schema)
@@ -261,9 +1228,15 @@ delete_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, where_expr: Int) -[DB]> {
         ix = p.db.indexes[ix].next
     }
 
+    // A view's rows are read under its own name's authorization.
+    if is_view { _: cg.auth_context_push(^p, Val(p.db.tables[t].name.copy())) }
+
     cg.get_vdbe(^p)
     if a.ctx.nested == 0 { cg.v_count_changes(^p) }
     cg.begin_write_operation(^p, ^a, b_complex, i_db)
+
+    // A view's rows are those of an ephemeral table that holds it.
+    if is_view { materialize_view(^p, ^a, t, where_expr: where_expr, cur: i_tab_cur) }
 
     // Resolve the column names in the WHERE clause.
     mark: p.ncs.len()
@@ -381,12 +1354,17 @@ delete_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, where_expr: Int) -[DB]> {
                 wh.where_end(^p, ^a, ^wi)
             }
 
-            // Open the table and its indices for writing.
-            addr_once: if e_one_pass == we.ONEPASS_MULTI { cg.op0(^p, opc.OP_ONCE) } else { 0 }
-            opened: open_table_and_indices(^p, ^a, t, opc.OP_OPEN_WRITE, conn.OPFLAG_FORDELETE, i_tab_cur, if e_one_pass != we.ONEPASS_OFF { Val(to_open.copy()) } else { None })
-            i_data_cur: opened.data_cur
-            i_idx_cur: opened.idx_cur
-            if e_one_pass == we.ONEPASS_MULTI { cg.v_jump_here_or_pop_inst(^p, addr_once) }
+            // Open the table and its indices for writing; a view's rows are
+            // already open in the ephemeral table.
+            ^i_data_cur: i_tab_cur
+            ^i_idx_cur: i_tab_cur
+            if !is_view {
+                addr_once: if e_one_pass == we.ONEPASS_MULTI { cg.op0(^p, opc.OP_ONCE) } else { 0 }
+                opened: open_table_and_indices(^p, ^a, t, opc.OP_OPEN_WRITE, conn.OPFLAG_FORDELETE, i_tab_cur, if e_one_pass != we.ONEPASS_OFF { Val(to_open.copy()) } else { None })
+                i_data_cur = opened.data_cur
+                i_idx_cur = opened.idx_cur
+                if e_one_pass == we.ONEPASS_MULTI { cg.v_jump_here_or_pop_inst(^p, addr_once) }
+            }
 
             // The loop over the rowids or primary keys found above.
             ^addr_loop: 0
@@ -400,7 +1378,7 @@ delete_body: fn(p: ^cg.Parse, a: ^ast.AST, src: Int, where_expr: Int) -[DB]> {
             } else { addr_loop = cg.op3(^p, opc.OP_ROW_SET_READ, i_row_set, 0, i_key) }
 
             // Delete the row.
-            generate_row_delete(^p, ^a, t, i_data_cur, i_idx_cur, i_key, n_key, a.ctx.nested == 0, e_one_pass, ai_cur[1])
+            generate_row_delete(^p, ^a, t, trigger, i_data_cur, i_idx_cur, i_key, n_key, a.ctx.nested == 0, ast.OE_DEFAULT, e_one_pass, ai_cur[1])
 
             // The end of the loop.
             if e_one_pass != we.ONEPASS_OFF {

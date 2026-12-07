@@ -12,7 +12,6 @@ package: {
 use {
     core: core
     builtin: jet_builtins
-    tui_text: core.tui
     core.term.[Key]
     core.color.[Color]
     core.ui.host.[UIAccessibility, UIAccessibilityState, UITextRange]
@@ -21,6 +20,7 @@ use {
     markup: core.text.html
     draw: __core_ui_draw
     wayland: __core_ui_wayland
+    server: __core_ui_server
     sys: core.sys
     json: core.encoding.json
     rt_web: jet.runtime.web
@@ -29,7 +29,7 @@ use {
     // imported by name rather than called through `ui_rt`.
     jet.runtime.ui.[drop]
     world_rt: jet.runtime.testing
-    internal.[checksum, has_nul, without_key, without_button, leaf, backend_state, measure_tree, layout_state, mount_state, paint_state, dispatch, focus_ring, focused_text, push_scalar, float_text]
+    internal.[checksum, has_nul, without_key, without_button, leaf, backend_state, measure_tree, layout_state, mount_state, paint_state, dispatch, focus_ring, focused_text, push_scalar, float_text, label_width, write_cells, terminal_unicode]
 }
 
 // core.ui — one portable tree consumed by every backend.
@@ -104,25 +104,44 @@ UIPreviewViewport: struct {
     scale: Int,
 }
 
-// A named preview or playground. Its registry keeps `body` and calls it each
-// time the preview renders.
+// A named preview or playground and the place its `preview` or `playground`
+// call is written. Its registry keeps `body` and calls it each time the
+// preview renders.
 UIPreview: struct {
     kind: UIPreviewKind,
     name: String,
     viewport: UIPreviewViewport,
     body: fn() -> UINode,
+    at: SourceLocation,
 }
 
 // One program's previews or playgrounds: at most 64, each with its own name.
 UIPreviewRegistry: struct {
     entries: [UIPreview],
 
-    // Builds the node tree of the preview named `name`.
+    /// Builds the node tree of the preview named `name`.
+    ///
+    /// ```jet
+    /// registry: previews([UIPreview]{preview("home", fn() -> UINode { text("hi") })}) !! panic("{err}")
+    /// (registry.render("home") !! panic("{err}")).label // => hi
+    /// registry.render("away") == .Err(.UnknownPreview(_)) // => true
+    /// ```
     render: fn(self, name: String) -> UINode UIPreviewError! {
         loop entry in self.entries {
             if entry.name == name { return Ok((entry.body)()) }
         }
         Err(UIPreviewError.UnknownPreview(name.copy()))
+    }
+
+    /// The preview named `name` as HTML: its node tree as a server sends it,
+    /// what `jet dev --preview` prints and Canvas shows.
+    ///
+    /// ```jet
+    /// registry: previews([UIPreview]{preview("home", fn() -> UINode { text("hi") })}) !! panic("{err}")
+    /// registry.render_html("home") !! panic("{err}") // => <p>hi</p>
+    /// ```
+    render_html: fn(self, name: String) -> String UIPreviewError! {
+        Ok(html.node(self.render(name)!))
     }
 }
 
@@ -134,6 +153,12 @@ UIPreviewError: enum {
     UnknownPreview(String),
 
     impl Display {
+        /// The sentence a person reads.
+        ///
+        /// ```jet
+        /// shown: fn(e: UIPreviewError) -> String { e.display() }
+        /// shown(UIPreviewError.EmptyName) // => Preview name cannot be empty.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .EmptyName -> "Preview name cannot be empty."
@@ -145,6 +170,12 @@ UIPreviewError: enum {
     }
 
     impl Debug {
+        /// The detail a developer reads, naming the preview.
+        ///
+        /// ```jet
+        /// shown: fn(e: UIPreviewError) -> String { e.debug() }
+        /// shown(UIPreviewError.UnknownPreview("home")) // => ui preview error: unknown preview `home`
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .EmptyName -> "ui preview error: empty name"
@@ -382,22 +413,58 @@ EventResult: enum {
     Ignored,
 }
 
+/// The point (`x`, `y`).
+///
+/// ```jet
+/// point(1.0, 2.0).y == 2.0 // => true
+/// ```
 point: fn(x: Float, y: Float) -> Point { Point{x: x, y: y} }
 
+/// A `width` by `height` size.
+///
+/// ```jet
+/// size(3.0, 1.0).width == 3.0 // => true
+/// ```
 size: fn(width: Float, height: Float) -> Size { Size{width: width, height: height} }
 
+/// The rectangle `width` by `height` with its top-left at (`x`, `y`).
+///
+/// ```jet
+/// rect(0.0, 0.0, 4.0, 2.0).height == 2.0 // => true
+/// ```
 rect: fn(x: Float, y: Float, width: Float, height: Float) -> Rect {
     Rect{x: x, y: y, width: width, height: height}
 }
 
+/// The sizes from `min_width` by `min_height` to `max_width` by `max_height`.
+///
+/// ```jet
+/// bounds: constraint(0.0, 0.0, 3.0, 1.0)
+/// null_backend().measure(text("hello"), bounds).width == 3.0 // => true
+/// ```
 constraint: fn(min_width: Float, min_height: Float, max_width: Float, max_height: Float) -> SizeConstraint {
     SizeConstraint{min_width: min_width, min_height: min_height, max_width: max_width, max_height: max_height}
 }
 
+/// A custom leaf node of its own size.
+///
+/// ```jet
+/// card: node("card", 10.0, 2.0)
+/// card.label // => card
+/// card.width == 10.0 // => true
+/// ```
 node: fn(label: String, width: Float, height: Float) -> UINode {
     leaf(label, width, height, None, UINodeKind.Custom, None)
 }
 
+/// A box stacking `children` downward: as wide as its widest child, as
+/// high as all of them.
+///
+/// ```jet
+/// column: box([UINode]{text("hi"), button("OK")})
+/// column.width == 6.0 // => true
+/// column.height == 2.0 // => true
+/// ```
 box: fn(children: [UINode]) -> UINode {
     ^width: Float{0.0}
     ^height: Float{0.0}
@@ -431,15 +498,24 @@ box: fn(children: [UINode]) -> UINode {
     }
 }
 
+/// A text leaf one row high, one cell per column of `value`.
+///
+/// ```jet
+/// text("hi").width == 2.0 // => true
+/// ```
 text: fn(value: String) -> UINode {
-    width: Float{tui_text.display_width(value)}
+    width: Float{label_width(value)}
     leaf(value, width, 1.0, Val(UIAriaRole.Label), UINodeKind.Text, None)
 }
 
-// A button sized to its label plus two cells of padding on each side. The
-// callback form `button(display, () -> { … })` is `__button_click`.
+/// A button sized to its label plus two cells of padding on each side. The
+/// callback form `button(display, () -> { … })` is `__button_click`.
+///
+/// ```jet
+/// button("OK").width == 6.0 // => true
+/// ```
 button: fn(display: String) -> UINode {
-    width: Float{tui_text.display_width(display)} + 4.0
+    width: Float{label_width(display)} + 4.0
     leaf(display, width, 1.0, Val(UIAriaRole.Button), UINodeKind.Button, None)
 }
 
@@ -457,9 +533,13 @@ button: fn(display: String) -> UINode {
     result
 }
 
-// A text input over `state`, one cell per scalar, with its IME mode. The
-// `on_drop:` form is `text_input_drop`; the `on_change:` form, with or
-// without `on_drop:`, is `text_input_change`.
+/// A text input over `state`, one cell per scalar, with its IME mode. The
+/// `on_drop:` form is `text_input_drop`; the `on_change:` form, with or
+/// without `on_drop:`, is `text_input_change`.
+///
+/// ```jet
+/// text_input("abc", UIIMEMode.Native).width == 3.0 // => true
+/// ```
 text_input: fn(state: String, ime: UIIMEMode) -> UINode {
     ^result: leaf(state, Float{state.chars().len()}, 1.0, Val(UIAriaRole.TextInput), UINodeKind.TextInput, None)
     result.ime = Val(ime)
@@ -489,60 +569,156 @@ text_input: fn(state: String, ime: UIIMEMode) -> UINode {
     result
 }
 
+/// The desktop preview viewport: 1280 by 800 at scale 1.
+///
+/// ```jet
+/// desktop().width // => 1280
+/// ```
 desktop: fn() -> UIPreviewViewport {
     UIPreviewViewport{device: .Desktop, width: 1280, height: 800, scale: 1}
 }
 
+/// The phone preview viewport: 390 by 844 at scale 2.
+///
+/// ```jet
+/// phone().scale // => 2
+/// ```
 phone: fn() -> UIPreviewViewport {
     UIPreviewViewport{device: .Phone, width: 390, height: 844, scale: 2}
 }
 
+/// The tablet preview viewport: 834 by 1119 at scale 2.
+///
+/// ```jet
+/// tablet().height // => 1119
+/// ```
 tablet: fn() -> UIPreviewViewport {
     UIPreviewViewport{device: .Tablet, width: 834, height: 1119, scale: 2}
 }
 
-// A preview renders in the desktop viewport unless `viewport:` names another.
-preview: fn(name: String, body: ^^fn() -> UINode, *, viewport: UIPreviewViewport?{None}) -> UIPreview {
-    UIPreview{kind: .Preview, name: name.copy(), viewport: viewport.copy() ?? desktop(), body: body}
+/// A preview renders in the desktop viewport unless `viewport:` names another.
+/// It keeps the place of the call as `at`, so a tool names its source.
+///
+/// ```jet
+/// home: preview("home", fn() -> UINode { text("hi") })
+/// home.name // => home
+/// home.viewport.width // => 1280
+/// ```
+preview: fn(name: String, body: ^^fn() -> UINode, *, viewport: UIPreviewViewport?{None}, at: SourceLocation{#caller}) -> UIPreview {
+    UIPreview{kind: .Preview, name: name.copy(), viewport: viewport.copy() ?? desktop(), body: body, at: at.copy()}
 }
 
-playground: fn(name: String, body: ^^fn() -> UINode, *, viewport: UIPreviewViewport?{None}) -> UIPreview {
-    UIPreview{kind: .Playground, name: name.copy(), viewport: viewport.copy() ?? desktop(), body: body}
+/// A playground: a preview to try a node in, in the desktop viewport unless
+/// `viewport:` names another. It keeps the place of the call as `at`.
+///
+/// ```jet
+/// pad: playground("pad", fn() -> UINode { text("x") }, viewport: phone())
+/// pad.kind == .Playground // => true
+/// pad.viewport.width // => 390
+/// ```
+playground: fn(name: String, body: ^^fn() -> UINode, *, viewport: UIPreviewViewport?{None}, at: SourceLocation{#caller}) -> UIPreview {
+    UIPreview{kind: .Playground, name: name.copy(), viewport: viewport.copy() ?? desktop(), body: body, at: at.copy()}
 }
 
-// Registers previews and playgrounds alike; each entry's `kind` tells them apart.
+/// Registers previews and playgrounds alike; each entry's `kind` tells them
+/// apart. A name is not empty and not another entry's.
+///
+/// ```jet
+/// registry: previews([UIPreview]{preview("home", fn() -> UINode { text("hi") })}) !! panic("{err}")
+/// registry.entries.len() // => 1
+/// previews([UIPreview]{preview("", fn() -> UINode { text("hi") })}) == .Err(.EmptyName) // => true
+/// ```
 previews: fn(entries: ^^[UIPreview]) -> UIPreviewRegistry UIPreviewError! {
     preview_registry(entries)!
 }
 
+/// A key press, `code` naming the key.
+///
+/// ```jet
+/// key_event("Tab") == .Key(_) // => true
+/// ```
 key_event: fn(code: String) -> InputEvent { InputEvent.Key{code: code.copy()} }
 
+/// A resize to `width` by `height`.
+///
+/// ```jet
+/// resize_event(80.0, 24.0) == .Resize(_) // => true
+/// ```
 resize_event: fn(width: Float, height: Float) -> InputEvent {
     InputEvent.Resize{size: size(width, height)}
 }
 
+/// A backend that writes each leaf's label into a grid of terminal cells.
+///
+/// ```jet
+/// screen: tui_backend()
+/// screen.mount(box([UINode]{text("hi"), button("OK")}))
+/// screen.frame_lines()[0] // => hi
+/// screen.frame_lines()[1] // => OK
+/// ```
 tui_backend: fn() -[Browser, Env]> TUIBackend {
-    TUIBackend{state: Shared{backend_state(true, tui_text.capabilities().unicode)}}
+    TUIBackend{state: Shared{backend_state(true, terminal_unicode())}}
 }
 
+/// A backend that records what each leaf would draw as text commands.
+///
+/// ```jet
+/// screen: null_backend()
+/// screen.mount(button("OK"))
+/// screen.commands()[0] // => fill({x:0,y:0,w:6,h:1}, #000000)
+/// screen.commands()[1] // => text({x:0,y:0,w:6,h:1}, OK)
+/// ```
 null_backend: fn() -[Browser]> NullBackend {
     NullBackend{state: Shared{backend_state(false, false)}}
 }
 
+/// The role of a button.
+///
+/// ```jet
+/// aria_role_button() == .Button // => true
+/// ```
 aria_role_button: fn() -> UIAriaRole { UIAriaRole.Button }
 
+/// The role of a node that holds others.
+///
+/// ```jet
+/// aria_role_container() == .Container // => true
+/// ```
 aria_role_container: fn() -> UIAriaRole { UIAriaRole.Container }
 
+/// The role of a text label.
+///
+/// ```jet
+/// aria_role_label() == .Label // => true
+/// ```
 aria_role_label: fn() -> UIAriaRole { UIAriaRole.Label }
 
+/// The role of a text input.
+///
+/// ```jet
+/// aria_role_text_input() == .TextInput // => true
+/// ```
 aria_role_text_input: fn() -> UIAriaRole { UIAriaRole.TextInput }
 
+/// `n` with `metadata` for assistive tech.
+///
+/// ```jet
+/// named: node_accessibility(button("OK"), UIAccessibility{name: Val("Confirm"), description: None, states: [UIAccessibilityState]{}})
+/// (named.accessibility ?? panic("no metadata")).name ?? "" // => Confirm
+/// ```
 node_accessibility: fn(n: UINode, metadata: UIAccessibility) -> UINode {
     ^result: n.copy()
     result.accessibility = Val(metadata)
     result
 }
 
+/// A leaf filled with `color`.
+///
+/// ```jet
+/// screen: null_backend()
+/// screen.mount(node_color("swatch", 2.0, 1.0, Color{r: 255, g: 0, b: 0, a: 255}))
+/// screen.commands()[0] // => fill({x:0,y:0,w:2,h:1}, #ff0000)
+/// ```
 node_color: fn(label: String, width: Float, height: Float, color: Color) -> UINode {
     leaf(label, width, height, Val(UIAriaRole.Label), UINodeKind.Custom, Val(color))
 }
@@ -586,6 +762,13 @@ priv MissingAccessibleLabel: struct {
     }
 }
 
+/// A leaf with `role`: a button or a text input joins the focus ring.
+///
+/// ```jet
+/// screen: null_backend()
+/// screen.mount(box([UINode]{text("Name"), node_role("Submit", 8.0, 1.0, aria_role_button())}))
+/// screen.focused_label() // => Submit
+/// ```
 #UINodeRoleA11y node_role: fn(label: String, width: Float, height: Float, role: UIAriaRole) -> UINode {
     ^kind: UINodeKind.Custom
     if role == .Button { kind = UINodeKind.Button }
@@ -600,10 +783,22 @@ UIBackend: trait {
 
 /// Mounts `tree` on `backend`, using the backend's viewport constraint when
 /// `bounds` is omitted.
+///
+/// ```jet
+/// screen: null_backend()
+/// mount(screen, text("hi"))
+/// screen.commands()[0] // => text({x:0,y:0,w:2,h:1}, hi)
+/// ```
 mount: fn<B: UIBackend>(backend: B, tree: UINode, bounds: SizeConstraint?{None}) {
     backend.mount(tree, bounds)
 }
 
+/// `n` bound to `shortcut`.
+///
+/// ```jet
+/// save: node_shortcut(button("Save"), UIShortcut.cmd("s"))
+/// (save.shortcut ?? panic("no shortcut")).key // => s
+/// ```
 node_shortcut: fn(n: UINode, shortcut: UIShortcut) -> UINode {
     ^result: n.copy()
     result.shortcut = Val(shortcut)
@@ -619,6 +814,11 @@ UIAsset: struct {
     path: String,
 }
 
+/// The asset at `path` from the calling file's directory.
+///
+/// ```jet
+/// asset("brand/logo.svg").path // => brand/logo.svg
+/// ```
 asset: fn(path: String) -> UIAsset { UIAsset{path: path.copy()} }
 
 priv preview_registry: fn(entries: ^^[UIPreview]) -> UIPreviewRegistry UIPreviewError! {
@@ -707,20 +907,42 @@ priv UIHeld: enum {
 NullBackend: struct {
     priv state: Shared<UIBackendState>,
 
-    // The size `tree` takes within `bounds`: a box its widest child by
-    // its children's summed heights, any other node its own size.
+    /// The size `tree` takes within `bounds`: a box its widest child by
+    /// its children's summed heights, any other node its own size.
+    ///
+    /// ```jet
+    /// screen: null_backend()
+    /// measured: screen.measure(box([UINode]{text("hi"), button("OK")}), constraint(0.0, 0.0, 80.0, 24.0))
+    /// measured.width == 6.0 // => true
+    /// measured.height == 2.0 // => true
+    /// ```
     measure: fn(self, tree: UINode, bounds: SizeConstraint) -> Size {
         measure_tree(tree, bounds)
     }
 
-    // Places the next paints in `frame`.
+    /// Places the next paints in `frame`.
+    ///
+    /// ```jet
+    /// screen: null_backend()
+    /// tree: text("hi")
+    /// screen.layout(tree, rect(1.0, 2.0, 2.0, 1.0))
+    /// screen.paint(tree)
+    /// screen.commands()[0] // => text({x:1,y:2,w:2,h:1}, hi)
+    /// ```
     layout: fn(self, _tree: UINode, frame: Rect) {
         ^guard: self.state.guard_edit()
         layout_state(^guard.value, frame)
     }
 
-    // Records a fill (the node's color, else #000000) for each leaf but a
-    // text, then its text, and refocuses on the interactive nodes found.
+    /// Records a fill (the node's color, else #000000) for each leaf but a
+    /// text, then its text, and refocuses on the interactive nodes found.
+    ///
+    /// ```jet
+    /// screen: null_backend()
+    /// screen.paint(box([UINode]{text("hi"), button("OK")}))
+    /// screen.commands().len() // => 3
+    /// screen.focused_label() // => OK
+    /// ```
     paint: fn(self, tree: UINode) {
         ^guard: self.state.guard_edit()
         paint_state(^guard.value, tree)
@@ -729,6 +951,14 @@ NullBackend: struct {
     // Clears the commands, then measures `tree` within `constraint` (80 x
     // 24 cells when absent), lays it out at the origin and paints it.
     impl UIBackend {
+        /// Clears the commands, then mounts `tree`.
+        ///
+        /// ```jet
+        /// screen: null_backend()
+        /// screen.mount(text("hi"))
+        /// screen.mount(text("bye"))
+        /// screen.commands().len() // => 1
+        /// ```
         mount: fn(self, tree: UINode, bounds: SizeConstraint?{None}) {
             ^guard: self.state.guard_edit()
             guard.value.commands = [String]{}
@@ -736,26 +966,49 @@ NullBackend: struct {
         }
     }
 
-    // Tab moves the focus to the next node of the ring; an empty key and a
-    // resize to no area are Ignored.
+    /// Tab moves the focus to the next node of the ring; an empty key and a
+    /// resize to no area are Ignored.
+    ///
+    /// ```jet
+    /// screen: null_backend()
+    /// screen.on_event(key_event("")) == .Ignored // => true
+    /// screen.on_event(resize_event(0.0, 0.0)) == .Ignored // => true
+    /// ```
     on_event: fn(self, event: InputEvent) -> EventResult {
         ^guard: self.state.guard_edit()
         dispatch(^guard.value, event)
     }
 
-    // Makes `nodes` the focus ring, focused on its first node.
+    /// Makes `nodes` the focus ring, focused on its first node.
+    ///
+    /// ```jet
+    /// screen: null_backend()
+    /// screen.set_focus_group([UINode]{button("A"), button("B")})
+    /// _: screen.on_event(key_event("Tab"))
+    /// screen.focused_label() // => B
+    /// ```
     set_focus_group: fn(self, nodes: [UINode]) {
         ^guard: self.state.guard_edit()
         focus_ring(^guard.value, nodes)
     }
 
-    // The focused node's label; "" with none focused.
+    /// The focused node's label; "" with none focused.
+    ///
+    /// ```jet
+    /// null_backend().focused_label() == "" // => true
+    /// ```
     focused_label: fn(self) -> String {
         guard: self.state.guard_read()
         focused_text(guard.value)
     }
 
-    // What the paints since the latest mount drew, in order.
+    /// What the paints since the latest mount drew, in order.
+    ///
+    /// ```jet
+    /// screen: null_backend()
+    /// screen.mount(text("hi"))
+    /// screen.commands()[0] // => text({x:0,y:0,w:2,h:1}, hi)
+    /// ```
     commands: fn(self) -> [String] {
         guard: self.state.guard_read()
         guard.value.commands.copy()
@@ -765,20 +1018,38 @@ NullBackend: struct {
 TUIBackend: struct {
     priv state: Shared<UIBackendState>,
 
-    // The size `tree` takes within `bounds`: a box its widest child by
-    // its children's summed heights, any other node its own size.
+    /// The size `tree` takes within `bounds`: a box its widest child by
+    /// its children's summed heights, any other node its own size.
+    ///
+    /// ```jet
+    /// tui_backend().measure(text("hello"), constraint(0.0, 0.0, 3.0, 1.0)).width == 3.0 // => true
+    /// ```
     measure: fn(self, tree: UINode, bounds: SizeConstraint) -> Size {
         measure_tree(tree, bounds)
     }
 
-    // Places the next paints in `frame` and clears a grid of its whole cells.
+    /// Places the next paints in `frame` and clears a grid of its whole cells.
+    ///
+    /// ```jet
+    /// screen: tui_backend()
+    /// tree: text("hi")
+    /// screen.layout(tree, rect(0.0, 0.0, 4.0, 2.0))
+    /// screen.paint(tree)
+    /// screen.frame_lines().len() // => 2
+    /// ```
     layout: fn(self, _tree: UINode, frame: Rect) {
         ^guard: self.state.guard_edit()
         layout_state(^guard.value, frame)
     }
 
-    // Blanks the grid and writes each leaf's label into it, from its
-    // frame's top-left cell, then refocuses on the interactive nodes found.
+    /// Blanks the grid and writes each leaf's label into it, from its
+    /// frame's top-left cell, then refocuses on the interactive nodes found.
+    ///
+    /// ```jet
+    /// screen: tui_backend()
+    /// screen.paint(text("hi"))
+    /// screen.frame_lines()[0] // => hi
+    /// ```
     paint: fn(self, tree: UINode) {
         ^guard: self.state.guard_edit()
         paint_state(^guard.value, tree)
@@ -787,32 +1058,63 @@ TUIBackend: struct {
     // Measures `tree` within `constraint` (80 x 24 cells when absent), lays
     // it out at the origin and paints it.
     impl UIBackend {
+        /// Mounts `tree`, painting it once more.
+        ///
+        /// ```jet
+        /// screen: tui_backend()
+        /// screen.mount(text("hi"))
+        /// screen.render_count() // => 1
+        /// ```
         mount: fn(self, tree: UINode, bounds: SizeConstraint?{None}) {
             ^guard: self.state.guard_edit()
             mount_state(^guard.value, tree, bounds)
         }
     }
 
-    // Tab moves the focus to the next node of the ring and a resize lays
-    // the grid out again; an empty key and a resize to no area are Ignored.
+    /// Tab moves the focus to the next node of the ring and a resize lays
+    /// the grid out again; an empty key and a resize to no area are Ignored.
+    ///
+    /// ```jet
+    /// screen: tui_backend()
+    /// screen.mount(text("hi"))
+    /// screen.on_event(resize_event(5.0, 3.0)) == .Handled // => true
+    /// screen.frame_lines().len() // => 3
+    /// ```
     on_event: fn(self, event: InputEvent) -> EventResult {
         ^guard: self.state.guard_edit()
         dispatch(^guard.value, event)
     }
 
-    // Makes `nodes` the focus ring, focused on its first node.
+    /// Makes `nodes` the focus ring, focused on its first node.
+    ///
+    /// ```jet
+    /// screen: tui_backend()
+    /// screen.set_focus_group([UINode]{button("A"), button("B")})
+    /// screen.focused_label() // => A
+    /// ```
     set_focus_group: fn(self, nodes: [UINode]) {
         ^guard: self.state.guard_edit()
         focus_ring(^guard.value, nodes)
     }
 
-    // The focused node's label; "" with none focused.
+    /// The focused node's label; "" with none focused.
+    ///
+    /// ```jet
+    /// tui_backend().focused_label() == "" // => true
+    /// ```
     focused_label: fn(self) -> String {
         guard: self.state.guard_read()
         focused_text(guard.value)
     }
 
-    // The grid's rows, each without its trailing white space.
+    /// The grid's rows, each without its trailing white space.
+    ///
+    /// ```jet
+    /// screen: tui_backend()
+    /// screen.mount(box([UINode]{text("hi"), button("OK")}))
+    /// screen.frame_lines().len() // => 2
+    /// screen.frame_lines()[1] // => OK
+    /// ```
     frame_lines: fn(self) -> [String] {
         guard: self.state.guard_read()
         state: guard.value.copy()
@@ -825,7 +1127,14 @@ TUIBackend: struct {
         lines
     }
 
-    // How many paints the backend has drawn.
+    /// How many paints the backend has drawn.
+    ///
+    /// ```jet
+    /// screen: tui_backend()
+    /// screen.mount(text("hi"))
+    /// screen.mount(text("hi"))
+    /// screen.render_count() // => 2
+    /// ```
     render_count: fn(self) -> Int {
         guard: self.state.guard_read()
         guard.value.renders
@@ -854,13 +1163,31 @@ TUIBackend: struct {
 Image: struct {
     priv canvas: draw.Image,
 
+    /// The image's width in pixels; 0 for an image with no pixels.
+    ///
+    /// ```jet
+    /// red: Color{r: 255, g: 0, b: 0, a: 255}
+    /// gen_image_color(4, 2, red).width() // => 4
+    /// gen_image_color(0, 2, red).width() // => 0
+    /// ```
     width: fn(self) -> Int { self.canvas.width }
 
+    /// The image's height in pixels.
+    ///
+    /// ```jet
+    /// gen_image_color(4, 2, Color{r: 255, g: 0, b: 0, a: 255}).height() // => 2
+    /// ```
     height: fn(self) -> Int { self.canvas.height }
 
-    // `height` rows of `width` RGBA pixels, 4 bytes each, alpha straight,
-    // as `Frame.present` takes them: each color channel (c * 255 + a / 2)
-    // / a of the premultiplied pixel, and a clear pixel all zeros.
+    /// `height` rows of `width` RGBA pixels, 4 bytes each, alpha straight,
+    /// as `Frame.present` takes them: each color channel (c * 255 + a / 2)
+    /// / a of the premultiplied pixel, and a clear pixel all zeros.
+    ///
+    /// ```jet
+    /// pixels: gen_image_color(1, 1, Color{r: 255, g: 0, b: 0, a: 255}).pixels()
+    /// pixels.len() // => 4
+    /// pixels[0] // => 255
+    /// ```
     pixels: fn(self) -> [U8] { draw.straight_pixels(self.canvas.pixels) }
 }
 
@@ -868,164 +1195,364 @@ Image: struct {
 TextureAtlas: struct {
     priv atlas: draw.TextureAtlas,
 
-    // The atlas's name: its `atlas:` line, or its file's stem.
+    /// The atlas's name: its `atlas:` line, or its file's stem.
+    ///
+    /// ```jet
+    /// load_texture_atlas("sprites/missing.atlas").name() // => missing
+    /// ```
     name: fn(self) -> String { self.atlas.name.copy() }
 
-    // Whether the texture was read and decoded; an atlas without one
-    // draws nothing.
+    /// Whether the texture was read and decoded; an atlas without one
+    /// draws nothing.
+    ///
+    /// ```jet
+    /// load_texture_atlas("sprites/missing.atlas").loaded() // => false
+    /// ```
     loaded: fn(self) -> Bool { self.atlas.texture.width > 0 }
 }
 
-// Reads the atlas text at `path`, a line at a time, each trimmed; blank
-// and unknown lines are skipped:
-//   atlas: NAME             the atlas's name (default: the file's stem)
-//   texture: PATH           the texture (default: `path` with extension
-//                           .png); a relative PATH joins `path`'s folder
-//   region: NAME X Y W H    a region in texture pixels
-// then reads and decodes its PNG texture. An atlas that cannot be read has
-// no regions.
+/// Reads the atlas text at `path`, a line at a time, each trimmed; blank
+/// and unknown lines are skipped:
+///   atlas: NAME             the atlas's name (default: the file's stem)
+///   texture: PATH           the texture (default: `path` with extension
+///                           .png); a relative PATH joins `path`'s folder
+///   region: NAME X Y W H    a region in texture pixels
+/// then reads and decodes its PNG texture. An atlas that cannot be read has
+/// no regions.
+///
+/// ```jet
+/// atlas: load_texture_atlas("sprites/missing.atlas")
+/// atlas.name() // => missing
+/// atlas.loaded() // => false
+/// ```
 load_texture_atlas: fn(path: String) -[FS]> TextureAtlas {
     TextureAtlas{atlas: draw.load_texture_atlas(path)}
 }
 
-// The width in pixels of the widest line `draw_text` draws at `font_size`: its
-// kerned advance in Atkinson Hyperlegible Next, rounded to a whole pixel.
-// Lines split at "\n". The face is read while building, so a call only
-// lays out the text.
+/// The width in pixels of the widest line `draw_text` draws at `font_size`: its
+/// kerned advance in Atkinson Hyperlegible Next, rounded to a whole pixel.
+/// Lines split at "\n". The face is read while building, so a call only
+/// lays out the text.
+///
+/// ```jet
+/// measure_text("", 16) // => 0
+/// measure_text("Jet", 16) > 0 // => true
+/// ```
 measure_text: fn(content: String, font_size: Int) -> Int { draw.measure_text(content, font_size) }
 
 // Collision checks: they draw nothing and need no window.
+/// Whether the rectangles overlap.
+///
+/// ```jet
+/// check_collision_recs(rect(0.0, 0.0, 2.0, 2.0), rect(1.0, 1.0, 2.0, 2.0)) // => true
+/// check_collision_recs(rect(0.0, 0.0, 1.0, 1.0), rect(3.0, 3.0, 1.0, 1.0)) // => false
+/// ```
 check_collision_recs: fn(rec1: Rect, rec2: Rect) -> Bool {
     draw.check_collision_recs(rec1, rec2)
 }
 
+/// Whether the circles overlap.
+///
+/// ```jet
+/// check_collision_circles(point(0.0, 0.0), 1.0, point(1.5, 0.0), 1.0) // => true
+/// check_collision_circles(point(0.0, 0.0), 1.0, point(5.0, 0.0), 1.0) // => false
+/// ```
 check_collision_circles: fn(center1: Point, radius1: Float, center2: Point, radius2: Float) -> Bool {
     draw.check_collision_circles(center1, radius1, center2, radius2)
 }
 
+/// Whether the circle and the rectangle overlap.
+///
+/// ```jet
+/// check_collision_circle_rec(point(0.0, 0.0), 1.0, rect(0.5, 0.5, 2.0, 2.0)) // => true
+/// check_collision_circle_rec(point(0.0, 0.0), 1.0, rect(3.0, 3.0, 1.0, 1.0)) // => false
+/// ```
 check_collision_circle_rec: fn(center: Point, radius: Float, rec: Rect) -> Bool {
     draw.check_collision_circle_rec(center, radius, rec)
 }
 
-// The nearest point of the segment from `p1` to `p2` lies within
-// `radius` of the center.
+/// The nearest point of the segment from `p1` to `p2` lies within
+/// `radius` of the center.
+///
+/// ```jet
+/// check_collision_circle_line(point(0.0, 1.0), 1.5, point(-2.0, 0.0), point(2.0, 0.0)) // => true
+/// check_collision_circle_line(point(0.0, 1.0), 0.5, point(-2.0, 0.0), point(2.0, 0.0)) // => false
+/// ```
 check_collision_circle_line: fn(center: Point, radius: Float, p1: Point, p2: Point) -> Bool {
     draw.check_collision_circle_line(center, radius, p1, p2)
 }
 
-// Inside means left or top edge included, right or bottom edge excluded.
+/// Inside means left or top edge included, right or bottom edge excluded.
+///
+/// ```jet
+/// check_collision_point_rec(point(0.0, 0.0), rect(0.0, 0.0, 1.0, 1.0)) // => true
+/// check_collision_point_rec(point(1.0, 0.0), rect(0.0, 0.0, 1.0, 1.0)) // => false
+/// ```
 check_collision_point_rec: fn(test_point: Point, rec: Rect) -> Bool {
     draw.check_collision_point_rec(test_point, rec)
 }
 
+/// Whether the point lies within `radius` of the center.
+///
+/// ```jet
+/// check_collision_point_circle(point(0.5, 0.0), point(0.0, 0.0), 1.0) // => true
+/// check_collision_point_circle(point(2.0, 0.0), point(0.0, 0.0), 1.0) // => false
+/// ```
 check_collision_point_circle: fn(test_point: Point, center: Point, radius: Float) -> Bool {
     draw.check_collision_point_circle(test_point, center, radius)
 }
 
-// A point on an edge or a vertex is outside.
+/// A point on an edge or a vertex is outside.
+///
+/// ```jet
+/// check_collision_point_triangle(point(1.0, 1.0), point(0.0, 0.0), point(4.0, 0.0), point(0.0, 4.0)) // => true
+/// check_collision_point_triangle(point(0.0, 0.0), point(0.0, 0.0), point(4.0, 0.0), point(0.0, 4.0)) // => false
+/// ```
 check_collision_point_triangle: fn(test_point: Point, p1: Point, p2: Point, p3: Point) -> Bool {
     draw.check_collision_point_triangle(test_point, p1, p2, p3)
 }
 
-// The point lies within `threshold` pixels of the line through `p1` and
-// `p2` and between them.
+/// The point lies within `threshold` pixels of the line through `p1` and
+/// `p2` and between them.
+///
+/// ```jet
+/// check_collision_point_line(point(1.0, 0.0), point(0.0, 0.0), point(2.0, 0.0), 1) // => true
+/// check_collision_point_line(point(1.0, 5.0), point(0.0, 0.0), point(2.0, 0.0), 1) // => false
+/// ```
 check_collision_point_line: fn(test_point: Point, p1: Point, p2: Point, threshold: Int) -> Bool {
     draw.check_collision_point_line(test_point, p1, p2, threshold)
 }
 
-// Even-odd crossings; fewer than three points enclose nothing.
+/// Even-odd crossings; fewer than three points enclose nothing.
+///
+/// ```jet
+/// square: [Point]{point(0.0, 0.0), point(2.0, 0.0), point(2.0, 2.0), point(0.0, 2.0)}
+/// check_collision_point_poly(point(1.0, 1.0), square) // => true
+/// check_collision_point_poly(point(3.0, 1.0), square) // => false
+/// ```
 check_collision_point_poly: fn(test_point: Point, points: [Point]) -> Bool {
     draw.check_collision_point_poly(test_point, points)
 }
 
-// Where the segments start1..end1 and start2..end2 cross, or None when
-// they are parallel or cross outside either segment.
+/// Where the segments start1..end1 and start2..end2 cross, or None when
+/// they are parallel or cross outside either segment.
+///
+/// ```jet
+/// crossing: check_collision_lines(point(0.0, 0.0), point(2.0, 2.0), point(0.0, 2.0), point(2.0, 0.0)) ?? point(-1.0, -1.0)
+/// crossing.x == 1.0 && crossing.y == 1.0 // => true
+/// check_collision_lines(point(0.0, 0.0), point(1.0, 0.0), point(0.0, 1.0), point(1.0, 1.0)) == .Val(_) // => false
+/// ```
 check_collision_lines: fn(start1: Point, end1: Point, start2: Point, end2: Point) -> Point? {
     draw.check_collision_lines(start1, end1, start2, end2)
 }
 
-// The overlap of two rectangles, or a zero rectangle when they do not
-// overlap.
+/// The overlap of two rectangles, or a zero rectangle when they do not
+/// overlap.
+///
+/// ```jet
+/// overlap: get_collision_rec(rect(0.0, 0.0, 2.0, 2.0), rect(1.0, 1.0, 2.0, 2.0))
+/// overlap.x == 1.0 && overlap.width == 1.0 // => true
+/// ```
 get_collision_rec: fn(rec1: Rect, rec2: Rect) -> Rect { draw.get_collision_rec(rec1, rec2) }
 
 // Images. A side below 1, a side above 16384 or more than 2^24 pixels
 // makes an image of width 0. The functions that change an image take it
 // through `^`, copy their color, alpha included, without blending, and
 // leave an image with no pixels as it is.
+/// A `width` by `height` image of `color`.
+///
+/// ```jet
+/// red: Color{r: 255, g: 0, b: 0, a: 255}
+/// get_image_color(gen_image_color(2, 2, red), 1, 1).r // => 255
+/// gen_image_color(0, 2, red).width() // => 0
+/// ```
 gen_image_color: fn(width: Int, height: Int, color: Color) -> Image {
     Image{canvas: draw.gen_image_color(width, height, color)}
 }
 
-// Checks of checks_x by checks_y pixels with `first` at the top left; a
-// check side below 1 counts as 1.
+/// Checks of checks_x by checks_y pixels with `first` at the top left; a
+/// check side below 1 counts as 1.
+///
+/// ```jet
+/// board: gen_image_checked(4, 4, 2, 2, Color{r: 255, g: 0, b: 0, a: 255}, Color{r: 0, g: 0, b: 255, a: 255})
+/// get_image_color(board, 0, 0).r // => 255
+/// get_image_color(board, 2, 0).b // => 255
+/// get_image_color(board, 2, 2).r // => 255
+/// ```
 gen_image_checked: fn(width: Int, height: Int, checks_x: Int, checks_y: Int, first: Color, second: Color) -> Image {
     Image{canvas: draw.gen_image_checked(width, height, checks_x, checks_y, first, second)}
 }
 
-// The pixel at (x, y), or a zero color outside the image.
+/// The pixel at (x, y), or a zero color outside the image.
+///
+/// ```jet
+/// image: gen_image_color(2, 2, Color{r: 0, g: 128, b: 0, a: 255})
+/// get_image_color(image, 0, 0).g // => 128
+/// get_image_color(image, 5, 5).a // => 0
+/// ```
 get_image_color: fn(image: Image, x: Int, y: Int) -> Color {
     draw.get_image_color(image.canvas, x, y)
 }
 
+/// Fills the image with `color`.
+///
+/// ```jet
+/// ^image: gen_image_color(2, 2, Color{r: 255, g: 0, b: 0, a: 255})
+/// image_clear_background(^image, Color{r: 0, g: 0, b: 255, a: 255})
+/// get_image_color(image, 1, 1).b // => 255
+/// ```
 image_clear_background: fn(image: ^Image, color: Color) {
     draw.image_clear_background(^image.canvas, color)
 }
 
+/// Sets the pixel at (x, y) to `color`.
+///
+/// ```jet
+/// ^image: gen_image_color(2, 1, Color{r: 255, g: 0, b: 0, a: 255})
+/// image_draw_pixel(^image, 1, 0, Color{r: 0, g: 0, b: 255, a: 255})
+/// get_image_color(image, 1, 0).b // => 255
+/// get_image_color(image, 0, 0).r // => 255
+/// ```
 image_draw_pixel: fn(image: ^Image, x: Int, y: Int, color: Color) {
     draw.image_draw_pixel(^image.canvas, x, y, color)
 }
 
+/// Fills the `width` by `height` rectangle at (x, y) with `color`.
+///
+/// ```jet
+/// ^image: gen_image_color(4, 4, Color{r: 255, g: 0, b: 0, a: 255})
+/// image_draw_rectangle(^image, 1, 1, 2, 2, Color{r: 0, g: 0, b: 255, a: 255})
+/// get_image_color(image, 1, 1).b // => 255
+/// get_image_color(image, 3, 3).r // => 255
+/// ```
 image_draw_rectangle: fn(image: ^Image, x: Int, y: Int, width: Int, height: Int, color: Color) {
     draw.image_draw_rectangle(^image.canvas, x, y, width, height, color)
 }
 
-// The rectangle is clipped to the image and truncated to whole pixels. One
-// left with less than one column still sets its first pixel unless it
-// sits at the left edge, and one with columns but less than one row fills
-// its first row.
+/// The rectangle is clipped to the image and truncated to whole pixels. One
+/// left with less than one column still sets its first pixel unless it
+/// sits at the left edge, and one with columns but less than one row fills
+/// its first row.
+///
+/// ```jet
+/// ^image: gen_image_color(2, 2, Color{r: 255, g: 0, b: 0, a: 255})
+/// image_draw_rectangle_rec(^image, rect(0.0, 0.0, 2.0, 1.0), Color{r: 0, g: 0, b: 255, a: 255})
+/// get_image_color(image, 1, 0).b // => 255
+/// get_image_color(image, 0, 1).r // => 255
+/// ```
 image_draw_rectangle_rec: fn(image: ^Image, rec: Rect, color: Color) {
     draw.image_draw_rectangle_rec(^image.canvas, rec, color)
 }
 
-// Keeps the part of the image inside `crop`, clipped to the image and
-// truncated to whole pixels; one past the right or bottom edge leaves the
-// image as it is. One with no whole column or row leaves no pixels, its
-// truncated sides (not below 0) as the size.
+/// Keeps the part of the image inside `crop`, clipped to the image and
+/// truncated to whole pixels; one past the right or bottom edge leaves the
+/// image as it is. One with no whole column or row leaves no pixels, its
+/// truncated sides (not below 0) as the size.
+///
+/// ```jet
+/// ^image: gen_image_color(4, 4, Color{r: 255, g: 0, b: 0, a: 255})
+/// image_crop(^image, rect(1.0, 1.0, 2.0, 3.0))
+/// image.width() // => 2
+/// image.height() // => 3
+/// ```
 image_crop: fn(image: ^Image, crop: Rect) { draw.image_crop(^image.canvas, crop) }
 
-// Nearest neighbor; a new size an image cannot have leaves the image as
-// it is.
+/// Nearest neighbor; a new size an image cannot have leaves the image as
+/// it is.
+///
+/// ```jet
+/// ^image: gen_image_color(2, 2, Color{r: 255, g: 0, b: 0, a: 255})
+/// image_resize_nn(^image, 6, 4)
+/// image.width() // => 6
+/// get_image_color(image, 5, 3).r // => 255
+/// ```
 image_resize_nn: fn(image: ^Image, new_width: Int, new_height: Int) {
     draw.image_resize_nn(^image.canvas, new_width, new_height)
 }
 
+/// Turns the image upside down.
+///
+/// ```jet
+/// ^image: gen_image_color(1, 3, Color{r: 255, g: 0, b: 0, a: 255})
+/// image_draw_pixel(^image, 0, 0, Color{r: 0, g: 0, b: 255, a: 255})
+/// image_flip_vertical(^image)
+/// get_image_color(image, 0, 2).b // => 255
+/// ```
 image_flip_vertical: fn(image: ^Image) { draw.image_flip_vertical(^image.canvas) }
 
+/// Mirrors the image left to right.
+///
+/// ```jet
+/// ^image: gen_image_color(3, 1, Color{r: 255, g: 0, b: 0, a: 255})
+/// image_draw_pixel(^image, 0, 0, Color{r: 0, g: 0, b: 255, a: 255})
+/// image_flip_horizontal(^image)
+/// get_image_color(image, 2, 0).b // => 255
+/// ```
 image_flip_horizontal: fn(image: ^Image) { draw.image_flip_horizontal(^image.canvas) }
 
-// A quarter turn clockwise.
+/// A quarter turn clockwise.
+///
+/// ```jet
+/// ^image: gen_image_color(4, 2, Color{r: 255, g: 0, b: 0, a: 255})
+/// image_rotate_cw(^image)
+/// image.width() // => 2
+/// image.height() // => 4
+/// ```
 image_rotate_cw: fn(image: ^Image) { draw.image_rotate_cw(^image.canvas) }
 
-// A quarter turn counterclockwise.
+/// A quarter turn counterclockwise.
+///
+/// ```jet
+/// ^image: gen_image_color(4, 2, Color{r: 255, g: 0, b: 0, a: 255})
+/// image_rotate_ccw(^image)
+/// image.width() // => 2
+/// image.height() // => 4
+/// ```
 image_rotate_ccw: fn(image: ^Image) { draw.image_rotate_ccw(^image.canvas) }
 
-// Each channel becomes channel * tint / 255, rounded down, alpha
-// included.
+/// Each channel becomes channel * tint / 255, rounded down, alpha
+/// included.
+///
+/// ```jet
+/// ^image: gen_image_color(1, 1, Color{r: 255, g: 0, b: 0, a: 255})
+/// image_color_tint(^image, Color{r: 128, g: 128, b: 128, a: 255})
+/// get_image_color(image, 0, 0).r // => 128
+/// ```
 image_color_tint: fn(image: ^Image, color: Color) {
     draw.image_color_tint(^image.canvas, color)
 }
 
-// Red, green and blue become 255 minus themselves.
+/// Red, green and blue become 255 minus themselves.
+///
+/// ```jet
+/// ^image: gen_image_color(1, 1, Color{r: 255, g: 0, b: 0, a: 255})
+/// image_color_invert(^image)
+/// get_image_color(image, 0, 0).r // => 0
+/// get_image_color(image, 0, 0).g // => 255
+/// ```
 image_color_invert: fn(image: ^Image) { draw.image_color_invert(^image.canvas) }
 
-// Adds `brightness`, clamped to -255..255, to red, green and blue; a sum
-// above 255 becomes 255 and one below 0 becomes 1.
+/// Adds `brightness`, clamped to -255..255, to red, green and blue; a sum
+/// above 255 becomes 255 and one below 0 becomes 1.
+///
+/// ```jet
+/// ^image: gen_image_color(1, 1, Color{r: 100, g: 100, b: 100, a: 255})
+/// image_color_brightness(^image, 50)
+/// get_image_color(image, 0, 0).r // => 150
+/// ```
 image_color_brightness: fn(image: ^Image, brightness: Int) {
     draw.image_color_brightness(^image.canvas, brightness)
 }
 
-// Pixels that hold `color` become `replace`. An image keeps its pixels
-// premultiplied, so a clear pixel holds every color of alpha 0.
+/// Pixels that hold `color` become `replace`. An image keeps its pixels
+/// premultiplied, so a clear pixel holds every color of alpha 0.
+///
+/// ```jet
+/// red: Color{r: 255, g: 0, b: 0, a: 255}
+/// ^image: gen_image_color(2, 1, red)
+/// image_color_replace(^image, red, Color{r: 0, g: 0, b: 255, a: 255})
+/// get_image_color(image, 1, 0).b // => 255
+/// ```
 image_color_replace: fn(image: ^Image, color: Color, replace: Color) {
     draw.image_color_replace(^image.canvas, color, replace)
 }
@@ -1065,7 +1592,8 @@ image_color_replace: fn(image: ^Image, color: Color, replace: Color) {
 //     editor: task { run_editor() }
 //     palette: task { run_palette() }
 //
-// On Linux the display server comes from the environment: $WAYLAND_DISPLAY.
+// On Linux the display server comes from the environment: $WAYLAND_DISPLAY,
+// else X's $DISPLAY.
 
 priv SIDE_MAX: 16384
 
@@ -1084,6 +1612,12 @@ UIError: enum {
     Invalid(String),
 
     impl Display {
+        /// The sentence a person reads.
+        ///
+        /// ```jet
+        /// shown: fn(e: UIError) -> String { e.display() }
+        /// shown(UIError.NoDisplay) // => No graphical display is available.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .NoDisplay -> "No graphical display is available."
@@ -1096,6 +1630,12 @@ UIError: enum {
     }
 
     impl Debug {
+        /// The detail a developer reads.
+        ///
+        /// ```jet
+        /// shown: fn(e: UIError) -> String { e.debug() }
+        /// shown(UIError.Size("too big")) // => ui size error: too big
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .NoDisplay -> "ui error: no display available"
@@ -1223,7 +1763,7 @@ priv WindowState: struct {
     priv frames: Int,
     priv closed: Bool,
     priv failure: UIError?,
-    priv link: Shared<wayland.Connection>?,
+    priv link: server.Link?,
     priv script: [[UIEvent]],
     priv checksums: [Int],
     priv cursor: UICursor,
@@ -1252,28 +1792,55 @@ priv WindowState: struct {
 Window: struct {
     priv state: Shared<WindowState>,
 
-    // The window's frames, paced by the display alone: one per refresh
-    // while the program presents, none while it is idle until input
-    // arrives.
+    /// The window's frames, paced by the display alone: one per refresh
+    /// while the program presents, none while it is idle until input
+    /// arrives.
+    ///
+    /// ```jet
+    /// window: headless(width: 4, height: 3, script: [[UIEvent]]{[UIEvent]{}}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// first: cursor.next() ?? panic("no frame")
+    /// second: cursor.next() ?? panic("no frame")
+    /// first.index // => 0
+    /// second.index // => 1
+    /// ```
     frames: fn(self) -> Frames { Frames{state: self.state.copy()} }
 
-    // The latest frame's size in pixels, and pixels per logical unit.
+    /// The latest frame's size in pixels, and pixels per logical unit.
+    ///
+    /// ```jet
+    /// window: headless(width: 4, height: 3, script: [[UIEvent]]{}) !! panic("{err}")
+    /// window.width() // => 4
+    /// ```
     width: fn(self) -> Int {
         guard: self.state.guard_read()
         guard.value.width
     }
 
+    /// ```jet
+    /// window: headless(width: 4, height: 3, script: [[UIEvent]]{}) !! panic("{err}")
+    /// window.height() // => 3
+    /// ```
     height: fn(self) -> Int {
         guard: self.state.guard_read()
         guard.value.height
     }
 
+    /// ```jet
+    /// window: headless(width: 4, height: 3, script: [[UIEvent]]{}) !! panic("{err}")
+    /// window.scale() == 1.0 // => true
+    /// ```
     scale: fn(self) -> Float {
         guard: self.state.guard_read()
         guard.value.scale
     }
 
-    // Why the display server ended the frames, if it failed.
+    /// Why the display server ended the frames, if it failed.
+    ///
+    /// ```jet
+    /// window: headless(width: 4, height: 3, script: [[UIEvent]]{}) !! panic("{err}")
+    /// window.failure() == .Val(_) // => false
+    /// ```
     failure: fn(self) -> UIError? {
         guard: self.state.guard_read()
         guard.value.failure.copy()
@@ -1286,10 +1853,7 @@ Window: struct {
     // frames: a frame's wait holds the window.
     __waker: fn(self) -[Env]> sys.Fd? {
         guard: self.state.guard_read()
-        if guard.value.link == .Val(link) {
-            connection: link.guard_read()
-            return connection.value.waker()
-        }
+        if guard.value.link == .Val(link) { return server.waker(link) }
         None
     }
 
@@ -1301,64 +1865,98 @@ Window: struct {
     // not. Call it before the frames: a frame's wait holds the window.
     __menu_address: fn(self, service: String, path: String) -[Net, Time, State.Replace]> Bool {
         guard: self.state.guard_read()
-        if guard.value.link == .Val(link) {
-            ^connection: link.guard_edit()
-            return wayland.set_menu_address(^connection.value, service, path)
-        }
+        if guard.value.link == .Val(link) { return server.set_menu_address(link, service, path) }
         false
     }
 
-    // The FNV-1a checksum of each frame a headless window showed.
+    /// The FNV-1a checksum of each frame a headless window showed.
+    ///
+    /// ```jet
+    /// window: headless(width: 1, height: 1, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.present([U8]{255, 0, 0, 255}) !! panic("{err}")
+    /// window.checksums().len() // => 1
+    /// ```
     checksums: fn(self) -> [Int] {
         guard: self.state.guard_read()
         guard.value.checksums.copy()
     }
 
-    // What the frames drew, as of the latest drawing call: an Image of
-    // width 0 before the first.
+    /// What the frames drew, as of the latest drawing call: an Image of
+    /// width 0 before the first.
+    ///
+    /// ```jet
+    /// window: headless(width: 2, height: 2, script: [[UIEvent]]{}) !! panic("{err}")
+    /// before: window.load_image_from_screen()
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.clear_background(Color{r: 0, g: 0, b: 255, a: 255})
+    /// after: window.load_image_from_screen()
+    /// before.width() // => 0
+    /// get_image_color(after, 1, 1).b // => 255
+    /// ```
     load_image_from_screen: fn(self) -> Image {
         guard: self.state.guard_read()
         Image{canvas: guard.value.canvas.copy()}
     }
 
-    // How the pointer looks over the window; `.Default` until set.
+    /// How the pointer looks over the window; `.Default` until set.
+    ///
+    /// ```jet
+    /// window: headless(width: 4, height: 3, script: [[UIEvent]]{}) !! panic("{err}")
+    /// window.cursor() == .Default // => true
+    /// ```
     cursor: fn(self) -> UICursor {
         guard: self.state.guard_read()
         guard.value.cursor
     }
 
-    // Shows the pointer as `cursor` while it is over the window. A
-    // display server without wp_cursor_shape_v1 keeps its own cursor for
-    // every shape but `.Hidden`.
+    /// Shows the pointer as `cursor` while it is over the window. A
+    /// display server without wp_cursor_shape_v1 keeps its own cursor for
+    /// every shape but `.Hidden`.
+    ///
+    /// ```jet
+    /// window: headless(width: 4, height: 3, script: [[UIEvent]]{}) !! panic("{err}")
+    /// window.set_cursor(UICursor.Hidden)
+    /// window.cursor() == .Hidden // => true
+    /// ```
     set_cursor: fn(self, cursor: UICursor) {
         ^guard: self.state.guard_edit()
         guard.value.cursor = cursor
-        if guard.value.link == .Val(link) {
-            ^connection: link.guard_edit()
-            wayland.set_cursor(^connection.value, cursor)
-        }
+        if guard.value.link == .Val(link) { server.set_cursor(link, cursor) }
     }
 
-    // Names the application the window belongs to, as a reverse-DNS id
-    // ("org.example.Notes"): the desktop matches it to the application's
-    // desktop entry for its name, icon and grouping. It is
-    // "dev.jet.app" until set; set it before the first present.
+    /// Names the application the window belongs to, as a reverse-DNS id
+    /// ("org.example.Notes"): the desktop matches it to the application's
+    /// desktop entry for its name, icon and grouping. It is
+    /// "dev.jet.app" until set; set it before the first present.
+    ///
+    /// ```jet
+    /// window: headless(width: 4, height: 3, script: [[UIEvent]]{}) !! panic("{err}")
+    /// window.set_app_id("org.example.Notes") !! panic("{err}")
+    /// window.set_app_id("") == .Err(.Invalid(_)) // => true
+    /// ```
     set_app_id: fn(self, app_id: String) UIError! {
         if app_id == "" { return Err(UIError.Invalid("an app_id is not empty")) }
         if has_nul(app_id) { return Err(UIError.Invalid("an app_id has no NUL byte")) }
         guard: self.state.guard_edit()
-        if guard.value.link == .Val(link) {
-            ^connection: link.guard_edit()
-            wayland.set_app_id(^connection.value, app_id)
-        }
+        if guard.value.link == .Val(link) { server.set_app_id(link, app_id) }
         Ok()
     }
 
-    // Shows `icon` as the window's icon in the taskbar and window
-    // switcher. Until it is set, a window shows Jet's mark. One with no
-    // name and no images unsets it, and so does a display server without
-    // xdg_toplevel_icon_v1: both show the icon of the app_id's desktop
-    // entry instead.
+    /// Shows `icon` as the window's icon in the taskbar and window
+    /// switcher. Until it is set, a window shows Jet's mark. One with no
+    /// name and no images unsets it, and so does a display server without
+    /// xdg_toplevel_icon_v1: both show the icon of the app_id's desktop
+    /// entry instead.
+    ///
+    /// ```jet
+    /// window: headless(width: 4, height: 3, script: [[UIEvent]]{}) !! panic("{err}")
+    /// window.set_icon(UIIcon{name: "", images: [UIIconImage]{}}) !! panic("{err}")
+    /// short: UIIcon{name: "notes", images: [UIIconImage]{UIIconImage{side: 2, pixels: [U8]{}}}}
+    /// window.set_icon(short) == .Err(.Size(_)) // => true
+    /// ```
     set_icon: fn(self, icon: UIIcon) -[Env, State.Replace]> UIError! {
         if has_nul(icon.name) { return Err(UIError.Invalid("an icon name has no NUL byte")) }
         loop image in icon.images {
@@ -1370,140 +1968,162 @@ Window: struct {
             }
         }
         guard: self.state.guard_edit()
-        if guard.value.link == .Val(link) {
-            ^connection: link.guard_edit()
-            return wayland.set_icon(^connection.value, icon)!
-        }
+        if guard.value.link == .Val(link) { return server.set_icon(link, icon)! }
         Ok()
     }
 
-    // The clipboard's text: "" when it is empty or holds no text. Another
-    // program's copy is read from it then and there, waiting up to 2 s; a
-    // headless window has a clipboard of its own.
+    /// The clipboard's text: "" when it is empty or holds no text. Another
+    /// program's copy is read from it then and there, waiting up to 2 s; a
+    /// headless window has a clipboard of its own.
+    ///
+    /// ```jet
+    /// window: headless(width: 4, height: 3, script: [[UIEvent]]{}) !! panic("{err}")
+    /// (window.clipboard_text() !! "failed") == "" // => true
+    /// ```
     clipboard_text: fn(self) -[Env, Net, Time, State.Replace]> String UIError! {
         guard: self.state.guard_read()
-        if guard.value.link == .Val(link) {
-            ^connection: link.guard_edit()
-            return wayland.clipboard_text(^connection.value)!
-        }
+        if guard.value.link == .Val(link) { return server.clipboard_text(link)! }
         Ok(guard.value.clipboard.copy())
     }
 
-    // Puts `content` on the clipboard, for this and every other program to
-    // paste until another copy replaces it. Copy in answer to input: the
-    // display server takes a copy only from the window with the keyboard
-    // focus.
+    /// Puts `content` on the clipboard, for this and every other program to
+    /// paste until another copy replaces it. Copy in answer to input: the
+    /// display server takes a copy only from the window with the keyboard
+    /// focus.
+    ///
+    /// ```jet
+    /// window: headless(width: 4, height: 3, script: [[UIEvent]]{}) !! panic("{err}")
+    /// window.set_clipboard_text("hi") !! panic("{err}")
+    /// window.clipboard_text() !! "failed" // => hi
+    /// ```
     set_clipboard_text: fn(self, content: String) -[Net, Time, State.Replace]> UIError! {
         ^guard: self.state.guard_edit()
-        if guard.value.link == .Val(link) {
-            ^connection: link.guard_edit()
-            return wayland.set_clipboard_text(^connection.value, content)!
-        }
+        if guard.value.link == .Val(link) { return server.set_clipboard_text(link, content)! }
         guard.value.clipboard = content.copy()
         Ok()
     }
 
-    // The program's text field, for the display server's input method to
-    // compose into: `area` is its caret's rectangle, where the input
-    // method shows its candidates; none says there is no text field,
-    // which ends any composition. Compositions arrive as `.Compose` and
-    // their committed text as `.Text`. Without an input method, typing
-    // arrives from the keyboard alone; a headless window has none.
+    /// The program's text field, for the display server's input method to
+    /// compose into: `area` is its caret's rectangle, where the input
+    /// method shows its candidates; none says there is no text field,
+    /// which ends any composition. Compositions arrive as `.Compose` and
+    /// their committed text as `.Text`. Without an input method, typing
+    /// arrives from the keyboard alone; a headless window has none.
+    ///
+    /// ```jet
+    /// window: headless(width: 4, height: 3, script: [[UIEvent]]{}) !! panic("{err}")
+    /// window.set_text_input(Val(UIRect{x: 0, y: 0, width: 1, height: 1})) == .Ok(_) // => true
+    /// window.set_text_input(None) == .Ok(_) // => true
+    /// ```
     set_text_input: fn(self, area: UIRect?) -[Net, Time, State.Replace]> UIError! {
         guard: self.state.guard_read()
-        if guard.value.link == .Val(link) {
-            ^connection: link.guard_edit()
-            return wayland.set_text_input(^connection.value, area)!
-        }
+        if guard.value.link == .Val(link) { return server.set_text_input(link, area)! }
         Ok()
     }
 
-    // Whether the window fills the desktop's work area, and whether it
-    // fills a whole screen with no frame, as the display server last
-    // said; a headless window's as last set.
+    /// Whether the window fills the desktop's work area, and whether it
+    /// fills a whole screen with no frame, as the display server last
+    /// said; a headless window's as last set.
+    ///
+    /// ```jet
+    /// window: headless(width: 4, height: 3, script: [[UIEvent]]{}) !! panic("{err}")
+    /// window.maximized() // => false
+    /// ```
     maximized: fn(self) -> Bool {
         guard: self.state.guard_read()
-        if guard.value.link == .Val(link) {
-            connection: link.guard_read()
-            return wayland.is_maximized(connection.value)
-        }
+        if guard.value.link == .Val(link) { return server.is_maximized(link) }
         guard.value.maximized
     }
 
+    /// ```jet
+    /// window: headless(width: 4, height: 3, script: [[UIEvent]]{}) !! panic("{err}")
+    /// window.fullscreen() // => false
+    /// ```
     fullscreen: fn(self) -> Bool {
         guard: self.state.guard_read()
-        if guard.value.link == .Val(link) {
-            connection: link.guard_read()
-            return wayland.is_fullscreen(connection.value)
-        }
+        if guard.value.link == .Val(link) { return server.is_fullscreen(link) }
         guard.value.fullscreen
     }
 
-    // Asks the display server to maximize the window or to restore it,
-    // to make it fullscreen or to leave fullscreen, or to minimize it.
-    // The display server decides: a new size arrives as `.Resize` on a
-    // later frame, and `maximized()` and `fullscreen()` follow its
-    // answer. A minimized window comes back only when the user brings
-    // it back. A headless window takes each state at once and keeps its
-    // size.
+    /// Asks the display server to maximize the window or to restore it,
+    /// to make it fullscreen or to leave fullscreen, or to minimize it.
+    /// The display server decides: a new size arrives as `.Resize` on a
+    /// later frame, and `maximized()` and `fullscreen()` follow its
+    /// answer. A minimized window comes back only when the user brings
+    /// it back. A headless window takes each state at once and keeps its
+    /// size.
+    ///
+    /// ```jet
+    /// window: headless(width: 4, height: 3, script: [[UIEvent]]{}) !! panic("{err}")
+    /// window.set_maximized(true)
+    /// window.maximized() // => true
+    /// window.width() // => 4
+    /// ```
     set_maximized: fn(self, maximized: Bool) {
         ^guard: self.state.guard_edit()
         guard.value.maximized = maximized
-        if guard.value.link == .Val(link) {
-            ^connection: link.guard_edit()
-            wayland.set_maximized(^connection.value, maximized)
-        }
+        if guard.value.link == .Val(link) { server.set_maximized(link, maximized) }
     }
 
+    /// ```jet
+    /// window: headless(width: 4, height: 3, script: [[UIEvent]]{}) !! panic("{err}")
+    /// window.set_fullscreen(true)
+    /// window.fullscreen() // => true
+    /// ```
     set_fullscreen: fn(self, fullscreen: Bool) {
         ^guard: self.state.guard_edit()
         guard.value.fullscreen = fullscreen
-        if guard.value.link == .Val(link) {
-            ^connection: link.guard_edit()
-            wayland.set_fullscreen(^connection.value, fullscreen)
-        }
+        if guard.value.link == .Val(link) { server.set_fullscreen(link, fullscreen) }
     }
 
+    /// ```jet
+    /// window: headless(width: 4, height: 3, script: [[UIEvent]]{}) !! panic("{err}")
+    /// window.minimize()
+    /// window.maximized() // => false
+    /// ```
     minimize: fn(self) {
         guard: self.state.guard_read()
-        if guard.value.link == .Val(link) {
-            ^connection: link.guard_edit()
-            wayland.minimize(^connection.value)
-        }
+        if guard.value.link == .Val(link) { server.minimize(link) }
     }
 
-    // Presentation timing so far; zeros for a headless window or a
-    // display server without presentation feedback.
+    /// Presentation timing so far; zeros for a headless window or a
+    /// display server without presentation feedback.
+    ///
+    /// ```jet
+    /// window: headless(width: 4, height: 3, script: [[UIEvent]]{}) !! panic("{err}")
+    /// window.frame_stats().presented // => 0
+    /// ```
     frame_stats: fn(self) -> FrameStats {
         guard: self.state.guard_read()
-        if guard.value.link == .Val(link) {
-            connection: link.guard_read()
-            return connection.value.frame_stats()
-        }
+        if guard.value.link == .Val(link) { return server.frame_stats(link) }
         FrameStats{presented: 0, missed: 0, discarded: 0, refresh_ns: 0, median_ns: 0, p99_ns: 0, input_samples: 0, input_median_ns: 0, input_p99_ns: 0, spans: [Int]{0, 0, 0, 0}}
     }
 }
 
-// Opens a window of `width` x `height` logical units, titled `title`,
-// on the environment's display server. The Wayland wire part is the one
-// display-server client, and only Linux runs Wayland: on any other OS the
-// build leaves it out and there is no display server to open on.
+/// Opens a window of `width` x `height` logical units, titled `title`,
+/// on the environment's display server: Wayland's ($WAYLAND_DISPLAY), else
+/// X's ($DISPLAY). Only Linux runs these wire parts: on any other OS the
+/// build leaves them out and there is no display server to open on.
+///
+/// ```jet
+/// open(width: 0, height: 400, title: "demo") == .Err(.Size(_)) // => true
+/// ```
 open: fn(*, width: Int, height: Int, title: String) -[Env, Net, Time]> Window UIError! {
     if width < 1 || height < 1 || width > SIDE_MAX || height > SIDE_MAX {
         return Err(UIError.Size("a window is 1 to {SIDE_MAX} pixels on each side, not {width}x{height}"))
     }
     #if #build.target.os == {
         .Linux -> {
-            if !wayland.available() { return Err(UIError.NoDisplay) }
-            link: wayland.connect(width, height, title)!
+            link: server.connect(width, height, title)!
+            shape: server.shape(link)
             state: WindowState{
-                width: link.width(),
-                height: link.height(),
-                scale: link.scale(),
+                width: shape.width,
+                height: shape.height,
+                scale: shape.scale,
                 frames: 0,
                 closed: false,
                 failure: None,
-                link: Val(Shared{link}),
+                link: Val(link),
                 script: [[UIEvent]]{},
                 checksums: [Int]{},
                 cursor: UICursor.Default,
@@ -1530,9 +2150,17 @@ open: fn(*, width: Int, height: Int, title: String) -[Env, Net, Time]> Window UI
     }
 }
 
-// A window with no device at scale 1: frame `i` carries `script[i]`, one
-// more frame carries `.Close`, and each frame presented or drawn records a
-// checksum of its pixels.
+/// A window with no device at scale 1: frame `i` carries `script[i]`, one
+/// more frame carries `.Close`, and each frame presented or drawn records a
+/// checksum of its pixels.
+///
+/// ```jet
+/// window: headless(width: 2, height: 1, script: [[UIEvent]]{[UIEvent]{UIEvent.Text("a")}}) !! panic("{err}")
+/// ^cursor: window.frames().iter()
+/// frame: cursor.next() ?? panic("no frame")
+/// frame.events().len() // => 1
+/// headless(width: 0, height: 1, script: [[UIEvent]]{}) == .Err(.Size(_)) // => true
+/// ```
 headless: fn(*, width: Int, height: Int, script: [[UIEvent]]) -> Window UIError! {
     if width < 1 || height < 1 || width > SIDE_MAX || height > SIDE_MAX {
         return Err(UIError.Size("a window is 1 to {SIDE_MAX} pixels on each side, not {width}x{height}"))
@@ -1592,6 +2220,13 @@ Frames: struct {
     impl Iterable {
         Iter: FrameCursor,
 
+        /// A cursor from the window's next frame.
+        ///
+        /// ```jet
+        /// window: headless(width: 1, height: 1, script: [[UIEvent]]{}) !! panic("{err}")
+        /// ^cursor: window.frames().iter()
+        /// (cursor.next() ?? panic("no frame")).index // => 0
+        /// ```
         iter: fn(^^self) -> FrameCursor { FrameCursor{state: self.state.copy()} }
     }
 }
@@ -1602,18 +2237,25 @@ FrameCursor: struct {
     impl Iterator {
         Item: Frame,
 
-        // The next frame, once it is due; none after the frame that carried
-        // `.Close`. A frame that drew and presented nothing shows what it drew
-        // first, copying only the pixels its draws changed (one pixel when
-        // they all fell outside, so its frames keep coming); a display server
-        // that fails then records the failure and ends the frames.
+        /// The next frame, once it is due; none after the frame that carried
+        /// `.Close`. A frame that drew and presented nothing shows what it drew
+        /// first, copying only the pixels its draws changed (one pixel when
+        /// they all fell outside, so its frames keep coming); a display server
+        /// that fails then records the failure and ends the frames.
+        ///
+        /// ```jet
+        /// window: headless(width: 1, height: 1, script: [[UIEvent]]{}) !! panic("{err}")
+        /// ^cursor: window.frames().iter()
+        /// first: cursor.next() ?? panic("no frame")
+        /// first.events().len() // => 1
+        /// cursor.next() == .Val(_) // => false
+        /// ```
         next: fn(^self) -[Env, Net, Time, State.Replace]> Frame? {
             ^guard: self.state.guard_edit()
             if guard.value.drawn && !guard.value.presented {
                 if guard.value.link == .Val(link) {
                     damage: if guard.value.damage.len() > 0 { guard.value.damage.copy() } else { [UIRect]{UIRect{x: 0, y: 0, width: 1, height: 1}} }
-                    ^connection: link.guard_edit()
-                    if wayland.present(^connection.value, guard.value.canvas.pixels, damage) == .Err(error) {
+                    if server.present(link, guard.value.canvas.pixels, damage) == .Err(error) {
                         guard.value.failure = Val(error)
                         guard.value.closed = true
                     }
@@ -1628,14 +2270,14 @@ FrameCursor: struct {
             ^time_ns: 0
             ^delta_ns: 0
             if guard.value.link == .Val(link) {
-                ^connection: link.guard_edit()
-                events = wayland.next_frame(^connection.value)
-                guard.value.width = connection.value.width()
-                guard.value.height = connection.value.height()
-                guard.value.scale = connection.value.scale()
-                time_ns = connection.value.time_ns()
-                delta_ns = connection.value.delta_ns()
-                if connection.value.failure() == .Val(failure) { guard.value.failure = Val(failure) }
+                step: server.next_frame(link)
+                guard.value.width = step.width
+                guard.value.height = step.height
+                guard.value.scale = step.scale
+                time_ns = step.time_ns
+                delta_ns = step.delta_ns
+                if step.failure == .Val(failure) { guard.value.failure = Val(failure.copy()) }
+                events = step.events.copy()
             } else {
                 time_ns = index * HEADLESS_REFRESH_NS
                 delta_ns = if index == 0 { 0 } else { HEADLESS_REFRESH_NS }
@@ -1658,13 +2300,13 @@ FrameCursor: struct {
                         if !guard.value.keys.contains(key) { guard.value.keys.push(key.copy()) }
                     }
                     .KeyUp(key) -> { guard.value.keys = without_key(guard.value.keys, key) }
-                    .PointerDown(button) -> {
-                        if !guard.value.buttons.contains(button) {
-                            guard.value.buttons.push(button.copy())
+                    .PointerDown(button_value) -> {
+                        if !guard.value.buttons.contains(button_value) {
+                            guard.value.buttons.push(button_value.copy())
                         }
                     }
-                    .PointerUp(button) -> {
-                        guard.value.buttons = without_button(guard.value.buttons, button)
+                    .PointerUp(button_value) -> {
+                        guard.value.buttons = without_button(guard.value.buttons, button_value)
                     }
                     .PointerMove(x, y) -> {
                         guard.value.mouse_x = x
@@ -1726,15 +2368,40 @@ Frame: struct {
     priv mouse_x: Int,
     priv mouse_y: Int,
 
+    /// The events since the previous frame.
+    ///
+    /// ```jet
+    /// window: headless(width: 2, height: 1, script: [[UIEvent]]{[UIEvent]{UIEvent.Text("a")}}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.events().len() // => 1
+    /// ```
     events: fn(self) -> [UIEvent] { self.pending.copy() }
 
-    // Shows `pixels`: `height` rows of `width` RGBA pixels, 4 bytes each.
+    /// Shows `pixels`: `height` rows of `width` RGBA pixels, 4 bytes each.
+    ///
+    /// ```jet
+    /// window: headless(width: 1, height: 1, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.present([U8]{255, 0, 0, 255}) !! panic("{err}")
+    /// frame.present([U8]{1, 2, 3}) == .Err(.Size(_)) // => true
+    /// window.checksums().len() // => 1
+    /// ```
     present: fn(self, pixels: [U8]) -[Env, Net, Time, State.Replace]> UIError! {
         self.present_damage(pixels, [UIRect]{UIRect{x: 0, y: 0, width: self.width, height: self.height}})!
     }
 
-    // Shows `pixels` where only the `damage` rectangles changed since the
-    // previous frame; only they are copied to the display.
+    /// Shows `pixels` where only the `damage` rectangles changed since the
+    /// previous frame; only they are copied to the display.
+    ///
+    /// ```jet
+    /// window: headless(width: 1, height: 1, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.present_damage([U8]{0, 0, 255, 255}, [UIRect]{UIRect{x: 0, y: 0, width: 1, height: 1}}) !! panic("{err}")
+    /// window.checksums().len() // => 1
+    /// ```
     present_damage: fn(self, pixels: [U8], damage: [UIRect]) -[Env, Net, Time, State.Replace]> UIError! {
         if pixels.len() != self.width * self.height * 4 {
             return Err(UIError.Size("frame {self.index} needs {self.width * self.height * 4} bytes for {self.width}x{self.height} RGBA, got {pixels.len()}"))
@@ -1742,25 +2409,54 @@ Frame: struct {
         ^guard: self.state.guard_edit()
         guard.value.presented = true
         if guard.value.link == .Val(link) {
-            ^connection: link.guard_edit()
-            return wayland.present(^connection.value, pixels, damage)!
+            return server.present(link, pixels, damage)!
         }
         guard.value.checksums.push(checksum(pixels))
         Ok()
     }
 
-    // The keyboard and the pointer as this frame's events left them. A
-    // key is pressed in the frame whose events pressed it while it was
-    // up (a key repeat is not a press) and released in the frame whose
-    // events let it go; likewise a pointer button.
+    /// The keyboard and the pointer as this frame's events left them. A
+    /// key is pressed in the frame whose events pressed it while it was
+    /// up (a key repeat is not a press) and released in the frame whose
+    /// events let it go; likewise a pointer button.
+    ///
+    /// ```jet
+    /// window: headless(width: 1, height: 1, script: [[UIEvent]]{[UIEvent]{UIEvent.KeyDown(Key.Enter)}}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.is_key_down(Key.Enter) // => true
+    /// frame.is_key_down(Key.Tab) // => false
+    /// ```
     is_key_down: fn(self, key: Key) -> Bool { self.keys.contains(key) }
 
+    /// ```jet
+    /// window: headless(width: 1, height: 1, script: [[UIEvent]]{[UIEvent]{UIEvent.KeyDown(Key.Enter)}}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.is_key_up(Key.Tab) // => true
+    /// frame.is_key_up(Key.Enter) // => false
+    /// ```
     is_key_up: fn(self, key: Key) -> Bool { !self.keys.contains(key) }
 
+    /// ```jet
+    /// window: headless(width: 1, height: 1, script: [[UIEvent]]{[UIEvent]{UIEvent.KeyDown(Key.Enter)}, [UIEvent]{UIEvent.KeyDown(Key.Enter)}}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// first: cursor.next() ?? panic("no frame")
+    /// again: cursor.next() ?? panic("no frame")
+    /// first.is_key_pressed(Key.Enter) // => true
+    /// again.is_key_pressed(Key.Enter) // => false
+    /// ```
     is_key_pressed: fn(self, key: Key) -> Bool {
         !self.was_keys.contains(key) && self.pending.contains(UIEvent.KeyDown(key.copy()))
     }
 
+    /// ```jet
+    /// window: headless(width: 1, height: 1, script: [[UIEvent]]{[UIEvent]{UIEvent.KeyDown(Key.Enter), UIEvent.KeyUp(Key.Enter)}}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.is_key_released(Key.Enter) // => true
+    /// frame.is_key_down(Key.Enter) // => false
+    /// ```
     is_key_released: fn(self, key: Key) -> Bool { self.pending.contains(UIEvent.KeyUp(key.copy())) }
 
     // Whether `key`, pressed in this frame with the modifiers it holds, is
@@ -1825,25 +2521,72 @@ Frame: struct {
         self.draw_text(content, self.__pixels(8), y + (high - font_px) /% 2, font_px, Color{r: 255, g: 255, b: 255, a: 255})
     }
 
+    /// ```jet
+    /// window: headless(width: 1, height: 1, script: [[UIEvent]]{[UIEvent]{UIEvent.PointerDown(UIPointerButton.Left)}}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.is_mouse_button_down(UIPointerButton.Left) // => true
+    /// frame.is_mouse_button_down(UIPointerButton.Right) // => false
+    /// ```
     is_mouse_button_down: fn(self, pointer_button: UIPointerButton) -> Bool {
         self.buttons.contains(pointer_button)
     }
 
+    /// ```jet
+    /// window: headless(width: 1, height: 1, script: [[UIEvent]]{[UIEvent]{UIEvent.PointerDown(UIPointerButton.Left)}}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.is_mouse_button_up(UIPointerButton.Right) // => true
+    /// frame.is_mouse_button_up(UIPointerButton.Left) // => false
+    /// ```
     is_mouse_button_up: fn(self, pointer_button: UIPointerButton) -> Bool { !self.buttons.contains(pointer_button) }
 
+    /// ```jet
+    /// window: headless(width: 1, height: 1, script: [[UIEvent]]{[UIEvent]{UIEvent.PointerDown(UIPointerButton.Left)}}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.is_mouse_button_pressed(UIPointerButton.Left) // => true
+    /// ```
     is_mouse_button_pressed: fn(self, pointer_button: UIPointerButton) -> Bool {
         !self.was_buttons.contains(pointer_button) && self.pending.contains(UIEvent.PointerDown(pointer_button.copy()))
     }
 
+    /// ```jet
+    /// window: headless(width: 1, height: 1, script: [[UIEvent]]{[UIEvent]{UIEvent.PointerDown(UIPointerButton.Left), UIEvent.PointerUp(UIPointerButton.Left)}}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.is_mouse_button_released(UIPointerButton.Left) // => true
+    /// frame.is_mouse_button_down(UIPointerButton.Left) // => false
+    /// ```
     is_mouse_button_released: fn(self, pointer_button: UIPointerButton) -> Bool {
         self.pending.contains(UIEvent.PointerUp(pointer_button.copy()))
     }
 
-    // The pointer's latest place in window pixels; (0, 0) before it moved.
+    /// The pointer's latest place in window pixels; (0, 0) before it moved.
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{[UIEvent]{UIEvent.PointerMove{x: 3, y: 2}}}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.get_mouse_x() // => 3
+    /// ```
     get_mouse_x: fn(self) -> Int { self.mouse_x }
 
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{[UIEvent]{UIEvent.PointerMove{x: 3, y: 2}}}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.get_mouse_y() // => 2
+    /// ```
     get_mouse_y: fn(self) -> Int { self.mouse_y }
 
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{[UIEvent]{UIEvent.PointerMove{x: 3, y: 2}}}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// spot: frame.get_mouse_position()
+    /// spot.x == 3.0 && spot.y == 2.0 // => true
+    /// ```
     get_mouse_position: fn(self) -> Point { Point{x: Float{self.mouse_x}, y: Float{self.mouse_y}} }
 
     // Drawing. Each call paints the frame's pixels, which start as the
@@ -1851,7 +2594,16 @@ Frame: struct {
     // them when the next one begins unless it presents pixels of its
     // own. Shapes outside the frame are clipped.
 
-    // Fills the frame with `color`, alpha included, without blending.
+    /// Fills the frame with `color`, alpha included, without blending.
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.clear_background(Color{r: 255, g: 0, b: 0, a: 255})
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 7, 7).r // => 255
+    /// ```
     clear_background: fn(self, color: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -1859,6 +2611,17 @@ Frame: struct {
         internal.mark(^guard.value, UIRect{x: 0, y: 0, width: self.width, height: self.height})
     }
 
+    /// Draws the pixel at (x, y).
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.draw_pixel(2, 3, Color{r: 255, g: 0, b: 0, a: 255})
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 2, 3).r // => 255
+    /// get_image_color(screen, 3, 2).a // => 0
+    /// ```
     draw_pixel: fn(self, x: Int, y: Int, color: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -1866,7 +2629,17 @@ Frame: struct {
         internal.mark(^guard.value, UIRect{x: x, y: y, width: 1, height: 1})
     }
 
-    // A line; both endpoints are drawn.
+    /// A line; both endpoints are drawn.
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.draw_line(0, 0, 7, 0, Color{r: 255, g: 0, b: 0, a: 255})
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 7, 0).r // => 255
+    /// get_image_color(screen, 0, 1).a // => 0
+    /// ```
     draw_line: fn(self, start_x: Int, start_y: Int, end_x: Int, end_y: Int, color: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -1874,8 +2647,18 @@ Frame: struct {
         internal.mark(^guard.value, internal.spanning(start_x, start_y, end_x, end_y))
     }
 
-    // A filled circle with a whole-pixel radius; a radius below 1 draws
-    // nothing.
+    /// A filled circle with a whole-pixel radius; a radius below 1 draws
+    /// nothing.
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.draw_circle(4, 4, 3, Color{r: 255, g: 0, b: 0, a: 255})
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 4, 4).r // => 255
+    /// get_image_color(screen, 0, 0).a // => 0
+    /// ```
     draw_circle: fn(self, center_x: Int, center_y: Int, radius: Int, color: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -1883,7 +2666,17 @@ Frame: struct {
         internal.mark(^guard.value, UIRect{x: center_x - radius - 1, y: center_y - radius - 1, width: 2 * radius + 3, height: 2 * radius + 3})
     }
 
-    // The pixels of draw_circle's disc that touch a pixel outside it.
+    /// The pixels of draw_circle's disc that touch a pixel outside it.
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.draw_circle_lines(4, 4, 3, Color{r: 255, g: 0, b: 0, a: 255})
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 4, 4).a // => 0
+    /// get_image_color(screen, 1, 4).r // => 255
+    /// ```
     draw_circle_lines: fn(self, center_x: Int, center_y: Int, radius: Int, color: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -1891,8 +2684,18 @@ Frame: struct {
         internal.mark(^guard.value, UIRect{x: center_x - radius - 1, y: center_y - radius - 1, width: 2 * radius + 3, height: 2 * radius + 3})
     }
 
-    // The pixels at whole offsets (dx, dy) from the center with
-    // (dx * radius_v)^2 + (dy * radius_h)^2 <= (radius_h * radius_v)^2.
+    /// The pixels at whole offsets (dx, dy) from the center with
+    /// (dx * radius_v)^2 + (dy * radius_h)^2 <= (radius_h * radius_v)^2.
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.draw_ellipse(4, 4, 3.0, 2.0, Color{r: 255, g: 0, b: 0, a: 255})
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 4, 4).r // => 255
+    /// get_image_color(screen, 4, 7).a // => 0
+    /// ```
     draw_ellipse: fn(self, center_x: Int, center_y: Int, radius_h: Float, radius_v: Float, color: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -1900,7 +2703,17 @@ Frame: struct {
         internal.mark(^guard.value, internal.around(Float{center_x} - radius_h, Float{center_y} - radius_v, Float{center_x} + radius_h, Float{center_y} + radius_v))
     }
 
-    // The pixels of draw_ellipse's area that touch a pixel outside it.
+    /// The pixels of draw_ellipse's area that touch a pixel outside it.
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.draw_ellipse_lines(4, 4, 3.0, 2.0, Color{r: 255, g: 0, b: 0, a: 255})
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 4, 4).a // => 0
+    /// get_image_color(screen, 1, 4).r // => 255
+    /// ```
     draw_ellipse_lines: fn(self, center_x: Int, center_y: Int, radius_h: Float, radius_v: Float, color: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -1908,10 +2721,20 @@ Frame: struct {
         internal.mark(^guard.value, internal.around(Float{center_x} - radius_h, Float{center_y} - radius_v, Float{center_x} + radius_h, Float{center_y} + radius_v))
     }
 
-    // The annulus sector between the radii from `start_angle` to
-    // `end_angle` in degrees (a pie sector when the inner radius is 0 or
-    // less), in `segments` pieces; too few for one per 90 degrees picks a
-    // count from the outer radius.
+    /// The annulus sector between the radii from `start_angle` to
+    /// `end_angle` in degrees (a pie sector when the inner radius is 0 or
+    /// less), in `segments` pieces; too few for one per 90 degrees picks a
+    /// count from the outer radius.
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.draw_ring(point(4.0, 4.0), 0.0, 3.0, 0.0, 360.0, 36, Color{r: 255, g: 0, b: 0, a: 255})
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 5, 5).r // => 255
+    /// get_image_color(screen, 0, 0).a // => 0
+    /// ```
     draw_ring: fn(self, center: Point, inner_radius: Float, outer_radius: Float, start_angle: Float, end_angle: Float, segments: Int, color: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -1919,7 +2742,17 @@ Frame: struct {
         internal.mark(^guard.value, internal.around(center.x - outer_radius, center.y - outer_radius, center.x + outer_radius, center.y + outer_radius))
     }
 
-    // The pixels of draw_ring's area that touch a pixel outside it.
+    /// The pixels of draw_ring's area that touch a pixel outside it.
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.draw_ring_lines(point(4.0, 4.0), 0.0, 3.0, 0.0, 360.0, 36, Color{r: 255, g: 0, b: 0, a: 255})
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 4, 4).a // => 0
+    /// get_image_color(screen, 0, 0).a // => 0
+    /// ```
     draw_ring_lines: fn(self, center: Point, inner_radius: Float, outer_radius: Float, start_angle: Float, end_angle: Float, segments: Int, color: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -1927,6 +2760,17 @@ Frame: struct {
         internal.mark(^guard.value, internal.around(center.x - outer_radius, center.y - outer_radius, center.x + outer_radius, center.y + outer_radius))
     }
 
+    /// Fills the `width` by `height` rectangle at (x, y).
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.draw_rectangle(1, 1, 3, 2, Color{r: 255, g: 0, b: 0, a: 255})
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 3, 2).r // => 255
+    /// get_image_color(screen, 4, 1).a // => 0
+    /// ```
     draw_rectangle: fn(self, x: Int, y: Int, width: Int, height: Int, color: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -1934,6 +2778,17 @@ Frame: struct {
         internal.mark(^guard.value, internal.solid(x, y, width, height))
     }
 
+    /// Fills `rec`, covering the pixels whose centers lie inside it.
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.draw_rectangle_rec(rect(1.0, 1.0, 3.0, 2.0), Color{r: 255, g: 0, b: 0, a: 255})
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 3, 2).r // => 255
+    /// get_image_color(screen, 5, 1).a // => 0
+    /// ```
     draw_rectangle_rec: fn(self, rec: Rect, color: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -1941,7 +2796,17 @@ Frame: struct {
         internal.mark(^guard.value, internal.around(rec.x, rec.y, rec.x + rec.width, rec.y + rec.height))
     }
 
-    // A one-pixel border inside the rectangle.
+    /// A one-pixel border inside the rectangle.
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.draw_rectangle_lines(0, 0, 4, 4, Color{r: 255, g: 0, b: 0, a: 255})
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 3, 0).r // => 255
+    /// get_image_color(screen, 1, 1).a // => 0
+    /// ```
     draw_rectangle_lines: fn(self, x: Int, y: Int, width: Int, height: Int, color: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -1949,7 +2814,17 @@ Frame: struct {
         internal.mark(^guard.value, internal.solid(x, y, width, height))
     }
 
-    // A border `line_thick` wide inside the rectangle.
+    /// A border `line_thick` wide inside the rectangle.
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.draw_rectangle_lines_ex(rect(0.0, 0.0, 6.0, 6.0), 2.0, Color{r: 255, g: 0, b: 0, a: 255})
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 1, 1).r // => 255
+    /// get_image_color(screen, 3, 3).a // => 0
+    /// ```
     draw_rectangle_lines_ex: fn(self, rec: Rect, line_thick: Float, color: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -1957,7 +2832,17 @@ Frame: struct {
         internal.mark(^guard.value, internal.around(rec.x, rec.y, rec.x + rec.width, rec.y + rec.height))
     }
 
-    // `top` along the top edge, `bottom` along the bottom edge.
+    /// `top` along the top edge, `bottom` along the bottom edge.
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.draw_rectangle_gradient_v(0, 0, 8, 8, Color{r: 255, g: 0, b: 0, a: 255}, Color{r: 0, g: 0, b: 255, a: 255})
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 0, 0).a // => 255
+    /// get_image_color(screen, 0, 0).r > get_image_color(screen, 0, 7).r // => true
+    /// ```
     draw_rectangle_gradient_v: fn(self, x: Int, y: Int, width: Int, height: Int, top: Color, bottom: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -1965,7 +2850,17 @@ Frame: struct {
         internal.mark(^guard.value, internal.solid(x, y, width, height))
     }
 
-    // `left` along the left edge, `right` along the right edge.
+    /// `left` along the left edge, `right` along the right edge.
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.draw_rectangle_gradient_h(0, 0, 8, 8, Color{r: 255, g: 0, b: 0, a: 255}, Color{r: 0, g: 0, b: 255, a: 255})
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 0, 0).a // => 255
+    /// get_image_color(screen, 0, 0).r > get_image_color(screen, 7, 0).r // => true
+    /// ```
     draw_rectangle_gradient_h: fn(self, x: Int, y: Int, width: Int, height: Int, left: Color, right: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -1973,7 +2868,19 @@ Frame: struct {
         internal.mark(^guard.value, internal.solid(x, y, width, height))
     }
 
-    // The corner colors run counterclockwise from the top left.
+    /// The corner colors run counterclockwise from the top left.
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// red: Color{r: 255, g: 0, b: 0, a: 255}
+    /// blue: Color{r: 0, g: 0, b: 255, a: 255}
+    /// frame.draw_rectangle_gradient_ex(rect(0.0, 0.0, 8.0, 8.0), red, blue, blue, red)
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 4, 4).a // => 255
+    /// get_image_color(screen, 4, 0).r > get_image_color(screen, 4, 7).r // => true
+    /// ```
     draw_rectangle_gradient_ex: fn(self, rec: Rect, top_left: Color, bottom_left: Color, bottom_right: Color, top_right: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -1981,9 +2888,18 @@ Frame: struct {
         internal.mark(^guard.value, internal.around(rec.x, rec.y, rec.x + rec.width, rec.y + rec.height))
     }
 
-    // Four corner arcs `roundness` (0..1) of the shorter side across; a
-    // segment count below 4 picks one from the radius, and a roundness at
-    // or below 0 draws the plain rectangle.
+    /// Four corner arcs `roundness` (0..1) of the shorter side across; a
+    /// segment count below 4 picks one from the radius, and a roundness at
+    /// or below 0 draws the plain rectangle.
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.draw_rectangle_rounded(rect(0.0, 0.0, 8.0, 8.0), 0.5, 8, Color{r: 255, g: 0, b: 0, a: 255})
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 4, 4).r // => 255
+    /// ```
     draw_rectangle_rounded: fn(self, rec: Rect, roundness: Float, segments: Int, color: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -1991,7 +2907,16 @@ Frame: struct {
         internal.mark(^guard.value, internal.around(rec.x, rec.y, rec.x + rec.width, rec.y + rec.height))
     }
 
-    // A one-pixel band just outside the rounded rectangle.
+    /// A one-pixel band just outside the rounded rectangle.
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.draw_rectangle_rounded_lines(rect(2.0, 2.0, 4.0, 4.0), 0.5, 8, Color{r: 255, g: 0, b: 0, a: 255})
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 4, 4).a // => 0
+    /// ```
     draw_rectangle_rounded_lines: fn(self, rec: Rect, roundness: Float, segments: Int, color: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -1999,8 +2924,18 @@ Frame: struct {
         internal.mark(^guard.value, internal.around(rec.x, rec.y, rec.x + rec.width, rec.y + rec.height))
     }
 
-    // A filled triangle on integer vertices, in either winding; a
-    // degenerate one draws nothing.
+    /// A filled triangle on integer vertices, in either winding; a
+    /// degenerate one draws nothing.
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.draw_triangle(0, 0, 7, 0, 0, 7, Color{r: 255, g: 0, b: 0, a: 255})
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 1, 1).r // => 255
+    /// get_image_color(screen, 7, 7).a // => 0
+    /// ```
     draw_triangle: fn(self, x0: Int, y0: Int, x1: Int, y1: Int, x2: Int, y2: Int, color: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -2008,8 +2943,18 @@ Frame: struct {
         internal.mark(^guard.value, internal.spanning(internal.min_of(x0, internal.min_of(x1, x2)), internal.min_of(y0, internal.min_of(y1, y2)), internal.max_of(x0, internal.max_of(x1, x2)), internal.max_of(y0, internal.max_of(y1, y2))))
     }
 
-    // A regular polygon with its first vertex at `rotation` degrees;
-    // fewer than 3 sides draw 3.
+    /// A regular polygon with its first vertex at `rotation` degrees;
+    /// fewer than 3 sides draw 3.
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.draw_poly(point(4.0, 4.0), 6, 3.0, 0.0, Color{r: 255, g: 0, b: 0, a: 255})
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 4, 4).r // => 255
+    /// get_image_color(screen, 0, 0).a // => 0
+    /// ```
     draw_poly: fn(self, center: Point, sides: Int, radius: Float, rotation: Float, color: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -2017,7 +2962,16 @@ Frame: struct {
         internal.mark(^guard.value, internal.around(center.x - radius, center.y - radius, center.x + radius, center.y + radius))
     }
 
-    // The pixels of draw_poly's area that touch a pixel outside it.
+    /// The pixels of draw_poly's area that touch a pixel outside it.
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.draw_poly_lines(point(4.0, 4.0), 6, 3.0, 0.0, Color{r: 255, g: 0, b: 0, a: 255})
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 4, 4).a // => 0
+    /// ```
     draw_poly_lines: fn(self, center: Point, sides: Int, radius: Float, rotation: Float, color: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -2025,10 +2979,19 @@ Frame: struct {
         internal.mark(^guard.value, internal.around(center.x - radius, center.y - radius, center.x + radius, center.y + radius))
     }
 
-    // Text in Atkinson Hyperlegible Next, anti-aliased, `font_size` pixels to
-    // the em: the first line's top at `y` and its baseline the face's
-    // ascent below that, the line starting at `x`; "\n" starts a line one
-    // line height lower. Each pixel blends the color by the glyph's coverage.
+    /// Text in Atkinson Hyperlegible Next, anti-aliased, `font_size` pixels to
+    /// the em: the first line's top at `y` and its baseline the face's
+    /// ascent below that, the line starting at `x`; "\n" starts a line one
+    /// line height lower. Each pixel blends the color by the glyph's coverage.
+    ///
+    /// ```jet
+    /// window: headless(width: 64, height: 32, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.draw_text("Jet", 0, 0, 16, Color{r: 255, g: 0, b: 0, a: 255})
+    /// _: cursor.next()
+    /// window.checksums().len() // => 1
+    /// ```
     draw_text: fn(self, content: String, x: Int, y: Int, font_size: Int, color: Color) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -2036,9 +2999,18 @@ Frame: struct {
         internal.mark(^guard.value, inked)
     }
 
-    // Blends the first region named `name` onto the frame with its
-    // top-left at (x, y), src-over; an unknown region or an atlas without
-    // a texture draws nothing.
+    /// Blends the first region named `name` onto the frame with its
+    /// top-left at (x, y), src-over; an unknown region or an atlas without
+    /// a texture draws nothing.
+    ///
+    /// ```jet
+    /// window: headless(width: 8, height: 8, script: [[UIEvent]]{}) !! panic("{err}")
+    /// ^cursor: window.frames().iter()
+    /// frame: cursor.next() ?? panic("no frame")
+    /// frame.draw_sprite(load_texture_atlas("sprites/missing.atlas"), "hero", 0, 0)
+    /// screen: window.load_image_from_screen()
+    /// get_image_color(screen, 0, 0).a // => 0
+    /// ```
     draw_sprite: fn(self, atlas: TextureAtlas, name: String, x: Int, y: Int) {
         ^guard: self.state.guard_edit()
         draw.fit(^guard.value.canvas, self.width, self.height)
@@ -2242,7 +3214,7 @@ priv internal: module {
         if state.tui {
             row: cell_index(frame.y)
             if row < state.rows {
-                tui_text.__write_cells(^state.cells, state.cols, row, cell_index(frame.x), ui_node.label, state.unicode)
+                write_cells(^state.cells, state.cols, row, cell_index(frame.x), ui_node.label, state.unicode)
             }
             return
         }
@@ -2289,8 +3261,8 @@ priv internal: module {
         ring: focus_ring_of(leaves)
         if focused >= ring.len() { focused = -1 }
         if event == {
-            .PointerDown(button) -> {
-                if button != .Left { return false }
+            .PointerDown(button_value) -> {
+                if button_value != .Left { return false }
                 x: Float{frame.get_mouse_x()} / frame.scale
                 y: Float{frame.get_mouse_y()} / frame.scale
                 at: ring_at(leaves, ring, x, y) ?? return false
@@ -2308,34 +3280,34 @@ priv internal: module {
                 }
                 held: held_modifiers(frame)
                 loop index in ring {
-                    node: leaves[index].node
-                    shortcut: node.shortcut ?? skip
-                    if node.click != 0 && shortcut_pressed(shortcut, key, held) {
-                        ui_rt.click(node.click)
+                    node_value: leaves[index].node
+                    shortcut: node_value.shortcut ?? skip
+                    if node_value.click != 0 && shortcut_pressed(shortcut, key, held) {
+                        ui_rt.click(node_value.click)
                         return false
                     }
                 }
                 if focused < 0 { return false }
-                node: leaves[ring[focused]].node
-                if node.kind == .TextInput {
-                    chars: node.label.chars()
+                node_value: leaves[ring[focused]].node
+                if node_value.kind == .TextInput {
+                    chars: node_value.label.chars()
                     if key != .Backspace || chars.len() == 0 { return false }
-                    bytes: node.label.bytes()
+                    bytes: node_value.label.bytes()
                     last: "{chars[chars.len() - 1]}".bytes().len()
                     kept: String.from_bytes(bytes[0..<bytes.len() - last]) !! return false
                     edited(^tree, leaves, ring[focused], kept)
                     return true
                 }
-                if node.click != 0 && held == 0 && (key == .Enter || key == .Char(' ')) {
-                    ui_rt.click(node.click)
+                if node_value.click != 0 && held == 0 && (key == .Enter || key == .Char(' ')) {
+                    ui_rt.click(node_value.click)
                 }
                 false
             }
             .Text(typed) -> {
                 if focused < 0 { return false }
-                node: leaves[ring[focused]].node
-                if node.kind != .TextInput { return false }
-                edited(^tree, leaves, ring[focused], "{node.label}{typed}")
+                node_value: leaves[ring[focused]].node
+                if node_value.kind != .TextInput { return false }
+                edited(^tree, leaves, ring[focused], "{node_value.label}{typed}")
                 true
             }
             .Drop(x, y, items) -> {
@@ -2555,11 +3527,11 @@ priv internal: module {
                 }
                 if code == "" { EventResult.Ignored } else { EventResult.Handled }
             }
-            .Resize(size) -> {
-                if size.width <= 0.0 || size.height <= 0.0 { return EventResult.Ignored }
+            .Resize(size_value) -> {
+                if size_value.width <= 0.0 || size_value.height <= 0.0 { return EventResult.Ignored }
                 if state.tui {
-                    state.frame = Val(Rect{x: 0.0, y: 0.0, width: size.width, height: size.height})
-                    reset_cells(^state, size.width, size.height)
+                    state.frame = Val(Rect{x: 0.0, y: 0.0, width: size_value.width, height: size_value.height})
+                    reset_cells(^state, size_value.width, size_value.height)
                 }
                 EventResult.Handled
             }
@@ -2591,6 +3563,115 @@ priv internal: module {
         if !(value >= 1.0) { return 0 }
         if value >= 9223372036854775807.0 { return 9223372036854775807 }
         checked(Int{core.math.floor(value)}) ?? 0
+    }
+
+    // Whether the terminal draws Unicode: not when TERM is `dumb` in any
+    // case, nor when JET_TUI_ASCII is set to anything but `0`.
+    terminal_unicode: fn() -[Env]> Bool {
+        if sys.get("JET_TUI_ASCII") == .Val(flag) && flag != "0" { return false }
+        (sys.get("TERM") ?? "").to_lower() != "dumb"
+    }
+
+    // The terminal cells `label` takes: escape sequences take none, a wide
+    // scalar two, a combining one none.
+    label_width: fn(label: String) -> Int {
+        raw: label.bytes()
+        ^cells: 0
+        ^offset: 0
+        ^escape: false
+        loop offset < raw.len() {
+            width: utf8_width(raw[offset])
+            n: scalar_at(raw, offset, width)
+            offset += width
+            if {
+                escape -> { escape = !escape_ends(n) }
+                n == 27 -> { escape = true }
+                else -> { cells += scalar_cells(n) }
+            }
+        }
+        cells
+    }
+
+    // The TUI backend writes a leaf's label into its grid with this: `cells`
+    // holds rows of `cols` scalars, and `label` goes along `row` from column
+    // `col` with its escape sequences stripped, projected to ASCII without
+    // `unicode`. A zero-width scalar takes no cell, a wide one blanks the
+    // cell after it, and the label stops at the row's end.
+    write_cells: fn(cells: ^[Int], cols: Int, row: Int, col: Int, label: String, unicode: Bool) {
+        raw: label.bytes()
+        ^at: col
+        ^offset: 0
+        ^escape: false
+        loop offset < raw.len() && at < cols {
+            width: utf8_width(raw[offset])
+            n: scalar_at(raw, offset, width)
+            offset += width
+            if {
+                escape -> { escape = !escape_ends(n) }
+                n == 27 -> { escape = true }
+                else -> {
+                    shown: if unicode { n } else { ascii_scalar(n) }
+                    cells_wide: scalar_cells(shown)
+                    if cells_wide > 0 {
+                        cells[row * cols + at] = shown
+                        if cells_wide == 2 && at + 1 < cols { cells[row * cols + at + 1] = 32 }
+                        at += cells_wide
+                    }
+                }
+            }
+        }
+    }
+
+    // An escape sequence ends at its final letter or `@`.
+    priv escape_ends: fn(n: Int) -> Bool { n == 64 || (n >= 65 && n <= 90) || (n >= 97 && n <= 122) }
+
+    priv utf8_width: fn(byte: U8) -> Int {
+        n: Int{byte}
+        if n < 128 { return 1 }
+        if n < 224 { return 2 }
+        if n < 240 { return 3 }
+        4
+    }
+
+    priv scalar_at: fn(raw: [U8], offset: Int, width: Int) -> Int {
+        ^value: Int{raw[offset]}
+        if width == 1 { return value }
+        value &= ((1 << (7 - width)) - 1)
+        ^i: 1
+        loop i < width {
+            value = (value << 6) | (Int{raw[offset + i]} & 63)
+            i += 1
+        }
+        value
+    }
+
+    // The ASCII stand-in for box-drawing and arrow scalars, `?` for any
+    // other scalar past ASCII.
+    priv ascii_scalar: fn(n: Int) -> Int {
+        if n == {
+            0x2500 | 0x2501 | 0x2550 -> return 45
+            0x2502 | 0x2503 | 0x2551 -> return 124
+            0x250C | 0x250F | 0x2554 | 0x2510 | 0x2513 | 0x2557 | 0x2514 | 0x2517 | 0x255A | 0x2518 | 0x251B | 0x255D | 0x251C | 0x2524 | 0x252C | 0x2534 | 0x253C | 0x254B | 0x256C -> return 43
+            0x2192 | 0x21D2 | 0x279C -> return 62
+            0x2190 | 0x21D0 -> return 60
+            0x2191 | 0x21D1 -> return 94
+            0x2193 | 0x21D3 -> return 118
+            else -> {}
+        }
+        if n < 128 { return n }
+        63
+    }
+
+    // The cells scalar `n` takes: none for a control or combining scalar,
+    // two for an East Asian wide one or an emoji, else one.
+    priv scalar_cells: fn(n: Int) -> Int {
+        if n < 32 || (n >= 0x7F && n <= 0x9F) || (n >= 0x0300 && n <= 0x036F) || (n >= 0x0483 && n <= 0x0489) || (n >= 0x0591 && n <= 0x05BD) || (n >= 0x0610 && n <= 0x061A) || (n >= 0x064B && n <= 0x065F) || (n >= 0x1AB0 && n <= 0x1AFF) || (n >= 0x1DC0 && n <= 0x1DFF) || (n >= 0x20D0 && n <= 0x20FF) || (n >= 0xFE20 && n <= 0xFE2F) {
+            return 0
+        }
+        if (n >= 0x1100 && n <= 0x115F) || (n >= 0x2329 && n <= 0x232A) || (n >= 0x2E80 && n <= 0x303E) || (n >= 0x3040 && n <= 0xA4CF) || (n >= 0xAC00 && n <= 0xD7A3) || (n >= 0xF900 && n <= 0xFAFF) || (n >= 0xFE10 && n <= 0xFE19) || (n >= 0xFE30 && n <= 0xFE6F) || (n >= 0xFF00 && n <= 0xFF60) || (n >= 0xFFE0 && n <= 0xFFE6) || (n >= 0x1F300 && n <= 0x1FAFF) {
+            return 2
+        }
+        1
     }
 
     // The UTF-8 bytes of scalar `n`.
@@ -3091,11 +4172,24 @@ Local: struct<T> {
     priv slot: Shared<UILocalBox<T>>,
     priv encode_value: (fn(T) -> String?)?,
 
+    /// The current value.
+    ///
+    /// ```jet
+    /// count: local(1)
+    /// count.get() // => 1
+    /// ```
     get: fn(self) -> T {
         held: self.slot.guard_read()
         held.value.value.copy()
     }
 
+    /// Updates the value, persisting it when created with `ui.saved`.
+    ///
+    /// ```jet
+    /// count: local(1)
+    /// count.set(2)
+    /// count.get() // => 2
+    /// ```
     set: fn(self, value: T) {
         ui_local_write<T>(self.slot, value.copy())
         if self.persisted {
@@ -3113,6 +4207,11 @@ priv ui_local_write: fn<T>(slot: Shared<UILocalBox<T>>, value: T) {
 }
 
 /// Screen-local state that lives for this run.
+///
+/// ```jet
+/// name: local("ada")
+/// name.get() // => ada
+/// ```
 local: fn<T>(initial: T) -> Local<T> {
     key: ui_saved_next_key(None)
     Local<T>{key: key, persisted: false, slot: Shared{UILocalBox<T>{value: initial.copy()}}, encode_value: None}
@@ -3122,6 +4221,17 @@ local: fn<T>(initial: T) -> Local<T> {
 /// and a restart on native platforms (via the app's device store under
 /// `$XDG_DATA_HOME`). Inside an App screen, each `ui.saved` call is scoped to
 /// the current screen and its position (or an explicit `key:`).
+///
+/// ```jet
+/// saved_scope_begin("/docs/draft")
+/// draft: saved("", key: "draft")
+/// draft.set("half-typed")
+/// saved_scope_end()
+/// saved_scope_begin("/docs/draft")
+/// again: saved("", key: "draft")
+/// saved_scope_end()
+/// again.get() // => half-typed
+/// ```
 saved: fn<T: [Encode, Decode]>(initial: T, key: String?{None}) -> Local<T> {
     slot_key: ui_saved_next_key(key)
     ^loaded: initial
@@ -3130,34 +4240,65 @@ saved: fn<T: [Encode, Decode]>(initial: T, key: String?{None}) -> Local<T> {
     }
     encoder: fn(value: T) -> String? {
         if json.to_string<T>(value) == {
-            .Ok(text) -> Val(text)
+            .Ok(text_value) -> Val(text_value)
             .Err(_) -> None
         }
     }
     Local<T>{key: slot_key, persisted: true, slot: Shared{UILocalBox<T>{value: loaded}}, encode_value: Val(encoder)}
 }
 
-// Opens a screen render pass for `scope`, resetting positional slot numbering.
+/// Opens a screen render pass for `scope`, resetting positional slot numbering.
+///
+/// ```jet
+/// saved_scope_begin("/docs/scope")
+/// first: saved(0)
+/// second: saved(0)
+/// saved_scope_end()
+/// first.key // => /docs/scope#0
+/// second.key // => /docs/scope#1
+/// ```
 saved_scope_begin: fn(scope: String) {
     ^held: UI_SAVED_SCOPE.guard_edit()
     held.value.scope = scope.copy()
     held.value.next_slot = 0
 }
 
-// Ends the current screen render pass.
+/// Ends the current screen render pass.
+///
+/// ```jet
+/// saved_scope_begin("/docs/end")
+/// saved_scope_end()
+/// local(0).key // => screen#0
+/// ```
 saved_scope_end: fn() {
     ^held: UI_SAVED_SCOPE.guard_edit()
     held.value.scope = "screen"
     held.value.next_slot = 0
 }
 
-// Monotonic counter incremented each time a `Local.set` updates screen state.
+/// Monotonic counter incremented each time a `Local.set` updates screen state.
+///
+/// ```jet
+/// before: saved_version()
+/// local(0).set(1)
+/// saved_version() - before // => 1
+/// ```
 saved_version: fn() -> Int {
     held: UI_SAVED_SCOPE.guard_read()
     held.value.version
 }
 
-// Clears persisted screen state in the current store (used by tests).
+/// Clears persisted screen state in the current store (used by tests).
+///
+/// ```jet
+/// saved_scope_begin("/docs/clear")
+/// kept: saved("draft", key: "note")
+/// kept.set("typed")
+/// saved_clear()
+/// fresh: saved("draft", key: "note")
+/// saved_scope_end()
+/// fresh.get() // => draft
+/// ```
 saved_clear: fn() {
     #if #build.target.os == {
         .Web -> {
@@ -3290,4 +4431,20 @@ priv ui_saved_store_set: fn(key: String, encoded: String) {
     assert_eq(other.get(), "fresh")
     saved_scope_end()
     saved_clear()
+}
+
+#Test("TUI cells strip escapes, skip zero-width scalars and widen wide ones") {
+    ^cells: [Int]{46, 46, 46, 46, 46, 46}
+    write_cells(^cells, 3, 1, 0, "\u{1b}[31m界\u{301}x", true)
+    assert_eq(cells, [Int]{46, 46, 46, 0x754C, 32, 120})
+    write_cells(^cells, 3, 0, 1, "→ab", false)
+    assert_eq(cells, [Int]{46, 62, 97, 0x754C, 32, 120})
+    assert_eq(label_width("\u{1b}[31mred\u{1b}[0m"), 3)
+    assert_eq(label_width("界🙂"), 4)
+}
+
+#Test("The TUI backend shows styled text plain") {
+    backend: tui_backend()
+    mount(backend, text("\u{1b}[1;38;2;12;34;56mjet\u{1b}[0m"))
+    assert_eq(backend.frame_lines()!, [String]{"jet"})
 }

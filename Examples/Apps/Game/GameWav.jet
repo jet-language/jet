@@ -1,0 +1,36 @@
+// A game reads and writes its WAV sounds with Core, no audio binding needed.
+// PCM16 and float32 clips write back byte for byte, and a file this reader
+// does not take is a typed error, never a partial sound.
+use wav: core.game.wav
+
+run: fn() {
+    jump: wav.Clip{format: .PCM16, channels: 2, rate: 22050, samples: [Float]{0.0, -0.5, 0.25, 0.999969482421875, -1.0, 0.5}}
+    jump_bytes: wav.write(jump) !! panic("write: {err}")
+    jump_info: wav.inspect(jump_bytes) !! panic("inspect: {err}")
+    print("pcm16: {jump_bytes.len()} bytes, {jump_info.channels} channels, {jump_info.rate} Hz, {jump_info.frames} frames")
+    jump_back: wav.read(jump_bytes) !! panic("read: {err}")
+    jump_again: wav.write(jump_back) !! panic("write again: {err}")
+    print("pcm16 samples kept: {jump_back.samples == jump.samples}, bytes kept: {jump_again == jump_bytes}")
+
+    hum: wav.Clip{format: .Float32, channels: 1, rate: 48000, samples: [Float]{0.125, -0.75, 1.5, 0.0}}
+    hum_bytes: wav.write(hum) !! panic("write: {err}")
+    hum_info: wav.inspect(hum_bytes) !! panic("inspect: {err}")
+    print("float32: {hum_bytes.len()} bytes, {hum_info.channels} channels, {hum_info.rate} Hz, {hum_info.frames} frames")
+    hum_back: wav.read(hum_bytes) !! panic("read: {err}")
+    hum_again: wav.write(hum_back) !! panic("write again: {err}")
+    print("float32 samples kept: {hum_back.samples == hum.samples}, bytes kept: {hum_again == hum_bytes}")
+
+    print("cut short: {verdict([loop i in 0..<40 { jump_bytes[i] }], wav.Limits.safe())}")
+    ^adpcm: jump_bytes.copy()
+    adpcm[20] = U8{2}
+    print("adpcm: {verdict(adpcm, wav.Limits.safe())}")
+    ^eight_bit: jump_bytes.copy()
+    eight_bit[34] = U8{8}
+    print("8-bit: {verdict(eight_bit, wav.Limits.safe())}")
+    print("over budget: {verdict(jump_bytes, wav.Limits{max_input_bytes: 16, max_channels: 8, max_samples: 64})}")
+}
+
+verdict: fn(data: [U8], limits: wav.Limits) -> String {
+    clip: wav.read(data, limits) !! return "refused: {err}"
+    "read {clip.samples.len()} samples"
+}

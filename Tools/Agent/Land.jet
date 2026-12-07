@@ -227,10 +227,11 @@ TEST_INPUT_PREFIXES: [String]{"Tests/Cases/", "Tests/UI/", "Tests/Run/"}
 
 TEST_INPUT_MARKS: [String]{".fixture/", "/fixtures/"}
 
-// Every heavy pass: its memory capped in its own systemd scope (the whole
-// process tree, the runtime pack's steps among them, shares the cap; an
-// address-space limit would count the fibers' reserved stacks, not memory),
-// low priority, pinned CPUs and the compiler's 1 GiB stack. The census runs
+// Every heavy pass: its memory capped in its own memory scope (a cgroup v2
+// scope, ProcessSpec.memory_scope: the whole process tree, the runtime
+// pack's steps among them, shares the cap; an address-space limit would count
+// the fibers' reserved stacks, not memory), nice 19 in the idle I/O class,
+// pinned CPUs and the compiler's 1 GiB stack. The census runs
 // its passes at once, each under its own
 // cap (measured peaks, the census-snap6 dry run of 2026-11-11: the seed's
 // check 6.6G, its build 8.5G, a guard shard under 1G, the Core self-check
@@ -257,7 +258,7 @@ GUARD_SHARDS: 4
 // `jet test Tests/Guards` run leaves it out) the census runs, each whole,
 // beside the shards. They compile Compiler packages, so each takes
 // CORE_MEMORY.
-GUARD_PACKAGES: [String]{"AcronymPathCase", "ArrowSurface", "CoreCallbacks", "CoreDeclarations", "CoreMemTiers", "CorpusAST", "DiagnosticRegistry", "DynSurface", "ImplPlacement", "PackageManifests", "SigilMeaningTable"}
+GUARD_PACKAGES: [String]{"APILints", "AcronymPathCase", "ArrowSurface", "CoreCallbacks", "CoreDeclarations", "CoreMemTiers", "CorpusAST", "DiagnosticRegistry", "DynSurface", "ImplPlacement", "PackageManifests", "SigilMeaningTable"}
 
 // The Jetpack areas' check scopes share area_budget bytes (MemAvailable at
 // launch less TRAIN_FLOOR_GIB, at most AREA_BUDGET_MAX): each is capped at
@@ -900,11 +901,14 @@ compiler_input_paths: fn(tree: String, paths: [String]) -[Exec, Env, FS, Time.Wa
 repo_join: fn(directory: String, path: String) -> String {
     ^parts: [String]{}
     loop part in "{directory}/{path}".split("/") {
-        if part == "" || part == "." { skip }
-        if part == ".." {
-            if parts.len() == 0 { return "" }
-            ^_: parts.pop()
-            skip
+        if part == {
+            "" | "." -> skip
+            ".." -> {
+                if parts.len() == 0 { return "" }
+                ^_: parts.pop()
+                skip
+            }
+            else -> {}
         }
         parts.push(part.copy())
     }
@@ -928,15 +932,32 @@ Setting: struct {
     value: String,
 }
 
-// `argv` as a heavy pass, capped at `memory` on the CPUs `cpus`, killed
-// after `seconds` (0: no limit), run as run_logged runs it.
-run_heavy: fn(dir: String, seconds: Int, memory: String, cpus: String, argv: [String], env: [Setting], log: String) -[Exec, FS, Time.Wait]> Int {
-    ^out: [String]{"systemd-run", "--user", "--scope", "-q", "--expand-environment=no", "-p", "MemoryMax={memory}", "-p", "MemorySwapMax=0", "nice", "-n", "19", "ionice", "-c3", "taskset", "-c", cpus, "prlimit", HEAVY_STACK, "--"}
-    out.extend(argv.copy())
-    ^spec: process.cmd(out)
-    if seconds > 0 { spec = spec.timeout(time.duration_seconds(seconds)) }
-    run_spec(spec, out[0], dir, env, log)
+// A CPU list ("24-31,40") as its CPUs.
+parse_cpus: fn(text: String) -> [Int] {
+    ^cpus: [Int]{}
+    loop part in text.split(",") {
+        span: part.trim().partition("-")
+        first: Int.parse(span.head) !! skip
+        last: if span.sep == "" { first } else { Int.parse(span.tail) !! first }
+        loop cpu in first..<(last + 1) { cpus.push(cpu) }
+    }
+    cpus
 }
+
+// `argv` as a heavy pass, in a memory scope capped at `memory` ("16G") with
+// no swap, at nice 19 in the idle I/O class, pinned to the CPUs `cpus` (set
+// in the child before it execs, so the pin holds for the pass), killed after
+// `seconds` (0: no limit), run as run_logged runs it.
+run_heavy: fn(dir: String, seconds: Int, memory: String, cpus: String, argv: [String], env: [Setting], log: String) -[Exec, FS, Time.Wait]> Int {
+    ^out: [String]{"nice", "-n", "19", "prlimit", HEAVY_STACK, "--"}
+    out.extend(argv.copy())
+    ^spec: process.cmd(out).memory_scope(gib_bytes(memory)).io_idle().cpu_affinity(parse_cpus(cpus))
+    if seconds > 0 { spec = spec.timeout(time.duration_seconds(seconds)) }
+    run_spec(spec, "nice", dir, env, log)
+}
+
+// A cap such as "16G" in bytes.
+gib_bytes: fn(text: String) -> Int { (Int.parse(text.partition("G").head) !! 0) * GIB }
 
 // `argv` run in `dir` with `env` added, its output in LOG.out and LOG.err;
 // the exit code, 128 + the signal on a signal, 124 on a timeout, 125 at a
@@ -1675,7 +1696,6 @@ area_lane: fn(lane_areas: [String], areas: [String], caps: [Int], snap: String, 
         }
         env: [Setting]{
             Setting{name: "HOME", value: home.copy()},
-            Setting{name: "JET_HOME", value: "{home}/.jet"},
             Setting{name: "JET", value: self_jet.copy()},
             Setting{name: "JET_COMPILER_IDENTITY", value: identity.copy()},
             Setting{name: "JET_TOOLCHAIN_ROOT", value: snap.copy()},
@@ -1687,7 +1707,7 @@ area_lane: fn(lane_areas: [String], areas: [String], caps: [Int], snap: String, 
             Setting{name: "JETPACK_MIN_FREE_MB", value: "4000"},
         }
         log: "{state}/jetpack-bootstrap/census-each-{area}"
-        spec: process.cmd([String]{"taskset", "-c", CENSUS_CPUS, self_jet, "{snap}/Jetpack/Bootstrap/Check.jet", "--area", area.copy()}).timeout(time.duration_seconds(1800))
+        spec: process.cmd([String]{self_jet, "{snap}/Jetpack/Bootstrap/Check.jet", "--area", area.copy()}).cpu_affinity(parse_cpus(CENSUS_CPUS)).timeout(time.duration_seconds(1800))
         code: run_spec(spec, self_jet, "{home}/cwd", env, log)
         peak: area_peak(state, area)
         ^lines: [String]{"area {area} FAILED exit {code} (log {log}.out)"}
@@ -2650,7 +2670,7 @@ batch: fn(tools: String, dir: String, jobs: [Job], census_always: Bool) -[Exec, 
     git(dir, [String]{"hook", "run", "--ignore-missing", "post-commit"})
     loop line in landed {
         parts: line.partition(" ")
-        say(log, "COMMITTED {git(dir, [String]{"rev-parse", "--short", parts.head}).output.trim()} {parts.tail}")
+        say(log, "COMMITTED {git(dir, [String]{"rev-parse", "--short", parts.head.copy()}).output.trim()} {parts.tail}")
     }
     say(log, "cleanup: {unstick(dir)}")
     head: git(dir, [String]{"rev-parse", "HEAD"}).output.trim()
@@ -2980,7 +3000,7 @@ generator_of: fn(text: String) -> String {
     ^marked: false
     loop (index, line) in text.lines() {
         if index >= GENERATED_HEADER_LINES { break }
-        if line.lower().contains("begin generated") { skip }
+        if line.to_lower().contains("begin generated") { skip }
         words: line.split(" ").to_list()
         body: header_body(line)
         if index == 0 && body.starts_with("GENERATED FILE") {
@@ -2995,8 +3015,8 @@ generator_of: fn(text: String) -> String {
             skip
         }
         loop at in 1..<words.len() {
-            if words[at].lower() != "by" || words[at - 1].lower() != "generated" { skip }
-            if at >= 2 && words[at - 2].lower() == "are" { skip }
+            if words[at].to_lower() != "by" || words[at - 1].to_lower() != "generated" { skip }
+            if at >= 2 && words[at - 2].to_lower() == "are" { skip }
             ^next: at + 1
             if next < words.len() && words[next].removeprefix("`") == "jet" { next += 1 }
             if next >= words.len() { skip }
@@ -3148,8 +3168,7 @@ prebuild_gate: fn(dir: String, applied: [Applied], work: String, log: String) -[
     ^specs: [ProcessSpec]{}
     loop at in 0..<packages.len() {
         report: "{work}/gate-{at}.tsv"
-        argv: capped(GATE_GIB, [String]{"{seed}/jet", "check", "--keep-going", "--keep-going-report", report, "--threads", "8", "{dir}/{packages[at]}"})
-        ^spec: process.cmd(argv).cwd(cwd).timeout(time.duration_seconds(1200)).output_limit(268435456)
+        ^spec: capped(GATE_GIB, [String]{"{seed}/jet", "check", "--keep-going", "--keep-going-report", report, "--threads", "8", "{dir}/{packages[at]}"}).cwd(cwd).timeout(time.duration_seconds(1200)).output_limit(268435456)
         loop setting in compile_env(identity, dir) { spec = spec.env(setting.name, setting.value) }
         specs.push(spec)
     }
@@ -3193,12 +3212,12 @@ prebuild_gate: fn(dir: String, applied: [Applied], work: String, log: String) -[
     red
 }
 
-// `argv` in its own systemd scope capped at `gib` GiB (no swap), at low
-// priority, with the compiler's 1 GiB stack.
-capped: fn(gib: Int, argv: [String]) -> [String] {
-    ^out: [String]{"systemd-run", "--user", "--scope", "-q", "--expand-environment=no", "-p", "MemoryMax={gib}G", "-p", "MemorySwapMax=0", "nice", "-n", "19", "ionice", "-c3", "prlimit", HEAVY_STACK, "--"}
+// `argv` in a memory scope of its own capped at `gib` GiB (no swap), at nice
+// 19 in the idle I/O class, with the compiler's 1 GiB stack.
+capped: fn(gib: Int, argv: [String]) -> ProcessSpec {
+    ^out: [String]{"nice", "-n", "19", "prlimit", HEAVY_STACK, "--"}
     out.extend(argv.copy())
-    out
+    process.cmd(out).memory_scope(gib * GIB).io_idle()
 }
 
 // A receipt's exit code: 124 on a timeout, 128 + the signal on a signal.
@@ -3520,9 +3539,9 @@ parse_probe_rows: fn(suite: String, text: String, code: Int) -> ProbeRun {
         tier: fields[2].trim()
         if path == "" { skip }
         rows.push(ProbeRow{suite: suite.copy(), path: path, tier: tier, verdict: verdict.copy()})
-        if {
-            verdict == "PASS" -> pass_count += 1
-            verdict == "FAIL" || verdict == "ERROR" || verdict == "TIMEOUT" || verdict == "REFUSED" -> {
+        if verdict == {
+            "PASS" -> pass_count += 1
+            "FAIL" | "ERROR" | "TIMEOUT" | "REFUSED" -> {
                 fail_count += 1
             }
             else -> other_count += 1
@@ -3682,7 +3701,7 @@ batch_s2_probe: fn(dir: String, pre: String, composed: Composed, work: String, s
     tree: "{work}/s2-tree"
     files.remove_all(tree) !! ()
     export_tree(dir, pre, tree, [String]{}) !! {
-        return S2ProbeVerdict{ok: false, reused: false, s2_dir: "", source_identity: "", s1_rows: 0, s2_rows: 0, splits: [String]{err.message}, summary: "s2-probe export failed: {err.message}"}
+        return S2ProbeVerdict{ok: false, reused: false, s2_dir: "", source_identity: "", s1_rows: 0, s2_rows: 0, splits: [String]{err.message.copy()}, summary: "s2-probe export failed: {err.message}"}
     }
     ^changed: composed.all.copy()
     changed.extend(composed.regenerated.copy())
@@ -3698,13 +3717,13 @@ batch_s2_probe: fn(dir: String, pre: String, composed: Composed, work: String, s
         }
     }
     source_identity: compiler_source_identity(tree) !! {
-        return S2ProbeVerdict{ok: false, reused: false, s2_dir: "", source_identity: "", s1_rows: 0, s2_rows: 0, splits: [String]{err.message}, summary: "s2-probe source identity failed: {err.message}"}
+        return S2ProbeVerdict{ok: false, reused: false, s2_dir: "", source_identity: "", s1_rows: 0, s2_rows: 0, splits: [String]{err.message.copy()}, summary: "s2-probe source identity failed: {err.message}"}
     }
     identity: read_identity(seed_dir())
     built: ensure_s2(tree, s1_dir, identity, source_identity, work, log)
     if !built.ok {
         say(log, "s2-probe FAIL: {built.error}")
-        return S2ProbeVerdict{ok: false, reused: false, s2_dir: "", source_identity: source_identity, s1_rows: 0, s2_rows: 0, splits: [String]{built.error.copy()}, summary: built.error}
+        return S2ProbeVerdict{ok: false, reused: false, s2_dir: "", source_identity: source_identity.copy(), s1_rows: 0, s2_rows: 0, splits: [String]{built.error.copy()}, summary: built.error.copy()}
     }
     compare_s1_s2_probe(tree, s1_dir, built.dir, identity, source_identity, built.reused, "{work}/s2-probe", log)
 }
@@ -3738,7 +3757,7 @@ run_lines: fn(lines: [TestLine], picked: [Int], tree: String, jet_dir: String, g
     path: process.env_nonempty("PATH") ?? ""
     ^specs: [ProcessSpec]{}
     loop at in picked {
-        ^spec: process.cmd(capped(gib, [String]{"bash", "-c", lines[at].line.copy()})).cwd(tree).timeout(time.duration_seconds(TEST_SECONDS)).output_limit(268435456)
+        ^spec: capped(gib, [String]{"bash", "-c", lines[at].line.copy()}).cwd(tree).timeout(time.duration_seconds(TEST_SECONDS)).output_limit(268435456)
         spec = spec.env("PATH", "{jet_dir}:{path}").env("JET", "{jet_dir}/jet").env("JET_COMPILER_IDENTITY", identity).env("JET_TOOLCHAIN_ROOT", tree)
         specs.push(spec)
     }
@@ -4702,13 +4721,13 @@ golden_census: fn(repo: String, base: String, sha: String, dir: String, work: St
     // Golden examples run host tools (C compilers, interpreters) that only the
     // dev shell (Tools/Agent/JetEnv.jet) supplies until jet does.
     cpus: process.env_nonempty("SLOT_CPUS") ?? ""
-    ^argv: [String]{"systemd-run", "--user", "--scope", "-q", "--expand-environment=no", "-p", "MemoryMax=24G", "-p", "MemorySwapMax=0", "timeout", "7200", "prlimit", "--core=0", HEAVY_STACK, "--"}
-    if cpus != "" { argv.extend([String]{"taskset", "-c", cpus.copy()}) }
-    argv.extend([String]{"{dir}/jet", "{tree}/Tools/Agent/JetEnv.jet", "{dir}/jet", "test", "Compiler", "--profile", "golden", "-O0", "--cases", selection, "--jobs", "6", "--time-limit", "120s", "--results", results.copy()})
+    argv: [String]{"timeout", "7200", "prlimit", "--core=0", HEAVY_STACK, "--", "{dir}/jet", "{tree}/Tools/Agent/JetEnv.jet", "{dir}/jet", "test", "Compiler", "--profile", "golden", "-O0", "--cases", selection, "--jobs", "6", "--time-limit", "120s", "--results", results.copy()}
+    ^spec: process.cmd(argv).memory_scope(24 * GIB)
+    if cpus != "" { spec = spec.cpu_affinity(parse_cpus(cpus)) }
     ^env: compile_env(identity, tree)
     env.push(Setting{name: "JET_TEST_STATE_DIR", value: "{work}/state"})
     env.push(Setting{name: "TMPDIR", value: "{work}/tmp"})
-    code: run_logged(tree, argv, env, "{work}/goldens")
+    code: run_spec(spec, "timeout", tree, env, "{work}/goldens")
     if !files.is_dir(dir) { return 0 }
     secs: epoch() - start
     counts: results_counts(files.read(results) !! "")
@@ -4738,9 +4757,13 @@ golden_census: fn(repo: String, base: String, sha: String, dir: String, work: St
 
 // `argv` in `dir` with `env` added.
 run_in_env: fn(dir: String, argv: [String], env: [Setting]) -[Exec, Time.Wait]> Ran {
-    ^spec: process.cmd(argv).cwd(dir).output_limit(268435456)
+    run_spec_in_env(process.cmd(argv), argv[0], dir, env)
+}
+
+run_spec_in_env: fn(base: ^^ProcessSpec, program: String, dir: String, env: [Setting]) -[Exec, Time.Wait]> Ran {
+    ^spec: base.cwd(dir).output_limit(268435456)
     loop setting in env { spec = spec.env(setting.name, setting.value) }
-    receipt: spec.run() !! return Ran{code: 127, output: "", errors: "{argv[0]}: {err:Debug}"}
+    receipt: spec.run() !! return Ran{code: 127, output: "", errors: "{program}: {err:Debug}"}
     code: if receipt.signal == .Val(_) { 128 } else { receipt.code }
     Ran{code: code, output: receipt.output.copy(), errors: receipt.errors.copy()}
 }
@@ -4798,7 +4821,7 @@ jetpack_reuse: fn(repo: String, base: String, sha: String) -[Exec, FS, Time.Wait
         }
     }
     loop prev in newest_first(built) {
-        ^args: [String]{"diff", "--quiet", prev.path, sha, "--"}
+        ^args: [String]{"diff", "--quiet", prev.path.copy(), sha, "--"}
         args.extend(JETPACK_INPUTS.copy())
         if git(repo, args).code != 0 { skip }
         // The receipt first: Tools/Agent/Suite.jet keys on the jetpack file, so it never sees a jetpack without its receipt.
@@ -4828,15 +4851,15 @@ jetpack_build: fn(repo: String, base: String, sha: String, tree: String, tmp: St
     start: epoch()
     print("{stamp()} jetpack {short_sha(sha)}: hosted build with {dir}/jet")
     files.create_dir_all(tmp) !! ()
-    ^argv: [String]{"systemd-run", "--user", "--scope", "-q", "--expand-environment=no", "-p", "MemoryMax=16G", "-p", "MemorySwapMax=0", "timeout", "6000", "prlimit", "--core=0", "--"}
+    argv: [String]{"timeout", "6000", "prlimit", "--core=0", "--", "{dir}/jet", "Jetpack/Bootstrap/Check.jet", "--hosted"}
+    ^spec: process.cmd(argv).memory_scope(16 * GIB)
     cpus: process.env_nonempty("SLOT_CPUS") ?? ""
-    if cpus != "" { argv.extend([String]{"taskset", "-c", cpus}) }
-    argv.extend([String]{"{dir}/jet", "Jetpack/Bootstrap/Check.jet", "--hosted"})
+    if cpus != "" { spec = spec.cpu_affinity(parse_cpus(cpus)) }
     ^env: compile_env(read_identity(dir), tree)
     env.push(Setting{name: "JETPACK_WORKER", value: worker.copy()})
     env.push(Setting{name: "JET", value: "{dir}/jet"})
     env.push(Setting{name: "TMPDIR", value: tmp.copy()})
-    built: run_in_env(tree, argv, env)
+    built: run_spec_in_env(spec, "timeout", tree, env)
     files.write("{dir}/jetpack.log", both(built)) !! ()
     bootstrap: "{state_root()}/jetpack-bootstrap"
     ^runs: [Dated]{}
@@ -4951,21 +4974,24 @@ release_train_run: fn() -[Exec, Env, FS, IO, Time, Time.Wait]> Int {
 
 // The batch-log line of a release gate run of `head`.
 train_verdict: fn(code: Int, output: String, head: String, out: String) -> String {
-    if code == 0 {
-        ^version: ""
-        loop line in output.lines() {
-            if line.starts_with("PASS:") {
-                version = line.remove_prefix("PASS:").trim().partition(" ").head.copy()
+    if code == {
+        0 -> {
+            ^version: ""
+            loop line in output.lines() {
+                if line.starts_with("PASS:") {
+                    version = line.remove_prefix("PASS:").trim().partition(" ").head.copy()
+                }
             }
+            return "RELEASE READY {version} from {short_sha(head)}; run the commands in {out}"
         }
-        return "RELEASE READY {version} from {short_sha(head)}; run the commands in {out}"
-    }
-    if code == 1 {
-        ^reasons: [String]{}
-        loop line in output.lines() {
-            if line.starts_with("FAIL: ") { reasons.push(clip(line.remove_prefix("FAIL: "), 200)) }
+        1 -> {
+            ^reasons: [String]{}
+            loop line in output.lines() {
+                if line.starts_with("FAIL: ") { reasons.push(clip(line.remove_prefix("FAIL: "), 200)) }
+            }
+            return "release gate {short_sha(head)}: not released ({reasons.join("; ")})"
         }
-        return "release gate {short_sha(head)}: not released ({reasons.join("; ")})"
+        else -> {}
     }
     "release gate {short_sha(head)}: could not start rc={code} ({clip(output.trim_end().last_lines(1).join(""), 200)})"
 }

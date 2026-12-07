@@ -34,10 +34,22 @@ EnvError: enum {
     NonUnicode,
 
     impl Display {
+        /// The same sentence for every variant; `{error:Debug}` names which.
+        ///
+        /// ```jet
+        /// text: "{EnvError.InvalidName}"
+        /// text // => Invalid environment configuration.
+        /// ```
         display: fn(self) -> String { "Invalid environment configuration." }
     }
 
     impl Debug {
+        /// What was wrong with the variable.
+        ///
+        /// ```jet
+        /// text: "{EnvError.NonUnicode:Debug}"
+        /// text // => environment variable contains non-UTF-8 bytes
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .InvalidName -> "invalid environment variable name"
@@ -49,6 +61,11 @@ EnvError: enum {
 
     // A name or value the environment refuses is refused again.
     impl Transient {
+        /// Always false: the same name or value is refused again.
+        ///
+        /// ```jet
+        /// EnvError.InvalidName.transient() // => false
+        /// ```
         transient: fn(self) -[]> Bool {
             if self == {
                 .InvalidName | .InvalidValue | .NonUnicode -> false
@@ -80,6 +97,11 @@ priv SYS_TARGET_USIZE_MAX: #run { if {
     else -> (U64{1} << (8 * SYS_TARGET_POINTER_BYTES)) - U64{1}
 } }
 
+/// The largest value a pointer-sized unsigned integer holds on the target.
+///
+/// ```jet
+/// usize_max() == U64{0xffffffffffffffff} || usize_max() == U64{0xffffffff} // => true
+/// ```
 usize_max: fn() -> U64 { SYS_TARGET_USIZE_MAX }
 
 #Test("usize maximum follows the selected target pointer layout") {
@@ -94,31 +116,47 @@ usize_max: fn() -> U64 { SYS_TARGET_USIZE_MAX }
 get: fn(var_name: String) -[Env.Read]> String? { decode_host_env(sys_rt.env_value(var_name)) }
 
 #Repeatable("setting a variable to the same value twice leaves the environment as setting it once")
-set: fn(var_name: String, value: String) -[Env.Replace]> {
-    if validate_env_name(var_name) == {
-        .Err(error) -> { panic("core.sys.set: {error:Debug}") }
-        .Ok(_) -> {}
-    }
-    if has_nul(value) { panic("core.sys.set: {EnvError.InvalidValue}") }
-    if sys_rt.env_set(var_name, value) == {
-        .Err(error) -> { panic("core.sys.set: {error:Debug}") }
-        .Ok(_) -> {}
-    }
+set: fn(var_name: String, value: String) -[Env.Replace]> EnvError! {
+    validate_env_name(var_name)!
+    if has_nul(value) { return Err(EnvError.InvalidValue) }
+    sys_rt.env_set(var_name, value)!
 }
 
+#Test("set refuses an invalid name or value as an EnvError and leaves the variable alone") {
+    assert(set("", "value") == .Err(.InvalidName))
+    assert(set("JET_SYS_SET=REFUSED", "value") == .Err(.InvalidName))
+    assert(set("JET_SYS_SET_REFUSED", "a\u{0}b") == .Err(.InvalidValue))
+    assert(get("JET_SYS_SET_REFUSED") == None)
+}
+
+/// Removes the variable `var_name` from the environment.
+///
+/// ```jet
+/// set("JET_DOCTEST_UNSET", "1") !! panic("{err}")
+/// _: unset("JET_DOCTEST_UNSET") !! panic("{err}")
+/// get("JET_DOCTEST_UNSET") == None // => true
+/// ```
 #Repeatable("removing a variable twice leaves the environment as removing it once")
 unset: fn(var_name: String) -[Env.Replace]> Bool EnvError! {
     validate_env_name(var_name)!
     sys_rt.env_remove(var_name)!
 }
 
+/// The names of every environment variable, in key order. A name or value
+/// that is not UTF-8 is `EnvError.NonUnicode`.
+///
+/// ```jet
+/// set("JET_DOCTEST_VARS", "1") !! panic("{err}")
+/// names: vars() !! panic("{err}")
+/// names.contains("JET_DOCTEST_VARS") // => true
+/// ```
 vars: fn() -[Env.Read]> [String] EnvError! { entry_names(__env_snapshot())! }
 
 /// The process environment as a map: every variable whose name and value are
 /// UTF-8 text (one that is not is left out, as `get` reads it as unset).
 ///
 /// ```jet
-/// set("JET_DOCTEST_ENVIRONMENT", "on")
+/// set("JET_DOCTEST_ENVIRONMENT", "on") !! panic("{err}")
 /// environment().get("JET_DOCTEST_ENVIRONMENT") == Val("on") // => true
 /// ```
 environment: fn() -[Env.Read]> [String:String] {
@@ -359,6 +397,12 @@ priv env_key_order: fn(keys: [[U8]]) -> [Int] {
     assert_eq(__env_compose(snapshot, true, [String]{}, [String]{}, [String]{}) !! panic("clear"), [{name: [U8], value: [U8]}]{})
 }
 
+/// The working directory, as an absolute path.
+///
+/// ```jet
+/// here: current_dir() !! panic("{err}")
+/// here.starts_with("/") || is_windows() // => true
+/// ```
 current_dir: fn() -[FS, Env]> String IOError! {
     if sys_rt.current_dir() == {
         .Ok(path) -> Ok(path)
@@ -366,6 +410,11 @@ current_dir: fn() -[FS, Env]> String IOError! {
     }
 }
 
+/// $HOME, else %USERPROFILE%; None when neither is set.
+///
+/// ```jet
+/// home_dir() == get("HOME") || get("HOME") == None // => true
+/// ```
 home_dir: fn() -[Env]> String? {
     home: get("HOME")
     if home != None { return Val(home) }
@@ -377,6 +426,10 @@ home_dir: fn() -[Env]> String? {
 /// `files.join_all`. The home directory is $HOME when it is set, else the
 /// account's home in /etc/passwd (on Windows %USERPROFILE%), as node's
 /// `os.homedir()` and Python's `expanduser` find it. None when there is none.
+///
+/// ```jet
+/// cache_dir() == base_dir("XDG_CACHE_HOME", ".cache") // => true
+/// ```
 cache_dir: fn() -[Env, FS.Read]> String? { base_dir("XDG_CACHE_HOME", ".cache") }
 
 /// The directory for the user's application data, where a program keeps
@@ -385,6 +438,10 @@ cache_dir: fn() -[Env, FS.Read]> String? { base_dir("XDG_CACHE_HOME", ".cache") 
 /// `Library/Application Support` under the home directory; on Windows
 /// %LOCALAPPDATA%, else `AppData/Local` under the home directory. The home
 /// directory is read as `cache_dir` reads its own. None when there is none.
+///
+/// ```jet
+/// !is_linux() || data_dir() == base_dir("XDG_DATA_HOME", ".local/share") // => true
+/// ```
 data_dir: fn() -[Env, FS.Read]> String? { data_dir_on(is_windows(), is_macos()) }
 
 // `data_dir` on Windows (`windows`), on macOS (`macos`), or else on Unix.
@@ -407,9 +464,9 @@ config_dir: fn() -[Env, FS.Read]> String? { base_dir("XDG_CONFIG_HOME", ".config
 /// is no home directory.
 ///
 /// ```jet
-/// set("JET_DOCTEST_BASE_DIR", "/srv/jet")
+/// set("JET_DOCTEST_BASE_DIR", "/srv/jet") !! panic("{err}")
 /// base_dir("JET_DOCTEST_BASE_DIR", ".cache") == Val("/srv/jet") // => true
-/// set("JET_DOCTEST_BASE_EMPTY", "")
+/// set("JET_DOCTEST_BASE_EMPTY", "") !! panic("{err}")
 /// home: get("HOME") ?? account_home() ?? ""
 /// home == "" || base_dir("JET_DOCTEST_BASE_EMPTY", ".cache") == Val(files.join_all([String]{home, ".cache"})) // => true
 /// ```
@@ -436,15 +493,61 @@ priv under_home: fn(under: String) -[Env, FS.Read]> String? {
 priv account_home: fn() -[Env, FS.Read]> String? {
     if family() == "windows" { return get("USERPROFILE") }
     account: if user_by_id(getuid()) == { .Val(user) -> user, .None -> return None, .Err(_) -> return None }
-    Val(account.home)
+    Val(account.home.copy())
 }
 
-name: fn() -[Env]> String { sys_rt.name() }
+/// The operating system's name: "linux", "macos", "windows", "web", "wasm"
+/// or "freestanding", the build target's (`#build.target.os`), so every
+/// build of a program reports the same name.
+///
+/// ```jet
+/// is_linux() == (name() == "linux") // => true
+/// ```
+name: fn() -> String {
+    #if #build.target.os == {
+        .Linux -> { return "linux" }
+        .MacOS -> { return "macos" }
+        .Windows -> { return "windows" }
+        .Web -> { return "web" }
+        .Wasm -> { return "wasm" }
+        .Freestanding -> { return "freestanding" }
+    }
+}
 
-family: fn() -[Env]> String { sys_rt.family() }
+/// The operating system's family: "unix" on Linux and macOS, "windows" on
+/// Windows, and on a target outside both its `name`.
+///
+/// ```jet
+/// is_unix() == (family() == "unix") // => true
+/// ```
+family: fn() -> String {
+    #if #build.target.os == {
+        .Linux -> { return "unix" }
+        .MacOS -> { return "unix" }
+        .Windows -> { return "windows" }
+        .Web -> { return "web" }
+        .Wasm -> { return "wasm" }
+        .Freestanding -> { return "freestanding" }
+    }
+}
 
-arch: fn() -[Env]> String { sys_rt.arch() }
+/// The processor architecture the build targets: the first part of its
+/// triple (`#build.target.triple`), such as "x86_64" or "aarch64".
+///
+/// ```jet
+/// arch() != "" // => true
+/// ```
+arch: fn() -> String {
+    triple: #build.target.triple
+    triple.split("-").first() ?? ""
+}
 
+/// The directory for temporary files: $TMPDIR, else $TEMP, else $TMP, else
+/// `/tmp`.
+///
+/// ```jet
+/// temp_dir() == (get("TMPDIR") ?? get("TEMP") ?? get("TMP") ?? "/tmp") // => true
+/// ```
 temp_dir: fn() -[Env]> String {
     tmp: get("TMPDIR")
     if tmp != None { return tmp }
@@ -455,12 +558,27 @@ temp_dir: fn() -[Env]> String {
     "/tmp"
 }
 
-// The running program's path: the built binary, or under `jet run` the
-// script's absolute path. Launching it runs the program again either way.
+/// The running program's path: the built binary, or under `jet run` the
+/// script's absolute path. Launching it runs the program again either way.
+///
+/// ```jet
+/// executable() != "" // => true
+/// ```
 executable: fn() -[Env]> String { sys_rt.executable() ?? "" }
 
+/// The machine's host name, as `net.gethostname` reads it.
+///
+/// ```jet
+/// hostname() == net.gethostname() // => true
+/// ```
 hostname: fn() -[Env, FS]> String { net.gethostname() }
 
+/// The user's login name: $USER, else $USERNAME, else the host
+/// environment's; empty when none is set.
+///
+/// ```jet
+/// get("USER") == None || Val(username()) == get("USER") // => true
+/// ```
 username: fn() -[Env]> String {
     account: get("USER")
     if account != None { return account }
@@ -471,34 +589,52 @@ username: fn() -[Env]> String {
     host_env("USERNAME") ?? ""
 }
 
+/// The operating system's release: the kernel release on Linux (else
+/// os-release's VERSION_ID), `uname -r` on macOS.
+///
+/// ```jet
+/// !is_linux() || release() != "" // => true
+/// ```
 release: fn() -[Env, FS, Exec, Time.Wait]> String {
     host_platform: name()
-    if host_platform == "linux" {
-        // An unreadable kernel release falls back to os-release below.
-        kernel: files.read("/proc/sys/kernel/osrelease") !! ""
-        trimmed: kernel.trim().copy()
-        if trimmed != "" { return trimmed }
-        config: files.read("/etc/os-release") !! return ""
-        return release_field(config, "VERSION_ID=") ?? ""
+    if host_platform == {
+        "linux" -> {
+            // An unreadable kernel release falls back to os-release below.
+            kernel: files.read("/proc/sys/kernel/osrelease") !! ""
+            trimmed: kernel.trim().copy()
+            if trimmed != "" { return trimmed }
+            config: files.read("/etc/os-release") !! return ""
+            return release_field(config, "VERSION_ID=") ?? ""
+        }
+        "macos" -> return command_fact([String]{"uname", "-r"})
+        else -> {}
     }
-    if host_platform == "macos" { return command_fact([String]{"uname", "-r"}) }
     if family() == "windows" { return host_env("OS") ?? "" }
     ""
 }
 
+/// The operating system's version as people name it: os-release's
+/// PRETTY_NAME on Linux, "macOS 14.5" on macOS, else the release.
+///
+/// ```jet
+/// !is_linux() || version() != "" // => true
+/// ```
 version: fn() -[Env, FS, Exec, Time.Wait]> String {
     host_platform: name()
-    if host_platform == "linux" {
-        // No os-release falls back to the kernel release below.
-        config: files.read("/etc/os-release") !! ""
-        value: release_field(config, "PRETTY_NAME=")
-        if value != None { return value }
-        return release()
-    }
-    if host_platform == "macos" {
-        value: command_fact([String]{"sw_vers", "-productVersion"})
-        if value != "" { return "macOS {value}" }
-        return release()
+    if host_platform == {
+        "linux" -> {
+            // No os-release falls back to the kernel release below.
+            config: files.read("/etc/os-release") !! ""
+            value: release_field(config, "PRETTY_NAME=")
+            if value != None { return value }
+            return release()
+        }
+        "macos" -> {
+            value: command_fact([String]{"sw_vers", "-productVersion"})
+            if value != "" { return "macOS {value}" }
+            return release()
+        }
+        else -> {}
     }
     if family() == "windows" { return host_env("OS") ?? "" }
     ""
@@ -506,6 +642,18 @@ version: fn() -[Env, FS, Exec, Time.Wait]> String {
 
 /// Expands `$VAR`, `${VAR}` and `%VAR%` from the environment; `$$` is a literal `$`.
 /// An unset `$` name expands to nothing, an unset `%VAR%` and any other text stay as written.
+///
+/// ```jet
+/// set("JET_DOCTEST_EXPAND", "world") !! panic("{err}")
+/// plain: expand("hello $JET_DOCTEST_EXPAND")
+/// braced: expand("${{JET_DOCTEST_EXPAND}}!")
+/// percent: expand("%JET_DOCTEST_EXPAND%")
+/// literal: expand("costs $$5, $JET_DOCTEST_UNSET_NAME.")
+/// plain // => hello world
+/// braced // => world!
+/// percent // => world
+/// literal // => costs $5, .
+/// ```
 expand: fn(value: String) -[Env]> String {
     raw: value.bytes()
     ^out: [U8]{}
@@ -561,6 +709,16 @@ expand: fn(value: String) -[Env]> String {
 /// format is `env_text`'s, `$NAME` reads an earlier assignment, else the
 /// environment, and an assignment replaces the environment's value. No file at
 /// `path` leaves the environment as it is, as `[ -f path ] && . path` does.
+///
+/// ```jet
+/// dir: files.mkdtemp("sys-") !! panic("{err}")
+/// files.write("{dir}/.env", "JET_DOCTEST_ENV_FILE=on\n") !! panic("{err}")
+/// found: env_file("{dir}/.env") !! panic("{err}")
+/// absent: env_file("{dir}/missing.env") !! panic("{err}")
+/// files.remove_all(dir).drop("the example's folder is scratch")
+/// found.get("JET_DOCTEST_ENV_FILE") == Val("on") // => true
+/// absent.get("JET_DOCTEST_ENV_FILE") == None // => true
+/// ```
 env_file: fn(path: String) -[Env, FS.Read]> [String:String] IOError! {
     env_vars: environment()
     ^text: ""
@@ -625,7 +783,7 @@ env_text: fn(text: String, env_vars: [String:String], source: String{"env text"}
             ),
         )
     }
-    Ok(scope.assigned)
+    Ok(scope.assigned.copy())
 }
 
 /// An env file line being read: its bytes and the index of the next one.
@@ -1034,10 +1192,25 @@ priv env_blank: fn(byte: U8) -> Bool { byte == (U8{32}) || byte == (U8{9}) || by
 /// ```
 priv env_digit: fn(byte: U8) -> Bool { byte >= (U8{48}) && byte <= (U8{57}) }
 
+/// This process's ID; `getpid` under its everyday name.
+///
+/// ```jet
+/// pid() == getpid() // => true
+/// ```
 pid: fn() -[Env]> Int { getpid() }
 
+/// This process's ID (getpid).
+///
+/// ```jet
+/// getpid() > 0 // => true
+/// ```
 getpid: fn() -[Env]> Int { sys_rt.pid() }
 
+/// How many processors this program may run on, at least 1.
+///
+/// ```jet
+/// cpu_count() >= 1 // => true
+/// ```
 cpu_count: fn() -[Env]> Int {
     count: sys_rt.cpu_count() ?? 1
     if count < 1 { return 1 }
@@ -1054,29 +1227,93 @@ TimingHost: enum {
     Unconfirmed,
 }
 
+/// Whether this host confirms fixed-time instructions; see `TimingHost`.
+///
+/// ```jet
+/// host: timing_host()
+/// host == .Confirmed || host == .Unconfirmed // => true
+/// ```
 timing_host: fn() -[Env]> TimingHost {
     if sys_rt.timing_host() == 1 { TimingHost.Confirmed } else { TimingHost.Unconfirmed }
 }
 
+/// The parent process's ID (getppid).
+///
+/// ```jet
+/// getppid() > 0 // => true
+/// ```
 getppid: fn() -[Env]> Int { posix_identity(sys_rt.getppid()) }
 
+/// This program's real user ID (getuid).
+///
+/// ```jet
+/// ids: user_ids() !! panic("{err}")
+/// getuid() == ids.real // => true
+/// ```
 getuid: fn() -[Env]> Int { posix_identity(sys_rt.getuid()) }
 
+/// This program's effective user ID (geteuid), the one access is checked
+/// against.
+///
+/// ```jet
+/// ids: user_ids() !! panic("{err}")
+/// geteuid() == ids.effective // => true
+/// ```
 geteuid: fn() -[Env]> Int { posix_identity(sys_rt.geteuid()) }
 
+/// This program's real group ID (getgid).
+///
+/// ```jet
+/// ids: group_ids() !! panic("{err}")
+/// getgid() == ids.real // => true
+/// ```
 getgid: fn() -[Env]> Int { posix_identity(sys_rt.getgid()) }
 
+/// This program's effective group ID (getegid).
+///
+/// ```jet
+/// ids: group_ids() !! panic("{err}")
+/// getegid() == ids.effective // => true
+/// ```
 getegid: fn() -[Env]> Int { posix_identity(sys_rt.getegid()) }
 
+/// This program's process group (getpgrp).
+///
+/// ```jet
+/// getpgrp() == (getpgid(0) !! -1) // => true
+/// ```
 getpgrp: fn() -[Env]> Int { posix_identity(sys_rt.getpgrp()) }
 
+/// Sets the file-creation mask to `mask` and gives the previous one.
+///
+/// ```jet
+/// old: #Unsafe("a doc example puts the mask back") { umask(18) }
+/// restored: #Unsafe("a doc example puts the mask back") { umask(old) }
+/// restored // => 18
+/// ```
 #Unsafe("posix umask: the caller owns the process file-creation mask and restores it when other code relies on it")
 umask: fn(mask: Int) -[FS, Env]> Int { sys_rt.umask(mask) ?? 0 }
 
+/// `code` itself: the status a program exits with.
+///
+/// ```jet
+/// exitcode(3) // => 3
+/// ```
 exitcode: fn(code: Int) -> Int { code }
 
+/// Whether exit status `code` reports success, as 0 does.
+///
+/// ```jet
+/// success(0) // => true
+/// success(1) // => false
+/// ```
 success: fn(code: Int) -> Bool { code == 0 }
 
+/// Seconds since the machine booted, from /proc/uptime; 0.0 off Linux.
+///
+/// ```jet
+/// !is_linux() || uptime() > 0.0 // => true
+/// ```
 uptime: fn() -[Time, Env, FS]> Float {
     if name() != "linux" { return 0.0 }
     contents: files.read("/proc/uptime") !! return 0.0
@@ -1086,6 +1323,11 @@ uptime: fn() -[Time, Env, FS]> Float {
     Float.parse(fields[0]) !! panic("core.sys.uptime: /proc/uptime does not start with seconds: {err:Debug}")
 }
 
+/// This program's supplementary group IDs (getgroups).
+///
+/// ```jet
+/// loop gid in getgroups() { assert(gid >= 0) }
+/// ```
 getgroups: fn() -[Env]> [Int] {
     count: sys_rt.groups_count() ?? return [Int]{}
     if count < 0 || count > 2147483647 { return [Int]{} }
@@ -1096,6 +1338,11 @@ getgroups: fn() -[Env]> [Int] {
     out
 }
 
+/// The 1, 5 and 15 minute load averages; zeros where the host keeps none.
+///
+/// ```jet
+/// loadavg().len() // => 3
+/// ```
 loadavg: fn() -[Env]> [Float] {
     row: sys_rt.loadavg()
     if !row.available || row.count < 0 { return [Float]{0.0, 0.0, 0.0} }
@@ -1106,6 +1353,12 @@ loadavg: fn() -[Env]> [Float] {
     out
 }
 
+/// CPU seconds in user code and in the kernel, the same for the children
+/// waited for, then seconds elapsed since an arbitrary start (times).
+///
+/// ```jet
+/// times().len() // => 5
+/// ```
 times: fn() -[Env]> [Float] {
     row: sys_rt.times()
     if !row.available { return [Float]{0.0, 0.0, 0.0, 0.0, 0.0} }
@@ -1149,32 +1402,59 @@ priv SYS_LIMIT_AS: 9
 
 /// This program's CPU-time limit; None is unlimited. The kernel counts whole
 /// seconds, so a fractional Duration rounds up when set.
+///
+/// ```jet
+/// cpu_time_limit() == .Ok(_) // => true
+/// ```
 cpu_time_limit: fn() -[Env]> {soft: Duration?, hard: Duration?} IOError! {
     row: limit_read(SYS_LIMIT_CPU, "cpu_time_limit")!
     Ok({soft: limit_duration(row.soft), hard: limit_duration(row.hard)})
 }
 
 /// This program's address-space limit in bytes; None is unlimited.
+///
+/// ```jet
+/// memory_limit() == .Ok(_) // => true
+/// ```
 memory_limit: fn() -[Env]> {soft: Int?, hard: Int?} IOError! {
     limit_read(SYS_LIMIT_AS, "memory_limit")!
 }
 
 /// This program's open-file limit; None is unlimited.
+///
+/// ```jet
+/// limit: open_file_limit() !! panic("{err}")
+/// limit.soft != Val(0) // => true
+/// ```
 open_file_limit: fn() -[Env]> {soft: Int?, hard: Int?} IOError! {
     limit_read(SYS_LIMIT_NOFILE, "open_file_limit")!
 }
 
 /// This program's core-file size limit in bytes; None is unlimited.
+///
+/// ```jet
+/// core_file_limit() == .Ok(_) // => true
+/// ```
 core_file_limit: fn() -[Env]> {soft: Int?, hard: Int?} IOError! {
     limit_read(SYS_LIMIT_CORE, "core_file_limit")!
 }
 
 /// This program's stack size limit in bytes; None is unlimited.
+///
+/// ```jet
+/// limit: stack_limit() !! panic("{err}")
+/// limit.soft != Val(0) // => true
+/// ```
 stack_limit: fn() -[Env]> {soft: Int?, hard: Int?} IOError! {
     limit_read(SYS_LIMIT_STACK, "stack_limit")!
 }
 
 /// Set this program's CPU-time limit; children inherit it. None is unlimited.
+///
+/// ```jet
+/// limit: cpu_time_limit() !! panic("{err}")
+/// set_cpu_time_limit(limit.soft, limit.hard) !! panic("{err}")
+/// ```
 set_cpu_time_limit: fn(soft: Duration?, hard: Duration?) -[Env, Exec]> IOError! {
     low: limit_seconds(soft, "set_cpu_time_limit")!
     high: limit_seconds(hard, "set_cpu_time_limit")!
@@ -1182,28 +1462,55 @@ set_cpu_time_limit: fn(soft: Duration?, hard: Duration?) -[Env, Exec]> IOError! 
 }
 
 /// Set this program's address-space limit in bytes; children inherit it.
+///
+/// ```jet
+/// limit: memory_limit() !! panic("{err}")
+/// set_memory_limit(limit.soft, limit.hard) !! panic("{err}")
+/// set_memory_limit(Val(-1), None) == .Err(.InvalidInput(_)) // => true
+/// ```
 set_memory_limit: fn(soft: Int?, hard: Int?) -[Env, Exec]> IOError! {
     limit_write(SYS_LIMIT_AS, soft, hard, "set_memory_limit")!
 }
 
 /// Set this program's open-file limit; children inherit it.
+///
+/// ```jet
+/// limit: open_file_limit() !! panic("{err}")
+/// set_open_file_limit(limit.soft, limit.hard) !! panic("{err}")
+/// ```
 set_open_file_limit: fn(soft: Int?, hard: Int?) -[Env, Exec]> IOError! {
     limit_write(SYS_LIMIT_NOFILE, soft, hard, "set_open_file_limit")!
 }
 
 /// Set this program's core-file size limit in bytes; `(0, hard)` turns off
 /// core dumps for this program and the children it starts afterwards.
+///
+/// ```jet
+/// limit: core_file_limit() !! panic("{err}")
+/// set_core_file_limit(limit.soft, limit.hard) !! panic("{err}")
+/// ```
 set_core_file_limit: fn(soft: Int?, hard: Int?) -[Env, Exec]> IOError! {
     limit_write(SYS_LIMIT_CORE, soft, hard, "set_core_file_limit")!
 }
 
 /// Set this program's stack size limit in bytes; children inherit it.
+///
+/// ```jet
+/// limit: stack_limit() !! panic("{err}")
+/// set_stack_limit(limit.soft, limit.hard) !! panic("{err}")
+/// ```
 set_stack_limit: fn(soft: Int?, hard: Int?) -[Env, Exec]> IOError! {
     limit_write(SYS_LIMIT_STACK, soft, hard, "set_stack_limit")!
 }
 
 /// CPU time and peak memory of this program, or the sum over every child it
 /// has waited for.
+///
+/// ```jet
+/// mine: usage() !! panic("{err}")
+/// waited: usage(.Children) !! panic("{err}")
+/// mine.peak_memory > 0 && waited.peak_memory >= 0 // => true
+/// ```
 usage: fn(of: UsageOf{.Program}) -[Env]> ResourceUsage IOError! {
     who: if of == {
         .Program -> 0
@@ -1225,6 +1532,10 @@ usage: fn(of: UsageOf{.Program}) -[Env]> ResourceUsage IOError! {
 /// it this is an `IOError`. The lock lasts until the program ends: there is
 /// no unlock, since munlockall would also unlock a Secret's pages. A
 /// Secret's pages are locked already, so this is for latency, not secrets.
+///
+/// ```jet
+/// lock_memory().drop("past the locked-memory limit an unprivileged program is refused")
+/// ```
 lock_memory: fn(future: Bool{false}) -[Env]> IOError! {
     // MCL_CURRENT 1 | MCL_ONFAULT 4, plus MCL_FUTURE 2.
     flags: if future { 7 } else { 5 }
@@ -1248,6 +1559,11 @@ Scheduling: enum {
 
 /// The scheduling of process `pid`, this program when 0. A process under
 /// SCHED_DEADLINE has no `Scheduling` and reads as `IOError.Unsupported`.
+///
+/// ```jet
+/// scheduling() == .Ok(_) // => true
+/// scheduling(4194305) == .Err(.NotFound(_)) // => true
+/// ```
 scheduling: fn(target_pid: Int{0}) -[Env]> Scheduling IOError! {
     row: sys_rt.sched_get(target_pid)
     if !row.available { return Err(unsupported("scheduling")) }
@@ -1274,6 +1590,13 @@ scheduling: fn(target_pid: Int{0}) -[Env]> Scheduling IOError! {
 /// time and raising priority need CAP_SYS_NICE or an RLIMIT_RTPRIO allowance,
 /// else `IOError.PermissionDenied`. A real-time process that never waits can
 /// starve the rest of the machine.
+///
+/// ```jet
+/// policy: scheduling() !! panic("{err}")
+/// #Unsafe("a doc example puts its own scheduling back") { set_scheduling(policy) !! panic("{err}") }
+/// refused: #Unsafe("a doc example's priority is refused before the kernel") { set_scheduling(Scheduling.Fifo{priority: 0}) == .Err(.InvalidInput(_)) }
+/// refused // => true
+/// ```
 #Unsafe("posix set_scheduling: the caller owns the CPU share of the process it changes")
 set_scheduling: fn(policy: Scheduling, target_pid: Int{0}) -[Env, Exec]> IOError! {
     // SCHED_OTHER 0, SCHED_FIFO 1, SCHED_RR 2, SCHED_BATCH 3, SCHED_IDLE 5.
@@ -1305,6 +1628,11 @@ set_scheduling: fn(policy: Scheduling, target_pid: Int{0}) -[Env, Exec]> IOError
 /// The time slice a `RoundRobin` process `pid` (this program when 0) runs
 /// before the next one of its priority. Linux reports the slice for every
 /// policy; it is zero for `Fifo`, which has no slice.
+///
+/// ```jet
+/// slice: round_robin_interval() !! panic("{err}")
+/// slice.ns >= 0 // => true
+/// ```
 round_robin_interval: fn(target_pid: Int{0}) -[Env]> Duration IOError! {
     row: sys_rt.sched_rr_interval(target_pid)
     if !row.available { return Err(unsupported("round_robin_interval")) }
@@ -1316,6 +1644,12 @@ round_robin_interval: fn(target_pid: Int{0}) -[Env]> Duration IOError! {
 /// system time of all its threads together, as `usage` splits it for this
 /// program. No such process (or a pid that names a thread rather than a
 /// process) is `IOError.NotFound`.
+///
+/// ```jet
+/// spent: cpu_time() !! panic("{err}")
+/// spent.ns > 0 // => true
+/// cpu_time(-1) == .Err(.InvalidInput(_)) // => true
+/// ```
 cpu_time: fn(target_pid: Int{0}) -[Env]> Duration IOError! {
     if target_pid < 0 {
         return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val("cpu_time"), os_code: None, cause: Val("pid {target_pid} is negative")}))
@@ -1337,6 +1671,11 @@ cpu_time: fn(target_pid: Int{0}) -[Env]> Duration IOError! {
 /// number of ticks (10 ms on most Linux hosts). Only Linux has the
 /// process table this reads; elsewhere it is `IOError.Unsupported`. No such
 /// process is `IOError.NotFound`; a negative pid is `IOError.InvalidInput`.
+///
+/// ```jet
+/// tree_cpu_time(-1) == .Err(.InvalidInput(_)) // => true
+/// !is_linux() || tree_cpu_time() == .Ok(_) // => true
+/// ```
 tree_cpu_time: fn(target_pid: Int{0}) -[Env, FS.Read]> Duration IOError! {
     if target_pid < 0 {
         return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val("tree_cpu_time"), os_code: None, cause: Val("pid {target_pid} is negative")}))
@@ -1406,6 +1745,11 @@ priv tree_stat_ticks: fn(stat: String) -> Int? {
 /// jumps in every process; `core.time.instant` and stopwatches do not, since
 /// they read the monotonic clock. Setting needs CAP_SYS_TIME, otherwise it is
 /// `IOError.PermissionDenied`. A time before 1970 is `IOError.InvalidInput`.
+///
+/// ```jet
+/// refused: #Unsafe("a doc example's time is refused before it reaches the clock") { set_wall_clock(core.time.from_unix_seconds(-1)) == .Err(.InvalidInput(_)) }
+/// refused // => true
+/// ```
 #Unsafe("posix set_wall_clock: the caller owns the machine's wall clock, which every process reads")
 set_wall_clock: fn(time: DateTime) -[Env]> IOError! {
     ns: time.to_unix_ns() !! -1
@@ -1501,23 +1845,45 @@ priv limit_seconds: fn(value: Duration?, operation: String) -> Int? IOError! {
 // hard) get their own IOError kinds; the rest keep the errno text.
 priv limit_error: fn(kind: IOOperation, operation: String, errno: Int) -> IOError {
     context: IOContext{operation: kind, resource: Val(operation.copy()), os_code: Val(errno), cause: Val(sys_rt.errno_text(errno))}
-    if errno == 1 { return IOError.PermissionDenied(context) }
-    if errno == 22 { return IOError.InvalidInput(context) }
+    if errno == {
+        1 -> return IOError.PermissionDenied(context)
+        22 -> return IOError.InvalidInput(context)
+        else -> {}
+    }
     IOError.Other(context)
 }
 
+/// The process group of process `target_pid`, this program's when 0.
+///
+/// ```jet
+/// group: getpgid(0) !! panic("{err}")
+/// group == getpgrp() // => true
+/// getpgid(4194305) == .Err(_) // => true
+/// ```
 getpgid: fn(target_pid: Int) -[Env]> Int IOError! {
     #Unsafe("posix getpgid: inspect a process group") {
         return call_value(sys_rt.getpgid(target_pid), "getpgid", .Resolve, None)!
     }
 }
 
+/// The session of process `target_pid`, this program's when 0.
+///
+/// ```jet
+/// session: getsid(0) !! panic("{err}")
+/// session > 0 // => true
+/// ```
 getsid: fn(target_pid: Int) -[Env]> Int IOError! {
     #Unsafe("posix getsid: inspect a process session") {
         return call_value(sys_rt.getsid(target_pid), "getsid", .Resolve, None)!
     }
 }
 
+/// This program's nice value, -20 (served first) to 19, when `which` is 0.
+///
+/// ```jet
+/// nice: #Unsafe("a doc example reads its own priority") { getpriority(0) !! panic("{err}") }
+/// nice >= -20 && nice <= 19 // => true
+/// ```
 #Unsafe("posix getpriority: the caller vouches that `which` names this process or one it controls")
 getpriority: fn(which: Int) -[Env]> Int IOError! {
     row: sys_rt.getpriority(which)
@@ -1526,24 +1892,36 @@ getpriority: fn(which: Int) -[Env]> Int IOError! {
     Ok(row.value)
 }
 
+/// Sets the nice value of `which` (this program when 0) to `priority`.
+///
+/// ```jet
+/// #Unsafe("a doc example puts its own priority back") {
+///     nice: getpriority(0) !! panic("{err}")
+///     setpriority(0, nice) !! panic("{err}")
+/// }
+/// ```
 #Unsafe("posix setpriority: the caller owns the scheduling priority of the process it changes")
 setpriority: fn(which: Int, priority: Int) -[Env]> IOError! {
     call_unit(sys_rt.setpriority(which, priority), "setpriority", .Write, None)!
 }
 
-#Unsafe("posix utime: the caller owns the file whose timestamps it rewrites")
-utime: fn(path: String, atime: Int, mtime: Int) -[FS, Env]> IOError! {
-    if is_unix() && has_nul(path) {
-        return Err(syscall_input(.Write, Val(path), "path contains NUL"))
-    }
-    call_unit(sys_rt.utime(path, atime, mtime), "utime", .Write, Val(path))!
-}
-
+/// Flushes every filesystem's cached writes to disk (sync).
+///
+/// ```jet
+/// sync()
+/// ```
 sync: fn() -[FS, Env]> { sys_rt.sync() }
 
 #Unsafe("posix stop: the caller accepts that the process ends here after the shared cleanup boundary")
 stop: fn(code: Int) -[Env, Exec]> { process_api.exit(code) }
 
+/// Changes the working directory to `path`.
+///
+/// ```jet
+/// here: current_dir() !! panic("{err}")
+/// set_current_dir(here) !! panic("{err}")
+/// set_current_dir("/jet-doc/missing") == .Err(_) // => true
+/// ```
 set_current_dir: fn(path: String) -[FS, Env]> IOError! {
     if sys_rt.set_current_dir(path) == {
         .Ok(_) -> { Ok() }
@@ -1551,6 +1929,17 @@ set_current_dir: fn(path: String) -[FS, Env]> IOError! {
     }
 }
 
+/// A new pipe as raw descriptor numbers, its read end then its write end;
+/// `open_pipe` gives owned `Fd`s instead.
+///
+/// ```jet
+/// fds: #Unsafe("a doc example closes both ends") { pipe() !! panic("{err}") }
+/// #Unsafe("a doc example closes both ends") {
+///     close_fd(fds[0])
+///     close_fd(fds[1])
+/// }
+/// fds[0] != fds[1] // => true
+/// ```
 #Unsafe("posix pipe: the caller owns both returned descriptors and closes each exactly once")
 pipe: fn() -[FS, Env]> [Int] IOError! {
     row: sys_rt.pipe()
@@ -1558,6 +1947,15 @@ pipe: fn() -[FS, Env]> [Int] IOError! {
     Ok([Int]{row.read_fd, row.write_fd})
 }
 
+/// Closes the raw descriptor `fd`.
+///
+/// ```jet
+/// fds: #Unsafe("a doc example closes both ends") { pipe() !! panic("{err}") }
+/// #Unsafe("a doc example closes both ends") {
+///     close_fd(fds[1])
+///     close_fd(fds[0])
+/// }
+/// ```
 #Unsafe("posix close_fd: the caller owns `fd` and nothing uses it after this call")
 close_fd: fn(fd: Int) -[FS, Env]> { sys_rt.close_fd(fd) }
 
@@ -1572,61 +1970,132 @@ Fd: struct {
     priv token: Int,
 
     impl Close {
+        /// Closes the descriptor; dropping the Fd does the same.
+        ///
+        /// ```jet
+        /// pipe: open_pipe() !! panic("{err}")
+        /// spare: pipe[0].duplicate() !! panic("{err}")
+        /// spare.close()
+        /// ```
         close: fn(^^self) { sys_rt.fd_close(self.token) }
     }
 
-    // At most `max` bytes, 1 B to 16 MiB, from byte `offset` of the file
-    // (fewer at its end; none past it). Both bounds are in the types, so a
-    // runtime value comes through `Int(lo..hi).from_int(n)?` first.
+    /// At most `max` bytes, 1 B to 16 MiB, from byte `offset` of the file
+    /// (fewer at its end; none past it). Both bounds are in the types, so a
+    /// runtime value comes through `Int(lo..hi).from_int(n)?` first.
+    ///
+    /// ```jet
+    /// ^memory: shared_memory(16) !! panic("{err}")
+    /// memory.write(0, "hello".bytes()) !! panic("{err}")
+    /// fd: memory.descriptor() !! panic("{err}")
+    /// got: fd.read_at(1, 4) !! panic("{err}")
+    /// (String.from_bytes(got) !! "") // => ello
+    /// ```
     read_at: fn(self, offset: Int(0..9223372036854775807), max: Int(1..16777216)) -[Env]> [U8] IOError! {
         sys_rt.fd_read_at(self.token, offset, max)!
     }
 
-    // The size in bytes of the file behind the descriptor.
+    /// The size in bytes of the file behind the descriptor.
+    ///
+    /// ```jet
+    /// memory: shared_memory(64) !! panic("{err}")
+    /// fd: memory.descriptor() !! panic("{err}")
+    /// (fd.size() !! -1) // => 64
+    /// ```
     size: fn(self) -[Env]> Int IOError! { sys_rt.fd_size(self.token)! }
 
-    // A second descriptor for the same open file, owned on its own.
+    /// A second descriptor for the same open file, owned on its own.
+    ///
+    /// ```jet
+    /// pipe: open_pipe() !! panic("{err}")
+    /// writer: pipe[1].duplicate() !! panic("{err}")
+    /// _: writer.write("hi".bytes(), -1) !! panic("{err}")
+    /// got: pipe[0].read(16, 1000000000) !! panic("{err}")
+    /// (String.from_bytes(got) !! "") // => hi
+    /// ```
     duplicate: fn(self) -[Env]> Fd IOError! { Ok(Fd{token: sys_rt.fd_duplicate(self.token)!}) }
 
-    // The foreground process group of the terminal the descriptor is open
-    // on. A descriptor that is no terminal fails (ENOTTY).
+    /// The foreground process group of the terminal the descriptor is open
+    /// on. A descriptor that is no terminal fails (ENOTTY).
+    ///
+    /// ```jet
+    /// pipe: open_pipe() !! panic("{err}")
+    /// pipe[0].process_group() == .Err(_) // => true
+    /// ```
     process_group: fn(self) -[Env]> Int IOError! { sys_rt.fd_process_group(self.token)! }
 
-    // Makes `group`, a process group of this terminal's session, the
-    // terminal's foreground group (job control: a shell hands it the
-    // terminal, then takes it back).
+    /// Makes `group`, a process group of this terminal's session, the
+    /// terminal's foreground group (job control: a shell hands it the
+    /// terminal, then takes it back). A descriptor that is no terminal fails.
+    ///
+    /// ```jet
+    /// pipe: open_pipe() !! panic("{err}")
+    /// pipe[0].set_process_group(1) == .Err(_) // => true
+    /// ```
     set_process_group: fn(self, gid: Int(1..2147483647)) -[Env]> IOError! {
         sys_rt.fd_set_process_group(self.token, gid)!
     }
 
-    // At most `max` bytes, 1 B to 16 MiB, read from a pipe or socket once
-    // it has some, waiting at most `timeout_ns` nanoseconds (negative: no
-    // limit). Empty means the writer closed its end; a wait that runs out
-    // fails with `.TimedOut`.
+    /// At most `max` bytes, 1 B to 16 MiB, read from a pipe or socket once
+    /// it has some, waiting at most `timeout_ns` nanoseconds (negative: no
+    /// limit). Empty means the writer closed its end; a wait that runs out
+    /// fails with `.TimedOut`.
+    ///
+    /// ```jet
+    /// pipe: open_pipe() !! panic("{err}")
+    /// _: pipe[1].write("ping".bytes(), -1) !! panic("{err}")
+    /// got: pipe[0].read(16, 1000000000) !! panic("{err}")
+    /// idle: pipe[0].read(16, 1000000) == .Err(_)
+    /// (String.from_bytes(got) !! "") // => ping
+    /// idle // => true
+    /// ```
     read: fn(self, max: Int(1..16777216), timeout_ns: Int) -[Env]> [U8] IOError! {
         sys_rt.fd_read(self.token, max, timeout_ns)!
     }
 
-    // Writes the first of `bytes`, at most 4096, once a pipe or socket has
-    // room, waiting at most `timeout_ns` nanoseconds (negative: no limit),
-    // and gives how many it wrote; a loop over the rest writes them all. A
-    // wait that runs out fails with `.TimedOut`, a closed reader with
-    // `.Closed`.
+    /// Writes the first of `bytes`, at most 4096, once a pipe or socket has
+    /// room, waiting at most `timeout_ns` nanoseconds (negative: no limit),
+    /// and gives how many it wrote; a loop over the rest writes them all. A
+    /// wait that runs out fails with `.TimedOut`, a closed reader with
+    /// `.Closed`.
+    ///
+    /// ```jet
+    /// pipe: open_pipe() !! panic("{err}")
+    /// sent: pipe[1].write("ping".bytes(), -1) !! panic("{err}")
+    /// sent // => 4
+    /// ```
     write: fn(self, bytes: [U8], timeout_ns: Int) -[Env]> Int IOError! {
         sys_rt.fd_write(self.token, bytes, timeout_ns)!
     }
 }
 
-// A new pipe: its read end, then its write end. Both block, so either can
-// go to another process; `Fd.read` and `Fd.write` wait with a timeout.
+/// A new pipe: its read end, then its write end. Both block, so either can
+/// go to another process; `Fd.read` and `Fd.write` wait with a timeout.
+///
+/// ```jet
+/// pipe: open_pipe() !! panic("{err}")
+/// _: pipe[1].write("hi".bytes(), -1) !! panic("{err}")
+/// got: pipe[0].read(16, 1000000000) !! panic("{err}")
+/// (String.from_bytes(got) !! "") // => hi
+/// ```
 open_pipe: fn() -[Env]> [Fd] IOError! {
     packed: sys_rt.fd_pipe()!
     Ok([Fd]{Fd{token: packed_word(packed, 0)}, Fd{token: packed_word(packed, 1)}})
 }
 
-// A new connected pair of Unix stream sockets (socketpair): each end reads
-// what the other writes. Both block, so either can go to another process;
-// `Fd.read` and `Fd.write` wait with a timeout.
+/// A new connected pair of Unix stream sockets (socketpair): each end reads
+/// what the other writes. Both block, so either can go to another process;
+/// `Fd.read` and `Fd.write` wait with a timeout.
+///
+/// ```jet
+/// pair: open_socket_pair() !! panic("{err}")
+/// _: pair[0].write("ping".bytes(), -1) !! panic("{err}")
+/// _: pair[1].write("pong".bytes(), -1) !! panic("{err}")
+/// there: pair[1].read(16, 1000000000) !! panic("{err}")
+/// back: pair[0].read(16, 1000000000) !! panic("{err}")
+/// (String.from_bytes(there) !! "") // => ping
+/// (String.from_bytes(back) !! "") // => pong
+/// ```
 open_socket_pair: fn() -[Env]> [Fd] IOError! {
     packed: sys_rt.fd_socket_pair()!
     Ok([Fd]{Fd{token: packed_word(packed, 0)}, Fd{token: packed_word(packed, 1)}})
@@ -1643,10 +2112,15 @@ PseudoTerminal: struct {
     path: String,
 }
 
-// A new pseudoterminal, unlocked and with its secondary already open
-// (posix_openpt, unlockpt, then opening the secondary), so no other process
-// can claim it first. Neither end becomes this process's controlling
-// terminal.
+/// A new pseudoterminal, unlocked and with its secondary already open
+/// (posix_openpt, unlockpt, then opening the secondary), so no other process
+/// can claim it first. Neither end becomes this process's controlling
+/// terminal.
+///
+/// ```jet
+/// pty: open_pseudoterminal() !! panic("{err}")
+/// pty.path.starts_with("/dev/pts/") // => true
+/// ```
 open_pseudoterminal: fn() -[Env]> PseudoTerminal IOError! {
     packed: sys_rt.fd_pseudoterminal()!
     Ok(PseudoTerminal{primary: Fd{token: packed_word(packed, 0)}, secondary: Fd{token: packed_word(packed, 1)}, path: "/dev/pts/{packed_word(packed, 2)}"})
@@ -1669,12 +2143,34 @@ SharedMemory: struct {
     priv size: Int,
 
     impl Close {
+        /// Unmaps the memory and closes its descriptor; dropping it does the
+        /// same.
+        ///
+        /// ```jet
+        /// memory: shared_memory(64) !! panic("{err}")
+        /// memory.close()
+        /// ```
         close: fn(^^self) { sys_rt.fd_close(self.token) }
     }
 
+    /// The size in bytes, fixed when it was made.
+    ///
+    /// ```jet
+    /// memory: shared_memory(64) !! panic("{err}")
+    /// memory.len() // => 64
+    /// ```
     len: fn(self) -> Int { self.size }
 
-    // Copies `bytes` in at byte `offset`.
+    /// Copies `bytes` in at byte `offset`.
+    ///
+    /// ```jet
+    /// ^memory: shared_memory(16) !! panic("{err}")
+    /// memory.write(2, "hi".bytes()) !! panic("{err}")
+    /// got: memory.read(0, 4) !! panic("{err}")
+    /// past_end: memory.write(15, "hi".bytes()) == .Err(_)
+    /// got == [U8]{0, 0, 104, 105} // => true
+    /// past_end // => true
+    /// ```
     write: fn(^self, offset: Int(0..1073741824), bytes: [U8]) -[Env]> IOError! {
         count: Int(0..1073741824).from_int(bytes.len()) !! return Err(syscall_input(.Write, None, "shared memory write is out of bounds"))
         if !shared_range_valid(self, offset, count) {
@@ -1683,7 +2179,14 @@ SharedMemory: struct {
         sys_rt.shared_write(self.token, offset, bytes)!
     }
 
-    // `count` bytes from byte `offset`.
+    /// `count` bytes from byte `offset`.
+    ///
+    /// ```jet
+    /// memory: shared_memory(8) !! panic("{err}")
+    /// got: memory.read(0, 8) !! panic("{err}")
+    /// got.len() // => 8
+    /// memory.read(4, 8) == .Err(_) // => true
+    /// ```
     read: fn(self, offset: Int(0..1073741824), count: Int(0..1073741824)) -[Env]> [U8] IOError! {
         if !shared_range_valid(self, offset, count) {
             return Err(syscall_input(.Read, None, "shared memory read is out of bounds"))
@@ -1691,13 +2194,21 @@ SharedMemory: struct {
         sys_rt.shared_read(self.token, offset, count)!
     }
 
-    // Copies the rectangle at (`x`, `y`), `width` by `height` pixels, of an
-    // RGBA image `stride` bytes per row into the same rectangle of the image
-    // of that stride starting at byte `offset`, as `format`, whose fourth
-    // byte is padding set to 255. Only the rectangle's rows are touched and
-    // the conversion happens in place, so presenting a frame allocates
-    // nothing and costs only its damage. An image side is at most 16384
-    // pixels, so its stride is at most 65536 bytes.
+    /// Copies the rectangle at (`x`, `y`), `width` by `height` pixels, of an
+    /// RGBA image `stride` bytes per row into the same rectangle of the image
+    /// of that stride starting at byte `offset`, as `format`, whose fourth
+    /// byte is padding set to 255. Only the rectangle's rows are touched and
+    /// the conversion happens in place, so presenting a frame allocates
+    /// nothing and costs only its damage. An image side is at most 16384
+    /// pixels, so its stride is at most 65536 bytes.
+    ///
+    /// ```jet
+    /// ^memory: shared_memory(8) !! panic("{err}")
+    /// rgba: [U8]{1, 2, 3, 4, 5, 6, 7, 8}
+    /// memory.write_pixels(0, rgba, 8, 0, 0, 2, 1, .XBGR8888) !! panic("{err}")
+    /// got: memory.read(0, 8) !! panic("{err}")
+    /// got == [U8]{1, 2, 3, 255, 5, 6, 7, 255} // => true
+    /// ```
     write_pixels: fn(^self, offset: Int(0..1073741824), rgba: [U8], stride: Int(4..65536), x: Int(0..16384), y: Int(0..16384), width: Int(0..16384), height: Int(0..16384), format: PixelFormat) -[Env]> IOError! {
         row: Int{stride}
         if row %% 4 != 0 {
@@ -1718,8 +2229,15 @@ SharedMemory: struct {
         sys_rt.shared_write_pixels(self.token, offset, rgba, row, x, y, width, height, order)!
     }
 
-    // Stores `count` little-endian copies of the 32-bit `value` from byte
-    // `offset`: a solid run of pixels.
+    /// Stores `count` little-endian copies of the 32-bit `value` from byte
+    /// `offset`: a solid run of pixels.
+    ///
+    /// ```jet
+    /// ^memory: shared_memory(8) !! panic("{err}")
+    /// memory.fill_u32(0, 2, 0x01020304) !! panic("{err}")
+    /// got: memory.read(0, 8) !! panic("{err}")
+    /// got == [U8]{4, 3, 2, 1, 4, 3, 2, 1} // => true
+    /// ```
     fill_u32: fn(^self, offset: Int(0..1073741824), count: Int(0..268435456), value: Int(0..4294967295)) -[Env]> IOError! {
         bytes: Int(0..1073741824).from_int(wrapping(count * 4)) !! return Err(syscall_input(.Write, None, "shared memory fill is out of bounds"))
         if !shared_range_valid(self, offset, bytes) {
@@ -1728,13 +2246,20 @@ SharedMemory: struct {
         sys_rt.shared_fill(self.token, offset, count, value)!
     }
 
-    // The signed 64-bit word at byte `offset`, read atomically. A word
-    // offset is a multiple of 8. Word loads, stores and exchanges are
-    // sequentially consistent across every process mapping this memory:
-    // whatever a process wrote before a `store` is visible to a process
-    // whose `load` reads the stored value. Plain `read` and `write` give no
-    // such ordering, so a byte region handed between processes is guarded
-    // by a word.
+    /// The signed 64-bit word at byte `offset`, read atomically. A word
+    /// offset is a multiple of 8. Word loads, stores and exchanges are
+    /// sequentially consistent across every process mapping this memory:
+    /// whatever a process wrote before a `store` is visible to a process
+    /// whose `load` reads the stored value. Plain `read` and `write` give no
+    /// such ordering, so a byte region handed between processes is guarded
+    /// by a word.
+    ///
+    /// ```jet
+    /// ^memory: shared_memory(16) !! panic("{err}")
+    /// memory.store(8, 42) !! panic("{err}")
+    /// (memory.load(8) !! -1) // => 42
+    /// memory.load(4) == .Err(_) // => true
+    /// ```
     load: fn(self, offset: Int(0..1073741816)) -[Env]> Int IOError! {
         if !shared_word_valid(self, offset) {
             return Err(syscall_input(.Read, None, "a shared word is 8 aligned bytes inside the memory"))
@@ -1742,7 +2267,13 @@ SharedMemory: struct {
         sys_rt.shared_load(self.token, offset)!
     }
 
-    // Stores `value` atomically into the word at byte `offset`.
+    /// Stores `value` atomically into the word at byte `offset`.
+    ///
+    /// ```jet
+    /// ^memory: shared_memory(8) !! panic("{err}")
+    /// memory.store(0, -7) !! panic("{err}")
+    /// (memory.load(0) !! 0) // => -7
+    /// ```
     store: fn(^self, offset: Int(0..1073741816), value: Int) -[Env]> IOError! {
         if !shared_word_valid(self, offset) {
             return Err(syscall_input(.Write, None, "a shared word is 8 aligned bytes inside the memory"))
@@ -1753,8 +2284,17 @@ SharedMemory: struct {
         sys_rt.shared_store(self.token, offset, value)!
     }
 
-    // Atomically replaces the word at byte `offset` with `replacement` if it
-    // holds `expected`; whether it did.
+    /// Atomically replaces the word at byte `offset` with `replacement` if it
+    /// holds `expected`; whether it did.
+    ///
+    /// ```jet
+    /// ^memory: shared_memory(8) !! panic("{err}")
+    /// swapped: memory.compare_exchange(0, 0, 7) !! panic("{err}")
+    /// stale: memory.compare_exchange(0, 0, 9) !! panic("{err}")
+    /// swapped // => true
+    /// stale // => false
+    /// (memory.load(0) !! -1) // => 7
+    /// ```
     compare_exchange: fn(^self, offset: Int(0..1073741816), expected: Int, replacement: Int) -[Env]> Bool IOError! {
         if !shared_word_valid(self, offset) {
             return Err(syscall_input(.Write, None, "a shared word is 8 aligned bytes inside the memory"))
@@ -1766,7 +2306,15 @@ SharedMemory: struct {
         Ok(swapped == 1)
     }
 
-    // A new descriptor for this memory, to pass to another process.
+    /// A new descriptor for this memory, to pass to another process.
+    ///
+    /// ```jet
+    /// ^memory: shared_memory(8) !! panic("{err}")
+    /// memory.write(0, "jet".bytes()) !! panic("{err}")
+    /// fd: memory.descriptor() !! panic("{err}")
+    /// got: fd.read_at(0, 3) !! panic("{err}")
+    /// (String.from_bytes(got) !! "") // => jet
+    /// ```
     descriptor: fn(self) -[Env]> Fd IOError! { Ok(Fd{token: sys_rt.fd_duplicate(self.token)!}) }
 }
 
@@ -1774,7 +2322,14 @@ priv FD_READ_MAX: 16777216
 
 priv SHARED_MEMORY_MAX: 1073741824
 
-// `size` zeroed bytes of shared memory, 1 B to 1 GiB.
+/// `size` zeroed bytes of shared memory, 1 B to 1 GiB.
+///
+/// ```jet
+/// memory: shared_memory(4096) !! panic("{err}")
+/// zeroed: memory.read(0, 4) !! panic("{err}")
+/// memory.len() // => 4096
+/// zeroed == [U8]{0, 0, 0, 0} // => true
+/// ```
 shared_memory: fn(size: Int(1..1073741824)) -[Env]> SharedMemory IOError! {
     Ok(SharedMemory{token: sys_rt.shared_create(size)!, size: size})
 }
@@ -1818,13 +2373,33 @@ PixelFormat: enum {
     XBGR8888,
 }
 
+/// Runs `handler` once when the program exits.
+///
+/// ```jet
+/// #Unsafe("the exit callback has no captured state") { atexit(fn() {}) }
+/// ```
 atexit: fn(handler: fn()) -[Env]> { sys_rt.atexit(handler) }
 
-// Every registered handler runs, in registration order, once per SIGINT the
-// process receives, each under its own stop boundary on the runtime's signal
-// dispatcher thread (ProcessSignal.jet jet_rt_native_interrupt).
+/// Every registered handler runs, in registration order, once per SIGINT the
+/// process receives, each under its own stop boundary on the runtime's signal
+/// dispatcher thread (ProcessSignal.jet jet_rt_native_interrupt).
+///
+/// ```jet
+/// on_interrupt(fn() {})
+/// ```
 on_interrupt: fn(handler: fn()) -[Env]> { sys_rt.on_interrupt(handler) }
 
+/// Makes the named pipe `path` with permission bits `mode`.
+///
+/// ```jet
+/// dir: files.mkdtemp("sys-") !! panic("{err}")
+/// again: #Unsafe("a doc example owns its temporary folder") {
+///     mkfifo("{dir}/fifo", 384) !! panic("{err}")
+///     mkfifo("{dir}/fifo", 384) == .Err(_)
+/// }
+/// files.remove_all(dir).drop("the example's folder is scratch")
+/// again // => true
+/// ```
 #Unsafe("posix mkfifo: the caller owns `path` and removes the named pipe it creates")
 mkfifo: fn(path: String, mode: Int) -[FS, Env]> IOError! {
     if is_unix() && has_nul(path) {
@@ -1845,6 +2420,11 @@ DeviceKind: enum {
 /// bits `mode` (0o0..0o7777, before the umask). Only a privileged process
 /// may make a device file; others get an `IOError`. A FIFO is
 /// `mkfifo`, a regular file `files.create`.
+///
+/// ```jet
+/// refused: #Unsafe("a doc example's mode is refused before the kernel") { mknod("jet-doc-null", 4096, .Character, 1, 3) == .Err(.InvalidInput(_)) }
+/// refused // => true
+/// ```
 #Unsafe("posix mknod: the caller owns `path` and grants every process that may open it access to the device it names")
 mknod: fn(path: String, mode: Int, kind: DeviceKind, major: Int, minor: Int) -[FS, Env]> IOError! {
     if has_nul(path) { return Err(syscall_input(.Resolve, Val(path), "path contains NUL")) }
@@ -1879,6 +2459,13 @@ wait: fn() -[Env, Time.Wait]> Int IOError! {
     Ok(row.status)
 }
 
+/// Waits for child `target_pid`, with `options` as waitpid takes them (1 is
+/// WNOHANG), and gives its raw wait status.
+///
+/// ```jet
+/// none: #Unsafe("a doc example names no child of its own") { waitpid(4194305, 1) == .Err(_) }
+/// none // => true
+/// ```
 #Unsafe("posix waitpid: the caller owns the child process it reaps")
 waitpid: fn(target_pid: Int, options: Int) -[Env, Time.Wait]> Int IOError! {
     row: sys_rt.waitpid(target_pid, options)
@@ -1886,9 +2473,21 @@ waitpid: fn(target_pid: Int, options: Int) -[Env, Time.Wait]> Int IOError! {
     Ok(row.status)
 }
 
+/// Sets this program's user IDs to `uid` (setuid).
+///
+/// ```jet
+/// ids: user_ids() !! panic("{err}")
+/// #Unsafe("a doc example keeps its own user ID") { setuid(ids.real) !! panic("{err}") }
+/// ```
 #Unsafe("posix setuid: the caller drops or changes process credentials deliberately")
 setuid: fn(uid: Int) -[Env]> IOError! { call_unit(sys_rt.setuid(uid), "setuid", .Write, None)! }
 
+/// Sets this program's group IDs to `gid` (setgid).
+///
+/// ```jet
+/// ids: group_ids() !! panic("{err}")
+/// #Unsafe("a doc example keeps its own group ID") { setgid(ids.real) !! panic("{err}") }
+/// ```
 #Unsafe("posix setgid: the caller drops or changes process credentials deliberately")
 setgid: fn(gid: Int) -[Env]> IOError! { call_unit(sys_rt.setgid(gid), "setgid", .Write, None)! }
 
@@ -1902,9 +2501,19 @@ Ids: struct {
 }
 
 /// This program's real, effective and saved user IDs (getresuid).
+///
+/// ```jet
+/// ids: user_ids() !! panic("{err}")
+/// ids.real == getuid() && ids.effective == geteuid() // => true
+/// ```
 user_ids: fn() -[Env]> Ids IOError! { ids_of(0, "user_ids")! }
 
 /// This program's real, effective and saved group IDs (getresgid).
+///
+/// ```jet
+/// ids: group_ids() !! panic("{err}")
+/// ids.real == getgid() && ids.effective == getegid() // => true
+/// ```
 group_ids: fn() -[Env]> Ids IOError! { ids_of(1, "group_ids")! }
 
 /// Set this program's real, effective and saved user IDs together
@@ -1913,6 +2522,13 @@ group_ids: fn() -[Env]> Ids IOError! { ids_of(1, "group_ids")! }
 /// IDs, else `IOError.PermissionDenied`; an ID outside 0..4294967294 is
 /// `IOError.InvalidInput`. `seteuid(id)` is `set_user_ids(effective: id)`, and
 /// `setreuid` names the saved ID that it sets implicitly.
+///
+/// ```jet
+/// ids: user_ids() !! panic("{err}")
+/// #Unsafe("a doc example keeps its own user IDs") { set_user_ids(effective: Val(ids.effective)) !! panic("{err}") }
+/// refused: #Unsafe("a doc example's ID is refused before the kernel") { set_user_ids(real: Val(-1)) == .Err(.InvalidInput(_)) }
+/// refused // => true
+/// ```
 #Unsafe("posix set_user_ids: the caller drops or changes process credentials deliberately")
 set_user_ids: fn(real: Int?{None}, effective: Int?{None}, saved: Int?{None}) -[Env]> IOError! {
     set_ids(0, real, effective, saved, "set_user_ids")!
@@ -1921,6 +2537,13 @@ set_user_ids: fn(real: Int?{None}, effective: Int?{None}, saved: Int?{None}) -[E
 /// Set this program's real, effective and saved group IDs together
 /// (setresgid), as `set_user_ids` does with CAP_SETGID. Supplementary groups
 /// stay as they are; `initgroups` sets them.
+///
+/// ```jet
+/// ids: group_ids() !! panic("{err}")
+/// #Unsafe("a doc example keeps its own group IDs") { set_group_ids(effective: Val(ids.effective)) !! panic("{err}") }
+/// refused: #Unsafe("a doc example's ID is refused before the kernel") { set_group_ids(real: Val(-1)) == .Err(.InvalidInput(_)) }
+/// refused // => true
+/// ```
 #Unsafe("posix set_group_ids: the caller drops or changes process credentials deliberately")
 set_group_ids: fn(real: Int?{None}, effective: Int?{None}, saved: Int?{None}) -[Env]> IOError! {
     set_ids(1, real, effective, saved, "set_group_ids")!
@@ -1948,6 +2571,11 @@ Group: struct {
 /// as musl does, and asks no other directory service (NSS, LDAP, macOS
 /// Directory Services). A line that is not UTF-8, lacks a field, or has an ID
 /// outside 0..4294967294 is skipped.
+///
+/// ```jet
+/// accounts: users() !! panic("{err}")
+/// accounts.len() > 0 // => true
+/// ```
 users: fn() -[FS.Read]> [User] IOError! {
     ^out: [User]{}
     loop line in database_lines(files.read_bytes("/etc/passwd")!) {
@@ -1957,6 +2585,13 @@ users: fn() -[FS.Read]> [User] IOError! {
 }
 
 /// The first account in /etc/passwd named `name`, as `users` reads it.
+///
+/// ```jet
+/// root: user("root") !! panic("{err}")
+/// missing: user("jet-doc-no-such-user") !! panic("{err}")
+/// (root ?? panic("no root account")).uid // => 0
+/// missing == None // => true
+/// ```
 user: fn(user_name: String) -[FS.Read]> User? IOError! {
     loop line in database_lines(files.read_bytes("/etc/passwd")!) {
         entry: passwd_entry(line) ?? skip
@@ -1966,6 +2601,11 @@ user: fn(user_name: String) -[FS.Read]> User? IOError! {
 }
 
 /// The first account in /etc/passwd with user ID `uid`, as `users` reads it.
+///
+/// ```jet
+/// root: user_by_id(0) !! panic("{err}")
+/// (root ?? panic("no root account")).name // => root
+/// ```
 user_by_id: fn(uid: Int) -[FS.Read]> User? IOError! {
     loop line in database_lines(files.read_bytes("/etc/passwd")!) {
         entry: passwd_entry(line) ?? skip
@@ -1975,6 +2615,11 @@ user_by_id: fn(uid: Int) -[FS.Read]> User? IOError! {
 }
 
 /// Every group in /etc/group, in file order, skipping lines as `users` does.
+///
+/// ```jet
+/// all: groups() !! panic("{err}")
+/// all.len() > 0 // => true
+/// ```
 groups: fn() -[FS.Read]> [Group] IOError! {
     ^out: [Group]{}
     loop line in database_lines(files.read_bytes("/etc/group")!) {
@@ -1984,6 +2629,13 @@ groups: fn() -[FS.Read]> [Group] IOError! {
 }
 
 /// The first group in /etc/group named `name`, as `groups` reads it.
+///
+/// ```jet
+/// root: group("root") !! panic("{err}")
+/// missing: group("jet-doc-no-such-group") !! panic("{err}")
+/// (root ?? panic("no root group")).gid // => 0
+/// missing == None // => true
+/// ```
 group: fn(group_name: String) -[FS.Read]> Group? IOError! {
     loop line in database_lines(files.read_bytes("/etc/group")!) {
         entry: group_entry(line) ?? skip
@@ -1993,6 +2645,11 @@ group: fn(group_name: String) -[FS.Read]> Group? IOError! {
 }
 
 /// The first group in /etc/group with group ID `gid`, as `groups` reads it.
+///
+/// ```jet
+/// root: group_by_id(0) !! panic("{err}")
+/// (root ?? panic("no root group")).name // => root
+/// ```
 group_by_id: fn(gid: Int) -[FS.Read]> Group? IOError! {
     loop line in database_lines(files.read_bytes("/etc/group")!) {
         entry: group_entry(line) ?? skip
@@ -2064,12 +2721,12 @@ priv id_rows: module {
             return None
         }
         Val(User{
-            name: name_field.head,
+            name: name_field.head.copy(),
             uid: database_id(uid.head) ?? return None,
             gid: database_id(gid.head) ?? return None,
-            gecos: gecos.head,
-            home: home.head,
-            shell: home.tail,
+            gecos: gecos.head.copy(),
+            home: home.head.copy(),
+            shell: home.tail.copy(),
         })
     }
 
@@ -2086,7 +2743,7 @@ priv id_rows: module {
                 if member != "" { members.push(member) }
             }
         }
-        Val(Group{name: name_field.head, gid: database_id(gid.head) ?? return None, members: members})
+        Val(Group{name: name_field.head.copy(), gid: database_id(gid.head) ?? return None, members: members})
     }
 
     // Decimal digits only, at most 4294967294.
@@ -2123,11 +2780,26 @@ priv id_rows: module {
 #Unsafe("posix setpgrp: the caller owns the process group topology it changes")
 setpgrp: fn() -[Env]> IOError! { call_unit(sys_rt.setpgrp(), "setpgrp", .Write, None)! }
 
+/// Moves process `target_pid` (this program when 0) into process group
+/// `pgid`.
+///
+/// ```jet
+/// refused: #Unsafe("a doc example's group is refused by the kernel") { setpgid(0, -1) == .Err(_) }
+/// refused // => true
+/// ```
 #Unsafe("posix setpgid: the caller owns the process group topology it changes")
 setpgid: fn(target_pid: Int, pgid: Int) -[Env]> IOError! {
     call_unit(sys_rt.setpgid(target_pid, pgid), "setpgid", .Write, None)!
 }
 
+/// Sends signal `signal` to process `target_pid`; signal 0 only checks that
+/// it may.
+///
+/// ```jet
+/// #Unsafe("a doc example sends itself only the probe signal") { kill(getpid(), 0) !! panic("{err}") }
+/// gone: #Unsafe("a doc example's pid names no process") { kill(4194305, 0) == .Err(_) }
+/// gone // => true
+/// ```
 #Unsafe("posix kill: the caller owns or is entitled to signal the target process")
 kill: fn(target_pid: Int, signal: Int) -[Env]> IOError! {
     call_unit(sys_rt.kill(target_pid, signal), "kill", .Write, None)!
@@ -2136,11 +2808,23 @@ kill: fn(target_pid: Int, signal: Int) -[Env]> IOError! {
 /// Restores signal `number`'s default action (SIG_DFL), so the signal raised
 /// next takes it: a supervisor re-raising its child's signal on itself. Any
 /// signal number, the fault signals too.
+///
+/// ```jet
+/// refused: #Unsafe("SIGKILL's action never changes") { reset_signal(9) == .Err(_) }
+/// refused // => true
+/// ```
 #Unsafe("posix signal reset: the caller owns the process signal disposition it resets")
 reset_signal: fn(number: Int) -[Env]> IOError! {
     call_unit(sys_rt.reset_signal(number), "reset_signal", .Write, None)!
 }
 
+/// Sets the supplementary groups to the ones /etc/group lists `user_name`
+/// in, plus `gid`.
+///
+/// ```jet
+/// refused: #Unsafe("a doc example's name is refused before the kernel") { initgroups("ro\u{0}ot", 0) == .Err(_) }
+/// refused // => true
+/// ```
 #Unsafe("posix initgroups: the caller changes supplementary groups deliberately")
 initgroups: fn(user_name: String, gid: Int) -[Env]> IOError! {
     if is_unix() && has_nul(user_name) {
@@ -2149,35 +2833,82 @@ initgroups: fn(user_name: String, gid: Int) -[Env]> IOError! {
     call_unit(sys_rt.initgroups(user_name, gid), "initgroups", .Write, None)!
 }
 
-platform: fn() -[Env]> String { "{name()}-{arch()}" }
+/// The operating system and architecture, as `linux-x86_64`.
+///
+/// ```jet
+/// expected: "{name()}-{arch()}"
+/// platform() == expected // => true
+/// ```
+platform: fn() -> String { "{name()}-{arch()}" }
 
-is_windows: fn() -[Env]> Bool { family() == "windows" }
+/// Whether the host is Windows.
+///
+/// ```jet
+/// is_windows() == (family() == "windows") // => true
+/// ```
+is_windows: fn() -> Bool { family() == "windows" }
 
-is_unix: fn() -[Env]> Bool { family() == "unix" }
+/// Whether the host is a Unix: Linux or macOS.
+///
+/// ```jet
+/// is_unix() == (family() == "unix") // => true
+/// ```
+is_unix: fn() -> Bool { family() == "unix" }
 
-is_linux: fn() -[Env]> Bool {
-    platform_name: ascii_lower(name())
-    platform_name == "linux"
-}
+/// Whether the host is Linux.
+///
+/// ```jet
+/// is_linux() == (name() == "linux") // => true
+/// ```
+is_linux: fn() -> Bool { name() == "linux" }
 
-is_macos: fn() -[Env]> Bool {
-    platform_name: ascii_lower(name())
-    platform_name == "macos" || platform_name == "darwin" || platform_name == "osx"
-}
+/// Whether the host is macOS.
+///
+/// ```jet
+/// !is_macos() || is_unix() // => true
+/// ```
+is_macos: fn() -> Bool { name() == "macos" }
 
+/// The system's name, release, version and architecture on one line, as
+/// `uname -srvm` prints them.
+///
+/// ```jet
+/// uname().starts_with(name()) // => true
+/// ```
 uname: fn() -[Env, FS, Exec, Time.Wait]> String {
     "{name()} {release()} {version()} {arch()}"
 }
 
+/// The operating system's name, as `name` gives it.
+///
+/// ```jet
+/// sysname() == name() // => true
+/// ```
 sysname: fn() -[Env]> String { name() }
 
+/// The processor architecture, as `arch` gives it.
+///
+/// ```jet
+/// machine() == arch() // => true
+/// ```
 machine: fn() -[Env]> String { arch() }
 
+/// The separator between the paths in a PATH-style list: `;` on Windows,
+/// else `:`.
+///
+/// ```jet
+/// is_windows() || pathsep() == ":" // => true
+/// ```
 pathsep: fn() -[Env]> String {
     if is_windows() { return ";" }
     ":"
 }
 
+/// The line ending text files use: CR LF on Windows, else LF.
+///
+/// ```jet
+/// is_windows() || linesep().len() == 1 // => true
+/// ```
 linesep: fn() -[Env]> String {
     if is_windows() { return "\r\n" }
     "\n"
@@ -2199,15 +2930,6 @@ priv slice_ascii: fn(raw: [U8], start: Int, end: Int) -> String {
         out.push(raw[i])
         i += 1
     }
-}
-
-priv ascii_lower: fn(text: String) -> String {
-    ^out: [U8]{}
-    loop byte in text.bytes() {
-        n: byte
-        if n >= 65 && n <= 90 { out.push(U8{n + 32}) } else { out.push(byte) }
-    }
-    String.from_bytes(out) !! text.copy()
 }
 
 // A platform with no POSIX identity syscall keeps the public zero fact.
@@ -2299,8 +3021,8 @@ priv posix_identity: fn(value: Int?) -> Int { value.copy() ?? 0 }
 #Test("env_file applies a file over the environment and reads a missing one as the environment") {
     dir: files.mkdtemp("jet-env-file") !! panic("no temp dir")
     files.write("{dir}/env", "export JET_ENV_FILE_A=\"$JET_ENV_FILE_HOME/a\"\nJET_ENV_FILE_B=$JET_ENV_FILE_A/b\nJET_ENV_FILE_KEPT=${{JET_ENV_FILE_KEPT:-file}}\nJET_ENV_FILE_HOME=/file\n") !! panic("cannot write the env file")
-    set("JET_ENV_FILE_HOME", "/h")
-    set("JET_ENV_FILE_KEPT", "env")
+    set("JET_ENV_FILE_HOME", "/h")!
+    set("JET_ENV_FILE_KEPT", "env")!
     found: env_file("{dir}/env") !! panic("the env file did not read: {err:Debug}")
     assert_eq(found.get("JET_ENV_FILE_A"), Val("/h/a"))
     assert_eq(found.get("JET_ENV_FILE_B"), Val("/h/a/b"))
@@ -2315,7 +3037,7 @@ priv posix_identity: fn(value: Int?) -> Int { value.copy() ?? 0 }
 }
 
 #Test("environment holds the process's variables") {
-    set("JET_ENVIRONMENT_PROBE", "value")
+    set("JET_ENVIRONMENT_PROBE", "value")!
     assert_eq(environment().get("JET_ENVIRONMENT_PROBE"), Val("value"))
     assert(unset("JET_ENVIRONMENT_PROBE") !! false)
     assert(environment().get("JET_ENVIRONMENT_PROBE") == None)
@@ -2474,8 +3196,6 @@ priv has_nul: fn(value: String) -> Bool {
         nice: getpriority(0) !! panic("getpriority: {err:Debug}")
         setpriority(0, nice) !! panic("setpriority: {err:Debug}")
         assert_eq(getpriority(0) !! -100, nice)
-        utime("{dir}/file", 1000000000, 1000000000) !! panic("utime: {err:Debug}")
-        assert_eq(unit_failure(utime("{dir}/missing", 0, 0)), "{syscall_error(.Write, Val("{dir}/missing"), 2)}")
         fds: pipe() !! panic("pipe: {err:Debug}")
         assert(fds[0] >= 0 && fds[1] >= 0 && fds[0] != fds[1])
         close_fd(fds[0])
@@ -2568,22 +3288,22 @@ priv __decode_tree: fn(prefix: String, file: String, allow: [String], names: [{e
         process.push({name: var_name, value: value})
     }
     values: config_entries(prefix, dotenv, allow, process) !! return Err(err)
-    ^tree: ConfigTree.Object([{key: String, value: ConfigTree}]{})
+    ^tree: Dyn.Object([{key: String, value: Dyn}]{})
     ^origins: [{name: String, path: String}]{}
     loop entry in values {
-        ^segments: entry.segments
+        ^segments: entry.segments.copy()
         loop rename in names {
-            full_match: ascii_lower(entry.name) == ascii_lower(rename.env_name)
-            suffix_match: ascii_lower(slice_ascii(entry.name.bytes(), prefix.bytes().len(), entry.name.bytes().len())) == ascii_lower(rename.env_name)
+            full_match: entry.name.to_ascii_lower() == rename.env_name.to_ascii_lower()
+            suffix_match: slice_ascii(entry.name.bytes(), prefix.bytes().len(), entry.name.bytes().len()).to_ascii_lower() == rename.env_name.to_ascii_lower()
             if full_match || suffix_match {
                 segments = [String]{rename.key.copy()}
                 break
             }
         }
-        origins.push({name: entry.name, path: segments.join(".")})
+        origins.push({name: entry.name.copy(), path: segments.join(".")})
         tree = config_insert(tree, segments, 0, entry.value)
     }
-    Ok({tree: config_tree(tree), origins: origins})
+    Ok({tree: tree, origins: origins})
 }
 
 // Frames each decode failure with its variable: the one that supplied the
@@ -2595,21 +3315,21 @@ priv __decode_errors: fn(errors: [FieldError], origins: [{name: String, path: St
     loop error in errors {
         ^variable: String?{None}
         loop entry in origins {
-            if ascii_lower(entry.path) == ascii_lower(error.path) {
+            if entry.path.to_ascii_lower() == error.path.to_ascii_lower() {
                 variable = Val(entry.name.copy())
                 break
             }
         }
         if variable == None { variable = decode_variable(error.path, prefix, names) }
         ^hidden: decode_secret(error.path)
-        if variable == .Val(name) {
-            raw: name.bytes()
-            own: if ascii_lower(name).starts_with(ascii_lower(prefix)) { slice_ascii(raw, prefix.bytes().len(), raw.len()) } else { name }
+        if variable == .Val(name_value) {
+            raw: name_value.bytes()
+            own: if name_value.to_ascii_lower().starts_with(prefix.to_ascii_lower()) { slice_ascii(raw, prefix.bytes().len(), raw.len()) } else { name_value }
             if decode_secret(own) { hidden = true }
         }
         reason: if hidden { "secret value rejected" } else { error.reason.copy() }
         message: if variable == {
-            .Val(name) -> "Jet.EnvDecodeFailed: env var {name} -> {error.path}: {reason}"
+            .Val(name_value) -> "Jet.EnvDecodeFailed: env var {name_value} -> {error.path}: {reason}"
             .None -> "Jet.EnvDecodeFailed: config field {error.path}: {reason}"
         }
         framed.push(FieldError{path: error.path.copy(), reason: message})
@@ -2619,7 +3339,7 @@ priv __decode_errors: fn(errors: [FieldError], origins: [{name: String, path: St
 
 // Whether a field path or variable name contains a secret word, in any case.
 priv decode_secret: fn(text: String) -> Bool {
-    folded: ascii_lower(text)
+    folded: text.to_ascii_lower()
     folded.contains("secret") || folded.contains("password") || folded.contains("token") || folded.contains("key")
 }
 
@@ -2634,15 +3354,15 @@ priv decode_variable: fn(path: String, prefix: String, names: [{env_name: String
     segments: path.split(".").to_list()
     if segments.len() == 1 {
         loop rename in names {
-            if ascii_lower(rename.key) == ascii_lower(path) {
-                if prefix.len() > 0 && ascii_lower(rename.env_name).starts_with(ascii_lower(prefix)) {
+            if rename.key.to_ascii_lower() == path.to_ascii_lower() {
+                if prefix.len() > 0 && rename.env_name.to_ascii_lower().starts_with(prefix.to_ascii_lower()) {
                     return Val(rename.env_name.copy())
                 }
                 return Val("{prefix}{rename.env_name}")
             }
         }
     }
-    Val("{prefix}{ascii_upper(segments.join("__"))}")
+    Val("{prefix}{segments.join("__").to_ascii_upper()}")
 }
 
 priv config_error: fn(reason: String) -> [FieldError] {
@@ -2661,36 +3381,21 @@ priv ConfigValue: struct {
     value: String,
 }
 
-priv ConfigTree: enum {
-    Text(String),
-    Object([{key: String, value: ConfigTree}]),
-}
-
-priv ascii_upper: fn(value: String) -> String {
-    ^out: [U8]{}
-    loop byte in value.bytes() {
-        if byte >= (U8{97}) && byte <= (U8{122}) { out.push(U8{Int{byte} - 32}) } else {
-            out.push(byte)
-        }
-    }
-    String.from_bytes(out) !! panic("ASCII fold preserves UTF-8")
-}
-
 priv config_allowed: fn(var_name: String, allow: [String]) -> Bool {
     if var_name.len() == 0 { return false }
     loop byte in var_name.bytes() {
         if byte == (U8{61}) || byte == (U8{0}) { return false }
     }
     if allow.len() == 0 { return true }
-    folded: ascii_lower(var_name)
+    folded: var_name.to_ascii_lower()
     loop candidate in allow {
-        if ascii_lower(candidate) == folded { return true }
+        if candidate.to_ascii_lower() == folded { return true }
     }
     false
 }
 
 priv config_put: fn(values: ^[ConfigValue], var_name: String, value: String) {
-    folded: ascii_upper(var_name)
+    folded: var_name.to_ascii_upper()
     loop index in 0..<values.len() {
         if values[index].folded == folded {
             values[index] = ConfigValue{folded: folded, name: var_name.copy(), value: value.copy()}
@@ -2745,10 +3450,10 @@ priv config_entries: fn(prefix: String, dotenv: String?, allow: [String], proces
                     line = slice_ascii(bytes, 7, bytes.len())
                 }
                 equal: config_find(line.bytes(), "=".bytes()) ?? return Err(config_error("Jet.EnvDecodeFailed: invalid .env line {line_index}"))
-                name: slice_ascii(line.bytes(), 0, equal).trim().copy()
-                if config_allowed(name, allow) {
+                name_value: slice_ascii(line.bytes(), 0, equal).trim().copy()
+                if config_allowed(name_value, allow) {
                     value: config_dotenv_value(slice_ascii(line.bytes(), equal + 1, line.bytes().len()))
-                    config_put(^values, name, value)
+                    config_put(^values, name_value, value)
                 }
             }
             start = end + 1
@@ -2770,7 +3475,7 @@ priv config_entries: fn(prefix: String, dotenv: String?, allow: [String], proces
     prefix_bytes: prefix.bytes()
     loop entry in values {
         name_bytes: entry.name.bytes()
-        if name_bytes.len() >= prefix_bytes.len() && ascii_lower(slice_ascii(name_bytes, 0, prefix_bytes.len())) == ascii_lower(prefix) {
+        if name_bytes.len() >= prefix_bytes.len() && slice_ascii(name_bytes, 0, prefix_bytes.len()).to_ascii_lower() == prefix.to_ascii_lower() {
             rest: slice_ascii(name_bytes, prefix_bytes.len(), name_bytes.len())
             ^segments: [String]{}
             bytes: rest.bytes()
@@ -2781,57 +3486,44 @@ priv config_entries: fn(prefix: String, dotenv: String?, allow: [String], proces
                     .Val(relative) -> start + relative
                     .None -> bytes.len()
                 }
-                if end > start { segments.push(ascii_lower(slice_ascii(bytes, start, end))) }
+                if end > start { segments.push(slice_ascii(bytes, start, end).to_ascii_lower()) }
                 start = end + 2
             }
             if segments.len() > 0 {
-                out.push(ConfigEntry{name: entry.name, value: entry.value, segments: segments})
+                out.push(ConfigEntry{name: entry.name.copy(), value: entry.value.copy(), segments: segments})
             }
         }
     }
     Ok(out)
 }
 
-priv config_insert: fn(tree: ^^ConfigTree, segments: [String], at: Int, value: String) -> ConfigTree {
-    owned: tree.move()
-    if owned.move() == {
-        .Object(pairs) -> {
-            ^out: pairs.move()
-            segment: segments[at]
-            loop index in 0..<out.len() {
-                matches: ascii_lower(out[index].key) == ascii_lower(segment)
-                if matches && at + 1 == segments.len() {
-                    pair: out.remove(index, .Slot) ?? panic("checked config entry")
-                    out.insert(index, {key: pair.key.move(), value: ConfigTree.Text(value.copy())})
-                    return ConfigTree.Object(out)
-                }
-                if matches && out[index].value == .Object(_) {
-                    pair: out.remove(index, .Slot) ?? panic("checked config entry")
-                    child: config_insert(pair.value.move(), segments, at + 1, value)
-                    out.insert(index, {key: pair.key.move(), value: child})
-                    return ConfigTree.Object(out)
-                }
-            }
-            child: if at + 1 == segments.len() { ConfigTree.Text(value.copy()) } else { config_insert(ConfigTree.Object([{key: String, value: ConfigTree}]{}), segments, at + 1, value) }
-            out.push({key: segment.copy(), value: child})
-            ConfigTree.Object(out)
-        }
-        .Text(text) -> ConfigTree.Text(text)
+// `tree` with `value` as text at the path `segments[at..]`, each key matched
+// ASCII-case-insensitively: a later value replaces an earlier one in its
+// place, and a path that is new is added after its siblings. A node that
+// holds no object starts one.
+priv config_insert: fn(tree: ^^Dyn, segments: [String], at: Int, value: String) -> Dyn {
+    ^out: if tree.move() == {
+        .Object(pairs) -> pairs.move()
+        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> [{key: String, value: Dyn}]{}
     }
-}
-
-priv config_tree: fn(tree: ^^ConfigTree) -> Dyn {
-    owned: tree.move()
-    if owned.move() == {
-        .Text(text) -> Dyn.Text(text)
-        .Object(pairs) -> {
-            ^encoded: [{key: String, value: Dyn}]{}
-            loop pair in pairs.move() {
-                encoded.push({key: pair.key, value: config_tree(pair.value.move())})
-            }
-            Dyn.Object(encoded)
+    segment: segments[at]
+    loop index in 0..<out.len() {
+        matches: out[index].key.to_ascii_lower() == segment.to_ascii_lower()
+        if matches && at + 1 == segments.len() {
+            pair: out.remove(index, .Slot) ?? panic("checked config entry")
+            out.insert(index, {key: pair.key.move(), value: Dyn.Text(value.copy())})
+            return Dyn.Object(out)
+        }
+        if matches && out[index].value == .Object(_) {
+            pair: out.remove(index, .Slot) ?? panic("checked config entry")
+            child: config_insert(pair.value.move(), segments, at + 1, value)
+            out.insert(index, {key: pair.key.move(), value: child})
+            return Dyn.Object(out)
         }
     }
+    child: if at + 1 == segments.len() { Dyn.Text(value.copy()) } else { config_insert(Dyn.Object([{key: String, value: Dyn}]{}), segments, at + 1, value) }
+    out.push({key: segment.copy(), value: child})
+    Dyn.Object(out)
 }
 
 #Test("Dotenv overlay preserves folded order, process precedence, empty values and nested names") {
@@ -2870,41 +3562,29 @@ priv config_tree: fn(tree: ^^ConfigTree) -> Dyn {
 }
 
 #Test("Dotenv tree replacement preserves sibling order and nested values") {
-    ^tree: ConfigTree.Object([{key: String, value: ConfigTree}]{})
+    ^tree: Dyn.Object([{key: String, value: Dyn}]{})
     tree = config_insert(tree, [String]{"first"}, 0, "one")
     tree = config_insert(tree, [String]{"db", "host"}, 0, "local")
     tree = config_insert(tree, [String]{"last"}, 0, "three")
     tree = config_insert(tree, [String]{"DB", "host"}, 0, "remote")
     tree = config_insert(tree, [String]{"FIRST"}, 0, "updated")
-    if tree == {
-        .Object(pairs) -> {
-            assert_eq(pairs.len(), 3)
-            assert_eq(pairs[0].key, "first")
-            assert_eq(pairs[1].key, "db")
-            assert_eq(pairs[2].key, "last")
-            if pairs[1].value == {
-                .Object(children) -> {
-                    assert_eq(children.len(), 1)
-                    if children[0].value == {
-                        .Text(text) -> { assert_eq(text, "remote") }
-                        .Object(_) -> assert(false)
-                    }
-                }
-                .Text(_) -> assert(false)
-            }
-            if pairs[0].value == {
-                .Text(text) -> { assert_eq(text, "updated") }
-                .Object(_) -> assert(false)
-            }
-        }
-        .Text(_) -> assert(false)
-    }
+    if tree == .Object(pairs) {
+        assert_eq(pairs.len(), 3)
+        assert_eq(pairs[0].key, "first")
+        assert_eq(pairs[1].key, "db")
+        assert_eq(pairs[2].key, "last")
+        if pairs[1].value == .Object(children) {
+            assert_eq(children.len(), 1)
+            if children[0].value == .Text(text) { assert_eq(text, "remote") } else { assert(false) }
+        } else { assert(false) }
+        if pairs[0].value == .Text(text) { assert_eq(text, "updated") } else { assert(false) }
+    } else { assert(false) }
 }
 
 #Test("XDG base directories take a non-empty variable, else join under the home directory") {
-    set("JET_SYS_BASE_DIR_PROBE", "/probe/cache")
+    set("JET_SYS_BASE_DIR_PROBE", "/probe/cache")!
     assert_eq(base_dir("JET_SYS_BASE_DIR_PROBE", ".cache"), Val("/probe/cache"))
-    set("JET_SYS_BASE_DIR_PROBE", "")
+    set("JET_SYS_BASE_DIR_PROBE", "")!
     home: get("HOME") ?? account_home() ?? panic("no home directory")
     assert_eq(base_dir("JET_SYS_BASE_DIR_PROBE", ".local/share"), Val(files.join_all([String]{home, ".local/share"})))
     assert(unset("JET_SYS_BASE_DIR_PROBE") !! false)
@@ -2915,24 +3595,20 @@ priv config_tree: fn(tree: ^^ConfigTree) -> Dyn {
     home: get("HOME") ?? account_home() ?? panic("no home directory")
     saved_local: get("LOCALAPPDATA")
     saved_xdg: get("XDG_DATA_HOME")
-    set("LOCALAPPDATA", "/probe/local")
-    set("XDG_DATA_HOME", "/probe/share")
+    set("LOCALAPPDATA", "/probe/local")!
+    set("XDG_DATA_HOME", "/probe/share")!
     assert_eq(data_dir_on(true, false), Val("/probe/local"))
     assert_eq(data_dir_on(false, true), Val(files.join_all([String]{home, "Library/Application Support"})))
     assert_eq(data_dir_on(false, false), Val("/probe/share"))
-    set("LOCALAPPDATA", "")
-    set("XDG_DATA_HOME", "")
+    set("LOCALAPPDATA", "")!
+    set("XDG_DATA_HOME", "")!
     assert_eq(data_dir_on(true, false), Val(files.join_all([String]{home, "AppData/Local"})))
     assert_eq(data_dir_on(false, false), Val(files.join_all([String]{home, ".local/share"})))
-    restore_env("LOCALAPPDATA", saved_local)
-    restore_env("XDG_DATA_HOME", saved_xdg)
+    restore_env("LOCALAPPDATA", saved_local)!
+    restore_env("XDG_DATA_HOME", saved_xdg)!
 }
 
 // Put the variable `name` back as `saved` had it: set, or unset.
-priv restore_env: fn(var_name: String, saved: String?) -[Env.Replace, Env]> {
-    if saved == .Val(value) {
-        set(var_name, value)
-        return
-    }
-    _: unset(var_name) !! false
+priv restore_env: fn(var_name: String, saved: String?) -[Env.Replace, Env]> EnvError! {
+    if saved == .Val(value) { set(var_name, value)! } else { _: unset(var_name)! }
 }

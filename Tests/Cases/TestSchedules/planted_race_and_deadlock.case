@@ -1,0 +1,34 @@
+# `#Test("…", reruns: N)` runs a unit test up to N times, each in another order
+# of its tasks' turns at the pause points (a task's start, a spawn or join, a
+# Shared read or edit, a channel step), depth-first, and fails on the first
+# order whose run fails. A planted lost update (read the count, then write one
+# more back) fails within its count; the report names the rerun, the order
+# number (seed), each step of that order with its task and source line, and
+# the command that replays it. The same counter done in one statement passes
+# every order there is, and says how many. A planted lock-order deadlock fails
+# with a report of each task's held Shared value and the one it waits for.
+fixture: PlantedRaceAndDeadlock.fixture
+env: NO_COLOR=1
+
+step race: jet test race.jet
+exit: nonzero # the planted lost update fails in some order
+stdout: ~ "two bumps keep both increments: FAIL" # the racy test is the failing claim
+stdout: ~ "two adds keep both increments: pass (all " # the one-statement counter passes every order there is, fewer than its count
+stdout: ~ " orders)" # and the note counts them
+stderr: ~ " of 20\norder number (seed): " # the report heads with the failed rerun of the count, then its order number
+stderr: ~ "  task 2  " # each step names the task that took the turn
+stderr: ~ "read of Shared value 1   race.jet:11" # and the source line of the lost update's read
+stderr: ~ "replay: jet test race.jet \"two bumps keep both increments\" --seed " # and end with the command that replays the order
+
+step deadlock: jet test cross.jet
+exit: nonzero # the planted lock-order deadlock fails
+stdout: ~ "crossed guards both finish: FAIL" # the deadlocked test is the failing claim
+stderr: ~ "deadlock in rerun " # the report says it was a deadlock and in which rerun
+stderr: ~ "task 2 holds Shared value " # each blocked task names the value it holds
+stderr: ~ ", waits for Shared value " # and the value it waits for
+stderr: ~ "task 3 holds Shared value " # both crossing tasks are named
+stderr: ~ "replay: jet test cross.jet \"crossed guards both finish\" --seed " # the deadlock's order replays too
+
+step one_run: jet test race.jet --reruns 1
+exit: 0 # one rerun runs the first order, where each task runs to its end in turn
+stdout: ~ "two bumps keep both increments: pass (1 rerun)" # so the race hides, and the note says only one order ran

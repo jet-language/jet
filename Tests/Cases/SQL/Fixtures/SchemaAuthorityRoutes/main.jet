@@ -1,0 +1,50 @@
+package: {
+    name: "sql_schema_authority_routes"
+    authority: { allow: [DB, DB.Add, DB.Read, DB.Replace, IO] }
+}
+
+use db: core.db
+
+// Hides a literal from the compile-time class check, so the output shows
+// the run-time refusal every route also makes.
+as_opaque: fn(s: ^^db.SQL) -> db.SQL { s }
+
+run: fn() {
+    store: db.open_memory()
+    create_sql: SQL{CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, note TEXT)}
+    alter_sql: SQL{ALTER TABLE items ADD COLUMN extra TEXT}
+    index_sql: SQL{CREATE INDEX idx_items_name ON items (name)}
+    version_sql: SQL{PRAGMA user_version = 7}
+    print("classes={create_sql.statement_class()},{alter_sql.statement_class()},{index_sql.statement_class()},{version_sql.statement_class()}")
+
+    // Schema statements run through `db.migrate`, the one schema route,
+    // which needs `DB.Schema`. (The engine runs no `ALTER TABLE` yet, so
+    // `alter_sql` is only classified here.)
+    applied: db.migrate(store.all_rows(), "items-v1", [create_sql, index_sql, version_sql]) !! panic("migrate: {err.message()}")
+    print("migrated={applied}")
+    name: "alpha"
+    note: "ready"
+    _: store.execute(SQL{INSERT INTO items (id, name, note) VALUES (1, {name}, {note})}) !! panic("insert: {err}")
+    rows: store.query(SQL{SELECT name, note FROM items WHERE id = 1}) !! panic("query: {err}")
+    print("row={db.row_text(rows[0], "name") !! "?"}:{db.row_text(rows[0], "note") !! "?"}")
+
+    // No other route runs a Schema statement, and `db.migrate` runs nothing else.
+    if store.execute(as_opaque(SQL{DROP TABLE items})) == {
+        .Ok(_) -> print("execute_drop=accepted")
+        .Err(failure) -> print("execute_drop={failure.message()}")
+    }
+    if store.query(as_opaque(SQL{PRAGMA user_version = 9})) == {
+        .Ok(_) -> print("query_pragma_set=accepted")
+        .Err(failure) -> print("query_pragma_set={failure.message()}")
+    }
+    if db.migrate(store.all_rows(), "items-v2", [as_opaque(SQL{INSERT INTO items (id, name, note) VALUES (2, 'b', 'c')})]) == {
+        .Ok(_) -> print("migrate_mutation=accepted")
+        .Err(failure) -> print("migrate_mutation={failure.message()}")
+    }
+    if db.migrate(store.all_rows(), "items-v3", [as_opaque(SQL{SELECT 1})]) == {
+        .Ok(_) -> print("migrate_query=accepted")
+        .Err(failure) -> print("migrate_query={failure.message()}")
+    }
+    dropped: db.migrate(store.all_rows(), "items-v4", [SQL{DROP TABLE items}]) !! panic("drop: {err.message()}")
+    print("dropped={dropped}")
+}

@@ -197,8 +197,8 @@ rt_text_settle: fn(out: I64, handle: I64) {
     }
     if (tag > I64{0} && !rt_text_inline(handle, data_value)) {
         requested: rt_text_requested(handle)
-        keep: if (requested > len) { requested } else { len }
-        if (keep < I64{24} || !rt_text_within_four(rt_text_buffer_size(handle), keep)) {
+        kept: if (requested > len) { requested } else { len }
+        if (kept < I64{24} || !rt_text_within_four(rt_text_buffer_size(handle), kept)) {
             if (len <= RT_TEXT_VALUE_INLINE_MAX) {
                 rt_text_put_inline(out, data_value, len)
                 jet_rt_string_drop(handle)
@@ -1371,10 +1371,10 @@ rt_string_insert: fn(value: I64, at: I64, text: I64, file: I64, file_len: I64, l
     old: rt_text_data(value)
     reads_self: source >= old && source < wrapping(old + used)
     if (!reads_self && rt_text_edit_in_place(value)) {
-        data: rt_text_reserve_extra(value, old, used, extra)
-        if (data == I64{0}) { return I64{0} }
-        jet_rt_mem_move(wrapping(data + offset + extra), wrapping(data + offset), used - offset)
-        rt_text_bytes_copy(wrapping(data + offset), source, extra)
+        buf_data: rt_text_reserve_extra(value, old, used, extra)
+        if (buf_data == I64{0}) { return I64{0} }
+        jet_rt_mem_move(wrapping(buf_data + offset + extra), wrapping(buf_data + offset), used - offset)
+        rt_text_bytes_copy(wrapping(buf_data + offset), source, extra)
         rt_text_store(wrapping(value + I64{8}), used + extra)
         return value
     }
@@ -1401,8 +1401,8 @@ rt_string_remove: fn(value: I64, from: I64, to: I64, file: I64, file_len: I64, l
     used: rt_text_len(value)
     if rt_text_edit_in_place(value) {
         if !rt_text_writable(value) { return I64{0} }
-        data: rt_text_data(value)
-        jet_rt_mem_move(wrapping(data + start), wrapping(data + end), used - end)
+        buf_data: rt_text_data(value)
+        jet_rt_mem_move(wrapping(buf_data + start), wrapping(buf_data + end), used - end)
         rt_text_store(wrapping(value + I64{8}), used - (end - start))
         return value
     }
@@ -2245,7 +2245,7 @@ rt_text_push_number: fn(target: I64, value: I64) {
 // rank table (rt_text_scalar_offset). The slice is the value at `out`
 // (rt_text_slice_into; the empty text on the stop), and the result is 1, or
 // 0 on the stop.
-rt_text_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I64, file_len: I64, line: I64, builtin: Bool, out: I64) -> I64 {
+rt_text_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I64, file_len: I64, line: I64, out: I64) -> I64 {
     data_value: rt_text_data(value)
     len: rt_text_len(value)
     // The byte offsets of scalars `start` and past `end`; -1: out of range.
@@ -2272,12 +2272,7 @@ rt_text_slice_range: fn(value: I64, start: I64, end: I64, exclusive: U8, file: I
         rt_text_push_number(message, end)
         rt_text_push_word(message, if (exclusive != U8{0}) { I64{8319675061114316832} } else { I64{8319675060946806816} }, I64{8})
         rt_text_push_word(message, I64{694515305}, I64{4})
-        ^location: I64{0}
-        if builtin {
-            location = rt_text_builder_with_capacity(I64{14})
-            rt_text_push_word(location, I64{8458374063401689916}, I64{8})
-            rt_text_push_word(location, I64{68643936562281}, I64{6})
-        } else { location = rt_text_lossy(file, file_len) }
+        location: rt_text_lossy(file, file_len)
         trap_simple(I64{0}, rt_text_data(location), rt_text_len(location), trap_line(line), rt_text_data(message), rt_text_len(message))
         // The published stop copied the reason; these two builders remain ours.
         jet_rt_string_drop(message)
@@ -2380,6 +2375,16 @@ text_iter_pull: fn(state: I64, output: I64) -> Bool {
     if (start >= rt_text_len(text)) { return I64{0} }
     rt_text_view_into(out, text, start, rt_text_line_end(text, cursor))
     I64{1}
+}
+
+// The bytes of `text` for `loop b in text.bytes()` without a List (JetIR
+// ir_text_bytes_walk): stores the address of its first byte at `data` and
+// returns its length, with no allocation or copy. An inline text's bytes
+// are `text` itself; the walk holds `text` unchanged for every step, so the
+// address names live bytes for the whole walk.
+#Export(c) jet_rt_text_byte_view: fn(text: I64, buf_data: I64) -> I64 {
+    rt_text_store(buf_data, rt_text_data(text))
+    rt_text_len(text)
 }
 
 // The end of the line at the offset in `cell` (before an LF, and one CR
@@ -3041,7 +3046,7 @@ rt_text_cut_views_into: fn(out: I64, value: I64, found: I64, after: I64) -> I64 
 }
 
 #Export(c) jet_rt_string_slice_range_into: fn(out: I64, value: I64, start: I64, end: I64, exclusive: U8, file: I64, file_len: I64, line: I64) -> I64 {
-    rt_text_slice_range(value, start, end, exclusive, file, file_len, line, false, out)
+    rt_text_slice_range(value, start, end, exclusive, file, file_len, line, out)
 }
 
 // The NUL-terminated UTF-8 at `ptr` as a fresh value at `out`; a null

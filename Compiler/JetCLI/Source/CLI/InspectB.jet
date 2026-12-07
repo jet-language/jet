@@ -94,8 +94,8 @@ jet_cli_diagnostic_copy: fn(code: String) -> JetCLIDiagnosticCopy {
     if code == {
         "E1202" -> return JetCLIDiagnosticCopy{why: "the lockfile must contain the exact dependency graph before a locked or supply-chain command can run", fix: "run `jet fetch`, then run the command again"}
         "E1235" -> return JetCLIDiagnosticCopy{why: "the registry endpoint contains credentials or URL parameters, or its git operation failed because of network, authentication, or local-clone state; rendered endpoint details are redacted", fix: "remove URL credentials and parameters, configure the host Git credential provider for the registry path, then check network access"}
-        "E2101" -> return JetCLIDiagnosticCopy{why: "Jet command groups accept only commands in their named area", fix: "run `jet help` or the command group's `help` route"}
-        "E2102" -> return JetCLIDiagnosticCopy{why: "Jet ignores no flags silently, so a typo cannot quietly change a command", fix: "correct the named flag, or run `jet help` to see the flags"}
+        "E2101" -> return JetCLIDiagnosticCopy{why: "Jet command groups accept only commands in their named area", fix: "run `jet help --all` or the command group's `help` route"}
+        "E2102" -> return JetCLIDiagnosticCopy{why: "Jet ignores no flags silently, so a typo cannot quietly change a command", fix: "correct the named flag, or run `jet help --all` to see the flags"}
         "E2104" -> return JetCLIDiagnosticCopy{why: "Jet needs valid command input before it can run this command", fix: "correct the named argument or input, then run the command again"}
         "E2105" -> return JetCLIDiagnosticCopy{why: "Jet could not complete the named file, tool, or operating-system operation", fix: "correct the named problem, then run the command again"}
         "E2941" -> return JetCLIDiagnosticCopy{why: "jet prove accepts only its registered proof lenses", fix: "use `all`, `refinements`, `effects`, `taint`, `contracts`, `tests`, `budgets`, `replay`, or `solver`"}
@@ -450,10 +450,10 @@ jet_cli_digest: fn(options: [String], color: Bool, json: Bool) -[FS, Env]> JetCL
     ^index: 0
     loop index < options.len() {
         argument: options[index]
-        if {
-            argument == "--json" -> {}
-            argument == "--list-topics" -> list_topics = true
-            argument == "--topic" -> {
+        if argument == {
+            "--json" -> {}
+            "--list-topics" -> list_topics = true
+            "--topic" -> {
                 if index + 1 >= options.len() || options[index + 1].starts_with("-") {
                     return jet_cli_inspect_b_fail("E2104", "`--topic` needs a value", "write `--topic <name>`; use `--list-topics` to discover names", color, json, JET_DRIVER_EXIT_USAGE)
                 }
@@ -471,7 +471,7 @@ jet_cli_digest: fn(options: [String], color: Bool, json: Bool) -[FS, Env]> JetCL
         if topic != None {
             return jet_cli_inspect_b_fail("E2104", "`--list-topics` cannot be combined with `--topic`", "use `jet inspect digest --list-topics` or `jet inspect digest --topic <name>`", color, json, JET_DRIVER_EXIT_USAGE)
         }
-        names: [loop slice in slices { slice.topic }]
+        names: [loop slice in slices { slice.topic.copy() }]
         if json {
             topics: jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("topics", jet_cli_status_texts(names))})
             return jet_cli_done("{jet_cli_status_render("inspect.digest", true, [JetCLIStatusField]{jet_cli_status_field("digest", topics)})}\n", "", JET_DRIVER_EXIT_OK)
@@ -488,7 +488,7 @@ jet_cli_digest: fn(options: [String], color: Bool, json: Bool) -[FS, Env]> JetCL
         distance: jet_cli_inspect_edit_distance(wanted, slice.topic)
         if best < 0 || distance < best || (distance == best && jet_cli_inspect_less(slice.topic, closest)) {
             best = distance
-            closest = slice.topic
+            closest = slice.topic.copy()
         }
     }
     jet_cli_inspect_b_fail("E2104", "unknown digest topic `{wanted}`", "use `--topic {closest}`, or list topics with `jet inspect digest --list-topics`", color, json, JET_DRIVER_EXIT_USAGE)
@@ -700,7 +700,7 @@ jet_cli_require_inspect_root: fn(start: String, hint: String, color: Bool) -[FS,
         .Ok(found) -> {
             if found == .Val(root) { return JetCLIInspectRoot.Root{path: root} }
         }
-        .Err(error) -> return JetCLIInspectRoot.Refused{plan: JetCLIPlan.Diagnostics{file: JET_CLI_PACKAGE_FILE, source: "", report: error.diagnostic, color: color, notice: ""}}
+        .Err(error) -> return JetCLIInspectRoot.Refused{plan: JetCLIPlan.Diagnostics{file: JET_CLI_PACKAGE_FILE, source: "", report: error.diagnostic.copy(), color: color, notice: ""}}
     }
     JetCLIInspectRoot.Refused{plan: JetCLIPlan.Done{output: jet_cli_plain_failure("{hint}\n", "E2104", "no package.jet found", "run the command inside a project: a folder that holds package.jet, or one below it", JET_DRIVER_EXIT_USER_ERROR)}}
 }
@@ -742,9 +742,9 @@ jet_cli_inspect_env_host: fn(file: String, source: String, base_dir: String, col
         .Ok(evaluated) -> evaluated
         .Err(error) -> {
             if json {
-                return jet_cli_inspect_env_output(jet_cli_reports_status_json("inspect.env", false, jet_cli_report_base(file), file, source, [Diagnostic]{error.diagnostic}), "", JET_DRIVER_EXIT_USER_ERROR)
+                return jet_cli_inspect_env_output(jet_cli_reports_status_json("inspect.env", false, jet_cli_report_base(file), file, source, [Diagnostic]{error.diagnostic.copy()}), "", JET_DRIVER_EXIT_USER_ERROR)
             }
-            return jet_cli_inspect_env_output("", diagnostic_render_all(file, source, [Diagnostic]{error.diagnostic}, color), JET_DRIVER_EXIT_USER_ERROR)
+            return jet_cli_inspect_env_output("", diagnostic_render_all(file, source, [Diagnostic]{error.diagnostic.copy()}, color), JET_DRIVER_EXIT_USER_ERROR)
         }
     }
     if json {
@@ -941,9 +941,9 @@ jet_cli_bind: fn(args: [String], color: Bool) -[FS, Env, Time]> JetCLIPlan {
             .Prepared(job) -> {
                 if job.output != None { return jet_cli_data_bind_finish(job, "") }
                 cwd: cli_files.cwd() !! "."
-                absolute: if job.input_path.starts_with("/") { job.input_path } else { jet_cli_entry_join(cwd, job.input_path) }
+                absolute: if job.input_path.starts_with("/") { job.input_path.copy() } else { jet_cli_entry_join(cwd, job.input_path) }
                 ^cache: WorkspaceDeclarationCache.new()
-                root: jet_cli_selected_project_root(^cache, jet_cli_parent(absolute) ?? ".") !! return jet_cli_done("", diagnostic_render_all(job.input_path, job.input, [Diagnostic]{err.diagnostic}, false), JET_DRIVER_EXIT_USER_ERROR)
+                root: jet_cli_selected_project_root(^cache, jet_cli_parent(absolute) ?? ".") !! return jet_cli_done("", diagnostic_render_all(job.input_path, job.input, [Diagnostic]{err.diagnostic.copy()}, false), JET_DRIVER_EXIT_USER_ERROR)
                 return jet_cli_data_bind_finish(job, root)
             }
         }

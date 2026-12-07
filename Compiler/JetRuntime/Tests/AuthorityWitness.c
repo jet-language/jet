@@ -28,19 +28,13 @@ struct Watched { void *ptr; int64_t size,align; unsigned freed; };
 static struct Watched watched[8192];
 static size_t count;
 static unsigned interceptions;
-// A block watched again while still live is a shared owner of the same
-// allocation (a refcounted text), so it stays one entry that must be freed once.
+// Every value owns its own blocks, so no live block is watched twice; an
+// address the heap reuses after a free is a new entry.
 static void watch(void *ptr,int64_t size,int64_t align) {
     assert(ptr && count<sizeof(watched)/sizeof(watched[0]));
-    for(size_t i=0;i<count;++i) if(watched[i].ptr==ptr && !watched[i].freed) {
-        assert(size==watched[i].size && align==watched[i].align);
-        return;
-    }
+    for(size_t i=0;i<count;++i) assert(watched[i].ptr!=ptr || watched[i].freed);
     watched[count++]=(struct Watched){ptr,size,align,0};
 }
-// Heap text is [count][data,len,cap,cache]: the owner count sits in the word
-// before the header.
-static int64_t owners(Text *t) { return *(int64_t *)((char *)t-8)&INT64_C(0x3fffffffffffffff); }
 // The checked heap reports every free it accepts here, the runtime's own
 // included (jet_rt_alloc_check_observe), before it reclaims the block.
 static void observe_free(void *ptr,int64_t size,int64_t align) {
@@ -94,20 +88,19 @@ static void independent(Authority *a,Authority *b) {
     for(int64_t i=0;i<a->len;++i) assert(same_text(&a->data[i],&b->data[i]));
 }
 // A short right handed over is copied into the list, so the caller's text
-// keeps its one owner.
+// stays the caller's to free.
 static void narrow(Authority *held,const char *requested) {
     Text *text=heap(requested);
     Text *slots[]={text};
     JetString value_text=jet_string_of_handle(text);
     Authority *value=jet_authority_with(held,&value_text);
     authority_watch(value);
-    assert(value->len==1 && text_is(&value->data[0],text) && owners(text)==1);
+    assert(value->len==1 && text_is(&value->data[0],text));
     Authority *expected=from(slots,1);
     independent(value,expected);
-    assert(owners(text)==1);
     jet_rt_handle_drop_jet_authority(value);
     jet_rt_handle_drop_jet_authority(expected);
-    assert(owners(text)==1);
+    jet_text_watch_blocks(text,watch);
     jet_rt_string_drop(text);
 }
 int main(int argc,char **argv) {
@@ -123,7 +116,6 @@ int main(int argc,char **argv) {
     Text *slots[]={net,fs,fsread,fs,unicode,nul,empty,net};
     Authority *held=from(slots,8);
     assert(held->len==6 && slots[0]==net && slots[3]==fs && nul_bytes[1]==0);
-    assert(owners(net)==1 && owners(fs)==1 && owners(nul)==1);
     if(argc>1) {
         assert(argc==2 && strcmp(argv[1],"denied")==0);
         (void)jet_authority_with(held,&near);
@@ -168,7 +160,7 @@ int main(int argc,char **argv) {
     JetString dot_value=jet_string_of_handle(dot);
     Authority *dot_rights=jet_authority_with(clone,&dot_value);
     authority_watch(dot_rights);
-    assert(dot_rights->len==1 && text_is(&dot_rights->data[0],dot) && owners(dot)==1);
+    assert(dot_rights->len==1 && text_is(&dot_rights->data[0],dot));
     Authority *none=from(NULL,99),*negative=from(slots,-1),*zero=from(slots,0);
     assert(none->len==0 && negative->len==0 && zero->len==0);
     assert(jet_rt_handle_eq_jet_authority(none,negative) && jet_rt_handle_eq_jet_authority(none,zero));
@@ -184,9 +176,9 @@ int main(int argc,char **argv) {
     jet_rt_handle_drop_jet_authority(NULL);
     Authority *lists[]={clone,permuted,changed,without,expected,unchanged,exact,dot_rights,none,negative,zero,empty_clone,workspace,workspace_expected};
     for(size_t i=0;i<sizeof(lists)/sizeof(lists[0]);++i) jet_rt_handle_drop_jet_authority(lists[i]);
-    // Each right was only ever held by its C owner; that last release frees it.
+    // Each right was only ever held by its C owner; that release frees it.
     Text *texts[]={fs,net,fsread,empty,nul,unicode,other_net,dot,workspace_read,workspace_write};
-    for(size_t i=0;i<sizeof(texts)/sizeof(texts[0]);++i) { assert(owners(texts[i])==1); jet_rt_string_drop(texts[i]); }
+    for(size_t i=0;i<sizeof(texts)/sizeof(texts[0]);++i) { jet_text_watch_blocks(texts[i],watch); jet_rt_string_drop(texts[i]); }
     assert(interceptions>0);
     for(size_t i=0;i<count;++i) assert(watched[i].freed==1);
     puts("Authority ownership/set/attenuation/workspace OK");

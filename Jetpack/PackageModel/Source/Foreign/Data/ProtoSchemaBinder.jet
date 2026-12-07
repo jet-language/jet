@@ -60,7 +60,7 @@ pkg_data_bind_proto: fn(input: String, root_name: String?) -> SchemaBuilder Data
     messages: schema.messages
     ^enum_names: [String]{}
     loop item in schema.enums {
-        if !enum_names.contains(item.source_name) { enum_names.push(item.source_name) }
+        if !enum_names.contains(item.source_name) { enum_names.push(item.source_name.copy()) }
     }
     enum_names.sort()
     ^builder: SchemaBuilder.new()
@@ -79,10 +79,10 @@ pkg_data_bind_proto: fn(input: String, root_name: String?) -> SchemaBuilder Data
         message: messages[index]
         preferred: if use_root && index == 0 { root_name.copy() ?? message.short_name.copy() } else { message.short_name.copy() }
         record: builder.begin_record(preferred)
-        source_names[message.source_name] = record.name
+        source_names[message.source_name] = record.name.copy()
         leaf: pkg_data_proto_leaf(message.source_name)
         if leaf_names.get(leaf) != None { ambiguous_leaves.push(leaf.copy()) }
-        leaf_names[leaf] = record.name
+        leaf_names[leaf] = record.name.copy()
     }
     loop index in 0..<messages.len() {
         ^fields: [FieldSeed]{}
@@ -202,7 +202,7 @@ pkg_data_lex_proto: fn(input: String) -> [ProtoToken] DataBindError! {
         if ch == "\"" || ch == "'" {
             literal: pkg_data_lex_proto_string(chars, index)!
             index = literal.next_index
-            tokens.push(ProtoToken.StringLiteral(literal.value))
+            tokens.push(ProtoToken.StringLiteral(literal.value.copy()))
             skip
         }
         if PROTO_SYMBOLS.contains(ch) {
@@ -433,7 +433,7 @@ ProtoParser: struct {
         }
         if pkg_data_lex_proto(input) == {
             .Ok(tokens) -> { parser.tokens = tokens }
-            .Err(error) -> parser.lex_error = Val(error.message)
+            .Err(error) -> parser.lex_error = Val(error.message.copy())
         }
         parser
     }
@@ -599,18 +599,21 @@ ProtoParser: struct {
                 Ok(ProtoOptionValue.Identifier)
             }
             .Symbol(symbol) -> {
-                if symbol == "+" || symbol == "-" {
-                    self.pos += 1
-                    following: self.token_at(0) ?? return Err(DataBindError{message: "proto option sign needs a number"})
-                    if !pkg_data_proto_is_number(following) {
-                        return Err(DataBindError{message: "proto option sign needs a number"})
+                if symbol == {
+                    "+" | "-" -> {
+                        self.pos += 1
+                        following: self.token_at(0) ?? return Err(DataBindError{message: "proto option sign needs a number"})
+                        if !pkg_data_proto_is_number(following) {
+                            return Err(DataBindError{message: "proto option sign needs a number"})
+                        }
+                        self.pos += 1
+                        return Ok(ProtoOptionValue.Number)
                     }
-                    self.pos += 1
-                    return Ok(ProtoOptionValue.Number)
-                }
-                if symbol == "." {
-                    _: self.parse_type_name()!
-                    return Ok(ProtoOptionValue.Identifier)
+                    "." -> {
+                        _: self.parse_type_name()!
+                        return Ok(ProtoOptionValue.Identifier)
+                    }
+                    else -> {}
                 }
                 Err(DataBindError{message: "proto option value is malformed"})
             }
@@ -909,7 +912,7 @@ ProtoParser: struct {
             if field_names.contains(field.wire_name) {
                 return Err(DataBindError{message: "proto has duplicate field {field.wire_name}"})
             }
-            field_names.push(field.wire_name)
+            field_names.push(field.wire_name.copy())
             if field_numbers.contains(field.number) {
                 return Err(DataBindError{message: "proto has duplicate field number {field.number}"})
             }

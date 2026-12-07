@@ -67,7 +67,7 @@ diagnostic_source_rows: fn(source: String) -> [DiagnosticRegistryRow] {
     if read.problems.len() > 0 {
         build_time_refused("{read.problems.len()} diagnostic source problem(s):\n{read.problems.join("\n")}")
     }
-    [loop found in read.rows { found.row }]
+    [loop found in read.rows { found.row.copy() }]
 }
 
 // Every row of `source`, the text of Compiler/Prelude/Diagnostics.jet, and
@@ -86,7 +86,7 @@ diagnostic_source_read: fn(source: String) -> DiagnosticSourceRead {
             problems.push("{DIAGNOSTIC_SOURCE_PATH}:{written.line}: {written.name}: code `{found.row.code}` is used twice")
             skip
         }
-        codes.push(found.row.code)
+        codes.push(found.row.code.copy())
         rows.push(found)
     }
     DiagnosticSourceRead{rows: rows, problems: problems}
@@ -245,11 +245,14 @@ diagnostic_source_literal_body: fn(text: String) -> String? {
     ^index: 1
     loop index < bytes.len() - 1 {
         byte: Int{bytes[index]}
-        if byte == 92 {
-            index += 2
-            skip
+        if byte == {
+            92 -> {
+                index += 2
+                skip
+            }
+            34 -> return None
+            else -> {}
         }
-        if byte == 34 { return None }
         index += 1
     }
     if index != bytes.len() - 1 { return None }
@@ -268,11 +271,11 @@ diagnostic_source_value: fn(body: String, fields: [String]?) -> DiagnosticSource
         byte: Int{bytes[index]}
         next: if index + 1 < bytes.len() { Int{bytes[index + 1]} } else { -1 }
         if byte == 92 {
-            if {
-                next == 34 || next == 92 -> out.push(bytes[index + 1])
-                next == 110 -> out.push(U8{10})
-                next == 116 -> out.push(U8{9})
-                next == 114 -> out.push(U8{13})
+            if next == {
+                34 | 92 -> out.push(bytes[index + 1])
+                110 -> out.push(U8{10})
+                116 -> out.push(U8{9})
+                114 -> out.push(U8{13})
                 else -> return DiagnosticSourceValue{value: "", problem: "a backslash escape other than `\\\"`, `\\\\`, `\\n`, `\\t` or `\\r`"}
             }
             index += 2
@@ -413,7 +416,7 @@ diagnostic_source_string: fn(written: DiagnosticSourceType, name: String, fallba
     found: diagnostic_source_entry(written.constants, name) ?? return Val(fallback)
     if diagnostic_source_literal_body(found.value) == .Val(body) {
         value: diagnostic_source_value(body, None)
-        if value.problem == "" { return Val(value.value) }
+        if value.problem == "" { return Val(value.value.copy()) }
         problems.push("{at}: `{name}` holds {value.problem}")
         return None
     }
@@ -458,7 +461,7 @@ diagnostic_source_fix_payload: fn(value: String, head: String, names: [String]) 
         body: String.from_bytes(bytes.slice(1, end)) !! return None
         decoded: diagnostic_source_value(body, None)
         if decoded.problem != "" { return None }
-        out.push(decoded.value)
+        out.push(decoded.value.copy())
         rest = String.from_bytes(bytes.slice(end + 1, bytes.len())) !! return None
         if index + 1 < names.len() {
             if !rest.starts_with(", ") { return None }
@@ -487,7 +490,7 @@ diagnostic_source_row: fn(written: DiagnosticSourceType, problems: ^[String]) ->
             problems.push("{DIAGNOSTIC_SOURCE_PATH}:{found.line}: {written.name}.{part}: {value.problem}")
             return None
         }
-        texts.push(value.value)
+        texts.push(value.value.copy())
     }
     ^rubric: [String]{}
     if diagnostic_source_placeholder_why(texts[1]) { rubric.push("{code} why is empty or a placeholder") }
@@ -525,7 +528,7 @@ diagnostic_source_row: fn(written: DiagnosticSourceType, problems: ^[String]) ->
                     parts = [String]{}
                     break
                 }
-                parts.push(part.lower())
+                parts.push(part.to_lower())
             }
         }
         if parts.len() == 0 {

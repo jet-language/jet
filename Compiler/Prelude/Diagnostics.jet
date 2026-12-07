@@ -1295,32 +1295,6 @@ UseAfterMove: struct {
     }
 }
 
-ExplicitCopiesUnparsable: struct {
-    file: String,
-
-    impl Diagnostic {
-        code: "E0122",
-        safety_class: .Opinion,
-        safety_reason: "The formatter refuses to write a file it cannot parse; the program itself is left unchanged and still runs.",
-        stage: [.Tooling],
-        meaning: "`jet fmt --explicit-copies` wrote copy calls that do not parse; this is a compiler defect and the file is left unchanged",
-        detail: true,
-        no_fix: .Behavior,
-
-        what: fn(self) -> String {
-            "The copy calls for `{self.file}` do not parse, so `{self.file}` was left unchanged"
-        }
-
-        why: fn(self) -> String {
-            "`jet fmt --explicit-copies` writes `.copy()` at the copy sites the checker reports; a site that yields unparseable source is a defect in the copy-site data, not in your code, which checks clean."
-        }
-
-        fix: fn(self) -> String {
-            "Report the file to the Jet maintainers; format without `--explicit-copies` until the fix lands."
-        }
-    }
-}
-
 InvalidLoopStride: struct {
     impl Diagnostic {
         code: "E0123",
@@ -1966,7 +1940,7 @@ PlaneLoosenedWithoutGate: struct {
     impl Diagnostic {
         code: "E0156",
         safety_class: .Soundness,
-        safety_reason: "Loosening a knowledge plane without its gate widens what the value is trusted with, which is capability escalation.",
+        safety_reason: "Loosening a knowledge plane without its gate widens what the value is trusted with, which is authority escalation.",
         expert_path: "the written gate the report names, `gate(value)`, loosens the plane on purpose at that boundary",
         meaning: "A knowledge plane would be loosened without its written gate",
         detail: true,
@@ -2652,6 +2626,52 @@ FieldWriteWithoutMarker: struct {
     }
 }
 
+UncheckedOutsideUnsafe: struct {
+    impl Diagnostic {
+        code: "E0454",
+        safety_class: .Soundness,
+        safety_reason: "A block without its bounds checks can read or write outside a list, so only an audited region may drop them.",
+        expert_path: "`#Unchecked(bounds)` inside an `#Unsafe` block or function",
+        meaning: "`#Unchecked(…)` outside `#Unsafe`",
+
+        what: fn(self) -> String {
+            "`#Unchecked(…)` is written outside `#Unsafe`"
+        }
+
+        why: fn(self) -> String {
+            "`#Unchecked(bounds)` drops the list bounds checks of its block on O1 and O2, so it is allowed only inside an audited `#Unsafe` region"
+        }
+
+        fix: fn(self) -> String {
+            "Write the block inside `#Unsafe(\"reason\") {{ … }}`, or remove `#Unchecked` to keep the checks."
+        }
+    }
+}
+
+UncheckedUnknownCheck: struct {
+    check: String,
+
+    impl Diagnostic {
+        code: "E0455",
+        safety_class: .Soundness,
+        safety_reason: "Only a check the compiler knows how to drop for one block can be dropped, so any other name would remove nothing it says.",
+        expert_path: "`#Unchecked(bounds)` inside an `#Unsafe` block or function",
+        meaning: "`#Unchecked(…)` names a check it cannot drop",
+
+        what: fn(self) -> String {
+            "`#Unchecked({self.check})` names no check a block can drop"
+        }
+
+        why: fn(self) -> String {
+            "`#Unchecked` drops one named check for its block, and `bounds`, the list bounds check, is the one it can drop"
+        }
+
+        fix: fn(self) -> String {
+            "Write `#Unchecked(bounds)`, or remove `#Unchecked({self.check})` to keep every check."
+        }
+    }
+}
+
 RawPointerOutsideUnsafe: struct {
     impl Diagnostic {
         code: "E0208",
@@ -2686,7 +2706,7 @@ MoveWithoutMarker: struct {
         fix_safety: .BehaviorPreserving,
 
         what: fn(self) -> String {
-            "A named binding an owning position (a binding, field, element, return, conditional arm or lambda capture) or a take argument receives by its plain name while a later use, a later loop pass or another argument of the same call still reads it, so the site would keep a copy nobody wrote; or a value with cleanup that moves where no `x.move()` is written, or a std constructor consuming a borrowed value"
+            "A named binding an owning position (a binding, field, element, return, conditional arm or lambda capture) or a take argument receives by its plain name while a later use, a later loop pass or another argument of the same call still reads it, so the site would keep a copy nobody wrote; a field of an owned name such a position receives by its plain place, which its owner keeps, so the site would copy it; or a value with cleanup that moves where no `x.move()` is written, or a std constructor consuming a borrowed value"
         }
 
         why: fn(self) -> String {
@@ -2709,7 +2729,7 @@ CopyNotSupported: struct {
         no_fix: .Ambiguous,
 
         what: fn(self) -> String {
-            "`x.copy()` on a value that can't be copied — a function, a trait value, or a type Jet doesn't know how to duplicate"
+            "`x.copy()`, or `[T#N].filled(value)` that copies one value into every slot, on a value that can't be copied — a function, a trait value, a value with cleanup, or a type Jet doesn't know how to duplicate"
         }
 
         why: fn(self) -> String {
@@ -2717,7 +2737,7 @@ CopyNotSupported: struct {
         }
 
         fix: fn(self) -> String {
-            "Call `.copy()` only on a copyable value, or take the value with `.move()` instead."
+            "Call `.copy()` only on a copyable value, or take the value with `.move()` instead. For a fixed array, make a separate value for every slot with `[T#N].from_fn(i -> …)`."
         }
     }
 }
@@ -4375,7 +4395,7 @@ InvalidScopedPolicy: struct {
         }
 
         fix: fn(self) -> String {
-            "Use `#Policy(explicit_units)` or `#Policy(copies: .Explicit)`; write memory floors as `!Mem.*` effect denials."
+            "Use a policy the matrix knows, such as `#Policy(explicit_units)`; write memory floors as `!Mem.*` effect denials."
         }
     }
 }
@@ -6424,6 +6444,7 @@ SubjectShorthandNesting: struct {
         code: "L0512",
         meaning: "Nested subject shorthands",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "subject_shorthand_nesting",
         detail: true,
         no_fix: .Behavior,
@@ -6444,6 +6465,7 @@ RedundantTailReturn: struct {
     impl Diagnostic {
         code: "L0513",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "redundant_tail_return",
         meaning: "Redundant arm-table fallback return",
         detail: true,
@@ -6469,6 +6491,7 @@ SameSubjectDispatch: struct {
     impl Diagnostic {
         code: "L0514",
         severity: .Lint,
+        tier: .Report,
         lint_name: "same_subject_dispatch",
         meaning: "Adjacent categorical guards can be one ordered subject table",
         detail: true,
@@ -6495,6 +6518,7 @@ MessageText: struct {
         code: "L0516",
         meaning: "The default body limit passed by hand through a lower-level call",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "message_text",
         detail: true,
         structured_fix: .SourceEdit,
@@ -6518,6 +6542,7 @@ PathContainmentStringPrefix: struct {
         code: "L0517",
         meaning: "A path containment check done with a string prefix",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "path_containment_string_prefix",
         detail: true,
         structured_fix: .SourceEdit,
@@ -6538,6 +6563,7 @@ RedundantFixedCleanup: struct {
     impl Diagnostic {
         code: "L0518",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "redundant_fixed_cleanup",
         meaning: "Fixed decimal output is immediately stripped of grouping separators",
         detail: true,
@@ -6561,6 +6587,7 @@ UnitScalarRewrap: struct {
     impl Diagnostic {
         code: "L0519",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "unit_scalar_rewrap",
         meaning: "Manual unit unwrap/scale/rewrap hides a direct scalar operation",
         detail: true,
@@ -6587,6 +6614,7 @@ CompleteAsciiCaseLadder: struct {
         code: "L0521",
         meaning: "A full ASCII case ladder instead of a case conversion",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "complete_ascii_case_ladder",
         detail: true,
         structured_fix: .SourceEdit,
@@ -6610,6 +6638,7 @@ WalkFilesFilter: struct {
         code: "L0522",
         meaning: "A hand-written directory filter over `fs.walk`",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "walk_files_filter",
         detail: true,
         structured_fix: .SourceEdit,
@@ -6632,6 +6661,7 @@ RepeatedListHead: struct {
     impl Diagnostic {
         code: "L0523",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "repeated_list_head",
         meaning: "A list repeats the same struct head on every element",
         detail: true,
@@ -6655,6 +6685,7 @@ RawMultilineHtml: struct {
     impl Diagnostic {
         code: "L0524",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "raw_multiline_html",
         meaning: "A multiline HTML fragment is still a plain String",
         detail: true,
@@ -6674,10 +6705,58 @@ RawMultilineHtml: struct {
     }
 }
 
+UnreachableAfterLoop: struct {
+    impl Diagnostic {
+        code: "L0525",
+        severity: .Lint,
+        tier: .Tidy,
+        lint_name: "unreachable_after_loop",
+        meaning: "Lines follow a loop that never ends on its own",
+        detail: true,
+        no_fix: .Ambiguous,
+        fix_next: "Add the `break` that should end the loop, or remove the lines after it.",
+
+        what: fn(self) -> String { "This line never runs: the loop above it never ends" }
+
+        why: fn(self) -> String {
+            "The loop has no `break` that leaves it, so it only ends by `return`, `panic` or the program stopping"
+        }
+
+        fix: fn(self) -> String { "Add the `break` that should end the loop, or remove the lines after it" }
+    }
+}
+
+ConstantLoopCondition: struct {
+    value: String,
+
+    impl Diagnostic {
+        code: "L0526",
+        severity: .Lint,
+        tier: .Report,
+        lint_name: "constant_loop_condition",
+        meaning: "A loop condition is the constant `true` or `false`",
+        detail: true,
+        structured_fix: .SourceEdit,
+        no_fix: None,
+        fix_safety: .BehaviorPreserving,
+
+        what: fn(self) -> String { "This loop condition is always `{self.value}`" }
+
+        why: fn(self) -> String {
+            "A constant condition decides nothing: `true` never stops the loop, which only `break` ends, and `false` never runs the body"
+        }
+
+        fix: fn(self) -> String {
+            "For `true`, write `loop {{ … }}` without the condition; for `false`, remove the loop or give it a condition that can change"
+        }
+    }
+}
+
 RedundantUnitBinding: struct {
     impl Diagnostic {
         code: "L0531",
         severity: .Lint,
+        tier: .Tidy,
         lint_name: "redundant_unit_binding",
         meaning: "A fallible Unit call is bound to a wildcard",
         detail: true,
@@ -6952,6 +7031,32 @@ EscapingCaptureWrite: struct {
 
         fix: fn(self) -> String {
             "Make the lambda after the last change to `{self.name}`, keep `{self.name}` in a `Shared` cell the lambda reads, or pass the value to the lambda as a parameter"
+        }
+    }
+}
+
+FilterRebuildToRetain: struct {
+    name: String,
+
+    impl Diagnostic {
+        code: "L0542",
+        severity: .Lint,
+        lint_name: "filter_rebuild_to_retain",
+        meaning: "A List local rebuilt by `filter` into its own name, which `retain` does in place",
+        structured_fix: .SuggestedSourceEdit,
+        no_fix: None,
+        fix_safety: .NeedsReview,
+
+        what: fn(self) -> String {
+            "`{self.name}` is rebuilt by `filter` to keep some of its items"
+        }
+
+        why: fn(self) -> String {
+            "`filter` builds a new list of the items it keeps and the old list is then dropped, one allocation and one copy of every kept item on each pass; `retain` keeps the same items in the same order inside `{self.name}`'s own storage, and a failing test leaves `{self.name}` as it was either way"
+        }
+
+        fix: fn(self) -> String {
+            "Keep the items in place: `{self.name}.retain(…)` with the same test"
         }
     }
 }
@@ -7698,6 +7803,49 @@ ImportPointsUpALayer: struct {
     }
 }
 
+TestRerunsNotACount: struct {
+    impl Diagnostic {
+        code: "E0649",
+        safety_class: .Soundness,
+        safety_reason: "`reruns: N` is how many task orders the test tries; a count below 1 tries none, so the test would pass without running.",
+        expert_path: "none: `reruns:` takes a whole number of at least 1",
+        stage: [.Sema],
+        meaning: "A `#Test` `reruns:` count that isn't a whole number of at least 1",
+        no_fix: .Ambiguous,
+
+        what: fn(self) -> String { "`reruns:` needs a whole number of at least 1" }
+
+        why: fn(self) -> String {
+            "`reruns: N` runs the test up to N times, each in another task order, so N is a count written as a number"
+        }
+
+        fix: fn(self) -> String { "Write a count such as `reruns: 100`." }
+    }
+}
+
+PropertyTestReruns: struct {
+    impl Diagnostic {
+        code: "E0650",
+        safety_class: .Soundness,
+        safety_reason: "A property test reruns its body with generated inputs; trying task orders too would leave a failure with no single seed that replays it.",
+        expert_path: "none: task orders are tried by a unit test",
+        stage: [.Sema],
+        meaning: "A property test (`#Test name: fn(x: T)`, with parameters) given `reruns:`",
+        no_fix: .Design,
+        fix_next: "Move the task-order check into a `#Test(\"…\", reruns: N) {{ … }}` unit test.",
+
+        what: fn(self) -> String { "A property test can't take `reruns:`" }
+
+        why: fn(self) -> String {
+            "A property test already reruns its body with generated inputs; `reruns:` tries task orders of one unit test, and one test does not search both at once"
+        }
+
+        fix: fn(self) -> String {
+            "Remove `reruns:`, or move the task-order check into a `#Test(\"…\", reruns: N) {{ … }}` unit test."
+        }
+    }
+}
+
 CompileTimeReadsRuntimeValue: struct {
     name: String,
 
@@ -8043,9 +8191,9 @@ FfiBoundaryTypeNotAllowed: struct {
         safety_class: .Soundness,
         safety_reason: "The type has no layout the foreign side agrees on, so a value crossing the boundary would be read as other bytes.",
         expert_path: "none: the boundary takes types with an agreed foreign layout",
-        meaning: "An FFI boundary rejects a type or capability outside its checked value/audited #Unsafe tiers",
+        meaning: "An FFI boundary rejects a type, or write or ownership access, outside its checked value/audited #Unsafe tiers",
         detail: true,
-        fix_next: "Use an FFI-safe scalar or capability type, or put the boundary in an audited #Unsafe region.",
+        fix_next: "Use an FFI-safe scalar or read-only parameter, or put the boundary in an audited #Unsafe region.",
 
         what: fn(self) -> String { "An FFI boundary rejects {self.subject}" }
 
@@ -8555,6 +8703,7 @@ FixedTimingUnconfirmedTarget: struct {
         safety_class: .Soundness,
         safety_reason: "No engine on the target states that its code runs in fixed time, so a hardened package could leak its fixed-timing values there.",
         expert_path: "none: a hardened package with fixed-timing values builds for a confirmed target",
+        stage: [.Build],
         meaning: "A `policy.harden` package with `timing: .Fixed` values is built for a target where no host is confirmed to run them in fixed time",
         detail: true,
         fix_next: "Build for a native target, where the program checks its host when it starts, or remove `harden: true` from the package's `policy:`.",
@@ -11246,6 +11395,89 @@ InvalidTargetFact: struct {
     }
 }
 
+FlashProgrammerNotFound: struct {
+    board: String,
+    looked: String,
+
+    impl Diagnostic {
+        code: "E3315",
+        safety_class: .Soundness,
+        safety_reason: "Without a programmer the board's own facts name, no command reaches the board, and a guessed tool could write another chip.",
+        expert_path: "none: attach the probe or install the programmer the board declares",
+        stage: [.Jet],
+        meaning: "`jet flash` found no programmer the board's target machine declares",
+        detail: true,
+
+        what: fn(self) -> String {
+            "No programmer for `{self.board}` is available."
+        }
+
+        why: fn(self) -> String {
+            "`jet flash` programs a board only through a programmer its target machine declares, and it looked for {self.looked}."
+        }
+
+        fix: fn(self) -> String {
+            "Attach the board's debug probe or install the programmer named above, or pick another declared one with `--adapter`."
+        }
+    }
+}
+
+ImageOverBudget: struct {
+    image: String,
+    board: String,
+    overruns: String,
+
+    impl Diagnostic {
+        code: "E3316",
+        safety_class: .Soundness,
+        safety_reason: "A section past the board's flash or RAM is cut off or overwrites other memory, so the program on the board is not the one built.",
+        expert_path: "none: the board's memory is fixed",
+        stage: [.Jet],
+        meaning: "A board image's sections need more flash or RAM than the board's target machine declares",
+        detail: true,
+
+        what: fn(self) -> String {
+            "`{self.image}` does not fit `{self.board}`."
+        }
+
+        why: fn(self) -> String {
+            "A board holds only the flash and RAM regions its target machine declares, and here {self.overruns}."
+        }
+
+        fix: fn(self) -> String {
+            "Shrink the sections over budget, or flash the image to a board with more memory."
+        }
+    }
+}
+
+FlashProgrammingFailed: struct {
+    board: String,
+    programmer: String,
+    outcome: String,
+
+    impl Diagnostic {
+        code: "E3317",
+        safety_class: .Soundness,
+        safety_reason: "A programmer that did not finish may leave no image or part of one on the board, so the board must not be taken as flashed.",
+        expert_path: "none: run the programming again",
+        stage: [.Jet],
+        meaning: "The programmer `jet flash` ran for a board could not start or did not finish",
+        detail: true,
+
+        what: fn(self) -> String {
+            "Programming `{self.board}` with `{self.programmer}` failed."
+        }
+
+        why: fn(self) -> String {
+            "The programmer {self.outcome}, so the board may hold no image or part of one; the receipt under `.jet/flash/receipts` records the image and the command."
+        }
+
+        fix: fn(self) -> String {
+            "Check that the board is powered and attached and read the programmer's own output above, then run `jet flash` again."
+        }
+    }
+}
+
 ComptimeEffectWithoutImpure: struct {
     module_name: String,
     call: String,
@@ -11933,18 +12165,18 @@ ImpureCallInPureContext: struct {
         safety_class: .Soundness,
         safety_reason: "A pure function's effect row is part of its type, so an impure call would break it.",
         expert_path: "none: the function's row declares the effect",
-        meaning: "Impure call or changeable module state read/write inside a `fn … -[]>` / pure-eval context, or reached from comptime evaluation — call-trace path",
+        meaning: "Impure call inside a `fn … -[]>` / pure-eval context, or reached from comptime evaluation — call-trace path",
         detail: true,
-        fix_next: "Remove the impure call or module-state access, pass the value as a parameter, drop the empty effect bound, or compute the value at runtime.",
+        fix_next: "Remove the impure call, pass the value as a parameter, drop the empty effect bound, or compute the value at runtime.",
 
         what: fn(self) -> String { "`{self.pure_fn}` calls the impure function `{self.call}`." }
 
         why: fn(self) -> String {
-            "A `fn … -[]>` may only call functions whose effect row is empty, declared or inferred, and pure builtins, and may not read or write changeable module state (`^name:`). Impure calls or changeable module state make the result depend on ambient state instead of its arguments alone. In `jet eval --pure` the whole call graph from `run` is checked transitively; the why-line shows the full chain (`run → a → b calls \\`print\\``) so the user can find the leak. Compile-time work (`#run` blocks and values) shares this same call-graph walk: the message reads `{self.call}` is not allowed in comptime code instead, since there is no enclosing `-[]>` function name to report."
+            "A `fn … -[]>` may only call functions whose effect row is empty, declared or inferred, and pure builtins; a body that reaches `State` or `Context` is E0740 instead. Impure calls make the result depend on ambient effects instead of its arguments alone. In `jet eval --pure` the whole call graph from `run` is checked transitively under `State.Read, Context.Read`; the why-line shows the full chain (`run → a → b calls \\`print\\``) so the user can find the leak. Compile-time work (`#run` blocks and values) shares this same call-graph walk: the message reads `{self.call}` is not allowed in comptime code instead, since there is no enclosing `-[]>` function name to report."
         }
 
         fix: fn(self) -> String {
-            "Remove the impure call or pass the changeable module state as a parameter, or drop the `-[]>` bound from `{self.pure_fn}` so its effects are inferred; at compile time, compute the value at runtime instead."
+            "Remove the impure call, or drop the `-[]>` bound from `{self.pure_fn}` so its effects are inferred; at compile time, compute the value at runtime instead."
         }
     }
 }
@@ -12966,15 +13198,15 @@ MemoNotPure: struct {
         safety_class: .Soundness,
         safety_reason: "A cached call skips the body, so an impure function would lose its effects and return stale results.",
         expert_path: "none: `#Memo` takes pure functions",
-        meaning: "`#Memo` on a function that has effects or reads/writes changeable module state",
+        meaning: "`#Memo` on a function whose row has effects, `State.Read` and `State.Replace` included",
 
         what: fn(self) -> String { "`#Memo` requires a pure function" }
 
         why: fn(self) -> String {
-            "A cached result is reused for the same arguments, which is safe only when the function has no effects and neither reads nor writes changeable module state (`^name:`)"
+            "A cached result is reused for the same arguments, which is safe only when the function's row has no effect: reading changeable module state reaches `State.Read` and writing it `State.Replace`, and a context read is the only one the cache key covers"
         }
 
-        fix: fn(self) -> String { "Remove effects and changeable module state access from the `#Memo` function (pass state as a parameter), or drop `#Memo`." }
+        fix: fn(self) -> String { "Remove the effects from the `#Memo` function (pass module state in as a parameter), or drop `#Memo`." }
     }
 }
 
@@ -13011,6 +13243,50 @@ MemoLazyIter: struct {
         }
 
         fix: fn(self) -> String { "Materialize the value or remove `#Memo` from the lazy `Iter`." }
+    }
+}
+
+CycleOneShotSource: struct {
+    impl Diagnostic {
+        code: "E0456",
+        safety_class: .Soundness,
+        safety_reason: "A source that hands out each item once has nothing left for a second pass, so replaying it would either buffer every item unseen or run its effects again.",
+        expert_path: "none: collect the items into a List and cycle that, or bound the cycle with `cycle(n)`",
+        meaning: "`cycle()` with no count on a source that hands out each item once",
+
+        what: fn(self) -> String {
+            "`.cycle()` with no count reads its source again on each pass, but this source hands out its items only once"
+        }
+
+        why: fn(self) -> String {
+            "A generator's `Stream`, a user `Iterator`, lines and a channel give each item once, so a second pass would find nothing to read."
+        }
+
+        fix: fn(self) -> String {
+            "Collect the items first (`.to_list()`) and cycle the List, or pass a count: `cycle(n)` keeps the first pass's items and gives `n` of them."
+        }
+    }
+}
+
+EndlessFullDrain: struct {
+    impl Diagnostic {
+        code: "E0457",
+        safety_class: .Soundness,
+        safety_reason: "A result that needs every item of a source that never ends can never be produced, so the program would hang while it keeps pulling and holding items.",
+        expert_path: "none: bound the source with `take(n)` or `take_while`, or repeat it a fixed number of times with `cycle(n)`",
+        meaning: "a result that needs every item of a source that provably never ends",
+
+        what: fn(self) -> String {
+            "`.to_list()`, `.sum()` or another call that needs every item reads a source that never ends"
+        }
+
+        why: fn(self) -> String {
+            "`cycle()` over a non-empty list repeats it forever: the call keeps pulling and holding items, waiting for an end that never comes, and only cancelling its task stops it."
+        }
+
+        fix: fn(self) -> String {
+            "Bound the source before the call: `.take(n)` keeps the first `n` items, `.take_while(f)` stops at a condition, and `cycle(n)` repeats a fixed number of times."
+        }
     }
 }
 
@@ -13081,18 +13357,19 @@ ComptimeFileUnreadable: struct {
         code: "E0955",
         safety_class: .Soundness,
         safety_reason: "The comptime input is missing or unreadable, so the value built from it does not exist.",
-        expert_path: "none: the input file exists and is readable",
-        meaning: "A compile-time file input that is missing or unreadable",
+        expert_path: "none: the input file or folder exists and is readable",
+        stage: [.Sema, .Load],
+        meaning: "A compile-time file input, or a `#Dir` folder, that is missing or unreadable",
 
         what: fn(self) -> String {
-            "Comptime file input missing / unreadable (`embed_file` also: not UTF-8)"
+            "Comptime file input or `#Dir` folder missing / unreadable (`embed_file` also: not UTF-8)"
         }
 
         why: fn(self) -> String {
-            "A compile-time file input is read while building, so the file must exist and be readable"
+            "A compile-time file input or `#Dir` folder is read while building, so it must exist and be readable"
         }
 
-        fix: fn(self) -> String { "Provide a readable UTF-8 file at the comptime path." }
+        fix: fn(self) -> String { "Provide a readable UTF-8 file, or a readable folder for `#Dir`, at the comptime path." }
     }
 }
 
@@ -13122,10 +13399,11 @@ InvalidEmbedPath: struct {
         safety_class: .Soundness,
         safety_reason: "A path that is not a String names no file, and one outside the project would embed a file the project does not hold.",
         expert_path: "none: the path is a relative String inside the project",
-        meaning: "An `embed_file`, `embed_bytes` or `find` path that isn't a string, is absolute or leaves the project",
+        stage: [.Sema, .Load],
+        meaning: "An `embed_file`, `embed_bytes`, `find` or `#Dir` path that isn't a string, is absolute or leaves the project, or a `#Dir` path that names a `toolchain:` folder or holds a glob character",
 
         what: fn(self) -> String {
-            "`embed_file`/`embed_bytes` path or `find` glob not a String, absolute, or escaping via `..`"
+            "`embed_file`/`embed_bytes`/`#Dir` path or `find` glob not a String, absolute, or escaping via `..`"
         }
 
         why: fn(self) -> String {
@@ -13133,7 +13411,7 @@ InvalidEmbedPath: struct {
         }
 
         fix: fn(self) -> String {
-            "Use a relative path or glob, written or computed, that stays inside the project."
+            "Use a relative path or glob, written or computed, that stays inside the project; `#Dir` takes one written string."
         }
     }
 }
@@ -13324,22 +13602,22 @@ MisplacedVariadicParameter: struct {
     impl Diagnostic {
         code: "E1310",
         safety_class: .Soundness,
-        safety_reason: "A rest parameter collects every trailing argument, so a parameter after it or a default leaves no defined split of the arguments.",
-        expert_path: "none: the rest parameter is last, with no default",
+        safety_reason: "A rest parameter collects every trailing bare argument, so a positional parameter after it or a default leaves no defined split of the arguments.",
+        expert_path: "none: only label-only parameters, after `*`, follow the rest parameter, and it has no default",
         stage: [.Parse, .Sema],
-        meaning: "Variadic parameter not last, or variadic param has a default",
+        meaning: "Variadic parameter followed by a parameter that is not label-only, or variadic param has a default",
         detail: true,
 
         what: fn(self) -> String {
-            "A `...` rest parameter is not last, or a variadic parameter has a default value."
+            "A `...` rest parameter is followed by a parameter that is not label-only, or a variadic parameter has a default value."
         }
 
         why: fn(self) -> String {
-            "A variadic parameter collects every trailing argument, so nothing may follow it; a default would contradict that job."
+            "A variadic parameter collects every trailing bare argument, so a parameter after it can only be bound by its label; a default would contradict that job."
         }
 
         fix: fn(self) -> String {
-            "Move `name: ...T` to the end of the parameter list and remove any `{{…}}` default."
+            "Write `*` right after `name: ...T` so the parameters after it are label-only, or move it to the end, and remove any `{{…}}` default."
         }
     }
 }
@@ -13774,7 +14052,7 @@ WrapMemberShape: struct {
             "A wrap reads its own value and takes the marked body as a closure with no parameters, and gives back what the body gives."
         }
 
-        fix: fn(self) -> String { "Write `wrap: fn(self, call: fn() -> R) -> R {{ … }}`, with the body's own result type for `R`." }
+        fix: fn(self) -> String { "Write `wrap: fn(self, call: fn() -> R) -> R {{ … }}`, with the body's own result type for `R`, or `wrap: fn<R, F>(self, call: fn() -> R F!) -> R F! {{ … }}` to pass the body's failures through." }
     }
 }
 
@@ -13815,6 +14093,29 @@ MarkedValueBlockJump: struct {
         }
 
         fix: fn(self) -> String { "Give the block a value and choose the exit after it, or move the `return` outside the block." }
+    }
+}
+
+DirFieldUnnamed: struct {
+    impl Diagnostic {
+        code: "E0458",
+        safety_class: .Soundness,
+        safety_reason: "A `#Dir` field is how the program names one file, so an entry with no field of its own, or one sharing a field, would leave a reference naming the wrong file or none.",
+        expert_path: "none: each entry of the folder is named so it reads as a field of its own",
+        stage: [.Load],
+        meaning: "A `#Dir` folder entry that makes no field of its own: a name that starts with no letter, a keyword, a field two entries share, or a folder with no files",
+        detail: true,
+        no_fix: .Behavior,
+
+        what: fn(self) -> String { "A `#Dir` folder entry makes no field of its own." }
+
+        why: fn(self) -> String {
+            "`#Dir` names each file by its name without the extension and each subfolder by its name, its words in lower case joined by `_`; a field must start with a letter, be no keyword and name one entry."
+        }
+
+        fix: fn(self) -> String {
+            "Rename the file or folder so its name starts with a letter and no other entry of its folder shares it."
+        }
     }
 }
 
@@ -15619,7 +15920,7 @@ ViewOutlivesOwner: struct {
         }
 
         why: fn(self) -> String {
-            "Each declared view slot keeps a bounded set of possible receiver, parameter, or static sources through every return path, call, generic instantiation, aggregate projection, function value, lambda, and trait implementation. Every possible owner must stay live; a consumed (`&&`) parameter or receiver is freed when the function returns, so it never owns a returned view. A `String` slice of a local reads that local's bytes, and the local frees them when its block ends or the function returns."
+            "Each declared view slot keeps a bounded set of possible receiver, parameter, or static sources through every return path, call, generic instantiation, aggregate projection, function value, lambda, and trait implementation. Every possible owner must stay live; a consumed (`^^`) parameter or receiver is freed when the function returns, so it never owns a returned view, and a `from` clause cannot name it. A `String` slice of a local reads that local's bytes, and the local frees them when its block ends or the function returns."
         }
 
         fix: fn(self) -> String {
@@ -16939,6 +17240,97 @@ UnknownServiceField: struct {
     }
 }
 
+ServiceAddressInUse: struct {
+    address: String,
+
+    impl Diagnostic {
+        code: "E1366",
+        safety_class: .Soundness,
+        safety_reason: "Another process already listens on the declared port or socket, so a started service would never receive the connections meant for it.",
+        expert_path: "none: each declared port and socket is free when the service starts",
+        stage: [.Jet],
+        meaning: "A dev-supervised service's declared port or socket is already held by another listener",
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Stop the process that holds the address, or declare a free port or socket path for the service.",
+
+        what: fn(self) -> String { "Declared service {self.address} is already in use." }
+
+        why: fn(self) -> String {
+            "`jet dev`/`jetpack services up` reserves every `ports:` and `sockets:` entry of a `services:` process before starting it; another process already listens on this one, so the supervisor couldn't reserve it."
+        }
+
+        fix: fn(self) -> String {
+            "Stop the process that holds {self.address}, or declare a free port or socket path for the service."
+        }
+    }
+}
+
+ServiceDependencyCycle: struct {
+    cycle: String,
+
+    impl Diagnostic {
+        code: "E1367",
+        safety_class: .Soundness,
+        safety_reason: "Each service in an `after:` cycle waits for another one in it, so none of them can start first.",
+        expert_path: "none: service dependencies form no cycle",
+        meaning: "Services in one environment name each other in `after:` lists that form a cycle",
+        detail: true,
+
+        what: fn(self) -> String { "These services depend on each other in a cycle: {self.cycle}." }
+
+        why: fn(self) -> String {
+            "A service starts only after every service in its `after:` list is ready. In a cycle, each service waits for another one in the cycle, so `jetpack services up` could never start the first one."
+        }
+
+        fix: fn(self) -> String { "Remove one `after:` entry in the cycle, so that one of these services can start first." }
+    }
+}
+
+ServiceRunUnknownOutput: struct {
+    output: String,
+    services: String,
+
+    impl Diagnostic {
+        code: "E1368",
+        safety_class: .Soundness,
+        safety_reason: "The service would run a program the package does not build, so it could never start.",
+        expert_path: "none: a service's `run: outputs.<name>` names a declared Service Output",
+        meaning: "A service's `run: outputs.<name>` names an Output the package does not declare",
+        detail: true,
+
+        what: fn(self) -> String { "This service runs `outputs.{self.output}`, but there is no Output named `{self.output}`." }
+
+        why: fn(self) -> String {
+            "`run: outputs.<name>` builds the package's own Service Output of that name and runs it as the service, so the name must be one the package declares."
+        }
+
+        fix: fn(self) -> String { "Name one of the package's Service Outputs (declared: {self.services}), or declare a Service Output named `{self.output}`." }
+    }
+}
+
+ServiceRunNotAService: struct {
+    output: String,
+    kind: String,
+
+    impl Diagnostic {
+        code: "E1369",
+        safety_class: .Soundness,
+        safety_reason: "Only a Service Output is a long-running program with no parameters, which is what a supervisor starts, waits for and restarts.",
+        expert_path: "none: a service's `run: outputs.<name>` names a Service Output",
+        meaning: "A service's `run: outputs.<name>` names an Output that is not a Service",
+        detail: true,
+
+        what: fn(self) -> String { "`outputs.{self.output}` is an Output of kind {self.kind}; only Service Outputs run as services." }
+
+        why: fn(self) -> String {
+            "A service is a long-running program that Jet starts, waits for and restarts, which is what a Service Output declares. An Output of kind {self.kind} is not one."
+        }
+
+        fix: fn(self) -> String { "Make `{self.output}` a Service Output, or point `run:` at one." }
+    }
+}
+
 LibraryIdentityMismatch: struct {
     artifact_version: String,
     host_version: String,
@@ -17655,7 +18047,7 @@ ToolJobConflict: struct {
     impl Diagnostic {
         code: "E1297",
         safety_class: .Soundness,
-        safety_reason: "The tool and the job would both answer to one name on `~/.jet/bin`, so the name would have two meanings.",
+        safety_reason: "The tool and the job would both answer to one name on `~/.config/jet/bin`, so the name would have two meanings.",
         expert_path: "none: the tool or the job takes another name",
         stage: [.Jetpack],
         meaning: "`jetpack tool install` bin name collides with a project `#Job fn` (JPK-TOOL-COLLIDE)",
@@ -17665,7 +18057,7 @@ ToolJobConflict: struct {
         what: fn(self) -> String { "`{self.bin}` is already a job in {self.path}" }
 
         why: fn(self) -> String {
-            "JPK-TOOL-COLLIDE: `jetpack tool install` would project `{self.bin}` onto `~/.jet/bin`, but this project already declares `#Job {self.bin}: fn` — the project job wins here, so the global tool would be shadowed."
+            "JPK-TOOL-COLLIDE: `jetpack tool install` would project `{self.bin}` onto `~/.config/jet/bin`, but this project already declares `#Job {self.bin}: fn` — the project job wins here, so the global tool would be shadowed."
         }
 
         fix: fn(self) -> String {
@@ -17850,7 +18242,7 @@ UnknownFlag: struct {
         }
 
         fix: fn(self) -> String {
-            "Did you mean `{self.closest}`? Run `jet help` to see the flags."
+            "Did you mean `{self.closest}`? Run `jet help --all` to see the flags."
         }
     }
 }
@@ -19071,27 +19463,27 @@ DuplicateLayoutConstraint: struct {
     }
 }
 
-UiServiceWithoutCapability: struct {
+UIServiceWithoutAuthority: struct {
     service: String,
-    capability: String,
+    right: String,
 
     impl Diagnostic {
         code: "E2937",
         safety_class: .Soundness,
-        safety_reason: "The host service crosses an operating-system boundary, so using it without the capability would act with authority the package never declared.",
-        expert_path: "none: the package declares the capability",
-        meaning: "A UI host service is used without its declared package capability",
+        safety_reason: "The host service crosses an operating-system boundary, so using it without the right would act with authority the package never declared.",
+        expert_path: "none: the package declares the right in `authority.needs`",
+        meaning: "A UI host service is used without the authority its package declares",
         detail: true,
-        fix_next: "Add the required package capability to `authority.needs`, then rebuild.",
+        fix_next: "Add the required right to `authority.needs`, then rebuild.",
 
-        what: fn(self) -> String { "UI host service `{self.service}` needs `{self.capability}`." }
+        what: fn(self) -> String { "UI host service `{self.service}` needs `{self.right}`." }
 
         why: fn(self) -> String {
-            "The typed host row crosses an operating-system service boundary, so every tier must receive the same explicit package capability instead of discovering permission at runtime. During `jet check`, Jet reports this diagnostic."
+            "The typed host row crosses an operating-system service boundary, so every tier must receive the same authority, declared by the package, instead of discovering permission at runtime. During `jet check`, Jet reports this diagnostic."
         }
 
         fix: fn(self) -> String {
-            "Add `{self.capability}` to `authority.needs` in the package manifest, then rebuild."
+            "Add `{self.right}` to `authority.needs` in the package manifest, then rebuild."
         }
     }
 }
@@ -20138,6 +20530,64 @@ PositionalBoolParameter: struct {
     }
 }
 
+ConstantSibling: struct {
+    fn_name: String,
+    worker: String,
+
+    impl Diagnostic {
+        code: "L2402",
+        meaning: "A public function that only passes constants to a private worker",
+        severity: .Lint,
+        tier: .Report,
+        lint_name: "constant_sibling",
+        stage: [.Compile],
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Make the worker the documented primitive, with each constant as a label-only option.",
+
+        what: fn(self) -> String {
+            "Public function `{self.fn_name}` only passes its parameters and constants to private `{self.worker}`."
+        }
+
+        why: fn(self) -> String {
+            "A wrapper over a hidden worker seals off every variant it does not spell, so a caller past its case has no documented route."
+        }
+
+        fix: fn(self) -> String {
+            "Make `{self.worker}` public and documented, give it each constant as a label-only option with that default, and fold `{self.fn_name}` into it."
+        }
+    }
+}
+
+LongPositionalList: struct {
+    fn_name: String,
+    count: String,
+
+    impl Diagnostic {
+        code: "L2403",
+        meaning: "A public function with more than four required positional parameters",
+        severity: .Lint,
+        tier: .Report,
+        lint_name: "long_positional_list",
+        stage: [.Compile],
+        detail: true,
+        no_fix: .Behavior,
+        fix_next: "Move the options after `*` so callers write them by label, or give them defaults.",
+
+        what: fn(self) -> String {
+            "Public function `{self.fn_name}` takes {self.count} required parameters by position."
+        }
+
+        why: fn(self) -> String {
+            "Past four positional arguments a reader of a call cannot tell which argument is which."
+        }
+
+        fix: fn(self) -> String {
+            "Move the options after `*` so callers write them by label, or give them defaults."
+        }
+    }
+}
+
 FileHandleDirectionMismatch: struct {
     method: String,
     direction: String,
@@ -20838,6 +21288,26 @@ DSLHoleSlot: struct {
         }
 
         fix: fn(self) -> String { "Pass a value of a type this place accepts, or move the hole to a place that accepts its type." }
+    }
+}
+
+SQLClassMismatch: struct {
+    impl Diagnostic {
+        code: "E2728",
+        safety_class: .Soundness,
+        safety_reason: "The database method cannot run a statement of this class, so the call would fail every time it runs.",
+        expert_path: "none: pass the method a statement of a class it takes",
+        stage: [.Compile],
+        meaning: "A SQL statement passed to a database method that does not take its class",
+        detail: true,
+
+        what: fn(self) -> String { "This database method does not take this SQL statement's class" }
+
+        why: fn(self) -> String {
+            "A `SQL{{...}}` literal's statement class (`Query`, `Mutation` or `Schema`) is read from its statement when it is compiled, and each database method takes only the classes it can run."
+        }
+
+        fix: fn(self) -> String { "Use `query` or `query_one` for a `Query` or a `Mutation` with `RETURNING`, `live` for a `Query`, `execute` for a `Mutation`, and `db.migrate` for `Schema` statements." }
     }
 }
 
@@ -21594,6 +22064,32 @@ ServerCodeUsesBrowser: struct {
 
         fix: fn(self) -> String {
             "Do the `Browser` work in the page, in a screen or a `#Target(JS)` function, and keep `{self.method}` to work the server can do."
+        }
+    }
+}
+
+ScreenInEntryPackage: struct {
+    state: String,
+
+    impl Diagnostic {
+        code: "E2825",
+        safety_class: .Soundness,
+        safety_reason: "A screen an entry package adds exists in that output's graph only, so a push, a mail link or an app link another output gives for its state would open nothing there.",
+        expert_path: "none: the package that builds the shared graph registers every screen, and each output serves that one graph",
+        stage: [.Compile],
+        meaning: "A `.screen` registration in a package an output names",
+        detail: true,
+
+        what: fn(self) -> String {
+            "The `.screen` for `{self.state}` is in an entry package, one an output names."
+        }
+
+        why: fn(self) -> String {
+            "Every output of an app (the web, the desktop and each phone) serves the one graph the shared package builds, and a push's `open:`, a mail link and an app link resolve through that graph's one route set, so a screen only an entry package adds has no address in the others."
+        }
+
+        fix: fn(self) -> String {
+            "Move the `.screen` for `{self.state}` into the package that builds the app graph with `app.new(…)`, and have the entry package only serve that graph."
         }
     }
 }

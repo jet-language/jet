@@ -163,12 +163,28 @@ Face: struct {
 
     /// How many glyphs the face has. Glyph ids run from 0, the glyph drawn
     /// for a missing character.
+    ///
+    /// ```jet
+    /// typeface: regular()
+    /// typeface.glyph_count() > 1 // => true
+    /// ```
     glyph_count: fn(self) -> Int { self.glyph_count }
 
     /// The font units in one em.
+    ///
+    /// ```jet
+    /// units: regular().units_per_em()
+    /// units >= 16 && units <= 16384 // => true
+    /// ```
     units_per_em: fn(self) -> Int { self.units }
 
     /// The vertical metrics at `size_px` pixels per em.
+    ///
+    /// ```jet
+    /// metrics: regular().metrics(16.0)
+    /// metrics.ascent > 0.0 // => true
+    /// metrics.descent <= 0.0 // => true
+    /// ```
     metrics: fn(self, size_px: Float) -> FaceMetrics {
         scale: size_px / Float{self.units}
         FaceMetrics{
@@ -180,17 +196,35 @@ Face: struct {
     }
 
     /// The glyph for Unicode scalar `scalar`, or 0 when the face lacks it.
+    ///
+    /// ```jet
+    /// typeface: regular()
+    /// typeface.glyph(65) > 0 // => true
+    /// typeface.glyph(0x10FFFF) // => 0
+    /// ```
     glyph: fn(self, scalar: Int) -> Int {
         id: if self.cmap_format == 12 { map_format12(self, scalar) } else { map_format4(self, scalar) }
         if id < 0 || id >= self.glyph_count { 0 } else { id }
     }
 
     /// Glyph `id`'s advance at `size_px` pixels per em.
+    ///
+    /// ```jet
+    /// typeface: regular()
+    /// id: typeface.glyph(77)
+    /// typeface.advance(id, 32.0) == 2.0 * typeface.advance(id, 16.0) // => true
+    /// ```
     advance: fn(self, id: Int, size_px: Float) -> Float {
         Float{advance_units(self, id)} * size_px / Float{self.units}
     }
 
     /// Glyph `id`'s outline; an id outside the face is glyph 0's.
+    ///
+    /// ```jet
+    /// typeface: regular()
+    /// ring: typeface.outline(typeface.glyph(79))
+    /// ring.contours.len() // => 2
+    /// ```
     outline: fn(self, id: Int) -> GlyphOutline {
         glyph: if id < 0 || id >= self.glyph_count { 0 } else { id }
         ^points: [OutlinePoint]{}
@@ -208,6 +242,12 @@ Face: struct {
 
     /// `text` as one line of glyphs at `size_px` pixels per em, kerned. A
     /// character the face lacks draws glyph 0.
+    ///
+    /// ```jet
+    /// run: regular().layout("Hi", 16.0)
+    /// run.glyphs.len() // => 2
+    /// run.glyphs[1].cluster // => 1
+    /// ```
     layout: fn(self, text: String, size_px: Float) -> TextRun {
         shaped: shape(self, text)
         adjusted: positions(self, shaped.ids)
@@ -233,6 +273,12 @@ Face: struct {
     /// `size_px` pixels per em. Lines break after spaces and after a hyphen
     /// inside a word, and always at "\n"; a word wider than a line breaks
     /// between characters, at least one per line.
+    ///
+    /// ```jet
+    /// lines: regular().wrap("one two\nthree", 16.0, 1000.0)
+    /// lines.len() // => 2
+    /// lines[1].start // => 8
+    /// ```
     wrap: fn(self, text: String, size_px: Float, max_width: Float) -> [TextLine] {
         bytes: text.bytes()
         ^lines: [TextLine]{}
@@ -253,6 +299,13 @@ Face: struct {
     /// smooth renderer draws the same box, each pixel within 2 of 255 of
     /// this one. A size outside 1/64..16384 pixels, or a mask over the
     /// MASK_SIDE_MAX and MASK_PIXELS_MAX budgets, is empty.
+    ///
+    /// ```jet
+    /// typeface: regular()
+    /// mask: typeface.raster(typeface.glyph(72), 16.0, 0.0)
+    /// mask.width > 0 // => true
+    /// mask.coverage.len() == mask.width * mask.height // => true
+    /// ```
     raster: fn(self, id: Int, size_px: Float, x_frac: Float) -> GlyphMask {
         shift: if x_frac > 0.0 && x_frac < 1.0 { Int{math.round(x_frac * 64.0)} } else { 0 }
         raster_glyph(self, id, size_64(size_px), shift)
@@ -271,26 +324,41 @@ FontError: struct {
     reason: String,
 
     impl Display {
+        /// The caller-facing sentence; the reason stays in the operator text.
+        ///
+        /// ```jet
+        /// error: FontError{reason: "the font has no glyf table"}
+        /// shown: "{error}"
+        /// shown // => Font loading failed.
+        /// ```
         display: fn(self) -> String { "Font loading failed." }
     }
 
     impl Debug {
+        /// The reason, for operators.
+        ///
+        /// ```jet
+        /// FontError{reason: "the font has no glyf table"}.debug() // => font error: the font has no glyf table
+        /// ```
         debug: fn(self) -> String { "font error: {self.reason}" }
     }
 }
 
 /// Reads a TrueType font. A font this reader cannot use, or a damaged one,
 /// is a `FontError`.
+///
+/// ```jet
+/// face([U8]{0, 1, 0, 0}) == .Err(_) // => true
+/// ```
 face: fn(bytes: [U8]) -> Face FontError! {
     if bytes.len() < 12 {
         return Err(font_error("a font needs at least 12 bytes, got {bytes.len()}"))
     }
     version: raw32(bytes, 0)
-    if version == 1330926671 {
-        return Err(font_error("CFF (PostScript) outlines are not supported; use a TrueType (glyf) build"))
-    }
-    if version == 1953784678 {
-        return Err(font_error("font collections are not supported; pass one font"))
+    if version == {
+        1330926671 -> return Err(font_error("CFF (PostScript) outlines are not supported; use a TrueType (glyf) build"))
+        1953784678 -> return Err(font_error("font collections are not supported; pass one font"))
+        else -> {}
     }
     if version != 65536 && version != 1953658213 {
         return Err(font_error("not a TrueType font (sfnt version {version})"))
@@ -363,17 +431,29 @@ face: fn(bytes: [U8]) -> Face FontError! {
 }
 
 /// The built-in face, Atkinson Hyperlegible Next Regular.
+///
+/// ```jet
+/// regular().glyph(65) > 0 // => true
+/// ```
 regular: fn() -> Face {
     face(data.FONT_REGULAR) !! panic("the built-in regular font does not load: {err:Debug}")
 }
 
 /// The built-in face, Atkinson Hyperlegible Next Bold.
+///
+/// ```jet
+/// bold().glyph(65) > 0 // => true
+/// ```
 bold: fn() -> Face {
     face(data.FONT_BOLD) !! panic("the built-in bold font does not load: {err:Debug}")
 }
 
 /// The license of the built-in faces: the SIL Open Font License 1.1, with
 /// their copyright notice. A program that ships them ships this text.
+///
+/// ```jet
+/// license().len() > 0 // => true
+/// ```
 license: fn() -> String { data.FONT_LICENSE }
 
 // ---- metrics -------------------------------------------------------------
@@ -450,6 +530,14 @@ GlyphCache: struct {
 
     /// `face.raster(id, size_px, x_frac)` with `x_frac` rounded to a quarter
     /// pixel, drawn the first time and kept.
+    ///
+    /// ```jet
+    /// typeface: regular()
+    /// ^glyph_cache: cache()
+    /// first: glyph_cache.glyph(typeface, typeface.glyph(65), 16.0, 0.1)
+    /// again: glyph_cache.glyph(typeface, typeface.glyph(65), 16.0, 0.0)
+    /// first.coverage == again.coverage // => true
+    /// ```
     glyph: fn(^self, font_face: Face, id: Int, size_px: Float, x_frac: Float) -> GlyphMask {
         quarter: if x_frac > 0.0 && x_frac < 1.0 { Int{math.round(x_frac * 4.0)} } else { 0 }
         cached_mask(^self, font_face, id, size_64(size_px), quarter)
@@ -457,11 +545,25 @@ GlyphCache: struct {
 }
 
 /// An empty glyph cache with a budget of CACHE_BYTES_MAX bytes.
+///
+/// ```jet
+/// typeface: regular()
+/// ^glyph_cache: cache()
+/// mask: glyph_cache.glyph(typeface, typeface.glyph(65), 16.0, 0.0)
+/// mask.coverage == typeface.raster(typeface.glyph(65), 16.0, 0.0).coverage // => true
+/// ```
 cache: fn() -> GlyphCache { cache_within(CACHE_BYTES_MAX) }
 
 /// An empty glyph cache that keeps about `budget` bytes of masks. A mask
 /// costs its coverage bytes plus MASK_RECORD_BYTES. The newest mask is always
 /// kept, so a tiny budget still answers every query, drawing more often.
+///
+/// ```jet
+/// typeface: regular()
+/// ^glyph_cache: cache_within(1)
+/// mask: glyph_cache.glyph(typeface, typeface.glyph(65), 16.0, 0.0)
+/// mask.width > 0 // => true
+/// ```
 cache_within: fn(budget: Int) -> GlyphCache {
     GlyphCache{faces: [Int]{}, recent: [Int:GlyphMask]{}, older: [Int:GlyphMask]{}, recent_bytes: 0, budget: budget}
 }
@@ -491,6 +593,14 @@ priv Cells: struct {
 /// byte d becomes s + d * (255 - sa) / 255, with s = C * sa / 255 (alpha
 /// alike, its source 255) and every product rounded, (p + 127) / 255.
 /// Integers only, so every target paints the same bytes.
+///
+/// ```jet
+/// ^pixels: [U8]{255, 0, 0, 255}
+/// dot: GlyphMask{width: 1, height: 1, left: 0, top: 1, coverage: [U8]{255}}
+/// blend(^pixels, 1, 1, 4, dot, 0, 1, 0x8000FF00, UIRect{x: 0, y: 0, width: 1, height: 1})
+/// pixels[0] // => 127
+/// pixels[1] // => 128
+/// ```
 blend: fn(pixels: ^[U8], width: Int, height: Int, stride_bytes: Int, mask: GlyphMask, x: Int, y: Int, argb: Int, clip: UIRect) {
     if width <= 0 || height <= 0 || stride_bytes < width * 4 || pixels.len() < width * 4 || mask.width <= 0 || mask.height <= 0 || mask.coverage.len() < mask.width * mask.height {
         return
@@ -535,6 +645,13 @@ blend: fn(pixels: ^[U8], width: Int, height: Int, stride_bytes: Int, mask: Glyph
 /// each glyph at its quarter-pixel position with masks from `glyph_cache`.
 /// Positions are integer 1/64 pixels. Returns the line's advance in whole
 /// pixels.
+///
+/// ```jet
+/// ^pixels: [U8]{0, 0, 0, 0}
+/// ^glyph_cache: cache()
+/// advance: draw_text(^pixels, 1, 1, 4, ^glyph_cache, regular(), "AV", 16.0, 2, 18, 0xFFFFFFFF, UIRect{x: 0, y: 0, width: 1, height: 1})
+/// advance // => 19
+/// ```
 draw_text: fn(pixels: ^[U8], width: Int, height: Int, stride_bytes: Int, glyph_cache: ^GlyphCache, font_face: Face, text: String, size_px: Float, x: Int, baseline_y: Int, argb: Int, clip: UIRect) -> Int {
     size: size_64(size_px)
     if size == 0 { return 0 }

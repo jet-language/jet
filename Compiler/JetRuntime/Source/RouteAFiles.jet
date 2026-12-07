@@ -115,12 +115,12 @@ entries_slot_take: fn(context: I64) -> I64 {
     capacity: rt_text_word(wrapping(context + I64{24}))
     if (count == capacity) {
         grown: if (capacity == I64{0}) { I64{8} } else { capacity * I64{2} }
-        data: jet_rt_alloc(grown * ENTRIES_SLOT_BYTES, I64{8})
-        thread_zero(data, grown * ENTRIES_SLOT_BYTES)
+        buf_data: jet_rt_alloc(grown * ENTRIES_SLOT_BYTES, I64{8})
+        thread_zero(buf_data, grown * ENTRIES_SLOT_BYTES)
         old: rt_text_word(wrapping(context + I64{8}))
-        coll_copy(old, data, count * ENTRIES_SLOT_BYTES)
+        coll_copy(old, buf_data, count * ENTRIES_SLOT_BYTES)
         if (capacity != I64{0}) { jet_rt_free(old, capacity * ENTRIES_SLOT_BYTES, I64{8}) }
-        rt_text_store(wrapping(context + I64{8}), data)
+        rt_text_store(wrapping(context + I64{8}), buf_data)
         rt_text_store(wrapping(context + I64{24}), grown)
     }
     rt_text_store(wrapping(context + I64{16}), count + I64{1})
@@ -233,11 +233,11 @@ entries_out_io_error: fn(value: I64, kind: I64, code_tag: I64, code: I64, cause_
     capacity: rt_text_word(wrapping(context + I64{48}))
     if (free == capacity) {
         grown: if (capacity == I64{0}) { I64{8} } else { capacity * I64{2} }
-        data: jet_rt_alloc(grown * I64{8}, I64{8})
+        buf_data: jet_rt_alloc(grown * I64{8}, I64{8})
         old: rt_text_word(wrapping(context + I64{32}))
-        coll_copy(old, data, free * I64{8})
+        coll_copy(old, buf_data, free * I64{8})
         if (capacity != I64{0}) { jet_rt_free(old, capacity * I64{8}, I64{8}) }
-        rt_text_store(wrapping(context + I64{32}), data)
+        rt_text_store(wrapping(context + I64{32}), buf_data)
         rt_text_store(wrapping(context + I64{48}), grown)
     }
     rt_text_store(wrapping(rt_text_word(wrapping(context + I64{32})) + free * I64{8}), index)
@@ -263,7 +263,7 @@ entries_out_io_error: fn(value: I64, kind: I64, code_tag: I64, code: I64, cause_
     if !walk_has_nul(data_value, data_len) {
         resolved: fd_c_fs_path_bytes(data_value, data_len)
         ^fd: I64{-4}
-        loop fd == (I64{-4}) { fd = host_call(I64{2}, resolved, FILES_O_DIRECTORY_CLOEXEC, I64{0}) }
+        loop fd == (I64{-4}) { fd = host_sys_open(resolved, FILES_O_DIRECTORY_CLOEXEC, I64{0}) }
         fd_c_fs_path_drop(resolved)
         failure = if (fd < I64{0}) { fd } else { I64{0} }
         if (fd >= I64{0}) {
@@ -521,7 +521,7 @@ entries_destination_text: fn(context: I64, slot: I64) -> I64 {
             ^capacity: I64{256}
             loop {
                 buffer: jet_rt_alloc(capacity, I64{1})
-                got: host_call4(I64{267}, parent, part, buffer, capacity)
+                got: host_sys_readlinkat(parent, part, buffer, capacity)
                 if (got < I64{0}) {
                     jet_rt_free(buffer, capacity, I64{1})
                     ^_: compiler_fs_errno(HOST_IO_OP_READ, shown, -got, error)
@@ -547,18 +547,6 @@ entries_destination_text: fn(context: I64, slot: I64) -> I64 {
     jet_rt_free(scratch, I64{16}, I64{8})
     fs_shown_drop(shown)
     result
-}
-
-host_call4: fn(number: I64, a1: I64, a2: I64, a3: I64, a4: I64) -> I64 {
-    #Unsafe("the audited caller supplies the Linux syscall's valid word arguments and live buffers") {
-        return host_syscall(number, a1, a2, a3, a4, I64{0}, I64{0})
-    }
-}
-
-host_call5: fn(number: I64, a1: I64, a2: I64, a3: I64, a4: I64, a5: I64) -> I64 {
-    #Unsafe("the audited caller supplies the Linux syscall's valid word arguments and live buffers") {
-        return host_syscall(number, a1, a2, a3, a4, a5, I64{0})
-    }
 }
 
 // jet_fs_cstring's refusal: "the name contains a NUL byte" naming `shown`.
@@ -589,7 +577,7 @@ files_name_valid: fn(text: I64, operation: I64, shown: I64, error: I64) -> Bool 
     ^failure: I64{0}
     ^sizing: true
     loop {
-        wanted: host_call(I64{195}, name, I64{0}, I64{0})
+        wanted: host_sys_llistxattr(name, I64{0}, I64{0})
         if (wanted < I64{0}) {
             failure = wanted
             break
@@ -599,7 +587,7 @@ files_name_valid: fn(text: I64, operation: I64, shown: I64, error: I64) -> Bool 
         buffer = if (wanted == I64{0}) { I64{0} } else { jet_rt_alloc(wanted, I64{1}) }
         size = I64{0}
         if (wanted == I64{0}) { break }
-        got: host_call(I64{195}, name, buffer, wanted)
+        got: host_sys_llistxattr(name, buffer, wanted)
         if (got >= I64{0}) {
             size = got
             break
@@ -669,7 +657,7 @@ files_name_valid: fn(text: I64, operation: I64, shown: I64, error: I64) -> Bool 
     ^failure: I64{0}
     ^sizing: true
     loop {
-        wanted: host_call5(I64{192}, name, key, I64{0}, I64{0}, I64{0})
+        wanted: host_sys_lgetxattr(name, key, I64{0}, I64{0})
         if (wanted < I64{0}) {
             failure = wanted
             break
@@ -679,7 +667,7 @@ files_name_valid: fn(text: I64, operation: I64, shown: I64, error: I64) -> Bool 
         buffer = if (wanted == I64{0}) { I64{0} } else { jet_rt_alloc(wanted, I64{8}) }
         size = I64{0}
         if (wanted == I64{0}) { break }
-        got: host_call5(I64{192}, name, key, buffer, wanted, I64{0})
+        got: host_sys_lgetxattr(name, key, buffer, wanted)
         if (got >= I64{0}) {
             size = got
             break
@@ -744,7 +732,7 @@ files_texts_sort: fn(data_value: I64, count: I64) {
     temporary: RT_HOST_U8_STRIDE != I64{1} && length != I64{0}
     packed: if temporary { jet_rt_alloc(length, I64{8}) } else { data_value }
     if temporary { net_copy_packed(data_value, length, packed) }
-    result: host_call5(I64{189}, c_path, c_name, packed, length, I64{0})
+    result: host_sys_lsetxattr(c_path, c_name, packed, length, I64{0})
     if temporary { jet_rt_free(packed, length, I64{8}) }
     fd_c_path_drop(c_name, name)
     fd_c_fs_path_drop(c_path)
@@ -756,7 +744,7 @@ files_texts_sort: fn(data_value: I64, count: I64) {
 #Export(c) jet_std_fs_temp_dir_path_raw: fn(path: I64, ok: I64, error: I64) -> I64 {
     if !compiler_fs_link_path(path, HOST_IO_OP_WRITE, error) { return I64{0} }
     name: fd_c_fs_path(path)
-    result: host_call(I64{83}, name, I64{511}, I64{0})
+    result: host_sys_mkdir(name, I64{511})
     fd_c_fs_path_drop(name)
     if (result < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -result, error) }
     jet_rt_string_clone_into(ok, path)
@@ -771,10 +759,10 @@ files_texts_sort: fn(data_value: I64, count: I64) {
     if !compiler_fs_link_path(path, HOST_IO_OP_WRITE, error) { return I64{0} }
     name: fd_c_fs_path(path)
     ^fd: I64{-4}
-    loop fd == (I64{-4}) { fd = host_call(I64{2}, name, I64{524481}, I64{438}) }
+    loop fd == (I64{-4}) { fd = host_sys_open(name, I64{524481}, I64{438}) }
     fd_c_fs_path_drop(name)
     if (fd < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -fd, error) }
-    ^_: host_call(I64{3}, fd, I64{0}, I64{0})
+    ^_: host_sys_close(fd)
     owner: jet_rt_alloc(I64{32}, I64{8})
     sync_store(owner, I64{1})
     jet_rt_string_clone_into(wrapping(owner + I64{8}), path)
@@ -797,7 +785,7 @@ files_texts_sort: fn(data_value: I64, count: I64) {
     path: wrapping(owner + I64{8})
     if !walk_has_nul(rt_text_data(path), rt_text_len(path)) {
         name: fd_c_fs_path(path)
-        ^_: host_call(I64{87}, name, I64{0}, I64{0})
+        ^_: host_sys_unlink(name)
         fd_c_fs_path_drop(name)
     }
     jet_rt_string_drop(path)
@@ -825,7 +813,7 @@ files_texts_sort: fn(data_value: I64, count: I64) {
     }
     if !effect_scope_admit_path(path, true, HOST_IO_OP_WRITE, error) { return I64{0} }
     name: fd_c_fs_path(path)
-    result: host_call(I64{92}, name, uid & I64{4294967295}, gid & I64{4294967295})
+    result: host_sys_chown(name, uid & I64{4294967295}, gid & I64{4294967295})
     fd_c_fs_path_drop(name)
     if (result < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -result, error) }
     I64{1}
@@ -839,7 +827,7 @@ files_texts_sort: fn(data_value: I64, count: I64) {
 #Export(c) jet_std_fs_remove_dir_raw: fn(path: I64, error: I64) -> I64 {
     if !compiler_fs_link_path(path, HOST_IO_OP_WRITE, error) { return I64{0} }
     name: fd_c_fs_path(path)
-    result: host_call(I64{84}, name, I64{0}, I64{0})
+    result: host_sys_rmdir(name)
     fd_c_fs_path_drop(name)
     if (result < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -result, error) }
     I64{1}
@@ -854,12 +842,12 @@ files_texts_sort: fn(data_value: I64, count: I64) {
     if !compiler_fs_path(path, HOST_IO_OP_WRITE, error) { return I64{0} }
     name: fd_c_fs_path(path)
     ^fd: I64{-4}
-    loop fd == (I64{-4}) { fd = host_call(I64{2}, name, I64{524353}, I64{438}) }
+    loop fd == (I64{-4}) { fd = host_sys_open(name, I64{524353}, I64{438}) }
     fd_c_fs_path_drop(name)
     if (fd < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -fd, error) }
-    sought: host_call(I64{8}, fd, position, I64{0})
+    sought: host_sys_lseek(fd, position, I64{0})
     if (sought < I64{0}) {
-        ^_: host_call(I64{3}, fd, I64{0}, I64{0})
+        ^_: host_sys_close(fd)
         return compiler_fs_errno(HOST_IO_OP_WRITE, path, -sought, error)
     }
     temporary: RT_HOST_U8_STRIDE != I64{1} && length != I64{0}
@@ -867,7 +855,7 @@ files_texts_sort: fn(data_value: I64, count: I64) {
     if temporary { net_copy_packed(data_value, length, packed) }
     failure: host_write_all(fd, packed, length)
     if temporary { jet_rt_free(packed, length, I64{8}) }
-    ^_: host_call(I64{3}, fd, I64{0}, I64{0})
+    ^_: host_sys_close(fd)
     if (failure == HOST_WRITE_ZERO) {
         return host_io_other(HOST_IO_OP_WRITE, path, host_write_zero_text(), error)
     }

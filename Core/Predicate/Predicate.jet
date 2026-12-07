@@ -144,19 +144,19 @@ Predicate: struct<T> {
 
     // Both rules.
     and: fn(^^self, other: ^^Predicate<T>) -> Predicate<T> {
-        Predicate<T>{expr: predicate_combine(self.expr, other.expr, PredicateKind.And), holds: predicate_both<T>(self.holds, other.holds)}
+        Predicate<T>{expr: predicate_combine(self.expr, other.expr, PredicateKind.And), holds: predicate_both<T>(self.holds.copy(), other.holds.copy())}
     }
 
     // Either rule.
     or: fn(^^self, other: ^^Predicate<T>) -> Predicate<T> {
-        Predicate<T>{expr: predicate_combine(self.expr, other.expr, PredicateKind.Or), holds: predicate_either<T>(self.holds, other.holds)}
+        Predicate<T>{expr: predicate_combine(self.expr, other.expr, PredicateKind.Or), holds: predicate_either<T>(self.holds.copy(), other.holds.copy())}
     }
 
     // The rule's negation.
     not: fn(^^self) -> Predicate<T> {
         ^nodes: self.expr.nodes.copy()
         nodes.push(predicate_node(PredicateKind.Not, "", 0, self.expr.root, -1))
-        Predicate<T>{expr: PredicateExpr{nodes: nodes.copy(), root: nodes.len() - 1}, holds: predicate_negated<T>(self.holds)}
+        Predicate<T>{expr: PredicateExpr{nodes: nodes.copy(), root: nodes.len() - 1}, holds: predicate_negated<T>(self.holds.copy())}
     }
 
     // The compiler's lowering of a `.member` expression written where a
@@ -261,7 +261,7 @@ lift: fn(source: String, subject: String, captures: [PredicateCapture]?) -> Pred
     ^parser: PredicateParser{source: source.copy(), toks: predicate_tokens(source), at: 0, nodes: [PredicateNode]{}, subject: subject.copy(), captures: captures.copy() ?? [PredicateCapture]{}, bound: bound, failed: false}
     root: predicate_parse_or(^parser)
     if !parser.failed && predicate_peek(parser).kind == .End {
-        return PredicateExpr{nodes: parser.nodes, root: root}
+        return PredicateExpr{nodes: parser.nodes.copy(), root: root}
     }
     whole: source.trim()
     ^node: predicate_node(PredicateKind.Opaque, whole.copy(), 0, -1, -1)
@@ -1208,7 +1208,7 @@ linear_facts: fn(expr: PredicateExpr) -> [PredicateLinear] {
         predicate_linear_terms(expr, node.left, 1, ^terms)
         predicate_linear_terms(expr, node.right, -1, ^terms)
         if !terms.linear || terms.paths.len() == 0 { skip }
-        out.push(PredicateLinear{paths: terms.paths, coefficients: terms.coefficients, op: node.text.copy(), constant: 0 - terms.constant})
+        out.push(PredicateLinear{paths: terms.paths.copy(), coefficients: terms.coefficients.copy(), op: node.text.copy(), constant: 0 - terms.constant})
     }
     out
 }
@@ -1323,7 +1323,7 @@ prove: fn(rule: PredicateExpr, fields: [PredicateBinding], guards: [PredicateExp
             verdict = PredicateVerdict.Unknown
             skip
         }
-        goal: PredicateLinear{paths: terms.paths, coefficients: terms.coefficients, op: node.text.copy(), constant: 0 - terms.constant}
+        goal: PredicateLinear{paths: terms.paths.copy(), coefficients: terms.coefficients.copy(), op: node.text.copy(), constant: 0 - terms.constant}
         if decide(facts, goal) == {
             .Fails -> return PredicateVerdict.Fails
             .Unknown -> verdict = PredicateVerdict.Unknown
@@ -1474,8 +1474,8 @@ decide: fn(facts: [PredicateLinear], goal: PredicateLinear) -> PredicateVerdict 
         coefficient: goal.coefficients[at]
         if coefficient == 0 { skip }
         bounds: predicate_bounds(facts, goal.paths[at])
-        least: if coefficient > 0 { bounds.low } else { bounds.high }
-        most: if coefficient > 0 { bounds.high } else { bounds.low }
+        least: if coefficient > 0 { bounds.low.copy() } else { bounds.high.copy() }
+        most: if coefficient > 0 { bounds.high.copy() } else { bounds.low.copy() }
         low = if low == .Val(sum) && least == .Val(bound) { Val(sum + coefficient * bound) } else { None }
         high = if high == .Val(sum) && most == .Val(bound) { Val(sum + coefficient * bound) } else { None }
     }

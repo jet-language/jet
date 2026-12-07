@@ -175,8 +175,8 @@ sema_expr_try_method_special_routes: fn(type_delta: ^[InternerDelta], tables: AS
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     if method == "debug" && args.len() == 0 && type_args.len() == 0 {
-        debug: sema_call_try_debug_method(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
-        if debug.handled { return debug }
+        debug_value: sema_call_try_debug_method(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
+        if debug_value.handled { return debug_value }
     }
 
     // Dispatch on receiver type shape: List/Map/FixedList and primitive/structural
@@ -228,13 +228,16 @@ sema_expr_try_method_special_routes: fn(type_delta: ^[InternerDelta], tables: AS
             name: type_written_head(types_syntax(program.registration_graph.interner, type_delta, receiver_value.ty))
             graph: program.registration_graph
             if sema_registration_is_ordinary_user_type(graph, name) {
-                if method == "encode" || method == "encode_stored" {
-                    data: sema_call_try_data_method(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
-                    if data.handled { return data }
-                }
-                if method == "as" {
-                    err_as: sema_expr_try_err_as(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
-                    if err_as.handled { return err_as }
+                if method == {
+                    "encode" | "encode_stored" -> {
+                        data: sema_call_try_data_method(^type_delta, tables, receiver, receiver_value, method, args, type_args, span, expected, program, environment, ^check)
+                        if data.handled { return data }
+                    }
+                    "as" -> {
+                        err_as: sema_expr_try_err_as(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+                        if err_as.handled { return err_as }
+                    }
+                    else -> {}
                 }
                 if method != "cast" && method != "swizzle" && method != "wait" && method != "start" && method != "read" && method != "write" && method != "set" && method != "clear" && method != "send" && method != "try_send" && method != "join" && method != "detach" && method != "para_map" && method != "para_filter" && method != "para_partition" && method != "para_fold" {
                     value_method: sema_call_try_value_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
@@ -276,17 +279,20 @@ sema_expr_try_method_special_routes: fn(type_delta: ^[InternerDelta], tables: AS
     if reactive.handled { return reactive }
     event_handle: sema_call_try_event_handle_method(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
     if event_handle.handled { return event_handle }
-    if method == "cast" {
-        pointer_cast: sema_expr_try_pointer_cast(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
-        if pointer_cast.handled { return pointer_cast }
-    }
-    if method == "add" {
-        pointer_add: sema_expr_try_pointer_add(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
-        if pointer_add.handled { return pointer_add }
-    }
-    if method == "as" {
-        err_as: sema_expr_try_err_as(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
-        if err_as.handled { return err_as }
+    if method == {
+        "cast" -> {
+            pointer_cast: sema_expr_try_pointer_cast(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+            if pointer_cast.handled { return pointer_cast }
+        }
+        "add" -> {
+            pointer_add: sema_expr_try_pointer_add(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+            if pointer_add.handled { return pointer_add }
+        }
+        "as" -> {
+            err_as: sema_expr_try_err_as(^type_delta, tables, receiver, receiver_value, method, type_args, args, span, expected, program, environment, ^check)
+            if err_as.handled { return err_as }
+        }
+        else -> {}
     }
     // Complex is not Numeric; its magnitude is its own
     // `abs` method (a Float), lowered to the MathBuiltin route `math.abs` uses.
@@ -449,7 +455,7 @@ sema_expr_struct_field_callable: fn(type_delta: ^[InternerDelta], receiver: Type
     shape: sema_scope_nominal_struct(graph, row.module_index, row.row) ?? return false
     loop field in shape.fields {
         if sema_name_text(program, check.context, field.name) == name {
-            names: [loop param in shape.type_params { param.name }]
+            names: [loop param in shape.type_params { param.name.copy() }]
             ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, field.ty)
             declared: sema_expression_field_owner_type(^type_delta, environment, program, graph.modules[row.module_index].module_identity, ty_id, [loop _n in names { sema_name_text(program, check.context, _n) }])
             return sema_call_type_is_function(program.registration_graph.interner, type_delta, sema_call_resolved_type(^type_delta, declared, environment, program))

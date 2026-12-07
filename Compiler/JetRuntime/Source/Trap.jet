@@ -16,12 +16,6 @@ trap_store: fn(address: I64, value: I64) { rt_text_store(address, value) }
 
 trap_put: fn(address: I64, value: I64) { rt_text_put(address, value) }
 
-trap_syscall: fn(number: I64, a1: I64, a2: I64, a3: I64, a4: I64, a5: I64, a6: I64) -> I64 {
-    #Unsafe("audited runtime syscall: write borrows live text, exit_group ends the process; getcwd, mkdir, open and close name caller-owned scratch or a descriptor") {
-        return host_syscall(number, a1, a2, a3, a4, a5, a6)
-    }
-}
-
 // The runtime's own anonymous mappings: `bytes` read-write at `hint` (0 for
 // anywhere) with mmap `flags`, MAP_PRIVATE|MAP_ANONYMOUS among them. The
 // address, or mmap's negative errno. A mapping's whole pages are live to the
@@ -82,7 +76,7 @@ trap_write: fn(address: I64, count: I64) {
     }
     ^at: I64{0}
     loop at < count {
-        written: trap_syscall(I64{1}, I64{2}, address + at, count - at, I64{0}, I64{0}, I64{0})
+        written: host_sys_write(I64{2}, address + at, count - at)
         if (written == I64{-4}) { skip }
         if (written <= I64{0}) {
             return
@@ -112,11 +106,9 @@ trap_write_word_raw: fn(word: I64, count: I64) {
     ^remaining: word
     ^length: count
     loop length > (I64{0}) {
-        ^written: I64{0}
-        // Not counted (HostProcess.jet host_syscall): the count reads GS.
-        #Unsafe("the OS leaf borrows a stack word; generated calls have 1..8 valid bytes") {
-            written = os_write_word_i64(I64{2}, remaining, length)
-        }
+        // Not counted (HostSyscalls.jet): the count reads GS. Generated calls
+        // have 1..8 valid bytes.
+        written: os_writev_i64(I64{2}, I64{0}, I64{0}, remaining, length)
         if (written == I64{-4}) { skip }
         if (written <= I64{0} || written >= length) {
             return
@@ -164,7 +156,7 @@ trap_defect_prepare: fn() {
 // scrubbed first, as no drop will clear them (#5478).
 trap_defect_exit: fn(status: I64) {
     secret_scrub()
-    ^_: trap_syscall(I64{231}, status, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    ^_: host_sys_exit_group(status)
 }
 
 // The one door of every runtime stop and defect (#6725): each routine that
@@ -927,25 +919,6 @@ trap_bounds_locals: fn(area: I64, first: I64, second: I64, third: I64, labels: I
         at = wrapping(end + I64{1})
     }
     trap_msg_newline()
-}
-
-// `bounds: report` (JetIR ir_list_bounds_report): a failed list bounds check
-// of code built with the `check_removal` gate writes one line to stderr,
-// naming the indexing file and line, and the program goes on with the
-// access. The index is the native word the check compared, so no exact-Int
-// seam is crossed and nothing here stops.
-#Export(c) jet_rt_report_list_bounds: fn(len: I64, index: I64, file: I64, file_len: I64, line: I64) {
-    host_stdout_drain()
-    trap_msg_report_list_head()
-    trap_number(len)
-    trap_msg_list_noun(len)
-    trap_msg_list_position()
-    trap_number(index)
-    trap_msg_report_list_at()
-    trap_write(file, file_len)
-    trap_write_word(I64{58}, I64{1})
-    trap_number(trap_line(line))
-    trap_msg_report_list_end()
 }
 
 // An uncaught host payload is a defect, not an E3001 stop. Panic-hook

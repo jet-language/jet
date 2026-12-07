@@ -84,7 +84,7 @@ unknown_status: fn(url: String, body: String) -> Int HTTPError! {
 }
 
 slow_client: fn(address: String, timeout_ms: Int) {
-    stream: net.tcp_connect(address) !! panic("slow client connect failed")
+    ^stream: net.tcp_connect(address) !! panic("slow client connect failed")
     wait: Duration.milliseconds(timeout_ms) !! panic("slow client duration failed")
     ^headers: "".bytes()
     loop line in
@@ -93,22 +93,22 @@ slow_client: fn(address: String, timeout_ms: Int) {
         headers.push(13)
         headers.push(10)
     }
-    _: stream.write_bytes(headers, deadline: wait) !! panic("slow client write failed")
+    #Deadline(wait) { _: stream.write_bytes(headers) !! panic("slow client write failed") }
     time.sleep(wait)
     _: stream.close() ?? panic("slow client close failed")
 }
 
 run_concurrent: fn(url: String, body: String, count: Int, workers: Int) {
     bounded: #Task(.Group, limit: workers) {
-        if {
-            count == 2 -> {
+        if count == {
+            2 -> {
                 values: #Task(.All) {post_sum(url, body), post_sum(url, body)} !! panic("concurrent requests failed")
                 first: values[0] !! panic("concurrent request failed")
                 second: values[1] !! panic("concurrent request failed")
                 if first != 6 || second != 6 { panic("concurrent sum mismatch") }
                 print("concurrent=2")
             }
-            count == 3 -> {
+            3 -> {
                 values: #Task(.All) {post_sum(url, body), post_sum(url, body), post_sum(url, body)} !! panic("concurrent requests failed")
                 first: values[0] !! panic("concurrent request failed")
                 second: values[1] !! panic("concurrent request failed")
@@ -176,13 +176,13 @@ run: fn(args: WorkloadArgs) {
         fields: line.split("|").to_list()
         op: fields[0]
         if op != "CONFIG" {
-            if {
-                op == "WAIT" -> {
+            if op == {
+                "WAIT" -> {
                     wait_ms: Int.parse(fields[1]) !! panic("invalid wait")
                     wait: Duration.milliseconds(wait_ms) !! panic("invalid wait duration")
                     time.sleep(wait)
                 }
-                op == "GET" || op == "POST" || op == "PUT" || op == "PATCH" || op == "DELETE" -> {
+                "GET" | "POST" | "PUT" | "PATCH" | "DELETE" -> {
                     url: "{base}{fields[1]}"
                     if {
                         op == "GET" -> {
@@ -205,28 +205,28 @@ run: fn(args: WorkloadArgs) {
                     }
                     requests += 1
                 }
-                op == "CONCURRENT" -> {
+                "CONCURRENT" -> {
                     count: Int.parse(fields[3]) !! panic("invalid concurrent count")
                     run_concurrent("{base}{fields[1]}", fields[2], count, workers)
                     requests += count
                 }
-                op == "MALFORMED" -> {
+                "MALFORMED" -> {
                     status: post_error_status("{base}{fields[1]}", fields[2])
                     print("malformed={status}")
                     requests += 1
                 }
-                op == "OVERSIZE" -> {
+                "OVERSIZE" -> {
                     oversized: "x".repeat(body_limit + 1)
                     status: post_error_status("{base}{fields[1]}", oversized)
                     print("oversize={status}")
                     requests += 1
                 }
-                op == "SLOW" -> {
+                "SLOW" -> {
                     slow_client(address, timeout_ms)
                     print("slow=timeout")
                     requests += 1
                 }
-                op == "SHUTDOWN" -> {
+                "SHUTDOWN" -> {
                     grace: Duration.milliseconds(shutdown_ms) !! panic("invalid shutdown duration")
                     server.shutdown(grace) !! panic("shutdown failed")
                     stopped = true

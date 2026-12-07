@@ -49,12 +49,13 @@ use jet_foundation.[
     TypeIDTupleField,
     TypeTupleField,
     TypeView,
+    TypedLitBody,
     ast_add_expr_field,
     ast_add_expr_ident,
     ast_add_expr_list_lit,
-    ast_add_expr_method_call,
     ast_add_expr_str,
     ast_add_expr_tuple_lit,
+    ast_add_expr_typed_lit,
     ast_over_expr_ident,
     ast_over_expr_kind,
     ast_over_expr_span,
@@ -112,14 +113,14 @@ sema_call_core_import_target: fn(environment: SemaScopeEnvironment, program: Sem
         }
     }
     imported: imported_opt ?? return None
-    ^module_name: imported.module_name
+    ^module_name: imported.module_name.copy()
     target_index: sema_registration_module_index_text(graph, imported.module_name)
     if target_index != None {
         index: target_index
         module_name = graph.modules[index].module_name.copy()
     }
     if !sema_core_import_is_core(module_name) { return None }
-    return Val(SemaCallImportTarget{alias: alias.copy(), module_identity: imported.module_name, module_name: module_name, item: imported.item, span: imported.span})
+    return Val(SemaCallImportTarget{alias: alias.copy(), module_identity: imported.module_name.copy(), module_name: module_name, item: imported.item.copy(), span: imported.span.copy()})
 }
 
 // The source module a whole-module import alias binds: `use slots`, or the
@@ -164,7 +165,7 @@ sema_call_taken_over_file_member: fn(alias: String, member: String, member_span:
 // Resolve through Registration identity, not source spelling alone.
 sema_call_core_import_module: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, alias: String) -> String? {
     target: sema_call_core_import_target(environment, program, alias) ?? return None
-    Val(target.module_name)
+    Val(target.module_name.copy())
 }
 
 sema_call_core_import_member: fn(target: SemaCallImportTarget, requested_member: String) -> String? {
@@ -335,7 +336,7 @@ sema_call_core_unbuilt_settle: fn(unbuilt: SemaCoreUnbuiltCall?, before: Int, di
         return
     }
     row: core_unbuilt_call(call.module_name, call.member) ?? return
-    short: if call.module_name.cut_last(".") == .Val(parts) { parts.after } else { call.module_name }
+    short: if call.module_name.cut_last(".") == .Val(parts) { parts.after } else { call.module_name.copy() }
     diagnostics.push(sema_call_core_unbuilt_error("{short}.{call.member}", row, call.span))
 }
 
@@ -362,8 +363,8 @@ sema_call_core_source_target: fn(type_delta: ^[InternerDelta], environment: Sema
     caller_index: sema_scope_caller_index(environment, graph) ?? return None
     // E0605: a `priv(toolchain)` module (`files.toolchain.run_in(..)`) is the
     // Jet toolchain's own.
-    if !sema_toolchain_admits(graph, caller_index) && sema_toolchain_private_module(graph, module_index) {
-        diagnostics.push(sema_toolchain_private_error(source_name, span))
+    if !sema_toolchain_admits(graph, caller_index, source_name) && sema_toolchain_private_module(graph, module_index) {
+        diagnostics.push(sema_toolchain_private_error(graph, caller_index, source_name, span))
         return None
     }
     core_private_seam: module_is_core(graph.modules[module_index].module_identity) && module_is_core(graph.modules[caller_index].module_identity)
@@ -441,7 +442,7 @@ sema_call_try_source_module_call: fn(type_delta: ^[InternerDelta], tables: ASTTa
         sema_call_perf_name(program.registration_graph.interner.names, tables, check.tables_own, graph.modules[module_index].module_name, member, args, ^check.diagnostics)
         if sema_live_member(graph.modules[module_index].module_name, member) {
             live: sema_call_live(^type_delta, tables, member, alias, args, type_args, span, expected, program, environment, ^check)
-            return SemaMethodSpecialCheck{handled: true, value: live.value}
+            return SemaMethodSpecialCheck{handled: true, value: live.value.copy()}
         }
     }
     before: check.diagnostics.len()
@@ -1090,7 +1091,7 @@ sema_call_core_math_f32_whole: fn(member: String, index: Int) -> Bool {
 
 // `exact_rational_math_approx`: a core.math function whose result leaves the
 // rationals takes an exact Fraction or Decimal argument across its one boundary
-// into Float, as `value.to_float()`. The other math calls keep their exact
+// into Float, as `Float{value}`. The other math calls keep their exact
 // contracts. None when no argument crosses.
 sema_call_core_math_exact_crossing: fn(type_delta: ^[InternerDelta], tables: ASTTables, module_name: String, member: String, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [CallArg]? {
     if module_name != "core.math" { return None }
@@ -1121,8 +1122,7 @@ sema_call_core_math_exact_crossing: fn(type_delta: ^[InternerDelta], tables: AST
     crossed: [loop (index, argument) in args {
         ^updated: argument.copy()
         if exact[index] {
-            interned_name_1071_0: sema_intern_name(program, ^check.context, "to_float")
-            updated.expr = ast_add_expr_method_call(^check.tables_own, updated.expr.move(), interned_name_1071_0, argument.span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
+            updated.expr = ast_add_expr_typed_lit(^check.tables_own, Val(Type.Float), TypedLitBody.Value{value: updated.expr.copy()}, argument.span, AST_NODE_GENERATED)
         }
         updated
     }]
@@ -1323,7 +1323,7 @@ sema_call_core_source_function: fn(record: CoreCallRecord, program: SemaProgramT
     member: core_call_source_member(record) ?? return None
     path: sema_call_core_source_path(record.module_name, member) ?? return None
     identity: sema_call_core_module_identity(environment, program, path.module_name) ?? return None
-    Val(SemaCoreRoleFunction{module_identity: identity, name: path.member})
+    Val(SemaCoreRoleFunction{module_identity: identity, name: path.member.copy()})
 }
 
 // Push the effects the Core declaration of a source-owned record writes;
@@ -1509,7 +1509,7 @@ sema_call_core_check_source_owned: fn(type_delta: ^[InternerDelta], tables: ASTT
     // Every call's returned views compose with its arguments; a source-module
     // call (`stream.object_entries(v)`) publishes them like a direct call, so a
     // binding keeps the view's owner.
-    check.context.call_return_views.push(SemaCallReturnView{span: span, facts: checked.return_view_facts})
+    check.context.call_return_views.push(SemaCallReturnView{span: span, facts: checked.return_view_facts.copy()})
     if !sema_expr_record_call_fact(type_delta, program, environment, ^check, span, checked) { return None }
     // The parameter marked `#ColumnOf` (`table.column("name", …)`) names a
     // field of the result's row type, checked against it (E2475).
@@ -1517,7 +1517,7 @@ sema_call_core_check_source_owned: fn(type_delta: ^[InternerDelta], tables: ASTT
     if sema_web_param_marker(graph, sema_registration_symbol_key(graph, target.symbol.id), SEMA_WEB_MARKER_COLUMN_OF) == .Val(param) {
         sema_call_web_table_column_schema(^type_delta, tables, args, param, checked.value, program, environment, ^check)
     }
-    ^value: checked.value
+    ^value: checked.value.copy()
     // A load of a literal plugin artifact whose Component the compiler read
     // is that Component's `Plugin<identity>`, whose exports are its methods.
     loaded: sema_call_plugin_load_type(^type_delta, target, value, program, environment, check)
@@ -1570,16 +1570,15 @@ sema_builtin_handle_owner: fn(type_table: Interner, type_delta: [InternerDelta],
 }
 
 sema_builtin_handle_owner_module: fn(owner: String) -> String {
-    if owner == "MappedFile" || owner == "FileScope" || owner == "FileReader" || owner == "FileWriter" || owner == "TempDir" || owner == "TempFile" || owner == "FileLock" {
-        return "core.files"
+    if owner == {
+        "MappedFile" | "FileScope" | "FileReader" | "FileWriter" | "TempDir" | "TempFile" | "FileLock" -> return "core.files"
+        "StdinHandle" | "Stdout" | "Stderr" | "Reader" -> return "core.term"
+        "JSONLReader" | "JSONLWriter" -> return "core.encoding.jsonl"
+        "CSVReader" | "CSVWriter" -> return "core.encoding.csv"
+        "XMLReader" | "XMLWriter" -> return "core.encoding.xml"
+        "Cursor" -> return "core.text"
+        else -> {}
     }
-    if owner == "StdinHandle" || owner == "Stdout" || owner == "Stderr" || owner == "Reader" {
-        return "core.term"
-    }
-    if owner == "JSONLReader" || owner == "JSONLWriter" { return "core.encoding.jsonl" }
-    if owner == "CSVReader" || owner == "CSVWriter" { return "core.encoding.csv" }
-    if owner == "XMLReader" || owner == "XMLWriter" { return "core.encoding.xml" }
-    if owner == "Cursor" { return "core.text" }
     ""
 }
 
@@ -1767,8 +1766,8 @@ sema_data_db_names: fn(type_delta: ^[InternerDelta], target: TypeID, program: Se
             skip
         }
         names: sema_checked_field_shape_names(program.registration_graph.interner.names, tables, tables, definition, field)
-        column: names.db ?? names.text
-        key: names.format_key("json") ?? names.text
+        column: names.db.copy() ?? names.text.copy()
+        key: names.format_key("json") ?? names.text.copy()
         if column == key { skip }
         interned_name_1713_0: sema_intern_name(program, ^check.context, column)
         db_name: ast_add_expr_str(^check.tables_own, [StrPart]{StrPart.Lit{text: interned_name_1713_0}}, span, AST_NODE_GENERATED)

@@ -50,6 +50,14 @@ TestComparison: struct {
     universal_proof: Bool,
 }
 
+/// True when `comparison` matched every case and claims no universal proof.
+///
+/// ```jet
+/// cases: [Dyn]{Dyn.Int(2), Dyn.Int(3)}
+/// same: fn(value: Dyn) -> Dyn Never! { Ok(value.copy()) }
+/// report: compare(cases, same, same, "") !! panic("compare failed")
+/// assert_equal(report) // => true
+/// ```
 assert_equal: fn(comparison: TestComparison) -> Bool {
     // The typed provider also requires recorded samples; the source twin can
     // validate only the scalar proof fields exposed by the declaration.
@@ -58,6 +66,15 @@ assert_equal: fn(comparison: TestComparison) -> Bool {
 
 /// Both callbacks share one failure type `E`, which the
 /// comparison passes up; two callbacks that cannot fail make it `Never`.
+///
+/// ```jet
+/// cases: [Dyn]{Dyn.Int(2), Dyn.Int(3)}
+/// same: fn(value: Dyn) -> Dyn Never! { Ok(value.copy()) }
+/// report: compare(cases, same, same, "") !! panic("compare failed")
+/// report.status // => matched
+/// report.relation // => typed_equality
+/// report.case_ids[1] // => case-1
+/// ```
 compare: fn<E>(cases: [Dyn], reference: fn(Dyn) -> Dyn E!, candidate: fn(Dyn) -> Dyn E!, relation: String) -> TestComparison E! {
     ^normalized: relation
     if normalized.len() == 0 { normalized = "typed_equality" }
@@ -198,7 +215,7 @@ fixture: fn(name: String) -[FS]> String {
     read: world_rt.evidence_read(name)
     if read.ok {
         world_rt.clear_failure()
-        return read.text
+        return read.text.copy()
     }
     reason: if read.missing { "fixture is missing: {name}" } else { "fixture cannot be read: {name}" }
     world_rt.record_failure(reason, "path: {name}")
@@ -211,6 +228,13 @@ fixture: fn(name: String) -[FS]> String {
 /// Outside a running test nothing happens.
 skip: fn(reason: String) { world_rt.skip("skipped: {reason}") }
 
+/// A fresh, empty directory for this test thread, named after `prefix`; an earlier one of the same name is removed first.
+///
+/// ```jet
+/// dir: temp_dir("docs")
+/// files.is_dir(dir) // => true
+/// dir.contains("jet_test_docs") // => true
+/// ```
 temp_dir: fn(prefix: String) -[FS]> String {
     facts: world_rt.temp_facts()
     safe: testing_ascii_name(prefix, false)
@@ -230,10 +254,19 @@ temp_dir: fn(prefix: String) -[FS]> String {
 
 /// Read each readable regular file in a directory, ordered by its full path.
 /// The parameter retains the historical spelling `glob`; it names a directory.
+///
+/// ```jet
+/// dir: temp_dir("corpus")
+/// files.write("{dir}/b.txt", "second") !! panic("{err}")
+/// files.write("{dir}/a.txt", "first") !! panic("{err}")
+/// values: corpus(dir)
+/// values.len() // => 2
+/// values[0] // => first
+/// ```
 corpus: fn(glob: String) -[FS]> [String] {
     entries: files.list_dir(glob) !! return [String]{}
     ^paths: [String]{}
-    loop entry in entries { paths.push(entry.path) }
+    loop entry in entries { paths.push(entry.path.copy()) }
     paths.sort()
     ^values: [String]{}
     loop path in paths {
@@ -255,6 +288,16 @@ CorpusEntry: struct {
 /// The regular files below `root`, at any depth, whose names end in `suffix`,
 /// ordered by id. Names starting with `.` are skipped, folders included; an
 /// absent or unreadable root or folder has no entries.
+///
+/// ```jet
+/// dir: temp_dir("corpus-entries")
+/// files.create_dir_all("{dir}/basics") !! panic("{err}")
+/// files.write("{dir}/basics/hello.jet", "x") !! panic("{err}")
+/// files.write("{dir}/notes.txt", "y") !! panic("{err}")
+/// entries: corpus_entries(dir, ".jet")
+/// entries.len() // => 1
+/// entries[0].id // => basics/hello
+/// ```
 corpus_entries: fn(root: String, suffix: String) -[FS]> [CorpusEntry] {
     ^entries: [CorpusEntry]{}
     testing_corpus_walk(root, "", suffix, ^entries)
@@ -281,13 +324,33 @@ priv testing_corpus_walk: fn(directory: String, prefix: String, suffix: String, 
 /// The test-facing spelling of the deterministic Prelude `Clock` built by `Clock.new`.
 /// Use `core.effects.SteppingClock` / `core.effects.FixedClock` / `core.effects.WorldClock`
 /// to install a deterministic `#Effect` provider in `#Context(Clock: ...)`.
+///
+/// ```jet
+/// ^clock: fake_clock(1000)
+/// clock.now() // => 1000
+/// clock.tick(500) // => 1500
+/// ```
 fake_clock: fn(unix_ms: Int) -> Clock { Clock.new(unix_ms) }
 
 /// A caller-owned deterministic RNG seeded by the ordinary source constructor.
 /// Pair with `core.effects.SeededRandom.new(seed)` in `#Context(Random: ...)`.
+///
+/// ```jet
+/// ^rng: fake_rng(7)
+/// ^again: fake_rng(7)
+/// roll: rng.int(1, 6)
+/// roll >= 1 && roll <= 6 // => true
+/// again.int(1, 6) == roll // => true
+/// ```
 fake_rng: fn(seed: Int) -> random.RNG { random.rng(seed) }
 
 /// Deterministic fake data uses the same source SplitMix64 stream as RNG.
+///
+/// ```jet
+/// ^people: fake_data(7)
+/// ^twin: fake_data(7)
+/// people.name() == twin.name() // => true
+/// ```
 fake_data: fn(seed: Int) -> Fake {
     Fake{state: U64{Int{I64{seed}} & 18446744073709551615}, locale_code: 0}
 }
@@ -297,6 +360,12 @@ Fake: struct {
     locale_code: Int,
 
     impl Display {
+        /// The locale only; the stream state stays out of a display.
+        ///
+        /// ```jet
+        /// shown: "{fake_data(7)}"
+        /// shown.contains("locale: en") // => true
+        /// ```
         display: fn(self) -> String {
             language: if self.locale_code == 1 { "de" } else { "en" }
             "Fake {{ locale: {language} }}"
@@ -304,32 +373,72 @@ Fake: struct {
     }
 
     impl Debug {
+        /// The stream state and locale code.
+        ///
+        /// ```jet
+        /// fake_data(7).debug().contains("state: 7") // => true
+        /// ```
         debug: fn(^^self) -> String { "Fake {{ state: {self.state}, locale: {self.locale_code} }}" }
     }
 
+    /// A generator drawing from `locale`'s words, `en` or `de`; any other locale stops the run.
+    ///
+    /// ```jet
+    /// german: fake_data(7).locale("de")
+    /// shown: "{german}"
+    /// shown.contains("locale: de") // => true
+    /// ```
     locale: fn(self, locale: String) -> Fake {
         code: if locale == "en" { 0 } else if locale == "de" { 1 } else { panic("unsupported fake-data locale `{locale}`; supported locales: en, de") }
         Fake{state: self.state ~ wrapping(U64{code} * U64{15111065706836454659}), locale_code: code}
     }
 
+    /// A first and last name, advancing the stream.
+    ///
+    /// ```jet
+    /// ^people: fake_data(7)
+    /// name: people.name()
+    /// name.contains(" ") // => true
+    /// ```
     name: fn(^self) -> String {
         first: fake_first(^self.state, self.locale_code)
         last: fake_last(^self.state, self.locale_code)
         "{first} {last}"
     }
 
+    /// A `first.last@host` address, lowercased, advancing the stream.
+    ///
+    /// ```jet
+    /// ^people: fake_data(7)
+    /// email: people.email()
+    /// email.contains("@") // => true
+    /// ```
     email: fn(^self) -> String {
-        first: core.text.parse.lower(fake_first(^self.state, self.locale_code))
-        last: core.text.parse.lower(fake_last(^self.state, self.locale_code))
+        first: fake_first(^self.state, self.locale_code).to_ascii_lower()
+        last: fake_last(^self.state, self.locale_code).to_ascii_lower()
         host: fake_host(^self.state, self.locale_code)
         "{first}.{last}@{host}"
     }
 
+    /// A `www.` host name, advancing the stream.
+    ///
+    /// ```jet
+    /// ^people: fake_data(7)
+    /// host: people.host()
+    /// host.starts_with("www.") // => true
+    /// ```
     host: fn(^self) -> String {
         name: fake_host(^self.state, self.locale_code)
         "www.{name}"
     }
 
+    /// A `<number> <street>, <city>` address, advancing the stream.
+    ///
+    /// ```jet
+    /// ^people: fake_data(7)
+    /// address: people.address()
+    /// address.contains(", ") // => true
+    /// ```
     address: fn(^self) -> String {
         number: core.math.random.__seeded_int(^self.state, 1, 999) ?? panic("fake address has a valid range")
         street: fake_street(^self.state, self.locale_code)
@@ -523,6 +632,7 @@ priv suite_row_field: fn(text: String) -> String {
 /// t.iterations(1000)
 /// t.time(30)
 /// t.seed(7)
+/// t.reruns(100)
 /// t.corpus("corpus")
 /// // Browser tests.
 /// t.browser()
@@ -641,8 +751,12 @@ impl Test {
     /// Bounds the generated grade's wall clock to `seconds`.
     time: fn(self, seconds: Int) { test_setting(self, "time", "{seconds}") }
 
-    /// Sets the generated grade's base PRNG seed.
+    /// Sets the base seed of seeded choices: the generated grade's PRNG, and
+    /// the one task order a `#Test(reruns: n)` test then runs.
     seed: fn(self, seed: Int) { test_setting(self, "seed", "{seed}") }
+
+    /// Runs each `#Test(reruns: n)` test in `count` task orders.
+    reruns: fn(self, count: Int) { test_setting(self, "reruns", "{count}") }
 
     /// Sets the generated grade's corpus directory.
     corpus: fn(self, path: String) { test_setting(self, "corpus", path) }
@@ -858,10 +972,12 @@ HistoryStrategy: struct<Command> {
 // #6410: one campaign. A single HistoryRNG seeded by `seed` feeds every
 // `generate`; a case that fails to generate, validate, stay inside the
 // bounds, rebuild or pass `valid` is discarded, and more discards than
-// `max_discarded_cases` stop the campaign. A mismatch shrinks to a reduced
-// replayable case and returns an Err whose cause carries the history
-// artifact. The compiler supplies the `__` arguments: the command type, the
-// artifact provenance and, without `strategy`, the derived enum strategy.
+// `max_discarded_cases` stop the campaign. A `model`, `actual` or `observe`
+// that fails ends it `unavailable`, the failure its reason. A mismatch
+// shrinks to a reduced replayable case and returns an Err whose cause
+// carries the history artifact. The compiler supplies the `__` arguments:
+// the command type, the artifact provenance and, without `strategy`, the
+// derived strategy of a command enum or `Dyn`.
 histories: fn<T>(
     seed: Int,
     cases: Int,
@@ -1001,12 +1117,16 @@ priv testing_history_campaign: fn<T>(
             skip
         }
         explored += 1
-        observation: testing_history_observe<T>(case, strategy, model, actual, observe)!
+        observation: testing_history_observe<T>(case, strategy, model, actual, observe)
+        // A callback that failed leaves the campaign nothing it can claim.
+        if observation.status == "unavailable" {
+            return Ok(testing_history_terminal(seed, source, tool, target, "unavailable", observation.reason))
+        }
         if observation.status == "contaminated" {
             return Err(testing_history_err("invalid history oracle: {observation.reason}"))
         }
         if observation.status == "mismatch" {
-            shrunk: testing_history_shrink<T>(case, observation, bounds, strategy, model, actual, observe)!
+            shrunk: testing_history_shrink<T>(case, observation, bounds, strategy, model, actual, observe)
             return Err(testing_history_failure(shrunk, discarded, cases, bounds, strategy.distributions, command_type, source, tool, target))
         }
         if observation.status != "matched" {
@@ -1076,17 +1196,20 @@ priv testing_history_within_bounds: fn(case: HistoryCase, bounds: HistoryBounds)
 }
 
 // Observe one case: the model and the candidate each run, are observed, and
-// run again so that an observation changing on replay is contamination.
-priv testing_history_observe: fn<T>(case: HistoryCase, strategy: HistoryStrategy<T>, model: fn([T]) -> Dyn Err!, actual: fn([T]) -> Dyn Err!, observe: fn(Dyn) -> Dyn Err!) -> TestingHistoryObservation Err! {
+// run again so that an observation changing on replay is contamination. A
+// callback that fails makes the case unavailable, its reason the failure.
+priv testing_history_observe: fn<T>(case: HistoryCase, strategy: HistoryStrategy<T>, model: fn([T]) -> Dyn Err!, actual: fn([T]) -> Dyn Err!, observe: fn(Dyn) -> Dyn Err!) -> TestingHistoryObservation {
     rebuild: strategy.rebuild
     input: json.parse(testing_history_case_json(case)) !! Dyn.Null
     typed: rebuild(case.copy()) ?? return TestingHistoryObservation{status: "unavailable", reason: "history strategy could not rebuild a typed operation", sample: None, input: input, reference: Dyn.Null, candidate: Dyn.Null}
-    reference_value: model(typed.commands.copy())!
-    candidate_value: actual(typed.commands.copy())!
-    reference_observed: observe(reference_value.copy())!
-    candidate_observed: observe(candidate_value.copy())!
-    reference_replay: observe(model(typed.commands.copy())!)!
-    candidate_replay: observe(actual(typed.commands.copy())!)!
+    reference_value: model(typed.commands.copy()) !! return testing_history_callback_failed("model", err, input)
+    candidate_value: actual(typed.commands.copy()) !! return testing_history_callback_failed("actual", err, input)
+    reference_observed: observe(reference_value.copy()) !! return testing_history_callback_failed("observe", err, input)
+    candidate_observed: observe(candidate_value.copy()) !! return testing_history_callback_failed("observe", err, input)
+    reference_again: model(typed.commands.copy()) !! return testing_history_callback_failed("model", err, input)
+    candidate_again: actual(typed.commands.copy()) !! return testing_history_callback_failed("actual", err, input)
+    reference_replay: observe(reference_again) !! return testing_history_callback_failed("observe", err, input)
+    candidate_replay: observe(candidate_again) !! return testing_history_callback_failed("observe", err, input)
     sample: TestingHistorySample{
         case_id: case.case_id.copy(),
         input_id: crypto.sha256(testing_history_case_json(case)).hex(),
@@ -1111,6 +1234,12 @@ priv testing_history_observe: fn<T>(case: HistoryCase, strategy: HistoryStrategy
     TestingHistoryObservation{status: outcome, reason: reason, sample: Val(sample), input: input, reference: reference_value, candidate: candidate_value}
 }
 
+// A case whose `role` callback failed: the campaign reports itself
+// unavailable with the failure, never a pass or a mismatch.
+priv testing_history_callback_failed: fn(role: String, failure: Err, input: Dyn) -> TestingHistoryObservation {
+    TestingHistoryObservation{status: "unavailable", reason: "{role} callback failed: {failure.message}", sample: None, input: input.copy(), reference: Dyn.Null, candidate: Dyn.Null}
+}
+
 priv TestingHistoryShrunk: struct {
     case: HistoryCase,
     observation: TestingHistoryObservation,
@@ -1118,7 +1247,8 @@ priv TestingHistoryShrunk: struct {
 
 // Shrink a failing case: first drop one operation (with everything that
 // depends on it), then shrink one argument; a candidate is kept while it
-// still mismatches. `max_shrink_attempts` bounds the candidates tried.
+// still mismatches, so one whose callback fails is not. `max_shrink_attempts`
+// bounds the candidates tried.
 priv testing_history_shrink: fn<T>(
     original: HistoryCase,
     first: TestingHistoryObservation,
@@ -1127,7 +1257,7 @@ priv testing_history_shrink: fn<T>(
     model: fn([T]) -> Dyn Err!,
     actual: fn([T]) -> Dyn Err!,
     observe: fn(Dyn) -> Dyn Err!,
-) -> TestingHistoryShrunk Err! {
+) -> TestingHistoryShrunk {
     ^current: original.copy()
     ^current_observation: first.copy()
     ^attempts: 0
@@ -1138,7 +1268,7 @@ priv testing_history_shrink: fn<T>(
             candidate: testing_history_without(current, index) ?? skip
             attempts += 1
             if !testing_history_admits<T>(candidate, bounds, strategy) { skip }
-            observation: testing_history_observe<T>(candidate, strategy, model, actual, observe)!
+            observation: testing_history_observe<T>(candidate, strategy, model, actual, observe)
             if observation.status == "mismatch" {
                 current = candidate.copy()
                 current_observation = observation.copy()
@@ -1160,7 +1290,7 @@ priv testing_history_shrink: fn<T>(
                     candidate: testing_history_with_argument(current, operation_index, argument_index, value)
                     attempts += 1
                     if !testing_history_admits<T>(candidate, bounds, strategy) { skip }
-                    observation: testing_history_observe<T>(candidate, strategy, model, actual, observe)!
+                    observation: testing_history_observe<T>(candidate, strategy, model, actual, observe)
                     if observation.status == "mismatch" {
                         current = candidate.copy()
                         current_observation = observation.copy()

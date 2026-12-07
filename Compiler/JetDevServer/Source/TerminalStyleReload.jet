@@ -2,7 +2,6 @@
 use {
     jet_foundation.[COMMENT_PREFIX, foundation_json_escape, foundation_parse_protocol_json_with_limit, sha256_bytes, sha256_hex, sha256_hex_bytes]
     jetpack_foundation.[ColorChoice]
-    core.tui.[TUIColorProfile]
 }
 
 TERMINAL_STYLE_PROTOCOL: String{"jet.devtools.v1"}
@@ -55,7 +54,7 @@ terminal_style_fact_error: fn(code: TerminalStyleErrorCode, message: String) -> 
 }
 
 // The wire text of a color profile; `ASCII` is the no-color profile.
-terminal_color_profile_text: fn(profile: TUIColorProfile) -> String {
+terminal_color_profile_text: fn(profile: TerminalColorProfile) -> String {
     if profile == {
         .ASCII -> "monochrome"
         .ANSI16 -> "ansi16"
@@ -73,7 +72,7 @@ terminal_color_choice_text: fn(choice: ColorChoice) -> String {
 }
 
 TerminalCapabilityFacts: struct {
-    profile: TUIColorProfile,
+    profile: TerminalColorProfile,
     mode: ColorChoice,
     is_tty: Bool,
     term_is_dumb: Bool,
@@ -88,7 +87,7 @@ TerminalCapabilityFacts: struct {
             .Never -> false
             .Auto -> is_tty && !term_is_dumb && !no_color
         }
-        ^profile: TUIColorProfile.ANSI16
+        ^profile: TerminalColorProfile.ANSI16
         if {
             !enabled -> { profile = .ASCII }
             colorterm_name == "truecolor" || colorterm_name == "24bit" -> { profile = .TrueColor }
@@ -644,16 +643,17 @@ TerminalStyleReload: struct {
     }
 
     notify: fn(^self, notification: TerminalStyleReloadNotification) {
-        ids: self.subscribers.keys().to_list()
-        loop id in ids {
-            ^mailbox: self.subscribers[id].copy()
+        ^next: [Int:[TerminalStyleReloadNotification]]{}
+        loop (id, kept) in self.subscribers {
+            ^mailbox: kept.copy()
             if mailbox.len() >= MAX_TERMINAL_STYLE_NOTIFICATIONS {
                 first: mailbox.len() - MAX_TERMINAL_STYLE_NOTIFICATIONS + 1
                 mailbox = [loop index in first..<mailbox.len() { mailbox[index].copy() }]
             }
             mailbox.push(notification.copy())
-            self.subscribers[id] = mailbox
+            next[id] = mailbox
         }
+        self.subscribers = next
     }
 
     reject: fn(^self, fact: TerminalStyleErrorFact, candidate_fingerprint: String?) -> TerminalStyleReloadReceipt {
@@ -693,7 +693,7 @@ TerminalStyleReload: struct {
             }
             .RestartRequired(_) -> {
                 self.last_error = None
-                self.notify(TerminalStyleReloadNotification{revision: revision, change: change.copy(), prior_fingerprint: self.current_fingerprint(), candidate_fingerprint: Val(candidate.facts.fingerprint), error: None})
+                self.notify(TerminalStyleReloadNotification{revision: revision, change: change.copy(), prior_fingerprint: self.current_fingerprint(), candidate_fingerprint: Val(candidate.facts.fingerprint.copy()), error: None})
                 TerminalStyleReloadReceipt{revision: revision, change: change, snapshot: self.current.copy(), error: None}
             }
             .Initial | .StyleOnly | .CapabilityOnly -> {
@@ -713,7 +713,7 @@ TerminalStyleReload: struct {
                 candidate.revision = revision + 1
                 self.current = Val(candidate)
                 self.last_error = None
-                self.notify(TerminalStyleReloadNotification{revision: candidate.revision, change: change.copy(), prior_fingerprint: prior_fingerprint, candidate_fingerprint: Val(candidate.facts.fingerprint), error: None})
+                self.notify(TerminalStyleReloadNotification{revision: candidate.revision, change: change.copy(), prior_fingerprint: prior_fingerprint, candidate_fingerprint: Val(candidate.facts.fingerprint.copy()), error: None})
                 TerminalStyleReloadReceipt{revision: candidate.revision, change: change, snapshot: Val(candidate), error: None}
             }
             .Invalid -> panic("candidate parsing produced invalid change")
@@ -744,7 +744,7 @@ TerminalStyleBuildError: enum {
 terminal_style_build_snapshot: fn(edit_value: TerminalStyleEdit) -> TerminalStyleSnapshot TerminalStyleBuildError! {
     document: TerminalStyleDocument.parse(edit_value.source) !! return Err(TerminalStyleBuildError.Parse{error: err})
     facts: TerminalStyleFingerprintFacts.new(edit_value.source_id, edit_value.source, edit_value.dependencies, edit_value.capabilities, edit_value.layout_fingerprint, edit_value.type_fingerprint) !! return Err(TerminalStyleBuildError.Facts{error: err})
-    TerminalStyleSnapshot{revision: 0, source_id: edit_value.source_id.copy(), roles: document.roles, facts: facts}
+    TerminalStyleSnapshot{revision: 0, source_id: edit_value.source_id.copy(), roles: document.roles.copy(), facts: facts}
 }
 
 terminal_style_identity_problem: fn(value: String) -> String? {
@@ -918,11 +918,11 @@ terminal_style_parse_request: fn(body: String, source: TerminalStyleHostSource, 
             TerminalStyleHostOutcome.Rejected{
                 rejection: .Invalid{
                     fact: TerminalStyleErrorFact{
-                        code: err.code,
+                        code: err.code.copy(),
                         source_id: terminal_style_bounded_text(source.source_id, MAX_TERMINAL_STYLE_ID_BYTES),
                         attempted_fingerprint: None,
                         revision: revision,
-                        message: err.message,
+                        message: err.message.copy(),
                     },
                 },
             },

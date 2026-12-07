@@ -118,7 +118,7 @@ decode: fn<T: Decode>(text: String) -> [T] [FieldError]! {
     }
     rt.text_cells_leave(previous)
     if csv.failure == .Val(error) {
-        return Err([FieldError]{FieldError{path: "", reason: error.reason}})
+        return Err([FieldError]{FieldError{path: "", reason: error.reason.copy()}})
     }
     if errors.len() == 0 { Ok(values) } else { Err(errors) }
 }
@@ -609,7 +609,7 @@ priv type_shown: fn(id: Type) -> String {
     ^out: ""
     if items[0] == .Object(_) {
         ^header: [String]{}
-        loop entry in stream.object_entries(items[0]) { header.push(entry.key) }
+        loop entry in stream.object_entries(items[0]) { header.push(entry.key.copy()) }
         out = encode_row(header, formulas)
         loop tree in items {
             if !(tree == .Object(_)) { panic("csv.to_string needs rows or records") }
@@ -721,7 +721,7 @@ priv parse_rows_with: fn(text: String, delimiter: [U8], header: Bool, skip_blank
     if width == 1 && first == 44 {
         if csv_syntax.csv_parse_rows(text, header, skip_blank) == .Val(parsed) {
             ^out: [CSVRow]{}
-            loop row in parsed { out.push(CSVRow{line: row.line, fields: row.fields}) }
+            loop row in parsed { out.push(CSVRow{line: row.line, fields: row.fields.copy()}) }
             return Ok(out)
         }
     }
@@ -1005,18 +1005,18 @@ CSVWriter: struct<W: Writer> {
     // What a text cell that opens a formula is written as.
     formulas: CSVFormulas,
 
-    error: fn(self, kind: EncodingErrorKind, field: Int, reason: String) -> EncodingError {
+    priv error: fn(self, kind: EncodingErrorKind, field: Int, reason: String) -> EncodingError {
         codec_error(kind, self.total, self.record_index + 1, 1, "$[{self.record_index}][{field}]", reason)
     }
 
-    io_error: fn(self, cause: EncodingCause) -> EncodingError {
+    priv io_error: fn(self, cause: EncodingCause) -> EncodingError {
         ^error: self.error(.IO, 0, "file IO failed")
         error.cause = Val(cause)
         error
     }
 
     // Writes `buffer` to the sink, if it holds any bytes, and empties it.
-    drain: fn(^self) -[IO]> EncodingError! {
+    priv drain: fn(^self) -[IO]> EncodingError! {
         if self.buffer.len() == 0 {
             return
         }
@@ -1027,7 +1027,7 @@ CSVWriter: struct<W: Writer> {
         self.buffer.clear()
     }
 
-    close_record: fn(^self) -[IO]> EncodingError! {
+    priv close_record: fn(^self) -[IO]> EncodingError! {
         if !self.pending_crlf {
             return
         }
@@ -1043,7 +1043,7 @@ CSVWriter: struct<W: Writer> {
         self.pending_crlf = false
     }
 
-    write_inner: fn(^self, row: [String]) -[IO]> EncodingError! {
+    priv write_inner: fn(^self, row: [String]) -[IO]> EncodingError! {
         if self.finished { return Err(self.error(.State, 0, "write called after finish")) }
         self.close_record() !! return Err(err)
         ^decoded: 0
@@ -1241,18 +1241,18 @@ CSVReader: struct<R: Reader> {
     priv plain_end: Int,
     priv plain_checked: Bool,
 
-    path: fn(self) -> String { "$[{self.record - 1}][{self.fields.len()}]" }
+    priv path: fn(self) -> String { "$[{self.record - 1}][{self.fields.len()}]" }
 
-    parser_error: fn(self, kind: EncodingErrorKind, line: Int, column: Int, reason: String) -> EncodingError {
+    priv parser_error: fn(self, kind: EncodingErrorKind, line: Int, column: Int, reason: String) -> EncodingError {
         offset: if self.offset > 0 { self.offset - 1 } else { 0 }
         codec_error(kind, offset, line, column, self.path(), reason)
     }
 
-    capacity_error: fn(self) -> EncodingError {
+    priv capacity_error: fn(self) -> EncodingError {
         codec_error(.Limit, self.offset, self.parser_line, self.parser_column, self.path(), "CSV record heap exceeded the bounded codec heap ceiling")
     }
 
-    byte: fn(^self) -[IO]> U8? EncodingError! {
+    priv byte: fn(^self) -[IO]> U8? EncodingError! {
         if self.buffered == self.buffer.len() {
             if mem.__list_capacity<U8>(self.buffer) == 0 && !stream.reserve<U8>(^self.allocation, ^self.buffer, self.limits.buffer_bytes) {
                 return Err(self.capacity_error())
@@ -1288,11 +1288,11 @@ CSVReader: struct<R: Reader> {
         Ok(Val(byte))
     }
 
-    utf8_error: fn(self, offset: Int) -> EncodingError {
+    priv utf8_error: fn(self, offset: Int) -> EncodingError {
         codec_error(.Syntax, offset, self.line, self.column, self.path(), "CSV input is not valid UTF-8")
     }
 
-    character: fn(^self) -[IO]> Int? EncodingError! {
+    priv character: fn(^self) -[IO]> Int? EncodingError! {
         first: if self.byte() == {
             .Ok(value) -> value
             .Err(error) -> {
@@ -1329,11 +1329,11 @@ CSVReader: struct<R: Reader> {
         Ok(Val(value))
     }
 
-    character_byte: fn(self, index: Int) -> U8 {
+    priv character_byte: fn(self, index: Int) -> U8 {
         if index == 0 { self.char0 } else if index == 1 { self.char1 } else if index == 2 { self.char2 } else { self.char3 }
     }
 
-    append: fn(^self, byte: U8) EncodingError! {
+    priv append: fn(^self, byte: U8) EncodingError! {
         capacity: mem.__list_capacity<U8>(self.field)
         if self.field.len() == capacity {
             grown: if capacity < 8 { 8 } else { capacity * 2 }
@@ -1355,7 +1355,7 @@ CSVReader: struct<R: Reader> {
         }
     }
 
-    finish_field: fn(^self) EncodingError! {
+    priv finish_field: fn(^self) EncodingError! {
         if self.fields.len() == mem.__list_capacity<String>(self.fields) {
             self.__grow_fields() !! return Err(err)
         }
@@ -1368,7 +1368,7 @@ CSVReader: struct<R: Reader> {
         self.fields.push(text)
     }
 
-    finish_record: fn(^self) -> CSVRow? EncodingError! {
+    priv finish_record: fn(^self) -> CSVRow? EncodingError! {
         self.finish_field() !! return Err(err)
         self.__end_record()!
     }
@@ -1396,7 +1396,7 @@ CSVReader: struct<R: Reader> {
         Ok(Val(row))
     }
 
-    push: fn(^self, character: Int) -> CSVRow? EncodingError! {
+    priv push: fn(^self, character: Int) -> CSVRow? EncodingError! {
         ^appended: 0
         if self.pending_cr {
             if self.quoted && character == 10 { appended = 2 }
@@ -1660,7 +1660,7 @@ CSVReader: struct<R: Reader> {
         None
     }
 
-    next_inner: fn(^self) -[IO]> CSVRow? EncodingError! {
+    priv next_inner: fn(^self) -[IO]> CSVRow? EncodingError! {
         if self.eof { return Ok(None) }
         loop {
             if self.buffered < self.plain_end {

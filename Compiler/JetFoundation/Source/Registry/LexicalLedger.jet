@@ -1,7 +1,9 @@
 // Compile-time projection of Compiler/JetFoundation/Data/Syntax/Spellings.jet's
 // LEXICAL_LEDGER table. Constant spellings (such as PREP_RUN or FACT_ROOT_BUILD)
 // resolve against CORE_DECLARATIONS_SYNTAX_FILES so the compiler and `jet primer`
-// read the single syntax registry with zero hand-written copy. A row that
+// read the single syntax registry with zero hand-written copy. A meaning
+// written as IDENT_RULE_TEXT is the identifier rule generated beside the
+// identifier character table (Names/IdentifierChars.jet). A row that
 // writes no meaning reads as an empty one: its spelling is a syntax dictionary
 // token, whose dictionary row is its meaning.
 
@@ -34,33 +36,34 @@ priv syntax_ledger_quoted: fn(text: String, field: String) -> SyntaxLedgerQuoted
     ^index: 1
     loop index < bytes.len() {
         code: Int{bytes[index]}
-        if code == 34 {
-            return Val(SyntaxLedgerQuoted{value: String.from_bytes_lossy(out), rest: syntax_ledger_tail(text, index + 1)})
-        }
-        if code == 92 {
-            if index + 1 >= bytes.len() { return None }
-            escaped: Int{bytes[index + 1]}
-            decoded: if {
-                escaped == 110 -> 10
-                escaped == 116 -> 9
-                escaped == 114 -> 13
-                escaped == 48 -> 0
-                escaped == 92 || escaped == 34 -> escaped
-                else -> -1
-            }
-            if decoded < 0 { return None }
-            byte: checked(U8{decoded}) ?? return None
-            out.push(byte)
-            index += 2
-            skip
-        }
-        if code == 123 || code == 125 {
-            if index + 1 < bytes.len() && (Int{bytes[index + 1]}) == code {
-                out.push(bytes[index])
+        if code == {
+            34 -> return Val(SyntaxLedgerQuoted{value: String.from_bytes_lossy(out), rest: syntax_ledger_tail(text, index + 1)})
+            92 -> {
+                if index + 1 >= bytes.len() { return None }
+                escaped: Int{bytes[index + 1]}
+                decoded: if {
+                    escaped == 110 -> 10
+                    escaped == 116 -> 9
+                    escaped == 114 -> 13
+                    escaped == 48 -> 0
+                    escaped == 92 || escaped == 34 -> escaped
+                    else -> -1
+                }
+                if decoded < 0 { return None }
+                byte: checked(U8{decoded}) ?? return None
+                out.push(byte)
                 index += 2
                 skip
             }
-            return None
+            123 | 125 -> {
+                if index + 1 < bytes.len() && (Int{bytes[index + 1]}) == code {
+                    out.push(bytes[index])
+                    index += 2
+                    skip
+                }
+                return None
+            }
+            else -> {}
         }
         out.push(bytes[index])
         index += 1
@@ -93,7 +96,7 @@ priv syntax_ledger_resolve_constant: fn(syntax_files: [CoreDeclarationFile], nam
             initializer: syntax_ledger_tail(raw_line, end + 1).trim()
             if initializer.starts_with("\"") {
                 if syntax_ledger_quoted(initializer, name) == .Val(literal) {
-                    if literal.rest.trim() == "" { found = Val(literal.value) }
+                    if literal.rest.trim() == "" { found = Val(literal.value.copy()) }
                 }
             }
         }
@@ -112,8 +115,8 @@ priv syntax_ledger_parse_row: fn(raw_line: String, syntax_files: [CoreDeclaratio
     ^after: ""
     if value.starts_with("\"") {
         literal: syntax_ledger_quoted(value, "spelling") ?? return None
-        spelling = literal.value
-        after = literal.rest
+        spelling = literal.value.copy()
+        after = literal.rest.copy()
     } else {
         end: syntax_ledger_name_len(value)
         if end == 0 { return None }
@@ -126,10 +129,18 @@ priv syntax_ledger_parse_row: fn(raw_line: String, syntax_files: [CoreDeclaratio
     if !separator.starts_with(",") { return None }
     field: separator.removeprefix(",").trim_start()
     if !field.starts_with("meaning:") { return None }
-    meaning: syntax_ledger_quoted(field.removeprefix("meaning:").trim_start(), "meaning") ?? return None
+    value_text: field.removeprefix("meaning:").trim_start()
+    if !value_text.starts_with("\"") {
+        end: syntax_ledger_name_len(value_text)
+        if String.from_bytes_lossy(value_text.bytes()[0..<end]) != "IDENT_RULE_TEXT" { return None }
+        rest: syntax_ledger_tail(value_text, end).trim()
+        if rest != "}}" && rest != "}}," { return None }
+        return Val(SyntaxLexicalEntry{spelling: spelling, meaning: IDENT_RULE_TEXT})
+    }
+    meaning: syntax_ledger_quoted(value_text, "meaning") ?? return None
     close: meaning.rest.trim()
     if close != "}}" && close != "}}," { return None }
-    Val(SyntaxLexicalEntry{spelling: spelling, meaning: meaning.value})
+    Val(SyntaxLexicalEntry{spelling: spelling, meaning: meaning.value.copy()})
 }
 
 syntax_lexical_ledger_rows: fn(syntax_files: [CoreDeclarationFile]) -> [SyntaxLexicalEntry] {

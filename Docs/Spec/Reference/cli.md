@@ -1,6 +1,6 @@
 # Jet CLI reference
 
-`jet help` and `Compiler/JetFoundation/Source/Registry/CLICommands.jet` are the
+`jet help --all` and `Compiler/JetFoundation/Source/Registry/CLICommands.jet` are the
 source of truth for every command, subcommand, and flag.
 (Full historical prose lives in git history:
 `git show 20be9d938a5:Docs/Spec/Reference/cli.md`.)
@@ -32,7 +32,7 @@ jet perf <command>                   Collect and inspect performance traces
 jet help [<command>] [--sort frequency|az|za] Show command help
 jet budget [args]                    Check performance limits or update baselines
 jet env <command>                    Open the project development shell
-jet eval <file.jet|expression>       Evaluate pure Jet and print the value (`--json` for JSON)
+jet eval <code|file.jet> [<args>]    Run Jet code or a file and show its value (`--json` for JSON)
 jet review <base.jet> <head.jet>     Review meaning, authority, and proof changes
 jet audit [args]                     Inspect implicit copies, exercised memory witnesses, or dependencies
 jet import <language> <dir> [--dry-run|--update] Convert supported source code into editable Jet
@@ -44,10 +44,11 @@ jet add [args]                       Add and download a dependency
 jet jobs [<name>]                    List named project jobs or show one
 jet cc [options] <sources>           Compile and link C with the pinned Jetpack toolchain
 jet bind <header.h> --pkg <lib>      Resolve and record a checked foreign binding plan
-jet lint [--a11y|--complexity|--cost] <file.jet> Run optional code-quality checks
+jet lint [--a11y|--api|--complexity|--cost] <file.jet> Run optional code-quality checks
 jet image [args]                     Build a declared container image
 jet status [<file.jet|dir>]          Show what the project has proved
 jet merge [args]                     Merge Jet programs without losing code structure
+jet notebook [<file.jetnb>] [--protocol] Open a Jet notebook (.jetnb) or Jupyter adapter
 jet c++ [options] <sources>          Compile and link C++ with the pinned Jetpack toolchain
 jet version [args]                   Show the Jet version
 jet diff [args]                      Compare two Jet programs by meaning
@@ -59,6 +60,7 @@ jet split [args]                     Extract closed Package facts into Configs o
 jet project <command>                Inspect project files and modules
 jet search <query>                   Search the local package catalog
 jet crash < <report.txt>             Name the functions and lines of a release crash report
+jet flash --target <board.name> --image <firmware.elf> [--adapter <probe-rs|openocd|emulator>] Flash firmware to a target board
 jet try <plan.json>                  Speculatively apply a plan and re-check its claims
 jet remote [args]                    Manage host-owned remote builders
 jet remove [args]                    Remove a dependency
@@ -129,12 +131,37 @@ jet primer [--json] [--check] [--list-sections] [--section <name>] Print the gen
   lenses, and `Extract function` refactoring. It fails closed with diagnostics
   on non-checking files and exits `2` on malformed or out-of-range line
   specifiers.
+- **Retained code inspection:** `jet inspect code [FILE] [--symbol S] [--view asm|disasm|mir|backend-ir|bridge] [--artifact SHA256 | --build ID | --run ID [--generation N] | --live PID] [--json]`
+  reads the machine code a build or an observed run retained, without
+  building, running, or writing anything. A file or package reads the newest
+  build of its entry whose receipt still matches its sources, compiler, and
+  target; `--build` and `--artifact` select one build or image; `--run ID`
+  lists an observed run's captured generations and `--generation N` reads
+  one. Each record names its status (`available`, `missing`, `stale` with the
+  drifted field's expected and actual values, `expired`, `unsupported`,
+  `unavailable`, `exhausted-budget` with the bytes required and the limit),
+  its stage (`final-linked-artifact`, `captured-code-generation`, `pre-link`,
+  `intermediate`), and the identity tying it to its source and artifact
+  hashes. Each range lists a symbol's bytes and disassembly under the source
+  lines the image's own line table gives them, marked standalone, generic
+  instance, inlined (with its caller), or sharing code; a symbol the image
+  holds no code for is reported absent. Builds retain only the final linked
+  image, so `--view asm` and `--view backend-ir` point at `jet emit --asm`
+  and `jet emit --ir`. A live process exposes no code generations
+  (`unsupported`). Exit `0` when every record is available, `1` otherwise,
+  `2` for an invalid or ambiguous request.
+- **Code capture:** `jet run --observe --capture-code FILE` keeps the final
+  linked image the observed program starts from as generation 1 of the run,
+  in the project's `.jet/code` only, never uploaded, and evicted oldest first
+  under `JET_RECORD_BUDGET_BYTES`; jet's stderr names the run, the
+  generation, and where it is kept. A capture that fails or exceeds the
+  budget keeps nothing and says why, and never changes the program's output
+  or exit status. `--capture-code` without `--observe` exits `2`.
 - **Checked formatting (`jet fmt`):** `jet fmt` (and `jet fmt --check`) runs
   layout plus a shared per-package checked-insertion pass that inserts every
   required `^` call mark from E0228 Safe edits (leaving method receivers plain
   and optional `^^` take marks as written) and every required `!` failure mark
-  from E0434 Safe edits, and shares the same per-package pass with
-  `--explicit-copies`. A file that fails to parse or check keeps its text
+  from E0434 Safe edits. A file that fails to parse or check keeps its text
   untouched and reports why.
 - **Agent primer:** `jet primer [--json] [--check] [--list-sections] [--section <name>]`
   prints the compact (~12,000-token) syntax, semantics, effect, marker, and
@@ -147,6 +174,22 @@ jet primer [--json] [--check] [--list-sections] [--section <name>] Print the gen
   registry coverage, and the `[8,000, 16,000]` token budget. Adding `jet primer`
   introduces no new Jet language syntax tokens, so editor grammars stay
   unchanged. See `Examples/Tooling/Primer/Primer.jet`.
+- **Compiler session (`jet.session.v1`):** `jet check|build|test|run|dev
+  --listen -` speaks one-line JSON messages on stdin/stdout: a `hello` first
+  (toolchain identity and release `version`), then `request`, `event` and
+  `response` lines. Each verb's `update` is its own work from the command line:
+  check `selection`, build `targets` and `profile` (answering artifact paths,
+  never bytes), test `filter`, run builds then runs once with empty stdin (an
+  update while the program runs cancels it and starts again), and dev
+  `dev.update{mode:auto}`. `cancel` answers `canceled`; `exit` or end of input
+  cancels in-flight work and exits `0`. A malformed line, or one over 1 MiB,
+  gets an E2104 `jet.report/v4` line and the session continues; `--listen`
+  accepts only `-`. `jet dev --serve` and `jet self lsp --serve` own a
+  workspace session on a private same-user Unix socket (`.jet/session`
+  descriptor with a nonce; symlinks and other users refused); `jet
+  check|build|test` join it under `--session auto|off|required` (default
+  `auto`; `--verbose` says when it runs a fresh compiler instead) and
+  `--listen -` sessions other than dev join the same way.
 - **Exit codes:** `0` success, `1` user/check/test/unhandled-error failure, `2`
   CLI usage error, `70` runtime fault/panic, `101` internal compiler error (ICE).
   See `Docs/Spec/architecture.md`.

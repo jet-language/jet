@@ -35,11 +35,34 @@ DiagnosticNoFixReason: struct {
     next: String?,
 }
 
+// The file a diagnostic reports in: `display` as reports name it, `path` its
+// canonical path, `text` its exact bytes indexed by line, and `revision`
+// their SHA-256. A file's origin is built once (diagnostic_origin) and every
+// diagnostic of the file holds a copy: the copy counts `text`'s buffers
+// instead of copying them, so a batch carries each file's bytes once however
+// many diagnostics name it.
 DiagnosticOrigin: struct {
     display: String,
     path: String,
-    source: String,
+    text: DiagnosticSourceText,
     revision: String,
+}
+
+// The origin of the file `path`, shown as `display`, whose bytes are
+// `source`: indexed and hashed here, once per file.
+diagnostic_origin: fn(display: String, path: String, source: String) -> DiagnosticOrigin {
+    DiagnosticOrigin{display: display.copy(), path: path.copy(), text: diagnostic_source_text(source), revision: sha256_hex(source)}
+}
+
+// Whether two origins name one snapshot of one file: their display, path and
+// revision agree. The revision is the bytes' digest, so the bytes are never
+// compared.
+diagnostic_same_origin: fn(left: DiagnosticOrigin?, right: DiagnosticOrigin?) -> Bool {
+    if left == .Val(first) {
+        if right == .Val(second) { return first.revision == second.revision && first.path == second.path && first.display == second.display }
+        return false
+    }
+    right == None
 }
 
 DiagnosticCause: struct {
@@ -202,7 +225,7 @@ diagnostic_caused_by: fn(diagnostic: ^^Diagnostic, cause: Diagnostic) -> Diagnos
 
 // A cause names a report by its code, primary span and owning source snapshot.
 diagnostic_cause_matches: fn(cause: DiagnosticCause, diagnostic: Diagnostic) -> Bool {
-    cause.code == diagnostic.code && cause.span == diagnostic.span && cause.origin == diagnostic.origin
+    cause.code == diagnostic.code && cause.span == diagnostic.span && diagnostic_same_origin(cause.origin, diagnostic.origin)
 }
 
 diagnostic_cause_is_pending: fn(diagnostic: Diagnostic, pending: [Diagnostic]) -> Bool {

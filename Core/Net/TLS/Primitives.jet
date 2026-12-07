@@ -1,0 +1,502 @@
+// Private Core source part: the cryptography the TLS engine uses, behind
+// one seam: the TLS 1.3 cipher suites and their AEADs, (EC)DHE key shares,
+// signature schemes and certificate chains.
+//
+// Written for Jet from the specifications:
+// - TLS 1.3: RFC 8446 section 4.2.3 (signature schemes; RSASSA-PSS with a
+//   salt as long as the digest; ECDSA tied to its curve's hash), section
+//   4.2.8.2 (key share encodings: an X25519 u-coordinate, an uncompressed
+//   P-256/P-384 point), section 4.4.2 and 4.4.3 (certificate chains and the
+//   CertificateVerify content), section 5.2 (AEAD record protection), section
+//   7.4 ((EC)DHE shared secrets: the X25519 output, the P-256/P-384
+//   x-coordinate; an all-zero X25519 output refused) and appendix B.4
+//   (cipher suites).
+// - AES-GCM: NIST SP 800-38D; ChaCha20-Poly1305: RFC 8439.
+// - X25519: RFC 7748; P-256 and P-384: FIPS 186-5 and SEC 1 section 2.3.
+// - ECDSA: FIPS 186-5; RSASSA-PSS: RFC 8017 section 8.1.
+// - X.509 path validation and name checks: RFC 5280 section 6, RFC 6125.
+//
+// The engine calls Core's crypto parts only from here, so a change in one of
+// their signatures changes this file alone.
+use {
+    core
+    __core_crypto_bignum.[RNG]
+    bn: __core_crypto_bignum
+    hashes: __core_crypto_md
+    layer: __core_crypto_cipher_layer
+    ecp: __core_crypto_ecp
+    ecdh: __core_crypto_ecdh
+    oids: __core_crypto_oid
+    pk: __core_crypto_pk
+    pkparse: __core_crypto_pkparse
+    rsa: __core_crypto_rsa
+    x509: __core_crypto_x509
+    x509crl: __core_crypto_x509crl
+    x509crt: __core_crypto_x509crt
+    wire: __core_net_tls_wire
+}
+
+internal: fn(message: String) -> wire.TLSFailure { wire.failure(wire.ALERT_INTERNAL_ERROR, message) }
+
+illegal: fn(message: String) -> wire.TLSFailure { wire.failure(wire.ALERT_ILLEGAL_PARAMETER, message) }
+
+// ---- cipher suites (RFC 8446 appendix B.4) ----------------------------------
+
+/// A TLS 1.3 suite: its AEAD (a CipherLayer name), key length and hash.
+SuiteInfo: struct {
+    id: Int,
+    name: String,
+    cipher: String,
+    key_len: Int,
+    md: hashes.Md,
+}
+
+SUITES: [SuiteInfo]{
+    {id: wire.SUITE_AES_128_GCM_SHA256, name: "TLS_AES_128_GCM_SHA256", cipher: "AES-128-GCM", key_len: 16, md: hashes.Md.SHA256},
+    {id: wire.SUITE_AES_256_GCM_SHA384, name: "TLS_AES_256_GCM_SHA384", cipher: "AES-256-GCM", key_len: 32, md: hashes.Md.SHA384},
+    {id: wire.SUITE_CHACHA20_POLY1305_SHA256, name: "TLS_CHACHA20_POLY1305_SHA256", cipher: "CHACHA20-POLY1305", key_len: 32, md: hashes.Md.SHA256},
+}
+
+suite_info: fn(id: Int) -> SuiteInfo? {
+    loop suite in SUITES {
+        if suite.id == id { return Val(suite.copy()) }
+    }
+    None
+}
+
+/// Whether the engine runs the TLS 1.3 suite `id`.
+suite_known: fn(id: Int) -> Bool { suite_info(id) != None }
+
+/// The IANA name of a suite this engine runs, else "".
+suite_name: fn(id: Int) -> String {
+    suite: suite_info(id) ?? return ""
+    suite.name.copy()
+}
+
+/// The hash of a suite the handshake negotiated; any other id is a caller
+/// bug.
+suite_md: fn(id: Int) -> hashes.Md {
+    suite: suite_info(id) ?? panic("TLS engine: no hash for cipher suite {id}")
+    suite.md.copy()
+}
+
+/// The key length of a suite the handshake negotiated.
+suite_key_len: fn(id: Int) -> Int {
+    suite: suite_info(id) ?? panic("TLS engine: no key length for cipher suite {id}")
+    suite.key_len
+}
+
+// ---- AEAD (RFC 8446 section 5.2) --------------------------------------------
+
+/// Every TLS 1.3 AEAD appends a 16-byte tag.
+AEAD_TAG_LEN: 16
+
+/// One direction's keyed AEAD.
+Aead: struct {
+    ctx: layer.CipherContext,
+}
+
+/// The AEAD of suite `suite` under `key`, for sealing or for opening.
+aead_for: fn(suite: Int, key: [U8], sealing: Bool) -> Aead wire.TLSFailure! {
+    info: suite_info(suite) ?? return Err(internal("no AEAD for cipher suite {suite}"))
+    cipher: layer.cipher_info_from_string(info.cipher) ?? return Err(internal("the {info.cipher} cipher is missing"))
+    ^ctx: layer.cipher_setup(cipher)
+    operation: if sealing { layer.CipherOperation.Encrypt } else { layer.CipherOperation.Decrypt }
+    _: layer.cipher_setkey(^ctx, key, operation) !! return Err(internal("the {info.cipher} cipher refused its key"))
+    Ok(Aead{ctx: ctx})
+}
+
+/// The ciphertext of `plain` followed by its tag.
+aead_seal: fn(aead: ^Aead, nonce: [U8], aad: [U8], plain: [U8]) -> [U8] wire.TLSFailure! {
+    sealed: layer.cipher_auth_encrypt_ext(^aead.ctx, nonce, aad, plain, AEAD_TAG_LEN) !! return Err(internal("record encryption failed"))
+    Ok(sealed)
+}
+
+/// The plaintext of `sealed`, or None when the tag does not verify.
+aead_open: fn(aead: ^Aead, nonce: [U8], aad: [U8], sealed: [U8]) -> [U8]? {
+    if sealed.len() < AEAD_TAG_LEN { return None }
+    plain: layer.cipher_auth_decrypt_ext(^aead.ctx, nonce, aad, sealed, AEAD_TAG_LEN) !! return None
+    Val(plain)
+}
+
+// ---- TLS 1.2 cipher suites (RFC 5246, RFC 5288, RFC 5289, RFC 7905) --------
+
+/// A TLS 1.2 ECDHE suite: its AEAD (a CipherLayer name), key length, the
+/// fixed part of its nonce (client_write_IV / server_write_IV: 4 bytes for
+/// AES-GCM, RFC 5288 section 3; 12 for ChaCha20-Poly1305, RFC 7905 section
+/// 2), its PRF hash, and whether it authenticates the server with ECDSA
+/// (else RSA).
+Suite12Info: struct {
+    id: Int,
+    name: String,
+    cipher: String,
+    key_len: Int,
+    fixed_iv_len: Int,
+    md: hashes.Md,
+    ecdsa: Bool,
+}
+
+SUITES12: [Suite12Info]{
+    {id: wire.SUITE_ECDHE_ECDSA_AES_128_GCM_SHA256, name: "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", cipher: "AES-128-GCM", key_len: 16, fixed_iv_len: 4, md: hashes.Md.SHA256, ecdsa: true},
+    {id: wire.SUITE_ECDHE_ECDSA_AES_256_GCM_SHA384, name: "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", cipher: "AES-256-GCM", key_len: 32, fixed_iv_len: 4, md: hashes.Md.SHA384, ecdsa: true},
+    {id: wire.SUITE_ECDHE_ECDSA_CHACHA20_POLY1305_SHA256, name: "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256", cipher: "CHACHA20-POLY1305", key_len: 32, fixed_iv_len: 12, md: hashes.Md.SHA256, ecdsa: true},
+    {id: wire.SUITE_ECDHE_RSA_AES_128_GCM_SHA256, name: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", cipher: "AES-128-GCM", key_len: 16, fixed_iv_len: 4, md: hashes.Md.SHA256, ecdsa: false},
+    {id: wire.SUITE_ECDHE_RSA_AES_256_GCM_SHA384, name: "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384", cipher: "AES-256-GCM", key_len: 32, fixed_iv_len: 4, md: hashes.Md.SHA384, ecdsa: false},
+    {id: wire.SUITE_ECDHE_RSA_CHACHA20_POLY1305_SHA256, name: "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256", cipher: "CHACHA20-POLY1305", key_len: 32, fixed_iv_len: 12, md: hashes.Md.SHA256, ecdsa: false},
+}
+
+suite12_info: fn(id: Int) -> Suite12Info? {
+    loop suite in SUITES12 {
+        if suite.id == id { return Val(suite.copy()) }
+    }
+    None
+}
+
+/// Whether the engine runs the TLS 1.2 suite `id`.
+suite12_known: fn(id: Int) -> Bool { suite12_info(id) != None }
+
+/// The AEAD of TLS 1.2 suite `suite` under `key`, for sealing or opening;
+/// `aead_seal` and `aead_open` run it with the record's nonce.
+aead12_for: fn(suite: Int, key: [U8], sealing: Bool) -> Aead wire.TLSFailure! {
+    info: suite12_info(suite) ?? return Err(internal("no AEAD for TLS 1.2 cipher suite {suite}"))
+    cipher: layer.cipher_info_from_string(info.cipher) ?? return Err(internal("the {info.cipher} cipher is missing"))
+    ^ctx: layer.cipher_setup(cipher)
+    operation: if sealing { layer.CipherOperation.Encrypt } else { layer.CipherOperation.Decrypt }
+    _: layer.cipher_setkey(^ctx, key, operation) !! return Err(internal("the {info.cipher} cipher refused its key"))
+    Ok(Aead{ctx: ctx})
+}
+
+// TLS 1.2 signatures (RFC 5246 section 7.4.1.4.1, 4.7; RFC 8422 section
+// 5.4; RFC 8446 section 4.2.3 for the RSASSA-PSS code points): the scheme
+// names a hash and an algorithm, an ECDSA hash is not tied to the key's
+// curve, and PKCS #1 v1.5 is allowed.
+
+scheme_is_pkcs1: fn(scheme: Int) -> Bool {
+    scheme == wire.SIG_RSA_PKCS1_SHA256 || scheme == wire.SIG_RSA_PKCS1_SHA384 || scheme == wire.SIG_RSA_PKCS1_SHA512
+}
+
+/// Whether `key` can make or check a TLS 1.2 signature of `scheme`.
+scheme_fits_key12: fn(scheme: Int, key: pk.PKContext) -> Bool {
+    if scheme_is_pss(scheme) || scheme_is_pkcs1(scheme) { return pk.pk_get_type(key) == Val(oids.PKType.RSA) }
+    if scheme_curve(scheme) != None { return pk.pk_can_do(key, oids.PKType.ECDSA) }
+    false
+}
+
+/// Whether `key` can authenticate TLS 1.2 suite `suite`: an ECDSA key for
+/// an ECDHE_ECDSA suite, an RSA key for an ECDHE_RSA one (RFC 8422 section
+/// 5.3, RFC 5246 section 7.4.2).
+key_fits_suite12: fn(suite: Suite12Info, key: pk.PKContext) -> Bool {
+    if suite.ecdsa { return pk.pk_can_do(key, oids.PKType.ECDSA) }
+    pk.pk_get_type(key) == Val(oids.PKType.RSA)
+}
+
+/// The CertificateRequest certificate type `key` signs as: rsa_sign or
+/// ecdsa_sign (RFC 5246 section 7.4.4, RFC 8422 section 5.5); 0 for
+/// neither.
+cert_type12: fn(key: pk.PKContext) -> Int {
+    if pk.pk_get_type(key) == Val(oids.PKType.RSA) { return wire.CERT_TYPE_RSA_SIGN }
+    if pk.pk_can_do(key, oids.PKType.ECDSA) { return wire.CERT_TYPE_ECDSA_SIGN }
+    0
+}
+
+/// The first scheme of `offered` (the peer's order) that `accepted` holds
+/// and `key` can sign in TLS 1.2.
+pick_scheme12: fn(offered: [Int], accepted: [Int], key: pk.PKContext) -> Int? {
+    loop scheme in offered {
+        if accepted.contains(scheme) && scheme_fits_key12(scheme, key) { return Val(scheme) }
+    }
+    None
+}
+
+/// Whether `signature` is `key`'s TLS 1.2 signature of `message` under
+/// `scheme`.
+signature_valid12: fn(scheme: Int, key: ^pk.PKContext, message: [U8], signature: [U8]) -> Bool {
+    md: scheme_md(scheme) ?? return false
+    if !scheme_fits_key12(scheme, key) { return false }
+    digest: hashes.hash(md, message)
+    if scheme_is_pss(scheme) {
+        options: pk.PSSOptions{mgf1_hash_id: Val(md), expected_salt_len: hashes.md_size(md)}
+        _: pk.pk_verify_ext(oids.PKType.RSASSAPSS, Val(options), ^key, Val(md), digest, signature) !! return false
+        return true
+    }
+    if scheme_is_pkcs1(scheme) {
+        if signature.len() != key.rsa.len { return false }
+        _: rsa.rsa_rsassa_pkcs1_v15_verify(^key.rsa, Val(md), digest, signature) !! return false
+        return true
+    }
+    _: pk.pk_verify(^key, Val(md), digest, signature) !! return false
+    true
+}
+
+/// `key`'s TLS 1.2 signature of `message` under `scheme`.
+sign_message12: fn<R: RNG>(scheme: Int, key: ^pk.PKContext, message: [U8], rng: ^R) -> [U8] wire.TLSFailure! {
+    md: scheme_md(scheme) ?? return Err(internal("no hash for signature scheme {scheme}"))
+    if scheme_is_pkcs1(scheme) {
+        digest: hashes.hash(md, message)
+        signature: rsa.rsa_rsassa_pkcs1_v15_sign(^key.rsa, ^rng, Val(md), digest) !! return Err(internal("signing failed"))
+        return Ok(signature)
+    }
+    other: sign_message(scheme, ^key, message, ^rng)!
+    Ok(other)
+}
+
+// ---- key shares (RFC 8446 section 4.2.8, 7.4) -------------------------------
+
+/// The curve of a named group this engine runs.
+group_curve: fn(group: Int) -> ecp.GroupID? {
+    if group == wire.GROUP_X25519 { return Val(ecp.GroupID.Curve25519) }
+    if group == wire.GROUP_SECP256R1 { return Val(ecp.GroupID.Secp256r1) }
+    if group == wire.GROUP_SECP384R1 { return Val(ecp.GroupID.Secp384r1) }
+    None
+}
+
+group_known: fn(group: Int) -> Bool { group_curve(group) != None }
+
+/// The length of a key_exchange field, and of the shared secret's
+/// coordinate.
+group_coordinate_len: fn(group: Int) -> Int {
+    if group == wire.GROUP_SECP384R1 { return 48 }
+    32
+}
+
+group_public_len: fn(group: Int) -> Int {
+    if group == wire.GROUP_X25519 { return 32 }
+    1 + 2 * group_coordinate_len(group)
+}
+
+/// One side's ephemeral key: the private scalar and the public bytes sent
+/// in key_share.
+KeyShare: struct {
+    group: Int,
+    grp: ecp.EcpGroup,
+    d: bn.Mpi,
+    public: [U8],
+}
+
+/// A fresh key share for `group`.
+key_share_new: fn<R: RNG>(group: Int, rng: ^R) -> KeyShare wire.TLSFailure! {
+    curve: group_curve(group) ?? return Err(internal("no key exchange for group {group}"))
+    grp: ecp.group_load(curve) !! return Err(internal("the curve of group {group} is missing"))
+    {d, q}: ecp.gen_keypair(grp, ^rng) !! return Err(internal("key share generation failed"))
+    public: ecp.point_write_binary(grp, q, ecp.PointFormat.Uncompressed, group_public_len(group)) !! return Err(internal("key share encoding failed"))
+    Ok(KeyShare{group: group, grp: grp, d: d, public: public})
+}
+
+/// A key share from a known private key (fixed test vectors): an X25519
+/// key is 32 little-endian bytes, clamped (RFC 7748 section 5).
+key_share_from_private: fn(group: Int, private_key: [U8]) -> KeyShare wire.TLSFailure! {
+    curve: group_curve(group) ?? return Err(internal("no key exchange for group {group}"))
+    grp: ecp.group_load(curve) !! return Err(internal("the curve of group {group} is missing"))
+    ^pair: ecp.keypair_new()
+    _: ecp.load_key(curve, ^pair, private_key) !! return Err(internal("the private key does not fit group {group}"))
+    Ok(KeyShare{group: group, grp: grp, d: bn.copy_mpi_ct(pair.d), public: [U8]{}})
+}
+
+/// The (EC)DHE shared secret of our share and the peer's key_exchange
+/// bytes. A malformed or invalid peer key is illegal_parameter.
+key_share_agree: fn<R: RNG>(share: KeyShare, peer: [U8], rng: ^R) -> [U8] wire.TLSFailure! {
+    if peer.len() != group_public_len(share.group) { return Err(illegal("the peer's key share has the wrong length")) }
+    x25519: share.group == wire.GROUP_X25519
+    if !x25519 && peer[0] != U8{4} { return Err(illegal("the peer's key share is not an uncompressed point")) }
+    q: ecp.point_read_binary(share.grp, peer) !! return Err(illegal("the peer's key share is not a point"))
+    _: ecp.check_pubkey(share.grp, q) !! return Err(illegal("the peer's key share is not a valid public key"))
+    z: ecdh.ecdh_compute_shared(share.grp, q, share.d, ^rng) !! return Err(illegal("the key exchange gave no shared secret"))
+    n: group_coordinate_len(share.group)
+    secret: if x25519 {
+        bn.write_binary_le(z, n) !! return Err(internal("shared secret encoding failed"))
+    } else {
+        bn.write_binary(z, n) !! return Err(internal("shared secret encoding failed"))
+    }
+    ^any: U8{0}
+    loop b in secret { any = any | b }
+    if any == U8{0} { return Err(illegal("the key exchange gave an all-zero secret")) }
+    Ok(secret)
+}
+
+// ---- signature schemes (RFC 8446 section 4.2.3, 4.4.3) ----------------------
+
+/// The hash of a signature scheme this engine verifies or signs.
+scheme_md: fn(scheme: Int) -> hashes.Md? {
+    if scheme == wire.SIG_ECDSA_SECP256R1_SHA256 || scheme == wire.SIG_RSA_PSS_RSAE_SHA256 || scheme == wire.SIG_RSA_PKCS1_SHA256 { return Val(hashes.Md.SHA256) }
+    if scheme == wire.SIG_ECDSA_SECP384R1_SHA384 || scheme == wire.SIG_RSA_PSS_RSAE_SHA384 || scheme == wire.SIG_RSA_PKCS1_SHA384 { return Val(hashes.Md.SHA384) }
+    if scheme == wire.SIG_RSA_PSS_RSAE_SHA512 || scheme == wire.SIG_RSA_PKCS1_SHA512 { return Val(hashes.Md.SHA512) }
+    None
+}
+
+scheme_is_pss: fn(scheme: Int) -> Bool {
+    scheme == wire.SIG_RSA_PSS_RSAE_SHA256 || scheme == wire.SIG_RSA_PSS_RSAE_SHA384 || scheme == wire.SIG_RSA_PSS_RSAE_SHA512
+}
+
+/// The curve an ECDSA scheme binds, else None.
+scheme_curve: fn(scheme: Int) -> ecp.GroupID? {
+    if scheme == wire.SIG_ECDSA_SECP256R1_SHA256 { return Val(ecp.GroupID.Secp256r1) }
+    if scheme == wire.SIG_ECDSA_SECP384R1_SHA384 { return Val(ecp.GroupID.Secp384r1) }
+    None
+}
+
+/// Whether a TLS 1.3 CertificateVerify may use the scheme: ECDSA or
+/// RSASSA-PSS, never PKCS #1 v1.5 (RFC 8446 section 4.2.3).
+scheme_for_verify13: fn(scheme: Int) -> Bool { scheme_is_pss(scheme) || scheme_curve(scheme) != None }
+
+/// Whether `key` can make or check a signature of `scheme`.
+scheme_fits_key: fn(scheme: Int, key: pk.PKContext) -> Bool {
+    if scheme_is_pss(scheme) { return pk.pk_get_type(key) == Val(oids.PKType.RSA) }
+    if scheme_curve(scheme) == {
+        .Val(curve) -> pk.pk_can_do(key, oids.PKType.ECDSA) && pk.pk_get_ec_group_id(key) == curve
+        None -> false
+    }
+}
+
+/// The first scheme of `offered` (the peer's order) that `accepted` holds,
+/// a TLS 1.3 CertificateVerify may use and `key` can sign.
+pick_scheme: fn(offered: [Int], accepted: [Int], key: pk.PKContext) -> Int? {
+    loop scheme in offered {
+        if accepted.contains(scheme) && scheme_for_verify13(scheme) && scheme_fits_key(scheme, key) { return Val(scheme) }
+    }
+    None
+}
+
+/// The signed content of a CertificateVerify: 64 spaces, the context
+/// string, a zero byte and the transcript hash (RFC 8446 section 4.4.3).
+verify_content: fn(server: Bool, transcript_hash: [U8]) -> [U8] {
+    ^out: [U8]{}
+    loop _ in 0..<64 { out.push(U8{32}) }
+    context: if server { "TLS 1.3, server CertificateVerify" } else { "TLS 1.3, client CertificateVerify" }
+    wire.put_bytes(^out, context.bytes())
+    out.push(U8{0})
+    wire.put_bytes(^out, transcript_hash)
+    out
+}
+
+/// Whether `signature` is `key`'s signature of `message` under `scheme`.
+signature_valid: fn(scheme: Int, key: ^pk.PKContext, message: [U8], signature: [U8]) -> Bool {
+    md: scheme_md(scheme) ?? return false
+    if !scheme_fits_key(scheme, key) { return false }
+    digest: hashes.hash(md, message)
+    if scheme_is_pss(scheme) {
+        options: pk.PSSOptions{mgf1_hash_id: Val(md), expected_salt_len: hashes.md_size(md)}
+        _: pk.pk_verify_ext(oids.PKType.RSASSAPSS, Val(options), ^key, Val(md), digest, signature) !! return false
+        return true
+    }
+    _: pk.pk_verify(^key, Val(md), digest, signature) !! return false
+    true
+}
+
+/// `key`'s signature of `message` under `scheme`: deterministic ECDSA
+/// (RFC 6979) as DER, or RSASSA-PSS with a digest-length salt.
+sign_message: fn<R: RNG>(scheme: Int, key: ^pk.PKContext, message: [U8], rng: ^R) -> [U8] wire.TLSFailure! {
+    md: scheme_md(scheme) ?? return Err(internal("no hash for signature scheme {scheme}"))
+    digest: hashes.hash(md, message)
+    if scheme_is_pss(scheme) {
+        signature: rsa.pss_sign_with_salt(^key.rsa, ^rng, Val(md), digest, hashes.md_size(md)) !! return Err(internal("signing failed"))
+        return Ok(signature)
+    }
+    signature: pk.pk_sign(^key, Val(md), digest, 2 * pk.pk_get_len(key) + 16, ^rng) !! return Err(internal("signing failed"))
+    Ok(signature)
+}
+
+// ---- certificate chains (RFC 8446 section 4.4.2, RFC 5280) ------------------
+
+/// The chain of DER certificates, leaf first. A certificate that does not
+/// parse is bad_certificate.
+parse_chain: fn(ders: [[U8]]) -> [x509crt.X509Crt] wire.TLSFailure! {
+    ^chain: [x509crt.X509Crt]{}
+    loop der in ders {
+        _: x509crt.x509_crt_parse_der(^chain, der) !! return Err(wire.failure(wire.ALERT_BAD_CERTIFICATE, "the peer sent a certificate that does not parse"))
+    }
+    Ok(chain)
+}
+
+/// The x509 flags of a chain that does not lead to one of `roots`, or
+/// whose leaf does not name `name` (when not ""), at `now`; 0 when it
+/// verifies.
+chain_flags: fn(chain: ^[x509crt.X509Crt], roots: ^[x509crt.X509Crt], name: String, now: x509.X509Time) -> Int {
+    expected: if name == "" { None } else { Val(name.bytes()) }
+    _: x509crt.x509_crt_verify_with_profile_at(^chain, ^roots, [x509crl.X509Crl]{}, x509crt.x509_crt_profile_default(), expected, None, now) !! return error_flags(err)
+    0
+}
+
+error_flags: fn(problem: x509.X509Error) -> Int {
+    if problem == .CertVerifyFailed(flags) { return flags }
+    x509.X509_BADCERT_OTHER
+}
+
+/// The alert a verification failure sends (RFC 8446 section 6.2).
+chain_alert: fn(flags: Int) -> Int {
+    if flags & x509.X509_BADCERT_REVOKED != 0 { return wire.ALERT_CERTIFICATE_REVOKED }
+    if flags & x509.X509_BADCERT_EXPIRED != 0 { return wire.ALERT_CERTIFICATE_EXPIRED }
+    if flags & x509.X509_BADCERT_NOT_TRUSTED != 0 { return wire.ALERT_UNKNOWN_CA }
+    wire.ALERT_BAD_CERTIFICATE
+}
+
+// ---- tests ------------------------------------------------------------------
+
+#Test("X25519 agrees on RFC 8448's shared secret, and a low-order peer key is refused") {
+    client: key_share_from_private(wire.GROUP_X25519, wire.unhex("49af42ba7f7994852d713ef2784bcbcaa7911de26adc5642cb634540e7ea5005")) !! panic("{err:Debug}")
+    server_public: wire.unhex("c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f")
+    ^rng: bn.StepRNG{state: U64{7}}
+    shared: key_share_agree(client, server_public, ^rng) !! panic("{err:Debug}")
+    assert_eq(shared, wire.unhex("8bd4054fb55b9d63fdfbacf9f04b9f0d35e6d63f537563efd46272900f89492d"))
+    // u = 0 is a point of small order: no contributory secret.
+    assert(agree_fails(client, wire.unhex("0000000000000000000000000000000000000000000000000000000000000000"), ^rng))
+    assert(agree_fails(client, wire.unhex("c98288"), ^rng))
+}
+
+agree_fails: fn<R: RNG>(share: KeyShare, peer: [U8], rng: ^R) -> Bool {
+    _: key_share_agree(share, peer, ^rng) !! return true
+    false
+}
+
+#Test("Fresh P-256, P-384 and X25519 shares agree with each other") {
+    ^rng: bn.StepRNG{state: U64{11}}
+    groups: [Int]{wire.GROUP_X25519, wire.GROUP_SECP256R1, wire.GROUP_SECP384R1}
+    loop group in groups {
+        a: key_share_new(group, ^rng) !! panic("{err:Debug}")
+        b: key_share_new(group, ^rng) !! panic("{err:Debug}")
+        assert_eq(a.public.len(), group_public_len(group))
+        ab: key_share_agree(a, b.public, ^rng) !! panic("{err:Debug}")
+        ba: key_share_agree(b, a.public, ^rng) !! panic("{err:Debug}")
+        assert_eq(ab, ba)
+        assert_eq(ab.len(), group_coordinate_len(group))
+    }
+}
+
+#Test("Each suite's AEAD opens what it sealed and refuses a changed byte") {
+    loop suite in SUITES {
+        key: test_key(suite.key_len)
+        ^seal: aead_for(suite.id, key, true) !! panic("{err:Debug}")
+        ^open: aead_for(suite.id, key, false) !! panic("{err:Debug}")
+        nonce: wire.unhex("000102030405060708090a0b")
+        aad: wire.unhex("1703030020")
+        sealed: aead_seal(^seal, nonce, aad, "sixteen byte msg".bytes()) !! panic("{err:Debug}")
+        assert_eq(sealed.len(), 16 + AEAD_TAG_LEN)
+        assert_eq(aead_open(^open, nonce, aad, sealed) ?? [U8]{}, "sixteen byte msg".bytes())
+        ^forged: sealed.copy()
+        forged[0] = forged[0] ~ U8{1}
+        assert(aead_open(^open, nonce, aad, forged) == None)
+    }
+}
+
+test_key: fn(n: Int) -> [U8] {
+    ^out: [U8]{}
+    loop i in 0..<n { out.push(U8{i * 7 + 1}) }
+    out
+}
+
+#Test("A CertificateVerify signed with each fixture key verifies only for its own content") {
+    // ec-root.server is a P-256 key, custom-root.server an RSA key (PSS).
+    fixtures: [String]{"Tests/Fixtures/TLS/ec-root.server", "Tests/Fixtures/TLS/custom-root.server"}
+    ^rng: bn.StepRNG{state: U64{3}}
+    loop base in fixtures {
+        ^chain: [x509crt.X509Crt]{}
+        _: x509crt.x509_crt_parse(^chain, core.files.read_bytes("{base}.cert.pem") !! panic("{err:Debug}")) !! panic("{err:Debug}")
+        ^key: pkparse.pk_parse_key(core.files.read_bytes("{base}.key.pem") !! panic("{err:Debug}"), None, ^rng) !! panic("{err:Debug}")
+        offered: [Int]{wire.SIG_RSA_PKCS1_SHA256, wire.SIG_RSA_PSS_RSAE_SHA256, wire.SIG_ECDSA_SECP256R1_SHA256, wire.SIG_ECDSA_SECP384R1_SHA384}
+        scheme: pick_scheme(offered, offered, key) ?? panic("no scheme fits the fixture key")
+        assert(scheme != wire.SIG_RSA_PKCS1_SHA256)
+        content: verify_content(true, hashes.hash(hashes.Md.SHA256, "transcript".bytes()))
+        signature: sign_message(scheme, ^key, content, ^rng) !! panic("{err:Debug}")
+        assert(signature_valid(scheme, ^chain[0].pk, content, signature))
+        assert(!signature_valid(scheme, ^chain[0].pk, verify_content(false, hashes.hash(hashes.Md.SHA256, "transcript".bytes())), signature))
+    }
+}

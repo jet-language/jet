@@ -1,0 +1,57 @@
+// The Crew service: a public lookup and a signed-in move, each taking a
+// typed TaskID and answering a typed Task or the service's own TaskError.
+use app
+
+TaskID: struct {
+    name: String,
+}
+
+Task: struct {
+    title: String,
+    column: String,
+}
+
+#Error
+TaskError: enum {
+    NotFound(String),
+    Unreachable(String),
+    SignedOut,
+
+    // A call through an `app.Remote<Crew>` can fail on the way; each failure
+    // has a case.
+    impl From(app.CallError) {
+        from: fn(error: app.CallError) -> TaskError {
+            if error == {
+                .Unreachable(why) -> TaskError.Unreachable(why.copy())
+                .Invalid(errors) -> TaskError.Unreachable("{errors.len()} invalid arguments")
+                .SignedOut -> TaskError.SignedOut
+                .UpdateRequired -> TaskError.Unreachable("update required")
+            }
+        }
+    }
+}
+
+// What a failed call says.
+reason: fn(error: TaskError) -> String {
+    if error == {
+        .NotFound(name) -> "not found: {name}"
+        .Unreachable(why) -> "unreachable: {why}"
+        .SignedOut -> "signed out"
+    }
+}
+
+Crew: struct {
+    gate: String,
+
+    // Any caller looks a task up by its id.
+    #App.Public lookup: fn(self, id: TaskID) -> Task TaskError! {
+        if id.name != "gate" { return Err(TaskError.NotFound(id.name.copy())) }
+        Ok(Task{title: self.gate.copy(), column: "todo"})
+    }
+
+    // A signed-in caller moves a task to done.
+    #App.SignedIn move_task: fn(self, id: TaskID) -> Task TaskError! {
+        if id.name != "gate" { return Err(TaskError.NotFound(id.name.copy())) }
+        Ok(Task{title: self.gate.copy(), column: "done"})
+    }
+}

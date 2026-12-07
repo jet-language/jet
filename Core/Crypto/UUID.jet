@@ -14,16 +14,33 @@ UUIDError: struct {
     reason: String,
 
     impl Display {
+        /// The caller-facing sentence; the reason stays out of it.
+        ///
+        /// ```jet
+        /// error: UUIDError{reason: "invalid UUID text"}
+        /// shown: "{error}"
+        /// shown // => Invalid identifier.
+        /// ```
         display: fn(self) -> String { "Invalid identifier." }
     }
 
     impl Debug {
+        /// The reason the identifier was refused.
+        ///
+        /// ```jet
+        /// UUIDError{reason: "invalid UUID text"}.debug() // => invalid UUID text
+        /// ```
         debug: fn(self) -> String { self.reason.copy() }
     }
 
     // Bad text stays bad, and a host with no secure random source fails
     // closed rather than waiting for one.
     impl Transient {
+        /// Always false.
+        ///
+        /// ```jet
+        /// UUIDError{reason: "invalid UUID text"}.transient() // => false
+        /// ```
         transient: fn(self) -[]> Bool { false }
     }
 }
@@ -32,6 +49,13 @@ UUIDError: struct {
     assert(!UUIDError{reason: "secure random unavailable"}.transient())
 }
 
+/// A random (version 4) UUID from the secure random source.
+///
+/// ```jet
+/// id: v4() !! panic("{err}")
+/// id.len() // => 36
+/// (parse(id) !! "") == id // => true
+/// ```
 v4: fn() -[Rand]> String UUIDError! {
     raw: random.bytes(16) !! return Err(UUIDError{reason: "secure random unavailable"})
     if raw.len() != 16 { return Err(UUIDError{reason: "secure random returned invalid length"}) }
@@ -42,6 +66,13 @@ v4: fn() -[Rand]> String UUIDError! {
     Ok(value)
 }
 
+/// A time-ordered (version 7) UUID: `clock`'s Unix milliseconds, then random bits.
+///
+/// ```jet
+/// id: v7(Clock.new(1700000000000)) !! panic("{err}")
+/// id.starts_with("018bcfe5-6800-7") // => true
+/// v7(Clock.new(-1)) == .Err(_) // => true
+/// ```
 v7: fn(clock: Clock) -[Rand, Time]> String UUIDError! {
     timestamp: clock.now()
     if timestamp < 0 || timestamp > 281474976710655 {
@@ -63,6 +94,12 @@ v7: fn(clock: Clock) -[Rand, Time]> String UUIDError! {
     Ok(value)
 }
 
+/// The name-based (version 5, SHA-1) UUID of `name` in `namespace`.
+///
+/// ```jet
+/// v5("6ba7b810-9dad-11d1-80b4-00c04fd430c8", "python.org") !! "" // => 886313e1-3b8a-5372-9b90-0c9aee199e5d
+/// v5("not a uuid", "python.org") == .Err(_) // => true
+/// ```
 v5: fn(namespace: String, name: String) -> String UUIDError! {
     ns: parse_uuid(namespace) ?? return Err(UUIDError{reason: "invalid UUID namespace"})
     ^input: copy_bytes(ns)
@@ -78,8 +115,19 @@ v5: fn(namespace: String, name: String) -> String UUIDError! {
     Ok(value)
 }
 
+/// `v5` under its RFC name.
+///
+/// ```jet
+/// uuid5("6ba7b810-9dad-11d1-80b4-00c04fd430c8", "python.org") !! "" // => 886313e1-3b8a-5372-9b90-0c9aee199e5d
+/// ```
 uuid5: fn(namespace: String, name: String) -> String UUIDError! { v5(namespace, name)! }
 
+/// `text` as a canonical lowercase hyphenated UUID.
+///
+/// ```jet
+/// parse("6BA7B810-9DAD-11D1-80B4-00C04FD430C8") !! "" // => 6ba7b810-9dad-11d1-80b4-00c04fd430c8
+/// parse("6ba7b810") == .Err(_) // => true
+/// ```
 parse: fn(text: String) -> String UUIDError! {
     bytes: parse_uuid(text) ?? return Err(UUIDError{reason: "invalid UUID text"})
     value: format_uuid(bytes) ?? return Err(UUIDError{reason: "invalid UUID encoding"})

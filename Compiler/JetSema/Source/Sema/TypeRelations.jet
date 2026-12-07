@@ -104,6 +104,7 @@ use jet_foundation.[
     ir_host_value_name,
     ir_runtime_handle_row,
     is_compute_tensor_family,
+    jet_target_layout_pointer_bytes,
     measure_kind,
     measure_literal_value,
     module_is_core,
@@ -962,7 +963,7 @@ sema_type_fn_failure_blind: fn(type_table: Interner, type_delta: ^[InternerDelta
             types_make(type_table, ^type_delta, TypeView.Union{members: blind_members})
         }
         .Tuple(fields) -> {
-            blind_fields: [loop field in fields { TypeIDTupleField{name: field.name, ty: sema_type_fn_failure_blind(type_table, ^type_delta, field.ty)} }]
+            blind_fields: [loop field in fields { TypeIDTupleField{name: field.name.copy(), ty: sema_type_fn_failure_blind(type_table, ^type_delta, field.ty)} }]
             types_make(type_table, ^type_delta, TypeView.Tuple{fields: blind_fields})
         }
         .Tagged(marker, inner) -> {
@@ -1194,7 +1195,7 @@ sema_type_core_scoped_head: fn(graph: SemaRegistrationGraph, name: String, calle
     ^imported_count: 0
     loop candidate in candidates {
         if candidate.alias != "" {
-            imported = Val(candidate.row)
+            imported = Val(candidate.row.copy())
             imported_count += 1
         }
     }
@@ -1585,7 +1586,7 @@ sema_type_qualified_name_unknown: fn(type_delta: ^[InternerDelta], graph: SemaRe
 sema_type_qualified_core_type: fn(graph: SemaRegistrationGraph, caller: Int, alias: String, leaf: String) -> Bool {
     if sema_core_registration_import(graph.interner.names, graph.modules[caller], graph.module_table, alias) == .Val(imported) {
         if imported.item != None { return false }
-        ^module_name: imported.module_name
+        ^module_name: imported.module_name.copy()
         if sema_registration_module_index_text(graph, imported.module_name) == .Val(index) {
             module_name = graph.modules[index].module_name.copy()
         }
@@ -1618,7 +1619,7 @@ sema_type_core_path_import: fn(name: String) -> SemaTypeCoreImport? {
         return None
     }
     module_word: path.before.cut_last(".") ?? return None
-    Val(SemaTypeCoreImport{module_name: path.before, written: "{module_word.after}.{path.after}"})
+    Val(SemaTypeCoreImport{module_name: path.before.copy(), written: "{module_word.after}.{path.after}"})
 }
 
 // Whether a module called `alias` is in scope in module row `caller`: `core`,
@@ -1655,7 +1656,7 @@ sema_type_compiler_owned_name: fn(name: String) -> Bool {
 // no import: the solver variables and constraints, the module grant handle,
 // the text-width and log-span handles, the realtime receipt, a closed
 // channel's marker, the FFI callback registration, and the checker-owned
-// values of the error, HTTP, game, process, socket and test surfaces. The
+// values of the error, game, process, socket and test surfaces. The
 // other handles are reached through their Core module's export or are the
 // runtime's own. SEMA_TYPE_NAMEABLE_HANDLES_CHECKED holds the view to
 // IR_RUNTIME_HANDLES.
@@ -1674,11 +1675,6 @@ SEMA_TYPE_NAMEABLE_HANDLES: [String]{
     "GameReplay",
     "GameScene",
     "GameSound",
-    "HTTPHeaderName",
-    "HTTPHeaderValue",
-    "HTTPMethod",
-    "HTTPStatus",
-    "HTTPVersion",
     "HVar",
     "IOError",
     "IPAddr",
@@ -1851,7 +1847,7 @@ sema_type_names_undeclared: fn(type_delta: ^[InternerDelta], graph: SemaRegistra
         .Fn(params, ret, effect_bound, _, _, _) -> {
             loop entry in effect_bound ?? [] {
                 if entry.name.starts_with("..") { skip }
-                raw: if entry.name.starts_with("!") { entry.name.split("!").to_list()[1].copy() } else { entry.name }
+                raw: if entry.name.starts_with("!") { entry.name.split("!").to_list()[1].copy() } else { entry.name.copy() }
                 if sema_effect_parse_name(raw) == None { return true }
             }
             loop param in params {
@@ -1964,6 +1960,20 @@ sema_type_graph_declares_name: fn(graph: SemaRegistrationGraph, name: String) ->
     false
 }
 
+// The type parameter `name` projects from when it is written as one of
+// `generic_names` followed by a dotted member (`S.Item`): the associated type
+// a bound's implementation chooses, which no written type names yet.
+sema_type_written_projection: fn(name: String, generic_names: [String]) -> String? {
+    qualified: name.split_once(".") ?? return None
+    if generic_names.contains(qualified.before) { Val(qualified.before.copy()) } else { None }
+}
+
+// E0119 at written projection `name` of type parameter `parameter`
+// (sema_type_written_projection).
+sema_type_written_projection_error: fn(name: String, parameter: String, span: Span) -> Diagnostic {
+    sema_error("E0119", span, "`{name}` names no type", "a type parameter's associated type has no written spelling yet, so `{parameter}` cannot name the type its bound's implementation chooses", "take the items through a type the call fixes, such as `^^Iter<T>`, and name the item `T`")
+}
+
 // E0119 for every name a declared member type (`field: Foo`, `[Bar]?`,
 // `Foo<Int>`) writes that names nothing, E0179 for every bare Core name it
 // writes that more than one Core declaration answers
@@ -1973,7 +1983,9 @@ sema_type_unknown_written_names: fn(type_delta: ^[InternerDelta], graph: SemaReg
     if types_view(graph.interner, type_delta, ty) == {
         .Named(_) | .Never -> {
             name: type_written_head(types_syntax(graph.interner, type_delta, ty))
-            if sema_type_written_name_unknown(^type_delta, graph, caller, name, generic_names) {
+            if sema_type_written_projection(name, generic_names) == .Val(parameter) {
+                diagnostics.push(sema_type_written_projection_error(name, parameter, span))
+            } else if sema_type_written_name_unknown(^type_delta, graph, caller, name, generic_names) {
                 diagnostics.push(sema_unknown_type_name(name, span, sema_type_declared_names(graph, caller), sema_source_word_span(graph, caller, span, name)))
             } else if sema_type_core_leaf_ambiguity(^type_delta, graph, caller, name, generic_names, span) == .Val(ambiguous) {
                 diagnostics.push(ambiguous)
@@ -2306,7 +2318,7 @@ sema_type_resolve_declared_rows: fn(type_delta: ^[InternerDelta], graph: SemaReg
                     nominal: graph.modules[alias_row.module_index].nominals[alias_row.row]
                     item: sema_registration_nominal_source_item(nominal.source) ?? return types_make(graph.interner, ^type_delta, TypeView.Apply{name: head, args: rewritten})
                     if item == .TypeAlias(definition) {
-                        names: [loop parameter in definition.type_params { parameter.name }]
+                        names: [loop parameter in definition.type_params { parameter.name.copy() }]
                         target: sema_type_alias_expanded(^type_delta, graph, alias_row.module_index, definition, rewritten, [loop _n in names { sema_graph_name_text(graph, _n) }])
                         if type_is_none(target) { return types_make(graph.interner, ^type_delta, TypeView.Apply{name: head, args: rewritten}) }
                         return sema_type_resolve_declared_recursive(^type_delta, graph, target, sema_registration_module_index(graph, nominal.symbol.module_identity) ?? -1, generic_params)
@@ -2343,7 +2355,7 @@ sema_type_resolve_declared_rows: fn(type_delta: ^[InternerDelta], graph: SemaReg
             types_make(graph.interner, ^type_delta, TypeView.TraitObject{bounds: res_bounds})
         }
         .Tuple(fields) -> {
-            res_fields: [loop field in fields { TypeIDTupleField{name: field.name, ty: sema_type_resolve_declared_recursive(^type_delta, graph, field.ty, caller, generic_params, def_row, site_names)} }]
+            res_fields: [loop field in fields { TypeIDTupleField{name: field.name.copy(), ty: sema_type_resolve_declared_recursive(^type_delta, graph, field.ty, caller, generic_params, def_row, site_names)} }]
             types_make(graph.interner, ^type_delta, TypeView.Tuple{fields: res_fields})
         }
         // copy: an unresolved `length` is a payload of read parameter `ty`, which keeps the original; field `len` of the new Type.FixedList owns this one
@@ -2608,7 +2620,9 @@ sema_type_measure_type_name: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
 
 // The integer of constant `name` of module row `caller`: its staged value,
 // or its declared expression folded (an integer literal, `#run { … }`
-// holding one, other such constants, `+ - * /`). Chains stop at 32 links.
+// holding one, other such constants, `+ - * /`, and the selected target's
+// `#build.target.layout.pointer_bytes` or `pointer_bits`). Chains stop at
+// 32 links.
 sema_type_measure_constant: fn(graph: SemaRegistrationGraph, caller: Int, name: String, depth: Int) -> Int? {
     if caller < 0 || depth > 32 { return None }
     loop constant_index in 0..<graph.modules[caller].constants.len() {
@@ -2645,7 +2659,20 @@ sema_type_measure_fold: fn(graph: SemaRegistrationGraph, tables: ASTTables, call
                 .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Lt | .Gt | .Le | .Ge | .Compare | .And | .Or -> None
             }
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
+        // The selected target's pointer and `size_t` width, which target
+        // selection fixed before any module registered (E3302 refuses a
+        // target the layout table does not name): `core.mem.CSize` is the
+        // `Unsigned<CSIZE_BITS>` of the target, never of the compiling host.
+        .Field -> {
+            path: sema_fact_expr_path(graph.interner.names, tables, tables, expression) ?? return None
+            bytes: jet_target_layout_pointer_bytes(graph.target_machine.triple) ?? return None
+            if path == {
+                "#build.target.layout.pointer_bytes" -> Val(bytes)
+                "#build.target.layout.pointer_bits" -> Val(bytes * 8)
+                else -> None
+            }
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> None
     }
 }
 
@@ -3033,7 +3060,7 @@ sema_type_unscoped_nominal_row: fn(graph: SemaRegistrationGraph, name: String, c
         scan = sema_type_scan_unscoped_rows(graph, name, caller, SemaOwnerCount.Reached)
     }
     if scan.ambiguous { return None }
-    scan.found
+    scan.found.copy()
 }
 
 // sema_type_unscoped_nominal_row's scan, counting `count`'s rows.
@@ -3088,10 +3115,10 @@ sema_type_trait_value_meets: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
 
 sema_type_trait_identity: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, caller: Int, name: String) -> SymbolID? {
     if sema_type_graph_trait_symbol_at(^type_delta, graph, caller, name) == .Val(declared) {
-        return Val(declared.id)
+        return Val(declared.id.copy())
     }
     builtin: sema_type_builtin_trait_symbol(name) ?? return None
-    Val(builtin.id)
+    Val(builtin.id.copy())
 }
 
 // A generic bound may name a compiler-owned trait that no source module
@@ -3282,14 +3309,15 @@ sema_type_bound_satisfied_resolved: fn(type_delta: ^[InternerDelta], graph: Sema
 // Int.Named`), so without one the bound is unmet, not unknown. A runtime
 // handle type, an exact number literal's (`Decimal`, `Fraction`) among them,
 // has no row where its module is not imported and is judged the same way, and
-// so is a function type, which no impl can name. A builtin family bound keeps
-// its own rules, and any other type without a row stays unknown.
+// so are a function type and an anonymous union, which no impl can name. A
+// builtin family bound keeps its own rules, and any other type without a row
+// stays unknown.
 sema_type_bound_satisfied_builtin_target: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, actual_resolved: TypeID, bound_name: String, caller: Int) -> Bool? {
     builtin: if types_view(graph.interner, type_delta, actual_resolved) == {
-        .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 | .List(_) | .Map(_, _, _) | .FixedList(_, _) | .Option(_) | .Tuple(_) | .Fn(_, _, _, _, _, _) -> true
+        .Int | .Float | .Bool | .String | .Char | .IntN(_, _) | .Float32 | .List(_) | .Map(_, _, _) | .FixedList(_, _) | .Option(_) | .Tuple(_) | .Fn(_, _, _, _, _, _) | .Union(_) -> true
         .Never -> ir_runtime_handle_row("Never") != None
         .Named(name) -> ir_runtime_handle_row(name) != None
-        .Shared(_) | .Result(_, _) | .Apply(_, _) | .TraitObject(_) | .InlineRange(_, _, _) | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Shared(_) | .Result(_, _) | .Apply(_, _) | .TraitObject(_) | .InlineRange(_, _, _) | .Tagged(_, _) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
     if !builtin || sema_type_builtin_trait_symbol(bound_name) != None { return None }
     trait_symbol: sema_type_graph_trait_symbol_at(^type_delta, graph, caller, bound_name) ?? return None
@@ -3552,28 +3580,31 @@ sema_type_builtin_bound_satisfied_nominal: fn(type_delta: ^[InternerDelta], grap
         // An eligible type with no authored `Debug` has the derived one,
         // unless it is secret-bearing, one-pass, an unrendered opaque Core
         // runtime handle, or holds a blocked field.
-        if bound_name == "Debug" {
-            if !sema_call_reflection_secret_bearing(graph.interner, type_delta, nominal.ty) && !sema_call_reflection_one_pass(graph.interner, type_delta, nominal.ty) && !sema_type_nominal_opaque_unrendered(graph, nominal, "Debug") {
-                if sema_registration_module_index(graph, nominal.symbol.module_identity) == .Val(module_index) {
-                    if sema_type_metadata_auto_derives(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index].program.tables, item, graph.modules[module_index].declared_trait_impls).debug && !sema_comparability_rendering_blocked(^type_delta, graph, nominal.symbol.module_identity, item, "Debug") {
-                        return Val(true)
+        if bound_name == {
+            "Debug" -> {
+                if !sema_call_reflection_secret_bearing(graph.interner, type_delta, nominal.ty) && !sema_call_reflection_one_pass(graph.interner, type_delta, nominal.ty) && !sema_type_nominal_opaque_unrendered(graph, nominal, "Debug") {
+                    if sema_registration_module_index(graph, nominal.symbol.module_identity) == .Val(module_index) {
+                        if sema_type_metadata_auto_derives(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index].program.tables, item, graph.modules[module_index].declared_trait_impls).debug && !sema_comparability_rendering_blocked(^type_delta, graph, nominal.symbol.module_identity, item, "Debug") {
+                            return Val(true)
+                        }
                     }
                 }
             }
-        }
-        // An eligible type with no authored `Display` has the derived one,
-        // unless it is secret-bearing, one-pass, an unrendered opaque Core
-        // runtime handle, an `#Error` type, or holds a blocked field
-        // (sema_type_item_auto_display).
-        if bound_name == "Display" {
-            if !sema_call_reflection_secret_bearing(graph.interner, type_delta, nominal.ty) && !sema_call_reflection_one_pass(graph.interner, type_delta, nominal.ty) && !sema_type_nominal_opaque_unrendered(graph, nominal, "Display") {
-                if sema_registration_module_index(graph, nominal.symbol.module_identity) == .Val(module_index) {
-                    selected: sema_type_metadata_auto_derives(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index].program.tables, item, graph.modules[module_index].declared_trait_impls).display
-                    if sema_type_item_auto_display(^type_delta, graph, nominal.symbol.module_identity, item, selected) {
-                        return Val(true)
+            // An eligible type with no authored `Display` has the derived one,
+            // unless it is secret-bearing, one-pass, an unrendered opaque Core
+            // runtime handle, an `#Error` type, or holds a blocked field
+            // (sema_type_item_auto_display).
+            "Display" -> {
+                if !sema_call_reflection_secret_bearing(graph.interner, type_delta, nominal.ty) && !sema_call_reflection_one_pass(graph.interner, type_delta, nominal.ty) && !sema_type_nominal_opaque_unrendered(graph, nominal, "Display") {
+                    if sema_registration_module_index(graph, nominal.symbol.module_identity) == .Val(module_index) {
+                        selected: sema_type_metadata_auto_derives(graph.interner, ^type_delta, graph.interner.names, graph.modules[module_index].program.tables, item, graph.modules[module_index].declared_trait_impls).display
+                        if sema_type_item_auto_display(^type_delta, graph, nominal.symbol.module_identity, item, selected) {
+                            return Val(true)
+                        }
                     }
                 }
             }
+            else -> {}
         }
     }
     if unresolved_impl || !sema_registration_package_settled(graph, nominal.symbol.module_identity) {
@@ -3733,8 +3764,11 @@ sema_type_dyn_bound: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGra
         return None
     }
     handle: IR_RUNTIME_HANDLES[ir_runtime_handle_row(SEMA_CORE_DYN) ?? return None]
-    if bound_name == "Display" { return Val(handle.display) }
-    if bound_name == "Debug" { return Val(handle.debug) }
+    if bound_name == {
+        "Display" -> return Val(handle.display)
+        "Debug" -> return Val(handle.debug)
+        else -> {}
+    }
     if types_view(graph.interner, type_delta, actual_resolved) == .Named(name) { return sema_data_tree_implements(graph, name, bound_name) }
     None
 }

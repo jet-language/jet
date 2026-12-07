@@ -108,10 +108,10 @@ pkg_pascal_bind: fn(path: String, source: String, lib: String, cache: String) -[
     pkg_pascal_run([String]{archiver.copy(), "rcs", archive.copy(), object}, "ar")!
     digest: pkg_binder_identity_digest([String]{"jet-pascal-bind-v1", source, compiler.copy()})
     ^bound: [String]{}
-    loop routine in surface.plain { bound.push(routine.name) }
-    bound.push(surface.handle.ctor.name)
-    loop routine in surface.handle.methods { bound.push(routine.name) }
-    bound.push(surface.handle.close.name)
+    loop routine in surface.plain { bound.push(routine.name.copy()) }
+    bound.push(surface.handle.ctor.name.copy())
+    loop routine in surface.handle.methods { bound.push(routine.name.copy()) }
+    bound.push(surface.handle.close.name.copy())
     bound.sort()
     source_identity: files.canonicalize(path) !! path.copy()
     ^provenance: "schema=jet-pascal-bind-v1\nsource={source_identity}\nlibrary={lib}\nabi=cdecl\nint64=Jet.Int\ndouble=Jet.Float\nhandles=opaque-int64-generation\ncompiler={compiler}\nexports={bound.join(",")}\nsha256={digest}\n"
@@ -128,7 +128,7 @@ pkg_pascal_run: fn(argv: [String], tool: String) -[Exec, Time.Wait]> ForeignBind
     if output.success {
         return
     }
-    detail: if output.stderr.len() > 0 { output.stderr } else { output.stdout }
+    detail: if output.stderr.len() > 0 { output.stderr.copy() } else { output.stdout.copy() }
     return Err(ForeignBindError.ToolFailed{tool: tool.copy(), action: PKG_PASCAL_TOOL_ACTION, detail: pkg_pascal_launder(detail)})
 }
 
@@ -408,10 +408,13 @@ pkg_pascal_matching_close: fn(text: String, open: Int) -> Int {
     ^depth: 0
     loop index in open..<raw.len() {
         code: Int{raw[index]}
-        if code == 40 { depth += 1 }
-        if code == 41 {
-            depth -= 1
-            if depth == 0 { return index }
+        if code == {
+            40 -> depth += 1
+            41 -> {
+                depth -= 1
+                if depth == 0 { return index }
+            }
+            else -> {}
         }
     }
     -1
@@ -460,7 +463,7 @@ pkg_pascal_render_jet: fn(lib: String, surface: PascalSurface) -> String {
     out.push(pkg_pascal_raw_jet(abi, handle.close, "{handle.group}_close"))
     out.push("}}\n\n#Error\nPascalError: enum {{\n    InvalidHandle,\n    Foreign,\n    ResourceLimit,\n}}\n\n")
     out.push("{ty}: struct {{\n    value: Int,\n}}\n\n")
-    out.push("error: fn(code: Int) -> PascalError {{\n    if code == 1 {{ return PascalError.InvalidHandle }}\n    if code == 2 {{ return PascalError.ResourceLimit }}\n    return PascalError.Foreign\n}}\n\n")
+    out.push("error: fn(code: Int) -> PascalError {{\n    if code == {{\n        1 -> return PascalError.InvalidHandle\n        2 -> return PascalError.ResourceLimit\n        else -> {{}}\n    }}\n    return PascalError.Foreign\n}}\n\n")
     loop routine in surface.plain {
         out.push("{routine.name}: fn{pkg_pascal_params_jet(routine.params, 0)} -> {routine.result.jet()} {{\n    return abi.{routine.name}{pkg_pascal_call_args(routine.params, 0, None, ", ")}\n}}\n\n")
     }

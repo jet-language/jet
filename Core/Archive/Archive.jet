@@ -35,6 +35,13 @@ ArchiveError: enum {
     Limit,
 
     impl Display {
+        /// The caller-facing sentence.
+        ///
+        /// ```jet
+        /// error: ArchiveError.Checksum
+        /// shown: "{error}"
+        /// shown // => Archive integrity check failed.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .Malformed -> "Invalid archive data."
@@ -47,6 +54,11 @@ ArchiveError: enum {
     }
 
     impl Debug {
+        /// The error, in a log's terms.
+        ///
+        /// ```jet
+        /// ArchiveError.Checksum.debug() // => archive checksum mismatch
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .Malformed -> "archive malformed"
@@ -60,6 +72,11 @@ ArchiveError: enum {
 
     // The same bytes decode the same way, and a limit is a resource stop.
     impl Transient {
+        /// Always false.
+        ///
+        /// ```jet
+        /// ArchiveError.Limit.transient() // => false
+        /// ```
         transient: fn(self) -[]> Bool {
             if self == {
                 .Malformed | .Unsupported | .Checksum | .NotFound | .Limit -> false
@@ -83,9 +100,18 @@ priv C_MAX_ENTRIES: 4096
 priv C_MAX_JSON: 67108864
 
 /// ISO 3309 CRC-32, reflected polynomial `0xEDB88320`.
+///
+/// ```jet
+/// crc32("hello".bytes()) // => 907060870
+/// ```
 crc32: fn(data: [U8]) -> Int { zlib.crc32(data) }
 
 /// Adler-32 (RFC 1950). Empty input is 1.
+///
+/// ```jet
+/// adler32("hello".bytes()) // => 103547413
+/// adler32([U8]{}) // => 1
+/// ```
 adler32: fn(data: [U8]) -> Int { zlib.adler32(data) }
 
 // The ArchiveError of a failed zlib kernel status.
@@ -101,6 +127,13 @@ priv zlib_error: fn(status: Int) -> ArchiveError {
 /// RFC 1951 deflate (LZ77 with dynamic/fixed Huffman or stored fallback per
 /// block). Input above the 64 MiB codec budget is `ArchiveError.Unsupported`,
 /// never an empty buffer.
+///
+/// ```jet
+/// packed: deflate("hello hello hello".bytes()) !! panic("{err}")
+/// bytes: inflate(packed) !! panic("{err}")
+/// text: String.from_bytes(bytes) !! panic("{err}")
+/// text // => hello hello hello
+/// ```
 deflate: fn(data: [U8]) -> [U8] ArchiveError! {
     if data.len() > C_MAX_OUTPUT { return Err(ArchiveError.Unsupported) }
     ^out: [U8]{}
@@ -110,6 +143,14 @@ deflate: fn(data: [U8]) -> [U8] ArchiveError! {
 }
 
 /// RFC 1951 inflate. Stored, fixed Huffman, and dynamic Huffman.
+///
+/// ```jet
+/// packed: deflate("hello".bytes()) !! panic("{err}")
+/// bytes: inflate(packed) !! panic("{err}")
+/// text: String.from_bytes(bytes) !! panic("{err}")
+/// text // => hello
+/// inflate([U8]{255}) == .Err(_) // => true
+/// ```
 inflate: fn(data: [U8]) -> [U8] ArchiveError! {
     ^out: [U8]{}
     status: zlib.inflate_into(data, ^out)
@@ -119,6 +160,12 @@ inflate: fn(data: [U8]) -> [U8] ArchiveError! {
 
 /// Python `zlib.compress` / `zlib.decompress` compatible wrappers. Input above
 /// the 64 MiB codec budget is `ArchiveError.Unsupported`.
+///
+/// ```jet
+/// packed: compress("hello".bytes()) !! panic("{err}")
+/// packed[0] // => 120
+/// packed[1] // => 156
+/// ```
 compress: fn(data: [U8]) -> [U8] ArchiveError! {
     if data.len() > C_MAX_OUTPUT { return Err(ArchiveError.Unsupported) }
     payload: deflate(data)!
@@ -132,6 +179,14 @@ compress: fn(data: [U8]) -> [U8] ArchiveError! {
     Ok(out)
 }
 
+/// RFC 1950 zlib decompress, checking the Adler-32 trailer; a mismatch is `ArchiveError.Checksum`.
+///
+/// ```jet
+/// packed: compress("hello".bytes()) !! panic("{err}")
+/// bytes: decompress(packed) !! panic("{err}")
+/// text: String.from_bytes(bytes) !! panic("{err}")
+/// text // => hello
+/// ```
 decompress: fn(data: [U8]) -> [U8] ArchiveError! {
     ^out: [U8]{}
     status: zlib.decompress_into(data, ^out)
@@ -143,6 +198,13 @@ decompress: fn(data: [U8]) -> [U8] ArchiveError! {
 /// checked before every output byte across stored, fixed, and dynamic blocks.
 /// Zero, negative, or above-cap limits and output overruns return
 /// `ArchiveError.Limit`.
+///
+/// ```jet
+/// packed: compress("hello".bytes()) !! panic("{err}")
+/// bytes: decompress_bounded(packed, 5) !! panic("{err}")
+/// bytes.len() // => 5
+/// decompress_bounded(packed, 4) == .Err(.Limit) // => true
+/// ```
 decompress_bounded: fn(data: [U8], max_output_bytes: Int) -> [U8] ArchiveError! {
     if max_output_bytes < 1 || max_output_bytes > C_MAX_OUTPUT {
         return Err(ArchiveError.Limit)
@@ -153,12 +215,27 @@ decompress_bounded: fn(data: [U8], max_output_bytes: Int) -> [U8] ArchiveError! 
     Ok(out)
 }
 
+/// The data of the first entry of a ZIP archive; an archive with no entries is `ArchiveError.NotFound`.
+///
+/// ```jet
+/// zip: create("a.txt", "hi".bytes()) !! panic("{err}")
+/// bytes: zip_decompress(zip) !! panic("{err}")
+/// text: String.from_bytes(bytes) !! panic("{err}")
+/// text // => hi
+/// ```
 zip_decompress: fn(data: [U8]) -> [U8] ArchiveError! {
     files: zip_files(data)!
     if files.len() == 0 { return Err(ArchiveError.NotFound) }
     Ok(files[0].data.copy())
 }
 
+/// The entry names of a ZIP archive, as a JSON array of strings.
+///
+/// ```jet
+/// zip: create("a.txt", "hi".bytes()) !! panic("{err}")
+/// json: zip_names_json(zip) !! panic("{err}")
+/// json // => ["a.txt"]
+/// ```
 zip_names_json: fn(archive: [U8]) -> String ArchiveError! {
     names: zip_list(archive)!
     ^out: [U8]{U8{91}}
@@ -177,25 +254,65 @@ zip_names_json: fn(archive: [U8]) -> String ArchiveError! {
 }
 
 /// Return the names stored in a ZIP archive.
+///
+/// ```jet
+/// zip: create("a.txt", "hi".bytes()) !! panic("{err}")
+/// names: list(zip) !! panic("{err}")
+/// names.len() // => 1
+/// names[0] // => a.txt
+/// ```
 list: fn(archive: [U8]) -> [String] ArchiveError! { zip_list(archive)! }
 
 /// An empty buffer opens a writer: the result is the valid empty ZIP that
 /// `zip_write` extends and `zip_close` finishes. Any other buffer must already
 /// be a well-formed ZIP.
+///
+/// ```jet
+/// ^zip: zip_open([U8]{}) !! panic("{err}")
+/// zip = zip_write(zip, "a.txt", "hi".bytes()) !! panic("{err}")
+/// names: list(zip) !! panic("{err}")
+/// names.len() // => 1
+/// zip_open("not a zip".bytes()) == .Err(_) // => true
+/// ```
 zip_open: fn(archive: [U8]) -> [U8] ArchiveError! {
     if archive.len() == 0 { return zip_from_files([ZipFile]{})! }
     _: zip_files(archive)!
     Ok(archive)
 }
 
+/// The name of entry `index` of a ZIP archive; an index past the last entry is `ArchiveError.NotFound`.
+///
+/// ```jet
+/// zip: create("a.txt", "hi".bytes()) !! panic("{err}")
+/// name: zip_next(zip, 0) !! panic("{err}")
+/// name // => a.txt
+/// zip_next(zip, 1) == .Err(.NotFound) // => true
+/// ```
 zip_next: fn(reader: [U8], index: Int) -> String ArchiveError! {
     names: zip_list(reader)!
     if index < 0 || index >= names.len() { return Err(ArchiveError.NotFound) }
     Ok(names[index].copy())
 }
 
+/// The data of the entry named `name`, as `zip_extract`.
+///
+/// ```jet
+/// zip: create("a.txt", "hi".bytes()) !! panic("{err}")
+/// bytes: zip_read(zip, "a.txt") !! panic("{err}")
+/// text: String.from_bytes(bytes) !! panic("{err}")
+/// text // => hi
+/// ```
 zip_read: fn(reader: [U8], name: String) -> [U8] ArchiveError! { zip_extract(reader, name)! }
 
+/// The ZIP archive `writer` with an entry `name` holding `data` appended.
+///
+/// ```jet
+/// ^zip: zip_open([U8]{}) !! panic("{err}")
+/// zip = zip_write(zip, "a.txt", "hi".bytes()) !! panic("{err}")
+/// zip = zip_write(zip, "b.txt", "yo".bytes()) !! panic("{err}")
+/// json: zip_names_json(zip) !! panic("{err}")
+/// json // => ["a.txt","b.txt"]
+/// ```
 zip_write: fn(writer: [U8], name: String, data: [U8]) -> [U8] ArchiveError! {
     ^files: zip_parse_writer(writer)!
     if files.len() >= C_MAX_ENTRIES { return Err(ArchiveError.Unsupported) }
@@ -203,25 +320,56 @@ zip_write: fn(writer: [U8], name: String, data: [U8]) -> [U8] ArchiveError! {
     zip_from_files(files)!
 }
 
+/// The finished archive: `writer` itself once it checks as a well-formed ZIP.
+///
+/// ```jet
+/// ^zip: zip_open([U8]{}) !! panic("{err}")
+/// zip = zip_write(zip, "a.txt", "hi".bytes()) !! panic("{err}")
+/// done: zip_close(zip) !! panic("{err}")
+/// done.len() == zip.len() // => true
+/// ```
 zip_close: fn(writer: [U8]) -> [U8] ArchiveError! {
     if writer.len() > 0 { _: zip_files(writer)! }
     Ok(writer)
 }
 
+/// The data of the entry named `name`; a missing entry is `ArchiveError.NotFound`.
+///
+/// ```jet
+/// zip: create("a.txt", "hi".bytes()) !! panic("{err}")
+/// bytes: zip_extract(zip, "a.txt") !! panic("{err}")
+/// text: String.from_bytes(bytes) !! panic("{err}")
+/// text // => hi
+/// zip_extract(zip, "b.txt") == .Err(.NotFound) // => true
+/// ```
 zip_extract: fn(archive: [U8], name: String) -> [U8] ArchiveError! {
     files: zip_files(archive)!
     loop f in files {
-        if f.name == name { return Ok(f.data) }
+        if f.name == name { return Ok(f.data.copy()) }
     }
     Err(ArchiveError.NotFound)
 }
 
+/// The data of the entry named `name`, as `zip_extract`.
+///
+/// ```jet
+/// zip: create("a.txt", "hi".bytes()) !! panic("{err}")
+/// bytes: unzip(zip, "a.txt") !! panic("{err}")
+/// text: String.from_bytes(bytes) !! panic("{err}")
+/// text // => hi
+/// ```
 unzip: fn(archive: [U8], name: String) -> [U8] ArchiveError! { zip_extract(archive, name)! }
 
 /// Append one regular-file entry to an in-memory tar archive. A traversal,
 /// absolute, NUL- or backslash-bearing name is `ArchiveError.Malformed`; data
 /// or a result above the 64 MiB budget is `ArchiveError.Unsupported`. The
 /// input archive is never returned unchanged as a silent refusal.
+///
+/// ```jet
+/// tar: tar_add([U8]{}, "a.txt", "hi".bytes()) !! panic("{err}")
+/// tar.len() // => 2048
+/// tar_add([U8]{}, "../escape", "x".bytes()) == .Err(.Malformed) // => true
+/// ```
 tar_add: fn(archive: [U8], name: String, data: [U8]) -> [U8] ArchiveError! {
     if !archive_name_valid(name) { return Err(ArchiveError.Malformed) }
     if data.len() > C_MAX_OUTPUT { return Err(ArchiveError.Unsupported) }
@@ -248,6 +396,15 @@ tar_add: fn(archive: [U8], name: String, data: [U8]) -> [U8] ArchiveError! {
     Ok(out)
 }
 
+/// The data of the regular-file entry named `name` in an in-memory tar archive; a missing entry is `ArchiveError.NotFound`.
+///
+/// ```jet
+/// tar: tar_add([U8]{}, "a.txt", "hi".bytes()) !! panic("{err}")
+/// bytes: tar_get(tar, "a.txt") !! panic("{err}")
+/// text: String.from_bytes(bytes) !! panic("{err}")
+/// text // => hi
+/// tar_get(tar, "b.txt") == .Err(.NotFound) // => true
+/// ```
 tar_get: fn(archive: [U8], name: String) -> [U8] ArchiveError! {
     if archive.len() == 0 { return Err(ArchiveError.Malformed) }
     ^i: 0
@@ -286,18 +443,21 @@ tar_get: fn(archive: [U8], name: String) -> [U8] ArchiveError! {
             }
             i += pad
         }
-        if kind == 76 {
-            pending_name = tar_long_name(body)!
-            has_pending_name = true
-            skip
-        }
-        if kind == 120 {
-            pax_name: tar_pax_name(body)!
-            if pax_name != "" {
-                pending_name = pax_name
+        if kind == {
+            76 -> {
+                pending_name = tar_long_name(body)!
                 has_pending_name = true
+                skip
             }
-            skip
+            120 -> {
+                pax_name: tar_pax_name(body)!
+                if pax_name != "" {
+                    pending_name = pax_name
+                    has_pending_name = true
+                }
+                skip
+            }
+            else -> {}
         }
         if kind != 0 && kind != 48 { return Err(ArchiveError.Unsupported) }
         normal_name: tar_name(hdr)!
@@ -317,6 +477,14 @@ tar_get: fn(archive: [U8], name: String) -> [U8] ArchiveError! {
     Err(ArchiveError.NotFound)
 }
 
+/// The entry names of an in-memory tar archive, as a JSON array of strings.
+///
+/// ```jet
+/// tar: tar_add([U8]{}, "a.txt", "hi".bytes()) !! panic("{err}")
+/// both: tar_add(tar, "b.txt", "yo".bytes()) !! panic("{err}")
+/// json: tar_names_json(both) !! panic("{err}")
+/// json // => ["a.txt","b.txt"]
+/// ```
 tar_names_json: fn(archive: [U8]) -> String ArchiveError! {
     if archive.len() == 0 { return Err(ArchiveError.Malformed) }
     ^out: [U8]{U8{91}}
@@ -356,18 +524,21 @@ tar_names_json: fn(archive: [U8]) -> String ArchiveError! {
             }
             i += pad
         }
-        if kind == 76 {
-            pending_name = tar_long_name(body)!
-            has_pending_name = true
-            skip
-        }
-        if kind == 120 {
-            pax_name: tar_pax_name(body)!
-            if pax_name != "" {
-                pending_name = pax_name
+        if kind == {
+            76 -> {
+                pending_name = tar_long_name(body)!
                 has_pending_name = true
+                skip
             }
-            skip
+            120 -> {
+                pax_name: tar_pax_name(body)!
+                if pax_name != "" {
+                    pending_name = pax_name
+                    has_pending_name = true
+                }
+                skip
+            }
+            else -> {}
         }
         if kind != 0 && kind != 48 { return Err(ArchiveError.Unsupported) }
         normal_name: tar_name(hdr)!
@@ -499,30 +670,33 @@ priv zip_files: fn(archive: [U8]) -> [ZipFile] ArchiveError! {
     loop {
         if i + 4 > archive.len() { return Err(ArchiveError.Malformed) }
         sig: u32(archive, i)
-        if sig == 0x06054b50 {
-            if files.len() != 0 || i + 22 > archive.len() { return Err(ArchiveError.Malformed) }
-            if u16(archive, i + 4) != 0 || u16(archive, i + 6) != 0 || u16(archive, i + 8) != 0 || u16(archive, i + 10) != 0 || u32(archive, i + 12) != 0 || u32(archive, i + 16) != 0 {
-                return Err(ArchiveError.Malformed)
+        if sig == {
+            0x06054b50 -> {
+                if files.len() != 0 || i + 22 > archive.len() { return Err(ArchiveError.Malformed) }
+                if u16(archive, i + 4) != 0 || u16(archive, i + 6) != 0 || u16(archive, i + 8) != 0 || u16(archive, i + 10) != 0 || u32(archive, i + 12) != 0 || u32(archive, i + 16) != 0 {
+                    return Err(ArchiveError.Malformed)
+                }
+                comment_len: u16(archive, i + 20)
+                if i + 22 + comment_len != archive.len() { return Err(ArchiveError.Malformed) }
+                closed = true
+                break
             }
-            comment_len: u16(archive, i + 20)
-            if i + 22 + comment_len != archive.len() { return Err(ArchiveError.Malformed) }
-            closed = true
-            break
-        }
-        if sig == 0x02014b50 {
-            if files.len() == 0 || !zip_central_valid(
-                archive,
-                i,
-                files,
-                offsets,
-                flags_list,
-                methods,
-                crcs,
-                compressed_sizes,
-                uncompressed_sizes,
-            ) { return Err(ArchiveError.Malformed) }
-            closed = true
-            break
+            0x02014b50 -> {
+                if files.len() == 0 || !zip_central_valid(
+                    archive,
+                    i,
+                    files,
+                    offsets,
+                    flags_list,
+                    methods,
+                    crcs,
+                    compressed_sizes,
+                    uncompressed_sizes,
+                ) { return Err(ArchiveError.Malformed) }
+                closed = true
+                break
+            }
+            else -> {}
         }
         if sig != 0x04034b50 { return Err(ArchiveError.Malformed) }
         if files.len() >= C_MAX_ENTRIES { return Err(ArchiveError.Unsupported) }
@@ -574,7 +748,7 @@ priv zip_files: fn(archive: [U8]) -> [ZipFile] ArchiveError! {
 priv zip_list: fn(archive: [U8]) -> [String] ArchiveError! {
     ^names: [String]{}
     files: zip_files(archive)!
-    loop f in files { names.push(f.name) }
+    loop f in files { names.push(f.name.copy()) }
     Ok(names)
 }
 
@@ -913,6 +1087,13 @@ priv u8_int: fn(b: U8) -> Int { Int{b} }
 
 /// Create a one-entry ZIP archive. An unsafe name is `ArchiveError.Malformed`;
 /// data above the 64 MiB budget is `ArchiveError.Unsupported`.
+///
+/// ```jet
+/// zip: create("a.txt", "hi".bytes()) !! panic("{err}")
+/// names: list(zip) !! panic("{err}")
+/// names[0] // => a.txt
+/// create("/abs", "x".bytes()) == .Err(.Malformed) // => true
+/// ```
 create: fn(name: String, data: [U8]) -> [U8] ArchiveError! {
     zip_from_files([ZipFile]{ZipFile{name: name.copy(), data: data.copy()}})!
 }
@@ -1078,40 +1259,43 @@ TarReader: struct<R: Reader> {
             raw_size: tar_stream_parse_size(hdr, 124, 12)!
             mode: tar_stream_parse_octal(hdr, 100, 8)!
             pad: (512 - (raw_size % 512)) % 512
-            if typeflag == 120 || typeflag == 103 {
-                if raw_size > C_TAR_META_MAX {
-                    return Err(tar_io_unsupported("tar PAX extended header exceeds limit"))
+            if typeflag == {
+                120 | 103 -> {
+                    if raw_size > C_TAR_META_MAX {
+                        return Err(tar_io_unsupported("tar PAX extended header exceeds limit"))
+                    }
+                    body: self.read_exact(raw_size)!
+                    if pad > 0 { self.skip_exact(pad)! }
+                    parsed: tar_stream_parse_pax(body)!
+                    if typeflag == 103 {
+                        if parsed.path != None { self.global_path = parsed.path.copy() }
+                        if parsed.linkpath != None { self.global_linkpath = parsed.linkpath.copy() }
+                        if parsed.size != None { self.global_size = parsed.size.copy() }
+                    } else {
+                        if parsed.path != None { pending_path = parsed.path.copy() }
+                        if parsed.linkpath != None { pending_linkpath = parsed.linkpath.copy() }
+                        if parsed.size != None { pending_size = parsed.size.copy() }
+                        if parsed.sparse_size != None { pending_sparse_size = parsed.sparse_size.copy() }
+                        has_pending = true
+                    }
+                    skip
                 }
-                body: self.read_exact(raw_size)!
-                if pad > 0 { self.skip_exact(pad)! }
-                parsed: tar_stream_parse_pax(body)!
-                if typeflag == 103 {
-                    if parsed.path != None { self.global_path = parsed.path }
-                    if parsed.linkpath != None { self.global_linkpath = parsed.linkpath }
-                    if parsed.size != None { self.global_size = parsed.size }
-                } else {
-                    if parsed.path != None { pending_path = parsed.path }
-                    if parsed.linkpath != None { pending_linkpath = parsed.linkpath }
-                    if parsed.size != None { pending_size = parsed.size }
-                    if parsed.sparse_size != None { pending_sparse_size = parsed.sparse_size }
+                76 | 75 -> {
+                    if raw_size > C_TAR_META_MAX {
+                        return Err(tar_io_unsupported("tar GNU long header exceeds limit"))
+                    }
+                    body: self.read_exact(raw_size)!
+                    if pad > 0 { self.skip_exact(pad)! }
+                    text: tar_stream_gnu_long(body)!
+                    if typeflag == 76 {
+                        pending_path = Val(text)
+                    } else {
+                        pending_linkpath = Val(text)
+                    }
                     has_pending = true
+                    skip
                 }
-                skip
-            }
-            if typeflag == 76 || typeflag == 75 {
-                if raw_size > C_TAR_META_MAX {
-                    return Err(tar_io_unsupported("tar GNU long header exceeds limit"))
-                }
-                body: self.read_exact(raw_size)!
-                if pad > 0 { self.skip_exact(pad)! }
-                text: tar_stream_gnu_long(body)!
-                if typeflag == 76 {
-                    pending_path = Val(text)
-                } else {
-                    pending_linkpath = Val(text)
-                }
-                has_pending = true
-                skip
+                else -> {}
             }
             base_name: tar_stream_ustar_name(hdr)!
             name: if pending_path == .Val(p) {

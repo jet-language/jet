@@ -61,7 +61,7 @@ use {
 
 add_node: fn(g: ^GraphBuilder, id: String, descriptor_id: String, title: String, span: Span, x: Int, y: Int, badges: [String], affordances: [String]) {
     descriptor: descriptor_for_id(descriptor_id)
-    g.nodes.push(NodeRec{id: id.copy(), kind: descriptor.kind, archetype: descriptor.archetype, title: title.copy(), span: span, x: x, y: y, badges: badges.copy(), affordances: affordances.copy(), meta_json: None})
+    g.nodes.push(NodeRec{id: id.copy(), kind: descriptor.kind.copy(), archetype: descriptor.archetype.copy(), title: title.copy(), span: span, x: x, y: y, badges: badges.copy(), affordances: affordances.copy(), meta_json: None})
 }
 
 node_span_of: fn(g: GraphBuilder, node_id: String) -> Span {
@@ -132,7 +132,7 @@ add_region: fn(g: ^GraphBuilder, ordinal: Int, kind: String, title: String, span
 
 add_authority_region: fn(g: ^GraphBuilder, ordinal: Int, title: String, required_effects: [String], granted_effects: [String], denied_effects: [String], binding: String?, span: Span) {
     authority: if binding == .Val(name) { "Authority handle `{name}`" } else { "lexical #FX authority" }
-    g.regions.push("{{\"region_id\":{json_str("{g.graph_id}:region:{ordinal}:authority")},\"kind\":\"authority\",\"title\":{json_str(title)},\"required_effects\":{json_strs(required_effects)},\"granted_effects\":{json_strs(granted_effects)},\"denied_effects\":{json_strs(denied_effects)},\"authority\":{json_str(authority)},\"source_span\":{span_json(span)}}}")
+    g.regions.push("{{\"region_id\":{json_str("{g.graph_id}:region:{ordinal}:authority")},\"kind\":\"authority\",\"title\":{json_str(title)},\"required_effects\":[{json_strs(required_effects)}],\"granted_effects\":[{json_strs(granted_effects)}],\"denied_effects\":[{json_strs(denied_effects)}],\"authority\":{json_str(authority)},\"source_span\":{span_json(span)}}}")
 }
 
 meta_attr_json: fn(ast_names: NameTable, tables: ASTTables, meta: MetaAttr?) -> String? {
@@ -302,11 +302,11 @@ execution_block: fn(g: ^GraphBuilder, src: String, stmts: [StmtNode]) -> Executi
                 loop previous in exits {
                     add_control_wire_once(^g, previous.pin, entry.pin, previous.span, entry.span)
                 }
-                exits = current.exits
+                exits = current.exits.copy()
                 reachable = exits.len() > 0
             }
             current.exits.len() > 0 -> {
-                exits = current.exits
+                exits = current.exits.copy()
                 reachable = true
             }
         }
@@ -337,7 +337,7 @@ execution_arms: fn(g: ^GraphBuilder, src: String, stmt: StmtNode, arm_bodies: [[
             append_branch_path(^g, src, else_output, body, node.span, ^exits)
         }
         else_output == .Val(output) -> {
-            exits.push(ExecutionEndpoint{pin: output, span: node.span})
+            exits.push(ExecutionEndpoint{pin: output, span: node.span.copy()})
         }
     }
     ExecutionFlow{entry: exec_input(node), exits: exits}
@@ -356,7 +356,7 @@ execution_loop: fn(g: ^GraphBuilder, src: String, stmt: StmtNode, body: [StmtNod
     }
     ^exits: [ExecutionEndpoint]{}
     if exec_output(g, node.id, "done") == .Val(pin) {
-        exits.push(ExecutionEndpoint{pin: pin, span: node.span})
+        exits.push(ExecutionEndpoint{pin: pin, span: node.span.copy()})
     }
     ExecutionFlow{entry: exec_input(node), exits: exits}
 }
@@ -366,13 +366,13 @@ execution_stmt: fn(g: ^GraphBuilder, src: String, stmt: StmtNode) -> ExecutionFl
         .Switch -> {
             arms: ast_view_owned(ast_stmt_switch(g.tables, stmt).arms)
             else_body: ast_list_owned(ast_stmt_switch(g.tables, stmt).else_body)
-            bodies: [loop arm in arms { arm.body }]
+            bodies: [loop arm in arms { arm.body.copy() }]
             execution_arms(^g, src, stmt, bodies, else_body)
         }
         .ComptimeSwitch -> {
             arms: ast_view_owned(ast_stmt_comptime_switch(g.tables, stmt).arms)
             else_body: ast_list_owned(ast_stmt_comptime_switch(g.tables, stmt).else_body)
-            bodies: [loop arm in arms { arm.body }]
+            bodies: [loop arm in arms { arm.body.copy() }]
             execution_arms(^g, src, stmt, bodies, else_body)
         }
         .ComptimeIf -> {
@@ -465,11 +465,11 @@ execution_stmt: fn(g: ^GraphBuilder, src: String, stmt: StmtNode) -> ExecutionFl
             body: ast_view_owned(ast_stmt_scope_member(g.tables, stmt).body)
             execution_block(^g, src, body)
         }
-        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> {
+        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Emit | .DeferClose -> {
             node: direct_execution_node(g, stmt) ?? return empty_flow()
             ^exits: [ExecutionEndpoint]{}
             if !stmt_is_terminal(g.tables, stmt) && exec_output(g, node.id, "then") == .Val(pin) {
-                exits.push(ExecutionEndpoint{pin: pin, span: node.span})
+                exits.push(ExecutionEndpoint{pin: pin, span: node.span.copy()})
             }
             ExecutionFlow{entry: exec_input(node), exits: exits}
         }
@@ -479,7 +479,7 @@ execution_stmt: fn(g: ^GraphBuilder, src: String, stmt: StmtNode) -> ExecutionFl
 stmt_is_terminal: fn(tables: ASTTables, stmt: StmtNode) -> Bool {
     if ast_stmt_kind(tables, stmt) == {
         .Return | .Break | .BreakValue | .BreakLabel | .BreakLabelValue | .Continue | .ContinueLabel -> true
-        .Expr | .Val | .Assign | .While | .For | .Switch | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> false
+        .Expr | .Val | .Assign | .While | .For | .Switch | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
     }
 }
 
@@ -523,7 +523,7 @@ stmt_execution_anchor: fn(tables: ASTTables, stmt: StmtNode) -> Span {
             expr: expr_view.expr
             expr_execution_anchor(tables, expr)
         }
-        .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> jfmt_stmt_span(tables, tables, stmt)
+        .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> jfmt_stmt_span(tables, tables, stmt)
     }
 }
 
@@ -657,8 +657,10 @@ graph_to_json: fn(g: GraphBuilder, f: Func, src: String, visibility: String) -> 
     loop node in g.nodes {
         if node.kind == "return" { exit_nodes.push(json_str(node.id)) }
     }
-    event_views: callback_event_view_json(g.ast_names, g.graph_id, f) ?? ""
-    "{{\"graph_id\":{json_str(g.graph_id)},\"title\":{json_str(ast_name_text(g.ast_names, f.name))},\"function\":{function_metadata_json(g.ast_names, g.tables, src, f, visibility)},\"event_views\":[{event_views}],\"entry_node\":{json_str("{g.graph_id}:entry")},\"exit_nodes\":[{exit_nodes.join(",")}],\"nodes\":[{nodes.join(",")}],\"pins\":[{pins.join(",")}],\"wires\":[{wires.join(",")}],\"regions\":[{g.regions.join(",")}],\"inline_exprs\":[{inline.join(",")}],\"rails\":{rails_json(g)},\"layout_hints\":{{\"algorithm\":\"source-order-v1\",\"direction\":\"data-left-to-right/control-top-to-bottom\"}}}}"
+    ^event_views: [String]{}
+    if callback_event_view_json(g.ast_names, g.graph_id, f) == .Val(callback) { event_views.push(callback) }
+    append_subscription_views(g, ^event_views)
+    "{{\"graph_id\":{json_str(g.graph_id)},\"title\":{json_str(ast_name_text(g.ast_names, f.name))},\"function\":{function_metadata_json(g.ast_names, g.tables, src, f, visibility)},\"event_views\":[{event_views.join(",")}],\"entry_node\":{json_str("{g.graph_id}:entry")},\"exit_nodes\":[{exit_nodes.join(",")}],\"nodes\":[{nodes.join(",")}],\"pins\":[{pins.join(",")}],\"wires\":[{wires.join(",")}],\"regions\":[{g.regions.join(",")}],\"inline_exprs\":[{inline.join(",")}],\"rails\":{rails_json(g)},\"layout_hints\":{{\"algorithm\":\"source-order-v1\",\"direction\":\"data-left-to-right/control-top-to-bottom\"}}}}"
 }
 
 func_return_name: fn(f: Func) -> String {
@@ -743,40 +745,83 @@ callback_event_name: fn(name: String) -> String? {
     Val(name.remove_prefix("on_"))
 }
 
+// The rails of a graph, each the list of nodes, pins, wires, inlines and
+// regions that carry it, with their source spans. A rail reads what the
+// graph already holds and adds no meaning of its own: control and data are
+// the wires, failure the fallible marks and fallbacks, task the task forms
+// and task regions (a blocking wait flagged), event the core.event calls,
+// effect the effectful calls and authority regions, unsafe the unsafe
+// blocks and expressions, and debug the anchors a debug session overlays.
 rails_json: fn(g: GraphBuilder) -> String {
-    ^kinds: [String]{"control"}
-    if g.wires.len() > 0 || g.pins.len() > 0 { kinds.push("data") }
-    ^fallible: false
+    ^control: [String]{}
+    ^data: [String]{}
+    ^failure: [String]{}
+    ^task: [String]{}
+    ^event: [String]{}
+    ^effect: [String]{}
+    ^unsafe_rail: [String]{}
+    ^debug_rail: [String]{}
     loop wire in g.wires {
-        if wire.kind == "fallible" { fallible = true }
-    }
-    loop pin in g.pins {
-        if pin.fallible { fallible = true }
-    }
-    if fallible { kinds.push("fallible") }
-    ^async_rail: false
-    ^effect_rail: false
-    ^proof_rail: false
-    loop region in g.regions {
-        if region.contains("\"kind\":\"#Task(.Group)\"") { async_rail = true }
-        if region.contains("\"kind\":\"authority\"") { effect_rail = true }
-        if region.contains("\"kind\":\"unsafe\"") || region.contains("\"kind\":\"comptime\"") {
-            proof_rail = true
+        segment: rail_segment("wire", wire.id, optional_span_json(wire.span), false)
+        if wire.kind == {
+            "control" -> control.push(segment)
+            "fallible" -> failure.push(segment)
+            else -> data.push(segment)
         }
     }
     loop node in g.nodes {
-        if node.title == ".task" || node.title == "spawn" || node.title.ends_with(".spawn") {
-            async_rail = true
-        }
-        loop badge in node.badges {
-            if badge == "effects" { effect_rail = true }
+        span: span_json(node.span)
+        blocking: if node.meta_json == .Val(meta) { meta.contains("\"blocking_wait\":true") } else { false }
+        if node.archetype == "entry" || node.archetype == "control" { control.push(rail_segment("node", node.id, span, false)) }
+        if node.kind == "fallible" { failure.push(rail_segment("node", node.id, span, false)) }
+        if node.badges.contains("task") { task.push(rail_segment("node", node.id, span, blocking)) }
+        if node.badges.contains("event") { event.push(rail_segment("node", node.id, span, false)) }
+        if node.badges.contains("effects") { effect.push(rail_segment("node", node.id, span, false)) }
+        if node.title == "unsafe expr" { unsafe_rail.push(rail_segment("node", node.id, span, false)) }
+        if node.kind == "event_emit" || node.kind == "hook_run" || node.archetype == "entry" { debug_rail.push(rail_segment("node", node.id, span, blocking)) }
+    }
+    loop pin in g.pins {
+        if pin.fallible { failure.push(rail_segment("pin", pin.id, span_json(pin.span), false)) }
+    }
+    loop inline in g.inline_exprs {
+        if inline.role == "fallback" { failure.push(rail_segment("inline", inline.id, span_json(inline.span), false)) }
+    }
+    loop region in g.regions {
+        segment: region_rail_segment(region)
+        if {
+            region.contains("\"kind\":\"#Task(.Group)\"") || region.contains("\"kind\":\"deadline\"") -> task.push(segment)
+            region.contains("\"kind\":\"authority\"") || region.contains("\"kind\":\"impure\"") -> effect.push(segment)
+            region.contains("\"kind\":\"unsafe\"") -> unsafe_rail.push(segment)
+            else -> {}
         }
     }
-    if async_rail { kinds.push("async") }
-    if effect_rail { kinds.push("effect") }
-    if proof_rail { kinds.push("proof") }
+    ^kinds: [String]{"control"}
+    if data.len() > 0 || g.pins.len() > 0 { kinds.push("data") }
+    if failure.len() > 0 { kinds.push("failure") }
+    if task.len() > 0 { kinds.push("task") }
+    if event.len() > 0 { kinds.push("event") }
+    if effect.len() > 0 { kinds.push("effect") }
+    if unsafe_rail.len() > 0 { kinds.push("unsafe") }
     kinds.push("debug")
-    "{{\"kinds\":[{json_strs(kinds)}],\"debug_overlay\":\"idle\",\"source\":\"front-end facts\"}}"
+    "{{\"kinds\":[{json_strs(kinds)}],\"segments\":{{\"control\":[{control.join(",")}],\"data\":[{data.join(",")}],\"failure\":[{failure.join(",")}],\"task\":[{task.join(",")}],\"event\":[{event.join(",")}],\"effect\":[{effect.join(",")}],\"unsafe\":[{unsafe_rail.join(",")}],\"debug\":[{debug_rail.join(",")}]}},\"debug_overlay\":\"idle\",\"debug_slots\":[\"delivered\",\"queued\",\"dropped\"],\"semantics\":\"none\",\"source\":\"front-end facts\"}}"
+}
+
+rail_segment: fn(element: String, id: String, span: String, blocking: Bool) -> String {
+    "{{\"element\":{json_str(element)},\"id\":{json_str(id)},\"source_span\":{span},\"blocking\":{json_bool(blocking)}}}"
+}
+
+// A region's rail segment, read back from its JSON: its id and its span.
+region_rail_segment: fn(region: String) -> String {
+    ^id: ""
+    if region.index_of("\"region_id\":") == .Val(at) {
+        if parse_json_string(region.slice(at + 12, region.len())) == .Val(text) { id = "{text.value}" }
+    }
+    ^span: "null"
+    if region.index_of("\"source_span\":") == .Val(at) {
+        rest: region.slice(at + 14, region.len())
+        if rest.index_of("}}") == .Val(close) { span = rest.slice(0, close + 1).copy() }
+    }
+    rail_segment("region", id, span, false)
 }
 
 optional_json_str: fn(value: String?) -> String {

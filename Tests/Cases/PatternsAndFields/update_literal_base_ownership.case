@@ -1,0 +1,43 @@
+# An update literal's `...base` is an owning position: the fields it leaves
+# out move out of the base. A temporary base, a base whose last use is the
+# literal and `...base.move()` hand a never-copied field into the new value,
+# which closes it exactly once on every tier; a base still in use is copied
+# only where `...base.copy()` is written. A later use of an unmarked base is
+# refused with the `.copy()` edit, a read parameter can't be taken, and a type
+# with its own Close keeps its fields.
+fixture: UpdateLiteralBaseOwnership.fixture
+env: NO_COLOR=1
+step check: jet check moved.jet
+exit: 0
+step o0: jet run -O0 moved.jet
+exit: 0
+stdout: = "b 1\nclosed 1\nc 2\nclosed 2\nd 3\nclosed 3\nexample.com:80 example.com:443\n"
+step o1: jet run -O1 moved.jet
+exit: 0
+stdout: = "b 1\nclosed 1\nc 2\nclosed 2\nd 3\nclosed 3\nexample.com:80 example.com:443\n"
+step o2: jet run -O2 moved.jet
+exit: 0
+stdout: = "b 1\nclosed 1\nc 2\nclosed 2\nd 3\nclosed 3\nexample.com:80 example.com:443\n"
+step refused: jet check refused.jet
+exit: 1
+stderr: ~ "Error: Jet.MoveWithoutMarker" # `base` is read after the literal took it (E0209)
+stderr: ~ "refused.jet:13:33" # at the unmarked `...base`
+stderr: ~ "`base` is used again later, so the update literal would keep a copy of it"
+stderr: ~ "base.copy()" # the edit writes the copy
+stderr: ~ "Error: Jet.ReadOnlyValueNotOwned" # a read parameter is still the caller's (E0120)
+stderr: ~ "refused.jet:9:61" # at `...config`
+stderr: count "Jet.MissingMoveMarker" = 0 # no field is refused as a copy
+step refused_o0: jet run -O0 refused.jet
+exit: == refused
+stdout: = ""
+step refused_o1: jet run -O1 refused.jet
+exit: == refused
+stdout: = ""
+step refused_o2: jet run -O2 refused.jet
+exit: == refused
+stdout: = ""
+step closer: jet check closer.jet
+exit: 1
+stderr: ~ "Error: Jet.PersistentPartMoved" # a Close owner keeps every field (E0222)
+stderr: ~ "closer.jet:14:31" # at the `...`
+stderr: ~ "an update literal cannot take fields out of a `Conn` base"

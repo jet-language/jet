@@ -4,6 +4,7 @@
 // readiness measurement. Logs and lifecycle JSON present the state files.
 use {
     files: core.files
+    process: core.process
     sys: core.sys
     time: core.time
 }
@@ -94,10 +95,18 @@ services_up_ordered: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, 
 
 // Start selected enabled services in one dependency-first lifecycle. The
 // hook is the only caller-owned step; startup, readiness, and rollback stay
-// here for every entry point.
+// here for every entry point. INT or TERM during a foreground start ends it:
+// the readiness wait stops at once, and the rollback stops every process
+// tree this call started before the error returns.
 services_up_ordered_with: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, plans: [DevServicePlan], selected: [Int], timeout: Duration, before_start: fn(DevServicePlan) ServicesError!) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> [Int] ServicesError! {
     order: services_dependency_order(plans)!
     chosen: services_selected_dependency_order(plans, order, selected)!
+    // Declared before the rollback, so it closes after it: a second signal
+    // during the rollback cannot cut it short.
+    interrupt: services_take_interrupts(host)
+    #Defer {
+        if interrupt == .Val(taken) { taken.close() }
+    }
     ^started: [Int]{}
     ^in_flight: Int?{None}
     ^committed: false
@@ -119,19 +128,20 @@ services_up_ordered_with: fn(host: ServiceHost, project_dir: String, env: ^Shell
     }
     loop index in order {
         if !chosen.contains(index) { skip }
+        if services_interrupt_pending(interrupt) { return Err(services_interrupted(plans[index].name)) }
         plan: plans[index]
         was_running: services_health_one(project_dir, ^env, plan).is_running()
         if before_start(plan) == .Err(error) {
             cleanup: services_down_shielded(host, project_dir, plans, started)
             committed = true
-            return Err(services_with_cleanup(error, cleanup))
+            return Err(services_error_after_cleanup(error, cleanup))
         }
         if !was_running { in_flight = Val(index) }
         if services_up_one(host, project_dir, ^env, plan) == .Err(error) {
             in_flight = None
             cleanup: services_down_shielded(host, project_dir, plans, started)
             committed = true
-            return Err(services_with_cleanup(error, cleanup))
+            return Err(services_error_after_cleanup(error, cleanup))
         }
         // A detached supervisor's `services_up_one` returns only after its
         // service ended and `services_finish_supervisor` recorded the outcome;
@@ -142,9 +152,20 @@ services_up_ordered_with: fn(host: ServiceHost, project_dir: String, env: ^Shell
         }
         // A restart policy does not weaken readiness: the supervisor owns
         // retries, but dependents still wait for the same healthy state.
-        if !services_wait_healthy(project_dir, ^env, plan, timeout) {
+        readiness: services_wait_ready(project_dir, ^env, plan, timeout, SERVICES_MAX_READY_POLLS, interrupt)
+        // The rollback stops the in-flight service with everything before it.
+        if readiness == ServiceReadiness.Interrupted { return Err(services_interrupted(plan.name)) }
+        if readiness != ServiceReadiness.Ready {
             supervisor_error: services_supervisor_failure(project_dir, plan)
-            current_error: if supervisor_error == .Val(text) { "service `{plan.name}` {text}" } else { "service `{plan.name}` did not become healthy" }
+            dir: services_service_dir(project_dir, plan.name)
+            // A detached supervisor's start failure crosses back through
+            // its lifecycle record, which keeps any reservation conflict.
+            recorded: services_read_lifecycle(dir) !! None
+            conflict: if recorded.move() == .Val(record) { record.conflict } else { None }
+            current_error: ServicesError{
+                message: if supervisor_error == .Val(text) { "service `{plan.name}` {text}" } else { "service `{plan.name}` did not become healthy" },
+                conflict: conflict,
+            }
             ^cleanup_indexes: started.copy()
             // An exhausted supervisor already removed its PID and wrote
             // durable evidence; only a still-running failed service is cleaned.
@@ -157,7 +178,6 @@ services_up_ordered_with: fn(host: ServiceHost, project_dir: String, env: ^Shell
             committed = true
             cleanup_failed: cleanup != None
             if !was_running && !cleanup_failed {
-                dir: services_service_dir(project_dir, plan.name)
                 if services_read_lifecycle(dir) == .Ok(found) {
                     if found == .Val(facts) {
                         ^lifecycle: facts
@@ -165,10 +185,7 @@ services_up_ordered_with: fn(host: ServiceHost, project_dir: String, env: ^Shell
                     }
                 }
             }
-            if cleanup == .Val(failure) {
-                return Err(ServicesError.new("{current_error}; cleanup failed: {failure.message}"))
-            }
-            return Err(ServicesError.new(current_error))
+            return Err(services_error_after_cleanup(current_error, cleanup))
         }
         services_mark_lifecycle_ready(project_dir, plan)!
         in_flight = None
@@ -178,10 +195,24 @@ services_up_ordered_with: fn(host: ServiceHost, project_dir: String, env: ^Shell
     Ok(started)
 }
 
+// INT and TERM as values for a foreground platform start. The detached
+// supervisor and the in-process host keep the signals' own effect, as does a
+// host that cannot take them.
+services_take_interrupts: fn(host: ServiceHost) -[Env, Exec]> process.SignalSubscription? {
+    if host != ServiceHost.Platform || sys.get(SERVICES_SUPERVISOR_ENV) != None { return None }
+    taken: process.signals([process.ProcessSignal]{.Int, .Term}) !! return None
+    Val(taken)
+}
+
+// The rollback that follows stops what the interrupted start launched.
+services_interrupted: fn(name: String) -> ServicesError {
+    ServicesError.new("interrupted while service `{name}` was starting")
+}
+
 // `error`, with the cleanup failure appended when the rollback also failed.
-services_with_cleanup: fn(error: ServicesError, cleanup: ServicesError?) -> ServicesError {
+services_error_after_cleanup: fn(error: ServicesError, cleanup: ServicesError?) -> ServicesError {
     if cleanup == .Val(failure) {
-        return ServicesError.new("{error.message}; cleanup failed: {failure.message}")
+        return ServicesError{message: "{error.message}; cleanup failed: {failure.message}", conflict: error.conflict.copy()} // copy: `error` is borrowed
     }
     error.copy()
 }
@@ -328,10 +359,10 @@ services_watch_once_ordered_with: fn(host: ServiceHost, project_dir: String, env
 // port liveness are not readiness evidence. Exactly `trials` samples, in
 // nanoseconds.
 services_measure_readiness: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, plan: DevServicePlan, trials: Int) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> [Int] ServicesError! {
-    services_measure_readiness_with_timeout(host, project_dir, ^env, plan, trials, time.duration_seconds(10))!
+    services_measure_readiness_within(host, project_dir, ^env, plan, trials, time.duration_seconds(10))!
 }
 
-services_measure_readiness_with_timeout: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, plan: DevServicePlan, trials: Int, timeout: Duration) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> [Int] ServicesError! {
+services_measure_readiness_within: fn(host: ServiceHost, project_dir: String, env: ^ShellEnv, plan: DevServicePlan, trials: Int, timeout: Duration) -[FS, Env, Exec, Net, Rand, Time, Time.Wait]> [Int] ServicesError! {
     resolved: services_resolve(project_dir, plan)!
     if resolved.ready == None && resolved.ready_probe == None {
         return Err(ServicesError.new("ServiceProbe `{plan.name}` has no declared `ready:` event; process and port liveness are not readiness evidence"))
@@ -354,15 +385,20 @@ services_measure_readiness_with_timeout: fn(host: ServiceHost, project_dir: Stri
     Ok(samples)
 }
 
-// The captured stdout, stderr, and supervisor error of `name`, labeled.
+// The captured stdout and stderr of `name` and its supervisor log in the
+// core.log text layout, labeled.
 services_logs: fn(project_dir: String, name: String) -[FS]> String {
     if services_validate_service_name(name) == .Err(_) { return "" }
     dir: services_service_dir(project_dir, name)
     labels: [String]{"stdout", "stderr", "supervisor"}
-    paths: [String]{services_stdout_path(dir), services_stderr_path(dir), services_supervisor_error_path(dir)}
+    sections: [String]{
+        services_read_text_bounded(services_stdout_path(dir), 1048576) !! "",
+        services_read_text_bounded(services_stderr_path(dir), 1048576) !! "",
+        services_supervisor_log_text(dir),
+    }
     ^out: ""
     loop index in 0..<labels.len() {
-        text: services_read_text_bounded(paths[index], 1048576) !! ""
+        text: sections[index]
         if text == "" { skip }
         out = "{out}── {labels[index]} ──\n{text}"
         if !text.ends_with("\n") { out = "{out}\n" }

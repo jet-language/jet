@@ -309,7 +309,7 @@ Keymap: struct {
         value: sym & 4294967295
         if self.sym_names.get(value) == .Val(name) { return name }
         if value >= 16777472 && value <= 17891327 { return "U{hex(value - 16777216, 4)}" }
-        "0x{hex(value, 8).lower()}"
+        "0x{hex(value, 8).to_lower()}"
     }
 
     /// The active layout's name (name[GroupN]), else "Group N".
@@ -327,7 +327,7 @@ Keymap: struct {
         real: real_mod_index(name)
         if real >= 0 { return (self.mods >> real) & 1 == 1 }
         loop v in 0..<self.vmod_names.len() {
-            if self.vmod_names[v].lower() == name.lower() {
+            if self.vmod_names[v].to_lower() == name.to_lower() {
                 return self.vmod_masks[v] != 0 && self.mods & self.vmod_masks[v] != 0
             }
         }
@@ -420,9 +420,9 @@ priv internal: module {
                 first: if wb.len() > 0 { Int{wb[0]} } else { 0 }
                 value: if first >= 48 && first <= 57 { number_value(wb) } else { Int{-1} }
                 if value >= 0 {
-                    out.push(Token{kind: T_NUMBER, text: tok.text, value: value, line: tok.line})
+                    out.push(Token{kind: T_NUMBER, text: tok.text.copy(), value: value, line: tok.line})
                 } else {
-                    out.push(Token{kind: T_WORD, text: tok.text, value: 0, line: tok.line})
+                    out.push(Token{kind: T_WORD, text: tok.text.copy(), value: 0, line: tok.line})
                 }
             } else {
                 kind: if {
@@ -431,7 +431,7 @@ priv internal: module {
                     tok.kind == xkb_syntax.XKB_TOK_PUNCT -> T_PUNCT
                     else -> T_END
                 }
-                out.push(Token{kind: kind, text: tok.text, value: 0, line: tok.line})
+                out.push(Token{kind: kind, text: tok.text.copy(), value: 0, line: tok.line})
             }
         }
         Ok(out)
@@ -450,7 +450,7 @@ priv internal: module {
     // The current word, lower-cased; "" when the token is not a word.
     word_lower: fn(p: Parser) -> String {
         if p.toks[p.at].kind != T_WORD { return "" }
-        p.toks[p.at].text.lower()
+        p.toks[p.at].text.to_lower()
     }
 
     advance: fn(p: ^Parser) {
@@ -524,8 +524,11 @@ priv internal: module {
                     return Ok()
                 }
                 if depth == 0 && (t == "}}" || (items && t == ",")) { return Ok() }
-                if t == "{{" || t == "[" || t == "(" { depth += 1 }
-                if t == "}}" || t == "]" || t == ")" { depth -= 1 }
+                if t == {
+                    "{{" | "[" | "(" -> depth += 1
+                    "}}" | "]" | ")" -> depth -= 1
+                    else -> {}
+                }
             }
             p.at += 1
         }
@@ -558,14 +561,17 @@ priv internal: module {
     }
 
     parse_bool: fn(p: ^Parser) -> Bool UIError! {
-        word: expect_word(^p)!.lower()
-        if word == "true" || word == "yes" || word == "on" { return Ok(true) }
-        if word == "false" || word == "no" || word == "off" { return Ok(false) }
+        word: expect_word(^p)!.to_lower()
+        if word == {
+            "true" | "yes" | "on" -> return Ok(true)
+            "false" | "no" | "off" -> return Ok(false)
+            else -> {}
+        }
         Err(syntax(line_at(p), "expected true or false, found '{word}'"))
     }
 
     real_mod_index: fn(name: String) -> Int {
-        if name.lower() == {
+        if name.to_lower() == {
             "shift" -> 0
             "lock" -> 1
             "control" | "ctrl" -> 2
@@ -592,7 +598,7 @@ priv internal: module {
         loop {
             if kind_at(p) == T_NUMBER { mask = mask | expect_number(^p)! } else {
                 name: expect_word(^p)!
-                lower: name.lower()
+                lower: name.to_lower()
                 real: real_mod_index(name)
                 vmod: vmod_index(p, name)
                 if lower == "all" { mask = ALL_MODS } else if real >= 0 { mask |= 1 << real } else if vmod >= 0 {
@@ -730,14 +736,14 @@ priv internal: module {
     // ß → ẞ and İ → i.
     upper_scalar: fn(scalar: Int) -> Int {
         if scalar == 223 { return 7838 }
-        mapped: scalars(utf8(scalar).upper())
+        mapped: scalars(utf8(scalar).to_upper())
         if mapped.len() == 1 { return mapped[0] }
         scalar
     }
 
     lower_scalar: fn(scalar: Int) -> Int {
         if scalar == 304 { return 105 }
-        mapped: scalars(utf8(scalar).lower())
+        mapped: scalars(utf8(scalar).to_lower())
         if mapped.len() == 1 { return mapped[0] }
         scalar
     }
@@ -976,7 +982,7 @@ priv internal: module {
     }
 
     action_kind: fn(name: String) -> Int {
-        if name.lower() == {
+        if name.to_lower() == {
             "noaction" -> ACT_NONE
             "setmods" -> ACT_SET_MODS
             "latchmods" -> ACT_LATCH_MODS
@@ -1002,8 +1008,11 @@ priv internal: module {
                 arg: word_lower(p)
                 advance(^p)
                 if is_punct(p, "[") { skip_statement(^p, true)! } else if !accept(^p, "=") {
-                    if arg == "clearlocks" { out.clear_locks = !negated }
-                    if arg == "latchtolock" { out.latch_to_lock = !negated }
+                    if arg == {
+                        "clearlocks" -> out.clear_locks = !negated
+                        "latchtolock" -> out.latch_to_lock = !negated
+                        else -> {}
+                    }
                 } else if arg == "modifiers" || arg == "mods" {
                     lookup: word_lower(p)
                     if lookup == "modmapmods" || lookup == "usemodmapmods" {
@@ -1020,13 +1029,16 @@ priv internal: module {
                         out.group = value - 1
                     }
                 } else if arg == "affect" {
-                    affect: expect_word(^p)!.lower()
+                    affect: expect_word(^p)!.to_lower()
                     out.lock = affect == "lock" || affect == "both"
                     out.unlock = affect == "unlock" || affect == "both"
                 } else if arg == "clearlocks" || arg == "latchtolock" {
                     value: parse_bool(^p)!
-                    if arg == "clearlocks" { out.clear_locks = value }
-                    if arg == "latchtolock" { out.latch_to_lock = value }
+                    if arg == {
+                        "clearlocks" -> out.clear_locks = value
+                        "latchtolock" -> out.latch_to_lock = value
+                        else -> {}
+                    }
                 } else { skip_statement(^p, true)! }
             }
             if !accept(^p, ",") { break }
@@ -1050,7 +1062,7 @@ priv internal: module {
     }
 
     match_kind: fn(name: String) -> Int {
-        if name.lower() == {
+        if name.to_lower() == {
             "noneof" -> MATCH_NONE_OF
             "anyofornone" -> MATCH_ANY_OR_NONE
             "anyof" -> MATCH_ANY_OF
@@ -1062,7 +1074,7 @@ priv internal: module {
 
     interpret: fn(p: ^Parser) UIError! {
         if accept(^p, ".") {
-            field: expect_word(^p)!.lower()
+            field: expect_word(^p)!.to_lower()
             expect(^p, "=")!
             if field == "usemodmapmods" || field == "usemodmap" {
                 p.default_level_one = level_one(^p)!
@@ -1080,7 +1092,7 @@ priv internal: module {
             sym = if value <= 9 { 48 + value } else { value }
         } else {
             name: expect_word(^p)!
-            any = name.lower() == "any"
+            any = name.to_lower() == "any"
             sym = if any { 0 } else { keysym_named(^p, name) }
         }
         ^match: MATCH_ANY_OR_NONE
@@ -1112,7 +1124,7 @@ priv internal: module {
                 expect(^p, "=")!
                 name: expect_word(^p)!
                 rule.vmod = vmod_index(p, name)
-                if rule.vmod < 0 && name.lower() != "none" {
+                if rule.vmod < 0 && name.to_lower() != "none" {
                     return Err(syntax(line_at(p), "unknown virtual modifier '{name}'"))
                 }
                 expect(^p, ";")!
@@ -1135,9 +1147,12 @@ priv internal: module {
     }
 
     level_one: fn(p: ^Parser) -> Bool UIError! {
-        word: expect_word(^p)!.lower()
-        if word == "level1" || word == "levelone" { return Ok(true) }
-        if word == "anylevel" || word == "any" { return Ok(false) }
+        word: expect_word(^p)!.to_lower()
+        if word == {
+            "level1" | "levelone" -> return Ok(true)
+            "anylevel" | "any" -> return Ok(false)
+            else -> {}
+        }
         Err(syntax(line_at(p), "expected level1 or AnyLevel, found '{word}'"))
     }
 
@@ -1315,7 +1330,7 @@ priv internal: module {
                 } else if field == "repeat" || field == "repeats" || field == "autorepeat" {
                     advance(^p)
                     expect(^p, "=")!
-                    value: expect_word(^p)!.lower()
+                    value: expect_word(^p)!.to_lower()
                     repeat = if value == "true" || value == "yes" || value == "on" { 1 } else if value == "default" { -1 } else { 0 }
                 } else if field == "virtualmods" || field == "vmods" || field == "virtualmodifiers" {
                     advance(^p)
@@ -1358,7 +1373,7 @@ priv internal: module {
     modifier_map: fn(p: ^Parser) UIError! {
         name: expect_word(^p)!
         mod: real_mod_index(name)
-        if mod < 0 && name.lower() != "none" {
+        if mod < 0 && name.to_lower() != "none" {
             return Err(syntax(line_at(p), "modifier_map needs a real modifier, found '{name}'"))
         }
         expect(^p, "{{")!
@@ -1698,8 +1713,11 @@ priv internal: module {
         if (c >= 64 && c < 127) || c == 32 { return c & 31 }
         if c == 50 { return 0 }
         if c >= 51 && c <= 55 { return c - 24 }
-        if c == 56 { return 127 }
-        if c == 47 { return 31 }
+        if c == {
+            56 -> return 127
+            47 -> return 31
+            else -> {}
+        }
         c
     }
 

@@ -1,8 +1,8 @@
 // `jetpack tool install|list|uninstall`, the standalone
 // `jetpack profile <verb> tools` user-tools profile, user-tools channel
 // updates, and drift checks, ported from jetpack::CLI::tool. Persistent
-// installs project bins into `~/.jet/bin` as tool generations under
-// `~/.jet/tools`. A bin name that collides with a project `#Job fn` is E1297
+// installs project bins into `~/.config/jet/bin` as tool generations under
+// `~/.config/jet/tools`. A bin name that collides with a project `#Job fn` is E1297
 // (JPK-TOOL-COLLIDE).
 use {
     files: core.files
@@ -97,7 +97,7 @@ cli_cmd_tool: fn(verification: StoreVerification, theme: Theme, parsed: CLIParse
     }
 }
 
-// The standalone `~/.jet/tools` profile uses the same generation engine as
+// The standalone `~/.config/jet/tools` profile uses the same generation engine as
 // `jetpack tool install`, but its declaration is independent of any project
 // `env.jet`.
 cli_cmd_tool_profile: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
@@ -299,10 +299,10 @@ cli_report_tool_profile_error: fn(theme: Theme, error: CLIError) -[IO, Time.Wait
 // declaration. `#latest` reaches this path only through an explicit update;
 // `#auto` is also refreshed by profile realization.
 cli_update_user_tools: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed, confirmation: ^UpdateConfirmation) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
-    cli_update_user_tools_with_plan(verification, theme, parsed, ^confirmation, false, fn() { EXIT_OK })
+    cli_update_user_tools_alongside(verification, theme, parsed, ^confirmation, false, fn() { EXIT_OK })
 }
 
-cli_update_user_tools_with_plan: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed, confirmation: ^UpdateConfirmation, has_other_plan: Bool, apply_other: fn() -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
+cli_update_user_tools_alongside: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed, confirmation: ^UpdateConfirmation, has_other_plan: Bool, apply_other: fn() -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     if parsed.flags.offline { return cli_offline_refusal(theme, "update") }
     outcome: cli_update_user_tools_locked(verification, theme, parsed, ^confirmation, has_other_plan, apply_other) !! return cli_report_tool_profile_error(theme, err)
     if outcome == {
@@ -337,7 +337,7 @@ cli_update_user_tools_locked: fn(verification: StoreVerification, theme: Theme, 
 
 cli_tool_install: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     raw: parsed.positional.get(1) ?? {
-        theme.error("`jetpack tool install` needs a package ref", "persistent install realizes one `package@source` ref and projects its bins onto `~/.jet/bin` as a tool generation.", "try `jetpack tool install ripgrep@jetpack`.")
+        theme.error("`jetpack tool install` needs a package ref", "persistent install realizes one `package@source` ref and projects its bins onto `~/.config/jet/bin` as a tool generation.", "try `jetpack tool install ripgrep@jetpack`.")
         return EXIT_USAGE
     }
     channel_policy: pkg_policy_for_ref(raw)
@@ -370,7 +370,7 @@ cli_tool_install: fn(verification: StoreVerification, cache: ^WorkspaceDeclarati
         return EXIT_USAGE
     }
     if bins.len() == 0 {
-        theme.error("`{spec.raw}` ships no executables under bin/", "tool install needs at least one executable to project onto `~/.jet/bin`.", "use `jetpack use <package> -- <command>` for a one-shot, or pick a different package.")
+        theme.error("`{spec.raw}` ships no executables under bin/", "tool install needs at least one executable to project onto `~/.config/jet/bin`.", "use `jetpack use <package> -- <command>` for a one-shot, or pick a different package.")
         return EXIT_USAGE
     }
     loop pair in bins {
@@ -398,14 +398,14 @@ cli_report_tool_install_error: fn(theme: Theme, error: CLIError) -[IO, Time.Wait
             theme.error_coded("E1340", message, "the tool is managed by jetpack and its projected bytes are read-only", "run `jetpack update tools -y` to move the declarative pin to the installed tool")
         }
         .IO(_) | .InvalidData(_) | .NotFound(_) | .PermissionDenied(_) | .AlreadyExists(_) | .Other(_) | .ProviderFacts(_) | .Store(_) | .Environment(_) | .Diagnostic(_) | .Reported(_) -> {
-            theme.error("tool install failed", error.message(), "check permissions on `~/.jet` and retry.")
+            theme.error("tool install failed", error.message(), "check permissions on `~/.config/jet` and retry.")
         }
     }
 }
 
 cli_tool_list: fn(verification: StoreVerification, theme: Theme) -[IO, FS, Env, Exec, Time, Time.Wait, Rand, State]> Int {
     tools: cli_tool_list_locked(verification) !! {
-        theme.error("couldn't read installed tools", err.message(), "check `~/.jet/tools`.")
+        theme.error("couldn't read installed tools", err.message(), "check `~/.config/jet/tools`.")
         return EXIT_USAGE
     }
     if tools.len() == 0 {
@@ -445,7 +445,7 @@ cli_tool_uninstall: fn(verification: StoreVerification, theme: Theme, parsed: CL
                 .ManagedTool(_) -> return cli_report_tool_profile_error(theme, error)
                 .IO(_) | .InvalidData(_) | .NotFound(_) | .PermissionDenied(_) | .AlreadyExists(_) | .Other(_) | .ProviderFacts(_) | .Store(_) | .Environment(_) | .Diagnostic(_) | .Reported(_) -> {}
             }
-            theme.error("tool uninstall failed", error.message(), "check `~/.jet/tools` and retry.")
+            theme.error("tool uninstall failed", error.message(), "check `~/.config/jet/tools` and retry.")
             EXIT_USAGE
         }
     }
@@ -626,7 +626,7 @@ cli_check_user_tools_drift: fn(verification: StoreVerification, theme: Theme, pa
         theme.ok("moved user-tools pins to the installed identities")
         return EXIT_OK
     }
-    if !term.stdin().is_tty() || !term.stderr().is_tty() {
+    if !term.stdin().is_terminal() || !term.stderr().is_terminal() {
         theme.detail("move the pin with `jetpack update tools -y`")
         return EXIT_OK
     }

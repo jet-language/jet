@@ -21,6 +21,7 @@ use jet_foundation.[
     Symbol,
     TagMarker,
     TPredicateRule,
+    TYPE_REFLECTION_TRAIT,
     TypedLitBody,
     Type,
     TypeParam,
@@ -29,6 +30,7 @@ use jet_foundation.[
     core_type_shown,
     ir_host_value_name,
     ir_runtime_handle_row,
+    sema_collection_is_iter,
     sema_collection_kind,
     symbol_key_leaf,
     type_carrier_identity,
@@ -84,7 +86,6 @@ sema_call_reflection_name_args: fn(type_delta: ^[InternerDelta], ty: TypeID, spa
     ^held: ""
     facts: sema_copy_classify(^type_delta, ty, SemaCopyIntent.Clone, environment, program, environment.generic_params, false)
     if facts.holds_resource { held = "resource state, which has one owner" }
-    if facts.dynamic_loan { held = "a borrowed loan, which lives only as long as its lender" }
     if sema_copy_holds_declared_in(^type_delta, ty, environment, program, MarkerHook.Linear) {
         held = "a `#Linear` value, whose one duty a copy would double"
     }
@@ -137,7 +138,7 @@ sema_call_reflection_declared_impls: fn(type_delta: ^[InternerDelta], bounds: [S
         args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, shown, span))
         builtins += 1
     }
-    rows.extend(holders.nominals)
+    rows.extend(holders.nominals.copy())
     loop row in rows {
         concrete: sema_call_reflection_row_names(graph, row)
         args.push(sema_call_reflection_text(program.registration_graph.interner, type_delta, sema_checked_nominal_key(graph, graph.modules[row.module_index], graph.modules[row.module_index].nominals[row.row]), span))
@@ -405,10 +406,7 @@ sema_call_reflection_secret_bearing: fn(type_table: Interner, type_delta: [Inter
 // with the same name is an ordinary value).
 sema_call_reflection_one_pass: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
     if types_view(type_table, type_delta, ty) == {
-        .Apply(name, _) -> {
-            leaf: sema_call_reflection_leaf_name(name)
-            leaf == "Iter" || leaf == "ViewIter" || leaf == "Stream"
-        }
+        .Apply(_, _) -> sema_collection_is_iter(type_table, type_delta, ty)
         .Named(_) | .Never -> {
             name: type_written_head(types_syntax(type_table, type_delta, ty))
             leaf: sema_call_reflection_leaf_name(name)
@@ -779,18 +777,24 @@ sema_call_reflection_method_return: fn(type_table: Interner, type_delta: ^[Inter
         // The case an enum value held when it was captured; None for a
         // value of any other type.
         named_id2: types_make(type_table, ^type_delta, TypeView.Named{name: "Case"})
-        if method == "case" { return types_make(type_table, ^type_delta, TypeView.Option{inner: named_id2}) }
-        // A typed read of the captured value: Some when it is that exact
-        // scalar, None for any other type.
-        if method == "int" { return types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_INT}) }
-        if method == "float" { return types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_FLOAT}) }
-        if method == "bool" { return types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_BOOL}) }
-        if method == "char" { return types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_CHAR}) }
-        if method == "string" { return types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_STRING}) }
+        if method == {
+            "case" -> return types_make(type_table, ^type_delta, TypeView.Option{inner: named_id2})
+            // A typed read of the captured value: Some when it is that exact
+            // scalar, None for any other type.
+            "int" -> return types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_INT})
+            "float" -> return types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_FLOAT})
+            "bool" -> return types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_BOOL})
+            "char" -> return types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_CHAR})
+            "string" -> return types_make(type_table, ^type_delta, TypeView.Option{inner: TYPE_ID_STRING})
+            else -> {}
+        }
     }
     if type_name_value == "Field" && args.len() == 0 {
-        if method == "name" { return TYPE_ID_STRING }
-        if method == "value" { return types_make(type_table, ^type_delta, TypeView.Named{name: "Value"}) }
+        if method == {
+            "name" -> return TYPE_ID_STRING
+            "value" -> return types_make(type_table, ^type_delta, TypeView.Named{name: "Value"})
+            else -> {}
+        }
     }
     if type_name_value == "Case" && args.len() == 0 {
         if method == "name" || method == "path" { return TYPE_ID_STRING }
@@ -819,9 +823,12 @@ sema_call_reflection_metadata_owner: fn(type_table: Interner, type_delta: [Inter
 }
 
 sema_call_reflection_metadata_method: fn(owner: String, method: String) -> Bool {
-    if owner == "TypeInfo" { return method == "has_method" || method == "marker" }
-    if owner == "FieldInfo" || owner == "CaseInfo" { return method == "marker" || method == "key" }
-    if owner == "MethodInfo" || owner == "FunctionInfo" { return method == "marker" }
+    if owner == {
+        "TypeInfo" -> return method == "has_method" || method == "marker"
+        "FieldInfo" | "CaseInfo" -> return method == "marker" || method == "key"
+        "MethodInfo" | "FunctionInfo" -> return method == "marker"
+        else -> {}
+    }
     false
 }
 
@@ -882,7 +889,7 @@ sema_call_reflection_marker_lookup: fn(type_delta: ^[InternerDelta], tables: AST
         if resolved.declaration == None && sema_marker_module_core_bare(graph, written) == .Val(core_resolved) {
             resolved = core_resolved
         }
-        declaration = resolved.declaration
+        declaration = resolved.declaration.copy()
         declaring_index = sema_registration_module_index(graph, resolved.declaring_module_identity)
         foreign = resolved.declaring_module_identity != environment.module_identity
     }
@@ -1006,7 +1013,7 @@ sema_call_try_reflection_metadata_method: fn(type_delta: ^[InternerDelta], table
     }
     result_type: sema_call_reflection_method_return(program.registration_graph.interner, ^type_delta, owner, method, [TypeID]{TYPE_ID_STRING})
     if type_is_none(result_type) { return SemaMethodSpecialCheck{handled: true, value: None} }
-    value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value.copy(), method: method.copy(), args: typed.values}}, span)
+    value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.HostCall{call: THostCall.Method{receiver: receiver_value.copy(), method: method.copy(), args: typed.values.copy()}}, span)
     SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
 }
 
@@ -1016,7 +1023,10 @@ sema_call_try_reflection_metadata_method: fn(type_delta: ^[InternerDelta], table
 // prover, the schema exports and testgen read. The compiler answers it from
 // the reflected declaration, so the record is one it knows where the call
 // is written (a written `Point.reflect()`, or a compile-time site's
-// instance), else E0956. It is checked as the list literal
+// instance), else E0956. In a generic body's compile-time site,
+// `T.reflect().predicates()` only types the site's code: the site is
+// answered per instance (sema_comptime_generic_site_params), whose staged
+// copy folds the rules of the type that fills `T`. It is checked as the list literal
 // `[PredicateInfo]{PredicateInfo.of(.Check, site, path, message, source), …}`,
 // so every tier builds the same values with core.predicate's own
 // constructor. A builtin number publishes none.
@@ -1026,14 +1036,15 @@ sema_call_reflection_type_predicates: fn(type_delta: ^[InternerDelta], tables: A
         check.diagnostics.push(sema_error("E0104", span, "`TypeInfo.predicates` takes no arguments, got {args.len()}", "the rules it lists are the reflected type's own", "call `.predicates()` with no arguments"))
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    info: sema_fact_constant_path_value(receiver_value, check.context) ?? {
-        check.diagnostics.push(sema_error("E0956", span, "this `TypeInfo`'s `predicates()` isn't known while compiling", "the compiler reads a type's rules from its declaration, so it needs to know which type the record describes where `.predicates()` is called", "call it on the written type, as `Point.reflect().predicates()`"))
-        return SemaMethodSpecialCheck{handled: true, value: None}
-    }
     graph: program.registration_graph
     ^rules: [TPredicateRule]{}
-    if sema_refinement_reflected_row(graph, info) == .Val(row) {
-        rules = sema_refinement_predicates_at(type_delta, graph, row)
+    if sema_fact_constant_path_value(receiver_value, check.context) == .Val(info) {
+        if sema_refinement_reflected_row(graph, info) == .Val(row) {
+            rules = sema_refinement_predicates_at(type_delta, graph, row)
+        }
+    } else if !check.context.generic_site || !sema_call_reflection_reads_param(receiver_value, check.context) {
+        check.diagnostics.push(sema_error("E0956", span, "this `TypeInfo`'s `predicates()` isn't known while compiling", "the compiler reads a type's rules from its declaration, so it needs to know which type the record describes where `.predicates()` is called", "call it on the written type, as `Point.reflect().predicates()`"))
+        return SemaMethodSpecialCheck{handled: true, value: None}
     }
     ast_names: graph.interner.names
     elements: [loop rule in rules { sema_call_reflection_predicate_info(ast_names, ^check, rule, span) }]
@@ -1041,6 +1052,18 @@ sema_call_reflection_type_predicates: fn(type_delta: ^[InternerDelta], tables: A
     head: types_make(graph.interner, ^type_delta, TypeView.List{element: info_type})
     catalog: ast_add_expr_typed_lit(^check.tables_own, Val(types_syntax(graph.interner, type_delta, head)), TypedLitBody.Elements{elements: elements}, span, AST_NODE_GENERATED)
     SemaMethodSpecialCheck{handled: true, value: sema_check_expression(^type_delta, tables, catalog, expected, program, environment, ^check)}
+}
+
+// Whether checked `value` is a `T.reflect()` read over a type parameter
+// (sema_call_static_reflect_param), the TraitConst of TYPE_REFLECTION_TRAIT
+// each instance folds.
+sema_call_reflection_reads_param: fn(value: TExpr, context: SemaCheckContext) -> Bool {
+    if value.kind == .Flat(row) {
+        if context.arena.tree.nodes[row - context.arena.tree.node_base].kind == .TraitConst(_, trait_name, _) {
+            return trait_name == TYPE_REFLECTION_TRAIT
+        }
+    }
+    false
 }
 
 // `PredicateInfo.of(.<origin>, "<site>", "<path>", "<message>", "<source>")`
@@ -1065,9 +1088,10 @@ sema_call_reflection_handle_operation: fn(owner: String, method: String) -> Body
     if owner == "Value" {
         // A Value read names its runtime export by the method itself
         // (`jet_jit_reflect_{method}`); `fields` builds a list instead.
-        if method == "fields" { return Val(BodyHandleOp.ReflectValueFields) }
-        if method == "type_name" || method == "path" || method == "display" || method == "int" || method == "float" || method == "bool" || method == "char" || method == "string" || method == "case" {
-            return Val(BodyHandleOp.ReflectValueRead{symbol: "jet_jit_reflect_{method}"})
+        if method == {
+            "fields" -> return Val(BodyHandleOp.ReflectValueFields)
+            "type_name" | "path" | "display" | "int" | "float" | "bool" | "char" | "string" | "case" -> return Val(BodyHandleOp.ReflectValueRead{symbol: "jet_jit_reflect_{method}"})
+            else -> {}
         }
     }
     // A Case read is named the same way, as `jet_jit_reflect_case_{method}`.
@@ -1075,8 +1099,11 @@ sema_call_reflection_handle_operation: fn(owner: String, method: String) -> Body
         return Val(BodyHandleOp.ReflectValueRead{symbol: "jet_jit_reflect_case_{method}"})
     }
     if owner == "Field" {
-        if method == "name" { return Val(BodyHandleOp.ReflectFieldName) }
-        if method == "value" { return Val(BodyHandleOp.ReflectFieldValue) }
+        if method == {
+            "name" -> return Val(BodyHandleOp.ReflectFieldName)
+            "value" -> return Val(BodyHandleOp.ReflectFieldValue)
+            else -> {}
+        }
     }
     None
 }

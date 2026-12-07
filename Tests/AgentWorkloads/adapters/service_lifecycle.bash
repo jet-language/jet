@@ -60,7 +60,7 @@ if [[ $task == service-lifecycle-readiness-timeout ]]; then
       }
     fi
   fi
-  [[ -f "$project/.jet/services/timeout/supervisor.error" ]] || {
+  [[ -f "$project/.jet/services/timeout/supervisor.log" ]] || {
     printf '%s\n' 'failed service lost supervisor receipt' >&2
     exit 1
   }

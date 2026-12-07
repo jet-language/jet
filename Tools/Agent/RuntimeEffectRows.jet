@@ -21,14 +21,17 @@
 // row. An unlisted split, and a listed symbol whose members agree, are
 // differences.
 //
-// Usage (from the repository root):
+// Usage (from any directory; the checkout is the one holding this script):
 //   jet Tools/Agent/RuntimeEffectRows.jet --check
 use {
     files: core.files
     json: core.encoding.json
     process: core.process
+    sys: core.sys
     term: core.term
 }
+
+TOOL: "/Tools/Agent/RuntimeEffectRows.jet"
 
 INTERFACE: "Compiler/JetFoundation/Source/Registry/RuntimeInterface.jet"
 
@@ -69,7 +72,6 @@ RowSplit: struct {
 row_splits: fn() -> [RowSplit] {
     [RowSplit]{
         RowSplit{symbol: "jet_std_os_pid", rule: "core.files reads the pid under its FS root, core.sys.pid under Env"},
-        RowSplit{symbol: "jet_std_os_family_into", rule: "core.files reads the OS family as a pure platform fact, core.sys.family under Env"},
         RowSplit{symbol: "jet_term_stdout_is_terminal", rule: "core.term's TTY probe is pure, the terminal8 state machine's declares IO"},
         RowSplit{symbol: "jet_term_stderr_is_terminal", rule: "core.term's TTY probe is pure, the terminal8 state machine's declares IO"},
         RowSplit{symbol: "jet_fs_temp_directory_raw_into", rule: "mktemp names Env for the temporary directory, the temp_* constructors FS"},
@@ -288,12 +290,13 @@ runtime_effect_rows_main: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wai
         term.eprint(USAGE)
         return Ok(2)
     }
-    members: interface_members(read_text(INTERFACE) !! return Err(err))
+    root: repo_root()
+    members: interface_members(read_text("{root}/{INTERFACE}") !! return Err(err))
     leaves: core_leaves(core_structure() !! return Err(err))
     if leaves.len() == 0 {
         return Err(RowsError{message: "`jet inspect structure --core --json` printed no Core call records"})
     }
-    dispatched: dispatcher_keys(read_text(DISPATCHER) !! return Err(err))
+    dispatched: dispatcher_keys(read_text("{root}/{DISPATCHER}") !! return Err(err))
     if members.len() == 0 { return Err(RowsError{message: "{INTERFACE} has no interface member"}) }
     report: differences(members, leaves, dispatched)
     splits: row_splits()
@@ -307,6 +310,19 @@ runtime_effect_rows_main: fn(args: [String]) -[Env, Exec, FS, IO, Time, Time.Wai
     loop line in found { term.eprint(line) }
     term.eprint("runtime-effect-rows: {found.len()} difference(s) over {members.len()} interface functions ({report.joined} joined to a Core leaf)")
     Ok(1)
+}
+
+// The checkout holding this script, or else the one around the working
+// directory.
+repo_root: fn() -[Env, FS]> String {
+    script: sys.executable()
+    if script.ends_with(TOOL) { return script.removesuffix(TOOL) }
+    ^dir: files.cwd() !! return ""
+    loop {
+        if files.exists("{dir}{TOOL}") { return dir }
+        if dir == "/" || dir == "" { return "" }
+        dir = files.dirname(dir)
+    }
 }
 
 run: fn() {

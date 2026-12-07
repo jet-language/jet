@@ -239,10 +239,10 @@ sema_field_ref_chain: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: A
         ^spans: [Span]{}
         loop step in parsed {
             fact: sema_field_ref_resolve_step(^type_delta, current, step.name, step.span, chain_text, span, environment, program, ^scopes, ^context, ^diagnostics) ?? return None
-            segments.push(fact.symbol.name)
+            segments.push(fact.symbol.name.copy())
             next_ty: fact.field_ty
             steps.push(fact)
-            spans.push(step.span)
+            spans.push(step.span.copy())
             current = next_ty
         }
         return Val(SemaFieldChainResolved{segments: segments, steps: steps, spans: spans, leaf_type: current})
@@ -287,12 +287,12 @@ sema_field_ref_resolve_step: fn(
     shown: owner_symbol.name
     sees_private: sema_expr_sees_private_fields(context)
     if sema_scope_declaration_struct(environment, program, owner_symbol.id) == .Val(struct_def) {
-        names: [loop param in struct_def.type_params { param.name }]
+        names: [loop param in struct_def.type_params { param.name.copy() }]
         return sema_field_ref_find_in_fields(^type_delta, struct_def.fields, struct_def.inline_module, owner_symbol, shown, [loop _n in names { sema_name_text(program, context, _n) }], owner_args, member, member_span, chain, full_span, sees_private, environment, program, ^context, ^diagnostics)
     }
     if sema_scope_declaration_enum_env(environment, program, owner_symbol.id) == .Val(enum_def) {
         if enum_def.fields.len() > 0 {
-            names: [loop param in enum_def.type_params { param.name }]
+            names: [loop param in enum_def.type_params { param.name.copy() }]
             return sema_field_ref_find_in_fields(^type_delta, enum_def.fields, None, owner_symbol, shown, [loop _n in names { sema_name_text(program, context, _n) }], owner_args, member, member_span, chain, full_span, sees_private, environment, program, ^context, ^diagnostics)
         }
     }
@@ -440,7 +440,7 @@ sema_field_ref_refused: fn(ast_names: NameTable, tables: ASTTables, own: ASTTabl
         enum_lit_view: ast_over_expr_enum_lit(tables, own, expr)
         variant: enum_lit_view.variant
         payload: enum_lit_view.args
-        lower: ast_over_name_text(ast_names, own, variant).lower()
+        lower: ast_over_name_text(ast_names, own, variant).to_lower()
         written: if payload.len() > 0 { "`.{ast_over_name_text(ast_names, own, variant)}(…)`" } else { "`.{ast_over_name_text(ast_names, own, variant)}`" }
         ^named: false
         loop row in visible {
@@ -491,7 +491,7 @@ sema_key_path_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, value_t
             sema_check_unsupported(^check.context, "the key path `{path_text}` has no `KeyPath` struct shape")
             return None
         }
-        kp_param_names: [loop param in shape.type_params { param.name }]
+        kp_param_names: [loop param in shape.type_params { param.name.copy() }]
         ^name_field_fact: SemaStructFieldFact?{None}
         ^ops_field_fact: SemaStructFieldFact?{None}
         loop field in shape.fields {
@@ -524,7 +524,7 @@ sema_key_path_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, value_t
             sema_check_unsupported(^check.context, "the prelude `KeyPathOps` has no struct shape")
             return None
         }
-        ops_param_names: [loop param in ops_shape.type_params { param.name }]
+        ops_param_names: [loop param in ops_shape.type_params { param.name.copy() }]
         ^reader_fact_opt: SemaStructFieldFact?{None}
         ^writer_fact_opt: SemaStructFieldFact?{None}
         ^modifier_fact_opt: SemaStructFieldFact?{None}
@@ -546,7 +546,7 @@ sema_key_path_value: fn(type_delta: ^[InternerDelta], tables: ASTTables, value_t
         interned_name_634_0: sema_intern_name(program, ^check.context, "__kp_root")
         read_root: ast_add_expr_ident(^check.tables_own, interned_name_634_0, span, AST_NODE_GENERATED)
         read_chain: sema_key_path_chain_expr(program.registration_graph.interner.names, read_root, segments, span, ^check)
-        read_body: if sema_ownership_type_is_copy(program.registration_graph.interner, ^type_delta, leaf_ty) { read_chain } else { ast_add_expr_copy(^check.tables_own, read_chain, span, AST_NODE_GENERATED) }
+        read_body: if sema_copy_scope_type_is_copy(^type_delta, leaf_ty, environment, program) { read_chain } else { ast_add_expr_copy(^check.tables_own, read_chain, span, AST_NODE_GENERATED) }
         reader_lambda: Lambda{
             take_names: [NamedSpan]{},
             params: [LambdaParam]{LambdaParam{name: sema_intern_name(program, ^check.context, "__kp_root"), name_span: span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, root_ty)), ty_span: None, convention: AccessConvention.Read}},
@@ -721,7 +721,7 @@ sema_key_path_try_assign: fn(type_delta: ^[InternerDelta], tables: ASTTables, ba
     if type_is_none(index_ty_opt) {
         ^probe_diags: [Diagnostic]{}
         if sema_probe_expression(^type_delta, tables, index, type_none(), program, environment, ^check, ^probe_diags) == .Val(probed) {
-            index_ty_opt = probed.ty
+            index_ty_opt = probed.ty.copy()
         }
     }
     index_ty: index_ty_opt
@@ -775,7 +775,7 @@ sema_key_path_try_assign: fn(type_delta: ^[InternerDelta], tables: ASTTables, ba
                 .Ident | .Field | .Index -> true
                 .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
             }
-            if val_is_place && !sema_ownership_type_is_copy(program.registration_graph.interner, ^type_delta, kp_val) {
+            if val_is_place && !sema_copy_scope_type_is_copy(^type_delta, kp_val, environment, program) {
                 val_mark = Val(CallMark{access: PlaceAccess.Take, span: ast_over_expr_span(tables, check.tables_own, set_value)})
             }
         }

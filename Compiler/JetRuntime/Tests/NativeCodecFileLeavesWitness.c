@@ -24,12 +24,6 @@ _Static_assert(RT_HOST_U8_STRIDE == 1, "native List<U8> must match packed C u8 s
 extern unsigned char *jet_rt_bytes_pack(const Bytes *);
 extern Bytes *jet_rt_bytes_unpack(const unsigned char *, W);
 extern void jet_rt_bytes_free(unsigned char *, W);
-extern void *jet_rt_http_body_from_payload(Bytes *, W, Text *);
-extern W jet_rt_http_body_take(void *, W, void **);
-extern W jet_rt_http_body_next(void *, Bytes **);
-extern void jet_rt_http_body_list_drop(Bytes *);
-extern W jet_rt_http_body_chunks_drop(void *);
-extern W jet_rt_http_body_drop(void *);
 extern int32_t jet_rt_main(void (*body)(void));
 extern void jet_rt_host_arguments(W, char **, char **);
 extern Text *jet_rt_string_from_static(const void *, W);
@@ -74,6 +68,7 @@ extern void jet_rt_handle_drop_io_error(void *);
 extern W jet_fs_directory_open(W, JetString *, W *, void **);
 extern void jet_fs_directory_close(W);
 extern W jet_fs_directory_list(W, Bytes **, W *, void **);
+extern W jet_fs_directory_read(W, Bytes **, W *, void **);
 extern void jet_terminal8_read_all(JetString *, W *, JetString *);
 typedef struct { W stride, clone, drop, show, equal, compare, kind; const void *child0, *child1; } Meta;
 typedef struct { W len, cap; W *data; } Words;
@@ -262,22 +257,8 @@ static void packed_boundary(void) {
     packed[0] = 99; /* The result owns an independent packed allocation. */
     assert(returned->data[0] == 0 && input[0] == 0);
     jet_rt_bytes_free(packed, 256);
-    void *body = jet_rt_http_body_from_payload(returned, 0, text("application/octet-stream"));
-    void *chunks = NULL;
-    assert(jet_rt_http_body_take(body, 17, &chunks) == 0 && chunks != NULL);
-    W offset = 0;
-    for (;;) {
-        Bytes *chunk = NULL;
-        W status = jet_rt_http_body_next(chunks, &chunk);
-        if (status == 0) { assert(chunk == NULL); break; }
-        assert(status == 1 && chunk != NULL && chunk->len > 0 && chunk->len <= 17);
-        assert(chunk->cap == chunk->len && offset + chunk->len <= 256);
-        assert(memcmp(chunk->data, input + offset, (size_t)chunk->len) == 0);
-        offset += chunk->len;
-        jet_rt_http_body_list_drop(chunk);
-    }
-    assert(offset == 256 && jet_rt_http_body_chunks_drop(chunks) == 0);
-    assert(jet_rt_http_body_drop(body) == 0);
+    jet_rt_free(returned->data, returned->cap * RT_HOST_U8_STRIDE, 8);
+    jet_rt_free(returned, (W)sizeof(Bytes), 8);
 }
 static void directory_entries(void) {
     char directory[] = "/tmp/jet-native-directory-XXXXXX";
@@ -304,9 +285,27 @@ static void directory_entries(void) {
         }
         assert(found == 15); jet_rt_free(rows, count * (W)sizeof(*rows), 8);
     }
+    /* The lazy read: the held descriptor's names, then an empty batch at the end. */
+    {
+        Bytes *rows = NULL; W count = 0; unsigned found = 0;
+        assert(jet_fs_directory_read(key, &rows, &count, &error) == 1 && error == NULL && count == 4);
+        for (W i = 0; i != count; ++i) {
+            const unsigned char *bytes = rows[i].data; W length = rows[i].len;
+            assert(rows[i].cap == length && length > 1 && bytes[0] != 2);
+            if (length == 4 && memcmp(bytes + 1, "sub", 3) == 0) { assert(bytes[0] == 1); found |= 1; }
+            else if (length == 6 && memcmp(bytes + 1, "plain", 5) == 0) { assert(bytes[0] == 0); found |= 2; }
+            else if (length == 5 && memcmp(bytes + 1, "link", 4) == 0) { assert(bytes[0] == 0); found |= 4; }
+            else { assert(length == 6 && bytes[0] == 0 && memcmp(bytes + 1, "bad-\377", 5) == 0); found |= 8; }
+            jet_rt_free(rows[i].data, rows[i].cap * RT_HOST_U8_STRIDE, 8);
+        }
+        assert(found == 15); jet_rt_free(rows, count * (W)sizeof(*rows), 8);
+        assert(jet_fs_directory_read(key, &rows, &count, &error) == 1 && error == NULL && count == 0);
+    }
     jet_fs_directory_close(key);
     Bytes *rows = NULL; W count = 0;
     assert(jet_fs_directory_list(key, &rows, &count, &error) == 0 && error != NULL);
+    jet_rt_handle_drop_io_error(error); error = NULL;
+    assert(jet_fs_directory_read(key, &rows, &count, &error) == 0 && error != NULL);
     jet_rt_handle_drop_io_error(error); jet_rt_int_drop(key);
     assert(unlinkat(fd, "plain", 0) == 0 && unlinkat(fd, "bad-\377", 0) == 0);
     assert(unlinkat(fd, "link", 0) == 0 && unlinkat(fd, "sub", AT_REMOVEDIR) == 0);

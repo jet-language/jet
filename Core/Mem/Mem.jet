@@ -12,12 +12,16 @@ package: {
 use {
     builtin: jet_builtins
     core: core
-    core.prelude.[Transient]
+    core.prelude.[Transient, Unsigned]
     mem: core.mem
     rt: jet.runtime.mem
 }
 
 scope: module
+
+// The private native tools (Native.jet): Core, the Jet toolchain's own
+// packages, and owner-admitted native providers reach them.
+priv(toolchain) native: module
 
 #Error
 AllocError: struct {
@@ -25,10 +29,22 @@ AllocError: struct {
     allocator: String,
 
     impl Display {
+        /// The caller-facing sentence; the size and allocator stay in the operator text.
+        ///
+        /// ```jet
+        /// error: AllocError{requested_bytes: 64, allocator: "arena"}
+        /// shown: "{error}"
+        /// shown // => Memory allocation failed.
+        /// ```
         display: fn(self) -> String { "Memory allocation failed." }
     }
 
     impl Debug {
+        /// The refused size and the allocator, for operators.
+        ///
+        /// ```jet
+        /// AllocError{requested_bytes: 64, allocator: "arena"}.debug() // => memory allocation of 64 bytes refused by allocator `arena`
+        /// ```
         debug: fn(self) -> String {
             "memory allocation of {self.requested_bytes} bytes refused by allocator `{self.allocator}`"
         }
@@ -36,12 +52,72 @@ AllocError: struct {
 
     // An allocator that refused a size is a resource stop: the caller decides.
     impl Transient {
+        /// Always false: a refused size is a resource stop.
+        ///
+        /// ```jet
+        /// AllocError{requested_bytes: 64, allocator: "arena"}.transient() // => false
+        /// ```
         transient: fn(self) -[]> Bool { false }
     }
 }
 
 #Test("AllocError is never transient") {
     assert(!AllocError{requested_bytes: 64, allocator: "arena"}.transient())
+}
+
+// The selected target's `size_t` width in bits, 32 or 64. Target selection
+// refuses a target the layout table does not name (E3302), so this is
+// always the built-for machine's width, never the compiling host's.
+priv CSIZE_BITS: #build.target.layout.pointer_bits
+
+// The word a `size_t` is on the selected target: U32 or U64.
+priv CSizeWord: Unsigned<CSIZE_BITS>
+
+/// A size as C's `size_t` holds it on the selected target: 4 bytes aligned
+/// to 4 on a 32-bit target, 8 bytes aligned to 8 on a 64-bit one. Sizes are
+/// counted in Int; a CSize is made once, at the C edge, by `CSize.from_int`,
+/// which refuses a size past `#build.target.layout.usize_max` before any C
+/// code runs, and `Int.from_csize` reads it back exactly. A CSize has
+/// equality and nothing else: no arithmetic, order, literal, text form or
+/// codec.
+///
+/// ```jet
+/// size: CSize.from_int(16) !! panic("16 fits every size_t")
+/// Int.from_csize(size) // => 16
+/// ```
+#[Layout(c), !Display, !Debug, !Comparable, !Codable]
+CSize: struct {
+    priv word: CSizeWord,
+
+    /// `value` as a `size_t`, or the error any fallible whole-number
+    /// narrowing gives, "value doesn't fit in destination type", for a value
+    /// below 0 or past `#build.target.layout.usize_max`.
+    ///
+    /// ```jet
+    /// CSize.from_int(-1) == .Err(_) // => true
+    /// ```
+    from_int: fn(value: Int) -> CSize Err! {
+        word: checked(CSizeWord{value}) ?? return Err("value doesn't fit in destination type")
+        Ok(CSize{word: word})
+    }
+}
+
+// `Int.from_csize(size)`: the exact Int a CSize holds, which never fails.
+#Builtin.Role(.IntFromCSize) priv __int_from_csize: fn(size: CSize) -> Int { Int{size.word} }
+
+#Test("a CSize holds exactly the sizes the target's size_t holds") {
+    top: #build.target.layout.usize_max
+    assert(Int.from_csize(CSize.from_int(0) !! panic("0 fits every size_t")) == 0)
+    assert(Int.from_csize(CSize.from_int(top) !! panic("usize_max fits its size_t")) == top)
+    assert(CSize.from_int(top + 1) == .Err(_))
+    if CSize.from_int(-1) == .Err(problem) {
+        assert_eq(problem.message, "value doesn't fit in destination type")
+    } else {
+        panic("-1 fits no size_t")
+    }
+    sixteen: CSize.from_int(16) !! panic("16 fits every size_t")
+    assert(sixteen == (CSize.from_int(16) !! panic("16 fits every size_t")))
+    assert(sixteen != (CSize.from_int(17) !! panic("17 fits every size_t")))
 }
 
 // Allocator and pointer values are compiler-owned nominal surfaces. Their
@@ -55,21 +131,47 @@ AllocError: struct {
 // that made it, so each allocator is `#Local`.
 #Local
 Arena: struct {
-    // An arena whose first block holds `capacity` bytes; it grows by further
-    // blocks as allocations need them.
+    /// An arena whose first block holds `capacity` bytes; it grows by further
+    /// blocks as allocations need them.
+    ///
+    /// ```jet
+    /// arena: Arena.new(capacity: 32)
+    /// value: arena.alloc(7)
+    /// value // => 7
+    /// ```
     new: fn(capacity: Int{4096}) -> Arena { rt.arena(capacity) }
 
     impl Close {
+        /// Runs when the binding ends; the runtime handle's drop releases the storage, so the close has nothing left to do.
+        ///
+        /// ```jet
+        /// arena: Arena.new(capacity: 32)
+        /// value: arena.alloc(7)
+        /// value // => 7
+        /// ```
         close: fn(^^self) {}
     }
 }
 
 #Local
 Bump: struct {
-    // A bump allocator whose first block holds `capacity` bytes.
+    /// A bump allocator whose first block holds `capacity` bytes.
+    ///
+    /// ```jet
+    /// bump: Bump.new(capacity: 32)
+    /// value: bump.alloc(3)
+    /// value // => 3
+    /// ```
     new: fn(capacity: Int{65536}) -> Bump { rt.bump(capacity) }
 
     impl Close {
+        /// Runs when the binding ends; the runtime handle's drop releases the storage, so the close has nothing left to do.
+        ///
+        /// ```jet
+        /// bump: Bump.new(capacity: 32)
+        /// value: bump.alloc(3)
+        /// value // => 3
+        /// ```
         close: fn(^^self) {}
     }
 }
@@ -81,24 +183,50 @@ Bump: struct {
 // constructors' bodies never run.
 #Local
 Fixed: struct {
-    // `size` bytes of inline storage in the calling frame. `size` is a
-    // positive compile-time Int.
+    /// `size` bytes of inline storage in the calling frame. `size` is a
+    /// positive compile-time Int.
+    ///
+    /// ```jet
+    /// fixed: Fixed.new(size: 128)
+    /// value: fixed.alloc(5)
+    /// value // => 5
+    /// ```
     #Builtin.Role(.FixedFrame) new: fn(size: Int) -> Fixed { panic("`Fixed.new` is built at its call") }
 
     // The mutable `[Byte#N]` buffer `bytes`, borrowed until the handle
     // closes.
     #Builtin.Role(.FixedOver) over: fn<B>(bytes: ^B) -> Fixed { panic("`Fixed.over` is built at its call") }
     impl Close {
+        /// Runs when the binding ends; the runtime handle's drop releases the storage, so the close has nothing left to do.
+        ///
+        /// ```jet
+        /// fixed: Fixed.new(size: 128)
+        /// value: fixed.alloc(5)
+        /// value // => 5
+        /// ```
         close: fn(^^self) {}
     }
 }
 
 #Local
 Pool: struct {
-    // A slot allocator with `slots` slots, one allocation each.
+    /// A slot allocator with `slots` slots, one allocation each.
+    ///
+    /// ```jet
+    /// pool: Pool.new(slots: 2)
+    /// value: pool.alloc(4)
+    /// value // => 4
+    /// ```
     new: fn(slots: Int) -> Pool { rt.pool(slots) }
 
     impl Close {
+        /// Runs when the binding ends; the runtime handle's drop releases the storage, so the close has nothing left to do.
+        ///
+        /// ```jet
+        /// pool: Pool.new(slots: 2)
+        /// value: pool.alloc(4)
+        /// value // => 4
+        /// ```
         close: fn(^^self) {}
     }
 }
@@ -204,11 +332,17 @@ priv __view_from_raw: fn<T, O>(owner: O, pointer: *T, count: Int) -> View<T> fro
     __view_from_raw<T, O>(owner, pointer, count)
 }
 
-// `dst = value`, written without filling the cache where the target has a
-// non-temporal store of the value's width (x86-64: `movnti` for four- and
-// eight-byte values), else an ordinary store. For a large output written
-// once and not read again soon. The writes are ordered before the next
-// call and the function's return.
+/// `dst = value`, written without filling the cache where the target has a
+/// non-temporal store of the value's width (x86-64: `movnti` for four- and
+/// eight-byte values), else an ordinary store. For a large output written
+/// once and not read again soon. The writes are ordered before the next
+/// call and the function's return.
+///
+/// ```jet
+/// ^total: 0
+/// stream_store(^total, 42)
+/// total // => 42
+/// ```
 #Builtin.Role(.InlineStreamStore) stream_store: fn<T>(dst: ^T, value: T) {
     core.mem.stream_store<T>(^dst, value)
 }
@@ -290,6 +424,12 @@ Region: struct {
 
     /// A region of `bytes` of fresh private memory. A size of zero or less,
     /// or a system refusal, is an AllocError.
+    ///
+    /// ```jet
+    /// region: Region.reserve(4096) !! panic("{err}")
+    /// region.size() // => 4096
+    /// Region.reserve(0) == .Err(_) // => true
+    /// ```
     reserve: fn(bytes: Int) -> Region AllocError! {
         if bytes <= 0 { return Err(AllocError{requested_bytes: bytes, allocator: "Region"}) }
         ^address: 0
@@ -308,12 +448,27 @@ Region: struct {
     }
 
     /// The first address of the region.
+    ///
+    /// ```jet
+    /// region: Region.reserve(4096) !! panic("{err}")
+    /// region.address() != 0 // => true
+    /// ```
     address: fn(self) -> Int { self.base }
 
     /// The size of the region in bytes.
+    ///
+    /// ```jet
+    /// region: Region.reserve(4096) !! panic("{err}")
+    /// region.size() // => 4096
+    /// ```
     size: fn(self) -> Int { self.size }
 
     /// The bytes that `claim` has not handed out yet.
+    ///
+    /// ```jet
+    /// region: Region.reserve(4096) !! panic("{err}")
+    /// region.remaining() // => 4096
+    /// ```
     remaining: fn(self) -> Int { self.size - self.cursor }
 
     /// The next `size` bytes at a multiple of `align`, which must be a power
@@ -332,6 +487,12 @@ Region: struct {
     }
 
     impl Close {
+        /// Unmaps a reserved region's pages; an adopted region's memory stays the caller's.
+        ///
+        /// ```jet
+        /// region: Region.reserve(4096) !! panic("{err}")
+        /// region.remaining() // => 4096
+        /// ```
         close: fn(^^self) {
             if !self.mapped {
                 return
@@ -557,6 +718,14 @@ priv __ContextAllocator: struct {
 }
 
 /// Exchanges the values in `a` and `b` without copying.
+///
+/// ```jet
+/// ^first: 1
+/// ^second: 2
+/// swap(^first, ^second)
+/// first // => 2
+/// second // => 1
+/// ```
 swap: fn<T>(a: ^T, b: ^T) -[!Panic]> {
     held: a.move()
     a = b.move()
@@ -564,6 +733,14 @@ swap: fn<T>(a: ^T, b: ^T) -[!Panic]> {
 }
 
 /// Installs `value` in `target` and returns the previous value without copying.
+///
+/// ```jet
+/// ^slot: "old"
+/// incoming: "new"
+/// previous: replace(^slot, ^^incoming)
+/// previous // => old
+/// slot // => new
+/// ```
 replace: fn<T>(target: ^T, value: ^^T) -[!Panic]> T {
     held: target.move()
     target = value.move()

@@ -63,7 +63,7 @@ store_publish_nix_cas_bundle: fn(verification: StoreVerification, project: Strin
 // Import a project Nix CAS bundle only after checking its declared digest.
 // Returns the import report and the manifest's member keys.
 store_import_nix_cas_bundle: fn(verification: StoreVerification, project: String, roots: HangarRoots, digest: String) -> {report: HangarArchiveReport, digests: [String]} StoreError! {
-    store_nix_cas_import_with_expectation(verification, project, roots, digest, None)!
+    store_nix_cas_import_expecting(verification, project, roots, digest, None)!
 }
 
 // Import a Nix CAS bundle against the lock's complete closure identity. The
@@ -82,10 +82,10 @@ store_import_nix_cas_bundle_checked: fn(verification: StoreVerification, project
         cache_key: closure.cache_key.copy(),
         references: closure.references.copy(),
     }
-    store_nix_cas_import_with_expectation(verification, project, roots, digest, Val(expectation))!
+    store_nix_cas_import_expecting(verification, project, roots, digest, Val(expectation))!
 }
 
-store_nix_cas_import_with_expectation: fn(verification: StoreVerification, project: String, roots: HangarRoots, digest: String, expectation: NixReplayExpectation?) -> {report: HangarArchiveReport, digests: [String]} StoreError! {
+store_nix_cas_import_expecting: fn(verification: StoreVerification, project: String, roots: HangarRoots, digest: String, expectation: NixReplayExpectation?) -> {report: HangarArchiveReport, digests: [String]} StoreError! {
     store_archive_validate_digest(digest)!
     path: files.join(files.join(pkg_managed_dir(project), STORE_PROJECT_NIX_CAS_DIR), digest)
     bytes: files.read_bytes(path)!
@@ -276,11 +276,11 @@ store_nix_cas_validate_platform: fn(value: String) StoreError! {
 // `nix.index.revision` and `nix.cache.key` over raw cache-admission entries
 // that share the same output hash.
 store_nix_cas_select_entry_unlocked: fn(verification: StoreVerification, roots: HangarRoots, target: String) -> StoreEntry StoreError! {
-    selected: store_nix_cas_select_entry_with_graph_unlocked(verification, roots, target)!
+    selected: store_nix_cas_select_entry_and_graph_unlocked(verification, roots, target)!
     Ok(selected.entry)
 }
 
-store_nix_cas_select_entry_with_graph_unlocked: fn(verification: StoreVerification, roots: HangarRoots, target: String) -> {entry: StoreEntry, graph: ClosureGraph} StoreError! {
+store_nix_cas_select_entry_and_graph_unlocked: fn(verification: StoreVerification, roots: HangarRoots, target: String) -> {entry: StoreEntry, graph: ClosureGraph} StoreError! {
     migrated: store_migrate_closure_graph_unlocked(verification, roots)!
     entries: store_list_unlocked(roots)!
     loop entry in entries {
@@ -348,7 +348,7 @@ store_nix_cas_verify_entry_in_graph: fn(verification: StoreVerification, roots: 
 // objects, rooted at the output digest, with a manifest built from the
 // closure graph and the producer's locked index facts.
 store_nix_cas_build_unlocked: fn(verification: StoreVerification, roots: HangarRoots, target: String) -> HangarArchive StoreError! {
-    selected: store_nix_cas_select_entry_with_graph_unlocked(verification, roots, target)!
+    selected: store_nix_cas_select_entry_and_graph_unlocked(verification, roots, target)!
     entry: selected.entry
     graph: selected.graph
     producer: ProducerRecord.decode(entry.producer_record) !! return Err(StoreError.InvalidData("Nix CAS export has invalid producer record: {err.message()}"))
@@ -400,17 +400,17 @@ store_nix_cas_build_unlocked: fn(verification: StoreVerification, roots: HangarR
     if !has_output {
         return Err(StoreError.InvalidData("Nix CAS bundle is missing its output object"))
     }
-    manifest: store_nix_cas_build_manifest_with_index(objects, reference_index, root_digest, platform, revision, cache_key)!
+    manifest: store_nix_cas_build_manifest_from_index(objects, reference_index, root_digest, platform, revision, cache_key)!
     archive: HangarArchive{root_id: root_digest.copy(), objects: objects, nix_manifest: Val(manifest), signature: None}
     store_nix_cas_validate_bundle_internal(archive, None, false)!
     Ok(archive)
 }
 
 store_nix_cas_build_manifest: fn(objects: [HangarArchiveObject], graph: ClosureGraph, output: String, platform: String, revision: String, cache_key: String) -> NixClosureManifest StoreError! {
-    store_nix_cas_build_manifest_with_index(objects, graph.reference_index(), output, platform, revision, cache_key)!
+    store_nix_cas_build_manifest_from_index(objects, graph.reference_index(), output, platform, revision, cache_key)!
 }
 
-store_nix_cas_build_manifest_with_index: fn(objects: [HangarArchiveObject], reference_index: [String:[String]], output: String, platform: String, revision: String, cache_key: String) -> NixClosureManifest StoreError! {
+store_nix_cas_build_manifest_from_index: fn(objects: [HangarArchiveObject], reference_index: [String:[String]], output: String, platform: String, revision: String, cache_key: String) -> NixClosureManifest StoreError! {
     ^object_keys: [String:Bool]{}
     loop object in objects { object_keys[object.digest] = true }
     ^members: [NixClosureMember]{}

@@ -3,6 +3,7 @@
 use jet_foundation.[
     name_empty,
     AST_NODE_GENERATED,
+    BodyHandleOp,
     AccessConvention,
     NodeKind,
     module_is_core,
@@ -20,6 +21,8 @@ use jet_foundation.[
     ast_add_expr_field,
     ast_add_expr_ident,
     ast_add_expr_str,
+    ast_add_expr_unit,
+    sema_collection_method_contract,
     ast_over_expr_ident,
     ast_over_expr_kind,
     ast_over_expr_span,
@@ -82,29 +85,29 @@ sema_expr_check_method_call: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         return sema_expr_check_method_call(^type_delta, tables, owner_ident, method, method_span, inferred_args, type_args, args, expected, program, environment, ^check)
     }
     context_get: sema_context_get(^type_delta, tables, receiver, method, method_span, args, expected, program, environment, ^check)
-    if context_get.handled { return context_get.value }
+    if context_get.handled { return context_get.value.copy() }
     dsl_literal: sema_expression_dsl_static_method_call(^type_delta, tables, receiver, method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
-    if dsl_literal.handled { return dsl_literal.value }
+    if dsl_literal.handled { return dsl_literal.value.copy() }
     explicit_unit: sema_expr_try_explicit_unit_method(^type_delta, tables, receiver, method, method_span, args, expected, program, environment, ^check)
-    if explicit_unit.handled { return explicit_unit.value }
+    if explicit_unit.handled { return explicit_unit.value.copy() }
     enum_variant: sema_expression_enum_variant_call(^type_delta, tables, receiver, method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
-    if enum_variant.handled { return enum_variant.value }
+    if enum_variant.handled { return enum_variant.value.copy() }
     receipt_attach: sema_receipt_try_attach(^type_delta, tables, receiver, method, method_span, args, expected, program, environment, ^check)
-    if receipt_attach.handled { return receipt_attach.value }
+    if receipt_attach.handled { return receipt_attach.value.copy() }
     pre_receiver: sema_expr_try_method_static_routes(^type_delta, tables, receiver, method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
-    if pre_receiver.handled { return pre_receiver.value }
+    if pre_receiver.handled { return pre_receiver.value.copy() }
     memo_stats: sema_function_header_memo_stats(^type_delta, tables, receiver, method, args, method_span, program, environment, ^check)
-    if memo_stats.handled { return memo_stats.value }
+    if memo_stats.handled { return memo_stats.value.copy() }
     root_call: sema_root_call_try(^type_delta, tables, receiver, method, method_span, type_args, args, expected, program, environment, ^check)
-    if root_call.handled { return root_call.value }
+    if root_call.handled { return root_call.value.copy() }
     ambient_input: sema_call_try_ambient_input_method(^type_delta, tables, receiver, method, method_span, type_args, args, expected, program, environment, ^check)
-    if ambient_input.handled { return ambient_input.value }
+    if ambient_input.handled { return ambient_input.value.copy() }
     effect_trait_call: sema_call_effect_trait_method(^type_delta, tables, receiver, method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
-    if effect_trait_call.handled { return effect_trait_call.value }
+    if effect_trait_call.handled { return effect_trait_call.value.copy() }
     missing: sema_call_static_missing_member(^type_delta, tables, receiver, method, method_span, args, program, environment, ^check)
-    if missing.handled { return missing.value }
+    if missing.handled { return missing.value.copy() }
     outcome_read: sema_value_method_outcome_read(^type_delta, tables, receiver, method, method_span, args, expected, program, environment, ^check)
-    if outcome_read.handled { return outcome_read.value }
+    if outcome_read.handled { return outcome_read.value.copy() }
     check.scopes.ownership_call_depth += 1
     // Chaining `.trim()`/`.after()`/`.before()` onto a string view reads it as
     // the borrowed text those methods take, and a builtin read method (`len`,
@@ -158,11 +161,10 @@ sema_expr_check_method_call: fn(type_delta: ^[InternerDelta], tables: ASTTables,
 
 // sema_expr_check_method_call once its receiver is checked.
 sema_expr_check_method_on: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, method_span: Span, owner_type_args: [TypeID], type_args: [TypeID], args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    if method == "text" {
-        sema_expr_lint_default_body_text(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, receiver, receiver_value.ty, args, ^check)
-    }
-    if method == "replace" {
-        sema_expr_lint_fixed_cleanup(program.registration_graph.interner.names, tables, check.tables_own, receiver, receiver_value.ty, args, method_span, ^check.diagnostics)
+    if method == {
+        "text" -> sema_expr_lint_default_body_text(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, receiver, receiver_value.ty, args, ^check)
+        "replace" -> sema_expr_lint_fixed_cleanup(program.registration_graph.interner.names, tables, check.tables_own, receiver, receiver_value.ty, args, method_span, ^check.diagnostics)
+        else -> {}
     }
     // `.call(…)` on a function value is the one spelling of a callable field
     // that shares its name with a method. Any other function value is called
@@ -190,9 +192,9 @@ sema_expr_check_method_on: fn(type_delta: ^[InternerDelta], tables: ASTTables, r
         projected: sema_call_value_checked_from_type(^type_delta, tables, program, environment, ^check, receiver, receiver_value, receiver_signature, args, Span{start: ast_over_expr_span(tables, check.tables_own, receiver).start, end: call_end}, [SemaCallDefaultValue]{}, expected)
         check.scopes.ownership_call_depth -= 1
         projected_value: projected ?? return None
-        check.context.call_return_views.push(SemaCallReturnView{span: method_span, facts: projected_value.return_view_facts})
+        check.context.call_return_views.push(SemaCallReturnView{span: method_span, facts: projected_value.return_view_facts.copy()})
         if !sema_expr_record_call_fact(type_delta, program, environment, ^check, method_span, projected_value) { return None }
-        return Val(projected_value.value)
+        return Val(projected_value.value.copy())
     }
     routed_method: core_source_receiver_method(if core_source_receiver_method_routes(method, args.len()) { sema_expr_receiver_nominal_identity(^type_delta, program, environment, check, receiver_value.ty) } else { type_name(types_syntax(program.registration_graph.interner, type_delta, receiver_value.ty)) }, method, args.len())
     // Only method absence enables the callable field. As in the reference,
@@ -206,10 +208,12 @@ sema_expr_check_method_on: fn(type_delta: ^[InternerDelta], tables: ASTTables, r
         sema_sync_own_names(^check)
         return sema_expr_check_indirect_call(^type_delta, tables, callee, args, Span{start: method_span.start, end: call_end}, expected, program, environment, ^check)
     }
+    iterator_iter: sema_expr_try_iterator_iter_method(^type_delta, tables, receiver, receiver_value, method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
+    if iterator_iter.handled { return iterator_iter.value.copy() }
     take_pattern: sema_expr_check_take_pattern_method(^type_delta, tables, receiver, receiver_value, method, args, method_span, expected, program, environment, ^check)
-    if take_pattern.handled { return take_pattern.value }
+    if take_pattern.handled { return take_pattern.value.copy() }
     zip: sema_expression_zip_method(^type_delta, tables, receiver, receiver_value, method, args, method_span, expected, program, environment, ^check)
-    if zip.handled { return zip.value }
+    if zip.handled { return zip.value.copy() }
     if method == "count_by" && args.len() == 1 && type_args.len() == 0 && types_view(program.registration_graph.interner, type_delta, receiver_signature) == .Apply(query_name, query_params) && sema_data_nominal_is(query_name, "Query") && query_params.len() == 1 {
         if sema_data_count_by_target(^type_delta, tables, args[0].expr, query_params[0], program, environment, check) == .Val(target) {
             interned_name_218_0: sema_intern_name(program, ^check.context, target.column)
@@ -249,16 +253,13 @@ sema_expr_check_method_on: fn(type_delta: ^[InternerDelta], tables: ASTTables, r
     if sema_call_math_lane_reduce_rejected(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, receiver_value.ty, method, args, ^check.diagnostics) {
         return None
     }
-    if method == "routes" {
-        sema_call_app_route_root(^type_delta, tables, receiver, receiver_value, args, method_span, program, environment, ^check)
+    if method == {
+        "routes" -> sema_call_app_route_root(^type_delta, tables, receiver, receiver_value, args, method_span, program, environment, ^check)
+        "csr" | "island" | "hydration_dev" | "hydration_release" -> sema_call_app_browser_feature(^type_delta, receiver_value, method, method_span, environment, program, check.context.function_name, ^check.diagnostics)
+        "background" -> sema_call_app_native_feature(^type_delta, receiver_value, method, method_span, environment, program, check.context.function_name, ^check.diagnostics)
+        "images" -> sema_call_app_image_settings(^type_delta, tables, receiver_value, args, program, environment, ^check)
+        else -> {}
     }
-    if method == "csr" || method == "island" || method == "hydration_dev" || method == "hydration_release" {
-        sema_call_app_browser_feature(^type_delta, receiver_value, method, method_span, environment, program, check.context.function_name, ^check.diagnostics)
-    }
-    if method == "background" {
-        sema_call_app_native_feature(^type_delta, receiver_value, method, method_span, environment, program, check.context.function_name, ^check.diagnostics)
-    }
-    if method == "images" { sema_call_app_image_settings(^type_delta, tables, receiver_value, args, program, environment, ^check) }
     // Core declares the UI backends' `set_focus_group`, so its focus-ring lint
     // runs ahead of the declared-method check, not among the builtin routes.
     sema_call_ui_backend_lint(type_delta, tables, receiver_value, method, args, method_span, program, environment, ^check)
@@ -267,20 +268,20 @@ sema_expr_check_method_on: fn(type_delta: ^[InternerDelta], tables: ASTTables, r
     // `cache` of its own.
     if sema_app_is_graph(^type_delta, receiver_value.ty, environment, program) {
         graph_method: sema_call_app_graph_method(^type_delta, tables, receiver, receiver_value, method, type_args, args, method_span, expected, program, environment, ^check)
-        if graph_method.handled { return graph_method.value }
+        if graph_method.handled { return graph_method.value.copy() }
     }
     // core.build's `Build` declares its methods, but the checker shapes a
     // build option, `b.generate`, `b.contribute` and an output's `options:`,
     // and holds `b.compiler` to the root build, ahead of the declared check.
     build: sema_call_try_build_context_method(^type_delta, tables, receiver, receiver_value, method, args, method_span, expected, program, environment, ^check)
-    if build.handled { return build.value }
+    if build.handled { return build.value.copy() }
     // A declared nominal owns the methods it declares, even when its leaf
     // spells a builtin carrier such as Core's `URL` or `MIME`; builtin handle
     // routes apply only when no declared method matches.
     declared: sema_expr_declares_nominal_method(^type_delta, program, environment, check, receiver_value.ty, routed_method, true)
     if !declared {
         special: sema_expr_try_method_special_routes(^type_delta, tables, receiver, receiver_value, method, owner_type_args, type_args, args, method_span, expected, program, environment, ^check)
-        if special.handled { return special.value }
+        if special.handled { return special.value.copy() }
     } else if sema_clock_handle_receiver_name(program.registration_graph.interner, type_delta, receiver_value.ty) == "Clock" {
         // Core declares Clock's methods, but reading a Clock that is neither
         // deterministic nor the system clock still reads ambient time: the time
@@ -296,6 +297,39 @@ sema_expr_check_method_on: fn(type_delta: ^[InternerDelta], tables: ASTTables, r
         }
     }
     sema_expr_check_declared_method(^type_delta, tables, receiver, receiver_value, method, routed_method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
+}
+
+// A value whose type implements Iterator takes every Iter method it does not
+// declare itself through its canonical Iter: `source.m(…)` checks as `m` on
+// the `Iter<Item>` that `source` moves into and that pulls with its `next`
+// (BodyHandleOp.IteratorIter), so a user source shares the built-in Iter
+// adapters and terminals, with no second implementation of either.
+sema_expr_try_iterator_iter_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, method_span: Span, owner_type_args: [TypeID], type_args: [TypeID], args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    unhandled: SemaMethodSpecialCheck{handled: false, value: None}
+    // A declared method wins; a type with no `next` is no Iterator, which
+    // spares the impl lookup on every other undeclared method.
+    if sema_expr_declares_nominal_method(^type_delta, program, environment, check, receiver_value.ty, method, true) { return unhandled }
+    if !sema_expr_declares_nominal_method(^type_delta, program, environment, check, receiver_value.ty, "next", true) { return unhandled }
+    own: sema_iterator_facts(^type_delta, program, environment, receiver_value.ty) ?? return unhandled
+    graph: program.registration_graph
+    iter_ty: types_make(graph.interner, ^type_delta, TypeView.Apply{name: "Iter", args: [TypeID]{own.item.copy()}})
+    if sema_collection_method_contract(graph.interner, type_delta, iter_ty, method) == None && !sema_expression_zip_family_name(method) { return unhandled }
+    if own.error != TYPE_ID_NEVER {
+        check.diagnostics.push(sema_error("E0311", method_span, "`.{method}()` needs an Iterator whose `next` cannot fail, but `{sema_type_show(graph.interner, type_delta, receiver_value.ty)}` fails with `{sema_type_show(graph.interner, type_delta, own.error)}`", "an Iter adapter pulls one item at a time and has no rail for a pull that fails", "loop over it with `loop item in source`, which passes each failure up, or declare `{method}` on the type"))
+        sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+        return SemaMethodSpecialCheck{handled: true, value: None}
+    }
+    receiver_span: ast_over_expr_span(tables, check.tables_own, receiver)
+    moved: if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident { sema_expression_zip_consume_receiver(^type_delta, tables, receiver, receiver_value.ty, method, program, environment, ^check) } else { sema_ownership_check_method_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Move, method, receiver_span) }
+    if !moved {
+        sema_handle_infer_args(^type_delta, tables, args, program, environment, ^check)
+        return SemaMethodSpecialCheck{handled: true, value: None}
+    }
+    source: sema_tree_node(graph.interner, type_delta, iter_ty, TExprKind.HandleMethod{receiver: receiver_value.copy(), operation: BodyHandleOp.IteratorIter{next: own.next_key.copy()}, args: [TExpr]{}}, receiver_span)
+    // The receiver was checked and moved above; the Iter method sees a
+    // generated stand-in, so no route reads or moves it a second time.
+    stand_in: ast_add_expr_unit(^check.tables_own, receiver_span, AST_NODE_GENERATED)
+    SemaMethodSpecialCheck{handled: true, value: sema_expr_check_method_on(^type_delta, tables, stand_in, source, method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)}
 }
 
 // The ordinary registered-method call: operator or declared candidates,
@@ -332,7 +366,7 @@ sema_expr_check_declared_method: fn(type_delta: ^[InternerDelta], tables: ASTTab
         if argument_types[0] == .Val(rhs) {
             rhs_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, rhs)
             loop resolution in sema_expr_registration_operator_candidates(^type_delta, graph, receiver_value.ty, rhs_id, trait_name, method, false, method_span, environment, program, ^check.scopes, ^check.diagnostics) {
-                candidates.push(resolution.candidate)
+                candidates.push(resolution.candidate.copy())
             }
         }
     }
@@ -349,9 +383,9 @@ sema_expr_check_declared_method: fn(type_delta: ^[InternerDelta], tables: ASTTab
     if sema_call_core_method_unbuilt(^type_delta, receiver_value.ty, routed_method, method_span, before, program, environment, ^check) {
         return None
     }
-    check.context.call_return_views.push(SemaCallReturnView{span: method_span, facts: value.return_view_facts})
+    check.context.call_return_views.push(SemaCallReturnView{span: method_span, facts: value.return_view_facts.copy()})
     if !sema_expr_record_call_fact(type_delta, program, environment, ^check, method_span, value) { return None }
-    Val(value.value)
+    Val(value.value.copy())
 }
 
 // The secret type `T` of an `ExpiringSecret<T>` receiver.

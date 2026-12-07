@@ -474,6 +474,8 @@
     remove.setAttribute("data-param-remove", String(i));
     remove.title = "Remove Input Pin";
     remove.textContent = "-";
+    // The pin inputs have no listener of their own: Apply pins reads them.
+    for (const input of [name, type, fallback]) input.setAttribute("data-details-apply-op", "apply-function-pins");
     tools.append(name, type, fallback, remove);
     row.appendChild(tools);
     return row;
@@ -499,8 +501,9 @@
     input.setAttribute("aria-label", "Return type");
     input.title = "Return Type";
     input.value = outType;
+    input.setAttribute("data-details-apply-op", "set-function-output");
     tools.append(input);
-    appendButton(tools, "set-function-output", "Set");
+    appendButton(tools, "set-function-output", "Set").setAttribute("data-field-apply", "set-function-output");
     appendButton(tools, "remove-function-output", "Void");
     row.appendChild(tools);
     return row;
@@ -1214,7 +1217,25 @@
     title.className = "pin-card-title";
     appendText(title, "b", "", p.name);
     const small = appendText(title, "small", "", flags);
-    appendText(small, "span", "", " - " + type);
+    const declared = isExecPin(p) ? null : declaredTypeDocs(type);
+    if (declared && declared.source_span) {
+      // A type the source declares links to its declaration and its docs.
+      appendText(small, "span", "", " - ");
+      const link = document.createElement("a");
+      link.href = "#span-" + declared.source_span.start + "-" + declared.source_span.end;
+      link.textContent = type;
+      link.title = declared.docs || declared.type;
+      link.setAttribute("data-type-docs", declared.type);
+      link.addEventListener("click", (event) => {
+        event.preventDefault();
+        setSourceHash(declared.source_span);
+        window.__jetCanvasTypeDocs = declared;
+        showToast(declared.docs ? declared.type + ": " + declared.docs.split("\n")[0] : declared.type);
+      });
+      small.appendChild(link);
+    } else {
+      appendText(small, "span", "", " - " + type);
+    }
     card.appendChild(title);
     appendButton(card, "", "Actions", "", { "data-pin-menu": p.pin_id });
     return card;
@@ -1330,6 +1351,10 @@
       const node = (graph.nodes || []).find((candidate) => candidate.title === callee[1] || candidate.title === "." + callee[1]);
       const output = node && (graph.pins || []).find((candidate) => candidate.node_id === node.node_id && candidate.direction === "output" && !isExecPin(candidate));
       if (output) return { type: output.type || "unknown", known: true, fallible: !!output.fallible, ability: output.ability || "" };
+      // A call of a function this file draws has that function's return type.
+      const target = (latestDoc && latestDoc.graphs || []).find((candidate) => candidate.function && candidate.function.name === callee[1]);
+      const returns = target ? String(target.function.returns || "").trim() : "";
+      if (returns && !/[?!]$/.test(returns)) return { type: returns, known: true, fallible, ability };
     }
     return { type: null, known: false, fallible, ability };
   }
@@ -1423,7 +1448,7 @@
 
     const pinActions = document.createElement("div");
     pinActions.className = "signature-actions";
-    appendButton(pinActions, "apply-function-pins", "Apply pins", "primary");
+    appendButton(pinActions, "apply-function-pins", "Apply pins", "primary").setAttribute("data-field-apply", "apply-function-pins");
     board.appendChild(pinActions);
     section.appendChild(board);
 
@@ -2123,10 +2148,19 @@
       } else if (plan.exact && replacement && expr) {
         postTransaction({ schema_version: 1, op: "edit_inline_expr", revision: latestDoc.revision, inline_expr_id: expr.inline_expr_id, new_expr: replacement });
       } else if (!plan.exact) {
-        const expr = inlineForPin(graph, input);
+        // A compatible but different type lands as a visible conversion call
+        // around the dragged value, in one source transaction.
+        if (!expr || !replacement) {
+          showToast("Conversion needs an inline source expression");
+          return true;
+        }
         const callee = window.prompt("Visible conversion function", (input.type || "Value") + ".from");
-        if (expr && callee) postTransaction({ schema_version: 1, op: "insert_visible_conversion", revision: latestDoc.revision, inline_expr_id: expr.inline_expr_id, callee });
-        else showToast("Conversion needs an inline source expression");
+        if (!callee) return true;
+        if (!qualifiedSourceExpression(callee)) {
+          showToast("Conversion function must be a Jet name", { isError: true });
+          return true;
+        }
+        postTransaction({ schema_version: 1, op: "edit_inline_expr", revision: latestDoc.revision, inline_expr_id: expr.inline_expr_id, new_expr: callee + "(" + replacement + ")" });
       } else {
         showToast(plan.label + ": no safe source anchor");
       }
@@ -2162,7 +2196,7 @@
       showToast("Wire refused: exec wire has no source anchor");
       return true;
     }
-    postTransaction({
+    openExecReorderPreview({
       schema_version: 1,
       op: "reorder_statements",
       revision: latestDoc.revision,

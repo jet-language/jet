@@ -1,0 +1,53 @@
+# `jet inspect code --symbol` maps a symbol to code only through what the
+# image itself records. At -O0 `square` keeps its own code, a standalone
+# range at its declaration line. At -O1 it is inlined into `sum_squares`,
+# which is inlined into `run`: the image's DWARF records each inlined run,
+# so `square` is listed as inlined code with its caller, and `run`'s range
+# lists what it inlines. A name the image holds no code for is an explicit
+# absence, never a guessed range.
+write: prog.jet = "use process: core.process\n\nsquare: fn(i: Int) -> Int { i * i }\n\nsum_squares: fn(n: Int) -> Int {\n    ^total: 0\n    loop i in 0..<n {\n        sq: square(i)\n        total += sq\n    }\n    total\n}\n\nrun: fn() {\n    n: Int.parse(process.args().get(0) ?? \"1000\") !! 1000\n    print(sum_squares(n))\n}\n"
+
+step build_o0: jet build -O0 prog.jet
+env: NO_COLOR=1
+exit: 0
+
+step standalone: jet inspect code prog.jet --symbol square --json
+env: NO_COLOR=1
+exit: 0
+json: stdout doc $ valid
+json: stdout doc $.records[0].status = "available"
+json: stdout doc $.records[0].ranges[0].mapping = "standalone"
+json: stdout doc $.records[0].ranges[0].decl = 3
+stdout: ~ "\"line\":3"
+
+step build_o1: jet build -O1 prog.jet
+env: NO_COLOR=1
+exit: 0
+
+step inlined: jet inspect code prog.jet --symbol square --json
+env: NO_COLOR=1
+exit: 0
+json: stdout doc $ valid
+json: stdout doc $.records[0].status = "available"
+stdout: ~ "\"mapping\":\"inlined\""
+stdout: ~ "\"inlined_into\":\"sum_squares on line 8 in run\""
+
+step inlined_text: jet inspect code prog.jet --symbol square
+env: NO_COLOR=1
+exit: 0
+stdout: ~ "square [inlined]"
+stdout: ~ "  inlined into sum_squares on line 8 in run\n"
+
+step caller: jet inspect code prog.jet --symbol run --json
+env: NO_COLOR=1
+exit: 0
+json: stdout doc $.records[0].ranges[0].mapping = "standalone"
+stdout: ~ "\"inlined\":[{\"symbol\":\""
+stdout: ~ "{\"symbol\":\"square\",\"address\":"
+
+step absent: jet inspect code prog.jet --symbol never_declared --json
+env: NO_COLOR=1
+exit: 1
+json: stdout doc $.records[0].status = "unavailable"
+json: stdout doc $.records[0].ranges #= 0
+stdout: ~ "absent: the artifact holds no code for `never_declared`"

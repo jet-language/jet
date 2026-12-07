@@ -1,0 +1,78 @@
+// A JSON body read keeps its failures apart: text that is not JSON is
+// Decode with one FieldError at path "", a field of the wrong type is Decode
+// with that field's path, a body whose framing breaks is InvalidFraming and
+// one the peer cuts short is a transport error. The same holds for a parsed
+// request and a live response, and the body limit still answers BodyTooLarge
+// before any decode.
+package: {
+    name: "http_json_decode_errors"
+    authority: { allow: [Env.Read, FS.Read, IO, Net, Rand, Time] }
+}
+
+use {
+    http: core.http
+    net: core.net
+}
+
+#Codable
+Order: struct {
+    item: String,
+    qty: Int,
+}
+
+outcome: fn(read: Order HTTPError!) -> String {
+    if read == {
+        .Ok(order) -> "ok {order.item} x{order.qty}"
+        .Err(error) -> {
+            if error == {
+                .Decode(errors) -> {
+                    ^shown: [String]{}
+                    loop failure in errors { shown.push("[{failure.path}] {failure.reason}") }
+                    "Decode {errors.len()}: {shown.join(" | ")}"
+                }
+                .InvalidFraming -> "InvalidFraming"
+                .BodyTooLarge(limit) -> "BodyTooLarge {limit}"
+                .InvalidMethod | .InvalidURL | .InvalidHeader | .InvalidStatus | .BodyConsumed | .UnsupportedEncoding | .Canceled | .Resolve(_) | .Connect(_) | .TLS(_) | .Timeout(_) | .Proxy(_) | .Redirect(_) | .Protocol(_) | .IO(_) | .Policy(_) | .ResourceUnavailable(_) | .Internal(_) | .UnsupportedTarget(_) -> "other {error:Debug}"
+            }
+        }
+    }
+}
+
+posted: fn(body: String) -> HTTPRequest {
+    http.parse_request("POST /orders HTTP/1.1\r\nHost: example.test\r\nContent-Length: {body.len()}\r\n\r\n{body}".bytes()) !! panic("parse")
+}
+
+answer: fn(listener: TCPListener, reply: String) {
+    ^stream: listener.accept() !! panic("accept")
+    _request: stream.read(8192) !! panic("request")
+    stream.write_bytes(reply.bytes()) !! panic("write")
+}
+
+run: fn() (Closed | HTTPError | NetError | TaskFailure)! {
+    print("request good: {outcome(posted("{{\"item\":\"mug\",\"qty\":2}}").json<Order>())}")
+    print("request malformed: {outcome(posted("{{not json").json<Order>())}")
+    print("request wrong type: {outcome(posted("{{\"item\":\"mug\",\"qty\":\"two\"}}").json<Order>())}")
+    print("request over limit: {outcome(posted("{{\"item\":\"mug\",\"qty\":2}}").body().json<Order>(8))}")
+
+    { sender, receiver: address }: channel<String>()
+    t: task {
+        listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
+        sender.send(listener.local_addr() !! panic("address")) !! panic("send")
+        answer(listener, "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{{not json")
+        answer(listener, "HTTP/1.1 200 OK\r\nContent-Length: 22\r\n\r\n{{\"item\":7,\"qty\":\"two\"}}")
+        answer(listener, "HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n{{\"item\":\"mug\"")
+        answer(listener, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n{{}}\r\n0\r\n\r\n")
+    }
+    addr: address.receive() !! panic("address")
+    malformed: http.get("http://{addr}/malformed") !! panic("malformed")
+    print("response malformed: {outcome(malformed.json<Order>())}")
+    wrong: http.get("http://{addr}/wrong") !! panic("wrong")
+    print("response wrong types: {outcome(wrong.json<Order>())}")
+    short: http.get("http://{addr}/short") !! panic("short")
+    print("response cut short: {outcome(short.json<Order>())}")
+    if http.get("http://{addr}/chunked") == {
+        .Ok(chunked) -> print("response bad chunk: {outcome(chunked.json<Order>())}")
+        .Err(error) -> print("response bad chunk: {outcome(Err(error))}")
+    }
+    t.join()!
+}

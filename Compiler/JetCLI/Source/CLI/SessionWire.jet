@@ -13,9 +13,9 @@ use {
         os_failed,
         os_load_byte,
         os_map,
-        os_read,
+        os_read_i64,
         os_unmap,
-        os_write,
+        os_write_i64,
     ]
     jet_foundation.[
         compiler_service_array,
@@ -74,7 +74,7 @@ jet_cli_session_fill: fn(reader: ^JetSessionReader) -> Bool Err! {
     }
     ^got: -OS_EINTR
     loop got == -OS_EINTR {
-        got = os_read(reader.fd, buf, JET_SESSION_READ_BUF)
+        got = Int{os_read_i64(I64{reader.fd}, I64{buf}, I64{JET_SESSION_READ_BUF})}
     }
     if got < 0 {
         ^_: os_unmap(buf, JET_SESSION_READ_BUF)
@@ -98,7 +98,7 @@ jet_cli_session_fill: fn(reader: ^JetSessionReader) -> Bool Err! {
             reader.offset = 0
         }
     }
-    #Unsafe("buf holds `got` readable bytes from os_read within its mapped page") {
+    #Unsafe("buf holds `got` readable bytes from os_read_i64 within its mapped page") {
         loop idx in 0..<got {
             reader.pending.push(U8{os_load_byte(buf + idx)})
         }
@@ -138,7 +138,7 @@ jet_cli_session_read_line: fn(reader: ^JetSessionReader, max_bytes: Int{JET_SESS
                 else -> { line.push(byte) }
             }
         }
-        filled: jet_cli_session_fill(^reader) !! return JetSessionLine.ReadError{message: err.message}
+        filled: jet_cli_session_fill(^reader) !! return JetSessionLine.ReadError{message: err.message.copy()}
         if !filled {
             if total_bytes == 0 { return JetSessionLine.EOF }
             if oversized { return JetSessionLine.TooLong{bytes: total_bytes} }
@@ -176,7 +176,7 @@ jet_cli_session_write_all: fn(fd: Int, text: String) -> Bool {
         }
         ^written: 0
         loop written < step {
-            wrote: os_write(fd, buf + written, step - written)
+            wrote: Int{os_write_i64(I64{fd}, I64{buf + written}, I64{step - written})}
             if wrote == -OS_EINTR { skip }
             if wrote <= 0 {
                 ok = false
@@ -231,6 +231,7 @@ jet_cli_session_hello_line: fn(toolchain: String, verb: String, attached: Bool, 
         "\"kind\":\"hello\"",
         "\"ok\":{if ok { "true" } else { "false" }}",
         "\"toolchain\":{jet_cli_json_control_quote(toolchain)}",
+        "\"version\":{jet_cli_json_control_quote(JET_VERSION)}",
         "\"attached\":{if attached { "true" } else { "false" }}",
         "\"pid\":{pid}",
     }
@@ -315,7 +316,7 @@ jet_cli_session_read_env_map: fn(obj: Dyn, name: String) -> [JetCLIEnvVar] {
     if field == .Object(entries) {
         loop entry in entries {
             if entry.value == .Text(val_text) {
-                out.push(JetCLIEnvVar{name: entry.key, value: val_text})
+                out.push(JetCLIEnvVar{name: entry.key.copy(), value: val_text})
             }
         }
     }

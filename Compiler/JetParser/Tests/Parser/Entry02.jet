@@ -138,14 +138,14 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 }
 
 #Test("grouped_function_rules_keep_meta_and_policy_semantics") {
-    p: entry02_program("#[Policy(copies: .Explicit), Meta(category: \"api\", maturity: .Tested), Job]\nsync: fn() {{}}\n")
+    p: entry02_program("#[Policy(explicit_units), Meta(category: \"api\", maturity: .Tested), Job]\nsync: fn() {{}}\n")
     f: entry02_func(p, "sync")
     assert(f.is_job)
     assert(f.meta != None)
     assert(f.maturity == (Val(.Tested)))
     assert(
         loop declaration in p.program.policy_declarations {
-            if declaration.key == .Copies && declaration.scope == .Function && declaration.target == (Val(f.span)) {
+            if declaration.key == .ExplicitUnits && declaration.scope == .Function && declaration.target == (Val(f.span)) {
                 break true
             }
         } ?? false,
@@ -223,7 +223,7 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
 #Test("ordered_function_and_file_groups_format_idempotently") {
     loop testcase in
         [
-        {source: "use core.mem\n#[Policy(copies: .Explicit), Meta(category: \"ffi\"), Job, Unsafe(\"register ABI\", obligations: .None), FFI(c)]\nadd: fn() {{\n    \"\"\"void add(void) {{}}\"\"\"\n}}\n", expected: "#[Policy(copies: .Explicit), Meta(category: \"ffi\"), Job, Unsafe(\"register ABI\", obligations: .None), FFI(c)]"},
+        {source: "use core.mem\n#[Policy(explicit_units), Meta(category: \"ffi\"), Job, Unsafe(\"register ABI\", obligations: .None), FFI(c)]\nadd: fn() {{\n    \"\"\"void add(void) {{}}\"\"\"\n}}\n", expected: "#[Policy(explicit_units), Meta(category: \"ffi\"), Job, Unsafe(\"register ABI\", obligations: .None), FFI(c)]"},
         {source: "#[HTML(\"index.html\"), PubFile, Target(Wasm), NoPrelude]\nmain: fn() {{}}\n", expected: "#[HTML(\"index.html\"), PubFile, Target(Wasm), NoPrelude]"},
     ] {
         expected: testcase.expected
@@ -673,11 +673,9 @@ entry02_unit_result: fn(ty: Type?, error_name: String) -> Bool {
     assert(entry02_is_name_field(tables, p.names, call.receiver, "crypto", "Secret"), "the receiver is `crypto.Secret`")
     holder: entry02_program(`run: fn() { tagged: #Reviewed holder.value.len() }`)
     field: entry02_binding(holder.program.tables, entry02_func(holder, "run"))
-    assert(
-        if ast_expr_kind(holder.program.tables, field.init) == .MethodCall {
-            len_call: ast_expr_method_call(holder.program.tables, field.init)
-            ast_name_text(holder.names, len_call.method) == "len" && ast_expr_kind(holder.program.tables, len_call.receiver) == .Tainted && entry02_is_name_field(holder.program.tables, holder.names, ast_expr_tainted(holder.program.tables, len_call.receiver).value, "holder", "value")
-        } else { false },
-        "a value's field keeps the tag on the field",
-    )
+    assert(ast_expr_kind(holder.program.tables, field.init) == .Tainted, "a tag covers the value's whole postfix chain, as minus does")
+    tagged_len: ast_expr_tainted(holder.program.tables, field.init).value
+    assert(ast_expr_kind(holder.program.tables, tagged_len) == .MethodCall, "the tagged value is the `.len()` call")
+    len_call: ast_expr_method_call(holder.program.tables, tagged_len)
+    assert(ast_name_text(holder.names, len_call.method) == "len" && entry02_is_name_field(holder.program.tables, holder.names, len_call.receiver, "holder", "value"), "the call is `holder.value.len()`")
 }

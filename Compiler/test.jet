@@ -1,6 +1,6 @@
 // The compiler workspace's code suites, run by the test
 // profiles of package.jet: `jet test Compiler --profile packages`, `core`,
-// `fuzz`, `selfhost`, `inline_census` or `perf`. Each runs in its own child, where JET names the jet under test,
+// `fuzz`, `selfhost`, `inline_census`, `perf` or `sqllogictest`. Each runs in its own child, where JET names the jet under test,
 // JET_COMPILER_IDENTITY its identity (that jet sets it when the caller didn't)
 // and JET_TEST_SUITE_ROOT this package's directory; the checkout is its
 // parent. A row is one check; the profile compares the rows with
@@ -10,6 +10,7 @@ use {
     jet_testkit.[kit_exec_select_runs]
     files: core.files
     json: core.encoding.json
+    logictest: core.db.logictest
     process: core.process
     sys: core.sys
     time: core.time
@@ -110,6 +111,7 @@ test: fn(t: Test) -> Int {
     t.suite("selfhost", selfhost_rows)
     t.suite("inline_census", inline_census_rows)
     t.suite("perf", perf_rows)
+    t.suite("sqllogictest", sqllogictest_rows)
     t.run()
 }
 
@@ -587,7 +589,7 @@ package_dirs: fn(checkout: String, relative: String, members: [String], found: ^
     listed: files.list_dir(directory) !! return Err("couldn't list `{relative}`: {err:Debug}")
     loop entry in listed {
         if !entry.is_dir || test_data_dir(entry.name) { skip }
-        package_dirs(checkout, "{relative}/{entry.name}", members, ^found) !! return Err(err.message)
+        package_dirs(checkout, "{relative}/{entry.name}", members, ^found) !! return Err(err.message.copy())
     }
 }
 
@@ -653,7 +655,7 @@ TestSource: struct {
 test_sources: fn(setup: SuiteSetup) -> [TestSource] Err! {
     ^paths: [String]{}
     loop tree in COVERAGE_TREES {
-        jet_sources(setup.checkout, tree, ^paths) !! return Err(err.message)
+        jet_sources(setup.checkout, tree, ^paths) !! return Err(err.message.copy())
     }
     paths.sort()
     ^sources: [TestSource]{}
@@ -674,7 +676,7 @@ jet_sources: fn(checkout: String, relative: String, found: ^[String]) Err! {
     loop entry in listed {
         path: "{relative}/{entry.name}"
         if entry.is_dir && !test_data_dir(entry.name) && !TEST_INPUT_TREES.contains(path) {
-            jet_sources(checkout, path, ^found) !! return Err(err.message)
+            jet_sources(checkout, path, ^found) !! return Err(err.message.copy())
         }
         if !entry.is_dir && entry.name.ends_with(".jet") { found.push(path) }
     }
@@ -1050,7 +1052,7 @@ fuzz_rows: fn(rows: TestRows) {
     if programs.len() == 0 {
         return
     }
-    checks: [loop program in programs { fuzz_command(setup, program.cwd, [String]{"check", "--json", program.name}) }]
+    checks: [loop program in programs { fuzz_command(setup, program.cwd, [String]{"check", "--json", program.name.copy()}) }]
     checked: process.run_all(checks, fuzz_jobs(checks.len())) !! {
         rows.fail("fuzz", "couldn't start the fuzz checks: {err:Debug}")
         return
@@ -1069,7 +1071,7 @@ fuzz_rows: fn(rows: TestRows) {
         if failure != "" || !program.runs { skip }
         running.push(index)
         loop level in CORE_LEVELS {
-            runs.push(fuzz_command(setup, program.cwd, [String]{"run", "-{level}", program.name}))
+            runs.push(fuzz_command(setup, program.cwd, [String]{"run", "-{level}", program.name.copy()}))
         }
     }
     if runs.len() == 0 {
@@ -1224,7 +1226,7 @@ fuzz_named_code: fn(name: String) -> String {
     stem: name.removesuffix(".jet")
     cut: stem.rpartition(".")
     if cut.head == "" { return "no named code" }
-    cut.tail
+    cut.tail.copy()
 }
 
 // Why one run row fails; "" when it passes. The first level's run exits 0
@@ -1414,15 +1416,116 @@ perf_rows: fn(rows: TestRows) {
         }
         status: cells[cells.len() - 1]
         id: "{table} {cells[0]} {cells[1]}"
-        if {
-            status == "ok" -> rows.pass(id)
-            status == "OVER" -> rows.fail(id, "over the {PERF_COLUMN} budget: {cells.join(", ")}")
-            status == "absent" -> rows.skip(id, "the trace has none of its spans")
+        if status == {
+            "ok" -> rows.pass(id)
+            "OVER" -> rows.fail(id, "over the {PERF_COLUMN} budget: {cells.join(", ")}")
+            "absent" -> rows.skip(id, "the trace has none of its spans")
             else -> skip
         }
         count += 1
     }
     if count == 0 || (!checked.success && checked.code != 1) {
         rows.fail("budget", "Check.jet exited {checked.code}: {failure_line(checked.output)} {failure_line(checked.errors)}")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// sqllogictest: one row per file of the pinned public sqllogictest corpus,
+// `SQL/sqllogictest: <path>`, replayed by core.db.logictest on the SQL
+// engine of the Core built into the jet running this suite. Only the
+// `sqllogictest` profile runs it. SQLLOGICTEST_CORPUS/manifest.tsv pins the
+// corpus: the upstream commit, and each file's sha256, home and skip reason;
+// a file with a reason is a skipped row with that reason. The vendored files
+// sit in SQLLOGICTEST_CORPUS/test/; the cache files (index/, random/) sit
+// under $JET_SCRATCH_ROOT/cache/sqllogictest/<commit>/. Before any file
+// runs, a missing cache file the run selects is the failing row
+// `SQL/sqllogictest`, which names the command that fetches them; a file
+// whose sha256 isn't its pin fails its row.
+SQLLOGICTEST_ROW: "SQL/sqllogictest"
+
+SQLLOGICTEST_CORPUS: "Tests/Data/SQLLogicTest"
+
+SQLLOGICTEST_UPSTREAM: "https://codeload.github.com/gregrahn/sqllogictest/tar.gz"
+
+// One test file the manifest pins.
+SQLLogicTestFile: struct {
+    path: String,
+    sha256: String,
+    home: String,
+    skip: String,
+}
+
+// The shell command that fetches the cache files of `commit` into
+// $JET_SCRATCH_ROOT/cache/sqllogictest/<commit>/.
+sqllogictest_fetch: fn(commit: String) -> String {
+    folder: "\"$JET_SCRATCH_ROOT/cache/sqllogictest/{commit}\""
+    top: "sqllogictest-{commit}"
+    "mkdir -p {folder} && curl -fsSL {SQLLOGICTEST_UPSTREAM}/{commit} | tar -xz -C {folder} --strip-components=2 {top}/test/index {top}/test/random"
+}
+
+sqllogictest_rows: fn(rows: TestRows) {
+    setup: suite_setup(rows) ?? return
+    corpus: files.join(setup.checkout, SQLLOGICTEST_CORPUS)
+    text: files.read(files.join(corpus, "manifest.tsv")) !! {
+        rows.fail(SQLLOGICTEST_ROW, "couldn't read {SQLLOGICTEST_CORPUS}/manifest.tsv: {err:Debug}")
+        return
+    }
+    ^commit: ""
+    ^pinned: [SQLLogicTestFile]{}
+    ^number: 0
+    loop line in text.split("\n") {
+        number += 1
+        if line == "" || line.starts_with("#") { skip }
+        columns: line.split("\t").to_list()
+        if columns.len() == 2 && columns[0] == "commit" {
+            commit = columns[1].copy()
+            skip
+        }
+        if columns.len() < 3 || columns.len() > 4 || (columns[2] != "vendored" && columns[2] != "cache") {
+            rows.fail(SQLLOGICTEST_ROW, "{SQLLOGICTEST_CORPUS}/manifest.tsv:{number}: a row is `path, sha256, vendored|cache[, skip reason]`, tab-separated")
+            return
+        }
+        pinned.push(SQLLogicTestFile{path: columns[0].copy(), sha256: columns[1].copy(), home: columns[2].copy(), skip: if columns.len() == 4 { columns[3].copy() } else { "" }})
+    }
+    if commit == "" {
+        rows.fail(SQLLOGICTEST_ROW, "{SQLLOGICTEST_CORPUS}/manifest.tsv has no `commit` row")
+        return
+    }
+    scratch: sys.get("JET_SCRATCH_ROOT") ?? ""
+    cache: "{scratch}/cache/sqllogictest/{commit}"
+    ^absent: 0
+    loop file in pinned {
+        if file.skip == "" && file.home == "cache" && rows.selects("{SQLLOGICTEST_ROW}: {file.path}") && (scratch == "" || !files.is_file(files.join(cache, file.path))) { absent += 1 }
+    }
+    if absent > 0 {
+        lack: if scratch == "" { "JET_SCRATCH_ROOT is not set" } else { "{absent} of them are not in {cache}" }
+        rows.fail(SQLLOGICTEST_ROW, "the run needs the corpus cache files and {lack}; fetch them with: {sqllogictest_fetch(commit)}")
+        return
+    }
+    loop file in pinned {
+        id: "{SQLLOGICTEST_ROW}: {file.path}"
+        if !rows.selects(id) { skip }
+        if file.skip != "" {
+            rows.skip(id, file.skip)
+            skip
+        }
+        location: if file.home == "vendored" { files.join(corpus, "test/{file.path}") } else { files.join(cache, file.path) }
+        bytes: files.read_bytes(location) !! {
+            rows.fail(id, "couldn't read {location}: {err:Debug}")
+            skip
+        }
+        if crypto.sha256(bytes).hex() != file.sha256 {
+            rows.fail(id, "{location} is not the pinned file: its sha256 differs from manifest.tsv")
+            skip
+        }
+        script: String.from_bytes(bytes) !! {
+            rows.fail(id, "{location} is not UTF-8 text: {err:Debug}")
+            skip
+        }
+        replay: logictest.run(file.path, script)
+        if {
+            replay.failures.len() == 0 -> rows.pass(id)
+            else -> rows.fail(id, "{replay.failures.len()} of {replay.commands} commands failed; the first: {replay.failures[0]}")
+        }
     }
 }

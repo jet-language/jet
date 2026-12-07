@@ -949,7 +949,7 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     // On a machine with no heap, nothing the entries of a program whose
     // bodies check reach may allocate (sema_effect_check_heap_free); their
     // keys are read before the effect pass borrows the symbol table.
-    heap_free: if complete && sema_target_heap_free(final_graph) { final_graph.target_machine.name } else { "" }
+    heap_free: if complete && sema_target_heap_free(final_graph) { final_graph.target_machine.name.copy() } else { "" }
     heap_entries: if heap_free == "" { [String]{} } else { sema_target_entry_keys(modules, final_graph) }
     // The effect graph reads every checked body in place and stamps each
     // solved row onto `modules`. It borrows the run's symbol table and hands
@@ -962,7 +962,7 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
             ^extra_walked: [SemaTaintWalked]{}
             sema_finalize_effect_walks: #Task(.Group) {
                 walking: #Task sema_finalize_walk_all_on(final_graph, walk_inputs, walk_queue)!
-                effects = sema_finalize_effect_pass(^type_delta, ^modules, final_graph, effect_inputs, effect_prepared, effects.symbols, final_graph.interner, package_denials, denial_modules, file_caps, trait_caps, prep_functions, effect_threads, organization_denials, organization_source, stage.package_policies, expert_modules, heap_free, heap_entries, closed: closed, trace_sink: trace_sink)!
+                effects = sema_finalize_effect_pass(^type_delta, ^modules, final_graph, effect_inputs, effect_prepared, effects.symbols.copy(), final_graph.interner, package_denials, denial_modules, file_caps, trait_caps, prep_functions, effect_threads, organization_denials, organization_source, stage.package_policies, expert_modules, heap_free, heap_entries, closed: closed, trace_sink: trace_sink)!
                 if trace_sink == .Val(sink) { sink.end("sema.effects", effect_inputs.len()) }
                 remaining: walk_inputs.taint_order.len() - walk_queue.next.add(0)
                 if remaining > 0 {
@@ -977,7 +977,7 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
             }
         }
         else -> {
-            effects = sema_finalize_effect_pass(^type_delta, ^modules, final_graph, effect_inputs, effect_prepared, effects.symbols, final_graph.interner, package_denials, denial_modules, file_caps, trait_caps, prep_functions, effect_threads, organization_denials, organization_source, stage.package_policies, expert_modules, heap_free, heap_entries, closed: closed, trace_sink: trace_sink)!
+            effects = sema_finalize_effect_pass(^type_delta, ^modules, final_graph, effect_inputs, effect_prepared, effects.symbols.copy(), final_graph.interner, package_denials, denial_modules, file_caps, trait_caps, prep_functions, effect_threads, organization_denials, organization_source, stage.package_policies, expert_modules, heap_free, heap_entries, closed: closed, trace_sink: trace_sink)!
             if trace_sink == .Val(sink) { sink.end("sema.effects", effect_inputs.len()) }
             walked = sema_finalize_walk_all(final_graph, walk_inputs)!
         }
@@ -1005,6 +1005,9 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     // Nothing the entry reaches on a machine with no OS uses a module that
     // needs one, in Core and packages as in the program's own code.
     sema_target_no_os_reach_check(modules, final_graph, ^diagnostics)
+    // A volatile access at a literal address on such a machine keeps to its
+    // MMIO facts.
+    sema_target_mmio_check(modules, final_graph, ^diagnostics)
     // `#Target(OS.…)` impls: the axis conflict and ungated signature uses.
     sema_os_target_check(final_graph, ^diagnostics)
     // The typestate flow's findings (each body's checked receiver types,
@@ -1061,7 +1064,7 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     ^generic_reports: sema_generic_crossings_validate(modules)
     generic_reports.extend(sema_generic_duties_validate(modules))
     loop report in generic_reports {
-        ^located: [Diagnostic]{report.diagnostic}
+        ^located: [Diagnostic]{report.diagnostic.copy()}
         if sema_registration_module_index(final_graph, modules[report.module_index].module_identity) == .Val(found_index) {
             sema_attach_diagnostic_source_locations(^located, 0, final_graph.modules[found_index].source_segments)
         }
@@ -1092,7 +1095,7 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     if !sema_target_check_socket_surfaces(final_graph, core_usage.used_core, ^diagnostics) {
         complete = false
     }
-    if !sema_target_capability_check(final_graph, core_usage, ^diagnostics) { complete = false }
+    if !sema_target_capability_check(final_graph, modules, core_usage, ^diagnostics) { complete = false }
     // A Core import above the package's runtime ceiling is reported on the
     // the helpers those imports reach.
     ^import_blocked: [U32:Bool]{}
@@ -1121,7 +1124,7 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
         if !sema_comptime_layer_exceeds(module_usage.inferred_layer, ceiling) { skip }
         diagnostic_start: diagnostics.len()
         loop row in module_usage.usage_spans {
-            needed: jet_ring_prelude_closure_layer([String]{row.usage})
+            needed: jet_ring_prelude_closure_layer([String]{row.usage.copy()})
             if !sema_comptime_layer_exceeds(needed, ceiling) { skip }
             diagnostics.push(sema_comptime_runtime_ceiling_diagnostic(row.usage, needed, ceiling, Val(row.span), sema_runtime_ceiling_helper_chain(final_graph.interner.names, row.usage, source_module.program.imports)))
         }
@@ -1245,7 +1248,7 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     sema_name_display_diagnostics(final_graph, ^diagnostics)
     ^programs: [Program]{}
     if final_graph.retain_programs {
-        loop source_module in final_graph.modules { programs.push(source_module.program) }
+        loop source_module in final_graph.modules { programs.push(source_module.program.copy()) }
     }
     ^core_bodies: [SemaCoreBody]{}
     loop position in 0..<modules.len() {
@@ -1257,8 +1260,8 @@ sema_finalize_program: fn(type_delta: ^[InternerDelta], owned: ^^SemaRegistratio
     captures: if final_graph.core_seal { SemaCoreCaptures{bodies: core_bodies.move(), context: sema_core_bodies_context(final_graph)} } else { SemaCoreCaptures{bodies: [SemaCoreBody]{}, context: ""} }
     eval_answers: sema_eval_probe_answers(^modules)
     result: SemaGraphResult{
-        package_identity: final_graph.package_identity,
-        entry_module_identity: final_graph.entry_module_identity,
+        package_identity: final_graph.package_identity.copy(),
+        entry_module_identity: final_graph.entry_module_identity.copy(),
         modules: modules.move(),
         imports: stage.imports.copy(),
         package_policies: stage.package_policies.copy(),
@@ -1964,7 +1967,7 @@ sema_check_pure_live_blocks: fn(tables: ASTTables, name: String, body: [StmtNode
 
 priv sema_finalize_root_denials: fn(root_policy: ^^SemaRegistrationPackagePolicy?) -> {package_denials: [String], organization_denials: [String], organization_source: String} {
     policy: root_policy ?? return {package_denials: [String]{}, organization_denials: [String]{}, organization_source: ""}
-    {package_denials: policy.authority_deny ?? [String]{}, organization_denials: policy.organization_deny, organization_source: policy.organization_source}
+    {package_denials: policy.authority_deny.copy() ?? [String]{}, organization_denials: policy.organization_deny.copy(), organization_source: policy.organization_source.copy()}
 }
 
 priv sema_load_error_overlapped: fn(diagnostic: Diagnostic, graph: SemaRegistrationGraph) -> Bool {

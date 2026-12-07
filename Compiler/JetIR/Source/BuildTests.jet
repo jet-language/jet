@@ -18,21 +18,26 @@
 //                                jet_rt_test_property for a property body
 //                                (JetRuntime TestProperty.jet)
 // and one shared test.release(env), a no-op (the environment is null).
+// The suite runner `test.run(box, out)` reads JET_NATIVE_TEST_RECORDS_PATH
+// (exit 103 without it), opens it for the contract records
+// (jet_rt_test_contracts_open), spawns each selected test (only
+// `JET_NATIVE_TEST_ID`'s when set; unfiltered, every test but an isolated
+// one) and appends its record `JET_NATIVE_TEST <id>\n<wire>\n`, streaming
+// each serially or joining all after spawning; then, unfiltered, it runs
+// each Check Output once. It writes the suite's next iteration and its
+// failure count to `out` (JetRuntime TestSuite.jet). A checked
+// `#Pre`/`#Post` clause's first hold and every failure append
+// `JET_NATIVE_CONTRACT <held> <length>\n<site>\n` to that file as they
+// happen (JetRuntime TestContracts.jet).
 // The entry `main`:
 //   JET_NATIVE_TEST_REPORT_PATH set: report the outcome file and exit
 //   (jet_rt_test_read, jet_rt_test_finish_wire; exit 1 when a test failed).
-//   Otherwise: call the package's `test: fn(t: Test)` with a fresh suite; with
-//   TEST_SETTINGS_PLAN_ENV set that is `jet test`'s plan step (the calls
-//   have written their settings) and it exits 0. Then read
-//   JET_NATIVE_TEST_RECORDS_PATH (exit 103 without it), open it for the
-//   contract records (jet_rt_test_contracts_open), spawn each selected
-//   test (only `JET_NATIVE_TEST_ID`'s when set; unfiltered, every test but
-//   an isolated one) and append its record `JET_NATIVE_TEST <id>\n<wire>\n`,
-//   streaming each serially or joining all after spawning; then,
-//   unfiltered, run each Check Output once. A checked
-//   `#Pre`/`#Post` clause's first hold and every failure append
-//   `JET_NATIVE_CONTRACT <held> <length>\n<site>\n` to that file as they
-//   happen (JetRuntime TestContracts.jet).
+//   With the package's `test: fn(t: Test)`: with TEST_SETTINGS_PLAN_ENV set
+//   (`jet test`'s plan step) call it with no runner installed, so its
+//   setting calls write the plan and `t.run()` runs nothing, and exit 0;
+//   otherwise install test.run as the suite runner (jet_test_suite_install)
+//   and call it, so the suite runs where it calls `t.run()`.
+//   Without one: call test.run.
 use {
     jet_environment_names.[ENV_JET_NATIVE_TEST_ID, ENV_JET_NATIVE_TEST_RECORDS_PATH, ENV_JET_NATIVE_TEST_REPORT_PATH]
     jet_foundation.[Interner, compiler_take_rows, type_view, BodyScopeMemberKind, DeclTable, NameTable, Span, SymbolTable, TConstantDef, FnBody, TEST_SETTINGS_PLAN_ENV, TImplDef, TPanicLoc, TPanicLocal, TPredicateRule, TTypeDef, Type, measure_literal_value, name_column, name_column_get, name_column_set, name_column_table, symbol_none, TYPE_ID_BOOL, TYPE_ID_FLOAT, TYPE_ID_INT, TypeID]
@@ -44,7 +49,10 @@ use {
 // canonical `#Test(faults: [...])` selectors it runs under. An `isolated`
 // test changes the process's environment or working directory, so the
 // unfiltered batch never runs it: it runs only when `JET_NATIVE_TEST_ID`
-// selects it, alone in its own process.
+// selects it, alone in its own process. `reruns` is the count a
+// `#Test(reruns: n)` names (0: it names none), and `replay` the command
+// that reruns it alone, which its failed rerun's report ends with
+// `--seed <order>` after (JetRuntime TestSchedule.jet).
 IRTestCase: struct {
     id: Int,
     key: String,
@@ -52,6 +60,8 @@ IRTestCase: struct {
     expected_failure: Bool,
     faults: [String]{[]},
     isolated: Bool{false},
+    reruns: Int{0},
+    replay: String{""},
 }
 
 // A selected Check Output: its name and its checked zero-argument function.
@@ -65,13 +75,16 @@ IROutputCheck: struct {
 // otherwise every test is spawned before any is joined. `stock`
 // (`--show-default`) never calls the package's `test: fn`. `coverage` (`jet
 // test --coverage`) names the functions whose entry records its line
-// (IRProgram.coverage).
+// (IRProgram.coverage). `branches` (`grade: generated`) names the functions
+// whose branch arms report to the guided generator, each by its probe base
+// (IRProgram.branches).
 IRTestHarness: struct {
     tests: [IRTestCase],
     checks: [IROutputCheck],
     serial: Bool,
     stock: Bool{false},
     coverage: IRCoverage{ir_coverage()},
+    branches: IRCoverage{ir_coverage()},
 }
 
 // The source line of each probed function, at its checked function key's
@@ -91,7 +104,7 @@ ir_coverage_put: fn(coverage: ^IRCoverage, key: String, line: Int) {
 }
 
 // Builds `harness` and every function it reaches, keeping `checks`
-// (ir_bounds_mode).
+// (IRChecks).
 ir_build_tests: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolTable, interner: ^^Interner, type_defs: ^^[TTypeDef], impls: ^^[TImplDef], sources: ^^IRSourceTexts, constants: ^^[TConstantDef], foreign: ^^[SemaCheckedForeignFunction], harness: IRTestHarness, checks: IRChecks) -> IRBuildResult {
     ^p: ir_program_new(functions, decls, symbols, interner, type_defs, impls, sources, constants)
     p.checks = checks.copy()
@@ -100,6 +113,7 @@ ir_build_tests: fn(functions: ^^[FnBody], decls: DeclTable, symbols: ^^SymbolTab
     p.user_values = true
     p.contract_records = true
     p.coverage = harness.coverage.copy()
+    p.branches = harness.branches.copy()
     ir_foreign_index(^p, foreign, decls)
     ^m: ir_module_for(p)
     m.test_reset = true
@@ -158,6 +172,29 @@ ir_coverage_probe: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBod
     _: ir_runtime(^m, ^b, "jet_rt_coverage_function", [Int]{word}, -1)
 }
 
+// The arms one probed function's branches number from its probe base
+// (ir_branch_probe): its arm ids are base * IR_BRANCH_PROBE_ARMS + arm.
+IR_BRANCH_PROBE_ARMS: 64
+
+// `grade: generated`: a function IRProgram.branches names numbers the arms
+// of its branches from its probe base, and each arm hands its id to the
+// runtime as it starts (JetRuntime Coverage.jet jet_rt_coverage_branch),
+// which the property engine reads as the case's branch coverage.
+ir_branch_probes_open: fn(p: IRProgram, b: ^IRBuilder, function: FnBody) {
+    b.branch_probe = -1
+    b.branch_arms = 0
+    base: name_column_get(p.branches.keys, p.branches.lines, function.key) ?? return
+    b.branch_probe = base * IR_BRANCH_PROBE_ARMS
+}
+
+// The arm that starts here, in a probed function (ir_branch_probes_open).
+ir_branch_probe: fn(m: ^IRModule, b: ^IRBuilder) {
+    if b.branch_probe < 0 { return }
+    word: ir_word_const(^m, ^b, b.branch_probe + b.branch_arms)
+    b.branch_arms += 1
+    _: ir_runtime(^m, ^b, "jet_rt_coverage_branch", [Int]{word}, -1)
+}
+
 // The package's `test: fn(t: Test)`, when it has one: the project's test
 // entry, called with the suite before the harness runs the discovered tests,
 // unless the harness is the stock one. -1 when there is none.
@@ -211,7 +248,7 @@ ir_test_builder: fn(m: ^IRModule, name: String, from: Int, suffix: String) -> IR
 ir_test_finish: fn(m: ^IRModule, p: IRProgram, b: ^^IRBuilder, failures: ^[IRBuildFailure]) -> Int {
     ^built: b.move()
     if built.error != "" {
-        failures.push(IRBuildFailure{key: ir_name(m, built.f.key), name: ir_name(m, built.f.name), message: built.error, source_file: ir_name(m, built.f.source_file), span: built.error_span})
+        failures.push(IRBuildFailure{key: ir_name(m, built.f.key), name: ir_name(m, built.f.name), message: built.error.copy(), source_file: ir_name(m, built.f.source_file), span: built.error_span.copy()})
     }
     ir_resolve_deferred(^m, p, ^built)
     id: m.functions.len()
@@ -236,7 +273,7 @@ ir_test_reserve: fn(m: ^IRModule, name: String, from: Int, suffix: String) -> In
 ir_test_finish_at: fn(m: ^IRModule, p: IRProgram, b: ^^IRBuilder, id: Int, failures: ^[IRBuildFailure]) {
     ^built: b.move()
     if built.error != "" {
-        failures.push(IRBuildFailure{key: ir_name(m, built.f.key), name: ir_name(m, built.f.name), message: built.error, source_file: ir_name(m, built.f.source_file), span: built.error_span})
+        failures.push(IRBuildFailure{key: ir_name(m, built.f.key), name: ir_name(m, built.f.name), message: built.error.copy(), source_file: ir_name(m, built.f.source_file), span: built.error_span.copy()})
     }
     ir_resolve_deferred(^m, p, ^built)
     m.functions[id] = built.f.move()
@@ -425,7 +462,7 @@ ir_test_property_reject: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int,
     }
     outer_row: b.row
     outer_bounds: b.bounds
-    ir_builder_from(p, ^b, Val(row))
+    ir_builder_from(^b, Val(row))
     mark: b.bindings.len()
     loop (index, param) in p.functions[row].params {
         symbol: if param.local.symbol_id == .Val(id) { id } else { symbol_none() }
@@ -613,6 +650,11 @@ ir_test_unit: fn(m: ^IRModule, p: IRProgram, test: IRTestCase, body: Int, failur
         flag: ir_test_bool(p, ^m, ^b, property)
         outcome = ir_runtime(^m, ^b, "jet_rt_test_unit_faults", [Int]{name, expected, env, code, selectors, flag}, pointer_row)
         ir_test_drop(m, ^b, selectors)
+    } else if test.reruns > 0 && !property {
+        count: ir_word_const(^m, ^b, test.reruns)
+        replay: ir_test_text(p, ^m, ^b, test.replay)
+        outcome = ir_runtime(^m, ^b, "jet_rt_test_unit_reruns", [Int]{name, expected, env, code, count, replay}, pointer_row)
+        ir_test_drop(m, ^b, replay)
     } else {
         symbol: if property { "jet_rt_test_property" } else { "jet_rt_test_unit" }
         outcome = ir_runtime(^m, ^b, symbol, [Int]{name, expected, env, code}, pointer_row)
@@ -654,11 +696,17 @@ ir_test_append: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, path: Int, text: I
     ir_end(^b.f, b.line)
 }
 
-// Joins the spawned test `handle` and appends its record.
-ir_test_stream: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, handle: Int, id: Int, path: Int) {
+// Joins the spawned test `handle`, appends its record and adds 1 to the word
+// slot `failed` when the test did not pass (outcome flag `ok`, Test.jet).
+ir_test_stream: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, handle: Int, id: Int, path: Int, failed: Int) {
     pointer_row: ir_pointer_row(^m)
     string_row: ir_string_row(^m)
     outcome: ir_runtime(^m, ^b, "jet_rt_test_join", [Int]{handle}, pointer_row)
+    flags: ir_load_word(p, ^m, ^b, outcome, 0)
+    one: ir_word_const(^m, ^b, 1)
+    passed: ir_word_op(p, ^m, ^b, IROp.BitAnd, flags, one)
+    missed: ir_word_op(p, ^m, ^b, IROp.Sub, one, passed)
+    ir_emit(^b.f, IROp.Add, failed, failed, missed, IR_OVERFLOW_WRAP, b.line)
     wire: ir_runtime(^m, ^b, "jet_rt_test_outcome_wire_into", [Int]{outcome}, string_row)
     newline: ir_test_text(p, ^m, ^b, "\n")
     ir_append(p, ^m, ^b, wire, newline)
@@ -715,6 +763,26 @@ ir_test_call_override: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, override: I
     _: ir_runtime(^m, ^b, "jet_rt_handle_drop_jet_test_suite", [Int]{suite}, -1)
 }
 
+// Installs `runner` (test.run) as this thread's suite runner: a named-fn box
+// [refs, code, release] (JetRuntime TestSuite.jet jet_test_suite_install),
+// which the install pins for the process's life, so `release` (the no-op
+// test.release) never runs.
+ir_test_install_runner: fn(m: ^IRModule, b: ^IRBuilder, runner: Int, release_id: Int) {
+    pointer_row: ir_pointer_row(^m)
+    size: ir_word_const(^m, ^b, 24)
+    align: ir_word_const(^m, ^b, 8)
+    box: ir_runtime(^m, ^b, "jet_rt_alloc", [Int]{size, align}, pointer_row)
+    refs: ir_word_const(^m, ^b, 1)
+    ir_emit(^b.f, IROp.Store, -1, box, 0, refs, b.line)
+    code: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.FunctionAddress, code, runner, -1, -1, b.line)
+    ir_emit(^b.f, IROp.Store, -1, box, 8, code, b.line)
+    release: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.FunctionAddress, release, release_id, -1, -1, b.line)
+    ir_emit(^b.f, IROp.Store, -1, box, 16, release, b.line)
+    _: ir_runtime(^m, ^b, "jet_test_suite_install", [Int]{box}, -1)
+}
+
 // The generated function that runs the Check Output `check` (function
 // `function`) once: a Bool `false` stops the program, any other result is
 // dropped unclassified. It carries the check function's name, which the
@@ -749,31 +817,21 @@ ir_test_check: fn(m: ^IRModule, p: IRProgram, check: IROutputCheck, function: In
     ir_test_finish(^m, p, b, ^failures)
 }
 
-// The harness entry `main` (see the head of this file).
-ir_test_main: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, bodies: [Int], check_ids: [Int], override: Int, reset_id: Int, failures: ^[IRBuildFailure]) -> Int {
-    units: [loop (index, test) in harness.tests { ir_test_unit(^m, p, test, bodies[index], ^failures) }]
-    release_id: ir_test_release(^m, p, ^failures)
-    check_helpers: [loop (index, check) in harness.checks { ir_test_check(^m, p, check, check_ids[index], ^failures) }]
-    ^b: ir_test_builder(^m, "main", -1, "main")
+// The suite runner `test.run(box, out)` (see the head of this file): the
+// code of the named-fn box ir_test_install_runner installs, which
+// `t.run()` calls with the box and its thread's suite state, and which
+// `main` calls directly when there is no `test: fn`.
+ir_test_runner: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, units: [Int], release_id: Int, check_helpers: [Int], reset_id: Int, failures: ^[IRBuildFailure]) -> Int {
+    ^b: ir_test_builder(^m, "test.run", -1, "run")
     pointer_row: ir_pointer_row(^m)
-    ir_sentry_link(^m, p, ^b)
-    ir_checked_alloc_link(^m, p, ^b)
+    word_row: ir_word_row(^m)
     bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
-    report_path: ir_test_env(p, ^m, ^b, ENV_JET_NATIVE_TEST_REPORT_PATH)
-    reporting: ir_test_env_present(p, ^m, ^b, report_path)
-    ir_open_if(^b.f, reporting, b.line)
-    ir_test_report(p, ^m, ^b, report_path)
-    ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, b.line)
-    ir_end(^b.f, b.line)
-    if override >= 0 {
-        ir_test_call_override(p, ^m, ^b, override)
-        plan: ir_test_env(p, ^m, ^b, TEST_SETTINGS_PLAN_ENV)
-        planning: ir_test_env_present(p, ^m, ^b, plan)
-        ir_test_env_drop(p, ^m, ^b, plan)
-        ir_open_if(^b.f, planning, b.line)
-        ir_test_exit(p, ^m, ^b, 0)
-        ir_end(^b.f, b.line)
-    }
+    box_name: ir_intern_name(^m, "box")
+    _: ir_new_slot(^b, pointer_row, IRSlotKind.Param, box_name)
+    out_name: ir_intern_name(^m, "out")
+    out: ir_new_slot(^b, pointer_row, IRSlotKind.Param, out_name)
+    b.f.result = word_row
+    failed: ir_word_const(^m, ^b, 0)
     records_path: ir_test_env(p, ^m, ^b, ENV_JET_NATIVE_TEST_RECORDS_PATH)
     present: ir_test_env_present(p, ^m, ^b, records_path)
     missing: ir_temp(m, ^b, bool_row)
@@ -809,7 +867,7 @@ ir_test_main: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, bodies: [In
         handle: ir_runtime(^m, ^b, "jet_rt_test_spawn", [Int]{null, code, release}, pointer_row)
         reset_args: ir_args(^b.f, [Int]{})
         ir_emit(^b.f, IROp.Call, -1, reset_id, reset_args, 0, b.line)
-        if harness.serial { ir_test_stream(p, ^m, ^b, handle, test.id, records_path) } else {
+        if harness.serial { ir_test_stream(p, ^m, ^b, handle, test.id, records_path, failed) } else {
             ir_emit(^b.f, IROp.Store, -1, tasks, index * 8, handle, b.line)
         }
         ir_end(^b.f, b.line)
@@ -819,7 +877,7 @@ ir_test_main: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, bodies: [In
             handle: ir_load_at(m, ^b, tasks, index * 8, pointer_row)
             exists: ir_test_present(p, ^m, ^b, handle)
             ir_open_if(^b.f, exists, b.line)
-            ir_test_stream(p, ^m, ^b, handle, test.id, records_path)
+            ir_test_stream(p, ^m, ^b, handle, test.id, records_path, failed)
             ir_end(^b.f, b.line)
         }
     }
@@ -840,6 +898,56 @@ ir_test_main: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, bodies: [In
     }
     ir_test_env_drop(p, ^m, ^b, selected)
     ir_test_env_drop(p, ^m, ^b, records_path)
+    // The suite state's next iteration and this run's failure count.
+    iteration: ir_load_word(p, ^m, ^b, out, 0)
+    one: ir_word_const(^m, ^b, 1)
+    next: ir_word_op(p, ^m, ^b, IROp.Add, iteration, one)
+    ir_emit(^b.f, IROp.Store, -1, out, 0, next, b.line)
+    ir_emit(^b.f, IROp.Store, -1, out, 8, failed, b.line)
+    ir_emit(^b.f, IROp.Return, -1, failed, -1, -1, b.line)
+    ir_test_finish(^m, p, b, ^failures)
+}
+
+// The harness entry `main` (see the head of this file).
+ir_test_main: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, bodies: [Int], check_ids: [Int], override: Int, reset_id: Int, failures: ^[IRBuildFailure]) -> Int {
+    units: [loop (index, test) in harness.tests { ir_test_unit(^m, p, test, bodies[index], ^failures) }]
+    release_id: ir_test_release(^m, p, ^failures)
+    check_helpers: [loop (index, check) in harness.checks { ir_test_check(^m, p, check, check_ids[index], ^failures) }]
+    runner: ir_test_runner(^m, p, harness, units, release_id, check_helpers, reset_id, ^failures)
+    ^b: ir_test_builder(^m, "main", -1, "main")
+    pointer_row: ir_pointer_row(^m)
+    word_row: ir_word_row(^m)
+    ir_sentry_link(^m, p, ^b)
+    ir_checked_alloc_link(^m, p, ^b)
+    report_path: ir_test_env(p, ^m, ^b, ENV_JET_NATIVE_TEST_REPORT_PATH)
+    reporting: ir_test_env_present(p, ^m, ^b, report_path)
+    ir_open_if(^b.f, reporting, b.line)
+    ir_test_report(p, ^m, ^b, report_path)
+    ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    if override >= 0 {
+        plan: ir_test_env(p, ^m, ^b, TEST_SETTINGS_PLAN_ENV)
+        planning: ir_test_env_present(p, ^m, ^b, plan)
+        ir_test_env_drop(p, ^m, ^b, plan)
+        ir_open_if(^b.f, planning, b.line)
+        ir_test_call_override(p, ^m, ^b, override)
+        ir_test_exit(p, ^m, ^b, 0)
+        ir_end(^b.f, b.line)
+        ir_test_install_runner(^m, ^b, runner, release_id)
+        ir_test_call_override(p, ^m, ^b, override)
+    } else {
+        out: ir_temp(m, ^b, pointer_row)
+        ir_emit(^b.f, IROp.StackAddress, out, 16, 8, -1, b.line)
+        zero: ir_word_const(^m, ^b, 0)
+        ir_emit(^b.f, IROp.Store, -1, out, 0, zero, b.line)
+        ir_emit(^b.f, IROp.Store, -1, out, 8, zero, b.line)
+        null: ir_temp(m, ^b, pointer_row)
+        ir_emit(^b.f, IROp.Const, null, 0, -1, -1, b.line)
+        failed: ir_temp(m, ^b, word_row)
+        operands: ir_args(^b.f, [Int]{null, out})
+        ir_emit(^b.f, IROp.Call, failed, runner, operands, 2, b.line)
+        ir_stop_check(^m, ^b)
+    }
     ir_emit(^b.f, IROp.Return, -1, -1, -1, -1, b.line)
     ir_test_finish(^m, p, b, ^failures)
 }

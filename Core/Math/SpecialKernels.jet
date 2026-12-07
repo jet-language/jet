@@ -7,6 +7,7 @@ use {
     __core_math_exp_log_tables.[LOG2CR_B, LOG2CR_R2]
     __core_math_precise.[d_mul, fast_sum_dd, fast_two_sum, float_floor, hard_case, round_ties_even, s_mul, two_sum, two_sum_dd]
     __core_math_exp_log_kernels.[exp2_cr_mulddd, exp_cr_muldd, exp_dd_fast, exp_m1_cr_opolydd, exp_m1_cr_opolyddd]
+    __core_math_pow_kernels.[bit_len, isqrt_floor]
 }
 
 priv BESSEL_INVSQRTPI: Float{0.56418958354775628}
@@ -153,6 +154,396 @@ priv bessel_y1: fn(x: Float) -> Float {
     u: Float{-0.19605709064623894} + z * (Float{0.050443871663981128} + z * (Float{-0.0019125689587576355} + z * (Float{2.352526005616105e-05} + z * -9.1909915803987887e-08)))
     v: Float{1.0} + z * (Float{0.01991673182366499} + z * (Float{0.00020255258102513517} + z * (Float{1.3560880109751623e-06} + z * (Float{6.227414523646215e-09} + z * 1.6655924620799208e-11))))
     x * (u / v) + BESSEL_TPI * (bessel_j1(x) * ln(x) - Float{1.0} / x)
+}
+
+// The correctly rounded Bessel functions J0, J1, Y0 and Y1, for Float and
+// F32 alike. No library rounds these (CORE-MATH has none), so they run on
+// midpoint-radius balls over Int: {m, r, e} holds the reals in
+// [(m - r) 2^e, (m + r) 2^e], every operation widens r by its own rounding
+// error, and the ball therefore encloses the exact value. The working
+// precision doubles until both ends of the ball round to the same number
+// (Ziv's strategy); this needs no error analysis beyond each operation's.
+// Small arguments sum the power series, large ones the Hankel expansion,
+// whose remainder DLMF 10.17(iii) bounds by the first term left out.
+
+// pi 2^4094, ln 2 2^2048 and Euler's gamma 2^2048, rounded down: 4096, 2048
+// and 2048 bits.
+priv BALL_PI: 0xc90fdaa22168c234c4c6628b80dc1cd129024e088a67cc74020bbea63b139b22514a08798e3404ddef9519b3cd3a431b302b0a6df25f14374fe1356d6d51c245e485b576625e7ec6f44c42e9a637ed6b0bff5cb6f406b7edee386bfb5a899fa5ae9f24117c4b1fe649286651ece45b3dc2007cb8a163bf0598da48361c55d39a69163fa8fd24cf5f83655d23dca3ad961c62f356208552bb9ed529077096966d670c354e4abc9804f1746c08ca18217c32905e462e36ce3be39e772c180e86039b2783a2ec07a28fb5c55df06f4c52c9de2bcbf6955817183995497cea956ae515d2261898fa051015728e5a8aaac42dad33170d04507a33a85521abdf1cba64ecfb850458dbef0a8aea71575d060c7db3970f85a6e1e4c7abf5ae8cdb0933d71e8c94e04a25619dcee3d2261ad2ee6bf12ffa06d98a0864d87602733ec86a64521f2b18177b200cbbe117577a615d6c770988c0bad946e208e24fa074e5ab3143db5bfce0fd108e4b82d120a92108011a723c12a787e6d788719a10bdba5b2699c327186af4e23c1a946834b6150bda2583e9ca2ad44ce8dbbbc2db04de8ef92e8efc141fbecaa6287c59474e6bc05d99b2964fa090c3a2233ba186515be7ed1f612970cee2d7afb81bdd762170481cd0069127d5b05aa993b4ea988d8fddc186ffb7dc90a6c08f4df435c93402849236c3fab4d27c7026c1d4dcb2602646de
+priv BALL_LN2: 0xb17217f7d1cf79abc9e3b39803f2f6af40f343267298b62d8a0d175b8baafa2be7b876206debac98559552fb4afa1b10ed2eae35c138214427573b291169b8253e96ca16224ae8c51acbda11317c387eb9ea9bc3b136603b256fa0ec7657f74b72ce87b19d6548caf5dfa6bd38303248655fa1872f20e3a2da2d97c50f3fd5c607f4ca11fb5bfb90610d30f88fe551a2ee569d6dfc1efa157d2e23de1400b39617460775db8990e5c943e732b479cd33cccc4e659393514c4c1a1e0bd1d6095d25669b333564a3376a9c7f8a5e148e82074db6015cfe7aa30c480a5417350d2c955d5179b1e17b9dae313cdb6c606cb1078f735d1b2db31b5f50b5185064c18b
+priv BALL_EULER: 0x93c467e37db0c7a4d1be3f810152cb56a1cecc3af65cc0190c03df34709affbd8e4b59fa03a9f0eed0649ccb621057d11056ae9132135a08e43b4673d74bafea58deb878cc86d733dbe7bf38154b36cf8a96d1567899aaae0c09d4c8b6b7b86fd2a1ea1de62ff8643ec7c271827977225e6ac2f0bd61c746961542a3ce3bea5db54fe70e63e6d09f8fc28658e80567a47cfde60ee741e5d85a7bd46931ced8220365594964b839896fcaabccc9b31959c083f22ad3ee591c32fab2c7448f2a057db2db49ee52e0182741e53865f004cc8e704b7c5c40bf304c4d8c4f13edf6047c555302d2238d8ce11df2424f1b66c2c5d238d0744db679af2890487031f9c0
+
+// The bit length of |v|.
+priv ball_len: fn(v: Int) -> Int {
+    if v == 0 { return 0 }
+    bit_len(if v < 0 { -v } else { v })
+}
+
+priv ball_abs: fn(v: Int) -> Int { if v < 0 { -v } else { v } }
+
+priv ball_max: fn(a: Int, b: Int) -> Int { if a > b { a } else { b } }
+
+priv ball_exact: fn(n: Int, e: Int) -> {m: Int, r: Int, e: Int} { {m: n, r: 0, e: e} }
+
+// x as an exact ball.
+priv ball_float: fn(x: Float) -> {m: Int, r: Int, e: Int} {
+    bits: to_bits(x)
+    mag: bits & 0x7FFF_FFFF_FFFF_FFFF
+    biased: mag >> 52
+    fraction: mag & 0xF_FFFF_FFFF_FFFF
+    m: if biased == 0 { fraction } else { fraction | 0x10_0000_0000_0000 }
+    e: if biased == 0 { -1074 } else { biased - 1075 }
+    {m: if bits < 0 { -m } else { m }, r: 0, e: e}
+}
+
+// The ball cut to at most p bits of midpoint and radius.
+priv ball_norm: fn(b: {m: Int, r: Int, e: Int}, p: Int) -> {m: Int, r: Int, e: Int} {
+    top: ball_max(ball_len(b.m), ball_len(b.r))
+    if top <= p { return b.copy() }
+    s: top - p
+    {m: b.m >> s, r: ((b.r + (Int{1} << s) - 1) >> s) + 1, e: b.e + s}
+}
+
+// The ball with its last bit at 2^te.
+priv ball_at: fn(b: {m: Int, r: Int, e: Int}, te: Int) -> {m: Int, r: Int, e: Int} {
+    if b.e >= te { return {m: b.m << (b.e - te), r: b.r << (b.e - te), e: te} }
+    s: te - b.e
+    {m: b.m >> s, r: ((b.r + (Int{1} << s) - 1) >> s) + 1, e: te}
+}
+
+// The exponent just above the ball's largest magnitude.
+priv ball_top: fn(b: {m: Int, r: Int, e: Int}) -> Int { b.e + ball_len(ball_abs(b.m) + b.r) }
+
+priv ball_add: fn(a: {m: Int, r: Int, e: Int}, b: {m: Int, r: Int, e: Int}, p: Int) -> {m: Int, r: Int, e: Int} {
+    low: if a.e < b.e { a.e } else { b.e }
+    te: ball_max(low, ball_max(ball_top(a), ball_top(b)) - p - 2)
+    x: ball_at(a, te)
+    y: ball_at(b, te)
+    ball_norm({m: x.m + y.m, r: x.r + y.r, e: te}, p)
+}
+
+priv ball_neg: fn(a: {m: Int, r: Int, e: Int}) -> {m: Int, r: Int, e: Int} { {m: -a.m, r: a.r, e: a.e} }
+
+priv ball_sub: fn(a: {m: Int, r: Int, e: Int}, b: {m: Int, r: Int, e: Int}, p: Int) -> {m: Int, r: Int, e: Int} {
+    ball_add(a, ball_neg(b), p)
+}
+
+priv ball_mul: fn(a: {m: Int, r: Int, e: Int}, b: {m: Int, r: Int, e: Int}, p: Int) -> {m: Int, r: Int, e: Int} {
+    r: ball_abs(a.m) * b.r + ball_abs(b.m) * a.r + a.r * b.r
+    ball_norm({m: a.m * b.m, r: r, e: a.e + b.e}, p)
+}
+
+priv ball_mul_int: fn(a: {m: Int, r: Int, e: Int}, n: Int, p: Int) -> {m: Int, r: Int, e: Int} {
+    ball_norm({m: a.m * n, r: a.r * ball_abs(n), e: a.e}, p)
+}
+
+// a / n for a whole n > 0.
+priv ball_div_int: fn(a: {m: Int, r: Int, e: Int}, n: Int, p: Int) -> {m: Int, r: Int, e: Int} {
+    k: ball_max(0, p + ball_len(n) - ball_len(a.m) + 2)
+    ball_norm({m: (a.m << k) /% n, r: ((a.r << k) + n - 1) /% n + 1, e: a.e - k}, p)
+}
+
+// a / b for a ball b clear of zero.
+priv ball_div: fn(a: {m: Int, r: Int, e: Int}, b: {m: Int, r: Int, e: Int}, p: Int) -> {m: Int, r: Int, e: Int} {
+    bm: ball_abs(b.m)
+    k: ball_max(0, p + ball_len(b.m) - ball_len(a.m) + 2)
+    q: (a.m << k) /% b.m
+    low: bm - b.r
+    r: ((a.r << k) + (ball_abs(q) + 1) * b.r + low - 1) /% low + 1
+    ball_norm({m: q, r: r, e: a.e - b.e - k}, p)
+}
+
+// The square root of a ball clear of zero and above it.
+priv ball_sqrt: fn(a: {m: Int, r: Int, e: Int}, p: Int) -> {m: Int, r: Int, e: Int} {
+    ^s: ball_max(0, 2 * p + 4 - ball_len(a.m))
+    if (a.e - s) %% 2 != 0 { s += 1 }
+    mm: a.m << s
+    rr: a.r << s
+    low: isqrt_floor(mm - rr)
+    ball_norm({m: isqrt_floor(mm), r: (rr + low - 1) /% low + 1, e: (a.e - s) /% 2}, p)
+}
+
+// The constant c 2^-scale, held as the `bits`-bit floor c, to p bits.
+priv ball_const: fn(c: Int, bits: Int, scale: Int, p: Int) -> {m: Int, r: Int, e: Int} {
+    s: bits - p - 2
+    if s <= 0 { return {m: c, r: 1, e: -scale} }
+    {m: c >> s, r: 2, e: s - scale}
+}
+
+priv ball_pi: fn(p: Int) -> {m: Int, r: Int, e: Int} { ball_const(BALL_PI, 4096, 4094, p) }
+
+priv ball_ln2: fn(p: Int) -> {m: Int, r: Int, e: Int} { ball_const(BALL_LN2, 2048, 2048, p) }
+
+priv ball_euler: fn(p: Int) -> {m: Int, r: Int, e: Int} { ball_const(BALL_EULER, 2048, 2048, p) }
+
+// The ball widened by the magnitude bound `scale` times |t|.
+priv ball_widen: fn(s: {m: Int, r: Int, e: Int}, t: {m: Int, r: Int, e: Int}, scale: Int, p: Int) -> {m: Int, r: Int, e: Int} {
+    ball_add(s, {m: 0, r: (ball_abs(t.m) + t.r) * scale, e: t.e}, p)
+}
+
+// floor(x) for a finite x >= 0.
+priv ball_floor: fn(x: Float) -> Int {
+    b: ball_float(x)
+    if b.e >= 0 { b.m << b.e } else { b.m >> -b.e }
+}
+
+// ln(x) for an exact x > 0: k ln 2 + 2 atanh((f - 1)/(f + 1)) with
+// x = f 2^k and f in [1/sqrt(2), sqrt(2)).
+priv ball_ln: fn(x: {m: Int, r: Int, e: Int}, p: Int) -> {m: Int, r: Int, e: Int} {
+    l: ball_len(x.m)
+    ^k: l + x.e
+    // f = m 2^-l in [1/2, 1); 0xB504F333 2^-32 is just under 1/sqrt(2)
+    ^f: {m: x.m, r: 0, e: -l}
+    if (x.m << 32) >> l < 0xB504_F334 {
+        f = {m: x.m, r: 0, e: 1 - l}
+        k -= 1
+    }
+    q: p + 8
+    one: ball_exact(1, 0)
+    z: ball_div(ball_sub(f, one, q), ball_add(f, one, q), q)
+    z2: ball_mul(z, z, q)
+    ^power: z
+    ^sum: z
+    ^j: 0
+    loop {
+        j += 1
+        power = ball_mul(power, z2, q)
+        term: ball_div_int(power, 2 * j + 1, q)
+        if ball_top(term) < -q {
+            // |z|^2 < 1/32, so the rest is below 2 |term|
+            sum = ball_widen(sum, term, 2, q)
+            break
+        }
+        sum = ball_add(sum, term, q)
+    }
+    ball_add(ball_mul_int(ball_ln2(q), k, q), {m: sum.m, r: sum.r, e: sum.e + 1}, p)
+}
+
+// cos r and sin r for |r| < 1 by their Taylor series.
+priv ball_cos_sin: fn(r: {m: Int, r: Int, e: Int}, p: Int) -> {c: {m: Int, r: Int, e: Int}, s: {m: Int, r: Int, e: Int}} {
+    r2: ball_mul(r, r, p)
+    ^tc: ball_exact(1, 0)
+    ^ts: r
+    ^c: tc
+    ^s: ts
+    ^j: 0
+    loop {
+        j += 1
+        tc = ball_neg(ball_div_int(ball_mul(tc, r2, p), (2 * j - 1) * (2 * j), p))
+        ts = ball_neg(ball_div_int(ball_mul(ts, r2, p), (2 * j) * (2 * j + 1), p))
+        if ball_top(tc) < -p && ball_top(ts) < -p {
+            // each later term is under a twelfth of the one before
+            c = ball_widen(c, tc, 2, p)
+            s = ball_widen(s, ts, 2, p)
+            break
+        }
+        c = ball_add(c, tc, p)
+        s = ball_add(s, ts, p)
+    }
+    {c: c, s: s}
+}
+
+// The power series of J0, J1, Y0 or Y1 (kind 0 to 3) at x > 0, to an
+// absolute 2^-w or so.
+priv bessel_cr_series: fn(kind: Int, x: Float, w: Int) -> {m: Int, r: Int, e: Int} {
+    order: kind & 1
+    xb: ball_float(x)
+    // the terms grow to about e^x before they fall, so cancellation costs
+    // about 1.443 x bits
+    p: w + (ball_floor(x) * 3) /% 2 + 24
+    a: {m: xb.m * xb.m, r: 0, e: 2 * xb.e - 2}
+    one: ball_exact(1, 0)
+    zero: ball_exact(0, 0)
+    // t: (x^2/4)^k / (k! (k + order)!); h: H_k, the harmonic number
+    ^t: one
+    ^h: zero
+    ^sj: one
+    ^sh: if order == 1 { one } else { zero }
+    ^k: 0
+    stop: 2 * ball_floor(x) + 4
+    // only Y needs the harmonic sums
+    second: kind >= 2
+    loop {
+        k += 1
+        t = ball_div_int(ball_mul(t, a, p), k * (k + order), p)
+        ^hterm: zero.copy()
+        if second {
+            h = ball_add(h, ball_div_int(one, k, p), p)
+            hterm = if order == 0 { ball_mul(h, t, p) } else {
+                ball_mul(ball_add(ball_add(h, h, p), ball_div_int(one, k + 1, p), p), t, p)
+            }
+        }
+        // J sums (-1)^k t; Y0 sums (-1)^(k+1) H_k t; Y1 (-1)^k (H_k + H_(k+1)) t
+        odd: k & 1 == 1
+        if k >= stop && ball_top(t) < -p && (!second || ball_top(hterm) < -p) {
+            // past 2x the term ratio is under 1/2 (with H's growth), so the
+            // rest of each sum is below twice its first left-out term
+            sj = ball_widen(sj, t, 2, p)
+            if second { sh = ball_widen(sh, hterm, 2, p) }
+            break
+        }
+        sj = if odd { ball_sub(sj, t, p) } else { ball_add(sj, t, p) }
+        if second {
+            hsigned: if order == 0 { !odd } else { odd }
+            sh = if hsigned { ball_sub(sh, hterm, p) } else { ball_add(sh, hterm, p) }
+        }
+    }
+    if kind == 0 { return sj }
+    half_x: {m: xb.m, r: 0, e: xb.e - 1}
+    if kind == 1 { return ball_mul(half_x, sj, p) }
+    // ln(x/2) + gamma
+    lg: ball_add(ball_ln(half_x, p), ball_euler(p), p)
+    two_pi: ball_div(ball_exact(2, 0), ball_pi(p), p)
+    if kind == 2 { return ball_mul(two_pi, ball_add(ball_mul(lg, sj, p), sh, p), p) }
+    // Y1 = (2/pi) (-1/x + (ln(x/2) + gamma) (x/2) sj - (x/4) sh)
+    inv: ball_neg(ball_div(one, xb, p))
+    j1: ball_mul(half_x, sj, p)
+    quarter: {m: xb.m, r: 0, e: xb.e - 2}
+    inner: ball_sub(ball_add(inv, ball_mul(lg, j1, p), p), ball_mul(quarter, sh, p), p)
+    ball_mul(two_pi, inner, p)
+}
+
+// The Hankel asymptotic expansion of J or Y of order nu at x, to an
+// absolute 2^-w or so times the leading sqrt(2/(pi x)), or None when its
+// terms stop falling first.
+priv bessel_cr_asymptotic: fn(kind: Int, x: Float, w: Int) -> {m: Int, r: Int, e: Int}? {
+    nu: kind & 1
+    xb: ball_float(x)
+    p: w + 24
+    mu: 4 * nu * nu
+    one: ball_exact(1, 0)
+    ^t: one
+    ^big_p: one
+    ^big_q: ball_exact(0, 0)
+    ^k: 0
+    limit: 2 * ball_floor(x)
+    loop {
+        k += 1
+        if k + 1 >= limit { return None }
+        f: mu - (2 * k - 1) * (2 * k - 1)
+        t = ball_div(ball_mul_int(t, f, p), ball_mul_int(xb, 8 * k, p), p)
+        if k >= 3 && ball_top(t) < -p {
+            // the terms still fall, and each sum's remainder is at most its
+            // first left-out term: t for one sum, the next, smaller one for
+            // the other
+            big_p = ball_widen(big_p, t, 1, p)
+            big_q = ball_widen(big_q, t, 1, p)
+            break
+        }
+        // P takes (-1)^(k/2) t at even k, Q (-1)^((k-1)/2) t at odd k
+        if k & 1 == 0 {
+            big_p = if k & 2 == 0 { ball_add(big_p, t, p) } else { ball_sub(big_p, t, p) }
+        } else {
+            big_q = if k & 2 == 0 { ball_add(big_q, t, p) } else { ball_sub(big_q, t, p) }
+        }
+    }
+    // omega = x - (2 nu + 1) pi/4, reduced by q quarter turns to r
+    ex: ball_max(0, ball_top(xb))
+    pp: ex + p + 8
+    pi: ball_pi(pp)
+    quarter_pi: {m: pi.m, r: pi.r, e: pi.e - 2}
+    half_pi: {m: pi.m, r: pi.r, e: pi.e - 1}
+    omega: ball_sub(xb, ball_mul_int(quarter_pi, 2 * nu + 1, pp), pp)
+    turns: ball_div(omega, half_pi, ex + 8)
+    q: if turns.e >= 0 { turns.m << turns.e } else { (turns.m + (Int{1} << (-turns.e - 1))) >> -turns.e }
+    r: ball_norm(ball_sub(omega, ball_mul_int(half_pi, q, pp), pp), p)
+    cs: ball_cos_sin(r, p)
+    qm: q %% 4
+    cos_w: if qm == 0 { cs.c } else if qm == 1 { ball_neg(cs.s) } else if qm == 2 { ball_neg(cs.c) } else { cs.s }
+    sin_w: if qm == 0 { cs.s } else if qm == 1 { cs.c } else if qm == 2 { ball_neg(cs.s) } else { ball_neg(cs.c) }
+    scale: ball_sqrt(ball_div(ball_exact(2, 0), ball_mul(ball_pi(p), xb, p), p), p)
+    inner: if kind < 2 {
+        ball_sub(ball_mul(big_p, cos_w, p), ball_mul(big_q, sin_w, p), p)
+    } else {
+        ball_add(ball_mul(big_p, sin_w, p), ball_mul(big_q, cos_w, p), p)
+    }
+    Val(ball_mul(scale, inner, p))
+}
+
+// J0, J1, Y0 or Y1 (kind 0 to 3) at x > 0 finite, as a ball of about w
+// absolute bits.
+priv bessel_cr_ball: fn(kind: Int, x: Float, w: Int) -> {m: Int, r: Int, e: Int} {
+    // the smallest asymptotic term is about e^(-2x)
+    if x * Float{2.885} > Float{w + 40} {
+        if bessel_cr_asymptotic(kind, x, w) == .Val(b) { return b }
+    }
+    bessel_cr_series(kind, x, w)
+}
+
+// The binary rounding of n 2^e > 0 to `prec` bits with normal exponents from
+// emin to emax, to nearest with ties to even, as {m, e} with m 2^e the
+// result: m is 0 for a zero and -1 for an infinity.
+priv ball_round_key: fn(n: Int, e: Int, prec: Int, emin: Int, emax: Int) -> {m: Int, e: Int} {
+    t: ball_len(n) + e - 1
+    q: if t < emin { emin - prec + 1 } else { t - prec + 1 }
+    s: q - e
+    ^m: 0
+    if s <= 0 { m = n << -s } else {
+        m = n >> s
+        rem: n - (m << s)
+        half: Int{1} << (s - 1)
+        if rem > half || (rem == half && m & 1 == 1) { m += 1 }
+    }
+    ^qq: q
+    if m == (Int{1} << prec) {
+        m = m >> 1
+        qq += 1
+    }
+    if m == 0 { return {m: 0, e: 0} }
+    if ball_len(m) + qq - 1 > emax { return {m: -1, e: 0} }
+    {m: m, e: qq}
+}
+
+// The rounding of every real in the ball, when they all round alike.
+priv ball_round: fn(b: {m: Int, r: Int, e: Int}, prec: Int, emin: Int, emax: Int) -> Float? {
+    lo: b.m - b.r
+    hi: b.m + b.r
+    if lo <= 0 && hi >= 0 { return None }
+    negative: hi < 0
+    k1: ball_round_key(if negative { -hi } else { lo }, b.e, prec, emin, emax)
+    k2: ball_round_key(if negative { -lo } else { hi }, b.e, prec, emin, emax)
+    if k1.m != k2.m || k1.e != k2.e { return None }
+    v: if k1.m < 0 { INFINITY } else { ldexp(Float{k1.m}, k1.e) }
+    Val(if negative { -v } else { v })
+}
+
+// J0, J1, Y0 or Y1 (kind 0 to 3) at a finite x > 0, correctly rounded to a
+// `prec`-bit binary format with normal exponents emin to emax.
+priv bessel_cr_loop: fn(kind: Int, x: Float, prec: Int, emin: Int, emax: Int) -> Float {
+    ^w: prec + 24
+    loop {
+        b: bessel_cr_ball(kind, x, w)
+        if ball_round(b, prec, emin, emax) == .Val(v) { return v }
+        if w > 2800 {
+            mid: {m: b.m, r: 0, e: b.e}
+            return ball_round(mid, prec, emin, emax) ?? 0.0
+        }
+        w = w * 2
+    }
+}
+
+// J0, J1, Y0 or Y1 (kind 0 to 3) of x, correctly rounded to `prec` bits.
+priv bessel_cr: fn(kind: Int, x: Float, prec: Int, emin: Int, emax: Int) -> Float {
+    if is_nan(x) { return from_bits(0x7FF8_0000_0000_0000) }
+    if kind >= 2 {
+        if x < 0.0 { return from_bits(0x7FF8_0000_0000_0000) }
+        if x == 0.0 { return -INFINITY }
+        if is_inf(x) { return 0.0 }
+    } else {
+        if is_inf(x) { return 0.0 }
+        if x == 0.0 { return if kind == 0 { 1.0 } else { x } }
+    }
+    ax: fabs(x)
+    ^r: Float{0.0}
+    if kind == 1 && ax < Float{9.094947017729282e-13} {
+        // J1(x) = x/2 - x^3/16 + ..., within 2^-83 of x/2 relatively: it
+        // rounds as any value just under x/2 does
+        b: ball_float(ax)
+        k: prec + 8
+        r = ball_round({m: (b.m << k) - 1, r: 0, e: b.e - 1 - k}, prec, emin, emax) ?? 0.0
+    } else {
+        r = bessel_cr_loop(kind, ax, prec, emin, emax)
+    }
+    if kind == 1 && x < 0.0 { -r } else { r }
 }
 
 // erf.c cr_erf_fast: erf(z) as hi + lo within err (hi + lo) relatively, for

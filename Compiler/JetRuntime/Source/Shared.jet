@@ -230,6 +230,14 @@ shared_acquire_wait: fn(shared: I64, editable: Bool, deadline_ns: I64, checked: 
             if (at != I64{0}) { perf_samples_wake(wrapping(shared + I64{16}), at, I64{-1}) }
             return false
         }
+        // A test's reruns (TestSchedule.jet): the task blocks in the
+        // schedule until a release lets it try again.
+        if (replay_mode == REPLAY_SCHEDULE && object != I64{0}) {
+            sync_mutex_unlock(mutex)
+            retry: schedule_block(family, object)
+            sync_mutex_lock(mutex)
+            if retry { skip }
+        }
         if shared_spin(mutex, round) {
             round += I64{1}
             skip
@@ -270,6 +278,7 @@ shared_release: fn(shared: I64, editable: Bool) {
     if fibers { sync_cond_wake_fibers(wrapping(shared + I64{16})) }
     wait_cycle_writer_drop(writer)
     if (at != I64{0}) { perf_samples_wake(wrapping(shared + I64{16}), at, I64{-1}) }
+    if (replay_mode == REPLAY_SCHEDULE) { schedule_released(sync_load(wrapping(shared + I64{96}))) }
 }
 
 shared_revision_stop: fn() {

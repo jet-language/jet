@@ -9,7 +9,7 @@ use {
 kit_steps_words: fn(text: String) -> [String]? {
     tokens: kit_steps_tokens(text) ?? return None
     ^result: [String]{}
-    loop token in tokens { result.push(token.text) }
+    loop token in tokens { result.push(token.text.copy()) }
     Val(result)
 }
 
@@ -34,33 +34,36 @@ kit_steps_parse: fn(source: String) -> KitPlan {
         conditions = []
         ^line: raw.trim().copy()
         if line == "" || line.starts_with("#") { skip }
-        if line == "end for" || line == "end repeat" || line == "end parallel" {
-            kind: kit_steps_byte_slice(line, 4, line.count_bytes())
-            if blocks.len() == 0 || blocks[blocks.len() - 1] != kind {
-                plan.error = "line {line_number}: unmatched {line}"
-                return plan
-            }
-            blocks = blocks.slice(0, blocks.len() - 1)
-            if kind == "for" || kind == "repeat" {
-                scope: capture_scopes[capture_scopes.len() - 1]
-                plan.steps[scope.start].aggregate_names = scope.aggregates.copy()
-                captures = scope.names.copy()
-                loop name in scope.aggregates {
-                    if !kit_expect_named(captures, name) { captures.push(name.copy()) }
+        if line == {
+            "end for" | "end repeat" | "end parallel" -> {
+                kind: kit_steps_byte_slice(line, 4, line.count_bytes())
+                if blocks.len() == 0 || blocks[blocks.len() - 1] != kind {
+                    plan.error = "line {line_number}: unmatched {line}"
+                    return plan
                 }
-                capture_scopes = capture_scopes.slice(0, capture_scopes.len() - 1)
+                blocks = blocks.slice(0, blocks.len() - 1)
+                if kind == "for" || kind == "repeat" {
+                    scope: capture_scopes[capture_scopes.len() - 1]
+                    plan.steps[scope.start].aggregate_names = scope.aggregates.copy()
+                    captures = scope.names.copy()
+                    loop name in scope.aggregates {
+                        if !kit_expect_named(captures, name) { captures.push(name.copy()) }
+                    }
+                    capture_scopes = capture_scopes.slice(0, capture_scopes.len() - 1)
+                }
+                end_action: if kind == "for" { "end for" } else if kind == "repeat" { "end repeat" } else { "end parallel" }
+                plan.steps.push(KitStep{argv: [line], stdin: "", exit: "0", assertions: [], action: end_action})
+                plan.steps.push(KitStep{argv: [], stdin: "", exit: "any", assertions: [], action: "assert"})
+                modifier_adjacent = false
+                skip
             }
-            end_action: if kind == "for" { "end for" } else if kind == "repeat" { "end repeat" } else { "end parallel" }
-            plan.steps.push(KitStep{argv: [line], stdin: "", exit: "0", assertions: [], action: end_action})
-            plan.steps.push(KitStep{argv: [], stdin: "", exit: "any", assertions: [], action: "assert"})
-            modifier_adjacent = false
-            skip
-        }
-        if line == "parallel" {
-            blocks.push("parallel")
-            plan.steps.push(KitStep{argv: [], stdin: "", exit: "0", assertions: [], action: "parallel"})
-            modifier_adjacent = false
-            skip
+            "parallel" -> {
+                blocks.push("parallel")
+                plan.steps.push(KitStep{argv: [], stdin: "", exit: "0", assertions: [], action: "parallel"})
+                modifier_adjacent = false
+                skip
+            }
+            else -> {}
         }
         if line.starts_with("for ") || line.starts_with("repeat ") {
             is_for: line.starts_with("for ")
@@ -189,167 +192,170 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             plan.steps.push(step)
             skip
         }
-        if key == "opt-in" {
-            if value == "" || plan.opt_in != "" || plan.steps.len() != 0 {
-                plan.error = "line {line_number}: opt-in needs one nonempty header reason"
-                return plan
-            }
-            plan.opt_in = value
-            skip
-        }
-        if key == "repo-cwd" {
-            if value == "" || plan.repo_cwd != "" || plan.steps.len() != 0 {
-                plan.error = "line {line_number}: repo-cwd needs one nonempty header reason"
-                return plan
-            }
-            plan.repo_cwd = value
-            skip
-        }
-        if key == "host-port" {
-            port: Int.parse(value) !! {
-                plan.error = "line {line_number}: host-port needs one header port in 1..65535"
-                return plan
-            }
-            if port < 1 || port > 65535 || plan.host_port != 0 || plan.steps.len() != 0 {
-                plan.error = "line {line_number}: host-port needs one header port in 1..65535"
-                return plan
-            }
-            plan.host_port = port
-            skip
-        }
-        if key == "tools-any" || key == "probes-any" {
-            plan.requires.push("{key} {value}")
-            skip
-        }
-        if key == "requires" {
-            if value.starts_with("first-existing ") {
-                words: kit_steps_words(value) ?? []
-                ^valid: words.len() >= 4 && words.len() % 2 == 0 && words[2] == "=" && kit_steps_env_name(words[1]) && !kit_expect_named(captures, words[1])
-                loop index in 4..<words.len() {
-                    if index % 2 == 0 && words[index] != "|" { valid = false }
-                }
-                if !valid {
-                    plan.error = "line {line_number}: invalid first-existing requirement"
+        if key == {
+            "opt-in" -> {
+                if value == "" || plan.opt_in != "" || plan.steps.len() != 0 {
+                    plan.error = "line {line_number}: opt-in needs one nonempty header reason"
                     return plan
                 }
-                captures.push(words[1].copy())
-            }
-            // A probe keeps its reason: its stdout assertion needs one, as a step's does.
-            plan.requires.push(if value.starts_with("probe ") { original } else { value })
-            skip
-        }
-        if key == "fixture" {
-            plan.fixture = kit_steps_scalar_word(value) ?? {
-                plan.error = "line {line_number}: fixture needs one quoted or literal path"
-                return plan
-            }
-            skip
-        }
-        if key == "env" {
-            equals: kit_steps_byte_index(value, "=") ?? -1
-            if equals <= 0 {
-                plan.error = "line {line_number}: env requires NAME=VALUE"
-                return plan
-            }
-            raw_value: kit_steps_byte_slice(value, equals + 1, value.count_bytes()).trim().copy()
-            decoded: if raw_value.starts_with("\"") || raw_value.starts_with("'") { kit_steps_scalar_word(raw_value) ?? {
-                plan.error = "line {line_number}: invalid quoted environment value"
-                return plan
-            } } else { raw_value }
-            assignment: "{kit_steps_byte_slice(value, 0, equals)}={decoded}"
-            if !process_seen { plan.environment.push(assignment) } else {
-                owner_conditions: plan.steps[plan.steps.len() - 1].conditions
-                selected: if conditions == owner_conditions { [String]{} } else { conditions.copy() }
-                plan.steps[plan.steps.len() - 1].environment.push(KitEnvVar{name: kit_steps_byte_slice(value, 0, equals), value: Val(decoded), conditions: selected})
-            }
-            skip
-        }
-        // Header refusals remain case-wide; guarded refusals are ordered actions
-        // so a false branch cannot refuse the entire case before selection.
-        if key == "refused" {
-            if value == "" {
-                plan.error = "line {line_number}: refused needs a capability"
-                return plan
-            }
-            if conditions.len() > 0 || kit_expect_named(blocks, "when") {
-                plan.steps.push(KitStep{argv: [], stdin: "", exit: "any", assertions: [], action: "assert", refused_capability: value})
-            } else { plan.refused = value }
-            skip
-        }
-        if key == "artifact" {
-            plan.artifact = value
-            skip
-        }
-        if key == "ref-audit" {
-            plan.error = "line {line_number}: ref-audit is retired"
-            return plan
-        }
-        if key == "normalize" {
-            if value.starts_with("replace ") {
-                words: kit_steps_tokens(value) ?? []
-                if words.len() != 3 || words[1].text == "" {
-                    plan.error = "line {line_number}: replace needs a nonempty source and replacement"
-                    return plan
-                }
-                first: value.bytes()[words[1].start]
-                quoted: first == (U8{34}) || first == (U8{39})
-                if !quoted && !kit_steps_capture_tokens(words[1].text, captures) {
-                    plan.error = "line {line_number}: undefined normalization capture token"
-                    return plan
-                }
-                rule: KitReplacement{from: words[1].text.copy(), to: words[2].text.copy(), literal_from: quoted}
-                if !process_seen { plan.replacements.push(rule) } else {
-                    plan.steps[plan.steps.len() - 1].replacements.push(rule)
-                }
+                plan.opt_in = value
                 skip
             }
-            if value.starts_with("json ") {
-                rule: kit_steps_json_normalizer(original) ?? {
-                    plan.error = "line {line_number}: invalid JSON normalizer (same-line reason required)"
+            "repo-cwd" -> {
+                if value == "" || plan.repo_cwd != "" || plan.steps.len() != 0 {
+                    plan.error = "line {line_number}: repo-cwd needs one nonempty header reason"
                     return plan
                 }
-                if !process_seen { plan.json_normalize.push(rule) } else {
-                    plan.steps[plan.steps.len() - 1].json_normalize.push(rule)
-                }
+                plan.repo_cwd = value
                 skip
             }
-            if value != "paths" && value != "argv0" && value != "version" {
-                plan.error = "line {line_number}: unknown normalizer"
-                return plan
+            "host-port" -> {
+                port: Int.parse(value) !! {
+                    plan.error = "line {line_number}: host-port needs one header port in 1..65535"
+                    return plan
+                }
+                if port < 1 || port > 65535 || plan.host_port != 0 || plan.steps.len() != 0 {
+                    plan.error = "line {line_number}: host-port needs one header port in 1..65535"
+                    return plan
+                }
+                plan.host_port = port
+                skip
             }
-            plan.normalize.push(value)
-            skip
-        }
-        if key == "run" {
-            if value != "none" {
-                plan.error = "line {line_number}: run must be none"
-                return plan
+            "tools-any" | "probes-any" -> {
+                plan.requires.push("{key} {value}")
+                skip
             }
-            plan.compile_only = true
-            skip
-        }
-        if key == "await" {
-            words: kit_steps_words(value) ?? []
-            if !kit_steps_await_valid(original) {
-                plan.error = "line {line_number}: invalid await"
-                return plan
-            }
-            tokens: kit_steps_tokens(value) ?? []
-            ^cursor: kit_steps_await_boundary(original, tokens)
-            loop cursor < tokens.len() {
-                if tokens[cursor].text == "optional" { break }
-                if tokens[cursor].text == "capture" {
-                    name: tokens[cursor + 1].text
-                    if kit_expect_named(captures, name) {
-                        plan.error = "line {line_number}: duplicate await capture"
+            "requires" -> {
+                if value.starts_with("first-existing ") {
+                    words: kit_steps_words(value) ?? []
+                    ^valid: words.len() >= 4 && words.len() % 2 == 0 && words[2] == "=" && kit_steps_env_name(words[1]) && !kit_expect_named(captures, words[1])
+                    loop index in 4..<words.len() {
+                        if index % 2 == 0 && words[index] != "|" { valid = false }
+                    }
+                    if !valid {
+                        plan.error = "line {line_number}: invalid first-existing requirement"
                         return plan
                     }
-                    captures.push(name.copy())
+                    captures.push(words[1].copy())
                 }
-                cursor += 2
+                // A probe keeps its reason: its stdout assertion needs one, as a step's does.
+                plan.requires.push(if value.starts_with("probe ") { original } else { value })
+                skip
             }
-            plan.steps.push(KitStep{argv: words, stdin: "", exit: "0", assertions: [], action: "await", instruction: original})
-            skip
+            "fixture" -> {
+                plan.fixture = kit_steps_scalar_word(value) ?? {
+                    plan.error = "line {line_number}: fixture needs one quoted or literal path"
+                    return plan
+                }
+                skip
+            }
+            "env" -> {
+                equals: kit_steps_byte_index(value, "=") ?? -1
+                if equals <= 0 {
+                    plan.error = "line {line_number}: env requires NAME=VALUE"
+                    return plan
+                }
+                raw_value: kit_steps_byte_slice(value, equals + 1, value.count_bytes()).trim().copy()
+                decoded: if raw_value.starts_with("\"") || raw_value.starts_with("'") { kit_steps_scalar_word(raw_value) ?? {
+                    plan.error = "line {line_number}: invalid quoted environment value"
+                    return plan
+                } } else { raw_value }
+                assignment: "{kit_steps_byte_slice(value, 0, equals)}={decoded}"
+                if !process_seen { plan.environment.push(assignment) } else {
+                    owner_conditions: plan.steps[plan.steps.len() - 1].conditions
+                    selected: if conditions == owner_conditions { [String]{} } else { conditions.copy() }
+                    plan.steps[plan.steps.len() - 1].environment.push(KitEnvVar{name: kit_steps_byte_slice(value, 0, equals), value: Val(decoded), conditions: selected})
+                }
+                skip
+            }
+            // Header refusals remain case-wide; guarded refusals are ordered actions
+            // so a false branch cannot refuse the entire case before selection.
+            "refused" -> {
+                if value == "" {
+                    plan.error = "line {line_number}: refused needs a capability"
+                    return plan
+                }
+                if conditions.len() > 0 || kit_expect_named(blocks, "when") {
+                    plan.steps.push(KitStep{argv: [], stdin: "", exit: "any", assertions: [], action: "assert", refused_capability: value})
+                } else { plan.refused = value }
+                skip
+            }
+            "artifact" -> {
+                plan.artifact = value
+                skip
+            }
+            "ref-audit" -> {
+                plan.error = "line {line_number}: ref-audit is retired"
+                return plan
+            }
+            "normalize" -> {
+                if value.starts_with("replace ") {
+                    words: kit_steps_tokens(value) ?? []
+                    if words.len() != 3 || words[1].text == "" {
+                        plan.error = "line {line_number}: replace needs a nonempty source and replacement"
+                        return plan
+                    }
+                    first: value.bytes()[words[1].start]
+                    quoted: first == (U8{34}) || first == (U8{39})
+                    if !quoted && !kit_steps_capture_tokens(words[1].text, captures) {
+                        plan.error = "line {line_number}: undefined normalization capture token"
+                        return plan
+                    }
+                    rule: KitReplacement{from: words[1].text.copy(), to: words[2].text.copy(), literal_from: quoted}
+                    if !process_seen { plan.replacements.push(rule) } else {
+                        plan.steps[plan.steps.len() - 1].replacements.push(rule)
+                    }
+                    skip
+                }
+                if value.starts_with("json ") {
+                    rule: kit_steps_json_normalizer(original) ?? {
+                        plan.error = "line {line_number}: invalid JSON normalizer (same-line reason required)"
+                        return plan
+                    }
+                    if !process_seen { plan.json_normalize.push(rule) } else {
+                        plan.steps[plan.steps.len() - 1].json_normalize.push(rule)
+                    }
+                    skip
+                }
+                if value != "paths" && value != "argv0" && value != "version" {
+                    plan.error = "line {line_number}: unknown normalizer"
+                    return plan
+                }
+                plan.normalize.push(value)
+                skip
+            }
+            "run" -> {
+                if value != "none" {
+                    plan.error = "line {line_number}: run must be none"
+                    return plan
+                }
+                plan.compile_only = true
+                skip
+            }
+            "await" -> {
+                words: kit_steps_words(value) ?? []
+                if !kit_steps_await_valid(original) {
+                    plan.error = "line {line_number}: invalid await"
+                    return plan
+                }
+                tokens: kit_steps_tokens(value) ?? []
+                ^cursor: kit_steps_await_boundary(original, tokens)
+                loop cursor < tokens.len() {
+                    if tokens[cursor].text == "optional" { break }
+                    if tokens[cursor].text == "capture" {
+                        name: tokens[cursor + 1].text
+                        if kit_expect_named(captures, name) {
+                            plan.error = "line {line_number}: duplicate await capture"
+                            return plan
+                        }
+                        captures.push(name.copy())
+                    }
+                    cursor += 2
+                }
+                plan.steps.push(KitStep{argv: words, stdin: "", exit: "0", assertions: [], action: "await", instruction: original})
+                skip
+            }
+            else -> {}
         }
         if kit_steps_setup_kind(key) {
             if key == "append" {
@@ -369,95 +375,98 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             plan.steps.push(KitStep{argv: argv, stdin: "", exit: "0", assertions: [], action: key})
             skip
         }
-        if key == "copy" || key == "remove" || key == "concat" || key == "write" {
-            tokens: kit_steps_tokens(value) ?? {
-                plan.error = "line {line_number}: invalid file action paths"
-                return plan
-            }
-            ^paths: [String]{}
-            loop token in tokens { paths.push(token.text) }
-            ^literal: false
-            if key == "write" {
-                if paths.len() == 3 && paths[1] == "=" {
-                    first: value.bytes()[tokens[2].start]
-                    if first != (U8{34}) && first != (U8{39}) {
-                        plan.error = "line {line_number}: literal write needs a quoted string"
+        if key == {
+            "copy" | "remove" | "concat" | "write" -> {
+                tokens: kit_steps_tokens(value) ?? {
+                    plan.error = "line {line_number}: invalid file action paths"
+                    return plan
+                }
+                ^paths: [String]{}
+                loop token in tokens { paths.push(token.text.copy()) }
+                ^literal: false
+                if key == "write" {
+                    if paths.len() == 3 && paths[1] == "=" {
+                        first: value.bytes()[tokens[2].start]
+                        if first != (U8{34}) && first != (U8{39}) {
+                            plan.error = "line {line_number}: literal write needs a quoted string"
+                            return plan
+                        }
+                        paths = [paths[0].copy(), paths[2].copy()]
+                        literal = true
+                    } else if paths.len() == 3 && paths[1] == "path" { paths = [paths[0].copy(), paths[2].copy()] } else if paths.len() == 2 {
+                        first: value.bytes()[tokens[1].start]
+                        if first == (U8{34}) || first == (U8{39}) {
+                            plan.error = "line {line_number}: literal write uses '= \"<bytes>\"'"
+                            return plan
+                        }
+                    }
+                }
+                if (key == "remove" && paths.len() != 1) || ((key == "copy" || key == "write") && paths.len() != 2) || (key == "concat" && paths.len() < 2) {
+                    plan.error = "line {line_number}: invalid {key} path count"
+                    return plan
+                }
+                file_action: if key == "copy" { "copy" } else if key == "remove" { "remove" } else if key == "concat" { "concat" } else { "write" }
+                ^argv: [String]{file_action}
+                loop (position, path) in paths {
+                    external_source: key == "copy" && position == 0 && (path.contains("{{root}}") || path.contains("{{jet}}") || path.contains("{{jetpack}}"))
+                    template: key == "write" && position == 1
+                    if !external_source && !template && !kit_steps_relative_path(path) {
+                        plan.error = "line {line_number}: {key} path escapes work directory"
                         return plan
                     }
-                    paths = [paths[0].copy(), paths[2].copy()]
-                    literal = true
-                } else if paths.len() == 3 && paths[1] == "path" { paths = [paths[0].copy(), paths[2].copy()] } else if paths.len() == 2 {
-                    first: value.bytes()[tokens[1].start]
-                    if first == (U8{34}) || first == (U8{39}) {
-                        plan.error = "line {line_number}: literal write uses '= \"<bytes>\"'"
+                    argv.push(path)
+                }
+                plan.steps.push(KitStep{argv: argv, stdin: "", exit: "0", assertions: [], action: key, literal_input: literal})
+                skip
+            }
+            "apply-edits" -> {
+                words: kit_steps_words(value) ?? []
+                if !kit_steps_edits_valid(words) {
+                    plan.error = "line {line_number}: apply-edits needs <selector> doc <path>"
+                    return plan
+                }
+                plan.steps.push(KitStep{argv: words, stdin: "", exit: "0", assertions: [], action: "apply-edits"})
+                skip
+            }
+            "capture" -> {
+                ^words: kit_steps_words(value) ?? []
+                accumulating: words.len() > 1 && words[1] == "+="
+                if accumulating {
+                    if !kit_expect_named(blocks, "for") && !kit_expect_named(blocks, "repeat") {
+                        plan.error = "line {line_number}: accumulating capture needs a loop"
+                        return plan
+                    }
+                    words[1] = "="
+                    if words.len() < 3 || words[2] != "text" {
+                        plan.error = "line {line_number}: accumulating capture needs text"
                         return plan
                     }
                 }
-            }
-            if (key == "remove" && paths.len() != 1) || ((key == "copy" || key == "write") && paths.len() != 2) || (key == "concat" && paths.len() < 2) {
-                plan.error = "line {line_number}: invalid {key} path count"
-                return plan
-            }
-            file_action: if key == "copy" { "copy" } else if key == "remove" { "remove" } else if key == "concat" { "concat" } else { "write" }
-            ^argv: [String]{file_action}
-            loop (position, path) in paths {
-                external_source: key == "copy" && position == 0 && (path.contains("{{root}}") || path.contains("{{jet}}") || path.contains("{{jetpack}}"))
-                template: key == "write" && position == 1
-                if !external_source && !template && !kit_steps_relative_path(path) {
-                    plan.error = "line {line_number}: {key} path escapes work directory"
+                if !kit_steps_capture_valid(words, original) || (!accumulating && kit_expect_named(captures, words[0]) && !kit_steps_capture_duplicate_valid(plan, words[0], conditions)) {
+                    plan.error = "line {line_number}: invalid or duplicate capture"
                     return plan
                 }
-                argv.push(path)
-            }
-            plan.steps.push(KitStep{argv: argv, stdin: "", exit: "0", assertions: [], action: key, literal_input: literal})
-            skip
-        }
-        if key == "apply-edits" {
-            words: kit_steps_words(value) ?? []
-            if !kit_steps_edits_valid(words) {
-                plan.error = "line {line_number}: apply-edits needs <selector> doc <path>"
-                return plan
-            }
-            plan.steps.push(KitStep{argv: words, stdin: "", exit: "0", assertions: [], action: "apply-edits"})
-            skip
-        }
-        if key == "capture" {
-            ^words: kit_steps_words(value) ?? []
-            accumulating: words.len() > 1 && words[1] == "+="
-            if accumulating {
-                if !kit_expect_named(blocks, "for") && !kit_expect_named(blocks, "repeat") {
-                    plan.error = "line {line_number}: accumulating capture needs a loop"
+                selector: if words[1] == "=" && (words[2] == "text" || words[2] == "lines") { kit_steps_subject(words[3]) } else { kit_steps_subject(words[1]) }
+                // An elapsed capture reads the last step's wall time, so it needs a step too.
+                stream_capture: if words[1] == "=" { words[2] == "elapsed" || ((words[2] == "text" || words[2] == "lines") && selector != "file" && selector != "file?") } else { selector != "file" && selector != "file?" }
+                // A captured subject (`cap:NAME`) reads an earlier capture, not a step's stream.
+                if !process_seen && stream_capture && !selector.starts_with("cap:") {
+                    plan.error = "line {line_number}: stream capture without step"
                     return plan
                 }
-                words[1] = "="
-                if words.len() < 3 || words[2] != "text" {
-                    plan.error = "line {line_number}: accumulating capture needs text"
-                    return plan
-                }
-            }
-            if !kit_steps_capture_valid(words, original) || (!accumulating && kit_expect_named(captures, words[0]) && !kit_steps_capture_duplicate_valid(plan, words[0], conditions)) {
-                plan.error = "line {line_number}: invalid or duplicate capture"
-                return plan
-            }
-            selector: if words[1] == "=" && (words[2] == "text" || words[2] == "lines") { kit_steps_subject(words[3]) } else { kit_steps_subject(words[1]) }
-            // An elapsed capture reads the last step's wall time, so it needs a step too.
-            stream_capture: if words[1] == "=" { words[2] == "elapsed" || ((words[2] == "text" || words[2] == "lines") && selector != "file" && selector != "file?") } else { selector != "file" && selector != "file?" }
-            // A captured subject (`cap:NAME`) reads an earlier capture, not a step's stream.
-            if !process_seen && stream_capture && !selector.starts_with("cap:") {
-                plan.error = "line {line_number}: stream capture without step"
-                return plan
-            }
-            if !kit_expect_named(captures, words[0]) { captures.push(words[0].copy()) }
-            if accumulating {
-                loop index in 0..<capture_scopes.len() {
-                    if !kit_expect_named(capture_scopes[index].aggregates, words[0]) {
-                        capture_scopes[index].aggregates.push(words[0].copy())
+                if !kit_expect_named(captures, words[0]) { captures.push(words[0].copy()) }
+                if accumulating {
+                    loop index in 0..<capture_scopes.len() {
+                        if !kit_expect_named(capture_scopes[index].aggregates, words[0]) {
+                            capture_scopes[index].aggregates.push(words[0].copy())
+                        }
                     }
                 }
+                if accumulating { words[1] = "+=" }
+                plan.steps.push(KitStep{argv: words, stdin: "", exit: "0", assertions: [], action: "capture"})
+                skip
             }
-            if accumulating { words[1] = "+=" }
-            plan.steps.push(KitStep{argv: words, stdin: "", exit: "0", assertions: [], action: "capture"})
-            skip
+            else -> {}
         }
         if key == "inventory" || key.starts_with("inventory ") {
             words: kit_steps_words(value) ?? []
@@ -636,169 +645,175 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             }
             skip
         }
-        if key == "timeout" {
-            duration: kit_steps_duration_ns(value) ?? {
-                plan.error = "line {line_number}: invalid step timeout"
-                return plan
-            }
-            plan.steps[i].duration = duration
-            skip
-        }
-        if key == "env-clear" {
-            if value != "true" || plan.steps[i].env_clear || (plan.steps[i].action != "" && plan.steps[i].action != "spawn" && plan.steps[i].action != "session") {
-                plan.error = "line {line_number}: env-clear needs true once on a process step"
-                return plan
-            }
-            plan.steps[i].env_clear = true
-            skip
-        }
-        if key == "isolate" {
-            isolation: kit_steps_words(value) ?? []
-            if isolation.len() < 1 || isolation.len() > 2 || isolation[0] != "no-nix" {
-                plan.error = "line {line_number}: isolate needs no-nix [network=enabled|disabled]"
-                return plan
-            }
-            if plan.steps[i].isolate != "" || (plan.steps[i].action != "" && plan.steps[i].action != "spawn") {
-                plan.error = "line {line_number}: isolate requires a process step and may occur only once"
-                return plan
-            }
-            network: if isolation.len() == 1 { "disabled" } else { isolation[1].replace("network=", "") }
-            if isolation.len() == 2 && isolation[1] != "network=enabled" && isolation[1] != "network=disabled" {
-                plan.error = "line {line_number}: isolate network must be enabled or disabled"
-                return plan
-            }
-            plan.steps[i].isolate = "no-nix"
-            plan.steps[i].isolate_network = network
-            skip
-        }
-        if key == "cwd" {
-            path: kit_steps_words(value) ?? []
-            if path.len() != 1 || !kit_steps_relative_path(path[0]) {
-                plan.error = "line {line_number}: cwd escapes work directory"
-                return plan
-            }
-            plan.steps[i].cwd = path[0].copy()
-            skip
-        }
-        if key == "unset" {
-            if value == "" || value.contains("=") || value.contains(" ") || value.contains("\t") {
-                plan.error = "line {line_number}: unset needs one environment name"
-                return plan
-            }
-            plan.steps[i].unset.push(value)
-            skip
-        }
-        if key == "limit" {
-            bounds: kit_steps_words(value) ?? []
-            if bounds.len() == 0 {
-                plan.error = "line {line_number}: limit needs time, cpu, memory or resident"
-                return plan
-            }
-            loop bound in bounds {
-                equals: kit_steps_byte_index(bound, "=") ?? -1
-                if equals <= 0 {
-                    plan.error = "line {line_number}: invalid limit"
+        if key == {
+            "timeout" -> {
+                duration: kit_steps_duration_ns(value) ?? {
+                    plan.error = "line {line_number}: invalid step timeout"
                     return plan
                 }
-                name: kit_steps_byte_slice(bound, 0, equals)
-                amount: Int.parse(kit_steps_byte_slice(bound, equals + 1, bound.count_bytes())) !! {
-                    plan.error = "line {line_number}: invalid positive time/cpu/memory/resident limit"
-                    return plan
-                }
-                if amount <= 0 || (name != "time" && name != "cpu" && name != "memory" && name != "resident") {
-                    plan.error = "line {line_number}: invalid positive time/cpu/memory/resident limit"
-                    return plan
-                }
-                if name == "time" {
-                    if plan.steps[i].limit_time != 0 {
-                        plan.error = "line {line_number}: duplicate time limit"
-                        return plan
-                    }
-                    plan.steps[i].limit_time = amount
-                } else if name == "cpu" {
-                    // Only a foreground step runs under the CPU watcher.
-                    if plan.steps[i].action == "spawn" || plan.steps[i].action == "session" {
-                        plan.error = "line {line_number}: a cpu limit needs a foreground step"
-                        return plan
-                    }
-                    if plan.steps[i].limit_cpu != 0 {
-                        plan.error = "line {line_number}: duplicate cpu limit"
-                        return plan
-                    }
-                    plan.steps[i].limit_cpu = amount
-                } else if name == "memory" {
-                    if plan.steps[i].limit_memory != 0 {
-                        plan.error = "line {line_number}: duplicate memory limit"
-                        return plan
-                    }
-                    plan.steps[i].limit_memory = amount
-                } else {
-                    // Only a foreground step runs under the resident watcher.
-                    if plan.steps[i].action == "spawn" || plan.steps[i].action == "session" {
-                        plan.error = "line {line_number}: a resident limit needs a foreground step"
-                        return plan
-                    }
-                    if plan.steps[i].limit_resident != 0 {
-                        plan.error = "line {line_number}: duplicate resident limit"
-                        return plan
-                    }
-                    plan.steps[i].limit_resident = amount
-                }
+                plan.steps[i].duration = duration
+                skip
             }
-            skip
+            "env-clear" -> {
+                if value != "true" || plan.steps[i].env_clear || (plan.steps[i].action != "" && plan.steps[i].action != "spawn" && plan.steps[i].action != "session") {
+                    plan.error = "line {line_number}: env-clear needs true once on a process step"
+                    return plan
+                }
+                plan.steps[i].env_clear = true
+                skip
+            }
+            "isolate" -> {
+                isolation: kit_steps_words(value) ?? []
+                if isolation.len() < 1 || isolation.len() > 2 || isolation[0] != "no-nix" {
+                    plan.error = "line {line_number}: isolate needs no-nix [network=enabled|disabled]"
+                    return plan
+                }
+                if plan.steps[i].isolate != "" || (plan.steps[i].action != "" && plan.steps[i].action != "spawn") {
+                    plan.error = "line {line_number}: isolate requires a process step and may occur only once"
+                    return plan
+                }
+                network: if isolation.len() == 1 { "disabled" } else { isolation[1].replace("network=", "") }
+                if isolation.len() == 2 && isolation[1] != "network=enabled" && isolation[1] != "network=disabled" {
+                    plan.error = "line {line_number}: isolate network must be enabled or disabled"
+                    return plan
+                }
+                plan.steps[i].isolate = "no-nix"
+                plan.steps[i].isolate_network = network
+                skip
+            }
+            "cwd" -> {
+                path: kit_steps_words(value) ?? []
+                if path.len() != 1 || !kit_steps_relative_path(path[0]) {
+                    plan.error = "line {line_number}: cwd escapes work directory"
+                    return plan
+                }
+                plan.steps[i].cwd = path[0].copy()
+                skip
+            }
+            "unset" -> {
+                if value == "" || value.contains("=") || value.contains(" ") || value.contains("\t") {
+                    plan.error = "line {line_number}: unset needs one environment name"
+                    return plan
+                }
+                plan.steps[i].unset.push(value)
+                skip
+            }
+            "limit" -> {
+                bounds: kit_steps_words(value) ?? []
+                if bounds.len() == 0 {
+                    plan.error = "line {line_number}: limit needs time, cpu, memory or resident"
+                    return plan
+                }
+                loop bound in bounds {
+                    equals: kit_steps_byte_index(bound, "=") ?? -1
+                    if equals <= 0 {
+                        plan.error = "line {line_number}: invalid limit"
+                        return plan
+                    }
+                    name: kit_steps_byte_slice(bound, 0, equals)
+                    amount: Int.parse(kit_steps_byte_slice(bound, equals + 1, bound.count_bytes())) !! {
+                        plan.error = "line {line_number}: invalid positive time/cpu/memory/resident limit"
+                        return plan
+                    }
+                    if amount <= 0 || (name != "time" && name != "cpu" && name != "memory" && name != "resident") {
+                        plan.error = "line {line_number}: invalid positive time/cpu/memory/resident limit"
+                        return plan
+                    }
+                    if name == "time" {
+                        if plan.steps[i].limit_time != 0 {
+                            plan.error = "line {line_number}: duplicate time limit"
+                            return plan
+                        }
+                        plan.steps[i].limit_time = amount
+                    } else if name == "cpu" {
+                        // Only a foreground step runs under the CPU watcher.
+                        if plan.steps[i].action == "spawn" || plan.steps[i].action == "session" {
+                            plan.error = "line {line_number}: a cpu limit needs a foreground step"
+                            return plan
+                        }
+                        if plan.steps[i].limit_cpu != 0 {
+                            plan.error = "line {line_number}: duplicate cpu limit"
+                            return plan
+                        }
+                        plan.steps[i].limit_cpu = amount
+                    } else if name == "memory" {
+                        if plan.steps[i].limit_memory != 0 {
+                            plan.error = "line {line_number}: duplicate memory limit"
+                            return plan
+                        }
+                        plan.steps[i].limit_memory = amount
+                    } else {
+                        // Only a foreground step runs under the resident watcher.
+                        if plan.steps[i].action == "spawn" || plan.steps[i].action == "session" {
+                            plan.error = "line {line_number}: a resident limit needs a foreground step"
+                            return plan
+                        }
+                        if plan.steps[i].limit_resident != 0 {
+                            plan.error = "line {line_number}: duplicate resident limit"
+                            return plan
+                        }
+                        plan.steps[i].limit_resident = amount
+                    }
+                }
+                skip
+            }
+            else -> {}
         }
         if (plan.steps[i].action == "spawn" || plan.steps[i].action == "session") && key != "stdin" {
             plan.error = "line {line_number}: live child assertions belong after wait/close/recv"
             return plan
         }
-        if key == "entries" {
-            assertion: kit_steps_entries_assertion(original) ?? {
-                plan.error = "line {line_number}: invalid entries filters or comparison"
-                return plan
-            }
-            plan.steps[i].assertions.push(assertion)
-            skip
-        }
-        if key == "tree" {
-            assertion: kit_steps_tree_assertion(original) ?? {
-                plan.error = "line {line_number}: invalid tree filters or predicate"
-                return plan
-            }
-            plan.steps[i].assertions.push(assertion)
-            skip
-        }
-        if key == "elapsed" {
-            if (kit_steps_words(value) ?? []).len() == 3 {
-                assertion: kit_steps_elapsed_absolute(original, plan, i + 1) ?? {
-                    plan.error = "line {line_number}: invalid absolute elapsed bound"
+        if key == {
+            "entries" -> {
+                assertion: kit_steps_entries_assertion(original) ?? {
+                    plan.error = "line {line_number}: invalid entries filters or comparison"
                     return plan
                 }
                 plan.steps[i].assertions.push(assertion)
                 skip
             }
-            if value.starts_with("median ") {
-                assertion: kit_steps_median_assertion(original, plan, i + 1) ?? {
-                    plan.error = "line {line_number}: invalid elapsed median relation"
+            "tree" -> {
+                assertion: kit_steps_tree_assertion(original) ?? {
+                    plan.error = "line {line_number}: invalid tree filters or predicate"
                     return plan
                 }
                 plan.steps[i].assertions.push(assertion)
                 skip
             }
-            relation: kit_steps_words(value) ?? []
-            if relation.len() != 5 || relation[1] != "<=" || relation[3] != "*" {
-                plan.error = "line {line_number}: elapsed needs B <= k * A"
-                return plan
+            "elapsed" -> {
+                if (kit_steps_words(value) ?? []).len() == 3 {
+                    assertion: kit_steps_elapsed_absolute(original, plan, i + 1) ?? {
+                        plan.error = "line {line_number}: invalid absolute elapsed bound"
+                        return plan
+                    }
+                    plan.steps[i].assertions.push(assertion)
+                    skip
+                }
+                if value.starts_with("median ") {
+                    assertion: kit_steps_median_assertion(original, plan, i + 1) ?? {
+                        plan.error = "line {line_number}: invalid elapsed median relation"
+                        return plan
+                    }
+                    plan.steps[i].assertions.push(assertion)
+                    skip
+                }
+                relation: kit_steps_words(value) ?? []
+                if relation.len() != 5 || relation[1] != "<=" || relation[3] != "*" {
+                    plan.error = "line {line_number}: elapsed needs B <= k * A"
+                    return plan
+                }
+                factor: Float.parse(relation[2]) !! {
+                    plan.error = "line {line_number}: invalid elapsed factor or label"
+                    return plan
+                }
+                if !(factor > 0.0) || !kit_steps_known_label(plan, relation[0], i + 1) || !kit_steps_known_label(plan, relation[4], i + 1) {
+                    plan.error = "line {line_number}: invalid elapsed factor or label"
+                    return plan
+                }
+                plan.steps[i].assertions.push(KitAssertion{stream: "elapsed", path: relation[0].copy(), mode: "ratio", value: relation[4].copy(), ratio: factor})
+                skip
             }
-            factor: Float.parse(relation[2]) !! {
-                plan.error = "line {line_number}: invalid elapsed factor or label"
-                return plan
-            }
-            if !(factor > 0.0) || !kit_steps_known_label(plan, relation[0], i + 1) || !kit_steps_known_label(plan, relation[4], i + 1) {
-                plan.error = "line {line_number}: invalid elapsed factor or label"
-                return plan
-            }
-            plan.steps[i].assertions.push(KitAssertion{stream: "elapsed", path: relation[0].copy(), mode: "ratio", value: relation[4].copy(), ratio: factor})
-            skip
+            else -> {}
         }
         if key.starts_with("process ") {
             ^assertion: kit_steps_process_form(original) ?? {
@@ -809,67 +824,70 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             plan.steps[i].assertions.push(assertion)
             skip
         }
-        if key == "json" {
-            assertion: kit_steps_json_assertion(original) ?? {
-                plan.error = "line {line_number}: invalid JSON assertion or missing partial reason"
-                return plan
-            }
-            target: kit_steps_count_label(assertion.value)
-            relation: if target == "" { assertion.value } else { target }
-            if kit_steps_json_is_relation(assertion, assertion.value) && !kit_steps_known_relation(plan, relation, i) {
-                plan.error = "line {line_number}: JSON relation needs a known prior label"
-                return plan
-            }
-            plan.steps[i].assertions.push(assertion)
-            skip
-        }
-        if key == "stdin" {
-            plan.steps[i].stdin = kit_steps_scalar_word(value) ?? {
-                plan.error = "line {line_number}: stdin needs one path"
-                return plan
-            }
-            skip
-        }
-        if key == "exit" {
-            words: kit_steps_words(value) ?? []
-            if words.len() == 2 && words[0] == "==" {
-                if !kit_steps_known_label(plan, words[1], i) {
-                    plan.error = "line {line_number}: exit relation needs an earlier completed label"
+        if key == {
+            "json" -> {
+                assertion: kit_steps_json_assertion(original) ?? {
+                    plan.error = "line {line_number}: invalid JSON assertion or missing partial reason"
                     return plan
                 }
-                if !plan.steps[i].exit_explicit { plan.steps[i].exit = "any" }
-                plan.steps[i].assertions.push(KitAssertion{stream: "exit", path: "", mode: "==", value: words[1].copy()})
-                skip
-            }
-            if value.starts_with("in ") {
-                codes: kit_steps_exit_codes(kit_steps_byte_slice(value, 3, value.count_bytes()).trim()) ?? {
-                    plan.error = "line {line_number}: exit membership needs a nonempty integer list"
+                target: kit_steps_count_label(assertion.value)
+                relation: if target == "" { assertion.value.copy() } else { target }
+                if kit_steps_json_is_relation(assertion, assertion.value) && !kit_steps_known_relation(plan, relation, i) {
+                    plan.error = "line {line_number}: JSON relation needs a known prior label"
                     return plan
                 }
-                if !kit_steps_reason(original) {
-                    plan.error = "line {line_number}: exit membership needs a partial reason"
+                plan.steps[i].assertions.push(assertion)
+                skip
+            }
+            "stdin" -> {
+                plan.steps[i].stdin = kit_steps_scalar_word(value) ?? {
+                    plan.error = "line {line_number}: stdin needs one path"
                     return plan
                 }
-                if !plan.steps[i].exit_explicit { plan.steps[i].exit = "any" }
-                plan.steps[i].assertions.push(KitAssertion{stream: "exit", path: "", mode: "in", value: "", alternatives: codes})
                 skip
             }
-            not_equal: words.len() == 2 && words[0] == "!=" && kit_steps_integer(words[1]) != None && kit_steps_reason(original)
-            ordinary: value == "any" || value == "nonzero" || kit_steps_integer(value) != None
-            if (!ordinary && !not_equal) || (value == "any" && !kit_steps_reason(original)) {
-                plan.error = "line {line_number}: invalid exit or missing partial reason"
-                return plan
-            }
-            // A status under a guard its step does not share is an assertion,
-            // so the guard selects it; the step's own status stays unconditional.
-            if conditions.len() > 0 && plan.steps[i].conditions != conditions {
-                if !plan.steps[i].exit_explicit { plan.steps[i].exit = "any" }
-                plan.steps[i].assertions.push(KitAssertion{stream: "exit", path: "", mode: "status", value: value})
+            "exit" -> {
+                words: kit_steps_words(value) ?? []
+                if words.len() == 2 && words[0] == "==" {
+                    if !kit_steps_known_label(plan, words[1], i) {
+                        plan.error = "line {line_number}: exit relation needs an earlier completed label"
+                        return plan
+                    }
+                    if !plan.steps[i].exit_explicit { plan.steps[i].exit = "any" }
+                    plan.steps[i].assertions.push(KitAssertion{stream: "exit", path: "", mode: "==", value: words[1].copy()})
+                    skip
+                }
+                if value.starts_with("in ") {
+                    codes: kit_steps_exit_codes(kit_steps_byte_slice(value, 3, value.count_bytes()).trim()) ?? {
+                        plan.error = "line {line_number}: exit membership needs a nonempty integer list"
+                        return plan
+                    }
+                    if !kit_steps_reason(original) {
+                        plan.error = "line {line_number}: exit membership needs a partial reason"
+                        return plan
+                    }
+                    if !plan.steps[i].exit_explicit { plan.steps[i].exit = "any" }
+                    plan.steps[i].assertions.push(KitAssertion{stream: "exit", path: "", mode: "in", value: "", alternatives: codes})
+                    skip
+                }
+                not_equal: words.len() == 2 && words[0] == "!=" && kit_steps_integer(words[1]) != None && kit_steps_reason(original)
+                ordinary: value == "any" || value == "nonzero" || kit_steps_integer(value) != None
+                if (!ordinary && !not_equal) || (value == "any" && !kit_steps_reason(original)) {
+                    plan.error = "line {line_number}: invalid exit or missing partial reason"
+                    return plan
+                }
+                // A status under a guard its step does not share is an assertion,
+                // so the guard selects it; the step's own status stays unconditional.
+                if conditions.len() > 0 && plan.steps[i].conditions != conditions {
+                    if !plan.steps[i].exit_explicit { plan.steps[i].exit = "any" }
+                    plan.steps[i].assertions.push(KitAssertion{stream: "exit", path: "", mode: "status", value: value})
+                    skip
+                }
+                plan.steps[i].exit = value
+                plan.steps[i].exit_explicit = true
                 skip
             }
-            plan.steps[i].exit = value
-            plan.steps[i].exit_explicit = true
-            skip
+            else -> {}
         }
         if !kit_steps_assertion_subject_valid(key) {
             plan.error = "line {line_number}: unknown key {key}"
@@ -888,7 +906,7 @@ kit_steps_parse: fn(source: String) -> KitPlan {
             return plan
         }
         target: kit_steps_count_label(assertion.value)
-        reference: if assertion.mode == "lines" { target.copy() } else { assertion.value }
+        reference: if assertion.mode == "lines" { target.copy() } else { assertion.value.copy() }
         if ((assertion.mode == "==" && assertion.stream != "file") || assertion.mode == "first-line==" || (assertion.mode == "lines" && target != "")) && !kit_steps_known_relation(plan, reference, i) {
             plan.error = "line {line_number}: relation needs a known prior step label"
             return plan
@@ -1067,9 +1085,6 @@ kit_steps_prepare: fn(step: KitStep, env: KitEnv, work: String, scratch: String,
         bootstrap: if step.action == "spawn" { files.join(scratch, "child-{step.label}") } else { scratch.copy() }
         argv = kit_no_nix_argv(policy, argv, bootstrap, step.isolate_network) !! return Err("{err:Debug}")
     }
-    if step.isolate == "netns" {
-        argv = kit_netns_argv(policy, argv, scratch) !! return Err("{err:Debug}")
-    }
     Ok(KitProcessInput{argv: argv, cwd: cwd, stdin: stdin, env: policy, overlay: environment})
 }
 
@@ -1081,6 +1096,7 @@ kit_steps_answer_deadline: fn(env: KitEnv, deadline: Int) -> Int {
 kit_steps_policy: fn(step: KitStep, env: KitEnv) -> KitEnv? {
     ^policy: env
     policy.env_clear = step.env_clear
+    policy.own_network = step.isolate == "netns"
     if step.duration > 0 { policy.timeout = time.duration_ns(step.duration) }
     if step.limit_time > 0 { policy.timeout = Duration.seconds(step.limit_time) !! return None }
     // `limit: cpu=` bounds the CPU time of the step's whole process tree, which
@@ -1234,7 +1250,7 @@ kit_steps_streams_verdict: fn(verdict: ^^KitVerdict, context: KitStepCtx, step: 
             count += 1
         }
     }
-    KitVerdict{status: verdict.status, detail: verdict.detail, diff: out}
+    KitVerdict{status: verdict.status.copy(), detail: verdict.detail.copy(), diff: out}
 }
 
 kit_steps_check: fn(step: KitStep, context: KitStepCtx, state: KitStepState, source_name: String) -> KitVerdict {
@@ -1275,10 +1291,13 @@ kit_steps_status: fn(result: KitRun) -> Int {
 // One `exit:` status (`nonzero`, `any`, `!= N` or an integer) judged against a
 // run's exit code: a step's own status, or a guarded `exit:` assertion.
 kit_steps_exit_status: fn(expected: String, code: Int) -> KitVerdict {
-    if expected == "any" { return kit_expect_verdict("PASS", "") }
-    if expected == "nonzero" {
-        if code == 0 { return kit_expect_verdict("FAIL", "exit 0; expected nonzero") }
-        return kit_expect_verdict("PASS", "")
+    if expected == {
+        "any" -> return kit_expect_verdict("PASS", "")
+        "nonzero" -> {
+            if code == 0 { return kit_expect_verdict("FAIL", "exit 0; expected nonzero") }
+            return kit_expect_verdict("PASS", "")
+        }
+        else -> {}
     }
     if expected.starts_with("!=") {
         forbidden: Int.parse(kit_steps_byte_slice(expected, 2, expected.count_bytes()).trim()) !! return kit_expect_verdict("FAIL", "exit status `{expected}` is not `!= N`")
@@ -1632,8 +1651,11 @@ kit_steps_web_build: fn(step: KitStep) -> Bool {
 kit_steps_help_request: fn(step: KitStep) -> Bool {
     loop i in 2..<step.argv.len() {
         argument: step.argv[i]
-        if argument == "--" { return false }
-        if argument == "--help" || argument == "-h" { return true }
+        if argument == {
+            "--" -> return false
+            "--help" | "-h" -> return true
+            else -> {}
+        }
     }
     false
 }
@@ -1643,8 +1665,11 @@ kit_steps_help_request: fn(step: KitStep) -> Bool {
 kit_steps_library_build: fn(step: KitStep) -> Bool {
     loop i in 2..<step.argv.len() {
         argument: step.argv[i]
-        if argument == "--" { return false }
-        if argument == "--lib" { return true }
+        if argument == {
+            "--" -> return false
+            "--lib" -> return true
+            else -> {}
+        }
     }
     false
 }

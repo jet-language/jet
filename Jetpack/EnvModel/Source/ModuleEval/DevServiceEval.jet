@@ -22,9 +22,10 @@ use {
         DEV_SERVICE_FIELD_SOCKETS,
         DEV_SERVICE_FIELD_WATCH,
         GENERATED_NAME_PREFIX,
+        MANIFEST_BLOCK_OUTPUTS,
         SERVICE_FIELD_ENABLE,
     ]
-    jet_foundation.[NameTable, ast_name_text, Call, CtEnumArg, CtValue, ServiceEntry, Span, ast_comptime_value_show, effect_vocabulary_view_count, ASTTables, ExprNode, ast_expr_call, ast_expr_kind]
+    jet_foundation.[NameTable, ast_name_text, Call, CtEnumArg, CtValue, ServiceEntry, Span, ast_comptime_value_show, effect_vocabulary_view_count, ASTTables, ExprNode, ast_expr_call, ast_expr_field, ast_expr_ident, ast_expr_kind]
     jet_pkg_model.[pkg_ascii_lower]
 }
 
@@ -102,10 +103,12 @@ ReadyProbeKind: enum {
 
 // Plan the values written in one dev service record: a typed readiness
 // probe's arguments one by one (the probe call itself names the probe), and
-// every other field value whole.
+// every other field value whole. An output reference (`run: outputs.api`)
+// names an Output rather than spelling a value, so it is not planned.
 envmodel_plan_dev_service: fn(tables: ASTTables, plan: ^EnvValueProgram, entry: ServiceEntry, globals: [String:CtValue]) EnvModelEvalError! {
     loop field in entry.fields {
-        if DevServiceField.parse(ast_name_text(plan.names, field.name)) == DevServiceField.Ready {
+        kind: DevServiceField.parse(ast_name_text(plan.names, field.name))
+        if kind == DevServiceField.Ready {
             if envmodel_ready_probe_call(plan.names, tables, field.value) == .Val(probe) {
                 loop arg in probe.call.args {
                     envmodel_value_plan(tables, ^plan, arg.expr, [String:String]{}, globals)!
@@ -113,8 +116,18 @@ envmodel_plan_dev_service: fn(tables: ASTTables, plan: ^EnvValueProgram, entry: 
                 skip
             }
         }
+        if kind == DevServiceField.Run && envmodel_output_reference(plan.names, tables, field.value) != None { skip }
         envmodel_value_plan(tables, ^plan, field.value, [String:String]{}, globals)!
     }
+}
+
+// The Output an `outputs.<name>` reference names, or None when `value` is
+// any other expression.
+envmodel_output_reference: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode) -> String? {
+    if ast_expr_kind(tables, value) != .Field { return None }
+    field_view: ast_expr_field(tables, value)
+    if ast_expr_kind(tables, field_view.base) != .Ident || ast_name_text(ast_names, ast_expr_ident(tables, field_view.base).name) != MANIFEST_BLOCK_OUTPUTS { return None }
+    Val(ast_name_text(ast_names, field_view.member))
 }
 
 // U12: evaluate one `name: { … }` entry from an `env.<name>` role-module's
@@ -129,6 +142,13 @@ envmodel_evaluate_dev_service: fn(tables: ASTTables, entry: ServiceEntry, scope:
         if kind == DevServiceField.Ready {
             if envmodel_ready_probe_call(scope.names, tables, field.value) == .Val(probe) {
                 plan.ready_probe = Val(envmodel_ready_probe_from(tables, probe.call, probe.kind, scope)!)
+                skip
+            }
+        }
+        if kind == DevServiceField.Run {
+            if envmodel_output_reference(scope.names, tables, field.value) == .Val(output) {
+                plan.run = None
+                plan.run_output = Val(output)
                 skip
             }
         }
@@ -155,7 +175,10 @@ envmodel_evaluate_dev_service: fn(tables: ASTTables, entry: ServiceEntry, scope:
             }
             .Run -> {
                 if envmodel_command_from(value) == {
-                    .Val(command) -> { plan.run = Val(command) }
+                    .Val(command) -> {
+                        plan.run = Val(command)
+                        plan.run_output = None
+                    }
                     .None -> envmodel_push_service_extra(^plan, field_name, value)
                 }
             }
@@ -217,7 +240,7 @@ envmodel_evaluate_dev_service: fn(tables: ASTTables, entry: ServiceEntry, scope:
     plan.enable = if enable == {
         .Val(flag) -> flag
         .None -> {
-            if plan.run == None {
+            if plan.run == None && plan.run_output == None {
                 return Err(envmodel_service_missing_enable(entry_name, entry.span))
             }
             true

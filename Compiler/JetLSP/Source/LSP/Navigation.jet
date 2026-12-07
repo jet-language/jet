@@ -207,6 +207,11 @@ lsp_hover_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
         if lsp_derivation_markdown(at, index, hovered) == .Val(known) {
             markdown = if markdown == .Val(shown) { Val("{shown}\n\n{known}") } else { Val(known) }
         }
+        // A state in a `States{…}` list also shows its place in the owner's
+        // checked state graph.
+        if lsp_state_markdown(at, index) == .Val(state) {
+            markdown = if markdown == .Val(shown) { Val("{shown}\n\n{state}") } else { Val(state) }
+        }
     }
     if markdown == None { markdown = lsp_keyword_hover(at.view, at.offset) }
     if markdown == None { markdown = lsp_discovery_hover(server, at.view, at.offset) }
@@ -246,6 +251,27 @@ lsp_hover_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
         }
     }
     lsp_response(id, "{{\"contents\":{{\"kind\":\"markdown\",\"value\":{foundation_json_quote(text)}}}{range}}}")
+}
+
+// The state written at the hover in a `States{…}` list, with what the
+// checked state graph says of it (JetSema sema_state_graph_facts): whether
+// it is terminal, leaving by no transition, and whether a constructor or a
+// transition reaches it. None anywhere else.
+lsp_state_markdown: fn(at: LSPAt, index: SemIndex) -> String? {
+    module_path: at.view.module_path ?? return None
+    loop graph in index.state_graphs {
+        if graph.module_path != module_path { skip }
+        loop node in graph.states {
+            if node.span.end <= node.span.start || !lsp_span_holds(node.span, at.offset) { skip }
+            terminal: if node.terminal { "terminal" } else { "nonterminal" }
+            reached: if node.reachable == {
+                .Val(reachable) -> if reachable { "reachable" } else { "unreachable" }
+                .None -> "reachability unknown"
+            }
+            return Val("state `{graph.owner}.State.{node.name}` ({terminal}; {reached})")
+        }
+    }
+    None
 }
 
 // The derivation records that say more about the hovered place than that its
@@ -533,7 +559,7 @@ lsp_rename_target: fn(server: LSPServer, at: LSPAt) -> LSPRenameTarget LSPRPCErr
     if token_text(at.view.lexed.tables, token) != def.name {
         return Err(LSPRPCError{code: -32803, message: "no name is under the cursor"})
     }
-    Ok(LSPRenameTarget{def: def, span: token.span})
+    Ok(LSPRenameTarget{def: def, span: token.span.copy()})
 }
 
 lsp_path_is_open: fn(server: LSPServer, path: String) -> Bool {
@@ -721,19 +747,19 @@ lsp_signature_help_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> Str
     ^documentation: ""
     if lsp_target_at(at.view, call.callee.span.start) == .Val(target) {
         found: lsp_definition_at(index, target) ?? return lsp_response(id, "null")
-        label = found.qualified_name
+        label = found.qualified_name.copy()
         if lsp_symbol_for(at.view.checked.symbols, found) == .Val(symbol) {
-            label = symbol.signature
-            documentation = symbol.summary
+            label = symbol.signature.copy()
+            documentation = symbol.summary.copy()
         }
         def = Val(found)
     }
     // A call the index holds no definition for answers from its declaration.
     if def == None {
         declared: lsp_declared_at(at.view, call.callee.span.start) ?? return lsp_response(id, "null")
-        label = declared.symbol.signature
-        documentation = declared.symbol.summary
-        def = Val(declared.def)
+        label = declared.symbol.signature.copy()
+        documentation = declared.symbol.summary.copy()
+        def = Val(declared.def.copy())
     }
     shown: def ?? return lsp_response(id, "null")
     callable: if shown.kind == {

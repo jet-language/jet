@@ -1,0 +1,380 @@
+// Private Core source part: one TLS connection, the private interface
+// core.net.tls calls. It owns the record layer and the handshake machine
+// and moves bytes between them; it never touches a socket, a clock or the
+// operating system's random source.
+//
+// Written for Jet from the specifications:
+// - TLS 1.3: RFC 8446 section 4 (the handshake drives the connection until
+//   both Finished messages are through), section 6 (alerts: a failure sends
+//   its fatal alert once and ends the connection; close_notify ends each
+//   direction) and appendix A (the client and server state machines this
+//   file chooses between).
+// - TLS 1.2: RFC 5246 section 7.3 (a ServerHello that selects TLS 1.2 hands
+//   the connection to the TLS 1.2 machines, which finish the handshake) and
+//   RFC 8446 section 4.1.3 (the version negotiation that chooses it);
+//   RFC 5746 section 4.2 (a renegotiation request gets the no_renegotiation
+//   warning).
+//
+// The caller feeds received bytes with `receive`, runs `advance`, and
+// writes what `output` gives; it reads application data with
+// `take_plaintext` and seals its own with `send`.
+use {
+    core
+    __core_crypto_bignum.[RNG]
+    bn: __core_crypto_bignum
+    pkparse: __core_crypto_pkparse
+    x509: __core_crypto_x509
+    x509crt: __core_crypto_x509crt
+    wire: __core_net_tls_wire
+    record: __core_net_tls_record
+    msg: __core_net_tls_messages
+    client13: __core_net_tls_client13
+    server13: __core_net_tls_server13
+    msg12: __core_net_tls_messages12
+    client12: __core_net_tls_client12
+    server12: __core_net_tls_server12
+    sched: __core_net_tls_schedule
+}
+
+/// The handshake state machine of one connection; `Released` once
+/// `release` dropped its secrets. A connection starts in a TLS 1.3 machine,
+/// which hands over to a TLS 1.2 one when that version is chosen.
+Machine: enum {
+    Client13(client13.Client13),
+    Server13(server13.Server13),
+    Client12(client12.Client12),
+    Server12(server12.Server12),
+    Released,
+}
+
+Connection: struct {
+    rl: record.RecordLayer,
+    machine: Machine,
+    started: Bool,
+    /// Received application data not yet taken.
+    plaintext: [U8],
+    /// Set once; every later call gives it back.
+    failure: wire.TLSFailure?,
+    peer_closed: Bool,
+    /// close_notify sent: nothing more goes out.
+    closing: Bool,
+}
+
+/// A connection that has sent and received nothing.
+connection: fn(config: ^^msg.Config) -> Connection {
+    role: config.role
+    machine: if role == {
+        .Client -> Machine.Client13(client13.client13_new(^^config))
+        .Server -> Machine.Server13(server13.server13_new(^^config))
+    }
+    Connection{rl: record.record_layer(), machine: machine, started: false, plaintext: [U8]{}, failure: None, peer_closed: false, closing: false}
+}
+
+/// Ends the connection with `failure`: its fatal alert goes out unless the
+/// peer sent it, and later calls give it back.
+fail: fn(conn: ^Connection, problem: wire.TLSFailure) -> wire.TLSFailure {
+    if conn.failure == .Val(first) { return first.copy() }
+    if !problem.received && !conn.closing { _: send_fatal(^conn.rl, problem.alert) }
+    conn.failure = Val(problem.copy())
+    problem.copy()
+}
+
+/// Queues a fatal alert; when even that cannot be sealed, nothing goes out.
+send_fatal: fn(rl: ^record.RecordLayer, alert: Int) -> Bool {
+    _: record.send_alert(^rl, wire.ALERT_LEVEL_FATAL, alert) !! return false
+    true
+}
+
+/// The failure the connection ended with, if it did.
+failure: fn(conn: Connection) -> wire.TLSFailure? {
+    if conn.failure == .Val(first) { return Val(first.copy()) }
+    None
+}
+
+/// Client: queues the ClientHello. Server: nothing; it waits for one.
+start: fn<R: RNG>(conn: ^Connection, rng: ^R) wire.TLSFailure! {
+    if conn.failure == .Val(first) { return Err(first.copy()) }
+    if conn.started { return }
+    conn.started = true
+    _: start_machine(^conn.machine, ^conn.rl, ^rng) !! return Err(fail(^conn, err))
+}
+
+start_machine: fn<R: RNG>(machine: ^Machine, rl: ^record.RecordLayer, rng: ^R) wire.TLSFailure! {
+    if machine.in_place() == .Client13(client) { client13.client13_start(^client, ^rl, ^rng)! }
+}
+
+/// Runs one handshake message: the TLS 1.2 machine to continue in when the
+/// TLS 1.3 one handed over, else None.
+machine_message: fn<R: RNG>(machine: ^Machine, rl: ^record.RecordLayer, message: [U8], rng: ^R) -> Machine? wire.TLSFailure! {
+    if machine.in_place() == {
+        .Client13(client) -> {
+            given: client13.client13_message(^client, ^rl, message, ^rng)!
+            handover: given ?? return Ok(None)
+            record.set_tls12(^rl)
+            config: replace(^client.config, spent_config(msg.Role.Client))
+            Ok(Val(Machine.Client12(client12.client12_from_handover(^^config, handover, None)!)))
+        }
+        .Server13(server) -> {
+            given: server13.server13_message(^server, ^rl, message, ^rng)!
+            handover: given ?? return Ok(None)
+            record.set_tls12(^rl)
+            config: replace(^server.config, spent_config(msg.Role.Server))
+            ^next: server12.server12_from_handover(^^config, handover, None)!
+            ^outs: server12.server12_start(^next, ^rng)!
+            msg12.apply12(^rl, ^outs)!
+            Ok(Val(Machine.Server12(next)))
+        }
+        .Client12(client) -> {
+            ^outs: client12.client12_message(^client, message, record.read_protected(rl), ^rng)!
+            msg12.apply12(^rl, ^outs)!
+            Ok(None)
+        }
+        .Server12(server) -> {
+            ^outs: server12.server12_message(^server, message, record.read_protected(rl), ^rng)!
+            msg12.apply12(^rl, ^outs)!
+            Ok(None)
+        }
+        .Released -> Err(released())
+    }
+}
+
+/// What a TLS 1.3 machine keeps once it handed its configuration over.
+spent_config: fn(role: msg.Role) -> msg.Config {
+    msg.Config{role: role, versions: [Int]{}, suites: [Int]{}, groups: [Int]{}, schemes: [Int]{}, alpn: [String]{}, server_name: "", verify: false, roots: [x509crt.X509Crt]{}, identity: None, verify_time: x509.X509Time{year: 0, mon: 0, day: 0, hour: 0, min: 0, sec: 0}}
+}
+
+released: fn() -> wire.TLSFailure { wire.failure(wire.ALERT_INTERNAL_ERROR, "the connection was released") }
+
+/// Bytes read from the peer.
+receive: fn(conn: ^Connection, bytes: [U8]) {
+    if bytes.len() > 0 { record.rx_push(^conn.rl, bytes) }
+}
+
+/// Runs every whole record received so far; the handshake may queue
+/// output. Stops at the peer's close_notify.
+advance: fn<R: RNG>(conn: ^Connection, rng: ^R) wire.TLSFailure! {
+    if conn.failure == .Val(first) { return Err(first.copy()) }
+    if !conn.started {
+        _: start(^conn, ^rng) !! return Err(err)
+    }
+    loop {
+        next: record.rx_next(^conn.rl) !! return Err(fail(^conn, err))
+        unit: next ?? return
+        if unit == {
+            .Handshake(message) -> {
+                successor: machine_message(^conn.machine, ^conn.rl, message, ^rng) !! return Err(fail(^conn, err))
+                handed: successor ?? skip
+                conn.machine = handed
+            }
+            .AppData(data) -> wire.put_bytes(^conn.plaintext, data)
+            .Closed -> {
+                conn.peer_closed = true
+                return
+            }
+        }
+    }
+}
+
+/// The bytes to write to the peer; taking them empties the queue.
+output: fn(conn: ^Connection) -> [U8] { record.take_output(^conn.rl) }
+
+/// Whether both Finished messages are through.
+handshake_done: fn(conn: Connection) -> Bool {
+    if conn.machine == {
+        .Client13(client) -> client13.client13_done(client)
+        .Server13(server) -> server13.server13_done(server)
+        .Client12(client) -> client12.client12_done(client)
+        .Server12(server) -> server12.server12_done(server)
+        .Released -> false
+    }
+}
+
+/// What the handshake agreed on; meaningful once `handshake_done`.
+negotiated: fn(conn: Connection) -> msg.Negotiated {
+    if conn.machine == {
+        .Client13(client) -> client13.client13_negotiated(client)
+        .Server13(server) -> server13.server13_negotiated(server)
+        .Client12(client) -> client12.client12_negotiated(client)
+        .Server12(server) -> server12.server12_negotiated(server)
+        .Released -> msg.Negotiated{version: 0, suite: 0, alpn: "", server_name: "", peer_chain: [[U8]]{}}
+    }
+}
+
+/// Drops the connection's secrets: the handshake machine with its key
+/// schedule, the record keys, and the received plaintext, wiped. Every
+/// later call fails.
+release: fn(conn: ^Connection) {
+    conn.machine = .Released
+    conn.rl = record.record_layer()
+    sched.wipe(^conn.plaintext)
+    conn.plaintext = [U8]{}
+    if conn.failure == .Val(_) { return }
+    conn.failure = Val(released())
+}
+
+/// Whether `release` ran.
+is_released: fn(conn: Connection) -> Bool {
+    if conn.machine == {
+        .Released -> true
+        .Client13(_) | .Server13(_) | .Client12(_) | .Server12(_) -> false
+    }
+}
+
+/// Seals application data for the peer.
+send: fn(conn: ^Connection, data: [U8]) wire.TLSFailure! {
+    if conn.failure == .Val(first) { return Err(first.copy()) }
+    if conn.closing { return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "the connection was closed for writing")) }
+    if !handshake_done(conn) { return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "the handshake is not finished")) }
+    _: record.send_app(^conn.rl, data) !! return Err(fail(^conn, err))
+}
+
+/// Up to `limit` bytes of received application data.
+take_plaintext: fn(conn: ^Connection, limit: Int) -> [U8] {
+    n: if limit < conn.plaintext.len() { limit } else { conn.plaintext.len() }
+    taken: conn.plaintext.slice(0, n)
+    conn.plaintext = conn.plaintext.slice(n, conn.plaintext.len())
+    taken
+}
+
+/// Whether received application data waits.
+has_plaintext: fn(conn: Connection) -> Bool { conn.plaintext.len() > 0 }
+
+/// Queues close_notify; nothing more is sent. (Not `close`: that name is
+/// the Close trait's.)
+close_write: fn(conn: ^Connection) {
+    if conn.closing { return }
+    if conn.failure == .Val(_) { return }
+    conn.closing = true
+    _: record.send_alert(^conn.rl, wire.ALERT_LEVEL_WARNING, wire.ALERT_CLOSE_NOTIFY) !! return
+}
+
+/// Whether the peer sent close_notify.
+peer_closed: fn(conn: Connection) -> Bool { conn.peer_closed }
+
+// ---- tests ------------------------------------------------------------------
+
+test_time: fn(year: Int) -> x509.X509Time { x509.X509Time{year: year, mon: 1, day: 1, hour: 0, min: 0, sec: 0} }
+
+test_chain: fn(path: String) -> [x509crt.X509Crt] {
+    ^chain: [x509crt.X509Crt]{}
+    _: x509crt.x509_crt_parse(^chain, core.files.read_bytes(path) !! panic("{err:Debug}")) !! panic("{err:Debug}")
+    chain
+}
+
+TEST_SUITES: [Int]{wire.SUITE_AES_128_GCM_SHA256, wire.SUITE_AES_256_GCM_SHA384, wire.SUITE_CHACHA20_POLY1305_SHA256}
+
+TEST_SCHEMES: [Int]{
+    wire.SIG_ECDSA_SECP256R1_SHA256, wire.SIG_ECDSA_SECP384R1_SHA384,
+    wire.SIG_RSA_PSS_RSAE_SHA256, wire.SIG_RSA_PSS_RSAE_SHA384, wire.SIG_RSA_PSS_RSAE_SHA512,
+}
+
+test_client: fn(root: String, name: String, groups: [Int], suites: [Int], year: Int) -> Connection {
+    config: msg.Config{
+        role: .Client, versions: [Int]{wire.VERSION_TLS13}, suites: suites.copy(), groups: groups.copy(),
+        schemes: TEST_SCHEMES, alpn: [String]{"h2", "http/1.1"}, server_name: name.copy(), verify: true,
+        roots: test_chain(root), identity: None, verify_time: test_time(year),
+    }
+    connection(^^config)
+}
+
+/// A server for `fixture` (`Tests/Fixtures/TLS/<fixture>.cert.pem` and
+/// `.key.pem`).
+test_server: fn<R: RNG>(fixture: String, groups: [Int], suites: [Int], rng: ^R) -> Connection {
+    key: pkparse.pk_parse_key(core.files.read_bytes("Tests/Fixtures/TLS/{fixture}.key.pem") !! panic("{err:Debug}"), None, ^rng) !! panic("{err:Debug}")
+    identity: msg.Identity{chain: test_chain("Tests/Fixtures/TLS/{fixture}.cert.pem"), key: key}
+    config: msg.Config{
+        role: .Server, versions: [Int]{wire.VERSION_TLS13}, suites: suites.copy(), groups: groups.copy(),
+        schemes: TEST_SCHEMES, alpn: [String]{"http/1.1"}, server_name: "", verify: false,
+        roots: [x509crt.X509Crt]{}, identity: Val(identity), verify_time: test_time(2030),
+    }
+    connection(^^config)
+}
+
+/// Moves bytes both ways until neither side has more to say; the first
+/// failure stops it, after the failing side's alert reaches the other.
+pump: fn<R: RNG>(client: ^Connection, server: ^Connection, rng: ^R) -> wire.TLSFailure? {
+    _: start(^client, ^rng) !! return Val(err)
+    loop _ in 0..<16 {
+        if deliver(^client, ^server, ^rng) == .Val(err) {
+            _: deliver(^server, ^client, ^rng)
+            return Val(err)
+        }
+        if deliver(^server, ^client, ^rng) == .Val(err) {
+            _: deliver(^client, ^server, ^rng)
+            return Val(err)
+        }
+    }
+    None
+}
+
+/// What `from` queued, received and run by `to`.
+deliver: fn<R: RNG>(from: ^Connection, to: ^Connection, rng: ^R) -> wire.TLSFailure? {
+    receive(^to, output(^from))
+    _: advance(^to, ^rng) !! return Val(err)
+    None
+}
+
+/// Application data from `from` to `to`.
+carry: fn<R: RNG>(from: ^Connection, to: ^Connection, data: [U8], rng: ^R) -> [U8] {
+    _: send(^from, data) !! panic("{err:Debug}")
+    receive(^to, output(^from))
+    _: advance(^to, ^rng) !! panic("{err:Debug}")
+    take_plaintext(^to, 1 << 20)
+}
+
+#Test("An ECDSA server and a verifying client finish a TLS 1.3 handshake and exchange data both ways") {
+    ^rng: bn.StepRNG{state: U64{21}}
+    ^client: test_client("Tests/Fixtures/TLS/ec-root.ca.cert.pem", "localhost", [Int]{wire.GROUP_X25519, wire.GROUP_SECP256R1}, TEST_SUITES, 2030)
+    ^server: test_server("ec-root.server", [Int]{wire.GROUP_X25519, wire.GROUP_SECP256R1}, TEST_SUITES, ^rng)
+    if pump(^client, ^server, ^rng) == .Val(err) { panic("{err:Debug}") }
+    assert(handshake_done(client))
+    assert(handshake_done(server))
+    agreed: negotiated(client)
+    assert_eq(agreed.version, wire.VERSION_TLS13)
+    assert_eq(agreed.suite, wire.SUITE_AES_128_GCM_SHA256)
+    assert_eq(agreed.alpn, "http/1.1")
+    assert_eq(agreed.peer_chain.len(), 1)
+    assert_eq(negotiated(server).server_name, "localhost")
+    assert_eq(carry(^client, ^server, "ping".bytes(), ^rng), "ping".bytes())
+    assert_eq(carry(^server, ^client, "pong".bytes(), ^rng), "pong".bytes())
+    // 40000 bytes cross as three records.
+    ^big: [U8]{}
+    loop i in 0..<40000 { big.push(U8{i & 255}) }
+    assert_eq(carry(^client, ^server, big, ^rng), big)
+    close_write(^client)
+    receive(^server, output(^client))
+    _: advance(^server, ^rng) !! panic("{err:Debug}")
+    assert(peer_closed(server))
+}
+
+#Test("An RSA server signs with RSASSA-PSS, and a client whose first group the server lacks is sent a HelloRetryRequest") {
+    ^rng: bn.StepRNG{state: U64{22}}
+    ^client: test_client("Tests/Fixtures/TLS/custom-root.ca.cert.pem", "localhost", [Int]{wire.GROUP_SECP256R1, wire.GROUP_X25519}, [Int]{wire.SUITE_CHACHA20_POLY1305_SHA256, wire.SUITE_AES_256_GCM_SHA384}, 2030)
+    ^server: test_server("custom-root.server", [Int]{wire.GROUP_X25519}, [Int]{wire.SUITE_AES_256_GCM_SHA384, wire.SUITE_CHACHA20_POLY1305_SHA256}, ^rng)
+    if pump(^client, ^server, ^rng) == .Val(err) { panic("{err:Debug}") }
+    assert(handshake_done(client))
+    assert(handshake_done(server))
+    assert_eq(negotiated(client).suite, wire.SUITE_AES_256_GCM_SHA384)
+    assert_eq(carry(^server, ^client, "after retry".bytes(), ^rng), "after retry".bytes())
+}
+
+#Test("A client refuses a chain from an unknown root, the wrong name, or past its validity, and the server hears why") {
+    ^rng: bn.StepRNG{state: U64{23}}
+    cases: [{root: String, name: String, year: Int, alert: Int}]{
+        {root: "Tests/Fixtures/TLS/custom-root.ca.cert.pem", name: "localhost", year: 2030, alert: wire.ALERT_UNKNOWN_CA},
+        {root: "Tests/Fixtures/TLS/ec-root.ca.cert.pem", name: "example.com", year: 2030, alert: wire.ALERT_BAD_CERTIFICATE},
+        {root: "Tests/Fixtures/TLS/ec-root.ca.cert.pem", name: "localhost", year: 2040, alert: wire.ALERT_CERTIFICATE_EXPIRED},
+    }
+    loop row in cases {
+        ^client: test_client(row.root, row.name, [Int]{wire.GROUP_X25519}, TEST_SUITES, row.year)
+        ^server: test_server("ec-root.server", [Int]{wire.GROUP_X25519}, TEST_SUITES, ^rng)
+        outcome: pump(^client, ^server, ^rng) ?? panic("the handshake should fail")
+        assert(!handshake_done(client))
+        mine: failure(client) ?? panic("the client should have failed")
+        assert_eq(mine.alert, row.alert)
+        heard: failure(server) ?? panic("the server should have heard the alert")
+        assert(heard.received)
+        assert_eq(heard.alert, row.alert)
+        assert_eq(outcome.alert, row.alert)
+    }
+}

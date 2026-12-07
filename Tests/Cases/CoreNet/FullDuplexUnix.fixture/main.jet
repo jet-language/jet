@@ -1,0 +1,97 @@
+// Full duplex on one Unix stream connection. `split()` gives a read half and
+// a write half; a reader task waits in a read on the read half while a writer
+// task writes through the write half. The peer echoes each line, and the writer
+// sends the next line only after the reader has read the echo of the last
+// one, so every write happens while a read is waiting on the same socket.
+// After the last line the writer closes its sending side: a later write is
+// Closed, the peer reads the end of the stream and closes in turn, and the
+// reader reads every echoed byte before its end of stream, which stays the
+// end on the next read.
+use net: core.net
+
+ROUNDS: 64
+
+LINE: "full duplex: one task reads while another task writes\n"
+
+io_kind: fn(error: IOError) -> String {
+    if error == {
+        .InvalidInput(_) -> "InvalidInput"
+        .TimedOut(_) -> "TimedOut"
+        .Canceled(_) -> "Canceled"
+        .Closed(_) -> "Closed"
+        .NotFound(_) | .PermissionDenied(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> "other: {error:Debug}"
+    }
+}
+
+// Whether `chunk`, read at byte `offset` of the echoed lines, holds them.
+matches: fn(chunk: [U8], offset: Int) -> Bool {
+    line: LINE.bytes()
+    loop index in 0..<chunk.len() {
+        if chunk[index] != line[(offset + index) % line.len()] { return false }
+    }
+    true
+}
+
+run: fn() {
+    path: "full-duplex.sock"
+    listener: net.unix_listen(path) !! panic("listen")
+    echo: task {
+        ^peer: listener.accept(deadline: 30s) !! panic("accept")
+        ^echoed: 0
+        loop {
+            ^chunk: [U8]{}
+            #Deadline(30s) { chunk = peer.read_bytes(4096) !! panic("echo read") }
+            if chunk.len() == 0 { break }
+            #Deadline(30s) { peer.write_bytes(chunk) !! panic("echo write") }
+            echoed += chunk.len()
+        }
+        peer.shutdown(.Write) !! panic("echo shutdown")
+        "peer: echoed {echoed} of {ROUNDS * LINE.len()} bytes, then read the end of the stream and closed"
+    }
+
+    stream: net.unix_connect(path, deadline: 5s) !! panic("connect")
+    halves: stream.split()
+    read_half: halves.reader.move()
+    write_half: halves.writer.move()
+    { sender: ack_tx, receiver: ack_rx }: channel<Int>()
+    reading: task {
+        ^reader: read_half.move()
+        acks: ack_tx.move()
+        ^total: 0
+        ^acked: 0
+        ^intact: true
+        loop {
+            ^chunk: [U8]{}
+            #Deadline(30s) { chunk = reader.read_bytes(4096) !! panic("read") }
+            if chunk.len() == 0 { break }
+            if !matches(chunk, total) { intact = false }
+            total += chunk.len()
+            loop acked * LINE.len() + LINE.len() <= total {
+                acked += 1
+                acks.send(acked) !! panic("ack")
+            }
+        }
+        ^again: [U8]{}
+        #Deadline(5s) { again = reader.read_bytes(16) !! panic("read after the end") }
+        word: if intact && total == acked * LINE.len() { "intact" } else { "damaged" }
+        "reader: {acked} lines {word}, then the end of the stream, then {again.len()} bytes"
+    }
+    writing: task {
+        ^writer: write_half.move()
+        answers: ack_rx.move()
+        loop round in 0..<ROUNDS {
+            #Deadline(30s) { writer.write_bytes(LINE.bytes()) !! panic("write") }
+            seen: answers.receive() !! panic("ack")
+            if seen != round + 1 { panic("echo {seen} arrived for line {round + 1}") }
+        }
+        writer.close_write() !! panic("close write")
+        late: if writer.write_bytes(LINE.bytes()) == {
+            .Ok(_) -> "accepted"
+            .Err(error) -> io_kind(error)
+        }
+        "writer: {ROUNDS} lines, closed the sending side, then a write is {late}"
+    }
+    print(writing.join() !! panic("writer task"))
+    print(reading.join() !! panic("reader task"))
+    print(echo.join() !! panic("echo task"))
+}

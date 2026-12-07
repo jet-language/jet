@@ -1,0 +1,350 @@
+// The declaration side of the graph document: one view per module listing
+// its items, one view per type and trait with its members and the trait
+// implementations that join them, one graph per test, and a Canvas error for
+// each form the parity table marks unsupported.
+use {
+    jet_driver.[JetDriverDocModule]
+    jet_foundation.[ast_module_is_code, NameTable, ast_name_text, EnumDef, ImportDecl, Item, Span, StructDef, TestDef, TraitDef, TraitImplBlock, type_name]
+    jet_semindex.[SemIndex]
+}
+
+// The node, pin and wire JSON of one declaration view as it is built.
+ViewParts: struct {
+    view_id: String,
+    decl: String,
+    nodes: [String]{[String]{}},
+    pins: [String]{[String]{}},
+    wires: [String]{[String]{}},
+    rows: Int{0},
+}
+
+// Each `use` alias of a module import, by the alias the source reads: the
+// core forms read `event.new<T>()` through it.
+module_aliases_of: fn(ast_names: NameTable, imports: [ImportDecl]) -> [String:String] {
+    ^aliases: [String:String]{}
+    loop import in imports {
+        if import.kind == .Module(name, _) {
+            module_path: ast_name_text(ast_names, name)
+            alias_text: ast_name_text(ast_names, import.alias)
+            ^key: "{module_path}"
+            if module_path.cut_last(".") == .Val(parts) { key = "{parts.after}" }
+            if alias_text != "" { key = alias_text }
+            aliases[key] = module_path
+        }
+    }
+    aliases
+}
+
+// The views, test graphs and Canvas errors of `items`, one module of `doc`;
+// `owner` is the dotted path of a nested module, "" at the top.
+collect_declarations: fn(index: SemIndex, doc: JetDriverDocModule, items: [Item], owner: String, span: Span, sink: ^GraphSink) {
+    sink.views.push(module_view_json(doc, items, owner, span))
+    loop item in items {
+        if item == {
+            .Struct(s) -> sink.views.push(struct_view_json(doc, items, s))
+            .Enum(e) -> sink.views.push(enum_view_json(doc, items, e))
+            .Trait(t) -> sink.views.push(trait_view_json(doc, items, t))
+            .Test(t) -> add_test_graph(index, doc, t, ^sink)
+            .Module(m) -> {
+                if ast_module_is_code(m) && m.body == .Val(body) {
+                    mname: ast_name_text(doc.ast_names, m.name)
+                    collect_declarations(index, doc, body, if owner == "" { mname } else { "{owner}.{mname}" }, m.span, ^sink)
+                }
+            }
+            .ExternRust(block) -> sink.diagnostics.push(unsupported_form_json("ExternRust", "extern rust block", block.span))
+            .TemplateLoop(template) -> sink.diagnostics.push(unsupported_form_json("TemplateLoop", "item template loop", template.span))
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        }
+    }
+}
+
+// The Canvas error of a form the parity table marks unsupported: what Canvas
+// does not draw, the table's reason, and where the form sits.
+unsupported_form_json: fn(form: String, label: String, span: Span) -> String {
+    reason: canvas_parity_unsupported_reason("item", form) ?? "Canvas has no projection for this form"
+    "{{\"code\":\"canvas.unsupported_form\",\"severity\":\"error\",\"form\":{json_str("item.{form}")},\"what\":{json_str("Canvas does not draw this {label}")},\"why\":{json_str(reason)},\"fix\":\"edit it in Code view; Canvas keeps its source as written\",\"source_span\":{span_json(span)}}}"
+}
+
+module_view_json: fn(doc: JetDriverDocModule, items: [Item], owner: String, span: Span) -> String {
+    title: if owner == "" { "{doc.path}" } else { "{owner}" }
+    view_id: if owner == "" { "module:{doc.path}" } else { "module:{doc.path}:{owner}" }
+    decl: "{view_id}:decl"
+    ^parts: ViewParts{view_id: view_id, decl: decl}
+    parts.nodes.push(view_node_json(parts.decl, "module_decl", title, span, 40, 40, [String]{"source_jump"}, "{{\"form\":\"Module\"}}"))
+    parts.pins.push(view_pin_json(parts.decl, "items", "output", "items", span))
+    loop item in items {
+        form: canvas_item_form(item)
+        reason: canvas_parity_unsupported_reason("item", form)
+        link: if item == .Func(f) { ",\"graph_id\":{json_str(graph_id(doc.ast_names, doc.path, f))}" } else { "" }
+        meta: "{{\"form\":{json_str(form)},\"reason\":{json_optional_str(reason)}{link}}}"
+        view_member(^parts, "items", item_descriptor(item), "item", item_title(doc.ast_names, item), item_span(item), [String]{"source_jump"}, meta)
+    }
+    view_json(parts, "module", title, span)
+}
+
+struct_view_json: fn(doc: JetDriverDocModule, items: [Item], s: StructDef) -> String {
+    name: ast_name_text(doc.ast_names, s.name)
+    ^parts: ViewParts{view_id: "type:{doc.path}:{name}", decl: "type:{doc.path}:{name}:decl"}
+    type_decl_node(^parts, doc, items, name, "struct {name}", "Struct", s.name_span, s.span)
+    loop field in s.fields {
+        view_member(^parts, "members", "type_member", "field", "{ast_name_text(doc.ast_names, field.name)}: {type_name(field.ty)}", field.name_span, [String]{"source_jump"}, "{{\"member_kind\":\"field\"}}")
+    }
+    loop method in s.methods {
+        view_member(^parts, "members", "type_member", "method", function_signature_text(doc.ast_names, doc.tables, doc.source, method), method.name_span, [String]{"source_jump"}, "{{\"member_kind\":\"method\",\"graph_id\":{json_str(graph_id(doc.ast_names, doc.path, method))}}}")
+    }
+    loop block in s.trait_impls { impl_block_node(^parts, doc, items, name, block) }
+    impl_item_nodes(^parts, doc, items, name)
+    view_json(parts, "type", "struct {name}", s.span)
+}
+
+enum_view_json: fn(doc: JetDriverDocModule, items: [Item], e: EnumDef) -> String {
+    name: ast_name_text(doc.ast_names, e.name)
+    ^parts: ViewParts{view_id: "type:{doc.path}:{name}", decl: "type:{doc.path}:{name}:decl"}
+    type_decl_node(^parts, doc, items, name, "enum {name}", "Enum", e.name_span, e.span)
+    loop variant in e.variants {
+        payload: if variant.payload == {
+            .Single(ty, _) -> "({type_name(ty)})"
+            .Named(_) -> "(…)"
+            .Unit -> ""
+        }
+        view_member(^parts, "members", "type_member", "variant", "{ast_name_text(doc.ast_names, variant.name)}{payload}", variant.name_span, [String]{"source_jump"}, "{{\"member_kind\":\"variant\"}}")
+    }
+    loop method in e.methods {
+        view_member(^parts, "members", "type_member", "method", function_signature_text(doc.ast_names, doc.tables, doc.source, method), method.name_span, [String]{"source_jump"}, "{{\"member_kind\":\"method\",\"graph_id\":{json_str(graph_id(doc.ast_names, doc.path, method))}}}")
+    }
+    loop block in e.trait_impls { impl_block_node(^parts, doc, items, name, block) }
+    impl_item_nodes(^parts, doc, items, name)
+    view_json(parts, "type", "enum {name}", e.span)
+}
+
+// A trait's view: its requirements, and one node per type that implements
+// it, each jumping to that implementation.
+trait_view_json: fn(doc: JetDriverDocModule, items: [Item], t: TraitDef) -> String {
+    name: ast_name_text(doc.ast_names, t.name)
+    ^parts: ViewParts{view_id: "type:{doc.path}:{name}", decl: "type:{doc.path}:{name}:decl"}
+    parts.nodes.push(view_node_json(parts.decl, "type_decl", "trait {name}", t.name_span, 40, 40, [String]{"jump_trait_to_impls", "source_jump"}, "{{\"form\":\"Trait\",\"declaration_span\":{span_json(t.span)},\"pin_type\":{json_str(name)},\"docs\":{json_str(doc_comment_before(doc.source, t.name_span.start))}}}"))
+    parts.pins.push(view_pin_json(parts.decl, "members", "output", name, t.name_span))
+    parts.pins.push(view_pin_json(parts.decl, "traits", "output", name, t.name_span))
+    loop requirement in t.methods {
+        view_member(^parts, "members", "type_member", "requirement", snippet(doc.source, requirement.span).trim(), requirement.name_span, [String]{"source_jump"}, "{{\"member_kind\":\"requirement\",\"default\":{json_bool(requirement.default_body != None)}}}")
+    }
+    loop item in items {
+        if item == {
+            .Struct(s) -> {
+                loop block in s.trait_impls {
+                    if ast_name_text(doc.ast_names, block.trait_name) == name && !block.compiler_generated {
+                        implementer(^parts, doc, name, ast_name_text(doc.ast_names, s.name), block.span ?? block.trait_span)
+                    }
+                }
+            }
+            .Enum(e) -> {
+                loop block in e.trait_impls {
+                    if ast_name_text(doc.ast_names, block.trait_name) == name && !block.compiler_generated {
+                        implementer(^parts, doc, name, ast_name_text(doc.ast_names, e.name), block.span ?? block.trait_span)
+                    }
+                }
+            }
+            .Impl(i) -> {
+                if ast_name_text(doc.ast_names, i.trait_name) == name {
+                    implementer(^parts, doc, name, ast_name_text(doc.ast_names, i.type_name), i.span)
+                }
+            }
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        }
+    }
+    view_json(parts, "trait", "trait {name}", t.span)
+}
+
+implementer: fn(parts: ^ViewParts, doc: JetDriverDocModule, trait_name: String, type_name_text: String, span: Span) {
+    view_member(^parts, "traits", "trait_impl", "impl", "impl {trait_name} for {type_name_text}", span, [String]{"jump_to_impl", "source_jump"}, "{{\"form\":\"Impl\",\"trait\":{json_str(trait_name)},\"type\":{json_str(type_name_text)},\"jump_to_impl\":{span_json(span)},\"type_view\":{json_str("type:{doc.path}:{type_name_text}")}}}")
+}
+
+// The declaration node of a struct or enum. Its meta lists the methods of
+// every trait the type implements, the palette's actions on a pin of the
+// type.
+type_decl_node: fn(parts: ^ViewParts, doc: JetDriverDocModule, items: [Item], name: String, title: String, form: String, name_span: Span, span: Span) {
+    ^methods: [String]{}
+    loop item in items {
+        if item == {
+            .Struct(s) -> {
+                if ast_name_text(doc.ast_names, s.name) == name {
+                    loop block in s.trait_impls { push_trait_methods(^methods, doc, items, block) }
+                }
+            }
+            .Enum(e) -> {
+                if ast_name_text(doc.ast_names, e.name) == name {
+                    loop block in e.trait_impls { push_trait_methods(^methods, doc, items, block) }
+                }
+            }
+            .Impl(i) -> {
+                if ast_name_text(doc.ast_names, i.type_name) == name && i.trait_span != None {
+                    trait_name: ast_name_text(doc.ast_names, i.trait_name)
+                    loop method in i.methods {
+                        method_name: ast_name_text(doc.ast_names, method.name)
+                        methods.push("{{\"trait\":{json_str(trait_name)},\"method\":{json_str(method_name)},\"insert\":{json_str(".{method_name}()")}}}")
+                    }
+                }
+            }
+            .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        }
+    }
+    parts.nodes.push(view_node_json(parts.decl, "type_decl", title, name_span, 40, 40, [String]{"create_trait_impl", "source_jump"}, "{{\"form\":{json_str(form)},\"declaration_span\":{span_json(span)},\"pin_type\":{json_str(name)},\"docs\":{json_str(doc_comment_before(doc.source, name_span.start))},\"trait_methods\":[{methods.join(",")}]}}"))
+    parts.pins.push(view_pin_json(parts.decl, "members", "output", name, name_span))
+    parts.pins.push(view_pin_json(parts.decl, "traits", "output", name, name_span))
+}
+
+// Each method a trait implementation provides, plus the trait's requirements
+// with a default body the implementation leaves to the trait.
+push_trait_methods: fn(methods: ^[String], doc: JetDriverDocModule, items: [Item], block: TraitImplBlock) {
+    if block.compiler_generated { return }
+    trait_name: ast_name_text(doc.ast_names, block.trait_name)
+    ^seen: [String]{}
+    loop method in block.methods {
+        method_name: ast_name_text(doc.ast_names, method.name)
+        methods.push("{{\"trait\":{json_str(trait_name)},\"method\":{json_str(method_name)},\"insert\":{json_str(".{method_name}()")}}}")
+        seen.push(method_name)
+    }
+    loop item in items {
+        if item == .Trait(t) {
+            if ast_name_text(doc.ast_names, t.name) != trait_name { skip }
+            loop requirement in t.methods {
+                requirement_name: ast_name_text(doc.ast_names, requirement.name)
+                if requirement.default_body == None || seen.contains(requirement_name) { skip }
+                methods.push("{{\"trait\":{json_str(trait_name)},\"method\":{json_str(requirement_name)},\"insert\":{json_str(".{requirement_name}()")}}}")
+            }
+        }
+    }
+}
+
+// One trait implementation written inside the type's body.
+impl_block_node: fn(parts: ^ViewParts, doc: JetDriverDocModule, items: [Item], type_name_text: String, block: TraitImplBlock) {
+    if block.compiler_generated { return }
+    trait_name: ast_name_text(doc.ast_names, block.trait_name)
+    span: block.span ?? block.trait_span
+    members: [loop method in block.methods { json_str(ast_name_text(doc.ast_names, method.name)) }]
+    view_member(^parts, "traits", "trait_impl", "impl", "impl {trait_name}", span, [String]{"jump_to_trait", "source_jump"}, "{{\"form\":\"Impl\",\"trait\":{json_str(trait_name)},\"type\":{json_str(type_name_text)},\"members\":[{members.join(",")}],\"jump_to_trait\":{trait_span_json(doc, items, trait_name)},\"trait_view\":{json_str("type:{doc.path}:{trait_name}")}}}")
+}
+
+// The trait implementations written as items of their own for the type.
+impl_item_nodes: fn(parts: ^ViewParts, doc: JetDriverDocModule, items: [Item], type_name_text: String) {
+    loop item in items {
+        if item == .Impl(i) {
+            if ast_name_text(doc.ast_names, i.type_name) != type_name_text || i.trait_span == None { skip }
+            trait_name: ast_name_text(doc.ast_names, i.trait_name)
+            members: [loop method in i.methods { json_str(ast_name_text(doc.ast_names, method.name)) }]
+            view_member(^parts, "traits", "trait_impl", "impl", "impl {trait_name}", i.span, [String]{"jump_to_trait", "source_jump"}, "{{\"form\":\"Impl\",\"trait\":{json_str(trait_name)},\"type\":{json_str(type_name_text)},\"members\":[{members.join(",")}],\"jump_to_trait\":{trait_span_json(doc, items, trait_name)},\"trait_view\":{json_str("type:{doc.path}:{trait_name}")}}}")
+        }
+    }
+}
+
+// The span of the trait `name` declares, or null when another module
+// declares it.
+trait_span_json: fn(doc: JetDriverDocModule, items: [Item], name: String) -> String {
+    loop item in items {
+        if item == .Trait(t) {
+            if ast_name_text(doc.ast_names, t.name) == name { return span_json(t.name_span) }
+        }
+    }
+    "null"
+}
+
+view_member: fn(parts: ^ViewParts, owner_pin: String, descriptor_id: String, kind: String, title: String, span: Span, affordances: [String], meta: String) {
+    parts.rows += 1
+    node_id: "{parts.view_id}:{kind}:{parts.rows}"
+    column: if owner_pin == "traits" { 560 } else { 300 }
+    wire_kind: if owner_pin == "traits" { "implements" } else { "member" }
+    parts.nodes.push(view_node_json(node_id, descriptor_id, title, span, column, 40 + parts.rows * 80, affordances, meta))
+    parts.pins.push(view_pin_json(node_id, "owner", "input", "owner", span))
+    parts.wires.push("{{\"wire_id\":{json_str("{parts.view_id}:wire:{parts.rows}")},\"from_pin\":{json_str("{parts.decl}:output:{owner_pin}")},\"to_pin\":{json_str("{node_id}:input:owner")},\"wire_kind\":{json_str(wire_kind)},\"source_span\":{span_json(span)},\"from_source_span\":null,\"to_source_span\":null}}")
+}
+
+view_node_json: fn(id: String, descriptor_id: String, title: String, span: Span, x: Int, y: Int, affordances: [String], meta: String) -> String {
+    descriptor: descriptor_for_id(descriptor_id)
+    "{{\"node_id\":{json_str(id)},\"node_descriptor_id\":{json_str(descriptor.id)},\"kind\":{json_str(descriptor.kind)},\"archetype\":{json_str(descriptor.archetype)},\"title\":{json_str(title)},\"source_span\":{span_json(span)},\"layout\":{{\"x\":{x},\"y\":{y}}},\"badges\":[],\"edit_affordances\":[{json_strs(affordances)}],\"meta\":{meta}}}"
+}
+
+view_pin_json: fn(node_id: String, name: String, direction: String, ty: String, span: Span) -> String {
+    "{{\"pin_id\":{json_str("{node_id}:{direction}:{name}")},\"node_id\":{json_str(node_id)},\"name\":{json_str(name)},\"direction\":{json_str(direction)},\"type\":{json_str(ty)},\"role\":null,\"pattern_source\":null,\"pattern_source_span\":null,\"append_op\":null,\"element_index\":null,\"ability\":\"\",\"fallible\":false,\"effect_grant_need\":null,\"source_span\":{span_json(span)}}}"
+}
+
+view_json: fn(parts: ViewParts, kind: String, title: String, span: Span) -> String {
+    "{{\"view_id\":{json_str(parts.view_id)},\"kind\":{json_str(kind)},\"title\":{json_str(title)},\"source_span\":{span_json(span)},\"decl_node\":{json_str(parts.decl)},\"nodes\":[{parts.nodes.join(",")}],\"pins\":[{parts.pins.join(",")}],\"wires\":[{parts.wires.join(",")}]}}"
+}
+
+item_descriptor: fn(item: Item) -> String {
+    if item == {
+        .Struct(_) | .Enum(_) | .Trait(_) -> "type_decl"
+        .Impl(_) -> "trait_impl"
+        .Module(_) -> "module_decl"
+        .ExternRust(_) | .TemplateLoop(_) -> "unsupported"
+        .Func(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .MarkerDecl(_) | .FactDecl(_) -> "declaration"
+    }
+}
+
+item_title: fn(ast_names: NameTable, item: Item) -> String {
+    if item == {
+        .Func(f) -> "fn {ast_name_text(ast_names, f.name)}"
+        .Struct(s) -> "struct {ast_name_text(ast_names, s.name)}"
+        .Enum(e) -> "enum {ast_name_text(ast_names, e.name)}"
+        .Distinct(d) -> "distinct {ast_name_text(ast_names, d.name)}"
+        .TypeAlias(a) -> "type {ast_name_text(ast_names, a.name)}"
+        .UnitFamily(u) -> "units {ast_name_text(ast_names, u.family)}"
+        .Trait(t) -> "trait {ast_name_text(ast_names, t.name)}"
+        .Tag(t) -> "tag {ast_name_text(ast_names, t.name)}"
+        .EffectDecl(e) -> "effect {e.name}"
+        .Impl(i) -> "impl {ast_name_text(ast_names, i.trait_name)} for {ast_name_text(ast_names, i.type_name)}"
+        .Const(c) -> "const {ast_name_text(ast_names, c.name)}"
+        .Test(t) -> "#Test({ast_name_text(ast_names, t.name)})"
+        .ExternRust(r) -> "extern rust {ast_name_text(ast_names, r.crate_spec)}"
+        .Module(m) -> "module {ast_name_text(ast_names, m.name)}"
+        .TemplateLoop(l) -> "template loop {ast_name_text(ast_names, l.var)}"
+        .MarkerDecl(m) -> "marker {ast_name_text(ast_names, m.name)}"
+        .FactDecl(f) -> "fact {ast_name_text(ast_names, f.name)}"
+    }
+}
+
+item_span: fn(item: Item) -> Span {
+    if item == {
+        .Func(f) -> f.span
+        .Struct(s) -> s.span
+        .Enum(e) -> e.span
+        .Distinct(d) -> d.span
+        .TypeAlias(a) -> a.span
+        .UnitFamily(u) -> u.span
+        .Trait(t) -> t.span
+        .Tag(t) -> t.span
+        .EffectDecl(e) -> e.span
+        .Impl(i) -> i.span
+        .Const(c) -> c.span
+        .Test(t) -> t.span
+        .ExternRust(r) -> r.span
+        .Module(m) -> m.span
+        .TemplateLoop(l) -> l.span
+        .MarkerDecl(m) -> m.span
+        .FactDecl(f) -> f.span
+    }
+}
+
+// A `#Test` body as a graph: an entry node for the test, then its statements
+// as a function body projects them. Its inline expressions and nodes join
+// the ones Canvas edits and queries address.
+add_test_graph: fn(index: SemIndex, doc: JetDriverDocModule, t: TestDef, sink: ^GraphSink) {
+    id: "test:{doc.path}@{t.span.start}-{t.span.end}"
+    entry_id: "{id}:entry"
+    title: "#Test({ast_name_text(doc.ast_names, t.name)})"
+    ^g: GraphBuilder{ast_names: doc.ast_names.copy(), graph_id: id, tables: doc.tables.copy(), module_aliases: module_aliases_of(doc.ast_names, doc.imports)}
+    add_node(^g, entry_id, "entry", title, t.name_span, 40, 40, [String]{"test"}, [String]{"source_jump"})
+    project_stmt_block(^g, index, doc.source, t.body, 0, 220, 170)
+    add_execution_overlay(^g, doc.source, t.body)
+    loop item in g.inline_exprs {
+        sink.inline_exprs.push(InlineExpr{id: item.id.copy(), span: item.span.copy()})
+    }
+    collect_node_refs(g, ^sink.node_refs)
+    nodes: [loop node in g.nodes { node_json(node) }]
+    pins: [loop pin in g.pins { pin_json(pin) }]
+    wires: [loop wire in g.wires { wire_json(wire) }]
+    inline: [loop item in g.inline_exprs { inline_json(item) }]
+    ^views: [String]{}
+    append_subscription_views(g, ^views)
+    sink.tests.push("{{\"graph_id\":{json_str(g.graph_id)},\"title\":{json_str(title)},\"function\":null,\"test\":{{\"name\":{json_str(ast_name_text(doc.ast_names, t.name))},\"source_span\":{span_json(t.span)}}},\"event_views\":[{views.join(",")}],\"entry_node\":{json_str(entry_id)},\"exit_nodes\":[],\"nodes\":[{nodes.join(",")}],\"pins\":[{pins.join(",")}],\"wires\":[{wires.join(",")}],\"regions\":[{g.regions.join(",")}],\"inline_exprs\":[{inline.join(",")}],\"rails\":{rails_json(g)},\"layout_hints\":{{\"algorithm\":\"source-order-v1\",\"direction\":\"data-left-to-right/control-top-to-bottom\"}}}}")
+}

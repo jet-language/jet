@@ -109,13 +109,13 @@ watch_snapshot_push: fn(snapshot: I64, path: I64, modified: I64, length: I64, di
     capacity: trap_word(wrapping(snapshot + I64{8}))
     if (count == capacity) {
         grown: if (capacity == I64{0}) { I64{8} } else { capacity * I64{2} }
-        data: jet_rt_alloc(grown * WATCH_ROW_BYTES, I64{8})
+        buf_data: jet_rt_alloc(grown * WATCH_ROW_BYTES, I64{8})
         if (capacity != I64{0}) {
-            coll_copy(trap_word(wrapping(snapshot + I64{16})), data, capacity * WATCH_ROW_BYTES)
+            coll_copy(trap_word(wrapping(snapshot + I64{16})), buf_data, capacity * WATCH_ROW_BYTES)
             jet_rt_free(trap_word(wrapping(snapshot + I64{16})), capacity * WATCH_ROW_BYTES, I64{8})
         }
         trap_store(wrapping(snapshot + I64{8}), grown)
-        trap_store(wrapping(snapshot + I64{16}), data)
+        trap_store(wrapping(snapshot + I64{16}), buf_data)
     }
     row: wrapping(trap_word(wrapping(snapshot + I64{16})) + count * WATCH_ROW_BYTES)
     jet_rt_string_clone_into(row, path)
@@ -169,14 +169,14 @@ watch_snapshot: fn(root: I64, snapshot: I64, error: I64) -> Bool {
         if directory {
             name: fd_c_fs_path(path)
             ^fd: I64{-4}
-            loop fd == (I64{-4}) { fd = host_call(I64{2}, name, FILES_O_DIRECTORY_CLOEXEC, I64{0}) }
+            loop fd == (I64{-4}) { fd = host_sys_open(name, FILES_O_DIRECTORY_CLOEXEC, I64{0}) }
             fd_c_fs_path_drop(name)
             if (fd < I64{0}) {
                 ^_: compiler_fs_errno(HOST_IO_OP_READ, path, -fd, error)
                 failed = true
             } else {
                 loop {
-                    count: host_call(I64{217}, fd, buffer, FILES_DIRENT_BYTES)
+                    count: host_sys_getdents64(fd, buffer, FILES_DIRENT_BYTES)
                     if (count == I64{0}) { break }
                     if (count < I64{0}) {
                         ^_: compiler_fs_errno(HOST_IO_OP_READ, path, -count, error)
@@ -200,7 +200,7 @@ watch_snapshot: fn(root: I64, snapshot: I64, error: I64) -> Bool {
                         depth += I64{1}
                     }
                 }
-                ^_: host_call(I64{3}, fd, I64{0}, I64{0})
+                ^_: host_sys_close(fd)
             }
         }
         jet_rt_string_drop(path)
@@ -281,7 +281,7 @@ watch_snapshot_sort: fn(snapshot: I64) {
 // is not positive or not an i32 is not alive.
 watch_process_alive: fn(pid: I64) -> Bool {
     if (pid <= I64{0} || pid > I64{2147483647}) { return false }
-    result: host_call(I64{62}, pid, I64{0}, I64{0})
+    result: host_sys_kill(pid, I64{0})
     result == I64{0} || result == I64{-1}
 }
 
@@ -314,13 +314,13 @@ watch_words_push: fn(list: I64, word: I64) {
     capacity: trap_word(wrapping(list + I64{8}))
     if (count == capacity) {
         grown: if (capacity == I64{0}) { I64{8} } else { capacity * I64{2} }
-        data: jet_rt_alloc(grown * I64{8}, I64{8})
+        buf_data: jet_rt_alloc(grown * I64{8}, I64{8})
         if (capacity != I64{0}) {
-            coll_copy(trap_word(wrapping(list + I64{16})), data, capacity * I64{8})
+            coll_copy(trap_word(wrapping(list + I64{16})), buf_data, capacity * I64{8})
             jet_rt_free(trap_word(wrapping(list + I64{16})), capacity * I64{8}, I64{8})
         }
         trap_store(wrapping(list + I64{8}), grown)
-        trap_store(wrapping(list + I64{16}), data)
+        trap_store(wrapping(list + I64{16}), buf_data)
     }
     trap_store(wrapping(trap_word(wrapping(list + I64{16})) + count * I64{8}), word)
     trap_store(list, count + I64{1})
@@ -333,13 +333,13 @@ watch_event_slot: fn(events: I64) -> I64 {
     capacity: trap_word(wrapping(events + I64{8}))
     if (count == capacity) {
         grown: if (capacity == I64{0}) { I64{8} } else { capacity * I64{2} }
-        data: jet_rt_alloc(grown * RT_TEXT_VALUE_BYTES, I64{8})
+        buf_data: jet_rt_alloc(grown * RT_TEXT_VALUE_BYTES, I64{8})
         if (capacity != I64{0}) {
-            coll_copy(trap_word(wrapping(events + I64{16})), data, capacity * RT_TEXT_VALUE_BYTES)
+            coll_copy(trap_word(wrapping(events + I64{16})), buf_data, capacity * RT_TEXT_VALUE_BYTES)
             jet_rt_free(trap_word(wrapping(events + I64{16})), capacity * RT_TEXT_VALUE_BYTES, I64{8})
         }
         trap_store(wrapping(events + I64{8}), grown)
-        trap_store(wrapping(events + I64{16}), data)
+        trap_store(wrapping(events + I64{16}), buf_data)
     }
     trap_store(events, count + I64{1})
     wrapping(trap_word(wrapping(events + I64{16})) + count * RT_TEXT_VALUE_BYTES)

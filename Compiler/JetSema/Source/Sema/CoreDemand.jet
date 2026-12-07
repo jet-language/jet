@@ -145,7 +145,7 @@ use jet_foundation.[
     ast_stmt_unsafe,
     ast_stmt_val,
     ast_stmt_while,
-    ast_stmt_yield,
+    ast_stmt_emit,
     ast_lvalue,
     Interner,
     interner,
@@ -1381,12 +1381,12 @@ sema_core_demand_calls_stmt: fn(type_table: Interner, type_delta: ^[InternerDelt
     if ast_stmt_kind(tables, statement) == {
         .Expr -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_expr(tables, statement).expr, ^calls) }
         .DeferClose -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_defer_close(tables, statement).close, ^calls) }
-        .Yield -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_yield(tables, statement).value, ^calls) }
+        .Emit -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_emit(tables, statement).value, ^calls) }
         .BreakValue -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_break_value(tables, statement).value, ^calls) }
         .BreakLabelValue -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, ast_stmt_break_label_value(tables, statement).value, ^calls) }
         .Val -> {
             binding: ast_stmt_val(tables, statement).binding
-            calls.locals.push(NamedSpan{name: binding.name, span: binding.name_span})
+            calls.locals.push(NamedSpan{name: binding.name.copy(), span: binding.name_span.copy()})
             sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, binding.init, ^calls)
         }
         .Assign -> {
@@ -1413,9 +1413,9 @@ sema_core_demand_calls_stmt: fn(type_table: Interner, type_delta: ^[InternerDelt
         }
         .For -> {
             for_view: ast_stmt_for(tables, statement)
-            calls.locals.push(NamedSpan{name: for_view.var, span: for_view.var_span})
+            calls.locals.push(NamedSpan{name: for_view.var.copy(), span: for_view.var_span.copy()})
             if for_view.var2 == .Val(other) {
-                calls.locals.push(NamedSpan{name: other.name, span: other.span})
+                calls.locals.push(NamedSpan{name: other.name.copy(), span: other.span.copy()})
             }
             if for_view.kind == {
                 .Range(start, end, step, _) -> {
@@ -1439,7 +1439,7 @@ sema_core_demand_calls_stmt: fn(type_table: Interner, type_delta: ^[InternerDelt
         }
         .CountedLoop -> {
             counted: ast_stmt_counted_loop(tables, statement)
-            calls.locals.push(NamedSpan{name: counted.init.name, span: counted.init.name_span})
+            calls.locals.push(NamedSpan{name: counted.init.name.copy(), span: counted.init.name_span.copy()})
             sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, counted.init.init, ^calls)
             sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, counted.cond, ^calls)
             if counted.step == .Val(value) { sema_core_demand_calls_stmt(type_table, ^type_delta, ast_names, tables, value, ^calls) }
@@ -1609,7 +1609,7 @@ sema_core_demand_calls_expr: fn(type_table: Interner, type_delta: ^[InternerDelt
         .Lambda -> {
             lambda: ast_expr_lambda(tables, expr).lambda
             loop parameter in lambda.params {
-                calls.locals.push(NamedSpan{name: parameter.name, span: parameter.name_span})
+                calls.locals.push(NamedSpan{name: parameter.name.copy(), span: parameter.name_span.copy()})
             }
             if lambda.body == {
                 .Expr(value) -> { sema_core_demand_calls_expr(type_table, ^type_delta, ast_names, tables, value, ^calls) }
@@ -1721,10 +1721,13 @@ sema_core_demand_template_key: fn(key: String) -> String {
     ^position: bytes.len() - 1
     loop position >= 0 {
         byte: Int{bytes[position]}
-        if byte == 62 { depth += 1 }
-        if byte == 60 {
-            depth -= 1
-            if depth == 0 { return foundation_byte_text(bytes, 0, position) }
+        if byte == {
+            62 -> depth += 1
+            60 -> {
+                depth -= 1
+                if depth == 0 { return foundation_byte_text(bytes, 0, position) }
+            }
+            else -> {}
         }
         position -= 1
     }
@@ -1773,7 +1776,7 @@ sema_core_demand_body_names: fn(function: FnBody, decls: DeclTable, symbols: Sym
 sema_core_demand_body_reads: fn(function: FnBody, reads: ^SemaCoreDemandReads) {
     loop idx in 0..<function.tree.nodes.len() {
         if failure_into_err_node(function.tree, function.tree.nodes[idx].kind) == .Val(read) {
-            reads.names.push(SemaCoreDemandRead{decl: None, symbol: None, conversion: [String]{read.key}})
+            reads.names.push(SemaCoreDemandRead{decl: None, symbol: None, conversion: [String]{read.key.copy()}})
         }
         sema_core_demand_expr_reads(function.tree.nodes[idx], ^reads)
     }

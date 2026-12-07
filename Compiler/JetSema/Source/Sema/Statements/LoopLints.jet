@@ -1,0 +1,71 @@
+// Loop lints: the lines after a loop that never ends on its own, and a loop
+// condition written as a constant.
+use jet_foundation.[
+    AST_NODE_GENERATED,
+    ASTTables,
+    Diagnostic,
+    ExprNode,
+    Span,
+    StmtNode,
+    TextEdit,
+    ast_over_expr_bool,
+    ast_over_expr_kind,
+    ast_over_expr_paren,
+    ast_over_expr_span,
+    diagnostic_with_structured_edit,
+]
+
+// L0525 (unreachable_after_loop): `statements[index]` is a loop that never
+// ends on its own (`loop { … }`, or a literal `true` condition, with no
+// `break` that leaves it), so the statement after it never runs. Reported
+// once, at that statement; a statement the source does not write after the
+// loop is no report.
+sema_stmt_lint_unreachable_after_loop: fn(tables: ASTTables, own: ASTTables, statements: [StmtNode], index: Int, diagnostics: ^[Diagnostic]) {
+    if index + 1 >= statements.len() { return }
+    loop_span: sema_compiler_index_stmt_span(tables, own, statements[index])
+    next: sema_compiler_index_stmt_span(tables, own, statements[index + 1])
+    if next.start < loop_span.end || next.end <= next.start { return }
+    diagnostics.push(sema_lint("L0525", next, "this line never runs: the loop above it never ends", "the loop has no `break` that leaves it, so it only ends by `return`, `panic` or the program stopping", "add the `break` that should end the loop, or remove the lines after it"))
+}
+
+// L0526 (constant_loop_condition): a `loop` condition written as the literal
+// `true` (the loop only ends by `break`, which `loop { … }` already says) or
+// `false` (the body never runs). With `rewrite`, `loop true` takes the edit
+// to `loop`.
+sema_stmt_lint_constant_loop_condition: fn(tables: ASTTables, cond: ExprNode, rewrite: Bool, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    value: sema_stmt_written_bool(tables, check.tables_own, cond) ?? return
+    span: ast_over_expr_span(tables, check.tables_own, cond)
+    if !value {
+        check.diagnostics.push(sema_lint("L0526", span, "this loop condition is always `false`", "a constant condition decides nothing: `false` never runs the body", "remove the loop, or give it a condition that can change"))
+        return
+    }
+    lint: sema_lint("L0526", span, "this loop condition is always `true`", "a constant condition decides nothing: `true` never stops the loop, which only `break` ends", "write `loop {{ … }}` without the condition")
+    edit: if rewrite { sema_stmt_constant_loop_condition_edit(span, program, environment) } else { TextEdit?{None} }
+    if edit == .Val(drop_condition) { check.diagnostics.push(diagnostic_with_structured_edit(lint, drop_condition)) } else { check.diagnostics.push(lint) }
+}
+
+// A `true` or `false` the source writes, through parentheses.
+sema_stmt_written_bool: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool? {
+    kind: ast_over_expr_kind(tables, own, expr)
+    if kind == .Paren { return sema_stmt_written_bool(tables, own, ast_over_expr_paren(tables, own, expr).value) }
+    if kind != .Bool { return None }
+    written: ast_over_expr_bool(tables, own, expr)
+    if written.id == AST_NODE_GENERATED { return None }
+    Val(written.value)
+}
+
+// The L0526 edit of `loop true {`: the blanks before the condition and the
+// condition go, leaving `loop {`. None unless `loop` and blanks directly
+// precede the condition.
+sema_stmt_constant_loop_condition_edit: fn(span: Span, program: SemaProgramTables, environment: SemaScopeEnvironment) -> TextEdit? {
+    graph: program.registration_graph
+    caller: sema_scope_caller_index(environment, graph) ?? return None
+    raw: graph.modules[caller].source_bytes
+    if span.start < 0 || span.end > raw.len() { return None }
+    ^start: span.start
+    loop start > 0 && (raw[start - 1] == 32 || raw[start - 1] == 9) { start -= 1 }
+    if start == span.start || start < 4 { return None }
+    // `loop` is 108 111 111 112.
+    if raw[start - 4] != 108 || raw[start - 3] != 111 || raw[start - 2] != 111 || raw[start - 1] != 112 { return None }
+    Val(TextEdit{span: Span{start: start, end: span.end}, new_text: ""})
+}

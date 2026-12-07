@@ -7,6 +7,7 @@ use {
 }
 
 // core.crypto.random - fail-closed CSPRNG.
+// Jet-original: specified by this file and Docs/Spec/Reference/core-library.md (`core.crypto.random`).
 //
 // `bytes(n)` is one OS request, capped at 1,048,576 bytes. There is no
 // fallback generator. A missing or rejected provider is `CryptoError.Unavailable`.
@@ -17,6 +18,11 @@ use {
 // are Jet. A test that names `#Test(faults: [Rand])` fails that one fill, so
 // every consumer's `Unavailable` rail runs on every host and tier.
 /// `n` random bytes from the OS CSPRNG. `n` must be 0..=1048576.
+///
+/// ```jet
+/// key: bytes(32) !! panic("no entropy")
+/// key.len() // => 32
+/// ```
 bytes: fn(n: Int) -[Rand]> [U8] CryptoError! {
     if n < 0 || n > 1048576 { return Err(.Length) }
     if n == 0 { return Ok([U8]{}) }
@@ -26,6 +32,12 @@ bytes: fn(n: Int) -[Rand]> [U8] CryptoError! {
     Ok(out)
 }
 
+/// A uniform random `U32` from the OS CSPRNG.
+///
+/// ```jet
+/// n: u32() !! panic("no entropy")
+/// Int{n} < 4294967296 // => true
+/// ```
 u32: fn() -[Rand]> U32 CryptoError! {
     b: bytes(4) !! return Err(.Unavailable)
     ^n: 0
@@ -33,6 +45,12 @@ u32: fn() -[Rand]> U32 CryptoError! {
     Ok(U32{n})
 }
 
+/// A uniform random `U64` from the OS CSPRNG.
+///
+/// ```jet
+/// n: u64() !! panic("no entropy")
+/// n >= U64{0} // => true
+/// ```
 u64: fn() -[Rand]> U64 CryptoError! {
     b: bytes(8) !! return Err(.Unavailable)
     ^n: 0
@@ -40,6 +58,12 @@ u64: fn() -[Rand]> U64 CryptoError! {
     Ok(U64{n})
 }
 
+/// A uniform random Int in `lo..<hi`, by rejection sampling; an empty or too-wide range is `CryptoError.Length`.
+///
+/// ```jet
+/// roll: int_range(1, 7) !! panic("no entropy")
+/// roll >= 1 && roll < 7 // => true
+/// ```
 int_range: fn(lo: Int, hi: Int) -[Rand]> Int CryptoError! {
     if hi <= lo { return Err(.Length) }
     span: hi - lo
@@ -67,6 +91,12 @@ priv random_word64: fn() -[Rand]> Int CryptoError! {
     n
 }
 
+/// `n` random bytes as lowercase hex, two digits per byte.
+///
+/// ```jet
+/// token: token_hex(16) !! panic("no entropy")
+/// token.len() // => 32
+/// ```
 token_hex: fn(n: Int) -[Rand]> String CryptoError! {
     b: bytes(n)!
     ^s: ""
@@ -79,6 +109,12 @@ token_hex: fn(n: Int) -[Rand]> String CryptoError! {
     Ok(s)
 }
 
+/// `n` random bytes as unpadded URL-safe base64.
+///
+/// ```jet
+/// token: token_urlsafe(32) !! panic("no entropy")
+/// token.len() // => 43
+/// ```
 token_urlsafe: fn(n: Int) -[Rand]> String CryptoError! {
     b: bytes(n)!
     alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
@@ -94,16 +130,19 @@ token_urlsafe: fn(n: Int) -[Rand]> String CryptoError! {
         i += 3
     }
     rest: b.len() - i
-    if rest == 1 {
-        v: Int{b[i]} << 16
-        out.push(raw[((v >> 18)) & 63])
-        out.push(raw[((v >> 12)) & 63])
-    }
-    if rest == 2 {
-        v: ((Int{b[i]} << 16)) | (Int{b[i + 1]} << 8)
-        out.push(raw[((v >> 18)) & 63])
-        out.push(raw[((v >> 12)) & 63])
-        out.push(raw[((v >> 6)) & 63])
+    if rest == {
+        1 -> {
+            v: Int{b[i]} << 16
+            out.push(raw[((v >> 18)) & 63])
+            out.push(raw[((v >> 12)) & 63])
+        }
+        2 -> {
+            v: ((Int{b[i]} << 16)) | (Int{b[i + 1]} << 8)
+            out.push(raw[((v >> 18)) & 63])
+            out.push(raw[((v >> 12)) & 63])
+            out.push(raw[((v >> 6)) & 63])
+        }
+        else -> {}
     }
     text: String.from_bytes(out) !! panic("invalid URL-safe token encoding")
     Ok(text)
@@ -131,19 +170,43 @@ priv hex_nibble: fn(n: Int) -> String {
     }
 }
 
+/// A uniformly chosen item of `items`; an empty list is `CryptoError.Length`.
+///
+/// ```jet
+/// pick: choice([String]{"red", "green"}) !! panic("no entropy")
+/// pick == "red" || pick == "green" // => true
+/// ```
 choice: fn(items: [String]) -[Rand]> String CryptoError! {
     if items.len() == 0 { return Err(.Length) }
     i: int_range(0, items.len()) !! return Err(.Unavailable)
     Ok(items[i].copy())
 }
 
+/// `bytes(n)`.
+///
+/// ```jet
+/// token: token_bytes(16) !! panic("no entropy")
+/// token.len() // => 16
+/// ```
 token_bytes: fn(n: Int) -[Rand]> [U8] CryptoError! { bytes(n)! }
 
+/// A uniform random Int in `0..<n`; `n` below 1 is `CryptoError.Length`.
+///
+/// ```jet
+/// n: randbelow(10) !! panic("no entropy")
+/// n >= 0 && n < 10 // => true
+/// ```
 randbelow: fn(n: Int) -[Rand]> Int CryptoError! {
     if n <= 0 { return Err(.Length) }
     int_range(0, n)!
 }
 
+/// A random Int of `k` bits, `k` in 0..=8388608.
+///
+/// ```jet
+/// n: randbits(4) !! panic("no entropy")
+/// n >= 0 && n < 16 // => true
+/// ```
 randbits: fn(k: Int) -[Rand]> Int CryptoError! {
     if k < 0 || k > 8388608 { return Err(.Length) }
     if k == 0 { return Ok(0) }
@@ -156,14 +219,32 @@ randbits: fn(k: Int) -[Rand]> Int CryptoError! {
     Ok(out)
 }
 
+/// True when `a` and `b` are equal, in time that does not depend on where they differ.
+///
+/// ```jet
+/// compare_digest("abc".bytes(), "abc".bytes()) // => true
+/// compare_digest("abc".bytes(), "abd".bytes()) // => false
+/// ```
 compare_digest: fn(a: [U8], b: [U8]) -> Bool { crypto.constant_time_equal_bytes(a, b) }
 
+/// A uniformly chosen item of `items`; an empty list is `CryptoError.Length`.
+///
+/// ```jet
+/// n: choice_int([Int]{1, 2, 3}) !! panic("no entropy")
+/// n >= 1 && n <= 3 // => true
+/// ```
 choice_int: fn(items: [Int]) -[Rand]> Int CryptoError! {
     if items.len() == 0 { return Err(.Length) }
     i: int_range(0, items.len()) !! return Err(.Unavailable)
     Ok(items[i])
 }
 
+/// `items` in a uniformly random order.
+///
+/// ```jet
+/// mixed: shuffle_ints([Int]{1, 2, 3}) !! panic("no entropy")
+/// mixed.len() // => 3
+/// ```
 shuffle_ints: fn(items: [Int]) -[Rand]> [Int] CryptoError! {
     ^out: [Int]{}
     loop x in items { out.push(x) }

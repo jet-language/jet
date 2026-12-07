@@ -51,7 +51,7 @@ fs_lock_identity: fn(result: I64, facts: I64) -> I64 {
     name: fd_c_fs_path(path)
     ^opened: I64{0}
     loop {
-        opened = host_call(I64{2}, name, I64{655426}, I64{384})
+        opened = host_sys_open(name, I64{655426}, I64{384})
         if (opened != I64{-4}) { break }
     }
     fd_c_fs_path_drop(name)
@@ -62,7 +62,7 @@ fs_lock_identity: fn(result: I64, facts: I64) -> I64 {
 #Export(c) jet_fs_lock_try_raw: fn(fd: I64) -> I64 {
     native: host_native_int(fd)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    locked: host_call(I64{73}, native, I64{6}, I64{0})
+    locked: host_sys_flock(native, I64{6})
     if (locked == I64{0}) { fs_lock_call(I64{0}, I64{0}) } else { fs_lock_call(I64{-1}, -locked) }
 }
 
@@ -71,7 +71,7 @@ fs_lock_identity: fn(result: I64, facts: I64) -> I64 {
     native: host_native_int(fd)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     if (native < I64{0}) { return I64{0} }
-    closed: host_call(I64{3}, native, I64{0}, I64{0})
+    closed: host_sys_close(native)
     jet_int_owned_from_i64(if (closed == I64{0}) { I64{0} } else { -closed })
 }
 
@@ -79,10 +79,8 @@ fs_lock_identity: fn(result: I64, facts: I64) -> I64 {
     native: host_native_int(fd)
     if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     facts: jet_rt_alloc(I64{128}, I64{8})
-    ^result: I64{0}
-    #Unsafe("the borrowed lock descriptor and 128 writable stat-fact bytes live through fstat") {
-        result = os_stat_facts_i64(I64{5}, native, facts)
-    }
+    cell: stat_cell()
+    result: stat_facts(cell, host_sys_fstat(native, cell), facts)
     identity: fs_lock_identity(result, facts)
     jet_rt_free(facts, I64{128}, I64{8})
     identity
@@ -105,7 +103,7 @@ fs_lock_sleep: fn(nanos: I64) {
     rt_text_store(wrapping(request + I64{8}), nanos)
     loop {
         // std.thread.sleep resumes with the remaining time after EINTR.
-        if (host_call(I64{35}, request, request, I64{0}) != I64{-4}) { break }
+        if (host_sys_nanosleep(request, request) != I64{-4}) { break }
     }
     jet_rt_free(request, I64{16}, I64{8})
 }
@@ -136,7 +134,7 @@ fs_lock_sleep: fn(nanos: I64) {
             return fs_lock_wait(false, true, I64{0}, deadline)
         }
         first = false
-        locked: host_call(I64{73}, native, if bounded { I64{6} } else { I64{2} }, I64{0})
+        locked: host_sys_flock(native, if bounded { I64{6} } else { I64{2} })
         if (locked == I64{0}) { return fs_lock_wait(true, false, I64{0}, deadline) }
         errno: -locked
         if (errno == I64{4}) { skip }

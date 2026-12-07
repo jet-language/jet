@@ -97,6 +97,17 @@ after its subject. `#Through` and `#CatchAll` are prefix-only, and a postfix
 marker is E1807 (`Jet.PostfixMarker`). A marker list `#[A, B]` is accepted at
 every marker slot and means `#A #B` in order.
 
+**D-MARKER-EXPR-PREC1=A — a marker before an expression covers its postfix
+chain** *(2026-12-04, card #7011)*: `#M(args) value` marks the value with
+every postfix it takes, as minus does: `#M a.b(c)[i]` is `#M (a.b(c)[i])`,
+and failure marks belong to the marked value, so `#Retry(3) fetch()!` passes
+each attempt's failure to the retry. Binary operators stay outside, the
+fallback operators included: `#M a + b` is `(#M a) + b`, and in
+`#Retry(3) fetch()! !! "none"` the fallback runs once, after the last
+attempt. The marked value is the body of the wrap's `call`, so the failure-mark
+rule (E0434) holds inside it, and the wrap's own failure takes a mark outside:
+`(#Retry(3) fetch()!)!`.
+
 ### Writes through a link
 
 **D-WEAK-STALE-WRITE1=A — a `?.` write is the `if` it means** *(card #7059)*:
@@ -161,11 +172,50 @@ struct or record type and is evaluated once, before the written fields. A
 computed field is worked out from the new value, so writing one stays E0339,
 and `state { … }` carries over from the base. Omitted fields keep their
 `priv` visibility. They move out of a base that is a temporary, ends at the
-literal, or is written `...base.move()`, and copy out of a base still in use;
-under `#Policy(copies: .Explicit)` that copy is written `...base.copy()`.
+literal, or is written `...base.move()`; a base still in use is copied only
+when written `...base.copy()`, as every copy is written.
 `{...base}` and `Config{...base}` write no field and are E0303 (a plain copy
 is `base.copy()`), as are a base written before a field, a second base, and a
 base for an enum case's payload, which is always written whole.
+
+### Comments
+
+**D-COMMENT-SIGIL1=A — Comments keep `//`** *(ratified as amended
+2026-11-04, card #6566)*: a line comment starts with `//`, a doc comment with
+`///`, and a block comment is `/* … */`, which nests, so a region that holds
+other comments can always be commented out. `##` is not a comment. `//` always
+starts a comment, so `7 // 2` is `7` followed by a comment; whole-number
+division is `/%` (below). `//!` is not a comment form of its own: the lexer
+reads it as a plain `//` comment, and the sources that wrote it write `///`,
+with no teaching error. The registry rows are `COMMENT_PREFIX`,
+`DOC_COMMENT_PREFIX`, `BLOCK_COMMENT_OPEN` and `BLOCK_COMMENT_CLOSE` in
+`Data/Syntax/CoreSurface.jet`, and the lexer, the formatter and the tools that
+scan for comments read them.
+
+### Whole-number division
+
+**D-FLOORDIV1=A — Floor division `/%`** *(ratified 2026-08-05, card #1431)*:
+`a /% b` divides and rounds down, toward negative infinity: `7 /% 2` is 3 and
+`-7 /% 2` is -4. It is the whole-number companion of `/`, which always gives
+the true quotient, and it pairs with the floored `%`, so
+`a == b * (a /% b) + a % b`. The in-place form is `/%=`. The registry rows are
+`OP_SLASH_PERCENT` and `OP_SLASH_PERCENT_EQ` in `Data/Syntax/MathLayout.jet`.
+
+### Test reruns
+
+**D-TEST-SCHEDULES1=A — `#Test("name", reruns: N)`** *(ratified 2026-11-06,
+card #6012)*: a unit test that starts tasks can ask to run up to N times, each
+in another order of
+its tasks' turns at the pause points (a task's start, a spawn or join, a
+`Shared` read or edit, a channel send or receive, a `select`). The orders are
+searched depth-first; the first that fails fails the test, and its report
+prints the rerun, the order number, each step with its task and line, and the
+command that replays it, `jet test FILE "name" --seed N`. A test with fewer
+orders than N runs each once and passes with `(all K orders)`. N is a
+whole-number literal of at least 1 (E0649), and a property test takes no
+`reruns:` (E0650). The run's `reruns` setting (a TestProfile's `reruns:`,
+`t.reruns(n)` in `test: fn`, `--reruns <n>`, in that order) replaces N for
+every test that writes `reruns:` and changes no other test.
 
 ### Guard-pinned rulings
 
@@ -270,8 +320,8 @@ and `%%` intact.
 **D-INBODY-OPTOUT1=B — Bare `#!X` opt-out lines inside bodies** *(ratified
 2026-11-28, card #7065)*: Opting out of an auto-derived trait inside a
 declaration body uses bare `#!Name` (matching `#!Name` above a declaration).
-`#Name: false` is rejected with `E0900` and a structured Safe fix edit rewriting
-it to `#!Name`.
+`#Name: false` is rejected with `E0900` and a behavior-preserving fix edit
+rewriting it to `#!Name`.
 
 **D-FREE-METHOD-DROP1=A — Two method placement sites only** *(ratified
 2026-11-28, card #7065)*: Free top-level `Type.method: fn(...)` declarations are
@@ -313,6 +363,13 @@ equivalent.
 its public model stay as they are; no generated sealed `Unit` trait exists, and
 generic code keeps quantity bounds.
 
+**One module declaration; a Core module is a module value** *(owner-ratified
+collapse, card #7065)*: a code module, a configuration module, a foreign
+(`#Import`) module, a generic module and its instance are all one module
+declaration. A Core module reads as a value like any module, so
+`m: math` after `use core.math` binds its `core.meta` `Module` record
+(`math.name`, `math.file`); reading a module as a value is no longer an error.
+
 ### Tighten-only policy and the kernel boundary
 
 **D-OVERFLOW-BLOCK1=A — Each operation marks its own overflow** *(ratified
@@ -332,10 +389,16 @@ alone decides whether sentries run. `#Policy(sentries: .Off)` gets the ordinary
 `#Policy(gc)` is removed. Writing it is E0355 (`Jet.InvalidScopedPolicy`),
 which says `gc` is not a scoped policy (UI `policy_gc_is_not_a_scoped_policy`).
 
+**`copies` is not a policy** *(card #7061)*: a copy is always written, so no
+policy turns that rule on. `#Policy(copies: …)`, the package
+`policy: { copies: … }` key and `jet fmt --explicit-copies` are removed; the
+marker form gets the ordinary `Jet.MarkerArgumentMismatch` of any labeled
+`#Policy` argument (UI `policy_copies_is_not_a_scoped_policy`).
+
 **Policy only tightens** *(card #7061)*: every policy rule combines by
 tightening, so an inner rung (package, module, item, block) may make a rule
 stricter than its outer rung and never looser. A source `#Policy(…)` sets only
-`explicit_units` and `copies: .Explicit`, both of which tighten. A rung that
+`explicit_units`, which tightens. A rung that
 would widen what its outer rung set is E0355, which names the outer rung and
 the file that set it (UI `PolicyPackageWidening`: a `.Hardened` package's
 `unsafe: .Obligations` refuses an `#Unsafe(…, obligations: .Skip)` block).
@@ -423,17 +486,15 @@ group (`task value`, `task { … }`, `task ^^name { … }`) and
 
 ## Awaiting a ballot
 
-**One module declaration and one comptime parameter list** *(card #7065; the
-spelling is built but not yet balloted)*: every module form is one
-`Item.Module` — a code module, a configuration module, a foreign (`#Import`)
-module, a generic module and an instance. A generic module takes one `<…>`
-list whose casing gives each parameter's kind: a capitalized name is a type
-(with an optional bound) or takes a module argument, and a lowercase name is a
-value that states its type, `cache: module<K: Hash, capacity: Int> { … }`. An
-instance lists its arguments in the same order, `int_cache: cache<Int, 64>`,
-and a comparison inside an argument is parenthesized (`keyed<(1 < 2)>`). A
-Core module is a value like any module: `m: math` after `use core.math` binds
-its `core.meta` `Module` record.
+**One comptime parameter list for generic modules** *(card #7065, ballot
+D-MODULE-COMPTIME-PARAM1 open)*: the ratified spelling has two lists, types in
+angles and typed values in parentheses, `cache: module<K: Hash>(capacity: Int)`
+applied as `cache<Int>(64)`. The compiler now builds one `<…>` list whose
+casing gives each parameter's kind, `cache: module<K: Hash, capacity: Int>`
+applied as `cache<Int, 64>`, with a comparison inside an argument parenthesized
+(`keyed<(1 < 2)>`). The ballot chooses between them and the alternatives
+(the annotation after `:` gives the kind, `const` marks a value, or one
+call-shaped list); until it rules, the one-list spelling is not ratified.
 
 ## Enforcement
 
@@ -446,13 +507,14 @@ Generated from Tower by `jet Tools/Agent/DecisionIndex.jet` (never hand-edited):
 
 <!-- BEGIN GENERATED RATIFIED INDEX -->
 
-Generated by `Tools/Agent/DecisionIndex.jet` from the Tower store: 332 ratified decisions.
+Generated by `Tools/Agent/DecisionIndex.jet` from the Tower store: 344 ratified decisions.
 Do not hand-edit these rows. The decision lives in Tower; this is a lookup so that reading this
 spec is enough to know the law. Sections above carry the teaching prose for decisions that changed
 user-typeable syntax; a row here with no prose above it is still binding.
 
 | Decision | Outcome | Card |
 | --- | --- | --- |
+| `D-6858-CRITERIA1` | A | `c0gbe4aj` |
 | `D-ACCEL-LIB1` | A | `c084tcrl` |
 | `D-ADAPTIVE-TIER1` | B | `c0nxupyn` |
 | `D-ADOPT-CC1` | B | `c0wxdq1k` |
@@ -465,6 +527,7 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-API-COMPOSE1` | A | `c0ov7lce` |
 | `D-APP-ID1` | A | `c0m0czk2` |
 | `D-ARRAY-INIT1` | A | `c0s8gang` |
+| `D-ASSOC-PROJECTION1` | A | `c00zrgpr` |
 | `D-AUTODERIVE-POLICY1` | B | `c01iyhud` |
 | `D-AUTOPIN1` | A | `c0tgtjtu` |
 | `D-BUILD-IMPLEMENTATION1` | A | `c0g5cadm` |
@@ -472,14 +535,16 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-BUILD-TIER1` | A | `c0a0gmpl` |
 | `D-BUILD-WATCH1` | A | `c0g5cadm` |
 | `D-BYTE-TRAITS2` | A | `c0ssy5wy` |
-| `D-CALLBACK-ONCE1` | A | `c08zzpo5` |
-| `D-CALLSITE-MARK3` | A | `c0hnoa1d` |
+| `D-BYTESLICE-UTF81` | A | `c0mre4fl` |
+| `D-C-CAP-UNSAFE1` | A | `c0zvan7c` |
+| `D-C7-COLLECTION1` | A | `c0tgtjtu` |
 | `D-CASE-LAW1` | A | `c0itvqcw` |
 | `D-CASE-LAW3` | C | `c0itvqcw` |
 | `D-CELL-LOCAL1` | A | `c0mvk3ul` |
 | `D-CHECK-DEPTH1` | C | `c011piog` |
 | `D-CIMPORT1` | A | `c003mq4e` |
 | `D-CLASSIFIED-SINKS1` | A | `c08o25e8` |
+| `D-CLAUSE-CRITERIA1` | A | `c0aq9dry` |
 | `D-CLEANUP-FAIL1` | A | `c08123r9` |
 | `D-CLI-ALIAS1` | A | `c0wcsfeo` |
 | `D-CLI-SETTINGS-HOME1` | A | `c015yc5v` |
@@ -500,8 +565,8 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-CONTEXT1` | A | `c0dhc7rh` |
 | `D-CONVERT-TRAIT1` | A | `c0vhdiiv` |
 | `D-COPIES-LINT1` | A | `c000ls9h` |
+| `D-COPIES-POLICY1` | A | `c0tgtjtu` |
 | `D-COPY-WORD1` | A | `c00rqc09` |
-| `D-CORE-CHECK1` | A | `c0e6znz4` |
 | `D-CORE-CODECSTREAM1` | A | `c0lt9o2a` |
 | `D-CORE-DELREBOOT1` | A | `c0iiv9ft` |
 | `D-CORE-FILE-ADAPTERS1` | A | `c0ssy5wy` |
@@ -514,7 +579,7 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-CORE-FILEXATTR1` | A | `c0iiv9ft` |
 | `D-CORE-HANDLEFD1` | A | `c0iiv9ft` |
 | `D-CORE-JSONLIMIT1` | A | `c0hrslld` |
-| `D-CORE-LASTROWS1` | A | `c0e6znz4` |
+| `D-CORE-MOD-RETIRE1` | A | `c0t02esm` |
 | `D-CORE-MODELDESC1` | D | `c0hrslld` |
 | `D-CORE-PLUGINLIMITS1` | A | `c0hrslld` |
 | `D-CORE-PLUGINPATH1` | A | `c0hrslld` |
@@ -531,14 +596,14 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-CORE-TERMSTDIN1` | A | `c0hrslld` |
 | `D-CORE-VERSIONED1` | B | `c07hz2zg` |
 | `D-CORE-ZSTDSOURCE1` | A | `c0lt9o2a` |
+| `D-COW-CLONE-SPLIT1` | A | `c0vwlomv` |
 | `D-CPU-DISPATCH1` | A | `c0l389gj` |
-| `D-CROSSED-ARGS1` | A | `c0oi3k2t` |
 | `D-CSRC-IMPORT1` | A | `c064zxf4` |
 | `D-DATA-CAUSE-NAME1` | A | `c01qas6i` |
 | `D-DATA-FRAME1` | A | `c0kdgbf8` |
 | `D-DB-TABLE1` | A | `c0429qak` |
 | `D-DBPOLICY-CHECK1` | A | `c0h5ad4r` |
-| `D-DEBUG-DENY1` | A | `c0fwmv7h` |
+| `D-DEADLINE-TIGHTEN1` | A | `c0odknr4` |
 | `D-DEBUG-ESCAPES1` | A | `c09hk13a` |
 | `D-DEBUG-LISTING1` | A | `c00ni11n` |
 | `D-DEBUG-STDIN1` | A | `c00ni11n` |
@@ -551,16 +616,20 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-DEPS-ENV1` | A | `c0wlxl44` |
 | `D-DESCRIBE-KEEP1` | B | `c01iyhud` |
 | `D-DEVSERVER1` | A | `c0c209zc` |
+| `D-DIR-LOCK1` | A | `c0iiv9ft` |
 | `D-DISPLAY-DERIVE1` | A | `c01iyhud` |
 | `D-DOT-STATIC1` | A | `c000ls9h` |
 | `D-DROP-ASAP1` | A | `c00rqc09` |
-| `D-DYN-CEILING1` | A | `c0fwmv7h` |
 | `D-DYNDATA-ROLE1` | A | `c000ls9h` |
+| `D-EDPOINT-ORPHAN1` | A | `c0sttk1s` |
 | `D-EFFECT-CLASS1` | A | `c028o7uk` |
+| `D-EFFECT-NAME1` | A | `c0on1be8` |
 | `D-EFFECT-PARAM1` | A | `c0mvk3ul` |
 | `D-EFFECT-TRAIT1` | A | `c0on1be8` |
 | `D-ENUM-BACKING1` | A | `c0vow6jh` |
+| `D-ENV-MINIMAL1` | A | `c015yc5v` |
 | `D-ENV-SURFACE1` | A | `c015yc5v` |
+| `D-ERR-TRANSIENT-MARK1` | A | `c0odknr4` |
 | `D-EUCLID-NAMES1` | C | `c01iyhud` |
 | `D-EVENT-MODULE1` | B | `c0mvk3ul` |
 | `D-EXIT-TASKS1` | A | `c0q4s6en` |
@@ -568,7 +637,6 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-EXPORT-TARGET1` | A | `c0b4rnem` |
 | `D-F32-RECORDS1` | A | `c028lxdd` |
 | `D-FAIL-FN-ABI1` | A | `c0l6uetj` |
-| `D-FAIL-VISIBLE2` | A | `c05bs1oq` |
 | `D-FAULT-REACH1` | A | `c0nqr80d` |
 | `D-FFI-BINDER1` | A | `c08rdp62` |
 | `D-FFI-CINPUT1` | A | `c08rdp62` |
@@ -578,22 +646,25 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-FFI-ONE1` | A | `c003mq4e` |
 | `D-FFI-RUSTIMPORT1` | A | `c08rdp62` |
 | `D-FFI-VOUCH1` | A | `c08rdp62` |
-| `D-FIELD-DROP-ORDER1` | A | `c0a4g5k6` |
+| `D-FILES-READDIR-ERRORS1` | A | `c0iiv9ft` |
+| `D-FILES-SET-MTIME1` | A | `c0iiv9ft` |
+| `D-FILEWRITER-CLOSE1` | A | `c0mre4fl` |
+| `D-FMT-DECIMAL-TIES1` | A | `c0r8ohhq` |
 | `D-FMT-METHODS1` | A | `c0r8ohhq` |
-| `D-FNFIELD-ROW1` | A | `c0fwmv7h` |
 | `D-FNVAL-COPY1` | A | `c0zy9mhn` |
 | `D-FNVAL-WRITE1` | A | `c0grmd0j` |
 | `D-FOREIGN-MARKER1` | A | `c0aq9dry` |
 | `D-FOREIGN-TEACH1` | B | `c0t2t8gq` |
-| `D-FORM-FIELD1` | A | `c0e6znz4` |
 | `D-FRAME-ACCENT1` | A | `c0l39twq` |
 | `D-FRAME-STYLE1` | A | `c0l39twq` |
 | `D-FRAME-THEME1` | A | `c0l39twq` |
 | `D-FRAME-TITLE1` | C | `c0l39twq` |
 | `D-FREE-METHOD-DROP1` | A | `c01iyhud` |
+| `D-FROM-SUBTYPE-DUP1` | A | `c0l6uetj` |
+| `D-FX-BLOCK-MEM1` | A | `c05efrmn` |
 | `D-FX-EMPTY1` | A | `c0mvk3ul` |
+| `D-GATE-RANGE1` | A | `c0oe96sn` |
 | `D-GAUNTLET-COLD1` | A | `c0i42rgw` |
-| `D-GLOBAL-SAFE1` | A | `c01wqict` |
 | `D-GPU-COMPUTE-LAUNCH1` | A | `c0za6zza` |
 | `D-GPU-F32-STORAGE1` | A | `c0za6zza` |
 | `D-GPU-INDEXED-RESOURCE1` | A | `c0za6zza` |
@@ -602,9 +673,7 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-HANDLE-NAV1` | B | `c0clpv28` |
 | `D-HOST-CAPS1` | A | `c0aocd58` |
 | `D-HOTSTATE1` | A | `c0tgtjtu` |
-| `D-HTTP-BODY-MAKE1` | A | `c0e6znz4` |
 | `D-HTTP-BODY1` | A | `c0tdf1ct` |
-| `D-HTTP-BYTES-FORM1` | A | `c0f8tyz3` |
 | `D-HTTP-HANDLER-ENTRY1` | A | `c0y7zq8s` |
 | `D-IDENT-CHARS1` | A | `c0441rvj` |
 | `D-IMAGE-ENCODE1` | A | `c0q6gm05` |
@@ -621,13 +690,17 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-JET-HOME1` | A | `c0ake1k7` |
 | `D-JOB-CACHE1` | A | `c0wf4a3e` |
 | `D-JPK-EXECLEASE1` | A | `c0t4root` |
+| `D-JSON-READER-NUMBERS1` | A | `c0pdkpef` |
 | `D-LANES1` | A | `c0x2k4me` |
+| `D-LEAK-GATE1` | A | `c0q4s6en` |
 | `D-LEARN-WEB1` | A | `c0a4r88y` |
 | `D-LIBC-OMIT1` | A | `c0cs6xlg` |
 | `D-LICENSE-VALUES1` | A | `c08o25e8` |
 | `D-LINK-ITEM1` | A | `c00rqc09` |
 | `D-LINK-SIBLING1` | A | `c00rqc09` |
+| `D-LIST-DRAIN-API1` | A | `c00bn0zc` |
 | `D-LIST-RETAIN1` | A | `c04y8s7r` |
+| `D-LIVE-SOURCE-CONTRACT1` | A | `c0y1077q` |
 | `D-LOCKFILE1` | A | `c0etvk8s` |
 | `D-LOOSE-GROW1` | A | `c0cwk90x` |
 | `D-LSP-CANCEL1` | A | `c0mbiq9g` |
@@ -638,6 +711,7 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-MAP-SLOT1` | A | `c00rqc09` |
 | `D-MAP-WRITE1` | D | `c0cs6xlg` |
 | `D-MAPSLOT-WINDOW1` | A | `c0r02x8n` |
+| `D-MARKER-EXPR-PREC1` | A | `c0odknr4` |
 | `D-MATH-BESSEL1` | A | `c028lxdd` |
 | `D-MATH-BITS1` | A | `c0sg79an` |
 | `D-MATH-NARROW1` | A | `c028lxdd` |
@@ -646,29 +720,33 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-MEMREF-LIFE1` | A | `c0tgtjtu` |
 | `D-MEMREF-TASK1` | A | `c0tgtjtu` |
 | `D-MEMREF1` | A | `c0tgtjtu` |
+| `D-META-INCLUDE1` | A | `c044xzcw` |
 | `D-METHOD-FOOTPRINT1` | A | `c00rqc09` |
 | `D-MIGRATION-SHAPE1` | C | `c0im9zg7` |
 | `D-MMAP-STABLE1` | A | `c0vwlomv` |
+| `D-MODULE-COMPTIME-PARAM1` | A | `c01iyhud` |
 | `D-MOVEONLY-OPTOUT1` | C | `c01iyhud` |
-| `D-MUT-NEVER1` | A | `c01vsb2c` |
 | `D-NATIVEUI-ANDROID1` | C | `c0wqwqaq` |
 | `D-NATIVEUI-DEV1` | C | `c0wqwqaq` |
 | `D-NATIVEUI3` | A | `c0wqwqaq` |
-| `D-NET-DTLS-PEER1` | A | `c0qnrbr0` |
+| `D-NET-DUPLEX1` | A | `c0v54mn1` |
+| `D-NET-IO-WRITER1` | A | `c0v54mn1` |
 | `D-NEW-RETURN1` | A | `c000ls9h` |
 | `D-NIX-FREE1` | A | `c0svneex` |
 | `D-NO-HIDDEN-COPY1` | A | `c000ls9h` |
 | `D-OFFLINE-REQUIREMENT1` | A | `c0ozl5j4` |
+| `D-ONCE-THUNK1` | A | `c044xzcw` |
+| `D-OPINION-TIER1` | A | `c0mre4fl` |
 | `D-OPTFLAG1` | A | `c0dp5efn` |
 | `D-OPTIMISTIC1` | A | `c0tgtjtu` |
 | `D-OSPATH-NATIVE1` | A | `c0zgefsg` |
-| `D-OUTPUT-RETURNS1` | A | `c0yncw8c` |
 | `D-OVERFLOW-BLOCK1` | A | `c000ls9h` |
 | `D-PAR-FOLD1` | A | `c0mvk3ul` |
 | `D-PARA-LIMIT1` | A | `c02a1ynr` |
 | `D-PARAM-CONST1` | A | `c00rqc09` |
 | `D-PATH-CASE1` | A | `c0itvqcw` |
 | `D-PATH-CASE2` | A | `c0itvqcw` |
+| `D-PATH-COMPONENTS1` | A | `c0iiv9ft` |
 | `D-PERF-ALLOCATOR1` | A | `c00ni11n` |
 | `D-PERF-ATTACH-WINDOW1` | A | `c00ni11n` |
 | `D-PERF-TARGET1` | A | `c00ni11n` |
@@ -683,7 +761,6 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-PREDICT-PIN1` | A | `c0manzdq` |
 | `D-PRELUDE-MINMAX1` | A | `c0wpwmka` |
 | `D-PRINTSTYLE1` | A | `c0dhc7rh` |
-| `D-PROCESS-BUILDER-RECEIVER1` | A | `c0e6znz4` |
 | `D-PROCESS-EXEC1` | A | `c0ufrhm0` |
 | `D-PROTOCOL-HOME1` | C | `c0im9zg7` |
 | `D-PYTHON-MODE1` | A | `c0im9zg7` |
@@ -695,25 +772,21 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-REAPI1` | A | `c0fq2ryv` |
 | `D-REGION-ALLOC1` | F | `c0ct4a0i` |
 | `D-REGISTRY-EXAMPLE1` | A | `c0uq7n80` |
+| `D-REPEATABLE-HOME1` | A | `c028o7uk` |
 | `D-REPL-FAIL1` | A | `c044vq6e` |
 | `D-REPL-PKG1` | A | `c0bk3yid` |
 | `D-REPLAYABLE-DROP1` | C | `c01iyhud` |
 | `D-RESUME1` | A | `c0tgtjtu` |
 | `D-RETAIN-BOUND1` | A | `c0q4s6en` |
+| `D-RETRY-GUARD1` | A | `c028o7uk` |
 | `D-RETRY-MODULE1` | B | `c0odknr4` |
 | `D-ROLE-FACTS1` | A | `c000ls9h` |
 | `D-ROLLBACK-KEEP1` | B | `c08123r9` |
 | `D-ROUND-EVEN1` | A | `c0vhdiiv` |
 | `D-ROUTE-FILES1` | A | `c0itvqcw` |
 | `D-ROUTE-FILES2` | A | `c0itvqcw` |
-| `D-ROW-CALLBACK1` | A | `c0fwmv7h` |
-| `D-RULE-ACROSS1` | A | `c0e6znz4` |
-| `D-RULE-BODYFACTS1` | A | `c0e6znz4` |
-| `D-RULE-DISPATCH-BUDGET1` | A | `c0e6znz4` |
-| `D-RULE-REWRITE1` | A | `c0e6znz4` |
-| `D-RULE-TYPEARGS1` | A | `c0e6znz4` |
-| `D-RULE-WRITTEN1` | A | `c0e6znz4` |
 | `D-RUN-TIER1` | B | `c0a0gmpl` |
+| `D-SANDBOX-GUEST1` | A | `c05nw9a0` |
 | `D-SCRIPT-DESIGNATE1` | A | `c0w8kkg9` |
 | `D-SCRIPT-FAIL1` | A | `c00ys8fj` |
 | `D-SCRIPT-FIND1` | A | `c00ys8fj` |
@@ -727,12 +800,7 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-SCRIPT-TOPLEVEL1` | A | `c00ys8fj` |
 | `D-SECRETEDGE1` | A | `c0tgtjtu` |
 | `D-SELFHOST-SCOPE1` | B | `c0vthf2x` |
-| `D-SERVICE-BATCH1` | A | `c0mhdm27` |
-| `D-SERVICE-CURRENT1` | A | `c0mhdm27` |
-| `D-SERVICE-KEEP1` | A | `c0mhdm27` |
-| `D-SERVICE-REPLY1` | A | `c0mhdm27` |
-| `D-SERVICE-SHAPES1` | A | `c0e6znz4` |
-| `D-SERVICE-WORKER1` | A | `c0mhdm27` |
+| `D-SERVICE-AUTH-KEY1` | A | `c0sttk1s` |
 | `D-SESSION-UPDATE1` | A | `c07bi8ml` |
 | `D-SETTINGS-CTOR2` | A | `c0l5ld15` |
 | `D-SHARED-CYCLE2` | A | `c0r02x8n` |
@@ -743,35 +811,39 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-SPEED-SIMDCHECK1` | A | `c031o59x` |
 | `D-SQL-SCRIPT1` | A | `c0429qak` |
 | `D-STACKBOUND1` | A | `c0tgtjtu` |
+| `D-STAT-REPARSE1` | A | `c0iiv9ft` |
 | `D-STATE-EFFECT1` | A | `c0mvk3ul` |
 | `D-STATE-TEACH1` | B | `c0im9zg7` |
 | `D-STR-VIEW-SPLIT1` | A | `c00rqc09` |
+| `D-STREAM-HELPERS1` | A | `c0dbs1yh` |
 | `D-STREAM-REGION1` | A | `c02vkuef` |
 | `D-STRING-SLICE-NOCOW1` | A | `c000ls9h` |
 | `D-STRUCT-UPDATE1` | A | `c00ys8fj` |
+| `D-SYS-SET-ERROR1` | A | `c0zii3oj` |
 | `D-SYSSCHED1` | A | `c0tgtjtu` |
 | `D-TABLE-IT1` | A | `c0aq9dry` |
 | `D-TAKE-AUTOCOPY1` | A | `c0l6uetj` |
 | `D-TAKE-MARK-COPY1` | A | `c0l6uetj` |
-| `D-TAKE-REPLACE1` | A | `c01sunrb` |
 | `D-TARGET-ORDER1` | A | `c0i0wm0m` |
 | `D-TASK-WINDOW1` | A | `c0r02x8n` |
 | `D-TASKS-SPAWN1` | A | `c0aq9dry` |
 | `D-TERM-INCREMENTAL1` | A | `c06hvmho` |
 | `D-TEST-MUTFUZZ1` | A | `c0fvnyiq` |
 | `D-TEST-SCHEDULES1` | A | `c09f1iks` |
+| `D-TRANSIENT-SUBCASES1` | A | `c0odknr4` |
 | `D-TRUST-LAUNCH1` | A | `c05efrmn` |
 | `D-TRUSTPUB1` | A | `c0uq7n80` |
 | `D-TYPE-ONE1` | A | `c0l6uetj` |
+| `D-TYPEVALUE-FORMS1` | B | `c0l6uetj` |
 | `D-UB-BOUNDARY1` | A | `c0sg79an` |
 | `D-UI-WINDOW-LIFE1` | A | `c030s933` |
+| `D-UNIQUE-FN1` | A | `c0zy9mhn` |
 | `D-UNITFAMILY-FORM1` | A | `c01iyhud` |
 | `D-VALIDATE-ERRLIST1` | B | `c0im9zg7` |
 | `D-VALIDATE-NAME1` | A | `c0im9zg7` |
 | `D-VERDICT-480-1` | Defer mobile-native platform work; current burndown focuses the Jet language and Linux support. | `c0wqwqaq` |
 | `D-VERDICT-7061-1` | No hidden deep copies (the owner's rule as stated in the 2026-11-30 session, ratified instead… | `c000ls9h` |
 | `D-VERDICT-7061-2` | Owner, verbatim (2026-11-30): (16:25) "One of my fucking hard rules is no hidden copies poten… | `c000ls9h` |
-| `D-VIA-FATE1` | A | `c0fwmv7h` |
 | `D-WAIT-WITHIN1` | B | `c0mvk3ul` |
 | `D-WARM-SET1` | A | `c0ozl5j4` |
 | `D-WASISRV1` | A | `c0i0wm0m` |
@@ -782,6 +854,7 @@ user-typeable syntax; a row here with no prose above it is still binding.
 | `D-WIRE-CASE1` | A | `c0itvqcw` |
 | `D-WIRE-MARKER1` | A | `c0wcsfeo` |
 | `D-WIRESKEW1` | A | `c0tgtjtu` |
+| `D-WORKSPACE-API1` | A | `c05nw9a0` |
 | `D-WRITE-TAKE1` | A | `c0r02x8n` |
 | `D-YIELD-EMIT1` | A | `c0aq9dry` |
 | `D-ZERO-LEAKS1` | A | `c0mj3ijb` |

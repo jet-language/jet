@@ -68,13 +68,13 @@ session_test_env_begin: fn(tag: String) -> {root: String, ws: String, xdg: Strin
     assert(jet_cli_session_chmod(xdg, 0o700), "chmod 0700 on scratch xdg dir")
     sess_files.write("{ws}/package.jet", "name: \"session_test\"\nversion: \"0.1.0\"\n") !! panic("write package.jet: {err:Debug}")
     prev_xdg: sess_sys.get("XDG_RUNTIME_DIR")
-    sess_sys.set("XDG_RUNTIME_DIR", xdg)
+    sess_sys.set("XDG_RUNTIME_DIR", xdg) !! panic("set XDG_RUNTIME_DIR: {err:Debug}")
     {root: root, ws: ws, xdg: xdg, prev_xdg: prev_xdg}
 }
 
 session_test_env_end: fn(root: String, prev_xdg: String?) {
     if prev_xdg == {
-        .Val(old) -> sess_sys.set("XDG_RUNTIME_DIR", old)
+        .Val(old) -> { sess_sys.set("XDG_RUNTIME_DIR", old) !! panic("restore XDG_RUNTIME_DIR: {err:Debug}") }
         .None -> { sess_sys.unset("XDG_RUNTIME_DIR").drop("restore unset XDG_RUNTIME_DIR") }
     }
     sess_files.remove_all(root).drop("cleanup scratch dir")
@@ -395,10 +395,10 @@ session_test_socket_invoke: fn(owner: ^JetSessionOwner, desc: JetSessionDescript
 
     // 4. Probe with mismatched JET_COMPILER_IDENTITY returns Mismatch before connecting.
     prev_id: sess_sys.get(ENV_JET_COMPILER_IDENTITY)
-    sess_sys.set(ENV_JET_COMPILER_IDENTITY, "jet@other-toolchain")
+    sess_sys.set(ENV_JET_COMPILER_IDENTITY, "jet@other-toolchain")!
     assert(jet_cli_session_probe(env.ws) == .Mismatch(_), "probe with mismatched identity must return Mismatch")
     if prev_id == {
-        .Val(old) -> sess_sys.set(ENV_JET_COMPILER_IDENTITY, old)
+        .Val(old) -> { sess_sys.set(ENV_JET_COMPILER_IDENTITY, old)! }
         .None -> { sess_sys.unset(ENV_JET_COMPILER_IDENTITY).drop("restore compiler identity") }
     }
 
@@ -595,7 +595,7 @@ session_test_strip_elapsed: fn(text: String) -> String {
 
             // Verify both attached `check --json` and `test --json` carry canonical `origin.path`
             // and `origin.source_digest` for both `main.jet` and imported `helper.jet`.
-            loop payload in ([String]{attached_check.stdout, fresh_test.stdout}) {
+            loop payload in ([String]{attached_check.stdout.copy(), fresh_test.stdout.copy()}) {
                 ^saw_main: false
                 ^saw_helper: false
                 loop raw_line in payload.split("\n") {

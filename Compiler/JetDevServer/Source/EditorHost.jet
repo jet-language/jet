@@ -554,7 +554,7 @@ EditorHostTransport: struct {
 
     view: fn(self) -> JetDevtoolsViewState { self.shared_view.copy() }
 
-    validate_request: fn(self, host: EditorHost, session_id: String, source_id: String, source_path: String, revision: String) EditorHostError! {
+    validate_request: fn(self, session_id: String, source_id: String, source_path: String, revision: String) EditorHostError! {
         editor_validate_stable_text(session_id, "session_id")!
         editor_validate_source_identity(source_id)!
         editor_validate_source_path(source_path)!
@@ -575,7 +575,7 @@ EditorHostTransport: struct {
     }
 
     open: fn(^self, request: EditorWorkbenchOpenRequest) -> EditorWorkbenchSnapshot EditorHostError! {
-        self.validate_request(request.host, request.session_id, request.source_id, request.source_path, request.revision)!
+        self.validate_request(request.session_id, request.source_id, request.source_path, request.revision)!
         stream: self.stream_after(request.cursor)!
         canonical: if {
             request.panel_id == .Val(value) -> { editor_ensure_panel(value)! }
@@ -599,18 +599,18 @@ EditorHostTransport: struct {
     }
 
     reconnect: fn(self, request: EditorReconnectRequest) -> EditorWorkbenchSnapshot EditorHostError! {
-        self.validate_request(request.host, request.session_id, request.source_id, request.source_path, request.revision)!
+        self.validate_request(request.session_id, request.source_id, request.source_path, request.revision)!
         stream: self.stream_after(request.cursor)!
         Ok(self.snapshot(request.host, stream))
     }
 
     navigate_source: fn(self, request: EditorSourceNavigationRequest) -> EditorSourceNavigation EditorHostError! {
-        self.validate_request(request.host, request.session_id, request.source_id, request.source_path, request.revision)!
+        self.validate_request(request.session_id, request.source_id, request.source_path, request.revision)!
         Ok(EditorSourceNavigation{host: request.host, identity: self.session_identity.copy(), line: request.line, column: request.column, source_url: editor_source_url(self.workbench, self.session_identity.source_id, request.line, request.column)})
     }
 
     select_panel: fn(^self, request: EditorPanelSelectionRequest) -> JetDevtoolsSelection EditorHostError! {
-        self.validate_request(request.host, request.session_id, request.source_id, request.source_path, request.revision)!
+        self.validate_request(request.session_id, request.source_id, request.source_path, request.revision)!
         panel: editor_ensure_panel(request.panel_id)!
         if request.item_key == .Val(value) {
             editor_validate_stable_text(value, "selection item_key")!
@@ -621,7 +621,7 @@ EditorHostTransport: struct {
     }
 
     command: fn(self, request: EditorCommandRequest) -> EditorCommandReceipt EditorHostError! {
-        self.validate_request(request.host, request.session_id, request.source_id, request.source_path, request.revision)!
+        self.validate_request(request.session_id, request.source_id, request.source_path, request.revision)!
         loop argument in request.arguments {
             editor_validate_stable_text(argument, "command argument")!
         }
@@ -633,7 +633,7 @@ EditorHostTransport: struct {
     }
 
     snapshot: fn(self, host: EditorHost, stream: ^^EditorStreamSnapshot) -> EditorWorkbenchSnapshot {
-        EditorWorkbenchSnapshot{host, protocol: JET_DEVTOOLS_PROTOCOL, protocol_version: EDITOR_PROTOCOL_VERSION, workbench_url: self.workbench.copy(), identity: self.session_identity.copy(), started_at_ms: self.started_at_ms, panels: self.panel_catalog(), panel_availability: self.panel_availability(), selection: self.shared_view.selection.copy() ?? JetDevtoolsSelection.new("build", None), events: stream.events.move(), resumed_from: stream.resumed_from, cursor: stream.next_cursor, time_cursor: editor_wire_cursor(self.shared_view.cursor)}
+        EditorWorkbenchSnapshot{host, protocol: JET_DEVTOOLS_PROTOCOL, protocol_version: EDITOR_PROTOCOL_VERSION, workbench_url: self.workbench.copy(), identity: self.session_identity.copy(), started_at_ms: self.started_at_ms, panels: self.panel_catalog(), panel_availability: self.panel_availability(), selection: self.shared_view.selection.copy() ?? JetDevtoolsSelection.new("build", None), events: stream.events.move(), resumed_from: stream.resumed_from.copy(), cursor: stream.next_cursor.copy(), time_cursor: editor_wire_cursor(self.shared_view.cursor)}
     }
 
     replace_projection: fn(^self, projection: DevtoolsProjection) EditorHostError! {
@@ -696,7 +696,7 @@ EditorHostTransport: struct {
             }
             .Events(envelope) -> {
                 if envelope.session_id != self.session_identity.session_id {
-                    return Err(EditorHostError.SessionMismatch{expected: self.session_identity.session_id.copy(), actual: envelope.session_id})
+                    return Err(EditorHostError.SessionMismatch{expected: self.session_identity.session_id.copy(), actual: envelope.session_id.copy()})
                 }
                 if envelope.source_identity == .Val(identity) {
                     // Wire precedence is source before revision (projection is opposite).
@@ -726,7 +726,7 @@ EditorHostTransport: struct {
                 self.shared_view.selection = Val(JetDevtoolsSelection.new("build", None))
                 if envelope.selection() == .Val(selection) {
                     if editor_canonical_panel_id(selection.panel_id) == .Val(panel) {
-                        self.shared_view.selection = Val(JetDevtoolsSelection.new(panel, selection.item_key))
+                        self.shared_view.selection = Val(JetDevtoolsSelection.new(panel, selection.item_key.copy()))
                     }
                 }
             }

@@ -1,0 +1,22 @@
+use plugin: core.plugin
+
+// A call that spends its fuel fails as PluginError.Budget naming the limit:
+// the fault names the export and carries the guest frames, and the same
+// handle serves its next call with its fuel refilled.
+run: fn() {
+    policy: Authority.from_rights(["FS.Read(\".\")"])
+    guest: plugin.load("guest.wat", policy, limits: plugin.Limits{fuel: 100_000})
+    if guest.spin() == {
+        .Ok(value) -> print("spin returned {value}")
+        .Err(error) -> {
+            if error == {
+                .Budget(limit, fault) -> print("cause: Budget({limit}) in {fault.export}, {fault.frames.len()} frames, innermost {fault.frames[0].function}")
+                .Guest(_) | .Denied(_) | .Defect(_) -> print("cause: {error:Debug}")
+            }
+            print("display: {error}")
+            print("transient: {error.transient()}")
+        }
+    }
+    after: guest.normal() !! panic("the call after the spent budget failed: {err:Debug}")
+    print("next call: {after}")
+}

@@ -1,0 +1,107 @@
+# `jet inspect code` answers with one explicit status and the identity that
+# ties the code to its source and artifact: the artifact's SHA-256 is the
+# built file's, and `--artifact` and `--build` select that same image.
+# Nothing built is `missing`, a replaced output `expired`, an edited source
+# `stale` with the drifted input's recorded and current digests, a live
+# process `unsupported`, a symbol the image holds no code for
+# `unavailable`, and a capture past the record budget `exhausted-budget`
+# with the bytes it needed and its limit. An invalid or ambiguous request
+# exits 2.
+write: main.jet = "add: fn(a: Int, b: Int) -> Int {\n    a + b\n}\n\nrun: fn() {\n    print(add(20, 22))\n}\n"
+
+step missing: jet inspect code main.jet --json
+env: NO_COLOR=1
+exit: 1
+json: stdout doc $ valid
+json: stdout doc $.ok = false
+json: stdout doc $.records[0].status = "missing"
+stdout: ~ "No matching artifact; build this file first"
+stdout: ~ "jet build main.jet"
+
+step build: jet build -O0 main.jet
+env: NO_COLOR=1
+exit: 0
+capture: bin = sha256 file .jet/build/main
+
+step available: jet inspect code main.jet --json
+env: NO_COLOR=1
+exit: 0
+json: stdout doc $ valid
+json: stdout doc $.ok = true
+json: stdout doc $.records[0].status = "available"
+json: stdout doc $.records[0].identity.scope = "file"
+json: stdout doc $.records[0].identity.source = "main.jet"
+json: stdout doc $.records[0].identity.artifact_sha256 = "{cap:bin}"
+json: stdout doc $.records[0].identity.artifact_path = ".jet/build/main"
+stdout: ~ "\"profile\":\""
+json: stdout doc $.records[0].identity.cpu_features = null
+capture: build_id stdout doc $.records[0].identity.build
+
+step by_artifact: jet inspect code --artifact {cap:bin} --json
+env: NO_COLOR=1
+exit: 0
+json: stdout doc $.records[0].status = "available"
+json: stdout doc $.records[0].identity.scope = "artifact"
+json: stdout doc $.records[0].identity.build = "{cap:build_id}"
+
+step by_build: jet inspect code --build {cap:build_id} --symbol add --json
+env: NO_COLOR=1
+exit: 0
+json: stdout doc $.records[0].status = "available"
+json: stdout doc $.records[0].identity.artifact_sha256 = "{cap:bin}"
+
+step absent_symbol: jet inspect code main.jet --symbol never_declared --json
+env: NO_COLOR=1
+exit: 1
+json: stdout doc $.records[0].status = "unavailable"
+stdout: ~ "absent: the artifact holds no code for `never_declared`"
+
+step live: jet inspect code --live 1 --json
+env: NO_COLOR=1
+exit: 1
+json: stdout doc $.records[0].status = "unsupported"
+stdout: ~ "jet run --observe --capture-code FILE"
+
+remove: .jet/build/main
+
+step expired: jet inspect code main.jet --json
+env: NO_COLOR=1
+exit: 1
+json: stdout doc $.records[0].status = "expired"
+json: stdout doc $.records[0].identity.build = "{cap:build_id}"
+
+write: main.jet = "add: fn(a: Int, b: Int) -> Int {\n    a * b\n}\n\nrun: fn() {\n    print(add(20, 22))\n}\n"
+
+step stale: jet inspect code main.jet --json
+env: NO_COLOR=1
+exit: 1
+json: stdout doc $.records[0].status = "stale"
+stdout: ~ "\"expected\":{\"input:main.jet\":\""
+stdout: ~ "\"actual\":{\"input:main.jet\":\""
+
+step budget: jet run --observe --capture-code main.jet
+env: NO_COLOR=1
+env: JET_RECORD_BUDGET_BYTES=1024
+exit: 0
+capture: run = text stderr.after_first("exhausted-budget for run ").split(" ", 0)
+
+step exhausted: jet inspect code --run {cap:run} --generation 1 --json
+env: NO_COLOR=1
+exit: 1
+json: stdout doc $.records[0].status = "exhausted-budget"
+json: stdout doc $.records[0].limit = 1024
+
+step two_scopes: jet inspect code main.jet --artifact {cap:bin}
+env: NO_COLOR=1
+exit: 2
+stderr: ~ "Jet.InvalidCommandInput"
+
+step lone_generation: jet inspect code --generation 1
+env: NO_COLOR=1
+exit: 2
+stderr: ~ "Jet.InvalidCommandInput"
+
+step bad_view: jet inspect code main.jet --view objdump
+env: NO_COLOR=1
+exit: 2
+stderr: ~ "Jet.InvalidCommandInput"

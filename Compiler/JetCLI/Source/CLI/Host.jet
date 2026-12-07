@@ -15,15 +15,18 @@ use {
         LINK_BASE,
         LINK_RUN_BASE,
         LINK_RUN_LOW_BASE,
-        OS_SYS_PRCTL,
         X64DebugSource,
         X64Executable,
         X64ImageFile,
         X64ImagePart,
         X64Launch,
         X64_SELF_EXECUTABLE,
-        os_syscall,
+        os_prctl_i64,
         x64_bind_runtime_image,
+        x64_dev_state_close,
+        x64_dev_state_pipe,
+        x64_dev_state_read,
+        x64_dev_stop_pipe,
         x64_executable_add_section,
         x64_executable_bytes,
         x64_executable_complete,
@@ -67,6 +70,7 @@ use {
         jet_driver_shared_build_inputs,
         JetDriverDocModule,
         JetDriverForeignLinkFacts,
+        JetDriverCompanion,
         JetDriverLoweringInputs,
         jet_driver_checked_declarations,
         jet_driver_foreign_link_empty,
@@ -112,6 +116,7 @@ use {
         ENV_JET_DEVTOOLS_RELAY_SOURCE_ID,
         ENV_JET_DEVTOOLS_RELAY_WORLD_ID,
         ENV_JET_DEV_PORT,
+        ENV_JET_DEV_STATE,
         ENV_JET_FRONT_LIBRARY_OBJECT_OUTPUT,
         ENV_JET_FUZZ_ITERATIONS,
         ENV_JET_ICE_SELF_TEST,
@@ -131,6 +136,8 @@ use {
         ENV_JET_TEST_FILTER,
         ENV_JET_TEST_MEASURE,
         ENV_JET_TEST_REPORTER,
+        ENV_JET_TEST_RERUNS,
+        ENV_JET_TEST_RERUN_SEED,
         ENV_JET_TEST_RETRIES,
         ENV_JET_TEST_SERIAL,
         ENV_JET_TEST_SHUFFLE_SEED,
@@ -151,12 +158,10 @@ use {
         build_option_size_bytes,
         build_options_stock,
         build_options_value,
-        build_options_check_removals,
         build_options_link_override,
         deep_checks_flags,
         CtValue,
         Diagnostic,
-        DiagnosticOrigin,
         DIAGNOSTIC_ERROR,
         DIAGNOSTIC_LINT,
         GateEntry,
@@ -260,19 +265,17 @@ use {
         JET_VERSION,
         ClaimsGrade,
         LockFile,
-        ManifestEntry,
         PackageFacts,
         PackageStrictness,
         WorkspaceDeclarationCache,
         pkg_format_source,
         pkg_check_project_gate,
-        pkg_manifest_diagnostic_from_row,
         pkg_manifest_parse_diagnostic,
         pkg_strictness_manifest_line,
     ]
     jetpack_foundation.[ENV_FILE, PACKAGE_FILE]
     jetpack_publication.[publication_emit_spdx, publication_load_publish_lock]
-    jet_env_model.[envmodel_evaluate_env_with_selections, envmodel_has_whitespace]
+    jet_env_model.[envmodel_evaluate_env, envmodel_has_whitespace]
     jetpack_trust.[trust_list_records, trust_store_path]
 }
 
@@ -520,7 +523,7 @@ jet_cli_check_workspace: fn(files: [String], sources: [String], color: Bool, qui
             if jet_cli_prepare_snapshot_with_held(files[index], files[index], [JetDriverSourceDocument]{}, color, merged.roots) == {
                 .Refused(refusal) -> { outputs[index] = Val(refusal) }
                 .Held(held) -> {
-                    entry_paths.push(held.entry_path)
+                    entry_paths.push(held.entry_path.copy())
                     if members.len() == 0 { merged = held } else { jet_cli_join_snapshot(^merged, held) }
                     members.push(index)
                 }
@@ -597,8 +600,8 @@ jet_cli_workspace_outcome: fn(outputs: [JetDriverVerbOutput?]) -> JetDriverVerbO
     ^exit_code: JET_DRIVER_EXIT_OK
     loop output in outputs {
         done: output.copy() ?? skip
-        stdout.push(done.stdout)
-        stderr.push(done.stderr)
+        stdout.push(done.stdout.copy())
+        stderr.push(done.stderr.copy())
         if done.exit_code > exit_code { exit_code = done.exit_code }
     }
     JetDriverVerbOutput{stdout: stdout.join(""), stderr: stderr.join(""), exit_code: exit_code}
@@ -734,7 +737,7 @@ jet_cli_test_member: fn(index: Int, argv: [String], env: [String]) -> JetCLITest
     receipt: spec.run() !! return JetCLITestMemberRun{index: index, done: true, code: JET_DRIVER_EXIT_USER_ERROR, output: "", errors: "jet test: couldn't run `{argv.join(" ")}`: {err:Debug}\n"}
     ^code: receipt.code
     if !receipt.success && code <= 0 { code = JET_DRIVER_EXIT_USER_ERROR }
-    JetCLITestMemberRun{index: index, done: true, code: code, output: receipt.output, errors: receipt.errors}
+    JetCLITestMemberRun{index: index, done: true, code: code, output: receipt.output.copy(), errors: receipt.errors.copy()}
 }
 
 // `emit_check_outcome` under `--json`, on stdout, the accessibility lints
@@ -762,12 +765,20 @@ jet_cli_check_json_outcome: fn(file: String, source: String, diagnostics: [Diagn
 
 // Resolution's stderr notices (a migrated retired entry, `--show-default`)
 // go out before the compile, ahead of anything the built program writes.
+// Like every status line they take the status channel of the process's
+// output profile (Front.jet jet_cli_output): stderr for human output,
+// nothing under `--json`, whose stdout carries only the machine schema.
 jet_cli_write_notice: fn(notice: String) {
-    if notice.len() == 0 {
+    if notice.len() == 0 || jet_cli_output_channel(jet_cli_output(), .Status) == .Hidden {
         return
     }
     ^stderr_handle: cli_term.stderr()
     stderr_handle.write(notice).drop("jet stderr")
+}
+
+// One Jet-owned human status line, written as a notice is.
+jet_cli_status_line: fn(line: String) {
+    jet_cli_write_notice("{line}\n")
 }
 
 // `jet emit --<tier> <file>`. `--ast` parses the file (Emit.jet). `--ir`
@@ -782,7 +793,11 @@ jet_cli_compile_emit: fn(request: JetCLIEmitRequest, trace_sink: JetCLITraceSink
     if compiled.move() == {
         .Refused(refusal) -> { output = refusal }
         .Checked(result, inputs, snapshot) -> {
-            emitted: if request.tier == "asm" { jet_cli_emit_asm_result(request, result, inputs, snapshot) } else { jet_cli_emit_ir_result(request.file, request.source, request.color, request.json, request.function, result, inputs, snapshot) }
+            emitted: if request.tier == {
+                "asm" -> jet_cli_emit_asm_result(request, result, inputs, snapshot)
+                "checks" -> jet_cli_explain_checks_result(request, result, inputs, snapshot)
+                else -> jet_cli_emit_ir_result(request.file, request.source, request.color, request.json, request.function, result, inputs, snapshot)
+            }
             if finish {
                 jet_cli_finish(emitted, trace_sink)
             }
@@ -824,14 +839,14 @@ jet_cli_eval_result: fn(file: String, source: String, color: Bool, json: Bool, r
     }
     if result.internal_problem == .Val(problem) { jet_cli_finish(jet_cli_ice(problem)) }
     ^checked: inputs.move() ?? jet_cli_finish(jet_cli_ice("the Jet compiler finished `{file}` without its checked functions"))
-    entry_key: checked.entry_key ?? jet_cli_finish(jet_cli_ice("the Jet compiler finished `{file}` without its `run` entry"))
+    entry_key: checked.entry_key.copy() ?? jet_cli_finish(jet_cli_ice("the Jet compiler finished `{file}` without its `run` entry"))
     declarations: jet_driver_checked_declarations(^checked)
     // copy: the builder consumes its own type rows; the evaluator reads the value back by them.
     layouts: ir_program_new([FnBody]{}, DeclTable{}, symbol_table(), interner_empty(), declarations.type_defs.copy(), [TImplDef]{}, IRSourceTexts{}, [TConstantDef]{})
     // A failure the evaluator reports points at `run`.
     ^span: Span{start: 0, end: 0}
     loop function in checked.functions {
-        if function.key == entry_key { span = function.source_span }
+        if function.key == entry_key { span = function.source_span.copy() }
     }
     ^checks: ir_checks_stock()
     checks.pool_pins = checked.pool_pins.move()
@@ -853,22 +868,22 @@ jet_cli_eval_result: fn(file: String, source: String, color: Bool, json: Bool, r
     ^program: jet_eval_native_load(JetEvalIRComptime{code: built.program.move(), layouts: layouts.move(), items: [Int]{entry}, build_failures: [String]{}}, config)
     evaluated: jet_eval_native_run(^program, 0, [TComptimeValue]{}, ^config, span)
     if evaluated.error == .Val(failure) {
-        report: diagnostic_render_all(file, source, [Diagnostic]{failure.diagnostic}, color)
-        jet_cli_finish(if json { JetDriverVerbOutput{stdout: "", stderr: "{evaluated.stdout}{report}", exit_code: JET_DRIVER_EXIT_USER_ERROR} } else { JetDriverVerbOutput{stdout: evaluated.stdout, stderr: report, exit_code: JET_DRIVER_EXIT_USER_ERROR} })
+        report: diagnostic_render_all(file, source, [Diagnostic]{failure.diagnostic.copy()}, color)
+        jet_cli_finish(if json { JetDriverVerbOutput{stdout: "", stderr: "{evaluated.stdout}{report}", exit_code: JET_DRIVER_EXIT_USER_ERROR} } else { JetDriverVerbOutput{stdout: evaluated.stdout.copy(), stderr: report, exit_code: JET_DRIVER_EXIT_USER_ERROR} })
     }
     if evaluated.internal_problem == .Val(problem) {
         jet_cli_finish(jet_cli_ice("the native run of `{file}` failed internally: {problem.message}"))
     }
     // The program exited before `run` returned: what it printed, and its status.
     if evaluated.exit_code == .Val(code) {
-        jet_cli_finish(if json { JetDriverVerbOutput{stdout: "", stderr: "{evaluated.stdout}{evaluated.stderr}", exit_code: code} } else { JetDriverVerbOutput{stdout: evaluated.stdout, stderr: evaluated.stderr, exit_code: code} })
+        jet_cli_finish(if json { JetDriverVerbOutput{stdout: "", stderr: "{evaluated.stdout}{evaluated.stderr}", exit_code: code} } else { JetDriverVerbOutput{stdout: evaluated.stdout.copy(), stderr: evaluated.stderr.copy(), exit_code: code} })
     }
-    data: evaluated.value ?? jet_cli_finish(jet_cli_ice("evaluating `run` in `{file}` produced no value"))
+    data: evaluated.value.copy() ?? jet_cli_finish(jet_cli_ice("evaluating `run` in `{file}` produced no value"))
     value: sema_user_template_ct_value(if program.types.interner.len() > 0 { program.types.interner[0] } else { interner() }, [InternerDelta]{}, data) ?? jet_cli_finish(jet_cli_ice("the value of `run` in `{file}` is not compile-time data"))
     if json {
         encoded: ast_comptime_value_json(value) !! jet_cli_finish(jet_cli_eval_json_unsupported(err.byte_offset, err.path, err.reason, evaluated.stdout))
         rendered: jet_cli_status_value_parse(encoded) !! jet_cli_finish(jet_cli_ice("the value of `run` in `{file}` has no JSON form"))
-        jet_cli_finish(JetDriverVerbOutput{stdout: "{jet_cli_status_render("eval", true, [JetCLIStatusField]{jet_cli_status_field("value", rendered)})}\n", stderr: evaluated.stdout, exit_code: JET_DRIVER_EXIT_OK})
+        jet_cli_finish(JetDriverVerbOutput{stdout: "{jet_cli_status_render("eval", true, [JetCLIStatusField]{jet_cli_status_field("value", rendered)})}\n", stderr: evaluated.stdout.copy(), exit_code: JET_DRIVER_EXIT_OK})
     }
     shown: jet_cli_eval_shown(value)
     line: if shown == .Val(text) { "{text}\n" } else { "" }
@@ -1310,7 +1325,7 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
     // starts: queued behind the closure thread's archive reads, these small
     // reads would stall the object between ir.build and ir.opt.
     ^runtime_exports: jet_cli_runtime_exports(runtime_dir)
-    runtime_key: if runtime_exports.failure == None { Val(runtime_exports.key) } else { None }
+    runtime_key: if runtime_exports.failure == None { Val(runtime_exports.key.copy()) } else { None }
     // `dead_code: keep` keeps the runtime's unreached exports too, so code
     // compiled later against the image (`jet debug`'s `fix` and its
     // evaluations) finds every runtime function it may call.
@@ -1391,9 +1406,9 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
     if trace_sink == .Val(sink) {
         sink.end("native.foreign", if realized.inputs == .Val(found) { found.names.len() } else { 0 })
     }
-    ^closure: realized.inputs ?? return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: realized.error}}
-    ^runtime: realized.runtime.move() ?? return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Runtime{what: realized.runtime_error}}
-    ^runtime_path: realized.runtime_path
+    ^closure: realized.inputs.copy() ?? return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: realized.error.copy()}}
+    ^runtime: realized.runtime.move() ?? return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Runtime{what: realized.runtime_error.copy()}}
+    ^runtime_path: realized.runtime_path.copy()
     if realized.bound {
         // A program with no C closure binds to the prelinked runtime image
         // (Image/MemoryLink.jet); one it can't bind (thread-local data,
@@ -1448,9 +1463,9 @@ jet_cli_native_executable: fn(result: JetDriverCompileResult, inputs: ^^JetDrive
                     }
                     if jet_cli_native_c_linked(kept) || kept.inline_c.len() > 0 {
                         live_closure: jet_cli_native_foreign_realize(kept, None, sources, runtime_dir, runtime_key, false)
-                        closure = live_closure.inputs ?? return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: live_closure.error}}
-                        runtime = live_closure.runtime.move() ?? return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Runtime{what: live_closure.runtime_error}}
-                        runtime_path = live_closure.runtime_path
+                        closure = live_closure.inputs.copy() ?? return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: live_closure.error.copy()}}
+                        runtime = live_closure.runtime.move() ?? return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Runtime{what: live_closure.runtime_error.copy()}}
+                        runtime_path = live_closure.runtime_path.copy()
                     }
                 }
             }
@@ -1648,7 +1663,7 @@ jet_cli_native_foreign_realize: fn(facts: JetDriverForeignLinkFacts, rust_helper
                     realized.inputs = Val(found)
                 }
                 .Err(error) -> {
-                    realized.error = error.message
+                    realized.error = error.message.copy()
                     return realized
                 }
             }
@@ -1697,7 +1712,7 @@ jet_cli_native_dynamic_finish: fn(object: ^^[U8], runtime_dir: String, with_core
         core_bytes: jet_cli_runtime_bytes(runtime_dir, JET_CLI_CORE_OBJECT_FILE) !! return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Runtime{what: "couldn't read the Core library object: {err.message}"}}
         core_obj = Val(core_bytes)
     }
-    bytes: jet_cli_dynamic_link(object.move(), runtime_obj, core_obj, facts, rust_helper, sources, parts) !! return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: err.message}}
+    bytes: jet_cli_dynamic_link(object.move(), runtime_obj, core_obj, facts, rust_helper, sources, parts) !! return JetCLINativeLinked.Failed{failure: JetCLINativeFailure.Foreign{message: err.message.copy()}}
     JetCLINativeLinked.Image{executable: jet_cli_native_with_command(x64_executable_whole(bytes), command_record)}
 }
 
@@ -1998,6 +2013,9 @@ jet_cli_runtime_exports_compare: fn(bytes: [U8], start: Int, end: Int, row: [U8]
 JetCLINativeProgram: struct {
     program: IRModule,
     failure: JetCLINativeFailure?,
+    // The expanded companions the program's line rows name
+    // (jet_cli_companions_place), which its object writes and records.
+    companions: [JetDriverCompanion]{[JetDriverCompanion]{}},
 }
 
 // The entry package's `authority.needs`, which bounds every literal plugin
@@ -2038,7 +2056,7 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
         declared: if result.authority_policy == .Val(policy) { policy.subject } else { "" }
         checks.entry_package = jet_driver_package_name(declared, file)
     }
-    entry_key: checked.entry_key ?? ""
+    entry_key: checked.entry_key.copy() ?? ""
     ^entry_source: ""
     loop function in checked.functions {
         if function.key == entry_key {
@@ -2072,6 +2090,9 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
     if built.program.functions.len() == 0 && built.failures.len() > 0 {
         return JetCLINativeProgram{program: ir_module_new(), failure: Val(JetCLINativeFailure.Faulted)}
     }
+    // A `jet build` image places each function a marker made whole in its
+    // file's expanded companion, before inlining copies it into a caller.
+    jet_cli_companions_place(^built.program, checked.companions)
     // Each literal plugin artifact becomes this program's own code (JetPlugin).
     jet_plugin_link(^built.program, root, jet_cli_plugin_needs(result))
     // A program whose stops need no process root owns its main (JetIR
@@ -2153,7 +2174,7 @@ jet_cli_native_program: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLo
     // (ir_x64_object frees them beside the object write).
     program: built.program.move()
     built.program = ir_module_new()
-    JetCLINativeProgram{program: program.move(), failure: None}
+    JetCLINativeProgram{program: program.move(), failure: None, companions: checked.companions.move()}
 }
 
 // The runtime checks a native build keeps (jet_cli_ir_checks) with its
@@ -2165,6 +2186,7 @@ jet_cli_native_checks: fn(result: JetDriverCompileResult, checked: ^JetDriverLow
     checks.checked_alloc = jet_cli_checked_alloc(options)
     // A recorded run starts its log where an observed run starts observing.
     checks.observe = options.observe || options.record != ""
+    checks.dev_state = options.dev_state
     checks.log_package = result.log_filter.copy()
     checks.log_flag = options.log.copy()
     // The `hardened` profile sets the same hardening fact as the entry
@@ -2281,7 +2303,11 @@ jet_cli_native_object: fn(result: JetDriverCompileResult, inputs: ^^JetDriverLow
     if built.failure == .Val(failure) { return jet_cli_native_object_failure(failure) }
     ^program: built.program.move()
     built.program = ir_module_new()
-    program.debug_sources = recorded.copy()
+    // copy: the image's record gains its companions; the caller keeps its own.
+    ^sources: recorded.copy()
+    unwritten: jet_cli_companions_write(root, built.companions, ^sources)
+    if unwritten != "" { return jet_cli_native_object_failure(JetCLINativeFailure.Write{what: unwritten}) }
+    program.debug_sources = sources.move()
     function_count: program.functions.len()
     threads: CompilerThreads{cap: result.compiler_threads.cap.copy(), cores: result.compiler_threads.cores, memory_available: jet_cli_memory_available()}
     if trace_sink == .Val(sink) { sink.begin("ir.x64", "", -1, -1) }
@@ -2418,28 +2444,28 @@ jet_cli_native_level: fn(options: BuildOptions) -> Int {
     }
 }
 
-// The runtime checks the native build keeps: the `bounds` option's mode in
-// the modules of the built package (the compile's package identity). Every
-// other module, a dependency's or Core's, keeps the fatal check its writer
-// built it with. `dead_code: keep` builds every function of those modules;
-// `backtrace` goes to the runtime, and so does a counting `allocator:`
-// policy of the entry package with its cap. The program's first word selects
-// a job of the entry module: a bare, `.Dev` or `.Ship` job
-// in a dev build, a `.Ship` job only in a `release` build. Any other first
-// word is the unknown-job report (E1294), naming every declared job in a dev
-// build and the shipped ones in a release build.
+// The runtime checks the native build keeps. Every list bounds check stays
+// on, except in an `#Unchecked(bounds)` block built on O1 or O2, which drops
+// its own. `dead_code: keep` builds every function of the modules of the
+// built package (the compile's package identity); `backtrace` goes to the
+// runtime, and so does a counting `allocator:` policy of the entry package
+// with its cap. The program's first word selects a job of the entry module:
+// a bare, `.Dev` or `.Ship` job in a dev build, a `.Ship` job only in a
+// `release` build. Any other first word is the unknown-job report (E1294),
+// naming every declared job in a dev build and the shipped ones in a release
+// build.
 jet_cli_ir_checks: fn(result: JetDriverCompileResult, inputs: ^JetDriverLoweringInputs, options: BuildOptions) -> IRChecks {
-    bounds: build_options_value(options, "bounds")
     dead_code: build_options_value(options, "dead_code")
     ^modules: [U32:Bool]{}
-    if bounds != "fatal" || dead_code == "keep" {
+    if dead_code == "keep" {
         loop graph_module in inputs.modules {
             if graph_module.package_identity == result.package_identity {
                 modules[graph_module.module_identity.id] = true
             }
         }
     }
-    ^checks: ir_checks_of(bounds, build_options_value(options, "backtrace"), dead_code, modules)
+    ^checks: ir_checks_of(build_options_value(options, "backtrace"), dead_code, modules)
+    checks.unchecked = build_options_value(options, "optimize") != "O0"
     // The element types whose layout the program's compile-time code read
     // keep the layout it read.
     checks.pool_pins = compiler_take_rows<IRPoolMark>(^inputs.pool_pins)
@@ -2508,25 +2534,18 @@ jet_cli_release_job_summary: fn(inputs: JetDriverLoweringInputs?, options: Build
     "Stripped {stripped.len()} dev job(s): {stripped.join(", ")} (mark #Job(.Ship) to include)\n"
 }
 
-// A resolved build option value that removes a runtime check
-// (build_options_check_removals) is a `check_removal` gate of the package
-// `file` compiled under, and resolved `link_args`
-// (build_options_link_override) its `link_override` gate; E3415 when its
-// organization or package policy forbids one (pkg_check_project_gate, the
-// writer every external gate shares). The policy is read from the entry file
-// when the compile's Package is declared inline (its `package:` block, or a
-// stock entry's it inherits), else from the source root `root`.
+// Resolved `link_args` (build_options_link_override) is a `link_override`
+// gate of the package `file` compiled under; E3415 when its organization or
+// package policy forbids it (pkg_check_project_gate, the writer every
+// external gate shares). The policy is read from the entry file when the
+// compile's Package is declared inline (its `package:` block, or a stock
+// entry's it inherits), else from the source root `root`.
 jet_cli_build_option_gate_refusal: fn(file: String, root: String, result: JetDriverCompileResult, options: BuildOptions, color: Bool) -[FS, Env]> JetDriverVerbOutput? {
     inline: if {
         result.authority_policy == .Val(policy) -> policy.inline_package && file.ends_with(".jet")
         else -> false
     }
     gate_root: if inline { file.copy() } else { root.copy() }
-    loop choice in build_options_check_removals(options) {
-        if jet_cli_build_option_policy(gate_root, PolicyKey.CheckRemoval, choice, color) == .Val(refused) {
-            return Val(refused)
-        }
-    }
     if build_options_link_override(options) == .Val(choice) {
         return jet_cli_build_option_policy(gate_root, PolicyKey.LinkOverride, choice, color)
     }
@@ -2918,7 +2937,7 @@ jet_cli_compile_target: fn(file: String, name: String, source: String, sources: 
         // from `inputs`, so that route's drops leave them to the release task.
         .Checked(result, inputs, snapshot) -> JetCLICheckedTarget{result: result, inputs: inputs.copy(), rows: inputs.copy(), snapshot: snapshot}
     }
-    built: jet_cli_build_result(file, name, source, color, options, invocation, false, false, false, false, false, checked.result, checked.inputs, checked.snapshot)
+    built: jet_cli_build_result(file, name, source, color, options, invocation, false, false, false, false, false, checked.result, checked.inputs.copy(), checked.snapshot)
     if trace_sink == .Val(sink) { sink.begin("cli.release", "", -1, -1) }
     jet_cli_compile_release(checked)
     if trace_sink == .Val(sink) { sink.end("cli.release", -1) }
@@ -3108,13 +3127,13 @@ jet_cli_perf_map: fn(executable: X64Executable, pid: Int) {
     ^whole: executable
     complete: x64_executable_complete(^whole)
     if complete != "" {
-        cli_term.eprint("jet: no perf map for the program: {complete}")
+        jet_cli_status_line("jet: no perf map for the program: {complete}")
         return
     }
     image: x64_executable_bytes(whole)
     ^failure: x64_image_perf_map(image, pid)
     if failure == "" && pid != jet { failure = x64_image_perf_map(image, jet) }
-    if failure != "" { cli_term.eprint("jet: no perf map for the program: {failure}") }
+    if failure != "" { jet_cli_status_line("jet: no perf map for the program: {failure}") }
 }
 
 // JET_PERF_SAMPLES (`jet perf run`, Perf/Session.jet): the image of the
@@ -3127,7 +3146,7 @@ jet_cli_perf_samples_image: fn(executable: X64Executable) {
         return
     }
     failure: x64_executable_write(executable, "{samples}.image")
-    if failure != "" { cli_term.eprint("jet: no image for the perf samples: {failure}") }
+    if failure != "" { jet_cli_status_line("jet: no image for the perf samples: {failure}") }
 }
 
 // What a compiling verb's worker (jet_cli_compile_on_worker) hands the main
@@ -3159,6 +3178,7 @@ jet_cli_run_step: fn(step: ^^JetCLIRunStep, discovery: ^WorkspaceDeclarationCach
                 loop field in jet_cli_observe_env(file) { vars.push(field) }
             }
             if dev_mode { vars.push(JetCLIEnvVar{name: ENV_JET_DEV, value: "1"}) }
+            if options.capture_code { jet_cli_code_capture(executable, file, authorized_files, options, vars) }
             ^output: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
             if {
                 options.record != "" -> {
@@ -3200,7 +3220,7 @@ jet_cli_launch_child_wait: fn(executable: X64Executable, file: String, binary: S
     if temp != "" { launch.scope.read.push(temp.copy()) }
     jet_cli_perf_samples_image(executable)
     loaded: x64_executable_load(executable)
-    ^reason: loaded.failure
+    ^reason: loaded.failure.copy()
     if reason == "" {
         spawned: x64_image_spawn(loaded, launch, [Int]{})
         x64_image_unload(loaded)
@@ -3213,9 +3233,9 @@ jet_cli_launch_child_wait: fn(executable: X64Executable, file: String, binary: S
             }
             return JetDriverVerbOutput{stdout: "", stderr: "", exit_code: x64_process_mirror(status)}
         }
-        reason = spawned.failure
+        reason = spawned.failure.copy()
     }
-    if verbose { cli_term.eprint("jet dev: running {binary} from a file: {reason}") }
+    if verbose { jet_cli_status_line("jet dev: running {binary} from a file: {reason}") }
     if jet_cli_build_dir(jet_cli_parent(binary) ?? ".", color) == .Val(refused) { return refused }
     if jet_cli_native_write(binary, executable) == .Val(failure) {
         return jet_cli_native_report(file, "run", failure, color)
@@ -3257,7 +3277,7 @@ jet_cli_launch: fn(executable: X64Executable, file: String, binary: String, prog
     if temp != "" { launch.scope.read.push(temp.copy()) }
     jet_cli_perf_samples_image(executable)
     loaded: x64_executable_load(executable)
-    ^reason: loaded.failure
+    ^reason: loaded.failure.copy()
     if reason == "" {
         // Joining the compile's scheduler threads leaves jet single-threaded,
         // so the program can take its place. The shutdown refuses while a
@@ -3285,7 +3305,7 @@ jet_cli_launch: fn(executable: X64Executable, file: String, binary: String, prog
             else -> {
                 if verbose {
                     why: if temp != "" { "its reads are confined, so jet removes its temp folder after it" } else { jet_cli_threads_reason(joined, threads) }
-                    cli_term.eprint("jet run: running the program in a child process: {why}")
+                    jet_cli_status_line("jet run: running the program in a child process: {why}")
                 }
                 spawned: x64_image_spawn(loaded, launch, [Int]{})
                 x64_image_unload(loaded)
@@ -3298,11 +3318,11 @@ jet_cli_launch: fn(executable: X64Executable, file: String, binary: String, prog
                     }
                     return JetDriverVerbOutput{stdout: "", stderr: "", exit_code: x64_process_mirror(status)}
                 }
-                reason = spawned.failure
+                reason = spawned.failure.copy()
             }
         }
     }
-    if verbose { cli_term.eprint("jet run: running {binary} from a file: {reason}") }
+    if verbose { jet_cli_status_line("jet run: running {binary} from a file: {reason}") }
     if jet_cli_build_dir(jet_cli_parent(binary) ?? ".", color) == .Val(refused) { return refused }
     if jet_cli_native_write(binary, executable) == .Val(failure) {
         return jet_cli_native_report(file, "run", failure, color)
@@ -3328,12 +3348,12 @@ jet_cli_run_recorded: fn(executable: X64Executable, file: String, program_args: 
     if temp != "" { launch.scope.read.push(temp.copy()) }
     jet_cli_perf_samples_image(executable)
     loaded: x64_executable_load(executable)
-    ^failure: loaded.failure
+    ^failure: loaded.failure.copy()
     ^status: -1
     if failure == "" {
         spawned: x64_image_spawn(loaded, launch, [Int]{})
         x64_image_unload(loaded)
-        failure = spawned.failure
+        failure = spawned.failure.copy()
         if failure == "" {
             jet_cli_perf_map(executable, spawned.pid)
             status = x64_process_wait_foreground(spawned.pid)
@@ -3348,7 +3368,7 @@ jet_cli_run_recorded: fn(executable: X64Executable, file: String, program_args: 
     }
     if failure != "" { return jet_cli_launch_failed(failure, color) }
     path: jet_cli_replay_record_run(recording, status, sync, program_args) !! return jet_cli_prove_refused(err, color, false)
-    cli_term.eprint("jet run: recorded replay `{path}`")
+    jet_cli_status_line("jet run: recorded replay `{path}`")
     JetDriverVerbOutput{stdout: "", stderr: "", exit_code: x64_process_mirror(status)}
 }
 
@@ -3461,11 +3481,10 @@ jet_cli_run_problems: fn(file: String, source: String, diagnostics: [Diagnostic]
 
 // A refused `jet run` names each file by its full path, not the root-relative
 // display `jet check` uses, so the report reads the same from any directory.
+// Only the display changes: the origin keeps its text in place.
 jet_cli_full_path_origins: fn(diagnostics: ^[Diagnostic]) {
     loop index in 0..<diagnostics.len() {
-        if diagnostics[index].origin == .Val(origin) {
-            diagnostics[index].origin = Val(DiagnosticOrigin{display: origin.path.copy(), path: origin.path.copy(), source: origin.source.copy(), revision: origin.revision.copy()})
-        }
+        if diagnostics[index].origin.in_place() == .Val(origin) { origin.display = origin.path.copy() }
     }
 }
 
@@ -3504,8 +3523,8 @@ jet_cli_run_build: fn(file: String, source: String, color: Bool, options: BuildO
     if verbose && !json {
         used: jet_cli_sorted_set(result.entry_effects)
         listed: if used.len() == 0 { "none" } else { used.join(", ") }
-        cli_term.eprint("jet run: effects used: {listed}")
-        loop designation in designations { cli_term.eprint(designation.verbose) }
+        jet_cli_status_line("jet run: effects used: {listed}")
+        loop designation in designations { jet_cli_status_line(designation.verbose) }
     }
     jet_cli_build_binary(file, jet_cli_stem(file), "run", color, options, result, inputs, snapshot, invocation, [X64DebugSource]{})
 }
@@ -3687,19 +3706,29 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
     ^checks: [IROutputCheck]{}
     if !options.docs && measure == None && !code_suite {
         loop check in plan.output_checks {
-            check_names.push(check.name)
-            checks.push(IROutputCheck{name: check.name, key: check.function.key})
+            check_names.push(check.name.copy())
+            checks.push(IROutputCheck{name: check.name.copy(), key: check.function.key.copy()})
         }
     }
     // `coverage` probes the tested file's own functions (TestCoverage.jet).
     coverage: test_settings_on(options.settings, "coverage")
     covered: if coverage { jet_cli_coverage_functions(plan.interner, file, plan.functions, plan.tests, [loop check in plan.output_checks { check.function.key.copy() }]) } else { [JetCLICoverageFunction]{} }
+    // The fuzz corpus (TestFuzzCorpus.jet): every run replays the selected
+    // tests' stored inputs, and the generated grade guides its cases by the
+    // branch arms of the package's own functions and keeps what it finds.
+    generated: test_settings_get(options.settings, "grade") != None
+    fuzz_root: jet_cli_fuzz_root(options.settings, root)
+    stored: jet_cli_fuzz_stored(native_tests, fuzz_root)
+    if stored.problem == .Val(problem) {
+        return jet_cli_build_failed(problem, jet_cli_why("E2105"), "fix or remove the named corpus input: it holds the line `jet test fuzz v1`, then one choice sequence such as `3,0,17`", color)
+    }
     harness: IRTestHarness{
-        tests: [loop test in native_tests { IRTestCase{id: (Int{test.id}), key: test.key, name: test.name, expected_failure: test.expected_failure, faults: test.faults, isolated: test.isolated} }],
+        tests: [loop test in native_tests { IRTestCase{id: (Int{test.id}), key: test.key.copy(), name: test.name.copy(), expected_failure: test.expected_failure, faults: test.faults.copy(), isolated: test.isolated, reruns: test.reruns, replay: if test.reruns > 0 { jet_cli_test_replay_command(file, test.name) } else { "" }} }],
         checks: checks,
         serial: options.serial,
         stock: options.stock,
         coverage: jet_cli_coverage_probes(covered),
+        branches: jet_cli_fuzz_branches(generated, plan.functions, file, snapshot.roots[0].files),
     }
     // The package's `test: fn(t: Test)` runs first, and says so, unless
     // `--show-default` chose the stock harness; a code suite's child always
@@ -3730,12 +3759,9 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
             return jet_cli_ice("couldn't run the plan step of `{file}`: {err:Debug}")
         }
         cli_files.remove(binary).drop("the plan step is one-shot; a leftover binary is harmless")
-        return JetDriverVerbOutput{stdout: planned.output, stderr: planned.errors, exit_code: planned.code}
+        return JetDriverVerbOutput{stdout: planned.output.copy(), stderr: planned.errors.copy(), exit_code: planned.code}
     }
-    if announce_override {
-        ^stderr_handle: cli_term.stderr()
-        stderr_handle.write("jet test: using fn test override\n").drop("jet stderr")
-    }
+    if announce_override { jet_cli_status_line("jet test: using fn test override") }
     ^spec: cli_process.cmd([String]{binary.copy()})
     // Every test process gets this jet's identity, even when the caller set
     // none (jet_cli_compiler_identity reads the identity part or IDENTITY): a
@@ -3766,6 +3792,11 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
     if iterations == .Val(count) { spec = spec.env(ENV_JET_FUZZ_ITERATIONS, count) }
     generated_seed: jet_cli_test_generated_seed(options.settings, cli_sys.get(ENV_JET_PROP_SEED) != None)
     if generated_seed == .Val(seed) { spec = spec.env(ENV_JET_PROP_SEED, seed) }
+    // A `#Test(reruns: n)` test runs `reruns` task orders in place of its
+    // own count, or, given a `seed`, the one order that seed numbers
+    // (TestSchedule.jet); no other test reads either.
+    if jet_cli_test_reruns(options.settings) == .Val(count) { spec = spec.env(ENV_JET_TEST_RERUNS, count) }
+    if jet_cli_test_rerun_seed(options.settings) == .Val(seed) { spec = spec.env(ENV_JET_TEST_RERUN_SEED, seed) }
     spec = spec.env(ENV_JET_TEST_CAPTURE, options.capture)
     if measure != None { spec = spec.env(ENV_JET_TEST_MEASURE, "1") }
     // core.browser's test config reads the run's browser settings from these
@@ -3793,6 +3824,20 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
     // Every test process appends the lines it entered to one file.
     coverage_path: "{build_dir}/{stem}.coverage"
     if coverage { spec = spec.env(JET_CLI_COVERAGE_ENV, coverage_path) }
+    // Every property test replays its stored inputs from one file, and under
+    // the generated grade appends the inputs it keeps to another
+    // (TestFuzzCorpus.jet), each case within the `time` budget.
+    fuzz_in: "{build_dir}/{stem}.fuzz-in"
+    fuzz_keep: "{build_dir}/{stem}.fuzz-keep"
+    if stored.lines != "" {
+        cli_files.write(fuzz_in, stored.lines) !! {
+            cli_files.remove(binary).drop("the run already failed")
+            return jet_cli_build_failed("couldn't write the fuzz corpus list {fuzz_in}: {err:Debug}", jet_cli_why("E2105"), "check that the project directory is writable", color)
+        }
+        spec = spec.env(JET_CLI_FUZZ_CORPUS_ENV, fuzz_in)
+    }
+    if generated { spec = spec.env(JET_CLI_FUZZ_KEEP_ENV, fuzz_keep) }
+    if jet_cli_test_generated_time_ms(options.settings) == .Val(time_ms) { spec = spec.env(JET_CLI_FUZZ_TIME_ENV, time_ms) }
     // Under `jet prove --capture-sensitive` the tests read the user's
     // terminal, and the runtime journals every stdin read.
     if cli_sys.get(JET_CLI_REPLAY_CAPTURE_ENV) != None { spec = spec.stdin(.Inherit) }
@@ -3814,6 +3859,8 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
     run: jet_cli_native_test_run(spec.copy(), native_tests, check_names, jet_cli_native_test_unrun_check_report, options.serial, records_path, time_limit) !! {
         cli_files.remove(binary).drop("the native run already failed")
         if coverage { cli_files.remove(coverage_path).drop("the native run already failed") }
+        if stored.lines != "" { cli_files.remove(fuzz_in).drop("the native run already failed") }
+        if generated { cli_files.remove(fuzz_keep).drop("the native run already failed") }
         if err.fault == .Val(fault) { return jet_cli_test_records_failed(fault, color) }
         return jet_cli_ice(err.message)
     }
@@ -3822,6 +3869,11 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
         hits: jet_cli_coverage_hits(coverage_path)
         covered_report = if options.json { jet_cli_coverage_status(file, covered, hits) } else { jet_cli_coverage_text(file, covered, hits) }
     }
+    // The fuzz rows: the stored inputs each test replayed, then what the
+    // generated grade kept.
+    if stored.lines != "" { cli_files.remove(fuzz_in).drop("the corpus list is one run's; a leftover is harmless") }
+    ^fuzz_report: jet_cli_fuzz_replayed(native_tests, stored, fuzz_root)
+    if generated { fuzz_report = "{fuzz_report}{jet_cli_fuzz_keep(fuzz_keep, native_tests, fuzz_root)}" }
     ^wires: [String]{}
     loop wire in run.wires { wires.push(wire) }
     loop doctest_file in doctests {
@@ -3856,7 +3908,7 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
             }
         }
     }
-    ran: jet_cli_native_test_report(spec, JetNativeTestOutcomes{wires: wires.copy(), outputs: run.outputs, errors: run.errors, contracts: run.contracts}, records_path) !! {
+    ran: jet_cli_native_test_report(spec, JetNativeTestOutcomes{wires: wires.copy(), outputs: run.outputs.copy(), errors: run.errors.copy(), contracts: run.contracts.copy()}, records_path) !! {
         cli_files.remove(binary).drop("the native run already failed")
         if err.fault == .Val(fault) { return jet_cli_test_records_failed(fault, color) }
         return jet_cli_ice(err.message)
@@ -3873,11 +3925,11 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
     // The canonical report always prints; the children's own streams follow
     // the capture policy. A code suite's child runs no #Test, so its report
     // is the rows its suite recorded (TestProfile.jet), not the #Test count.
-    ^stdout: if show { ran.output } else { ran.receipt.output }
+    ^stdout: if show { ran.output.copy() } else { ran.receipt.output.copy() }
     if code_suite {
         stdout = "{stdout.removesuffix(ran.receipt.output)}{jet_cli_test_code_suite_summary()}"
     }
-    stderr: if show { ran.errors } else { ran.receipt.errors }
+    stderr: if show { ran.errors.copy() } else { ran.receipt.errors.copy() }
     if measure == None {
         outcome: jet_cli_test_outcome(file, source, options.build, wires, claims, run.contracts, passed, floor) !! return jet_cli_ice(err.message)
         persisted: jet_cli_test_persist(outcome.report)
@@ -3897,16 +3949,16 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
         // Under `--json` the status line (and coverage's) is the whole stdout;
         // the report moves to stderr, and E2942 rides in the status's `reports`.
         if options.json {
-            return jet_cli_test_faulted(JetDriverVerbOutput{stdout: "{outcome.status}\n{covered_report}", stderr: "{stdout}{stderr}{notice}", exit_code: floor_exit}, law_faults)
+            return jet_cli_test_faulted(JetDriverVerbOutput{stdout: "{outcome.status}\n{covered_report}", stderr: "{stdout}{fuzz_report}{stderr}{notice}", exit_code: floor_exit}, law_faults)
         }
-        return jet_cli_test_faulted(JetDriverVerbOutput{stdout: "{stdout}{covered_report}", stderr: "{stderr}{notice}{below}", exit_code: floor_exit}, law_faults)
+        return jet_cli_test_faulted(JetDriverVerbOutput{stdout: "{stdout}{fuzz_report}{covered_report}", stderr: "{stderr}{notice}{below}", exit_code: floor_exit}, law_faults)
     }
     rendered: ([loop record in records { jet_cli_measure_render(record, options.json) }]).join("")
     // Under `--json` the record lines are the whole stdout; the report moves to stderr.
     if options.json {
-        return jet_cli_test_faulted(JetDriverVerbOutput{stdout: "{rendered}{covered_report}", stderr: "{stdout}{stderr}", exit_code: exit_code}, law_faults)
+        return jet_cli_test_faulted(JetDriverVerbOutput{stdout: "{rendered}{covered_report}", stderr: "{stdout}{fuzz_report}{stderr}", exit_code: exit_code}, law_faults)
     }
-    jet_cli_test_faulted(JetDriverVerbOutput{stdout: "{stdout}{rendered}{covered_report}", stderr: stderr, exit_code: exit_code}, law_faults)
+    jet_cli_test_faulted(JetDriverVerbOutput{stdout: "{stdout}{fuzz_report}{rendered}{covered_report}", stderr: stderr, exit_code: exit_code}, law_faults)
 }
 
 // The test run's `output`, ended as an internal compiler error (exit 101)
@@ -3915,7 +3967,7 @@ jet_cli_test_result: fn(file: String, source: String, doctests: [JetCLIDoctestFi
 jet_cli_test_faulted: fn(output: ^^JetDriverVerbOutput, faults: [JetDriverIceRow]) -[FS, Env, Exec.Args]> JetDriverVerbOutput {
     if faults.len() == 0 { return output }
     ice: jet_cli_ice_report("the Jet compiler could not make every test", faults)
-    JetDriverVerbOutput{stdout: output.stdout, stderr: "{output.stderr}{ice.stderr}\n", exit_code: ice.exit_code}
+    JetDriverVerbOutput{stdout: output.stdout.copy(), stderr: "{output.stderr}{ice.stderr}\n", exit_code: ice.exit_code}
 }
 
 #Test("a test the compiler could not make ends the run as an internal compiler error") {
@@ -3986,10 +4038,7 @@ jet_cli_test_records_failed: fn(fault: JetNativeTestRecordsFault, color: Bool) -
 }
 
 jet_cli_compile_test: fn(file: String, source: String, color: Bool, verbose: Bool, threads: Int?, options: JetCLITestOptions, trace_sink: JetCLITraceSink?, finish: Bool{true}) -> JetDriverVerbOutput Err! {
-    if finish && options.status.len() > 0 {
-        ^stderr_handle: cli_term.stderr()
-        stderr_handle.write(options.status).drop("jet stderr")
-    }
+    if finish { jet_cli_write_notice(options.status) }
     // A Core library source tests as the Core unit it is.
     if jet_cli_core_test_path(file) == .Val(path) {
         return jet_cli_compile_core_test(file, source, path, color, verbose, threads, options, trace_sink)!
@@ -4027,17 +4076,17 @@ jet_cli_compile_test: fn(file: String, source: String, color: Bool, verbose: Boo
                 finish -> { jet_cli_finish(tested_out, trace_sink) }
                 else -> {
                     output = JetDriverVerbOutput{
-                        stdout: tested_out.stdout,
+                        stdout: tested_out.stdout.copy(),
                         stderr: if {
                             options.status.len() > 0 -> {
                                 "{options.status}{tested_out.stderr}"
                             }
                             else -> {
-                                tested_out.stderr
+                                tested_out.stderr.copy()
                             }
                         },
                         exit_code: tested_out.exit_code,
-                        failure: tested_out.failure,
+                        failure: tested_out.failure.copy(),
                     }
                 }
             }
@@ -4338,11 +4387,11 @@ jet_cli_new_failed: fn(code: String, what: String, fix: String, color: Bool) -> 
 jet_cli_new_project: fn(name: String, template: String, annotated: Bool, quiet: Bool, json: Bool, color: Bool) -> JetDriverVerbOutput Err! {
     write_failed: "correct the named problem, then run the command again"
     ^hooks: jet_cli_tool_stage_memo()
-    manifest: jet_cli_fmt_format_source(jet_cli_new_manifest(name, template, annotated), "{name}/package.jet", false, false, color, ^hooks)!
+    manifest: jet_cli_fmt_format_source(jet_cli_new_manifest(name, template, annotated), "{name}/package.jet", false, color, ^hooks)!
     if manifest.report != None || manifest.diagnostics.len() > 0 {
         return jet_cli_ice("the `jet new` package.jet template does not format")
     }
-    run_source: jet_cli_fmt_format_source(jet_cli_new_run_source(template), "{name}/run.jet", false, false, color, ^hooks)!
+    run_source: jet_cli_fmt_format_source(jet_cli_new_run_source(template), "{name}/run.jet", false, color, ^hooks)!
     if run_source.report != None || run_source.diagnostics.len() > 0 {
         return jet_cli_ice("the `jet new` run.jet template `{template}` does not format")
     }
@@ -4358,7 +4407,7 @@ jet_cli_new_project: fn(name: String, template: String, annotated: Bool, quiet: 
             extras.push(extra[0].copy())
             skip
         }
-        extra_source: jet_cli_fmt_format_source(extra[1], "{name}/{extra[0]}", false, false, color, ^hooks)!
+        extra_source: jet_cli_fmt_format_source(extra[1], "{name}/{extra[0]}", false, color, ^hooks)!
         if extra_source.report != None || extra_source.diagnostics.len() > 0 {
             return jet_cli_ice("the `jet new` {extra[0]} template does not format")
         }
@@ -4399,7 +4448,7 @@ jet_cli_new_project: fn(name: String, template: String, annotated: Bool, quiet: 
 jet_cli_doc_undocumented_report: fn(graph: JetCLIDocGraph, modules: [JetDriverDocModule], color: Bool, json: Bool, base: JetCLIReportBase?) -> String {
     ^paths: [String]{}
     loop item in jet_cli_doc_undocumented_public(graph) {
-        if !paths.contains(item.source.path) { paths.push(item.source.path) }
+        if !paths.contains(item.source.path) { paths.push(item.source.path.copy()) }
     }
     jet_cli_doc_sort_strings(^paths)
     ^rendered: ""
@@ -4601,7 +4650,7 @@ jet_cli_semindex_blame: fn(file: String, color: Bool, json: Bool) -> JetDriverVe
 JET_CLI_FMT_IGNORED_DIRS: [String]{"vendor", "target", "build", ".git", "node_modules", ".jet"}
 
 // One preflight result (`run_fmt` `FileResult`); `report` is a host
-// refusal already rendered (a `--explicit-copies` check that could not run).
+// refusal already rendered (a mark check that could not run).
 JetCLIFmtFile: struct {
     path: String,
     original: String,
@@ -4635,10 +4684,12 @@ jet_cli_fmt_after_last: fn(text: String, needle: String) -> String? {
     Val(parts[parts.len() - 1].copy())
 }
 
-// `skip_fmt_walk_path`: diagnostic snapshot trees, the syntax catalog and the
-// fixture trees that are not valid Jet by construction; directory walks skip
-// them. Any other source a walk finds that the formatter refuses, `--check`
-// reports and goes on without (jet_cli_format_run).
+// `skip_fmt_walk_path`: diagnostic snapshot trees, the syntax catalog, case
+// inputs and the fixture trees that are not valid Jet by construction;
+// directory walks skip them. A case under `Tests/Cases` owns its inputs'
+// bytes: its steps and expected output pin their shapes and spans, and a case
+// that formats one names it. Any other source a walk finds that the formatter
+// refuses, `--check` reports and goes on without (jet_cli_format_run).
 jet_cli_fmt_skip_walk_path: fn(path: String) -> Bool {
     normalized: path.replace("\\", "/")
     ^rel: normalized.copy()
@@ -4650,6 +4701,7 @@ jet_cli_fmt_skip_walk_path: fn(path: String) -> Bool {
         return true
     }
     if rel.starts_with("Tests/UILint/") || rel == "Tests/UILint" { return true }
+    if rel.starts_with("Tests/Cases/") || rel == "Tests/Cases" { return true }
     if rel.starts_with("Tests/Fuzz/Sema/Invalid/") || rel == "Tests/Fuzz/Sema/Invalid" {
         return true
     }
@@ -4712,11 +4764,6 @@ jet_cli_fmt_package_manifest: fn(source: String, origin: String) -> JetCLIFmtSou
     jet_cli_fmt_formatted(source)
 }
 
-// The module policy that turns every implicit copy site into a Safe `.copy()` edit.
-JET_CLI_FMT_EXPLICIT_COPIES_POLICY: "#Policy(copies: .Explicit)\n"
-
-JET_CLI_FMT_EXPLICIT_COPIES_TEXT: ".copy()"
-
 // One mark a checked-insertion pass writes: `text` replaces bytes
 // `start..<end` of the source (zero-width insertion when `start == end`,
 // or deletion when `text == ""` and `start < end`), for the report at `report`
@@ -4728,21 +4775,14 @@ JetCLIFmtMark: struct {
     report: Int,
 }
 
-// The `jet fmt` copy materialization: `.copy()` goes in at every implicit copy
-// site using sema's Safe `.copy()` edits through the shared per-package pass.
-jet_cli_fmt_explicit_copies: fn(source: String, origin: String, color: Bool) -> JetCLIFmtSource Err! {
-    ^checks: jet_cli_fmt_check_memo()
-    jet_cli_fmt_explicit_copies_memo(source, origin, color, ^checks)!
-}
-
-jet_cli_fmt_add_mark: fn(marks: ^[JetCLIFmtMark], edit: TextEdit, texts: [String], allow_delete: Bool, shift: Int, length: Int, report: Int) {
+jet_cli_fmt_add_mark: fn(marks: ^[JetCLIFmtMark], edit: TextEdit, texts: [String], allow_delete: Bool, length: Int, report: Int) {
     is_insert: edit.span.start == edit.span.end && texts.contains(edit.new_text)
     is_delete: allow_delete && edit.span.start < edit.span.end && edit.new_text == ""
     if !is_insert && !is_delete {
         return
     }
-    start: edit.span.start - shift
-    end: edit.span.end - shift
+    start: edit.span.start
+    end: edit.span.end
     if start < 0 || end < start || end > length {
         return
     }
@@ -4759,15 +4799,15 @@ jet_cli_fmt_add_mark: fn(marks: ^[JetCLIFmtMark], edit: TextEdit, texts: [String
 
 // `format_source_for_fmt`: `package.jet` through the Package model, whose
 // manifest syntax is not Jet; every other source (a `Config` record too)
-// through the one Jet formatter, after checked call, failure, and optional
-// copy marks. `hooks` keeps what the run learned of each package's block
-// hooks; `checks` caches at most one compile per package across the run.
-jet_cli_fmt_format_source: fn(source: String, origin: String, explicit_copies: Bool, simplify: Bool, color: Bool, hooks: ^JetCLIToolStageMemo) -> JetCLIFmtSource Err! {
+// through the one Jet formatter, after checked call and failure marks.
+// `hooks` keeps what the run learned of each package's block hooks; `checks`
+// caches at most one compile per package across the run.
+jet_cli_fmt_format_source: fn(source: String, origin: String, simplify: Bool, color: Bool, hooks: ^JetCLIToolStageMemo) -> JetCLIFmtSource Err! {
     ^checks: jet_cli_fmt_check_memo()
-    jet_cli_fmt_format_source_with_memo(source, origin, explicit_copies, simplify, color, ^hooks, ^checks)!
+    jet_cli_fmt_format_source_with_memo(source, origin, simplify, color, ^hooks, ^checks)!
 }
 
-jet_cli_fmt_format_source_with_memo: fn(source: String, origin: String, explicit_copies: Bool, simplify: Bool, color: Bool, hooks: ^JetCLIToolStageMemo, checks: ^JetCLIFmtCheckMemo) -> JetCLIFmtSource Err! {
+jet_cli_fmt_format_source_with_memo: fn(source: String, origin: String, simplify: Bool, color: Bool, hooks: ^JetCLIToolStageMemo, checks: ^JetCLIFmtCheckMemo) -> JetCLIFmtSource Err! {
     if jet_cli_fmt_is_package_manifest_file(origin) {
         return jet_cli_fmt_package_manifest(source, origin)
     }
@@ -4776,24 +4816,13 @@ jet_cli_fmt_format_source_with_memo: fn(source: String, origin: String, explicit
     if cli_files.is_file(origin) && !is_library {
         default_marks: jet_cli_fmt_default_marks(marked, origin, color, ^checks)!
         if default_marks.report != None || default_marks.diagnostics.len() > 0 { return default_marks }
-        marked = default_marks.text
+        marked = default_marks.text.copy()
     }
-    if explicit_copies && cli_files.is_file(origin) && !is_library {
-        copies: jet_cli_fmt_explicit_copies_memo(marked, origin, color, ^checks)!
-        if copies.report != None || copies.diagnostics.len() > 0 { return copies }
-        marked = copies.text
-    }
-    copy_marks_inserted: explicit_copies && marked != source
     result: jet_cli_fmt_ordinary(marked, simplify, is_library)
     if result.structure_change == .Val(change) {
         return JetCLIFmtSource{text: "", diagnostics: [Diagnostic]{}, report: Val(jet_cli_fmt_structure_report(origin, change))}
     }
-    if result.ok { return jet_cli_fmt_block_hooks(result.text, origin, color, ^hooks)! }
-    // The source checked clean, so marks that do not parse are a defect in
-    // the copy-site data (E0122), never carets on the user's source.
-    if copy_marks_inserted {
-        return jet_cli_fmt_rejected([Diagnostic]{pkg_manifest_diagnostic_from_row("E0122", [ManifestEntry]{ManifestEntry{key: "file", value: origin.copy()}}, None)})
-    }
+    if result.ok { return jet_cli_fmt_block_hooks(result.text.copy(), origin, color, ^hooks)! }
     jet_cli_fmt_rejected(result.diagnostics)
 }
 
@@ -4858,14 +4887,14 @@ JET_CLI_FMT_LIBRARY_DIRECTORIES: [String]{"Core", "Compiler/Prelude"}
 
 // Format one source (`run_fmt` preflight).
 jet_cli_fmt_one: fn(path: String, source: String, request: JetCLIFmtRequest, hooks: ^JetCLIToolStageMemo, checks: ^JetCLIFmtCheckMemo) -> JetCLIFmtFile Err! {
-    formatted: jet_cli_fmt_format_source_with_memo(source, path, request.explicit_copies, request.simplify, request.color, ^hooks, ^checks)!
+    formatted: jet_cli_fmt_format_source_with_memo(source, path, request.simplify, request.color, ^hooks, ^checks)!
     if formatted.report != None || formatted.diagnostics.len() > 0 {
-        return JetCLIFmtFile{path: path.copy(), original: source.copy(), formatted: "", changed: false, io_error: None, diagnostics: formatted.diagnostics, report: formatted.report}
+        return JetCLIFmtFile{path: path.copy(), original: source.copy(), formatted: "", changed: false, io_error: None, diagnostics: formatted.diagnostics.copy(), report: formatted.report.copy()}
     }
     JetCLIFmtFile{
         path: path.copy(),
         original: source.copy(),
-        formatted: formatted.text,
+        formatted: formatted.text.copy(),
         changed: formatted.text != source,
         io_error: None,
         diagnostics: [Diagnostic]{},
@@ -5147,8 +5176,11 @@ jet_cli_external_fmt: fn(raw: [String], color: Bool) -> JetDriverVerbOutput {
                 if index >= raw.len() {
                     return jet_cli_external_fmt_fail("E2104", "{argument} needs a value", "these options select the realized environment", "pass a value after the option", color, JET_DRIVER_EXIT_USAGE)
                 }
-                if argument == "--preset" { preset = Val(raw[index].copy()) }
-                if argument == "--env" { environment = Val(raw[index].copy()) }
+                if argument == {
+                    "--preset" -> preset = Val(raw[index].copy())
+                    "--env" -> environment = Val(raw[index].copy())
+                    else -> {}
+                }
                 child_flags.push(argument.copy())
                 child_flags.push(raw[index].copy())
             }
@@ -5169,10 +5201,10 @@ jet_cli_external_fmt: fn(raw: [String], color: Bool) -> JetDriverVerbOutput {
     project_dir: jet_cli_find_env_root(cwd) ?? return jet_cli_external_fmt_fail("E1340", "jet fmt --lang needs an env.jet", "the external formatter is an environment package fact", "run from a realized environment project containing env.jet", color, JET_DRIVER_EXIT_USER_ERROR)
     env_path: jet_cli_authority_path(project_dir, ENV_FILE)
     source: cli_files.read(env_path) !! return jet_cli_external_fmt_fail("E1340", "could not read `{env_path}`", jet_cli_io_error_text(err), "fix the environment file and retry", color, JET_DRIVER_EXIT_USER_ERROR)
-    plan: if envmodel_evaluate_env_with_selections(source, project_dir, preset, environment) == {
+    plan: if envmodel_evaluate_env(source, project_dir, requested_preset: preset, requested_environment: environment) == {
         .Ok(evaluated) -> evaluated
         .Err(error) -> {
-            return JetDriverVerbOutput{stdout: "", stderr: diagnostic_render_all(ENV_FILE, source, [Diagnostic]{error.diagnostic}, false), exit_code: JET_DRIVER_EXIT_USER_ERROR}
+            return JetDriverVerbOutput{stdout: "", stderr: diagnostic_render_all(ENV_FILE, source, [Diagnostic]{error.diagnostic.copy()}, false), exit_code: JET_DRIVER_EXIT_USER_ERROR}
         }
     }
     formatter: plan.lifecycle.formatter ?? return jet_cli_external_fmt_fail("E1340", "no formatter is declared for language {named}", "jet fmt --lang delegates through the selected environment formatter fact", "declare a formatter package in the selected env module", color, JET_DRIVER_EXIT_USER_ERROR)
@@ -5310,7 +5342,7 @@ jet_cli_external_gate_rows: fn(external: ^^[GateEntry], snapshot: JetDriverAutho
     trusted: jet_cli_gate_trust_entries(store, trust_list_records(store))
     loop entry in trusted.move() { gate_ledger_push(^ledger, entry) }
     jet_cli_gate_append_invocation(^ledger, args)
-    ledger.rows
+    ledger.rows.copy()
 }
 
 // `run_output`: the canonical Output query (run intent, dev profile) over the
@@ -5343,8 +5375,11 @@ jet_cli_alias_args: fn(argv: [String]) -> [String] {
     name: jet_cli_file_name(argv[0].replace("\\", "/"))
     stem: if name.ends_with(".exe") { name.slice(0..<(name.len() - 4)) } else { name }
     ^verb: ""
-    if stem == "jet-cc" { verb = "cc" }
-    if stem == "jet-cxx" || stem == "jet-c++" { verb = "c++" }
+    if stem == {
+        "jet-cc" -> verb = "cc"
+        "jet-cxx" | "jet-c++" -> verb = "c++"
+        else -> {}
+    }
     if verb == "" { return rest.copy() }
     ^args: [String]{verb}
     loop argument in rest { args.push(argument) }
@@ -5370,9 +5405,9 @@ JET_CLI_PR_SET_PTRACER: 1499557217
 // Kernel DAC still rejects other users; `jet run` skips this so user programs
 // keep Yama's default ptrace restriction unless they opt in.
 jet_cli_allow_same_user_attach: fn() {
-    #Unsafe("prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) only relaxes Yama for same-UID tracers of this tool process") {
-        ^_: os_syscall(OS_SYS_PRCTL, JET_CLI_PR_SET_PTRACER, -1, 0, 0, 0, 0)
-    }
+    // prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) only relaxes Yama for same-UID
+    // tracers of this tool process.
+    ^_: os_prctl_i64(I64{JET_CLI_PR_SET_PTRACER}, I64{-1}, I64{0}, I64{0}, I64{0})
 }
 
 // Whether `plan` runs the `jet` tool itself (not `jet run`, which execs a user
@@ -5609,6 +5644,7 @@ jet_cli_execute: fn(plan: ^^JetCLIPlan, trace_sink: JetCLITraceSink?{None}, fini
             output = if {
                 category == "complexity" -> jet_cli_lint_complexity(file, source, raw, color, json)!
                 category == "cost" -> jet_cli_lint_cost(file, source, color, json)!
+                category == "api" -> jet_cli_lint_api(file, source, color, json)!
                 category == "a11y" -> jet_cli_lint_a11y(file, source, color, json)!
                 else -> jet_cli_lint_reports(file, source, color, json)!
             }
@@ -5633,7 +5669,7 @@ jet_cli_execute: fn(plan: ^^JetCLIPlan, trace_sink: JetCLITraceSink?{None}, fini
         .Comparison(target, argv, json) -> {
             output = jet_cli_comparison_run(target, argv, json, jet_cli_terminal_bits())
         }
-        .Try(plan_path, keep, json) -> { output = jet_cli_try_run(plan_path, keep, json) }
+        .Try(plan_path, kept, json) -> { output = jet_cli_try_run(plan_path, kept, json) }
         .Maintenance(action, maintenance_args, color, json) -> {
             output = jet_cli_maintenance_host(action, maintenance_args, color, json)!
         }
@@ -5665,8 +5701,8 @@ jet_cli_execute: fn(plan: ^^JetCLIPlan, trace_sink: JetCLITraceSink?{None}, fini
         .Doctor(online, apply, cross_target, color, json) -> {
             output = jet_cli_doctor(online, apply, cross_target, color, json)
         }
-        .UpdateJet(root, channel, color, json, quiet) -> {
-            output = jet_cli_update_jet_pin(root, channel, JET_VERSION, color, json, quiet)
+        .UpdateJet(root, chan, color, json, quiet) -> {
+            output = jet_cli_update_jet_pin(root, chan, JET_VERSION, color, json, quiet)
         }
         .AuditEntry(subject, file, source, color, json, notice) -> {
             jet_cli_write_notice(notice)
@@ -5701,7 +5737,7 @@ jet_cli_execute: fn(plan: ^^JetCLIPlan, trace_sink: JetCLITraceSink?{None}, fini
     output
 }
 
-// Dispatch `JetCLIPlan.Session`: `--listen -`, `jet self lsp --serve`, or `jet dev --serve`.
+// Dispatch `JetCLIPlan.Session`: `--listen -`, `jet self lsp --serve`, `jet dev --serve`, or `jet notebook`.
 jet_cli_session_dispatch: fn(mode: JetCLISessionMode, raw: [String], color: Bool, trace_sink: JetCLITraceSink?) -> JetDriverVerbOutput Err! {
     if mode == {
         .Listen(verb) -> jet_cli_session_listen(verb, raw, color)
@@ -5710,6 +5746,7 @@ jet_cli_session_dispatch: fn(mode: JetCLISessionMode, raw: [String], color: Bool
             jet_cli_write_notice(notice)
             jet_cli_dev_serve_loop(file, entry, color, options, verbose, json, threads, program_args, invocation, trace_sink)!
         }
+        .Notebook(path) -> jet_cli_notebook_run(path, color)!
     }
 }
 
@@ -5744,11 +5781,11 @@ jet_cli_dev_serve_loop: fn(file: String, entry: String?, color: Bool, options: B
             ^attached_desc: JetSessionDescriptor?{Val(desc)}
             if jet_cli_session_probe(workspace) == {
                 .Attached(verified, owner_pid) -> {
-                    cli_term.eprint("jet dev: attached to workspace session {verified.session_id} (owned by {verified.owner} pid {owner_pid})")
+                    jet_cli_status_line("jet dev: attached to workspace session {verified.session_id} (owned by {verified.owner} pid {owner_pid})")
                     attached_desc = Val(verified)
                 }
                 .Unavailable(reason) | .Mismatch(reason) | .Rejected(reason) -> {
-                    cli_term.eprint("jet dev: could not attach to workspace session ({reason}); running locally")
+                    jet_cli_status_line("jet dev: could not attach to workspace session ({reason}); running locally")
                     attached = false
                     attached_desc = None
                 }
@@ -5785,7 +5822,7 @@ jet_cli_dev_serve_loop: fn(file: String, entry: String?, color: Bool, options: B
                                 }
                             }
                             else -> {
-                                cli_term.eprint("jet dev: workspace session detached; running locally")
+                                jet_cli_status_line("jet dev: workspace session detached; running locally")
                                 attached = false
                                 attached_desc = None
                             }
@@ -5823,7 +5860,7 @@ jet_cli_dev_serve_loop: fn(file: String, entry: String?, color: Bool, options: B
                     }
                 }
                 first = false
-                cli_term.eprint("jet dev: watching {root} (Ctrl-C to stop)")
+                jet_cli_status_line("jet dev: watching {root} (Ctrl-C to stop)")
                 ^stopped: false
                 loop jet_cli_dev_stamp(root, [String]{}) == stamp {
                     if {
@@ -5842,20 +5879,20 @@ jet_cli_dev_serve_loop: fn(file: String, entry: String?, color: Bool, options: B
                     jet_cli_session_signalfd_close(sig_fd)
                     return JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
                 }
-                cli_term.eprint("jet dev: change detected, rebuilding")
+                jet_cli_status_line("jet dev: change detected, rebuilding")
             }
         }
         .Owned(owned_session) -> {
             ^owner: owned_session
             if file == "" {
-                cli_term.eprint("jet dev: serving builds for {workspace} (session {owner.session_id})")
+                jet_cli_status_line("jet dev: serving builds for {workspace} (session {owner.session_id})")
                 loop {
                     if !jet_cli_session_owner_wait(^owner, 250) { break }
                 }
                 jet_cli_session_owner_close(^owner)
                 return JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
             }
-            cli_term.eprint("jet dev: watching {root} · serving builds for this workspace (session {owner.session_id})")
+            jet_cli_status_line("jet dev: watching {root} · serving builds for this workspace (session {owner.session_id})")
             ^hot_noted: false
             ^first: true
             loop {
@@ -5872,7 +5909,7 @@ jet_cli_dev_serve_loop: fn(file: String, entry: String?, color: Bool, options: B
                 stamp: jet_cli_dev_stamp(root, config.watch)
                 ^child: JetCLIDevChild.Idle
                 if config.configured && config.reload == "Hot" && !hot_noted {
-                    cli_term.eprint("jet dev: in-process hot reload isn't available yet; restarting the program on each change")
+                    jet_cli_status_line("jet dev: in-process hot reload isn't available yet; restarting the program on each change")
                     hot_noted = true
                 }
                 ^read: [JetDriverComptimeInputRecord]{}
@@ -5881,7 +5918,7 @@ jet_cli_dev_serve_loop: fn(file: String, entry: String?, color: Bool, options: B
                     .Refused(refusal) -> {
                         if first {
                             jet_cli_session_owner_close(^owner)
-                            return JetDriverVerbOutput{stdout: "", stderr: if configured { refusal.stderr } else { "" }, exit_code: refusal.exit_code}
+                            return JetDriverVerbOutput{stdout: "", stderr: if configured { refusal.stderr.copy() } else { "" }, exit_code: refusal.exit_code}
                         }
                         if configured { cli_term.eprint(refusal.stderr) }
                     }
@@ -5910,7 +5947,7 @@ jet_cli_dev_serve_loop: fn(file: String, entry: String?, color: Bool, options: B
                     jet_cli_session_owner_close(^owner)
                     return JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
                 }
-                cli_term.eprint("jet dev: change detected, rebuilding")
+                jet_cli_status_line("jet dev: change detected, rebuilding")
             }
         }
     }
@@ -5939,7 +5976,7 @@ jet_cli_dev_config: fn(file: String, source: String, color: Bool, threads: Int?)
             if !queried.complete || jet_cli_errors(queried.diagnostics).len() > 0 {
                 return JetCLIDevConfigured.Refused{output: JetDriverVerbOutput{stdout: "", stderr: jet_driver_report_problems(file, source, jet_cli_errors(queried.diagnostics), color, false), exit_code: JET_DRIVER_EXIT_USER_ERROR}}
             }
-            JetCLIDevConfigured.Config{config: queried.config}
+            JetCLIDevConfigured.Config{config: queried.config.copy()}
         }
     }
 }
@@ -5949,6 +5986,11 @@ jet_cli_dev_loop: fn(file: String, entry: String?, color: Bool, options: BuildOp
     ^hot_noted: false
     ^first: true
     ^hinted: false
+    // Its builds carry the program's `#Persist` cells from one run to the
+    // next (JetCLIDevState).
+    ^dev_options: options.copy()
+    dev_options.dev_state = true
+    ^persisted: JetCLIDevState{}
     loop {
         source: cli_files.read(file) !! ""
         ^config: jet_driver_dev_config_stock()
@@ -5962,17 +6004,21 @@ jet_cli_dev_loop: fn(file: String, entry: String?, color: Bool, options: BuildOp
         }
         stamp: jet_cli_dev_stamp(root, config.watch)
         ^child: JetCLIDevChild.Idle
+        // The read end of the running program's state pipe and the write end
+        // of its stop pipe; -1 with none.
+        ^state_fd: -1
+        ^stop_fd: -1
         if config.configured && config.reload == "Hot" && !hot_noted {
-            cli_term.eprint("jet dev: in-process hot reload isn't available yet; restarting the program on each change")
+            jet_cli_status_line("jet dev: in-process hot reload isn't available yet; restarting the program on each change")
             hot_noted = true
         }
         ^read: [JetDriverComptimeInputRecord]{}
-        compiled: jet_cli_compile_executable_file(file, entry, color, threads, options, trace_sink)!
+        compiled: jet_cli_compile_executable_file(file, entry, color, threads, dev_options, trace_sink)!
         if compiled.move() == {
             .Refused(refusal) -> {
                 // jet_cli_dev_config printed the same refusal when it refused too.
                 if first {
-                    return JetDriverVerbOutput{stdout: "", stderr: if configured { refusal.stderr } else { "" }, exit_code: refusal.exit_code}
+                    return JetDriverVerbOutput{stdout: "", stderr: if configured { refusal.stderr.copy() } else { "" }, exit_code: refusal.exit_code}
                 }
                 if configured { cli_term.eprint(refusal.stderr) }
             }
@@ -5987,8 +6033,16 @@ jet_cli_dev_loop: fn(file: String, entry: String?, color: Bool, options: BuildOp
                     }
                     dev_cap: jet_cli_dev_capture_begin(file, authorized_files, options, dev_no_capture)
                     replay_time_ms: if dev_cap.active { Int?{Val(dev_cap.time_ms)} } else { Int?{None} }
-                    built: jet_cli_run_build(file, source, color, options, verbose, json, invocation, result, inputs, snapshot, designations)
-                    child = jet_cli_dev_start(built, file, program_args, config.port, options, invocation, scope, verbose, color, json, replay_time_ms: replay_time_ms)
+                    built: jet_cli_run_build(file, source, color, dev_options, verbose, json, invocation, result, inputs, snapshot, designations)
+                    ends: x64_dev_state_pipe()
+                    write_fd: if ends.len() == 2 { ends[1] } else { -1 }
+                    if ends.len() == 2 { state_fd = ends[0] }
+                    stops: x64_dev_stop_pipe()
+                    stop_read: if stops.len() == 2 { stops[0] } else { -1 }
+                    if stops.len() == 2 { stop_fd = stops[1] }
+                    child = jet_cli_dev_start(built, file, program_args, config.port, dev_options, invocation, scope, verbose, color, json, replay_time_ms: replay_time_ms, state: jet_cli_dev_state_text(persisted), state_fd: write_fd, stop_fd: stop_read)
+                    x64_dev_state_close(write_fd)
+                    x64_dev_state_close(stop_read)
                     if {
                         dev_cap.active -> { jet_cli_dev_capture_finish(^^dev_cap, 0) }
                         else -> { jet_cli_dev_capture_record_skip(dev_cap) }
@@ -6000,7 +6054,7 @@ jet_cli_dev_loop: fn(file: String, entry: String?, color: Bool, options: BuildOp
         // The inputs' stamp is taken before their bytes are checked, so an
         // edit made after the check still moves it.
         inputs_stamp: jet_cli_dev_inputs_stamp(read)
-        cli_term.eprint("jet dev: watching {root} (Ctrl-C to stop)")
+        jet_cli_status_line("jet dev: watching {root} (Ctrl-C to stop)")
         if !hinted {
             jet_cli_dev_canvas_hint(file)
             hinted = true
@@ -6008,26 +6062,177 @@ jet_cli_dev_loop: fn(file: String, entry: String?, color: Bool, options: BuildOp
         if jet_cli_dev_inputs_current(read) {
             loop jet_cli_dev_stamp(root, config.watch) == stamp && jet_cli_dev_inputs_stamp(read) == inputs_stamp {
                 cli_time.sleep(200ms)
+                if state_fd >= 0 && !jet_cli_dev_state_take(^persisted, state_fd) { state_fd = -1 }
             }
         }
+        // Closing the stop pipe's write end asks a running program to hand
+        // its cells back; it is stopped once it answers
+        // (jet_cli_dev_state_answer).
+        asked: stop_fd >= 0
+        x64_dev_state_close(stop_fd)
         if child == {
-            .Memory(pid) -> { x64_process_stop(pid) }
+            .Memory(pid) -> {
+                state_fd = jet_cli_dev_state_answer(^persisted, state_fd, asked)
+                x64_process_stop(pid)
+            }
             .File(running) -> {
                 running.kill().drop("the program may already have exited")
                 running.wait().drop("the stopped program's status is not reported")
             }
             .Idle -> {}
         }
-        cli_term.eprint("jet dev: change detected, rebuilding")
+        // The stopped program's last reports are in the pipe now.
+        if state_fd >= 0 && jet_cli_dev_state_take(^persisted, state_fd) { x64_dev_state_close(state_fd) }
+        jet_cli_dev_state_settle(^persisted)
+        jet_cli_status_line("jet dev: change detected, rebuilding")
     }
+}
+
+// What `jet dev` carries of its program's `#Persist` cells (JetRuntime
+// DevState.jet): `rows`, one `<key>\t<type>\t<word>` each, go to each run
+// it starts, and the running program's reports decide the rows after it
+// (jet_cli_dev_state_settle).
+JetCLIDevState: struct {
+    rows: [String]{[String]{}},
+    // Report bytes past the last whole line read.
+    pending: [U8]{[U8]{}},
+    // Whether the running program reported its cells, the keys it took a
+    // carried value for, and the rows it handed back, as its entry returned
+    // or on the stop request.
+    reported: Bool{false},
+    kept: [String]{[String]{}},
+    handed: [String]{[String]{}},
+    // Whether it answered the stop request, and whether it was stopped
+    // without answering in time (jet_cli_dev_state_answer).
+    stopped: Bool{false},
+    unanswered: Bool{false},
+}
+
+// The JET_DEV_STATE value a run gets: a header line, then `state`'s rows.
+// The header keeps an empty store distinct from none.
+jet_cli_dev_state_text: fn(state: JetCLIDevState) -> String {
+    ^text: "#Persist\n"
+    loop row in state.rows { text = "{text}{row}\n" }
+    text
+}
+
+// Reads what the running program reported on the state pipe's read end
+// `fd` (x64_dev_state_read) and acts on each whole line
+// (jet_cli_dev_state_report). False, and `fd` closed, once the pipe has
+// ended.
+jet_cli_dev_state_take: fn(state: ^JetCLIDevState, fd: Int) -> Bool {
+    open: x64_dev_state_read(fd, ^state.pending)
+    ^start: 0
+    loop at in 0..<state.pending.len() {
+        if state.pending[at] == (U8{10}) {
+            ^line: [U8]{}
+            loop index in start..<at { line.push(state.pending[index]) }
+            jet_cli_dev_state_report(^state, String.from_bytes_lossy(line))
+            start = at + 1
+        }
+    }
+    if start > 0 {
+        ^rest: [U8]{}
+        loop index in start..<state.pending.len() { rest.push(state.pending[index]) }
+        state.pending = rest
+    }
+    open
+}
+
+// One report line of the running program (JetRuntime DevState.jet). A cell
+// that starts from its initializer while jet carries values says why, as
+// does one whose value can't be carried to the next run.
+jet_cli_dev_state_report: fn(state: ^JetCLIDevState, line: String) {
+    if line == "stopped" {
+        state.stopped = true
+        return
+    }
+    fields: line.split("\t").to_list()
+    if fields.len() < 2 { return }
+    state.reported = true
+    if {
+        fields[0] == "kept" -> state.kept.push(fields[1].copy())
+        fields[0] == "fresh" && state.rows.len() > 0 -> jet_cli_status_line("jet dev: #Persist {fields[1]} starts from its initializer: no earlier run handed back a value for it")
+        fields[0] == "reset" && fields.len() == 4 -> jet_cli_status_line("jet dev: #Persist {fields[1]} starts from its initializer: its type changed from {fields[2]} to {fields[3]}")
+        fields[0] == "value" && fields.len() == 4 && fields[3] == "-" -> jet_cli_status_line("jet dev: #Persist {fields[1]} isn't carried to the next run: its Int is too large to carry")
+        // A cell handed back on the stop request after its entry returned
+        // keeps the later row.
+        fields[0] == "value" && fields.len() == 4 -> {
+            prefix: "{fields[1]}\t"
+            ^handed: [String]{}
+            loop row in state.handed {
+                if !row.starts_with(prefix) { handed.push(row.copy()) }
+            }
+            handed.push("{fields[1]}\t{fields[2]}\t{fields[3]}")
+            state.handed = handed
+        }
+        else -> {}
+    }
+}
+
+// Waits at most two seconds for the running program to answer the stop
+// request (JetRuntime DevState.jet jet_rt_dev_state_watcher): its cells,
+// then `stopped`, on the state pipe's read end `fd`. A program that
+// reported its cells and doesn't answer in time is stopped anyway, and the
+// next run starts every cell from its initializer. `asked`: the stop
+// request was made. Returns `fd`, or -1 once the pipe has ended.
+jet_cli_dev_state_answer: fn(state: ^JetCLIDevState, fd: Int, asked: Bool) -> Int {
+    if fd < 0 { return -1 }
+    if !jet_cli_dev_state_take(^state, fd) { return -1 }
+    if !asked || !state.reported { return fd }
+    ^waited: 0
+    loop !state.stopped {
+        if waited >= 2000 {
+            state.unanswered = true
+            jet_cli_status_line("jet dev: #Persist values start from their initializers on the next run: the program didn't hand them back within two seconds of the stop request")
+            return fd
+        }
+        cli_time.sleep(20ms)
+        waited += 20
+        if !jet_cli_dev_state_take(^state, fd) { return -1 }
+    }
+    fd
+}
+
+// Ends a run's reports. The rows after it are those it handed back, plus
+// the carried row of each cell it kept but never handed back (it ended
+// before it could, as a crash does). A run that didn't answer the stop
+// request in time leaves no rows. A run that reported nothing (its build
+// failed, it ran from its file, or it ended before its entry) leaves the
+// rows as they were.
+jet_cli_dev_state_settle: fn(state: ^JetCLIDevState) {
+    if state.unanswered {
+        state.rows = [String]{}
+    } else if state.reported {
+        ^rows: state.handed.copy()
+        loop key in state.kept {
+            prefix: "{key}\t"
+            ^returned: false
+            loop row in state.handed {
+                if row.starts_with(prefix) { returned = true }
+            }
+            if !returned {
+                loop row in state.rows {
+                    if row.starts_with(prefix) { rows.push(row.copy()) }
+                }
+            }
+        }
+        state.rows = rows
+    }
+    state.pending = [U8]{}
+    state.reported = false
+    state.kept = [String]{}
+    state.handed = [String]{}
+    state.stopped = false
+    state.unanswered = false
 }
 
 // An interactive `jet dev` (stderr on a terminal) names the Canvas IDE once
 // it is ready: the same command with `--canvas`. Plain `jet dev` stays
 // terminal-first and never starts the Canvas endpoint itself.
 jet_cli_dev_canvas_hint: fn(file: String) {
-    if cli_term.stderr().is_tty() {
-        cli_term.eprint("jet dev: for the Canvas IDE, run `jet dev {file} --canvas`")
+    if cli_term.stderr().is_terminal() {
+        jet_cli_status_line("jet dev: for the Canvas IDE, run `jet dev {file} --canvas`")
     }
 }
 
@@ -6041,13 +6246,13 @@ JetCLIDevChild: enum {
 
 // Start `jet dev`'s program from its build `built` (a failed build prints
 // its report; jet_cli_dev_launch runs a built one).
-jet_cli_dev_start: fn(built: JetCLIBuilt, file: String, program_args: [String], port: Int?, options: BuildOptions, invocation: JetCLIInvocationAuthority?, scope: EffectScopePaths, verbose: Bool, color: Bool, json: Bool, replay_time_ms: Int?{None}) -> JetCLIDevChild {
+jet_cli_dev_start: fn(built: JetCLIBuilt, file: String, program_args: [String], port: Int?, options: BuildOptions, invocation: JetCLIInvocationAuthority?, scope: EffectScopePaths, verbose: Bool, color: Bool, json: Bool, replay_time_ms: Int?{None}, state: String{""}, state_fd: Int{-1}, stop_fd: Int{-1}) -> JetCLIDevChild {
     if built == {
         .Failed(output) -> {
             cli_term.eprint(output.stderr)
             JetCLIDevChild.Idle
         }
-        .Image(executable, binary) -> jet_cli_dev_launch(executable, binary, file, program_args, port, options, invocation, scope, verbose, color, json, replay_time_ms: replay_time_ms)
+        .Image(executable, binary) -> jet_cli_dev_launch(executable, binary, file, program_args, port, options, invocation, scope, verbose, color, json, replay_time_ms: replay_time_ms, state: state, state_fd: state_fd, stop_fd: stop_fd)
     }
 }
 
@@ -6056,8 +6261,12 @@ jet_cli_dev_start: fn(built: JetCLIBuilt, file: String, program_args: [String], 
 // gets the environment that lets it write a production-failure receipt,
 // JET_DEV=1 (a web app then picks a free port and reloads its pages,
 // Core/Web/Web.jet __app_listen), under `--json` JET_RUN_JSON, and `port`,
-// the dev server's (JET_DEV_PORT).
-jet_cli_dev_launch: fn(executable: X64Executable, binary: String, file: String, program_args: [String], port: Int?, options: BuildOptions, invocation: JetCLIInvocationAuthority?, scope: EffectScopePaths, verbose: Bool, color: Bool, json: Bool, replay_time_ms: Int?{None}) -> JetCLIDevChild {
+// the dev server's (JET_DEV_PORT). Run from memory with a state pipe's
+// write end `state_fd`, it also gets the carried `#Persist` rows `state`
+// (JET_DEV_STATE), that end as descriptor 3 and the stop pipe's read end
+// `stop_fd` as descriptor 4 (JetRuntime DevState.jet); a run from its file
+// carries none.
+jet_cli_dev_launch: fn(executable: X64Executable, binary: String, file: String, program_args: [String], port: Int?, options: BuildOptions, invocation: JetCLIInvocationAuthority?, scope: EffectScopePaths, verbose: Bool, color: Bool, json: Bool, replay_time_ms: Int?{None}, state: String{""}, state_fd: Int{-1}, stop_fd: Int{-1}) -> JetCLIDevChild {
     ^discovery: WorkspaceDeclarationCache.new()
     ^vars: jet_cli_production_receipt_env(^discovery, file, program_args)
     vars.push(JetCLIEnvVar{name: ENV_JET_DEV, value: "1"})
@@ -6067,21 +6276,27 @@ jet_cli_dev_launch: fn(executable: X64Executable, binary: String, file: String, 
     }
     if port == .Val(number) {
         vars.push(JetCLIEnvVar{name: ENV_JET_DEV_PORT, value: "{number}"})
-        cli_term.eprint("jet dev: dev server port {number} ({ENV_JET_DEV_PORT})")
+        jet_cli_status_line("jet dev: dev server port {number} ({ENV_JET_DEV_PORT})")
     }
-    launch: jet_cli_launch_plan(file, program_args, options, invocation, scope, vars)
+    ^memory_vars: vars.copy()
+    ^fds: [Int]{}
+    if state_fd >= 0 {
+        memory_vars.push(JetCLIEnvVar{name: ENV_JET_DEV_STATE, value: state.copy()})
+        fds = if stop_fd >= 0 { [Int]{-1, -1, -1, state_fd, stop_fd} } else { [Int]{-1, -1, -1, state_fd} }
+    }
+    launch: jet_cli_launch_plan(file, program_args, options, invocation, scope, memory_vars)
     loaded: x64_executable_load(executable)
-    ^reason: loaded.failure
+    ^reason: loaded.failure.copy()
     if reason == "" {
-        spawned: x64_image_spawn(loaded, launch, [Int]{})
+        spawned: x64_image_spawn(loaded, launch, fds)
         x64_image_unload(loaded)
         if spawned.failure == "" {
             jet_cli_perf_map(executable, spawned.pid)
             return JetCLIDevChild.Memory{pid: spawned.pid}
         }
-        reason = spawned.failure
+        reason = spawned.failure.copy()
     }
-    if verbose { cli_term.eprint("jet dev: running {binary} from a file: {reason}") }
+    if verbose { jet_cli_status_line("jet dev: running {binary} from a file: {reason}") }
     fix: "correct the named problem; jet dev reruns on the next change"
     if jet_cli_build_dir(jet_cli_parent(binary) ?? ".", color) == .Val(refused) {
         cli_term.eprint(refused.stderr)
@@ -6178,7 +6393,7 @@ jet_cli_dev_files: fn(directory: String) -[FS]> [String] {
     ^files: [String]{}
     loop item in cli_files.walk(directory, None) {
         entry: item !! return [String]{}
-        if !entry.is_dir { files.push(entry.path) }
+        if !entry.is_dir { files.push(entry.path.copy()) }
     }
     files
 }

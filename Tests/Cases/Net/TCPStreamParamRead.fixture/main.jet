@@ -4,62 +4,67 @@ StreamHolder: struct {
     stream: net.TCPStream,
 }
 
-read_all_text: fn(stream: net.TCPStream) -[Net, Time.Wait]> String NetError! {
+read_all_text: fn(stream: ^net.TCPStream) -[Net, Time.Wait]> String IOError! {
     ^out: ""
     loop {
-        chunk: stream.read(64, deadline: 5s)!
+        ^chunk: ""
+        #Deadline(5s) { chunk = stream.read(64)! }
         if chunk.len() == 0 { break }
         out = "{out}{chunk}"
     }
     Ok(out)
 }
 
-read_all_bytes: fn(stream: net.TCPStream) -[Net, Time.Wait]> [U8] NetError! {
+read_all_bytes: fn(stream: ^net.TCPStream) -[Net, Time.Wait]> [U8] IOError! {
     ^out: [U8]{}
     loop {
-        chunk: stream.read_bytes(64, deadline: 5s)!
+        ^chunk: [U8]{}
+        #Deadline(5s) { chunk = stream.read_bytes(64)! }
         if chunk.len() == 0 { break }
         loop b in chunk { out.push(b) }
     }
     Ok(out)
 }
 
-read_all_into: fn(stream: net.TCPStream, buf: ^[U8]) -[Net, Time.Wait]> Int NetError! {
+read_all_into: fn(stream: ^net.TCPStream, buf: ^[U8]) -[Net, Time.Wait]> Int IOError! {
     ^total: 0
     loop {
-        n: stream.read_into(^buf, 64, deadline: 5s)!
+        ^n: 0
+        #Deadline(5s) { n = stream.read_into(^buf, 64)! }
         if n == 0 { break }
         total += n
     }
     Ok(total)
 }
 
-read_via_helper: fn(stream: net.TCPStream) -[Net, Time.Wait]> String NetError! {
+read_via_helper: fn(stream: ^net.TCPStream) -[Net, Time.Wait]> String IOError! {
     ^out: ""
     loop {
-        chunk: net.tcp_read(stream)!
+        chunk: stream.read()!
         if chunk.len() == 0 { break }
         out = "{out}{chunk}"
     }
     Ok(out)
 }
 
-read_holder_all: fn(holder: StreamHolder) -[Net, Time.Wait]> String NetError! {
+read_holder_all: fn(holder: ^StreamHolder) -[Net, Time.Wait]> String IOError! {
     ^out: ""
     loop {
-        chunk: holder.stream.read(64, deadline: 5s)!
+        ^chunk: ""
+        #Deadline(5s) { chunk = holder.stream.read(64)! }
         if chunk.len() == 0 { break }
         out = "{out}{chunk}"
     }
     Ok(out)
 }
 
-tune_and_read_all: fn(stream: ^net.TCPStream) -[Net, Time.Wait]> String NetError! {
+tune_and_read_all: fn(stream: ^net.TCPStream) -[Net, Time.Wait]> String (NetError | IOError)! {
     net.set_nodelay(^stream, true)!
     net.set_ttl(^stream, 64)!
     ^out: ""
     loop {
-        chunk: stream.read(64, deadline: 5s)!
+        ^chunk: ""
+        #Deadline(5s) { chunk = stream.read(64)! }
         if chunk.len() == 0 { break }
         out = "{out}{chunk}"
     }
@@ -71,59 +76,59 @@ run: fn() {
     addr: listener.local_addr()!
 
     server: task {
-        c1: listener.accept()!
+        ^c1: listener.accept()!
         c1.write("abcdef0123")!
         c1.shutdown(.Write)!
 
-        c2: listener.accept()!
+        ^c2: listener.accept()!
         c2.write_bytes("ghijkl".bytes())!
         c2.shutdown(.Write)!
 
-        c3: listener.accept()!
+        ^c3: listener.accept()!
         c3.write("mnopqr")!
         c3.shutdown(.Write)!
 
-        c4: listener.accept()!
+        ^c4: listener.accept()!
         c4.write("stuvwx")!
         c4.shutdown(.Write)!
 
-        c5: listener.accept()!
+        ^c5: listener.accept()!
         c5.write("holder-ok")!
         c5.shutdown(.Write)!
 
-        c6: listener.accept()!
+        ^c6: listener.accept()!
         c6.write("moved-no-copy")!
         c6.shutdown(.Write)!
     }
 
-    s1: net.tcp_connect(addr)!
-    t1: read_all_text(s1)!
+    ^s1: net.tcp_connect(addr)!
+    t1: read_all_text(^s1)!
     print("param_read={t1}")
     print("str_slice_pair={t1.slice(0, 2)}")
     print("str_slice_inc={t1.slice(0..2)}")
     print("str_slice_exc={t1.slice(0..<2)}")
     net.tcp_close(s1)!
 
-    s2: net.tcp_connect(addr)!
-    b2: read_all_bytes(s2)!
+    ^s2: net.tcp_connect(addr)!
+    b2: read_all_bytes(^s2)!
     print("bytes_slice_pair={String.from_bytes(b2.slice(0, 2)) !! ""}")
     print("bytes_slice_inc={String.from_bytes(b2[0..2].copy()) !! ""}")
     print("bytes_slice_exc={String.from_bytes(b2[0..<2].copy()) !! ""}")
     net.tcp_close(s2)!
 
-    s3: net.tcp_connect(addr)!
+    ^s3: net.tcp_connect(addr)!
     ^buf: [U8]{}
-    n3: read_all_into(s3, ^buf)!
+    n3: read_all_into(^s3, ^buf)!
     print("read_into={n3}:{String.from_bytes(buf) !! ""}")
     net.tcp_close(s3)!
 
-    s4: net.tcp_connect(addr)!
-    t4: read_via_helper(s4)!
+    ^s4: net.tcp_connect(addr)!
+    t4: read_via_helper(^s4)!
     print("helper_read={t4}")
     net.tcp_close(s4)!
 
-    h5: StreamHolder{stream: net.tcp_connect(addr)!}
-    t5: read_holder_all(h5)!
+    ^h5: StreamHolder{stream: net.tcp_connect(addr)!}
+    t5: read_holder_all(^h5)!
     print("holder_read={t5}")
 
     ^control: net.tcp_connect(addr)!

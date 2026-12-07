@@ -1,0 +1,219 @@
+// `jet flash --target <board> --image <firmware.elf> [--adapter <name>]`:
+// programs a board image through a programmer the board's target machine
+// declares. It refuses an image built for another ELF machine and one whose
+// sections do not fit the board's flash and RAM (E3316), prints the budget,
+// takes the first declared programmer it finds (E3315 lists what it looked
+// for), and runs it with this process's stdin, stdout and stderr, so an
+// emulated board's log streams until it stops. Each programming writes a
+// receipt binding the image's digest to the commands that ran, under
+// `.jet/flash/receipts/<id>.json`; a programmer that cannot start or does
+// not finish is E3317.
+use {
+    cli_files: core.files
+    cli_process: core.process
+    cli_term: core.term
+    flash_crypto: core.crypto
+    jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USAGE, JET_DRIVER_EXIT_USER_ERROR, JET_DRIVER_TARGET_MACHINE_NAMES, JetDriverVerbOutput, jet_driver_target_machine_by_name]
+    jet_foundation.[TargetProgrammerFacts, diagnostic_registry_row, jet_flash_budget, jet_flash_budget_overruns, jet_flash_budget_render, jet_flash_elf_machine, jet_flash_image_read, jet_flash_programmer_invocations, jet_target_memory_kind_label, jet_target_programmer_adapter_name]
+    jet_pkg_model.[JET_VERSION]
+}
+
+// What one `jet flash` programmed: the board, the image's digest, and the
+// commands that ran with how the last one ended.
+JetCLIFlashReceipt: struct {
+    board: String,
+    triple: String,
+    image: String,
+    image_sha256: String,
+    image_bytes: Int,
+    adapter: String,
+    programmer: String,
+    invocations: [[String]],
+    exit_code: Int,
+    signal: Int?,
+    ok: Bool,
+    tool_version: String,
+}
+
+JET_CLI_FLASH_USAGE: "write `jet flash --target <board.name> --image <firmware.elf> [--adapter <probe-rs|openocd|emulator>]`"
+
+jet_cli_flash: fn(jet_argv: [String], color: Bool, json: Bool) -[FS, Env, Time, Exec, IO]> JetCLIPlan {
+    ^target: String?{None}
+    ^image: String?{None}
+    ^adapter: String?{None}
+    ^watch: false
+    ^audit: false
+    ^named: false
+    ^index: 0
+    loop index < jet_argv.len() {
+        word: jet_argv[index]
+        index += 1
+        if !named {
+            named = word == "flash"
+            skip
+        }
+        if word == {
+            "--watch" -> {
+                watch = true
+                skip
+            }
+            "--target" | "--image" | "--adapter" | "--audit" -> {
+                if index >= jet_argv.len() {
+                    return jet_cli_fail("E2104", "`{word}` needs a value", jet_cli_why("E2104"), JET_CLI_FLASH_USAGE, color, JET_DRIVER_EXIT_USAGE)
+                }
+                value: jet_argv[index].copy()
+                index += 1
+                if word == {
+                    "--target" -> target = Val(value)
+                    "--image" -> image = Val(value)
+                    "--adapter" -> adapter = Val(value)
+                    else -> audit = true
+                }
+                skip
+            }
+            else -> {}
+        }
+        // A flag every command takes (`--json`, `--color auto`, `-q`).
+        if jet_cli_flag_spec(word) == .Val(spec) {
+            if jet_cli_flag_commands(spec.help) == None {
+                if spec.value != .Switch { index += 1 }
+                skip
+            }
+        }
+        return jet_cli_fail("E2104", "`jet flash` takes no `{word}`", jet_cli_why("E2104"), JET_CLI_FLASH_USAGE, color, JET_DRIVER_EXIT_USAGE)
+    }
+    if watch { return jet_cli_not_ported("flash --watch", color) }
+    if audit { return jet_cli_not_ported("flash --audit", color) }
+    board: target ?? return jet_cli_fail("E2104", "`jet flash` needs `--target <board.name>`", jet_cli_why("E2104"), JET_CLI_FLASH_USAGE, color, JET_DRIVER_EXIT_USAGE)
+    machine: jet_driver_target_machine_by_name(board, JET_VERSION) ?? return jet_cli_fail("E3302", "target `{board}` is not available", "the name is not a declared target machine", "run `jet flash --target <board.name>` with one of {JET_DRIVER_TARGET_MACHINE_NAMES.join(", ")}", color, JET_DRIVER_EXIT_USAGE)
+    if adapter == .Val(wanted) && wanted != "emulator" && wanted != "probe-rs" && wanted != "openocd" {
+        return jet_cli_fail("E2104", "`{wanted}` is not a programmer adapter", jet_cli_why("E2104"), "write `--adapter emulator`, `--adapter probe-rs` or `--adapter openocd`", color, JET_DRIVER_EXIT_USAGE)
+    }
+    // The first declared programmer `--adapter` admits whose executable is on
+    // PATH and, for probe-rs, sees an attached probe.
+    ^looked: [String]{}
+    ^chosen: TargetProgrammerFacts?{None}
+    ^programmer_path: ""
+    loop programmer in machine.programmers {
+        name: jet_target_programmer_adapter_name(programmer.adapter)
+        if (adapter.copy() ?? name.copy()) != name { skip }
+        if cli_process.which(programmer.executable) == .Val(found) {
+            if programmer.adapter == .ProbeRs && !jet_cli_flash_probe_attached(found) {
+                looked.push("a debug probe `{programmer.executable} list` sees ({name})")
+                skip
+            }
+            chosen = Val(programmer.copy())
+            programmer_path = found.copy()
+            break
+        }
+        looked.push("`{programmer.executable}` ({name}) on PATH")
+    }
+    if looked.len() == 0 && chosen == None {
+        declared: [loop programmer in machine.programmers { jet_target_programmer_adapter_name(programmer.adapter) }]
+        wanted: adapter.copy() ?? ""
+        looked.push(if declared.len() == 0 { "a declared programmer, and `{board}` declares none" } else { "a declared `{wanted}` programmer, and `{board}` declares only {declared.join(", ")}" })
+    }
+    programmer: chosen ?? {
+        row: diagnostic_registry_row("E3315") ?? panic("E3315 is not registered")
+        return jet_cli_fail("E3315", row.what.replace("{{board}}", board), row.why.replace("{{looked}}", looked.join("; ")), row.fix, color, JET_DRIVER_EXIT_USER_ERROR)
+    }
+    image_path: image ?? return jet_cli_fail("E2104", "`jet flash --target {board}` needs `--image <firmware.elf>`", "this `jet` builds no board image yet, so `jet flash` programs only an image you name", "pass the firmware ELF to program: `jet flash --target {board} --image <firmware.elf>`", color, JET_DRIVER_EXIT_USAGE)
+    bytes: cli_files.read_bytes(image_path) !! return jet_cli_fail("E2105", "couldn't read the image `{image_path}`: {jet_cli_io_error_text(err)}", jet_cli_why("E2105"), "build the firmware image, then pass its path to `--image`", color, JET_DRIVER_EXIT_USER_ERROR)
+    read: jet_flash_image_read(bytes) !! return jet_cli_fail("E2104", "`{image_path}` is not a board image: {err.reason}", jet_cli_why("E2104"), "pass the firmware ELF built for `{board}`", color, JET_DRIVER_EXIT_USER_ERROR)
+    if jet_flash_elf_machine(machine.triple) == .Val(expected) && expected != read.machine {
+        return jet_cli_fail("E2104", "`{image_path}` is built for ELF machine {read.machine}, not for `{board}` ({machine.triple}, ELF machine {expected})", jet_cli_why("E2104"), "pass the firmware ELF built for `{board}`", color, JET_DRIVER_EXIT_USER_ERROR)
+    }
+    budget: jet_flash_budget(read, machine.memory)
+    table: jet_flash_budget_render(board, budget)
+    overruns: jet_flash_budget_overruns(budget)
+    if overruns.len() > 0 {
+        row: diagnostic_registry_row("E3316") ?? panic("E3316 is not registered")
+        return JetCLIPlan.Done{output: jet_cli_report_output(if json { "" } else { table }, "E3316", row.what.replace("{{image}}", image_path).replace("{{board}}", board), row.why.replace("{{overruns}}", overruns.join("; ")), row.fix, color, JET_DRIVER_EXIT_USER_ERROR)}
+    }
+    adapter_name: jet_target_programmer_adapter_name(programmer.adapter)
+    invocations: jet_flash_programmer_invocations(programmer, image_path)
+    if !json {
+        cli_term.eprint("{table}Flashing {board} with {adapter_name}: {invocations[0].join(" ")}")
+    }
+    ^exit_code: 0
+    ^signal: Int?{None}
+    ^outcome: ""
+    ^log: ""
+    loop argv in invocations {
+        ^spec: cli_process.cmd(argv).stdin(.Inherit)
+        spec = if json { spec.stdout(.Capture).stderr(.Stdout) } else { spec.stdout(.Inherit).stderr(.Inherit) }
+        if spec.run() == {
+            .Err(failure) -> {
+                exit_code = -1
+                outcome = "could not start: {jet_cli_io_error_text(failure)}"
+            }
+            .Ok(ran) -> {
+                log = "{log}{ran.output}"
+                exit_code = ran.code
+                signal = ran.signal.copy()
+                if {
+                    ran.signal == .Val(number) -> outcome = "was stopped by signal {number}"
+                    ran.code != 0 -> outcome = "exited with status {ran.code}"
+                }
+            }
+        }
+        if outcome != "" { break }
+    }
+    ok: outcome == ""
+    receipt: JetCLIFlashReceipt{board: board.copy(), triple: machine.triple.copy(), image: image_path.copy(), image_sha256: flash_crypto.sha256(bytes).hex(), image_bytes: bytes.len(), adapter: adapter_name.copy(), programmer: programmer_path, invocations: invocations, exit_code: exit_code, signal: signal, ok: ok, tool_version: JET_VERSION}
+    fields: jet_cli_flash_receipt_fields(receipt)
+    body: "{{{jet_cli_status_fields_json(fields)}}}\n"
+    id: flash_crypto.sha256(body.bytes()).hex()
+    relative: ".jet/flash/receipts/{id}.json"
+    root: cli_files.cwd() !! return jet_cli_fail("E2105", "couldn't read the working directory for the flash receipt: {jet_cli_io_error_text(err)}", jet_cli_why("E2105"), "run `jet flash` from a directory you can read", color, JET_DRIVER_EXIT_USER_ERROR)
+    held: JetCLIRootedDirectory.open(root, [String]{".jet", "flash", "receipts"}, true) !! return jet_cli_fail("E2105", "couldn't write the flash receipt: {err.message}", jet_cli_why("E2105"), "make `.jet/flash/receipts` writable, then run `jet flash` again", color, JET_DRIVER_EXIT_USER_ERROR)
+    _: held.publish_immutable("{id}.json", body.bytes(), Val(0o600), 268435456) !! return jet_cli_fail("E2105", "couldn't write the flash receipt: {err.message}", jet_cli_why("E2105"), "make `.jet/flash/receipts` writable, then run `jet flash` again", color, JET_DRIVER_EXIT_USER_ERROR)
+    if !ok {
+        row: diagnostic_registry_row("E3317") ?? panic("E3317 is not registered")
+        return jet_cli_fail("E3317", row.what.replace("{{board}}", board).replace("{{programmer}}", receipt.invocations[0][0]), row.why.replace("{{outcome}}", outcome), row.fix, color, JET_DRIVER_EXIT_USER_ERROR)
+    }
+    if json {
+        regions: [loop region in budget.regions { jet_cli_status_object(
+            [JetCLIStatusField]{
+                jet_cli_status_field("region", jet_cli_status_text(region.name)),
+                jet_cli_status_field("kind", jet_cli_status_text(jet_target_memory_kind_label(region.kind))),
+                jet_cli_status_field("used_bytes", jet_cli_status_int(region.used)),
+                jet_cli_status_field("capacity_bytes", jet_cli_status_int(region.capacity)),
+            },
+        ) }]
+        line: jet_cli_status_render("flash", true, [JetCLIStatusField]{
+            jet_cli_status_field("receipt_path", jet_cli_status_text(relative)),
+            jet_cli_status_field("receipt", jet_cli_status_object(fields)),
+            jet_cli_status_field("budget", jet_cli_status_array(regions)),
+            jet_cli_status_field("log", jet_cli_status_text(log)),
+        })
+        return JetCLIPlan.Done{output: JetDriverVerbOutput{stdout: "{line}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}}
+    }
+    JetCLIPlan.Done{output: JetDriverVerbOutput{stdout: "", stderr: "Flashed {board} with `{image_path}` (sha256 {receipt.image_sha256}); receipt {relative}\n", exit_code: JET_DRIVER_EXIT_OK}}
+}
+
+// Whether `probe-rs list`, run as `executable`, sees an attached debug probe.
+jet_cli_flash_probe_attached: fn(executable: String) -[Exec, Time.Wait]> Bool {
+    listed: cli_process.cmd([String]{executable.copy(), "list"}).stdout(.Capture).stderr(.Stdout).timeout(30s).run() !! return false
+    listed.code == 0 && !listed.output.contains("No debug probes were found")
+}
+
+// The receipt as status fields, in its declared order; its JSON object is
+// the receipt file.
+jet_cli_flash_receipt_fields: fn(receipt: JetCLIFlashReceipt) -> [JetCLIStatusField] {
+    invocations: [loop argv in receipt.invocations { jet_cli_status_texts(argv) }]
+    [JetCLIStatusField]{
+        jet_cli_status_field("board", jet_cli_status_text(receipt.board)),
+        jet_cli_status_field("triple", jet_cli_status_text(receipt.triple)),
+        jet_cli_status_field("image", jet_cli_status_text(receipt.image)),
+        jet_cli_status_field("image_sha256", jet_cli_status_text(receipt.image_sha256)),
+        jet_cli_status_field("image_bytes", jet_cli_status_int(receipt.image_bytes)),
+        jet_cli_status_field("adapter", jet_cli_status_text(receipt.adapter)),
+        jet_cli_status_field("programmer", jet_cli_status_text(receipt.programmer)),
+        jet_cli_status_field("invocations", jet_cli_status_array(invocations)),
+        jet_cli_status_field("exit_code", jet_cli_status_int(receipt.exit_code)),
+        jet_cli_status_field("signal", if receipt.signal == .Val(number) { jet_cli_status_int(number) } else { JetCLIStatusValue.Null }),
+        jet_cli_status_field("ok", jet_cli_status_bool(receipt.ok)),
+        jet_cli_status_field("tool_version", jet_cli_status_text(receipt.tool_version)),
+    }
+}

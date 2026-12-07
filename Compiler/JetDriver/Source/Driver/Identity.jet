@@ -30,6 +30,7 @@ use {
         AllocatorPolicy,
         RuntimeLayer,
         Marker,
+        NativeProviderAdmission,
         SourceFile,
         NameLedger,
         StructureFact,
@@ -77,6 +78,10 @@ JetDriverAuthorizedSourceRoot: struct {
     files: [JetDriverAuthorizedSourceFile],
     foreign_cache_files: [JetDriverAuthorizedSourceFile],
     directories: [AppAuthorizedDirectory]{[AppAuthorizedDirectory]{}},
+    // The content hash the project's lock records for the dependency this
+    // root holds (LockedPackage.content_hash): "" for the entry root and for
+    // a dependency the lock hashes none of.
+    content_hash: String{""},
 }
 
 // An offline script admission binds an import to an already opened root.
@@ -416,7 +421,7 @@ JetDriverCompileRequest: struct {
     // jet_builtins loads for it (Loader.jet `importer_core`), whatever path
     // the root was written to.
     core_entry: Bool{false},
-    // `jet -e CODE`: the entry is the file that holds CODE as the body of
+    // `jet eval CODE`: the entry is the file that holds CODE as the body of
     // `run: fn`, whose last statement's value is shown (JetSema Calls/Direct.jet
     // sema_eval_entry_show).
     eval_entry: Bool{false},
@@ -499,6 +504,11 @@ JetDriverCompileRequest: struct {
     // what one refuses: sema rejects every remaining `debug` trace (E3405),
     // as a release-profile compile does.
     artifact_build: Bool{false},
+    // A native `jet build` image with debug information: the lowering inputs
+    // carry the expanded companion of each file a marker made code in
+    // (ExpandSource.jet jet_driver_expand_companions), where the image's
+    // line rows place that code.
+    expanded_companions: Bool{false},
     // `dead_code: remove` on the executable route (`jet build`, `jet run`, a
     // script, `jet dev`): the entry package's top-level bodies lower only when
     // its roots reach them (Pipeline.jet jet_driver_entry_root_keys), as a
@@ -913,6 +923,10 @@ JetDriverPackageInfo: struct {
     // (jet_driver_mark_toolchain_packages), so it may declare and reach a
     // `priv(toolchain)` module.
     toolchain: Bool{false},
+    // What the native provider registry says of the package at its root's
+    // lock content hash (jet_driver_mark_native_providers); None when no
+    // registry row names it. An admitted one reaches core.mem.native.
+    native_admission: NativeProviderAdmission?{None},
     // The Package comes from a leading inline `package: { … }` block (its
     // carrier file is `manifest_path`), not from `package.jet`.
     inline_package: Bool,
@@ -1336,6 +1350,13 @@ jet_driver_module_identity: fn(package_identity: String, path: String) -> String
     "module:{package_identity.len()}:{package_identity}:{path}"
 }
 
+// A source unit's identity: an embedded Core unit is keyed by its module
+// name, so moving its file changes no key; any other unit by its path.
+jet_driver_unit_source_identity: fn(unit: JetDriverSourceUnit) -> String {
+    if jet_driver_unit_is_embedded(unit) { return jet_driver_source_identity(unit.package_identity, unit.module_name) }
+    jet_driver_source_identity(unit.package_identity, unit.path)
+}
+
 jet_driver_source_segments: fn(path: String, source: String) -> [SemaSourceSegment] {
     bytes: source.bytes()
     ^line_starts: [Int]{0}
@@ -1454,7 +1475,7 @@ jet_driver_build_source_index: fn(source_units: [JetDriverSourceUnit]) -> JetDri
     }
     ^diagnostics: [Diagnostic]{}
     loop (row, unit) in source_units {
-        identity: jet_driver_source_identity(unit.package_identity, unit.path)
+        identity: jet_driver_unit_source_identity(unit)
         ^valid: true
         if unit.package_identity.len() == 0 {
             diagnostics.push(jet_driver_diagnostic_without_span("E0003", "a source unit has no package identity", "module identities must be scoped to the package selected by the loader", "resolve the package identity from its authorized manifest"))

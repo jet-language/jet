@@ -353,29 +353,38 @@ jet_cli_emit_asm_missing_symbol: fn(file: String, source: String, symbol: String
     jet_cli_emit_check_failure(file, source, [Diagnostic]{report}, color, json)
 }
 
-// `jet emit --asm <file.jet> [--symbol S]` after checking the authorized
-// source snapshot: validates machine/authority rules, lowers and optimizes
-// to pre-link x86-64 machine code without linking or running the entry, and
-// emits deterministic source-mapped assembly (or writes it to `out_file`).
-jet_cli_emit_asm_result: fn(request: JetCLIEmitRequest, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot) -> JetDriverVerbOutput {
+// The checked source snapshot of a source emission lowered and optimized to
+// pre-link x86-64 machine code, or the output that stopped it: errors, an
+// unfinished compile, a refused machine or authority, and a failed lowering
+// or selection. `stderr` is its visible lints (not a11y); `declared` each
+// checked function as recorded before IR lowering and optimization, so a
+// reader can tell an inlined or optimized-away function from an undeclared
+// one without weakening optimization.
+JetCLIEmitCompiled: enum {
+    Compiled(compiled: IRX64Result, stderr: String, declared: [JetCLIEmitAsmDeclared]),
+    Stopped(output: JetDriverVerbOutput),
+}
+
+// Lowers and optimizes `request`'s checked program to pre-link x86-64
+// machine code without linking or running the entry, for `verb` (`emit
+// --asm`, `explain checks`), under the ordinary machine and authority rules.
+jet_cli_emit_compiled: fn(request: JetCLIEmitRequest, verb: String, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot) -> JetCLIEmitCompiled {
     diagnostics: jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
     errors: jet_cli_errors(diagnostics)
-    if errors.len() > 0 { return jet_cli_emit_check_failure(request.file, request.source, errors, request.color, request.json) }
-    if result.internal_problem == .Val(problem) { return jet_cli_ice(problem) }
-    if !result.complete { return jet_cli_ice("the Jet compiler stopped before finishing `{request.file}`") }
-    if jet_cli_build_machine_refusal(request.options, request.color) == .Val(refused) { return refused }
+    if errors.len() > 0 { return JetCLIEmitCompiled.Stopped{output: jet_cli_emit_check_failure(request.file, request.source, errors, request.color, request.json)} }
+    if result.internal_problem == .Val(problem) { return JetCLIEmitCompiled.Stopped{output: jet_cli_ice(problem)} }
+    if !result.complete { return JetCLIEmitCompiled.Stopped{output: jet_cli_ice("the Jet compiler stopped before finishing `{request.file}`")} }
+    if jet_cli_build_machine_refusal(request.options, request.color) == .Val(refused) { return JetCLIEmitCompiled.Stopped{output: refused} }
     authority: jet_cli_traced_authority(request.invocation, result)
     if jet_cli_authority_report(request.file, request.source, request.color, false, authority) == .Val(refusal) {
-        return refusal
+        return JetCLIEmitCompiled.Stopped{output: refusal}
     }
     ^lints: [Diagnostic]{}
     loop diagnostic in diagnostics {
         if !jet_driver_is_a11y_lint(diagnostic.code) { lints.push(diagnostic) }
     }
     stderr: if lints.len() > 0 { diagnostic_render_all(request.file, request.source, lints, request.color) } else { "" }
-    checked: inputs.move() ?? return jet_cli_ice("the Jet compiler finished `{request.file}` without its checked functions")
-    // Record checked function identities before IR lowering/optimization so
-    // `--symbol` can report producer-backed inlining or optimization absence.
+    checked: inputs.move() ?? return JetCLIEmitCompiled.Stopped{output: jet_cli_ice("the Jet compiler finished `{request.file}` without its checked functions")}
     ^declared: [JetCLIEmitAsmDeclared]{}
     loop func in checked.functions {
         declared.push(JetCLIEmitAsmDeclared{name: "{func.name}", key: "{func.key}", source_file: "{func.source_file}", line: 0})
@@ -383,20 +392,39 @@ jet_cli_emit_asm_result: fn(request: JetCLIEmitRequest, result: JetDriverCompile
     runtime_dir: jet_cli_runtime_dir()
     runtime: jet_cli_runtime_exports(runtime_dir)
     if runtime.failure == .Val(failure) {
-        return jet_cli_native_report(request.file, "emit --asm", failure, request.color)
+        return JetCLIEmitCompiled.Stopped{output: jet_cli_native_report(request.file, verb, failure, request.color)}
     }
     ^census: [JetDriverIceRow]{}
     built: jet_cli_native_program(result, ^^checked, None, request.options, runtime, ^census, request.file, jet_driver_entry_root_path(snapshot))
     if built.failure == .Val(failure) {
-        return jet_cli_native_report(request.file, "emit --asm", failure, request.color)
+        return JetCLIEmitCompiled.Stopped{output: jet_cli_native_report(request.file, verb, failure, request.color)}
     }
     threads: CompilerThreads{cap: result.compiler_threads.cap.copy(), cores: result.compiler_threads.cores, memory_available: jet_cli_memory_available()}
     compiled: ir_x64_compile_module(built.program.move(), threads)
     loop error in compiled.errors {
         jet_driver_ice_record(^census, "-", "ir.x64", "select", error)
     }
-    if census.len() > 0 { return jet_cli_ice_census(request.file, census) }
-    selected: jet_cli_emit_asm_select(compiled, result.package_identity, request.function)
+    if census.len() > 0 { return JetCLIEmitCompiled.Stopped{output: jet_cli_ice_census(request.file, census)} }
+    JetCLIEmitCompiled.Compiled{compiled: compiled, stderr: stderr, declared: declared}
+}
+
+// `jet emit --asm <file.jet> [--symbol S]` after checking the authorized
+// source snapshot: validates machine/authority rules, lowers and optimizes
+// to pre-link x86-64 machine code without linking or running the entry, and
+// emits deterministic source-mapped assembly (or writes it to `out_file`).
+jet_cli_emit_asm_result: fn(request: JetCLIEmitRequest, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot) -> JetDriverVerbOutput {
+    built: jet_cli_emit_compiled(request, "emit --asm", result, ^^inputs, snapshot)
+    if built.move() == {
+        .Stopped(output) -> output
+        .Compiled(compiled, stderr, declared) -> jet_cli_emit_asm_listing(request, result.package_identity, compiled, ^^stderr, declared)
+    }
+}
+
+// The source-mapped pre-link assembly of the entry package's functions, or
+// of the one `--symbol` names, from `compiled`.
+jet_cli_emit_asm_listing: fn(request: JetCLIEmitRequest, package: String, compiled: IRX64Result, stderr_in: ^^String, declared: [JetCLIEmitAsmDeclared]) -> JetDriverVerbOutput {
+    stderr: stderr_in.move()
+    selected: jet_cli_emit_asm_select(compiled, package, request.function)
     ^emitted_functions: [JetCLIEmitAsmFunction]{}
     if request.function == .Val(wanted) {
         if selected.len() > 1 {
@@ -404,7 +432,7 @@ jet_cli_emit_asm_result: fn(request: JetCLIEmitRequest, result: JetDriverCompile
             return jet_cli_emit_asm_ambiguous(request.file, request.source, wanted, candidates, request.color, request.json)
         }
         if selected.len() == 0 {
-            found_declared: jet_cli_emit_asm_declared_matches(declared, result.package_identity, wanted)
+            found_declared: jet_cli_emit_asm_declared_matches(declared, package, wanted)
             if found_declared.len() > 1 {
                 candidates: [loop idx in found_declared { "{declared[idx].key}" }]
                 return jet_cli_emit_asm_ambiguous(request.file, request.source, wanted, candidates, request.color, request.json)

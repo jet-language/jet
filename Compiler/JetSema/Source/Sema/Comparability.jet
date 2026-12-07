@@ -319,8 +319,11 @@ sema_comparability_first_visit: fn(visited: ^[[Bool]], module_index: Int, row: I
 // The structural auto-derive selection for `trait_name`, `Equatable`,
 // `Display` or `Debug` (sema_comparability_auto_blocked).
 sema_comparability_auto_selected: fn(auto: SemaTypeMetadataAutoDerives, trait_name: String) -> Bool {
-    if trait_name == "Display" { return auto.display }
-    if trait_name == "Debug" { return auto.debug }
+    if trait_name == {
+        "Display" -> return auto.display
+        "Debug" -> return auto.debug
+        else -> {}
+    }
     auto.equatable
 }
 
@@ -436,7 +439,7 @@ sema_comparability_native_ordering: fn(type_delta: ^[InternerDelta], tables: AST
             }
             if definition.kind == {
                 .Alias(target) -> {
-                    aliases.push(definition.key)
+                    aliases.push(definition.key.copy())
                     ordered: sema_comparability_native_ordering(^type_delta, tables, own, environment, program, definition.module_identity, target, ^aliases, ^query)
                     ^_: aliases.pop()
                     ordered
@@ -683,10 +686,13 @@ sema_type_equatable: fn(type_delta: ^[InternerDelta], environment: SemaScopeEnvi
         }
         .Apply(name, args) -> {
             leaf: symbol_key_leaf(name)
-            if leaf == "KeyRef" { return true }
-            // An `ID<T>` is a plain index and generation that
-            // never touches `T`, so ids compare whatever `T` is.
-            if leaf == "ID" { return true }
+            if leaf == {
+                "KeyRef" -> return true
+                // An `ID<T>` is a plain index and generation that
+                // never touches `T`, so ids compare whatever `T` is.
+                "ID" -> return true
+                else -> {}
+            }
             if sema_comparability_sealed_crypto_plan(leaf) { return false }
             if !sema_comparability_implements(^type_delta, environment, program, ty, "Equatable") { return false }
             sema_comparability_equatable_arguments(^type_delta, environment, program, ty, args)
@@ -999,7 +1005,7 @@ sema_comparability_nominal_written_order: fn(type_delta: ^[InternerDelta], graph
             if block.compiler_generated || sema_graph_name_is(graph, block.trait_name, "KeyBy") || !owned_trait_implies("KeyBy", sema_graph_name_text(graph, block.trait_name)) {
                 skip
             }
-            return Val(SemaWrittenOrder{trait_name: sema_comparability_order_trait(sema_graph_name_text(graph, block.trait_name)), module_index: row.module_index, row: row, impl_index: None, span: block.span})
+            return Val(SemaWrittenOrder{trait_name: sema_comparability_order_trait(sema_graph_name_text(graph, block.trait_name)), module_index: row.module_index, row: row, impl_index: None, span: block.span.copy()})
         }
     }
     None
@@ -1096,16 +1102,17 @@ sema_comparability_hashable: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         }
         .Apply(name, args) -> {
             leaf: symbol_key_leaf(name)
-            if leaf == "ID" { return sema_type_equatable(^type_delta, environment, program, ty) }
-            if leaf == "Task" || leaf == "Sender" || leaf == "Receiver" || leaf == "SharedGuard" || leaf == "Slots" || leaf == "Set" {
-                return false
+            if leaf == {
+                "ID" -> return sema_type_equatable(^type_delta, environment, program, ty)
+                "Task" | "Sender" | "Receiver" | "SharedGuard" | "Slots" | "Set" -> return false
+                else -> {}
             }
             definition: sema_comparability_definition(^type_delta, tables, own, environment, program, module_identity, name) ?? return false
             if definition.generic_params.len() != args.len() { return false }
             key: "<{type_name(types_syntax(program.registration_graph.interner, type_delta, ty))}>"
             if sema_comparability_answer(query, key) == .Val(answer) { return answer }
             sema_comparability_record(^query, key, false)
-            bindings: [loop (index, param) in definition.generic_params { SemaInferenceBinding{name: param.name, ty: args[index], source: "hashable owner"} }]
+            bindings: [loop (index, param) in definition.generic_params { SemaInferenceBinding{name: param.name.copy(), ty: args[index], source: "hashable owner"} }]
             eligible: sema_comparability_definition_hashable(^type_delta, tables, own, environment, program, definition, ty, bindings, ^query)
             sema_comparability_record(^query, key, eligible)
             eligible

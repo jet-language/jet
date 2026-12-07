@@ -85,11 +85,10 @@ jet_driver_authority_diagnostic: fn(span: Span, detail: String) -> Diagnostic {
 jet_driver_authority_needs_argument: fn(name: String) -> String {
     right: String.from_bytes_lossy(name.bytes()[0..<(textparse.find(name, "(") ?? name.count_bytes())])
     root: sema_effect_root(name)
-    if root == "FFI" {
-        return "`{name}` is the foreign-call effect `{right}` with a library argument; `authority.needs` names a right without an argument, so write `{right}`"
-    }
-    if root == "Mem" {
-        return "`{name}` is a parameterized memory denial and cannot be declared in `authority.needs`"
+    if root == {
+        "FFI" -> return "`{name}` is the foreign-call effect `{right}` with a library argument; `authority.needs` names a right without an argument, so write `{right}`"
+        "Mem" -> return "`{name}` is a parameterized memory denial and cannot be declared in `authority.needs`"
+        else -> {}
     }
     "`{name}` is the right `{right}` with a scope argument; `authority.needs` names a right without an argument, so write `{right}`"
 }
@@ -159,8 +158,12 @@ jet_driver_parse_authority_needs: fn(source: String, tokens: [Token], tables: To
                     else -> {
                         root: sema_effect_root(name)
                         if {
+                            // A deny-only bundle (`Ambient`) is no grant, as its members are not.
+                            effect_vocabulary_bundle_members(name) != None && authority_is_deny_only(name) -> {
+                                diagnostics.push(jet_driver_authority_diagnostic(span, "`{name}` is deny-only and cannot be declared in `authority.needs`"))
+                            }
                             !jet_driver_is_ui_capability(name) && sema_effect_parse_name(root) == None -> {
-                                diagnostics.push(jet_driver_authority_diagnostic(span, "`{name}` isn't a known effect or UI capability"))
+                                diagnostics.push(jet_driver_authority_diagnostic(span, "`{name}` isn't a known effect or UI right"))
                             }
                             name.contains("(") -> {
                                 diagnostics.push(jet_driver_authority_diagnostic(span, jet_driver_authority_needs_argument(name)))
@@ -327,32 +330,35 @@ jet_driver_parse_authority_bound: fn(source: String, tokens: [Token], tables: To
         token: tokens[index]
         if nesting == 0 && token.kind == TOKEN_IDENT && index + 1 < close_index && tokens[index + 1].kind == TOKEN_COLON {
             field: token_decoded(tables, token)
-            if field == "grants" {
-                if grants_seen {
-                    diagnostics.push(jet_driver_authority_diagnostic(span, "`authority.grants` is declared more than once"))
-                }
-                grants_seen = true
-                index = jet_driver_parse_authority_grants(source, tokens, tables, index + 2, close_index, span, ^result.grants, ^diagnostics)
-                skip
-            }
-            if field == "allow" || field == "deny" {
-                if field == "allow" {
-                    if allow_seen {
-                        diagnostics.push(jet_driver_authority_diagnostic(span, "`authority.allow` is declared more than once"))
+            if field == {
+                "grants" -> {
+                    if grants_seen {
+                        diagnostics.push(jet_driver_authority_diagnostic(span, "`authority.grants` is declared more than once"))
                     }
-                    allow_seen = true
-                } else {
-                    if deny_seen {
-                        diagnostics.push(jet_driver_authority_diagnostic(span, "`authority.deny` is declared more than once"))
+                    grants_seen = true
+                    index = jet_driver_parse_authority_grants(source, tokens, tables, index + 2, close_index, span, ^result.grants, ^diagnostics)
+                    skip
+                }
+                "allow" | "deny" -> {
+                    if field == "allow" {
+                        if allow_seen {
+                            diagnostics.push(jet_driver_authority_diagnostic(span, "`authority.allow` is declared more than once"))
+                        }
+                        allow_seen = true
+                    } else {
+                        if deny_seen {
+                            diagnostics.push(jet_driver_authority_diagnostic(span, "`authority.deny` is declared more than once"))
+                        }
+                        deny_seen = true
                     }
-                    deny_seen = true
+                    parsed: jet_driver_parse_authority_effect_list(source, tokens, tables, index + 2, close_index, span, "authority.{field}", ^diagnostics)
+                    if field == "allow" { result.allow = parsed.values.copy() } else {
+                        result.deny = parsed.values.copy()
+                    }
+                    index = parsed.next_index
+                    skip
                 }
-                parsed: jet_driver_parse_authority_effect_list(source, tokens, tables, index + 2, close_index, span, "authority.{field}", ^diagnostics)
-                if field == "allow" { result.allow = parsed.values } else {
-                    result.deny = parsed.values
-                }
-                index = parsed.next_index
-                skip
+                else -> {}
             }
         }
         if token.kind == TOKEN_LBRACE || token.kind == TOKEN_LBRACKET || token.kind == TOKEN_LPAREN {

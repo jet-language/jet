@@ -166,7 +166,7 @@ use jet_foundation.[
     ast_over_stmt_unsafe,
     ast_over_stmt_val,
     ast_over_stmt_while,
-    ast_over_stmt_yield,
+    ast_over_stmt_emit,
     ast_over_lvalue,
     TYPE_ID_UNIT,
     TypeID,
@@ -933,7 +933,7 @@ sema_ownership_state_restore: fn(state: ^SemaOwnershipState, saved: ^^SemaOwners
     state.static_roots = saved.static_roots.move()
     state.changeable_roots = saved.changeable_roots.move()
     state.close_owners = saved.close_owners.move()
-    state.close_receiver_id = saved.close_receiver_id
+    state.close_receiver_id = saved.close_receiver_id.copy()
     state.group_loans = saved.group_loans.move()
     state.defer_reads = saved.defer_reads.move()
     state.exit_moves = saved.exit_moves.move()
@@ -1011,12 +1011,11 @@ sema_ownership_type_is_copy: fn(type_table: Interner, type_delta: ^[InternerDelt
     }
 }
 
-// The one move-equivalence judgment the ownership walk uses: the
-// representation-only rule, then the structural rule for named types
-// (sema_copy_is_copy), so a plain struct moves and copies alike wherever a
-// plain scalar does.
+// The one move-equivalence judgment the ownership walk uses
+// (sema_copy_is_copy): the representation-only rule, then the structural rule
+// for named types, so a plain struct moves and copies alike wherever a plain
+// scalar does.
 sema_ownership_state_type_is_copy: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, state: SemaOwnershipState, ty: TypeID) -> Bool {
-    if sema_ownership_type_is_copy(program.registration_graph.interner, ^type_delta, ty) { return true }
     sema_copy_is_copy(^type_delta, ty, environment, program, state.copy_generics)
 }
 
@@ -1174,14 +1173,16 @@ sema_ownership_diag_read_shared_guard_write: fn(span: Span) -> Diagnostic {
 // `Shared` handle clones by its count, whatever it holds. A
 // nominal, trait, or function part is registry-owned: it leaves the whole
 // answer unresolved (None) for the registry check, never a conservative
-// `false` for a composite that holds it (`Effect?`, `[Row]`).
+// `false` for a composite that holds it (`Effect?`, `[Row]`). That includes
+// a name the plain-data rule reads as Core's (sema_copy_scalar_names_core),
+// which a program may declare as its own type.
 sema_ownership_type_cloneable: fn(type_table: Interner, type_delta: ^[InternerDelta], ty: TypeID) -> Bool? {
-    if sema_ownership_type_is_copy(type_table, ^type_delta, ty) { return Val(true) }
+    if sema_ownership_type_is_copy(type_table, ^type_delta, ty) && !sema_copy_scalar_names_core(type_table, type_delta, ty) { return Val(true) }
     if types_view(type_table, type_delta, ty) == {
         .String | .Shared(_) | .Int -> Val(true)
         .List(inner) | .Option(inner) | .FixedList(inner, _) | .Tagged(_, inner) | .Quantity(inner, _) | .InlineRange(inner, _, _) -> sema_ownership_type_cloneable(type_table, ^type_delta, inner)
         .Map(key, _, value) | .Result(key, value) -> sema_ownership_types_cloneable(type_table, ^type_delta, [TypeID]{key, value})
-        .Tuple(fields) -> sema_ownership_types_cloneable(type_table, ^type_delta, [loop field in fields { field.ty }])
+        .Tuple(fields) -> sema_ownership_types_cloneable(type_table, ^type_delta, [loop field in fields { field.ty.copy() }])
         .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Fn(_, _, _, _, _, _) -> None
         .Float | .Bool | .Char | .IntN(_, _) | .Float32 | .Union(_) | .Case(_, _) | .Measure(_) -> Val(false)
     }
@@ -1917,7 +1918,7 @@ sema_ownership_typed_projection_facts: fn(ast_names: NameTable, tables: ASTTable
             span: slice_view.span
             ^facts: sema_ownership_typed_projection_facts(ast_names, tables, own, base) ?? return None
             bounds: sema_ownership_range_bounds(tables, own, start, end, range)
-            facts.push(SemaOwnershipProjection.Range{start: bounds.start, end: bounds.end, span: span})
+            facts.push(SemaOwnershipProjection.Range{start: bounds.start.copy(), end: bounds.end.copy(), span: span})
             Val(facts)
         }
         .Deref -> {
@@ -2001,7 +2002,7 @@ sema_ownership_place_from_expr_inner: fn(ast_names: NameTable, tables: ASTTables
             if ast_over_expr_kind(tables, own, index) == .Range {
                 place.projections.push("[..]")
                 bounds: sema_ownership_range_bounds(tables, own, index, index, Val(index))
-                place.typed_projections.push(SemaOwnershipProjection.Range{start: bounds.start, end: bounds.end, span: span})
+                place.typed_projections.push(SemaOwnershipProjection.Range{start: bounds.start.copy(), end: bounds.end.copy(), span: span})
                 return Val(place)
             }
             constant: sema_ownership_const_index(tables, own, index)
@@ -2021,7 +2022,7 @@ sema_ownership_place_from_expr_inner: fn(ast_names: NameTable, tables: ASTTables
             ^place: sema_ownership_place_from_expr_inner(ast_names, tables, own, base, scopes) ?? return None
             place.projections.push("[..]")
             bounds: sema_ownership_range_bounds(tables, own, start, end, range)
-            place.typed_projections.push(SemaOwnershipProjection.Range{start: bounds.start, end: bounds.end, span: span})
+            place.typed_projections.push(SemaOwnershipProjection.Range{start: bounds.start.copy(), end: bounds.end.copy(), span: span})
             Val(place)
         }
         .Deref -> {
@@ -2378,13 +2379,19 @@ sema_ownership_record_pattern_views: fn(type_table: Interner, type_delta: ^[Inte
             }
         }
         // A call subject's payloads hold the views the call hands back, on
-        // either rail: each payload is lent from those views' owners.
+        // either rail: each payload is lent from those views' owners. A
+        // write window the call hands back stays one in the payload, so a
+        // record carrying it (a `chunk_by` run) may change through it; the
+        // loan still ends at the payload's last use unless the pattern
+        // itself is a write pattern.
         call_facts: sema_stmt_call_return_views_for_expr(ast_names, tables, check.tables_own, source, check.scopes, check.context)
         if call_facts.len() > 0 {
             loop fact in call_facts {
+                fact_access: if fact.access == AccessConvention.Write { AccessConvention.Write } else { access }
                 loop place in fact.places {
-                    if sema_ownership_record_pattern_view(ast_names, tables, ^check, carrier, span, source, place, access) {
+                    if sema_ownership_record_pattern_view(ast_names, tables, ^check, carrier, span, source, place, fact_access) {
                         recorded = true
+                        check.state.views[check.state.views.len() - 1].lexical = access == AccessConvention.Write
                     }
                 }
             }
@@ -3009,32 +3016,17 @@ sema_ownership_check_list_view_element_aliases: fn(type_table: Interner, type_de
         .Apply(name, _) -> name == "ViewMut"
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
+    if !direct_mutable { return }
     ^previous: [SemaOwnershipPlace]{}
-    ^previous_writes: [Bool]{}
     loop element in elements {
-        ^sources: [SemaOwnershipPlace]{}
-        ^is_write: false
-        if ast_over_expr_kind(tables, check.tables_own, element) == .MethodCall && (sema_check_name_text(ast_names, check.context, ast_over_expr_method_call(tables, check.tables_own, element).method) == "view") {
-            loop place in sema_ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, ast_over_expr_method_call(tables, check.tables_own, element).receiver, check.scopes, check.state) {
-                ^windowed: place
-                windowed.projections.push("[..]")
-                windowed.typed_projections.push(SemaOwnershipProjection.Range{start: None, end: None, span: ast_over_expr_span(tables, check.tables_own, element)})
-                sources.push(windowed)
-            }
-        }
-        if sources.len() == 0 && direct_mutable {
-            sources = sema_ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, element, check.scopes, check.state)
-            is_write = true
-        }
-        loop place in sources {
-            loop index in 0..<previous.len() {
-                if (previous_writes[index] || is_write) && sema_ownership_places_overlap(previous[index], place) {
+        loop place in sema_ownership_places_from_expr_in_state(ast_names, tables, check.tables_own, element, check.scopes, check.state) {
+            loop earlier in previous {
+                if sema_ownership_places_overlap(earlier, place) {
                     check.diagnostics.push(sema_error("E0212", ast_over_expr_span(tables, check.tables_own, element), "list elements create overlapping views of `{sema_ownership_place_name(place)}`", "list elements coexist, so an exclusive mutable view cannot overlap another element's view", "use disjoint ranges, keep only one mutable view, or store owned values"))
                     break
                 }
             }
             previous.push(place)
-            previous_writes.push(is_write)
         }
     }
 }
@@ -3374,7 +3366,7 @@ sema_ownership_move_origin: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     name: named ?? return origin
     if !unmarked || sema_call_reflection_one_pass(program.registration_graph.interner, type_delta, ty) { return origin }
     facts: sema_copy_classify(^type_delta, ty, SemaCopyIntent.Clone, environment, program, generic_params, false)
-    if (facts.complete && !facts.accepted) || facts.materializes_view || facts.dynamic_loan { return origin }
+    if (facts.complete && !facts.accepted) || facts.materializes_view { return origin }
     origin.retained_ty = ty
     origin.retained_name = Val(ast_over_expr_span(tables, own, name))
     origin.retained_edit = facts.accepted
@@ -4566,7 +4558,8 @@ sema_ownership_mark_unmarked_move: fn(type_delta: ^[InternerDelta], tables: ASTT
 // An unmarked owning position (binding, assignment, return, element) moves only
 // a bare name, seen through parentheses and the `Val`/`Ok`/`Err`/tainted
 // constructors. A field or element read there (`m: parts[0]`, `x = row.width`)
-// leaves its owner whole; lowering materializes the copy.
+// leaves its owner whole; a copy of an owned local's field that does more
+// than its move is written `.copy()` (sema_copy_site_require_move_mark).
 sema_ownership_unmarked_moves_name: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> Bool {
     if ast_over_expr_kind(tables, own, expr) == {
         .Ident -> true
@@ -4827,9 +4820,9 @@ sema_ownership_retire_view_mut_source: fn(type_table: Interner, type_delta: [Int
         }
     }
     whole_place: SemaOwnershipPlace{
-        root: root.symbol.name,
-        root_id: root.symbol.id,
-        root_span: root.symbol.span,
+        root: root.symbol.name.copy(),
+        root_id: root.symbol.id.copy(),
+        root_span: root.symbol.span.copy(),
         projections: [String]{},
         typed_projections: [SemaOwnershipProjection]{},
     }
@@ -5258,7 +5251,7 @@ sema_ownership_check_call_arguments_with_accesses: fn(type_delta: ^[InternerDelt
                 write: arg.convention == AccessConvention.Write
                 loop place in places {
                     can_reserve: write && !sema_ownership_place_has_deref(place)
-                    accesses.push(SemaOwnershipCallAccess{place: place, access: arg.convention, span: arg.span, reserved: can_reserve, retained: write || read_held})
+                    accesses.push(SemaOwnershipCallAccess{place: place, access: arg.convention.copy(), span: arg.span.copy(), reserved: can_reserve, retained: write || read_held})
                 }
             }
         }
@@ -5556,7 +5549,7 @@ sema_ownership_attach_gap_holder: fn(ast_names: NameTable, context: SemaCheckCon
         is_take = true
         whole_ident = ast_over_expr_kind(tables, own, place_view.value) == .Ident
         inner_span = ast_over_expr_span(tables, own, place_view.value)
-        outer_span = place_view.span
+        outer_span = place_view.span.copy()
     } else if kind == .MethodCall {
         mc: ast_over_expr_method_call(tables, own, init)
         if sema_check_name_text(ast_names, context, mc.method) != "move" || mc.args.len() != 0 { return }
@@ -5886,7 +5879,7 @@ sema_ownership_forwarded_writer: fn(ast_names: NameTable, tables: ASTTables, che
     if !held { return None }
     loop row in check.state.closure_writes {
         if row.key == binding.key && row.names.len() > 0 {
-            return Val(SemaOwnershipForwardedWriter{lambda: binding.symbol.name, changed: row.names[0].copy()})
+            return Val(SemaOwnershipForwardedWriter{lambda: binding.symbol.name.copy(), changed: row.names[0].copy()})
         }
     }
     None
@@ -6021,11 +6014,11 @@ sema_ownership_note_implicit_take: fn(type_delta: ^[InternerDelta], tables: ASTT
         if !type_identity_equal(types_syntax(program.registration_graph.interner, type_delta, ty), types_syntax(program.registration_graph.interner, type_delta, required)) || sema_ownership_type_mentions_generic(program.registration_graph.interner, type_delta, ty, generic_params) {
             return None
         }
-        if !facts.accepted || !facts.complete || facts.copyable || !facts.cloneable || facts.resource || facts.materializes_view || facts.dynamic_loan {
+        if !facts.accepted || !facts.complete || facts.copyable || !facts.cloneable || facts.resource || facts.materializes_view {
             return None
         }
         state.implicit_take_ok.push(sema_ownership_span_key(span))
-        return Val(binding.key)
+        return Val(binding.key.copy())
     }
     None
 }
@@ -6187,7 +6180,7 @@ sema_ownership_check_receiver_write: fn(type_table: Interner, type_delta: ^[Inte
         return false
     }
     info: binding ?? return false
-    root: sema_receiver_mark_place_root(ast_names, tables, check.tables_own, receiver) ?? info.symbol.name
+    root: sema_receiver_mark_place_root(ast_names, tables, check.tables_own, receiver) ?? info.symbol.name.copy()
     why: "{sema_ownership_signature_line(type_table, ^type_delta, method, Val(AccessConvention.Write), params)} changes the value it's called on"
     diagnostic: if {
         root == "self" -> sema_error("E0205", change_span, "`.{method}()` edits `self`, but this method has read access only", why, "declare the enclosing method with the write mark: `^self`")
@@ -6528,7 +6521,7 @@ sema_ownership_check_call_receiver_with_footprint: fn(type_delta: ^[InternerDelt
         }
         changeable: check.state.changeable_roots.contains(base_places[0].root_id)
         if !has_view && !changeable && !info.mutable && info.access != AccessConvention.Write && !sema_ownership_binding_is_edit_shared_guard(info) && !sema_ownership_writes_through_view_type(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, check.tables_own, receiver, if info.symbol.ty == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }) {
-            root: sema_receiver_mark_place_root(program.registration_graph.interner.names, tables, check.tables_own, receiver) ?? info.symbol.name
+            root: sema_receiver_mark_place_root(program.registration_graph.interner.names, tables, check.tables_own, receiver) ?? info.symbol.name.copy()
             why: "{sema_ownership_signature_line(program.registration_graph.interner, ^type_delta, method, Val(AccessConvention.Write), params)} changes the value it's called on"
             diagnostic: if {
                 pipe_value_is_name(root) -> sema_ownership_diag_pipe_head_write(change_span, why)
@@ -6891,7 +6884,7 @@ sema_ownership_call_view_prefixed: fn(fact: ^^SemaCallReturnViewFact, prefix: ^^
         part: tail.pop() ?? break
         slot.push(part)
     }
-    SemaCallReturnViewFact{slot: slot, access: fact.access, places: fact.places.move(), sources: fact.sources.move(), temporaries: fact.temporaries.move()}
+    SemaCallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.move(), sources: fact.sources.move(), temporaries: fact.temporaries.move()}
 }
 
 // The facts filling output slot `member`, re-rooted at that slot.
@@ -6904,7 +6897,7 @@ sema_ownership_call_view_projected: fn(sources: ^^[SemaCallReturnViewFact], memb
         fact: owned_sources.pop() ?? break
         if fact.slot.len() == 0 || (fact.slot[0] != member && fact.slot[0] != dotted) { skip }
         slot: [loop index in 1..<fact.slot.len() { fact.slot[index].copy() }]
-        projected.push(SemaCallReturnViewFact{slot: slot, access: fact.access, places: fact.places.move(), sources: fact.sources.move(), temporaries: fact.temporaries.move()})
+        projected.push(SemaCallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.move(), sources: fact.sources.move(), temporaries: fact.temporaries.move()})
     }
     projected
 }
@@ -6927,7 +6920,7 @@ sema_ownership_record_call_result_views: fn(type_table: Interner, type_delta: ^[
                 }
             }
             if !seen {
-                loans.push(SemaOwnershipCallAccess{place: sema_ownership_place_snapshot(place), access: fact.access, span: span, reserved: false, retained: true})
+                loans.push(SemaOwnershipCallAccess{place: sema_ownership_place_snapshot(place), access: fact.access.copy(), span: span, reserved: false, retained: true})
             }
         }
     }
@@ -6937,7 +6930,7 @@ sema_ownership_record_call_result_views: fn(type_table: Interner, type_delta: ^[
             accepted = false
             diagnostics.push(sema_ownership_diag_alias(sema_ownership_place_name(loan.place), active == AccessConvention.Write, span))
         }
-        accesses.push(SemaOwnershipCallAccess{place: sema_ownership_place_snapshot(loan.place), access: loan.access, span: span, reserved: false, retained: true})
+        accesses.push(SemaOwnershipCallAccess{place: sema_ownership_place_snapshot(loan.place), access: loan.access.copy(), span: span, reserved: false, retained: true})
     }
     accepted
 }
@@ -7221,7 +7214,7 @@ sema_ownership_collect_lambda_requirement_events: fn(type_delta: ^[InternerDelta
             if sema_ownership_place_exact(events[index].place, event.place) {
                 if event.access == AccessConvention.Write {
                     events[index].access = AccessConvention.Write
-                    events[index].site = event.site
+                    events[index].site = event.site.copy()
                 }
                 events[index].through_call = events[index].through_call || event.through_call
                 events[index].moves_owner = events[index].moves_owner || event.moves_owner
@@ -7804,8 +7797,8 @@ priv sema_ownership_collect_evaluated_one_stmt: fn(type_delta: ^[InternerDelta],
             value: expr_view.expr
             sema_ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^own, program, environment, ^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
         }
-        .Yield -> {
-            yield_view: ast_over_stmt_yield(tables, own, statement)
+        .Emit -> {
+            yield_view: ast_over_stmt_emit(tables, own, statement)
             value: yield_view.value
             sema_ownership_collect_evaluated_expr_accesses(^type_delta, tables, ^own, program, environment, ^state, value, mode, ^bound, nested, scopes, ^events, ^checks)
         }
@@ -8025,7 +8018,7 @@ priv sema_ownership_collect_evaluated_one_stmt: fn(type_delta: ^[InternerDelta],
                 ^root: sema_ownership_place_snapshot(capture.place)
                 root.projections = [String]{}
                 root.typed_projections = [SemaOwnershipProjection]{}
-                ^merged: SemaOwnershipEvaluatedAccess{place: sema_ownership_place_snapshot(root), capture_place: root, capture_ty: sema_ownership_walk_root_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, own, scopes, capture.site), capture_is_view: false, access: AccessConvention.Read, site: capture.site, through_call: false, moves_owner: false}
+                ^merged: SemaOwnershipEvaluatedAccess{place: sema_ownership_place_snapshot(root), capture_place: root, capture_ty: sema_ownership_walk_root_type(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, own, scopes, capture.site), capture_is_view: false, access: AccessConvention.Read, site: capture.site.copy(), through_call: false, moves_owner: false}
                 ^old_events: [SemaOwnershipEvaluatedAccess]{}
                 loop events.len() > 0 {
                     item: events.pop() ?? break
@@ -8036,7 +8029,7 @@ priv sema_ownership_collect_evaluated_one_stmt: fn(type_delta: ^[InternerDelta],
                     if existing.place.root_id == merged.place.root_id {
                         if existing.access == AccessConvention.Write {
                             merged.access = AccessConvention.Write
-                            merged.site = existing.site
+                            merged.site = existing.site.copy()
                         }
                         merged.through_call = merged.through_call || existing.through_call
                         merged.moves_owner = merged.moves_owner || existing.moves_owner
@@ -8371,7 +8364,7 @@ sema_ownership_check_argument_captures: fn(type_delta: ^[InternerDelta], tables:
             diagnostics.push(sema_ownership_diag_alias(sema_ownership_place_name(event.place), active == AccessConvention.Write, sema_ownership_capture_site_span(tables, own, event.site)))
         }
         if event.through_call {
-            accesses.push(SemaOwnershipCallAccess{place: sema_ownership_place_snapshot(event.place), access: event.access, span: ast_over_expr_span(tables, own, event.site), reserved: false, retained: true})
+            accesses.push(SemaOwnershipCallAccess{place: sema_ownership_place_snapshot(event.place), access: event.access.copy(), span: ast_over_expr_span(tables, own, event.site), reserved: false, retained: true})
         } else if event.moves_owner {
             sema_ownership_mark_capture_move(program.registration_graph.interner, ^type_delta, ^state, event.place, event.capture_ty, sema_ownership_capture_site_span(tables, own, event.site))
         }
@@ -9109,7 +9102,7 @@ sema_ownership_fork_rollback: fn(state: ^SemaOwnershipState, fork: SemaOwnership
         state.declarations[undo.row].writes = undo.writes
         state.declarations[undo.row].active = undo.active
         state.declarations[undo.row].linear = undo.linear
-        state.declarations[undo.row].frozen_site = undo.frozen_site
+        state.declarations[undo.row].frozen_site = undo.frozen_site.copy()
     }
     sema_ownership_truncate_declarations(^state, fork.declarations)
     sema_ownership_truncate_references(^state, fork.references)
@@ -9732,8 +9725,8 @@ sema_ownership_check_statement: fn(type_delta: ^[InternerDelta], tables: ASTTabl
             SemaOwnershipFlowResult{complete: valid, falls_through: false}
         }
         .Break | .BreakLabel | .Continue | .ContinueLabel -> SemaOwnershipFlowResult{complete: true, falls_through: false}
-        .Yield -> {
-            yield_view: ast_over_stmt_yield(tables, own, statement)
+        .Emit -> {
+            yield_view: ast_over_stmt_emit(tables, own, statement)
             value: yield_view.value
             valid: sema_ownership_consume_expression(^type_delta, tables, ^own, program, environment, ^state, value, scopes, "`yield`", ^diagnostics)
             SemaOwnershipFlowResult{complete: valid, falls_through: true}
@@ -9848,8 +9841,8 @@ sema_ownership_check_statement: fn(type_delta: ^[InternerDelta], tables: ASTTabl
                 arms_state: sema_ownership_state_snapshot(joined)
                 sema_ownership_join_paths(^joined, before, arms_state, else_state, true)
             }
-            state.moved = joined.moved
-            state.loans = joined.loans
+            state.moved = joined.moved.copy()
+            state.loans = joined.loans.copy()
             sema_ownership_keep_mutations(^state, joined)
             SemaOwnershipFlowResult{complete: valid, falls_through: true}
         }

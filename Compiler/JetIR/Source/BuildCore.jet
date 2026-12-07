@@ -98,7 +98,7 @@ IR_CORE_EXCLUSIONS: [IRCoreExclusion]{
 ir_core_exclusion: fn(reason: String) -> IRCoreExclusion? {
     loop row in IR_CORE_EXCLUSIONS {
         if row.reason == reason {
-            return Val(IRCoreExclusion{reason: row.reason, exported: row.exported})
+            return Val(IRCoreExclusion{reason: row.reason.copy(), exported: row.exported})
         }
     }
     None
@@ -370,7 +370,7 @@ ir_core_library_from: fn(program: ^^IRProgram, entry_module: ModuleID, lowered: 
         if cell.local < 0 || !ir_core_cell_key(cell.key) { skip }
         symbol: ir_core_cell_symbol(cell.key)
         data.push(X64DataExport{data: cell.local, symbol: symbol.copy()})
-        rows.push(IRCoreExport{symbol: symbol, key: cell.key, signature: IR_CORE_DATA})
+        rows.push(IRCoreExport{symbol: symbol, key: cell.key.copy(), signature: IR_CORE_DATA})
     }
     rows.sort_by(fn(left: IRCoreExport, right: IRCoreExport) { left.symbol <=> right.symbol })
     loop at in 1..<rows.len() {
@@ -598,21 +598,22 @@ ir_core_image_order: fn(exports: [U8], start: Int, end: Int, wanted: [U8]) -> In
 // Whether program `p`'s functions build as the Core library's do
 // (ir_build_core_library), so the image's code of a Core function is the
 // code `p` would build for it: with runtime sentries and stop points, and
-// no release, hardened, deep-check, coverage, contract-record, compile-time
-// or build invocation variant. Otherwise `p` binds nothing to the image.
+// no release, hardened, deep-check, coverage, branch-probe, contract-record,
+// compile-time or build invocation variant. Otherwise `p` binds nothing to
+// the image.
 ir_core_image_fits: fn(p: IRProgram) -> Bool {
-    p.sentries && p.stop_points && !p.asm_rails && !p.contract_records && !p.comptime_values && !p.invocation && name_count(p.coverage.keys) <= 1 && !p.checks.release && !p.checks.harden && name_count(p.checks.deep_keys) <= 1
+    p.sentries && p.stop_points && !p.asm_rails && !p.contract_records && !p.comptime_values && !p.invocation && name_count(p.coverage.keys) <= 1 && name_count(p.branches.keys) <= 1 && !p.checks.release && !p.checks.harden && name_count(p.checks.deep_keys) <= 1
 }
 
 // The image symbol a direct call of function row `row` at `type_args`,
 // passing `slots`, calls instead of building the function, else "": under
-// IRChecks.core, a non-generic call of a function with the library's stock
-// bounds checks (ir_bounds_mode) that the image exports (its key on the row
-// of its ir_core_symbol) at the IR signature the call passes and returns
-// (ir_core_call_signature). A function marked `#Inline(Always)` is never
-// bound: the program builds it, so its optimizer can keep the mark's promise.
+// IRChecks.core, a non-generic call of a function that the image exports
+// (its key on the row of its ir_core_symbol) at the IR signature the call
+// passes and returns (ir_core_call_signature). A function marked
+// `#Inline(Always)` is never bound: the program builds it, so its optimizer
+// can keep the mark's promise.
 ir_core_bound: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, row: Int, type_args: [TypeID], slots: [Int], span: Span) -> String {
-    if p.checks.core == None || type_args.len() > 0 || p.functions[row].is_inline_always || ir_bounds_mode(p, p.functions[row]) != .Fatal {
+    if p.checks.core == None || type_args.len() > 0 || p.functions[row].is_inline_always {
         return ""
     }
     if p.checks.core == .Val(image) {
@@ -688,7 +689,7 @@ ir_core_cells_bind: fn(m: ^IRModule, image: IRCoreImage) {
 #Test("a Core module's package is its name after the Core prefix, up to the first dot or underscore") {
     assert_eq(ir_core_package("core.db"), "db")
     assert_eq(ir_core_package("core.encoding.base64"), "encoding")
-    assert_eq(ir_core_package("__core_net_ssl_tls"), "net")
+    assert_eq(ir_core_package("__core_net_tls_engine"), "net")
     assert_eq(ir_core_package("app"), "app")
     assert_eq(ir_core_package("core"), "core")
 }

@@ -6,7 +6,7 @@
 // belong to InspectB.jet. A plane, scope, or action whose Jet port has not
 // landed is refused with E2104, never guessed.
 use {
-    jet_foundation.[JET_BUILD_DEFAULT_PROFILE, NameTable, ParseResult, ast_name_text, interner, name_empty]
+    jet_foundation.[JET_BUILD_DEFAULT_PROFILE, NameTable, ParseResult, ast_name_text, build_stock_profile, interner, name_empty]
     cli_files: core.files
     cli_time: core.time
     jet_driver.[
@@ -15,6 +15,7 @@ use {
         JetDriverCompileMode,
         JetDriverCompileResult,
         JetDriverBuildQueryScope,
+        JetDriverExpandFile,
         JetDriverVerbOutput,
         JET_DRIVER_EXIT_OK,
         JET_DRIVER_EXIT_USER_ERROR,
@@ -159,19 +160,20 @@ jet_cli_inspect_parse: fn(argv: [String]) -> JetCLIInspectParse {
             index += 2
             skip
         }
-        if argument == "--replay" {
-            if index + 1 >= argv.len() || argv[index + 1].starts_with("-") {
-                return JetCLIInspectParse.Failed{message: "`--replay` needs a replay artifact path"}
+        if argument == {
+            "--replay" -> {
+                if index + 1 >= argv.len() || argv[index + 1].starts_with("-") {
+                    return JetCLIInspectParse.Failed{message: "`--replay` needs a replay artifact path"}
+                }
+                value: argv[index + 1]
+                replay = Val(value.copy())
+                options.push("--replay")
+                options.push(value.copy())
+                index += 2
+                skip
             }
-            value: argv[index + 1]
-            replay = Val(value.copy())
-            options.push("--replay")
-            options.push(value.copy())
-            index += 2
-            skip
-        }
-        if argument == "--" {
-            return JetCLIInspectParse.Failed{message: "inspect planes do not accept a `--` command tail"}
+            "--" -> return JetCLIInspectParse.Failed{message: "inspect planes do not accept a `--` command tail"}
+            else -> {}
         }
         if argument.starts_with("-") {
             options.push(argument.copy())
@@ -202,8 +204,10 @@ jet_cli_inspect_parse: fn(argv: [String]) -> JetCLIInspectParse {
     JetCLIInspectParse.Parsed{request: JetCLIInspectRequest{plane: plane.copy(), scope: scope, options: options}}
 }
 
-// `"inspect"`: parse the plane request, then run its projection.
+// `"inspect"`: parse the plane request, then run its projection. The code
+// plane reads retained artifacts by its own scopes (InspectCode.jet).
 jet_cli_inspect_plane: fn(argv: [String], color: Bool, json: Bool, threads: Int?) -[FS, Env, Time, IO]> JetCLIPlan {
+    if argv.len() > 1 && argv[1] == "code" { return jet_cli_inspect_code(argv, color, json) }
     if jet_cli_inspect_parse(argv) == {
         .Failed(message) -> jet_cli_fail("E2104", message, jet_cli_why("E2104"), "run `jet inspect <types|rights|claims|shapes|decisions|structure|build|gates|memory|choices|exports> [TARGET] [--live PID | --replay ARTIFACT]`, `jet inspect live --attach PID`, `jet inspect target [machine]` or `jet inspect events --schema`", color, JET_DRIVER_EXIT_USAGE)
         .Parsed(request) -> jet_cli_inspect_run(request, color, json, threads)
@@ -217,16 +221,19 @@ jet_cli_inspect_plane: fn(argv: [String], color: Bool, json: Bool, threads: Int?
 // reads the entry `inspect_entry_path` resolves.
 jet_cli_inspect_run: fn(request: JetCLIInspectRequest, color: Bool, json: Bool, threads: Int?) -[FS, Env, Time, IO]> JetCLIPlan {
     plane: request.plane
-    if plane == "target" { return jet_cli_inspect_target(request, color: color, json: json) }
-    if plane == "events" { return jet_cli_inspect_events(request, color: color) }
-    if plane == "live" {
-        if request.scope == .Live(pid) {
-            if request.options.contains("--once") {
-                return jet_cli_inspect_live(plane, pid, color, json)
+    if plane == {
+        "target" -> return jet_cli_inspect_target(request, color: color, json: json)
+        "events" -> return jet_cli_inspect_events(request, color: color)
+        "live" -> {
+            if request.scope == .Live(pid) {
+                if request.options.contains("--once") {
+                    return jet_cli_inspect_live(plane, pid, color, json)
+                }
+                return jet_cli_inspect_live_watch(pid, color, json)
             }
-            return jet_cli_inspect_live_watch(pid, color, json)
+            return jet_cli_fail("E2104", "`jet inspect live` needs `--attach PID`, the running program to watch", jet_cli_why("E2104"), "run the program with `jet run --observe`, then `jet inspect live --attach PID`", color, JET_DRIVER_EXIT_USAGE)
         }
-        return jet_cli_fail("E2104", "`jet inspect live` needs `--attach PID`, the running program to watch", jet_cli_why("E2104"), "run the program with `jet run --observe`, then `jet inspect live --attach PID`", color, JET_DRIVER_EXIT_USAGE)
+        else -> {}
     }
     if request.scope == .Live(pid) { return jet_cli_inspect_live(plane, pid, color, json) }
     if request.scope == .Replay(artifact) {
@@ -235,15 +242,16 @@ jet_cli_inspect_run: fn(request: JetCLIInspectRequest, color: Bool, json: Bool, 
             .File(path, notice) -> return JetCLIPlan.Inspect{job: JetCLIInspectJob{action: "replay", file: path, subject: Val(artifact.copy()), json: json, color: color, threads: threads.copy(), notice: notice, project: true}}
         }
     }
-    if plane == "decisions" || plane == "memory" || plane == "choices" {
-        return jet_cli_inspect_decisions(request, color, json, threads)
-    }
-    if plane == "build" {
-        loop option in request.options {
-            if option == "--coverage" {
-                return jet_cli_inspect_coverage(json)
+    if plane == {
+        "decisions" | "memory" | "choices" -> return jet_cli_inspect_decisions(request, color, json, threads)
+        "build" -> {
+            loop option in request.options {
+                if option == "--coverage" {
+                    return jet_cli_inspect_coverage(json)
+                }
             }
         }
+        else -> {}
     }
     // The Core catalog is the toolchain's, so it needs no target or project.
     if plane == "structure" && request.options.contains("--core") {
@@ -312,10 +320,7 @@ jet_cli_inspect_decisions: fn(request: JetCLIInspectRequest, color: Bool, json: 
     }
     if release { chosen = "release" }
     profile: if chosen == "" { "debug" } else { chosen.copy() }
-    if profile == {
-        "release" | "hardened" | "debug" | "ci" -> {}
-        else -> return jet_cli_not_ported("inspect {plane} --profile {profile}", color)
-    }
+    if !build_stock_profile(profile) { return jet_cli_not_ported("inspect {plane} --profile {profile}", color) }
     // The memory report's frame sizes are the x86-64 selection's, the one
     // backend `jet build` has: a declared machine has none to report.
     machine: jet_cli_check_target_machine(request.options)
@@ -553,7 +558,7 @@ jet_cli_inspect_entry: fn(scope: JetCLIInspectScope, plane: String, color: Bool)
     ^notices: [String]{}
     found_entry: jet_cli_find_project_entry(root, "inspect {plane}", color, ^notices)
     if found_entry == {
-        .Entry(entry) -> return JetCLIInspectEntry.File{path: entry.path, notice: notices.join("")}
+        .Entry(entry) -> return JetCLIInspectEntry.File{path: entry.path.copy(), notice: notices.join("")}
         .Refused(plan) -> return JetCLIInspectEntry.Refused{plan: jet_cli_with_notices(notices, plan)}
         .Absent -> {}
     }
@@ -618,7 +623,7 @@ jet_cli_coverage_facts: fn() -> JetCLICoverageFacts {
         }
     }
     ^planes: [String]{}
-    loop fact in facts { planes.push(fact.plane) }
+    loop fact in facts { planes.push(fact.plane.copy()) }
     planes.sort()
     ordered: [loop plane in planes { facts[slots.get(plane) ?? 0].copy() }]
     JetCLICoverageFacts.Facts{facts: ordered}
@@ -785,9 +790,9 @@ jet_cli_inspect_compiler: fn(args: [String], _color: Bool) -[FS, Env, Exec, IO, 
     // payload.
     name: if operation == "source-map" { "source_map" } else { operation.copy() }
     ^value: JetCLIStatusValue.Null
-    if {
-        operation == "lex" -> value = jet_cli_compiler_lexed(file, source)
-        operation == "parse" -> { value = jet_cli_compiler_syntax_tree(file, source) }
+    if operation == {
+        "lex" -> value = jet_cli_compiler_lexed(file, source)
+        "parse" -> { value = jet_cli_compiler_syntax_tree(file, source) }
         else -> { value = jet_cli_compiler_source_map(source) }
     }
     payload: jet_cli_status_object(
@@ -996,7 +1001,7 @@ jet_cli_compiler_lexed: fn(file: String, source: String) -> JetCLIStatusValue {
     bytes: source.bytes()
     carrier: jet_driver_inline_package(source)
     lexed: lex(jet_driver_mask_inline_package(source, carrier).bytes())
-    ^diagnostics: lexed.diagnostics
+    ^diagnostics: lexed.diagnostics.copy()
     if carrier.error == .Val(error) { diagnostics = [Diagnostic]{error} }
     positions: jet_cli_compiler_positions(bytes)
     ^tokens: [JetCLIStatusValue]{}
@@ -1192,7 +1197,7 @@ jet_cli_compiler_syntax_tree: fn(file: String, source: String) -> JetCLIStatusVa
     masked: jet_driver_mask_inline_package(source, carrier).bytes()
     lexed: lex(masked)
     ^items: [JetCLIStatusValue]{}
-    ^diagnostics: lexed.diagnostics
+    ^diagnostics: lexed.diagnostics.copy()
     if carrier.error == .Val(error) { diagnostics = [Diagnostic]{error} }
     if diagnostics.len() == 0 {
         parsed: parse_source(masked)
@@ -1201,7 +1206,7 @@ jet_cli_compiler_syntax_tree: fn(file: String, source: String) -> JetCLIStatusVa
             if diagnostic.severity == DIAGNOSTIC_ERROR { errors.push(diagnostic) }
         }
         if errors.len() > 0 { diagnostics = errors } else {
-            diagnostics = parsed.diagnostics
+            diagnostics = parsed.diagnostics.copy()
             loop item in parsed.program.items { items.push(jet_cli_compiler_item(parsed.names, item)) }
         }
     }
@@ -1540,8 +1545,11 @@ jet_cli_replay_parent_problem: fn(path: String) -[FS]> String? {
     absolute: parent.starts_with("/")
     ^current: if absolute { "" } else { "." }
     loop part in parent.split("/").to_list() {
-        if part == "" || part == "." { skip }
-        if part == ".." { return Val("replay artifact parent contains an unsafe component") }
+        if part == {
+            "" | "." -> skip
+            ".." -> return Val("replay artifact parent contains an unsafe component")
+            else -> {}
+        }
         current = "{current}/{part}"
         stat: cli_files.stat(current) !! return Val("could not inspect replay artifact parent `{current}`: {err:Debug}")
         if stat.is_symlink { return Val("replay artifact parent is a symlink: {current}") }
@@ -1670,6 +1678,7 @@ jet_cli_inspect_run_job: fn(job: JetCLIInspectJob, finish: Bool{true}) -> JetDri
     if job.action == "choices" { return jet_cli_inspect_choices_host(job, source)! }
     if job.action == "facts" { return jet_cli_inspect_facts_host(job, source)! }
     if job.action == "footprint" { return jet_cli_inspect_footprint_host(job, source)! }
+    if job.action == "dev-preview" { return jet_cli_dev_preview_host(job, source)! }
     if job.action == "explain-cost" {
         return jet_cli_explain_cost(job.file, source, job.color, job.json, job.threads)!
     }
@@ -1693,7 +1702,7 @@ jet_cli_inspect_run_job: fn(job: JetCLIInspectJob, finish: Bool{true}) -> JetDri
                 errors.len() > 0 && job.action == "explain-effects" && !job.json && result.doc_modules.len() > 0 -> {
                     failed: jet_cli_inspect_check_failed(job, source, errors)
                     report: jet_cli_explain_effects_report(result, job)
-                    output = JetDriverVerbOutput{stdout: report.stdout, stderr: failed.stderr, exit_code: failed.exit_code}
+                    output = JetDriverVerbOutput{stdout: report.stdout.copy(), stderr: failed.stderr.copy(), exit_code: failed.exit_code}
                 }
                 errors.len() > 0 -> output = jet_cli_inspect_check_failed(job, source, errors)
                 result.internal_problem != None -> {
@@ -1820,7 +1829,7 @@ jet_cli_inspect_impact_report: fn(job: JetCLIInspectJob, result: JetDriverCompil
     loop definition in index.definitions {
         named: if module_cut == 0 { definition.def.name == symbol } else { semindex_identity_path(definition.def.identity) == symbol }
         if named {
-            definition_module = Val(definition.def.module_path)
+            definition_module = Val(definition.def.module_path.copy())
             break
         }
     }
@@ -1832,7 +1841,7 @@ jet_cli_inspect_impact_report: fn(job: JetCLIInspectJob, result: JetDriverCompil
     ^call_sites: [JetCLIImpactEdge]{}
     loop call in index.calls {
         if call.callee == leaf {
-            call_sites.push(JetCLIImpactEdge{depth: 1, caller: call.caller, callee: call.callee, module_path: call.module_path, span: call.span})
+            call_sites.push(JetCLIImpactEdge{depth: 1, caller: call.caller.copy(), callee: call.callee.copy(), module_path: call.module_path.copy(), span: call.span.copy()})
         }
     }
     ^upstream: [JetCLIImpactEdge]{}
@@ -1984,7 +1993,7 @@ jet_cli_inspect_expand_lens_facts: fn(selection: String, index: SemIndex, result
 // folder as its companion (jet_cli_expand_companion_path), the text it
 // prints. A companion it cannot write is a note on stderr, not a failed
 // expand.
-jet_cli_inspect_expand_companions: fn(file: String, files: [JetCLIExpandSourceFile]) -> String {
+jet_cli_inspect_expand_companions: fn(file: String, files: [JetDriverExpandFile]) -> String {
     root: cli_files.dirname(file)
     ^notes: ""
     loop expanded in files {

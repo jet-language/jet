@@ -1,0 +1,51 @@
+# `grade: generated` steers its generated cases by the branch arms the package's own functions reach, and keeps each input that reaches a new arm under the fuzz corpus directory (`testdata/fuzz/<test>/` unless `corpus` names another root). Every later run, graded or not, replays a test's stored inputs before it generates any case, reports them as a row, and fails on a stored input that fails, naming its file. A corpus input that is not a `jet test fuzz v1` file fails the run instead of being passed over.
+fixture: FuzzCorpusReplaysAsRows.fixture
+env: NO_COLOR=1
+
+step guided: jet test --grade generated --iterations 2000 --seed 5 classify.jet
+exit: 0 # the classifier is total
+stdout: ~ "classify_is_total: pass" # the property is one claim
+stdout: ~ "fuzz classify_is_total: kept " # the run reports what it kept
+stdout: ~ "reaching new branches in testdata/fuzz/classify_is_total/" # the inputs that reached new arms, in the test's corpus directory
+entries: testdata/fuzz/classify_is_total >= 2
+
+step replayed: jet test classify.jet
+exit: 0 # a plain run replays the kept inputs, which still pass
+stdout: ~ "classify_is_total: pass" # beside its own generated cases
+stdout: ~ "fuzz classify_is_total: replayed " # the stored inputs are a report row
+stdout: ~ " from testdata/fuzz/classify_is_total/" # naming where they come from
+
+copy: regression.input testdata/fuzz/text_is_never_jet/regression
+
+step stored_failure: jet test stored.jet
+env: JET_PROP_SEED=1
+exit: nonzero # the stored input fails the property
+stdout: ~ "text_is_never_jet: FAIL" # the property is the failing claim
+stderr: ~ "property failed on the stored input testdata/fuzz/text_is_never_jet/regression" # the report names the stored input's file
+stdout: ~ "fuzz text_is_never_jet: replayed 1 stored input from testdata/fuzz/text_is_never_jet/" # and the replay row
+
+step small_budget: jet test stored.jet
+env: JET_PROP_SEED=1
+env: JET_FUZZ_ITERATIONS=200
+exit: nonzero # a stored input runs outside the case budget
+stderr: ~ "property failed on the stored input" # so a small budget still replays it
+
+remove: testdata/fuzz/text_is_never_jet
+copy: regression.input seeds/text_is_never_jet/regression
+
+step corpus_setting: jet test --corpus seeds stored.jet
+env: JET_PROP_SEED=1
+exit: nonzero # `corpus` names the root the run replays from
+stderr: ~ "property failed on the stored input seeds/text_is_never_jet/regression" # its inputs, under the named root
+
+step default_root_now_empty: jet test stored.jet
+env: JET_PROP_SEED=1
+exit: 0 # without `corpus` the default root has no input for the test
+stdout: ~ "text_is_never_jet: pass" # so only generated cases run
+
+copy: malformed.input testdata/fuzz/classify_is_total/malformed
+
+step malformed: jet test classify.jet
+exit: nonzero # a malformed corpus input fails the run before any test runs
+stderr: ~ "the fuzz corpus input `testdata/fuzz/classify_is_total/malformed` is not a `jet test fuzz v1` file of one choice sequence" # names the file
+stderr: ~ "or remove the named corpus input" # and the fix

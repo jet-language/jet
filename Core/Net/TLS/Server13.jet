@@ -1,0 +1,795 @@
+// Private Core source part: the TLS 1.3 server handshake.
+//
+// Written for Jet from the specifications:
+// - TLS 1.3: RFC 8446 section 2 (the full handshake), section 4.1.1
+//   (cryptographic negotiation: the suite, the group and the signature
+//   scheme), section 4.1.2 (ClientHello, and what a second ClientHello may
+//   change), section 4.1.3 (ServerHello), section 4.1.4
+//   (HelloRetryRequest), section 4.2.1 (supported_versions), section 4.2.3
+//   (signature_algorithms), section 4.2.7 (supported_groups), section 4.2.8
+//   (key_share: one share per offered group, in the groups' order),
+//   section 4.3.1 (EncryptedExtensions), section 4.4.1 (the transcript
+//   hash), section 4.4.2 (Certificate), section 4.4.3 (CertificateVerify),
+//   section 4.4.4 (Finished), section 4.6.3 (KeyUpdate), section 7.1 to 7.3
+//   (the key schedule and traffic keys), section 9.2 (the extensions a
+//   ClientHello must carry), appendix A.2 (the server state machine) and
+//   appendix D.4 (the compatibility change_cipher_spec).
+// - Server Name Indication: RFC 6066 section 3 (the empty server_name a
+//   server that heard the name returns).
+// - ALPN: RFC 7301 section 3.1 and 3.2 (the server's choice, and
+//   no_application_protocol).
+// - Test vector: RFC 8448 section 3 (the ClientHello of a simple 1-RTT
+//   handshake and the client's X25519 key).
+//
+// The machine answers one whole handshake message at a time and writes
+// through the record layer: START → RECVD_CH → NEGOTIATED → WAIT_FINISHED →
+// CONNECTED, with one HelloRetryRequest when the client offered our group
+// without a share for it. It signs with the configured certificate, asks
+// for no client certificate, issues no tickets and accepts no PSK or early
+// data. The handshake secrets are wiped once the server's Finished is out;
+// the application traffic secrets stay for KeyUpdate.
+use {
+    core
+    __core_crypto_bignum.[RNG]
+    bn: __core_crypto_bignum
+    hashes: __core_crypto_md
+    pkparse: __core_crypto_pkparse
+    x509: __core_crypto_x509
+    x509crt: __core_crypto_x509crt
+    wire: __core_net_tls_wire
+    sched: __core_net_tls_schedule
+    prim: __core_net_tls_primitives
+    record: __core_net_tls_record
+    msg: __core_net_tls_messages
+}
+
+/// Where the server is in the handshake (RFC 8446 appendix A.2).
+Server13State: enum {
+    // START: no ClientHello yet.
+    WaitHello,
+    // A HelloRetryRequest went out; the second ClientHello is due.
+    WaitRetryHello,
+    // The server's flight went out; the client's Finished is due.
+    WaitFinished,
+    // CONNECTED: application data and KeyUpdate.
+    Connected,
+}
+
+/// One server handshake.
+Server13: struct {
+    config: msg.Config,
+    state: Server13State,
+    transcript: sched.Transcript,
+    // Chosen from the first ClientHello and held through a retry.
+    suite: Int,
+    group: Int,
+    // The client's legacy_session_id, echoed; a non-empty one asks for
+    // the compatibility change_cipher_spec, sent once.
+    session_id: [U8],
+    ccs_sent: Bool,
+    // The SNI host name heard ("" without one) and the ALPN protocol
+    // chosen ("" without one).
+    server_name: String,
+    alpn: String,
+    // The verify_data the client's Finished must carry.
+    client_finished: [U8],
+    // The application traffic secrets KeyUpdate advances.
+    client_ap: [U8],
+    server_ap: [U8],
+}
+
+/// A server that waits for a ClientHello; it keeps `config`.
+server13_new: fn(config: ^^msg.Config) -> Server13 {
+    Server13{
+        config: config,
+        state: Server13State.WaitHello,
+        transcript: sched.transcript_new(),
+        suite: 0,
+        group: 0,
+        session_id: [U8]{},
+        ccs_sent: false,
+        server_name: "",
+        alpn: "",
+        client_finished: [U8]{},
+        client_ap: [U8]{},
+        server_ap: [U8]{},
+    }
+}
+
+/// Takes one whole handshake message from the client (header included)
+/// and queues the answer on `rl`. A first ClientHello that settles on
+/// TLS 1.2 is handed over untouched: nothing is queued, and the TLS 1.2
+/// server answers it.
+server13_message: fn<R: RNG>(s: ^Server13, rl: ^record.RecordLayer, message: [U8], rng: ^R) -> msg.Handover? wire.TLSFailure! {
+    kind: msg.message_type(message)
+    if s.state == {
+        .WaitHello -> {
+            if kind != wire.HS_CLIENT_HELLO { return Err(unexpected(kind, "before the ClientHello")) }
+            handover: first_hello(^s, ^rl, message, ^rng)!
+            if handover != None { return Ok(handover) }
+        }
+        .WaitRetryHello -> {
+            if kind != wire.HS_CLIENT_HELLO { return Err(unexpected(kind, "after the HelloRetryRequest")) }
+            second_hello(^s, ^rl, message, ^rng)!
+        }
+        .WaitFinished -> {
+            if kind != wire.HS_FINISHED { return Err(unexpected(kind, "before the client's Finished")) }
+            take_client_finished(^s, ^rl, message)!
+        }
+        .Connected -> {
+            if kind != wire.HS_KEY_UPDATE { return Err(unexpected(kind, "after the handshake")) }
+            take_key_update(^s, ^rl, message)!
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the client's Finished verified.
+server13_done: fn(s: Server13) -> Bool {
+    if s.state == {
+        .Connected -> true
+        .WaitHello | .WaitRetryHello | .WaitFinished -> false
+    }
+}
+
+/// What the handshake settled. The server asks for no client
+/// certificate, so the peer chain is empty.
+server13_negotiated: fn(s: Server13) -> msg.Negotiated {
+    msg.Negotiated{version: wire.VERSION_TLS13, suite: s.suite, alpn: s.alpn.copy(), server_name: s.server_name.copy(), peer_chain: [[U8]]{}}
+}
+
+// ---- ClientHello ------------------------------------------------------------
+
+priv unexpected: fn(kind: Int, when: String) -> wire.TLSFailure {
+    wire.failure(wire.ALERT_UNEXPECTED_MESSAGE, "unexpected handshake message of type {kind} {when}")
+}
+
+// The checks every ClientHello passes: TLS 1.3 offered, null compression
+// alone, the extensions a certificate handshake needs (section 9.2), and
+// at most one share per offered group (section 4.2.8).
+priv check_hello: fn(config: msg.Config, hello: msg.ClientHello) wire.TLSFailure! {
+    if !config.versions.contains(wire.VERSION_TLS13) || !hello.versions.contains(wire.VERSION_TLS13) {
+        return Err(wire.failure(wire.ALERT_PROTOCOL_VERSION, "the client does not offer TLS 1.3"))
+    }
+    if hello.compression != [U8]{U8{0}} {
+        return Err(wire.failure(wire.ALERT_ILLEGAL_PARAMETER, "the ClientHello offers compression"))
+    }
+    if !hello.extensions.contains(wire.EXT_SUPPORTED_GROUPS) {
+        return Err(wire.failure(wire.ALERT_MISSING_EXTENSION, "the ClientHello has no supported_groups"))
+    }
+    if !hello.extensions.contains(wire.EXT_KEY_SHARE) {
+        return Err(wire.failure(wire.ALERT_MISSING_EXTENSION, "the ClientHello has no key_share"))
+    }
+    if !hello.extensions.contains(wire.EXT_SIGNATURE_ALGORITHMS) {
+        return Err(wire.failure(wire.ALERT_MISSING_EXTENSION, "the ClientHello has no signature_algorithms"))
+    }
+    loop i in 0..<hello.shares.len() {
+        group: hello.shares[i].group
+        if !hello.groups.contains(group) {
+            return Err(wire.failure(wire.ALERT_ILLEGAL_PARAMETER, "the ClientHello shares a key for group {group} it does not offer"))
+        }
+        loop j in 0..<i {
+            if hello.shares[j].group == group {
+                return Err(wire.failure(wire.ALERT_ILLEGAL_PARAMETER, "the ClientHello shares two keys for group {group}"))
+            }
+        }
+    }
+}
+
+// The first of our suites the client offers.
+priv pick_suite: fn(ours: [Int], offered: [Int]) -> Int? {
+    loop suite in ours {
+        if prim.suite_known(suite) && offered.contains(suite) { return Val(suite) }
+    }
+    None
+}
+
+// The SNI host name, "" when the client sent none.
+priv heard_name: fn(hello: msg.ClientHello) -> String wire.TLSFailure! {
+    if hello.server_name.len() == 0 { return Ok("") }
+    name: String.from_bytes(hello.server_name) !! return Err(wire.failure(wire.ALERT_ILLEGAL_PARAMETER, "the server_name is not text"))
+    Ok(name)
+}
+
+// The first of our protocols the client offers; "" when either side
+// lists none (RFC 7301 section 3.2).
+priv pick_alpn: fn(ours: [String], offered: [[U8]]) -> String wire.TLSFailure! {
+    if ours.len() == 0 || offered.len() == 0 { return Ok("") }
+    loop name in ours {
+        if offered.contains(name.bytes()) { return Ok(name.copy()) }
+    }
+    Err(wire.failure(wire.ALERT_NO_APPLICATION_PROTOCOL, "the client offers none of our application protocols"))
+}
+
+// The scheme of our CertificateVerify: the first the client lists that
+// we accept and our key can make.
+priv pick_signature: fn(config: msg.Config, offered: [Int]) -> Int wire.TLSFailure! {
+    if config.identity == {
+        .Val(identity) -> {
+            scheme: prim.pick_scheme(offered, config.schemes, identity.key) ?? return Err(wire.failure(wire.ALERT_HANDSHAKE_FAILURE, "the client accepts no signature scheme our key can make"))
+            Ok(scheme)
+        }
+        None -> Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "the server has no certificate"))
+    }
+}
+
+// Whether a ClientHello offers TLS 1.2: in supported_versions when it
+// sends one, else by legacy_version (RFC 8446 section 4.2.1).
+priv offers_tls12: fn(hello: msg.ClientHello) -> Bool {
+    if hello.extensions.contains(wire.EXT_SUPPORTED_VERSIONS) { return hello.versions.contains(wire.VERSION_TLS12) }
+    hello.legacy_version >= wire.VERSION_TLS12
+}
+
+// The first ClientHello: answered in TLS 1.3 when both ends offer it,
+// handed over when both offer TLS 1.2 instead.
+priv first_hello: fn<R: RNG>(s: ^Server13, rl: ^record.RecordLayer, message: [U8], rng: ^R) -> msg.Handover? wire.TLSFailure! {
+    hello: msg.decode_client_hello(message)!
+    both13: s.config.versions.contains(wire.VERSION_TLS13) && hello.versions.contains(wire.VERSION_TLS13)
+    if !both13 && s.config.versions.contains(wire.VERSION_TLS12) && offers_tls12(hello) {
+        return Ok(Val(msg.Handover{client_hello: message.copy(), server_hello: [U8]{}}))
+    }
+    check_hello(s.config, hello)!
+    s.suite = pick_suite(s.config.suites, hello.suites) ?? return Err(wire.failure(wire.ALERT_HANDSHAKE_FAILURE, "the client offers none of our cipher suites"))
+    _: pick_signature(s.config, hello.schemes)!
+    s.server_name = heard_name(hello)!
+    s.alpn = pick_alpn(s.config.alpn, hello.alpn)!
+    s.session_id = hello.session_id.copy()
+    sched.transcript_add(^s.transcript, message)
+    sched.transcript_select(^s.transcript, prim.suite_md(s.suite))
+    // The first of our groups the client sent a share for; else the first
+    // of ours it offers, asked for with a HelloRetryRequest.
+    ^chosen: -1
+    loop group in s.config.groups {
+        if chosen < 0 && prim.group_known(group) {
+            loop i in 0..<hello.shares.len() {
+                if hello.shares[i].group == group { chosen = i }
+            }
+        }
+    }
+    if chosen >= 0 {
+        s.group = hello.shares[chosen].group
+        answer(^s, ^rl, hello, hello.shares[chosen].key, ^rng)!
+    } else {
+        loop group in s.config.groups {
+            if s.group == 0 && prim.group_known(group) && hello.groups.contains(group) { s.group = group }
+        }
+        if s.group == 0 { return Err(wire.failure(wire.ALERT_HANDSHAKE_FAILURE, "the client offers none of our groups")) }
+        retry(^s, ^rl)!
+    }
+    Ok(None)
+}
+
+// The second ClientHello: the first one again with one share, for the
+// group the HelloRetryRequest named (section 4.1.2, 4.2.8).
+priv second_hello: fn<R: RNG>(s: ^Server13, rl: ^record.RecordLayer, message: [U8], rng: ^R) wire.TLSFailure! {
+    hello: msg.decode_client_hello(message)!
+    check_hello(s.config, hello)!
+    if hello.session_id != s.session_id {
+        return Err(wire.failure(wire.ALERT_ILLEGAL_PARAMETER, "the second ClientHello changed legacy_session_id"))
+    }
+    if !hello.suites.contains(s.suite) {
+        return Err(wire.failure(wire.ALERT_ILLEGAL_PARAMETER, "the second ClientHello dropped the cipher suite the HelloRetryRequest named"))
+    }
+    if hello.shares.len() != 1 || hello.shares[0].group != s.group {
+        return Err(wire.failure(wire.ALERT_ILLEGAL_PARAMETER, "the second ClientHello does not share one key for group {s.group}"))
+    }
+    s.server_name = heard_name(hello)!
+    s.alpn = pick_alpn(s.config.alpn, hello.alpn)!
+    sched.transcript_add(^s.transcript, message)
+    answer(^s, ^rl, hello, hello.shares[0].key, ^rng)!
+}
+
+// ---- the server's flights ---------------------------------------------------
+
+// The compatibility change_cipher_spec after our first handshake message,
+// when the client sent a legacy_session_id (appendix D.4).
+priv compat_ccs: fn(s: ^Server13, rl: ^record.RecordLayer) {
+    if s.session_id.len() > 0 && !s.ccs_sent {
+        record.send_ccs(^rl)
+        s.ccs_sent = true
+    }
+}
+
+// A handshake message into the transcript and out.
+priv send_message: fn(s: ^Server13, rl: ^record.RecordLayer, message: [U8]) wire.TLSFailure! {
+    sched.transcript_add(^s.transcript, message)
+    record.send_handshake(^rl, message)!
+}
+
+// A ServerHello (or, with `retry`, a HelloRetryRequest) choosing TLS 1.3,
+// `s.suite` and `s.group`, with our key share `key` (none in a retry).
+priv server_hello: fn(s: Server13, is_retry: Bool, random: [U8], key: [U8]) -> [U8] {
+    ^hello: msg.server_hello_new()
+    hello.retry = is_retry
+    hello.random = random.copy()
+    hello.session_id = s.session_id.copy()
+    hello.suite = s.suite
+    hello.version = wire.VERSION_TLS13
+    hello.extensions = [Int]{wire.EXT_SUPPORTED_VERSIONS, wire.EXT_KEY_SHARE}
+    hello.share = msg.KeyShareEntry{group: s.group, key: key.copy()}
+    msg.encode_server_hello(hello)
+}
+
+// The HelloRetryRequest naming `s.group`; ClientHello1 becomes its
+// message_hash (section 4.4.1).
+priv retry: fn(s: ^Server13, rl: ^record.RecordLayer) wire.TLSFailure! {
+    sched.transcript_restart(^s.transcript)
+    send_message(^s, ^rl, server_hello(s, is_retry: true, random: wire.HRR_RANDOM, key: [U8]{}))!
+    compat_ccs(^s, ^rl)
+    s.state = Server13State.WaitRetryHello
+}
+
+// Keys for reading from the next record on, from a traffic secret.
+priv install_read: fn(rl: ^record.RecordLayer, suite: Int, secret: [U8]) wire.TLSFailure! {
+    md: prim.suite_md(suite)
+    ^key: sched.traffic_key(md, secret, prim.suite_key_len(suite))
+    ^iv: sched.traffic_iv(md, secret)
+    record.set_read_keys(^rl, suite, key, iv) !! {
+        sched.wipe(^key)
+        sched.wipe(^iv)
+        return Err(err)
+    }
+    sched.wipe(^key)
+    sched.wipe(^iv)
+}
+
+// Keys for writing from the next record on, from a traffic secret.
+priv install_write: fn(rl: ^record.RecordLayer, suite: Int, secret: [U8]) wire.TLSFailure! {
+    md: prim.suite_md(suite)
+    ^key: sched.traffic_key(md, secret, prim.suite_key_len(suite))
+    ^iv: sched.traffic_iv(md, secret)
+    record.set_write_keys(^rl, suite, key, iv) !! {
+        sched.wipe(^key)
+        sched.wipe(^iv)
+        return Err(err)
+    }
+    sched.wipe(^key)
+    sched.wipe(^iv)
+}
+
+// Our signature over the transcript so far, with the configured key.
+priv sign_transcript: fn<R: RNG>(config: ^msg.Config, scheme: Int, content: [U8], rng: ^R) -> [U8] wire.TLSFailure! {
+    if config.identity.in_place() == {
+        .Val(identity) -> Ok(prim.sign_message(scheme, ^identity.key, content, ^rng)!)
+        None -> Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "the server has no certificate"))
+    }
+}
+
+// Our certificate chain, leaf first, with no request context.
+priv certificate_message: fn(config: msg.Config) -> [U8] wire.TLSFailure! {
+    if config.identity == {
+        .Val(identity) -> {
+            ^ders: [[U8]]{}
+            loop cert in identity.chain { ders.push(cert.raw.copy()) }
+            Ok(msg.encode_certificate13(msg.Certificate13{context: [U8]{}, chain: ders}))
+        }
+        None -> Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "the server has no certificate"))
+    }
+}
+
+// The ServerHello for the client's `client_key` in `s.group`, then the
+// encrypted flight: EncryptedExtensions, Certificate, CertificateVerify,
+// Finished. Writes switch to the application keys after Finished; reads
+// stay on the client's handshake keys until its Finished.
+priv answer: fn<R: RNG>(s: ^Server13, rl: ^record.RecordLayer, hello: msg.ClientHello, client_key: [U8], rng: ^R) wire.TLSFailure! {
+    md: prim.suite_md(s.suite)
+    scheme: pick_signature(s.config, hello.schemes)!
+    share: prim.key_share_new(s.group, ^rng)!
+    ^shared: prim.key_share_agree(share, client_key, ^rng)!
+    ^random: sched.zeros(32)
+    if !rng.fill(^random) {
+        sched.wipe(^shared)
+        return Err(wire.failure(wire.ALERT_INTERNAL_ERROR, "the random source failed"))
+    }
+    send_message(^s, ^rl, server_hello(s, is_retry: false, random: random, key: share.public)) !! {
+        sched.wipe(^shared)
+        return Err(err)
+    }
+    compat_ccs(^s, ^rl)
+
+    ^early: sched.early_secret(md)
+    ^handshake: sched.handshake_secret(md, early, shared)
+    sched.wipe(^early)
+    sched.wipe(^shared)
+    hello_hash: sched.transcript_hash(s.transcript)
+    ^client_hs: sched.derive_secret(md, handshake, "c hs traffic", hello_hash)
+    ^server_hs: sched.derive_secret(md, handshake, "s hs traffic", hello_hash)
+    flight(^s, ^rl, md, scheme, handshake, client_hs, server_hs, ^rng) !! {
+        sched.wipe(^handshake)
+        sched.wipe(^client_hs)
+        sched.wipe(^server_hs)
+        return Err(err)
+    }
+    sched.wipe(^handshake)
+    sched.wipe(^client_hs)
+    sched.wipe(^server_hs)
+}
+
+// The encrypted part of the flight, under the handshake secrets the
+// caller wipes.
+priv flight: fn<R: RNG>(s: ^Server13, rl: ^record.RecordLayer, md: hashes.Md, scheme: Int, handshake: [U8], client_hs: [U8], server_hs: [U8], rng: ^R) wire.TLSFailure! {
+    install_write(^rl, s.suite, server_hs)!
+    install_read(^rl, s.suite, client_hs)!
+
+    ^extensions: [Int]{}
+    if s.alpn != "" { extensions.push(wire.EXT_ALPN) }
+    if s.server_name != "" { extensions.push(wire.EXT_SERVER_NAME) }
+    encrypted: msg.EncryptedExtensions{extensions: extensions, alpn: s.alpn.bytes(), server_name_ack: s.server_name != "", others: [msg.RawExtension]{}}
+    send_message(^s, ^rl, msg.encode_encrypted_extensions(encrypted))!
+
+    send_message(^s, ^rl, certificate_message(s.config)!)!
+    content: prim.verify_content(true, sched.transcript_hash(s.transcript))
+    signature: sign_transcript(^s.config, scheme, content, ^rng)!
+    send_message(^s, ^rl, msg.encode_certificate_verify(msg.CertificateVerify{scheme: scheme, signature: signature}))!
+
+    ^finished: sched.finished_mac(md, server_hs, sched.transcript_hash(s.transcript))
+    send_message(^s, ^rl, msg.encode_finished(finished))!
+    sched.wipe(^finished)
+
+    ^master: sched.master_secret(md, handshake)
+    flight_hash: sched.transcript_hash(s.transcript)
+    s.client_ap = sched.derive_secret(md, master, "c ap traffic", flight_hash)
+    s.server_ap = sched.derive_secret(md, master, "s ap traffic", flight_hash)
+    sched.wipe(^master)
+    s.client_finished = sched.finished_mac(md, client_hs, flight_hash)
+    install_write(^rl, s.suite, s.server_ap)!
+    s.state = Server13State.WaitFinished
+}
+
+// ---- the client's answers ---------------------------------------------------
+
+// The client's Finished over the transcript through ours, compared in
+// constant time; then reads switch to the application keys.
+priv take_client_finished: fn(s: ^Server13, rl: ^record.RecordLayer, message: [U8]) wire.TLSFailure! {
+    verify_data: msg.decode_finished(message, hashes.md_size(prim.suite_md(s.suite)))!
+    if !sched.mac_equal(verify_data, s.client_finished) {
+        return Err(wire.failure(wire.ALERT_DECRYPT_ERROR, "the client's Finished does not verify"))
+    }
+    sched.wipe(^s.client_finished)
+    install_read(^rl, s.suite, s.client_ap)!
+    record.set_handshake_done(^rl)
+    s.state = Server13State.Connected
+}
+
+// KeyUpdate (section 4.6.3): reads move to the next client secret; a
+// request is answered with our own KeyUpdate under the old write keys,
+// and writes move to the next server secret.
+priv take_key_update: fn(s: ^Server13, rl: ^record.RecordLayer, message: [U8]) wire.TLSFailure! {
+    requested: msg.decode_key_update(message)!
+    md: prim.suite_md(s.suite)
+    next_read: sched.next_traffic_secret(md, s.client_ap)
+    sched.wipe(^s.client_ap)
+    s.client_ap = next_read
+    install_read(^rl, s.suite, s.client_ap)!
+    if requested {
+        record.send_handshake(^rl, msg.encode_key_update(false))!
+        next_write: sched.next_traffic_secret(md, s.server_ap)
+        sched.wipe(^s.server_ap)
+        s.server_ap = next_write
+        install_write(^rl, s.suite, s.server_ap)!
+    }
+}
+
+// ---- tests ------------------------------------------------------------------
+
+// RFC 8448 section 3's ClientHello: SNI "server", X25519 share, suites
+// 1301, 1303, 1302, an empty legacy_session_id.
+priv RFC8448_CLIENT_HELLO: "010000c00303cb34ecb1e78163ba1c38c6dacb196a6dffa21a8d9912ec18a2ef6283024dece7000006130113031302010000910000000b0009000006736572766572ff01000100000a00140012001d0017001800190100010101020103010400230000003300260024001d002099381de560e4bd43d23d8e435a7dbafeb3c06e51c13cae4d5413691e529aaf2c002b0003020304000d0020001e040305030603020308040805080604010501060102010402050206020202002d00020101001c00024001"
+
+// The client's X25519 private key in RFC 8448 section 3.
+priv RFC8448_CLIENT_KEY: "49af42ba7f7994852d713ef2784bcbcaa7911de26adc5642cb634540e7ea5005"
+
+priv server_config: fn(base: String, alpn: [String]) -> msg.Config {
+    ^rng: bn.StepRNG{state: U64{5}}
+    ^chain: [x509crt.X509Crt]{}
+    _: x509crt.x509_crt_parse(^chain, core.files.read_bytes("{base}.cert.pem") !! panic("{err:Debug}")) !! panic("{err:Debug}")
+    key: pkparse.pk_parse_key(core.files.read_bytes("{base}.key.pem") !! panic("{err:Debug}"), None, ^rng) !! panic("{err:Debug}")
+    msg.Config{
+        role: msg.Role.Server,
+        versions: [Int]{wire.VERSION_TLS13},
+        suites: [Int]{wire.SUITE_AES_128_GCM_SHA256, wire.SUITE_AES_256_GCM_SHA384, wire.SUITE_CHACHA20_POLY1305_SHA256},
+        groups: [Int]{wire.GROUP_X25519, wire.GROUP_SECP256R1, wire.GROUP_SECP384R1},
+        schemes: [Int]{wire.SIG_ECDSA_SECP256R1_SHA256, wire.SIG_ECDSA_SECP384R1_SHA384, wire.SIG_RSA_PSS_RSAE_SHA256, wire.SIG_RSA_PSS_RSAE_SHA384, wire.SIG_RSA_PSS_RSAE_SHA512},
+        alpn: alpn.copy(),
+        server_name: "",
+        verify: false,
+        roots: [x509crt.X509Crt]{},
+        identity: Val(msg.Identity{chain: chain, key: key}),
+        verify_time: x509.X509Time{year: 2026, mon: 1, day: 1, hour: 0, min: 0, sec: 0},
+    }
+}
+
+// A ClientHello with no SNI, offering every suite, `groups` with
+// `shares`, and `alpn`.
+priv client_hello: fn(groups: [Int], shares: [msg.KeyShareEntry], alpn: [[U8]]) -> msg.ClientHello {
+    ^extensions: [Int]{wire.EXT_SUPPORTED_VERSIONS, wire.EXT_SUPPORTED_GROUPS, wire.EXT_SIGNATURE_ALGORITHMS, wire.EXT_KEY_SHARE}
+    if alpn.len() > 0 { extensions.push(wire.EXT_ALPN) }
+    ^hello: msg.client_hello_new()
+    hello.random = sched.zeros(32)
+    hello.session_id = wire.unhex("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20")
+    hello.suites = [Int]{wire.SUITE_AES_128_GCM_SHA256, wire.SUITE_AES_256_GCM_SHA384, wire.SUITE_CHACHA20_POLY1305_SHA256}
+    hello.extensions = extensions
+    hello.versions = [Int]{wire.VERSION_TLS13}
+    hello.groups = groups.copy()
+    hello.shares = shares.copy()
+    hello.schemes = [Int]{wire.SIG_ECDSA_SECP256R1_SHA256, wire.SIG_RSA_PSS_RSAE_SHA256}
+    hello.alpn = alpn.copy()
+    hello
+}
+
+// The alert a message makes the server send.
+priv refusal: fn(s: ^Server13, rl: ^record.RecordLayer, message: [U8]) -> Int {
+    ^rng: bn.StepRNG{state: U64{9}}
+    if server13_message(^s, ^rl, message, ^rng) == {
+        .Ok(_) -> panic("the server took the message")
+        .Err(e) -> e.alert
+    }
+}
+
+// What the client saw of the server's flight.
+priv ClientView: struct {
+    rl: record.RecordLayer,
+    hello: msg.ServerHello,
+    extensions: msg.EncryptedExtensions,
+    scheme: Int,
+    client_ap: [U8],
+    server_ap: [U8],
+}
+
+// Plays the client from the ServerHello on: reads the server's flight
+// from `srl`, checks the signature and Finished, and sends its Finished
+// back into `srl`. `transcript` holds the client's messages so far.
+priv play_client: fn(srl: ^record.RecordLayer, transcript: ^sched.Transcript, share: prim.KeyShare, rng: ^bn.StepRNG) -> ClientView {
+    ^crl: record.record_layer()
+    record.rx_push(^crl, record.take_output(^srl))
+    sh_msg: record.next_message(^crl) ?? panic("no ServerHello")
+    hello: msg.decode_server_hello(sh_msg) !! panic("{err:Debug}")
+    assert(!hello.retry)
+    md: prim.suite_md(hello.suite)
+    key_len: prim.suite_key_len(hello.suite)
+    sched.transcript_select(^transcript, md)
+    sched.transcript_add(^transcript, sh_msg)
+    shared: prim.key_share_agree(share, hello.share.key, ^rng) !! panic("{err:Debug}")
+    handshake: sched.handshake_secret(md, sched.early_secret(md), shared)
+    hello_hash: sched.transcript_hash(transcript)
+    client_hs: sched.derive_secret(md, handshake, "c hs traffic", hello_hash)
+    server_hs: sched.derive_secret(md, handshake, "s hs traffic", hello_hash)
+    record.set_read_keys(^crl, hello.suite, sched.traffic_key(md, server_hs, key_len), sched.traffic_iv(md, server_hs)) !! panic("{err:Debug}")
+
+    encrypted: record.next_message(^crl) ?? panic("no EncryptedExtensions")
+    extensions: msg.decode_encrypted_extensions(encrypted) !! panic("{err:Debug}")
+    sched.transcript_add(^transcript, encrypted)
+    certificate: record.next_message(^crl) ?? panic("no Certificate")
+    ^chain: prim.parse_chain((msg.decode_certificate13(certificate) !! panic("{err:Debug}")).chain) !! panic("{err:Debug}")
+    sched.transcript_add(^transcript, certificate)
+    verify: record.next_message(^crl) ?? panic("no CertificateVerify")
+    signed: msg.decode_certificate_verify(verify) !! panic("{err:Debug}")
+    assert(prim.signature_valid(signed.scheme, ^chain[0].pk, prim.verify_content(true, sched.transcript_hash(transcript)), signed.signature))
+    sched.transcript_add(^transcript, verify)
+    finished: record.next_message(^crl) ?? panic("no Finished")
+    assert_eq(msg.decode_finished(finished, hashes.md_size(md)) !! panic("{err:Debug}"), sched.finished_mac(md, server_hs, sched.transcript_hash(transcript)))
+    sched.transcript_add(^transcript, finished)
+
+    flight_hash: sched.transcript_hash(transcript)
+    master: sched.master_secret(md, handshake)
+    client_ap: sched.derive_secret(md, master, "c ap traffic", flight_hash)
+    server_ap: sched.derive_secret(md, master, "s ap traffic", flight_hash)
+    record.set_read_keys(^crl, hello.suite, sched.traffic_key(md, server_ap, key_len), sched.traffic_iv(md, server_ap)) !! panic("{err:Debug}")
+    record.set_write_keys(^crl, hello.suite, sched.traffic_key(md, client_hs, key_len), sched.traffic_iv(md, client_hs)) !! panic("{err:Debug}")
+    record.send_handshake(^crl, msg.encode_finished(sched.finished_mac(md, client_hs, flight_hash))) !! panic("{err:Debug}")
+    record.set_write_keys(^crl, hello.suite, sched.traffic_key(md, client_ap, key_len), sched.traffic_iv(md, client_ap)) !! panic("{err:Debug}")
+    record.set_handshake_done(^crl)
+    record.rx_push(^srl, record.take_output(^crl))
+    ClientView{rl: crl, hello: hello, extensions: extensions, scheme: signed.scheme, client_ap: client_ap, server_ap: server_ap}
+}
+
+// The next unit on `rl` as application data.
+priv app_data: fn(rl: ^record.RecordLayer) -> [U8] {
+    unit: record.rx_next(^rl) !! panic("{err:Debug}")
+    if unit == {
+        .Val(inbound) -> if inbound == {
+            .AppData(data) -> data
+            .Handshake(_) | .Closed -> panic("not application data")
+        }
+        None -> panic("no application data")
+    }
+}
+
+#Test("A server answers RFC 8448's ClientHello with a flight the client verifies, then trades data and key updates") {
+    fixtures: [String]{"Tests/Fixtures/TLS/ec-root.server", "Tests/Fixtures/TLS/custom-root.server"}
+    loop base in fixtures {
+        ^rng: bn.StepRNG{state: U64{17}}
+        ^server: server13_new(server_config(base, [String]{}))
+        ^srl: record.record_layer()
+        hello: wire.unhex(RFC8448_CLIENT_HELLO)
+        assert((server13_message(^server, ^srl, hello, ^rng) !! panic("{err:Debug}")) == None)
+        assert(!server13_done(server))
+        ^transcript: sched.transcript_new()
+        sched.transcript_add(^transcript, hello)
+        share: prim.key_share_from_private(wire.GROUP_X25519, wire.unhex(RFC8448_CLIENT_KEY)) !! panic("{err:Debug}")
+        ^view: play_client(^srl, ^transcript, share, ^rng)
+        // Our first suite the client offers, its only share's group, the
+        // empty session id echoed, and the empty server_name for its SNI.
+        assert_eq(view.hello.suite, wire.SUITE_AES_128_GCM_SHA256)
+        assert_eq(view.hello.share.group, wire.GROUP_X25519)
+        assert_eq(view.hello.session_id, [U8]{})
+        assert(view.extensions.server_name_ack)
+        assert(prim.scheme_for_verify13(view.scheme))
+        // The client's Finished.
+        finished: record.next_message(^srl) ?? panic("no client Finished")
+        assert((server13_message(^server, ^srl, finished, ^rng) !! panic("{err:Debug}")) == None)
+        assert(server13_done(server))
+        negotiated: server13_negotiated(server)
+        assert_eq(negotiated.server_name, "server")
+        assert_eq(negotiated.alpn, "")
+        // Application data both ways.
+        record.send_app(^srl, "to the client".bytes()) !! panic("{err:Debug}")
+        record.rx_push(^view.rl, record.take_output(^srl))
+        assert_eq(app_data(^view.rl), "to the client".bytes())
+        record.send_app(^view.rl, "to the server".bytes()) !! panic("{err:Debug}")
+        record.rx_push(^srl, record.take_output(^view.rl))
+        assert_eq(app_data(^srl), "to the server".bytes())
+        // A requested key update moves both directions forward.
+        md: prim.suite_md(view.hello.suite)
+        record.send_handshake(^view.rl, msg.encode_key_update(true)) !! panic("{err:Debug}")
+        client_next: sched.next_traffic_secret(md, view.client_ap)
+        record.set_write_keys(^view.rl, view.hello.suite, sched.traffic_key(md, client_next, 16), sched.traffic_iv(md, client_next)) !! panic("{err:Debug}")
+        record.send_app(^view.rl, "after the update".bytes()) !! panic("{err:Debug}")
+        record.rx_push(^srl, record.take_output(^view.rl))
+        update: record.next_message(^srl) ?? panic("no KeyUpdate")
+        assert((server13_message(^server, ^srl, update, ^rng) !! panic("{err:Debug}")) == None)
+        assert_eq(app_data(^srl), "after the update".bytes())
+        record.send_app(^srl, "answered".bytes()) !! panic("{err:Debug}")
+        record.rx_push(^view.rl, record.take_output(^srl))
+        answer: record.next_message(^view.rl) ?? panic("no answering KeyUpdate")
+        assert(!(msg.decode_key_update(answer) !! panic("{err:Debug}")))
+        server_next: sched.next_traffic_secret(md, view.server_ap)
+        record.set_read_keys(^view.rl, view.hello.suite, sched.traffic_key(md, server_next, 16), sched.traffic_iv(md, server_next)) !! panic("{err:Debug}")
+        assert_eq(app_data(^view.rl), "answered".bytes())
+    }
+}
+
+#Test("A client that shares no key for our group gets one HelloRetryRequest, then finishes with the share it asked for") {
+    ^rng: bn.StepRNG{state: U64{23}}
+    ^server: server13_new(server_config("Tests/Fixtures/TLS/ec-root.server", [String]{"h2", "http/1.1"}))
+    ^srl: record.record_layer()
+    alpn: [[U8]]{"http/1.1".bytes(), "h2".bytes()}
+    first: msg.encode_client_hello(client_hello([Int]{wire.GROUP_SECP256R1}, [msg.KeyShareEntry]{}, alpn))
+    assert((server13_message(^server, ^srl, first, ^rng) !! panic("{err:Debug}")) == None)
+    ^crl: record.record_layer()
+    record.rx_push(^crl, record.take_output(^srl))
+    retry_bytes: record.next_message(^crl) ?? panic("no HelloRetryRequest")
+    retry: msg.decode_server_hello(retry_bytes) !! panic("{err:Debug}")
+    assert(retry.retry)
+    assert_eq(retry.share.group, wire.GROUP_SECP256R1)
+    assert_eq(retry.suite, wire.SUITE_AES_128_GCM_SHA256)
+    ^transcript: sched.transcript_new()
+    sched.transcript_add(^transcript, first)
+    sched.transcript_select(^transcript, prim.suite_md(retry.suite))
+    sched.transcript_restart(^transcript)
+    sched.transcript_add(^transcript, retry_bytes)
+    share: prim.key_share_new(wire.GROUP_SECP256R1, ^rng) !! panic("{err:Debug}")
+    second: msg.encode_client_hello(client_hello([Int]{wire.GROUP_SECP256R1}, [msg.KeyShareEntry]{msg.KeyShareEntry{group: wire.GROUP_SECP256R1, key: share.public.copy()}}, alpn))
+    sched.transcript_add(^transcript, second)
+    assert((server13_message(^server, ^srl, second, ^rng) !! panic("{err:Debug}")) == None)
+    view: play_client(^srl, ^transcript, share, ^rng)
+    assert(!view.extensions.server_name_ack)
+    // Our first protocol the client offers, not the client's first.
+    assert_eq(view.extensions.alpn, "h2".bytes())
+    finished: record.next_message(^srl) ?? panic("no client Finished")
+    assert((server13_message(^server, ^srl, finished, ^rng) !! panic("{err:Debug}")) == None)
+    assert(server13_done(server))
+    assert_eq(server13_negotiated(server).alpn, "h2")
+}
+
+#Test("A server refuses a ClientHello it cannot answer with the alert RFC 8446 names") {
+    fixture: "Tests/Fixtures/TLS/ec-root.server"
+    ^rng: bn.StepRNG{state: U64{29}}
+    share: prim.key_share_new(wire.GROUP_X25519, ^rng) !! panic("{err:Debug}")
+    shares: [msg.KeyShareEntry]{msg.KeyShareEntry{group: wire.GROUP_X25519, key: share.public.copy()}}
+    groups: [Int]{wire.GROUP_X25519}
+
+    ^old: client_hello(groups, shares, [[U8]]{})
+    old.versions = [Int]{wire.VERSION_TLS12}
+    ^compressed: client_hello(groups, shares, [[U8]]{})
+    compressed.compression = [U8]{U8{1}, U8{0}}
+    ^foreign: client_hello(groups, shares, [[U8]]{})
+    foreign.suites = [Int]{0x1304}
+    ^unshared: client_hello(groups, [msg.KeyShareEntry]{}, [[U8]]{})
+    unshared.extensions = [Int]{wire.EXT_SUPPORTED_VERSIONS, wire.EXT_SUPPORTED_GROUPS, wire.EXT_SIGNATURE_ALGORITHMS}
+    stray: client_hello([Int]{wire.GROUP_SECP256R1}, shares, [[U8]]{})
+    unknown_group: client_hello([Int]{0x0019}, [msg.KeyShareEntry]{}, [[U8]]{})
+    ^unsigned: client_hello(groups, shares, [[U8]]{})
+    unsigned.schemes = [Int]{wire.SIG_RSA_PKCS1_SHA256}
+    other_protocol: client_hello(groups, shares, [[U8]]{"spdy/3".bytes()})
+    cases: [{hello: msg.ClientHello, alert: Int}]{
+        {hello: old, alert: wire.ALERT_PROTOCOL_VERSION},
+        {hello: compressed, alert: wire.ALERT_ILLEGAL_PARAMETER},
+        {hello: foreign, alert: wire.ALERT_HANDSHAKE_FAILURE},
+        {hello: unshared, alert: wire.ALERT_MISSING_EXTENSION},
+        {hello: stray, alert: wire.ALERT_ILLEGAL_PARAMETER},
+        {hello: unknown_group, alert: wire.ALERT_HANDSHAKE_FAILURE},
+        {hello: unsigned, alert: wire.ALERT_HANDSHAKE_FAILURE},
+        {hello: other_protocol, alert: wire.ALERT_NO_APPLICATION_PROTOCOL},
+    }
+    loop case in cases {
+        ^server: server13_new(server_config(fixture, [String]{"h2"}))
+        ^srl: record.record_layer()
+        assert_eq(refusal(^server, ^srl, msg.encode_client_hello(case.hello)), case.alert)
+    }
+
+    // A Finished before any ClientHello.
+    ^early: server13_new(server_config(fixture, [String]{"h2"}))
+    ^early_rl: record.record_layer()
+    assert_eq(refusal(^early, ^early_rl, msg.encode_finished(sched.zeros(32))), wire.ALERT_UNEXPECTED_MESSAGE)
+
+    // A second ClientHello that still shares no key for the group asked for.
+    ^retried: server13_new(server_config(fixture, [String]{"h2"}))
+    ^retried_rl: record.record_layer()
+    bare: msg.encode_client_hello(client_hello([Int]{wire.GROUP_SECP256R1}, [msg.KeyShareEntry]{}, [[U8]]{}))
+    assert((server13_message(^retried, ^retried_rl, bare, ^rng) !! panic("{err:Debug}")) == None)
+    assert_eq(refusal(^retried, ^retried_rl, bare), wire.ALERT_ILLEGAL_PARAMETER)
+
+    // A client Finished that does not verify, and a second ClientHello
+    // once the flight is out.
+    ^forged: server13_new(server_config(fixture, [String]{"h2"}))
+    ^forged_rl: record.record_layer()
+    assert((server13_message(^forged, ^forged_rl, msg.encode_client_hello(client_hello(groups, shares, [[U8]]{})), ^rng) !! panic("{err:Debug}")) == None)
+    assert_eq(refusal(^forged, ^forged_rl, msg.encode_client_hello(client_hello(groups, shares, [[U8]]{}))), wire.ALERT_UNEXPECTED_MESSAGE)
+    assert_eq(refusal(^forged, ^forged_rl, msg.encode_finished(sched.zeros(32))), wire.ALERT_DECRYPT_ERROR)
+    assert(!server13_done(forged))
+}
+
+#Test("A first ClientHello that settles on TLS 1.2 is handed over untouched") {
+    fixture: "Tests/Fixtures/TLS/ec-root.server"
+    ^rng: bn.StepRNG{state: U64{31}}
+    groups: [Int]{wire.GROUP_X25519}
+    share: prim.key_share_new(wire.GROUP_X25519, ^rng) !! panic("{err:Debug}")
+    shares: [msg.KeyShareEntry]{msg.KeyShareEntry{group: wire.GROUP_X25519, key: share.public.copy()}}
+    // No supported_versions: legacy_version names TLS 1.2.
+    ^legacy: client_hello(groups, [msg.KeyShareEntry]{}, [[U8]]{})
+    legacy.extensions = [Int]{wire.EXT_SUPPORTED_GROUPS, wire.EXT_SIGNATURE_ALGORITHMS}
+    legacy.versions = [Int]{}
+    legacy.legacy_version = wire.VERSION_TLS12
+    // supported_versions without TLS 1.3.
+    ^listed: client_hello(groups, [msg.KeyShareEntry]{}, [[U8]]{})
+    listed.extensions = [Int]{wire.EXT_SUPPORTED_VERSIONS, wire.EXT_SUPPORTED_GROUPS, wire.EXT_SIGNATURE_ALGORITHMS}
+    listed.versions = [Int]{wire.VERSION_TLS12}
+    loop hello in [msg.ClientHello]{legacy, listed} {
+        ^config: server_config(fixture, [String]{})
+        config.versions = [Int]{wire.VERSION_TLS13, wire.VERSION_TLS12}
+        ^server: server13_new(^^config)
+        ^srl: record.record_layer()
+        bytes: msg.encode_client_hello(hello)
+        handover: server13_message(^server, ^srl, bytes, ^rng) !! panic("{err:Debug}")
+        if handover == {
+            .Val(h) -> {
+                assert_eq(h.client_hello, bytes)
+                assert_eq(h.server_hello.len(), 0)
+            }
+            None -> panic("a TLS 1.2 ClientHello was not handed over")
+        }
+        assert_eq(record.take_output(^srl).len(), 0)
+    }
+
+    // A client offering both versions stays on TLS 1.3.
+    ^config: server_config(fixture, [String]{})
+    config.versions = [Int]{wire.VERSION_TLS13, wire.VERSION_TLS12}
+    ^both: server13_new(^^config)
+    ^both_rl: record.record_layer()
+    ^dual: client_hello(groups, shares, [[U8]]{})
+    dual.versions = [Int]{wire.VERSION_TLS13, wire.VERSION_TLS12}
+    assert((server13_message(^both, ^both_rl, msg.encode_client_hello(dual), ^rng) !! panic("{err:Debug}")) == None)
+    assert(record.take_output(^both_rl).len() > 0)
+
+    // Below TLS 1.2 there is nothing to hand over.
+    ^ancient: client_hello(groups, [msg.KeyShareEntry]{}, [[U8]]{})
+    ancient.extensions = [Int]{wire.EXT_SUPPORTED_GROUPS, wire.EXT_SIGNATURE_ALGORITHMS}
+    ancient.versions = [Int]{}
+    ancient.legacy_version = 0x0301
+    ^config10: server_config(fixture, [String]{})
+    config10.versions = [Int]{wire.VERSION_TLS13, wire.VERSION_TLS12}
+    ^refusing: server13_new(^^config10)
+    ^refusing_rl: record.record_layer()
+    assert_eq(refusal(^refusing, ^refusing_rl, msg.encode_client_hello(ancient)), wire.ALERT_PROTOCOL_VERSION)
+}

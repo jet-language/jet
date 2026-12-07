@@ -122,7 +122,7 @@ Migration: struct {
                 }
                 migration_emit(^out, "\n")
             }
-            ExpandItemsResult{source: out.parts.join(""), errors: [DSLError]{}, copied: out.copied, copied_from: out.copied_from}
+            ExpandItemsResult{source: out.parts.join(""), errors: [DSLError]{}, copied: out.copied.copy(), copied_from: out.copied_from.copy()}
         }
 
         /// The plan, bound as the binding's comptime data.
@@ -200,30 +200,36 @@ priv migration_lex: fn(bytes: [U8]) -[]> [MigrationPiece] {
     ^i: 0
     loop i < n {
         b: Int{bytes[i]}
-        if b == 10 || b == 59 {
-            pieces.push(MigrationPiece{kind: MIGRATION_BREAK, start: i, end: i + 1})
-            i += 1
-            skip
-        }
-        if b == 32 || b == 9 || b == 13 {
-            i += 1
-            skip
+        if b == {
+            10 | 59 -> {
+                pieces.push(MigrationPiece{kind: MIGRATION_BREAK, start: i, end: i + 1})
+                i += 1
+                skip
+            }
+            32 | 9 | 13 -> {
+                i += 1
+                skip
+            }
+            else -> {}
         }
         if b == 47 && i + 1 < n && (Int{bytes[i + 1]}) == 47 {
             loop i < n && (Int{bytes[i]}) != 10 { i += 1 }
             skip
         }
-        if b == 40 || b == 91 || b == 123 {
-            end: migration_group_end(bytes, i)
-            pieces.push(MigrationPiece{kind: MIGRATION_GROUP, start: i, end: end})
-            i = end
-            skip
-        }
-        if b == 34 {
-            end: migration_string_end(bytes, i)
-            pieces.push(MigrationPiece{kind: MIGRATION_STRING, start: i, end: end})
-            i = end
-            skip
+        if b == {
+            40 | 91 | 123 -> {
+                end: migration_group_end(bytes, i)
+                pieces.push(MigrationPiece{kind: MIGRATION_GROUP, start: i, end: end})
+                i = end
+                skip
+            }
+            34 -> {
+                end: migration_string_end(bytes, i)
+                pieces.push(MigrationPiece{kind: MIGRATION_STRING, start: i, end: end})
+                i = end
+                skip
+            }
+            else -> {}
         }
         if migration_word_byte(b) {
             start: i
@@ -379,23 +385,26 @@ priv migration_parse_step: fn(state: ^MigrationParse, from: Int, end: Int) {
     }
     state.tokens.push(DSLToken.property(state.pieces[from + 1].start, state.pieces[from + 1].end))
     field: migration_text(state, from + 1)
-    if verb == "remove" {
-        if from + 2 != end {
-            migration_fail(^state, from + 2, end, "`remove {field}` takes nothing more", "Write `remove {field}` on its own line")
+    if verb == {
+        "remove" -> {
+            if from + 2 != end {
+                migration_fail(^state, from + 2, end, "`remove {field}` takes nothing more", "Write `remove {field}` on its own line")
+                return
+            }
+            migration_step(^state, "remove", field, "", "", "", "", MigrationAt{})
             return
         }
-        migration_step(^state, "remove", field, "", "", "", "", MigrationAt{})
-        return
-    }
-    if verb == "rename" {
-        if !migration_is(state, from + 2, end, "->") || !migration_is_word(state, from + 3, end) || from + 4 != end {
-            migration_fail(^state, from + 2, end, "`rename {field}` needs `-> new_name`", "Write `rename {field} -> new_name`")
+        "rename" -> {
+            if !migration_is(state, from + 2, end, "->") || !migration_is_word(state, from + 3, end) || from + 4 != end {
+                migration_fail(^state, from + 2, end, "`rename {field}` needs `-> new_name`", "Write `rename {field} -> new_name`")
+                return
+            }
+            state.tokens.push(DSLToken.operator(state.pieces[from + 2].start, state.pieces[from + 2].end))
+            state.tokens.push(DSLToken.property(state.pieces[from + 3].start, state.pieces[from + 3].end))
+            migration_step(^state, "rename", field, migration_text(state, from + 3), "", "", "", MigrationAt{})
             return
         }
-        state.tokens.push(DSLToken.operator(state.pieces[from + 2].start, state.pieces[from + 2].end))
-        state.tokens.push(DSLToken.property(state.pieces[from + 3].start, state.pieces[from + 3].end))
-        migration_step(^state, "rename", field, migration_text(state, from + 3), "", "", "", MigrationAt{})
-        return
+        else -> {}
     }
     if !migration_is(state, from + 2, end, ":") {
         migration_fail(^state, from + 2, end, "`{verb} {field}` needs `: Type`", if verb == "add" { "Write `add {field}: Type = default`" } else { "Write `change {field}: Old -> New`" })
@@ -476,9 +485,9 @@ priv migration_parse: fn(raw: String) -[]> DSLParseResult<SchemaMigrationPlan, D
     }
     migration_name_helpers(^state)
     if state.errors.len() > 0 {
-        return DSLParseResult{shape: SchemaMigrationPlan?{None}, holes: [DSLHoleSpec<DSLSlot>]{}, tokens: state.tokens, errors: state.errors}
+        return DSLParseResult{shape: SchemaMigrationPlan?{None}, holes: [DSLHoleSpec<DSLSlot>]{}, tokens: state.tokens.copy(), errors: state.errors.copy()}
     }
-    DSLParseResult{shape: Val(SchemaMigrationPlan{record: state.record, steps: state.steps}), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: state.tokens, errors: [DSLError]{}}
+    DSLParseResult{shape: Val(SchemaMigrationPlan{record: state.record.copy(), steps: state.steps.copy()}), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: state.tokens.copy(), errors: [DSLError]{}}
 }
 
 // A change converter's helper: `via { fn(old) { body } }` becomes the

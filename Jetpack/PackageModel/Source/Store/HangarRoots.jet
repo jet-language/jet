@@ -5,7 +5,7 @@
 use {
     jet_environment_names.[ENV_JETPACK_SHARED_CAS]
     jet_foundation.[authority_holds]
-    jetpack_foundation.[SOURCE_ROOT_DIR, HANGAR_SUBDIR, foundation_hangar_subdir, foundation_explicit_jetpack_root, foundation_home_dir, foundation_environment_path, foundation_absolute_environment_path, foundation_user_data_root]
+    jetpack_foundation.[SOURCE_ROOT_DIR, HANGAR_SUBDIR, foundation_hangar_subdir, foundation_explicit_jetpack_root, foundation_home_dir, foundation_environment_path, foundation_absolute_environment_path, foundation_user_store_root, foundation_user_hangar_dir]
     json: core.encoding.json
     files: core.files
 }
@@ -25,8 +25,11 @@ HangarRoots: struct {
     // inherits the native user-data spelling.
     at: fn(root: String) -> HangarRoots { HangarRoots{root: root.copy(), dev_mode: false} }
 
-    // The global content-addressed store (hangar) under this root.
+    // The global content-addressed store (hangar) under this root. The
+    // default user root keeps its replaceable payloads in the user cache
+    // home, apart from its durable records.
     hangar_dir: fn(self) -[Env]> String {
+        if self.dev_mode && self.root == foundation_user_store_root() { return foundation_user_hangar_dir() }
         leaf: if self.dev_mode { foundation_hangar_subdir() } else { HANGAR_SUBDIR }
         files.join(self.root, leaf)
     }
@@ -34,7 +37,7 @@ HangarRoots: struct {
     // The immutable payload pool this root shares: the machine-wide pool for
     // the default user root or an explicit JETPACK_SHARED_CAS, else its own.
     shared_cas_dir: fn(self) -[Env]> String {
-        if self.root == foundation_user_data_root() || foundation_environment_path(HANGAR_SHARED_CAS_ENV) != None {
+        if self.root == foundation_user_store_root() || foundation_environment_path(HANGAR_SHARED_CAS_ENV) != None {
             return pkg_shared_cas_dir()
         }
         files.join(self.hangar_dir(), "cas")
@@ -46,7 +49,7 @@ HangarRoots: struct {
         ^roots: [HangarRoots]{}
         candidates: [HangarRoots]{
             pkg_resolve_roots(),
-            {root: foundation_user_data_root(), dev_mode: true},
+            {root: foundation_user_store_root(), dev_mode: true},
             HangarRoots.at(pkg_legacy_user_root()),
         }
         loop candidate in candidates { pkg_hangar_add_machine_root(^roots, candidate) }
@@ -66,7 +69,7 @@ HangarRoots: struct {
                 info: files.stat(entry.path) !! skip
                 if info.is_symlink || !info.is_dir { skip }
                 if pkg_hangar_real_directory(files.join(entry.path, foundation_hangar_subdir())) {
-                    pkg_hangar_add_machine_root(^roots, HangarRoots{root: entry.path, dev_mode: true})
+                    pkg_hangar_add_machine_root(^roots, HangarRoots{root: entry.path.copy(), dev_mode: true})
                 } else if pkg_hangar_real_directory(files.join(entry.path, HANGAR_SUBDIR)) {
                     pkg_hangar_add_machine_root(^roots, HangarRoots.at(entry.path))
                 }
@@ -78,13 +81,16 @@ HangarRoots: struct {
 
 // The machine/user shared immutable payload pool.
 pkg_shared_cas_dir: fn() -[Env]> String {
-    explicit: foundation_environment_path(HANGAR_SHARED_CAS_ENV) ?? return files.join(files.join(foundation_user_data_root(), foundation_hangar_subdir()), "cas")
+    explicit: foundation_environment_path(HANGAR_SHARED_CAS_ENV) ?? return files.join(foundation_user_hangar_dir(), "cas")
     explicit
 }
 
+// One machine root per Hangar: a candidate whose Hangar is already listed
+// (the default root's cache Hangar seen again as a discovered directory)
+// adds nothing.
 pkg_hangar_add_machine_root: fn(roots: ^[HangarRoots], candidate: HangarRoots) -[Env]> {
     loop root in roots {
-        if root.root == candidate.root && root.hangar_dir() == candidate.hangar_dir() {
+        if root.hangar_dir() == candidate.hangar_dir() {
             return
         }
     }
@@ -103,10 +109,10 @@ pkg_managed_dir: fn(project: String) -> String { files.join(project, SOURCE_ROOT
 // The single unified lockfile path for `project` (`.jet/lock`, U2).
 pkg_lock_path: fn(project: String) -> String { files.join(pkg_managed_dir(project), "lock") }
 
-// Resolve the Jetpack root: `JETPACK_ROOT` when set, else the platform data
-// directory (foundation_hangar_dir names the same Hangar).
+// Resolve the Jetpack root: `JETPACK_ROOT` when set, else the default user
+// root (foundation_hangar_dir names the same Hangar).
 pkg_resolve_roots: fn() -[Env]> HangarRoots {
-    explicit: foundation_explicit_jetpack_root() ?? return HangarRoots{root: foundation_user_data_root(), dev_mode: true}
+    explicit: foundation_explicit_jetpack_root() ?? return HangarRoots{root: foundation_user_store_root(), dev_mode: true}
     HangarRoots{root: explicit, dev_mode: false}
 }
 
@@ -193,7 +199,7 @@ StoreEntry: struct {
         }
         ^out: "{{\n"
         loop field in fields {
-            rendered: if field.raw { field.value } else { pkg_json_quote(field.value) }
+            rendered: if field.raw { field.value.copy() } else { pkg_json_quote(field.value) }
             out = "{out}  {pkg_json_quote(field.key)}: {rendered},\n"
         }
         // The last field carries no trailing comma.
@@ -394,20 +400,20 @@ pkg_store_list_impl: fn(roots: HangarRoots, strict: Bool) -[FS, Env]> [StoreEntr
         }
         out.push(
             StoreEntry{
-                id: entry.name,
-                name: parsed.name,
-                version: parsed.version,
-                reference: parsed.reference,
-                out: parsed.out,
-                bin: parsed.bin,
-                rlib: parsed.rlib,
-                envelope: parsed.envelope,
-                cache_identity: parsed.cache_identity,
-                references: parsed.references,
-                named_outputs: parsed.named_outputs,
-                platform_artifact_kind: parsed.platform_artifact_kind,
-                producer_record: parsed.producer_record,
-                receipt: parsed.receipt,
+                id: entry.name.copy(),
+                name: parsed.name.copy(),
+                version: parsed.version.copy(),
+                reference: parsed.reference.copy(),
+                out: parsed.out.copy(),
+                bin: parsed.bin.copy(),
+                rlib: parsed.rlib.copy(),
+                envelope: parsed.envelope.copy(),
+                cache_identity: parsed.cache_identity.copy(),
+                references: parsed.references.copy(),
+                named_outputs: parsed.named_outputs.copy(),
+                platform_artifact_kind: parsed.platform_artifact_kind.copy(),
+                producer_record: parsed.producer_record.copy(),
+                receipt: parsed.receipt.copy(),
                 realized_at: parsed.realized_at ?? 0,
                 last_used_at: parsed.last_used_at ?? 0,
             },

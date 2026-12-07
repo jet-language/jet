@@ -4,6 +4,13 @@
 // this process appends `f<TAB><line><LF>` to the file JET_COV_OUT names, so
 // every test process of the run appends to the one file the CLI reads. A
 // line past the bitmap appends on every entry; the reader keeps a set.
+//
+// `grade: generated` (TestProperty.jet): each arm of a probed function's
+// branches calls jet_rt_coverage_branch with its arm id as it starts (JetIR
+// BuildTests.jet ir_branch_probe), which sets the id's bit (below
+// COVERAGE_BRANCHES, the id taken modulo it) in the branch bitmap after the
+// line bitmap. The property engine clears it before each generated case and
+// reads the arms the case reached after it.
 
 // O_WRONLY|O_CREAT|O_APPEND|O_CLOEXEC.
 COVERAGE_OPEN: I64{525377}
@@ -13,6 +20,11 @@ COVERAGE_LINES: I64{1048576}
 
 COVERAGE_BITMAP_BYTES: I64{131072}
 
+// One bit per branch arm id modulo this.
+COVERAGE_BRANCHES: I64{262144}
+
+COVERAGE_BRANCH_BYTES: I64{32768}
+
 ^coverage_root: I64{0}
 
 // runtime-init: 4 when coverage_root
@@ -20,9 +32,53 @@ COVERAGE_BITMAP_BYTES: I64{131072}
     if (coverage_root != I64{0}) {
         return
     }
-    root: jet_rt_alloc(COVERAGE_BITMAP_BYTES, I64{8})
-    thread_zero(root, COVERAGE_BITMAP_BYTES)
+    root: jet_rt_alloc(COVERAGE_BITMAP_BYTES + COVERAGE_BRANCH_BYTES, I64{8})
+    thread_zero(root, COVERAGE_BITMAP_BYTES + COVERAGE_BRANCH_BYTES)
     #Unsafe("runtime-init runs before any other thread exists") { coverage_root = root }
+}
+
+#Export(c) jet_rt_coverage_branch: fn(arm: I64) {
+    if (coverage_root == I64{0} || arm < I64{0}) {
+        return
+    }
+    slot: arm % COVERAGE_BRANCHES
+    word: wrapping(wrapping(coverage_root + COVERAGE_BITMAP_BYTES) + (slot >> I64{6}) * I64{8})
+    bit: I64{1} << (slot & I64{63})
+    loop {
+        seen: sync_load(word)
+        if (seen & bit != I64{0}) {
+            return
+        }
+        if (sync_cas(word, seen, seen | bit) == seen) { return }
+    }
+}
+
+// Clears the branch bitmap before a generated case.
+coverage_branches_clear: fn() {
+    if (coverage_root != I64{0}) {
+        thread_zero(wrapping(coverage_root + COVERAGE_BITMAP_BYTES), COVERAGE_BRANCH_BYTES)
+    }
+}
+
+// Adds the arms the case reached to `seen` (COVERAGE_BRANCH_BYTES); true
+// when one of them was not in it yet.
+coverage_branches_merge: fn(seen: I64) -> Bool {
+    if (coverage_root == I64{0}) {
+        return false
+    }
+    branches: wrapping(coverage_root + COVERAGE_BITMAP_BYTES)
+    ^fresh: false
+    ^at: I64{0}
+    loop at < COVERAGE_BRANCH_BYTES {
+        reached: sync_load(wrapping(branches + at))
+        known: trap_word(wrapping(seen + at))
+        if (reached & ~known != I64{0}) {
+            fresh = true
+            trap_store(wrapping(seen + at), known | reached)
+        }
+        at += I64{8}
+    }
+    fresh
 }
 
 #Export(c) jet_rt_coverage_function: fn(line: I64) {
@@ -51,11 +107,11 @@ coverage_append: fn(line: I64) {
     rt_text_push_number(record, line)
     rt_text_push_word(record, I64{10}, I64{1})
     name: fd_c_path(path)
-    fd: host_call(I64{2}, name, COVERAGE_OPEN, I64{384})
+    fd: host_sys_open(name, COVERAGE_OPEN, I64{384})
     if (fd >= I64{0}) {
         // One write of a short record: O_APPEND keeps each process's records whole.
         ^_: receipt_section_write_all(fd, rt_text_data(record), rt_text_len(record))
-        ^_: host_call(I64{3}, fd, I64{0}, I64{0})
+        ^_: host_sys_close(fd)
     }
     fd_c_path_drop(name, path)
     jet_rt_string_drop(record)

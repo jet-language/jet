@@ -49,8 +49,8 @@ assert_no_leaks: fn(label: String, text: String) {
     assert(!text.contains("EACCES"), "{label} leaked OS error code: {text}")
 }
 
-raw_http_request: fn(addr: String, method: String, path: String, extra_headers: String, body: String) -[Net]> String NetError! {
-    stream: net.tcp_connect(addr)!
+raw_http_request: fn(addr: String, method: String, path: String, extra_headers: String, body: String) -[Net]> String (IOError | NetError)! {
+    ^stream: net.tcp_connect(addr)!
     wire: "{method} {path} HTTP/1.1{CRLF}Host: localhost{CRLF}{extra_headers}Content-Length: {body.bytes().len()}{CRLF}Connection: close{CRLF}{CRLF}{body}"
     stream.write_bytes(wire.bytes())!
     ^parts: [String]{}
@@ -97,7 +97,7 @@ BoomUploads: struct {
 
 // 1. Default operator sink (NO `on_error` registered):
 //    HTTP 500 body carries only `Display` while operator stderr receives full `Debug`.
-prove_default_operator_sink: fn() -[Net, FS.Read, Time, Rand]> (HTTPError | NetError | TaskFailure)! {
+prove_default_operator_sink: fn() -[Net, FS.Read, Time, Rand]> (HTTPError | IOError | NetError | TaskFailure)! {
     srv: web.app()
     io_op: "default-sink open {SECRET_PATH}: EACCES"
     _: srv.get("/default-boom", fn(_req: HTTPRequest) {
@@ -130,7 +130,7 @@ prove_default_operator_sink: fn() -[Net, FS.Read, Time, Rand]> (HTTPError | NetE
 
 // 2. Handler, action, mount, and upload-admit 500 paths:
 //    Every HTTP 500 body stays safe (`Display`) while operator records capture `Debug`.
-prove_http_paths: fn() -[DB.Read, FS.Read, FS.Replace, Net, Rand, Time]> (HTTPError | NetError | TaskFailure)! {
+prove_http_paths: fn() -[DB.Read, FS.Read, FS.Replace, Net, Rand, Time]> (HTTPError | IOError | NetError | TaskFailure)! {
     _: app.new("BoomUploads").api<BoomUploads>("/upload-api", max_upload: 1024)
     captured: Shared{[HTTPErrorRecord]{}}
     sink_ref: captured.copy()
@@ -316,7 +316,7 @@ prove_wave2_describe: fn() {
     assert_no_leaks("WebTableError.display()", WebTableError.Invalid.display())
 }
 
-run: fn() -[DB.Read, FS.Read, FS.Replace, IO, Net, Rand, Time]> (HTTPError | NetError | TaskFailure)! {
+run: fn() -[DB.Read, FS.Read, FS.Replace, IO, Net, Rand, Time]> (HTTPError | IOError | NetError | TaskFailure)! {
     prove_default_operator_sink()!
     print("default_sink_ok")
     prove_http_paths()!

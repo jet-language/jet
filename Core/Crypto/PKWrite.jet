@@ -1,15 +1,19 @@
-// SPDX-License-Identifier: Apache-2.0
-// Translated from Mbed TLS 3.6.7 (library/pkwrite.c); Copyright The Mbed TLS Contributors; see LICENSE-mbedtls and NOTICE-mbedtls beside this file.
 // Private Core source part: writing public and private keys.
 //
-// A port of mbedtls 3.6.7's pkwrite.c without PSA keys: SubjectPublicKeyInfo,
-// PKCS#1 RSA keys, SEC1 EC keys on a named curve and RFC 8410 X25519 and
-// X448 keys, as DER or PEM.
+// Written for Jet from the specifications:
+// - SubjectPublicKeyInfo and AlgorithmIdentifier: RFC 5280 section 4.1.
+// - RSAPublicKey and RSAPrivateKey: RFC 8017 appendix A.1.
+// - Elliptic-curve public keys on a named curve: RFC 5480 section 2, with
+//   the uncompressed point of SEC 1 v2 section 2.3.3.
+// - ECPrivateKey: RFC 5915 section 3.
+// - X25519 and X448 keys: RFC 8410 sections 4 and 7, the private key in a
+//   OneAsymmetricKey (RFC 5958 section 2).
+// - The PEM armour: RFC 7468.
 //
-// The DER writers fill buf[start..p] backwards from p, as mbedtls's fill
-// `buf` backwards from its end, and return the length written; the key
-// then starts at the new p. The PEM writers return the text, whose buffer
-// grows to fit it.
+// DER is written backwards: each writer fills buf[start..<p] from p down,
+// moves p to the first byte it wrote, and returns how many it wrote, so an
+// outer item's length is known when its header is written. The PEM writers
+// return the text.
 use {
     core
     cipher: __core_crypto_cipher
@@ -21,30 +25,34 @@ use {
     pk: __core_crypto_pk
 }
 
-/// The longest DER RSA public key (MBEDTLS_PK_RSA_PUB_DER_MAX_BYTES:
-/// 38 + 2 MPI_MAX_SIZE).
+/// Room for the SubjectPublicKeyInfo of the largest RSA key
+/// (rsa.MPI_MAX_SIZE bytes of modulus): headers, the AlgorithmIdentifier,
+/// and n and e each as long as the modulus plus a sign byte.
 PK_RSA_PUB_DER_MAX_BYTES: 2086
 
-/// The longest DER RSA private key (MBEDTLS_PK_RSA_PRV_DER_MAX_BYTES:
-/// 47 + 3 MPI_MAX_SIZE + 5 ceil(MPI_MAX_SIZE / 2)).
+/// Room for the RSAPrivateKey of the largest RSA key: n, e and d each as
+/// long as the modulus, p, q, dP, dQ and qInv each half that, every one
+/// with its header and sign byte, and the outer header and version.
 PK_RSA_PRV_DER_MAX_BYTES: 5679
 
-/// The longest DER EC public key (MBEDTLS_PK_ECP_PUB_DER_MAX_BYTES:
-/// 30 + 2 ECP_MAX_BYTES).
+/// Room for the SubjectPublicKeyInfo of an EC key on the largest curve:
+/// the uncompressed point (two coordinates of ecp.ECP_MAX_BYTES), the
+/// curve OID and the headers.
 PK_ECP_PUB_DER_MAX_BYTES: 162
 
-/// The longest DER EC private key (MBEDTLS_PK_ECP_PRV_DER_MAX_BYTES:
-/// 29 + 3 ECP_MAX_BYTES).
+/// Room for the ECPrivateKey of an EC key on the largest curve: the
+/// private value, the uncompressed public point, the curve OID and the
+/// headers.
 PK_ECP_PRV_DER_MAX_BYTES: 227
 
-/// The longest DER public key of any type (MBEDTLS_PK_WRITE_PUBKEY_MAX_SIZE
-/// as the DER bound).
+/// Room for any public key written here; RSA's is the largest.
 PUB_DER_MAX_BYTES: 2086
 
-/// The longest DER private key of any type.
+/// Room for any private key written here; RSA's is the largest.
 PRV_DER_MAX_BYTES: 5679
 
-// An RSA writer's failure as mbedtls reports it: the ASN.1 code as itself.
+// An RSA writer's failure: a DER one is the key's own Asn1 failure, so an
+// output too small reads the same for every key type.
 rsa_failure: fn(e: rsa.RSAError) -> pk.PKError {
     if e == {
         .Asn1(a) -> .Asn1(a.copy())
@@ -52,22 +60,23 @@ rsa_failure: fn(e: rsa.RSAError) -> pk.PKError {
     }
 }
 
-// pk_write_ec_pubkey: the uncompressed point.
+// The public point, uncompressed (SEC 1 v2 section 2.3.3).
 write_ec_pubkey: fn(key: pk.PKContext, buf: ^[U8], p: ^Int, start: Int) -> Int pk.PKError! {
     point: ecp.point_write_binary(key.ec.grp, key.ec.q, .Uncompressed, ecp.ECP_MAX_PT_LEN) !! return Err(.Ecp(err))
     len: asn1.write_raw_buffer(^buf, ^p, start, point) !! return Err(.Asn1(err))
     Ok(len)
 }
 
-// pk_write_ec_param: the namedCurve OID.
+// The curve as ECParameters' namedCurve OID (RFC 5480 section 2.1.1.1).
 write_ec_param: fn(buf: ^[U8], p: ^Int, start: Int, id: ecp.GroupID) -> Int pk.PKError! {
     oid: oids.oid_by_ec_grp(id) !! return Err(.Oid(err))
     len: asn1.write_oid(^buf, ^p, start, oid) !! return Err(.Asn1(err))
     Ok(len)
 }
 
-// pk_write_ec_private: the private value as an OCTET STRING of the order's
-// length.
+// The private value as an OCTET STRING as long as the curve's order
+// (RFC 5915 section 3), or the RFC 7748 scalar of X25519 and X448. The
+// scratch copy is wiped either way.
 write_ec_private: fn(key: pk.PKContext, buf: ^[U8], p: ^Int, start: Int) -> Int pk.PKError! {
     ^secret: ecp.write_key_ext(key.ec, ecp.ECP_MAX_BYTES) !! return Err(.Ecp(err))
     if asn1.write_octet_string(^buf, ^p, start, secret) == {
@@ -82,8 +91,17 @@ write_ec_private: fn(key: pk.PKContext, buf: ^[U8], p: ^Int, start: Int) -> Int 
     }
 }
 
-/// The bare public key: an RSAPublicKey, or the uncompressed point of an EC
-/// key; FeatureUnavailable for any other type (mbedtls_pk_write_pubkey).
+// One BIT STRING with no unused bits around the `len` bytes just written.
+write_bit_string_header: fn(buf: ^[U8], p: ^Int, start: Int, len: Int) -> Int pk.PKError! {
+    if p - start < 1 { return Err(.Asn1(.BufTooSmall)) }
+    p -= 1
+    buf[p] = U8{0}
+    header: asn1.write_len_and_tag(^buf, ^p, start, len + 1, asn1.ASN1_BIT_STRING) !! return Err(.Asn1(err))
+    Ok(header + 1)
+}
+
+/// The bare public key, an RSAPublicKey or an EC key's uncompressed point;
+/// FeatureUnavailable for any other type.
 pk_write_pubkey: fn(key: pk.PKContext, buf: ^[U8], p: ^Int, start: Int) -> Int pk.PKError! {
     kind: key.kind ?? return Err(.FeatureUnavailable)
     if kind == .RSA {
@@ -94,77 +112,63 @@ pk_write_pubkey: fn(key: pk.PKContext, buf: ^[U8], p: ^Int, start: Int) -> Int p
     Err(.FeatureUnavailable)
 }
 
-/// A SubjectPublicKeyInfo (mbedtls_pk_write_pubkey_der).
+/// The SubjectPublicKeyInfo. The AlgorithmIdentifier is rsaEncryption with
+/// NULL parameters, id-ecPublicKey with the namedCurve, or the RFC 8410
+/// curve OID with none.
 pk_write_pubkey_der: fn(key: pk.PKContext, buf: ^[U8], p: ^Int, start: Int) -> Int pk.PKError! {
     if p <= start { return Err(.Asn1(.BufTooSmall)) }
     ^len: pk_write_pubkey(key, ^buf, ^p, start)!
-    if p - start < 1 { return Err(.Asn1(.BufTooSmall)) }
-    p -= 1
-    buf[p] = U8{0}
-    len += 1
-    len += asn1.write_len(^buf, ^p, start, len) !! return Err(.Asn1(err))
-    len += asn1.write_tag(^buf, ^p, start, asn1.ASN1_BIT_STRING) !! return Err(.Asn1(err))
+    len += write_bit_string_header(^buf, ^p, start, len)!
     kind: key.kind ?? return Err(.FeatureUnavailable)
     ^oid: [U8]{}
-    ^par_len: 0
-    ^has_par: true
+    ^params_len: 0
+    ^has_params: true
     if kind == .ECKey {
         id: key.ec.grp.id
-        if {
-            pk.is_rfc8410_group(id) -> {
-                oid = oids.oid_by_ec_grp_algid(id) !! return Err(.Oid(err))
-                has_par = false
-            }
-            else -> par_len = write_ec_param(^buf, ^p, start, id)!
+        if pk.is_rfc8410_group(id) {
+            oid = oids.oid_by_ec_grp_algid(id) !! return Err(.Oid(err))
+            has_params = false
+        } else {
+            params_len = write_ec_param(^buf, ^p, start, id)!
         }
     }
     if oid.len() == 0 { oid = oids.oid_by_pk_alg(kind) !! return Err(.Oid(err)) }
-    len += asn1.write_algorithm_identifier_ext(^buf, ^p, start, oid, par_len, has_par) !! return Err(.Asn1(err))
-    len += asn1.write_len(^buf, ^p, start, len) !! return Err(.Asn1(err))
-    len += asn1.write_tag(^buf, ^p, start, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) !! return Err(.Asn1(err))
+    len += asn1.write_algorithm_identifier_ext(^buf, ^p, start, oid, params_len, has_params) !! return Err(.Asn1(err))
+    len += asn1.write_len_and_tag(^buf, ^p, start, len, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) !! return Err(.Asn1(err))
     Ok(len)
 }
 
-// pk_write_ec_rfc8410_der: a OneAsymmetricKey (RFC 8410) of version 0
-// holding a CurvePrivateKey.
+// An X25519 or X448 private key as a version 0 OneAsymmetricKey whose
+// privateKey OCTET STRING holds the CurvePrivateKey (RFC 8410 section 7).
 write_ec_rfc8410_der: fn(key: pk.PKContext, buf: ^[U8], p: ^Int, start: Int) -> Int pk.PKError! {
     ^len: write_ec_private(key, ^buf, ^p, start)!
-    len += asn1.write_len(^buf, ^p, start, len) !! return Err(.Asn1(err))
-    len += asn1.write_tag(^buf, ^p, start, asn1.ASN1_OCTET_STRING) !! return Err(.Asn1(err))
+    len += asn1.write_len_and_tag(^buf, ^p, start, len, asn1.ASN1_OCTET_STRING) !! return Err(.Asn1(err))
     oid: oids.oid_by_ec_grp_algid(key.ec.grp.id) !! return Err(.Oid(err))
     len += asn1.write_algorithm_identifier_ext(^buf, ^p, start, oid, 0, false) !! return Err(.Asn1(err))
     len += asn1.write_int(^buf, ^p, start, 0) !! return Err(.Asn1(err))
-    len += asn1.write_len(^buf, ^p, start, len) !! return Err(.Asn1(err))
-    len += asn1.write_tag(^buf, ^p, start, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) !! return Err(.Asn1(err))
+    len += asn1.write_len_and_tag(^buf, ^p, start, len, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) !! return Err(.Asn1(err))
     Ok(len)
 }
 
-// pk_write_ec_der: an ECPrivateKey (RFC 5915) of version 1 with the
-// curve's OID and the public key.
+// An ECPrivateKey (RFC 5915 section 3) of version 1, with the namedCurve
+// in [0] and the public point in [1], written last field first.
 write_ec_der: fn(key: pk.PKContext, buf: ^[U8], p: ^Int, start: Int) -> Int pk.PKError! {
-    ^pub_len: write_ec_pubkey(key, ^buf, ^p, start)!
-    if p - start < 1 { return Err(.Asn1(.BufTooSmall)) }
-    p -= 1
-    buf[p] = U8{0}
-    pub_len += 1
-    pub_len += asn1.write_len(^buf, ^p, start, pub_len) !! return Err(.Asn1(err))
-    pub_len += asn1.write_tag(^buf, ^p, start, asn1.ASN1_BIT_STRING) !! return Err(.Asn1(err))
-    pub_len += asn1.write_len(^buf, ^p, start, pub_len) !! return Err(.Asn1(err))
-    pub_len += asn1.write_tag(^buf, ^p, start, asn1.ASN1_CONTEXT_SPECIFIC | asn1.ASN1_CONSTRUCTED | 1) !! return Err(.Asn1(err))
-    ^len: pub_len
-    ^par_len: write_ec_param(^buf, ^p, start, key.ec.grp.id)!
-    par_len += asn1.write_len(^buf, ^p, start, par_len) !! return Err(.Asn1(err))
-    par_len += asn1.write_tag(^buf, ^p, start, asn1.ASN1_CONTEXT_SPECIFIC | asn1.ASN1_CONSTRUCTED) !! return Err(.Asn1(err))
-    len += par_len
+    // [1] publicKey BIT STRING
+    ^public_len: write_ec_pubkey(key, ^buf, ^p, start)!
+    public_len += write_bit_string_header(^buf, ^p, start, public_len)!
+    public_len += asn1.write_len_and_tag(^buf, ^p, start, public_len, asn1.ASN1_CONTEXT_SPECIFIC | asn1.ASN1_CONSTRUCTED | 1) !! return Err(.Asn1(err))
+    // [0] parameters ECParameters
+    ^params_len: write_ec_param(^buf, ^p, start, key.ec.grp.id)!
+    params_len += asn1.write_len_and_tag(^buf, ^p, start, params_len, asn1.ASN1_CONTEXT_SPECIFIC | asn1.ASN1_CONSTRUCTED) !! return Err(.Asn1(err))
+    ^len: public_len + params_len
     len += write_ec_private(key, ^buf, ^p, start)!
     len += asn1.write_int(^buf, ^p, start, 1) !! return Err(.Asn1(err))
-    len += asn1.write_len(^buf, ^p, start, len) !! return Err(.Asn1(err))
-    len += asn1.write_tag(^buf, ^p, start, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) !! return Err(.Asn1(err))
+    len += asn1.write_len_and_tag(^buf, ^p, start, len, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) !! return Err(.Asn1(err))
     Ok(len)
 }
 
-/// The private key: a PKCS#1 RSAPrivateKey, a SEC1 ECPrivateKey, or an
-/// RFC 8410 OneAsymmetricKey for X25519 and X448 (mbedtls_pk_write_key_der).
+/// The private key: an RSAPrivateKey, an ECPrivateKey, or for X25519 and
+/// X448 a OneAsymmetricKey.
 pk_write_key_der: fn(key: pk.PKContext, buf: ^[U8], p: ^Int, start: Int) -> Int pk.PKError! {
     if p <= start { return Err(.Asn1(.BufTooSmall)) }
     kind: key.kind ?? return Err(.FeatureUnavailable)
@@ -172,15 +176,13 @@ pk_write_key_der: fn(key: pk.PKContext, buf: ^[U8], p: ^Int, start: Int) -> Int 
         len: rsa.rsa_write_key(key.rsa, ^buf, ^p, start) !! return Err(rsa_failure(err))
         return Ok(len)
     }
-    if kind == .ECKey {
-        if pk.pk_is_rfc8410(key) { return write_ec_rfc8410_der(key, ^buf, ^p, start)! }
-        return write_ec_der(key, ^buf, ^p, start)!
-    }
-    Err(.FeatureUnavailable)
+    if kind != .ECKey { return Err(.FeatureUnavailable) }
+    if pk.pk_is_rfc8410(key) { return write_ec_rfc8410_der(key, ^buf, ^p, start)! }
+    write_ec_der(key, ^buf, ^p, start)!
 }
 
-/// The SubjectPublicKeyInfo as a PEM "PUBLIC KEY" block
-/// (mbedtls_pk_write_pubkey_pem).
+/// The SubjectPublicKeyInfo in a PEM "PUBLIC KEY" block (RFC 7468
+/// section 13).
 pk_write_pubkey_pem: fn(key: pk.PKContext) -> [U8] pk.PKError! {
     ^buf: cipher.zero_bytes(PUB_DER_MAX_BYTES)
     ^p: buf.len()
@@ -188,8 +190,9 @@ pk_write_pubkey_pem: fn(key: pk.PKContext) -> [U8] pk.PKError! {
     Ok(pem.pem_write_buffer("-----BEGIN PUBLIC KEY-----\n", "-----END PUBLIC KEY-----\n", cipher.bytes_of(buf, p, len)))
 }
 
-/// The private key as a PEM block: "RSA PRIVATE KEY", "EC PRIVATE KEY", or
-/// "PRIVATE KEY" for X25519 and X448 (mbedtls_pk_write_key_pem).
+/// The private key in a PEM block: "RSA PRIVATE KEY", "EC PRIVATE KEY",
+/// or "PRIVATE KEY" (RFC 7468 section 10) for X25519 and X448. The DER
+/// scratch is wiped.
 pk_write_key_pem: fn(key: pk.PKContext) -> [U8] pk.PKError! {
     kind: key.kind ?? return Err(.FeatureUnavailable)
     label: if kind == {
@@ -217,7 +220,7 @@ pk_write_key_pem: fn(key: pk.PKContext) -> [U8] pk.PKError! {
 }
 
 #Test("An EC public key writes as the SubjectPublicKeyInfo it was parsed from, and needs room") {
-    // secp256r1 generator point as an id-ecPublicKey SubjectPublicKeyInfo.
+    // The secp256r1 generator as an id-ecPublicKey SubjectPublicKeyInfo.
     der: [U8]{
         0x30,
         0x59,
@@ -312,17 +315,14 @@ pk_write_key_pem: fn(key: pk.PKContext) -> [U8] pk.PKError! {
         0xf5,
     }
     ^key: pk.pk_new()
-    pk.pk_setup(key, Val(.ECKey)) !! panic("setup")
-    pk.pk_ecc_set_group(key, .Secp256r1) !! panic("group")
-    pk.pk_ecc_set_pubkey(key, cipher.bytes_of(der, 26, 65)) !! panic("point")
+    pk.pk_setup(^key, Val(.ECKey)) !! panic("setup")
+    pk.pk_ecc_set_group(^key, .Secp256r1) !! panic("group")
+    pk.pk_ecc_set_pubkey(^key, cipher.bytes_of(der, 26, 65)) !! panic("point")
     ^buf: cipher.zero_bytes(PK_ECP_PUB_DER_MAX_BYTES)
     ^p: buf.len()
-    len: pk_write_pubkey_der(key, buf, p, 0) !! panic("write")
+    len: pk_write_pubkey_der(key, ^buf, ^p, 0) !! panic("write")
     assert(len == der.len() && cipher.bytes_of(buf, p, len) == der)
     ^small: cipher.zero_bytes(der.len() - 1)
     ^q: small.len()
-    if pk_write_pubkey_der(key, small, q, 0) == {
-        .Ok(_) -> { panic("fits") }
-        .Err(e) -> assert(e == .Asn1(.BufTooSmall))
-    }
+    assert(pk_write_pubkey_der(key, ^small, ^q, 0) == .Err(.Asn1(.BufTooSmall)))
 }

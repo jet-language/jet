@@ -19,6 +19,7 @@ use {
         terminal_region_print,
         terminal_region_replace,
     ]
+    files: core.files
     sys: core.sys
     term: core.term
 }
@@ -30,7 +31,7 @@ terminal_test_count: fn(haystack: String, needle: String) -> Int {
 // Set or remove one environment variable for a color-policy case.
 terminal_test_env: fn(name: String, value: String?) {
     if value == {
-        .Val(text) -> { sys.set(name, text) }
+        .Val(text) -> { sys.set(name, text) !! panic("set {name}") }
         .None -> sys.unset(name) !! panic("unset {name}")
     }
 }
@@ -87,6 +88,23 @@ terminal_test_env: fn(name: String, value: String?) {
     assert(rendered.contains("7 more objects failed with the same cause."))
 }
 
+// The collapsed card of one root cause, compared with its committed snapshot
+// read from JETPACK_TEST_REPO_ROOT (the packages suite sets it to the
+// checkout); `UPDATE_EXPECT` rewrites the snapshot first.
+#Test("terminal collapsed diagnostic card matches its snapshot") {
+    ^collector: DiagnosticCollector.new()
+    loop _ in 0..<8 {
+        collector.record(false, "E1350", "signed-cache-closure", "native Nix cache closure could not be admitted", "the same signed Nix closure failed for every requested object", "repair the signed cache response or restore network access, then retry the realization.")
+    }
+    rendered: collector.render()
+    root: sys.get("JETPACK_TEST_REPO_ROOT") ?? panic("JETPACK_TEST_REPO_ROOT must name the Jet repository whose committed snapshots the claims read")
+    snapshot: files.join(root, "Tests/Fixtures/JetpackDiagnostics/collapsed_diagnostics.stderr")
+    if sys.get("UPDATE_EXPECT") != None {
+        files.write(snapshot, rendered) !! panic("write the snapshot")
+    }
+    assert_eq(rendered, files.read(snapshot) !! panic("missing diagnostic snapshot {snapshot}"))
+}
+
 #Test("terminal plan rows keep symbols without color") {
     theme: Theme.plain()
     assert_eq(theme.render_plan_row(PlanMark.Add, "ripgrep", 8, "-", "14.1.0"), "+ ripgrep   - -> 14.1.0")
@@ -120,7 +138,7 @@ terminal_test_env: fn(name: String, value: String?) {
 #Test("terminal confirm apply without yes on a non tty is plan only") {
     // A piped stdin must refuse to apply and never wait for a prompt
     // (non-TTY rule); an attached terminal is not exercised.
-    if !term.stdin().is_tty() { assert(!Theme.plain().confirm_apply(false)) }
+    if !term.stdin().is_terminal() { assert(!Theme.plain().confirm_apply(false)) }
 }
 
 #Test("terminal live region is non tty when color is off") {

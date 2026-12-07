@@ -1,0 +1,28 @@
+// Two tasks race on one count: each reads it, then writes one more back,
+// and sends what it saw. Which task reads first, and whether one writes
+// between the other's read and write, decides the lines and the final
+// count, so only a replay that keeps the recorded order of the locks and
+// the channel prints what the recorded run printed.
+
+Score: struct {
+    count: Int,
+}
+
+bump: fn(id: Int, rounds: Int, results: Sender<String>, tally: Shared<Score>) -> Int Err! {
+    loop _ in 0..<rounds {
+        seen: tally.count
+        tally.count = seen + 1
+        results.send("task {id} saw {seen}")!
+    }
+    rounds
+}
+
+run: fn() {
+    { sender: results, receiver: lines }: channel<String>(capacity: 2)
+    tally: Shared{Score{count: 0}}
+    first: task bump(1, 5, results.copy(), tally)!
+    second: task bump(2, 5, results.copy(), tally)!
+    loop _ in 0..<10 { print(lines.receive() !! "closed") }
+    done: (first.join() !! 0) + (second.join() !! 0)
+    print("joined {done} rounds, count {tally.count}")
+}

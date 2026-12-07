@@ -1,7 +1,7 @@
 # Test vector sources
 
-The algorithm vector tests in `Core/Net/SSL/TLS.jet` (the `#Test`s after "The
-published test vectors", run with `jet test Core/Net/SSL/TLS.jet` from the
+The algorithm vector tests in `Core/Crypto/Assurance.jet` (the `#Test`s after "The
+published test vectors", run with `jet test Core/Crypto/Assurance.jet` from the
 repository root) read these files.
 
 ## NIST CAVP (committed)

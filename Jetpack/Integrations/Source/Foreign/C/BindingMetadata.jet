@@ -64,9 +64,9 @@ pkg_cffi_error: fn(diagnostic: Diagnostic) -> CFFIError {
 // A registry row with its `{field}` placeholders filled.
 pkg_ffi_diagnostic_from_row: fn(code: String, fields: [{name: String, value: String}]) -> Diagnostic {
     row: diagnostic_registry_row(code) ?? panic("diagnostic `{code}` has no generated Source registry row")
-    ^what: row.what
-    ^why: row.why
-    ^fix: row.fix
+    ^what: row.what.copy()
+    ^why: row.why.copy()
+    ^fix: row.fix.copy()
     loop field in fields {
         placeholder: "{{{field.name}}}"
         what = what.replace(placeholder, field.value)
@@ -407,11 +407,7 @@ pkg_cffi_handle_keys: fn(facts: [FFIHandleFact]) -> String {
 // The unified C binding identity over the exact header and cache bytes, the
 // typed metadata, the pinned tools, and any declared local archive. The
 // header-only hash stays the quick rebind check; this is the link-time truth.
-pkg_cffi_c_binding_identity: fn(project_root: String, lib: String, header: String, cache: String) -[FS, Env, Exec, Time.Wait]> String ForeignBridgeError! {
-    pkg_cffi_c_binding_identity_with_entry(project_root, lib, header, cache, None)!
-}
-
-pkg_cffi_c_binding_identity_with_entry: fn(project_root: String, lib: String, header: String, cache: String, entry: String?) -[FS, Env, Exec, Time.Wait]> String ForeignBridgeError! {
+pkg_cffi_c_binding_identity: fn(project_root: String, lib: String, header: String, cache: String, *, entry: String?{None}) -[FS, Env, Exec, Time.Wait]> String ForeignBridgeError! {
     header_path: pkg_cffi_canonical_or_self(header)
     cache_path: pkg_cffi_canonical_or_self(cache)
     header_bytes: files.read_bytes(header_path) !! return Err(pkg_bridge_error("could not read {header_path} for C binding identity: {err:Debug}"))
@@ -442,18 +438,10 @@ pkg_cffi_c_binding_identity_with_entry: fn(project_root: String, lib: String, he
 // Publish the C binding's common provenance record beside its generated
 // cache, including the local archive bytes when a package names a local C
 // dependency, so a changed implementation cannot reuse a header-only cache.
-pkg_cffi_write_c_binding_provenance: fn(project_root: String, lib: String, header: String, cache: String) -[FS, Env, Exec, Time.Wait]> String ForeignBridgeError! {
-    pkg_cffi_write_c_binding_provenance_with_boundary(project_root, lib, header, cache, None, None)!
-}
-
-pkg_cffi_write_c_binding_provenance_with_entry: fn(project_root: String, lib: String, header: String, cache: String, entry: String?) -[FS, Env, Exec, Time.Wait]> String ForeignBridgeError! {
-    pkg_cffi_write_c_binding_provenance_with_boundary(project_root, lib, header, cache, entry, None)!
-}
-
-pkg_cffi_write_c_binding_provenance_with_boundary: fn(project_root: String, lib: String, header: String, cache: String, entry: String?, supplied_boundary: ForeignBoundaryContract?) -[FS, Env, Exec, Time.Wait]> String ForeignBridgeError! {
+pkg_cffi_write_c_binding_provenance: fn(project_root: String, lib: String, header: String, cache: String, *, entry: String?{None}, supplied_boundary: ForeignBoundaryContract?{None}) -[FS, Env, Exec, Time.Wait]> String ForeignBridgeError! {
     header_path: pkg_cffi_canonical_or_self(header)
     cache_path: pkg_cffi_canonical_or_self(cache)
-    identity: pkg_cffi_c_binding_identity_with_entry(project_root, lib, header_path, cache_path, entry)!
+    identity: pkg_cffi_c_binding_identity(project_root, lib, header_path, cache_path, entry: entry)!
     header_sha: pkg_bridge_sha_file(header_path)!
     descriptor: pkg_binder_descriptor(C_MODULE_ROOT) ?? return Err(pkg_bridge_error("C binder descriptor is not registered"))
     metadata: pkg_cffi_metadata_or_default(cache_path, lib)!
@@ -495,8 +483,8 @@ pkg_cffi_write_c_binding_provenance_with_boundary: fn(project_root: String, lib:
         fields.push({name: "dependency", value: target})
     }
     loop input in pkg_cffi_local_c_archive_inputs(project_root, lib, entry) {
-        fields.push({name: "linked-library", value: input.library})
-        fields.push({name: "linked-archive", value: input.path})
+        fields.push({name: "linked-library", value: input.library.copy()})
+        fields.push({name: "linked-archive", value: input.path.copy()})
         archive_sha: if input.bytes == {
             .Val(bytes) -> pkg_sha256_hex(bytes)
             .None -> "missing"

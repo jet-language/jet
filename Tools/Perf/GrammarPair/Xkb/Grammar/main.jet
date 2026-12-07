@@ -1,0 +1,323 @@
+// The grammar arm of the xkb grammar pair (Tools/Perf/GrammarPair.jet): the
+// pair's corpus, one XKB text-v1 keymap, lexed N times through the
+// TokenStream `Grammar` literal of Core/UI/Syntax/Xkb.jet into its zero-copy
+// sink, then typed as core.ui.xkb's `lex` does. Hand/main.jet runs the
+// hand-written byte lexer that grammar replaced, and both print the same
+// digest.
+use {
+    core.grammar.[Grammar]
+    core.grammar.sink.[GrammarSink]
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// copy: Core/UI/Syntax/Xkb.jet `XKB_TOK_WORD` through `XKB_TOK_END`,
+// `XkbRawToken`, `XkbLexResult`, `TokenStream`, `count_newlines`,
+// `decode_xkb_string`, `XkbLexSink` and `lex_keymap`.
+XKB_TOK_WORD: 1
+
+XKB_TOK_STRING: 3
+
+XKB_TOK_KEY: 4
+
+XKB_TOK_PUNCT: 5
+
+XKB_TOK_END: 6
+
+XkbRawToken: struct {
+    kind: Int,
+    text: String,
+    line: Int,
+}
+
+XkbLexResult: enum {
+    Tokens(tokens: [XkbRawToken]),
+    Error(line: Int, message: String),
+}
+
+// Core holds this grammar under `#Allow(Jet.RawMultilineHtml, …)`; here it
+// stands as a plain declaration, as the other pair arms' grammars do.
+TokenStream: Grammar{
+        token_stream : items+=tok* EOF ;
+        tok          : text=KEYNAME # Key
+                     | text=STR     # Str
+                     | text=WORD    # Word
+                     | text=PUNCT   # Punct
+                     ;
+
+        KEYNAME      : '<' [^>\n]* '>' ;
+        STR          : '"' ([^"\\] | '\\' [^\u{00}])* '"' ;
+        WORD         : [A-Za-z0-9_]+ ;
+        PUNCT        : [\u{01}-\u{08}\u{0B}\u{0E}-\u{1F}!$%&'()*+,\-./:;=>?@\[\\\]^`{|}~\u{7F}] ;
+        WS           : [ \t\r\n\u{000C}]+ -> skip ;
+        COMMENT      : ('//' | '#') [^\n]* -> skip ;
+        BCOMMENT     : '/*' ([^*] | '*' [^/])* '*/' -> skip ;
+}
+
+count_newlines: fn(bytes: [U8], start: Int, end: Int) -> Int {
+    ^n: 0
+    limit: if end < bytes.len() { end } else { bytes.len() }
+    loop i in start..<limit {
+        if bytes[i] == (U8{10}) { n += 1 }
+    }
+    n
+}
+
+decode_xkb_string: fn(bytes: [U8], start: Int, end: Int) -> String? {
+    if end - start < 2 { return Val("") }
+    ^out: [U8]{}
+    ^i: start + 1
+    stop: end - 1
+    loop i < stop {
+        if bytes[i] == (U8{92}) && i + 1 < stop { i += 1 }
+        out.push(bytes[i])
+        i += 1
+    }
+    if String.from_bytes(out) == {
+        .Ok(s) -> Val(s)
+        .Err(_) -> None
+    }
+}
+
+XkbLexSink: struct {
+    bytes: [U8],
+    prev_end: Int,
+    line: Int,
+    out: [XkbRawToken],
+    bad_utf8_line: Int,
+    bad_utf8_msg: String,
+
+    impl GrammarSink {
+        open: fn(^self, _rule: Int) {}
+        close: fn(^self, _rule: Int) {}
+
+        token: fn(^self, kind: Int, start: Int, end: Int) {
+            if self.bad_utf8_line > 0 { return }
+            if start > self.prev_end {
+                self.line += count_newlines(self.bytes, self.prev_end, start)
+            }
+            tok_line: self.line
+            if end > start {
+                self.line += count_newlines(self.bytes, start, end)
+            }
+            if end > self.prev_end { self.prev_end = end }
+            t: TokenStreamToken.from_int(kind) !! TokenStreamToken.Eof
+            if t == {
+                .Ws | .Comment | .Bcomment -> {}
+                .Keyname -> {
+                    if end - start >= 2 {
+                        text: String.from_bytes(self.bytes[(start + 1)..<(end - 1)]) !! {
+                            self.bad_utf8_line = tok_line
+                            self.bad_utf8_msg = "a key name is not UTF-8"
+                            return
+                        }
+                        self.out.push(XkbRawToken{kind: XKB_TOK_KEY, text: text, line: tok_line})
+                    }
+                }
+                .Str -> {
+                    text: decode_xkb_string(self.bytes, start, end) ?? {
+                        self.bad_utf8_line = tok_line
+                        self.bad_utf8_msg = "a string is not UTF-8"
+                        return
+                    }
+                    self.out.push(XkbRawToken{kind: XKB_TOK_STRING, text: text, line: tok_line})
+                }
+                .Word -> {
+                    text: String.from_bytes(self.bytes[start..<end]) !! panic("token: built text is not UTF-8: {err:Debug}")
+                    self.out.push(XkbRawToken{kind: XKB_TOK_WORD, text: text, line: tok_line})
+                }
+                .Punct -> {
+                    text: String.from_bytes(self.bytes[start..<end]) !! panic("token: built text is not UTF-8: {err:Debug}")
+                    self.out.push(XkbRawToken{kind: XKB_TOK_PUNCT, text: text, line: tok_line})
+                }
+                .Eof -> {
+                    self.out.push(XkbRawToken{kind: XKB_TOK_END, text: "", line: tok_line})
+                }
+            }
+        }
+    }
+}
+
+lex_keymap: fn(source: [U8]) -> XkbLexResult {
+    // Strip NUL bytes (treated as whitespace in XKB text-v1).
+    ^clean: [U8]{}
+    loop b in source {
+        clean.push(if b == (U8{0}) { U8{32} } else { b })
+    }
+    text: String.from_bytes(clean) !! {
+        // Non-UTF-8 byte: locate the first non-ASCII byte and report its line.
+        ^line: 1
+        loop b in clean {
+            if {
+                b == (U8{10}) -> line += 1
+                b >= (U8{128}) -> return XkbLexResult.Error{line: line, message: "unexpected non-ASCII byte"}
+                else -> {}
+            }
+        }
+        return XkbLexResult.Error{line: line, message: "unexpected non-ASCII byte"}
+    }
+    ^sink: XkbLexSink{
+        bytes: clean,
+        prev_end: 0,
+        line: 1,
+        out: [XkbRawToken]{},
+        bad_utf8_line: 0,
+        bad_utf8_msg: "",
+    }
+    if TokenStream.parse_into(text, ^sink) == {
+        .Ok(_) -> {
+            if sink.bad_utf8_line > 0 {
+                return XkbLexResult.Error{line: sink.bad_utf8_line, message: sink.bad_utf8_msg}
+            }
+            XkbLexResult.Tokens{tokens: sink.out}
+        }
+        .Err(err) -> {
+            off: err.offset
+            line: 1 + count_newlines(sink.bytes, 0, off)
+            b: if off >= 0 && off < sink.bytes.len() { Int{sink.bytes[off]} } else { 0 }
+            msg: if {
+                b == 34 -> "unterminated string"
+                b == 60 -> "unterminated key name"
+                b >= 128 -> "unexpected non-ASCII byte"
+                else -> "unexpected byte"
+            }
+            XkbLexResult.Error{line: line, message: msg}
+        }
+    }
+}
+
+// copy: core.ui.xkb `T_WORD` through `T_END`, `Token`, `hex_digit`,
+// `number_value` and `lex`, with None for its line-scoped syntax errors.
+T_WORD: 1
+
+T_NUMBER: 2
+
+T_STRING: 3
+
+T_KEY: 4
+
+T_PUNCT: 5
+
+T_END: 6
+
+Token: struct {
+    kind: Int,
+    text: String,
+    value: Int,
+    line: Int,
+}
+
+hex_digit: fn(c: Int) -> Int {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    Int{-1}
+}
+
+number_value: fn(word: [U8]) -> Int {
+    if word.len() > 2 && (Int{word[0]}) == 48 && (Int{word[1]} == 120 || Int{word[1]} == 88) {
+        if word.len() > 10 { return -1 }
+        ^value: 0
+        loop i in 2..<word.len() {
+            digit: hex_digit(Int{word[i]})
+            if digit < 0 { return -1 }
+            value = value * 16 + digit
+        }
+        return value
+    }
+    if word.len() > 12 { return -1 }
+    ^value: 0
+    loop b in word {
+        c: Int{b}
+        if c < 48 || c > 57 { return -1 }
+        value = value * 10 + c - 48
+    }
+    value
+}
+
+lex: fn(source: [U8]) -> [Token]? {
+    raw: if lex_keymap(source) == {
+        .Tokens(tokens) -> tokens
+        .Error(_, _) -> return None
+    }
+    ^out: [Token]{}
+    loop tok in raw {
+        if {
+            tok.kind == XKB_TOK_WORD -> {
+                wb: tok.text.bytes()
+                first: if wb.len() > 0 { Int{wb[0]} } else { 0 }
+                value: if first >= 48 && first <= 57 { number_value(wb) } else { Int{-1} }
+                if {
+                    value >= 0 -> out.push(Token{kind: T_NUMBER, text: tok.text, value: value, line: tok.line})
+                    else -> out.push(Token{kind: T_WORD, text: tok.text, value: 0, line: tok.line})
+                }
+            }
+            else -> {
+                kind: if {
+                    tok.kind == XKB_TOK_STRING -> T_STRING
+                    tok.kind == XKB_TOK_KEY -> T_KEY
+                    tok.kind == XKB_TOK_PUNCT -> T_PUNCT
+                    else -> T_END
+                }
+                out.push(Token{kind: kind, text: tok.text, value: 0, line: tok.line})
+            }
+        }
+    }
+    Val(out)
+}
+
+// copy: Hand/main.jet `token_sum`, `mix`, `digest` and `run`.
+token_sum: fn(tokens: [Token]) -> Int {
+    ^sum: 0
+    loop token in tokens { sum += token.value + token.line }
+    sum
+}
+
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(tokens: [Token]) -> String {
+    ^words: 0
+    ^numbers: 0
+    ^strings: 0
+    ^keys: 0
+    ^punct: 0
+    ^hash: 7
+    ^last_line: 0
+    loop token in tokens {
+        if token.kind == {
+            1 -> words += 1
+            2 -> numbers += 1
+            3 -> strings += 1
+            4 -> keys += 1
+            5 -> punct += 1
+            else -> {}
+        }
+        hash = mix(mix(hash, "{token.kind} {token.value} {token.line}"), token.text)
+        last_line = token.line
+    }
+    "tokens {tokens.len()} words {words} numbers {numbers} strings {strings} keys {keys} punct {punct} lines {last_line} hash {hash}"
+}
+
+// The digest is taken once, so the timed work is the lexing.
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    source: text.bytes()
+    first: lex(source) ?? panic("{args.corpus}: the keymap does not lex")
+    per_pass: token_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        tokens: lex(source) ?? panic("{args.corpus}: the keymap does not lex")
+        count += token_sum(tokens)
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

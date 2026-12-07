@@ -1,0 +1,66 @@
+package: {
+    name: "ui_headless"
+    authority: {
+    allow: [Env, FS, IO, Net, Time]
+    }
+}
+
+use {
+    files: core.files
+    ui: core.ui
+    core.color.[Color]
+    core.term.[Key]
+}
+
+// A scripted headless window on one input, atlas, sprite and transcript
+// model. The key state each frame reads comes from the script's events; the
+// atlas's 4x2 RGBA texture is a stored-deflate PNG whose second row is
+// Up-filtered, and its `gem` region holds a transparent pixel; every frame
+// clears, blits sprites where the keys moved them and blends a translucent
+// bar. The checksums and anchor pixels are derived by hand from those
+// bytes, and every tier must print them.
+headless_root: fn() -> String {
+    candidates: [String]{"Tests/Run/UI/Headless", "."}
+    loop candidate in candidates {
+        if files.exists("{candidate}/Assets/Tiles.atlas") { return candidate }
+    }
+    "."
+}
+
+run: fn() {
+    atlas: ui.load_texture_atlas("{headless_root()}/Assets/Tiles.atlas")
+    print("atlas {atlas.name()} loaded {atlas.loaded()}")
+    x: Key.Char('x')
+    script: [[ui.UIEvent]]{
+        [ui.UIEvent]{},
+        [ui.UIEvent]{ui.UIEvent.KeyDown(Key.Right)},
+        [ui.UIEvent]{ui.UIEvent.KeyDown(x.copy())},
+        [ui.UIEvent]{ui.UIEvent.KeyUp(Key.Right), ui.UIEvent.KeyUp(x.copy())},
+    }
+    window: ui.headless(width: 8, height: 4, script: script) !! panic("an 8x4 window: {err:Debug}")
+    ^hero_x: 1
+    loop frame in window.frames() {
+        if frame.events().contains(ui.UIEvent.Close) {
+            print("frame {frame.index}: close")
+            skip
+        }
+        if frame.is_key_down(Key.Right) { hero_x += 2 }
+        frame.clear_background(Color{r: 11, g: 11, b: 13, a: 255})
+        frame.draw_sprite(atlas, "hero", hero_x, 1)
+        if frame.is_key_down(x) { frame.draw_sprite(atlas, "gem", 0, 0) }
+        frame.draw_rectangle(0, 3, 8, 1, Color{r: 232, g: 35, b: 42, a: 128})
+        right: "{frame.is_key_down(Key.Right)}/{frame.is_key_pressed(Key.Right)}/{frame.is_key_released(Key.Right)}"
+        letter: "{frame.is_key_down(x)}/{frame.is_key_pressed(x)}/{frame.is_key_released(x)}"
+        print("frame {frame.index}: right {right} x {letter} hero at {hero_x}")
+    }
+    print("checksums {window.checksums()}")
+    screen: window.load_image_from_screen()
+    show("corner", ui.get_image_color(screen, 0, 0))
+    show("hero", ui.get_image_color(screen, 5, 1))
+    show("hero below", ui.get_image_color(screen, 6, 2))
+    show("bar", ui.get_image_color(screen, 0, 3))
+}
+
+show: fn(name: String, color: Color) {
+    print("{name}: {color.r} {color.g} {color.b} {color.a}")
+}

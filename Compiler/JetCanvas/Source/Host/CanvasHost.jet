@@ -7,7 +7,8 @@
 // canvas_host_publish_graph, canvas_host_publish_failure and
 // canvas_host_publish_project, applies each source transaction a handler
 // hands it (Host/CanvasEdit.jet), and answers each debug request (JetCLI
-// CanvasDebug.jet) and profile request (JetCLI CanvasProfile.jet).
+// CanvasDebug.jet), profile request (JetCLI CanvasProfile.jet) and preview
+// request (JetCLI Previews.jet).
 use {
     host_http: core.http
     host_random: core.crypto.random
@@ -97,8 +98,10 @@ CanvasHostRoute: enum {
     Graph,
     Source,
     Transaction,
+    ProjectTransaction,
     Debug,
     Profile,
+    Preview,
     Status,
     Version,
     Unbuilt,
@@ -229,7 +232,7 @@ canvas_host_answer: fn(state: Shared<CanvasHostState>, request: HTTPRequest, edi
     authorized: canvas_host_authorized(state, request, route, path, query)
     status: if route == {
         .Status -> true
-        .Page(_) | .PanelPage | .App | .Session | .Project | .Graph | .Source | .Transaction | .Debug | .Profile | .Version | .Unbuilt | .Unknown -> false
+        .Page(_) | .PanelPage | .App | .Session | .Project | .Graph | .Source | .Transaction | .ProjectTransaction | .Debug | .Profile | .Preview | .Version | .Unbuilt | .Unknown -> false
     }
     if !status && !authorized {
         return canvas_host_response(401, CANVAS_HOST_TEXT, "devserver session, host, or origin rejected")
@@ -244,7 +247,7 @@ canvas_host_answer: fn(state: Shared<CanvasHostState>, request: HTTPRequest, edi
         .Unbuilt -> return canvas_host_response(501, CANVAS_HOST_TEXT, "`{path}` is not served by this jet's Canvas yet")
         .Unknown -> return canvas_host_response(404, CANVAS_HOST_TEXT, "404 Not Found")
         .Page(_) | .PanelPage | .App | .Session | .Project | .Graph | .Source | .Status | .Version -> {}
-        .Transaction | .Debug | .Profile -> {
+        .Transaction | .ProjectTransaction | .Debug | .Profile | .Preview -> {
             if edits == .Val(sender) && request.method == "POST" {
                 return canvas_host_transaction(state, request, sender, route)!
             }
@@ -271,18 +274,21 @@ canvas_host_answer: fn(state: Shared<CanvasHostState>, request: HTTPRequest, edi
             canvas_host_response(200, CANVAS_HOST_JSON, canvas_host_status_json(state))
         }
         .Version -> canvas_host_response(200, CANVAS_HOST_TEXT, "{canvas_host_version(state)}")
-        .Transaction | .Debug | .Profile | .Unbuilt | .Unknown -> canvas_host_response(404, CANVAS_HOST_TEXT, "404 Not Found")
+        .Transaction | .ProjectTransaction | .Debug | .Profile | .Preview | .Unbuilt | .Unknown -> canvas_host_response(404, CANVAS_HOST_TEXT, "404 Not Found")
     }
 }
 
 canvas_host_route: fn(path: String, query: String) -> CanvasHostRoute {
-    if path == "/__jet_dev_status" { return .Status }
-    if path == "/__jet_dev_version" { return .Version }
-    if path == "/" {
-        if (canvas_host_query(query, "jet_panel") ?? "") == "1" { return .PanelPage }
-        if (canvas_host_query(query, "jet_panel_app") ?? "") == "1" { return .App }
-        if (canvas_host_query(query, "jet_panel_graph") ?? "") == "1" { return .Graph }
-        return .Unknown
+    if path == {
+        "/__jet_dev_status" -> return .Status
+        "/__jet_dev_version" -> return .Version
+        "/" -> {
+            if (canvas_host_query(query, "jet_panel") ?? "") == "1" { return .PanelPage }
+            if (canvas_host_query(query, "jet_panel_app") ?? "") == "1" { return .App }
+            if (canvas_host_query(query, "jet_panel_graph") ?? "") == "1" { return .Graph }
+            return .Unknown
+        }
+        else -> {}
     }
     if path == "/__jet_dev_disconnect" || path == "/__jet_perf_browser" || path == "/__jet_web/stream" || canvas_host_devtools_path(path) {
         return .Unbuilt
@@ -299,9 +305,11 @@ canvas_host_route: fn(path: String, query: String) -> CanvasHostRoute {
         "/graph" -> .Graph
         "/source" -> .Source
         "/transaction" -> .Transaction
+        "/project/transaction" -> .ProjectTransaction
         "/debug" -> .Debug
         "/profile" -> .Profile
-        "/live" | "/source-control" | "/core-catalog" | "/proof" | "/command" | "/project/transaction" | "/query" | "/devtools" -> .Unbuilt
+        "/preview" -> .Preview
+        "/live" | "/source-control" | "/core-catalog" | "/proof" | "/command" | "/query" | "/devtools" -> .Unbuilt
         else -> .Unknown
     }
 }
@@ -326,8 +334,11 @@ canvas_host_devtools_path: fn(path: String) -> Bool {
 // The pages and script a browser opens before it holds the secret in a
 // header: they may come without an Origin.
 canvas_host_bootstrap_path: fn(path: String, query: String) -> Bool {
-    if path == "/" { return query == "jet_panel=1" || query == "jet_panel_app=1" }
-    if path == "/__jet_devtools" || path == "/__jet_devtools/workbench" { return true }
+    if path == {
+        "/" -> return query == "jet_panel=1" || query == "jet_panel_app=1"
+        "/__jet_devtools" | "/__jet_devtools/workbench" -> return true
+        else -> {}
+    }
     base: canvas_host_base(path) ?? return false
     rest: path.slice(base.len(), path.len())
     rest == "" || rest == "/" || rest == "/app.js"
@@ -346,7 +357,7 @@ canvas_host_authorized: fn(state: Shared<CanvasHostState>, request: HTTPRequest,
     if !canvas_host_single_security_headers(request) { return false }
     if route == {
         .Unknown -> return false
-        .Page(_) | .PanelPage | .App | .Session | .Project | .Graph | .Source | .Transaction | .Debug | .Profile | .Status | .Version | .Unbuilt -> {}
+        .Page(_) | .PanelPage | .App | .Session | .Project | .Graph | .Source | .Transaction | .ProjectTransaction | .Debug | .Profile | .Preview | .Status | .Version | .Unbuilt -> {}
     }
     host_header: request.header("host") ?? return false
     permit: state.guard_read()
@@ -609,6 +620,8 @@ canvas_host_status_json_of: fn(s: CanvasHostState) -> String {
     "{{\"version\":{s.version},\"state\":{json_str(word)},\"message\":{json_str("{word} · {rest}")},\"file\":{json_str(s.entry)},\"code\":{json_str(s.diagnostic_code)},\"diagnostic\":{json_str(s.diagnostic)},\"clients\":{clients},\"last_build_ms\":{s.last_build_ms},\"candidate\":{candidate},\"diagnostic_revision\":{diagnostic_revision},\"accepted_revision\":{accepted},\"last_good_revision\":{accepted}}}"
 }
 
+// A content type that is no header value answers 500.
 canvas_host_response: fn(status: Int, content_type: String, body: String) -> HTTPResponse {
-    host_server.response(status, body).header("content-type", content_type)
+    typed: host_http.HeaderValue.parse(content_type) !! return host_server.response(500, "content type `{content_type}` is no header value")
+    host_server.response(status, body).header("content-type", typed)
 }

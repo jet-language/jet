@@ -17,22 +17,22 @@ run: fn() (Closed | HTTPError | NetError | TaskFailure)! {
     t: task {
         listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
         sender.send(listener.local_addr() !! panic("address")) !! panic("send")
-        stream_one: listener.accept() !! panic("accept")
+        ^stream_one: listener.accept() !! panic("accept")
         _req_one: stream_one.read(8192) !! panic("request")
         net.tcp_reply(stream_one, "200 OK", "hello from core.http") !! panic("reply")
-        stream_two: listener.accept() !! panic("accept")
+        ^stream_two: listener.accept() !! panic("accept")
         _req_two: stream_two.read(8192) !! panic("request")
         net.tcp_reply(stream_two, "200 OK", "hello from core.http") !! panic("reply")
 
-        // PUT is idempotent: drop the first connection so session_retries(1)
+        // PUT is idempotent: drop the first connection so session(retries: 1)
         // retries once and succeeds on the second connection.
         ^put_attempts: 0
-        stream_put_one: listener.accept() !! panic("accept put 1")
+        ^stream_put_one: listener.accept() !! panic("accept put 1")
         _req_put_one: stream_put_one.read(8192) !! panic("request put 1")
         put_attempts += 1
         net.tcp_close(stream_put_one) !! panic("close put 1")
 
-        stream_put_two: listener.accept() !! panic("accept put 2")
+        ^stream_put_two: listener.accept() !! panic("accept put 2")
         _req_put_two: stream_put_two.read(8192) !! panic("request put 2")
         put_attempts += 1
         net.tcp_reply(stream_put_two, "200 OK", "put retried") !! panic("reply put 2")
@@ -40,12 +40,12 @@ run: fn() (Closed | HTTPError | NetError | TaskFailure)! {
         // POST is non-idempotent: drop the connection; the client must not retry,
         // so the next accepted connection is the sentinel GET /done.
         ^post_attempts: 0
-        stream_post: listener.accept() !! panic("accept post 1")
+        ^stream_post: listener.accept() !! panic("accept post 1")
         _req_post: stream_post.read(8192) !! panic("request post 1")
         post_attempts += 1
         net.tcp_close(stream_post) !! panic("close post 1")
 
-        stream_done: listener.accept() !! panic("accept done")
+        ^stream_done: listener.accept() !! panic("accept done")
         done_req: stream_done.read(8192) !! panic("request done")
         if done_req.starts_with("POST ") { post_attempts += 1 }
         net.tcp_reply(stream_done, "200 OK", "{put_attempts}|{post_attempts}") !! panic("reply done")
@@ -53,14 +53,14 @@ run: fn() (Closed | HTTPError | NetError | TaskFailure)! {
     addr: ch.receive() !! panic("address")
     simple: http.get("http://{addr}/") !! panic("simple request")
     configured: http_client.request("GET", "http://{addr}/")
-        .connect_timeout(1000)
+        .connect_timeout(1s)
         .send() !! panic("configured request")
     simple_body: simple.body().text(8 * 1024 * 1024) !! panic("simple body")
     configured_body: configured.body().text(8 * 1024 * 1024) !! panic("configured body")
     print(simple_body)
     print("http rungs agree: {simple.status() == configured.status() && simple_body == configured_body}")
 
-    retrying: http_client.session_retries(http_client.session(), 1)
+    retrying: http_client.session(retries: 1) !! panic("retries")
     put_resp: http_client.session_put(retrying, "http://{addr}/put", "payload") !! panic("put retry")
     put_body: put_resp.body().text(8 * 1024 * 1024) !! panic("put body")
     post_outcome: if http_client.session_post(retrying, "http://{addr}/post", "payload") == {

@@ -1,0 +1,624 @@
+// Private Core source part: the TLS 1.2 server handshake, taken over from
+// the TLS 1.3 server once the client's ClientHello offered TLS 1.2 and not
+// TLS 1.3, and the DTLS 1.2 server handshake.
+//
+// Written for Jet from the specifications:
+// - TLS 1.2: RFC 5246 section 7.3 (the full handshake and its message
+//   order), section 7.4.1.2 (ClientHello: the null compression method must
+//   be offered; a ClientHello after the handshake asks to renegotiate),
+//   section 7.4.1.3 (ServerHello), section 7.4.1.4.1 (signature
+//   algorithms), section 7.4.2 (the server's Certificate), section 7.4.3
+//   (ServerKeyExchange), section 7.4.4 (CertificateRequest), section 7.4.5
+//   (ServerHelloDone), section 7.4.6 (the client's Certificate), section
+//   7.4.7 (ClientKeyExchange), section 7.4.8 (CertificateVerify: the
+//   client's signature over every handshake message before it), section
+//   7.4.9 (Finished), section 7.1
+//   (change_cipher_spec before each Finished) and section 6.3 (the key
+//   block).
+// - TLS 1.3: RFC 8446 section 4.1.3 (the DOWNGRD sentinel a server that
+//   also speaks TLS 1.3 puts in a TLS 1.2 ServerHello.random) and section
+//   4.2.1 (a ClientHello's supported_versions).
+// - ECDHE: RFC 8422 section 5.1.1 (supported_groups), section 5.1.2
+//   (ec_point_formats: answered only when offered), section 5.4
+//   (ServerKeyExchange and its signature), section 5.7 (ClientKeyExchange)
+//   and section 5.10 (the premaster secret).
+// - Extended master secret: RFC 7627 section 5.2 and 5.3 (required here).
+// - Secure renegotiation: RFC 5746 section 3.6 (the client's
+//   renegotiation_info or TLS_EMPTY_RENEGOTIATION_INFO_SCSV, and the
+//   server's empty renegotiation_info) and section 4.4 (refusing
+//   renegotiation with no_renegotiation).
+// - AES-GCM and ChaCha20-Poly1305 suites: RFC 5288, RFC 5289, RFC 7905.
+// - Server Name Indication: RFC 6066 section 3. ALPN: RFC 7301 section 3.1
+//   and 3.2.
+// - DTLS 1.2: RFC 6347 section 4.1 (version 0xFEFD) and section 4.2.1 (the
+//   ClientHello cookie).
+//
+// Sans-IO: one whole handshake message in at a time, and out a list of
+// steps (msg12.Out12) for the transport to run. The server signs with the
+// configured certificate. With client roots configured it asks for a
+// client certificate: a chain the client sends must lead to those roots
+// and its CertificateVerify must check, and with `verify` set a client
+// that sends none fails. It never resumes and never renegotiates; the
+// master secret is wiped once its Finished is out.
+use {
+    core
+    __core_crypto_bignum.[RNG]
+    hashes: __core_crypto_md
+    wire: __core_net_tls_wire
+    sched: __core_net_tls_schedule
+    prim: __core_net_tls_primitives
+    bn: __core_crypto_bignum
+    pkparse: __core_crypto_pkparse
+    x509: __core_crypto_x509
+    x509crt: __core_crypto_x509crt
+    record: __core_net_tls_record
+    msg: __core_net_tls_messages
+    msg12: __core_net_tls_messages12
+    sched12: __core_net_tls_schedule12
+    dtlsrec: __core_net_tls_dtls_record
+    client13: __core_net_tls_client13
+    server13: __core_net_tls_server13
+    client12: __core_net_tls_client12
+}
+
+// Where the server stands (RFC 5246 section 7.3).
+Server12State: enum {
+    // Negotiated; the first flight is due from server12_start.
+    Negotiated,
+    WaitClientCertificate,
+    WaitClientKeyExchange,
+    WaitCertificateVerify,
+    WaitFinished,
+    Connected,
+}
+
+/// One TLS 1.2 or DTLS 1.2 server handshake.
+Server12: struct {
+    config: msg.Config,
+    state: Server12State,
+    hello: msg.ClientHello,
+    dtls: Bool,
+    suite: Int,
+    md: hashes.Md,
+    group: Int,
+    scheme: Int,
+    share: prim.KeyShare?,
+    server_random: [U8],
+    transcript: msg12.Transcript12,
+    // The SNI host name heard ("" without one) and the ALPN protocol
+    // chosen ("" without one).
+    server_name: String,
+    alpn: String,
+    // The client's verified chain, leaf first, parsed and as DER; empty
+    // when it sent none or was not asked.
+    peer_chain: [x509crt.X509Crt],
+    peer_ders: [[U8]],
+    master: [U8],
+
+    impl Close {
+        close: fn(^^self) {
+            ^master: self.master.move()
+            sched.wipe(^master)
+        }
+    }
+}
+
+failure: fn(alert: Int, message: String) -> wire.TLSFailure { wire.failure(alert, message) }
+
+unexpected: fn(kind: Int, when: String) -> wire.TLSFailure {
+    wire.failure(wire.ALERT_UNEXPECTED_MESSAGE, "unexpected handshake message of type {kind} {when}")
+}
+
+// Whether the client offers TLS 1.2: supported_versions when it sent one,
+// else legacy_version; DTLS versions count down from 0xFEFF.
+offers12: fn(hello: msg.ClientHello, dtls: Bool) -> Bool {
+    if dtls { return hello.legacy_version <= dtlsrec.DTLS12_VERSION }
+    if hello.extensions.contains(wire.EXT_SUPPORTED_VERSIONS) { return hello.versions.contains(wire.VERSION_TLS12) }
+    hello.legacy_version >= wire.VERSION_TLS12
+}
+
+// The first of our TLS 1.2 suites the client offers and our key fits.
+pick_suite12: fn(ours: [Int], offered: [Int], identity: msg.Identity) -> Int? {
+    loop suite in ours {
+        if prim.suite12_info(suite) == {
+            .Val(info) -> if offered.contains(suite) && prim.key_fits_suite12(info, identity.key) { return Val(suite) }
+            None -> {}
+        }
+    }
+    None
+}
+
+/// The server that takes over from `handover` (whose server_hello is
+/// empty): it checks the ClientHello and chooses the suite, group,
+/// signature scheme and protocol. `dtls` is the DTLS state at the handover,
+/// None for TLS. Nothing goes out until `server12_start`.
+server12_from_handover: fn(config: ^^msg.Config, handover: msg.Handover, dtls: msg12.DTLS12?) -> Server12 wire.TLSFailure! {
+    is_dtls: dtls != None
+    hello: if is_dtls { msg.decode_client_hello_dtls(handover.client_hello)! } else { msg.decode_client_hello(handover.client_hello)! }
+    if !config.versions.contains(wire.VERSION_TLS12) || !offers12(hello, is_dtls) {
+        return Err(failure(wire.ALERT_PROTOCOL_VERSION, "the client does not offer TLS 1.2"))
+    }
+    if !hello.compression.contains(U8{0}) { return Err(failure(wire.ALERT_ILLEGAL_PARAMETER, "the ClientHello does not offer the null compression method")) }
+    // Secure renegotiation: the extension, empty, or the signalling suite.
+    if hello.extensions.contains(wire.EXT_RENEGOTIATION_INFO) {
+        if !msg12.renegotiation_info_initial(msg.raw_body(hello.others, wire.EXT_RENEGOTIATION_INFO)) {
+            return Err(failure(wire.ALERT_HANDSHAKE_FAILURE, "the ClientHello's renegotiation_info is not empty"))
+        }
+    } else if !hello.suites.contains(wire.SUITE_EMPTY_RENEGOTIATION_INFO_SCSV) {
+        return Err(failure(wire.ALERT_HANDSHAKE_FAILURE, "the client does not support secure renegotiation"))
+    }
+    if !hello.extensions.contains(wire.EXT_EXTENDED_MASTER_SECRET) {
+        return Err(failure(wire.ALERT_HANDSHAKE_FAILURE, "the client does not offer the extended master secret"))
+    }
+    if !msg12.extended_master_secret_valid(msg.raw_body(hello.others, wire.EXT_EXTENDED_MASTER_SECRET)) {
+        return Err(wire.malformed("extended_master_secret"))
+    }
+    if hello.extensions.contains(wire.EXT_EC_POINT_FORMATS) {
+        uncompressed: msg12.ec_point_formats_uncompressed(msg.raw_body(hello.others, wire.EXT_EC_POINT_FORMATS)) ?? return Err(wire.malformed("ec_point_formats"))
+        if !uncompressed { return Err(failure(wire.ALERT_ILLEGAL_PARAMETER, "the client cannot take uncompressed points")) }
+    }
+    if !hello.extensions.contains(wire.EXT_SUPPORTED_GROUPS) {
+        return Err(failure(wire.ALERT_HANDSHAKE_FAILURE, "the ClientHello has no supported_groups"))
+    }
+    if !hello.extensions.contains(wire.EXT_SIGNATURE_ALGORITHMS) {
+        return Err(failure(wire.ALERT_HANDSHAKE_FAILURE, "the ClientHello has no signature_algorithms"))
+    }
+    ^suite: 0
+    ^scheme: 0
+    if config.identity == {
+        .Val(identity) -> {
+            suite = pick_suite12(config.suites, hello.suites, identity) ?? return Err(failure(wire.ALERT_HANDSHAKE_FAILURE, "the client offers none of our TLS 1.2 cipher suites"))
+            scheme = prim.pick_scheme12(hello.schemes, config.schemes, identity.key) ?? return Err(failure(wire.ALERT_HANDSHAKE_FAILURE, "the client accepts no signature scheme our key can make"))
+        }
+        None -> return Err(failure(wire.ALERT_INTERNAL_ERROR, "the server has no certificate"))
+    }
+    ^group: 0
+    loop candidate in config.groups {
+        if group == 0 && prim.group_known(candidate) && hello.groups.contains(candidate) { group = candidate }
+    }
+    if group == 0 { return Err(failure(wire.ALERT_HANDSHAKE_FAILURE, "the client offers none of our groups")) }
+    server_name: if hello.server_name.len() > 0 {
+        String.from_bytes(hello.server_name) !! return Err(failure(wire.ALERT_ILLEGAL_PARAMETER, "the server_name is not text"))
+    } else {
+        ""
+    }
+    ^alpn: ""
+    if config.alpn.len() > 0 && hello.alpn.len() > 0 {
+        loop name in config.alpn {
+            if alpn == "" && hello.alpn.contains(name.bytes()) { alpn = name.copy() }
+        }
+        if alpn == "" { return Err(failure(wire.ALERT_NO_APPLICATION_PROTOCOL, "the client offers none of our application protocols")) }
+    }
+    info: prim.suite12_info(suite) ?? return Err(failure(wire.ALERT_INTERNAL_ERROR, "no TLS 1.2 cipher suite {suite}"))
+    Ok(Server12{
+        config: config,
+        state: .Negotiated,
+        hello: hello,
+        dtls: is_dtls,
+        suite: suite,
+        md: info.md.copy(),
+        group: group,
+        scheme: scheme,
+        share: None,
+        server_random: [U8]{},
+        transcript: msg12.transcript12_new(handover.client_hello, dtls),
+        server_name: server_name,
+        alpn: alpn,
+        peer_chain: [x509crt.X509Crt]{},
+        peer_ders: [[U8]]{},
+        master: [U8]{},
+    })
+}
+
+// A message of ours into the transcript and out.
+send: fn(s: ^Server12, outs: ^[msg12.Out12], message: [U8]) {
+    msg12.transcript12_add(^s.transcript, message, true)
+    outs.push(.Message(message.copy()))
+}
+
+/// The server's first flight: ServerHello, Certificate, ServerKeyExchange,
+/// CertificateRequest when client roots are configured, and
+/// ServerHelloDone.
+server12_start: fn<R: RNG>(s: ^Server12, rng: ^R) -> [msg12.Out12] wire.TLSFailure! {
+    if s.state != .Negotiated { return Err(failure(wire.ALERT_INTERNAL_ERROR, "the server handshake already started")) }
+    ^random: sched.zeros(32)
+    if !rng.fill(^random) { return Err(failure(wire.ALERT_INTERNAL_ERROR, "the random source failed")) }
+    // A server that also speaks TLS 1.3 marks a TLS 1.2 ServerHello.
+    if !s.dtls && s.config.versions.contains(wire.VERSION_TLS13) {
+        loop i in 0..<8 { random[24 + i] = wire.DOWNGRADE_TLS12[i] }
+    }
+    s.server_random = random
+    ^outs: [msg12.Out12]{}
+    send(^s, ^outs, server_hello(s))
+    share: prim.key_share_new(s.group, ^rng)!
+    content: msg12.server_params_content(s.hello.random, s.server_random, s.group, share.public)
+    ^ders: [[U8]]{}
+    signature: if s.config.identity.in_place() == {
+        .Val(identity) -> {
+            loop crt in identity.chain { ders.push(crt.raw.copy()) }
+            prim.sign_message12(s.scheme, ^identity.key, content, ^rng)!
+        }
+        None -> return Err(failure(wire.ALERT_INTERNAL_ERROR, "the server has no certificate"))
+    }
+    send(^s, ^outs, msg12.encode_certificate12(ders))
+    exchange: msg12.ServerKeyExchange12{group: s.group, public: share.public.copy(), signed: msg.CertificateVerify{scheme: s.scheme, signature: signature}}
+    send(^s, ^outs, msg12.encode_server_key_exchange12(exchange))
+    // Any certificate the client may hold, under a scheme this server
+    // accepts; no authorities are named (RFC 5246 section 7.4.4).
+    asking: s.config.roots.len() > 0
+    if asking {
+        request: msg12.CertificateRequest12{types: [Int]{wire.CERT_TYPE_RSA_SIGN, wire.CERT_TYPE_ECDSA_SIGN}, schemes: s.config.schemes.copy(), authorities: [[U8]]{}}
+        send(^s, ^outs, msg12.encode_certificate_request12(request))
+    }
+    send(^s, ^outs, msg12.encode_server_hello_done())
+    s.share = Val(share)
+    s.state = if asking { .WaitClientCertificate } else { .WaitClientKeyExchange }
+    Ok(outs)
+}
+
+// The ServerHello: TLS 1.2 (or DTLS 1.2), no session id (nothing to
+// resume), and the answers to what the client offered.
+server_hello: fn(s: Server12) -> [U8] {
+    ^sh: msg.server_hello_new()
+    sh.legacy_version = if s.dtls { dtlsrec.DTLS12_VERSION } else { wire.VERSION_TLS12 }
+    sh.random = s.server_random.copy()
+    sh.suite = s.suite
+    sh.extensions.push(wire.EXT_RENEGOTIATION_INFO)
+    sh.others.push(msg.RawExtension{kind: wire.EXT_RENEGOTIATION_INFO, body: msg12.initial_renegotiation_info()})
+    sh.extensions.push(wire.EXT_EXTENDED_MASTER_SECRET)
+    sh.others.push(msg.RawExtension{kind: wire.EXT_EXTENDED_MASTER_SECRET, body: [U8]{}})
+    if s.hello.extensions.contains(wire.EXT_EC_POINT_FORMATS) {
+        sh.extensions.push(wire.EXT_EC_POINT_FORMATS)
+        sh.others.push(msg.RawExtension{kind: wire.EXT_EC_POINT_FORMATS, body: msg12.ec_point_formats_body()})
+    }
+    if s.alpn != "" {
+        ^body: [U8]{}
+        msg.put_alpn_list(^body, [[U8]]{s.alpn.bytes()})
+        sh.extensions.push(wire.EXT_ALPN)
+        sh.others.push(msg.RawExtension{kind: wire.EXT_ALPN, body: body})
+    }
+    if s.server_name != "" {
+        sh.extensions.push(wire.EXT_SERVER_NAME)
+        sh.others.push(msg.RawExtension{kind: wire.EXT_SERVER_NAME, body: [U8]{}})
+    }
+    msg.encode_server_hello(sh)
+}
+
+/// Runs one whole handshake message from the client; `protected` says
+/// whether it came under the client's new keys, after its
+/// change_cipher_spec. The steps for the transport come back in order.
+server12_message: fn<R: RNG>(s: ^Server12, message: [U8], protected: Bool, rng: ^R) -> [msg12.Out12] wire.TLSFailure! {
+    ^outs: [msg12.Out12]{}
+    kind: msg.message_type(message)
+    if s.state == {
+        .Negotiated -> return Err(unexpected(kind, "before the server's first flight"))
+        .WaitClientCertificate -> {
+            if kind != wire.HS_CERTIFICATE { return Err(unexpected(kind, "before the client's Certificate")) }
+            client_certificate(^s, message)!
+        }
+        .WaitClientKeyExchange -> {
+            if kind != wire.HS_CLIENT_KEY_EXCHANGE { return Err(unexpected(kind, "before the ClientKeyExchange")) }
+            client_key_exchange(^s, ^outs, message, ^rng)!
+        }
+        .WaitCertificateVerify -> {
+            if kind != wire.HS_CERTIFICATE_VERIFY { return Err(unexpected(kind, "before the client's CertificateVerify")) }
+            certificate_verify(^s, message)!
+        }
+        .WaitFinished -> {
+            if kind != wire.HS_FINISHED { return Err(unexpected(kind, "before the client's Finished")) }
+            if !protected { return Err(failure(wire.ALERT_UNEXPECTED_MESSAGE, "the client's Finished came before its change_cipher_spec")) }
+            client_finished(^s, ^outs, message)!
+        }
+        .Connected -> {
+            // A ClientHello now asks to renegotiate, which this server
+            // refuses with a warning and otherwise ignores.
+            if kind != wire.HS_CLIENT_HELLO { return Err(unexpected(kind, "after the handshake")) }
+            outs.push(.Warning(wire.ALERT_NO_RENEGOTIATION))
+        }
+    }
+    Ok(outs)
+}
+
+/// Whether the client's Finished verified and ours is out.
+server12_done: fn(s: Server12) -> Bool { s.state == .Connected }
+
+/// What the handshake settled; the peer chain is the client's verified
+/// chain, empty when it sent none.
+server12_negotiated: fn(s: Server12) -> msg.Negotiated {
+    msg.Negotiated{version: wire.VERSION_TLS12, suite: s.suite, alpn: s.alpn.copy(), server_name: s.server_name.copy(), peer_chain: s.peer_ders.copy()}
+}
+
+// The client's Certificate: an empty one when it holds none it may send,
+// which fails when a certificate is required; else a chain whose leaf can
+// sign and which leads to the client roots.
+client_certificate: fn(s: ^Server12, message: [U8]) wire.TLSFailure! {
+    ders: msg12.decode_certificate12(message)!
+    if ders.len() == 0 {
+        if s.config.verify { return Err(failure(wire.ALERT_HANDSHAKE_FAILURE, "the client sent no certificate")) }
+    } else {
+        ^chain: prim.parse_chain(ders)!
+        if prim.cert_type12(chain[0].pk) == 0 {
+            return Err(failure(wire.ALERT_UNSUPPORTED_CERTIFICATE, "the client's key cannot sign"))
+        }
+        flags: prim.chain_flags(^chain, ^s.config.roots, "", s.config.verify_time)
+        if flags != 0 {
+            return Err(wire.TLSFailure{alert: prim.chain_alert(flags), verify_flags: flags, message: "the client's certificate chain did not verify"})
+        }
+        s.peer_chain = chain
+        s.peer_ders = ders
+    }
+    msg12.transcript12_add(^s.transcript, message, false)
+    s.state = .WaitClientKeyExchange
+}
+
+// CertificateVerify: the client's leaf key signs every handshake message
+// before this one, under a scheme this server asked for.
+certificate_verify: fn(s: ^Server12, message: [U8]) wire.TLSFailure! {
+    signed: msg.decode_certificate_verify(message)!
+    if !s.config.schemes.contains(signed.scheme) || !prim.scheme_fits_key12(signed.scheme, s.peer_chain[0].pk) {
+        return Err(failure(wire.ALERT_ILLEGAL_PARAMETER, "the client signed with scheme {signed.scheme}, which was not asked for or does not fit its key"))
+    }
+    if !prim.signature_valid12(signed.scheme, ^s.peer_chain[0].pk, s.transcript.bytes, signed.signature) {
+        return Err(failure(wire.ALERT_DECRYPT_ERROR, "the client's CertificateVerify does not verify"))
+    }
+    msg12.transcript12_add(^s.transcript, message, false)
+    s.state = .WaitFinished
+}
+
+// ClientKeyExchange: the shared secret, the extended master secret over
+// the transcript through it, and the client's keys, pending its
+// change_cipher_spec.
+client_key_exchange: fn<R: RNG>(s: ^Server12, outs: ^[msg12.Out12], message: [U8], rng: ^R) wire.TLSFailure! {
+    public: msg12.decode_client_key_exchange12(message)!
+    ^pre_master: if s.share == {
+        .Val(share) -> prim.key_share_agree(share, public, ^rng)!
+        None -> return Err(failure(wire.ALERT_INTERNAL_ERROR, "no key share was sent"))
+    }
+    s.share = None
+    msg12.transcript12_add(^s.transcript, message, false)
+    s.master = sched12.extended_master_secret(s.md, pre_master, hashes.hash(s.md, s.transcript.bytes))
+    sched.wipe(^pre_master)
+    info: prim.suite12_info(s.suite) ?? return Err(failure(wire.ALERT_INTERNAL_ERROR, "no TLS 1.2 cipher suite {s.suite}"))
+    ^keys: sched12.key_block(s.md, s.master, s.hello.random, s.server_random, info.key_len, info.fixed_iv_len)
+    outs.push(.ReadKeys(msg12.Keys12{suite: s.suite, key: keys.client_key.copy(), iv: keys.client_iv.copy()}))
+    sched12.wipe_key_block(^keys)
+    s.state = if s.peer_chain.len() > 0 { .WaitCertificateVerify } else { .WaitFinished }
+}
+
+// The client's Finished, then ours after change_cipher_spec.
+client_finished: fn(s: ^Server12, outs: ^[msg12.Out12], message: [U8]) wire.TLSFailure! {
+    verify_data: msg.decode_finished(message, sched12.VERIFY_DATA_LEN)!
+    ^expected: sched12.verify_data(s.md, s.master, true, hashes.hash(s.md, s.transcript.bytes))
+    matches: sched.mac_equal(expected, verify_data)
+    sched.wipe(^expected)
+    if !matches { return Err(failure(wire.ALERT_DECRYPT_ERROR, "the client's Finished does not match the handshake")) }
+    msg12.transcript12_add(^s.transcript, message, false)
+    info: prim.suite12_info(s.suite) ?? return Err(failure(wire.ALERT_INTERNAL_ERROR, "no TLS 1.2 cipher suite {s.suite}"))
+    ^keys: sched12.key_block(s.md, s.master, s.hello.random, s.server_random, info.key_len, info.fixed_iv_len)
+    outs.push(.ChangeCipherSpec)
+    outs.push(.WriteKeys(msg12.Keys12{suite: s.suite, key: keys.server_key.copy(), iv: keys.server_iv.copy()}))
+    sched12.wipe_key_block(^keys)
+    ^mine: sched12.verify_data(s.md, s.master, false, hashes.hash(s.md, s.transcript.bytes))
+    send(^s, ^outs, msg.encode_finished(mine))
+    sched.wipe(^mine)
+    sched.wipe(^s.master)
+    s.transcript.bytes = [U8]{}
+    outs.push(.Done)
+    s.state = .Connected
+}
+
+// ---- tests ------------------------------------------------------------------
+
+priv test_chain: fn(path: String) -> [x509crt.X509Crt] {
+    ^chain: [x509crt.X509Crt]{}
+    _: x509crt.x509_crt_parse(^chain, core.files.read_bytes(path) !! panic("{err:Debug}")) !! panic("{err:Debug}")
+    chain
+}
+
+priv test_time: fn() -> x509.X509Time { x509.X509Time{year: 2030, mon: 1, day: 1, hour: 0, min: 0, sec: 0} }
+
+priv TEST_SUITES12: [Int]{
+    wire.SUITE_ECDHE_ECDSA_AES_128_GCM_SHA256, wire.SUITE_ECDHE_ECDSA_CHACHA20_POLY1305_SHA256,
+    wire.SUITE_ECDHE_RSA_AES_256_GCM_SHA384, wire.SUITE_ECDHE_RSA_CHACHA20_POLY1305_SHA256,
+}
+
+priv TEST_SCHEMES12: [Int]{wire.SIG_ECDSA_SECP256R1_SHA256, wire.SIG_ECDSA_SECP384R1_SHA384, wire.SIG_RSA_PSS_RSAE_SHA256, wire.SIG_RSA_PKCS1_SHA256}
+
+// A TLS 1.2 client that verifies its server against `root`.
+priv test_client_config: fn(root: String) -> msg.Config {
+    msg.Config{
+        role: .Client, versions: [Int]{wire.VERSION_TLS12}, suites: TEST_SUITES12, groups: [Int]{wire.GROUP_X25519, wire.GROUP_SECP256R1},
+        schemes: TEST_SCHEMES12, alpn: [String]{"h2", "http/1.1"}, server_name: "localhost", verify: true,
+        roots: test_chain(root), identity: None, verify_time: test_time(),
+    }
+}
+
+// The identity in `Tests/Fixtures/TLS/<fixture>.cert.pem` and `.key.pem`.
+priv test_identity: fn<R: RNG>(fixture: String, rng: ^R) -> msg.Identity {
+    key: pkparse.pk_parse_key(core.files.read_bytes("Tests/Fixtures/TLS/{fixture}.key.pem") !! panic("{err:Debug}"), None, ^rng) !! panic("{err:Debug}")
+    msg.Identity{chain: test_chain("Tests/Fixtures/TLS/{fixture}.cert.pem"), key: key}
+}
+
+// A server for `fixture` speaking `versions`.
+priv test_server_config: fn<R: RNG>(fixture: String, versions: [Int], rng: ^R) -> msg.Config {
+    msg.Config{
+        role: .Server, versions: versions.copy(), suites: TEST_SUITES12, groups: [Int]{wire.GROUP_SECP256R1, wire.GROUP_X25519},
+        schemes: TEST_SCHEMES12, alpn: [String]{"http/1.1"}, server_name: "", verify: false,
+        roots: [x509crt.X509Crt]{}, identity: Val(test_identity(fixture, ^rng)), verify_time: test_time(),
+    }
+}
+
+// Runs every handshake message `rl` holds through the client.
+priv drive_client: fn<R: RNG>(c: ^client12.Client12, rl: ^record.RecordLayer, rng: ^R) wire.TLSFailure! {
+    loop {
+        unit: record.rx_next(^rl)!
+        inbound: unit ?? return
+        if inbound == {
+            .Handshake(message) -> {
+                ^outs: client12.client12_message(^c, message, record.read_protected(rl), ^rng)!
+                msg12.apply12(^rl, ^outs)!
+            }
+            .AppData(_) | .Closed -> return Err(wire.failure(wire.ALERT_UNEXPECTED_MESSAGE, "not a handshake message"))
+        }
+    }
+}
+
+// Runs every handshake message `rl` holds through the server.
+priv drive_server: fn<R: RNG>(s: ^Server12, rl: ^record.RecordLayer, rng: ^R) wire.TLSFailure! {
+    loop {
+        unit: record.rx_next(^rl)!
+        inbound: unit ?? return
+        if inbound == {
+            .Handshake(message) -> {
+                ^outs: server12_message(^s, message, record.read_protected(rl), ^rng)!
+                msg12.apply12(^rl, ^outs)!
+            }
+            .AppData(_) | .Closed -> return Err(wire.failure(wire.ALERT_UNEXPECTED_MESSAGE, "not a handshake message"))
+        }
+    }
+}
+
+// A whole handshake: the TLS 1.3 machines meet, both hand over, and the
+// TLS 1.2 machines finish. With `client_root` set the server asks for a
+// client certificate leading to it (required when `required`), and the
+// client holds `client_fixture`'s identity ("" for none).
+priv handshake12: fn<R: RNG>(root: String, fixture: String, client_fixture: String, client_root: String, required: Bool, rng: ^R) -> {client: client12.Client12, crl: record.RecordLayer, server: Server12, srl: record.RecordLayer} wire.TLSFailure! {
+    first_client_config: test_client_config(root)
+    ^c13: client13.client13_new(^^first_client_config)
+    ^crl: record.record_layer()
+    client13.client13_start(^c13, ^crl, ^rng)!
+    first_server_config: test_server_config(fixture, [Int]{wire.VERSION_TLS12}, ^rng)
+    ^s13: server13.server13_new(^^first_server_config)
+    ^srl: record.record_layer()
+    record.rx_push(^srl, record.take_output(^crl))
+    hello: record.next_message(^srl) ?? panic("no ClientHello")
+    server_side: server13.server13_message(^s13, ^srl, hello, ^rng)!
+    server_handover: server_side ?? panic("the server did not hand over")
+    record.set_tls12(^srl)
+    ^server_config: test_server_config(fixture, [Int]{wire.VERSION_TLS12}, ^rng)
+    if client_root != "" {
+        server_config.roots = test_chain(client_root)
+        server_config.verify = required
+    }
+    ^server: server12_from_handover(^^server_config, server_handover, None)!
+    ^flight: server12_start(^server, ^rng)!
+    msg12.apply12(^srl, ^flight)!
+    record.rx_push(^crl, record.take_output(^srl))
+    server_hello_message: record.next_message(^crl) ?? panic("no ServerHello")
+    client_side: client13.client13_message(^c13, ^crl, server_hello_message, ^rng)!
+    client_handover: client_side ?? panic("the client did not hand over")
+    record.set_tls12(^crl)
+    ^client_config: test_client_config(root)
+    if client_fixture != "" { client_config.identity = Val(test_identity(client_fixture, ^rng)) }
+    ^client: client12.client12_from_handover(^^client_config, client_handover, None)!
+    drive_client(^client, ^crl, ^rng)!
+    record.rx_push(^srl, record.take_output(^crl))
+    drive_server(^server, ^srl, ^rng)!
+    record.rx_push(^crl, record.take_output(^srl))
+    drive_client(^client, ^crl, ^rng)!
+    Ok({client: client, crl: crl, server: server, srl: srl})
+}
+
+// The application data `rl` holds next.
+priv app_data: fn(rl: ^record.RecordLayer) -> [U8] {
+    unit: record.rx_next(^rl) !! panic("{err:Debug}")
+    if unit == {
+        .Val(inbound) -> if inbound == {
+            .AppData(data) -> data.copy()
+            .Handshake(_) | .Closed -> panic("not application data")
+        }
+        None -> panic("nothing arrived")
+    }
+}
+
+#Test("A TLS 1.2 client and an ECDSA server finish an ECDHE handshake with the extended master secret, then trade data both ways") {
+    ^rng: bn.StepRNG{state: U64{41}}
+    ^pair: handshake12("Tests/Fixtures/TLS/ec-root.ca.cert.pem", "ec-root.server", "", "", false, ^rng) !! panic("{err:Debug}")
+    assert(client12.client12_done(pair.client))
+    assert(server12_done(pair.server))
+    agreed: client12.client12_negotiated(pair.client)
+    assert_eq(agreed.version, wire.VERSION_TLS12)
+    assert_eq(agreed.suite, wire.SUITE_ECDHE_ECDSA_AES_128_GCM_SHA256)
+    assert_eq(agreed.alpn, "http/1.1")
+    assert_eq(agreed.peer_chain.len(), 1)
+    assert_eq(server12_negotiated(pair.server).server_name, "localhost")
+    record.send_app(^pair.crl, "ping".bytes()) !! panic("{err:Debug}")
+    record.rx_push(^pair.srl, record.take_output(^pair.crl))
+    assert_eq(app_data(^pair.srl), "ping".bytes())
+    record.send_app(^pair.srl, "pong".bytes()) !! panic("{err:Debug}")
+    record.rx_push(^pair.crl, record.take_output(^pair.srl))
+    assert_eq(app_data(^pair.crl), "pong".bytes())
+}
+
+#Test("An RSA server takes the first ECDHE_RSA suite, with the SHA-384 PRF") {
+    ^rng: bn.StepRNG{state: U64{42}}
+    ^pair: handshake12("Tests/Fixtures/TLS/custom-root.ca.cert.pem", "custom-root.server", "", "", false, ^rng) !! panic("{err:Debug}")
+    assert(server12_done(pair.server))
+    assert_eq(client12.client12_negotiated(pair.client).suite, wire.SUITE_ECDHE_RSA_AES_256_GCM_SHA384)
+    record.send_app(^pair.srl, "rsa".bytes()) !! panic("{err:Debug}")
+    record.rx_push(^pair.crl, record.take_output(^pair.srl))
+    assert_eq(app_data(^pair.crl), "rsa".bytes())
+}
+
+// The alert a handshake fails with, -1 when it finishes.
+priv handshake12_alert: fn<R: RNG>(client_fixture: String, client_root: String, required: Bool, rng: ^R) -> Int {
+    if handshake12("Tests/Fixtures/TLS/ec-root.ca.cert.pem", "ec-root.server", client_fixture, client_root, required, ^rng) == {
+        .Ok(_) -> -1
+        .Err(e) -> e.alert
+    }
+}
+
+#Test("A server with client roots takes a client chain leading to them, checks its CertificateVerify, and refuses a missing required certificate or a chain to another root") {
+    ^rng: bn.StepRNG{state: U64{45}}
+    ^pair: handshake12("Tests/Fixtures/TLS/ec-root.ca.cert.pem", "ec-root.server", "localhost", "Tests/Fixtures/TLS/localhost.cert.pem", true, ^rng) !! panic("{err:Debug}")
+    assert(server12_done(pair.server))
+    assert(client12.client12_done(pair.client))
+    assert_eq(server12_negotiated(pair.server).peer_chain.len(), 1)
+    record.send_app(^pair.crl, "mutual".bytes()) !! panic("{err:Debug}")
+    record.rx_push(^pair.srl, record.take_output(^pair.crl))
+    assert_eq(app_data(^pair.srl), "mutual".bytes())
+    // Optional: a client without a certificate still finishes, unnamed.
+    anonymous: handshake12("Tests/Fixtures/TLS/ec-root.ca.cert.pem", "ec-root.server", "", "Tests/Fixtures/TLS/localhost.cert.pem", false, ^rng) !! panic("{err:Debug}")
+    assert(server12_done(anonymous.server))
+    assert_eq(server12_negotiated(anonymous.server).peer_chain.len(), 0)
+    assert_eq(handshake12_alert("", "Tests/Fixtures/TLS/localhost.cert.pem", true, ^rng), wire.ALERT_HANDSHAKE_FAILURE)
+    assert_eq(handshake12_alert("localhost", "Tests/Fixtures/TLS/ec-root.ca.cert.pem", true, ^rng), wire.ALERT_UNKNOWN_CA)
+}
+
+#Test("A TLS 1.2 server that also speaks TLS 1.3 marks its random, and refuses a client without the extended master secret or secure renegotiation") {
+    ^rng: bn.StepRNG{state: U64{43}}
+    ^hello: msg.client_hello_new()
+    hello.random = sched.zeros(32)
+    hello.suites = TEST_SUITES12
+    hello.extensions = [Int]{wire.EXT_SUPPORTED_GROUPS, wire.EXT_SIGNATURE_ALGORITHMS}
+    hello.groups = [Int]{wire.GROUP_X25519}
+    hello.schemes = TEST_SCHEMES12
+    msg12.offer12(^hello)
+    config: test_server_config("ec-root.server", [Int]{wire.VERSION_TLS13, wire.VERSION_TLS12}, ^rng)
+    ^server: server12_from_handover(^^config, msg.Handover{client_hello: msg.encode_client_hello(hello), server_hello: [U8]{}}, None) !! panic("{err:Debug}")
+    outs: server12_start(^server, ^rng) !! panic("{err:Debug}")
+    if outs[0] == {
+        .Message(first) -> {
+            sh: msg.decode_server_hello(first) !! panic("{err:Debug}")
+            assert_eq(sh.random.slice(24, 32), wire.DOWNGRADE_TLS12)
+            assert_eq(sh.suite, wire.SUITE_ECDHE_ECDSA_AES_128_GCM_SHA256)
+            assert(sh.extensions.contains(wire.EXT_EXTENDED_MASTER_SECRET))
+            assert(sh.extensions.contains(wire.EXT_RENEGOTIATION_INFO))
+        }
+        .ChangeCipherSpec | .WriteKeys(_) | .ReadKeys(_) | .Warning(_) | .Done -> panic("the first step is not the ServerHello")
+    }
+    loop dropped in [Int]{wire.EXT_EXTENDED_MASTER_SECRET, wire.EXT_RENEGOTIATION_INFO} {
+        ^bare: hello.copy()
+        ^kept: [Int]{}
+        loop kind in hello.extensions {
+            if kind != dropped { kept.push(kind) }
+        }
+        bare.extensions = kept
+        refusing: test_server_config("ec-root.server", [Int]{wire.VERSION_TLS12}, ^rng)
+        alert: if server12_from_handover(^^refusing, msg.Handover{client_hello: msg.encode_client_hello(bare), server_hello: [U8]{}}, None) == {
+            .Ok(_) -> -1
+            .Err(e) -> e.alert
+        }
+        assert_eq(alert, wire.ALERT_HANDSHAKE_FAILURE)
+    }
+}

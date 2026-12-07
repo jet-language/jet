@@ -1,0 +1,66 @@
+# The WASI image's `core.crypto.random.bytes` runs on WASI preview1
+# `random_get` under node's WASI host. wasi_host.mjs scripts the provider's
+# answer per requested length: the main body asks for 32 bytes, the joined
+# task for 33, the code after the join for 34. Every draw prints its typed
+# outcome: `ok len=N nonzero=true`, `Length` or `Unavailable`.
+# The one entropy fill zeroes the buffer before every call. It retries
+# ERRNO_INTR from byte zero at most 16 times (17 calls), and any other errno
+# is final after one call. A failed draw wipes the buffer before it reports
+# Unavailable. Each run checks that every call saw a zeroed buffer
+# (zeroed == calls) and that the host's canary never survives in guest memory.
+requires: tool:node
+fixture: RandomGet.fixture
+env: NO_COLOR=1
+step: jet build main.jet --target wasm.wasi
+exit: 0
+step: node --no-warnings wasi_host.mjs - .jet/build/main.wasm
+exit: 0
+stdout: = "bounds: Length Length ok len=0 nonzero=false\nmain: ok len=32 nonzero=true\ntask: ok len=33 nonzero=true\nafter: ok len=34 nonzero=true\n"
+stderr: ~ "random_get len=32 calls=1 zeroed=1 last=OK\n" # the real provider, once per phase
+stderr: ~ "random_get len=33 calls=1 zeroed=1 last=OK\n"
+stderr: ~ "random_get len=34 calls=1 zeroed=1 last=OK\n"
+stderr: !~ "random_get len=0 " # an empty request never reaches the provider
+stderr: !~ "random_get len=1048577 " # nor does one past the cap
+stderr: ~ "canary=absent"
+step: node --no-warnings wasi_host.mjs 32=intr16 .jet/build/main.wasm
+exit: 0
+stdout: = "bounds: Length Length ok len=0 nonzero=false\nmain: ok len=32 nonzero=true\ntask: ok len=33 nonzero=true\nafter: ok len=34 nonzero=true\n"
+stderr: ~ "random_get len=32 calls=17 zeroed=17 last=OK\n" # 16 interrupts, each retried from a zeroed buffer, then the fill
+stderr: ~ "canary=absent"
+step: node --no-warnings wasi_host.mjs 32=intr17 .jet/build/main.wasm
+exit: 0
+stdout: = "bounds: Length Length ok len=0 nonzero=false\nmain: Unavailable\ntask: ok len=33 nonzero=true\nafter: ok len=34 nonzero=true\n"
+stderr: ~ "random_get len=32 calls=17 zeroed=17 last=INTR\n" # the 17th interrupt is final: no 18th call, which would have succeeded
+stderr: ~ "canary=absent" # the wiped buffer keeps none of the host's bytes
+step: node --no-warnings wasi_host.mjs 33=intr17 .jet/build/main.wasm
+exit: 0
+stdout: = "bounds: Length Length ok len=0 nonzero=false\nmain: ok len=32 nonzero=true\ntask: Unavailable\nafter: ok len=34 nonzero=true\n"
+stderr: ~ "random_get len=33 calls=17 zeroed=17 last=INTR\n" # the same bound inside the task
+stderr: ~ "canary=absent"
+step: node --no-warnings wasi_host.mjs 34=intr17 .jet/build/main.wasm
+exit: 0
+stdout: = "bounds: Length Length ok len=0 nonzero=false\nmain: ok len=32 nonzero=true\ntask: ok len=33 nonzero=true\nafter: Unavailable\n"
+stderr: ~ "random_get len=34 calls=17 zeroed=17 last=INTR\n" # and after the join
+stderr: ~ "canary=absent"
+step: node --no-warnings wasi_host.mjs 32=errno29 .jet/build/main.wasm
+exit: 0
+stdout: = "bounds: Length Length ok len=0 nonzero=false\nmain: Unavailable\ntask: ok len=33 nonzero=true\nafter: ok len=34 nonzero=true\n"
+stderr: ~ "random_get len=32 calls=1 zeroed=1 last=E29\n" # ERRNO_IO is final: one call, no retry
+stderr: ~ "canary=absent"
+step: node --no-warnings wasi_host.mjs 33=errno52 .jet/build/main.wasm
+exit: 0
+stdout: = "bounds: Length Length ok len=0 nonzero=false\nmain: ok len=32 nonzero=true\ntask: Unavailable\nafter: ok len=34 nonzero=true\n"
+stderr: ~ "random_get len=33 calls=1 zeroed=1 last=E52\n" # ERRNO_NOSYS in the task is final
+stderr: ~ "canary=absent"
+step: node --no-warnings wasi_host.mjs 34=errno8 .jet/build/main.wasm
+exit: 0
+stdout: = "bounds: Length Length ok len=0 nonzero=false\nmain: ok len=32 nonzero=true\ntask: ok len=33 nonzero=true\nafter: Unavailable\n"
+stderr: ~ "random_get len=34 calls=1 zeroed=1 last=E8\n" # ERRNO_BADF after the join is final
+stderr: ~ "canary=absent"
+step: node --no-warnings wasi_host.mjs 32=intr17,33=intr16,34=errno29 .jet/build/main.wasm
+exit: 0
+stdout: = "bounds: Length Length ok len=0 nonzero=false\nmain: Unavailable\ntask: ok len=33 nonzero=true\nafter: Unavailable\n"
+stderr: ~ "random_get len=32 calls=17 zeroed=17 last=INTR\n" # main's draw spends its whole bound
+stderr: ~ "random_get len=33 calls=17 zeroed=17 last=OK\n" # the task's draw still gets its own 16 retries
+stderr: ~ "random_get len=34 calls=1 zeroed=1 last=E29\n"
+stderr: ~ "canary=absent"

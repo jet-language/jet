@@ -189,7 +189,7 @@ semindex_symbol_conversion_return: fn(owner: String, method: String) -> Type? {
 // A distinct type's conversion keeps every row of its base, the
 // whole-number crossings the built-in owner leaves to `T{x}` included.
 semindex_symbol_distinct_conversion_return: fn(base: String, method: String) -> Type? {
-    if builtin_static_numeric_row(base, method) == .Val(row) { return Val(row.return_type) }
+    if builtin_static_numeric_row(base, method) == .Val(row) { return Val(row.return_type.copy()) }
     semindex_symbol_conversion_return(base, method)
 }
 
@@ -213,7 +213,7 @@ semindex_language_symbols: fn() -> [SemSymbol] {
     }
     loop row in SEMINDEX_SYMBOL_BUILTIN_METHODS {
         parts: row.qualified_name.split(".").to_list()
-        examples: if row.example == "" { [String]{} } else { [String]{row.example} }
+        examples: if row.example == "" { [String]{} } else { [String]{row.example.copy()} }
         symbols.push(semindex_symbol_builtin("builtin:method:{row.qualified_name}", parts[1], row.qualified_name, Val(parts[0]), "core.collections", SemSymbolKind.Member, row.signature, row.summary, examples))
     }
     symbols.push(semindex_symbol_builtin("builtin:method:Int.parse", "parse", "Int.parse", Val("Int"), "core.numeric", SemSymbolKind.Member, "Int.parse(text: String) -> Int ParseError!", "Parses text as an Int.", [String]{"Int.parse(text)"}))
@@ -293,7 +293,7 @@ semindex_symbol_snake: fn(name: String) -> String {
 
 semindex_symbol_conversion_method: fn(source: String) -> String {
     loop row in BUILTIN_NUMERIC_SOURCES {
-        if row.source == source { return row.method }
+        if row.source == source { return row.method.copy() }
     }
     "from_{semindex_symbol_snake(source)}"
 }
@@ -342,7 +342,7 @@ semindex_symbol_distinct_conversions: fn(owner: String, base: Type, ranged: Bool
         integer_base: base == .Int || base == .IntN(_, _)
         loop row in BUILTIN_NUMERIC_SOURCES {
             if integer_base && (row.source == "Float" || row.source == "F32") { skip }
-            conversions.push(SemSymbolConversion{method: row.method, source: row.source})
+            conversions.push(SemSymbolConversion{method: row.method.copy(), source: row.source.copy()})
         }
     }
     if !semindex_symbol_is_numeric(base) {
@@ -361,7 +361,7 @@ semindex_symbol_distinct_conversions: fn(owner: String, base: Type, ranged: Bool
         symbols.push(
             SemSymbol{
                 identity: semindex_identity("conversion", scope_identity, qualified_name),
-                name: conversion.method,
+                name: conversion.method.copy(),
                 qualified_name: qualified_name,
                 owner: Val(owner.copy()),
                 module_path: module_path.copy(),
@@ -770,11 +770,11 @@ semindex_symbol_match_import: fn(modules: [JetDriverDocModule], doc_module: JetD
 semindex_symbol_imported_module: fn(modules: [JetDriverDocModule], doc_module: JetDriverDocModule, imports: [ImportDecl], module_alias: String) -> String? {
     loop candidate in imports {
         hit: semindex_symbol_match_import(modules, doc_module, candidate, module_alias)
-        if hit.matched { return hit.path }
+        if hit.matched { return hit.path.copy() }
     }
     loop candidate in doc_module.imports {
         hit: semindex_symbol_match_import(modules, doc_module, candidate, module_alias)
-        if hit.matched { return hit.path }
+        if hit.matched { return hit.path.copy() }
     }
     None
 }
@@ -884,7 +884,7 @@ semindex_symbol_display: fn(modules: [JetDriverDocModule], module_at: [String:In
             return name_ledger_display_path(ledger, from, name, Val(from)) ?? "{name}"
         }
         decl: name_ledger_declaration(ledger, from, name) ?? return (name_ledger_display_path(ledger, from, name, Val(from)) ?? "{name}")
-        if ledger.display_paths.get({module_index: from, path: decl.path}) == .Val(projected) {
+        if ledger.display_paths.get({module_index: from, path: decl.path.copy()}) == .Val(projected) {
             return projected
         }
         ^ambiguous: false
@@ -906,7 +906,7 @@ semindex_symbol_display: fn(modules: [JetDriverDocModule], module_at: [String:In
                 ^target_path: String?{None}
                 if alias.target_module == .Val(target) {
                     if name_ledger_declaration(ledger, target, name_facts_leaf(alias.target)) == .Val(target_row) {
-                        target_path = Val(ledger.display_paths.get({module_index: target, path: target_row.path}) ?? target_row.path)
+                        target_path = Val(ledger.display_paths.get({module_index: target, path: target_row.path.copy()}) ?? target_row.path.copy())
                     }
                 }
                 if target_path == None && alias.target.contains(".") { target_path = Val("{alias.target}") }
@@ -916,7 +916,7 @@ semindex_symbol_display: fn(modules: [JetDriverDocModule], module_at: [String:In
                 }
             }
         }
-        if ambiguous { return decl.path }
+        if ambiguous { return decl.path.copy() }
         return "{name}"
     }
     // copy: `name` stays with the caller (`name` is a read parameter: no move out of it, E0201) and
@@ -989,7 +989,7 @@ semindex_build_symbols: fn(index: SemIndex, modules: [JetDriverDocModule], name_
         display_owner: if owner == .Val(value) { Val(semindex_symbol_display(modules, module_at, indexed_modules, def.module_path, value, name_ledger)) } else { None }
         qualified_name: semindex_symbol_canonical_name(modules, module_at, def.module_path, def.name, owner, def.def_span, name_ledger)
         shape: semindex_symbol_shape(display_name, def.kind, display_owner)
-        ^signature: shape.signature
+        ^signature: shape.signature.copy()
         if module_at.get(def.module_path) == .Val(position) {
             if markers.get(semindex_symbol_marker_key(position, def.name, def.def_span)) == .Val(marker) {
                 signature = marker
@@ -1038,10 +1038,10 @@ semindex_build_symbols: fn(index: SemIndex, modules: [JetDriverDocModule], name_
                 qualified_name: qualified_name,
                 owner: display_owner,
                 module_path: def.module_path.copy(),
-                kind: shape.kind,
+                kind: shape.kind.copy(),
                 signature: signature,
-                summary: docs.summary,
-                examples: docs.examples,
+                summary: docs.summary.copy(),
+                examples: docs.examples.copy(),
                 provenance: SemSymbolProvenance.Source{module_path: def.module_path.copy()},
                 span: Val(def.def_span),
                 lexical_scope: scope,

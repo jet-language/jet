@@ -1,0 +1,180 @@
+// Every signal handler the runtime installs runs on the thread's alternate
+// signal stack (SA_ONSTACK), so a signal that lands while a fiber or task
+// stack is at its guard page never runs its handler into that guard. This
+// reads each rt_sigaction (x86-64 syscall 13) in the runtime source and checks
+// the action it sets:
+// - an action passed as words carries SA_ONSTACK in its flags, or has no
+//   flags and no restorer, which sets the default or ignored disposition (a
+//   handler with no SA_RESTORER could not return);
+// - an action passed by address is null (the call only reads the current
+//   action), has its flags word stored as a literal in the same file, or is an
+//   old-action buffer an rt_sigaction of the file filled, so restoring it
+//   gives back a disposition the kernel held.
+use sigstack_files: core.files
+
+SIGSTACK_RUNTIME: "Compiler/JetRuntime/Source"
+
+// SA_ONSTACK, 0x08000000.
+SIGSTACK_ONSTACK: 134217728
+
+// One rt_sigaction call: its source line, the syscall wrapper it goes
+// through, and the arguments after the syscall number.
+SigstackCall: struct {
+    line: Int,
+    callee: String,
+    args: [String],
+}
+
+SigstackScan: struct {
+    findings: [String],
+    handlers: Int,
+}
+
+sigstack_word_byte: fn(byte: U8) -> Bool {
+    (byte >= (U8{97}) && byte <= (U8{122})) || (byte >= (U8{65}) && byte <= (U8{90})) || (byte >= (U8{48}) && byte <= (U8{57})) || byte == (U8{95})
+}
+
+// The identifier that ends `text`, else "".
+sigstack_callee: fn(text: String) -> String {
+    bytes: text.bytes()
+    ^start: bytes.len()
+    loop start > 0 && sigstack_word_byte(bytes[start - 1]) {
+        start -= 1
+    }
+    text.slice(start, text.len())
+}
+
+// The top-level arguments of the call whose argument list `text` continues,
+// up to its closing parenthesis, each trimmed.
+sigstack_args: fn(text: String) -> [String] {
+    ^args: [String]{}
+    ^depth: 0
+    ^start: 0
+    loop (at, byte) in text.bytes() {
+        if byte == {
+            40 | 91 | 123 -> depth += 1
+            41 | 93 | 125 -> {
+                if depth == 0 {
+                    args.push(text.slice(start, at).trim())
+                    return args
+                }
+                depth -= 1
+            }
+            44 -> {
+                if depth == 0 {
+                    args.push(text.slice(start, at).trim())
+                    start = at + 1
+                }
+            }
+            else -> {}
+        }
+    }
+    args
+}
+
+// The value of an `I64{N}` literal, else None.
+sigstack_literal: fn(text: String) -> Int? {
+    if !text.starts_with("I64{{") || !text.ends_with("}}") { return None }
+    Val(Int.parse(text.slice(4, text.len() - 1)) !! return None)
+}
+
+sigstack_onstack: fn(flags: Int) -> Bool { (flags & SIGSTACK_ONSTACK) != 0 }
+
+// The rt_sigaction calls in one runtime source: syscall 13 through a syscall
+// wrapper, comment lines skipped.
+sigstack_calls: fn(source: String) -> [SigstackCall] {
+    ^calls: [SigstackCall]{}
+    ^number: 0
+    loop line in source.split("\n") {
+        number += 1
+        if line.trim().starts_with("//") { skip }
+        parts: line.split_once("(I64{{13}}, ") ?? skip
+        callee: sigstack_callee(parts.before)
+        if !callee.contains("syscall") { skip }
+        calls.push(SigstackCall{line: number, callee: callee, args: sigstack_args(parts.after)})
+    }
+    calls
+}
+
+// The flags word `source` stores into the action at `action`, the second
+// word of the kernel's sigaction layout, else None.
+sigstack_stored_flags: fn(source: String, action: String) -> Int? {
+    marker: "({action} + I64{{8}}), "
+    loop line in source.split("\n") {
+        parts: line.split_once(marker) ?? skip
+        value: (parts.after.split_once(")") ?? skip).before
+        return sigstack_literal(value)
+    }
+    None
+}
+
+// Whether `action` is the old-action buffer of an rt_sigaction in `calls`.
+sigstack_kernel_wrote: fn(calls: [SigstackCall], action: String) -> Bool {
+    loop call in calls {
+        if call.callee != "os_syscall_stack4_i64" && call.args.len() >= 3 && call.args[2] == action { return true }
+    }
+    false
+}
+
+// The findings for one runtime source, and how many handler installs it
+// checked.
+sigstack_scan: fn(file: String, source: String) -> SigstackScan {
+    calls: sigstack_calls(source)
+    ^findings: [String]{}
+    ^handlers: 0
+    loop call in calls {
+        at: "{file}:{call.line}"
+        if call.args.len() < 4 {
+            findings.push("{at}: an rt_sigaction this guard cannot read; keep the call on one line with its action's words as arguments")
+            skip
+        }
+        if call.callee == "os_syscall_stack4_i64" {
+            // signal, handler, flags, restorer, mask, mask size
+            flags: sigstack_literal(call.args[2]) ?? -1
+            if flags >= 0 && sigstack_onstack(flags) {
+                handlers += 1
+            } else if !(flags == 0 && call.args[3] == "I64{{0}}") {
+                findings.push("{at}: rt_sigaction installs a handler without SA_ONSTACK (flags {call.args[2]}); add SA_ONSTACK (0x08000000) so it runs on the thread's alternate stack")
+            }
+        } else {
+            // signal, action address, old action address, mask size
+            action: call.args[1]
+            if action == "I64{{0}}" { skip }
+            if sigstack_stored_flags(source, action) == .Val(flags) {
+                if sigstack_onstack(flags) {
+                    handlers += 1
+                } else {
+                    findings.push("{at}: rt_sigaction installs the action at `{action}` without SA_ONSTACK (flags {flags}); add SA_ONSTACK (0x08000000) so it runs on the thread's alternate stack")
+                }
+            } else if !sigstack_kernel_wrote(calls, action) {
+                findings.push("{at}: rt_sigaction installs the action at `{action}`, whose flags word this file never stores; store it as a literal that holds SA_ONSTACK")
+            }
+        }
+    }
+    SigstackScan{findings: findings, handlers: handlers}
+}
+
+#Test("every runtime signal handler runs on the alternate signal stack") {
+    guards_enter_root()
+    ^files: [String]{}
+    loop child in (sigstack_files.list_dir(SIGSTACK_RUNTIME) !! panic("list {SIGSTACK_RUNTIME}: {err}")) {
+        if !child.is_dir && child.name.ends_with(".jet") { files.push(child.name.copy()) }
+    }
+    files.sort()
+    ^findings: [String]{}
+    ^handlers: 0
+    loop file in files {
+        scan: sigstack_scan(file, sigstack_files.read("{SIGSTACK_RUNTIME}/{file}") !! panic("read {file}: {err}"))
+        loop finding in scan.findings { findings.push(finding.copy()) }
+        handlers += scan.handlers
+    }
+    assert(handlers >= 6, "the guard checked only {handlers} handler installs; the runtime installs at least six")
+    assert_eq(findings.join("\n"), "")
+}
+
+#Test("the altstack guard refuses a handler without SA_ONSTACK") {
+    source: "    ^_: os_syscall_stack4_i64(I64{{13}}, signal, handler, I64{{469762048}}, restore(), I64{{0}}, I64{{8}})\n    ^_: os_syscall_stack4_i64(I64{{13}}, signal, handler, I64{{335544320}}, restore(), I64{{0}}, I64{{8}})\n    ^_: os_syscall_stack4_i64(I64{{13}}, signal, I64{{0}}, I64{{0}}, I64{{0}}, I64{{0}}, I64{{8}})\n    // os_syscall_stack4_i64(I64{{13}}, signal, handler, I64{{0}}, restore(), I64{{0}}, I64{{8}})\n    trap_store(wrapping(act + I64{{8}}), I64{{67108868}})\n    ^_: trap_syscall(I64{{13}}, I64{{31}}, act, I64{{0}}, I64{{8}}, I64{{0}}, I64{{0}})\n    ^_: host_syscall(I64{{13}}, signal, I64{{0}}, saved, I64{{8}}, I64{{0}}, I64{{0}})\n    ^_: host_syscall(I64{{13}}, signal, saved, I64{{0}}, I64{{8}}, I64{{0}}, I64{{0}})\n    ^_: host_syscall(I64{{13}}, signal, unknown, I64{{0}}, I64{{8}}, I64{{0}}, I64{{0}})\n"
+    scan: sigstack_scan("Probe.jet", source)
+    assert_eq(scan.handlers, 1)
+    assert_eq(scan.findings.join("\n"), "Probe.jet:2: rt_sigaction installs a handler without SA_ONSTACK (flags I64{{335544320}}); add SA_ONSTACK (0x08000000) so it runs on the thread's alternate stack\nProbe.jet:6: rt_sigaction installs the action at `act` without SA_ONSTACK (flags 67108868); add SA_ONSTACK (0x08000000) so it runs on the thread's alternate stack\nProbe.jet:9: rt_sigaction installs the action at `unknown`, whose flags word this file never stores; store it as a literal that holds SA_ONSTACK")
+}

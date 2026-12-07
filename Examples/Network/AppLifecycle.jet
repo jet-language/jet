@@ -31,7 +31,7 @@ place_order: fn(pool: DBPool) -> HTTPResponse HTTPError! {
 }
 
 // What the client reads until the server closes the connection.
-read_all: fn(stream: TCPStream) -> String {
+read_all: fn(stream: ^TCPStream) -> String {
     ^parts: [String]{}
     loop {
         part: stream.read(8192) !! break
@@ -44,16 +44,16 @@ read_all: fn(stream: TCPStream) -> String {
 // What a load balancer's readiness probe gets: the status and body of
 // `GET /__jet/ready`, or a refused connect.
 probe: fn(addr: String) -> String {
-    stream: net.tcp_connect(addr) !! return "connect refused"
+    ^stream: net.tcp_connect(addr) !! return "connect refused"
     stream.write_bytes("GET /__jet/ready HTTP/1.1{crlf()}Host: local{crlf()}{crlf()}".bytes()) !! return "write failed"
-    raw: read_all(stream)
+    raw: read_all(^stream)
     status: raw.split(" ").to_list()
     body: raw.split("{crlf()}{crlf()}").to_list()
     if status.len() < 2 { return "no answer" }
     "{status[1]} {body[body.len() - 1]}"
 }
 
-run: fn() (HTTPError | NetError | TaskFailure)! {
+run: fn() (HTTPError | IOError | NetError | TaskFailure)! {
     // A pool whose store can't open is not ready, so nothing binds.
     missing: db.pool("missing-dir/orders.sqlite", max: 1) !! panic("pool")
     print("store missing, pool ready: {missing.ready() !! false}")
@@ -75,7 +75,7 @@ run: fn() (HTTPError | NetError | TaskFailure)! {
     }
     print("3. serving: readiness {listening.readiness()}, probe {probe(addr)}")
 
-    client: net.tcp_connect(addr)!
+    ^client: net.tcp_connect(addr)!
     client.write_bytes("POST /order HTTP/1.1{crlf()}Host: local{crlf()}{crlf()}".bytes())!
     polls = 0
     loop pool.receipt().leased == 0 && polls < 400 {
@@ -107,7 +107,7 @@ run: fn() (HTTPError | NetError | TaskFailure)! {
         }
     }
 
-    response: read_all(client)
+    response: read_all(^client)
     answered: response.contains("200")
     print("9. the canceled handler's response was sent: {answered}")
 

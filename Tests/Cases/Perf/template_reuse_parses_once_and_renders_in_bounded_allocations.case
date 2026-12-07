@@ -1,0 +1,16 @@
+# A parsed template is reused, and the alloc lens measures what reuse costs:
+# main.jet parses one HTML template on line 9, so no allocation there repeats
+# per render, and renders it 1000 times on line 12. Each render allocates the
+# encoded data tree, its lookups, the output buffer and the returned text,
+# about 20 times in all; no step count or written run puts a result on the
+# heap, so the whole run stays within 25 allocations a render.
+requires: os-name:linux
+requires: arch:x86_64
+fixture: TemplateReuseAllocations.fixture
+env: NO_COLOR=1
+step run: jet perf run --lens alloc main.jet --out {work}/template.jettrace
+exit: 0
+stdout: = "renders=1000 bytes=16890\n"
+json: file template.jettrace doc $.content.receipt_sections[?name="allocations"][0].value.sites[?line=9][?allocations>=1000] #= 0 # the parse is not repeated per render
+json: file template.jettrace doc $.content.receipt_sections[?name="allocations"][0].value.sites[?line=12][?allocations>=1000] #> 0 # the renders allocate on their own line
+json: file template.jettrace doc $.content.receipt_sections[?name="allocations"][0].value.allocations <= 25000 # within 25 allocations a render

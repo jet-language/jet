@@ -10,6 +10,23 @@
 // for its report. JET_PROP_SEED replays a run's printed seed; without it the
 // seed is fresh entropy.
 //
+// Stored inputs: before any generated case the property replays each input
+// the file JET_FUZZ_CORPUS names stores for it (the CLI gathers them from
+// the corpus directory, JetCLI TestFuzzCorpus.jet), one
+// `<test><TAB><path><TAB><choice>,<choice>…<LF>` line each, as an ordinary
+// case outside the budget; a failing one fails the property naming its path.
+//
+// Guided generation (`grade: generated`, when JET_FUZZ_KEEP names the keep
+// file): each case's branch arms (JetRuntime Coverage.jet) are added to the
+// arms the property has reached, and a passing case that reached a new arm
+// joins the pool and is appended to the keep file as
+// `<test><TAB>branch<TAB><choices><LF>`; the minimized failure is appended as
+// `<test><TAB>failure<TAB><choices><LF>`. Stored inputs seed the pool. After
+// PROPERTY_GUIDE_WARMUP fresh cases, half the cases (by the seed) replay a
+// pooled sequence with one to four choices replaced by fresh words, or cut
+// short there (replay mode 2), so a run's first cases are the unguided
+// run's. JET_FUZZ_TIME_MS ends the cases once that many milliseconds passed.
+//
 // Generated test.invoke(ctx, message) draws each parameter (jet_rt_test_property_*),
 // rejects the case when one of the property's `#Pre` clauses fails on them
 // (jet_rt_test_property_reject, without running the body), else hands the
@@ -20,9 +37,13 @@
 //   +0 recorded choices: count, capacity, data (a native word list)
 //   +24 replay prefix data, +32 prefix length, +40 next prefix index
 //   +48 SplitMix64 state, +56 the case's rendered inputs (owned text or 0)
-//   +64 replay mode (1: read the prefix, a choice past its end is 0)
+//   +64 replay mode (1: read the prefix, a choice past its end is 0; 2: read
+//       the prefix modulo each bound, a choice past its end is fresh)
 //   +72 the case budget (property_budget)
 //   +80 the case was rejected (1), +88 the cases rejected so far
+//   +96 the reached-arm bitmap (COVERAGE_BRANCH_BYTES) of a guided run, else 0
+//   +104 the pool of a guided run (a word list of choice lists), else 0
+//   +112 the monotonic deadline in nanoseconds (property_deadline), else 0
 // A case result (PROPERTY_RUN_BYTES): +0 owned error text (0 on success),
 // +8 owned captured stdout, +16 whole-test skip.
 
@@ -32,11 +53,14 @@ PROPERTY_SHRINK_RUNS: I64{2000}
 
 PROPERTY_REJECT_FACTOR: I64{10}
 
-PROPERTY_CTX_BYTES: I64{96}
+PROPERTY_CTX_BYTES: I64{120}
 
 PROPERTY_RUN_BYTES: I64{24}
 
 PROPERTY_SEED_LIMIT: I64{9223372036854775807}
+
+// The fresh cases a guided run draws before it replays pooled sequences.
+PROPERTY_GUIDE_WARMUP: I64{100}
 
 property_shr: fn(value: I64, shift: I64) -> I64 {
     (value >> shift) & (I64{1} << (I64{64} - shift)) - I64{1}
@@ -105,11 +129,13 @@ property_simpler: fn(left: I64, right: I64) -> Bool {
 // A choice in 0..<bound, recorded for replay and shrinking.
 #Export(c) jet_rt_test_property_draw: fn(ctx: I64, bound: I64) -> I64 {
     ^value: I64{0}
-    if (trap_word(wrapping(ctx + I64{64})) != I64{0}) {
+    mode: trap_word(wrapping(ctx + I64{64}))
+    if (mode != I64{0}) {
         at: trap_word(wrapping(ctx + I64{40}))
         if (at < trap_word(wrapping(ctx + I64{32}))) {
             value = trap_word(wrapping(trap_word(wrapping(ctx + I64{24})) + at * I64{8}))
-        }
+            if (mode == I64{2} && bound > I64{0}) { value = (value & PROPERTY_SEED_LIMIT) % bound }
+        } else if (mode == I64{2} && bound > I64{1}) { value = (property_next(ctx) & PROPERTY_SEED_LIMIT) % bound }
         trap_store(wrapping(ctx + I64{40}), at + I64{1})
     } else if (bound > I64{1}) { value = (property_next(ctx) & I64{9223372036854775807}) % bound }
     if (value >= bound) { value = if (bound > I64{0}) { bound - I64{1} } else { I64{0} } }
@@ -322,14 +348,48 @@ property_budget: fn(ctx: I64) -> I64 {
     rt_static_text("JET_FUZZ_ITERATIONS must be a whole number from 1 to 9223372036854775807")
 }
 
+// The run's deadline into ctx+112: now plus JET_FUZZ_TIME_MS milliseconds (a
+// whole number of at least 1), else none (0). Null on success, else the
+// owned failure text.
+property_deadline: fn(ctx: I64) -> I64 {
+    value: test_environment(env_name_jet_fuzz_time_ms())
+    if (value == I64{0}) { return I64{0} }
+    parsed: property_seed_parse(value, wrapping(ctx + I64{112}))
+    test_text_drop(value)
+    limit: trap_word(wrapping(ctx + I64{112}))
+    if (!parsed || limit < I64{1} || limit > PROPERTY_SEED_LIMIT /% I64{2000000}) {
+        trap_store(wrapping(ctx + I64{112}), I64{0})
+        return rt_static_text("JET_FUZZ_TIME_MS must be a whole number from 1 to 4611686018427")
+    }
+    trap_store(wrapping(ctx + I64{112}), sync_now_ns() + limit * I64{1000000})
+    I64{0}
+}
+
+// Whether the run's deadline (ctx+112) has passed.
+property_late: fn(ctx: I64) -> Bool {
+    deadline: trap_word(wrapping(ctx + I64{112}))
+    deadline != I64{0} && sync_now_ns() >= deadline
+}
+
+// " of <budget>", or " within its time budget" for a run the deadline
+// bounds alone (the CLI's budget of PROPERTY_SEED_LIMIT cases).
+property_report_budget: fn(target: I64, ctx: I64) {
+    budget: trap_word(wrapping(ctx + I64{72}))
+    if (budget == PROPERTY_SEED_LIMIT) {
+        jet_rt_string_builder_push(target, rt_static_text(" within its time budget"))
+        return
+    }
+    jet_rt_string_builder_push(target, rt_static_text(" of "))
+    rt_text_push_number(target, budget)
+}
+
 // The failure report of the minimized case: where it failed, how to replay
 // it, its inputs and its own report (`error`, taken).
 property_report: fn(ctx: I64, failed_case: I64, seed: I64, error: I64) -> I64 {
     target: jet_rt_string_builder_new()
     jet_rt_string_builder_push(target, rt_static_text("property failed on case "))
     rt_text_push_number(target, failed_case)
-    jet_rt_string_builder_push(target, rt_static_text(" of "))
-    rt_text_push_number(target, trap_word(wrapping(ctx + I64{72})))
+    property_report_budget(target, ctx)
     jet_rt_string_builder_push(target, rt_static_text(" (seed "))
     rt_text_push_number(target, seed)
     jet_rt_string_builder_push(target, rt_static_text("; replay with JET_PROP_SEED="))
@@ -375,12 +435,220 @@ property_rejected_verdict: fn(ctx: I64, ran: I64, seed: I64) -> I64 {
     target
 }
 
+// Whether bytes [start, end) of `data_value` are the bytes of `name`.
+property_field_is: fn(data_value: I64, start: I64, end: I64, name: I64) -> Bool {
+    length: rt_text_len(name)
+    if (end - start != length) { return false }
+    bytes: rt_text_data(name)
+    ^at: I64{0}
+    loop at < length {
+        if (trap_byte(wrapping(data_value + start + at)) != trap_byte(wrapping(bytes + at))) { return false }
+        at += I64{1}
+    }
+    true
+}
+
+// The choice list (owned) written in bytes [start, end) of `data_value` as
+// `<choice>,<choice>…` (empty for no choices), each below 2^63; 0 when it
+// is not one.
+property_choices_parse: fn(data_value: I64, start: I64, end: I64) -> I64 {
+    choices: property_words_new()
+    if (start == end) { return choices }
+    ^value: I64{0}
+    ^digits: I64{0}
+    ^at: start
+    loop at <= end {
+        if (at == end || trap_byte(wrapping(data_value + at)) == I64{44}) {
+            if (digits == I64{0}) {
+                property_words_free(choices, I64{24})
+                return I64{0}
+            }
+            property_words_push(choices, value)
+            value = I64{0}
+            digits = I64{0}
+        } else {
+            digit: trap_byte(wrapping(data_value + at)) - I64{48}
+            if (digit < I64{0} || digit > I64{9} || value > (PROPERTY_SEED_LIMIT - digit) /% I64{10}) {
+                property_words_free(choices, I64{24})
+                return I64{0}
+            }
+            value = value * I64{10} + digit
+            digits += I64{1}
+        }
+        at += I64{1}
+    }
+    choices
+}
+
+// The stored inputs of property `name` (borrowed) in the file
+// JET_FUZZ_CORPUS names: a word list of pairs, an owned choice list and then
+// its owned path, in file order. Empty when no file is named or it can't be
+// read; a malformed line is passed over.
+property_stored_entries: fn(name: I64) -> I64 {
+    entries: property_words_new()
+    path: test_environment(env_name_jet_fuzz_corpus())
+    if (path == I64{0}) { return entries }
+    cell: jet_rt_alloc(I64{8}, I64{8})
+    trap_store(cell, I64{0})
+    status: env_read_file(path, cell)
+    test_text_drop(path)
+    text: trap_word(cell)
+    jet_rt_free(cell, I64{8}, I64{8})
+    if (status != I64{1}) {
+        if (status == I64{-1} && text != I64{0}) { test_text_drop(text) }
+        return entries
+    }
+    data_value: rt_text_data(text)
+    length: rt_text_len(text)
+    ^at: I64{0}
+    loop at < length {
+        ^end: at
+        loop end < length && trap_byte(wrapping(data_value + end)) != (I64{10}) { end += I64{1} }
+        ^first: at
+        loop first < end && trap_byte(wrapping(data_value + first)) != (I64{9}) { first += I64{1} }
+        ^second: first + I64{1}
+        loop second < end && trap_byte(wrapping(data_value + second)) != (I64{9}) { second += I64{1} }
+        if (second < end && property_field_is(data_value, at, first, name)) {
+            choices: property_choices_parse(data_value, second + I64{1}, end)
+            if (choices != I64{0}) {
+                shown: jet_rt_string_builder_new()
+                rt_text_append(shown, wrapping(data_value + first + I64{1}), second - first - I64{1})
+                property_words_push(entries, choices)
+                property_words_push(entries, shown)
+            }
+        }
+        at = end + I64{1}
+    }
+    test_text_drop(text)
+    entries
+}
+
+property_stored_free: fn(entries: I64) {
+    ^index: I64{0}
+    loop index + I64{1} < trap_word(entries) {
+        property_words_free(property_words_get(entries, index), I64{24})
+        test_text_drop(property_words_get(entries, index + I64{1}))
+        index += I64{2}
+    }
+    property_words_free(entries, I64{24})
+}
+
+// The failure of a stored input: its path, its inputs and its own report
+// (`error`, taken).
+property_stored_report: fn(ctx: I64, path: I64, error: I64) -> I64 {
+    target: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(target, rt_static_text("property failed on the stored input "))
+    jet_rt_string_builder_push(target, path)
+    jet_rt_string_builder_push(target, rt_static_text("\ninputs: "))
+    inputs: trap_word(wrapping(ctx + I64{56}))
+    if (inputs != I64{0}) { jet_rt_string_builder_push(target, inputs) }
+    jet_rt_string_builder_push(target, rt_static_text("\n"))
+    jet_rt_string_builder_push(target, error)
+    test_text_drop(error)
+    target
+}
+
+// Starts a guided run when JET_FUZZ_KEEP names the keep file: its reached-arm
+// bitmap into ctx+96 and its pool into ctx+104. The owned keep path, else 0.
+property_guide: fn(ctx: I64) -> I64 {
+    keep_file: test_environment(env_name_jet_fuzz_keep())
+    if (keep_file == I64{0}) { return I64{0} }
+    if (rt_text_len(keep_file) == I64{0}) {
+        test_text_drop(keep_file)
+        return I64{0}
+    }
+    seen: jet_rt_alloc(COVERAGE_BRANCH_BYTES, I64{8})
+    thread_zero(seen, COVERAGE_BRANCH_BYTES)
+    trap_store(wrapping(ctx + I64{96}), seen)
+    trap_store(wrapping(ctx + I64{104}), property_words_new())
+    keep_file
+}
+
+property_guide_free: fn(ctx: I64) {
+    seen: trap_word(wrapping(ctx + I64{96}))
+    if (seen == I64{0}) {
+        return
+    }
+    jet_rt_free(seen, COVERAGE_BRANCH_BYTES, I64{8})
+    pool: trap_word(wrapping(ctx + I64{104}))
+    ^index: I64{0}
+    loop index < trap_word(pool) {
+        property_words_free(property_words_get(pool, index), I64{24})
+        index += I64{1}
+    }
+    property_words_free(pool, I64{24})
+    trap_store(wrapping(ctx + I64{96}), I64{0})
+    trap_store(wrapping(ctx + I64{104}), I64{0})
+}
+
+// A guided run's pool gains a copy of the choice list `choices`.
+property_pool_add: fn(ctx: I64, choices: I64) {
+    kept: property_words_new()
+    property_words_copy_without(kept, choices, I64{0}, I64{0})
+    property_words_push(trap_word(wrapping(ctx + I64{104})), kept)
+}
+
+// A sequence of a guided run's (nonempty) pool with one to four choices
+// replaced by fresh words, or cut short at one, whose draws past its end are
+// then fresh (replay mode 2): an owned choice list.
+property_mutant: fn(ctx: I64) -> I64 {
+    pool: trap_word(wrapping(ctx + I64{104}))
+    source: property_words_get(pool, (property_next(ctx) & PROPERTY_SEED_LIMIT) % trap_word(pool))
+    mutant: property_words_new()
+    property_words_copy_without(mutant, source, I64{0}, I64{0})
+    ^changes: I64{1} + (property_next(ctx) & PROPERTY_SEED_LIMIT) % I64{4}
+    loop changes > (I64{0}) && trap_word(mutant) > (I64{0}) {
+        at: (property_next(ctx) & PROPERTY_SEED_LIMIT) % trap_word(mutant)
+        if ((property_next(ctx) & I64{3}) == I64{0}) {
+            trap_store(mutant, at)
+            break
+        }
+        trap_store(wrapping(trap_word(wrapping(mutant + I64{16})) + at * I64{8}), property_next(ctx) & PROPERTY_SEED_LIMIT)
+        changes -= I64{1}
+    }
+    mutant
+}
+
+// Appends `<name><TAB><kind><TAB><choice>,<choice>…<LF>` for the choice list
+// `choices` to the keep file `keep_file` in one write, as coverage_append does.
+property_keep: fn(keep_file: I64, name: I64, kind: I64, choices: I64) {
+    record: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(record, name)
+    rt_text_push_word(record, I64{9}, I64{1})
+    jet_rt_string_builder_push(record, kind)
+    rt_text_push_word(record, I64{9}, I64{1})
+    ^index: I64{0}
+    loop index < trap_word(choices) {
+        if (index > I64{0}) { rt_text_push_word(record, I64{44}, I64{1}) }
+        rt_text_push_number(record, property_words_get(choices, index))
+        index += I64{1}
+    }
+    rt_text_push_word(record, I64{10}, I64{1})
+    file: fd_c_path(keep_file)
+    fd: host_sys_open(file, COVERAGE_OPEN, I64{384})
+    if (fd >= I64{0}) {
+        ^_: receipt_section_write_all(fd, rt_text_data(record), rt_text_len(record))
+        ^_: host_sys_close(fd)
+    }
+    fd_c_path_drop(file, keep_file)
+    jet_rt_string_drop(record)
+}
+
+// One case; in a guided run, whether it reached an arm the run had not.
+property_guided_case: fn(ctx: I64, invoke: I64, run: I64) -> Bool {
+    seen: trap_word(wrapping(ctx + I64{96}))
+    if (seen != I64{0}) { coverage_branches_clear() }
+    property_case(ctx, invoke, run)
+    seen != I64{0} && coverage_branches_merge(seen)
+}
+
 // The property test `name` (borrowed) over `invoke`: its owned outcome, as
 // jet_rt_test_unit's, carrying the cases that ran (all of them when it passes,
 // the failing case's number when one fails, 0 on a bad seed), the cases its
 // `#Pre` rejected, and its seed. A rejected case doesn't count as a case that
-// ran. A passing property keeps its last case's stdout; a failing one reports
-// its minimized case.
+// ran, and neither does a stored input. A passing property keeps its last
+// case's stdout; a failing one reports its minimized case, or the stored
+// input that failed.
 #Export(c) jet_rt_test_property: fn(name: I64, expected: Bool, _env: I64, invoke: I64) -> I64 {
     ctx: jet_rt_alloc(PROPERTY_CTX_BYTES, I64{8})
     thread_zero(ctx, PROPERTY_CTX_BYTES)
@@ -388,14 +656,63 @@ property_rejected_verdict: fn(ctx: I64, ran: I64, seed: I64) -> I64 {
     thread_zero(run, PROPERTY_RUN_BYTES)
     ^error: property_seed(ctx)
     if (error == I64{0}) { error = property_budget(ctx) }
+    if (error == I64{0}) { error = property_deadline(ctx) }
+    keep_file: if (error == I64{0}) { property_guide(ctx) } else { I64{0} }
     ^stdout: test_text_new(I64{0})
     ^skipped: false
     ^ran: I64{0}
     seed: trap_word(wrapping(ctx + I64{48}))
     if (error == I64{0}) {
+        stored: property_stored_entries(name)
+        trap_store(wrapping(ctx + I64{64}), I64{1})
+        ^index: I64{0}
+        loop index + I64{1} < trap_word(stored) {
+            choices: property_words_get(stored, index)
+            path: property_words_get(stored, index + I64{1})
+            index += I64{2}
+            trap_store(wrapping(ctx + I64{24}), trap_word(wrapping(choices + I64{16})))
+            trap_store(wrapping(ctx + I64{32}), trap_word(choices))
+            ^_: property_guided_case(ctx, invoke, run)
+            // An input the property's `#Pre` now rejects tests nothing.
+            if (trap_word(wrapping(ctx + I64{80})) != I64{0}) {
+                test_text_drop(trap_word(wrapping(run + I64{8})))
+                trap_store(wrapping(run + I64{8}), I64{0})
+                skip
+            }
+            if (keep_file != I64{0}) { property_pool_add(ctx, choices) }
+            test_text_drop(stdout)
+            stdout = trap_word(wrapping(run + I64{8}))
+            trap_store(wrapping(run + I64{8}), I64{0})
+            if (trap_word(wrapping(run + I64{16})) != I64{0}) {
+                skipped = true
+                error = trap_word(run)
+                break
+            }
+            if (trap_word(run) != I64{0}) {
+                error = property_stored_report(ctx, path, trap_word(run))
+                trap_store(run, I64{0})
+                break
+            }
+        }
+        trap_store(wrapping(ctx + I64{64}), I64{0})
+        property_stored_free(stored)
+    }
+    if (error == I64{0} && !skipped) {
         budget: trap_word(wrapping(ctx + I64{72}))
-        loop ran < budget {
-            property_case(ctx, invoke, run)
+        ^fresh: I64{0}
+        loop ran < budget && !property_late(ctx) {
+            ^mutant: I64{0}
+            if (keep_file != I64{0} && fresh >= PROPERTY_GUIDE_WARMUP && trap_word(trap_word(wrapping(ctx + I64{104}))) > (I64{0}) && (property_next(ctx) & I64{1}) == I64{1}) {
+                mutant = property_mutant(ctx)
+                trap_store(wrapping(ctx + I64{24}), trap_word(wrapping(mutant + I64{16})))
+                trap_store(wrapping(ctx + I64{32}), trap_word(mutant))
+                trap_store(wrapping(ctx + I64{64}), I64{2})
+            } else { fresh += I64{1} }
+            reached: property_guided_case(ctx, invoke, run)
+            if (mutant != I64{0}) {
+                trap_store(wrapping(ctx + I64{64}), I64{0})
+                property_words_free(mutant, I64{24})
+            }
             if (trap_word(wrapping(ctx + I64{80})) != I64{0}) {
                 test_text_drop(trap_word(wrapping(run + I64{8})))
                 trap_store(wrapping(run + I64{8}), I64{0})
@@ -422,6 +739,7 @@ property_rejected_verdict: fn(ctx: I64, ran: I64, seed: I64) -> I64 {
                 best: property_words_new()
                 property_words_copy_without(best, ctx, I64{0}, I64{0})
                 property_shrink(ctx, invoke, run, best)
+                if (keep_file != I64{0}) { property_keep(keep_file, name, rt_static_text("failure"), best) }
                 trap_store(wrapping(ctx + I64{24}), trap_word(wrapping(best + I64{16})))
                 trap_store(wrapping(ctx + I64{32}), trap_word(best))
                 trap_store(wrapping(ctx + I64{64}), I64{1})
@@ -436,10 +754,16 @@ property_rejected_verdict: fn(ctx: I64, ran: I64, seed: I64) -> I64 {
                 error = property_report(ctx, ran, seed, minimized)
                 break
             }
+            if reached {
+                property_pool_add(ctx, ctx)
+                property_keep(keep_file, name, rt_static_text("branch"), ctx)
+            }
         }
     }
     rejected_cases: trap_word(wrapping(ctx + I64{88}))
     jet_rt_test_property_inputs(ctx, I64{0})
+    property_guide_free(ctx)
+    if (keep_file != I64{0}) { test_text_drop(keep_file) }
     property_words_free(ctx, PROPERTY_CTX_BYTES)
     jet_rt_free(run, PROPERTY_RUN_BYTES, I64{8})
     test_outcome_new(name, expected, skipped, stdout, error, ran, rejected_cases, seed)

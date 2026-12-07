@@ -14,7 +14,7 @@ use {
         jet_driver_jet_offset,
         jet_driver_source_document_problem,
     ]
-    jet_foundation.[Diagnostic, DiagnosticOrigin, Span, foundation_json_quote, sha256_hex]
+    jet_foundation.[Diagnostic, DiagnosticOrigin, Span, diagnostic_origin, foundation_json_quote]
 }
 
 lsp_bytes_find: fn(haystack: [U8], needle: [U8], from: Int) -> Int {
@@ -176,8 +176,11 @@ lsp_doc_to_host_span: fn(doc: LSPDocument, jet_span: Span) -> Span? {
 // Maps checked diagnostics for a host document through `jet_driver_host_diagnostic`
 // so spans, labels, causes, and fix edits land on host bytes (and diagnostics
 // whose span sits only in generated text are never placed on a false host byte).
+// The host text's origin is built once and shared by every diagnostic placed in it.
 lsp_doc_map_diagnostics: fn(host_doc: JetDriverSourceDocument, diagnostics: ^^[Diagnostic]) -> [Diagnostic] {
     ^mapped: [Diagnostic]{}
+    ^host_origin: DiagnosticOrigin?{None}
+    if host_doc.host == .Val(host) { host_origin = Val(diagnostic_origin(host.identity, host.identity, host.text)) }
     loop diagnostic in diagnostics {
         belongs: if diagnostic.origin == {
             .Val(origin) -> lsp_source_paths_equal(origin.path, host_doc.path)
@@ -189,10 +192,8 @@ lsp_doc_map_diagnostics: fn(host_doc: JetDriverSourceDocument, diagnostics: ^^[D
         }
         placed: jet_driver_host_diagnostic(host_doc, diagnostic)
         if placed.generated { skip }
-        ^out_diag: placed.diagnostic
-        if host_doc.host == .Val(host) {
-            out_diag.origin = Val(DiagnosticOrigin{path: "{host.identity}", display: "{host.identity}", source: "{host.text}", revision: sha256_hex(host.text)})
-        }
+        ^out_diag: placed.diagnostic.copy()
+        if host_origin != None { out_diag.origin = host_origin.copy() }
         mapped.push(out_diag)
     }
     mapped

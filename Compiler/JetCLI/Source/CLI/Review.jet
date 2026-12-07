@@ -229,7 +229,7 @@ jet_cli_review: fn(argv: [String], json: Bool, color: Bool) -> JetDriverVerbOutp
     if annotations_option.problem == .Val(problem) {
         return jet_cli_review_error("E2104", problem, "provide auto, none, or github after `--annotations`", color, json)
     }
-    annotations: annotations_option.value ?? "auto"
+    annotations: annotations_option.value.copy() ?? "auto"
     if annotations != "auto" && annotations != "none" && annotations != "github" {
         return jet_cli_review_error("E2104", "`--annotations` accepts auto, none, or github", "pass `--annotations auto`, `--annotations none`, or `--annotations github`", color, json)
     }
@@ -411,8 +411,11 @@ jet_cli_review_side: fn(path: String, result: JetDriverCompileResult) -> JetCLIR
 // `fact_keys`: (kind, stable id), (kind, compiler identity) and (kind,
 // signature, module) as length-prefixed text, so no two keys collide.
 jet_cli_review_fact_key: fn(fact: SemDefinitionFact, stage: Int) -> String {
-    if stage == 0 { return jet_cli_review_key(fact.kind, fact.stable_id, None) }
-    if stage == 1 { return jet_cli_review_key(fact.kind, fact.human_identity, None) }
+    if stage == {
+        0 -> return jet_cli_review_key(fact.kind, fact.stable_id, None)
+        1 -> return jet_cli_review_key(fact.kind, fact.human_identity, None)
+        else -> {}
+    }
     "{fact.kind.bytes().len()}:{fact.kind}{fact.signature_id.bytes().len()}:{fact.signature_id}|+{fact.module_path.bytes().len()}:{fact.module_path}"
 }
 
@@ -1070,7 +1073,7 @@ jet_cli_review_observation: fn(object: Dyn, derivation: JetCLIReviewDerivation?,
             environment = "{{\"build\":{jet_cli_json_string(held.identity.build)},\"target\":{jet_cli_json_string(held.identity.target)}}}"
         }
     }
-    ^premises: held.premises
+    ^premises: held.premises.copy()
     loop assumption in held.assumptions { premises.push(assumption.copy()) }
     fields: [String]{"premises", "numerical", "scheduling", "schedule"}
     loop field in fields {
@@ -1079,8 +1082,8 @@ jet_cli_review_observation: fn(object: Dyn, derivation: JetCLIReviewDerivation?,
         }
     }
     premises.sort()
-    ^event: held.event
-    if event == None { event = held.counterexample }
+    ^event: held.event.copy()
+    if event == None { event = held.counterexample.copy() }
     if event == None { event = jet_cli_review_text_field(object, "event") }
     if event == None { event = jet_cli_review_text_field(object, "observation") }
     source: if jet_cli_sem_json_field(object, "source") == .Val(value) { jet_cli_review_canonical(value) } else { "" }
@@ -1092,7 +1095,7 @@ jet_cli_review_observation: fn(object: Dyn, derivation: JetCLIReviewDerivation?,
         event: event.move(),
         result: "{outcome}:{state}",
         source: source.move(),
-        identity: Val(held.identity),
+        identity: Val(held.identity.copy()),
         order: order,
     })
 }
@@ -1421,9 +1424,9 @@ jet_cli_review_receipt_diff: fn(before: JetCLIReviewReceipt, after: JetCLIReview
             }
         }
         if status != "" {
-            if {
-                status == "gained" -> diff.gained += 1
-                status == "lost" -> diff.lost += 1
+            if status == {
+                "gained" -> diff.gained += 1
+                "lost" -> diff.lost += 1
                 else -> diff.changed += 1
             }
             old_claim: if old_index == .Val(at) { Val(before.claims[at].copy()) } else { None }

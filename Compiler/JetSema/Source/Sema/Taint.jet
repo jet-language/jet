@@ -118,7 +118,7 @@ use jet_foundation.[
     ast_stmt_unsafe,
     ast_stmt_val,
     ast_stmt_while,
-    ast_stmt_yield,
+    ast_stmt_emit,
     ast_lvalue,
     ast_list_owned,
     TYPE_ID_UNIT,
@@ -1217,7 +1217,7 @@ sema_taint_binding_type: fn(state: SemaTaintFlowState, name: String) -> String? 
     id: name_find(state.frames[state.top].locals, name) ?? return None
     fact: sema_flow_fact(state.frames[state.top].flow.current, name_index(id))
     if fact.one == "" { return None }
-    Val(fact.one)
+    Val(fact.one.copy())
 }
 
 // The tags whose `from` covers a call to one of `destinations`. In a Core
@@ -1354,7 +1354,7 @@ sema_taint_is_typed_decode: fn(ast_names: NameTable, tables: ASTTables, state: S
     }
     if method != "decode" { return false }
     module_row: sema_taint_core_module_for_receiver(ast_names, tables, state, receiver)
-    module_row == "core.encoding.json" || module_row == "core.encoding.jsonl" || module_row == "core.encoding.jsonc" || module_row == "core.encoding.csv" || module_row == "core.encoding.toml" || module_row == "core.encoding.yaml" || module_row == "core.encoding.cbor" || module_row == "core.encoding.xml" || module_row == "core.encoding.ini" || module_row == "core.encoding.bson"
+    module_row == "core.encoding.json" || module_row == "core.encoding.jsonl" || module_row == "core.encoding.jsonc" || module_row == "core.encoding.csv" || module_row == "core.encoding.toml" || module_row == "core.encoding.yaml" || module_row == "core.encoding.cbor" || module_row == "core.encoding.xml" || module_row == "core.encoding.ini" || module_row == "core.encoding.bson" || module_row == "core.encoding.msgpack" || module_row == "core.encoding.beve" || module_row == "core.encoding.plist"
 }
 
 sema_taint_is_credential_verify: fn(ast_names: NameTable, tables: ASTTables, state: SemaTaintFlowState, receiver: ExprNode, method: String) -> Bool {
@@ -1392,7 +1392,7 @@ sema_taint_type_of_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], 
             field: field_view.member
             owner: sema_taint_type_of_expr(type_table, ^type_delta, ast_names, tables, state, base) ?? return None
             fact: sema_taint_find_field(state.catalog, state.frames[state.top].module_identity, owner, ast_name_text(ast_names, field)) ?? return None
-            return fact.type_name
+            return fact.type_name.copy()
         }
         .OptField -> {
             opt_field_view: ast_expr_opt_field(tables, expression)
@@ -1400,7 +1400,7 @@ sema_taint_type_of_expr: fn(type_table: Interner, type_delta: ^[InternerDelta], 
             field: opt_field_view.member
             owner: sema_taint_type_of_expr(type_table, ^type_delta, ast_names, tables, state, base) ?? return None
             fact: sema_taint_find_field(state.catalog, state.frames[state.top].module_identity, owner, ast_name_text(ast_names, field)) ?? return None
-            return fact.type_name
+            return fact.type_name.copy()
         }
         .Paren -> {
             paren_view: ast_expr_paren(tables, expression)
@@ -2085,7 +2085,7 @@ sema_taint_total_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], as
             if ast_expr_kind(tables, value) == .If { return sema_taint_total_expr(type_table, ^type_delta, ast_names, tables, state, value) }
             false
         }
-        .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> false
+        .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
     }
 }
 
@@ -2343,7 +2343,7 @@ sema_taint_stmt_reach: fn(tables: ASTTables, statement: StmtNode) -> Span? {
             span: counted_loop_view.span
             Val(span)
         }
-        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> None
+        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> None
     }
 }
 
@@ -2485,7 +2485,7 @@ sema_taint_tail_stmt: fn(type_table: Interner, type_delta: ^[InternerDelta], ast
             }
             false
         }
-        .While | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> false
+        .While | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
     }
 }
 
@@ -2770,7 +2770,7 @@ sema_taint_clause: fn(what: ^^String) -> String {
     first: Int{bytes[0]}
     second: Int{bytes[1]}
     if first < 65 || first > 90 || (second >= 65 && second <= 90) { return what }
-    "{what.slice(0, 1).lower()}{what.slice(1, what.len())}"
+    "{what.slice(0, 1).to_lower()}{what.slice(1, what.len())}"
 }
 
 // A crossing's key.
@@ -3541,8 +3541,8 @@ sema_taint_check_stmt: fn(type_delta: ^[InternerDelta], tables: ASTTables, graph
             expr_view: ast_stmt_expr(tables, statement)
             sema_taint_check_expr(^type_delta, tables, graph, ^state, expr_view.expr)
         }
-        .Yield -> {
-            yield_view: ast_stmt_yield(tables, statement)
+        .Emit -> {
+            yield_view: ast_stmt_emit(tables, statement)
             sema_taint_check_expr(^type_delta, tables, graph, ^state, yield_view.value)
         }
         .DeferClose -> {
@@ -3855,8 +3855,8 @@ sema_taint_join: fn(one: ^^SemaFlowFact, other: ^^SemaFlowFact) -> SemaFlowFact 
     if !other.held { return one.move() }
     ^tags: one.many.move()
     sema_taint_union(^tags, other.many)
-    ^type_name_value: one.one
-    if type_name_value == "" { type_name_value = other.one }
+    ^type_name_value: one.one.copy()
+    if type_name_value == "" { type_name_value = other.one.copy() }
     if other.one != "" && type_name_value != other.one { type_name_value = "" }
     SemaFlowFact{held: true, one: type_name_value, many: tags}
 }

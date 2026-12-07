@@ -115,9 +115,9 @@ use {
     ]
     __core_math_precise.[clz64, exact_bit_length, fast_sum_dd, fast_sum_ddd, fast_two_sub, fast_two_sum, float_floor, float_trunc, hard_case, mul_dd, mul_dd_d, mul_dd_tiny, mul_high, muuh, pi_trig_special, poly_dd, round_ties_even, s_mul, two_sum, two_sum_dd, u128, whole_i64, wrap_i64]
     __core_math_trig_kernels.[acos_pi_accurate, acos_pi_div_pi, acos_refine, asin_core, asin_pi_acc, asin_pi_div_pi, asin_pi_round, asin_pi_small, asin_pi_tiny, asin_refine, atan2_accurate, atan2_pi_accurate, atan2_pi_fast, atan2_refine, atan2_special, atan_pi_refine, atan_pi_small, atan_refine, cos_large, cos_moderate, cos_pi_small, pi_trig_reduced, sin_large, sin_moderate, sin_pi_small, sincos_pi_coarse, sqrt_dd, tan_accurate, tan_fast, tan_pi_combine, tan_pi_hard, tan_pi_pole_or_zero]
-    __core_math_exp_log_kernels.[dd_minus_one, dint_from_float, dint_log, dint_mul, dint_to_float, exp10_cr_accurate, exp10_m1_accurate_tiny, exp10_m1_fast, exp2_cr_accurate, exp2_cr_mulddd, exp2_m1_accurate_tiny, exp2_m1_fast, exp_cr_accurate, exp_cr_muldd, exp_cr_scale, exp_cr_subnormal, exp_dd_tail, exp_m1_cr_accurate, exp_m1_cr_opolyddd, exp_q2, ln_1p_cr_large, ln_1p_cr_refine, ln_1p_cr_small, ln_cr_tiny, log10_1p_accurate, log2_1p_accurate, log_1p_fast, log_1p_fast_small, log_cr_fast, log_cr_special, one_plus]
+    __core_math_exp_log_kernels.[dd_minus_one, dint_float, dint_from_float, dint_log, dint_mul, exp10_cr_accurate, exp10_m1_accurate_tiny, exp10_m1_fast, exp2_cr_accurate, exp2_cr_mulddd, exp2_m1_accurate_tiny, exp2_m1_fast, exp_cr_accurate, exp_cr_muldd, exp_cr_scale, exp_cr_subnormal, exp_dd_tail, exp_m1_cr_accurate, exp_m1_cr_opolyddd, exp_q2, ln_1p_cr_large, ln_1p_cr_refine, ln_1p_cr_small, ln_cr_tiny, log10_1p_accurate, log2_1p_accurate, log_1p_fast, log_1p_fast_small, log_cr_fast, log_cr_special, one_plus]
     __core_math_hyperbolic_kernels.[acosh_one, acosh_refine, ah_reduce, asinh_refine, asinh_zero, atanh_refine, atanh_zero, cosh_zero, hyp_exp_accurate, hyp_listed, sinh_cosh, sinh_zero, tanh_zero]
-    __core_math_special_kernels.[BESSEL_INVSQRTPI, BESSEL_SCALE, bessel_high, bessel_j0, bessel_j1, bessel_y0, bessel_y1, erf_accurate, erf_fast, erfc_asympt_accurate, erfc_fast, gamma_log, gamma_polyddd, gamma_sin_pi, lgamma_accurate, lgamma_piece, lgamma_piece_poly, lgamma_sin_pi, tgamma_accurate, tgamma_exp, tgamma_lgamma_asym]
+    __core_math_special_kernels.[BESSEL_INVSQRTPI, BESSEL_SCALE, bessel_cr, bessel_high, bessel_j0, bessel_j1, bessel_y0, bessel_y1, erf_accurate, erf_fast, erfc_asympt_accurate, erfc_fast, gamma_log, gamma_polyddd, gamma_sin_pi, lgamma_accurate, lgamma_piece, lgamma_piece_poly, lgamma_sin_pi, tgamma_accurate, tgamma_exp, tgamma_lgamma_asym]
     __core_math_pow_kernels.[bit_len, cbrt_step, compound_cr, float_parts, hypot_exact, isqrt_floor, log2_cr_refine, log2_cr_split, nearest_scaled, pow_big, pow_cr, pow_side, root_cr, round_scaled, rsqrt_exact]
     __core_math_f32_kernels.[add_odd, atan2_f32_tiny, div_odd, f32_listed, f32_midpoint, f32_narrow, f32_step, fma_odd, mul_odd, scaled_at, sqrt_odd]
     __core_math_bits.[bswap16, bswap32, bswap64, bytes_from_u16_raw, bytes_from_u32_raw, bytes_from_u64_raw, nan_pair, payload_bits, payload_bits_f32, remquo_exponent, remquo_significand, round_in_mode, total_order_key, total_order_key_f32, u16_raw_from_bytes, u32_raw_from_bytes, u64_raw_from_bytes]
@@ -683,17 +683,20 @@ atanh: fn(n: Float) -> Float {
 // software is freely granted, provided that this notice
 // is preserved.
 // ====================================================
-// Below 2, orders 0 and 1 are rational approximations; from 2 they are
-// sqrt(2/(pi x)) (p cos(x - phase) - q sin(x - phase)) with p and q rational
-// in 1/x^2 on four intervals. Higher orders recur from orders 0 and 1:
-// upward where x is above the order, else backward from a continued
-// fraction. None is correctly rounded: near a zero of the function the error
-// in ulps is large, while the absolute error stays near 1e-16 times the
-// function's scale.
+// Orders 0 and 1 (and -1) are correctly rounded by bessel_cr. Higher orders
+// recur from musl's orders 0 and 1, which below 2 are rational
+// approximations and from 2 are sqrt(2/(pi x)) (p cos(x - phase) -
+// q sin(x - phase)) with p and q rational in 1/x^2 on four intervals: upward
+// where x is above the order, else backward from a continued fraction. They
+// are not correctly rounded: near a zero of the function the error in ulps
+// is large, while the absolute error stays near 1e-16 times the function's
+// scale.
 
 /// J_n(x), the Bessel function of the first kind of integer order `n` (POSIX
-/// jn; j0 and j1 are orders 0 and 1), from musl 1.2.5's j0.c, j1.c and jn.c:
-/// J_-n(x) = (-1)^n J_n(x), 0 at +-inf, and NaN for a NaN.
+/// jn; j0 and j1 are orders 0 and 1): correctly rounded for orders 0 and +-1,
+/// from musl 1.2.5's jn.c above. J_-n(x) = (-1)^n J_n(x); J_0 is even with
+/// J_0(+-0) = 1, J_1 odd with J_1(+-0) = +-0; 0 at +-inf; and the NaN with
+/// bits 0x7FF8_0000_0000_0000 for a NaN.
 ///
 /// ```jet
 /// bessel_j(0, 0.0) // => 1.0
@@ -703,12 +706,12 @@ atanh: fn(n: Float) -> Float {
 /// bessel_j(2, INFINITY) // => 0.0
 /// ```
 bessel_j: fn(n: Int, x: Float) -> Float {
-    if is_nan(x) { return x }
-    if n == 0 { return bessel_j0(x) }
+    if is_nan(x) { return from_bits(0x7FF8_0000_0000_0000) }
+    if n == 0 { return bessel_cr(0, x, 53, -1022, 1023) }
     // m = |n| - 1, and J_-n(x) = J_n(-x)
     m: if n < 0 { -(n + 1) } else { n - 1 }
     v: if n < 0 { -x } else { x }
-    if m == 0 { return bessel_j1(v) }
+    if m == 0 { return bessel_cr(1, v, 53, -1022, 1023) }
     // An odd order is odd in x, an even one even.
     negative: sign_bit(v) && n & 1 == 1
     ax: fabs(v)
@@ -722,9 +725,12 @@ bessel_j: fn(n: Int, x: Float) -> Float {
             // x > 2^302: the leading term of the asymptotic expansion
             phase: m & 3
             ^t: cos(ax) + sin(ax)
-            if phase == 0 { t = -cos(ax) + sin(ax) }
-            if phase == 1 { t = -cos(ax) - sin(ax) }
-            if phase == 2 { t = cos(ax) - sin(ax) }
+            if phase == {
+                0 -> t = -cos(ax) + sin(ax)
+                1 -> t = -cos(ax) - sin(ax)
+                2 -> t = cos(ax) - sin(ax)
+                else -> {}
+            }
             b = BESSEL_INVSQRTPI * t / sqrt(ax)
         } else {
             ^a: bessel_j0(ax)
@@ -740,12 +746,12 @@ bessel_j: fn(n: Int, x: Float) -> Float {
         if m > 32 { b = 0.0 } else {
             half: ax * 0.5
             b = half
-            ^factorial: Float{1.0}
+            ^factorial_value: Float{1.0}
             loop i in 2..<(m + 2) {
-                factorial *= Float{i}
+                factorial_value *= Float{i}
                 b *= half
             }
-            b /= factorial
+            b /= factorial_value
         }
     } else {
         // Backward: J(n, x) / J(n - 1, x) is the continued fraction
@@ -796,9 +802,10 @@ bessel_j: fn(n: Int, x: Float) -> Float {
 }
 
 /// Y_n(x), the Bessel function of the second kind of integer order `n`
-/// (POSIX yn; y0 and y1 are orders 0 and 1), from musl 1.2.5's j0.c, j1.c and
-/// jn.c: Y_-n(x) = (-1)^n Y_n(x), -inf at +-0, 0 at +inf, and NaN below 0 or
-/// for a NaN.
+/// (POSIX yn; y0 and y1 are orders 0 and 1): correctly rounded for orders 0
+/// and +-1, from musl 1.2.5's jn.c above. Y_-n(x) = (-1)^n Y_n(x); -inf at
+/// +-0; 0 at +inf; and the NaN with bits 0x7FF8_0000_0000_0000 below 0, at
+/// -inf and for a NaN.
 ///
 /// ```jet
 /// bessel_y(0, 0.0) // => -inf
@@ -807,13 +814,12 @@ bessel_j: fn(n: Int, x: Float) -> Float {
 /// is_nan(bessel_y(0, -1.0)) // => true
 /// ```
 bessel_y: fn(n: Int, x: Float) -> Float {
-    if is_nan(x) { return x }
-    if x < 0.0 { return NAN }
-    if n == 0 { return bessel_y0(x) }
+    if is_nan(x) || x < 0.0 { return from_bits(0x7FF8_0000_0000_0000) }
+    if n == 0 { return bessel_cr(2, x, 53, -1022, 1023) }
     m: if n < 0 { -(n + 1) } else { n - 1 }
     negative: n < 0 && n & 1 == 1
     if m == 0 {
-        one: bessel_y1(x)
+        one: bessel_cr(3, x, 53, -1022, 1023)
         return if negative { -one } else { one }
     }
     if is_inf(x) { return 0.0 }
@@ -822,9 +828,12 @@ bessel_y: fn(n: Int, x: Float) -> Float {
         // x > 2^302: the leading term of the asymptotic expansion
         phase: m & 3
         ^t: sin(x) - cos(x)
-        if phase == 0 { t = -sin(x) - cos(x) }
-        if phase == 1 { t = -sin(x) + cos(x) }
-        if phase == 2 { t = sin(x) + cos(x) }
+        if phase == {
+            0 -> t = -sin(x) - cos(x)
+            1 -> t = -sin(x) + cos(x)
+            2 -> t = sin(x) + cos(x)
+            else -> {}
+        }
         b = BESSEL_INVSQRTPI * t / sqrt(x)
     } else {
         // Upward recurrence, which stops at -inf.
@@ -1281,8 +1290,11 @@ exp10_m1: fn(n: Float) -> Float {
         // log(10) x, plus its square term above 2^-104
         if ax <= 0x3970_0000_0000_0000 {
             // two subnormal x the scaled product misrounds
-            if ax == 0x86C7_3059_343C { return copysign(from_bits(0x1_3656_8740_CB55), n) }
-            if ax == 0x1_3A7B_70D0_248C { return copysign(from_bits(0x2_D41F_3B97_2FC7), n) }
+            if ax == {
+                0x86C7_3059_343C -> return copysign(from_bits(0x1_3656_8740_CB55), n)
+                0x1_3A7B_70D0_248C -> return copysign(from_bits(0x2_D41F_3B97_2FC7), n)
+                else -> {}
+            }
             return mul_dd_tiny(n, Float{2.302585092994046}, Float{-2.1707562233822494e-16})
         }
         r: hard_case(EXP10M1_SUB_HARD, n)
@@ -1549,11 +1561,10 @@ lgamma: fn(n: Float) -> Float {
     if ab >= 0x7F57_54D9_278B_51A6 {
         // |x| >= 3.517009718874798e305: every such x is whole, and lgamma
         // overflows but for two x just above
-        if b == 0x7F57_54D9_278B_51A6 {
-            return Float{1.7976931348623155e308} - Float{4.9896007738368e291}
-        }
-        if b == 0x7F57_54D9_278B_51A7 {
-            return Float{1.7976931348623157e308} - Float{4.9896007738368e291}
+        if b == {
+            0x7F57_54D9_278B_51A6 -> return Float{1.7976931348623155e308} - Float{4.9896007738368e291}
+            0x7F57_54D9_278B_51A7 -> return Float{1.7976931348623157e308} - Float{4.9896007738368e291}
+            else -> {}
         }
         if is_nan(n) { return n + n }
         return INFINITY
@@ -1653,17 +1664,20 @@ lgamma: fn(n: Float) -> Float {
             f: lgamma_piece_poly(j, ax - LGAMMA_OFF[j])
             fh = f.hi
             fl = f.lo
-            if j == 4 {
-                // the root at 1
-                r: exp2_cr_mulddd(Float{1.0} - ax, fh, fl)
-                fh = r.hi
-                fl = r.lo
-            }
-            if j == 10 {
-                // the root at 2
-                r: exp2_cr_mulddd(ax - Float{2.0}, fh, fl)
-                fh = r.hi
-                fl = r.lo
+            if j == {
+                4 -> {
+                    // the root at 1
+                    r: exp2_cr_mulddd(Float{1.0} - ax, fh, fl)
+                    fh = r.hi
+                    fl = r.lo
+                }
+                10 -> {
+                    // the root at 2
+                    r: exp2_cr_mulddd(ax - Float{2.0}, fh, fl)
+                    fh = r.hi
+                    fl = r.lo
+                }
+                else -> {}
             }
             eps = fabs(fh) * Float{8.7e-20} + Float{1e-24}
         }
@@ -1786,7 +1800,7 @@ ln: fn(n: Float) -> Float {
     left: f.hi + (f.lo - Float{2.898440866385809e-21})
     right: f.hi + (f.lo + Float{2.898440866385809e-21})
     if left == right { return left }
-    dint_to_float(dint_log(dint_from_float(n)))
+    dint_float(dint_log(dint_from_float(n)))
 }
 
 /// log(1 + x), correctly rounded (C23 log1p; CORE-MATH log1p.c): NaN below
@@ -2011,7 +2025,7 @@ log10: fn(n: Float) -> Float {
     left: hi + (lo - Float{1.7205356741102976e-21})
     right: hi + (lo + Float{1.7205356741102976e-21})
     if left == right { return left }
-    dint_to_float(dint_mul({sig: 0xDE5B_D8A9_3728_7195_355B_AAAF_AD33_DC32, ex: -2, sgn: 0}, dint_log(dint_from_float(n))))
+    dint_float(dint_mul({sig: 0xDE5B_D8A9_3728_7195_355B_AAAF_AD33_DC32, ex: -2, sgn: 0}, dint_log(dint_from_float(n))))
 }
 
 /// log2(x), correctly rounded (C23 log2; CORE-MATH log2.c): -inf at a zero,
@@ -2652,8 +2666,11 @@ tan_pi: fn(n: Float) -> Float {
             if k == 0 {
                 if iq & 31 == 0 { return tan_pi_pole_or_zero(sm >> (s + 6), sgn) }
                 kq: ((m << s1) & 0xFFFF_FFFF_FFFF_FFFF) >> 58
-                if kq == 0x10 { return copysign(1.0, n) }
-                if kq == 0x30 { return -copysign(1.0, n) }
+                if kq == {
+                    0x10 -> return copysign(1.0, n)
+                    0x30 -> return -copysign(1.0, n)
+                    else -> {}
+                }
             }
             z = copysign(1.0, n) * z
         }
@@ -3987,9 +4004,12 @@ ulp: fn(n: Float) -> Float {
     if is_nan(n) { return NAN }
     if is_inf(n) { return INFINITY }
     bits: to_bits(fabs(n))
-    if bits == 0 { return from_bits(1) }
-    // 0x7FEFFFFFFFFFFFFF: the largest Float, whose next bit pattern is +inf.
-    if bits == 9218868437227405311 { return from_bits(bits) - from_bits(bits - 1) }
+    if bits == {
+        0 -> return from_bits(1)
+        // 0x7FEFFFFFFFFFFFFF: the largest Float, whose next bit pattern is +inf.
+        9218868437227405311 -> return from_bits(bits) - from_bits(bits - 1)
+        else -> {}
+    }
     from_bits(bits + 1) - from_bits(bits)
 }
 
@@ -4121,8 +4141,11 @@ priv __from_bits_f32: fn(bits: Int) -> F32 {
     sign_mask: if bits < 0 { I64{0x8000_0000} } else { I64{0} }
     exponent: (bits >> 52) & 0x7FF
     fraction_bits: bits & 0xF_FFFF_FFFF_FFFF
-    if exponent == 0x7FF { return sign_mask | 0x7F80_0000 | (fraction_bits >> 29) }
-    if exponent == 0 { return sign_mask }
+    if exponent == {
+        0x7FF -> return sign_mask | 0x7F80_0000 | (fraction_bits >> 29)
+        0 -> return sign_mask
+        else -> {}
+    }
     power: exponent - 1023
     if power < -126 { return sign_mask | ((fraction_bits | 0x10_0000_0000_0000) >> (-97 - power)) }
     sign_mask | ((power + 127) << 23) | (fraction_bits >> 29)
@@ -4281,12 +4304,15 @@ modf: fn(n: Float) -> {fract: Float, whole: Float} {
 frexp: fn(n: Float) -> {exp: Int, frac: Float} {
     bits: to_bits(n)
     biased: (bits >> 52) & 2047
-    if biased == 0 {
-        if n == 0.0 { return {exp: 0, frac: n} }
-        scaled: frexp(n * Float{18446744073709551616.0})
-        return {exp: scaled.exp - 64, frac: scaled.frac}
+    if biased == {
+        0 -> {
+            if n == 0.0 { return {exp: 0, frac: n} }
+            scaled: frexp(n * Float{18446744073709551616.0})
+            return {exp: scaled.exp - 64, frac: scaled.frac}
+        }
+        2047 -> return {exp: 0, frac: n}
+        else -> {}
     }
-    if biased == 2047 { return {exp: 0, frac: n} }
     {exp: biased - 1022, frac: from_bits(bits & -9218868437227405313 | 4602678819172646912)}
 }
 
@@ -4313,12 +4339,15 @@ frexp: fn(n: Float) -> {exp: Int, frac: Float} {
 #Builtin.Role(.FrexpF32) priv __frexp_f32: fn(n: F32) -> {exp: Int, frac: F32} {
     bits: __to_bits_f32(n)
     biased: (bits >> 23) & 255
-    if biased == 0 {
-        if bits & 0x7FFF_FFFF == 0 { return {exp: 0, frac: n} }
-        scaled: __frexp_f32(n * F32{18446744073709551616.0})
-        return {exp: scaled.exp - 64, frac: scaled.frac}
+    if biased == {
+        0 -> {
+            if bits & 0x7FFF_FFFF == 0 { return {exp: 0, frac: n} }
+            scaled: __frexp_f32(n * F32{18446744073709551616.0})
+            return {exp: scaled.exp - 64, frac: scaled.frac}
+        }
+        255 -> return {exp: 0, frac: n}
+        else -> {}
     }
-    if biased == 255 { return {exp: 0, frac: n} }
     {exp: biased - 126, frac: __from_bits_f32(bits & 0x807F_FFFF | 0x3F00_0000)}
 }
 
@@ -4891,21 +4920,72 @@ isclose: fn(a: Float, b: Float, rel_tol: Float, abs_tol: Float) -> Bool {
     fabs(a - b) <= max_float(rel_tol * max_float(fabs(a), fabs(b)), abs_tol)
 }
 
-/// The Euclidean distance between two points; NaN when their lengths differ.
+/// The Euclidean distance between two points, correctly rounded: the
+/// differences and their squares are summed exactly, so it overflows only
+/// when the result does and never underflows to zero. NaN when their lengths
+/// differ. An infinite difference gives inf, even beside a NaN; otherwise a
+/// NaN gives NaN (inf - inf is a NaN difference).
 ///
 /// ```jet
 /// dist([Float]{0.0, 0.0}, [Float]{3.0, 4.0}) // => 5.0
 /// dist([Float]{}, [Float]{}) // => 0.0
+/// dist([Float]{1.0e300, 0.0}, [Float]{-1.0e300, 1.0e300}) // => 2.23606797749979e300
 /// is_nan(dist([Float]{1.0}, [Float]{1.0, 2.0})) // => true
 /// ```
 dist: fn(left: [Float], right: [Float]) -> Float {
     if left.len() != right.len() { return NAN }
-    ^total: Float{0.0}
+    ^nan: false
+    ^e: 971
     loop i in 0..<left.len() {
-        delta: left[i] - right[i]
-        total += delta * delta
+        a: left[i]
+        b: right[i]
+        if is_nan(a) || is_nan(b) || (is_inf(a) && a == b) { nan = true } else if is_inf(a) || is_inf(b) { return INFINITY } else {
+            if a != 0.0 {
+                p: float_parts(a)
+                if p.e < e { e = p.e }
+            }
+            if b != 0.0 {
+                p: float_parts(b)
+                if p.e < e { e = p.e }
+            }
+        }
     }
-    sqrt(total)
+    if nan { return NAN }
+    ^n: 0
+    loop i in 0..<left.len() {
+        delta: signed_whole(left[i], e) - signed_whole(right[i], e)
+        n += delta * delta
+    }
+    if n == 0 { return 0.0 }
+    root_scaled(n, e)
+}
+
+// x 2^-e as a whole number, for a finite x whose float_parts exponent is at
+// least e.
+priv signed_whole: fn(x: Float, e: Int) -> Int {
+    if x == 0.0 { return 0 }
+    p: float_parts(x)
+    whole: p.m << (p.e - e)
+    if sign_bit(x) { -whole } else { whole }
+}
+
+// total 2^e rounded to nearest, ties to even, for any whole total; an exact
+// zero is -0.0 when negative_zero, else 0.0.
+priv signed_scaled: fn(total: Int, e: Int, negative_zero: Bool) -> Float {
+    if total == 0 { return if negative_zero { -0.0 } else { 0.0 } }
+    if total < 0 { return -round_scaled(-total, e) }
+    round_scaled(total, e)
+}
+
+// sqrt(n) 2^e rounded to nearest, ties to even, for a whole n > 0: from a
+// whole root of at least 55 bits with a sticky bit for any remainder.
+priv root_scaled: fn(n: Int, e: Int) -> Float {
+    bits: bit_len(n)
+    s: if bits < 110 { (111 - bits) /% 2 } else { 0 }
+    scaled: n << (2 * s)
+    root: isqrt_floor(scaled)
+    sticky: if root * root == scaled { 0 } else { 1 }
+    round_scaled(2 * root + sticky, e - s - 1)
 }
 
 /// sqrt(a^2 + b^2 + c^2), correctly rounded: the squares are summed
@@ -4957,8 +5037,7 @@ hypot3: fn(a: Float, b: Float, c: Float) -> Float {
 }
 
 // hypot3 of x, y, z >= 0, not all zero, in whole numbers: the sum of
-// squares is n 2^(2 e) exactly, and its root is rounded from a whole root of
-// at least 55 bits with a sticky bit for any remainder.
+// squares is n 2^(2 e) exactly.
 priv hypot3_exact: fn(x: Float, y: Float, z: Float) -> Float {
     px: float_parts(x)
     py: float_parts(y)
@@ -4967,12 +5046,7 @@ priv hypot3_exact: fn(x: Float, y: Float, z: Float) -> Float {
     if py.e < e { e = py.e }
     if pz.e < e { e = pz.e }
     n: ((px.m * px.m) << (2 * (px.e - e))) + ((py.m * py.m) << (2 * (py.e - e))) + ((pz.m * pz.m) << (2 * (pz.e - e)))
-    bits: bit_len(n)
-    s: if bits < 110 { (111 - bits) /% 2 } else { 0 }
-    scaled: n << (2 * s)
-    root: isqrt_floor(scaled)
-    sticky: if root * root == scaled { 0 } else { 1 }
-    round_scaled(2 * root + sticky, e - s - 1)
+    root_scaled(n, e)
 }
 
 /// `value` held to [low, high]; it panics when `low > high` or either bound is
@@ -5047,40 +5121,92 @@ midpoint: fn(a: Float, b: Float) -> Float {
     a / 2.0 + b / 2.0
 }
 
-/// The sum of `values` with Kahan compensation, which carries the low bits
-/// that plain addition drops; 0.0 for an empty list.
+/// The sum of `values`, correctly rounded: the terms are added exactly, so
+/// neither cancellation nor their order loses bits, and it overflows only
+/// when the result does. 0.0 for an empty list and -0.0 when every term is
+/// -0.0; an infinity gives that infinity, and both infinities or a NaN give
+/// NaN.
 ///
 /// ```jet
 /// fsum([Float]{0.1, 0.2, 0.3}) // => 0.6
 /// fsum([Float]{1.0, 1.0e-16, 1.0e-16}) // => 1.0000000000000002
+/// fsum([Float]{1.0e100, 1.0, -1.0e100}) // => 1.0
 /// fsum([Float]{}) // => 0.0
 /// ```
 fsum: fn(values: [Float]) -> Float {
-    ^total: Float{0.0}
-    ^compensation: Float{0.0}
+    ^e: 971
+    ^plus_inf: false
+    ^minus_inf: false
+    ^negative_zero: values.len() > 0
     loop value in values {
-        corrected: value - compensation
-        next_total: total + corrected
-        compensation = (next_total - total) - corrected
-        total = next_total
+        if is_nan(value) { return NAN }
+        if is_inf(value) {
+            if value > 0.0 { plus_inf = true } else { minus_inf = true }
+        } else if value != 0.0 {
+            p: float_parts(value)
+            if p.e < e { e = p.e }
+        }
+        if !(value == 0.0 && sign_bit(value)) { negative_zero = false }
     }
-    total
+    if plus_inf && minus_inf { return NAN }
+    if plus_inf { return INFINITY }
+    if minus_inf { return -INFINITY }
+    ^total: 0
+    loop value in values { total += signed_whole(value, e) }
+    signed_scaled(total, e, negative_zero)
 }
 
 /// The sum of the pairwise products of `left` and `right`, over the shorter
-/// list's length.
+/// list's length, correctly rounded: the products and their sum are exact,
+/// so it overflows only when the result does. 0.0 for no pairs and -0.0 when
+/// every product is -0.0; an infinite product gives that infinity, and both
+/// infinities, inf times 0 or a NaN give NaN.
 ///
 /// ```jet
 /// sumprod([Float]{1.0, 2.0, 3.0}, [Float]{4.0, 5.0, 6.0}) // => 32.0
 /// sumprod([Float]{1.0, 2.0, 3.0}, [Float]{4.0}) // => 4.0
+/// sumprod([Float]{1.0e300, 1.0, -1.0e300}, [Float]{1.0e10, 1.0, 1.0e10}) // => 1.0
 /// sumprod([Float]{}, [Float]{1.0}) // => 0.0
 /// ```
 sumprod: fn(left: [Float], right: [Float]) -> Float {
-    ^total: Float{0.0}
     ^n: left.len()
     if right.len() < n { n = right.len() }
-    loop i in 0..<n { total += left[i] * right[i] }
-    total
+    ^e: 1942
+    ^plus_inf: false
+    ^minus_inf: false
+    ^negative_zero: n > 0
+    loop i in 0..<n {
+        a: left[i]
+        b: right[i]
+        if is_nan(a) || is_nan(b) { return NAN }
+        negative: sign_bit(a) != sign_bit(b)
+        if is_inf(a) || is_inf(b) {
+            if a == 0.0 || b == 0.0 { return NAN }
+            if negative { minus_inf = true } else { plus_inf = true }
+            negative_zero = false
+        } else if a == 0.0 || b == 0.0 {
+            if !negative { negative_zero = false }
+        } else {
+            negative_zero = false
+            pe: float_parts(a).e + float_parts(b).e
+            if pe < e { e = pe }
+        }
+    }
+    if plus_inf && minus_inf { return NAN }
+    if plus_inf { return INFINITY }
+    if minus_inf { return -INFINITY }
+    ^total: 0
+    loop i in 0..<n {
+        a: left[i]
+        b: right[i]
+        if a != 0.0 && b != 0.0 {
+            pa: float_parts(a)
+            pb: float_parts(b)
+            product: (pa.m * pb.m) << (pa.e + pb.e - e)
+            if sign_bit(a) != sign_bit(b) { total -= product } else { total += product }
+        }
+    }
+    signed_scaled(total, e, negative_zero)
 }
 
 /// A Float in [0, 1) from the ambient random source: a 64-bit word divided
@@ -5966,6 +6092,26 @@ set_payload_signaling: fn(payload: Float) -> Float? {
     assert_eq((Int{3}) ~ 5, 6)
 }
 
+#Test("math list reductions are correctly rounded") {
+    // 1 + 2^-53 is a tie that goes to even; 2^-1074 more rounds it up
+    assert_eq(fsum([Float]{1.0, 1.1102230246251565e-16}), 1.0)
+    assert_eq(fsum([Float]{1.0, 1.1102230246251565e-16, 5e-324}), 1.0000000000000002)
+    max: 1.7976931348623157e308
+    assert_eq(fsum([Float]{max, max, -max}), max)
+    assert_eq(fsum([Float]{max, max}), INFINITY)
+    assert_eq(fsum([Float]{max, max, -INFINITY}), -INFINITY)
+    assert(is_nan(fsum([Float]{INFINITY, -INFINITY})))
+    assert_eq(to_bits(fsum([Float]{-0.0, -0.0})), to_bits(-0.0))
+    assert_eq(to_bits(fsum([Float]{1.0, -1.0})), 0)
+    assert_eq(sumprod([Float]{1.0e200, -1.0e200, 3.0}, [Float]{1.0e200, 1.0e200, 0.5}), 1.5)
+    assert(is_nan(sumprod([Float]{INFINITY}, [Float]{0.0})))
+    assert_eq(to_bits(sumprod([Float]{-0.0, 2.0}, [Float]{1.0, -0.0})), to_bits(-0.0))
+    assert_eq(dist([Float]{max, 0.0}, [Float]{-max, 0.0}), INFINITY)
+    assert_eq(dist([Float]{3e-320, 0.0}, [Float]{0.0, 4e-320}), 5e-320)
+    assert_eq(dist([Float]{INFINITY, NAN}, [Float]{0.0, 0.0}), INFINITY)
+    assert(is_nan(dist([Float]{INFINITY, 1.0}, [Float]{INFINITY, 0.0})))
+}
+
 #Test("math rsqrt exp and log are correctly rounded") {
     assert_eq(rsqrt(4.0), 0.5)
     assert_eq(rsqrt(0.0), INFINITY)
@@ -6272,6 +6418,44 @@ set_payload_signaling: fn(payload: Float) -> Float? {
     assert_eq(to_bits(gamma(0.5)), 4610661241675116395)
     assert_eq(lgamma(1.0), 0.0)
     assert_eq(to_bits(lgamma(-0.5)), 4608378179100405206)
+}
+
+#Test("math Bessel orders 0 and 1 are correctly rounded") {
+    // MPFR 4.2.2's j0 j1 y0 y1 near zeros of each function, tiny, subnormal
+    // and huge; J1 lies just under x/2, so at x = 2^-1074 and 3 2^-1074 it
+    // rounds down where x/2 is a tie
+    assert_eq(to_bits(bessel_j(0, from_bits(4612597604542782272))), -4858931578393314162)
+    assert_eq(to_bits(bessel_j(0, from_bits(4617901073857523269))), -4863963186428154316)
+    assert_eq(to_bits(bessel_j(0, from_bits(4602678819172646912))), 4606628204093652788)
+    assert_eq(to_bits(bessel_j(0, from_bits(-4603523244102778880))), 4598931768873839627)
+    assert_eq(to_bits(bessel_j(0, from_bits(4936209963552724370))), -4791738109492634637)
+    assert_eq(to_bits(bessel_j(0, from_bits(9218868437227405311))), -6925983336589255065)
+    assert_eq(to_bits(bessel_j(1, from_bits(4615810653589827337))), -4858898281088210833)
+    assert_eq(to_bits(bessel_j(1, from_bits(-9104749988965452967))), -9109253588592823463)
+    assert_eq(to_bits(bessel_j(1, from_bits(1))), 0)
+    assert_eq(to_bits(bessel_j(1, from_bits(3))), 1)
+    assert_eq(to_bits(bessel_j(1, from_bits(4634626229029306368))), 4576911190017809146)
+    assert_eq(to_bits(bessel_y(0, from_bits(4606223845329999850))), -4865304541730499836)
+    assert_eq(to_bits(bessel_y(0, from_bits(4616094318327256732))), -4861360329974303615)
+    assert_eq(to_bits(bessel_y(0, from_bits(118622047889322841))), -4576926758635837088)
+    assert_eq(to_bits(bessel_y(0, from_bits(4831355200913801216))), 4492980429120921801)
+    assert_eq(to_bits(bessel_y(1, from_bits(4612129941228614211))), 4358633386523337845)
+    assert_eq(to_bits(bessel_y(1, from_bits(118622047889322841))), -131049214090291011)
+    assert_eq(to_bits(bessel_y(1, from_bits(4617799295805403182))), 4369734364556433052)
+    assert_eq(to_bits(bessel_y(1, from_bits(4683220299150161609))), 4564655307922450331)
+    assert_eq(bessel_j(-1, 2.0), -bessel_j(1, 2.0))
+    assert_eq(bessel_y(-1, 2.0), -bessel_y(1, 2.0))
+    qnan: 0x7FF8_0000_0000_0000
+    assert_eq(to_bits(bessel_j(0, NAN)), qnan)
+    assert_eq(to_bits(bessel_y(1, -1.0)), qnan)
+    assert_eq(to_bits(bessel_y(0, -INFINITY)), qnan)
+    assert_eq(bessel_j(0, -0.0), 1.0)
+    assert_eq(to_bits(bessel_j(1, -0.0)), to_bits(-0.0))
+    assert_eq(to_bits(bessel_j(1, -INFINITY)), 0)
+    assert_eq(to_bits(bessel_j(-1, INFINITY)), 0)
+    assert_eq(to_bits(bessel_y(1, INFINITY)), 0)
+    assert_eq(bessel_y(0, -0.0), -INFINITY)
+    assert_eq(bessel_y(-1, 0.0), INFINITY)
 }
 
 // Keep fixed-size lane storage and ordered scalar arithmetic.
@@ -7248,7 +7432,7 @@ Fraction: struct {
     /// x.display() // => -0.75
     /// third: fraction(1, 3) ?? panic("nonzero denominator")
     /// third.to_string() // => 1/3
-    /// third.to_float() // => 0.3333333333333333
+    /// Float{third} // => 0.3333333333333333
     /// half: fraction(1, 2) ?? panic("nonzero denominator")
     /// half.add(third).to_string() // => 5/6
     /// half.sub(third).to_string() // => 1/6
@@ -7267,8 +7451,6 @@ Fraction: struct {
     denominator: fn(self) -> Int { __fraction_denominator(self) }
 
     to_string: fn(self) -> String { __fraction_to_string(self) }
-
-    to_float: fn(self) -> Float { __fraction_to_float(self) }
 
     is_zero: fn(self) -> Bool { __fraction_is_zero(self) }
 
@@ -7515,7 +7697,11 @@ priv __decimal_normalized: fn(coefficient: Int, scale: Int) -> Decimal {
     value.num_value == 0
 }
 
-#Builtin.Role(.FractionToFloat) priv __fraction_to_float: fn(value: Fraction) -> Float {
+impl Float.From(Fraction) {
+    from: fn(value: Fraction) -> Float { __fraction_float(value) }
+}
+
+#Builtin.Role(.FractionToFloat) priv __fraction_float: fn(value: Fraction) -> Float {
     Float{value.num_value} / Float{value.den_value}
 }
 
@@ -7596,7 +7782,7 @@ priv __decimal_normalized: fn(coefficient: Int, scale: Int) -> Decimal {
     fraction: __fraction_from_float(0.1)
     assert_eq(fraction.numerator(), 3602879701896397)
     assert_eq(fraction.denominator(), 36028797018963968)
-    assert_eq(__fraction_to_float(fraction), 0.1)
+    assert_eq(__fraction_float(fraction), 0.1)
     assert(__fraction_equal(__fraction_from_parts(8, 12), __fraction_from_parts(2, 3)))
     assert(__fraction_is_zero(__fraction_from_int(0)))
     assert(decimal_try_fraction(__fraction_from_parts(1, 3)) == None)
@@ -7735,9 +7921,13 @@ priv __decimal_normalized: fn(coefficient: Int, scale: Int) -> Decimal {
     Val(decimal_signed(value) /% denominator)
 }
 
-#Builtin.Role(.DecimalToFloat) priv __decimal_to_float: fn(value: Decimal) -> Float {
+impl Float.From(Decimal) {
+    from: fn(value: Decimal) -> Float { __decimal_float(value) }
+}
+
+#Builtin.Role(.DecimalToFloat) priv __decimal_float: fn(value: Decimal) -> Float {
     if value.magnitude == 0 { return 0.0 }
-    // The one Decimal-to-Float conversion (math functions, `to_float`): the
+    // The one Decimal-to-Float conversion (math functions, `Float{d}`): the
     // nearest Float, ties to even. A magnitude and power of ten that are both
     // exact Floats round once in the division; any other value rounds the
     // exact ratio below.
@@ -8572,7 +8762,7 @@ impl Float.Div(F64x4) {
     assert_eq(__fraction_try_int(__fraction_from_parts(7, 2)), None)
     assert_eq(__decimal_to_fraction(__decimal_from_str(".125")).denominator(), 8)
     assert_eq(__decimal_from_fraction(__fraction_from_parts(1, 8)).magnitude, 125)
-    assert_eq(__decimal_to_float(__decimal_from_str("1.25")), 1.25)
+    assert_eq(__decimal_float(__decimal_from_str("1.25")), 1.25)
     assert_eq(__complex_abs(Complex{real: 3.0, imaginary: 4.0}), 5.0)
     assert_eq(F64x4.from_array(F64x4.splat(Float{2.0}).to_array()).lane(3), Float{2.0})
 }
@@ -12460,7 +12650,7 @@ TransformChain: struct {
             if call.name.text == "then" && call.args.len() == 1 && call.receiver == .Val(first) {
                 second: call.args[0]
                 if transform_space(first.type, "To") == .Val(to) && transform_space(second.type, "From") == .Val(from) && to.identity != from.identity {
-                    reject(TransformCompositionMismatch{first: first.type.name.copy(), second: second.type.name.copy(), middle_a: to.name, middle_b: from.name}, at: call.name)
+                    reject(TransformCompositionMismatch{first: first.type.name.copy(), second: second.type.name.copy(), middle_a: to.name.copy(), middle_b: from.name.copy()}, at: call.name)
                 }
             }
         }
@@ -12765,7 +12955,7 @@ Transform2: struct<T, From, To> {
 }
 
 #Builtin.Role(.FractionToString) priv __fraction_to_string: fn(value: Fraction) -> String {
-    if decimal_try_fraction(value) == .Val(decimal) { return __decimal_to_string(decimal) }
+    if decimal_try_fraction(value) == .Val(decimal_value) { return __decimal_to_string(decimal_value) }
     "{value.num_value}/{value.den_value}"
 }
 
@@ -13556,20 +13746,20 @@ F16: struct {
     /// ```jet
     /// a: F16.from_float(1.5)
     /// a.to_bits() // => 15872
-    /// F16.from_bits(U16{0x3C00}).to_float() // => 1.0
+    /// Float{F16.from_bits(U16{0x3C00})} // => 1.0
     /// F16.from_float(0.1).display() // => 0.0999755859375
     /// F16.from_f32(F32{0.5}).to_f32() // => 0.5
-    /// F16.from_float(65520.0).to_float() // => inf
+    /// Float{F16.from_float(65520.0)} // => inf
     /// a.debug() // => 1.5
     /// b: F16.from_float(2.0)
-    /// a.add(b).to_float() // => 3.5
-    /// a.sub(b).to_float() // => -0.5
-    /// a.mul(b).to_float() // => 3.0
-    /// a.div(b).to_float() // => 0.75
-    /// a.neg().to_float() // => -1.5
+    /// Float{a.add(b)} // => 3.5
+    /// Float{a.sub(b)} // => -0.5
+    /// Float{a.mul(b)} // => 3.0
+    /// Float{a.div(b)} // => 0.75
+    /// Float{a.neg()} // => -1.5
     /// a.equal(F16.from_float(1.5)) // => true
     /// a.compare(b) == Ordering.Less // => true
-    /// F16.from_float(2048.0).add(F16.from_float(1.0)).to_float() // => 2048.0
+    /// Float{F16.from_float(2048.0).add(F16.from_float(1.0))} // => 2048.0
     /// ```
     from_bits: fn(bits: U16) -> F16 { F16{bits: bits} }
 
@@ -13579,44 +13769,42 @@ F16: struct {
 
     from_f32: fn(value: F32) -> F16 { __f16_from_float(Float.from_f32(value)) }
 
-    to_float: fn(self) -> Float { __f16_to_float(self) }
-
-    to_f32: fn(self) -> F32 { F32{__f16_to_float(self)} }
+    to_f32: fn(self) -> F32 { F32{__f16_float(self)} }
 
     impl Display {
-        display: fn(self) -> String { "{__f16_to_float(self)}" }
+        display: fn(self) -> String { "{__f16_float(self)}" }
     }
 
     impl Debug {
-        debug: fn(self) -> String { "{__f16_to_float(self)}" }
+        debug: fn(self) -> String { "{__f16_float(self)}" }
     }
 
     impl Add {
-        add: fn(self, rhs: F16) -> F16 { __f16_from_float(__f16_to_float(self) + __f16_to_float(rhs)) }
+        add: fn(self, rhs: F16) -> F16 { __f16_from_float(__f16_float(self) + __f16_float(rhs)) }
     }
 
     impl Sub {
-        sub: fn(self, rhs: F16) -> F16 { __f16_from_float(__f16_to_float(self) - __f16_to_float(rhs)) }
+        sub: fn(self, rhs: F16) -> F16 { __f16_from_float(__f16_float(self) - __f16_float(rhs)) }
     }
 
     impl Mul {
-        mul: fn(self, rhs: F16) -> F16 { __f16_from_float(__f16_to_float(self) * __f16_to_float(rhs)) }
+        mul: fn(self, rhs: F16) -> F16 { __f16_from_float(__f16_float(self) * __f16_float(rhs)) }
     }
 
     impl Div {
-        div: fn(self, rhs: F16) -> F16 { __f16_from_float(__f16_to_float(self) / __f16_to_float(rhs)) }
+        div: fn(self, rhs: F16) -> F16 { __f16_from_float(__f16_float(self) / __f16_float(rhs)) }
     }
 
     impl Neg {
-        neg: fn(self) -> F16 { __f16_from_float(-__f16_to_float(self)) }
+        neg: fn(self) -> F16 { __f16_from_float(-__f16_float(self)) }
     }
 
     impl Equatable {
-        equal: fn(self, rhs: F16) -> Bool { __f16_to_float(self) == __f16_to_float(rhs) }
+        equal: fn(self, rhs: F16) -> Bool { __f16_float(self) == __f16_float(rhs) }
     }
 
     impl Comparable {
-        compare: fn(self, rhs: F16) -> Ordering { __f16_to_float(self) <=> __f16_to_float(rhs) }
+        compare: fn(self, rhs: F16) -> Ordering { __f16_float(self) <=> __f16_float(rhs) }
     }
 }
 
@@ -13624,7 +13812,7 @@ F16: struct {
     F16{bits: wrapping(U16{__low_float_encode(value, 5, 10, false)})}
 }
 
-#Builtin.Role(.F16ToFloat) priv __f16_to_float: fn(value: F16) -> Float {
+#Builtin.Role(.F16ToFloat) priv __f16_float: fn(value: F16) -> Float {
     __low_float_decode(Int{value.bits}, 5, 10, false)
 }
 
@@ -13638,20 +13826,20 @@ BF16: struct {
     /// ```jet
     /// a: BF16.from_float(1.5)
     /// a.to_bits() // => 16320
-    /// BF16.from_bits(U16{0x3F80}).to_float() // => 1.0
-    /// BF16.from_float(PI).to_float() // => 3.140625
+    /// Float{BF16.from_bits(U16{0x3F80})} // => 1.0
+    /// Float{BF16.from_float(PI)} // => 3.140625
     /// BF16.from_float(1.0 / 3.0).display() // => 0.333984375
     /// BF16.from_f32(F32{0.5}).to_f32() // => 0.5
     /// a.debug() // => 1.5
     /// b: BF16.from_float(2.0)
-    /// a.add(b).to_float() // => 3.5
-    /// a.sub(b).to_float() // => -0.5
-    /// a.mul(b).to_float() // => 3.0
-    /// a.div(b).to_float() // => 0.75
-    /// a.neg().to_float() // => -1.5
+    /// Float{a.add(b)} // => 3.5
+    /// Float{a.sub(b)} // => -0.5
+    /// Float{a.mul(b)} // => 3.0
+    /// Float{a.div(b)} // => 0.75
+    /// Float{a.neg()} // => -1.5
     /// a.equal(BF16.from_float(1.5)) // => true
     /// a.compare(b) == Ordering.Less // => true
-    /// BF16.from_float(1.0).add(BF16.from_float(0.00390625)).to_float() // => 1.0
+    /// Float{BF16.from_float(1.0).add(BF16.from_float(0.00390625))} // => 1.0
     /// ```
     from_bits: fn(bits: U16) -> BF16 { BF16{bits: bits} }
 
@@ -13661,44 +13849,42 @@ BF16: struct {
 
     from_f32: fn(value: F32) -> BF16 { __bf16_from_float(Float.from_f32(value)) }
 
-    to_float: fn(self) -> Float { __bf16_to_float(self) }
-
-    to_f32: fn(self) -> F32 { F32{__bf16_to_float(self)} }
+    to_f32: fn(self) -> F32 { F32{__bf16_float(self)} }
 
     impl Display {
-        display: fn(self) -> String { "{__bf16_to_float(self)}" }
+        display: fn(self) -> String { "{__bf16_float(self)}" }
     }
 
     impl Debug {
-        debug: fn(self) -> String { "{__bf16_to_float(self)}" }
+        debug: fn(self) -> String { "{__bf16_float(self)}" }
     }
 
     impl Add {
-        add: fn(self, rhs: BF16) -> BF16 { __bf16_from_float(__bf16_to_float(self) + __bf16_to_float(rhs)) }
+        add: fn(self, rhs: BF16) -> BF16 { __bf16_from_float(__bf16_float(self) + __bf16_float(rhs)) }
     }
 
     impl Sub {
-        sub: fn(self, rhs: BF16) -> BF16 { __bf16_from_float(__bf16_to_float(self) - __bf16_to_float(rhs)) }
+        sub: fn(self, rhs: BF16) -> BF16 { __bf16_from_float(__bf16_float(self) - __bf16_float(rhs)) }
     }
 
     impl Mul {
-        mul: fn(self, rhs: BF16) -> BF16 { __bf16_from_float(__bf16_to_float(self) * __bf16_to_float(rhs)) }
+        mul: fn(self, rhs: BF16) -> BF16 { __bf16_from_float(__bf16_float(self) * __bf16_float(rhs)) }
     }
 
     impl Div {
-        div: fn(self, rhs: BF16) -> BF16 { __bf16_from_float(__bf16_to_float(self) / __bf16_to_float(rhs)) }
+        div: fn(self, rhs: BF16) -> BF16 { __bf16_from_float(__bf16_float(self) / __bf16_float(rhs)) }
     }
 
     impl Neg {
-        neg: fn(self) -> BF16 { __bf16_from_float(-__bf16_to_float(self)) }
+        neg: fn(self) -> BF16 { __bf16_from_float(-__bf16_float(self)) }
     }
 
     impl Equatable {
-        equal: fn(self, rhs: BF16) -> Bool { __bf16_to_float(self) == __bf16_to_float(rhs) }
+        equal: fn(self, rhs: BF16) -> Bool { __bf16_float(self) == __bf16_float(rhs) }
     }
 
     impl Comparable {
-        compare: fn(self, rhs: BF16) -> Ordering { __bf16_to_float(self) <=> __bf16_to_float(rhs) }
+        compare: fn(self, rhs: BF16) -> Ordering { __bf16_float(self) <=> __bf16_float(rhs) }
     }
 }
 
@@ -13706,7 +13892,7 @@ BF16: struct {
     BF16{bits: wrapping(U16{__low_float_encode(value, 8, 7, false)})}
 }
 
-#Builtin.Role(.BF16ToFloat) priv __bf16_to_float: fn(value: BF16) -> Float {
+#Builtin.Role(.BF16ToFloat) priv __bf16_float: fn(value: BF16) -> Float {
     __low_float_decode(Int{value.bits}, 8, 7, false)
 }
 
@@ -13722,10 +13908,10 @@ F8E4M3: struct {
     ///
     /// ```jet
     /// F8E4M3.from_float(448.0).to_bits() // => 126
-    /// F8E4M3.from_float(464.0).to_float() // => 448.0
-    /// F8E4M3.from_float(465.0).to_float() // => NaN
-    /// F8E4M3.from_float(INFINITY).to_float() // => NaN
-    /// F8E4M3.from_bits(U8{0x01}).to_float() // => 0.001953125
+    /// Float{F8E4M3.from_float(464.0)} // => 448.0
+    /// Float{F8E4M3.from_float(465.0)} // => NaN
+    /// Float{F8E4M3.from_float(INFINITY)} // => NaN
+    /// Float{F8E4M3.from_bits(U8{0x01})} // => 0.001953125
     /// F8E4M3.from_f32(F32{1.5}).to_f32() // => 1.5
     /// F8E4M3.from_float(0.3).display() // => 0.3125
     /// F8E4M3.from_float(-2.0).debug() // => -2.0
@@ -13738,17 +13924,19 @@ F8E4M3: struct {
 
     from_f32: fn(value: F32) -> F8E4M3 { F8E4M3.from_float(Float.from_f32(value)) }
 
-    to_float: fn(self) -> Float { __low_float_decode(Int{self.bits}, 4, 3, true) }
-
-    to_f32: fn(self) -> F32 { F32{self.to_float()} }
+    to_f32: fn(self) -> F32 { F32{Float{self}} }
 
     impl Display {
-        display: fn(self) -> String { "{self.to_float()}" }
+        display: fn(self) -> String { "{Float{self}}" }
     }
 
     impl Debug {
-        debug: fn(self) -> String { "{self.to_float()}" }
+        debug: fn(self) -> String { "{Float{self}}" }
     }
+}
+
+impl Float.From(F8E4M3) {
+    from: fn(value: F8E4M3) -> Float { __low_float_decode(Int{value.bits}, 4, 3, true) }
 }
 
 // OCP E5M2: binary16's sign and 5-bit exponent with a 2-bit fraction, with
@@ -13762,11 +13950,11 @@ F8E5M2: struct {
     ///
     /// ```jet
     /// F8E5M2.from_float(57344.0).to_bits() // => 123
-    /// F8E5M2.from_float(61440.0).to_float() // => inf
-    /// F8E5M2.from_bits(U8{0x01}).to_float() // => 1.52587890625e-5
+    /// Float{F8E5M2.from_float(61440.0)} // => inf
+    /// Float{F8E5M2.from_bits(U8{0x01})} // => 1.52587890625e-5
     /// F8E5M2.from_f32(F32{0.75}).to_f32() // => 0.75
     /// F8E5M2.from_float(0.3).display() // => 0.3125
-    /// F8E5M2.from_float(NAN).to_float() // => NaN
+    /// Float{F8E5M2.from_float(NAN)} // => NaN
     /// F8E5M2.from_float(-1.0).debug() // => -1.0
     /// ```
     from_bits: fn(bits: U8) -> F8E5M2 { F8E5M2{bits: bits} }
@@ -13777,17 +13965,19 @@ F8E5M2: struct {
 
     from_f32: fn(value: F32) -> F8E5M2 { F8E5M2.from_float(Float.from_f32(value)) }
 
-    to_float: fn(self) -> Float { __low_float_decode(Int{self.bits}, 5, 2, false) }
-
-    to_f32: fn(self) -> F32 { F32{self.to_float()} }
+    to_f32: fn(self) -> F32 { F32{Float{self}} }
 
     impl Display {
-        display: fn(self) -> String { "{self.to_float()}" }
+        display: fn(self) -> String { "{Float{self}}" }
     }
 
     impl Debug {
-        debug: fn(self) -> String { "{self.to_float()}" }
+        debug: fn(self) -> String { "{Float{self}}" }
     }
+}
+
+impl Float.From(F8E5M2) {
+    from: fn(value: F8E5M2) -> Float { __low_float_decode(Int{value.bits}, 5, 2, false) }
 }
 
 // The bits of `value` rounded to nearest-even in a binary float of
@@ -13807,13 +13997,16 @@ priv __low_float_encode: fn(value: Float, exponent: Int, fraction_bits: Int, fin
     sign_bits: sign_mask << (exponent + fraction_bits)
     infinity: sign_bits | (top << fraction_bits)
     nan: if finite_only { infinity | mant_mask } else { infinity | (1 << (fraction_bits - 1)) }
-    if exp_bits == 0x7FF {
-        if frac != U64{0} && !finite_only {
-            return nan | (Int{frac >> U64{52 - fraction_bits}} & ((1 << (fraction_bits - 1)) - 1))
+    if exp_bits == {
+        0x7FF -> {
+            if frac != U64{0} && !finite_only {
+                return nan | (Int{frac >> U64{52 - fraction_bits}} & ((1 << (fraction_bits - 1)) - 1))
+            }
+            return if finite_only { nan } else { infinity }
         }
-        return if finite_only { nan } else { infinity }
+        0 -> return sign_bits
+        else -> {}
     }
-    if exp_bits == 0 { return sign_bits }
     unbiased: exp_bits - 1023
     overflow: if finite_only { nan } else { infinity }
     if unbiased > top - bias { return overflow }
@@ -13871,25 +14064,25 @@ priv __low_float_decode: fn(bits: Int, exponent: Int, fraction_bits: Int, finite
 #Test("low floats round to nearest-even and read back their exact value") {
     assert_eq(F16.from_float(1.5).to_bits(), U16{0x3E00})
     assert_eq(F16.from_float(65520.0).to_bits(), U16{0x7C00})
-    assert_eq(F16.from_bits(U16{0x0001}).to_float(), 0.000000059604644775390625)
+    assert_eq(Float{F16.from_bits(U16{0x0001})}, 0.000000059604644775390625)
     assert_eq(BF16.from_float(1.0).to_bits(), U16{0x3F80})
     assert_eq(BF16.from_float(PI).to_bits(), U16{0x4049})
     assert_eq(BF16.from_float(1.0 / 3.0).to_bits(), U16{0x3EAB})
-    assert_eq(BF16.from_bits(U16{0x7F7F}).to_float(), 3.3895313892515355e38)
+    assert_eq(Float{BF16.from_bits(U16{0x7F7F})}, 3.3895313892515355e38)
     assert_eq((BF16{1.0} + BF16{0.00390625}).to_bits(), U16{0x3F80})
-    assert_eq((BF16{3.0} / BF16{2.0}).to_float(), 1.5)
+    assert_eq(Float{BF16{3.0} / BF16{2.0}}, 1.5)
     assert_eq(F8E4M3.from_float(448.0).to_bits(), U8{0x7E})
     assert_eq(F8E4M3.from_float(464.0).to_bits(), U8{0x7E})
-    assert(is_nan(F8E4M3.from_float(465.0).to_float()))
-    assert(is_nan(F8E4M3.from_float(INFINITY).to_float()))
-    assert_eq(F8E4M3.from_bits(U8{0x01}).to_float(), 0.001953125)
+    assert(is_nan(Float{F8E4M3.from_float(465.0)}))
+    assert(is_nan(Float{F8E4M3.from_float(INFINITY)}))
+    assert_eq(Float{F8E4M3.from_bits(U8{0x01})}, 0.001953125)
     assert_eq(F8E5M2.from_float(57344.0).to_bits(), U8{0x7B})
     assert_eq(F8E5M2.from_float(61440.0).to_bits(), U8{0x7C})
-    assert_eq(F8E5M2.from_bits(U8{0x01}).to_float(), 0.0000152587890625)
+    assert_eq(Float{F8E5M2.from_bits(U8{0x01})}, 0.0000152587890625)
     loop i in 0..<256 {
-        e4m3: F8E4M3.from_bits(wrapping(U8{i})).to_float()
+        e4m3: Float{F8E4M3.from_bits(wrapping(U8{i}))}
         if !is_nan(e4m3) { assert_eq(Int{F8E4M3.from_float(e4m3).to_bits()}, i) }
-        e5m2: F8E5M2.from_bits(wrapping(U8{i})).to_float()
+        e5m2: Float{F8E5M2.from_bits(wrapping(U8{i}))}
         if !is_nan(e5m2) { assert_eq(Int{F8E5M2.from_float(e5m2).to_bits()}, i) }
     }
 }
@@ -14612,10 +14805,10 @@ F64le: struct {
     // F16 exact binary16 representation of 1.5 (0x3E00), -2.25, subnormal, inf.
     h: F16.from_float(1.5)
     assert_eq(h.to_bits(), U16{0x3E00})
-    assert_eq(h.to_float(), 1.5)
+    assert_eq(Float{h}, 1.5)
     assert_eq("{h}", "1.5")
-    assert_eq(F16.from_float(-2.25).to_float(), -2.25)
-    assert_eq(F16.from_bits(U16{0x0001}).to_float(), 5.960464477539063e-8)
+    assert_eq(Float{F16.from_float(-2.25)}, -2.25)
+    assert_eq(Float{F16.from_bits(U16{0x0001})}, 5.960464477539063e-8)
 
     // Fixed-endian wire bytes & arithmetic.
     be16: U16be.new(U16{0x1234})

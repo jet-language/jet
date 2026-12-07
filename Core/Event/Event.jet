@@ -62,10 +62,23 @@ EventConfigError: enum {
     InvalidCapacity,
 
     impl Display {
+        /// The caller-facing sentence.
+        ///
+        /// ```jet
+        /// error: EventConfigError.InvalidCapacity
+        /// shown: "{error}"
+        /// shown // => Invalid event configuration.
+        /// ```
         display: fn(self) -> String { "Invalid event configuration." }
     }
 
     impl Debug {
+        /// The error, in a log's terms.
+        ///
+        /// ```jet
+        /// error: EventConfigError.InvalidCapacity
+        /// error.debug() // => event queue capacity must be positive
+        /// ```
         debug: fn(self) -> String { "event queue capacity must be positive" }
     }
 }
@@ -74,14 +87,58 @@ EventConfigError: enum {
 // Source owns constructor composition and rejects invalid async capacities
 // before allocating provider state.
 
+/// A scope that owns subscriptions; cancelling it ends every one.
+///
+/// ```jet
+/// app: scope()
+/// clicks: new<Int>()
+/// clicks.once(app, fn(n: Int) { assert(n > 0) })
+/// app.active_count() // => 1
+/// ```
 scope: fn() -> EventScope { rt.scope_new() }
 
+/// A synchronous event carrying `T`; `emit` runs its handlers in priority, then registration, order.
+///
+/// ```jet
+/// app: scope()
+/// clicks: new<Int>()
+/// clicks.once(app, fn(n: Int) { assert(n == 1) })
+/// report: clicks.emit(1)
+/// report.summary() // => event delivered=1 queued=0 dropped=0
+/// ```
 new: fn<T>() -> Event<T> { with_policy<T>(policy_sync()) }
 
+/// An event carrying `T`, dispatched under `policy`.
+///
+/// ```jet
+/// events: with_policy<Int>(policy_sync())
+/// events.listener_count() // => 0
+/// ```
 with_policy: fn<T>(policy: EventPolicy) -> Event<T> { event_make<T>(policy) }
 
+/// A hook whose handlers each return an `R`; `fallback` is the result when nothing handles it.
+///
+/// ```jet
+/// app: scope()
+/// before_save: hook<Int, String>("allow")
+/// before_save.on_priority(app, 10, fn(n: Int) { "seen {n}" })
+/// before_save.run(5, "fallback") // => seen 5
+/// ```
 hook: fn<T, R>(fallback: R) -> Hook<T, R> { hook_make<T, R>(fallback) }
 
+/// A hook whose handlers continue, transform or cancel a `T`, combined by `policy`.
+///
+/// ```jet
+/// app: scope()
+/// before_publish: decision_hook<Int, String>(HookPolicy.FirstCancelElseTransform)
+/// before_publish.on(app, fn(n: Int) { HookDecision.Transform(n + 1) })
+/// outcome: before_publish.run(7)
+/// value: if outcome == {
+///     .Continue(n) -> n
+///     else -> 0
+/// }
+/// value // => 8
+/// ```
 decision_hook: fn<T, E>(policy: HookPolicy) -> DecisionHook<T, E> {
     decision_hook_make<T, E>(policy)
 }
@@ -126,8 +183,24 @@ decision_hook: fn<T, E>(policy: HookPolicy) -> DecisionHook<T, E> {
     decision_hook_make<T, E>(policy)
 }
 
+/// The synchronous dispatch policy `new` uses.
+///
+/// ```jet
+/// events: with_policy<Int>(policy_sync())
+/// events.listener_count() // => 0
+/// ```
 policy_sync: fn() -> EventPolicy { rt.policy_sync() }
 
+/// An async event carrying `T` whose handlers fail with `E`, queued under `policy` and handling failures by `failures`; a capacity below 1 is `EventConfigError.InvalidCapacity`.
+///
+/// ```jet
+/// app: scope()
+/// queue: async_result<Int, String>(AsyncPolicy{capacity: 1, overflow: Overflow.Block}, FailurePolicy.Collect) !! panic("bad policy")
+/// queue.on(app, fn(n: Int) { assert(n == 7) })
+/// report: queue.emit_async(7).join() !! panic("join failed")
+/// report.delivered_handlers() // => 1
+/// queue.close()
+/// ```
 async_result: fn<T, E>(policy: AsyncPolicy, failures: FailurePolicy) -> AsyncEvent<T, E> EventConfigError! {
     if policy.capacity <= 0 { return Err(EventConfigError.InvalidCapacity) }
     async_event_make<T, E>(policy, failures)

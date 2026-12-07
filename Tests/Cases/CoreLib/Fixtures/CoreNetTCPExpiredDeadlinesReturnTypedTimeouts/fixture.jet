@@ -6,6 +6,12 @@ use {
     time: core.time
 }
 
+// What a timed-out stream wait reports.
+waited: fn(error: IOError) -> String {
+    if error == .TimedOut(context) { return context.cause ?? "timed out" }
+    "not a timeout: {error:Debug}"
+}
+
 run: fn() {
     listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
     typed_address: net.listener_local_socket_addr(listener) !! panic("address")
@@ -19,18 +25,20 @@ run: fn() {
         close(second)
     }
 
-    first: net.tcp_connect(address) !! panic("first connect")
-    if first.read_bytes(1, deadline: 0ms) == {
-        .Ok(_) -> { print("unexpected first read") }
-        .Err(error) -> print(net.error_message(error))
+    ^first: net.tcp_connect(address) !! panic("first connect")
+    #Deadline(0ms) {
+        if first.read_bytes(1) == {
+            .Ok(_) -> { print("unexpected first read") }
+            .Err(error) -> print(waited(error))
+        }
     }
     close(first)
 
-    second: net.tcp_connect(address) !! panic("second connect")
+    ^second: net.tcp_connect(address) !! panic("second connect")
     #Deadline(0ms) {
         if second.read_bytes(1) == {
             .Ok(_) -> { print("unexpected second read") }
-            .Err(error) -> print(net.error_message(error))
+            .Err(error) -> print(waited(error))
         }
     }
     close(second)

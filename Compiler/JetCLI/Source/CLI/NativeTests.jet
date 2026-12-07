@@ -11,7 +11,8 @@ use {
 
 // One selected native unit test: `id` is the identity its outcome record
 // carries (`JET_NATIVE_TEST <id>`); `key` its checked function; `faults` its
-// canonical `#Test(faults: [...])` selectors. An `isolated` test reaches a
+// canonical `#Test(faults: [...])` selectors; `reruns` the count its
+// `#Test(reruns: n)` names, 0 for none. An `isolated` test reaches a
 // change of the process's environment or working directory, which every test
 // beside it in the batch would read, so it runs alone in its own process.
 JetNativeTestCase: struct {
@@ -21,6 +22,7 @@ JetNativeTestCase: struct {
     expected_failure: Bool,
     faults: [String]{[]},
     isolated: Bool{false},
+    reruns: Int{0},
 }
 
 JetNativeTestRecord: struct {
@@ -74,13 +76,15 @@ JetNativeTestOutcomes: struct {
 // One outcome wire's fields: `flags` as the runtime sets them (ok=1,
 // expected_failure=2, skipped=4, runtime_stop=8: the test ended at an
 // uncaught runtime stop, not a failed assertion); `property` a property
-// test's run (the header's fifth field), None for any other test.
+// test's run and `reruns` a `#Test(reruns:)` test's (the header's fifth
+// field), None for any other test.
 JetNativeTestWire: struct {
     flags: Int,
     name: String,
     stdout: String,
     stderr: String,
     property: JetNativeTestProperty?{None},
+    reruns: JetNativeTestReruns?{None},
 }
 
 // A property test's run: the generated cases that ran, the cases its `#Pre`
@@ -89,6 +93,16 @@ JetNativeTestProperty: struct {
     cases: Int,
     rejected: Int,
     seed: Int,
+}
+
+// A `#Test(reruns:)` test's run (`r<runs>/<kind>`): the reruns that ran,
+// and `kind` 0 when they were the count, 1 when they were every order the
+// test has (`all N orders`), 2 when no task took turns (one run), 3 when a
+// wait the reruns can't order ended them (JetRuntime Test.jet
+// TEST_RERUNS_*).
+JetNativeTestReruns: struct {
+    runs: Int,
+    kind: Int,
 }
 
 jet_native_test_line: fn(cursor: ^JetNativeTestCursor) -> String? {
@@ -110,22 +124,59 @@ jet_native_test_byte_count: fn(text: String) -> Int Err! {
     Ok(count)
 }
 
-// The header's fifth field: `-`, or a property test's `cases/rejected/seed`.
+// The header's fifth field: `-`, a property test's `cases/rejected/seed`, or
+// a `#Test(reruns:)` test's `r<runs>/<kind>`.
 jet_native_test_cases: fn(field: String) -> JetNativeTestProperty? Err! {
-    if field == "-" { return Ok(None) }
+    if field == "-" || jet_native_test_reruns(field)! != None { return Ok(None) }
     numbers: field.split("/").to_list()
     if numbers.len() != 3 { return Err("native test outcome header has an unknown fifth field") }
     ^values: [Int]{}
     loop number in numbers {
-        if number.len() == 0 { return Err("native test outcome header has an unknown fifth field") }
-        loop byte in number.bytes() {
-            if byte < (U8{48}) || byte > (U8{57}) {
-                return Err("native test outcome header has an unknown fifth field")
-            }
-        }
+        if !jet_native_test_digits(number) { return Err("native test outcome header has an unknown fifth field") }
         values.push(Int.parse(number) !! return Err("native test outcome case count is invalid"))
     }
     Ok(Val(JetNativeTestProperty{cases: values[0], rejected: values[1], seed: values[2]}))
+}
+
+jet_native_test_digits: fn(number: String) -> Bool {
+    if number.len() == 0 { return false }
+    loop byte in number.bytes() {
+        if byte < (U8{48}) || byte > (U8{57}) { return false }
+    }
+    true
+}
+
+// The header's fifth field as a `#Test(reruns:)` test's `r<runs>/<kind>`,
+// None for any other field.
+jet_native_test_reruns: fn(field: String) -> JetNativeTestReruns? Err! {
+    if !field.starts_with("r") { return Ok(None) }
+    numbers: field.slice(1..<field.len()).split("/").to_list()
+    if numbers.len() != 2 || !jet_native_test_digits(numbers[0]) || !jet_native_test_digits(numbers[1]) {
+        return Err("native test outcome header has an unknown fifth field")
+    }
+    runs: Int.parse(numbers[0]) !! return Err("native test outcome rerun count is invalid")
+    kind: Int.parse(numbers[1]) !! return Err("native test outcome rerun count is invalid")
+    if kind > 3 { return Err("native test outcome header has an unknown fifth field") }
+    Ok(Val(JetNativeTestReruns{runs: runs, kind: kind}))
+}
+
+// The command that runs one `#Test(reruns:)` test alone, which a failed
+// rerun's report ends with, the order's `--seed` after it: `jet test run.jet
+// "counter keeps every increment"`. The name is the run's filter; both are
+// quoted for a POSIX shell where they need it.
+jet_cli_test_replay_command: fn(file: String, name: String) -> String {
+    "jet test {jet_cli_test_shell_word(file)} \"{name.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$").replace("`", "\\`")}\""
+}
+
+jet_cli_test_shell_word: fn(word: String) -> String {
+    ^plain: word.len() > 0
+    loop byte in word.bytes() {
+        letter: (byte >= (U8{65}) && byte <= (U8{90})) || (byte >= (U8{97}) && byte <= (U8{122}))
+        digit: byte >= (U8{48}) && byte <= (U8{57})
+        mark: byte == (U8{46}) || byte == (U8{95}) || byte == (U8{47}) || byte == (U8{45})
+        if !letter && !digit && !mark { plain = false }
+    }
+    if plain { word.copy() } else { "'{word.replace("'", "'\\''")}'" }
 }
 
 // A killed writer can leave one incomplete final record. It contributes no
@@ -279,7 +330,7 @@ jet_cli_native_test_selection: fn(tests: [TTestFact], functions: [FnBody], filte
         }
         id: checked(U64{index + 1}) ?? panic("test count fits U64")
         alone: row >= 0 && isolated[row]
-        rows.push(JetNativeTestRow{test: JetNativeTestCase{id: id, key: test.function.key.copy(), name: test.name.copy(), expected_failure: test.expected_failure, faults: test.faults.copy(), isolated: alone}, module_name: module_name, start: test.span.start})
+        rows.push(JetNativeTestRow{test: JetNativeTestCase{id: id, key: test.function.key.copy(), name: test.name.copy(), expected_failure: test.expected_failure, faults: test.faults.copy(), isolated: alone, reruns: test.reruns}, module_name: module_name, start: test.span.start})
     }
     if faults.len() > 0 { return Err(faults.join("\n")) }
     rows.sort_by(fn(left: JetNativeTestRow, right: JetNativeTestRow) {
@@ -292,7 +343,7 @@ jet_cli_native_test_selection: fn(tests: [TTestFact], functions: [FnBody], filte
             }
         }
     })
-    ^selected: [loop row in rows { row.test }]
+    ^selected: [loop row in rows { row.test.copy() }]
     if shuffle_seed == .Val(text) {
         number: Int.parse(text) !! return Ok(selected)
         ^state: checked(U64{number}) ?? return Ok(selected)
@@ -428,15 +479,15 @@ jet_cli_native_test_records_dir: fn(fallback: String) -> String {
 
 // The process a `jet test` per-run file belongs to: its name is
 // `.test_<stem>.<pid>` (the harness), then `.records`, `.records.batch`,
-// `.records.<test>`, `.records.reads` or `.coverage` after it (Host.jet
-// jet_cli_test_result), or `.<pid>.new` (the harness being written,
-// jet_cli_native_write). None for any other name.
+// `.records.<test>`, `.records.reads`, `.coverage`, `.fuzz-in` or
+// `.fuzz-keep` after it (Host.jet jet_cli_test_result), or `.<pid>.new` (the
+// harness being written, jet_cli_native_write). None for any other name.
 jet_cli_native_test_file_pid: fn(name: String) -> Int? {
     if !name.starts_with(".test_") { return None }
     parts: name.split(".").to_list()
     ^end: parts.len()
     loop (index, part) in parts {
-        if index > 2 && (part == "records" || part == "coverage" || part == "new") {
+        if index > 2 && (part == "records" || part == "coverage" || part == "fuzz-in" || part == "fuzz-keep" || part == "new") {
             end = index
             break
         }
@@ -593,10 +644,10 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
                 native_test_files.remove(batch_path).drop("native test spawn already failed")
                 return Err(jet_native_test_err("couldn't run native tests: {err:Debug}"))
             }
-            outputs.push(batch.output)
-            errors.push(batch.errors)
+            outputs.push(batch.output.copy())
+            errors.push(batch.errors.copy())
             batch_success = batch.success
-            batch_errors = batch.errors
+            batch_errors = batch.errors.copy()
             completed: jet_native_test_read_records(batch_path, batch, ^observed)!
             // An unserial batch joins its tests after spawning them all, so its
             // failures can't name a test.
@@ -650,8 +701,8 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
                 // A fatal receipt's raw streams already live inside its failure
                 // outcome. Successful tests' uncaptured streams remain separate.
                 if receipt.success && (!exit_fatal || test.isolated) {
-                    outputs.push(receipt.output)
-                    errors.push(receipt.errors)
+                    outputs.push(receipt.output.copy())
+                    errors.push(receipt.errors.copy())
                 }
                 jet_native_test_settle(^outcomes, streamed, test.id, wire, receipt.success)
             }
@@ -693,8 +744,8 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
                     }
                     if !receipt.success { fatal_attributed = true }
                     if receipt.success && (!exit_fatal || running.test.isolated) {
-                        outputs.push(receipt.output)
-                        errors.push(receipt.errors)
+                        outputs.push(receipt.output.copy())
+                        errors.push(receipt.errors.copy())
                     }
                     jet_native_test_settle(^outcomes, streamed, running.test.id, wire, receipt.success)
                 }
@@ -748,8 +799,9 @@ jet_cli_native_test_report: fn(spec: ^^ProcessSpec, outcomes: JetNativeTestOutco
 }
 
 // The fields of one well-formed outcome wire (jet_cli_native_test_records
-// validated it): `flags nlen olen elen property\n` then the three byte runs,
-// where `property` is `-` or a property test's `cases/rejected/seed`.
+// validated it): `flags nlen olen elen run\n` then the three byte runs,
+// where `run` is `-`, a property test's `cases/rejected/seed` or a
+// `#Test(reruns:)` test's `r<runs>/<kind>`.
 jet_cli_native_test_wire_parts: fn(wire: String) -> JetNativeTestWire Err! {
     bytes: wire.bytes()
     ^header_end: 0
@@ -769,13 +821,15 @@ jet_cli_native_test_wire_parts: fn(wire: String) -> JetNativeTestWire Err! {
             stdout: String.from_bytes(bytes.slice(name_end, stdout_end)) !! return Err("native test stdout is not UTF-8"),
             stderr: String.from_bytes(bytes.slice(stdout_end, stderr_end)) !! return Err("native test stderr is not UTF-8"),
             property: jet_native_test_cases(fields[4])!,
+            reruns: jet_native_test_reruns(fields[4])!,
         },
     )
 }
 
 jet_cli_native_test_wire: fn(parts: JetNativeTestWire) -> String {
-    property: if parts.property == .Val(run) { "{run.cases}/{run.rejected}/{run.seed}" } else { "-" }
-    "{parts.flags} {parts.name.bytes().len()} {parts.stdout.bytes().len()} {parts.stderr.bytes().len()} {property}\n{parts.name}{parts.stdout}{parts.stderr}"
+    ^run: if parts.property == .Val(cases) { "{cases.cases}/{cases.rejected}/{cases.seed}" } else { "-" }
+    if parts.reruns == .Val(reruns) { run = "r{reruns.runs}/{reruns.kind}" }
+    "{parts.flags} {parts.name.bytes().len()} {parts.stdout.bytes().len()} {parts.stderr.bytes().len()} {run}\n{parts.name}{parts.stdout}{parts.stderr}"
 }
 
 #Test("a per-run file names its process after the stem, before any suffix") {

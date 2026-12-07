@@ -395,7 +395,7 @@ translate_column_to_copy: fn(p: ^cg.Parse, i_start: Int, i_tab_cur: Int, i_regis
 
 // constraintCompatibleWithOuterJoin: whether term t may constrain FROM item
 // si, an operand of an outer join.
-constraint_compatible_with_outer_join: fn(a: ast.AST, wi: we.WhereInfo, t: Int, si: Int) -> Bool {
+outer_join_constraint_compatible: fn(a: ast.AST, wi: we.WhereInfo, t: Int, si: Int) -> Bool {
     x: wi.terms[t].expr
     if !ast.has(a, x, ast.EP_OUTER_ON | ast.EP_INNER_ON) || a.exprs[x].w != a.items[si].cursor {
         return false
@@ -412,7 +412,7 @@ term_can_drive_index: fn(db: conn.Conn, a: ast.AST, wi: we.WhereInfo, t: Int, si
     term: wi.terms[t]
     if term.left_cursor != a.items[si].cursor { return false }
     if term.e_operator & (we.WO_EQ | we.WO_IS) == 0 { return false }
-    if a.items[si].jointype & (ast.JT_LEFT | ast.JT_LTORJ | ast.JT_RIGHT) != 0 && !constraint_compatible_with_outer_join(a, wi, t, si) {
+    if a.items[si].jointype & (ast.JT_LEFT | ast.JT_LTORJ | ast.JT_RIGHT) != 0 && !outer_join_constraint_compatible(a, wi, t, si) {
         return false
     }
     if term.prereq_right & not_ready != 0 { return false }
@@ -709,7 +709,7 @@ allocate_index_info: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, wc: Int, m
         if wi.terms[x].prereq_right & m_unusable != 0 { skip }
         if util.clear_bits(wi.terms[x].e_operator, we.WO_EQUIV) == 0 { skip }
         if wi.terms[x].wt_flags & we.TERM_VNULL != 0 { skip }
-        if jt & (ast.JT_LEFT | ast.JT_LTORJ | ast.JT_RIGHT) != 0 && !constraint_compatible_with_outer_join(a, wi, x, si) {
+        if jt & (ast.JT_LEFT | ast.JT_LTORJ | ast.JT_RIGHT) != 0 && !outer_join_constraint_compatible(a, wi, x, si) {
             skip
         }
         we.add_wt_flags(^wi, x, we.TERM_OK)
@@ -1194,7 +1194,7 @@ add_btree_index: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, b: ^WhereLoopB
         }
         if wi.terms[x].prereq_right & wi.loops[nw].mask_self != 0 { skip }
         if wi.terms[x].wt_flags & we.TERM_LIKEOPT != 0 && e_op == we.WO_LT { skip }
-        if jt & (ast.JT_LEFT | ast.JT_LTORJ | ast.JT_RIGHT) != 0 && !constraint_compatible_with_outer_join(a, wi, x, si) {
+        if jt & (ast.JT_LEFT | ast.JT_LTORJ | ast.JT_RIGHT) != 0 && !outer_join_constraint_compatible(a, wi, x, si) {
             skip
         }
         if is_unique_index(p.db, probe) && saved_n_eq == p.db.indexes[probe].n_key_col - 1 {
@@ -1330,7 +1330,7 @@ add_btree_index: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, b: ^WhereLoopB
 USE_CIS: true
 
 // indexMightHelpWithOrderBy.
-index_might_help_with_order_by: fn(db: conn.Conn, a: ^ast.AST, wi: we.WhereInfo, ix: Int, i_cursor: Int) -> Bool {
+index_might_help_order_by: fn(db: conn.Conn, a: ^ast.AST, wi: we.WhereInfo, ix: Int, i_cursor: Int) -> Bool {
     if db.indexes[ix].b_unordered { return false }
     ob: wi.order_by
     if ob < 0 { return false }
@@ -1557,7 +1557,7 @@ add_btree: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, b: ^WhereLoopBuilder
         wi.loops[nw].prereq = m_prereq
         wi.loops[nw].n_out = r_size
         wi.loops[nw].index = pr
-        helps: index_might_help_with_order_by(p.db, ^a, wi, pr, cur)
+        helps: index_might_help_order_by(p.db, ^a, wi, pr, cur)
         if p.db.indexes[pr].idx_type == ast.IDXTYPE_IPK {
             wi.loops[nw].ws_flags = we.WHERE_IPK
             wi.loops[nw].i_sort_idx = if helps { sort_idx } else { 0 }
@@ -1748,7 +1748,7 @@ add_virtual: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, b: ^WhereLoopBuild
     nw: b.new
     si: ast.src_item(a, wi.tab_list, wi.loops[nw].i_tab)
     ai: allocate_index_info(^p, ^a, ^wi, b.wc, m_unusable, si)
-    ^info: ai.info
+    ^info: ai.info.copy()
     no_omit: ai.no_omit
     wi.loops[nw].r_setup = 0
     wi.loops[nw].ws_flags = we.WHERE_VIRTUALTABLE
@@ -3508,9 +3508,12 @@ code_rowid_eq_loop: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, lv: Int, cu
 
 // The seek opcode of a rowid bound TK_GT, TK_LE, TK_LT and TK_GE (aMoveOp).
 move_op: fn(k: Int) -> Int {
-    if k == 0 { return opc.OP_SEEK_GT }
-    if k == 1 { return opc.OP_SEEK_LE }
-    if k == 2 { return opc.OP_SEEK_LT }
+    if k == {
+        0 -> return opc.OP_SEEK_GT
+        1 -> return opc.OP_SEEK_LE
+        2 -> return opc.OP_SEEK_LT
+        else -> {}
+    }
     opc.OP_SEEK_GE
 }
 
@@ -3584,20 +3587,26 @@ code_rowid_range_loop: fn(p: ^cg.Parse, a: ^ast.AST, wi: ^we.WhereInfo, lv: Int,
 
 // aStartOp of the index case.
 start_op: fn(k: Int) -> Int {
-    if k == 2 { return opc.OP_REWIND }
-    if k == 3 { return opc.OP_LAST }
-    if k == 4 { return opc.OP_SEEK_GT }
-    if k == 5 { return opc.OP_SEEK_LT }
-    if k == 6 { return opc.OP_SEEK_GE }
-    if k == 7 { return opc.OP_SEEK_LE }
+    if k == {
+        2 -> return opc.OP_REWIND
+        3 -> return opc.OP_LAST
+        4 -> return opc.OP_SEEK_GT
+        5 -> return opc.OP_SEEK_LT
+        6 -> return opc.OP_SEEK_GE
+        7 -> return opc.OP_SEEK_LE
+        else -> {}
+    }
     0
 }
 
 // aEndOp of the index case.
 end_op: fn(k: Int) -> Int {
-    if k == 0 { return opc.OP_IDX_GE }
-    if k == 1 { return opc.OP_IDX_GT }
-    if k == 2 { return opc.OP_IDX_LE }
+    if k == {
+        0 -> return opc.OP_IDX_GE
+        1 -> return opc.OP_IDX_GT
+        2 -> return opc.OP_IDX_LE
+        else -> {}
+    }
     opc.OP_IDX_LT
 }
 

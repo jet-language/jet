@@ -1,0 +1,31 @@
+# A supervisor failure whose message runs past 1024 bytes is kept as
+# single-line evidence cut to 1024 bytes. The message here names a watched
+# directory whose path is about 1500 bytes long and that holds more entries
+# than the watch bound allows.
+requires: os-name:linux
+env: JETPACK_ROOT={work}/root
+env: HOME={work}/home
+env: PATH={work}/bin:{env:PATH}
+env: JETPACK_FAKE_SYSTEMD_STATE={work}/state
+env: JETPACK_SERVICE_HEALTH_TIMEOUT_MS=30000
+mkdir: root
+mkdir: home
+mkdir: state
+mkdir: project
+copy: {root}/Tests/Cases/JetpackServices/ServicesUpHealthLogsDownRoundtrip.fixture/bin bin
+chmod: bin/systemd-run 755
+chmod: bin/systemctl 755
+write: project/env.jet bounded_failure_text_is_cut_to_its_limit.env.template
+write: project/run.jet bounded_failure_text_is_cut_to_its_limit.run.template
+step: sh -c 'd={work}/project/src; for n in 1 2 3 4 5 6; do d=$d/$(printf "d%.0s" $(seq 1 250)); done; mkdir -p $d; i=0; while [ $i -le 4096 ]; do : > $d/f$i; i=$((i+1)); done'
+step: jetpack config trust add {work}/project
+step: jetpack services up --no-color
+cwd: project
+exit: nonzero
+stderr: ~ "watched directory" # the parent reports the supervisor's kept failure
+file: project/.jet/services/api/supervisor.error ~ "watched directory `" # the failure was kept
+file: project/.jet/services/api/supervisor.error ~ "... (truncated)" # the long message was cut
+file: project/.jet/services/api/supervisor.error size <= 1024 # to the bound
+file: project/.jet/services/api/supervisor.error lines = 1 # on one line
+file: project/.jet/services/api/pid absent
+file: project/.jet/services/api/lifecycle ~ "phase=failed"

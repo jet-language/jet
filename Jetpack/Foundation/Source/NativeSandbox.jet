@@ -325,7 +325,7 @@ foundation_fetch_pinned_bwrap: fn(asset: NativeSandboxBwrapAsset) -[FS, Env, IO,
         return Err(NativeSandboxError.Unsupported("network disabled by {NATIVE_SANDBOX_DENY_NETWORK_ENV}, so {url} cannot be downloaded"))
     }
     term.eprint("first use: fetching Jet's sandbox, bubblewrap ({terminal_human_size(asset.size)})")
-    request: http_client.request("GET", url).total_timeout(NATIVE_SANDBOX_FETCH_TIMEOUT_MS).redirects(NATIVE_SANDBOX_FETCH_MAX_REDIRECTS).header("Accept-Encoding", "identity")
+    request: http_client.request("GET", url).total_timeout(NATIVE_SANDBOX_FETCH_TIMEOUT_MS * 1ms).redirects(NATIVE_SANDBOX_FETCH_MAX_REDIRECTS).header("Accept-Encoding", "identity")
     response: http_client.send(request) !! return Err(NativeSandboxError.IO("could not fetch {url}: {err:Debug}"))
     status: response.status()
     if status < 200 || status >= 300 {
@@ -364,20 +364,10 @@ foundation_macos_sandbox_status: fn() -[FS, Env, Exec, Time.Wait]> NativeSandbox
 // Run one executable action through the shared native sandbox. `source_dir`
 // is read-only when `output_dir` is present, and only that output directory
 // is writable; without one the private work tree is writable. Captured output
-// is bounded at 64 MiB.
-foundation_run_native_sandboxed: fn(executable: String, args: [String], source_dir: String, output_dir: String?, env: [String:String], share_network: Bool) -[FS, Env, Exec, Time.Wait]> NativeSandboxOutput NativeSandboxError! {
-    foundation_run_native_sandboxed_with_mounts(executable, args, source_dir, output_dir, env, share_network, [NativeSandboxMount]{})!
-}
-
-// Run one action with additional immutable host directories projected
-// read-only at their declared destinations.
-foundation_run_native_sandboxed_with_mounts: fn(executable: String, args: [String], source_dir: String, output_dir: String?, env: [String:String], share_network: Bool, mounts: [NativeSandboxMount]) -[FS, Env, Exec, Time.Wait]> NativeSandboxOutput NativeSandboxError! {
-    foundation_run_native_sandboxed_with_timeout_and_mounts(executable, args, source_dir, output_dir, env, share_network, mounts, None)!
-}
-
-// The sandbox boundary with a finite wall-clock budget. A child that
-// outlives `timeout` is killed with its process group and the run fails with
-// the backend's message.
+// is bounded at 64 MiB. `mounts` are additional immutable host directories
+// projected read-only at their declared destinations. A child that outlives
+// `timeout` is killed with its process group and the run fails with the
+// backend's message.
 //
 // Descendants. Core `process` signals only the wrapper's process
 // group, and on Linux that is sufficient: `--unshare-all` puts the action in
@@ -388,7 +378,7 @@ foundation_run_native_sandboxed_with_mounts: fn(executable: String, args: [Strin
 // timeout" fixture checks that a pipe-holding descendant is reaped on both
 // paths. macOS Seatbelt has no pid namespace: a forked child that leaves the
 // process group survives the group kill there.
-foundation_run_native_sandboxed_with_timeout_and_mounts: fn(executable: String, args: [String], source_dir: String, output_dir: String?, env: [String:String], share_network: Bool, mounts: [NativeSandboxMount], timeout: Duration?) -[FS, Env, Exec, Time.Wait]> NativeSandboxOutput NativeSandboxError! {
+foundation_run_native_sandboxed: fn(executable: String, args: [String], source_dir: String, output_dir: String?, env: [String:String], share_network: Bool, *, mounts: [NativeSandboxMount]{[]}, timeout: Duration?{None}) -[FS, Env, Exec, Time.Wait]> NativeSandboxOutput NativeSandboxError! {
     command: foundation_native_sandbox_command(executable, args, source_dir, output_dir, env, share_network, mounts, [String]{}, timeout)!
     receipt: command.spec.run() !! return Err(NativeSandboxError.IO("{err:Debug}"))
     foundation_native_sandbox_finish(command, receipt)!
@@ -405,7 +395,7 @@ NativeSandboxCommand: struct {
     policy: String,
 }
 
-// The child foundation_run_native_sandboxed_with_timeout_and_mounts runs,
+// The child foundation_run_native_sandboxed runs,
 // without running it. `programs` are the host paths of the programs the
 // child is passed as arguments (foundation_sandbox_program_argument); each
 // may run there as `executable` may.
@@ -423,7 +413,7 @@ foundation_native_sandbox_command: fn(executable: String, args: [String], source
     ^bwrap: ""
     if sys.is_linux() { bwrap = foundation_linux_bwrap() !! return Err(err) } else {
         status: foundation_macos_sandbox_status()
-        if !status.available { return Err(NativeSandboxError.Unsupported(status.reason)) }
+        if !status.available { return Err(NativeSandboxError.Unsupported(status.reason.copy())) }
     }
     program: foundation_sandbox_executable(executable) !! return Err(err)
     ^passed: [String]{}

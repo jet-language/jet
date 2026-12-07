@@ -145,7 +145,7 @@ sema_source_edit_at: fn(segments: [SemaSourceSegment], edit: TextEdit) -> TextEd
     location: sema_source_location_at(segments, edit.span) ?? return None
     if location.origin == SemaSourceOrigin.CompilerGenerated { return None }
     shift: location.source_start - location.aggregate_start
-    Val(TextEdit{span: Span{start: edit.span.start + shift, end: edit.span.end + shift}, new_text: edit.new_text.copy(), path: Val(location.source_path)})
+    Val(TextEdit{span: Span{start: edit.span.start + shift, end: edit.span.end + shift}, new_text: edit.new_text.copy(), path: Val(location.source_path.copy())})
 }
 
 sema_diagnostic_with_source_location: fn(diagnostic: ^^Diagnostic, segments: [SemaSourceSegment]) -> Diagnostic {
@@ -334,6 +334,18 @@ sema_lint: fn(code: String, span: Span, what: String, why: String, fix: String) 
 // registry holds every code a caller can name.
 sema_diagnostic_row: fn(code: String) -> DiagnosticRegistryRow { diagnostic_registry_row_of(code) }
 
+// E0454: `#Unchecked(…)` outside an `#Unsafe` block or function.
+sema_unchecked_outside_unsafe: fn(span: Span) -> Diagnostic {
+    row: sema_diagnostic_row("E0454")
+    sema_error("E0454", span, row.what, row.why, row.fix)
+}
+
+// E0455: `#Unchecked(check)` whose check is not `bounds`.
+sema_unchecked_unknown_check: fn(check: String, span: Span) -> Diagnostic {
+    row: sema_diagnostic_row("E0455")
+    sema_error("E0455", span, row.what.replace("{{check}}", check), row.why.replace("{{check}}", check), row.fix.replace("{{check}}", check))
+}
+
 // E0610: `use alias.item` whose alias names no module in scope.
 sema_unknown_module_alias: fn(module_alias: String, span: Span) -> Diagnostic {
     row: sema_diagnostic_row("E0610")
@@ -441,11 +453,10 @@ sema_unknown_name_jet_spelling_fix: fn(name: String, spelling: String) -> String
 // read here is outside a pipe step and an `if` table header, the two places
 // it has a value (E0437).
 sema_unknown_name_in: fn(name: String, span: Span, scopes: SemaScopeTable) -> Diagnostic {
-    if name == "_" {
-        return sema_error("E0107", span, "`_` is not a name, so it has no value to read", "`_` throws a value away where a binding would go; it never names one", "to throw a value away write `_: value`; to read it, bind it to a name and read that name")
-    }
-    if name == "<>" {
-        return sema_error("E0437", span, "`<>` is outside a pipe step or an `if` table header", "`<>` is the value a `|> step` receives from the line above, or the place each arm's candidate takes in an `if` table header; here it is neither", "move it into a step such as `value |> f(<>)`, or write the value itself")
+    if name == {
+        "_" -> return sema_error("E0107", span, "`_` is not a name, so it has no value to read", "`_` throws a value away where a binding would go; it never names one", "to throw a value away write `_: value`; to read it, bind it to a name and read that name")
+        "<>" -> return sema_error("E0437", span, "`<>` is outside a pipe step or an `if` table header", "`<>` is the value a `|> step` receives from the line above, or the place each arm's candidate takes in an `if` table header; here it is neither", "move it into a step such as `value |> f(<>)`, or write the value itself")
+        else -> {}
     }
     what: "nothing named `{name}` exists here"
     why: "a name must be declared before it's used"
@@ -933,7 +944,7 @@ sema_type_fix_hint: fn(type_table: Interner, type_delta: [InternerDelta], want: 
         .Float -> {
             if got == TYPE_ID_INT { return "write the number with a decimal part, like `2.0`" }
             if sema_type_nominal_leaf(type_table, type_delta, got) == "Decimal" {
-                return "convert it with `.to_float()`, or keep Decimal on both sides"
+                return "convert it with `Float{{value}}`, or keep Decimal on both sides"
             }
         }
         .Int -> {

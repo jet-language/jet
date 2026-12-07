@@ -3,7 +3,7 @@
 use {
     cli_files: core.files
     jet_driver.[JetDriverBuildQueryScope, JetDriverCompileMode, JetDriverSourceDocument, JetDriverStage, JetDriverVerbOutput, jet_driver_entry_package_has_build, jet_driver_present_diagnostics, jet_driver_query_build_plan, jet_driver_report_problems, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USER_ERROR]
-    jet_foundation.[Diagnostic, DiagnosticFixApplicability, SourceFile, Span, TextEdit, DIAGNOSTIC_ERROR, diagnostic_headline]
+    jet_foundation.[Diagnostic, DiagnosticFixApplicability, SourceFile, Span, TextEdit, DIAGNOSTIC_ERROR, diagnostic_headline, sha256_hex]
     jet_lexer.[Token, TOKEN_BLOCK_COMMENT, TOKEN_LINE_COMMENT]
     jet_parser.[jet_format_unified_diff, parser_marker_placement_edits]
     jet_semindex.[SemDefinitionFact]
@@ -102,6 +102,8 @@ jet_cli_fix_collect: fn(file: String, source: String, files: [JetCLIFixFile], te
     ^unparseable: false
     ^parse_other: [Diagnostic]{}
     canonical: jet_cli_overlay_path(file)
+    // The fixed text's digest, which an origin of this text holds as its revision.
+    revision: sha256_hex(source)
     if jet_cli_fix_compile(file, source, files, texts)! == {
         .Refused(output) -> return JetCLIFixQuery.Refused{output: output}
         .Compiled(result, snapshot) -> {
@@ -123,7 +125,7 @@ jet_cli_fix_collect: fn(file: String, source: String, files: [JetCLIFixFile], te
             }
             parse_failed = parse_failed || unparseable
             loop diagnostic in found.move() {
-                if jet_cli_fix_elsewhere(diagnostic, canonical, source) {
+                if jet_cli_fix_elsewhere(diagnostic, canonical, revision) {
                     in_scope: jet_cli_fix_swept(scope, diagnostic, result.generated_source_files)
                     if {
                         !in_scope && diagnostic.severity == DIAGNOSTIC_ERROR -> {
@@ -143,7 +145,7 @@ jet_cli_fix_collect: fn(file: String, source: String, files: [JetCLIFixFile], te
     loop finding in jet_cli_fix_build_findings(file, source)! {
         if finding.origin == None { skip }
         if finding.origin == .Val(origin) {
-            if origin.path != canonical || origin.source != source { skip }
+            if origin.path != canonical || origin.revision != revision { skip }
         }
         diagnostics.push(finding)
     }
@@ -189,10 +191,10 @@ jet_cli_fix_meaningful: fn(token: Token) -> Bool {
 }
 
 // Whether `diagnostic` reports in a file other than `canonical`, the fixed
-// file, or in an older text of it than `source`.
-jet_cli_fix_elsewhere: fn(diagnostic: Diagnostic, canonical: String, source: String) -> Bool {
+// file, or in an older text of it than the one whose digest is `revision`.
+jet_cli_fix_elsewhere: fn(diagnostic: Diagnostic, canonical: String, revision: String) -> Bool {
     if diagnostic.origin == .Val(origin) {
-        return origin.path != canonical || origin.source != source
+        return origin.path != canonical || origin.revision != revision
     }
     false
 }
@@ -320,7 +322,7 @@ jet_cli_fix_resolve: fn(files: ^[JetCLIFixFile], canonical: String, fixes: ^^[Je
             rows.push(placed.row)
             edits.push(placed.edit.move())
         }
-        resolved.push(JetCLIFix{title: fix.title.move(), edit: first.edit.move(), applicability: fix.applicability, safety: fix.safety, edits: edits.move(), file: first.row, files: rows.move()})
+        resolved.push(JetCLIFix{title: fix.title.move(), edit: first.edit.move(), applicability: fix.applicability.copy(), safety: fix.safety.copy(), edits: edits.move(), file: first.row, files: rows.move()})
     }
     resolved
 }
@@ -334,7 +336,7 @@ JetCLIFixPlaced: struct {
 // `edit` without its path, at the row of the file the path names, else at
 // `home`.
 jet_cli_fix_place: fn(files: ^[JetCLIFixFile], canonical: String, home: Int, edit: ^^TextEdit) -> JetCLIFixPlaced {
-    stripped: TextEdit{span: edit.span, new_text: edit.new_text.move()}
+    stripped: TextEdit{span: edit.span.copy(), new_text: edit.new_text.move()}
     named: edit.path.move() ?? return JetCLIFixPlaced{edit: stripped.move(), row: home}
     JetCLIFixPlaced{edit: stripped.move(), row: jet_cli_fix_row(^files, canonical, ^^named)}
 }
@@ -570,7 +572,7 @@ jet_cli_fix_bisect: fn(trial: ^JetCLIFixTrial, files: [JetCLIFixFile], fixes: [J
     errors: jet_cli_fix_errors(trial.file, applied.source, files, applied.texts, trial.scope)!
     added: jet_cli_fix_added(errors, baseline) ?? {
         loop index in part { trial.kept.push(index) }
-        trial.result = JetCLIFixApply{source: applied.source, applied: applied.applied, deferred: trial.result.deferred, texts: applied.texts, fixes: applied.fixes}
+        trial.result = JetCLIFixApply{source: applied.source.copy(), applied: applied.applied, deferred: trial.result.deferred, texts: applied.texts.copy(), fixes: applied.fixes.copy()}
         return
     }
     if part.len() > 1 {
@@ -662,7 +664,7 @@ jet_cli_fix_markers: fn(before: String, inside: Bool) -> JetCLIFixApply {
         if fixes.len() == 0 { break }
         applied: jet_cli_fix_apply_non_overlapping(source, [JetCLIFixFile]{}, fixes, jet_cli_fix_all(fixes))
         if applied.source == source { break }
-        source = applied.source
+        source = applied.source.copy()
         count += applied.applied
         round += 1
     }

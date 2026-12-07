@@ -1026,10 +1026,10 @@ NativeSession: struct {
             rule.log = Val(self.compiled(at.path, at.line, at.column, native_eval_message(log), None) !! return Err(err))
             if condition.trim() == "" {
                 split: self.log_parts(number, address, at, log)
-                rule.placement = split.reason
-                rule.texts = split.texts
-                rule.parts = split.parts
-                rule.reads = split.reads
+                rule.placement = split.reason.copy()
+                rule.texts = split.texts.copy()
+                rule.parts = split.parts.copy()
+                rule.reads = split.reads.copy()
             }
         }
         Ok(rule)
@@ -1063,7 +1063,7 @@ NativeSession: struct {
             parts.push(compiled)
             reads.push(read)
         }
-        NativeLogParts{reason: "", texts: split.texts, parts: parts, reads: reads}
+        NativeLogParts{reason: "", texts: split.texts.copy(), parts: parts, reads: reads}
     }
 
     // Why logpoint part `hole`, which the compiler refused (`refusal`),
@@ -1277,7 +1277,7 @@ NativeSession: struct {
                 }
                 truth: local.type_name == "Bool" && local.value == "true"
                 said: "{local.value}"
-                return Ok(NativeEvalValue{shown: local.value, type_name: local.type_name, text: said, truth: truth})
+                return Ok(NativeEvalValue{shown: local.value.copy(), type_name: local.type_name.copy(), text: said, truth: truth})
             }
             if unavailable {
                 return Err(native_eval_refused("local `{name}` has no readable value at this stop"))
@@ -1427,7 +1427,7 @@ NativeSession: struct {
             items: native_fix_runtime_address(facts.value.symbols, X64_DEBUG_ITEMS_DROP_SYMBOL)
             here: native_eval_here(self.image, self.trace, self.eval_room, words, items, permit.value, plan, permit.value.placed, captures, typed, self.placed, native_eval_locks(facts.value.symbols), self.sites, self.probe.sites, watched: self.watches.len() > 0) !! return Err(err)
             if here.kept > 0 { self.notes = "{self.notes}{native_eval_kept(here.kept)}\n" }
-            return Ok(here.value)
+            return Ok(here.value.copy())
         }
         Err(native_eval_refused("the expression has no plan"))
     }
@@ -1537,7 +1537,7 @@ NativeSession: struct {
         }
         at: self.source_at(lookup, caller: inner < 0 && level.frame > 0) ?? return Err(native_eval_refused("the selected frame is not Jet code"))
         if inner < 0 { return Ok(at) }
-        Ok({path: at.path, line: function.inlined[inner].call_line, column: 0})
+        Ok({path: at.path.copy(), line: function.inlined[inner].call_line, column: 0})
     }
 
     // Why the condition `compiled` of breakpoint `number` can't run in the
@@ -1575,7 +1575,7 @@ NativeSession: struct {
         index: x64_jetline_find(self.image.lines, address)
         if index < 0 { return Err(NativeDebugError{detail: "its breakpoint is not in Jet code"}) }
         function: self.image.lines.functions[index]
-        facts_cell: self.eval_facts() !! return Err(NativeDebugError{detail: err.message})
+        facts_cell: self.eval_facts() !! return Err(NativeDebugError{detail: err.message.copy()})
         facts: facts_cell.guard_read()
         text_low: facts.value.code.address
         ^code: [U8]{}
@@ -2174,7 +2174,7 @@ NativeSession: struct {
     attach: fn(^self, pid: Int, program: String) -> NativeStop NativeAttachRefused! {
         binary: native_attach_program(pid, program) !! return Err(err)
         if binary != self.binary {
-            self.load(binary) !! return Err(NativeAttachRefused{code: NATIVE_ATTACH_FAILED, detail: err.detail})
+            self.load(binary) !! return Err(NativeAttachRefused{code: NATIVE_ATTACH_FAILED, detail: err.detail.copy()})
         }
         if self.attached { self.detach() }
         if self.trace.pid > 0 || self.trace.scratch != 0 { x64_trace_close(^self.trace) }
@@ -2223,7 +2223,7 @@ NativeSession: struct {
         }
         if self.plant_breakpoints() == .Err(failure) {
             self.detach()
-            return Err(NativeAttachRefused{code: NATIVE_ATTACH_FAILED, detail: failure.detail})
+            return Err(NativeAttachRefused{code: NATIVE_ATTACH_FAILED, detail: failure.detail.copy()})
         }
         self.reserve()
         frames: self.backtrace() !! return Ok(NativeStop{kind: NativeStopKind.Paused, reason: "attach", code: 0, frame: None})
@@ -2337,7 +2337,7 @@ NativeSession: struct {
     settle_launch: fn(^self, first: NativeStop) -> NativeSettled NativeDebugError! {
         if self.recording() && self.moves.len() == 2 { self.moves[1].settle = true }
         settled: self.settle(first, "c", 0) !! return Err(err)
-        if self.recording() && self.moves.len() == 2 { self.moves[1].reached = Val(settled.stop) }
+        if self.recording() && self.moves.len() == 2 { self.moves[1].reached = Val(settled.stop.copy()) }
         Ok(settled)
     }
 
@@ -2607,9 +2607,9 @@ NativeSession: struct {
         if items == 0 { return Ok(None) }
         syscall: self.syscall_site(facts.value.code) ?? return Ok(None)
         self.eval_ready(syscall) !! return Ok(None)
-        viewed: native_eval_view_here(self.image, self.trace, self.eval_room, words, items, view, ty, value, self.placed, native_eval_locks(facts.value.symbols), self.sites, self.probe.sites, watched: self.watches.len() > 0) !! return Err(NativeDebugError{detail: err.message})
+        viewed: native_eval_view_here(self.image, self.trace, self.eval_room, words, items, view, ty, value, self.placed, native_eval_locks(facts.value.symbols), self.sites, self.probe.sites, watched: self.watches.len() > 0) !! return Err(NativeDebugError{detail: err.message.copy()})
         if viewed.kept > 0 { self.notes = "{self.notes}{native_eval_kept(viewed.kept)}\n" }
-        Ok(viewed.shown)
+        Ok(viewed.shown.copy())
     }
 
     // Select frame `index` of the current thread's backtrace (0 is innermost).
@@ -2726,7 +2726,7 @@ NativeSession: struct {
                 settled: self.run(short) !! return Err(err)
                 loop said in settled.said { text = "{text}{said.text}" }
                 shown: self.report(settled.stop, file, lines) !! return Err(err)
-                return Ok(NativeDebugStep{text: "{text}{shown}", stop: settled.stop, moved: short})
+                return Ok(NativeDebugStep{text: "{text}{shown}", stop: settled.stop.copy(), moved: short})
             }
             "rs" | "reverse-step" | "rn" | "reverse-next" | "rf" | "reverse-finish" | "rc" | "reverse-continue" -> {
                 refusal: self.reverse_refusal()
@@ -2742,9 +2742,9 @@ NativeSession: struct {
                 settled: self.reverse(short) !! return Err(err)
                 shown: self.report(settled.stop, file, lines) !! return Err(err)
                 if self.nowhere != "" {
-                    return Ok(NativeDebugStep{text: "{native_debug_refused(self.nowhere)}{shown}", stop: settled.stop, moved: "r{short}"})
+                    return Ok(NativeDebugStep{text: "{native_debug_refused(self.nowhere)}{shown}", stop: settled.stop.copy(), moved: "r{short}"})
                 }
-                return Ok(NativeDebugStep{text: shown, stop: settled.stop, moved: "r{short}"})
+                return Ok(NativeDebugStep{text: shown, stop: settled.stop.copy(), moved: "r{short}"})
             }
             "jump" | "back" -> {
                 refusal: self.replay_refusal("`{word}`")
@@ -2753,25 +2753,28 @@ NativeSession: struct {
                 }
                 latest: self.latest_event()
                 ^event: -1
-                if word.copy() == "jump" {
-                    event = Int.parse(operand) !! -1
-                    if event < 0 || event > latest {
-                        return Ok(NativeDebugStep{text: "Jump needs an event number `events` lists, 0 to {latest}, as `jump 1`\n", stop: stop.copy()})
+                if word == {
+                    "jump" -> {
+                        event = Int.parse(operand) !! -1
+                        if event < 0 || event > latest {
+                            return Ok(NativeDebugStep{text: "Jump needs an event number `events` lists, 0 to {latest}, as `jump 1`\n", stop: stop.copy()})
+                        }
                     }
-                }
-                if word.copy() == "back" {
-                    count: if operand == "" { 0 } else { Int.parse(operand) !! -1 }
-                    if count < 0 || (operand != "" && count == 0) {
-                        return Ok(NativeDebugStep{text: "Back needs a count of events, as `back 2`, or none\n", stop: stop.copy()})
+                    "back" -> {
+                        count: if operand == "" { 0 } else { Int.parse(operand) !! -1 }
+                        if count < 0 || (operand != "" && count == 0) {
+                            return Ok(NativeDebugStep{text: "Back needs a count of events, as `back 2`, or none\n", stop: stop.copy()})
+                        }
+                        event = self.back_event(count) ?? {
+                            nothing: if count == 0 && self.watches.len() > 0 { "the replay holds no stop at a watch before this one" } else { "the replay holds no event that far back" }
+                            return Ok(NativeDebugStep{text: native_debug_refused(nothing), stop: stop.copy()})
+                        }
                     }
-                    event = self.back_event(count) ?? {
-                        nothing: if count == 0 && self.watches.len() > 0 { "the replay holds no stop at a watch before this one" } else { "the replay holds no event that far back" }
-                        return Ok(NativeDebugStep{text: native_debug_refused(nothing), stop: stop.copy()})
-                    }
+                    else -> {}
                 }
                 settled: self.jump(event) !! return Err(err)
                 shown: self.report(settled.stop, file, lines) !! return Err(err)
-                return Ok(NativeDebugStep{text: "Event {event}\n{shown}", stop: settled.stop, moved: "jump"})
+                return Ok(NativeDebugStep{text: "Event {event}\n{shown}", stop: settled.stop.copy(), moved: "jump"})
             }
             "events" -> {
                 refusal: self.replay_refusal("`events`")
@@ -2799,7 +2802,7 @@ NativeSession: struct {
             "watch" -> text = self.watch_command(operand) !! return Err(err)
             "why" -> {
                 answered: self.why(operand) !! return Err(err)
-                text = answered.text
+                text = answered.text.copy()
             }
             "frame" | "up" | "down" -> {
                 text = self.frame_command(word.copy(), operand, file, lines) !! return Err(err)
@@ -2829,21 +2832,23 @@ NativeSession: struct {
             "sections" -> {
                 answer: native_image_sections_answer(self.binary, operand, whole: self.scripted) !! return Err(err)
                 if answer.refused {
-                    return Ok(NativeDebugStep{text: answer.text, stop: stop.copy(), refused: true})
+                    return Ok(NativeDebugStep{text: answer.text.copy(), stop: stop.copy(), refused: true})
                 }
-                text = answer.text
+                text = answer.text.copy()
             }
             "registers" -> {
                 answer: native_registers_answer(^self, operand) !! return Err(err)
-                return Ok(NativeDebugStep{text: answer.text, stop: stop.copy(), refused: answer.refused})
+                return Ok(NativeDebugStep{text: answer.text.copy(), stop: stop.copy(), refused: answer.refused})
             }
             "memory" -> {
                 ask: native_memory_ask(operand)
                 path: native_memory_path(^self, ask)
                 answer: native_memory_answer(^self, ask, path) !! return Err(err)
-                return Ok(NativeDebugStep{text: answer.text, stop: stop.copy(), refused: answer.refused})
+                return Ok(NativeDebugStep{text: answer.text.copy(), stop: stop.copy(), refused: answer.refused})
             }
             "tasks" -> text = self.tasks_text() !! return Err(err)
+            "run" | "r" -> return Ok(NativeDebugStep{text: NATIVE_DEBUG_RUN_ANSWER, stop: stop.copy(), refused: true})
+            "threads" -> return Ok(NativeDebugStep{text: NATIVE_DEBUG_THREADS_ANSWER, stop: stop.copy(), refused: true})
             "h" | "help" -> text = "{NATIVE_DEBUG_HELP}\n"
             "" -> {}
             else -> {
@@ -3153,7 +3158,7 @@ NativeSession: struct {
         depth: if word == "c" { 0 } else { self.jet_depth() !! return Err(err) }
         first: self.advance(word) !! return Err(err)
         settled: self.settle(first, word, depth) !! return Err(err)
-        if recorded { self.moves[self.moves.len() - 1].reached = Val(settled.stop) }
+        if recorded { self.moves[self.moves.len() - 1].reached = Val(settled.stop.copy()) }
         Ok(settled)
     }
 
@@ -3182,8 +3187,8 @@ NativeSession: struct {
                 ^condition: Shared<NativeEval>?{None}
                 ^log: Shared<NativeEval>?{None}
                 if self.rules.get(number) == .Val(rule) {
-                    condition = rule.condition
-                    log = rule.log
+                    condition = rule.condition.copy()
+                    log = rule.log.copy()
                 }
                 // A condition that ran in the program and held needs no
                 // check.
@@ -3196,7 +3201,7 @@ NativeSession: struct {
                     if verdict.category != "" {
                         output: self.take_output()
                         if output != "" { said.push(NativeSaid{category: "stdout", text: output}) }
-                        said.push(NativeSaid{category: verdict.category, text: verdict.text})
+                        said.push(NativeSaid{category: verdict.category.copy(), text: verdict.text.copy()})
                     }
                     stops = verdict.stops
                 }
@@ -3270,7 +3275,7 @@ NativeSession: struct {
         condition: if operand.contains(" if ") { operand.after(" if ").trim() } else { "" }
         if spec == "" { return Ok("Break needs a line, a file:line or a function, as `break 12`\n") }
         placed: self.place_spec(spec, file) !! return Err(err)
-        if placed.number < 0 { return Ok(placed.shown) }
+        if placed.number < 0 { return Ok(placed.shown.copy()) }
         suffix: if condition == "" { "" } else { " if {condition}" }
         ^reason: ""
         if self.make_rule(placed.number, condition, "", "break {placed.shown}{suffix}") == {
@@ -3293,7 +3298,7 @@ NativeSession: struct {
         }
         message: String.from_bytes(bytes[1..<bytes.len() - 1]) !! panic("log_command: printable ASCII is UTF-8")
         placed: self.place_spec(operand.before(" "), file) !! return Err(err)
-        if placed.number < 0 { return Ok(placed.shown) }
+        if placed.number < 0 { return Ok(placed.shown.copy()) }
         ^reason: ""
         if self.make_rule(placed.number, "", message, "log {placed.shown} {quoted}") == {
             .Ok(rule) -> { reason = self.set_rule(placed.number, rule) }
@@ -3328,7 +3333,7 @@ NativeSession: struct {
                 return native_watch_path_refusal("`{operand}` needs an index of 0 or more")
             }
         }
-        NativeWatchPath{root: place.root, fields: place.fields, index: index, refusal: ""}
+        NativeWatchPath{root: place.root.copy(), fields: place.fields.copy(), index: index, refusal: ""}
     }
 
     // `watch <place>`: stop at each write that changes `place`, a local of
@@ -3394,7 +3399,7 @@ NativeSession: struct {
             held: native_low_bytes(frame.registers[found.register], if size < 8 { size } else { 8 })
             self.numbered += 1
             self.ask(operand)
-            self.watches.push(NativeWatch{number: self.numbered, shown: "{operand}", address: 0, ty: found.ty, spans: [NativeWatchSpan]{}, thread: self.trace.thread, cfa: frame.cfa, bytes: held, register: found.register, ranges: found.ranges, function: begins})
+            self.watches.push(NativeWatch{number: self.numbered, shown: "{operand}", address: 0, ty: found.ty, spans: [NativeWatchSpan]{}, thread: self.trace.thread, cfa: frame.cfa, bytes: held, register: found.register, ranges: found.ranges.copy(), function: begins})
             return Ok(NativeWatched{number: self.numbered, shown: shown.move(), refused: ""})
         }
         bytes: native_debug_bytes(memory, found.address, size) ?? return Ok(native_watch_refused("`{operand}` can't be read here"))
@@ -3810,7 +3815,7 @@ NativeSession: struct {
         ^stack: [FrameSnapshot]{}
         loop frame in frames {
             if native_debug_jet_frame(frame) {
-                stack.insert(0, FrameSnapshot{function: frame.function, line: frame.line})
+                stack.insert(0, FrameSnapshot{function: frame.function.copy(), line: frame.line})
             }
         }
         if stack.len() == 0 { return Ok(None) }
@@ -3819,7 +3824,7 @@ NativeSession: struct {
         ^locals: self.locals() !! return Err(err)
         if self.dump != None { native_dump_redact(^locals) }
         loop local in locals {
-            values.push(ValueSnapshot{name: local.name, type_name: local.type_name, value: local.value})
+            values.push(ValueSnapshot{name: local.name.copy(), type_name: local.type_name.copy(), value: local.value.copy()})
         }
         Ok(Val(DebugSnapshot{function: top.function.copy(), line: top.line, locals: values, call_stack: stack}))
     }
@@ -4206,22 +4211,25 @@ NativeSession: struct {
                 // breakpoint gone, nothing to stop for; or the trap of the
                 // hit that filled a logpoint's ring, which is read.
                 landed: self.landed() !! return Err(err)
-                if landed == 1 {
-                    self.trace.thread = stepping
-                    ^_: self.let_go(at, mode)
-                    skip
-                }
-                if landed == 3 {
-                    self.trace.thread = stepping
-                    if self.drain_halted() == {
-                        .Ok(ended) -> {
-                            if ended == .Val(event) { return Ok(event) }
-                        }
-                        .Err(failure) -> return Err(failure)
+                if landed == {
+                    1 -> {
+                        self.trace.thread = stepping
+                        ^_: self.let_go(at, mode)
+                        skip
                     }
-                    if mine || going { ^_: self.let_go(at, mode) }
-                    if going { self.let_all_go() }
-                    skip
+                    3 -> {
+                        self.trace.thread = stepping
+                        if self.drain_halted() == {
+                            .Ok(ended) -> {
+                                if ended == .Val(event) { return Ok(event) }
+                            }
+                            .Err(failure) -> return Err(failure)
+                        }
+                        if mine || going { ^_: self.let_go(at, mode) }
+                        if going { self.let_all_go() }
+                        skip
+                    }
+                    else -> {}
                 }
                 if self.probe.sites.len() > 0 && going && !(mine && how == X64TraceResume.Step) {
                     probed: self.probe_trap() !! return Err(err)
@@ -4671,8 +4679,8 @@ NativeSession: struct {
             if word == "c" {
                 if native_reverse_hit(self.probe.passes, here.mark, last, own: own) == .Val(hit) {
                     if self.probe.passes[hit].move >= 0 {
-                        keep: self.probe.passes[hit].move + 1
-                        loop self.moves.len() > keep { _: self.moves.pop() }
+                        keep_value: self.probe.passes[hit].move + 1
+                        loop self.moves.len() > keep_value { _: self.moves.pop() }
                         return self.back(before)!
                     }
                     mark: self.probe.passes[hit].mark
@@ -5303,7 +5311,7 @@ NativeSession: struct {
                         if there {
                             other.selected = self.selected
                             if other.why(operand, label: " (recovered from the -O0 replay)") == {
-                                .Ok(answered) -> { text = answered.text }
+                                .Ok(answered) -> { text = answered.text.copy() }
                                 .Err(failure) -> failed = Val(failure)
                             }
                         }
@@ -5468,12 +5476,12 @@ NativeSession: struct {
         if self.rules.get(number) == .Val(rule) {
             if rule.version == version {
                 if rule.log != None { return Ok(false) }
-                condition = rule.condition
+                condition = rule.condition.copy()
             }
         }
         if self.shelved.get(version) == .Val(rule) {
             if rule.log != None { return Ok(false) }
-            condition = rule.condition
+            condition = rule.condition.copy()
         }
         if condition == None { return Ok(true) }
         actual: self.registers() !! return Err(err)
@@ -5557,7 +5565,7 @@ NativeSession: struct {
                 self.selected = index
                 return Ok(NativeStop{kind: NativeStopKind.Paused, reason: reason.copy(), code: code, frame: Val(frame), routines: routines.join(" > ")})
             }
-            if frame.function != "" && frame.function != "?" { routines.insert(0, frame.function) }
+            if frame.function != "" && frame.function != "?" { routines.insert(0, frame.function.copy()) }
         }
         Ok(NativeStop{kind: NativeStopKind.Paused, reason: reason.copy(), code: code, frame: None, routines: routines.join(" > ")})
     }
@@ -6538,7 +6546,7 @@ native_frame_at: fn(image: NativeImage, lookup: Int) -> NativeFrame {
         return NativeFrame{function: function.name.copy(), file: native_files.basename(function.file), line: x64_jetline_line(image.lines, function, lookup) ?? 0, inlined: false, path: native_line_source(function.dir, function.file)}
     }
     named: native_function_at(image, lookup) ?? return NativeFrame{function: "?", file: "", line: 0, inlined: false}
-    NativeFrame{function: named.name, file: "", line: 0, inlined: false}
+    NativeFrame{function: named.name.copy(), file: "", line: 0, inlined: false}
 }
 
 // The address a frame's code is looked up at: the stop itself for the
@@ -6569,10 +6577,10 @@ native_frames_at: fn(image: NativeImage, lookup: Int) -[]> [NativeFrame] {
     loop site in native_inline_chain(function, lookup) {
         run: function.inlined[site]
         name: if image.abstracts.get(run.origin) == .Val(origin) { origin.name } else { "?" }
-        shown.push(NativeFrame{function: name, file: frame.file, line: line, inlined: true, path: frame.path})
+        shown.push(NativeFrame{function: name, file: frame.file.copy(), line: line, inlined: true, path: frame.path.copy()})
         line = run.call_line
     }
-    shown.push(NativeFrame{function: frame.function, file: frame.file, line: line, inlined: false, path: frame.path})
+    shown.push(NativeFrame{function: frame.function.copy(), file: frame.file.copy(), line: line, inlined: false, path: frame.path.copy()})
     shown
 }
 
@@ -6701,6 +6709,14 @@ native_eval_image_of: fn(elf: [U8], runtime: ^^[U8]) -> Shared<NativeEvalImage> 
 // caret and the frame's locals; frames without Jet line information (the
 // runtime) are never shown. Each readout starts with a capital.
 NATIVE_DEBUG_HELP: "Commands: step (s), next (n), continue (c), finish (f), reverse-step (rs), reverse-next (rn), reverse-finish (rf), reverse-continue (rc), jump N, back [K], events, break LINE|FILE:LINE|FUNCTION [if EXPR] (b), log FILE:LINE \"TEXT {{EXPR}}\", watch PLACE, why PLACE, breaks, delete N, frame N, up, down, locals, print NAME (p NAME), backtrace [N] (bt), disassemble [FUNCTION|LINE|FILE:LINE|FILE:A-B] [--bytes] (disas), registers [--all], memory WHERE [COUNT] [as TYPE], symbols, segments, sections [NAME...] [--bytes], tasks, fix, help (h), quit (q)"
+
+// The console's answer to `run`: the session started the program, paused
+// at its first stop, so there is nothing to start; `continue` runs it on.
+NATIVE_DEBUG_RUN_ANSWER: "The program is already started, paused at this stop; `continue` (c) runs it on\n"
+
+// The console's answer to `threads`, which no Jet command is: a program's
+// threads run its tasks, which `tasks` lists (here and in a dump).
+NATIVE_DEBUG_THREADS_ANSWER: "Jet's word is `tasks`: it lists every task with its state and its frames, `*` at the one this stop is in\n"
 
 // The runtime's observation start, which an image links when it has a task,
 // a channel, a live value or an event (JetRuntime ObserveLive.jet): a replay
@@ -7281,13 +7297,13 @@ native_frame_locals: fn(image: NativeImage, memory: NativeMemory, frame: NativeU
         type_name: native_type_name(image, variable.ty)
         if variable.list < 0 {
             if !native_debug_unbound(variable, line) {
-                locals.push(NativeLocal{name: variable.name, type_name: type_name, value: NATIVE_DEBUG_UNAVAILABLE})
+                locals.push(NativeLocal{name: variable.name.copy(), type_name: type_name, value: NATIVE_DEBUG_UNAVAILABLE})
             }
             skip
         }
         located: native_variable_covering(image, variable, lookup) ?? {
             if variable.role == .Parameter {
-                locals.push(NativeLocal{name: variable.name, type_name: type_name, value: NATIVE_DEBUG_NOT_KEPT})
+                locals.push(NativeLocal{name: variable.name.copy(), type_name: type_name, value: NATIVE_DEBUG_NOT_KEPT})
             }
             skip
         }
@@ -7296,7 +7312,7 @@ native_frame_locals: fn(image: NativeImage, memory: NativeMemory, frame: NativeU
         // memory; its register expression never ends in 0x9f.
         indirect: entry >= 0 && image.loclists[located.to - 1] != 0x9f
         value: if entry >= 0 { native_entry_value(image, memory, caller, entry, variable.ty, indirect: indirect) ?? NATIVE_DEBUG_NOT_KEPT } else { native_variable_value(image, memory, frame, located, variable.ty) ?? NATIVE_DEBUG_UNAVAILABLE }
-        locals.push(NativeLocal{name: variable.name, type_name: type_name, value: value})
+        locals.push(NativeLocal{name: variable.name.copy(), type_name: type_name, value: value})
     }
     locals
 }
@@ -7548,7 +7564,7 @@ native_watch_place: fn(image: NativeImage, memory: NativeMemory, frame: NativeUn
         passed: native_watch_through(image, memory, ty, address, held) ?? return native_watch_refusal("`{owner}` can't be read here")
         ty = passed.ty
         address = passed.address
-        held = passed.held
+        held = passed.held.copy()
         ^group: -1
         if image.types.get(ty) == .Val(kind) {
             if kind.tag == NATIVE_TAG_STRUCT && kind.variants < 0 && !kind.name.starts_with("[") {
@@ -8054,7 +8070,7 @@ native_debug_entries: fn(image: NativeImage, memory: NativeMemory, entry: Int, s
         entries.push(ordered)
     }
     entries.sort_by(fn(left: NativeDebugEntry, right: NativeDebugEntry) { (left.text <=> right.text).then(left.number <=> right.number) })
-    Val([loop ordered in entries { ordered.shown }])
+    Val([loop ordered in entries { ordered.shown.copy() }])
 }
 
 // Sets `entry`'s order to that of the Map key of type `ty` at `at` in
@@ -8087,8 +8103,11 @@ native_debug_map_name: fn(name: String) -> Bool {
     if bytes.len() < 2 || bytes[0] != 91 || bytes[bytes.len() - 1] != 93 { return false }
     ^depth: 0
     loop byte in bytes[1..<bytes.len() - 1] {
-        if byte == 40 || byte == 91 || byte == 123 { depth += 1 }
-        if byte == 41 || byte == 93 || byte == 125 { depth -= 1 }
+        if byte == {
+            40 | 91 | 123 -> depth += 1
+            41 | 93 | 125 -> depth -= 1
+            else -> {}
+        }
         if byte == 58 && depth == 0 { return true }
     }
     false

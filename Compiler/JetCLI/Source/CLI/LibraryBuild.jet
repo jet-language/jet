@@ -32,8 +32,10 @@ use {
 // (jet_cli_finish); a refusal before it returns.
 jet_cli_build_library: fn(file: String, source: String, color: Bool, options: ^^BuildOptions, threads: Int?, trace_sink: JetCLITraceSink?) -[Env, FS, Exec, IO, Net, Time, Rand, FFI, State]> JetDriverVerbOutput Err! {
     owned: options.move()
+    // A Library's native projections are this machine's: a cross-target
+    // request is refused before anything is compiled or written.
     if build_options_value(owned, "os") == "web" || owned.target_machine != "" {
-        return jet_cli_report_output("", "E2104", "`jet build --lib` builds a native Library for this machine, and this build targets another", jet_cli_why("E2104"), "drop `--target`, or build the program without `--lib`", color, JET_DRIVER_EXIT_USAGE)
+        return jet_cli_report_output("", "E1341", "A Library requests a native target other than this machine", "`jet build --lib` builds the static archive and C header of this machine's native ABI, and no checked projection exists for another target", "drop `--target`, or build the program without `--lib`", color, JET_DRIVER_EXIT_USER_ERROR)
     }
     opt: jet_cli_opt_options(jet_cli_native_level(owned), owned)
     debug_info: build_options_value(owned, "debug_info") != "false"
@@ -41,6 +43,9 @@ jet_cli_build_library: fn(file: String, source: String, color: Bool, options: ^^
     name: if explicit_name != "" { explicit_name } else { jet_cli_library_name(file, source) }
     if name == "" || name.contains("/") || name.contains("\\") {
         return jet_cli_report_output("", "E1341", "the Library name `{name}` can't name a file", jet_cli_why("E1341"), "give the package's Library output a `name:` of letters, digits, `_` and `-`", color, JET_DRIVER_EXIT_USER_ERROR)
+    }
+    if jet_cli_library_binding_refusal(file, source, color) == .Val(refused) {
+        return refused
     }
     if trace_sink == .Val(sink) { sink.begin("sources", "", -1, -1) }
     // The compile is the runtime library's (Request.jet
@@ -56,7 +61,7 @@ jet_cli_build_library: fn(file: String, source: String, color: Bool, options: ^^
             directory: jet_cli_output_dir_path(snapshot, owned)
             ^selected: request
             selected.trace_sink = jet_cli_trace_boxed(trace_sink)
-            if owned.profile != "" { selected.profile = owned.profile }
+            if owned.profile != "" { selected.profile = owned.profile.copy() }
             selected.type_info = build_options_value(owned, "type_info")
             selected.polymorph_depth = build_option_int(build_options_value(owned, "polymorph_depth")) ?? 64
             selected.cpu_features = build_options_list(owned, "cpu_features")
@@ -65,7 +70,7 @@ jet_cli_build_library: fn(file: String, source: String, color: Bool, options: ^^
             selected.release_state_aside = true
             // The request's threads, which the IR build and machine code
             // compile on too.
-            compiler_threads: CompilerThreads{cap: selected.compiler_threads.cap, cores: selected.compiler_threads.cores, memory_available: selected.compiler_threads.memory_available}
+            compiler_threads: CompilerThreads{cap: selected.compiler_threads.cap.copy(), cores: selected.compiler_threads.cores, memory_available: selected.compiler_threads.memory_available.copy()}
             front: jet_cli_lowering_inputs(selected, trace_sink)!
             result: front.compile.move()
             errors: jet_driver_present_diagnostics(jet_driver_check_failures(result.diagnostics), snapshot, result.generated_source_files)
@@ -143,9 +148,31 @@ jet_cli_build_library: fn(file: String, source: String, color: Bool, options: ^^
 jet_cli_library_name: fn(file: String, source: String) -[FS]> String {
     manifest: jet_cli_file_manifest(file, source) ?? return jet_cli_stem(file)
     loop output in manifest.outputs {
-        if output.kind == "Library" { return output.artifact ?? output.name }
+        if output.kind == "Library" { return output.artifact.copy() ?? output.name.copy() }
     }
     jet_cli_stem(file)
+}
+
+// The foreign projections a Library's `bindings:` may name: one closed set,
+// so an unknown name is refused rather than guessed at.
+JET_CLI_LIBRARY_BINDINGS: [String]{"c", "python", "swift"}
+
+// The E1341 refusal of the first `bindings:` name of the first Library
+// output of the package `file` (whose bytes are `source`) compiles under
+// that isn't in JET_CLI_LIBRARY_BINDINGS; None when every name is, and for a
+// loose file.
+jet_cli_library_binding_refusal: fn(file: String, source: String, color: Bool) -[FS]> JetDriverVerbOutput? {
+    manifest: jet_cli_file_manifest(file, source) ?? return None
+    loop output in manifest.outputs {
+        if output.kind != "Library" { skip }
+        loop binding in output.bindings {
+            if !JET_CLI_LIBRARY_BINDINGS.contains(binding) {
+                return Val(jet_cli_report_output("", "E1341", "A Library requests an unsupported `{binding}` binding", "A Library generates only its closed set of checked foreign projections, and an unknown name has none it could emit safely", "Use `c`, `python`, or `swift`, or remove the unsupported binding", color, JET_DRIVER_EXIT_USER_ERROR))
+            }
+        }
+        return None
+    }
+    None
 }
 
 // The C prototype of each export row, by row: `int64_t call_host(int64_t
@@ -171,7 +198,6 @@ jet_cli_library_untag: fn(interner: Interner, tid: TypeID) -> TypeID {
     loop {
         if type_view(interner, cur) == .Tagged(_, inner) { cur = inner } else { return cur }
     }
-    cur
 }
 
 jet_cli_library_prototype: fn(interner: Interner, symbol: String, function: FnBody, problems: ^[String]) -> String {

@@ -28,7 +28,7 @@ package: {
 //   the writer needs a UTC offset and a whole millisecond.
 // - Binary subtype 0 is `Dyn.Bytes` (a `[U8]` target). Other wire values keep
 //   their identity only through this module's types: `Binary` (any subtype),
-//   `ObjectID`, `Timestamp`, `BSONRegex`, `JavaScript`, `JavaScriptScope<T>` and
+//   `ObjectID`, `Timestamp`, `Regex`, `JavaScript`, `JavaScriptScope<T>` and
 //   `Decimal128`. `decode<T>` and `encode` carry them; `parse` has no `Dyn`
 //   category for them and reports `Unsupported` instead of dropping them.
 // - JavaScript is inert text: nothing here evaluates it.
@@ -84,6 +84,7 @@ Binary: struct {
         /// ```jet
         /// (Dyn.Bytes([U8]{7}).decode<Binary>() !! Binary{subtype: U8{9}, bytes: [U8]{}}).subtype // => 0
         /// Dyn.Text("x").decode<Binary>() == .Err(_) // => true
+        /// Binary.decode(Binary{subtype: U8{4}, bytes: [U8]{}}.encode()) == .Err(_) // => true
         /// ```
         decode: fn(tree: Dyn) -> Binary [FieldError]! {
             if tree == .Bytes(bytes) { return Ok(Binary{subtype: U8{0}, bytes: bytes.copy()}) }
@@ -113,6 +114,7 @@ ObjectID: struct {
     impl Decode {
         /// ```jet
         /// Dyn.Bytes([U8]{1}).decode<ObjectID>() == .Err(_) // => true
+        /// ObjectID.decode(ObjectID{bytes: [U8]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}}.encode()) == .Ok(_) // => true
         /// ```
         decode: fn(tree: Dyn) -> ObjectID [FieldError]! {
             fields: carrier_of(tree, "object_id", ["bytes"]) ?? return Err(expected("a BSON ObjectID", tree))
@@ -141,6 +143,7 @@ Timestamp: struct {
     impl Decode {
         /// ```jet
         /// Dyn.Int(1).decode<Timestamp>() == .Err(_) // => true
+        /// Timestamp.decode(Timestamp{seconds: U32{1}, increment: U32{2}}.encode()) == .Ok(_) // => true
         /// ```
         decode: fn(tree: Dyn) -> Timestamp [FieldError]! {
             fields: carrier_of(tree, "timestamp", ["seconds", "increment"]) ?? return Err(expected("a BSON Timestamp", tree))
@@ -153,15 +156,15 @@ Timestamp: struct {
 
 /// A BSON regular expression: its pattern and its options, drawn from
 /// `ilmsux` in alphabetical order. Neither holds a NUL; nothing here runs it.
-/// (`core.regex` owns the bare name `Regex`.)
+/// A bare `Regex` elsewhere is `core.regex`'s; this one is `bson.Regex`.
 #Equatable
-BSONRegex: struct {
+Regex: struct {
     pattern: String,
     options: String,
 
     impl Encode {
         /// ```jet
-        /// "{BSONRegex{pattern: "^a", options: "i"}.encode():Debug}".contains("regex") // => true
+        /// "{Regex{pattern: "^a", options: "i"}.encode():Debug}".contains("regex") // => true
         /// ```
         encode: fn(self) -> Dyn {
             carrier("regex", [{key: String, value: Dyn}]{{key: "pattern", value: Dyn.Text(self.pattern.copy())}, {key: "options", value: Dyn.Text(self.options.copy())}})
@@ -170,14 +173,15 @@ BSONRegex: struct {
 
     impl Decode {
         /// ```jet
-        /// Dyn.Text("^a").decode<BSONRegex>() == .Err(_) // => true
+        /// Dyn.Text("^a").decode<Regex>() == .Err(_) // => true
+        /// Regex.decode(Regex{pattern: "^a", options: "xi"}.encode()) == .Err(_) // => true
         /// ```
-        decode: fn(tree: Dyn) -> BSONRegex [FieldError]! {
-            fields: carrier_of(tree, "regex", ["pattern", "options"]) ?? return Err(expected("a BSONRegex", tree))
-            pattern: carrier_text(fields[1].value) ?? return Err(expected("a BSONRegex pattern", fields[1].value))
-            options: carrier_text(fields[2].value) ?? return Err(expected("BSONRegex options", fields[2].value))
+        decode: fn(tree: Dyn) -> Regex [FieldError]! {
+            fields: carrier_of(tree, "regex", ["pattern", "options"]) ?? return Err(expected("a BSON Regex", tree))
+            pattern: carrier_text(fields[1].value) ?? return Err(expected("a BSON Regex pattern", fields[1].value))
+            options: carrier_text(fields[2].value) ?? return Err(expected("BSON Regex options", fields[2].value))
             if regex_problem(pattern, options) == Val(reason) { return Err([FieldError{path: "", reason: reason}]) }
-            Ok(BSONRegex{pattern: pattern, options: options})
+            Ok(Regex{pattern: pattern, options: options})
         }
     }
 }
@@ -199,6 +203,7 @@ JavaScript: struct {
     impl Decode {
         /// ```jet
         /// Dyn.Text("f()").decode<JavaScript>() == .Err(_) // => true
+        /// JavaScript.decode(JavaScript{source: "f()"}.encode()) == .Ok(_) // => true
         /// ```
         decode: fn(tree: Dyn) -> JavaScript [FieldError]! {
             fields: carrier_of(tree, "javascript", ["source"]) ?? return Err(expected("BSON JavaScript", tree))
@@ -215,12 +220,18 @@ JavaScriptScope: struct<T: [Encode, Decode]> {
     scope: T,
 
     impl Encode {
+        /// ```jet
+        /// "{JavaScriptScope<Dyn>{source: "f()", scope: Dyn.Null}.encode():Debug}".contains("javascript_scope") // => true
+        /// ```
         encode: fn(self) -> Dyn {
             carrier("javascript_scope", [{key: String, value: Dyn}]{{key: "source", value: Dyn.Text(self.source.copy())}, {key: "scope", value: self.scope.encode()}})
         }
     }
 
     impl Decode {
+        /// ```jet
+        /// JavaScriptScope<Dyn>.decode(Dyn.Text("f()")) == .Err(_) // => true
+        /// ```
         decode: fn(tree: Dyn) -> JavaScriptScope<T> [FieldError]! {
             fields: carrier_of(tree, "javascript_scope", ["source", "scope"]) ?? return Err(expected("scoped BSON JavaScript", tree))
             source: carrier_text(fields[1].value) ?? return Err(expected("scoped BSON JavaScript source", fields[1].value))
@@ -248,6 +259,7 @@ Decimal128: struct {
     impl Decode {
         /// ```jet
         /// Dyn.Bytes([U8]{1}).decode<Decimal128>() == .Err(_) // => true
+        /// Decimal128.decode(Decimal128{bytes: [U8]{1}}.encode()) == .Err(_) // => true
         /// ```
         decode: fn(tree: Dyn) -> Decimal128 [FieldError]! {
             fields: carrier_of(tree, "decimal128", ["bytes"]) ?? return Err(expected("a BSON Decimal128", tree))
@@ -270,14 +282,14 @@ parse: fn(bytes: [U8], limits: EncodingLimits{EncodingLimits.safe()}) -> Dyn Enc
 }
 
 /// One BSON document as a `T`, with this module's types keeping ObjectID,
-/// Binary, Timestamp, BSONRegex, JavaScript and Decimal128 values.
+/// Binary, Timestamp, Regex, JavaScript and Decimal128 values.
 ///
 /// ```jet
 /// counts: decode<[String: Int]>([U8]{16, 0, 0, 0, 16, 99, 111, 117, 110, 116, 0, 2, 0, 0, 0, 0}) !! panic("decode")
 /// counts["count"] // => 2
 /// ```
 decode: fn<T: Decode>(bytes: [U8], limits: EncodingLimits{EncodingLimits.safe()}) -> T [FieldError]! {
-    tree: read_root(bytes, true, limits) !! return Err([FieldError]{FieldError{path: err.path, reason: "{err.kind:Debug}: {err.reason}"}})
+    tree: read_root(bytes, true, limits) !! return Err([FieldError]{FieldError{path: err.path.copy(), reason: "{err.kind:Debug}: {err.reason}"}})
     value: tree.decode<T>() !! return Err(err)
     Ok(value)
 }
@@ -295,7 +307,7 @@ encode: fn<T: Encode>(value: T, limits: EncodingLimits{EncodingLimits.safe()}) -
     }
     ^writer: BSONWriter{out: [U8]{}, limits: limits.copy()}
     writer.document(tree, "$", 1) !! return Err(err)
-    Ok(writer.out)
+    Ok(writer.out.copy())
 }
 
 priv bson_error: fn(kind: EncodingErrorKind, offset: Int, path: String, reason: String) -> EncodingError {
@@ -589,137 +601,136 @@ priv BSONReader: struct {
 
     // The value of a `kind` element, after its key, ending before `end`.
     element: fn(^self, kind: Int, element_at: Int, end: Int, path: String, depth: Int) -> Dyn EncodingError! {
-        if kind == 1 {
-            self.need(8, end, path) !! return Err(err)
-            return Ok(Dyn.Float(math.from_bits(self.i64())))
-        }
-        if kind == 2 {
-            text: self.string(end, path) !! return Err(err)
-            return Ok(Dyn.Text(text))
-        }
-        if kind == 3 || kind == 4 {
-            tree: self.document(end, path, depth + 1, kind == 4) !! return Err(err)
-            return Ok(tree)
-        }
-        if kind == 5 {
-            self.need(5, end, path) !! return Err(err)
-            size: self.i32()
-            subtype: self.byte()
-            if size < 0 {
-                return Err(bson_error(.Syntax, element_at, path, "a binary length is not negative, {size}"))
+        if kind == {
+            1 -> {
+                self.need(8, end, path) !! return Err(err)
+                return Ok(Dyn.Float(math.from_bits(self.i64())))
             }
-            self.need(size, end, path) !! return Err(err)
-            self.item(size, path) !! return Err(err)
-            ^payload: self.take(size)
-            if subtype == 2 {
-                if payload.len() < 4 {
-                    return Err(bson_error(.Syntax, element_at, path, "a subtype 2 binary repeats its 4-byte length"))
+            2 -> {
+                text: self.string(end, path) !! return Err(err)
+                return Ok(Dyn.Text(text))
+            }
+            3 | 4 -> {
+                tree: self.document(end, path, depth + 1, kind == 4) !! return Err(err)
+                return Ok(tree)
+            }
+            5 -> {
+                self.need(5, end, path) !! return Err(err)
+                size: self.i32()
+                subtype: self.byte()
+                if size < 0 {
+                    return Err(bson_error(.Syntax, element_at, path, "a binary length is not negative, {size}"))
                 }
-                inner: (Int{payload[0]}) | ((Int{payload[1]}) << 8) | ((Int{payload[2]}) << 16) | ((Int{payload[3]}) << 24)
-                if inner != payload.len() - 4 {
-                    return Err(bson_error(.Syntax, element_at, path, "a subtype 2 binary repeats length {payload.len() - 4}, not {inner}"))
+                self.need(size, end, path) !! return Err(err)
+                self.item(size, path) !! return Err(err)
+                ^payload: self.take(size)
+                if subtype == 2 {
+                    if payload.len() < 4 {
+                        return Err(bson_error(.Syntax, element_at, path, "a subtype 2 binary repeats its 4-byte length"))
+                    }
+                    inner: (Int{payload[0]}) | ((Int{payload[1]}) << 8) | ((Int{payload[2]}) << 16) | ((Int{payload[3]}) << 24)
+                    if inner != payload.len() - 4 {
+                        return Err(bson_error(.Syntax, element_at, path, "a subtype 2 binary repeats length {payload.len() - 4}, not {inner}"))
+                    }
+                    payload = slice(payload, 4, payload.len())
                 }
-                payload = slice(payload, 4, payload.len())
+                if binary_shape(subtype, payload) == Val(reason) {
+                    return Err(bson_error(if subtype >= 10 && subtype <= 127 { .Unsupported } else { .Syntax }, element_at, path, reason))
+                }
+                if subtype == 0 { return Ok(Dyn.Bytes(payload)) }
+                if !self.typed {
+                    return Err(self.untyped(element_at, path, "a subtype {subtype} binary", "Binary"))
+                }
+                return Ok(Binary{subtype: U8{subtype}, bytes: payload}.encode())
             }
-            if binary_shape(subtype, payload) == Val(reason) {
-                return Err(bson_error(if subtype >= 10 && subtype <= 127 { .Unsupported } else { .Syntax }, element_at, path, reason))
+            6 -> return Err(bson_error(.Unsupported, element_at, path, "undefined is deprecated BSON with no Jet value"))
+            7 -> {
+                self.need(12, end, path) !! return Err(err)
+                bytes: self.take(12)
+                if !self.typed { return Err(self.untyped(element_at, path, "an ObjectID", "ObjectID")) }
+                return Ok(ObjectID{bytes: bytes}.encode())
             }
-            if subtype == 0 { return Ok(Dyn.Bytes(payload)) }
-            if !self.typed {
-                return Err(self.untyped(element_at, path, "a subtype {subtype} binary", "Binary"))
+            8 -> {
+                self.need(1, end, path) !! return Err(err)
+                flag: self.byte()
+                if flag > 1 {
+                    return Err(bson_error(.Syntax, self.at - 1, path, "a boolean byte is 0 or 1, not {flag}"))
+                }
+                return Ok(Dyn.Bool(flag == 1))
             }
-            return Ok(Binary{subtype: U8{subtype}, bytes: payload}.encode())
-        }
-        if kind == 6 {
-            return Err(bson_error(.Unsupported, element_at, path, "undefined is deprecated BSON with no Jet value"))
-        }
-        if kind == 7 {
-            self.need(12, end, path) !! return Err(err)
-            bytes: self.take(12)
-            if !self.typed { return Err(self.untyped(element_at, path, "an ObjectID", "ObjectID")) }
-            return Ok(ObjectID{bytes: bytes}.encode())
-        }
-        if kind == 8 {
-            self.need(1, end, path) !! return Err(err)
-            flag: self.byte()
-            if flag > 1 {
-                return Err(bson_error(.Syntax, self.at - 1, path, "a boolean byte is 0 or 1, not {flag}"))
+            9 -> {
+                self.need(8, end, path) !! return Err(err)
+                ms: self.i64()
+                instant: time.from_unix_ms(ms)
+                if instant.to_unix_ms() != ms {
+                    return Err(bson_error(.Unsupported, element_at, path, "the datetime {ms} ms is outside the Jet DateTime range"))
+                }
+                return Ok(Dyn.DateTime(time.zoned(instant, time.utc())))
             }
-            return Ok(Dyn.Bool(flag == 1))
-        }
-        if kind == 9 {
-            self.need(8, end, path) !! return Err(err)
-            ms: self.i64()
-            instant: time.from_unix_ms(ms)
-            if instant.to_unix_ms() != ms {
-                return Err(bson_error(.Unsupported, element_at, path, "the datetime {ms} ms is outside the Jet DateTime range"))
+            10 -> return Ok(Dyn.Null)
+            11 -> {
+                pattern: self.cstring(end, path, "a regex pattern") !! return Err(err)
+                options: self.cstring(end, path, "regex options") !! return Err(err)
+                if regex_problem(pattern, options) == Val(reason) {
+                    return Err(bson_error(.Syntax, element_at, path, reason))
+                }
+                if !self.typed { return Err(self.untyped(element_at, path, "a regex", "Regex")) }
+                return Ok(Regex{pattern: pattern, options: options}.encode())
             }
-            return Ok(Dyn.DateTime(time.zoned(instant, time.utc())))
-        }
-        if kind == 10 { return Ok(Dyn.Null) }
-        if kind == 11 {
-            pattern: self.cstring(end, path, "a regex pattern") !! return Err(err)
-            options: self.cstring(end, path, "regex options") !! return Err(err)
-            if regex_problem(pattern, options) == Val(reason) {
-                return Err(bson_error(.Syntax, element_at, path, reason))
+            12 -> {
+                self.string(end, path) !! return Err(err)
+                self.need(12, end, path) !! return Err(err)
+                self.at += 12
+                return Err(bson_error(.Unsupported, element_at, path, "DBPointer is deprecated BSON with no Jet value"))
             }
-            if !self.typed { return Err(self.untyped(element_at, path, "a regex", "BSONRegex")) }
-            return Ok(BSONRegex{pattern: pattern, options: options}.encode())
-        }
-        if kind == 12 {
-            self.string(end, path) !! return Err(err)
-            self.need(12, end, path) !! return Err(err)
-            self.at += 12
-            return Err(bson_error(.Unsupported, element_at, path, "DBPointer is deprecated BSON with no Jet value"))
-        }
-        if kind == 13 {
-            source: self.string(end, path) !! return Err(err)
-            if !self.typed { return Err(self.untyped(element_at, path, "JavaScript code", "JavaScript")) }
-            return Ok(JavaScript{source: source}.encode())
-        }
-        if kind == 14 {
-            self.string(end, path) !! return Err(err)
-            return Err(bson_error(.Unsupported, element_at, path, "Symbol is deprecated BSON with no Jet value"))
-        }
-        if kind == 15 {
-            start: self.at
-            self.need(4, end, path) !! return Err(err)
-            total: self.i32()
-            if total < 14 {
-                return Err(bson_error(.Syntax, start, path, "scoped code is at least 14 bytes, not {total}"))
+            13 -> {
+                source: self.string(end, path) !! return Err(err)
+                if !self.typed { return Err(self.untyped(element_at, path, "JavaScript code", "JavaScript")) }
+                return Ok(JavaScript{source: source}.encode())
             }
-            self.need(total - 4, end, path) !! return Err(err)
-            stop: start + total
-            source: self.string(stop, path) !! return Err(err)
-            scope: self.document(stop, "{path}.scope", depth + 1, false) !! return Err(err)
-            if self.at != stop {
-                return Err(bson_error(.Syntax, start, path, "scoped code declares {total} bytes but holds {self.at - start}"))
+            14 -> {
+                self.string(end, path) !! return Err(err)
+                return Err(bson_error(.Unsupported, element_at, path, "Symbol is deprecated BSON with no Jet value"))
             }
-            if !self.typed { return Err(self.untyped(element_at, path, "scoped JavaScript code", "JavaScriptScope")) }
-            return Ok(carrier("javascript_scope", [{key: String, value: Dyn}]{{key: "source", value: Dyn.Text(source)}, {key: "scope", value: scope}}))
-        }
-        if kind == 16 {
-            self.need(4, end, path) !! return Err(err)
-            return Ok(Dyn.Int(self.i32()))
-        }
-        if kind == 17 {
-            self.need(8, end, path) !! return Err(err)
-            raw: self.u64()
-            if !self.typed { return Err(self.untyped(element_at, path, "a timestamp", "Timestamp")) }
-            return Ok(Timestamp{seconds: U32{raw >> 32}, increment: U32{raw & U32_MAX}}.encode())
-        }
-        if kind == 18 {
-            self.need(8, end, path) !! return Err(err)
-            return Ok(Dyn.Int(self.i64()))
-        }
-        if kind == 19 {
-            self.need(16, end, path) !! return Err(err)
-            bytes: self.take(16)
-            if !self.typed { return Err(self.untyped(element_at, path, "a decimal128", "Decimal128")) }
-            return Ok(Decimal128{bytes: bytes}.encode())
-        }
-        if kind == 255 || kind == 127 {
-            return Err(bson_error(.Unsupported, element_at, path, "{if kind == 255 { "MinKey" } else { "MaxKey" }} is a database sort sentinel with no Jet value"))
+            15 -> {
+                start: self.at
+                self.need(4, end, path) !! return Err(err)
+                total: self.i32()
+                if total < 14 {
+                    return Err(bson_error(.Syntax, start, path, "scoped code is at least 14 bytes, not {total}"))
+                }
+                self.need(total - 4, end, path) !! return Err(err)
+                stop: start + total
+                source: self.string(stop, path) !! return Err(err)
+                scope: self.document(stop, "{path}.scope", depth + 1, false) !! return Err(err)
+                if self.at != stop {
+                    return Err(bson_error(.Syntax, start, path, "scoped code declares {total} bytes but holds {self.at - start}"))
+                }
+                if !self.typed { return Err(self.untyped(element_at, path, "scoped JavaScript code", "JavaScriptScope")) }
+                return Ok(carrier("javascript_scope", [{key: String, value: Dyn}]{{key: "source", value: Dyn.Text(source)}, {key: "scope", value: scope}}))
+            }
+            16 -> {
+                self.need(4, end, path) !! return Err(err)
+                return Ok(Dyn.Int(self.i32()))
+            }
+            17 -> {
+                self.need(8, end, path) !! return Err(err)
+                raw: self.u64()
+                if !self.typed { return Err(self.untyped(element_at, path, "a timestamp", "Timestamp")) }
+                return Ok(Timestamp{seconds: U32{raw >> 32}, increment: U32{raw & U32_MAX}}.encode())
+            }
+            18 -> {
+                self.need(8, end, path) !! return Err(err)
+                return Ok(Dyn.Int(self.i64()))
+            }
+            19 -> {
+                self.need(16, end, path) !! return Err(err)
+                bytes: self.take(16)
+                if !self.typed { return Err(self.untyped(element_at, path, "a decimal128", "Decimal128")) }
+                return Ok(Decimal128{bytes: bytes}.encode())
+            }
+            255 | 127 -> return Err(bson_error(.Unsupported, element_at, path, "{if kind == 255 { "MinKey" } else { "MaxKey" }} is a database sort sentinel with no Jet value"))
+            else -> {}
         }
         Err(bson_error(.Syntax, element_at, path, "unknown BSON element type {kind}"))
     }
@@ -878,50 +889,53 @@ priv BSONWriter: struct {
     // The value of a typed carrier `name`, answering its element type.
     typed: fn(^self, name: String, value: Dyn, path: String, depth: Int) -> Int EncodingError! {
         malformed: self.fail(.Unsupported, path, "a malformed {CARRIER} {name} value")
-        if name == "object_id" {
-            id: value.decode<ObjectID>() !! return Err(malformed)
-            loop b in id.bytes { self.out.push(b) }
-            return Ok(7)
-        }
-        if name == "binary" {
-            binary: value.decode<Binary>() !! return Err(self.fail(.Unsupported, path, "a malformed {CARRIER} binary value: {err[0].reason}"))
-            self.item(binary.bytes.len(), path) !! return Err(err)
-            self.binary(Int{binary.subtype}, binary.bytes)
-            return Ok(5)
-        }
-        if name == "timestamp" {
-            stamp: value.decode<Timestamp>() !! return Err(malformed)
-            self.le((Int{stamp.seconds} << 32) | Int{stamp.increment}, 8)
-            return Ok(17)
-        }
-        if name == "regex" {
-            regex: value.decode<BSONRegex>() !! return Err(self.fail(.Unsupported, path, "a malformed {CARRIER} regex value: {err[0].reason}"))
-            self.cstring(regex.pattern, path, "the regex pattern") !! return Err(err)
-            self.cstring(regex.options, path, "the regex options") !! return Err(err)
-            return Ok(11)
-        }
-        if name == "javascript" {
-            code: value.decode<JavaScript>() !! return Err(malformed)
-            self.string(code.source)
-            return Ok(13)
-        }
-        if name == "javascript_scope" {
-            fields: carrier_of(value, "javascript_scope", ["source", "scope"]) ?? return Err(malformed)
-            source: carrier_text(fields[1].value) ?? return Err(malformed)
-            if !is_document(fields[2].value) {
-                return Err(self.fail(.Unsupported, path, "a JavaScript scope is a document, not {category(fields[2].value)}"))
+        if name == {
+            "object_id" -> {
+                id: value.decode<ObjectID>() !! return Err(malformed)
+                loop b in id.bytes { self.out.push(b) }
+                return Ok(7)
             }
-            start: self.out.len()
-            self.le(0, 4)
-            self.string(source)
-            self.document(fields[2].value, "{path}.scope", depth + 1) !! return Err(err)
-            self.close(start, path) !! return Err(err)
-            return Ok(15)
-        }
-        if name == "decimal128" {
-            decimal: value.decode<Decimal128>() !! return Err(malformed)
-            loop b in decimal.bytes { self.out.push(b) }
-            return Ok(19)
+            "binary" -> {
+                binary: value.decode<Binary>() !! return Err(self.fail(.Unsupported, path, "a malformed {CARRIER} binary value: {err[0].reason}"))
+                self.item(binary.bytes.len(), path) !! return Err(err)
+                self.binary(Int{binary.subtype}, binary.bytes)
+                return Ok(5)
+            }
+            "timestamp" -> {
+                stamp: value.decode<Timestamp>() !! return Err(malformed)
+                self.le((Int{stamp.seconds} << 32) | Int{stamp.increment}, 8)
+                return Ok(17)
+            }
+            "regex" -> {
+                regex: value.decode<Regex>() !! return Err(self.fail(.Unsupported, path, "a malformed {CARRIER} regex value: {err[0].reason}"))
+                self.cstring(regex.pattern, path, "the regex pattern") !! return Err(err)
+                self.cstring(regex.options, path, "the regex options") !! return Err(err)
+                return Ok(11)
+            }
+            "javascript" -> {
+                code: value.decode<JavaScript>() !! return Err(malformed)
+                self.string(code.source)
+                return Ok(13)
+            }
+            "javascript_scope" -> {
+                fields: carrier_of(value, "javascript_scope", ["source", "scope"]) ?? return Err(malformed)
+                source: carrier_text(fields[1].value) ?? return Err(malformed)
+                if !is_document(fields[2].value) {
+                    return Err(self.fail(.Unsupported, path, "a JavaScript scope is a document, not {category(fields[2].value)}"))
+                }
+                start: self.out.len()
+                self.le(0, 4)
+                self.string(source)
+                self.document(fields[2].value, "{path}.scope", depth + 1) !! return Err(err)
+                self.close(start, path) !! return Err(err)
+                return Ok(15)
+            }
+            "decimal128" -> {
+                decimal: value.decode<Decimal128>() !! return Err(malformed)
+                loop b in decimal.bytes { self.out.push(b) }
+                return Ok(19)
+            }
+            else -> {}
         }
         Err(malformed)
     }
@@ -958,7 +972,7 @@ priv BSONNative: struct {
     raw: [U8],
     at: time.ZonedDateTime,
     stamp: Timestamp,
-    pattern: BSONRegex,
+    pattern: Regex,
     code: JavaScript,
     scoped: JavaScriptScope<[String: Int]>,
     price: Decimal128,
@@ -995,7 +1009,7 @@ priv BSONCount: struct {
         raw: [U8]{0, 255},
         at: time.zoned(time.from_unix_ms(1710510330250), time.utc()),
         stamp: Timestamp{seconds: U32{4294967295}, increment: U32{7}},
-        pattern: BSONRegex{pattern: "^a.*b$", options: "imx"},
+        pattern: Regex{pattern: "^a.*b$", options: "imx"},
         code: JavaScript{source: "while (true) {{}}"},
         scoped: JavaScriptScope<[String: Int]>{source: "x + 1", scope: ["x": 41]},
         price: Decimal128{bytes: decimal_one.copy()},
@@ -1029,7 +1043,7 @@ priv BSONCount: struct {
     assert_eq(encode(back) !! panic("{err}"), bytes)
     // Each typed value's exact wire element.
     assert_eq(encode(["t": Timestamp{seconds: U32{1}, increment: U32{2}}]) !! panic("{err}"), bson_doc([U8]{17, 116, 0, 2, 0, 0, 0, 1, 0, 0, 0}))
-    assert_eq(encode(["r": BSONRegex{pattern: "a", options: "i"}]) !! panic("{err}"), bson_doc([U8]{11, 114, 0, 97, 0, 105, 0}))
+    assert_eq(encode(["r": Regex{pattern: "a", options: "i"}]) !! panic("{err}"), bson_doc([U8]{11, 114, 0, 97, 0, 105, 0}))
     assert_eq(encode(["j": JavaScriptScope<[String: Int]>{source: "f", scope: ["x": 1]}]) !! panic("{err}"), bson_doc([U8]{15, 106, 0, 22, 0, 0, 0, 2, 0, 0, 0, 102, 0, 12, 0, 0, 0, 16, 120, 0, 1, 0, 0, 0, 0}))
     assert_eq(encode(["l": Binary{subtype: U8{2}, bytes: [U8]{9}}]) !! panic("{err}"), bson_doc([U8]{5, 108, 0, 5, 0, 0, 0, 2, 1, 0, 0, 0, 9}))
     assert_eq(encode(["w": time.zoned(time.from_unix_ms(1), time.utc())]) !! panic("{err}"), bson_doc([U8]{9, 119, 0, 1, 0, 0, 0, 0, 0, 0, 0}))
@@ -1044,7 +1058,7 @@ priv BSONCount: struct {
         {bytes: bson_doc([U8]{7, 120, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}), what: "an ObjectID", name: "ObjectID"},
         {bytes: bson_doc([U8]{5, 120, 0, 1, 0, 0, 0, 128, 7}), what: "a subtype 128 binary", name: "Binary"},
         {bytes: bson_doc([U8]{17, 120, 0, 1, 0, 0, 0, 2, 0, 0, 0}), what: "a timestamp", name: "Timestamp"},
-        {bytes: bson_doc([U8]{11, 120, 0, 97, 0, 105, 0}), what: "a regex", name: "BSONRegex"},
+        {bytes: bson_doc([U8]{11, 120, 0, 97, 0, 105, 0}), what: "a regex", name: "Regex"},
         {bytes: bson_doc([U8]{13, 120, 0, 2, 0, 0, 0, 102, 0}), what: "JavaScript code", name: "JavaScript"},
         {bytes: bson_doc([U8]{15, 120, 0, 15, 0, 0, 0, 2, 0, 0, 0, 102, 0, 5, 0, 0, 0, 0}), what: "scoped JavaScript code", name: "JavaScriptScope"},
         {bytes: bson_doc([U8]{19, 120, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 48}), what: "a decimal128", name: "Decimal128"},
@@ -1139,7 +1153,7 @@ priv BSONCount: struct {
         {result: encode(["t": time.zoned(time.from_unix_nanoseconds(1), time.utc())]), want: "Unsupported $.t: a BSON datetime is whole milliseconds"},
         {result: encode([nul.copy(): 1]), want: "Unsupported $.{nul}: the key holds a NUL, which BSON cannot write"},
         {result: encode(["id": ObjectID{bytes: [U8]{1, 2, 3}}]), want: "Unsupported $.id: a malformed $bson object_id value"},
-        {result: encode(["r": BSONRegex{pattern: "a", options: "xi"}]), want: "Unsupported $.r: a malformed $bson regex value: BSON regex options are in alphabetical order without repeats, not xi"},
+        {result: encode(["r": Regex{pattern: "a", options: "xi"}]), want: "Unsupported $.r: a malformed $bson regex value: BSON regex options are in alphabetical order without repeats, not xi"},
         {result: encode(["u": Binary{subtype: U8{4}, bytes: [U8]{1}}]), want: "Unsupported $.u: a malformed $bson binary value: binary subtype 4 holds 16 bytes, not 1"},
         {result: encode(["f": Dyn.Object([{key: String, value: Dyn}]{{key: "$bson", value: Dyn.Text("nope")}})]), want: "Unsupported $.f: a malformed $bson nope value"},
         {result: encode(Dyn.Object([{key: String, value: Dyn}]{{key: "k", value: Dyn.Null}, {key: "k", value: Dyn.Null}})), want: "Unsupported $.k: the key k is repeated in one object"},

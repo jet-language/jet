@@ -1,10 +1,11 @@
 // Every corpus row is a call of one correctly rounded core.math function:
 // its argument words, then the correctly rounded result word MPFR computed
-// offline, as hex binary64 bits. A row where musl 1.2.5 returns other bits
-// ends in `~` and musl's result word. The program prints one line per
-// function with the rows it checked, how many results differ and how many
-// rows list a musl difference, plus the first differing rows. MPFR has no
-// NaN bits, so a NaN matches any NaN.
+// offline, as hex binary64 bits. An fsum row's arguments are the list; a
+// sumprod or dist row's are the left list, then the right list. A row where
+// musl 1.2.5 returns other bits ends in `~` and musl's result word. The
+// program prints one line per function with the rows it checked, how many
+// results differ and how many rows list a musl difference, plus the first
+// differing rows. MPFR has no NaN bits, so a NaN matches any NaN.
 use math: core.math
 
 EXP: #run embed_file("corpus/exp.txt")
@@ -107,6 +108,20 @@ LOG_BASE: #run embed_file("corpus/logbase.txt")
 
 COT: #run embed_file("corpus/cot.txt")
 
+J0: #run embed_file("corpus/j0.txt")
+
+J1: #run embed_file("corpus/j1.txt")
+
+Y0: #run embed_file("corpus/y0.txt")
+
+Y1: #run embed_file("corpus/y1.txt")
+
+FSUM: #run embed_file("corpus/fsum.txt")
+
+SUMPROD: #run embed_file("corpus/sumprod.txt")
+
+DIST: #run embed_file("corpus/dist.txt")
+
 hex_value: fn(b: U8) -> Int {
     n: Int{b}
     if n >= 48 && n <= 57 { return n - 48 }
@@ -138,59 +153,83 @@ is_nan_word: fn(word: Int) -> Bool {
     magnitude > 9218868437227405312
 }
 
+// dist (else sumprod) of a row's argument words split in halves: the left
+// list, then the right list.
+pair_value: fn(distance: Bool, a: [Float]) -> Float {
+    n: a.len() /% 2
+    ^left: [Float]{}
+    ^right: [Float]{}
+    loop i in 0..<n {
+        left.push(a[i])
+        right.push(a[n + i])
+    }
+    if distance { return math.dist(left, right) }
+    math.sumprod(left, right)
+}
+
 // The result of `name` on arguments `a`, whose words are `w`: pown, rootn
 // and compoundn take their second word as a whole number.
 value: fn(name: String, a: [Float], w: [Int]) -> Float {
-    if name == "exp" { return math.exp(a[0]) }
-    if name == "exp2" { return math.exp2(a[0]) }
-    if name == "exp10" { return math.exp10(a[0]) }
-    if name == "expm1" { return math.exp_m1(a[0]) }
-    if name == "log" { return math.ln(a[0]) }
-    if name == "log2" { return math.log2(a[0]) }
-    if name == "log10" { return math.log10(a[0]) }
-    if name == "log1p" { return math.ln_1p(a[0]) }
-    if name == "rsqrt" { return math.rsqrt(a[0]) }
-    if name == "sinpi" { return math.sin_pi(a[0]) }
-    if name == "cospi" { return math.cos_pi(a[0]) }
-    if name == "tanpi" { return math.tan_pi(a[0]) }
-    if name == "atanpi" { return math.atan_pi(a[0]) }
-    if name == "asinpi" { return math.asin_pi(a[0]) }
-    if name == "acospi" { return math.acos_pi(a[0]) }
-    if name == "atan2pi" { return math.atan2_pi(a[0], a[1]) }
-    if name == "exp2m1" { return math.exp2_m1(a[0]) }
-    if name == "exp10m1" { return math.exp10_m1(a[0]) }
-    if name == "log2p1" { return math.log2_1p(a[0]) }
-    if name == "log10p1" { return math.log10_1p(a[0]) }
-    if name == "powr" { return math.pow_r(a[0], a[1]) }
-    if name == "pown" { return math.pow_n(a[0], w[1]) }
-    if name == "rootn" { return math.root_n(a[0], w[1]) }
-    if name == "compoundn" { return math.compound_n(a[0], w[1]) }
-    if name == "sin" { return math.sin(a[0]) }
-    if name == "cos" { return math.cos(a[0]) }
-    if name == "tan" { return math.tan(a[0]) }
-    if name == "asin" { return math.asin(a[0]) }
-    if name == "acos" { return math.acos(a[0]) }
-    if name == "atan" { return math.atan(a[0]) }
-    if name == "atan2" { return math.atan2(a[0], a[1]) }
-    if name == "sinh" { return math.sinh(a[0]) }
-    if name == "cosh" { return math.cosh(a[0]) }
-    if name == "tanh" { return math.tanh(a[0]) }
-    if name == "asinh" { return math.asinh(a[0]) }
-    if name == "acosh" { return math.acosh(a[0]) }
-    if name == "atanh" { return math.atanh(a[0]) }
-    if name == "cbrt" { return math.cbrt(a[0]) }
-    if name == "hypot" { return math.hypot(a[0], a[1]) }
-    if name == "pow" { return a[0].pow(a[1]) }
-    if name == "erf" { return math.erf(a[0]) }
-    if name == "erfc" { return math.erfc(a[0]) }
-    if name == "tgamma" { return math.gamma(a[0]) }
-    if name == "lgamma" { return math.lgamma(a[0]) }
-    if name == "lerp" { return math.lerp(a[0], a[1], a[2]) }
-    if name == "degrees" { return math.degrees(a[0]) }
-    if name == "radians" { return math.radians(a[0]) }
-    if name == "hypot3" { return math.hypot3(a[0], a[1], a[2]) }
-    if name == "logbase" { return math.log(a[0], a[1]) }
-    if name == "cot" { return math.cot(a[0]) }
+    if name == {
+        "exp" -> return math.exp(a[0])
+        "exp2" -> return math.exp2(a[0])
+        "exp10" -> return math.exp10(a[0])
+        "expm1" -> return math.exp_m1(a[0])
+        "log" -> return math.ln(a[0])
+        "log2" -> return math.log2(a[0])
+        "log10" -> return math.log10(a[0])
+        "log1p" -> return math.ln_1p(a[0])
+        "rsqrt" -> return math.rsqrt(a[0])
+        "sinpi" -> return math.sin_pi(a[0])
+        "cospi" -> return math.cos_pi(a[0])
+        "tanpi" -> return math.tan_pi(a[0])
+        "atanpi" -> return math.atan_pi(a[0])
+        "asinpi" -> return math.asin_pi(a[0])
+        "acospi" -> return math.acos_pi(a[0])
+        "atan2pi" -> return math.atan2_pi(a[0], a[1])
+        "exp2m1" -> return math.exp2_m1(a[0])
+        "exp10m1" -> return math.exp10_m1(a[0])
+        "log2p1" -> return math.log2_1p(a[0])
+        "log10p1" -> return math.log10_1p(a[0])
+        "powr" -> return math.pow_r(a[0], a[1])
+        "pown" -> return math.pow_n(a[0], w[1])
+        "rootn" -> return math.root_n(a[0], w[1])
+        "compoundn" -> return math.compound_n(a[0], w[1])
+        "sin" -> return math.sin(a[0])
+        "cos" -> return math.cos(a[0])
+        "tan" -> return math.tan(a[0])
+        "asin" -> return math.asin(a[0])
+        "acos" -> return math.acos(a[0])
+        "atan" -> return math.atan(a[0])
+        "atan2" -> return math.atan2(a[0], a[1])
+        "sinh" -> return math.sinh(a[0])
+        "cosh" -> return math.cosh(a[0])
+        "tanh" -> return math.tanh(a[0])
+        "asinh" -> return math.asinh(a[0])
+        "acosh" -> return math.acosh(a[0])
+        "atanh" -> return math.atanh(a[0])
+        "cbrt" -> return math.cbrt(a[0])
+        "hypot" -> return math.hypot(a[0], a[1])
+        "pow" -> return a[0].pow(a[1])
+        "erf" -> return math.erf(a[0])
+        "erfc" -> return math.erfc(a[0])
+        "tgamma" -> return math.gamma(a[0])
+        "lgamma" -> return math.lgamma(a[0])
+        "lerp" -> return math.lerp(a[0], a[1], a[2])
+        "degrees" -> return math.degrees(a[0])
+        "radians" -> return math.radians(a[0])
+        "hypot3" -> return math.hypot3(a[0], a[1], a[2])
+        "logbase" -> return math.log(a[0], a[1])
+        "cot" -> return math.cot(a[0])
+        "j0" -> return math.bessel_j(0, a[0])
+        "j1" -> return math.bessel_j(1, a[0])
+        "y0" -> return math.bessel_y(0, a[0])
+        "y1" -> return math.bessel_y(1, a[0])
+        "fsum" -> return math.fsum(a)
+        "sumprod" -> return pair_value(false, a)
+        "dist" -> return pair_value(true, a)
+        else -> {}
+    }
     panic("no corpus function {name}")
 }
 
@@ -301,4 +340,11 @@ run: fn() {
     check("hypot3", HYPOT3)
     check("logbase", LOG_BASE)
     check("cot", COT)
+    check("j0", J0)
+    check("j1", J1)
+    check("y0", Y0)
+    check("y1", Y1)
+    check("fsum", FSUM)
+    check("sumprod", SUMPROD)
+    check("dist", DIST)
 }

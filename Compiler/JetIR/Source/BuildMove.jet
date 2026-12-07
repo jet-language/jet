@@ -5,7 +5,9 @@
 // (JetRuntime Alloc.jet jet_rt_move_enter, jet_rt_move_enter_at) makes that
 // allocator the current one, and each part a younger block's allocator
 // served is copied there, the copy owning what the part owned, and the part
-// is given up.
+// is given up. A value the escaping write, `return` or `break` itself
+// creates is built in the destination's allocator from the start instead
+// (ir_place_binding), so its move finds nothing to copy.
 //
 // Only the served kinds come from a block's allocator: a String a program
 // builds (BuildTypes.jet ir_text_builder, ir_append, ir_render_value, a
@@ -121,17 +123,23 @@ ir_move_binding: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int) {
     if slot < 0 || !m.user_values || ir_failed(b) || !ir_move_needs(^m, p, b.f.slot_type[slot]) {
         return
     }
-    ^index: 0
-    loop index < b.bindings.len() && b.bindings[index].slot != slot { index += 1 }
-    ^save: -1
-    loop frame in b.transactions {
-        if save < 0 && frame.allocator >= 0 && index < frame.bindings { save = frame.allocator }
-    }
+    save: ir_move_binding_save(b, slot)
     if save < 0 {
         return
     }
     target: ir_load_word(p, ^m, ^b, save, 0)
     ir_move_value(^m, p, ^b, slot, IR_MOVE_ENTER, target)
+}
+
+// The save area of the outermost open `#Context(allocator: a)` block of this
+// body that the variable in `slot` was bound before (-1: none).
+ir_move_binding_save: fn(b: IRBuilder, slot: Int) -> Int {
+    ^index: 0
+    loop index < b.bindings.len() && b.bindings[index].slot != slot { index += 1 }
+    loop frame in b.transactions {
+        if frame.allocator >= 0 && index < frame.bindings { return frame.allocator }
+    }
+    -1
 }
 
 // Moves `value` leaving the `#Context(allocator: a)` blocks of this body
@@ -141,15 +149,103 @@ ir_move_leaving: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int, loops
     if value < 0 || !m.user_values || ir_failed(b) || !ir_move_needs(^m, p, b.f.slot_type[value]) {
         return
     }
-    ^save: -1
-    loop frame in b.transactions {
-        if save < 0 && frame.allocator >= 0 && frame.loops >= loops { save = frame.allocator }
-    }
+    save: ir_move_leaving_save(b, loops)
     if save < 0 {
         return
     }
     target: ir_load_word(p, ^m, ^b, save, 0)
     ir_move_value(^m, p, ^b, value, IR_MOVE_ENTER, target)
+}
+
+// The save area of the outermost `#Context(allocator: a)` block of this body
+// opened inside `loops` open loops (-1: none).
+ir_move_leaving_save: fn(b: IRBuilder, loops: Int) -> Int {
+    loop frame in b.transactions {
+        if frame.allocator >= 0 && frame.loops >= loops { return frame.allocator }
+    }
+    -1
+}
+
+// The placement of an operand written straight into a place that outlives
+// the open `#Context(allocator: a)` blocks of this body: a write to a
+// variable bound before them or through an address (a write parameter, a
+// cell), a `return`, or a `break` out of them. An operand that creates its
+// value (ir_place_creates) runs with the destination's allocator current, so
+// what it makes belongs to the destination from its creation and the move
+// after the write (ir_move_binding, ir_move_stored, ir_move_leaving) finds
+// no part to copy. An operand that reads a value made earlier in the block
+// is not placed; that value still moves after the write. Answers the slot
+// holding the carrier the placement replaced, for ir_place_close, or -1 when
+// none opens.
+ir_place_binding: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, binding: IRBinding, value: Int) -> Int {
+    if !ir_place_wanted(^m, p, b, value) {
+        return -1
+    }
+    if binding.write || binding.indirect >= 0 {
+        return ir_place_open(^m, ^b, IR_MOVE_ENTER_AT, binding.slot)
+    }
+    save: ir_move_binding_save(b, binding.slot)
+    if save < 0 {
+        return -1
+    }
+    target: ir_load_word(p, ^m, ^b, save, 0)
+    ir_place_open(^m, ^b, IR_MOVE_ENTER, target)
+}
+
+// ir_place_binding for a `return` (`loops` 0) or a `break` leaving the blocks
+// opened inside `loops` open loops.
+ir_place_leaving: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int, loops: Int) -> Int {
+    if !ir_place_wanted(^m, p, b, value) {
+        return -1
+    }
+    save: ir_move_leaving_save(b, loops)
+    if save < 0 {
+        return -1
+    }
+    target: ir_load_word(p, ^m, ^b, save, 0)
+    ir_place_open(^m, ^b, IR_MOVE_ENTER, target)
+}
+
+// Whether operand `value`, inside an open `#Context(allocator: a)` block of
+// this body, creates a value that can hold a served part.
+ir_place_wanted: fn(m: ^IRModule, p: IRProgram, b: IRBuilder, value: Int) -> Bool {
+    if !m.user_values || ir_failed(b) || ir_move_leaving_save(b, 0) < 0 || !ir_place_creates(p, b, value) {
+        return false
+    }
+    ty: ir_ty(^m, p, b, value)
+    row: ir_type_row(^m, ty) ?? return false
+    ir_move_needs(^m, p, row)
+}
+
+// Whether expression `value` creates the value it answers: a call, a text,
+// list, struct, tuple or variant it builds, an arithmetic result or a copy,
+// and an `Ok` or present value wrapping one. A variable, field or element
+// read, a `.move()` and a branch answer a value made before.
+ir_place_creates: fn(p: IRProgram, b: IRBuilder, value: Int) -> Bool {
+    kind: ir_body_node(p, b, value).kind
+    if kind == .Ok(inner) {
+        return ir_place_creates(p, b, inner)
+    }
+    if kind == .Present(inner) {
+        return ir_place_creates(p, b, inner)
+    }
+    kind == .StrLit(_) || kind == .Call(_, _, _) || kind == .IndirectCall(_, _, _, _) || kind == .MethodCall(_, _, _, _) || kind == .StaticCall(_, _, _, _, _) || kind == .BuiltinMethod(_, _, _) || kind == .Binary(_, _, _, _, _) || kind == .StructLit(_) || kind == .Tuple(_) || kind == .List(_, _) || kind == .ListLit(_) || kind == .ListSpread(_) || kind == .EnumCtor(_, _, _) || kind == .Clone(_, _) || kind == .ExplicitCopy(_)
+}
+
+// Makes the allocator `enter` names for the word in `target` the current
+// one, answering the slot holding the carrier it replaced (a word of -1 when
+// none was, which jet_rt_move_leave skips).
+ir_place_open: fn(m: ^IRModule, b: ^IRBuilder, enter: String, target: Int) -> Int {
+    word_row: ir_word_row(^m)
+    ir_runtime(^m, ^b, enter, [Int]{target}, word_row)
+}
+
+// Ends the placement ir_place_binding or ir_place_leaving opened (-1: none).
+ir_place_close: fn(m: ^IRModule, b: ^IRBuilder, saved: Int) {
+    if saved < 0 {
+        return
+    }
+    _: ir_runtime(^m, ^b, "jet_rt_move_leave", [Int]{saved}, -1)
 }
 
 // Opens a move into the allocator `enter` names for `target`, inside an If

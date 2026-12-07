@@ -1,0 +1,197 @@
+// Checks over the `services:` map of each `env.<role>: module`. A service
+// starts only once every service its `after:` list names is ready, so an
+// `after:` cycle can never start; and `run: outputs.<name>` runs one of the
+// package's own Service Outputs, so it must name one. Both are refused here,
+// before any `jetpack services up` reads the environment.
+use jet_foundation.[
+    ast_expr_enum_lit,
+    ast_expr_field,
+    ast_expr_ident,
+    ast_expr_kind,
+    ast_expr_list_lit,
+    ast_expr_span,
+    ast_name_is,
+    ast_name_text,
+    ast_view_owned,
+    ASTTables,
+    Diagnostic,
+    EnvLit,
+    Item,
+    NameTable,
+    Span,
+    Type,
+]
+
+priv SemaServiceNode: struct {
+    name: String,
+    after: [SemaServiceEdge],
+}
+
+// One `after:` entry: the service it names and the entry's span.
+priv SemaServiceEdge: struct {
+    target: String,
+    span: Span,
+}
+
+// One declared Output's name and variant kind (`Service`, `Executable`, …).
+SemaServiceOutputKind: struct {
+    name: String,
+    kind: String,
+}
+
+priv sema_service_output_kind_put: fn(kinds: ^[SemaServiceOutputKind], name: String, kind: String) {
+    loop index in 0..<kinds.len() {
+        if kinds[index].name == name {
+            kinds[index].kind = kind.copy()
+            return
+        }
+    }
+    kinds.push(SemaServiceOutputKind{name: name.copy(), kind: kind.copy()})
+}
+
+priv sema_service_output_kind_find: fn(kinds: [SemaServiceOutputKind], name: String) -> String? {
+    loop row in kinds {
+        if row.name == name { return Val(row.kind.copy()) }
+    }
+    None
+}
+
+priv sema_service_node_index: fn(nodes: [SemaServiceNode], name: String) -> Int? {
+    loop index in 0..<nodes.len() {
+        if nodes[index].name == name { return Val(index) }
+    }
+    None
+}
+
+// The kind of each Output `items` declare (`API: Output.Service{name: "api", …}`),
+// by its `name:`, added to `kinds`. `outputs.<name>` and `jet run --output <name>`
+// select an Output by that name.
+sema_service_output_kinds: fn(ast_names: NameTable, tables: ASTTables, items: [Item], kinds: ^[SemaServiceOutputKind]) {
+    loop item in items {
+        if item == .Const(definition) && definition.ty == (Val(Type.Named{name: "Output"})) && ast_expr_kind(tables, definition.value) == .EnumLit {
+            enum_view: ast_expr_enum_lit(tables, definition.value)
+            kind: ast_name_text(ast_names, enum_view.variant)
+            if sema_output_kind(kind) == None { skip }
+            loop arg in enum_view.args {
+                if arg == .Named(label, value) && ast_name_is(ast_names, label, "name") {
+                    if sema_output_string(ast_names, tables, value) == .Val(name) { sema_service_output_kind_put(^kinds, name, kind) }
+                    break
+                }
+            }
+        }
+    }
+}
+
+// The diagnostics of each `env.<role>` services map in `items`: one E1367 per
+// `after:` cycle, and one E1368 or E1369 per `run: outputs.<name>` that names
+// no Output of `kinds`, or one that is not a Service.
+sema_service_env_diagnostics: fn(ast_names: NameTable, tables: ASTTables, items: [Item], kinds: [SemaServiceOutputKind]) -> [Diagnostic] {
+    ^diagnostics: [Diagnostic]{}
+    loop item in items {
+        if item == .Module(declaration) && declaration.config == .Val(config) {
+            loop contribution in config.contributions {
+                if contribution.value == .Env(env) {
+                    sema_service_check_env(ast_names, tables, env, ^diagnostics)
+                    sema_service_check_run_outputs(ast_names, tables, env, kinds, ^diagnostics)
+                }
+            }
+        }
+    }
+    diagnostics
+}
+
+// Each `run: outputs.<name>` must name a Service Output of `kinds`.
+priv sema_service_check_run_outputs: fn(ast_names: NameTable, tables: ASTTables, env: EnvLit, kinds: [SemaServiceOutputKind], diagnostics: ^[Diagnostic]) {
+    loop service in env.services {
+        loop field in service.fields {
+            if !ast_name_is(ast_names, field.name, "run") || ast_expr_kind(tables, field.value) != .Field { skip }
+            reference: ast_expr_field(tables, field.value)
+            if ast_expr_kind(tables, reference.base) != .Ident || !ast_name_is(ast_names, ast_expr_ident(tables, reference.base).name, "outputs") { skip }
+            output: ast_name_text(ast_names, reference.member)
+            if sema_service_output_kind_find(kinds, output) == {
+                .Val(kind) -> {
+                    if kind != "Service" { diagnostics.push(sema_service_run_not_a_service(output, kind, reference.span)) }
+                }
+                .None -> {
+                    ^services: [String]{}
+                    loop row in kinds {
+                        if row.kind == "Service" { services.push("`{row.name}`") }
+                    }
+                    services.sort()
+                    listed: if services.len() == 0 { "none" } else { services.join(", ") }
+                    diagnostics.push(sema_service_run_unknown_output(output, listed, reference.span))
+                }
+            }
+        }
+    }
+}
+
+priv sema_service_check_env: fn(ast_names: NameTable, tables: ASTTables, env: EnvLit, diagnostics: ^[Diagnostic]) {
+    ^nodes: [SemaServiceNode]{}
+    loop service in env.services {
+        name: ast_name_text(ast_names, service.name)
+        if sema_service_node_index(nodes, name) != None { skip }
+        ^edges: [SemaServiceEdge]{}
+        loop field in service.fields {
+            if !ast_name_is(ast_names, field.name, "after") || ast_expr_kind(tables, field.value) != .ListLit { skip }
+            loop element in ast_view_owned(ast_expr_list_lit(tables, field.value).elements) {
+                target: sema_budget_string_value(ast_names, tables, element) ?? skip
+                edges.push(SemaServiceEdge{target: target, span: ast_expr_span(tables, element)})
+            }
+        }
+        nodes.push(SemaServiceNode{name: name, after: edges})
+    }
+    // 0 = unvisited, 1 = on the current path, 2 = finished.
+    ^states: [Int]{}
+    loop _ in 0..<nodes.len() { states.push(0) }
+    ^path: [Int]{}
+    loop index in 0..<nodes.len() {
+        sema_service_visit(nodes, index, ^states, ^path, ^diagnostics)
+    }
+}
+
+// Depth-first over `after:` edges. An edge back to a service on the current
+// path closes a cycle, reported at that edge's entry.
+priv sema_service_visit: fn(nodes: [SemaServiceNode], index: Int, states: ^[Int], path: ^[Int], diagnostics: ^[Diagnostic]) {
+    if states[index] != 0 { return }
+    states[index] = 1
+    path.push(index)
+    loop edge in nodes[index].after {
+        target: sema_service_node_index(nodes, edge.target) ?? skip
+        if states[target] == 1 {
+            ^start: 0
+            loop position in 0..<path.len() {
+                if path[position] == target {
+                    start = position
+                    break
+                }
+            }
+            ^cycle: [String]{}
+            loop position in start..<path.len() { cycle.push(nodes[path[position]].name.copy()) }
+            cycle.push(nodes[target].name.copy())
+            diagnostics.push(sema_service_dependency_cycle(cycle.join(" -> "), edge.span))
+            skip
+        }
+        sema_service_visit(nodes, target, ^states, ^path, ^diagnostics)
+    }
+    _: path.pop()
+    states[index] = 2
+}
+
+// E1367: services whose `after:` lists close a cycle.
+sema_service_dependency_cycle: fn(cycle: String, span: Span) -> Diagnostic {
+    row: sema_diagnostic_row("E1367")
+    sema_error("E1367", span, row.what.replace("{{cycle}}", cycle), row.why, row.fix)
+}
+
+// E1368: a service's `run:` names an Output the package does not declare.
+sema_service_run_unknown_output: fn(output: String, services: String, span: Span) -> Diagnostic {
+    row: sema_diagnostic_row("E1368")
+    sema_error("E1368", span, row.what.replace("{{output}}", output), row.why, row.fix.replace("{{output}}", output).replace("{{services}}", services))
+}
+
+// E1369: a service's `run:` names an Output of another kind than Service.
+sema_service_run_not_a_service: fn(output: String, kind: String, span: Span) -> Diagnostic {
+    row: sema_diagnostic_row("E1369")
+    sema_error("E1369", span, row.what.replace("{{output}}", output).replace("{{kind}}", kind), row.why.replace("{{kind}}", kind), row.fix.replace("{{output}}", output))
+}

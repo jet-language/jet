@@ -1,0 +1,45 @@
+# Local obligations ride the routes that already carry checked facts: the
+# semantic index (`jet inspect semindex`), the compiler facade's check result
+# (`jet inspect compiler check`), and the editor's `jet.reasoning` command.
+# Each names the same versioned schema, `jet.local-obligations/v1`, inside a
+# semantic index whose own schema_version is unchanged.
+env: NO_COLOR=1
+copy: {root}/Examples/Tooling/LocalObligations.jet main.jet
+step: jet inspect semindex main.jet --json
+exit: 0
+json: stdout doc $.semindex.schema_version = 21
+json: stdout doc $.semindex.local_obligations.schema = "jet.local-obligations/v1"
+json: stdout doc $.semindex.local_obligations.schema_version = 1
+json: stdout doc $.semindex.local_obligations.points[*].schema = "jet.local-obligations/v1"
+json: stdout doc $.semindex.local_obligations.points[*].schema_version = 1
+json: stdout doc $.semindex.local_obligations.points[*].method = "static_derivation"
+json: stdout doc $.semindex.local_obligations.points[*].limits.runtime_execution = "not_observed"
+# The check result: the compiler facade projects the same points.
+step: jet inspect compiler check main.jet
+exit: 0
+json: stdout doc $.compiler.value.semantic_index.schema_version = 21
+json: stdout doc $.compiler.value.semantic_index.local_obligations #>= 10
+json: stdout doc $.compiler.value.semantic_index.local_obligations[*].schema = "jet.local-obligations/v1"
+json: stdout doc $.compiler.value.semantic_index.local_obligations[*].schema_version = 1
+json: stdout doc $.compiler.value.semantic_index.local_obligations[*].method = "static_derivation"
+json: stdout doc $.compiler.value.semantic_index.local_obligations[*].runtime_execution = "not_observed"
+json: stdout doc $.compiler.value.semantic_index.local_obligations[?binding_name="pair"] #>= 1
+# The editor route: `jet.reasoning` answers the same schema over a clean check.
+session lsp content-length: jet self lsp
+stderr: null
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}"
+recv lsp until $.id = 1
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}"
+send lsp: "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://{work}/clean.jet\",\"languageId\":\"jet\",\"version\":1,\"text\":\"run: fn() {\\n    ^values: [Int]{1, 2}\\n    values.push(3)\\n    print(values.len())\\n}\\n\"}}}"
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"jet.reasoning\",\"arguments\":[\"file://{work}/clean.jet\"]}}"
+recv lsp until $.id = 2
+json: stdout doc $.result.kind = "jet.reasoning/v1"
+json: stdout doc $.result.local_obligations.schema = "jet.local-obligations/v1"
+json: stdout doc $.result.local_obligations.schema_version = 1
+json: stdout doc $.result.local_obligations.freshness = "current"
+json: stdout doc $.result.local_obligations.points[?binding.name="values"] #>= 1
+json: stdout doc $.result.local_obligations.points[*].schema_version = 1
+send lsp: "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"shutdown\",\"params\":{}}"
+recv lsp until $.id = 99
+close lsp
+exit: 0

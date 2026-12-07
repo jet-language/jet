@@ -22,19 +22,22 @@ decode_devtools_envelope: fn(payload: String) -> JetDevtoolsDecodedEnvelope Err!
     started_at_ms: devtools_decode_int(object, "started_at_ms")!
     if recording_lookup(object, "direction") == .Val(value) {
         direction: devtools_decode_value_string(value, "direction")!
-        if direction == "host_to_runtime" {
-            if devtools_decode_has(object, "events") {
-                return Err("devtools command envelope cannot contain an events stream")
+        if direction == {
+            "host_to_runtime" -> {
+                if devtools_decode_has(object, "events") {
+                    return Err("devtools command envelope cannot contain an events stream")
+                }
+                commands: devtools_decode_commands(object, session_id, started_at_ms)!
+                return Ok(JetDevtoolsDecodedEnvelope.Commands{envelope: commands})
             }
-            commands: devtools_decode_commands(object, session_id, started_at_ms)!
-            return Ok(JetDevtoolsDecodedEnvelope.Commands{envelope: commands})
-        }
-        if direction == "runtime_to_host" {
-            if devtools_decode_has(object, "commands") {
-                return Err("devtools event envelope cannot contain a commands stream")
+            "runtime_to_host" -> {
+                if devtools_decode_has(object, "commands") {
+                    return Err("devtools event envelope cannot contain a commands stream")
+                }
+                events: devtools_decode_events(object, session_id, started_at_ms)!
+                return Ok(JetDevtoolsDecodedEnvelope.Events{envelope: events})
             }
-            events: devtools_decode_events(object, session_id, started_at_ms)!
-            return Ok(JetDevtoolsDecodedEnvelope.Events{envelope: events})
+            else -> {}
         }
         return Err("devtools envelope direction is not recognized")
     }
@@ -145,128 +148,107 @@ devtools_decode_body: fn(kind: String, object: [{key: String, value: Dyn}]) -> J
     if devtools_decode_expected_fields(kind) == .Val(expected) {
         if !devtools_decode_exact(object, expected) { return Ok(None) }
     }
-    if kind == "Build" {
-        return Ok(Val(JetDevtoolsEventBody.Build{status: devtools_decode_string(object, "status")!, tier: devtools_decode_string(object, "tier")!, diagnostics: devtools_decode_string_array(object, "diagnostics")!, kept: devtools_decode_u64(object, "kept")!, reset: devtools_decode_u64(object, "reset")!}))
-    }
-    if kind == "Route" {
-        return Ok(Val(JetDevtoolsEventBody.Route{path: devtools_decode_string(object, "path")!, matched: devtools_decode_bool(object, "matched")!, render_mode: devtools_decode_string(object, "render_mode")!, reason: devtools_decode_string(object, "reason")!}))
-    }
-    if kind == "Query" {
-        state: devtools_decode_query_state(devtools_decode_string(object, "state")!)!
-        return Ok(Val(JetDevtoolsEventBody.Query{name: devtools_decode_string(object, "name")!, state: state, footprint: devtools_decode_u64(object, "footprint")!}))
-    }
-    if kind == "Mutation" {
-        devtools_decode_require_exact(object, [String]{"name", "lifecycle", "rollback"})!
-        lifecycle: devtools_decode_mutation_lifecycle(devtools_decode_string(object, "lifecycle")!)!
-        return Ok(Val(JetDevtoolsEventBody.Mutation{name: devtools_decode_string(object, "name")!, lifecycle: lifecycle, rollback: devtools_decode_bool(object, "rollback")!}))
-    }
-    if kind == "Form" {
-        devtools_decode_require_exact(object, [String]{"name", "field", "state", "validation"})!
-        state: devtools_decode_form_state(devtools_decode_string(object, "state")!)!
-        return Ok(Val(JetDevtoolsEventBody.Form{name: devtools_decode_string(object, "name")!, field: devtools_decode_string(object, "field")!, state: state, validation: devtools_decode_string(object, "validation")!}))
-    }
-    if kind == "Table" {
-        devtools_decode_require_exact(object, [String]{"name", "viewport", "sort", "filter"})!
-        return Ok(Val(JetDevtoolsEventBody.Table{name: devtools_decode_string(object, "name")!, viewport: devtools_decode_u64(object, "viewport")!, sort: devtools_decode_string(object, "sort")!, filter: devtools_decode_string(object, "filter")!}))
-    }
-    if kind == "Store" {
-        return Ok(Val(JetDevtoolsEventBody.Store{name: devtools_decode_string(object, "name")!, transaction: devtools_decode_string(object, "transaction")!, diff: devtools_decode_string(object, "diff")!, cursor: devtools_decode_u64(object, "cursor")!}))
-    }
-    if kind == "Trace" {
-        trace_kind: devtools_decode_trace_kind(devtools_decode_string(object, "kind")!)!
-        return Ok(Val(JetDevtoolsEventBody.Trace{name: devtools_decode_string(object, "name")!, kind: trace_kind, request: devtools_decode_string(object, "request")!, duration_ms: devtools_decode_u64(object, "duration_ms")!, status: devtools_decode_string(object, "status")!}))
-    }
-    if kind == "Cost" {
-        return Ok(Val(JetDevtoolsEventBody.Cost{name: devtools_decode_string(object, "name")!, rule: devtools_decode_string(object, "rule")!, bytes: devtools_decode_u64(object, "bytes")!, allocations: devtools_decode_u64(object, "allocations")!}))
-    }
-    if kind == "Gate" {
-        return Ok(Val(JetDevtoolsEventBody.Gate{name: devtools_decode_string(object, "name")!, status: devtools_decode_string(object, "status")!, detail: devtools_decode_string(object, "detail")!}))
-    }
-    if kind == "Structure" {
-        return Ok(Val(JetDevtoolsEventBody.Structure{name: devtools_decode_string(object, "name")!, kind: devtools_decode_string(object, "kind")!, status: devtools_decode_string(object, "status")!}))
-    }
-    if kind == "Test" {
-        return Ok(Val(JetDevtoolsEventBody.Test{name: devtools_decode_string(object, "name")!, status: devtools_decode_string(object, "status")!, duration_ms: devtools_decode_u64(object, "duration_ms")!, diagnostics: devtools_decode_string(object, "diagnostics")!}))
-    }
-    if kind == "Job" {
-        return Ok(Val(JetDevtoolsEventBody.Job{name: devtools_decode_string(object, "name")!, status: devtools_decode_string(object, "status")!, duration_ms: devtools_decode_u64(object, "duration_ms")!, diagnostics: devtools_decode_string(object, "diagnostics")!}))
-    }
-    if kind == "Frame" {
-        return Ok(Val(JetDevtoolsEventBody.Frame{name: devtools_decode_string(object, "name")!, status: devtools_decode_string(object, "status")!, duration_ms: devtools_decode_u64(object, "duration_ms")!}))
-    }
-    if kind == "GameFrameSample" {
-        return Ok(
-            Val(JetDevtoolsEventBody.GameFrameSample{
-                sequence: devtools_decode_u64(object, "sequence")!,
-                frame_id: devtools_decode_u64(object, "frame_id")!,
-                scene: devtools_decode_string(object, "scene")!,
-                frame_index: devtools_decode_u64(object, "frame_index")!,
-                build: devtools_decode_string(object, "build")!,
-                revision: devtools_decode_string(object, "revision")!,
-                trace_id: devtools_decode_string(object, "trace_id")!,
-                start_ns: devtools_decode_u64(object, "start_ns")!,
-                cpu_ns: devtools_decode_u64(object, "cpu_ns")!,
-                gpu_ns: devtools_decode_optional_u64(object, "gpu_ns")!,
-                responsible_function: devtools_decode_optional_function(object, "responsible_function")!,
-            }),
-        )
-    }
-    if kind == "GameDrawEvent" {
-        return Ok(
-            Val(JetDevtoolsEventBody.GameDrawEvent{
-                sequence: devtools_decode_u64(object, "sequence")!,
-                frame_id: devtools_decode_u64(object, "frame_id")!,
-                scene: devtools_decode_string(object, "scene")!,
-                frame_index: devtools_decode_u64(object, "frame_index")!,
-                build: devtools_decode_string(object, "build")!,
-                revision: devtools_decode_string(object, "revision")!,
-                trace_id: devtools_decode_string(object, "trace_id")!,
-                event_index: devtools_decode_u64(object, "event_index")!,
-                event_id: devtools_decode_u64(object, "event_id")!,
-                function: devtools_decode_function(object, "function")!,
-                phase: devtools_decode_string(object, "phase")!,
-                domain: devtools_decode_string(object, "domain")!,
-                start_ns: devtools_decode_u64(object, "start_ns")!,
-                duration_ns: devtools_decode_u64(object, "duration_ns")!,
-                object_id: devtools_decode_optional_string(object, "object_id")!,
-                resource_id: devtools_decode_optional_string(object, "resource_id")!,
-            }),
-        )
-    }
-    if kind == "GameLaunchProfile" {
-        return Ok(Val(JetDevtoolsEventBody.GameLaunchProfile{target: devtools_decode_string(object, "target")!, run_mode: devtools_decode_string(object, "run_mode")!, headless_compatible: devtools_decode_bool(object, "headless_compatible")!, phases: devtools_decode_launch_phases(object, "phases")!}))
-    }
-    if kind == "GameSwap" {
-        swap_kind: devtools_decode_string(object, "kind")!
-        if swap_kind != "asset" && swap_kind != "script" && swap_kind != "world" {
-            return Err("devtools GameSwap kind is not recognized")
+    if kind == {
+        "Build" -> return Ok(Val(JetDevtoolsEventBody.Build{status: devtools_decode_string(object, "status")!, tier: devtools_decode_string(object, "tier")!, diagnostics: devtools_decode_string_array(object, "diagnostics")!, kept: devtools_decode_u64(object, "kept")!, reset: devtools_decode_u64(object, "reset")!}))
+        "Route" -> return Ok(Val(JetDevtoolsEventBody.Route{path: devtools_decode_string(object, "path")!, matched: devtools_decode_bool(object, "matched")!, render_mode: devtools_decode_string(object, "render_mode")!, reason: devtools_decode_string(object, "reason")!}))
+        "Query" -> {
+            state: devtools_decode_query_state(devtools_decode_string(object, "state")!)!
+            return Ok(Val(JetDevtoolsEventBody.Query{name: devtools_decode_string(object, "name")!, state: state, footprint: devtools_decode_u64(object, "footprint")!}))
         }
-        status: devtools_decode_string(object, "status")!
-        if status != "applied" && status != "rejected" {
-            return Err("devtools GameSwap status is not recognized")
+        "Mutation" -> {
+            devtools_decode_require_exact(object, [String]{"name", "lifecycle", "rollback"})!
+            lifecycle: devtools_decode_mutation_lifecycle(devtools_decode_string(object, "lifecycle")!)!
+            return Ok(Val(JetDevtoolsEventBody.Mutation{name: devtools_decode_string(object, "name")!, lifecycle: lifecycle, rollback: devtools_decode_bool(object, "rollback")!}))
         }
-        migration: devtools_decode_string(object, "migration")!
-        if migration != "preserve" && migration != "migrate" && migration != "reset" && migration != "reject" {
-            return Err("devtools GameSwap migration is not recognized")
+        "Form" -> {
+            devtools_decode_require_exact(object, [String]{"name", "field", "state", "validation"})!
+            state: devtools_decode_form_state(devtools_decode_string(object, "state")!)!
+            return Ok(Val(JetDevtoolsEventBody.Form{name: devtools_decode_string(object, "name")!, field: devtools_decode_string(object, "field")!, state: state, validation: devtools_decode_string(object, "validation")!}))
         }
-        return Ok(
-            Val(JetDevtoolsEventBody.GameSwap{
-                sequence: devtools_decode_u64(object, "sequence")!,
-                path: devtools_decode_string(object, "path")!,
-                kind: swap_kind,
-                status: status,
-                old_schema_id: devtools_decode_optional_string(object, "old_schema_id")!,
-                new_schema_id: devtools_decode_optional_string(object, "new_schema_id")!,
-                migration: migration,
-                reason: devtools_decode_string(object, "reason")!,
-            }),
-        )
-    }
-    if kind == "Request" {
-        return Ok(Val(JetDevtoolsEventBody.Request{id: devtools_decode_string(object, "id")!, method: devtools_decode_string(object, "method")!, path: devtools_decode_string(object, "path")!, status: devtools_decode_u16(object, "status")!}))
-    }
-    if kind == "Response" {
-        return Ok(Val(JetDevtoolsEventBody.Response{id: devtools_decode_string(object, "id")!, status: devtools_decode_u16(object, "status")!, bytes: devtools_decode_u64(object, "bytes")!}))
+        "Table" -> {
+            devtools_decode_require_exact(object, [String]{"name", "viewport", "sort", "filter"})!
+            return Ok(Val(JetDevtoolsEventBody.Table{name: devtools_decode_string(object, "name")!, viewport: devtools_decode_u64(object, "viewport")!, sort: devtools_decode_string(object, "sort")!, filter: devtools_decode_string(object, "filter")!}))
+        }
+        "Store" -> return Ok(Val(JetDevtoolsEventBody.Store{name: devtools_decode_string(object, "name")!, transaction: devtools_decode_string(object, "transaction")!, diff: devtools_decode_string(object, "diff")!, cursor: devtools_decode_u64(object, "cursor")!}))
+        "Trace" -> {
+            trace_kind: devtools_decode_trace_kind(devtools_decode_string(object, "kind")!)!
+            return Ok(Val(JetDevtoolsEventBody.Trace{name: devtools_decode_string(object, "name")!, kind: trace_kind, request: devtools_decode_string(object, "request")!, duration_ms: devtools_decode_u64(object, "duration_ms")!, status: devtools_decode_string(object, "status")!}))
+        }
+        "Cost" -> return Ok(Val(JetDevtoolsEventBody.Cost{name: devtools_decode_string(object, "name")!, rule: devtools_decode_string(object, "rule")!, bytes: devtools_decode_u64(object, "bytes")!, allocations: devtools_decode_u64(object, "allocations")!}))
+        "Gate" -> return Ok(Val(JetDevtoolsEventBody.Gate{name: devtools_decode_string(object, "name")!, status: devtools_decode_string(object, "status")!, detail: devtools_decode_string(object, "detail")!}))
+        "Structure" -> return Ok(Val(JetDevtoolsEventBody.Structure{name: devtools_decode_string(object, "name")!, kind: devtools_decode_string(object, "kind")!, status: devtools_decode_string(object, "status")!}))
+        "Test" -> return Ok(Val(JetDevtoolsEventBody.Test{name: devtools_decode_string(object, "name")!, status: devtools_decode_string(object, "status")!, duration_ms: devtools_decode_u64(object, "duration_ms")!, diagnostics: devtools_decode_string(object, "diagnostics")!}))
+        "Job" -> return Ok(Val(JetDevtoolsEventBody.Job{name: devtools_decode_string(object, "name")!, status: devtools_decode_string(object, "status")!, duration_ms: devtools_decode_u64(object, "duration_ms")!, diagnostics: devtools_decode_string(object, "diagnostics")!}))
+        "Frame" -> return Ok(Val(JetDevtoolsEventBody.Frame{name: devtools_decode_string(object, "name")!, status: devtools_decode_string(object, "status")!, duration_ms: devtools_decode_u64(object, "duration_ms")!}))
+        "GameFrameSample" -> {
+            return Ok(
+                Val(JetDevtoolsEventBody.GameFrameSample{
+                    sequence: devtools_decode_u64(object, "sequence")!,
+                    frame_id: devtools_decode_u64(object, "frame_id")!,
+                    scene: devtools_decode_string(object, "scene")!,
+                    frame_index: devtools_decode_u64(object, "frame_index")!,
+                    build: devtools_decode_string(object, "build")!,
+                    revision: devtools_decode_string(object, "revision")!,
+                    trace_id: devtools_decode_string(object, "trace_id")!,
+                    start_ns: devtools_decode_u64(object, "start_ns")!,
+                    cpu_ns: devtools_decode_u64(object, "cpu_ns")!,
+                    gpu_ns: devtools_decode_optional_u64(object, "gpu_ns")!,
+                    responsible_function: devtools_decode_optional_function(object, "responsible_function")!,
+                }),
+            )
+        }
+        "GameDrawEvent" -> {
+            return Ok(
+                Val(JetDevtoolsEventBody.GameDrawEvent{
+                    sequence: devtools_decode_u64(object, "sequence")!,
+                    frame_id: devtools_decode_u64(object, "frame_id")!,
+                    scene: devtools_decode_string(object, "scene")!,
+                    frame_index: devtools_decode_u64(object, "frame_index")!,
+                    build: devtools_decode_string(object, "build")!,
+                    revision: devtools_decode_string(object, "revision")!,
+                    trace_id: devtools_decode_string(object, "trace_id")!,
+                    event_index: devtools_decode_u64(object, "event_index")!,
+                    event_id: devtools_decode_u64(object, "event_id")!,
+                    function: devtools_decode_function(object, "function")!,
+                    phase: devtools_decode_string(object, "phase")!,
+                    domain: devtools_decode_string(object, "domain")!,
+                    start_ns: devtools_decode_u64(object, "start_ns")!,
+                    duration_ns: devtools_decode_u64(object, "duration_ns")!,
+                    object_id: devtools_decode_optional_string(object, "object_id")!,
+                    resource_id: devtools_decode_optional_string(object, "resource_id")!,
+                }),
+            )
+        }
+        "GameLaunchProfile" -> return Ok(Val(JetDevtoolsEventBody.GameLaunchProfile{target: devtools_decode_string(object, "target")!, run_mode: devtools_decode_string(object, "run_mode")!, headless_compatible: devtools_decode_bool(object, "headless_compatible")!, phases: devtools_decode_launch_phases(object, "phases")!}))
+        "GameSwap" -> {
+            swap_kind: devtools_decode_string(object, "kind")!
+            if swap_kind != "asset" && swap_kind != "script" && swap_kind != "world" {
+                return Err("devtools GameSwap kind is not recognized")
+            }
+            status: devtools_decode_string(object, "status")!
+            if status != "applied" && status != "rejected" {
+                return Err("devtools GameSwap status is not recognized")
+            }
+            migration: devtools_decode_string(object, "migration")!
+            if migration != "preserve" && migration != "migrate" && migration != "reset" && migration != "reject" {
+                return Err("devtools GameSwap migration is not recognized")
+            }
+            return Ok(
+                Val(JetDevtoolsEventBody.GameSwap{
+                    sequence: devtools_decode_u64(object, "sequence")!,
+                    path: devtools_decode_string(object, "path")!,
+                    kind: swap_kind,
+                    status: status,
+                    old_schema_id: devtools_decode_optional_string(object, "old_schema_id")!,
+                    new_schema_id: devtools_decode_optional_string(object, "new_schema_id")!,
+                    migration: migration,
+                    reason: devtools_decode_string(object, "reason")!,
+                }),
+            )
+        }
+        "Request" -> return Ok(Val(JetDevtoolsEventBody.Request{id: devtools_decode_string(object, "id")!, method: devtools_decode_string(object, "method")!, path: devtools_decode_string(object, "path")!, status: devtools_decode_u16(object, "status")!}))
+        "Response" -> return Ok(Val(JetDevtoolsEventBody.Response{id: devtools_decode_string(object, "id")!, status: devtools_decode_u16(object, "status")!, bytes: devtools_decode_u64(object, "bytes")!}))
+        else -> {}
     }
     Ok(None)
 }
@@ -321,46 +303,49 @@ devtools_decode_command: fn(value: Dyn) -> JetDevtoolsCommand Err! {
     kind: devtools_decode_string(command, "kind")!
     payload_value: recording_lookup(command, "payload") ?? return Err("devtools envelope command payload must be an object")
     payload: recording_object_fields(payload_value) ?? return Err("devtools envelope command payload must be an object")
-    if kind == "DatabaseExplain" {
-        if !devtools_decode_exact(payload, [String]{"session_id", "request_id", "statement_identity", "timeout_ms", "max_rows"}) {
-            return Err("devtools envelope database command payload has unexpected fields")
+    if kind == {
+        "DatabaseExplain" -> {
+            if !devtools_decode_exact(payload, [String]{"session_id", "request_id", "statement_identity", "timeout_ms", "max_rows"}) {
+                return Err("devtools envelope database command payload has unexpected fields")
+            }
+            request: JetDevtoolsDatabaseExplainRequest.new(devtools_decode_string(payload, "session_id")!, devtools_decode_string(payload, "request_id")!, devtools_decode_string(payload, "statement_identity")!, devtools_decode_int(payload, "timeout_ms")!, devtools_decode_int(payload, "max_rows")!)!
+            return Ok(JetDevtoolsCommand.DatabaseExplain{request: request})
         }
-        request: JetDevtoolsDatabaseExplainRequest.new(devtools_decode_string(payload, "session_id")!, devtools_decode_string(payload, "request_id")!, devtools_decode_string(payload, "statement_identity")!, devtools_decode_int(payload, "timeout_ms")!, devtools_decode_int(payload, "max_rows")!)!
-        return Ok(JetDevtoolsCommand.DatabaseExplain{request: request})
-    }
-    if kind == "GameControl" {
-        if !devtools_decode_exact(payload, [String]{"session_id", "request_id", "kind", "source_id", "revision", "world_id", "actor_id", "component_id", "authored_instance_id", "source_span_start", "source_span_end", "field", "value", "category", "expression", "required_authority", "frame_id", "budget"}) {
-            return Err("devtools envelope game control payload has unexpected fields")
+        "GameControl" -> {
+            if !devtools_decode_exact(payload, [String]{"session_id", "request_id", "kind", "source_id", "revision", "world_id", "actor_id", "component_id", "authored_instance_id", "source_span_start", "source_span_end", "field", "value", "category", "expression", "required_authority", "frame_id", "budget"}) {
+                return Err("devtools envelope game control payload has unexpected fields")
+            }
+            request: JetDevtoolsGameControlRequest{
+                session_id: devtools_decode_string(payload, "session_id")!,
+                request_id: devtools_decode_string(payload, "request_id")!,
+                kind: JetDevtoolsGameControlKind.parse(devtools_decode_string(payload, "kind")!)!,
+                source_id: devtools_decode_optional_string(payload, "source_id")!,
+                revision: devtools_decode_optional_string(payload, "revision")!,
+                world_id: devtools_decode_optional_string(payload, "world_id")!,
+                actor_id: devtools_decode_optional_string(payload, "actor_id")!,
+                component_id: devtools_decode_optional_string(payload, "component_id")!,
+                authored_instance_id: devtools_decode_optional_string(payload, "authored_instance_id")!,
+                source_span_start: devtools_decode_optional_int(payload, "source_span_start")!,
+                source_span_end: devtools_decode_optional_int(payload, "source_span_end")!,
+                field: devtools_decode_optional_string(payload, "field")!,
+                value: devtools_decode_optional_string(payload, "value")!,
+                category: devtools_decode_optional_string(payload, "category")!,
+                expression: devtools_decode_optional_string(payload, "expression")!,
+                required_authority: devtools_decode_optional_string(payload, "required_authority")!,
+                frame_id: devtools_decode_optional_int(payload, "frame_id")!,
+                budget: devtools_decode_optional_int(payload, "budget")!,
+            }
+            request.validate()!
+            return Ok(JetDevtoolsCommand.GameControl{request: request})
         }
-        request: JetDevtoolsGameControlRequest{
-            session_id: devtools_decode_string(payload, "session_id")!,
-            request_id: devtools_decode_string(payload, "request_id")!,
-            kind: JetDevtoolsGameControlKind.parse(devtools_decode_string(payload, "kind")!)!,
-            source_id: devtools_decode_optional_string(payload, "source_id")!,
-            revision: devtools_decode_optional_string(payload, "revision")!,
-            world_id: devtools_decode_optional_string(payload, "world_id")!,
-            actor_id: devtools_decode_optional_string(payload, "actor_id")!,
-            component_id: devtools_decode_optional_string(payload, "component_id")!,
-            authored_instance_id: devtools_decode_optional_string(payload, "authored_instance_id")!,
-            source_span_start: devtools_decode_optional_int(payload, "source_span_start")!,
-            source_span_end: devtools_decode_optional_int(payload, "source_span_end")!,
-            field: devtools_decode_optional_string(payload, "field")!,
-            value: devtools_decode_optional_string(payload, "value")!,
-            category: devtools_decode_optional_string(payload, "category")!,
-            expression: devtools_decode_optional_string(payload, "expression")!,
-            required_authority: devtools_decode_optional_string(payload, "required_authority")!,
-            frame_id: devtools_decode_optional_int(payload, "frame_id")!,
-            budget: devtools_decode_optional_int(payload, "budget")!,
+        "ProjectRebuild" -> {
+            if !devtools_decode_exact(payload, [String]{"session_id", "request_id", "expected_revision"}) {
+                return Err("devtools envelope project rebuild payload has unexpected fields")
+            }
+            request: JetDevtoolsProjectRebuildRequest.new(devtools_decode_string(payload, "session_id")!, devtools_decode_string(payload, "request_id")!, devtools_decode_string(payload, "expected_revision")!)!
+            return Ok(JetDevtoolsCommand.ProjectRebuild{request: request})
         }
-        request.validate()!
-        return Ok(JetDevtoolsCommand.GameControl{request: request})
-    }
-    if kind == "ProjectRebuild" {
-        if !devtools_decode_exact(payload, [String]{"session_id", "request_id", "expected_revision"}) {
-            return Err("devtools envelope project rebuild payload has unexpected fields")
-        }
-        request: JetDevtoolsProjectRebuildRequest.new(devtools_decode_string(payload, "session_id")!, devtools_decode_string(payload, "request_id")!, devtools_decode_string(payload, "expected_revision")!)!
-        return Ok(JetDevtoolsCommand.ProjectRebuild{request: request})
+        else -> {}
     }
     Err("devtools envelope contains an unsupported command kind")
 }

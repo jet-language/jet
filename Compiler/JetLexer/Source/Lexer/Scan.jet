@@ -81,7 +81,7 @@ first_char_is_upper: fn(source: [U8], start: Int) -> Bool {
     value: byte_at(source, start)
     if value >= 0 && value < 128 { return value >= 65 && value <= 90 }
     scalar: scalar_at(source, start)
-    unicode.upper(scalar) == scalar && unicode.lower(scalar) != scalar
+    scalar.to_upper() == scalar && scalar.to_lower() != scalar
 }
 
 // An identifier at `start` (ending at `end`) that can name a case: an
@@ -290,8 +290,11 @@ scan_plain_string_end: fn(source: [U8], start: Int, raw_head: Bool) -> Int {
             i += 1
             skip
         }
-        if value == 10 { return -(i + 1) }
-        if value == 34 { return i + 1 }
+        if value == {
+            10 -> return -(i + 1)
+            34 -> return i + 1
+            else -> {}
+        }
         if (value == 123 || value == 125) && byte_at(source, i + 1) == value {
             i += 2
             skip
@@ -335,14 +338,20 @@ scan_plain_interpolation_end: fn(source: [U8], open: Int) -> Int {
         value: byte_at(source, j)
         if {
             template -> {
-                if value == 123 { depth += 1 }
-                if value == 125 { depth -= 1 }
+                if value == {
+                    123 -> depth += 1
+                    125 -> depth -= 1
+                    else -> {}
+                }
                 if depth == 0 { return j + 1 }
             }
             in_quote -> {
-                if value == 92 { j += 1 }
-                if value == 34 { in_quote = false }
-                if value == 10 { return j }
+                if value == {
+                    92 -> j += 1
+                    34 -> in_quote = false
+                    10 -> return j
+                    else -> {}
+                }
             }
             value == 34 -> in_quote = true
             value == 96 -> {
@@ -436,40 +445,43 @@ scan_triple_string_end: fn(source: [U8], start: Int, raw_head: Bool) -> Int {
             }
             skip
         }
-        if value == 34 {
-            triple: byte_at(source, i + 1) == 34 && byte_at(source, i + 2) == 34
-            nested: if triple { scan_triple_string_end(source, i, false) } else { scan_plain_string_end(source, i, false) }
-            if {
-                nested >= 0 -> { i = nested }
-                else -> { i = -nested - 1 }
+        if value == {
+            34 -> {
+                triple: byte_at(source, i + 1) == 34 && byte_at(source, i + 2) == 34
+                nested: if triple { scan_triple_string_end(source, i, false) } else { scan_plain_string_end(source, i, false) }
+                if {
+                    nested >= 0 -> { i = nested }
+                    else -> { i = -nested - 1 }
+                }
+                skip
             }
-            skip
-        }
-        if value == 39 {
-            nested: scan_char_end(source, i)
-            if {
-                nested >= 0 -> { i = nested }
-                else -> { i = source.len() }
+            39 -> {
+                nested: scan_char_end(source, i)
+                if {
+                    nested >= 0 -> { i = nested }
+                    else -> { i = source.len() }
+                }
+                skip
             }
-            skip
-        }
-        if value == 96 {
-            nested: scan_raw_fence_end(source, i)
-            if {
-                nested >= 0 -> { i = nested }
-                else -> { i = source.len() }
+            96 -> {
+                nested: scan_raw_fence_end(source, i)
+                if {
+                    nested >= 0 -> { i = nested }
+                    else -> { i = source.len() }
+                }
+                skip
             }
-            skip
-        }
-        if value == 123 {
-            depth += 1
-            i += 1
-            skip
-        }
-        if value == 125 {
-            depth -= 1
-            i += 1
-            skip
+            123 -> {
+                depth += 1
+                i += 1
+                skip
+            }
+            125 -> {
+                depth -= 1
+                i += 1
+                skip
+            }
+            else -> {}
         }
         i += utf8_width(source, i)
     }
@@ -556,15 +568,18 @@ scan_dsl_single_char_end: fn(source: [U8], start: Int, count: Int) -> Int {
     if next1 == 39 || next1 == 10 || next1 < 0 { return -1 }
     if next1 == 92 {
         esc: byte_at(source, start + 2)
-        if esc == 110 || esc == 114 || esc == 116 || esc == 48 || esc == 39 || esc == 34 || esc == 92 {
-            if byte_at(source, start + 3) == 39 { return start + 4 }
-            return -1
-        }
-        if esc == 120 {
-            if base_digit(byte_at(source, start + 3), 16) && base_digit(byte_at(source, start + 4), 16) && byte_at(source, start + 5) == 39 {
-                return start + 6
+        if esc == {
+            110 | 114 | 116 | 48 | 39 | 34 | 92 -> {
+                if byte_at(source, start + 3) == 39 { return start + 4 }
+                return -1
             }
-            return -1
+            120 -> {
+                if base_digit(byte_at(source, start + 3), 16) && base_digit(byte_at(source, start + 4), 16) && byte_at(source, start + 5) == 39 {
+                    return start + 6
+                }
+                return -1
+            }
+            else -> {}
         }
         if esc == 117 && byte_at(source, start + 3) == 123 {
             ^k: start + 4
@@ -598,35 +613,38 @@ scan_dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int {
     }
     if first >= count { return -1 }
     first_byte: byte_at(source, first)
-    if first_byte == 125 { return -1 }
-    // Stage 3 backtick fence (`Type{ `...` }`) lexes cleanly as TOKEN_RAW_STRING.
-    if first_byte == 96 {
-        fence_end: scan_raw_fence_end(source, first)
-        if fence_end > 0 {
-            ^after: fence_end
-            loop after < count {
-                wb: byte_at(source, after)
-                if wb == 32 || wb == 9 || wb == 10 || wb == 13 { after += 1 } else { break }
+    if first_byte == {
+        125 -> return -1
+        // Stage 3 backtick fence (`Type{ `...` }`) lexes cleanly as TOKEN_RAW_STRING.
+        96 -> {
+            fence_end: scan_raw_fence_end(source, first)
+            if fence_end > 0 {
+                ^after: fence_end
+                loop after < count {
+                    wb: byte_at(source, after)
+                    if wb == 32 || wb == 9 || wb == 10 || wb == 13 { after += 1 } else { break }
+                }
+                if byte_at(source, after) == 125 { return -1 }
             }
-            if byte_at(source, after) == 125 { return -1 }
         }
-    }
-    // A body that is one quoted string (`Type{"..."}` or `Type{"""..."""}`)
-    // is an ordinary value and stays a normal TOKEN_STRING.
-    if first_byte == 34 {
-        str_end: if byte_at(source, first + 1) == 34 && byte_at(source, first + 2) == 34 {
-            scan_triple_string_end(source, first, true)
-        } else {
-            scan_plain_string_end(source, first, true)
-        }
-        if str_end > 0 {
-            ^after: str_end
-            loop after < count {
-                wb: byte_at(source, after)
-                if wb == 32 || wb == 9 || wb == 10 || wb == 13 { after += 1 } else { break }
+        // A body that is one quoted string (`Type{"..."}` or `Type{"""..."""}`)
+        // is an ordinary value and stays a normal TOKEN_STRING.
+        34 -> {
+            str_end: if byte_at(source, first + 1) == 34 && byte_at(source, first + 2) == 34 {
+                scan_triple_string_end(source, first, true)
+            } else {
+                scan_plain_string_end(source, first, true)
             }
-            if byte_at(source, after) == 125 { return -1 }
+            if str_end > 0 {
+                ^after: str_end
+                loop after < count {
+                    wb: byte_at(source, after)
+                    if wb == 32 || wb == 9 || wb == 10 || wb == 13 { after += 1 } else { break }
+                }
+                if byte_at(source, after) == 125 { return -1 }
+            }
         }
+        else -> {}
     }
     ^j: open_brace + 1
     ^depth: 1
@@ -634,29 +652,32 @@ scan_dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int {
     ^seen_newline: false
     loop j < count {
         b: Int{source[j]}
-        if b == 10 {
-            seen_newline = true
-            j += 1
-            skip
-        }
-        if b == 123 {
-            depth += 1
-            j += 1
-            skip
-        }
-        if b == 125 {
-            depth -= 1
-            if depth == 0 {
-                return if hostile { j } else { -1 }
+        if b == {
+            10 -> {
+                seen_newline = true
+                j += 1
+                skip
             }
-            j += 1
-            skip
-        }
-        if b == 92 {
-            hostile = true
-            nb: byte_at(source, j + 1)
-            if nb == 125 || nb == 123 || nb == 92 { j += 2 } else { j += 1 }
-            skip
+            123 -> {
+                depth += 1
+                j += 1
+                skip
+            }
+            125 -> {
+                depth -= 1
+                if depth == 0 {
+                    return if hostile { j } else { -1 }
+                }
+                j += 1
+                skip
+            }
+            92 -> {
+                hostile = true
+                nb: byte_at(source, j + 1)
+                if nb == 125 || nb == 123 || nb == 92 { j += 2 } else { j += 1 }
+                skip
+            }
+            else -> {}
         }
         if b == 58 && byte_at(source, j + 1) == 47 && byte_at(source, j + 2) == 47 {
             hostile = true
@@ -693,188 +714,195 @@ scan_dsl_body_if_hostile: fn(source: [U8], open_brace: Int, count: Int) -> Int {
             j += 1
             skip
         }
-        if b == 34 {
-            if byte_at(source, j + 1) == 34 && byte_at(source, j + 2) == 34 {
-                te: scan_triple_string_end(source, j, false)
-                if te > 0 {
-                    j = te
+        if b == {
+            34 -> {
+                if byte_at(source, j + 1) == 34 && byte_at(source, j + 2) == 34 {
+                    te: scan_triple_string_end(source, j, false)
+                    if te > 0 {
+                        j = te
+                    } else {
+                        hostile = true
+                        j += 1
+                    }
+                    skip
+                }
+                ^k: j + 1
+                ^s_depth: 0
+                ^s_hostile: false
+                ^closed: false
+                loop k < count {
+                    c: Int{source[k]}
+                    if c == {
+                        10 -> break
+                        92 -> {
+                            c2: byte_at(source, k + 1)
+                            if !(c2 == 110 || c2 == 114 || c2 == 116 || c2 == 48 || c2 == 34 || c2 == 92 || c2 == 39 || c2 == 117 || c2 == 120 || c2 == 36 || c2 == 123 || c2 == 125) {
+                                s_hostile = true
+                            }
+                            k = if k + 2 <= count { k + 2 } else { count }
+                            skip
+                        }
+                        34 -> {
+                            if s_depth > 0 {
+                                // Inner string literal inside a `{...}` interpolation (e.g. `"{x ?? ""}"`).
+                                k += 1
+                                loop k < count && byte_at(source, k) != 10 {
+                                    if byte_at(source, k) == 92 && k + 1 < count {
+                                        k += 2
+                                        skip
+                                    }
+                                    if byte_at(source, k) == 34 {
+                                        k += 1
+                                        break
+                                    }
+                                    k += 1
+                                }
+                                skip
+                            }
+                            closed = true
+                            k += 1
+                            break
+                        }
+                        // `{{` and `}}` escape a brace only in the literal text; inside a
+                        // `{…}` interpolation every brace nests (`"{Int{byte}}"`).
+                        123 -> {
+                            if s_depth == 0 && byte_at(source, k + 1) == 123 {
+                                k += 2
+                                skip
+                            }
+                            s_depth += 1
+                            k += 1
+                            skip
+                        }
+                        125 -> {
+                            if s_depth == 0 && byte_at(source, k + 1) == 125 {
+                                k += 2
+                                skip
+                            }
+                            if s_depth == 0 { s_hostile = true } else { s_depth -= 1 }
+                            k += 1
+                            skip
+                        }
+                        else -> {}
+                    }
+                    k += 1
+                }
+                if closed {
+                    if s_depth != 0 || s_hostile { hostile = true }
+                    j = k
                 } else {
                     hostile = true
                     j += 1
                 }
                 skip
             }
-            ^k: j + 1
-            ^s_depth: 0
-            ^s_hostile: false
-            ^closed: false
-            loop k < count {
-                c: Int{source[k]}
-                if c == 10 { break }
-                if c == 92 {
-                    c2: byte_at(source, k + 1)
-                    if !(c2 == 110 || c2 == 114 || c2 == 116 || c2 == 48 || c2 == 34 || c2 == 92 || c2 == 39 || c2 == 117 || c2 == 120 || c2 == 36 || c2 == 123 || c2 == 125) {
-                        s_hostile = true
-                    }
-                    k = if k + 2 <= count { k + 2 } else { count }
+            39 -> {
+                ce: scan_dsl_single_char_end(source, j, count)
+                if ce > 0 {
+                    j = ce
                     skip
                 }
-                if c == 34 {
-                    if s_depth > 0 {
-                        // Inner string literal inside a `{...}` interpolation (e.g. `"{x ?? ""}"`).
-                        k += 1
-                        loop k < count && byte_at(source, k) != 10 {
-                            if byte_at(source, k) == 92 && k + 1 < count {
-                                k += 2
-                                skip
-                            }
-                            if byte_at(source, k) == 34 {
-                                k += 1
-                                break
-                            }
-                            k += 1
-                        }
-                        skip
-                    }
-                    closed = true
-                    k += 1
-                    break
-                }
-                // `{{` and `}}` escape a brace only in the literal text; inside a
-                // `{…}` interpolation every brace nests (`"{Int{byte}}"`).
-                if c == 123 {
-                    if s_depth == 0 && byte_at(source, k + 1) == 123 {
-                        k += 2
-                        skip
-                    }
-                    s_depth += 1
-                    k += 1
-                    skip
-                }
-                if c == 125 {
-                    if s_depth == 0 && byte_at(source, k + 1) == 125 {
-                        k += 2
-                        skip
-                    }
-                    if s_depth == 0 { s_hostile = true } else { s_depth -= 1 }
-                    k += 1
-                    skip
-                }
-                k += 1
-            }
-            if closed {
-                if s_depth != 0 || s_hostile { hostile = true }
-                j = k
-            } else {
                 hostile = true
-                j += 1
-            }
-            skip
-        }
-        if b == 39 {
-            ce: scan_dsl_single_char_end(source, j, count)
-            if ce > 0 {
-                j = ce
-                skip
-            }
-            hostile = true
-            if byte_at(source, j + 1) == 39 {
-                j += 2
-                skip
-            }
-            ^q: j + 1
-            ^q_close: -1
-            loop q < count && byte_at(source, q) != 10 {
-                qb: Int{source[q]}
-                if qb == 92 && q + 1 < count {
-                    q += 2
+                if byte_at(source, j + 1) == 39 {
+                    j += 2
                     skip
                 }
-                if qb == 39 {
-                    if byte_at(source, q + 1) == 39 {
+                ^q: j + 1
+                ^q_close: -1
+                loop q < count && byte_at(source, q) != 10 {
+                    qb: Int{source[q]}
+                    if qb == 92 && q + 1 < count {
                         q += 2
                         skip
                     }
-                    q_close = q
-                    break
-                }
-                q += 1
-            }
-            if q_close > 0 { j = q_close + 1 } else { j += 1 }
-            skip
-        }
-        if b == 91 {
-            first_in: byte_at(source, j + 1)
-            // `[]` is an empty list, never a class whose first member is `]`:
-            // `Node{kids: []}` must stay a record body (a regex needs a fence).
-            if first_in != 34 && first_in != 39 && first_in != 91 && first_in != 93 {
-                ^k: j + 1
-                ^b_depth: 0
-                ^br_depth: 1
-                ^saw_rbrace: false
-                ^saw_raw_esc: false
-                ^dquote_cnt: 0
-                ^squote_cnt: 0
-                ^close_bracket: -1
-                if first_in == 94 { k += 1 }
-                if byte_at(source, k) == 93 { k += 1 }
-                loop k < count && byte_at(source, k) != 10 {
-                    kb: Int{source[k]}
-                    if kb == 92 && k + 1 < count {
-                        saw_raw_esc = true
-                        k += 2
-                        skip
-                    }
-                    if kb == 34 { dquote_cnt += 1 }
-                    if kb == 39 { squote_cnt += 1 }
-                    if kb == 123 { b_depth += 1 }
-                    if kb == 125 {
-                        if b_depth == 0 { saw_rbrace = true } else { b_depth -= 1 }
-                    }
-                    if kb == 91 { br_depth += 1 }
-                    if kb == 93 && k > j + 1 {
-                        br_depth -= 1
-                        if br_depth == 0 {
-                            close_bracket = k
-                            break
+                    if qb == 39 {
+                        if byte_at(source, q + 1) == 39 {
+                            q += 2
+                            skip
                         }
+                        q_close = q
+                        break
                     }
-                    k += 1
+                    q += 1
                 }
-                is_char_class: close_bracket > 0 && (saw_rbrace || b_depth > 0 || saw_raw_esc || (dquote_cnt % 2 == 1) || (squote_cnt % 2 == 1))
-                if is_char_class {
-                    ^ok_skip: true
-                    if saw_rbrace {
-                        ^after_b: close_bracket + 1
-                        ^has_later_rbrace: false
-                        loop after_b < count && byte_at(source, after_b) != 10 {
-                            if byte_at(source, after_b) == 125 {
-                                has_later_rbrace = true
+                if q_close > 0 { j = q_close + 1 } else { j += 1 }
+                skip
+            }
+            91 -> {
+                first_in: byte_at(source, j + 1)
+                // `[]` is an empty list, never a class whose first member is `]`:
+                // `Node{kids: []}` must stay a record body (a regex needs a fence).
+                if first_in != 34 && first_in != 39 && first_in != 91 && first_in != 93 {
+                    ^k: j + 1
+                    ^b_depth: 0
+                    ^br_depth: 1
+                    ^saw_rbrace: false
+                    ^saw_raw_esc: false
+                    ^dquote_cnt: 0
+                    ^squote_cnt: 0
+                    ^close_bracket: -1
+                    if first_in == 94 { k += 1 }
+                    if byte_at(source, k) == 93 { k += 1 }
+                    loop k < count && byte_at(source, k) != 10 {
+                        kb: Int{source[k]}
+                        if kb == 92 && k + 1 < count {
+                            saw_raw_esc = true
+                            k += 2
+                            skip
+                        }
+                        if kb == {
+                            34 -> dquote_cnt += 1
+                            39 -> squote_cnt += 1
+                            123 -> b_depth += 1
+                            125 -> if b_depth == 0 { saw_rbrace = true } else { b_depth -= 1 }
+                            91 -> br_depth += 1
+                            else -> {}
+                        }
+                        if kb == 93 && k > j + 1 {
+                            br_depth -= 1
+                            if br_depth == 0 {
+                                close_bracket = k
                                 break
                             }
-                            after_b += 1
                         }
-                        if !has_later_rbrace && depth == 1 { ok_skip = false }
+                        k += 1
                     }
-                    if ok_skip {
-                        hostile = true
-                        j = close_bracket + 1
-                        skip
+                    is_char_class: close_bracket > 0 && (saw_rbrace || b_depth > 0 || saw_raw_esc || (dquote_cnt % 2 == 1) || (squote_cnt % 2 == 1))
+                    if is_char_class {
+                        ^ok_skip: true
+                        if saw_rbrace {
+                            ^after_b: close_bracket + 1
+                            ^has_later_rbrace: false
+                            loop after_b < count && byte_at(source, after_b) != 10 {
+                                if byte_at(source, after_b) == 125 {
+                                    has_later_rbrace = true
+                                    break
+                                }
+                                after_b += 1
+                            }
+                            if !has_later_rbrace && depth == 1 { ok_skip = false }
+                        }
+                        if ok_skip {
+                            hostile = true
+                            j = close_bracket + 1
+                            skip
+                        }
                     }
                 }
-            }
-            j += 1
-            skip
-        }
-        if b == 96 {
-            fe: scan_raw_fence_end(source, j)
-            if fe > 0 {
-                j = fe
-            } else {
-                hostile = true
                 j += 1
+                skip
             }
-            skip
+            96 -> {
+                fe: scan_raw_fence_end(source, j)
+                if fe > 0 {
+                    j = fe
+                } else {
+                    hostile = true
+                    j += 1
+                }
+                skip
+            }
+            else -> {}
         }
         j += 1
     }
@@ -1049,12 +1077,12 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
             }
             58 -> {
                 next1: byte_at(source, i + 1)
-                if {
-                    next1 == 62 -> {
+                if next1 == {
+                    62 -> {
                         last_code = push_code(^facts, TOKEN_FENCE_CLOSE, start, start + 2, false)
                         i += 2
                     }
-                    next1 == 58 -> {
+                    58 -> {
                         last_code = push_code(^facts, TOKEN_COLON_COLON, start, start + 2, false)
                         i += 2
                     }
@@ -1069,12 +1097,12 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
                 if {
                     next1 == 46 -> {
                         next2: byte_at(source, i + 2)
-                        if {
-                            next2 == 46 -> {
+                        if next2 == {
+                            46 -> {
                                 last_code = push_code(^facts, TOKEN_DOT_DOT_DOT, start, start + 3, false)
                                 i += 3
                             }
-                            next2 == 60 -> {
+                            60 -> {
                                 last_code = push_code(^facts, TOKEN_DOT_DOT_LT, start, start + 3, false)
                                 i += 3
                             }
@@ -1179,16 +1207,16 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
             }
             45 -> {
                 next1: byte_at(source, i + 1)
-                if {
-                    next1 == 62 -> {
+                if next1 == {
+                    62 -> {
                         last_code = push_code(^facts, TOKEN_UNIFIED_ARROW, start, start + 2, false)
                         i += 2
                     }
-                    next1 == 45 -> {
+                    45 -> {
                         last_code = push_code(^facts, TOKEN_MINUS_MINUS, start, start + 2, false)
                         i += 2
                     }
-                    next1 == 61 -> {
+                    61 -> {
                         last_code = push_code(^facts, TOKEN_MINUS_EQ, start, start + 2, false)
                         i += 2
                     }
@@ -1200,12 +1228,12 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
             }
             43 -> {
                 next1: byte_at(source, i + 1)
-                if {
-                    next1 == 43 -> {
+                if next1 == {
+                    43 -> {
                         last_code = push_code(^facts, TOKEN_PLUS_PLUS, start, start + 2, false)
                         i += 2
                     }
-                    next1 == 61 -> {
+                    61 -> {
                         last_code = push_code(^facts, TOKEN_PLUS_EQ, start, start + 2, false)
                         i += 2
                     }
@@ -1229,12 +1257,12 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
             }
             63 -> {
                 next1: byte_at(source, i + 1)
-                if {
-                    next1 == 63 -> {
+                if next1 == {
+                    63 -> {
                         last_code = push_code(^facts, TOKEN_QUESTION_QUESTION, start, start + 2, false)
                         i += 2
                     }
-                    next1 == 46 -> {
+                    46 -> {
                         last_code = push_code(^facts, TOKEN_QUESTION_DOT, start, start + 2, false)
                         i += 2
                     }
@@ -1271,16 +1299,16 @@ raw_token_facts_range_with_overrides: fn(source: [U8], config_surface: Bool, fro
             }
             124 -> {
                 next1: byte_at(source, i + 1)
-                if {
-                    next1 == 124 -> {
+                if next1 == {
+                    124 -> {
                         last_code = push_code(^facts, TOKEN_OR_OR, start, start + 2, false)
                         i += 2
                     }
-                    next1 == 62 -> {
+                    62 -> {
                         last_code = push_code(^facts, TOKEN_PIPE_GT, start, start + 2, false)
                         i += 2
                     }
-                    next1 == 61 -> {
+                    61 -> {
                         last_code = push_code(^facts, TOKEN_PIPE_EQ, start, start + 2, false)
                         i += 2
                     }

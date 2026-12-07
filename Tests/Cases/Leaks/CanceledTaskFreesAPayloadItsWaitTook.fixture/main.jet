@@ -1,0 +1,43 @@
+// A task that takes a text, by receive on even rounds and by select on odd
+// ones, just as it is canceled, 300 times: the parent sends the text and
+// cancels at once, so the cancel can land after the wait took the text and
+// before the task binds it. However each round goes, the text is freed: by
+// the task, by the unwind, or with the channel that still holds it.
+use core.perf
+use time: core.time
+
+receiver_child: fn(ready: Receiver<String>) -> Int {
+    got: ready.receive() !! "closed"
+    got.len()
+}
+
+selector_child: fn(ready: Receiver<String>, idle: Receiver<String>) -> Int {
+    if {
+        job, ready -> { return job.len() }
+        other, idle -> { return other.len() }
+    }
+    0
+}
+
+race: fn(round: Int) -> Int {
+    { sender: tx, receiver: rx }: channel<String>(capacity: 1)
+    { sender: other_tx, receiver: other_rx }: channel<String>(capacity: 1)
+    parked: if round % 2 == 0 { task receiver_child(rx) } else { task selector_child(rx, other_rx) }
+    time.sleep(1ms)
+    tx.send("round {round} sends a text too long to sit inline") !! panic("send")
+    parked.cancel()
+    result: if parked.join() == {
+        .Ok(_) -> 1
+        .Err(_) -> 1
+    }
+    tx.close()
+    other_tx.close()
+    result
+}
+
+run: fn() {
+    ^rounds: 0
+    loop round in 0..<300 { rounds += race(round) }
+    perf.heap_mark("done")
+    print("rounds {rounds}")
+}

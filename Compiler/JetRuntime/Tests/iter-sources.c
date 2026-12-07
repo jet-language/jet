@@ -14,7 +14,7 @@ static int drops;
 extern Word jet_rt_native_iter_file_lines(Word, Word, Word);
 extern Word jet_rt_native_iter_stdin_lines(Word, Word, Word);
 extern Word jet_rt_native_iter_process_lines(Word, Word, Word);
-extern Word jet_rt_native_iter_encoding_reader(Word, Word, Word);
+extern Word jet_rt_native_iter_iterator_source(Word, Word, Word);
 extern Word jet_rt_native_iter_next(Word);
 extern void jet_rt_native_iter_drop(Word);
 extern Word jet_rt_string_from_static(Word, Word);
@@ -68,7 +68,7 @@ int main(void) {
     Meta meta = {8, (Word)text_clone, (Word)text_drop, 0, 0, 0, 5, 0, 0};
     Word (*providers[])(Word, Word, Word) = {
         jet_rt_native_iter_file_lines, jet_rt_native_iter_stdin_lines,
-        jet_rt_native_iter_process_lines, jet_rt_native_iter_encoding_reader
+        jet_rt_native_iter_process_lines, jet_rt_native_iter_iterator_source
     };
     for (size_t family = 0; family < 4; ++family) {
         Source source = {0};

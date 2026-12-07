@@ -66,12 +66,15 @@ link_debug_bytes: fn(c: ^LinkContext, debug_value: LinkDebug, pieces: ^LinkPiece
     ^ranges: -1
     ^addr: -1
     loop (group, name) in debug_value.names {
-        if name == ".debug_info" { info = group }
-        if name == ".debug_abbrev" { abbrev = group }
-        if name == ".debug_line" { line = group }
-        if name == ".debug_loclists" { lists = group }
-        if name == ".debug_rnglists" { ranges = group }
-        if name == ".debug_addr" { addr = group }
+        if name == {
+            ".debug_info" -> info = group
+            ".debug_abbrev" -> abbrev = group
+            ".debug_line" -> line = group
+            ".debug_loclists" -> lists = group
+            ".debug_rnglists" -> ranges = group
+            ".debug_addr" -> addr = group
+            else -> {}
+        }
         if name == ".debug_jetline" && !link_jetline_link(^groups[group], text_start, text_end) {
             c.errors.push("malformed .debug_jetline: a block's records, strings or rows run past it")
         }
@@ -196,27 +199,28 @@ link_debug_cstr_end: fn(bytes: [U8], at: Int) -> Int {
 // read (one Image/Dwarf.jet doesn't write).
 link_debug_form_end: fn(bytes: [U8], at: Int, form: Int) -> Int {
     // DW_FORM_flag_present.
-    if form == 0x19 { return at }
-    // DW_FORM_data1, DW_FORM_flag.
-    if form == 0x0b || form == 0x0c { return at + 1 }
-    // DW_FORM_data2.
-    if form == 0x05 { return at + 2 }
-    // DW_FORM_data4, DW_FORM_ref4, DW_FORM_sec_offset.
-    if form == 0x06 || form == 0x13 || form == 0x17 { return at + 4 }
-    // DW_FORM_addr (8-byte addresses), DW_FORM_data8.
-    if form == 0x01 || form == 0x07 { return at + 8 }
-    // DW_FORM_string.
-    if form == 0x08 { return link_debug_cstr_end(bytes, at) }
-    // DW_FORM_sdata, DW_FORM_udata, DW_FORM_addrx, DW_FORM_loclistx,
-    // DW_FORM_rnglistx.
-    if form == 0x0d || form == 0x0f || form == 0x1b || form == 0x22 || form == 0x23 {
-        return link_debug_leb_end(bytes, at)
-    }
-    // DW_FORM_exprloc.
-    if form == 0x18 {
-        ^end: at
-        length: link_debug_uleb(bytes, ^end)
-        return if length < 0 { -1 } else { end + length }
+    if form == {
+        0x19 -> return at
+        // DW_FORM_data1, DW_FORM_flag.
+        0x0b | 0x0c -> return at + 1
+        // DW_FORM_data2.
+        0x05 -> return at + 2
+        // DW_FORM_data4, DW_FORM_ref4, DW_FORM_sec_offset.
+        0x06 | 0x13 | 0x17 -> return at + 4
+        // DW_FORM_addr (8-byte addresses), DW_FORM_data8.
+        0x01 | 0x07 -> return at + 8
+        // DW_FORM_string.
+        0x08 -> return link_debug_cstr_end(bytes, at)
+        // DW_FORM_sdata, DW_FORM_udata, DW_FORM_addrx, DW_FORM_loclistx,
+        // DW_FORM_rnglistx.
+        0x0d | 0x0f | 0x1b | 0x22 | 0x23 -> return link_debug_leb_end(bytes, at)
+        // DW_FORM_exprloc.
+        0x18 -> {
+            ^end: at
+            length: link_debug_uleb(bytes, ^end)
+            return if length < 0 { -1 } else { end + length }
+        }
+        else -> {}
     }
     -1
 }
@@ -571,16 +575,19 @@ link_list_end: fn(lists: [U8], from: Int, end: Int) -> Int {
         kind: Int{lists[at]}
         at += 1
         // DW_LLE_end_of_list.
-        if kind == 0 { return at }
-        // DW_LLE_base_addressx: one uleb.
-        if kind == 1 {
-            at = link_debug_leb_end(lists, at)
-            skip
-        }
-        // DW_LLE_base_address: an address.
-        if kind == 6 {
-            at += 8
-            skip
+        if kind == {
+            0 -> return at
+            // DW_LLE_base_addressx: one uleb.
+            1 -> {
+                at = link_debug_leb_end(lists, at)
+                skip
+            }
+            // DW_LLE_base_address: an address.
+            6 -> {
+                at += 8
+                skip
+            }
+            else -> {}
         }
         // The bounds: startx_endx, startx_length, offset_pair two ulebs,
         // start_end two addresses, start_length an address and a uleb,

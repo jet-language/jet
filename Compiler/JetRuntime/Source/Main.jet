@@ -91,8 +91,11 @@ main_process_end: fn() {
 
 // The program entry returning, before its drops (JetIR ir_emit_return). A
 // task still in flight keeps the heap reclaimed: it may run long after.
+// Under the checked heap's leak witness (Alloc.jet alloc_check_witness_on)
+// the entry's drops free as every other drop does, so the witness finds what
+// a drop left at exit and the checked heap stops a second drop there too.
 #Export(c) jet_rt_process_entry_return: fn() {
-    if (main_root_control != I64{0} && scheduler_idle()) { main_process_end() }
+    if (main_root_control != I64{0} && scheduler_idle() && !alloc_check_witness_on()) { main_process_end() }
 }
 
 main_exit_claim: fn(code: I64) {
@@ -111,7 +114,7 @@ main_exit_claim: fn(code: I64) {
     // A concurrent loser must not race exit_group or emit a second report.
     // pause parks independently of the normal-return claim's later reset;
     // retry every signal interruption without allocating another wait slot.
-    loop { ^_: trap_syscall(I64{34}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}) }
+    loop { ^_: host_sys_pause() }
 }
 
 // The process exit's three optional steps, zero until a program needs them:

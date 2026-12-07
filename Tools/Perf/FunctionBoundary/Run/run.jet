@@ -1,4 +1,4 @@
-// The Jet twin of Tools/Perf/FunctionBoundary/Run.sh: builds each
+// The function-boundary cell runner: builds each
 // function-boundary cell's Jet (O1 = `jet build`, O2 = `jet build --release`),
 // C and Rust programs, checks every output against the cell's expected.out,
 // then times each binary pinned to one CPU and prints median and spread with
@@ -97,7 +97,7 @@ run: fn() -> Never Err! {
         ^medians: [String:String]{}
         loop program in ["c", "rust"].concat(plan.levels) {
             exe: if program.starts_with("O") { "{plan.out}/bin/{cell}.jet-{program}" } else { "{plan.out}/bin/{cell}.{program}" }
-            shown: regex.replace_first(Regex{O}, program, "jet-O")
+            shown: regex.replace(Regex{O}, program, "jet-O", limit: 1)
             if !files.can_execute(exe) {
                 print("{cell}\t{pair}\t{shown}\tunavailable\t-\t-\t-\t-")
                 skip
@@ -184,15 +184,16 @@ build: fn(plan: Plan, cell: String) Err! {
 // The median, fastest and slowest of the plan's runs of `exe` pinned to its
 // CPU, or None when the binary's output is not the cell's expected.out.
 measure: fn(plan: Plan, exe: String, n: String, expected: String) -> Timing? Err! {
-    pinned: [String]{"taskset", "-c", plan.cpu.copy(), exe, n}
-    got: process.cmd(pinned).run() !! return Ok(None)
+    cpu: Int.parse(plan.cpu) !! return Ok(None)
+    argv: [String]{exe, n}
+    got: process.cmd(argv).cpu_affinity([Int]{cpu}).run() !! return Ok(None)
     if regex.replace(Regex{\n+$}, got.output, "") != regex.replace(Regex{\n+$}, files.read(expected) !! "", "") {
         return Ok(None)
     }
     ^samples: [Float]{}
     loop _ in 0..<plan.runs {
         start: time.instant()
-        process.cmd(pinned).run().drop("the timed runs only count time")
+        process.cmd(argv).cpu_affinity([Int]{cpu}).run().drop("the timed runs only count time")
         samples.push(Float.from_int(start.elapsed().ns) / 1000000.0)
     }
     if samples.len() == 0 { return Ok(Val(Timing{median: "0.0", low: "0.0", high: "0.0"})) }

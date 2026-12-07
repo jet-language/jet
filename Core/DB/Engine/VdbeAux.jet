@@ -232,7 +232,7 @@ sql_error: fn(db: ^conn.Conn, code: Int) {
 }
 
 // sqlite3ErrorWithMsg: set the connection's error code and message.
-error_with_msg: fn(db: ^conn.Conn, code: Int, msg: [U8]) {
+set_error_message: fn(db: ^conn.Conn, code: Int, msg: [U8]) {
     db.err_code = code
     system_error(^db, code)
     db.err_msg = Val(msg)
@@ -1052,7 +1052,7 @@ frame_restore: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe) -[DB]> Int {
         v.aux = kept
     }
     if v.frames.pop() == .Val(f) {
-        v.ops = f.ops
+        v.ops = f.ops.copy()
         v.program = f.program
         v.mem_base = f.mem_base
         v.n_mem = f.n_mem
@@ -1172,7 +1172,7 @@ idx_key_compare: fn(db: ^conn.Conn, bt: Int, btc: Int, key: ^record.UnpackedReco
     ^at: 0
     rc: cursor_payload(^db, bt, btc, n, ^buf, ^at)
     if rc != base.OK { return rc }
-    res = record.record_compare_with_skip(n, buf, at, ^key, false)
+    res = record.record_compare(n, buf, at, ^key)
     base.OK
 }
 
@@ -1520,8 +1520,11 @@ finalize: fn<H: Host>(h: ^H, db: ^conn.Conn, v: ^^conn.Vdbe) -[DB]> Int {
     v.pc = 0
     ^rows: 0
     loop list(db, v) == base.ROW {
-        if rows == 2 { assert_eq(String.from_bytes(v.mem[6].z) !! panic("core.db.engine.vdbeaux test: {err:Debug}"), "hi") }
-        if rows == 3 { assert_eq(String.from_bytes(v.mem[2].z) !! panic("core.db.engine.vdbeaux test: {err:Debug}"), "Halt") }
+        if rows == {
+            2 -> assert_eq(String.from_bytes(v.mem[6].z) !! panic("core.db.engine.vdbeaux test: {err:Debug}"), "hi")
+            3 -> assert_eq(String.from_bytes(v.mem[2].z) !! panic("core.db.engine.vdbeaux test: {err:Debug}"), "Halt")
+            else -> {}
+        }
         rows += 1
     }
     assert_eq(rows, 4)

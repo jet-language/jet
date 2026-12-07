@@ -225,19 +225,22 @@ closed_list_interpolation_end: fn(bytes: [U8], open: Int) -> Int {
     ^depth: 1
     loop cursor < bytes.len() {
         value: closed_list_at(bytes, cursor)
-        if value == 34 {
-            cursor = closed_list_string_end(bytes, cursor)
-            skip
-        }
-        if value == 96 {
-            cursor = closed_list_raw_end(bytes, cursor)
-            skip
-        }
-        if value == 10 { return cursor }
-        if value == 123 { depth += 1 }
-        if value == 125 {
-            depth -= 1
-            if depth == 0 { return cursor + 1 }
+        if value == {
+            34 -> {
+                cursor = closed_list_string_end(bytes, cursor)
+                skip
+            }
+            96 -> {
+                cursor = closed_list_raw_end(bytes, cursor)
+                skip
+            }
+            10 -> return cursor
+            123 -> depth += 1
+            125 -> {
+                depth -= 1
+                if depth == 0 { return cursor + 1 }
+            }
+            else -> {}
         }
         cursor += 1
     }
@@ -267,12 +270,15 @@ closed_list_string_end: fn(bytes: [U8], start: Int) -> Int {
             cursor += 2
             skip
         }
-        if value == 123 {
-            cursor = closed_list_interpolation_end(bytes, cursor)
-            skip
+        if value == {
+            123 -> {
+                cursor = closed_list_interpolation_end(bytes, cursor)
+                skip
+            }
+            34 -> return cursor + 1
+            10 -> return cursor
+            else -> {}
         }
-        if value == 34 { return cursor + 1 }
-        if value == 10 { return cursor }
         cursor += 1
     }
     bytes.len()
@@ -284,12 +290,15 @@ closed_list_char_end: fn(bytes: [U8], start: Int) -> Int {
     ^cursor: start + 1
     loop cursor < bytes.len() && cursor <= start + 12 {
         value: closed_list_at(bytes, cursor)
-        if value == 10 { break }
-        if value == 92 {
-            cursor += 2
-            skip
+        if value == {
+            10 -> break
+            92 -> {
+                cursor += 2
+                skip
+            }
+            39 -> return cursor + 1
+            else -> {}
         }
-        if value == 39 { return cursor + 1 }
         cursor += 1
     }
     start + 1
@@ -324,14 +333,11 @@ closed_list_token: fn(bytes: [U8], from: Int) -> ClosedListToken {
             }
             skip
         }
-        if value == 34 {
-            return ClosedListToken{kind: CLOSED_LIST_TOKEN_STRING, start: cursor, end: closed_list_string_end(bytes, cursor)}
-        }
-        if value == 96 {
-            return ClosedListToken{kind: CLOSED_LIST_TOKEN_STRING, start: cursor, end: closed_list_raw_end(bytes, cursor)}
-        }
-        if value == 39 {
-            return ClosedListToken{kind: CLOSED_LIST_TOKEN_CHAR, start: cursor, end: closed_list_char_end(bytes, cursor)}
+        if value == {
+            34 -> return ClosedListToken{kind: CLOSED_LIST_TOKEN_STRING, start: cursor, end: closed_list_string_end(bytes, cursor)}
+            96 -> return ClosedListToken{kind: CLOSED_LIST_TOKEN_STRING, start: cursor, end: closed_list_raw_end(bytes, cursor)}
+            39 -> return ClosedListToken{kind: CLOSED_LIST_TOKEN_CHAR, start: cursor, end: closed_list_char_end(bytes, cursor)}
+            else -> {}
         }
         if closed_list_word_byte(value) {
             ^end: cursor + 1
@@ -411,25 +417,31 @@ closed_list_enum_members: fn(text: String, bytes: [U8], from: Int, out: ^[String
         cursor = token.end
         if token.kind == CLOSED_LIST_TOKEN_COMMENT { skip }
         value: if token.kind == CLOSED_LIST_TOKEN_PUNCT { closed_list_at(bytes, token.start) } else { 0 }
-        if value == 123 || value == 40 || value == 91 {
-            if depth == 1 {
-                resume = state != CLOSED_LIST_AFTER_ITEM && state != CLOSED_LIST_IN_DISCRIMINANT
-                payload_start = if state == CLOSED_LIST_AFTER_VARIANT { token.start } else { -1 }
-            }
-            depth += 1
-            skip
-        }
-        if value == 125 || value == 41 || value == 93 {
-            depth -= 1
-            if depth == 0 { return cursor }
-            if depth == 1 {
-                if payload_start >= 0 {
-                    payloads[variant.copy()] = policy_slice_bytes(text, payload_start, cursor)
+        if value == {
+            123 | 40 | 91 -> {
+                if depth == 1 {
+                    resume = state != CLOSED_LIST_AFTER_ITEM && state != CLOSED_LIST_IN_DISCRIMINANT
+                    payload_start = if state == CLOSED_LIST_AFTER_VARIANT { token.start } else { -1 }
                 }
-                payload_start = -1
-                state = if resume { CLOSED_LIST_AFTER_VARIANT } else { CLOSED_LIST_AFTER_ITEM }
+                depth += 1
+                skip
             }
-            skip
+            125 | 41 | 93 -> {
+                depth -= 1
+                if depth == {
+                    0 -> return cursor
+                    1 -> {
+                        if payload_start >= 0 {
+                            payloads[variant.copy()] = policy_slice_bytes(text, payload_start, cursor)
+                        }
+                        payload_start = -1
+                        state = if resume { CLOSED_LIST_AFTER_VARIANT } else { CLOSED_LIST_AFTER_ITEM }
+                    }
+                    else -> {}
+                }
+                skip
+            }
+            else -> {}
         }
         if depth > 1 { skip }
         if token.kind == CLOSED_LIST_TOKEN_WORD {
@@ -450,13 +462,16 @@ closed_list_enum_members: fn(text: String, bytes: [U8], from: Int, out: ^[String
             state = CLOSED_LIST_AFTER_ITEM
             skip
         }
-        if value == 44 {
-            state = CLOSED_LIST_AT_START
-            skip
-        }
-        if value == 35 {
-            state = CLOSED_LIST_AFTER_HASH
-            skip
+        if value == {
+            44 -> {
+                state = CLOSED_LIST_AT_START
+                skip
+            }
+            35 -> {
+                state = CLOSED_LIST_AFTER_HASH
+                skip
+            }
+            else -> {}
         }
         if value == 61 && state == CLOSED_LIST_AFTER_VARIANT {
             state = CLOSED_LIST_IN_DISCRIMINANT
@@ -482,10 +497,13 @@ closed_list_string_body: fn(text: String, bytes: [U8], from: Int, out: ^[String]
         }
         if token.kind != CLOSED_LIST_TOKEN_PUNCT { skip }
         value: closed_list_at(bytes, token.start)
-        if value == 123 || value == 40 || value == 91 { depth += 1 }
-        if value == 125 || value == 41 || value == 93 {
-            depth -= 1
-            if depth == 0 { return cursor }
+        if value == {
+            123 | 40 | 91 -> depth += 1
+            125 | 41 | 93 -> {
+                depth -= 1
+                if depth == 0 { return cursor }
+            }
+            else -> {}
         }
     }
 }
@@ -673,20 +691,23 @@ closed_list_back: fn(bytes: [U8], index: Int) -> Int {
 closed_list_dispatch_key: fn(text: String, bytes: [U8], token: ClosedListToken) -> Bool {
     before: closed_list_back(bytes, token.start)
     value: closed_list_at(bytes, before)
-    if value == 124 { return true }
-    if value == 61 {
-        operator: closed_list_at(bytes, before - 1)
-        if operator == 61 || operator == 33 { return true }
-    }
-    if value == 40 {
-        ^word_start: before
-        loop word_start > 0 && closed_list_word_byte(closed_list_at(bytes, word_start - 1)) {
-            word_start -= 1
+    if value == {
+        124 -> return true
+        61 -> {
+            operator: closed_list_at(bytes, before - 1)
+            if operator == 61 || operator == 33 { return true }
         }
-        word: policy_slice_bytes(text, word_start, before)
-        if word == "starts_with" || word == "ends_with" || word == "removeprefix" || word == "removesuffix" {
-            return true
+        40 -> {
+            ^word_start: before
+            loop word_start > 0 && closed_list_word_byte(closed_list_at(bytes, word_start - 1)) {
+                word_start -= 1
+            }
+            word: policy_slice_bytes(text, word_start, before)
+            if word == "starts_with" || word == "ends_with" || word == "removeprefix" || word == "removesuffix" {
+                return true
+            }
         }
+        else -> {}
     }
     after: closed_list_code_token(bytes, token.end)
     if closed_list_is_punct(bytes, after, 124) { return true }
@@ -996,7 +1017,7 @@ closed_list_shared_pairs: fn(findings: [ClosedListFinding]) -> [ClosedListPair] 
 closed_list_duplicate_pairs: fn(findings: [ClosedListFinding]) -> [String] {
     ^pairs: [String]{}
     loop pair in closed_list_shared_pairs(findings) {
-        if pair.duplicate { pairs.push(pair.key) }
+        if pair.duplicate { pairs.push(pair.key.copy()) }
     }
     pairs
 }
@@ -1097,10 +1118,13 @@ closed_list_parent: fn(path: String) -> String {
 closed_list_normalize: fn(path: String) -> String {
     ^stack: [String]{}
     loop part in path.split("/") {
-        if part == "" || part == "." { skip }
-        if part == ".." {
-            if stack.len() > 0 { _popped: stack.pop() ?? "" }
-            skip
+        if part == {
+            "" | "." -> skip
+            ".." -> {
+                if stack.len() > 0 { _popped: stack.pop() ?? "" }
+                skip
+            }
+            else -> {}
         }
         stack.push(part)
     }
@@ -1181,15 +1205,18 @@ closed_list_effect_family: fn(text: String, name: String) -> Bool {
 // or "" when the sources bear the reason out.
 closed_list_pair_reason_problem: fn(row: [String], reason: String) -> String {
     key: "{row[0]} {row[1]} and {row[2]} {row[3]}"
-    if reason == "value-model" {
-        left: closed_list_files.read(row[0]) !! ""
-        right: closed_list_files.read(row[2]) !! ""
-        if closed_list_value_model(left, row[1], right, row[3]) { return "" }
-        return "{key} are not two value models: both must be enums whose every shared member carries a payload of a different type in each. Keep one hand-written home: {CLOSED_LIST_DECLARE}"
-    }
-    if reason == "layer" {
-        if closed_list_layer(row[0], row[2]) { return "" }
-        return "{key} are not split by a layer: they must be in different packages, neither of whose dependency closures reaches the other. Keep one hand-written home: {CLOSED_LIST_DECLARE}"
+    if reason == {
+        "value-model" -> {
+            left: closed_list_files.read(row[0]) !! ""
+            right: closed_list_files.read(row[2]) !! ""
+            if closed_list_value_model(left, row[1], right, row[3]) { return "" }
+            return "{key} are not two value models: both must be enums whose every shared member carries a payload of a different type in each. Keep one hand-written home: {CLOSED_LIST_DECLARE}"
+        }
+        "layer" -> {
+            if closed_list_layer(row[0], row[2]) { return "" }
+            return "{key} are not split by a layer: they must be in different packages, neither of whose dependency closures reaches the other. Keep one hand-written home: {CLOSED_LIST_DECLARE}"
+        }
+        else -> {}
     }
     if reason == "effect-family" {
         left: closed_list_files.read(row[0]) !! ""
@@ -1215,7 +1242,7 @@ closed_list_duplicate_problems: fn(findings: [ClosedListFinding], copies: [Strin
     ^pair_keys: [String]{}
     loop pair in closed_list_shared_pairs(findings) {
         if closed_list_mirror_pair(pair.key, copies) { skip }
-        pair_keys.push(pair.key)
+        pair_keys.push(pair.key.copy())
         pairs[pair.key] = pair
     }
     ^known: [String:Bool]{}

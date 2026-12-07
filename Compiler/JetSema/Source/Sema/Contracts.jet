@@ -140,7 +140,7 @@ use jet_foundation.[
     ast_over_stmt_unsafe,
     ast_over_stmt_val,
     ast_over_stmt_while,
-    ast_over_stmt_yield,
+    ast_over_stmt_emit,
     ast_over_lvalue,
     TYPE_ID_BOOL,
     TYPE_ID_STRING,
@@ -362,6 +362,7 @@ sema_contract_merge_context_delta: fn(source: SemaCheckContext, call_start: Int,
     loop index in 0..<source.index_proofs.len() {
         destination.index_proofs.push(source.index_proofs[index])
     }
+    loop span in source.unchecked_bounds { destination.unchecked_bounds.push(span) }
     loop reason in source.incomplete_reasons { destination.incomplete_reasons.push(reason.copy()) }
     sema_check_context_merge_expr_ids(source, ^destination)
     if source.exact_int_reachable { destination.exact_int_reachable = true }
@@ -559,8 +560,8 @@ sema_contract_result_ident_in_stmt: fn(type_table: Interner, type_delta: ^[Inter
             expression: return_view.value
             sema_contract_result_ident_in_optional_expr(type_table, ^type_delta, ast_names, tables, own, expression)
         }
-        .Yield -> {
-            yield_view: ast_over_stmt_yield(tables, own, value)
+        .Emit -> {
+            yield_view: ast_over_stmt_emit(tables, own, value)
             expression: yield_view.value
             sema_contract_result_ident_in_expr(type_table, ^type_delta, ast_names, tables, own, expression)
         }
@@ -1740,7 +1741,7 @@ sema_contract_required_post_answer: fn(type_delta: ^[InternerDelta], tables: AST
         }
     }
     sema_scope_enter(^check.scopes, ^check.state, owner)
-    result_type: if unsettled || cannot_fail { sema_contract_success_type(program.registration_graph.interner, type_delta, if func.return_type == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }) } else { written.result_type }
+    result_type: if unsettled || cannot_fail { sema_contract_success_type(program.registration_graph.interner, type_delta, if func.return_type == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }) } else { written.result_type.copy() }
     result_symbol: sema_contract_result_binding_symbol(type_delta, environment, program, ^check.context, owner, result_type, call_span)
     result_key: sema_symbol_key(program, check.context, result_symbol.id)
     if !sema_scope_declare_local(^check.scopes, result_symbol, result_key, false, AccessConvention.Read, None, false) {
@@ -1751,7 +1752,7 @@ sema_contract_required_post_answer: fn(type_delta: ^[InternerDelta], tables: AST
     if staged_call == .Val(call_value) {
         last: check.scopes.bindings.len() - 1
         sema_scope_note_binding_edit(^check.scopes, last)
-        check.scopes.bindings[last].prepared = Val(call_value.value)
+        check.scopes.bindings[last].prepared = Val(call_value.value.copy())
     }
     sema_ownership_declare_binding(^check.state, result_symbol, false)
     condition: sema_contract_check_expr(^type_delta, tables, clause.cond, TYPE_ID_BOOL, "Post", false, true, ^reads, program, environment, ^check)
@@ -1770,9 +1771,9 @@ sema_contract_required_post_answer: fn(type_delta: ^[InternerDelta], tables: AST
         again: if {
             parts.len() == 2 -> {
                 receiver: ast_add_expr_ident(^check.tables_own, sema_intern_name(program, ^check.context, parts[0]), written.call.name_span, AST_NODE_GENERATED)
-                ast_add_expr_method_call(^check.tables_own, receiver, sema_intern_name(program, ^check.context, parts[1]), written.call.name_span, [Type]{}, written.call.type_args, args, AST_NODE_GENERATED)
+                ast_add_expr_method_call(^check.tables_own, receiver, sema_intern_name(program, ^check.context, parts[1]), written.call.name_span, [Type]{}, written.call.type_args.copy(), args, AST_NODE_GENERATED)
             }
-            else -> ast_add_expr_call(^check.tables_own, Call{name: written.call.name, name_span: written.call.name_span, type_args: written.call.type_args, args: args}, AST_NODE_GENERATED)
+            else -> ast_add_expr_call(^check.tables_own, Call{name: written.call.name.copy(), name_span: written.call.name_span.copy(), type_args: written.call.type_args.copy(), args: args}, AST_NODE_GENERATED)
         }
         ^_: sema_comptime_body_capture(^type_delta, tables, check.tables_own, ^check.context, environment, program, check.scopes, "#Post", again, result_type, clause.span, call_span)
         sema_scope_leave(^check.scopes, ^check.state)

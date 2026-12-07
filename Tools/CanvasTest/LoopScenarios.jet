@@ -1,0 +1,638 @@
+// The Canvas core loop scenarios, the seeded edit fuzz, and the stability,
+// refusal and per-construct round-trip scenarios, on the program of
+// Tests/Cases/Canvas/CanvasLoop.fixture/loop.jet. Every write goes through
+// the page's own transaction path, so the undo history is the one a person
+// gets, and must land as one accepted source transaction whose source the
+// shown graph projects with no drift (EditScenarios.jet `committed`). A
+// refusal must be visible, write no byte and leave the undo history as it
+// was.
+use {
+    files: core.files
+    process: core.process
+}
+
+// A source span a transaction names by its `_start` and `_end`.
+LoopSpan: struct {
+    start: Int,
+    end: Int,
+}
+
+// Run the scenario `c.scenario` names when it is one of this file's; false
+// when it isn't.
+loop_scenario: fn(c: Ctx) -> Bool Failure! {
+    if c.scenario == {
+        "core_loop_open" -> core_loop_open(c)!
+        "core_loop_read" -> core_loop_read(c)!
+        "core_loop_insert_call" -> core_loop_insert_call(c)!
+        "core_loop_insert_print" -> core_loop_insert_print(c)!
+        "core_loop_insert_branch" -> core_loop_insert(c, "total", "insert_branch", "if true {{")!
+        "core_loop_insert_switch" -> core_loop_insert(c, "total", "insert_switch", "if 0 == {{")!
+        "core_loop_insert_loop" -> core_loop_insert(c, "total", "insert_loop", "loop {{")!
+        "core_loop_insert_fallible_rail" -> core_loop_insert(c, "fallible", "insert_fallible_rail", "parsed: Int.parse(\"1\")!")!
+        "core_loop_create_function" -> core_loop_create_function(c)!
+        "core_loop_wire_data" -> core_loop_wire_data(c)!
+        "core_loop_break_link" -> core_loop_break_link(c)!
+        "core_loop_wire_exec" -> core_loop_wire_exec(c)!
+        "core_loop_edit_value" -> core_loop_edit_value(c)!
+        "core_loop_promote" -> core_loop_promote(c)!
+        "core_loop_rename_binding" -> core_loop_rename(c, "rename_binding", "second", "doubled")!
+        "core_loop_rename_function" -> core_loop_rename(c, "rename_function", "square", "squared")!
+        "core_loop_text_edit" -> core_loop_text_edit(c)!
+        "core_loop_undo_20_mixed" -> core_loop_undo_20_mixed(c)!
+        "core_loop_run_output" -> core_loop_run_output(c)!
+        "core_loop_reload" -> core_loop_reload(c)!
+        "random_op_fuzz" -> random_op_fuzz(c)!
+        "mixed_visual_text_edits_stable" -> mixed_visual_text_edits_stable(c)!
+        "atomic_refusals" -> atomic_refusals(c)!
+        else -> {
+            prefix: "construct_round_trip_"
+            if !c.scenario.starts_with(prefix) { return Ok(false) }
+            construct_round_trip(c, c.scenario.slice(prefix.len()..<c.scenario.len()))!
+        }
+    }
+    Ok(true)
+}
+
+// --- page lookups and writes ---------------------------------------------------------
+
+// What `finder` evaluates to as text, empty when it finds nothing. `finder`
+// is a JavaScript expression over `e` (window.__edit), `s` (the page's test
+// state) and `g` (the shown graph).
+page_find: fn(c: Ctx, finder: String) -> String Failure! {
+    eval_text(c, "(() => {{ const e = window.__edit; const s = window.__jetCanvasTest || {{}}; const g = ((s.doc && s.doc.graphs) || []).find((x) => x.graph_id === s.graphId) || {{}}; const v = ({finder}); return v === null || v === undefined ? '' : String(v); }})()")!
+}
+
+// What `finder` (as in `page_find`) evaluates to; failing as `label` when it
+// finds nothing.
+need: fn(c: Ctx, finder: String, label: String) -> String Failure! {
+    found: page_find(c, finder)!
+    if found == "" { return Err(fail_with("{label}: nothing in the {page_find(c, "s.graphTitle")!} graph")) }
+    Ok(found)
+}
+
+need_int: fn(c: Ctx, finder: String, label: String) -> Int Failure! {
+    found: need(c, finder, label)!
+    Ok(Int.parse(found) !! return Err(fail_with("{label}: `{found}` is not a whole number")))
+}
+
+graph_id: fn(c: Ctx) -> String Failure! { need(c, "s.graphId", "the shown graph")! }
+
+// The inline expression `expr` inside the statement starting `statement`.
+inline_of: fn(c: Ctx, expr: String, statement: String) -> String Failure! {
+    need(c, "(e.inline({q(expr)}, {q(statement)}) || {{}}).inline_expr_id", "the inline `{expr}` in `{statement}`")!
+}
+
+// The data wire from the parameter `param` into the statement starting
+// `statement`.
+wire_from: fn(c: Ctx, param: String, statement: String) -> String Failure! {
+    need(c, "(() => {{ const p = e.param({q(param)}); const to = e.fedBy(p, {q(statement)}); const w = (g.wires || []).find((x) => p && to && x.from_pin === p.pin_id && x.to_pin === to.pin_id); return w ? w.wire_id : ''; }})()", "the wire from {param} into `{statement}`")!
+}
+
+// The source span of the statement node starting `statement`.
+stmt_span: fn(c: Ctx, statement: String) -> LoopSpan Failure! {
+    finder: "(e.stmt({q(statement)}) || {{ source_span: {{}} }}).source_span"
+    start: need_int(c, "{finder}.start", "the start of `{statement}`")!
+    end: need_int(c, "{finder}.end", "the end of `{statement}`")!
+    Ok(LoopSpan{start: start, end: end})
+}
+
+field: fn(key: String, value: String) -> {key: String, value: Dyn} {
+    {key: key.copy(), value: Dyn.Text(value.copy())}
+}
+
+int_field: fn(key: String, value: Int) -> {key: String, value: Dyn} {
+    {key: key.copy(), value: Dyn.Int(value)}
+}
+
+list_field: fn(key: String, texts: [String]) -> {key: String, value: Dyn} {
+    {key: key.copy(), value: Dyn.Array([loop each in texts { Dyn.Text(each.copy()) }])}
+}
+
+reorder_fields: fn(graph_ref: String, moved: LoopSpan, anchor: LoopSpan, position: String) -> [{key: String, value: Dyn}] {
+    [{key: String, value: Dyn}]{
+        field("graph_id", graph_ref),
+        int_field("moved_start", moved.start),
+        int_field("moved_end", moved.end),
+        int_field("anchor_start", anchor.start),
+        int_field("anchor_end", anchor.end),
+        field("position", position),
+    }
+}
+
+// The whole number written right after `prefix` in `written`; -1 when there
+// is none.
+number_after: fn(written: String, prefix: String) -> Int {
+    found: written.index_of(prefix) ?? return -1
+    rest: written.slice(found + prefix.len()..<written.len())
+    ^end: 0
+    loop end < rest.len() && "0123456789".contains(rest.slice(end..<end + 1)) { end += 1 }
+    Int.parse(rest.slice(0..<end)) !! -1
+}
+
+expect_text: fn(written: String, needle: String, label: String) Failure! {
+    if !written.contains(needle) { return Err(fail_with("{label} must write `{needle}`:\n{written}")) }
+    Ok()
+}
+
+// Post `op` with `fields` through the page's own transaction path, at the
+// revision the server keeps unless `fields` names another; `{ok, json}`.
+page_tx: fn(c: Ctx, op: String, fields: [{key: String, value: Dyn}]) -> Dyn Failure! {
+    ^entries: [{key: String, value: Dyn}]{int_field("schema_version", 1), field("op", op), {key: "revision", value: at(graph(c)!, "revision")}}
+    loop entry in fields { entries.push(entry.copy()) }
+    ui_transaction(c, obj(entries))!
+}
+
+// Post `op` through the page as one accepted write, wait for the page to
+// show it with no drift, and return the source it wrote.
+apply: fn(c: Ctx, label: String, op: String, fields: [{key: String, value: Dyn}]) -> String Failure! {
+    before: source(c)!
+    mark: tx_mark(c)!
+    result: page_tx(c, op, fields)!
+    if !truthy(at(result, "ok")) { return Err(fail_with("{label} was refused: {short_text(js(at(result, "json")), 1200)}")) }
+    committed(c, label, mark, before)!
+}
+
+// Post `op` through the page and expect it refused as `kind`, with a reason
+// the page shows, no byte written and the undo history as it was; the reply.
+refused_as: fn(c: Ctx, label: String, kind: String, op: String, fields: [{key: String, value: Dyn}]) -> Dyn Failure! {
+    before: source(c)!
+    depth: int(at(state(c)!, "undoDepth"))
+    mark: tx_mark(c)!
+    result: page_tx(c, op, fields)!
+    reply: at(result, "json")
+    if truthy(at(result, "ok")) || text(at(reply, "kind")) != kind {
+        return Err(fail_with("{label} must be refused as {kind}: {short_text(js(reply), 1200)}"))
+    }
+    if text(at(reply, "message")) == "" && items(at(reply, "diagnostics")).len() == 0 {
+        return Err(fail_with("{label} must say why it was refused: {short_text(js(reply), 1200)}"))
+    }
+    shown_refusal(c, reply, label)!
+    unchanged(c, before, label)!
+    if int(eval(c, "window.__edit.written({mark})")!) != 0 { return Err(fail_with("{label} must write nothing: {last_tx(c)!}")) }
+    if int(at(state(c)!, "undoDepth")) != depth { return Err(fail_with("{label} must leave the undo history as it was")) }
+    Ok(reply)
+}
+
+// The page shows why `reply` was refused: its message in the toast or the
+// wire status, or its diagnostics among the shown problems.
+shown_refusal: fn(c: Ctx, reply: Dyn, label: String) Failure! {
+    message: text(at(reply, "message"))
+    needle: if message.len() > 24 { message.slice(0..<24) } else { message.copy() }
+    probe: "(() => {{ const needle = {q(needle)}.toLowerCase(); const shown = ['toast', 'wire-status'].map((id) => String((document.getElementById(id) || {{}}).textContent || '').toLowerCase()).join(' '); return (needle !== '' && shown.includes(needle)) || ((window.__jetCanvasTest || {{}}).problems || []).length > 0; }})()"
+    if wait_js(c, probe, label) == .Err(_) {
+        return Err(fail_with("{label}: the page doesn't show why: {short_text(js(reply), 600)} {last_tx(c)!}"))
+    }
+    Ok()
+}
+
+// The projection is the source: the page draws the fresh projection, whose
+// source_text is the source the server keeps and whose every node span lies
+// inside it, and two projections of one revision read the same.
+projection_is_source: fn(c: Ctx, label: String) Failure! {
+    assert_sync(c, label, false)!
+    kept: source(c)!
+    first: graph(c)!
+    if text(at(first, "source_text")) != kept { return Err(fail_with("{label}: the graph projects another source than the one kept")) }
+    again: graph(c)!
+    if js(first) != js(again) { return Err(fail_with("{label}: two projections of revision {text(at(first, "revision"))} differ")) }
+    outside: page_find(c, "(() => {{ const size = new TextEncoder().encode(String(s.sourceText || '')).length; const bad = []; for (const graph of ((s.doc && s.doc.graphs) || [])) for (const n of (graph.nodes || [])) if (n.source_span && !(n.source_span.start >= 0 && n.source_span.start <= n.source_span.end && n.source_span.end <= size)) bad.push(n.node_id); return bad.join(' '); }})()")!
+    if outside != "" { return Err(fail_with("{label}: nodes with spans outside the source: {outside}")) }
+    Ok()
+}
+
+// What `jet run` ($JET_BIN) prints for `program` saved in a folder of its own.
+run_output: fn(program: String) -> String Failure! {
+    jet: process.env_get("JET_BIN") ?? return Err(fail_with("JET_BIN is required to run the edited program"))
+    scratch: files.temp_dir("canvas-loop-run") !! return Err(fail_with("cannot make a scratch folder: {err:Debug}"))
+    entry: "{scratch.path}/loop.jet"
+    files.write(entry, program) !! return Err(fail_with("cannot write {entry}: {err:Debug}"))
+    ran: process.cmd([String]{jet, "run", entry.copy()}).stdout(.Capture).stderr(.Capture).run() !! return Err(fail_with("cannot run jet run: {err:Debug}"))
+    if !ran.success { return Err(fail_with("jet run of the edited program failed: {ran.output}{ran.errors}")) }
+    Ok(ran.output.copy())
+}
+
+// After a reload the page shows `written` and draws the projection it drew
+// before.
+reload_same: fn(c: Ctx, label: String, written: String) Failure! {
+    drawn: page_find(c, "window.__edit.snapshot(s.doc)")!
+    title: need(c, "s.graphTitle", "the shown graph")!
+    _: open_canvas(c)!
+    show_graph(c, title)!
+    if source(c)! != written { return Err(fail_with("{label}: a reload must show the source as written")) }
+    if page_find(c, "window.__edit.snapshot(s.doc)")! != drawn { return Err(fail_with("{label}: a reload must draw the projection drawn before it")) }
+    assert_sync(c, "{label} after a reload", false)!
+}
+
+// --- core loop -------------------------------------------------------------------------
+
+// Opening the Canvas draws every function of the program, as the source
+// projects it, with no error.
+core_loop_open: fn(c: Ctx) Failure! {
+    edit_prepare(c, "total")!
+    assert_sync(c, "opening the Canvas", true)!
+    titles: page_find(c, "((s.doc && s.doc.graphs) || []).map((x) => x.title).join(' ')")!
+    loop name in ["square", "scale", "total", "flow", "convert", "order", "fallible", "run"] {
+        if !" {titles} ".contains(" {name} ") { return Err(fail_with("opening must draw a graph for `{name}`, not only: {titles}")) }
+    }
+    Ok()
+}
+
+// Reading `total`: a node for each statement, a pin for each parameter and
+// the data wire `limit` feeds, every span inside the source it projects.
+core_loop_read: fn(c: Ctx) Failure! {
+    edit_prepare(c, "total")!
+    projection_is_source(c, "reading total")!
+    loop statement in ["first: limit + 1", "second: first * 2", "print(second + other)"] {
+        _: need(c, "(e.stmt({q(statement)}) || {{}}).node_id", "the node of `{statement}`")!
+    }
+    loop name in ["limit", "other"] {
+        _: need(c, "(e.param({q(name)}) || {{}}).pin_id", "the parameter {name}")!
+    }
+    _: wire_from(c, "limit", "first")!
+    Ok()
+}
+
+// Write `op` on the shown graph with `fields`, expect `needle` in the source
+// it writes, then the full round trip (EditScenarios.jet `round_trip`).
+write_round_trip: fn(c: Ctx, label: String, op: String, fields: [{key: String, value: Dyn}], needle: String, clean: Bool) Failure! {
+    before: source(c)!
+    ^request: [{key: String, value: Dyn}]{field("graph_id", graph_id(c)!)}
+    loop entry in fields { request.push(entry.copy()) }
+    after: apply(c, label, op, request)!
+    expect_text(after, needle, label)!
+    round_trip(c, label, before, after, clean)!
+}
+
+core_loop_insert_call: fn(c: Ctx) Failure! {
+    edit_prepare(c, "total")!
+    write_round_trip(c, "the square call", "insert_call", [field("callee", "square"), list_field("args", [String]{"limit"}), field("bind", "squared")], "squared: square(limit)", true)!
+}
+
+core_loop_insert_print: fn(c: Ctx) Failure! {
+    edit_prepare(c, "total")!
+    write_round_trip(c, "the print", "insert_call", [field("callee", "print"), list_field("args", [String]{"other"})], "print(other)", true)!
+}
+
+// A structural insert of `op` in `graph_title`, written as `needle`.
+core_loop_insert: fn(c: Ctx, graph_title: String, op: String, needle: String) Failure! {
+    edit_prepare(c, graph_title)!
+    write_round_trip(c, "the {op}", op, [{key: String, value: Dyn}]{}, needle, true)!
+}
+
+core_loop_create_function: fn(c: Ctx) Failure! {
+    edit_prepare(c, "total")!
+    write_round_trip(c, "the new function", "create_function", [field("name", "helper"), field("params", "value: Int"), field("ret_type", "Int")], "helper: fn(value: Int) -> Int", false)!
+    _: need(c, "((s.doc && s.doc.graphs) || []).some((x) => x.title === 'helper') ? 'drawn' : ''", "the graph of helper")!
+    Ok()
+}
+
+// The data wire `limit` feeds into `first`, moved to come from `other`.
+core_loop_wire_data: fn(c: Ctx) Failure! {
+    edit_prepare(c, "total")!
+    write_round_trip(c, "the wire from other", "move_link", [field("wire_id", wire_from(c, "limit", "first")!), field("replacement", "other")], "first: other + 1", true)!
+}
+
+// The data wire `limit` feeds into `first`, broken: a typed hole in its place.
+core_loop_break_link: fn(c: Ctx) Failure! {
+    edit_prepare(c, "total")!
+    write_round_trip(c, "the broken wire", "break_link", [field("wire_id", wire_from(c, "limit", "first")!)], "first: #Todo + 1", false)!
+}
+
+// The exec order of `order`: `a` moved after `b`, which reads nothing.
+core_loop_wire_exec: fn(c: Ctx) Failure! {
+    edit_prepare(c, "order")!
+    before: source(c)!
+    after: apply(c, "the exec reorder", "reorder_statements", reorder_fields(graph_id(c)!, stmt_span(c, "a: 1")!, stmt_span(c, "b: 2")!, "after"))!
+    expect_text(after, "b: 2\n    a: 1\n    c: a + b", "the exec reorder")!
+    round_trip(c, "the exec reorder", before, after, true)!
+}
+
+core_loop_edit_value: fn(c: Ctx) Failure! {
+    edit_prepare(c, "total")!
+    write_round_trip(c, "the value edit", "edit_inline_expr", [field("inline_expr_id", inline_of(c, "2", "second")!), field("new_expr", "5")], "second: first * 5", true)!
+}
+
+core_loop_promote: fn(c: Ctx) Failure! {
+    edit_prepare(c, "total")!
+    write_round_trip(c, "the promotion", "promote_to_binding", [field("inline_expr_id", inline_of(c, "2", "second")!), field("name", "factor")], "second: first * factor", true)!
+    expect_text(source(c)!, "factor: 2", "the promotion")!
+}
+
+// `op` renames `from` to `to` at its definition and every use; renaming it
+// back restores the source byte for byte.
+core_loop_rename: fn(c: Ctx, op: String, from: String, to: String) Failure! {
+    edit_prepare(c, "total")!
+    before: source(c)!
+    renamed: apply(c, "the rename of {from}", op, [field("from", from), field("to", to)])!
+    if renamed.contains("{from}(") || renamed.contains("{from}:") || !renamed.contains("{to}:") {
+        return Err(fail_with("the rename of {from} must write `{to}` at its definition and every use:\n{renamed}"))
+    }
+    formatter_stable(c, "the rename of {from}")!
+    back: apply(c, "the rename back to {from}", op, [field("from", to), field("to", from)])!
+    if back != before { return Err(fail_with("renaming back to {from} must restore the source exactly:\n{back}")) }
+    assert_sync(c, "the rename back to {from}", true)!
+}
+
+// A text edit of the source, as the code editor saves one, reprojects.
+core_loop_text_edit: fn(c: Ctx) Failure! {
+    edit_prepare(c, "total")!
+    before: source(c)!
+    after: apply(c, "the text edit", "replace_source", [field("source", before.replace("first: limit + 1", "first: limit + 7"))])!
+    expect_text(after, "first: limit + 7", "the text edit")!
+    _: need(c, "(e.stmt('first: limit + 7') || {{}}).node_id", "the node of the edited text")!
+    round_trip(c, "the text edit", before, after, true)!
+}
+
+// Twenty writes of four kinds (a value, a print, a text edit, a bound call),
+// then twenty undos, each restoring the source before its write byte for
+// byte, and twenty redos, each restoring the source after it.
+core_loop_undo_20_mixed: fn(c: Ctx) Failure! {
+    edit_prepare(c, "total")!
+    ^sources: [String]{source(c)!}
+    loop step in 0..<20 {
+        before: sources[sources.len() - 1].copy()
+        label: "mixed write {step + 1}"
+        after: if step % 4 == {
+            0 -> apply(c, label, "edit_inline_expr", [field("inline_expr_id", inline_of(c, "{number_after(before, "second: first * ")}", "second")!), field("new_expr", "{step + 3}")])!
+            1 -> apply(c, label, "insert_call", [field("graph_id", graph_id(c)!), field("callee", "print"), list_field("args", [String]{"limit"})])!
+            2 -> apply(c, label, "replace_source", [field("source", before.replace("first: limit + {number_after(before, "first: limit + ")}", "first: limit + {step + 2}"))])!
+            else -> apply(c, label, "insert_call", [field("graph_id", graph_id(c)!), field("callee", "square"), list_field("args", [String]{"other"}), field("bind", "sq{step}")])!
+        }
+        sources.push(after)
+    }
+    loop back in 0..<20 {
+        undone: undo(c)!
+        if undone != sources[19 - back] { return Err(fail_with("undo {back + 1} of 20 must restore the source before write {20 - back} exactly:\n{undone}")) }
+        assert_sync(c, "undo {back + 1} of 20", false)!
+    }
+    loop step in 0..<20 {
+        redone: redo(c)!
+        if redone != sources[step + 1] { return Err(fail_with("redo {step + 1} of 20 must restore the source after write {step + 1} exactly:\n{redone}")) }
+        assert_sync(c, "redo {step + 1} of 20", false)!
+    }
+    Ok()
+}
+
+// The program prints what its source says: 12 first as written, 24 once the
+// value of `second` is 5.
+core_loop_run_output: fn(c: Ctx) Failure! {
+    edit_prepare(c, "total")!
+    written: run_output(source(c)!)!
+    if !written.starts_with("12\n") { return Err(fail_with("the program as written must print 12 first, not:\n{written}")) }
+    after: apply(c, "the value edit", "edit_inline_expr", [field("inline_expr_id", inline_of(c, "2", "second")!), field("new_expr", "5")])!
+    edited: run_output(after)!
+    if !edited.starts_with("24\n") { return Err(fail_with("the edited program must print 24 first, not:\n{edited}")) }
+    Ok()
+}
+
+// A reload draws the written source and keeps the undo history, whose undo
+// restores the source exactly.
+core_loop_reload: fn(c: Ctx) Failure! {
+    edit_prepare(c, "total")!
+    before: source(c)!
+    after: apply(c, "the value edit", "edit_inline_expr", [field("inline_expr_id", inline_of(c, "2", "second")!), field("new_expr", "5")])!
+    reload_same(c, "the value edit", after)!
+    _: need(c, "(e.stmt('second: first * 5') || {{}}).node_id", "the edited node after a reload")!
+    undone: undo(c)!
+    if undone != before { return Err(fail_with("the undo history must survive a reload and restore the source exactly:\n{undone}")) }
+    assert_sync(c, "undo after a reload", true)!
+}
+
+// --- fuzz ---------------------------------------------------------------------------
+
+// Thirty operations drawn from `--seed` (a value, a print, a text edit, a
+// branch, a bound call, an exec reorder, undo, redo); after each one the
+// projection is the source.
+random_op_fuzz: fn(c: Ctx) Failure! {
+    edit_prepare(c, "total")!
+    projection_is_source(c, "the program as opened")!
+    ^draw: c.seed
+    loop step in 0..<30 {
+        draw = (draw * 1103515245 + 12345) % 2147483648
+        ^choice: draw % 8
+        shown: state(c)!
+        if (choice == 6 && int(at(shown, "undoDepth")) == 0) || (choice == 7 && int(at(shown, "redoDepth")) == 0) { choice = 1 }
+        current: source(c)!
+        label: "fuzz step {step + 1} of seed {c.seed}"
+        if choice == {
+            0 -> {
+                value: number_after(current, "second: first * ")
+                _: apply(c, "{label}, the value of second", "edit_inline_expr", [field("inline_expr_id", inline_of(c, "{value}", "second")!), field("new_expr", "{value % 9 + 1}")])!
+            }
+            1 -> {
+                _: apply(c, "{label}, a print", "insert_call", [field("graph_id", graph_id(c)!), field("callee", "print"), list_field("args", [String]{"limit"})])!
+            }
+            2 -> {
+                k: number_after(current, "first: limit + ")
+                _: apply(c, "{label}, a text edit", "replace_source", [field("source", current.replace("first: limit + {k}", "first: limit + {k % 9 + 1}"))])!
+            }
+            3 -> {
+                _: apply(c, "{label}, a branch", "insert_branch", [field("graph_id", graph_id(c)!)])!
+            }
+            4 -> {
+                _: apply(c, "{label}, a bound call", "insert_call", [field("graph_id", graph_id(c)!), field("callee", "square"), list_field("args", [String]{"other"}), field("bind", "fuzz{step}")])!
+            }
+            5 -> {
+                show_graph(c, "order")!
+                a: stmt_span(c, "a: 1")!
+                b: stmt_span(c, "b: 2")!
+                moved: if a.start < b.start { a } else { b }
+                anchor: if a.start < b.start { b } else { a }
+                _: apply(c, "{label}, an exec reorder", "reorder_statements", reorder_fields(graph_id(c)!, moved, anchor, "after"))!
+                show_graph(c, "total")!
+            }
+            6 -> { _: undo(c)! }
+            else -> { _: redo(c)! }
+        }
+        projection_is_source(c, label)!
+    }
+    Ok()
+}
+
+// --- stability ------------------------------------------------------------------------
+
+// After `label`: the node of `second` is the one still selected, the node of
+// `statement` holds that statement at the start of its span, the formatter
+// keeps the source and the projection is the source.
+stable: fn(c: Ctx, label: String, statement: String) Failure! {
+    projection_is_source(c, label)!
+    formatter_stable(c, label)!
+    selected: page_find(c, "Array.from(s.selectedNodeIds || []).join(' ')")!
+    second: need(c, "(e.stmt('second') || {{}}).node_id", "the node of second after {label}")!
+    if selected != second { return Err(fail_with("{label} must keep the node of second selected, not `{selected}`")) }
+    _: need(c, "(e.stmt({q(statement)}) || {{}}).node_id", "the node of `{statement}` after {label}")!
+    Ok()
+}
+
+// Three rounds of a visual value edit and a text edit keep the selection,
+// the spans, the formatting and the projection; a String wire into a Float
+// input is still refused; six undos and six redos restore each source
+// exactly.
+mixed_visual_text_edits_stable: fn(c: Ctx) Failure! {
+    edit_prepare(c, "total")!
+    ^sources: [String]{source(c)!}
+    select_node(c, node_id_of(c, "e.stmt('second')", "second")!)!
+    loop pass in 0..<3 {
+        current: sources[sources.len() - 1].copy()
+        value: number_after(current, "second: first * ")
+        visual: apply(c, "visual edit {pass + 1}", "edit_inline_expr", [field("inline_expr_id", inline_of(c, "{value}", "second")!), field("new_expr", "{value + 1}")])!
+        stable(c, "visual edit {pass + 1}", "second: first * {value + 1}")!
+        sources.push(visual.copy())
+        k: number_after(visual, "first: limit + ")
+        typed: apply(c, "text edit {pass + 1}", "replace_source", [field("source", visual.replace("first: limit + {k}", "first: limit + {k + 1}"))])!
+        stable(c, "text edit {pass + 1}", "first: limit + {k + 1}")!
+        sources.push(typed)
+    }
+
+    show_graph(c, "convert")!
+    kept: source(c)!
+    target: page_point(c, "e.point(e.inputOf(e.inline('1.5', 'scaled')))", "the Float input of scale")!
+    from: page_point(c, "e.point(e.param('label'))", "the label parameter")!
+    mark: tx_mark(c)!
+    drag_to(c, from, target)!
+    expect_visible_refusal(c, "type mismatch string -> float", "the String wire into a Float input")!
+    unchanged(c, kept, "the refused String wire")!
+    if int(eval(c, "window.__edit.written({mark})")!) != 0 { return Err(fail_with("a refused wire must post no write: {last_tx(c)!}")) }
+    show_graph(c, "total")!
+
+    loop back in 0..<6 {
+        undone: undo(c)!
+        if undone != sources[5 - back] { return Err(fail_with("undo {back + 1} of 6 must restore its source exactly:\n{undone}")) }
+        assert_sync(c, "undo {back + 1} of 6", false)!
+    }
+    loop step in 0..<6 {
+        redone: redo(c)!
+        if redone != sources[step + 1] { return Err(fail_with("redo {step + 1} of 6 must restore its source exactly:\n{redone}")) }
+        assert_sync(c, "redo {step + 1} of 6", false)!
+    }
+    Ok()
+}
+
+// --- refusals -------------------------------------------------------------------------
+
+// Each refusal writes nothing, leaves the undo history as it was and shows
+// why: a rename of `first`, bound in two functions; a String wire into a
+// Float input; moving `c: a + b` before the `a` it reads; an edit of a value
+// another client changed since the page drew it; a write drawn before
+// another editor's save. The next edit at the current revision lands and
+// undoes exactly.
+atomic_refusals: fn(c: Ctx) Failure! {
+    edit_prepare(c, "total")!
+    _: refused_as(c, "a rename of `first`, bound in two functions", "ambiguous", "rename_binding", [field("from", "first"), field("to", "start")])!
+
+    show_graph(c, "convert")!
+    before_wire: source(c)!
+    target: page_point(c, "e.point(e.inputOf(e.inline('1.5', 'scaled')))", "the Float input of scale")!
+    from: page_point(c, "e.point(e.param('label'))", "the label parameter")!
+    mark: tx_mark(c)!
+    drag_to(c, from, target)!
+    expect_visible_refusal(c, "type mismatch string -> float", "the String wire into a Float input")!
+    unchanged(c, before_wire, "the refused String wire")!
+    if int(eval(c, "window.__edit.written({mark})")!) != 0 { return Err(fail_with("a refused wire must post no write: {last_tx(c)!}")) }
+
+    show_graph(c, "order")!
+    _: refused_as(c, "moving `c: a + b` before the `a` it reads", "diagnostic", "reorder_statements", reorder_fields(graph_id(c)!, stmt_span(c, "c: a + b")!, stmt_span(c, "a: 1")!, "before"))!
+
+    show_graph(c, "total")!
+    drawn: text(at(graph(c)!, "revision"))
+    selected: inline_of(c, "2", "second")!
+    other_edit: transaction(c, obj([int_field("schema_version", 1), field("op", "edit_inline_expr"), field("revision", drawn), field("inline_expr_id", selected), field("new_expr", "7"), field("client_id", "other-client")]))!
+    if !truthy(at(other_edit, "ok")) { return Err(fail_with("the other client's edit failed: {js(at(other_edit, "json"))}")) }
+    stale: refused_as(c, "an edit of a value another client changed", "conflict", "edit_inline_expr", [field("revision", drawn), field("inline_expr_id", selected), field("new_expr", "5")])!
+    if text(at(stale, "current_revision")) != text(at(graph(c)!, "revision")) {
+        return Err(fail_with("the stale edit's refusal must name the current revision: {js(stale)}"))
+    }
+
+    held: text(at(graph(c)!, "revision"))
+    held_source: source(c)!
+    saved: transaction(c, obj([int_field("schema_version", 1), field("op", "replace_source"), field("revision", held), field("source", held_source.replace("print(second + other)", "print(other + second)")), field("client_id", "other-editor")]))!
+    if !truthy(at(saved, "ok")) { return Err(fail_with("the other editor's save failed: {js(at(saved, "json"))}")) }
+    late: refused_as(c, "a write drawn before another editor's save", "conflict", "replace_source", [field("revision", held), field("source", held_source.replace("first: limit + 1", "first: limit + 2"))])!
+    if text(at(late, "current_revision")) != text(at(graph(c)!, "revision")) {
+        return Err(fail_with("the late write's refusal must name the current revision: {js(late)}"))
+    }
+
+    _: open_canvas(c)!
+    show_graph(c, "total")!
+    before_fix: source(c)!
+    fixed: apply(c, "an edit after the refusals", "edit_inline_expr", [field("inline_expr_id", inline_of(c, "7", "second")!), field("new_expr", "9")])!
+    expect_text(fixed, "second: first * 9", "an edit after the refusals")!
+    round_trip(c, "an edit after the refusals", before_fix, fixed, true)!
+}
+
+// --- constructs -------------------------------------------------------------------------
+
+// The canonical spelling Canvas writes for `construct`, the text its node
+// starts with, and the value an edit of it changes (`from` in the statement
+// starting `holder`, to `to`), empty for a construct with no value of its own.
+ConstructPlan: struct {
+    spelled: String,
+    node: String,
+    holder: String,
+    from: String,
+    to: String,
+    edited: String,
+}
+
+construct_plan: fn(construct: String) -> ConstructPlan? {
+    if construct == {
+        "binding" -> Val(ConstructPlan{spelled: "factor: 2", node: "factor", holder: "factor", from: "2", to: "3", edited: "factor: 3"})
+        "call" -> Val(ConstructPlan{spelled: "squared: square(limit)", node: "squared", holder: "", from: "", to: "", edited: ""})
+        "print" -> Val(ConstructPlan{spelled: "print(other)", node: "print(other)", holder: "", from: "", to: "", edited: ""})
+        "branch" -> Val(ConstructPlan{spelled: "if true {{", node: "if true", holder: "if true", from: "true", to: "false", edited: "if false {{"})
+        "switch" -> Val(ConstructPlan{spelled: "if 0 == {{", node: "if 0 ==", holder: "", from: "", to: "", edited: ""})
+        "loop" -> Val(ConstructPlan{spelled: "loop {{", node: "loop", holder: "", from: "", to: "", edited: ""})
+        "fallible_rail" -> Val(ConstructPlan{spelled: "parsed: Int.parse(\"1\")!", node: "parsed", holder: "parsed", from: "\"1\"", to: "\"2\"", edited: "parsed: Int.parse(\"2\")!"})
+        "function" -> Val(ConstructPlan{spelled: "helper: fn(value: Int) -> Int", node: "", holder: "", from: "", to: "", edited: ""})
+        "task" -> Val(ConstructPlan{spelled: "worker: task {{", node: "worker", holder: "", from: "", to: "", edited: ""})
+        "channel" -> Val(ConstructPlan{spelled: "channel<Int>(capacity: 1)", node: "print(inbox.receive()", holder: "", from: "", to: "", edited: ""})
+        "deadline" -> Val(ConstructPlan{spelled: "#Deadline(1s) {{", node: "#Deadline", holder: "#Deadline", from: "\"deadline\"", to: "\"late\"", edited: "print(\"late\")"})
+        else -> None
+    }
+}
+
+// Create `construct` from the Canvas, inspect its node (its span starts with
+// the canonical spelling, every pin names its type, a binding feeds its
+// use), round-trip it through the formatter, undo and redo, edit its value
+// when it has one, and reload: the source and projection stay as written.
+construct_round_trip: fn(c: Ctx, construct: String) Failure! {
+    plan: construct_plan(construct) ?? return Err(fail_with("scenario construct_round_trip_{construct} names no construct Canvas writes"))
+    edit_prepare(c, if construct == "fallible_rail" { "fallible" } else { "total" })!
+    before: source(c)!
+    label: "the {construct}"
+    gid: graph_id(c)!
+    made: if construct == {
+        "binding" -> apply(c, label, "promote_to_binding", [field("inline_expr_id", inline_of(c, "2", "second")!), field("name", "factor")])!
+        "call" -> apply(c, label, "insert_call", [field("graph_id", gid), field("callee", "square"), list_field("args", [String]{"limit"}), field("bind", "squared")])!
+        "print" -> apply(c, label, "insert_call", [field("graph_id", gid), field("callee", "print"), list_field("args", [String]{"other"})])!
+        "branch" -> apply(c, label, "insert_branch", [field("graph_id", gid)])!
+        "switch" -> apply(c, label, "insert_switch", [field("graph_id", gid)])!
+        "loop" -> apply(c, label, "insert_loop", [field("graph_id", gid)])!
+        "fallible_rail" -> apply(c, label, "insert_fallible_rail", [field("graph_id", gid)])!
+        "function" -> apply(c, label, "create_function", [field("name", "helper"), field("params", "value: Int"), field("ret_type", "Int")])!
+        "task" -> apply(c, label, "insert_task_spawn", [field("graph_id", gid)])!
+        "channel" -> apply(c, label, "insert_channel", [field("graph_id", gid)])!
+        else -> apply(c, label, "insert_deadline", [field("graph_id", gid)])!
+    }
+    expect_text(made, plan.spelled, label)!
+    if plan.node == "" {
+        _: need(c, "((s.doc && s.doc.graphs) || []).some((x) => x.title === 'helper') ? 'drawn' : ''", "the graph of {label}")!
+    }
+    if plan.node != "" {
+        node: need(c, "(e.stmt({q(plan.node)}) || {{}}).node_id", "the node of {label}")!
+        untyped: page_find(c, "(g.pins || []).filter((p) => p.node_id === {q(node)} && !p.type).map((p) => p.pin_id).join(' ')")!
+        if untyped != "" { return Err(fail_with("{label}: pins without a type: {untyped}")) }
+        if construct == "binding" {
+            _: need(c, "(() => {{ const from = (g.pins || []).filter((p) => p.node_id === {q(node)} && p.direction === 'output').map((p) => p.pin_id); const use = e.stmt('second'); return (g.wires || []).some((w) => from.includes(w.from_pin) && (g.pins || []).some((p) => p.pin_id === w.to_pin && use && p.node_id === use.node_id)) ? 'fed' : ''; }})()", "the wire from factor into its use in second")!
+        }
+    }
+    round_trip(c, label, before, made, construct != "function")!
+    ^kept: made.copy()
+    if plan.from != "" {
+        edited: apply(c, "the edit of {label}", "edit_inline_expr", [field("inline_expr_id", inline_of(c, plan.from, plan.holder)!), field("new_expr", plan.to)])!
+        expect_text(edited, plan.edited, "the edit of {label}")!
+        round_trip(c, "the edit of {label}", made, edited, true)!
+        kept = edited
+    }
+    reload_same(c, label, kept)!
+}

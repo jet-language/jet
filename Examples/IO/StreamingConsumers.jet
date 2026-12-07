@@ -1,0 +1,179 @@
+// Streaming consumers stop where they choose, before the whole source is
+// read: a file's lines, a JSON reader's events and a CSV reader's records.
+// The JSON and CSV sources here have no end at all, so a consumer that
+// returns stopped on its own. Each reader states its buffer and size limits,
+// and input that is too big or malformed stops it with a typed error, the
+// same one each time it is asked again.
+package: {
+    name: "streaming_consumers"
+    authority: { allow: [FS, FS.Add, FS.Read, FS.Replace, IO] }
+}
+
+use {
+    csv: core.encoding.csv
+    encoding: core.encoding
+    files: core.files
+    json: core.encoding.json
+}
+
+// A byte source with no end: `head` once, then `unit` again and again, each
+// `#` in it replaced by the repeat's number (1, 2, 3, ...).
+Endless: struct {
+    head: String,
+    unit: String,
+    count: Int,
+    pending: [U8],
+    at: Int,
+
+    impl Reader {
+        read_bytes: fn(^self, limit: Int) -> [U8] IOError! {
+            ^out: [U8]{}
+            _: self.read_into(^out, limit) !! return Err(err)
+            Ok(out)
+        }
+
+        read_into: fn(^self, buffer: ^[U8], limit: Int) -> Int IOError! {
+            ^taken: 0
+            loop taken < limit {
+                if self.at == self.pending.len() {
+                    text: if self.count == 0 { self.head.copy() } else { self.unit.replace("#", "{self.count}") }
+                    self.count += 1
+                    self.pending = text.bytes()
+                    self.at = 0
+                    if self.pending.len() == 0 { skip }
+                }
+                buffer.push(self.pending[self.at])
+                self.at += 1
+                taken += 1
+            }
+            Ok(taken)
+        }
+    }
+}
+
+endless: fn(head: String, unit: String) -> Endless {
+    Endless{head: head.copy(), unit: unit.copy(), count: 0, pending: [U8]{}, at: 0}
+}
+
+// The limits each reader below runs under, all stated: 4 KiB reads (the
+// smallest buffer a reader takes), at most `item_bytes` in one string or
+// field, and at most `depth` open arrays and objects.
+limits: fn(item_bytes: Int, depth: Int) -> encoding.EncodingLimits {
+    ^chosen: encoding.EncodingLimits.safe()
+    chosen.buffer_bytes = 4096
+    chosen.max_item_bytes = item_bytes
+    chosen.max_depth = depth
+    chosen
+}
+
+// How a reader stopped: how many items came first, the fixed sentence for
+// the error's kind, a limit's reason, and whether asking again gives the
+// same error.
+stop_text: fn(error: encoding.EncodingError, pulled: Int, sticky: Bool, with_reason: Bool) -> String {
+    reason: if with_reason { " ({error.reason})" } else { "" }
+    "stopped after {pulled} items: {error}{reason} Asked again, the same error: {sticky}"
+}
+
+// Pull JSON events until the reader fails.
+json_stop: fn<R: Reader>(events: ^json.JSONReader<R>, with_reason: Bool) -> String {
+    ^pulled: 0
+    loop pulled < 100 {
+        if events.next() == {
+            .Ok(_) -> { pulled += 1 }
+            .Err(first) -> {
+                sticky: if events.next() == {
+                    .Ok(_) -> false
+                    .Err(again) -> again.byte_offset == first.byte_offset && again.reason == first.reason
+                }
+                return stop_text(first, pulled, sticky, with_reason)
+            }
+        }
+    }
+    "no stop in 100 events"
+}
+
+// Pull CSV records until the reader fails.
+csv_stop: fn<R: Reader>(records: ^csv.CSVReader<R>, with_reason: Bool) -> String {
+    ^pulled: 0
+    loop pulled < 100 {
+        if records.next() == {
+            .Ok(_) -> { pulled += 1 }
+            .Err(first) -> {
+                sticky: if records.next() == {
+                    .Ok(_) -> false
+                    .Err(again) -> again.byte_offset == first.byte_offset && again.reason == first.reason
+                }
+                return stop_text(first, pulled, sticky, with_reason)
+            }
+        }
+    }
+    "no stop in 100 records"
+}
+
+run: fn() (EncodingError | IOError)! {
+    scratch: files.temp_dir("streaming-consumers")!
+
+    // Lines: take three of a thousand and stop. The reader has read no
+    // further than it needed, so its next bytes are the fourth line.
+    lines_path: files.join(scratch.path, "lines.txt")
+    ^numbered: [String]{}
+    loop n in 1..<1001 { numbered.push("line-{n}") }
+    files.write(lines_path, numbered.join("\n"))!
+    ^lines: files.open(lines_path)!
+    ^head: [String]{}
+    loop {
+        line: lines.read_line()! ?? break
+        head.push(line)
+        if head.len() == 3 { break }
+    }
+    next_bytes: lines.read(7)!
+    print("lines: took {head.join(" ")}; next unread: {String.from_bytes_lossy(next_bytes).trim()}")
+
+    // A line that is not UTF-8 stops that read with InvalidInput, and the
+    // reader goes on at the next line.
+    bad_path: files.join(scratch.path, "bad.txt")
+    ^bad: "ok\n".bytes()
+    bad.push(U8{255})
+    bad.push(U8{10})
+    loop byte in "after\n".bytes() { bad.push(byte) }
+    files.write_bytes(bad_path, bad)!
+    ^checked: files.open(bad_path)!
+    good: checked.read_line()! ?? ""
+    failed: if checked.read_line() == {
+        .Ok(_) -> "no error"
+        .Err(.InvalidInput(_)) -> "InvalidInput"
+        .Err(_) -> "another error"
+    }
+    after: checked.read_line()! ?? ""
+    print("lines: {good}, then {failed}, then {after}")
+
+    // JSON: take five numbers from an array that never closes.
+    numbers: json.reader(endless("[", "#,"), limits(1024, 8))!
+    ^taken: [String]{}
+    loop event in numbers {
+        if event == .Int(value) { taken.push("{value}") }
+        if taken.len() == 5 { break }
+    }
+    print("json: took {taken.join(" ")} from an array with no end")
+
+    ^long_text: json.reader(endless("[\"", "a"), limits(1024, 8))!
+    print("json, a string with no end: {json_stop(^long_text, true)}")
+    ^deep: json.reader(endless("", "["), limits(1024, 8))!
+    print("json, arrays nested with no end: {json_stop(^deep, true)}")
+    ^broken: json.reader(endless("[1,2,,", "3,"), limits(1024, 8))!
+    print("json, a missing value: {json_stop(^broken, false)}")
+
+    // CSV: take three records from rows that never end.
+    rows: csv.reader(endless("id,word\n", "#,w#\n"), limits(1024, 8))!
+    ^first_rows: [String]{}
+    loop row in rows {
+        first_rows.push("{row.line}:{row.fields.join("|")}")
+        if first_rows.len() == 3 { break }
+    }
+    print("csv: took {first_rows.join(" ")} from rows with no end")
+
+    ^wide: csv.reader(endless("", "a"), limits(1024, 8))!
+    print("csv, a field with no end: {csv_stop(^wide, true)}")
+    ^quoted: csv.reader(endless("\"a\"b", "\n"), limits(1024, 8))!
+    print("csv, text after a closing quote: {csv_stop(^quoted, false)}")
+}

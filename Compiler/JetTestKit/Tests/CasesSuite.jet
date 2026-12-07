@@ -14,7 +14,7 @@ cases_test_root: fn(label: String) -> String {
 cases_test_context: fn(root: String, scratch: String) -> KitCtx {
     options: kit_test_checkout_options(root)
     env: KitEnv{root: root.copy(), scratch: scratch.copy(), jet: "/bin/sh", jetpack: "/bin/sh", timeout: 5s, memory_limit: 0}
-    KitCtx{env: env, root: root.copy(), scratch: scratch.copy(), bless: options.bless, known: kit_known_load(options.ledger), options: options}
+    KitCtx{env: env, root: root.copy(), scratch: scratch.copy(), bless: options.bless.copy(), known: kit_known_load(options.ledger), options: options}
 }
 
 // The real compiler a self-test runs: TESTKIT_JET when the caller pins one,
@@ -81,18 +81,18 @@ cases_test_source: fn(root: String, name: String, text: String) {
     files.remove_all(root) !! panic("remove token scratch")
 }
 
-#Test("cases run each row with its own HOME, JET_HOME and XDG roots under its scratch") {
+#Test("cases run each row with its own HOME and XDG roots under its scratch") {
     root: cases_test_root("home")
     directory: files.join(root, "Tests/Cases/group")
     probe: "probe-{process.current_pid()}"
-    kit_exec_write(files.join(directory, "home.out"), "{{scratch}}/home\n{{scratch}}/home/.jet\n{{scratch}}/home/.config\n{{scratch}}/home/.cache\n{{scratch}}/home/.local/share\n{{scratch}}/home/.local/state\nplanted\n")
-    cases_test_source(root, "home", "step: jet -c 'printf \"%s\\\\n\" \"$HOME\" \"$JET_HOME\" \"$XDG_CONFIG_HOME\" \"$XDG_CACHE_HOME\" \"$XDG_DATA_HOME\" \"$XDG_STATE_HOME\" && mkdir -p \"$HOME/.jet\" && printf \"planted\\\\n\" > \"$HOME/.jet/{probe}\" && cat \"$JET_HOME/{probe}\"'\nstdout: = home.out\nstderr: empty\n")
+    kit_exec_write(files.join(directory, "home.out"), "{{scratch}}/home\n{{scratch}}/home/.config\n{{scratch}}/home/.cache\n{{scratch}}/home/.local/share\n{{scratch}}/home/.local/state\nplanted\n")
+    cases_test_source(root, "home", "step: jet -c 'printf \"%s\\\\n\" \"$HOME\" \"$XDG_CONFIG_HOME\" \"$XDG_CACHE_HOME\" \"$XDG_DATA_HOME\" \"$XDG_STATE_HOME\" && mkdir -p \"$XDG_CONFIG_HOME/jet\" && printf \"planted\\\\n\" > \"$XDG_CONFIG_HOME/jet/{probe}\" && cat \"$HOME/.config/jet/{probe}\"'\nstdout: = home.out\nstderr: empty\n")
     context: cases_test_context(root, files.join(root, "scratch"))
     result: kit_cases_run(cases_test_entry("home"), context)![0].copy()
     assert_eq(result.verdict.status, "PASS")
     // The probe landed in the row's home, never in the kit's own.
-    assert(!files.exists(files.join(sys.get("HOME") ?? "/", ".jet/{probe}")))
-    assert(!files.exists(files.join(kit_exec_user_home(), ".jet/{probe}")))
+    assert(!files.exists(files.join(sys.get("HOME") ?? "/", ".config/jet/{probe}")))
+    assert(!files.exists(files.join(kit_exec_user_home(), ".config/jet/{probe}")))
     files.remove_all(root) !! panic("remove home scratch")
 }
 
@@ -106,18 +106,22 @@ cases_test_source: fn(root: String, name: String, text: String) {
     files.remove_all(root) !! panic("remove stack scratch")
 }
 
-#Test("cases refuse a row whose HOME or JET_HOME is the invoking user's before it runs") {
+#Test("cases refuse a row whose HOME or XDG config or cache home is the invoking user's before it runs") {
     root: cases_test_root("user-home")
     user: files.canonicalize(kit_exec_user_home()) !! panic("invoking user's home: {err:Debug}")
-    cases_test_source(root, "user-home", "env: HOME={user}\nenv: JET_HOME={user}/.jet\nstep: jet -c 'printf reached > {{root}}/reached'\nexit: 0\n")
-    cases_test_source(root, "user-jet", "env: JET_HOME={user}/.jet\nstep: jet -c 'printf reached > {{root}}/reached'\nexit: 0\n")
+    cases_test_source(root, "user-home", "env: HOME={user}\nstep: jet -c 'printf reached > {{root}}/reached'\nexit: 0\n")
+    cases_test_source(root, "user-config", "env: XDG_CONFIG_HOME={user}/.config\nstep: jet -c 'printf reached > {{root}}/reached'\nexit: 0\n")
+    cases_test_source(root, "user-cache", "env: XDG_CACHE_HOME={user}/.cache\nstep: jet -c 'printf reached > {{root}}/reached'\nexit: 0\n")
     context: cases_test_context(root, files.join(root, "scratch"))
     home: kit_cases_run(cases_test_entry("user-home"), context)![0].copy()
     assert_eq(home.verdict.status, "REFUSED")
     assert(home.verdict.detail.contains("HOME is the invoking user's home"))
-    jet_home: kit_cases_run(cases_test_entry("user-jet"), context)![0].copy()
-    assert_eq(jet_home.verdict.status, "REFUSED")
-    assert(jet_home.verdict.detail.contains("JET_HOME is the invoking user's"))
+    config: kit_cases_run(cases_test_entry("user-config"), context)![0].copy()
+    assert_eq(config.verdict.status, "REFUSED")
+    assert(config.verdict.detail.contains("XDG_CONFIG_HOME is the invoking user's"))
+    cache: kit_cases_run(cases_test_entry("user-cache"), context)![0].copy()
+    assert_eq(cache.verdict.status, "REFUSED")
+    assert(cache.verdict.detail.contains("XDG_CACHE_HOME is the invoking user's"))
     assert(!files.exists(files.join(root, "reached")))
     env: context.env
     scratch: files.join(root, "scratch")

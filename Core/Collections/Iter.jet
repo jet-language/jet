@@ -1,0 +1,706 @@
+// core.collections.iter — lazy adapters that combine several sources, one
+// item per pull.
+//
+// Every adapter is a `-> Stream<T>` generator: nothing runs until the first
+// pull, each pull runs only the work its item needs, and a consumer that
+// stops early (`break`, or `take`) stops every source pull after it. A one-shot
+// source is an `Iter<T>` the adapter takes over (`xs.lazy()`, `map.keys()`, a
+// pipeline of Iter adapters); a source the adapter must read more than once is
+// a list `[T]`. A spent `Iter<T>` (one whose `next` answered `None`) is never
+// pulled again.
+//
+// Buffering is bounded by the contract, never by the input length: sorted
+// merges keep one frontier item per source plus a copy of the item just
+// handed out, interleave keeps no items, `cartesian` keeps the current left
+// item and `cartesian_all` one index per dimension, and the keyed operations
+// keep only the distinct keys their rule names. `chunk_by` keeps one pulled
+// item and its key.
+//
+// `chunk_by` is the one operation that hands out no stream: each run of equal
+// keys is a write view into the runs value, so a run must be finished (or
+// collected into an owned list) before the next run is asked for.
+//
+// No adapter here re-sorts, retries or reorders behind the caller's back:
+// where a source breaks the adapter's precondition the stream ends with an
+// `IterError` item that says which source and where. Permutations,
+// combinations and powersets are generators of core.math.combinatorics.
+
+/// Why a checked stream ended early. Items before it are valid output.
+///
+/// ```jet
+/// ending: try_collect(merge_sorted([Int]{2, 1}.lazy(), [Int]{}.lazy()))
+/// shown: if ending == .Err(fault) { "{fault}" } else { "sorted" }
+/// shown // => Source 0 is out of order at item 1.
+/// ```
+#Error
+IterError: enum {
+    // Source `source` (0-based, in argument order) yielded an item at 0-based
+    // position `at` that orders before the item it yielded just before it.
+    Unsorted(source: Int, at: Int),
+    // The comparator failed while ordering the frontier item of `source`.
+    Comparator(source: Int, reason: String),
+
+    impl Display {
+        /// The caller-facing sentence: which source broke the merge, and where
+        /// or why.
+        ///
+        /// ```jet
+        /// unsorted: IterError.Unsorted{source: 1, at: 4}
+        /// failed: IterError.Comparator{source: 0, reason: "no order"}
+        /// "{unsorted}" // => Source 1 is out of order at item 4.
+        /// "{failed}" // => The comparator failed on source 0: no order.
+        /// ```
+        display: fn(self) -> String {
+            if self == {
+                .Unsorted(source, at) -> "Source {source} is out of order at item {at}."
+                .Comparator(source, reason) -> "The comparator failed on source {source}: {reason}."
+            }
+        }
+    }
+}
+
+/// How `interleave` ends once a source is spent.
+///
+/// ```jet
+/// collect(interleave([Int]{1, 2, 3}.lazy(), [Int]{9}.lazy(), end: .Shortest)) == [Int]{1, 9, 2} // => true
+/// ```
+InterleaveEnd: enum {
+    // Drain: after one source is spent, the other is pulled to its end.
+    Longest,
+    // Stop at the first spent source; the other source is not pulled again.
+    Shortest,
+}
+
+// ---------------------------------------------------------------------------
+// Sorted merges
+// ---------------------------------------------------------------------------
+
+/// The items of two ascending sources in ascending order, holding one
+/// frontier item per source. Ties go to `left`, so equal items keep their
+/// source order (a stable merge). The result is never re-sorted: when a
+/// source yields an item that orders before its previous one, the stream ends
+/// with `Err(IterError.Unsorted{source, at})` after every item already
+/// merged. Pull order: one pull per source to fill the frontier, then one
+/// pull of the source whose item was just handed out, made when the next item
+/// is demanded.
+///
+/// ```jet
+/// merged: try_collect(merge_sorted([Int]{1, 4}.lazy(), [Int]{2, 3}.lazy())) !! panic("both sources ascend")
+/// merged == [Int]{1, 2, 3, 4} // => true
+/// ```
+merge_sorted: fn<T: Comparable>(left: ^^Iter<T>, right: ^^Iter<T>) -> Stream<T IterError!> {
+    ^state: merge_pair<T>(left, right)
+    compare: fn(a: T, b: T) -> Ordering Err! { a <=> b }
+    loop {
+        item: merge_step<T>(^state, compare) ?? break
+        emit(item)
+    }
+}
+
+/// `merge_sorted` ordered by `compare`, which answers how its first argument
+/// orders against its second. A comparator failure ends the stream with
+/// `Err(IterError.Comparator{source, reason})`, naming the source whose
+/// frontier item was being placed; items already merged stay delivered.
+///
+/// ```jet
+/// longest_first: fn(a: String, b: String) -> Ordering Err! { b.len() <=> a.len() }
+/// merged: try_collect(merge_sorted_by([String]{"ccc", "a"}.lazy(), [String]{"bb"}.lazy(), longest_first)) !! panic("both sources descend by length")
+/// merged == [String]{"ccc", "bb", "a"} // => true
+/// ```
+merge_sorted_by: fn<T>(left: ^^Iter<T>, right: ^^Iter<T>, compare: fn(T, T) -> Ordering Err!) -> Stream<T IterError!> {
+    ^state: merge_pair<T>(left, right)
+    loop {
+        item: merge_step<T>(^state, compare) ?? break
+        emit(item)
+    }
+}
+
+/// The k-way form of `merge_sorted`: one frontier item per source, the
+/// earliest source (lowest index) wins ties, and an unsorted source ends the
+/// stream with `IterError.Unsorted`. No sources is an empty stream.
+///
+/// ```jet
+/// merged: try_collect(merge_sorted_all([[Int]{1, 7}.lazy(), [Int]{2}.lazy(), [Int]{0, 5}.lazy()])) !! panic("every source ascends")
+/// merged == [Int]{0, 1, 2, 5, 7} // => true
+/// ```
+merge_sorted_all: fn<T: Comparable>(sources: ^^[Iter<T>]) -> Stream<T IterError!> {
+    ^state: merge_all<T>(sources)
+    compare: fn(a: T, b: T) -> Ordering Err! { a <=> b }
+    loop {
+        item: merge_step<T>(^state, compare) ?? break
+        emit(item)
+    }
+}
+
+/// The k-way form of `merge_sorted_by`.
+///
+/// ```jet
+/// descending: fn(a: Int, b: Int) -> Ordering Err! { b <=> a }
+/// merged: try_collect(merge_sorted_all_by([[Int]{9, 1}.lazy(), [Int]{5}.lazy()], descending)) !! panic("every source descends")
+/// merged == [Int]{9, 5, 1} // => true
+/// ```
+merge_sorted_all_by: fn<T>(sources: ^^[Iter<T>], compare: fn(T, T) -> Ordering Err!) -> Stream<T IterError!> {
+    ^state: merge_all<T>(sources)
+    loop {
+        item: merge_step<T>(^state, compare) ?? break
+        emit(item)
+    }
+}
+
+// One merge input: the source, its frontier item, and the 0-based position
+// of that item in its source.
+priv MergeSource: struct<T> {
+    source: Iter<T>,
+    head: T?,
+    at: Int,
+}
+
+// The whole merge state: one frontier per source, the source to refill on
+// the next demand with a copy of the item it must not order before, and
+// whether the merge has started or ended.
+priv MergeState: struct<T> {
+    frontier: [MergeSource<T>],
+    refill: Int,
+    last: T?,
+    started: Bool,
+    done: Bool,
+}
+
+priv merge_pair: fn<T>(left: ^^Iter<T>, right: ^^Iter<T>) -> MergeState<T> {
+    ^frontier: [MergeSource<T>]{}
+    frontier.push(MergeSource<T>{source: left, head: None, at: -1})
+    frontier.push(MergeSource<T>{source: right, head: None, at: -1})
+    MergeState<T>{frontier: frontier, refill: -1, last: None, started: false, done: false}
+}
+
+priv merge_all: fn<T>(sources: ^^[Iter<T>]) -> MergeState<T> {
+    ^frontier: [MergeSource<T>]{}
+    // Popping moves each source out of the list; sources keep argument order.
+    ^pending: sources
+    loop {
+        source: pending.pop() ?? break
+        frontier.push(MergeSource<T>{source: source, head: None, at: -1})
+    }
+    frontier.reverse()
+    MergeState<T>{frontier: frontier, refill: -1, last: None, started: false, done: false}
+}
+
+// The one merge step, run once per demanded item. The first demand fills
+// every frontier; each later demand first refills only the source whose item
+// went out last and checks the refill against that item, then hands out the
+// least frontier item (the earliest source on a tie). `None` once every
+// source is spent or after an error item.
+priv merge_step: fn<T>(state: ^MergeState<T>, compare: fn(T, T) -> Ordering Err!) -> (T IterError!)? {
+    if state.done { return None }
+    if !state.started {
+        state.started = true
+        loop index in 0..<state.frontier.len() {
+            state.frontier[index].head = state.frontier[index].source.next()
+            state.frontier[index].at = 0
+        }
+    }
+    source: state.refill
+    if source >= 0 {
+        state.refill = -1
+        state.frontier[source].head = state.frontier[source].source.next()
+        state.frontier[source].at += 1
+        if state.frontier[source].head == .Val(next) && state.last == .Val(last) {
+            order: compare(next, last) !! {
+                state.done = true
+                return Val(Err(IterError.Comparator{source: source, reason: err.message.copy()}))
+            }
+            if order == .Less {
+                state.done = true
+                return Val(Err(IterError.Unsorted{source: source, at: state.frontier[source].at}))
+            }
+        }
+        state.last = None
+    }
+    ^best: -1
+    loop index in 0..<state.frontier.len() {
+        if state.frontier[index].head == .Val(candidate) {
+            if best >= 0 && state.frontier[best].head == .Val(held) {
+                // Strictly less: an equal item stays behind the earlier source.
+                order: compare(candidate, held) !! {
+                    state.done = true
+                    return Val(Err(IterError.Comparator{source: index, reason: err.message.copy()}))
+                }
+                if order == .Less { best = index }
+            }
+            if best < 0 { best = index }
+        }
+    }
+    if best < 0 {
+        state.done = true
+        return None
+    }
+    item: state.frontier[best].head ?? return None
+    state.frontier[best].head = None
+    state.last = Val(item.copy())
+    state.refill = best
+    Val(Ok(item.copy()))
+}
+
+// ---------------------------------------------------------------------------
+// Interleave
+// ---------------------------------------------------------------------------
+
+/// The items of `first` and `second`, alternating and starting with `first`.
+/// Alternation is strict turn-taking by pull, not a fairness or scheduling
+/// promise: a slow source delays the other. `end` decides what happens when a
+/// source is spent: under `.Longest` (the default) the spent source is never
+/// pulled again and the other is drained to its end; under `.Shortest` the
+/// stream ends at the first `None` and the other source is not pulled again,
+/// so its remaining items stay unread. An empty source is spent on its first
+/// pull. Items are handed on unchanged, so a source whose items carry
+/// failures (results, or a failure case) passes each one through in its turn;
+/// the consumer decides whether to stop there.
+///
+/// ```jet
+/// collect(interleave([Int]{1, 2, 3}.lazy(), [Int]{9}.lazy())) == [Int]{1, 9, 2, 3} // => true
+/// ```
+interleave: fn<T>(first: ^^Iter<T>, second: ^^Iter<T>, end: InterleaveEnd{.Longest}) -> Stream<T> {
+    ^a: first
+    ^b: second
+    ^a_live: true
+    ^b_live: true
+    ^turn_a: true
+    loop a_live || b_live {
+        if {
+            turn_a && a_live -> {
+                if a.next() == .Val(item) { emit(item) } else { a_live = false }
+                if !a_live && end == .Shortest { break }
+            }
+            !turn_a && b_live -> {
+                if b.next() == .Val(item) { emit(item) } else { b_live = false }
+                if !b_live && end == .Shortest { break }
+            }
+            else -> {}
+        }
+        turn_a = !turn_a
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cartesian products
+// ---------------------------------------------------------------------------
+
+/// Every pair of a `left` item with a `right` item, rightmost fastest:
+/// (l0, r0), (l0, r1), ..., (l1, r0), ... `left` is one-shot and pulled once
+/// per row of pairs, so it may be unbounded (`take` bounds the result);
+/// `right` is taken and replayed for every left item, so it must be a list:
+/// a one-shot `Iter` in that place is a type error, not a silent single pass.
+/// An empty side gives an empty product (an empty `right` still pulls `left`
+/// to its end). Items are copied into each pair.
+///
+/// ```jet
+/// pairs: [loop pair in cartesian([String]{"x", "y"}.lazy(), [Int]{1, 2}) { "{pair.a}{pair.b}" }]
+/// pairs == [String]{"x1", "x2", "y1", "y2"} // => true
+/// ```
+cartesian: fn<A, B>(left: ^^Iter<A>, right: ^^[B]) -> Stream<{a: A, b: B}> {
+    ^source: left
+    loop {
+        a: source.next() ?? break
+        loop b in right { emit({a: a.copy(), b: b.copy()}) }
+    }
+}
+
+/// Every tuple choosing one item per dimension, as a list in dimension
+/// order, rightmost dimension fastest. Zero dimensions give exactly one empty
+/// tuple; any empty dimension gives no tuples. Every dimension is replayed,
+/// so each is a list; the dimensions are taken. Keeps one index per
+/// dimension; items are copied into each tuple.
+///
+/// ```jet
+/// [loop row in cartesian_all([[Int]{0, 1}, [Int]{5}]) { row }] == [[Int]]{[Int]{0, 5}, [Int]{1, 5}} // => true
+/// [loop row in cartesian_all([[Int]]{}) { row }] == [[Int]]{[Int]{}} // => true
+/// ```
+cartesian_all: fn<T>(dimensions: ^^[[T]]) -> Stream<[T]> {
+    ^empty: false
+    loop dimension in dimensions {
+        if dimension.len() == 0 { empty = true }
+    }
+    if !empty {
+        width: dimensions.len()
+        ^picks: [Int]{}
+        loop _ in 0..<width { picks.push(0) }
+        ^more: true
+        loop more {
+            ^row: [T]{}
+            loop axis in 0..<width { row.push(dimensions[axis][picks[axis]].copy()) }
+            emit(row)
+            ^axis: width - 1
+            more = false
+            loop axis >= 0 {
+                picks[axis] = picks[axis] + 1
+                if picks[axis] < dimensions[axis].len() {
+                    more = true
+                    break
+                }
+                picks[axis] = 0
+                axis -= 1
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Keyed set operations
+// ---------------------------------------------------------------------------
+//
+// Each operation keys an item once with `key`, keeps the distinct keys its
+// rule needs in a `Rank<K>` (Core's ordered set, so memory grows with the
+// distinct keys, not the items), and hands out first-encounter
+// representatives: of all items with one key, the first one pulled is the one
+// emitted, later ones are dropped. Output items come from `left` unless the
+// operation says otherwise, in left's pull order. Pulls of a source cannot
+// fail; a source of results is keyed item by item like any other source, and
+// the consumption rule below fixes how far each source has been read when an
+// item (or the consumer's stop) arrives.
+
+/// Left's first representatives, then right's for keys left never had; each
+/// key appears once. `left` is pulled to its end before `right` is pulled at
+/// all, and `right` is then pulled one item per demand. Retains every
+/// distinct key of both sides.
+///
+/// ```jet
+/// same: fn(x: String) -> String { x.copy() }
+/// collect(union_by([String]{"a", "b", "a"}.lazy(), [String]{"b", "c"}.lazy(), same)) == [String]{"a", "b", "c"} // => true
+/// ```
+union_by: fn<T, K: Comparable>(left: ^^Iter<T>, right: ^^Iter<T>, key: fn(T) -> K) -> Stream<T> {
+    ^l: left
+    ^r: right
+    ^seen: Rank<K>.new()
+    loop {
+        item: l.next() ?? break
+        k: key(item)
+        if !seen.has(k) {
+            seen.add(k)
+            emit(item)
+        }
+    }
+    loop {
+        item: r.next() ?? break
+        k: key(item)
+        if !seen.has(k) {
+            seen.add(k)
+            emit(item)
+        }
+    }
+}
+
+/// Left's first representatives whose key `right` has. `right` is the
+/// membership side: it is pulled to its end, all at once, on the first
+/// demand and before `left` is pulled, so it must be finite; `left` is then
+/// pulled one item per demand and may be unbounded. Retains right's distinct
+/// keys plus the keys already emitted.
+///
+/// ```jet
+/// same: fn(x: Int) -> Int { x }
+/// collect(intersection_by([Int]{1, 2, 3, 2}.lazy(), [Int]{2, 3, 4}.lazy(), same)) == [Int]{2, 3} // => true
+/// ```
+intersection_by: fn<T, K: Comparable>(left: ^^Iter<T>, right: ^^Iter<T>, key: fn(T) -> K) -> Stream<T> {
+    ^l: left
+    ^r: right
+    ^members: Rank<K>.new()
+    loop {
+        item: r.next() ?? break
+        members.add(key(item))
+    }
+    ^emitted: Rank<K>.new()
+    loop {
+        item: l.next() ?? break
+        k: key(item)
+        if members.has(k) && !emitted.has(k) {
+            emitted.add(k)
+            emit(item)
+        }
+    }
+}
+
+/// Left's first representatives whose key `right` lacks. Consumption and
+/// retained state follow `intersection_by`: `right` is drained on the first
+/// demand, then `left` is pulled one item per demand.
+///
+/// ```jet
+/// same: fn(x: Int) -> Int { x }
+/// collect(difference_by([Int]{1, 2, 1, 3}.lazy(), [Int]{2}.lazy(), same)) == [Int]{1, 3} // => true
+/// ```
+difference_by: fn<T, K: Comparable>(left: ^^Iter<T>, right: ^^Iter<T>, key: fn(T) -> K) -> Stream<T> {
+    ^l: left
+    ^r: right
+    ^excluded: Rank<K>.new()
+    loop {
+        item: r.next() ?? break
+        excluded.add(key(item))
+    }
+    loop {
+        item: l.next() ?? break
+        k: key(item)
+        if !excluded.has(k) {
+            excluded.add(k)
+            emit(item)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Single-source selection and state
+// ---------------------------------------------------------------------------
+
+/// The first item of each key, in pull order (A, B, A gives A, B). Unlike
+/// `dedup`, which drops only an item equal to the one just before it
+/// (A, B, A stays A, B, A), a key seen anywhere earlier drops the item. `key`
+/// runs once per pulled item; the distinct keys are retained, so memory grows
+/// with them.
+///
+/// ```jet
+/// same: fn(x: String) -> String { x.copy() }
+/// collect(unique_by([String]{"A", "B", "A"}.lazy(), same)) == [String]{"A", "B"} // => true
+/// ```
+unique_by: fn<T, K: Comparable>(items: ^^Iter<T>, key: fn(T) -> K) -> Stream<T> {
+    ^source: items
+    ^seen: Rank<K>.new()
+    loop {
+        item: source.next() ?? break
+        k: key(item)
+        if !seen.has(k) {
+            seen.add(k)
+            emit(item)
+        }
+    }
+}
+
+/// Every later occurrence of a key already seen, in pull order (A, B, A gives
+/// the second A; A, A, A gives the second and third). The complement of
+/// `unique_by` over the same pulls: `key` runs once per item and the distinct
+/// keys are retained.
+///
+/// ```jet
+/// same: fn(x: String) -> String { x.copy() }
+/// collect(duplicates_by([String]{"A", "B", "A"}.lazy(), same)) == [String]{"A"} // => true
+/// ```
+duplicates_by: fn<T, K: Comparable>(items: ^^Iter<T>, key: fn(T) -> K) -> Stream<T> {
+    ^source: items
+    ^seen: Rank<K>.new()
+    loop {
+        item: source.next() ?? break
+        k: key(item)
+        if seen.has(k) { emit(item) } else { seen.add(k) }
+    }
+}
+
+/// A running scan whose state stays private: `step` updates the state in
+/// place and answers the item to hand out, which may be any type (move-only
+/// too). `step` runs once per demanded item, never ahead and never on a copy
+/// of the state. `None` stops the stream; the item that triggered the stop
+/// has been pulled and is consumed, and the items after it stay unread in the
+/// source, which the stream then drops. `step` cannot fail: a step that can
+/// fail answers a result as its item, and the consumer decides whether to
+/// stop at an `Err`. The existing `scan` (state is the item) is unchanged.
+///
+/// ```jet
+/// running: fn(total: ^Int, x: Int) -> String? {
+///     total += x
+///     Val("{total}")
+/// }
+/// collect(scan_emit([Int]{1, 2, 3}.lazy(), 0, running)) == [String]{"1", "3", "6"} // => true
+/// ```
+scan_emit: fn<T, S, U>(items: ^^Iter<T>, state: S, step: fn(^S, T) -> U?) -> Stream<U> {
+    ^source: items
+    ^held: state
+    loop {
+        item: source.next() ?? break
+        out: step(^held, item) ?? break
+        emit(out)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Runs of equal keys
+// ---------------------------------------------------------------------------
+
+// The shared cursor of `chunk_by`: the source, the key, at most one item
+// pulled ahead with its key, and the key of the run being read.
+priv KeyRunCursor: struct<T, K: Equatable> {
+    priv source: Iter<T>,
+    priv key: fn(T) -> K,
+    priv pending: [T],
+    priv pending_key: [K],
+    priv run_key: [K],
+    priv spent: Bool,
+
+    // Pull one item ahead (running `key` on it once) unless one is waiting or
+    // the source is spent.
+    priv fill: fn(^self) {
+        if self.pending.len() > 0 || self.spent { return }
+        if self.source.next() == {
+            .Val(item) -> {
+                self.pending_key.push((self.key)(item))
+                self.pending.push(item)
+            }
+            .None -> { self.spent = true }
+        }
+    }
+
+    // The next item of the current run, or `None` at the run's key boundary
+    // (the boundary item stays waiting for the next run).
+    priv take_in_run: fn(^self) -> T? {
+        self.fill()
+        if self.pending.len() == 0 || self.run_key.len() == 0 { return None }
+        if self.pending_key[0] != self.run_key[0] { return None }
+        _: self.pending_key.pop()
+        self.pending.pop()
+    }
+
+    // Drain what the current run has left, then open the run of the waiting
+    // item and answer its key; `None` once the source is spent.
+    priv start_run: fn(^self) -> K? {
+        loop self.take_in_run() == .Val(_) {}
+        self.fill()
+        if self.pending.len() == 0 { return None }
+        _: self.run_key.pop()
+        self.run_key.push(self.pending_key[0].copy())
+        Val(self.pending_key[0].copy())
+    }
+}
+
+/// One run of `chunk_by`: the run's `key` and a view of its items on the
+/// shared source. `next` pulls the run's next item and answers `None` at the
+/// key boundary; nothing is copied or buffered ahead. `collect` keeps the
+/// rest of the run as an owned list. The run lends the `KeyRuns` it came
+/// from: asking that for its next run while this one is still used is
+/// refused.
+///
+/// ```jet
+/// same: fn(x: String) -> String { x.copy() }
+/// ^runs: chunk_by([String]{"A", "A", "B"}.lazy(), same)
+/// shown: if runs.next() == .Val(first) { "{first.key} {first.next() ?? "none"}" } else { "empty" }
+/// shown // => A A
+/// ```
+KeyRun: struct<T, K: Equatable> {
+    key: K,
+    priv cursor: ViewMut<KeyRunCursor<T, K>>,
+
+    /// The run's next item, or `None` once the run has ended.
+    ///
+    /// ```jet
+    /// same: fn(x: Int) -> Int { x }
+    /// ^runs: chunk_by([Int]{7, 8}.lazy(), same)
+    /// shown: if runs.next() == .Val(run) { "{run.next() ?? 0} {run.next() ?? 0}" } else { "empty" }
+    /// shown // => 7 0
+    /// ```
+    next: fn(^self) -> T? {
+        self.cursor[0].take_in_run()
+    }
+
+    /// The run's remaining items as an owned list, which outlives the run.
+    ///
+    /// ```jet
+    /// same: fn(x: Int) -> Int { x }
+    /// ^runs: chunk_by([Int]{1, 1, 2}.lazy(), same)
+    /// kept: if runs.next() == .Val(run) { run.collect() } else { [Int]{} }
+    /// kept == [Int]{1, 1} // => true
+    /// ```
+    collect: fn(^self) -> [T] {
+        ^out: [T]{}
+        loop self.cursor[0].take_in_run() == .Val(item) { out.push(item) }
+        out
+    }
+}
+
+/// The runs `chunk_by` hands out, one at a time.
+///
+/// ```jet
+/// same: fn(x: Int) -> Int { x }
+/// ^runs: chunk_by([Int]{1, 2}.lazy(), same)
+/// ^count: 0
+/// loop runs.next() == .Val(_) { count += 1 }
+/// count // => 2
+/// ```
+KeyRuns: struct<T, K: Equatable> {
+    priv cursor: [KeyRunCursor<T, K>],
+
+    /// The next run, or `None` once the source is spent. Items the previous
+    /// run left unread are pulled and dropped up to its key boundary first.
+    ///
+    /// ```jet
+    /// same: fn(x: Int) -> Int { x }
+    /// ^runs: chunk_by([Int]{1, 1, 2}.lazy(), same)
+    /// _: runs.next()
+    /// shown: if runs.next() == .Val(run) { run.key } else { 0 }
+    /// shown // => 2
+    /// ```
+    next: fn(^self) -> KeyRun<T, K>? from self {
+        k: self.cursor[0].start_run() ?? return None
+        window: self.cursor[0..<1].in_place()
+        Val(KeyRun<T, K>{key: k, cursor: window})
+    }
+}
+
+/// Adjacent items with equal keys, as consecutive runs (A, A, B, A gives the
+/// runs A A, B and A). Unlike `unique_by`, a key seen earlier starts a new run
+/// once another key came between. Runs are read incrementally: `key` runs once
+/// per pulled item, at most one item is pulled ahead (the one that ends a
+/// run), and no run is ever materialized. A run is a view that must be
+/// finished before the next run is asked for; to keep a run, `collect` it.
+/// Asking for the next run drops what the previous one left unread. The
+/// list method `chunk_by(same)` groups by a pairwise test instead.
+///
+/// ```jet
+/// same: fn(x: String) -> String { x.copy() }
+/// ^runs: chunk_by([String]{"A", "A", "B", "A"}.lazy(), same)
+/// ^sizes: [Int]{}
+/// loop runs.next() == .Val(run) { sizes.push(run.collect().len()) }
+/// sizes == [Int]{2, 1, 1} // => true
+/// ```
+chunk_by: fn<T, K: Equatable>(items: ^^Iter<T>, key: ^^fn(T) -> K) -> KeyRuns<T, K> {
+    cursor: KeyRunCursor<T, K>{source: items, key: key, pending: [T]{}, pending_key: [K]{}, run_key: [K]{}, spent: false}
+    KeyRuns<T, K>{cursor: [KeyRunCursor<T, K>]{cursor}}
+}
+
+// ---------------------------------------------------------------------------
+// Draining and bounding a stream
+// ---------------------------------------------------------------------------
+
+/// The first `n` items of `items`; the source is not pulled after the `n`th
+/// item is handed out. A negative `n` stops the program at the first pull, as
+/// a negative `take` on a list does.
+///
+/// ```jet
+/// collect(take(interleave([Int]{1, 2}.lazy(), [Int]{8, 9}.lazy()), 3)) == [Int]{1, 8, 2} // => true
+/// ```
+take: fn<T>(items: ^^Stream<T>, n: Int) -> Stream<T> {
+    if n < 0 { panic("sequence count must be nonnegative") }
+    ^left: n
+    if left > 0 {
+        loop item in items {
+            emit(item)
+            left -= 1
+            if left == 0 { break }
+        }
+    }
+}
+
+/// Every item of `items` in a list. The stream must be finite.
+///
+/// ```jet
+/// collect(interleave([Int]{1}.lazy(), [Int]{2}.lazy())) == [Int]{1, 2} // => true
+/// ```
+collect: fn<T>(items: ^^Stream<T>) -> [T] {
+    ^out: [T]{}
+    loop item in items { out.push(item) }
+    out
+}
+
+/// The successes of a checked stream in a list, or its first `IterError`.
+///
+/// ```jet
+/// merged: try_collect(merge_sorted([Int]{1}.lazy(), [Int]{2}.lazy())) !! panic("both sources ascend")
+/// merged == [Int]{1, 2} // => true
+/// ```
+try_collect: fn<T>(items: ^^Stream<T IterError!>) -> [T] IterError! {
+    ^out: [T]{}
+    loop item in items { out.push(item!) }
+    out
+}

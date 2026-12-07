@@ -21,10 +21,22 @@ URLError: enum {
     Percent,
 
     impl Display {
+        /// The fixed caller-facing sentence; the case stays in `debug`.
+        ///
+        /// ```jet
+        /// text: fn(error: URLError) -> String { "{error}" }
+        /// text(.Syntax) // => Invalid URL.
+        /// ```
         display: fn(self) -> String { "Invalid URL." }
     }
 
     impl Debug {
+        /// The failed case, in a log's terms.
+        ///
+        /// ```jet
+        /// detail: fn(error: URLError) -> String { error.debug() }
+        /// detail(.Percent) // => invalid URL percent-encoding
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .Syntax -> "invalid URL syntax"
@@ -35,6 +47,12 @@ URLError: enum {
 
     // The same text never parses on a second try.
     impl Transient {
+        /// Always false: the same text fails the same way.
+        ///
+        /// ```jet
+        /// again: fn(error: URLError) -> Bool { error.transient() }
+        /// again(.Syntax) // => false
+        /// ```
         transient: fn(self) -[]> Bool { false }
     }
 }
@@ -59,54 +77,140 @@ URL: struct {
     priv path_recipe: [URLPart],
 
     impl Display {
+        /// The rendered URL, as `unparse` writes it.
+        ///
+        /// ```jet
+        /// url: parse("https://ada:s3cret@example.com:8443/inbox") !! panic("bad URL")
+        /// shown: "{url}"
+        /// shown // => https://ada:s3cret@example.com:8443/inbox
+        /// ```
         display: fn(self) -> String { unparse(self) }
     }
 
     impl Debug {
+        /// The rendered URL, as `unparse` writes it.
+        ///
+        /// ```jet
+        /// url: parse("https://example.com/a?x=1") !! panic("bad URL")
+        /// url.debug() // => https://example.com/a?x=1
+        /// ```
         debug: fn(^^self) -> String { unparse(self) }
     }
 
     impl Equatable {
+        /// Whether every component and the source text match.
+        ///
+        /// ```jet
+        /// a: parse("https://example.com/a") !! panic("bad URL")
+        /// b: parse("https://example.com/a") !! panic("bad URL")
+        /// other: parse("https://example.com/b") !! panic("bad URL")
+        /// a.equal(b) // => true
+        /// a == other // => false
+        /// ```
         equal: fn(self, rhs: URL) -> Bool {
             self.scheme_text == rhs.scheme_text && self.user_text == rhs.user_text && self.password_text == rhs.password_text && self.host_text == rhs.host_text && self.port_value == rhs.port_value && self.port_explicit == rhs.port_explicit && self.path_text == rhs.path_text && self.query_text == rhs.query_text && self.fragment_text == rhs.fragment_text && self.raw == rhs.raw
         }
     }
 
+    /// The scheme, without its `:`.
+    ///
+    /// ```jet
+    /// url: parse("https://ada:s3cret@example.test:8443/a/./b/../c?old=1#frag") !! panic("bad URL")
+    /// url.scheme() // => https
+    /// ```
     scheme: fn(self) -> String { self.scheme_text.copy() }
 
+    /// The path, with dot segments removed.
+    ///
+    /// ```jet
+    /// url: parse("https://ada:s3cret@example.test:8443/a/./b/../c?old=1#frag") !! panic("bad URL")
+    /// url.path() // => /a/c
+    /// ```
     path: fn(self) -> String { self.path_text.copy() }
 
+    /// The query text without its `?`, or empty.
+    ///
+    /// ```jet
+    /// url: parse("https://ada:s3cret@example.test:8443/a/./b/../c?old=1#frag") !! panic("bad URL")
+    /// url.query() // => old=1
+    /// ```
     query: fn(self) -> String { self.query_text.copy() }
 
+    /// The host, or None for a URL without an authority.
+    ///
+    /// ```jet
+    /// url: parse("https://ada:s3cret@example.test:8443/a/./b/../c?old=1#frag") !! panic("bad URL")
+    /// mail: parse("mailto:ada@example.com") !! panic("bad URL")
+    /// url.host() ?? "none" // => example.test
+    /// mail.host() ?? "none" // => none
+    /// ```
     host: fn(self) -> String? {
         if self.host_text.bytes().len() == 0 { return None }
         Val(self.host_text.copy())
     }
 
     /// Only an authority port written explicitly is present.
+    ///
+    /// ```jet
+    /// url: parse("https://ada:s3cret@example.test:8443/a/./b/../c?old=1#frag") !! panic("bad URL")
+    /// plain: parse("https://example.com/") !! panic("bad URL")
+    /// url.port() ?? -1 // => 8443
+    /// plain.port() ?? -1 // => -1
+    /// ```
     port: fn(self) -> Int? {
         if !self.port_explicit || self.port_value < 0 { return None }
         Val(self.port_value)
     }
 
+    /// The decoded fragment, or None when there is none.
+    ///
+    /// ```jet
+    /// url: parse("https://ada:s3cret@example.test:8443/a/./b/../c?old=1#frag") !! panic("bad URL")
+    /// url.fragment() ?? "" // => frag
+    /// ```
     fragment: fn(self) -> String? {
         if self.fragment_text.bytes().len() == 0 { return None }
         Val(self.fragment_text.copy())
     }
 
     /// Render the URL; an explicit authority port is kept.
+    ///
+    /// ```jet
+    /// url: parse("https://ada:s3cret@example.test:8443/a/./b/../c?old=1#frag") !! panic("bad URL")
+    /// url.to_string() // => https://ada:s3cret@example.test:8443/a/c?old=1#frag
+    /// ```
     to_string: fn(self) -> String { unparse(self) }
 
     /// The decoded user name, or empty when absent.
+    ///
+    /// ```jet
+    /// url: parse("https://ada:s3cret@example.test:8443/a/./b/../c?old=1#frag") !! panic("bad URL")
+    /// url.username() // => ada
+    /// ```
     username: fn(self) -> String { self.user_text.copy() }
 
     /// The decoded password, or empty when absent.
+    ///
+    /// ```jet
+    /// url: parse("https://ada:s3cret@example.test:8443/a/./b/../c?old=1#frag") !! panic("bad URL")
+    /// url.password() // => s3cret
+    /// ```
     password: fn(self) -> String { self.password_text.copy() }
 
     /// `user:password`, `user`, or empty.
+    ///
+    /// ```jet
+    /// url: parse("https://ada:s3cret@example.test:8443/a/./b/../c?old=1#frag") !! panic("bad URL")
+    /// url.userinfo() // => ada:s3cret
+    /// ```
     userinfo: fn(self) -> String { userinfo_text(self) }
 
     /// `userinfo@host:port` with the port only when it was written explicitly.
+    ///
+    /// ```jet
+    /// url: parse("https://ada:s3cret@example.test:8443/a/./b/../c?old=1#frag") !! panic("bad URL")
+    /// url.authority() // => ada:s3cret@example.test:8443
+    /// ```
     authority: fn(self) -> String {
         if self.host_text.bytes().len() == 0 { return "" }
         ^out: ""
@@ -118,6 +222,11 @@ URL: struct {
     }
 
     /// The registered default port for the scheme, when it has one.
+    ///
+    /// ```jet
+    /// url: parse("https://ada:s3cret@example.test:8443/a/./b/../c?old=1#frag") !! panic("bad URL")
+    /// url.default_port() ?? -1 // => 443
+    /// ```
     default_port: fn(self) -> Int? {
         port: scheme_default_port(self.scheme_text)
         if port < 0 { return None }
@@ -125,6 +234,13 @@ URL: struct {
     }
 
     /// Decoded, non-empty path segments.
+    ///
+    /// ```jet
+    /// url: parse("https://ada:s3cret@example.test:8443/a/./b/../c?old=1#frag") !! panic("bad URL")
+    /// segments: url.path_segments()
+    /// segments.len() // => 2
+    /// segments[1] // => c
+    /// ```
     path_segments: fn(self) -> [String] {
         if self.path_recipe.len() > 0 { return recipe_segments(self.path_recipe) }
         raw: self.path_text.bytes()
@@ -140,11 +256,23 @@ URL: struct {
     }
 
     /// Decoded repeated query pairs, in order.
+    ///
+    /// ```jet
+    /// url: parse("https://example.com/?user=ada&user=grace") !! panic("bad URL")
+    /// pairs: url.query_pairs()
+    /// pairs.len() // => 2
+    /// pairs[1][1] // => grace
+    /// ```
     query_pairs: fn(self) -> [[String]] { parse_qsl(self.query_text) !! [[String]]{} }
 
     /// A copy with a lowercase scheme, ASCII host, and dot segments removed.
+    ///
+    /// ```jet
+    /// url: parse("https://ada:s3cret@example.test:8443/a/./b/../c?old=1#frag") !! panic("bad URL")
+    /// url.normalize().to_string() // => https://ada:s3cret@example.test:8443/a/c?old=1#frag
+    /// ```
     normalize: fn(self) -> URL {
-        scheme: ascii_lower(self.scheme_text)
+        scheme: self.scheme_text.to_ascii_lower()
         ^path: self.path_text.copy()
         if scheme != "data" && self.path_recipe.len() == 0 {
             path = normalize_path(self.path_text, self.host_text.bytes().len() > 0 || starts(self.path_text, "/"))
@@ -153,7 +281,7 @@ URL: struct {
             scheme_text: scheme,
             user_text: self.user_text.copy(),
             password_text: self.password_text.copy(),
-            host_text: if self.host_recipe.len() == 0 { host_to_ascii(ascii_lower(self.host_text)) } else { self.host_text.copy() },
+            host_text: if self.host_recipe.len() == 0 { host_to_ascii(self.host_text.to_ascii_lower()) } else { self.host_text.copy() },
             port_value: self.port_value,
             port_explicit: self.port_explicit,
             path_text: path,
@@ -166,9 +294,20 @@ URL: struct {
     }
 
     /// Resolve a relative reference against this URL.
+    ///
+    /// ```jet
+    /// base: parse("https://example.test/a/./b/../c?old=1#frag") !! panic("bad URL")
+    /// joined: base.join("../next") !! panic("bad URL")
+    /// joined.to_string() // => https://example.test/next
+    /// ```
     join: fn(self, relative: String) -> URL URLError! { join_url(self, relative)! }
 
     /// Replace every occurrence of a decoded query key, appending its value.
+    ///
+    /// ```jet
+    /// url: parse("https://example.com/?user=ada&page=2") !! panic("bad URL")
+    /// url.set_query("user", "grace").query() // => page=2&user=grace
+    /// ```
     set_query: fn(self, key: String, value: String) -> URL {
         ^rows: [[String]]{}
         loop row in self.query_pairs() {
@@ -179,6 +318,11 @@ URL: struct {
     }
 
     /// Append a pair without changing previous occurrences or their order.
+    ///
+    /// ```jet
+    /// url: parse("https://example.com/?user=ada&page=2") !! panic("bad URL")
+    /// url.add_query("user", "grace").query() // => user=ada&page=2&user=grace
+    /// ```
     add_query: fn(self, key: String, value: String) -> URL {
         ^rows: self.query_pairs()
         rows.push([String]{key, value})
@@ -194,6 +338,15 @@ URL: struct {
         Slot: DSLSlot,
         Shape: [String],
 
+        /// Checks a `URL{...}` literal's text against the RFC 3986 grammar; each hole is one opaque text slot.
+        ///
+        /// ```jet
+        /// ok: URL.parse("https://example.com/users/{{id}}")
+        /// bad: URL.parse("https://exa mple.com/")
+        /// ok.holes.len() // => 1
+        /// ok.errors.len() // => 0
+        /// bad.errors.len() // => 1
+        /// ```
         parse: fn(raw: String) -[]> DSLParseResult<[String], DSLSlot> {
             split: DSLSpan.split_holes(raw, false, false, false, false)
             tokens: url_dsl_tokens(raw, split.hole_spans)
@@ -206,11 +359,23 @@ URL: struct {
                 }
             }
             holes: [loop hspan in split.hole_spans { DSLHoleSpec{span: hspan, slot: DSLSlot.Text} }]
-            DSLParseResult{shape: Val(split.parts), holes: holes, tokens: tokens, errors: [DSLError]{}}
+            DSLParseResult{shape: Val(split.parts.copy()), holes: holes, tokens: tokens, errors: [DSLError]{}}
         }
 
+        /// A hole's value as its display text; rendering percent-encodes it.
+        ///
+        /// ```jet
+        /// URL.encode_hole(42, DSLSlot.Text) // => 42
+        /// ```
         encode_hole: fn<T: Display>(value: T, _slot: DSLSlot) -[]> String { "{value}" }
 
+        /// The URL a checked `URL{...}` literal builds from its text parts and hole values, as `literal` does.
+        ///
+        /// ```jet
+        /// name: "ada lovelace"
+        /// url: URL{https://example.com/users/{name}}
+        /// url.to_string() // => https://example.com/users/ada%20lovelace
+        /// ```
         build: fn(parts: [String], holes: [String]) -[]> URL { literal(parts, holes) }
     }
 }
@@ -232,11 +397,14 @@ priv url_dsl_tokens: fn(raw: String, holes: [DSLSpan]) -[]> [DSLToken] {
     loop k in 0..<n {
         if url_dsl_in_hole(k, holes) > k { break }
         cb: Int{bytes[k]}
-        if cb == 58 {
-            colon = k
-            break
+        if cb == {
+            58 -> {
+                colon = k
+                break
+            }
+            47 | 63 | 35 -> break
+            else -> {}
         }
-        if cb == 47 || cb == 63 || cb == 35 { break }
     }
     if colon > 0 {
         tokens.push(DSLToken{span: DSLSpan{start: 0, end: colon}, kind: 11})
@@ -258,8 +426,11 @@ priv url_dsl_tokens: fn(raw: String, holes: [DSLSpan]) -[]> [DSLToken] {
         b: Int{bytes[i]}
         if b == 47 || b == 63 || b == 38 || b == 35 || b == 61 {
             if b == 47 && section == 0 { section = 1 }
-            if b == 63 { section = 2 }
-            if b == 35 { section = 3 }
+            if b == {
+                63 -> section = 2
+                35 -> section = 3
+                else -> {}
+            }
             tokens.push(DSLToken{span: DSLSpan{start: i, end: i + 1}, kind: 10})
             i += 1
             skip
@@ -400,6 +571,13 @@ priv fill_query_rows: fn(parts: [url_syntax.URLPartToken], holes: [String], curs
     rows
 }
 
+/// The URL of a checked literal's text parts and hole values; each hole value is one opaque component piece, percent-encoded, so its slashes and dot segments never become URL grammar.
+///
+/// ```jet
+/// url: literal(["https://example.com/files/", ""], ["../a b"])
+/// url.to_string() // => https://example.com/files/..%2Fa%20b
+/// url.path_segments().len() // => 2
+/// ```
 literal: fn(literals: [String], holes: [String]) -> URL {
     if literals.len() != holes.len() + 1 { panic("typed URL literal and hole counts do not match") }
     trimmed: url_trim_parts(literals)
@@ -416,7 +594,7 @@ literal: fn(literals: [String], holes: [String]) -> URL {
     fragment_text: if parsed.has_fragment { fill_text_parts(parsed.fragment_parts, holes, ^cursor) } else { "" }
     if cursor != holes.len() { panic("typed URL holes do not match its literal skeleton") }
     ^url: URL{
-        scheme_text: parsed.scheme,
+        scheme_text: parsed.scheme.copy(),
         user_text: user,
         password_text: password,
         host_text: host_text,
@@ -594,6 +772,13 @@ priv parts_plain_text: fn(parts: [url_syntax.URLPartToken]) -> String {
     out
 }
 
+/// A URL from text: the host is lowercased and Punycode-encoded and dot segments are removed; text the grammar refuses is `URLError.Syntax`, and a bad `%` escape is `URLError.Percent`.
+///
+/// ```jet
+/// url: parse("https://Bücher.example:443/a/./b/../c?x=1#frag") !! panic("bad URL")
+/// url.to_string() // => https://xn--bcher-kva.example:443/a/c?x=1#frag
+/// parse("ht tp://example.com") == .Err(_) // => true
+/// ```
 parse: fn(text: String) -> URL URLError! {
     input: trim_ascii(text)
     parsed: url_syntax.url_parse_text(input) !! return Err(if err.kind == url_syntax.URL_ERR_PERCENT { URLError.Percent } else { URLError.Syntax })
@@ -611,7 +796,7 @@ parse: fn(text: String) -> URL URLError! {
     query_text: if parsed.has_query { escape_query(parts_plain_text(parsed.query_parts)) } else { "" }
     fragment: if parsed.has_fragment { parts_plain_text(parsed.fragment_parts) } else { "" }
     Ok(URL{
-        scheme_text: parsed.scheme,
+        scheme_text: parsed.scheme.copy(),
         user_text: user,
         password_text: password,
         host_text: host,
@@ -626,20 +811,26 @@ parse: fn(text: String) -> URL URLError! {
     })
 }
 
+/// A URL from its parts; the query pairs are percent-encoded. A bad scheme or host, or an http(s) or ws(s) URL with no host, is `URLError.Syntax`.
+///
+/// ```jet
+/// url: from_parts("https", "example.test", "/parts", [["q", "1"]], "frag") !! panic("bad URL")
+/// url.to_string() // => https://example.test/parts?q=1#frag
+/// ```
 from_parts: fn(scheme: String, host: String, path: String, query_pairs: [[String]], fragment: String) -> URL URLError! {
-    scheme_l: ascii_lower(scheme)
+    scheme_l: scheme.to_ascii_lower()
     if !valid_scheme(scheme_l) { return Err(URLError.Syntax) }
     if host.bytes().len() == 0 && (scheme_l == "http" || scheme_l == "https" || scheme_l == "ws" || scheme_l == "wss") {
         return Err(URLError.Syntax)
     }
-    if host.bytes().len() > 0 && !valid_url_host(ascii_lower(host)) { return Err(URLError.Syntax) }
+    if host.bytes().len() > 0 && !valid_url_host(host.to_ascii_lower()) { return Err(URLError.Syntax) }
     ^p: path
     if host.bytes().len() > 0 && p.bytes().len() == 0 { p = "/" }
     if host.bytes().len() > 0 && p.bytes().len() > 0 && p.bytes()[0] != (U8{47}) { p = "/{p}" }
     q: encode_query(query_pairs)
     ^raw: "{scheme_l}:"
     if host.bytes().len() > 0 {
-        ^rendered_host: ascii_lower(host)
+        ^rendered_host: host.to_ascii_lower()
         if contains_byte(host, 58) && !starts(host, "[") { rendered_host = "[{rendered_host}]" }
         raw = "{raw}//{rendered_host}"
     }
@@ -649,6 +840,11 @@ from_parts: fn(scheme: String, host: String, path: String, query_pairs: [[String
     parse(raw)!
 }
 
+/// A `file:` URL of an absolute path.
+///
+/// ```jet
+/// file("/tmp/a b.txt").to_string() // => file:///tmp/a%20b.txt
+/// ```
 file: fn(path: String) -> URL {
     ^p: path
     if p.bytes().len() == 0 { p = "/" }
@@ -656,6 +852,7 @@ file: fn(path: String) -> URL {
     URL{scheme_text: "file", user_text: "", password_text: "", host_text: "", port_value: -1, port_explicit: false, path_text: normalize_path(p, true), query_text: "", fragment_text: "", raw: "", host_recipe: [URLPart]{}, path_recipe: [URLPart]{}}
 }
 
+/// A `data:` URL of `payload`, percent-encoded.
 data: fn(mime: MIME, payload: String) -> URL {
     encoded: percent_encode(payload)
     URL{scheme_text: "data", user_text: "", password_text: "", host_text: "", port_value: -1, port_explicit: false, path_text: "{mime.top}/{mime.sub},{encoded}", query_text: "", fragment_text: "", raw: "", host_recipe: [URLPart]{}, path_recipe: [URLPart]{}}
@@ -674,6 +871,11 @@ priv scheme_default_port: fn(scheme: String) -> Int {
     }
 }
 
+/// Query text of `[key, value]` rows, each percent-encoded, in order.
+///
+/// ```jet
+/// query([["user", "ada lovelace"], ["user", "grace"], ["empty", ""]]) // => user=ada%20lovelace&user=grace&empty=
+/// ```
 query: fn(pairs: [[String]]) -> String { encode_query(pairs) }
 
 priv encode_query: fn(pairs: [[String]]) -> String {
@@ -693,8 +895,19 @@ priv encode_query: fn(pairs: [[String]]) -> String {
     out
 }
 
+/// Every byte but the RFC 3986 unreserved ones written `%XX`, slashes included.
+///
+/// ```jet
+/// percent_encode("a b/c") // => a%20b%2Fc
+/// ```
 percent_encode: fn(text: String) -> String { encode_component(text.bytes(), false, false) }
 
+/// Text with every `%XX` escape decoded; a bad escape or bytes that are not UTF-8 are `URLError.Percent`.
+///
+/// ```jet
+/// percent_decode("a%20b%2Fc") !! "bad" // => a b/c
+/// percent_decode("%zz") == .Err(.Percent) // => true
+/// ```
 percent_decode: fn(text: String) -> String URLError! {
     raw: text.bytes()
     ^out: [U8]{}
@@ -715,10 +928,23 @@ percent_decode: fn(text: String) -> String URLError! {
     String.from_bytes(out) !! return Err(URLError.Percent)
 }
 
+/// The rendered URL; the same as `unparse`.
+///
+/// ```jet
+/// url: parse("https://example.com/a?x=1") !! panic("bad URL")
+/// geturl(url) // => https://example.com/a?x=1
+/// ```
 geturl: fn(url: URL) -> String { unparse(url) }
 
+/// The rendered URL: a default port is dropped unless it was written, and the path and fragment are percent-encoded.
+///
+/// ```jet
+/// url: parse("https://example.com:443/a?x=1") !! panic("bad URL")
+/// unparse(url) // => https://example.com:443/a?x=1
+/// unparse(file("/tmp/a b.txt")) // => file:///tmp/a%20b.txt
+/// ```
 unparse: fn(url: URL) -> String {
-    scheme: ascii_lower(url.scheme_text)
+    scheme: url.scheme_text.to_ascii_lower()
     ^authority: ""
     if url.host_text.bytes().len() > 0 {
         host: if url.host_recipe.len() > 0 { render_recipe(url.host_recipe, false, false) } else { render_host(url.host_text) }
@@ -746,6 +972,12 @@ unparse: fn(url: URL) -> String {
     return "{scheme}:{path_text}{query_text}{fragment_text}"
 }
 
+/// `rel` resolved against `base`, rendered.
+///
+/// ```jet
+/// urljoin("https://example.com/a/b", "c?x=1") !! "bad" // => https://example.com/a/c?x=1
+/// urljoin("https://example.com/a/b", "../c") !! "bad" // => https://example.com/c
+/// ```
 urljoin: fn(base: String, rel: String) -> String URLError! {
     parsed: parse(base)!
     joined: join_url(parsed, rel)!
@@ -763,9 +995,9 @@ priv join_url: fn(parsed: URL, rel: String) -> URL URLError! {
         return with_parts(parsed, parsed.path_text, parsed.query_text, fragment)
     }
     if rel.bytes()[0] == (U8{63}) {
-        query: slice(rel.bytes(), 1, rel.bytes().len())
-        if !valid_percent(query) { return Err(URLError.Percent) }
-        return with_parts(parsed, parsed.path_text, escape_query(query), "")
+        query_value: slice(rel.bytes(), 1, rel.bytes().len())
+        if !valid_percent(query_value) { return Err(URLError.Percent) }
+        return with_parts(parsed, parsed.path_text, escape_query(query_value), "")
     }
     hash: index_of(rel.bytes(), 35)
     rel_no_frag: if hash >= 0 { slice(rel.bytes(), 0, hash) } else { rel.copy() }
@@ -976,6 +1208,13 @@ priv punycode_adapt: fn(delta_in: Int, points: Int, first: Bool) -> Int {
     k + (36 * delta) /% (delta + 38)
 }
 
+/// Decoded `[key, value]` rows of form-encoded query text, in order; a leading `?` is skipped and a bad escape is `URLError.Percent`.
+///
+/// ```jet
+/// rows: parse_qsl("?a=1&b=two%20words") !! panic("bad URL")
+/// rows.len() // => 2
+/// rows[1][1] // => two words
+/// ```
 parse_qsl: fn(query_text: String) -> [[String]] URLError! {
     ^rows: [[String]]{}
     raw: query_text.bytes()
@@ -1001,8 +1240,20 @@ parse_qsl: fn(query_text: String) -> [[String]] URLError! {
     rows
 }
 
+/// Query text of `[key, value]` rows; the same as `query`.
+///
+/// ```jet
+/// urlencode([["q", "jet lang"]]) // => q=jet%20lang
+/// ```
 urlencode: fn(pairs: [[String]]) -> String { encode_query(pairs) }
 
+/// The text before the first `#` and the text after it.
+///
+/// ```jet
+/// parts: split_fragment("https://example.com/a#top")
+/// parts.url // => https://example.com/a
+/// parts.fragment // => top
+/// ```
 split_fragment: fn(url: String) -> {fragment: String, url: String} {
     raw: url.bytes()
     i: index_of(raw, 35)
@@ -1010,30 +1261,93 @@ split_fragment: fn(url: String) -> {fragment: String, url: String} {
     {fragment: slice(raw, i + 1, raw.len()), url: slice(raw, 0, i)}
 }
 
+/// Every byte but the unreserved ones and `/` written `%XX`.
+///
+/// ```jet
+/// quote("a b/c") // => a%20b/c
+/// ```
 quote: fn(text: String) -> String { encode_component(text.bytes(), true, false) }
 
-// Every byte of `data` is quoted as it is, UTF-8 or not.
+/// Every byte of `data` is quoted as it is, UTF-8 or not.
+///
+/// ```jet
+/// bytes: [U8]{104, 255}
+/// quote_from_bytes(bytes) // => h%FF
+/// ```
 quote_from_bytes: fn(bytes: [U8]) -> String { encode_component(bytes, true, false) }
 
+/// Form encoding: a space is `+` and every other byte but the unreserved ones is `%XX`.
+///
+/// ```jet
+/// quote_plus("a b/c") // => a+b%2Fc
+/// ```
 quote_plus: fn(text: String) -> String { encode_component(text.bytes(), false, true) }
 
+/// Text with every `%XX` escape decoded; the same as `percent_decode`.
+///
+/// ```jet
+/// unquote("a%20b") !! "bad" // => a b
+/// ```
 unquote: fn(text: String) -> String URLError! { percent_decode(text)! }
 
+/// The bytes of text with every `%XX` escape decoded.
+///
+/// ```jet
+/// bytes: unquote_to_bytes("%41%42") !! panic("bad URL")
+/// bytes.len() // => 2
+/// bytes[0] // => 65
+/// ```
 unquote_to_bytes: fn(text: String) -> [U8] URLError! {
     decoded: percent_decode(text)!
     decoded.bytes()
 }
 
+/// Form decoding: `+` is a space and every `%XX` escape is decoded.
+///
+/// ```jet
+/// unquote_plus("a+b%2Fc") !! "bad" // => a b/c
+/// ```
 unquote_plus: fn(text: String) -> String URLError! { percent_decode(form_to_percent(text))! }
 
+/// A URL from text; the same as `parse`.
+///
+/// ```jet
+/// url: urlparse("https://example.com/a?x=1") !! panic("bad URL")
+/// url.path() // => /a
+/// ```
 urlparse: fn(text: String) -> URL URLError! { parse(text)! }
 
+/// A URL from text; the same as `parse`.
+///
+/// ```jet
+/// url: urlsplit("https://example.com/a?x=1") !! panic("bad URL")
+/// url.query() // => x=1
+/// ```
 urlsplit: fn(text: String) -> URL URLError! { parse(text)! }
 
+/// The rendered URL; the same as `unparse`.
+///
+/// ```jet
+/// url: parse("https://example.com/a?x=1") !! panic("bad URL")
+/// urlunparse(url) // => https://example.com/a?x=1
+/// ```
 urlunparse: fn(url: URL) -> String { unparse(url) }
 
+/// The rendered URL; the same as `unparse`.
+///
+/// ```jet
+/// url: parse("https://example.com/a?x=1") !! panic("bad URL")
+/// urlunsplit(url) // => https://example.com/a?x=1
+/// ```
 urlunsplit: fn(url: URL) -> String { unparse(url) }
 
+/// The text before the first `#` and the text after it.
+///
+/// ```jet
+/// parts: urldefrag("https://example.com/a#top")
+/// parts.url // => https://example.com/a
+/// parts.fragment // => top
+/// ```
 urldefrag: fn(text: String) -> {url: String, fragment: String} {
     raw: text.bytes()
     i: index_of(raw, 35)
@@ -1041,6 +1355,13 @@ urldefrag: fn(text: String) -> {url: String, fragment: String} {
     {url: slice(raw, 0, i), fragment: slice(raw, i + 1, raw.len())}
 }
 
+/// Decoded `[key, value]` rows of query text, repeats kept in order; the same as `parse_qsl`.
+///
+/// ```jet
+/// rows: parse_qs("a=1&a=2") !! panic("bad URL")
+/// rows.len() // => 2
+/// rows[1][1] // => 2
+/// ```
 parse_qs: fn(query_text: String) -> [[String]] URLError! { parse_qsl(query_text)! }
 
 priv encode_component: fn(raw: [U8], allow_slash: Bool, plus_space: Bool) -> String {
@@ -1093,15 +1414,6 @@ priv hex_value: fn(b: U8) -> Int? {
     None
 }
 
-priv ascii_lower: fn(text: String) -> String {
-    ^out: [U8]{}
-    loop b in text.bytes() {
-        n: Int{b}
-        if n >= 65 && n <= 90 { out.push(U8{n + 32}) } else { out.push(b) }
-    }
-    String.from_bytes(out) !! panic("core.net.url.ascii_lower: Core-built text is not UTF-8: {err:Debug}")
-}
-
 priv valid_scheme: fn(text: String) -> Bool {
     raw: text.bytes()
     if raw.len() == 0 { return false }
@@ -1122,27 +1434,17 @@ priv scheme_colon: fn(raw: [U8]) -> Int {
     ^i: 0
     loop i < raw.len() {
         n: Int{raw[i]}
-        if n == 58 { return i }
-        if n == 47 || n == 63 || n == 35 { return -1 }
+        if n == {
+            58 -> return i
+            47 | 63 | 35 -> return -1
+            else -> {}
+        }
         i += 1
     }
     -1
 }
 
 priv has_scheme: fn(text: String) -> Bool { scheme_colon(text.bytes()) > 0 }
-
-priv parse_port: fn(text: String) -> Int? {
-    raw: text.bytes()
-    if raw.len() == 0 { return None }
-    ^n: 0
-    loop b in raw {
-        d: Int{b}
-        if d < 48 || d > 57 { return None }
-        n = n * 10 + d - 48
-        if n > 65535 { return None }
-    }
-    Val(n)
-}
 
 priv trim_ascii: fn(text: String) -> String {
     raw: text.bytes()

@@ -196,12 +196,12 @@ parse_dsl_hole_expr: fn(source: [U8], start: Int, end: Int) -> ParsedDSLHole {
         parser_add_error(^state, trailing.span, "unexpected token inside DSL hole", "each DSL hole holds one Jet expression", "remove the extra token or wrap the expression in parentheses")
     }
     if state.diagnostics.len() > 0 {
-        return ParsedDSLHole{parsed: None, diagnostics: state.diagnostics}
+        return ParsedDSLHole{parsed: None, diagnostics: state.diagnostics.copy()}
     }
     final_tables: state.tables.pop() ?? token_tables()
     ^final_ast: ast_tables()
     ast_tables_transfer(^final_ast, ^state.ast[0])
-    ParsedDSLHole{parsed: Val(ParsedDSLHoleExpr{expr: parsed.expr, names: final_tables.names.move(), tables: final_ast}), diagnostics: [Diagnostic]{}}
+    ParsedDSLHole{parsed: Val(ParsedDSLHoleExpr{expr: parsed.expr.copy(), names: final_tables.names.move(), tables: final_ast}), diagnostics: [Diagnostic]{}}
 }
 
 // Re-parses a non-DSL `Type{ ... }` body that fell back to `TypedLitBody.DSL`
@@ -547,8 +547,8 @@ parser_parse_prepared: fn(input: ^^ParserFenceExpansion, lexer_diagnostics: [Dia
     state.bound_size_rows = parser_bound_size_rows(state.tokens, state.tables[0])
     ^program: parser_parse_program(^state)
     program.has_scope_member = state.has_scope_member
-    program.block_spans = state.block_spans
-    program.else_arms = state.else_arms
+    program.block_spans = state.block_spans.copy()
+    program.else_arms = state.else_arms.copy()
     loop declaration in state.block_policy_declarations {
         program.policy_declarations.push(declaration)
     }
@@ -556,7 +556,7 @@ parser_parse_prepared: fn(input: ^^ParserFenceExpansion, lexer_diagnostics: [Dia
         program.applied_rules.push(application.copy())
         program.rule_facts.push(application)
     }
-    program.fenced_statements = prepared.fenced_statements
+    program.fenced_statements = prepared.fenced_statements.copy()
     program.used_import_names = parser_used_import_names(state.tokens, state.tables[0], program.imports, program.items)
     // After the names an import reads: a re-export spells its target.
     program.items = parser_reexport_declarations(^state.tables[0], program.tables, program.items.move(), ^program.imports)
@@ -566,7 +566,7 @@ parser_parse_prepared: fn(input: ^^ParserFenceExpansion, lexer_diagnostics: [Dia
     final_tables: state.tables.pop() ?? token_tables()
     late: parser_collect_late_names(final_tables)
     parsed_names: if final_tables.global_mask == 0 { final_tables.names.move() } else { name_table_compilation() }
-    ParseResult{program: program, diagnostics: state.diagnostics, names: parsed_names, late_name_base: late.base, late_names: late.names}
+    ParseResult{program: program, diagnostics: state.diagnostics.copy(), names: parsed_names, late_name_base: late.base, late_names: late.names.copy()}
 }
 
 // Parallel parsing of one source. The token stream is cut at top-level item
@@ -1402,7 +1402,7 @@ parser_finish_prepared_slots: fn(ready_input: ^^[ParserChunkPrepared], source: [
     }
     program.debug_sites = debug_sites.move()
     program.tables.call_closes = call_closes.move()
-    ParserChunksOutcome{ok: true, fences: false, result: ParseResult{program: program.move(), diagnostics: diagnostics.move(), names: parsed_names.move(), late_name_base: late.base, late_names: late.names}}
+    ParserChunksOutcome{ok: true, fences: false, result: ParseResult{program: program.move(), diagnostics: diagnostics.move(), names: parsed_names.move(), late_name_base: late.base, late_names: late.names.copy()}}
 }
 
 // The result of chunks that didn't join: no program, only the fenced
@@ -2318,7 +2318,7 @@ parser_report_repeated_file_marker: fn(state: ^JetParserState, name: String, spa
 parser_html_page_path: fn(tok_tables: TokenTables, tables: ASTTables, page: ExprNode) -> String? {
     if ast_expr_kind(tables, page) == .TypedLit {
         typed_view: ast_expr_typed_lit(tables, page)
-        if typed_view.head == .Val(ty) && ty == .Named(type_name) && type_name == "Path" && typed_view.body == .Value(inner) {
+        if typed_view.head == .Val(ty) && ty == .Named(type_name_value) && type_name_value == "Path" && typed_view.body == .Value(inner) {
             lit: parser_expr_literal_string(tables, inner)
             return if lit != name_empty() { Val(token_name_text(tok_tables, lit)) } else { None }
         }

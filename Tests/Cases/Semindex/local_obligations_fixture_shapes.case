@@ -1,0 +1,54 @@
+# The local-obligations example, point by point: one name bound in sibling
+# branches is two definitions (Jet refuses a shadowing binding, so sibling
+# scopes are where a name has two), the branches join with `total` written
+# and readable, a moved place and a partly moved one, a read view released
+# after its last use, and a Fixed buffer's backing borrowed for the Fixed
+# handle's scope. Every point is labeled a static derivation that observed
+# no run. Invalid editor input and a stale edit are in
+# local_obligations_coverage_states.case.
+env: NO_COLOR=1
+copy: {root}/Examples/Tooling/LocalObligations.jet main.jet
+step: jet inspect semindex main.jet --json
+exit: 0
+json: stdout doc $.semindex.local_obligations.coverage = "checked"
+# Sibling branches: two `step` definitions, each read by its own branch.
+json: stdout doc $.semindex.local_obligations.points[?binding.name="step"][*].binding.definition_id #distinct= 2
+json: stdout doc $.semindex.local_obligations.points[?binding.name="step"][?facts.access.required="read"] #= 2
+# The join: four branch writes of `total`, then `total` read after the `if`.
+json: stdout doc $.semindex.local_obligations.points[?binding.name="total"][?facts.access.required="write"][?selection.edge="before"] #= 4
+json: stdout doc $.semindex.local_obligations.points[?binding.name="total"][?selection.line=28][?selection.edge="before"][0].facts.access.required = "read"
+json: stdout doc $.semindex.local_obligations.points[?binding.name="total"][?selection.line=28][?selection.edge="before"][0].facts.access.available = true
+json: stdout doc $.semindex.local_obligations.points[?binding.name="total"][?selection.line=28][?selection.edge="before"][0].facts.initialization.state = "initialized"
+json: stdout doc $.semindex.local_obligations.points[?binding.name="total"][?selection.line=28][?selection.edge="before"][0].facts.ownership.state = "available"
+json: stdout doc $.semindex.local_obligations.points[?binding.name="total"][?selection.line=28][?selection.edge="before"][0].facts.reachability.state = "reachable"
+# A moved place: `values` is available before `consume_list(^^values)` and
+# moved after it.
+json: stdout doc $.semindex.local_obligations.points[?binding.name="values"][?selection.line=34][?selection.edge="before"][0].facts.access.required = "take"
+json: stdout doc $.semindex.local_obligations.points[?binding.name="values"][?selection.line=34][?selection.edge="before"][0].facts.ownership.state = "available"
+json: stdout doc $.semindex.local_obligations.points[?binding.name="values"][?selection.line=34][?selection.edge="after"][0].facts.ownership.state = "moved"
+json: stdout doc $.semindex.local_obligations.points[?binding.name="values"][?selection.line=34][?selection.edge="after"][0].facts.ownership.moved_span.start : int
+json: stdout doc $.semindex.local_obligations.points[?binding.name="values"][?selection.line=34][?selection.edge="after"][0].facts.access.available = false
+# A partly moved place: `pair.left` moved, `pair.right` still owned.
+json: stdout doc $.semindex.local_obligations.points[?binding.name="pair"][?selection.line=37][?selection.edge="before"][0].facts.ownership.state = "available"
+json: stdout doc $.semindex.local_obligations.points[?binding.name="pair"][?selection.line=38][?selection.edge="before"][0].facts.ownership.state = "partly_moved"
+json: stdout doc $.semindex.local_obligations.points[?binding.name="pair"][?selection.line=38][?selection.edge="before"][0].facts.ownership.moved_fields = ["left"]
+# A read view released after its last use: `view` reads `text` until line 45;
+# before `text = "gamma"` no view is alive and the write is available.
+json: stdout doc $.semindex.local_obligations.points[?binding.name="view"][?selection.line=45][?selection.edge="before"][0].facts.read_views.active[?owner="text"] #= 1
+json: stdout doc $.semindex.local_obligations.points[?binding.name="view"][?selection.line=45][?selection.edge="before"][0].facts.read_views.active[?owner="text"][0].lexical = false
+json: stdout doc $.semindex.local_obligations.points[?binding.name="view"][?selection.line=45][?selection.edge="before"][0].facts.read_views.active[?owner="text"][0].invalidated = false
+json: stdout doc $.semindex.local_obligations.points[*].facts.read_views.active[?owner="text"][*].lexical = false
+json: stdout doc $.semindex.local_obligations.points[?binding.name="text"][?selection.line=47][?selection.edge="before"][0].facts.access.required = "write"
+json: stdout doc $.semindex.local_obligations.points[?binding.name="text"][?selection.line=47][?selection.edge="before"][0].facts.access.available = true
+json: stdout doc $.semindex.local_obligations.points[?binding.name="text"][?selection.line=47][?selection.edge="before"][0].facts.read_views.active #= 0
+# Fixed backing: `Fixed.over(^backing)` borrows `backing` for the Fixed
+# handle's scope (lexical), not until a last use, so it is held until close.
+json: stdout doc $.semindex.local_obligations.points[?binding.name="backing"][?selection.line=50][?selection.edge="after"][0].facts.read_views.active[?owner="backing"] #>= 1
+json: stdout doc $.semindex.local_obligations.points[?binding.name="backing"][?selection.line=50][?selection.edge="after"][0].facts.read_views.active[?owner="backing"][*].lexical = true
+json: stdout doc $.semindex.local_obligations.points[?binding.name="backing"][?selection.line=50][?selection.edge="after"][0].facts.read_views.active[?owner="backing"][*].access = "write"
+json: stdout doc $.semindex.local_obligations.points[*].facts.read_views.active[?owner="backing"][*].lexical = true
+json: stdout doc $.semindex.local_obligations.points[?binding.name="fixed"][?selection.line=53][?selection.edge="before"] #= 1
+# Static, not observed: every point says how it was derived.
+json: stdout doc $.semindex.local_obligations.points[*].method = "static_derivation"
+json: stdout doc $.semindex.local_obligations.points[*].freshness = "current"
+json: stdout doc $.semindex.local_obligations.points[*].limits.runtime_execution = "not_observed"

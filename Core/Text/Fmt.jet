@@ -1,16 +1,19 @@
 use {
     unicode: core.text
     math: core.math
+    builtin: jet_builtins
 }
 
 // core.text.fmt — deterministic number, quantity, and display formatting. Calls
 // run this source; interpolation selectors and compile-time calls run the
 // shared Prelude kernel, which takes the same steps, so both give one meaning
 // (owner rows, card #4588). Radix helpers use lowercase digits; text padding
-// counts UTF-8 scalars. Fixed-precision formats round half away from zero
-// (owner ruling #4588) and keep a negative value's sign when it rounds to
-// zero (#5072 c51, "-0.00");
-// non-finite Floats keep their ordinary display.
+// counts display columns. Fixed-precision formats (`decimal`, `grouped`,
+// `percent`, `fixed`, `sci` and the byte displays) round the exact binary
+// value to nearest with ties to even (62.5 -> "62", 0.125 -> "0.12"), and keep
+// a negative value's sign when it rounds to zero (#5072 c51, "-0.00");
+// non-finite Floats keep their ordinary display. `shortest` is the plain
+// positional round-trip spelling for data files.
 
 /// `n` with its digits grouped by commas in threes.
 ///
@@ -26,14 +29,14 @@ number: fn(n: Int) -> String { grouped_int(n) }
 /// bin(5) // => 101
 /// bin(-5) // => -101
 /// ```
-bin: fn(n: Int) -> String { __radix_signed_width(n, 2, 0) }
+bin: fn(n: Int) -> String { radix(n, 2) }
 
 /// Octal digits of `n`; a negative `n` keeps its sign.
 ///
 /// ```jet
 /// oct(64) // => 100
 /// ```
-oct: fn(n: Int) -> String { __radix_signed_width(n, 8, 0) }
+oct: fn(n: Int) -> String { radix(n, 8) }
 
 /// `width` is the minimum digit count, zero-padded. Negative `n` keeps sign.
 ///
@@ -41,7 +44,23 @@ oct: fn(n: Int) -> String { __radix_signed_width(n, 8, 0) }
 /// hex(255, 4) // => 00ff
 /// hex(-255, 0) // => -ff
 /// ```
-hex: fn(n: Int, width: Int) -> String { __radix_signed_width(n, 16, width) }
+hex: fn(n: Int, width: Int) -> String { radix(n, 16, width: width) }
+
+/// The digits of `n` in `base` (2 through 36, letters lowercase), zero-padded
+/// to at least `width` digits; a negative `n` keeps its sign before them. A
+/// base outside 2 through 36 is a caller bug and stops.
+///
+/// ```jet
+/// radix(255, 16) // => ff
+/// radix(35, 36) // => z
+/// radix(5, 2, width: 8) // => 00000101
+/// radix(-8, 8, width: 3) // => -010
+/// ```
+radix: fn(n: Int, base: Int, *, width: Int{0}) -> String {
+    if base < 2 || base > 36 { panic("core.text.fmt.radix: base {base} is outside 2 through 36") }
+    sign: if n < 0 { "-" } else { "" }
+    "{sign}{pad(magnitude_digits(abs_int(n), base), width, fill: "0", align: .Right)}"
+}
 
 /// `n` grouped, then its English ordinal suffix (11th through 13th use `th`).
 ///
@@ -73,40 +92,55 @@ plural: fn(n: Int, singular: String, many: String) -> String {
     "{grouped_int(n)} {word}"
 }
 
-/// An empty `fill` pads with spaces; the fill pattern restarts on each side.
-///
-/// ```jet
-/// pad_left("7", 3, "0") // => 007
-/// pad_left("x", 3, "") == "  x" // => true
-/// ```
-pad_left: fn(text: String, width: Int, fill: String) -> String {
-    pad_mode(text, width, fill, 0)
+/// Where `pad` keeps the text: `Left` fills after it, `Right` fills before
+/// it, `Center` fills both sides.
+Align: enum {
+    Left,
+    Right,
+    Center,
 }
 
-/// Pad on the right to `width` scalars, cycling through `fill`.
+/// `text` filled to `width` display columns by cycling through `fill`'s
+/// graphemes: a wide one such as `界` takes two columns, and a remainder too
+/// narrow for the next unit (or a zero-width unit) is filled with spaces. An
+/// empty `fill` fills with spaces. Centered, each side starts its own fill
+/// cycle and an odd remainder goes to the right.
 ///
 /// ```jet
-/// pad_right("ab", 5, "-.") // => ab-.-
+/// pad("x", 3) == "x  " // => true
+/// pad("7", 3, fill: "0", align: .Right) // => 007
+/// pad("ab", 5, fill: "-.") // => ab-.-
+/// pad("x", 6, fill: "ab", align: .Center) // => abxaba
+/// pad("x", 3, fill: "", align: .Right) == "  x" // => true
+/// pad("界", 5, fill: "*", align: .Right) // => ***界
+/// pad("x", 4, fill: "界", align: .Right) == "界 x" // => true
+/// pad("日本", 7, fill: "-") // => 日本---
+/// pad("界", 6, fill: "*", align: .Center) // => **界**
 /// ```
-pad_right: fn(text: String, width: Int, fill: String) -> String {
-    pad_mode(text, width, fill, 1)
+pad: fn(text: String, width: Int, *, fill: String{" "}, align: Align{.Left}) -> String {
+    need: width - unicode.display_width(text)
+    if need <= 0 { return text.copy() }
+    units: unicode.graphemes(if fill == "" { " " } else { fill })
+    if align == {
+        .Left -> "{text}{pad_fill(units, need)}"
+        .Right -> "{pad_fill(units, need)}{text}"
+        .Center -> {
+            left: need /% 2
+            "{pad_fill(units, left)}{text}{pad_fill(units, need - left)}"
+        }
+    }
 }
 
-/// Pad both sides to `width` scalars; an odd remainder goes to the right.
-///
-/// ```jet
-/// pad_center("x", 6, "ab") // => abxaba
-/// ```
-pad_center: fn(text: String, width: Int, fill: String) -> String {
-    pad_mode(text, width, fill, 2)
+// The text `{value:Pad(width, "fill")}` interpolates: `pad` aligned left.
+// The compiler reaches it through its role, never its name.
+#Builtin.Role(.FormatPad) priv __format_pad: fn(text: String, width: Int, fill: String) -> String {
+    pad(text, width, fill: fill)
 }
 
-/// `pad_right`.
-///
-/// ```jet
-/// pad("x", 3, ".") // => x..
-/// ```
-pad: fn(text: String, width: Int, fill: String) -> String { pad_right(text, width, fill) }
+// The text `{value:PadLeft(width, "fill")}` interpolates: `pad` aligned right.
+#Builtin.Role(.FormatPadLeft) priv __format_pad_left: fn(text: String, width: Int, fill: String) -> String {
+    pad(text, width, fill: fill, align: .Right)
+}
 
 /// `decimal` text with its whole digits grouped by commas in threes.
 ///
@@ -115,13 +149,35 @@ pad: fn(text: String, width: Int, fill: String) -> String { pad_right(text, widt
 /// ```
 grouped: fn(n: Float, frac: Int) -> String { group_decimal(float_fixed(n, frac)) }
 
-/// `n` with `frac` places, rounded half away from zero.
+/// `n` with `frac` places, rounding the exact binary value to nearest with
+/// ties to even.
 ///
 /// ```jet
-/// decimal(2.5, 0) // => 3
-/// decimal(0.125, 2) // => 0.13
+/// decimal(2.5, 0) // => 2
+/// decimal(62.5, 0) // => 62
+/// decimal(0.125, 2) // => 0.12
+/// decimal(2.675, 2) // => 2.67
 /// ```
 decimal: fn(n: Float, frac: Int) -> String { float_fixed(n, frac) }
+
+/// The shortest decimal digits that read back as the same binary64 value,
+/// laid out positionally: no exponent and no forced fraction digit, as Rust's
+/// `Display` for f64 writes them. Expanding the digits into place only adds
+/// zeros and never rounds again. +0 is `0`, -0 is `-0`, 1.0 is `1`; NaN is
+/// `NaN` and the infinities are `inf` and `-inf`. Ordinary `"{x}"` printing
+/// is unchanged; use this where a file needs the reference spelling.
+///
+/// ```jet
+/// shortest(0.0) == "0" // => true
+/// shortest(-0.0) == "-0" // => true
+/// shortest(1.25) == "1.25" // => true
+/// shortest(1e20) == "100000000000000000000" // => true
+/// shortest(1e-7) == "0.0000001" // => true
+/// ```
+shortest: fn(n: Float) -> String {
+    if !math.is_finite(n) { return "{n}" }
+    positional_digits("{n}")
+}
 
 /// `n` times 100 as `grouped` text with `frac` places, then `%`.
 ///
@@ -177,7 +233,8 @@ OctFormat: trait {
     oct: fn(self) -> String Err!,
 }
 
-/// `{value:Fixed(n)}`: decimal text with `digits` places after the point.
+/// `{value:Fixed(n)}`: decimal text with `digits` places after the point. A
+/// Float rounds its exact binary value to nearest, ties to even.
 ///
 /// ```jet
 /// Int{1234}.fixed(2) == "1234.00" // => true
@@ -185,7 +242,9 @@ OctFormat: trait {
 /// I32{1234}.fixed(0) == "1234" // => true
 /// U8{12}.fixed(2) == "12.00" // => true
 /// U64{7}.fixed(0) == "7" // => true
-/// Float{0.125}.fixed(2) == "0.13" // => true
+/// Float{0.125}.fixed(2) == "0.12" // => true
+/// Float{62.5}.fixed(0) == "62" // => true
+/// Float{0.375}.fixed(2) == "0.38" // => true
 /// F32{1.5}.fixed(1) == "1.5" // => true
 /// ```
 FixedFormat: trait {
@@ -201,7 +260,7 @@ FixedFormat: trait {
 /// I64{1234}.grouped(2) == "1,234.00" // => true
 /// U16{65535}.grouped(0) == "65,535" // => true
 /// U32{1000}.grouped(1) == "1,000.0" // => true
-/// Float{12345.625}.grouped(2) == "12,345.63" // => true
+/// Float{12345.625}.grouped(2) == "12,345.62" // => true
 /// F32{1024.5}.grouped(1) == "1,024.5" // => true
 /// ```
 GroupedFormat: trait {
@@ -211,8 +270,8 @@ GroupedFormat: trait {
 /// `{value:Sci(n)}`: scientific text with `digits` mantissa places.
 ///
 /// ```jet
-/// Float{2.5}.sci(0) == "3e0" // => true
-/// F32{1.25}.sci(1) == "1.3e0" // => true
+/// Float{2.5}.sci(0) == "2e0" // => true
+/// F32{1.25}.sci(1) == "1.2e0" // => true
 /// ```
 SciFormat: trait {
     sci: fn(self, digits: Int) -> String Err!,
@@ -233,15 +292,15 @@ PercentFormat: trait {
 // Int is not a size of the Signed family, so it has its own implementations;
 // each size of the Signed and Unsigned families takes its family's.
 impl Int.HexFormat {
-    hex: fn(self, digits: Int) -> String { __radix_signed_width(self, 16, digits) }
+    hex: fn(self, digits: Int) -> String { radix(self, 16, width: digits) }
 }
 
 impl Int.BinFormat {
-    bin: fn(self) -> String { __radix_signed_width(self, 2, 0) }
+    bin: fn(self) -> String { radix(self, 2) }
 }
 
 impl Int.OctFormat {
-    oct: fn(self) -> String { __radix_signed_width(self, 8, 0) }
+    oct: fn(self) -> String { radix(self, 8) }
 }
 
 impl Int.FixedFormat {
@@ -253,15 +312,15 @@ impl Int.GroupedFormat {
 }
 
 impl Signed.HexFormat {
-    hex: fn(self, digits: Int) -> String { __radix_signed_width(Int{self}, 16, digits) }
+    hex: fn(self, digits: Int) -> String { radix(Int{self}, 16, width: digits) }
 }
 
 impl Signed.BinFormat {
-    bin: fn(self) -> String { __radix_signed_width(Int{self}, 2, 0) }
+    bin: fn(self) -> String { radix(Int{self}, 2) }
 }
 
 impl Signed.OctFormat {
-    oct: fn(self) -> String { __radix_signed_width(Int{self}, 8, 0) }
+    oct: fn(self) -> String { radix(Int{self}, 8) }
 }
 
 impl Signed.FixedFormat {
@@ -273,15 +332,15 @@ impl Signed.GroupedFormat {
 }
 
 impl Unsigned.HexFormat {
-    hex: fn(self, digits: Int) -> String { __radix_signed_width(Int{self}, 16, digits) }
+    hex: fn(self, digits: Int) -> String { radix(Int{self}, 16, width: digits) }
 }
 
 impl Unsigned.BinFormat {
-    bin: fn(self) -> String { __radix_signed_width(Int{self}, 2, 0) }
+    bin: fn(self) -> String { radix(Int{self}, 2) }
 }
 
 impl Unsigned.OctFormat {
-    oct: fn(self) -> String { __radix_signed_width(Int{self}, 8, 0) }
+    oct: fn(self) -> String { radix(Int{self}, 8) }
 }
 
 impl Unsigned.FixedFormat {
@@ -363,8 +422,8 @@ priv decimal_spelling: fn(value: String) -> Int? {
     Val(if negative { -magnitude } else { magnitude })
 }
 
-// Owner ruling #4588: the mantissa rounds half away from zero, like
-// `decimal`, and a zero prints no sign. The mantissa is the exact decimal
+// The mantissa rounds the exact binary value to nearest with ties to even,
+// like `decimal`, and a zero prints no sign. The mantissa is the exact decimal
 // expansion of the binary value, so a carry renormalizes (9.999 -> 1.00e1).
 
 /// Scientific text: one leading digit, `frac` mantissa places, then `e` and
@@ -372,7 +431,7 @@ priv decimal_spelling: fn(value: String) -> Int? {
 ///
 /// ```jet
 /// sci(1234.5, 2) // => 1.23e3
-/// sci(0.125, 1) // => 1.3e-1
+/// sci(0.125, 1) // => 1.2e-1
 /// ```
 sci: fn(n: Float, frac: Int) -> String {
     if !math.is_finite(n) { return "{n}" }
@@ -405,7 +464,7 @@ sci: fn(n: Float, frac: Int) -> String {
         i += 1
     }
     numerator *= scale
-    ^rounded: round_ratio_half_away(numerator, denominator)
+    ^rounded: round_ratio_half_even(numerator, denominator)
     if rounded == scale * 10 {
         rounded = scale
         exponent += 1
@@ -413,21 +472,82 @@ sci: fn(n: Float, frac: Int) -> String {
     "{sign}{scaled_decimal(rounded, precision)}e{exponent}"
 }
 
+// `n / 10^precision` as plain digits, built in one pass over ASCII bytes.
 priv scaled_decimal: fn(n: Int, precision: Int) -> String {
-    digits: radix(n, 10)
-    if precision == 0 { return digits }
-    body: pad_left(digits, precision + 1, "0")
-    split: body.bytes().len() - precision
-    "{slice(body, 0, split)}.{slice(body, split, body.bytes().len())}"
+    digits: magnitude_digits(n, 10)
+    if precision <= 0 { return digits }
+    raw: digits.bytes()
+    ^out: [U8]{}
+    if raw.len() <= precision {
+        out.extend([U8]{U8{48}, U8{46}})
+        loop _ in 0..<(precision - raw.len()) { out.push(U8{48}) }
+        out.extend(raw)
+    } else {
+        split: raw.len() - precision
+        loop at in 0..<raw.len() {
+            if at == split { out.push(U8{46}) }
+            out.push(raw[at])
+        }
+    }
+    String.from_bytes(out) !! digits.copy()
 }
 
-// Exact positive rational rounding, half away from zero, shared by the
-// scientific and fixed formats.
-priv round_ratio_half_away: fn(numerator: Int, denominator: Int) -> Int {
+// Exact positive rational rounding to nearest, ties to even, shared by the
+// scientific and fixed formats and the byte displays.
+priv round_ratio_half_even: fn(numerator: Int, denominator: Int) -> Int {
     ^rounded: numerator /% denominator
-    remainder: numerator % denominator
-    if remainder * 2 >= denominator { rounded += 1 }
+    twice: (numerator % denominator) * 2
+    if twice > denominator || (twice == denominator && rounded % 2 == 1) { rounded += 1 }
     rounded
+}
+
+// `display` is a finite Float's ordinary text, its shortest round-trip digits
+// with an optional `.` and `e` exponent; the same digits, positionally.
+priv positional_digits: fn(display: String) -> String {
+    raw: display.bytes()
+    negative: raw.len() > 0 && raw[0] == (U8{45})
+    ^digits: [U8]{}
+    ^point: -1
+    ^exponent: 0
+    ^exponent_sign: 1
+    ^in_exponent: false
+    loop at in (if negative { 1 } else { 0 })..<raw.len() {
+        b: raw[at]
+        if in_exponent {
+            if b == (U8{45}) { exponent_sign = -1 } else if b >= (U8{48}) && b <= (U8{57}) {
+                exponent = exponent * 10 + Int{b} - 48
+            }
+        } else if b == (U8{46}) { point = digits.len() } else if b == (U8{101}) || b == (U8{69}) {
+            in_exponent = true
+        } else { digits.push(b) }
+    }
+    // `place` counts the digits before the decimal point.
+    ^place: (if point < 0 { digits.len() } else { point }) + exponent_sign * exponent
+    ^first: 0
+    loop first < digits.len() && digits[first] == (U8{48}) {
+        first += 1
+        place -= 1
+    }
+    ^last: digits.len()
+    loop last > first && digits[last - 1] == (U8{48}) { last -= 1 }
+    ^out: [U8]{}
+    if negative { out.push(U8{45}) }
+    if first == last {
+        out.push(U8{48})
+        return String.from_bytes(out) !! "0"
+    }
+    if place <= 0 {
+        out.extend([U8]{U8{48}, U8{46}})
+        loop _ in 0..<(-place) { out.push(U8{48}) }
+        loop at in first..<last { out.push(digits[at]) }
+    } else {
+        loop at in first..<last {
+            if at - first == place { out.push(U8{46}) }
+            out.push(digits[at])
+        }
+        loop _ in 0..<(place - (last - first)) { out.push(U8{48}) }
+    }
+    String.from_bytes(out) !! display.copy()
 }
 
 // Expand only one complete outer fragment, with quoted delimiters ignored and
@@ -454,10 +574,10 @@ priv pretty_fragment: fn(value: String, indent: Int) -> String {
     prefix: byte_slice(text, 0, open_at).trim_end().copy()
     body: byte_slice(text, open_at + 1, end)
     trimmed_body: body.trim().copy()
-    open_text: String.from_bytes([U8]{open}) !! panic("core.text.fmt.pretty_fragment: Core-built text is not UTF-8: {err:Debug}")
-    close_text: String.from_bytes([U8]{close}) !! panic("core.text.fmt.pretty_fragment: Core-built text is not UTF-8: {err:Debug}")
+    open_text: structure_text(open)
+    close_text: structure_text(close)
     if trimmed_body == "" { return "{prefix} {open_text}{close_text}".trim_start().copy() }
-    if open == (U8{91}) && (trimmed_body == ":" || trimmed_body.lower() == "redacted") {
+    if open == (U8{91}) && (trimmed_body == ":" || trimmed_body.to_lower() == "redacted") {
         return text
     }
     ^out: if prefix == "" { open_text } else { "{prefix} {open_text}" }
@@ -497,6 +617,18 @@ priv structure_close: fn(open: U8) -> U8? {
     if open == (U8{91}) { return Val(U8{93}) }
     if open == (U8{40}) { return Val(U8{41}) }
     None
+}
+
+// The text of one structural delimiter byte.
+priv structure_text: fn(byte: U8) -> String {
+    if {
+        byte == (U8{123}) -> "{{"
+        byte == (U8{125}) -> "}}"
+        byte == (U8{91}) -> "["
+        byte == (U8{93}) -> "]"
+        byte == (U8{40}) -> "("
+        else -> ")"
+    }
 }
 
 priv first_structure: fn(value: String) -> Int? {
@@ -548,31 +680,47 @@ priv byte_slice: fn(value: String, start: Int, end: Int) -> String {
     String.from_bytes(slice_b(value.bytes(), start, end)) !! panic("core.text.fmt.byte_slice: Core-built text is not UTF-8: {err:Debug}")
 }
 
-/// SI units (1000), one decimal below 10 and rounded at or above 10, half
-/// away from zero, in exact Int arithmetic: no magnitude passes through Float.
+/// A byte count in SI units (1000): `B`, `KB`, `MB`, `GB`, `TB`, `PB`, `EB`.
+/// A scaled value below 10 shows one decimal and at or above 10 whole units,
+/// both rounded to nearest with ties to even on the exact count (1250 ->
+/// "1.2 KB", 1150 -> "1.2 KB", 1050 -> "1 KB", 10500 -> "10 KB"); a trailing
+/// `.0` is dropped. Exact Int arithmetic: no magnitude passes through Float.
+/// `bytes_binary` is the same display in 1024 units.
 ///
 /// ```jet
-/// bytes(999) // => 999 B
-/// bytes(1500) // => 1.5 KB
-/// bytes(12345678) // => 12 MB
+/// bytes(1500000) == "1.5 MB" // => true
+/// bytes(1250) == "1.2 KB" // => true
+/// bytes(999) == "999 B" // => true
 /// ```
-bytes: fn(n: Int) -> String {
+bytes: fn(n: Int) -> String { scaled_bytes(n, 1000, ["B", "KB", "MB", "GB", "TB", "PB", "EB"]) }
+
+/// A byte count in IEC binary units (1024): `B`, `KiB`, `MiB`, `GiB`, `TiB`,
+/// `PiB`, `EiB`, with the same one-decimal rounding as `bytes`.
+///
+/// ```jet
+/// bytes_binary(1500000) == "1.4 MiB" // => true
+/// bytes_binary(1536) == "1.5 KiB" // => true
+/// bytes_binary(1024) == "1 KiB" // => true
+/// ```
+bytes_binary: fn(n: Int) -> String {
+    scaled_bytes(n, 1024, ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"])
+}
+
+priv scaled_bytes: fn(n: Int, base: Int, units: [String]) -> String {
     sign: if n < 0 { "-" } else { "" }
-    units: ["B", "KB", "MB", "GB", "TB", "PB", "EB"]
     size: abs_int(n)
     ^scale: 1
     ^unit: 0
-    loop unit + 1 < units.len() && size /% scale >= 1000 {
-        scale *= 1000
+    loop unit + 1 < units.len() && size /% scale >= base {
+        scale *= base
         unit += 1
     }
     whole: size /% scale
-    rest: size %% scale
     shown: if {
         unit == 0 -> "{whole}"
-        whole >= 10 -> "{whole + (if rest * 2 >= scale { 1 } else { 0 })}"
+        whole >= 10 -> "{round_ratio_half_even(size, scale)}"
         else -> {
-            tenths: (size * 20 + scale) /% (scale * 2)
+            tenths: round_ratio_half_even(size * 10, scale)
             if tenths %% 10 == 0 { "{tenths /% 10}" } else { "{tenths /% 10}.{tenths %% 10}" }
         }
     }
@@ -613,16 +761,10 @@ priv abs_int: fn(n: Int) -> Int { if n < 0 { -n } else { n } }
 
 priv grouped_int: fn(n: Int) -> String {
     sign: if n < 0 { "-" } else { "" }
-    "{sign}{grouped_digits(radix(abs_int(n), 10))}"
+    "{sign}{grouped_digits(magnitude_digits(abs_int(n), 10))}"
 }
 
-// `n` in `base`, its digits zero-padded to `width` after the sign.
-priv __radix_signed_width: fn(n: Int, base: Int, width: Int) -> String {
-    sign: if n < 0 { "-" } else { "" }
-    "{sign}{pad_left(radix(abs_int(n), base), width, "0")}"
-}
-
-priv radix: fn(n: Int, base: Int) -> String {
+priv magnitude_digits: fn(n: Int, base: Int) -> String {
     if n == 0 { return "0" }
     ^digits: [U8]{}
     ^x: n
@@ -635,15 +777,18 @@ priv radix: fn(n: Int, base: Int) -> String {
     String.from_bytes(digits) !! panic("core.text.fmt.radix: Core-built text is not UTF-8: {err:Debug}")
 }
 
-// Owner ruling 2026-10-05 (#4588), one rounding with the runtime kernel
-// (TextFmt.jet jet_fmt_decimal_into, the `:Fixed(n)` selector): round the exact
-// binary value at `precision` decimals, half away from zero (2.675 -> "2.67",
-// 0.125 -> "0.13"). One correctly rounded `n * 10^precision` names that
-// rounding unless it lies within an ulp of a half; then, and past 2^52 or 22
-// places, the exact binary expansion decides. A negative value keeps its sign
-// when it rounds to zero (-0.001 -> "-0.00", #5072 c51), JavaScript's toFixed
-// and Python's `:.2f` print it; negative zero is not below zero and prints
-// "0.00", as toFixed prints it.
+// Fixed-precision rounding, one rounding with the `:Fixed(n)` selector: round
+// the exact binary value at `precision` decimals to nearest, ties to even, as
+// Rust's `{:.N}` prints it (62.5 -> "62", 0.125 -> "0.12", 0.375 -> "0.38";
+// 2.675 is below its tie and prints "2.67"). One correctly rounded
+// `n * 10^precision` names that rounding unless it lies within an ulp of a
+// half; then, and past 2^52 or 22 places, the exact binary expansion decides.
+// A binary64 value has at most 1074 fractional digits, so places past its own
+// exact expansion are zeros and cost no arithmetic: any precision runs in time
+// linear in the text it returns. A negative value keeps its sign when it
+// rounds to zero (-0.001 -> "-0.00", #5072 c51), as JavaScript's toFixed and
+// Python's `:.2f` print it; negative zero is not below zero and prints "0.00",
+// as toFixed prints it.
 priv float_fixed: fn(n: Float, frac: Int) -> String {
     if !math.is_finite(n) { return "{n}" }
     precision: if frac < 0 { 0 } else { frac }
@@ -675,14 +820,20 @@ priv float_fixed: fn(n: Float, frac: Int) -> String {
     }
     ^denominator: 1
     if shift >= 0 { numerator = numerator << shift } else { denominator = denominator << -shift }
+    // 2^-k has exactly k decimal places: past them no digit needs rounding.
+    exact_places: if shift < 0 { -shift } else { 0 }
+    work: if precision < exact_places { precision } else { exact_places }
     ^i: 0
-    loop i < precision {
+    loop i < work {
         numerator *= 10
         i += 1
     }
-    rounded: round_ratio_half_away(numerator, denominator)
+    rounded: round_ratio_half_even(numerator, denominator)
     sign: if n < 0.0 { "-" } else { "" }
-    "{sign}{scaled_decimal(rounded, precision)}"
+    body: scaled_decimal(rounded, work)
+    if work == precision { return "{sign}{body}" }
+    point: if work == 0 { "." } else { "" }
+    "{sign}{body}{point}{"0".repeat(precision - work)}"
 }
 
 priv trim_point_zero: fn(text: String) -> String {
@@ -707,24 +858,18 @@ priv grouped_digits: fn(text: String) -> String {
     String.from_bytes(out) !! text.copy()
 }
 
-// Empty fill means space, and each centered side begins its own fill cycle.
-priv pad_mode: fn(text: String, width: Int, fill: String, mode: Int) -> String {
-    need: width - unicode.scalar_count(text)
-    if need <= 0 { return text.copy() }
-    units: unicode.scalars(if fill == "" { " " } else { fill })
-    if mode == 2 {
-        left: need /% 2
-        return "{pad_fill(units, left)}{text}{pad_fill(units, need - left)}"
-    }
-    added: pad_fill(units, need)
-    if mode == 0 { "{added}{text}" } else { "{text}{added}" }
-}
-
-priv pad_fill: fn(units: [String], need: Int) -> String {
+// `columns` display columns of `units` in turn; once the next unit is
+// zero-width or wider than the columns left, spaces fill the rest.
+priv pad_fill: fn(units: [String], columns: Int) -> String {
     ^out: ""
+    ^left: columns
     ^i: 0
-    loop i < need {
-        out = "{out}{units[i % units.len()]}"
+    loop left > 0 {
+        unit: units[i % units.len()]
+        unit_width: unicode.display_width(unit)
+        if unit_width <= 0 || unit_width > left { return "{out}{spaces(left)}" }
+        out = "{out}{unit}"
+        left -= unit_width
         i += 1
     }
     out
@@ -761,25 +906,30 @@ priv slice_b: fn(raw: [U8], start: Int, end: Int) -> [U8] {
     }
 }
 
-#Test("fmt ruling #4588 scientific grouping and padding policy") {
+#Test("fmt scientific, grouping and padding policy") {
     assert_eq(percent(12345.625, 2), "1,234,562.50%")
-    assert_eq(sci(2.5, 0), "3e0")
+    assert_eq(sci(2.5, 0), "2e0")
     assert_eq(sci(-0.0, 2), "0.00e0")
     assert_eq(sci(999.999, 2), "1.00e3")
-    assert_eq(sci(0.125, 1), "1.3e-1")
-    assert_eq(sci(1.25, 1), "1.3e0")
-    assert_eq(sci(-1.25, 1), "-1.3e0")
+    assert_eq(sci(0.125, 1), "1.2e-1")
+    assert_eq(sci(1.25, 1), "1.2e0")
+    assert_eq(sci(-1.25, 1), "-1.2e0")
+    assert_eq(sci(3.5, 0), "4e0")
     assert_eq(sci(1e23, 2), "1.00e23")
     assert_eq(sci(math.from_bits(1), 2), "4.94e-324")
-    assert_eq(pad_left("x", 3, ""), "  x")
-    assert_eq(pad_center("x", 6, "ab"), "abxaba")
+    assert_eq(pad("x", 3, fill: "", align: .Right), "  x")
+    assert_eq(pad("x", 6, fill: "ab", align: .Center), "abxaba")
 }
 
-#Test("fmt ruling #4588 fixed rounding, signed rounded zero and compatibility units") {
-    assert_eq(decimal(2.5, 0), "3")
+#Test("fmt fixed rounding ties to even, signed rounded zero and units") {
+    // Ties round to even on the exact binary value, as Rust's {:.N}.
+    assert_eq(decimal(2.5, 0), "2")
     assert_eq(decimal(3.5, 0), "4")
-    assert_eq(decimal(-2.5, -1), "-3")
-    assert_eq(decimal(0.125, 2), "0.13")
+    assert_eq(decimal(62.5, 0), "62")
+    assert_eq(decimal(-2.5, -1), "-2")
+    assert_eq(decimal(0.125, 2), "0.12")
+    assert_eq(decimal(1.5, 1), "1.5")
+    assert_eq(decimal(Float{5} / Float{8} * 100.0, 0), "62")
     // A negative value that rounds to zero keeps its sign (#5072 c51), as
     // JavaScript's toFixed and Python's :.2f print it.
     assert_eq(decimal(-0.001, 2), "-0.00")
@@ -795,17 +945,57 @@ priv slice_b: fn(raw: [U8], start: Int, end: Int) -> [U8] {
     assert_eq(decimal(-0.0, 0), "0")
     // The exact binary value decides (#5072): 1.115 is 1.11499999999999999112..., below the tie.
     assert_eq(decimal(1.115, 2), "1.11")
-    // True binary ties round away from zero.
+    // True binary ties round to the even neighbour.
     assert_eq(decimal(0.375, 2), "0.38")
-    assert_eq(decimal(-0.125, 2), "-0.13")
+    assert_eq(decimal(-0.125, 2), "-0.12")
+    assert_eq(decimal(-0.625, 2), "-0.62")
+    assert_eq(decimal(0.0625, 3), "0.062")
     // Past the Int range the exact expansion is used (1e20 is exactly 10^20).
     assert_eq(decimal(1e20, 2), "100000000000000000000.00")
     assert_eq(decimal(-1e20, 0), "-100000000000000000000")
-    assert_eq(grouped(12345.625, 2), "12,345.63")
-    assert_eq(percent(-12345.625, 0), "-1,234,563%")
+    assert_eq(grouped(12345.625, 2), "12,345.62")
+    assert_eq(percent(-12345.625, 0), "-1,234,562%")
+    // Places past the exact binary expansion are zeros, in linear time.
+    assert_eq(decimal(0.1, 60), "0.100000000000000005551115123125782702118158340454101562500000")
+    assert_eq(decimal(1.0, 2000).bytes().len(), 2002)
+    assert_eq(decimal(math.from_bits(1), 1100).bytes().len(), 1102)
+    assert_eq(decimal(-1e300, 3).bytes().len(), 306)
     assert_eq(bytes(1001), "1 KB")
     assert_eq(bytes(-1001), "-1 KB")
+    assert_eq(bytes(1250), "1.2 KB")
+    assert_eq(bytes(1150), "1.2 KB")
+    assert_eq(bytes(1050), "1 KB")
+    assert_eq(bytes(1500000), "1.5 MB")
+    assert_eq(bytes(999), "999 B")
+    assert_eq(bytes(10500), "10 KB")
+    assert_eq(bytes(11500), "12 KB")
+    assert_eq(bytes_binary(1500000), "1.4 MiB")
+    assert_eq(bytes_binary(1023), "1023 B")
+    assert_eq(bytes_binary(1024), "1 KiB")
+    assert_eq(bytes_binary(1280), "1.2 KiB")
+    assert_eq(bytes_binary(-1536), "-1.5 KiB")
+    assert_eq(bytes_binary(9223372036854775807), "8 EiB")
     assert_eq(duration(-9223372036854775808), "-106751991167d 7h 12m")
+}
+
+#Test("fmt shortest is the positional round-trip spelling") {
+    assert_eq(shortest(0.0), "0")
+    assert_eq(shortest(-0.0), "-0")
+    assert_eq(shortest(1.0), "1")
+    assert_eq(shortest(-1.25), "-1.25")
+    assert_eq(shortest(0.1), "0.1")
+    assert_eq(shortest(0.3), "0.3")
+    assert_eq(shortest(100.0), "100")
+    assert_eq(shortest(1e20), "100000000000000000000")
+    assert_eq(shortest(1e21), "1000000000000000000000")
+    assert_eq(shortest(123456789012345680000.0), "123456789012345680000")
+    assert_eq(shortest(1e-7), "0.0000001")
+    assert_eq(shortest(2.5e-5), "0.000025")
+    assert_eq(shortest(math.from_bits(1)).bytes().len(), 326)
+    assert_eq(shortest(1.7976931348623157e308).bytes().len(), 309)
+    assert_eq(shortest(Float{0.0} / Float{0.0}), "NaN")
+    assert_eq(shortest(Float{1.0} / Float{0.0}), "inf")
+    assert_eq(shortest(Float{-1.0} / Float{0.0}), "-inf")
 }
 
 #Test("fmt Rust nested fragment scanner") {

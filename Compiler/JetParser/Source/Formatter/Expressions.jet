@@ -5,6 +5,7 @@ use {
     textparse: core.text.parse
     jet_foundation.[
         AST_NODE_GENERATED,
+        MARKER_DIR,
         AccessConvention,
         BinMatchPart,
         BinOp,
@@ -122,7 +123,7 @@ use {
         ast_over_stmt_loop,
         ast_over_stmt_return,
         ast_over_stmt_switch,
-        ast_over_stmt_yield,
+        ast_over_stmt_emit,
         NAME_ERR,
         NAME_SHARED,
         ast_name_is,
@@ -181,13 +182,13 @@ JetFmtBinary: struct {
 jfmt_if_parts: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> JetFmtIf? {
     if ast_over_expr_kind(tables, own, expr) == .If {
         if_view: ast_over_expr_if(tables, own, expr)
-        cond: if_view.cond.move()
+        cond: if_view.cond.copy()
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         then_body: ast_view_owned(if_view.then_body)
-        then_value: if_view.then_value.move()
+        then_value: if_view.then_value.copy()
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         else_body: ast_view_owned(if_view.else_body)
-        else_value: if_view.else_value.move()
+        else_value: if_view.else_value.copy()
         span: if_view.span
         return Val(JetFmtIf{cond: cond, then_body: then_body, then_value: then_value, else_body: else_body, else_value: else_value, span: span})
     }
@@ -197,9 +198,9 @@ jfmt_if_parts: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> JetFmtIf
 jfmt_binary_parts: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -> JetFmtBinary? {
     if ast_over_expr_kind(tables, own, expr) == .Binary {
         binary_view: ast_over_expr_binary(tables, own, expr)
-        op: binary_view.op.move()
-        left: binary_view.left.move()
-        right: binary_view.right.move()
+        op: binary_view.op.copy()
+        left: binary_view.left.copy()
+        right: binary_view.right.copy()
         span: binary_view.span
         return Val(JetFmtBinary{op: op, left: left, right: right, span: span})
     }
@@ -400,7 +401,7 @@ jfmt_guard_arm_test: fn(tables: ASTTables, own: ASTTables, cond: ExprNode) -> Ex
         if ast_over_expr_kind(tables, own, test) == .Binary {
             binary_view: ast_over_expr_binary(tables, own, test)
             if jfmt_bin_op_spell(binary_view.op) == "&&" {
-                test = binary_view.left.move()
+                test = binary_view.left.copy()
                 skip
             }
         }
@@ -424,7 +425,7 @@ jfmt_dispatch_value_head: fn(tables: ASTTables, own: ASTTables, f: JetFmt, expr:
         .Binary -> {
             binary_view: ast_over_expr_binary(tables, own, cond)
             op: binary_view.op
-            left: binary_view.left.move()
+            left: binary_view.left.copy()
             if jfmt_same_op(op, table_op) {
                 return Val(JetFmtDispatchHead{subject: left, op: table_op})
             }
@@ -437,7 +438,7 @@ jfmt_dispatch_value_head: fn(tables: ASTTables, own: ASTTables, f: JetFmt, expr:
                     if ast_over_expr_kind(tables, own, first) == .Binary {
                         inner_view: ast_over_expr_binary(tables, own, first)
                         if jfmt_bin_op_spell(inner_view.op) == "||" {
-                            first = inner_view.left.move()
+                            first = inner_view.left.copy()
                             skip
                         }
                     }
@@ -445,7 +446,7 @@ jfmt_dispatch_value_head: fn(tables: ASTTables, own: ASTTables, f: JetFmt, expr:
                 }
                 first_binary: jfmt_binary_parts(tables, own, first) ?? return None
                 if jfmt_same_op(first_binary.op, table_op) && jfmt_is_all_value_alts(tables, own, f, first_binary.left, table_op, cond) {
-                    return Val(JetFmtDispatchHead{subject: first_binary.left, op: table_op})
+                    return Val(JetFmtDispatchHead{subject: first_binary.left.copy(), op: table_op})
                 }
             }
             JetFmtDispatchHead?{None}
@@ -454,7 +455,7 @@ jfmt_dispatch_value_head: fn(tables: ASTTables, own: ASTTables, f: JetFmt, expr:
         // PatternTest; the table subject is the test's subject (`==` only).
         .PatternTest -> {
             pattern_test_view: ast_over_expr_pattern_test(tables, own, cond)
-            subject: pattern_test_view.subject.move()
+            subject: pattern_test_view.subject.copy()
             if jfmt_bin_op_spell(table_op) == "==" {
                 return Val(JetFmtDispatchHead{subject: subject, op: table_op})
             }
@@ -620,7 +621,7 @@ jfmt_fmt_guard_table: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Ex
             if parts.else_body.len() == 0 && jfmt_is_no_else(tables, own, parts.else_value) { break }
             jfmt_table_arm_break(^f, compact)
             if jfmt_table_continues(tables, own, parts.else_body, parts.else_value, parts.span, table_span) {
-                arm = parts.else_value
+                arm = parts.else_value.copy()
                 skip
             }
             else_end: jfmt_table_arm_lead(^f, ^arms)
@@ -648,7 +649,7 @@ jfmt_fmt_guard_table: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Ex
         jfmt_table_arm_end(^f, arm_end)
         jfmt_table_arm_break(^f, compact)
         if jfmt_table_continues(tables, own, parts.else_body, parts.else_value, parts.span, table_span) {
-            arm = parts.else_value
+            arm = parts.else_value.copy()
             skip
         }
         else_end: jfmt_table_arm_lead(^f, ^arms)
@@ -1732,14 +1733,14 @@ jfmt_fmt_method_suffix: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, receiv
             jfmt_write(^f, ".")
             jfmt_write_postfix_member(^f, method)
             jfmt_fmt_call_type_args(^f, type_args, method_span.end)
-            jfmt_fmt_method_args(tables, own, ^f, method, args, Val(method_span.end))
+            jfmt_fmt_call_args_with_template(tables, own, ^f, args, Val(method_span.end))
             f.indent -= 1
         }
         else -> {
             jfmt_write(^f, ".")
             jfmt_write_postfix_member(^f, method)
             jfmt_fmt_call_type_args(^f, type_args, method_span.end)
-            jfmt_fmt_method_args(tables, own, ^f, method, args, Val(method_span.end))
+            jfmt_fmt_call_args_with_template(tables, own, ^f, args, Val(method_span.end))
         }
     }
 }
@@ -2274,24 +2275,24 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
             jfmt_write(^f, "?.")
             jfmt_write_postfix_member(^f, jfmt_name(f, method))
             jfmt_fmt_call_type_args(^f, type_args.copy(), method_span.end)
-            jfmt_fmt_method_args(tables, own, ^f, jfmt_name(f, method), args.copy(), Val(method_span.end))
+            jfmt_fmt_call_args_with_template(tables, own, ^f, args.copy(), Val(method_span.end))
         }
         .StructLit -> {
             struct_lit_view: ast_over_expr_struct_lit(tables, own, expr)
-            type_name: struct_lit_view.type_name
+            type_name_value: struct_lit_view.type_name
             type_args: struct_lit_view.type_args
             import_ns: struct_lit_view.import_ns
             fields: struct_lit_view.fields
             inferred: struct_lit_view.inferred
             span: struct_lit_view.span
-            if type_name == NAME_ERR {
+            if type_name_value == NAME_ERR {
                 jfmt_fmt_err_constructor(tables, own, ^f, fields.copy(), span)
                 return
             }
             // `Type{ … }` (named) or `{ … }` (inferred).
-            head_dropped: inferred || (f.simplify && jfmt_struct_lit_head_is_redundant(f, jfmt_name(f, type_name), type_args.copy(), jfmt_name(f, import_ns)))
+            head_dropped: inferred || (f.simplify && jfmt_struct_lit_head_is_redundant(f, jfmt_name(f, type_name_value), type_args.copy(), jfmt_name(f, import_ns)))
             if !head_dropped {
-                jfmt_fmt_named_struct_head(^f, jfmt_name(f, type_name), type_args.copy(), jfmt_name(f, import_ns), Val(span))
+                jfmt_fmt_named_struct_head(^f, jfmt_name(f, type_name_value), type_args.copy(), jfmt_name(f, import_ns), Val(span))
             }
             jfmt_fmt_struct_lit_body(tables, own, ^f, fields.copy(), span)
         }
@@ -2304,21 +2305,23 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
         }
         .EnumLit -> {
             enum_lit_view: ast_over_expr_enum_lit(tables, own, expr)
-            type_name: enum_lit_view.type_name
+            type_name_value: enum_lit_view.type_name
             variant: enum_lit_view.variant
             variant_span: enum_lit_view.variant_span
             args: enum_lit_view.args
             leading_dot: enum_lit_view.leading_dot
             span: enum_lit_view.span
-            jfmt_fmt_enum_lit(tables, own, ^f, jfmt_name(f, type_name), jfmt_name(f, variant), variant_span, args.copy(), leading_dot, span)
+            jfmt_fmt_enum_lit(tables, own, ^f, jfmt_name(f, type_name_value), jfmt_name(f, variant), variant_span, args.copy(), leading_dot, span)
         }
-        // A direct value-fact application.
+        // A direct value-fact application; `#Dir("Assets")` keeps its
+        // parenthesized path against the name, as it is written.
         .Tainted -> {
             tainted_view: ast_over_expr_tainted(tables, own, expr)
             inner: tainted_view.value
             kind: tainted_view.tag
             fact: if kind != name_empty() { jfmt_name(f, kind) } else { "Input" }
-            jfmt_write(^f, "#{fact} ")
+            joined: fact == MARKER_DIR && ast_over_expr_kind(tables, own, inner) == .Paren
+            jfmt_write(^f, if joined { "#{fact}" } else { "#{fact} " })
             jfmt_fmt_expr(tables, own, ^f, inner, JFMT_PREC_UNARY)
         }
         .Present -> {
@@ -2537,7 +2540,7 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
         .Paren -> {
             paren_view: ast_over_expr_paren(tables, own, expr)
             inner: paren_view.value
-            span: paren_view.span.move()
+            span: paren_view.span.copy()
             node: paren_view.id
             if node == AST_NODE_GENERATED {
                 jfmt_fmt_expr(tables, own, ^f, inner, prec)
@@ -2644,9 +2647,12 @@ jfmt_grouping_has_open_brace: fn(f: JetFmt, span: Span) -> Bool {
             escaped = !escaped && byte == 92
             skip
         }
-        if byte == 34 { in_string = true }
-        if byte == 40 || byte == 91 { depth += 1 }
-        if byte == 41 || byte == 93 { depth -= 1 }
+        if byte == {
+            34 -> in_string = true
+            40 | 91 -> depth += 1
+            41 | 93 -> depth -= 1
+            else -> {}
+        }
     }
     false
 }
@@ -2708,7 +2714,7 @@ jfmt_fmt_value_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [St
         .CountedLoop -> {
             counted_loop_view: ast_over_stmt_counted_loop(tables, own, controller)
             init: counted_loop_view.init
-            cond: counted_loop_view.cond.move()
+            cond: counted_loop_view.cond.copy()
             step: counted_loop_view.step
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             inner: ast_view_owned(counted_loop_view.body)
@@ -2723,7 +2729,7 @@ jfmt_fmt_value_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [St
             }
             jfmt_fmt_value_loop_body(tables, own, ^f, inner, span)
         }
-        .Expr | .Val | .Assign | .Return | .While | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> return
+        .Expr | .Val | .Assign | .Return | .While | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> return
     }
     if route_attached && body.len() > 1 {
         route: body[body.len() - 1]
@@ -2731,7 +2737,7 @@ jfmt_fmt_value_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [St
         if ast_over_stmt_kind(tables, own, route) == {
             .BreakLabelValue -> {
                 break_label_value_view: ast_over_stmt_break_label_value(tables, own, route)
-                value: break_label_value_view.value.move()
+                value: break_label_value_view.value.copy()
                 jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
             }
             .Return -> {
@@ -2745,20 +2751,20 @@ jfmt_fmt_value_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [St
             }
             .Expr -> {
                 expr_view: ast_over_stmt_expr(tables, own, route)
-                value: expr_view.expr.move()
+                value: expr_view.expr.copy()
                 jfmt_fmt_expr(tables, own, ^f, value, JFMT_PREC_OR_FALLBACK)
             }
             .BreakLabel -> {
                 break_label_view: ast_over_stmt_break_label(tables, own, route)
-                name: break_label_view.name.move()
+                name: break_label_view.name.copy()
                 jfmt_write(^f, if jfmt_is_generated_label(jfmt_name(f, name)) { "break" } else { "break({jfmt_name(f, name)})" })
             }
             .ContinueLabel -> {
                 continue_label_view: ast_over_stmt_continue_label(tables, own, route)
-                name: continue_label_view.name.move()
+                name: continue_label_view.name.copy()
                 jfmt_write(^f, if jfmt_is_generated_label(jfmt_name(f, name)) { "skip" } else { "skip({jfmt_name(f, name)})" })
             }
-            .Val | .Assign | .While | .For | .Switch | .Break | .BreakValue | .Continue | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {}
+            .Val | .Assign | .While | .For | .Switch | .Break | .BreakValue | .Continue | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {}
         }
     }
 }
@@ -2891,7 +2897,7 @@ jfmt_fmt_collecting_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, lamb
             .CountedLoop -> {
                 counted_loop_view: ast_over_stmt_counted_loop(tables, own, current)
                 init: counted_loop_view.init
-                cond: counted_loop_view.cond.move()
+                cond: counted_loop_view.cond.copy()
                 step: counted_loop_view.step
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 body: ast_view_owned(counted_loop_view.body)
@@ -2905,7 +2911,7 @@ jfmt_fmt_collecting_loop: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, lamb
                 jfmt_fmt_collecting_body(tables, own, ^f, body, entry_value)
                 break
             }
-            .Expr | .Val | .Assign | .Return | .While | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> break
+            .Expr | .Val | .Assign | .Return | .While | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> break
         }
     }
 }
@@ -2926,7 +2932,7 @@ jfmt_fmt_collecting_body: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body
 
 jfmt_fmt_collecting_body_stmts: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, statements: [StmtNode], entry_value: ExprNode?) {
     ^tail_value: ExprNode?{None}
-    if statements.len() > 0 && ast_over_stmt_kind(tables, own, statements[statements.len() - 1]) == .Yield { tail_value = Val(ast_over_stmt_yield(tables, own, statements[statements.len() - 1]).value) }
+    if statements.len() > 0 && ast_over_stmt_kind(tables, own, statements[statements.len() - 1]) == .Emit { tail_value = Val(ast_over_stmt_emit(tables, own, statements[statements.len() - 1]).value) }
     value: tail_value ?? {
         jfmt_write(^f, " {{}}")
         return
@@ -3514,7 +3520,7 @@ jfmt_task_marker_head: fn(tables: ASTTables, own: ASTTables, f: JetFmt, receiver
 jfmt_fmt_task_surface_method: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, form: TaskForm, args: [CallArg], marker: String?) -> Bool {
     if form == .Timeout && args.len() == 1 {
         jfmt_write(^f, task_form_spelling(form))
-        jfmt_fmt_method_args(tables, own, ^f, "timeout", args, None)
+        jfmt_fmt_call_args_with_template(tables, own, ^f, args, None)
         return true
     }
     if form == .Spawn {
@@ -3564,7 +3570,7 @@ jfmt_fmt_task_surface_method: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, 
             named = true
             loop field in ast_view_owned(tuple_lit_view.fields) {
                 names.push(jfmt_name(f, field.name))
-                branches.push(field.value)
+                branches.push(field.value.copy())
             }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> return false
@@ -3597,23 +3603,6 @@ jfmt_fmt_task_surface_method: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, 
     }
     jfmt_write(^f, "}}")
     true
-}
-
-jfmt_fmt_method_args: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, method: String, args: [CallArg], source_start: Int?) {
-    jfmt_fmt_view_or_call_args(tables, own, ^f, method, args, source_start)
-}
-
-// `view(a..b)` keeps its range spelling.
-jfmt_fmt_view_or_call_args: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, method: String, args: [CallArg], source_start: Int?) {
-    if method == "view" && args.len() == 2 {
-        jfmt_write(^f, "(")
-        jfmt_fmt_expr(tables, own, ^f, args[0].expr, JFMT_PREC_OR_FALLBACK)
-        jfmt_write(^f, "..")
-        jfmt_fmt_expr(tables, own, ^f, args[1].expr, JFMT_PREC_OR_FALLBACK)
-        jfmt_write(^f, ")")
-        return
-    }
-    jfmt_fmt_call_args_with_template(tables, own, ^f, args, source_start)
 }
 
 jfmt_fmt_call_args_with_template: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, args: [CallArg], source_start: Int?) {
@@ -3865,7 +3854,7 @@ jfmt_complement_operand: fn(tables: ASTTables, own: ASTTables, expr: ExprNode) -
     if ast_over_expr_kind(tables, own, expr) != .Unary { return None }
     unary_view: ast_over_expr_unary(tables, own, expr)
     if unary_view.op != UnOp.Complement { return None }
-    Val(unary_view.operand)
+    Val(unary_view.operand.copy())
 }
 
 // `next` is the index of the part after this one, the first of the

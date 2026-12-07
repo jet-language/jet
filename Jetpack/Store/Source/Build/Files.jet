@@ -84,7 +84,7 @@ build_snapshot_declared_inputs: fn(base: String, action: HermeticBuildAction) -[
             if read.capture == {
                 .Val(capture) -> inputs.push(capture)
                 .None -> {
-                    failure = Val(read.error ?? BuildIOError.new(.Other, "reading `{action.inputs[index]}` stopped"))
+                    failure = Val(read.error.copy() ?? BuildIOError.new(.Other, "reading `{action.inputs[index]}` stopped"))
                 }
             }
         }
@@ -104,7 +104,7 @@ build_snapshot_input: fn(base: String, input: String) -[FS]> {capture: ActionInp
 build_capture_input: fn(base: String, input: String) -[FS]> ActionInputCapture BuildIOError! {
     path: build_resolve_under(base, input)!
     streamed: build_stream_file_digest(base, path, shown: input) !! return Err(err)
-    Ok(ActionInputCapture{snapshot: ActionInputSnapshot{path: input.copy(), digest: streamed.digest, byte_len: streamed.byte_len, executable: streamed.executable}, source: path})
+    Ok(ActionInputCapture{snapshot: ActionInputSnapshot{path: input.copy(), digest: streamed.digest.copy(), byte_len: streamed.byte_len, executable: streamed.executable}, source: path})
 }
 
 // Every file of each folder `action` reads whole, as the input snapshots its
@@ -417,9 +417,10 @@ build_output_parent: fn(base: String, parts: [String]) -[FS]> files.Directory Bu
 build_ensure_real_directory: fn(path: String) -[FS]> BuildIOError! {
     ^current: if path.starts_with("/") { "/" } else { "" }
     loop part in path.split("/") {
-        if part == "" || part == "." { skip }
-        if part == ".." {
-            return Err(BuildIOError.new(.InvalidInput, "directory path contains `..`"))
+        if part == {
+            "" | "." -> skip
+            ".." -> return Err(BuildIOError.new(.InvalidInput, "directory path contains `..`"))
+            else -> {}
         }
         current = if current == "" { part } else { files.join(current, part) }
         build_ensure_real_directory_step(current, "directory path `{current}` is a symlink", "directory path `{current}` is not a directory", "directory path `{current}` is not a real directory")!

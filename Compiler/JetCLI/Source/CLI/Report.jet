@@ -10,13 +10,13 @@ use {
     jet_foundation.[
         Diagnostic,
         DiagnosticBuildError,
-        DiagnosticCause,
         DiagnosticCryptoMisuseReason,
         DiagnosticOrigin,
         DiagnosticRecord,
         DiagnosticRecordOrigin,
         DiagnosticRecordSpan,
         DiagnosticSourceTexts,
+        diagnostic_cause_matches,
         diagnostic_from_registry,
         diagnostic_display_name,
         diagnostic_no_fix_kind_word,
@@ -61,9 +61,9 @@ jet_cli_report_path: fn(cwd: String?, value: String) -> String {
     }
     ^parts: [String]{}
     loop part in absolute.split("/") {
-        if {
-            part == "" || part == "." -> {}
-            part == ".." -> {
+        if part == {
+            "" | "." -> {}
+            ".." -> {
                 if parts.len() > 0 { ^_: parts.pop() }
             }
             else -> parts.push(part)
@@ -295,18 +295,6 @@ jet_cli_build_error_json: fn(report: DiagnosticBuildError) -> String {
     "{{{fields.join(",")}}}"
 }
 
-jet_cli_report_same_origin: fn(left: DiagnosticOrigin?, right: DiagnosticOrigin?) -> Bool {
-    first: left.copy() ?? return right == None
-    second: right.copy() ?? return false
-    first.revision == second.revision && first.path == second.path && first.display == second.display && first.source == second.source
-}
-
-// `DiagnosticCause.matches`: a cause names a report by its code, span, and
-// originating snapshot.
-jet_cli_report_cause_names: fn(cause: DiagnosticCause, diagnostic: Diagnostic) -> Bool {
-    cause.code == diagnostic.code && cause.span == diagnostic.span && jet_cli_report_same_origin(cause.origin, diagnostic.origin)
-}
-
 // `report_clear_counts`: for each report, how many other reports in the batch
 // name it in their cause chain.
 jet_cli_report_clear_counts: fn(diagnostics: [Diagnostic]) -> [Int] {
@@ -322,7 +310,7 @@ jet_cli_report_clear_counts: fn(diagnostics: [Diagnostic]) -> [Int] {
             loop (dependent_index, dependent) in diagnostics {
                 if dependent_index == index { skip }
                 named: loop cause in dependent.cause {
-                    if jet_cli_report_cause_names(cause, diagnostic) {
+                    if diagnostic_cause_matches(cause, diagnostic) {
                         break true
                     }
                 } ?? false

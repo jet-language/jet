@@ -1,0 +1,48 @@
+// Adjacent enum tagging: `#Codable(tag: .Adjacent("t", "c"))` writes the case
+// name under `t` and the payload under `c`, beside it in one object. A unit
+// case writes no content key; a single payload is the content itself; named
+// fields ride inside the content object. Decoding reads the same shape back
+// and fails on a wrong tag, a missing tag, missing content and a wrong-typed
+// payload, each at its own path.
+use json: core.encoding.json
+
+#Codable(tag: .Adjacent("t", "c"))
+Shape: enum {
+    Empty,
+    Square(Int),
+    Rect(width: Int, height: Int),
+    Label(String),
+}
+
+show: fn(shape: Shape) {
+    print(json.to_string(shape) !! panic("encode"))
+}
+
+read: fn(label: String, raw: String) {
+    shape: json.decode<Shape>(raw) !! {
+        print("{label}:")
+        loop error in err { print("  {error.path}: {error.reason}") }
+        return
+    }
+    print("{label}: {json.to_string(shape) !! panic("encode")}")
+}
+
+run: fn() {
+    // Encode: unit omission, a single payload, named fields.
+    show(Shape.Empty)
+    show(Shape.Square(4))
+    show(Shape.Rect{width: 2, height: 3})
+    show(Shape.Label("door"))
+    // Decode: each shape reads back, the keys in any order.
+    read("unit", "{{\"t\":\"Empty\"}}")
+    read("single", "{{\"t\":\"Square\",\"c\":9}}")
+    read("named", "{{\"c\":{{\"height\":5,\"width\":1}},\"t\":\"Rect\"}}")
+    read("text", "{{\"t\":\"Label\",\"c\":\"gate\"}}")
+    // Failures: a wrong tag, a missing tag, missing content and a
+    // wrong-typed payload.
+    read("wrong tag", "{{\"t\":\"Circle\",\"c\":1}}")
+    read("missing tag", "{{\"c\":1}}")
+    read("missing content", "{{\"t\":\"Square\"}}")
+    read("missing named content", "{{\"t\":\"Rect\"}}")
+    read("wrong payload", "{{\"t\":\"Label\",\"c\":7}}")
+}

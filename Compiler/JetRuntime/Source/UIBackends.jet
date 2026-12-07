@@ -129,43 +129,25 @@ ui_slots_push: fn(base: I64, env: I64, invoke: I64, release: I64) -> I64 {
 }
 
 // The UTF-8 text a web host hands over, the item it is dropping or what a
-// text input now holds: the host writes it into the bytes
-// jet_ui_web_text_buffer returns, then jet_ui_web_drop or
-// jet_ui_web_change takes them.
-^ui_web_text_bytes: I64{0}
+// text input now holds: the host writes its `length` bytes into the bytes
+// jet_ui_web_text_buffer returns, then passes both to jet_ui_web_drop or
+// jet_ui_web_change, which take them.
+#Export(c) jet_ui_web_text_buffer: fn(length: I64) -> I64 { jet_rt_alloc(wrapping(length + I64{1}), I64{1}) }
 
-^ui_web_text_length: I64{0}
-
-#Export(c) jet_ui_web_text_buffer: fn(length: I64) -> I64 {
-    bytes: jet_rt_alloc(wrapping(length + I64{1}), I64{1})
-    #Unsafe("a web page's module runs on one thread") {
-        ui_web_text_bytes = bytes
-        ui_web_text_length = length
-    }
-    bytes
-}
-
-// The text in jet_ui_web_text_buffer's bytes as a String value at `out`,
-// freeing the bytes; false, with nothing written, when the host wrote none.
-ui_web_text_take_into: fn(out: I64) -> Bool {
-    bytes: ui_web_text_bytes
-    length: ui_web_text_length
-    if (bytes == I64{0}) { return false }
-    #Unsafe("a web page's module runs on one thread") {
-        ui_web_text_bytes = I64{0}
-        ui_web_text_length = I64{0}
-    }
+// The `length` bytes at `bytes`, from jet_ui_web_text_buffer, as a String
+// value at `out`; the bytes are freed.
+ui_web_text_take_into: fn(out: I64, bytes: I64, length: I64) {
     rt_text_copy_into(out, bytes, length)
     jet_rt_free(bytes, wrapping(length + I64{1}), I64{1})
-    true
 }
 
 // A web host's drop of one item on a scene element: the drop of a Text
-// (kind 0) or URI (kind 1) item over the text in jet_ui_web_text_buffer's
-// bytes on drop slot `id` (ui_drop_run).
-#Export(c) jet_ui_web_drop: fn(id: I64, kind: I64) {
+// (kind 0) or URI (kind 1) item over the text in the `length` bytes at
+// `bytes` (jet_ui_web_text_buffer) on drop slot `id` (ui_drop_run).
+#Export(c) jet_ui_web_drop: fn(id: I64, kind: I64, bytes: I64, length: I64) {
     text: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
-    if ui_web_text_take_into(text) { ui_drop_run(id, kind, text) }
+    ui_web_text_take_into(text, bytes, length)
+    ui_drop_run(id, kind, text)
     jet_rt_free(text, RT_TEXT_VALUE_BYTES, I64{8})
 }
 
@@ -201,14 +183,13 @@ ui_drop_run: fn(id: I64, kind: I64, text: I64) {
 }
 
 // A web host's input in a text input: what the input holds now, the text in
-// jet_ui_web_text_buffer's bytes, on its change handler's click slot `id`
-// (ui_change_run).
-#Export(c) jet_ui_web_change: fn(id: I64) {
+// the `length` bytes at `bytes` (jet_ui_web_text_buffer), on its change
+// handler's click slot `id` (ui_change_run).
+#Export(c) jet_ui_web_change: fn(id: I64, bytes: I64, length: I64) {
     text: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
-    if ui_web_text_take_into(text) {
-        ui_change_run(id, text)
-        jet_rt_string_drop(text)
-    }
+    ui_web_text_take_into(text, bytes, length)
+    ui_change_run(id, text)
+    jet_rt_string_drop(text)
     jet_rt_free(text, RT_TEXT_VALUE_BYTES, I64{8})
 }
 

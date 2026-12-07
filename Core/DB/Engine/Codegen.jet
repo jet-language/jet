@@ -25,7 +25,8 @@
 // is being coded. The parse-tree state of Parse (nErr, zErrMsg, rc, nVar,
 // pVList, explain, eParseMode, zTail, nested, nSelect, pWith) is ast.AST.ctx,
 // which the sub-program shares with its toplevel exactly as C's
-// transferParseError makes it.
+// transferParseError makes it; it codes with explain, nested and pWith
+// cleared, as a fresh sub-Parse has them.
 //
 // Without shared cache, sqlite3TableLock emits nothing (no Btree is
 // sharable). The build has no SQLITE_DEBUG, so sqlite3VdbeReleaseRegisters
@@ -280,12 +281,11 @@ AutoincInfo: struct {
     reg_ctr: Int,
 }
 
-// struct TriggerPrg (sqliteInt.h): `program` is the SubProgram, kept here
-// until the toplevel Vdbe links it (sqlite3VdbeLinkSubProgram).
+// struct TriggerPrg (sqliteInt.h): `linked` is the index of its SubProgram
+// in the toplevel Vdbe's programs (sqlite3VdbeLinkSubProgram).
 TriggerPrg: struct {
     trigger: Int,
     next: Int,
-    program: conn.SubProgram,
     linked: Int,
     orconf: Int,
     colmask: [Int],
@@ -463,6 +463,10 @@ Gen: trait {
     // n_arg arguments (isAuxiliaryVtabOperator): its result, 0 when the
     // module has none.
     vtab_find_function: fn(self, p: ^Parse, a: ^ast.AST, t: Int, n_arg: Int, name: [U8]) -[DB]> Int,
+    // codeTriggerProgram (trigger.c): the statements of the trigger step
+    // list `steps`, with conflict policy orconf (OE_DEFAULT for each
+    // step's own).
+    code_trigger_program: fn(self, p: ^Parse, a: ^ast.AST, steps: Int, orconf: Int) -[DB]>,
 }
 
 // A walker's callbacks (struct Walker's xExprCallback, xSelectCallback,
@@ -1241,6 +1245,8 @@ CodegenTestGen: struct {
         vtab_find_function: fn(self, p: ^Parse, a: ^ast.AST, t: Int, n_arg: Int, name: [U8]) -[DB]> Int {
             0
         }
+
+        code_trigger_program: fn(self, p: ^Parse, a: ^ast.AST, steps: Int, orconf: Int) -[DB]> {}
     }
 }
 

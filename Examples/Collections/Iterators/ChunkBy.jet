@@ -1,0 +1,53 @@
+// `iter.chunk_by(source, key)` groups adjacent items with equal keys into
+// runs, read one item at a time: A, A, B, A gives three runs. `key` runs once
+// per pulled item, and at most one item is pulled ahead, the one that ends a
+// run. A run is a view of the shared source, so it is finished before the next
+// run is asked for; `collect` keeps a run as an owned list.
+use iter: core.collections.iter
+
+Reading: struct {
+    sensor: String,
+    value: Int,
+}
+
+traced: fn(x: String) -> String {
+    print("  key {x}")
+    x.copy()
+}
+
+sensor_of: fn(reading: Reading) -> String { reading.sensor.copy() }
+
+first_letter: fn(word: String) -> String { word.slice(0, 1) }
+
+run: fn() {
+    // The trace shows each key computed once, just before the item it
+    // belongs to is handed out or ends a run.
+    print("three runs:")
+    ^letters: iter.chunk_by([String]{"A", "A", "B", "A"}.lazy(), traced)
+    loop letters.next() == .Val(group) {
+        print("run {group.key}")
+        loop group.next() == .Val(item) { print("  item {item}") }
+    }
+
+    // Asking for the next run drops what the previous run left unread, up to
+    // its key boundary.
+    print("partial read:")
+    ^by_sensor: iter.chunk_by([Reading]{Reading{sensor: "t1", value: 20}, Reading{sensor: "t1", value: 21}, Reading{sensor: "t1", value: 22}, Reading{sensor: "t2", value: 5}, Reading{sensor: "t1", value: 23}}.lazy(), sensor_of)
+    if by_sensor.next() == .Val(first) {
+        head: first.next()
+        print("{first.key} starts at {head?.value ?? 0}")
+    }
+    loop by_sensor.next() == .Val(group) {
+        kept: group.collect()
+        print("{group.key}: {kept.len()} reading(s), last {kept.last()?.value ?? 0}")
+    }
+
+    // Collected runs are owned lists that outlive the runs value.
+    ^kept_runs: [[String]]{}
+    ^words: iter.chunk_by([String]{"apple", "avocado", "banana", "blueberry", "cherry"}.lazy(), first_letter)
+    loop words.next() == .Val(group) { kept_runs.push(group.collect()) }
+    loop words_of_run in kept_runs { print("kept: {words_of_run.join(",")}") }
+
+    ^nothing: iter.chunk_by([Int]{}.lazy(), fn(x: Int) { x })
+    print(if nothing.next() == .Val(_) { "empty: a run" } else { "empty: no runs" })
+}

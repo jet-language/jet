@@ -51,13 +51,16 @@ web_host_route: fn(state: Shared<WebHostState>, request: HTTPRequest, path: Stri
     if request.method != "GET" && request.method != "POST" {
         return Ok(web_host_text(405, "method not allowed"))
     }
-    if path == "/__jet_dev_version" {
-        if request.method != "GET" { return Ok(web_host_text(405, "method not allowed")) }
-        return Ok(web_host_text(200, "{web_host_version(state)}"))
+    if path == {
+        "/__jet_dev_version" -> {
+            if request.method != "GET" { return Ok(web_host_text(405, "method not allowed")) }
+            return Ok(web_host_text(200, "{web_host_version(state)}"))
+        }
+        "/__jet_dev_status" -> return Ok(web_host_status(state, request, path, query))
+        "/__jet_dev_disconnect" -> return Ok(web_host_disconnect(state, request, path, query))
+        "/__jet_perf_browser" -> return Ok(web_host_perf_beacon(state, request, path, query))
+        else -> {}
     }
-    if path == "/__jet_dev_status" { return Ok(web_host_status(state, request, path, query)) }
-    if path == "/__jet_dev_disconnect" { return Ok(web_host_disconnect(state, request, path, query)) }
-    if path == "/__jet_perf_browser" { return Ok(web_host_perf_beacon(state, request, path, query)) }
     if source_tool_path(path) {
         if release { return Ok(web_host_text(404, "source tools are absent in release builds")) }
         if !web_host_authorized(state, request, path, query) { return Ok(web_host_rejected()) }
@@ -116,19 +119,20 @@ web_host_devtools: fn(state: Shared<WebHostState>, request: HTTPRequest, path: S
     if path == "/__jet_devtools" && request.method == "POST" {
         return web_host_ingest(state, request)
     }
-    if path == "/__jet_devtools/paused/inspect" || path == "/__jet_devtools/paused/evaluate" {
-        return web_host_text(409, "no paused debug session on this host")
-    }
-    if path == "/__jet_devtools/commands" {
-        if request.method != "GET" { return web_host_text(405, "method not allowed") }
-        frame: web_host_take_commands(state) ?? return web_host_text(503, "the next devtools frame is being prepared; retry")
-        if frame.status != 200 { return web_host_text(frame.status, frame.body) }
-        return web_host_json(200, frame.body)
-    }
-    if path == "/__jet_devtools/assets" {
-        if request.method != "GET" { return web_host_text(405, "method not allowed") }
-        assets: web_host_take_assets(state) ?? return web_host_text(503, "the next devtools frame is being prepared; retry")
-        return web_host_json(200, assets)
+    if path == {
+        "/__jet_devtools/paused/inspect" | "/__jet_devtools/paused/evaluate" -> return web_host_text(409, "no paused debug session on this host")
+        "/__jet_devtools/commands" -> {
+            if request.method != "GET" { return web_host_text(405, "method not allowed") }
+            frame: web_host_take_commands(state) ?? return web_host_text(503, "the next devtools frame is being prepared; retry")
+            if frame.status != 200 { return web_host_text(frame.status, frame.body) }
+            return web_host_json(200, frame.body)
+        }
+        "/__jet_devtools/assets" -> {
+            if request.method != "GET" { return web_host_text(405, "method not allowed") }
+            assets: web_host_take_assets(state) ?? return web_host_text(503, "the next devtools frame is being prepared; retry")
+            return web_host_json(200, assets)
+        }
+        else -> {}
     }
     if path == "/__jet_devtools/recording" && request.method == "GET" && canvas_host_query(query, "sequence") == None && canvas_host_query(query, "timestamp_ms") == None {
         if web_host_is_release(state) {
@@ -136,45 +140,48 @@ web_host_devtools: fn(state: Shared<WebHostState>, request: HTTPRequest, path: S
         }
         return web_host_json(200, web_host_recording(state))
     }
-    if path == "/__jet_devtools" || path == "/__jet_devtools/workbench" {
-        if request.method != "GET" { return web_host_text(405, "method not allowed") }
-        placement: if path == "/__jet_devtools" { BrowserPlacement.InApp } else { BrowserPlacement.Workbench }
-        return web_host_html(200, web_host_browser_page(state, placement))
-    }
-    if path == "/__jet_devtools/state" {
-        if request.method != "GET" { return web_host_text(405, "method not allowed") }
-        return web_host_json(200, web_host_browser_view(state))
-    }
-    if path == "/__jet_devtools/reconnect" {
-        if request.method != "GET" { return web_host_text(405, "method not allowed") }
-        ^cursor: Int?{None}
-        if canvas_host_query(query, "cursor") == .Val(text) {
-            value: Int.parse(text) !! -1
-            if value < 0 { return web_host_text(400, "cursor must be a non-negative integer") }
-            cursor = Val(value)
+    if path == {
+        "/__jet_devtools" | "/__jet_devtools/workbench" -> {
+            if request.method != "GET" { return web_host_text(405, "method not allowed") }
+            placement: if path == "/__jet_devtools" { BrowserPlacement.InApp } else { BrowserPlacement.Workbench }
+            return web_host_html(200, web_host_browser_page(state, placement))
         }
-        body: web_host_browser_reconnect(state, cursor) !! return web_host_text(409, "{err}")
-        return web_host_json(200, body)
-    }
-    if path == "/__jet_devtools/action" {
-        if request.method != "POST" { return web_host_text(405, "method not allowed") }
-        payload: request.text(MAX_REQUEST_BODY_BYTES) !! return web_host_text(400, "browser action body is unreadable: {err}")
-        action: browser_web_parse_action(payload.bytes(), .InApp) !! return web_host_text(400, "{err}")
-        body: web_host_browser_dispatch(state, action) !! return web_host_text(403, "{err}")
-        return web_host_json(200, body)
-    }
-    if path == "/__jet_devtools/selection" {
-        if request.method != "POST" { return web_host_text(405, "method not allowed") }
-        payload: request.text(MAX_REQUEST_BODY_BYTES) !! return web_host_text(400, "browser selection body is unreadable: {err}")
-        selection: if browser_web_parse_selection(payload.bytes()) == {
-            .Ok(chosen) -> chosen
-            .Err(error) -> {
-                return web_host_text(400, "{error}")
+        "/__jet_devtools/state" -> {
+            if request.method != "GET" { return web_host_text(405, "method not allowed") }
+            return web_host_json(200, web_host_browser_view(state))
+        }
+        "/__jet_devtools/reconnect" -> {
+            if request.method != "GET" { return web_host_text(405, "method not allowed") }
+            ^cursor: Int?{None}
+            if canvas_host_query(query, "cursor") == .Val(text) {
+                value: Int.parse(text) !! -1
+                if value < 0 { return web_host_text(400, "cursor must be a non-negative integer") }
+                cursor = Val(value)
             }
+            body: web_host_browser_reconnect(state, cursor) !! return web_host_text(409, "{err}")
+            return web_host_json(200, body)
         }
-        answer: web_host_browser_select(state, payload, selection)
-        if answer.status != 200 { return web_host_text(answer.status, answer.body) }
-        return web_host_json(200, answer.body)
+        "/__jet_devtools/action" -> {
+            if request.method != "POST" { return web_host_text(405, "method not allowed") }
+            payload: request.text(MAX_REQUEST_BODY_BYTES) !! return web_host_text(400, "browser action body is unreadable: {err}")
+            action: browser_web_parse_action(payload.bytes(), .InApp) !! return web_host_text(400, "{err}")
+            body: web_host_browser_dispatch(state, action) !! return web_host_text(403, "{err}")
+            return web_host_json(200, body)
+        }
+        "/__jet_devtools/selection" -> {
+            if request.method != "POST" { return web_host_text(405, "method not allowed") }
+            payload: request.text(MAX_REQUEST_BODY_BYTES) !! return web_host_text(400, "browser selection body is unreadable: {err}")
+            selection: if browser_web_parse_selection(payload.bytes()) == {
+                .Ok(chosen) -> chosen
+                .Err(error) -> {
+                    return web_host_text(400, "{error}")
+                }
+            }
+            answer: web_host_browser_select(state, payload, selection)
+            if answer.status != 200 { return web_host_text(answer.status, answer.body) }
+            return web_host_json(200, answer.body)
+        }
+        else -> {}
     }
     web_host_unserved(path)
 }

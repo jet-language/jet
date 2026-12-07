@@ -1,0 +1,32 @@
+# A `Cell` is the thread-confined `Shared`: the native build calls the
+# confined runtime entries for its field access and guards, and their machine
+# code takes no lock (no `lock`-prefixed instruction, no `xchg`).
+fixture: CellAccessTakesNoLock.fixture
+env: NO_COLOR=1
+step: jet build main.jet
+exit: 0
+step native: built
+exit: 0
+stdout: = "4\n6\n1\n"
+when tool objdump
+step: objdump -d --no-show-raw-insn .jet/build/main
+exit: 0
+stdout: ~ "<jet_rt_native_cell_edit>\n" # a Cell field write calls the confined edit entry
+stdout: ~ "<jet_rt_native_cell_read>\n" # a Cell field read calls the confined read entry
+stdout: ~ "<jet_rt_native_cell_guard_edit>\n" # guard_edit calls the confined guard entry
+step: objdump -d --no-show-raw-insn --disassemble=jet_rt_native_cell_edit .jet/build/main
+exit: 0
+stdout: ~ "<jet_rt_native_cell_edit>:" # the entry is in the binary
+stdout: !~ "lock " # no locked read-modify-write on the edit path
+stdout: !~ "xchg" # no implicitly locked exchange
+step: objdump -d --no-show-raw-insn --disassemble=jet_rt_native_cell_read .jet/build/main
+exit: 0
+stdout: ~ "<jet_rt_native_cell_read>:" # the entry is in the binary
+stdout: !~ "lock " # no locked read-modify-write on the read path
+stdout: !~ "xchg" # no implicitly locked exchange
+step: objdump -d --no-show-raw-insn --disassemble=jet_rt_native_cell_guard_edit .jet/build/main
+exit: 0
+stdout: ~ "<jet_rt_native_cell_guard_edit>:" # the entry is in the binary
+stdout: !~ "lock " # no locked read-modify-write taking a guard
+stdout: !~ "xchg" # no implicitly locked exchange
+end when

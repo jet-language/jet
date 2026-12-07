@@ -1,0 +1,113 @@
+// One request and reply over a raw TCP stream, with every outcome a caller
+// can know. `write_bytes` returning Ok means every byte of the request was
+// handed to the kernel: the request was sent, whether or not anyone waits
+// for an answer. A read that times out or meets the end of the stream after
+// that leaves the peer's side unknown, and the peer here did act on each such
+// request. A write that fails never wrote the request's closing newline, and
+// the peer acts only on a whole line, so that request was not sent.
+use net: core.net
+
+CallOutcome: enum {
+    NotSent(reason: String),
+    Replied(reply: String),
+    UnknownAfterSend(reason: String),
+}
+
+describe: fn(outcome: CallOutcome) -> String {
+    if outcome == {
+        .NotSent(reason) -> "not sent ({reason})"
+        .Replied(reply) -> "replied \"{reply}\""
+        .UnknownAfterSend(reason) -> "unknown after send ({reason})"
+    }
+}
+
+io_kind: fn(error: IOError) -> String {
+    if error == {
+        .TimedOut(_) -> "timed out"
+        .Closed(_) -> "closed"
+        .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .Canceled(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> "failed"
+    }
+}
+
+// Reads up to a newline or the end of the stream, bounded by `wait`.
+read_line: fn(stream: ^net.TCPStream, wait: Duration) -[Net, Time.Wait]> String IOError! {
+    ^line: ""
+    #Deadline(wait) {
+        loop !line.ends_with("\n") {
+            part: stream.read(64)!
+            if part == "" { break }
+            line = "{line}{part}"
+        }
+    }
+    Ok(line)
+}
+
+call: fn(stream: ^net.TCPStream, request: String, wait: Duration) -[Net, Time.Wait]> CallOutcome {
+    stream.write("{request}\n") !! return .NotSent{reason: "the write failed"}
+    answer: read_line(^stream, wait) !! return .UnknownAfterSend{reason: "reply {io_kind(err)}"}
+    if !answer.ends_with("\n") { return .UnknownAfterSend{reason: "the stream ended before the reply"} }
+    CallOutcome.Replied{reply: answer.trim()}
+}
+
+// What the peer does after it applies a request.
+Answer: enum {
+    Reply,
+    Close,
+    Hold,
+}
+
+run: fn() {
+    listener: net.tcp_listen("127.0.0.1:0") !! panic("listen")
+    addr: listener.local_addr() !! panic("address")
+    { sender: applied_tx, receiver: applied_rx }: channel<Int>()
+    { sender: release_tx, receiver: release_rx }: channel<Int>()
+    answers: [Answer]{.Reply, .Close, .Hold, .Reply, .Close}
+    peer: task {
+        ^applied: 0
+        loop answer in answers {
+            ^stream: listener.accept() !! panic("accept")
+            line: read_line(^stream, 30s) !! panic("peer read")
+            // The peer acts on a whole line only.
+            if line.ends_with("\n") {
+                applied += 1
+                if answer == {
+                    .Reply -> stream.write("ok {applied}\n") !! panic("peer reply")
+                    .Close -> {}
+                    .Hold -> {
+                        // Reported before the caller gives up waiting.
+                        applied_tx.send(applied) !! panic("applied")
+                        _released: release_rx.receive() !! panic("release")
+                    }
+                }
+            }
+            stream.close()
+            if answer != .Hold { applied_tx.send(applied) !! panic("applied") }
+        }
+    }
+
+    ^replied: net.tcp_connect(addr) !! panic("connect")
+    print("call 1: {describe(call(^replied, "add 1", 30s))}")
+    print("peer applied {applied_rx.receive() !! panic("applied")}")
+
+    ^dropped: net.tcp_connect(addr) !! panic("connect")
+    print("call 2: {describe(call(^dropped, "add 1", 30s))}")
+    print("peer applied {applied_rx.receive() !! panic("applied")}")
+
+    ^held: net.tcp_connect(addr) !! panic("connect")
+    print("call 3: {describe(call(^held, "add 1", 200ms))}")
+    print("peer applied {applied_rx.receive() !! panic("applied")}")
+    release_tx.send(1) !! panic("release")
+
+    ^unsent: net.tcp_connect(addr) !! panic("connect")
+    unsent.shutdown(.Write) !! panic("shutdown")
+    print("call 4: {describe(call(^unsent, "add 1", 30s))}")
+    print("peer applied {applied_rx.receive() !! panic("applied")}")
+
+    // Nobody waits for this answer, and the request still counts.
+    ^fired: net.tcp_connect(addr) !! panic("connect")
+    #Deadline(30s) { fired.write("add 1\n") !! panic("fire") }
+    fired.close()
+    print("call 5: sent without waiting")
+    print("peer applied {applied_rx.receive() !! panic("applied")}")
+    peer.join() !! panic("peer")
+}

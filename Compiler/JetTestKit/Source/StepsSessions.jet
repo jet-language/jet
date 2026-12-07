@@ -165,7 +165,6 @@ kit_steps_session_pull: fn(stream: ProcessStdoutStream, out: Sender<[U8]>) -> St
         }
         kit_steps_send_chunk(out, chunk).drop("nobody reads a gone session")
     }
-    ""
 }
 
 // The next whole unit at the front of `buffer`: a Content-Length frame body,
@@ -283,7 +282,7 @@ kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStep
                 taken += found.size
                 buffer = buffer.slice(found.size, buffer.len())
                 if form.predicates.len() == 0 {
-                    output = found.record
+                    output = found.record.copy()
                     matched = true
                     break
                 }
@@ -298,7 +297,7 @@ kit_steps_session_read: fn(step: KitStep, context: KitStepCtx, previous: KitStep
                 if unit == "line" { output = "{output}{found.record}" }
                 holds: kit_steps_recv_holds(form.predicates, found.subject, check, state)
                 if holds.status == "PASS" {
-                    if unit == "frame" { output = found.record }
+                    if unit == "frame" { output = found.record.copy() }
                     matched = true
                 } else if holds.status != "FAIL" { failure = "recv predicate: {holds.detail}" }
             }
@@ -431,12 +430,15 @@ kit_steps_session_action: fn(step: KitStep, context: KitStepCtx, previous: KitSt
 // The number of the signal a case or a UI row names: `KILL` or `SIGKILL`,
 // and the others the same way, or a number; None for an unknown name.
 kit_steps_signal_number: fn(name: String) -> Int? {
-    if name == "INT" || name == "SIGINT" { return Val(2) }
-    if name == "TERM" || name == "SIGTERM" { return Val(15) }
-    if name == "KILL" || name == "SIGKILL" { return Val(9) }
-    if name == "HUP" || name == "SIGHUP" { return Val(1) }
-    if name == "STOP" || name == "SIGSTOP" { return Val(19) }
-    if name == "CONT" || name == "SIGCONT" { return Val(18) }
+    if name == {
+        "INT" | "SIGINT" -> return Val(2)
+        "TERM" | "SIGTERM" -> return Val(15)
+        "KILL" | "SIGKILL" -> return Val(9)
+        "HUP" | "SIGHUP" -> return Val(1)
+        "STOP" | "SIGSTOP" -> return Val(19)
+        "CONT" | "SIGCONT" -> return Val(18)
+        else -> {}
+    }
     Val(Int.parse(name) !! return None)
 }
 
@@ -465,7 +467,7 @@ kit_steps_parallel: fn(steps: [KitStep], context: KitStepCtx, state: KitStepStat
 // Keep the report infallible; transport failures remain ordinary ERROR details.
 kit_steps_send_result: fn(step: KitStep, context: KitStepCtx, state: KitStepState) -> String {
     result: kit_steps_session_action(step, context, state)
-    if result.verdict.status == "PASS" { "" } else { result.verdict.detail }
+    if result.verdict.status == "PASS" { "" } else { result.verdict.detail.copy() }
 }
 
 // One report to the parallel group's collector; a refused send means the

@@ -38,13 +38,15 @@ ir_closure_unref: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, boxed: Int) {
 
 // ---------------------------------------------------------------------------
 // Function values: a heap box with its count word at 0, its code at 8, its
-// release helper at 16, its form word at 24 (IR_FN_FORM) and the captures
-// from 32. Every function value is a counted owner of its box: a copy is one
-// more owner of the same box (jet_rt_native_closure_retain), a drop retires
-// one (jet_ir_closure_drop), and the last owner runs the release helper,
-// which drops the captures the box owns and frees it.
+// release helper at 16, its form word at 24 (IR_FN_FORM), its clone helper
+// at 32 (IR_FN_CLONE) and the captures from 40. Every function value is a
+// counted owner of its box: a copy is a box of its own whose captures each
+// copy under their own copy law (ir_closure_copy), a drop retires one owner
+// (jet_ir_closure_drop), and the last owner runs the release helper, which
+// drops the captures the box owns and frees it.
 
-// The clone key of a function value row: a copy retains the box (ir_clone).
+// The clone key of a function value row: the builder copies the box
+// explicitly (ir_closure_copy), so an IR Copy of the row aliases.
 ir_closure_share: fn() -> String { "#closure.share" }
 
 // The row of a function value of type `ty`, whose drop is the generated
@@ -105,13 +107,17 @@ IR_FN_PLAIN: 0
 IR_FN_FAILS: 1
 IR_FN_NEVER_FAILS: 2
 
+// The word of a function value's box holding its clone helper
+// (ir_closure_clone), 0 when a copy is one more owner of the same box.
+IR_FN_CLONE: 32
+
 // The byte a function value's captures start at.
-IR_FN_CAPTURES: 32
+IR_FN_CAPTURES: 40
 
 // The word of a task body's box that the body sets as it starts: a task
 // canceled before its body ran never took the captures its body owns, so
 // the release helper ends them. A task box's captures start after it.
-IR_TASK_STARTED: 32
+IR_TASK_STARTED: 40
 
 // The form word (IR_FN_FORM) of a function value of type `ty`; None for a
 // box of any other type (a scope guard's, a hook's), which has none.
@@ -125,10 +131,10 @@ ir_fn_form: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Int? {
 }
 
 // A new box of `bytes` bytes (row `row`) holding one owner and the release
-// helper of its capture shape, and a function value's its form word; the
-// caller stores the code at 8 and the captures (`captures`: by value, or a
-// held place's address). A box whose body owns captures starts unstarted
-// (IR_TASK_STARTED).
+// helper of its capture shape, and a function value's its form word and
+// clone helper; the caller stores the code at 8 and the captures
+// (`captures`: by value, or a held place's address). A box whose body owns
+// captures starts unstarted (IR_TASK_STARTED).
 ir_closure_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, bytes: Int, captures: [IRCaptureSlot]) -> Int {
     boxed: ir_box_alloc(p, ^m, ^b, bytes, row)
     one: ir_word_const(^m, ^b, 1)
@@ -136,6 +142,12 @@ ir_closure_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, bytes: I
     if ir_fn_form(m, p, ir_row_ty(m, p, row)) == .Val(form) {
         word: ir_word_const(^m, ^b, form)
         ir_emit(^b.f, IROp.Store, -1, boxed, IR_FN_FORM, word, b.line)
+        clone_id: ir_closure_clone(^m, p, ^b, bytes, captures)
+        clone: if {
+            clone_id >= 0 -> ir_lazy_address(^m, ^b, clone_id)
+            else -> ir_word_const(^m, ^b, 0)
+        }
+        ir_emit(^b.f, IROp.Store, -1, boxed, IR_FN_CLONE, clone, b.line)
     }
     loop capture in captures {
         if capture.body_owned {
@@ -150,6 +162,93 @@ ir_closure_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, bytes: I
     ir_emit(^b.f, IROp.FunctionAddress, release, release_id, -1, -1, b.line)
     ir_emit(^b.f, IROp.Store, -1, boxed, 16, release, b.line)
     boxed
+}
+
+// A new owner of the function value in `slot` (row `row`): the box its
+// clone helper (IR_FN_CLONE) builds, whose captures each copy under their
+// own copy law, so the copy shares a capture's state only where that law
+// does (a Shared's or a Cell's owner); a box with no clone helper gains one
+// more owner. A null box stays null.
+ir_closure_copy: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, slot: Int, row: Int) -> Int {
+    copied: ir_fresh_temp(m, ^b, row)
+    ir_emit(^b.f, IROp.Move, copied, slot, -1, -1, b.line)
+    present: ir_option_is_some(p, ^m, ^b, slot)
+    ir_open_if(^b.f, present, b.line)
+    pointer_row: ir_pointer_row(^m)
+    helper: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.Load, helper, slot, IR_FN_CLONE, -1, b.line)
+    none: ir_word_const(^m, ^b, 0)
+    separate: ir_bool_op(p, ^m, ^b, IROp.Ne, helper, none)
+    ir_open_if(^b.f, separate, b.line)
+    start: ir_args(^b.f, [Int]{slot})
+    ir_emit(^b.f, IROp.CallIndirect, copied, helper, start, 1, b.line)
+    ir_else(^b.f, b.line)
+    _: ir_runtime(^m, ^b, "jet_rt_native_closure_retain", [Int]{slot}, -1)
+    ir_end(^b.f, b.line)
+    ir_end(^b.f, b.line)
+    copied
+}
+
+// The clone helper of a function value's box of `bytes` bytes with
+// `captures` (-1: none): it takes the box and returns a box of its own with
+// one owner, the same code, release helper, form and clone helper, each held
+// place's address and borrowed value as is, and each capture the box owns
+// copied under its own copy law (ir_copy_fixup_at): a Shared or a Cell names
+// the same owner with one more strong reference, a List or Map shares its
+// buffer until a write. A box whose body owns captures, or that owns a
+// capture with no copy (one it closes, an Atomic word, a handle without a
+// clone), has none, and neither does a box that owns no capture, whose
+// copies share nothing a call can change. One per capture shape.
+ir_closure_clone: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, bytes: Int, captures: [IRCaptureSlot]) -> Int {
+    ^offsets: [Int]{}
+    ^rows: [Int]{}
+    ^owned: 0
+    ^key: "#closure.clone<{ir_align8(bytes)}"
+    loop capture in captures {
+        if capture.body_owned || capture.close >= 0 { return -1 }
+        if capture.by_ref || capture.borrowed { skip }
+        held: if capture.owned_row >= 0 { capture.owned_row } else { capture.row }
+        if !ir_closure_capture_copies(^m, p, held) { return -1 }
+        owned += 1
+        if !ir_copy_needs(^m, p, held) { skip }
+        key = "{key}|{capture.offset}:{ir_row_key(m, held)}"
+        offsets.push(capture.offset)
+        rows.push(held)
+    }
+    if owned == 0 { return -1 }
+    key = "{key}>"
+    known: ir_keyed_function(m, key) ?? -1
+    if known >= 0 { return known }
+    id: ir_reserve_slot(^m, key)
+    ^a: ir_builder_new(ir_hashed_function(^m, "closure.clone", key, "jet_ir_closure_clone_", "", 0))
+    pointer_row: ir_pointer_row(^m)
+    boxed: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "boxed"))
+    a.f.result = pointer_row
+    replica: ir_box_alloc(p, ^m, ^a, bytes, pointer_row)
+    ir_emit(^a.f, IROp.CopyBytes, -1, replica, boxed, ir_align8(bytes), a.line)
+    one: ir_word_const(^m, ^a, 1)
+    ir_emit(^a.f, IROp.Store, -1, replica, 0, one, a.line)
+    loop (at, offset) in offsets {
+        ir_copy_fixup_at(^m, p, ^a, rows[at], replica, offset)
+    }
+    if a.error != "" {
+        ir_emit(^a.f, IROp.Unreachable, -1, -1, -1, -1, a.line)
+        m.functions[id] = a.f.move()
+        ir_function_bind(^m, key, -1)
+        ir_fail(^b, a.error_span, a.error)
+        return -1
+    }
+    ir_emit(^a.f, IROp.Return, -1, replica, -1, -1, a.line)
+    m.functions[id] = a.f.move()
+    id
+}
+
+// Whether a capture of type row `row` the box owns copies apart from its
+// source: not an Atomic word, whose operations act on its one cell, nor a
+// value that closes or holds a part that does, nor a handle without a clone.
+ir_closure_capture_copies: fn(m: ^IRModule, p: IRProgram, row: Int) -> Bool {
+    if ir_holds_atomic(^m, p, row) || ir_close_method(m, p, row) >= 0 || ir_close_parts_reach(^m, p, row) { return false }
+    m.types[row].kind == .Aggregate || ir_text_row(m, row) || m.types[row].drop.id == U32{0} || m.types[row].clone.id != U32{0}
 }
 
 // A call through the function value box `boxed`: its code with `operands`
@@ -368,7 +467,9 @@ ir_core_closure_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, 
 // takes the box over with its task.body (lazy.callback) and task.release
 // helpers and the result's descriptor. A grouped spawn joins its group; one
 // the next statement joins first (ir_spawn_joined_next) leaves the task to
-// that join, which runs it on the joining thread.
+// that join, which runs it on the joining thread. A stop pending once the
+// child started settles it (ir_task_settle_glue) before the edge drops the
+// handle, so the child never outlives the spawn's frame.
 ir_task_spawn: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, task_ty: TypeID, group: Int?, site: Int, label: String, executable: BodyLambda, span: Span) -> Int {
     joined: b.spawn_joined
     b.spawn_joined = false
@@ -422,7 +523,14 @@ ir_task_spawn: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, task_ty: TypeID, gr
         joined -> "jet_rt_native_group_spawn_joined"
         else -> "jet_rt_native_group_spawn"
     }
-    spawned: ir_runtime(^m, ^b, symbol, args, task_row)
+    spawned: ir_fresh_temp(m, ^b, task_row)
+    start: ir_args(^b.f, args)
+    ir_emit(^b.f, IROp.CallRuntime, spawned, ir_intern_name(^m, symbol), start, args.len(), b.line)
+    if ir_route_can_stop(m, symbol) {
+        ir_hold_statement_guard(^b, spawned, ir_task_settle_glue(^m, task_row), true)
+        ir_stop_check(^m, ^b)
+        _: b.statement_guards.pop()
+    }
     if group_slot >= 0 { ir_release(m, ^b, group_slot) }
     spawned
 }
@@ -561,7 +669,7 @@ ir_task_control: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, receiver: Int, op
     ^symbol: if operation == {
         .TaskPause -> "jet_rt_native_task_pause"
         .TaskResume -> "jet_rt_native_task_resume"
-        .DurationNew(_, _) | .LinesIter | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .GameSceneNew | .GameReplayRecord | .GameBackendHeadless | .GameBackendShouldContinue | .GameBackendPresent | .GameSceneOnFrame(_, _) | .GameSceneComponent | .GameSceneQuery | .GameAssetsImage | .GameAssetsSound | .GameInputBind | .GameInputPressed | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .SenderTrySend | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .EventMethod(_) | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynIndexKey(_, _) | .DynIndexAt(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> "jet_rt_native_task_cancel"
+        .DurationNew(_, _) | .LinesIter | .IteratorIter(_) | .IteratorFlatten(_) | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .GameSceneNew | .GameReplayRecord | .GameBackendHeadless | .GameBackendShouldContinue | .GameBackendPresent | .GameSceneOnFrame(_, _) | .GameSceneComponent | .GameSceneQuery | .GameAssetsImage | .GameAssetsSound | .GameInputBind | .GameInputPressed | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .SenderTrySend | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .EventMethod(_) | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynIndexKey(_, _) | .DynIndexAt(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> "jet_rt_native_task_cancel"
     }
     if args.len() == 1 {
         mode_ty: ir_ty(^m, p, b, args[0])

@@ -1,0 +1,44 @@
+// A task screen on the app graph calls the Crew's marked methods through
+// the graph's Remote like plain functions: a typed TaskID goes in, and a
+// typed Task or the method's own TaskError comes back. A missing task is
+// NotFound with its name, and the signed-in move is SignedOut, since the
+// graph signs no caller in. A served GET of the screen's address shows what
+// the view made.
+use {
+    app
+    http: core.http
+    net: core.net
+    web: core.web
+    logic
+}
+
+TaskView: struct {
+    name: String,
+}
+
+task_screen: fn(crew: app.Remote<logic.Crew>, view: TaskView) -> String {
+    id: logic.TaskID{name: view.name.copy()}
+    found: crew.lookup(id.copy()) !! return "{view.name}: {logic.reason(err)}"
+    moved: crew.move_task(id) !! return "{found.title} in {found.column}; move: {logic.reason(err)}"
+    "{found.title} in {found.column}; moved to {moved.column}"
+}
+
+// GET `path`, and print its status and body.
+query: fn(addr: String, path: String) HTTPError! {
+    answer: http.send_request(http.request_with(.Get, "http://{addr}{path}", http.headers(), http.body_text("")))!
+    print("{path}: {answer.status}")
+    print(answer.text()!)
+}
+
+run: fn() (HTTPError | NetError | TaskFailure)! {
+    _: app.new("Crew").api<logic.Crew>("/api").mount(logic.Crew{gate: "Fix the gate"}).screen("/tasks/:name", task_screen)
+    served: web.app()
+    listener: net.tcp_listen("127.0.0.1:0")!
+    addr: listener.local_addr()!
+    serving: task {
+        loop _ in 0..<2 { served.serve_once(listener)! }
+    }
+    query(addr, "/tasks/gate")!
+    query(addr, "/tasks/missing")!
+    serving.join()!
+}

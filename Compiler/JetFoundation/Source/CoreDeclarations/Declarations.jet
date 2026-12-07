@@ -361,14 +361,14 @@ core_decl_bootstrap_line: fn(line: String, at: Int) -> {name: String, dependenci
     after: core_decl_take_keyword(line, name.end, "depends_on") ?? return None
     list: core_decl_take_block(line, after, 91, 93) ?? return None
     if list.end != core_decl_len(line) { return None }
-    Val({name: name.text, dependencies: list.text})
+    Val({name: name.text.copy(), dependencies: list.text.copy()})
 }
 
 // `root_types { … }`, `namespace_only { … }` or `error_types { … }`: the body.
 core_decl_braced_line: fn(line: String, at: Int) -> String? {
     body: core_decl_take_block(line, at, 123, 125) ?? return None
     if body.end != core_decl_len(line) { return None }
-    Val(body.text)
+    Val(body.text.copy())
 }
 
 // `format_row VARIANT module LABEL`.
@@ -379,7 +379,7 @@ core_decl_format_line: fn(line: String, at: Int) -> {variant: String, module_nam
     if label.end != core_decl_len(line) || !core_decl_is_constant(variant.text) || !core_decl_is_name(module_name.text, ".") || !core_decl_is_constant(label.text) {
         return None
     }
-    Val({variant: variant.text, module_name: module_name.text, label: label.text})
+    Val({variant: variant.text.copy(), module_name: module_name.text.copy(), label: label.text.copy()})
 }
 
 // `source_module NAME path PATH alias ALIAS owns { … } [types { … }] [impls { … }]`.
@@ -396,7 +396,7 @@ core_decl_source_line: fn(line: String, at: Int) -> {module_name: String, path: 
     if impls.end != core_decl_len(line) || !core_decl_is_name(name.text, ".") || !core_decl_is_name(alias.text, "") {
         return None
     }
-    Val({module_name: name.text, path: path.text, alias: alias.text, owns: owns.text, types: types.text, impls: impls.text})
+    Val({module_name: name.text.copy(), path: path.text.copy(), alias: alias.text.copy(), owns: owns.text.copy(), types: types.text.copy(), impls: impls.text.copy()})
 }
 
 // `module NAME exports { … } [types { … }] [depends_on [ … ]]`.
@@ -407,7 +407,7 @@ core_decl_module_line: fn(line: String, at: Int) -> {name: String, exports: Stri
     types: core_decl_optional_block(line, exports.end, "types", 123, 125) ?? return None
     dependencies: core_decl_optional_block(line, types.end, "depends_on", 91, 93) ?? return None
     if dependencies.end != core_decl_len(line) || !core_decl_is_name(name.text, ".") { return None }
-    Val({name: name.text, exports: exports.text, types: types.text, dependencies: dependencies.text})
+    Val({name: name.text.copy(), exports: exports.text.copy(), types: types.text.copy(), dependencies: dependencies.text.copy()})
 }
 
 // A Core.rows list body as declaration names (`[A-Za-z_][A-Za-z0-9_!?]*`).
@@ -465,7 +465,7 @@ core_decl_type: fn(raw: String, context: String) -> CoreDeclarationType CoreDecl
                 return Err(core_decl_fail("invalid payload of Core enum case `{case_text}` of `{name}` in {context}"))
             }
             if case_parts.head != "" || case_parts.sep != "" {
-                variants.push(case_parts.head)
+                variants.push(case_parts.head.copy())
                 payloads.push(payload)
             }
         }
@@ -704,8 +704,11 @@ core_decl_list_body: fn(source: String, anchor: String, path: String) -> String 
     ^brackets: 0
     loop index in start..<bytes.len() {
         code: Int{bytes[index]}
-        if code == 91 { brackets += 1 }
-        if code == 93 { brackets -= 1 }
+        if code == {
+            91 -> brackets += 1
+            93 -> brackets -= 1
+            else -> {}
+        }
         if code == 123 && brackets == 0 {
             open = index
             break
@@ -935,7 +938,7 @@ core_decl_snake_segment: fn(segment: String) -> String {
         }
     }
     parts.push(core_decl_tail(segment, start))
-    parts.join("_").lower()
+    parts.join("_").to_lower()
 }
 
 core_decl_unit_segment: fn(segment: String) -> Bool {
@@ -1030,7 +1033,7 @@ core_declarations_read: fn(core: String, parts: String, syntax: [CoreDeclaration
                     }
                 }
                 dependencies: core_decl_core_paths(groups.dependencies, context) !! return Err(core_decl_at(number, err))
-                bootstraps.push(CoreBootstrapStep{name: groups.name, dependencies: dependencies})
+                bootstraps.push(CoreBootstrapStep{name: groups.name.copy(), dependencies: dependencies})
             }
             "root_types" -> {
                 body: core_decl_braced_line(line, head_end) ?? return Err(core_decl_unrecognized(number, line))
@@ -1050,7 +1053,7 @@ core_declarations_read: fn(core: String, parts: String, syntax: [CoreDeclaration
             }
             "format_row" -> {
                 groups: core_decl_format_line(line, head_end) ?? return Err(core_decl_unrecognized(number, line))
-                format: CoreDeclarationFormat{variant: groups.variant, module_name: groups.module_name, label: groups.label, line: number}
+                format: CoreDeclarationFormat{variant: groups.variant.copy(), module_name: groups.module_name.copy(), label: groups.label.copy(), line: number}
                 loop seen in formats {
                     if seen.variant == format.variant {
                         return Err(core_decl_fail_at(number, "duplicate Core encoding format variant `{format.variant}`"))
@@ -1073,9 +1076,9 @@ core_declarations_read: fn(core: String, parts: String, syntax: [CoreDeclaration
                 // Owner-only impl admission never exports a type.
                 impl_types: core_decl_core_names(groups.impls, context) !! return Err(core_decl_at(number, err))
                 row: CoreDeclarationSource{
-                    module_name: groups.module_name,
-                    alias: groups.alias,
-                    path: groups.path,
+                    module_name: groups.module_name.copy(),
+                    alias: groups.alias.copy(),
+                    path: groups.path.copy(),
                     owner: "",
                     members: members,
                     owned_types: owned_types,
@@ -1095,7 +1098,7 @@ core_declarations_read: fn(core: String, parts: String, syntax: [CoreDeclaration
             }
             "module" -> {
                 groups: core_decl_module_line(line, head_end) ?? return Err(core_decl_unrecognized(number, line))
-                declared: core_decl_module(groups.name, groups.exports, groups.types, groups.dependencies, number, context) !! return Err(core_decl_at(number, err))
+                declared: core_decl_module(groups.name.copy(), groups.exports, groups.types, groups.dependencies, number, context) !! return Err(core_decl_at(number, err))
                 if core_declarations_module(modules, declared.name) != None {
                     return Err(core_decl_fail_at(number, "duplicate Core module `{declared.name}`"))
                 }

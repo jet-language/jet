@@ -35,6 +35,7 @@ run: fn() {
     print(auth.authority())
     print(auth.default_port() ?? -1)
     receivers()!
+    parameters()
 }
 
 // Every URL and MIME component has its own typed reader.
@@ -63,4 +64,24 @@ receivers: fn() Err! {
     print("essence:{media.essence()}")
     charset: media.param("charset") ?? "none"
     print("params:{media.params().len()}:{charset}")
+}
+
+// Media-type parameters have one quoted-string rule: a quoted `;` and an
+// escaped quote stay inside the value, and the canonical text quotes them
+// again. A repeated name and a quote that never closes are refused by name.
+parameters: fn() {
+    quoted: mime.parse("multipart/form-data; boundary=\"a;b\"; title=\"say \\\"hi\\\"\"") !! panic("quoted parameters")
+    print("boundary:{quoted.param("boundary") ?? "none"}")
+    print("title:{quoted.param("title") ?? "none"}")
+    print("canonical:{quoted.to_string()}")
+    extended: mime.parse("text/plain; title*=UTF-8''%E2%82%AC") !! panic("extended parameter")
+    print("extended:{extended.param("title*") ?? "none"}")
+    hostile: [String]{"text/plain; charset=utf-8; Charset=latin1", "text/plain; title=\"open", "text/plain; title=a\"b"}
+    loop text in hostile {
+        if mime.parse(text) == {
+            .Ok(_) -> print("accepted")
+            .Err(error) -> print("refused:{error:Debug}")
+        }
+    }
+    print("unknown extension:{mime.from_extension("xyz") ?? "none"}")
 }

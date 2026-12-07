@@ -2448,7 +2448,7 @@ priv walk_trigger_step: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
                 ast.error(^a, "the INDEXED BY clause is not allowed on UPDATE or DELETE statements within triggers")
             }
         }
-        tname: if q.second.n > 0 { q.second } else { q.first }
+        tname: if q.second.n > 0 { q.second.copy() } else { q.first.copy() }
         sets: walk_set_items(^a, nodes, bk)
         from: walk_from_clause(^a, nodes, find_rule(nodes, bk, .FromClause))
         wh: walk_where_clause(^a, nodes, find_rule(nodes, bk, .WhereClause))
@@ -2468,7 +2468,7 @@ priv walk_trigger_step: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
                 ast.error(^a, "the INDEXED BY clause is not allowed on UPDATE or DELETE statements within triggers")
             }
         }
-        tname: if q.second.n > 0 { q.second } else { q.first }
+        tname: if q.second.n > 0 { q.second.copy() } else { q.first.copy() }
         wh: walk_where_clause(^a, nodes, find_rule(nodes, bk, .WhereClause))
         tb: ast.tok_bytes(a, tname)
         return ast.trigger_delete_step(^a, tb, wh, nodes[bk].start, stmt_end)
@@ -2480,7 +2480,7 @@ priv walk_trigger_step: fn(a: ^ast.AST, nodes: [SQLNode], ni: Int) -> Int {
     if q.second.n > 0 {
         ast.error(^a, "qualified table names are not allowed on INSERT, UPDATE, and DELETE statements within triggers")
     }
-    tname: if q.second.n > 0 { q.second } else { q.first }
+    tname: if q.second.n > 0 { q.second.copy() } else { q.first.copy() }
     ^cols: -1
     ibk: nodes[bk].children
     loop (idx, c) in ibk {
@@ -2638,7 +2638,7 @@ priv walk_create: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST, nodes: [SQLNode], ni: In
             end_tok = node_tok(nodes, c)
         }
     }
-    start_tok: if trig_q.second.n == 0 { trig_q.first } else { trig_q.second }
+    start_tok: if trig_q.second.n == 0 { trig_q.first.copy() } else { trig_q.second.copy() }
     all_tok: ast.SQLTok{z: start_tok.z, n: end_tok.z - start_tok.z + end_tok.n}
     b.finish_trigger(^a, head_step, all_tok)
 }
@@ -2846,37 +2846,40 @@ priv report_parse_error: fn(a: ^ast.AST, sql: [U8], raw_off: Int, sql_end: Int) 
     b0: sql_byte(sql, off)
     b1: if off + 1 < sql_end { sql_byte(sql, off + 1) } else { 0 }
     // Unterminated quoted literal or bracketed identifier -> unrecognized token
-    if b0 == 39 || b0 == 34 || b0 == 96 {
-        ^i: off + 1
-        ^closed: false
-        loop i < sql_end {
-            if sql_byte(sql, i) == b0 {
-                if i + 1 < sql_end && sql_byte(sql, i + 1) == b0 {
-                    i += 2
-                    skip
+    if b0 == {
+        39 | 34 | 96 -> {
+            ^i: off + 1
+            ^closed: false
+            loop i < sql_end {
+                if sql_byte(sql, i) == b0 {
+                    if i + 1 < sql_end && sql_byte(sql, i + 1) == b0 {
+                        i += 2
+                        skip
+                    }
+                    closed = true
+                    i += 1
+                    break
                 }
-                closed = true
                 i += 1
-                break
             }
-            i += 1
+            txt: ast.tok_text(a, ast.SQLTok{z: off, n: i - off})
+            if !closed { ast.error_at(^a, "unrecognized token: \"{txt}\"", off)
+            } else { ast.error_at(^a, "near \"{txt}\": syntax error", off) }
+            return
         }
-        txt: ast.tok_text(a, ast.SQLTok{z: off, n: i - off})
-        if !closed { ast.error_at(^a, "unrecognized token: \"{txt}\"", off)
-        } else { ast.error_at(^a, "near \"{txt}\": syntax error", off) }
-        return
-    }
-    if b0 == 91 {
-        ^i: off + 1
-        loop i < sql_end && sql_byte(sql, i) != 93 { i += 1 }
-        if i < sql_end {
-            txt: ast.tok_text(a, ast.SQLTok{z: off, n: i + 1 - off})
-            ast.error_at(^a, "near \"{txt}\": syntax error", off)
-        } else {
-            txt: ast.tok_text(a, ast.SQLTok{z: off, n: sql_end - off})
-            ast.error_at(^a, "unrecognized token: \"{txt}\"", off)
+        91 -> {
+            ^i: off + 1
+            loop i < sql_end && sql_byte(sql, i) != 93 { i += 1 }
+            if i < sql_end {
+                txt: ast.tok_text(a, ast.SQLTok{z: off, n: i + 1 - off})
+                ast.error_at(^a, "near \"{txt}\": syntax error", off)
+            } else {
+                txt: ast.tok_text(a, ast.SQLTok{z: off, n: sql_end - off})
+                ast.error_at(^a, "unrecognized token: \"{txt}\"", off)
+            }
+            return
         }
-        return
+        else -> {}
     }
     // Malformed blob literal X'...'
     if (b0 == 88 || b0 == 120) && b1 == 39 {
@@ -3009,7 +3012,7 @@ run_parser: fn<B: SQLBuilder>(b: ^B, a: ^ast.AST) -[DB]> Int {
             ast.error_at(^a, "near \"{txt}\": syntax error", sink.bad_reserved_start)
             break
         }
-        a.ctx.last_token = sink.last_tok
+        a.ctx.last_token = sink.last_tok.copy()
         if sink.nodes.len() > 0 {
             stmt_node: find_rule(sink.nodes, 0, .Statement)
             if stmt_node >= 0 {

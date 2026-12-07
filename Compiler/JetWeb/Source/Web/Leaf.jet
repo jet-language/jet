@@ -45,32 +45,6 @@ web_scratch_put: fn(e: ^WebEmitter, offset: Int, local: Int) {
     web_mem(^e, 0x37, offset)
 }
 
-// Scratch word `offset` := `value`.
-web_scratch_const: fn(e: ^WebEmitter, offset: Int, value: Int) {
-    scratch: e.t3
-    web_at(^e, scratch)
-    web_i64(^e, value)
-    web_mem(^e, 0x37, offset)
-}
-
-// Zeroes `count` scratch bytes.
-web_scratch_zero: fn(e: ^WebEmitter, count: Int) {
-    scratch: e.t3
-    web_at(^e, scratch)
-    web_i32(^e, 0)
-    web_i32(^e, count)
-    web_memory_fill(^e)
-}
-
-// Word `to` at local `output` := scratch word `from`.
-web_scratch_out: fn(e: ^WebEmitter, output: Int, to: Int, from: Int) {
-    web_at(^e, output)
-    scratch: e.t3
-    web_at(^e, scratch)
-    web_mem(^e, 0x29, from)
-    web_mem(^e, 0x37, to)
-}
-
 // Pushes `count` zero arguments.
 web_zeros: fn(e: ^WebEmitter, count: Int) {
     loop _ in 0..<count { web_i64(^e, 0) }
@@ -80,6 +54,15 @@ web_zeros: fn(e: ^WebEmitter, count: Int) {
 web_read_old: fn(e: ^WebEmitter, address: Int) {
     web_at(^e, address)
     web_mem(^e, 0x29, 0)
+    old: e.t0
+    web_set(^e, old)
+}
+
+// Leaves `old` := the 4-byte word at local `address`, zero-extended
+// (i64.load32_u), in t0.
+web_read_old_u32: fn(e: ^WebEmitter, address: Int) {
+    web_at(^e, address)
+    web_mem(^e, 0x35, 0)
     old: e.t0
     web_set(^e, old)
 }
@@ -136,6 +119,45 @@ web_leaf: fn(e: ^WebEmitter, st: ^WebState, name: String, args: [Int], result: B
             web_get(^e, args[1])
             web_op(^e, 0x7c)
             web_mem(^e, 0x37, 0)
+            web_get(^e, old)
+        }
+        // The 4-byte word leaves: i64.load32_u reads the word zero-extended
+        // and i64.store32 writes its low four bytes.
+        "os_load_u32" -> {
+            web_at(^e, args[0])
+            web_mem(^e, 0x35, 0)
+        }
+        "os_store_u32" -> {
+            web_at(^e, args[0])
+            web_get(^e, args[1])
+            web_mem(^e, 0x3e, 0)
+        }
+        "os_cas_u32" -> {
+            web_read_old_u32(^e, args[0])
+            web_get(^e, old)
+            web_get(^e, args[1])
+            web_op(^e, 0x51)
+            web_if(^e)
+            web_at(^e, args[0])
+            web_get(^e, args[2])
+            web_mem(^e, 0x3e, 0)
+            web_end(^e)
+            web_get(^e, old)
+        }
+        "os_swap_u32" -> {
+            web_read_old_u32(^e, args[0])
+            web_at(^e, args[0])
+            web_get(^e, args[1])
+            web_mem(^e, 0x3e, 0)
+            web_get(^e, old)
+        }
+        "os_fetch_add_u32" -> {
+            web_read_old_u32(^e, args[0])
+            web_at(^e, args[0])
+            web_get(^e, old)
+            web_get(^e, args[1])
+            web_op(^e, 0x7c)
+            web_mem(^e, 0x3e, 0)
             web_get(^e, old)
         }
         "os_spin_pause" -> {}
@@ -266,36 +288,35 @@ web_leaf: fn(e: ^WebEmitter, st: ^WebState, name: String, args: [Int], result: B
             web_wrap(^e)
             web_mem(^e, 0x29, 0)
         }
-        // ARCH_GET_GS into a zeroed word, or'd into the call's result.
-        "os_tls_base_probe_i64" -> {
+        // arch_prctl(code, get ? &[value] : value), or'd with the word a get
+        // reads (masked off for a set).
+        "os_arch_prctl_stack_i64" -> {
             web_scratch(^e)
-            web_scratch_const(^e, 0, 0)
+            web_scratch_put(^e, 0, args[1])
             web_i64(^e, 158)
-            web_i64(^e, 4100)
+            web_get(^e, args[0])
             web_get(^e, scratch)
+            web_get(^e, args[1])
+            web_get(^e, args[2])
+            web_i64(^e, 0)
+            web_op(^e, 0x52)
+            web_op(^e, 0x1b)
             web_zeros(^e, 4)
             web_host_syscall(^e, ^st)
             web_at(^e, scratch)
             web_mem(^e, 0x29, 0)
+            web_i64(^e, 0)
+            web_get(^e, args[2])
+            web_op(^e, 0x7d)
+            web_op(^e, 0x83)
             web_op(^e, 0x84)
         }
-        "os_syscall" | "os_syscall_i64" -> {
+        "os_syscall_i64" -> {
             loop local in args { web_get(^e, local) }
             web_host_syscall(^e, ^st)
         }
-        // write(fd, word, count).
-        "os_write_word_i64" -> {
-            web_scratch(^e)
-            web_scratch_put(^e, 0, args[1])
-            web_i64(^e, 1)
-            web_get(^e, args[0])
-            web_get(^e, scratch)
-            web_get(^e, args[2])
-            web_zeros(^e, 3)
-            web_host_syscall(^e, ^st)
-        }
-        // writev(fd, [{bytes, length}, {&LF, 1}], 2).
-        "os_write_line_i64" -> {
+        // writev(fd, [{bytes, length}, {&word, count}], 2).
+        "os_writev_stack_i64" -> {
             web_scratch(^e)
             web_scratch_put(^e, 0, args[1])
             web_scratch_put(^e, 8, args[2])
@@ -304,8 +325,8 @@ web_leaf: fn(e: ^WebEmitter, st: ^WebState, name: String, args: [Int], result: B
             web_i64(^e, 32)
             web_op(^e, 0x7c)
             web_mem(^e, 0x37, 16)
-            web_scratch_const(^e, 24, 1)
-            web_scratch_const(^e, 32, 10)
+            web_scratch_put(^e, 24, args[4])
+            web_scratch_put(^e, 32, args[3])
             web_i64(^e, 20)
             web_get(^e, args[0])
             web_get(^e, scratch)
@@ -313,70 +334,38 @@ web_leaf: fn(e: ^WebEmitter, st: ^WebState, name: String, args: [Int], result: B
             web_zeros(^e, 3)
             web_host_syscall(^e, ^st)
         }
-        // number(a1, [w0, w1, w2, w3], 0, a4, w2, w3).
-        "os_syscall_stack4_i64" -> {
+        // rt_sigaction(signal, [handler, flags, restorer, mask], old, 8).
+        "os_sigaction_stack_i64" -> {
             web_scratch(^e)
-            web_scratch_put(^e, 0, args[2])
-            web_scratch_put(^e, 8, args[3])
-            web_scratch_put(^e, 16, args[4])
-            web_scratch_put(^e, 24, args[5])
+            web_scratch_put(^e, 0, args[1])
+            web_scratch_put(^e, 8, args[2])
+            web_scratch_put(^e, 16, args[3])
+            web_scratch_put(^e, 24, args[4])
+            web_i64(^e, 13)
             web_get(^e, args[0])
-            web_get(^e, args[1])
             web_get(^e, scratch)
-            web_i64(^e, 0)
-            web_get(^e, args[6])
-            web_get(^e, args[4])
             web_get(^e, args[5])
+            web_i64(^e, 8)
+            web_zeros(^e, 2)
             web_host_syscall(^e, ^st)
         }
-        // ioctl(fd, request, word).
-        "os_ioctl_word_i64" -> {
+        // rt_sigprocmask(how, [set], [old], 8): the old mask word.
+        "os_sigprocmask_stack_i64" -> {
             web_scratch(^e)
-            web_scratch_put(^e, 0, args[2])
-            web_i64(^e, 16)
+            web_scratch_put(^e, 0, args[1])
+            web_scratch_put(^e, 8, args[1])
+            web_i64(^e, 14)
             web_get(^e, args[0])
-            web_get(^e, args[1])
             web_get(^e, scratch)
-            web_zeros(^e, 3)
-            web_host_syscall(^e, ^st)
-        }
-        // number(object, stat144) into the portable 128-byte row.
-        "os_stat_packed_i64" -> {
-            web_scratch(^e)
-            web_scratch_zero(^e, 144)
-            web_get(^e, args[0])
-            web_get(^e, args[1])
             web_get(^e, scratch)
-            web_zeros(^e, 4)
+            web_i64(^e, 8)
+            web_op(^e, 0x7c)
+            web_i64(^e, 8)
+            web_zeros(^e, 2)
             web_host_syscall(^e, ^st)
-            web_set(^e, old)
-            output: args[2]
-            moves: [Int]{0, 0, 8, 8, 16, 24, 24, 16, 32, 24, 40, 32, 48, 40, 56, 48, 64, 72, 72, 80, 80, 88, 88, 96, 96, 104, 104, 112, 112, 64, 120, 56}
-            ^index: 0
-            loop index < moves.len() {
-                web_scratch_out(^e, output, moves[index], moves[index + 1])
-                index += 2
-            }
-            web_get(^e, old)
-        }
-        // statx(directory, path, flags, STATX_BTIME, statx256): the birth
-        // time's seconds and nanoseconds after the result mask.
-        "os_statx_created_i64" -> {
-            web_scratch(^e)
-            web_scratch_zero(^e, 256)
-            web_i64(^e, 332)
-            web_get(^e, args[0])
-            web_get(^e, args[1])
-            web_get(^e, args[2])
-            web_i64(^e, 2048)
-            web_get(^e, scratch)
-            web_i64(^e, 0)
-            web_host_syscall(^e, ^st)
-            web_set(^e, old)
-            web_scratch_out(^e, args[3], 0, 0)
-            web_scratch_out(^e, args[3], 8, 80)
-            web_scratch_out(^e, args[3], 16, 88)
-            web_get(^e, old)
+            web_op(^e, 0x1a)
+            web_at(^e, scratch)
+            web_mem(^e, 0x29, 8)
         }
         // clone(flags, stack, parent_tid, child_tid, 0): the host starts the
         // thread as a coroutine (Host.jet clone), or refuses without JSPI.

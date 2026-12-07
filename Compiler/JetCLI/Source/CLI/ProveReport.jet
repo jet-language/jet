@@ -19,6 +19,7 @@ use {
         DerivationDisposition,
         DerivationMethod,
         Diagnostic,
+        DiagnosticSourceText,
         Func,
         Item,
         Span,
@@ -45,6 +46,9 @@ use {
         diagnostic_from_registry,
         diagnostic_line_at,
         diagnostic_more_line,
+        diagnostic_source_column,
+        diagnostic_source_line,
+        diagnostic_source_text,
         diagnostic_registry_row,
         diagnostic_render_all,
         diagnostic_stop_line,
@@ -270,7 +274,7 @@ jet_cli_prove_run: fn(target: JetCLIProveTarget, lenses: [String], capture: JetC
     }
     solver_failed: jet_cli_solver_count(solver, "disproved") > 0
     floor: jet_cli_prove_floor(groups)
-    ^tests: JetCLIProveTests{items: [JetCLIProveTestItem]{}, contracts: front.contracts, consumed: [JetDriverRecordLink]{}, exit_code: JET_DRIVER_EXIT_OK, errors: ""}
+    ^tests: JetCLIProveTests{items: [JetCLIProveTestItem]{}, contracts: front.contracts.copy(), consumed: [JetDriverRecordLink]{}, exit_code: JET_DRIVER_EXIT_OK, errors: ""}
     ^replayed_list: [JetCLIReplayArtifact]{}
     ^stale_saves: [JetCLIProveStaleSave]{}
     ^seen_replay_ids: [String]{}
@@ -422,7 +426,7 @@ jet_cli_prove_run: fn(target: JetCLIProveTarget, lenses: [String], capture: JetC
     }
     human: jet_cli_prove_human(members, front, tests, budgets, solver, lenses, proved, failed, jet_cli_prove_claims_text(grade, floor), replay_note, jet_cli_prove_result(exit_code, tests.items, tests.contracts, budgets, solver, stale_saves.len()), color, exit_code)
     if below == .Val(diagnostic) {
-        return JetDriverVerbOutput{stdout: human.stdout, stderr: "{human.stderr}{diagnostic_render_all("", "", [Diagnostic]{diagnostic}, color)}", exit_code: human.exit_code}
+        return JetDriverVerbOutput{stdout: human.stdout.copy(), stderr: "{human.stderr}{diagnostic_render_all("", "", [Diagnostic]{diagnostic}, color)}", exit_code: human.exit_code}
     }
     human
 }
@@ -512,7 +516,7 @@ jet_cli_prove_groups: fn(members: [JetCLIProveMember], color: Bool, json: Bool) 
                 }
                 ^files: [String]{}
                 loop root in snapshot.roots {
-                    loop file in root.files { files.push(file.path) }
+                    loop file in root.files { files.push(file.path.copy()) }
                 }
                 ^has_tests: false
                 ^sites: [JetCLIProveTestSite]{}
@@ -627,9 +631,9 @@ jet_cli_prove_identity: fn(target: JetCLIProveTarget, members: [JetCLIProveMembe
         JetCLIProveIdentity{
             kind: target.kind.copy(),
             root: target.root.copy(),
-            authority_root: canonical.authority_root,
-            input_sha256: canonical.input_sha256,
-            members: canonical.members,
+            authority_root: canonical.authority_root.copy(),
+            input_sha256: canonical.input_sha256.copy(),
+            members: canonical.members.copy(),
             source_digest: source_digest,
             lock_digest: lock_digest,
             build_digest: build_digest,
@@ -696,7 +700,12 @@ jet_cli_prove_evidence_id: fn(identity: JetCLIProveIdentity, kind: String, origi
 }
 
 jet_cli_prove_span_text: fn(source: String, span: Span) -> String {
-    "{diagnostic_line_at(source, span.start)}:{diagnostic_column_at(source, span.start)}-{diagnostic_line_at(source, span.end)}:{diagnostic_column_at(source, span.end)}"
+    jet_cli_prove_text_span(diagnostic_source_text(source), span)
+}
+
+// jet_cli_prove_span_text over an indexed text.
+jet_cli_prove_text_span: fn(text: DiagnosticSourceText, span: Span) -> String {
+    "{diagnostic_source_line(text, span.start)}:{diagnostic_source_column(text, span.start)}-{diagnostic_source_line(text, span.end)}:{diagnostic_source_column(text, span.end)}"
 }
 
 // --- front end ---------------------------------------------------------------
@@ -773,9 +782,9 @@ jet_cli_prove_error_item: fn(identity: JetCLIProveIdentity, members: [JetCLIProv
                 }
             }
             if diagnostic.span == .Val(span) {
-                span_text = jet_cli_prove_span_text(origin.source, span)
-                line = diagnostic_line_at(origin.source, span.start)
-                column = diagnostic_column_at(origin.source, span.start)
+                span_text = jet_cli_prove_text_span(origin.text, span)
+                line = diagnostic_source_line(origin.text, span.start)
+                column = diagnostic_source_column(origin.text, span.start)
             }
         }
         else -> {
@@ -1545,7 +1554,7 @@ jet_cli_prove_report: fn(identity: JetCLIProveIdentity, members: [JetCLIProveMem
     ^evidence: [String]{}
     ^derivations: [String]{}
     loop row in rows {
-        ^record: derivation_record(row.id, "{row.kind}:{row.id}", row.producer, jet_cli_prove_method(row.producer), "checked-proof-row", [String]{row.id}, derivation_identity(identity.source_digest, identity.build_digest, identity.mir_hash, identity.input_sha256))
+        ^record: derivation_record(row.id, "{row.kind}:{row.id}", row.producer, jet_cli_prove_method(row.producer), "checked-proof-row", [String]{row.id.copy()}, derivation_identity(identity.source_digest, identity.build_digest, identity.mir_hash, identity.input_sha256))
         if ([String]{"unavailable", "not_observed", "unknown"}).contains(row.outcome) || ([String]{"unavailable", "not_run", "unchecked"}).contains(row.state) {
             record.disposition = DerivationDisposition.Unavailable
         }
@@ -1610,17 +1619,27 @@ jet_cli_prove_method: fn(producer: String) -> DerivationMethod {
 
 // `diagnostic_json`: a front-end diagnostic with its Why and Fix notes.
 jet_cli_prove_diagnostic_json: fn(item: JetCLIProveFrontItem, diagnostic: Diagnostic, members: [JetCLIProveMember]) -> String {
-    source: jet_cli_prove_item_source(item, diagnostic, members)
+    text: jet_cli_prove_item_text(item, diagnostic, members)
     severity: if diagnostic.severity == DIAGNOSTIC_ERROR { "error" } else { "warning" }
     span: if {
-        diagnostic.span == .Val(found) -> "{{\"endColumn\":{diagnostic_column_at(source, found.end)},\"endLine\":{diagnostic_line_at(source, found.end)},\"path\":{foundation_json_quote(item.path)},\"sourceLine\":null,\"startColumn\":{diagnostic_column_at(source, found.start)},\"startLine\":{diagnostic_line_at(source, found.start)}}}"
+        diagnostic.span == .Val(found) -> "{{\"endColumn\":{diagnostic_source_column(text, found.end)},\"endLine\":{diagnostic_source_line(text, found.end)},\"path\":{foundation_json_quote(item.path)},\"sourceLine\":null,\"startColumn\":{diagnostic_source_column(text, found.start)},\"startLine\":{diagnostic_source_line(text, found.start)}}}"
         else -> "null"
     }
     "{{\"caret\":null,\"code\":{foundation_json_quote(diagnostic.code)},\"context\":[],\"frames\":[],\"message\":{foundation_json_quote(diagnostic.what)},\"notes\":[{foundation_json_quote("Why: {diagnostic.why}")},{foundation_json_quote("Fix: {diagnostic.fix}")}],\"origin\":{{\"producer\":\"jet-sema\",\"stage\":\"front_end\"}},\"safeLocals\":[],\"severity\":\"{severity}\",\"span\":{span},\"type\":\"front_end\"}}"
 }
 
+// The indexed text `diagnostic`'s span reads: its origin's, shared, else
+// its member's.
+jet_cli_prove_item_text: fn(item: JetCLIProveFrontItem, diagnostic: Diagnostic, members: [JetCLIProveMember]) -> DiagnosticSourceText {
+    if diagnostic.origin == .Val(origin) { return origin.text.copy() }
+    diagnostic_source_text(jet_cli_prove_item_source(item, diagnostic, members))
+}
+
+// The batch text a report of `diagnostic` reads: none for a placed one,
+// which reads its origin's text (diagnostic_source_position), else its
+// member's.
 jet_cli_prove_item_source: fn(item: JetCLIProveFrontItem, diagnostic: Diagnostic, members: [JetCLIProveMember]) -> String {
-    if diagnostic.origin == .Val(origin) { return origin.source.copy() }
+    if diagnostic.origin != None { return "" }
     if item.owner >= 0 && item.owner < members.len() { return members[item.owner].source.copy() }
     ""
 }

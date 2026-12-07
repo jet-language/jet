@@ -112,7 +112,7 @@ use {
         ast_stmt_transact,
         ast_stmt_val,
         ast_stmt_while,
-        ast_stmt_yield,
+        ast_stmt_emit,
         ast_lvalue,
         NameTable,
         ast_name_text,
@@ -422,7 +422,7 @@ jet_cli_prove_replay_checks: fn(identity: JetCLIProveIdentity, members: [JetCLIP
     }
     raw: replay.copy() ?? return Err(JetCLIProveStop{output: jet_cli_ice("prove replay checks ran without --capture or --replay")})
     artifact: jet_cli_replay_input(root, raw, sites, expected, rand_site_id, io_site_id, net_site_id) !! return Err(JetCLIProveStop{output: jet_cli_prove_refused(err, color, json)})
-    Ok(JetCLIReplayRun{time_ms: artifact.unix_ns /% 1000000, identity: expected, site_id: site_id, rand_site_id: rand_site_id, io_site_id: io_site_id, net_site_id: net_site_id, sensitive: artifact.sensitive, roots: artifact.roots, replayed: Val(artifact)})
+    Ok(JetCLIReplayRun{time_ms: artifact.unix_ns /% 1000000, identity: expected, site_id: site_id, rand_site_id: rand_site_id, io_site_id: io_site_id, net_site_id: net_site_id, sensitive: artifact.sensitive, roots: artifact.roots.copy(), replayed: Val(artifact)})
 }
 
 // The roots a capture records, in byte order: IO when a sensitive target
@@ -1159,7 +1159,7 @@ jet_cli_replay_record_begin: fn(file: String, files: [String], name: String, pro
     source: jet_cli_replay_source_identity(file, files) !! return Err(err)
     members: source.members.move()
     base: source.identity.move()
-    selected: if profile == "" { base.profile } else { profile.copy() }
+    selected: if profile == "" { base.profile.copy() } else { profile.copy() }
     ^fields: [JetCLIProveField]{jet_cli_prove_field("mir", base.mir_hash), jet_cli_prove_field("profile", selected)}
     loop setting in settings {
         fields.push(jet_cli_prove_field("set {setting.name}", setting.value))
@@ -1496,7 +1496,7 @@ jet_cli_replay_entry_stem: fn(entry: String) -> String {
 jet_cli_replay_capture_refusal: fn(root: String, request: JetCLIProveCapture, sites: [JetCLIReplaySite]) -> JetCLIProveRefusal? {
     // Sensitive consent is the typed TTY phrase; a process without a terminal
     // on stdin can never give it.
-    if request.sensitive && !cli_term.stdin().is_tty() {
+    if request.sensitive && !cli_term.stdin().is_terminal() {
         return Val(jet_cli_replay_refusal("E3627", "replay capture refused sensitive data", "non-interactive `--capture-sensitive` cannot collect TTY consent for raw Rand/IO/Net values", "run from a TTY and type `capture sensitive`, or use safe `--capture` for Time-only roots"))
     }
     if cli_time.unix_ns() < 0 {
@@ -3194,8 +3194,8 @@ jet_cli_replay_stmt: fn(ast_names: NameTable, tables: ASTTables, statement: Stmt
             body: transact_view.body
             jet_cli_replay_block(ast_names, tables, body.copy(), aliases, locals, ^sites)
         }
-        .Yield -> {
-            yield_view: ast_stmt_yield(tables, statement)
+        .Emit -> {
+            yield_view: ast_stmt_emit(tables, statement)
             value: yield_view.value
             jet_cli_replay_expr(ast_names, tables, value, aliases, locals, ^sites)
         }

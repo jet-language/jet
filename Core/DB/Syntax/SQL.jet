@@ -1,6 +1,7 @@
 // SQLite 3.45.0 SQL grammar and DSL slot checker for `SQL{...}`.
 use {
     core.grammar.[Grammar]
+    core.grammar.error.[grammar_error_text]
     core.grammar.sink.[GrammarSink]
 }
 
@@ -18,6 +19,8 @@ SQLSyntaxError: struct {
     reason: String,
     part: Int,
     offset: Int,
+    why: String{""},
+    fix: String{""},
 
     impl Display {
         display: fn(self) -> String { "Invalid database query." }
@@ -689,27 +692,30 @@ priv sql_scan_string_holes: fn(parts: [String]) -> SQLStringScan {
                 i += 2
                 skip
             }
-            if b == 39 {
-                in_sq = true
-                sq_open_part = p
-                sq_open_offset = i
-                i += 1
-                skip
-            }
-            if b == 34 {
-                in_dq = true
-                i += 1
-                skip
-            }
-            if b == 96 {
-                in_bq = true
-                i += 1
-                skip
-            }
-            if b == 91 {
-                in_br = true
-                i += 1
-                skip
+            if b == {
+                39 -> {
+                    in_sq = true
+                    sq_open_part = p
+                    sq_open_offset = i
+                    i += 1
+                    skip
+                }
+                34 -> {
+                    in_dq = true
+                    i += 1
+                    skip
+                }
+                96 -> {
+                    in_bq = true
+                    i += 1
+                    skip
+                }
+                91 -> {
+                    in_br = true
+                    i += 1
+                    skip
+                }
+                else -> {}
             }
             i += 1
         }
@@ -764,7 +770,7 @@ priv SQLReservedSink: struct {
             if self.bad_offset >= 0 { return }
             if ScriptToken.from_int(kind) == .Ok(.Id) {
                 word: sql_slice_str(self.bytes, start, end)
-                if sql_is_reserved_keyword(word.upper()) {
+                if sql_is_reserved_keyword(word.to_upper()) {
                     self.bad_word = word
                     self.bad_offset = start
                 }
@@ -784,7 +790,14 @@ priv sql_spot_of_flat: fn(part_starts: [Int], part_lens: [Int], flat: Int) -> SQ
     SQLSpot{part: 0, offset: 0}
 }
 
-sql_check_parts: fn(parts: [String]) -> [Int] SQLSyntaxError! {
+/// A checked literal's hole slots (`SQL_SLOT_*`, one per hole) and the
+/// statement facts of its text.
+SQLCheckedParts: struct {
+    slots: [Int],
+    facts: SQLStatementFacts,
+}
+
+sql_check_parts: fn(parts: [String]) -> SQLCheckedParts SQLSyntaxError! {
     if parts.len() == 0 {
         return Err(SQLSyntaxError{reason: "SQL literal cannot be empty", part: 0, offset: 0})
     }
@@ -795,7 +808,7 @@ sql_check_parts: fn(parts: [String]) -> [Int] SQLSyntaxError! {
         spot: sql_spot_of_offset(scan.sanitized, first.span.start)
         word: if spot.part >= 0 && spot.part < scan.sanitized.len() { sql_word_at(scan.sanitized[spot.part], spot.offset) } else { "" }
         detail: first.message
-        reason: if word != "" && sql_is_reserved_keyword(word.upper()) { "\"{word}\" is a reserved SQL word here; quote it as \"{word}\" if you meant an identifier ({detail})" } else { detail.copy() }
+        reason: if word != "" && sql_is_reserved_keyword(word.to_upper()) { "\"{word}\" is a reserved SQL word here; quote it as \"{word}\" if you meant an identifier ({detail})" } else { detail.copy() }
         return Err(SQLSyntaxError{reason: reason, part: spot.part, offset: spot.offset})
     }
 
@@ -824,6 +837,17 @@ sql_check_parts: fn(parts: [String]) -> [Int] SQLSyntaxError! {
         return Err(SQLSyntaxError{reason: "\"{sink.bad_word}\" is a reserved SQL word here; quote it as \"{sink.bad_word}\"", part: spot.part, offset: spot.offset})
     }
 
+    // A literal is exactly one statement, never transaction control, and an
+    // UPDATE or DELETE in it carries its own WHERE.
+    facts: sql_statement_facts(flat) !! {
+        spot: sql_spot_of_flat(part_starts, part_lens, err.offset)
+        return Err(SQLSyntaxError{reason: err.reason.copy(), part: spot.part, offset: spot.offset, why: err.why.copy(), fix: err.fix.copy()})
+    }
+    if facts.missing_where != "" {
+        spot: sql_spot_of_flat(part_starts, part_lens, facts.offset)
+        return Err(SQLSyntaxError{reason: sql_missing_where_reason(facts.missing_where), part: spot.part, offset: spot.offset, why: SQL_MISSING_WHERE_WHY, fix: SQL_MISSING_WHERE_FIX})
+    }
+
     ^out: [Int]{}
     loop i in 0..<checked.holes.len() {
         if i < scan.in_string.len() && scan.in_string[i] {
@@ -832,7 +856,7 @@ sql_check_parts: fn(parts: [String]) -> [Int] SQLSyntaxError! {
         }
         if checked.holes[i].slot == .Name { out.push(SQL_SLOT_NAME) } else { out.push(SQL_SLOT_OPERAND) }
     }
-    Ok(out)
+    Ok(SQLCheckedParts{slots: out, facts: facts})
 }
 
 sql_parse_ok: fn(text: String) -> Bool {
@@ -866,252 +890,237 @@ sql_fallback_keywords: fn() -> [String] {
     }
 }
 
-priv SQLScanToken: struct {
-    word: String,
-    depth: Int,
+SQL_EFFECT_READ: 1
+SQL_EFFECT_WRITE: 2
+SQL_EFFECT_SCHEMA: 4
+
+/// Why an `UPDATE` or `DELETE` spelled `verb` without its own `WHERE` is
+/// refused.
+sql_missing_where_reason: fn(verb: String) -> String {
+    "`{verb}` without a `WHERE` clause changes every row of the table"
 }
 
-priv sql_scan_is_ident_byte: fn(b: Int) -> Bool {
-    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+/// How to fix an `UPDATE` or `DELETE` refused for a missing `WHERE`.
+SQL_MISSING_WHERE_WHY: "a `SQL{{...}}` `UPDATE` or `DELETE` changes only the rows its own `WHERE` picks, so one without `WHERE` is refused rather than run on every row"
+SQL_MISSING_WHERE_FIX: "add a `WHERE` clause that picks the rows to change; to change every row on purpose, write `WHERE true`"
+
+/// What the statement checker reads from one full parse of SQL text: its
+/// class (`SQL_CLASS_QUERY`, `SQL_CLASS_MUTATION` or `SQL_CLASS_SCHEMA`),
+/// whether it returns rows, the effects it may have (`SQL_EFFECT_*` bits),
+/// for an `UPDATE` or `DELETE` without a `WHERE` of its own, that verb
+/// (`""` otherwise), and how many bind placeholders (`?`) it holds.
+/// `offset` is where the statement's verb starts, for a refusal to point at.
+SQLStatementFacts: struct {
+    class: Int,
+    rows: Bool,
+    effect_bits: Int,
+    missing_where: String,
+    offset: Int,
+    placeholders: Int{0},
 }
 
-priv sql_byte_at: fn(bytes: [U8], idx: Int) -> Int { Int{bytes[idx]} }
+// One node of the checker's parse: a rule (`rule >= 0`) or a token
+// (`rule == -1`), with the byte range it covers.
+priv SQLFactNode: struct {
+    rule: Int,
+    start: Int,
+    end: Int,
+    children: [Int],
+}
 
-// Tokenizes SQL into uppercase words and top-level punctuation (`;`, `=`, `,`,
-// `(`, `)`) with parenthesis depth, skipping comments and quoted strings.
-priv sql_scan_tokens: fn(text: String) -> [SQLScanToken] {
+priv SQLFactSink: struct {
+    nodes: [SQLFactNode],
+    stack: [Int],
+    placeholders: Int,
+
+    impl GrammarSink {
+        open: fn(^self, rule: Int) {
+            index: self.nodes.len()
+            self.nodes.push(SQLFactNode{rule: rule, start: -1, end: -1, children: [Int]{}})
+            if self.stack.len() > 0 {
+                parent: self.stack[self.stack.len() - 1]
+                self.nodes[parent].children.push(index)
+            }
+            self.stack.push(index)
+        }
+
+        close: fn(^self, _rule: Int) {
+            index: self.stack.pop() ?? return
+            kids: self.nodes[index].children
+            if kids.len() > 0 {
+                self.nodes[index].start = self.nodes[kids[0]].start
+                self.nodes[index].end = self.nodes[kids[kids.len() - 1]].end
+            }
+        }
+
+        token: fn(^self, kind: Int, start: Int, end: Int) {
+            if ScriptToken.from_int(kind) == .Ok(.BindParam) { self.placeholders += 1 }
+            index: self.nodes.len()
+            self.nodes.push(SQLFactNode{rule: -1, start: start, end: end, children: [Int]{}})
+            if self.stack.len() > 0 {
+                parent: self.stack[self.stack.len() - 1]
+                self.nodes[parent].children.push(index)
+            }
+        }
+    }
+}
+
+priv sql_fact_is: fn(nodes: [SQLFactNode], index: Int, rule: ScriptRule) -> Bool {
+    if index < 0 || nodes[index].rule < 0 { return false }
+    if ScriptRule.from_int(nodes[index].rule) == .Ok(found) { found == rule } else { false }
+}
+
+// The first direct child of node `index` that is a `rule` node, or -1.
+priv sql_fact_child: fn(nodes: [SQLFactNode], index: Int, rule: ScriptRule) -> Int {
+    if index < 0 { return -1 }
+    loop child in nodes[index].children {
+        if sql_fact_is(nodes, child, rule) { return child }
+    }
+    -1
+}
+
+// The lowercased source text node `index` covers; the parser hands the
+// sink its whitespace and comments too, so the text can hold them.
+priv sql_fact_text: fn(bytes: [U8], nodes: [SQLFactNode], index: Int) -> String {
+    if index < 0 || nodes[index].start < 0 || nodes[index].end < nodes[index].start { return "" }
+    sql_slice_str(bytes, nodes[index].start, nodes[index].end).to_lower()
+}
+
+priv sql_facts_of: fn(class: Int, rows: Bool, effect_bits: Int, missing_where: String, offset: Int) -> SQLStatementFacts {
+    SQLStatementFacts{class: class, rows: rows, effect_bits: effect_bits, missing_where: missing_where.copy(), offset: offset}
+}
+
+// The PRAGMAs that only read when given an argument in parentheses; any
+// other argument form sets a value, so it is a schema-class change.
+priv sql_pragma_reads_with_argument: fn(name: String) -> Bool {
+    if name == {
+        "table_info" | "table_xinfo" | "table_list" | "index_info" | "index_xinfo" | "index_list"
+        | "foreign_key_list" | "foreign_key_check" | "integrity_check" | "quick_check" -> true
+        else -> false
+    }
+}
+
+// The PRAGMAs that change the database or its files when run bare.
+priv sql_pragma_acts_bare: fn(name: String) -> Bool {
+    if name == {
+        "optimize" | "incremental_vacuum" | "wal_checkpoint" | "shrink_memory" -> true
+        else -> false
+    }
+}
+
+priv sql_pragma_facts: fn(bytes: [U8], nodes: [SQLFactNode], command: Int) -> SQLStatementFacts {
+    offset: nodes[command].start
+    target: sql_fact_child(nodes, command, .QualifiedName)
+    full: sql_fact_text(bytes, nodes, target)
+    pieces: full.split(".").to_list()
+    name: if pieces.len() > 0 { pieces[pieces.len() - 1].trim() } else { "" }
+    rhs: sql_fact_child(nodes, command, .PragmaRhs)
+    if rhs < 0 {
+        if sql_pragma_acts_bare(name) { return sql_facts_of(SQL_CLASS_SCHEMA, true, SQL_EFFECT_SCHEMA, "", offset) }
+        return sql_facts_of(SQL_CLASS_QUERY, true, SQL_EFFECT_READ, "", offset)
+    }
+    assign: sql_fact_text(bytes, nodes, rhs).trim().starts_with("=")
+    if !assign && sql_pragma_reads_with_argument(name) {
+        return sql_facts_of(SQL_CLASS_QUERY, true, SQL_EFFECT_READ, "", offset)
+    }
+    sql_facts_of(SQL_CLASS_SCHEMA, true, SQL_EFFECT_SCHEMA, "", offset)
+}
+
+priv sql_dml_facts: fn(nodes: [SQLFactNode], command: Int) -> SQLStatementFacts SQLSyntaxError! {
+    body: sql_fact_child(nodes, command, .DmlBody)
+    if body < 0 || nodes[body].children.len() == 0 {
+        return Err(SQLSyntaxError{reason: "the statement has no body", part: 0, offset: nodes[command].start})
+    }
+    ^kind: -1
+    loop child in nodes[body].children {
+        if kind < 0 && nodes[child].rule >= 0 { kind = child }
+    }
+    if kind < 0 {
+        return Err(SQLSyntaxError{reason: "the statement has no body", part: 0, offset: nodes[command].start})
+    }
+    offset: nodes[kind].start
+    if sql_fact_is(nodes, kind, .SelectBody) {
+        return Ok(sql_facts_of(SQL_CLASS_QUERY, true, SQL_EFFECT_READ, "", offset))
+    }
+    returning: sql_fact_child(nodes, kind, .ReturningClause) >= 0
+    effects: if returning { SQL_EFFECT_WRITE | SQL_EFFECT_READ } else { SQL_EFFECT_WRITE }
+    if sql_fact_is(nodes, kind, .InsertBody) {
+        return Ok(sql_facts_of(SQL_CLASS_MUTATION, returning, effects, "", offset))
+    }
+    verb: if sql_fact_is(nodes, kind, .UpdateBody) { "UPDATE" } else { "DELETE" }
+    missing: if sql_fact_child(nodes, kind, .WhereClause) >= 0 { "" } else { verb }
+    Ok(sql_facts_of(SQL_CLASS_MUTATION, returning, effects, missing, offset))
+}
+
+/// The one statement checker: parses `text` in full and reads its
+/// `SQLStatementFacts`. It refuses text that does not parse, text that holds
+/// no statement or more than one, and transaction control (`BEGIN`,
+/// `COMMIT`, `END`, `ROLLBACK`, `SAVEPOINT`, `RELEASE`), which only a
+/// connection's `begin` and its transaction's `commit`/`rollback` run.
+/// `EXPLAIN` reads rows whatever it explains; any reachable table change
+/// (`CREATE`, `ALTER`, `DROP`, `VACUUM`, `REINDEX`, `ANALYZE`, `ATTACH`,
+/// `DETACH`, a PRAGMA that sets a value) makes the statement schema-class.
+sql_statement_facts: fn(text: String) -> SQLStatementFacts SQLSyntaxError! {
+    ^sink: SQLFactSink{nodes: [SQLFactNode]{}, stack: [Int]{}, placeholders: 0}
+    _: Script.parse_into(text, ^sink) !! {
+        return Err(SQLSyntaxError{reason: grammar_error_text(err.expected, err.found), part: 0, offset: err.offset})
+    }
     bytes: text.bytes()
-    n: bytes.len()
-    ^out: [SQLScanToken]{}
-    ^depth: 0
-    ^i: 0
-    loop i < n {
-        b: sql_byte_at(bytes, i)
-        if b <= 32 {
-            i += 1
-            skip
-        }
-        if b == 45 && i + 1 < n && sql_byte_at(bytes, i + 1) == 45 {
-            i += 2
-            loop i < n && sql_byte_at(bytes, i) != 10 { i += 1 }
-            skip
-        }
-        if b == 47 && i + 1 < n && sql_byte_at(bytes, i + 1) == 42 {
-            i += 2
-            loop i + 1 < n && !(sql_byte_at(bytes, i) == 42 && sql_byte_at(bytes, i + 1) == 47) { i += 1 }
-            if i + 1 < n { i += 2 } else { i = n }
-            skip
-        }
-        if b == 39 || b == 34 || b == 96 {
-            quote: b
-            i += 1
-            loop i < n {
-                if sql_byte_at(bytes, i) == quote {
-                    if i + 1 < n && sql_byte_at(bytes, i + 1) == quote {
-                        i += 2
-                        skip
-                    }
-                    i += 1
-                    break
-                }
-                i += 1
-            }
-            out.push(SQLScanToken{word: "__LIT", depth: depth})
-            skip
-        }
-        if b == 91 {
-            i += 1
-            loop i < n && sql_byte_at(bytes, i) != 93 { i += 1 }
-            if i < n { i += 1 }
-            out.push(SQLScanToken{word: "__LIT", depth: depth})
-            skip
-        }
-        if b == 40 {
-            out.push(SQLScanToken{word: "(", depth: depth})
-            depth += 1
-            i += 1
-            skip
-        }
-        if b == 41 {
-            if depth > 0 { depth -= 1 }
-            out.push(SQLScanToken{word: ")", depth: depth})
-            i += 1
-            skip
-        }
-        if b == 59 {
-            out.push(SQLScanToken{word: ";", depth: depth})
-            i += 1
-            skip
-        }
-        if b == 61 {
-            out.push(SQLScanToken{word: "=", depth: depth})
-            i += 1
-            skip
-        }
-        if b == 44 {
-            out.push(SQLScanToken{word: ",", depth: depth})
-            i += 1
-            skip
-        }
-        if sql_scan_is_ident_byte(b) {
-            start: i
-            loop i < n && sql_scan_is_ident_byte(sql_byte_at(bytes, i)) { i += 1 }
-            out.push(SQLScanToken{word: sql_slice_str(bytes, start, i).upper(), depth: depth})
-            skip
-        }
+    ^facts: sql_tree_facts(bytes, sink.nodes) !! {
+        return Err(SQLSyntaxError{reason: err.reason.copy(), part: 0, offset: sql_skip_space(bytes, err.offset), why: err.why.copy(), fix: err.fix.copy()})
+    }
+    facts.offset = sql_skip_space(bytes, facts.offset)
+    facts.placeholders = sink.placeholders
+    Ok(facts)
+}
+
+// The first offset at or after `at` that is not a space, tab or line break:
+// a node's span starts at the whitespace the parser handed the sink before
+// its first word.
+priv sql_skip_space: fn(bytes: [U8], at: Int) -> Int {
+    ^i: if at < 0 { 0 } else { at }
+    loop i < bytes.len() {
+        b: Int{bytes[i]}
+        if b != 32 && b != 9 && b != 10 && b != 13 { return i }
         i += 1
     }
-    out
+    i
 }
 
-priv sql_stmt_main_verb_index: fn(tokens: [SQLScanToken], start: Int, end: Int) -> Int {
-    ^at: start
-    if at < end && tokens[at].depth == 0 && tokens[at].word == "EXPLAIN" {
-        at += 1
-        if at + 1 < end && tokens[at].depth == 0 && tokens[at].word == "QUERY" && tokens[at + 1].depth == 0 && tokens[at + 1].word == "PLAN" {
-            at += 2
-        }
+priv sql_tree_facts: fn(bytes: [U8], nodes: [SQLFactNode]) -> SQLStatementFacts SQLSyntaxError! {
+    ^statements: [Int]{}
+    loop index in 0..<nodes.len() {
+        if sql_fact_is(nodes, index, .Statement) { statements.push(index) }
     }
-    if at >= end { return -1 }
-    if tokens[at].depth == 0 && tokens[at].word == "WITH" {
-        at += 1
-        if at < end && tokens[at].depth == 0 && tokens[at].word == "RECURSIVE" { at += 1 }
-        loop at < end {
-            if tokens[at].depth == 0 {
-                w: tokens[at].word
-                if w == "SELECT" || w == "VALUES" || w == "INSERT" || w == "REPLACE" || w == "UPDATE" || w == "DELETE" {
-                    return at
-                }
-            }
-            at += 1
-        }
-        return -1
+    if statements.len() == 0 {
+        return Err(SQLSyntaxError{reason: "SQL text holds no statement", part: 0, offset: 0})
     }
-    at
-}
-
-priv sql_classify_slice: fn(tokens: [SQLScanToken], start: Int, end: Int) -> Int {
-    verb_at: sql_stmt_main_verb_index(tokens, start, end)
-    if verb_at < 0 { return SQL_CLASS_DYNAMIC }
-    verb: tokens[verb_at].word
-    if verb == {
-        "SELECT" | "VALUES" -> SQL_CLASS_QUERY
-        "INSERT" | "REPLACE" | "UPDATE" | "DELETE" -> SQL_CLASS_MUTATION
-        "CREATE" | "ALTER" | "DROP" | "VACUUM" | "REINDEX" | "ANALYZE" | "ATTACH" | "DETACH" -> SQL_CLASS_SCHEMA
-        "PRAGMA" -> {
-            ^i: verb_at + 1
-            loop i < end {
-                if tokens[i].depth == 0 && tokens[i].word == "=" { return SQL_CLASS_SCHEMA }
-                i += 1
-            }
-            SQL_CLASS_QUERY
-        }
-        else -> SQL_CLASS_DYNAMIC
+    if statements.len() > 1 {
+        return Err(SQLSyntaxError{reason: "SQL text holds {statements.len()} statements; a SQL value is exactly one statement", part: 0, offset: nodes[statements[1]].start, why: "a SQL value is one statement, so its class, its result and its effects are those of that statement", fix: "split the text into one `SQL{{...}}` value per statement"})
     }
-}
-
-/// Infers the SQL statement class (`SQL_CLASS_QUERY`, `SQL_CLASS_MUTATION`,
-/// `SQL_CLASS_SCHEMA`, or `SQL_CLASS_DYNAMIC`) from SQL text.
-sql_classify_text: fn(text: String) -> Int {
-    tokens: sql_scan_tokens(text)
-    if tokens.len() == 0 { return SQL_CLASS_DYNAMIC }
-    ^result: -1
-    ^stmt_start: 0
-    ^i: 0
-    loop i <= tokens.len() {
-        at_end: i == tokens.len()
-        is_sep: !at_end && tokens[i].depth == 0 && tokens[i].word == ";"
-        if at_end || is_sep {
-            if stmt_start < i {
-                cls: sql_classify_slice(tokens, stmt_start, i)
-                if result < 0 {
-                    result = cls
-                } else if result != cls {
-                    return SQL_CLASS_DYNAMIC
-                }
-            }
-            stmt_start = i + 1
-        }
-        i += 1
+    statement: statements[0]
+    if sql_fact_child(nodes, statement, .ExplainPrefix) >= 0 {
+        return Ok(sql_facts_of(SQL_CLASS_QUERY, true, SQL_EFFECT_READ, "", nodes[statement].start))
     }
-    if result < 0 { SQL_CLASS_DYNAMIC } else { result }
-}
-
-/// Returns `"DELETE"` or `"UPDATE"` if any top-level statement in `text` is a
-/// `DELETE` or `UPDATE` without a top-level `WHERE` clause; otherwise `""`.
-sql_missing_where_verb: fn(text: String) -> String {
-    tokens: sql_scan_tokens(text)
-    if tokens.len() == 0 { return "" }
-    ^stmt_start: 0
-    ^i: 0
-    loop i <= tokens.len() {
-        at_end: i == tokens.len()
-        is_sep: !at_end && tokens[i].depth == 0 && tokens[i].word == ";"
-        if at_end || is_sep {
-            if stmt_start < i {
-                verb_at: sql_stmt_main_verb_index(tokens, stmt_start, i)
-                if verb_at >= 0 {
-                    verb: tokens[verb_at].word
-                    if verb == "DELETE" || verb == "UPDATE" {
-                        ^has_where: false
-                        ^j: verb_at + 1
-                        loop j < i {
-                            if tokens[j].depth == 0 && tokens[j].word == "WHERE" {
-                                has_where = true
-                                break
-                            }
-                            j += 1
-                        }
-                        if !has_where { return verb.copy() }
-                    }
-                }
-            }
-            stmt_start = i + 1
-        }
-        i += 1
+    body: sql_fact_child(nodes, statement, .StmtBody)
+    if body < 0 || nodes[body].children.len() == 0 {
+        return Err(SQLSyntaxError{reason: "SQL text holds no statement", part: 0, offset: nodes[statement].start})
     }
-    ""
-}
-
-/// True when any SQL line or block comment outside string literals contains `@purge`.
-sql_has_purge_comment: fn(text: String) -> Bool {
-    bytes: text.bytes()
-    n: bytes.len()
-    ^i: 0
-    loop i < n {
-        b: sql_byte_at(bytes, i)
-        if b == 39 || b == 34 || b == 96 {
-            quote: b
-            i += 1
-            loop i < n {
-                if sql_byte_at(bytes, i) == quote {
-                    if i + 1 < n && sql_byte_at(bytes, i + 1) == quote {
-                        i += 2
-                        skip
-                    }
-                    i += 1
-                    break
-                }
-                i += 1
-            }
-            skip
-        }
-        if b == 45 && i + 1 < n && sql_byte_at(bytes, i + 1) == 45 {
-            start: i + 2
-            i += 2
-            loop i < n && sql_byte_at(bytes, i) != 10 { i += 1 }
-            if sql_slice_str(bytes, start, i).lower().contains("@purge") { return true }
-            skip
-        }
-        if b == 47 && i + 1 < n && sql_byte_at(bytes, i + 1) == 42 {
-            start: i + 2
-            i += 2
-            loop i + 1 < n && !(sql_byte_at(bytes, i) == 42 && sql_byte_at(bytes, i + 1) == 47) { i += 1 }
-            if sql_slice_str(bytes, start, i).lower().contains("@purge") { return true }
-            if i + 1 < n { i += 2 } else { i = n }
-            skip
-        }
-        i += 1
+    ^command: -1
+    loop child in nodes[body].children {
+        if command < 0 && nodes[child].rule >= 0 { command = child }
     }
-    false
+    if command < 0 {
+        return Err(SQLSyntaxError{reason: "SQL text holds no statement", part: 0, offset: nodes[statement].start})
+    }
+    offset: nodes[command].start
+    rule: ScriptRule.from_int(nodes[command].rule) !! {
+        return Err(SQLSyntaxError{reason: "SQL text holds no statement", part: 0, offset: offset})
+    }
+    if rule == .DmlStmt { return Ok(sql_dml_facts(nodes, command)!) }
+    if rule == .BeginStmt || rule == .CommitStmt || rule == .RollbackStmt || rule == .SavepointStmt || rule == .ReleaseStmt {
+        return Err(SQLSyntaxError{reason: "transaction control is not a SQL statement value", part: 0, offset: offset, why: "a connection begins, commits and rolls back its transactions itself, so a statement value never does", fix: "run the statements inside `db.transaction(...)`, which begins, commits and rolls back for you"})
+    }
+    if rule == .PragmaStmt { return Ok(sql_pragma_facts(bytes, nodes, command)) }
+    Ok(sql_facts_of(SQL_CLASS_SCHEMA, false, SQL_EFFECT_SCHEMA, "", offset))
 }

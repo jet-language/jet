@@ -62,7 +62,7 @@ JET_DRIVER_SETTLED_KEY: "settled."
 // rows declare (sema_fact_declared_value).
 jet_driver_settled_functions: fn(registration: SemaRegistrationGraph, graph: SemaGraphResult) -> TComptimeValue {
     ^reflected: [InternerDelta]{}
-    ^listed: TComptimeValue.List{values: jet_eval_compiler_services_functions(registration, graph, ^reflected, methods: true)}
+    ^listed: TComptimeValue.List{values: jet_eval_compiler_services_functions(registration, graph, ^reflected, methods: true, root_only: true)}
     sema_comptime_reflection_drop_types(^listed, ^reflected)
     sema_fact_declared_value(listed)
 }
@@ -159,28 +159,27 @@ jet_driver_settled_hooks: fn(
     hooks: jet_driver_settled_hooks_declared(registration)
     if hooks.len() == 0 { return JetDriverSettledRun{registration: registration.move(), internal_problem: None} }
     // One round for every hook: each hook's item takes its own copy.
-    ^records: jet_driver_checked_events(checked, registration)
-    round: (records.pop() ?? return JetDriverSettledRun{registration: registration.move(), internal_problem: Val("the checked program has no settled round")}).data
+    round: jet_driver_settled_round(checked, registration)
     ^sources: [SemaComptimeItemSource]{}
     loop hook in hooks {
         call: jet_driver_settled_call(^registration, hook.name) ?? {
             return JetDriverSettledRun{registration: registration.move(), internal_problem: Val("the call of the settled hook `{hook.name}` did not parse")}
         }
         sources.push(SemaComptimeItemSource{
-            module_identity: hook.module_identity,
+            module_identity: hook.module_identity.copy(),
             key: jet_driver_settled_key(hook),
             destination_key: jet_driver_settled_key(hook),
             name: "{hook.name}",
-            source_file: hook.file,
+            source_file: hook.file.copy(),
             kind: SemaComptimeItemKind.BodyExpression,
-            expression: call.expression,
+            expression: call.expression.copy(),
             tables: [ASTTables]{call.tables.move()},
-            expected_type: hook.answer,
-            span: hook.span,
+            expected_type: hook.answer.copy(),
+            span: hook.span.copy(),
             dependencies: [String]{},
             dsl: [SemaDSLEvaluation]{},
             prepared: [SemaComptimePreparedLocal]{
-                SemaComptimePreparedLocal{name: JET_DRIVER_SETTLED_ROUND_LOCAL, ty: hook.round, value: round.copy(), span: hook.span},
+                SemaComptimePreparedLocal{name: JET_DRIVER_SETTLED_ROUND_LOCAL, ty: hook.round.copy(), value: round.copy(), span: hook.span.copy()},
             },
         })
     }
@@ -224,12 +223,12 @@ jet_driver_settled_hooks: fn(
         ^home: ModuleID?{None}
         loop hook in hooks {
             if value.key == jet_driver_settled_key(hook) {
-                fallback = hook.span
-                home = Val(hook.module_identity)
+                fallback = hook.span.copy()
+                home = Val(hook.module_identity.copy())
             }
         }
         // The run lands the answer as a present value, as it lands a rule's.
-        answer: if value.value == .Present(inner) { inner } else { value.value }
+        answer: if value.value == .Present(inner) { inner } else { value.value.copy() }
         findings: if answer == .List(listed) { listed } else {
             malformed = Val("the settled hook item `{value.key}` answered {answer:Debug}, not a list of findings")
             skip
@@ -259,7 +258,7 @@ jet_driver_settled_hooks: fn(
         return JetDriverSettledRun{registration: returned.move(), internal_problem: malformed.move()}
     }
     if !run.complete || (answered < hooks.len() && !jet_driver_has_errors(diagnostics)) {
-        problem: run.internal_problem ?? "a settled hook's run did not return its findings or a diagnostic"
+        problem: run.internal_problem.copy() ?? "a settled hook's run did not return its findings or a diagnostic"
         if !jet_driver_has_errors(diagnostics) {
             return JetDriverSettledRun{registration: returned.move(), internal_problem: Val(problem)}
         }

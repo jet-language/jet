@@ -1,89 +1,93 @@
-// A fresh held-directory stream, raw name bytes, no link following, and
-// readdir's EOF/error termination convention. Result<[[U8]], IOError>:
-// return tag, data/length/error out words.
-fs_directory_row: fn(fd: I64, entry: I64, length: I64) -> I64 {
+// Held-directory listings, raw name bytes, no link following. The whole
+// listing reads a fresh stream and fails whole on a failed directory read or
+// type probe: never a shorter list or a guessed kind. The lazy listing reads
+// the next names from a held directory's own descriptor and reports a failed
+// probe on that name's row. Result<[[U8]], IOError>: return tag,
+// data/length/error out words.
+
+// The entry's directory bit: d_type, or for DT_UNKNOWN an
+// O_PATH|O_NOFOLLOW probe and fstat. 1 a directory, 0 not, or -errno when
+// the probe fails.
+fs_directory_kind: fn(fd: I64, entry: I64) -> I64 {
     kind: rt_text_byte(wrapping(entry + I64{18}))
-    ^directory: kind == I64{4}
-    if (kind == I64{0}) {
-        ^probe: I64{0}
-        #Unsafe("getdents supplies a live terminated name; openat describes the entry without following links") {
-            probe = host_syscall(I64{257}, fd, entry + I64{19}, I64{2752512}, I64{0}, I64{0}, I64{0})
-        }
-        if (probe >= I64{0}) {
-            stat: jet_rt_alloc(I64{144}, I64{8})
-            ^status: I64{0}
-            #Unsafe("the owned descriptor and full Linux stat buffer live through fstat and close") {
-                status = host_syscall(I64{5}, probe, stat, I64{0}, I64{0}, I64{0}, I64{0})
-                ^_: host_syscall(I64{3}, probe, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
-            }
-            directory = status >= I64{0} && (rt_text_word(wrapping(stat + I64{24}))) & I64{61440} == I64{16384}
-            jet_rt_free(stat, I64{144}, I64{8})
-        }
+    if (kind != I64{0}) { return if (kind == I64{4}) { I64{1} } else { I64{0} } }
+    probe: host_sys_openat(fd, entry + I64{19}, I64{2752512}, I64{0})
+    if (probe < I64{0}) { return probe }
+    stat: jet_rt_alloc(I64{144}, I64{8})
+    // The owned descriptor and full Linux stat buffer live through fstat and
+    // close.
+    status: host_sys_fstat(probe, stat)
+    ^_: host_sys_close(probe)
+    result: if (status < I64{0}) { status } else if ((rt_text_word(wrapping(stat + I64{24}))) & I64{61440} == I64{16384}) { I64{1} } else { I64{0} }
+    jet_rt_free(stat, I64{144}, I64{8})
+    result
+}
+
+// One row: the kind byte (1 a directory, 0 not, 2 a failed type probe), for
+// kind 2 the probe's errno in two bytes, low byte first, then the raw name
+// bytes.
+fs_directory_row: fn(entry: I64, length: I64, kind: I64, code: I64) -> I64 {
+    head: if (kind == I64{2}) { I64{3} } else { I64{1} }
+    data_value: jet_rt_alloc((length + head) * RT_HOST_U8_STRIDE, I64{8})
+    host_u8_put(data_value, I64{0}, kind)
+    if (kind == I64{2}) {
+        host_u8_put(data_value, I64{1}, code & I64{255})
+        host_u8_put(data_value, I64{2}, (code >> I64{8}) & I64{255})
     }
-    data_value: jet_rt_alloc((length + I64{1}) * RT_HOST_U8_STRIDE, I64{8})
-    host_u8_put(data_value, I64{0}, if directory { I64{1} } else { I64{0} })
     ^at: I64{0}
     loop at < length {
-        host_u8_put(data_value, at + I64{1}, rt_text_byte(wrapping(wrapping(entry + I64{19}) + at)))
+        host_u8_put(data_value, at + head, rt_text_byte(wrapping(wrapping(entry + I64{19}) + at)))
         at += I64{1}
     }
     data_value
 }
 
-#Export(c) jet_fs_directory_list: fn(handle: I64, output: I64, length: I64, error: I64) -> I64 {
-    key: host_native_int(handle)
-    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    base: fs_held_shown(key)
-    if (base == I64{0}) { return fs_held_closed(HOST_IO_OP_READ, error) }
-    fd: fs_open_at(key, rt_static_text("."), I64{3}, I64{0}, I64{-1}, I64{0}, error)
-    fs_shown_drop(base)
-    if (fd < I64{0}) { return I64{0} }
-    scratch: jet_rt_alloc(I64{8192}, I64{8})
-    ^data_value: I64{0}
-    ^count: I64{0}
-    ^capacity: I64{0}
-    loop {
-        ^got: I64{0}
-        #Unsafe("an owned fresh directory descriptor and writable getdents64 buffer") {
-            got = host_syscall(I64{217}, fd, scratch, I64{8192}, I64{0}, I64{0}, I64{0})
-        }
-        // The readdir loop treats a null entry as termination, including an
-        // underlying read error; do not introduce a different error rail.
-        if (got <= I64{0}) { break }
-        ^at: I64{0}
-        loop at < got {
-            entry: wrapping(scratch + at)
-            record_length: (rt_text_word(wrapping(entry + I64{16}))) & I64{65535}
-            ^bytes: I64{0}
-            loop rt_text_byte(wrapping(wrapping(entry + I64{19}) + bytes)) != (I64{0}) {
-                bytes += I64{1}
-            }
-            dot: bytes == I64{1} && rt_text_byte(wrapping(entry + I64{19})) == I64{46}
-            parent: bytes == I64{2} && rt_text_byte(wrapping(entry + I64{19})) == I64{46} && rt_text_byte(wrapping(entry + I64{20})) == I64{46}
-            if !dot && !parent {
-                if (count == capacity) {
-                    next_capacity: if (capacity == I64{0}) { I64{16} } else { capacity * I64{2} }
-                    next_data: jet_rt_alloc(next_capacity * I64{24}, I64{8})
-                    if (count != I64{0}) { coll_copy(data_value, next_data, count * I64{24}) }
-                    jet_rt_free(data_value, capacity * I64{24}, I64{8})
-                    data_value = next_data
-                    capacity = next_capacity
-                }
-                row: fs_directory_row(fd, entry, bytes)
-                header: wrapping(data_value + count * I64{24})
-                rt_text_store(header, bytes + I64{1})
-                rt_text_store(wrapping(header + I64{8}), bytes + I64{1})
-                rt_text_store(wrapping(header + I64{16}), row)
-                count += I64{1}
-            }
-            at += record_length
-        }
+// A growing row table, Table24: list data0, count8, capacity16.
+fs_directory_table: fn() -> I64 {
+    table: jet_rt_alloc(I64{24}, I64{8})
+    thread_zero(table, I64{24})
+    table
+}
+
+fs_directory_push: fn(table: I64, row: I64, row_length: I64) {
+    count: rt_text_word(wrapping(table + I64{8}))
+    capacity: rt_text_word(wrapping(table + I64{16}))
+    if (count == capacity) {
+        next_capacity: if (capacity == I64{0}) { I64{16} } else { capacity * I64{2} }
+        next_data: jet_rt_alloc(next_capacity * I64{24}, I64{8})
+        data_value: rt_text_word(table)
+        if (count != I64{0}) { coll_copy(data_value, next_data, count * I64{24}) }
+        jet_rt_free(data_value, capacity * I64{24}, I64{8})
+        rt_text_store(table, next_data)
+        rt_text_store(wrapping(table + I64{16}), next_capacity)
     }
-    #Unsafe("close the fresh stream descriptor once after reading") {
-        ^_: host_syscall(I64{3}, fd, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    header: wrapping(rt_text_word(table) + count * I64{24})
+    rt_text_store(header, row_length)
+    rt_text_store(wrapping(header + I64{8}), row_length)
+    rt_text_store(wrapping(header + I64{16}), row)
+    rt_text_store(wrapping(table + I64{8}), count + I64{1})
+}
+
+// Frees the table, its rows and their bytes.
+fs_directory_table_drop: fn(table: I64) {
+    data_value: rt_text_word(table)
+    count: rt_text_word(wrapping(table + I64{8}))
+    ^index: I64{0}
+    loop index < count {
+        header: wrapping(data_value + index * I64{24})
+        jet_rt_free(rt_text_word(wrapping(header + I64{16})), rt_text_word(header) * RT_HOST_U8_STRIDE, I64{8})
+        index += I64{1}
     }
-    jet_rt_free(scratch, I64{8192}, I64{8})
-    // List result ABI publishes no capacity: return an exactly sized owner.
+    jet_rt_free(data_value, rt_text_word(wrapping(table + I64{16})) * I64{24}, I64{8})
+    jet_rt_free(table, I64{24}, I64{8})
+}
+
+// Writes the table's rows to the output words and frees the table. The list
+// result ABI publishes no capacity: the rows move into an exactly sized owner.
+fs_directory_publish: fn(table: I64, output: I64, length: I64) {
+    ^data_value: rt_text_word(table)
+    count: rt_text_word(wrapping(table + I64{8}))
+    capacity: rt_text_word(wrapping(table + I64{16}))
     if (count != capacity) {
         ^exact: I64{0}
         if (count != I64{0}) {
@@ -93,7 +97,100 @@ fs_directory_row: fn(fd: I64, entry: I64, length: I64) -> I64 {
         jet_rt_free(data_value, capacity * I64{24}, I64{8})
         data_value = exact
     }
+    jet_rt_free(table, I64{24}, I64{8})
     rt_text_store(output, data_value)
     rt_text_store(length, count)
+}
+
+// The rows of one getdents64 buffer, pushed to `table`. `.` and `..` are left
+// out, and so is a name removed between the read and its probe (ENOENT), as
+// if read after the removal. A failed probe returns its errno when `whole`,
+// and otherwise becomes that name's kind-2 row; 0 when the buffer is done.
+fs_directory_scan: fn(fd: I64, scratch: I64, got: I64, table: I64, whole: Bool) -> I64 {
+    ^at: I64{0}
+    loop at < got {
+        entry: wrapping(scratch + at)
+        record_length: (rt_text_word(wrapping(entry + I64{16}))) & I64{65535}
+        ^bytes: I64{0}
+        loop rt_text_byte(wrapping(wrapping(entry + I64{19}) + bytes)) != (I64{0}) {
+            bytes += I64{1}
+        }
+        dot: bytes == I64{1} && rt_text_byte(wrapping(entry + I64{19})) == I64{46}
+        parent: bytes == I64{2} && rt_text_byte(wrapping(entry + I64{19})) == I64{46} && rt_text_byte(wrapping(entry + I64{20})) == I64{46}
+        kind: if (dot || parent) { I64{-2} } else { fs_directory_kind(fd, entry) }
+        if (kind < I64{0} && kind != I64{-2}) {
+            if whole { return -kind }
+            fs_directory_push(table, fs_directory_row(entry, bytes, I64{2}, -kind), bytes + I64{3})
+        }
+        if (kind >= I64{0}) { fs_directory_push(table, fs_directory_row(entry, bytes, kind, I64{0}), bytes + I64{1}) }
+        at += record_length
+    }
+    I64{0}
+}
+
+#Export(c) jet_fs_directory_list: fn(handle: I64, output: I64, length: I64, error: I64) -> I64 {
+    key: host_native_int(handle)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    base: fs_held_shown(key)
+    if (base == I64{0}) { return fs_held_closed(HOST_IO_OP_READ, error) }
+    fd: fs_open_at(key, rt_static_text("."), I64{3}, I64{0}, I64{-1}, I64{0}, error)
+    if (fd < I64{0}) {
+        fs_shown_drop(base)
+        return I64{0}
+    }
+    scratch: jet_rt_alloc(I64{8192}, I64{8})
+    table: fs_directory_table()
+    ^failure: I64{0}
+    loop failure == (I64{0}) {
+        // An owned fresh directory descriptor and writable getdents64 buffer.
+        got: host_sys_getdents64(fd, scratch, I64{8192})
+        if (got < I64{0}) { failure = -got }
+        if (got <= I64{0}) { break }
+        failure = fs_directory_scan(fd, scratch, got, table, true)
+    }
+    ^_: host_sys_close(fd)
+    jet_rt_free(scratch, I64{8192}, I64{8})
+    if (failure != I64{0}) {
+        fs_directory_table_drop(table)
+        ^_: compiler_fs_errno(HOST_IO_OP_READ, base, failure, error)
+        fs_shown_drop(base)
+        return I64{0}
+    }
+    fs_shown_drop(base)
+    fs_directory_publish(table, output, length)
+    I64{1}
+}
+
+// jet_fs_directory_read: the next names of the held directory `handle`, read
+// from its own descriptor in system order. At least one row, or none once the
+// directory is read to its end; a failed probe is that name's kind-2 row. A
+// failed directory read is the IOError.
+#Export(c) jet_fs_directory_read: fn(handle: I64, output: I64, length: I64, error: I64) -> I64 {
+    key: host_native_int(handle)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    state: fs_held_state(key)
+    if (state == I64{0}) { return fs_held_closed(HOST_IO_OP_READ, error) }
+    fd: jet_fd_number_raw(state)
+    scratch: jet_rt_alloc(I64{8192}, I64{8})
+    table: fs_directory_table()
+    ^failure: I64{0}
+    loop failure == (I64{0}) && rt_text_word(wrapping(table + I64{8})) == (I64{0}) {
+        // The retained held descriptor and writable getdents64 buffer.
+        got: host_sys_getdents64(fd, scratch, I64{8192})
+        if (got < I64{0}) { failure = -got }
+        if (got <= I64{0}) { break }
+        ^_: fs_directory_scan(fd, scratch, got, table, false)
+    }
+    jet_fd_drop_raw(state)
+    jet_rt_free(scratch, I64{8192}, I64{8})
+    if (failure != I64{0}) {
+        fs_directory_table_drop(table)
+        shown: fs_held_shown(key)
+        if (shown == I64{0}) { return fs_held_closed(HOST_IO_OP_READ, error) }
+        ^_: compiler_fs_errno(HOST_IO_OP_READ, shown, failure, error)
+        fs_shown_drop(shown)
+        return I64{0}
+    }
+    fs_directory_publish(table, output, length)
     I64{1}
 }

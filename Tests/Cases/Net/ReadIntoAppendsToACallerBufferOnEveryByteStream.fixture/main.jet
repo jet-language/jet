@@ -12,15 +12,6 @@ use {
     web: core.web
 }
 
-net_kind: fn(error: NetError) -> String {
-    if error == {
-        .InvalidInput(_) -> "InvalidInput"
-        .Timeout(_) -> "Timeout"
-        .Closed(_) -> "Closed"
-        .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionRefused(_) | .ConnectionReset(_) | .NotConnected(_) | .Canceled(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) | .DNS(_) -> "other"
-    }
-}
-
 io_kind: fn(error: IOError) -> String {
     if error == {
         .InvalidInput(_) -> "InvalidInput"
@@ -48,31 +39,34 @@ tcp_part: fn() {
     listener: net.tcp_listen("127.0.0.1:0") !! panic("tcp listen")
     addr: listener.local_addr() !! panic("tcp address")
     peer: task {
-        sent: listener.accept() !! panic("tcp accept")
+        ^sent: listener.accept() !! panic("tcp accept")
         sent.write("0123456789") !! panic("tcp write")
         sent.shutdown(.Write) !! panic("tcp shutdown")
-        held: listener.accept() !! panic("tcp accept quiet")
+        ^held: listener.accept() !! panic("tcp accept quiet")
         // Hold the quiet stream open until the client's deadline has run out.
-        _: held.read_bytes(1, deadline: 5s) !! panic("quiet read")
+        #Deadline(5s) { _: held.read_bytes(1) !! panic("quiet read") }
     }
-    stream: net.tcp_connect(addr) !! panic("tcp connect")
+    ^stream: net.tcp_connect(addr) !! panic("tcp connect")
     ^buffer: "ab".bytes()
     if stream.read_into(^buffer, 0) == {
         .Ok(_) -> { print("tcp limit 0: accepted") }
-        .Err(error) -> print("tcp limit 0: {net_kind(error)}")
+        .Err(error) -> print("tcp limit 0: {io_kind(error)}")
     }
-    if stream.read_into(^buffer, -1, deadline: 1s) == {
-        .Ok(_) -> { print("tcp limit -1: accepted") }
-        .Err(error) -> print("tcp limit -1: {net_kind(error)}")
+    #Deadline(1s) {
+        if stream.read_into(^buffer, -1) == {
+            .Ok(_) -> { print("tcp limit -1: accepted") }
+            .Err(error) -> print("tcp limit -1: {io_kind(error)}")
+        }
     }
     ^total: 0
     ^bounded: true
     ^plain: true
     loop {
-        count: if plain {
-            stream.read_into(^buffer, 4) !! panic("tcp read_into")
+        ^count: 0
+        if plain {
+            count = stream.read_into(^buffer, 4) !! panic("tcp read_into")
         } else {
-            stream.read_into(^buffer, 4, deadline: 5s) !! panic("tcp read_into deadline")
+            #Deadline(5s) { count = stream.read_into(^buffer, 4) !! panic("tcp read_into deadline") }
         }
         plain = !plain
         if count == 0 { break }
@@ -80,14 +74,17 @@ tcp_part: fn() {
         total += count
     }
     print("tcp: {total} bytes, bounded {bounded}, buffer {text(buffer)}")
-    again: stream.read_into(^buffer, 4, deadline: 1s) !! panic("tcp read_into after end")
+    ^again: 0
+    #Deadline(1s) { again = stream.read_into(^buffer, 4) !! panic("tcp read_into after end") }
     print("tcp after end: {again}, buffer {buffer.len()} bytes")
 
-    quiet: net.tcp_connect(addr) !! panic("tcp connect quiet")
+    ^quiet: net.tcp_connect(addr) !! panic("tcp connect quiet")
     ^empty: [U8]{}
-    if quiet.read_into(^empty, 8, deadline: 50ms) == {
-        .Ok(count) -> { print("tcp deadline: read {count}") }
-        .Err(error) -> print("tcp deadline: {net_kind(error)}, buffer {empty.len()} bytes")
+    #Deadline(50ms) {
+        if quiet.read_into(^empty, 8) == {
+            .Ok(count) -> { print("tcp deadline: read {count}") }
+            .Err(error) -> print("tcp deadline: {io_kind(error)}, buffer {empty.len()} bytes")
+        }
     }
     quiet.shutdown(.Both) !! panic("tcp quiet shutdown")
     peer.join() !! panic("tcp peer")
@@ -98,26 +95,29 @@ unix_part: fn() {
     listener: net.unix_listen(path) !! panic("unix listen")
     peer: task {
         ^sent: net.unix_accept(listener) !! panic("unix accept")
-        sent.write_bytes("unix-bytes".bytes(), deadline: 5s) !! panic("unix write")
+        #Deadline(5s) { sent.write_bytes("unix-bytes".bytes()) !! panic("unix write") }
         sent.shutdown(.Write) !! panic("unix shutdown")
-        _: sent.read_bytes(1, deadline: 5s) !! panic("unix wait")
+        #Deadline(5s) { _: sent.read_bytes(1) !! panic("unix wait") }
     }
-    stream: net.unix_connect(path, deadline: 5s) !! panic("unix connect")
+    ^stream: net.unix_connect(path, deadline: 5s) !! panic("unix connect")
     ^buffer: "u:".bytes()
-    if stream.read_into(^buffer, 0, deadline: 1s) == {
-        .Ok(_) -> { print("unix limit 0: accepted") }
-        .Err(error) -> print("unix limit 0: {net_kind(error)}")
+    #Deadline(1s) {
+        if stream.read_into(^buffer, 0) == {
+            .Ok(_) -> { print("unix limit 0: accepted") }
+            .Err(error) -> print("unix limit 0: {io_kind(error)}")
+        }
     }
     ^total: 0
     ^bounded: true
     loop {
-        count: stream.read_into(^buffer, 3, deadline: 5s) !! panic("unix read_into")
+        ^count: 0
+        #Deadline(5s) { count = stream.read_into(^buffer, 3) !! panic("unix read_into") }
         if count == 0 { break }
         if count > 3 { bounded = false }
         total += count
     }
     print("unix: {total} bytes, bounded {bounded}, buffer {text(buffer)}")
-    stream.write_bytes("x".bytes(), deadline: 5s) !! panic("unix release peer")
+    #Deadline(5s) { stream.write_bytes("x".bytes()) !! panic("unix release peer") }
     peer.join() !! panic("unix peer")
 }
 
@@ -133,18 +133,21 @@ tls_part: fn() {
     roots: tls.RootCertificates.from_pem(ca.bytes()) !! panic("CA roots")
     config: tls.ClientConfig.default().with_trust(.CustomOnly(roots)) !! panic("trust policy")
     tcp: net.tcp_connect(addr) !! panic("TLS connect")
-    secure: tls.client(tcp, server_name: "localhost", config: config, deadline: 10s) !! panic("TLS handshake")
+    ^secure: tls.client(tcp, server_name: "localhost", config: config, deadline: 10s) !! panic("TLS handshake")
     crlf: "\r\n"
-    secure.write_bytes("GET / HTTP/1.1{crlf}Host: localhost{crlf}Connection: close{crlf}{crlf}".bytes(), deadline: 10s) !! panic("TLS request")
+    #Deadline(10s) { secure.write_bytes("GET / HTTP/1.1{crlf}Host: localhost{crlf}Connection: close{crlf}{crlf}".bytes()) !! panic("TLS request") }
     ^buffer: "t:".bytes()
-    if secure.read_into(^buffer, 0, deadline: 1s) == {
-        .Ok(_) -> { print("tls limit 0: accepted") }
-        .Err(error) -> print("tls limit 0: {io_kind(error)}")
+    #Deadline(1s) {
+        if secure.read_into(^buffer, 0) == {
+            .Ok(_) -> { print("tls limit 0: accepted") }
+            .Err(error) -> print("tls limit 0: {io_kind(error)}")
+        }
     }
     ^total: 0
     ^bounded: true
     loop {
-        count: secure.read_into(^buffer, 7, deadline: 10s) !! panic("TLS read_into")
+        ^count: 0
+        #Deadline(10s) { count = secure.read_into(^buffer, 7) !! panic("TLS read_into") }
         if count == 0 { break }
         if count > 7 { bounded = false }
         total += count

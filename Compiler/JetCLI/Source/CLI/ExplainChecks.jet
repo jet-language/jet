@@ -1,0 +1,278 @@
+// `jet explain checks <file>[:<line>] [--json]`: every run-time check, copy
+// and allocation the optimized program keeps in one file, or on one line of
+// it, read from the pre-link IR `jet emit --asm` selects machine code from
+// (EmitAsm.jet jet_cli_emit_compiled), so what is listed is what the build's
+// optimization left: a bounds, overflow, division, shift-count, numeric
+// range or contract check, a stop poll, a copy through a type's clone
+// routine, and an allocation the code makes itself (an allocation inside a
+// runtime routine is that routine's). Nothing is linked or run. The build
+// flags (`-O0`, `--profile`) select the optimization the listing is for.
+use {
+    cli_files: core.files
+    jet_driver.[
+        JetDriverAuthorizedSourceSnapshot,
+        JetDriverCompileResult,
+        JetDriverLoweringInputs,
+        JetDriverVerbOutput,
+        JET_DRIVER_EXIT_OK,
+        JET_DRIVER_EXIT_USAGE,
+        JET_DRIVER_EXIT_USER_ERROR,
+    ]
+    jet_foundation.[build_options_value]
+    jet_ir.[IRFunction, IRModule, IRX64Result, IR_INLINE_SITE_WORDS, ir_clone_shares_name, ir_code_line_site, ir_code_line_source, ir_name, ir_op_can_stop, ir_stop_name]
+}
+
+JET_CLI_EXPLAIN_CHECKS_USAGE: "jet explain checks <file>[:<line>] [--json]"
+
+// One listed site: `kind` is what the code keeps there, `category` one of
+// `check`, `copy`, `allocation`; `function` is the function whose machine
+// code holds it and `inlined_from` the function the code was inlined from
+// (empty for the function's own code); `count` how many such sites the line
+// keeps there.
+JetCLIExplainCheck: struct {
+    line: Int,
+    category: String,
+    kind: String,
+    function: String,
+    inlined_from: String,
+    count: Int,
+}
+
+// What one instruction keeps: its `category` and `kind` as listed.
+JetCLIExplainCheckKind: struct {
+    category: String,
+    kind: String,
+}
+
+// The file and line the command line names, then the same compile `jet emit
+// --asm` runs, under the same build flags.
+jet_cli_explain_checks: fn(jet_argv: [String], args: [String], color: Bool, json: Bool, threads: Int?) -[FS, Env]> JetCLIPlan {
+    fix: "run `{JET_CLI_EXPLAIN_CHECKS_USAGE}`"
+    if args.len() != 3 {
+        message: if args.len() < 3 { "`jet explain checks` needs the file to explain" } else { "`jet explain checks` explains one file or line" }
+        return jet_cli_fail("E2104", message, jet_cli_why("E2104"), fix, color, JET_DRIVER_EXIT_USAGE)
+    }
+    ^file: "{args[2]}"
+    ^line: 0
+    colon: jet_cli_effects_line_colon(file)
+    if colon >= 0 {
+        written_line: file.slice((colon + 1)..<file.len())
+        line = Int.parse(written_line) !! return jet_cli_fail("E2104", "`:{written_line}` is not a line number", jet_cli_why("E2104"), "write the line as a whole number", color, JET_DRIVER_EXIT_USAGE)
+        file = file.slice(0..<colon)
+    }
+    if !cli_files.is_file(file) && cli_files.is_file("{file}.jet") {
+        file = "{file}.jet"
+    }
+    source: cli_files.read(file) !! return jet_cli_fail("E2105", "can't find the file `{file}`", jet_cli_why("E2105"), "check the spelling, or run jet from the folder that contains it", color, JET_DRIVER_EXIT_USER_ERROR)
+    if line > 0 {
+        lines: jet_cli_effects_line_count(source)
+        if line > lines {
+            return jet_cli_fail("E2104", "line {line} is past the end of `{file}`, which has {lines} lines", jet_cli_why("E2104"), "name a line from 1 to {lines}", color, JET_DRIVER_EXIT_USAGE)
+        }
+    }
+    if jet_cli_build_options(jet_argv, "build", file, source, color, false) == {
+        .Refused(refusal) -> refusal
+        .Selected(options, _) -> JetCLIPlan.Emit{
+            request: JetCLIEmitRequest{
+                file: file,
+                source: source,
+                color: color,
+                json: json,
+                tier: "checks",
+                function: None,
+                options: options,
+                threads: threads.copy(),
+                invocation: None,
+                out_file: None,
+                line: line,
+            },
+        }
+    }
+}
+
+// The listing of `request.file` (or its `request.line`) from the optimized
+// pre-link program of the checked snapshot.
+jet_cli_explain_checks_result: fn(request: JetCLIEmitRequest, result: JetDriverCompileResult, inputs: ^^JetDriverLoweringInputs?, snapshot: JetDriverAuthorizedSourceSnapshot) -> JetDriverVerbOutput {
+    built: jet_cli_emit_compiled(request, "explain checks", result, ^^inputs, snapshot)
+    if built.move() == {
+        .Stopped(output) -> output
+        .Compiled(compiled, stderr, _) -> {
+            sites: jet_cli_explain_checks_sites(compiled, request.file, request.line, jet_cli_effects_line_count(request.source))
+            opt: build_options_value(request.options, "optimize")
+            rendered: if request.json { jet_cli_explain_checks_json(request.file, request.line, opt, sites) } else { jet_cli_explain_checks_text(request.file, request.line, opt, sites) }
+            JetDriverVerbOutput{stdout: rendered, stderr: stderr, exit_code: JET_DRIVER_EXIT_OK}
+        }
+    }
+}
+
+// Every kept site whose source is `file` (on `line`, 0 every line), one row
+// per source line from 0 to `lines`, identical sites of one line and
+// function folded into one with a count. Only functions with machine code
+// are read: an inlined or optimized-away function's own body keeps nothing,
+// and its inlined code is read where it was inlined.
+jet_cli_explain_checks_sites: fn(compiled: IRX64Result, file: String, line: Int, lines: Int) -> [[JetCLIExplainCheck]] {
+    ^copies: [String:Bool]{}
+    loop row in compiled.program.types {
+        if row.clone.id != U32{0} && !ir_clone_shares_name(compiled.program, row.clone) {
+            copies[ir_name(compiled.program, row.clone)] = true
+        }
+    }
+    ^by_line: [[JetCLIExplainCheck]]{}
+    loop _ in 0..<(lines + 1) { by_line.push([JetCLIExplainCheck]{}) }
+    ^folded: [String:Int]{}
+    loop (index, f) in compiled.program.functions {
+        if index >= compiled.functions.len() || compiled.functions[index].code.len() == 0 { skip }
+        loop at in 0..<f.op.len() {
+            code_line: f.code_line[at]
+            at_line: ir_code_line_source(code_line)
+            if at_line <= 0 || (line > 0 && at_line != line) { skip }
+            ^origin: f.source_file
+            ^inlined_from: ""
+            site: ir_code_line_site(code_line)
+            if site > 0 {
+                callee: f.inline_sites[(site - 1) * IR_INLINE_SITE_WORDS]
+                if callee >= 0 && callee < compiled.program.functions.len() {
+                    origin = compiled.program.functions[callee].source_file
+                    inlined_from = ir_name(compiled.program, compiled.program.functions[callee].name)
+                }
+            }
+            if !jet_cli_explain_checks_same_file(ir_name(compiled.program, origin), file) { skip }
+            kept: jet_cli_explain_checks_kind(compiled.program, f, at, copies) ?? skip
+            key: "{at_line}\n{kept.kind}\n{index}\n{inlined_from}"
+            if folded.get(key) == .Val(known) {
+                by_line[at_line][known].count += 1
+                skip
+            }
+            folded[key] = by_line[at_line].len()
+            by_line[at_line].push(JetCLIExplainCheck{line: at_line, category: kept.category.copy(), kind: kept.kind.copy(), function: ir_name(compiled.program, f.name), inlined_from: inlined_from, count: 1})
+        }
+    }
+    by_line
+}
+
+// The category and kind of what instruction `at` keeps, if it is a check, a
+// copy or an allocation: a numeric operation whose slow path can stop
+// (ir_op_can_stop, except a division by a non-zero constant, which x86-64
+// selection emits no test for), a stop poll, a runtime stop routine, a
+// clone routine that copies, or a heap allocation.
+jet_cli_explain_checks_kind: fn(m: IRModule, f: IRFunction, at: Int, copies: [String:Bool]) -> JetCLIExplainCheckKind? {
+    op: f.op[at]
+    if op == {
+        .Div | .Rem | .FloorDiv | .Mod -> {
+            if !ir_op_can_stop(m, f, at) { return None }
+            divisor: jet_cli_explain_checks_constant(f, f.b[at]) ?? 0
+            if divisor != 0 { return None }
+            Val(JetCLIExplainCheckKind{category: "check", kind: "division check"})
+        }
+        .Shl | .Shr -> if ir_op_can_stop(m, f, at) { Val(JetCLIExplainCheckKind{category: "check", kind: "shift-count check"}) } else { None }
+        .Add | .Sub | .Mul | .Neg -> if ir_op_can_stop(m, f, at) { Val(JetCLIExplainCheckKind{category: "check", kind: "overflow check"}) } else { None }
+        .Call -> {
+            callee: f.a[at]
+            if callee < 0 || callee >= m.functions.len() { return None }
+            if ir_stop_name(m, m.functions[callee].key) { return Val(JetCLIExplainCheckKind{category: "check", kind: "stop poll"}) }
+            jet_cli_explain_checks_routine(m, f, at, ir_name(m, m.functions[callee].symbol), copies)
+        }
+        .CallRuntime -> jet_cli_explain_checks_routine(m, f, at, m.names.texts[f.a[at]], copies)
+        .Nop | .Const | .ConstText | .ConstBigInt | .Copy | .Move | .Drop | .Close | .BitAnd | .BitOr | .BitXor | .Eq | .Ne | .Lt | .Le | .Gt | .Ge | .Not | .Convert | .CallIndirect | .FunctionAddress | .DataAddress | .Load | .Store | .StackAddress | .Offset | .CopyBytes | .Block | .Loop | .If | .Else | .End | .Br | .BrIf | .Return | .Unreachable | .Sqrt | .IntBig | .StreamStore -> None
+    }
+}
+
+// What a call of routine `symbol` at instruction `at` keeps. A require stop
+// names its kind in its first argument (JetRuntime Trap.jet
+// jet_rt_require_stop): 0 and 1 a contract, 2 a panic or failure edge, 4 a
+// division by zero.
+jet_cli_explain_checks_routine: fn(m: IRModule, f: IRFunction, at: Int, symbol: String, copies: [String:Bool]) -> JetCLIExplainCheckKind? {
+    if symbol == {
+        "jet_rt_list_bounds_stop" | "jet_rt_report_list_bounds" -> Val(JetCLIExplainCheckKind{category: "check", kind: "bounds check"})
+        "jet_rt_numeric_stop" -> Val(JetCLIExplainCheckKind{category: "check", kind: "numeric range check"})
+        "jet_rt_require_stop" -> {
+            stop_kind: if f.c[at] > 0 { jet_cli_explain_checks_constant(f, f.args[f.b[at]]) ?? -1 } else { -1 }
+            if stop_kind == {
+                0 | 1 -> Val(JetCLIExplainCheckKind{category: "check", kind: "contract check"})
+                2 -> Val(JetCLIExplainCheckKind{category: "check", kind: "panic or failure stop"})
+                4 -> Val(JetCLIExplainCheckKind{category: "check", kind: "division-by-zero check"})
+                else -> Val(JetCLIExplainCheckKind{category: "check", kind: "stop check"})
+            }
+        }
+        "jet_rt_alloc_value_grow" -> Val(JetCLIExplainCheckKind{category: "allocation", kind: "reallocation"})
+        "jet_rt_alloc" | "jet_rt_alloc_8" | "jet_rt_alloc_value" -> Val(JetCLIExplainCheckKind{category: "allocation", kind: "allocation"})
+        else -> if copies.has_key(symbol) { Val(JetCLIExplainCheckKind{category: "copy", kind: "copy through `{symbol}`"}) } else { None }
+    }
+}
+
+// The value of `slot` when one Const instruction alone sets it.
+jet_cli_explain_checks_constant: fn(f: IRFunction, slot: Int) -> Int? {
+    if slot < 0 { return None }
+    ^value: Int?{None}
+    ^sets: 0
+    loop at in 0..<f.op.len() {
+        if f.dst[at] != slot { skip }
+        sets += 1
+        if sets > 1 || f.op[at] != .Const { return None }
+        value = Val(f.a[at])
+    }
+    value
+}
+
+// Whether IR source file `source` (a path from the package root) is the
+// file `file` the command line names.
+jet_cli_explain_checks_same_file: fn(source: String, file: String) -> Bool {
+    start: if file.starts_with("./") { 2 } else { 0 }
+    named: file.slice(start..<file.len())
+    source != "" && (source == named || source.ends_with("/{named}") || named.ends_with("/{source}"))
+}
+
+jet_cli_explain_checks_text: fn(file: String, line: Int, opt: String, sites: [[JetCLIExplainCheck]]) -> String {
+    place: if line > 0 { "{file}:{line}" } else { "{file}" }
+    ^checks: 0
+    ^copies: 0
+    ^allocations: 0
+    ^lines: [String]{}
+    loop at_line in sites {
+        loop item in at_line {
+            if item.category == {
+                "check" -> checks += item.count
+                "copy" -> copies += item.count
+                else -> allocations += item.count
+            }
+            inlined: if item.inlined_from != "" { " (inlined from fn {item.inlined_from})" } else { "" }
+            count: if item.count > 1 { " ({item.count} sites)" } else { "" }
+            lines.push("{file}:{item.line}  {item.kind}{count}  in fn {item.function}{inlined}")
+        }
+    }
+    if lines.len() == 0 {
+        return "No run-time check, copy or allocation is kept in `{place}` at {opt}\n"
+    }
+    lines.push("")
+    lines.push("{jet_cli_explain_checks_noun(checks, "run-time check", "run-time checks")}, {jet_cli_explain_checks_noun(copies, "copy", "copies")} and {jet_cli_explain_checks_noun(allocations, "allocation", "allocations")} kept in `{place}` at {opt}")
+    "{lines.join("\n")}\n"
+}
+
+jet_cli_explain_checks_noun: fn(count: Int, one: String, many: String) -> String {
+    if count == 1 { "1 {one}" } else { "{count} {many}" }
+}
+
+jet_cli_explain_checks_json: fn(file: String, line: Int, opt: String, sites: [[JetCLIExplainCheck]]) -> String {
+    ^values: [JetCLIStatusValue]{}
+    loop at_line in sites {
+        loop item in at_line {
+            values.push(
+                jet_cli_status_object([JetCLIStatusField]{
+                    jet_cli_status_field("line", jet_cli_status_int(item.line)),
+                    jet_cli_status_field("category", jet_cli_status_text(item.category)),
+                    jet_cli_status_field("kind", jet_cli_status_text(item.kind)),
+                    jet_cli_status_field("function", jet_cli_status_text(item.function)),
+                    jet_cli_status_field("inlined_from", if item.inlined_from != "" { jet_cli_status_text(item.inlined_from) } else { JetCLIStatusValue.Null }),
+                    jet_cli_status_field("count", jet_cli_status_int(item.count)),
+                }),
+            )
+        }
+    }
+    fields: [JetCLIStatusField]{
+        jet_cli_status_field("file", jet_cli_status_text(file)),
+        jet_cli_status_field("line", if line > 0 { jet_cli_status_int(line) } else { JetCLIStatusValue.Null }),
+        jet_cli_status_field("opt", jet_cli_status_text(opt)),
+        jet_cli_status_field("sites", jet_cli_status_array(values)),
+    }
+    "{jet_cli_status_render("explain.checks", true, fields)}\n"
+}

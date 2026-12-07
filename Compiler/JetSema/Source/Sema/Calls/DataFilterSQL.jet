@@ -150,13 +150,13 @@ sema_data_filter_fields: fn(type_delta: ^[InternerDelta], tables: ASTTables, row
                 // A bound value is text: an Int is cast, a Bool compares as
                 // the 1 or 0 its column holds.
                 if field.ty == TYPE_ID_INT {
-                    out.push(SemaDataFilterField{name: field.name, bound: "CAST(? AS INTEGER)", ordered: true})
+                    out.push(SemaDataFilterField{name: field.name.copy(), bound: "CAST(? AS INTEGER)", ordered: true})
                 }
                 if field.ty == TYPE_ID_STRING {
-                    out.push(SemaDataFilterField{name: field.name, bound: "?", ordered: false})
+                    out.push(SemaDataFilterField{name: field.name.copy(), bound: "?", ordered: false})
                 }
                 if field.ty == TYPE_ID_BOOL {
-                    out.push(SemaDataFilterField{name: field.name, bound: "(? = 'true')", ordered: false})
+                    out.push(SemaDataFilterField{name: field.name.copy(), bound: "(? = 'true')", ordered: false})
                 }
             }
         }
@@ -200,7 +200,7 @@ sema_data_filter_condition: fn(ast_names: NameTable, tables: ASTTables, own: AST
     // Every `?` is one captured value, in the order the spelling reads them.
     if sql.values.len() != bound.len() { return None }
     loop value in bound { values.push(value) }
-    Val(sql.condition)
+    Val(sql.condition.copy())
 }
 
 // `body` as a rule over the row: `&&`, `||` and parentheses as written, and
@@ -228,7 +228,7 @@ sema_data_filter_spell: fn(ast_names: NameTable, tables: ASTTables, own: ASTTabl
             .Gt -> BinOp.Lt
             .Le -> BinOp.Ge
             .Ge -> BinOp.Le
-            .Add | .Sub | .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Compare | .And | .Or -> view.op
+            .Add | .Sub | .Mul | .Div | .FloorDiv | .Mod | .Rem | .Pow | .BitAnd | .BitOr | .BitXor | .Shl | .Shr | .Eq | .Ne | .Compare | .And | .Or -> view.op.copy()
         }
         return sema_data_filter_compare(fields[field_index], flipped, view.left, ^captures, ^values)
     }
@@ -430,7 +430,7 @@ sema_data_infer_query_callback: fn(type_delta: ^[InternerDelta], tables: ASTTabl
 sema_data_query_push_argument: fn(argument: CallArg, value: TExpr?, source_args: ^[CallArg], argument_types: ^[TypeID], typed: ^[TExpr]) -> Bool {
     checked: value.copy() ?? return false
     source_args.push(argument.copy())
-    argument_types.push(checked.ty)
+    argument_types.push(checked.ty.copy())
     typed.push(checked)
     true
 }
@@ -480,41 +480,44 @@ sema_data_try_query_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     ^result_type: TYPE_ID_UNIT
     query_name: sema_data_source_type_name(program, environment, check, "Query")
     ^sum_value: TYPE_ID_INT
-    if receiver_type == "Query" {
-        // Ordinary Query combinators collect later; the empty effect bound
-        // belongs to the live `.watch()` callbacks.
-        callback_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: [TypeID]{row}, ret: TYPE_ID_BOOL, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
-        if args.len() > 0 {
-            sema_data_filter_push(^type_delta, tables, args[0].expr, row, span, program, environment, ^check, ^source_args, ^argument_types, ^typed)
-            value: sema_data_expect_core_arg(^type_delta, tables, method, 0, callback_type, args[0], program, environment, ^check)
-            if !sema_data_query_push_argument(args[0], value, ^source_args, ^argument_types, ^typed) {
+    if receiver_type == {
+        "Query" -> {
+            // Ordinary Query combinators collect later; the empty effect bound
+            // belongs to the live `.watch()` callbacks.
+            callback_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Fn{params: [TypeID]{row}, ret: TYPE_ID_BOOL, effect_bound: None, param_contract: None, call_metadata: None, return_view_provenance: None})
+            if args.len() > 0 {
+                sema_data_filter_push(^type_delta, tables, args[0].expr, row, span, program, environment, ^check, ^source_args, ^argument_types, ^typed)
+                value: sema_data_expect_core_arg(^type_delta, tables, method, 0, callback_type, args[0], program, environment, ^check)
+                if !sema_data_query_push_argument(args[0], value, ^source_args, ^argument_types, ^typed) {
+                    complete = false
+                }
+            }
+            call_type_args = [Type]{types_syntax(program.registration_graph.interner, type_delta, row)}
+            result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: name.copy(), args: [TypeID]{row}})
+        }
+        "DataGroupedQuery" -> {
+            key: parameters[1]
+            ^value_type: TYPE_ID_INT
+            ^value: Type?{None}
+            if args.len() > 0 {
+                callback: sema_data_infer_query_callback(^type_delta, tables, method, row, args[0], program, environment, ^check)
+                value = if type_is_none(callback.result) { Type?{None} } else { Val(types_syntax(program.registration_graph.interner, type_delta, callback.result)) }
+                if !sema_data_query_push_argument(args[0], callback.value, ^source_args, ^argument_types, ^typed) {
+                    complete = false
+                }
+            }
+            if !sema_data_group_sum_numeric(program.registration_graph.interner, type_delta, if value == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }) {
+                shown: if value == .Val(found) { sema_type_show(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, found)) } else { "missing" }
+                check.diagnostics.push(sema_error("E0112", span, "`sum` wants an Int, fixed-width Int, Float, or F32 result, but this is {shown}", "grouped sum follows the runtime numeric domain and does not add arbitrary values", "return a numeric row value, or use `count` for cardinality"))
                 complete = false
             }
+            if value == .Val(found) { value_type = types_intern_syntax(program.registration_graph.interner, ^type_delta, found) }
+            sum_value = value_type
+            call_type_args = [Type]{types_syntax(program.registration_graph.interner, type_delta, row), types_syntax(program.registration_graph.interner, type_delta, key)}
+            apply_id2: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: sema_data_source_type_name(program, environment, check, "Group"), args: [TypeID]{key, value_type}})
+            result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: query_name, args: [TypeID]{apply_id2}})
         }
-        call_type_args = [Type]{types_syntax(program.registration_graph.interner, type_delta, row)}
-        result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: name.copy(), args: [TypeID]{row}})
-    }
-    if receiver_type == "DataGroupedQuery" {
-        key: parameters[1]
-        ^value_type: TYPE_ID_INT
-        ^value: Type?{None}
-        if args.len() > 0 {
-            callback: sema_data_infer_query_callback(^type_delta, tables, method, row, args[0], program, environment, ^check)
-            value = if type_is_none(callback.result) { Type?{None} } else { Val(types_syntax(program.registration_graph.interner, type_delta, callback.result)) }
-            if !sema_data_query_push_argument(args[0], callback.value, ^source_args, ^argument_types, ^typed) {
-                complete = false
-            }
-        }
-        if !sema_data_group_sum_numeric(program.registration_graph.interner, type_delta, if value == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }) {
-            shown: if value == .Val(found) { sema_type_show(program.registration_graph.interner, type_delta, types_intern_syntax(program.registration_graph.interner, ^type_delta, found)) } else { "missing" }
-            check.diagnostics.push(sema_error("E0112", span, "`sum` wants an Int, fixed-width Int, Float, or F32 result, but this is {shown}", "grouped sum follows the runtime numeric domain and does not add arbitrary values", "return a numeric row value, or use `count` for cardinality"))
-            complete = false
-        }
-        if value == .Val(found) { value_type = types_intern_syntax(program.registration_graph.interner, ^type_delta, found) }
-        sum_value = value_type
-        call_type_args = [Type]{types_syntax(program.registration_graph.interner, type_delta, row), types_syntax(program.registration_graph.interner, type_delta, key)}
-        apply_id2: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: sema_data_source_type_name(program, environment, check, "Group"), args: [TypeID]{key, value_type}})
-        result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: query_name, args: [TypeID]{apply_id2}})
+        else -> {}
     }
     if !complete { return SemaMethodSpecialCheck{handled: true, value: None} }
     role: sema_data_query_role(program.registration_graph.interner, type_delta, receiver_type, sum_value)
@@ -658,7 +661,7 @@ sema_data_check_list_query: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
             ^typed: [TExpr]{receiver_value}
             _: sema_data_query_push_argument(args[0], Val(query), ^source_args, ^argument_types, ^typed)
             apply_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: sema_data_source_type_name(program, environment, check, "Query"), args: [TypeID]{row}})
-            _df_719_1: sema_data_decode_error(program.registration_graph.interner, ^type_delta)
+            _df_719_1: sema_data_decode_error(program.registration_graph.interner, ^type_delta, program.registration_graph.decode_shape)
             result_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: apply_id, err: _df_719_1})
             argument_types_id: [loop each_type in argument_types { types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, each_type)) }]
             value = sema_data_core_emit(^type_delta, tables, record, "query", source_args, argument_types_id, typed, [TypeID]{row}, result_type, span, expected, program, environment, ^check)

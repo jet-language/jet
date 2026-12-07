@@ -762,12 +762,13 @@ The `I4` copy is:
 | E2908 | `performance budget operation failed` | Named operation and canonical/provider/CAS/permission/durability refusal | Correct the named cause and retry; never force |
 
 The six codes require summary and detailed What/Why/Fix rows in `diagnostics.md`
-and reviewed snapshots
-`Tests/UI/perf_budget_e2903_invalid.stderr`,
-`perf_budget_e2904_overlap.stderr`, `perf_budget_e2905_unresolved.stderr`,
-`perf_budget_e2906_unavailable.stderr`, `perf_budget_e2907_regression.stderr`,
-and `perf_budget_e2908_operation.stderr`, paired with `.jet` fixtures or
-tool-fixture drivers. E2906 and E2907 also require warning snapshots, E2906
+and reviewed snapshots compared against a live producer. The source codes
+E2903-E2905 have `Tests/UI` snapshots paired with `.jet` fixtures:
+`perf_budget_unknown_role_field.stderr`, `perf_budget_wrong_unit_direction.stderr`,
+`perf_budget_e2904_overlap.stderr`, `perf_budget_e2905_unresolved.stderr` and the
+`Tests/UI/Modules/perf_budget_sema_*` set. The tool codes E2906-E2908 have
+run-the-command snapshots in the `Tests/Cases/CLIPartsBudget` and
+`Tests/Cases/JetMeasure` cases. E2906 and E2907 also require warning snapshots, E2906
 stale has a separate golden transcript, and human/JSON/GitHub forms receive
 golden tests. No required snapshot means that code does not ship.
 

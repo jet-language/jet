@@ -361,65 +361,67 @@ sema_call_concurrency_parallel: fn(type_delta: ^[InternerDelta], tables: ASTTabl
 
     ^typed: [TExpr]{}
     ^result_type: TYPE_ID_UNIT
-    if method == "para_map" {
-        callback: sema_call_concurrency_infer_callback(^type_delta, tables, args[0], [TypeID]{element}, method, 0, type_none(), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-        ^_: sema_call_concurrency_check_parallel_callback(^type_delta, tables, callback, args[0].expr, program, environment, ^check)
-        ^callback_result: TYPE_ID_UNIT
-        ^callback_error: Type?{None}
-        ret: sema_call_signature_return(program.registration_graph.interner, type_delta, callback.ty)
-        if !type_is_none(ret) {
-            callback_result = sema_call_concurrency_success_type(program.registration_graph.interner, type_delta, ret)
-            if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, ret)) == .Result(_, error) && error != (TYPE_ID_NEVER) {
-                callback_error = Val(types_syntax(program.registration_graph.interner, type_delta, error))
+    if method == {
+        "para_map" -> {
+            callback: sema_call_concurrency_infer_callback(^type_delta, tables, args[0], [TypeID]{element}, method, 0, type_none(), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+            ^_: sema_call_concurrency_check_parallel_callback(^type_delta, tables, callback, args[0].expr, program, environment, ^check)
+            ^callback_result: TYPE_ID_UNIT
+            ^callback_error: Type?{None}
+            ret: sema_call_signature_return(program.registration_graph.interner, type_delta, callback.ty)
+            if !type_is_none(ret) {
+                callback_result = sema_call_concurrency_success_type(program.registration_graph.interner, type_delta, ret)
+                if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, ret)) == .Result(_, error) && error != (TYPE_ID_NEVER) {
+                    callback_error = Val(types_syntax(program.registration_graph.interner, type_delta, error))
+                }
             }
-        }
-        typed.push(callback)
-        result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: callback_result})
-        sema_call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
-        sema_call_concurrency_reject_parallel_type(type_delta, "result", result_type, span, program, environment, ^check)
-        if args.len() == 2 {
-            limit: sema_call_concurrency_check_value(^type_delta, tables, args[1], TYPE_ID_INT, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-            typed.push(limit)
-        }
-        operation: TClosureOp.ParaMap
-        // A fallible callback's failure leaves the call. The
-        // call is the Result of the mapped List (the lowest-index Err when
-        // any item fails), and the dispatcher's auto-propagation inserts its
-        // Try, as for a fallible `map` (TryMap).
-        call_type: if callback_error == .Val(error) {
-        err_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, error)
-        types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: result_type, err: err_id})
-    } else { result_type }
-        built: sema_tree_node(program.registration_graph.interner, type_delta, call_type, TExprKind.ClosureMethod{receiver: receiver_value.copy(), operation: operation, args: typed}, span)
-        checked: sema_expression_call_expected(^type_delta, built, expected, program, environment, ^check)
-        return SemaMethodSpecialCheck{handled: true, value: checked}
-    }
-
-    if method == "para_filter" || method == "para_partition" {
-        // The result slot stays open so a fallible predicate checks; its
-        // success must be Bool.
-        callback: sema_call_concurrency_infer_callback(^type_delta, tables, args[0], [TypeID]{element}, method, 0, TYPE_ID_BOOL, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-        makes_callback: sema_call_concurrency_callback_makes(^type_delta, callback.ty, [TypeID]{element}, TYPE_ID_BOOL, args[0].span, program, environment, ^check)
-        ^_: sema_call_concurrency_check_parallel_callback(^type_delta, tables, callback, args[0].expr, program, environment, ^check)
-        if !makes_callback { return SemaMethodSpecialCheck{handled: true, value: None} }
-        // As for para_map, a fallible predicate's failure
-        // leaves the call, which is the Result of the selection.
-        callback_error: sema_call_concurrency_callback_error(program.registration_graph.interner, type_delta, callback.ty)
-        typed.push(callback)
-        if method == "para_filter" {
-            result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: element})
+            typed.push(callback)
+            result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: callback_result})
             sema_call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
             sema_call_concurrency_reject_parallel_type(type_delta, "result", result_type, span, program, environment, ^check)
-            operation: TClosureOp.ParaFilter
+            if args.len() == 2 {
+                limit: sema_call_concurrency_check_value(^type_delta, tables, args[1], TYPE_ID_INT, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+                typed.push(limit)
+            }
+            operation: TClosureOp.ParaMap
+            // A fallible callback's failure leaves the call. The
+            // call is the Result of the mapped List (the lowest-index Err when
+            // any item fails), and the dispatcher's auto-propagation inserts its
+            // Try, as for a fallible `map` (TryMap).
+            call_type: if callback_error == .Val(error) {
+            err_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, error)
+            types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: result_type, err: err_id})
+        } else { result_type }
+            built: sema_tree_node(program.registration_graph.interner, type_delta, call_type, TExprKind.ClosureMethod{receiver: receiver_value.copy(), operation: operation, args: typed}, span)
+            checked: sema_expression_call_expected(^type_delta, built, expected, program, environment, ^check)
+            return SemaMethodSpecialCheck{handled: true, value: checked}
+        }
+        "para_filter" | "para_partition" -> {
+            // The result slot stays open so a fallible predicate checks; its
+            // success must be Bool.
+            callback: sema_call_concurrency_infer_callback(^type_delta, tables, args[0], [TypeID]{element}, method, 0, TYPE_ID_BOOL, program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
+            makes_callback: sema_call_concurrency_callback_makes(^type_delta, callback.ty, [TypeID]{element}, TYPE_ID_BOOL, args[0].span, program, environment, ^check)
+            ^_: sema_call_concurrency_check_parallel_callback(^type_delta, tables, callback, args[0].expr, program, environment, ^check)
+            if !makes_callback { return SemaMethodSpecialCheck{handled: true, value: None} }
+            // As for para_map, a fallible predicate's failure
+            // leaves the call, which is the Result of the selection.
+            callback_error: sema_call_concurrency_callback_error(program.registration_graph.interner, type_delta, callback.ty)
+            typed.push(callback)
+            if method == "para_filter" {
+                result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: element})
+                sema_call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
+                sema_call_concurrency_reject_parallel_type(type_delta, "result", result_type, span, program, environment, ^check)
+                operation: TClosureOp.ParaFilter
+                return sema_call_concurrency_parallel_result(^type_delta, receiver_value, operation, typed, result_type, callback_error, span, expected, program, environment, ^check)
+            }
+            list_elem: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: element})
+            fields: [TypeIDTupleField]{TypeIDTupleField{name: "false_", ty: list_elem}, TypeIDTupleField{name: "true_", ty: list_elem}}
+            result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.Tuple{fields: fields})
+            sema_call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
+            sema_call_concurrency_reject_parallel_type(type_delta, "result", result_type, span, program, environment, ^check)
+            operation: TClosureOp.ParaPartition
             return sema_call_concurrency_parallel_result(^type_delta, receiver_value, operation, typed, result_type, callback_error, span, expected, program, environment, ^check)
         }
-        list_elem: types_make(program.registration_graph.interner, ^type_delta, TypeView.List{element: element})
-        fields: [TypeIDTupleField]{TypeIDTupleField{name: "false_", ty: list_elem}, TypeIDTupleField{name: "true_", ty: list_elem}}
-        result_type = types_make(program.registration_graph.interner, ^type_delta, TypeView.Tuple{fields: fields})
-        sema_call_concurrency_reject_parallel_type(type_delta, "item", element, span, program, environment, ^check)
-        sema_call_concurrency_reject_parallel_type(type_delta, "result", result_type, span, program, environment, ^check)
-        operation: TClosureOp.ParaPartition
-        return sema_call_concurrency_parallel_result(^type_delta, receiver_value, operation, typed, result_type, callback_error, span, expected, program, environment, ^check)
+        else -> {}
     }
 
     if sema_call_concurrency_value_seed(tables, check.tables_own, args[0].expr) == .Val(constant) {
@@ -657,27 +659,18 @@ sema_channel_handle_spec: fn(type_table: Interner, type_delta: ^[InternerDelta],
     }
     // `Sender.send` is checked above (payload crossing checks).
     if owner == "Sender" { return None }
-    if method == "receive" {
-        named_id: types_make(type_table, ^type_delta, TypeView.Named{name: "Closed"})
-        return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelReceive, result_type: types_make(type_table, ^type_delta, TypeView.Result{ok: element, err: named_id}), params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: "Time.Wait"})
-    }
-    if method == "try_receive" {
-        return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelTryReceive, result_type: types_make(type_table, ^type_delta, TypeView.Option{inner: element}), params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: ""})
-    }
-    if method == "is_timer" {
-        return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelIsTimer, result_type: TYPE_ID_BOOL, params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: ""})
-    }
-    if method == "is_interval" {
-        return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelIsInterval, result_type: TYPE_ID_BOOL, params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: ""})
-    }
-    if method == "is_canceled" {
-        return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelIsCanceled, result_type: TYPE_ID_BOOL, params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: ""})
-    }
-    if method == "is_ready" {
-        return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelIsReady, result_type: TYPE_ID_BOOL, params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: ""})
-    }
-    if method == "delay_ms" {
-        return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelDelayMs, result_type: TYPE_ID_INT, params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: ""})
+    if method == {
+        "receive" -> {
+            named_id: types_make(type_table, ^type_delta, TypeView.Named{name: "Closed"})
+            return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelReceive, result_type: types_make(type_table, ^type_delta, TypeView.Result{ok: element, err: named_id}), params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: "Time.Wait"})
+        }
+        "try_receive" -> return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelTryReceive, result_type: types_make(type_table, ^type_delta, TypeView.Option{inner: element}), params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: ""})
+        "is_timer" -> return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelIsTimer, result_type: TYPE_ID_BOOL, params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: ""})
+        "is_interval" -> return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelIsInterval, result_type: TYPE_ID_BOOL, params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: ""})
+        "is_canceled" -> return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelIsCanceled, result_type: TYPE_ID_BOOL, params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: ""})
+        "is_ready" -> return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelIsReady, result_type: TYPE_ID_BOOL, params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: ""})
+        "delay_ms" -> return Val(SemaBuiltinHandleSpec{operation: BodyHandleOp.ChannelDelayMs, result_type: TYPE_ID_INT, params: [SemaCallParam]{}, receiver_convention: AccessConvention.Read, effect_name: ""})
+        else -> {}
     }
     None
 }

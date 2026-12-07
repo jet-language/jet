@@ -1,0 +1,216 @@
+// `jet test`'s fuzz corpus: the inputs the property tests keep and replay
+// (JetRuntime TestProperty.jet). The corpus root is the `corpus` setting,
+// else `testdata/fuzz` in the project, with one directory per property test
+// named after it. Each input is a file named by its digest: the line
+// `jet test fuzz v1`, then its choice sequence as `<choice>,<choice>…`.
+//
+// Every run hands the selected tests' stored inputs to the test processes in
+// one file (JET_FUZZ_CORPUS), and each property replays its own before it
+// generates any case. Under `grade: generated` the harness probes the
+// branch arms of the package's own functions (IRTestHarness.branches, JetIR
+// BuildTests.jet ir_branch_probe) to guide generation; every test process
+// appends the inputs it keeps (new arms and minimized failures) to one file
+// (JET_FUZZ_KEEP), and the run then adds each to its test's directory and
+// reports what it kept. `time` bounds each property's cases by the clock
+// (JET_FUZZ_TIME_MS).
+use {
+    cli_files: core.files
+    jet_driver.[JetDriverAuthorizedSourceFile]
+    jet_environment_names.[ENV_JET_FUZZ_CORPUS, ENV_JET_FUZZ_KEEP, ENV_JET_FUZZ_TIME_MS]
+    jet_foundation.[FnBody, TestSetting, name_find, name_intern, name_table_sized, sha256_hex, test_settings_get]
+    jet_ir.[IRCoverage, ir_coverage, ir_coverage_put]
+}
+
+JET_CLI_FUZZ_CORPUS_ENV: ENV_JET_FUZZ_CORPUS
+
+JET_CLI_FUZZ_KEEP_ENV: ENV_JET_FUZZ_KEEP
+
+JET_CLI_FUZZ_TIME_ENV: ENV_JET_FUZZ_TIME_MS
+
+// The first line of every corpus input.
+JET_CLI_FUZZ_HEADER: "jet test fuzz v1"
+
+// The characters a test's corpus directory keeps from its name; any other
+// becomes `_`.
+JET_CLI_FUZZ_NAME_CHARS: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-."
+
+// The corpus root as `shown` in reports: the `corpus` setting as written,
+// else `testdata/fuzz`; and as `path` on disk, under the project `root`
+// unless the setting names one.
+JetCLIFuzzRoot: struct {
+    path: String,
+    shown: String,
+}
+
+jet_cli_fuzz_root: fn(settings: [TestSetting], root: String) -> JetCLIFuzzRoot {
+    if test_settings_get(settings, "corpus") == .Val(dir) {
+        return JetCLIFuzzRoot{path: dir.removesuffix("/"), shown: dir.removesuffix("/")}
+    }
+    JetCLIFuzzRoot{path: "{root}/testdata/fuzz", shown: "testdata/fuzz"}
+}
+
+// The corpus directory of the test `name`: its name with every character
+// outside JET_CLI_FUZZ_NAME_CHARS as `_`. None for a name a record can't
+// carry (a tab or a line break) or one that would name no directory.
+jet_cli_fuzz_dir_name: fn(name: String) -> String? {
+    if name.contains("\t") || name.contains("\n") || name.contains("\r") { return None }
+    ^out: ""
+    loop character in name.chars() {
+        text: "{character}"
+        out = if JET_CLI_FUZZ_NAME_CHARS.contains(text) { "{out}{text}" } else { "{out}_" }
+    }
+    if out == "" || out == "." || out == ".." { return None }
+    Val(out)
+}
+
+// Whether `choices` is a choice sequence: empty, or whole numbers below
+// 2^63 joined by commas.
+jet_cli_fuzz_choices_valid: fn(choices: String) -> Bool {
+    if choices == "" { return true }
+    loop part in choices.split(",").to_list() {
+        if part == "" { return false }
+        loop byte in part.bytes() {
+            if byte < (U8{48}) || byte > (U8{57}) { return false }
+        }
+        value: Int.parse(part) !! return false
+        if value > 9223372036854775807 { return false }
+    }
+    true
+}
+
+// The choice sequence of a corpus input's `text` (its last line break
+// optional); None when it is not one.
+jet_cli_fuzz_input_choices: fn(text: String) -> String? {
+    parts: text.split("\n").to_list()
+    if parts.len() < 2 || parts.len() > 3 || (parts.len() == 3 && parts[2] != "") || parts[0] != JET_CLI_FUZZ_HEADER { return None }
+    choices: parts[1].trim()
+    if !jet_cli_fuzz_choices_valid(choices) { return None }
+    Val(choices.copy())
+}
+
+// The corpus input file holding `choices`.
+jet_cli_fuzz_input_text: fn(choices: String) -> String { "{JET_CLI_FUZZ_HEADER}\n{choices}\n" }
+
+// What a run of `tests` replays from the corpus: the JET_FUZZ_CORPUS file's
+// `<test><TAB><shown path><TAB><choices>` lines, each test's inputs in name
+// order, and how many each test has. A corpus input that is not one fails
+// the run (`problem`), since passing over it would hide a stored case.
+JetCLIFuzzStored: struct {
+    lines: String,
+    counts: [String:Int],
+    problem: String?,
+}
+
+jet_cli_fuzz_stored: fn(tests: [JetNativeTestCase], corpus: JetCLIFuzzRoot) -[FS]> JetCLIFuzzStored {
+    ^lines: ""
+    ^counts: [String:Int]{}
+    loop test in tests {
+        dir_name: jet_cli_fuzz_dir_name(test.name) ?? skip
+        dir: "{corpus.path}/{dir_name}"
+        if !cli_files.is_dir(dir) { skip }
+        ^names: cli_files.listdir(dir) !! return JetCLIFuzzStored{lines: lines, counts: counts, problem: Val("couldn't list the fuzz corpus directory `{corpus.shown}/{dir_name}`: {err:Debug}")}
+        names.sort()
+        ^count: 0
+        loop name in names {
+            shown: "{corpus.shown}/{dir_name}/{name}"
+            text: cli_files.read("{dir}/{name}") !! return JetCLIFuzzStored{lines: lines, counts: counts, problem: Val("couldn't read the fuzz corpus input `{shown}`: {err:Debug}")}
+            choices: jet_cli_fuzz_input_choices(text) ?? return JetCLIFuzzStored{lines: lines, counts: counts, problem: Val("the fuzz corpus input `{shown}` is not a `{JET_CLI_FUZZ_HEADER}` file of one choice sequence")}
+            lines = "{lines}{test.name}\t{shown}\t{choices}\n"
+            count += 1
+        }
+        if count > 0 { counts[test.name.copy()] = count }
+    }
+    JetCLIFuzzStored{lines: lines, counts: counts, problem: None}
+}
+
+// The functions whose branch arms guide a `guided` run: the package's own
+// (`file` and the `package` files), the property tests among them, none
+// synthetic, each by its declaration's line; none for any other run.
+jet_cli_fuzz_branches: fn(guided: Bool, functions: [FnBody], file: String, package: [JetDriverAuthorizedSourceFile]) -> IRCoverage {
+    ^probes: ir_coverage()
+    if !guided { return probes }
+    ^seen: name_table_sized(functions.len())
+    loop function in functions {
+        if function.synthetic || name_find(seen, function.key) != None {
+            skip
+        }
+        ^own: function.source_file == file
+        loop authorized in package {
+            if authorized.path == function.source_file { own = true }
+        }
+        if !own {
+            skip
+        }
+        // A generic function's instances share its key.
+        ^_: name_intern(^seen, function.key)
+        ir_coverage_put(^probes, function.key, function.line)
+    }
+    probes
+}
+
+// Adds the inputs the run kept (the JET_FUZZ_KEEP file `keep`, then
+// removed) to the corpus: each under its test's directory, named by the
+// first 16 hex digits of its choices' SHA-256, unless the corpus has it. The
+// report rows: per test of `tests` that kept any, how many and where.
+jet_cli_fuzz_keep: fn(keep_path: String, tests: [JetNativeTestCase], corpus: JetCLIFuzzRoot) -[FS]> String {
+    text: cli_files.read(keep_path) !! ""
+    cli_files.remove(keep_path).drop("the keep file is one run's; a leftover is harmless")
+    ^branches: [String:Int]{}
+    ^failures: [String:Int]{}
+    loop record in text.lines() {
+        fields: record.split("\t").to_list()
+        if fields.len() != 3 || !jet_cli_fuzz_choices_valid(fields[2]) { skip }
+        dir_name: jet_cli_fuzz_dir_name(fields[0]) ?? skip
+        dir: "{corpus.path}/{dir_name}"
+        path: "{dir}/{sha256_hex(fields[2]).slice(0..<16)}"
+        if cli_files.exists(path) { skip }
+        cli_files.create_dir_all(dir) !! skip
+        cli_files.write(path, jet_cli_fuzz_input_text(fields[2])) !! skip
+        if fields[1] == "failure" {
+            failures[fields[0].copy()] = (failures.get(fields[0]) ?? 0) + 1
+        } else {
+            branches[fields[0].copy()] = (branches.get(fields[0]) ?? 0) + 1
+        }
+    }
+    ^rows: ""
+    loop test in tests {
+        found: branches.get(test.name) ?? 0
+        failed: failures.get(test.name) ?? 0
+        if found + failed == 0 { skip }
+        dir_name: jet_cli_fuzz_dir_name(test.name) ?? skip
+        ^parts: [String]{}
+        if found > 0 { parts.push(if found == 1 { "1 input reaching new branches" } else { "{found} inputs reaching new branches" }) }
+        if failed > 0 { parts.push("the minimized failure") }
+        rows = "{rows}fuzz {test.name}: kept {parts.join(" and ")} in {corpus.shown}/{dir_name}/\n"
+    }
+    rows
+}
+
+// The report rows of the stored inputs a run replayed: per test of `tests`
+// with any, how many and from where.
+jet_cli_fuzz_replayed: fn(tests: [JetNativeTestCase], stored: JetCLIFuzzStored, corpus: JetCLIFuzzRoot) -> String {
+    ^rows: ""
+    loop test in tests {
+        count: stored.counts.get(test.name) ?? skip
+        dir_name: jet_cli_fuzz_dir_name(test.name) ?? skip
+        noun: if count == 1 { "input" } else { "inputs" }
+        rows = "{rows}fuzz {test.name}: replayed {count} stored {noun} from {corpus.shown}/{dir_name}/\n"
+    }
+    rows
+}
+
+#Test("a fuzz corpus input reads back the choices it was written with") {
+    text: jet_cli_fuzz_input_text("3,0,17")
+    assert_eq(jet_cli_fuzz_input_choices(text), Val("3,0,17"))
+    assert_eq(jet_cli_fuzz_input_choices(jet_cli_fuzz_input_text("")), Val(""))
+    assert_eq(jet_cli_fuzz_input_choices("jet test fuzz v1\n3,,4\n"), None)
+    assert_eq(jet_cli_fuzz_input_choices("go test fuzz v1\n3\n"), None)
+    assert_eq(jet_cli_fuzz_input_choices("jet test fuzz v1\n99999999999999999999\n"), None)
+}
+
+#Test("a test's corpus directory keeps only portable name characters") {
+    assert_eq(jet_cli_fuzz_dir_name("parse_never_crashes"), Val("parse_never_crashes"))
+    assert_eq(jet_cli_fuzz_dir_name("parses a/b"), Val("parses_a_b"))
+    assert_eq(jet_cli_fuzz_dir_name(".."), None)
+    assert_eq(jet_cli_fuzz_dir_name("a\tb"), None)
+}

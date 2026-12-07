@@ -1,0 +1,60 @@
+// `scan_emit` keeps its state private and hands out a different item type:
+// the step updates the state in place and answers an item, or `None` to
+// stop. It runs once per demanded item; the item that triggers the stop is
+// consumed and the rest stay unread. The existing `scan` (the running state
+// is the item) is unchanged.
+use iter: core.collections.iter
+
+Balance: struct {
+    total: Int,
+    steps: Int,
+}
+
+traced: fn(xs: [Int]) -> Iter<Int> {
+    xs.lazy().map(fn(x: Int) {
+        print("  pull {x}")
+        x
+    })
+}
+
+// Labels each running total; stops once the budget would be exceeded.
+spend: fn(state: ^Balance, amount: Int) -> String? {
+    print("  step {amount}")
+    if state.total + amount > 10 { return None }
+    state.total += amount
+    state.steps += 1
+    Val("step {state.steps}: total {state.total}")
+}
+
+run: fn() {
+    print("budget of 10:")
+    loop label in iter.scan_emit(traced([3, 4, 5, 1]), Balance{total: 0, steps: 0}, spend) { print(label) }
+
+    // One step per demanded item: stopping after two never pulls or steps a third.
+    print("take 2:")
+    loop label in iter.take(iter.scan_emit(traced([1, 1, 1, 1]), Balance{total: 0, steps: 0}, spend), 2) { print(label) }
+
+    // An empty source runs no step.
+    print("empty:")
+    ^count: 0
+    loop _ in iter.scan_emit(traced([Int]{}), Balance{total: 0, steps: 0}, spend) { count += 1 }
+    print("  {count} items")
+
+    // A step that can fail answers a result as its item; the consumer
+    // decides to stop at the first `Err`.
+    print("checked:")
+    loop item in iter.scan_emit([5, -1, 7].lazy(), 0, fn(seen: ^Int, x: Int) -> (Int Err!)? {
+        seen += 1
+        if x < 0 { return Val(Err("negative at item {seen}")) }
+        Val(Ok(x * 10))
+    }) {
+        value: item !! {
+            print("  stop: {err.message}")
+            break
+        }
+        print("  {value}")
+    }
+
+    // The existing scan: the state itself is each item.
+    print("scan: {[3, 4, 5].scan(0, fn(total: Int, x: Int) { total + x }).to_list()}")
+}

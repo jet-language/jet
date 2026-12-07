@@ -1,0 +1,142 @@
+// A client that is not the owner's user, holds the wrong nonce, or reaches
+// the endpoint through a symlink is refused; an edit made while no session
+// ran is picked up by the next attached build.
+use {
+    files: core.files
+    process: core.process
+    sys: core.sys
+    time: core.time
+}
+
+// A private scratch workspace and runtime directory for one driver.
+scratch: fn(tag: String) -> {root: String, ws: String, xdg: String} {
+    root: "{sys.temp_dir()}/jet-session-{tag}-{sys.getpid()}"
+    files.remove_all(root).drop("clear the prior scratch")
+    ws: "{root}/ws"
+    xdg: "{root}/xdg"
+    files.create_dir_all(ws) !! panic("create the workspace: {err}")
+    files.create_dir_all(xdg) !! panic("create the runtime directory: {err}")
+    files.set_mode(xdg, 0o700) !! panic("make the runtime directory private: {err}")
+    files.write("{ws}/package.jet", "name: \"session_{tag}\"\nversion: \"0.1.0\"\n") !! panic("write package.jet: {err}")
+    {root: root, ws: ws, xdg: xdg}
+}
+
+// `jet <args>` in the workspace, with its private runtime directory.
+jet_in: fn(jet: String, ws: String, xdg: String, args: [String]) -> ProcessSpec {
+    ^argv: [String]{jet}
+    loop arg in args { argv.push("{arg}") }
+    process.cmd(argv).cwd(ws).env("XDG_RUNTIME_DIR", xdg).env("NO_COLOR", "1").stdout(.Capture).stderr(.Capture)
+}
+
+// Start `jet self lsp --serve` and wait for its descriptor.
+start_owner: fn(jet: String, ws: String, xdg: String) -> ProcessChild {
+    owner: process.cmd([String]{jet, "self", "lsp", "--serve"}).cwd(ws).env("XDG_RUNTIME_DIR", xdg).env("NO_COLOR", "1").stdin(.Stream).stdout(.Capture).stderr(.Capture).spawn() !! panic("spawn jet self lsp --serve: {err}")
+    loop _ in 0..<400 {
+        if files.exists("{ws}/.jet/session") { return owner }
+        time.sleep(50ms)
+    }
+    panic("jet self lsp --serve did not publish .jet/session")
+}
+
+// Close the owner's stdin (its LSP stream) and wait for it to leave.
+stop_owner: fn(owner: ProcessChild) {
+    owner.stdin.close()
+    owner.wait().drop("wait for the owner to close")
+}
+
+// The byte length of the JSON string or number (or other literal up to `,` or `}`) at the start of `bytes`.
+value_end: fn(bytes: [U8]) -> Int {
+    ^end: 0
+    if bytes.len() > 0 && bytes[0] == (U8{34}) {
+        end = 1
+        loop end < bytes.len() && bytes[end] != (U8{34}) { end += 1 }
+        if end < bytes.len() { end += 1 }
+        return end
+    }
+    loop end < bytes.len() && bytes[end] != (U8{44}) && bytes[end] != (U8{125}) { end += 1 }
+    end
+}
+
+// `text` with the JSON value of `key` replaced by `value` (a JSON literal).
+with_field: fn(text: String, key: String, value: String) -> String {
+    marker: "\"{key}\":"
+    parts: text.split_once(marker) ?? panic("the descriptor has `{key}`")
+    tail: parts.after
+    end: value_end(tail.bytes())
+    "{parts.before}{marker}{value}{tail.slice(end..<tail.len())}"
+}
+
+// Rewrite the descriptor, keeping it private (0600) as the owner wrote it.
+write_private: fn(path: String, text: String) {
+    files.write(path, text) !! panic("rewrite {path}: {err}")
+    files.set_mode(path, 0o600) !! panic("keep {path} private: {err}")
+}
+
+json_text: fn(text: String, key: String) -> String {
+    parts: text.split_once("\"{key}\":\"") ?? return ""
+    end: parts.after.split_once("\"") ?? return ""
+    "{end.before}"
+}
+
+// `jet build --session required`, expected to be refused naming `needle`.
+refused: fn(jet: String, ws: String, xdg: String, needle: String, label: String) {
+    receipt: jet_in(jet, ws, xdg, [String]{"build", "main.jet", "--session", "required"}).run() !! panic("{label} build: {err}")
+    assert(receipt.code == 2, "{label}: refused with exit 2, got {receipt.code}: {receipt.errors}")
+    assert(receipt.errors.contains("Jet.InvalidCommandInput"), "{label}: refused with E2104: {receipt.errors}")
+    assert(receipt.errors.contains(needle), "{label}: the refusal names `{needle}`: {receipt.errors}")
+    print("{label}-refused")
+}
+
+run: fn() {
+    jet: sys.get("JET_BIN") ?? "jet"
+    dirs: scratch("foreign")
+    ws: dirs.ws
+    xdg: dirs.xdg
+    main_file: "{ws}/main.jet"
+    bin_path: "{ws}/.jet/build/main"
+    files.write(main_file, "run: fn() {{\n    print(\"v1-output\")\n}}\n") !! panic("write main.jet: {err}")
+    owner: start_owner(jet, ws, xdg)
+    desc_path: "{ws}/.jet/session"
+    original: files.read(desc_path) !! panic("read the descriptor: {err}")
+
+    // Another user: an endpoint published for another UID is refused.
+    write_private(desc_path, with_field(original, "uid", "{sys.geteuid() + 1}"))
+    refused(jet, ws, xdg, "does not match current user", "another-user")
+
+    // A wrong nonce: the owner refuses the handshake.
+    write_private(desc_path, with_field(original, "nonce", "\"0000000000000000000000000000000000000000000000000000000000000000\""))
+    refused(jet, ws, xdg, "invalid_nonce", "wrong-nonce")
+
+    // A symlinked descriptor is never followed.
+    write_private(desc_path, original)
+    files.rename(desc_path, "{desc_path}.real") !! panic("move the descriptor: {err}")
+    files.symlink("{desc_path}.real", desc_path) !! panic("link the descriptor: {err}")
+    refused(jet, ws, xdg, "descriptor is a symlink", "symlinked-descriptor")
+    files.remove(desc_path) !! panic("remove the descriptor link: {err}")
+    files.rename("{desc_path}.real", desc_path) !! panic("restore the descriptor: {err}")
+
+    // A symlinked socket endpoint is never followed.
+    socket: json_text(original, "socket")
+    link: "{socket}.link"
+    files.symlink(socket, link) !! panic("link the socket: {err}")
+    write_private(desc_path, with_field(original, "socket", "\"{link}\""))
+    refused(jet, ws, xdg, "is a symlink", "symlinked-endpoint")
+    files.remove(link).drop("remove the socket link")
+    write_private(desc_path, original)
+
+    // The restored endpoint attaches again.
+    attached: jet_in(jet, ws, xdg, [String]{"build", "main.jet", "--session", "required"}).run() !! panic("attached build: {err}")
+    assert(attached.code == 0, "the restored endpoint attaches: {attached.errors}")
+
+    // An edit made while no session runs is picked up by the next attached build.
+    stop_owner(owner)
+    files.write(main_file, "run: fn() {{\n    print(\"v2-edited\")\n}}\n") !! panic("edit main.jet: {err}")
+    owner2: start_owner(jet, ws, xdg)
+    rebuilt: jet_in(jet, ws, xdg, [String]{"build", "main.jet", "--session", "required"}).run() !! panic("attached rebuild: {err}")
+    assert(rebuilt.code == 0, "the attached rebuild failed: {rebuilt.errors}")
+    ran: process.cmd([String]{bin_path}).stdout(.Capture).stderr(.Capture).run() !! panic("run the rebuilt binary: {err}")
+    assert(ran.code == 0 && ran.output.trim() == "v2-edited", "the rebuilt binary prints the edit, got: {ran.output}")
+    print("offline-edit-picked-up")
+    stop_owner(owner2)
+    files.remove_all(dirs.root).drop("remove the scratch")
+}

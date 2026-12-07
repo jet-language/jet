@@ -1,0 +1,96 @@
+// The index's lookups. Each answers with rows (positions) into the index's
+// own lists, never copies of them, so a reader keeps one index and reads the
+// rows it needs. A lookup that names one row takes the first match, in
+// list order.
+use {
+    jet_foundation.[
+        DerivationDisposition,
+        DerivationRecord,
+        DerivationStore,
+        name_column_get,
+    ]
+}
+
+// The row of the definition named `name` in `index.definitions`.
+semindex_lookup: fn(index: SemIndex, name: String) -> Int? {
+    loop (at, definition) in index.definitions {
+        if definition.def.name == name { return Val(at) }
+    }
+    None
+}
+
+// The row of the definition whose identity is `identity`
+// (`fn:module.name`, Build.jet semindex_identity) in `index.definitions`.
+semindex_lookup_identity: fn(index: SemIndex, identity: String) -> Int? {
+    loop (at, definition) in index.definitions {
+        if definition.def.identity == identity { return Val(at) }
+    }
+    None
+}
+
+// The rows of `index.references` that name `name`, in list order.
+semindex_references_to: fn(index: SemIndex, name: String) -> [Int] {
+    ^rows: [Int]{}
+    loop (at, reference) in index.references {
+        if reference.name == name { rows.push(at) }
+    }
+    rows
+}
+
+// The rows of `index.calls` whose callee is `callee`, in list order.
+semindex_call_sites: fn(index: SemIndex, callee: String) -> [Int] {
+    ^rows: [Int]{}
+    loop (at, call) in index.calls {
+        if call.callee == callee { rows.push(at) }
+    }
+    rows
+}
+
+// The row of the effect summary of `function` (its effect key,
+// `owner.name` for a method) in `index.effects`.
+semindex_effect_of: fn(index: SemIndex, function: String) -> Int? {
+    loop (at, effect) in index.effects {
+        if effect.function == function { return Val(at) }
+    }
+    None
+}
+
+// The row of the derivation record `id` names in
+// `index.derivations.records`.
+semindex_derivation: fn(index: SemIndex, id: String) -> Int? {
+    name_column_get(index.derivations.keys, index.derivations.slots, id)
+}
+
+// The derivation window of `subject`: the rows of the records in
+// `index.derivations.records` that conclude it, in row order; empty for a
+// subject no record concludes.
+semindex_derivation_window: fn(index: SemIndex, subject: String) -> [Int] {
+    row: name_column_get(index.derivations.keys, index.derivations.subjects, subject) ?? return [Int]{}
+    [loop slot in index.derivations.subject_rows[row] { slot }]
+}
+
+// Marks stale each current record of `index` that `current`, the relation a
+// later check of the same program made, no longer holds: no record there
+// concludes its subject under the same identity, because the source, the
+// signature, the build or the target changed, or the subject is gone. A
+// record's id does not hash its disposition, so every row and reference
+// stays valid. Returns how many records it marked.
+semindex_invalidate_derivations: fn(index: ^SemIndex, current: DerivationStore) -> Int {
+    ^count: 0
+    loop slot in 0..<index.derivations.records.len() {
+        if index.derivations.records[slot].disposition != DerivationDisposition.Current { skip }
+        if semindex_derivation_held(current, index.derivations.records[slot]) { skip }
+        index.derivations.records[slot].disposition = DerivationDisposition.Stale
+        count += 1
+    }
+    count
+}
+
+// Whether `store` concludes `record`'s subject under `record`'s identity.
+semindex_derivation_held: fn(store: DerivationStore, record: DerivationRecord) -> Bool {
+    row: name_column_get(store.keys, store.subjects, record.subject) ?? return false
+    loop slot in store.subject_rows[row] {
+        if store.records[slot].identity == record.identity { return true }
+    }
+    false
+}

@@ -5,9 +5,9 @@
 // probe finds which `^` script parameters a function's body writes
 // (sema_script_helper_writes).
 use {
-    jet_foundation.[InternerDelta, NAME_WELL_KNOWN_COUNT, NameTable, Span, Type, compiler_threads_single, effect_vocabulary_module, interner, jet_target_machine_hosted, module_intern, module_table, name_table_compilation, name_table_merge, type_name, type_unqualified_nominals]
+    jet_foundation.[InternerDelta, NameTable, Span, Type, compiler_threads_single, effect_vocabulary_module, interner, jet_target_machine_hosted, module_intern, module_table, type_name, type_unqualified_nominals]
     jet_parser.[parse_source]
-    jet_driver.[jet_driver_canonical_effect_module, jet_driver_remap_parsed_program]
+    jet_driver.[jet_driver_canonical_effect_module]
     jet_sema.[
         SemaBuildFacts,
         SemaComptimeDeclarationStage,
@@ -41,15 +41,6 @@ script_helper_probe: fn(source: String) -> ScriptHelperProbe {
     sema_script_entry(interner(), ^type_delta, parsed.names, ^program)
     // copy: registration reads the program's own list too
     names: program.entry_locals.copy()
-    // The script's words join the compilation's names, as the loader merges
-    // each source's.
-    ^compilation_names: name_table_compilation()
-    remapped: jet_driver_remap_parsed_program(^compilation_names, parsed.names, ^^program)
-    // The probe looks names up as the graph does: the script's words, merged
-    // into a fresh compilation table in the same order, take the ids the
-    // graph's table gave them.
-    ^ast_names: name_table_compilation()
-    _: name_table_merge(^ast_names, parsed.names, NAME_WELL_KNOWN_COUNT)
     ^table: module_table()
     script_id: module_intern(^table, "user/script")
     effects: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\nPanic: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("canonical effect module declares no effects")
@@ -57,10 +48,11 @@ script_helper_probe: fn(source: String) -> ScriptHelperProbe {
     file: "user/script.jet"
     facts: SemaBuildFacts{package_name: "user", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
     segment: SemaSourceSegment{generated: Span{start: 0, end: source.len()}, source_file: file.copy(), source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
-    input: SemaRegistrationModuleInput{package_identity: "user", module_identity: script_id, module_name: "script", core_source_alias: "", module_path: "script.jet", source_file: file, source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: remapped, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source.copy()}
-    graph: sema_registration_prepare_graph([SemaRegistrationModuleInput]{input, effects}, [SemaRegistrationImportEdge]{}, "user", script_id, effects_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single(), compilation_names: Val(compilation_names.move())) !! panic("registration failed {err:Debug}: {source}")
+    input: SemaRegistrationModuleInput{package_identity: "user", module_identity: script_id, module_name: "script", core_source_alias: "", module_path: "script.jet", source_file: file, source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: program.move(), foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source.copy()}
+    // copy: the probe keeps the parse's names beside the graph's
+    graph: sema_registration_prepare_graph([SemaRegistrationModuleInput]{input, effects}, [SemaRegistrationImportEdge]{}, "user", script_id, effects_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single(), compilation_names: parsed.names.copy()) !! panic("registration failed {err:Debug}: {source}")
     stage: sema_collect_comptime_declarations(^type_delta, graph, [SemaRegistrationPackagePolicy]{}, compiler_threads_single(), None) !! panic("declaration checking failed {err:Debug}: {source}")
-    ScriptHelperProbe{stage: stage, names: names, ast_names: ast_names}
+    ScriptHelperProbe{stage: stage, names: names, ast_names: parsed.names}
 }
 
 ScriptHelperTypes: struct {

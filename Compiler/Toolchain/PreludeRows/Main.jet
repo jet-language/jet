@@ -127,9 +127,12 @@ RowsConstant: struct {
 }
 
 extra_handle_name: fn(name: String) -> String {
-    if name == "ExprNode" { return "ExprNode" }
-    if name == "StmtNode" { return "StmtNode" }
-    if name == "PatternNode" { return "PatternNode" }
+    if name == {
+        "ExprNode" -> return "ExprNode"
+        "StmtNode" -> return "StmtNode"
+        "PatternNode" -> return "PatternNode"
+        else -> {}
+    }
     "Name"
 }
 
@@ -444,11 +447,14 @@ soa_field_word_count: fn(ty: Type) -> Int {
 
 soa_expr_primary: fn(variant: String, field_name: String) -> String {
     if field_name == "id" { return "fact_id" }
-    if variant == "MethodCall" || variant == "OptMethodCall" {
-        if field_name == "method_span" { return "span" }
-        return ""
+    if variant == {
+        "MethodCall" | "OptMethodCall" -> {
+            if field_name == "method_span" { return "span" }
+            return ""
+        }
+        "Call" | "Lambda" -> return ""
+        else -> {}
     }
-    if variant == "Call" || variant == "Lambda" { return "" }
     if field_name == "span" { return "span" }
     ""
 }
@@ -551,35 +557,39 @@ soa_decode_field_lit: fn(out: ^RowsOut, ty: Type, tables_dyn: Dyn, w0: Int, w1: 
         if w0 == 0 { return Ok("None") }
         if inner == .Bool { return Ok(if w0 == 2 { "Val(true)" } else { "Val(false)" }) }
         if inner == .Named(n) {
-            if n == "ExprNode" || n == "StmtNode" || n == "PatternNode" {
-                add_extra_import(^out, extra_handle_name(n))
-                return Ok("Val({n}{{id: U32{{{w0}}}}})")
+            if n == {
+                "ExprNode" | "StmtNode" | "PatternNode" -> {
+                    add_extra_import(^out, extra_handle_name(n))
+                    return Ok("Val({n}{{id: U32{{{w0}}}}})")
+                }
+                "Name" -> return Ok("Val({row_name(^out, w0 - 1, at)!})")
+                "IntegerWidth" -> {
+                    pos: out.index.get("IntegerWidth") ?? return Err(rows_fail("{at}: missing IntegerWidth"))
+                    out.shapes[pos].used = true
+                    raw: w0 - 1
+                    signed: if (raw & 1) != 0 { "true" } else { "false" }
+                    return Ok("Val(IntegerWidth{{signed: {signed}, bits: {raw >> 1}}})")
+                }
+                "BinOp" -> return Ok("Val({soa_enum_tag_lit(^out, "BinOp", w0 - 1, at)!})")
+                else -> {}
             }
-            if n == "Name" { return Ok("Val({row_name(^out, w0 - 1, at)!})") }
-            if n == "IntegerWidth" {
-                pos: out.index.get("IntegerWidth") ?? return Err(rows_fail("{at}: missing IntegerWidth"))
-                out.shapes[pos].used = true
-                raw: w0 - 1
-                signed: if (raw & 1) != 0 { "true" } else { "false" }
-                return Ok("Val(IntegerWidth{{signed: {signed}, bits: {raw >> 1}}})")
-            }
-            if n == "BinOp" { return Ok("Val({soa_enum_tag_lit(^out, "BinOp", w0 - 1, at)!})") }
         }
         return Ok("Val({soa_decode_field_lit(^out, inner, tables_dyn, w0 - 1, 0, at, prefix)!})")
     }
     if ty == .Named(name) {
-        if name == "Name" { return row_name(^out, w0, at)! }
-        if name == "ExprNode" || name == "StmtNode" || name == "PatternNode" {
-            add_extra_import(^out, extra_handle_name(name))
-            return Ok("{name}{{id: U32{{{w0}}}}}")
-        }
-        if name == "Span" {
-            pos: out.index.get("Span") ?? return Err(rows_fail("{at}: missing Span"))
-            out.shapes[pos].used = true
-            return Ok("Span{{start: {w0}, end: {w1}}}")
-        }
-        if name == "UnOp" || name == "BinOp" || name == "PlaceAccess" {
-            return soa_enum_tag_lit(^out, name, w0, at)!
+        if name == {
+            "Name" -> return row_name(^out, w0, at)!
+            "ExprNode" | "StmtNode" | "PatternNode" -> {
+                add_extra_import(^out, extra_handle_name(name))
+                return Ok("{name}{{id: U32{{{w0}}}}}")
+            }
+            "Span" -> {
+                pos: out.index.get("Span") ?? return Err(rows_fail("{at}: missing Span"))
+                out.shapes[pos].used = true
+                return Ok("Span{{start: {w0}, end: {w1}}}")
+            }
+            "UnOp" | "BinOp" | "PlaceAccess" -> return soa_enum_tag_lit(^out, name, w0, at)!
+            else -> {}
         }
         pool: dyn_array(dyn_field(tables_dyn, soa_side_pool_key(name, at)!, at)!, at)!
         return literal(^out, ty, pool[w0], false, at, prefix)!
@@ -600,7 +610,7 @@ emit_ast_tables_builder: fn(out: ^RowsOut, tables_dyn: Dyn, top: Bool, at: Strin
         return Ok("ast_tables()")
     }
     extra_arr: dyn_array(dyn_field(tables_dyn, "extra", at)!, at)!
-    fn_name: "{prefix.lower()}_tables_{out.nodes.len()}"
+    fn_name: "{prefix.to_lower()}_tables_{out.nodes.len()}"
     ^lines: [String]{"{fn_name}: fn() -> ASTTables {{", "    ^t: ast_tables()"}
 
     // Expressions
@@ -626,15 +636,18 @@ emit_ast_tables_builder: fn(out: ^RowsOut, tables_dyn: Dyn, top: Bool, at: Strin
         loop f in variant.fields {
             ft: handle_type(f.ty)
             prim: soa_expr_primary(tag_name, f.name)
-            if prim == "fact_id" {
-                args.push("{dyn_int(expr_ids[row], at)!}")
-                skip
-            }
-            if prim == "span" {
-                span_pos: out.index.get("Span") ?? return Err(rows_fail("{at}: missing Span"))
-                out.shapes[span_pos].used = true
-                args.push("Span{{start: {dyn_int(expr_starts[row], at)!}, end: {dyn_int(expr_ends[row], at)!}}}")
-                skip
+            if prim == {
+                "fact_id" -> {
+                    args.push("{dyn_int(expr_ids[row], at)!}")
+                    skip
+                }
+                "span" -> {
+                    span_pos: out.index.get("Span") ?? return Err(rows_fail("{at}: missing Span"))
+                    out.shapes[span_pos].used = true
+                    args.push("Span{{start: {dyn_int(expr_starts[row], at)!}, end: {dyn_int(expr_ends[row], at)!}}}")
+                    skip
+                }
+                else -> {}
             }
             wc: soa_field_word_count(ft)
             w0: if total_words <= 2 { if cursor == 0 { a_word } else { b_word } } else { dyn_int(extra_arr[a_word + cursor], at)! }

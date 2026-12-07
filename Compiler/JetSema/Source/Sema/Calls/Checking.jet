@@ -96,6 +96,7 @@ use {
         types_intern_syntax,
         types_syntax,
         types_view,
+        symbol_key_leaf,
     ]
     jet_parser.[jfmt_expr_start]
 }
@@ -380,10 +381,10 @@ sema_call_return_view_facts: fn(type_table: Interner, type_delta: [InternerDelta
         access: if entry.value.mutable { AccessConvention.Write } else { AccessConvention.Read }
         facts.push(
             SemaCallReturnViewFact{
-                slot: entry.slot,
+                slot: entry.slot.copy(),
                 access: access,
                 places: places,
-                sources: entry.value.sources,
+                sources: entry.value.sources.copy(),
                 temporaries: temporaries,
             },
         )
@@ -817,7 +818,7 @@ sema_call_lambda_captures_local: fn(type_delta: ^[InternerDelta], tables: ASTTab
                             ast_visit_expr(tables, own, returned, fn(^names, expression: ExprNode) { sema_call_note_ident(program.registration_graph.interner.names, tables, own, ^names, expression) })
                         }
                     }
-                    .Assign | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {}
+                    .Assign | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {}
                 }
             }
         }
@@ -880,7 +881,7 @@ sema_call_foreign_thread_safe_stmt: fn(tables: ASTTables, own: ASTTables, statem
             binding: val_view.binding
             sema_call_foreign_thread_safe_expr(tables, own, binding.init)
         }
-        .Assign | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> false
+        .Assign | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
     }
 }
 
@@ -1124,13 +1125,13 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
             run_default -> {
             arg_exp_id: if argument_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
             run_checked: sema_call_run_default(^type_delta, tables, owner_scope, args[index], values, slots, binder_keys, args, binding, arg_exp_id, program, environment, ^check, span)
-            if run_checked.binder_keys.len() > 0 { binder_keys = run_checked.binder_keys }
+            if run_checked.binder_keys.len() > 0 { binder_keys = run_checked.binder_keys.copy() }
             run_checked.expr
         }
             default_in_owner -> {
                 arg_exp_id2: if argument_expected == .Val(each_type) { types_intern_syntax(program.registration_graph.interner, ^type_delta, each_type) } else { type_none() }
                 owner_checked: sema_call_check_owner_default(^type_delta, tables, owner_scope, args[index], arg_exp_id2, parameter, abi, apply_lambda_escape_override, program, environment, ^check, span)
-                if owner_checked.binder_keys.len() > 0 { binder_keys = owner_checked.binder_keys }
+                if owner_checked.binder_keys.len() > 0 { binder_keys = owner_checked.binder_keys.copy() }
                 owner_checked.expr
             }
             apply_lambda_escape_override || local_writer -> {
@@ -1214,8 +1215,9 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
             complete = false
             skip
         }
-        // A module place lent for writing is written by the callee (E3401 in
-        // a pure caller); a `^` parameter does not record its own writes.
+        // A module place lent for writing is written by the callee, so the
+        // caller's row reaches `State.Replace`; a `^` parameter does not
+        // record its own writes.
         if parameter.convention == AccessConvention.Write {
             sema_scope_record_lent_write(^type_delta, tables, args[index].expr, ast_over_expr_span(tables, check.tables_own, args[index].expr), program, environment, ^check)
         }
@@ -1373,7 +1375,7 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
         // explicit move for gap tracking.
         taken_convention: args[index].convention == AccessConvention.Move || noted_take
         consuming_mark: !default_in_owner && parameter.convention == AccessConvention.Move && !parameter.variadic && taken_convention && !value_is_copy
-        marked_place: consuming_mark && sema_call_marked_move_place(program.registration_graph.interner, ^type_delta, tables, check.tables_own, args[index].expr, value)
+        marked_place: consuming_mark && sema_call_marked_move_place(^type_delta, tables, check.tables_own, args[index].expr, value, program, environment)
         // A bare `name.move()` of a read parameter is reported at the name by the
         // ownership check below, which names the consumer; a field place reports
         // at the mark.
@@ -1734,7 +1736,7 @@ sema_call_argument_fix_hint: fn(type_table: Interner, type_delta: [InternerDelta
             .Ident -> {
                 ident_view: ast_over_expr_ident(tables, own, value)
                 name: ident_view.name
-                return "convert it with `{ast_over_name_text(ast_names, own, name)}.to_float()`, or keep Decimal on both sides"
+                return "convert it with `Float{{{ast_over_name_text(ast_names, own, name)}}}`, or keep Decimal on both sides"
             }
             .Str | .StrMatchLit | .BinMatchLit | .Int | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
         }
@@ -1819,8 +1821,17 @@ sema_call_key_named_elsewhere: fn(key: String, own: Int, starts: [Int], program:
 
 sema_call_binder_ref_symbol: fn(type_delta: [InternerDelta], environment: SemaScopeEnvironment, program: SemaProgramTables, context: ^SemaCheckContext, owner: String, site: Int, slot: Int, name: String, ty: TypeID, span: Span) -> Symbol {
     local_module: sema_scope_environment_module_text(environment, program)
-    id: sema_symbol_id(program, ^context, SymbolKind.Local, local_module, owner, "binder_ref_{site}_{slot}")
+    id: sema_symbol_id(program, ^context, SymbolKind.Local, local_module, owner, "{SEMA_CALL_BINDER_REF_PREFIX}{site}_{slot}")
     Symbol{id: id, kind: SymbolKind.Local, name: name.copy(), module_identity: environment.module_identity, owner: Val(owner.copy()), span: span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, ty)), visibility: 0}
+}
+
+SEMA_CALL_BINDER_REF_PREFIX: "binder_ref_"
+
+// Whether the scope binding keyed `key` and named `name` is a default's
+// placeholder for an earlier parameter (sema_call_binder_ref_symbol): the
+// compiler declared it, spanned over the default, so no author wrote it.
+sema_call_binder_ref_key: fn(key: String, name: String) -> Bool {
+    symbol_key_leaf(key).starts_with(SEMA_CALL_BINDER_REF_PREFIX) && !name.starts_with(SEMA_CALL_BINDER_REF_PREFIX)
 }
 
 // Opens the default's own frame with each earlier parameter bound to its slot
@@ -1837,7 +1848,7 @@ sema_call_enter_binder_refs: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         ty_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, reference.ty)
         symbol: sema_call_binder_ref_symbol(type_delta, environment, program, ^context, owner, site, reference.slot, sema_name_text(program, context, reference.name), ty_id, span)
         ^_: sema_scope_declare_local(^scopes, symbol, sema_symbol_key(program, context, symbol.id), false, AccessConvention.Read, None, false)
-        symbol.id
+        symbol.id.copy()
     }]
     ids
 }
@@ -1881,8 +1892,8 @@ sema_call_run_default: fn(type_delta: ^[InternerDelta], tables: ASTTables, owner
             }
             if sema_call_run_default_function(^type_delta, tables, values[value_index].ty, reference.slot, args, binding, program, environment, ^check) == .Val(fn_info) {
                 prepared_slots.push(ref_index)
-                prepared_values.push(fn_info.info)
-                prepared_sources.push(Val(fn_info.source))
+                prepared_values.push(fn_info.info.copy())
+                prepared_sources.push(Val(fn_info.source.copy()))
                 break
             }
             break
@@ -1993,7 +2004,7 @@ sema_call_run_default_direct: fn(type_delta: ^[InternerDelta], tables: ASTTables
     }
     result: sema_call_run_default_finish(^type_delta, tables, owner_scope, default_expr, binder_refs, call_span.start, binder_keys, prepared_slots, prepared_values, prepared_sources, expected, owner_key, program, environment, ^check, call_span)
     if binder_refs.len() > 0 && !default_in_owner { sema_scope_leave(^check.scopes, ^check.state) }
-    result.expr
+    result.expr.copy()
 }
 
 // The FunctionInfo of the function the argument bound to `slot`, of the
@@ -2174,10 +2185,10 @@ sema_call_with_binder_pins: fn(type_table: Interner, type_delta: [InternerDelta]
 
 // The place a taken call argument moves exactly: a field read, or a
 // whole non-Copy local named by itself (a Copy value simply copies).
-sema_call_marked_move_place: fn(type_table: Interner, type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, expr: ExprNode, value: TExpr) -> Bool {
+sema_call_marked_move_place: fn(type_delta: ^[InternerDelta], tables: ASTTables, own: ASTTables, expr: ExprNode, value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment) -> Bool {
     if ast_over_expr_kind(tables, own, expr) == {
         .Field -> true
-        .Ident -> value.kind == .Local(_) && !sema_ownership_type_is_copy(type_table, ^type_delta, value.ty)
+        .Ident -> value.kind == .Local(_) && !sema_copy_scope_type_is_copy(^type_delta, value.ty, environment, program)
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
 }
@@ -2344,14 +2355,14 @@ sema_call_pack_variadic_arguments: fn(type_delta: ^[InternerDelta], typed: SemaC
             if !sema_expression_list_check_clone(^type_delta, element, span, program, environment, ^check) { return None }
             ^parts: [TListSpreadPart]{}
             loop argument in tail {
-                if argument.spread { parts.push(TListSpreadPart.Spread{value: argument.value}) } else {
-                    parts.push(TListSpreadPart.Element{value: argument.value})
+                if argument.spread { parts.push(TListSpreadPart.Spread{value: argument.value.copy()}) } else {
+                    parts.push(TListSpreadPart.Element{value: argument.value.copy()})
                 }
             }
             kind = TExprKind.ListSpread{parts: parts.move()}
         } else {
             ^values: [TExpr]{}
-            loop argument in tail { values.push(argument.value) }
+            loop argument in tail { values.push(argument.value.copy()) }
             kind = TExprKind.List{values: values.move(), trait_coercion: type_none()}
         }
         value: sema_tree_node(program.registration_graph.interner, type_delta, list_ty, ^^kind, span)

@@ -1,0 +1,265 @@
+// `#Dir("Assets")`: the folder beside the file as a value. The loader reads
+// each folder a program file names while it loads the file, through the
+// file's comptime input transport (jet_driver_build_find's walk, rooted at
+// the file's own directory with the comptime path law), and rewrites the
+// `#Dir` expression in place into a named tuple: one field per file, the
+// file's path from that directory, and one per subfolder, a named tuple of
+// its own. The checker then reads it as any tuple literal, so a field the
+// folder doesn't hold is the tuple's unknown member (E0302), on every tier
+// alike. The walk is recorded as a glob input with the digest of the
+// folder's membership (jet_driver_comptime_glob_record), so adding,
+// removing or renaming a file rebuilds the value, and `jet dev` watches it.
+// Only names are read: a file's bytes are not part of the value.
+//
+// A site the loader refuses (a path that is no written string or breaks
+// the path law, E0957; a folder it can't read, E0955; an entry that makes
+// no field of its own, E0458) is reported here and retagged
+// AST_TAG_DIR_REFUSED, which the checker passes over silently. A `#Dir` the
+// loader never reads (a file with no source on disk, or a compile with no
+// comptime input transport) reaches the checker as written, and the checker
+// reports it (JetSema Expressions.jet).
+use {
+    jet_foundation.[
+        ASTTables,
+        Diagnostic,
+        ExprNode,
+        NameTable,
+        Span,
+        StrPart,
+        TupleField,
+        AST_NODE_GENERATED,
+        AST_TAG_DIR_REFUSED,
+        KEYWORD_NAMES,
+        MARKER_DIR,
+        JET_COMPTIME_TOOLCHAIN_PREFIX,
+        ast_add_expr_str,
+        ast_add_expr_tuple_lit,
+        ast_expr_kind,
+        ast_expr_nodes_of_kind,
+        ast_expr_paren,
+        ast_expr_str,
+        ast_expr_tainted,
+        ast_name_text,
+        ast_replace_expr,
+        ast_retag_expr,
+        diagnostic_from_registry,
+        diagnostic_with_source_path,
+        name_intern,
+    ]
+    jet_sema.[
+        sema_comptime_input_named,
+        sema_comptime_input_path_error,
+        sema_comptime_input_path_law,
+    ]
+}
+
+// Expands every `#Dir` of the loaded program files; false when one was
+// refused and reported.
+jet_driver_expand_asset_dirs: fn(names: ^NameTable, modules: ^[JetDriverLoadedModule], source_units: [JetDriverSourceUnit], request: JetDriverCompileRequest, diagnostics: ^[Diagnostic]) -[FS.Read]> Bool {
+    snapshot: request.authorized_sources
+    spelled: "#{MARKER_DIR}"
+    ^clean: true
+    loop index in 0..<modules.len() {
+        unit_index: modules[index].source_unit_index
+        if unit_index < 0 || unit_index >= source_units.len() { skip }
+        unit: source_units[unit_index]
+        if unit.root_index < 0 || unit.root_index >= snapshot.roots.len() { skip }
+        root: snapshot.roots[unit.root_index]
+        if unit.file_index < 0 || unit.file_index >= root.files.len() { skip }
+        if !root.files[unit.file_index].source.contains(spelled) { skip }
+        inputs: jet_driver_shared_build_inputs_opt_clone(request.build_inputs) ?? skip
+        base_dir: jet_driver_parent_path(jet_driver_comptime_physical_file(request, unit.path))
+        loop site in ast_expr_nodes_of_kind(modules[index].program.tables, .Tainted) {
+            tag: ast_expr_tainted(modules[index].program.tables, site).tag
+            if ast_name_text(names, tag) != MARKER_DIR { skip }
+            ^problems: [Diagnostic]{}
+            jet_driver_expand_asset_dir(^names, ^modules[index].program.tables, site, inputs, base_dir, request, ^problems)
+            if problems.len() == 0 { skip }
+            clean = false
+            ast_retag_expr(^modules[index].program.tables, site, name_intern(^names, AST_TAG_DIR_REFUSED))
+            loop problem in problems.move() { diagnostics.push(diagnostic_with_source_path(problem, unit.path, 0)) }
+        }
+    }
+    clean
+}
+
+// Reads the folder the `#Dir` at `site` names and rewrites the site into
+// its value; each refusal goes on `problems`, and a refused site is left as
+// written.
+jet_driver_expand_asset_dir: fn(names: ^NameTable, tables: ^ASTTables, site: ExprNode, inputs: JetDriverSharedBuildInputs, base_dir: String, request: JetDriverCompileRequest, problems: ^[Diagnostic]) -[FS.Read]> () {
+    tainted: ast_expr_tainted(tables, site)
+    span: tainted.span
+    written: jet_driver_asset_dir_literal(names, tables, tainted.value) ?? {
+        problems.push(diagnostic_from_registry("E0957", Val(span), "`#Dir` path must be one written string", "the loader reads the folder before anything runs, so the source itself names it", "write the folder's path as a string: `#Dir(\"Assets\")`"))
+        return
+    }
+    named: sema_comptime_input_named(written)
+    if sema_comptime_input_path_law(named) == .Val(law) {
+        problems.push(sema_comptime_input_path_error("#Dir", law, span))
+        return
+    }
+    // The folder is walked as a glob's fixed prefix, so a glob
+    // metacharacter in its name would walk other folders; a `toolchain:`
+    // folder is the toolchain's, not an asset folder beside this file.
+    if named.starts_with(JET_COMPTIME_TOOLCHAIN_PREFIX) {
+        problems.push(diagnostic_from_registry("E0957", Val(span), "`#Dir` can't read a `toolchain:` folder", "`#Dir` reads an asset folder beside this file, and the toolchain's folders are none", "name a folder under this file's directory"))
+        return
+    }
+    loop meta in ([String]{"*", "?", "[", "]", "{{", "}}"}) {
+        if named.contains(meta) {
+            problems.push(diagnostic_from_registry("E0957", Val(span), "`#Dir` path `{named}` holds the glob character `{meta}`", "the folder is walked as a fixed glob prefix, so `{meta}` would match other folders", "rename the folder without `*`, `?`, `[`, `]`, `{{` or `}}`"))
+            return
+        }
+    }
+    folder: jet_driver_build_split_rel(named).join("/")
+    glob: if folder == "" { "**" } else { "{folder}/**" }
+    shown: if folder == "" { "." } else { "{folder}" }
+    // The folder's membership is recorded before it is judged, so a folder
+    // created or filled after a refused build rebuilds it too.
+    reply: jet_driver_build_find(inputs, base_dir, glob, span)
+    members: jet_driver_comptime_find_members(reply) ?? {
+        if reply.error == .Val(error) {
+            problems.push(diagnostic_from_registry(error.code, Val(span), error.what.replace("`find`", "`#Dir`"), error.why, error.fix))
+        } else {
+            problems.push(diagnostic_from_registry("E0955", Val(span), "`#Dir` can't read `{shown}`", "the comptime input transport walked no folder", "check that the folder and every folder inside it can be read"))
+        }
+        return
+    }
+    jet_driver_comptime_glob_record(request.comptime_input_log, base_dir, "", glob, jet_driver_comptime_members_digest(members))
+    if jet_driver_build_checked_path(inputs, base_dir, shown) == {
+        .Val(found) -> {
+            if found.file {
+                problems.push(diagnostic_from_registry("E0955", Val(span), "`#Dir` names `{shown}`, a file", "`#Dir` reads a folder, and its value is the folder's files", "name the folder that holds the file, or embed the file with `embed_bytes(\"{shown}\")`"))
+                return
+            }
+        }
+        .None -> {
+            problems.push(diagnostic_from_registry("E0955", Val(span), "`#Dir` can't find the folder `{shown}`", "there is no folder `{shown}` in this file's directory", "create the folder beside this file, or fix the path — it is relative to the file's own directory"))
+            return
+        }
+        .Err(error) -> {
+            problems.push(diagnostic_from_registry("E0955", Val(span), "`#Dir` can't read `{shown}`", error.message, "check that the folder can be read"))
+            return
+        }
+    }
+    prefix: if folder == "" { "" } else { "{folder}/" }
+    ^relative: [String]{}
+    loop member in members { relative.push(member.removeprefix(prefix)) }
+    value: jet_driver_asset_dir_value(^names, ^tables, relative, prefix, shown, span, ^problems) ?? {
+        if problems.len() == 0 {
+            problems.push(diagnostic_from_registry("E0458", Val(span), "the folder `{shown}` holds no files", "a `#Dir` value has a field for each file, so a folder with none has nothing to name", "add the folder's files, or remove the `#Dir`"))
+        }
+        return
+    }
+    if problems.len() > 0 { return }
+    ast_replace_expr(^tables, site, value)
+}
+
+// The written path of `#Dir("…")`: one string literal with no
+// interpolation, in its parentheses; None for any other value.
+jet_driver_asset_dir_literal: fn(names: NameTable, tables: ASTTables, value: ExprNode) -> String? {
+    ^inner: value
+    if ast_expr_kind(tables, inner) == .Paren { inner = ast_expr_paren(tables, inner).value }
+    if ast_expr_kind(tables, inner) != .Str { return None }
+    ^text: ""
+    loop part in ast_expr_str(tables, inner).parts {
+        if part == .Lit(piece) { text = "{text}{ast_name_text(names, piece)}" } else { return None }
+    }
+    Val(text)
+}
+
+// The named tuple of one folder: `members` are its files, relative to it
+// and sorted, `prefix` is its path from the reading file's directory (with
+// a trailing `/`, "" for that directory itself) and `shown` its name in a
+// report. A file or folder whose name starts with `.` is no field; a
+// subfolder with no fields is none either. None when the folder makes no
+// field.
+jet_driver_asset_dir_value: fn(names: ^NameTable, tables: ^ASTTables, members: [String], prefix: String, shown: String, span: Span, problems: ^[Diagnostic]) -> ExprNode? {
+    ^fields: [TupleField]{}
+    ^taken: [String]{}
+    ^owners: [String]{}
+    ^index: 0
+    loop index < members.len() {
+        member: members[index]
+        ^entry: "{member}"
+        ^field: ""
+        ^value: ExprNode?{None}
+        if member.split_once("/") == .Val(parts) {
+            // A subfolder: every member under it, which sort together.
+            entry = parts.before.copy()
+            ^inner: [String]{}
+            loop index < members.len() && members[index].starts_with("{entry}/") {
+                inner.push(members[index].removeprefix("{entry}/"))
+                index += 1
+            }
+            if entry.starts_with(".") { skip }
+            field = jet_driver_asset_dir_field(entry)
+            value = jet_driver_asset_dir_value(^names, ^tables, inner, "{prefix}{entry}/", "{shown}/{entry}", span, ^problems)
+            if value == None { skip }
+        } else {
+            index += 1
+            if member.starts_with(".") { skip }
+            stem: if member.cut_last(".") == .Val(parts) && parts.before != "" { parts.before } else { "{member}" }
+            field = jet_driver_asset_dir_field(stem)
+            path: name_intern(^names, "{prefix}{member}")
+            value = Val(ast_add_expr_str(^tables, [StrPart]{StrPart.Lit{text: path}}, span, AST_NODE_GENERATED))
+        }
+        if jet_driver_asset_dir_field_problem(field) == .Val(why) {
+            problems.push(diagnostic_from_registry("E0458", Val(span), "`{shown}/{entry}` makes no `#Dir` field", why, "rename `{entry}` so its name starts with a letter"))
+            skip
+        }
+        clash: loop (at, earlier) in taken {
+            if earlier == field { break at }
+        } ?? -1
+        if clash >= 0 {
+            problems.push(diagnostic_from_registry("E0458", Val(span), "`{shown}/{owners[clash]}` and `{shown}/{entry}` both make the `#Dir` field `{field}`", "a field names one file or folder, and both names read as `{field}`", "rename one of them so the two names differ"))
+            skip
+        }
+        taken.push(field.copy())
+        owners.push(entry.copy())
+        fields.push(TupleField{name: name_intern(^names, field), value: value ?? skip})
+    }
+    if fields.len() == 0 { return None }
+    Val(ast_add_expr_tuple_lit(^tables, ^^fields, span, None, AST_NODE_GENERATED))
+}
+
+// The field a file stem or folder name makes: its words in lower case,
+// joined by `_`. A run of characters that are no ASCII letter or digit
+// separates words, and so does a capital letter after a lower-case letter
+// or a digit (`BossFight`, `Boss Fight` and `boss-fight` all make
+// `boss_fight`; `UIFont` makes `uifont`).
+jet_driver_asset_dir_field: fn(name: String) -> String {
+    ^field: ""
+    ^gap: false
+    ^after_lower: false
+    loop character in name.chars() {
+        text: "{character}"
+        upper: text >= "A" && text <= "Z"
+        lower: (text >= "a" && text <= "z") || (text >= "0" && text <= "9")
+        if !upper && !lower {
+            gap = true
+            after_lower = false
+            skip
+        }
+        if (gap || (upper && after_lower)) && field != "" { field = "{field}_" }
+        gap = false
+        after_lower = lower
+        field = "{field}{text.lower()}"
+    }
+    field
+}
+
+// Why `field` can't name an entry; None when it can.
+jet_driver_asset_dir_field_problem: fn(field: String) -> String? {
+    if field == "" {
+        return Val("its name has no ASCII letter or digit, and a field is made of those")
+    }
+    first: loop character in field.chars() { break "{character}" } ?? ""
+    if first >= "0" && first <= "9" {
+        return Val("its field would be `{field}`, and a field starts with a letter")
+    }
+    if KEYWORD_NAMES.contains(field) {
+        return Val("its field would be `{field}`, a keyword, which no field reads as")
+    }
+    None
+}

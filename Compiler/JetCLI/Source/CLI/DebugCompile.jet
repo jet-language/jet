@@ -45,12 +45,12 @@ use {
     debug_eval_files: core.files
     debug_eval_time: core.time
     jet_debug.[NATIVE_EVAL_CAPTURES, NativeEval, NativeEvalBinder, NativeEvalPart, NativeEvalRefused, NativeEvaluator, NativeFixEdit, native_eval_name_byte, native_eval_names]
-    jet_driver.[JetDriverAuthorizedSourceFile, JetDriverAuthorizedSourceSnapshot, JetDriverCompileMode, JetDriverCompileResult, JetDriverEvalAsk, JetDriverHeldEval, JetDriverIceRow, JetDriverLoweringInputs, JetDriverSourceDocument, jet_driver_check_failures, jet_driver_checked_declarations, jet_driver_declares_workspace, jet_driver_entry_root_path, jet_driver_held_eval_answer, jet_driver_held_eval_append, jet_driver_held_eval_check, jet_driver_held_eval_open, jet_driver_inline_package, jet_driver_is_project_configuration]
+    jet_driver.[BUILD_SESSION_EXPANDED_DIR, JetDriverAuthorizedSourceFile, JetDriverAuthorizedSourceSnapshot, JetDriverCompileMode, JetDriverCompileResult, JetDriverEvalAsk, JetDriverHeldEval, JetDriverIceRow, JetDriverLoweringInputs, JetDriverSourceDocument, jet_driver_check_failures, jet_driver_checked_declarations, jet_driver_declares_workspace, jet_driver_entry_root_path, jet_driver_held_eval_answer, jet_driver_held_eval_append, jet_driver_held_eval_check, jet_driver_held_eval_open, jet_driver_inline_package, jet_driver_is_project_configuration]
     jet_eval.[jet_eval_native_add, jet_eval_native_wrapper]
     jet_foundation.[COMMENT_PREFIX, MODULE_CORE_PREFIX, BuildOptions, CompilerThreads, DeclTable, DeepChecks, FnBody, Interner, InternerDelta, TypeID, interner, symbol_table, type_is_none, type_syntax, type_view, types_intern_syntax, Name, StmtKind, TTypeDef, Type, body_type, deep_checks_flags, foundation_named_type, name_count, name_text, type_failure_name, type_name, type_unqualified_nominals]
     jet_ir.[IRBuildResult, IRModule, IROptOptions, IRProgram, IRTypeKind, ir_build_held_root, ir_cell_drop, ir_eval_place_refusal, ir_held_append, ir_held_program, ir_keyed_function, ir_module_new, ir_module_row_ty, ir_module_untag, ir_pointer_row, ir_program_new, ir_untag, ir_x64_compile_module_logged, ir_x64_debug_program]
     jet_parser.[parse_type_text]
-    jet_sema.[SemaEvalProbeAnswer, sema_eval_held_set, sema_eval_probe_function, sema_eval_probe_parse, sema_ownership_type_is_copy, sema_ownership_type_is_scalar]
+    jet_sema.[SemaEvalProbeAnswer, sema_copy_scalar_names_core, sema_eval_held_set, sema_eval_probe_function, sema_eval_probe_parse, sema_ownership_type_is_copy, sema_ownership_type_is_scalar]
 }
 
 // The function an evaluated expression becomes, appended to its source.
@@ -294,8 +294,10 @@ jet_cli_debug_eval_core: fn(held: JetCLIDebugEvalHeldShared, entry: String) -> B
 // whose debug spelling is a Jet type that spells back the same and whose
 // values no move empties (a scalar leaf, `Int` included, or plain data):
 // such a value reads the same from the frame at any point it is live, so no
-// check of the stopped function is needed to take it. The text's own `self`
-// reads the receiver, which the probe passes (sema_eval_probe_function).
+// check of the stopped function is needed to take it. A name the plain-data
+// rule reads as Core's (`IOOperation`) may be the program's own type, which
+// only that check can tell apart, so it is not taken here. The text's own
+// `self` reads the receiver, which the probe passes (sema_eval_probe_function).
 jet_cli_debug_eval_params: fn(text: String, binders: [NativeEvalBinder]) -> [NativeEvalBinder]? {
     ^params: [NativeEvalBinder]{}
     loop name in native_eval_names(text) {
@@ -311,7 +313,7 @@ jet_cli_debug_eval_params: fn(text: String, binders: [NativeEvalBinder]) -> [Nat
         ^copy_td: [InternerDelta]{}
         copy_it: interner()
         copy_tid: types_intern_syntax(copy_it, ^copy_td, ty)
-        if type_name(ty) != found.type_name || !(sema_ownership_type_is_scalar(copy_it, copy_td, copy_tid) || sema_ownership_type_is_copy(copy_it, ^copy_td, copy_tid)) { return None }
+        if type_name(ty) != found.type_name || !(sema_ownership_type_is_scalar(copy_it, copy_td, copy_tid) || sema_ownership_type_is_copy(copy_it, ^copy_td, copy_tid)) || sema_copy_scalar_names_core(copy_it, copy_td, copy_tid) { return None }
         params.push(found)
     }
     Val(params)
@@ -789,10 +791,13 @@ jet_cli_debug_eval_items: fn(source: String) -> [JetCLIDebugEvalItem] {
         if end == line { skip }
         first: bytes[line]
         // Whitespace, then `}`, `)` and `]`.
-        if first == 32 || first == 9 || first == 13 { skip }
-        if first == 125 || first == 41 || first == 93 {
-            above = -1
-            skip
+        if first == {
+            32 | 9 | 13 -> skip
+            125 | 41 | 93 -> {
+                above = -1
+                skip
+            }
+            else -> {}
         }
         // A `//` comment, or an attribute that opens no block.
         if first == 47 || (first == 35 && !opens) {
@@ -1320,14 +1325,20 @@ jet_cli_debug_eval_held_done: fn(held: JetCLIDebugEvalHeldShared, opened: ^^JetC
 // built from it records the source at (jet_cli_source_digests).
 jet_cli_debug_eval_digests: fn(snapshot: JetDriverAuthorizedSourceSnapshot) -> [String:[U8]] {
     ^digests: [String:[U8]]{}
-    loop source in jet_cli_source_digests(snapshot) { digests[source.path] = source.digest }
+    loop source in jet_cli_source_digests(snapshot) { digests[source.path] = source.digest.copy() }
     digests
 }
 
 // Whether the digests `read`, by path, are the image's record `running`:
-// the same files, each reading as it did. No record is never the same.
+// the same files, each reading as it did. The expanded companions a `jet
+// build` image records beside its sources (Companions.jet) are no checked
+// file and aren't compared. No record is never the same.
 jet_cli_debug_eval_image_same: fn(running: [String:[U8]], read: [String:[U8]]) -> Bool {
-    if running.len() == 0 || running.len() != read.len() { return false }
+    ^sources: 0
+    loop (file, _) in running {
+        if !file.starts_with("{BUILD_SESSION_EXPANDED_DIR}/") { sources += 1 }
+    }
+    if sources == 0 || sources != read.len() { return false }
     loop (file, digest) in read {
         was: running.get(file) ?? return false
         if was != digest { return false }
@@ -1619,7 +1630,7 @@ jet_cli_debug_eval_held_asked_run: fn(held: ^^JetCLIDebugEvalHeld?, path: String
         return JetCLIDebugEvalHeldRun{held: Val(current.move()), built: None, refusal: None}
     }
     function: sema_eval_probe_function(current.ir.program.interner, [InternerDelta]{}, answer, text, JET_CLI_DEBUG_EXPRESSION) ?? return JetCLIDebugEvalHeldRun{held: Val(current.move()), built: None, refusal: None}
-    names: [loop capture in answer.captures { capture.source }]
+    names: [loop capture in answer.captures { capture.source.copy() }]
     ^run: jet_cli_debug_eval_held_build(^^current, display, function, names, Val(value), text)
     // A lent name's result is the stopped frame's own value
     // (SemaEvalProbeAnswer.lent): the session drops nothing of it.
@@ -1656,7 +1667,7 @@ jet_cli_debug_eval_held_build: fn(held: ^^JetCLIDebugEvalHeld, display: String, 
     // The open's memory term stands: the held program is already in memory
     // and an evaluation adds one function and what it reaches, so it reads
     // the host's memory only once a session, not at each evaluation.
-    threads: CompilerThreads{cap: current.ir.threads.cap, cores: current.ir.threads.cores, memory_available: current.ir.threads.memory_available}
+    threads: CompilerThreads{cap: current.ir.threads.cap.copy(), cores: current.ir.threads.cores, memory_available: current.ir.threads.memory_available.copy()}
     rooted: ir_build_held_root(current.ir.program.move(), ^^function, source, threads)
     current.ir.program = rooted.program.move()
     built: jet_cli_debug_eval_held_lower(current.ir, rooted.result.move(), key, names, returned, text, threads) !! return JetCLIDebugEvalHeldRun{held: Val(current.move()), built: None, refusal: None}
@@ -1960,7 +1971,7 @@ jet_cli_debug_eval_answer: fn(entry: String, color: Bool, options: BuildOptions,
                 return Err(jet_cli_debug_eval_refused("the program doesn't compile now: {failures[0].what}"))
             }
             answers = result.eval_answers.move()
-            if inputs == .Val(checked) { answer_interner = checked.interner } else if result.doc_interner == .Val(di) { answer_interner = di }
+            if inputs == .Val(checked) { answer_interner = checked.interner.copy() } else if result.doc_interner == .Val(di) { answer_interner = di }
         }
     }
     ^chosen: SemaEvalProbeAnswer?{None}

@@ -128,8 +128,7 @@ process environment. A later `core.sys.get` observes the write, and every
 reads the Windows environment block after a Jet mutation sees the original
 host value. Pass changed values to foreign APIs explicitly: mutating a
 process-global environment while foreign threads may read it cannot meet Jet's
-memory-safety guarantee. Existing editions keep `core.sys.set ()`; changing its
-fallible `EnvError!` signature requires a major release and edition opt-in.
+memory-safety guarantee.
 
 ### TLS security gate (D-TLS1)
 

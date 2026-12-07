@@ -1,0 +1,389 @@
+package: {
+    name: "display_adapter_selection"
+    authority: { allow: [Env, IO, Net, State, Time] }
+}
+
+use {
+    net: core.net
+    sys: core.sys
+    ui: core.ui
+}
+
+// One window model, its display adapter chosen from the environment. The
+// same `present_three` drives a window from `ui.open` and a window from
+// `ui.headless`: three frames presented, then the close each adapter
+// delivers. `ui.open` takes its display server from $WAYLAND_DISPLAY, an
+// absolute socket path or a name under $XDG_RUNTIME_DIR; this program's
+// own compositor listens wherever that names, and closes the window after
+// three frames. With no display named, `ui.open` reports so and the
+// headless window still runs.
+
+Buffer: struct {
+    id: Int,
+    offset: Int,
+    width: Int,
+    height: Int,
+    stride: Int,
+}
+
+Compositor: struct {
+    stream: net.UnixStream,
+    inbox: [U8],
+    out: [U8],
+    registry: Int,
+    compositor: Int,
+    shm: Int,
+    pool: Int,
+    wm_base: Int,
+    surface: Int,
+    xdg_surface: Int,
+    toplevel: Int,
+    // Received descriptors, newest first; the pool keeps its own.
+    fds: [sys.Fd],
+    pool_fds: [sys.Fd],
+    buffers: [Buffer],
+    attached: Int,
+    current: Int,
+    callbacks: [Int],
+    serial: Int,
+    configured: Bool,
+    commits: Int,
+    closed: Bool,
+    records: [String],
+    failures: [String],
+}
+
+GLOBALS: [String]{"wl_compositor", "wl_shm", "xdg_wm_base"}
+
+// The frames the window presents: Jet red, the ground, hot red.
+colour: fn(index: Int) -> [U8] {
+    if index %% 3 == {
+        0 -> [U8]{232, 35, 42, 255}
+        1 -> [U8]{11, 11, 13, 255}
+        else -> [U8]{255, 59, 65, 255}
+    }
+}
+
+put: fn(out: ^[U8], value: Int) {
+    v: value & 4294967295
+    out.push(U8{v & 255})
+    out.push(U8{(v >> 8) & 255})
+    out.push(U8{(v >> 16) & 255})
+    out.push(U8{(v >> 24) & 255})
+}
+
+words: fn(values: [Int]) -> [U8] {
+    ^out: [U8]{}
+    loop value in values { put(^out, value) }
+    out
+}
+
+u32_at: fn(bytes: [U8], at: Int) -> Int {
+    if at + 4 > bytes.len() { return 0 }
+    Int{bytes[at]} + (Int{bytes[at + 1]} << 8) + (Int{bytes[at + 2]} << 16) + (Int{bytes[at + 3]} << 24)
+}
+
+text_argument: fn(text: String) -> [U8] {
+    ^out: [U8]{}
+    bytes: text.bytes()
+    put(^out, bytes.len() + 1)
+    loop b in bytes { out.push(b) }
+    out.push(U8{0})
+    loop out.len() %% 4 != 0 { out.push(U8{0}) }
+    out
+}
+
+string_at: fn(bytes: [U8], at: Int) -> String {
+    length: u32_at(bytes, at)
+    if length <= 1 || at + 4 + length > bytes.len() { return "" }
+    String.from_bytes(bytes[(at + 4)..<(at + 3 + length)]) !! ""
+}
+
+event: fn(c: ^Compositor, object: Int, opcode: Int, args: [U8]) {
+    put(^c.out, object)
+    put(^c.out, ((args.len() + 8) << 16) + opcode)
+    loop b in args { c.out.push(b) }
+}
+
+flush: fn(c: ^Compositor) -[Net, Time]> {
+    if c.out.len() == 0 {
+        return
+    }
+    out: c.out.copy()
+    c.out = [U8]{}
+    net.unix_send(^c.stream, out, [sys.Fd]{}) !! {
+        if !c.closed { c.failures.push("send failed: {err}") }
+        return
+    }
+}
+
+// The middle pixel of `buffer`, read from the pool's descriptor: the
+// window's XRGB8888 pixels are B, G, R, X in memory.
+middle_pixel: fn(c: Compositor, buffer: Int) -[Env]> String {
+    if c.pool_fds.len() == 0 { return "no pool" }
+    loop b in c.buffers {
+        if b.id != buffer { skip }
+        at: b.offset + (b.height /% 2) * b.stride + (b.width /% 2) * 4
+        offset: Int(0..9223372036854775807).from_int(at) !! return "offset {at} is out of range"
+        bytes: c.pool_fds[0].read_at(offset, 4) !! return "read failed: {err}"
+        if bytes.len() < 3 { return "a short read" }
+        return "rgb {Int{bytes[2]}} {Int{bytes[1]}} {Int{bytes[0]}}"
+    }
+    "an unknown buffer {buffer}"
+}
+
+// xdg_toplevel.configure with no size (the window chooses) and the
+// activated state, then xdg_surface.configure.
+configure: fn(c: ^Compositor) {
+    c.serial += 1
+    toplevel: c.toplevel
+    xdg_surface: c.xdg_surface
+    event(^c, toplevel, 0, words([Int]{0, 0, 4, 4}))
+    event(^c, xdg_surface, 0, words([Int]{c.serial}))
+}
+
+commit: fn(c: ^Compositor) -[Env]> {
+    c.commits += 1
+    if c.attached != 0 {
+        previous: c.current
+        c.current = c.attached
+        c.attached = 0
+        c.records.push("compositor: frame {c.commits} shows {middle_pixel(c, c.current)}")
+        if previous != 0 && previous != c.current { event(^c, previous, 0, [U8]{}) }
+    }
+    callbacks: c.callbacks.copy()
+    c.callbacks = [Int]{}
+    loop id in callbacks { event(^c, id, 0, words([Int]{c.commits})) }
+    if c.commits == 3 {
+        c.records.push("compositor: closed the window after 3 frames")
+        toplevel: c.toplevel
+        c.closed = true
+        event(^c, toplevel, 1, [U8]{})
+    }
+}
+
+request: fn(c: ^Compositor, object: Int, opcode: Int, body: [U8]) -[Env]> {
+    // wl_display.get_registry: announce the globals.
+    if object == 1 && opcode == 1 {
+        c.registry = u32_at(body, 0)
+        registry: c.registry
+        loop (index, interface) in GLOBALS {
+            ^args: words([Int]{index + 1})
+            loop b in text_argument(interface) { args.push(b) }
+            version: if interface == {
+                "wl_compositor" -> 6
+                "xdg_wm_base" -> 2
+                else -> 1
+            }
+            put(^args, version)
+            event(^c, registry, 0, args)
+        }
+        return
+    }
+    // wl_display.sync: done at once.
+    if object == 1 && opcode == 0 {
+        event(^c, u32_at(body, 0), 0, words([Int]{0}))
+        return
+    }
+    if object == c.registry && opcode == 0 {
+        interface: string_at(body, 4)
+        length: u32_at(body, 4)
+        id: u32_at(body, 8 + ((length + 3) /% 4) * 4 + 4)
+        c.records.push("compositor: bound {interface}")
+        if interface == {
+            "wl_compositor" -> c.compositor = id
+            "wl_shm" -> {
+                c.shm = id
+                // wl_shm.format: XRGB8888.
+                event(^c, id, 0, words([Int]{1}))
+            }
+            "xdg_wm_base" -> c.wm_base = id
+            else -> {}
+        }
+        return
+    }
+    if object == c.compositor && opcode == 0 {
+        c.surface = u32_at(body, 0)
+        return
+    }
+    // wl_shm.create_pool(id, fd, size): the descriptor rode with the bytes.
+    if object == c.shm && opcode == 0 {
+        fd: c.fds.pop() ?? {
+            c.failures.push("create_pool without a descriptor")
+            return
+        }
+        size: fd.size() !! {
+            c.failures.push("the pool's size: {err}")
+            return
+        }
+        c.records.push("compositor: the window's pool arrived as an owned descriptor of {size} bytes")
+        c.pool = u32_at(body, 0)
+        c.pool_fds.insert(0, fd)
+        return
+    }
+    // wl_shm_pool.create_buffer(id, offset, width, height, stride, format).
+    if object == c.pool && c.pool != 0 && opcode == 0 {
+        c.buffers.push(Buffer{id: u32_at(body, 0), offset: u32_at(body, 4), width: u32_at(body, 8), height: u32_at(body, 12), stride: u32_at(body, 16)})
+        return
+    }
+    if object == c.wm_base && opcode == 2 {
+        c.xdg_surface = u32_at(body, 0)
+        return
+    }
+    if object == c.xdg_surface && opcode == 1 {
+        c.toplevel = u32_at(body, 0)
+        return
+    }
+    // xdg_toplevel.set_title.
+    if object == c.toplevel && c.toplevel != 0 && opcode == 2 {
+        c.records.push("compositor: a toplevel titled {string_at(body, 0)}")
+        return
+    }
+    if object == c.surface {
+        if opcode == {
+            1 -> c.attached = u32_at(body, 0)
+            3 -> c.callbacks.push(u32_at(body, 0))
+            6 -> {
+                if !c.configured {
+                    // The initial commit asks for the first configure.
+                    c.configured = true
+                    configure(^c)
+                    return
+                }
+                commit(^c)
+            }
+            else -> {}
+        }
+    }
+}
+
+dispatch: fn(c: ^Compositor) -[Env]> {
+    ^at: 0
+    loop c.inbox.len() - at >= 8 {
+        object: u32_at(c.inbox, at)
+        word: u32_at(c.inbox, at + 4)
+        size: word >> 16
+        if size < 8 {
+            c.failures.push("a malformed request header")
+            c.inbox = [U8]{}
+            return
+        }
+        if c.inbox.len() - at < size { break }
+        body: c.inbox[(at + 8)..<(at + size)].copy()
+        request(^c, object, word & 65535, body)
+        at += size
+    }
+    if at > 0 { c.inbox = c.inbox[at..<c.inbox.len()].copy() }
+}
+
+// Serves the window until it disconnects.
+serve: fn(stream: ^^net.UnixStream) -[Env, Net, Time]> Compositor {
+    ^c: Compositor{
+        stream: stream,
+        inbox: [U8]{},
+        out: [U8]{},
+        registry: 0,
+        compositor: 0,
+        shm: 0,
+        pool: 0,
+        wm_base: 0,
+        surface: 0,
+        xdg_surface: 0,
+        toplevel: 0,
+        fds: [sys.Fd]{},
+        pool_fds: [sys.Fd]{},
+        buffers: [Buffer]{},
+        attached: 0,
+        current: 0,
+        callbacks: [Int]{},
+        serial: 0,
+        configured: false,
+        commits: 0,
+        closed: false,
+        records: [String]{},
+        failures: [String]{},
+    }
+    ^idle: 0
+    loop idle < 40 {
+        ready: net.unix_wait(^c.stream, 50000000) !! {
+            c.failures.push("wait failed: {err}")
+            return c
+        }
+        if !ready {
+            idle += 1
+            skip
+        }
+        idle = 0
+        message: net.unix_receive(^c.stream, 65536) !! {
+            if !c.closed { c.failures.push("receive failed: {err}") }
+            return c
+        }
+        if message.bytes.len() == 0 { return c }
+        loop fd in message.fds.move() { c.fds.insert(0, fd) }
+        loop b in message.bytes { c.inbox.push(b) }
+        dispatch(^c)
+        flush(^c)
+    }
+    c.failures.push("the window went quiet")
+    c
+}
+
+solid: fn(frame: ui.Frame, rgba: [U8]) -> [U8] {
+    ^pixels: [U8]{}
+    ^count: frame.width * frame.height
+    loop count > 0 {
+        loop b in rgba { pixels.push(b) }
+        count -= 1
+    }
+    pixels
+}
+
+present_three: fn(window: ui.Window, label: String) -[Env, Net, State, Time]> [String] {
+    ^log: [String]{}
+    ^presents: 0
+    loop frame in window.frames() {
+        if frame.events().contains(.Close) { break }
+        frame.present(solid(frame, colour(presents))) !! {
+            log.push("{label}: present failed: {err}")
+            return log
+        }
+        presents += 1
+    }
+    if window.failure() == .Val(failure) { log.push("{label}: failed: {failure}") }
+    log.push("{label}: {window.width()}x{window.height()}, {presents} frames presented, then closed")
+    log
+}
+
+native_side: fn() -[Env, Net, State, Time]> [String] {
+    window: ui.open(width: 64, height: 32, title: "adapter") !! return [String]{"native: {err:Debug}"}
+    present_three(window, "native")
+}
+
+// The window's lines, then the compositor's, served at `path`.
+served: fn(path: String) -[Env, Net, State, Time]> [String] {
+    listener: net.unix_listen(path) !! panic("listen: {err}")
+    server: task { serve(net.unix_accept(listener) !! panic("accept: {err}")) }
+    native: task { native_side() }
+    ^lines: native.join() !! panic("the window's task failed")
+    c: server.join() !! panic("the compositor's task failed")
+    loop record in c.records { lines.push(record.copy()) }
+    loop failure in c.failures { lines.push("FAIL {failure}") }
+    lines
+}
+
+run: fn() {
+    display: sys.get("WAYLAND_DISPLAY") ?? ""
+    runtime: sys.get("XDG_RUNTIME_DIR") ?? ""
+    // Where the Wayland adapter will look, when the environment names a place.
+    path: if {
+        display == "" -> ""
+        display.starts_with("/") -> display
+        runtime == "" -> ""
+        else -> "{runtime}/{display}"
+    }
+    lines: if path == "" { native_side() } else { served(path) }
+    loop line in lines { print(line) }
+    headless: ui.headless(width: 64, height: 32, script: [[ui.UIEvent]]{[ui.UIEvent]{}, [ui.UIEvent]{}, [ui.UIEvent]{}}) !! panic("headless: {err}")
+    loop line in present_three(headless, "headless") { print(line) }
+    print("headless: {headless.checksums().len()} frame checksums recorded")
+}

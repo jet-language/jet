@@ -3,7 +3,7 @@
 // clears the URIs the previous one wrote that no longer have any.
 use {
     lsp_diag_term: core.term
-    jet_foundation.[Diagnostic, DiagnosticRecord, DiagnosticRecordOrigin, Span, diagnostic_cause_matches, diagnostic_record, diagnostic_tier_word, foundation_json_quote, sha256_hex]
+    jet_foundation.[Diagnostic, DiagnosticRecord, DiagnosticRecordOrigin, Span, diagnostic_cause_matches, diagnostic_record, diagnostic_source_text_string, diagnostic_tier_word, foundation_json_quote, sha256_hex]
     jet_semindex.[semindex_local_obligations_for_editor]
 }
 
@@ -33,7 +33,7 @@ lsp_dirty_documents: fn(state: ^LSPDiagnosticState) -> [String] {
     ^changed: [String]{}
     loop uri in dirty {
         dirty_set[uri] = true
-        if state.docs.get(uri) == .Val(doc) { changed.push(doc.path) }
+        if state.docs.get(uri) == .Val(doc) { changed.push(doc.path.copy()) }
     }
     state.dirty = [String:Bool]{}
     dirty.sort()
@@ -205,7 +205,7 @@ lsp_related_information_json: fn(diagnostic: Diagnostic, uri: String, src: Strin
             span: cause.span ?? skip
             if cause.origin == {
                 .Val(origin) -> {
-                    related.push(lsp_related_location_json(lsp_path_to_uri(origin.path), origin.source, span, cause.what))
+                    related.push(lsp_related_location_json(lsp_path_to_uri(origin.path), diagnostic_source_text_string(origin.text), span, cause.what))
                 }
                 .None -> related.push(lsp_related_location_json(uri, src, span, cause.what))
             }
@@ -306,7 +306,7 @@ lsp_group_items: fn(state: LSPDiagnosticState, target: String, checked: LSPCheck
             if state.docs.get(target) == .Val(open) {
                 if sha256_hex(open.text) == origin.revision { version = Val(open.version) }
             }
-            return LSPGroupItems{items: lsp_diagnostic_items_json(target, origin.source, checked.diagnostics, checked.reports, indices), version: version}
+            return LSPGroupItems{items: lsp_diagnostic_items_json(target, diagnostic_source_text_string(origin.text), checked.diagnostics, checked.reports, indices), version: version}
         }
     }
     if state.docs.get(target) == .Val(open) {
@@ -378,7 +378,7 @@ lsp_close_document: fn(server: ^LSPServer, uri: String, stdout: ^lsp_diag_term.S
 
 lsp_close_document_state: fn(state: ^LSPDiagnosticState, uri: String, stdout: ^lsp_diag_term.Stdout) -[IO]> IOError! {
     if state.docs.remove(uri) == .Val(doc) {
-        closed: [String]{doc.path}
+        closed: [String]{doc.path.copy()}
         loop (root, modules) in state.checked_modules {
             if root == uri || !state.docs.has_key(root) { skip }
             if lsp_reads_any(modules, closed) { state.dirty[root] = true }

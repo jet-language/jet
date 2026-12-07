@@ -321,6 +321,168 @@ process_execution_io_priority_text: fn(spec: I64) -> I64 {
     text
 }
 
+// The memory_scope as its limits value: the cap's bytes, then `,high=N`
+// with a high and `,swap=N` with swap allowed, so a plain scope keeps its
+// digest. Owned.
+process_execution_scope_text: fn(spec: I64) -> I64 {
+    text: jet_rt_string_builder_new()
+    rt_text_push_number(text, fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_BYTES))
+    if (fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE) & PROCESS_MEMORY_SCOPE_HAS_HIGH != I64{0}) {
+        jet_rt_string_builder_push(text, rt_static_text(",high="))
+        rt_text_push_number(text, fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_HIGH))
+    }
+    if (fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_SWAP) != I64{0}) {
+        jet_rt_string_builder_push(text, rt_static_text(",swap="))
+        rt_text_push_number(text, fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_SWAP))
+    }
+    text
+}
+
+// `.isolate(ids:, network:)` as its limits value (`root`, `caller`, then
+// `,host-network` when the child keeps the host's network), or 0 when unset.
+process_execution_isolation_text: fn(spec: I64) -> I64 {
+    flags: fd_word(spec, PROCESS_SPEC_ISOLATE)
+    if (flags == I64{0}) { return I64{0} }
+    caller: flags & PROCESS_ISOLATE_CALLER_IDS != I64{0}
+    if (flags & PROCESS_ISOLATE_HOST_NETWORK == I64{0}) {
+        if caller { return rt_static_text("caller") }
+        return rt_static_text("root")
+    }
+    if caller { return rt_static_text("caller,host-network") }
+    rt_static_text("root,host-network")
+}
+
+// One `.bind(source, target)` row as its limits value, `SOURCE:TARGET`. Owned.
+process_execution_bind_text: fn(row: I64) -> I64 {
+    text: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(text, row)
+    jet_rt_string_builder_push(text, rt_static_text(":"))
+    jet_rt_string_builder_push(text, wrapping(row + PROCESS_ENV_ROW_TEXT))
+    text
+}
+
+// Writes the id map line HostSpawn's child gives the new user namespace at
+// `block` + `at` (Isolation192: the length, then the bytes): the caller's
+// `id` as 0 inside, or as itself when `caller`.
+process_execution_id_map: fn(block: I64, at: I64, id: I64, caller: Bool) {
+    line: jet_rt_string_builder_new()
+    rt_text_push_number(line, if caller { id } else { I64{0} })
+    jet_rt_string_builder_push(line, rt_static_text(" "))
+    rt_text_push_number(line, id)
+    jet_rt_string_builder_push(line, rt_static_text(" 1\n"))
+    fd_put(block, at, rt_text_len(line))
+    rt_text_bytes_copy(wrapping(block + at + I64{8}), rt_text_data(line), rt_text_len(line))
+    jet_rt_string_drop(line)
+}
+
+// The Isolation block HostSpawn's child reads (HostSpawn.jet Isolation192)
+// for an isolated spec: a user and a mount namespace (and a network one unless
+// the spec keeps the host's), the uid and gid map lines, every bind as NUL
+// source and target paths (relative ones against the context directory), and
+// "lo" to bring up. Owned: process_execution_isolation_drop.
+process_execution_isolation: fn(spec: I64) -> I64 {
+    flags: fd_word(spec, PROCESS_SPEC_ISOLATE)
+    block: jet_rt_alloc(SPAWN_ISOLATION_BYTES, I64{8})
+    coll_zero(block, SPAWN_ISOLATION_BYTES)
+    host_network: flags & PROCESS_ISOLATE_HOST_NETWORK != I64{0}
+    // CLONE_NEWUSER | CLONE_NEWNS, with CLONE_NEWNET for a network of its own.
+    fd_put(block, I64{0}, if host_network { I64{268566528} } else { I64{1342308352} })
+    caller: flags & PROCESS_ISOLATE_CALLER_IDS != I64{0}
+    process_execution_id_map(block, I64{8}, host_sys_getuid(), caller)
+    process_execution_id_map(block, I64{48}, host_sys_getgid(), caller)
+    binds: fd_word(spec, PROCESS_SPEC_BINDS)
+    count: if (binds == I64{0}) { I64{0} } else { fd_word(binds, I64{0}) }
+    fd_put(block, I64{88}, count)
+    if (count > I64{0}) {
+        pairs: jet_rt_alloc(count * I64{16}, I64{8})
+        ^at: I64{0}
+        loop at < count {
+            row: wrapping(fd_word(binds, I64{16}) + at * PROCESS_ENV_ROW_BYTES)
+            fd_put(pairs, at * I64{16}, fd_c_fs_path(row))
+            fd_put(pairs, at * I64{16} + I64{8}, fd_c_fs_path(wrapping(row + PROCESS_ENV_ROW_TEXT)))
+            at += I64{1}
+        }
+        fd_put(block, I64{96}, pairs)
+    }
+    if !host_network {
+        fd_put(block, I64{104}, I64{1})
+        // The ifreq's interface name: "lo", NUL-padded.
+        fd_put(block, I64{112}, I64{28524})
+    }
+    fd_put(block, I64{152}, fd_c_fs_path(rt_static_text("/proc/self/uid_map")))
+    fd_put(block, I64{160}, fd_c_fs_path(rt_static_text("/proc/self/gid_map")))
+    fd_put(block, I64{168}, fd_c_fs_path(rt_static_text("/proc/self/setgroups")))
+    fd_put(block, I64{176}, fd_c_fs_path(rt_static_text("/")))
+    block
+}
+
+process_execution_isolation_drop: fn(block: I64) {
+    count: fd_word(block, I64{88})
+    if (count > I64{0}) {
+        pairs: fd_word(block, I64{96})
+        ^at: I64{0}
+        loop at < count * I64{2} {
+            fd_c_fs_path_drop(fd_word(pairs, at * I64{8}))
+            at += I64{1}
+        }
+        jet_rt_free(pairs, count * I64{16}, I64{8})
+    }
+    ^word: I64{152}
+    loop word <= I64{176} {
+        fd_c_fs_path_drop(fd_word(block, word))
+        word += I64{8}
+    }
+    jet_rt_free(block, SPAWN_ISOLATION_BYTES, I64{8})
+}
+
+// The IOError of a child that stopped in its isolation (HostSpawn
+// spawn_isolate) at `stage` with OS error `code`; false for any other stage.
+// A kernel without the namespaces, or one that refuses them to this process,
+// is a host without isolate: Unsupported.
+process_execution_isolation_error: fn(spec: I64, stage: I64, code: I64, failure: I64) -> Bool {
+    if (stage < I64{15} || (stage > I64{18} && stage < SPAWN_STAGE_BIND)) { return false }
+    cause: jet_rt_string_builder_new()
+    if (stage >= SPAWN_STAGE_BIND) {
+        row: wrapping(fd_word(fd_word(spec, PROCESS_SPEC_BINDS), I64{16}) + (stage - SPAWN_STAGE_BIND) * PROCESS_ENV_ROW_BYTES)
+        jet_rt_string_builder_push(cause, rt_static_text("isolate: bind "))
+        jet_rt_string_builder_push(cause, row)
+        jet_rt_string_builder_push(cause, rt_static_text(" onto "))
+        jet_rt_string_builder_push(cause, wrapping(row + PROCESS_ENV_ROW_TEXT))
+        jet_rt_string_builder_push(cause, rt_static_text(" failed ("))
+    } else {
+        jet_rt_string_builder_push(cause, if {
+            (stage == I64{15}) -> rt_static_text("isolate: this host refuses this process new namespaces (")
+            (stage == I64{16}) -> rt_static_text("isolate: the new user namespace refused its uid and gid maps (")
+            (stage == I64{17}) -> rt_static_text("isolate: the new mount namespace cannot be made private (")
+            else -> rt_static_text("isolate: the new network namespace cannot bring its loopback up (")
+        })
+    }
+    host_errno_cause_append(cause, code)
+    jet_rt_string_builder_push(cause, rt_static_text(")"))
+    kind: if {
+        (stage == I64{15} && (code == I64{1} || code == I64{22} || code == I64{28} || code == I64{38})) -> HOST_IO_KIND_UNSUPPORTED
+        (code == I64{2}) -> HOST_IO_KIND_NOT_FOUND
+        (code == I64{1} || code == I64{13}) -> HOST_IO_KIND_PERMISSION_DENIED
+        else -> HOST_IO_KIND_OTHER
+    }
+    ^_: compiler_fs_error(kind, HOST_IO_OP_RESOLVE, process_execution_resource(spec), code, cause, failure)
+    true
+}
+
+// The IOError of a memory_scope the host cannot make. No cgroup v2 parent
+// this process may write (missing, read-only, denied) or no memory controller
+// there is a host without memory_scope: Unsupported. Any other OS error keeps
+// its own kind.
+process_execution_scope_error: fn(failed: I64, code: I64, failure: I64) -> I64 {
+    unsupported: code == I64{1} || code == I64{2} || code == I64{13} || code == I64{19} || code == I64{30} || code == I64{95}
+    if !unsupported { return compiler_fs_errno(HOST_IO_OP_WRITE, failed, code, failure) }
+    cause: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(cause, rt_static_text("memory_scope needs a writable cgroup v2 parent with the memory controller ("))
+    host_errno_cause_append(cause, code)
+    jet_rt_string_builder_push(cause, rt_static_text(")"))
+    compiler_fs_error(HOST_IO_KIND_UNSUPPORTED, HOST_IO_OP_WRITE, failed, code, cause, failure)
+}
+
 process_execution_pack: fn(spec: I64) -> I64 {
     held_cwd: process_execution_held_cwd(spec)
     mechanical: jet_rt_alloc(SPAWN_SPEC_BYTES, I64{8})
@@ -480,6 +642,34 @@ process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
         ^_: process_execution_invalid(spec, rt_static_text("a detached process outlives its handle, and a memory_scope ends with it"), failure)
         return I64{0}
     }
+    if (scoped && fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE) & PROCESS_MEMORY_SCOPE_HAS_HIGH != I64{0}) {
+        high: fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_HIGH)
+        if (high < I64{1} || high > fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_BYTES)) {
+            ^_: process_execution_invalid(spec, rt_static_text("memory_scope high needs 1 byte up to the cap"), failure)
+            return I64{0}
+        }
+    }
+    if (scoped && fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_SWAP) < I64{0}) {
+        ^_: process_execution_invalid(spec, rt_static_text("memory_scope swap needs 0 bytes or more"), failure)
+        return I64{0}
+    }
+    isolated: fd_word(spec, PROCESS_SPEC_ISOLATE) != I64{0}
+    binds: fd_word(spec, PROCESS_SPEC_BINDS)
+    if (binds != I64{0}) {
+        if !isolated {
+            ^_: process_execution_invalid(spec, rt_static_text("bind needs isolate(): a bind mount is made in the child's own mount namespace"), failure)
+            return I64{0}
+        }
+        at = I64{0}
+        loop at < fd_word(binds, I64{0}) {
+            row: wrapping(fd_word(binds, I64{16}) + at * PROCESS_ENV_ROW_BYTES)
+            if (process_execution_has(row, I64{0}) || process_execution_has(wrapping(row + PROCESS_ENV_ROW_TEXT), I64{0})) {
+                ^_: process_execution_invalid(spec, rt_static_text("nul byte found in provided data"), failure)
+                return I64{0}
+            }
+            at += I64{1}
+        }
+    }
     // `.Stdout` names the child's stdout, so only stderr can take it.
     stdin: fd_word(spec, PROCESS_SPEC_STDIN)
     if (fd_word(spec, PROCESS_SPEC_STDOUT) == PROCESS_STREAM_STDOUT || (stdin != I64{0} && fd_word(stdin, I64{0}) == PROCESS_STREAM_STDOUT)) {
@@ -519,6 +709,8 @@ process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
         if (process_execution_has(first, I64{47})) { I64{0} } else { I64{1} },
     )
     mechanical: process_execution_pack(spec)
+    isolation: if isolated { process_execution_isolation(spec) } else { I64{0} }
+    fd_put(mechanical, I64{256}, isolation)
     ^resolved_cwd: I64{0}
     if !process_execution_held_cwd(spec) {
         ctx_dir: context_dir_current()
@@ -538,10 +730,11 @@ process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
     ^scope: I64{0}
     ^child: I64{0}
     if scoped {
-        scope = process_scope_open(fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_BYTES), wrapping(facts + I64{64}), wrapping(facts + I64{72}))
+        high: if (fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE) & PROCESS_MEMORY_SCOPE_HAS_HIGH != I64{0}) { fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_HIGH) } else { I64{0} }
+        scope = process_scope_open(fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_BYTES), high, fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_SWAP), wrapping(facts + I64{64}), wrapping(facts + I64{72}))
         if (scope == I64{0}) {
             failed: rt_text_cell(fd_word(facts, I64{72}))
-            ^_: compiler_fs_errno(HOST_IO_OP_WRITE, failed, -fd_word(facts, I64{64}), failure)
+            ^_: process_execution_scope_error(failed, -fd_word(facts, I64{64}), failure)
             rt_text_cell_free(failed)
         } else {
             fd_put(mechanical, I64{240}, I64{1})
@@ -552,9 +745,13 @@ process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
         child = jet_process_spawn_raw(mechanical, facts, argv, envp, I64{0}, wrapping(facts + I64{32}))
         // The child reports a failed launch (exec, cwd, descriptor, limit) as its
         // errno through HostSpawn's CLOEXEC pipe; the kind follows that errno as
-        // file I/O's does (ENOENT NotFound, EACCES PermissionDenied, ...).
+        // file I/O's does (ENOENT NotFound, EACCES PermissionDenied, ...), and a
+        // failed isolation says which step failed.
         if (child == I64{0}) {
-            ^_: compiler_fs_errno(HOST_IO_OP_RESOLVE, process_execution_resource(spec), fd_word(facts, I64{40}), failure)
+            code: fd_word(facts, I64{40})
+            if !process_execution_isolation_error(spec, fd_word(facts, I64{32}) >> I64{32}, code, failure) {
+                ^_: compiler_fs_errno(HOST_IO_OP_RESOLVE, process_execution_resource(spec), code, failure)
+            }
         }
     }
     if (resolved_cwd != I64{0}) {
@@ -568,6 +765,7 @@ process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
             jet_rt_string_drop(scope)
         }
     }
+    if (isolation != I64{0}) { process_execution_isolation_drop(isolation) }
     affinity: fd_word(mechanical, I64{224})
     if (affinity != I64{0}) { jet_rt_free(affinity, PROCESS_CPU_SET_BYTES, I64{8}) }
     jet_rt_free(mechanical, SPAWN_SPEC_BYTES, I64{8})

@@ -14,6 +14,9 @@ use {
     builtin: jet_builtins
     rt: jet.runtime.term
     core.files.[FileReader]
+    core.color.[Color]
+    base64: core.encoding.base64
+    parse: core.text.parse
 }
 
 // core.term — the connected terminal.
@@ -28,7 +31,7 @@ use {
 // out the bytes not yet read, the same ones `take` would: an empty list once
 // it is at its end. It is the runtime's cursor handle, which has no equality
 // or order, so it refuses the Equatable and Comparable derives.
-#[!Equatable, !Comparable]
+#[!Equatable, !Comparable, !Codable]
 Reader: struct {
     fd: Int,
 
@@ -60,9 +63,9 @@ StdinHandle: struct {
     }
 
     // Whether standard input is a terminal, mirroring
-    // Stdout.is_tty and Stderr.is_tty. It reads no input and never fails; the read
-    // receiver lets a temporary ask (`stdin().is_tty()`).
-    is_tty: fn(self) -[IO]> Bool { rt.terminal8_stdin_tty() }
+    // Stdout.is_terminal and Stderr.is_terminal. It reads no input and never
+    // fails; the read receiver lets a temporary ask (`stdin().is_terminal()`).
+    is_terminal: fn(self) -[IO]> Bool { rt.terminal8_stdin_tty() }
 
     // As the Prelude `Reader`, standard input hands out up to `limit` bytes,
     // waiting until it has them or the input ends; an empty list is the end.
@@ -96,7 +99,7 @@ priv __InputLines: struct {
             handle: stdin()
             return handle.read_line()!
         }
-        loop true {
+        loop {
             if self.open.is_empty() {
                 if self.at == self.paths.len() { return Ok(None) }
                 reader: core.files.open(self.paths[self.at])!
@@ -107,7 +110,6 @@ priv __InputLines: struct {
             if line != None { return Ok(line) }
             self.open = [FileReader]{}
         }
-        Ok(None)
     }
 }
 
@@ -126,8 +128,8 @@ Stdout: struct {
         write_line: fn(^self, text: String) -[IO]> IOError! { stdio_write(text, true, false)! }
     }
 
-    // A pure query: the read receiver lets a temporary ask (`stdout().is_tty()`).
-    is_tty: fn(self) -[IO]> Bool { rt.stdout_terminal() }
+    // A pure query: the read receiver lets a temporary ask (`stdout().is_terminal()`).
+    is_terminal: fn(self) -[IO]> Bool { rt.stdout_terminal() }
 }
 
 // Standard error as the Prelude `Writer`, as Stdout is.
@@ -144,10 +146,10 @@ Stderr: struct {
         write_line: fn(^self, text: String) -[IO]> IOError! { stdio_write(text, true, true)! }
     }
 
-    is_tty: fn(self) -[IO]> Bool { rt.stderr_terminal() }
+    is_terminal: fn(self) -[IO]> Bool { rt.stderr_terminal() }
 }
 
-// The one `Key` value, for `read_key()` and for native windows' key events
+// The one `Key` value, for `keys()` and for native windows' key events
 // (core.ui): `Char` holds the key's character, `F(n)` the function key n.
 // A terminal reports `Ctrl(c)` for a control chord; a window reports the
 // Control key itself and its modifier state instead. `Insert`, the
@@ -418,7 +420,7 @@ read_all_input: fn() -[IO, Time.Wait]> String IOError! {
     if result.read_error != None {
         return Err(terminal_other(.Read, Val("stdin"), result.read_error ?? ""))
     }
-    Ok(result.input)
+    Ok(result.input.copy())
 }
 
 read_until: fn(delimiter: String) -[IO, Time.Wait]> String IOError! {
@@ -428,7 +430,7 @@ read_until: fn(delimiter: String) -[IO, Time.Wait]> String IOError! {
     if result.read_error != None {
         return Err(terminal_other(.Read, Val("stdin"), result.read_error ?? ""))
     }
-    Ok(result.input)
+    Ok(result.input.copy())
 }
 
 // Up to `n` stdin bytes, waiting until stdin has bytes or ends; [] at EOF.
@@ -439,7 +441,7 @@ take_bytes: fn(n: Int) -[IO, Time.Wait]> [U8] IOError! {
     if result.read_error != None {
         return Err(terminal_other(.Read, Val("stdin"), result.read_error ?? ""))
     }
-    Ok(result.bytes)
+    Ok(result.bytes.copy())
 }
 
 // Up to `n` stdin bytes once stdin has one, waiting at most `wait` for it:
@@ -454,7 +456,7 @@ take_within: fn(n: Int, wait: Duration) -[IO, Time.Wait]> [U8]? IOError! {
         return Err(terminal_other(.Read, Val("stdin"), result.read_error ?? ""))
     }
     if result.waited_out { return Ok(None) }
-    Ok(Val(result.bytes))
+    Ok(Val(result.bytes.copy()))
 }
 
 // Up to `limit` of the bytes the cursor has not read; a cursor at its end
@@ -554,20 +556,504 @@ style: fn(style_name: String, text: String) -[IO]> String {
     if !terminal_style_enabled() { return text.copy() }
     code: legacy_style_code(style_name)
     if code.is_empty() { return text.copy() }
-    esc: String.from_bytes([U8]{27}) !! panic("core.term.term.style: Core-built text is not UTF-8: {err:Debug}")
-    "{esc}[{code}m{text}{esc}[0m"
+    "\u{1b}[{code}m{text}\u{1b}[0m"
 }
 
 style_force: fn(style_name: String, text: String) -> String {
     codes: sgr(style_name)
     if codes.len() == 0 { return text.copy() }
-    esc: String.from_bytes([U8]{27}) !! panic("core.term.term.style_force: Core-built text is not UTF-8: {err:Debug}")
-    return "{esc}[{codes}m{text}{esc}[0m"
+    "\u{1b}[{codes}m{text}\u{1b}[0m"
 }
 
-read_key: fn() -[IO, Time.Wait]> Key {
-    raw: rt.terminal8_key_bytes()
-    decode_key(raw.bytes, raw.platform)
+// Each key typed at the terminal, one whole key per receive, in the order
+// typed. A detached reader takes the terminal's input a read at a time and
+// sends every key the read holds, so keys typed or pasted together all
+// arrive. Inside `#Live` each key arrives as it is typed; outside it the
+// terminal hands its input over a line at a time. The reader owns standard
+// input from the call on: it closes the channel when the input ends, and
+// stops at the next key once the receiver is gone.
+keys: fn() -[IO, Time.Wait]> Receiver<Key> {
+    { sender: out, receiver: typed }: channel<Key>()
+    reader: task ^^out { keys_send(out) }
+    reader.detach()
+    typed
+}
+
+// Sends each key of each terminal read until the input ends, then closes the
+// channel; a send the receiver no longer takes ends it at once.
+priv keys_send: fn(out: Sender<Key>) -[IO, Time.Wait]> {
+    loop {
+        raw: rt.terminal8_key_bytes()
+        if raw.bytes.is_empty() { break }
+        loop frame in key_frames(raw.bytes) {
+            out.send(decode_key(frame, raw.platform)) !! return
+        }
+    }
+    out.close()
+}
+
+// The bytes of each whole key one terminal read holds, in order: a CSI
+// sequence (ESC `[` through its final byte), a lone ESC, one UTF-8
+// character, or one other byte. A sequence the read cuts off is the rest of
+// the read, which decodes as `.Unknown`.
+priv key_frames: fn(raw: [U8]) -> [[U8]] {
+    ^frames: [[U8]]{}
+    ^at: 0
+    loop at < raw.len() {
+        end: key_frame_end(raw, at)
+        frames.push(raw.slice(at, end))
+        at = end
+    }
+    frames
+}
+
+// Where the key that starts at `at` ends: the read's end when the read cuts
+// it off.
+priv key_frame_end: fn(raw: [U8], at: Int) -> Int {
+    b: Int{raw[at]}
+    if b == 27 && at + 1 < raw.len() && raw[at + 1] == (U8{91}) {
+        ^end: at + 2
+        loop end < raw.len() {
+            byte: Int{raw[end]}
+            if byte >= 64 && byte <= 126 { return end + 1 }
+            end += 1
+        }
+        return raw.len()
+    }
+    width: if {
+        b >= 240 -> 4
+        b >= 224 -> 3
+        b >= 192 -> 2
+        else -> 1
+    }
+    if at + width > raw.len() { return raw.len() }
+    at + width
+}
+
+/// A terminal color for `Command.SetForeground` and `Command.SetBackground`:
+/// an ANSI 16 index (0-15), an ANSI 256 index (0-255), or a core.color
+/// `Color`, whose alpha a terminal ignores.
+TUIColor: enum {
+    ANSI16(Int),
+    ANSI256(Int),
+    RGB(Color),
+}
+
+/// The cursor's look for `Command.CursorShape`.
+CursorKind: enum {
+    Block,
+    Bar,
+    Underline,
+}
+
+/// One terminal command for `execute`. A command that turns on a lasting
+/// setting (raw mode, the signal keys, the alternate screen, mouse, bracketed
+/// paste and focus reports, no line wrap, a hidden cursor, a cursor shape, a
+/// scroll region, a title, a synchronized update, and `Bytes` with an undo)
+/// records how to undo it. Positions count from 0: column 0, row 0 is the
+/// top left cell.
+Command: enum {
+    /// Each key reaches the program as it is typed, unechoed; Ctrl-C and
+    /// Ctrl-Z still signal.
+    EnableRawMode,
+    DisableRawMode,
+    /// Raw mode in which Ctrl-C, Ctrl-Z and Ctrl-\ arrive as keys, not signals.
+    CaptureSignalKeys,
+    /// Back to raw mode in which those keys signal.
+    ReleaseSignalKeys,
+    EnterAlternateScreen,
+    LeaveAlternateScreen,
+    EnableMouse,
+    DisableMouse,
+    EnableBracketedPaste,
+    DisableBracketedPaste,
+    EnableFocusEvents,
+    DisableFocusEvents,
+    EnableLineWrap,
+    DisableLineWrap,
+    HideCursor,
+    ShowCursor,
+    MoveTo(col: Int, row: Int),
+    MoveUp(Int),
+    MoveDown(Int),
+    MoveLeft(Int),
+    MoveRight(Int),
+    MoveToColumn(Int),
+    SaveCursor,
+    RestoreCursor,
+    CursorShape(shape: CursorKind, blink: Bool),
+    ClearScreen,
+    /// The screen and its scrollback.
+    ClearBuffer,
+    ClearLine,
+    ClearToLineEnd,
+    ClearToScreenEnd,
+    ScrollUp(Int),
+    ScrollDown(Int),
+    /// Scrolling keeps to rows `top` through `bottom`.
+    ScrollRegion(top: Int, bottom: Int),
+    ResetScrollRegion,
+    /// Text written as it is; the one command that also reaches a
+    /// non-terminal.
+    Print(String),
+    SetForeground(TUIColor),
+    SetBackground(TUIColor),
+    ResetStyle,
+    SetTitle(String),
+    /// `text` linked to `url`; a non-terminal gets the text alone.
+    Link(url: String, text: String),
+    /// Puts `text` on the system clipboard.
+    Copy(String),
+    /// A PNG image drawn over `cols` by `rows` cells.
+    Image(png: [U8], cols: Int, rows: Int),
+    Bell,
+    BeginSynchronizedUpdate,
+    EndSynchronizedUpdate,
+    /// Bytes written as they are. With an undo, they are a lasting setting
+    /// that the undo bytes turn off.
+    Bytes(bytes: [U8], undo: [U8]?),
+}
+
+/// Writes `commands` in order, all at once: one write to standard output,
+/// with raw mode set where its command stands. Every lasting setting a
+/// command turns on is undone in reverse order by `restore`, and when the
+/// program returns, exits, panics or stops. Turning on a setting already on
+/// changes nothing (a title, cursor shape, scroll region or `Bytes` writes its
+/// new value), and turning off one that is off writes nothing. When standard
+/// output is not a terminal, only `Print` and a `Link`'s text are written.
+/// Raw mode needs standard input to be a terminal: without one the commands
+/// before it are written and it returns `IOError.InvalidInput`.
+execute: fn(commands: ...Command) -[IO, Time.Wait, State]> IOError! {
+    screen: rt.stdout_terminal()
+    ^ledger: TERM_LEDGER.guard_edit()
+    ^out: [U8]{}
+    loop command in commands {
+        if command_step(command, screen) == {
+            .Write(bytes) -> out.extend(bytes)
+            .Set(setting, bytes, undo, again) -> {
+                if ledger_holds(ledger.value.settings, setting) {
+                    if again == .Val(update) {
+                        out.extend(update)
+                        ledger_replace(^ledger.value.settings, setting, command.copy())
+                    }
+                } else {
+                    out.extend(bytes)
+                    ledger.value.settings.push(TermUndo{setting: setting.copy(), redo: command.copy(), undo: undo.copy()})
+                    ledger_arm(^ledger.value)
+                }
+            }
+            .Unset(setting, bytes) -> {
+                if ledger_holds(ledger.value.settings, setting) {
+                    out.extend(bytes)
+                    ledger_drop(^ledger.value.settings, setting)
+                }
+            }
+            .Input(mode) -> {
+                if ledger.value.input != mode {
+                    stdio_bytes(out, false)!
+                    out = [U8]{}
+                    if !rt.terminal8_ledger_mode(mode) {
+                        return Err(terminal_invalid("raw mode needs a terminal"))
+                    }
+                    ledger.value.input = mode
+                    if mode != 0 { ledger_arm(^ledger.value) }
+                }
+            }
+            .Nothing -> {}
+        }
+    }
+    if !out.is_empty() {
+        stdio_bytes(out, false)!
+    }
+    stdio_flush(false)!
+}
+
+/// Undoes every lasting setting `execute` turned on, newest first, and
+/// returns the commands that turned them on, oldest first, so
+/// `execute(...undone)` brings them back (after running an editor, say).
+restore: fn() -[IO, Time.Wait, State]> [Command] IOError! {
+    ^ledger: TERM_LEDGER.guard_edit()
+    undone: ledger_redo(ledger.value)
+    bytes: ledger_undo_bytes(ledger.value)
+    ledger.value.settings = [TermUndo]{}
+    if !bytes.is_empty() {
+        stdio_bytes(bytes, false)!
+        stdio_flush(false)!
+    }
+    if ledger.value.input != 0 {
+        _: rt.terminal8_ledger_mode(0)
+        ledger.value.input = 0
+    }
+    Ok(undone)
+}
+
+// The lasting settings `execute` turned on, oldest first, and the input mode
+// it set (0 the terminal's own, 1 raw, 2 raw with the signal keys as input),
+// for the whole process. `armed` once the exit step that undoes them is
+// queued.
+priv TermLedger: struct {
+    settings: [TermUndo],
+    input: Int,
+    armed: Bool,
+}
+
+// One lasting setting: the command that turned it on and the bytes that undo it.
+priv TermUndo: struct {
+    setting: TermSetting,
+    redo: Command,
+    undo: [U8],
+}
+
+priv TermSetting: enum {
+    AlternateScreen,
+    Mouse,
+    BracketedPaste,
+    FocusEvents,
+    NoLineWrap,
+    HiddenCursor,
+    CursorShape,
+    ScrollRegion,
+    Title,
+    SynchronizedUpdate,
+    Bytes([U8]),
+}
+
+priv TERM_LEDGER: Shared{TermLedger{settings: [TermUndo]{}, input: 0, armed: false}}
+
+// What one command does: plain output, a lasting setting turned on (`again`
+// is what it writes when the setting is already on) or off, an input mode, or
+// nothing.
+priv TermStep: enum {
+    Write([U8]),
+    Set(setting: TermSetting, bytes: [U8], undo: [U8], again: [U8]?),
+    Unset(setting: TermSetting, bytes: [U8]),
+    Input(Int),
+    Nothing,
+}
+
+// `screen` is whether standard output is a terminal; without one only text
+// is written.
+priv command_step: fn(command: Command, screen: Bool) -> TermStep {
+    if command == {
+        .EnableRawMode -> return .Input(1)
+        .DisableRawMode -> return .Input(0)
+        .CaptureSignalKeys -> return .Input(2)
+        .ReleaseSignalKeys -> return .Input(1)
+        .Print(text) -> return .Write(text.bytes())
+        .Link(url, text) -> {
+            if !screen { return .Write(text.bytes()) }
+            start: osc_text("8;;{plain_text(url)}")
+            finish: osc_text("8;;")
+            return .Write("{start}{text}{finish}".bytes())
+        }
+        .EnterAlternateScreen | .LeaveAlternateScreen | .EnableMouse | .DisableMouse | .EnableBracketedPaste | .DisableBracketedPaste | .EnableFocusEvents | .DisableFocusEvents | .EnableLineWrap | .DisableLineWrap | .HideCursor | .ShowCursor | .MoveTo(_, _) | .MoveUp(_) | .MoveDown(_) | .MoveLeft(_) | .MoveRight(_) | .MoveToColumn(_) | .SaveCursor | .RestoreCursor | .CursorShape(_, _) | .ClearScreen | .ClearBuffer | .ClearLine | .ClearToLineEnd | .ClearToScreenEnd | .ScrollUp(_) | .ScrollDown(_) | .ScrollRegion(_, _) | .ResetScrollRegion | .SetForeground(_) | .SetBackground(_) | .ResetStyle | .SetTitle(_) | .Copy(_) | .Image(_, _, _) | .Bell | .BeginSynchronizedUpdate | .EndSynchronizedUpdate | .Bytes(_, _) -> {}
+    }
+    if !screen { return .Nothing }
+    screen_step(command)
+}
+
+// A screen command's step on a terminal.
+priv screen_step: fn(command: Command) -> TermStep {
+    if command == {
+        .EnterAlternateScreen -> TermStep.Set{setting: .AlternateScreen, bytes: csi("?1049h"), undo: csi("?1049l"), again: None}
+        .LeaveAlternateScreen -> TermStep.Unset{setting: .AlternateScreen, bytes: csi("?1049l")}
+        .EnableMouse -> TermStep.Set{setting: .Mouse, bytes: "\u{1b}[?1000h\u{1b}[?1002h\u{1b}[?1006h".bytes(), undo: "\u{1b}[?1006l\u{1b}[?1002l\u{1b}[?1000l".bytes(), again: None}
+        .DisableMouse -> TermStep.Unset{setting: .Mouse, bytes: "\u{1b}[?1006l\u{1b}[?1002l\u{1b}[?1000l".bytes()}
+        .EnableBracketedPaste -> TermStep.Set{setting: .BracketedPaste, bytes: csi("?2004h"), undo: csi("?2004l"), again: None}
+        .DisableBracketedPaste -> TermStep.Unset{setting: .BracketedPaste, bytes: csi("?2004l")}
+        .EnableFocusEvents -> TermStep.Set{setting: .FocusEvents, bytes: csi("?1004h"), undo: csi("?1004l"), again: None}
+        .DisableFocusEvents -> TermStep.Unset{setting: .FocusEvents, bytes: csi("?1004l")}
+        .DisableLineWrap -> TermStep.Set{setting: .NoLineWrap, bytes: csi("?7l"), undo: csi("?7h"), again: None}
+        .EnableLineWrap -> TermStep.Unset{setting: .NoLineWrap, bytes: csi("?7h")}
+        .HideCursor -> TermStep.Set{setting: .HiddenCursor, bytes: csi("?25l"), undo: csi("?25h"), again: None}
+        .ShowCursor -> TermStep.Unset{setting: .HiddenCursor, bytes: csi("?25h")}
+        .CursorShape(shape, blink) -> {
+            code: cursor_shape_code(shape, blink)
+            TermStep.Set{setting: .CursorShape, bytes: csi("{code} q"), undo: csi("0 q"), again: Val(csi("{code} q"))}
+        }
+        .ScrollRegion(top, bottom) -> {
+            region: csi("{at_least(top, 0) + 1};{at_least(bottom, 0) + 1}r")
+            TermStep.Set{setting: .ScrollRegion, bytes: region.copy(), undo: csi("r"), again: Val(region)}
+        }
+        .ResetScrollRegion -> TermStep.Unset{setting: .ScrollRegion, bytes: csi("r")}
+        .SetTitle(text) -> {
+            title_text: osc_text("0;{plain_text(text)}")
+            TermStep.Set{setting: .Title, bytes: "\u{1b}[22;0t{title_text}".bytes(), undo: csi("23;0t"), again: Val(title_text.bytes())}
+        }
+        .BeginSynchronizedUpdate -> TermStep.Set{setting: .SynchronizedUpdate, bytes: csi("?2026h"), undo: csi("?2026l"), again: None}
+        .EndSynchronizedUpdate -> TermStep.Unset{setting: .SynchronizedUpdate, bytes: csi("?2026l")}
+        .Bytes(bytes, undo) -> {
+            if undo == .Val(back) {
+                return TermStep.Set{setting: .Bytes(back.copy()), bytes: bytes.copy(), undo: back.copy(), again: Val(bytes.copy())}
+            }
+            TermStep.Write(bytes.copy())
+        }
+        .MoveTo(col, row) -> TermStep.Write(csi("{at_least(row, 0) + 1};{at_least(col, 0) + 1}H"))
+        .MoveUp(n) -> cursor_steps(n, "A")
+        .MoveDown(n) -> cursor_steps(n, "B")
+        .MoveRight(n) -> cursor_steps(n, "C")
+        .MoveLeft(n) -> cursor_steps(n, "D")
+        .MoveToColumn(col) -> TermStep.Write(csi("{at_least(col, 0) + 1}G"))
+        .SaveCursor -> TermStep.Write([U8]{27, 55})
+        .RestoreCursor -> TermStep.Write([U8]{27, 56})
+        .ClearScreen -> TermStep.Write(csi("2J"))
+        .ClearBuffer -> TermStep.Write("\u{1b}[2J\u{1b}[3J".bytes())
+        .ClearLine -> TermStep.Write(csi("2K"))
+        .ClearToLineEnd -> TermStep.Write(csi("K"))
+        .ClearToScreenEnd -> TermStep.Write(csi("J"))
+        .ScrollUp(n) -> cursor_steps(n, "S")
+        .ScrollDown(n) -> cursor_steps(n, "T")
+        .SetForeground(color) -> TermStep.Write(csi("{color_sgr(color, false)}m"))
+        .SetBackground(color) -> TermStep.Write(csi("{color_sgr(color, true)}m"))
+        .ResetStyle -> TermStep.Write(csi("0m"))
+        .Copy(text) -> TermStep.Write(osc("52;c;{base64.encode(text.bytes())}"))
+        .Image(png, cols, rows) -> TermStep.Write(kitty_image(png, cols, rows))
+        .Bell -> TermStep.Write([U8]{7})
+        .EnableRawMode | .DisableRawMode | .CaptureSignalKeys | .ReleaseSignalKeys | .Print(_) | .Link(_, _) -> TermStep.Nothing
+    }
+}
+
+// ESC `[` and `body`.
+priv csi: fn(body: String) -> [U8] { "\u{1b}[{body}".bytes() }
+
+// ESC `]`, `body`, then the string terminator ESC `\`.
+priv osc: fn(body: String) -> [U8] { osc_text(body).bytes() }
+
+priv osc_text: fn(body: String) -> String { "\u{1b}]{body}\u{1b}\\" }
+
+// `n` cells or lines that way; none writes nothing.
+priv cursor_steps: fn(n: Int, final: String) -> TermStep {
+    if n <= 0 { return .Nothing }
+    TermStep.Write(csi("{n}{final}"))
+}
+
+priv at_least: fn(value: Int, floor: Int) -> Int {
+    if value < floor { return floor }
+    value
+}
+
+// DECSCUSR: 1 and 2 a block, 3 and 4 an underline, 5 and 6 a bar, the odd
+// one blinking.
+priv cursor_shape_code: fn(shape: CursorKind, blink: Bool) -> Int {
+    steady: if blink { 0 } else { 1 }
+    if shape == {
+        .Block -> 1 + steady
+        .Underline -> 3 + steady
+        .Bar -> 5 + steady
+    }
+}
+
+// The SGR parameters of a foreground, or with `background` a background, color.
+priv color_sgr: fn(color: TUIColor, background: Bool) -> String {
+    if color == {
+        .ANSI16(index) -> {
+            n: clamp_index(index, 15)
+            base: if background { 40 } else { 30 }
+            if n < 8 { return "{base + n}" }
+            "{base + 60 + n - 8}"
+        }
+        .ANSI256(index) -> {
+            lead: if background { 48 } else { 38 }
+            "{lead};5;{clamp_index(index, 255)}"
+        }
+        .RGB(rgb) -> {
+            lead: if background { 48 } else { 38 }
+            "{lead};2;{rgb.r};{rgb.g};{rgb.b}"
+        }
+    }
+}
+
+priv clamp_index: fn(index: Int, top: Int) -> Int {
+    if index < 0 { return 0 }
+    if index > top { return top }
+    index
+}
+
+// `text` without control characters, so a title or a link can't end its
+// sequence early.
+priv plain_text: fn(text: String) -> String {
+    ^kept: [U8]{}
+    loop byte in text.bytes() {
+        if byte >= (U8{32}) && byte != (U8{127}) { kept.push(byte) }
+    }
+    String.from_bytes(kept) !! panic("core.term.term.plain_text: dropping ASCII controls kept UTF-8 text invalid: {err:Debug}")
+}
+
+// The kitty graphics protocol: the PNG in base64 pieces of at most 4096
+// bytes, the first naming the format and the cell size, each but the last
+// saying more follows.
+priv kitty_image: fn(png: [U8], cols: Int, rows: Int) -> [U8] {
+    data: base64.encode(png).bytes()
+    ^out: [U8]{}
+    ^at: 0
+    loop {
+        end: if at + 4096 < data.len() { at + 4096 } else { data.len() }
+        more: if end < data.len() { 1 } else { 0 }
+        head: if at == 0 { "f=100,a=T,c={at_least(cols, 1)},r={at_least(rows, 1)},m={more}" } else { "m={more}" }
+        out.extend("\u{1b}_G{head};".bytes())
+        out.extend(data.slice(at, end))
+        out.extend("\u{1b}\\".bytes())
+        if more == 0 { break }
+        at = end
+    }
+    out
+}
+
+priv ledger_holds: fn(settings: [TermUndo], setting: TermSetting) -> Bool {
+    loop held in settings {
+        if held.setting == setting { return true }
+    }
+    false
+}
+
+priv ledger_replace: fn(settings: ^[TermUndo], setting: TermSetting, redo: Command) {
+    loop index in 0..<settings.len() {
+        if settings[index].setting == setting { settings[index].redo = redo.copy() }
+    }
+}
+
+priv ledger_drop: fn(settings: ^[TermUndo], setting: TermSetting) {
+    ^kept: [TermUndo]{}
+    loop held in settings {
+        if held.setting != setting { kept.push(held.copy()) }
+    }
+    settings = kept
+}
+
+// The undo bytes of every setting, newest first.
+priv ledger_undo_bytes: fn(ledger: TermLedger) -> [U8] {
+    ^bytes: [U8]{}
+    ^index: ledger.settings.len()
+    loop index > 0 {
+        index -= 1
+        bytes.extend(ledger.settings[index].undo.copy())
+    }
+    bytes
+}
+
+// The commands that turned the ledger's settings on, the input mode first.
+priv ledger_redo: fn(ledger: TermLedger) -> [Command] {
+    ^commands: [Command]{}
+    if ledger.input == {
+        1 -> commands.push(.EnableRawMode)
+        2 -> commands.push(.CaptureSignalKeys)
+        else -> {}
+    }
+    loop held in ledger.settings { commands.push(held.redo.copy()) }
+    commands
+}
+
+// Queues the exit step that undoes the ledger, once per process.
+priv ledger_arm: fn(ledger: ^TermLedger) -[IO, State]> {
+    if ledger.armed { return }
+    ledger.armed = true
+    rt.terminal8_restore_at_exit(fn() { ledger_exit() })
+}
+
+// The exit step: the ledger's undo bytes and the terminal's own input mode,
+// whatever was written; an exiting program has nowhere to report a failure.
+priv ledger_exit: fn() -[IO, Time.Wait, State]> {
+    restore().drop("an exiting program can't report a terminal it couldn't restore")
 }
 
 WinSize: struct {
@@ -590,14 +1076,14 @@ priv decode_key: fn(raw: [U8], platform: Int) -> Key {
     if platform == 0 || raw.len() == 0 { return .Unknown }
     if raw.len() == 1 {
         b: Int{raw[0]}
-        if b == 13 || b == 10 { return .Enter }
-        if b == 27 { return .Escape }
-        if b == 127 || b == 8 { return .Backspace }
-        if b == 9 { return .Tab }
-        if platform == 1 && b >= 1 && b <= 26 {
-            text: String.from_bytes([U8]{U8{b + 96}}) !! panic("core.term.term.decode_key: Core-built text is not UTF-8: {err:Debug}")
-            return .Ctrl(text.chars()[0])
+        if b == {
+            13 | 10 -> return .Enter
+            27 -> return .Escape
+            127 | 8 -> return .Backspace
+            9 -> return .Tab
+            else -> {}
         }
+        if platform == 1 && b >= 1 && b <= 26 { return .Ctrl("abcdefghijklmnopqrstuvwxyz".chars()[b - 1]) }
         if b < 128 {
             text: String.from_bytes(raw) !! panic("core.term.term.decode_key: Core-built text is not UTF-8: {err:Debug}")
             return .Char(text.chars()[0])
@@ -647,17 +1133,35 @@ priv decode_key: fn(raw: [U8], platform: Int) -> Key {
     assert_eq(decode_key([U8]{27, 91, 49, 49, 126}, 1), Key.F(1))
     assert_eq(decode_key([U8]{27, 91, 49, 49, 126}, 2), Key.Unknown)
     assert_eq(decode_key([U8]{3}, 1), Key.Ctrl('c'))
+    assert_eq(decode_key([U8]{1}, 1), Key.Ctrl('a'))
+    assert_eq(decode_key([U8]{26}, 1), Key.Ctrl('z'))
     assert_eq(decode_key([U8]{195, 169}, 1), Key.Char('é'))
     assert_eq(decode_key([U8]{195}, 1), Key.Unknown)
     carriage_return: "\r"
     assert_eq(chomp("a{carriage_return}{carriage_return}\n"), "a")
 }
 
+#Test("one terminal read gives each key it holds, whole and in order") {
+    assert_eq(frame_keys([U8]{97, 98}), [Key]{.Char('a'), .Char('b')})
+    assert_eq(frame_keys([U8]{27, 91, 65, 113}), [Key]{.Up, .Char('q')})
+    assert_eq(frame_keys([U8]{195, 169, 27}), [Key]{.Char('é'), .Escape})
+    assert_eq(frame_keys([U8]{27, 91, 49, 49, 126, 1}), [Key]{.F(1), .Ctrl('a')})
+    assert_eq(frame_keys([U8]{27, 91, 49}), [Key]{.Unknown})
+    assert_eq(frame_keys([U8]{226, 130}), [Key]{.Unknown})
+}
+
+// The keys one Unix terminal read decodes to.
+priv frame_keys: fn(raw: [U8]) -> [Key] {
+    ^out: [Key]{}
+    loop frame in key_frames(raw) { out.push(decode_key(frame, 1)) }
+    out
+}
+
 #Test("input edit keeps each line ending and a missing final line break") {
     cr: "\r"
     assert_eq(input_edit_text("a cat{cr}\nno\nlast cat", fn(line) { line.replace("cat", "dog") }), "a dog{cr}\nno\nlast dog")
-    assert_eq(input_edit_text("cat\n", fn(line) { line.upper() }), "CAT\n")
-    assert_eq(input_edit_text("", fn(line) { line.upper() }), "")
+    assert_eq(input_edit_text("cat\n", fn(line) { line.to_upper() }), "CAT\n")
+    assert_eq(input_edit_text("", fn(line) { line.to_upper() }), "")
 }
 
 // Raw leaves expose host operations only. Prompt fault probes must both run
@@ -721,7 +1225,7 @@ priv terminal_secret_read: fn() -[IO, Time.Wait]> {eof: Bool, line: String, caus
         return {eof: false, line: "", cause: Val("fault injected: IO.Read")}
     }
     read: rt.terminal8_line()
-    {eof: read.eof, line: read.line, cause: read.read_error}
+    {eof: read.eof, line: read.line.copy(), cause: read.read_error.copy()}
 }
 
 priv choose_menu: fn(prompt: String, options: [String]) -> String {
@@ -755,8 +1259,11 @@ priv positive_dimension: fn(value: String?) -> Int? {
 
 priv terminal_style_enabled: fn() -[IO]> Bool {
     mode: rt.terminal8_color_mode()
-    if mode == 1 { return true }
-    if mode == 2 { return false }
+    if mode == {
+        1 -> return true
+        2 -> return false
+        else -> {}
+    }
     if rt.terminal8_env_has("NO_COLOR") { return false }
     if rt.terminal8_env_has("FORCE_COLOR") { return true }
     rt.terminal8_stdout_tty()
@@ -799,7 +1306,7 @@ priv legacy_style_code: fn(style_name: String) -> String {
 }
 
 priv confirm_answer: fn(answer: String) -> Bool {
-    normalized: ascii_lower(answer.trim())
+    normalized: answer.trim().to_ascii_lower()
     normalized == "y" || normalized == "yes"
 }
 
@@ -808,13 +1315,13 @@ priv sgr: fn(spec: String) -> String {
     ^cur: [U8]{}
     loop b in spec.bytes() {
         if b == (U8{32}) || b == (U8{44}) || b == (U8{59}) {
-            token: ascii_lower(String.from_bytes(cur) !! panic("core.term.term.sgr: Core-built text is not UTF-8: {err:Debug}"))
+            token: (String.from_bytes(cur) !! panic("core.term.term.sgr: Core-built text is not UTF-8: {err:Debug}")).to_ascii_lower()
             cur = [U8]{}
             code: token_code(token)
             if code.len() > 0 { parts.push(code) }
         } else { cur.push(b) }
     }
-    token: ascii_lower(String.from_bytes(cur) !! panic("core.term.term.sgr: Core-built text is not UTF-8: {err:Debug}"))
+    token: (String.from_bytes(cur) !! panic("core.term.term.sgr: Core-built text is not UTF-8: {err:Debug}")).to_ascii_lower()
     code: token_code(token)
     if code.len() > 0 { parts.push(code) }
     ^out: ""
@@ -826,7 +1333,7 @@ priv sgr: fn(spec: String) -> String {
 }
 
 priv token_code: fn(token: String) -> String {
-    numeric: parse_int(token) ?? -1
+    numeric: if parse.is_digit(token) { parse.parse_int(token) ?? -1 } else { -1 }
     if numeric >= 0 && numeric <= 109 { return "{numeric}" }
     if token == {
         "bold" -> "1"
@@ -880,29 +1387,6 @@ priv ends_with_bytes: fn(hay: [U8], needle: [U8]) -> Bool {
         if hay[off + i] != needle[i] { return false }
     }
     true
-}
-
-priv ascii_lower: fn(text: String) -> String {
-    ^out: [U8]{}
-    loop b in text.bytes() {
-        n: b
-        if n >= 65 && n <= 90 { out.push(U8{n + 32}) } else { out.push(b) }
-    }
-    String.from_bytes(out) !! text.copy()
-}
-
-priv parse_int: fn(text: String) -> Int? {
-    ^n: 0
-    ^any: false
-    loop b in text.bytes() {
-        d: b
-        if d < 48 || d > 57 { return None }
-        if n > 922337203685477580 || (n == 922337203685477580 && d > 7) { return None }
-        n = n * 10 + (d - 48)
-        any = true
-    }
-    if !any { return None }
-    Val(n)
 }
 
 #Test("stdin source token preserves its declaration") {
@@ -1296,10 +1780,13 @@ priv guided_line_answer: fn(field: GuidedField, current: String, at: Int, count:
     if field.toggle {
         guided_say("{head} [{if current == "true" { "Y/n" } else { "y/N" }}]: ")!
         line: terminal_line()! ?? return Ok(None)
-        answer: ascii_lower(line.trim())
+        answer: line.trim().to_ascii_lower()
         if answer.is_empty() { return Ok(Val(current.copy())) }
-        if answer == "y" || answer == "yes" { return Ok(Val("true")) }
-        if answer == "n" || answer == "no" { return Ok(Val("false")) }
+        if answer == {
+            "y" | "yes" -> return Ok(Val("true"))
+            "n" | "no" -> return Ok(Val("false"))
+            else -> {}
+        }
         return Ok(Val(line.trim().copy()))
     }
     if field.choices.len() > 0 {
@@ -1530,8 +2017,11 @@ priv guided_paint: fn(text: String, code: String, color: Bool) -> String {
 // only runs with standard error on a terminal.
 priv guided_color: fn() -[IO]> Bool {
     mode: rt.terminal8_color_mode()
-    if mode == 1 { return true }
-    if mode == 2 { return false }
+    if mode == {
+        1 -> return true
+        2 -> return false
+        else -> {}
+    }
     !rt.terminal8_env_has("NO_COLOR")
 }
 
@@ -1606,36 +2096,45 @@ priv guided_utf8_whole: fn(bytes: [U8], from: Int, to: Int) -> Int {
 }
 
 priv guided_control: fn(b: Int) -> GuidedKey? {
-    if b == 13 || b == 10 { return Val(GuidedKey.Enter) }
-    if b == 9 { return Val(GuidedKey.Tab) }
-    if b == 127 || b == 8 { return Val(GuidedKey.Backspace) }
-    if b == 3 { return Val(GuidedKey.Cancel) }
-    if b == 4 { return Val(GuidedKey.EOF) }
-    if b == 21 { return Val(GuidedKey.KillStart) }
-    if b == 11 { return Val(GuidedKey.KillEnd) }
-    if b == 1 { return Val(GuidedKey.Home) }
-    if b == 5 { return Val(GuidedKey.End) }
-    if b == 2 { return Val(GuidedKey.Left) }
-    if b == 6 { return Val(GuidedKey.Right) }
-    if b == 14 { return Val(GuidedKey.Down) }
-    if b == 16 { return Val(GuidedKey.Up) }
+    if b == {
+        13 | 10 -> return Val(GuidedKey.Enter)
+        9 -> return Val(GuidedKey.Tab)
+        127 | 8 -> return Val(GuidedKey.Backspace)
+        3 -> return Val(GuidedKey.Cancel)
+        4 -> return Val(GuidedKey.EOF)
+        21 -> return Val(GuidedKey.KillStart)
+        11 -> return Val(GuidedKey.KillEnd)
+        1 -> return Val(GuidedKey.Home)
+        5 -> return Val(GuidedKey.End)
+        2 -> return Val(GuidedKey.Left)
+        6 -> return Val(GuidedKey.Right)
+        14 -> return Val(GuidedKey.Down)
+        16 -> return Val(GuidedKey.Up)
+        else -> {}
+    }
     None
 }
 
 // A CSI or SS3 sequence's key; None for one the editor ignores, so an unknown
 // key never changes the input.
 priv guided_csi: fn(params: String, final: Int) -> GuidedKey? {
-    if final == 65 { return Val(GuidedKey.Up) }
-    if final == 66 { return Val(GuidedKey.Down) }
-    if final == 67 { return Val(GuidedKey.Right) }
-    if final == 68 { return Val(GuidedKey.Left) }
-    if final == 72 { return Val(GuidedKey.Home) }
-    if final == 70 { return Val(GuidedKey.End) }
-    if final == 90 { return Val(GuidedKey.BackTab) }
-    if final == 126 {
-        if params == "1" || params == "7" { return Val(GuidedKey.Home) }
-        if params == "4" || params == "8" { return Val(GuidedKey.End) }
-        if params == "3" { return Val(GuidedKey.Delete) }
+    if final == {
+        65 -> return Val(GuidedKey.Up)
+        66 -> return Val(GuidedKey.Down)
+        67 -> return Val(GuidedKey.Right)
+        68 -> return Val(GuidedKey.Left)
+        72 -> return Val(GuidedKey.Home)
+        70 -> return Val(GuidedKey.End)
+        90 -> return Val(GuidedKey.BackTab)
+        126 -> {
+            if params == {
+                "1" | "7" -> return Val(GuidedKey.Home)
+                "4" | "8" -> return Val(GuidedKey.End)
+                "3" -> return Val(GuidedKey.Delete)
+                else -> {}
+            }
+        }
+        else -> {}
     }
     None
 }
@@ -1670,27 +2169,30 @@ priv guided_decode: fn(decoder: ^GuidedDecoder, bytes: [U8]) {
                 skip
             }
             next: Int{buf[i + 1]}
-            if next == 91 || next == 79 {
-                ^j: i + 2
-                loop j < buf.len() && Int{buf[j]} >= 32 && Int{buf[j]} < 64 { j += 1 }
-                if j >= buf.len() {
-                    decoder.pending = buf.slice(i, buf.len())
-                    return
-                }
-                params: String.from_bytes(buf.slice(i + 2, j)) !! ""
-                final: Int{buf[j]}
-                i = j + 1
-                if params == "200" && final == 126 {
-                    decoder.pasting = true
+            if next == {
+                91 | 79 -> {
+                    ^j: i + 2
+                    loop j < buf.len() && Int{buf[j]} >= 32 && Int{buf[j]} < 64 { j += 1 }
+                    if j >= buf.len() {
+                        decoder.pending = buf.slice(i, buf.len())
+                        return
+                    }
+                    params: String.from_bytes(buf.slice(i + 2, j)) !! ""
+                    final: Int{buf[j]}
+                    i = j + 1
+                    if params == "200" && final == 126 {
+                        decoder.pasting = true
+                        skip
+                    }
+                    if guided_csi(params, final) == .Val(key) { decoder.keys.push(key) }
                     skip
                 }
-                if guided_csi(params, final) == .Val(key) { decoder.keys.push(key) }
-                skip
-            }
-            if next == 13 || next == 10 {
-                decoder.keys.push(GuidedKey.Newline)
-                i += 2
-                skip
+                13 | 10 -> {
+                    decoder.keys.push(GuidedKey.Newline)
+                    i += 2
+                    skip
+                }
+                else -> {}
             }
             decoder.keys.push(GuidedKey.Escape)
             i += 1
@@ -1806,10 +2308,13 @@ priv guided_apply: fn<E>(form: ^GuidedForm, key: GuidedKey, check: fn(Int, Strin
         ^next: current.copy()
         if key == {
             .Text(text) -> {
-                typed: ascii_lower(text)
-                if typed == " " || typed == "x" { next = flipped.copy() }
-                if typed == "y" { next = "true" }
-                if typed == "n" { next = "false" }
+                typed: text.to_ascii_lower()
+                if typed == {
+                    " " | "x" -> next = flipped.copy()
+                    "y" -> next = "true"
+                    "n" -> next = "false"
+                    else -> {}
+                }
             }
             .Left -> { next = flipped.copy() }
             .Right -> { next = flipped.copy() }
@@ -1830,14 +2335,14 @@ priv guided_apply: fn<E>(form: ^GuidedForm, key: GuidedKey, check: fn(Int, Strin
             .Left -> { pick = if index <= 0 { count - 1 } else { index - 1 } }
             .Right -> { pick = if index < 0 || index + 1 >= count { 0 } else { index + 1 } }
             .Text(text) -> {
-                typed: ascii_lower(text)
+                typed: text.to_ascii_lower()
                 if typed == " " {
                     pick = if index < 0 || index + 1 >= count { 0 } else { index + 1 }
                 } else {
                     // Typing jumps to the next choice that starts with it.
                     loop step in 1..<(count + 1) {
                         k: (index + step + count) % count
-                        if ascii_lower(field.choices[k]).starts_with(typed) {
+                        if field.choices[k].to_ascii_lower().starts_with(typed) {
                             pick = k
                             break
                         }
@@ -2073,9 +2578,9 @@ priv guided_editor: fn<E>(title: String, fields: [GuidedField], check: fn(Int, S
             break
         }
         guided_decode(^decoder, bytes)
-        keys: decoder.keys.copy()
+        pending_keys: decoder.keys.copy()
         decoder.keys = [GuidedKey]{}
-        loop key in keys {
+        loop key in pending_keys {
             outcome = guided_apply(^form, key, check, submit)!
             if outcome != GUIDED_GOING { break }
         }

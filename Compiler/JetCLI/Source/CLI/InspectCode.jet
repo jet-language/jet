@@ -1,0 +1,1007 @@
+// `jet inspect code` (Docs/Spec/Reference/cli.md): the machine code a build
+// or an observed run retained, read back without building, running or
+// writing anything. A file or package reads the newest fresh build of its
+// entry, the one whose receipt (BuildVerify.jet) still matches the source
+// closure, the compiler and the target; `--build ID` a build receipt,
+// `--artifact SHA256` the retained image of that hash, and `--run ID
+// --generation N` a generation `jet run --observe --capture-code` kept
+// (CodeCapture.jet); `--run ID` alone lists that run's generations. Each
+// answer is one record: its status (`available`, or why not: `missing`,
+// `stale`, `expired`, `unsupported`, `unavailable`, `exhausted-budget`),
+// the stage of the code (`final-linked-artifact`, `captured-code-generation`,
+// `pre-link`, `intermediate`), the view, the identity that ties it to its
+// source and artifact, and the ranges: each symbol's bytes with their
+// disassembly under the source lines the image's own line table gives them,
+// marked standalone, generic instance, inlined (with its caller) or sharing
+// code with another function. A symbol the image holds no code for is an
+// explicit absence, never a guess. Exit 0 when every record is available,
+// 1 when one is not, 2 for an invalid or ambiguous request.
+use {
+    cli_files: core.files
+    code_hex: core.encoding.hex
+    inspect_crypto: core.crypto
+    jet_backend.[X64Jetline, X64ListingRow, X64_JETLINE_RUNTIME_DIRECTORY, x64_hex, x64_image_functions, x64_jetline_find, x64_listing]
+    jet_debug.[NativeImage, native_elf_codes, native_image_read, native_inlined_named, native_line_functions, native_listing_caller]
+    jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USAGE, JET_DRIVER_EXIT_USER_ERROR, jet_driver_run_receipt_is_digest]
+    jet_pkg_model.[AuthorityResolver, JET_VERSION, WorkspaceDeclarationCache]
+}
+
+JET_CLI_CODE_STAGE_FINAL: "final-linked-artifact"
+
+// The most code bytes one answer lists; the ranges past it are
+// `exhausted-budget` with the bytes they need.
+JET_CLI_CODE_BYTES_LIMIT: 1048576
+
+// The parsed request: at most one scope (a file or package `target`,
+// `artifact`, `build`, `run` with its `generation`, or `live`), the symbol
+// and the view.
+JetCLIInspectCodeAsk: struct {
+    target: String?,
+    symbol: String?,
+    view: String,
+    artifact: String?,
+    build: String?,
+    run: String?,
+    generation: Int?,
+    live: Int?,
+}
+
+JetCLIInspectCodeParse: enum {
+    Parsed(ask: JetCLIInspectCodeAsk),
+    Failed(what: String, fix: String),
+}
+
+// What ties a record to its source and its artifact. "" is a fact the
+// producer did not record (null in JSON).
+JetCLIInspectCodeIdentity: struct {
+    scope: String,
+    source: String{""},
+    source_sha256: String{""},
+    artifact_sha256: String{""},
+    artifact_path: String{""},
+    build: String{""},
+    run: String{""},
+    generation: Int{0},
+    target_triple: String{""},
+    profile: String{""},
+    compiler: String{""},
+}
+
+// One listed instruction: its address, its offset in its range, its bytes,
+// its text and its source line (0: no row of the line table holds it).
+JetCLIInspectCodeRow: struct {
+    address: Int,
+    offset: Int,
+    bytes: [U8],
+    text: String,
+    line: Int,
+}
+
+// A run of another function inlined into a range: its name, its code and
+// the line of the call it stands for.
+JetCLIInspectCodeInline: struct {
+    symbol: String,
+    address: Int,
+    size: Int,
+    call_line: Int,
+}
+
+// One symbol's code. `mapping` is `standalone`, `generic-instance` or
+// `inlined` (into `caller`); `shares` names the other functions whose code
+// starts at the same address (merged code). `status` is `available` with
+// every byte in `rows`, or `exhausted-budget` with none.
+JetCLIInspectCodeRange: struct {
+    symbol: String,
+    mapping: String,
+    status: String,
+    file: String,
+    decl: Int,
+    address: Int,
+    size: Int,
+    sha256: String{""},
+    caller: String{""},
+    shares: [String]{[String]{}},
+    inlined: [JetCLIInspectCodeInline]{[JetCLIInspectCodeInline]{}},
+    rows: [JetCLIInspectCodeRow]{[JetCLIInspectCodeRow]{}},
+}
+
+// One answer. A `stale` record names the `field` that drifted with its
+// recorded (`expected`) and current (`actual`) value; an `exhausted-budget`
+// one the bytes it `required` and its `limit`.
+JetCLIInspectCodeRecord: struct {
+    status: String,
+    stage: String,
+    view: String,
+    symbol: String?,
+    identity: JetCLIInspectCodeIdentity,
+    ranges: [JetCLIInspectCodeRange]{[JetCLIInspectCodeRange]{}},
+    reason: String{""},
+    recovery: String{""},
+    field: String{""},
+    expected: String{""},
+    actual: String{""},
+    required: Int{0},
+    limit: Int{0},
+}
+
+// A build receipt the record index holds, read and verified.
+JetCLIInspectCodeBuild: struct {
+    id: String,
+    receipt: JetCLIBuildReceipt,
+    sequence: U64,
+}
+
+// A stretch of code a request picked: its line table function (-1: none),
+// [low, high), its name, mapping and caller.
+JetCLIInspectCodePick: struct {
+    index: Int,
+    low: Int,
+    high: Int,
+    name: String,
+    mapping: String,
+    caller: String,
+}
+
+JetCLIInspectCodeDrift: struct {
+    field: String,
+    expected: String,
+    actual: String,
+}
+
+jet_cli_inspect_code_usage: fn() -> String {
+    "run `jet inspect code [FILE] [--symbol S] [--view asm|disasm|mir|backend-ir|bridge] [--artifact SHA256 | --build ID | --run ID [--generation N] | --live PID] [--json]`"
+}
+
+// The flags `jet inspect code` reads with their value.
+jet_cli_inspect_code_flag: fn(word: String) -> Bool {
+    if word == {
+        "--symbol" | "--view" | "--artifact" | "--build" | "--run" | "--generation" | "--live" -> true
+        else -> false
+    }
+}
+
+jet_cli_inspect_code_parse: fn(argv: [String]) -> JetCLIInspectCodeParse {
+    ^ask: JetCLIInspectCodeAsk{target: None, symbol: None, view: "disasm", artifact: None, build: None, run: None, generation: None, live: None}
+    ^seen: [String]{}
+    ^index: 2
+    loop index < argv.len() {
+        argument: argv[index]
+        if argument == "--" {
+            return JetCLIInspectCodeParse.Failed{what: "`jet inspect code` takes no `--` command tail", fix: jet_cli_inspect_code_usage()}
+        }
+        if jet_cli_inspect_code_flag(argument) {
+            if index + 1 >= argv.len() || argv[index + 1].starts_with("-") {
+                return JetCLIInspectCodeParse.Failed{what: "`{argument}` needs a value", fix: jet_cli_inspect_code_usage()}
+            }
+            if seen.contains(argument) {
+                return JetCLIInspectCodeParse.Failed{what: "`{argument}` is given twice", fix: jet_cli_inspect_code_usage()}
+            }
+            seen.push(argument.copy())  // copy: argv keeps its word.
+            value: argv[index + 1]
+            index += 2
+            if argument == {
+                "--symbol" -> {
+                    ask.symbol = Val(value.copy())  // copy: argv keeps its word.
+                }
+                "--view" -> {
+                    if value == {
+                        "asm" | "disasm" | "mir" | "backend-ir" | "bridge" -> {
+                            ask.view = value.copy()  // copy: argv keeps its word.
+                        }
+                        else -> return JetCLIInspectCodeParse.Failed{what: "`--view {value}` is not a code view", fix: "choose `--view asm`, `disasm`, `mir`, `backend-ir` or `bridge`"}
+                    }
+                }
+                "--artifact" -> {
+                    if !jet_driver_run_receipt_is_digest(value) {
+                        return JetCLIInspectCodeParse.Failed{what: "`--artifact {value}` is not an artifact hash", fix: "name the artifact by its lowercase hex SHA-256, as `jet inspect code` prints it"}
+                    }
+                    ask.artifact = Val(value.copy())  // copy: argv keeps its word.
+                }
+                "--build" -> {
+                    ask.build = Val(value.copy())  // copy: argv keeps its word.
+                }
+                "--run" -> {
+                    ask.run = Val(value.copy())  // copy: argv keeps its word.
+                }
+                "--generation" -> {
+                    generation: Int.parse(value) !! 0
+                    if generation < 1 {
+                        return JetCLIInspectCodeParse.Failed{what: "`--generation {value}` is not a generation number", fix: "name a generation from 1, as `jet inspect code --run ID` lists them"}
+                    }
+                    ask.generation = Val(generation)
+                }
+                else -> {
+                    pid: jet_cli_inspect_pid(value) ?? 0
+                    if pid < 1 {
+                        return JetCLIInspectCodeParse.Failed{what: "`--live {value}` is not a process id", fix: "name a running process by its positive id"}
+                    }
+                    ask.live = Val(pid)
+                }
+            }
+            skip
+        }
+        if argument.starts_with("-") {
+            index += if jet_cli_value_flag(argument) { 2 } else { 1 }
+            skip
+        }
+        if ask.target != None {
+            return JetCLIInspectCodeParse.Failed{what: "`jet inspect code` reads at most one file or package", fix: jet_cli_inspect_code_usage()}
+        }
+        ask.target = Val(argument.copy())  // copy: argv keeps its word.
+        index += 1
+    }
+    ^scopes: 0
+    if ask.target != None { scopes += 1 }
+    if ask.artifact != None { scopes += 1 }
+    if ask.build != None { scopes += 1 }
+    if ask.run != None { scopes += 1 }
+    if ask.live != None { scopes += 1 }
+    if scopes > 1 {
+        return JetCLIInspectCodeParse.Failed{what: "`jet inspect code` reads one scope", fix: "name a file or package, or one of `--artifact SHA256`, `--build ID`, `--run ID` or `--live PID`"}
+    }
+    if ask.generation != None && ask.run == None {
+        return JetCLIInspectCodeParse.Failed{what: "`--generation` names a generation of an observed run", fix: "name its run too: `jet inspect code --run ID --generation N`"}
+    }
+    JetCLIInspectCodeParse.Parsed{ask: ask}
+}
+
+// `jet inspect code`: parse, resolve the one scope, answer its records.
+jet_cli_inspect_code: fn(argv: [String], color: Bool, json: Bool) -> JetCLIPlan {
+    ask: if jet_cli_inspect_code_parse(argv) == {
+        .Failed(what, fix) -> return jet_cli_fail("E2104", what, jet_cli_why("E2104"), fix, color, JET_DRIVER_EXIT_USAGE)
+        .Parsed(parsed) -> parsed
+    }
+    if ask.live == .Val(pid) {
+        record: JetCLIInspectCodeRecord{
+            status: "unsupported",
+            stage: JET_CLI_CODE_STAGE_CAPTURED,
+            view: ask.view.copy(),  // copy: the request keeps its view.
+            symbol: ask.symbol.copy(),  // copy: the request keeps its symbol.
+            identity: JetCLIInspectCodeIdentity{scope: "live"},
+            reason: "a running process publishes no code generations, so process {pid} has none to read",
+            recovery: "start the program with `jet run --observe --capture-code FILE`, then read `jet inspect code --run ID --generation 1`",
+        }
+        return jet_cli_inspect_code_done([JetCLIInspectCodeRecord]{record}, "", json, color, false)
+    }
+    ^cache: WorkspaceDeclarationCache.new()
+    cwd: cli_files.cwd() !! "."
+    if ask.run == .Val(run) {
+        root: jet_cli_inspect_code_root(^cache, cwd)
+        if ask.generation == .Val(generation) {
+            return jet_cli_inspect_code_done([JetCLIInspectCodeRecord]{jet_cli_inspect_code_generation(root, run, generation, ask)}, "", json, color, false)
+        }
+        return jet_cli_inspect_code_done(jet_cli_inspect_code_generations(root, run, ask), "", json, color, true)
+    }
+    if ask.build == .Val(id) {
+        root: jet_cli_inspect_code_root(^cache, cwd)
+        loop held in jet_cli_inspect_code_builds(root) {
+            if held.id == id {
+                return jet_cli_inspect_code_done([JetCLIInspectCodeRecord]{jet_cli_inspect_code_from_build(root, held, ask, "build")}, "", json, color, false)
+            }
+        }
+        record: jet_cli_inspect_code_absent(ask, "build", "no build receipt `{id}` is indexed under {root}", "build first with `jet build FILE`, or inspect a file to read its newest build")
+        return jet_cli_inspect_code_done([JetCLIInspectCodeRecord]{record}, "", json, color, false)
+    }
+    if ask.artifact == .Val(sha) {
+        root: jet_cli_inspect_code_root(^cache, cwd)
+        return jet_cli_inspect_code_done([JetCLIInspectCodeRecord]{jet_cli_inspect_code_artifact(root, sha, ask)}, "", json, color, false)
+    }
+    scope: if ask.target == .Val(target) { JetCLIInspectScope.Target{target: target} } else { JetCLIInspectScope.Package }
+    ^file: ""
+    ^notice: ""
+    if jet_cli_inspect_entry(scope, "code", color) == {
+        .Refused(refusal) -> return refusal
+        .File(path, written) -> {
+            file = path
+            notice = written
+        }
+    }
+    entry_abs: cli_files.realpath(file) !! return jet_cli_report_done(notice, "E2105", "can't find the file `{file}`", jet_cli_why("E2105"), "check the spelling, or run jet from the folder that contains it", color, JET_DRIVER_EXIT_USER_ERROR)
+    root: jet_cli_inspect_code_root(^cache, jet_cli_parent(entry_abs) ?? "/")
+    entry_rel: jet_cli_build_rel_path(root, entry_abs)
+    kind: if ask.target == None || cli_files.is_dir(ask.target ?? "") { "package" } else { "file" }
+    ^mine: [JetCLIInspectCodeBuild]{}
+    loop held in jet_cli_inspect_code_builds(root) {
+        if held.receipt.entry == entry_rel { mine.push(held.copy()) }  // copy: the loaded list keeps its build.
+    }
+    if mine.len() == 0 {
+        ^record: jet_cli_inspect_code_absent(ask, kind, "No matching artifact; build this file first: no build of `{entry_rel}` is recorded under {root}", "run `jet build {file}`, then `jet inspect code {file}`")
+        record.identity.source = entry_rel
+        return jet_cli_inspect_code_done([JetCLIInspectCodeRecord]{record}, notice, json, color, false)
+    }
+    ^fresh: [JetCLIInspectCodeBuild]{}
+    ^stale: JetCLIInspectCodeRecord?{None}
+    loop held in mine {
+        if jet_cli_inspect_code_drift(root, held.receipt) == .Val(drift) {
+            if stale == None {
+                ^record: jet_cli_inspect_code_build_record(held, ask, kind)
+                record.status = "stale"
+                record.field = drift.field.copy()  // copy: the drift keeps its field.
+                record.expected = drift.expected.copy()  // copy: the drift keeps its value.
+                record.actual = drift.actual.copy()  // copy: the drift keeps its value.
+                record.reason = "the newest build of `{entry_rel}` no longer matches its {drift.field}"
+                record.recovery = "run `jet build {file}` again, or read that build as it was with `jet inspect code --build {held.id}`"
+                stale = Val(record)
+            }
+            skip
+        }
+        fresh.push(held.copy())  // copy: `mine` keeps its build.
+    }
+    if fresh.len() == 0 {
+        if stale == .Val(record) { return jet_cli_inspect_code_done([JetCLIInspectCodeRecord]{record}, notice, json, color, false) }
+    }
+    ^present: [JetCLIInspectCodeBuild]{}
+    ^hashes: [String]{}
+    loop held in fresh {
+        bytes: cli_files.read_bytes(jet_cli_inspect_code_output_path(root, held.receipt.output_path)) !! skip
+        sha: inspect_crypto.sha256(bytes).hex()
+        if sha != held.receipt.output_sha256 { skip }
+        if !hashes.contains(sha) { hashes.push(sha) }
+        present.push(held.copy())  // copy: `fresh` keeps its build.
+    }
+    if hashes.len() > 1 {
+        candidates: [loop held in present { "`--build {held.id}` ({held.receipt.output_path}, profile {held.receipt.profile}, sha256 {held.receipt.output_sha256})" }]
+        return jet_cli_report_done(notice, "E2104", "`{entry_rel}` has {hashes.len()} fresh builds with different artifacts", jet_cli_why("E2104"), "choose one: {candidates.join(", ")}", color, JET_DRIVER_EXIT_USAGE)
+    }
+    chosen: if present.len() > 0 { present[0].copy() } else { fresh[0].copy() }  // copy: the lists keep their builds.
+    jet_cli_inspect_code_done([JetCLIInspectCodeRecord]{jet_cli_inspect_code_from_build(root, chosen, ask, kind)}, notice, json, color, false)
+}
+
+// The project root records of `directory` live under, as a build's
+// receipt (BuildVerify.jet) and a capture (CodeCapture.jet) resolve it.
+jet_cli_inspect_code_root: fn(cache: ^WorkspaceDeclarationCache, directory: String) -> String {
+    start: AuthorityResolver.authority_walk_root(directory) !! directory.copy()
+    jet_cli_receipt_project_root(^cache, start)
+}
+
+// A build output's path from its receipt: root-relative unless absolute.
+jet_cli_inspect_code_output_path: fn(root: String, path: String) -> String {
+    if path.starts_with("/") { return path.copy() }
+    jet_cli_entry_join(root, path)
+}
+
+// The record index under `root`, read without creating anything; none
+// when it is absent or unreadable.
+jet_cli_inspect_code_index_rows: fn(root: String, kind: String) -> [JetCLIRecordIndexEntry] {
+    index: jet_cli_record_index_load(root, jet_cli_record_budget_bytes()) !! return [JetCLIRecordIndexEntry]{}
+    jet_cli_record_index_query_kind(index, kind, false)
+}
+
+// The verified build receipts indexed under `root`, newest first.
+jet_cli_inspect_code_builds: fn(root: String) -> [JetCLIInspectCodeBuild] {
+    ^builds: [JetCLIInspectCodeBuild]{}
+    loop row in jet_cli_inspect_code_index_rows(root, "receipt") {
+        if row.identity.engine != "jet-build-v1" { skip }
+        bytes: jet_cli_build_receipt_read_rooted(root, row.path) !! skip
+        if inspect_crypto.sha256(bytes).hex() != row.artifact_id { skip }
+        receipt: jet_cli_build_receipt_parse(bytes) !! skip
+        builds.push(JetCLIInspectCodeBuild{id: row.artifact_id.copy(), receipt: receipt, sequence: row.recorded_sequence})  // copy: the index keeps its row.
+    }
+    builds.sort_by(fn(left: JetCLIInspectCodeBuild, right: JetCLIInspectCodeBuild) { right.sequence <=> left.sequence })
+    builds
+}
+
+// The first way `receipt` no longer describes what would build now: the
+// compiler, the target, or a source input.
+jet_cli_inspect_code_drift: fn(root: String, receipt: JetCLIBuildReceipt) -> JetCLIInspectCodeDrift? {
+    if receipt.tool_version != JET_VERSION {
+        return Val(JetCLIInspectCodeDrift{field: "compiler", expected: receipt.tool_version.copy(), actual: JET_VERSION})  // copy: the receipt keeps its version.
+    }
+    triple: jet_cli_prove_triple()
+    if receipt.target_triple != triple {
+        return Val(JetCLIInspectCodeDrift{field: "target_triple", expected: receipt.target_triple.copy(), actual: triple})  // copy: the receipt keeps its triple.
+    }
+    loop input in receipt.inputs {
+        bytes: cli_files.read_bytes(jet_cli_inspect_code_output_path(root, input.path)) !! {
+            return Val(JetCLIInspectCodeDrift{field: "input:{input.path}", expected: input.digest.copy(), actual: "missing"})  // copy: the receipt keeps its digest.
+        }
+        digest: inspect_crypto.sha256(bytes).hex()
+        if digest != input.digest {
+            return Val(JetCLIInspectCodeDrift{field: "input:{input.path}", expected: input.digest.copy(), actual: digest})  // copy: the receipt keeps its digest.
+        }
+    }
+    None
+}
+
+// The record of build `held` before its code is read.
+jet_cli_inspect_code_build_record: fn(held: JetCLIInspectCodeBuild, ask: JetCLIInspectCodeAsk, scope: String) -> JetCLIInspectCodeRecord {
+    receipt: held.receipt
+    JetCLIInspectCodeRecord{
+        status: "available",
+        stage: JET_CLI_CODE_STAGE_FINAL,
+        view: ask.view.copy(),  // copy: the request keeps its view.
+        symbol: ask.symbol.copy(),  // copy: the request keeps its symbol.
+        identity: JetCLIInspectCodeIdentity{
+            scope: scope.copy(),  // copy: the caller keeps its scope.
+            source: receipt.entry.copy(),  // copy: the receipt keeps its entry.
+            source_sha256: receipt.target_inputs_sha256.copy(),  // copy: the receipt keeps its identity.
+            artifact_sha256: receipt.output_sha256.copy(),  // copy: the receipt keeps its hash.
+            artifact_path: receipt.output_path.copy(),  // copy: the receipt keeps its path.
+            build: held.id.copy(),  // copy: the build keeps its id.
+            target_triple: receipt.target_triple.copy(),  // copy: the receipt keeps its triple.
+            profile: receipt.profile.copy(),  // copy: the receipt keeps its profile.
+            compiler: receipt.tool_version.copy(),  // copy: the receipt keeps its version.
+        },
+    }
+}
+
+// Build `held`'s artifact, read and listed: `expired` when its output no
+// longer holds the bytes the receipt recorded.
+jet_cli_inspect_code_from_build: fn(root: String, held: JetCLIInspectCodeBuild, ask: JetCLIInspectCodeAsk, scope: String) -> JetCLIInspectCodeRecord {
+    ^record: jet_cli_inspect_code_build_record(held, ask, scope)
+    path: jet_cli_inspect_code_output_path(root, held.receipt.output_path)
+    bytes: cli_files.read_bytes(path) !! {
+        record.status = "expired"
+        record.reason = "the build output `{held.receipt.output_path}` that build {held.id} recorded is gone"
+        record.recovery = "run `jet build {held.receipt.entry}` again"
+        return record
+    }
+    if inspect_crypto.sha256(bytes).hex() != held.receipt.output_sha256 {
+        record.status = "expired"
+        record.reason = "a later build replaced the output `{held.receipt.output_path}` that build {held.id} recorded"
+        record.recovery = "inspect the file to read its newest build, or run `jet build {held.receipt.entry}` again"
+        return record
+    }
+    jet_cli_inspect_code_fill(^record, bytes, jet_cli_entry_join(root, held.receipt.entry))
+    record
+}
+
+// The artifact whose image hashes to `sha`: a build's output or a captured
+// generation; a captured one the budget evicted reads as `expired`.
+jet_cli_inspect_code_artifact: fn(root: String, sha: String, ask: JetCLIInspectCodeAsk) -> JetCLIInspectCodeRecord {
+    ^first: JetCLIInspectCodeRecord?{None}
+    loop held in jet_cli_inspect_code_builds(root) {
+        if held.receipt.output_sha256 != sha { skip }
+        record: jet_cli_inspect_code_from_build(root, held, ask, "artifact")
+        if record.status != "expired" { return record }
+        if first == None { first = Val(record) }
+    }
+    loop row in jet_cli_inspect_code_index_rows(root, "code") {
+        if row.artifact_id.ends_with(".{sha}") {
+            return jet_cli_inspect_code_from_capture(root, row, ask, "artifact")
+        }
+    }
+    if first == .Val(record) { return record }
+    loop generation in jet_cli_code_ledger_read(root) {
+        if generation.sha256 == sha && generation.status == "captured" {
+            return jet_cli_inspect_code_tombstone(generation, ask, "artifact")
+        }
+    }
+    jet_cli_inspect_code_absent(ask, "artifact", "no build or captured generation under {root} retains an artifact with sha256 {sha}", "build with `jet build FILE`, or capture with `jet run --observe --capture-code FILE`")
+}
+
+// A missing record of `scope`.
+jet_cli_inspect_code_absent: fn(ask: JetCLIInspectCodeAsk, scope: String, reason: String, recovery: String) -> JetCLIInspectCodeRecord {
+    JetCLIInspectCodeRecord{
+        status: "missing",
+        stage: JET_CLI_CODE_STAGE_FINAL,
+        view: ask.view.copy(),  // copy: the request keeps its view.
+        symbol: ask.symbol.copy(),  // copy: the request keeps its symbol.
+        identity: JetCLIInspectCodeIdentity{scope: scope.copy()},  // copy: the caller keeps its scope.
+        reason: reason.copy(),  // copy: the caller keeps its text.
+        recovery: recovery.copy(),  // copy: the caller keeps its text.
+    }
+}
+
+// The identity a captured generation's ledger line records.
+jet_cli_inspect_code_generation_identity: fn(generation: JetCLICodeGeneration, scope: String) -> JetCLIInspectCodeIdentity {
+    JetCLIInspectCodeIdentity{
+        scope: scope.copy(),  // copy: the caller keeps its scope.
+        source: generation.entry.copy(),  // copy: the ledger keeps its line.
+        source_sha256: generation.source_sha256.copy(),  // copy: the ledger keeps its line.
+        artifact_sha256: generation.sha256.copy(),  // copy: the ledger keeps its line.
+        artifact_path: generation.path.copy(),  // copy: the ledger keeps its line.
+        run: generation.run.copy(),  // copy: the ledger keeps its line.
+        generation: generation.generation,
+        target_triple: generation.triple.copy(),  // copy: the ledger keeps its line.
+        profile: generation.profile.copy(),  // copy: the ledger keeps its line.
+        compiler: generation.tool_version.copy(),  // copy: the ledger keeps its line.
+    }
+}
+
+// A generation the ledger records but the index no longer holds: why it
+// is not there.
+jet_cli_inspect_code_tombstone: fn(generation: JetCLICodeGeneration, ask: JetCLIInspectCodeAsk, scope: String) -> JetCLIInspectCodeRecord {
+    ^record: JetCLIInspectCodeRecord{
+        status: "expired",
+        stage: JET_CLI_CODE_STAGE_CAPTURED,
+        view: ask.view.copy(),  // copy: the request keeps its view.
+        symbol: ask.symbol.copy(),  // copy: the request keeps its symbol.
+        identity: jet_cli_inspect_code_generation_identity(generation, scope),
+        reason: "the record budget evicted generation {generation.generation} of run {generation.run}; its tombstone keeps only its identity",
+        recovery: "run it again with `jet run --observe --capture-code FILE`, or raise JET_RECORD_BUDGET_BYTES to keep more captures",
+    }
+    if generation.status == {
+        "exhausted-budget" -> {
+            record.status = "exhausted-budget"
+            record.reason = "the image needed {generation.size} bytes and the record budget allowed {generation.limit}, so nothing was kept"
+            record.recovery = "raise JET_RECORD_BUDGET_BYTES and run it again with `jet run --observe --capture-code FILE`"
+            record.required = generation.size
+            record.limit = generation.limit
+        }
+        "unavailable" -> {
+            record.status = "unavailable"
+            record.reason = "the capture kept nothing: {generation.reason}"
+            record.recovery = "run it again with `jet run --observe --capture-code FILE`"
+        }
+        else -> {}
+    }
+    record
+}
+
+// The ledger line of generation `generation` of `run`, the newest when
+// several name it.
+jet_cli_inspect_code_ledger_line: fn(root: String, run: String, generation: Int) -> JetCLICodeGeneration? {
+    ^found: JetCLICodeGeneration?{None}
+    loop line in jet_cli_code_ledger_read(root) {
+        if line.run == run && line.generation == generation { found = Val(line.copy()) }  // copy: the ledger list keeps its line.
+    }
+    found
+}
+
+// Captured generation `row` of the index, read and listed.
+jet_cli_inspect_code_from_capture: fn(root: String, row: JetCLIRecordIndexEntry, ask: JetCLIInspectCodeAsk, scope: String) -> JetCLIInspectCodeRecord {
+    parts: row.artifact_id.split(".").to_list()
+    run: if parts.len() == 3 { parts[0].copy() } else { "" }  // copy: the id keeps its part.
+    generation: if parts.len() == 3 { Int.parse(parts[1].removeprefix("g")) !! 0 } else { 0 }
+    sha: if parts.len() == 3 { parts[2].copy() } else { "" }  // copy: the id keeps its part.
+    ^identity: JetCLIInspectCodeIdentity{scope: scope.copy(), run: run.copy(), generation: generation, artifact_sha256: sha.copy(), artifact_path: row.path.copy(), source_sha256: row.identity.target_inputs_sha256.copy(), compiler: row.identity.tool_version.copy()}  // copy: the caller, the id and the row keep theirs.
+    if jet_cli_inspect_code_ledger_line(root, run, generation) == .Val(line) {
+        identity = jet_cli_inspect_code_generation_identity(line, scope)
+    }
+    ^record: JetCLIInspectCodeRecord{
+        status: "available",
+        stage: JET_CLI_CODE_STAGE_CAPTURED,
+        view: ask.view.copy(),  // copy: the request keeps its view.
+        symbol: ask.symbol.copy(),  // copy: the request keeps its symbol.
+        identity: identity,
+    }
+    bytes: jet_cli_build_receipt_read_rooted(root, row.path) !! {
+        record.status = "expired"
+        record.reason = "the captured image `{row.path}` is gone from this project"
+        record.recovery = "run it again with `jet run --observe --capture-code FILE`"
+        return record
+    }
+    if inspect_crypto.sha256(bytes).hex() != sha {
+        record.status = "expired"
+        record.reason = "the captured image `{row.path}` no longer holds the bytes its id names"
+        record.recovery = "run it again with `jet run --observe --capture-code FILE`"
+        return record
+    }
+    source: if record.identity.source == "" { "" } else { jet_cli_entry_join(root, record.identity.source) }
+    jet_cli_inspect_code_fill(^record, bytes, source)
+    record
+}
+
+// Generation `generation` of observed run `run`.
+jet_cli_inspect_code_generation: fn(root: String, run: String, generation: Int, ask: JetCLIInspectCodeAsk) -> JetCLIInspectCodeRecord {
+    prefix: "{run}.g{generation}."
+    loop row in jet_cli_inspect_code_index_rows(root, "code") {
+        if row.artifact_id.starts_with(prefix) { return jet_cli_inspect_code_from_capture(root, row, ask, "run") }
+    }
+    if jet_cli_inspect_code_ledger_line(root, run, generation) == .Val(line) {
+        return jet_cli_inspect_code_tombstone(line, ask, "run")
+    }
+    ^record: jet_cli_inspect_code_absent(ask, "run", "no generation {generation} of run {run} is captured or remembered under {root}", "capture a run with `jet run --observe --capture-code FILE`; `jet inspect code --run ID` lists a run's generations")
+    record.stage = JET_CLI_CODE_STAGE_CAPTURED
+    record.identity.run = run.copy()  // copy: the request keeps its run.
+    record.identity.generation = generation
+    record
+}
+
+// The generation index of observed run `run`: one record per generation,
+// without its code.
+jet_cli_inspect_code_generations: fn(root: String, run: String, ask: JetCLIInspectCodeAsk) -> [JetCLIInspectCodeRecord] {
+    ^records: [JetCLIInspectCodeRecord]{}
+    ^listed: [Int]{}
+    indexed: jet_cli_inspect_code_index_rows(root, "code")
+    loop line in jet_cli_code_ledger_read(root) {
+        if line.run != run || listed.contains(line.generation) { skip }
+        listed.push(line.generation)
+        ^kept: false
+        loop row in indexed {
+            if row.artifact_id.starts_with("{run}.g{line.generation}.") { kept = true }
+        }
+        if kept {
+            records.push(
+                JetCLIInspectCodeRecord{
+                    status: "available",
+                    stage: JET_CLI_CODE_STAGE_CAPTURED,
+                    view: ask.view.copy(),  // copy: the request keeps its view.
+                    symbol: None,
+                    identity: jet_cli_inspect_code_generation_identity(line, "run"),
+                    recovery: "read it with `jet inspect code --run {run} --generation {line.generation}`",
+                },
+            )
+            skip
+        }
+        records.push(jet_cli_inspect_code_tombstone(line, ask, "run"))
+    }
+    loop row in indexed {
+        if !row.artifact_id.starts_with("{run}.g") { skip }
+        parts: row.artifact_id.split(".").to_list()
+        if parts.len() != 3 { skip }
+        generation: Int.parse(parts[1].removeprefix("g")) !! skip
+        if listed.contains(generation) { skip }
+        listed.push(generation)
+        records.push(
+            JetCLIInspectCodeRecord{
+                status: "available",
+                stage: JET_CLI_CODE_STAGE_CAPTURED,
+                view: ask.view.copy(),  // copy: the request keeps its view.
+                symbol: None,
+                identity: JetCLIInspectCodeIdentity{scope: "run", run: run.copy(), generation: generation, artifact_sha256: parts[2].copy(), artifact_path: row.path.copy(), source_sha256: row.identity.target_inputs_sha256.copy(), compiler: row.identity.tool_version.copy()},  // copy: the request and the row keep theirs.
+                recovery: "read it with `jet inspect code --run {run} --generation {generation}`",
+            },
+        )
+    }
+    if records.len() == 0 {
+        ^record: jet_cli_inspect_code_absent(ask, "run", "run {run} captured no code under {root}", "capture a run with `jet run --observe --capture-code FILE`")
+        record.stage = JET_CLI_CODE_STAGE_CAPTURED
+        record.identity.run = run.copy()  // copy: the request keeps its run.
+        records.push(record)
+    }
+    records
+}
+
+// `record` answered from the image `bytes`, whose entry source is
+// `source` ("" when unknown): the view the image retains, else why not.
+jet_cli_inspect_code_fill: fn(record: ^JetCLIInspectCodeRecord, bytes: [U8], source: String) {
+    if record.view == {
+        "asm" -> {
+            record.status = "missing"
+            record.stage = "pre-link"
+            record.reason = "a build or capture retains only the final linked image, never its pre-link assembly"
+            record.recovery = "print the current source's pre-link assembly with `jet emit --asm FILE`"
+            return
+        }
+        "backend-ir" -> {
+            record.status = "missing"
+            record.stage = "intermediate"
+            record.reason = "a build or capture retains only the final linked image, never the backend IR it was lowered from"
+            record.recovery = "print the current source's backend IR with `jet emit --ir FILE`"
+            return
+        }
+        "mir" | "bridge" -> {
+            record.status = "unsupported"
+            record.stage = "intermediate"
+            record.reason = "no producer records {record.view} code for a retained artifact"
+            record.recovery = "read the machine code with `--view disasm`"
+            return
+        }
+        else -> {}
+    }
+    jet_cli_inspect_code_listing(^record, bytes, source)
+}
+
+// Answer `record` from the image `bytes`: the code of its symbol, or of
+// the functions of `source` (every program function when "") without one.
+// Names come from the image's own line table and DWARF, then its `.symtab`,
+// as `jet debug`'s `disassemble` reads them (JetDebug NativeListing.jet).
+// A symbol that names functions of different declarations is `ambiguous`
+// with them as its reason.
+jet_cli_inspect_code_listing: fn(record: ^JetCLIInspectCodeRecord, bytes: [U8], source: String) {
+    facts: native_image_read(bytes) ?? {
+        record.status = "unavailable"
+        record.reason = "the artifact keeps no `.debug_jetline` line table, so none of its code maps to source"
+        record.recovery = "inspect a build whose image keeps its line table"
+        return
+    }
+    image_functions: x64_image_functions(bytes).functions
+    ^picks: [JetCLIInspectCodePick]{}
+    if record.symbol == .Val(spec) {
+        ^owners: [String]{}
+        loop (index, function) in facts.lines.functions {
+            ^mapping: ""
+            if function.name == spec { mapping = "standalone" }
+            if function.name.starts_with("{spec}[") { mapping = "generic-instance" }
+            if mapping == "" { skip }
+            if mapping == "standalone" {
+                owner: "{function.file}:{function.decl}"
+                if !owners.contains(owner) { owners.push(owner) }
+            }
+            picks.push(JetCLIInspectCodePick{index: index, low: function.low, high: function.high, name: function.name.copy(), mapping: mapping, caller: ""})  // copy: the table keeps its name.
+        }
+        if owners.len() > 1 {
+            record.status = "ambiguous"
+            record.reason = "`{spec}` names {owners.len()} functions: {owners.join(", ")}"
+            return
+        }
+        loop place in native_inlined_named(facts, spec) {
+            run: facts.functions[place.function].inlined[place.run]
+            caller: native_listing_caller(facts, facts.functions[place.function], place.run)
+            picks.push(JetCLIInspectCodePick{index: x64_jetline_find(facts.lines, run.low), low: run.low, high: run.high, name: spec.copy(), mapping: "inlined", caller: caller})  // copy: the request keeps its symbol.
+        }
+        if picks.len() == 0 {
+            record.status = "unavailable"
+            record.recovery = "name a function `jet inspect code` lists for this file"
+            record.reason = "absent: the artifact holds no code for `{spec}`; no function of its line table, inlined run or symbol has that name, so it was optimized away or is not a function of this program"
+            loop function in image_functions {
+                if function.name == spec && function.size > 0 {
+                    record.reason = "`{spec}` is a `.symtab` symbol at {x64_hex(function.start)} that no line table function or inlined run maps to source"
+                }
+            }
+            return
+        }
+    } else {
+        indices: if source == "" { jet_cli_inspect_code_program(facts.lines) } else { native_line_functions(facts, source) }
+        loop index in indices {
+            function: facts.lines.functions[index]
+            picks.push(JetCLIInspectCodePick{index: index, low: function.low, high: function.high, name: function.name.copy(), mapping: "standalone", caller: ""})  // copy: the table keeps its name.
+        }
+        if picks.len() == 0 {
+            record.status = "unavailable"
+            record.reason = "the artifact's line table maps no function to `{source}`"
+            record.recovery = "name a function with `--symbol NAME`"
+            return
+        }
+    }
+    codes: native_elf_codes(bytes, ".text")
+    symbols: jet_cli_perf_code_symbols(facts.lines, image_functions)
+    record.status = "available"
+    ^required: 0
+    ^left: JET_CLI_CODE_BYTES_LIMIT
+    loop pick in picks {
+        size: pick.high - pick.low
+        ^range: JetCLIInspectCodeRange{symbol: pick.name.copy(), mapping: pick.mapping.copy(), status: "available", file: "", decl: 0, address: pick.low, size: size, caller: pick.caller.copy()}  // copy: the pick stays in the list.
+        if pick.index >= 0 && pick.mapping != "inlined" {
+            range.file = "{facts.lines.functions[pick.index].file}"
+            range.decl = facts.lines.functions[pick.index].decl
+        }
+        range.shares = jet_cli_inspect_code_shares(facts.lines, pick)
+        range.inlined = jet_cli_inspect_code_inlines(facts, pick)
+        required += size
+        if size > left {
+            range.status = "exhausted-budget"
+            record.status = "exhausted-budget"
+            record.reason = "the ranges need {required} bytes and one answer lists at most {JET_CLI_CODE_BYTES_LIMIT}"
+            record.recovery = "narrow the request with `--symbol NAME`"
+            record.required = required
+            record.limit = JET_CLI_CODE_BYTES_LIMIT
+            record.ranges.push(range)
+            skip
+        }
+        if jet_cli_perf_code_bytes(codes, pick.low, size) == .Val(code) {
+            left -= size
+            range.sha256 = inspect_crypto.sha256(code).hex()
+            loop row in x64_listing(code, pick.low, facts.lines, pick.index, symbols, [Int:String]{}) {
+                range.rows.push(JetCLIInspectCodeRow{address: row.address, offset: row.offset, bytes: row.bytes.copy(), text: jet_cli_inspect_code_row_text(row), line: row.line})  // copy: the listing keeps its row.
+            }
+            record.ranges.push(range)
+            skip
+        }
+        record.status = "unavailable"
+        record.reason = "no `.text` section of the artifact holds the code of `{pick.name}`"
+        record.recovery = "inspect a build whose image is whole"
+        record.ranges = [JetCLIInspectCodeRange]{}
+        return
+    }
+}
+
+// The program's own functions of the line table, the runtime's left out.
+jet_cli_inspect_code_program: fn(lines: X64Jetline) -> [Int] {
+    ^found: [Int]{}
+    loop (index, function) in lines.functions {
+        if function.dir != X64_JETLINE_RUNTIME_DIRECTORY { found.push(index) }
+    }
+    found
+}
+
+// The other line table functions whose code starts where `pick`'s does:
+// one body the backend merged for both.
+jet_cli_inspect_code_shares: fn(lines: X64Jetline, pick: JetCLIInspectCodePick) -> [String] {
+    ^names: [String]{}
+    if pick.mapping == "inlined" { return names }
+    loop function in lines.functions {
+        if function.low == pick.low && function.name != pick.name && !names.contains(function.name) {
+            names.push(function.name.copy())  // copy: the table keeps its name.
+        }
+    }
+    names
+}
+
+// The runs inlined into the subprogram whose code is `pick`'s.
+jet_cli_inspect_code_inlines: fn(facts: NativeImage, pick: JetCLIInspectCodePick) -> [JetCLIInspectCodeInline] {
+    ^runs: [JetCLIInspectCodeInline]{}
+    if pick.mapping == "inlined" { return runs }
+    loop function in facts.functions {
+        if function.low != pick.low { skip }
+        loop run in function.inlined {
+            name: if facts.abstracts.get(run.origin) == .Val(abstract) { abstract.name.copy() } else { "" }  // copy: the image keeps its name.
+            if name == "" { skip }
+            runs.push(JetCLIInspectCodeInline{symbol: name, address: run.low, size: run.high - run.low, call_line: run.call_line})
+        }
+    }
+    runs
+}
+
+jet_cli_inspect_code_row_text: fn(row: X64ListingRow) -> String {
+    operands: if row.operands == "" { "" } else { " {row.operands}" }
+    target: if row.target == "" { "" } else { " <{row.target}>" }
+    "{row.mnemonic}{operands}{target}"
+}
+
+// `bytes` as spaced lowercase hex pairs.
+jet_cli_inspect_code_hex: fn(bytes: [U8]) -> String {
+    hex: code_hex.encode(bytes)
+    [loop at in 0..<bytes.len() { hex.slice(at * 2..<at * 2 + 2) }].join(" ")
+}
+
+// The calling convention a recorded triple names; "" when it names none
+// this backend emits.
+jet_cli_inspect_code_abi: fn(triple: String) -> String {
+    if triple.starts_with("x86_64-") && triple.ends_with("-linux-gnu") { return "sysv64" }
+    ""
+}
+
+jet_cli_inspect_code_backend: fn(triple: String) -> String {
+    if triple.starts_with("x86_64-") { return "jet-x64" }
+    ""
+}
+
+// The plan of `records`. `index` is a generation index, whose records
+// carry no code: it succeeds when the run has any generation. A symbol
+// that names distinct functions is an ambiguous request: its candidates,
+// exit 2.
+jet_cli_inspect_code_done: fn(records: [JetCLIInspectCodeRecord], notice: String, json: Bool, color: Bool, index: Bool) -> JetCLIPlan {
+    ^ok: true
+    loop record in records {
+        if record.status == "ambiguous" {
+            return jet_cli_report_done(notice, "E2104", record.reason, jet_cli_why("E2104"), "inspect without `--symbol` to list the functions of the file that declares the one you want", color, JET_DRIVER_EXIT_USAGE)
+        }
+        if record.status != "available" { ok = false }
+    }
+    if index { ok = records.len() > 0 && records[0].status != "missing" }
+    exit_code: if ok { JET_DRIVER_EXIT_OK } else { JET_DRIVER_EXIT_USER_ERROR }
+    if json {
+        values: [loop record in records { jet_cli_inspect_code_record_json(record) }]
+        fields: [JetCLIStatusField]{
+            jet_cli_status_field("schema_version", jet_cli_status_int(1)),
+            jet_cli_status_field("records", jet_cli_status_array(values)),
+        }
+        return jet_cli_done("{jet_cli_status_render("inspect.code", ok, fields)}\n", notice, exit_code)
+    }
+    ^out: ""
+    loop record in records { out = "{out}{jet_cli_inspect_code_record_text(record)}" }
+    jet_cli_done(out, notice, exit_code)
+}
+
+jet_cli_inspect_code_optional: fn(value: String) -> JetCLIStatusValue {
+    if value == "" { return JetCLIStatusValue.Null }
+    jet_cli_status_text(value)
+}
+
+jet_cli_inspect_code_record_json: fn(record: JetCLIInspectCodeRecord) -> JetCLIStatusValue {
+    identity: record.identity
+    generation: if identity.generation > 0 { jet_cli_status_int(identity.generation) } else { JetCLIStatusValue.Null }
+    ^fields: [JetCLIStatusField]{
+        jet_cli_status_field("status", jet_cli_status_text(record.status)),
+        jet_cli_status_field("stage", jet_cli_status_text(record.stage)),
+        jet_cli_status_field("view", jet_cli_status_text(record.view)),
+        jet_cli_status_field("symbol", jet_cli_status_optional_text(record.symbol)),
+        jet_cli_status_field(
+            "identity",
+            jet_cli_status_object(
+                [JetCLIStatusField]{
+                    jet_cli_status_field("scope", jet_cli_status_text(identity.scope)),
+                    jet_cli_status_field("source", jet_cli_inspect_code_optional(identity.source)),
+                    jet_cli_status_field("source_sha256", jet_cli_inspect_code_optional(identity.source_sha256)),
+                    jet_cli_status_field("artifact_sha256", jet_cli_inspect_code_optional(identity.artifact_sha256)),
+                    jet_cli_status_field("artifact_path", jet_cli_inspect_code_optional(identity.artifact_path)),
+                    jet_cli_status_field("build", jet_cli_inspect_code_optional(identity.build)),
+                    jet_cli_status_field("run", jet_cli_inspect_code_optional(identity.run)),
+                    jet_cli_status_field("generation", generation),
+                    jet_cli_status_field("target_triple", jet_cli_inspect_code_optional(identity.target_triple)),
+                    jet_cli_status_field("cpu_features", JetCLIStatusValue.Null),
+                    jet_cli_status_field("abi", jet_cli_inspect_code_optional(jet_cli_inspect_code_abi(identity.target_triple))),
+                    jet_cli_status_field("profile", jet_cli_inspect_code_optional(identity.profile)),
+                    jet_cli_status_field("compiler", jet_cli_inspect_code_optional(identity.compiler)),
+                    jet_cli_status_field("backend", jet_cli_inspect_code_optional(jet_cli_inspect_code_backend(identity.target_triple))),
+                },
+            ),
+        ),
+        jet_cli_status_field("ranges", jet_cli_status_array([loop range in record.ranges { jet_cli_inspect_code_range_json(range) }])),
+        jet_cli_status_field("reason", jet_cli_inspect_code_optional(record.reason)),
+        jet_cli_status_field("recovery", jet_cli_inspect_code_optional(record.recovery)),
+    }
+    if record.field != "" {
+        fields.push(jet_cli_status_field("expected", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field(record.field, jet_cli_status_text(record.expected))})))
+        fields.push(jet_cli_status_field("actual", jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field(record.field, jet_cli_status_text(record.actual))})))
+    }
+    if record.status == "exhausted-budget" {
+        fields.push(jet_cli_status_field("required", jet_cli_status_int(record.required)))
+        fields.push(jet_cli_status_field("limit", jet_cli_status_int(record.limit)))
+    }
+    jet_cli_status_object(fields)
+}
+
+jet_cli_inspect_code_range_json: fn(range: JetCLIInspectCodeRange) -> JetCLIStatusValue {
+    rows: [
+        loop row in range.rows {
+            jet_cli_status_object(
+                [JetCLIStatusField]{
+                    jet_cli_status_field("address", jet_cli_status_int(row.address)),
+                    jet_cli_status_field("offset", jet_cli_status_int(row.offset)),
+                    jet_cli_status_field("bytes", jet_cli_status_text(code_hex.encode(row.bytes))),
+                    jet_cli_status_field("text", jet_cli_status_text(row.text)),
+                    jet_cli_status_field("line", if row.line > 0 { jet_cli_status_int(row.line) } else { JetCLIStatusValue.Null }),
+                },
+            )
+        }
+    ]
+    inlined: [
+        loop run in range.inlined {
+            jet_cli_status_object(
+                [JetCLIStatusField]{
+                    jet_cli_status_field("symbol", jet_cli_status_text(run.symbol)),
+                    jet_cli_status_field("address", jet_cli_status_int(run.address)),
+                    jet_cli_status_field("size", jet_cli_status_int(run.size)),
+                    jet_cli_status_field("call_line", jet_cli_status_int(run.call_line)),
+                },
+            )
+        }
+    ]
+    jet_cli_status_object(
+        [JetCLIStatusField]{
+            jet_cli_status_field("symbol", jet_cli_status_text(range.symbol)),
+            jet_cli_status_field("mapping", jet_cli_status_text(range.mapping)),
+            jet_cli_status_field("status", jet_cli_status_text(range.status)),
+            jet_cli_status_field("file", jet_cli_inspect_code_optional(range.file)),
+            jet_cli_status_field("decl", if range.decl > 0 { jet_cli_status_int(range.decl) } else { JetCLIStatusValue.Null }),
+            jet_cli_status_field("inlined_into", jet_cli_inspect_code_optional(range.caller)),
+            jet_cli_status_field("shares_code_with", jet_cli_status_texts(range.shares)),
+            jet_cli_status_field("address", jet_cli_status_int(range.address)),
+            jet_cli_status_field("size", jet_cli_status_int(range.size)),
+            jet_cli_status_field("sha256", jet_cli_inspect_code_optional(range.sha256)),
+            jet_cli_status_field("inlined", jet_cli_status_array(inlined)),
+            jet_cli_status_field("rows", jet_cli_status_array(rows)),
+        },
+    )
+}
+
+jet_cli_inspect_code_unrecorded: fn(value: String) -> String {
+    if value == "" { return "unrecorded" }
+    value.copy()
+}
+
+jet_cli_inspect_code_record_text: fn(record: JetCLIInspectCodeRecord) -> String {
+    identity: record.identity
+    subject: if record.symbol == .Val(name) { "`{name}`" } else { if identity.source == "" { "{identity.scope}" } else { "{identity.source}" } }
+    ^out: "code {subject}: {record.status}, stage {record.stage}, view {record.view}\n"
+    if identity.source != "" { out = "{out}  source {identity.source}, inputs sha256 {jet_cli_inspect_code_unrecorded(identity.source_sha256)}\n" }
+    if identity.artifact_sha256 != "" { out = "{out}  artifact sha256 {identity.artifact_sha256} at {jet_cli_inspect_code_unrecorded(identity.artifact_path)}\n" }
+    if identity.build != "" { out = "{out}  build {identity.build}\n" }
+    if identity.run != "" {
+        generation: if identity.generation > 0 { " generation {identity.generation}" } else { "" }
+        out = "{out}  run {identity.run}{generation}\n"
+    }
+    if identity.target_triple != "" || identity.compiler != "" {
+        out = "{out}  target {jet_cli_inspect_code_unrecorded(identity.target_triple)}, abi {jet_cli_inspect_code_unrecorded(jet_cli_inspect_code_abi(identity.target_triple))}, cpu features unrecorded, backend {jet_cli_inspect_code_unrecorded(jet_cli_inspect_code_backend(identity.target_triple))}, profile {jet_cli_inspect_code_unrecorded(identity.profile)}, compiler {jet_cli_inspect_code_unrecorded(identity.compiler)}\n"
+    }
+    if record.reason != "" { out = "{out}  reason: {record.reason}\n" }
+    if record.field != "" { out = "{out}  {record.field}: expected {record.expected}, actual {record.actual}\n" }
+    if record.status == "exhausted-budget" { out = "{out}  needs {record.required} bytes, limit {record.limit}\n" }
+    if record.recovery != "" { out = "{out}  recovery: {record.recovery}\n" }
+    loop range in record.ranges { out = "{out}{jet_cli_inspect_code_range_text(range)}" }
+    out
+}
+
+jet_cli_inspect_code_range_text: fn(range: JetCLIInspectCodeRange) -> String {
+    place: if range.file == "" { "" } else { " {range.file}:{range.decl}" }
+    sha: if range.sha256 == "" { "" } else { " sha256 {range.sha256}" }
+    ^out: "\n{range.symbol} [{range.mapping}]{place} {x64_hex(range.address)} +{range.size} bytes{sha}: {range.status}\n"
+    if range.caller != "" { out = "{out}  inlined into {range.caller}\n" }
+    if range.shares.len() > 0 { out = "{out}  shares code with {range.shares.join(", ")}\n" }
+    loop run in range.inlined {
+        out = "{out}  inlines {run.symbol} at {x64_hex(run.address)} +{run.size} bytes from line {run.call_line}\n"
+    }
+    ^line: 0
+    loop row in range.rows {
+        if row.line > 0 && row.line != line {
+            line = row.line
+            out = "{out}  line {line}\n"
+        }
+        out = "{out}    {x64_hex(row.address)} +{x64_hex(row.offset)}  {jet_cli_inspect_code_hex(row.bytes)}  {row.text}\n"
+    }
+    out
+}

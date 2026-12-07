@@ -164,6 +164,7 @@ arg_text: fn(name: String) -> String {
         "EntryAccumulator" -> "fn(acc, key, value) {{ acc }}"
         "EntryFlatMap" -> "fn(key, value) {{ map }}"
         "EntryMerge" -> "fn(key, old, new) {{ value }}"
+        "Factory" -> "fn() {{ item }}"
         else -> ""
     }
 }
@@ -431,49 +432,52 @@ effect_rows: fn(source: String, path: String, machine: [EffectRow]?) -> [EffectR
         }
         if line.starts_with("action: fn(self) -> String {{ ") && line.ends_with(" }}") { skip }
         if line.starts_with("root_action: fn() -> String {{ ") && line.ends_with(" }}") { skip }
-        if line == "impl Effect {{}}" || line == "impl Effect {{" {
-            if impl_seen {
-                return Err(rows_fail("{place}: `{type_name}` has a second `impl Effect` block"))
-            }
-            impl_seen = true
-            in_impl = line == "impl Effect {{"
-            skip
-        }
-        if line == "}}" {
-            if !impl_seen {
-                return Err(rows_fail("{place}: `{type_name}` has no `impl Effect` block"))
-            }
-            if bundle {
-                type_name = ""
-                bundle = false
+        if line == {
+            "impl Effect {{}}" | "impl Effect {{" -> {
+                if impl_seen {
+                    return Err(rows_fail("{place}: `{type_name}` has a second `impl Effect` block"))
+                }
+                impl_seen = true
+                in_impl = line == "impl Effect {{"
                 skip
             }
-            if family && cases.len() == 0 {
-                return Err(rows_fail("{place}: the effect family `{type_name}` has no cases"))
+            "}}" -> {
+                if !impl_seen {
+                    return Err(rows_fail("{place}: `{type_name}` has no `impl Effect` block"))
+                }
+                if bundle {
+                    type_name = ""
+                    bundle = false
+                    skip
+                }
+                if family && cases.len() == 0 {
+                    return Err(rows_fail("{place}: the effect family `{type_name}` has no cases"))
+                }
+                ^case_rows: [EffectRow]{}
+                ^any: false
+                // A family under a parent case names its cases below that case.
+                prefix: parent ?? type_name
+                loop member in cases {
+                    irreversible: effect_fact(body, cases, Val(member)) ?? return Err(rows_fail("{place}: `{type_name}`'s `irreversible` body is not `true`, `false`, `self == .Case` or an `||` of those"))
+                    if irreversible { any = true }
+                    case_rows.push(EffectRow{name: "{prefix}.{member}", irreversible: irreversible})
+                }
+                ^root: any
+                if !family {
+                    root = effect_fact(body, cases, None) ?? return Err(rows_fail("{place}: `{type_name}`'s `irreversible` body is not `true` or `false`"))
+                }
+                if parent == None {
+                    rows.push(EffectRow{name: type_name, irreversible: root, kernel: kernel.copy()})
+                }
+                loop row in case_rows {
+                    rows.push(EffectRow{name: row.name.copy(), irreversible: row.irreversible, kernel: kernel.copy()})
+                }
+                type_name = ""
+                kernel = [String]{}
+                listed = false
+                skip
             }
-            ^case_rows: [EffectRow]{}
-            ^any: false
-            // A family under a parent case names its cases below that case.
-            prefix: parent ?? type_name
-            loop member in cases {
-                irreversible: effect_fact(body, cases, Val(member)) ?? return Err(rows_fail("{place}: `{type_name}`'s `irreversible` body is not `true`, `false`, `self == .Case` or an `||` of those"))
-                if irreversible { any = true }
-                case_rows.push(EffectRow{name: "{prefix}.{member}", irreversible: irreversible})
-            }
-            ^root: any
-            if !family {
-                root = effect_fact(body, cases, None) ?? return Err(rows_fail("{place}: `{type_name}`'s `irreversible` body is not `true` or `false`"))
-            }
-            if parent == None {
-                rows.push(EffectRow{name: type_name, irreversible: root, kernel: kernel.copy()})
-            }
-            loop row in case_rows {
-                rows.push(EffectRow{name: row.name, irreversible: row.irreversible, kernel: kernel.copy()})
-            }
-            type_name = ""
-            kernel = [String]{}
-            listed = false
-            skip
+            else -> {}
         }
         if !family || fields.len() != 1 || impl_seen {
             return Err(rows_fail("{place}: expected an effect family case name, `impl Effect` or `}}`"))
@@ -632,7 +636,7 @@ core_source_rows_main: fn(args: [String]) -[FS]> String CoreRowsError! {
     loop output in views.files {
         files.write(output.path, output.text) !! return Err(rows_fail("cannot write {output.path}: {err:Debug}"))
     }
-    written: [loop output in views.files { output.path }]
+    written: [loop output in views.files { output.path.copy() }]
     Ok("generated {written.join(", ")} ({summary})")
 }
 
@@ -693,4 +697,35 @@ effect_rows_error: fn(source: String, machine: [EffectRow]?) -> String {
     assert(tables.contains("| Visit | eager | r | c | s | f | b |\n") && tables.contains("| `[T]` | `map(fn(item) {{ T }})` | borrows | Visit | empty list | current |\n"))
     assert(render_operation_tables("// BEGIN COLLECTION LAWS\n{law}\n// END COLLECTION LAWS\n// BEGIN COLLECTION OPERATIONS\n{operation.replace("Visit", "Gone")}\n// END COLLECTION OPERATIONS\n") == .Err(_))
     assert(render_operation_tables("// BEGIN COLLECTION LAWS\n// END COLLECTION LAWS\n// BEGIN COLLECTION OPERATIONS\n{operation}\n// END COLLECTION OPERATIONS\n") == .Err(_))
+}
+
+#Test("the collection-operation docs mark each operation current, source-only or proposed") {
+    law: "    {{law: CollectionLaw.Visit, timing: \"eager\", result: \"r\", callbacks: \"c\", stop: \"s\", failure: \"f\", buffering: \"b\"}},"
+    current: "    {{receivers: CollectionReceivers.List, name: \"map\", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Read, args: [CollectionArg]{{CollectionArg.ItemFn}}, result: CollectionResult.Mapped, op: CollectionOp.SeqMap, law: CollectionLaw.Visit, empty: \"empty list\", status: CollectionStatus.Current}},"
+    source_only: current.replace("\"map\"", "\"map_pairs\"").replace("CollectionStatus.Current", "CollectionStatus.SourceOnly")
+    proposed: current.replace("\"map\"", "\"map_last\"").replace("CollectionStatus.Current", "CollectionStatus.Proposed")
+    source: "// BEGIN COLLECTION LAWS\nLAWS: {{\n{law}\n}}\n// END COLLECTION LAWS\n// BEGIN COLLECTION OPERATIONS\nOPS: {{\n{current}\n{source_only}\n{proposed}\n}}\n// END COLLECTION OPERATIONS\n"
+    tables: render_operation_tables(source) !! panic("the operation tables were refused: {err.message}")
+    assert(tables.contains("| `[T]` | `map(fn(item) {{ T }})` | borrows | Visit | empty list | current |\n"))
+    assert(tables.contains("| `[T]` | `map_pairs(fn(item) {{ T }})` | borrows | Visit | empty list | source-only |\n"))
+    assert(tables.contains("| `[T]` | `map_last(fn(item) {{ T }})` | borrows | Visit | empty list | proposed |\n"))
+    // A status outside the three is refused, so no row renders without its marker.
+    assert(render_operation_tables(source.replace("CollectionStatus.Proposed", "CollectionStatus.Shipped")) == .Err(_))
+    // The checked-in reference: every operation row ends in its status cell.
+    doc: files.read(OPERATIONS_DOC_PATH) !! panic("{OPERATIONS_DOC_PATH} did not read")
+    start: doc.find(OPERATIONS_BEGIN) ?? panic("{OPERATIONS_DOC_PATH} has no generated operation section")
+    ^in_operations: false
+    ^rows: 0
+    loop line in byte_tail(doc, start).split("\n") {
+        if line == OPERATIONS_END { break }
+        if line.starts_with("| Receiver | Operation |") {
+            assert(line.ends_with(" | Status |"))
+            in_operations = true
+            skip
+        }
+        if !in_operations || !line.starts_with("| `") { skip }
+        rows += 1
+        assert(line.ends_with(" | current |") || line.ends_with(" | source-only |") || line.ends_with(" | proposed |"))
+    }
+    assert(rows > 0)
 }

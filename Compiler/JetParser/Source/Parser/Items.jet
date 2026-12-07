@@ -306,9 +306,9 @@ parser_parse_item_or_import: fn(state: ^JetParserState) -> ParsedItemOrImport {
                 }
                 parser_rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
                 function: parser_parse_function(^state, modifiers, true)
-                return ParsedItemOrImport{item: Val(Item.Func{value: function.value}), handled: true}
+                return ParsedItemOrImport{item: Val(Item.Func{value: function.value.copy()}), handled: true}
             }
-            return ParsedItemOrImport{item: Val(Item.Func{value: parsed.value}), handled: true}
+            return ParsedItemOrImport{item: Val(Item.Func{value: parsed.value.copy()}), handled: true}
         }
         token.kind == TOKEN_KW_STRUCT -> {
             value: parser_parse_struct(^state, modifiers)
@@ -504,7 +504,7 @@ parser_parse_item_modifiers: fn(state: ^JetParserState, item_visibility: Bool) -
         kind: parser_current_kind(^state)
         if kind == TOKEN_KW_PRIV {
             word: parser_bump(^state)
-            ^marker_span: word.span
+            ^marker_span: word.span.copy()
             ^package: false
             ^toolchain: false
             if parser_current_kind(^state) == TOKEN_LPAREN {
@@ -617,7 +617,7 @@ parser_parse_marker: fn(state: ^JetParserState) -> Marker {
     name: parser_expect_marker_path(^state, "after `#` in a declaration marker")
     if negated { parser_check_signed_marker(^state, bang_start, name) } else { parser_check_unsigned_marker(^state, name) }
     ^args: ParsedMarkerArgs{args: [MarkerCallArg]{}, labels: [CallLabel?]{}}
-    ^end: name.span
+    ^end: name.span.copy()
     if parser_current_kind(^state) == TOKEN_LPAREN {
         open: parser_current(^state).span
         marker_name: parser_value(state, name)
@@ -629,7 +629,7 @@ parser_parse_marker: fn(state: ^JetParserState) -> Marker {
     } else {
         parser_check_bare_effect_cap(^state, parser_value(state, name), negated, name.span)
     }
-    Marker{name: name.decoded, negated: negated, name_span: name.span, args: args.args, arg_labels: args.labels, span: parser_cover(hash.span, end), ct: None, required: args.required}
+    Marker{name: name.decoded.copy(), negated: negated, name_span: name.span.copy(), args: args.args.copy(), arg_labels: args.labels.copy(), span: parser_cover(hash.span, end), ct: None, required: args.required.copy()}
 }
 
 // A marker list `#[A, B(x), !C]` at a site that reads its markers one at a
@@ -773,19 +773,19 @@ parser_parse_import_row: fn(state: ^JetParserState, start: Span) -> ImportDecl {
     if token.kind == TOKEN_STRING || token.kind == TOKEN_RAW_STRING {
         path: parser_take_text(^state, false)
         ^alias: parser_path_basename(parser_value(state, path))
-        ^alias_span: path.span
+        ^alias_span: path.span.copy()
         if named == .Val(name) {
             alias = parser_value(state, name)
-            alias_span = name.span
+            alias_span = name.span.copy()
         }
         parser_finish_statement(^state)
-        ^end: path.span
+        ^end: path.span.copy()
         if state.position > 0 { end = parser_lookahead(^state, -1).span }
-        return ImportDecl{kind: ImportKind.File{path: path.decoded, span: path.span}, alias: parser_intern(^state, alias), alias_span: alias_span, span: parser_cover(start, end), item_spans: [Span]{}, local_spans: [Span]{}, is_pub: false, is_package_pub: false, inline_version: None}
+        return ImportDecl{kind: ImportKind.File{path: path.decoded.copy(), span: path.span.copy()}, alias: parser_intern(^state, alias), alias_span: alias_span, span: parser_cover(start, end), item_spans: [Span]{}, local_spans: [Span]{}, is_pub: false, is_package_pub: false, inline_version: None}
     }
     first: parser_expect_name(^state, "after `use`")
     ^path: parser_value(state, first)
-    ^last_span: first.span
+    ^last_span: first.span.copy()
     ^parts: [Token]{first}
     loop parser_current_kind(^state) == TOKEN_DOT {
         next_kind: parser_lookahead(^state, 1).kind
@@ -794,7 +794,7 @@ parser_parse_import_row: fn(state: ^JetParserState, start: Span) -> ImportDecl {
         member: parser_expect_name(^state, "after `.` in an import path")
         parts.push(member.copy())
         path = "{path}.{parser_value(state, member)}"
-        last_span = member.span
+        last_span = member.span.copy()
     }
     module_span: parser_cover(first.span, last_span)
     // `use pkg[a, b]` is a member list missing its `.`.
@@ -842,7 +842,7 @@ parser_parse_import_row: fn(state: ^JetParserState, start: Span) -> ImportDecl {
     ^explicit_alias: false
     if named == .Val(name) {
         alias = parser_value(state, name)
-        alias_span = name.span
+        alias_span = name.span.copy()
         explicit_alias = true
     }
     parser_finish_statement(^state)
@@ -851,7 +851,7 @@ parser_parse_import_row: fn(state: ^JetParserState, start: Span) -> ImportDecl {
     span: parser_cover(start, end)
     if parts.len() == 2 && !explicit_alias {
         item_span: parts[1].span
-        return ImportDecl{kind: ImportKind.Unqualified{module_alias: first.decoded, module_alias_span: first.span, items: [ImportedItem]{ImportedItem{original: parts[1].decoded, alias: name_empty()}}, items_span: item_span, span: span}, alias: parser_intern(^state, alias), alias_span: item_span, span: span, item_spans: [Span]{item_span}, local_spans: [Span]{item_span}, is_pub: false, is_package_pub: false, inline_version: None}
+        return ImportDecl{kind: ImportKind.Unqualified{module_alias: first.decoded.copy(), module_alias_span: first.span.copy(), items: [ImportedItem]{ImportedItem{original: parts[1].decoded, alias: name_empty()}}, items_span: item_span, span: span}, alias: parser_intern(^state, alias), alias_span: item_span, span: span, item_spans: [Span]{item_span}, local_spans: [Span]{item_span}, is_pub: false, is_package_pub: false, inline_version: None}
     }
     ImportDecl{kind: ImportKind.Module{name: parser_intern(^state, path), span: module_span}, alias: parser_intern(^state, alias), alias_span: alias_span, span: span, item_spans: [Span]{}, local_spans: [Span]{}, is_pub: false, is_package_pub: false, inline_version: inline_version}
 }
@@ -869,14 +869,14 @@ parser_parse_import_member_list: fn(state: ^JetParserState, start: Span, module_
     loop parser_current_kind(^state) != close_kind && parser_current_kind(^state) != TOKEN_EOF {
         first: parser_expect_name(^state, "inside an import member list")
         ^name: parser_value(state, first)
-        ^item_end: first.span
-        ^local_span: first.span
+        ^item_end: first.span.copy()
+        ^local_span: first.span.copy()
         loop parser_current_kind(^state) == TOKEN_DOT {
             parser_bump(^state)
             part: parser_expect_name(^state, "after `.` in an imported member")
             name = "{name}.{parser_value(state, part)}"
-            item_end = part.span
-            local_span = part.span
+            item_end = part.span.copy()
+            local_span = part.span.copy()
         }
         items.push(ImportedItem{original: parser_intern(^state, name), alias: name_empty()})
         item_spans.push(parser_cover(first.span, item_end))
@@ -897,7 +897,7 @@ parser_parse_inline_version: fn(state: ^JetParserState) -> InlineVersion {
     first: parser_current(^state)
     if first.kind != TOKEN_INT && first.kind != TOKEN_FLOAT {
         parser_add_error(^state, first.span, "expected a version number after `#`", "`use package#version;` pins an inline dependency version", "write numeric version components after `#`")
-        return InlineVersion{text: name_empty(), span: hash.span}
+        return InlineVersion{text: name_empty(), span: hash.span.copy()}
     }
     ^text: parser_text(state, first)
     ^end: parser_bump(^state).span
@@ -905,7 +905,7 @@ parser_parse_inline_version: fn(state: ^JetParserState) -> InlineVersion {
         parser_bump(^state)
         part: parser_bump(^state)
         text = "{text}.{parser_text(state, part)}"
-        end = part.span
+        end = part.span.copy()
     }
     InlineVersion{text: parser_intern(^state, text), span: parser_cover(hash.span, end)}
 }
@@ -936,9 +936,9 @@ parser_parse_type_params: fn(state: ^JetParserState) -> [TypeParam] {
                 // `N: Int` is a number parameter: only the core Int makes one.
                 ^prep: PrepParam?{None}
                 if bounds.len() == 1 && bounds[0] == "Int" {
-                    prep = Val(PrepParam{prep_span: name.span, value_type: parser_intern(^state, "Int"), value_type_span: bound_head.span})
+                    prep = Val(PrepParam{prep_span: name.span.copy(), value_type: parser_intern(^state, "Int"), value_type_span: bound_head.span.copy()})
                 }
-                params.push(TypeParam{name: name.decoded, name_span: name.span, bounds: if prep == None { bounds } else { [String]{} }, prep: prep})
+                params.push(TypeParam{name: name.decoded.copy(), name_span: name.span.copy(), bounds: if prep == None { bounds } else { [String]{} }, prep: prep})
                 if parser_type_close_here(^state) { break }
                 if parser_current_kind(^state) != TOKEN_COMMA {
                     parser_add_error_here(^state, "expected `,` between generic parameters", "type parameter declarations are comma-separated", "add a comma or close the generic list")
@@ -1068,14 +1068,20 @@ parser_validate_param_labels: fn(state: ^JetParserState, params: [Param]) {
     }
 }
 
-// A `name: ...T` rest parameter collects every trailing
-// argument, so it is last and has no default (E1310).
+// A `name: ...T` rest parameter collects every trailing bare argument and
+// has no default, so only label-only parameters, written after `*`, may
+// follow it (E1310).
 parser_validate_variadic_params: fn(state: ^JetParserState, params: [Param]) {
     loop index in 0..<params.len() {
         param: params[index]
-        if param.variadic && index + 1 != params.len() {
+        if !param.variadic || index + 1 == params.len() { skip }
+        ^label_only_tail: param.zone != ParamZone.LabelOnly
+        loop later in (index + 1)..<params.len() {
+            if params[later].zone != ParamZone.LabelOnly || params[later].variadic { label_only_tail = false }
+        }
+        if !label_only_tail {
             interp_name_1110_0: parser_name_text(state, param.name)
-            parser_add_error_code(^state, "E1310", param.name_span, "variadic parameter `{interp_name_1110_0}` must be last", "a `name: ...T` rest parameter collects every trailing argument, so nothing may follow it", "move `{interp_name_1110_0}` to the end of the parameter list, or remove the `...`")
+            parser_add_error_code(^state, "E1310", param.name_span, "variadic parameter `{interp_name_1110_0}` is followed by a parameter that is not label-only", "a `name: ...T` rest parameter collects every trailing bare argument, so a parameter after it can only be bound by its label", "write `*` right after `{interp_name_1110_0}` so the parameters after it are label-only, or move `{interp_name_1110_0}` to the end of the parameter list")
         }
     }
 }
@@ -1121,7 +1127,7 @@ parser_parse_param: fn(state: ^JetParserState, zone: ParamZone) -> Param {
                         if {
                             parser_current_kind(^state) == TOKEN_IDENT -> {
                                 field: parser_bump(^state)
-                                fields.push(NamedSpan{name: field.decoded, span: field.span})
+                                fields.push(NamedSpan{name: field.decoded.copy(), span: field.span.copy()})
                             }
                             else -> {
                                 bad: parser_current(^state).span
@@ -1140,7 +1146,7 @@ parser_parse_param: fn(state: ^JetParserState, zone: ParamZone) -> Param {
             }
             else -> {
                 field: parser_expect_name(^state, "for a receiver footprint field")
-                fields.push(NamedSpan{name: field.decoded, span: field.span})
+                fields.push(NamedSpan{name: field.decoded.copy(), span: field.span.copy()})
             }
         }
         declared_footprint = Val(fields)
@@ -1148,12 +1154,12 @@ parser_parse_param: fn(state: ^JetParserState, zone: ParamZone) -> Param {
     ^public_label: CallLabel?{None}
     ^label_token: Token?{None}
     if name.kind == TOKEN_IDENT && parser_current_kind(^state) == TOKEN_IDENT {
-        public_label = Val(CallLabel{name: name.decoded, span: name.span})
+        public_label = Val(CallLabel{name: name.decoded.copy(), span: name.span.copy()})
         label_token = Val(name)
         name = parser_bump(^state)
     }
     ^ty: Type.Named{name: ""}
-    ^ty_span: name.span
+    ^ty_span: name.span.copy()
     ^variadic: false
     ^variadic_bounds: [String]?{None}
     if {
@@ -1217,15 +1223,15 @@ parser_parse_param: fn(state: ^JetParserState, zone: ParamZone) -> Param {
                         }
                         else -> {
                             parsed_type: parser_parse_type(^state, 0)
-                            ty = parsed_type.ty
-                            ty_span = parsed_type.span
+                            ty = parsed_type.ty.copy()
+                            ty_span = parsed_type.span.copy()
                         }
                     }
                 }
                 else -> {
                     parsed_type: parser_parse_type(^state, 0)
-                    ty = parsed_type.ty
-                    ty_span = parsed_type.span
+                    ty = parsed_type.ty.copy()
+                    ty_span = parsed_type.span.copy()
                 }
             }
         }
@@ -1267,7 +1273,7 @@ parser_parse_param: fn(state: ^JetParserState, zone: ParamZone) -> Param {
         parser_bump(^state)
         operand: parser_parse_prep_operand(^state)
         ^_: parser_expect(^state, TOKEN_RBRACE, "`}}` after the parameter default")
-        default = Val(operand.expr)
+        default = Val(operand.expr.copy())
         default_run = true
     } else if parser_current_kind(^state) == TOKEN_LBRACE {
         default = Val(parser_parse_declared_default(^state, ty, ty_span, "`}}` after the parameter default").expr)
@@ -1276,7 +1282,7 @@ parser_parse_param: fn(state: ^JetParserState, zone: ParamZone) -> Param {
         param_name: parser_value(state, name)
         parser_add_error_code(^state, "E1310", name.span, "variadic parameter `{param_name}` can't have a default value", "a `...` rest parameter collects trailing arguments — it can't also be optional", "remove the `{{…}}` default from the variadic parameter")
     }
-    Param{convention: convention, root: root, name: name.decoded, name_span: name.span, public_label: public_label, zone: zone, ty: ty, ty_span: ty_span, default: default, variadic: variadic, variadic_bound_list: variadic_bounds, declared_view_from_names: declared_from, declared_footprint: declared_footprint, default_run: default_run}
+    Param{convention: convention, root: root, name: name.decoded.copy(), name_span: name.span.copy(), public_label: public_label, zone: zone, ty: ty, ty_span: ty_span, default: default, variadic: variadic, variadic_bound_list: variadic_bounds, declared_view_from_names: declared_from, declared_footprint: declared_footprint, default_run: default_run}
 }
 
 // Whether a parameter is a `Group`, the caller's live task group.
@@ -1291,13 +1297,13 @@ parser_parse_function: fn(state: ^JetParserState, modifiers: ParsedItemModifiers
     start: parser_bump(^state)
     name: parser_expect_name(^state, "after `fn`")
     ^func_name: parser_value(state, name)
-    ^func_name_span: name.span
+    ^func_name_span: name.span.copy()
     if parser_current_kind(^state) == TOKEN_DOT {
         parser_bump(^state)
         method: parser_expect_name(^state, "after `.` in a method name")
         owner_name: func_name
         func_name = parser_value(state, method)
-        func_name_span = method.span
+        func_name_span = method.span.copy()
         parser_add_error_code(^state, "E0003", parser_cover(name.span, method.span), "`{owner_name}.{func_name}: fn` is not valid method syntax", "methods are declared inside the type's body or in an `impl {owner_name} {{ … }}` block", "write `impl {owner_name} {{ {func_name}: fn(...) {{ ... }} }}` or move `{func_name}` into `{owner_name}`'s body")
     }
     type_params: parser_parse_type_params(^state)
@@ -1320,7 +1326,7 @@ parser_parse_function: fn(state: ^JetParserState, modifiers: ParsedItemModifiers
             ^bindings: [PatSlot]{}
             loop param in params {
                 if parser_name_is(state, param.name, "_") { bindings.push(PatSlot.Wildcard) } else {
-                    bindings.push(PatSlot.Bind{name: param.name, span: param.name_span})
+                    bindings.push(PatSlot.Bind{name: param.name.copy(), span: param.name_span.copy()})
                 }
             }
             variant_variant: parser_value(state, variant)
@@ -1345,8 +1351,8 @@ parser_parse_function: fn(state: ^JetParserState, modifiers: ParsedItemModifiers
     }
     signature: parser_parse_callable_result(^state)
     contract_at: parser_lookahead(^state, -1).span.end
-    ^return_type: signature.return_type
-    ^return_type_span: signature.return_type_span
+    ^return_type: signature.return_type.copy()
+    ^return_type_span: signature.return_type_span.copy()
     declared_effects: signature.effects
     declared_return_view: parser_parse_opt_declared_view_from(^state, parser_view_owner_names(state, params))
     // An effect row comes right after the parameters; one after the result
@@ -1360,12 +1366,12 @@ parser_parse_function: fn(state: ^JetParserState, modifiers: ParsedItemModifiers
         colon: parser_bump(^state)
         if !parser_aborting(^state) {
             diagnostic: diagnostic_from_registry("E0003", Val(colon.span), "a function return type uses `:`", "Jet uses `:` for parameter and field types; callable bodies use `->`", "replace `:` with `->` before the return type")
-            state.diagnostics.push(diagnostic_with_edit(diagnostic, TextEdit{span: colon.span, new_text: "->"}))
+            state.diagnostics.push(diagnostic_with_edit(diagnostic, TextEdit{span: colon.span.copy(), new_text: "->"}))
         }
         if parser_type_starts_here(^state) {
             parsed: parser_parse_type(^state, 0)
-            return_type = Val(parsed.ty)
-            return_type_span = Val(parsed.span)
+            return_type = Val(parsed.ty.copy())
+            return_type_span = Val(parsed.span.copy())
         }
     }
     guest_import: loop applied in modifiers.markers {
@@ -1433,7 +1439,7 @@ parser_parse_function: fn(state: ^JetParserState, modifiers: ParsedItemModifiers
     func.return_type = return_type.copy()
     func.return_type_span = return_type_span
     func.contract_at = contract_at
-    func.effect_edit_span = signature.effect_edit_span
+    func.effect_edit_span = signature.effect_edit_span.copy()
     func.effect_edit_replaces_arrow = signature.effect_edit_replaces_arrow
     func.declared_effects = declared_effects.copy()
     func.declared_return_view_provenance = declared_return_view
@@ -1474,7 +1480,7 @@ parser_parse_function: fn(state: ^JetParserState, modifiers: ParsedItemModifiers
                 marker: reversed_inside.pop() ?? break
                 inside.push(marker)
             }
-            func.body = body.statements
+            func.body = body.statements.copy()
             func.span = parser_cover(modifiers.start_span, body.span)
             merged: parser_merge_inbody_markers(^state, modifiers.markers, inside, modifiers.start_span.start, body.span.end - 1, "function `{func_name}`")
             func.markers = parser_drop_body_shaping_lines(^state, merged)
@@ -1739,7 +1745,7 @@ parser_parse_effect_row_entries: fn(state: ^JetParserState, close: Int) -> [Effe
             parser_current_kind(^state) == TOKEN_DOT_DOT -> {
                 parser_bump(^state)
                 open_name: parser_expect_name(^state, "for an open effect-row name")
-                effects.push(EffectRowEntry{name: "..{parser_value(state, open_name)}", span: open_name.span})
+                effects.push(EffectRowEntry{name: "..{parser_value(state, open_name)}", span: open_name.span.copy()})
             }
             else -> {
                 prohibited: parser_current_kind(^state) == TOKEN_BANG
@@ -1751,7 +1757,7 @@ parser_parse_effect_row_entries: fn(state: ^JetParserState, close: Int) -> [Effe
                     break
                 }
                 name: if prohibited { "!{entry_text}" } else { entry_text }
-                loop expanded in authority_expand_bundle(name) { effects.push(EffectRowEntry{name: expanded, span: entry.span}) }
+                loop expanded in authority_expand_bundle(name) { effects.push(EffectRowEntry{name: expanded, span: entry.span.copy()}) }
             }
         }
         if parser_current_kind(^state) == close { break }
@@ -1908,7 +1914,7 @@ parser_parse_unit_fallible_return: fn(state: ^JetParserState) -> ParsedType? {
     start: parser_current(^state).span
     if parser_suffix_contract_ahead(^state) < 0 { return None }
     error_type: parser_parse_suffix_contract(^state, 1)
-    Val(ParsedType{ty: Type.Result{ok: Type.Named{name: "Unit"}, err: error_type.ty}, span: parser_cover(start, error_type.span)})
+    Val(ParsedType{ty: Type.Result{ok: Type.Named{name: "Unit"}, err: error_type.ty.copy()}, span: parser_cover(start, error_type.span)})
 }
 
 // A result after `->` or `-[E]>` is a type only when a
@@ -1971,7 +1977,7 @@ parser_parse_callable_result: fn(state: ^JetParserState) -> ParsedCallableResult
             if {
                 parser_result_type_follows_arrow(^state) -> {
                     plain_arrow = true
-                    effect_edit_span = Val(arrow_tok.span)
+                    effect_edit_span = Val(arrow_tok.span.copy())
                     effect_edit_replaces_arrow = true
                     result = Val(parser_parse_type(^state, 0))
                 }
@@ -1979,7 +1985,7 @@ parser_parse_callable_result: fn(state: ^JetParserState) -> ParsedCallableResult
                     result = parser_parse_unit_fallible_return(^state)
                     if parser_has_type(result) {
                         plain_arrow = true
-                        effect_edit_span = Val(arrow_tok.span)
+                        effect_edit_span = Val(arrow_tok.span.copy())
                         effect_edit_replaces_arrow = true
                     } else {
                         state.position = before
@@ -1997,8 +2003,8 @@ parser_parse_callable_result: fn(state: ^JetParserState) -> ParsedCallableResult
     ^return_type: Type?{None}
     ^return_type_span: Span?{None}
     if result == .Val(parsed) {
-        return_type_span = Val(parsed.span)
-        ^written: parsed.ty
+        return_type_span = Val(parsed.span.copy())
+        ^written: parsed.ty.copy()
         if plain_arrow && parser_is_unit_fallible(parsed.ty) {
             parser_refuse_arrow_marked_result(^state, parsed.span)
             // Read as its repair, `-> T Err!`, so the body still checks.
@@ -2006,7 +2012,7 @@ parser_parse_callable_result: fn(state: ^JetParserState) -> ParsedCallableResult
         }
         return_type = Val(written)
     }
-    ParsedCallableResult{return_type: return_type.move(), return_type_span: return_type_span.move(), effects: effects.effects, prefix_effect: prefix_effect.move(), plain_arrow: plain_arrow, effect_edit_span: effect_edit_span, effect_edit_replaces_arrow: effect_edit_replaces_arrow}
+    ParsedCallableResult{return_type: return_type.move(), return_type_span: return_type_span.move(), effects: effects.effects.copy(), prefix_effect: prefix_effect.move(), plain_arrow: plain_arrow, effect_edit_span: effect_edit_span, effect_edit_replaces_arrow: effect_edit_replaces_arrow}
 }
 
 // A written `Err!` leaves the errors unnamed. On a function with a Jet body
@@ -2054,12 +2060,12 @@ parser_parse_inline_foreign_body: fn(state: ^JetParserState, markers: [Marker]) 
     // `#FFI(language)` binds one argument, written bare or as `language:`;
     // any other argument is no FFI option, so the marker does not bind.
     ^lang: ""
-    ^lang_span: ffi.span
+    ^lang_span: ffi.span.copy()
     bound: parser_marker_bindings(state, ffi, [String]{"language"}) ?? [ExprNode?]{}
     if bound.len() == 1 && bound[0] == .Val(argument) {
         if ast_expr_kind(state.ast[0], argument) == .Ident {
             ident_view: ast_expr_ident(state.ast[0], argument)
-            name: ident_view.name.move()
+            name: ident_view.name.copy()
             span: ident_view.span
             lang = parser_name_text(state, name)
             lang_span = span
@@ -2081,13 +2087,13 @@ parser_parse_inline_foreign_body: fn(state: ^JetParserState, markers: [Marker]) 
         ^_: parser_take_text(^state, false)
     }
     if !plain {
-        error_span: if source.kind == TOKEN_STRING { source.span } else { ffi.span }
+        error_span: if source.kind == TOKEN_STRING { source.span.copy() } else { ffi.span.copy() }
         parser_add_fatal_code(^state, "E0064", error_span, "a `#FFI({lang})` function body must be one string of {lang} source", "the inline foreign tier carries the foreign source as a single `\"\"\"…\"\"\"` string; the Jet signature above is the checked contract", "write the body as `{{ \"\"\"<{lang} source>\"\"\" }}` — one string literal, no other statements or interpolation")
         return None
     }
     parser_skip_semicolons(^state)
     parser_expect(^state, TOKEN_RBRACE, "`}}` to close the `#FFI` foreign-source body")
-    Val(InlineForeign{lang: parser_intern(^state, lang), lang_span: lang_span, marker_span: ffi.span, source: source.decoded, source_span: source.span})
+    Val(InlineForeign{lang: parser_intern(^state, lang), lang_span: lang_span, marker_span: ffi.span.copy(), source: source.decoded.copy(), source_span: source.span.copy()})
 }
 
 // An optional `from src (| src)*` or `from (slot: srcs, …)`
@@ -2260,7 +2266,7 @@ parser_apply_function_markers: fn(state: ^JetParserState, func: ^Func, markers: 
             .Scrub -> {
                 if parser_marker_bindings(state, marker, [String]{"tag"}) == .Val(values) {
                     if values[0] == .Val(written) && parser_ident_view(state.ast[0], state.ast[0], written) == .Val(word) {
-                        func.scrub_tag = word.name
+                        func.scrub_tag = word.name.copy()
                     }
                 }
             }
@@ -2276,9 +2282,9 @@ parser_apply_function_markers: fn(state: ^JetParserState, func: ^Func, markers: 
                 if mode == {
                     .Val(value) -> {
                         variant: parser_marker_enum_variant(state, state.ast[0], value)
-                        if {
-                            variant == "Always" -> func.is_inline_always = true
-                            variant == "Hint" || variant == "Never" -> {
+                        if variant == {
+                            "Always" -> func.is_inline_always = true
+                            "Hint" | "Never" -> {
                                 parser_marker_shape_error(^state, marker)
                             }
                             else -> {}
@@ -2334,7 +2340,7 @@ parser_apply_function_markers: fn(state: ^JetParserState, func: ^Func, markers: 
                 values: parser_marker_bindings(state, marker, [String]{"inverse"}) ?? [ExprNode?]{None}
                 if {
                     values[0] == .Val(written) && parser_ident_view(state.ast[0], state.ast[0], written) == .Val(word) -> {
-                        func.undo = Val(NamedSpan{name: word.name, span: word.span})
+                        func.undo = Val(NamedSpan{name: word.name.copy(), span: word.span.copy()})
                     }
                     else -> {
                         parser_marker_shape_fatal(^state, marker)
@@ -2401,8 +2407,11 @@ parser_function_web_partition: fn(state: ^JetParserState, marker: Marker) -> Web
         parser_marker_shape_fatal(^state, marker)
         return None
     }
-    if name == "Wasm" { return Val(WebPartitionMarker.Wasm) }
-    if name == "JS" { return Val(WebPartitionMarker.JS) }
+    if name == {
+        "Wasm" -> return Val(WebPartitionMarker.Wasm)
+        "JS" -> return Val(WebPartitionMarker.JS)
+        else -> {}
+    }
     segments: name.split(".").to_list()
     if {
         segments.len() > 1 && segments[0] == "OS" -> {
@@ -2471,11 +2480,11 @@ parser_parse_struct: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) 
         member_start: state.position
         ^member_modifiers: parser_parse_item_modifiers(^state, false)
         if parser_states_member_ahead(^state) {
-            type_name: parser_value(state, name)
-            member: parser_parse_states_member(^state, type_name, name.span)
+            type_name_value: parser_value(state, name)
+            member: parser_parse_states_member(^state, type_name_value, name.span)
             if value.state == {
                 .None -> { value.state = Val(member) }
-                .Val(_) -> parser_report_repeated_states_member(^state, member, type_name)
+                .Val(_) -> parser_report_repeated_states_member(^state, member, type_name_value)
             }
             parser_skip_semicolons(^state)
             skip
@@ -2487,14 +2496,14 @@ parser_parse_struct: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) 
             command_name: parser_bump(^state)
             parser_bump(^state)
             target: parser_parse_expression(^state, 1, 0)
-            value.cli_bindings.push(CLICommandBinding{name: command_name.decoded, name_span: command_name.span, markers: member_modifiers.markers, target: target.expr})
+            value.cli_bindings.push(CLICommandBinding{name: command_name.decoded.copy(), name_span: command_name.span.copy(), markers: member_modifiers.markers.copy(), target: target.expr.copy()})
             parser_finish_data_member(^state, "command binding")
             skip
         }
         if parser_current_kind(^state) == {
             TOKEN_KW_FN -> {
                 method: parser_parse_function(^state, member_modifiers, true)
-                value.methods.push(method.value)
+                value.methods.push(method.value.copy())
             }
             TOKEN_KW_IMPL -> {
                 if {
@@ -2562,12 +2571,12 @@ parser_parse_struct_field: fn(state: ^JetParserState, member_modifiers: ParsedIt
         parser_at_unified_arrow(^state) -> {
             parser_bump(^state)
             parsed_value: parser_parse_expression(^state, 1, 0)
-            computed = Val(parsed_value.expr)
+            computed = Val(parsed_value.expr.copy())
         }
         default_kind == TOKEN_EQ -> {
             parser_bump(^state)
             parsed_value: parser_parse_expression(^state, 1, 0)
-            default = Val(parsed_value.expr)
+            default = Val(parsed_value.expr.copy())
         }
         parser_current_kind(^state) == TOKEN_LBRACE -> {
             default = Val(parser_parse_declared_default(^state, field_type.ty, field_type.span, "`}}` after a struct field default").expr)
@@ -2581,7 +2590,7 @@ parser_parse_struct_field: fn(state: ^JetParserState, member_modifiers: ParsedIt
         }
         marker_index += 1
     }
-    Field{is_pub: field_pub, is_package_pub: field_package_pub, name: field_name.decoded, name_span: field_name.span, ty: field_type.ty, ty_span: field_type.span, serde_markers: field_markers.copy(), redact: redact, computed: computed.move(), default: default.move(), default_ct: None, effect_edit_span: field_type.fn_effect_span, effect_edit_replaces_arrow: field_type.fn_effect_replaces_arrow}
+    Field{is_pub: field_pub, is_package_pub: field_package_pub, name: field_name.decoded.copy(), name_span: field_name.span.copy(), ty: field_type.ty.copy(), ty_span: field_type.span.copy(), serde_markers: field_markers.copy(), redact: redact, computed: computed.move(), default: default.move(), default_ct: None, effect_edit_span: field_type.fn_effect_span.copy(), effect_edit_replaces_arrow: field_type.fn_effect_replaces_arrow}
 }
 
 parser_parse_struct_field_loop: fn(state: ^JetParserState) -> StructFieldLoop {
@@ -2605,7 +2614,7 @@ parser_parse_struct_field_loop: fn(state: ^JetParserState) -> StructFieldLoop {
         }
     }
     close: parser_expect(^state, TOKEN_RBRACE, "`}}` after struct field loop body")
-    StructFieldLoop{var: variable.decoded, var_span: variable.span, source: source.expr, fields: fields, span: parser_cover(start.span, close.span)}
+    StructFieldLoop{var: variable.decoded.copy(), var_span: variable.span.copy(), source: source.expr.copy(), fields: fields, span: parser_cover(start.span, close.span)}
 }
 
 // The markers, the derives and serde markers they request, the package
@@ -2690,7 +2699,7 @@ parser_parse_enum: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) ->
                     default_kind == TOKEN_EQ -> {
                         parser_bump(^state)
                         parsed_value: parser_parse_expression(^state, 1, 0)
-                        default = Val(parsed_value.expr)
+                        default = Val(parsed_value.expr.copy())
                     }
                     default_kind == TOKEN_LBRACE -> {
                         default = Val(parser_parse_declared_default(^state, field_type.ty, field_type.span, "`}}` after an enum field default").expr)
@@ -2704,7 +2713,7 @@ parser_parse_enum: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) ->
                     }
                     marker_index += 1
                 }
-                field: Field{is_pub: field_pub, is_package_pub: field_package_pub, name: field_name.decoded, name_span: field_name.span, ty: field_type.ty, ty_span: field_type.span, serde_markers: field_markers.copy(), redact: redact, computed: None, default: default.move(), default_ct: None, effect_edit_span: field_type.fn_effect_span, effect_edit_replaces_arrow: field_type.fn_effect_replaces_arrow}
+                field: Field{is_pub: field_pub, is_package_pub: field_package_pub, name: field_name.decoded.copy(), name_span: field_name.span.copy(), ty: field_type.ty.copy(), ty_span: field_type.span.copy(), serde_markers: field_markers.copy(), redact: redact, computed: None, default: default.move(), default_ct: None, effect_edit_span: field_type.fn_effect_span.copy(), effect_edit_replaces_arrow: field_type.fn_effect_replaces_arrow}
                 if value.variants.len() > 0 || value.groups.len() > 0 {
                     interp_name_2723_0: parser_name_text(state, field.name)
                     interp_name_2723_1: parser_name_text(state, value.name)
@@ -2837,7 +2846,7 @@ parser_parse_variant_entry: fn(state: ^JetParserState, prefix: String, value: ^E
             field: parser_expect_name(^state, "for a variant field name")
             parser_expect(^state, TOKEN_COLON, "`:` after a variant field name")
             ty: parser_parse_type(^state, 0)
-            fields.push(VariantField{name: field.decoded, name_span: field.span, ty: ty.ty, ty_span: ty.span})
+            fields.push(VariantField{name: field.decoded.copy(), name_span: field.span.copy(), ty: ty.ty.copy(), ty_span: ty.span.copy()})
             if parser_current_kind(^state) == TOKEN_COMMA {
                 parser_bump(^state)
                 parser_skip_semicolons(^state)
@@ -2857,11 +2866,11 @@ parser_parse_variant_entry: fn(state: ^JetParserState, prefix: String, value: ^E
     if parser_current_kind(^state) == TOKEN_EQ {
         parser_bump(^state)
         expression: parser_parse_expression(^state, 1, 0)
-        discriminant_expr = Val(expression.expr)
+        discriminant_expr = Val(expression.expr.copy())
         if parser_int_literal(state.ast[0], expression.expr) == .Val(number) { discriminant = Val(number) }
     }
     if parser_current_kind(^state) != TOKEN_LBRACE {
-        value.variants.push(Variant{name: parser_intern(^state, path), name_span: name.span, payload: payload, discriminant: discriminant, discriminant_expr: discriminant_expr, serde_markers: markers.copy()})
+        value.variants.push(Variant{name: parser_intern(^state, path), name_span: name.span.copy(), payload: payload, discriminant: discriminant, discriminant_expr: discriminant_expr, serde_markers: markers.copy()})
         return
     }
     parser_bump(^state)
@@ -2888,7 +2897,7 @@ parser_parse_variant_entry: fn(state: ^JetParserState, prefix: String, value: ^E
     if value.variants.len() == leaves_before {
         parser_add_error_code(^state, "E0003", name.span, "group `{path}` has no variants", "an empty group can never match anything — every group needs at least one leaf variant", "add a variant inside the `{{ }}`, or remove the group")
     }
-    value.groups.push(EnumGroup{path: parser_intern(^state, path), name_span: name.span})
+    value.groups.push(EnumGroup{path: parser_intern(^state, path), name_span: name.span.copy()})
 }
 
 // A variant payload inside `( )`: named fields `name: Type, …` or one
@@ -2900,7 +2909,7 @@ parser_parse_variant_payload: fn(state: ^JetParserState) -> VariantPayload {
             field: parser_expect_name(^state, "for a variant field name")
             parser_expect(^state, TOKEN_COLON, "`:` after a variant field name")
             ty: parser_parse_type(^state, 0)
-            fields.push(VariantField{name: field.decoded, name_span: field.span, ty: ty.ty, ty_span: ty.span})
+            fields.push(VariantField{name: field.decoded.copy(), name_span: field.span.copy(), ty: ty.ty.copy(), ty_span: ty.span.copy()})
             if parser_current_kind(^state) != TOKEN_COMMA { break }
             parser_bump(^state)
             if parser_current_kind(^state) == TOKEN_RPAREN { break }
@@ -2911,7 +2920,7 @@ parser_parse_variant_payload: fn(state: ^JetParserState) -> VariantPayload {
     if parser_current_kind(^state) == TOKEN_COMMA {
         parser_add_error_here(^state, "a positional enum variant can carry only one value", "one positional payload has one type; variants with two or more values use named fields", "name each field, for example `Hit(text: String, count: Int)`")
     }
-    VariantPayload.Single{ty: ty.ty, span: ty.span}
+    VariantPayload.Single{ty: ty.ty.copy(), span: ty.span.copy()}
 }
 
 // S28: `impl Trait { … }` inside a struct or enum body, with
@@ -2924,12 +2933,12 @@ parser_parse_trait_impl_block: fn(state: ^JetParserState, above: [Marker]) -> Tr
     start: parser_bump(^state)
     trait_name: parser_expect_name(^state, "after `impl`")
     ^trait_text: parser_value(state, trait_name)
-    ^trait_end: trait_name.span
+    ^trait_end: trait_name.span.copy()
     loop parser_current_kind(^state) == TOKEN_DOT && !parser_aborting(^state) {
         parser_bump(^state)
         segment: parser_expect_name(^state, "after `.` in `impl`")
         trait_text = "{trait_text}.{parser_value(state, segment)}"
-        trait_end = segment.span
+        trait_end = segment.span.copy()
     }
     // `impl Store<Int> {`: the arguments of a parameterized trait join its
     // name.
@@ -2954,7 +2963,7 @@ parser_parse_trait_impl_block: fn(state: ^JetParserState, above: [Marker]) -> Tr
         parser_bump(^state)
         field: parser_expect_name(^state, "after `using` for the delegation field")
         parser_finish_statement(^state)
-        return TraitImplBlock{trait_name: parser_intern(^state, trait_text), trait_span: trait_span, operator_rhs: operator_rhs, operator_marker: operator_marker, methods: [Func]{}, compiler_generated: false, assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}, delegation_field: parser_token_name(state, field), markers: above.copy(), span: Val(parser_cover(start.span, field.span))}
+        return TraitImplBlock{trait_name: parser_intern(^state, trait_text), trait_span: trait_span, operator_rhs: operator_rhs.copy(), operator_marker: operator_marker.copy(), methods: [Func]{}, compiler_generated: false, assoc_type_impls: [NamedType]{}, constants: [ImplConstValue]{}, delegation_field: parser_token_name(state, field), markers: above.copy(), span: Val(parser_cover(start.span, field.span))}
     }
     parser_expect(^state, TOKEN_LBRACE, "`{{` to open the trait impl body")
     ^methods: [Func]{}
@@ -3023,7 +3032,7 @@ parser_parse_impl_assoc_type: fn(state: ^JetParserState) -> NamedType {
     parser_bump(^state)
     ty: parser_parse_type(^state, 0)
     parser_finish_data_member(^state, "associated type")
-    NamedType{name: assoc.decoded, span: assoc.span, ty: ty.ty}
+    NamedType{name: assoc.decoded.copy(), span: assoc.span.copy(), ty: ty.ty.copy()}
 }
 
 // `name: value` in an impl body: the value of one trait constant.
@@ -3032,7 +3041,7 @@ parser_parse_impl_constant: fn(state: ^JetParserState) -> ImplConstValue {
     parser_bump(^state)
     value: parser_parse_expression(^state, 1, 0)
     parser_finish_data_member(^state, "trait constant")
-    ImplConstValue{name: name_token.decoded, name_span: name_token.span, value: value.expr, span: parser_cover(name_token.span, value.span)}
+    ImplConstValue{name: name_token.decoded.copy(), name_span: name_token.span.copy(), value: value.expr.copy(), span: parser_cover(name_token.span, value.span)}
 }
 
 // A data member of a brace body (a struct field or command binding, an enum
@@ -3081,7 +3090,7 @@ parser_parse_const: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -
     binding_name: parser_value(state, name_token)
     ^prepared: false
     unit_id: parser_node_id(^state)
-    ^parsed_value: ParsedExpr{expr: ast_add_expr_unit(^state.ast[0], start.span, unit_id), span: start.span}
+    ^parsed_value: ParsedExpr{expr: ast_add_expr_unit(^state.ast[0], start.span, unit_id), span: start.span.copy()}
     if {
         parser_prep_verb_ahead(^state, 0, TOKEN_LBRACE) -> {
             head: parser_bump(^state)
@@ -3106,9 +3115,9 @@ parser_parse_const: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -
         else -> { parsed_value = parser_parse_expression(^state, 1, 0) }
     }
     terminator: parser_current(^state)
-    ^terminator_span: terminator.span
+    ^terminator_span: terminator.span.copy()
     if terminator.kind == TOKEN_RBRACE || terminator.kind == TOKEN_EOF {
-        terminator_span = parsed_value.span
+        terminator_span = parsed_value.span.copy()
     }
     if terminator.kind != TOKEN_SEMI && terminator.kind != TOKEN_RBRACE && terminator.kind != TOKEN_EOF && parser_text_prefix_token(state, terminator) == None {
         terminator_text: parser_text(state, terminator)
@@ -3185,7 +3194,6 @@ parser_module_binding_ahead: fn(state: ^JetParserState) -> Bool {
         }
         offset += 1
     }
-    false
 }
 
 // The module constant or variable a parsed file-scope binding declares, spanning
@@ -3271,7 +3279,7 @@ parser_parse_type_alias: fn(state: ^JetParserState, modifiers: ParsedItemModifie
         end = parser_prev_token_end(state)
     }
     parser_finish_statement(^state)
-    TypeAliasDef{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, name: name.decoded, name_span: name.span, type_params: type_params.move(), target: target.ty, target_span: target.span, span: Span{start: name.span.start, end: end}, choices: choices}
+    TypeAliasDef{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, name: name.decoded.copy(), name_span: name.span.copy(), type_params: type_params.move(), target: target.ty.copy(), target_span: target.span.copy(), span: Span{start: name.span.start, end: end}, choices: choices}
 }
 
 // A computed alias's choices, after the `{` of its `#run` body:
@@ -3284,7 +3292,7 @@ parser_parse_alias_choices: fn(state: ^JetParserState) -> [TypeAliasChoice] {
     loop {
         condition: parser_parse_expression_no_struct_lit(^state, 1)
         chosen: parser_parse_alias_choice_type(^state, "if")
-        choices.push(TypeAliasChoice{cond: Val(condition.expr), target: chosen.ty, target_span: chosen.span})
+        choices.push(TypeAliasChoice{cond: Val(condition.expr.copy()), target: chosen.ty.copy(), target_span: chosen.span.copy()})
         parser_skip_semicolons(^state)
         if parser_current_kind(^state) != TOKEN_KW_ELSE {
             missing: parser_current(^state).span
@@ -3297,7 +3305,7 @@ parser_parse_alias_choices: fn(state: ^JetParserState) -> [TypeAliasChoice] {
             skip
         }
         fallback: parser_parse_alias_choice_type(^state, "else")
-        choices.push(TypeAliasChoice{cond: None, target: fallback.ty, target_span: fallback.span})
+        choices.push(TypeAliasChoice{cond: None, target: fallback.ty.copy(), target_span: fallback.span.copy()})
         break
     }
     parser_skip_semicolons(^state)
@@ -3348,7 +3356,7 @@ parser_parse_function_type_alias: fn(state: ^JetParserState, modifiers: ParsedIt
     name: parser_bump(^state)
     target: parser_parse_function_type_from(^state, 0, keyword.span)
     parser_finish_statement(^state)
-    TypeAliasDef{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, name: name.decoded, name_span: name.span, type_params: [TypeParam]{}, target: target.ty, target_span: target.span, span: parser_cover(name.span, target.span)}
+    TypeAliasDef{is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, name: name.decoded.copy(), name_span: name.span.copy(), type_params: [TypeParam]{}, target: target.ty.copy(), target_span: target.span.copy(), span: parser_cover(name.span, target.span)}
 }
 
 parser_apply_type_markers: fn(state: JetParserState, value: ^StructDef, markers: [Marker]) {
@@ -3413,7 +3421,7 @@ parser_parse_trait: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -
                 assoc: parser_bump(^state)
                 parser_bump(^state)
                 kw: parser_bump(^state)
-                assoc_types.push(NamedSpan{name: assoc.decoded, span: parser_cover(assoc.span, kw.span)})
+                assoc_types.push(NamedSpan{name: assoc.decoded.copy(), span: parser_cover(assoc.span, kw.span)})
                 parser_finish_data_member(^state, "associated type")
             }
             // `name: Type`, or `name: Type{default}`: a trait constant.
@@ -3422,13 +3430,13 @@ parser_parse_trait: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -
                 parser_bump(^state)
                 constant_type: parser_parse_type(^state, 0)
                 ^default: ExprNode?{None}
-                ^end: constant_type.span
+                ^end: constant_type.span.copy()
                 if parser_current_kind(^state) == TOKEN_LBRACE {
                     parsed_default: parser_parse_declared_default(^state, constant_type.ty, constant_type.span, "`}}` after a trait constant default")
-                    default = Val(parsed_default.expr)
-                    end = parsed_default.span
+                    default = Val(parsed_default.expr.copy())
+                    end = parsed_default.span.copy()
                 }
-                constants.push(TraitConstDecl{name: constant_name.decoded, name_span: constant_name.span, ty: constant_type.ty, ty_span: constant_type.span, default: default.move(), span: parser_cover(constant_name.span, end)})
+                constants.push(TraitConstDecl{name: constant_name.decoded.copy(), name_span: constant_name.span.copy(), ty: constant_type.ty.copy(), ty_span: constant_type.span.copy(), default: default.move(), span: parser_cover(constant_name.span, end)})
                 parser_finish_data_member(^state, "trait constant")
             }
             // Markers before a requirement attach to it, as they do to any
@@ -3477,7 +3485,7 @@ parser_parse_trait: fn(state: ^JetParserState, modifiers: ParsedItemModifiers) -
         scoped.scope = parser_intern(^state, "trait")
         cap = Val(scoped)
     }
-    TraitDef{span: parser_cover(modifiers.start_span, close.span), is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, name: parser_intern(^state, trait_name), name_span: name.span, supertraits: supertraits, assoc_types: assoc_types, constants: constants, methods: methods, markers: markers, cap: cap, laws: laws, type_params: type_params}
+    TraitDef{span: parser_cover(modifiers.start_span, close.span), is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, name: parser_intern(^state, trait_name), name_span: name.span.copy(), supertraits: supertraits, assoc_types: assoc_types, constants: constants, methods: methods, markers: markers, cap: cap, laws: laws, type_params: type_params}
 }
 
 // `Store: trait<T>`: a parameterized trait takes type parameters only. A
@@ -3637,7 +3645,7 @@ parser_parse_operator_rhs: fn(state: ^JetParserState, trait_name: String?, owner
         parser_add_error(^state, rhs.span, "`{name}` does not accept a type argument", "only {owned_trait_typed_argument_listed()} take a typed right-hand operand or source", "remove the type argument or use an arithmetic operator trait or `From`")
         return None
     }
-    Val(rhs.ty)
+    Val(rhs.ty.copy())
 }
 
 // `impl Type.Trait { … }` implements a trait; `impl Type { … }`

@@ -10,7 +10,11 @@
 //   symbols, then the Jet frames (function and file:line). Then the signal's
 //   default action ends the process: status 128 + signal, with a core dump
 //   where enabled, exactly as without the report.
-// Either way the program's observe step for a fault runs after the report
+// - A SIGSEGV in a guard of the plugin call the thread is running (a guest
+//   memory reservation past its open size, the guest stack's guard) is no
+//   report: the call's host side resumes and the call fails as a trap
+//   (PluginHost.jet pg_fault_land).
+// After a report the program's observe step for a fault runs
 // (Observe.jet jet_rt_observe_exit): the faulting task, an observed run's
 // dump and a recording's sync-order log. One thread reports; any other that
 // faults meanwhile waits for the end, and a fault inside the report or the
@@ -91,16 +95,18 @@ fault_start: fn() {
 }
 
 // sa_flags SA_SIGINFO | SA_RESTORER | SA_ONSTACK | SA_NODEFER. x86-64
-// refuses a handler without SA_RESTORER; the handler never returns, so its
-// restorer is never used. SA_NODEFER lets a fault inside the report reach
+// refuses a handler without SA_RESTORER. The handler returns only when it
+// lands a plugin guard fault, through the runtime's restorer
+// (jet_rt_process_signal_restore), whose rt_sigreturn loads the context it
+// edited. SA_NODEFER lets a fault inside the report reach
 // the handler again, which then takes the default action, and lets the
 // report re-raise its signal (fault_raise). No SA_RESETHAND: the handler is
 // the process's, so resetting it at the first fault would end the process
 // at a second thread's fault before the first's report is written.
+// The handler is this runtime's C-ABI export with the (signal, info,
+// context) signature.
 fault_action: fn(signal: I64, handler: I64) {
-    #Unsafe("rt_sigaction borrows the four-word action on the stack; handler is this runtime's C-ABI export with the (signal, info, context) signature") {
-        ^_: os_syscall_stack4_i64(I64{13}, signal, handler, I64{1275068420}, I64{0}, I64{0}, I64{8})
-    }
+    ^_: os_rt_sigaction_i64(signal, handler, I64{1275068420}, rt_process_signal_restore_address(), I64{0}, I64{0})
 }
 
 // Map and register this thread's 256 KiB alternate signal stack; its lowest
@@ -116,7 +122,7 @@ fault_stack_start: fn() -> I64 {
         os_store_i64(wrapping(stack + I64{8}), I64{0})
         os_store_i64(wrapping(stack + I64{16}), I64{262144})
         os_store_i64(wrapping(stack + I64{24}), I64{0})
-        status = host_syscall(I64{131}, stack, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+        status = host_sys_sigaltstack(stack, I64{0})
     }
     if (status < I64{0}) {
         alloc_unmap(stack, I64{262144})
@@ -133,7 +139,7 @@ priv fault_stack_end: fn(stack: I64) {
     }
     #Unsafe("stack is this thread's registered alternate stack, unused outside a handler; sigaltstack copies its first three words") {
         os_store_i64(wrapping(stack + I64{8}), I64{2})
-        ^_: host_syscall(I64{131}, stack, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+        ^_: host_sys_sigaltstack(stack, I64{0})
     }
     alloc_unmap(stack, I64{262144})
 }
@@ -143,17 +149,21 @@ priv fault_stack_end: fn(stack: I64) {
 
 // signal, siginfo_t (si_addr at 16) and ucontext_t (mcontext gregs at 40:
 // rbp 120, rsp 160, rip 168), as the kernel passes them to an SA_SIGINFO
-// handler. It never returns; the I64 result is the address-target shape.
+// handler. It returns only after landing a plugin guard fault; the I64
+// result is the address-target shape.
 #Export(c) jet_rt_fault_signal: fn(signal: I64, info: I64, context: I64) -> I64 {
+    // Before the report's claim: a guard fault in a plugin call is the
+    // call's trap, not the process's end.
+    if pg_fault_land(signal, info, context) { return I64{0} }
     // One report per process, claimed by the reporting thread's id: another
     // faulting thread waits for the end, and the reporting thread faulting
     // again, inside its report or observe step, ends the process now.
     if (fault_main_stack != I64{0}) {
-        me: trap_syscall(I64{186}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+        me: host_sys_gettid()
         holder: sync_cas(wrapping(fault_main_stack + I64{24}), I64{0}, me)
         if (holder == me) { fault_raise(signal) }
         if (holder != I64{0}) {
-            loop { ^_: trap_syscall(I64{34}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}) }
+            loop { ^_: host_sys_pause() }
         }
     }
     // No Secret outlives the process in its memory or its core (#5478),
@@ -178,12 +188,10 @@ priv fault_stack_end: fn(stack: I64) {
 // HostProcess.jet's gate: only the fault handler runs this, and a handler's
 // own calls are not counted.
 fault_raise: fn(signal: I64) {
-    #Unsafe("rt_sigaction borrows the four-word SIG_DFL action on the stack; tgkill signals this thread") {
-        ^_: os_syscall_stack4_i64(I64{13}, signal, I64{0}, I64{0}, I64{0}, I64{0}, I64{8})
-        process_value: os_getpid_i64()
-        thread: os_gettid_i64()
-        ^_: os_tgkill_i64(process_value, thread, signal)
-    }
+    ^_: os_rt_sigaction_i64(signal, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    process_value: os_getpid_i64()
+    thread: os_gettid_i64()
+    ^_: os_tgkill_i64(process_value, thread, signal)
     trap_defect_exit(wrapping(I64{128} + signal))
 }
 
@@ -316,9 +324,9 @@ trace_image: fn(lines: I64, frame: I64, address: I64, with_function: Bool) -> Bo
             // "/proc/self/exe\0", little-endian.
             os_store_i64(path, I64{7310238724270485551})
             os_store_i64(wrapping(path + I64{8}), I64{111567768086124})
-            fd: host_syscall(I64{257}, I64{-100}, path, I64{524288}, I64{0}, I64{0}, I64{0})
+            fd: host_sys_openat(I64{-100}, path, I64{524288}, I64{0})
             if (fd >= I64{0}) {
-                size: host_syscall(I64{8}, fd, I64{0}, I64{2}, I64{0}, I64{0}, I64{0})
+                size: host_sys_lseek(fd, I64{0}, I64{2})
                 if (size > I64{64}) {
                     mapped: os_map_untracked_i64(I64{0}, size, I64{1}, I64{2}, fd, I64{0})
                     if (mapped > I64{0}) {
@@ -326,7 +334,7 @@ trace_image: fn(lines: I64, frame: I64, address: I64, with_function: Bool) -> Bo
                         length = size
                     }
                 }
-                ^_: host_syscall(I64{3}, fd, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+                ^_: host_sys_close(fd)
             }
         }
         trace_unmap(path, I64{4096})
@@ -439,9 +447,8 @@ trace_lines_number: fn(lines: I64, value: I64) {
 // Unmap a mapping the trace made: its stub page, its path page, its view
 // of the executable or the text form's lines.
 trace_unmap: fn(address: I64, bytes: I64) {
-    #Unsafe("the trace made this mapping and holds no pointer into it past this call") {
-        ^_: os_unmap_untracked_i64(address, bytes)
-    }
+    // The trace made this mapping and holds no pointer into it past this call.
+    ^_: os_unmap_untracked_i64(address, bytes)
 }
 
 // The calling chain's Jet frames as the host reports them, innermost first,

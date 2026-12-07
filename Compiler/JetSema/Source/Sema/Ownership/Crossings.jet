@@ -84,7 +84,7 @@ sema_ownership_crossing_new_problem: fn(kind: SemaSendProblemKind) -> SemaSendab
 sema_ownership_crossing_prepend: fn(root: String, field: String, problem: ^^SemaSendabilityProblem) -> SemaSendabilityProblem {
     ^path: [String]{field}
     loop segment in problem.path.move() { path.push(segment) }
-    SemaSendabilityProblem{root: Val(root.copy()), path: path, kind: problem.kind}
+    SemaSendabilityProblem{root: Val(root.copy()), path: path, kind: problem.kind.copy()}
 }
 
 // One crossing query. A recursive nominal reaches itself through its fields,
@@ -388,7 +388,9 @@ sema_ownership_crossing_type_inner: fn(type_delta: [InternerDelta], ty: TypeID, 
             if view_apply {
                 return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.ViewBorrow))
             }
-            if sema_ownership_crossing_intrinsic_apply(^walk.type_delta, ty, leaf, environment, program, true) && leaf == "Cell" {
+            // A Plugin's instance, active call and owner count are words its
+            // thread updates unlocked, so a second thread would race them.
+            if sema_ownership_crossing_intrinsic_apply(^walk.type_delta, ty, leaf, environment, program, true) && (leaf == "Cell" || leaf == "Plugin") {
                 return Val(sema_ownership_crossing_new_problem(SemaSendProblemKind.ThreadConfined{name: leaf}))
             }
             // A weak link counts the same lock-backed cell a Shared cell does
@@ -606,6 +608,14 @@ sema_ownership_crossing_local_cell: fn(problem: SemaSendabilityProblem) -> Bool 
     }
 }
 
+// Whether the value is a loaded plugin: one guest instance its thread calls.
+sema_ownership_crossing_plugin: fn(problem: SemaSendabilityProblem) -> Bool {
+    if problem.kind == {
+        .ThreadConfined(name) -> name == "Plugin"
+        .ClosureNeedsTake | .ClosureCaptures | .CallableValue | .TraitValue(_) | .DeclaredLocal(_) | .LocalReactive(_) | .ViewBorrow | .SharedMutation | .UnknownType(_) -> false
+    }
+}
+
 // How the headline names the crossing value's type. A `#Local` type is keyed
 // by its declaring module. A Core key is a module identity, which the
 // diagnostic renderer spells as the reader writes it (`browser.Browser` when
@@ -622,6 +632,8 @@ sema_ownership_crossing_type_shown: fn(type_table: Interner, type_delta: [Intern
             return "{shown}{type_name(types_syntax(type_table, type_delta, ty)).removeprefix(head)}"
         }
     }
+    // A loaded plugin's type argument is a generated interface identity.
+    if sema_ownership_crossing_plugin(problem) { return "Plugin" }
     type_name(types_syntax(type_table, type_delta, ty))
 }
 
@@ -674,6 +686,7 @@ sema_ownership_crossing_diagnostic: fn(type_table: Interner, type_delta: [Intern
         local_cell && crossing == SemaSendCrossing.ParallelWorker -> "create the `Cell<T>` inside each worker, or use `Shared<T>` for synchronized state"
         local_cell && crossing == SemaSendCrossing.HTTPHandler -> "capture only owned sendable values in the HTTP handler, or use `Shared<T>` for synchronized state"
         local_cell && crossing == SemaSendCrossing.Kernel -> "pass an owned sendable value to the kernel, or keep the local cell outside the kernel"
+        sema_ownership_crossing_plugin(problem) && (crossing == SemaSendCrossing.TaskCapture || crossing == SemaSendCrossing.TaskResult) -> "load the plugin inside the task that calls it, or make the calls before spawning"
         local_cell && crossing == SemaSendCrossing.InterruptCallback -> "pass a named function, or capture only owned sendable values in the callback"
         crossing == SemaSendCrossing.ChannelSend -> "send plain owned data instead, or rebuild the value as an owned copy before calling `.send()`"
         crossing == SemaSendCrossing.TaskCapture || crossing == SemaSendCrossing.TaskResult -> "give the task plain owned data, or rebuild the value as an owned copy before spawning"

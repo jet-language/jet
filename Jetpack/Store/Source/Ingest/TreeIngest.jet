@@ -66,15 +66,11 @@ VerificationStatus: struct {
     reseal_needed: Bool,
 }
 
-store_try_entry_output_hash: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry) -[FS, Env, State]> String StoreError! {
-    store_try_entry_output_hash_with_options(verification, roots, entry, false)!
-}
-
-store_try_entry_output_hash_with_options: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, force_full: Bool) -[FS, Env, State]> String StoreError! {
+store_try_entry_output_hash: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, *, force_full: Bool{false}) -[FS, Env, State]> String StoreError! {
     hangar: roots.hangar_dir()
     canonical_hangar: files.canonicalize(hangar) !! hangar
     hangar_root: if store_path_starts_with(entry.out, hangar) || store_path_starts_with(entry.out, canonical_hangar) { Val(canonical_hangar) } else { None }
-    verified: if store_verified_output_hash_with_options(verification, entry.out, hangar_root, entry.platform_artifact_kind != "", force_full, !force_full) == {
+    verified: if store_verified_output_hash_status(verification, entry.out, hangar_root, entry.platform_artifact_kind != "", force_full, write_seal: !force_full) == {
         .Ok(value) -> value
         .Err(error) -> {
             if error.is_not_found() {
@@ -105,13 +101,13 @@ store_verified_output_hash: fn(verification: StoreVerification, path: String, ha
 // malformed, or drifting seal takes the full canonical hash path and writes
 // a fresh seal only when that hash agrees with the canonical object name.
 store_verified_output_hash_persistent: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool) -[FS, Env, State]> String StoreError! {
-    Ok(store_verified_output_hash_persistent_with_status(verification, path, hangar_root, allow_semantic_xattrs, false)!.digest)
+    Ok(store_verified_output_hash_status(verification, path, hangar_root, allow_semantic_xattrs, false)!.digest)
 }
 
 // Full cryptographic verification for `jetpack hangar verify`: bypasses the
 // seal and the memo, then refreshes the seal after a clean hash.
 store_full_verified_output_hash: fn(verification: StoreVerification, path: String, hangar_root: String, allow_semantic_xattrs: Bool) -[FS, Env, State]> String StoreError! {
-    Ok(store_verified_output_hash_persistent_with_status(verification, path, Val(hangar_root), allow_semantic_xattrs, true)!.digest)
+    Ok(store_verified_output_hash_status(verification, path, Val(hangar_root), allow_semantic_xattrs, true)!.digest)
 }
 
 // Doctor's read-only form of the seal decision: never mutates the Hangar.
@@ -127,11 +123,7 @@ VerifiedOutputHash: struct {
     status: VerificationStatus,
 }
 
-store_verified_output_hash_persistent_with_status: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool, force_full: Bool) -[FS, Env, State]> VerifiedOutputHash StoreError! {
-    store_verified_output_hash_with_options(verification, path, hangar_root, allow_semantic_xattrs, force_full, true)!
-}
-
-store_verified_output_hash_with_options: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool, force_full: Bool, write_seal: Bool) -[FS, Env, State]> VerifiedOutputHash StoreError! {
+store_verified_output_hash_status: fn(verification: StoreVerification, path: String, hangar_root: String?, allow_semantic_xattrs: Bool, force_full: Bool, *, write_seal: Bool{true}) -[FS, Env, State]> VerifiedOutputHash StoreError! {
     if !force_full && hangar_root == .Val(root) && store_check_seal(verification, path, root)! == .Val(digest) {
         return Ok(VerifiedOutputHash{digest: digest, status: VerificationStatus{reused: true, resealed: false, reseal_needed: false}})
     }
@@ -154,7 +146,7 @@ store_hash_output_content: fn(path: String, hangar_root: String?, allow_semantic
         return Ok(pkg_try_output_hash_of_in_hangar(path, root, allow_semantic_xattrs)!)
     }
     ^hook: EnvelopeWalkHook.recording()
-    Ok(pkg_try_output_hash_of_with_policy(path, allow_semantic_xattrs, ^hook)!)
+    Ok(pkg_try_output_hash_of_hooked(path, allow_semantic_xattrs, ^hook)!)
 }
 
 // Memoized `sha256-<hex>` of one regular file.
@@ -465,7 +457,7 @@ store_quarantine_invalid_entry: fn(verification: StoreVerification, roots: Hanga
     // stamp memo and a sealed digest may both trust content this entry is
     // explicitly suspected of drifting from.
     store_invalidate_verified_digest(verification, found.out)
-    proof: store_verify_cache_entry_with_graph(verification, roots, found, found.reference, expectation, Val(graph))
+    proof: store_verify_cache_entry_against_graph(verification, roots, found, found.reference, expectation, Val(graph))
     if proof.trusted() {
         return
     }
@@ -474,7 +466,7 @@ store_quarantine_invalid_entry: fn(verification: StoreVerification, roots: Hanga
     // unprovable read is not proof of drift; the record is quarantined either way.
     quarantine_output: if {
         found.envelope.output_hash == "" -> false
-        else -> if store_try_entry_output_hash_with_options(verification, roots, found, true) == {
+        else -> if store_try_entry_output_hash(verification, roots, found, force_full: true) == {
             .Ok(actual) -> actual != found.envelope.output_hash
             .Err(_) -> if store_try_entry_output_hash(verification, roots, found) == .Ok(actual) { actual != found.envelope.output_hash } else { false }
         }
@@ -752,7 +744,7 @@ store_ingest_stage_and_commit: fn(verification: StoreVerification, roots: Hangar
         if request.allow_semantic_xattrs() { store_copy_semantic_xattrs_tree(source, destination)! }
         store_seal_node(destination) !! return Err(store_ingest_store_error(err))
         ^hook: EnvelopeWalkHook.recording()
-        digest: pkg_try_output_hash_of_with_policy(destination, request.allow_semantic_xattrs(), ^hook) !! return Err(store_ingest_hash_error(destination, err.message()))
+        digest: pkg_try_output_hash_of_hooked(destination, request.allow_semantic_xattrs(), ^hook) !! return Err(store_ingest_hash_error(destination, err.message()))
         named_digests[name] = digest
         staged_outs[name] = destination
     }

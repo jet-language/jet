@@ -334,6 +334,7 @@ use {
         foundation_byte_text,
         jet_target_active_os_name,
         jet_target_layout_from_machine,
+        jet_target_layout_pointer_bytes,
         jet_target_machine_for_facts,
         jet_target_machine_board_sensor_v1,
         jet_target_machine_board_virt_aarch64,
@@ -426,7 +427,7 @@ use {
         PackageFacts,
         PackageGrant,
         pkg_compute_package_effects,
-        pkg_effect_enforce_with_written_allow,
+        pkg_effect_enforce_against_allow,
         pkg_effect_module_owners,
         pkg_lint_e1293,
         pkg_lint_policy_is_denied,
@@ -525,6 +526,14 @@ jet_driver_module_display: fn(relative_path: String) -> String {
     parts.join("/")
 }
 
+// A source unit's module path: an embedded Core unit is its module name
+// (`core.color`), whatever file holds it; any other unit is its file's path
+// from its package root without the extension.
+jet_driver_unit_module_path: fn(unit: JetDriverSourceUnit) -> String {
+    if jet_driver_unit_is_embedded(unit) { return unit.module_name.copy() }
+    jet_driver_module_display(unit.relative_path)
+}
+
 // A dependency package is checked as its own package. A dependency with
 // errors fails the importer once per dependency package: its own errors are
 // reported inline, followed by one E0626 naming the package and the check
@@ -550,7 +559,7 @@ jet_driver_summarize_dependency_reports: fn(load: JetDriverLoadResult, diagnosti
     loop _ in load.packages { failing.push(false) }
     loop diagnostic in diagnostics.move() {
         // Diagnostics name a source by its display path; package roots are canonical.
-        source_path: diagnostic.source_path ?? ""
+        source_path: diagnostic.source_path.copy() ?? ""
         path: if source_path.len() == 0 { "" } else { jet_driver_physical_path(entry_root, source_path) }
         ^owner: -1
         ^owner_length: -1
@@ -1262,8 +1271,8 @@ jet_driver_doc_modules: fn(request: JetDriverCompileRequest, load: JetDriverLoad
                 file_cap: graph.programs[index].file_cap.copy(),
                 reexports: sema_public_api_reexports(^td_doc, registration, graph, registered_index),
                 alias_shown: sema_type_alias_shown_params(^td_doc, registration, registered_index, graph.programs[index].items),
-                dsl_tokens: dsl_facts.tokens,
-                dsl_regions: dsl_facts.regions,
+                dsl_tokens: dsl_facts.tokens.copy(),
+                dsl_regions: dsl_facts.regions.copy(),
                 library_effects: sema_library_effect_view(registration.interner.names, library_effects, registered),
                 retained_globals: jet_driver_retained_globals(registration.interner, graph, graph_module),
             },
@@ -1904,6 +1913,12 @@ jet_driver_selected_target_machine: fn(
         .Val(.Wasm) -> return Val(jet_target_machine_wasm_wasi(compiler_version))
         .Val(_) | .None -> {}
     }
+    // The target table gives every supported triple its pointer and `size_t`
+    // width; a triple it does not list has no layout to build with.
+    if jet_target_layout_pointer_bytes(target_triple) == None {
+        diagnostics.push(jet_driver_diagnostic_without_span("E3302", "target `{target_triple}` is not available", "Jet's target table gives no pointer or `size_t` width for this triple, or its C ABI is narrower than its architecture's, so no layout or `#build.target.layout` fact could describe it", "build for a target the table lists, such as x86_64-unknown-linux-gnu, aarch64-apple-darwin or wasm32-wasip2"))
+        return None
+    }
     Val(jet_target_machine_for_facts(false, false, target_triple, compiler_version))
 }
 
@@ -2246,7 +2261,7 @@ jet_driver_comptime_codec_refs: fn(graph: SemaRegistrationGraph, index: ^JetDriv
     ^td: [InternerDelta]{}
     loop target in targets {
         loop method in sema_comptime_codec_methods(^td, graph, target.ty, module_identity, target.encode, target.decode) {
-            refs.push(JetDriverComptimeFunctionRef{module_identity: method.module_identity, function_key: method.key})
+            refs.push(JetDriverComptimeFunctionRef{module_identity: method.module_identity.copy(), function_key: method.key.copy()})
         }
     }
     if !index.owners_built { jet_driver_comptime_owners_build(graph, ^index) }
@@ -2276,10 +2291,10 @@ jet_driver_comptime_owner_refs: fn(graph: SemaRegistrationGraph, index: ^JetDriv
     ^td: [InternerDelta]{}
     loop type_id in ir_comptime_expression_types(tree, roots, body) {
         loop method in sema_comptime_close_methods(^td, graph, type_id, module_identity) {
-            refs.push(JetDriverComptimeFunctionRef{module_identity: method.module_identity, function_key: method.key})
+            refs.push(JetDriverComptimeFunctionRef{module_identity: method.module_identity.copy(), function_key: method.key.copy()})
         }
         loop method in sema_comptime_render_methods(^td, graph, ^index.render, type_id, module_identity, ^rendered) {
-            refs.push(JetDriverComptimeFunctionRef{module_identity: method.module_identity, function_key: method.key})
+            refs.push(JetDriverComptimeFunctionRef{module_identity: method.module_identity.copy(), function_key: method.key.copy()})
         }
     }
 }
@@ -2296,7 +2311,7 @@ jet_driver_comptime_body_refs: fn(graph: SemaRegistrationGraph, index: ^JetDrive
     jet_driver_comptime_owner_refs(graph, ^index, module_identity, tree, roots, body, ^refs)
     ^td: [InternerDelta]{}
     loop method in sema_comptime_bound_methods(^td, graph, tree, module_identity) {
-        refs.push(JetDriverComptimeFunctionRef{module_identity: method.module_identity, function_key: method.key})
+        refs.push(JetDriverComptimeFunctionRef{module_identity: method.module_identity.copy(), function_key: method.key.copy()})
     }
     refs
 }
@@ -2449,11 +2464,11 @@ jet_driver_comptime_node_impure: fn(graph: SemaRegistrationGraph, index: ^JetDri
     closure_row: jet_driver_comptime_closure_row(graph, ^index, row, checked_functions[row], function, true, local_value)
     if local_value {
         index.nodes[id].local_known = true
-        index.nodes[id].local_impurity = closure_row.local_impurity
+        index.nodes[id].local_impurity = closure_row.local_impurity.copy()
         return index.nodes[id].local_impurity != None
     }
     index.nodes[id].module_known = true
-    index.nodes[id].module_impurity = closure_row.module_impurity
+    index.nodes[id].module_impurity = closure_row.module_impurity.copy()
     index.nodes[id].module_impurity != None
 }
 
@@ -2611,7 +2626,7 @@ jet_driver_comptime_function_closure: fn(
     ^dsl_waits: [SemaDSLEvaluation]{}
     ^complete: true
     ^incomplete: [SemaTotalityRow]{}
-    ^impurity: seeded.impurity
+    ^impurity: seeded.impurity.copy()
     // #3708: obligations against unannotated callees settle over the closure.
     ^failure_closure: SemaComptimeFailureClosure{}
     ^cursor: 0
@@ -2725,7 +2740,7 @@ jet_driver_comptime_function_closure: fn(
                 settles = false
             }
             else -> {
-                function: checked.function ?? {
+                function: checked.function.copy() ?? {
                     if module_value && impurity == None {
                         impurity = sema_comptime_call_facts_impurity(graph, checked.call_facts, local_value)
                     }
@@ -2745,14 +2760,14 @@ jet_driver_comptime_function_closure: fn(
                 }
                 closure_row: jet_driver_comptime_closure_row(graph, ^index, kept_row, checked, function, module_value && impurity == None, local_value)
                 if module_value && impurity == None {
-                    impurity = if local_value { closure_row.local_impurity } else { closure_row.module_impurity }
+                    impurity = if local_value { closure_row.local_impurity.copy() } else { closure_row.module_impurity.copy() }
                 }
                 loop found in closure_row.refs {
                     successor: jet_driver_comptime_function_ref_add(^index, ^queue, ^queue_nodes, ^queued, found.module_identity, found.function_key)
                     if settles { successors.push(successor) }
                 }
                 functions.push(function)
-                functions.extend(checked.conversions)
+                functions.extend(checked.conversions.copy())
                 sema_comptime_failure_closure_add(graph, ^failure_closure, checked)
                 if (index.checked_at[node] < 0 || stale_row >= 0) && !unlanded { store = true }
             }
@@ -4390,7 +4405,7 @@ jet_driver_comptime_flush_items: fn(
             flushed.stop = Val(jet_driver_comptime_run_result(values, checked_functions, trace, false, false))
             return flushed
         }
-        value: eval_result.value ?? {
+        value: eval_result.value.copy() ?? {
             diagnostics.push(jet_driver_diagnostic_at_registration_site(graph, comptime_request.module_identity, "E0003", comptime_request.span, "a complete comptime evaluation returned no value", "a staged value is recorded only after successful evaluation", "preserve the completed comptime value"))
             flushed.stop = Val(jet_driver_comptime_run_result(values, checked_functions, trace, false, false))
             return flushed
@@ -4411,7 +4426,7 @@ jet_driver_comptime_flush_items: fn(
             }
             ^dsl_raw_span: evaluation.span
             if ast_expr_kind(evaluation.source_tables, evaluation.source_expression) == .TypedLit {
-                if typed_lit_body_as_dsl(ast_expr_typed_lit(evaluation.source_tables, evaluation.source_expression).body) == .Val(dsl_part) { dsl_raw_span = dsl_part.raw_span }
+                if typed_lit_body_as_dsl(ast_expr_typed_lit(evaluation.source_tables, evaluation.source_expression).body) == .Val(dsl_part) { dsl_raw_span = dsl_part.raw_span.copy() }
             }
             ^dsl_recorded: jet_driver_comptime_item_value(native.types.interner[0], source, value, comptime_request.expression)
             dsl_recorded.place = Val(SemaComptimeBodyPlace{owner: source.key.copy(), source: dsl_raw_span, site: evaluation.span})
@@ -4459,12 +4474,12 @@ jet_driver_comptime_enrich_stop: fn(
     ^use_local: Span?{None}
     if jet_driver_source_location_for_registration_module(graph, module_identity, use_agg_span) == .Val(loc) {
         shift: loc.source_start - loc.aggregate_start
-        use_path = Val(loc.source_path)
+        use_path = Val(loc.source_path.copy())
         use_local = Val(Span{start: use_agg_span.start + shift, end: use_agg_span.end + shift})
     }
     placed: jet_driver_comptime_enrich_stop_placed(^^diagnostic, stop_frames, snapshot, use_path, use_local, is_marker_batch)
-    if placed.enriched { return placed.diagnostic }
-    jet_driver_attach_registration_source_location(placed.diagnostic, graph, module_identity)
+    if placed.enriched { return placed.diagnostic.copy() }
+    jet_driver_attach_registration_source_location(placed.diagnostic.copy(), graph, module_identity)
 }
 
 JetDriverComptimeExtraCaller: struct {
@@ -4487,7 +4502,7 @@ jet_driver_comptime_enrich_stop_placed: fn(
     origin_src: jet_driver_comptime_lookup_source(snapshot, origin_frame.file) ?? return {enriched: false, diagnostic: diagnostic.move()}
     origin_pos: jet_driver_comptime_line_span(origin_src.source, origin_frame.line, origin_frame.column) ?? return {enriched: false, diagnostic: diagnostic.move()}
     ^out: diagnostic.move()
-    out.span = Val(origin_pos.span)
+    out.span = Val(origin_pos.span.copy())
     out = diagnostic_with_source_mapping(^^out, origin_src.display, 0, 0)
     use_label: if is_marker_batch { "called from this marker check" } else { "called from this #run expression" }
     ^extra_caller: JetDriverComptimeExtraCaller?{None}
@@ -4503,7 +4518,7 @@ jet_driver_comptime_enrich_stop_placed: fn(
             use_src == .Val(u) -> {
                 line: diagnostic_line_at(u.source, local_span.start)
                 trimmed: if jet_driver_comptime_line_span(u.source, line, 0) == .Val(p) { p.trimmed } else { "" }
-                extra_caller = Val(JetDriverComptimeExtraCaller{function: if is_marker_batch { "marker check" } else { "#run" }, display: u.display, line: line, trimmed: trimmed})
+                extra_caller = Val(JetDriverComptimeExtraCaller{function: if is_marker_batch { "marker check" } else { "#run" }, display: u.display.copy(), line: line, trimmed: trimmed})
             }
         }
     }
@@ -4633,7 +4648,7 @@ jet_driver_comptime_trail_text: fn(
         lines.push(frame.line)
         ^trimmed: ""
         if jet_driver_comptime_lookup_source(snapshot, frame.file) == .Val(frame_src) {
-            if jet_driver_comptime_line_span(frame_src.source, frame.line, 0) == .Val(pos) { trimmed = pos.trimmed }
+            if jet_driver_comptime_line_span(frame_src.source, frame.line, 0) == .Val(pos) { trimmed = pos.trimmed.copy() }
         }
         sources.push(trimmed)
     }
@@ -5102,10 +5117,10 @@ jet_driver_comptime_run: fn(
                     if !jet_driver_comptime_any_available(available, previous_waits) && !jet_driver_comptime_batch_computes(batch, previous_waits) {
                         wait_rows.push(
                             JetDriverComptimeWaitRow{
-                                key: source.key,
-                                name: source.name,
-                                module_identity: source.module_identity,
-                                span: source.span,
+                                key: source.key.copy(),
+                                name: source.name.copy(),
+                                module_identity: source.module_identity.copy(),
+                                span: source.span.copy(),
                                 dependencies: previous_waits.copy(),
                             },
                         )
@@ -5181,17 +5196,17 @@ jet_driver_comptime_run: fn(
                 if checked_item.waiting_dependencies.len() > 0 {
                     loop diagnostics.len() > item_diagnostic_start { ^_: diagnostics.pop() }
                     if !had_item_diagnostics {
-                        jet_driver_comptime_settled_put(^settled_waits, source.module_identity, source.key, checked_item.waiting_dependencies)
+                        jet_driver_comptime_settled_put(^settled_waits, source.module_identity, source.key, checked_item.waiting_dependencies.copy())
                     } else {
                         jet_driver_comptime_settled_drop(^settled_waits, source.module_identity, source.key)
                     }
                     wait_rows.push(
                         JetDriverComptimeWaitRow{
-                            key: source.key,
-                            name: source.name,
-                            module_identity: source.module_identity,
-                            span: source.span,
-                            dependencies: checked_item.waiting_dependencies,
+                            key: source.key.copy(),
+                            name: source.name.copy(),
+                            module_identity: source.module_identity.copy(),
+                            span: source.span.copy(),
+                            dependencies: checked_item.waiting_dependencies.copy(),
                         },
                     )
                     requeue = true
@@ -5235,7 +5250,7 @@ jet_driver_comptime_run: fn(
                 // values; that value stands (sema_comptime_fold).
                 ^folded: checked_item.folded.move()
                 checked_item.folded = None
-                ^comptime_request: checked_item.request ?? {
+                ^comptime_request: checked_item.request.copy() ?? {
                     diagnostics.push(jet_driver_diagnostic_at_program_site(programs[0], source.module_identity, "E0003", source.span, "a complete comptime item check returned no typed evaluation request", "each staged value is evaluated only from its complete checked expression", "retain the canonical Sema comptime request"))
                     sema_comptime_body_work_flush(environments[0].comptime_body_publication, request.trace_sink, "sema.comptime")
                     return jet_driver_comptime_run_result(values, checked_functions, trace, false, false)
@@ -5250,7 +5265,7 @@ jet_driver_comptime_run: fn(
                 // evaluation; a computed path is evaluated.
                 if jet_driver_comptime_literal_input(comptime_request.expression) == .Val(literal_input) {
                     value: jet_driver_comptime_read_input(request, source.source_file, literal_input) !! {
-                        diagnostics.push(jet_driver_attach_program_source_location(err.diagnostic, programs[0], source.module_identity))
+                        diagnostics.push(jet_driver_attach_program_source_location(err.diagnostic.copy(), programs[0], source.module_identity))
                         refused_any = true
                         skip
                     }
@@ -5378,7 +5393,7 @@ jet_driver_comptime_run: fn(
                     if closure.waiting_dependencies.len() == 0 && (closure_failed || closure.impurity != None) {
                         if !source.ahead || closure.impurity != None {
                             failure: if jet_driver_first_error_since(diagnostics, closure_diagnostic_start) == .Val(error_index) { diagnostics[error_index].what.copy() } else { "a function it calls does not check completely" }
-                            local_reason = Val(closure.impurity ?? "a function it calls fails its compile-time check ({failure})")
+                            local_reason = Val(closure.impurity.copy() ?? "a function it calls fails its compile-time check ({failure})")
                         }
                     }
                     loop diagnostics.len() > closure_diagnostic_start { ^_: diagnostics.pop() }
@@ -5407,7 +5422,7 @@ jet_driver_comptime_run: fn(
                         loop diagnostics.len() > closure_diagnostic_start { ^_: diagnostics.pop() }
                     }
                     if closure.waiting_dependencies.len() == 0 && (closure_failed || closure.impurity != None) {
-                        reason: closure.impurity ?? "a function it calls does not check completely"
+                        reason: closure.impurity.copy() ?? "a function it calls does not check completely"
                         jet_driver_module_value_refused(^environments[0], programs[0], ^comptime_scopes, available, source, true, reason, ^diagnostics)
                         refused_any = true
                         skip
@@ -5457,10 +5472,10 @@ jet_driver_comptime_run: fn(
                     }
                     wait_rows.push(
                         JetDriverComptimeWaitRow{
-                            key: source.key,
-                            name: source.name,
-                            module_identity: source.module_identity,
-                            span: source.span,
+                            key: source.key.copy(),
+                            name: source.name.copy(),
+                            module_identity: source.module_identity.copy(),
+                            span: source.span.copy(),
                             dependencies: dependencies,
                         },
                     )
@@ -5693,8 +5708,8 @@ jet_driver_comptime_reach_expr: fn(reach: ^JetDriverComptimeReach, tree: BodyTre
         .StrLit(parts) -> {
             loop part in parts {
                 if part == {
-                    .Interpolation(value, debug) -> {
-                        if debug { reach.everything = true }
+                    .Interpolation(value, debug_value) -> {
+                        if debug_value { reach.everything = true }
                         jet_driver_comptime_reach_expr(^reach, tree, value)
                     }
                     .Literal(_) -> {}
@@ -5908,13 +5923,13 @@ jet_driver_retain_prelude_module: fn(load: ^JetDriverLoadResult, original: ^^Sem
         return false
     }
     file_diagnostics: load.diagnostics.len()
-    file: SourceFile{id: source_file_id(original.source_file), path: original.source_file, source: original.source}
+    file: SourceFile{id: source_file_id(original.source_file), path: original.source_file.copy(), source: original.source.copy()}
     jet_driver_add_source_file(^load.source_files, file, ^load.diagnostics)
     jet_driver_add_source_file(^load.generated_source_files, file, ^load.diagnostics)
     if load.diagnostics.len() != file_diagnostics { return false }
     source_unit_index: load.source_units.len()
-    load.source_units.push(JetDriverSourceUnit{root_index: -1, file_index: -1, root_identity: original.package_identity, package_identity: original.package_identity, module_name: original.module_name, path: original.source_file, relative_path: original.module_path, source_segments: original.source_segments, source_origin: original.source_origin, in_namespace: false})
-    load.modules.push(JetDriverLoadedModule{source_unit_index: source_unit_index, source_identity: jet_driver_source_identity(original.package_identity, original.source_file), package_identity: original.package_identity, module_identity: module_intern(^load.module_table, module_identity), module_name: original.module_name, program: original.program.move()})
+    load.source_units.push(JetDriverSourceUnit{root_index: -1, file_index: -1, root_identity: original.package_identity.copy(), package_identity: original.package_identity.copy(), module_name: original.module_name.copy(), path: original.source_file.copy(), relative_path: original.module_path.copy(), source_segments: original.source_segments.copy(), source_origin: original.source_origin.copy(), in_namespace: false})
+    load.modules.push(JetDriverLoadedModule{source_unit_index: source_unit_index, source_identity: jet_driver_source_identity(original.package_identity, original.source_file), package_identity: original.package_identity.copy(), module_identity: module_intern(^load.module_table, module_identity), module_name: original.module_name.copy(), program: original.program.move()})
     true
 }
 
@@ -6996,6 +7011,10 @@ JetDriverLoweringInputs: struct {
     // The element types whose layout the compile's comptime items read
     // (JetDriverCompileTrace.pool_pins), for IRChecks.pool_pins.
     pool_pins: [IRPoolMark]{[IRPoolMark]{}},
+    // `JetDriverCompileRequest.expanded_companions`: the expanded companions
+    // the image's line rows name for the code a marker made
+    // (jet_driver_expand_companions).
+    companions: [JetDriverCompanion]{[JetDriverCompanion]{}},
 }
 
 JetDriverLoweringInputsResult: struct {
@@ -7034,7 +7053,7 @@ jet_driver_lowering_inputs_with: fn(request: JetDriverCompileRequest, preloaded:
             compile.internal_problem = jet_driver_keep_going_faults(kg)
         }
         jet_driver_keep_going_diagnostics(^kg, "final", compile.diagnostics)
-        compile.keep_going_rows = kg.rows
+        compile.keep_going_rows = kg.rows.copy()
         jet_driver_trace_keep_going_end(request.trace_sink, compile.keep_going_rows.len())
     }
     JetDriverLoweringInputsResult{compile: compile.move(), inputs: capture.lowering_inputs.move()}
@@ -7154,7 +7173,7 @@ jet_driver_registration_module_inputs: fn(
                 module_identity: modules[loaded_index].module_identity,
                 module_name: modules[loaded_index].module_name.copy(),
                 core_source_alias: core_source_alias,
-                module_path: jet_driver_module_display(unit.relative_path),
+                module_path: jet_driver_unit_module_path(unit),
                 declared_module: modules[loaded_index].declared_module.copy(),
                 source_file: unit.path.copy(),
                 source_segments: unit.source_segments.copy(),
@@ -7177,8 +7196,9 @@ jet_driver_registration_module_inputs: fn(
 
 // A module's file from its package root, its package's manifest facts, which
 // its Module record names, whether `policy.memory` names the file as one
-// of the package's kernel files, and whether the package is one of the Jet
-// toolchain's own (jet_driver_mark_toolchain_packages).
+// of the package's kernel files, whether the package is one of the Jet
+// toolchain's own (jet_driver_mark_toolchain_packages), and what the native
+// provider registry says of it (jet_driver_mark_native_providers).
 jet_driver_module_meta_source: fn(unit: JetDriverSourceUnit, packages: [JetDriverPackageInfo]) -> SemaModuleMetaSource {
     ^meta: SemaModuleMetaSource{file: unit.relative_path.copy()}
     loop package in packages {
@@ -7188,6 +7208,7 @@ jet_driver_module_meta_source: fn(unit: JetDriverSourceUnit, packages: [JetDrive
             meta.memory_kernel = sema_unsafe_path_within(meta.file, kernel)
         }
         meta.toolchain = package.toolchain
+        meta.native_admission = package.native_admission.copy()
         break
     }
     meta
@@ -7215,9 +7236,9 @@ jet_driver_project_completed_check: fn(
         jet_driver_compile_result(^owned_load, Val(JetDriverStage.Check), false, trace)
     } else {
         projected: jet_driver_doc_modules(request, owned_load, graph, resolved_registration, values, effect_identity, true, ^capture)
-        owned_load.doc_modules = projected.modules
-        owned_load.doc_name_ledger = projected.name_ledger
-        owned_load.doc_memory_facts = projected.memory_facts
+        owned_load.doc_modules = projected.modules.copy()
+        owned_load.doc_name_ledger = projected.name_ledger.copy()
+        owned_load.doc_memory_facts = projected.memory_facts.copy()
         if owned_load.doc_modules.len() != owned_load.modules.len() || capture.entry_module == None {
             jet_driver_compile_internal_result(^owned_load, trace, "the retained checked projection lost its loaded-module ownership bijection or canonical entry")
         } else {
@@ -7230,7 +7251,7 @@ jet_driver_project_completed_check: fn(
         capture.source_modules = [Int]{}
         capture.entry_module = None
     }
-    JetDriverCheckedProjectionResult{compile: compile.move(), source_modules: capture.source_modules, entry_module: capture.entry_module, schema_ingress: capture.schema_ingress}
+    JetDriverCheckedProjectionResult{compile: compile.move(), source_modules: capture.source_modules.copy(), entry_module: capture.entry_module.copy(), schema_ingress: capture.schema_ingress.copy()}
 }
 
 jet_driver_checked_projection: fn(owned_request: ^^JetDriverCompileRequest) -> JetDriverCheckedProjectionResult Err! {
@@ -7244,7 +7265,7 @@ jet_driver_checked_projection: fn(owned_request: ^^JetDriverCompileRequest) -> J
         capture.entry_module = None
         capture.job_rows = [JetDriverJobRow]{}
     }
-    JetDriverCheckedProjectionResult{compile: compile.move(), source_modules: capture.source_modules, entry_module: capture.entry_module, schema_ingress: capture.schema_ingress, job_rows: capture.job_rows}
+    JetDriverCheckedProjectionResult{compile: compile.move(), source_modules: capture.source_modules.copy(), entry_module: capture.entry_module.copy(), schema_ingress: capture.schema_ingress.copy(), job_rows: capture.job_rows.copy()}
 }
 
 // `jet budget`'s preflight: the `Check` compile of `request` and, when it
@@ -7257,7 +7278,7 @@ jet_driver_budget_projection: fn(owned_request: ^^JetDriverCompileRequest) -> Je
     ^kg: jet_driver_keep_going_log(None)
     compile: jet_driver_compile_stages(request, ^preloaded, ^kg, false, ^capture)!
     if !compile.complete { capture.budget_specs = [JetDriverBudgetSpec]{} }
-    JetDriverCheckedProjectionResult{compile: compile.move(), source_modules: [Int]{}, entry_module: None, schema_ingress: None, budget_specs: capture.budget_specs, budget_facts: capture.budget_facts}
+    JetDriverCheckedProjectionResult{compile: compile.move(), source_modules: [Int]{}, entry_module: None, schema_ingress: None, budget_specs: capture.budget_specs.copy(), budget_facts: capture.budget_facts.copy()}
 }
 
 jet_driver_compile: fn(owned_request: ^^JetDriverCompileRequest) -> JetDriverCompileResult Err! {
@@ -7310,7 +7331,7 @@ jet_driver_eval_probes: fn(compilation_names: ^NameTable, ask: JetDriverEvalAsk?
         expression: parsed.expression.move() ?? return None
         ^probe_tables: expression.tables.move()
         jet_driver_remap_parsed_tables(^compilation_names, expression.names.move(), ^probe_tables)
-        return Val(sema_eval_probes([SemaEvalProbe]{SemaEvalProbe{module_identity: input.module_identity, offset: at, tables: probe_tables.move(), expressions: [ExprNode]{expression.node}}}))
+        return Val(sema_eval_probes([SemaEvalProbe]{SemaEvalProbe{module_identity: input.module_identity, offset: at, tables: probe_tables.move(), expressions: [ExprNode]{expression.node.copy()}}}))
     }
     None
 }
@@ -7371,7 +7392,7 @@ JetDriverCompileSelectionRestore: struct {
 }
 
 jet_driver_compile_selection_restore: fn(request: ^JetDriverCompileRequest, saved: ^^JetDriverCompileSelectionRestore) {
-    request.mode = saved.mode
+    request.mode = saved.mode.copy()
     request.capture_build_program = saved.capture_build_program
     request.capture_build_nodes = saved.capture_build_nodes
     if saved.entry_path.move() == .Val(path) { request.authorized_sources.entry_path = path.move() }
@@ -7420,7 +7441,7 @@ jet_driver_compile_keep_going: fn(owned_request: ^^JetDriverCompileRequest, opti
     }
     // Reports of a stage that returned early; recorded rows are not repeated.
     jet_driver_keep_going_diagnostics(^kg, "final", result.diagnostics)
-    result.keep_going_rows = kg.rows
+    result.keep_going_rows = kg.rows.copy()
     jet_driver_trace_keep_going_end(request.trace_sink, result.keep_going_rows.len())
     result
 }
@@ -7530,7 +7551,7 @@ priv JetDriverExpandWait: struct {
 jet_driver_comptime_expansions: fn(request: JetDriverCompileRequest, core_cache: ^SemaCoreBodiesCache, load: JetDriverLoadResult, keep_going: Bool{false}) -> [SemaRootLoopValue] Err! {
     ^waits: jet_driver_comptime_expand_waits(load)
     if waits.len() == 0 || (!keep_going && (!load.complete || jet_driver_has_errors(load.diagnostics))) {
-        return [loop w in waits.move() { SemaRootLoopValue{module_identity: w.module_identity, name: w.name, value: w.value} }]
+        return [loop w in waits.move() { SemaRootLoopValue{module_identity: w.module_identity.copy(), name: w.name.copy(), value: w.value.copy()} }]
     }
     if !request.core_seal { jet_driver_comptime_expand_recorded(request, ^core_cache, load, ^waits) }
     ^known: [SemaRootLoopValue]{}
@@ -7539,7 +7560,7 @@ jet_driver_comptime_expansions: fn(request: JetDriverCompileRequest, core_cache:
         if wait.value == None {
             pending.push(wait)
         } else {
-            known.push(SemaRootLoopValue{module_identity: wait.module_identity, name: wait.name, value: wait.value})
+            known.push(SemaRootLoopValue{module_identity: wait.module_identity.copy(), name: wait.name.copy(), value: wait.value.copy()})
         }
     }
     if pending.len() == 0 { return known }
@@ -7589,7 +7610,7 @@ jet_driver_comptime_expansions: fn(request: JetDriverCompileRequest, core_cache:
                 sink.end("expand_items.binding", 1)
             }
         }
-        out.push(SemaRootLoopValue{module_identity: wait.module_identity, name: wait.name, value: packed})
+        out.push(SemaRootLoopValue{module_identity: wait.module_identity.copy(), name: wait.name.copy(), value: packed})
     }
     if request.trace_sink == .Val(sink) { sink.end("expand_items", landed) }
     loop entry in known.move() { out.push(entry) }
@@ -8098,7 +8119,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
             return jet_driver_compile_internal_result(^load, trace, "a loaded generated source path collides with the pinned compiler-owned Prelude effect source")
         }
     }
-    load.generated_source_files.push(SourceFile{id: source_file_id(canonical_effect_module.source_file), path: canonical_effect_module.source_file, source: request.canonical_effects.source.copy()})
+    load.generated_source_files.push(SourceFile{id: source_file_id(canonical_effect_module.source_file), path: canonical_effect_module.source_file.copy(), source: request.canonical_effects.source.copy()})
     foreign_provider_inputs: jet_driver_assemble_foreign_providers(request.authorized_sources, ^load, jet_driver_host_is_windows(request))
     if kg.enabled {
         jet_driver_keep_going_diagnostics(^kg, "load", load.diagnostics)
@@ -8167,7 +8188,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         value: wait.value ?? skip
         loop index in 0..<registration_inputs.len() {
             if module_text(load.module_table, registration_inputs[index].module_identity) == wait.module_identity {
-                registration_inputs[index].loop_values.push(NamedCtValue{name: wait.name, value: value.copy()})
+                registration_inputs[index].loop_values.push(NamedCtValue{name: wait.name.copy(), value: value.copy()})
                 break
             }
         }
@@ -8179,7 +8200,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
             if module_text(load.module_table, registration_inputs[index].module_identity) == entry.module_identity {
                 registration_inputs[index].expand_binding_names.push("{entry.name}")
                 if entry.value == .Val(value) {
-                    registration_inputs[index].expanded_items.push(NamedCtValue{name: entry.name, value: value})
+                    registration_inputs[index].expanded_items.push(NamedCtValue{name: entry.name.copy(), value: value})
                 }
                 break
             }
@@ -8221,13 +8242,13 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         attach_derives: !request.core_seal,
         capture_derives: request.core_seal && !comptime_batch,
         core_marker_laws: request.every_core_body && !comptime_batch,
-        compilation_names: Val(loaded_names.move()),
+        compilation_names: ^^loaded_names,
     )!
     if eval_probes != None { registration_graph.eval_probes = eval_probes }
-    registration_graph.entry_run_module = load.entry_run_module
+    registration_graph.entry_run_module = load.entry_run_module.copy()
     loop co_root in load.co_roots {
-        registration_graph.co_root_packages.push(co_root.package_identity)
-        registration_graph.co_entry_modules.push(co_root.entry_module_identity)
+        registration_graph.co_root_packages.push(co_root.package_identity.copy())
+        registration_graph.co_entry_modules.push(co_root.entry_module_identity.copy())
     }
     compiler_transfer_rows<StructureFact>(^registration_graph.boundary_facts, ^load.boundary_facts)
     output_intent: if {
@@ -8334,7 +8355,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     if kg.enabled { sema_registration_settle_modules(^registration_graph) }
     core_own_check: registration_graph.core_own_check
     if request.trace_sink == .Val(sink) { sink.begin("sema.check", "", -1, -1) }
-    ^comptime_stage: sema_collect_comptime_declarations(^td_reg, registration_graph, package_policies, request.compiler_threads, request.trace_sink)!
+    ^comptime_stage: sema_collect_comptime_declarations(^td_reg, registration_graph.copy(), package_policies, request.compiler_threads, request.trace_sink)!
     if request.trace_sink == .Val(sink) { sink.end("sema.check", comptime_stage.modules.len()) }
     // Every copy of a graph shares one counter set (SemaLookupCounters).
     ^check_lookups: register_lookups
@@ -8365,7 +8386,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
 
     // The stage callees read `load` while they append diagnostics, so the
     // diagnostics list travels beside it and is put back after each stage.
-    ^stage_diagnostics: load.diagnostics
+    ^stage_diagnostics: load.diagnostics.copy()
     load.diagnostics = [Diagnostic]{}
     if request.trace_sink == .Val(sink) { sink.begin("comptime", "", -1, -1) }
     // The declaration pass's graph becomes the run's environment graph,
@@ -8396,8 +8417,8 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     ^comptime_lookups: jet_driver_stage_lookup_counts(comptime_run.partial_graph, check_lookups)
     comptime_lookups = jet_driver_stage_lookup_counts(comptime_run.graph, comptime_lookups)
     jet_driver_trace_lookup_counters(request.trace_sink, "comptime", comptime_lookups, check_lookups)
-    load.diagnostics = stage_diagnostics
-    trace = comptime_run.trace
+    load.diagnostics = stage_diagnostics.copy()
+    trace = comptime_run.trace.copy()
     // The first pass of a program whose root `#loop` waits on a module value
     // ends here, handing back the values it computed (jet_driver_compile_stages).
     if loop_probe {
@@ -8435,7 +8456,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         }
         if {
             comptime_run.internal_problem != None -> {
-                result.internal_problem = comptime_run.internal_problem
+                result.internal_problem = comptime_run.internal_problem.copy()
             }
             !had_errors -> {
                 result.internal_problem = Val("comptime execution did not complete with a value, control result, or user diagnostic")
@@ -8558,13 +8579,13 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     }
     schema_check: jet_driver_check_schema_migrations(request, registration_graph, checked_graph, checked_projection)
     registration_graph = schema_check.registration.move()
-    capture.schema_ingress = schema_check.ingress
+    capture.schema_ingress = schema_check.ingress.copy()
     loop diagnostic in schema_check.diagnostics { load.diagnostics.push(diagnostic) }
     // A comptime evaluation reads the name facts: they are built for it first.
     if jet_driver_comptime_reads_names(checked_graph, comptime_run.values) {
         registration_graph = jet_driver_merged_names(^checked_graph, registration_graph, request.compiler_threads)!
     }
-    stage_diagnostics = load.diagnostics
+    stage_diagnostics = load.diagnostics.copy()
     load.diagnostics = [Diagnostic]{}
     if request.trace_sink == .Val(sink) { sink.begin("comptime.bodies", "", -1, -1) }
     ^body_run: jet_driver_orchestrate_comptime_bodies(
@@ -8606,7 +8627,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         ^result: jet_driver_compile_result_with_names(^load, registration_graph.interner.names, Val(JetDriverStage.Check), false, trace)
         if {
             body_run.internal_problem != None -> {
-                result.internal_problem = body_run.internal_problem
+                result.internal_problem = body_run.internal_problem.copy()
             }
             !had_errors -> {
                 result.internal_problem = Val(jet_driver_totality_problem("semantic body rechecking did not return a complete resolved package graph", "sema.body", body_run.graph.modules, load.module_table))
@@ -8620,7 +8641,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     ^comptime_functions: body_run.functions.move()
     body_run.functions = [SemaComptimeFunctionResult]{}
 
-    stage_diagnostics = load.diagnostics
+    stage_diagnostics = load.diagnostics.copy()
     load.diagnostics = [Diagnostic]{}
     if request.trace_sink == .Val(sink) { sink.begin("comptime.validate", "", -1, -1) }
     ^validation: jet_driver_validate_dsl(
@@ -8640,7 +8661,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     validated_registration: validation.registration.move()
     validation.registration = None
     registration_graph = validated_registration.move() ?? return jet_driver_compile_internal_result(^load, trace, "checked text validation lost the registration graph")
-    trace = validation.trace
+    trace = validation.trace.copy()
     if validation.soft_stop {
         return jet_driver_compile_result_with_names(^load, registration_graph.interner.names, None, false, trace)
     }
@@ -8660,7 +8681,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     if !validation.complete && !kg.enabled {
         had_errors: jet_driver_has_errors(load.diagnostics)
         ^result: jet_driver_compile_result_with_names(^load, registration_graph.interner.names, Val(JetDriverStage.Comptime), false, trace)
-        result.internal_problem = validation.internal_problem
+        result.internal_problem = validation.internal_problem.copy()
         if result.internal_problem == None && !had_errors {
             result.internal_problem = Val("checked text evaluation did not return a complete validation or diagnostic")
         }
@@ -8674,7 +8695,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     // The settled round's hooks read the checked program and answer the
     // findings its check reports (SettledHooks.jet).
     if request.trace_sink == .Val(sink) { sink.begin("comptime.settled", "", -1, -1) }
-    stage_diagnostics = load.diagnostics
+    stage_diagnostics = load.diagnostics.copy()
     load.diagnostics = [Diagnostic]{}
     settled: jet_driver_settled_hooks(registration_graph, ^checked_graph, ^comptime_values, ^comptime_functions, request, ^stage_diagnostics, ^core_cache)!
     if request.trace_sink == .Val(sink) { sink.end("comptime.settled", stage_diagnostics.len()) }
@@ -8767,7 +8788,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         schema_ingress: capture.schema_ingress ?? return jet_driver_compile_internal_result(^load, trace, "the retained checked projection lost its actual schema input")
         retained: jet_driver_project_completed_check(request, load, resolved_registration, checked_graph, comptime_values, canonical_effect_module_identity, schema_ingress, trace)
         capture.source_modules = retained.source_modules.move()
-        capture.entry_module = retained.entry_module
+        capture.entry_module = retained.entry_module.copy()
         capture.schema_ingress = retained.schema_ingress.move()
         return retained.compile.move()
     }
@@ -8775,9 +8796,9 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         resolved_registration: sema_comptime_graph_with_values(registration_graph, comptime_values)
         if doc_pages {
             projected: jet_driver_doc_modules(request, load, checked_graph, resolved_registration, comptime_values, canonical_effect_module_identity, false, ^capture)
-            load.doc_modules = projected.modules
-            load.doc_name_ledger = projected.name_ledger
-            load.doc_memory_facts = projected.memory_facts
+            load.doc_modules = projected.modules.copy()
+            load.doc_name_ledger = projected.name_ledger.copy()
+            load.doc_memory_facts = projected.memory_facts.copy()
             if request.capture_gate_ledger {
                 load.doc_gate_ledger = jet_driver_doc_gate_projection(load.doc_modules, load.doc_name_ledger, checked_graph, resolved_registration, request, load.packages)
             }
@@ -8796,7 +8817,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
         source_positions: jet_driver_source_file_positions(load.source_files)
         loop source_module in load.modules {
             unit: load.source_units[source_module.source_unit_index]
-            module_sources.push(SemaCompilerModuleSource{module_identity: source_module.module_identity, source: jet_driver_source_text_at(load.source_files, source_positions, unit.path)})
+            module_sources.push(SemaCompilerModuleSource{module_identity: source_module.module_identity.copy(), source: jet_driver_source_text_at(load.source_files, source_positions, unit.path)})
         }
         module_sources.push(SemaCompilerModuleSource{module_identity: canonical_effect_module_identity, source: request.canonical_effects.source.copy()})
         // Under keep-going each failed function checked as a trap of its
@@ -8859,7 +8880,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     }
     ^loaded_identity_counts: jet_driver_loaded_identity_counts(load.modules)
     ^checked_row: 0
-    ^failed_stage: load.failed_stage
+    ^failed_stage: load.failed_stage.copy()
     ^runtime_semantic_modules: [SemaGraphModuleResult]{}
     // Nothing past sema reads the modules' call, name and copy facts: they
     // move out before the runtime copies below and, when the build releases
@@ -8945,12 +8966,11 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     // and `jet run` and `jet dev` never stop for one. These are the L0305
     // functions whose every path calls them again (Recursion.jet), the L0306
     // Float bindings seeded with infinity that only ever take Int values
-    // (FloatSeed.jet), the L0308 SELECTs run once per row of a loop over
-    // database rows (SQLRowLoop.jet)
-    // and, unless a check keeps its cost report and lists its L2510 lints
-    // instead (below), the L2511 hidden copies and uncapped Int growth a loop
-    // repeats (CostQueries.jet). One inside a site `#Allow` for it is the
-    // author's recorded decision, as for sema's lints (LintAllowances.jet).
+    // (FloatSeed.jet) and, unless a check keeps its cost report and lists
+    // its L2510 lints instead (below), the L2511 hidden copies and uncapped
+    // Int growth a loop repeats (CostQueries.jet). One inside a site `#Allow`
+    // for it is the author's recorded decision, as for sema's lints
+    // (LintAllowances.jet).
     if request.mode == JetDriverCompileMode.Check || request.mode == JetDriverCompileMode.Program {
         jet_driver_run_tidy_lints(^load, checked_functions, registration_graph, !request.capture_cost_report, request.compiler_threads, request.trace_sink)!
     }
@@ -8964,7 +8984,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
             return jet_driver_compile_result_with_names(^load, registration_graph.interner.names, failed_stage, false, trace)
         }
         jet_driver_trace_step_begin(request.trace_sink, "driver.check.entry")
-        ^entry_diagnostics: load.diagnostics
+        ^entry_diagnostics: load.diagnostics.copy()
         load.diagnostics = [Diagnostic]{}
         // Each root resolves its own entry (a workspace check's other root
         // as the root of `load`, jet_driver_swap_root).
@@ -9071,7 +9091,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
             registration_graph.symbols = SymbolTable{ranges: [SymbolKeys]{}}
             interner: registration_graph.interner.move()
             registration_graph.interner = interner_empty()
-            capture.lowering_inputs = Val(JetDriverLoweringInputs{functions: checked_functions.move(), modules: runtime_semantic_modules.move(), decls: decls.move(), symbols: symbols.move(), interner: interner.move(), sources: sources.move(), entry_module_identity: load.entry_module_identity, canonical_effect_module_identity: canonical_effect_module_identity, module_table: load.module_table, entry_key: check_entry.move(), core_seal: checked_graph.core_seal.move(), core_bodies: checked_graph.core_bodies.move(), type_reflections: compiler_take_rows<TConstantDef>(^checked_graph.type_reflections), pool_pins: compiler_take_rows<IRPoolMark>(^trace.pool_pins)})
+            capture.lowering_inputs = Val(JetDriverLoweringInputs{functions: checked_functions.move(), modules: runtime_semantic_modules.move(), decls: decls.move(), symbols: symbols.move(), interner: interner.move(), sources: sources.move(), entry_module_identity: load.entry_module_identity.copy(), canonical_effect_module_identity: canonical_effect_module_identity, module_table: load.module_table.copy(), entry_key: check_entry.move(), core_seal: checked_graph.core_seal.move(), core_bodies: checked_graph.core_bodies.move(), type_reflections: compiler_take_rows<TConstantDef>(^checked_graph.type_reflections), pool_pins: compiler_take_rows<IRPoolMark>(^trace.pool_pins)})
             jet_driver_trace_step_end(request.trace_sink, "driver.check.capture", -1)
             if request.release_state_aside {
                 // The lowering inputs took the Core seal and captures.
@@ -9196,7 +9216,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     // the same checked functions.
     if request.trace_sink == .Val(sink) { sink.end("lower", sema_functions.len()) }
     jet_driver_trace_step_begin(request.trace_sink, "driver.preassemble.entry")
-    ^entry_diagnostics: load.diagnostics
+    ^entry_diagnostics: load.diagnostics.copy()
     load.diagnostics = [Diagnostic]{}
     ^entry_key: String?{None}
     ^tests: [TTestFact]{}
@@ -9267,7 +9287,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
                     }
                     load.diagnostics.extend(^^budget)
                 }
-                package_effects = found.entries
+                package_effects = found.entries.copy()
             }
             jet_driver_trace_step_end(request.trace_sink, "driver.result.budget", package_effects.len())
         }
@@ -9286,7 +9306,7 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
                         }
                         load.diagnostics.extend(^^budget)
                     }
-                    package_effects = found.entries
+                    package_effects = found.entries.copy()
                 }
                 jet_driver_trace_step_end(request.trace_sink, "driver.result.budget", package_effects.len())
             }
@@ -9309,7 +9329,8 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     if capture.stop_before_lowering {
         jet_driver_trace_step_begin(request.trace_sink, "driver.result.capture")
         sources: ir_source_texts(load.source_files)
-        capture.lowering_inputs = Val(JetDriverLoweringInputs{functions: sema_functions.move(), modules: runtime_semantic_modules.move(), decls: decls.move(), symbols: symbols.move(), interner: interner.move(), sources: sources.move(), entry_module_identity: load.entry_module_identity, canonical_effect_module_identity: canonical_effect_module_identity, module_table: load.module_table, entry_key: entry_key, tests: tests.move(), output_checks: output_checks.move(), c_exports: c_export_rows.move(), jobs: job_rows.move(), deep_checks: deep_kept.selected.move(), type_reflections: compiler_take_rows<TConstantDef>(^checked_graph.type_reflections), pool_pins: compiler_take_rows<IRPoolMark>(^trace.pool_pins)})
+        companions: if request.expanded_companions { jet_driver_expand_companions(registration_graph.modules, interner.names, sema_functions) } else { [JetDriverCompanion]{} }
+        capture.lowering_inputs = Val(JetDriverLoweringInputs{functions: sema_functions.move(), modules: runtime_semantic_modules.move(), decls: decls.move(), symbols: symbols.move(), interner: interner.move(), sources: sources.move(), entry_module_identity: load.entry_module_identity.copy(), canonical_effect_module_identity: canonical_effect_module_identity, module_table: load.module_table.copy(), entry_key: entry_key, tests: tests.move(), output_checks: output_checks.move(), c_exports: c_export_rows.move(), jobs: job_rows.move(), deep_checks: deep_kept.selected.move(), type_reflections: compiler_take_rows<TConstantDef>(^checked_graph.type_reflections), pool_pins: compiler_take_rows<IRPoolMark>(^trace.pool_pins), companions: companions.move()})
         jet_driver_trace_step_end(request.trace_sink, "driver.result.capture", -1)
     } else { doc_interner = Val(interner.move()) }
     result.entry_effects = entry_effects.move()
@@ -9435,7 +9456,7 @@ jet_driver_held_eval_open: fn(held: ^^JetDriverHeldState, threads: CompilerThrea
         name_column_set(^module_files, ^modules, "{checked.source_file}", Int{checked.module_identity.id})
     }
     ^td: [InternerDelta]{}
-    ^probe: sema_script_probe_over(^td, taken.registration, ^taken.modules, taken.load.entry_module_identity) ?? return None
+    ^probe: sema_script_probe_over(^td, taken.registration.copy(), ^taken.modules, taken.load.entry_module_identity) ?? return None
     plan: sema_function_memory_plan_from_graph(^td, probe.program.registration_graph, threads)
     symbols: probe.program.registration_graph.symbols.move()
     probe.program.registration_graph.symbols = SymbolTable{ranges: [SymbolKeys]{}}
@@ -9445,7 +9466,7 @@ jet_driver_held_eval_open: fn(held: ^^JetDriverHeldState, threads: CompilerThrea
     probe.program.checked_types = [TTypeDef]{}
     sources: ir_source_texts(taken.load.source_files)
     rows: sema_eval_held_rows(taken.functions)
-    inputs: JetDriverLoweringInputs{functions: taken.functions.move(), modules: taken.modules.move(), decls: DeclTable{}, symbols: symbols.move(), interner: interner.move(), sources: sources.move(), entry_module_identity: taken.load.entry_module_identity, canonical_effect_module_identity: taken.canonical_effect_module_identity, module_table: taken.load.module_table.move(), entry_key: None}
+    inputs: JetDriverLoweringInputs{functions: taken.functions.move(), modules: taken.modules.move(), decls: DeclTable{}, symbols: symbols.move(), interner: interner.move(), sources: sources.move(), entry_module_identity: taken.load.entry_module_identity.copy(), canonical_effect_module_identity: taken.canonical_effect_module_identity.copy(), module_table: taken.load.module_table.move(), entry_key: None}
     Val(JetDriverHeldOpened{eval: JetDriverHeldEval{probe: probe.move(), rows: rows.move(), module_files: module_files.move(), modules: modules.move(), plan: plan.move()}, inputs: inputs.move(), types: types.move()})
 }
 
@@ -9755,7 +9776,7 @@ jet_driver_budget_spec: fn(spec: BudgetSpec, module_file: String, segments: [Sem
     ^path: module_file
     ^offset: spec.span.start
     if sema_source_location_at(segments, spec.span) == .Val(location) {
-        path = location.source_path
+        path = location.source_path.copy()
         offset = spec.span.start - location.aggregate_start + location.source_start
     }
     ^line: 1
@@ -10497,7 +10518,7 @@ jet_driver_effect_budget_diagnostics: fn(load: JetDriverLoadResult, rows: JetDri
     }
     manifest.authority.deny = root.authority_deny.copy()
     manifest.authority.grants = root.authority_grants.copy()
-    enforced: pkg_effect_enforce_with_written_allow(rows.entries, manifest, ceiling)
+    enforced: pkg_effect_enforce_against_allow(rows.entries, manifest, ceiling)
     out: [loop diagnostic in enforced.move() { jet_driver_effect_budget_located(load, rows.program, rows.module_identities, ^^diagnostic) }]
     out
 }
@@ -10588,13 +10609,12 @@ jet_driver_core_source_alias: fn(unit: JetDriverSourceUnit, loaded_module: JetDr
 }
 
 // Per-chunk output of Pass A (decl-row lookup, L2511 cost sites, L0306 float
-// seed hits, L0308 SQL row-loop hits).
+// seed hits).
 JetDriverTidyPartA: struct {
     body_rows: [Int],
     body_positions: [Int],
     cost_sites: [TCostSite],
     float_hits: [JetDriverFloatSeedHit],
-    sql_hits: [JetDriverSQLRowHit],
 }
 
 jet_driver_tidy_pass_a_range: fn(functions: [FnBody], decls: DeclTable, symbols: SymbolTable, interner: Interner, start: Int, end: Int, collect_cost: Bool) -> JetDriverTidyPartA {
@@ -10602,7 +10622,6 @@ jet_driver_tidy_pass_a_range: fn(functions: [FnBody], decls: DeclTable, symbols:
     ^body_positions: [Int]{}
     ^cost_sites: [TCostSite]{}
     ^float_hits: [JetDriverFloatSeedHit]{}
-    ^sql_hits: [JetDriverSQLRowHit]{}
     loop pos in start..<end {
         function: functions[pos]
         if decl_table_find(decls, symbols, function.key) == .Val(id) {
@@ -10611,9 +10630,8 @@ jet_driver_tidy_pass_a_range: fn(functions: [FnBody], decls: DeclTable, symbols:
         }
         if collect_cost { jet_driver_cost_tidy_function_sites(function, interner, ^cost_sites) }
         jet_driver_float_seed_function_hits(pos, function, symbols, ^float_hits)
-        jet_driver_sql_row_loop_function_hits(pos, function, symbols, interner, ^sql_hits)
     }
-    JetDriverTidyPartA{body_rows: body_rows, body_positions: body_positions, cost_sites: cost_sites, float_hits: float_hits, sql_hits: sql_hits}
+    JetDriverTidyPartA{body_rows: body_rows, body_positions: body_positions, cost_sites: cost_sites, float_hits: float_hits}
 }
 
 jet_driver_tidy_pass_a_threads: fn(functions: [FnBody], decls: DeclTable, symbols: SymbolTable, interner: Interner, starts: [Int], ends: [Int], at: Int, collect_cost: Bool) -> [JetDriverTidyPartA] Err! {
@@ -10646,7 +10664,7 @@ jet_driver_tidy_pass_b_threads: fn(functions: [FnBody], bodies: [Int?], decls: D
     out
 }
 
-// Runs the four post-check lint passes (L2511, L0305, L0306, L0308) in
+// Runs the three post-check lint passes (L2511, L0305, L0306) in
 // parallel across `threads`, and filters `#Allow` only across modules that
 // produced a lint.
 jet_driver_run_tidy_lints: fn(load: ^JetDriverLoadResult, checked_functions: [FnBody], registration_graph: SemaRegistrationGraph, collect_cost: Bool, threads: CompilerThreads, trace_sink: CompilerTraceSink?) Err! {
@@ -10656,7 +10674,6 @@ jet_driver_run_tidy_lints: fn(load: ^JetDriverLoadResult, checked_functions: [Fn
     decls_count: registration_graph.decls.rows.len()
     ^cost_sites: [TCostSite]{}
     ^float_hits: [JetDriverFloatSeedHit]{}
-    ^sql_hits: [JetDriverSQLRowHit]{}
     ^bodies: [Int?]{}
     loop _ in 0..<decls_count { bodies.push(None) }
     ^calls: [[Int]]{}
@@ -10670,7 +10687,6 @@ jet_driver_run_tidy_lints: fn(load: ^JetDriverLoadResult, checked_functions: [Fn
                 jet_driver_cost_tidy_function_sites(function, registration_graph.interner, ^cost_sites)
             }
             jet_driver_float_seed_function_hits(pos, function, registration_graph.symbols, ^float_hits)
-            jet_driver_sql_row_loop_function_hits(pos, function, registration_graph.symbols, registration_graph.interner, ^sql_hits)
         }
         calls = jet_driver_recursion_calls_range(checked_functions, bodies, registration_graph.decls, 0, count)
     } else {
@@ -10693,8 +10709,6 @@ jet_driver_run_tidy_lints: fn(load: ^JetDriverLoadResult, checked_functions: [Fn
             compiler_transfer_rows<TCostSite>(^cost_sites, ^part_cost)
             ^part_float: part.float_hits.move()
             compiler_transfer_rows<JetDriverFloatSeedHit>(^float_hits, ^part_float)
-            ^part_sql: part.sql_hits.move()
-            compiler_transfer_rows<JetDriverSQLRowHit>(^sql_hits, ^part_sql)
         }
         parts_b: jet_driver_tidy_pass_b_threads(checked_functions, bodies, registration_graph.decls, starts, ends, 0)!
         loop part_calls in parts_b.move() {
@@ -10709,19 +10723,16 @@ jet_driver_run_tidy_lints: fn(load: ^JetDriverLoadResult, checked_functions: [Fn
     loop lint in jet_driver_float_seed_hits_to_lints(load, checked_functions, float_hits) {
         tidy.push(lint)
     }
-    loop lint in jet_driver_sql_row_loop_hits_to_lints(load, checked_functions, sql_hits) {
-        tidy.push(lint)
-    }
     ^allowances: [SemaLintAllowance]{}
     if tidy.len() > 0 {
         ^wanted: name_table_sized(16)
         loop lint in tidy {
             if lint.source_path == .Val(path) { ^_: name_intern(^wanted, path) }
         }
-        loop module_index in 0..<registration_graph.modules.len() {
-            ^matched: name_find(wanted, registration_graph.modules[module_index].source_file) != None
+        loop module_index_value in 0..<registration_graph.modules.len() {
+            ^matched: name_find(wanted, registration_graph.modules[module_index_value].source_file) != None
             if !matched {
-                loop segment in registration_graph.modules[module_index].source_segments {
+                loop segment in registration_graph.modules[module_index_value].source_segments {
                     if name_find(wanted, segment.source_file) != None {
                         matched = true
                         break
@@ -10729,7 +10740,7 @@ jet_driver_run_tidy_lints: fn(load: ^JetDriverLoadResult, checked_functions: [Fn
                 }
             }
             if matched {
-                sema_lint_allowances(registration_graph.interner.names, registration_graph.modules[module_index].program, registration_graph.modules[module_index].source_segments, ^allowances)
+                sema_lint_allowances(registration_graph.interner.names, registration_graph.modules[module_index_value].program, registration_graph.modules[module_index_value].source_segments, ^allowances)
             }
         }
     }

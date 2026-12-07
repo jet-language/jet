@@ -1,0 +1,34 @@
+# `.io_idle()` and `.io_priority(level)` set the child's I/O scheduling class
+# before it execs, as its own ionice reports it. `.memory_scope(bytes, high:,
+# swap:)` runs the child in a cgroup v2 scope of its own whose memory.max is
+# the cap, memory.high the throttle point (max without one), memory.swap.max
+# the allowed swap (0 by default; a kernel without swap accounting has no
+# such file) and memory.oom.group 1, and the receipt's limits name the scope
+# (a plain scope keeps its plain form). A throttle point above the cap or
+# negative swap is InvalidInput before anything starts, and where there is no
+# cgroup v2 to make the scope in (here a child that sees an empty
+# /sys/fs/cgroup) memory_scope is Unsupported. Every optimization level and a
+# built binary print the same.
+requires: os-name:linux
+requires: tool:ionice
+requires: tool:true
+requires: tool:sh
+requires: tool:unshare
+requires: probe sh -c 'p=$(sed -n "s/^0:://p" /proc/self/cgroup); d="/sys/fs/cgroup${p%/*}"; test -w "$d" && grep -qw memory "$d/cgroup.subtree_control"' # memory_scope's parent cgroup is writable and has the memory controller
+requires: probe unshare --user --map-root-user --net --mount true # unprivileged user namespaces are enabled
+fixture: IoniceCgroup.fixture
+env: NO_COLOR=1
+step o0: jet run -O0 run.jet
+exit: 0
+stdout: = ionice_cgroup_set_the_io_class_and_a_memory_scope_before_exec.out
+step: jet run -O1 run.jet
+exit: == o0
+stdout: == o0
+step: jet run -O2 run.jet
+exit: == o0
+stdout: == o0
+step: jet build -O2 run.jet
+exit: 0
+step: built
+exit: == o0
+stdout: == o0

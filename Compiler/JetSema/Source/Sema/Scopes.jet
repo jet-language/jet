@@ -513,7 +513,7 @@ sema_loop_value_pop_frame: fn(context: ^SemaCheckContext) {
     }
     frame: context.loop_value_frames.pop() ?? return
     if context.loop_break_flows.len() > 0 { ^_: context.loop_break_flows.pop() }
-    if frame.kind == SemaLoopValueKind.Result { context.last_loop_result_type = frame.ty }
+    if frame.kind == SemaLoopValueKind.Result { context.last_loop_result_type = frame.ty.copy() }
 }
 
 sema_loop_value_resolve_frame: fn(context: SemaCheckContext, label: String?) -> Int? {
@@ -592,9 +592,12 @@ SemaStatementTailStore: struct {
     bodies: [SemaStatementTailBody],
 }
 
+// `scope` is the lexical frame (SemaScopeTable.current) the body's
+// statements bind into.
 SemaStatementTailFrame: struct {
     body_id: Int,
     start_index: Int,
+    scope: Int,
 }
 
 sema_statement_tail_store_init: fn() -> SemaStatementTailStore {
@@ -1181,11 +1184,11 @@ SemaCheckContext: struct {
     // How E0113 names that callable's return type when it is written as a
     // generic alias (sema_call_alias_shown), or None.
     return_alias: String?,
-    // The module state this body writes (sema_scope_record_module_write),
-    // which a pure function may not reach (E3401).
+    // The module state this body writes (sema_scope_record_module_write):
+    // each write is `State.Replace` in the body's effect row.
     module_writes: [TEffectSpan]{[TEffectSpan]{}},
-    // The changeable module state this body reads (sema_scope_record_module_constant_read),
-    // which a pure (`-[]>`) or `#Memo` function may not reach (E3401/E0938).
+    // The changeable module state this body reads (sema_scope_record_module_constant_read):
+    // each read is `State.Read` in the body's effect row.
     module_reads: [TEffectSpan]{[TEffectSpan]{}},
     // E0408/E0409: a fallback with no failure report to name (`??` on an
     // optional, or a pure pattern miss) denies `err` with this code.
@@ -1262,6 +1265,9 @@ SemaCheckContext: struct {
     catch_alls: [TCatchAllFact]{[TCatchAllFact]{}},
     // The fixed-list indexes the body proved in range (TIndexProof).
     index_proofs: [TIndexProof]{[TIndexProof]{}},
+    // The spans of the body's `#Unchecked(bounds)` blocks, whose list bounds
+    // checks IR drops on O1 and O2 (FnBody.unchecked_bounds).
+    unchecked_bounds: [Span]{[Span]{}},
     local_obligations: [LocalObligationPoint]{[LocalObligationPoint]{}},
     local_obligations_truncated: Bool{false},
     // The source node ids this check gave its nodes (sema_check_record_expr_id),
@@ -1457,6 +1463,13 @@ SemaScopeTable: struct {
     // row here, so a rollback restores the table without a whole-table copy.
     binding_undo: [SemaScopeBindingUndo]{[SemaScopeBindingUndo]{}},
     open_marks: Int{0},
+    // While a function body is checked (sema_function_check_pass), the
+    // local and parameter rows a rollback drops: the locals of an `if` or
+    // match arm, a fallback route, or a lambda body. The function's
+    // name-wins check (NameWins.jet) judges them with the rows still in
+    // scope.
+    retire_bindings: Bool{false},
+    retired_bindings: [SemaScopeBinding]{[SemaScopeBinding]{}},
     // The function a compiler thread is checking (sema_function_check_shared),
     // which names its panic locations; None names the environment's
     // `function_name`.
@@ -1492,10 +1505,15 @@ SemaScopeTable: struct {
     type_delta: [InternerDelta]{[InternerDelta]{}},
 }
 
+// A loop around the statements being checked: its label, the scope depth
+// it opened at, its trip bound when the build knows it, and the type of the
+// collection it walks (`_` for a range, counted or condition loop), which a
+// rule's CompilerCall carries in `loops` (sema_rule_call_value).
 SemaScopeLoopEntry: struct {
     label: String,
     scope_depth: Int,
     trip_bound: Int?,
+    over: TypeID,
 }
 
 // What `#Defer(scope: …)` resolves against. Each list is pushed on entering
@@ -2291,6 +2309,7 @@ SemaCheckContextMark: struct {
     typed_goals: Int,
     catch_alls: Int,
     index_proofs: Int,
+    unchecked_bounds: Int,
     local_obligations: Int,
     local_obligations_truncated: Bool,
     filed_expr_ids: Int,
@@ -2398,6 +2417,7 @@ sema_check_context_save: fn(context: SemaCheckContext) -> SemaCheckContextMark {
         typed_goals: context.typed_goals.len(),
         catch_alls: context.catch_alls.len(),
         index_proofs: context.index_proofs.len(),
+        unchecked_bounds: context.unchecked_bounds.len(),
         local_obligations: context.local_obligations.len(),
         local_obligations_truncated: context.local_obligations_truncated,
         filed_expr_ids: context.filed_expr_ids.len(),
@@ -2508,6 +2528,7 @@ sema_check_context_rollback: fn(context: ^SemaCheckContext, mark: ^^SemaCheckCon
     loop context.typed_goals.len() > mark.typed_goals { ^_: context.typed_goals.pop() }
     loop context.catch_alls.len() > mark.catch_alls { ^_: context.catch_alls.pop() }
     loop context.index_proofs.len() > mark.index_proofs { ^_: context.index_proofs.pop() }
+    loop context.unchecked_bounds.len() > mark.unchecked_bounds { ^_: context.unchecked_bounds.pop() }
     loop context.local_obligations.len() > mark.local_obligations { ^_: context.local_obligations.pop() }
     context.local_obligations_truncated = mark.local_obligations_truncated
     loop context.defers.handovers.len() > mark.defer_handovers { ^_: context.defers.handovers.pop() }
@@ -2541,7 +2562,7 @@ sema_check_context_rollback: fn(context: ^SemaCheckContext, mark: ^^SemaCheckCon
     context.suppress_partial_move_root_read = saved.suppress_partial_move_root_read
     context.allow_fixed_constructor = saved.allow_fixed_constructor
     context.generic_params = saved.generic_params.move()
-    context.lambda_escapes = saved.lambda_escapes
+    context.lambda_escapes = saved.lambda_escapes.copy()
     context.lambda_lending_views = saved.lambda_lending_views
     context.lending_view_parameter_keys = saved.lending_view_parameter_keys.move()
     context.lambda_statement_tails = saved.lambda_statement_tails.move()
@@ -2556,8 +2577,8 @@ sema_check_context_rollback: fn(context: ^SemaCheckContext, mark: ^^SemaCheckCon
     context.loop_break_flows = saved.loop_break_flows.move()
     context.pending_loop_value = saved.pending_loop_value.move()
     context.collect_item_types = saved.collect_item_types.move()
-    context.collect_item_if = saved.collect_item_if
-    context.last_loop_result_type = saved.last_loop_result_type.move()
+    context.collect_item_if = saved.collect_item_if.copy()
+    context.last_loop_result_type = saved.last_loop_result_type.copy()
     context.arrow_loop_body = saved.arrow_loop_body
     context.reactive_upgrades = saved.reactive_upgrades.move()
     context.reactive_upgrade_names = saved.reactive_upgrade_names.move()
@@ -2570,15 +2591,15 @@ sema_check_context_rollback: fn(context: ^SemaCheckContext, mark: ^^SemaCheckCon
     context.inferred_failure_carrier = saved.inferred_failure_carrier.move()
     context.callback_return_open = saved.callback_return_open
     context.callback_return_closed = saved.callback_return_closed
-    context.callback_return_row = saved.callback_return_row.move()
+    context.callback_return_row = saved.callback_return_row.copy()
     context.failure_contract_source = saved.failure_contract_source.move()
     context.failure_repair = saved.failure_repair.move()
     context.unwritten_failure_at = saved.unwritten_failure_at
     context.function_name = saved.function_name.move()
     context.return_alias = saved.return_alias.move()
     context.fallback_err_denial = saved.fallback_err_denial.move()
-    context.lost_tail_span = saved.lost_tail_span
-    context.value_tail_span = saved.value_tail_span
+    context.lost_tail_span = saved.lost_tail_span.copy()
+    context.value_tail_span = saved.value_tail_span.copy()
     context.failure_direct_source = saved.failure_direct_source
     context.failure_union_general = saved.failure_union_general
     context.task_body_propagates = saved.task_body_propagates
@@ -2587,7 +2608,7 @@ sema_check_context_rollback: fn(context: ^SemaCheckContext, mark: ^^SemaCheckCon
     context.source_nesting = saved.source_nesting
     context.implicit_loop_subject_depth = saved.implicit_loop_subject_depth
     context.subject_shorthand_depth = saved.subject_shorthand_depth
-    context.runtime_policy = saved.runtime_policy
+    context.runtime_policy = saved.runtime_policy.copy()
     context.compiler_generated = saved.compiler_generated
     context.return_view_declared = saved.return_view_declared
 }
@@ -2747,7 +2768,10 @@ sema_scope_rollback: fn(table: ^SemaScopeTable, mark: SemaScopeMark) {
                 ^_: table.name_positions[slot].pop()
             }
         }
-        ^_: table.bindings.pop()
+        dropped: table.bindings.pop() ?? break
+        if table.retire_bindings && !dropped.compiler_builtin && (dropped.symbol.kind == SymbolKind.Local || dropped.symbol.kind == SymbolKind.Parameter) {
+            table.retired_bindings.push(dropped)
+        }
     }
     loop table.frames.len() > mark.frames { ^_: table.frames.pop() }
     if mark.loop_labels.len() == 0 {
@@ -3160,18 +3184,21 @@ sema_function_is_build_entry: fn(ast_names: NameTable, function: Func) -> Bool {
 
 sema_scope_resolve_in_positions: fn(table: SemaScopeTable, positions: [Int]) -> Int? {
     pos_len: positions.len()
-    if pos_len == 0 { return None }
-    if pos_len == 1 {
-        index: positions[0]
-        b_frame: table.bindings[index].frame
-        if b_frame == table.current { return Val(index) }
-        if b_frame == 0 && table.current >= 0 && table.frames[0].parent < 0 { return Val(index) }
-        ^frame: table.frames[table.current].parent
-        loop frame >= 0 {
-            if frame == b_frame { return Val(index) }
-            frame = table.frames[frame].parent
+    if pos_len == {
+        0 -> return None
+        1 -> {
+            index: positions[0]
+            b_frame: table.bindings[index].frame
+            if b_frame == table.current { return Val(index) }
+            if b_frame == 0 && table.current >= 0 && table.frames[0].parent < 0 { return Val(index) }
+            ^frame: table.frames[table.current].parent
+            loop frame >= 0 {
+                if frame == b_frame { return Val(index) }
+                frame = table.frames[frame].parent
+            }
+            return None
         }
-        return None
+        else -> {}
     }
     last_index: positions[pos_len - 1]
     if table.bindings[last_index].frame == table.current { return Val(last_index) }
@@ -3366,21 +3393,24 @@ sema_scope_near_visible_names: fn(table: SemaScopeTable, name: String) -> [Strin
 
 sema_scope_resolve_at_in_positions: fn(table: SemaScopeTable, positions: [Int], use_span: Span) -> Int? {
     pos_len: positions.len()
-    if pos_len == 0 { return None }
-    if pos_len == 1 {
-        index: positions[0]
-        b_frame: table.bindings[index].frame
-        if b_frame == 0 && table.current >= 0 && table.frames[0].parent < 0 { return Val(index) }
-        if !table.position_free && table.bindings[index].symbol.span.start > use_span.start {
-            if table.frames[b_frame].parent >= 0 { return None }
+    if pos_len == {
+        0 -> return None
+        1 -> {
+            index: positions[0]
+            b_frame: table.bindings[index].frame
+            if b_frame == 0 && table.current >= 0 && table.frames[0].parent < 0 { return Val(index) }
+            if !table.position_free && table.bindings[index].symbol.span.start > use_span.start {
+                if table.frames[b_frame].parent >= 0 { return None }
+            }
+            if b_frame == table.current { return Val(index) }
+            ^frame: table.frames[table.current].parent
+            loop frame >= 0 {
+                if frame == b_frame { return Val(index) }
+                frame = table.frames[frame].parent
+            }
+            return None
         }
-        if b_frame == table.current { return Val(index) }
-        ^frame: table.frames[table.current].parent
-        loop frame >= 0 {
-            if frame == b_frame { return Val(index) }
-            frame = table.frames[frame].parent
-        }
-        return None
+        else -> {}
     }
     last_index: positions[pos_len - 1]
     if table.bindings[last_index].frame == table.current && (table.frames[table.current].parent < 0 || table.position_free || table.bindings[last_index].symbol.span.start <= use_span.start) {

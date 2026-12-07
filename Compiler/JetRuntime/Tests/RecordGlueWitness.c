@@ -54,15 +54,12 @@ static void observe_free(void *p,int64_t size,int64_t align) {
         assert(++watched[i].frees==1);
     }
 }
-// A block watched again before it is freed is another owner of the same
-// refcounted text: it stays one entry that must be freed exactly once.
+// Every value owns its own text, so no block is watched twice.
 static void watch(void *p,int64_t size,int64_t align) {
     assert(count<32);
-    for(size_t i=0;i<count;++i) if(watched[i].p==p) { assert(!watched[i].frees && size==watched[i].size && align==watched[i].align); return; }
+    for(size_t i=0;i<count;++i) assert(watched[i].p!=p);
     watched[count].p=p; watched[count].size=size; watched[count].align=align; watched[count++].frees=0;
 }
-// Heap text is [count][data,len,cap,cache]; the owner count is the word before.
-static int64_t owners(Text *t) { return *(int64_t *)((char *)t-8)&INT64_C(0x3fffffffffffffff); }
 static void freed(unsigned before) {
     assert(intercepted>before);
     for(size_t i=0;i<count;++i) assert(watched[i].frees==1);
@@ -79,8 +76,8 @@ static void memo_cases(void) {
     Text *bound=text("unbounded");
     Memo *a=jet_rt_record_new_jet_memo_stats(hi,lo,7,JET_STRING_ARG(bound)),*b=jet_rt_handle_clone_jet_memo_stats(a);
     // Records are reallocated; a short bound is stored inline, so neither
-    // record holds an owner of the constructor's text.
-    assert(a!=b && jet_string_is_inline(&a->bound) && memcmp(&a->bound,&b->bound,sizeof(JetString))==0 && owners(bound)==1);
+    // record holds the constructor's text, which the caller drops.
+    assert(a!=b && jet_string_is_inline(&a->bound) && memcmp(&a->bound,&b->bound,sizeof(JetString))==0);
     jet_rt_int_drop(hi); jet_rt_int_drop(lo); jet_rt_string_drop(bound);
     assert(a->hits==INT64_MAX && a->misses==INT64_MIN && a->size==7);
     int64_t x=jet_rt_record_get_jet_memo_stats_hits(a),y=jet_rt_record_get_jet_memo_stats_hits(a);
@@ -100,8 +97,8 @@ static void event_cases(void) {
         Text *path=text("a\"\n"),*detail=text("detail\\raw");
         int64_t hi=jet_int_owned_from_i64(INT64_MAX),lo=jet_int_owned_from_i64(INT64_MIN);
         Event *a=jet_rt_record_new_watch_event(d,k,JET_STRING_ARG(path),JET_STRING_ARG(detail),hi,lo),*b=jet_rt_handle_clone_watch_event(a);
-        // Short texts are stored inline: the records hold no owner of the handles.
-        assert(owners(path)==1 && owners(detail)==1);
+        // Short texts are stored inline: the records hold none of the
+        // handles, which the caller drops.
         jet_rt_int_drop(hi);jet_rt_int_drop(lo);jet_rt_string_drop(path);jet_rt_string_drop(detail);
         assert(a!=b && jet_string_is_inline(&a->path) && jet_string_is_inline(&a->detail));
         assert(memcmp(&a->path,&b->path,sizeof(JetString))==0 && memcmp(&a->detail,&b->detail,sizeof(JetString))==0);

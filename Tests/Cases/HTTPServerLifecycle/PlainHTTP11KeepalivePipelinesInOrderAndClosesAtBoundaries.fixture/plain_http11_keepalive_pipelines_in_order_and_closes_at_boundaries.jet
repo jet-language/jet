@@ -17,9 +17,9 @@ use {
 s6_pipeline_crlf: fn() -> String { "\r\n" }
 
 s6_pipeline_exchange: fn(addr: String, request: String) -> String {
-    stream: net.tcp_connect(addr) !! panic("connect")
+    ^stream: net.tcp_connect(addr) !! panic("connect")
     stream.write_bytes(request.bytes()) !! panic("request write")
-    net.tcp_shutdown(stream, NetShutdown.Write) !! panic("finish request write")
+    stream.shutdown(NetShutdown.Write) !! panic("finish request write")
     ^parts: [String]{}
     loop {
         part: stream.read(8192) !! panic("response read")
@@ -73,7 +73,7 @@ s6_pipeline_exchange: fn(addr: String, request: String) -> String {
 
 // Reads one response to the end the server's side ends it with.
 s6_response: fn(addr: String, request: String) -> TCPStream {
-    stream: net.tcp_connect(addr) !! panic("connect")
+    ^stream: net.tcp_connect(addr) !! panic("connect")
     stream.write_bytes(request.bytes()) !! panic("request write")
     ^response: ""
     loop {
@@ -86,7 +86,7 @@ s6_response: fn(addr: String, request: String) -> TCPStream {
 }
 
 // Writes `chunk` until a write fails: the bytes written before then.
-s6_send_until_cut: fn(stream: TCPStream, chunk: [U8], pause: Duration) -> Int {
+s6_send_until_cut: fn(stream: ^TCPStream, chunk: [U8], pause: Duration) -> Int {
     clock: time.start()
     ^sent: 0
     loop {
@@ -117,7 +117,7 @@ s6_send_until_cut: fn(stream: TCPStream, chunk: [U8], pause: Duration) -> Int {
     // reading it until the 2 s time bound cuts it, not at once.
     slow: s6_response(addr, request)
     clock: time.start()
-    _: s6_send_until_cut(slow, "x".bytes(), 20ms)
+    _: s6_send_until_cut(^slow, "x".bytes(), 20ms)
     lingered_ms: time.elapsed(clock).ns /% 1000000
     assert(lingered_ms >= 1000, "the server closed after {lingered_ms} ms, not lingering")
     // As fast as it can: the byte bound cuts it long before the time bound
@@ -125,7 +125,7 @@ s6_send_until_cut: fn(stream: TCPStream, chunk: [U8], pause: Duration) -> Int {
     fast: s6_response(addr, request)
     ^chunk: [U8]{}
     loop _ in 0..<65536 { chunk.push(120) }
-    sent: s6_send_until_cut(fast, chunk, 0ms)
+    sent: s6_send_until_cut(^fast, chunk, 0ms)
     assert(sent < 64 * 1024 * 1024, "the server read {sent} bytes past its byte bound")
     bound.shutdown(30s) !! panic("shutdown")
     serving.join() !! panic("server join")

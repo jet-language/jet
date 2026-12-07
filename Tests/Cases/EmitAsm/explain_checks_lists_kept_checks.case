@@ -1,0 +1,50 @@
+# `jet explain checks FILE[:LINE]` lists each run-time check, copy and
+# allocation the optimized pre-link program keeps, by source line, without
+# running the entry.
+write: main.jet = "pick: fn(xs: [Int], i: Int) -> Int {\n    xs[i]\n}\n\nbump: fn(a: U8, b: U8) -> U8 {\n    a + b\n}\n\nrun: fn() {\n    print(\"ENTRY_MARKER_NEVER_RUN\")\n    xs: [Int]{1, 2, 3}\n    print(pick(xs, 1))\n    print(bump(U8{1}, U8{2}))\n}\n"
+
+step file: jet explain checks -O0 main.jet
+env: NO_COLOR=1
+exit: 0
+stdout: ~ "main.jet:2  bounds check"
+stdout: ~ "in fn pick"
+stdout: ~ "main.jet:6  overflow check"
+stdout: ~ "in fn bump"
+stdout: ~ "kept in `main.jet` at O0"
+stdout: !~ "ENTRY_MARKER_NEVER_RUN"
+
+step again: jet explain checks -O0 main.jet
+env: NO_COLOR=1
+exit: 0
+stdout: == file
+
+step line: jet explain checks -O0 main.jet:6
+env: NO_COLOR=1
+exit: 0
+stdout: ~ "main.jet:6  overflow check"
+stdout: !~ "main.jet:2"
+stdout: ~ "kept in `main.jet:6` at O0"
+
+step quiet_line: jet explain checks -O0 main.jet:4
+env: NO_COLOR=1
+exit: 0
+stdout: ~ "No run-time check, copy or allocation is kept in `main.jet:4` at O0"
+
+step json: jet explain checks -O0 --json main.jet
+env: NO_COLOR=1
+exit: 0
+json: stdout doc $ valid
+stdout: ~ "\"kind\":\"bounds check\""
+stdout: ~ "\"function\":\"pick\""
+stdout: ~ "\"opt\":\"O0\""
+stdout: !~ "ENTRY_MARKER_NEVER_RUN"
+
+step past_end: jet explain checks main.jet:99
+env: NO_COLOR=1
+exit: 2
+stderr: ~ "line 99 is past the end of `main.jet`"
+
+step no_file: jet explain checks
+env: NO_COLOR=1
+exit: 2
+stderr: ~ "needs the file to explain"

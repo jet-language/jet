@@ -5,12 +5,11 @@ use {
     core.net.tls.[ClientIdentity, RootCertificates]
     crypto: core.crypto
     random: core.crypto.random
-    ssldefs: __core_net_ssl_defs
-    ssltls: __core_net_ssl_tls
-    sslmsg: __core_net_ssl_msg
-    sslsrv12: __core_net_ssl_srv12
-    sslcookie: __core_net_ssl_cookie
-    suites: __core_net_ssl_ciphersuites
+    dengine: __core_net_tls_dtls_engine
+    flight: __core_net_tls_dtls_flight
+    wire: __core_net_tls_wire
+    msg: __core_net_tls_messages
+    prim: __core_net_tls_primitives
     x509crt: __core_crypto_x509crt
     pk: __core_crypto_pk
     x509: __core_crypto_x509
@@ -23,16 +22,23 @@ use {
 }
 
 // core.net.dtls — DTLS 1.2 (RFC 6347) client and server datagram sessions
-// over UDP on the Jet port of Mbed TLS 3.6.7 (Core/Net/SSL).
+// over UDP, on Core's DTLS engine (Core/Net/TLS/DTLSEngine.jet).
 //
-// The engine drives the DTLS 1.2 record layer, flight retransmission state
-// machine, handshake fragmentation/reassembly, anti-replay sliding window,
-// HelloVerifyRequest cookie exchange, and AEAD cipher transforms through
-// datagram queues (SSLBio.rx_dgrams / tx_dgrams) and its monotonic timer.
-// This module moves datagrams between those queues and a UDPSocket, binds
-// client transport IDs for stateless cookies, enforces Jet's modern DTLS 1.2
-// cipher/group/signature policy, and exposes typed configuration, Result
-// errors, verified peer identity, and deterministic Close cleanup.
+// The engine runs the DTLS 1.2 record layer, flight retransmission,
+// handshake fragmentation and reassembly, the anti-replay window, the
+// HelloVerifyRequest cookie exchange and the AEAD record protection; it
+// never touches a socket or a clock. This module moves datagrams between
+// the engine and a UDPSocket, gives it the monotonic time, lets a
+// listener's new peers in through the cookie gate, enforces Core's DTLS
+// 1.2 cipher, group and signature policy, and exposes typed configuration,
+// Result errors, verified peer identity, and deterministic Close cleanup.
+//
+// Written for Jet from the specifications:
+// - DTLS 1.2: RFC 6347 section 4.2.1 (a listener answers a ClientHello
+//   without a valid cookie statelessly), section 4.1.1 (the path MTU bounds
+//   every datagram) and section 4.2.4 (the retransmission timer).
+// - TLS 1.2: RFC 5246 section 7.2.1 (close_notify) and section 7.4.6 (the
+//   client certificate a server with client roots asks for).
 
 DTLSClientConfig: struct {
     alpn: [String]{[]},
@@ -43,16 +49,37 @@ DTLSClientConfig: struct {
     retransmit_max_ms: Int{60000},
     anti_replay: Bool{true},
 
-    // System roots, no client certificate, default MTU, 1s..60s retransmit
-    // backoff, anti-replay enabled, no ALPN.
+    /// System roots, no client certificate, default MTU, 1s..60s retransmit
+    /// backoff, anti-replay enabled, no ALPN.
+    ///
+    /// ```jet
+    /// config: DTLSClientConfig.default()
+    /// config.retransmit_min_ms // => 1000
+    /// config.anti_replay // => true
+    /// ```
     default: fn() -> DTLSClientConfig { DTLSClientConfig{} }
 
+    /// The config offering `protocols` by ALPN: at most 16, each 1 to 255
+    /// bytes.
+    ///
+    /// ```jet
+    /// base: DTLSClientConfig{}
+    /// config: base.with_alpn([String]{"coap"}) !! panic("{err:Debug}")
+    /// config.alpn[0] // => coap
+    /// ```
     with_alpn: fn(self, protocols: [String]) -> DTLSClientConfig IOError! {
         message: dtls_alpn_problem(protocols)
         if message != "" { return Err(dtls_config_error("DTLSClientConfig.with_alpn", message)) }
         Ok(client_config_with(self, protocols.copy(), self.trust.copy(), self.identity.copy(), self.mtu, self.retransmit_min_ms, self.retransmit_max_ms, self.anti_replay))
     }
 
+    /// The config verifying servers against `trust`.
+    ///
+    /// ```jet
+    /// base: DTLSClientConfig{}
+    /// config: base.with_trust(TLSClientTrust.System) !! panic("{err:Debug}")
+    /// config.trust == TLSClientTrust.System // => true
+    /// ```
     with_trust: fn(self, trust: TLSClientTrust) -> DTLSClientConfig IOError! {
         Ok(client_config_with(self, self.alpn.copy(), trust.copy(), self.identity.copy(), self.mtu, self.retransmit_min_ms, self.retransmit_max_ms, self.anti_replay))
     }
@@ -61,12 +88,30 @@ DTLSClientConfig: struct {
         Ok(client_config_with(self, self.alpn.copy(), self.trust.copy(), Val(identity.copy()), self.mtu, self.retransmit_min_ms, self.retransmit_max_ms, self.anti_replay))
     }
 
+    /// The config with path MTU `mtu`: 0 for the default, else 256 through
+    /// 16765 bytes.
+    ///
+    /// ```jet
+    /// base: DTLSClientConfig{}
+    /// config: base.with_mtu(1200) !! panic("{err:Debug}")
+    /// config.mtu // => 1200
+    /// refused: base.with_mtu(100) !! DTLSClientConfig{mtu: -1}
+    /// refused.mtu // => -1
+    /// ```
     with_mtu: fn(self, mtu: Int) -> DTLSClientConfig IOError! {
         message: dtls_mtu_problem(mtu)
         if message != "" { return Err(dtls_config_error("DTLSClientConfig.with_mtu", message)) }
         Ok(client_config_with(self, self.alpn.copy(), self.trust.copy(), self.identity.copy(), mtu, self.retransmit_min_ms, self.retransmit_max_ms, self.anti_replay))
     }
 
+    /// The config retransmitting a lost flight after `min_ms`, backing off
+    /// to `max_ms`.
+    ///
+    /// ```jet
+    /// base: DTLSClientConfig{}
+    /// config: base.with_retransmit_timeouts(min_ms: 500, max_ms: 8000) !! panic("{err:Debug}")
+    /// config.retransmit_max_ms // => 8000
+    /// ```
     with_retransmit_timeouts: fn(self, /, *, min_ms: Int, max_ms: Int) -> DTLSClientConfig IOError! {
         message: dtls_timeout_problem(min_ms, max_ms)
         if message != "" {
@@ -75,6 +120,13 @@ DTLSClientConfig: struct {
         Ok(client_config_with(self, self.alpn.copy(), self.trust.copy(), self.identity.copy(), self.mtu, min_ms, max_ms, self.anti_replay))
     }
 
+    /// The config with the anti-replay window on or off.
+    ///
+    /// ```jet
+    /// base: DTLSClientConfig{}
+    /// config: base.with_anti_replay(false) !! panic("{err:Debug}")
+    /// config.anti_replay // => false
+    /// ```
     with_anti_replay: fn(self, enabled: Bool) -> DTLSClientConfig IOError! {
         Ok(client_config_with(self, self.alpn.copy(), self.trust.copy(), self.identity.copy(), self.mtu, self.retransmit_min_ms, self.retransmit_max_ms, enabled))
     }
@@ -96,9 +148,17 @@ DTLSServerConfig: struct {
     // Validates a PEM certificate chain and the leaf's PEM private key eagerly.
     from_pem: fn(cert_chain: [U8], private_key: [U8]) -> DTLSServerConfig IOError! {
         validated: ClientIdentity.from_pem(cert_chain, private_key) !! return Err(dtls_config_error("DTLSServerConfig.from_pem", "{err:Debug}"))
-        Ok(DTLSServerConfig{cert: validated.cert, key: validated.key})
+        Ok(DTLSServerConfig{cert: validated.cert.copy(), key: validated.key.copy()})
     }
 
+    /// The config accepting `protocols` by ALPN: at most 16, each 1 to 255
+    /// bytes.
+    ///
+    /// ```jet
+    /// base: DTLSServerConfig{}
+    /// config: base.with_alpn([String]{"coap"}) !! panic("{err:Debug}")
+    /// config.alpn[0] // => coap
+    /// ```
     with_alpn: fn(self, protocols: [String]) -> DTLSServerConfig IOError! {
         message: dtls_alpn_problem(protocols)
         if message != "" { return Err(dtls_config_error("DTLSServerConfig.with_alpn", message)) }
@@ -109,10 +169,24 @@ DTLSServerConfig: struct {
         Ok(server_config_with(self, self.alpn.copy(), Val(roots.copy()), required, self.require_cookie, self.cookie_timeout_sec, self.mtu, self.retransmit_min_ms, self.retransmit_max_ms, self.anti_replay))
     }
 
+    /// The config with the HelloVerifyRequest cookie exchange on or off.
+    ///
+    /// ```jet
+    /// base: DTLSServerConfig{}
+    /// config: base.with_cookie(false) !! panic("{err:Debug}")
+    /// config.require_cookie // => false
+    /// ```
     with_cookie: fn(self, enabled: Bool) -> DTLSServerConfig IOError! {
         Ok(server_config_with(self, self.alpn.copy(), self.client_roots.copy(), self.require_client_cert, enabled, self.cookie_timeout_sec, self.mtu, self.retransmit_min_ms, self.retransmit_max_ms, self.anti_replay))
     }
 
+    /// The config accepting cookies for `seconds`; a negative time fails.
+    ///
+    /// ```jet
+    /// base: DTLSServerConfig{}
+    /// config: base.with_cookie_timeout(30) !! panic("{err:Debug}")
+    /// config.cookie_timeout_sec // => 30
+    /// ```
     with_cookie_timeout: fn(self, seconds: Int) -> DTLSServerConfig IOError! {
         if seconds < 0 {
             return Err(dtls_config_error("DTLSServerConfig.with_cookie_timeout", "DTLS cookie timeout must be non-negative"))
@@ -120,12 +194,28 @@ DTLSServerConfig: struct {
         Ok(server_config_with(self, self.alpn.copy(), self.client_roots.copy(), self.require_client_cert, self.require_cookie, seconds, self.mtu, self.retransmit_min_ms, self.retransmit_max_ms, self.anti_replay))
     }
 
+    /// The config with path MTU `mtu`: 0 for the default, else 256 through
+    /// 16765 bytes.
+    ///
+    /// ```jet
+    /// base: DTLSServerConfig{}
+    /// config: base.with_mtu(1400) !! panic("{err:Debug}")
+    /// config.mtu // => 1400
+    /// ```
     with_mtu: fn(self, mtu: Int) -> DTLSServerConfig IOError! {
         message: dtls_mtu_problem(mtu)
         if message != "" { return Err(dtls_config_error("DTLSServerConfig.with_mtu", message)) }
         Ok(server_config_with(self, self.alpn.copy(), self.client_roots.copy(), self.require_client_cert, self.require_cookie, self.cookie_timeout_sec, mtu, self.retransmit_min_ms, self.retransmit_max_ms, self.anti_replay))
     }
 
+    /// The config retransmitting a lost flight after `min_ms`, backing off
+    /// to `max_ms`.
+    ///
+    /// ```jet
+    /// base: DTLSServerConfig{}
+    /// config: base.with_retransmit_timeouts(min_ms: 250, max_ms: 4000) !! panic("{err:Debug}")
+    /// config.retransmit_min_ms // => 250
+    /// ```
     with_retransmit_timeouts: fn(self, /, *, min_ms: Int, max_ms: Int) -> DTLSServerConfig IOError! {
         message: dtls_timeout_problem(min_ms, max_ms)
         if message != "" {
@@ -134,6 +224,13 @@ DTLSServerConfig: struct {
         Ok(server_config_with(self, self.alpn.copy(), self.client_roots.copy(), self.require_client_cert, self.require_cookie, self.cookie_timeout_sec, self.mtu, min_ms, max_ms, self.anti_replay))
     }
 
+    /// The config with the anti-replay window on or off.
+    ///
+    /// ```jet
+    /// base: DTLSServerConfig{}
+    /// config: base.with_anti_replay(false) !! panic("{err:Debug}")
+    /// config.anti_replay // => false
+    /// ```
     with_anti_replay: fn(self, enabled: Bool) -> DTLSServerConfig IOError! {
         Ok(server_config_with(self, self.alpn.copy(), self.client_roots.copy(), self.require_client_cert, self.require_cookie, self.cookie_timeout_sec, self.mtu, self.retransmit_min_ms, self.retransmit_max_ms, enabled))
     }
@@ -253,7 +350,8 @@ DTLSSession: struct {
         guard: state.guard_edit()
         if guard.value.closed { return 0 }
         // An MTU too small for the record overhead leaves no room: 0.
-        ssltls.ssl_get_max_out_record_payload(guard.value.ssl) !! 0
+        room: dengine.max_message(guard.value.conn)
+        if room > 0 { room } else { 0 }
     }
 
     // Frees the DTLS engine, wipes its buffers, and releases the session
@@ -267,8 +365,8 @@ DTLSSession: struct {
                 return
             }
             guard.value.closed = true
-            ssltls.ssl_free(^guard.value.ssl)
-            ssldefs.ssl_wipe(^guard.value.buffer)
+            dengine.release(^guard.value.conn)
+            crypto.wipe(^guard.value.pending)
         }
     }
 }
@@ -320,19 +418,20 @@ DTLSListener: struct {
 // ---- internal state and cleanup ---------------------------------------------
 
 priv DTLSContext: struct {
-    conf: ssldefs.SSLConfig,
-    ca: [x509crt.X509Crt],
+    config: msg.Config,
+    settings: dengine.DTLSSettings,
     rng: drbg.HMACDrbg,
 }
 
 priv DTLSState: struct {
-    ssl: ssldefs.SSLContext,
+    conn: dengine.DTLSConnection,
     rng: drbg.HMACDrbg,
     socket: UDPSocket,
     peer_addr: SocketAddr,
     owns_socket: Bool,
     socket_closed: Bool,
-    buffer: [U8],
+    // The rest of a message longer than the read that took it.
+    pending: [U8],
     peer: TLSPeerIdentity?,
     protocol: String,
     suite: String,
@@ -343,10 +442,10 @@ priv DTLSState: struct {
 
     impl Close {
         close: fn(^^self) {
-            ^ssl: self.ssl.move()
-            ssltls.ssl_free(^ssl)
-            ^buffer: self.buffer.move()
-            ssldefs.ssl_wipe(^buffer)
+            ^conn: self.conn.move()
+            dengine.release(^conn)
+            ^pending: self.pending.move()
+            crypto.wipe(^pending)
         }
     }
 }
@@ -354,14 +453,14 @@ priv DTLSState: struct {
 priv DTLSListenerState: struct {
     socket: UDPSocket,
     config: DTLSServerConfig,
-    cookie: Shared<sslcookie.SSLCookieContext>,
+    cookie: Shared<flight.CookieKeeper>,
     closed: Bool,
     socket_closed: Bool,
 
     impl Close {
         close: fn(^^self) {
             ^guard: self.cookie.guard_edit()
-            sslcookie.ssl_cookie_free(^guard.value)
+            dtls_cookie_wipe(^guard.value)
         }
     }
 }
@@ -369,7 +468,7 @@ priv DTLSListenerState: struct {
 priv DTLSListenerSnapshot: struct {
     socket: UDPSocket,
     config: DTLSServerConfig,
-    cookie: Shared<sslcookie.SSLCookieContext>,
+    cookie: Shared<flight.CookieKeeper>,
 }
 
 priv dtls_listener_snapshot: fn(state: Shared<DTLSListenerState>) -> DTLSListenerSnapshot IOError! {
@@ -385,18 +484,27 @@ priv dtls_close_udp: fn(socket: UDPSocket) -[Net]> {
     }
 }
 
+// Drops the association's secrets and the unread plaintext, and closes the
+// socket the session owns.
 priv dtls_release: fn(dtls: ^DTLSState) -[Net]> {
-    ssltls.ssl_free(^dtls.ssl)
-    ssldefs.ssl_wipe(^dtls.buffer)
+    dengine.release(^dtls.conn)
+    crypto.wipe(^dtls.pending)
+    dtls.pending = [U8]{}
     if dtls.owns_socket && !dtls.socket_closed {
         dtls.socket_closed = true
         dtls_close_udp(dtls.socket)
     }
 }
 
-priv dtls_cookie_release: fn(cookie: Shared<sslcookie.SSLCookieContext>) {
+// The cookie secrets, wiped.
+priv dtls_cookie_wipe: fn(keeper: ^flight.CookieKeeper) {
+    crypto.wipe(^keeper.secret)
+    crypto.wipe(^keeper.previous)
+}
+
+priv dtls_cookie_release: fn(cookie: Shared<flight.CookieKeeper>) {
     ^guard: cookie.guard_edit()
-    sslcookie.ssl_cookie_free(^guard.value)
+    dtls_cookie_wipe(^guard.value)
 }
 
 priv dtls_listener_release: fn(listener: ^DTLSListenerState) -[Net, State.Replace]> {
@@ -433,36 +541,30 @@ priv dtls_setup_error: fn(operation: IOOperation, failure: DTLSFailure) -> IOErr
     dtls_io_error(operation, failure.message)
 }
 
-priv C_DTLS_WANT_READ: -26880  // MBEDTLS_ERR_SSL_WANT_READ -0x6900
-
-priv C_DTLS_WANT_WRITE: -26752  // MBEDTLS_ERR_SSL_WANT_WRITE -0x6880
-
-priv C_DTLS_HELLO_VERIFY_REQUIRED: -27264  // MBEDTLS_ERR_SSL_HELLO_VERIFY_REQUIRED -0x6A80
-
-priv C_DTLS_TIMEOUT: -26624  // MBEDTLS_ERR_SSL_TIMEOUT -0x6800
-
-priv C_DTLS_PEER_CLOSE_NOTIFY: -30848  // MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY -0x7880
-
-priv C_DTLS_NET_CONN_RESET: -80
-
-priv C_DTLS_NET_RECV_FAILED: -76
-
-priv C_DTLS_NET_SEND_FAILED: -78
-
 priv C_DTLS_NO_DEADLINE: 9223372036854775807
 
 priv C_DTLS_WAIT_SLICE_NS: 3600000000000
-
-priv C_DTLS_RECORD_BYTES: 16384
 
 priv C_DTLS_DATAGRAM_BYTES: 16765
 
 priv C_DTLS_SEED_BYTES: 48
 
+priv C_DTLS_COOKIE_SECRET_BYTES: 32
+
 // ---- public entry points ----------------------------------------------------
 
+/// The default client config, as `DTLSClientConfig.default()`.
+///
+/// ```jet
+/// client_config().mtu // => 0
+/// ```
 client_config: fn() -> DTLSClientConfig { DTLSClientConfig{} }
 
+/// The one DTLS version this module speaks.
+///
+/// ```jet
+/// version_name() // => DTLSv1.2
+/// ```
 version_name: fn() -> String { "DTLSv1.2" }
 
 // Binds an ephemeral UDP socket matching `address`'s family and performs a
@@ -492,7 +594,7 @@ listen: fn(addr: String, config: DTLSServerConfig) -[Net, Rand, FS.Read, State.R
     _: validate_server_config(config) !! return Err(if err.denied { dtls_setup_error(.Accept, err) } else { dtls_config_error("listen", err.message) })
     ^cookie: dtls_cookie_new(config.cookie_timeout_sec) !! return Err(dtls_io_error(.Accept, err.message))
     socket: net.udp_bind(addr) !! {
-        sslcookie.ssl_cookie_free(^cookie)
+        dtls_cookie_wipe(^cookie)
         return Err(dtls_net_to_io(err))
     }
     Ok(DTLSListener{state: Val(Shared{DTLSListenerState{socket: socket, config: config.copy(), cookie: Shared{cookie}, closed: false, socket_closed: false}})})
@@ -504,7 +606,7 @@ listen_addr: fn(addr: SocketAddr, config: DTLSServerConfig) -[Net, Rand, FS.Read
     _: validate_server_config(config) !! return Err(if err.denied { dtls_setup_error(.Accept, err) } else { dtls_config_error("listen_addr", err.message) })
     ^cookie: dtls_cookie_new(config.cookie_timeout_sec) !! return Err(dtls_io_error(.Accept, err.message))
     socket: net.udp_bind_addr(addr) !! {
-        sslcookie.ssl_cookie_free(^cookie)
+        dtls_cookie_wipe(^cookie)
         return Err(dtls_net_to_io(err))
     }
     Ok(DTLSListener{state: Val(Shared{DTLSListenerState{socket: socket, config: config.copy(), cookie: Shared{cookie}, closed: false, socket_closed: false}})})
@@ -605,32 +707,26 @@ priv dtls_timeout_problem: fn(min_ms: Int, max_ms: Int) -> String {
 
 // ---- contexts, cookies, trust and identity ----------------------------------
 
-priv dtls_cookie_new: fn(timeout_sec: Int) -> sslcookie.SSLCookieContext DTLSFailure! {
-    ^seed: random.bytes(C_DTLS_SEED_BYTES) !! return Err(dtls_fail("DTLS could not initialize cookie generator: the system entropy source failed"))
-    custom: "jet_dtls_cookie".bytes()
-    ^material: [U8]{}
-    cipher.reserve(^material, seed.len() + custom.len())
-    loop b in seed { material.push(b) }
-    crypto.wipe(^seed)
-    loop b in custom { material.push(b) }
-    ^rng: drbg.hmac_drbg_new(hashes.Md.SHA256)
-    drbg.hmac_drbg_seed_buf(^rng, material)
-    crypto.wipe(^material)
-    ^cookie: sslcookie.ssl_cookie_init()
-    sslcookie.ssl_cookie_set_timeout(^cookie, timeout_sec)
-    if sslcookie.ssl_cookie_setup(^cookie, ^rng) == .Err(e) {
-        sslcookie.ssl_cookie_free(^cookie)
-        return Err(dtls_fail("DTLS could not initialize cookie context: {dtls_ssl_text(e)}"))
-    }
-    Ok(cookie)
+// A cookie keeper with a fresh secret from system entropy; its cookies last
+// `timeout_sec` seconds (0: no limit).
+priv dtls_cookie_new: fn(timeout_sec: Int) -> flight.CookieKeeper DTLSFailure! {
+    ^secret: random.bytes(C_DTLS_COOKIE_SECRET_BYTES) !! return Err(dtls_fail("DTLS could not initialize cookie generator: the system entropy source failed"))
+    keeper: flight.cookie_keeper(secret, timeout_sec)
+    crypto.wipe(^secret)
+    Ok(keeper)
 }
 
-priv dtls_context_new: fn(endpoint: Int) -> DTLSContext DTLSFailure! {
+priv dtls_context_new: fn(role: msg.Role) -> DTLSContext DTLSFailure! {
     ^seed: random.bytes(C_DTLS_SEED_BYTES) !! return Err(dtls_fail("DTLS could not create a context: the system entropy source failed"))
-    dtls_context_seeded(endpoint, ^seed)!
+    Ok(dtls_context_seeded(role, ^seed))
 }
 
-priv dtls_context_seeded: fn(endpoint: Int, seed: ^[U8]) -> DTLSContext DTLSFailure! {
+// A configuration of Core's DTLS policy whose HMAC_DRBG-SHA-256 generator
+// (NIST SP 800-90A section 10.1.2) is seeded from `seed` and the
+// personalization string "jet_dtls", as entropy || nonce ||
+// personalization. `seed` is wiped, and the material is built at its final
+// size, so no growth leaves a copy behind.
+priv dtls_context_seeded: fn(role: msg.Role, seed: ^[U8]) -> DTLSContext {
     custom: "jet_dtls".bytes()
     ^material: [U8]{}
     cipher.reserve(^material, seed.len() + custom.len())
@@ -640,44 +736,61 @@ priv dtls_context_seeded: fn(endpoint: Int, seed: ^[U8]) -> DTLSContext DTLSFail
     ^rng: drbg.hmac_drbg_new(hashes.Md.SHA256)
     drbg.hmac_drbg_seed_buf(^rng, material)
     crypto.wipe(^material)
-    ^conf: ssldefs.SSLConfig{}
-    if ssltls.ssl_config_defaults(^conf, endpoint, ssldefs.SSL_TRANSPORT_DATAGRAM, ssldefs.SSL_PRESET_DEFAULT) == .Err(e) {
-        return Err(dtls_fail("DTLS could not create a context: {dtls_ssl_text(e)}"))
+    config: msg.Config{
+        role: role,
+        versions: [Int]{wire.VERSION_TLS12},
+        suites: dtls_policy_suites(),
+        groups: dtls_policy_groups(),
+        schemes: dtls_policy_schemes(),
+        alpn: [String]{},
+        server_name: "",
+        verify: false,
+        roots: [x509crt.X509Crt]{},
+        identity: None,
+        verify_time: x509.X509Time{year: 0, mon: 0, day: 0, hour: 0, min: 0, sec: 0},
     }
-    conf.min_tls_version = ssldefs.SSL_VERSION_TLS1_2
-    conf.max_tls_version = ssldefs.SSL_VERSION_TLS1_2
-    conf.ciphersuite_list = dtls_policy_suites()
-    conf.group_list = dtls_policy_groups()
-    conf.sig_algs = dtls_policy_sig_algs()
-    Ok(DTLSContext{conf: conf, ca: [x509crt.X509Crt]{}, rng: rng})
+    DTLSContext{config: config, settings: dtls_settings(0, 0, 0, true), rng: rng}
 }
 
+// Core's DTLS policy: these suites, groups and signature algorithms and no
+// others. A peer that offers none of them fails the handshake.
+//
+// The suites, in preference order: TLS 1.2 ECDHE with an ECDSA or RSA
+// certificate and ChaCha20-Poly1305, AES-256-GCM or AES-128-GCM.
 priv dtls_policy_suites: fn() -> [Int] {
     [Int]{
-        suites.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
-        suites.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
-        suites.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-        suites.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-        suites.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-        suites.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+        wire.SUITE_ECDHE_ECDSA_CHACHA20_POLY1305_SHA256,
+        wire.SUITE_ECDHE_RSA_CHACHA20_POLY1305_SHA256,
+        wire.SUITE_ECDHE_ECDSA_AES_256_GCM_SHA384,
+        wire.SUITE_ECDHE_RSA_AES_256_GCM_SHA384,
+        wire.SUITE_ECDHE_ECDSA_AES_128_GCM_SHA256,
+        wire.SUITE_ECDHE_RSA_AES_128_GCM_SHA256,
     }
 }
 
+// The key exchange groups, cheapest first: x25519, P-256 and P-384.
 priv dtls_policy_groups: fn() -> [Int] {
-    [Int]{ssldefs.SSL_IANA_TLS_GROUP_X25519, ssldefs.SSL_IANA_TLS_GROUP_SECP256R1, ssldefs.SSL_IANA_TLS_GROUP_SECP384R1}
+    [Int]{wire.GROUP_X25519, wire.GROUP_SECP256R1, wire.GROUP_SECP384R1}
 }
 
-priv dtls_policy_sig_algs: fn() -> [Int] {
+// The handshake signature algorithms: ECDSA on P-256 and P-384 with SHA-256
+// and SHA-384, then RSA-PSS and RSA PKCS#1 v1.5 with SHA-512, SHA-384 and
+// SHA-256.
+priv dtls_policy_schemes: fn() -> [Int] {
     [Int]{
-        ssldefs.TLS1_3_SIG_ECDSA_SECP256R1_SHA256,
-        ssldefs.TLS1_3_SIG_ECDSA_SECP384R1_SHA384,
-        ssldefs.TLS1_3_SIG_RSA_PSS_RSAE_SHA512,
-        ssldefs.TLS1_3_SIG_RSA_PSS_RSAE_SHA384,
-        ssldefs.TLS1_3_SIG_RSA_PSS_RSAE_SHA256,
-        ssldefs.TLS1_3_SIG_RSA_PKCS1_SHA512,
-        ssldefs.TLS1_3_SIG_RSA_PKCS1_SHA384,
-        ssldefs.TLS1_3_SIG_RSA_PKCS1_SHA256,
+        wire.SIG_ECDSA_SECP256R1_SHA256,
+        wire.SIG_ECDSA_SECP384R1_SHA384,
+        wire.SIG_RSA_PSS_RSAE_SHA512,
+        wire.SIG_RSA_PSS_RSAE_SHA384,
+        wire.SIG_RSA_PSS_RSAE_SHA256,
+        wire.SIG_RSA_PKCS1_SHA512,
+        wire.SIG_RSA_PKCS1_SHA384,
+        wire.SIG_RSA_PKCS1_SHA256,
     }
+}
+
+priv dtls_settings: fn(mtu: Int, min_ms: Int, max_ms: Int, anti_replay: Bool) -> dengine.DTLSSettings {
+    dengine.DTLSSettings{mtu: mtu, retransmit_min_ms: min_ms, retransmit_max_ms: max_ms, anti_replay: anti_replay}
 }
 
 priv dtls_client_context: fn(server_name: String, config: DTLSClientConfig) -> DTLSContext DTLSFailure! {
@@ -688,20 +801,23 @@ priv dtls_client_context: fn(server_name: String, config: DTLSClientConfig) -> D
     if mtu_problem != "" { return Err(dtls_fail(mtu_problem)) }
     timeout_problem: dtls_timeout_problem(config.retransmit_min_ms, config.retransmit_max_ms)
     if timeout_problem != "" { return Err(dtls_fail(timeout_problem)) }
-    ^context: dtls_context_new(ssldefs.SSL_IS_CLIENT) !! return Err(err)
-    _: dtls_load_trust(^context, config.trust) !! return Err(err)
+    alpn_problem: dtls_alpn_problem(config.alpn)
+    if alpn_problem != "" { return Err(dtls_fail(alpn_problem)) }
+    ^context: dtls_context_new(msg.Role.Client) !! return Err(err)
+    _: tls.trust_roots(^context.config.roots, config.trust, "DTLS") !! return Err(DTLSFailure{message: err.message.copy(), denied: err.denied})
     if config.identity == .Val(identity) {
         if dtls_has_nul(identity.cert) || dtls_has_nul(identity.key) {
             return Err(dtls_fail("DTLS client identity is invalid: PEM text contains a NUL byte"))
         }
-        status: dtls_own_identity(^context, identity.cert, identity.key)
-        if status != 0 { return Err(dtls_fail(dtls_identity_message(status))) }
+        own: dtls_own_identity(identity.cert, identity.key, ^context.rng) !! return Err(dtls_fail(dtls_identity_message("DTLS client", err)))
+        context.config.identity = Val(own)
     }
-    _: dtls_add_alpn(^context, config.alpn) !! return Err(err)
-    context.conf.hs_timeout_min = config.retransmit_min_ms
-    context.conf.hs_timeout_max = config.retransmit_max_ms
-    context.conf.anti_replay = if config.anti_replay { ssldefs.SSL_ANTI_REPLAY_ENABLED } else { ssldefs.SSL_ANTI_REPLAY_DISABLED }
-    context.conf.authmode = ssldefs.SSL_VERIFY_REQUIRED
+    context.config.alpn = config.alpn.copy()
+    // The chain and the server name must verify, at the current time.
+    context.config.server_name = server_name.copy()
+    context.config.verify = true
+    context.config.verify_time = x509.x509_now()
+    context.settings = dtls_settings(config.mtu, config.retransmit_min_ms, config.retransmit_max_ms, config.anti_replay)
     Ok(context)
 }
 
@@ -713,14 +829,12 @@ priv validate_server_config: fn(config: DTLSServerConfig) DTLSFailure! {
     if config.cookie_timeout_sec < 0 {
         return Err(dtls_fail("DTLS cookie timeout must be non-negative"))
     }
-    alpn_problem: dtls_alpn_problem(config.alpn)
-    if alpn_problem != "" { return Err(dtls_fail(alpn_problem)) }
-    context: dtls_server_context(config, None) !! return Err(err)
+    context: dtls_server_context(config) !! return Err(err)
     _: context
     Ok()
 }
 
-priv dtls_server_context: fn(config: DTLSServerConfig, cookie: Shared<sslcookie.SSLCookieContext>?) -> DTLSContext DTLSFailure! {
+priv dtls_server_context: fn(config: DTLSServerConfig) -> DTLSContext DTLSFailure! {
     if !config.cert.contains("-----BEGIN CERTIFICATE-----") {
         return Err(dtls_fail("DTLS certificate PEM did not contain a certificate"))
     }
@@ -730,110 +844,71 @@ priv dtls_server_context: fn(config: DTLSServerConfig, cookie: Shared<sslcookie.
     if dtls_has_nul(config.cert) || dtls_has_nul(config.key) {
         return Err(dtls_fail("DTLS server identity is invalid: PEM text contains a NUL byte"))
     }
-    ^context: dtls_context_new(ssldefs.SSL_IS_SERVER) !! return Err(err)
-    identity: dtls_own_identity(^context, config.cert, config.key)
-    if identity != 0 {
-        return Err(dtls_fail("DTLS certificate and private key do not match: {dtls_mbedtls_text(identity)}"))
-    }
-    _: dtls_add_alpn(^context, config.alpn) !! return Err(err)
+    alpn_problem: dtls_alpn_problem(config.alpn)
+    if alpn_problem != "" { return Err(dtls_fail(alpn_problem)) }
+    ^context: dtls_context_new(msg.Role.Server) !! return Err(err)
+    identity: dtls_own_identity(config.cert, config.key, ^context.rng) !! return Err(dtls_fail(dtls_identity_message("DTLS server", err)))
+    context.config.identity = Val(identity)
+    context.config.alpn = config.alpn.copy()
+    // With client roots the server asks for a client certificate, whose
+    // chain must lead to them at the handshake's time (`dtls_accept_on`
+    // sets it); `require_client_cert` refuses a client that sends none.
     if config.client_roots == .Val(roots) {
-        _: tls.load_custom_roots(^context.ca, roots, "DTLS") !! return Err(DTLSFailure{message: err.message, denied: err.denied})
-        context.conf.authmode = if config.require_client_cert { ssldefs.SSL_VERIFY_REQUIRED } else { ssldefs.SSL_VERIFY_OPTIONAL }
-    } else {
-        if config.require_client_cert {
-            return Err(dtls_fail("DTLS server requires client certificates but no client root certificates were configured"))
-        }
-        context.conf.authmode = ssldefs.SSL_VERIFY_NONE
+        _: tls.load_custom_roots(^context.config.roots, roots, "DTLS") !! return Err(DTLSFailure{message: err.message.copy(), denied: err.denied})
+        context.config.verify = config.require_client_cert
+    } else if config.require_client_cert {
+        return Err(dtls_fail("DTLS server requires client certificates but no client root certificates were configured"))
     }
-    if config.require_cookie {
-        if cookie == .Val(ctx) {
-            context.conf.f_cookie_write = Val(sslcookie.ssl_cookie_write_cb(ctx))
-            context.conf.f_cookie_check = Val(sslcookie.ssl_cookie_check_cb(ctx))
-        }
-    } else {
-        context.conf.f_cookie_write = None
-        context.conf.f_cookie_check = None
-    }
-    context.conf.hs_timeout_min = config.retransmit_min_ms
-    context.conf.hs_timeout_max = config.retransmit_max_ms
-    context.conf.anti_replay = if config.anti_replay { ssldefs.SSL_ANTI_REPLAY_ENABLED } else { ssldefs.SSL_ANTI_REPLAY_DISABLED }
+    context.settings = dtls_settings(config.mtu, config.retransmit_min_ms, config.retransmit_max_ms, config.anti_replay)
     Ok(context)
 }
 
-priv dtls_open: fn(context: ^^DTLSContext, socket: UDPSocket, peer_addr: SocketAddr, owns_socket: Bool, hostname: String, mtu: Int) -> DTLSState ssldefs.SSLError! {
-    ctx: context.move()
-    ^conf: ctx.conf.move()
-    if ctx.ca.len() > 0 { conf.ca_chain = Val(ctx.ca.move()) }
-    ^ssl: ssldefs.SSLContext{}
-    _: ssltls.ssl_setup(^ssl, conf) !! return Err(err)
-    ssltls.ssl_set_timer_cb(^ssl, true)
-    if mtu > 0 { ssl.mtu = mtu }
-    if hostname != "" { _: ssltls.ssl_set_hostname(^ssl, Val(hostname.copy())) !! return Err(err) }
-    Ok(
-        DTLSState{
-            ssl: ssl,
-            rng: ctx.rng.move(),
-            socket: socket,
-            peer_addr: peer_addr.copy(),
-            owns_socket: owns_socket,
-            socket_closed: false,
-            buffer: ssldefs.ssl_zeros(C_DTLS_RECORD_BYTES),
-            peer: None,
-            protocol: "",
-            suite: "",
-            alpn: None,
-            read_eof: false,
-            write_closed: false,
-            closed: false,
-        },
-    )
-}
+priv C_DTLS_KEY_MISMATCH: "the certificate does not match the private key"
 
-priv dtls_own_identity: fn(context: ^DTLSContext, cert: String, key: String) -> Int {
+// The local certificate chain and private key, both PEM (server identity or
+// client certificate), as the engine's identity; or why it is unusable. The
+// key must be the leaf certificate's key.
+priv dtls_own_identity: fn(cert: String, key: String, rng: ^drbg.HMACDrbg) -> msg.Identity DTLSFailure! {
     ^chain: [x509crt.X509Crt]{}
-    if x509crt.x509_crt_parse(^chain, cert.bytes()) == {
-        .Ok(skipped) -> {
-            if skipped != 0 { return skipped }
-        }
-        .Err(e) -> { return ssldefs.x509_code(e) }
-    }
-    private: if pkparse.pk_parse_key(key.bytes(), None, ^context.rng) == {
-        .Ok(parsed) -> parsed
-        .Err(e) -> {
-            return ssldefs.pk_code(e)
-        }
-    }
-    if pk.pk_check_pair(^chain[0].pk, private, ^context.rng) == .Err(e) { return ssldefs.pk_code(e) }
-    ssltls.ssl_conf_own_cert(^context.conf, Val(ssldefs.SSLKeyCert{cert: chain, key: private}))
-    0
+    skipped: x509crt.x509_crt_parse(^chain, cert.bytes()) !! return Err(dtls_fail("the certificate chain is unusable: {err}"))
+    if skipped != 0 { return Err(dtls_fail("{skipped} certificate(s) could not be parsed")) }
+    private: pkparse.pk_parse_key(key.bytes(), None, ^rng) !! return Err(dtls_fail("the private key is unusable: {err}"))
+    _: pk.pk_check_pair(^chain[0].pk, private, ^rng) !! return Err(dtls_fail(C_DTLS_KEY_MISMATCH))
+    Ok(msg.Identity{chain: chain, key: private})
 }
 
-priv dtls_add_alpn: fn(context: ^DTLSContext, protocols: [String]) DTLSFailure! {
-    message: dtls_alpn_problem(protocols)
-    if message != "" { return Err(dtls_fail(message)) }
-    ^offered: [String]{}
-    loop protocol in protocols {
-        offered.push(protocol.copy())
-        if ssltls.ssl_conf_alpn_protocols(^context.conf, offered) == .Err(e) {
-            return Err(dtls_fail("DTLS could not offer ALPN protocol `{protocol}`: {dtls_ssl_text(e)}"))
-        }
-    }
-    Ok()
+// An identity's failure, as `whose` ("DTLS client" or "DTLS server")
+// reports it.
+priv dtls_identity_message: fn(whose: String, failure: DTLSFailure) -> String {
+    if failure.message == C_DTLS_KEY_MISMATCH { return "{whose} certificate does not match the private key" }
+    "{whose} identity is invalid: {failure.message}"
 }
 
-// The roots `trust` names, loaded by core.net.tls's trust store: a refused
-// trust-store read stops the load as it does for TLS.
-priv dtls_load_trust: fn(context: ^DTLSContext, trust: TLSClientTrust) DTLSFailure! {
-    _: tls.trust_roots(^context.ca, trust, "DTLS") !! return Err(DTLSFailure{message: err.message, denied: err.denied})
-    Ok()
-}
-
-priv dtls_identity_message: fn(status: Int) -> String {
-    high: dtls_mbedtls_high(status)
-    if high == -16128 || high == -16000 || high == -16896 || high == -20352 || status == -16128 || status == -16000 {
-        return "DTLS certificate does not match the private key"
+// Binds a finished configuration to a socket: a client association, or a
+// server one for the ClientHello `probe` the cookie gate let in.
+priv dtls_open: fn(context: ^^DTLSContext, socket: UDPSocket, peer_addr: SocketAddr, owns_socket: Bool, probe: flight.HelloProbe?) -> DTLSState {
+    ctx: context.move()
+    config: ctx.config.move()
+    conn: if probe == {
+        .Val(found) -> dengine.dtls_server(^^config, ctx.settings, found)
+        None -> dengine.dtls_client(^^config, ctx.settings)
     }
-    "DTLS identity is invalid: {dtls_mbedtls_text(status)}"
+    DTLSState{
+        conn: conn,
+        rng: ctx.rng.move(),
+        socket: socket,
+        peer_addr: peer_addr.copy(),
+        owns_socket: owns_socket,
+        socket_closed: false,
+        pending: [U8]{},
+        peer: None,
+        protocol: "",
+        suite: "",
+        alpn: None,
+        read_eof: false,
+        write_closed: false,
+        closed: false,
+    }
 }
 
 // ---- handshake and datagram transport ---------------------------------------
@@ -843,81 +918,77 @@ priv dtls_client_handshake: fn(socket: UDPSocket, peer_addr: SocketAddr, server_
         if owns_socket { dtls_close_udp(socket) }
         return Err(dtls_setup_error(.Connect, err))
     }
-    ^state: dtls_open(context, socket, peer_addr, owns_socket, server_name, config.mtu) !! {
-        if owns_socket { dtls_close_udp(socket) }
-        return Err(dtls_io_error(.Connect, "DTLS handshake with `{server_name}` failed: {dtls_ssl_text(err)}"))
-    }
-    _: dtls_run_client_handshake(^state, server_name, end_ns) !! return Err(dtls_net_to_io(err))
-    peer: dtls_verified_peer_identity(state.ssl, server_name) !! {
+    ^state: dtls_open(context, socket, peer_addr, owns_socket, None)
+    _: dtls_run_handshake(^state, "DTLS handshake with `{server_name}` failed", end_ns, "dtls handshake") !! return Err(dtls_net_to_io(err))
+    peer: dtls_verified_peer_identity(state.conn, server_name) !! {
         dtls_release(^state)
         return Err(dtls_io_error(.Connect, err.message))
     }
     state.peer = Val(peer)
-    state.protocol = ssltls.ssl_get_version(state.ssl)
-    state.suite = dtls_suite_name(ssltls.ssl_get_ciphersuite(state.ssl) ?? "")
-    state.alpn = state.ssl.alpn_chosen.copy()
+    dtls_settle_session(^state)
     Ok(DTLSSession{state: Val(Shared{state})})
 }
 
-priv dtls_accept_on: fn(socket: UDPSocket, config: DTLSServerConfig, cookie: Shared<sslcookie.SSLCookieContext>, owns_socket: Bool, end_ns: Int) -[Net, Time, Rand, FS.Read, State.Replace]> DTLSSession IOError! {
-    // Wait for the initial epoch-0 ClientHello datagram from a peer, skipping
-    // trailing alerts or non-ClientHello datagrams left over from prior sessions.
-    first: dtls_wait_client_hello(socket, end_ns) !! {
+// A ClientHello the cookie gate let in: who sent it, its datagram, and what
+// the gate read from it.
+priv DTLSHello: struct {
+    addr: SocketAddr,
+    datagram: [U8],
+    probe: flight.HelloProbe,
+}
+
+priv dtls_accept_on: fn(socket: UDPSocket, config: DTLSServerConfig, cookie: Shared<flight.CookieKeeper>, owns_socket: Bool, end_ns: Int) -[Net, Time, Rand, FS.Read, State.Replace]> DTLSSession IOError! {
+    hello: dtls_wait_client_hello(socket, config.require_cookie, cookie, end_ns) !! {
         if owns_socket { dtls_close_udp(socket) }
         return Err(dtls_net_to_io(err))
     }
-    peer_addr: net.udp_packet_addr(first)
-    peer_id: net.socket_to_string(peer_addr).bytes()
-    context: dtls_server_context(config, Val(cookie)) !! {
+    ^context: dtls_server_context(config) !! {
         if owns_socket { dtls_close_udp(socket) }
         return Err(dtls_setup_error(.Accept, err))
     }
-    ^state: dtls_open(context, socket, peer_addr, owns_socket, "", config.mtu) !! {
-        if owns_socket { dtls_close_udp(socket) }
-        return Err(dtls_io_error(.Accept, "DTLS handshake failed: {dtls_ssl_text(err)}"))
+    context.config.verify_time = x509.x509_now()
+    ^state: dtls_open(context, socket, hello.addr, owns_socket, Val(hello.probe.copy()))
+    dengine.receive(^state.conn, hello.datagram)
+    _: dtls_run_handshake(^state, "DTLS handshake failed", end_ns, "dtls accept") !! return Err(dtls_net_to_io(err))
+    // A client that sent a certificate proved it holds the key; one that was
+    // not asked or sent none has no identity.
+    if dengine.negotiated(state.conn).peer_chain.len() > 0 {
+        peer: dtls_verified_peer_identity(state.conn, "") !! {
+            dtls_release(^state)
+            return Err(dtls_io_error(.Accept, err.message))
+        }
+        state.peer = Val(peer)
     }
-    if sslsrv12.ssl_set_client_transport_id(^state.ssl, peer_id.copy()) == .Err(e) {
-        dtls_release(^state)
-        return Err(dtls_io_error(.Accept, "DTLS server transport ID failed: {dtls_ssl_text(e)}"))
-    }
-    state.ssl.bio.rx_dgrams.push(first.data)
-    _: dtls_run_server_handshake(^state, peer_id, end_ns) !! return Err(dtls_net_to_io(err))
-    if state.ssl.session >= 0 && state.ssl.session < state.ssl.spool.len() && state.ssl.spool[state.ssl.session].peer_cert != None {
-        if dtls_verified_peer_identity(state.ssl, "") == .Ok(peer) { state.peer = Val(peer) }
-    }
-    state.protocol = ssltls.ssl_get_version(state.ssl)
-    state.suite = dtls_suite_name(ssltls.ssl_get_ciphersuite(state.ssl) ?? "")
-    state.alpn = state.ssl.alpn_chosen.copy()
+    dtls_settle_session(^state)
     Ok(DTLSSession{state: Val(Shared{state})})
 }
 
-// Whether `dgram` starts with an epoch-0 DTLS handshake record containing a
-// ClientHello (record type 22, epoch 0, handshake type 1).
-priv dtls_is_initial_client_hello: fn(dgram: [U8]) -> Bool {
-    if dgram.len() < 25 { return false }
-    rec_type: Int{dgram[0]}
-    epoch_hi: Int{dgram[3]}
-    epoch_lo: Int{dgram[4]}
-    hs_type: Int{dgram[13]}
-    if rec_type != ssldefs.SSL_MSG_HANDSHAKE { return false }
-    if epoch_hi != 0 || epoch_lo != 0 { return false }
-    hs_type == ssldefs.SSL_HS_CLIENT_HELLO
-}
-
-priv dtls_wait_client_hello: fn(socket: UDPSocket, end_ns: Int) -[Net, Time.Wait]> UDPPacket NetError! {
+// Waits for a ClientHello the cookie gate lets in. One without a valid
+// cookie gets a HelloVerifyRequest and leaves no state; any other datagram,
+// such as the last records of an earlier session, is dropped.
+priv dtls_wait_client_hello: fn(socket: UDPSocket, require_cookie: Bool, cookie: Shared<flight.CookieKeeper>, end_ns: Int) -[Net, Time.Wait, State.Replace]> DTLSHello NetError! {
     loop {
         remaining: end_ns - rt.clock_mono_ns()
         if remaining <= 0 { return Err(dtls_deadline_error("dtls accept")) }
         slice: Duration{ns: if remaining > C_DTLS_WAIT_SLICE_NS { C_DTLS_WAIT_SLICE_NS } else { remaining }}
         if socket.receive(C_DTLS_DATAGRAM_BYTES, deadline: slice) == {
             .Ok(packet) -> {
-                if dtls_is_initial_client_hello(packet.data) { return Ok(packet) }
+                addr: net.udp_packet_addr(packet)
+                gate: dtls_gate(cookie, require_cookie, net.socket_to_string(addr).bytes(), packet.data)
+                if gate == {
+                    .Accept(probe) -> return Ok(DTLSHello{addr: addr, datagram: packet.data.copy(), probe: probe.copy()})
+                    // A lost HelloVerifyRequest goes again when the client
+                    // sends its ClientHello again.
+                    .Reply(datagram) -> if socket.send_to(datagram, addr, deadline: slice) == {
+                        .Ok(_) -> {}
+                        .Err(_) -> {}
+                    }
+                    .Ignore -> {}
+                }
             }
             .Err(err) -> {
                 if dtls_timed_out(err) {
-                    if rt.clock_mono_ns() >= end_ns {
-                        return Err(dtls_deadline_error("dtls accept"))
-                    }
+                    if rt.clock_mono_ns() >= end_ns { return Err(dtls_deadline_error("dtls accept")) }
                     skip
                 }
                 return Err(err)
@@ -926,250 +997,177 @@ priv dtls_wait_client_hello: fn(socket: UDPSocket, end_ns: Int) -[Net, Time.Wait
     }
 }
 
-priv dtls_run_client_handshake: fn(dtls: ^DTLSState, server_name: String, end_ns: Int) -[Net, Time, State.Replace]> NetError! {
-    if dtls_client_handshake_steps(^dtls, server_name, end_ns) == .Err(error) {
+// The cookie gate for a datagram from `client_id`, at the current time.
+priv dtls_gate: fn(cookie: Shared<flight.CookieKeeper>, require_cookie: Bool, client_id: [U8], datagram: [U8]) -> dengine.Gate {
+    guard: cookie.guard_edit()
+    dengine.cookie_gate(guard.value, require_cookie, client_id, datagram, dtls_now_ms())
+}
+
+// The engine's clock: monotonic milliseconds.
+priv dtls_now_ms: fn() -> Int { rt.clock_mono_ns() /% 1000000 }
+
+// Runs the handshake to its end. A failure, its alert sent, releases the
+// association and the socket the session owns.
+priv dtls_run_handshake: fn(dtls: ^DTLSState, prefix: String, end_ns: Int, operation: String) -[Net, Time.Wait]> NetError! {
+    if dtls_handshake_steps(^dtls, prefix, end_ns, operation) == .Err(error) {
         dtls_release(^dtls)
         return Err(error)
     }
     Ok()
 }
 
-priv dtls_client_handshake_steps: fn(dtls: ^DTLSState, server_name: String, end_ns: Int) -[Net, Time, State.Replace]> NetError! {
+priv dtls_handshake_steps: fn(dtls: ^DTLSState, prefix: String, end_ns: Int, operation: String) -[Net, Time.Wait]> NetError! {
     loop {
-        ^status: 0
-        if ssltls.ssl_handshake(^dtls.ssl, ^dtls.rng) == .Err(e) { status = dtls_engine_status(e) }
-        sent: dtls_flush(^dtls, end_ns, "dtls handshake") !! return Err(err)
-        status = dtls_settle(status, sent)
-        if status == 0 { return Ok() }
-        if status == C_DTLS_WANT_READ || status == C_DTLS_WANT_WRITE {
-            status = dtls_await(^dtls, status, end_ns, "dtls handshake") !! return Err(err)
-            if status == 0 { skip }
+        dtls_turn(^dtls, end_ns, operation)!
+        if dengine.failure(dtls.conn) == .Val(failure) {
+            return Err(dtls_net_error(operation, dtls_handshake_message(failure, prefix)))
         }
-        return Err(dtls_net_error("dtls handshake", dtls_handshake_message(dtls.ssl, server_name, status)))
+        if dengine.handshake_done(dtls.conn) { return Ok() }
+        dtls_wait(^dtls, end_ns, operation)!
     }
 }
 
-priv dtls_run_server_handshake: fn(dtls: ^DTLSState, peer_id: [U8], end_ns: Int) -[Net, Time, State.Replace]> NetError! {
-    if dtls_server_handshake_steps(^dtls, peer_id, end_ns) == .Err(error) {
-        dtls_release(^dtls)
-        return Err(error)
-    }
-    Ok()
+// Runs what arrived and a due retransmission at the current time, then sends
+// what the association queued, a fatal alert included. A failure stays in
+// the association.
+priv dtls_turn: fn(dtls: ^DTLSState, end_ns: Int, operation: String) -[Net, Time.Wait]> NetError! {
+    dtls_engine_turn(^dtls.conn, ^dtls.rng, dtls_now_ms())
+    dtls_send(^dtls, end_ns, operation)!
 }
 
-priv dtls_server_handshake_steps: fn(dtls: ^DTLSState, peer_id: [U8], end_ns: Int) -[Net, Time, State.Replace]> NetError! {
-    loop {
-        ^status: 0
-        if ssltls.ssl_handshake(^dtls.ssl, ^dtls.rng) == .Err(e) { status = dtls_engine_status(e) }
-        sent: dtls_flush(^dtls, end_ns, "dtls accept") !! return Err(err)
-        status = dtls_settle(status, sent)
-        if status == 0 { return Ok() }
-        if status == C_DTLS_HELLO_VERIFY_REQUIRED {
-            ssltls.ssl_session_reset(^dtls.ssl)
-            if sslsrv12.ssl_set_client_transport_id(^dtls.ssl, peer_id.copy()) == .Err(e) {
-                return Err(dtls_net_error("dtls accept", "DTLS handshake failed: {dtls_ssl_text(e)}"))
-            }
-            skip
-        }
-        if status == C_DTLS_WANT_READ || status == C_DTLS_WANT_WRITE {
-            status = dtls_await(^dtls, status, end_ns, "dtls accept") !! return Err(err)
-            if status == 0 { skip }
-        }
-        return Err(dtls_net_error("dtls accept", dtls_handshake_message(dtls.ssl, "", status)))
-    }
+priv dtls_engine_turn: fn(conn: ^dengine.DTLSConnection, rng: ^drbg.HMACDrbg, now_ms: Int) {
+    _: dengine.advance(^conn, ^rng, now_ms) !! return
+    due: dengine.retransmit_due(conn)
+    if due >= 0 && now_ms >= due { _: dengine.on_timer(^conn, now_ms) !! return }
 }
 
-priv dtls_flush: fn(dtls: ^DTLSState, end_ns: Int, operation: String) -[Net, Time.Wait]> Int NetError! {
-    if dtls.ssl.bio.tx_dgrams.len() == 0 { return Ok(0) }
-    ^status: 0
-    loop index in 0..<dtls.ssl.bio.tx_dgrams.len() {
-        dgram: dtls.ssl.bio.tx_dgrams[index]
+// Sends every datagram the association queued to the peer.
+priv dtls_send: fn(dtls: ^DTLSState, end_ns: Int, operation: String) -[Net, Time.Wait]> NetError! {
+    datagrams: dengine.output(^dtls.conn)
+    loop datagram in datagrams {
         remaining: end_ns - rt.clock_mono_ns()
-        if remaining <= 0 {
-            dtls.ssl.bio.tx_dgrams.clear()
-            return Err(dtls_deadline_error(operation))
-        }
+        if remaining <= 0 { return Err(dtls_deadline_error(operation)) }
         slice: Duration{ns: if remaining > C_DTLS_WAIT_SLICE_NS { C_DTLS_WAIT_SLICE_NS } else { remaining }}
-        if dtls.socket.send_to(dgram, dtls.peer_addr, deadline: slice) == {
-            .Ok(_) -> {}
-            .Err(err) -> {
-                dtls.ssl.bio.tx_dgrams.clear()
-                if dtls_timed_out(err) { return Err(dtls_deadline_error(operation)) }
-                if dtls_stopped(err) { return Err(err) }
-                status = dtls_socket_status(err, C_DTLS_NET_SEND_FAILED)
-                break
-            }
+        _: dtls.socket.send_to(datagram, dtls.peer_addr, deadline: slice) !! {
+            if dtls_timed_out(err) { return Err(dtls_deadline_error(operation)) }
+            return Err(err)
         }
     }
-    dtls.ssl.bio.tx_dgrams.clear()
-    Ok(status)
-}
-
-// Compute the next wait deadline: the earlier of `end_ns` and the engine's
-// active DTLS retransmission timer (if running).
-priv dtls_wait_end: fn(ssl: ssldefs.SSLContext, end_ns: Int) -> Int {
-    if !ssl.timer.enabled || ssl.timer.fin_ms <= 0 { return end_ns }
-    timer_ns: ssl.timer.fin_ms * 1000000
-    timer_end: if timer_ns > C_DTLS_NO_DEADLINE - ssl.timer.start_ns { C_DTLS_NO_DEADLINE } else { ssl.timer.start_ns + timer_ns }
-    if timer_end < end_ns { timer_end } else { end_ns }
+    Ok()
 }
 
 priv dtls_same_peer: fn(a: SocketAddr, b: SocketAddr) -> Bool {
     net.socket_port(a) == net.socket_port(b) && net.socket_host(a) == net.socket_host(b)
 }
 
-// Waits for one datagram from `dtls.peer_addr` (or write readiness) bounded by
-// both `end_ns` and the engine's DTLS retransmit timer. If the retransmit timer
-// expires before `end_ns`, returns 0 so the next engine call triggers resend.
-priv dtls_await: fn(dtls: ^DTLSState, status: Int, end_ns: Int, operation: String) -[Net, Time.Wait]> Int NetError! {
-    if status == C_DTLS_WANT_WRITE {
-        remaining: end_ns - rt.clock_mono_ns()
-        if remaining <= 0 { return Err(dtls_deadline_error(operation)) }
-        slice: Duration{ns: if remaining > C_DTLS_WAIT_SLICE_NS { C_DTLS_WAIT_SLICE_NS } else { remaining }}
-        if dtls.socket.ready(NetReadyInterest.Write, deadline: slice) == {
-            .Ok(_) -> return Ok(0)
-            .Err(err) -> {
-                if dtls_timed_out(err) {
-                    if rt.clock_mono_ns() >= end_ns { return Err(dtls_deadline_error(operation)) }
-                    return Ok(0)
-                }
-                if dtls_stopped(err) { return Err(err) }
-                return Ok(dtls_socket_status(err, C_DTLS_NET_SEND_FAILED))
-            }
-        }
-    }
+// Waits for one datagram from the peer, until the retransmission timer is
+// due or `end_ns`, and hands it to the association; datagrams from other
+// addresses are dropped.
+priv dtls_wait: fn(dtls: ^DTLSState, end_ns: Int, operation: String) -[Net, Time.Wait]> NetError! {
     loop {
         now: rt.clock_mono_ns()
         if now >= end_ns { return Err(dtls_deadline_error(operation)) }
-        wait_until: dtls_wait_end(dtls.ssl, end_ns)
-        if wait_until <= now {
-            // The DTLS retransmit timer has expired; return to the engine so
-            // ssl_fetch_input calls ssl_resend.
-            return Ok(0)
+        ^wait_until: end_ns
+        due: dengine.retransmit_due(dtls.conn)
+        if due >= 0 {
+            due_ns: due * 1000000
+            if due_ns <= now { return Ok() }
+            if due_ns < wait_until { wait_until = due_ns }
         }
         remaining: wait_until - now
         slice: Duration{ns: if remaining > C_DTLS_WAIT_SLICE_NS { C_DTLS_WAIT_SLICE_NS } else { remaining }}
         if dtls.socket.receive(C_DTLS_DATAGRAM_BYTES, deadline: slice) == {
             .Ok(packet) -> {
-                sender: net.udp_packet_addr(packet)
-                if !dtls_same_peer(sender, dtls.peer_addr) { skip }
-                dtls.ssl.bio.rx_dgrams.push(packet.data)
-                return Ok(0)
+                if !dtls_same_peer(net.udp_packet_addr(packet), dtls.peer_addr) { skip }
+                dengine.receive(^dtls.conn, packet.data)
+                return Ok()
             }
             .Err(err) -> {
                 if dtls_timed_out(err) {
                     if rt.clock_mono_ns() >= end_ns { return Err(dtls_deadline_error(operation)) }
-                    // Either the DTLS retransmit timer or a wait slice expired;
-                    // hand control back to the engine.
-                    return Ok(0)
+                    // The timer or a wait slice ran out: back to the engine.
+                    return Ok()
                 }
-                if dtls_stopped(err) { return Err(err) }
-                return Ok(dtls_socket_status(err, C_DTLS_NET_RECV_FAILED))
+                return Err(err)
             }
         }
     }
 }
 
-// ---- application data I/O and close -----------------------------------------
-
-priv dtls_engine_read_status: fn(dtls: ^DTLSState, limit: Int, end_ns: Int, operation: String) -[Net, Time.Wait, State.Replace]> Int NetError! {
-    size: if limit < C_DTLS_RECORD_BYTES { limit } else { C_DTLS_RECORD_BYTES }
-    ^status: 0
-    if sslmsg.ssl_read(^dtls.ssl, ^dtls.buffer, size, ^dtls.rng) == {
-        .Ok(count) -> { status = count }
-        .Err(e) -> status = dtls_engine_status(e)
-    }
-    sent: dtls_flush(^dtls, end_ns, operation) !! return Err(err)
-    if status > 0 { return Ok(status) }
-    Ok(dtls_settle(status, sent))
+// The negotiated protocol, suite and application protocol of a finished
+// handshake.
+priv dtls_settle_session: fn(dtls: ^DTLSState) {
+    agreed: dengine.negotiated(dtls.conn)
+    dtls.protocol = version_name()
+    dtls.suite = dtls_suite_name(agreed.suite)
+    dtls.alpn = if agreed.alpn == "" { None } else { Val(agreed.alpn.copy()) }
 }
 
+// ---- application data I/O and close -----------------------------------------
+
+// The next application message, or the rest of one a read cut short; empty
+// once the peer sent close_notify. Waiting turns the association, so a
+// flight the peer sends again is answered again.
+priv dtls_next_message: fn(dtls: ^DTLSState, end_ns: Int) -[Net, Time.Wait]> [U8] IOError! {
+    if dtls.pending.len() > 0 { return Ok(replace(^dtls.pending, [U8]{})) }
+    loop {
+        if dengine.take_message(^dtls.conn) == {
+            .Val(data) -> {
+                if data.len() > 0 { return Ok(data) }
+                skip
+            }
+            None -> {}
+        }
+        if dengine.peer_closed(dtls.conn) { return Ok([U8]{}) }
+        if dengine.failure(dtls.conn) == .Val(failure) {
+            return Err(dtls_io_error(.Read, "DTLS read failed: {failure.message}"))
+        }
+        _: dtls_wait(^dtls, end_ns, "dtls read") !! return Err(dtls_net_to_io(err))
+        _: dtls_turn(^dtls, end_ns, "dtls read") !! return Err(dtls_net_to_io(err))
+    }
+}
+
+// One message, at most `max_bytes` of it; the rest waits for the next read.
 priv dtls_read_locked: fn(dtls: ^DTLSState, max_bytes: Int, end_ns: Int) -[Net, Time.Wait, State.Replace]> [U8] IOError! {
     if dtls.closed { return Err(dtls_io_error(.Read, "DTLS session is closed")) }
     if dtls.read_eof { return Ok([U8]{}) }
-    loop {
-        ^status: dtls_engine_read_status(^dtls, max_bytes, end_ns, "dtls read") !! return Err(dtls_net_to_io(err))
-        if status > 0 { return Ok(dtls_byte_range(dtls.buffer, 0, status)) }
-        if status == C_DTLS_PEER_CLOSE_NOTIFY {
-            dtls.read_eof = true
-            return Ok([U8]{})
-        }
-        if status == 0 {
-            dtls.read_eof = true
-            return Ok([U8]{})
-        }
-        if status == C_DTLS_WANT_READ || status == C_DTLS_WANT_WRITE {
-            status = dtls_await(^dtls, status, end_ns, "dtls read") !! return Err(dtls_net_to_io(err))
-            if status == 0 { skip }
-        }
-        return Err(dtls_io_error(.Read, "DTLS read failed: {dtls_mbedtls_text(status)}"))
+    ^message: dtls_next_message(^dtls, end_ns)!
+    if message.len() == 0 {
+        dtls.read_eof = true
+        return Ok(message)
     }
+    if message.len() <= max_bytes { return Ok(message) }
+    dtls.pending = dtls_byte_range(message, max_bytes, message.len())
+    head: dtls_byte_range(message, 0, max_bytes)
+    crypto.wipe(^message)
+    Ok(head)
 }
 
 priv dtls_read_into_locked: fn(dtls: ^DTLSState, buffer: ^[U8], limit: Int, end_ns: Int) -[Net, Time.Wait, State.Replace]> Int IOError! {
-    if dtls.closed { return Err(dtls_io_error(.Read, "DTLS session is closed")) }
-    if dtls.read_eof { return Ok(0) }
-    loop {
-        ^status: dtls_engine_read_status(^dtls, limit, end_ns, "dtls read") !! return Err(dtls_net_to_io(err))
-        if status > 0 {
-            loop index in 0..<status { buffer.push(dtls.buffer[index]) }
-            return Ok(status)
-        }
-        if status == C_DTLS_PEER_CLOSE_NOTIFY {
-            dtls.read_eof = true
-            return Ok(0)
-        }
-        if status == 0 {
-            dtls.read_eof = true
-            return Ok(0)
-        }
-        if status == C_DTLS_WANT_READ || status == C_DTLS_WANT_WRITE {
-            status = dtls_await(^dtls, status, end_ns, "dtls read") !! return Err(dtls_net_to_io(err))
-            if status == 0 { skip }
-        }
-        return Err(dtls_io_error(.Read, "DTLS read failed: {dtls_mbedtls_text(status)}"))
-    }
+    ^got: dtls_read_locked(^dtls, limit, end_ns)!
+    loop b in got { buffer.push(b) }
+    count: got.len()
+    crypto.wipe(^got)
+    Ok(count)
 }
 
 priv dtls_write_locked: fn(dtls: ^DTLSState, bytes: [U8], end_ns: Int) -[Net, Time.Wait, State.Replace]> IOError! {
     if dtls.closed || dtls.write_closed {
         return Err(dtls_io_error(.Write, "DTLS session is closed"))
     }
-    max_len: ssltls.ssl_get_max_out_record_payload(dtls.ssl) !! C_DTLS_RECORD_BYTES
+    max_len: dengine.max_message(dtls.conn)
     if bytes.len() > max_len {
         return Err(IOError.InvalidInput(dtls_io_context(.Write, "DTLS datagram exceeds maximum payload size ({bytes.len()} > {max_len} bytes)")))
     }
-    loop {
-        ^status: 0
-        if sslmsg.ssl_write(^dtls.ssl, bytes, bytes.len(), ^dtls.rng) == {
-            .Ok(count) -> { status = count }
-            .Err(e) -> status = dtls_engine_status(e)
-        }
-        sent: dtls_flush(^dtls, end_ns, "dtls write") !! return Err(dtls_net_to_io(err))
-        status = dtls_settle(status, sent)
-        if status >= 0 { return Ok() }
-        if status == C_DTLS_WANT_READ || status == C_DTLS_WANT_WRITE {
-            status = dtls_await(^dtls, status, end_ns, "dtls write") !! return Err(dtls_net_to_io(err))
-            if status == 0 { skip }
-        }
-        return Err(dtls_io_error(.Write, "DTLS write failed: {dtls_mbedtls_text(status)}"))
-    }
+    _: dengine.send(^dtls.conn, bytes) !! return Err(dtls_io_error(.Write, "DTLS write failed: {err.message}"))
+    _: dtls_send(^dtls, end_ns, "dtls write") !! return Err(dtls_net_to_io(err))
+    Ok()
 }
 
 priv dtls_send_close_notify: fn(dtls: ^DTLSState, end_ns: Int, operation: String) -[Net, Time.Wait]> IOError! {
     if dtls.write_closed { return Ok() }
-    loop {
-        ^status: 0
-        if sslmsg.ssl_close_notify(^dtls.ssl, ^dtls.rng) == .Err(e) { status = dtls_engine_status(e) }
-        sent: dtls_flush(^dtls, end_ns, operation) !! return Err(dtls_net_to_io(err))
-        status = dtls_settle(status, sent)
-        if status == 0 { break }
-        if status == C_DTLS_WANT_READ || status == C_DTLS_WANT_WRITE {
-            status = dtls_await(^dtls, status, end_ns, operation) !! return Err(dtls_net_to_io(err))
-            if status == 0 { skip }
-        }
-        return Err(dtls_io_error(.Close, "DTLS close-notify flush failed: {dtls_mbedtls_text(status)}"))
-    }
+    dengine.close_write(^dtls.conn)
+    _: dtls_send(^dtls, end_ns, operation) !! return Err(dtls_net_to_io(err))
     dtls.write_closed = true
     Ok()
 }
@@ -1197,26 +1195,6 @@ priv dtls_deadline_end: fn(deadline: Duration, operation: String) -> Int NetErro
     Ok(now + deadline.ns)
 }
 
-priv dtls_engine_status: fn(e: ssldefs.SSLError) -> Int { ssldefs.ssl_error_code(e) }
-
-priv dtls_ssl_text: fn(e: ssldefs.SSLError) -> String {
-    dtls_mbedtls_text(ssldefs.ssl_error_code(e))
-}
-
-priv dtls_settle: fn(status: Int, sent: Int) -> Int {
-    if sent != 0 && (status >= 0 || status == C_DTLS_WANT_READ || status == C_DTLS_WANT_WRITE) {
-        return sent
-    }
-    status
-}
-
-priv dtls_socket_status: fn(failure: NetError, fallback: Int) -> Int {
-    if failure == {
-        .ConnectionReset(_) | .Closed(_) -> C_DTLS_NET_CONN_RESET
-        .InvalidInput(_) | .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionRefused(_) | .NotConnected(_) | .Timeout(_) | .Canceled(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) | .DNS(_) -> fallback
-    }
-}
-
 priv dtls_timed_out: fn(failure: NetError) -> Bool {
     if failure == {
         .Timeout(_) -> true
@@ -1224,29 +1202,17 @@ priv dtls_timed_out: fn(failure: NetError) -> Bool {
     }
 }
 
-priv dtls_stopped: fn(failure: NetError) -> Bool {
-    if failure == {
-        .Canceled(_) -> true
-        .InvalidInput(_) | .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionRefused(_) | .ConnectionReset(_) | .NotConnected(_) | .Closed(_) | .Timeout(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) | .DNS(_) -> false
+priv dtls_handshake_message: fn(failure: wire.TLSFailure, prefix: String) -> String {
+    if failure.verify_flags != 0 {
+        return "{prefix}: invalid peer certificate: {dtls_verify_reason(failure.verify_flags)}"
     }
-}
-
-priv dtls_handshake_message: fn(ssl: ssldefs.SSLContext, server_name: String, status: Int) -> String {
-    prefix: if server_name == "" { "DTLS handshake failed" } else { "DTLS handshake with `{server_name}` failed" }
-    flags: ssltls.ssl_get_verify_result(ssl)
-    if flags != 0 && flags != 4294967295 {
-        return "{prefix}: invalid peer certificate: {dtls_verify_reason(flags)}"
+    if failure.received && (failure.alert == wire.ALERT_HANDSHAKE_FAILURE || failure.alert == wire.ALERT_INSUFFICIENT_SECURITY) {
+        return "{prefix}: the peer refused every cipher suite, group and signature algorithm Core's DTLS 1.2 offers (ECDHE with AES-GCM or ChaCha20-Poly1305 over x25519, P-256 or P-384)"
     }
-    if status == -0x7780 && ssl.in_msgtype == ssldefs.SSL_MSG_ALERT && ssl.in_msg + 1 < ssl.in_buf.len() {
-        alert: ssldefs.ssl_u8(ssl.in_buf, ssl.in_msg + 1)
-        if alert == ssldefs.SSL_ALERT_MSG_HANDSHAKE_FAILURE || alert == ssldefs.SSL_ALERT_MSG_INSUFFICIENT_SECURITY {
-            return "{prefix}: the peer refused every cipher suite, group and signature algorithm Core's DTLS 1.2 offers (ECDHE with AES-GCM or ChaCha20-Poly1305 over x25519, P-256 or P-384)"
-        }
-        if alert == ssldefs.SSL_ALERT_MSG_PROTOCOL_VERSION {
-            return "{prefix}: the peer refused DTLS 1.2"
-        }
+    if failure.received && failure.alert == wire.ALERT_PROTOCOL_VERSION {
+        return "{prefix}: the peer refused DTLS 1.2"
     }
-    "{prefix}: {dtls_mbedtls_text(status)}"
+    "{prefix}: {failure.message}"
 }
 
 priv dtls_verify_reason: fn(flags: Int) -> String {
@@ -1321,51 +1287,6 @@ priv dtls_net_to_io: fn(failure: NetError) -> IOError {
     }
 }
 
-priv dtls_mbedtls_high: fn(status: Int) -> Int { 0 - ((0 - status) & 32640) }
-
-priv dtls_mbedtls_text: fn(status: Int) -> String {
-    positive: 0 - status
-    high: positive & 32640
-    low: positive & 127
-    text: dtls_mbedtls_known(if high != 0 { high } else { low })
-    if text != "" { return text }
-    "Mbed TLS error -0x{dtls_hex(positive, 4)}"
-}
-
-priv dtls_mbedtls_known: fn(code: Int) -> String {
-    if code == {
-        0x7780 -> "received a fatal alert from the peer"
-        0x7A00 -> "the peer certificate could not be processed"
-        0x6E00 -> "the handshake negotiation failed"
-        0x6E80 -> "no DTLS version in common with the peer"
-        0x7700 -> "received an unexpected message"
-        0x7300 -> "received a message that could not be decoded"
-        0x7200 -> "received an invalid record"
-        0x7180 -> "a record failed its integrity check"
-        0x7580 -> "no application protocol in common with the peer"
-        0x7800 -> "the peer did not recognize the server name"
-        0x7F00 -> "memory allocation failed"
-        0x6C00 -> "internal error"
-        0x6800 -> "the operation timed out"
-        0x5E80 -> "the DTLS configuration is invalid"
-        0x7280 -> "the peer ended the connection during the exchange"
-        0x7100 -> "invalid input"
-        0x2700 -> "the peer certificate could not be verified"
-        0x2180 -> "the certificate format is invalid"
-        0x2900 -> "the certificate file could not be read"
-        0x2800 -> "invalid certificate input"
-        0x3D00 -> "the private key format is invalid"
-        0x3C80 -> "the private key algorithm is not supported"
-        0x3B00 -> "the private key is encrypted"
-        0x3F00 -> "the key types do not match"
-        0x3E80 -> "invalid key input"
-        0x0050 -> "connection reset by peer"
-        0x004C -> "receiving from the socket failed"
-        0x004E -> "sending to the socket failed"
-        else -> ""
-    }
-}
-
 priv dtls_hex: fn(value: Int, width: Int) -> String {
     ^digits: [U8]{}
     ^rest: value
@@ -1425,22 +1346,26 @@ priv dtls_empty_identity: fn() -> TLSPeerIdentity {
     TLSPeerIdentity{verified_server_name: "", leaf: dtls_empty_certificate(), certificate_chain: [TLSCertificate]{}, cipher_suite: "", tls_version: TLSVersion.TLS12}
 }
 
-priv dtls_verified_peer_identity: fn(ssl: ssldefs.SSLContext, server_name: String) -> TLSPeerIdentity DTLSFailure! {
+// The verified peer's identity. Each certificate's fields come from the
+// chain the engine verified, leaf first, parsed by core.crypto's x509.
+priv dtls_verified_peer_identity: fn(conn: dengine.DTLSConnection, server_name: String) -> TLSPeerIdentity DTLSFailure! {
+    agreed: dengine.negotiated(conn)
     ^chain: [TLSCertificate]{}
-    if ssl.session >= 0 && ssl.session < ssl.spool.len() && ssl.spool[ssl.session].peer_cert == .Val(certs) {
-        loop crt in certs { chain.push(dtls_certificate(crt)) }
+    loop der in agreed.peer_chain {
+        ^parsed: [x509crt.X509Crt]{}
+        _: x509crt.x509_crt_parse_der(^parsed, der) !! return Err(dtls_fail("DTLS verified peer certificate could not be parsed again: {err}"))
+        chain.push(dtls_certificate(parsed[0]))
     }
     if chain.len() == 0 {
         return Err(dtls_fail("DTLS verified peer did not provide a certificate chain"))
     }
-    suite: ssltls.ssl_get_ciphersuite(ssl) ?? ""
+    suite: dtls_suite_name(agreed.suite)
     if suite == "" {
         return Err(dtls_fail("DTLS verified peer did not expose a negotiated cipher suite"))
     }
-    version: ssl.tls_version
-    tls_version: TLSVersion.from_int(version) !! return Err(dtls_fail("DTLS verified peer negotiated unsupported protocol version: {version}"))
+    tls_version: TLSVersion.from_int(agreed.version) !! return Err(dtls_fail("DTLS verified peer negotiated unsupported protocol version: {agreed.version}"))
     leaf: chain[0].copy()
-    Ok(TLSPeerIdentity{verified_server_name: server_name.copy(), leaf: leaf, certificate_chain: chain, cipher_suite: dtls_suite_name(suite), tls_version: tls_version})
+    Ok(TLSPeerIdentity{verified_server_name: server_name.copy(), leaf: leaf, certificate_chain: chain, cipher_suite: suite, tls_version: tls_version})
 }
 
 priv dtls_certificate: fn(crt: x509crt.X509Crt) -> TLSCertificate {
@@ -1462,7 +1387,12 @@ priv dtls_certificate: fn(crt: x509crt.X509Crt) -> TLSCertificate {
     }
 }
 
-priv dtls_suite_name: fn(name: String) -> String { name.replace("-", "_") }
+// The suite's IANA name ("TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256"); "" for
+// a suite Core's DTLS does not run.
+priv dtls_suite_name: fn(suite: Int) -> String {
+    info: prim.suite12_info(suite) ?? return ""
+    info.name.copy()
+}
 
 priv dtls_name_text: fn(names: [asn1.NamedData]) -> String {
     ^parts: [String]{}
@@ -1498,7 +1428,7 @@ priv dtls_escaped: fn(bytes: [U8]) -> String {
             }
             n >= 32 && n <= 126 -> { out.push(byte) }
             else -> {
-                loop b in "\\x{tls.ascii_lower(dtls_hex(n, 2))}".bytes() { out.push(b) }
+                loop b in "\\x{dtls_hex(n, 2).to_ascii_lower()}".bytes() { out.push(b) }
             }
         }
     }
@@ -1518,28 +1448,20 @@ priv dtls_unix_ms: fn(time: x509.X509Time) -> Int {
 
 // ---- unit tests -------------------------------------------------------------
 
-priv dtls_test_pump: fn(from: ^DTLSState, to: ^DTLSState) -> Int {
-    count: from.ssl.bio.tx_dgrams.len()
-    loop dgram in from.ssl.bio.tx_dgrams { to.ssl.bio.rx_dgrams.push(dgram.copy()) }
-    from.ssl.bio.tx_dgrams.clear()
-    count
-}
-
-priv dtls_test_step: fn(dtls: ^DTLSState) -> Int {
-    if dtls.ssl.state == ssldefs.SSL_HANDSHAKE_OVER { return 0 }
-    if ssltls.ssl_handshake(^dtls.ssl, ^dtls.rng) == .Err(e) { return dtls_engine_status(e) }
-    0
-}
-
-priv dtls_test_zero: fn(bytes: [U8]) -> Bool {
-    loop b in bytes {
-        if b != (U8{0}) { return false }
+// Runs what `from` received at `now_ms` and hands its datagrams to `to`;
+// the largest datagram's size.
+priv dtls_test_carry: fn(from: ^DTLSState, to: ^DTLSState, now_ms: Int) -> Int {
+    dengine.advance(^from.conn, ^from.rng, now_ms) !! panic("{err:Debug}")
+    ^largest: 0
+    loop datagram in dengine.output(^from.conn) {
+        if datagram.len() > largest { largest = datagram.len() }
+        dengine.receive(^to.conn, datagram.copy())
     }
-    true
+    largest
 }
 
 priv dtls_test_released: fn(dtls: DTLSState) -> Bool {
-    !dtls.ssl.has_conf && dtls.ssl.tpool.len() == 0 && dtls.ssl.spool.len() == 0 && dtls.ssl.in_buf.len() == 0 && dtls_test_zero(dtls.buffer)
+    dengine.is_released(dtls.conn) && dtls.pending.len() == 0
 }
 
 #Test("DTLS 1.2 config builders validate MTU, retransmit bounds, ALPN, and server PEM pairs") {
@@ -1562,113 +1484,72 @@ priv dtls_test_released: fn(dtls: DTLSState) -> Bool {
     assert_eq(version_name(), "DTLSv1.2")
 }
 
-#Test("DTLS 1.2 in-memory handshake completes cookie exchange, fragmentation, anti-replay, retransmission, and close wipe") {
+#Test("DTLS 1.2 contexts from the public configs pass the cookie gate, fragment to the MTU, drop a replayed record, and release their secrets") {
     ca_bytes: core.files.read_bytes("Tests/Fixtures/TLS/ec-root.ca.cert.pem") !! panic("{err:Debug}")
     cert_bytes: core.files.read_bytes("Tests/Fixtures/TLS/ec-root.server.cert.pem") !! panic("{err:Debug}")
     key_bytes: core.files.read_bytes("Tests/Fixtures/TLS/ec-root.server.key.pem") !! panic("{err:Debug}")
     roots: RootCertificates.from_pem(ca_bytes) !! panic("{err:Debug}")
     cli_cfg0: DTLSClientConfig.default().with_trust(.CustomOnly(roots)) !! panic("{err:Debug}")
-    cli_cfg1: cli_cfg0.with_mtu(300) !! panic("{err:Debug}")
-    cli_cfg: cli_cfg1.with_retransmit_timeouts(min_ms: 15, max_ms: 200) !! panic("{err:Debug}")
+    cli_cfg: cli_cfg0.with_mtu(300) !! panic("{err:Debug}")
     srv_cfg0: DTLSServerConfig.from_pem(cert_bytes, key_bytes) !! panic("{err:Debug}")
-    srv_cfg1: srv_cfg0.with_mtu(300) !! panic("{err:Debug}")
-    srv_cfg: srv_cfg1.with_retransmit_timeouts(min_ms: 15, max_ms: 200) !! panic("{err:Debug}")
-    cookie: dtls_cookie_new(60) !! panic("{err:Debug}")
-    shared_cookie: Shared{cookie}
+    srv_cfg: srv_cfg0.with_mtu(300) !! panic("{err:Debug}")
+    ^keeper: dtls_cookie_new(60) !! panic("{err:Debug}")
     dummy_sock: net.udp_bind("127.0.0.1:0") !! panic("{err:Debug}")
     dummy_addr: net.udp_local_addr(dummy_sock) !! panic("{err:Debug}")
     peer_id: "127.0.0.1:54321".bytes()
     cli_ctx: dtls_client_context("localhost", cli_cfg) !! panic("{err:Debug}")
-    srv_ctx: dtls_server_context(srv_cfg, Val(shared_cookie)) !! panic("{err:Debug}")
-    ^cli: dtls_open(cli_ctx, dummy_sock, dummy_addr, false, "localhost", cli_cfg.mtu) !! panic("{dtls_ssl_text(err)}")
-    ^srv: dtls_open(srv_ctx, dummy_sock, dummy_addr, false, "", srv_cfg.mtu) !! panic("{dtls_ssl_text(err)}")
-    _: sslsrv12.ssl_set_client_transport_id(^srv.ssl, peer_id.copy()) !! panic("{dtls_ssl_text(err)}")
-    // Step 1: client sends ClientHello; simulate dropping it once and letting
-    // the DTLS retransmit timer fire to resend it.
-    assert_eq(dtls_test_step(^cli), C_DTLS_WANT_READ)
-    assert(cli.ssl.bio.tx_dgrams.len() >= 1)
-    cli.ssl.bio.tx_dgrams.clear()
-    rt.sleep_ns(25000000)
-    assert_eq(dtls_test_step(^cli), C_DTLS_WANT_READ)
-    assert(cli.ssl.bio.tx_dgrams.len() >= 1)
-    // Pump the retransmitted ClientHello; server must require HelloVerifyRequest
-    // cookie exchange and emit HelloVerifyRequest.
-    ^saw_hvr: false
-    ^saw_partial_fragment: false
-    ^saw_nonzero_offset: false
-    ^msg_frag_counts: [Int:Int]{}
-    ^max_msg_fragments: 0
+    srv_ctx: dtls_server_context(srv_cfg) !! panic("{err:Debug}")
+    ^cli: dtls_open(cli_ctx, dummy_sock, dummy_addr, false, None)
+    // The first ClientHello has no cookie: the gate answers it and keeps
+    // nothing.
+    dengine.start(^cli.conn, ^cli.rng, 0) !! panic("{err:Debug}")
+    first: dengine.output(^cli.conn)
+    reply: if dengine.cookie_gate(keeper, true, peer_id, first[0], 0) == {
+        .Reply(datagram) -> datagram
+        .Accept(_) | .Ignore -> panic("a ClientHello without a cookie was let in")
+    }
+    dengine.receive(^cli.conn, reply)
+    dengine.advance(^cli.conn, ^cli.rng, 10) !! panic("{err:Debug}")
+    second: dengine.output(^cli.conn)
+    probe: if dengine.cookie_gate(keeper, true, peer_id, second[0], 20) == {
+        .Accept(found) -> found
+        .Reply(_) | .Ignore -> panic("the cookie was refused")
+    }
+    ^srv: dtls_open(srv_ctx, dummy_sock, dummy_addr, false, Val(probe))
+    dengine.receive(^srv.conn, second[0].copy())
+    // Every datagram fits the 300-byte MTU, so the certificate flight went
+    // out in fragments.
+    ^largest: 0
     ^rounds: 0
-    loop cli.ssl.state != ssldefs.SSL_HANDSHAKE_OVER || srv.ssl.state != ssldefs.SSL_HANDSHAKE_OVER {
+    loop !dengine.handshake_done(cli.conn) || !dengine.handshake_done(srv.conn) {
         rounds += 1
         assert(rounds < 40)
-        _: dtls_test_pump(^cli, ^srv)
-        srv_status: dtls_test_step(^srv)
-        if srv_status == C_DTLS_HELLO_VERIFY_REQUIRED {
-            saw_hvr = true
-            _: dtls_test_pump(^srv, ^cli)
-            ssltls.ssl_session_reset(^srv.ssl)
-            _: sslsrv12.ssl_set_client_transport_id(^srv.ssl, peer_id.copy()) !! panic("{dtls_ssl_text(err)}")
-        } else {
-            assert(srv_status == 0 || srv_status == C_DTLS_WANT_READ)
-            // Walk every DTLS 1.2 record in each server datagram (13-byte record header +
-            // 12-byte handshake header) and prove one handshake message_seq was split into
-            // >= 2 fragments with fragment_length < message_length and fragment_offset > 0.
-            loop dgram in srv.ssl.bio.tx_dgrams {
-                ^off: 0
-                loop off + 13 <= dgram.len() {
-                    rec_type: dgram[off]
-                    rec_len: (Int{dgram[off + 11]} << 8) | Int{dgram[off + 12]}
-                    if off + 13 + rec_len > dgram.len() { break }
-                    if rec_type == (U8{22}) && rec_len >= 12 {
-                        hs: off + 13
-                        msg_len: (Int{dgram[hs + 1]} << 16) | (Int{dgram[hs + 2]} << 8) | Int{dgram[hs + 3]}
-                        msg_seq: (Int{dgram[hs + 4]} << 8) | Int{dgram[hs + 5]}
-                        frag_off: (Int{dgram[hs + 6]} << 16) | (Int{dgram[hs + 7]} << 8) | Int{dgram[hs + 8]}
-                        frag_len: (Int{dgram[hs + 9]} << 16) | (Int{dgram[hs + 10]} << 8) | Int{dgram[hs + 11]}
-                        if frag_len < msg_len {
-                            saw_partial_fragment = true
-                            next_count: (msg_frag_counts.get(msg_seq) ?? 0) + 1
-                            msg_frag_counts[msg_seq] = next_count
-                            if next_count > max_msg_fragments { max_msg_fragments = next_count }
-                        }
-                        if frag_off > 0 { saw_nonzero_offset = true }
-                    }
-                    off += 13 + rec_len
-                }
-            }
-            _: dtls_test_pump(^srv, ^cli)
-        }
-        cli_status: dtls_test_step(^cli)
-        assert(cli_status == 0 || cli_status == C_DTLS_WANT_READ)
+        from_server: dtls_test_carry(^srv, ^cli, 30)
+        from_client: dtls_test_carry(^cli, ^srv, 30)
+        if from_server > largest { largest = from_server }
+        if from_client > largest { largest = from_client }
     }
-    assert(saw_hvr)
-    assert(saw_partial_fragment && saw_nonzero_offset && max_msg_fragments >= 2)
-    assert_eq(ssltls.ssl_get_version(cli.ssl), "DTLSv1.2")
-    assert_eq(ssltls.ssl_get_version(srv.ssl), "DTLSv1.2")
-    // Application datagram + replay protection check.
+    assert(largest > 0 && largest <= 300)
+    assert_eq(dengine.negotiated(cli.conn).peer_chain.len(), 1)
+    // One application datagram, delivered twice: the replay is dropped.
     payload: "secret dtls datagram".bytes()
-    wrote: sslmsg.ssl_write(^cli.ssl, payload, payload.len(), ^cli.rng) !! panic("{dtls_ssl_text(err)}")
-    assert_eq(wrote, payload.len())
-    assert_eq(cli.ssl.bio.tx_dgrams.len(), 1)
-    replayed_wire: cli.ssl.bio.tx_dgrams[0].copy()
-    _: dtls_test_pump(^cli, ^srv)
-    got: sslmsg.ssl_read(^srv.ssl, ^srv.buffer, C_DTLS_RECORD_BYTES, ^srv.rng) !! panic("{dtls_ssl_text(err)}")
-    assert_eq(got, payload.len())
-    assert_eq(dtls_byte_range(srv.buffer, 0, got), payload)
-    // Inject the exact same encrypted datagram a second time: anti-replay must
-    // drop it and return WantRead rather than delivering duplicate plaintext.
-    srv.ssl.bio.rx_dgrams.push(replayed_wire)
-    ^replay_dropped: false
-    if sslmsg.ssl_read(^srv.ssl, ^srv.buffer, C_DTLS_RECORD_BYTES, ^srv.rng) == .Err(.WantRead) {
-        replay_dropped = true
-    }
-    assert(replay_dropped)
-    // Close wipes buffers and frees engines.
+    dengine.send(^cli.conn, payload) !! panic("{err:Debug}")
+    sent: dengine.output(^cli.conn)
+    assert_eq(sent.len(), 1)
+    dropped: dengine.dropped_records(srv.conn)
+    dengine.receive(^srv.conn, sent[0].copy())
+    dengine.receive(^srv.conn, sent[0].copy())
+    dengine.advance(^srv.conn, ^srv.rng, 40) !! panic("{err:Debug}")
+    assert_eq(dengine.take_message(^srv.conn) ?? panic("no message"), payload)
+    assert(dengine.take_message(^srv.conn) == None)
+    assert_eq(dengine.dropped_records(srv.conn), dropped + 1)
+    // Release drops the association's secrets and the unread plaintext.
+    srv.pending = "unread".bytes()
     dtls_release(^cli)
     dtls_release(^srv)
     assert(dtls_test_released(cli))
     assert(dtls_test_released(srv))
+    dtls_cookie_wipe(^keeper)
     dtls_close_udp(dummy_sock)
 }
 

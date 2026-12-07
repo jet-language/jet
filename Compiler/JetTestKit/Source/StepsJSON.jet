@@ -250,71 +250,72 @@ kit_steps_json_text: fn(value: Dyn) -> String { json.to_string(value) !! "an une
 // None when it holds. A failed comparison names the path, the operator, the
 // bound and the actual value.
 kit_steps_json_leaf: fn(value: Dyn, path: String, op: String, expected: Dyn, expected_type: String, count: Int) -> String? {
-    if op == "has" { return kit_steps_json_has(value, expected) }
-    if op == "any~" { return kit_steps_json_any_contains(value, expected_type) }
-    if op == "!has" {
-        if expected == {
-            .Text(key) -> {
-                if value == {
-                    .Object(fields) -> {
-                        if value.get(key) == {
-                            .Val(_) -> return Val("JSON object contains forbidden key: {key}")
-                            .None -> {}
+    if op == {
+        "has" -> return kit_steps_json_has(value, expected)
+        "any~" -> return kit_steps_json_any_contains(value, expected_type)
+        "!has" -> {
+            if expected == {
+                .Text(key) -> {
+                    if value == {
+                        .Object(fields) -> {
+                            if value.get(key) == {
+                                .Val(_) -> return Val("JSON object contains forbidden key: {key}")
+                                .None -> {}
+                            }
+                        }
+                        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> return Val("JSON key absence needs an object")
+                    }
+                    return None
+                }
+                .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> {}
+            }
+            if kit_steps_json_type(value) != "array" { return Val("JSON !has needs an array") }
+            if kit_steps_json_has(value, expected) == None {
+                return Val("JSON array contains the forbidden object")
+            }
+            return None
+        }
+        "!=" -> return if !kit_steps_json_equal(value, expected) { None } else { Val("JSON value equals forbidden value") }
+        "in" -> {
+            if expected == {
+                .Array(choices) -> {
+                    loop choice in choices {
+                        if kit_steps_json_equal(value, choice) { return None }
+                    }
+                }
+                .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> return Val("JSON in needs an array")
+            }
+            return Val("JSON value is not in the expected alternatives")
+        }
+        "keys" -> {
+            if value == {
+                .Object(fields) -> {
+                    ^keys: [String]{}
+                    loop pair in fields { keys.push(pair.key.copy()) }
+                    keys.sort()
+                    wanted: if expected == {
+                        .Array(items) -> items
+                        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> {
+                            return Val("JSON keys needs an array")
                         }
                     }
-                    .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> return Val("JSON key absence needs an object")
-                }
-                return None
-            }
-            .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> {}
-        }
-        if kit_steps_json_type(value) != "array" { return Val("JSON !has needs an array") }
-        if kit_steps_json_has(value, expected) == None {
-            return Val("JSON array contains the forbidden object")
-        }
-        return None
-    }
-    if op == "!=" {
-        return if !kit_steps_json_equal(value, expected) { None } else { Val("JSON value equals forbidden value") }
-    }
-    if op == "in" {
-        if expected == {
-            .Array(choices) -> {
-                loop choice in choices {
-                    if kit_steps_json_equal(value, choice) { return None }
-                }
-            }
-            .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> return Val("JSON in needs an array")
-        }
-        return Val("JSON value is not in the expected alternatives")
-    }
-    if op == "keys" {
-        if value == {
-            .Object(fields) -> {
-                ^keys: [String]{}
-                loop pair in fields { keys.push(pair.key.copy()) }
-                keys.sort()
-                wanted: if expected == {
-                    .Array(items) -> items
-                    .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Object(_) -> {
-                        return Val("JSON keys needs an array")
-                    }
-                }
-                ^names: [String]{}
-                loop item in wanted {
-                    name: if item == {
-                        .Text(text) -> text
-                        .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> {
-                            return Val("JSON keys needs strings")
+                    ^names: [String]{}
+                    loop item in wanted {
+                        name: if item == {
+                            .Text(text) -> text
+                            .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> {
+                                return Val("JSON keys needs strings")
+                            }
                         }
+                        names.push(name)
                     }
-                    names.push(name)
+                    names.sort()
+                    return if keys == names { None } else { Val("JSON key sets differ") }
                 }
-                names.sort()
-                return if keys == names { None } else { Val("JSON key sets differ") }
+                .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> return Val("JSON keys needs an object")
             }
-            .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Text(_) | .Bytes(_) | .DateTime(_) | .Array(_) -> return Val("JSON keys needs an object")
         }
+        else -> {}
     }
     if kit_expect_named([">", ">=", "<", "<="], op) {
         left: kit_steps_json_number(value) ?? return Val("JSON comparison needs numbers")
@@ -322,30 +323,33 @@ kit_steps_json_leaf: fn(value: Dyn, path: String, op: String, expected: Dyn, exp
         matches: if op == ">" { left > right } else if op == ">=" { left >= right } else if op == "<" { left < right } else { left <= right }
         return if matches { None } else { Val("JSON numeric comparison failed: {path} {op} {kit_steps_json_text(expected)}: actual {kit_steps_json_text(value)}") }
     }
-    if op == "=" {
-        if kit_steps_json_equal(value, expected) { return None }
-        wanted: json.to_string(expected) !! {
-            return Val("JSON expected value could not be encoded: {err:Debug}")
-        }
-        actual: json.to_string(value) !! {
-            return Val("JSON actual value could not be encoded: {err:Debug}")
-        }
-        return Val("JSON value differs: expected {wanted}, got {actual}")
-    }
-    if op == ":" {
-        actual: kit_steps_json_type(value)
-        if actual == expected_type || (expected_type == "number" && actual == "int") { return None }
-        return Val("JSON type differs: expected {expected_type}, got {actual}")
-    }
-    if op == "~" || op == "!~" || op == "^=" || op == "$=" {
-        if value == {
-            .Text(text) -> {
-                matches: if op == "~" { text.contains(expected_type) } else if op == "!~" { !text.contains(expected_type) } else if op == "^=" { text.starts_with(expected_type) } else { text.ends_with(expected_type) }
-                if matches { return None }
-                return Val("JSON string differs: expected {op} {expected_type}, got {text}")
+    if op == {
+        "=" -> {
+            if kit_steps_json_equal(value, expected) { return None }
+            wanted: json.to_string(expected) !! {
+                return Val("JSON expected value could not be encoded: {err:Debug}")
             }
-            .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return Val("JSON string predicate needs a string")
+            actual: json.to_string(value) !! {
+                return Val("JSON actual value could not be encoded: {err:Debug}")
+            }
+            return Val("JSON value differs: expected {wanted}, got {actual}")
         }
+        ":" -> {
+            actual: kit_steps_json_type(value)
+            if actual == expected_type || (expected_type == "number" && actual == "int") { return None }
+            return Val("JSON type differs: expected {expected_type}, got {actual}")
+        }
+        "~" | "!~" | "^=" | "$=" -> {
+            if value == {
+                .Text(text) -> {
+                    matches: if op == "~" { text.contains(expected_type) } else if op == "!~" { !text.contains(expected_type) } else if op == "^=" { text.starts_with(expected_type) } else { text.ends_with(expected_type) }
+                    if matches { return None }
+                    return Val("JSON string differs: expected {op} {expected_type}, got {text}")
+                }
+                .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> return Val("JSON string predicate needs a string")
+            }
+        }
+        else -> {}
     }
     size: kit_steps_json_size(value) ?? return Val("JSON count needs an array or object")
     if (op == "#=" && size != count) || (op == "#>=" && size < count) {

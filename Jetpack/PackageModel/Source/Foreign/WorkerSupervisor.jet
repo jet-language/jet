@@ -52,15 +52,11 @@ void @@abi@@_cancel(int64_t h){failed=0;int idx,input,output;pid_t pid;if(!snaps
 void @@abi@@_close(int64_t h){failed=0;int idx,input,output;pid_t pid;if(!snapshot(h,&idx,&pid,&input,&output)){failed=1;return;}pthread_mutex_lock(&slots[idx].io);if(snapshot(h,&idx,&pid,&input,&output)){unsigned char frame[21]={17,0,0,0,'{','\"','o','p','\"',':','\"','s','h','u','t','d','o','w','n','\"','}'};int64_t end=now_ms()+250;write_all(input,frame,sizeof(frame),end);reap(pid);clear_pid(pid);}pthread_mutex_unlock(&slots[idx].io);}
 @@wrappers@@` }
 
-// The persistent-worker supervisor without a scratch directory.
-pkg_worker_render_supervisor_c: fn(abi: String, executable: String, worker: String, script: String, wrappers: String, exec_args: String) -> String {
-    pkg_worker_render_supervisor_c_with_temp(abi, executable, worker, script, wrappers, exec_args, None)
-}
-
-// Variant for workers needing a private scratch directory. The supervisor
-// creates it after fork, exports it as `JET_BIND_TEMP`, and removes its one
-// declared artifact on every reap path, including timeout and cancellation.
-pkg_worker_render_supervisor_c_with_temp: fn(abi: String, executable: String, worker: String, script: String, wrappers: String, exec_args: String, temp_prefix: String?) -> String {
+// The persistent-worker supervisor. A worker given a `temp_prefix` gets a
+// private scratch directory: the supervisor creates it after fork, exports it
+// as `JET_BIND_TEMP`, and removes its one declared artifact on every reap
+// path, including timeout and cancellation.
+pkg_worker_render_supervisor_c: fn(abi: String, executable: String, worker: String, script: String, wrappers: String, exec_args: String, *, temp_prefix: String?{None}) -> String {
     pkg_binder_fill_template(
         PKG_WORKER_SUPERVISOR_C,
         [String:String]{
@@ -130,7 +126,7 @@ pkg_worker_run_tool: fn(argv: [String], tool: String, root: String, stderr_only:
     if !output.success {
         return Err(ForeignBindError.ToolFailed{tool: tool.copy(), action: pkg_worker_action(root), detail: pkg_worker_launder(root, output, stderr_only)})
     }
-    Ok(output.stdout)
+    Ok(output.stdout.copy())
 }
 
 // Compile a rendered bridge into `<cache>/lib<abi>.a`: the C source and

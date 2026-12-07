@@ -360,6 +360,20 @@ storage_bump_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
     handle
 }
 
+// An infallible `alloc` on a full Pool or Fixed allocator stops the program
+// the way a Jet `panic` does (BuildExpr's panic route: the named stop, then
+// unreachable), with a message that names the allocator and its bound:
+// `prefix`, the bound, then `suffix`.
+storage_bound_stop: fn(prefix: I64, bound: I64, suffix: I64) {
+    message: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(message, prefix)
+    jet_rt_string_builder_push_i64(message, bound)
+    jet_rt_string_builder_push(message, suffix)
+    jet_rt_panic_message(rt_text_data(message), rt_text_len(message))
+    reason: rt_static_text("an allocator's bound stop returned")
+    jet_rt_unreachable(rt_text_data(reason), rt_text_len(reason))
+}
+
 storage_pool_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, fallible: Bool) -> I64 {
     if fallible && jet_fault_should_fail_allocation() { return I64{0} }
     required: if (bytes == I64{0}) { I64{1} } else { bytes }
@@ -387,7 +401,8 @@ storage_pool_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
     selected: if (compatible >= I64{0}) { compatible } else if (empty >= I64{0}) { empty } else { vacant }
     if (selected < I64{0}) {
         if fallible { return I64{0} }
-        panic("Pool allocator exhausted its slab slots")
+        storage_bound_stop(rt_static_text("Pool allocator has no free slot: all "), count, rt_static_text(" of its slots hold a value"))
+        return I64{0}
     }
     slot: data_value + selected * I64{40}
     if (storage_word(slot) == I64{0} || storage_word(wrapping(slot + I64{8})) < required || storage_word(wrapping(slot + I64{16})) < alignment) {
@@ -487,7 +502,8 @@ storage_fixed_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64,
     }
     if (metadata < I64{0} || storage_u_less(metadata, end)) {
         if fallible { return I64{0} }
-        panic("Fixed allocator exhausted its inline backing buffer")
+        storage_bound_stop(rt_static_text("Fixed allocator is full: its "), storage_word(wrapping(handle + I64{8})), rt_static_text("-byte buffer has no room for this value"))
+        return I64{0}
     }
     header: wrapping(base + metadata)
     storage_put(header, storage_word(wrapping(handle + I64{32})))

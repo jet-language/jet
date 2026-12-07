@@ -74,16 +74,53 @@ bind: fn<T>(loader: ^DataLoader<T>, payload: [U8]) DataError! {
     return
 }
 
+/// `bind` with `text`'s UTF-8 bytes as the pending payload.
+///
+/// ```jet
+/// ^loader: core.data.url<Int>("https://example.test/rows.json", "json", "network", DataLimits.safe()) !! panic("{err:Debug}")
+/// bind_text<Int>(^loader, "[1, 2]") !! panic("{err:Debug}")
+/// status<Int>(loader).buffered_bytes // => 6
+/// ```
 bind_text: fn<T>(loader: ^DataLoader<T>, text: String) DataError! { bind<T>(^loader, text.bytes())! }
 
+/// The authority the loader reads its source under.
+///
+/// ```jet
+/// loader: core.data.url<Int>("https://example.test/rows.json", "json", "network", DataLimits.safe()) !! panic("{err:Debug}")
+/// authority<Int>(loader).scope // => network
+/// ```
 authority: fn<T>(loader: DataLoader<T>) -> DataAuthority { loader.authority.copy() }
 
+/// The loader's lifecycle status: freshness, buffered bytes, cleanup and
+/// the last error.
+///
+/// ```jet
+/// ^loader: core.data.url<Int>("https://example.test/rows.json", "json", "network", DataLimits.safe()) !! panic("{err:Debug}")
+/// bind_text<Int>(^loader, "[1]") !! panic("{err:Debug}")
+/// status<Int>(loader).freshness == DataFreshness.Pending // => true
+/// ```
 status: fn<T>(loader: DataLoader<T>) -> DataLoaderStatus { loader.status.copy() }
 
+/// Whether the loader can take work: not canceled and not over its buffer.
+///
+/// ```jet
+/// ^loader: core.data.url<Int>("https://example.test/rows.json", "json", "network", DataLimits.safe()) !! panic("{err:Debug}")
+/// fresh: ready<Int>(loader)
+/// cancel<Int>(^loader)
+/// fresh // => true
+/// ready<Int>(loader) // => false
+/// ```
 ready: fn<T>(loader: DataLoader<T>) -> Bool {
     !loader.canceled && !loader.status.backpressure
 }
 
+/// Whether the loader's data is not fresh, offline or canceled.
+///
+/// ```jet
+/// ^loader: core.data.url<Int>("https://example.test/rows.json", "json", "network", DataLimits.safe()) !! panic("{err:Debug}")
+/// bind_text<Int>(^loader, "[1]") !! panic("{err:Debug}")
+/// needs_refresh<Int>(loader) // => true
+/// ```
 needs_refresh: fn<T>(loader: DataLoader<T>) -> Bool {
     if loader.status.freshness == DataFreshness.Fresh || loader.status.freshness == DataFreshness.Offline || loader.status.freshness == DataFreshness.Canceled {
         return false
@@ -91,12 +128,34 @@ needs_refresh: fn<T>(loader: DataLoader<T>) -> Bool {
     true
 }
 
+/// Whether two snapshots have the same id, source, content, schema and
+/// format, so the earlier one can be reused.
+///
+/// ```jet
+/// first: DataSnapshotIdentity{id: "s1", source: "rows.json", content: "abc", schema: "Int", format: DataFormat.JSON}
+/// later: DataSnapshotIdentity{id: "s1", source: "rows.json", content: "abd", schema: "Int", format: DataFormat.JSON}
+/// snapshot_reusable(first, first) // => true
+/// snapshot_reusable(first, later) // => false
+/// ```
 snapshot_reusable: fn(previous: DataSnapshotIdentity, current: DataSnapshotIdentity) -> Bool {
     previous.id == current.id && previous.source == current.source && previous.content == current.content && previous.schema == current.schema && previous.format == current.format
 }
 
+/// Where the loader reads from, credentials redacted.
+///
+/// ```jet
+/// loader: core.data.url<Int>("https://example.test/rows.json", "json", "network", DataLimits.safe()) !! panic("{err:Debug}")
+/// source_identity<Int>(loader).locator // => https://example.test/rows.json
+/// ```
 source_identity: fn<T>(loader: DataLoader<T>) -> DataSourceIdentity { loader.source.copy() }
 
+/// Ends the loader for good, releasing a provider payload.
+///
+/// ```jet
+/// ^loader: core.data.url<Int>("https://example.test/rows.json", "json", "network", DataLimits.safe()) !! panic("{err:Debug}")
+/// cancel<Int>(^loader)
+/// status<Int>(loader).cleanup // => payload-released
+/// ```
 cancel: fn<T>(loader: ^DataLoader<T>) {
     loader.canceled = true
     if loader.source.kind != DataLoaderKind.Value { loader.payload = None }
@@ -110,6 +169,14 @@ cancel: fn<T>(loader: ^DataLoader<T>) {
     loader.status.last_good = loader.last_good != None
 }
 
+/// Switches offline mode: on, a loader with only its last good snapshot
+/// reports Offline.
+///
+/// ```jet
+/// ^loader: core.data.url<Int>("https://example.test/rows.json", "json", "network", DataLimits.safe()) !! panic("{err:Debug}")
+/// offline<Int>(^loader, true)
+/// loader.offline // => true
+/// ```
 offline: fn<T>(loader: ^DataLoader<T>, enabled: Bool) {
     loader.offline = enabled
     if enabled {
@@ -128,6 +195,13 @@ offline: fn<T>(loader: ^DataLoader<T>, enabled: Bool) {
     }
 }
 
+/// Marks the data stale for `cause`, keeping only the last good snapshot.
+///
+/// ```jet
+/// ^loader: core.data.url<Int>("https://example.test/rows.json", "json", "network", DataLimits.safe()) !! panic("{err:Debug}")
+/// mark_stale<Int>(^loader, DataInvalidationCause.Input)
+/// status<Int>(loader).freshness == DataFreshness.Stale // => true
+/// ```
 mark_stale: fn<T>(loader: ^DataLoader<T>, cause: DataInvalidationCause) {
     loader.status.invalidated_by = cause.copy()
     loader.status.freshness = DataFreshness.Stale
@@ -139,6 +213,14 @@ mark_stale: fn<T>(loader: ^DataLoader<T>, cause: DataInvalidationCause) {
     loader.status.last_good = loader.last_good != None
 }
 
+/// Up to `limit` rows decoded from the bound payload, else the last good one.
+///
+/// ```jet
+/// ^loader: core.data.url<Int>("https://example.test/rows.json", "json", "network", DataLimits.safe()) !! panic("{err:Debug}")
+/// bind_text<Int>(^loader, "[1, 2, 3]") !! panic("{err:Debug}")
+/// rows: preview<Int>(loader, limit: 2) !! [Int]{}
+/// rows == [Int]{1, 2} // => true
+/// ```
 preview: fn<T: Decode>(loader: DataLoader<T>, limit: Int{5}) -> [T] DataError! {
     if limit < 0 {
         return Err(loader_error(DataErrorKind.InvalidArgument, "preview limit must be non-negative", "data.loader.preview"))
@@ -178,6 +260,13 @@ preview: fn<T: Decode>(loader: DataLoader<T>, limit: Int{5}) -> [T] DataError! {
     Ok(out)
 }
 
+/// Releases the payload and the last good snapshot of a provider loader;
+/// the status after.
+///
+/// ```jet
+/// ^loader: core.data.url<Int>("https://example.test/rows.json", "json", "network", DataLimits.safe()) !! panic("{err:Debug}")
+/// cleanup<Int>(^loader).cleanup // => cleaned
+/// ```
 cleanup: fn<T>(loader: ^DataLoader<T>) -> DataLoaderStatus {
     if loader.source.kind != DataLoaderKind.Value {
         loader.payload = None
@@ -194,6 +283,14 @@ cleanup: fn<T>(loader: ^DataLoader<T>) -> DataLoaderStatus {
     loader.status.copy()
 }
 
+/// The bound payload's rows as a one-shot stream.
+///
+/// ```jet
+/// ^loader: core.data.url<Int>("https://example.test/rows.json", "json", "network", DataLimits.safe()) !! panic("{err:Debug}")
+/// bind_text<Int>(^loader, "[4, 5]") !! panic("{err:Debug}")
+/// rows: stream<Int>(loader) !! panic("{err:Debug}")
+/// core.data.stream.len<Int>(rows) // => 2
+/// ```
 stream: fn<T: Decode>(loader: DataLoader<T>) -> DataStream<T> DataError! {
     if loader.canceled {
         return Err(loader_error(DataErrorKind.State, "loader stream was canceled", source_path<T>(loader)))

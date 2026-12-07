@@ -66,6 +66,13 @@ UIHostError: enum {
     QueueFull(service: String),
 
     impl Display {
+        /// The caller-facing sentence.
+        ///
+        /// ```jet
+        /// error: UIHostError.InvalidRequest("empty filter")
+        /// shown: "{error}"
+        /// shown // => Invalid desktop request.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .Canceled(_) -> "Desktop operation canceled."
@@ -79,6 +86,11 @@ UIHostError: enum {
     }
 
     impl Debug {
+        /// The error with its payload, in a log's terms.
+        ///
+        /// ```jet
+        /// UIHostError.InvalidRequest("empty filter").debug() // => ui host invalid request: empty filter
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .Canceled(c) -> "ui host canceled: {c:Debug}"
@@ -97,6 +109,11 @@ UIHostError: enum {
     // it is; `HostFailure` is the provider's free text, and a full queue is
     // backpressure the caller decides about.
     impl Transient {
+        /// Always false: none of these change by retrying.
+        ///
+        /// ```jet
+        /// UIHostError.QueueFull{service: "events"}.transient() // => false
+        /// ```
         transient: fn(self) -[]> Bool {
             if self == {
                 .Canceled(_) | .CapabilityUnavailable(_) | .CapabilityDenied(_) | .InvalidRequest(_) | .HostFailure(_, _) | .ResourceDenied(_) | .ShortcutConflict(_, _) | .QueueFull(_) -> false
@@ -170,8 +187,14 @@ UIShortcut: struct {
 
     /// `UIShortcut.cmd("s")` binds a key to the logical
     /// platform-command modifier (Control on Unix/Windows, Meta on macOS).
+    ///
+    /// ```jet
+    /// shortcut: UIShortcut.cmd(" S ")
+    /// shortcut.key // => s
+    /// shortcut.modifiers.bits // => 16
+    /// ```
     cmd: fn(key: String) -> UIShortcut {
-        normalized: core.text.lower(core.text.trim(key))
+        normalized: core.text.trim(key).to_lower()
         if normalized.len() == 0 { panic("UIShortcut.cmd needs a non-empty key") }
         UIShortcut{key: normalized, modifiers: UIShortcutModifiers{bits: 16}}
     }
@@ -227,6 +250,12 @@ UIShortcutDispatch: enum {
     Unhandled,
 }
 
+/// Whether the UI provider has each of Core's capabilities; a native build's headless provider has none.
+///
+/// ```jet
+/// facts: capabilities()
+/// facts.facts.len() // => 6
+/// ```
 capabilities: fn() -> UICapabilityFacts {
     all: [UICapability]{.FileDialog, .Clipboard, .IME, .DragDrop, .Shortcuts, .Accessibility}
     ^facts: [UICapabilityFact]{}
@@ -236,27 +265,64 @@ capabilities: fn() -> UICapabilityFacts {
     UICapabilityFacts{facts: facts}
 }
 
-// Whether the UI provider has the capability with provider code `code`:
-// Core's own in UICapability order, a package's by the code it owns.
+/// Whether the UI provider has the capability with provider code `code`:
+/// Core's own in UICapability order, a package's by the code it owns.
+///
+/// ```jet
+/// provider_capability(0) == capabilities().facts[0].available // => true
+/// ```
 provider_capability: fn(code: Int) -> Bool { rt.capability(code) }
 
+/// Asks the provider for files to open under `request`'s grant; every selected path lies inside it.
+///
+/// ```jet
+/// grant: fs_grant("/home/ada/docs", fs_rights_write()) !! panic("{err}")
+/// open_file(open_request(grant)) == .Err(_) // => true
+/// ```
 #Builtin.Needs("UI.FileDialog") open_file: fn(request: UIFileDialogRequest) -[FS]> UIFileDialogSelection UIHostError! {
     file_dialog(request, .Open)!
 }
 
+/// Asks the provider for a file to save under `request`'s grant; the selected path lies inside it.
+///
+/// ```jet
+/// grant: fs_grant("/home/ada/docs", fs_rights_read()) !! panic("{err}")
+/// save_file(save_request(grant)) == .Err(_) // => true
+/// ```
 #Builtin.Needs("UI.FileDialog") save_file: fn(request: UIFileDialogRequest) -[FS]> UIFileDialogSelection UIHostError! {
     file_dialog(request, .Save)!
 }
 
+/// A single-file open dialog titled `Open File` with no filters.
+///
+/// ```jet
+/// grant: fs_grant("/home/ada/docs", fs_rights_read()) !! panic("{err}")
+/// request: open_request(grant)
+/// request.title // => Open File
+/// ```
 open_request: fn(grant: UIFSGrant) -> UIFileDialogRequest {
     UIFileDialogRequest{kind: .Open, title: "Open File", grant: grant.copy(), initial_directory: None, filters: [UIFileFilter]{}, allow_multiple: false}
 }
 
+/// A save dialog titled `Save File` with no filters.
+///
+/// ```jet
+/// grant: fs_grant("/home/ada/docs", fs_rights_read()) !! panic("{err}")
+/// request: save_request(grant)
+/// request.title // => Save File
+/// ```
 save_request: fn(grant: UIFSGrant) -> UIFileDialogRequest {
     UIFileDialogRequest{kind: .Save, title: "Save File", grant: grant.copy(), initial_directory: None, filters: [UIFileFilter]{}, allow_multiple: false}
 }
 
-// The fields of a provider record, or None when it is malformed.
+/// The fields of a provider record, or None when it is malformed.
+///
+/// ```jet
+/// fields: provider_record_fields("5:hello2:hi") ?? [String]{}
+/// fields.len() // => 2
+/// fields[1] // => hi
+/// provider_record_fields("9:short") == None // => true
+/// ```
 provider_record_fields: fn(record: String) -> [String]? {
     raw: record.bytes()
     ^fields: [String]{}
@@ -355,10 +421,17 @@ priv internal: module {
         if !inside {
             return Err(UIHostError.ResourceDenied("file dialog selection `{path}` is outside its grant"))
         }
-        Ok(UIGrantedPath{path: scoped.root, grant_root: root.copy(), access: access})
+        Ok(UIGrantedPath{path: scoped.root.copy(), grant_root: root.copy(), access: access})
     }
 }
 
+/// A dialog filter; it must name a label, an extension or a media type, and none may be empty.
+///
+/// ```jet
+/// filter: file_filter("Jet", [String]{"jet"}, [String]{}) !! panic("{err}")
+/// filter.extensions[0] // => jet
+/// file_filter("", [String]{}, [String]{}) == .Err(_) // => true
+/// ```
 file_filter: fn(label: String, extensions: [String], mime_types: [String]) -> UIFileFilter UIHostError! {
     if label.len() == 0 && extensions.len() == 0 && mime_types.len() == 0 {
         return Err(UIHostError.InvalidRequest("file filter must name an extension, media type, or label"))
@@ -376,12 +449,24 @@ file_filter: fn(label: String, extensions: [String], mime_types: [String]) -> UI
     Ok(UIFileFilter{label: label.copy(), extensions: extensions.copy(), mime_types: mime_types.copy()})
 }
 
+/// The filter for plain text files.
+///
+/// ```jet
+/// file_filter_text().label // => Text
+/// file_filter_text().mime_types[0] // => text/plain
+/// ```
 file_filter_text: fn() -> UIFileFilter {
     UIFileFilter{label: "Text", extensions: [String]{"txt"}, mime_types: [String]{"text/plain"}}
 }
 
 /// Normalize selected-platform lexical components without file I/O or symlink
 /// resolution. Empty rights are valid; crossing the lexical root is denied.
+///
+/// ```jet
+/// grant: fs_grant("/home/ada/../ada/docs/", fs_rights_read()) !! panic("{err}")
+/// grant.root // => /home/ada/docs
+/// fs_grant("../etc", fs_rights_read()) == .Err(_) // => true
+/// ```
 fs_grant: fn(path: String, rights: UIFSRights) -> UIFSGrant UIHostError! {
     if core.text.trim(path).len() == 0 {
         return Err(UIHostError.InvalidRequest("filesystem grant path must not be empty"))
@@ -420,14 +505,36 @@ fs_grant: fn(path: String, rights: UIFSRights) -> UIFSGrant UIHostError! {
     Ok(UIFSGrant{root: root, rights: rights})
 }
 
+/// Read access.
+///
+/// ```jet
+/// fs_rights_read().bits // => 1
+/// ```
 fs_rights_read: fn() -> UIFSRights { UIFSRights{bits: U8{1}} }
 
+/// Write access.
+///
+/// ```jet
+/// fs_rights_write().bits // => 2
+/// ```
 fs_rights_write: fn() -> UIFSRights { UIFSRights{bits: U8{2}} }
 
+/// Read and write access.
+///
+/// ```jet
+/// fs_rights_read_write().bits // => 3
+/// ```
 fs_rights_read_write: fn() -> UIFSRights { UIFSRights{bits: U8{3}} }
 
+/// The shortcut `key`, lowercased and trimmed, with `modifiers`; an empty key is `UIHostError.InvalidRequest`.
+///
+/// ```jet
+/// save: shortcut(" S ", UIShortcutModifiers{bits: 16}) !! panic("{err}")
+/// save.key // => s
+/// shortcut(" ", UIShortcutModifiers{bits: 0}) == .Err(_) // => true
+/// ```
 #Builtin.Needs("UI.Shortcuts") shortcut: fn(key: String, modifiers: UIShortcutModifiers) -[IO]> UIShortcut UIHostError! {
-    normalized: core.text.lower(core.text.trim(key))
+    normalized: core.text.trim(key).to_lower()
     if normalized.len() == 0 {
         return Err(UIHostError.InvalidRequest("shortcut key must not be empty"))
     }
@@ -436,6 +543,12 @@ fs_rights_read_write: fn() -> UIFSRights { UIFSRights{bits: U8{3}} }
 
 /// The existing two-string API always names the node; an empty description
 /// is absent. Whitespace remains data and initial accessibility states are empty.
+///
+/// ```jet
+/// label: accessibility("Save", "") !! panic("{err}")
+/// label.name ?? "" // => Save
+/// label.description == None // => true
+/// ```
 #Builtin.Needs("UI.Accessibility") accessibility: fn(name: String, description: String) -[IO]> UIAccessibility UIHostError! {
     if name.len() == 0 {
         return Err(UIHostError.InvalidRequest("accessibility name and description must not be empty"))

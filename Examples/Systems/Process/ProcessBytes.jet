@@ -1,0 +1,33 @@
+// A child's pipes carry raw bytes both ways: `stdin.write_bytes` writes every
+// byte, `stdout.read_bytes(limit)` reads up to `limit` bytes and an empty list
+// at the end of input, and `stdout.chunks(size)` is the loop form. Text still
+// goes in through `stdin.write`.
+package: {
+    name: "process_bytes"
+    authority: { allow: [Exec, IO, Time] }
+}
+
+use process: core.process
+
+run: fn() {
+    ^payload: [U8]{}
+    loop value in 0..<256 { payload.push(U8{value}) }
+    child: process.cmd(["cat"]).stdin(.Stream).stdout(.Stream).spawn()!
+    child.stdin.write_bytes(payload)!
+    child.stdin.write("tail\n")!
+    child.stdin.close()
+    first: child.stdout.read_bytes(4)!
+    print("first {first}")
+    ^received: [U8]{}
+    loop chunk in child.stdout.chunks(64) {
+        loop byte in chunk { received.push(byte) }
+    }
+    print("then {received.len()} bytes")
+    ^expected: [U8]{}
+    loop index in 4..<256 { expected.push(payload[index]) }
+    loop byte in "tail\n".bytes() { expected.push(byte) }
+    print("every byte came back: {received == expected}")
+    print("after the end: {child.stdout.read_bytes(8)!}")
+    receipt: child.wait()!
+    print("exit {receipt.code}")
+}

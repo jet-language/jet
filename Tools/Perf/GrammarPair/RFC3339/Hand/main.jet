@@ -1,0 +1,87 @@
+// The hand arm of the rfc3339 grammar pair (Tools/Perf/GrammarPair.jet):
+// core.time's hand-written `parse_rfc3339`, which built every checked
+// `DateTime{"…"}` literal before the head read its text through the
+// Timestamp grammar, run N times over the pair's corpus, one timestamp per
+// line. Each is read to its Unix second and nanosecond, or refused.
+// Grammar/main.jet reads the same text through the Timestamp grammar of
+// Core/Time/Syntax/RFC3339.jet and the head's calendar checks, and both
+// print the same digest.
+use {
+    files: core.files
+    time: core.time
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+Stamp: struct {
+    secs: Int,
+    nanos: Int,
+}
+
+read_stamp: fn(text: String) -> Stamp? {
+    at: time.parse_rfc3339(text) !! return None
+    Val(Stamp{secs: at.to_timestamp(), nanos: at.nanosecond()})
+}
+
+corpus_stamps: fn(text: String) -> [String] {
+    ^stamps: [String]{}
+    loop line in text.split("\n") {
+        if line != "" { stamps.push(line) }
+    }
+    stamps
+}
+
+read_all: fn(stamps: [String]) -> [Stamp?] {
+    ^out: [Stamp?]{}
+    loop stamp in stamps { out.push(read_stamp(stamp)) }
+    out
+}
+
+// The instants read: each pass sums them, so none is dead work.
+stamp_sum: fn(rows: [Stamp?]) -> Int {
+    ^sum: 0
+    loop row in rows {
+        if row == .Val(stamp) { sum += 1 + stamp.secs %% 1000 + stamp.nanos %% 1000 }
+    }
+    sum
+}
+
+// A polynomial hash of one text's bytes, folded into `hash`, with a
+// separator so that adjacent texts cannot trade bytes.
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(rows: [Stamp?]) -> String {
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        stamp: row.copy() ?? {
+            refused += 1
+            hash = mix(hash, "refused")
+            skip
+        }
+        hash = mix(hash, "{stamp.secs} {stamp.nanos}")
+    }
+    "stamps {rows.len()} refused {refused} hash {hash}"
+}
+
+// The digest is taken once, so the timed work is the reading.
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    stamps: corpus_stamps(text)
+    first: read_all(stamps)
+    per_pass: stamp_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += stamp_sum(read_all(stamps))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

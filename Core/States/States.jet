@@ -66,14 +66,33 @@ States: struct {
         Slot: DSLSlot,
         Shape: StatesShape,
 
+        /// The body's shape, the tokens it read and its syntax errors; a body
+        /// with an error still declares every entry it read.
+        ///
+        /// ```jet
+        /// parsed: States.parse("Draft -> Shipped\nShipped")
+        /// parsed.errors.len() // => 0
+        /// (parsed.shape ?? panic("no shape")).states.len() // => 2
+        /// ```
         parse: fn(raw: String) -[]> DSLParseResult<StatesShape, DSLSlot> {
             states_parse(raw)
         }
 
+        /// The tokens the body reads as, for an editor's highlighting.
+        ///
+        /// ```jet
+        /// States.highlight("Draft -> Shipped").len() > 0 // => true
+        /// ```
         highlight: fn(raw: String) -[]> [DSLToken] {
             states_parse(raw).tokens
         }
 
+        /// The body in its one written form; None when it has a syntax error.
+        ///
+        /// ```jet
+        /// States.format("Draft->Shipped,Canceled") ?? "" // => Draft -> Shipped, Canceled
+        /// States.format("Draft -> -> Shipped") == None // => true
+        /// ```
         format: fn(raw: String) -[]> String? {
             states_format(raw)
         }
@@ -121,14 +140,17 @@ priv states_lex: fn(bytes: [U8]) -[]> StatesLexed {
     ^i: 0
     loop i < n {
         b: Int{bytes[i]}
-        if b == 10 || b == 59 {
-            pieces.push(StatesPiece{kind: STATES_LINE, start: i, end: i + 1})
-            i += 1
-            skip
-        }
-        if b == 32 || b == 9 || b == 13 {
-            i += 1
-            skip
+        if b == {
+            10 | 59 -> {
+                pieces.push(StatesPiece{kind: STATES_LINE, start: i, end: i + 1})
+                i += 1
+                skip
+            }
+            32 | 9 | 13 -> {
+                i += 1
+                skip
+            }
+            else -> {}
         }
         if b == 47 && i + 1 < n && (Int{bytes[i + 1]}) == 47 {
             start: i
@@ -275,12 +297,12 @@ priv states_parse: fn(raw: String) -[]> DSLParseResult<StatesShape, DSLSlot> {
     lexed: states_lex(bytes)
     ^state: StatesParse{
         bytes: bytes,
-        pieces: lexed.pieces,
+        pieces: lexed.pieces.copy(),
         at: 0,
         states: [StatesName]{},
         arrows: [StatesArrow]{},
         groups: [StatesGroup]{},
-        tokens: lexed.comments,
+        tokens: lexed.comments.copy(),
         errors: [DSLError]{},
     }
     count: state.pieces.len()
@@ -297,8 +319,8 @@ priv states_parse: fn(raw: String) -[]> DSLParseResult<StatesShape, DSLSlot> {
             else -> states_parse_arrow(^state, head)
         }
     }
-    shape: StatesShape{states: state.states, arrows: state.arrows, groups: state.groups}
-    DSLParseResult{shape: Val(shape), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: state.tokens, errors: state.errors}
+    shape: StatesShape{states: state.states.copy(), arrows: state.arrows.copy(), groups: state.groups.copy()}
+    DSLParseResult{shape: Val(shape), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: state.tokens.copy(), errors: state.errors.copy()}
 }
 
 // One entry per line: states with their moves first, in order, then the

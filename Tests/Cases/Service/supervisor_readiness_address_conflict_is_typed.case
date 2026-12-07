@@ -1,0 +1,44 @@
+# The supervisor reserves a service's declared ports and sockets before it
+# starts the process. When another process already listens on one, the
+# detached supervisor records the conflict in the lifecycle record and
+# `jetpack services up` reports it as the typed E1366 conflict, not as a
+# readiness timeout.
+requires: os-name:linux
+env: JETPACK_ROOT={work}/root
+env: HOME={work}/home
+env: PATH={work}/bin:{env:PATH}
+env: JETPACK_FAKE_SYSTEMD_STATE={work}/state
+mkdir: root
+mkdir: home
+mkdir: state
+mkdir: holder
+mkdir: project/run
+copy: {root}/Tests/Cases/JetpackServices/ServicesUpHealthLogsDownRoundtrip.fixture/bin bin
+chmod: bin/systemd-run 755
+chmod: bin/systemctl 755
+write: holder/hold.jet supervisor_readiness_address_conflict_is_typed.hold.template
+session holder line: jet run hold.jet
+cwd: holder
+recv holder line until = "holding" timeout 300s # the holder listens on the port and the socket
+step: jetpack config trust add {work}/project
+write: project/env.jet supervisor_readiness_address_conflict_is_typed.port.template
+step port: jetpack services up --no-color
+cwd: project
+env: JETPACK_SERVICE_HEALTH_TIMEOUT_MS=30000
+exit: 2
+stderr: ~ "Jet.ServiceAddressInUse" # E1366
+stderr: ~ "port {free-port:held} is already in use" # the conflict names the held port
+stderr: !~ "Jet.ServiceNeverHealthy" # a held port is not a readiness timeout
+file: project/.jet/services/api/lifecycle ~ "conflict=port:{free-port:held}" # the detached supervisor recorded the typed conflict
+file: project/.jet/services/api/pid absent
+write: project/env.jet supervisor_readiness_address_conflict_is_typed.socket.template
+step socket: jetpack services up --no-color
+cwd: project
+env: JETPACK_SERVICE_HEALTH_TIMEOUT_MS=30000
+exit: 2
+stderr.trim_end: = ../../Fixtures/JetpackDiagnostics/E1366.stderr # the whole E1366 report for a held socket
+file: project/.jet/services/api/lifecycle ~ "conflict=socket:run/api.sock" # the detached supervisor recorded the typed conflict
+file: project/.jet/services/api/pid absent
+signal holder: KILL
+wait: holder
+exit: any # the holder is killed

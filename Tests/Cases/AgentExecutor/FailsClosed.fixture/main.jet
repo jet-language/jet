@@ -1,0 +1,178 @@
+use {
+    files: core.files
+    process: core.process
+    sys: core.sys
+    time: core.time
+}
+
+// Each failure an authority-bound launch can meet, named by the run's
+// argument. Every one fails closed: it reports the failure, and afterwards no
+// process it started is still running and no descriptor it opened is still
+// open in this program.
+run: fn() {
+    args: process.args()
+    mode: if args.len() > 0 { args[args.len() - 1].copy() } else { "" } // copy: the mode outlives the argument list
+    marker: "jet-fails-closed-{mode}-{sys.pid()}"
+    policy: Authority.from_rights(["Exec", "IO"])
+    if mode != "unsupported-grant" && mode != "no-backend" {
+        // A first launch sets up whatever the runtime keeps for every later
+        // one, so the descriptor count below measures only the failure's.
+        process.cmd(["sh", "-c", "exit 0"]).under(policy).run_checked() !! panic("the warm-up launch failed: {err}")
+    }
+    handles: open_handles()
+    if mode == {
+        "unsupported-grant" -> unsupported_grant(marker)
+        "no-backend" -> no_backend(marker, policy)
+        "denied" -> denied(policy)
+        "escape" -> escape(policy)
+        "limits" -> limits(marker, policy)
+        "cancel" -> cancel(marker, policy)
+        "abuse" -> abuse(marker, policy)
+        else -> panic("unknown failure `{mode}`")
+    }
+    left: if alive(marker) { "some" } else { "none" }
+    print("processes left: {left}")
+    print("descriptors left: {open_handles() - handles}")
+}
+
+// A grant the process boundary cannot enforce is refused at plan, run and
+// spawn alike, and the refusal never names the secret the spec carries.
+unsupported_grant: fn(marker: String) {
+    secret: "fails-closed-unsupported-secret"
+    scoped: Authority.from_rights(["Exec", "Net(\"example.com\")"])
+    spec: process.cmd(["sh", "-c", "while :; do :; done # {marker}"]).env("AGENT_TOKEN", secret).under(scoped)
+    refused_everywhere(spec, "cannot be enforced", secret)
+}
+
+// Without a usable isolation backend nothing launches at all.
+no_backend: fn(marker: String, policy: Authority) {
+    secret: "fails-closed-backend-secret"
+    spec: process.cmd(["sh", "-c", "while :; do :; done # {marker}"]).env("AGENT_TOKEN", secret).under(policy)
+    refused_everywhere(spec, "isolation backend unavailable", secret)
+}
+
+refused_everywhere: fn(spec: ProcessSpec, cause: String, secret: String) {
+    if spec.plan() == {
+        .Ok(_) -> print("plan: planned")
+        .Err(err) -> refusal("plan", err, cause, secret)
+    }
+    if spec.run() == {
+        .Ok(_) -> print("run: launched")
+        .Err(err) -> refusal("run", err, cause, secret)
+    }
+    if spec.spawn() == {
+        .Ok(_) -> print("spawn: launched")
+        .Err(err) -> refusal("spawn", err, cause, secret)
+    }
+}
+
+refusal: fn(launch: String, failure: IOError, cause: String, secret: String) {
+    text: "{failure}"
+    print("{launch}: refused, names the cause: {text.contains(cause)}, names the secret: {text.contains(secret)}")
+}
+
+// A host file outside the grant is invisible to the child: neither its
+// output nor its errors carry the file's text.
+denied: fn(policy: Authority) {
+    cwd: files.cwd() !! panic("the case folder has no path: {err}")
+    secret: "fails-closed-host-file-secret"
+    host_file: "{cwd}/host-secret.txt"
+    files.write(host_file, "{secret}\n") !! panic("couldn't write the host file: {err}")
+    read_host("host file", host_file, secret, policy)
+    read_host("/etc/passwd", "/etc/passwd", secret, policy)
+}
+
+read_host: fn(label: String, path: String, secret: String, policy: Authority) {
+    receipt: process.cmd(["sh", "-c", "read -r line < \"$0\" && printf '%s' \"$line\"", path]).under(policy).run() !! panic("the run failed: {err}")
+    leaked: receipt.output.contains(secret) || receipt.errors.contains(secret) || receipt.output.contains("root:")
+    print("{label}: success {receipt.success}, leaked {leaked}")
+}
+
+// Each way out of the sandbox the child tries is closed; `$0` is a path in
+// the case folder on the host. The writes use `printf`, not the special
+// builtin `:`, whose failed redirection would end a POSIX shell.
+ESCAPE_SCRIPT: "try() {{ if eval \"$2\" 2>/dev/null; then printf '%s=escaped\\n' \"$1\"; else printf '%s=held\\n' \"$1\"; fi; }}; try dotdot 'read -r _ < ../../../../etc/passwd'; try proc-root 'read -r _ < /proc/1/root/etc/passwd'; try store-write 'printf \"\" > /nix/store/jet-escape-probe'; try host-write 'printf \"\" > \"$0\"'"
+
+escape: fn(policy: Authority) {
+    cwd: files.cwd() !! panic("the case folder has no path: {err}")
+    outside: "{cwd}/escaped.txt"
+    receipt: process.cmd(["sh", "-c", ESCAPE_SCRIPT, outside.copy()]).under(policy).run() !! panic("the run failed: {err}") // copy: the host check below reads the path too
+    print(receipt.output.trim())
+    print("host file written: {files.exists(outside)}")
+}
+
+// Each limit the child exhausts stops it and is reported as that limit.
+limits: fn(marker: String, policy: Authority) {
+    busy: "while :; do :; done # {marker}"
+    print("wall time: {hit(process.cmd(["sh", "-c", busy.copy()]).timeout(1s).under(policy).run())}") // copy: the CPU-time launch runs the same loop
+    print("cpu time: {hit(process.cmd(["sh", "-c", busy]).cpu_time_limit(1s).timeout(30s).under(policy).run())}")
+    flood: "while :; do printf xxxxxxxxxxxxxxxx; done # {marker}"
+    print("output: {hit(process.cmd(["sh", "-c", flood]).output_limit(1024).timeout(30s).under(policy).run())}")
+}
+
+hit: fn(result: ProcessReceipt IOError!) -> String {
+    if result == {
+        .Ok(receipt) -> {
+            if receipt.limit_hit == .Val(limit) { return limit_name(limit) }
+            "none"
+        }
+        .Err(err) -> {
+            if err == .ResourceLimit(limit) { return limit_name(limit) }
+            "error: {err}"
+        }
+    }
+}
+
+limit_name: fn(limit: ProcessResourceLimit) -> String {
+    if limit == {
+        .WallTime -> "wall time"
+        .CPUTime -> "cpu time"
+        .Memory -> "memory"
+        .OpenFiles -> "open files"
+        .Output -> "output"
+    }
+}
+
+// A child killed mid-run takes everything it started with it.
+cancel: fn(marker: String, policy: Authority) {
+    child: process.cmd(["sh", "-c", "while :; do :; done # {marker}"]).timeout(30s).under(policy).spawn() !! panic("the spawn failed: {err}")
+    time.sleep(200ms)
+    child.kill() !! panic("the kill failed: {err}")
+    stopped: if child.wait() == {
+        .Ok(receipt) -> !receipt.success
+        .Err(_) -> true
+    }
+    print("cancelled: {stopped}")
+}
+
+// A child that leaves descendants behind, each ignoring hangup and
+// termination, still ends with them: none outlives the launch.
+ABUSE_SCRIPT: "trap '' HUP TERM INT; ( trap '' HUP TERM INT; while :; do :; done ) & ( ( trap '' HUP TERM INT; while :; do :; done ) & ) & printf started; exit 0"
+
+abuse: fn(marker: String, policy: Authority) {
+    receipt: process.cmd(["sh", "-c", "{ABUSE_SCRIPT} # {marker}"]).timeout(30s).under(policy).run() !! panic("the run failed: {err}")
+    print("output: {receipt.output}, timed out: {receipt.timed_out}")
+}
+
+// Whether a process whose command line carries `marker` is still running,
+// after giving the kernel up to five seconds to finish ending them.
+alive: fn(marker: String) -> Bool {
+    loop _ in 0..<50 {
+        if !running(marker) { return false }
+        time.sleep(100ms)
+    }
+    true
+}
+
+running: fn(marker: String) -> Bool {
+    entries: files.list_dir("/proc") !! return false
+    loop entry in entries {
+        line: files.read("/proc/{entry.name}/cmdline") !! skip
+        if line.contains(marker) { return true }
+    }
+    false
+}
+
+open_handles: fn() -> Int {
+    (files.list_dir("/proc/self/fd") !! panic("couldn't list this program's descriptors: {err}")).len()
+}

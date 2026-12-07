@@ -6,41 +6,60 @@ use {
         WebErrorPageIdentity,
         WebErrorSourceExcerpt,
         core_member_direct_exclusion,
-        core_member_return_type,
+        core_member_status,
+        core_registry_member,
         diagnostics_json,
         graph_json_error_for_file,
     ]
     jet_foundation.[
         Diagnostic,
-        DiagnosticOrigin,
         Span,
         TextEdit,
         diagnostic_from_registry,
+        diagnostic_origin,
         sha256_hex,
     ]
+    jet_semindex.[SemDeclared, semindex_declared]
 }
 
-event_member: fn(name: String) -> CoreCatalogMember {
-    signature: if name == "scope" { "event.scope()" } else { "core.event.{name}" }
-    CoreCatalogMember{name: name.copy(), signature: signature, summary: "", source: "", pure: false}
+// A Core module's declarations as a check reads them from its source.
+DEMO_CORE_SOURCE: "scope: fn() -> EventScope {{ make() }}\nquiet: fn(value: Float, places: Int) -[]> Float {{ value }}\nmake_event: fn<T>() -> Event<T> {{ make() }}\n#Unsafe(\"the address names a live value\")\nfrom_addr: fn(addr: Int) -> Int {{ addr }}\nspawn: fn(job: Job) -> Int {{ 0 }}\nJob: struct {{\n    id: Int,\n    cancel: fn(self) {{ stop() }}\n}}\n"
+
+demo_member: fn(name: String, declared: [SemDeclared]) -> CoreCatalogMember {
+    core_registry_member("core.demo", name, declared, true)
 }
 
-#Test("event_catalog_keeps_incomplete_constructors_recoverable") {
-    constructors: [String]{"new", "with_policy", "async_result", "hook", "decision_hook"}
-    loop name in constructors {
-        excluded: core_member_direct_exclusion("core.event", event_member(name)) ?? panic("incomplete event constructor `{name}` must be excluded")
-        assert_eq(excluded.code, "needs_signature")
-        assert(excluded.reason.contains("explicit event type arguments"), "{name}: {excluded.reason}")
-    }
-    assert(core_member_direct_exclusion("core.event", event_member("scope")) == None)
-    policy: core_member_direct_exclusion("core.event", event_member("policy_sync")) ?? panic("sema-only event policy constructor must remain excluded")
-    assert_eq(policy.code, "needs_signature")
-    assert_eq(core_member_return_type("core.event", "policy_sync"), "EventPolicy")
+demo_reason: fn(name: String, declared: [SemDeclared]) -> String {
+    found: core_member_direct_exclusion(demo_member(name, declared)) ?? return ""
+    found.code
 }
 
-sample_dep_diagnostic: fn(dep_src: String, dep_digest: String) -> Diagnostic {
+#Test("core_catalog_members_take_their_facts_from_the_core_declaration") {
+    declared: semindex_declared("core.demo", DEMO_CORE_SOURCE)
+    scope: demo_member("scope", declared)
+    assert(core_member_direct_exclusion(scope) == None)
+    assert_eq(scope.ret, "EventScope")
+    assert(!scope.pure, "a declaration with no written effect row is not pure")
+    quiet: demo_member("quiet", declared)
+    assert(core_member_direct_exclusion(quiet) == None)
+    assert(quiet.pure, "`-[]>` declares a pure function")
+    assert_eq(quiet.params.len(), 2)
+    assert_eq(quiet.params[1].ty, "Int")
+    assert_eq(quiet.ret, "Float")
+    assert_eq(demo_reason("make_event", declared), "needs_type_arguments")
+    assert_eq(demo_reason("from_addr", declared), "needs_unsafe_region")
+    assert_eq(demo_reason("spawn", declared), "needs_canvas_defaults")
+    assert_eq(demo_reason("cancel", declared), "method_only")
+    assert_eq(core_member_status(demo_member("cancel", declared)).receiver_type, "Job")
+    assert_eq(demo_reason("LIMIT", declared), "type_only")
+    assert_eq(demo_reason("limit", declared), "not_direct_call")
+    unloaded: core_member_direct_exclusion(core_registry_member("core.demo", "scope", [SemDeclared]{}, false)) ?? panic("an unimported module's member is excluded")
+    assert_eq(unloaded.code, "needs_import")
+}
+
+sample_dep_diagnostic: fn(dep_src: String) -> Diagnostic {
     ^diag: diagnostic_from_registry("E0113", Val(Span{start: 26, end: 31}), "This value is String (text), but `answer` returns Int", "expected Int", "return an Int")
-    diag.origin = Val(DiagnosticOrigin{path: "dep.jet", display: "dep.jet", source: dep_src.copy(), revision: dep_digest.copy()})
+    diag.origin = Val(diagnostic_origin("dep.jet", "dep.jet", dep_src))
     diag.fix_edits = [TextEdit]{TextEdit{span: Span{start: 26, end: 31}, new_text: "0"}}
     diag
 }
@@ -50,16 +69,16 @@ sample_dep_diagnostic: fn(dep_src: String, dep_digest: String) -> Diagnostic {
     main_src: "use dep: \"./dep\"\n\nrun: fn() {{\n    print(dep.answer())\n}}\n"
     dep_digest: sha256_hex(dep_src)
 
-    rendered: diagnostics_json("main.jet", main_src, [Diagnostic]{sample_dep_diagnostic(dep_src, dep_digest)})
+    rendered: diagnostics_json("main.jet", main_src, [Diagnostic]{sample_dep_diagnostic(dep_src)})
     assert(rendered.contains("\"file\":\"dep.jet\""), "Canvas diagnostics_json must report canonical origin file: {rendered}")
     assert(rendered.contains("\"origin\":{{\"path\":\"dep.jet\",\"source_digest\":\"{dep_digest}\"}}"), "Canvas diagnostics_json must include canonical origin digest: {rendered}")
     assert(rendered.contains("\"line\":2,\"col\":5"), "Canvas diagnostics_json must compute line/col against origin source: {rendered}")
 
-    graph_err: graph_json_error_for_file("nonexistent-unopened.jet", main_src, [Diagnostic]{sample_dep_diagnostic(dep_src, dep_digest)})
+    graph_err: graph_json_error_for_file("nonexistent-unopened.jet", main_src, [Diagnostic]{sample_dep_diagnostic(dep_src)})
     assert(graph_err.contains("dep.jet:2:5") && graph_err.contains("Jet.ReturnTypeMismatch"), "graph_json_error_for_file must render from canonical source/origin without disk re-read: {graph_err}")
 
     identity: WebErrorPageIdentity.new("req-1", "sess-1", "dep.jet", "build-1", dep_digest) !! panic("web error identity")
-    page: WebErrorPage.from_diagnostic(identity, sample_dep_diagnostic(dep_src, dep_digest), [WebErrorSourceExcerpt]{}, [WebErrorActionLink]{}) !! panic("web error page from canonical diagnostic")
+    page: WebErrorPage.from_diagnostic(identity, sample_dep_diagnostic(dep_src), [WebErrorSourceExcerpt]{}, [WebErrorActionLink]{}) !! panic("web error page from canonical diagnostic")
     assert_eq(page.edits.len(), 1)
     assert_eq(page.edits[0].new_text, "0")
 }

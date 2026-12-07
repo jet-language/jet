@@ -139,7 +139,7 @@ sema_value_method_kind: fn(type_delta: [InternerDelta], row: BuiltinMethodRow, m
     if row.lowering == {
         // copy: `operation` is a payload of read parameter `row`, which keeps the original; field `operation` of the new TExprKind.BuiltinMethod owns this one
         .Builtin(operation) -> TExprKind.BuiltinMethod{receiver: receiver_value.copy(), operation: operation.copy(), args: typed.copy()}
-        .StringSlice -> TExprKind.BuiltinMethod{receiver: receiver_value.copy(), operation: TBuiltinOp.Slice{line: line}, args: typed.copy()}
+        .StringSlice -> TExprKind.Slice{base: receiver_value.copy(), start: typed[0].copy(), end: typed[1].copy(), range: None, location: sema_expression_panic_location(environment, program, check.scopes, span)}
         .StringRangeSlice -> {
             zero_start: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: 0, width: None}, span)
             zero_end: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_INT, TExprKind.IntLit{value: 0, width: None}, span)
@@ -260,7 +260,7 @@ sema_value_method_option_or_err: fn(type_delta: ^[InternerDelta], tables: ASTTab
         }
     }
     callee: sema_call_callee_decl(program, target.symbol.id, span, ^check.diagnostics) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    kind: TExprKind.Call{callee: callee, type_args: target.type_args, args: [TCallArg]{sema_value_method_source_arg(receiver_value), sema_value_method_source_arg(why)}}
+    kind: TExprKind.Call{callee: callee, type_args: target.type_args.copy(), args: [TCallArg]{sema_value_method_source_arg(receiver_value), sema_value_method_source_arg(why)}}
     named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Err"})
     value: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: inner, err: named_id}), ^^kind, span)
     // A success slot (`return opt.or_err("why")` in a `T Err!` body) meets the
@@ -327,27 +327,28 @@ sema_value_method_outcome_read: fn(type_delta: ^[InternerDelta], tables: ASTTabl
 sema_value_method_precise_result: fn(type_table: Interner, type_delta: ^[InternerDelta], owner: String, method: String, argc: Int) -> TypeID {
     decimal: types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_DECIMAL})
     fraction: types_make(type_table, ^type_delta, TypeView.Named{name: SEMA_CORE_FRACTION})
-    if owner == "Decimal" {
-        return if {
-            (method == "add" || method == "sub" || method == "mul") && argc == 1 -> decimal
-            method == "div" && argc == 1 -> fraction
-            method == "equal" && argc == 1 -> TYPE_ID_BOOL
-            method == "compare" && argc == 1 -> types_make(type_table, ^type_delta, TypeView.Named{name: "Ordering"})
-            method == "to_string" && argc == 0 -> TYPE_ID_STRING
-            method == "to_float" && argc == 0 -> TYPE_ID_FLOAT
-            else -> type_none()
+    if owner == {
+        "Decimal" -> {
+            return if {
+                (method == "add" || method == "sub" || method == "mul") && argc == 1 -> decimal
+                method == "div" && argc == 1 -> fraction
+                method == "equal" && argc == 1 -> TYPE_ID_BOOL
+                method == "compare" && argc == 1 -> types_make(type_table, ^type_delta, TypeView.Named{name: "Ordering"})
+                method == "to_string" && argc == 0 -> TYPE_ID_STRING
+                else -> type_none()
+            }
         }
-    }
-    if owner == "Fraction" {
-        return if {
-            (method == "add" || method == "sub" || method == "mul" || method == "div") && argc == 1 -> fraction
-            (method == "numerator" || method == "denominator") && argc == 0 -> TYPE_ID_INT
-            method == "to_string" && argc == 0 -> TYPE_ID_STRING
-            method == "to_float" && argc == 0 -> TYPE_ID_FLOAT
-            method == "is_zero" && argc == 0 -> TYPE_ID_BOOL
-            method == "equal" && argc == 1 -> TYPE_ID_BOOL
-            else -> type_none()
+        "Fraction" -> {
+            return if {
+                (method == "add" || method == "sub" || method == "mul" || method == "div") && argc == 1 -> fraction
+                (method == "numerator" || method == "denominator") && argc == 0 -> TYPE_ID_INT
+                method == "to_string" && argc == 0 -> TYPE_ID_STRING
+                method == "is_zero" && argc == 0 -> TYPE_ID_BOOL
+                method == "equal" && argc == 1 -> TYPE_ID_BOOL
+                else -> type_none()
+            }
         }
+        else -> {}
     }
     type_none()
 }
@@ -372,11 +373,10 @@ sema_value_method_precise: fn(type_delta: ^[InternerDelta], tables: ASTTables, r
 
 sema_call_try_value_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, receiver_value: TExpr, method: String, args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
     if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_value.ty)) == .Option(inner) && args.len() == 1 {
-        if method == "map" {
-            return sema_value_method_option_map(^type_delta, tables, receiver, receiver_value, inner, args, span, expected, program, environment, ^check)
-        }
-        if method == "or_err" {
-            return sema_value_method_option_or_err(^type_delta, tables, receiver, receiver_value, inner, args, span, expected, program, environment, ^check)
+        if method == {
+            "map" -> return sema_value_method_option_map(^type_delta, tables, receiver, receiver_value, inner, args, span, expected, program, environment, ^check)
+            "or_err" -> return sema_value_method_option_or_err(^type_delta, tables, receiver, receiver_value, inner, args, span, expected, program, environment, ^check)
+            else -> {}
         }
     }
     precise: sema_value_method_precise(^type_delta, tables, receiver, receiver_value, method, args, span, expected, program, environment, ^check)
@@ -440,8 +440,8 @@ sema_call_try_value_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     }
     result: builtin_method_bind(program.registration_graph.interner, ^type_delta, row.result, receiver_value.ty)
     needs_line: if row.lowering == {
-        .StringSlice | .Arithmetic(_) | .Overflow(_, _) -> true
-        .Builtin(_) | .StringRangeSlice | .StringSplitOnce | .StringCutLast | .IntToRadix | .Show | .Predicate | .BitCount | .Euclidean(_) | .Atomic(_) | .CoreSource(_, _) -> false
+        .Arithmetic(_) | .Overflow(_, _) -> true
+        .Builtin(_) | .StringSlice | .StringRangeSlice | .StringSplitOnce | .StringCutLast | .IntToRadix | .Show | .Predicate | .BitCount | .Euclidean(_) | .Atomic(_) | .CoreSource(_, _) -> false
     }
     line: if needs_line { sema_source_line_at(environment.source_segments, span) ?? 0 } else { 0 }
     if method == "pow" && receiver_value.ty == TYPE_ID_INT && args.len() == 1 && sema_expr_written_negative_integer(program.registration_graph.interner.names, tables, check.tables_own, args[0].expr) {

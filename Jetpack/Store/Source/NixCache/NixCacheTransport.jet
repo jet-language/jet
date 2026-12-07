@@ -8,6 +8,7 @@
 use {
     files: core.files
     crypto: core.crypto
+    http: core.http
     http_client: core.http.client
 }
 
@@ -216,7 +217,7 @@ NixCacheEndpoint: struct {
 
     // Open one response. 404 and 410 are absence; callers judge other statuses.
     open: fn(self, url: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse? NixCacheError! {
-        request: http_client.request("GET", url).total_timeout(STORE_NIX_TRANSPORT_TIMEOUT_MS).redirects(0)
+        request: http_client.request("GET", url).total_timeout(STORE_NIX_TRANSPORT_TIMEOUT_MS * 1ms).redirects(0)
         response: http_client.send(request) !! return Err(NixCacheError.new(.Transport, "{err:Debug}"))
         if response.status() == 404 || response.status() == 410 { return Ok(None) }
         Ok(Val(response))
@@ -225,7 +226,8 @@ NixCacheEndpoint: struct {
     // Open bytes `first..=last` of one object, unencoded so the range counts
     // the stored bytes. 404 and 410 are absence; callers judge other statuses.
     open_range: fn(self, url: String, first: Int, last: Int) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse? NixCacheError! {
-        request: http_client.request("GET", url).header("Range", "bytes={first}-{last}").header("Accept-Encoding", "identity").total_timeout(STORE_NIX_TRANSPORT_TIMEOUT_MS).redirects(0)
+        range: http.HeaderValue.parse("bytes={first}-{last}") !! return Err(NixCacheError.new(.Transport, "{err:Debug}"))
+        request: http_client.request("GET", url).header("Range", range).header("Accept-Encoding", "identity").total_timeout(STORE_NIX_TRANSPORT_TIMEOUT_MS * 1ms).redirects(0)
         response: http_client.send(request) !! return Err(NixCacheError.new(.Transport, "{err:Debug}"))
         if response.status() == 404 || response.status() == 410 { return Ok(None) }
         Ok(Val(response))
@@ -410,14 +412,15 @@ store_nix_validate_endpoint: fn(endpoint: String) NixCacheError! {
     if store_nix_has_dot_component(path) || path.contains("//") || path.contains("%") {
         return Err(NixCacheError.new(.PathTraversal, "Nix cache endpoint path is unsafe"))
     }
-    if scheme == "https" {
-        return
-    }
-    if scheme == "http" {
-        if store_nix_http_host(authority) == {
-            "localhost" | "127.0.0.1" | "[::1]" | "::1" -> return
-            else -> {}
+    if scheme == {
+        "https" -> return
+        "http" -> {
+            if store_nix_http_host(authority) == {
+                "localhost" | "127.0.0.1" | "[::1]" | "::1" -> return
+                else -> {}
+            }
         }
+        else -> {}
     }
     Err(NixCacheError.new(.PathTraversal, "Nix cache endpoint must be HTTPS or loopback HTTP"))
 }

@@ -269,6 +269,17 @@ No scan artifacts or publish directory were created.
 ~~~
 <!-- /security-receipt -->
 
+## Authority-boundary review findings
+
+The 2026-09-01 review of #1387 found four authority-boundary defects in the Rust-era tree. Each row below names where that boundary lives in the Jet tree now and what holds it.
+
+| finding | current home | state | proof |
+| --- | --- | --- | --- |
+| Effect-fact snapshot TOCTOU and fail-open reload | `Compiler/JetCLI/Source/CLI/Authority.jet:145-148` and `Compiler/JetDriver/Source/Driver/Pipeline.jet:9295,9314` take the program's required effects from the same compile result that `Compiler/JetCLI/Source/CLI/Host.jet:2756-2768` checks before anything is built, so there is no second read of the facts. The locked reload of dependency effect rows and of the Core pin, `Jetpack/PackageModel/Source/Policy/EffectBudget.jet:563-577` and `Compiler/JetCLI/Source/CLI/InspectBuild.jet:1103-1113`, now loads `.jet/lock` strictly, so a lock that can't be read or parsed is refused (E1205, E1214). Before, it read as a lock that records no rows. | fixed | `Tests/Cases/Authority/locked_build_refuses_a_lock_it_cannot_read.case` |
+| Path-following source, manifest and lock authority writes | Lock: `Jetpack/PackageModel/Source/Lock/Record.jet:117-126` publishes through `foundation_write_file_nofollow_at_root`. Manifest: `Jetpack/CLI/Source/Hosts/PackageDependencyHost.jet:296-308` re-checks the held file, revalidates the source authority and publishes no-follow. Source: `Compiler/JetCLI/Source/CLI/SourceTransaction.jet:1-2,89-104` records each destination beneath one held rooted directory, with the journal durable before the first rename. | fixed | `Jetpack/Foundation/Tests/TreeHashPublication.jet`, `Tests/Cases/Codemod/batch_rejects_symlink_and_parent_escape_roots.case`, `Tests/Cases/AuthorityManifest/authority_receipt_rejects_symlinked_ancestor_without_redirecting_write.case` |
+| A grant persisted before its receipt commit | The Jet tree has no authority receipt. The grant store is `~/.jet/trust`. A "yes" at `Jetpack/Trust/Source/Gate/TrustGate.jet:85,131,166` stores the grant through `Jetpack/Trust/Source/Gate/TrustCommandText.jet:106-120` and `Jetpack/Trust/Source/Gate/TrustStore.jet:206-213`, which return a failed write. The gate reports it as E2105 and refuses, so it proceeds as granted only when the store holds the grant. | fixed | `Jetpack/Trust/Tests/TrustGate.jet`, test "trust writers refuse a store that is a link and leave its target unchanged" |
+| A split-authority or lost-update receipt append | Every store write (`Jetpack/Trust/Source/Gate/TrustStore.jet:206-213,226-262`) holds `<store>.lock` (`:178-181`) while it reads the store and replaces it. The read refuses a store that is a link or can't be read (`:186-195`), and the new store is published by one atomic rename of the store's own entry (`:199-201`), so no write goes through a link and no concurrent grant or revoke is lost. | fixed | `Jetpack/Trust/Tests/TrustGate.jet`, tests "trust writers refuse a store that is a link and leave its target unchanged" and "trust GateOnly permits all three writers with false only for duplicate grants" |
+
 ## Closure decision
 
 The candidate reconciliation is complete and machine-validatable. Card #1387 remains open for criterion 3 and the external portion of criterion 4 until the exact fresh-scan gate above passes at the integration revision.

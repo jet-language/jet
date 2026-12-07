@@ -1,6 +1,6 @@
 // Linux x86-64 raw descriptor policy; no Core fd carrier. Paths borrow native
-// raw-byte Text spans. os_syscall_i64 via the audited trap_syscall leaf
-// preserves negative errno.
+// raw-byte Text spans. The OS layer's typed syscall wrappers preserve
+// negative errno.
 VAULT_O_CLOEXEC: I64{524288}
 
 VAULT_O_NOFOLLOW: I64{131072}
@@ -34,7 +34,7 @@ vault_linux_path: fn(path: I64) -> I64 {
 
 vault_linux_close: fn(fd: I64) {
     // close is not retried: Linux releases the descriptor even on EINTR.
-    if (fd >= I64{0}) { ^_: trap_syscall(I64{3}, fd, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}) }
+    if (fd >= I64{0}) { ^_: host_sys_close(fd) }
 }
 
 // name is a borrowed NUL path; how exclusively borrows 24 writable bytes.
@@ -43,13 +43,13 @@ vault_linux_openat: fn(dirfd: I64, name: I64, flags: I64, mode: I64, how: I64) -
     rt_text_store(how, flags | VAULT_O_NOFOLLOW | VAULT_O_CLOEXEC)
     rt_text_store(wrapping(how + I64{8}), mode)
     rt_text_store(wrapping(how + I64{16}), VAULT_RESOLVE)
-    trap_syscall(I64{437}, dirfd, name, how, I64{24}, I64{0}, I64{0})
+    host_sys_openat2(dirfd, name, how, I64{24})
 }
 
 // fstat's x86-64 kernel layout agrees with SentryLedger's newfstatat layout.
 // The caller owns all 144 scratch bytes; no allocation and no retained pointer.
 vault_linux_stat: fn(fd: I64, scratch: I64) -> I64 {
-    trap_syscall(I64{5}, fd, scratch, I64{0}, I64{0}, I64{0}, I64{0})
+    host_sys_fstat(fd, scratch)
 }
 
 vault_linux_dir_unsupported: fn(errno: I64) -> Bool {
@@ -98,9 +98,9 @@ vault_linux_dir_at_root: fn(root: I64, out: I64) -> I64 {
     }
     mode: rt_text_word(wrapping(scratch + VAULT_STAT_MODE)) & I64{4294967295}
     uid: rt_text_word(wrapping(scratch + VAULT_STAT_UID)) & I64{4294967295}
-    user: trap_syscall(I64{107}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    user: host_sys_geteuid()
     // Seed authority_identity also rejects an unavailable session identity.
-    session: trap_syscall(I64{124}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    session: host_sys_getsid(I64{0})
     if (session < I64{0} || (mode & I64{61440}) != I64{16384} || uid != user || (mode & I64{18}) != I64{0}) {
         vault_linux_close(dir_fd)
         jet_rt_free(scratch, VAULT_STAT_BYTES + I64{24}, I64{8})
@@ -125,14 +125,14 @@ vault_linux_entry_io: fn(operation: I64, length: I64, entry: Bool, scratch: I64)
 }
 
 vault_linux_rename: fn(dirfd: I64, old: I64, new: I64, flags: I64, scratch: I64) -> I64 {
-    result: trap_syscall(I64{316}, dirfd, old, dirfd, new, flags, I64{0})
+    result: host_sys_renameat2(dirfd, old, dirfd, new, flags)
     if (result >= I64{0}) { return I64{0} }
     if (result == I64{-38} || result == I64{-22}) { return vault_error_new(I64{7}, I64{0}, I64{0}) }
     vault_linux_entry_io(I64{30518463306100329}, I64{7}, false, scratch)
 }
 
 vault_linux_unlink: fn(dirfd: I64, name: I64, scratch: I64) -> I64 {
-    result: trap_syscall(I64{263}, dirfd, name, I64{0}, I64{0}, I64{0}, I64{0})
+    result: host_sys_unlinkat(dirfd, name, I64{0})
     if (result == I64{0}) { return I64{0} }
     vault_linux_entry_io(I64{118121959288437}, I64{6}, true, scratch)
 }
@@ -152,7 +152,7 @@ vault_linux_link_file: fn(file: I64, dirfd: I64, name: I64, scratch: I64) -> I64
     count: I64{64} - end
     rt_text_bytes_copy(wrapping(scratch + I64{14}), wrapping(scratch + end), count)
     rt_text_put(wrapping(wrapping(scratch + I64{14}) + count), I64{0})
-    result: trap_syscall(I64{265}, I64{-100}, scratch, dirfd, name, I64{1024}, I64{0})
+    result: host_sys_linkat(I64{-100}, scratch, dirfd, name, I64{1024})
     if (result == I64{0}) { return I64{0} }
     if (result == I64{-38} || result == I64{-22}) { return vault_error_new(I64{7}, I64{0}, I64{0}) }
     vault_error_new(I64{6}, I64{0}, I64{0})
@@ -168,7 +168,7 @@ vault_linux_same_inode: fn(left: I64, right: I64, scratch: I64) -> Bool {
 vault_linux_write_all: fn(fd: I64, bytes: I64, count: I64) -> Bool {
     ^at: I64{0}
     loop at < count {
-        written: trap_syscall(I64{1}, fd, bytes + at, count - at, I64{0}, I64{0}, I64{0})
+        written: host_sys_write(fd, bytes + at, count - at)
         if (written > I64{0}) { at += written } else if (written != I64{-4}) { return false }
     }
     true
@@ -293,9 +293,9 @@ vault_linux_install_exact: fn(dirfd: I64, next: I64, final_name: I64, temp: I64,
 // scratch borrows one exclusive byte for EOF probing; a full buffer does not
 // allocate or copy merely to discover EOF.
 vault_linux_read_file: fn(file: I64, out: I64, scratch: I64) -> I64 {
-    cloned: trap_syscall(I64{72}, file, I64{1030}, I64{3}, I64{0}, I64{0}, I64{0})
+    cloned: host_sys_fcntl(file, I64{1030}, I64{3})
     if (cloned < I64{0}) { return vault_error_new(I64{4}, I64{0}, I64{0}) }
-    if (trap_syscall(I64{8}, cloned, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}) < I64{0}) {
+    if (host_sys_lseek(cloned, I64{0}, I64{0}) < I64{0}) {
         vault_linux_close(cloned)
         return vault_error_new(I64{4}, I64{0}, I64{0})
     }
@@ -315,7 +315,7 @@ vault_linux_read_to_end: fn(file: I64, out: I64, scratch: I64) -> I64 {
         full: length == capacity
         target: if full { scratch } else { rt_text_word(wrapping(bytes + DATA_SEQUENCE_DATA)) + length }
         available: if full { I64{1} } else { capacity - length }
-        count: trap_syscall(I64{0}, file, target, available, I64{0}, I64{0}, I64{0})
+        count: host_sys_read(file, target, available)
         if (count > I64{0}) {
             if full {
                 slot: data_sequence_reserve(bytes, RT_HOST_U8_STRIDE)
@@ -495,7 +495,7 @@ vault_identity_read_at_root: fn(root: I64, out: I64) -> I64 {
 vault_linux_plain_open_at: fn(dir: I64, path: I64, flags: I64, mode: I64) -> I64 {
     ^file: I64{-4}
     loop file == (I64{-4}) {
-        file = trap_syscall(I64{257}, dir, path, flags | VAULT_O_CLOEXEC, mode, I64{0}, I64{0})
+        file = host_sys_openat(dir, path, flags | VAULT_O_CLOEXEC, mode)
     }
     file
 }
@@ -585,7 +585,7 @@ VAULT_LOCK_ATTEMPTS: I64{8}
 vault_linux_flock: fn(fd: I64) -> I64 {
     ^result: I64{-4}
     loop result == (I64{-4}) {
-        result = trap_syscall(I64{73}, fd, I64{6}, I64{0}, I64{0}, I64{0}, I64{0})
+        result = host_sys_flock(fd, I64{6})
     }
     result
 }
@@ -810,7 +810,7 @@ vault_recover_backup_held: fn(root: I64) -> I64 { vault_recover_backup_mode(root
 vault_linux_fsync: fn(fd: I64) -> I64 {
     ^result: I64{-4}
     loop result == (I64{-4}) {
-        result = trap_syscall(I64{74}, fd, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+        result = host_sys_fsync(fd)
     }
     result
 }
@@ -875,7 +875,7 @@ vault_writer_substitute: fn(dir: I64, next: I64, scratch: I64) -> I64 {
     rt_text_put(wrapping(stolen + I64{50}), I64{46})
     rt_text_store(wrapping(stolen + I64{51}), I64{1684825448})  // held
     rt_text_put(wrapping(stolen + I64{55}), I64{0})
-    if (trap_syscall(I64{264}, dir, next, dir, stolen, I64{0}, I64{0}) != I64{0}) {
+    if (host_sys_renameat(dir, next, dir, stolen) != I64{0}) {
         return vault_error_new(I64{6}, I64{0}, I64{0})
     }
     file: vault_linux_plain_open_at(dir, next, I64{577}, I64{438})
@@ -1198,7 +1198,7 @@ vault_tty_answer: fn(file: I64) -> Bool {
         }
         data_value: rt_text_word(wrapping(bytes + DATA_SEQUENCE_DATA))
         capacity: rt_text_word(wrapping(bytes + DATA_SEQUENCE_CAPACITY))
-        read: trap_syscall(I64{0}, file, data_value + length, capacity - length, I64{0}, I64{0}, I64{0})
+        read: host_sys_read(file, data_value + length, capacity - length)
         if (read == I64{-4}) { skip }
         if (read < I64{0}) {
             valid = false
@@ -1249,7 +1249,7 @@ vault_native_authorize: fn(preview: I64, repo: I64) -> Bool {
     jet_rt_string_drop(request)
     ^accepted: false
     if written {
-        cloned: trap_syscall(I64{72}, tty, I64{1030}, I64{3}, I64{0}, I64{0}, I64{0})
+        cloned: host_sys_fcntl(tty, I64{1030}, I64{3})
         if (cloned >= I64{0}) {
             accepted = vault_tty_answer(cloned)
             vault_linux_close(cloned)

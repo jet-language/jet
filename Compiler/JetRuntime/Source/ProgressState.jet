@@ -1,7 +1,8 @@
-// Iterator-owned opaque State96: total (-1 unknown), the owned description
+// Iterator-owned opaque State104: total (-1 unknown), the owned description
 // and format values, the HOST Instant's seconds and nanos, the unsigned
-// count, displayed and finished. Only these leaves dereference/free the state.
-PROGRESS_STATE_BYTES: I64{96}
+// count, displayed, finished and the output mode chosen when the state was
+// made. Only these leaves dereference/free the state.
+PROGRESS_STATE_BYTES: I64{104}
 
 PROGRESS_STATE_TOTAL: I64{0}
 
@@ -18,6 +19,17 @@ PROGRESS_STATE_COUNT: I64{72}
 PROGRESS_STATE_DISPLAYED: I64{80}
 
 PROGRESS_STATE_FINISHED: I64{88}
+
+PROGRESS_STATE_MODE: I64{96}
+
+// Mode bits: SHOWN writes frames to stderr (JET_MACHINE_OUTPUT=1 shows
+// none); TERMINAL redraws one line in place, else each update is its own
+// line; COLOR keeps the format's ANSI sequences, else they are stripped.
+PROGRESS_MODE_SHOWN: I64{1}
+
+PROGRESS_MODE_TERMINAL: I64{2}
+
+PROGRESS_MODE_COLOR: I64{4}
 
 progress_bound: fn(text: I64) -> I64 {
     data_value: rt_text_data(text)
@@ -194,12 +206,19 @@ progress_render: fn(description: I64, format: I64, count: I64, total: I64, elaps
     stripped
 }
 
-progress_enabled: fn() -> Bool {
-    if !host_is_tty(I64{2}) { return false }
+// The output mode for a progress state made now: stderr's terminal decides
+// redrawing, and color follows that terminal fact (terminal_color_enabled).
+progress_mode: fn() -> I64 {
     value: host_environment_value(env_name_jet_machine_output())
-    if (value == I64{0}) { return true }
     // Raw var_os equality: invalid UTF-8 never aliases the ASCII value "1".
-    rt_text_byte(value) != I64{49} || rt_text_byte(wrapping(value + I64{1})) != I64{0}
+    if (value != I64{0} && rt_text_byte(value) == I64{49} && rt_text_byte(wrapping(value + I64{1})) == I64{0}) {
+        return I64{0}
+    }
+    terminal: host_is_tty(I64{2})
+    ^mode: PROGRESS_MODE_SHOWN
+    if terminal { mode = mode | PROGRESS_MODE_TERMINAL }
+    if terminal_color_enabled(terminal) { mode = mode | PROGRESS_MODE_COLOR }
+    mode
 }
 
 progress_fail: fn(error: I64) {
@@ -209,8 +228,9 @@ progress_fail: fn(error: I64) {
     jet_rt_string_drop(message)
 }
 
+// One frame on stderr: a terminal's frame (`newline` false) returns to the
+// line's start and redraws it; a line frame ends with a newline.
 progress_write: fn(text: I64, newline: Bool) -> Bool {
-    if !progress_enabled() { return true }
     ^operation: HOST_IO_OP_WRITE
     ^cause: I64{0}
     if {
@@ -248,6 +268,7 @@ progress_write: fn(text: I64, newline: Bool) -> Bool {
     state: jet_rt_alloc(PROGRESS_STATE_BYTES, I64{8})
     thread_zero(state, PROGRESS_STATE_BYTES)
     rt_text_store(wrapping(state + PROGRESS_STATE_TOTAL), if (total < I64{0}) { I64{-1} } else { total })
+    rt_text_store(wrapping(state + PROGRESS_STATE_MODE), progress_mode())
     jet_rt_string_clone_into(wrapping(state + PROGRESS_STATE_DESCRIPTION), description)
     jet_rt_string_clone_into(wrapping(state + PROGRESS_STATE_FORMAT), format)
     instant: time_clock_read(I64{1})
@@ -256,6 +277,9 @@ progress_write: fn(text: I64, newline: Bool) -> Bool {
     state
 }
 
+// The traversal ends: exhaustion, or the iterator's release before it. A
+// terminal line that was drawn is closed with a newline; reaching the total
+// alone never ends it.
 #Export(c) jet_rt_progress_state_finish: fn(state: I64) {
     if (rt_text_word(wrapping(state + PROGRESS_STATE_FINISHED)) != I64{0}) {
         return
@@ -266,15 +290,21 @@ progress_write: fn(text: I64, newline: Bool) -> Bool {
     }
 }
 
+// One more item pulled from the source: the count follows the pulls, never
+// clamped to the total, which is only an estimate.
 #Export(c) jet_rt_progress_state_advance: fn(state: I64) {
     if (rt_text_word(wrapping(state + PROGRESS_STATE_FINISHED)) != I64{0}) {
         return
     }
     previous: rt_text_word(wrapping(state + PROGRESS_STATE_COUNT))
-    ^count: if (previous == I64{-1}) { previous } else { wrapping(previous + I64{1}) }
-    total: rt_text_word(wrapping(state + PROGRESS_STATE_TOTAL))
-    if (total >= I64{0} && world_unsigned_before(total, count)) { count = total }
+    // An overflowing count rejects the update and keeps U64.MAX.
+    count: if (previous == I64{-1}) { previous } else { wrapping(previous + I64{1}) }
     rt_text_store(wrapping(state + PROGRESS_STATE_COUNT), count)
+    mode: rt_text_word(wrapping(state + PROGRESS_STATE_MODE))
+    if ((mode & PROGRESS_MODE_SHOWN) == I64{0}) {
+        return
+    }
+    total: rt_text_word(wrapping(state + PROGRESS_STATE_TOTAL))
     instant: time_clock_read(I64{1})
     ^seconds: sync_load(instant) - rt_text_word(wrapping(state + PROGRESS_STATE_SECONDS))
     ^nanos: sync_load(wrapping(instant + I64{8})) - rt_text_word(wrapping(state + PROGRESS_STATE_NANOS))
@@ -283,14 +313,13 @@ progress_write: fn(text: I64, newline: Bool) -> Bool {
         nanos += I64{1000000000}
     }
     elapsed: if (seconds < I64{0}) { Float{0.0} } else { Float{seconds} + Float{nanos} / Float{1000000000} }
-    text: progress_render(wrapping(state + PROGRESS_STATE_DESCRIPTION), wrapping(state + PROGRESS_STATE_FORMAT), count, total, elapsed, terminal_color_enabled())
-    emitted: progress_write(text, false)
+    text: progress_render(wrapping(state + PROGRESS_STATE_DESCRIPTION), wrapping(state + PROGRESS_STATE_FORMAT), count, total, elapsed, (mode & PROGRESS_MODE_COLOR) != I64{0})
+    terminal: (mode & PROGRESS_MODE_TERMINAL) != I64{0}
+    emitted: progress_write(text, !terminal)
     jet_rt_string_drop(text)
-    if !emitted {
-        return
+    if (emitted && terminal) {
+        rt_text_store(wrapping(state + PROGRESS_STATE_DISPLAYED), I64{1})
     }
-    rt_text_store(wrapping(state + PROGRESS_STATE_DISPLAYED), I64{1})
-    if (total >= I64{0} && count == total) { jet_rt_progress_state_finish(state) }
 }
 
 #Export(c) jet_rt_progress_state_drop: fn(state: I64) {

@@ -444,10 +444,10 @@ pkg_effect_budget_rights: fn(names: [String]) -> [String] { authority_parse_righ
 // library, so `allow` lends a dependency none of its library grants; the
 // dependency's own grant line names its own keys.
 pkg_effect_enforce: fn(entries: [PackageEffects], manifest: PackageFacts) -> [Diagnostic] {
-    pkg_effect_enforce_with_written_allow(entries, manifest, manifest.authority.allow)
+    pkg_effect_enforce_against_allow(entries, manifest, manifest.authority.allow)
 }
 
-pkg_effect_enforce_with_written_allow: fn(entries: [PackageEffects], manifest: PackageFacts, written_allow: [String]?) -> [Diagnostic] {
+pkg_effect_enforce_against_allow: fn(entries: [PackageEffects], manifest: PackageFacts, written_allow: [String]?) -> [Diagnostic] {
     if !manifest.effects_enabled { return [Diagnostic]{} }
     allow: if manifest.authority.allow == {
         .Val(names) -> Val(pkg_effect_budget_rights(names))
@@ -502,7 +502,7 @@ pkg_effect_enforce_with_written_allow: fn(entries: [PackageEffects], manifest: P
             ^diagnostic: if root { pkg_e0749_outside_allow(effect_name, chain, written_allow, root_missing) } else if root_denied { pkg_e1220_denied(package.name, effect_name, site, chain) } else if line_denied { pkg_e1220_line_denied(package.name, effect_name, site, chain) } else if granted != None { pkg_e1220_grant(package.name, effect_name, site, chain) } else { pkg_e1220_path(package.name, effect_name, site, chain) }
             if site == .Val(function) {
                 if package.effect_witnesses.get(function) == .Val(witness) {
-                    diagnostic.span = Val(witness.span)
+                    diagnostic.span = Val(witness.span.copy())
                     diagnostic = diagnostic_with_source_path(diagnostic, witness.path, 0)
                 }
             }
@@ -568,11 +568,13 @@ PackageEffectGain: struct {
 // different parts of one dependency don't undo each other's row. A
 // dependency's first row is recorded, not reported; one the build loads no
 // module of keeps its row. `locked` writes nothing, and the caller refuses
-// each gain (pkg_lock_e3513). A project without a readable lock records
-// nothing: `jet fetch` writes the lock, and `jet fetch --locked` refuses one
-// it can't read.
+// each gain (pkg_lock_e3513). A project without a lock records nothing:
+// `jet fetch` writes the lock. A lock that can't be read or parsed records
+// nothing either, and a `locked` check refuses it (E1205, E1214) rather than
+// read it as a lock that records no rows.
 pkg_lock_record_effect_rows: fn(project_root: String, entries: [PackageEffects], locked: Bool) -[FS, Env, Time]> [PackageEffectGain] LockError! {
-    ^lock: pkg_lock_load(project_root) ?? return Ok([PackageEffectGain]{})
+    loaded: if locked { pkg_lock_load_strict_reported(project_root)! } else { pkg_lock_load(project_root) }
+    ^lock: loaded ?? return Ok([PackageEffectGain]{})
     grants: if lock.authority == {
         .Val(authority) -> authority.grants.copy()
         .None -> [PackageGrant]{}

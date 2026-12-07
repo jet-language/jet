@@ -1,0 +1,259 @@
+// The core.event and core.tasks calls a graph draws as nodes of their own: an
+// emit, a subscription, a hook run, a spawn, a join, a task group, a channel
+// and its send and receive. Each node is the call the source writes, with the
+// call's span; the projection adds no meaning the call does not have.
+use {
+    jet_foundation.[BindName, Binding, CallArg, ExprNode, Name, Span, TaskForm, Type, access_sigil, ast_expr_call, ast_expr_ident, ast_expr_kind, ast_expr_method_call, ast_expr_span, ast_name_text, ast_view_owned, task_form_of, task_form_spelling, type_name]
+    jet_semindex.[SemIndex]
+}
+
+// What one core call draws as.
+CoreForm: struct {
+    descriptor_id: String,
+    title: String,
+    // The rail the node sits on: `task` or `event`.
+    rail: String,
+    // The call parks its task until another task acts: a join, a receive,
+    // or a group that waits for its branches.
+    blocking: Bool,
+    // The type of the value the call returns, or `unknown`.
+    result_type: String,
+    // The type a `payload` or `value` argument carries, or "" when the
+    // receiver's type does not say.
+    payload_type: String,
+    // The names of the argument pins, in argument order.
+    arg_pins: [String],
+    // The node reads its receiver through a `self` pin. Task forms and
+    // module-qualified constructors have no receiver value.
+    reads_receiver: Bool,
+}
+
+// The core form a method call writes, or None for any other call.
+core_method_form: fn(g: GraphBuilder, index: SemIndex, receiver: ExprNode, method: Name, type_args: [Type]) -> CoreForm? {
+    if task_form_of(g.tables, g.tables, receiver, method) == .Val(form) {
+        return Val(task_form_node(form))
+    }
+    name: ast_name_text(g.ast_names, method)
+    if receiver_names_module(g, receiver, "core.event") {
+        return event_constructor_form(ast_name_text(g.ast_names, ast_expr_ident(g.tables, receiver).name), name, type_args)
+    }
+    handle_method_form(expr_type(g, index, receiver), name)
+}
+
+task_form_node: fn(form: TaskForm) -> CoreForm {
+    spelling: task_form_spelling(form)
+    if form == {
+        .Spawn -> CoreForm{descriptor_id: "task_spawn", title: spelling, rail: "task", blocking: false, result_type: "Task", payload_type: "", arg_pins: [String]{"body"}, reads_receiver: false}
+        .Timeout -> CoreForm{descriptor_id: "task_group", title: spelling, rail: "task", blocking: false, result_type: "unknown", payload_type: "", arg_pins: [String]{"duration"}, reads_receiver: false}
+        .All | .Race | .Any -> CoreForm{descriptor_id: "task_group", title: spelling, rail: "task", blocking: true, result_type: "unknown", payload_type: "", arg_pins: [String]{"branches"}, reads_receiver: false}
+    }
+}
+
+// Whether `receiver` is the alias a `use` binds to `module_path`, not a value.
+receiver_names_module: fn(g: GraphBuilder, receiver: ExprNode, module_path: String) -> Bool {
+    is_ident: ast_expr_kind(g.tables, receiver) == .Ident
+    if !is_ident { return false }
+    name: ast_name_text(g.ast_names, ast_expr_ident(g.tables, receiver).name)
+    if g.local_pins.has_key(name) { return false }
+    if g.module_aliases.get(name) == .Val(found) { found == module_path } else { false }
+}
+
+// `event.new<T>()` and the other core.event constructors: an ordinary call
+// whose result type names the handle the later emits and subscriptions read.
+event_constructor_form: fn(module_name: String, name: String, type_args: [Type]) -> CoreForm? {
+    args: [loop ty in type_args { type_name(ty) }]
+    result: if name == {
+        "new" | "with_policy" -> "Event<{args.join(", ")}>"
+        "hook" -> "Hook<{args.join(", ")}>"
+        "decision_hook" -> "DecisionHook<{args.join(", ")}>"
+        "scope" -> "EventScope"
+        else -> return None
+    }
+    Val(CoreForm{descriptor_id: "function_exec", title: "{module_name}.{name}", rail: "event", blocking: false, result_type: result, payload_type: "", arg_pins: [String]{}, reads_receiver: false})
+}
+
+// A method of an event, hook, task or channel handle, by the receiver's type.
+handle_method_form: fn(receiver_type: String, name: String) -> CoreForm? {
+    head: type_head(receiver_type)
+    if head == "Event" || head == "Hook" || head == "DecisionHook" {
+        if name == {
+            "emit" | "emit_async" -> return Val(CoreForm{descriptor_id: "event_emit", title: ".{name}", rail: "event", blocking: false, result_type: "DispatchReport<{first_type_argument(receiver_type)}>", payload_type: first_type_argument(receiver_type), arg_pins: [String]{"payload"}, reads_receiver: true})
+            "run" -> return Val(CoreForm{descriptor_id: "hook_run", title: ".run", rail: "event", blocking: false, result_type: "unknown", payload_type: first_type_argument(receiver_type), arg_pins: [String]{"payload", "fallback"}, reads_receiver: true})
+            "on" | "once" -> return Val(CoreForm{descriptor_id: "event_subscribe", title: ".{name}", rail: "event", blocking: false, result_type: "Subscription", payload_type: "", arg_pins: [String]{"scope", "handler"}, reads_receiver: true})
+            "on_priority" -> return Val(CoreForm{descriptor_id: "event_subscribe", title: ".on_priority", rail: "event", blocking: false, result_type: "Subscription", payload_type: "", arg_pins: [String]{"scope", "priority", "handler"}, reads_receiver: true})
+            else -> return None
+        }
+    }
+    if head == "Task" && name == "join" {
+        return Val(CoreForm{descriptor_id: "task_join", title: ".join", rail: "task", blocking: true, result_type: "unknown", payload_type: "", arg_pins: [String]{}, reads_receiver: true})
+    }
+    if head == "Sender" && name == "send" {
+        return Val(CoreForm{descriptor_id: "channel_send", title: ".send", rail: "task", blocking: false, result_type: "unknown", payload_type: first_type_argument(receiver_type), arg_pins: [String]{"value"}, reads_receiver: true})
+    }
+    if head == "Receiver" && (name == "receive" || name == "try_receive") {
+        return Val(CoreForm{descriptor_id: "channel_receive", title: ".{name}", rail: "task", blocking: name == "receive", result_type: "{first_type_argument(receiver_type)} Closed!", payload_type: "", arg_pins: [String]{}, reads_receiver: true})
+    }
+    None
+}
+
+// The built-in `channel<T>(capacity: n)`: its sender and receiver pair.
+channel_call_form: fn(g: GraphBuilder, index: SemIndex, expr: ExprNode) -> CoreForm? {
+    call: ast_expr_call(g.tables, expr).call
+    if ast_name_text(g.ast_names, call.name) != "channel" || call.type_args.len() != 1 { return None }
+    if callable_for_name(index, "channel") == .Val(_) { return None }
+    element: type_name(call.type_args[0])
+    Val(CoreForm{descriptor_id: "channel_create", title: "channel<{element}>", rail: "task", blocking: false, result_type: "(sender: Sender<{element}>, receiver: Receiver<{element}>)", payload_type: "", arg_pins: [String]{"capacity"}, reads_receiver: false})
+}
+
+// The type a core call returns, or None when `expr` is no core call.
+core_call_type: fn(g: GraphBuilder, index: SemIndex, expr: ExprNode) -> String? {
+    if ast_expr_kind(g.tables, expr) == {
+        .MethodCall -> {
+            view: ast_expr_method_call(g.tables, expr)
+            form: core_method_form(g, index, view.receiver, view.method, ast_view_owned(view.type_args)) ?? return None
+            Val(form.result_type)
+        }
+        .Call -> {
+            form: channel_call_form(g, index, expr) ?? return None
+            Val(form.result_type)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .TypeValue | .Paren | .Pipe -> None
+    }
+}
+
+// The node of one core call: its pins read the receiver (when it has one)
+// and each argument; its meta names the form, the subscription's lifetime,
+// and the debug overlay slots of an emit.
+project_core_form: fn(g: ^GraphBuilder, index: SemIndex, src: String, form: CoreForm, receiver: ExprNode?, args: [CallArg], span: Span, ordinal: Int, x: Int, y: Int) -> String {
+    node_id: "{g.graph_id}:expr:{ordinal}:{form.descriptor_id}:{span.start}-{span.end}"
+    ^badges: [String]{if form.rail == "task" { "task" } else { "event" }}
+    if form.blocking { badges.push("blocking_wait") }
+    add_node(^g, node_id, form.descriptor_id, form.title, span, x, y, badges, [String]{"edit_inline_expr", "source_jump"})
+    if form.reads_receiver && receiver == .Val(value) {
+        receiver_type: expr_type(g, index, value)
+        self_pin: add_pin(^g, node_id, "self", "input", receiver_type, "", false)
+        connect_expr_to_input(^g, index, src, value, ordinal * 1000 + 1, "self", node_id, self_pin, x - 220, y)
+    }
+    loop (i, arg) in args {
+        pin_name: core_arg_pin(form, i)
+        arg_type: if (pin_name == "payload" || pin_name == "value") && form.payload_type != "" { "{form.payload_type}" } else { expr_type(g, index, arg.expr) }
+        input: add_pin(^g, node_id, pin_name, "input", arg_type, access_sigil(arg.convention), false)
+        connect_expr_to_input(^g, index, src, arg.expr, ordinal * 1000 + i + 2, pin_name, node_id, input, x - 220, y + (i + 1) * 74)
+    }
+    set_node_meta(^g, node_id, Val(core_form_meta(g, src, form, args)))
+    add_pin(^g, node_id, "result", "output", form.result_type, "", form.result_type.ends_with("!"))
+}
+
+core_arg_pin: fn(form: CoreForm, i: Int) -> String {
+    if i < form.arg_pins.len() { return "{form.arg_pins[i]}" }
+    "arg{i + 1}"
+}
+
+core_form_meta: fn(g: GraphBuilder, src: String, form: CoreForm, args: [CallArg]) -> String {
+    ^fields: [String]{"\"core_form\":{json_str(form.descriptor_id)}", "\"blocking_wait\":{json_bool(form.blocking)}"}
+    if form.descriptor_id == "event_subscribe" {
+        ^scope: "null"
+        ^handler: "null"
+        loop (i, arg) in args {
+            pin_name: core_arg_pin(form, i)
+            arg_span: ast_expr_span(g.tables, arg.expr)
+            if pin_name == {
+                "scope" -> scope = json_str(snippet(src, arg_span))
+                "handler" -> handler = span_json(arg_span)
+                else -> {}
+            }
+        }
+        ends: if form.title == ".once" { "\"first_delivery\",\"scope.cancel()\",\"subscription.unsubscribe()\"" } else { "\"scope.cancel()\",\"subscription.unsubscribe()\"" }
+        fields.push("\"lifetime\":{{\"owner\":\"EventScope\",\"scope\":{scope},\"ends\":[{ends}]}}")
+        fields.push("\"handler_span\":{handler}")
+    }
+    if form.descriptor_id == "event_emit" || form.descriptor_id == "hook_run" {
+        fields.push("\"debug_overlay\":{{\"rail\":\"debug\",\"slots\":[\"delivered\",\"queued\",\"dropped\"],\"source\":\"DispatchReport\"}}")
+    }
+    "{{{fields.join(",")}}}"
+}
+
+// One event-graph entry view per subscription node: the handler is the
+// entry, and the scope it was registered under bounds its lifetime.
+append_subscription_views: fn(g: GraphBuilder, views: ^[String]) {
+    loop node in g.nodes {
+        if node.kind != "event_subscribe" { skip }
+        meta: if node.meta_json == .Val(text) { "{text}" } else { "null" }
+        views.push("{{\"event_id\":{json_str("{node.id}:subscription")},\"kind\":\"subscription\",\"title\":{json_str(node.title)},\"entry_node\":{json_str(node.id)},\"semantics\":\"core.event subscription\",\"dispatch\":\"core.event\",\"meta\":{meta},\"source_span\":{span_json(node.span)}}}")
+    }
+}
+
+// A binding whose initializer is a core call takes the call's result type,
+// so the handle's later methods project as core forms too.
+core_binding_type: fn(g: GraphBuilder, index: SemIndex, b: Binding) -> String? {
+    core_call_type(g, index, b.init)
+}
+
+// `{ sender: tx, receiver: rx }: channel<T>(…)` names each half by its type.
+record_channel_halves: fn(g: ^GraphBuilder, index: SemIndex, b: Binding) {
+    pair: core_binding_type(g, index, b) ?? return
+    if !pair.starts_with("(sender: ") { return }
+    element: first_type_argument(pair)
+    if b.pattern == .Val(pattern) {
+        if pattern == {
+            .Struct(_, _, fields, _, _) -> record_halves(^g, fields, element)
+            .Tuple(elems, _) -> record_halves(^g, elems, element)
+            .List(_, _) | .Refutable(_, _, _, _) -> {}
+        }
+    }
+}
+
+record_halves: fn(g: ^GraphBuilder, names: [BindName], element: String) {
+    loop bound in names {
+        field: ast_name_text(g.ast_names, bound.name)
+        local: if bound.rename == .Val(rename) { ast_name_text(g.ast_names, rename.name) } else { ast_name_text(g.ast_names, bound.name) }
+        if field == {
+            "sender" -> g.local_types[local] = "Sender<{element}>"
+            "receiver" -> g.local_types[local] = "Receiver<{element}>"
+            else -> {}
+        }
+    }
+}
+
+// `Event` of `Event<Int>` and of `event.Event<Int>`.
+type_head: fn(ty: String) -> String {
+    bytes: ty.bytes()
+    ^start: 0
+    ^end: bytes.len()
+    loop i in 0..<bytes.len() {
+        b: Int{bytes[i]}
+        if b == {
+            60 -> {
+                end = i
+                break
+            }
+            46 -> start = i + 1
+            else -> {}
+        }
+    }
+    String.from_bytes(bytes.slice(start, end)) !! ""
+}
+
+// The first type argument of a generic type's text: `Int` of `Event<Int>`,
+// `T` of `Hook<T, R>`, `Int` of `(sender: Sender<Int>, …)`; `unknown` when
+// the text names none.
+first_type_argument: fn(ty: String) -> String {
+    bytes: ty.bytes()
+    ^open: -1
+    ^depth: 0
+    loop i in 0..<bytes.len() {
+        b: Int{bytes[i]}
+        if b == 60 {
+            depth += 1
+            if depth == 1 { open = i + 1 }
+            skip
+        }
+        if depth == 1 && (b == 62 || b == 44) {
+            ^first: open
+            loop first < i && Int{bytes[first]} == 32 { first += 1 }
+            return String.from_bytes(bytes.slice(first, i)) !! "unknown"
+        }
+        if b == 62 { depth -= 1 }
+    }
+    "unknown"
+}

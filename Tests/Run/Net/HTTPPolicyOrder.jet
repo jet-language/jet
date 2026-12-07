@@ -1,0 +1,135 @@
+// The order the HTTP server applies its policies in, read off the wire. CORS
+// never authorizes: a listed Origin with no token is still 401, and the
+// preflight the CORS layer answers runs no handler. A security header a layer
+// adds survives errors: a route's failure (413 from a body over the
+// handler's limit), a 404 and a 405 are answered inside every layer, so each
+// carries it. Forwarded identity is never trusted: `X-Forwarded-For`,
+// `Forwarded` and `X-Real-IP` don't reset the per-address limit of an
+// `#App.Public(limit:)` method, and `X-Forwarded-User` doesn't sign a caller
+// in to an `#App.SignedIn` one. Malformed or oversized input is refused
+// before any handler runs: the count the handler keeps moves only for the one
+// request it was let through for.
+use {
+    app
+    net: core.net
+    http: core.http
+    server: core.http.server
+    web: core.web
+}
+
+Desk: struct {
+    step: Int,
+
+    // Any caller looks a number up, twice a minute from one address.
+    #App.Public(limit: 2, per: 1min) lookup: fn(self, id: Int) -> Int { id + self.step }
+
+    // Only a signed-in caller learns who it is.
+    #App.SignedIn mine: fn(self) -> String { app.caller().raw() }
+}
+
+Count: struct {
+    hits: Int,
+}
+
+// Adds `X-Content-Type-Options: nosniff` to every answer it gets.
+secured: fn(next: HTTPHandler) -> HTTPHandler {
+    owned: next.copy()
+    return fn(request: HTTPRequest) {
+        ^answered: owned.handle(request)!
+        answered.headers = http.headers_set(answered.headers, "x-content-type-options", "nosniff")
+        answered
+    }
+}
+
+// Lets a request under /private through only with `token=open` in its query.
+gate: fn(next: HTTPHandler) -> HTTPHandler {
+    owned: next.copy()
+    return fn(request: HTTPRequest) {
+        if request.path().starts_with("/private") && !request.path().contains("token=open") {
+            return Ok(server.response(401, "no token"))
+        }
+        owned.handle(request)!
+    }
+}
+
+// The reply's status line and the fields this test reads, lowercased, in a
+// fixed order, as a raw client reads them; Retry-After's seconds depend on
+// the clock, so only its presence shows.
+probe: fn(addr: String, method: String, path: String, fields: String, body: String) -> String {
+    ^stream: net.tcp_connect(addr) !! panic("probe connect")
+    #Deadline(5s) { stream.write("{method} {path} HTTP/1.1\r\nHost: {addr}\r\n{fields}\r\n{body}") !! panic("probe write") }
+    ^raw: [U8]{}
+    loop {
+        ^count: 0
+        #Deadline(5s) { count = stream.read_into(^raw, 4096) !! break }
+        if count == 0 { break }
+        text: String.from_bytes(raw) !! panic("probe text")
+        if text.contains("\r\n\r\n") { break }
+    }
+    text: String.from_bytes(raw) !! panic("probe text")
+    lines: text.split("\r\n").to_list()
+    ^out: lines[0].copy()
+    loop name in ["access-control-allow-origin", "x-content-type-options", "retry-after"] {
+        loop index in 1..<lines.len() {
+            line: lines[index].to_ascii_lower()
+            if line == "" { break }
+            if !line.starts_with("{name}:") { skip }
+            if name == "retry-after" { out = "{out} | retry-after" } else { out = "{out} | {line}" }
+        }
+    }
+    out
+}
+
+hits: fn(count: Shared<Count>) -> Int {
+    guard: count.guard_read()
+    guard.value.hits
+}
+
+run: fn() {
+    count: Shared{Count{hits: 0}}
+    cors: server.cors_policy(["https://allowed.example"], methods: ["GET", "POST"]) !! panic("cors policy")
+    site: web.app()
+    site.middleware(secured)
+    site.cors(cors)
+    site.middleware(gate)
+    site.post("/private/count", fn() {
+        ^guard: count.guard_edit()
+        guard.value.hits += 1
+        Ok(server.response(200, "counted"))
+    })
+    site.post("/upload", fn(request: HTTPRequest) {
+        text: request.text(limit: 4)!
+        ^guard: count.guard_edit()
+        guard.value.hits += 1
+        Ok(server.response(200, text))
+    })
+    site.mount("/api", Desk{step: 1})
+    http_server: site.bind("127.0.0.1:0") !! panic("bind")
+    addr: http_server.local_addr() !! panic("address")
+    serving: task { http_server.serve() !! panic("serve") }
+
+    allowed: "Origin: https://allowed.example\r\n"
+    print("cors, no token: {probe(addr, "POST", "/private/count", "{allowed}Content-Length: 0\r\n", "")}")
+    print("cors preflight: {probe(addr, "OPTIONS", "/private/count", "{allowed}Access-Control-Request-Method: POST\r\n", "")}")
+    print("handler ran: {hits(count)}")
+    print("cors, token: {probe(addr, "POST", "/private/count?token=open", "{allowed}Content-Length: 0\r\n", "")}")
+    print("handler ran: {hits(count)}")
+
+    print("route failure: {probe(addr, "POST", "/upload", "Content-Length: 10\r\n", "0123456789")}")
+    print("no route: {probe(addr, "GET", "/missing", "", "")}")
+    print("wrong method: {probe(addr, "DELETE", "/upload", "", "")}")
+
+    lookup: "Content-Type: application/json\r\nContent-Length: 4\r\n"
+    print("lookup 1: {probe(addr, "POST", "/api/lookup", "{lookup}X-Forwarded-For: 203.0.113.1\r\n", "[41]")}")
+    print("lookup 2: {probe(addr, "POST", "/api/lookup", "{lookup}Forwarded: for=203.0.113.2\r\n", "[41]")}")
+    print("lookup 3: {probe(addr, "POST", "/api/lookup", "{lookup}X-Real-IP: 203.0.113.3\r\nX-Forwarded-For: 203.0.113.3\r\n", "[41]")}")
+    print("forwarded user: {probe(addr, "POST", "/api/mine", "Content-Type: application/json\r\nContent-Length: 2\r\nX-Forwarded-User: acct_ann\r\nX-Remote-User: acct_ann\r\nForwarded: for=127.0.0.1\r\n", "[]")}")
+
+    print("oversized: {probe(addr, "POST", "/private/count?token=open", "Content-Length: 2000000\r\n", "")}")
+    print("two framings: {probe(addr, "POST", "/private/count?token=open", "Content-Length: 5\r\nTransfer-Encoding: chunked\r\n", "")}")
+    print("bad field line: {probe(addr, "POST", "/private/count?token=open", "Content-Length: 0\r\nno colon here\r\n", "")}")
+    print("handler ran: {hits(count)}")
+
+    _: http_server.shutdown(100ms) !! panic("shutdown")
+    _: serving.join() !! panic("join")
+}

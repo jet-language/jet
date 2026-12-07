@@ -1,0 +1,71 @@
+# `jet run --observe --capture-code` keeps the final linked image the
+# observed program runs from as one captured generation, in this project's
+# .jet/code only, and its receipt on jet's stderr says where it is kept,
+# that nothing is uploaded and how it is evicted. A plain run captures
+# nothing, and `--capture-code` without `--observe` is refused before the
+# program runs. A generation the record budget can't hold is kept as
+# nothing but its `exhausted-budget` ledger line, and the program still
+# runs with its own output and exit status.
+write: main.jet = "run: fn() {\n    print(\"CAPTURED_PROGRAM_OUTPUT\")\n}\n"
+
+step plain: jet run main.jet
+env: NO_COLOR=1
+exit: 0
+stdout: ~ "CAPTURED_PROGRAM_OUTPUT"
+stderr: !~ "captured code"
+file: .jet/code absent
+
+step refused: jet run --capture-code main.jet
+env: NO_COLOR=1
+exit: 2
+stderr: ~ "`--capture-code` needs `--observe`"
+stdout: !~ "CAPTURED_PROGRAM_OUTPUT"
+
+step observed: jet run --observe --capture-code main.jet
+env: NO_COLOR=1
+exit: 0
+stdout: ~ "CAPTURED_PROGRAM_OUTPUT"
+stdout: !~ "captured code"
+stderr: ~ "jet: captured code of run r"
+stderr: ~ " generation 1: "
+stderr: ~ "of the final linked image, sha256:"
+stderr: ~ "in .jet/code/"
+stderr: ~ "nothing is uploaded, and the oldest captures are evicted first past JET_RECORD_BUDGET_BYTES"
+capture: run = text stderr.after_first("captured code of run ").split(" ", 0)
+file: .jet/records/code-generations.jsonl ~ "\"status\":\"captured\""
+file: .jet/records/index.jsonl ~ "\"kind\":\"code\""
+
+step generations: jet inspect code --run {cap:run} --json
+env: NO_COLOR=1
+exit: 0
+json: stdout doc $ valid
+json: stdout doc $.records[0].status = "available"
+json: stdout doc $.records[0].stage = "captured-code-generation"
+json: stdout doc $.records[0].identity.run = "{cap:run}"
+json: stdout doc $.records[0].identity.generation = 1
+
+step generation: jet inspect code --run {cap:run} --generation 1 --json
+env: NO_COLOR=1
+exit: 0
+json: stdout doc $ valid
+json: stdout doc $.records[0].status = "available"
+json: stdout doc $.records[0].stage = "captured-code-generation"
+json: stdout doc $.records[0].identity.source = "main.jet"
+stdout: ~ "\"mapping\":\"standalone\""
+
+step tight: jet run --observe --capture-code main.jet
+env: NO_COLOR=1
+env: JET_RECORD_BUDGET_BYTES=1024
+exit: 0
+stdout: ~ "CAPTURED_PROGRAM_OUTPUT"
+stderr: ~ "jet: code capture exhausted-budget for run r"
+stderr: ~ "JET_RECORD_BUDGET_BYTES allows 1024; nothing was kept"
+capture: tight = text stderr.after_first("exhausted-budget for run ").split(" ", 0)
+
+step tight_record: jet inspect code --run {cap:tight} --generation 1 --json
+env: NO_COLOR=1
+exit: 1
+json: stdout doc $ valid
+json: stdout doc $.records[0].status = "exhausted-budget"
+json: stdout doc $.records[0].limit = 1024
+stdout: ~ "\"required\":"

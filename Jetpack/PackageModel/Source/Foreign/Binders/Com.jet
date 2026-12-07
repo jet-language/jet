@@ -197,10 +197,10 @@ pkg_com_bind: fn(input: ComTypeLibraryInput, lib: String, cache: String) -[FS, E
         {name: "transport", value: COM_TRANSPORT},
         {name: "binder-schema", value: COM_BINDER_SCHEMA},
         {name: "descriptor", value: descriptor.stamp()},
-        {name: "type-library-name", value: schema.name},
-        {name: "type-library-guid", value: schema.guid},
-        {name: "class-guid", value: schema.class_guid},
-        {name: "root-interface", value: schema.root_interface},
+        {name: "type-library-name", value: schema.name.copy()},
+        {name: "type-library-guid", value: schema.guid.copy()},
+        {name: "class-guid", value: schema.class_guid.copy()},
+        {name: "root-interface", value: schema.root_interface.copy()},
         {name: "metadata-sha256", value: metadata_digest},
         {name: "generated-sha256", value: generated_digest},
         {name: "archive-sha256", value: archive_digest},
@@ -590,7 +590,7 @@ pkg_com_render_jet: fn(lib: String, schema: ComSchema) -> String {
         out = "{out}impl {interface}.Close {{\n    close: fn(^^self) {{\n        abi.close(self.value)\n        code: abi.take_error()\n        if code != 0 {{ panic(\"COM resource close failed\") }}\n    }}\n}}\n\n"
         out = "{out}#Unsafe(\"dynamic IDispatch has no type-library contract\")\ndynamic_{interface}: fn(object: {interface}, name: String, args: [Dyn], flags: Int) -[FFI]> Dyn ComError! {{\n    payload: json.to_string(args) ?? return Err(ComError.TypeMismatch)\n    raw: abi.dynamic(object.value, name, payload, flags)\n    code: abi.take_error()\n    if code != 0 {{ return Err(error(code)) }}\n    ^value: json.parse(raw) ?? return Err(ComError.TypeMismatch)\n    return Ok(value)\n}}\n\n"
     }
-    out = "{out}error: fn(code: Int) -[]> ComError {{\n    if code == 1 {{ return ComError.WrongApartment }}\n    if code == 2 {{ return ComError.InvalidHandle }}\n    if code == 3 {{ return ComError.InvalidArgument }}\n    if code == 5 {{ return ComError.TypeMismatch }}\n    if code == 6 {{ return ComError.Limit }}\n    return ComError.MemberFailed\n}}\n\n"
+    out = "{out}error: fn(code: Int) -[]> ComError {{\n    if code == {{\n        1 -> return ComError.WrongApartment\n        2 -> return ComError.InvalidHandle\n        3 -> return ComError.InvalidArgument\n        5 -> return ComError.TypeMismatch\n        6 -> return ComError.Limit\n        else -> {{}}\n    }}\n    return ComError.MemberFailed\n}}\n\n"
     loop method in schema.methods {
         name: method.name()
         ^params: ""
@@ -702,7 +702,7 @@ pkg_com_run_capture: fn(argv: [String], tool: String) -[Exec, Time.Wait]> [U8] F
     if !output.success {
         return Err(ForeignBindError.ToolFailed{tool: tool.copy(), action: COM_TOOL_ACTION, detail: COM_OPERATION_FAILED})
     }
-    Ok(output.stdout)
+    Ok(output.stdout.copy())
 }
 
 pkg_com_run: fn(argv: [String], tool: String) -[Exec, Time.Wait]> ForeignBindError! {

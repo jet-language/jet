@@ -1,0 +1,258 @@
+// `jet run --observe --capture-code` (Docs/Spec/Reference/cli.md): just
+// before the observed program starts, jet keeps the final linked image it
+// runs from as one captured code generation of that run, for `jet inspect
+// code --run ID --generation N` (InspectCode.jet). Only an explicitly
+// observed run captures: JET_OBSERVE, `jet dev` and a plain `jet run` never
+// do (Front.jet). The image goes to the project's `.jet/code` and one
+// disposable `code` row of the record index (RecordIndex.jet), whose id
+// names the run, the generation and the image's SHA-256 and whose identity
+// is the source closure's, so one row links all four; the record budget
+// (JET_RECORD_BUDGET_BYTES) evicts the oldest first. Every capture, kept or
+// not, appends one line to the bounded generation ledger
+// `.jet/records/code-generations.jsonl`: a kept generation whose row the
+// budget has since evicted reads back as its tombstone (`expired`), and one
+// that was never kept says why (`exhausted-budget`, `unavailable`). A
+// capture that fails prints its tool-side receipt on jet's stderr and never
+// changes the program's streams or exit status; nothing is retained in
+// part.
+use {
+    cli_files: core.files
+    cli_process: core.process
+    cli_sys: core.sys
+    cli_term: core.term
+    cli_time: core.time
+    code_crypto: core.crypto
+    jet_backend.[X64Executable, x64_executable_bytes, x64_executable_complete]
+    jet_driver.[JetDriverRecordLink]
+    jet_environment_names.[ENV_JET_DEVTOOLS_RELAY_SESSION_ID]
+    jet_foundation.[BuildOptions, foundation_json_quote]
+    jet_pkg_model.[JET_VERSION]
+}
+
+// The stage every captured generation is: the code the program was about
+// to run from, never a claim that any of it ran.
+JET_CLI_CODE_STAGE_CAPTURED: "captured-code-generation"
+
+// The generation ledger and the most lines it keeps: past it, the oldest
+// tombstones go first, and a generation with neither a ledger line nor an
+// index row reads as `missing`.
+JET_CLI_CODE_LEDGER: "code-generations.jsonl"
+JET_CLI_CODE_LEDGER_LINES: 256
+
+// One line of the generation ledger. `status` is `captured` (the image was
+// kept as `artifact_id` at `path`), `exhausted-budget` (`size` bytes are
+// past the `limit` the record budget allows) or `unavailable` (`reason`).
+// `session` is the observed run's session id (ENV_JET_DEVTOOLS_RELAY_SESSION_ID),
+// `entry` the entry below `root`, and `source_sha256` the source closure's
+// identity. `root` is where the ledger lives; the line leaves it out.
+JetCLICodeGeneration: struct {
+    run: String,
+    generation: Int,
+    status: String,
+    reason: String,
+    artifact_id: String,
+    path: String,
+    sha256: String,
+    size: Int,
+    limit: Int,
+    entry: String,
+    session: String,
+    source_sha256: String,
+    profile: String,
+    triple: String,
+    tool_version: String,
+    root: String,
+}
+
+// Capture the image `executable` of the observed run of `file` that is
+// about to launch with `vars`, and print its receipt on jet's stderr.
+jet_cli_code_capture: fn(executable: X64Executable, file: String, authorized_files: [String], options: BuildOptions, vars: [JetCLIEnvVar]) {
+    row: jet_cli_code_capture_take(executable, file, authorized_files, options, vars)
+    jet_cli_code_ledger_append(row)
+    cli_term.eprint(jet_cli_code_capture_receipt(row))
+}
+
+// The observed run's session id: the one its environment publishes under.
+jet_cli_code_capture_session: fn(vars: [JetCLIEnvVar]) -> String {
+    loop field in vars {
+        if field.name == ENV_JET_DEVTOOLS_RELAY_SESSION_ID { return field.value.copy() }  // copy: the launch keeps its environment.
+    }
+    cli_sys.get(ENV_JET_DEVTOOLS_RELAY_SESSION_ID) ?? ""
+}
+
+// Keep the image, or say why it was not kept.
+jet_cli_code_capture_take: fn(executable: X64Executable, file: String, authorized_files: [String], options: BuildOptions, vars: [JetCLIEnvVar]) -> JetCLICodeGeneration {
+    session: jet_cli_code_capture_session(vars)
+    run: "r{code_crypto.sha256("{session}:{cli_process.current_pid()}:{cli_time.unix_ns()}".bytes()).hex().slice(0..<12)}"
+    fallback_root: jet_cli_dev_capture_fallback_root(file)
+    entry_abs: cli_files.realpath(file) !! file.copy()
+    ^row: JetCLICodeGeneration{
+        run: run,
+        generation: 1,
+        status: "unavailable",
+        reason: "",
+        artifact_id: "",
+        path: "",
+        sha256: "",
+        size: 0,
+        limit: 0,
+        entry: jet_cli_build_rel_path(fallback_root, entry_abs),
+        session: session,
+        source_sha256: "",
+        profile: options.profile.copy(),  // copy: the run keeps its options.
+        triple: jet_cli_prove_triple(),
+        tool_version: JET_VERSION,
+        root: fallback_root,
+    }
+    files: if authorized_files.len() > 0 { authorized_files.copy() } else { [String]{"{file}"} }  // copy: the launch keeps its files.
+    source: jet_cli_replay_source_identity(file, files) !! {
+        row.reason = "the source closure has no identity: {err.what}"
+        return row
+    }
+    row.root = "{source.identity.authority_root}"
+    row.entry = jet_cli_replay_entry(row.root, source.members)
+    row.source_sha256 = "{source.identity.input_sha256}"
+    ^whole: executable
+    complete: x64_executable_complete(^whole)
+    if complete != "" {
+        row.reason = "the linked image is not whole: {complete}"
+        return row
+    }
+    image: x64_executable_bytes(whole)
+    row.size = image.len()
+    row.sha256 = code_crypto.sha256(image).hex()
+    budget: jet_cli_record_budget_bytes()
+    row.limit = Int{budget}
+    if U64{row.size} > budget {
+        row.status = "exhausted-budget"
+        row.reason = "the image is {row.size} bytes and the record budget keeps at most {row.limit}"
+        return row
+    }
+    id: "{row.run}.g{row.generation}.{row.sha256}"
+    name: "{id}.elf"
+    relative: ".jet/code/{name}"
+    held: JetCLIRootedDirectory.open_cache(row.root, [String]{".jet", "code"}, true) !! {
+        row.reason = "couldn't open .jet/code: {err.message}"
+        return row
+    }
+    _: held.publish_immutable(name, image, Val(0o600), row.size) !! {
+        row.reason = "couldn't write {relative}: {err.message}"
+        return row
+    }
+    ^index: jet_cli_record_index_load(row.root, budget) !! {
+        _: held.remove(name) !! false
+        row.reason = "couldn't read the record index: {err.message}"
+        return row
+    }
+    identity: JetCLIRecordIdentity{target_inputs_sha256: row.source_sha256.copy(), tool_version: JET_VERSION, engine: "jet-code-capture-v1"}  // copy: the ledger line keeps its identity.
+    entry: jet_cli_comparison_index_entry(index, identity, "code", id, relative, row.size, [JetDriverRecordLink]{}, [JetDriverRecordLink]{}, false) !! {
+        _: held.remove(name) !! false
+        row.reason = "couldn't index the capture: {err.message}"
+        return row
+    }
+    // A capture that is not indexed keeps no part of itself.
+    jet_cli_record_index_publish_and_store(^index, row.root, entry) !! {
+        _: held.remove(name) !! false
+        row.reason = "couldn't index the capture: {err.message}"
+        return row
+    }
+    row.status = "captured"
+    row.artifact_id = id
+    row.path = relative
+    row
+}
+
+// The receipt a capture prints on jet's stderr: what was kept, where it
+// stays, and how it goes; or why nothing was kept.
+jet_cli_code_capture_receipt: fn(row: JetCLICodeGeneration) -> String {
+    named: "run {row.run} generation {row.generation}"
+    if row.status == {
+        "captured" -> "jet: captured code of {named}: {row.size} bytes of the final linked image, sha256:{row.sha256}, in {row.path} of this project; nothing is uploaded, and the oldest captures are evicted first past JET_RECORD_BUDGET_BYTES ({row.limit} bytes). Read it with `jet inspect code --run {row.run} --generation {row.generation}`."
+        "exhausted-budget" -> "jet: code capture exhausted-budget for {named}: the image needs {row.size} bytes and JET_RECORD_BUDGET_BYTES allows {row.limit}; nothing was kept. Raise JET_RECORD_BUDGET_BYTES or capture a smaller program; the program runs uncaptured."
+        else -> "jet: code capture unavailable for {named}: {row.reason}; nothing was kept and the program runs uncaptured."
+    }
+}
+
+// The ledger line of `row`.
+jet_cli_code_ledger_line: fn(row: JetCLICodeGeneration) -> String {
+    "{{\"artifact_id\":{foundation_json_quote(row.artifact_id)},\"entry\":{foundation_json_quote(row.entry)},\"generation\":{row.generation},\"limit\":{row.limit},\"path\":{foundation_json_quote(row.path)},\"profile\":{foundation_json_quote(row.profile)},\"reason\":{foundation_json_quote(row.reason)},\"run\":{foundation_json_quote(row.run)},\"session\":{foundation_json_quote(row.session)},\"sha256\":{foundation_json_quote(row.sha256)},\"size\":{row.size},\"source_sha256\":{foundation_json_quote(row.source_sha256)},\"stage\":{foundation_json_quote(JET_CLI_CODE_STAGE_CAPTURED)},\"status\":{foundation_json_quote(row.status)},\"tool_version\":{foundation_json_quote(row.tool_version)},\"triple\":{foundation_json_quote(row.triple)},\"version\":1}}"
+}
+
+// Append `row` to its root's ledger under the ledger's lock, keeping the
+// newest JET_CLI_CODE_LEDGER_LINES lines. A ledger that can't be written
+// leaves the capture's index row the one record of it.
+jet_cli_code_ledger_append: fn(row: JetCLICodeGeneration) {
+    held: JetCLIRootedDirectory.open_cache(row.root, [String]{".jet", "records"}, true) !! return
+    _owner: held.lock("code generation ledger") !! return
+    ^lines: jet_cli_code_ledger_lines(held)
+    lines.push(jet_cli_code_ledger_line(row))
+    start: if lines.len() > JET_CLI_CODE_LEDGER_LINES { lines.len() - JET_CLI_CODE_LEDGER_LINES } else { 0 }
+    ^out: ""
+    loop at in start..<lines.len() { out = "{out}{lines[at]}\n" }
+    held.replace(JET_CLI_CODE_LEDGER, out.bytes(), Val(0o600)) !! return
+}
+
+// The ledger's lines in `held` (`.jet/records`); a ledger that is absent,
+// unreadable or not UTF-8 has none.
+jet_cli_code_ledger_lines: fn(held: JetCLIRootedDirectory) -> [String] {
+    raw: if held.read(JET_CLI_CODE_LEDGER, 1048576) == {
+        .Val(bytes) -> bytes
+        .None -> [U8]{}
+        .Err(_) -> [U8]{}
+    }
+    text: String.from_bytes(raw) !! ""
+    ^lines: [String]{}
+    loop line in text.split("\n") {
+        if line.trim() != "" { lines.push(line.copy()) }  // copy: the text keeps its line.
+    }
+    lines
+}
+
+// The generations the ledger under `root` records, oldest first, read
+// without creating anything: a line that doesn't decode is skipped.
+jet_cli_code_ledger_read: fn(root: String) -> [JetCLICodeGeneration] {
+    ^rows: [JetCLICodeGeneration]{}
+    present: JetCLIRootedDirectory.present(root, [String]{".jet", "records"}) !! return rows
+    if !present { return rows }
+    held: JetCLIRootedDirectory.open_cache(root, [String]{".jet", "records"}, false) !! return rows
+    loop line in jet_cli_code_ledger_lines(held) {
+        rows.push(jet_cli_code_ledger_parse(line, root) ?? skip)
+    }
+    rows
+}
+
+jet_cli_code_ledger_parse: fn(line: String, root: String) -> JetCLICodeGeneration? {
+    value: jet_cli_status_value_parse(line) !! return None
+    run: jet_cli_code_ledger_text(value, "run")
+    if run == "" { return None }
+    Val(
+        JetCLICodeGeneration{
+            run: run,
+            generation: jet_cli_code_ledger_number(value, "generation"),
+            status: jet_cli_code_ledger_text(value, "status"),
+            reason: jet_cli_code_ledger_text(value, "reason"),
+            artifact_id: jet_cli_code_ledger_text(value, "artifact_id"),
+            path: jet_cli_code_ledger_text(value, "path"),
+            sha256: jet_cli_code_ledger_text(value, "sha256"),
+            size: jet_cli_code_ledger_number(value, "size"),
+            limit: jet_cli_code_ledger_number(value, "limit"),
+            entry: jet_cli_code_ledger_text(value, "entry"),
+            session: jet_cli_code_ledger_text(value, "session"),
+            source_sha256: jet_cli_code_ledger_text(value, "source_sha256"),
+            profile: jet_cli_code_ledger_text(value, "profile"),
+            triple: jet_cli_code_ledger_text(value, "triple"),
+            tool_version: jet_cli_code_ledger_text(value, "tool_version"),
+            root: root.copy(),  // copy: the caller keeps its root.
+        }
+    )
+}
+
+// A ledger line's text field `name`, "" when it has none.
+jet_cli_code_ledger_text: fn(value: JetCLIStatusValue, name: String) -> String {
+    jet_cli_status_string(jet_cli_status_get(value, name)) ?? ""
+}
+
+// A ledger line's integer field `name`, 0 when it has none.
+jet_cli_code_ledger_number: fn(value: JetCLIStatusValue, name: String) -> Int {
+    jet_cli_status_integer(jet_cli_status_get(value, name)) ?? 0
+}

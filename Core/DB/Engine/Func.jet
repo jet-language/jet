@@ -3,17 +3,16 @@
 // replace, round, substr, trim, unhex, upper and the rest), the aggregates
 // sum, total, avg, count, min, max and group_concat with their window
 // methods, the compile-option diagnostics of ctime.c and main.c, and
-// sqlite3RegisterLikeFunctions for PRAGMA case_sensitive_like. Of json.c,
-// json() and jsonb(); of pragma.c, sqlite3Pragma with PRAGMA table_info
-// and table_xinfo.
+// sqlite3RegisterLikeFunctions for PRAGMA case_sensitive_like. Of date.c,
+// the date and time functions; of json.c, json() and jsonb().
 //
 // Catalog.jet registers the functions (sqlite3RegisterBuiltinFunctions);
 // a FuncDef names its implementation by impl_id (cat.FI_*), and the Host
 // runs a call through builtin_call, which reads the arguments from the
 // call's context Vdbe.fctx and sets its result through the
 // sqlite3_result_* routines of VdbeApi. The built-ins whose C code is not
-// ported (date.c, the other json.c functions, alter.c and analyze.c) fail
-// with "The SQL function <name>() is not supported in this build".
+// ported (the other json.c functions, alter.c and analyze.c) fail with
+// "The SQL function <name>() is not supported in this build".
 //
 // The build is that of RuntimePack.jet: SQLITE_SOUNDEX and the
 // load_extension() function are in; SQLITE_ENABLE_MATH_FUNCTIONS,
@@ -36,7 +35,6 @@ use {
     record: __core_db_record
     tk: __core_db_tokenize
     os: __core_db_os
-    pager: __core_db_pager
     conn: __core_db_conn
     aux: __core_db_vdbeaux
     opc: __core_db_opcodes
@@ -44,9 +42,7 @@ use {
     api: __core_db_vdbeapi
     cat: __core_db_catalog
     ast: __core_db_ast
-    cg: __core_db_codegen
     win: __core_db_window
-    bld: __core_db_build
 }
 
 // sqlite3_libversion and sqlite3_sourceid (sqlite3.h SQLITE_VERSION and
@@ -1511,7 +1507,7 @@ register_like_functions: fn(db: ^conn.Conn, case_sensitive: Bool) {
         if cat.find_function(db, "like".bytes(), n_arg, base.UTF8) == .Val(old) {
             if old.flags & conn.FUNC_ENCMASK == base.UTF8 && old.n_arg == n_arg {
                 if db.n_vdbe_active > 0 {
-                    aux.error_with_msg(^db, base.BUSY, "unable to delete/modify user-function due to active statements".bytes())
+                    aux.set_error_message(^db, base.BUSY, "unable to delete/modify user-function due to active statements".bytes())
                     return
                 }
                 conn.expire_prepared_statements(^db, 0)
@@ -1683,7 +1679,6 @@ json5_whitespace: fn(z: [U8], at: Int) -> Int {
             n += 3
         } else if c == 239 && c1 == 187 && c2 == 191 { n += 3 } else { return n }
     }
-    n
 }
 
 // The type-and-size header of a JSONB node (jsonBlobAppendNode with no
@@ -1785,28 +1780,37 @@ json_translate_text_to_blob: fn(p: ^JSONParse, i_in: Int) -> Int {
         break
     }
     c: json_byte(p, i)
-    if c == 123 { return json_parse_object(^p, i) }
-    if c == 91 { return json_parse_array(^p, i) }
-    if c == 34 || c == 39 { return json_parse_string(^p, i) }
-    if c == 116 || c == 102 {
-        lit: if c == 116 { "true" } else { "false" }
-        n: lit.bytes().len()
-        if json_match(p.json, i, lit) && !util.is_alnum(json_byte(p, i + n)) {
-            p.blob.push(U8{if c == 116 { JSONB_TRUE } else { JSONB_FALSE }})
-            return i + n
+    if c == {
+        123 -> return json_parse_object(^p, i)
+        91 -> return json_parse_array(^p, i)
+        34 | 39 -> return json_parse_string(^p, i)
+        116 | 102 -> {
+            lit: if c == 116 { "true" } else { "false" }
+            n: lit.bytes().len()
+            if json_match(p.json, i, lit) && !util.is_alnum(json_byte(p, i + n)) {
+                p.blob.push(U8{if c == 116 { JSONB_TRUE } else { JSONB_FALSE }})
+                return i + n
+            }
+            p.i_err = i
+            return -1
         }
-        p.i_err = i
-        return -1
+        else -> {}
     }
     if c == 43 || c == 45 || c == 46 || util.is_digit(c) { return json_parse_number(^p, i) }
-    if c == 125 || c == 93 || c == 44 || c == 58 {
-        p.i_err = i
-        if c == 125 { return -2 }
-        if c == 93 { return -3 }
-        if c == 44 { return -4 }
-        return -5
+    if c == {
+        125 | 93 | 44 | 58 -> {
+            p.i_err = i
+            if c == {
+                125 -> return -2
+                93 -> return -3
+                44 -> return -4
+                else -> {}
+            }
+            return -5
+        }
+        0 -> return 0
+        else -> {}
     }
-    if c == 0 { return 0 }
     if c == 110 && json_match(p.json, i, "null") && !util.is_alnum(json_byte(p, i + 4)) {
         p.blob.push(U8{JSONB_NULL})
         return i + 4
@@ -1891,20 +1895,26 @@ json_parse_object: fn(p: ^JSONParse, i: Int) -> Int {
         }
         j = x
         c: json_byte(p, j)
-        if c == 44 {
-            j += 1
-            skip
+        if c == {
+            44 -> {
+                j += 1
+                skip
+            }
+            125 -> break
+            else -> {}
         }
-        if c == 125 { break }
         if json_is_space(c) {
             j += 1
             loop json_is_space(json_byte(p, j)) { j += 1 }
             c2: json_byte(p, j)
-            if c2 == 44 {
-                j += 1
-                skip
+            if c2 == {
+                44 -> {
+                    j += 1
+                    skip
+                }
+                125 -> break
+                else -> {}
             }
-            if c2 == 125 { break }
         }
         x = json_translate_text_to_blob(^p, j)
         if x == -4 {
@@ -1947,20 +1957,26 @@ json_parse_array: fn(p: ^JSONParse, i: Int) -> Int {
         }
         j = x
         c: json_byte(p, j)
-        if c == 44 {
-            j += 1
-            skip
+        if c == {
+            44 -> {
+                j += 1
+                skip
+            }
+            93 -> break
+            else -> {}
         }
-        if c == 93 { break }
         if json_is_space(c) {
             j += 1
             loop json_is_space(json_byte(p, j)) { j += 1 }
             c2: json_byte(p, j)
-            if c2 == 44 {
-                j += 1
-                skip
+            if c2 == {
+                44 -> {
+                    j += 1
+                    skip
+                }
+                93 -> break
+                else -> {}
             }
-            if c2 == 93 { break }
         }
         x = json_translate_text_to_blob(^p, j)
         if x == -4 {
@@ -2177,7 +2193,7 @@ json_parse_nan_inf: fn(p: ^JSONParse, i: Int) -> Int {
 // error, the call's result then "malformed JSON".
 json_convert_text_to_blob: fn(db: conn.Conn, v: ^conn.Vdbe, p: ^JSONParse) -> Bool {
     if json5_syntax.translate_to_jsonb(p.json) == .Val(res) {
-        p.blob = res.blob
+        p.blob = res.blob.copy()
         p.has_nonstd = res.has_nonstd
         return false
     }
@@ -2451,7 +2467,7 @@ json_parse_func_arg: fn(db: conn.Conn, v: ^conn.Vdbe, i: Int) -> [U8]? {
     }
     ^p: JSONParse{blob: [U8]{}, json: text, i_err: 0, i_depth: 0, has_nonstd: false}
     if json_convert_text_to_blob(db, ^v, ^p) { return None }
-    Val(p.blob)
+    Val(p.blob.copy())
 }
 
 // jsonReturnParse: the JSONB blob as the result of a jsonb function
@@ -2486,8 +2502,7 @@ json_remove_func: fn(db: conn.Conn, v: ^conn.Vdbe) {
 }
 
 // The error of a built-in function whose C implementation is not in this
-// port: date.c, the json.c functions but json() and jsonb(), alter.c and
-// analyze.c.
+// port: the json.c functions but json() and jsonb(), alter.c and analyze.c.
 not_supported: fn(db: conn.Conn, v: ^conn.Vdbe) {
     def: vs.p4_func(v, v.fctx.i_op)
     name: if def == .Val(f) { f.name } else { [U8]{} }
@@ -2495,6 +2510,758 @@ not_supported: fn(db: conn.Conn, v: ^conn.Vdbe) {
     loop b in name { msg.push(b) }
     loop b in "() is not supported in this build".bytes() { msg.push(b) }
     api.result_error(db, ^v, msg, -1)
+}
+
+// ---------------------------------------------------------------------------
+// Date and time (date.c).
+//
+// julianday, unixepoch, date, time, datetime, strftime, timediff,
+// current_time, current_date and current_timestamp. A DateTime is date.c's:
+// the instant in milliseconds of the Julian day (i_jd) and its civil fields
+// (y, mo, d; h, mi, s; the zone offset tz in minutes), each group valid by
+// its own flag. A call whose time value or modifier does not parse is NULL.
+//
+// Divergences from date.c of 3.45.0:
+// - The 'localtime' and 'utc' modifiers are not recognized, as in a build
+//   with SQLITE_OMIT_LOCALTIME: jet.runtime.db has no leaf for the host's
+//   zone, so a call that names one is NULL.
+// - computeJD takes the floor of Y/100 and of its quarter, as later SQLite
+//   does, so a negative century year is a leap year only when the
+//   proleptic Gregorian calendar makes it one; 3.45.0 truncated, and
+//   julianday('-0999-01-01') was a day late.
+
+DateTime: struct {
+    i_jd: Int,
+    y: Int,
+    mo: Int,
+    d: Int,
+    h: Int,
+    mi: Int,
+    tz: Int,
+    s: Float,
+    valid_jd: Bool,
+    raw_s: Bool,
+    valid_ymd: Bool,
+    valid_hms: Bool,
+    valid_tz: Bool,
+    tz_set: Bool,
+    is_error: Bool,
+    use_subsec: Bool,
+}
+
+// The zeroed DateTime (memset(p, 0, sizeof(*p))).
+date_time_zero: fn() -> DateTime {
+    DateTime{i_jd: 0, y: 0, mo: 0, d: 0, h: 0, mi: 0, tz: 0, s: 0.0, valid_jd: false, raw_s: false, valid_ymd: false, valid_hms: false, valid_tz: false, tz_set: false, is_error: false, use_subsec: false}
+}
+
+// datetimeError.
+date_error: fn(p: ^DateTime) {
+    p = date_time_zero()
+    p.is_error = true
+}
+
+// getDigits: the groups of fmt read from z at `at`, each four characters:
+// the digit count, the least value, the greatest (a..f: 12, 14, 24, 31, 59,
+// 14712) and the separator that must follow (none after the last group).
+// The values of the groups read before the first that fails.
+get_digits: fn(z: [U8], at: Int, fmt: String) -> [Int] {
+    mx: [Int]{12, 14, 24, 31, 59, 14712}
+    f: fmt.bytes()
+    ^out: [Int]{}
+    ^i: at
+    ^k: 0
+    loop {
+        n: Int{f[k]} - 48
+        lo: Int{f[k + 1]} - 48
+        hi: mx[Int{f[k + 2]} - 97]
+        next: if k + 3 < f.len() { Int{f[k + 3]} } else { 0 }
+        ^val: 0
+        loop _ in 0..<n {
+            c: util.sql_byte(z, i)
+            if !util.is_digit(c) { return out }
+            val = val * 10 + c - 48
+            i += 1
+        }
+        if val < lo || val > hi || (next != 0 && next != util.sql_byte(z, i)) { return out }
+        out.push(val)
+        i += 1
+        k += 4
+        if next == 0 { return out }
+    }
+}
+
+// parseTimezone: the "[+-]HH:MM" or "Z" suffix of z from `at`, then only
+// spaces; true when the text does not end so.
+parse_timezone: fn(z: [U8], start: Int, p: ^DateTime) -> Bool {
+    ^at: start
+    loop util.is_space(util.sql_byte(z, at)) { at += 1 }
+    p.tz = 0
+    c: util.sql_byte(z, at)
+    ^sgn: 0
+    if c == 45 { sgn = -1 } else if c == 43 { sgn = 1 } else if c == 90 || c == 122 {
+        at += 1
+    } else {
+        return c != 0
+    }
+    if sgn != 0 {
+        at += 1
+        hm: get_digits(z, at, "20b:20e")
+        if hm.len() != 2 { return true }
+        at += 5
+        p.tz = sgn * (hm[1] + hm[0] * 60)
+    }
+    loop util.is_space(util.sql_byte(z, at)) { at += 1 }
+    p.tz_set = true
+    util.sql_byte(z, at) != 0
+}
+
+// parseHhMmSs: "HH:MM[:SS[.FFF]]" and a zone from `at`; true on failure.
+parse_hh_mm_ss: fn(z: [U8], start: Int, p: ^DateTime) -> Bool {
+    hm: get_digits(z, start, "20c:20e")
+    if hm.len() != 2 { return true }
+    ^at: start + 5
+    ^s: 0
+    ^ms: 0.0
+    if util.sql_byte(z, at) == 58 {
+        at += 1
+        sec: get_digits(z, at, "20e")
+        if sec.len() != 1 { return true }
+        s = sec[0]
+        at += 2
+        if util.sql_byte(z, at) == 46 && util.is_digit(util.sql_byte(z, at + 1)) {
+            ^scale: 1.0
+            at += 1
+            loop util.is_digit(util.sql_byte(z, at)) {
+                ms = ms * 10.0 + util.int_to_double(util.sql_byte(z, at) - 48)
+                scale = scale * 10.0
+                at += 1
+            }
+            ms = ms / scale
+        }
+    }
+    p.valid_jd = false
+    p.raw_s = false
+    p.valid_hms = true
+    p.h = hm[0]
+    p.mi = hm[1]
+    p.s = util.int_to_double(s) + ms
+    if parse_timezone(z, at, ^p) { return true }
+    p.valid_tz = p.tz != 0
+    false
+}
+
+// computeJD: i_jd from the civil fields, 2000-01-01 when there is no date.
+compute_jd: fn(p: ^DateTime) {
+    if p.valid_jd { return }
+    ^y: 2000
+    ^m: 1
+    ^d: 1
+    if p.valid_ymd {
+        y = p.y
+        m = p.mo
+        d = p.d
+    }
+    if y < -4713 || y > 9999 || p.raw_s {
+        date_error(^p)
+        return
+    }
+    if m <= 2 {
+        y -= 1
+        m += 12
+    }
+    a: y /% 100
+    b: 2 - a + a /% 4
+    x1: 36525 * (y + 4716) /% 100
+    x2: 306001 * (m + 1) /% 10000
+    p.i_jd = mem.real_to_i64((util.int_to_double(x1 + x2 + d + b) - 1524.5) * 86400000.0)
+    p.valid_jd = true
+    if p.valid_hms {
+        p.i_jd += p.h * 3600000 + p.mi * 60000 + mem.real_to_i64(p.s * 1000.0 + 0.5)
+        if p.valid_tz {
+            p.i_jd -= p.tz * 60000
+            p.valid_ymd = false
+            p.valid_hms = false
+            p.valid_tz = false
+        }
+    }
+}
+
+// parseYyyyMmDd: "[-]YYYY-MM-DD", then spaces or a "T" and an optional
+// time; true on failure.
+parse_yyyy_mm_dd: fn(z: [U8], p: ^DateTime) -> Bool {
+    neg: util.sql_byte(z, 0) == 45
+    ^at: if neg { 1 } else { 0 }
+    ymd: get_digits(z, at, "40f-21a-21d")
+    if ymd.len() != 3 { return true }
+    at += 10
+    loop util.is_space(util.sql_byte(z, at)) || util.sql_byte(z, at) == 84 { at += 1 }
+    if parse_hh_mm_ss(z, at, ^p) {
+        if util.sql_byte(z, at) != 0 { return true }
+        p.valid_hms = false
+    }
+    p.valid_jd = false
+    p.valid_ymd = true
+    p.y = if neg { -ymd[0] } else { ymd[0] }
+    p.mo = ymd[1]
+    p.d = ymd[2]
+    if p.valid_tz { compute_jd(^p) }
+    false
+}
+
+// clearYMD_HMS_TZ.
+clear_ymd_hms_tz: fn(p: ^DateTime) {
+    p.valid_ymd = false
+    p.valid_hms = false
+    p.valid_tz = false
+}
+
+// setDateTimeToCurrent: the statement's time; true when it has none.
+set_date_time_to_current: fn(v: ^conn.Vdbe, p: ^DateTime) -[DB]> Bool {
+    p.i_jd = api.stmt_current_time(^v)
+    if p.i_jd <= 0 { return true }
+    p.valid_jd = true
+    clear_ymd_hms_tz(^p)
+    false
+}
+
+// setRawDateNumber: a number argument, a Julian day number when it is one.
+set_raw_date_number: fn(p: ^DateTime, r: Float) {
+    p.s = r
+    p.raw_s = true
+    if r >= 0.0 && r < 5373484.5 {
+        p.i_jd = mem.real_to_i64(r * 86400000.0 + 0.5)
+        p.valid_jd = true
+    }
+}
+
+// sqlite3NotPureFunc: true unless the call runs as OP_PureFunc (in a CHECK
+// constraint, a generated column or an index), where it fails instead with
+// "non-deterministic use of <name>() in <context>".
+not_pure_func: fn(db: conn.Conn, v: ^conn.Vdbe) -> Bool {
+    if v.ops[v.fctx.i_op].opcode != opc.OP_PURE_FUNC { return true }
+    p5: v.ops[v.fctx.i_op].p5
+    context: if p5 & ast.NC_IS_CHECK != 0 { "a CHECK constraint" } else if p5 & ast.NC_GEN_COL != 0 { "a generated column" } else { "an index" }
+    def: vs.p4_func(v, v.fctx.i_op)
+    name: if def == .Val(f) { f.name } else { [U8]{} }
+    ^msg: "non-deterministic use of ".bytes()
+    loop b in name { msg.push(b) }
+    loop b in "() in {context}".bytes() { msg.push(b) }
+    api.result_error(db, ^v, msg, -1)
+    false
+}
+
+// parseDateOrTime: a text time value: a date, a time, 'now', a number or
+// 'subsec'; true on failure.
+parse_date_or_time: fn(db: conn.Conn, v: ^conn.Vdbe, z: [U8], p: ^DateTime) -[DB]> Bool {
+    if !parse_yyyy_mm_dd(z, ^p) { return false }
+    if !parse_hh_mm_ss(z, 0, ^p) { return false }
+    if util.str_icmp(z, "now".bytes()) == 0 && not_pure_func(db, ^v) { return set_date_time_to_current(^v, ^p) }
+    r: util.atof(z, base.UTF8)
+    if r.kind > 0 {
+        set_raw_date_number(^p, r.value)
+        return false
+    }
+    if (util.str_icmp(z, "subsec".bytes()) == 0 || util.str_icmp(z, "subsecond".bytes()) == 0) && not_pure_func(db, ^v) {
+        p.use_subsec = true
+        return set_date_time_to_current(^v, ^p)
+    }
+    true
+}
+
+// validJulianDay: i_jd within 0000-01-01 .. 9999-12-31 23:59:59.999.
+valid_julian_day: fn(i_jd: Int) -> Bool { i_jd >= 0 && i_jd <= 464269060799999 }
+
+// computeYMD: the date of i_jd.
+compute_ymd: fn(p: ^DateTime) {
+    if p.valid_ymd { return }
+    if !p.valid_jd {
+        p.y = 2000
+        p.mo = 1
+        p.d = 1
+    } else if !valid_julian_day(p.i_jd) {
+        date_error(^p)
+        return
+    } else {
+        z: (p.i_jd + 43200000) /% 86400000
+        a0: mem.real_to_i64((util.int_to_double(z) - 1867216.25) / 36524.25)
+        a: z + 1 + a0 - util.c_div(a0, 4)
+        b: a + 1524
+        c: mem.real_to_i64((util.int_to_double(b) - 122.1) / 365.25)
+        d: 36525 * (c & 32767) /% 100
+        e: mem.real_to_i64(util.int_to_double(b - d) / 30.6001)
+        x1: mem.real_to_i64(30.6001 * util.int_to_double(e))
+        p.d = b - d - x1
+        p.mo = if e < 14 { e - 1 } else { e - 13 }
+        p.y = if p.mo > 2 { c - 4716 } else { c - 4715 }
+    }
+    p.valid_ymd = true
+}
+
+// computeHMS: the time of day of i_jd.
+compute_hms: fn(p: ^DateTime) {
+    if p.valid_hms { return }
+    compute_jd(^p)
+    day_ms: util.c_rem(p.i_jd + 43200000, 86400000)
+    p.s = util.int_to_double(util.c_rem(day_ms, 60000)) / 1000.0
+    day_min: util.c_div(day_ms, 60000)
+    p.mi = util.c_rem(day_min, 60)
+    p.h = util.c_div(day_min, 60)
+    p.raw_s = false
+    p.valid_hms = true
+}
+
+// computeYMD_HMS.
+compute_ymd_hms: fn(p: ^DateTime) {
+    compute_ymd(^p)
+    compute_hms(^p)
+}
+
+// The month carried into the year, so that mo is 1..12.
+date_normalize_month: fn(p: ^DateTime) {
+    x: if p.mo > 0 { util.c_div(p.mo - 1, 12) } else { util.c_div(p.mo - 12, 12) }
+    p.y += x
+    p.mo -= x * 12
+}
+
+// parseModifier: modifier z, the idx-th argument, applied to p; true when
+// it is not a modifier or does not apply.
+parse_modifier: fn(db: conn.Conn, v: ^conn.Vdbe, z: [U8], idx: Int, p: ^DateTime) -> Bool {
+    c0: util.lower_byte(util.sql_byte(z, 0))
+    if c0 == 97 {
+        // auto
+        if util.str_icmp(z, "auto".bytes()) != 0 || idx > 1 { return true }
+        if !p.raw_s || p.valid_jd {
+            p.raw_s = false
+            return false
+        }
+        if p.s < -210866760000.0 || p.s > 253402300799.0 { return true }
+        r: p.s * 1000.0 + 210866760000000.0
+        clear_ymd_hms_tz(^p)
+        p.i_jd = mem.real_to_i64(r + 0.5)
+        p.valid_jd = true
+        p.raw_s = false
+        return false
+    }
+    if c0 == 106 {
+        // julianday
+        if util.str_icmp(z, "julianday".bytes()) != 0 || idx > 1 || !p.valid_jd || !p.raw_s { return true }
+        p.raw_s = false
+        return false
+    }
+    if c0 == 117 {
+        // unixepoch
+        if util.str_icmp(z, "unixepoch".bytes()) != 0 || !p.raw_s || idx > 1 { return true }
+        r: p.s * 1000.0 + 210866760000000.0
+        if r < 0.0 || r >= 464269060800000.0 { return true }
+        clear_ymd_hms_tz(^p)
+        p.i_jd = mem.real_to_i64(r + 0.5)
+        p.valid_jd = true
+        p.raw_s = false
+        return false
+    }
+    if c0 == 119 {
+        // weekday N
+        if util.str_nicmp(z, "weekday ".bytes(), 8) != 0 { return true }
+        a: util.atof(z[8..<z.len()].copy(), base.UTF8)
+        r: a.value
+        if a.kind <= 0 || r < 0.0 || r >= 7.0 || util.int_to_double(mem.real_to_i64(r)) != r { return true }
+        n: mem.real_to_i64(r)
+        compute_ymd_hms(^p)
+        p.valid_tz = false
+        p.valid_jd = false
+        compute_jd(^p)
+        ^wd: (p.i_jd + 129600000) /% 86400000 % 7
+        if wd > n { wd -= 7 }
+        p.i_jd += (n - wd) * 86400000
+        clear_ymd_hms_tz(^p)
+        return false
+    }
+    if c0 == 115 {
+        // start of month, year or day; subsec and subsecond
+        if util.str_nicmp(z, "start of ".bytes(), 9) != 0 {
+            if util.str_icmp(z, "subsec".bytes()) != 0 && util.str_icmp(z, "subsecond".bytes()) != 0 { return true }
+            p.use_subsec = true
+            return false
+        }
+        if !p.valid_jd && !p.valid_ymd && !p.valid_hms { return true }
+        unit: z[9..<z.len()].copy()
+        compute_ymd(^p)
+        p.valid_hms = true
+        p.h = 0
+        p.mi = 0
+        p.s = 0.0
+        p.raw_s = false
+        p.valid_tz = false
+        p.valid_jd = false
+        if util.str_icmp(unit, "month".bytes()) == 0 {
+            p.d = 1
+            return false
+        }
+        if util.str_icmp(unit, "year".bytes()) == 0 {
+            p.mo = 1
+            p.d = 1
+            return false
+        }
+        return util.str_icmp(unit, "day".bytes()) != 0
+    }
+    if c0 == 43 || c0 == 45 || util.is_digit(c0) { return parse_modifier_amount(z, ^p) }
+    true
+}
+
+// The numeric modifiers of parseModifier: "±YYYY-MM-DD[ HH:MM[:SS.FFF]]",
+// "±HH:MM[:SS.FFF]" and "±NNN <unit>[s]" for second, minute, hour, day,
+// month and year, each unit within its aXformType limit.
+parse_modifier_amount: fn(z: [U8], p: ^DateTime) -> Bool {
+    z0: util.sql_byte(z, 0)
+    ^n: 1
+    loop util.sql_byte(z, n) != 0 {
+        c: util.sql_byte(z, n)
+        if c == 58 || util.is_space(c) { break }
+        if c == 45 {
+            if n == 5 && get_digits(z, 1, "40f").len() == 1 { break }
+            if n == 6 && get_digits(z, 1, "50f").len() == 1 { break }
+        }
+        n += 1
+    }
+    amount: util.atof(z[0..<n].copy(), base.UTF8)
+    if amount.kind <= 0 { return true }
+    ^r: amount.value
+    ^z2: 0
+    if util.sql_byte(z, n) == 45 {
+        // ±YYYY-MM-DD adds or subtracts years, months (0..11) and days (0..30).
+        if z0 != 43 && z0 != 45 { return true }
+        at: if n == 5 { 0 } else { 1 }
+        ymd: get_digits(z, 1, if n == 5 { "40f-20a-20d" } else { "50f-20a-20d" })
+        if ymd.len() != 3 || ymd[1] >= 12 || ymd[2] >= 31 { return true }
+        compute_ymd_hms(^p)
+        p.valid_jd = false
+        ^days: ymd[2]
+        if z0 == 45 {
+            p.y -= ymd[0]
+            p.mo -= ymd[1]
+            days = -days
+        } else {
+            p.y += ymd[0]
+            p.mo += ymd[1]
+        }
+        date_normalize_month(^p)
+        compute_jd(^p)
+        p.valid_hms = false
+        p.valid_ymd = false
+        p.i_jd += days * 86400000
+        if util.sql_byte(z, at + 11) == 0 { return false }
+        if !util.is_space(util.sql_byte(z, at + 11)) || get_digits(z, at + 12, "20c:20e").len() != 2 { return true }
+        z2 = at + 12
+        n = 2
+    }
+    if util.sql_byte(z, z2 + n) == 58 {
+        // ±HH:MM[:SS.FFF] adds or subtracts a time of day.
+        ^at: z2
+        if !util.is_digit(util.sql_byte(z, at)) { at += 1 }
+        ^tx: date_time_zero()
+        if parse_hh_mm_ss(z, at, ^tx) { return true }
+        compute_jd(^tx)
+        tx.i_jd -= 43200000
+        day: util.c_div(tx.i_jd, 86400000)
+        tx.i_jd -= day * 86400000
+        if z0 == 45 { tx.i_jd = -tx.i_jd }
+        compute_jd(^p)
+        clear_ymd_hms_tz(^p)
+        p.i_jd += tx.i_jd
+        return false
+    }
+    ^at: n
+    loop util.is_space(util.sql_byte(z, at)) { at += 1 }
+    unit: z[at..<z.len()].copy()
+    ^un: unit.len()
+    if un > 10 || un < 3 { return true }
+    if util.lower_byte(Int{unit[un - 1]}) == 115 { un -= 1 }
+    compute_jd(^p)
+    rounder: if r < 0.0 { -0.5 } else { 0.5 }
+    // aXformType: each unit's name, its limit (a C float) and its seconds.
+    names: [String]{"second", "minute", "hour", "day", "month", "year"}
+    limits: [Float]{464269992787968.0, 7737900007424.0, 128969998336.0, 5373485.0, 176546.0, 14713.0}
+    xforms: [Float]{1.0, 60.0, 3600.0, 86400.0, 2592000.0, 31536000.0}
+    ^rc: true
+    loop i in 0..<6 {
+        name: names[i].bytes()
+        if name.len() == un && util.str_nicmp(name, unit, un) == 0 && r > -limits[i] && r < limits[i] {
+            whole: mem.real_to_i64(r)
+            if i == 4 {
+                compute_ymd_hms(^p)
+                p.mo += whole
+                date_normalize_month(^p)
+                p.valid_jd = false
+                r -= util.int_to_double(whole)
+            } else if i == 5 {
+                compute_ymd_hms(^p)
+                p.y += whole
+                p.valid_jd = false
+                r -= util.int_to_double(whole)
+            }
+            compute_jd(^p)
+            p.i_jd += mem.real_to_i64(r * 1000.0 * xforms[i] + rounder)
+            rc = false
+            break
+        }
+    }
+    clear_ymd_hms_tz(^p)
+    rc
+}
+
+// isDate: the instant of the argc arguments from `first`: a time value and
+// its modifiers, or the statement's time for none; None when they do not
+// name one.
+is_date: fn(db: conn.Conn, v: ^conn.Vdbe, first: Int, argc: Int) -[DB]> DateTime? {
+    ^p: date_time_zero()
+    if argc == 0 {
+        if !not_pure_func(db, ^v) || set_date_time_to_current(^v, ^p) { return None }
+        return Val(p)
+    }
+    kind: arg_type(v, first)
+    if kind == base.SQL_FLOAT || kind == base.SQL_INTEGER { set_raw_date_number(^p, arg_double(v, first)) } else {
+        z: arg_text(^v, first) ?? return None
+        if parse_date_or_time(db, ^v, z, ^p) { return None }
+    }
+    loop i in 1..<argc {
+        z: arg_text(^v, first + i) ?? return None
+        if parse_modifier(db, ^v, z, i, ^p) { return None }
+    }
+    compute_jd(^p)
+    if p.is_error || !valid_julian_day(p.i_jd) { return None }
+    // A lone YYYY-MM-DD is normalized: 2023-02-31 is 2023-03-03.
+    if argc == 1 && p.valid_ymd && p.d > 28 { p.valid_ymd = false }
+    Val(p)
+}
+
+// The low n decimal digits of value, zero-padded, onto out.
+push_digits: fn(out: ^[U8], value: Int, n: Int) {
+    ^d: 1
+    loop _ in 1..<n { d *= 10 }
+    loop d > 0 {
+        out.push(U8{48 + value /% d % 10})
+        d = d /% 10
+    }
+}
+
+// sqlite3_str_appendf of fmt over args onto out.
+date_appendf: fn(out: ^[U8], fmt: String, args: [Mem]) {
+    loop b in printf.snprintf(100, fmt.bytes(), args) { out.push(b) }
+}
+
+// The text of dateFunc, timeFunc or datetimeFunc: "[-]YYYY-MM-DD" and
+// "HH:MM:SS[.SSS]".
+date_time_text: fn(x: ^DateTime, date: Bool, time: Bool) -> [U8] {
+    ^out: [U8]{}
+    if date {
+        compute_ymd(^x)
+        if x.y < 0 { out.push(U8{45}) }
+        push_digits(^out, x.y.abs(), 4)
+        out.push(U8{45})
+        push_digits(^out, x.mo, 2)
+        out.push(U8{45})
+        push_digits(^out, x.d, 2)
+        if time { out.push(U8{32}) }
+    }
+    if time {
+        compute_hms(^x)
+        push_digits(^out, x.h, 2)
+        out.push(U8{58})
+        push_digits(^out, x.mi, 2)
+        out.push(U8{58})
+        if x.use_subsec {
+            s: mem.real_to_i64(1000.0 * x.s + 0.5)
+            push_digits(^out, s /% 1000, 2)
+            out.push(U8{46})
+            push_digits(^out, s, 3)
+        } else {
+            push_digits(^out, mem.real_to_i64(x.s), 2)
+        }
+    }
+    out
+}
+
+// The Unix time of i_jd in seconds (unixepoch, strftime('%s')).
+unix_seconds: fn(i_jd: Int) -> Int { i_jd /% 1000 - 210866760000 }
+
+// The same with milliseconds, for the 'subsec' modifier.
+unix_seconds_subsec: fn(i_jd: Int) -> Float { util.int_to_double(i_jd - 210866760000000) / 1000.0 }
+
+// strftimeFunc: the format argument with each %-specifier replaced; NULL
+// for a specifier date.c does not know.
+strftime_func: fn(db: conn.Conn, v: ^conn.Vdbe) -[DB]> {
+    argc: v.fctx.argc
+    if argc == 0 { return }
+    fmt: arg_text(^v, 0) ?? return
+    ^x: is_date(db, ^v, 1, argc - 1) ?? return
+    compute_jd(^x)
+    compute_ymd_hms(^x)
+    ^out: [U8]{}
+    ^i: 0
+    ^j: 0
+    loop i < fmt.len() {
+        if fmt[i] == (U8{37}) {
+            loop b in fmt[j..<i] { out.push(b) }
+            i += 1
+            j = i + 1
+            cf: util.sql_byte(fmt, i)
+            if cf == 100 || cf == 101 {
+                // %d %e
+                date_appendf(^out, if cf == 100 { "%02d" } else { "%2d" }, [Mem]{base.mem_int(x.d)})
+            } else if cf == 102 {
+                // %f
+                s: if x.s > 59.999 { 59.999 } else { x.s }
+                date_appendf(^out, "%06.3f", [Mem]{base.mem_real(s)})
+            } else if cf == 70 {
+                // %F
+                date_appendf(^out, "%04d-%02d-%02d", [Mem]{base.mem_int(x.y), base.mem_int(x.mo), base.mem_int(x.d)})
+            } else if cf == 72 || cf == 107 {
+                // %H %k
+                date_appendf(^out, if cf == 72 { "%02d" } else { "%2d" }, [Mem]{base.mem_int(x.h)})
+            } else if cf == 73 || cf == 108 {
+                // %I %l
+                ^h: x.h
+                if h > 12 { h -= 12 }
+                if h == 0 { h = 12 }
+                date_appendf(^out, if cf == 73 { "%02d" } else { "%2d" }, [Mem]{base.mem_int(h)})
+            } else if cf == 87 || cf == 106 {
+                // %W %j: the days since the first of the year.
+                ^y: x
+                y.valid_jd = false
+                y.mo = 1
+                y.d = 1
+                compute_jd(^y)
+                n_day: (x.i_jd - y.i_jd + 43200000) /% 86400000
+                if cf == 87 {
+                    // 0 is Monday.
+                    wd: (x.i_jd + 43200000) /% 86400000 % 7
+                    date_appendf(^out, "%02d", [Mem]{base.mem_int((n_day + 7 - wd) /% 7)})
+                } else {
+                    date_appendf(^out, "%03d", [Mem]{base.mem_int(n_day + 1)})
+                }
+            } else if cf == 74 {
+                // %J
+                date_appendf(^out, "%.16g", [Mem]{base.mem_real(util.int_to_double(x.i_jd) / 86400000.0)})
+            } else if cf == 109 {
+                // %m
+                date_appendf(^out, "%02d", [Mem]{base.mem_int(x.mo)})
+            } else if cf == 77 {
+                // %M
+                date_appendf(^out, "%02d", [Mem]{base.mem_int(x.mi)})
+            } else if cf == 112 || cf == 80 {
+                // %p %P
+                pm: if cf == 112 { "PM" } else { "pm" }
+                am: if cf == 112 { "AM" } else { "am" }
+                loop b in (if x.h >= 12 { pm } else { am }).bytes() { out.push(b) }
+            } else if cf == 82 {
+                // %R
+                date_appendf(^out, "%02d:%02d", [Mem]{base.mem_int(x.h), base.mem_int(x.mi)})
+            } else if cf == 115 {
+                // %s
+                if x.use_subsec {
+                    date_appendf(^out, "%.3f", [Mem]{base.mem_real(unix_seconds_subsec(x.i_jd))})
+                } else {
+                    loop b in "{unix_seconds(x.i_jd)}".bytes() { out.push(b) }
+                }
+            } else if cf == 83 {
+                // %S
+                date_appendf(^out, "%02d", [Mem]{base.mem_int(mem.real_to_i64(x.s))})
+            } else if cf == 84 {
+                // %T
+                date_appendf(^out, "%02d:%02d:%02d", [Mem]{base.mem_int(x.h), base.mem_int(x.mi), base.mem_int(mem.real_to_i64(x.s))})
+            } else if cf == 117 || cf == 119 {
+                // %u %w: 0 (%w) or 7 (%u) is Sunday.
+                ^wd: (x.i_jd + 129600000) /% 86400000 % 7
+                if wd == 0 && cf == 117 { wd = 7 }
+                out.push(U8{48 + wd})
+            } else if cf == 89 {
+                // %Y
+                date_appendf(^out, "%04d", [Mem]{base.mem_int(x.y)})
+            } else if cf == 37 {
+                out.push(U8{37})
+            } else {
+                return
+            }
+        }
+        i += 1
+    }
+    if j < i { loop b in fmt[j..<i] { out.push(b) } }
+    api.result_text(db, ^v, out, out.len())
+}
+
+// timediffFunc: d1 - d2 as "±YYYY-MM-DD HH:MM:SS.SSS", the years and months
+// counted on the calendar.
+timediff_func: fn(db: conn.Conn, v: ^conn.Vdbe) -[DB]> {
+    ^d1: is_date(db, ^v, 0, 1) ?? return
+    ^d2: is_date(db, ^v, 1, 1) ?? return
+    compute_ymd_hms(^d1)
+    compute_ymd_hms(^d2)
+    ahead: d1.i_jd >= d2.i_jd
+    ^years: if ahead { d1.y - d2.y } else { d2.y - d1.y }
+    if years != 0 {
+        d2.y = d1.y
+        d2.valid_jd = false
+        compute_jd(^d2)
+    }
+    ^months: if ahead { d1.mo - d2.mo } else { d2.mo - d1.mo }
+    if months < 0 {
+        years -= 1
+        months += 12
+    }
+    if months != 0 {
+        d2.mo = d1.mo
+        d2.valid_jd = false
+        compute_jd(^d2)
+    }
+    loop d1.i_jd != d2.i_jd && ahead == (d1.i_jd < d2.i_jd) {
+        months -= 1
+        if months < 0 {
+            months = 11
+            years -= 1
+        }
+        if ahead {
+            d2.mo -= 1
+            if d2.mo < 1 {
+                d2.mo = 12
+                d2.y -= 1
+            }
+        } else {
+            d2.mo += 1
+            if d2.mo > 12 {
+                d2.mo = 1
+                d2.y += 1
+            }
+        }
+        d2.valid_jd = false
+        compute_jd(^d2)
+    }
+    // The difference as a time after 0000-01-01 00:00:00.
+    d1.i_jd = (if ahead { d1.i_jd - d2.i_jd } else { d2.i_jd - d1.i_jd }) + 148699540800000
+    d1.valid_ymd = false
+    d1.valid_hms = false
+    d1.valid_tz = false
+    compute_ymd_hms(^d1)
+    ^out: (if ahead { "+" } else { "-" }).bytes()
+    date_appendf(^out, "%04d-%02d-%02d %02d:%02d:%06.3f", [Mem]{base.mem_int(years), base.mem_int(months), base.mem_int(d1.d - 1), base.mem_int(d1.h), base.mem_int(d1.mi), base.mem_real(d1.s)})
+    api.result_text(db, ^v, out, out.len())
+}
+
+// juliandayFunc, unixepochFunc, dateFunc, timeFunc and datetimeFunc, and
+// ctimeFunc, cdateFunc and ctimestampFunc (the same with no argument), by
+// impl_id.
+date_func: fn(db: conn.Conn, v: ^conn.Vdbe, id: Int) -[DB]> {
+    argc: v.fctx.argc
+    ^x: is_date(db, ^v, 0, argc) ?? return
+    if id == cat.FI_JULIANDAY {
+        api.result_double(^v, util.int_to_double(x.i_jd) / 86400000.0)
+    } else if id == cat.FI_UNIXEPOCH {
+        if x.use_subsec { api.result_double(^v, unix_seconds_subsec(x.i_jd)) } else { api.result_int64(^v, unix_seconds(x.i_jd)) }
+    } else {
+        date: id == cat.FI_DATE || id == cat.FI_DATETIME || id == cat.FI_CURRENT_DATE || id == cat.FI_CURRENT_TIMESTAMP
+        time: id == cat.FI_TIME || id == cat.FI_DATETIME || id == cat.FI_CURRENT_TIME || id == cat.FI_CURRENT_TIMESTAMP
+        text: date_time_text(^x, date, time)
+        api.result_text(db, ^v, text, text.len())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2571,243 +3338,9 @@ builtin_call: fn(db: ^conn.Conn, v: ^conn.Vdbe, method: Int) -[DB]> {
         invalid_func(db, ^v)
     } else if id == cat.FI_JSON_REMOVE { json_remove_func(db, ^v) } else if id >= cat.FI_ROW_NUMBER && id <= cat.FI_LAG {
         win.window_func_call(db, ^v, method)
+    } else if id == cat.FI_STRFTIME { strftime_func(db, ^v) } else if id == cat.FI_TIMEDIFF { timediff_func(db, ^v) } else if id >= cat.FI_JULIANDAY && id <= cat.FI_CURRENT_DATE {
+        date_func(db, ^v, id)
     } else if id != cat.FI_NOOP { not_supported(db, ^v) }
-}
-
-// ---------------------------------------------------------------------------
-// PRAGMA (pragma.c).
-//
-// sqlite3Pragma for the pragmas the build runs: table_info, table_xinfo,
-// integrity_check, quick_check, journal_mode, and synchronous. Any other
-// name is one pragmaLocate does not find, which C ignores, with no error
-// and no result; the other pragmas of pragma.c are not ported.
-
-// pragCName[8 .. 14]: the result columns of table_info (the first six)
-// and table_xinfo (all seven).
-PRAGMA_TABLE_INFO_COLUMNS: [String]{"cid", "name", "type", "notnull", "dflt_value", "pk", "hidden"}
-
-// Parse a non-negative decimal integer from a PRAGMA argument token, or -1.
-pragma_parse_int: fn(raw: [U8]) -> Int {
-    if raw.len() == 0 { return -1 }
-    ^val: 0
-    loop b in raw {
-        d: Int{b}
-        if d < 48 || d > 57 { return -1 }
-        val = val * 10 + (d - 48)
-    }
-    val
-}
-
-// sqlite3Pragma: code PRAGMA [schema.]name, PRAGMA [schema.]name=value or
-// PRAGMA [schema.]name(value); minus is nonzero for a '-' before value.
-pragma: fn(p: ^cg.Parse, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok, value: ast.SQLTok, minus: Int) -[DB]> {
-    cg.get_vdbe(^p)
-    cg.v_run_only_once(^p)
-    p.f.n_mem = 2
-    r: bld.two_part_name(p, ^a, name1, name2)
-    i_db: r.i_db
-    if i_db < 0 {
-        return
-    }
-    // A temp database named explicitly must be open.
-    if i_db == 1 && cg.open_temp_database(^p, ^a) {
-        return
-    }
-    z_left: bld.name_from_token(a, r.name) ?? return
-    z_right: if minus != 0 { Val("-{ast.tok_text(a, value)}".bytes()) } else { bld.name_from_token(a, value) }
-    z_db: if name2.n > 0 { Val(p.db.dbs[i_db].name.copy()) } else { None }
-    if cg.auth_check(^p, ^a, conn.AUTH_PRAGMA, Val(z_left.copy()), z_right, z_db) != 0 {
-        return
-    }
-    // db->busyHandler.nBusy = 0. C then offers the pragma to the VFS as
-    // SQLITE_FCNTL_PRAGMA; the unix and memdb VFSes of the build answer
-    // SQLITE_NOTFOUND for every pragma, so that step is left out.
-    loop b in 0..<p.db.btrees.len() { p.db.btrees[b].pager.busy.n_busy = 0 }
-    // pragmaLocate.
-    if util.str_icmp(z_left, "integrity_check".bytes()) == 0 || util.str_icmp(z_left, "quick_check".bytes()) == 0 {
-        pragma_integrity_check(^p, ^a, i_db, z_left, z_right)
-        return
-    }
-    if util.str_icmp(z_left, "journal_mode".bytes()) == 0 {
-        pragma_journal_mode(^p, i_db, z_right)
-        return
-    }
-    if util.str_icmp(z_left, "synchronous".bytes()) == 0 {
-        pragma_synchronous(^p, i_db, z_right)
-        return
-    }
-    ^i_arg: 0
-    if util.str_icmp(z_left, "table_info".bytes()) == 0 { i_arg = 0 } else if util.str_icmp(z_left, "table_xinfo".bytes()) == 0 {
-        i_arg = 1
-    } else {
-        return
-    }
-    // PragFlg_NeedSchema.
-    g: p.up
-    if g.read_schema(^p, ^a) != base.OK {
-        return
-    }
-    // setPragmaResultColumnNames.
-    n_col: 6 + i_arg
-    cg.v_set_num_cols(^p, n_col)
-    loop i in 0..<n_col {
-        cg.v_set_col_name(^p, i, conn.COLNAME_NAME, PRAGMA_TABLE_INFO_COLUMNS[i].bytes())
-    }
-    table_name: z_right ?? return
-    pragma_table_info(^p, ^a, table_name, z_db, i_arg)
-}
-
-// PRAGMA integrity_check / PRAGMA quick_check: run OP_IntegrityCk across the
-// schema table, every table B-tree, every index B-tree, and the freelist of
-// database `i_db`, returning "ok" when zero errors are found or the engine's
-// error report otherwise.
-pragma_integrity_check: fn(p: ^cg.Parse, a: ^ast.AST, i_db: Int, z_left: [U8], z_right: [U8]?) -[DB]> {
-    g: p.up
-    if g.read_schema(^p, ^a) != base.OK {
-        return
-    }
-    col_name: if util.str_icmp(z_left, "quick_check".bytes()) == 0 { "quick_check".bytes() } else { "integrity_check".bytes() }
-    cg.v_set_num_cols(^p, 1)
-    cg.v_set_col_name(^p, 0, conn.COLNAME_NAME, col_name)
-    if p.db.dbs[i_db].bt < 0 {
-        p.f.n_mem = 2
-        _: cg.op4_text(^p, opc.OP_STRING8, 0, 1, 0, "ok".bytes())
-        _: cg.op2(^p, opc.OP_RESULT_ROW, 1, 1)
-        return
-    }
-    cg.code_verify_schema(^p, ^a, i_db)
-    cg.v_uses_btree(^p, i_db)
-    ^mx_err: 100
-    if z_right == .Val(arg) {
-        parsed: pragma_parse_int(arg)
-        if parsed > 0 { mx_err = parsed }
-    }
-    s: p.db.dbs[i_db].schema
-    ^roots: [Int]{1}
-    loop tab in conn.hash_values(p.db.schemas[s].tbl_hash) {
-        tnum: p.db.tables[tab].tnum
-        if tnum > 1 && !roots.contains(tnum) { roots.push(tnum) }
-    }
-    loop idx in conn.hash_values(p.db.schemas[s].idx_hash) {
-        tnum: p.db.indexes[idx].tnum
-        if tnum > 1 && !roots.contains(tnum) { roots.push(tnum) }
-    }
-    ^ai: [Int]{roots.len()}
-    loop root in roots { ai.push(root) }
-    p.f.n_mem = 3
-    _: cg.op2(^p, opc.OP_INTEGER, mx_err, 2)
-    _: cg.op4(^p, opc.OP_INTEGRITY_CK, 1, roots.len(), 2, .IntArray(ai))
-    cg.v_change_p5(^p, i_db)
-    addr_ok: cg.op2(^p, opc.OP_IS_NULL, 1, 0)
-    _: cg.op2(^p, opc.OP_RESULT_ROW, 1, 1)
-    addr_done: cg.goto(^p, 0)
-    cg.v_jump_here(^p, addr_ok)
-    _: cg.op4_text(^p, opc.OP_STRING8, 0, 1, 0, "ok".bytes())
-    _: cg.op2(^p, opc.OP_RESULT_ROW, 1, 1)
-    cg.v_jump_here(^p, addr_done)
-}
-
-// PRAGMA journal_mode [= delete|persist|off|truncate|memory|wal]: query or set
-// database `i_db`'s journal mode via OP_JournalMode.
-pragma_journal_mode: fn(p: ^cg.Parse, i_db: Int, z_right: [U8]?) {
-    cg.v_set_num_cols(^p, 1)
-    cg.v_set_col_name(^p, 0, conn.COLNAME_NAME, "journal_mode".bytes())
-    ^e_mode: pager.JOURNALMODE_QUERY
-    if z_right == .Val(val) {
-        if util.str_icmp(val, "delete".bytes()) == 0 { e_mode = pager.JOURNALMODE_DELETE } else if util.str_icmp(val, "persist".bytes()) == 0 {
-            e_mode = pager.JOURNALMODE_PERSIST
-        } else if util.str_icmp(val, "off".bytes()) == 0 { e_mode = pager.JOURNALMODE_OFF } else if util.str_icmp(val, "truncate".bytes()) == 0 {
-            e_mode = pager.JOURNALMODE_TRUNCATE
-        } else if util.str_icmp(val, "memory".bytes()) == 0 { e_mode = pager.JOURNALMODE_MEMORY } else if util.str_icmp(val, "wal".bytes()) == 0 {
-            e_mode = pager.JOURNALMODE_WAL
-        }
-    }
-    p.f.n_mem = 2
-    _: cg.op3(^p, opc.OP_JOURNAL_MODE, i_db, 1, e_mode)
-    cg.v_uses_btree(^p, i_db)
-    _: cg.op2(^p, opc.OP_RESULT_ROW, 1, 1)
-}
-
-// PRAGMA synchronous [= 0|1|2|3|off|normal|full|extra]: query or update
-// database `i_db`'s pager synchronous safety level.
-pragma_synchronous: fn(p: ^cg.Parse, i_db: Int, z_right: [U8]?) {
-    if z_right == .Val(val) {
-        ^level: -1
-        if util.str_icmp(val, "0".bytes()) == 0 || util.str_icmp(val, "off".bytes()) == 0 { level = pager.PAGER_SYNCHRONOUS_OFF } else if util.str_icmp(val, "1".bytes()) == 0 || util.str_icmp(val, "normal".bytes()) == 0 {
-            level = pager.PAGER_SYNCHRONOUS_NORMAL
-        } else if util.str_icmp(val, "2".bytes()) == 0 || util.str_icmp(val, "full".bytes()) == 0 {
-            level = pager.PAGER_SYNCHRONOUS_FULL
-        } else if util.str_icmp(val, "3".bytes()) == 0 || util.str_icmp(val, "extra".bytes()) == 0 {
-            level = pager.PAGER_SYNCHRONOUS_EXTRA
-        }
-        if level < 0 {
-            return
-        }
-        p.db.dbs[i_db].safety_level = level
-        p.db.dbs[i_db].b_sync_set = true
-        bt: p.db.dbs[i_db].bt
-        if bt >= 0 {
-            spill: if p.db.flags & conn.SQLITE_CACHE_SPILL != 0 { pager.PAGER_CACHESPILL } else { 0 }
-            pager.pager_set_flags(^p.db.btrees[bt].pager, level | spill)
-        }
-        return
-    }
-    cg.v_set_num_cols(^p, 1)
-    cg.v_set_col_name(^p, 0, conn.COLNAME_NAME, "synchronous".bytes())
-    p.f.n_mem = 2
-    cur: if p.db.dbs[i_db].safety_level > 0 { p.db.dbs[i_db].safety_level - 1 } else { 0 }
-    _: cg.op2(^p, opc.OP_INTEGER, cur, 1)
-    _: cg.op2(^p, opc.OP_RESULT_ROW, 1, 1)
-}
-
-// PRAGMA table_info(table) and table_xinfo(table) (i_arg 1): a row for
-// each column of the table: cid, name, type, notnull, dflt_value, pk and,
-// for table_xinfo, hidden.
-pragma_table_info: fn(p: ^cg.Parse, a: ^ast.AST, table_name: [U8], z_db: [U8]?, i_arg: Int) -[DB]> {
-    cg.code_verify_named_schema(^p, ^a, z_db)
-    table: cat.locate_table(^p, ^a, cat.LOCATE_NOERR, table_name, z_db)
-    if table < 0 {
-        return
-    }
-    pk: cat.primary_key_index(p.db, table)
-    p.f.n_mem = 7
-    g: p.up
-    _: g.view_get_column_names(^p, ^a, table)
-    ^n_hidden: 0
-    n_tab_col: p.db.tables[table].cols.len()
-    loop i in 0..<n_tab_col {
-        col: p.db.tables[table].cols[i]
-        ^is_hidden: 0
-        if col.col_flags & conn.COLFLAG_NOINSERT != 0 {
-            if i_arg == 0 {
-                n_hidden += 1
-                skip
-            }
-            if col.col_flags & conn.COLFLAG_VIRTUAL != 0 {
-                // GENERATED ALWAYS AS ... VIRTUAL.
-                is_hidden = 2
-            } else if col.col_flags & conn.COLFLAG_STORED != 0 {
-                // GENERATED ALWAYS AS ... STORED.
-                is_hidden = 3
-            } else { is_hidden = 1 }
-        }
-        ^k: 0
-        if col.col_flags & conn.COLFLAG_PRIMKEY != 0 {
-            k = 1
-            if pk >= 0 {
-                ai: p.db.indexes[pk].ai_column
-                loop k <= n_tab_col && k - 1 < ai.len() && ai[k - 1] != i { k += 1 }
-            }
-        }
-        ce: cat.column_expr(p.db, a, table, i)
-        ^dflt: base.mem_null()
-        if is_hidden < 2 && ce >= 0 {
-            if a.exprs[ce].token == .Val(z) { dflt = printf.txt(z) }
-        }
-        ^vals: [Mem]{base.mem_int(i - n_hidden), printf.txt(col.name), printf.txt(cat.column_decl_type(col, [U8]{})), base.mem_int(if col.not_null != 0 { 1 } else { 0 }), dflt, base.mem_int(k)}
-        if i_arg != 0 { vals.push(base.mem_int(is_hidden)) }
-        cg.v_multi_load(^p, 1, vals, true)
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3069,6 +3602,26 @@ json_test_text: fn(s: String) -[DB]> String {
     assert_eq(func_test_text(cat.FI_JSON_REMOVE, 0, [Mem]{base.mem_null()}), "<null>")
 }
 
+// The hand reader's parse of all of s, as json_convert_text_to_blob's
+// fallback reads it.
+json_hand_parse: fn(s: String) -> JSONParse {
+    ^p: JSONParse{blob: [U8]{}, json: s.bytes(), i_err: 0, i_depth: 0, has_nonstd: false}
+    end: json_translate_text_to_blob(^p, 0)
+    if end != s.count_bytes() { panic("the hand reader stopped at {end} in {s}") }
+    p
+}
+
+#Test("the JSON5 grammar takes the spaces, comments and labels the hand reader takes") {
+    loop s in [String]{"[1,\u{3000}2]", "{{a\u{2000}:1}}", "{{\u{1680}b:\u{202f}2}}", "// c\u{2028}[1]", "/* a **/[1]", "/***/[1]", "{{ключ:1}}"} {
+        grammar: json5_syntax.translate_to_jsonb(s.bytes()) ?? panic("the grammar refused {s}")
+        hand: json_hand_parse(s)
+        assert_eq(grammar.blob, hand.blob)
+        assert_eq(grammar.has_nonstd, hand.has_nonstd)
+    }
+    // A space inside a label ends it, as it ends the hand reader's.
+    assert(json5_syntax.translate_to_jsonb("{{a\u{2000}b:1}}".bytes()) == None)
+}
+
 #Test("a built-in whose C code is not ported fails by name") {
     ^db: conn.conn_new()
     def: cat.find_function(db, "json_array".bytes(), 1, base.UTF8) ?? panic("json_array() is missing")
@@ -3079,71 +3632,71 @@ json_test_text: fn(s: String) -[DB]> String {
     assert_eq(String.from_bytes(v.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "The SQL function json_array() is not supported in this build")
 }
 
-#Test("PRAGMA table_info names its columns and other pragmas do nothing") {
-    ^g: cg.CodegenTestGen{calls: 0}
-    ^p: cg.parse_new(conn.conn_new(), g)
-    ^a: ast.stmt_ast("PRAGMA table_info")
-    none: ast.SQLTok{z: -1, n: 0}
-    pragma(p, a, ast.SQLTok{z: 7, n: 10}, ast.SQLTok{z: 0, n: 0}, none, 0)
-    assert_eq(p.f.v.n_res_column, 6)
-    assert_eq(String.from_bytes(p.f.v.col_names[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "cid")
-    assert_eq(String.from_bytes(p.f.v.col_names[5].z) !! panic("core.db.engine.func test: {err:Debug}"), "pk")
-    ^h: cg.CodegenTestGen{calls: 0}
-    ^q: cg.parse_new(conn.conn_new(), h)
-    ^b: ast.stmt_ast("PRAGMA foreign_keys")
-    pragma(q, b, ast.SQLTok{z: 7, n: 12}, ast.SQLTok{z: 0, n: 0}, none, 0)
-    assert_eq(q.f.v.n_res_column, 0)
-    assert(a.ctx.nerr == 0 && b.ctx.nerr == 0)
-}
-
-// A column of the table_info test's table.
-pragma_test_col: fn(name: String, typ: String, not_null: Int, flags: Int) -> conn.Column {
-    conn.Column{name: name.bytes(), typ: typ.bytes(), coll: [U8]{}, not_null: not_null, ctype: 0, affinity: base.AFF_BLOB, sz_est: 1, h_name: util.str_ihash(name.bytes()), i_dflt: 0, col_flags: flags}
-}
-
-// The rows a pragma's program loads, a line each: its integer and text
-// cells, NULL as nothing, with '|' between them.
-pragma_test_rows: fn(v: conn.Vdbe) -> String {
-    ^out: [U8]{}
-    ^cells: 0
-    loop op in v.ops {
-        if op.opcode == opc.OP_RESULT_ROW {
-            out.push(U8{10})
-            cells = 0
-            skip
-        }
-        if op.opcode != opc.OP_INTEGER && op.opcode != opc.OP_STRING8 && op.opcode != opc.OP_NULL {
-            skip
-        }
-        if cells > 0 { out.push(U8{124}) }
-        cells += 1
-        if op.opcode == opc.OP_INTEGER {
-            loop b in "{op.p1}".bytes() { out.push(b) }
-        } else if op.p4 == .Text(z) {
-            loop b in z { out.push(b) }
-        }
-    }
-    String.from_bytes(out) !! panic("core.db.engine.func.pragma_test_rows: Core-built text is not UTF-8: {err:Debug}")
-}
-
-#Test("PRAGMA table_info lists a table's columns as SQLite does") {
+// The Vdbe after built-in `name` runs on args as OP_FUNCTION, or as
+// OP_PURE_FUNC in the calling context `ctx_flags` (ast.NC_*) when that is
+// not 0.
+date_test_vdbe: fn(name: String, args: [Mem], ctx_flags: Int) -[DB]> conn.Vdbe {
     ^db: conn.conn_new()
-    main: conn.schema_alloc(db)
-    db.dbs.push(conn.DBSlot{name: "main".bytes(), bt: -1, safety_level: 0, b_sync_set: false, schema: main})
-    db.dbs.push(conn.DBSlot{name: "temp".bytes(), bt: -1, safety_level: 0, b_sync_set: false, schema: conn.schema_alloc(db)})
-    ^t: conn.table_new()
-    t.name = "t".bytes()
-    t.schema = main
-    t.ipkey = 0
-    t.cols.push(pragma_test_col("id", "INTEGER", 0, conn.COLFLAG_PRIMKEY | conn.COLFLAG_HASTYPE))
-    t.cols.push(pragma_test_col("name", "TEXT", 1, conn.COLFLAG_HASTYPE))
-    t.cols.push(pragma_test_col("v", "", 0, 0))
-    db.tables.push(t)
-    _: conn.hash_insert(db.schemas[main].tbl_hash, "t".bytes(), 0)
-    ^g: cg.CodegenTestGen{calls: 0}
-    ^p: cg.parse_new(db, g)
-    ^a: ast.stmt_ast("PRAGMA table_info(t)")
-    pragma(p, a, ast.SQLTok{z: 7, n: 10}, ast.SQLTok{z: 0, n: 0}, ast.SQLTok{z: 18, n: 1}, 0)
-    assert(a.ctx.nerr == 0)
-    assert_eq(pragma_test_rows(p.f.v), "0|id|INTEGER|0||1\n1|name|TEXT|1||0\n2|v||0||0\n")
+    def: cat.find_function(db, name.bytes(), args.len(), base.UTF8) ?? panic("{name}() is missing")
+    ^v: func_test_vdbe(def.impl_id, def.user_data, args)
+    op: if ctx_flags != 0 { opc.OP_PURE_FUNC } else { opc.OP_FUNCTION }
+    v.fctx.i_op = aux.add_op4(^db, ^v, op, 0, 0, 0, conn.P4.FuncDef(def))
+    v.ops[v.fctx.i_op].p5 = ctx_flags
+    builtin_call(^db, ^v, aux.FN_SFUNC)
+    v
+}
+
+// The text result of built-in `name` on args, "<null>" for NULL.
+date_test: fn(name: String, args: [Mem]) -[DB]> String {
+    ^v: date_test_vdbe(name, args, 0)
+    if base.value_type(v.mem[0]) == base.SQL_NULL { return "<null>" }
+    _: mem.value_text(^v.mem[0], base.UTF8)
+    String.from_bytes(v.mem[0].z) !! panic("core.db.engine.func.date_test: Core-built text is not UTF-8: {err:Debug}")
+}
+
+#Test("date, time and datetime parse and apply modifiers as SQLite does") {
+    assert_eq(date_test("date", [Mem]{t("2024-02-29"), t("+1 year")}), "2025-03-01")
+    assert_eq(date_test("datetime", [Mem]{t("2024-01-31"), t("+1 month")}), "2024-03-02 00:00:00")
+    assert_eq(date_test("date", [Mem]{t("2023-02-31")}), "2023-03-03")
+    assert_eq(date_test("time", [Mem]{t("13:45:30.1234"), t("subsec")}), "13:45:30.123")
+    assert_eq(date_test("datetime", [Mem]{base.mem_int(1700000000), t("unixepoch")}), "2023-11-14 22:13:20")
+    assert_eq(date_test("datetime", [Mem]{base.mem_real(1700000000.5), t("unixepoch"), t("subsec")}), "2023-11-14 22:13:20.500")
+    assert_eq(date_test("datetime", [Mem]{t("2024-06-01 10:00+05:30")}), "2024-06-01 04:30:00")
+    assert_eq(date_test("date", [Mem]{t("2024-03-15"), t("start of month"), t("+1 month"), t("-1 day")}), "2024-03-31")
+    assert_eq(date_test("date", [Mem]{t("2024-03-15"), t("weekday 0")}), "2024-03-17")
+    assert_eq(date_test("datetime", [Mem]{t("2024-03-15 10:00"), t("+0001-02-03 04:05")}), "2025-05-18 14:05:00")
+    assert_eq(date_test("datetime", [Mem]{t("2024-03-15 10:00"), t("-01:30")}), "2024-03-15 08:30:00")
+    assert_eq(date_test("datetime", [Mem]{t("2024-03-15 10:00:00"), t("+1.5 days"), t("start of day"), t("+90 minutes")}), "2024-03-16 01:30:00")
+    assert_eq(date_test("date", [Mem]{t("-0044-03-15"), t("+10 days")}), "-0044-03-25")
+    assert_eq(date_test("date", [Mem]{base.mem_real(2460370.5)}), "2024-03-01")
+    assert_eq(date_test("date", [Mem]{t("bogus")}), "<null>")
+    assert_eq(date_test("date", [Mem]{t("2024-03-15"), t("+1 fortnight")}), "<null>")
+    assert_eq(date_test("datetime", [Mem]{t("9999-12-31"), t("+1 day")}), "<null>")
+    assert_eq(date_test("date", [Mem]{base.mem_null()}), "<null>")
+}
+
+#Test("julianday, unixepoch, strftime and timediff answer as SQLite does") {
+    assert_eq(date_test("julianday", [Mem]{t("2024-02-29 18:00")}), "2460370.25")
+    assert_eq(date_test("unixepoch", [Mem]{t("2024-02-29 18:00")}), "1709229600")
+    assert_eq(date_test("unixepoch", [Mem]{t("1970-01-01 00:00:01.25"), t("subsec")}), "1.25")
+    assert_eq(date_test("strftime", [Mem]{t("%Y-%m-%d %H:%M:%f %j %W %w %u %s %p %I %e %k %l %F %R %T %S %%"), t("2024-02-29 13:45:30.25")}), "2024-02-29 13:45:30.250 060 09 4 4 1709214330 PM 01 29 13  1 2024-02-29 13:45 13:45:30 30 %")
+    assert_eq(date_test("strftime", [Mem]{t("%J"), t("2024-02-29 18:00")}), "2460370.25")
+    assert_eq(date_test("strftime", [Mem]{t("%Q"), t("2024-02-29")}), "<null>")
+    assert_eq(date_test("timediff", [Mem]{t("2024-03-15 12:00"), t("2023-01-31 06:30:15.5")}), "+0001-01-13 05:29:44.500")
+    assert_eq(date_test("timediff", [Mem]{t("2023-01-31"), t("2024-03-15")}), "-0001-01-15 00:00:00.000")
+}
+
+#Test("'now' reads the statement's clock, and fails where a call must be deterministic") {
+    assert(date_test_vdbe("julianday", [Mem]{t("now")}, 0).mem[0].r > 2460000.0)
+    assert_eq(date_test("current_date", [Mem]{}).len(), 10)
+    assert_eq(date_test("current_timestamp", [Mem]{}).len(), 19)
+    check: date_test_vdbe("date", [Mem]{t("now")}, ast.NC_IS_CHECK)
+    assert_eq(check.fctx.is_error, base.ERROR)
+    assert_eq(String.from_bytes(check.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "non-deterministic use of date() in a CHECK constraint")
+    gen: date_test_vdbe("datetime", [Mem]{}, ast.NC_GEN_COL)
+    assert_eq(String.from_bytes(gen.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "non-deterministic use of datetime() in a generated column")
+    index: date_test_vdbe("julianday", [Mem]{t("now")}, ast.NC_IDX_EXPR)
+    assert_eq(String.from_bytes(index.mem[0].z) !! panic("core.db.engine.func test: {err:Debug}"), "non-deterministic use of julianday() in an index")
+    fixed: date_test_vdbe("date", [Mem]{t("2024-03-15")}, ast.NC_IS_CHECK)
+    assert_eq(fixed.fctx.is_error, 0)
 }

@@ -1,25 +1,36 @@
-// SPDX-License-Identifier: Apache-2.0
-// Translated from Mbed TLS 3.6.7 (library/pem.c, library/base64.c); Copyright The Mbed TLS Contributors; see LICENSE-mbedtls and NOTICE-mbedtls beside this file.
-// Private Core source part: PEM armor (RFC 7468, with the RFC 1421
-// encrypted-block headers OpenSSL writes) and its constant-time Base64.
+// Private Core source part: PEM armor and the Base64 under it.
 //
-// A port of mbedtls 3.6.7's pem.c and base64.c. Base64 digits map to and
-// from their values without table lookups or branches on the digit, since a
-// PEM body may hold a private key; the shape checks (line breaks, padding,
-// length) branch only on public layout. An encrypted block names its cipher
-// in a DEK-Info header: DES-CBC, DES-EDE3-CBC or AES-128/192/256-CBC, keyed by
-// OpenSSL's MD5 key derivation (PBKDF1-like, one pass per 16 key bytes) from
-// the password and the first eight IV bytes.
+// Written for Jet from the specifications:
+// - RFC 7468: the `-----BEGIN label-----` / `-----END label-----` textual
+//   encoding, with lines of 64 Base64 characters when writing.
+// - RFC 4648 section 4: the Base64 alphabet and its `=` padding.
+// - RFC 1421 section 4.6.1 and RFC 1423 section 1.1: the `Proc-Type:
+//   4,ENCRYPTED` and `DEK-Info: <cipher>,<hex IV>` headers of an encrypted
+//   block, whose body is CBC ciphertext padded with 1 to block-size bytes
+//   each holding the pad length.
+// - The key of an encrypted block is OpenSSL's EVP_BytesToKey derivation
+//   with MD5 and one round (OpenSSL's EVP_BytesToKey(3)): D_1 = MD5(P || S),
+//   D_i = MD5(D_(i-1) || P || S), the key the leading bytes of D_1 || D_2 ...,
+//   with the password P and the first eight IV bytes as the salt S.
+//
+// A body may hold a private key, so no digit's value decides a branch or an
+// address: digits map to and from their values with masks. The reader
+// branches only on a byte's layout class (layout_class: digit, space, CR,
+// LF, `=` or other), on the bytes of the header and footer lines it finds
+// with constant-time compares (byte_at), and on where the text ends
+// (nul_at), none of which carries a key bit.
 use {
     core
-    cipher: __core_crypto_cipher
     hashes: __core_crypto_md
     ctime: __core_crypto_ctime
     des: __core_crypto_des
+    layer: __core_crypto_cipher_layer
     pem_syntax: __core_crypto_syntax_pem
 }
 
-/// Why Base64 decoding failed (MBEDTLS_ERR_BASE64_*).
+/// Why Base64 text did not decode: a byte outside the alphabet, a space
+/// inside a line, a CR without its LF, a digit after the padding, or a
+/// digit count with no encoding.
 #Error
 Base64Error: enum {
     InvalidCharacter,
@@ -37,11 +48,19 @@ Base64Error: enum {
     }
 }
 
-/// A byte that is no Base64 digit, a space inside a line, misplaced or
-/// surplus `=` padding, or a digit count no encoding produces
-/// (INVALID_CHARACTER, -0x002C).
-
-/// Why reading a PEM block failed (MBEDTLS_ERR_PEM_*).
+/// Why reading a PEM block failed.
+/// - NoHeaderFooterPresent: no header line, no footer after it, or the
+///   header line does not end.
+/// - InvalidData: the encapsulated headers or the body are malformed, with
+///   the Base64 failure when the body is the cause.
+/// - InvalidEncIV: the DEK-Info IV is not hex of the cipher's block size.
+/// - UnknownEncAlg: the DEK-Info cipher is not one this reader decrypts.
+/// - PasswordRequired: the block is encrypted and no password was given.
+/// - PasswordMismatch: the decrypted padding is wrong, the mark of a wrong
+///   password.
+/// - BadInputData: the body is empty, or the cipher refused the key.
+/// - DES: a DES body that is not whole 8-byte blocks.
+/// - AESInvalidInputLength: an AES body that is not whole 16-byte blocks.
 #Error
 PEMError: enum {
     NoHeaderFooterPresent,
@@ -86,28 +105,8 @@ PEMError: enum {
     }
 }
 
-/// The header or the footer is missing, out of order, or the header
-/// line does not end (NO_HEADER_FOOTER_PRESENT, -0x1080).
-/// The encapsulation headers or the body are malformed
-/// (INVALID_DATA, -0x1100); with the Base64 error when the body is not
-/// Base64.
-/// The DEK-Info IV is not hex of the cipher's IV size
-/// (INVALID_ENC_IV, -0x1200).
-/// The DEK-Info cipher is not one PEM supports
-/// (UNKNOWN_ENC_ALG, -0x1280).
-/// The block is encrypted and no password was given
-/// (PASSWORD_REQUIRED, -0x1300).
-/// The decrypted block's PKCS#7 padding is wrong: most likely a wrong
-/// password (PASSWORD_MISMATCH, -0x1380).
-/// The body decodes to nothing (BAD_INPUT_DATA, -0x1480).
-/// DES-CBC or DES-EDE3-CBC rejected the body
-/// (MBEDTLS_ERR_DES_INVALID_INPUT_LENGTH when it is not whole blocks).
-/// AES-CBC rejected the body: it is not whole 16-byte blocks
-/// (MBEDTLS_ERR_AES_INVALID_INPUT_LENGTH, -0x0022).
-
-/// A decoded PEM block: its body and how many input bytes the block takes
-/// through the end of its footer line (mbedtls_pem_context and use_len).
-/// Closing wipes the body.
+/// A decoded PEM block: its DER body, and how many bytes of the input the
+/// block takes up to the end of its footer line. Closing wipes the body.
 PEMBlock: struct {
     der: [U8],
     used: Int,
@@ -120,7 +119,8 @@ PEMBlock: struct {
     }
 }
 
-// The DEK-Info ciphers (the MBEDTLS_CIPHER_* types PEM accepts).
+/// The DEK-Info ciphers this reader decrypts (RFC 1423 names DES-CBC;
+/// OpenSSL writes the others).
 PEMCipher: enum {
     DESEDE3CBC,
     DESCBC,
@@ -137,494 +137,477 @@ LF: U8{10}
 
 EQUALS: U8{61}
 
-/// The Base64 digit of a 6-bit value (0..63), without a branch or a table
-/// lookup on it (mbedtls_ct_base64_enc_char).
-base64_enc_char: fn(value: U8) -> U8 {
-    ^digit: ctime.uchar_in_range_if(U8{0}, U8{25}, value, wrapping(U8{65} + value))
-    digit |= ctime.uchar_in_range_if(U8{26}, U8{51}, value, wrapping(wrapping(U8{97} + value) - U8{26}))
-    digit |= ctime.uchar_in_range_if(U8{52}, U8{61}, value, wrapping(wrapping(U8{48} + value) - U8{52}))
-    digit |= ctime.uchar_in_range_if(U8{62}, U8{62}, value, U8{43})
-    digit | ctime.uchar_in_range_if(U8{63}, U8{63}, value, U8{47})
+// The layout classes of a Base64 text byte.
+CLASS_DIGIT: U8{0}
+
+CLASS_SPACE: U8{1}
+
+CLASS_CR: U8{2}
+
+CLASS_LF: U8{3}
+
+CLASS_PAD: U8{4}
+
+CLASS_OTHER: U8{5}
+
+// 0xFF when lo <= c <= hi, else 0, with no branch on c.
+in_range: fn(c: U8, lo: U8, hi: U8) -> U8 { ctime.uchar_in_range_if(lo, hi, c, U8{0xFF}) }
+
+// One more than the Base64 value of c, or 0 when c is not a digit:
+// 'A'..'Z' are 0..25, 'a'..'z' 26..51, '0'..'9' 52..61, '+' 62, '/' 63.
+digit_plus_one: fn(c: U8) -> U8 {
+    upper: in_range(c, U8{65}, U8{90}) & wrapping(c - U8{64})
+    lower: in_range(c, U8{97}, U8{122}) & wrapping(c - U8{70})
+    decimal: in_range(c, U8{48}, U8{57}) & wrapping(c + U8{5})
+    plus: in_range(c, U8{43}, U8{43}) & U8{63}
+    slash: in_range(c, U8{47}, U8{47}) & U8{64}
+    upper | lower | decimal | plus | slash
 }
 
-// One plus the value of Base64 digit c, or zero when c is no digit; no
-// branch or table lookup on c.
-dec_bits: fn(c: U8) -> U8 {
-    ^v: ctime.uchar_in_range_if(U8{65}, U8{90}, c, wrapping(wrapping(c - U8{65}) + U8{1}))
-    v |= ctime.uchar_in_range_if(U8{97}, U8{122}, c, wrapping(wrapping(c - U8{97}) + U8{27}))
-    v |= ctime.uchar_in_range_if(U8{48}, U8{57}, c, wrapping(wrapping(c - U8{48}) + U8{53}))
-    v |= ctime.uchar_in_range_if(U8{43}, U8{43}, c, U8{63})
-    v | ctime.uchar_in_range_if(U8{47}, U8{47}, c, U8{64})
+// The Base64 digit of a 6-bit value v: 'A' + v, then moved across the gaps
+// between the alphabet's runs ('Z' to 'a', 'z' to '0', '9' to '+', '+' to
+// '/') by masked offsets.
+digit_of: fn(v: U8) -> U8 {
+    ^c: wrapping(v + U8{65})
+    c = wrapping(c + (in_range(v, U8{26}, U8{255}) & U8{6}))
+    c = wrapping(c - (in_range(v, U8{52}, U8{255}) & U8{75}))
+    c = wrapping(c - (in_range(v, U8{62}, U8{255}) & U8{15}))
+    wrapping(c + (in_range(v, U8{63}, U8{255}) & U8{3}))
 }
 
-/// The value of Base64 digit c ('A'..'Z', 'a'..'z', '0'..'9', '+', '/'), or
-/// -1, in constant time (mbedtls_ct_base64_dec_value).
-base64_dec_value: fn(c: U8) -> Int { Int{dec_bits(c)} - 1 }
-
-LAYOUT_SPACE: U8{1}
-
-LAYOUT_CR: U8{2}
-
-LAYOUT_LF: U8{3}
-
-LAYOUT_EQUALS: U8{4}
-
-LAYOUT_INVALID: U8{5}
-
-// What byte c of Base64 text is, with no branch or table lookup on c: a
-// digit, a space, a CR, an LF, an `=`, or invalid. The decoder branches on
-// the class, the text's layout; never on a digit's value.
+// What byte c of Base64 text is: a digit, a space, a CR, an LF, the `=`
+// pad, or anything else. Computed with masks; the class, the text's
+// layout, is what the decoder branches on, and the emission check takes it
+// as public.
 layout_class: fn(c: U8) -> U8 {
-    ^v: ctime.uchar_in_range_if(SPACE, SPACE, c, LAYOUT_SPACE)
-    v |= ctime.uchar_in_range_if(CR, CR, c, LAYOUT_CR)
-    v |= ctime.uchar_in_range_if(LF, LF, c, LAYOUT_LF)
-    v |= ctime.uchar_in_range_if(EQUALS, EQUALS, c, LAYOUT_EQUALS)
-    v | ctime.uchar_in_range_if(U8{0}, U8{0}, dec_bits(c) | v, LAYOUT_INVALID)
+    marks: (in_range(c, SPACE, SPACE) & CLASS_SPACE) | (in_range(c, CR, CR) & CLASS_CR) | (in_range(c, LF, LF) & CLASS_LF) | (in_range(c, EQUALS, EQUALS) & CLASS_PAD)
+    marks | ctime.uchar_in_range_if(U8{0}, U8{0}, digit_plus_one(c) | marks, CLASS_OTHER)
 }
 
-/// The padded Base64 of src, no line breaks (mbedtls_base64_encode).
+/// The padded Base64 of src on one line.
 base64_encode: fn(src: [U8]) -> [U8] {
     ^out: [U8]{}
-    cipher.reserve(^out, (src.len() + 2) /% 3 * 4)
-    whole: src.len() /% 3
-    loop b in 0..<whole {
-        c1: src[3 * b]
-        c2: src[3 * b + 1]
-        c3: src[3 * b + 2]
-        out.push(base64_enc_char((c1 >> 2) & U8{0x3F}))
-        out.push(base64_enc_char(((c1 & U8{3}) << 4) | c2 >> 4))
-        out.push(base64_enc_char(((c2 & U8{15}) << 2) | c3 >> 6))
-        out.push(base64_enc_char(c3 & U8{0x3F}))
+    ^at: 0
+    loop at + 3 <= src.len() {
+        b0: src[at]
+        b1: src[at + 1]
+        b2: src[at + 2]
+        out.push(digit_of(b0 >> 2))
+        out.push(digit_of(((b0 << 4) | (b1 >> 4)) & U8{0x3F}))
+        out.push(digit_of(((b1 << 2) | (b2 >> 6)) & U8{0x3F}))
+        out.push(digit_of(b2 & U8{0x3F}))
+        at += 3
     }
-    i: 3 * whole
-    if i < src.len() {
-        c1: src[i]
-        two: i + 1 < src.len()
-        c2: if two { src[i + 1] } else { U8{0} }
-        out.push(base64_enc_char((c1 >> 2) & U8{0x3F}))
-        out.push(base64_enc_char(((c1 & U8{3}) << 4) | c2 >> 4))
-        if two { out.push(base64_enc_char(((c2 & U8{15}) << 2) & U8{0x3F})) } else {
-            out.push(EQUALS)
-        }
+    left: src.len() - at
+    if left > 0 {
+        b0: src[at]
+        b1: if left == 2 { src[at + 1] } else { U8{0} }
+        out.push(digit_of(b0 >> 2))
+        out.push(digit_of(((b0 << 4) | (b1 >> 4)) & U8{0x3F}))
+        out.push(if left == 2 { digit_of((b1 << 2) & U8{0x3F}) } else { EQUALS })
         out.push(EQUALS)
     }
     out
 }
 
-/// The bytes of Base64 text src (mbedtls_base64_decode). Line breaks (LF or
-/// CRLF) may come anywhere and spaces may end a line; a space inside a line,
-/// a lone CR, or padding anywhere but the end is InvalidCharacter.
+/// The bytes of Base64 text src. Lines may end in LF or CRLF and may carry
+/// trailing spaces; the digits and pads together must be a multiple of
+/// four, with at most two pads, all at the end.
 base64_decode: fn(src: [U8]) -> [U8] Base64Error! {
-    slen: src.len()
-    ^n: 0
-    ^equals: 0
+    // First the layout: which bytes are digits, and whether they form an
+    // encoding.
+    ^digits: 0
+    ^pads: 0
+    ^spaced: false
     ^i: 0
-    loop i < slen {
-        ^spaces: false
-        loop i < slen && layout_class(src[i]) == LAYOUT_SPACE {
-            i += 1
-            spaces = true
-        }
-        // Spaces at the end of the text are fine.
-        if i == slen { break }
+    loop i < src.len() {
         class: layout_class(src[i])
-        if slen - i >= 2 && class == LAYOUT_CR && layout_class(src[i + 1]) == LAYOUT_LF {
-            i += 2
-            skip
-        }
-        if class == LAYOUT_LF {
+        if class == CLASS_SPACE {
+            spaced = true
+        } else if class == CLASS_LF {
+            spaced = false
+        } else if class == CLASS_CR {
+            if i + 1 >= src.len() || layout_class(src[i + 1]) != CLASS_LF { return Err(.InvalidCharacter) }
+            spaced = false
             i += 1
-            skip
-        }
-        if spaces || class == LAYOUT_INVALID || class == LAYOUT_CR { return Err(.InvalidCharacter) }
-        if class == LAYOUT_EQUALS {
-            equals += 1
-            if equals > 2 { return Err(.InvalidCharacter) }
         } else {
-            if equals != 0 { return Err(.InvalidCharacter) }
+            if spaced || class == CLASS_OTHER { return Err(.InvalidCharacter) }
+            if class == CLASS_PAD {
+                pads += 1
+            } else {
+                if pads != 0 { return Err(.InvalidCharacter) }
+                digits += 1
+            }
         }
-        n += 1
         i += 1
     }
-    // Digits come in 4k, 4k + 2 or 4k + 3; with the padding, in 4k.
-    if (n - equals) %% 4 == 1 || n %% 4 != 0 { return Err(.InvalidCharacter) }
+    if pads > 2 || (digits + pads) %% 4 != 0 { return Err(.InvalidCharacter) }
+    // Then the values: every four digits are three bytes; a final two or
+    // three digits are one or two.
     ^out: [U8]{}
-    cipher.reserve(^out, n /% 4 * 3 - equals)
-    ^x: U32{0}
-    ^digits: 0
+    ^acc: U32{0}
+    ^held: 0
     loop c in src {
-        class: layout_class(c)
-        if class == LAYOUT_CR || class == LAYOUT_LF || class == LAYOUT_SPACE { skip }
-        // The first pass put every `=` at the end.
-        if class == LAYOUT_EQUALS { break }
-        x = (x << 6) | wrapping(U32{dec_bits(c)} - U32{1})
-        digits += 1
-        if digits == 4 {
-            digits = 0
-            out.push(wrapping(U8{x >> 16}))
-            out.push(wrapping(U8{x >> 8}))
-            out.push(wrapping(U8{x}))
+        if layout_class(c) != CLASS_DIGIT { skip }
+        acc = (acc << 6) | U32{wrapping(digit_plus_one(c) - U8{1})}
+        held += 1
+        if held == 4 {
+            out.push(wrapping(U8{acc >> 16}))
+            out.push(wrapping(U8{acc >> 8}))
+            out.push(wrapping(U8{acc}))
+            acc = U32{0}
+            held = 0
         }
     }
-    if digits == 3 {
-        out.push(wrapping(U8{x >> 10}))
-        out.push(wrapping(U8{x >> 2}))
-    } else if digits == 2 { out.push(wrapping(U8{x >> 4})) }
+    if held == 3 {
+        out.push(wrapping(U8{acc >> 10}))
+        out.push(wrapping(U8{acc >> 2}))
+    } else if held == 2 {
+        out.push(wrapping(U8{acc >> 4}))
+    }
     Ok(out)
 }
 
-// Where data's first NUL byte is, or its length when it has none. Every
-// byte is read alike, with no branch on one; a reader takes it only once a
-// header and a footer are found, when data is PEM text, and the emission
-// check takes it as public.
+// Where data's first NUL byte is, or its length when it has none: the end
+// of the text, as a C string reader sees it. Every byte is read alike; the
+// emission check takes the result as public.
 nul_at: fn(data: [U8]) -> U64 {
-    ^n: U64{data.len()}
-    ^seen: ctime.ct_false()
-    loop i in 0..<data.len() {
-        nul: ctime.bool_and(ctime.uint_eq(U64{data[i]}, U64{0}), ctime.bool_not(seen))
-        n = ctime.select(nul, U64{i}, n)
-        seen = ctime.bool_or(seen, nul)
+    ^at: U64{data.len()}
+    ^i: data.len()
+    loop i > 0 {
+        i -= 1
+        at = ctime.select(ctime.uint_eq(U64{data[i]}, U64{0}), U64{i}, at)
     }
-    n
+    at
 }
 
-// The text of data: up to its first NUL byte, as C's string functions see
-// it.
+/// The length of data's text: the bytes before its first NUL.
 text_len: fn(data: [U8]) -> Int { Int{nul_at(data)} }
 
-// data[i] within the text, else the NUL that ends it: a byte of a block's
-// header lines (a line end, the DEK-Info IV's hex) or of the line end after
-// its footer, which the emission check takes as public.
+// data[i] when i is inside the text of length n, else NUL: a byte of a
+// header or footer line, which the emission check takes as public.
 byte_at: fn(data: [U8], n: Int, i: Int) -> U8 {
     if i < n { return data[i] }
     U8{0}
 }
 
-// Whether data[at..] starts with pat, compared in constant time: the input
-// may be a DER key, and whether a PEM line starts at one place is the
-// text's layout (ctime.memcmp's verdict is public).
-starts_at: fn(data: [U8], at: Int, pat: [U8]) -> Bool {
-    if at + pat.len() > data.len() { return false }
-    ctime.memcmp(data, at, pat, 0, pat.len()) == 0
-}
-
-// The first position of pat in data, by starts_at at each position; no
-// DER key spells out a PEM header or footer line, so its absence shows
-// nothing of the key.
-locate: fn(data: [U8], pat: [U8]) -> Int? {
-    if pat.len() > data.len() { return None }
-    loop at in 0..(data.len() - pat.len()) {
-        if starts_at(data, at, pat) { return Val(at) }
+// The first position at or after `from` where pat lies wholly inside the
+// text of length n, compared in constant time at each position.
+find_from: fn(data: [U8], n: Int, pat: [U8], from: Int) -> Int? {
+    if from + pat.len() > n { return None }
+    loop at in from..(n - pat.len()) {
+        if ctime.memcmp(data, at, pat, 0, pat.len()) == 0 { return Val(at) }
     }
     None
 }
 
-// Where the first header and the first footer of a block start, and the
-// length of the text (mbedtls_pem_read_buffer's strstr calls).
-PEMSpan: struct {
-    header: Int,
+// Where a block's parts lie: the byte after its header text, the start of
+// its footer, and the end of its footer line.
+BlockSpan: struct {
+    after_header: Int,
     footer: Int,
-    n: Int,
+    end: Int,
 }
 
-// The header and footer of data's first block, as strstr finds them in the
-// text up to its first NUL: the first match in data, when it ends within
-// the text. The footer must come after the header.
-find_block: fn(data: [U8], header: [U8], footer: [U8]) -> PEMSpan? {
-    start: locate(data, header) ?? return None
-    s2: locate(data, footer) ?? return None
+// The first header in data's text and the first footer after it; the
+// footer line ends after an optional space, CR and LF.
+find_block: fn(data: [U8], header: [U8], footer: [U8]) -> BlockSpan? {
     n: text_len(data)
-    if start + header.len() > n || s2 + footer.len() > n || s2 <= start { return None }
-    Val(PEMSpan{header: start, footer: s2, n: n})
-}
-
-// The end of the footer line of span's block: past the footer, an optional
-// space, CR and LF.
-block_end: fn(data: [U8], span: PEMSpan, footer_len: Int) -> Int {
-    ^end: span.footer + footer_len
-    if byte_at(data, span.n, end) == SPACE { end += 1 }
-    if byte_at(data, span.n, end) == CR { end += 1 }
-    if byte_at(data, span.n, end) == LF { end += 1 }
-    end
-}
-
-// `count` IV bytes from the 2 * count hex digits at data[at..] (pem_get_iv),
-// read through byte_at: the IV is a header line's, as public as the
-// ciphertext it opens.
-get_iv: fn(data: [U8], at: Int, count: Int) -> [U8] PEMError! {
-    ^iv: cipher.zero_bytes(count)
-    loop i in 0..<(2 * count) {
-        c: byte_at(data, data.len(), at + i)
-        j: if {
-            c >= (U8{48}) && c <= (U8{57}) -> c - U8{48}
-            c >= (U8{65}) && c <= (U8{70}) -> c - U8{55}
-            c >= (U8{97}) && c <= (U8{102}) -> c - U8{87}
-            else -> {
-                return Err(.InvalidEncIV)
-            }
-        }
-        k: if i & 1 != 0 { j } else { j << 4 }
-        iv[i >> 1] = iv[i >> 1] | k
-    }
-    Ok(iv)
-}
-
-// OpenSSL's EVP_BytesToKey with MD5 and one iteration: key[0..16] =
-// MD5(pwd || iv[0..8]), key[16..] = MD5(key[0..16] || pwd || iv[0..8])
-// (pem_pbkdf1).
-pbkdf1: fn(keylen: Int, iv: [U8], pwd: [U8]) -> [U8] {
-    ^ctx: hashes.hash_start(.MD5)
-    hashes.hash_update(^ctx, pwd)
-    hashes.hash_update_range(^ctx, iv, 0, 8)
-    ^first: hashes.hash_finish(^ctx)
-    if keylen <= 16 {
-        key: cipher.bytes_of(first, 0, keylen)
-        core.crypto.wipe(^first)
-        return key
-    }
-    ^key: first.copy()
-    ^more: hashes.hash_start(.MD5)
-    hashes.hash_update(^more, first)
-    hashes.hash_update(^more, pwd)
-    hashes.hash_update_range(^more, iv, 0, 8)
-    ^second: hashes.hash_finish(^more)
-    count: if keylen < 32 { keylen - 16 } else { 16 }
-    loop i in 0..<count { key.push(second[i]) }
-    core.crypto.wipe(^first)
-    core.crypto.wipe(^second)
-    key
-}
-
-// Decrypt a DEK-Info body in CBC mode under the password's key.
-decrypt: fn(alg: PEMCipher, iv: ^[U8], body: [U8], pwd: [U8]) -> [U8] PEMError! {
-    keylen: if alg == {
-        .DESCBC -> 8
-        .DESEDE3CBC -> 24
-        .AES128CBC -> 16
-        .AES192CBC -> 24
-        .AES256CBC -> 32
-    }
-    ^key: pbkdf1(keylen, iv, pwd)
-    if alg == .DESCBC {
-        k: des.des_setkey_dec(key) !! {
-            core.crypto.wipe(^key)
-            return Err(.DES(err))
-        }
-        core.crypto.wipe(^key)
-        out: des.des_crypt_cbc(k, .Decrypt, ^iv, body)!
-        return Ok(out)
-    }
-    if alg == .DESEDE3CBC {
-        k: des.des3_set3key_dec(key) !! {
-            core.crypto.wipe(^key)
-            return Err(.DES(err))
-        }
-        core.crypto.wipe(^key)
-        out: des.des_crypt_cbc(k, .Decrypt, ^iv, body)!
-        return Ok(out)
-    }
-    k: cipher.aes_key(key, true) ?? panic("PEM AES key size")
-    core.crypto.wipe(^key)
-    ^out: [U8]{}
-    if !cipher.cbc(k, true, ^iv, body, 0, body.len(), ^out) { return Err(.AESInvalidInputLength) }
-    Ok(out)
-}
-
-// The length of a decrypted body without its PKCS#7 padding
-// (pem_check_pkcs_padding). A zero pad byte passes, as in mbedtls.
-unpadded_len: fn(input: [U8]) -> Int PEMError! {
-    if input.len() < 1 { return Err(.InvalidData(None)) }
-    pad: Int{input[input.len() - 1]}
-    if pad > input.len() { return Err(.PasswordMismatch) }
-    keep: input.len() - pad
-    loop i in keep..<input.len() {
-        if (Int{input[i]}) != pad { return Err(.PasswordMismatch) }
-    }
-    Ok(keep)
+    start: find_from(data, n, header, 0) ?? return None
+    after: start + header.len()
+    at: find_from(data, n, footer, after) ?? return None
+    ^end: at + footer.len()
+    if byte_at(data, n, end) == SPACE { end += 1 }
+    if byte_at(data, n, end) == CR { end += 1 }
+    if byte_at(data, n, end) == LF { end += 1 }
+    Val(BlockSpan{after_header: after, footer: at, end: end})
 }
 
 /// How many bytes of data the first header..footer block takes through the
-/// end of the footer line, or None when the block has no header or footer
-/// (the use_len of mbedtls_pem_read_buffer, which callers skip by when a
-/// block fails to read).
+/// end of its footer line, or None when there is no such block. A caller
+/// skips a block by it whether or not the block reads.
 pem_block_len: fn(header: String, footer: String, data: [U8]) -> Int? {
-    fb: footer.bytes()
-    span: find_block(data, header.bytes(), fb) ?? return None
-    Val(block_end(data, span, fb.len()))
+    span: find_block(data, header.bytes(), footer.bytes()) ?? return None
+    Val(span.end)
 }
 
-// ASCII-safe preview of the public encapsulation header region (at most 192
-// bytes after `-----BEGIN ...-----`, stopping before `footer`). Non-ASCII
-// bytes become `?` so UTF-8 conversion always succeeds without touching the
-// Base64 body bytes that `base64_decode` reads in constant time.
-priv header_preview: fn(data: [U8], start: Int, stop: Int) -> String {
-    limit: if stop - start > 192 { start + 192 } else { stop }
-    ^buf: [U8]{}
-    loop i in start..<limit {
-        b: data[i]
-        buf.push(if b < (U8{128}) && b != (U8{0}) { b } else { U8{63} })
+// The text between the header and the footer as ASCII for the
+// encapsulated-header grammar, read through byte_at, at most the first 192
+// bytes (the header lines are shorter); a byte outside ASCII becomes `?`.
+header_text: fn(data: [U8], from: Int, to: Int) -> String {
+    n: text_len(data)
+    stop: if to - from > 192 { from + 192 } else { to }
+    ^text: [U8]{}
+    loop i in from..<stop {
+        b: byte_at(data, n, i)
+        text.push(if b < (U8{128}) { b } else { U8{63} })
     }
-    String.from_bytes(buf) !! panic("core.crypto.pem.header_preview: Core-built text is not UTF-8: {err:Debug}")
+    String.from_bytes(text) !! panic("core.crypto.pem.header_text: ASCII bytes are UTF-8: {err:Debug}")
 }
 
-// Parse `count` IV bytes from the leading `2 * count` hex digits of `iv_hex`.
-priv parse_iv_hex: fn(iv_hex: String, count: Int) -> [U8] PEMError! {
-    raw: iv_hex.bytes()
+// The cipher a DEK-Info header names.
+cipher_named: fn(name: String) -> PEMCipher? {
+    if name == {
+        "DES-EDE3-CBC" -> Val(.DESEDE3CBC)
+        "DES-CBC" -> Val(.DESCBC)
+        "AES-128-CBC" -> Val(.AES128CBC)
+        "AES-192-CBC" -> Val(.AES192CBC)
+        "AES-256-CBC" -> Val(.AES256CBC)
+        else -> None
+    }
+}
+
+// The cipher layer's name for a DEK-Info cipher.
+layer_name: fn(c: PEMCipher) -> String {
+    if c == {
+        .DESEDE3CBC -> "DES-EDE3-CBC"
+        .DESCBC -> "DES-CBC"
+        .AES128CBC -> "AES-128-CBC"
+        .AES192CBC -> "AES-192-CBC"
+        .AES256CBC -> "AES-256-CBC"
+    }
+}
+
+// The block size, which is also the IV size.
+block_size: fn(c: PEMCipher) -> Int {
+    if c == {
+        .DESEDE3CBC | .DESCBC -> 8
+        .AES128CBC | .AES192CBC | .AES256CBC -> 16
+    }
+}
+
+key_size: fn(c: PEMCipher) -> Int {
+    if c == {
+        .DESCBC -> 8
+        .AES128CBC -> 16
+        .DESEDE3CBC | .AES192CBC -> 24
+        .AES256CBC -> 32
+    }
+}
+
+// The value of hex digit c, or None.
+hex_value: fn(c: U8) -> U8? {
+    if c >= (U8{48}) && c <= (U8{57}) { return Val(c - U8{48}) }
+    if c >= (U8{65}) && c <= (U8{70}) { return Val(c - U8{55}) }
+    if c >= (U8{97}) && c <= (U8{102}) { return Val(c - U8{87}) }
+    None
+}
+
+// The `count` bytes spelled by the hex digits of text, which must be
+// exactly 2 * count digits.
+hex_bytes: fn(text: String, count: Int) -> [U8] PEMError! {
+    raw: text.bytes()
     if raw.len() != 2 * count { return Err(.InvalidEncIV) }
-    get_iv(raw, 0, count)!
+    ^out: [U8]{}
+    loop i in 0..<count {
+        high: hex_value(raw[2 * i]) ?? return Err(.InvalidEncIV)
+        low: hex_value(raw[2 * i + 1]) ?? return Err(.InvalidEncIV)
+        out.push((high << 4) | low)
+    }
+    Ok(out)
 }
 
-/// The first block of data between the header and footer lines
-/// (mbedtls_pem_read_buffer). The text ends at data's first NUL byte, if
-/// any. pwd decrypts a block with Proc-Type 4,ENCRYPTED and DEK-Info
-/// headers; None means no password.
-pem_read_buffer: fn(header: String, footer: String, data: [U8], pwd: [U8]?) -> PEMBlock PEMError! {
-    hb: header.bytes()
-    fb: footer.bytes()
-    span: find_block(data, hb, fb) ?? return Err(.NoHeaderFooterPresent)
-    s2: span.footer
-    after_hdr: span.header + hb.len()
-    used: block_end(data, span, fb.len())
-    preview: header_preview(data, after_hdr, s2)
-    ^s1: after_hdr
-    ^encrypted: false
-    ^alg: PEMCipher.DESCBC
-    ^iv: [U8]{}
-    if pem_syntax.parse_encap_prefix(preview) == {
-        .Plain(body_offset) -> {
-            s1 = after_hdr + body_offset
+// OpenSSL's EVP_BytesToKey with MD5 and one round: `len` key bytes from the
+// password and the first eight IV bytes.
+derive_key: fn(password: [U8], iv: [U8], len: Int) -> [U8] {
+    ^key: [U8]{}
+    ^prev: [U8]{}
+    loop key.len() < len {
+        ^input: prev.copy()
+        loop b in password { input.push(b) }
+        loop i in 0..<8 { input.push(iv[i]) }
+        digest: hashes.hash(.MD5, input)
+        core.crypto.wipe(^input)
+        loop b in digest {
+            if key.len() < len { key.push(b) }
         }
-        .Encrypted(body_offset, alg_name, iv_hex) -> {
-            s1 = after_hdr + body_offset
-            encrypted = true
-            iv_len: if alg_name == {
-                "DES-EDE3-CBC" -> {
-                    alg = .DESEDE3CBC
-                    8
-                }
-                "DES-CBC" -> {
-                    alg = .DESCBC
-                    8
-                }
-                "AES-128-CBC" -> {
-                    alg = .AES128CBC
-                    16
-                }
-                "AES-192-CBC" -> {
-                    alg = .AES192CBC
-                    16
-                }
-                "AES-256-CBC" -> {
-                    alg = .AES256CBC
-                    16
-                }
-                else -> return Err(.UnknownEncAlg)
-            }
-            iv = parse_iv_hex(iv_hex, iv_len) !! return Err(err)
+        core.crypto.wipe(^prev)
+        prev = digest
+    }
+    core.crypto.wipe(^prev)
+    key
+}
+
+// The data length of a decrypted body under RFC 1423 padding: its last byte
+// p must be 1..block and the last p bytes must all be p. Anything else is
+// the mark of a wrong password.
+unpadded_len: fn(plain: [U8], block: Int) -> Int PEMError! {
+    if plain.len() == 0 { return Err(.InvalidData(None)) }
+    pad: Int{plain[plain.len() - 1]}
+    if pad == 0 || pad > block || pad > plain.len() { return Err(.PasswordMismatch) }
+    loop i in (plain.len() - pad)..<plain.len() {
+        if (Int{plain[i]}) != pad { return Err(.PasswordMismatch) }
+    }
+    Ok(plain.len() - pad)
+}
+
+// An encrypted block's ciphertext: public as the file holding it is, so the
+// emission check takes it as public. The password, the key drawn from it
+// and the decrypted body stay secret.
+sealed_body: fn(body: [U8]) -> [U8] { body.copy() }
+
+// The plaintext of an encrypted block's body under the password.
+open_sealed: fn(c: PEMCipher, iv: [U8], sealed: [U8], password: [U8]) -> [U8] PEMError! {
+    block: block_size(c)
+    if sealed.len() %% block != 0 {
+        if block == 8 { return Err(.DES(.InvalidInputLength)) }
+        return Err(.AESInvalidInputLength)
+    }
+    info: layer.cipher_info_from_string(layer_name(c)) ?? return Err(.UnknownEncAlg)
+    ^ctx: layer.cipher_setup(info)
+    ^key: derive_key(password, iv, key_size(c))
+    if layer.cipher_setkey(^ctx, key, .Decrypt) == {
+        .Ok(_) -> core.crypto.wipe(^key)
+        .Err(_) -> {
+            core.crypto.wipe(^key)
+            return Err(.BadInputData)
+        }
+    }
+    layer.cipher_set_padding_mode(^ctx, .Unpadded) !! return Err(.BadInputData)
+    ^plain: layer.cipher_crypt(^ctx, iv, sealed) !! return Err(.BadInputData)
+    keep: unpadded_len(plain, block) !! {
+        core.crypto.wipe(^plain)
+        return Err(err)
+    }
+    ^der: [U8]{}
+    loop i in 0..<keep { der.push(plain[i]) }
+    core.crypto.wipe(^plain)
+    Ok(der)
+}
+
+/// The first block of data between a `header` line and the `footer` after
+/// it. The text ends at data's first NUL byte, if any. A block with
+/// `Proc-Type: 4,ENCRYPTED` and `DEK-Info` headers is decrypted with `pwd`;
+/// None means no password.
+pem_read_buffer: fn(header: String, footer: String, data: [U8], pwd: [U8]?) -> PEMBlock PEMError! {
+    span: find_block(data, header.bytes(), footer.bytes()) ?? return Err(.NoHeaderFooterPresent)
+    ^body_start: span.after_header
+    ^cipher: PEMCipher?{None}
+    ^iv: [U8]{}
+    if pem_syntax.parse_encap_prefix(header_text(data, span.after_header, span.footer)) == {
+        .Plain(offset) -> {
+            body_start += offset
+        }
+        .Encrypted(offset, name, iv_hex) -> {
+            body_start += offset
+            c: cipher_named(name) ?? return Err(.UnknownEncAlg)
+            iv = hex_bytes(iv_hex, block_size(c))!
+            cipher = Val(c)
         }
         .MissingHeaderEOL -> return Err(.NoHeaderFooterPresent)
         .UnknownAlg -> return Err(.UnknownEncAlg)
         .InvalidHeader -> return Err(.InvalidData(None))
     }
-    if s1 >= s2 { return Err(.InvalidData(None)) }
-    body: base64_decode(cipher.bytes_of(data, s1, s2 - s1)) !! return Err(.InvalidData(Val(err)))
+    if body_start >= span.footer { return Err(.InvalidData(None)) }
+    ^text: [U8]{}
+    loop i in body_start..<span.footer { text.push(data[i]) }
+    body: base64_decode(text) !! {
+        core.crypto.wipe(^text)
+        return Err(.InvalidData(Val(err)))
+    }
+    core.crypto.wipe(^text)
     if body.len() == 0 { return Err(.BadInputData) }
-    if !encrypted { return Ok(PEMBlock{der: body.move(), used: used}) }
-    ^sealed: sealed_body(body)
-    der: open_block(alg, ^iv, ^sealed, pwd)!
-    Ok(PEMBlock{der: der, used: used})
+    c: cipher ?? return Ok(PEMBlock{der: body, used: span.end})
+    sealed: sealed_body(body)
+    password: pwd.copy() ?? return Err(.PasswordRequired)
+    der: open_sealed(c, iv, sealed, password)!
+    Ok(PEMBlock{der: der, used: span.end})
 }
 
-// An encrypted block's body, ciphertext under the password's key: public as
-// the file is, so the emission check takes it as public. The password, the
-// key drawn from it and the decrypted key stay secret.
-sealed_body: fn(body: [U8]) -> [U8] { body.copy() }
-
-// The decrypted, unpadded body of an encrypted block; body is wiped on every
-// path.
-open_block: fn(alg: PEMCipher, iv: ^[U8], body: ^[U8], pwd: [U8]?) -> [U8] PEMError! {
-    secret: pwd.copy() ?? return refuse(^body, .PasswordRequired)!
-    ^plain: decrypt(alg, ^iv, body, secret) !! return refuse(^body, err)!
-    core.crypto.wipe(^body)
-    keep: unpadded_len(plain) !! return refuse(^plain, err)!
-    der: cipher.bytes_of(plain, 0, keep)
-    core.crypto.wipe(^plain)
-    Ok(der)
-}
-
-// Wipe buf and fail with e.
-refuse: fn(buf: ^[U8], e: PEMError) -> [U8] PEMError! {
-    core.crypto.wipe(^buf)
-    Err(e.copy())
-}
-
-/// der as a PEM block: header, the Base64 in 64-column lines each ending in
-/// LF, then footer; header and footer carry their own line ends
-/// (mbedtls_pem_write_buffer, without the C string's NUL).
+/// der as a PEM block: the header, the Base64 in lines of 64 characters
+/// each ending in LF, then the footer. The header and footer carry their
+/// own line ends.
 pem_write_buffer: fn(header: String, footer: String, der: [U8]) -> [U8] {
     encoded: base64_encode(der)
-    hb: header.bytes()
-    fb: footer.bytes()
     ^out: [U8]{}
-    cipher.reserve(^out, hb.len() + encoded.len() + (encoded.len() + 63) /% 64 + fb.len())
-    loop b in hb { out.push(b) }
-    ^at: 0
-    loop at < encoded.len() {
-        end: if encoded.len() - at > 64 { at + 64 } else { encoded.len() }
-        loop i in at..<end { out.push(encoded[i]) }
-        out.push(LF)
-        at = end
+    loop b in header.bytes() { out.push(b) }
+    loop (i, digit) in encoded {
+        out.push(digit)
+        if i %% 64 == 63 || i + 1 == encoded.len() { out.push(LF) }
     }
-    loop b in fb { out.push(b) }
+    loop b in footer.bytes() { out.push(b) }
     out
 }
 
-priv parse_armor_syntax: fn(text: String) -> Bool {
-    pem_syntax.parse_armor(text) != None
-}
-
-#Test("Base64 and PEM round trips") {
-    assert(base64_encode("foobar".bytes()) == "Zm9vYmFy".bytes())
-    assert(base64_encode("fo".bytes()) == "Zm8=".bytes())
-    assert((base64_decode("Zm9vYg==".bytes()) !! panic("decode")) == "foob".bytes())
-    assert((base64_decode("Zm9v\r\nYmFy".bytes()) !! panic("decode")) == "foobar".bytes())
+#Test("Base64 matches the RFC 4648 section 10 vectors and refuses malformed text") {
+    plain: [String]{"", "f", "fo", "foo", "foob", "fooba", "foobar"}
+    coded: [String]{"", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"}
+    loop (i, p) in plain {
+        assert(base64_encode(p.bytes()) == coded[i].bytes())
+        assert((base64_decode(coded[i].bytes()) !! panic("decode")) == p.bytes())
+    }
+    assert((base64_decode("Zm9v\r\nYmFy \n".bytes()) !! panic("decode")) == "foobar".bytes())
     assert(base64_decode("Zm 9v".bytes()) == .Err(.InvalidCharacter))
     assert(base64_decode("Zg=a".bytes()) == .Err(.InvalidCharacter))
+    assert(base64_decode("Zg=".bytes()) == .Err(.InvalidCharacter))
+    assert(base64_decode("Z===".bytes()) == .Err(.InvalidCharacter))
+    assert(base64_decode("Zm9v\rYmFy".bytes()) == .Err(.InvalidCharacter))
+    assert(base64_decode("Zm9*".bytes()) == .Err(.InvalidCharacter))
     loop v in 0..<64 {
-        c: base64_enc_char(U8{v})
-        assert(base64_dec_value(c) == v)
+        c: digit_of(U8{v})
+        assert(Int{digit_plus_one(c)} == v + 1)
+        assert(layout_class(c) == CLASS_DIGIT)
     }
-    assert(base64_dec_value(U8{61}) == -1)
+    assert(layout_class(EQUALS) == CLASS_PAD)
+    assert(layout_class(U8{0}) == CLASS_OTHER)
+    assert(layout_class(U8{0xC3}) == CLASS_OTHER)
+}
+
+#Test("PEM blocks round-trip and malformed armor is refused") {
     der: [U8]{0x30, 0x03, 0x02, 0x01, 0x05}
     text: pem_write_buffer("-----BEGIN X-----\n", "-----END X-----\n", der)
     block: pem_read_buffer("-----BEGIN X-----", "-----END X-----", text, None) !! panic("read")
     assert(block.der == der)
     assert(block.used == text.len())
+    assert(pem_block_len("-----BEGIN X-----", "-----END X-----", text) == Val(text.len()))
     assert(pem_read_buffer("-----BEGIN Y-----", "-----END Y-----", text, None) == .Err(.NoHeaderFooterPresent))
-    pem_text: String.from_bytes(text) !! panic("pem utf8")
-    assert(parse_armor_syntax(pem_text))
-    parsed: pem_syntax.parse_armor(pem_text) ?? panic("pem grammar")
-    assert_eq(parsed.label, "X")
-    assert_eq(parsed.cipher, "")
-    printed: pem_syntax.print_armor(pem_text) ?? panic("pem print")
-    assert(parse_armor_syntax(printed))
-    enc_pem: "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\nQUJDRA==\n-----END RSA PRIVATE KEY-----\n"
-    enc_parsed: pem_syntax.parse_armor(enc_pem) ?? panic("encrypted pem grammar")
-    assert_eq(enc_parsed.label, "RSA PRIVATE KEY")
-    assert_eq(enc_parsed.cipher, "AES-128-CBC")
-    assert_eq(enc_parsed.iv_hex, "0123456789ABCDEF0123456789ABCDEF")
-    assert(pem_syntax.print_armor(enc_pem) != None)
-    assert(pem_syntax.parse_armor("-----BEGIN A-----\nQUJD\n-----END B-----\n") == None)
-    // Exercise live pem_read_buffer on grammar-parsed encapsulation headers.
-    assert(pem_read_buffer("-----BEGIN RSA PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----", enc_pem.bytes(), None) == .Err(.PasswordRequired))
-    bad_alg: "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: BOGUS-CBC,0123456789ABCDEF\nQUJDRA==\n-----END RSA PRIVATE KEY-----\n"
-    assert(pem_read_buffer("-----BEGIN RSA PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----", bad_alg.bytes(), None) == .Err(.UnknownEncAlg))
-    bad_iv: "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123\nQUJDRA==\n-----END RSA PRIVATE KEY-----\n"
-    assert(pem_read_buffer("-----BEGIN RSA PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----", bad_iv.bytes(), None) == .Err(.InvalidEncIV))
+    // A long body wraps at 64 characters.
+    ^long: [U8]{}
+    loop i in 0..<100 { long.push(U8{i}) }
+    wrapped: pem_write_buffer("-----BEGIN X-----\n", "-----END X-----\n", long)
+    assert(wrapped[18 + 64] == LF)
+    assert((pem_read_buffer("-----BEGIN X-----", "-----END X-----", wrapped, None) !! panic("read long")).der == long)
+    // The text ends at its first NUL.
+    ^cut: text.copy()
+    cut[20] = U8{0}
+    assert(text_len(cut) == 20)
+    assert(pem_read_buffer("-----BEGIN X-----", "-----END X-----", cut, None) == .Err(.NoHeaderFooterPresent))
     no_eol: "-----BEGIN X-----QUJD-----END X-----\n"
     assert(pem_read_buffer("-----BEGIN X-----", "-----END X-----", no_eol.bytes(), None) == .Err(.NoHeaderFooterPresent))
-    crlf_pem: "-----BEGIN X-----\r\nZm9v\r\n-----END X-----\r\n"
-    crlf_block: pem_read_buffer("-----BEGIN X-----", "-----END X-----", crlf_pem.bytes(), None) !! panic("crlf pem")
+    crlf: "-----BEGIN X-----\r\nZm9v\r\n-----END X-----\r\n"
+    crlf_block: pem_read_buffer("-----BEGIN X-----", "-----END X-----", crlf.bytes(), None) !! panic("crlf")
     assert(crlf_block.der == "foo".bytes())
-    assert(crlf_block.used == crlf_pem.bytes().len())
+    assert(crlf_block.used == crlf.bytes().len())
+    no_body: "-----BEGIN X-----\n-----END X-----\n"
+    assert(pem_read_buffer("-----BEGIN X-----", "-----END X-----", no_body.bytes(), None) == .Err(.InvalidData(None)))
+    blank_body: "-----BEGIN X-----\n\n-----END X-----\n"
+    assert(pem_read_buffer("-----BEGIN X-----", "-----END X-----", blank_body.bytes(), None) == .Err(.BadInputData))
+    bad_body: "-----BEGIN X-----\nZm9*\n-----END X-----\n"
+    assert(pem_read_buffer("-----BEGIN X-----", "-----END X-----", bad_body.bytes(), None) == .Err(.InvalidData(Val(.InvalidCharacter))))
+}
+
+#Test("Encrypted blocks open with OpenSSL's key derivation and refuse a wrong or missing password") {
+    der: [U8]{0x30, 0x0b, 0x02, 0x01, 0x01, 0x04, 0x06, 0x73, 0x65, 0x63, 0x72, 0x65, 0x74}
+    head: "-----BEGIN EC PRIVATE KEY-----"
+    foot: "-----END EC PRIVATE KEY-----"
+    // Ciphertexts made with `openssl enc -<cipher> -K <key> -iv <iv>`, the key
+    // derived from the password "jet-pem" and the IV's first eight bytes.
+    aes128: "{head}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00112233445566778899AABBCCDDEEFF\n\nxdtBo8Qdq6yzOrslOITcNw==\n{foot}\n"
+    des3: "{head}\nProc-Type: 4,ENCRYPTED\nDEK-Info: DES-EDE3-CBC,0123456789ABCDEF\n\nEplVMQqAAZoq0MitEjWnug==\n{foot}\n"
+    aes256: "{head}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,F0E1D2C3B4A5968778695A4B3C2D1E0F\n\nN2Igg0TIDPYokDQR2R8mww==\n{foot}\n"
+    loop sample in ([String]{aes128.copy(), des3.copy(), aes256}) {
+        opened: pem_read_buffer(head, foot, sample.bytes(), Val("jet-pem".bytes())) !! panic("open {err:Debug}")
+        assert(opened.der == der)
+        assert(opened.used == sample.bytes().len())
+        assert(pem_read_buffer(head, foot, sample.bytes(), None) == .Err(.PasswordRequired))
+    }
+    // These two wrong-password decryptions end in a byte above the block size.
+    assert(pem_read_buffer(head, foot, aes128.bytes(), Val("wrong".bytes())) == .Err(.PasswordMismatch))
+    assert(pem_read_buffer(head, foot, des3.bytes(), Val("wrong".bytes())) == .Err(.PasswordMismatch))
+    bad_alg: "{head}\nProc-Type: 4,ENCRYPTED\nDEK-Info: BOGUS-CBC,0123456789ABCDEF\n\nQUJDRA==\n{foot}\n"
+    assert(pem_read_buffer(head, foot, bad_alg.bytes(), None) == .Err(.UnknownEncAlg))
+    bad_iv: "{head}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123\n\nQUJDRA==\n{foot}\n"
+    assert(pem_read_buffer(head, foot, bad_iv.bytes(), None) == .Err(.InvalidEncIV))
+    short: "{head}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00112233445566778899AABBCCDDEEFF\n\nQUJDRA==\n{foot}\n"
+    assert(pem_read_buffer(head, foot, short.bytes(), Val("jet-pem".bytes())) == .Err(.AESInvalidInputLength))
 }

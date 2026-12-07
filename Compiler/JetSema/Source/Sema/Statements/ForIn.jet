@@ -106,6 +106,9 @@ use jet_foundation.[
     types_intern_syntax,
     types_syntax,
     types_view,
+    sema_collection_is_iter,
+    sema_collection_iter_element,
+    sema_collection_kind,
 ]
 
 sema_stmt_range_integer_type: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
@@ -334,10 +337,53 @@ sema_stmt_for_in_trait_impl: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
     None
 }
 
+// The Iterator a type implements itself: its `Item`, its `Error` (Never when
+// `next` cannot fail) and its `next` key, a generic type's parameters read as
+// `ty`'s arguments. None when the type implements no Iterator of its own.
+SemaIteratorFacts: struct {
+    item: TypeID,
+    error: TypeID,
+    next_key: String,
+    identity: String,
+}
+
+sema_iterator_facts: fn(type_delta: ^[InternerDelta], program: SemaProgramTables, environment: SemaScopeEnvironment, ty: TypeID) -> SemaIteratorFacts? {
+    graph: program.registration_graph
+    nominal_shape: if types_view(graph.interner, type_delta, ty) == {
+        .Named(_) | .Apply(_, _) -> true
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+    if !nominal_shape { return None }
+    row: sema_type_resolve_nominal_row_at(^type_delta, graph, ty, sema_scope_caller_row(environment, graph)) ?? return None
+    identity: graph.modules[row.module_index].nominals[row.row].identity_key
+    iterator: sema_stmt_for_in_trait_impl(^type_delta, graph, "Iterator", identity) ?? return None
+    next_key: sema_stmt_for_in_method_key(iterator, "next") ?? return None
+    ^item: type_none()
+    ^error: TYPE_ID_NEVER
+    loop index in 0..<iterator.associated_names.len() {
+        if iterator.associated_names[index] == "Item" { item = iterator.associated_types[index] }
+        if iterator.associated_names[index] == "Error" { error = iterator.associated_types[index] }
+    }
+    if type_is_none(item) { return None }
+    if types_view(graph.interner, type_delta, ty) == .Apply(_, args) {
+        names: [loop param in graph.modules[row.module_index].nominals[row.row].generic_params { param.name.copy() }]
+        item = sema_inference_substitute_type(graph.interner, ^type_delta, item, names, args)
+        error = sema_inference_substitute_type(graph.interner, ^type_delta, error, names, args)
+    }
+    Val(SemaIteratorFacts{item: item, error: error, next_key: next_key, identity: identity.copy()})
+}
+
+// A loop over a value that is its own Iterator: the loop advances it in
+// place, one `next` per step with no `iter` call (an empty iter key).
+sema_stmt_for_in_iterator_fact: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, collection_type: TypeID, span: Span, loop_span: Span, failure_mark: Span?) -> SemaForInIterableFact? {
+    own: sema_iterator_facts(^type_delta, program, environment, collection_type) ?? return None
+    sema_stmt_for_in_step_fact(^type_delta, tables, program, environment, ^check, own.identity, own.identity, "", own.next_key, own.item, own.error, span, loop_span, failure_mark)
+}
+
 // The step of a loop over an Iterable source. The loop header calls `next`,
 // so a failure of it passes up as an implicit fallible call's does, through
-// the same conversion (sema_expression_propagation_conversion) at the
-// header `span`.
+// the same conversion (sema_expression_propagation_conversion) at the header
+// `span`.
 sema_stmt_for_in_iterable_fact: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, collection_type: TypeID, span: Span, loop_span: Span, failure_mark: Span?) -> SemaForInIterableFact? {
     if sema_stmt_for_in_named_type_name(program.registration_graph.interner, type_delta, collection_type) == None { return None }
     graph: program.registration_graph
@@ -363,22 +409,22 @@ sema_stmt_for_in_iterable_fact: fn(type_delta: ^[InternerDelta], tables: ASTTabl
         iterator_identity = graph.modules[iter_row.module_index].nominals[iter_row.row].identity_key.copy()
     }
     iterator: sema_stmt_for_in_trait_impl(^type_delta, graph, "Iterator", iterator_identity) ?? return None
-    ^item_type: Type?{None}
-    ^error_type: Type?{None}
+    ^item: type_none()
+    ^error: TYPE_ID_NEVER
     loop index in 0..<iterator.associated_names.len() {
-        if iterator.associated_names[index] == "Item" {
-            item_type = Val(types_syntax(program.registration_graph.interner, type_delta, iterator.associated_types[index]))
-        }
-        if iterator.associated_names[index] == "Error" {
-            error_type = Val(types_syntax(program.registration_graph.interner, type_delta, iterator.associated_types[index]))
-        }
+        if iterator.associated_names[index] == "Item" { item = iterator.associated_types[index] }
+        if iterator.associated_names[index] == "Error" { error = iterator.associated_types[index] }
     }
-    item: item_type ?? return None
+    if type_is_none(item) { return None }
     iter_key: sema_stmt_for_in_method_key(iterable, "iter") ?? return None
     next_key: sema_stmt_for_in_method_key(iterator, "next") ?? return None
+    sema_stmt_for_in_step_fact(^type_delta, tables, program, environment, ^check, collection_identity, iterator_identity, iter_key, next_key, item, error, span, loop_span, failure_mark)
+}
+
+sema_stmt_for_in_step_fact: fn(type_delta: ^[InternerDelta], tables: ASTTables, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck, collection_identity: String, iterator_identity: String, iter_key: String, next_key: String, item: TypeID, error: TypeID, span: Span, loop_span: Span, failure_mark: Span?) -> SemaForInIterableFact? {
     ^failure: TTryConvert.Never
     ^routed: true
-    if error_type == .Val(error) && error != (Type.Never) {
+    if !type_is_none(error) && error != TYPE_ID_NEVER {
         // The step call the header stands for: its callee is `next`
         // (sema_failure_call_provenance names a method call by its
         // method), so the receiver is not read.
@@ -386,10 +432,8 @@ sema_stmt_for_in_iterable_fact: fn(type_delta: ^[InternerDelta], tables: ASTTabl
         interned_name_368_0: sema_intern_name(program, ^check.context, "next")
         step_call: ast_add_expr_method_call(^check.tables_own, unread_receiver, interned_name_368_0, span, [Type]{}, [Type]{}, [CallArg]{}, AST_NODE_GENERATED)
         callee: SemaFailureCallee{key: next_key.copy(), inferable: false}
-        item_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, item)
-        option_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: item_id})
-        error_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, error)
-        step_res_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: option_id, err: error_id})
+        option_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Option{inner: item})
+        step_res_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: option_id, err: error})
         converted: sema_expression_propagation_conversion(^type_delta, tables, check.tables_own, step_res_ty, Val(step_call), Val(callee), span, true, environment, program, ^check.scopes, ^check.context, ^check.diagnostics)
         routed = converted != None
         failure = converted ?? TTryConvert.Never
@@ -400,8 +444,8 @@ sema_stmt_for_in_iterable_fact: fn(type_delta: ^[InternerDelta], tables: ASTTabl
         sema_failure_marks_warn_unused(mark, environment, program, check.scopes, check.context, ^check.diagnostics)
     }
     Val(SemaForInIterableFact{
-        method_kind: TForInMethod.Iterable{coll_type: collection_identity, iter_type: iterator_identity, iter_symbol: iter_key, next_symbol: next_key, item_type: types_intern_syntax(program.registration_graph.interner, ^type_delta, item), failure: failure},
-        item_type: types_intern_syntax(program.registration_graph.interner, ^type_delta, item),
+        method_kind: TForInMethod.Iterable{coll_type: collection_identity.copy(), iter_type: iterator_identity.copy(), iter_symbol: iter_key.copy(), next_symbol: next_key.copy(), item_type: item, failure: failure},
+        item_type: item,
         routed: routed,
     })
 }
@@ -698,7 +742,7 @@ sema_stmt_for_in_resource_elements: fn(type_delta: ^[InternerDelta], tables: AST
     if !sema_stmt_for_in_columnar_list_type(program.registration_graph.interner, type_delta, collection_type) { return false }
     source: if ast_over_expr_kind(tables, check.tables_own, expression) == .Place { ast_over_expr_place(tables, check.tables_own, expression).value } else { expression }
     if !sema_stmt_for_in_plain_place(tables, check.tables_own, source) { return false }
-    if sema_ownership_type_is_copy(program.registration_graph.interner, ^type_delta, item_type) || types_view(program.registration_graph.interner, type_delta, item_type) == .String { return false }
+    if sema_copy_scope_type_is_copy(^type_delta, item_type, environment, program) || types_view(program.registration_graph.interner, type_delta, item_type) == .String { return false }
     facts: sema_copy_classify(^type_delta, item_type, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false)
     facts.complete && facts.holds_resource
 }
@@ -847,6 +891,161 @@ sema_stmt_for_in_row_names: fn(tree: BodyTree, index: Int, key: SymbolID) -> Boo
         if !found && sema_stmt_for_in_row_names(tree, child, key) { found = true }
     })
     found
+}
+
+// The field of the root local that a write loop walks below: `bodies` for
+// `loop ^body in world.bodies` and for `world.bodies[1..<3]`. It is None when
+// the source is the whole local or starts with an index.
+sema_stmt_for_in_source_field: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, expression: ExprNode) -> String? {
+    kind: ast_over_expr_kind(tables, own, expression)
+    if kind == .Field {
+        field_view: ast_over_expr_field(tables, own, expression)
+        if ast_over_expr_kind(tables, own, field_view.base) == .Ident {
+            return Val(ast_over_name_text(ast_names, own, field_view.member))
+        }
+        return sema_stmt_for_in_source_field(ast_names, tables, own, field_view.base)
+    }
+    if kind == .Index {
+        index_view: ast_over_expr_index(tables, own, expression)
+        return sema_stmt_for_in_source_field(ast_names, tables, own, index_view.base)
+    }
+    if kind == .Slice {
+        slice_view: ast_over_expr_slice(tables, own, expression)
+        return sema_stmt_for_in_source_field(ast_names, tables, own, slice_view.base)
+    }
+    if kind == .Paren {
+        paren_view: ast_over_expr_paren(tables, own, expression)
+        return sema_stmt_for_in_source_field(ast_names, tables, own, paren_view.value)
+    }
+    None
+}
+
+// sema_stmt_for_in_tree_mentions for a write loop over the field `field` of
+// `key` (`loop ^body in world.bodies`). It returns the span of the first
+// expression in the checked body that touches `key.field` or the whole of
+// `key`, or None. Another field of `key` (`world.hits += body`) is disjoint
+// from the walked list. So is a method called on `key` whose receiver
+// footprint leaves `field` out (`world.record(body)` with footprint `log`).
+// Every other mention still touches it, a whole-local assignment included.
+sema_stmt_for_in_tree_touches_field: fn(statements: [TStmt], key: SymbolID, field: String, graph: SemaRegistrationGraph, arena: BodyTree, fallback_span: Span) -> Span? {
+    if sema_stmt_for_in_tree_assigns(statements, key) { return Val(fallback_span) }
+    ^found: Span?{None}
+    loop statement in statements {
+        if found != None { break }
+        tree_each_stmt_child(statement, fn(^found, child: TExpr) {
+            if found == None { found = sema_stmt_for_in_tree_expr_touches_field(child, key, field, graph, arena) }
+        })
+    }
+    found
+}
+
+sema_stmt_for_in_tree_expr_touches_field: fn(value: TExpr, key: SymbolID, field: String, graph: SemaRegistrationGraph, arena: BodyTree) -> Span? {
+    if value.kind == .Flat(index) { return sema_stmt_for_in_row_touches_field(arena, index, key, field, graph) }
+    if value.kind == .Field(receiver, member) {
+        if sema_stmt_for_in_tree_is_local(receiver, key, arena) {
+            if member.name == field { return Val(value.span) }
+            return None
+        }
+    }
+    if value.kind == .MethodCall(receiver, method, _, args) {
+        if sema_stmt_for_in_tree_is_local(receiver, key, arena) {
+            if !sema_stmt_for_in_footprint_leaves(graph, method.symbol, field) { return Val(value.span) }
+            loop argument in args {
+                if sema_stmt_for_in_tree_expr_touches_field(argument.value, key, field, graph, arena) == .Val(span) { return Val(span) }
+            }
+            return None
+        }
+    }
+    if value.kind == .Local(local) {
+        if sema_stmt_for_in_tree_local_is(local, key) { return Val(value.span) }
+        return None
+    }
+    if value.kind == .RawAddressOf(place) {
+        if place == .Local(local) {
+            if sema_stmt_for_in_tree_local_is(local, key) { return Val(value.span) }
+        }
+    }
+    if value.kind == .Lambda(lambda) {
+        loop capture in lambda.captures {
+            if sema_stmt_for_in_tree_local_is(capture.local, key) { return Val(value.span) }
+        }
+    }
+    if value.kind == .InlineBlock(body) {
+        if sema_stmt_for_in_tree_assigns(body, key) { return Val(value.span) }
+    }
+    ^found: Span?{None}
+    tree_each_expr_child(value, fn(^found, child: TExpr) {
+        if found == None { found = sema_stmt_for_in_tree_expr_touches_field(child, key, field, graph, arena) }
+    })
+    found
+}
+
+// sema_stmt_for_in_tree_expr_touches_field of node row `index` of `tree`.
+sema_stmt_for_in_row_touches_field: fn(tree: BodyTree, index: Int, key: SymbolID, field: String, graph: SemaRegistrationGraph) -> Span? {
+    row: index - tree.node_base
+    if tree.nodes[row].kind == .Field(receiver, member) {
+        if sema_stmt_for_in_row_is_local(tree, receiver, key) {
+            if member.name == field { return Val(tree.nodes[row].span) }
+            return None
+        }
+    }
+    if tree.nodes[row].kind == .MethodCall(receiver, method, _, args) {
+        if sema_stmt_for_in_row_is_local(tree, receiver, key) {
+            if !sema_stmt_for_in_footprint_leaves(graph, method.symbol, field) { return Val(tree.nodes[row].span) }
+            loop argument in args {
+                if sema_stmt_for_in_row_touches_field(tree, argument.value, key, field, graph) == .Val(span) { return Val(span) }
+            }
+            return None
+        }
+    }
+    if tree.nodes[row].kind == .Local(local) {
+        if sema_stmt_for_in_tree_local_is(local, key) { return Val(tree.nodes[row].span) }
+        return None
+    }
+    if tree.nodes[row].kind == .RawAddressOf(place) {
+        if place == .Local(local) {
+            if sema_stmt_for_in_tree_local_is(local, key) { return Val(tree.nodes[row].span) }
+        }
+    }
+    if tree.nodes[row].kind == .Lambda(lambda) {
+        loop capture in lambda.captures {
+            if sema_stmt_for_in_tree_local_is(capture.local, key) { return Val(tree.nodes[row].span) }
+        }
+    }
+    if tree.nodes[row].kind == .InlineBlock(body) {
+        if sema_stmt_for_in_row_assigns(tree, body, key) { return Val(tree.nodes[row].span) }
+    }
+    ^found: Span?{None}
+    body_each_node_kind_child(tree, tree.nodes[row].kind, fn(^found, child: Int) {
+        if found == None { found = sema_stmt_for_in_row_touches_field(tree, child, key, field, graph) }
+    })
+    found
+}
+
+// True when `value` is the local `key` itself, read, borrowed, or
+// dereferenced: the receiver of `key.f` or `key.m()`.
+sema_stmt_for_in_tree_is_local: fn(value: TExpr, key: SymbolID, arena: BodyTree) -> Bool {
+    if value.kind == .Flat(index) { return sema_stmt_for_in_row_is_local(arena, index, key) }
+    if value.kind == .Local(local) { return sema_stmt_for_in_tree_local_is(local, key) }
+    if value.kind == .Borrow(place, _) { return sema_stmt_for_in_tree_is_local(place, key, arena) }
+    if value.kind == .Deref(inner) { return sema_stmt_for_in_tree_is_local(inner, key, arena) }
+    false
+}
+
+sema_stmt_for_in_row_is_local: fn(tree: BodyTree, index: Int, key: SymbolID) -> Bool {
+    row: index - tree.node_base
+    if tree.nodes[row].kind == .Local(local) { return sema_stmt_for_in_tree_local_is(local, key) }
+    if tree.nodes[row].kind == .Borrow(place, _) { return sema_stmt_for_in_row_is_local(tree, place, key) }
+    if tree.nodes[row].kind == .Deref(inner) { return sema_stmt_for_in_row_is_local(tree, inner, key) }
+    false
+}
+
+// True when the registered method `symbol` has a receiver footprint, stated
+// or inferred, that leaves the field `field` out. A method without one
+// touches its whole receiver.
+sema_stmt_for_in_footprint_leaves: fn(graph: SemaRegistrationGraph, symbol: SymbolID, field: String) -> Bool {
+    footprint: sema_footprint_for_method_symbol(graph, symbol) ?? return false
+    !footprint.contains(field)
 }
 
 // A whole-local assignment `key = …` at any depth: its place is not an
@@ -1396,7 +1595,7 @@ sema_stmt_index_root_with_stmt: fn(type_table: Interner, type_delta: ^[InternerD
             }
             false
         }
-        .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Impure | .Reactive | .Shield | .Defer | .Switched | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember -> false
+        .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Impure | .Reactive | .Shield | .Defer | .Switched | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember -> false
     }
 }
 
@@ -1557,7 +1756,7 @@ sema_stmt_index_root_with_expr: fn(type_table: Interner, type_delta: ^[InternerD
 sema_stmt_for_in_consumes_collection: fn(type_table: Interner, type_delta: [InternerDelta], collection_type: TypeID, item_type: TypeID) -> Bool {
     if types_view(type_table, type_delta, collection_type) == {
         .List(_) | .FixedList(_, _) -> return sema_stmt_for_in_type_requires_owned_iteration(type_table, type_delta, item_type)
-        .Apply(name, _) -> return name == "Stream" || name == "Iter" || name == "ViewIter"
+        .Apply(_, _) -> return sema_collection_is_iter(type_table, type_delta, collection_type)
         .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
     }
 }
@@ -1565,7 +1764,9 @@ sema_stmt_for_in_consumes_collection: fn(type_table: Interner, type_delta: [Inte
 sema_stmt_for_in_by_value: fn(type_table: Interner, type_delta: [InternerDelta], collection_type: TypeID, item_type: TypeID) -> Bool {
     if types_view(type_table, type_delta, collection_type) == {
         .List(_) | .FixedList(_, _) -> return sema_stmt_for_in_type_requires_owned_iteration(type_table, type_delta, item_type)
-        .Apply(name, _) -> return name == "Stream" || name == "Iter"
+        // An owned native iterator (`Iter<T>`, a generator's `Stream<T>`)
+        // hands its items over; a ViewIter lends them.
+        .Apply(_, _) -> return sema_collection_kind(type_table, type_delta, collection_type) == .Val(.Iter(_))
         .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
     }
 }
@@ -1605,6 +1806,30 @@ sema_stmt_for_in_mut_collection_supported: fn(type_table: Interner, type_delta: 
     }
 }
 
+// A loop over a value that is its own Iterator advances it in place, one
+// `next(^self)` per step: a kept source is a `^` local, which holds what the
+// loop left of it afterwards; a fresh value or a take belongs to the loop. A
+// field or element would advance a copy, so it is bound to a local first.
+sema_stmt_for_in_iterator_place: fn(ast_names: NameTable, tables: ASTTables, collection_expr: ExprNode, taken: Bool, check: ^SemaBodyCheck) -> Bool {
+    if taken { return true }
+    span: ast_over_expr_span(tables, check.tables_own, collection_expr)
+    kind: ast_over_expr_kind(tables, check.tables_own, collection_expr)
+    if kind == .Field || kind == .OptField || kind == .Index || kind == .Deref || kind == .Place {
+        check.diagnostics.push(sema_error("E0111", span, "a loop over this Iterator would advance a copy of it", "each step calls the source's `next(^self)`, which changes it in place, and only a local holds it in place", "bind it to a `^` local first, or loop over its `.move()`"))
+        return false
+    }
+    if kind != .Ident { return true }
+    root_name: sema_stmt_for_in_expr_root_ident(ast_names, tables, check.tables_own, collection_expr) ?? return true
+    index: sema_scope_resolve_index(check.scopes, root_name) ?? return true
+    binding: check.scopes.bindings[index]
+    if !binding.mutable {
+        check.diagnostics.push(sema_error("E0111", span, "`{root_name}` was made with `:`, so this loop can't advance it", "each step calls the source's `next(^self)`, which changes it in place", "declare it `^{root_name}`, or loop over `{root_name}.move()`"))
+        return false
+    }
+    sema_ownership_note_binding_write(^check.state, binding)
+    true
+}
+
 sema_stmt_for_in_check_mut_place: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, tables: ASTTables, collection_expr: ExprNode, collection_ty: TypeID, item_name: String, check: ^SemaBodyCheck) -> Bool {
     if !sema_stmt_for_in_mut_collection_supported(type_table, type_delta, collection_ty) {
         check.diagnostics.push(sema_error("E0109", ast_over_expr_span(tables, check.tables_own, collection_expr), "`loop ^{item_name} in ...` requires a mutable list (`[T]`, `[T#N]`, or `ViewMut<T>`), not `{type_name(types_syntax(type_table, type_delta, collection_ty))}`", "in-place mutable element iteration updates each element directly inside contiguous list storage", "iterate over a changeable `[T]`, `[T#N]`, or `ViewMut<T>`, or drop `^` for read-only iteration"))
@@ -1642,11 +1867,27 @@ sema_stmt_for_in_mut_exclusivity_error: fn(root_name: String, item_name: String,
     sema_error("E0507", span, "While `loop ^{item_name} in {root_name}` mutates elements in place, `{root_name}` cannot be accessed directly", "The mutable element binding `^{item_name}` holds exclusive write access to `{root_name}` for the duration of the loop, so reading or modifying `{root_name}` directly would alias an active mutable element.", "Read and update elements through `{item_name}`, or compute values from `{root_name}` before the loop.")
 }
 
-sema_stmt_for_in_check_mut_exclusivity: fn(root_name: String?, root_id: SymbolID?, item_name: String, fallback_span: Span, references_before: Int, diagnostics_before: Int, statements: [TStmt], check: ^SemaBodyCheck) -> Bool {
+sema_stmt_for_in_field_exclusivity_error: fn(root_name: String, field: String, item_name: String, span: Span) -> Diagnostic {
+    sema_error("E0507", span, "While `loop ^{item_name}` mutates the elements of `{root_name}.{field}` in place, `{root_name}.{field}` cannot be accessed directly", "The mutable element binding `^{item_name}` holds exclusive write access to `{root_name}.{field}` for the duration of the loop. Using the field, the whole `{root_name}`, or a method on `{root_name}` whose footprint includes `{field}` would alias an active mutable element.", "Read and update elements through `{item_name}`. Inside the loop, use only the other fields of `{root_name}`, or methods whose footprint leaves `{field}` out (`^self.[...]`). Otherwise, compute values from `{root_name}` before the loop.")
+}
+
+// A write loop over one field of its root (sema_stmt_for_in_source_field)
+// locks only that field, so the rest of the root stays usable in the body.
+// A write loop over the whole root locks all of it.
+sema_stmt_for_in_check_mut_exclusivity: fn(root_name: String?, root_id: SymbolID?, source_field: String?, item_name: String, fallback_span: Span, references_before: Int, diagnostics_before: Int, statements: [TStmt], graph: SemaRegistrationGraph, check: ^SemaBodyCheck) -> Bool {
     name: root_name.copy() ?? return true
     id: root_id.copy() ?? return true
     loop index in diagnostics_before..<check.diagnostics.len() {
         if check.diagnostics[index].code == "E0507" { return false }
+    }
+    // The ownership references name only the root, not the field a use
+    // reaches, so a field source reads the checked body itself.
+    if source_field == .Val(field) {
+        if sema_stmt_for_in_tree_touches_field(statements, id, field, graph, check.context.arena.tree, fallback_span) == .Val(span) {
+            check.diagnostics.push(sema_stmt_for_in_field_exclusivity_error(name, field, item_name, span))
+            return false
+        }
+        return true
     }
     loop index in references_before..<check.state.references.len() {
         reference: check.state.references[index]
@@ -1839,16 +2080,20 @@ sema_stmt_for_in_item_type: fn(type_table: Interner, type_delta: ^[InternerDelta
         // copy: `key` and `value` are payloads of read parameter `collection_type`, which keeps the originals; the new TypeTupleField's fields own `key` and `value`
         .Map(key, _, value) -> return types_make(type_table, ^type_delta, TypeView.Tuple{fields: [TypeIDTupleField]{TypeIDTupleField{name: "key", ty: key.copy()}, TypeIDTupleField{name: "value", ty: value.copy()}}})
         .Apply(name, args) -> {
-            if (name == "Iter" || name == "ViewIter" || name == "Stream" || name == "View" || name == "ViewMut" || name == "ComputeViewMut" || name == "Receiver") && args.len() == 1 {
+            if sema_collection_is_iter(type_table, type_delta, collection_type) {
+                return sema_collection_iter_element(type_table, type_delta, collection_type)
+            }
+            if (name == "View" || name == "ViewMut" || name == "ComputeViewMut" || name == "Receiver") && args.len() == 1 {
                 return args[0]
             }
         }
         .Named(_) | .Never -> {
             name: type_written_head(types_syntax(type_table, type_delta, collection_type))
-            if name == "FileLines" || name == "StdinLines" || name == "ProcessLines" {
-                return TYPE_ID_STRING
+            if name == {
+                "FileLines" | "StdinLines" | "ProcessLines" -> return TYPE_ID_STRING
+                "Range" -> return TYPE_ID_INT
+                else -> {}
             }
-            if name == "Range" { return TYPE_ID_INT }
         }
         .InlineRange(_, _, _) -> return TYPE_ID_INT
         .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}

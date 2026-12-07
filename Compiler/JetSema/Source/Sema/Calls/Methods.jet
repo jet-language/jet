@@ -109,6 +109,7 @@ use jet_foundation.[
     owned_trait,
     owned_trait_declares,
     owned_trait_operator_hook,
+    sema_collection_is_iter,
     sema_collection_is_list,
     sema_collection_method_contract,
     sema_collection_receiver_element,
@@ -627,7 +628,7 @@ sema_call_type_param_method_trait: fn(program: SemaProgramTables, method: String
     loop owned in OWNED_TRAITS {
         if !owned_trait_declares(owned, method) { skip }
         if best == .Val(current) && current <= owned.name { skip }
-        best = Val(owned.name)
+        best = Val(owned.name.copy())
     }
     graph: program.registration_graph
     loop graph_module in graph.modules {
@@ -857,10 +858,10 @@ sema_call_collect_method_inference_facts: fn(type_delta: ^[InternerDelta], table
     loop parameter_type in facts.parameter_types { parameter_types.push(parameter_type) }
     loop argument_type in facts.argument_types { argument_types.push(argument_type) }
     loop row in returns {
-        parameter_types.push(row.required)
-        argument_types.push(row.value)
+        parameter_types.push(row.required.copy())
+        argument_types.push(row.value.copy())
     }
-    SemaCallInferenceFacts{parameter_types: parameter_types, argument_types: argument_types, waiting: facts.waiting, failed: facts.failed, failed_expected: facts.failed_expected, lambda_returns: facts.lambda_returns}
+    SemaCallInferenceFacts{parameter_types: parameter_types, argument_types: argument_types, waiting: facts.waiting.copy(), failed: facts.failed.copy(), failed_expected: facts.failed_expected.copy(), lambda_returns: facts.lambda_returns.copy()}
 }
 
 // A lambda whose parameters are not written still fills the type parameters
@@ -1346,10 +1347,10 @@ sema_call_method_checked_visible: fn(type_delta: ^[InternerDelta], tables: ASTTa
         call_receiver = all_args[0].value.copy()
         lowered = [TCallArg]{}
         loop index in 1..<all_args.len() { lowered.push(all_args[index].copy()) }
-        contract_bindings = checked_contract.bindings
-        contract_nodes = checked_contract.contracts
+        contract_bindings = checked_contract.bindings.copy()
+        contract_nodes = checked_contract.contracts.copy()
     }
-    ^call_value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.MethodCall{receiver: call_receiver.copy(), method: resolved_candidate.method, type_args: resolved_candidate.type_args, args: lowered.copy()}, span)
+    ^call_value: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.MethodCall{receiver: call_receiver.copy(), method: resolved_candidate.method.copy(), type_args: resolved_candidate.type_args.copy(), args: lowered.copy()}, span)
     if host_method && lowered.len() > 0 {
         ^callback: lowered[0].value.copy()
         if host_stored {
@@ -1424,7 +1425,7 @@ sema_call_check_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, prog
     if trait_candidates.len() > 0 { candidates = trait_candidates }
     candidate: sema_call_resolve_method(^type_delta, tables, receiver_value.ty, routed_method, args, method_span, candidates, program, environment, ^check) ?? return None
     checked: sema_call_method_checked_from_value(^type_delta, tables, program, environment, ^check, receiver, receiver_value, candidate, args, [SemaCallDefaultValue]{}, expected, span) ?? return None
-    Val(checked.value)
+    Val(checked.value.copy())
 }
 
 // App handler registrations. Each handler reaches the App graph as one
@@ -1631,7 +1632,7 @@ sema_app_route_binding: fn(type_delta: ^[InternerDelta], tables: ASTTables, meth
             parts.push("d")
             skip
         }
-        ^ty: parameter.ty
+        ^ty: parameter.ty.copy()
         ^optional: false
         if types_view(program.registration_graph.interner, type_delta, ty) == .Option(inner) {
             ty = inner
@@ -1639,7 +1640,7 @@ sema_app_route_binding: fn(type_delta: ^[InternerDelta], tables: ASTTables, meth
         }
         if sema_http_route_find_struct(^type_delta, program, environment, check, ty, shape.module_identity) == .Val(definition) {
             fields: [loop field in definition.fields {
-                ^field_type: field.ty
+                ^field_type: field.ty.copy()
                 ^suffix: ""
                 if field_type == .Option(inner) {
                     field_type = inner
@@ -1707,7 +1708,7 @@ sema_app_expand_route_root: fn(roots: [AppRouteRoot], name: String, span: Span, 
             diagnostics.push(sema_error("E2806", span, "Convention file `{provenance}` has an unsupported bracket part `{part}`", "a bracket part must be one whole `[name]` that captures one address part", "rename the part to `[name]`, such as `[id]`"))
             skip
         }
-        registrations.push(SemaAppRouteRegistration{path: address.path, provenance: provenance})
+        registrations.push(SemaAppRouteRegistration{path: address.path.copy(), provenance: provenance})
     }
     registrations
 }
@@ -1949,7 +1950,7 @@ sema_call_app_permission_purpose: fn(member: String, alias: String, named: Strin
     ^missing: [String]{}
     loop variant in variants {
         if named == .Val(only) && only != variant { skip }
-        key: variant.lower()
+        key: variant.to_lower()
         if !graph.build_facts.purposes.contains(key) { missing.push(key) }
     }
     if missing.len() == 0 {
@@ -2142,12 +2143,15 @@ sema_call_builtin_method_arities: fn(type_table: Interner, type_delta: ^[Interne
         }
     }
     if sema_collection_is_list(type_table, type_delta, ty) {
-        if method == "para_map" {
-            sema_call_push_arity(^arities, 1)
-            sema_call_push_arity(^arities, 2)
+        if method == {
+            "para_map" -> {
+                sema_call_push_arity(^arities, 1)
+                sema_call_push_arity(^arities, 2)
+            }
+            "para_filter" | "para_partition" -> sema_call_push_arity(^arities, 1)
+            "para_fold" -> sema_call_push_arity(^arities, 3)
+            else -> {}
         }
-        if method == "para_filter" || method == "para_partition" { sema_call_push_arity(^arities, 1) }
-        if method == "para_fold" { sema_call_push_arity(^arities, 3) }
     }
     loop row in BUILTIN_METHOD_ROWS {
         if row.name == method && builtin_method_receiver_accepts(type_table, type_delta, row.receiver, ty) {
@@ -2173,13 +2177,13 @@ sema_call_builtin_method_pool: fn(type_table: Interner, type_delta: [InternerDel
     owner: sema_call_method_leaf(sema_call_receiver_method_label(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, receiver)))
     if owner == {
         "Duration" -> {
-            loop row in DURATION_SOURCE_METHODS { pool.push(row.name) }
+            loop row in DURATION_SOURCE_METHODS { pool.push(row.name.copy()) }
         }
         "Decimal" -> {
-            pool = [String]{"add", "sub", "mul", "div", "rounded", "equal", "compare", "to_string", "to_float"}
+            pool = [String]{"add", "sub", "mul", "div", "rounded", "equal", "compare", "to_string"}
         }
         "Fraction" -> {
-            pool = [String]{"add", "sub", "mul", "div", "numerator", "denominator", "rounded", "to_string", "to_float", "is_zero", "equal"}
+            pool = [String]{"add", "sub", "mul", "div", "numerator", "denominator", "rounded", "to_string", "is_zero", "equal"}
         }
         "Clock" -> pool = [String]{"now", "tick", "advance", "wait"}
         "Task" -> pool = [String]{"join", "detach", "pause", "resume", "cancel", "trace"}
@@ -2419,12 +2423,15 @@ SEMA_METHOD_IDIOMS: [SemaMethodIdiom]{
     {receiver: "List", foreign: "append", note: "a Jet list grows with `push`", spelling: "value.push(item)", rename: "push", witness: "run: fn() {{\n    ^value: [1, 2]\n    item: 3\n    value.push(item)\n    print(value)\n}}\n"},
     {receiver: "List", foreign: "size", note: "a Jet list's length is the method `len`", spelling: "value.len()", rename: "len", witness: "run: fn() {{\n    value: [1, 2, 3]\n    print(value.len())\n}}\n"},
     {receiver: "List", foreign: "push_back", note: "a Jet list grows at its end with `push`", spelling: "value.push(item)", rename: "push", witness: "run: fn() {{\n    ^value: [1, 2]\n    item: 3\n    value.push(item)\n    print(value)\n}}\n"},
+    {receiver: "List", foreign: "sorted", note: "a Jet list sorts in place with the method `sort`", spelling: "value.sort()", rename: "sort", witness: "run: fn() {{\n    ^value: [3, 1, 2]\n    value.sort()\n    print(value)\n}}\n"},
     {receiver: "String", foreign: "length", note: "a Jet string's length is the method `len`", spelling: "value.len()", rename: "len", witness: "run: fn() {{\n    value: \"ada\"\n    print(value.len())\n}}\n"},
     {receiver: "String", foreign: "toUpperCase", note: "Jet spells JavaScript's `toUpperCase` as `to_upper`", spelling: "value.to_upper()", rename: "to_upper", witness: "run: fn() {{\n    value: \"ada\"\n    print(value.to_upper())\n}}\n"},
     {receiver: "String", foreign: "toLowerCase", note: "Jet spells JavaScript's `toLowerCase` as `to_lower`", spelling: "value.to_lower()", rename: "to_lower", witness: "run: fn() {{\n    value: \"ADA\"\n    print(value.to_lower())\n}}\n"},
     {receiver: "", foreign: "len", note: "a length is the method `len` on the value", spelling: "value.len()", witness: "run: fn() {{\n    value: [1, 2, 3]\n    print(value.len())\n}}\n"},
     {receiver: "", foreign: "str", note: "Jet puts a value into text by writing it inside the string", spelling: "\"{{value}}\"", witness: "run: fn() {{\n    value: 7\n    print(\"{{value}}\")\n}}\n"},
     {receiver: "", foreign: "range", note: "a Jet range is written with `..<`", spelling: "0..<value", witness: "run: fn() {{\n    value: 3\n    loop i in 0..<value {{\n        print(i)\n    }}\n}}\n"},
+    {receiver: "", foreign: "sorted", note: "a Jet list sorts in place with the method `sort`", spelling: "value.sort()", witness: "run: fn() {{\n    ^value: [3, 1, 2]\n    value.sort()\n    print(value)\n}}\n"},
+    {receiver: "", foreign: "Counter", note: "Jet counts each item with the method `counts` on the list", spelling: "value.counts()", witness: "run: fn() {{\n    value: [\"a\", \"b\", \"a\"]\n    print(value.counts().len())\n}}\n"},
     {receiver: "", foreign: "console.log", note: "Jet prints a line with `print`", spelling: "print(value)", rename: "print", witness: "run: fn() {{\n    value: \"hi\"\n    print(value)\n}}\n"},
 }
 
@@ -2704,10 +2711,7 @@ sema_call_option_nominal: fn(type_table: Interner, type_delta: [InternerDelta], 
 }
 
 sema_call_is_iter_receiver: fn(type_table: Interner, type_delta: [InternerDelta], receiver: TypeID) -> Bool {
-    if types_view(type_table, type_delta, sema_expr_unwrap_tag(type_table, type_delta, receiver)) == {
-        .Apply(name, _) -> name == "Iter" || name == "ViewIter"
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
+    sema_collection_is_iter(type_table, type_delta, receiver)
 }
 
 // The missing-method tail: a built-in receiver reports its arity or E0311
@@ -2805,88 +2809,45 @@ sema_builtin_stream_spec: fn(type_table: Interner, type_delta: ^[InternerDelta],
     bytes: types_make(type_table, ^type_delta, TypeView.List{element: u8})
     // The cursor and reader methods record no receiver write, so a read binding
     // or parameter calls them without a `^` mark.
-    if owner == "Cursor" {
-        if method == "take_until" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.CursorTakeUntil, types_make(type_table, ^type_delta, TypeView.Result{ok: string, err: string}), [SemaCallParam]{sema_builtin_handle_param("delimiter", string, AccessConvention.Read)}))
+    if owner == {
+        "Cursor" -> {
+            if method == {
+                "take_until" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.CursorTakeUntil, types_make(type_table, ^type_delta, TypeView.Result{ok: string, err: string}), [SemaCallParam]{sema_builtin_handle_param("delimiter", string, AccessConvention.Read)}))
+                "skip_ws" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.CursorSkipWs, unit, [SemaCallParam]{}))
+                else -> {}
+            }
         }
-        if method == "skip_ws" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.CursorSkipWs, unit, [SemaCallParam]{}))
+        "Reader" -> {
+            none: [SemaCallParam]{}
+            if method == {
+                "read_u8" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadU8, types_make(type_table, ^type_delta, TypeView.Result{ok: u8, err: string}), none))
+                "read_i8" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadI8, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_I8, err: string}), none))
+                "read_u16_le" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadU16Le, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_U16, err: string}), none))
+                "read_u16_be" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadU16Be, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_U16, err: string}), none))
+                "read_i16_le" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadI16Le, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_I16, err: string}), none))
+                "read_i16_be" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadI16Be, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_I16, err: string}), none))
+                "read_u32_le" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadU32Le, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_U32, err: string}), none))
+                "read_u32_be" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadU32Be, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_U32, err: string}), none))
+                "read_i32_le" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadI32Le, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_I32, err: string}), none))
+                "read_i32_be" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadI32Be, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_I32, err: string}), none))
+                "read_u64_le" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadU64Le, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_U64, err: string}), none))
+                "read_u64_be" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadU64Be, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_U64, err: string}), none))
+                "read_i64_le" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadI64Le, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_I64, err: string}), none))
+                "read_i64_be" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadI64Be, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_I64, err: string}), none))
+                "read_f32_le" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadF32Le, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_FLOAT32, err: string}), none))
+                "read_f32_be" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadF32Be, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_FLOAT32, err: string}), none))
+                "read_f64_le" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadF64Le, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_FLOAT, err: string}), none))
+                "read_f64_be" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadF64Be, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_FLOAT, err: string}), none))
+                "peek" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderPeek, types_make(type_table, ^type_delta, TypeView.Result{ok: u8, err: string}), none))
+                "seek" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderSeek, types_make(type_table, ^type_delta, TypeView.Result{ok: unit, err: string}), [SemaCallParam]{sema_builtin_handle_param("offset", TYPE_ID_INT, AccessConvention.Read)}))
+                "skip" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderSkip, types_make(type_table, ^type_delta, TypeView.Result{ok: unit, err: string}), [SemaCallParam]{sema_builtin_handle_param("count", TYPE_ID_INT, AccessConvention.Read)}))
+                "take" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderTake, types_make(type_table, ^type_delta, TypeView.Result{ok: bytes, err: string}), [SemaCallParam]{sema_builtin_handle_param("count", TYPE_ID_INT, AccessConvention.Read)}))
+                "remaining" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderRemaining, TYPE_ID_INT, none))
+                "is_at_end" -> return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderAtEnd, TYPE_ID_BOOL, none))
+                else -> {}
+            }
         }
-    }
-    if owner == "Reader" {
-        none: [SemaCallParam]{}
-        if method == "read_u8" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadU8, types_make(type_table, ^type_delta, TypeView.Result{ok: u8, err: string}), none))
-        }
-        if method == "read_i8" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadI8, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_I8, err: string}), none))
-        }
-        if method == "read_u16_le" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadU16Le, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_U16, err: string}), none))
-        }
-        if method == "read_u16_be" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadU16Be, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_U16, err: string}), none))
-        }
-        if method == "read_i16_le" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadI16Le, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_I16, err: string}), none))
-        }
-        if method == "read_i16_be" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadI16Be, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_I16, err: string}), none))
-        }
-        if method == "read_u32_le" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadU32Le, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_U32, err: string}), none))
-        }
-        if method == "read_u32_be" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadU32Be, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_U32, err: string}), none))
-        }
-        if method == "read_i32_le" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadI32Le, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_I32, err: string}), none))
-        }
-        if method == "read_i32_be" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadI32Be, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_I32, err: string}), none))
-        }
-        if method == "read_u64_le" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadU64Le, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_U64, err: string}), none))
-        }
-        if method == "read_u64_be" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadU64Be, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_U64, err: string}), none))
-        }
-        if method == "read_i64_le" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadI64Le, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_I64, err: string}), none))
-        }
-        if method == "read_i64_be" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadI64Be, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_I64, err: string}), none))
-        }
-        if method == "read_f32_le" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadF32Le, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_FLOAT32, err: string}), none))
-        }
-        if method == "read_f32_be" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadF32Be, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_FLOAT32, err: string}), none))
-        }
-        if method == "read_f64_le" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadF64Le, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_FLOAT, err: string}), none))
-        }
-        if method == "read_f64_be" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderReadF64Be, types_make(type_table, ^type_delta, TypeView.Result{ok: TYPE_ID_FLOAT, err: string}), none))
-        }
-        if method == "peek" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderPeek, types_make(type_table, ^type_delta, TypeView.Result{ok: u8, err: string}), none))
-        }
-        if method == "seek" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderSeek, types_make(type_table, ^type_delta, TypeView.Result{ok: unit, err: string}), [SemaCallParam]{sema_builtin_handle_param("offset", TYPE_ID_INT, AccessConvention.Read)}))
-        }
-        if method == "skip" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderSkip, types_make(type_table, ^type_delta, TypeView.Result{ok: unit, err: string}), [SemaCallParam]{sema_builtin_handle_param("count", TYPE_ID_INT, AccessConvention.Read)}))
-        }
-        if method == "take" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderTake, types_make(type_table, ^type_delta, TypeView.Result{ok: bytes, err: string}), [SemaCallParam]{sema_builtin_handle_param("count", TYPE_ID_INT, AccessConvention.Read)}))
-        }
-        if method == "remaining" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderRemaining, TYPE_ID_INT, none))
-        }
-        if method == "is_at_end" {
-            return Val(sema_builtin_stream_read_spec(BodyHandleOp.ReaderAtEnd, TYPE_ID_BOOL, none))
-        }
+        else -> {}
     }
     None
 }

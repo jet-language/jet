@@ -470,7 +470,7 @@ sema_stmt_check_destructure: fn(type_delta: ^[InternerDelta], tables: ASTTables,
             // carrier the S74 member-name law (syntax-decisions.md:982) exempts.
             ^positional: false
             if types_view(program.registration_graph.interner, type_delta, ty) == {
-                .Tuple(canonical) -> { fields = [loop cf in canonical { TypeTupleField{name: cf.name, ty: types_syntax(program.registration_graph.interner, type_delta, cf.ty)} }] }
+                .Tuple(canonical) -> { fields = [loop cf in canonical { TypeTupleField{name: cf.name.copy(), ty: types_syntax(program.registration_graph.interner, type_delta, cf.ty)} }] }
                 .Apply(name, args) -> {
                     if name == "VJPRun" && args.len() == 1 && elements.len() == 2 {
                         fields = sema_stmt_vjp_run_positional_fields(program.registration_graph.interner, ^type_delta, args[0])
@@ -526,7 +526,7 @@ sema_stmt_check_destructure: fn(type_delta: ^[InternerDelta], tables: ASTTables,
         binds.push(TDestructureBinding{local: local.copy(), field: field.name.copy()})
         ^projected_binding: binding
         projected_binding.name = sema_intern_name(program, ^check.context, local.name)
-        projected_binding.name_span = local.span
+        projected_binding.name_span = local.span.copy()
         projected_binding.pattern = None
         projected_binding.ty = Val(field.ty.copy())
         // copy: every projected field reads the same initializer, and `fields` stays with the destructure
@@ -748,7 +748,7 @@ sema_stmt_check_binding: fn(type_delta: ^[InternerDelta], tables: ASTTables, bin
         statement: sema_stmt_check_destructure(^type_delta, tables, binding, pattern, program, environment, ^check)
         if statement != None {
             loop name in sema_stmt_destructure_names(pattern) {
-                local_name: if name.rename == .Val(rename) { rename.name } else { name.name }
+                local_name: if name.rename == .Val(rename) { rename.name } else { name.name.copy() }
                 index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, local_name)) ?? skip
                 sema_ownership_note_frozen_binding(program.registration_graph.interner.names, tables, check.tables_own, ^check.state, check.scopes.bindings[index].symbol.id, binding.init, check.scopes)
             }
@@ -961,7 +961,7 @@ sema_stmt_check_binding: fn(type_delta: ^[InternerDelta], tables: ASTTables, bin
     local.mutable = binding.mutable
     local.integer_bounds = bounds
     ^let_ty: TLetTy.Inferred
-    if binding.ty != None { let_ty = TLetTy.Annotated{ty: init.ty, wrapper: TLetWrapper.Plain} }
+    if binding.ty != None { let_ty = TLetTy.Annotated{ty: init.ty.copy(), wrapper: TLetWrapper.Plain} }
     // The view is a borrowed text place; its source type stays `String`.
     if string_view { let_ty = TLetTy.StrView }
     ^stored: view_init ?? init
@@ -984,7 +984,7 @@ sema_stmt_check_binding: fn(type_delta: ^[InternerDelta], tables: ASTTables, bin
                 }
             }
         }
-        local.run_time_reason = computed.reason
+        local.run_time_reason = computed.reason.copy()
     }
     Val(TStmt.Let{local: local, let_ty: let_ty, init: stored, span: span})
 }
@@ -1069,7 +1069,7 @@ sema_stmt_check_range_conversion: fn(type_delta: ^[InternerDelta], tables: ASTTa
             args: method_call_view.args
             check.diagnostics.push(sema_range_runtime_conversion(head, sema_name_text(program, check.context, method), ast_over_expr_span(tables, check.tables_own, args[0].expr)))
         }
-        return Val(TExpr{ty: success, kind: value.kind, span: value.span})
+        return Val(TExpr{ty: success, kind: value.kind.copy(), span: value.span.copy()})
     }
     sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)
 }
@@ -1421,7 +1421,7 @@ sema_stmt_check_prepared_binding: fn(type_delta: ^[InternerDelta], tables: ASTTa
     }
     ^value: sema_expr_comptime_value(init, check.context)
     if value == None { value = sema_fact_constant_path_value(init, check.context) }
-    ^ty: init.ty
+    ^ty: init.ty.copy()
     init_span: ast_over_expr_span(tables, check.tables_own, binding.init)
     params: sema_comptime_generic_site_params(type_delta, program.registration_graph.interner, check.context, reflection_start)
     if params.len() > 0 {
@@ -1444,8 +1444,8 @@ sema_stmt_check_prepared_binding: fn(type_delta: ^[InternerDelta], tables: ASTTa
             // after, so the body checks complete and its pass may land in it.
             return Val(TStmt.Inline{body: [TStmt]{}, span: Span{start: binding.name_span.start, end: init_span.end}})
         }
-        value = Val(body_value.value)
-        ty = body_value.ty
+        value = Val(body_value.value.copy())
+        ty = body_value.ty.copy()
     }
     known: value ?? return None
     if !sema_stmt_declare_comptime_local(type_delta, binding, ty, Val(known), program, environment, ^check) { return None }

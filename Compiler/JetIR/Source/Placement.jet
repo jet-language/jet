@@ -1,0 +1,35 @@
+// Placing a built function at one line of another source: a `jet build`
+// image names each function a marker made whole by its label's line in the
+// file's expanded companion (JetDriver ExpandSource.jet), so its line rows,
+// DWARF and fault reports point there while the code it calls keeps its
+// own lines.
+
+// Places function `index` of `m` at line `line` of `file`: its declaration,
+// each instruction's source line (its call-site row and inline site kept),
+// each call site's line (at its first column), each named slot's line and
+// each masked branch's. A line below 1 names no source line and stays.
+// The build runs it before the optimizer, so a copy inlined elsewhere shows
+// its call site in the caller's file (OptInline.jet).
+ir_function_place: fn(m: ^IRModule, index: Int, file: String, line: Int) {
+    named: ir_name_of(^m, file)
+    m.functions[index].source_file = named
+    m.functions[index].line = line
+    loop at in 0..<m.functions[index].code_line.len() {
+        code: m.functions[index].code_line[at]
+        source: ir_code_line_source(code)
+        if source > 0 { m.functions[index].code_line[at] = code - source + line }
+    }
+    loop row in 0..<(m.functions[index].call_sites.len() /% IR_CALL_SITE_WORDS) {
+        word: IR_CALL_SITE_WORDS * row
+        if m.functions[index].call_sites[word] > 0 {
+            m.functions[index].call_sites[word] = line
+            m.functions[index].call_sites[word + 1] = 1
+        }
+    }
+    loop at in 0..<m.functions[index].slot_line.len() {
+        if m.functions[index].slot_line[at] > 0 { m.functions[index].slot_line[at] = line }
+    }
+    loop at in 0..<m.functions[index].masked.len() {
+        if m.functions[index].masked[at] > 0 { m.functions[index].masked[at] = line }
+    }
+}

@@ -103,12 +103,12 @@ jet_driver_load_events: fn(load: JetDriverLoadResult) -> [CompilerEventRecord] {
     jet_driver_event_order(^order)
     ^events: [CompilerEventRecord]{}
     loop row in order {
-        events.push(compiler_event_record(COMPILER_EVENT_PARSED, [TComptimeValue]{TComptimeValue.String{value: row.path}, TComptimeValue.String{value: load.modules[row.index].module_name.copy()}}))
+        events.push(compiler_event_record(COMPILER_EVENT_PARSED, [TComptimeValue]{TComptimeValue.String{value: row.path.copy()}, TComptimeValue.String{value: load.modules[row.index].module_name.copy()}}))
     }
     loop row in order {
         loaded: load.modules[row.index]
         if loaded.module_identity == load.entry_module_identity { skip }
-        files: TComptimeValue.List{values: [TComptimeValue]{TComptimeValue.String{value: row.path}}}
+        files: TComptimeValue.List{values: [TComptimeValue]{TComptimeValue.String{value: row.path.copy()}}}
         events.push(compiler_event_record(COMPILER_EVENT_IMPORTED, [TComptimeValue]{TComptimeValue.String{value: loaded.module_name.copy()}, files}))
     }
     events
@@ -119,21 +119,27 @@ jet_driver_load_events: fn(load: JetDriverLoadResult) -> [CompilerEventRecord] {
 // injected), by module path and declaration order, with the names of the
 // declarations it calls in first-call order. The settled round lists the
 // FunctionInfo of each (jet_driver_settled_functions).
-jet_driver_checked_events: fn(graph: SemaGraphResult, registration: SemaRegistrationGraph) -> [CompilerEventRecord] {
+// Declarations collected from `graph` for the declared/checked/settled
+// compiler events. When `root_only` is true, only the root package's modules
+// are included (matching `jet_driver_settled_functions`), so a settled hook
+// sees the checked package's own declarations without multiplying every
+// dependency package into its comptime round constant.
+jet_driver_checked_declared: fn(graph: SemaGraphResult, registration: SemaRegistrationGraph, root_only: Bool) -> [JetDriverDeclared] {
     ^order: [JetDriverEventOrder]{}
     loop (index, graph_module) in graph.modules {
         if jet_driver_event_module_is_supplied(graph_module.module_identity, graph_module.package_identity) {
             skip
         }
+        if root_only && graph_module.package_identity != registration.package_identity {
+            skip
+        }
         order.push(JetDriverEventOrder{path: graph_module.module_path.copy(), index: index})
     }
     ^declared: [JetDriverDeclared]{}
-    ^events: [CompilerEventRecord]{}
     loop row in order {
         graph_module: graph.modules[row.index]
         // Each function's row of `declared`, by its key's id in `keys`; -1
         // at id 0, the empty key, which no function has.
-        first: declared.len()
         ^keys: name_table()
         ^places: [Int]{-1}
         loop function in graph_module.functions {
@@ -151,9 +157,24 @@ jet_driver_checked_events: fn(graph: SemaGraphResult, registration: SemaRegistra
             if at < 0 { skip }
             if !declared[at].calls.contains(called) { declared[at].calls.push(called) }
         }
-        loop at in first..<declared.len() {
-            events.push(CompilerEventRecord{name: COMPILER_EVENT_DECLARED, data: jet_driver_declaration_value(declared[at])})
-        }
+    }
+    declared
+}
+
+// The settled round value handed to `#On(compiler.settled)` hooks: the root
+// package's declarations and `FunctionInfo` rows, built once without
+// materializing per-declaration events or dependency packages.
+jet_driver_settled_round: fn(graph: SemaGraphResult, registration: SemaRegistrationGraph) -> TComptimeValue {
+    declared: jet_driver_checked_declared(graph, registration, true)
+    program: compiler_event_payload(compiler_event_payload_name(COMPILER_EVENT_CHECKED), [TComptimeValue]{jet_driver_declaration_list(declared)})
+    compiler_event_payload(compiler_event_payload_name(COMPILER_EVENT_SETTLED), [TComptimeValue]{TComptimeValue.Int{value: 1}, program.move(), jet_driver_declaration_list(declared), jet_driver_settled_functions(registration, graph)})
+}
+
+jet_driver_checked_events: fn(graph: SemaGraphResult, registration: SemaRegistrationGraph) -> [CompilerEventRecord] {
+    declared: jet_driver_checked_declared(graph, registration, false)
+    ^events: [CompilerEventRecord]{}
+    loop row in declared {
+        events.push(CompilerEventRecord{name: COMPILER_EVENT_DECLARED, data: jet_driver_declaration_value(row)})
     }
     program: compiler_event_payload(compiler_event_payload_name(COMPILER_EVENT_CHECKED), [TComptimeValue]{jet_driver_declaration_list(declared)})
     events.push(compiler_event_record(COMPILER_EVENT_CHECKED, [TComptimeValue]{jet_driver_declaration_list(declared)}))

@@ -4,7 +4,7 @@
 //
 // Modes:
 //   scenario --scenario N [--browser chromium|firefox] [--out-dir D]
-//            [--source P [--record R] | --port P [--session S]]
+//            [--seed S] [--source P [--record R] | --port P [--session S]]
 //       One Canvas scenario in a fresh browser tab. With --port it drives the
 //       running `jet dev --canvas` server on that port; without it, it serves
 //       a copy of the source ($JET_SOURCE) with `jet dev --canvas` ($JET_BIN)
@@ -14,7 +14,26 @@
 //       debug_paused_locals, debug_disconnect_not_live, debug_overlay,
 //       debug_live_session_round_trip, debug_compiled_session_round_trip
 //       and debug_first_paint, which prints what it measures
-//       (DebugScenarios.jet); a name that isn't one of them fails as not
+//       (DebugScenarios.jet); the edit scenarios structural_write_wire,
+//       structural_write_palette, structural_write_link,
+//       structural_write_rename, structural_write_inline_expr,
+//       structural_write_promote, structural_write_rails,
+//       typed_pin_authoring, collapse_extract_inline, exec_wire_reorder,
+//       details_editor_refuses_invalid, details_refusal_paths and
+//       details_no_dead_controls (EditScenarios.jet); the core loop
+//       scenarios core_loop_open, core_loop_read, core_loop_insert_call,
+//       core_loop_insert_print, core_loop_insert_branch,
+//       core_loop_insert_switch, core_loop_insert_loop,
+//       core_loop_insert_fallible_rail, core_loop_create_function,
+//       core_loop_wire_data, core_loop_break_link, core_loop_wire_exec,
+//       core_loop_edit_value, core_loop_promote, core_loop_rename_binding,
+//       core_loop_rename_function, core_loop_text_edit,
+//       core_loop_undo_20_mixed, core_loop_run_output and core_loop_reload,
+//       random_op_fuzz (thirty operations drawn from --seed, 373 when it is
+//       not given), mixed_visual_text_edits_stable, atomic_refusals, and
+//       construct_round_trip_<construct> for binding, call, print, branch,
+//       switch, loop, fallible_rail, function, task, channel and deadline
+//       (LoopScenarios.jet); a name that isn't one of them fails as not
 //       ported.
 //   native-lifecycle
 //       `jet dev --canvas` ($JET_BIN, $JET_SOURCE) refuses a missing source,
@@ -31,7 +50,8 @@
 //       document and applies source transactions: a noop, a replace_source
 //       it writes and projects again, and refusals of a stale revision, a
 //       candidate that does not check, and an unknown operation, each left
-//       in the session's history.
+//       in the session's history, and of a project transaction with no
+//       project revision.
 //   native-history
 //       `jet dev --canvas` on a copy of $JET_SOURCE keeps one transaction
 //       history for two editor surfaces: one surface's edit is accepted,
@@ -39,6 +59,52 @@
 //       restores the text exactly, an edit drawn on the revision the undo
 //       replaced is refused as stale, and every receipt names its surface
 //       and the revisions before and after.
+//   native-markers
+//       `jet dev --canvas` on an entry whose functions start after a block
+//       comment or a marker on the line of their `fn` projects one graph
+//       for each of them.
+//   native-projection
+//       `jet dev --canvas` on a copy of $JET_SOURCE projects every form it
+//       writes: the graph document reads the same twice on one revision,
+//       every node and pin of every graph, test graph and declaration view
+//       has a source span, no expression node is left without its form,
+//       and the rails add no semantics. One line per graph, core.event or
+//       core.tasks node, event view, declaration view and diagnostic says
+//       what Canvas draws, before the PASS line.
+//   native-revisions
+//       `jet dev --canvas` on a copy of $JET_SOURCE names one revision
+//       everywhere: once an edit lands, the session, the project's file
+//       list, the source route, the graph, a refused candidate's
+//       diagnostics, and the debugger's breakpoints, values and stop all
+//       name the revision it made; a debug request drawn before it is
+//       refused, and a breakpoint or watch drawn before it is stale.
+//   native-recoverable
+//       `jet dev --canvas` on a copy of $JET_SOURCE refuses a candidate that
+//       doesn't parse or type, an edit drawn before the last one, a graph
+//       operation naming no graph, an edit with no source and a save that
+//       fails, each with no source text of its own and the file, served
+//       source and revision kept; the undo of the edit before them restores
+//       its text exactly, and the history holds every receipt.
+//   native-bounded
+//       `jet dev --canvas` on a copy of $JET_SOURCE reports staleness and
+//       stays bounded: a breakpoint drawn before code moved is stale, a
+//       debug session and a Canvas edit drawn before another editor saved
+//       the file are refused, the session follows the saved file, a
+//       breakpoint flood is refused, the history keeps its newest 128
+//       receipts, and the other editor's text is kept.
+//   native-converge
+//       `jet dev --canvas` on a copy of $JET_SOURCE converges two clients
+//       editing at once: the code editor's edit, drawn with the graph's on
+//       one revision, is refused once the graph's lands, then applied to
+//       the source read again; the file, the source route and the graph
+//       then hold both edits at the session's revision.
+//   native-protocol
+//       `jet dev --canvas` on a copy of $JET_SOURCE answers in its versioned
+//       protocol: the session, project and graph documents name their
+//       protocol and schema_version 1; a noop carrying request fields this
+//       jet does not know round-trips the entry unchanged; a stale revision
+//       and a schema_version this jet does not speak are refused. Each answer
+//       prints as one snapshot line before the PASS line.
 //   native-debug-panels
 //       `jet dev --canvas` on a copy of $JET_SOURCE serves the Debug and
 //       Profile views: the page carries both views' panels, a debug request
@@ -55,6 +121,16 @@
 //       `jet run --observe` of the dump source writes: a `native-dump`
 //       session at the stopping line, with the dump's locals (its Secret
 //       redacted) and tasks, that runs nothing.
+//   native-preview [--source P]
+//       `jet dev --canvas` on a copy of the source (the cards fixture of
+//       Tests/Cases/Canvas/Previews.fixture) answers its preview route: the
+//       named previews and playgrounds as HTML frames at the line of their
+//       call, from one run of `previews` whose shared fixture is built once;
+//       selecting a variant runs nothing again and changes no other frame;
+//       an unknown name, another source_id and schema_version 2 are refused;
+//       a malformed preview reports its errors at its revision while the last
+//       good frames stay served; `jet dev --preview --json` reports the same
+//       revisions, problems and frames.
 //   driver-lifecycle [COUNT]
 //       COUNT (4) Chromium sessions launch with isolated profiles, each answers
 //       on BiDi and CDP, and each closes for good.
@@ -65,6 +141,7 @@
 // (`jetpack browser lock`). Each mode prints one PASS line and exits 0, or
 // prints FAIL and exits 1; a usage error exits 2.
 use {
+    http: core.http
     client: core.http.client
     files: core.files
     json: core.encoding.json
@@ -82,16 +159,20 @@ run: fn() {
         "native-serve" -> native_serve()
         "native-edit" -> native_edit()
         "native-history" -> native_history()
+        "native-markers" -> native_markers()
+        "native-revisions" | "native-recoverable" | "native-bounded" | "native-converge" | "native-projection" -> native_copy(mode)
+        "native-protocol" -> native_protocol()
         "native-debug-panels" -> native_debug_panels()
         "native-debug-replay" -> native_debug_replay(rest)
         "driver-lifecycle" -> driver_lifecycle(rest)
+        "native-preview" -> native_preview(rest)
         "gecko-lifecycle" -> gecko_lifecycle()
         else -> usage("unknown mode: {mode}")
     }
 }
 
 usage: fn(message: String) -> Never {
-    process.fail(2, "{message}\nusage: Run.jet scenario --scenario N [--browser B] [--out-dir D] [--source P [--record R] | --port P [--session S]]\n       Run.jet native-lifecycle | native-serve | native-edit | native-history | native-debug-panels | native-debug-replay [--replay-source P] [--dump-source P] | driver-lifecycle [COUNT] | gecko-lifecycle")
+    process.fail(2, "{message}\nusage: Run.jet scenario --scenario N [--browser B] [--out-dir D] [--seed S] [--source P [--record R] | --port P [--session S]]\n       Run.jet native-lifecycle | native-serve | native-edit | native-history | native-markers | native-revisions | native-recoverable | native-bounded | native-converge | native-projection | native-protocol | native-debug-panels | native-debug-replay [--replay-source P] [--dump-source P] | native-preview [--source P] | driver-lifecycle [COUNT] | gecko-lifecycle")
 }
 
 fail: fn(message: String) -> Never { process.fail(1, "FAIL {message}") }
@@ -112,10 +193,11 @@ scenario_mode: fn(args: [String]) {
     if name == "" { usage("unknown scenario: (missing)") }
     browser: option(args, "--browser", "JET_CANVAS_BROWSER", "chromium")
     port: Int.parse(option(args, "--port", "JET_CANVAS_PORT", "0")) !! usage("--port must be a whole number")
+    seed: Int.parse(option(args, "--seed", "", "373")) !! usage("--seed must be a whole number")
     out_dir: option(args, "--out-dir", "", "{process.env_get("TMPDIR") ?? "/tmp"}/canvas-scenarios")
     if port > 0 {
         canvas_url: "http://127.0.0.1:{port}/canvas?session={option(args, "--session", "", "")}"
-        scenario_on(browser, name, canvas_url, out_dir) !! fail("{browser} {name}: {err.message}")
+        scenario_on(browser, name, canvas_url, out_dir, seed) !! fail("{browser} {name}: {err.message}")
         print("PASS {browser} {name}")
         return
     }
@@ -152,7 +234,7 @@ scenario_mode: fn(args: [String]) {
         server.wait().drop("the receipt is not needed")
         fail("jet dev exited before printing its Canvas URL")
     }
-    if scenario_on(browser, name, canvas_url, out_dir) == .Err(problem) {
+    if scenario_on(browser, name, canvas_url, out_dir, seed) == .Err(problem) {
         server.kill().drop("jet dev already exited")
         server.wait().drop("the receipt is not needed")
         fail("{browser} {name}: {problem.message}")
@@ -163,11 +245,11 @@ scenario_mode: fn(args: [String]) {
 }
 
 // Run scenario `name` in a fresh `browser` tab on the Canvas at `canvas_url`.
-scenario_on: fn(browser: String, name: String, canvas_url: String, out_dir: String) Failure! {
+scenario_on: fn(browser: String, name: String, canvas_url: String, out_dir: String, seed: Int) Failure! {
     d: driver_launch(browser)!
     origin: url_origin(canvas_url).split(":").to_list()
     port: Int.parse(origin[origin.len() - 1]) !! fail("Canvas URL {canvas_url} names no port")
-    c: Ctx{d: d.copy(), port: port, session: url_param(canvas_url, "session"), out_dir: "{out_dir}", scenario: "{name}"}
+    c: Ctx{d: d.copy(), port: port, session: url_param(canvas_url, "session"), out_dir: "{out_dir}", scenario: "{name}", seed: seed}
     if run_scenario(c) == .Err(problem) {
         driver_close(d)!
         return Err(problem)
@@ -185,7 +267,23 @@ run_scenario: fn(c: Ctx) Failure! {
         "debug_live_session_round_trip" -> debug_live_session_round_trip(c)!
         "debug_compiled_session_round_trip" -> debug_compiled_session_round_trip(c)!
         "debug_first_paint" -> debug_first_paint(c)!
-        else -> Err(fail_with("scenario {c.scenario} is not ported to Jet yet"))
+        "structural_write_wire" -> structural_write_wire(c)!
+        "structural_write_palette" -> structural_write_palette(c)!
+        "structural_write_link" -> structural_write_link(c)!
+        "structural_write_rename" -> structural_write_rename(c)!
+        "structural_write_inline_expr" -> structural_write_inline_expr(c)!
+        "structural_write_promote" -> structural_write_promote(c)!
+        "structural_write_rails" -> structural_write_rails(c)!
+        "typed_pin_authoring" -> typed_pin_authoring(c)!
+        "collapse_extract_inline" -> collapse_extract_inline(c)!
+        "exec_wire_reorder" -> exec_wire_reorder(c)!
+        "details_editor_refuses_invalid" -> details_editor_refuses_invalid(c)!
+        "details_refusal_paths" -> details_refusal_paths(c)!
+        "details_no_dead_controls" -> details_no_dead_controls(c)!
+        "node_doc_hover" -> node_doc_hover(c)!
+        else -> {
+            if !loop_scenario(c)! { return Err(fail_with("scenario {c.scenario} is not ported to Jet yet")) }
+        }
     }
 }
 
@@ -516,10 +614,708 @@ edit_transactions: fn(canvas_url: String, entry: String, original: String) Failu
         return Err(fail_with("a GET of the transaction route must be refused with 405, not {read_transaction.status}"))
     }
     project_transaction: canvas_post(dev_url(canvas_url, "/canvas/project/transaction"), token, edit_request("noop", after, None))!
-    if project_transaction.status != 501 {
-        return Err(fail_with("project transactions are not served yet and must answer 501, not {project_transaction.status}"))
+    if project_transaction.status != 409 || text(at(project_transaction.tree, "canvas.protocol")) != "jet.canvas.project.edit" || text(at(project_transaction.tree, "canvas.kind")) != "bad_request" {
+        return Err(fail_with("a project transaction with no project_revision must be refused as a bad request: HTTP {project_transaction.status} {short_text(project_transaction.body, 400)}"))
+    }
+    if (files.read(entry) !! "") != written {
+        return Err(fail_with("a refused project transaction must leave the entry as written"))
     }
     Ok()
+}
+
+// --- native jet dev --canvas: functions after a marker or comment ---------------------
+
+// An entry whose `helper` follows a block comment and whose `square`
+// follows a marker, each on its `fn` line.
+MARKED_ENTRY: "/* lead comment */ helper: fn(value: Int) -> Int {{ value + 1 }}\n\n#Inline(Always) square: fn(value: Int) -> Int {{ value * value }}\n\nrun: fn() {{ print(square(helper(2))) }}\n"
+
+native_markers: fn() {
+    jet: process.env_get("JET_BIN") ?? usage("JET_BIN is required")
+    scratch: files.temp_dir("canvas-markers") !! fail("cannot make a scratch folder: {err:Debug}")
+    entry: "{scratch.path}/main.jet"
+    files.write(entry, MARKED_ENTRY) !! fail("cannot write {entry}: {err:Debug}")
+    server: process.cmd([String]{jet, "dev", entry.copy(), "--canvas"})
+        .env("JET_CANVAS_BROWSER", "/definitely/missing/canvas-browser")
+        .stdout(.Capture).stderr(.Capture).spawn() !! fail("cannot start jet dev: {err:Debug}")
+    ^canvas_url: ""
+    loop line in server.stdout.lines() {
+        if line.starts_with("Canvas: http") {
+            canvas_url = line.slice(8..<line.len()).trim()
+            break
+        }
+    }
+    if canvas_url == "" {
+        server.kill().drop("jet dev already exited")
+        server.wait().drop("the receipt is not needed")
+        fail("jet dev exited before printing its Canvas URL")
+    }
+    if marked_graphs(canvas_url) == .Err(problem) {
+        server.kill().drop("jet dev already exited")
+        server.wait().drop("the receipt is not needed")
+        fail(problem.message)
+    }
+    server.kill().drop("the session has answered its graph")
+    server.wait().drop("a killed jet dev has no status to check")
+    print("PASS native jet dev --canvas graphs a function after a marker or comment on its line")
+}
+
+marked_graphs: fn(canvas_url: String) Failure! {
+    token: url_param(canvas_url, "session")
+    initial: wait_status(dev_url(canvas_url, "/__jet_dev_status"))!
+    if text(at(initial, "state")) != "ready" {
+        return Err(fail_with("jet dev --canvas must be ready once its entry checks: {js(initial)}"))
+    }
+    graph_reply: canvas_get(dev_url(canvas_url, "/canvas/graph"), token)!
+    if graph_reply.status != 200 {
+        return Err(fail_with("the graph route answered HTTP {graph_reply.status}: {graph_reply.body}"))
+    }
+    ^titles: [String]{}
+    loop item in items(at(json.parse(graph_reply.body) !! Dyn.Null, "canvas.graphs")) {
+        titles.push(text(at(item, "title")))
+    }
+    if titles.join(",") != "helper,square,run" {
+        return Err(fail_with("the graph must project helper, square and run, not {titles.join(",")}"))
+    }
+    Ok()
+}
+
+// --- native jet dev --canvas: revisions, recovery, staleness, convergence -----------
+
+// `mode` on a copy of $JET_SOURCE in a folder of its own, served by
+// `jet dev --canvas`: the mode's probe, then one PASS line naming what it
+// showed.
+native_copy: fn(mode: String) {
+    jet: process.env_get("JET_BIN") ?? usage("JET_BIN is required")
+    demo: process.env_get("JET_SOURCE") ?? "Examples/Tooling/CanvasBlueprintDemo.jet"
+    original: files.read(demo) !! fail("cannot read {demo}: {err:Debug}")
+    scratch: files.temp_dir("canvas-{mode}") !! fail("cannot make a scratch folder: {err:Debug}")
+    entry: "{scratch.path}/main.jet"
+    files.write(entry, original) !! fail("cannot write {entry}: {err:Debug}")
+    server: process.cmd([String]{jet, "dev", entry.copy(), "--canvas"})
+        .env("JET_CANVAS_BROWSER", "/definitely/missing/canvas-browser")
+        .stdout(.Capture).stderr(.Capture).spawn() !! fail("cannot start jet dev: {err:Debug}")
+    ^canvas_url: ""
+    loop line in server.stdout.lines() {
+        if line.starts_with("Canvas: http") {
+            canvas_url = line.slice(8..<line.len()).trim()
+            break
+        }
+    }
+    if canvas_url == "" {
+        server.kill().drop("jet dev already exited")
+        server.wait().drop("the receipt is not needed")
+        fail("jet dev exited before printing its Canvas URL")
+    }
+    if native_copy_probe(mode, canvas_url, entry, original) == {
+        .Ok(said) -> {
+            server.kill().drop("the session has answered every request")
+            server.wait().drop("a killed jet dev has no status to check")
+            print("PASS native jet dev --canvas {said}")
+        }
+        .Err(problem) -> {
+            server.kill().drop("jet dev already exited")
+            server.wait().drop("the receipt is not needed")
+            fail(problem.message)
+        }
+    }
+}
+
+// The probe of `mode`; its answer is what the PASS line says it showed.
+native_copy_probe: fn(mode: String, canvas_url: String, entry: String, original: String) -> String Failure! {
+    if mode == {
+        "native-revisions" -> Ok(one_revision(canvas_url, entry, original)!)
+        "native-recoverable" -> Ok(recoverable_edits(canvas_url, entry, original)!)
+        "native-bounded" -> Ok(bounded_and_stale(canvas_url, entry, original)!)
+        "native-projection" -> Ok(projected_forms(canvas_url)!)
+        else -> Ok(converging_clients(canvas_url, entry, original)!)
+    }
+}
+
+// The graph document members one revision must answer the same every time.
+PROJECTION_MEMBERS: ["graphs", "test_graphs", "declarations", "diagnostics"]
+
+// The node descriptors of core.event and core.tasks calls and regions.
+PROJECTION_CORE_NODES: ["event_emit", "event_subscribe", "hook_run", "task_spawn", "task_join", "task_group", "channel_create", "channel_send", "channel_receive", "deadline"]
+
+// Every form of the entry, projected: the summary lines print, and the
+// answer is what the PASS line says.
+projected_forms: fn(canvas_url: String) -> String Failure! {
+    token: url_param(canvas_url, "session")
+    initial: wait_status(dev_url(canvas_url, "/__jet_dev_status"))!
+    if text(at(initial, "state")) != "ready" {
+        return Err(fail_with("jet dev --canvas must be ready once its entry checks: {js(initial)}"))
+    }
+    first: projection_document(canvas_url, token)!
+    second: projection_document(canvas_url, token)!
+    loop member in PROJECTION_MEMBERS {
+        if js(at(first, member)) != js(at(second, member)) {
+            return Err(fail_with("the graph document's {member} differ between two reads of one revision"))
+        }
+    }
+    ^lines: [String]{}
+    loop doc_graph in items(at(first, "graphs")) { projected_graph(^lines, "graph", doc_graph)! }
+    loop doc_graph in items(at(first, "test_graphs")) { projected_graph(^lines, "test graph", doc_graph)! }
+    loop view in items(at(first, "declarations")) { projected_view(^lines, view)! }
+    loop diagnostic in items(at(first, "diagnostics")) {
+        if !projection_spanned(at(diagnostic, "source_span")) {
+            return Err(fail_with("diagnostic {js(diagnostic)} has no source span"))
+        }
+        lines.push("diagnostic {text(at(diagnostic, "code"))} {text(at(diagnostic, "severity"))} {text(at(diagnostic, "form"))}: {text(at(diagnostic, "why"))}")
+    }
+    loop line in lines { print(line) }
+    Ok("projects every form of the entry the same on every read, with a source span on every node and pin")
+}
+
+projection_document: fn(canvas_url: String, token: String) -> Dyn Failure! {
+    reply: canvas_get(dev_url(canvas_url, "/canvas/graph"), token)!
+    if reply.status != 200 {
+        return Err(fail_with("the graph route answered HTTP {reply.status}: {reply.body}"))
+    }
+    Ok(at(json.parse(reply.body) !! Dyn.Null, "canvas"))
+}
+
+// One graph's lines: its node descriptors, each core node with its pins,
+// its regions, its rails and its event views.
+projected_graph: fn(lines: ^[String], label: String, doc_graph: Dyn) Failure! {
+    title: text(at(doc_graph, "title"))
+    pins: items(at(doc_graph, "pins"))
+    loop each_pin in pins {
+        if !projection_spanned(at(each_pin, "source_span")) {
+            return Err(fail_with("{label} {title}: pin {text(at(each_pin, "pin_id"))} has no source span"))
+        }
+    }
+    ^descriptors: [String]{}
+    loop each_node in items(at(doc_graph, "nodes")) {
+        id: text(at(each_node, "node_id"))
+        descriptor: text(at(each_node, "node_descriptor_id"))
+        if !projection_spanned(at(each_node, "source_span")) {
+            return Err(fail_with("{label} {title}: node {id} has no source span"))
+        }
+        if descriptor == "expression" && text(at(each_node, "meta.form")) == "" {
+            return Err(fail_with("{label} {title}: expression node {id} names no form"))
+        }
+        if PROJECTION_CORE_NODES.contains(descriptor) {
+            lines.push("{label} {title}: {descriptor} {projection_core_node(each_node, id, pins)}")
+        }
+        descriptors.push(descriptor)
+    }
+    lines.push("{label} {title}: nodes {projection_counts(descriptors)}")
+    regions: [loop region in items(at(doc_graph, "regions")) { text(at(region, "kind")) }]
+    if regions.len() > 0 { lines.push("{label} {title}: regions {projection_counts(regions)}") }
+    rails: at(doc_graph, "rails")
+    if text(at(rails, "semantics")) != "none" {
+        return Err(fail_with("{label} {title}: the rails must add no semantics, not {js(at(rails, "semantics"))}"))
+    }
+    ^segments: [String]{}
+    ^blocking: 0
+    loop kind in items(at(rails, "kinds")) {
+        rail: text(kind)
+        rail_segments: items(at(rails, "segments.{rail}"))
+        loop segment in rail_segments {
+            if truthy(at(segment, "blocking")) { blocking += 1 }
+        }
+        segments.push("{rail}={rail_segments.len()}")
+    }
+    slots: [loop slot in items(at(rails, "debug_slots")) { text(slot) }]
+    lines.push("{label} {title}: rails {segments.join(" ")} blocking={blocking} debug={text(at(rails, "debug_overlay"))}:{slots.join(",")}")
+    loop view in items(at(doc_graph, "event_views")) {
+        lifetime: at(view, "meta.lifetime")
+        ends: [loop end in items(at(lifetime, "ends")) { text(end) }]
+        bound: if is_null(lifetime) { "" } else { " lifetime {text(at(lifetime, "owner"))} {text(at(lifetime, "scope"))} ends {ends.join(",")}" }
+        lines.push("{label} {title}: event view {text(at(view, "kind"))} {text(at(view, "title"))}{bound}")
+    }
+    Ok()
+}
+
+// A core node's title, input pins with their types, badges, and the debug
+// overlay slots of an emit.
+projection_core_node: fn(core_node: Dyn, id: String, pins: [Dyn]) -> String {
+    ^inputs: [String]{}
+    loop each_pin in pins {
+        if text(at(each_pin, "node_id")) == id && text(at(each_pin, "direction")) == "input" && text(at(each_pin, "type")) != "exec" {
+            inputs.push("{text(at(each_pin, "name"))}:{text(at(each_pin, "type"))}")
+        }
+    }
+    badges: [loop badge in items(at(core_node, "badges")) { text(badge) }]
+    slots: [loop slot in items(at(core_node, "meta.debug_overlay.slots")) { text(slot) }]
+    overlay: if slots.len() > 0 { " overlay {slots.join(",")}" } else { "" }
+    "{text(at(core_node, "title"))} in {inputs.join(",")} badges {badges.join(",")}{overlay}"
+}
+
+// One declaration view's lines: its node descriptors, each trait or impl
+// node's jump, and the trait methods a type's pins offer.
+projected_view: fn(lines: ^[String], view: Dyn) Failure! {
+    // A module view's title is the entry's path, which differs per run; its
+    // file name does not.
+    title: if text(at(view, "kind")) == "module" { "module {projection_leaf(text(at(view, "title")))}" } else { text(at(view, "title")) }
+    loop each_pin in items(at(view, "pins")) {
+        if !projection_spanned(at(each_pin, "source_span")) {
+            return Err(fail_with("view {title}: pin {text(at(each_pin, "pin_id"))} has no source span"))
+        }
+    }
+    ^descriptors: [String]{}
+    loop each_node in items(at(view, "nodes")) {
+        if !projection_spanned(at(each_node, "source_span")) {
+            return Err(fail_with("view {title}: node {text(at(each_node, "node_id"))} has no source span"))
+        }
+        node_title: text(at(each_node, "title"))
+        if projection_spanned(at(each_node, "meta.jump_to_trait")) { lines.push("view {title}: {node_title} jumps to trait {text(at(each_node, "meta.trait"))}") }
+        if projection_spanned(at(each_node, "meta.jump_to_impl")) { lines.push("view {title}: {node_title} jumps to impl for {text(at(each_node, "meta.type"))}") }
+        methods: [loop method in items(at(each_node, "meta.trait_methods")) { "{text(at(method, "trait"))}.{text(at(method, "method"))}" }]
+        if methods.len() > 0 { lines.push("view {title}: palette on {text(at(each_node, "meta.pin_type"))} pins {methods.join(",")}") }
+        descriptors.push(text(at(each_node, "node_descriptor_id")))
+    }
+    lines.push("view {title}: nodes {projection_counts(descriptors)}")
+    Ok()
+}
+
+projection_spanned: fn(span: Dyn) -> Bool { !is_null(at(span, "start")) && !is_null(at(span, "end")) }
+
+projection_leaf: fn(path: String) -> String {
+    parts: path.split("/").to_list()
+    if parts.len() == 0 { return "" }
+    parts[parts.len() - 1].copy()
+}
+
+// `name=count` for each distinct name, in name order.
+projection_counts: fn(names: [String]) -> String {
+    ^sorted: names.copy()
+    sorted.sort()
+    ^parts: [String]{}
+    ^i: 0
+    loop i < sorted.len() {
+        ^j: i
+        loop j < sorted.len() && sorted[j] == sorted[i] { j += 1 }
+        parts.push("{sorted[i]}={j - i}")
+        i = j
+    }
+    parts.join(" ")
+}
+
+// The line breakpoint the demo's probes stop at.
+STOP_TEXT: "total: square(limit)"
+
+// Once an edit lands, the session, the project's file list, the source
+// route, the graph, a refused candidate's diagnostics, and the debugger's
+// breakpoints, values and stop all name the revision it made. A debug
+// request drawn on the revision before is refused; a breakpoint or a watch
+// drawn on it is reported stale.
+one_revision: fn(canvas_url: String, entry: String, original: String) -> String Failure! {
+    token: url_param(canvas_url, "session")
+    start: canvas_revision(canvas_url, token)!
+    drawn_before: anchor_of(original, STOP_TEXT, start)
+    if drawn_before == "" { return Err(fail_with("the source must hold `{STOP_TEXT}`")) }
+    transaction_url: dev_url(canvas_url, "/canvas/transaction")
+    applied: canvas_post(transaction_url, token, edit_request("replace_source", start, Val("{original.trim_end()}\n\nextra: fn() -> Int {{ 1 }}\n"), client: "native-revisions"))!
+    if applied.status != 200 || !truthy(at(applied.tree, "canvas.changed")) {
+        return Err(fail_with("a replace_source at the current revision must apply: HTTP {applied.status} {short_text(applied.body, 600)}"))
+    }
+    current: text(at(applied.tree, "canvas.revision"))
+    written: files.read(entry) !! ""
+    if current == "" || current == start || written != text(at(applied.tree, "canvas.source_text")) {
+        return Err(fail_with("the edit must answer a new revision and the text it wrote: {short_text(applied.body, 600)}"))
+    }
+
+    now_session: session_now(canvas_url, token)!
+    named: "{text(at(now_session, "source_revision"))} {text(at(now_session, "accepted_revision"))} {text(at(now_session, "last_good_revision"))}"
+    if named != "{current} {current} {current}" {
+        return Err(fail_with("the session must name {current} as its source, accepted and last good revision, not {named}"))
+    }
+    listed: project_revision(canvas_url, token)!
+    if listed != current {
+        return Err(fail_with("the project must list main.jet at {current}, not `{listed}`"))
+    }
+    if served_source(canvas_url, token)! != written {
+        return Err(fail_with("the source route must serve the text the edit wrote"))
+    }
+    seen: graph_seen(canvas_url, token)!
+    if seen.revision != current || !seen.titles.contains("extra") {
+        return Err(fail_with("the graph must be the projection of {current}, with `extra`, not of `{seen.revision}` with {seen.titles.join(",")}"))
+    }
+
+    // A candidate that doesn't check: its diagnostics name the candidate's
+    // own revision, and the session keeps naming the current one, with no
+    // diagnostics of its own.
+    broken: canvas_post(transaction_url, token, edit_request("replace_source", current, Val("{written.trim_end()}\n\nbroken: fn() -> Int {{ \"text\" }}\n"), client: "native-revisions"))!
+    checked: text(at(broken.tree, "canvas.diagnostic_revision"))
+    if broken.status != 409 || text(at(broken.tree, "canvas.kind")) != "diagnostic" || checked == "" || checked == current || text(at(broken.tree, "canvas.revision")) != checked {
+        return Err(fail_with("a candidate that does not check must be refused with diagnostics naming its own revision: HTTP {broken.status} {short_text(broken.body, 600)}"))
+    }
+    kept: session_now(canvas_url, token)!
+    if text(at(kept, "source_revision")) != current || text(at(kept, "diagnostic_revision")) != "" {
+        return Err(fail_with("a refused candidate must leave the session at {current} with no diagnostics: {short_text(js(kept), 600)}"))
+    }
+
+    // The debugger: a request drawn on the revision before is refused; one
+    // drawn on the current revision stops with its answer, session, stop,
+    // breakpoints, values and graph place all of that revision.
+    debug_url: dev_url(canvas_url, "/__jet_canvas/debug")
+    stop_line: line_of(written, STOP_TEXT)
+    refused_debug: canvas_post(debug_url, token, debug_marks(start, "", [Int]{stop_line}, [String]{}, [String]{}, [String]{"continue"}))!
+    if refused_debug.status != 409 || text(at(refused_debug.tree, "canvas.kind")) != "conflict" {
+        return Err(fail_with("a debug request drawn on the revision before the edit must be refused as a conflict: HTTP {refused_debug.status} {short_text(refused_debug.body, 400)}"))
+    }
+    drawn_now: anchor_of(written, STOP_TEXT, current)
+    started: canvas_post(debug_url, token, debug_marks(current, "", [Int]{}, [String]{drawn_now, drawn_before.copy()}, [String]{"limit@{current}", "limit@{start}"}, [String]{"continue"}))!
+    overlay: at(started.tree, "canvas.overlay")
+    if started.status != 200 || int(at(overlay, "active_line")) != stop_line {
+        return Err(fail_with("continue must stop at the breakpoint drawn on line {stop_line}: HTTP {started.status} {short_text(started.body, 800)}"))
+    }
+    stamped: "{text(at(started.tree, "canvas.revision"))} {text(at(started.tree, "canvas.session.revision"))} {text(at(overlay, "revision"))}"
+    if stamped != "{current} {current} {current}" {
+        return Err(fail_with("the debug answer, its session and its stop must name {current}, not {stamped}"))
+    }
+    if !text(at(overlay, "active_graph_id")).contains("summarize") || text(at(overlay, "active_node_id")) == "" {
+        return Err(fail_with("the stop must be placed on summarize's graph of {current}: {short_text(js(overlay), 800)}"))
+    }
+    marks: breakpoint_marks(overlay).join(",")
+    if marks != "line {stop_line}=valid,{drawn_before}=stale" {
+        return Err(fail_with("the breakpoint drawn on {current} must be valid and the one drawn on {start} stale, not {marks}"))
+    }
+    watched: watch_marks(overlay).join(",")
+    if watched != "limit=4,limit=stale" {
+        return Err(fail_with("the watch drawn on {current} must show limit=4 and the one drawn on {start} be stale, not {watched}"))
+    }
+    stopped: canvas_post(debug_url, token, debug_end(current, text(at(started.tree, "canvas.session.id"))))!
+    if stopped.status != 200 || text(at(stopped.tree, "canvas.session.state")) != "stopped" || text(at(stopped.tree, "canvas.revision")) != current {
+        return Err(fail_with("a stop at {current} must end the debug session: HTTP {stopped.status} {short_text(stopped.body, 400)}"))
+    }
+    Ok("one revision everywhere: session, project files, source, graph, diagnostics, breakpoints, values and the debug stop name the edit's revision; requests drawn before it refused or stale")
+}
+
+// After one edit lands, a candidate that doesn't parse, one that doesn't
+// type, an edit drawn before the landed one, a graph operation this host
+// doesn't apply, an edit with no source, and an edit whose save fails are
+// each refused with no source text of their own; each leaves the file, the
+// served source and the session's revision as the landed edit left them.
+// The landed edit's undo then restores the text exactly, and the history
+// holds every receipt.
+recoverable_edits: fn(canvas_url: String, entry: String, original: String) -> String Failure! {
+    token: url_param(canvas_url, "session")
+    start: canvas_revision(canvas_url, token)!
+    transaction_url: dev_url(canvas_url, "/canvas/transaction")
+    applied: canvas_post(transaction_url, token, edit_request("replace_source", start, Val("{original.trim_end()}\n\nkept: fn() -> Int {{ 1 }}\n"), client: "canvas-code"))!
+    if applied.status != 200 || !truthy(at(applied.tree, "canvas.changed")) {
+        return Err(fail_with("a replace_source at the current revision must apply: HTTP {applied.status} {short_text(applied.body, 600)}"))
+    }
+    current: text(at(applied.tree, "canvas.revision"))
+    written: files.read(entry) !! ""
+    if written != text(at(applied.tree, "canvas.source_text")) {
+        return Err(fail_with("the entry must hold the applied source_text"))
+    }
+    base: written.trim_end()
+    tries: [{label: String, body: String, kind: String}]{
+        {label: "a candidate that doesn't parse", body: edit_request("replace_source", current, Val("{base}\n\nhalf: fn( -> Int {{\n"), client: "canvas-code"), kind: "diagnostic"},
+        {label: "a candidate that doesn't type", body: edit_request("replace_source", current, Val("{base}\n\nbroken: fn() -> Int {{ \"text\" }}\n"), client: "canvas-code"), kind: "diagnostic"},
+        {label: "an edit drawn before the landed one", body: edit_request("replace_source", start, Val("{original.trim_end()}\n\nlate: fn() -> Int {{ 2 }}\n"), client: "canvas-graph"), kind: "conflict"},
+        {label: "a graph operation naming no graph", body: edit_request("insert_call", current, None, client: "canvas-graph"), kind: "bad_request"},
+        {label: "an edit with no source", body: edit_request("replace_source", current, None, client: "canvas-graph"), kind: "bad_request"},
+    }
+    loop attempt in tries {
+        refused: canvas_post(transaction_url, token, attempt.body)!
+        if refused.status != 409 || text(at(refused.tree, "canvas.kind")) != attempt.kind || text(at(refused.tree, "canvas.source_text")) != "" {
+            return Err(fail_with("{attempt.label} must be refused as {attempt.kind}, with no source text: HTTP {refused.status} {short_text(refused.body, 600)}"))
+        }
+        source_kept(canvas_url, token, entry, written, current, attempt.label)!
+    }
+
+    // A save that fails: the entry's folder refuses writes while the edit
+    // is applied.
+    folder: files.dirname(entry)
+    files.set_mode(folder, 0o555) !! return Err(fail_with("cannot make {folder} read-only: {err:Debug}"))
+    writable: files.write("{folder}/probe.txt", "") == .Ok(_)
+    saved: canvas_post(transaction_url, token, edit_request("replace_source", current, Val("{base}\n\nunsaved: fn() -> Int {{ 3 }}\n"), client: "canvas-code")) !! {
+        files.set_mode(folder, 0o755).drop("the failed request is the problem to report")
+        return Err(err)
+    }
+    files.set_mode(folder, 0o755) !! return Err(fail_with("cannot make {folder} writable again: {err:Debug}"))
+    if writable {
+        return Err(fail_with("{folder} must refuse writes once it is read-only; this run can write any folder"))
+    }
+    if saved.status != 409 || text(at(saved.tree, "canvas.kind")) != "io" || text(at(saved.tree, "canvas.source_text")) != "" {
+        return Err(fail_with("an edit whose save fails must be refused as io, with no source text: HTTP {saved.status} {short_text(saved.body, 600)}"))
+    }
+    source_kept(canvas_url, token, entry, written, current, "an edit whose save fails")!
+
+    undone: canvas_post(transaction_url, token, edit_request("replace_source", current, Val(original), client: "canvas-code", undo: true))!
+    if undone.status != 200 || text(at(undone.tree, "canvas.revision")) != start || (files.read(entry) !! "") != original {
+        return Err(fail_with("the undo of the landed edit must restore {start} exactly: HTTP {undone.status} {short_text(undone.body, 400)}"))
+    }
+    ^receipts: [String]{}
+    loop receipt in items(at(session_now(canvas_url, token)!, "history.receipts")) {
+        receipts.push("{text(at(receipt, "kind"))} {text(at(receipt, "status"))} {text(at(receipt, "before"))} -> {text(at(receipt, "after"))}")
+    }
+    expected: [String]{
+        "replace_source accepted {start} -> {current}",
+        "replace_source refused {current} -> {current}",
+        "replace_source refused {current} -> {current}",
+        "replace_source refused {start} -> {current}",
+        "insert_call refused {current} -> {current}",
+        "replace_source refused {current} -> {current}",
+        "replace_source refused {current} -> {current}",
+        "replace_source accepted {current} -> {start}",
+    }
+    if receipts.join("\n") != expected.join("\n") {
+        return Err(fail_with("the session's history must hold\n{expected.join("\n")}\nnot\n{receipts.join("\n")}"))
+    }
+    Ok("bad edits recoverable: parse error, type error, stale edit, graph operation naming no graph, missing source and failed save refused with the file, served source and revision kept; undo restores the text exactly")
+}
+
+// The file and the served source still `written`, and the session still at
+// `current`, after `label`.
+source_kept: fn(canvas_url: String, token: String, entry: String, written: String, current: String, label: String) Failure! {
+    if (files.read(entry) !! "") != written {
+        return Err(fail_with("{label} must leave the entry as the landed edit wrote it"))
+    }
+    if served_source(canvas_url, token)! != written {
+        return Err(fail_with("{label} must leave the served source as the landed edit wrote it"))
+    }
+    followed: text(at(session_now(canvas_url, token)!, "source_revision"))
+    if followed != current {
+        return Err(fail_with("{label} must leave the session at {current}, not {followed}"))
+    }
+    Ok()
+}
+
+// A breakpoint drawn before code moved is reported stale. Another editor
+// then saves the file: a debug session and a Canvas edit drawn before the
+// save are refused, and the session follows the saved file. A flood of
+// breakpoints is refused, the history keeps its newest 128 receipts, and the
+// other editor's text is kept throughout.
+bounded_and_stale: fn(canvas_url: String, entry: String, original: String) -> String Failure! {
+    token: url_param(canvas_url, "session")
+    start: canvas_revision(canvas_url, token)!
+    drawn_before: anchor_of(original, STOP_TEXT, start)
+    if drawn_before == "" { return Err(fail_with("the source must hold `{STOP_TEXT}`")) }
+    transaction_url: dev_url(canvas_url, "/canvas/transaction")
+    moved: canvas_post(transaction_url, token, edit_request("replace_source", start, Val("// Moved down a line by an edit.\n{original}"), client: "canvas-code"))!
+    if moved.status != 200 || !truthy(at(moved.tree, "canvas.changed")) {
+        return Err(fail_with("an edit that moves the code down must apply: HTTP {moved.status} {short_text(moved.body, 600)}"))
+    }
+    current: text(at(moved.tree, "canvas.revision"))
+    written: files.read(entry) !! ""
+    stop_line: line_of(written, STOP_TEXT)
+
+    debug_url: dev_url(canvas_url, "/__jet_canvas/debug")
+    started: canvas_post(debug_url, token, debug_marks(current, "", [Int]{stop_line}, [String]{drawn_before.copy()}, [String]{}, [String]{"continue"}))!
+    if started.status != 200 || int(at(started.tree, "canvas.overlay.active_line")) != stop_line {
+        return Err(fail_with("continue must stop at the breakpoint on line {stop_line}: HTTP {started.status} {short_text(started.body, 800)}"))
+    }
+    marks: breakpoint_marks(at(started.tree, "canvas.overlay")).join(",")
+    if marks != "line {stop_line}=valid,{drawn_before}=stale" {
+        return Err(fail_with("the breakpoint drawn before the code moved must be reported stale, not {marks}"))
+    }
+
+    outside_text: "{written}// Saved by another editor.\n"
+    files.write(entry, outside_text) !! return Err(fail_with("cannot write {entry}: {err:Debug}"))
+    resumed: canvas_post(debug_url, token, debug_marks(current, text(at(started.tree, "canvas.session.id")), [Int]{}, [String]{}, [String]{}, [String]{"continue"}))!
+    if resumed.status != 409 || text(at(resumed.tree, "canvas.kind")) != "conflict" {
+        return Err(fail_with("a debug session drawn before another editor's save must be refused as a conflict: HTTP {resumed.status} {short_text(resumed.body, 400)}"))
+    }
+    late: canvas_post(transaction_url, token, edit_request("replace_source", current, Val("{written.trim_end()}\n\nlate: fn() -> Int {{ 2 }}\n"), client: "canvas-graph"))!
+    outside: text(at(late.tree, "canvas.current_revision"))
+    if late.status != 409 || text(at(late.tree, "canvas.kind")) != "conflict" || outside == "" || outside == current {
+        return Err(fail_with("a Canvas edit drawn before another editor's save must be refused as a conflict naming the saved revision: HTTP {late.status} {short_text(late.body, 400)}"))
+    }
+    if (files.read(entry) !! "") != outside_text {
+        return Err(fail_with("a refused edit must keep the other editor's text"))
+    }
+    w: deadline(15000)
+    ^followed: ""
+    loop alive(w) && followed != outside {
+        followed = text(at(session_now(canvas_url, token)!, "source_revision"))
+        if followed != outside { sleep_ms(100) }
+    }
+    if followed != outside {
+        return Err(fail_with("the session must follow the saved file to {outside}, not stay at {followed}"))
+    }
+    seen: graph_seen(canvas_url, token)!
+    if seen.revision != outside {
+        return Err(fail_with("the graph must be served at the saved revision {outside}, not {seen.revision}"))
+    }
+
+    ^flood: [String]{}
+    loop count in 0..<129 { flood.push("{count}:{count + 1}@{outside}") }
+    flooded: canvas_post(debug_url, token, debug_marks(outside, "", [Int]{}, flood, [String]{}, [String]{"continue"}))!
+    if flooded.status != 409 || text(at(flooded.tree, "canvas.kind")) != "limit" {
+        return Err(fail_with("129 breakpoint spans must be refused as over the limit: HTTP {flooded.status} {short_text(flooded.body, 400)}"))
+    }
+    loop count in 0..<128 {
+        noop: canvas_post(transaction_url, token, edit_request("noop", outside, None, client: "native-bounded"))!
+        if noop.status != 200 {
+            return Err(fail_with("noop {count + 1} at {outside} must apply: HTTP {noop.status} {short_text(noop.body, 400)}"))
+        }
+    }
+    history: at(session_now(canvas_url, token)!, "history")
+    ^kinds: [String]{}
+    loop receipt in items(at(history, "receipts")) {
+        said: "{text(at(receipt, "kind"))} {text(at(receipt, "status"))}"
+        if !kinds.contains(said) { kinds.push(said) }
+    }
+    if int(at(history, "count")) != 128 || kinds.join(",") != "noop accepted" {
+        return Err(fail_with("the history must keep the newest 128 receipts, all noops, not {int(at(history, "count"))} of {kinds.join(",")}"))
+    }
+    if (files.read(entry) !! "") != outside_text {
+        return Err(fail_with("the other editor's text must be kept"))
+    }
+    Ok("bounded and stale disclosed: moved breakpoint stale, debug session and edit drawn before an outside save refused, session follows the save, breakpoint flood refused, history kept to 128 receipts, the outside text kept")
+}
+
+// Two clients, the graph ("canvas-graph") and the code editor
+// ("canvas-code"), draw the entry at one revision and edit it at once. The
+// graph's edit lands first; the code editor's is refused as a conflict
+// naming the revision the graph's made, so the code editor reads the source
+// again, applies its edit to it and lands. Both clients then read one
+// source: the file, the source route, the last answer's text and the graph
+// hold both edits at the session's revision.
+converging_clients: fn(canvas_url: String, entry: String, original: String) -> String Failure! {
+    token: url_param(canvas_url, "session")
+    start: canvas_revision(canvas_url, token)!
+    transaction_url: dev_url(canvas_url, "/canvas/transaction")
+    graph_edit: "\n\nfrom_graph: fn() -> Int {{ 1 }}\n"
+    code_edit: "\n\nfrom_code: fn() -> Int {{ 2 }}\n"
+    drawn: original.trim_end()
+    first: canvas_post(transaction_url, token, edit_request("replace_source", start, Val("{drawn}{graph_edit}"), client: "canvas-graph"))!
+    if first.status != 200 || !truthy(at(first.tree, "canvas.changed")) {
+        return Err(fail_with("the graph's edit at the drawn revision must apply: HTTP {first.status} {short_text(first.body, 600)}"))
+    }
+    landed: text(at(first.tree, "canvas.revision"))
+    refused: canvas_post(transaction_url, token, edit_request("replace_source", start, Val("{drawn}{code_edit}"), client: "canvas-code"))!
+    if refused.status != 409 || text(at(refused.tree, "canvas.kind")) != "conflict" || text(at(refused.tree, "canvas.current_revision")) != landed {
+        return Err(fail_with("the code editor's edit drawn with the graph's must be refused as a conflict naming {landed}: HTTP {refused.status} {short_text(refused.body, 400)}"))
+    }
+    reread: served_source(canvas_url, token)!
+    if reread != text(at(first.tree, "canvas.source_text")) {
+        return Err(fail_with("the code editor must read again the text the graph's edit wrote"))
+    }
+    second: canvas_post(transaction_url, token, edit_request("replace_source", landed, Val("{reread.trim_end()}{code_edit}"), client: "canvas-code"))!
+    if second.status != 200 || !truthy(at(second.tree, "canvas.changed")) {
+        return Err(fail_with("the code editor's edit on the text read again must apply: HTTP {second.status} {short_text(second.body, 600)}"))
+    }
+    merged: text(at(second.tree, "canvas.source_text"))
+    converged: text(at(second.tree, "canvas.revision"))
+    if !merged.contains("from_graph: fn") || !merged.contains("from_code: fn") {
+        return Err(fail_with("the converged source must hold both clients' edits:\n{short_text(merged, 600)}"))
+    }
+    if (files.read(entry) !! "") != merged || served_source(canvas_url, token)! != merged {
+        return Err(fail_with("the file and the source route must both hold the converged source"))
+    }
+    seen: graph_seen(canvas_url, token)!
+    if seen.revision != converged || !seen.titles.contains("from_graph") || !seen.titles.contains("from_code") {
+        return Err(fail_with("the graph must project both edits at {converged}, not {seen.titles.join(",")} at `{seen.revision}`"))
+    }
+    listed: project_revision(canvas_url, token)!
+    if listed != converged || text(at(session_now(canvas_url, token)!, "source_revision")) != converged {
+        return Err(fail_with("the project and the session must both name {converged}"))
+    }
+    Ok("two clients converge: the code editor's edit drawn with the graph's refused, applied to the source read again, file, source route, graph and session agree on both edits")
+}
+
+// The session document the Canvas at `canvas_url` serves now.
+session_now: fn(canvas_url: String, token: String) -> Dyn Failure! {
+    reply: canvas_get(dev_url(canvas_url, "/__jet_canvas/session"), token)!
+    Ok(at(json.parse(reply.body) !! Dyn.Null, "session"))
+}
+
+// The revision the project document lists main.jet at; "" when it doesn't.
+project_revision: fn(canvas_url: String, token: String) -> String Failure! {
+    reply: canvas_get(dev_url(canvas_url, "/canvas/project"), token)!
+    ^listed: ""
+    loop file in items(at(json.parse(reply.body) !! Dyn.Null, "canvas.files")) {
+        if text(at(file, "path")) == "main.jet" { listed = text(at(file, "revision")) }
+    }
+    Ok(listed)
+}
+
+// The entry's text the source route serves now.
+served_source: fn(canvas_url: String, token: String) -> String Failure! {
+    reply: canvas_get(dev_url(canvas_url, "/canvas/source"), token)!
+    if reply.status != 200 {
+        return Err(fail_with("the source route answered HTTP {reply.status}: {short_text(reply.body, 400)}"))
+    }
+    Ok(reply.body)
+}
+
+// The graph titles the Canvas serves now, and the source revision its
+// answer's session names.
+GraphSeen: struct {
+    titles: [String],
+    revision: String,
+}
+
+graph_seen: fn(canvas_url: String, token: String) -> GraphSeen Failure! {
+    reply: canvas_get(dev_url(canvas_url, "/canvas/graph"), token)!
+    if reply.status != 200 {
+        return Err(fail_with("the graph route answered HTTP {reply.status}: {short_text(reply.body, 400)}"))
+    }
+    tree: json.parse(reply.body) !! Dyn.Null
+    ^titles: [String]{}
+    loop item in items(at(tree, "canvas.graphs")) { titles.push(text(at(item, "title"))) }
+    Ok(GraphSeen{titles: titles, revision: text(at(tree, "canvas.session.source_revision"))})
+}
+
+// The line of `src` that reads `wanted` once trimmed; 0 when none does.
+line_of: fn(src: String, wanted: String) -> Int {
+    loop (index, line) in src.split("\n").to_list() {
+        if line.trim() == wanted { return index + 1 }
+    }
+    0
+}
+
+// The breakpoint anchor `start:end@revision` of `wanted`'s first byte span
+// in `src`, drawn on `revision`; "" when `src` doesn't hold it.
+anchor_of: fn(src: String, wanted: String, revision: String) -> String {
+    begin: src.index_of(wanted) ?? return ""
+    "{begin}:{begin + wanted.len()}@{revision}"
+}
+
+// A schema 1 Canvas debug request of main.jet at `revision`, resuming
+// `session_id` when it isn't empty: its line breakpoints, breakpoint spans,
+// watches and commands.
+debug_marks: fn(revision: String, session_id: String, breakpoints: [Int], spans: [String], watches: [String], commands: [String]) -> String {
+    ^fields: [{key: String, value: Dyn}]{{key: "schema_version", value: Dyn.Int(1)}, {key: "revision", value: Dyn.Text(revision.copy())}, {key: "source_id", value: Dyn.Text("main.jet")}}
+    if session_id != "" { fields.push({key: "session_id", value: Dyn.Text(session_id.copy())}) }
+    ^lines: [Dyn]{}
+    loop line in breakpoints { lines.push(Dyn.Int(line)) }
+    fields.push({key: "breakpoints", value: Dyn.Array(lines)})
+    fields.push({key: "breakpoint_spans", value: texts_of(spans)})
+    fields.push({key: "watches", value: texts_of(watches)})
+    fields.push({key: "commands", value: texts_of(commands)})
+    js(obj(fields))
+}
+
+// A schema 1 Canvas debug request that stops `session_id` at `revision`.
+debug_end: fn(revision: String, session_id: String) -> String {
+    js(obj([{key: String, value: Dyn}]{{key: "schema_version", value: Dyn.Int(1)}, {key: "revision", value: Dyn.Text(revision.copy())}, {key: "source_id", value: Dyn.Text("main.jet")}, {key: "session_id", value: Dyn.Text(session_id.copy())}, {key: "stop", value: Dyn.Bool(true)}}))
+}
+
+texts_of: fn(words: [String]) -> Dyn {
+    ^said: [Dyn]{}
+    loop word in words { said.push(Dyn.Text(word.copy())) }
+    Dyn.Array(said)
+}
+
+// The overlay's breakpoints as `line N=state`, or `anchor=state` for one
+// drawn as a span the source no longer places.
+breakpoint_marks: fn(overlay: Dyn) -> [String] {
+    ^marks: [String]{}
+    loop mark in items(at(overlay, "breakpoints")) {
+        anchor: text(at(mark, "anchor"))
+        named: if anchor == "" { "line {int(at(mark, "line"))}" } else { anchor }
+        marks.push("{named}={text(at(mark, "state"))}")
+    }
+    marks
+}
+
+// The overlay's watches as `name=value`, or `name=stale` for one drawn on
+// another revision.
+watch_marks: fn(overlay: Dyn) -> [String] {
+    ^watched: [String]{}
+    loop watch in items(at(overlay, "watches")) {
+        shown: if text(at(watch, "state")) == "stale" { "stale" } else { text(at(watch, "value")) }
+        watched.push("{text(at(watch, "name"))}={shown}")
+    }
+    watched
 }
 
 // --- native jet dev --canvas: one transaction history -------------------------------
@@ -622,6 +1418,238 @@ history_transactions: fn(canvas_url: String, entry: String, original: String) Fa
         return Err(fail_with("the session's one history must hold\n{expected.join("\n")}\nnot\n{receipts.join("\n")}"))
     }
     Ok()
+}
+
+// --- native jet dev --canvas: protocol snapshots ------------------------------------
+
+native_protocol: fn() {
+    jet: process.env_get("JET_BIN") ?? usage("JET_BIN is required")
+    demo: process.env_get("JET_SOURCE") ?? "Examples/Tooling/CanvasBlueprintDemo.jet"
+    original: files.read(demo) !! fail("cannot read {demo}: {err:Debug}")
+    scratch: files.temp_dir("canvas-protocol") !! fail("cannot make a scratch folder: {err:Debug}")
+    entry: "{scratch.path}/main.jet"
+    files.write(entry, original) !! fail("cannot write {entry}: {err:Debug}")
+    server: process.cmd([String]{jet, "dev", entry.copy(), "--canvas"})
+        .env("JET_CANVAS_BROWSER", "/definitely/missing/canvas-browser")
+        .stdout(.Capture).stderr(.Capture).spawn() !! fail("cannot start jet dev: {err:Debug}")
+    ^canvas_url: ""
+    loop line in server.stdout.lines() {
+        if line.starts_with("Canvas: http") {
+            canvas_url = line.slice(8..<line.len()).trim()
+            break
+        }
+    }
+    if canvas_url == "" {
+        server.kill().drop("jet dev already exited")
+        server.wait().drop("the receipt is not needed")
+        fail("jet dev exited before printing its Canvas URL")
+    }
+    snapshot: if protocol_snapshot(canvas_url, entry, original) == {
+        .Ok(lines) -> lines
+        .Err(problem) -> {
+            server.kill().drop("jet dev already exited")
+            server.wait().drop("the receipt is not needed")
+            fail(problem.message)
+        }
+    }
+    server.kill().drop("the session has answered every request")
+    server.wait().drop("a killed jet dev has no status to check")
+    loop line in snapshot { print(line) }
+    print("PASS native jet dev --canvas protocol: versioned documents, noop round trip with unknown fields, stale and future-schema refusals")
+}
+
+// The session, project and graph documents each name their protocol and
+// schema_version. Then three transactions: a noop at the current revision
+// carrying fields this jet does not know, top-level and nested, which
+// round-trips the entry's text; a noop at a stale revision; and a noop in a
+// schema_version this jet does not speak. The entry must stay as written.
+protocol_snapshot: fn(canvas_url: String, entry: String, original: String) -> [String] Failure! {
+    token: url_param(canvas_url, "session")
+    initial: wait_status(dev_url(canvas_url, "/__jet_dev_status"))!
+    if text(at(initial, "state")) != "ready" {
+        return Err(fail_with("jet dev --canvas must be ready once its entry checks: {js(initial)}"))
+    }
+    session_reply: canvas_get(dev_url(canvas_url, "/__jet_canvas/session"), token)!
+    session: json.parse(session_reply.body) !! Dyn.Null
+    start: text(at(session, "session.source_revision"))
+    if start == "" {
+        return Err(fail_with("the session must name its source revision: {short_text(session_reply.body, 400)}"))
+    }
+    project_reply: canvas_get(dev_url(canvas_url, "/canvas/project"), token)!
+    project: json.parse(project_reply.body) !! Dyn.Null
+    graph_reply: canvas_get(dev_url(canvas_url, "/canvas/graph"), token)!
+    graph_doc: json.parse(graph_reply.body) !! Dyn.Null
+    ^lines: [String]{
+        "session document: {text(at(session, "protocol"))} schema_version={text(at(session, "schema_version"))}",
+        "project document: {text(at(project, "canvas.protocol"))} schema_version={text(at(project, "canvas.schema_version"))}",
+        "graph document: {text(at(graph_doc, "canvas.protocol"))} schema_version={text(at(graph_doc, "canvas.schema_version"))}",
+    }
+
+    transaction_url: dev_url(canvas_url, "/canvas/transaction")
+    later: obj([{key: "nested", value: Dyn.Array([Dyn]{Dyn.Int(1), Dyn.Int(2)})}, {key: "note", value: Dyn.Text("a later schema's field")}])
+    noop: canvas_post(transaction_url, token, js(obj([{key: "schema_version", value: Dyn.Int(1)}, {key: "op", value: Dyn.Text("noop")}, {key: "revision", value: Dyn.Text(start.copy())}, {key: "client_id", value: Dyn.Text("native-protocol")}, {key: "later_field", value: later}])))!
+    lines.push(protocol_line("noop carrying unknown fields", noop, start, original))
+    stale: canvas_post(transaction_url, token, edit_request("noop", "stale-revision", None, client: "native-protocol"))!
+    lines.push(protocol_line("noop at a stale revision", stale, start, original))
+    future: canvas_post(transaction_url, token, js(obj([{key: "schema_version", value: Dyn.Int(2)}, {key: "op", value: Dyn.Text("noop")}, {key: "revision", value: Dyn.Text(start.copy())}, {key: "client_id", value: Dyn.Text("native-protocol")}])))!
+    lines.push(protocol_line("noop at schema_version 2", future, start, original))
+    lines.push("entry as written after every request: {(files.read(entry) !! "") == original}")
+    Ok(lines)
+}
+
+// One snapshot line of a transaction's answer: its HTTP status, the
+// envelope's action and ok, and every `canvas` member but the session, in
+// key order. A value naming the session's starting revision prints as
+// <start>, and a `source_text` that is the entry's text as <entry>.
+protocol_line: fn(label: String, posted: CanvasPosted, start: String, original: String) -> String {
+    canvas: at(posted.tree, "canvas")
+    ^names: keys(canvas)
+    names.sort()
+    ^members: [String]{}
+    loop name in names {
+        if name == "session" { skip }
+        members.push("{name}={protocol_value(name, at(canvas, name), start, original)}")
+    }
+    "{label}: HTTP {posted.status} {text(at(posted.tree, "action"))} ok={text(at(posted.tree, "ok"))}; {members.join(" ")}"
+}
+
+protocol_value: fn(name: String, value: Dyn, start: String, original: String) -> String {
+    if text(value) == start { return "<start>" }
+    if name == "source_text" && text(value) == original { return "<entry>" }
+    js(value)
+}
+
+// --- native jet dev --canvas previews ------------------------------------------
+
+native_preview: fn(args: [String]) {
+    jet: process.env_get("JET_BIN") ?? usage("JET_BIN is required")
+    cards: option(args, "--source", "", "Tests/Cases/Canvas/Previews.fixture/cards.jet")
+    original: files.read(cards) !! fail("cannot read {cards}: {err:Debug}")
+    scratch: files.temp_dir("canvas-preview") !! fail("cannot make a scratch folder: {err:Debug}")
+    entry: "{scratch.path}/main.jet"
+    files.write(entry, original) !! fail("cannot write {entry}: {err:Debug}")
+    server: process.cmd([String]{jet.copy(), "dev", entry.copy(), "--canvas"})
+        .env("JET_CANVAS_BROWSER", "/definitely/missing/canvas-browser")
+        .stdout(.Capture).stderr(.Capture).spawn() !! fail("cannot start jet dev: {err:Debug}")
+    ^canvas_url: ""
+    loop line in server.stdout.lines() {
+        if line.starts_with("Canvas: http") {
+            canvas_url = line.slice(8..<line.len()).trim()
+            break
+        }
+    }
+    if canvas_url == "" {
+        server.kill().drop("jet dev already exited")
+        server.wait().drop("the receipt is not needed")
+        fail("jet dev exited before printing its Canvas URL")
+    }
+    snapshot: if preview_snapshot(jet, scratch.path, canvas_url, entry, original) == {
+        .Ok(lines) -> lines
+        .Err(problem) -> {
+            server.kill().drop("jet dev already exited")
+            server.wait().drop("the receipt is not needed")
+            fail(problem.message)
+        }
+    }
+    server.kill().drop("the session has answered every request")
+    server.wait().drop("a killed jet dev has no status to check")
+    loop line in snapshot { print(line) }
+    print("PASS native jet dev --canvas previews: named variants, one fixture run, last good frames kept, the frames jet dev --preview prints")
+}
+
+// The entry's previews through the dev session's preview route, then through
+// `jet dev --preview`: as written (revision <start>), with its Empty preview
+// malformed (<malformed>), and as written again. Each answer prints as one
+// snapshot line, each frame of the first as one more.
+preview_snapshot: fn(jet: String, dir: String, canvas_url: String, entry: String, original: String) -> [String] Failure! {
+    token: url_param(canvas_url, "session")
+    start: canvas_revision(canvas_url, token)!
+    preview_url: dev_url(canvas_url, "/__jet_canvas/preview")
+    ^lines: [String]{}
+
+    first: canvas_post(preview_url, token, preview_request(1, "main.jet", None))!
+    lines.push(preview_answer_line("all previews", first, start, ""))
+    good: at(first.tree, "canvas.frames")
+    loop frame in items(good) { lines.push(preview_frame_line(frame, original)) }
+    console: text(at(first.tree, "canvas.console.stdout"))
+    lines.push("console at {preview_revision(at(first.tree, "canvas.console.revision"), start, "")}: {js(Dyn.Text(console.copy()))}")
+    lines.push("fixture built {console.split("fixture built").to_list().len() - 1} time(s) for {items(good).len()} frames")
+
+    loop name in [String]{"Full", "Shared", "Empty"} {
+        chosen: canvas_post(preview_url, token, preview_request(1, "main.jet", Val(name.copy())))!
+        lines.push("select {name}: HTTP {chosen.status} runs={text(at(chosen.tree, "canvas.runs"))} selected={text(at(chosen.tree, "canvas.selected.name"))} {text(at(chosen.tree, "canvas.selected.html"))}; other frames as before: {js(at(chosen.tree, "canvas.frames")) == js(good)}")
+    }
+    missing: canvas_post(preview_url, token, preview_request(1, "main.jet", Val("Missing")))!
+    lines.push(preview_refusal_line("select Missing", missing))
+    other: canvas_post(preview_url, token, preview_request(1, "other.jet", None))!
+    lines.push(preview_refusal_line("source_id other.jet", other))
+    future: canvas_post(preview_url, token, preview_request(2, "main.jet", None))!
+    lines.push(preview_refusal_line("schema_version 2", future))
+
+    broken: original.replace("ui.text(\"no orders yet\")", "ui.text(404)")
+    if broken == original {
+        return Err(fail_with("the entry must hold the Empty preview's body `ui.text(\"no orders yet\")`"))
+    }
+    files.write(entry, broken) !! return Err(fail_with("cannot write {entry}: {err:Debug}"))
+    bad: canvas_post(preview_url, token, preview_request(1, "main.jet", Val("Empty")))!
+    malformed: text(at(bad.tree, "canvas.revision"))
+    lines.push(preview_answer_line("malformed Empty", bad, start, malformed))
+    lines.push("last good frames kept: {js(at(bad.tree, "canvas.frames")) == js(good)}; selected Empty {text(at(bad.tree, "canvas.selected.html"))}")
+    report: text(at(bad.tree, "canvas.problems.report"))
+    code: text(at(bad.tree, "canvas.problems.code"))
+    lines.push("malformed report names main.jet: {report.contains("main.jet")}; code {code}")
+    cli_bad: process.cmd([String]{jet.copy(), "dev", "main.jet", "--preview", "--json"}).cwd(dir).stdout(.Capture).stderr(.Capture).run() !! return Err(fail_with("cannot run jet dev --preview: {err:Debug}"))
+    bad_doc: json.parse(cli_bad.output) !! Dyn.Null
+    lines.push("jet dev --preview at {preview_revision(at(bad_doc, "revision"), start, malformed)}: exit ok={cli_bad.success} ok={text(at(bad_doc, "ok"))} problems at {preview_revision(at(bad_doc, "problems.revision"), start, malformed)}; same code as Canvas: {text(at(bad_doc, "problems.code")) == code}")
+
+    files.write(entry, original) !! return Err(fail_with("cannot write {entry}: {err:Debug}"))
+    back: canvas_post(preview_url, token, preview_request(1, "main.jet", None))!
+    lines.push(preview_answer_line("as written again", back, start, malformed))
+    cli: process.cmd([String]{jet.copy(), "dev", "main.jet", "--preview", "--json"}).cwd(dir).stdout(.Capture).stderr(.Capture).run() !! return Err(fail_with("cannot run jet dev --preview: {err:Debug}"))
+    doc: json.parse(cli.output) !! return Err(fail_with("jet dev --preview --json printed no JSON: {short_text(cli.output, 400)}{short_text(cli.errors, 400)}"))
+    lines.push("jet dev --preview at {preview_revision(at(doc, "revision"), start, malformed)}: exit ok={cli.success} ok={text(at(doc, "ok"))}; same frames as Canvas: {js(at(doc, "frames")) == js(good)}; console at {preview_revision(at(doc, "console.revision"), start, malformed)}: {js(at(doc, "console.stdout"))}")
+    Ok(lines)
+}
+
+preview_request: fn(schema: Int, source_id: String, preview: String?) -> String {
+    ^fields: [{key: String, value: Dyn}]{{key: "schema_version", value: Dyn.Int(schema)}, {key: "source_id", value: Dyn.Text(source_id.copy())}}
+    if preview == .Val(name) { fields.push({key: "preview", value: Dyn.Text(name.copy())}) }
+    js(obj(fields))
+}
+
+// A revision as <start>, <malformed> or null.
+preview_revision: fn(value: Dyn, start: String, malformed: String) -> String {
+    shown: text(value)
+    if shown == "" { return "null" }
+    if shown == start { return "<start>" }
+    if shown == malformed { return "<malformed>" }
+    "<another revision {shown}>"
+}
+
+// One answer of the preview route: its status, the revision it read, how
+// many runs the session made, the revision of the frames it serves and
+// their names, and the revisions of the last run's problems and output.
+preview_answer_line: fn(label: String, posted: CanvasPosted, start: String, malformed: String) -> String {
+    canvas: at(posted.tree, "canvas")
+    ^names: [String]{}
+    loop frame in items(at(canvas, "frames")) { names.push(text(at(frame, "name"))) }
+    problems: if is_null(at(canvas, "problems")) { "null" } else { "at {preview_revision(at(canvas, "problems.revision"), start, malformed)}" }
+    "{label}: HTTP {posted.status} {text(at(posted.tree, "action"))} ok={text(at(posted.tree, "ok"))}; revision={preview_revision(at(canvas, "revision"), start, malformed)} runs={text(at(canvas, "runs"))} frames_revision={preview_revision(at(canvas, "frames_revision"), start, malformed)} frames={names.join(",")} problems={problems} console at {preview_revision(at(canvas, "console.revision"), start, malformed)}"
+}
+
+// One frame: its kind, name and viewport, whether its line is the line of
+// its `ui.preview`/`ui.playground` call, and its HTML.
+preview_frame_line: fn(frame: Dyn, original: String) -> String {
+    name: text(at(frame, "name"))
+    ^call: 0
+    loop (index, line) in original.split("\n").to_list() {
+        if call == 0 && line.contains("(\"{name}\", fn()") { call = index + 1 }
+    }
+    "frame {text(at(frame, "kind"))} {name}: {text(at(frame, "device"))} {text(at(frame, "width"))}x{text(at(frame, "height"))} @{text(at(frame, "scale"))}x, at its call's line: {int(at(frame, "line")) == call && int(at(frame, "column")) > 0}; {text(at(frame, "html"))}"
+}
+
+preview_refusal_line: fn(label: String, posted: CanvasPosted) -> String {
+    "{label}: HTTP {posted.status} {text(at(posted.tree, "action"))} ok={text(at(posted.tree, "ok"))} kind={text(at(posted.tree, "canvas.kind"))}"
 }
 
 // --- native jet dev --canvas Debug and Profile views ----------------------------------
@@ -1051,7 +2079,7 @@ CanvasPosted: struct {
 // POST `body` from the Canvas origin with `token` as the Bearer secret; any
 // status, and the body's JSON (Null when it is not JSON).
 canvas_post: fn(url: String, token: String, body: String) -> CanvasPosted Failure! {
-    s: client.session_header(client.session_header(client.session(), "Origin", url_origin(url)), "Authorization", "Bearer {token}")
+    s: canvas_session([http.Header{name: "Origin", value: url_origin(url)}, http.Header{name: "Authorization", value: "Bearer {token}"}])!
     response: client.session_post(s, url, body) !! return Err(fail_with("{url} request failed: {err:Debug}"))
     text: response.text(16777216) !! return Err(fail_with("{url} body is not text: {err:Debug}"))
     Ok(CanvasPosted{status: response.status(), tree: json.parse(text) !! Dyn.Null, body: text})
@@ -1065,8 +2093,9 @@ CanvasReply: struct {
 // GET `url` from the Canvas origin, with `token` as the Bearer secret when it
 // is not empty; any status.
 canvas_get: fn(url: String, token: String) -> CanvasReply Failure! {
-    with_origin: client.session_header(client.session(), "Origin", url_origin(url))
-    s: if token == "" { with_origin } else { client.session_header(with_origin, "Authorization", "Bearer {token}") }
+    ^headers: [http.Header{name: "Origin", value: url_origin(url)}]
+    if token != "" { headers.push(http.Header{name: "Authorization", value: "Bearer {token}"}) }
+    s: canvas_session(headers)!
     response: client.session_get(s, url) !! return Err(fail_with("{url} request failed: {err:Debug}"))
     body: response.text(16777216) !! return Err(fail_with("{url} body is not text: {err:Debug}"))
     Ok(CanvasReply{status: response.status(), body: body})
@@ -1138,7 +2167,7 @@ url_param: fn(url: String, name: String) -> String {
 
 // GET with the dev server's bearer token and origin; the JSON body.
 authorized_get: fn(url: String) -> Dyn Failure! {
-    s: client.session_header(client.session_header(client.session(), "Authorization", "Bearer {url_param(url, "session")}"), "Origin", url_origin(url))
+    s: canvas_session([http.Header{name: "Authorization", value: "Bearer {url_param(url, "session")}"}, http.Header{name: "Origin", value: url_origin(url)}])!
     response: client.session_get(s, url) !! return Err(fail_with("{url} request failed: {err:Debug}"))
     if response.status() < 200 || response.status() > 299 {
         return Err(fail_with("{url} returned HTTP {response.status()}"))
@@ -1146,6 +2175,11 @@ authorized_get: fn(url: String) -> Dyn Failure! {
     body: response.text(1048576) !! return Err(fail_with("{url} body is not text: {err:Debug}"))
     tree: json.parse(body) !! return Err(fail_with("{url} body is not JSON: {err:Debug}"))
     Ok(tree)
+}
+
+// A session sending `headers`; a header that is not one field fails.
+canvas_session: fn(headers: [http.Header]) -> client.Session Failure! {
+    Ok(client.session(headers: headers) !! return Err(fail_with("a request header is no header field: {err:Debug}")))
 }
 
 wait_status: fn(url: String) -> Dyn Failure! {

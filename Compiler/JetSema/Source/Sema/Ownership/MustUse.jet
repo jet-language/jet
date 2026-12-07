@@ -1,9 +1,10 @@
 // A `#MustUse` result carries work or a resource that is lost when nothing
 // checks it, so dropping it as a bare expression statement is E0419. The result
 // is must-use when the statement calls a `#MustUse` function or method, or when
-// its type is a `#MustUse` struct or enum or a Core guard/handle. A
-// `#Linear` carrier (a task handle) owes its duty instead (E0140).
-// `.drop("reason")` is the explicit discard.
+// its type is a `#MustUse` struct or enum or a Core guard/handle. A call that
+// `!` or `!!` unwraps still owes its success value. A `#Linear` carrier (a
+// task handle) owes its duty instead (E0140). `.drop("reason")` is the
+// explicit discard.
 use jet_foundation.[
     Call,
     Diagnostic,
@@ -14,6 +15,8 @@ use jet_foundation.[
     ExprNode,
     ASTTables,
     ast_over_expr_call,
+    ast_over_expr_or_fallback,
+    ast_over_expr_try,
     ast_over_expr_ident,
     ast_over_expr_kind,
     ast_over_expr_method_call,
@@ -61,8 +64,9 @@ sema_must_use_method: fn(type_name_value: String, method: String, program: SemaP
     false
 }
 
-// The name of the `#MustUse` function or method the statement calls. A method
-// counts only on a named receiver.
+// The name of the `#MustUse` function or method the statement calls, seen
+// through a `!` or `!!` that unwraps its success. A method counts only on a
+// named receiver.
 sema_must_use_call_target: fn(type_delta: ^[InternerDelta], tables: ASTTables, expr: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String? {
     if ast_over_expr_kind(tables, check.tables_own, expr) == {
         .Call -> {
@@ -87,7 +91,13 @@ sema_must_use_call_target: fn(type_delta: ^[InternerDelta], tables: ASTTables, e
                 if sema_must_use_method(owner, sema_name_text(program, check.context, method), program, environment, check) { return Val("{owner}.{sema_name_text(program, check.context, method)}") }
             }
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
+        .Try -> {
+            return sema_must_use_call_target(^type_delta, tables, ast_over_expr_try(tables, check.tables_own, expr).value, program, environment, check)
+        }
+        .OrFallback -> {
+            return sema_must_use_call_target(^type_delta, tables, ast_over_expr_or_fallback(tables, check.tables_own, expr).value, program, environment, check)
+        }
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> {}
     }
     None
 }

@@ -190,21 +190,34 @@ convenience shorthand is acceptable when it only composes existing primitives
 and adds no behavior, such as `slice.first()` over an optional `slice[0]`
 result.
 
-## Law 9 — Sibling methods stay the house style (D-STDLIB-OPTPARAM1=A)
+## Law 9 — Composable primitives first, Pareto wrappers on top
 
-Use named sibling methods when variants make different semantic choices. Keep
-each parameter list honest and make the common operation the short canonical
-spelling. Do not add a mode parameter or preserve an alias for the same
-operation.
+This law applies [pillar 9](philosophy.md#philosophy-pillars). Every Core
+domain ships a documented layer of composable primitives that can express
+everything the domain requires, with no hidden allocation or lock-in. Pareto
+wrappers sit strictly on top of those public primitives and take the friction
+out of the most common work. A wrapper never reaches a private worker that
+its callers cannot reach, so a caller who outgrows it drops one layer down
+instead of starting over.
+
+Variants of one job that share a result and safety shape are typed,
+defaulted options on one function, written after `*` so each call names
+them, not sibling names. Keep a sibling only when the parameter list, result
+shape, fallibility, or safety differs, and name that distinct job plainly. A
+variadic parameter takes a run of values that callers write in place.
 
 ```jet
-text.replace("a", "b")
-text.replace_first("a", "b")
+base64.encode(data)
+base64.encode(data, alphabet: .URL, padding: .Omit)
+regex.replace(pattern, text, "x", limit: 1)
 ```
 
 The codec matrix keeps genuinely different signatures visible in names such as
 `read_i16_le` and `read_f64_be`. A callback replacement is a separate method
-because its parameter and control shape differ.
+because its parameter and control shape differ. The
+[API review checklist](Contributing/api-review.md) asks these questions of a
+new API, and the `api` lint group (`jet lint --api`) checks the mechanical
+rules.
 
 ## Signature-honesty review rows
 
@@ -255,7 +268,7 @@ receipts.
 | L6 | Every error path has the required diagnostic copy and UI snapshot. |
 | L7 | A golden-tested example exists under `Examples/`. |
 | L8 | No duplicate API or overload family remains. |
-| L9 | Same-subject variants with the same result and safety shape use one root method with a safe default and a label-only option enum. Keep a sibling only when the parameter list, result shape, fallibility, or safety differs; name that distinct job plainly. |
+| L9 | Same-subject variants with the same result and safety shape are typed, defaulted label-only options on one function over a public primitive (Law 9). Keep a sibling only when the parameter list, result shape, fallibility, or safety differs; name that distinct job plainly. |
 | Weakest-guarantee parameters | The declaration asks for the weakest sufficient guarantee. |
 | Calculate/do split | Pure calculation is separate from effectful convenience. |
 | No hidden-lookup APIs | Registry lookup is explicit at the call site. |
@@ -435,8 +448,9 @@ existing option.
 | Door | Bare default | Explicit control |
 | --- | --- | --- |
 | `files.read(path)` / `files.write(path, text)` | Whole-value file operations; normal writes use the safe path. | `open`, `create`, `append_all`, and labeled write modes. |
-| `http.get(url)` | One-shot request through the safe HTTP door; HTTPS-to-HTTP downgrade is refused. | `core.http.client.session()` with `session_redirects`, `session_retries`, `session_proxy`, and opt-in `session_cookie`; a `#Deadline` block bounds the requests inside it. |
-| `http.client.session()` | 30,000 ms timeout, no retries, at most 10 redirects, no proxy, and an empty cookie jar. | The corresponding `session_*` methods, and `#Deadline` for a shorter bound. |
+| `http.get(url)` | One-shot request through the safe HTTP door; HTTPS-to-HTTP downgrade is refused. | `core.http.client.session(redirects:, retries:, proxy:, cookies:)`; a `#Deadline` block bounds the requests inside it. |
+| `http.client.session()` | 30,000 ms timeout, no retries, at most 10 redirects, no proxy, and an empty cookie jar. | The labeled options of `session`, and `#Deadline` for a shorter bound. |
+| `resp.body()` | 64 MiB streaming cap: `chunks`, `copy_to`, and `Reader` reads fail past it, and a larger Content-Length fails before any byte. | `resp.body(limit:)`. |
 | `app.static_files(prefix, root)` | Normalize the root, refuse escapes, hide dot-files, refuse escaping links, and serve `index.html` for a directory request. | `index`, `dotfiles`, and `follow_links` policy. |
 | `http.server.cors_policy(origins)` | No CORS header exists until a policy is installed; unsafe origin/credential combinations are rejected. | `methods`, `headers`, `credentials`, and `max_age`. |
 | `encoding.*.reader` / `encoding.*.writer` | Use bounded codec limits; JSON writing is non-canonical unless requested. | A `limits` value and JSON `canonical` choice. |

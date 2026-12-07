@@ -101,8 +101,11 @@ sema_stmt_view_access: fn(type_table: Interner, type_delta: [InternerDelta], ty:
     if sema_pin_type(type_table, type_delta, ty) { return Val(AccessConvention.Write) }
     if types_view(type_table, type_delta, ty) == {
         .Apply(name, _) -> {
-            if name == "View" { return Val(AccessConvention.Read) }
-            if name == "ViewMut" { return Val(AccessConvention.Write) }
+            if name == {
+                "View" -> return Val(AccessConvention.Read)
+                "ViewMut" -> return Val(AccessConvention.Write)
+                else -> {}
+            }
         }
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
@@ -117,7 +120,7 @@ sema_stmt_pin_source_places: fn(ast_names: NameTable, tables: ASTTables, own: AS
             value: place_view.value
             value
         }
-        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> argument.expr
+        .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> argument.expr.copy()
     }
     sema_ownership_places_from_expr_in_state(ast_names, tables, own, target, scopes, state)
 }
@@ -283,7 +286,7 @@ sema_stmt_failure_rail_facts: fn(facts: ^^[SemaCallReturnViewFact]) -> [SemaCall
             part: tail.pop() ?? break
             slot.push(part)
         }
-        result.push(SemaCallReturnViewFact{slot: slot, access: fact.access, places: fact.places.move(), sources: fact.sources.move(), temporaries: fact.temporaries.move(), span: fact.span})
+        result.push(SemaCallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.move(), sources: fact.sources.move(), temporaries: fact.temporaries.move(), span: fact.span.copy()})
     }
     result
 }
@@ -319,7 +322,7 @@ sema_stmt_error_value_facts: fn(facts: ^^[SemaCallReturnViewFact]) -> [SemaCallR
             part: tail.pop() ?? break
             slot.push(part)
         }
-        result.push(SemaCallReturnViewFact{slot: slot, access: fact.access, places: fact.places.move(), sources: fact.sources.move(), temporaries: fact.temporaries.move(), span: fact.span})
+        result.push(SemaCallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.move(), sources: fact.sources.move(), temporaries: fact.temporaries.move(), span: fact.span.copy()})
     }
     result
 }
@@ -415,8 +418,8 @@ sema_stmt_call_return_views_for_fields: fn(ast_names: NameTable, tables: ASTTabl
         loop fact in sema_stmt_call_return_views_for_expr(ast_names, tables, own, field.value, scopes, context) {
             ^slot: [String]{sema_check_name_text(ast_names, context, field.name)}
             loop part in fact.slot { slot.push(part) }
-            span: if fact.span == None { Val(ast_over_expr_source_span(tables, own, field.value)) } else { fact.span }
-            result.push(SemaCallReturnViewFact{slot: slot, access: fact.access, places: fact.places, sources: fact.sources, temporaries: fact.temporaries, span: span})
+            span: if fact.span == None { Val(ast_over_expr_source_span(tables, own, field.value)) } else { fact.span.copy() }
+            result.push(SemaCallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.copy(), sources: fact.sources.copy(), temporaries: fact.temporaries.copy(), span: span})
         }
     }
     result
@@ -494,12 +497,21 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
             // A local a store filled (`inner.push(w)`, `inner[0] = w`,
             // sema_stmt_keep_stored_views) holds its views there too, at the
             // slot the store reached, so a value stored from it keeps them; a
-            // whole-value view of a collection covers each element.
+            // whole-value view of a collection covers each element, and one of
+            // a record (a `chunk_by` run a call lent) covers the record.
             if (aggregate || elements) && result.len() == 0 {
                 collection: !aggregate && sema_stmt_ident_is_collection(ast_names, tables, own, expr, scopes, context)
+                // A record view carrier holds its views in fields rather than
+                // being a view itself (`View`, `ViewMut`, a pin).
+                record: if allow_aggregate && symbol.ty == .Val(syntax) {
+                    ^local_delta: [InternerDelta]{}
+                    ty_id: types_intern_syntax(type_table, ^local_delta, syntax)
+                    sema_stmt_view_access(type_table, local_delta, ty_id) == None
+                } else { false }
+                whole: aggregate || collection || record
                 loop fact in state.views {
                     if fact.carrier_id != symbol.id || !fact.active { skip }
-                    if !aggregate && fact.output_path.len() == 0 && !collection { skip }
+                    if fact.output_path.len() == 0 && !whole { skip }
                     ^slot: [String]{}
                     loop part in fact.output_path {
                         slot.push(if part.starts_with(".") { part.slice(1, part.len()) } else { part.copy() })
@@ -533,7 +545,7 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
                     slot.push(fact.slot[index].copy())
                     index += 1
                 }
-                result.push(SemaCallReturnViewFact{slot: slot, access: fact.access, places: fact.places, sources: fact.sources, temporaries: fact.temporaries, span: fact.span})
+                result.push(SemaCallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.copy(), sources: fact.sources.copy(), temporaries: fact.temporaries.copy(), span: fact.span.copy()})
             }
             return result
         }
@@ -553,7 +565,7 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
                     slot.push(fact.slot[index].copy())
                     index += 1
                 }
-                result.push(SemaCallReturnViewFact{slot: slot, access: fact.access, places: fact.places, sources: fact.sources, temporaries: fact.temporaries, span: fact.span})
+                result.push(SemaCallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.copy(), sources: fact.sources.copy(), temporaries: fact.temporaries.copy(), span: fact.span.copy()})
             }
             return result
         }
@@ -639,8 +651,8 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
                 loop fact in sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, value, scopes, ^state, ^context, true, true, true) {
                     ^slot: [String]{if named { sema_check_name_text(ast_names, context, field_name) } else { "{index}" }}
                     loop part in fact.slot { slot.push(part) }
-                    span: if fact.span == None { Val(ast_over_expr_source_span(tables, own, value)) } else { fact.span }
-                    result.push(SemaCallReturnViewFact{slot: slot, access: fact.access, places: fact.places, sources: fact.sources, temporaries: fact.temporaries, span: span})
+                    span: if fact.span == None { Val(ast_over_expr_source_span(tables, own, value)) } else { fact.span.copy() }
+                    result.push(SemaCallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.copy(), sources: fact.sources.copy(), temporaries: fact.temporaries.copy(), span: span})
                 }
             }
             return result
@@ -672,7 +684,7 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
                     if element && part_index == 0 { skip }
                     slot.push(part)
                 }
-                result.push(SemaCallReturnViewFact{slot: slot, access: fact.access, places: fact.places, sources: fact.sources, temporaries: fact.temporaries, span: fact.span})
+                result.push(SemaCallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.copy(), sources: fact.sources.copy(), temporaries: fact.temporaries.copy(), span: fact.span.copy()})
             }
             return result
         }
@@ -702,8 +714,8 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
                     loop fact in sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, arg.expr, scopes, ^state, ^context, true, true, elements) {
                         ^slot: [String]{sema_check_name_text(ast_names, context, method), member.copy()}
                         loop part in fact.slot { slot.push(part) }
-                        arg_span: if fact.span == None { Val(ast_over_expr_source_span(tables, own, arg.expr)) } else { fact.span }
-                        result.push(SemaCallReturnViewFact{slot: slot, access: fact.access, places: fact.places, sources: fact.sources, temporaries: fact.temporaries, span: arg_span})
+                        arg_span: if fact.span == None { Val(ast_over_expr_source_span(tables, own, arg.expr)) } else { fact.span.copy() }
+                        result.push(SemaCallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.copy(), sources: fact.sources.copy(), temporaries: fact.temporaries.copy(), span: arg_span})
                     }
                 }
                 if result.len() > 0 { return result }
@@ -733,16 +745,16 @@ sema_stmt_local_view_facts_inner: fn(type_delta: [InternerDelta], type_table: In
                         loop fact in sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, inner, scopes, ^state, ^context, true, true, elements) {
                             ^slot: [String]{sema_check_name_text(ast_names, context, variant), member.copy()}
                             loop part in fact.slot { slot.push(part) }
-                            arg_span: if fact.span == None { Val(ast_over_expr_source_span(tables, own, inner)) } else { fact.span }
-                            result.push(SemaCallReturnViewFact{slot: slot, access: fact.access, places: fact.places, sources: fact.sources, temporaries: fact.temporaries, span: arg_span})
+                            arg_span: if fact.span == None { Val(ast_over_expr_source_span(tables, own, inner)) } else { fact.span.copy() }
+                            result.push(SemaCallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.copy(), sources: fact.sources.copy(), temporaries: fact.temporaries.copy(), span: arg_span})
                         }
                     }
                     .Named(field_name, inner) -> {
                         loop fact in sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, inner, scopes, ^state, ^context, true, true, elements) {
                             ^slot: [String]{sema_check_name_text(ast_names, context, variant), sema_check_name_text(ast_names, context, field_name)}
                             loop part in fact.slot { slot.push(part) }
-                            arg_span: if fact.span == None { Val(ast_over_expr_source_span(tables, own, inner)) } else { fact.span }
-                            result.push(SemaCallReturnViewFact{slot: slot, access: fact.access, places: fact.places, sources: fact.sources, temporaries: fact.temporaries, span: arg_span})
+                            arg_span: if fact.span == None { Val(ast_over_expr_source_span(tables, own, inner)) } else { fact.span.copy() }
+                            result.push(SemaCallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.copy(), sources: fact.sources.copy(), temporaries: fact.temporaries.copy(), span: arg_span})
                         }
                     }
                 }
@@ -778,8 +790,8 @@ sema_stmt_local_view_facts_element: fn(type_delta: [InternerDelta], type_table: 
     loop fact in sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, item, scopes, ^state, ^context, true, true, true) {
         ^slot: [String]{"[]"}
         loop part in fact.slot { slot.push(part) }
-        span: if fact.span == None { Val(ast_over_expr_source_span(tables, own, item)) } else { fact.span }
-        result.push(SemaCallReturnViewFact{slot: slot, access: fact.access, places: fact.places, sources: fact.sources, temporaries: fact.temporaries, span: span})
+        span: if fact.span == None { Val(ast_over_expr_source_span(tables, own, item)) } else { fact.span.copy() }
+        result.push(SemaCallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.copy(), sources: fact.sources.copy(), temporaries: fact.temporaries.copy(), span: span})
     }
 }
 
@@ -809,8 +821,8 @@ sema_stmt_local_view_facts_fields: fn(type_delta: [InternerDelta], type_table: I
         loop fact in sema_stmt_local_view_facts_inner(type_delta, type_table, ast_names, tables, ^own, field.value, scopes, ^state, ^context, true, true, elements) {
             ^slot: [String]{sema_check_name_text(ast_names, context, field.name)}
             loop part in fact.slot { slot.push(part) }
-            span: if fact.span == None { Val(ast_over_expr_source_span(tables, own, field.value)) } else { fact.span }
-            result.push(SemaCallReturnViewFact{slot: slot, access: fact.access, places: fact.places, sources: fact.sources, temporaries: fact.temporaries, span: span})
+            span: if fact.span == None { Val(ast_over_expr_source_span(tables, own, field.value)) } else { fact.span.copy() }
+            result.push(SemaCallReturnViewFact{slot: slot, access: fact.access.copy(), places: fact.places.copy(), sources: fact.sources.copy(), temporaries: fact.temporaries.copy(), span: span})
         }
     }
     result
@@ -1218,7 +1230,7 @@ sema_stmt_record_binding_views: fn(type_delta: ^[InternerDelta], type_table: Int
             }
             if {
                 fact.places.len() > 0 -> {
-                    owner_facts.push(SemaOwnershipCallViewFact{output_path: sema_stmt_view_owner_path(fact.slot), access: fact.access, places: fact.places})
+                    owner_facts.push(SemaOwnershipCallViewFact{output_path: sema_stmt_view_owner_path(fact.slot), access: fact.access.copy(), places: fact.places.copy()})
                 }
                 fact.temporaries.len() > 0 -> {}
                 sema_stmt_call_view_has_dynamic_source(fact) || fact.sources.len() == 0 -> {
@@ -1243,7 +1255,7 @@ sema_stmt_record_binding_views: fn(type_delta: ^[InternerDelta], type_table: Int
         loop fact in local_facts {
             if {
                 fact.places.len() > 0 -> {
-                    owner_facts.push(SemaOwnershipCallViewFact{output_path: sema_stmt_view_owner_path(fact.slot), access: fact.access, places: fact.places})
+                    owner_facts.push(SemaOwnershipCallViewFact{output_path: sema_stmt_view_owner_path(fact.slot), access: fact.access.copy(), places: fact.places.copy()})
                 }
                 sema_stmt_call_view_has_dynamic_source(fact) || fact.sources.len() == 0 -> {
                     ^empty_provenance: ViewProvenanceMap{entries: [ViewProvenanceEntry]{}}
@@ -1387,7 +1399,7 @@ sema_stmt_refuse_call_stored_views: fn(type_delta: [InternerDelta], tables: ASTT
             sema_stmt_place_slot_path(program.registration_graph.interner.names, tables, check.tables_own, carrier, check.context, ^slot)
             if element { slot.push("[]") }
             loop part in fact.slot.move() { slot.push(part) }
-            kept.push(SemaCallReturnViewFact{slot: slot.move(), access: fact.access, places: fact.places.move(), sources: fact.sources.move()})
+            kept.push(SemaCallReturnViewFact{slot: slot.move(), access: fact.access.copy(), places: fact.places.move(), sources: fact.sources.move()})
         }
     }
     if sema_stmt_keep_stored_views(root, ast_over_expr_source_span(tables, check.tables_own, carrier), carrier_id, ^^kept, check.scopes, ^check.state) {
@@ -1412,7 +1424,7 @@ sema_stmt_keep_place_stored_views: fn(tables: ASTTables, program: SemaProgramTab
         ^slot: [String]{}
         sema_stmt_lvalue_slot_path(program.registration_graph.interner.names, tables, check.tables_own, target, check.context, ^slot)
         loop part in fact.slot.move() { slot.push(part) }
-        kept.push(SemaCallReturnViewFact{slot: slot.move(), access: fact.access, places: fact.places.move(), sources: fact.sources.move()})
+        kept.push(SemaCallReturnViewFact{slot: slot.move(), access: fact.access.copy(), places: fact.places.move(), sources: fact.sources.move()})
     }
     if sema_stmt_keep_stored_views(root, ast_over_expr_span(tables, check.tables_own, value), carrier_id, ^^kept, check.scopes, ^check.state) {
         sema_stmt_note_carried_view_take(program.registration_graph.interner.names, tables, check.tables_own, value, check.scopes, check.context, ^check.state)
@@ -1568,7 +1580,7 @@ sema_stmt_record_assignment_views: fn(name: String, name_span: Span, carrier_id:
             if place.root_id != carrier_id { places.push(place) }
         }
         if places.len() > 0 {
-            owner_facts.push(SemaOwnershipCallViewFact{output_path: sema_stmt_view_owner_path(fact.slot), access: fact.access, places: places})
+            owner_facts.push(SemaOwnershipCallViewFact{output_path: sema_stmt_view_owner_path(fact.slot), access: fact.access.copy(), places: places})
         }
     }
     first: state.views.len()

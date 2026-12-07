@@ -11,7 +11,6 @@ use {
         ENV_JET_COMPILER_EXTENSION,
         ENV_JET_COMPILER_IDENTITY,
         ENV_JET_FFI_CACHE_DIR,
-        ENV_JET_HOME,
         ENV_JET_REPL_HISTORY,
         ENV_JET_SCHEMA_CACHE_DIR,
         ENV_JET_TEST_SCRATCH_DIR,
@@ -24,7 +23,7 @@ use {
 // each core; a step that must finish in a wall time of its own declares
 // `limit: time=`.
 kit_exec_defaults: fn() -> KitOptions {
-    KitOptions{suite: "golden", jet: sys.get("JET") ?? "", jetpack: "", tiers: ([loop tier in kit_golden_tiers() { tier.name }]), filter: "", cases: "", shard_index: 1, shard_count: 1, sharded: false, timeout: 60, scratch: "", results: "", list: false, coverage: false, bless: KitBless{ids: [], all: false, reason: "", allow_shrink: [], first_tier: true}, error: ""}
+    KitOptions{suite: "golden", jet: sys.get("JET") ?? "", jetpack: "", tiers: ([loop tier in kit_golden_tiers() { tier.name.copy() }]), filter: "", cases: "", shard_index: 1, shard_count: 1, sharded: false, timeout: 60, scratch: "", results: "", list: false, coverage: false, bless: KitBless{ids: [], all: false, reason: "", allow_shrink: [], first_tier: true}, error: ""}
 }
 
 // The wall-clock guard is this many times `--timeout`: a hang guard only, so
@@ -100,9 +99,9 @@ kit_exec_refused: fn(message: String) -> KitRun {
     KitRun{stdout: "", stderr: "", code: -1, signal: None, timed_out: false, error: message.copy(), refused: true}
 }
 
-// Each case's children get a home of their own under its scratch: HOME,
-// JET_HOME and the XDG roots, so no case reads or writes the invoking user's
-// ~/.jet, configuration or caches.
+// Each case's children get a home of their own under its scratch: HOME and
+// the XDG roots, so no case reads or writes the invoking user's Jet
+// configuration, caches or data.
 kit_exec_home: fn(scratch: String) -> String { files.join(scratch, "home") }
 
 // Every child of a run gets one soft stack limit, as it gets a home of its
@@ -156,16 +155,25 @@ kit_exec_resolved: fn(value: String?, cwd: String) -> String? {
     Val(files.join(parent, files.basename(absolute)))
 }
 
-// A child whose HOME or JET_HOME is the invoking user's own would write that
-// user's ~/.jet; the kit refuses to start it and names why.
+// A child whose HOME, XDG_CONFIG_HOME or XDG_CACHE_HOME is the invoking
+// user's own would write that user's Jet configuration or cache; the kit
+// refuses to start it and names why.
 kit_exec_home_refusal: fn(env: KitEnv, cwd: String, scratch: String, overlay: [KitEnvVar]) -> String? {
     user: kit_exec_resolved(Val(kit_exec_user_home()), "/") ?? return None
     if (kit_exec_resolved(kit_steps_env_value("HOME", env, scratch, overlay), cwd) ?? "") == user {
         return Val("refused: the child's HOME is the invoking user's home {user}")
     }
-    user_jet: kit_exec_resolved(Val(files.join(user, ".jet")), "/") ?? return None
-    if (kit_exec_resolved(kit_steps_env_value(ENV_JET_HOME, env, scratch, overlay), cwd) ?? "") == user_jet {
-        return Val("refused: the child's JET_HOME is the invoking user's {user_jet}")
+    config: kit_exec_user_dir_refusal("XDG_CONFIG_HOME", ".config", user, env, cwd, scratch, overlay)
+    if config != None { return config }
+    kit_exec_user_dir_refusal("XDG_CACHE_HOME", ".cache", user, env, cwd, scratch, overlay)
+}
+
+// Why a child whose `name` resolves to the invoking user's `<home>/<leaf>`
+// is refused, if it does.
+kit_exec_user_dir_refusal: fn(name: String, leaf: String, user: String, env: KitEnv, cwd: String, scratch: String, overlay: [KitEnvVar]) -> String? {
+    own: kit_exec_resolved(Val(files.join(user, leaf)), "/") ?? return None
+    if (kit_exec_resolved(kit_steps_env_value(name, env, scratch, overlay), cwd) ?? "") == own {
+        return Val("refused: the child's {name} is the invoking user's {own}")
     }
     None
 }
@@ -273,7 +281,6 @@ kit_exec_base_value: fn(name: String, env: KitEnv, scratch: String) -> String? {
         // A row's tools that stage files of their own keep them in its tree.
         name == "TMPDIR" || name == "TMP" || name == "TEMP" || name == ENV_JET_TEST_SCRATCH_DIR -> Val(files.join(scratch, "tmp"))
         name == "HOME" -> Val(kit_exec_home(scratch))
-        name == ENV_JET_HOME -> Val(files.join(kit_exec_home(scratch), ".jet"))
         name == "XDG_CONFIG_HOME" -> Val(files.join(kit_exec_home(scratch), ".config"))
         name == "XDG_CACHE_HOME" -> Val(files.join(kit_exec_home(scratch), ".cache"))
         name == "XDG_DATA_HOME" -> Val(files.join(kit_exec_home(scratch), ".local/share"))
@@ -310,7 +317,6 @@ kit_exec_spec: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, ove
             .env("TEMP", kit_exec_base_value("TEMP", env, scratch) ?? "")
             .env(ENV_JET_TEST_SCRATCH_DIR, kit_exec_base_value(ENV_JET_TEST_SCRATCH_DIR, env, scratch) ?? "")
             .env("HOME", kit_exec_base_value("HOME", env, scratch) ?? "")
-            .env(ENV_JET_HOME, kit_exec_base_value(ENV_JET_HOME, env, scratch) ?? "")
             .env("XDG_CONFIG_HOME", kit_exec_base_value("XDG_CONFIG_HOME", env, scratch) ?? "")
             .env("XDG_CACHE_HOME", kit_exec_base_value("XDG_CACHE_HOME", env, scratch) ?? "")
             .env("XDG_DATA_HOME", kit_exec_base_value("XDG_DATA_HOME", env, scratch) ?? "")
@@ -334,6 +340,10 @@ kit_exec_spec: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, ove
         }
     }
     if env.memory_limit > 0 { spec = spec.memory_limit(env.memory_limit) }
+    // A `host-port:` row's program runs in user, mount and network namespaces
+    // of its own, its loopback up, so the fixed port it binds is free whatever
+    // the host holds.
+    if env.own_network { spec = spec.isolate() }
     loop variable in overlay {
         if variable.value == {
             .Val(value) -> { spec = spec.env(variable.name, value) }
@@ -486,7 +496,7 @@ kit_exec_run: fn(env: KitEnv, argv: [String], cwd: String, scratch: String, stdi
                 event: shape.events[event_index]
                 kit_exec_wait(child, ^watched, ^spent, started, event.at)
                 if event.kind == "resize" {
-                    session: child.terminal ?? {
+                    session: child.terminal.copy() ?? {
                         if input_error == "" { input_error = "terminal resize: no terminal session" }
                         skip
                     }
@@ -556,7 +566,6 @@ kit_exec_read_stdout: fn(stream: ProcessStdoutStream, bytes: ^[U8]) -> String {
         if chunk.len() == 0 { return "" }
         bytes.extend(chunk)
     }
-    ""
 }
 
 kit_exec_read_stderr: fn(stream: ProcessStderrStream, bytes: ^[U8]) -> String {
@@ -565,7 +574,6 @@ kit_exec_read_stderr: fn(stream: ProcessStderrStream, bytes: ^[U8]) -> String {
         if chunk.len() == 0 { return "" }
         bytes.extend(chunk)
     }
-    ""
 }
 
 // The receipt's redaction of captured output: each nonempty value of a
@@ -657,7 +665,6 @@ kit_exec_signal_child: fn(child: ProcessChild, watched: ^KitResident, spent: ^Ki
         time.sleep(time.duration_ms(pause))
         if pause < 10 { pause = if pause * 2 > 10 { 10 } else { pause * 2 } }
     }
-    ""
 }
 
 // The CPU time, in clock ticks, a child has spent once it runs

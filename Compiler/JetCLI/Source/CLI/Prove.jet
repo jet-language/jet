@@ -161,71 +161,74 @@ jet_cli_prove_parse: fn(words: [String]) -> JetCLIProveRequest JetCLIProveRefusa
             skip
         }
         if CLI_GLOBAL_FLAGS.contains(word) { skip }
-        if word == "--capture-replay" || word == "--capture-sensitive" {
-            if replay != None {
-                return Err(jet_cli_prove_one_of(word, "--replay"))
+        if word == {
+            "--capture-replay" | "--capture-sensitive" -> {
+                if replay != None {
+                    return Err(jet_cli_prove_one_of(word, "--replay"))
+                }
+                if capture != None {
+                    return Err(jet_cli_prove_one_of("--capture-replay", "--capture-sensitive"))
+                }
+                capture = Val(JetCLIProveCapture{path: None, sensitive: word == "--capture-sensitive"})
+                skip
             }
-            if capture != None {
-                return Err(jet_cli_prove_one_of("--capture-replay", "--capture-sensitive"))
+            "--capture-to" -> {
+                if replay != None {
+                    return Err(jet_cli_prove_one_of("--capture-to", "--replay"))
+                }
+                if !has_value {
+                    return Err(jet_cli_prove_refusal("E2104", "`--capture-to` needs a `.jetproof-replay` artifact path", "write `jet prove TARGET --capture-to path/to/run.jetproof-replay`", JET_DRIVER_EXIT_USAGE))
+                }
+                capture_to = Val(next_word)
+                index += 1
+                skip
             }
-            capture = Val(JetCLIProveCapture{path: None, sensitive: word == "--capture-sensitive"})
-            skip
-        }
-        if word == "--capture-to" {
-            if replay != None {
-                return Err(jet_cli_prove_one_of("--capture-to", "--replay"))
+            "--replay" -> {
+                if capture != None || capture_to != None || replay != None {
+                    return Err(jet_cli_prove_one_of("--capture-replay", "--replay"))
+                }
+                if !has_value {
+                    return Err(jet_cli_prove_refusal("E2104", "`--replay` needs a `.jetproof-replay` artifact path", "write `jet prove TARGET --replay path/to/run.jetproof-replay`", JET_DRIVER_EXIT_USAGE))
+                }
+                replay = Val(next_word)
+                index += 1
+                skip
             }
-            if !has_value {
-                return Err(jet_cli_prove_refusal("E2104", "`--capture-to` needs a `.jetproof-replay` artifact path", "write `jet prove TARGET --capture-to path/to/run.jetproof-replay`", JET_DRIVER_EXIT_USAGE))
+            "--save" | "--unsave" -> {
+                value: if has_value { next_word } else { "" }
+                if has_value { index += 1 }
+                if value == "" {
+                    needs: if word == "--save" { "a replay artifact id or path" } else { "a replay artifact id" }
+                    return Err(jet_cli_prove_refusal("E2104", "`{word}` needs {needs}", "write `jet prove TARGET {word} ARTIFACT`", JET_DRIVER_EXIT_USAGE))
+                }
+                if save != None || unsave != None {
+                    return Err(jet_cli_prove_one_of("--save", "--unsave"))
+                }
+                if {
+                    word == "--save" -> save = Val(value)
+                    else -> unsave = Val(value)
+                }
+                skip
             }
-            capture_to = Val(next_word)
-            index += 1
-            skip
-        }
-        if word == "--replay" {
-            if capture != None || capture_to != None || replay != None {
-                return Err(jet_cli_prove_one_of("--capture-replay", "--replay"))
+            "--lens" -> {
+                value: next_word
+                if has_value { index += 1 }
+                if !jet_cli_proof_lenses().contains(value) {
+                    target: if positionals.len() > 0 { positionals[0].copy() } else { "TARGET" }
+                    return Err(
+                        JetCLIProveRefusal{
+                            code: "E2941",
+                            what: "unknown proof lens `{value}`",
+                            why: "`jet prove` accepts {jet_cli_proof_lenses().join(", ")}",
+                            fix: "try `jet prove {target} --lens tests`",
+                            exit_code: JET_DRIVER_EXIT_USAGE,
+                        },
+                    )
+                }
+                lenses.push(value)
+                skip
             }
-            if !has_value {
-                return Err(jet_cli_prove_refusal("E2104", "`--replay` needs a `.jetproof-replay` artifact path", "write `jet prove TARGET --replay path/to/run.jetproof-replay`", JET_DRIVER_EXIT_USAGE))
-            }
-            replay = Val(next_word)
-            index += 1
-            skip
-        }
-        if word == "--save" || word == "--unsave" {
-            value: if has_value { next_word } else { "" }
-            if has_value { index += 1 }
-            if value == "" {
-                needs: if word == "--save" { "a replay artifact id or path" } else { "a replay artifact id" }
-                return Err(jet_cli_prove_refusal("E2104", "`{word}` needs {needs}", "write `jet prove TARGET {word} ARTIFACT`", JET_DRIVER_EXIT_USAGE))
-            }
-            if save != None || unsave != None {
-                return Err(jet_cli_prove_one_of("--save", "--unsave"))
-            }
-            if {
-                word == "--save" -> save = Val(value)
-                else -> unsave = Val(value)
-            }
-            skip
-        }
-        if word == "--lens" {
-            value: next_word
-            if has_value { index += 1 }
-            if !jet_cli_proof_lenses().contains(value) {
-                target: if positionals.len() > 0 { positionals[0].copy() } else { "TARGET" }
-                return Err(
-                    JetCLIProveRefusal{
-                        code: "E2941",
-                        what: "unknown proof lens `{value}`",
-                        why: "`jet prove` accepts {jet_cli_proof_lenses().join(", ")}",
-                        fix: "try `jet prove {target} --lens tests`",
-                        exit_code: JET_DRIVER_EXIT_USAGE,
-                    },
-                )
-            }
-            lenses.push(value)
-            skip
+            else -> {}
         }
         if word.starts_with("-") {
             return Err(jet_cli_prove_refusal("E2102", "unknown `jet prove` flag `{word}`", "run `jet prove --help` to see the flags it accepts", JET_DRIVER_EXIT_USAGE))
@@ -309,10 +312,13 @@ jet_cli_prove_reject_symlink_ancestors: fn(raw: String, cwd: String) -[FS]> JetC
     absolute: if raw.starts_with("/") { raw.copy() } else { jet_cli_rooted_join(cwd, raw) }
     ^current: "/"
     loop part in absolute.split("/").to_list() {
-        if part == "" || part == "." { skip }
-        if part == ".." {
-            current = jet_cli_parent(current) ?? "/"
-            skip
+        if part == {
+            "" | "." -> skip
+            ".." -> {
+                current = jet_cli_parent(current) ?? "/"
+                skip
+            }
+            else -> {}
         }
         current = jet_cli_rooted_join(current, part)
         info: cli_files.stat(current) !! return Err(jet_cli_prove_target_refusal("couldn't inspect proof target ancestor `{current}`: {jet_cli_io_error_text(err)}"))

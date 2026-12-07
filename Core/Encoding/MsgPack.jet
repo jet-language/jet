@@ -1,0 +1,872 @@
+package: {
+    name: "core.encoding.msgpack"
+    version: "0.0.1"
+    edition: "2026"
+    description: "MessagePack 2.0 values as one strict profile over Dyn and Codable."
+    license: "MIT"
+    outputs: {
+        msgpack: .Library{ entry: msgpack }
+    }
+}
+
+// core.encoding.msgpack — MessagePack 2.0, one strict profile.
+//
+// `parse` reads one MessagePack value into a `Dyn` tree, `decode<T>` reads it
+// into a `Codable` type, and `encode` writes a value. The profile:
+// - The input is exactly one complete value: short input is `Truncated` and
+//   bytes after the value are a `Syntax` error. Every length and count is
+//   checked against the bytes that remain before anything is kept; an array
+//   of n values needs at least n bytes and a map of n entries 2n.
+// - Integers are exact: every int and uint wire form reads as `Int`, out to
+//   uint64 and int64, and never passes through a float. The writer picks the
+//   smallest form that holds the value; an Int beyond both is `Unsupported`.
+//   A typed target checks its own bounds (`U8`, `I32`, ...).
+// - float32 and float64 read as `Float`; the writer writes float64. A
+//   nonfinite float is `Unsupported` both ways.
+// - str is strict UTF-8 Text, bin is `Dyn.Bytes` (a `[U8]` target), nil is
+//   Null, arrays are Arrays and maps are Objects. A map key is a string: a
+//   key of any other type is `Unsupported`, never turned into text, and a
+//   repeated key is an error.
+// - Extension type -1 is the standard timestamp. Its 32-, 64- and 96-bit
+//   forms read as `Dyn.DateTime` at `+00:00` (a `ZonedDateTime` target) with
+//   the nanoseconds checked to at most 999999999; the writer needs a UTC
+//   offset and picks the smallest form.
+// - Every other extension keeps its signed type and payload only through
+//   `Extension`: `decode<T>` and `encode` carry it; `parse` has no `Dyn`
+//   category for it and reports `Unsupported` instead of dropping it.
+// - The byte 0xC1 is never used and is a `Syntax` error.
+// - `EncodingLimits` bounds the input (`max_total_bytes`), nesting
+//   (`max_depth`), every string, binary and extension payload
+//   (`max_item_bytes`) and the output.
+// - Alternate legal encodings read the same; the writer does not promise to
+//   reproduce the input's byte widths.
+use {
+    core.encoding.[Dyn, EncodingError, EncodingErrorKind, EncodingFormat, EncodingLimits]
+    time: core.time
+    math: core.math
+}
+
+// The key that opens an Extension's carrier object: the one shape `encode`
+// turns back into an extension. A map whose first key is this one is
+// rejected on both sides, so no ordinary map reads as one.
+priv CARRIER: "$msgpack"
+
+priv TIMESTAMP: -1
+
+priv NANOS_MAX: 999999999
+
+priv TS64_SECONDS: 17179869183
+
+priv U32_MAX: 4294967295
+
+priv U64_MAX: 18446744073709551615
+
+priv I64_MIN: -9223372036854775808
+
+priv I64_MAX: 9223372036854775807
+
+priv TWO_64: 18446744073709551616
+
+/// A MessagePack extension value: its signed type and its payload, kept
+/// exactly. Type -1 is the standard timestamp, whose payload is 4, 8 or 12
+/// bytes with at most 999999999 nanoseconds; -128 to -2 are reserved by the
+/// specification and 0 to 127 belong to applications.
+#Equatable
+Extension: struct {
+    type: I8,
+    bytes: [U8],
+
+    impl Encode {
+        /// ```jet
+        /// "{Extension{type: I8{1}, bytes: [U8]{2}}.encode():Debug}".contains("ext") // => true
+        /// ```
+        encode: fn(self) -> Dyn {
+            Dyn.Object([{key: String, value: Dyn}]{{key: CARRIER, value: Dyn.Text("ext")}, {key: "type", value: Dyn.Int(Int{self.type})}, {key: "bytes", value: Dyn.Bytes(self.bytes.copy())}})
+        }
+    }
+
+    /// An Extension reads any extension value. A timestamp, which reads as
+    /// a `DateTime`, comes back as its type -1 payload in the smallest form.
+    impl Decode {
+        /// ```jet
+        /// (Extension{type: I8{1}, bytes: [U8]{2}}.encode().decode<Extension>() !! Extension{type: I8{0}, bytes: [U8]{}}).type // => 1
+        /// Dyn.Bytes([U8]{2}).decode<Extension>() == .Err(_) // => true
+        /// ```
+        decode: fn(tree: Dyn) -> Extension [FieldError]! {
+            if tree == .DateTime(at) {
+                parts: utc_parts(at) ?? return Err([FieldError{path: "", reason: "a MessagePack timestamp is UTC, not at offset {at.offset_seconds()} s"}])
+                payload: timestamp_payload(parts) ?? return Err([FieldError{path: "", reason: "the timestamp's {parts.seconds} s are beyond int64"}])
+                return Ok(Extension{type: I8{TIMESTAMP}, bytes: payload})
+            }
+            ext: extension_of(tree) ?? return Err([FieldError{path: "", reason: "expected a MessagePack Extension, found {category(tree)}"}])
+            if Int{ext.type} == TIMESTAMP && timestamp_problem(ext.bytes) == Val(reason) {
+                return Err([FieldError{path: "", reason: reason}])
+            }
+            Ok(ext)
+        }
+    }
+}
+
+/// One MessagePack value as a `Dyn` tree.
+///
+/// ```jet
+/// tree: parse([U8]{129, 165, 99, 111, 117, 110, 116, 2}) !! panic("{err}")
+/// tree == Dyn.Object([{key: String, value: Dyn}]{{key: "count", value: Dyn.Int(2)}}) // => true
+/// parse([U8]{192, 192}) == .Err(_) // => true
+/// ```
+parse: fn(bytes: [U8], limits: EncodingLimits{EncodingLimits.safe()}) -> Dyn EncodingError! {
+    read_root(bytes, false, limits)!
+}
+
+/// One MessagePack value as a `T`, with `Extension` keeping extension values.
+///
+/// ```jet
+/// counts: decode<[String: Int]>([U8]{129, 165, 99, 111, 117, 110, 116, 2}) !! panic("decode")
+/// counts["count"] // => 2
+/// ```
+decode: fn<T: Decode>(bytes: [U8], limits: EncodingLimits{EncodingLimits.safe()}) -> T [FieldError]! {
+    tree: read_root(bytes, true, limits) !! return Err([FieldError]{FieldError{path: err.path.copy(), reason: "{err.kind:Debug}: {err.reason}"}})
+    value: tree.decode<T>() !! return Err(err)
+    Ok(value)
+}
+
+/// The MessagePack bytes of `value`.
+///
+/// ```jet
+/// (encode(["count": 2]) !! [U8]{}) == [U8]{129, 165, 99, 111, 117, 110, 116, 2} // => true
+/// (encode(-1) !! [U8]{}) == [U8]{255} // => true
+/// ```
+encode: fn<T: Encode>(value: T, limits: EncodingLimits{EncodingLimits.safe()}) -> [U8] EncodingError! {
+    ^writer: MsgPackWriter{out: [U8]{}, limits: limits.copy()}
+    writer.value(value.encode(), "$", 1) !! return Err(err)
+    Ok(writer.out.copy())
+}
+
+priv msgpack_error: fn(kind: EncodingErrorKind, offset: Int, path: String, reason: String) -> EncodingError {
+    EncodingError{format: .MSGPACK, kind: kind, byte_offset: offset, line: None, column: None, path: path.copy(), reason: reason.copy(), cause: None}
+}
+
+priv category: fn(tree: Dyn) -> String {
+    if tree == {
+        .Null -> "null"
+        .Bool(_) -> "a Bool"
+        .Int(_) -> "an Int"
+        .Float(_) -> "a Float"
+        .Number(_) -> "a Number"
+        .Text(_) -> "Text"
+        .Bytes(_) -> "Bytes"
+        .DateTime(_) -> "a DateTime"
+        .Array(_) -> "an Array"
+        .Object(_) -> if extension_of(tree) != None {
+            "a MessagePack Extension"
+        } else {
+            "an Object"
+        }
+    }
+}
+
+// The Extension a carrier object holds, if `tree` is exactly one.
+priv extension_of: fn(tree: Dyn) -> Extension? {
+    if tree == .Object(entries) {
+        if entries.len() != 3 || entries[0].key != CARRIER || entries[1].key != "type" || entries[2].key != "bytes" {
+            return None
+        }
+        if entries[0].value != Dyn.Text("ext") { return None }
+        if entries[1].value == .Int(type) {
+            if entries[2].value == .Bytes(bytes) {
+                if type >= -128 && type <= 127 {
+                    return Val(Extension{type: I8{type}, bytes: bytes.copy()})
+                }
+            }
+        }
+    }
+    None
+}
+
+// The big-endian unsigned integer in `width` bytes of `bytes` at `start`.
+priv be: fn(bytes: [U8], start: Int, width: Int) -> Int {
+    ^value: 0
+    loop i in start..<start + width { value = (value << 8) | Int{bytes[i]} }
+    value
+}
+
+// `value`, at most `width` bytes wide and not negative, as big-endian bytes.
+priv be_bytes: fn(value: Int, width: Int) -> [U8] {
+    [loop i in 0..<width { U8{(value >> (8 * (width - 1 - i))) & 255} }]
+}
+
+priv TimestampParts: struct {
+    seconds: Int,
+    nanos: Int,
+}
+
+// Why `bytes` is not a timestamp payload, if it is not.
+priv timestamp_problem: fn(bytes: [U8]) -> String? {
+    if bytes.len() != 4 && bytes.len() != 8 && bytes.len() != 12 {
+        return Val("a timestamp is 4, 8 or 12 bytes, not {bytes.len()}")
+    }
+    nanos: timestamp_parts(bytes).nanos
+    if nanos > NANOS_MAX {
+        return Val("a timestamp holds at most {NANOS_MAX} nanoseconds, not {nanos}")
+    }
+    None
+}
+
+// The seconds and nanoseconds of a 4-, 8- or 12-byte timestamp payload.
+priv timestamp_parts: fn(bytes: [U8]) -> TimestampParts {
+    if bytes.len() == 4 { return TimestampParts{seconds: be(bytes, 0, 4), nanos: 0} }
+    if bytes.len() == 8 {
+        word: be(bytes, 0, 8)
+        return TimestampParts{seconds: word & TS64_SECONDS, nanos: word >> 34}
+    }
+    seconds: be(bytes, 4, 8)
+    TimestampParts{seconds: if seconds > I64_MAX { seconds - TWO_64 } else { seconds }, nanos: be(bytes, 0, 4)}
+}
+
+// The smallest timestamp payload for `parts`: 32-bit seconds, then 34-bit
+// seconds with nanoseconds, then int64 seconds.
+priv timestamp_payload: fn(parts: TimestampParts) -> [U8]? {
+    if parts.seconds >= 0 && parts.seconds <= TS64_SECONDS {
+        if parts.nanos == 0 && parts.seconds <= U32_MAX { return Val(be_bytes(parts.seconds, 4)) }
+        return Val(be_bytes((parts.nanos << 34) | parts.seconds, 8))
+    }
+    if parts.seconds < I64_MIN || parts.seconds > I64_MAX { return None }
+    ^out: be_bytes(parts.nanos, 4)
+    loop b in be_bytes(if parts.seconds < 0 { parts.seconds + TWO_64 } else { parts.seconds }, 8) {
+        out.push(b)
+    }
+    Val(out)
+}
+
+// The Unix seconds and nanoseconds of `at`, if it is at a UTC offset.
+priv utc_parts: fn(at: time.ZonedDateTime) -> TimestampParts? {
+    if at.offset_seconds() != 0 { return None }
+    instant: at.to_datetime()
+    Val(TimestampParts{seconds: instant.to_unix_s(), nanos: instant.nanosecond()})
+}
+
+// The instant of `parts`, if a Jet DateTime holds it exactly.
+priv instant_of: fn(parts: TimestampParts) -> time.DateTime? {
+    instant: time.from_unix_nanoseconds(parts.seconds * 1000000000 + parts.nanos)
+    if instant.to_unix_s() != parts.seconds || instant.nanosecond() != parts.nanos { return None }
+    Val(instant)
+}
+
+// The one reader behind `parse` (`typed` false) and `decode` (`typed` true).
+priv read_root: fn(bytes: [U8], typed: Bool, limits: EncodingLimits) -> Dyn EncodingError! {
+    if limits.max_total_bytes == Val(total) && bytes.len() > total {
+        return Err(msgpack_error(.Limit, total, "$", "max_total_bytes {total} exceeded by {bytes.len()} input bytes"))
+    }
+    ^reader: MsgPackReader{bytes: bytes.copy(), at: 0, typed: typed, limits: limits.copy()}
+    tree: reader.value("$", 1) !! return Err(err)
+    if reader.at != reader.bytes.len() {
+        return Err(msgpack_error(.Syntax, reader.at, "$", "trailing bytes after the {reader.at}-byte value"))
+    }
+    Ok(tree)
+}
+
+priv MsgPackReader: struct {
+    bytes: [U8],
+    at: Int,
+    // Whether Extension carries values `Dyn` has no category for.
+    typed: Bool,
+    limits: EncodingLimits,
+
+    // `count` more bytes for the value that starts at `start`.
+    need: fn(self, count: Int, start: Int, path: String) EncodingError! {
+        left: self.bytes.len() - self.at
+        if count > left {
+            return Err(msgpack_error(.Truncated, start, path, "the value needs {count} more bytes but {left} remain"))
+        }
+    }
+
+    // `count` payload bytes within `max_item_bytes`.
+    item: fn(self, count: Int, start: Int, path: String) EncodingError! {
+        if count > self.limits.max_item_bytes {
+            return Err(msgpack_error(.Limit, start, path, "max_item_bytes {self.limits.max_item_bytes} exceeded by a {count}-byte value"))
+        }
+    }
+
+    // A big-endian unsigned integer `width` bytes wide; `need` checked it.
+    uint: fn(^self, width: Int) -> Int {
+        value: be(self.bytes, self.at, width)
+        self.at += width
+        value
+    }
+
+    // A `width`-byte length after a lead byte at `start`.
+    length: fn(^self, width: Int, start: Int, path: String) -> Int EncodingError! {
+        self.need(width, start, path) !! return Err(err)
+        Ok(self.uint(width))
+    }
+
+    // `count` payload bytes, checked against the input and `max_item_bytes`.
+    payload: fn(^self, count: Int, start: Int, path: String) -> [U8] EncodingError! {
+        self.need(count, start, path) !! return Err(err)
+        self.item(count, start, path) !! return Err(err)
+        out: self.bytes.slice(self.at, self.at + count)
+        self.at += count
+        Ok(out)
+    }
+
+    // The value at `at`, nested `depth` deep counting the root as 1.
+    value: fn(^self, path: String, depth: Int) -> Dyn EncodingError! {
+        start: self.at
+        self.need(1, start, path) !! return Err(err)
+        lead: self.uint(1)
+        if lead <= 0x7F { return Ok(Dyn.Int(lead)) }
+        if lead >= 0xE0 { return Ok(Dyn.Int(lead - 256)) }
+        if lead <= 0x8F { return Ok(self.map(lead & 15, start, path, depth)!) }
+        if lead <= 0x9F { return Ok(self.array(lead & 15, start, path, depth)!) }
+        if lead <= 0xBF { return Ok(self.text(lead & 31, start, path)!) }
+        if lead == 0xC0 { return Ok(Dyn.Null) }
+        if lead == 0xC1 {
+            return Err(msgpack_error(.Syntax, start, path, "the byte 0xC1 is never used in MessagePack"))
+        }
+        if lead == 0xC2 || lead == 0xC3 { return Ok(Dyn.Bool(lead == 0xC3)) }
+        if lead <= 0xC6 {
+            size: self.length(1 << (lead - 0xC4), start, path) !! return Err(err)
+            bytes: self.payload(size, start, path) !! return Err(err)
+            return Ok(Dyn.Bytes(bytes))
+        }
+        if lead <= 0xC9 {
+            size: self.length(1 << (lead - 0xC7), start, path) !! return Err(err)
+            return Ok(self.extension(size, start, path)!)
+        }
+        if lead == 0xCA {
+            self.need(4, start, path) !! return Err(err)
+            bits: self.uint(4)
+            return Ok(self.finite(Float{math.f32_from_bits(U32{bits})}, start, path)!)
+        }
+        if lead == 0xCB {
+            self.need(8, start, path) !! return Err(err)
+            bits: self.uint(8)
+            return Ok(self.finite(math.from_bits(if bits > I64_MAX { bits - TWO_64 } else { bits }), start, path)!)
+        }
+        if lead <= 0xCF {
+            width: 1 << (lead - 0xCC)
+            self.need(width, start, path) !! return Err(err)
+            return Ok(Dyn.Int(self.uint(width)))
+        }
+        if lead <= 0xD3 {
+            width: 1 << (lead - 0xD0)
+            self.need(width, start, path) !! return Err(err)
+            raw: self.uint(width)
+            half: 1 << (8 * width - 1)
+            return Ok(Dyn.Int(if raw >= half { raw - 2 * half } else { raw }))
+        }
+        if lead <= 0xD8 { return Ok(self.extension(1 << (lead - 0xD4), start, path)!) }
+        if lead <= 0xDB {
+            size: self.length(1 << (lead - 0xD9), start, path) !! return Err(err)
+            return Ok(self.text(size, start, path)!)
+        }
+        if lead <= 0xDD {
+            count: self.length(2 << (lead - 0xDC), start, path) !! return Err(err)
+            return Ok(self.array(count, start, path, depth)!)
+        }
+        count: self.length(2 << (lead - 0xDE), start, path) !! return Err(err)
+        self.map(count, start, path, depth)!
+    }
+
+    finite: fn(self, value: Float, start: Int, path: String) -> Dyn EncodingError! {
+        if !math.is_finite(value) {
+            return Err(msgpack_error(.Unsupported, start, path, "the nonfinite float {value} has no value in this profile"))
+        }
+        Ok(Dyn.Float(value))
+    }
+
+    text: fn(^self, size: Int, start: Int, path: String) -> Dyn EncodingError! {
+        raw: self.payload(size, start, path) !! return Err(err)
+        text: String.from_bytes(raw) !! return Err(msgpack_error(.Syntax, start, path, "a string is not valid UTF-8"))
+        Ok(Dyn.Text(text))
+    }
+
+    // An extension's type byte and `size`-byte payload.
+    extension: fn(^self, size: Int, start: Int, path: String) -> Dyn EncodingError! {
+        self.need(1, start, path) !! return Err(err)
+        raw: self.uint(1)
+        type: if raw > 127 { raw - 256 } else { raw }
+        bytes: self.payload(size, start, path) !! return Err(err)
+        if type == TIMESTAMP {
+            if timestamp_problem(bytes) == Val(reason) {
+                return Err(msgpack_error(.Syntax, start, path, reason))
+            }
+            parts: timestamp_parts(bytes)
+            instant: instant_of(parts) ?? return Err(msgpack_error(.Unsupported, start, path, "the timestamp {parts.seconds} s is outside the Jet DateTime range"))
+            return Ok(Dyn.DateTime(time.zoned(instant, time.utc())))
+        }
+        if !self.typed {
+            return Err(msgpack_error(.Unsupported, start, path, "extension type {type} has no Dyn category; decode it into msgpack.Extension"))
+        }
+        Ok(Extension{type: I8{type}, bytes: bytes}.encode())
+    }
+
+    // The container at `start`, `depth` deep, holding `count` values.
+    open: fn(self, count: Int, per: Int, start: Int, path: String, depth: Int) EncodingError! {
+        if depth > self.limits.max_depth {
+            return Err(msgpack_error(.Limit, start, path, "max_depth {self.limits.max_depth} exceeded"))
+        }
+        left: self.bytes.len() - self.at
+        if count > left /% per {
+            return Err(msgpack_error(.Truncated, start, path, "{count} entries need at least {count * per} more bytes but {left} remain"))
+        }
+    }
+
+    array: fn(^self, count: Int, start: Int, path: String, depth: Int) -> Dyn EncodingError! {
+        self.open(count, 1, start, path, depth) !! return Err(err)
+        ^items: [Dyn]{}
+        loop i in 0..<count {
+            item: self.value("{path}[{i}]", depth + 1) !! return Err(err)
+            items.push(item)
+        }
+        Ok(Dyn.Array(items))
+    }
+
+    map: fn(^self, count: Int, start: Int, path: String, depth: Int) -> Dyn EncodingError! {
+        self.open(count, 2, start, path, depth) !! return Err(err)
+        ^entries: [{key: String, value: Dyn}]{}
+        ^seen: [String:Bool]{}
+        loop _ in 0..<count {
+            key_at: self.at
+            key_tree: self.value("{path}.<key>", depth + 1) !! return Err(err)
+            key: if key_tree == {
+                .Text(text) -> text.copy()
+                .Null | .Bool(_) | .Int(_) | .Float(_) | .Number(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> {
+                    return Err(msgpack_error(.Unsupported, key_at, path, "a map key is {category(key_tree)}; a Jet map key is a String"))
+                }
+            }
+            child: "{path}.{key}"
+            if seen.get(key) != None {
+                return Err(msgpack_error(.Syntax, key_at, child, "the key {key} is repeated in one map"))
+            }
+            if entries.len() == 0 && key == CARRIER {
+                return Err(msgpack_error(.Unsupported, key_at, child, "the first key {CARRIER} is reserved for Extension values"))
+            }
+            value: self.value(child, depth + 1) !! return Err(err)
+            seen[key.copy()] = true
+            entries.push({key: key, value: value})
+        }
+        Ok(Dyn.Object(entries))
+    }
+}
+
+priv MsgPackWriter: struct {
+    out: [U8],
+    limits: EncodingLimits,
+
+    fail: fn(self, kind: EncodingErrorKind, path: String, reason: String) -> EncodingError {
+        msgpack_error(kind, self.out.len(), path, reason)
+    }
+
+    put: fn(^self, value: Int, width: Int) {
+        loop b in be_bytes(value, width) { self.out.push(b) }
+    }
+
+    lead: fn(^self, value: Int, width: Int, lead: Int) {
+        self.out.push(U8{lead})
+        self.put(value, width)
+    }
+
+    // `count` behind the 1-, 2- or 4-byte length lead that holds it; `one` 0
+    // means the form has no 1-byte length.
+    sized: fn(^self, count: Int, one: Int, two: Int, four: Int, path: String, what: String) EncodingError! {
+        if one != 0 && count <= 255 { self.lead(count, 1, one) } else if count <= 65535 {
+            self.lead(count, 2, two)
+        } else if count <= U32_MAX { self.lead(count, 4, four) } else {
+            return Err(self.fail(.Limit, path, "{what} of {count} is beyond MessagePack's 32-bit lengths"))
+        }
+    }
+
+    // `bytes` within `max_item_bytes` and the output within `max_total_bytes`.
+    room: fn(self, count: Int, path: String) EncodingError! {
+        if count > self.limits.max_item_bytes {
+            return Err(self.fail(.Limit, path, "max_item_bytes {self.limits.max_item_bytes} exceeded by a {count}-byte value"))
+        }
+        if self.limits.max_total_bytes == Val(total) && self.out.len() + count > total {
+            return Err(self.fail(.Limit, path, "max_total_bytes {total} exceeded by the MessagePack output"))
+        }
+    }
+
+    value: fn(^self, tree: Dyn, path: String, depth: Int) EncodingError! {
+        self.room(0, path) !! return Err(err)
+        if tree == {
+            .Null -> self.out.push(U8{0xC0})
+            .Bool(flag) -> self.out.push(U8{if flag { 0xC3 } else { 0xC2 }})
+            .Int(n) -> self.int(n, path) !! return Err(err)
+            .Float(f) -> {
+                if !math.is_finite(f) {
+                    return Err(self.fail(.Unsupported, path, "the nonfinite Float {f} has no value in this profile"))
+                }
+                bits: math.to_bits(f)
+                self.lead(if bits < 0 { bits + TWO_64 } else { bits }, 8, 0xCB)
+            }
+            .Number(text) -> return Err(self.fail(.Unsupported, path, "the Number {text} has no MessagePack category; write an Int or a Float"))
+            .Text(text) -> {
+                bytes: text.bytes()
+                self.room(bytes.len(), path) !! return Err(err)
+                if bytes.len() <= 31 { self.out.push(U8{0xA0 | bytes.len()}) } else {
+                    self.sized(bytes.len(), 0xD9, 0xDA, 0xDB, path, "a string") !! return Err(err)
+                }
+                loop b in bytes { self.out.push(b) }
+            }
+            .Bytes(bytes) -> {
+                self.room(bytes.len(), path) !! return Err(err)
+                self.sized(bytes.len(), 0xC4, 0xC5, 0xC6, path, "binary") !! return Err(err)
+                loop b in bytes { self.out.push(b) }
+            }
+            .DateTime(at) -> {
+                parts: utc_parts(at) ?? return Err(self.fail(.Unsupported, path, "a MessagePack timestamp is UTC, not at offset {at.offset_seconds()} s"))
+                payload: timestamp_payload(parts) ?? return Err(self.fail(.Unsupported, path, "the timestamp's {parts.seconds} s are beyond int64"))
+                self.extension(TIMESTAMP, payload, path) !! return Err(err)
+            }
+            .Array(items) -> {
+                self.nest(depth, path) !! return Err(err)
+                if items.len() <= 15 { self.out.push(U8{0x90 | items.len()}) } else {
+                    self.sized(items.len(), 0, 0xDC, 0xDD, path, "an array") !! return Err(err)
+                }
+                loop i in 0..<items.len() {
+                    self.value(items[i], "{path}[{i}]", depth + 1) !! return Err(err)
+                }
+            }
+            .Object(entries) -> {
+                if entries.len() > 0 && entries[0].key == CARRIER {
+                    ext: extension_of(tree) ?? return Err(self.fail(.Unsupported, path, "a malformed {CARRIER} value"))
+                    if Int{ext.type} == TIMESTAMP && timestamp_problem(ext.bytes) == Val(reason) {
+                        return Err(self.fail(.Unsupported, path, "a malformed timestamp Extension: {reason}"))
+                    }
+                    self.extension(Int{ext.type}, ext.bytes, path) !! return Err(err)
+                } else { self.object(entries, path, depth) !! return Err(err) }
+            }
+        }
+    }
+
+    nest: fn(self, depth: Int, path: String) EncodingError! {
+        if depth > self.limits.max_depth {
+            return Err(self.fail(.Limit, path, "max_depth {self.limits.max_depth} exceeded"))
+        }
+    }
+
+    object: fn(^self, entries: [{key: String, value: Dyn}], path: String, depth: Int) EncodingError! {
+        self.nest(depth, path) !! return Err(err)
+        if entries.len() <= 15 { self.out.push(U8{0x80 | entries.len()}) } else {
+            self.sized(entries.len(), 0, 0xDE, 0xDF, path, "a map") !! return Err(err)
+        }
+        ^seen: [String:Bool]{}
+        loop entry in entries {
+            child: "{path}.{entry.key}"
+            if seen.get(entry.key) != None {
+                return Err(self.fail(.Unsupported, child, "the key {entry.key} is repeated in one object"))
+            }
+            seen[entry.key.copy()] = true
+            self.value(Dyn.Text(entry.key.copy()), child, depth + 1) !! return Err(err)
+            self.value(entry.value, child, depth + 1) !! return Err(err)
+        }
+    }
+
+    int: fn(^self, n: Int, path: String) EncodingError! {
+        if n >= 0 && n <= 0x7F { self.out.push(U8{n}) } else if n >= -32 && n < 0 {
+            self.out.push(U8{n + 256})
+        } else if n > 0 {
+            if n <= 255 { self.lead(n, 1, 0xCC) } else if n <= 65535 { self.lead(n, 2, 0xCD) } else if n <= U32_MAX {
+                self.lead(n, 4, 0xCE)
+            } else if n <= U64_MAX { self.lead(n, 8, 0xCF) } else {
+                return Err(self.fail(.Unsupported, path, "the Int {n} is beyond MessagePack uint64"))
+            }
+        } else if n >= -128 { self.lead(n + 256, 1, 0xD0) } else if n >= -32768 {
+            self.lead(n + 65536, 2, 0xD1)
+        } else if n >= -2147483648 { self.lead(n + 4294967296, 4, 0xD2) } else if n >= I64_MIN {
+            self.lead(n + TWO_64, 8, 0xD3)
+        } else {
+            return Err(self.fail(.Unsupported, path, "the Int {n} is beyond MessagePack int64"))
+        }
+    }
+
+    // An extension of signed `type`: fixext for 1, 2, 4, 8 and 16 bytes.
+    extension: fn(^self, type: Int, bytes: [U8], path: String) EncodingError! {
+        size: bytes.len()
+        self.room(size, path) !! return Err(err)
+        if size == 1 || size == 2 || size == 4 || size == 8 || size == 16 {
+            fixed: if size == {
+                1 -> 0xD4
+                2 -> 0xD5
+                4 -> 0xD6
+                8 -> 0xD7
+                else -> 0xD8
+            }
+            self.out.push(U8{fixed})
+        } else {
+            self.sized(size, 0xC7, 0xC8, 0xC9, path, "an extension payload") !! return Err(err)
+        }
+        self.out.push(U8{if type < 0 { type + 256 } else { type }})
+        loop b in bytes { self.out.push(b) }
+    }
+}
+
+// Test helpers: the error reading `bytes`, and the error writing `value`.
+priv read_failure: fn(bytes: [U8], limits: EncodingLimits) -> String {
+    if read_root(bytes, true, limits) == {
+        .Ok(tree) -> "ok {tree:Debug}"
+        .Err(failure) -> "{failure.kind:Debug} @{failure.byte_offset} {failure.path}: {failure.reason}"
+    }
+}
+
+priv write_failure: fn(result: [U8] EncodingError!) -> String {
+    if result == {
+        .Ok(bytes) -> "ok {bytes:Debug}"
+        .Err(failure) -> "{failure.kind:Debug} {failure.path}: {failure.reason}"
+    }
+}
+
+#Codable
+priv MsgPackCount: struct {
+    count: I32,
+}
+
+#Codable
+priv MsgPackNative: struct {
+    nothing: Int?,
+    flag: Bool,
+    small: Int,
+    negative: Int,
+    top: Int,
+    bottom: Int,
+    ratio: Float,
+    text: String,
+    long_text: String,
+    raw: [U8],
+    list: [Int],
+    nested: [String:Int],
+    at: time.ZonedDateTime,
+    ext: Extension,
+    any: Dyn,
+}
+
+#Codable
+priv MsgPackName: struct {
+    name: String,
+}
+
+#Codable(unknown: .Deny)
+priv MsgPackStrictName: struct {
+    name: String,
+}
+
+#Test("MessagePack keeps the count fixture and the type 1 extension") {
+    count: [U8]{0x81, 0xA5, 0x63, 0x6F, 0x75, 0x6E, 0x74, 0x02}
+    assert_eq((decode<MsgPackCount>(count) !! panic("count")).count, I32{2})
+    assert_eq(encode(MsgPackCount{count: I32{2}}) !! panic("{err}"), count)
+    native: [U8]{0xD4, 0x01, 0x02}
+    ext: decode<Extension>(native) !! panic("{err:Debug}")
+    assert_eq(ext, Extension{type: I8{1}, bytes: [U8]{2}})
+    assert_eq(encode(ext) !! panic("{err}"), native)
+}
+
+#Test("MessagePack round-trips every category with its exact value") {
+    long_text: [loop _ in 0..<40 { "é" }].join("")
+    value: MsgPackNative{
+        nothing: None,
+        flag: true,
+        small: 7,
+        negative: -33,
+        top: 18446744073709551615,
+        bottom: -9223372036854775808,
+        ratio: -0.1,
+        text: "jet",
+        long_text: long_text.copy(),
+        raw: [U8]{0, 255},
+        list: [Int]{1, -1, 65536},
+        nested: ["k": 300],
+        at: time.zoned(time.from_unix_nanoseconds(1710510330123456789), time.utc()),
+        ext: Extension{type: I8{-128}, bytes: [U8]{1, 2, 3}},
+        any: Extension{type: I8{127}, bytes: [U8]{}}.encode(),
+    }
+    bytes: encode(value) !! panic("{err}")
+    back: decode<MsgPackNative>(bytes) !! panic("{err:Debug}")
+    assert_eq(back.nothing, None)
+    assert(back.flag)
+    assert_eq(back.small, 7)
+    assert_eq(back.negative, -33)
+    assert_eq(back.top, 18446744073709551615)
+    assert_eq(back.bottom, -9223372036854775808)
+    assert_eq(back.ratio, -0.1)
+    assert_eq(back.text, "jet")
+    assert_eq(back.long_text, long_text)
+    assert_eq(back.raw, [U8]{0, 255})
+    assert_eq(back.list, [Int]{1, -1, 65536})
+    assert_eq(back.nested["k"], 300)
+    assert_eq(back.at.to_datetime().to_unix_ns() !! 0, 1710510330123456789)
+    assert_eq(back.ext, value.ext)
+    assert_eq(back.any.decode<Extension>() !! panic("any"), Extension{type: I8{127}, bytes: [U8]{}})
+    assert_eq(encode(back) !! panic("{err}"), bytes)
+    // Each category's smallest wire form.
+    forms: [{tree: Dyn, bytes: [U8]}]{
+        {tree: Dyn.Null, bytes: [U8]{0xC0}},
+        {tree: Dyn.Bool(false), bytes: [U8]{0xC2}},
+        {tree: Dyn.Int(127), bytes: [U8]{0x7F}},
+        {tree: Dyn.Int(-32), bytes: [U8]{0xE0}},
+        {tree: Dyn.Int(128), bytes: [U8]{0xCC, 0x80}},
+        {tree: Dyn.Int(65535), bytes: [U8]{0xCD, 0xFF, 0xFF}},
+        {tree: Dyn.Int(65536), bytes: [U8]{0xCE, 0, 1, 0, 0}},
+        {tree: Dyn.Int(4294967296), bytes: [U8]{0xCF, 0, 0, 0, 1, 0, 0, 0, 0}},
+        {tree: Dyn.Int(-33), bytes: [U8]{0xD0, 0xDF}},
+        {tree: Dyn.Int(-129), bytes: [U8]{0xD1, 0xFF, 0x7F}},
+        {tree: Dyn.Int(-32769), bytes: [U8]{0xD2, 0xFF, 0xFF, 0x7F, 0xFF}},
+        {tree: Dyn.Int(-2147483649), bytes: [U8]{0xD3, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF}},
+        {tree: Dyn.Float(1.5), bytes: [U8]{0xCB, 0x3F, 0xF8, 0, 0, 0, 0, 0, 0}},
+        {tree: Dyn.Text("a"), bytes: [U8]{0xA1, 0x61}},
+        {tree: Dyn.Bytes([U8]{9}), bytes: [U8]{0xC4, 1, 9}},
+        {tree: Dyn.Array([Dyn]{Dyn.Int(1)}), bytes: [U8]{0x91, 1}},
+        {tree: Extension{type: I8{5}, bytes: [U8]{1, 2, 3}}.encode(), bytes: [U8]{0xC7, 3, 5, 1, 2, 3}},
+        {tree: Extension{type: I8{-2}, bytes: [loop _ in 0..<16 { U8{7} }]}.encode(), bytes: [U8]{0xD8, 0xFE, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7}},
+    }
+    loop form in forms {
+        assert_eq(encode(form.tree) !! panic("{err}"), form.bytes)
+        assert_eq(read_root(form.bytes, true, EncodingLimits.safe()) !! panic("{err}"), form.tree)
+    }
+    // Wider legal forms read the same value, and float32 widens exactly.
+    wide: [{bytes: [U8], tree: Dyn}]{
+        {bytes: [U8]{0xCC, 0x01}, tree: Dyn.Int(1)},
+        {bytes: [U8]{0xD3, 0, 0, 0, 0, 0, 0, 0, 2}, tree: Dyn.Int(2)},
+        {bytes: [U8]{0xCA, 0x3F, 0xC0, 0, 0}, tree: Dyn.Float(1.5)},
+        {bytes: [U8]{0xD9, 1, 0x61}, tree: Dyn.Text("a")},
+        {bytes: [U8]{0xDB, 0, 0, 0, 1, 0x61}, tree: Dyn.Text("a")},
+        {bytes: [U8]{0xC6, 0, 0, 0, 1, 9}, tree: Dyn.Bytes([U8]{9})},
+        {bytes: [U8]{0xDC, 0, 1, 0xC0}, tree: Dyn.Array([Dyn]{Dyn.Null})},
+        {bytes: [U8]{0xDF, 0, 0, 0, 1, 0xA1, 0x6B, 0xC3}, tree: Dyn.Object([{key: String, value: Dyn}]{{key: "k", value: Dyn.Bool(true)}})},
+    }
+    loop case in wide { assert_eq(parse(case.bytes) !! panic("{err}"), case.tree) }
+}
+
+#Test("MessagePack timestamps read in all three widths and write the smallest") {
+    stamps: [{bytes: [U8], seconds: Int, nanos: Int}]{
+        {bytes: [U8]{0xD6, 0xFF, 0, 0, 0, 1}, seconds: 1, nanos: 0},
+        {bytes: [U8]{0xD7, 0xFF, 0, 0, 0, 4, 0, 0, 0, 1}, seconds: 1, nanos: 1},
+        {bytes: [U8]{0xD7, 0xFF, 0, 0, 0, 1, 0, 0, 0, 0}, seconds: 4294967296, nanos: 0},
+        {bytes: [U8]{0xC7, 12, 0xFF, 0, 0, 0, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}, seconds: -1, nanos: 1},
+        {bytes: [U8]{0xC7, 12, 0xFF, 0x3B, 0x9A, 0xC9, 0xFF, 0, 0, 0, 4, 0, 0, 0, 0}, seconds: 17179869184, nanos: 999999999},
+    }
+    loop stamp in stamps {
+        tree: parse(stamp.bytes) !! panic("{err}")
+        if tree == .DateTime(at) {
+            instant: at.to_datetime()
+            assert_eq("{instant.to_unix_s()} {instant.nanosecond()} {at.offset_seconds()}", "{stamp.seconds} {stamp.nanos} 0")
+        } else { panic("a timestamp read as {tree:Debug}") }
+        assert_eq(encode(tree) !! panic("{err}"), stamp.bytes)
+        ext: decode<Extension>(stamp.bytes) !! panic("{err:Debug}")
+        assert_eq(Int{ext.type}, -1)
+        assert_eq(encode(ext) !! panic("{err}"), stamp.bytes)
+    }
+    // A 32-bit timestamp may also arrive in an ext 8 container.
+    assert_eq(parse([U8]{0xC7, 4, 0xFF, 0, 0, 0, 1}) !! panic("{err}"), parse([U8]{0xD6, 0xFF, 0, 0, 0, 1}) !! panic("{err}"))
+}
+
+#Test("MessagePack parse refuses extensions as Unsupported and decode keeps them") {
+    bytes: [U8]{0x81, 0xA1, 0x78, 0xD5, 0x03, 1, 2}
+    if parse(bytes) == .Err(error) {
+        assert_eq(error.format, EncodingFormat.MSGPACK)
+        assert_eq("{error.kind:Debug} @{error.byte_offset} {error.path}: {error.reason}", "Unsupported @3 $.x: extension type 3 has no Dyn category; decode it into msgpack.Extension")
+    } else { panic("parse kept an extension") }
+    kept: decode<[String:Extension]>(bytes) !! panic("{err:Debug}")
+    assert_eq(kept["x"], Extension{type: I8{3}, bytes: [U8]{1, 2}})
+    assert_eq(encode(kept) !! panic("{err}"), bytes)
+}
+
+#Test("MessagePack rejects malformed input at its byte, after bounds checks") {
+    cases: [{bytes: [U8], want: String}]{
+        {bytes: [U8]{}, want: "Truncated @0 $: the value needs 1 more bytes but 0 remain"},
+        {bytes: [U8]{0xC1}, want: "Syntax @0 $: the byte 0xC1 is never used in MessagePack"},
+        {bytes: [U8]{0xC0, 0xC0}, want: "Syntax @1 $: trailing bytes after the 1-byte value"},
+        {bytes: [U8]{0xCD, 1}, want: "Truncated @0 $: the value needs 2 more bytes but 1 remain"},
+        {bytes: [U8]{0xA2, 0x61}, want: "Truncated @0 $: the value needs 2 more bytes but 1 remain"},
+        {bytes: [U8]{0xDB, 0xFF, 0xFF, 0xFF, 0xFF, 0x61}, want: "Truncated @0 $: the value needs 4294967295 more bytes but 1 remain"},
+        {bytes: [U8]{0xA1, 0xFF}, want: "Syntax @0 $: a string is not valid UTF-8"},
+        {bytes: [U8]{0xDD, 0xFF, 0xFF, 0xFF, 0xFF, 0xC0}, want: "Truncated @0 $: 4294967295 entries need at least 4294967295 more bytes but 1 remain"},
+        {bytes: [U8]{0x82, 0xA1, 0x61, 0xC0}, want: "Truncated @0 $: 2 entries need at least 4 more bytes but 3 remain"},
+        {bytes: [U8]{0x82, 0xA1, 0x61, 0xC0, 0xA1, 0x61, 0xC0}, want: "Syntax @4 $.a: the key a is repeated in one map"},
+        {bytes: [U8]{0x81, 0x01, 0xC0}, want: "Unsupported @1 $: a map key is an Int; a Jet map key is a String"},
+        {bytes: [U8]{0x81, 0xA8, 0x24, 0x6D, 0x73, 0x67, 0x70, 0x61, 0x63, 0x6B, 0xC0}, want: "Unsupported @1 $.$msgpack: the first key $msgpack is reserved for Extension values"},
+        {bytes: [U8]{0xCB, 0x7F, 0xF0, 0, 0, 0, 0, 0, 0}, want: "Unsupported @0 $: the nonfinite float inf has no value in this profile"},
+        {bytes: [U8]{0xCA, 0x7F, 0xC0, 0, 0}, want: "Unsupported @0 $: the nonfinite float NaN has no value in this profile"},
+        {bytes: [U8]{0xC7, 5, 0xFF, 0, 0, 0, 0, 1}, want: "Syntax @0 $: a timestamp is 4, 8 or 12 bytes, not 5"},
+        {bytes: [U8]{0xD7, 0xFF, 0xEE, 0x6B, 0x28, 0, 0, 0, 0, 0}, want: "Syntax @0 $: a timestamp holds at most 999999999 nanoseconds, not 1000000000"},
+        {bytes: [U8]{0xD4, 5}, want: "Truncated @0 $: the value needs 1 more bytes but 0 remain"},
+        {bytes: [U8]{0x91, 0x92, 0xC0}, want: "Truncated @1 $[0]: 2 entries need at least 2 more bytes but 1 remain"},
+    }
+    ^got: [String]{}
+    ^want: [String]{}
+    loop case in cases {
+        got.push(read_failure(case.bytes, EncodingLimits.safe()))
+        want.push(case.want.copy())
+    }
+    assert_eq(got, want)
+}
+
+#Test("MessagePack charges input, nesting and each payload to the limits") {
+    ^total: EncodingLimits.safe()
+    total.max_total_bytes = Val(4)
+    ^depth: EncodingLimits.safe()
+    depth.max_depth = 2
+    ^item: EncodingLimits.safe()
+    item.max_item_bytes = 2
+    nested: [U8]{0x81, 0xA1, 0x61, 0x81, 0xA1, 0x62, 0x91, 0xC0}
+    got: [String]{
+        read_failure(nested, total),
+        read_failure(nested, depth),
+        read_failure([U8]{0xA3, 0x61, 0x62, 0x63}, item),
+        read_failure([U8]{0xC7, 3, 1, 0, 0, 0}, item),
+        write_failure(encode(["a": ["b": [Int]{1}]], depth)),
+        write_failure(encode("abc", item)),
+        write_failure(encode([Int]{1, 2, 3, 4, 5}, total)),
+    }
+    assert_eq(
+        got,
+        [String]{
+            "Limit @4 $: max_total_bytes 4 exceeded by 8 input bytes",
+            "Limit @6 $.a.b: max_depth 2 exceeded",
+            "Limit @0 $: max_item_bytes 2 exceeded by a 3-byte value",
+            "Limit @0 $: max_item_bytes 2 exceeded by a 3-byte value",
+            "Limit $.a.b: max_depth 2 exceeded",
+            "Limit $: max_item_bytes 2 exceeded by a 3-byte value",
+            "Limit $[4]: max_total_bytes 4 exceeded by the MessagePack output",
+        },
+    )
+    assert(parse(nested) == .Ok(_))
+}
+
+#Test("MessagePack encode refuses what MessagePack cannot hold as Unsupported") {
+    plus_one: time.ZonedDateTime.decode(Dyn.Text("2024-03-15T14:45:30+01:00")) !! panic("offset")
+    got: [String]{
+        write_failure(encode(18446744073709551616)),
+        write_failure(encode(-9223372036854775809)),
+        write_failure(encode(math.INFINITY)),
+        write_failure(encode(["t": plus_one])),
+        write_failure(encode(Extension{type: I8{-1}, bytes: [U8]{1, 2}})),
+        write_failure(encode(Dyn.Object([{key: String, value: Dyn}]{{key: "$msgpack", value: Dyn.Text("nope")}}))),
+        write_failure(encode(Dyn.Object([{key: String, value: Dyn}]{{key: "k", value: Dyn.Null}, {key: "k", value: Dyn.Null}}))),
+    }
+    assert_eq(
+        got,
+        [String]{
+            "Unsupported $: the Int 18446744073709551616 is beyond MessagePack uint64",
+            "Unsupported $: the Int -9223372036854775809 is beyond MessagePack int64",
+            "Unsupported $: the nonfinite Float inf has no value in this profile",
+            "Unsupported $.t: a MessagePack timestamp is UTC, not at offset 3600 s",
+            "Unsupported $: a malformed timestamp Extension: a timestamp is 4, 8 or 12 bytes, not 2",
+            "Unsupported $: a malformed $msgpack value",
+            "Unsupported $.k: the key k is repeated in one object",
+        },
+    )
+}
+
+#Test("MessagePack typed targets follow their own bounds and unknown-field policy") {
+    named: [U8]{0x82, 0xA4, 0x6E, 0x61, 0x6D, 0x65, 0xA3, 0x6A, 0x65, 0x74, 0xA5, 0x65, 0x78, 0x74, 0x72, 0x61, 0xD4, 0x09, 0x01}
+    assert_eq((decode<MsgPackName>(named) !! panic("{err:Debug}")).name, "jet")
+    assert(decode<MsgPackStrictName>(named) == .Err(_))
+    assert(decode<MsgPackName>([U8]{0x81, 0xA4, 0x6E, 0x61, 0x6D, 0x65, 0xD4, 0x09, 0x01}) == .Err(_))
+    assert(decode<I32>([U8]{0xCF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}) == .Err(_))
+    assert_eq(decode<U8>([U8]{0xCC, 0xFF}) !! panic("u8"), U8{255})
+    assert_eq(encode([U8]{1}) !! panic("{err}"), [U8]{0xC4, 1, 1})
+    if decode<Int>([U8]{0xC1}) == .Err(errors) {
+        assert_eq(errors[0].reason, "Syntax: the byte 0xC1 is never used in MessagePack")
+    } else { panic("0xC1 decoded") }
+}

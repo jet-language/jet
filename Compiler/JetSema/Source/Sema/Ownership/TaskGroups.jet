@@ -14,6 +14,7 @@ use {
         AST_NODE_GENERATED,
         AccessConvention,
         atomic_carrier_named,
+        atomic_word_bits,
         Call,
         CallArg,
         Diagnostic,
@@ -467,7 +468,7 @@ sema_taskgroup_check_statement: fn(type_delta: ^[InternerDelta], tables: ASTTabl
     sema_linear_leave_scope(^check)
     if !nested.complete || !valid { return None }
     group_local: checked_symbol_local(name, name_span, id, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Group"}))
-    TStmt.TaskGroup{group: group_local, args: TTaskGroupArgs{limit: checked_limit, stack: checked_stack}, body: nested.value, span: span}
+    TStmt.TaskGroup{group: group_local, args: TTaskGroupArgs{limit: checked_limit, stack: checked_stack}, body: nested.value.copy(), span: span}
 }
 
 // The browser host runs a program on its one JavaScript thread, so a group's
@@ -544,8 +545,8 @@ sema_taskgroup_callable_effects: fn(type_table: Interner, type_delta: [InternerD
     }
     if effect_row == .Val(entries) {
         loop entry in entries {
-            if !sema_taskgroup_contains_name(direct, entry.name) { direct.push(entry.name) }
-            spans.push(TEffectSpan{name: entry.name, span: entry.span})
+            if !sema_taskgroup_contains_name(direct, entry.name) { direct.push(entry.name.copy()) }
+            spans.push(TEffectSpan{name: entry.name.copy(), span: entry.span.copy()})
         }
     }
     return TEffectFacts{direct: direct.copy(), solved: direct, call_edges: [String]{}, maximal: effect_row == None, direct_spans: spans}
@@ -871,7 +872,8 @@ sema_taskgroup_admit_cell_borrow: fn(ast_names: NameTable, tables: ASTTables, ow
     admitted
 }
 
-// Whether a value of `ty` holds an Atomic cell inline: the cell itself, or a
+// Whether a value of `ty` holds an Atomic cell or a core.mem.native atomic
+// word inline: the cell or word itself, or a
 // tuple or struct field that holds one. A Shared, List or other handle keeps
 // its cells behind a pointer, so a copy of it reaches the same cells.
 // `active` holds the structs being walked, so a recursive struct ends; each
@@ -879,6 +881,9 @@ sema_taskgroup_admit_cell_borrow: fn(ast_names: NameTable, tables: ASTTables, ow
 sema_taskgroup_holds_atomic: fn(type_delta: ^[InternerDelta], ty: TypeID, environment: SemaScopeEnvironment, program: SemaProgramTables, active: ^[String]) -> Bool {
     if types_view(program.registration_graph.interner, type_delta, ty) == .Apply(name, _) {
         if atomic_carrier_named(name) { return true }
+    }
+    if types_view(program.registration_graph.interner, type_delta, ty) == .Named(name) {
+        if atomic_word_bits(name) > 0 { return true }
     }
     if types_view(program.registration_graph.interner, type_delta, ty) == .Tuple(fields) {
         loop field in fields {
@@ -1209,7 +1214,7 @@ sema_taskgroup_check_branches: fn(type_delta: ^[InternerDelta], tables: ASTTable
                     check.diagnostics.push(sema_error("E0112", ast_over_expr_span(tables, check.tables_own, args[0].expr), "`{method}` field `{field.name}` is not a Task", "each named branch must produce one Task result", "give every named branch a Task value"))
                     return SemaMethodSpecialCheck{handled: true, value: None}
                 }
-                TypeIDTupleField{name: field.name, ty: result_elem}
+                TypeIDTupleField{name: field.name.copy(), ty: result_elem}
             }]
             tuple_tid: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tuple{fields: result_fields})
             result_ty = Val(types_syntax(program.registration_graph.interner, type_delta, tuple_tid))
@@ -1365,9 +1370,14 @@ sema_taskgroup_check_spawn: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         sema_generic_crossing_note(type_delta, task_result_ty, SemaSendCrossing.TaskResult, false, false, environment, program, ^check.context)
     }
     ^group: TExpr?{None}
-    if sema_taskgroup_spawn_group_index(check.context) != None {
-        group = sema_taskgroup_task_group_expr(^type_delta, tables, program, environment, ^check, span)
-        if group == None { return SemaMethodSpecialCheck{handled: true, value: None} }
+    if sema_taskgroup_spawn_group_index(check.context) == .Val(group_index) {
+        // A combinator's branch in a child's body belongs to that combinator,
+        // which the body joins; a group outside the body is not the body's to
+        // name, since naming it would capture it.
+        if !(branch && check.context.taskgroups.in_spawn && group_index < check.context.taskgroups.spawn_group_floor) {
+            group = sema_taskgroup_task_group_expr(^type_delta, tables, program, environment, ^check, span)
+            if group == None { return SemaMethodSpecialCheck{handled: true, value: None} }
+        }
     }
     task_type: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "Task", args: [TypeID]{task_result_ty}})
     kind: TCoreClosureKind.Spawn{group: group.copy(), site: span.start, label: None, executable: lambda}

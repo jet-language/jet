@@ -32,6 +32,9 @@ TTestFact: struct {
     // A law test the compiler could not make (JetSema TraitLaws.jet): why.
     // The test stops, and `jet test` ends as an internal compiler error.
     compiler_fault: String?{None},
+    // The written `reruns: N` count of a unit test; 0 when the test asks for
+    // no reruns, so `--reruns` and the profile's count leave it alone.
+    reruns: Int{0},
 }
 
 // A property test's law (#6015 c5), each part as its source text: the `#Pre`
@@ -125,6 +128,20 @@ checked_test_expected_fail: fn(tables: ASTTables, test: TestDef) -> Bool {
         if ast_expr_kind(tables, expression) == .Bool { return ast_expr_bool(tables, expression).value }
     }
     test.expected_fail
+}
+
+// The checked `reruns:` count: sema refuses anything but a whole-number
+// literal of at least 1 (E0649) or on a property test (E0650), so only a
+// literal is materialized; 0 means the test did not ask for reruns.
+checked_test_reruns: fn(tables: ASTTables, test: TestDef) -> Int {
+    if test.params.len() > 0 { return 0 }
+    if test.reruns_expr == .Val(expression) {
+        if ast_expr_kind(tables, expression) == .Int {
+            value: ast_expr_int(tables, expression).value
+            if value >= 1 { return value }
+        }
+    }
+    0
 }
 
 // The checked `faults:` marker list's effect paths (`Rand`,
@@ -227,7 +244,7 @@ checked_test_law: fn(names: NameTable, tables: ASTTables, test: TestDef, source:
         ast_visit_statement(tables, tables, statement, fn(^visitor, expression: ExprNode) { visitor.visit(tables, expression) }, false)
     }
     visitor.surfaces.sort()
-    TTestLawFact{precondition: precondition, partitions: partitions, relation: visitor.relation, surfaces: visitor.surfaces}
+    TTestLawFact{precondition: precondition, partitions: partitions, relation: visitor.relation.copy(), surfaces: visitor.surfaces.copy()}
 }
 
 // The checked fact of `test` in the module `module_identity`, whose identity
@@ -268,5 +285,6 @@ checked_test_artifact_fact: fn(type_table: Interner, type_delta: ^[InternerDelta
         eligibility: None,
         generation_unavailable_reason: None,
         law: if test.params.len() == 0 { None } else { Val(checked_test_law(names, tables, test, source)) },
+        reruns: checked_test_reruns(tables, test),
     }
 }

@@ -32,11 +32,11 @@ run: fn() {
             }
         }
     }
-    stream: connected ?? panic("connected stream")
+    ^stream: connected ?? panic("connected stream")
     crlf: "\r\n"
     request: "{method} {path} HTTP/1.1{crlf}Host: localhost{crlf}Connection: close{crlf}Content-Length: 0{crlf}{crlf}"
     stream.write_bytes(request.bytes()) !! panic("request write")
-    net.tcp_shutdown(stream, NetShutdown.Write) !! panic("finish request")
+    stream.shutdown(NetShutdown.Write) !! panic("finish request")
     ^bytes: [U8]{}
     ^complete: false
     reload: sys.get("S6_WEB_RELOAD_APP")
@@ -47,16 +47,18 @@ run: fn() {
         loop time.instant() - started < 250ms {
             remaining: 250 - time.duration_as_ms(time.instant() - started)
             ^failed: false
-            if stream.read_bytes(8192, deadline: time.duration_ms(remaining)) == {
-                .Ok(part) -> {
-                    if part.len() == 0 {
-                        assert(time.instant() - started >= 250ms, "reload endpoint fired without a source change")
-                        complete = true
-                        break
+            #Deadline(time.duration_ms(remaining)) {
+                if stream.read_bytes(8192) == {
+                    .Ok(part) -> {
+                        if part.len() == 0 {
+                            assert(time.instant() - started >= 250ms, "reload endpoint fired without a source change")
+                            complete = true
+                            break
+                        }
+                        loop byte in part { bytes.push(byte) }
                     }
-                    loop byte in part { bytes.push(byte) }
+                    .Err(error) -> failed = true
                 }
-                .Err(error) -> failed = true
             }
             // Per TestLead1: any first-window read error advances to the next
             // window; a real reset/abort then fails the following EOF read.
@@ -70,7 +72,12 @@ run: fn() {
             assert(time.instant() - changed < 10s, "reload response did not complete")
         }
         remaining: 10000 - time.duration_as_ms(time.instant() - changed)
-        part: if reload == None { net.tcp_read_bytes(stream, 8192) !! panic("response read") } else { stream.read_bytes(8192, deadline: time.duration_ms(remaining)) !! panic("response read") }
+        ^part: [U8]{}
+        if reload == None {
+            part = stream.read_bytes(8192) !! panic("response read")
+        } else {
+            #Deadline(time.duration_ms(remaining)) { part = stream.read_bytes(8192) !! panic("response read") }
+        }
         if part.len() == 0 {
             complete = true
             if reload != None {

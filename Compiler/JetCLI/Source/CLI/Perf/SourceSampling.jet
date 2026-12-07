@@ -283,8 +283,8 @@ JetCLIPerfThread: struct {
     spawn: [JetCLIPerfSite],
 }
 
-// The host calls of one number from one calling stack (HostProcess.jet
-// host_syscall): the number, how many, their time, and the calling sites,
+// The host calls of one number from one calling stack (JetRuntime
+// HostSyscalls.jet): the number, how many, their time, and the calling sites,
 // innermost first, the counting's own frames left out.
 JetCLIPerfSyscall: struct {
     number: U64,
@@ -506,7 +506,7 @@ jet_cli_perf_samples_read: fn(path: String, words: [U8], source: String, counter
     // An image without a symbol table names no sample outside Jet functions.
     functions: x64_image_functions(image).functions
     facts: native_image_read(image) ?? return None
-    ^inlines: JetCLIPerfInlines{functions: [Int:NativeFunction]{}, abstracts: facts.abstracts}
+    ^inlines: JetCLIPerfInlines{functions: [Int:NativeFunction]{}, abstracts: facts.abstracts.copy()}
     loop function in facts.functions {
         if function.inlined.len() > 0 { inlines.functions[function.low] = function }
     }
@@ -527,9 +527,9 @@ jet_cli_perf_samples_read: fn(path: String, words: [U8], source: String, counter
         }
     }
     objects: jet_cli_perf_heap_objects(image)
-    ^sampled: jet_cli_perf_samples_count(facts.lines, functions, inlines, owned, periods, allocs, names, words, jet_cli_perf_code_low(image), files: files.at, window: window)
+    ^sampled: jet_cli_perf_samples_count(facts.lines.copy(), functions, inlines, owned, periods, allocs, names, words, jet_cli_perf_code_low(image), files: files.at.copy(), window: window)
     sampled.sampler = sampler.copy()
-    jet_cli_perf_samples_sources(^sampled, files.paths)
+    jet_cli_perf_samples_sources(^sampled, files.paths.copy())
     jet_cli_perf_system_read(^sampled, owned, threads, calls)
     loop index in 0..<sampled.heaps.len() {
         jet_cli_perf_heap_retain(facts, objects, names, ^sampled.heaps[index])
@@ -632,10 +632,10 @@ jet_cli_perf_pc_words: fn(words: [U8]) -> JetCLIPerfSampler? {
 
 // The source `source` of a sampler (JetCLIPerfSampler) by its receipt name.
 jet_cli_perf_pc_name: fn(source: Int) -> String {
-    if {
-        source == 1 -> "ibs_op"
-        source == 2 -> "pebs"
-        source == 3 -> "task_clock"
+    if source == {
+        1 -> "ibs_op"
+        2 -> "pebs"
+        3 -> "task_clock"
         else -> "timer"
     }
 }
@@ -1758,7 +1758,7 @@ jet_cli_perf_samples_chain: fn(sampled: ^JetCLIPerfSamples, places: ^[String:Int
             places[name] = sampled.lines.len()
             ^events: [U64]{}
             loop _ in sampled.periods { events.push(U64{0}) }
-            sampled.lines.push(JetCLIPerfSampledLine{name: frame.name, line: frame.line, count: U64{0}, inclusive: U64{0}, allocations: U64{0}, events: events, topdown: [Int]{}, own: frame.own, file: frame.file})
+            sampled.lines.push(JetCLIPerfSampledLine{name: frame.name.copy(), line: frame.line, count: U64{0}, inclusive: U64{0}, allocations: U64{0}, events: events, topdown: [Int]{}, own: frame.own, file: frame.file})
         }
         chain.push(places[name])
     }
@@ -1922,7 +1922,7 @@ jet_cli_perf_system_read: fn(sampled: ^JetCLIPerfSamples, owned: [Bool], threads
         width: link_debug_addr(calls, 0)
         lost: link_debug_addr(calls, 16)
         if lost > 0 { sampled.syscalls_lost = U64{lost} }
-        plumbing: [String]{"perf_syscall_key", "perf_syscall_row", "host_syscall", "host_call", "host_call4", "host_call5", "trap_syscall"}
+        plumbing: [String]{"perf_syscall_key", "perf_syscall_row"}
         ^at: 24
         loop width >= 4 && at + width * 8 <= calls.len() {
             count: link_debug_addr(calls, at + 8)
@@ -1946,8 +1946,9 @@ jet_cli_perf_system_read: fn(sampled: ^JetCLIPerfSamples, owned: [Bool], threads
 // The call sites the `count` return addresses at byte `at` of `words`
 // stand for (jet_cli_perf_system_frames), up to the first 0, innermost
 // first, less the leading ones in the functions `plumbing` names (by
-// jet_cli_perf_bare_name): the runtime's own frames between the table's
-// write and its caller.
+// jet_cli_perf_bare_name) or in a counted syscall wrapper (JetRuntime
+// HostSyscalls.jet `host_sys_`): the runtime's own frames between the
+// table's write and its caller.
 jet_cli_perf_system_stack: fn(sampled: JetCLIPerfSamples, owned: [Bool], words: [U8], at: Int, count: Int, plumbing: [String]) -> [JetCLIPerfSite] {
     ^stack: [JetCLIPerfSite]{}
     loop k in 0..<count {
@@ -1959,7 +1960,8 @@ jet_cli_perf_system_stack: fn(sampled: JetCLIPerfSamples, owned: [Bool], words: 
         site.reverse()
         loop site.len() > 0 {
             frame: site.pop() ?? break
-            if stack.len() == 0 && plumbing.contains(jet_cli_perf_bare_name(frame.name)) { skip }
+            bare: jet_cli_perf_bare_name(frame.name)
+            if stack.len() == 0 && (plumbing.contains(bare) || bare.starts_with("host_sys_")) { skip }
             stack.push(JetCLIPerfSite{name: frame.name.move(), file: frame.path.move(), line: U64{frame.line}, own: frame.own})
         }
     }
@@ -2470,7 +2472,7 @@ jet_cli_perf_source: fn(path: String, text: String) -> JetCLIPerfSource {
         if item == .Func(function) {
             fn_name: ast_name_text(parsed.names, function.name)
             identity.symbols.push({name: ast_name_text(parsed.names, function.name), kind: "fn"})
-            if fn_name == "run" { run_span = Val(function.span) }
+            if fn_name == "run" { run_span = Val(function.span.copy()) }
         }
     }
     JetCLIPerfSource{identity: identity, run_span: run_span, text: text.copy()}

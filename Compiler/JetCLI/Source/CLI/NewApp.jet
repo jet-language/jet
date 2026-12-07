@@ -3,7 +3,8 @@
 // migration's forward SQL) into the package around the working directory,
 // formatted as `jet fmt` writes them, and records them in a receipt under
 // `.jet/generated/` with each file's SHA-256. `--preview` prints every file
-// and its contents and writes nothing; `--remove` deletes exactly the files
+// and its contents and writes nothing; a migration's preview also names the
+// data its forward SQL drops or renames. `--remove` deletes exactly the files
 // the receipt lists, and refuses, removing nothing, when one was edited
 // since. A migration keeps its version: generated again after a removal, it
 // reuses the number its receipt recorded.
@@ -38,6 +39,8 @@ JetCLINewApp: struct {
     address: String,
     // A migration's forward SQL as the body of a Jet string literal, else "".
     sql: String,
+    // The data risks of a migration's forward SQL (jet_cli_new_app_sql_risks).
+    risks: [String],
     preview: Bool,
     remove: Bool,
     quiet: Bool,
@@ -195,6 +198,118 @@ jet_cli_new_app_sql_literal: fn(sql: String) -> String? {
     Val(jet_cli_doctest_quote(sql).replace("\n", "\\n").replace("\t", "\\t"))
 }
 
+// The statements of `sql` as their words: keywords and names as written, a
+// qualified name (`main.orders`) one word, a quoted name its text. String
+// literals and comments drop out.
+jet_cli_new_app_sql_statements: fn(sql: String) -> [[String]] {
+    bytes: sql.bytes()
+    ^statements: [[String]]{}
+    ^words: [String]{}
+    ^qualified: false
+    ^index: 0
+    loop index < bytes.len() {
+        code: Int{bytes[index]}
+        following: if index + 1 < bytes.len() { Int{bytes[index + 1]} } else { 0 }
+        if {
+            code == 59 -> {
+                if words.len() > 0 { statements.push(words.copy()) }  // copy: `words` starts again empty.
+                words = [String]{}
+                qualified = false
+                index += 1
+            }
+            code == 45 && following == 45 -> {
+                loop index < bytes.len() && bytes[index] != (U8{10}) { index += 1 }
+            }
+            code == 47 && following == 42 -> {
+                index += 2
+                loop index + 1 < bytes.len() && !(bytes[index] == (U8{42}) && bytes[index + 1] == (U8{47})) { index += 1 }
+                index += 2
+            }
+            code == 39 -> {
+                index += 1
+                loop index < bytes.len() && bytes[index] != (U8{39}) { index += 1 }
+                index += 1
+            }
+            code == 34 || code == 96 || code == 91 -> {
+                close: if code == 91 { U8{93} } else { bytes[index] }
+                start: index + 1
+                index = start
+                loop index < bytes.len() && bytes[index] != close { index += 1 }
+                jet_cli_new_app_sql_word(^words, String.from_bytes(bytes.slice(start, index)) !! "", qualified)
+                qualified = false
+                index += 1
+            }
+            code == 46 -> {
+                qualified = words.len() > 0
+                index += 1
+            }
+            jet_cli_new_app_sql_name_byte(code) -> {
+                start: index
+                loop index < bytes.len() && jet_cli_new_app_sql_name_byte(Int{bytes[index]}) { index += 1 }
+                jet_cli_new_app_sql_word(^words, String.from_bytes(bytes.slice(start, index)) !! "", qualified)
+                qualified = false
+            }
+            else -> {
+                qualified = false
+                index += 1
+            }
+        }
+    }
+    if words.len() > 0 { statements.push(words) }
+    statements
+}
+
+// Adds `word` to a statement's words, joined to the word before it after a
+// `.` (`qualified`).
+jet_cli_new_app_sql_word: fn(words: ^[String], word: String, qualified: Bool) {
+    if qualified && words.pop() == .Val(head) {
+        words.push("{head}.{word}")
+        return
+    }
+    words.push(word.copy())  // copy: the caller keeps its word.
+}
+
+// A byte of an unquoted SQL keyword or name: a letter, a digit, `_`, `$`, or
+// part of a non-ASCII character.
+jet_cli_new_app_sql_name_byte: fn(code: Int) -> Bool {
+    (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95 || code == 36 || code >= 128
+}
+
+// What a migration's forward SQL does to data a database already holds: one
+// line per statement that drops a table or a column, which deletes its rows
+// or values, or renames one, which code reading the old name stops finding.
+jet_cli_new_app_sql_risks: fn(sql: String) -> [String] {
+    ^risks: [String]{}
+    loop words in jet_cli_new_app_sql_statements(sql) {
+        if jet_cli_new_app_sql_risk(words) == .Val(risk) { risks.push(risk) }
+    }
+    risks
+}
+
+jet_cli_new_app_sql_risk: fn(words: [String]) -> String? {
+    keys: [loop word in words { word.to_upper() }]
+    count: words.len()
+    if count >= 3 && keys[0] == "DROP" && keys[1] == "TABLE" {
+        table: if count >= 5 && keys[2] == "IF" && keys[3] == "EXISTS" { words[4].copy() } else { words[2].copy() }  // copy: the statement keeps its words.
+        return Val("drops table `{table}` and every row in it")
+    }
+    if count < 5 || keys[0] != "ALTER" || keys[1] != "TABLE" { return None }
+    table: words[2].copy()  // copy: the statement keeps its words.
+    if keys[3] == "DROP" {
+        column: if keys[4] == "COLUMN" && count >= 6 { words[5].copy() } else { words[4].copy() }  // copy: the statement keeps its words.
+        return Val("drops column `{column}` of `{table}` and every value in it")
+    }
+    if keys[3] != "RENAME" { return None }
+    if keys[4] == "TO" && count >= 6 {
+        return Val("renames table `{table}` to `{words[5]}`, so code that reads `{table}` no longer finds it")
+    }
+    at: if keys[4] == "COLUMN" { 5 } else { 4 }
+    if count >= at + 3 && keys[at + 1] == "TO" {
+        return Val("renames column `{words[at]}` of `{table}` to `{words[at + 2]}`, so code that reads `{words[at]}` no longer finds it")
+    }
+    None
+}
+
 // `jet new service|route|job|migration …` (args[1] is the kind): the inputs
 // checked and decided here, every file read and write left to
 // jet_cli_new_app_run.
@@ -232,6 +347,7 @@ jet_cli_new_app_plan: fn(kind: String, jet_argv: [String], args: [String], color
     }
     remove: jet_argv.contains("--remove")
     ^sql: ""
+    ^risks: [String]{}
     has_sql: jet_cli_new_app_has_flag(jet_argv, "--up") || jet_cli_new_app_has_flag(jet_argv, "--sql")
     if {
         kind == "migration" && !remove -> {
@@ -240,6 +356,7 @@ jet_cli_new_app_plan: fn(kind: String, jet_argv: [String], args: [String], color
                 return jet_cli_new_app_usage_fail(kind, "`jet new migration` needs its forward SQL in `--up`", color)
             }
             sql = jet_cli_new_app_sql_literal(written) ?? return jet_cli_fail("E2104", "the `--up` SQL holds a control character", jet_cli_why("E2104"), "write the SQL with spaces, tabs and newlines only", color, JET_DRIVER_EXIT_USAGE)
+            risks = jet_cli_new_app_sql_risks(written)
         }
         has_sql -> {
             what: if kind == "migration" { "`--up` doesn't apply to `jet new migration --remove`" } else { "`--up` is a migration's SQL, not a {kind}'s" }
@@ -253,7 +370,7 @@ jet_cli_new_app_plan: fn(kind: String, jet_argv: [String], args: [String], color
             return jet_cli_fail("E2104", route.problem, jet_cli_why("E2104"), "write the address in lower-case words joined by `-`, with `:name` captures: `--path /order-items/:item_id`", color, JET_DRIVER_EXIT_USAGE)
         }
     }
-    request: JetCLINewApp{kind: kind.copy(), name: name, words: words, address: address, sql: sql, preview: jet_argv.contains("--preview"), remove: remove, quiet: quiet, json: json, color: color}
+    request: JetCLINewApp{kind: kind.copy(), name: name, words: words, address: address, sql: sql, risks: risks, preview: jet_argv.contains("--preview"), remove: remove, quiet: quiet, json: json, color: color}
     JetCLIPlan.NewApp{request: request}
 }
 
@@ -281,9 +398,9 @@ jet_cli_new_app_sources: fn(request: JetCLINewApp, version: Int) -> [JetCLINewAp
         }
         "route" -> {
             route: jet_cli_new_app_route(request.address)
-            title: if request.name != "" { display } else { route.title }
+            title: if request.name != "" { display } else { route.title.copy() }
             text: "// The page at `{request.address}`, which the app serves through\n// `.routes(from: \"Routes\")`.\nuse web: core.web\n\npage: fn() -> WebPage {{ web.page(\"{title}\", \"<h1>{title}</h1>\") }}\n"
-            return [JetCLINewAppFile]{JetCLINewAppFile{path: route.file, text: text}}
+            return [JetCLINewAppFile]{JetCLINewAppFile{path: route.file.copy(), text: text}}
         }
         else -> {}
     }
@@ -418,7 +535,7 @@ jet_cli_new_app_run: fn(request: JetCLINewApp) -[Env, Exec, Exec.Args, FFI, FS, 
         return jet_cli_new_app_remove(request, root, key, receipt_relative, previous)
     }
     if previous.state == "generated" {
-        listed: [loop entry in previous.files { entry.path }]
+        listed: [loop entry in previous.files { entry.path.copy() }]
         return jet_cli_new_failed("E2105", "`{command}` already generated {listed.join(", ")}", "remove them first with `{command} --remove`, or choose another name", color)
     }
     // A removed receipt keeps the version its migration was generated at.
@@ -429,18 +546,18 @@ jet_cli_new_app_run: fn(request: JetCLINewApp) -[Env, Exec, Exec.Args, FFI, FS, 
     ^files: [JetCLINewAppFile]{}
     ^hooks: jet_cli_tool_stage_memo()
     loop source in jet_cli_new_app_sources(request, version) {
-        formatted: jet_cli_fmt_format_source(source.text, source.path, false, false, color, ^hooks) !! return jet_cli_ice("the `jet new {request.kind}` template for `{source.path}` does not format")
+        formatted: jet_cli_fmt_format_source(source.text, source.path, false, color, ^hooks) !! return jet_cli_ice("the `jet new {request.kind}` template for `{source.path}` does not format")
         if formatted.report != None || formatted.diagnostics.len() > 0 {
             return jet_cli_ice("the `jet new {request.kind}` template for `{source.path}` does not format")
         }
         if cli_files.exists("{root}/{source.path}") {
             return jet_cli_new_failed("E2105", "`{source.path}` already exists, and `jet new` never overwrites a file", "choose another name, or move the file away", color)
         }
-        files.push(JetCLINewAppFile{path: source.path, text: formatted.text})
+        files.push(JetCLINewAppFile{path: source.path.copy(), text: formatted.text.copy()})
     }
-    entries: [loop file in files { JetCLINewAppEntry{hash: sha256_hex(file.text), path: file.path} }]
+    entries: [loop file in files { JetCLINewAppEntry{hash: sha256_hex(file.text), path: file.path.copy()} }]
     receipt_text: jet_cli_new_app_receipt_text(request, key, version, "generated", entries)
-    paths: [loop file in files { file.path }]
+    paths: [loop file in files { file.path.copy() }]
     ^fields: [JetCLIStatusField]{
         jet_cli_status_field("kind", jet_cli_status_text(request.kind)),
         jet_cli_status_field("files", jet_cli_status_texts(paths)),
@@ -449,6 +566,7 @@ jet_cli_new_app_run: fn(request: JetCLINewApp) -[Env, Exec, Exec.Args, FFI, FS, 
     }
     if request.kind == "migration" {
         fields.push(jet_cli_status_field("version", jet_cli_status_int(version)))
+        fields.push(jet_cli_status_field("risks", jet_cli_status_texts(request.risks)))
     }
     if request.preview {
         ^shown: ""
@@ -456,6 +574,10 @@ jet_cli_new_app_run: fn(request: JetCLINewApp) -[Env, Exec, Exec.Args, FFI, FS, 
         loop file in files {
             shown = "{shown}== {file.path}\n{file.text}"
             contents.push(jet_cli_status_object([JetCLIStatusField]{jet_cli_status_field("path", jet_cli_status_text(file.path)), jet_cli_status_field("text", jet_cli_status_text(file.text))}))
+        }
+        if request.kind == "migration" {
+            risks: if request.risks.len() == 0 { "none: it drops and renames no table or column\n" } else { "{request.risks.join("\n")}\n" }
+            shown = "{shown}== data risk\n{risks}"
         }
         shown = "{shown}== {receipt_relative}\n{receipt_text}"
         fields.push(jet_cli_status_field("contents", jet_cli_status_array(contents)))
@@ -470,6 +592,7 @@ jet_cli_new_app_run: fn(request: JetCLINewApp) -[Env, Exec, Exec.Args, FFI, FS, 
     cli_files.write(receipt_path, receipt_text) !! return jet_cli_new_failed("E2105", "couldn't write `{receipt_relative}`: {err:Debug}", fix_io, color)
     ^status: ""
     loop file in files { status = "{status}Created {file.path}\n" }
+    loop risk in request.risks { status = "{status}Data risk: {risk}\n" }
     status = "{status}Recorded {receipt_relative}\nUndo: {command} --remove\n"
     if request.kind == "route" && !jet_cli_new_app_serves_routes(root) {
         status = "{status}Next: serve the page with `.routes(from: \"Routes\")` on the app\n"

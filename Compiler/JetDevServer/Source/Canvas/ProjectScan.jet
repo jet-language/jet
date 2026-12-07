@@ -108,7 +108,7 @@ EnvProjectJSON: struct {
 
 project_file: fn(checker: LSPChecker, path: String) -> Projection ProjectFileError! {
     context: project_file_context(checker, path, None)!
-    Ok(context.projection)
+    Ok(context.projection.copy())
 }
 
 // Check one Canvas file with its authority-read text overlaid, then project
@@ -120,12 +120,14 @@ project_file_context: fn(checker: LSPChecker, path: String, runtime_events: Stri
     resolver.revalidate_file(checked) !! return Err(project_file_error(err.diagnostic()))
     result: checker.check(path, [JetDriverSourceDocument]{JetDriverSourceDocument{path: path.copy(), source: src.copy()}})
     if jet_driver_has_errors(result.diagnostics) {
-        return Err(ProjectFileError{diagnostics: result.diagnostics, source: src})
+        return Err(ProjectFileError{diagnostics: result.diagnostics.copy(), source: src.copy()})
     }
-    index: result.index ?? return Err(ProjectFileError{diagnostics: result.diagnostics, source: src})
+    index: result.index ?? return Err(ProjectFileError{diagnostics: result.diagnostics.copy(), source: src})
     resolver.revalidate_file(checked) !! return Err(project_file_error(err.diagnostic()))
     source_id: rel_path(project_context_for_entry(path).project_root, checked.path)
-    Ok(project_checked(path, source_id, src, result.modules, index, runtime_events, name_ledger: result.name_ledger))
+    ^context: project_checked(path, source_id, src, result.modules, index, runtime_events, name_ledger: result.name_ledger)
+    context.core_declared = result.declared.copy()
+    Ok(context)
 }
 
 project_context_for_entry: fn(path: String) -> ProjectContext {
@@ -137,15 +139,15 @@ project_context_for_entry: fn(path: String) -> ProjectContext {
     ^boundary_diagnostic: Diagnostic?{None}
     if boundary == .Val(found) {
         if found.malformed || found.member_root != None || same_path(entry_dir, found.root) {
-            workspace_root = Val(found.root)
+            workspace_root = Val(found.root.copy())
         }
-        boundary_diagnostic = found.diagnostic
+        boundary_diagnostic = found.diagnostic.copy()
     }
     ^manifest_diagnostic: Diagnostic?{None}
     ^manifest_root: String?{None}
     if pkg_find_manifest_root_checked(^cache, entry_dir) == {
         .Ok(found) -> { manifest_root = found }
-        .Err(error) -> manifest_diagnostic = Val(error.diagnostic)
+        .Err(error) -> manifest_diagnostic = Val(error.diagnostic.copy())
     }
     if manifest_root == .Val(manifest) {
         if boundary == .Val(found) {
@@ -159,7 +161,7 @@ project_context_for_entry: fn(path: String) -> ProjectContext {
             .Ok(found) -> {
                 if found != None { ecosystem_root = Val(root) }
             }
-            .Err(error) -> ecosystem_diagnostic = Val(error.diagnostic)
+            .Err(error) -> ecosystem_diagnostic = Val(error.diagnostic.copy())
         }
     }
     ^project_root_value: entry_dir
@@ -170,9 +172,9 @@ project_context_for_entry: fn(path: String) -> ProjectContext {
     ^authority_diagnostic: boundary_diagnostic
     if ecosystem_diagnostic != None { authority_diagnostic = ecosystem_diagnostic }
     if manifest_diagnostic != None { authority_diagnostic = manifest_diagnostic }
-    if collected.diagnostic != None { authority_diagnostic = collected.diagnostic }
+    if collected.diagnostic != None { authority_diagnostic = collected.diagnostic.copy() }
     if pkg_package_facts_for_entry(^cache, entry_path) == .Err(error) {
-        authority_diagnostic = Val(error.diagnostic)
+        authority_diagnostic = Val(error.diagnostic.copy())
     }
     ProjectContext{
         entry_path: entry_path,
@@ -180,7 +182,7 @@ project_context_for_entry: fn(path: String) -> ProjectContext {
         manifest_root: manifest_root,
         ecosystem_root: ecosystem_root,
         workspace_root: workspace_root,
-        files: collected.records,
+        files: collected.records.copy(),
         project_revision: project_revision_from_files(collected.records),
         authority_diagnostic: authority_diagnostic,
     }
@@ -225,7 +227,7 @@ find_workspace_boundary: fn(cache: ^WorkspaceDeclarationCache, start: String) ->
         if err.is_missing() { return None }
         return Val(malformed_boundary(start, err.diagnostic()))
     }
-    ^dir: opened.root
+    ^dir: opened.root.copy()
     loop {
         resolver: AuthorityResolver.open(dir) !! {
             if !err.is_missing() { return Val(malformed_boundary(dir, err.diagnostic())) }
@@ -269,7 +271,7 @@ matching_member_root: fn(resolver: AuthorityResolver, entry_dir: String, plan: W
         resolver.revalidate_directory(directory)!
         depth: directory.path.split("/").to_list().len()
         if depth > best_depth && scan_paths.is_relative_to(scan_paths.of(entry_resolver.root), scan_paths.of(directory.path)) {
-            best = Val(directory.path)
+            best = Val(directory.path.copy())
             best_depth = depth
         }
     }
@@ -291,7 +293,7 @@ same_path: fn(left: String, right: String) -> Bool {
 
 comparable_path: fn(path: String) -> String? {
     if scan_files.canonicalize(path) == .Ok(real) { return Val(real) }
-    if AuthorityResolver.open(path) == .Ok(resolver) { return Val(resolver.root) }
+    if AuthorityResolver.open(path) == .Ok(resolver) { return Val(resolver.root.copy()) }
     None
 }
 
@@ -321,9 +323,9 @@ workspace_view: fn(cache: ^WorkspaceDeclarationCache, root: String) -> Workspace
         return WorkspaceView{source_path: Val(path.copy()), members: [WorkspacePlanMember]{}, diagnostic: None, source_failed: false}
     }
     snapshot: envmodel_workspace_load_checked_source(resolver, source) !! {
-        return WorkspaceView{source_path: Val(path.copy()), members: [WorkspacePlanMember]{}, diagnostic: Val(err.diagnostic), source_failed: false}
+        return WorkspaceView{source_path: Val(path.copy()), members: [WorkspacePlanMember]{}, diagnostic: Val(err.diagnostic.copy()), source_failed: false}
     }
-    WorkspaceView{source_path: Val(path.copy()), members: snapshot.plan.members, diagnostic: None, source_failed: false}
+    WorkspaceView{source_path: Val(path.copy()), members: snapshot.plan.members.copy(), diagnostic: None, source_failed: false}
 }
 
 // The project's own files, each read through the project's authority root:
@@ -352,7 +354,7 @@ collect_project_files: fn(cache: ^WorkspaceDeclarationCache, project_root_value:
             member_roots.push(member_root)
         }
         if view.source_failed { fallback_workspace = scan_files.join(root, WORKSPACE_FILE) }
-        if view.diagnostic != None { diagnostic = view.diagnostic }
+        if view.diagnostic != None { diagnostic = view.diagnostic.copy() }
     }
     resolver: AuthorityResolver.open(project_root_value) !! return ProjectFiles{records: [ProjectFileRec]{}, diagnostic: Val(err.diagnostic())}
     discovered: resolver.discover_source_files() !! {
@@ -606,10 +608,10 @@ env_project_json: fn(project_root_value: String) -> EnvProjectJSON {
         .Prompt -> "prompt"
         .Watch(_, _) -> "watch"
     }
-    prompt: plan.prompt ?? JETPACK_PROMPT_LABEL
-    secrets: [loop secret in plan.secrets { secret.name }]
-    presets: [loop preset in plan.presets { preset.name }]
-    languages: [loop language in plan.languages { language.name }]
+    prompt: plan.prompt.copy() ?? JETPACK_PROMPT_LABEL
+    secrets: [loop secret in plan.secrets { secret.name.copy() }]
+    presets: [loop preset in plan.presets { preset.name.copy() }]
+    languages: [loop language in plan.languages { language.name.copy() }]
     services: [loop service in plan.dev_services { dev_service_json(service) }]
     envs: "{{\"path\":{json_str(ENV_FILE)},\"prompt\":{json_str(prompt)},\"environments\":[{json_strs(plan.environment_names)}],\"sources\":[{json_strs(plan.source_files)}],\"presets\":[{json_strs(presets)}],\"languages\":[{json_strs(languages)}],\"reload\":{json_str(reload)},\"packages\":[{json_strs(plan.package_refs)}],\"secrets\":[{json_strs(secrets)}],\"diagnostics\":[]}}"
     EnvProjectJSON{envs: envs, services: services.join(","), diagnostics: ""}

@@ -776,9 +776,9 @@ App: struct {
                 shown = app_response_text(app_boundary(app_table(self), 200, row.pending, "Loading", "", call))
             }
         }
-        ^guard: self.__state.guard_edit()
+        guard: self.__state.guard_edit()
         settled: guard.value.navigation.settled.copy()
-        guard.value.navigation = AppNavigation{path: path.copy(), request: Val(pick.request), route: route, screen: screen, loaded: loaded, shown: shown, settled: settled}
+        guard.value.navigation = AppNavigation{path: path.copy(), request: Val(pick.request.copy()), route: route, screen: screen, loaded: loaded, shown: shown, settled: settled}
     }
 
     // Settles the navigation in flight as the server answers its page: the
@@ -1249,7 +1249,8 @@ priv app_dev_layer: fn(next: HTTPHandler) -> HTTPHandler {
 priv app_dev_page: fn(next: HTTPHandler, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError! {
     ^answered: next.handle(request) !! return Err(err)
     kind: answered.header("content-type") ?? return Ok(answered)
-    if !kind.starts_with("text/html") { return Ok(answered) }
+    media: core.net.mime.parse(kind) !! return Ok(answered)
+    if media.essence() != "text/html" { return Ok(answered) }
     // A response built in the program holds its body, so reading it takes
     // nothing from the page it is spliced back into.
     document: answered.body.text(1073741824) !! return Ok(answered)
@@ -1475,7 +1476,7 @@ priv app_session_refresh: fn(request: HTTPRequest) -[Net, State]> HTTPResponse {
 // `tokens` as a native app reads them: `{"access", "refresh",
 // "expires_in_ms"}`, the access token's lifetime from `now`.
 priv app_session_tokens: fn(tokens: auth.Tokens, now: Int) -> HTTPResponse {
-    app_json(200, "{{\"access\":{app_json_string(tokens.access)},\"refresh\":{app_json_string(tokens.refresh)},\"expires_in_ms\":{tokens.access_expires_at - now}}}")
+    app_json(200, "{{\"access\":{live_json.stringify(tokens.access)},\"refresh\":{live_json.stringify(tokens.refresh)},\"expires_in_ms\":{tokens.access_expires_at - now}}}")
 }
 
 // Registers GET `/sitemap.xml` (app_sitemap_response) when the app graph
@@ -1538,9 +1539,9 @@ priv app_screen_response: fn(web_app: App, screen: calls.AppScreen, request: HTT
     }
     cut: request.path.partition("?")
     if cut.sep != "" && screen.query.len() > 0 {
-        query: web_http.query_decode_strict(cut.tail) !! return app_not_found_response(web_app, request)
+        query_value: web_http.query_decode_strict(cut.tail) !! return app_not_found_response(web_app, request)
         loop name in screen.query {
-            if web_http.query_get(query, name) == .Val(value) { fields[name] = value }
+            if web_http.query_get(query_value, name) == .Val(value) { fields[name] = value }
         }
     }
     account: app_session_account(request)
@@ -1788,12 +1789,12 @@ priv install_icon_side: fn(side: Int, box: Int, longest: Int) -> Int {
 priv app_manifest_response: fn(request: HTTPRequest) -[FS.Read, State.Read]> HTTPResponse {
     install: calls.App.__graph().__install() ?? return http_server.response_body(404, core.http.body_text(""), core.http.headers())
     data: core.files.read_bytes(install.icon) !! return http_server.response_body(404, core.http.body_text(""), core.http.headers())
-    color: app_json_string(install_color(install.color).to_hex())
-    name: app_json_string(install.name)
+    color: live_json.stringify(install_color(install.color).to_hex())
+    name: live_json.stringify(install.name)
     ^icons: [String]{}
     loop icon in install_icons(install, data) {
         purpose: if icon.fill == None { "" } else { ",\"purpose\":\"maskable\"" }
-        icons.push("{{\"src\":{app_json_string(icon.path)},\"sizes\":\"{icon.size}x{icon.size}\",\"type\":\"image/png\"{purpose}}}")
+        icons.push("{{\"src\":{live_json.stringify(icon.path)},\"sizes\":\"{icon.size}x{icon.size}\",\"type\":\"image/png\"{purpose}}}")
     }
     document: "{{\"name\":{name},\"short_name\":{name},\"start_url\":\"/\",\"scope\":\"/\",\"display\":\"standalone\",\"theme_color\":{color},\"background_color\":{color},\"icons\":[{icons.join(",")}]}}"
     typed: core.http.headers_set(core.http.headers(), "content-type", "application/manifest+json")
@@ -1824,7 +1825,7 @@ priv app_worker_script: fn(web_app: App) -[FS.Read, State.Read]> String {
     ^shell: [String]{"/", C_APP_MANIFEST}
     if calls.App.__graph().__install() == .Val(install) {
         if core.files.read_bytes(install.icon) == .Ok(data) {
-            loop icon in install_icons(install, data) { shell.push(icon.path) }
+            loop icon in install_icons(install, data) { shell.push(icon.path.copy()) }
         }
     }
     ^assets: [String]{}
@@ -1841,7 +1842,7 @@ priv app_worker_script: fn(web_app: App) -[FS.Read, State.Read]> String {
     loop path in calls.App.__graph().__queued_apis() {
         queued.push(if path.ends_with("/") { path.copy() } else { "{path}/" })
     }
-    lists: "const SHELL = {app_json_list(shell)};\nconst ASSETS = {app_json_list(assets)};\nconst QUEUED = {app_json_list(queued)};\n"
+    lists: "const SHELL = {live_json.stringify(shell)};\nconst ASSETS = {live_json.stringify(assets)};\nconst QUEUED = {live_json.stringify(queued)};\n"
     "const CACHE = \"jet-shell-{crypto.sha256(lists).hex().slice(0, 16)}\";\n{lists}{C_APP_WORKER_BODY}"
 }
 
@@ -2096,7 +2097,8 @@ priv screen_test_inbox_open: fn(graph: calls.App, fields: [String:String]) -> UI
     auth.register_user("web-screen-ben", "ben's hash") !! panic("ben registers: {err:Debug}")
     now: core.time.now_utc().to_timestamp()
     session: auth.password_login("web-screen-ben", "ben's hash", now * 1000, 60000) !! panic("ben signs in: {err:Debug}")
-    fields: web_http.headers_set(web_http.headers(), "authorization", "Bearer {auth.session_id(session)}")
+    bearer: web_http.HeaderValue.parse("Bearer {auth.session_id(session)}") !! panic("the session id is no header value: {err:Debug}")
+    fields: web_http.headers_set(web_http.headers(), "authorization", bearer)
     ^request: web_http.server_request("GET", "/mail/mine", web_http.body_text(""), fields)
     request.__received = now
     opened: http_server.__dispatch(table, request)
@@ -2172,8 +2174,8 @@ priv app_push_register: fn(request: HTTPRequest) -[Net, State]> HTTPResponse {
     if body.token == "" || body.token.len() > C_APP_PUSH_TOKEN_MAX {
         return app_json(400, app_error_json("a device's token is 1 to {C_APP_PUSH_TOKEN_MAX} bytes"))
     }
-    key: body.key ?? ""
-    auth_key: body.auth ?? ""
+    key: body.key.copy() ?? ""
+    auth_key: body.auth.copy() ?? ""
     endpoint: body.token.starts_with("https://") || body.token.starts_with("http://")
     if body.service == "web" && (!endpoint || key == "" || auth_key == "") {
         return app_json(400, app_error_json("a Web Push device's token is its endpoint URL, with its key and auth"))
@@ -2225,9 +2227,6 @@ priv C_IMAGE_PREFIX: "/a/"
 
 // The placeholder `web.image` writes, up to its source.
 priv C_IMAGE_MARK: "<img data-jet-image src=\""
-
-// A year, never revalidated: an image URL names its bytes.
-priv C_IMAGE_CACHE: "public, max-age=31536000, immutable"
 
 // The decoder and encoder budgets for an image source.
 priv C_IMAGE_LIMITS: Limits{max_input_bytes: 268435456, max_pixels: 40000000, max_output_bytes: 268435456}
@@ -2350,7 +2349,7 @@ priv image_node: fn(source: String, data: [U8], settings: ImageSettings) -> Imag
         }
     }
     path: "{stem}.{digest.slice(0, 16)}.{image_extension(info.format)}"
-    Ok(ImageNode{source: "{source}", digest: digest, width: info.width, height: info.height, format: info.format, path: path, variants: variants})
+    Ok(ImageNode{source: "{source}", digest: digest, width: info.width, height: info.height, format: info.format.copy(), path: path, variants: variants})
 }
 
 // The bytes of `variant` of the source `data`: decoded, scaled by area
@@ -2419,7 +2418,7 @@ priv app_images: fn(web_app: App, body: String) -[FS.Read, State.Replace]> Image
         }
         placed: app_image(web_app, image_unescape(parts[0]), image_unescape(parts[2]))
         if placed.failure != "" { return placed }
-        out.push(placed.body)
+        out.push(placed.body.copy())
         ^rest: [String]{}
         loop (at, part) in parts {
             if at >= 3 { rest.push("{part}") }
@@ -2514,8 +2513,9 @@ priv app_image_cached: fn(web_app: App, path: String) -> HTTPResponse? {
 }
 
 priv image_response: fn(bytes: [U8], format: ImageFormat) -> HTTPResponse {
-    typed: web_http.headers_set(web_http.headers(), "content-type", image_mime(format))
-    fields: web_http.headers_set(typed, "cache-control", C_IMAGE_CACHE)
+    typed: web_http.headers_set(web_http.headers(), "content-type", app_built_value(image_mime(format)))
+    // A year, never revalidated: an image URL names its bytes.
+    fields: web_http.headers_set(typed, "cache-control", "public, max-age=31536000, immutable")
     http_server.response_body(200, web_http.body_bytes(bytes), fields)
 }
 
@@ -2804,7 +2804,7 @@ priv app_remote_limited: fn(limit: AppRemoteLimit, who: String) -> Int? {
 priv app_limited: fn(wait_ns: Int) -> HTTPResponse {
     seconds: (wait_ns + 999999999) /% 1000000000
     refused: app_json(429, app_error_json("too many calls: retry after {seconds} s"))
-    refused.__with_header("retry-after", "{seconds}")
+    refused.__with_header("retry-after", web_http.HeaderValue.number(seconds))
 }
 
 // A call of an endpoint method: 200 with its reply (`app_remote_reply`), or
@@ -2909,16 +2909,16 @@ priv app_remote_reply: fn(policy: calls.CachePolicy?, request: HTTPRequest, repl
     kept: policy.copy() ?? return answered
     if kept == .Public(max_age) && !app_reply_failed(reply) {
         etag: "\"{http_server.static_hash(reply.bytes())}\""
-        ^fields: core.http.headers_set(core.http.headers(), "etag", etag)
-        fields = core.http.headers_set(fields, "cache-control", "public, max-age={max_age.ns /% 1000000000}")
+        ^fields: core.http.headers_set(core.http.headers(), "etag", app_built_value(etag))
+        fields = core.http.headers_set(fields, "cache-control", app_built_value("public, max-age={max_age.ns /% 1000000000}"))
         if age_ns == .Val(elapsed) {
-            fields = core.http.headers_set(fields, "age", "{elapsed /% 1000000000}")
+            fields = core.http.headers_set(fields, "age", web_http.HeaderValue.number(elapsed /% 1000000000))
         }
         if request.method == "GET" && http_server.etag_matches(request.header("if-none-match") ?? "", etag) {
             return http_server.response_body(304, core.http.body_empty(), fields)
         }
         ^cached: answered
-        loop field in fields.fields { cached = cached.__with_header(field.name, field.value) }
+        loop field in fields.fields { cached.headers.fields.push(field.copy()) }
         return cached
     }
     answered.__with_header("cache-control", "private, no-store")
@@ -3111,7 +3111,7 @@ priv app_upload_run: fn(table: HTTPMux, endpoint: AppUploadEndpoint, request: HT
     if at > items.len() {
         return app_json(422, app_invalid_json([FieldError]{FieldError{path: "", reason: "the call has {items.len()} arguments besides its upload, short of {at}"}}))
     }
-    file: live_json.parse("{{\"name\":{app_json_string(name)},\"bytes\":{bytes}}}") !! {
+    file: live_json.parse("{{\"name\":{live_json.stringify(name)},\"bytes\":{bytes}}}") !! {
         _: table.respond_error(request, 500, HTTPError.Internal{incident_id: "the upload can't be described: {err:Debug}"})
         return app_json(500, app_error_json("An internal error occurred."))
     }
@@ -3154,7 +3154,7 @@ priv app_upload_step: fn(held: Shared<AppUploadEndpoint>, job: calls.FileJob) -[
     entry: held.guard_read()
     done: entry.value.upload.files(job) !! return None
     if done.status != 200 { return None }
-    Val(done.staged)
+    Val(done.staged.copy())
 }
 
 // GET `{BLOB_PATH}/:id`: the blob to a caller that the read policy of a row
@@ -3181,7 +3181,8 @@ priv app_blob_served: fn(upload: AppUpload, id: String) -[Net, FS.Read]> HTTPRes
     missing: app_json(404, app_error_json("no blob `{id}` is here for this caller"))
     served: upload.files(calls.FileJob{step: .Serve(id.copy())}) !! return missing
     if served.status != 200 { return missing }
-    ^fields: web_http.headers_set(web_http.headers(), "content-type", served.media)
+    media: web_http.HeaderValue.parse(served.media) !! return app_json(500, app_error_json("blob `{id}` has a media type that is no header value"))
+    ^fields: web_http.headers_set(web_http.headers(), "content-type", media)
     fields = web_http.headers_set(fields, "content-disposition", "attachment")
     fields = web_http.headers_set(fields, "x-content-type-options", "nosniff")
     fields = web_http.headers_set(fields, "cache-control", "private, no-store")
@@ -3220,9 +3221,9 @@ priv app_transacted: fn(delivery: calls.CallDelivery?, request: calls.CallReques
                 return replayed.__with_header("idempotent-replayed", "true")
             }
             id: if delivery == .Val(given) { given.id.copy() } else { "" }
-            return app_json(200, "{{\"repeated\":{app_json_string(id)}}}")
+            return app_json(200, "{{\"repeated\":{live_json.stringify(id)}}}")
         }
-        if calls.transactions.end(call, outcome.commit) { return outcome.response }
+        if calls.transactions.end(call, outcome.commit) { return outcome.response.copy() }
     }
     busy: app_json(503, app_error_json("the database stayed busy: retry after 1 s"))
     busy.__with_header("retry-after", "1")
@@ -3320,9 +3321,9 @@ priv app_transacted: fn(delivery: calls.CallDelivery?, request: calls.CallReques
 // ("" sends none of each).
 priv app_signed_in_test: fn(table: HTTPMux, at: Int, origin: String, authorization: String, cookie: String) -[Net, FS.Read, State]> String {
     ^fields: web_http.headers_set(web_http.headers(), "host", "app.example")
-    if origin != "" { fields = web_http.headers_set(fields, "origin", origin) }
-    if authorization != "" { fields = web_http.headers_set(fields, "authorization", authorization) }
-    if cookie != "" { fields = web_http.headers_set(fields, "cookie", cookie) }
+    if origin != "" { fields = web_http.headers_set(fields, "origin", web_http.HeaderValue.parse(origin) !! panic("origin `{origin}` is no header value")) }
+    if authorization != "" { fields = web_http.headers_set(fields, "authorization", web_http.HeaderValue.parse(authorization) !! panic("authorization `{authorization}` is no header value")) }
+    if cookie != "" { fields = web_http.headers_set(fields, "cookie", web_http.HeaderValue.parse(cookie) !! panic("cookie `{cookie}` is no header value")) }
     ^request: web_http.server_request("POST", "/api/me", web_http.body_text("[]"), fields)
     request.__received = at
     answer: http_server.__dispatch(table, request)
@@ -3342,7 +3343,7 @@ priv app_signed_in_test: fn(table: HTTPMux, at: Int, origin: String, authorizati
     assert_eq(got.status, 200)
     assert_eq(got.header("etag") ?? "", etag)
     assert_eq(got.text() !! "unreadable", "{{\"ok\":false}}")
-    asked: web_http.headers_set(web_http.headers(), "if-none-match", etag)
+    asked: web_http.headers_set(web_http.headers(), "if-none-match", web_http.HeaderValue.parse(etag) !! panic("etag `{etag}` is no header value"))
     unchanged: http_server.__dispatch(table, web_http.server_request("GET", "/api/cached", web_http.body_empty(), asked))
     assert_eq(unchanged.status, 304)
     assert_eq(unchanged.header("etag") ?? "", etag)
@@ -3371,8 +3372,11 @@ priv app_signed_in_test: fn(table: HTTPMux, at: Int, origin: String, authorizati
             kind: args.__take<Int>(0)!
             ^guard: counted.guard_edit()
             guard.value += 1
-            if kind == 0 { return Ok(args.__reply_value<Bool>(false)) }
-            if kind == 1 { return Ok(args.__reply_value<Int>(0)) }
+            if kind == {
+                0 -> return Ok(args.__reply_value<Bool>(false))
+                1 -> return Ok(args.__reply_value<Int>(0))
+                else -> {}
+            }
             Ok(args.__reply_value<String>(""))
         },
         0,
@@ -3434,7 +3438,7 @@ priv app_webhook_response: fn(hook: AppWebhook, request: HTTPRequest) -[Net, FS.
     #Defer { calls.callers.end() }
     unsigned: app_json(401, app_error_json("`{request.path}` takes only deliveries signed with its key"))
     ^values: [String]{}
-    loop name in hook.params { values.push(app_json_string(request.param(name) ?? "")) }
+    loop name in hook.params { values.push(live_json.stringify(request.param(name) ?? "")) }
     params: live_json.parse("[{values.join(",")}]") !! return unsigned
     // A path parameter the key method can't take, or no key: either is 401.
     key: if hook.key(RemoteArgs{tree: params}) == { .Val(key) -> key, .None -> return unsigned, .Err(_) -> return unsigned }
@@ -3516,7 +3520,7 @@ priv app_schedules_start: fn(waiting: Shared<[AppSchedule]>, started: Shared<[In
     ^ids: [Int]{}
     loop {
         schedule: schedules.pop() ?? break
-        ids.push(calls.schedules.start(schedule.name, schedule.cron, schedule.run))
+        ids.push(calls.schedules.start(schedule.name, schedule.cron, schedule.run.copy()))
     }
     if ids.len() > 0 {
         ^guard: started.guard_edit()
@@ -3863,7 +3867,7 @@ priv app_trace_post: fn(settings: AppTraceSettings, batch: [TraceSpan]) -[Net, T
 priv app_invalid_json: fn(errors: [FieldError]) -> String {
     ^entries: [String]{}
     loop error in errors {
-        entries.push("{{\"path\":{app_json_string(error.path)},\"reason\":{app_json_string(error.reason)}}}")
+        entries.push("{{\"path\":{live_json.stringify(error.path)},\"reason\":{live_json.stringify(error.reason)}}}")
     }
     "{{\"invalid\":[{entries.join(",")}]}}"
 }
@@ -3875,8 +3879,12 @@ priv app_json: fn(status: Int, text: String) -> HTTPResponse {
     http_server.response_body(status, payload, fields)
 }
 
+// A field value this module built from its own fixed tables, decimal digits
+// and hex digests, so it holds no control byte and needs no check.
+priv app_built_value: fn(text: String) -> web_http.HeaderValue { web_http.HeaderValue{__text: text.copy()} }
+
 priv app_error_json: fn(message: String) -> String {
-    "{{\"error\":{app_json_string(message)}}}"
+    "{{\"error\":{live_json.stringify(message)}}}"
 }
 
 // A request without an Origin header is same-origin; one with it must name
@@ -3905,25 +3913,6 @@ priv app_hex_digit: fn(value: Int) -> U8 {
     digits[value]
 }
 
-priv app_json_string: fn(value: String) -> String {
-    ^out: [U8]{34}
-    loop byte in value.bytes() {
-        n: Int{byte}
-        if n == 34 || n == 92 {
-            out.push(U8{92})
-            out.push(byte)
-        } else if n == 10 { app_push(^out, "\\n") } else if n == 13 { app_push(^out, "\\r") } else if n == 9 {
-            app_push(^out, "\\t")
-        } else if n < 32 {
-            app_push(^out, "\\u00")
-            out.push(app_hex_digit(n >> 4))
-            out.push(app_hex_digit(n & 15))
-        } else { out.push(byte) }
-    }
-    out.push(U8{34})
-    String.from_bytes(out) !! panic("core.web.web.app_json_string: Core-built text is not UTF-8: {err:Debug}")
-}
-
 priv app_html_attr: fn(value: String) -> String {
     ^out: [U8]{}
     loop byte in value.bytes() {
@@ -3944,22 +3933,16 @@ priv app_script_safe: fn(text: String) -> String {
     String.from_bytes(out) !! panic("core.web.web.app_script_safe: Core-built text is not UTF-8: {err:Debug}")
 }
 
-priv app_json_list: fn(values: [String]) -> String {
-    ^items: [String]{}
-    loop value in values { items.push(app_json_string(value)) }
-    "[{items.join(",")}]"
-}
-
 // The debug spelling of a string list (`["a", "b"]`) the policy rows use.
 priv app_debug_list: fn(values: [String]) -> String {
     ^items: [String]{}
-    loop value in values { items.push(app_json_string(value)) }
+    loop value in values { items.push(live_json.stringify(value)) }
     "[{items.join(", ")}]"
 }
 
 priv app_json_or_null: fn(value: String) -> String {
     if value == "" { return "null" }
-    app_json_string(value)
+    live_json.stringify(value)
 }
 
 // FNV-1a 64 of `path\0handler`: the route's cache identity.
@@ -3978,7 +3961,7 @@ priv app_route_identity: fn(path: String, handler: String) -> String {
 // path parameter, `s=<codec>:<name>=<Type>[?],…` the search fields, `d` the
 // loader data.
 priv app_field_json: fn(name: String, ty: String, codec_name: String, required: Bool) -> String {
-    "{{\"name\":{app_json_string(name)},\"ty\":{app_json_string(ty)},\"codec\":{app_json_string(codec_name)},\"required\":{required},\"default\":null}}"
+    "{{\"name\":{live_json.stringify(name)},\"ty\":{live_json.stringify(ty)},\"codec\":{live_json.stringify(codec_name)},\"required\":{required},\"default\":null}}"
 }
 
 priv app_search_field_json: fn(item: String, codec_name: String) -> String {
@@ -4012,28 +3995,28 @@ priv app_route_facts_json: fn(route: AppRoute) -> String {
         } else { panic("invalid app route binding `{item}`") }
     }
     identity: app_route_identity(route.path, route.identity)
-    loader_contract: if route.loader_identity == "" { "null" } else { "{{\"handler\":{app_json_string(route.loader_identity)},\"data_type\":{app_json_string(route.loader_data_type)},\"dependency\":{app_json_string(route.identity)},\"preload\":{route.preload},\"cache_identity\":{app_json_string(identity)}}}" }
-    reason: if route.explicit_mode { app_json_list([String]{"explicit render mode `{route.mode}`"}) } else { "[]" }
-    override_mode: if route.explicit_mode { app_json_string(route.mode) } else { "null" }
-    "{{\"route_identity\":{app_json_string(identity)},\"path_params\":[{path_params.join(",")}],\"search_params\":[{search_params.join(",")}],\"search_codec\":{app_json_string(search_codec)},\"loader_contract\":{loader_contract},\"pending_boundary\":{app_json_or_null(route.pending_identity)},\"not_found_boundary\":null,\"error_boundary\":{app_json_or_null(route.error_identity)},\"mode\":{app_json_string(route.mode)},\"reason\":{reason},\"effects\":[],\"interactive\":false,\"loader\":{app_json_or_null(route.loader_identity)},\"form\":{app_json_or_null(route.form)},\"cache\":\"unspecified\",\"override_mode\":{override_mode},\"pending_boundary_id\":null,\"island\":null}}"
+    loader_contract: if route.loader_identity == "" { "null" } else { "{{\"handler\":{live_json.stringify(route.loader_identity)},\"data_type\":{live_json.stringify(route.loader_data_type)},\"dependency\":{live_json.stringify(route.identity)},\"preload\":{route.preload},\"cache_identity\":{live_json.stringify(identity)}}}" }
+    reason: if route.explicit_mode { live_json.stringify([String]{"explicit render mode `{route.mode}`"}) } else { "[]" }
+    override_mode: if route.explicit_mode { live_json.stringify(route.mode) } else { "null" }
+    "{{\"route_identity\":{live_json.stringify(identity)},\"path_params\":[{path_params.join(",")}],\"search_params\":[{search_params.join(",")}],\"search_codec\":{live_json.stringify(search_codec)},\"loader_contract\":{loader_contract},\"pending_boundary\":{app_json_or_null(route.pending_identity)},\"not_found_boundary\":null,\"error_boundary\":{app_json_or_null(route.error_identity)},\"mode\":{live_json.stringify(route.mode)},\"reason\":{reason},\"effects\":[],\"interactive\":false,\"loader\":{app_json_or_null(route.loader_identity)},\"form\":{app_json_or_null(route.form)},\"cache\":\"unspecified\",\"override_mode\":{override_mode},\"pending_boundary_id\":null,\"island\":null}}"
 }
 
 priv app_facts_json: fn(web_app: App) -> String {
     state: app_state(web_app)
     ^routes: [String]{}
     loop route in state.routes {
-        routes.push("    {{\"path\": {app_json_string(route.path)}, \"handler\": {app_json_string(route.identity)}, \"provenance\": \"runtime\", \"render_facts\": {app_route_facts_json(route)}}}")
+        routes.push("    {{\"path\": {live_json.stringify(route.path)}, \"handler\": {live_json.stringify(route.identity)}, \"provenance\": \"runtime\", \"render_facts\": {app_route_facts_json(route)}}}")
     }
     ^actions: [String]{}
     loop action in state.actions {
-        server: if action.handler == None { "null" } else { "{{\"name\":{app_json_string(action.name)},\"endpoint\":{app_json_string("/actions/{action.name}")},\"method\":\"POST\",\"csrf\":\"same-origin\",\"middleware\":[]}}" }
-        actions.push("    {{\"name\": {app_json_string(action.name)}, \"handler\": \"callable\", \"kind\": {app_json_string(action.kind)}, \"preload\": {action.preload}, \"server_function\": {server}}}")
+        server: if action.handler == None { "null" } else { "{{\"name\":{live_json.stringify(action.name)},\"endpoint\":{live_json.stringify("/actions/{action.name}")},\"method\":\"POST\",\"csrf\":\"same-origin\",\"middleware\":[]}}" }
+        actions.push("    {{\"name\": {live_json.stringify(action.name)}, \"handler\": \"callable\", \"kind\": {live_json.stringify(action.kind)}, \"preload\": {action.preload}, \"server_function\": {server}}}")
     }
     route_rows: if routes.len() == 0 { "" } else { "{routes.join(",\n")}\n" }
     action_rows: if actions.len() == 0 { "" } else { "{actions.join(",\n")}\n" }
     // The Jet query module keeps no process-wide registry, so the graph
     // names no queries.
-    "{{\n  \"hydration\": {app_json_string(state.hydration)},\n  \"shared_tir\": true,\n  \"routes\": [\n{route_rows}  ],\n  \"actions\": [\n{action_rows}  ],\n  \"queries\": [],\n  \"security\": {app_debug_list(state.security)},\n  \"assets\": {app_debug_list(state.assets)},\n  \"split\": {app_debug_list(state.split)},\n  \"cache\": {app_debug_list(state.cache)},\n  \"a11y\": {app_debug_list(state.a11y)},\n  \"adapters\": {app_debug_list(state.adapters)}\n}}"
+    "{{\n  \"hydration\": {live_json.stringify(state.hydration)},\n  \"shared_tir\": true,\n  \"routes\": [\n{route_rows}  ],\n  \"actions\": [\n{action_rows}  ],\n  \"queries\": [],\n  \"security\": {app_debug_list(state.security)},\n  \"assets\": {app_debug_list(state.assets)},\n  \"split\": {app_debug_list(state.split)},\n  \"cache\": {app_debug_list(state.cache)},\n  \"a11y\": {app_debug_list(state.a11y)},\n  \"adapters\": {app_debug_list(state.adapters)}\n}}"
 }
 
 Context: struct {
@@ -4056,8 +4039,8 @@ Mount: struct {
 // contract and are not API operations.
 openapi: fn(source: App | HTTPRouter) -> String OpenAPIError! {
     if source == {
-        .HTTPRouter(router) -> openapi_mux(web_http.router_mux(router))!
-        .App(app) -> openapi_mux(app_table(app))!
+        .HTTPRouter(router_value) -> openapi_mux(web_http.router_mux(router_value))!
+        .App(app_value) -> openapi_mux(app_table(app_value))!
     }
 }
 
@@ -4315,7 +4298,7 @@ priv openapi_rule_members: fn(fields: [{key: String, value: Dyn}]) -> String Ope
     loop key in ([String]{"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "const", "maxLength", "minLength", "pattern", "x-jet-checks"}) {
         value: openapi_member(fields, key) ?? skip
         text: live_json.to_string(value) !! return Err(openapi_fault("OpenAPI schema `{key}` does not render: {err:Debug}"))
-        members.push("{app_json_string(key)}:{text}")
+        members.push("{live_json.stringify(key)}:{text}")
     }
     Ok(members.join(","))
 }
@@ -4363,15 +4346,18 @@ priv openapi_typed_schema: fn(kind: Dyn, fields: [{key: String, value: Dyn}], pa
             return Err(openapi_fault("OpenAPI schema `type` must be text"))
         }
     }
-    if name == "null" { return Ok("{{\"type\":\"null\"}}") }
-    if name == "boolean" { return Ok("{{\"type\":\"boolean\"}}") }
-    if name == "integer" { return Ok("{{\"type\":\"integer\",\"format\":\"int64\"}}") }
-    if name == "number" { return Ok("{{\"type\":\"number\",\"format\":\"double\"}}") }
-    if name == "string" { return Ok("{{\"type\":\"string\"}}") }
-    if name == "array" {
-        items: openapi_field(fields, "items") !! return Err(err)
-        item: openapi_schema(items, path, ^errors) !! return Err(err)
-        return Ok("{{\"type\":\"array\",\"items\":{item}}}")
+    if name == {
+        "null" -> return Ok("{{\"type\":\"null\"}}")
+        "boolean" -> return Ok("{{\"type\":\"boolean\"}}")
+        "integer" -> return Ok("{{\"type\":\"integer\",\"format\":\"int64\"}}")
+        "number" -> return Ok("{{\"type\":\"number\",\"format\":\"double\"}}")
+        "string" -> return Ok("{{\"type\":\"string\"}}")
+        "array" -> {
+            items: openapi_field(fields, "items") !! return Err(err)
+            item: openapi_schema(items, path, ^errors) !! return Err(err)
+            return Ok("{{\"type\":\"array\",\"items\":{item}}}")
+        }
+        else -> {}
     }
     if name != "object" { return Err(openapi_fault("unsupported OpenAPI schema type `{name}`")) }
     declared: openapi_field(fields, "properties") !! return Err(err)
@@ -4408,8 +4394,8 @@ priv openapi_typed_schema: fn(kind: Dyn, fields: [{key: String, value: Dyn}], pa
     ^required_names: [String]{}
     loop property in properties {
         schema: openapi_schema(property.value, "{path}.{property.key}", ^errors) !! return Err(err)
-        rendered.push("{app_json_string(property.key)}:{schema}")
-        if required.contains(property.key) { required_names.push(app_json_string(property.key)) }
+        rendered.push("{live_json.stringify(property.key)}:{schema}")
+        if required.contains(property.key) { required_names.push(live_json.stringify(property.key)) }
     }
     ^out: "{{\"type\":\"object\",\"properties\":{{{rendered.join(",")}}},\"additionalProperties\":{open}"
     if required_names.len() > 0 { out = "{out},\"required\":[{required_names.join(",")}]" }
@@ -4516,7 +4502,7 @@ priv openapi_route_input: fn(contract: String, method: String, pattern: String) 
     if method != method_text || registered.key != parsed.key {
         return Err(openapi_fault("checked OpenAPI contract does not match route `{method} {pattern}`"))
     }
-    ^route: OpenAPIRoute{method: rank, token: token, path: parsed.path, names: parsed.names, catch_alls: parsed.catch_alls, operation_id: operation_id, summary: summary, parameters: parameters, body: body, responses: responses, security: security}
+    ^route: OpenAPIRoute{method: rank, token: token, path: parsed.path.copy(), names: parsed.names.copy(), catch_alls: parsed.catch_alls.copy(), operation_id: operation_id, summary: summary, parameters: parameters, body: body, responses: responses, security: security}
     if route.operation_id == "" {
         route.operation_id = openapi_operation_id(__openapi_operation_method(route), route.path)
     }
@@ -4669,9 +4655,9 @@ priv openapi_document: fn(inputs: [OpenAPIRoute], title: String, version: String
         loop index < routes.len() && routes[index].path == path {
             if openapi_additional_method(routes[index]) {
                 // Keyed by the method as sent: CONNECT, or the custom token.
-                additional.push("{app_json_string(openapi_route_method(routes[index]))}:{openapi_route_json(routes[index])}")
+                additional.push("{live_json.stringify(openapi_route_method(routes[index]))}:{openapi_route_json(routes[index])}")
             } else {
-                methods.push("{app_json_string(openapi_methods()[routes[index].method])}:{openapi_route_json(routes[index])}")
+                methods.push("{live_json.stringify(openapi_methods()[routes[index].method])}:{openapi_route_json(routes[index])}")
             }
             index += 1
         }
@@ -4679,33 +4665,33 @@ priv openapi_document: fn(inputs: [OpenAPIRoute], title: String, version: String
             methods.push("\"additionalOperations\":{{{additional.join(",")}}}")
             additional_operations = true
         }
-        paths.push("{app_json_string(path)}:{{{methods.join(",")}}}")
+        paths.push("{live_json.stringify(path)}:{{{methods.join(",")}}}")
     }
     openapi_version: if additional_operations { "3.2.0" } else { "3.1.0" }
-    Ok("{{\"openapi\":\"{openapi_version}\",\"info\":{{\"title\":{app_json_string(title)},\"version\":{app_json_string(version)}}},\"paths\":{{{paths.join(",")}}}}}")
+    Ok("{{\"openapi\":\"{openapi_version}\",\"info\":{{\"title\":{live_json.stringify(title)},\"version\":{live_json.stringify(version)}}},\"paths\":{{{paths.join(",")}}}}}")
 }
 
 // jet_openapi_route_json and jet_openapi_parameter_json.
 priv openapi_route_json: fn(route: OpenAPIRoute) -> String {
-    ^out: "{{\"operationId\":{app_json_string(route.operation_id)}"
-    if route.summary == .Val(summary) { out = "{out},\"summary\":{app_json_string(summary)}" }
+    ^out: "{{\"operationId\":{live_json.stringify(route.operation_id)}"
+    if route.summary == .Val(summary) { out = "{out},\"summary\":{live_json.stringify(summary)}" }
     if route.parameters.len() > 0 {
         ^rendered: [String]{}
         loop parameter in route.parameters {
             required: parameter.required || parameter.location == 0
-            rendered.push("{{\"name\":{app_json_string(parameter.name)},\"in\":{app_json_string(openapi_locations()[parameter.location])},\"required\":{required},\"schema\":{parameter.schema}}}")
+            rendered.push("{{\"name\":{live_json.stringify(parameter.name)},\"in\":{live_json.stringify(openapi_locations()[parameter.location])},\"required\":{required},\"schema\":{parameter.schema}}}")
         }
         out = "{out},\"parameters\":[{rendered.join(",")}]"
     }
     if route.body == .Val(body) {
-        out = "{out},\"requestBody\":{{\"required\":{body.required},\"content\":{{{app_json_string(body.content_type)}:{{\"schema\":{body.schema}}}}}}}"
+        out = "{out},\"requestBody\":{{\"required\":{body.required},\"content\":{{{live_json.stringify(body.content_type)}:{{\"schema\":{body.schema}}}}}}}"
     }
     ^responses: [String]{}
     loop response in route.responses {
-        ^rendered: "\"{response.status}\":{{\"description\":{app_json_string(response.description)}"
+        ^rendered: "\"{response.status}\":{{\"description\":{live_json.stringify(response.description)}"
         if response.schema == .Val(schema) {
             if response.content_type == .Val(content_type) {
-                rendered = "{rendered},\"content\":{{{app_json_string(content_type)}:{{\"schema\":{schema}}}}}"
+                rendered = "{rendered},\"content\":{{{live_json.stringify(content_type)}:{{\"schema\":{schema}}}}}"
             }
         }
         responses.push("{rendered}}}")
@@ -4715,8 +4701,8 @@ priv openapi_route_json: fn(route: OpenAPIRoute) -> String {
         ^rendered: [String]{}
         loop requirement in route.security {
             ^scopes: [String]{}
-            loop scope in requirement.scopes { scopes.push(app_json_string(scope)) }
-            rendered.push("{{{app_json_string(requirement.scheme)}:[{scopes.join(",")}]}}")
+            loop scope in requirement.scopes { scopes.push(live_json.stringify(scope)) }
+            rendered.push("{{{live_json.stringify(requirement.scheme)}:[{scopes.join(",")}]}}")
         }
         out = "{out},\"security\":[{rendered.join(",")}]"
     }
@@ -4774,7 +4760,7 @@ priv openapi_route_json: fn(route: OpenAPIRoute) -> String {
 // signed `sent` ("" sends no signature).
 priv app_webhook_test_status: fn(hook: AppWebhook, project: String, sent: String, body: String) -[Net, FS.Read, State]> Int {
     ^fields: web_http.headers()
-    if sent != "" { fields = web_http.headers_set(fields, "X-Hub-Signature-256", sent) }
+    if sent != "" { fields = web_http.headers_set(fields, "X-Hub-Signature-256", web_http.HeaderValue.parse(sent) !! panic("signature `{sent}` is no header value")) }
     ^request: web_http.server_request("POST", "/hooks/{project}", web_http.body_text(body), fields)
     request.__params = [web_http.Header]{web_http.Header{name: "project", value: project.copy()}}
     app_webhook_response(hook, request).status
@@ -4856,15 +4842,16 @@ priv app_webhook_test_status: fn(hook: AppWebhook, project: String, sent: String
         store: "web.Test retried pushes",
         add: fn(_: calls.PushDevice) { false },
         of: fn(account: String) {
-            if account == "acct_ann" {
-                return Val([calls.PushDevice]{
-                    calls.PushDevice{account: "acct_ann", service: "apns", token: "a-ann", key: "", auth: ""},
-                    calls.PushDevice{account: "acct_ann", service: "fcm", token: "f-ann", key: "", auth: ""},
-                    subscription.copy(),
-                })
-            }
-            if account == "acct_ben" {
-                return Val([calls.PushDevice]{calls.PushDevice{account: "acct_ben", service: "apns", token: "a-ben", key: "", auth: ""}})
+            if account == {
+                "acct_ann" -> {
+                    return Val([calls.PushDevice]{
+                        calls.PushDevice{account: "acct_ann", service: "apns", token: "a-ann", key: "", auth: ""},
+                        calls.PushDevice{account: "acct_ann", service: "fcm", token: "f-ann", key: "", auth: ""},
+                        subscription.copy(),
+                    })
+                }
+                "acct_ben" -> return Val([calls.PushDevice]{calls.PushDevice{account: "acct_ben", service: "apns", token: "a-ben", key: "", auth: ""}})
+                else -> {}
             }
             Val([calls.PushDevice]{})
         },
@@ -4928,7 +4915,7 @@ priv app_push_test_between: fn(seen: String, start: String, end: String) -> Stri
 // none).
 priv app_push_test_status: fn(authorization: String, at: Int, body: String) -[Net, State]> Int {
     ^fields: web_http.headers()
-    if authorization != "" { fields = web_http.headers_set(fields, "authorization", authorization) }
+    if authorization != "" { fields = web_http.headers_set(fields, "authorization", web_http.HeaderValue.parse(authorization) !! panic("authorization `{authorization}` is no header value")) }
     ^request: web_http.server_request("POST", C_APP_PUSH_DEVICES, web_http.body_text(body), fields)
     request.__received = at
     app_push_register(request).status
@@ -4943,20 +4930,20 @@ priv app_push_test_status: fn(authorization: String, at: Int, body: String) -[Ne
     _: calls.new("Sessions").sessions(access: Duration{1min}, refresh: Duration{1hour})
     served: app()
     app_session_routes(served)
-    table: app_table(served)
+    table_value: app_table(served)
     auth.register_user("acct_dev", "dev's hash") !! panic("dev registers: {err:Debug}")
     now: core.time.now_utc().to_timestamp()
-    assert_eq(app_session_test(table, "sign-in", now, "{{\"account\":\"acct_dev\",\"password\":\"wrong\",\"device\":\"laptop\"}}").status, 401)
-    assert_eq(app_session_test(table, "sign-in", now, "[1]").status, 400)
-    first: live_json.decode<AppSessionTokens>(app_session_test(table, "sign-in", now, sign_in).body.text(4096) !! panic("the sign-in answers: {err:Debug}")) !! panic("the sign-in answers tokens: {err:Debug}")
+    assert_eq(app_session_test(table_value, "sign-in", now, "{{\"account\":\"acct_dev\",\"password\":\"wrong\",\"device\":\"laptop\"}}").status, 401)
+    assert_eq(app_session_test(table_value, "sign-in", now, "[1]").status, 400)
+    first: live_json.decode<AppSessionTokens>(app_session_test(table_value, "sign-in", now, sign_in).body.text(4096) !! panic("the sign-in answers: {err:Debug}")) !! panic("the sign-in answers tokens: {err:Debug}")
     assert_eq(first.expires_in_ms, 60000)
     assert_eq(auth.session_user(auth.session_validate(first.access, now * 1000) !! panic("the access token is a session: {err:Debug}")), "acct_dev")
-    refresh: "{{\"refresh\":{app_json_string(first.refresh)}}}"
-    second: live_json.decode<AppSessionTokens>(app_session_test(table, "refresh", now, refresh).body.text(4096) !! panic("the refresh answers: {err:Debug}")) !! panic("the refresh answers tokens: {err:Debug}")
+    refresh: "{{\"refresh\":{live_json.stringify(first.refresh)}}}"
+    second: live_json.decode<AppSessionTokens>(app_session_test(table_value, "refresh", now, refresh).body.text(4096) !! panic("the refresh answers: {err:Debug}")) !! panic("the refresh answers tokens: {err:Debug}")
     assert(second.refresh != first.refresh)
-    assert_eq(app_session_test(table, "refresh", now, refresh).status, 401)
+    assert_eq(app_session_test(table_value, "refresh", now, refresh).status, 401)
     assert(auth.revoke_device("acct_dev", "laptop") !! panic("revoke: {err:Debug}"))
-    assert_eq(app_session_test(table, "refresh", now, "{{\"refresh\":{app_json_string(second.refresh)}}}").status, 401)
+    assert_eq(app_session_test(table_value, "refresh", now, "{{\"refresh\":{live_json.stringify(second.refresh)}}}").status, 401)
 }
 
 // The tokens a sign-in or refresh answers, as a test reads them.
@@ -5031,20 +5018,20 @@ priv app_session_test: fn(table: HTTPMux, step: String, at: Int, body: String) -
 #Test("with no collector named an app runs no trace layer; with one, an endpoint call is one span") {
     served: app().__remote_public("/api/status", fn(args: RemoteArgs) { Ok(args.__reply_value<String>("up")) }, 0, 0, "String")
     _: app_service_routes(served)
-    table: app_table(served)
+    table_value: app_table(served)
     // No collector named: nothing is installed, so a request runs no layer.
     assert(!(app_trace_settings([String:String]{}) == .Val(_)))
-    assert_eq(http_server.mux_layers(table).len(), 0)
+    assert_eq(http_server.mux_layers(table_value).len(), 0)
     ^named: [String:String]{}
     named["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://127.0.0.1:4318"
     export: app_trace_install(served, app_trace_settings(named) ?? panic("an endpoint names a collector"), 1000)
-    assert_eq(http_server.mux_layers(table).len(), 1)
+    assert_eq(http_server.mux_layers(table_value).len(), 1)
     ^fields: web_http.headers_set(web_http.headers(), "traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
     fields = web_http.headers_set(fields, "x-request-id", "4bf92f3577b34da6a3ce929d0e0e4736")
-    answer: http_server.__dispatch(table, web_http.server_request("POST", "/api/status", web_http.body_text("[]"), fields))
+    answer: http_server.__dispatch(table_value, web_http.server_request("POST", "/api/status", web_http.body_text("[]"), fields))
     assert_eq(answer.status, 200)
     // Only the traced rows are spanned.
-    refused: http_server.__dispatch(table, web_http.server_request("GET", "/api/status", web_http.body_empty(), web_http.headers()))
+    refused: http_server.__dispatch(table_value, web_http.server_request("GET", "/api/status", web_http.body_empty(), web_http.headers()))
     assert_eq(refused.status, 405)
     spans: app_trace_take(export)
     assert_eq(spans.len(), 1)

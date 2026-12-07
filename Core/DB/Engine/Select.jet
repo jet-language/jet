@@ -792,7 +792,7 @@ generate_column_names: fn(p: ^cg.Parse, a: ast.AST, s0: Int) {
 }
 
 // The first n bytes of z, then ":cnt".
-name_with_counter: fn(z: [U8], n: Int, cnt: Int) -> [U8] {
+counter_name: fn(z: [U8], n: Int, cnt: Int) -> [U8] {
     ^out: [U8]{}
     loop k in 0..<n { out.push(z[k]) }
     loop b in ":{cnt}".bytes() { out.push(b) }
@@ -839,7 +839,7 @@ columns_from_expr_list: fn(p: cg.Parse, a: ast.AST, elist: Int) -[DB]> [conn.Col
                 if (Int{name[j]}) == 58 { n_name = j }
             }
             cnt += 1
-            name = name_with_counter(name, n_name, cnt)
+            name = counter_name(name, n_name, cnt)
             if cnt > 3 {
                 r: os.os_random_bytes(4)
                 cnt = Int{r[0]} + (Int{r[1]} << 8) + (Int{r[2]} << 16) + (Int{r[3]} << 24)
@@ -1020,7 +1020,7 @@ multi_select_order_by_key_info: fn(p: ^cg.Parse, a: ^ast.AST, s: Int, n_extra: I
 // generateWithRecursiveQuery: a WITH RECURSIVE query, s being the
 // recursive terms and its priors the setup query, through a Queue table
 // of rows still to output and, for UNION, a Distinct table of every row.
-generate_with_recursive_query: fn(p: ^cg.Parse, a: ^ast.AST, s: Int, dest: ^cg.SelectDest) -[DB]> {
+generate_recursive_query: fn(p: ^cg.Parse, a: ^ast.AST, s: Int, dest: ^cg.SelectDest) -[DB]> {
     src: a.selects[s].src
     n_col: ast.list_len(a, a.selects[s].elist)
     if a.selects[s].win >= 0 {
@@ -1307,7 +1307,7 @@ multi_select: fn(p: ^cg.Parse, a: ^ast.AST, s: Int, dest: ^cg.SelectDest) -[DB]>
     }
     if !end {
         if a.selects[s].sel_flags & ast.SF_RECURSIVE != 0 && has_anchor(a, s) {
-            generate_with_recursive_query(^p, ^a, s, ^d)
+            generate_recursive_query(^p, ^a, s, ^d)
         } else if a.selects[s].order_by >= 0 { return multi_select_order_by(^p, ^a, s, ^dest) } else {
             if a.selects[prior].prior < 0 {
                 _: cg.explain(^p, a, true, "COMPOUND QUERY")
@@ -2658,7 +2658,7 @@ select_expander: fn(p: ^cg.Parse, a: ^ast.AST, s: Int) -[DB]> Int {
                 // Not to expand: it moves to the new list.
                 nw = ast.expr_list_append(^a, nw, e)
                 last: a.lists[nw].items.len() - 1
-                a.lists[nw].items[last].ename = item.ename
+                a.lists[nw].items[last].ename = item.ename.copy()
                 a.lists[nw].items[last].eename = item.eename
                 a.lists[elist].items[kk].ename = None
                 a.lists[elist].items[kk].expr = -1
@@ -3058,14 +3058,14 @@ finalize_agg_functions: fn(p: ^cg.Parse, a: ast.AST, ai: Int) -[DB]> {
                 cg.release_temp_reg(^p, reg_subtype)
             }
             _: cg.op3(^p, opc.OP_AGG_STEP, 0, reg_agg, func_reg)
-            cg.v_append_p4(^p, conn.P4.FuncDef(f.func))
+            cg.v_append_p4(^p, conn.P4.FuncDef(f.func.copy()))
             cg.v_change_p5(^p, n_arg & 255)
             _: cg.op2(^p, opc.OP_NEXT, f.i_ob_tab, i_top + 1)
             cg.v_jump_here(^p, i_top)
             cg.release_temp_range(^p, reg_agg, n_arg)
         }
         _: cg.op2(^p, opc.OP_AGG_FINAL, func_reg, ast.list_len(a, list))
-        cg.v_append_p4(^p, conn.P4.FuncDef(f.func))
+        cg.v_append_p4(^p, conn.P4.FuncDef(f.func.copy()))
     }
 }
 
@@ -3162,7 +3162,7 @@ update_accumulator: fn(p: ^cg.Parse, a: ^ast.AST, reg_acc: Int, ai: Int, e_disti
                 _: cg.op4(^p, opc.OP_COLL_SEQ, reg_hit, 0, 0, conn.P4.Coll(coll))
             }
             _: cg.op3(^p, opc.OP_AGG_STEP, 0, reg_agg, p.aggs[ai].i_first_reg + p.aggs[ai].cols.len() + i)
-            cg.v_append_p4(^p, conn.P4.FuncDef(f.func))
+            cg.v_append_p4(^p, conn.P4.FuncDef(f.func.copy()))
             cg.v_change_p5(^p, n_arg & 255)
             cg.release_temp_range(^p, reg_agg, n_arg)
         }
@@ -4016,7 +4016,7 @@ select_test_one: fn(a: ^ast.AST) -> Int {
 }
 
 #Test("column names count up and byte parts join") {
-    assert(name_with_counter("column".bytes(), 3, 7) == "col:7".bytes())
+    assert(counter_name("column".bytes(), 3, 7) == "col:7".bytes())
     assert(join_bytes([[U8]]{"a".bytes(), "b".bytes(), "c".bytes()}, U8{46}) == "a.b.c".bytes())
     assert(std_type_for_affinity(base.AFF_INTEGER) == Val("INT".bytes()))
     m: [Int]{3, 0, 9, 0}

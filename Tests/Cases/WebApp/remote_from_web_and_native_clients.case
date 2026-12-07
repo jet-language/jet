@@ -1,0 +1,33 @@
+# A web client reaches a mounted service through app.Remote<S> as a native
+# one does. One client source calls the Crew's server, a program of its own
+# on $CREW_PORT, from a Linux build and from a web build under node: on the
+# web each call is a fetch the program waits for, never a synchronous
+# request. Both print the same Task, the same typed NotFound, and the same
+# refusal of the signed-in move (app.CallError.SignedOut, as the client's
+# TaskError.SignedOut).
+fixture: RemoteCallTypedErrors.fixture
+requires: os-name:linux
+env: NO_COLOR=1
+spawn server: jet run server/main.jet
+env: CREW_PORT={free-port:crew}
+stdout: file server.stdout
+stderr: file server.stderr
+await: file server.ready timeout 120s every 10ms # the server listens
+step native: jet run client/main.jet
+env: CREW_PORT={free-port:crew}
+exit: 0
+stdout: = "Fix the gate in todo\nnot found: missing\nsigned out\n"
+when tool node
+step: jet build --target web main.jet
+cwd: client
+exit: 0
+step: node app.js
+cwd: client/.jet/build
+env: CREW_PORT={free-port:crew}
+exit: 0
+stdout: == native
+stderr: empty
+end when
+signal server: KILL
+wait: server
+exit: any # the server answers until it is stopped

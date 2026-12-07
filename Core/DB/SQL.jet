@@ -10,8 +10,8 @@ package: {
 }
 
 // Sole grammar and row-selection kernel. Public grammar and row-selection
-// source; no database connection authority. #4483 gates core.sys.usize_max()
-// (ordinals, LIMIT, ORDER exclusion); never substitute host pointer width.
+// source; no database connection authority. Column numbers and LIMIT are
+// exact Int, so the accepted range is the same on every target.
 // #4500 gates retaining payload/list loans and allocation-free scalar lowering.
 // #4494/#4409 are not used: this kernel has no OS, pointer or IO operations.
 // #4499 is not used: grouping is on escaped String keys; these are not an
@@ -25,9 +25,8 @@ use {
     sql_assets: core.text.runtime.unicode_assets
     sql_whitespace: core.text.runtime.assets.unicode_white_space
     sql_math: core.math
-    sql_sys: core.sys
     sql_fixed: core.prelude.runtime.kernel_fixed_arithmetic
-    internal.[sql_error, push_token, ascii_alpha, keyword, clause_keyword, token_at, token_is, parse_alias, parse_select_item, projection_shape_error, decimal_magnitude, parse_usize, parse_i64, parse_float, group_field, query_shape_error, float_compare, sql_number, sql_escape, sql_group_key, sum_add, sum_i64, count_increment, count_cast, sql_project_group, source_indices_compare, reverse_order, validate_sql_query_schema, sql_compare, sql_compare_values, aggregate_name, has_aggregate, value_number]
+    internal.[sql_error, push_token, ascii_alpha, keyword, clause_keyword, token_at, token_is, parse_alias, parse_select_item, projection_shape_error, decimal_magnitude, parse_count, parse_i64, parse_float, group_field, order_column_error, query_shape_error, float_compare, sql_number, sql_escape, sql_group_key, sum_add, sum_i64, count_increment, count_cast, sql_project_group, source_indices_compare, reverse_order, validate_sql_query_schema, sql_compare, sql_compare_values, aggregate_name, has_aggregate, value_number]
 }
 
 #Equatable
@@ -46,6 +45,12 @@ JetSQLSelectItem: enum {
     Field(field: String, alias: String?),
     Aggregate(function: JetSQLAggregate, field: String?, alias: String?),
 
+    /// The result column's name: the alias when there is one, else the field.
+    ///
+    /// ```jet
+    /// JetSQLSelectItem.Field{field: "price", alias: Val("cost")}.output_name() // => cost
+    /// JetSQLSelectItem.Wildcard.output_name() // => *
+    /// ```
     output_name: fn(self) -> String {
         if self == {
             .Wildcard -> "*"
@@ -58,7 +63,12 @@ JetSQLSelectItem: enum {
         }
     }
 
-    // Return an owned field name, not an escaping read window.
+    /// The field the item reads, as an owned name; None for `*` and `COUNT(*)`.
+    ///
+    /// ```jet
+    /// item: JetSQLSelectItem.Field{field: "price", alias: None}
+    /// item.field() ?? "" // => price
+    /// ```
     field: fn(self) -> String? {
         if self == {
             .Field(field, _) -> Val(field.copy())
@@ -82,7 +92,14 @@ JetSQLSelectItem: enum {
     assert(JetSQLSelectItem.Wildcard.field() == None)
 }
 
-// Byte cursor advances only by the canonical decoder.
+/// The SQL text split into tokens, quotes and comments honored; the byte
+/// cursor advances only by the canonical decoder.
+///
+/// ```jet
+/// tokens: sql_tokens("SELECT name FROM people") !! [String]{}
+/// tokens.len() // => 4
+/// sql_tokens("SELECT 'open") == .Err(_) // => true
+/// ```
 sql_tokens: fn(sql: String) -> [String] Err! {
     raw: sql_text.utf8_bytes(sql)
     whitespace: sql_whitespace.UNICODE_WHITE_SPACE
@@ -160,7 +177,13 @@ sql_tokens: fn(sql: String) -> [String] Err! {
     tokens
 }
 
-// Only matching ASCII quotes; doubled delimiter collapses.
+/// `value` without its matching ASCII quotes, a doubled quote collapsed;
+/// anything else as it is.
+///
+/// ```jet
+/// unquote("'it''s'") // => it's
+/// unquote("plain") // => plain
+/// ```
 unquote: fn(value: String) -> String {
     raw: sql_text.utf8_bytes(value)
     if raw.len() < 2 { return value.copy() }
@@ -178,7 +201,13 @@ unquote: fn(value: String) -> String {
     String.from_bytes(out) !! panic("SQL unquote builder produced invalid UTF-8")
 }
 
-// Quoting exempts ONLY the first scalar restriction.
+/// `value` checked as an SQL identifier for `role`, quotes removed; quoting
+/// exempts only the first scalar restriction.
+///
+/// ```jet
+/// identifier(Val("price"), "column") !! "" // => price
+/// identifier(None, "column") == .Err(_) // => true
+/// ```
 identifier: fn(value: String?, role: String) -> String Err! {
     given: value.copy() ?? return Err(sql_error("SQL {role} is missing"))
     raw: sql_text.trim(given)  // #4303: trimmed view flows to String calls.
@@ -206,7 +235,7 @@ identifier: fn(value: String?, role: String) -> String Err! {
 #Equatable
 JetSQLGroupKey: enum {
     Field(String),
-    Ordinal(U64),
+    Ordinal(Int),
 }
 
 #Equatable
@@ -216,10 +245,16 @@ JetSQLQuery: struct {
     group_by: [JetSQLGroupKey],
     filter: {field: String, operator: String, value: String}?,
     order: {field: String, descending: Bool}?,
-    limit: U64?,
+    limit: Int?,
 }
 
-// One final terminator is removed, not all.
+/// One SELECT statement parsed; one final terminator is removed, not all.
+///
+/// ```jet
+/// query: parse_sql_query("SELECT name FROM people LIMIT 2;") !! panic("{err}")
+/// query.source // => people
+/// query.limit ?? 0 // => 2
+/// ```
 parse_sql_query: fn(sql: String) -> JetSQLQuery Err! {
     trimmed: sql_text.trim(sql)  // #4303
     ^tokens: sql_tokens(trimmed) !! return Err(err)
@@ -230,7 +265,7 @@ parse_sql_query: fn(sql: String) -> JetSQLQuery Err! {
     ^projection: [JetSQLSelectItem]{}
     loop {
         parsed: parse_select_item(tokens, cursor) !! return Err(err)
-        projection.push(parsed.item)
+        projection.push(parsed.item.copy())
         cursor = parsed.cursor
         if !token_is(tokens, cursor, ",") { break }
         cursor += 1
@@ -277,8 +312,8 @@ parse_sql_query: fn(sql: String) -> JetSQLQuery Err! {
                 if clause_keyword(token) || token == "," {
                     return Err("SQL GROUP BY needs a field or ordinal")
                 }
-                if parse_usize(token) == .Val(ordinal) {
-                    if ordinal == (U64{0}) { return Err("SQL GROUP BY ordinals start at one") }
+                if parse_count(token) == .Val(ordinal) {
+                    if ordinal == 0 { return Err("SQL GROUP BY ordinals start at one") }
                     query.group_by.push(.Ordinal(ordinal))
                 } else {
                     field: identifier(Val(token), "GROUP BY field") !! return Err(err)
@@ -298,7 +333,7 @@ parse_sql_query: fn(sql: String) -> JetSQLQuery Err! {
             if !keyword(by, "by") { return Err("SQL ORDER BY needs `ORDER BY field [ASC|DESC]`") }
             stage = U8{3}
             token: token_at(tokens, cursor + 2) ?? return Err("SQL ORDER BY needs a field")
-            field: if parse_usize(token) != None { token.copy() } else { identifier(Val(token), "ORDER BY field") !! return Err(err) }
+            field: if parse_count(token) != None { token.copy() } else { identifier(Val(token), "ORDER BY field") !! return Err(err) }
             ^descending: false
             ^explicit: false
             if token_at(tokens, cursor + 3) == .Val(direction) {
@@ -319,7 +354,7 @@ parse_sql_query: fn(sql: String) -> JetSQLQuery Err! {
             }
             stage = U8{4}
             token: token_at(tokens, cursor + 1) ?? return Err("SQL LIMIT needs a non-negative integer")
-            limit: parse_usize(token) ?? return Err("SQL LIMIT needs a non-negative integer")
+            limit: parse_count(token) ?? return Err("SQL LIMIT needs a non-negative integer")
             query.limit = Val(limit)
             cursor += 2
             skip
@@ -341,6 +376,14 @@ JetSQLValue: enum {
     Float(Float),
     Text(String),
 
+    /// The scalar an SQL literal token spells: quoted text, NULL, a boolean, an
+    /// integer, a float, else bare text.
+    ///
+    /// ```jet
+    /// JetSQLValue.literal("'hi'") == JetSQLValue.Text("hi") // => true
+    /// JetSQLValue.literal("NULL") == JetSQLValue.Null // => true
+    /// JetSQLValue.literal("42") == JetSQLValue.Int(I64{42}) // => true
+    /// ```
     literal: fn(token: String) -> JetSQLValue {
         trimmed: sql_text.trim(token)  // #4303
         bytes: sql_text.utf8_bytes(trimmed)
@@ -362,6 +405,13 @@ JetSQLResultRow: struct {
     source_indices: [U64],
 }
 
+/// Whether cell text `left` stands in `operator` to literal `right`, compared
+/// as the literal's type when the cell parses as it.
+///
+/// ```jet
+/// compare_sql_cell("10", ">", "9") // => true
+/// compare_sql_cell("ada", "=", "'ada'") // => true
+/// ```
 compare_sql_cell: fn(left: String, operator: String, right: String) -> Bool {
     literal: JetSQLValue.literal(right)
     ^value: JetSQLValue?{None}
@@ -373,8 +423,11 @@ compare_sql_cell: fn(left: String, operator: String, right: String) -> Bool {
             if parse_float(left) == .Val(number) { value = Val(.Float(number)) }
         }
         .Bool(_) -> {
-            if left == "true" { value = Val(.Bool(true)) }
-            if left == "false" { value = Val(.Bool(false)) }
+            if left == {
+                "true" -> value = Val(.Bool(true))
+                "false" -> value = Val(.Bool(false))
+                else -> {}
+            }
         }
         .Null | .Text(_) -> {}
     }
@@ -386,6 +439,13 @@ compare_sql_cell: fn(left: String, operator: String, right: String) -> Bool {
 priv __validate_query_fields: fn(query: JetSQLQuery, fields: [String], label: String) Err! {
     names: Set.from(fields)
     validate_sql_query_schema(query, fn(field: String) { names.has(field) }, label)!
+}
+
+// The ORDER BY column number of a query, counted from one, or None when it
+// orders by a name; the analytics row queries read it against each row.
+priv __order_column: fn(query: JetSQLQuery) -> Int? {
+    order: query.order ?? return None
+    parse_count(order.field)
 }
 
 // Numeric nonfinite inputs are skipped even for MIN/MAX; COUNT(column) counts
@@ -451,14 +511,20 @@ sql_aggregate_value: fn<E>(group: [U64], function: JetSQLAggregate, field: Strin
     }
 }
 
-// A parsed but invalid ordinal does NOT fall back to searching a column named
-// with the numeric token.
+/// The value of result column `field`, by name or by its one-based ordinal.
+/// A parsed but invalid ordinal does NOT fall back to searching a column named
+/// with the numeric token.
+///
+/// ```jet
+/// row: JetSQLResultRow{fields: [{field: String, value: JetSQLValue}]{{field: "name", value: JetSQLValue.Text("ada")}}, source_indices: [U64]{}}
+/// sql_output_value(row, "name") == Val(JetSQLValue.Text("ada")) // => true
+/// sql_output_value(row, "1") == Val(JetSQLValue.Text("ada")) // => true
+/// sql_output_value(row, "2") == None // => true
+/// ```
 sql_output_value: fn(row: JetSQLResultRow, field: String) -> JetSQLValue? {
-    if parse_usize(field) == .Val(ordinal) {
-        if ordinal == (U64{0}) || ordinal > (checked(U64{row.fields.len()}) ?? panic("SQL output length")) {
-            return None
-        }
-        return Val(row.fields[Int{ordinal - U64{1}}].value.copy())
+    if parse_count(field) == .Val(ordinal) {
+        if ordinal == 0 || ordinal > row.fields.len() { return None }
+        return Val(row.fields[ordinal - 1].value.copy())
     }
     loop entry in row.fields {
         if entry.field == field { return Val(entry.value.copy()) }
@@ -469,6 +535,7 @@ sql_output_value: fn(row: JetSQLResultRow, field: String) -> JetSQLValue? {
 // String map lookup + one sorted key pass gives lexical key iteration in
 // O(n log n), not a linear key table.
 execute_sql_rows: fn<E>(fields: [String], row_count: U64, query: JetSQLQuery, cell: fn(U64, String) -> JetSQLValue? E!) -> [JetSQLResultRow] (E | Err)! {
+    if order_column_error(query, Val(fields.len())) == .Val(message) { return Err(message) }
     ^selected: [U64]{}
     ^index: U64{0}
     loop index < row_count {
@@ -546,9 +613,7 @@ execute_sql_rows: fn<E>(fields: [String], row_count: U64, query: JetSQLQuery, ce
         })
     }
     if query.limit == .Val(limit) {
-        loop limit < (checked(U64{projected.len()}) ?? panic("SQL result length")) {
-            _: projected.pop()
-        }
+        loop limit < projected.len() { _: projected.pop() }
     }
     ^rows: [JetSQLResultRow]{}
     // copy: each result row stays in its `projected` element (an element has no hole to leave); one row per result.
@@ -605,7 +670,7 @@ priv internal: module {
         }
     }
 
-    // ORDER outputs and valid usize tokens are excluded, including zero;
+    // ORDER outputs and column numbers are excluded, including zero;
     // callback order and repeated visits stay unchanged.
     sql_query_fields: fn(query: JetSQLQuery, visit: fn(String)) {
         loop item in query.projection {
@@ -627,7 +692,7 @@ priv internal: module {
             loop item in query.projection {
                 if item.output_name() == order.field { output = true }
             }
-            if !output && parse_usize(order.field) == None { visit(order.field) }
+            if !output && parse_count(order.field) == None { visit(order.field) }
         }
     }
 
@@ -741,7 +806,7 @@ priv internal: module {
         name: identifier(Val(first), "SELECT column or function") !! return Err(err)
         if !token_is(tokens, at, "(") {
             alias: parse_alias(tokens, at) !! return Err(err)
-            return {item: JetSQLSelectItem.Field{field: name, alias: alias.alias}, cursor: alias.cursor}
+            return {item: JetSQLSelectItem.Field{field: name.copy(), alias: alias.alias.copy()}, cursor: alias.cursor}
         }
         at += 1
         ^function: JetSQLAggregate.Count
@@ -771,7 +836,7 @@ priv internal: module {
         }
         at += 1
         alias: parse_alias(tokens, at) !! return Err(err)
-        {item: JetSQLSelectItem.Aggregate{function: function, field: field, alias: alias.alias}, cursor: alias.cursor}
+        {item: JetSQLSelectItem.Aggregate{function: function, field: field, alias: alias.alias.copy()}, cursor: alias.cursor}
     }
 
     // Kept as its independently tested prefix; full query validation below
@@ -825,9 +890,20 @@ priv internal: module {
         Val({negative: negative, magnitude: value})
     }
 
-    parse_usize: fn(text: String) -> U64? {
-        value: decimal_magnitude(text, false, sql_sys.usize_max(), U64{0}) ?? return None  // #4483
-        Val(value.magnitude)
+    // A count or column number: ASCII digits after an optional `+`, read as
+    // an exact Int, so no target width bounds it.
+    parse_count: fn(text: String) -> Int? {
+        bytes: sql_text.utf8_bytes(text)
+        ^at: if bytes.len() > 0 && bytes[0] == (U8{43}) { 1 } else { 0 }
+        if at == bytes.len() { return None }
+        ^value: 0
+        loop at < bytes.len() {
+            byte: bytes[at]
+            if byte < (U8{48}) || byte > (U8{57}) { return None }
+            value = value * 10 + Int{byte - U8{48}}
+            at += 1
+        }
+        Val(value)
     }
 
     parse_i64: fn(text: String) -> I64? {
@@ -852,10 +928,10 @@ priv internal: module {
         if key == {
             .Field(field) -> { field.copy() }
             .Ordinal(ordinal) -> {
-                if ordinal == (U64{0}) || ordinal > (checked(U64{query.projection.len()}) ?? panic("SQL projection length")) {
+                if ordinal == 0 || ordinal > query.projection.len() {
                     return Err("SQL GROUP BY ordinal {ordinal} is outside the SELECT list")
                 }
-                item: query.projection[Int{ordinal - U64{1}}]  // #4500: retaining loan.
+                item: query.projection[ordinal - 1]  // #4500: retaining loan.
                 if item == {
                     .Field(field, _) -> field.copy()
                     .Wildcard -> return Err("SQL GROUP BY ordinal cannot reference a wildcard projection")
@@ -865,13 +941,30 @@ priv internal: module {
         }
     }
 
+    // An ORDER BY column number names one result column, counted from one.
+    // A `*` stands for each of the source's columns, `fields` of them; None
+    // means the source is not known yet, so a `*` defers the check.
+    order_column_error: fn(query: JetSQLQuery, fields: Int?) -> String? {
+        order: query.order ?? return None
+        column: parse_count(order.field) ?? return None
+        ^columns: 0
+        loop item in query.projection {
+            width: if item == .Wildcard { fields ?? return None } else { 1 }
+            columns += width
+        }
+        if column == 0 || column > columns {
+            return Val("SQL ORDER BY column {column} is outside the SELECT list, which has {columns} columns")
+        }
+        None
+    }
+
     // Separate scalar key sets preserve derived enum equality without an
     // encoded composite key or a quadratic prefix scan.
     query_shape_error: fn(query: JetSQLQuery) -> String? {
         prefix: projection_shape_error(query.projection, query.group_by.len() != 0)
         if prefix != None { return prefix }
         ^fields: Set.from([String]{})
-        ^ordinals: Set.from([U64]{})
+        ^ordinals: Set.from([Int]{})
         ^grouped_fields: Set.from([String]{})
         loop key in query.group_by {
             field: group_field(query, key) !! return Val(err.message)
@@ -898,7 +991,7 @@ priv internal: module {
                 }
             }
         }
-        None
+        order_column_error(query, None)
     }
 
     // NaN compares Equal here, NOT Float's total sort policy.

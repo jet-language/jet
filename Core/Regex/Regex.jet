@@ -61,10 +61,23 @@ RegexError: struct {
     reason: String,
 
     impl Display {
+        /// The fixed caller-facing sentence; the position and reason stay in `debug`.
+        ///
+        /// ```jet
+        /// error: RegexError{offset: 3, reason: "unclosed group"}
+        /// shown: "{error}"
+        /// shown // => Invalid regular expression.
+        /// ```
         display: fn(self) -> String { "Invalid regular expression." }
     }
 
     impl Debug {
+        /// The position and reason, in a log's terms.
+        ///
+        /// ```jet
+        /// error: RegexError{offset: 3, reason: "unclosed group"}
+        /// error.debug() // => invalid regex at position 3: unclosed group
+        /// ```
         debug: fn(self) -> String {
             "invalid regex at position {self.offset}: {self.reason}"
         }
@@ -72,6 +85,12 @@ RegexError: struct {
 
     // The same pattern never compiles on a second try.
     impl Transient {
+        /// Always false: the same pattern fails the same way.
+        ///
+        /// ```jet
+        /// error: RegexError{offset: 3, reason: "unclosed group"}
+        /// error.transient() // => false
+        /// ```
         transient: fn(self) -[]> Bool { false }
     }
 }
@@ -88,6 +107,12 @@ RegexFlags: struct {
     dot_matches_newline: Bool,
 
     impl Display {
+        /// The inline-flag letters of the flags that are on.
+        ///
+        /// ```jet
+        /// shown: "{flags(true, true, false)}"
+        /// shown // => im
+        /// ```
         display: fn(self) -> String {
             i: if self.ignore_case { "i" } else { "" }
             m: if self.multiline { "m" } else { "" }
@@ -127,34 +152,128 @@ Regex: struct {
     priv look_behind: [Bool],
     priv look_neg: [Bool],
 
+    /// Whether some part of `text` matches.
+    ///
+    /// ```jet
+    /// phone: compile("(\\d+)-(\\d+)") !! panic("bad pattern")
+    /// phone.is_match("call 555-1234") // => true
+    /// phone.is_match("call me") // => false
+    /// ```
     is_match: fn(self, text: String) -> Bool { is_match(self, text) }
 
+    /// Whether all of `text` matches.
+    ///
+    /// ```jet
+    /// phone: compile("(\\d+)-(\\d+)") !! panic("bad pattern")
+    /// phone.full_match("555-1234") // => true
+    /// phone.full_match("call 555-1234") // => false
+    /// ```
     full_match: fn(self, text: String) -> Bool { full_match(self, text) }
 
+    /// The match that spans all of `text`, with its groups.
+    ///
+    /// ```jet
+    /// phone: compile("(\\d+)-(\\d+)") !! panic("bad pattern")
+    /// m: phone.match_full("555-1234") ?? panic("no match")
+    /// m.group(2) ?? "none" // => 1234
+    /// ```
     match_full: fn(self, text: String) -> Match? { match_full(self, text) }
 
+    /// The leftmost match, with its groups.
+    ///
+    /// ```jet
+    /// phone: compile("(\\d+)-(\\d+)") !! panic("bad pattern")
+    /// m: phone.match("call 555-1234") ?? panic("no match")
+    /// m.start // => 5
+    /// m.text // => 555-1234
+    /// ```
     match: fn(self, text: String) -> Match? { match(self, text) }
 
+    /// The leftmost match's text.
+    ///
+    /// ```jet
+    /// phone: compile("(\\d+)-(\\d+)") !! panic("bad pattern")
+    /// phone.find("call 555-1234 now") ?? "none" // => 555-1234
+    /// ```
     find: fn(self, text: String) -> String? { find(self, text) }
 
+    /// The text of every non-overlapping match, left to right.
+    ///
+    /// ```jet
+    /// digits: compile("\\d+") !! panic("bad pattern")
+    /// found: digits.find_all("a1b22c333")
+    /// found.len() // => 3
+    /// found[2] // => 333
+    /// ```
     find_all: fn(self, text: String) -> [String] { find_all(self, text) }
 
+    /// Every non-overlapping match, left to right, with its groups.
+    ///
+    /// ```jet
+    /// digits: compile("\\d+") !! panic("bad pattern")
+    /// found: digits.matches("a1b22")
+    /// found.len() // => 2
+    /// found[1].start // => 3
+    /// ```
     matches: fn(self, text: String) -> [Match] { matches(self, text) }
 
+    /// How many non-overlapping matches `text` holds.
+    ///
+    /// ```jet
+    /// digits: compile("\\d+") !! panic("bad pattern")
+    /// digits.count("a1 b22 c333") // => 3
+    /// ```
+    count: fn(self, text: String) -> Int { count(self, text) }
+
+    /// The names of the named groups, in group order.
+    ///
+    /// ```jet
+    /// date: compile("(?<year>\\d{4})-(?<month>\\d{2})") !! panic("bad pattern")
+    /// date.named_captures() // => [year, month]
+    /// ```
+    named_captures: fn(self) -> [String] { named_captures(self) }
+
+    /// The text between matches.
+    ///
+    /// ```jet
+    /// comma: compile(",\\s*") !! panic("bad pattern")
+    /// parts: comma.split("a, b,c")
+    /// parts.len() // => 3
+    /// parts[1] // => b
+    /// ```
     split: fn(self, text: String) -> [String] { split(self, text) }
 
+    /// The text between matches, at most `n` pieces; the last keeps the rest. An `n` of 0 or less has no limit.
+    ///
+    /// ```jet
+    /// comma: compile(",\\s*") !! panic("bad pattern")
+    /// parts: comma.split_limit("a, b,c", 2)
+    /// parts.len() // => 2
+    /// parts[1] // => b,c
+    /// ```
     split_limit: fn(self, text: String, n: Int) -> [String] { split_limit(self, text, n) }
 
-    replace: fn(self, text: String, replacement: String) -> String {
-        replace(self, text, replacement)
-    }
-
-    replace_first: fn(self, text: String, replacement: String) -> String {
-        replace_first(self, text, replacement)
+    /// Every match replaced, or only the first `limit` of them, expanding
+    /// `replacement` as `expand` does.
+    ///
+    /// ```jet
+    /// phone: compile("(\\d+)-(\\d+)") !! panic("bad pattern")
+    /// phone.replace("555-1234", "$2-$1") // => 1234-555
+    /// digits: compile("\\d+") !! panic("bad pattern")
+    /// digits.replace("a1b22", "#", limit: 1) // => a#b22
+    /// ```
+    replace: fn(self, text: String, replacement: String, *, limit: Int?{None}) -> String {
+        replace(self, text, replacement, limit: limit)
     }
 
     /// Replace every match with what `replacer` returns for it; a failure of
     /// `replacer` is this call's, unchanged.
+    ///
+    /// ```jet
+    /// digits: compile("\\d+") !! panic("bad pattern")
+    /// boxed: digits.replace_all_with("a1b22", fn(m: Match) -> String { "[{m.text}]" })
+    /// boxed // => a[1]b[22]
+    /// ```
     replace_all_with: fn<E>(self, text: String, replacer: fn(Match) -> String E!) -> String E! {
         raw: text.bytes()
         ^out: [U8]{}
@@ -182,10 +301,26 @@ Regex: struct {
         Slot: DSLSlot,
         Shape: String,
 
+        /// Where a `Regex{...}` literal's text ends: the byte index of the `}` that closes it, scanning from `start`, just past the opening `{`; a `}` inside a class or after `\` does not close it. None when nothing closes it.
+        ///
+        /// ```jet
+        /// source: "Regex{{a[}}]b}} tail"
+        /// open: "a{{b"
+        /// Regex.scan_end(source, 6) ?? -1 // => 11
+        /// Regex.scan_end(open, 0) ?? -1 // => -1
+        /// ```
         scan_end: fn(source: String, start: Int) -[]> Int? {
             regex_dsl_scan_end(source, start)
         }
 
+        /// Checks a `Regex{...}` literal's pattern by compiling it; a pattern that does not compile is one error at its position.
+        ///
+        /// ```jet
+        /// ok: Regex.parse("a+b")
+        /// bad: Regex.parse("(a")
+        /// ok.errors.len() // => 0
+        /// bad.errors.len() // => 1
+        /// ```
         parse: fn(raw: String) -[]> DSLParseResult<String, DSLSlot> {
             tokens: regex_dsl_tokens(raw)
             _: compile(raw) !! {
@@ -202,6 +337,12 @@ Regex: struct {
             DSLParseResult{shape: Val(raw.copy()), holes: [DSLHoleSpec<DSLSlot>]{}, tokens: tokens, errors: [DSLError]{}}
         }
 
+        /// The compiled Regex of a checked `Regex{...}` literal.
+        ///
+        /// ```jet
+        /// re: Regex{[0-9]+}
+        /// re.find("a42") ?? "none" // => 42
+        /// ```
         build: fn(shape: String, _holes: [String]) -[]> Regex {
             compile(shape) !! panic("a checked Regex literal failed to compile: {err:Debug}")
         }
@@ -221,6 +362,13 @@ Match: struct {
 
     /// Group `n`'s text: 0 is the whole match; None when the pattern has no
     /// group `n` or the group took no part in this match.
+    ///
+    /// ```jet
+    /// phone: compile("(\\d+)-(\\d+)") !! panic("bad pattern")
+    /// m: phone.match("call 555-1234") ?? panic("no match")
+    /// m.group(1) ?? "none" // => 555
+    /// m.group(3) ?? "none" // => none
+    /// ```
     group: fn(self, n: Int) -> String? {
         if n == 0 { return Val(self.text.copy()) }
         if n < 0 || n > self.groups.len() || self.spans[2 * n - 2] < 0 { return None }
@@ -228,6 +376,12 @@ Match: struct {
     }
 
     /// The text of the group named `name`, as `group` reports it.
+    ///
+    /// ```jet
+    /// named: compile("(?<area>\\d+)-(?<line>\\d+)") !! panic("bad pattern")
+    /// m: named.match("555-1234") ?? panic("no match")
+    /// m.name("line") ?? "none" // => 1234
+    /// ```
     name: fn(self, name: String) -> String? {
         loop g in 0..<self.names.len() {
             if self.names[g] != "" && self.names[g] == name { return self.group(g + 1) }
@@ -236,6 +390,12 @@ Match: struct {
     }
 
     /// The character position where group `n` starts (0 is the whole match).
+    ///
+    /// ```jet
+    /// phone: compile("(\\d+)-(\\d+)") !! panic("bad pattern")
+    /// m: phone.match("call 555-1234") ?? panic("no match")
+    /// m.group_start(2) ?? -1 // => 9
+    /// ```
     group_start: fn(self, n: Int) -> Int? {
         if n == 0 { return Val(self.start) }
         if n < 0 || n > self.groups.len() || self.spans[2 * n - 2] < 0 { return None }
@@ -243,6 +403,12 @@ Match: struct {
     }
 
     /// The character position where group `n` ends (0 is the whole match).
+    ///
+    /// ```jet
+    /// phone: compile("(\\d+)-(\\d+)") !! panic("bad pattern")
+    /// m: phone.match("call 555-1234") ?? panic("no match")
+    /// m.group_end(1) ?? -1 // => 8
+    /// ```
     group_end: fn(self, n: Int) -> Int? {
         if n == 0 { return Val(self.end) }
         if n < 0 || n > self.groups.len() || self.spans[2 * n - 2] < 0 { return None }
@@ -251,6 +417,12 @@ Match: struct {
 
     /// Group `n` read as an Int, as `Int.parse` reads it; None when `group`
     /// reports none or the text is not an Int.
+    ///
+    /// ```jet
+    /// phone: compile("(\\d+)-(\\d+)") !! panic("bad pattern")
+    /// m: phone.match("call 555-1234") ?? panic("no match")
+    /// m.group_int(2) ?? 0 // => 1234
+    /// ```
     group_int: fn(self, n: Int) -> Int? {
         text: self.group(n) ?? return None
         Val(Int.parse(text) !! return None)
@@ -258,6 +430,12 @@ Match: struct {
 
     /// Group `n` read as a Float, as `Float.parse` reads it; None when `group`
     /// reports none or the text is not a Float.
+    ///
+    /// ```jet
+    /// price: compile("(\\d+\\.\\d+)") !! panic("bad pattern")
+    /// m: price.match("cost 2.50") ?? panic("no match")
+    /// m.group_float(1) ?? 0.0 // => 2.5
+    /// ```
     group_float: fn(self, n: Int) -> Float? {
         text: self.group(n) ?? return None
         Val(Float.parse(text) !! return None)
@@ -336,37 +514,40 @@ priv regex_dsl_tokens: fn(raw: String) -[]> [DSLToken] {
             tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 12})
             skip
         }
-        if b == 91 {
-            start: i
-            i += 1
-            if i < n && (Int{bytes[i]}) == 94 { i += 1 }
-            if i < n && (Int{bytes[i]}) == 93 { i += 1 }
-            loop i < n {
-                cb: Int{bytes[i]}
-                if cb == 92 && i + 1 < n {
-                    i += 2
-                    skip
-                }
-                if cb == 93 {
-                    i += 1
-                    break
-                }
+        if b == {
+            91 -> {
+                start: i
                 i += 1
+                if i < n && (Int{bytes[i]}) == 94 { i += 1 }
+                if i < n && (Int{bytes[i]}) == 93 { i += 1 }
+                loop i < n {
+                    cb: Int{bytes[i]}
+                    if cb == 92 && i + 1 < n {
+                        i += 2
+                        skip
+                    }
+                    if cb == 93 {
+                        i += 1
+                        break
+                    }
+                    i += 1
+                }
+                tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 1})
+                skip
             }
-            tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 1})
-            skip
-        }
-        if b == 123 {
-            start: i
-            loop i < n && (Int{bytes[i]}) != 125 { i += 1 }
-            if i < n { i += 1 }
-            tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 10})
-            skip
-        }
-        if b == 40 || b == 41 || b == 42 || b == 43 || b == 63 || b == 124 || b == 94 || b == 36 || b == 46 {
-            tokens.push(DSLToken{span: DSLSpan{start: i, end: i + 1}, kind: 10})
-            i += 1
-            skip
+            123 -> {
+                start: i
+                loop i < n && (Int{bytes[i]}) != 125 { i += 1 }
+                if i < n { i += 1 }
+                tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 10})
+                skip
+            }
+            40 | 41 | 42 | 43 | 63 | 124 | 94 | 36 | 46 -> {
+                tokens.push(DSLToken{span: DSLSpan{start: i, end: i + 1}, kind: 10})
+                i += 1
+                skip
+            }
+            else -> {}
         }
         start: i
         loop i < n {
@@ -379,6 +560,12 @@ priv regex_dsl_tokens: fn(raw: String) -[]> [DSLToken] {
     tokens
 }
 
+/// The matching options `compile_with` takes: case-insensitive letters,
+/// `^` and `$` at every line, and `.` matching a newline.
+///
+/// ```jet
+/// flags(true, false, false).ignore_case // => true
+/// ```
 flags: fn(ignore_case: Bool, multiline: Bool, dot_matches_newline: Bool) -> RegexFlags {
     RegexFlags{
         ignore_case: ignore_case,
@@ -388,6 +575,10 @@ flags: fn(ignore_case: Bool, multiline: Bool, dot_matches_newline: Bool) -> Rege
 }
 
 /// Quote regex metacharacters in `text` so it matches as a literal.
+///
+/// ```jet
+/// escape("a.b*c") // => a\.b\*c
+/// ```
 escape: fn(text: String) -> String {
     ^out: [U8]{}
     loop b in text.bytes() {
@@ -397,10 +588,24 @@ escape: fn(text: String) -> String {
     String.from_bytes(out) !! panic("core.regex.regex.escape: Core-built text is not UTF-8: {err:Debug}")
 }
 
+/// `pattern` compiled with no flags set, or where and why it is not a
+/// valid pattern.
+///
+/// ```jet
+/// digits: compile("\\d+") !! panic("bad pattern")
+/// digits.is_match("a1") // => true
+/// compile("(") == .Err(_) // => true
+/// ```
 compile: fn(pattern: String) -> Regex RegexError! {
     compile_with(pattern, flags(false, false, false))!
 }
 
+/// `pattern` compiled with `regex_flags`.
+///
+/// ```jet
+/// word: compile_with("hello", flags(true, false, false)) !! panic("bad pattern")
+/// word.is_match("HELLO") // => true
+/// ```
 compile_with: fn(pattern: String, regex_flags: RegexFlags) -> Regex RegexError! {
     compile_program(pattern, regex_flags, true)!
 }
@@ -408,7 +613,7 @@ compile_with: fn(pattern: String, regex_flags: RegexFlags) -> Regex RegexError! 
 /// `with_dfa` is false for a pattern used once, where building the DFA would
 /// cost more than the one scan it could speed up.
 priv compile_program: fn(pattern: String, regex_flags: RegexFlags, with_dfa: Bool) -> Regex RegexError! {
-    ast: regex_syntax.regex_parse_ast(pattern) !! return Err(RegexError{offset: err.offset, reason: err.reason})
+    ast: regex_syntax.regex_parse_ast(pattern) !! return Err(RegexError{offset: err.offset, reason: err.reason.copy()})
     ^nodes: [Node]{}
     loop i in 0..<ast.node_kinds.len() {
         nodes.push(Node{
@@ -468,12 +673,12 @@ priv compile_program: fn(pattern: String, regex_flags: RegexFlags, with_dfa: Boo
     ^re: Regex{
         pattern: pattern.copy(),
         flags: regex_flags,
-        ops: c.ops,
-        args: c.args,
-        ends: c.ends,
-        negs: c.negs,
-        xs: c.xs,
-        ys: c.ys,
+        ops: c.ops.copy(),
+        args: c.args.copy(),
+        ends: c.ends.copy(),
+        negs: c.negs.copy(),
+        xs: c.xs.copy(),
+        ys: c.ys.copy(),
         kinds: kinds.copy(),
         los: los.copy(),
         his: his.copy(),
@@ -493,6 +698,13 @@ priv compile_program: fn(pattern: String, regex_flags: RegexFlags, with_dfa: Boo
     Ok(re)
 }
 
+/// Whether some part of `text` matches.
+///
+/// ```jet
+/// phone: compile("(\\d+)-(\\d+)") !! panic("bad pattern")
+/// is_match(phone, "call 555-1234") // => true
+/// is_match(phone, "call me") // => false
+/// ```
 is_match: fn(pattern: Regex, text: String) -> Bool {
     word: literal_text(pattern)
     if word != "" { return text.contains(word) }
@@ -500,6 +712,13 @@ is_match: fn(pattern: Regex, text: String) -> Bool {
     exists(pattern, text.bytes(), false, false)
 }
 
+/// Whether all of `text` matches.
+///
+/// ```jet
+/// phone: compile("(\\d+)-(\\d+)") !! panic("bad pattern")
+/// full_match(phone, "555-1234") // => true
+/// full_match(phone, "call 555-1234") // => false
+/// ```
 full_match: fn(pattern: Regex, text: String) -> Bool {
     if needle_absent(pattern, text) { return false }
     exists(pattern, text.bytes(), true, true)
@@ -507,6 +726,12 @@ full_match: fn(pattern: Regex, text: String) -> Bool {
 
 /// The match that spans all of `text`, with its groups: the match-record form
 /// of `full_match`, so `Regex{a|ab}.match_full("ab")` matches "ab".
+///
+/// ```jet
+/// either: compile("a|ab") !! panic("bad pattern")
+/// m: match_full(either, "ab") ?? panic("no match")
+/// m.text // => ab
+/// ```
 match_full: fn(pattern: Regex, text: String) -> Match? {
     if needle_absent(pattern, text) { return None }
     raw: text.bytes()
@@ -537,10 +762,32 @@ priv exists: fn(re: Regex, text: [U8], anchored: Bool, full: Bool) -> Bool {
     scan(re, text, anchored, full, false, true, 1).len() > 0
 }
 
+/// The leftmost match, with its groups.
+///
+/// ```jet
+/// phone: compile("(\\d+)-(\\d+)") !! panic("bad pattern")
+/// m: match(phone, "call 555-1234") ?? panic("no match")
+/// m.start // => 5
+/// m.group(2) ?? "none" // => 1234
+/// ```
 match: fn(pattern: Regex, text: String) -> Match? { find_match(pattern, text) }
 
+/// Every non-overlapping match, left to right; the same as `matches`.
+///
+/// ```jet
+/// digits: compile("\\d+") !! panic("bad pattern")
+/// found: finditer(digits, "a1b22")
+/// found.len() // => 2
+/// found[1].text // => 22
+/// ```
 finditer: fn(pattern: Regex, text: String) -> [Match] { matches(pattern, text) }
 
+/// The leftmost match's text.
+///
+/// ```jet
+/// phone: compile("(\\d+)-(\\d+)") !! panic("bad pattern")
+/// find(phone, "call 555-1234 now") ?? "none" // => 555-1234
+/// ```
 find: fn(pattern: Regex, text: String) -> String? {
     word: literal_text(pattern)
     if word != "" { return if text.contains(word) { Val(word) } else { None } }
@@ -585,6 +832,14 @@ find: fn(pattern: Regex, text: String) -> String? {
     assert(__string_has_line("az\nq", ends))
 }
 
+/// The text of every non-overlapping match, left to right.
+///
+/// ```jet
+/// digits: compile("\\d+") !! panic("bad pattern")
+/// found: find_all(digits, "a1b22c333")
+/// found.len() // => 3
+/// found[1] // => 22
+/// ```
 find_all: fn(pattern: Regex, text: String) -> [String] {
     ^out: [String]{}
     word: literal_text(pattern)
@@ -615,6 +870,14 @@ priv literal_text: fn(re: Regex) -> String {
     String.from_bytes(re.prefix) !! panic("core.regex.regex.literal_text: Core-built text is not UTF-8: {err:Debug}")
 }
 
+/// Every non-overlapping match, left to right, with its groups.
+///
+/// ```jet
+/// phone: compile("(\\d+)-(\\d+)") !! panic("bad pattern")
+/// found: matches(phone, "555-1234, 555-9876")
+/// found.len() // => 2
+/// found[1].group(2) ?? "none" // => 9876
+/// ```
 matches: fn(pattern: Regex, text: String) -> [Match] {
     ^out: [Match]{}
     if needle_absent(pattern, text) { return out }
@@ -627,8 +890,56 @@ matches: fn(pattern: Regex, text: String) -> [Match] {
     out
 }
 
+/// How many non-overlapping matches `text` holds, counted as `find_all`
+/// finds them, without building their text.
+///
+/// ```jet
+/// digits: compile("\\d+") !! panic("{err:Debug}")
+/// count(digits, "a1 b22 c333") // => 3
+/// count(digits, "none") // => 0
+/// count(compile("é") !! panic("{err:Debug}"), "été") // => 2
+/// ```
+count: fn(pattern: Regex, text: String) -> Int {
+    word: literal_text(pattern)
+    if word != "" { return text.count(word) }
+    if needle_absent(pattern, text) { return 0 }
+    scan(pattern, text.bytes(), false, false, false, false, -1).len()
+}
+
+/// The names of the pattern's named groups in group order; an unnamed group
+/// has no entry. `Match.name` reads a group by one of these names.
+///
+/// ```jet
+/// date: compile("(?<year>\\d{4})-(\\d{2})-(?P<day>\\d{2})") !! panic("{err:Debug}")
+/// named_captures(date) // => [year, day]
+/// named_captures(compile("(a)(b)") !! panic("{err:Debug}")).len() // => 0
+/// ```
+named_captures: fn(pattern: Regex) -> [String] {
+    ^out: [String]{}
+    loop name in pattern.names {
+        if name != "" { out.push(name.copy()) }
+    }
+    out
+}
+
+/// The text between matches.
+///
+/// ```jet
+/// comma: compile(",\\s*") !! panic("bad pattern")
+/// parts: split(comma, "a, b,c")
+/// parts.len() // => 3
+/// parts[2] // => c
+/// ```
 split: fn(pattern: Regex, text: String) -> [String] { split_limit(pattern, text, 0) }
 
+/// The text between matches, at most `n` pieces; the last keeps the rest. An `n` of 0 or less has no limit.
+///
+/// ```jet
+/// comma: compile(",\\s*") !! panic("bad pattern")
+/// parts: split_limit(comma, "a, b,c", 2)
+/// parts.len() // => 2
+/// parts[1] // => b,c
+/// ```
 split_limit: fn(pattern: Regex, text: String, n: Int) -> [String] {
     if n == 1 || needle_absent(pattern, text) { return [String]{text} }
     raw: text.bytes()
@@ -654,15 +965,51 @@ split_limit: fn(pattern: Regex, text: String, n: Int) -> [String] {
     out
 }
 
-/// Replace every match, expanding `replacement` as `expand` does.
-replace: fn(pattern: Regex, text: String, replacement: String) -> String {
-    replace_n(pattern, text, replacement, false)
+/// Every match replaced, or only the first `limit` of them, expanding
+/// `replacement` as `expand` does. A `limit` of 0 or less replaces nothing.
+///
+/// ```jet
+/// phone: compile("(\\d+)-(\\d+)") !! panic("bad pattern")
+/// replace(phone, "555-1234", "$2-$1") // => 1234-555
+/// digits: compile("\\d+") !! panic("bad pattern")
+/// replace(digits, "a1b22c333", "#", limit: 1) // => a#b22c333
+/// replace(digits, "a1b22c333", "#", limit: 2) // => a#b#c333
+/// ```
+replace: fn(pattern: Regex, text: String, replacement: String, *, limit: Int?{None}) -> String {
+    max_matches: if limit == .Val(n) { if n > 0 { n } else { return text.copy() } } else { -1 }
+    if needle_absent(pattern, text) { return text.copy() }
+    raw: text.bytes()
+    ^out: [U8]{}
+    ^cur: 0
+    ^chars: CharCursor{byte: 0, count: 0}
+    loop run in scan(pattern, raw, false, false, pattern.groups > 0, false, max_matches) {
+        ^k: cur
+        loop k < run.start {
+            out.push(raw[k])
+            k += 1
+        }
+        m: make_match(pattern, raw, run, ^chars)
+        loop b in expand(m, replacement).bytes() { out.push(b) }
+        cur = run.end
+    }
+    ^rest: cur
+    loop rest < raw.len() {
+        out.push(raw[rest])
+        rest += 1
+    }
+    String.from_bytes(out) !! panic("core.regex.regex.replace: Core-built text is not UTF-8: {err:Debug}")
 }
 
 /// Expand a replacement template for one match: `$N` and `${N}` insert group
 /// N (`$0` is the whole match), `${name}` the named group, and `$$` one `$`.
 /// A group the pattern lacks, or one that took no part, inserts nothing; any
 /// other `$` is literal text.
+///
+/// ```jet
+/// phone: compile("(\\d+)-(\\d+)") !! panic("bad pattern")
+/// m: match(phone, "call 555-1234") ?? panic("no match")
+/// expand(m, "<$1> $$5") // => <555> $5
+/// ```
 expand: fn(m: Match, template: String) -> String {
     raw: template.bytes()
     ^out: [U8]{}
@@ -715,35 +1062,6 @@ priv group_by_reference: fn(m: Match, raw: [U8], from: Int, to: Int) -> String {
         k += 1
     }
     m.group(index) ?? ""
-}
-
-replace_first: fn(pattern: Regex, text: String, replacement: String) -> String {
-    replace_n(pattern, text, replacement, true)
-}
-
-priv replace_n: fn(pattern: Regex, text: String, replacement: String, first_only: Bool) -> String {
-    if needle_absent(pattern, text) { return text.copy() }
-    raw: text.bytes()
-    limit: if first_only { 1 } else { -1 }
-    ^out: [U8]{}
-    ^cur: 0
-    ^chars: CharCursor{byte: 0, count: 0}
-    loop run in scan(pattern, raw, false, false, pattern.groups > 0, false, limit) {
-        ^k: cur
-        loop k < run.start {
-            out.push(raw[k])
-            k += 1
-        }
-        m: make_match(pattern, raw, run, ^chars)
-        loop b in expand(m, replacement).bytes() { out.push(b) }
-        cur = run.end
-    }
-    ^rest: cur
-    loop rest < raw.len() {
-        out.push(raw[rest])
-        rest += 1
-    }
-    String.from_bytes(out) !! panic("core.regex.regex.replace_n: Core-built text is not UTF-8: {err:Debug}")
 }
 
 priv INT_MAX: 9223372036854775807
@@ -933,7 +1251,7 @@ priv PatternCompiler: struct {
         atom: self.compile(node)
         split_pc: self.push(OP_SPLIT, 0, 0, false)
         exit: self.prefer(split_pc, atom.start, lazy)
-        ^outs: atom.outs
+        ^outs: atom.outs.copy()
         outs.push(exit)
         Frag{start: split_pc, outs: outs}
     }
@@ -967,16 +1285,16 @@ priv PatternCompiler: struct {
             ^pending: -1
             ^k: n.lo
             loop k < n.hi {
-                ^split: -1
-                if k + 1 < n.hi { split = self.push(OP_SPLIT, 0, 0, false) }
+                ^split_value: -1
+                if k + 1 < n.hi { split_value = self.push(OP_SPLIT, 0, 0, false) }
                 arm: self.compile(self.kids[k])
                 ^entry: arm.start
-                if split >= 0 {
-                    self.xs[split] = arm.start
-                    entry = split
+                if split_value >= 0 {
+                    self.xs[split_value] = arm.start
+                    entry = split_value
                 }
                 if pending >= 0 { self.ys[pending] = entry } else { start = entry }
-                pending = split
+                pending = split_value
                 loop code in arm.outs { outs.push(code) }
                 k += 1
             }
@@ -993,9 +1311,9 @@ priv PatternCompiler: struct {
         if n.kind == N_STAR { return self.star(n.left, n.neg) }
         if n.kind == N_PLUS {
             atom: self.compile(n.left)
-            split: self.push(OP_SPLIT, 0, 0, false)
-            exit: self.prefer(split, atom.start, n.neg)
-            self.patch(atom.outs, split)
+            split_value: self.push(OP_SPLIT, 0, 0, false)
+            exit: self.prefer(split_value, atom.start, n.neg)
+            self.patch(atom.outs, split_value)
             return Frag{start: atom.start, outs: [Int]{exit}}
         }
         if n.kind == N_OPT { return self.optional(n.left, n.neg) }
@@ -1406,8 +1724,8 @@ priv build_dfa: fn(re: Regex) -> Dfa {
     ^dfa: Dfa{
         width: width,
         next: table,
-        match_now: builder.match_now,
-        match_end: builder.match_end,
+        match_now: builder.match_now.copy(),
+        match_end: builder.match_end.copy(),
         dead: dead,
         search: search_state,
         pinned: pinned,
@@ -1621,8 +1939,8 @@ priv build_scan_dfa: fn(re: Regex, class: [Int], reps: [Int], width: Int, budget
         byte += 1
     }
     dfa.scan_next = table
-    dfa.scan_match_now = sb.match_now
-    dfa.scan_match_end = sb.match_end
+    dfa.scan_match_now = sb.match_now.copy()
+    dfa.scan_match_end = sb.match_end.copy()
     dfa.scan_dead = dead
     dfa.scan_start_0 = start_0
     dfa.scan_start_line = start_line
@@ -2475,8 +2793,11 @@ priv decode_at: fn(raw: [U8], i: Int) -> Int {
     if first < 128 { return first }
     width: lead_width(raw[i])
     ^cp: first & 7
-    if width == 2 { cp = first & 31 }
-    if width == 3 { cp = first & 15 }
+    if width == {
+        2 -> cp = first & 31
+        3 -> cp = first & 15
+        else -> {}
+    }
     ^k: 1
     loop k < width && i + k < raw.len() {
         cp = (cp << 6) | Int{raw[i + k]} & 63
@@ -2555,14 +2876,14 @@ priv make_match: fn(re: Regex, raw: [U8], run: Run, chars: ^CharCursor) -> Match
 
 /// The number of characters (Unicode scalars) in `raw[from..<to]`.
 priv char_count: fn(raw: [U8], from: Int, to: Int) -> Int {
-    ^count: 0
+    ^total: 0
     ^i: from
     loop i < to {
         b: Int{raw[i]}
-        if b < 128 || b >= 192 { count += 1 }
+        if b < 128 || b >= 192 { total += 1 }
         i += 1
     }
-    count
+    total
 }
 
 priv slice: fn(raw: [U8], start: Int, end: Int) -> String {
@@ -2581,25 +2902,90 @@ priv is_meta: fn(b: U8) -> Bool {
 }
 
 /// Python-style constructor spelling for a runtime pattern.
+///
+/// ```jet
+/// re: regex("a+") !! panic("bad pattern")
+/// re.find("baaad") ?? "none" // => aaa
+/// ```
 regex: fn(pattern: String) -> Regex RegexError! { compile(pattern)! }
 
 /// Return the canonical source pattern represented by a compiled regex.
+///
+/// ```jet
+/// re: regex("a+") !! panic("bad pattern")
+/// join(re) // => a+
+/// ```
 join: fn(pattern: Regex) -> String { pattern.pattern.copy() }
 
 /// Python `re` spellings over the same compiled Regex carrier.
+///
+/// ```jet
+/// digits: compile("\\d+") !! panic("bad pattern")
+/// m: search(digits, "ab12") ?? panic("no match")
+/// m.start // => 2
+/// ```
 search: fn(pattern: Regex, text: String) -> Match? { match(pattern, text) }
 
+/// The text of every non-overlapping match; the same as `find_all`.
+///
+/// ```jet
+/// digits: compile("\\d+") !! panic("bad pattern")
+/// findall(digits, "a1b22").len() // => 2
+/// ```
 findall: fn(pattern: Regex, text: String) -> [String] { find_all(pattern, text) }
 
+/// Whether all of `text` matches; the same as `full_match`.
+///
+/// ```jet
+/// digits: compile("\\d+") !! panic("bad pattern")
+/// fullmatch(digits, "123") // => true
+/// fullmatch(digits, "12a") // => false
+/// ```
 fullmatch: fn(pattern: Regex, text: String) -> Bool { full_match(pattern, text) }
 
+/// Every match replaced; the same as `replace`.
+///
+/// ```jet
+/// digits: compile("\\d+") !! panic("bad pattern")
+/// sub(digits, "a1b22", "#") // => a#b#
+/// ```
 sub: fn(pattern: Regex, text: String, replacement: String) -> String {
     replace(pattern, text, replacement)
 }
 
+/// Every match replaced, with the number of matches.
+///
+/// ```jet
+/// digits: compile("\\d+") !! panic("bad pattern")
+/// result: subn(digits, "a1b22", "#")
+/// result.text // => a#b#
+/// result.count // => 2
+/// ```
 subn: fn(pattern: Regex, text: String, replacement: String) -> {text: String, count: Int} {
     ms: matches(pattern, text)
     {text: replace(pattern, text, replacement), count: ms.len()}
+}
+
+#Test("count agrees with find_all and named_captures lists only named groups") {
+    rows: [
+        {pattern: "\\d+", text: "a1 b22 c333", fold: false},
+        {pattern: "a*", text: "baab", fold: false},
+        {pattern: "", text: "héé", fold: false},
+        {pattern: "é", text: "été é", fold: false},
+        {pattern: "σ", text: "Σσς ΣΑΣ", fold: true},
+        {pattern: "x", text: "", fold: false},
+        {pattern: "\\b\\w", text: "naïve 😀 café", fold: false},
+    ]
+    loop row in rows {
+        re: compile_with(row.pattern, flags(row.fold, false, false)) !! panic("compiles")
+        assert_eq(count(re, row.text), find_all(re, row.text).len())
+        assert_eq(re.count(row.text), matches(re, row.text).len())
+    }
+    named: compile("(?<year>\\d+)(x)(?P<day>\\d+)(?:y)") !! panic("compiles")
+    assert_eq(named.named_captures(), [String]{"year", "day"})
+    found: named.match("12x3y") ?? panic("found")
+    loop name in named.named_captures() { assert(found.name(name) != None) }
+    assert_eq(named_captures(compile("(a)|(b)") !! panic("compiles")), [String]{})
 }
 
 #Test("lookahead and lookbehind, plain and negated, nested and over scalars") {

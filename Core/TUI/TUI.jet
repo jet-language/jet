@@ -88,6 +88,13 @@ TUIListState: struct {
     offset: Int,
 }
 
+/// The terminal's facts, sampled from the environment and stdout: its color
+/// profile, what it supports, and its size (80×24 when unset).
+///
+/// ```jet
+/// caps: capabilities()
+/// caps.width > 0 && caps.height > 0 // => true
+/// ```
 capabilities: fn() -> TUICapabilities { capabilities_from_inputs(capability_inputs()) }
 
 // Host facts are sampled. Runtime leaves do not choose a presentation profile,
@@ -173,20 +180,9 @@ priv capability_dimension: fn(text: String?, fallback: Int, maximum: U64) -> Int
     Int{parsed}
 }
 
-priv capability_ascii_lower: fn(text: String) -> String {
-    raw: text.bytes()
-    ^out: [U8]{}
-    loop byte in raw {
-        if byte >= (U8{65}) && byte <= (U8{90}) { out.push(U8{Int{byte} + 32}) } else {
-            out.push(byte)
-        }
-    }
-    String.from_bytes(out) !! panic("ASCII case conversion preserves UTF-8")
-}
-
 priv capabilities_from_inputs: fn(inputs: TUICapabilityInputs) -> TUICapabilities {
-    term: capability_ascii_lower(inputs.term ?? "")
-    color_term: capability_ascii_lower(inputs.color_term ?? "")
+    term: (inputs.term ?? "").to_ascii_lower()
+    color_term: (inputs.color_term ?? "").to_ascii_lower()
     ^profile: TUIColorProfile.ANSI16
     if inputs.ascii || term == "dumb" { profile = TUIColorProfile.ASCII } else if color_term == "truecolor" || color_term == "24bit" || term.contains("truecolor") || term.contains("24bit") {
         profile = TUIColorProfile.TrueColor
@@ -204,6 +200,12 @@ priv capabilities_from_inputs: fn(inputs: TUICapabilityInputs) -> TUICapabilitie
     }
 }
 
+/// `value` with every scalar outside ASCII replaced by its nearest ASCII
+/// drawing character, else `?`.
+///
+/// ```jet
+/// ascii("┌─┐ → é") // => +-+ > ?
+/// ```
 ascii: fn(value: String) -> String {
     raw: value.bytes()
     ^out: [U8]{}
@@ -217,46 +219,103 @@ ascii: fn(value: String) -> String {
     String.from_bytes(out) !! panic("core.tui.tui.ascii: Core-built text is not UTF-8: {err:Debug}")
 }
 
+/// An ANSI 16 color, the index clamped into 0 through 15.
+///
+/// ```jet
+/// color_ansi16(99) == TUIColor.ANSI16(15) // => true
+/// ```
 color_ansi16: fn(index: Int) -> TUIColor { TUIColor.ANSI16(clamp_int(index, 15)) }
 
+/// An ANSI 256 color, the index clamped into 0 through 255.
+///
+/// ```jet
+/// color_ansi256(-4) == TUIColor.ANSI256(0) // => true
+/// ```
 color_ansi256: fn(index: Int) -> TUIColor { TUIColor.ANSI256(clamp_int(index, 255)) }
 
+/// A true color; a profile without true color shows its nearest ANSI color.
+///
+/// ```jet
+/// color_rgb(Color{r: 255, g: 0, b: 0, a: 255}) == TUIColor.RGB(Color{r: 255, g: 0, b: 0, a: 255}) // => true
+/// ```
 color_rgb: fn(color: Color) -> TUIColor { TUIColor.RGB(color) }
 
+/// The plain style: no colors, no bold, dim or underline.
+///
+/// ```jet
+/// plain: style()
+/// plain.bold || plain.dim || plain.underline // => false
+/// ```
 style: fn() -> TUIStyle {
     TUIStyle{foreground: None, background: None, bold: false, dim: false, underline: false}
 }
 
+/// `s` with bold set to `enabled`.
+///
+/// ```jet
+/// style_bold(style(), true).bold // => true
+/// ```
 style_bold: fn(s: TUIStyle, enabled: Bool) -> TUIStyle {
     ^result: s
     result.bold = enabled
     result
 }
 
+/// `s` with dim set to `enabled`.
+///
+/// ```jet
+/// style_dim(style(), true).dim // => true
+/// ```
 style_dim: fn(s: TUIStyle, enabled: Bool) -> TUIStyle {
     ^result: s
     result.dim = enabled
     result
 }
 
+/// `s` with underline set to `enabled`.
+///
+/// ```jet
+/// style_underline(style(), true).underline // => true
+/// ```
 style_underline: fn(s: TUIStyle, enabled: Bool) -> TUIStyle {
     ^result: s
     result.underline = enabled
     result
 }
 
+/// `s` with `color` as its text color.
+///
+/// ```jet
+/// style_foreground(style(), color_ansi16(9)).foreground == Val(TUIColor.ANSI16(9)) // => true
+/// ```
 style_foreground: fn(s: TUIStyle, color: TUIColor) -> TUIStyle {
     ^result: s
     result.foreground = Val(color)
     result
 }
 
+/// `s` with `color` as its background.
+///
+/// ```jet
+/// style_background(style(), color_ansi16(4)).background == Val(TUIColor.ANSI16(4)) // => true
+/// ```
 style_background: fn(s: TUIStyle, color: TUIColor) -> TUIStyle {
     ^result: s
     result.background = Val(color)
     result
 }
 
+/// `value` styled by `s` for a terminal with `caps`: wrapped in escape codes
+/// when it shows color, as ASCII when it has no Unicode.
+///
+/// ```jet
+/// caps: TUICapabilities{profile: TUIColorProfile.ANSI16, color: true, unicode: true, mouse: false, resize: false, clipboard: false, width: 80, height: 24}
+/// styled: style_text("jet", style_bold(style(), true), caps)
+/// styled.len() // => 11
+/// display_width(styled) // => 3
+/// plain: TUICapabilities{profile: TUIColorProfile.ASCII, color: false, unicode: false, mouse: false, resize: false, clipboard: false, width: 80, height: 24}
+/// style_text("jet →", style_bold(style(), true), plain) // => jet >
+/// ```
 style_text: fn(value: String, s: TUIStyle, caps: TUICapabilities) -> String {
     ^text: value
     if !caps.unicode { text = ascii(text) }
@@ -269,10 +328,15 @@ style_text: fn(value: String, s: TUIStyle, caps: TUICapabilities) -> String {
     if s.foreground == .Val(color) { codes.push(color_code(color, caps.profile, false)) }
     if s.background == .Val(color) { codes.push(color_code(color, caps.profile, true)) }
     if codes.len() == 0 { return text }
-    escape: String.from_bytes([U8]{27}) !! panic("core.tui.tui.style_text: Core-built text is not UTF-8: {err:Debug}")
-    "{escape}[{codes.join(";")}m{text}{escape}[0m"
+    "\u{1b}[{codes.join(";")}m{text}\u{1b}[0m"
 }
 
+/// The columns `value` fills: escape sequences take none, wide scalars two.
+///
+/// ```jet
+/// display_width("界🙂") // => 4
+/// display_width("é") // => 1
+/// ```
 display_width: fn(value: String) -> Int {
     raw: value.bytes()
     ^result: 0
@@ -289,22 +353,66 @@ display_width: fn(value: String) -> Int {
     result
 }
 
+/// A fixed size of `value` cells; a negative one is 0.
+///
+/// ```jet
+/// length(-3.0) == TUIConstraint.Length(0.0) // => true
+/// ```
 length: fn(value: Float) -> TUIConstraint { TUIConstraint.Length(nonnegative(value)) }
 
+/// At least `value` cells.
+///
+/// ```jet
+/// min(10.0) == TUIConstraint.Min(10.0) // => true
+/// ```
 min: fn(value: Float) -> TUIConstraint { TUIConstraint.Min(nonnegative(value)) }
 
+/// At most `value` cells.
+///
+/// ```jet
+/// max(10.0) == TUIConstraint.Max(10.0) // => true
+/// ```
 max: fn(value: Float) -> TUIConstraint { TUIConstraint.Max(nonnegative(value)) }
 
+/// `value` percent of the area, clamped into 0 through 100.
+///
+/// ```jet
+/// percent(200.0) == TUIConstraint.Percent(100.0) // => true
+/// ```
 percent: fn(value: Float) -> TUIConstraint {
     TUIConstraint.Percent(bounded_float(value, 100.0))
 }
 
+/// A share of what the fixed constraints leave, by `weight`.
+///
+/// ```jet
+/// fill(1.5) == TUIConstraint.Fill(2.0) // => true
+/// ```
 fill: fn(weight: Float) -> TUIConstraint { TUIConstraint.Fill(normalized_weight(weight)) }
 
+/// Lay frames out left to right.
+///
+/// ```jet
+/// horizontal() == TUIDirection.Horizontal // => true
+/// ```
 horizontal: fn() -> TUIDirection { TUIDirection.Horizontal }
 
+/// Lay frames out top to bottom.
+///
+/// ```jet
+/// vertical() == TUIDirection.Vertical // => true
+/// ```
 vertical: fn() -> TUIDirection { TUIDirection.Vertical }
 
+/// `area` split along `direction` into one frame per constraint: fixed sizes
+/// scale down to fit, and fills share what remains by weight.
+///
+/// ```jet
+/// frames: layout(ui.rect(2.0, 3.0, 100.0, 20.0), horizontal(), [TUIConstraint]{length(20.0), fill(1.0), fill(3.0)})
+/// frames.len() // => 3
+/// frames[2].x // => 42.0
+/// frames[2].width // => 60.0
+/// ```
 layout: fn(area: Rect, direction: TUIDirection, constraints: [TUIConstraint]) -> [Rect] {
     ^total: nonnegative(area.height)
     if direction == .Horizontal { total = nonnegative(area.width) }
@@ -354,6 +462,14 @@ layout: fn(area: Rect, direction: TUIDirection, constraints: [TUIConstraint]) ->
     result
 }
 
+/// A list of `items`, the first marked selected, cut to the terminal's size.
+///
+/// ```jet
+/// backend: ui.tui_backend()
+/// ui.mount(backend, list([String]{"one", "two"}))
+/// lines: backend.frame_lines() !! [String]{}
+/// lines[0] // => > one
+/// ```
 list: fn(items: [String]) -> UINode {
     caps: capabilities()
     ^children: [UINode]{}
@@ -370,6 +486,14 @@ list: fn(items: [String]) -> UINode {
     ui.box(children)
 }
 
+/// A table of `headers` over `rows`, columns sharing the terminal's width.
+///
+/// ```jet
+/// backend: ui.tui_backend()
+/// ui.mount(backend, table([String]{"name"}, [[String]]{[String]{"ada"}}))
+/// lines: backend.frame_lines() !! [String]{}
+/// lines[0] // => name
+/// ```
 table: fn(headers: [String], rows: [[String]]) -> ui.UINode {
     ^columns: headers.len()
     loop row in rows {
@@ -383,44 +507,104 @@ table: fn(headers: [String], rows: [[String]]) -> ui.UINode {
     ui.box(children)
 }
 
+/// A list state with the first item selected, scrolled to the top.
+///
+/// ```jet
+/// list_state().selected // => 0
+/// ```
 list_state: fn() -> TUIListState { TUIListState{selected: 0, offset: 0} }
 
+/// `state` with item `index` selected; a negative index is 0.
+///
+/// ```jet
+/// list_state_select(list_state(), 3).selected // => 3
+/// ```
 list_state_select: fn(state: TUIListState, index: Int) -> TUIListState {
     ^result: state
     result.selected = nonnegative_int(index)
     result
 }
 
+/// The selected item's index.
+///
+/// ```jet
+/// list_state_selected(list_state_select(list_state(), -3)) // => 0
+/// ```
 list_state_selected: fn(state: TUIListState) -> Int { state.selected }
 
+/// `state` scrolled to `offset`; a negative offset is 0.
+///
+/// ```jet
+/// list_state_offset(list_state(), 12).offset // => 12
+/// ```
 list_state_offset: fn(state: TUIListState, offset: Int) -> TUIListState {
     ^result: state
     result.offset = nonnegative_int(offset)
     result
 }
 
+/// A key press of `code` with no modifiers.
+///
+/// ```jet
+/// key_event("q") == TUIEvent.Key{code: "q", modifiers: 0} // => true
+/// ```
 key_event: fn(code: String) -> TUIEvent { TUIEvent.Key{code: code.copy(), modifiers: 0} }
 
+/// A key press of `code` with `modifiers`, kept to their low byte.
+///
+/// ```jet
+/// key_event_modifiers("A", -1) == TUIEvent.Key{code: "A", modifiers: 255} // => true
+/// ```
 key_event_modifiers: fn(code: String, modifiers: Int) -> TUIEvent {
     TUIEvent.Key{code: code.copy(), modifiers: modifiers & 255}
 }
 
+/// A resize to `width` by `height` cells.
+///
+/// ```jet
+/// resize_event(80.0, 24.0) == TUIEvent.Resize{size: ui.Size{width: 80.0, height: 24.0}} // => true
+/// ```
 resize_event: fn(width: Float, height: Float) -> TUIEvent {
     TUIEvent.Resize{size: ui.Size{width: width, height: height}}
 }
 
+/// The timer `id` firing after `elapsed_ms` milliseconds.
+///
+/// ```jet
+/// timer_event("tick", 16) == TUIEvent.Timer{id: "tick", elapsed_ms: 16} // => true
+/// ```
 timer_event: fn(id: String, elapsed_ms: Int) -> TUIEvent {
     TUIEvent.Timer{id: id.copy(), elapsed_ms: elapsed_ms}
 }
 
+/// `payload` arriving on `channel`.
+///
+/// ```jet
+/// io_event("pipe", [U8]{0, 255}) == TUIEvent.IO{channel: "pipe", payload: [U8]{0, 255}} // => true
+/// ```
 io_event: fn(channel: String, payload: [U8]) -> TUIEvent {
     TUIEvent.IO{channel: channel.copy(), payload: payload.copy()}
 }
 
+/// The terminal gaining or losing focus.
+///
+/// ```jet
+/// focus_event(true) == TUIEvent.Focus{focused: true} // => true
+/// ```
 focus_event: fn(focused: Bool) -> TUIEvent { TUIEvent.Focus{focused: focused} }
 
+/// An interrupt, such as Ctrl-C.
+///
+/// ```jet
+/// interrupt_event() == TUIEvent.Interrupt // => true
+/// ```
 interrupt_event: fn() -> TUIEvent { TUIEvent.Interrupt }
 
+/// The terminal closing.
+///
+/// ```jet
+/// close_event() == TUIEvent.Close // => true
+/// ```
 close_event: fn() -> TUIEvent { TUIEvent.Close }
 
 priv ColorWords: struct {
@@ -656,7 +840,7 @@ priv __write_cells: fn(cells: ^[Int], cols: Int, row: Int, col: Int, label: Stri
     assert(display_width("é") == 1)
     assert(display_width("界🙂") == 4)
     assert(display_width("\n\t") == 0)
-    escape: String.from_bytes([U8]{27}) !! panic("core.tui.tui test: {err:Debug}")
+    escape: "\u{1b}"
     assert(display_width("{escape}[31mred{escape}[0m") == 3)
     assert(display_width("{escape}[31") == 0)
 }
@@ -707,7 +891,7 @@ priv __write_cells: fn(cells: ^[Int], cols: Int, row: Int, col: Int, label: Stri
 #Test("TUI style code ordering and color-profile projection") {
     red: color_rgb(Color{r: 255, g: 0, b: 0, a: 255})
     s: style_background(style_foreground(style_underline(style_dim(style_bold(style(), true), true), true), red), color_ansi16(9))
-    escape: String.from_bytes([U8]{27}) !! panic("core.tui.tui test: {err:Debug}")
+    escape: "\u{1b}"
     assert(color_code(red, TUIColorProfile.TrueColor, false) == "38;2;255;0;0")
     assert(color_code(red, TUIColorProfile.ANSI256, false) == "38;5;196")
     assert(color_code(red, TUIColorProfile.ANSI16, false) == "91")
@@ -722,7 +906,7 @@ priv __write_cells: fn(cells: ^[Int], cols: Int, row: Int, col: Int, label: Stri
     words: style_words(styled)
     assert(words.foreground.kind == 3 && words.foreground.word == 795192)
     assert(words.background.kind == 1 && words.background.word == 2 && words.flags == 1)
-    escape: String.from_bytes([U8]{27}) !! panic("core.tui.tui test: {err:Debug}")
+    escape: "\u{1b}"
     backend: ui.tui_backend()
     ui.mount(backend, ui.text("{escape}[1;38;2;12;34;56mjet{escape}[0m"))
     assert_eq(backend.frame_lines()!, [String]{"jet"})
@@ -730,11 +914,11 @@ priv __write_cells: fn(cells: ^[Int], cols: Int, row: Int, col: Int, label: Stri
 
 #Test("TUI cells strip escapes, skip zero-width scalars and widen wide ones") {
     ^cells: [Int]{46, 46, 46, 46, 46, 46}
-    escape: String.from_bytes([U8]{27}) !! panic("core.tui.tui test: {err:Debug}")
-    acute: String.from_bytes([U8]{0xCC, 0x81}) !! panic("core.tui.tui test: {err:Debug}")
-    __write_cells(cells, 3, 1, 0, "{escape}[31m界{acute}x", true)
+    escape: "\u{1b}"
+    acute: "\u{301}"
+    __write_cells(^cells, 3, 1, 0, "{escape}[31m界{acute}x", true)
     assert_eq(cells, [Int]{46, 46, 46, 0x754C, 32, 120})
-    __write_cells(cells, 3, 0, 1, "→ab", false)
+    __write_cells(^cells, 3, 0, 1, "→ab", false)
     assert_eq(cells, [Int]{46, 62, 97, 0x754C, 32, 120})
 }
 

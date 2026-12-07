@@ -74,6 +74,25 @@ cannot be undone, so the REPL reports that external effects were performed.
 replay it. A second Ctrl-C while stopping exits the REPL. Outside evaluation,
 Ctrl-C clears nonempty editor input and exits from an empty prompt.
 
+### Run-time failures
+
+A turn that stops at run time keeps the session's earlier bindings. The
+statements the turn finished before the stop also stay, when they bind no
+name and move no session binding; the rest of the turn does not commit. A
+panic, a stack overflow, a signal or a Jet defect restarts the session
+instead: nothing is replayed, and the REPL names the bindings it lost.
+
+### Packages and saving
+
+`use pkg#version` resolves as a script's inline dependency does. A package
+no local copy holds is fetched once into the Hangar, and the session's lock
+and copy live in the session's private directory. The session keeps the
+exact version the import resolved to, and the package's effects join the
+session's effects through the same notice as any other turn's.
+`:save <file.jet>` writes the session as a script: its imports with those
+exact versions, its items, and its accepted statements as the body of `run`.
+A `^` binding no saved statement writes is saved as `:`.
+
 ### Semantic assistance and history
 
 REPL documentation and completion, and LSP hover and completion

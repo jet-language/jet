@@ -62,7 +62,7 @@ net_tcp_apply_deadlines: fn(stream: I64, operation: I64, scratch: I64, error: I6
     state: jet_socket_stream_fd_raw(stream)
     ^option: I64{20}
     loop option <= (I64{21}) {
-        result: net_socket_call(state, I64{54}, I64{1}, option, scratch, I64{16}, I64{0})
+        result: net_socket_setsockopt(state, I64{1}, option, scratch, I64{16})
         if (result < I64{0}) {
             name: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
             jet_rt_string_builder_finish_into(name, net_route_message(operation, if (option == I64{20}) { rt_static_text(" read timeout") } else { rt_static_text(" write timeout") }))
@@ -79,15 +79,10 @@ net_tcp_apply_deadlines: fn(stream: I64, operation: I64, scratch: I64, error: I6
 net_tcp_read_result: fn(stream: I64, limit: I64, output: I64, length: I64, text: Bool, explicit: Bool, error: I64) -> I64 {
     operation: rt_static_text("tcp read")
     if !net_tcp_direction_open(stream, true, operation, error) { return I64{0} }
-    if (limit < I64{0}) {
-        return net_route_fail(NET_ERROR_INVALID_INPUT, operation, I64{0}, rt_static_text("tcp read limit must be non-negative"), I64{0}, error)
+    if (limit <= I64{0}) {
+        return net_route_fail(NET_ERROR_INVALID_INPUT, operation, I64{0}, rt_static_text("tcp read limit must be positive"), I64{0}, error)
     }
     cap: if (limit < I64{16777216}) { limit } else { I64{16777216} }
-    if (cap == I64{0}) {
-        if text { rt_text_put_inline(output, I64{0}, I64{0}) } else { net_put(output, I64{0}, I64{1}) }
-        if !text { net_put(length, I64{0}, I64{0}) }
-        return I64{1}
-    }
     if (!text && net_carry_bytes(stream, cap, output, length)) { return I64{1} }
     scratch: jet_rt_alloc(I64{48}, I64{8})
     net_tcp_deadline(stream, true, wrapping(scratch + I64{32}))
@@ -116,7 +111,7 @@ net_tcp_read_result: fn(stream: I64, limit: I64, output: I64, length: I64, text:
                 }
             } else {
                 code: net_word(scratch, I64{8})
-                if (code != I64{11}) {
+                if (code != I64{11} && code != I64{4}) {
                     ^_: net_route_errno(operation, I64{0}, code, error)
                     result = I64{0}
                 } else if (net_tcp_wait(jet_socket_stream_fd_raw(stream), I64{1}, operation, scratch, error) == I64{0}) {
@@ -358,7 +353,7 @@ net_tcp_read_deadline: fn(stream: I64, limit: I64, milliseconds: I64, output: I6
 // words sit in its spare room. A carry a text read left is appended first,
 // without reading the socket.
 // `milliseconds` is an explicit deadline, or -1 for the stream's own.
-// TCP and Unix streams share it; Unix also retries an interrupted read.
+// TCP and Unix streams share it; both retry an interrupted read.
 NET_READ_INTO_SCRATCH: I64{72}
 
 net_read_into: fn(stream: I64, header: I64, word: I64, milliseconds: I64, tcp: Bool, output: I64, error: I64) -> I64 {
@@ -407,7 +402,7 @@ net_read_into: fn(stream: I64, header: I64, word: I64, milliseconds: I64, tcp: B
                 result = I64{1}
             } else {
                 code: net_word(scratch, I64{8})
-                if (code != I64{11} && (tcp || code != I64{4})) {
+                if (code != I64{11} && code != I64{4}) {
                     ^_: net_route_errno(operation, I64{0}, code, error)
                     result = I64{0}
                 } else if (net_tcp_wait(jet_socket_stream_fd_raw(stream), I64{1}, operation, scratch, error) == I64{0}) {
@@ -446,7 +441,7 @@ net_tcp_write_current: fn(stream: I64, data_value: I64, length: I64, scratch: I6
         count: jet_socket_write_raw(jet_socket_stream_fd_raw(stream), data_value, length, scratch)
         if (count >= I64{0}) { return count }
         code: net_word(scratch, I64{8})
-        if (code != I64{11}) {
+        if (code != I64{11} && code != I64{4}) {
             ^_: net_route_errno(operation, I64{0}, code, error)
             return I64{-1}
         }
@@ -457,7 +452,10 @@ net_tcp_write_current: fn(stream: I64, data_value: I64, length: I64, scratch: I6
 }
 
 net_tcp_write_result: fn(stream: I64, data_value: I64, length: I64, all: Bool, output: I64, error: I64) -> I64 {
-    if (all && length == I64{0}) { return I64{1} }
+    // An empty write still needs an open write side, as every stream's does.
+    if (all && length == I64{0}) {
+        return if net_tcp_direction_open(stream, false, rt_static_text("tcp write"), error) { I64{1} } else { I64{0} }
+    }
     scratch: jet_rt_alloc(I64{48}, I64{8})
     net_tcp_deadline(stream, false, wrapping(scratch + I64{32}))
     ^result: I64{1}
@@ -748,10 +746,10 @@ net_tcp_show_into: fn(out: I64, holder: I64, listener: Bool) {
         jet_rt_string_builder_push(message, rt_static_text(" is not a listening TCP socket"))
         return net_route_fail_built(NET_ERROR_INVALID_INPUT, operation, I64{0}, message, I64{0}, error)
     }
-    ^status: host_call(I64{72}, descriptor, I64{2}, I64{1})
+    ^status: host_sys_fcntl(descriptor, I64{2}, I64{1})
     if (status >= I64{0}) {
-        flags: host_call(I64{72}, descriptor, I64{3}, I64{0})
-        status = if (flags < I64{0}) { flags } else { host_call(I64{72}, descriptor, I64{4}, flags | I64{2048}) }
+        flags: host_sys_fcntl(descriptor, I64{3}, I64{0})
+        status = if (flags < I64{0}) { flags } else { host_sys_fcntl(descriptor, I64{4}, flags | I64{2048}) }
     }
     if (status < I64{0}) { return net_route_errno(operation, I64{0}, -status, error) }
     net_put(output, I64{0}, jet_socket_listener_from_fd_raw(jet_fd_adopt_unbuffered_raw(descriptor, I64{0})))

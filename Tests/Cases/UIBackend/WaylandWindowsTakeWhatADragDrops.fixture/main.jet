@@ -197,27 +197,28 @@ fake_commit: fn(f: ^Fake) -[Env, Net, Time]> {
 // preferred_action).
 fake_offer: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env]> {
     which: if object == FIRST_OFFER { "first" } else if object == SECOND_OFFER { "second" } else { "third" }
-    if opcode == 0 {
-        entered: f.enter_serials[object - FIRST_OFFER]
-        if fake_u32(body, 0) != entered {
-            fake_fail(^f, "{which} offer accepted at serial {fake_u32(body, 0)}, not its enter's {entered}")
+    if opcode == {
+        0 -> {
+            entered: f.enter_serials[object - FIRST_OFFER]
+            if fake_u32(body, 0) != entered {
+                fake_fail(^f, "{which} offer accepted at serial {fake_u32(body, 0)}, not its enter's {entered}")
+            }
+            kind: fake_string(body, 4)
+            f.records.push("{which} offer accepted as {if kind == "" { "nothing" } else { kind }}")
         }
-        kind: fake_string(body, 4)
-        f.records.push("{which} offer accepted as {if kind == "" { "nothing" } else { kind }}")
-    }
-    if opcode == 1 {
-        kind: fake_string(body, 0)
-        f.records.push("{which} offer received as {kind}")
-        fd: f.fds.pop() ?? {
-            fake_fail(^f, "receive without a descriptor")
-            return
+        1 -> {
+            kind: fake_string(body, 0)
+            f.records.push("{which} offer received as {kind}")
+            fd: f.fds.pop() ?? {
+                fake_fail(^f, "receive without a descriptor")
+                return
+            }
+            fake_write_all(^f, fd, if object == SECOND_OFFER { URIS.bytes() } else { TEXT.bytes() })
         }
-        fake_write_all(^f, fd, if object == SECOND_OFFER { URIS.bytes() } else { TEXT.bytes() })
-    }
-    if opcode == 2 { f.records.push("{which} offer destroyed") }
-    if opcode == 3 { f.records.push("{which} offer finished") }
-    if opcode == 4 {
-        f.records.push("{which} offer takes actions {fake_u32(body, 0)}, preferring {fake_u32(body, 4)}")
+        2 -> f.records.push("{which} offer destroyed")
+        3 -> f.records.push("{which} offer finished")
+        4 -> f.records.push("{which} offer takes actions {fake_u32(body, 0)}, preferring {fake_u32(body, 4)}")
+        else -> {}
     }
 }
 
@@ -246,18 +247,21 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
         if name < 1 || name > GLOBALS.len() || GLOBALS[name - 1] != interface {
             fake_fail(^f, "bound global {name} as {interface}")
         }
-        if interface == "wl_compositor" { f.compositor = id }
-        if interface == "wl_shm" {
-            f.shm = id
-            fake_event(^f, id, 0, fake_words([Int]{1}))
+        if interface == {
+            "wl_compositor" -> f.compositor = id
+            "wl_shm" -> {
+                f.shm = id
+                fake_event(^f, id, 0, fake_words([Int]{1}))
+            }
+            "xdg_wm_base" -> f.wm_base = id
+            "wl_seat" -> {
+                f.seat = id
+                // capabilities: a pointer.
+                fake_event(^f, id, 0, fake_words([Int]{1}))
+            }
+            "wl_data_device_manager" -> f.manager = id
+            else -> {}
         }
-        if interface == "xdg_wm_base" { f.wm_base = id }
-        if interface == "wl_seat" {
-            f.seat = id
-            // capabilities: a pointer.
-            fake_event(^f, id, 0, fake_words([Int]{1}))
-        }
-        if interface == "wl_data_device_manager" { f.manager = id }
         return
     }
     if object == f.compositor && opcode == 0 {
@@ -293,20 +297,23 @@ fake_request: fn(f: ^Fake, object: Int, opcode: Int, body: [U8]) -[Env, Net, Tim
         return
     }
     if object == f.surface {
-        if opcode == 1 { f.attached = fake_u32(body, 0) }
-        if opcode == 3 { f.callbacks.push(fake_u32(body, 0)) }
-        if opcode == 6 {
-            if !f.configured {
-                // The initial commit: the first configure, activated.
-                f.configured = true
-                f.serial += 1
-                toplevel: f.toplevel
-                xdg_surface: f.xdg_surface
-                fake_event(^f, toplevel, 0, fake_words([Int]{200, 100, 4, 4}))
-                fake_event(^f, xdg_surface, 0, fake_words([Int]{f.serial}))
-                return
+        if opcode == {
+            1 -> f.attached = fake_u32(body, 0)
+            3 -> f.callbacks.push(fake_u32(body, 0))
+            6 -> {
+                if !f.configured {
+                    // The initial commit: the first configure, activated.
+                    f.configured = true
+                    f.serial += 1
+                    toplevel: f.toplevel
+                    xdg_surface: f.xdg_surface
+                    fake_event(^f, toplevel, 0, fake_words([Int]{200, 100, 4, 4}))
+                    fake_event(^f, xdg_surface, 0, fake_words([Int]{f.serial}))
+                    return
+                }
+                fake_commit(^f)
             }
-            fake_commit(^f)
+            else -> {}
         }
     }
 }

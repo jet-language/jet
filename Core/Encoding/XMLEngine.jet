@@ -662,8 +662,8 @@ clean: fn(value: Dyn) -> Dyn {
         .Object(_) -> {
             ^out: [{key: String, value: Dyn}]{}
             loop entry in stream.object_entries(value) {
-                lexical: entry.key == "lexical" || entry.key == "open_lexical" || entry.key == "close_lexical"
-                trusted: if lexical {
+                lexical_value: entry.key == "lexical" || entry.key == "open_lexical" || entry.key == "close_lexical"
+                trusted: if lexical_value {
                     if lexical_semantic(value, entry.key) == {
                         .Val(expected) -> lexical_evidence_matches(entry.value, expected)
                         .None -> false
@@ -737,16 +737,16 @@ lexical_value_to_wire: fn(value: ^^Dyn, wire_encoding: WireEncoding) -> Dyn {
         ^item: entry.value.copy()
         if entry.key == "lexical" && item == .Object(_) {
             raw: field(item, "raw_text") ?? Dyn.Null
-            if raw == .Text(text) {
-                bytes: wire_bytes(text, wire_encoding)
+            if raw == .Text(text_item) {
+                bytes: wire_bytes(text_item, wire_encoding)
                 ^payload: [Dyn]{}
                 loop byte in bytes { payload.push(Dyn.Int(Int{byte})) }
-                ^lexical: [{key: String, value: Dyn}]{}
+                ^lexical_value: [{key: String, value: Dyn}]{}
                 loop slot in stream.object_entries(item) {
                     body: if slot.key == "raw_text" { Dyn.Null } else if slot.key == "raw_bytes" { Dyn.Array(payload.copy()) } else { slot.value.copy() }
-                    lexical.push({key: slot.key.copy(), value: body})
+                    lexical_value.push({key: slot.key.copy(), value: body})
                 }
-                item = object(lexical)
+                item = object(lexical_value)
             }
         }
         output.push({key: entry.key.copy(), value: item})
@@ -872,12 +872,12 @@ parse_document_with: fn(source: String, options: ParseOptions) -> Dyn XMLFault! 
             .DocumentStart | .DocumentEnd -> {
                 skip
             }
-            .Declaration(version, encoding, standalone, raw) -> {
+            .Declaration(version, encoding_value, standalone, raw) -> {
                 standalone_value: if standalone == {
                     .Val(b) -> Dyn.Bool(b)
                     .None -> Dyn.Null
                 }
-                Val(leaf("declaration", [{key: "version", value: text(version)}, {key: "encoding", value: optional_text(encoding)}, {key: "standalone", value: standalone_value}], raw))
+                Val(leaf("declaration", [{key: "version", value: text(version)}, {key: "encoding", value: optional_text(encoding_value)}, {key: "standalone", value: standalone_value}], raw))
             }
             .DocumentWhitespace(value, raw) -> Val(leaf("document_whitespace", [{key: "value", value: text(value)}], raw))
             .Doctype(name, public_id, system_id, internal_subset, raw) -> Val(leaf("doctype", [{key: "name", value: text(name)}, {key: "public_id", value: optional_text(public_id)}, {key: "system_id", value: optional_text(system_id)}, {key: "internal_subset", value: optional_text(internal_subset)}], raw))
@@ -945,9 +945,9 @@ fold_events: fn(events: [Dyn]) -> Dyn XMLFault! {
                 if !(document_start == .None) {
                     return Err(XMLFault.shape("duplicate XML document_start"))
                 }
-                encoding: field(event, "encoding") ?? return Err(XMLFault.shape("document_start lacks encoding"))
+                encoding_value: field(event, "encoding") ?? return Err(XMLFault.shape("document_start lacks encoding"))
                 bom: field(event, "bom") ?? return Err(XMLFault.shape("document_start lacks bom"))
-                document_start = Val(DocumentStart{encoding: encoding.copy(), bom: bom.copy()})
+                document_start = Val(DocumentStart{encoding: encoding_value.copy(), bom: bom.copy()})
                 None
             }
             "document_end" -> {
@@ -1296,28 +1296,31 @@ render_element_open: fn(value: Dyn, output: ^String) XMLFault! {
 
 render_node: fn(value: Dyn, output: ^String) XMLFault! {
     kind: required_text(value, "$xml") !! return Err(err)
-    if kind == "document" {
-        children: array_value(field(value, "children")) ?? return Err(XMLFault.shape("XML document children must be an array"))
-        loop child in children { render_node(child, ^output) !! return Err(err) }
-        return
-    }
-    if kind == "element" {
-        name: field(value, "name") ?? return Err(XMLFault.shape("XML element lacks name"))
-        namespaces: field(value, "namespaces") ?? return Err(XMLFault.shape("XML element lacks namespaces"))
-        attributes: field(value, "attributes") ?? return Err(XMLFault.shape("XML element lacks attributes"))
-        style: field(value, "empty_style") ?? return Err(XMLFault.shape("XML element lacks empty_style"))
-        open_semantic: strip_lexical(object([{key: "name", value: name.copy()}, {key: "namespaces", value: namespaces.copy()}, {key: "attributes", value: attributes.copy()}, {key: "empty_style", value: style.copy()}]))
-        if lexical_raw(value, "open_lexical", open_semantic) == .Val(raw) { output += raw } else {
-            render_element_open(value, ^output) !! return Err(err)
+    if kind == {
+        "document" -> {
+            children: array_value(field(value, "children")) ?? return Err(XMLFault.shape("XML document children must be an array"))
+            loop child in children { render_node(child, ^output) !! return Err(err) }
+            return
         }
-        children: array_value(field(value, "children")) ?? return Err(XMLFault.shape("XML element children must be an array"))
-        loop child in children { render_node(child, ^output) !! return Err(err) }
-        close_semantic: object([{key: "name", value: name.copy()}])
-        if lexical_raw(value, "close_lexical", close_semantic) == .Val(raw) { output += raw } else if style == (Dyn.Text("explicit")) {
-            raw_name: required_text(name, "raw") !! return Err(err)
-            output += "</{raw_name}>"
+        "element" -> {
+            name: field(value, "name") ?? return Err(XMLFault.shape("XML element lacks name"))
+            namespaces: field(value, "namespaces") ?? return Err(XMLFault.shape("XML element lacks namespaces"))
+            attributes: field(value, "attributes") ?? return Err(XMLFault.shape("XML element lacks attributes"))
+            style: field(value, "empty_style") ?? return Err(XMLFault.shape("XML element lacks empty_style"))
+            open_semantic: strip_lexical(object([{key: "name", value: name.copy()}, {key: "namespaces", value: namespaces.copy()}, {key: "attributes", value: attributes.copy()}, {key: "empty_style", value: style.copy()}]))
+            if lexical_raw(value, "open_lexical", open_semantic) == .Val(raw) { output += raw } else {
+                render_element_open(value, ^output) !! return Err(err)
+            }
+            children: array_value(field(value, "children")) ?? return Err(XMLFault.shape("XML element children must be an array"))
+            loop child in children { render_node(child, ^output) !! return Err(err) }
+            close_semantic: object([{key: "name", value: name.copy()}])
+            if lexical_raw(value, "close_lexical", close_semantic) == .Val(raw) { output += raw } else if style == (Dyn.Text("explicit")) {
+                raw_name: required_text(name, "raw") !! return Err(err)
+                output += "</{raw_name}>"
+            }
+            return
         }
-        return
+        else -> {}
     }
     semantic: strip_lexical(value)
     if lexical_raw(value, "lexical", semantic) == .Val(raw) { output += raw } else {
@@ -1884,7 +1887,7 @@ canonical_node: fn(value: Dyn, options: CanonicalOptions, parent_scope: Namespac
             return Err(XMLFault.at_kind(0, Reason.Namespace, "attribute expanded name disagrees with namespace bindings"))
         }
         content: canonical_attribute_value(attribute) !! return Err(err)
-        attrs.push(CanonicalAttribute{namespace_uri: attr_name.namespace_uri ?? "", local: attr_name.local, raw: attr_name.raw, value: content})
+        attrs.push(CanonicalAttribute{namespace_uri: attr_name.namespace_uri.copy() ?? "", local: attr_name.local.copy(), raw: attr_name.raw.copy(), value: content})
     }
     loop prefix in options.inclusive_prefixes {
         _: visible.insert(if prefix == "#default" { None } else { Val(prefix) })
@@ -2307,7 +2310,7 @@ XMLFault: struct {
             cursor += scalar.width
         }
         XMLFault{
-            kind: self.kind,
+            kind: self.kind.copy(),
             offset: self.offset,
             line: Val(line),
             column: Val(column),
@@ -2617,7 +2620,7 @@ ByteLexer: struct {
         }
         self.retained_bytes -= raw_bytes.len()
         drop_prefix(^self.units, count)
-        Val(ByteToken{kind: boundary.kind, text: token_text, raw_bytes: raw_bytes, scalar_bytes: scalar_bytes.move()})
+        Val(ByteToken{kind: boundary.kind.copy(), text: token_text, raw_bytes: raw_bytes, scalar_bytes: scalar_bytes.move()})
     }
 }
 
@@ -3049,7 +3052,7 @@ Scanner: struct {
                 raw_name = tag_name
                 loop a in attrs {
                     if a.value.contains("<") { return Err(self.fail("XML attribute value contains <")) }
-                    raw_attrs.push(RawAttribute{key: a.key, value: a.value, source_base: start + 1 + a.value_offset, quote: a.quote, raw: a.raw})
+                    raw_attrs.push(RawAttribute{key: a.key.copy(), value: a.value.copy(), source_base: start + 1 + a.value_offset, quote: a.quote.copy(), raw: a.raw.copy()})
                 }
             }
             .Error(offset, reason) -> {
@@ -3163,9 +3166,9 @@ Scanner: struct {
                 }
                 self.charge_nodes(1 + namespaces.len() + attributes.len()) !! return Err(err)
             }
-            .Declaration(version, encoding, _, _) -> {
+            .Declaration(version, encoding_value, _, _) -> {
                 self.check_name(version, "XML version") !! return Err(err)
-                if encoding == .Val(name) {
+                if encoding_value == .Val(name) {
                     self.check_name(name, "XML encoding") !! return Err(err)
                 }
                 self.charge_nodes(1) !! return Err(err)
@@ -3234,15 +3237,15 @@ Scanner: struct {
             data: taken.body.slice(5, taken.body.len()).trim()
             declaration: declaration_fields(data) !! return Err(err)
             version: declaration.version.move()
-            encoding: declaration.encoding.move()
+            encoding_value: declaration.encoding.move()
             standalone: declaration.standalone
-            if encoding == .Val(name) {
+            if encoding_value == .Val(name) {
                 if !declaration_matches_input(name, self.wire_encoding) {
                     return Err(XMLFault.at_kind(0, Reason.InvalidEncoding, "XML declaration conflicts with detected input encoding"))
                 }
             }
             self.declaration_seen = true
-            return Val(ScanEvent.Declaration{version: version.move(), encoding: encoding, standalone: standalone.copy(), raw: raw.move()})
+            return Val(ScanEvent.Declaration{version: version.move(), encoding: encoding_value, standalone: standalone.copy(), raw: raw.move()})
         }
         if self.starts("<?") {
             taken: self.take_until("?>", "unterminated processing instruction") !! return Err(err)
@@ -3465,7 +3468,7 @@ predefined: fn(name: String) -> String? {
             if number > 0x10ffff || (number >= 0xd800 && number <= 0xdfff) { return None }
             if !valid_xml_char(number) { return None }
             if unicode.encode_cp(number) == {
-                .Ok(text) -> Val(text)
+                .Ok(text_item) -> Val(text_item)
                 .Err(_) -> panic("validated XML character must be a Unicode scalar")
             }
         }

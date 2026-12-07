@@ -48,38 +48,41 @@ use jet_foundation.[
 // program as `.Runtime` (JetIR BuildExpr.jet), so each copy folds its own
 // `if #phase == ...`.
 sema_expr_check_site_root: fn(type_delta: ^[InternerDelta], tables: ASTTables, name: String, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    if name == "#caller" {
-        row: sema_diagnostic_row("E2427")
-        check.diagnostics.push(sema_error("E2427", span, row.what, row.why, row.fix))
-        return None
-    }
-    if name == "#phase" {
-        lexical: if check.scopes.comptime_execution_depth > 0 { "Preparation" } else { "Runtime" }
-        interned_name_43_0: sema_intern_name(program, ^check.context, "Phase")
-        interned_name_43_1: sema_intern_name(program, ^check.context, lexical)
-        written: ast_add_expr_enum_lit(^check.tables_own, interned_name_43_0, interned_name_43_1, None, [EnumLitArg]{}, false, span, AST_NODE_GENERATED)
-        if check.scopes.comptime_execution_depth > 0 {
-            return sema_check_expression(^type_delta, tables, written, expected, program, environment, ^check)
+    if name == {
+        "#caller" -> {
+            row: sema_diagnostic_row("E2427")
+            check.diagnostics.push(sema_error("E2427", span, row.what, row.why, row.fix))
+            return None
         }
-        // A `Phase` that is not the enum reports as the written `Phase.Runtime` would.
-        owner: sema_expression_type_symbol(^type_delta, ^check.scopes, environment, program, "Phase") ?? return sema_check_expression(^type_delta, tables, written, expected, program, environment, ^check)
-        if !sema_scope_declaration_is(program, environment, check, owner.id, SemaScopeDeclarationKind.Enum) {
-            return sema_check_expression(^type_delta, tables, written, expected, program, environment, ^check)
+        "#phase" -> {
+            lexical: if check.scopes.comptime_execution_depth > 0 { "Preparation" } else { "Runtime" }
+            interned_name_43_0: sema_intern_name(program, ^check.context, "Phase")
+            interned_name_43_1: sema_intern_name(program, ^check.context, lexical)
+            written: ast_add_expr_enum_lit(^check.tables_own, interned_name_43_0, interned_name_43_1, None, [EnumLitArg]{}, false, span, AST_NODE_GENERATED)
+            if check.scopes.comptime_execution_depth > 0 {
+                return sema_check_expression(^type_delta, tables, written, expected, program, environment, ^check)
+            }
+            // A `Phase` that is not the enum reports as the written `Phase.Runtime` would.
+            owner: sema_expression_type_symbol(^type_delta, ^check.scopes, environment, program, "Phase") ?? return sema_check_expression(^type_delta, tables, written, expected, program, environment, ^check)
+            if !sema_scope_declaration_is(program, environment, check, owner.id, SemaScopeDeclarationKind.Enum) {
+                return sema_check_expression(^type_delta, tables, written, expected, program, environment, ^check)
+            }
+            named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: owner.name.copy()})
+            phase_ty: sema_expression_field_owner_type(^type_delta, environment, program, owner.module_identity, named_id, [String]{})
+            owner_text: sema_scope_module_text(environment, program, owner.module_identity)
+            owner_key: sema_symbol_key(program, check.context, owner.id)
+            preparation: sema_symbol_id(program, ^check.context, SymbolKind.Variant, owner_text, owner_key, "Preparation")
+            build: sema_symbol_id(program, ^check.context, SymbolKind.Variant, owner_text, owner_key, "Build")
+            runtime: sema_symbol_id(program, ^check.context, SymbolKind.Variant, owner_text, owner_key, "Runtime")
+            copy_phase: NodeKind.CopyPhase{
+                owner: owner.id.copy(),
+                preparation: preparation,
+                build: build,
+                runtime: runtime,
+            }
+            return sema_expr_expected(^type_delta, sema_node(program.registration_graph.interner, ^check.context, phase_ty, copy_phase, span), expected, environment, program, ^check.diagnostics)
         }
-        named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: owner.name})
-        phase_ty: sema_expression_field_owner_type(^type_delta, environment, program, owner.module_identity, named_id, [String]{})
-        owner_text: sema_scope_module_text(environment, program, owner.module_identity)
-        owner_key: sema_symbol_key(program, check.context, owner.id)
-        preparation: sema_symbol_id(program, ^check.context, SymbolKind.Variant, owner_text, owner_key, "Preparation")
-        build: sema_symbol_id(program, ^check.context, SymbolKind.Variant, owner_text, owner_key, "Build")
-        runtime: sema_symbol_id(program, ^check.context, SymbolKind.Variant, owner_text, owner_key, "Runtime")
-        copy_phase: NodeKind.CopyPhase{
-            owner: owner.id,
-            preparation: preparation,
-            build: build,
-            runtime: runtime,
-        }
-        return sema_expr_expected(^type_delta, sema_node(program.registration_graph.interner, ^check.context, phase_ty, copy_phase, span), expected, environment, program, ^check.diagnostics)
+        else -> {}
     }
     location: sema_site_location_expr("SourceLocation", environment, program, span, ^check)
     sema_check_expression(^type_delta, tables, location, expected, program, environment, ^check)
@@ -127,7 +130,7 @@ sema_expr_check_identifier: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
         if check.scopes.bindings[prepared_index].prepared != None {
             prepared_binding: sema_scope_binding_row(program.registration_graph.interner, ^type_delta, environment, check.scopes, prepared_index)
             if prepared_binding.prepared == .Val(known) {
-                prepared_ty: prepared_binding.symbol.ty ?? {
+                prepared_ty: prepared_binding.symbol.ty.copy() ?? {
                     sema_check_unsupported(^check.context, "prepared local `{name}` (read at offset {span.start}) has no checked type")
                     return None
                 }
@@ -157,12 +160,12 @@ sema_expr_check_identifier: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
     // as that literal written here (Expressions/NumberNames.jet).
     if unresolved_index == .Val(number_index) && check.scopes.bindings[number_index].number_literal != None {
         number_read: sema_expr_number_name_read(^type_delta, tables, name, span, number_index, expected, false, program, environment, ^check)
-        if number_read.handled { return number_read.value }
+        if number_read.handled { return number_read.value.copy() }
     }
     // So does a module constant bound to a number literal.
     if !type_is_none(expected) && unresolved_index == .Val(constant_index) && check.scopes.bindings[constant_index].symbol.kind == SymbolKind.Constant {
         constant_read: sema_expr_number_constant_read(^type_delta, tables, name, span, constant_index, expected, program, environment, ^check)
-        if constant_read.handled { return constant_read.value }
+        if constant_read.handled { return constant_read.value.copy() }
     }
     // E0420: a `Type{ uninit }` binding read before
     // every path wrote it reports once, then the read resolves as usual.
@@ -188,7 +191,7 @@ sema_expr_check_identifier: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
             graph: program.registration_graph
             if sema_registration_lookup_qualified(^type_delta, graph, environment.module_identity, name, SEMA_MODULE_META) == .Val(record) {
                 read: sema_expression_module_constant_read(^type_delta, graph, record, name, span, expected, program, environment, ^check)
-                if read.handled { return read.value }
+                if read.handled { return read.value.copy() }
             }
             core_record: sema_module_meta_core_name(name)
             if sema_scope_resolve_index(check.scopes, core_record) != None {

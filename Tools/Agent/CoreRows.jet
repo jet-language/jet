@@ -274,10 +274,13 @@ angle_end: fn(bytes: [U8], open: Int) -> Int {
     ^at: open
     loop at < bytes.len() {
         code: code_at(bytes, at)
-        if code == 60 { depth += 1 }
-        if code == 62 {
-            depth -= 1
-            if depth == 0 { return at + 1 }
+        if code == {
+            60 -> depth += 1
+            62 -> {
+                depth -= 1
+                if depth == 0 { return at + 1 }
+            }
+            else -> {}
         }
         at += 1
     }
@@ -291,8 +294,11 @@ generic_arity: fn(params: String) -> Int {
     ^count: 1
     loop byte in params.bytes() {
         code: Int{byte}
-        if code == 60 || code == 91 || code == 40 || code == 123 { depth += 1 }
-        if code == 62 || code == 93 || code == 41 || code == 125 { depth -= 1 }
+        if code == {
+            60 | 91 | 40 | 123 -> depth += 1
+            62 | 93 | 41 | 125 -> depth -= 1
+            else -> {}
+        }
         if code == 44 && depth == 0 { count += 1 }
     }
     count
@@ -461,8 +467,11 @@ body_cases: fn(bytes: [U8], open: Int) -> [EnumCase] {
     ^depth: 1
     loop depth > 0 && end < bytes.len() {
         code: code_at(bytes, end)
-        if code == 123 { depth += 1 }
-        if code == 125 { depth -= 1 }
+        if code == {
+            123 -> depth += 1
+            125 -> depth -= 1
+            else -> {}
+        }
         end += 1
     }
     body_end: end - 1
@@ -475,15 +484,18 @@ body_cases: fn(bytes: [U8], open: Int) -> [EnumCase] {
             loop index < body_end && code_at(bytes, index) != 10 { index += 1 }
             skip
         }
-        if code == 40 || code == 91 || code == 123 {
-            nesting += 1
-            index += 1
-            skip
-        }
-        if code == 41 || code == 93 || code == 125 {
-            nesting -= 1
-            index += 1
-            skip
+        if code == {
+            40 | 91 | 123 -> {
+                nesting += 1
+                index += 1
+                skip
+            }
+            41 | 93 | 125 -> {
+                nesting -= 1
+                index += 1
+                skip
+            }
+            else -> {}
         }
         if nesting != 0 || !name_start_byte(code) {
             index += 1
@@ -515,8 +527,11 @@ payload_slot: fn(bytes: [U8], open: Int, body_end: Int) -> String {
     ^close: open
     loop close < body_end {
         code: code_at(bytes, close)
-        if code == 40 || code == 91 || code == 123 { depth += 1 }
-        if code == 41 || code == 93 || code == 125 { depth -= 1 }
+        if code == {
+            40 | 91 | 123 -> depth += 1
+            41 | 93 | 125 -> depth -= 1
+            else -> {}
+        }
         if depth == 0 { break }
         close += 1
     }
@@ -549,7 +564,7 @@ type_descriptor: fn(bytes: [U8], decl: SourceDecl) -> String {
             loop entry in cases {
                 if entry.payload != "" && !carried_payload(entry.payload) { carried = false }
             }
-            entries: [loop entry in cases { if !carried || entry.payload == "" { entry.name } else { "{entry.name}({entry.payload})" } }]
+            entries: [loop entry in cases { if !carried || entry.payload == "" { entry.name.copy() } else { "{entry.name}({entry.payload})" } }]
             return "plain({entries.join("|")})"
         }
     }
@@ -1029,12 +1044,15 @@ slot_payload: fn(payload: String) -> Bool {
     ^depth: 0
     loop byte in payload.bytes() {
         code: Int{byte}
-        if code == 40 || code == 91 || code == 123 { depth += 1 }
-        if code == 41 || code == 93 || code == 125 { depth -= 1 }
+        if code == {
+            40 | 91 | 123 -> depth += 1
+            41 | 93 | 125 -> depth -= 1
+            else -> {}
+        }
         if code == 44 && depth == 0 { return false }
     }
     labeled: payload.partition(":")
-    ty: if labeled.sep == "" { payload.copy() } else { labeled.tail }
+    ty: if labeled.sep == "" { payload.copy() } else { labeled.tail.copy() }
     !(ty.ends_with("?") && (WORD_SCALARS.contains(ty.remove_suffix("?")) || ty == "String?"))
 }
 
@@ -1042,7 +1060,7 @@ slot_payload: fn(payload: String) -> Bool {
 // one word for anything else.
 slot_bytes: fn(payload: String) -> Int {
     labeled: payload.partition(":")
-    ty: if labeled.sep == "" { payload.copy() } else { labeled.tail }
+    ty: if labeled.sep == "" { payload.copy() } else { labeled.tail.copy() }
     if ty == "String" { 24 } else { 8 }
 }
 
@@ -1084,7 +1102,7 @@ enum_carrier: fn(prefix: String, layout: CarrierLayout, cases: [EnumCase]) -> {c
                 bytes: slot_bytes(entry.payload)
                 at: labels.index_of(labeled.head) ?? -1
                 if at < 0 {
-                    labels.push(labeled.head)
+                    labels.push(labeled.head.copy())
                     widths.push(bytes)
                 } else if bytes > widths[at] { widths[at] = bytes }
             }
@@ -1301,7 +1319,7 @@ run: fn() { print(core_rows_main(process.args()) !! process.fail(1, err.message)
 #Test("a source's declarations are its column-0 names with their attributes") {
     text: "// Mode: enum {{ Wrong }}\n#Error\n/// doc\npub Mode: enum {{\n    Fast,\n}}\npriv helper: fn() {{}}\n#Test(faults: [FS.Read]) probe: fn() {{}}\n#[Codable, Error]\nWire: struct<T, U> {{}}\nI8: Signed<8>\nRNG: random.RNG\nlimit: Int{{3}}\n    inner: fn() {{}}\nuse {{\n}}\npackage: {{\n}}\n"
     decls: scan_source(text)
-    names: [loop decl in decls { decl.name }]
+    names: [loop decl in decls { decl.name.copy() }]
     assert_eq(names.join(","), "Mode,helper,probe,Wire,I8,RNG,limit,package")
     assert(decls[0].error && decls[0].kind == "enum" && decls[0].is_type && !decls[0].private)
     assert(decls[1].private && decls[1].kind == "fn" && !decls[1].is_type)

@@ -509,11 +509,11 @@ pointer: fn(tree: Dyn, path: String) -> Dyn EncodingError! {
 /// ```
 at: fn<T: Decode>(tree: Dyn, path: String) -> T [FieldError]! {
     pointer_path: if path == "" || path.starts_with("/") { path.copy() } else { "/{path}" }
-    segments: pointer_segments(pointer_path) !! return Err([FieldError]{FieldError{path: path.copy(), reason: err.reason}})
+    segments: pointer_segments(pointer_path) !! return Err([FieldError]{FieldError{path: path.copy(), reason: err.reason.copy()}})
     if segments.len() > safe_limits().max_depth {
         return Err([FieldError]{FieldError{path: path.copy(), reason: "the path has more than max_depth {safe_limits().max_depth} steps"}})
     }
-    node: pointer_select(tree, segments, 0) !! return Err([FieldError]{FieldError{path: path.copy(), reason: err.reason}})
+    node: pointer_select(tree, segments, 0) !! return Err([FieldError]{FieldError{path: path.copy(), reason: err.reason.copy()}})
     value: node.decode<T>() !! return Err(err.map(fn(e) { FieldError{path: at_path(path, e.path), reason: e.reason.copy()} }))
     Ok(value)
 }
@@ -531,35 +531,28 @@ priv at_path: fn(path: String, inner: String) -> String {
     "{path}/{inner}"
 }
 
-/// RFC 6902 JSON Patch under `EncodingLimits.safe()`.
-/// See `patch_with_limits`.
-///
-/// ```jet
-/// doc: parse("{{\"a\": 1}}") !! panic("{err}")
-/// ops: parse("[{{\"op\": \"add\", \"path\": \"/b\", \"value\": 2}}, {{\"op\": \"remove\", \"path\": \"/a\"}}]") !! panic("{err}")
-/// (dumps(patch(doc, ops) !! panic("{err}")) !! "") == "{{\"b\":2}}" // => true
-/// ```
-patch: fn(doc: Dyn, ops: Dyn) -> Dyn EncodingError! { patch_with_limits(doc, ops, safe_limits())! }
-
 /// Apply an RFC 6902 operation array (`add`, `remove`, `replace`, `move`,
 /// `copy`, `test`) and return the patched value. The whole array is validated
 /// first; the operations then build a new value, so `doc` is unchanged when
 /// any operation fails. Errors name the operation as a pointer into `ops`
 /// (`/2`, `/2/from`) and quote the target path. `test` uses JSON equality:
-/// numbers compare by value, objects ignore member order. Limits:
-/// `max_item_bytes` bounds the compact size of `ops`, `max_depth` bounds each
-/// path and the result's nesting, `max_expansion_bytes` bounds the bytes that
-/// `copy` duplicates across the patch, and `max_total_bytes` (when set) bounds
-/// the compact size of the result.
+/// numbers compare by value, objects ignore member order. Limits, which
+/// default to `EncodingLimits.safe()`: `max_item_bytes` bounds the compact
+/// size of `ops`, `max_depth` bounds each path and the result's nesting,
+/// `max_expansion_bytes` bounds the bytes that `copy` duplicates across the
+/// patch, and `max_total_bytes` (when set) bounds the compact size of the
+/// result.
 ///
 /// ```jet
 /// doc: parse("{{\"a\": 1}}") !! panic("{err}")
+/// ops: parse("[{{\"op\": \"add\", \"path\": \"/b\", \"value\": 2}}, {{\"op\": \"remove\", \"path\": \"/a\"}}]") !! panic("{err}")
+/// (dumps(patch(doc, ops) !! panic("{err}")) !! "") == "{{\"b\":2}}" // => true
 /// replace: parse("[{{\"op\": \"replace\", \"path\": \"/a\", \"value\": 5}}]") !! panic("{err}")
 /// failing: parse("[{{\"op\": \"test\", \"path\": \"/a\", \"value\": 2}}]") !! panic("{err}")
-/// (dumps(patch_with_limits(doc, replace, EncodingLimits.safe()) !! panic("{err}")) !! "") == "{{\"a\":5}}" // => true
-/// patch_with_limits(doc, failing, EncodingLimits.safe()) == .Err(_) // => true
+/// (dumps(patch(doc, replace, limits: EncodingLimits.safe()) !! panic("{err}")) !! "") == "{{\"a\":5}}" // => true
+/// patch(doc, failing) == .Err(_) // => true
 /// ```
-patch_with_limits: fn(doc: Dyn, ops: Dyn, limits: EncodingLimits) -> Dyn EncodingError! {
+patch: fn(doc: Dyn, ops: Dyn, *, limits: EncodingLimits{EncodingLimits.safe()}) -> Dyn EncodingError! {
     if limits.max_depth < 1 || limits.max_item_bytes < 1 || limits.max_expansion_bytes < 0 {
         return Err(value_error(EncodingErrorKind.Limit, "", "EncodingLimits.max_depth and max_item_bytes must be positive and max_expansion_bytes nonnegative"))
     }
@@ -631,7 +624,7 @@ priv decode_typed_from: fn<Target: Decode>(text: String, first_line: Int) -> Tar
 }
 
 priv typed_parse_error: fn(error: EncodingError, first_line: Int) -> [FieldError] {
-    line: if error.line == .Val(at) { at + first_line - 1 } else { 0 }
+    line: if error.line == .Val(at_value) { at_value + first_line - 1 } else { 0 }
     [FieldError]{FieldError{path: "", reason: "invalid JSON (line {line}): {error.reason}"}}
 }
 
@@ -662,8 +655,8 @@ priv typed_parse_error: fn(error: EncodingError, first_line: Int) -> [FieldError
         // `??` hands each decoded value over; a match would copy it out.
         value: decode_typed_from<Row>(pending, start) !! {
             loop failure in err {
-                at: if failure.path.is_empty() { "" } else if failure.path.starts_with("[") { failure.path.copy() } else { ".{failure.path}" }
-                failures.push(FieldError{path: "line {start}{at}", reason: failure.reason})
+                at_value: if failure.path.is_empty() { "" } else if failure.path.starts_with("[") { failure.path.copy() } else { ".{failure.path}" }
+                failures.push(FieldError{path: "line {start}{at_value}", reason: failure.reason.copy()})
             }
             pending = ""
             depth = 0
@@ -730,7 +723,7 @@ priv append_events: fn(value: Dyn) -> [DataEvent] {
             entries: stream.object_entries(value)
             out.push(DataEvent.ObjectStart)
             loop pair in entries {
-                out.push(DataEvent.Key(pair.key))
+                out.push(DataEvent.Key(pair.key.copy()))
                 chunk: append_events(pair.value)
                 loop event in chunk { out.push(event) }
             }
@@ -817,17 +810,17 @@ priv write_canonical: fn(out: ^[U8], value: Dyn, path: ^[String], depth: Int) ->
             order: stream.sort_by_units(units)
             out.push(U8{123})
             loop i in 0..<order.len() {
-                at: order[i]
-                path.push(entries[at].key.copy())
+                at_value: order[i]
+                path.push(entries[at_value].key.copy())
                 if i > 0 {
-                    if stream.compare_units(units[order[i - 1]], units[at]) == 0 {
+                    if stream.compare_units(units[order[i - 1]], units[at_value]) == 0 {
                         return Err(value_error(EncodingErrorKind.Syntax, pointer_text(path, path.len()), "JCS requires unique object keys"))
                     }
                     out.push(U8{44})
                 }
-                write_json_string(^out, entries[at].key)
+                write_json_string(^out, entries[at_value].key)
                 out.push(U8{58})
-                write_canonical(^out, entries[at].value, ^path, depth + 1) !! return Err(err)
+                write_canonical(^out, entries[at_value].value, ^path, depth + 1) !! return Err(err)
                 _: path.pop()
             }
             out.push(U8{125})
@@ -1015,33 +1008,36 @@ priv write_json_string: fn(out: ^[U8], text: String) {
     }
     loop b in bytes {
         n: b
-        if n == 34 {
-            write_ascii(^out, "\\\"")
-            skip
-        }
-        if n == 92 {
-            write_ascii(^out, "\\\\")
-            skip
-        }
-        if n == 8 {
-            write_ascii(^out, "\\b")
-            skip
-        }
-        if n == 12 {
-            write_ascii(^out, "\\f")
-            skip
-        }
-        if n == 10 {
-            write_ascii(^out, "\\n")
-            skip
-        }
-        if n == 13 {
-            write_ascii(^out, "\\r")
-            skip
-        }
-        if n == 9 {
-            write_ascii(^out, "\\t")
-            skip
+        if n == {
+            34 -> {
+                write_ascii(^out, "\\\"")
+                skip
+            }
+            92 -> {
+                write_ascii(^out, "\\\\")
+                skip
+            }
+            8 -> {
+                write_ascii(^out, "\\b")
+                skip
+            }
+            12 -> {
+                write_ascii(^out, "\\f")
+                skip
+            }
+            10 -> {
+                write_ascii(^out, "\\n")
+                skip
+            }
+            13 -> {
+                write_ascii(^out, "\\r")
+                skip
+            }
+            9 -> {
+                write_ascii(^out, "\\t")
+                skip
+            }
+            else -> {}
         }
         if n < 32 {
             write_ascii(^out, "\\u00")
@@ -1280,12 +1276,15 @@ priv patch_operations: fn(ops: Dyn, limits: EncodingLimits) -> [PatchOp] Encodin
             }
         }
         ^kind: -1
-        if name == "add" { kind = PATCH_ADD }
-        if name == "remove" { kind = PATCH_REMOVE }
-        if name == "replace" { kind = PATCH_REPLACE }
-        if name == "move" { kind = PATCH_MOVE }
-        if name == "copy" { kind = PATCH_COPY }
-        if name == "test" { kind = PATCH_TEST }
+        if name == {
+            "add" -> kind = PATCH_ADD
+            "remove" -> kind = PATCH_REMOVE
+            "replace" -> kind = PATCH_REPLACE
+            "move" -> kind = PATCH_MOVE
+            "copy" -> kind = PATCH_COPY
+            "test" -> kind = PATCH_TEST
+            else -> {}
+        }
         if kind < 0 {
             return Err(value_error(EncodingErrorKind.Syntax, "/{index}/op", "operation {index} has unknown op `{name}`; use add, remove, replace, move, copy, or test"))
         }
@@ -2010,7 +2009,7 @@ to_string_selected: fn<T: Encode>(value: T, fields: [String]) -> String Encoding
 /// at<String>(updated, "name") !! "" // => Ada
 /// ```
 update: fn<T: [Encode, Decode]>(current: T, patch_doc: Dyn, limits: EncodingLimits{EncodingLimits.safe()}) -> T [FieldError]! {
-    merged: merge_patch(current.encode(), patch_doc, limits) !! return Err([FieldError]{FieldError{path: err.path, reason: err.reason}})
+    merged: merge_patch(current.encode(), patch_doc, limits) !! return Err([FieldError]{FieldError{path: err.path.copy(), reason: err.reason.copy()}})
     decoded: merged.decode<T>() !! return Err(err)
     Ok(decoded)
 }

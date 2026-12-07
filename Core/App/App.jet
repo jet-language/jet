@@ -70,6 +70,12 @@ AppError: enum {
     Unsupported,
 
     impl Display {
+        /// The fixed caller-facing sentence for the failure.
+        ///
+        /// ```jet
+        /// text: fn(error: AppError) -> String { "{error}" }
+        /// text(AppError.Invalid) // => Invalid request.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .Invalid -> "Invalid request."
@@ -79,6 +85,12 @@ AppError: enum {
     }
 
     impl Debug {
+        /// The failure in a log's terms.
+        ///
+        /// ```jet
+        /// detail: fn(error: AppError) -> String { error.debug() }
+        /// detail(AppError.Unsupported) // => app operation unsupported
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .Invalid -> "app request invalid"
@@ -89,6 +101,13 @@ AppError: enum {
 
     // A malformed or unsupported request fails the same way every time.
     impl Transient {
+        /// Always false: a malformed or unsupported request fails the same way
+        /// every time.
+        ///
+        /// ```jet
+        /// again: fn(error: AppError) -> Bool { error.transient() }
+        /// again(AppError.Invalid) // => false
+        /// ```
         transient: fn(self) -[]> Bool {
             if self == {
                 .Invalid | .Unsupported -> false
@@ -512,6 +531,14 @@ CallError: enum {
     __raise: fn<R>(self) -> R CallError! { Err(self) }
 
     impl Display {
+        /// The fixed caller-facing sentence for the failure; its detail stays in
+        /// `debug`.
+        ///
+        /// ```jet
+        /// text: fn(error: CallError) -> String { "{error}" }
+        /// text(CallError.SignedOut) // => Authentication required.
+        /// text(CallError.Unreachable("no route")) // => Service is temporarily unreachable.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .Unreachable(_) -> "Service is temporarily unreachable."
@@ -523,6 +550,13 @@ CallError: enum {
     }
 
     impl Debug {
+        /// The failure with its detail: the reason, or how many field errors.
+        ///
+        /// ```jet
+        /// detail: fn(error: CallError) -> String { error.debug() }
+        /// detail(CallError.Unreachable("no route")) // => remote call unreachable: no route
+        /// detail(CallError.UpdateRequired) // => remote call rejected: client wire version unsupported
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .Unreachable(reason) -> "remote call unreachable: {reason}"
@@ -553,11 +587,17 @@ field_error: fn(at: String, reason: String) -> FieldError {
     FieldError{path: at.copy(), reason: reason.copy()}
 }
 
-// A fresh UUIDv7, as lowercase text, made where it is called: the Unix
-// millisecond it was made, then 74 random bits. A client gives a row it
-// creates this ID, so a row made offline has its final ID at once, and IDs
-// made later sort after it. It stops the task when the system has no
-// random source.
+/// A fresh UUIDv7, as lowercase text, made where it is called: the Unix
+/// millisecond it was made, then 74 random bits. A client gives a row it
+/// creates this ID, so a row made offline has its final ID at once, and IDs
+/// made later sort after it. It stops the task when the system has no
+/// random source.
+///
+/// ```jet
+/// id: new_id()
+/// id.len() // => 36
+/// id.slice(14, 15) // => 7
+/// ```
 new_id: fn() -[Rand, Time]> String {
     clock: time.Clock.new(time.now_utc().to_unix_ms())
     uuid.v7(clock) !! panic("app.new_id: {err:Debug}")
@@ -592,12 +632,26 @@ Notice: struct {
     detail_text: String{""},
 
     impl Display {
+        /// The fixed sentence a person sees, which offers a retry when the notice
+        /// does.
+        ///
+        /// ```jet
+        /// notice: Notice{text: "Couldn't sync the board.", retry: true}
+        /// text: "{notice}"
+        /// text // => Action could not be completed. Please try again.
+        /// ```
         display: fn(self) -> String {
             if self.retry { "Action could not be completed. Please try again." } else { "Action could not be completed." }
         }
     }
 
     impl Debug {
+        /// The notice's own text and any detail, marked retryable when it is.
+        ///
+        /// ```jet
+        /// notice: Notice{text: "Couldn't sync the board.", detail_text: "timed out"}
+        /// notice.debug() // => notice: Couldn't sync the board. (timed out)
+        /// ```
         debug: fn(self) -> String {
             prefix: if self.retry { "notice (retryable): " } else { "notice: " }
             if self.detail_text != "" { return "{prefix}{self.text} ({self.detail_text})" }
@@ -733,36 +787,58 @@ priv notice_decode: fn(raw: [U8]) -> [Notice] {
 // The largest reply a remote call reads.
 priv REMOTE_MAX_REPLY: 16777216
 
-// The Remote of a service the server holds: each call through it runs the
-// marked method on `service` directly. `client` names the client that holds
-// it, which a test can cut off (`disconnect`); "" names none.
+/// The Remote of a service the server holds: each call through it runs the
+/// marked method on `service` directly. `client` names the client that holds
+/// it, which a test can cut off (`disconnect`); "" names none.
+///
+/// ```jet
+/// board: remote<[String]>([String]{"Fix the gate"}, client: "phone")
+/// _: board
+/// ```
 remote: fn<S>(service: ^^S, client: String{""}) -> Remote<S> {
     Remote<S>{service: Val(service), address: "", client: client.copy(), local: false}
 }
 
-// The Remote of a service a server mounts at `address`, its mount prefix
-// (`http://127.0.0.1:8080/api`): each call posts its JSON arguments to
-// `{address}/{method}`. In a page an address with no origin (`/api`) is on
-// the page's own. `client` is as for `remote`.
+/// The Remote of a service a server mounts at `address`, its mount prefix
+/// (`http://127.0.0.1:8080/api`): each call posts its JSON arguments to
+/// `{address}/{method}`. In a page an address with no origin (`/api`) is on
+/// the page's own. `client` is as for `remote`.
+///
+/// ```jet
+/// board: remote_at<[String]>("http://127.0.0.1:8080/api", client: "phone")
+/// _: board
+/// ```
 remote_at: fn<S>(address: String, client: String{""}) -> Remote<S> {
     Remote<S>{service: None, address: address.copy(), client: client.copy(), local: false}
 }
 
-// The test host's link between each client and the servers. `disconnect`
-// cuts client `client` off: until `reconnect`, each call through a Remote made
-// for it (`remote(service, client: …)`, `remote_at`) fails `.Unreachable`,
-// naming the client and the method, and runs nothing on the server. Nothing
-// touches the network: the cut is one recorded fact, so an offline, catch-up
-// or replay case runs the same each time. The servers, and every other
-// client, go on; writes made on either side while cut off merge when the
-// client calls again (`sync`). Inside a deterministic world (`testing.world`)
-// the links are the World's own, so each world starts with every client
-// connected. A client name is not blank and has no control character.
+/// The test host's link between each client and the servers. `disconnect`
+/// cuts client `client` off: until `reconnect`, each call through a Remote made
+/// for it (`remote(service, client: …)`, `remote_at`) fails `.Unreachable`,
+/// naming the client and the method, and runs nothing on the server. Nothing
+/// touches the network: the cut is one recorded fact, so an offline, catch-up
+/// or replay case runs the same each time. The servers, and every other
+/// client, go on; writes made on either side while cut off merge when the
+/// client calls again (`sync`). Inside a deterministic world (`testing.world`)
+/// the links are the World's own, so each world starts with every client
+/// connected. A client name is not blank and has no control character.
+///
+/// ```jet
+/// disconnect("phone")
+/// reconnect("phone")
+/// pending() // => 0
+/// ```
 disconnect: fn(client: String) { links_set(client, true) }
 
-// Restores the link `disconnect` cut: the client's next call reaches the
-// server again, and the writes the client queued meanwhile are sent now, in
-// order (`queue_drain`).
+/// Restores the link `disconnect` cut: the client's next call reaches the
+/// server again, and the writes the client queued meanwhile are sent now, in
+/// order (`queue_drain`).
+///
+/// ```jet
+/// disconnect("tablet")
+/// reconnect("tablet")
+/// pending() // => 0
+/// ```
 reconnect: fn(client: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> {
     links_set(client, false)
     _: queue_drain(client)
@@ -933,7 +1009,11 @@ priv queue_on: fn() -> Bool {
     held.value.offline == .Queue
 }
 
-// The number of writes the device's queue holds, waiting to send.
+/// The number of writes the device's queue holds, waiting to send.
+///
+/// ```jet
+/// pending() // => 0
+/// ```
 pending: fn() -> Int { queue_decode(queue_load()).len() }
 
 // The clients whose queue a task is sending now, so one task sends a
@@ -1142,11 +1222,11 @@ priv remote_send_as: fn(address: String, method: String, body: String, key: Stri
         if sends > 0 { time.sleep(time.duration_ms(REMOTE_RESEND_MS * sends)) }
         reply: remote_send_once("{address}/{method}", headers, body)
         if reply.status == 0 {
-            lost = reply.text
+            lost = reply.text.copy()
             skip
         }
         return if {
-            reply.status == 200 -> Ok(reply.text)
+            reply.status == 200 -> Ok(reply.text.copy())
             reply.status == 401 -> Err(.SignedOut)
             reply.status == 422 -> Err(.Invalid(remote_invalid(reply.text)))
             reply.status == 426 -> Err(.UpdateRequired)
@@ -1181,7 +1261,11 @@ priv remote_send_once: fn(endpoint: String, headers: [http.Header], body: String
 
 priv remote_send_http: fn(endpoint: String, headers: [http.Header], body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> RemoteReply {
     ^sent: http.__request("POST", endpoint).__with_body(body)
-    loop header in headers { sent = sent.__with_header(header.name, header.value) }
+    loop header in headers {
+        name: http.HeaderName.parse(header.name) !! return RemoteReply{status: 0, retry_after: None, text: "header name `{header.name}`: {err:Debug}"}
+        value: http.HeaderValue.parse(header.value) !! return RemoteReply{status: 0, retry_after: None, text: "header `{header.name}`: {err:Debug}"}
+        sent = sent.__with_header(name, value)
+    }
     response: sent.send() !! return RemoteReply{status: 0, retry_after: None, text: "{err:Debug}"}
     text: response.body.text(REMOTE_MAX_REPLY) !! return RemoteReply{status: 0, retry_after: None, text: "{err:Debug}"}
     RemoteReply{status: response.status, retry_after: response.header("retry-after"), text: text}
@@ -1357,7 +1441,7 @@ priv session_drop: fn(origin: String) {
 // held one while it lasts, else the one a refresh buys (`session_renew`).
 priv session_access: fn(origin: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> String CallError! {
     held: session_held(origin) ?? return Ok("")
-    if held.access != "" && rt.clock_mono_ns() < held.access_until_ns { return Ok(held.access) }
+    if held.access != "" && rt.clock_mono_ns() < held.access_until_ns { return Ok(held.access.copy()) }
     session_renew(origin)!
 }
 
@@ -1384,7 +1468,7 @@ priv session_renew: fn(origin: String) -[Net, Time, Rand, Env.Read, FS.Read, Sta
         }
     }
     session_keep(held, tokens) !! return Err(err)
-    Ok(tokens.access)
+    Ok(tokens.access.copy())
 }
 
 // Keeps `tokens` for the session `held`: the refresh token in the Secret
@@ -1645,10 +1729,15 @@ watch: fn<T: [Encode, Decode], E: [Encode, Decode]>(socket: WsConn, binding: Liv
     ws.hub_watch(socket, "live:{binding.id}")
 }
 
-// `changes` counts stored results that differed from the one before;
-// `ws_pushes` counts the publishes to the WebSocket live hub: one per
-// `invalidate` that marked a binding, and one per hold's start and end;
-// `capped` counts the re-runs the per-second cap held over.
+/// `changes` counts stored results that differed from the one before;
+/// `ws_pushes` counts the publishes to the WebSocket live hub: one per
+/// `invalidate` that marked a binding, and one per hold's start and end;
+/// `capped` counts the re-runs the per-second cap held over.
+///
+/// ```jet
+/// stats: live_stats()
+/// stats.starts_with("LiveStats(queries=") // => true
+/// ```
 live_stats: fn() -> String {
     registry: live_decode(live_cell_load()) ?? return "LiveStats(error=live registry unavailable)"
     "LiveStats(queries={live_query_count(registry)}, limit={LIVE_MAX_QUERIES}, evictions={registry.evictions}, invalidations={registry.invalidations}, changes={registry.changes}, ws_pushes={registry.ws_pushes}, reruns_per_second={LIVE_MAX_RERUNS_PER_SECOND}, capped={registry.capped})"
@@ -2089,29 +2178,53 @@ priv ActingRuns: struct {
 
 priv ACTING: Shared{ActingRuns{runs: [ActingRun]{}}}
 
-// Runs `run` acting for the account `account` and gives what it gives; the
-// account is `maybe_caller()` within it. A failure of `run` is this call's,
-// unchanged.
+/// Runs `run` acting for the account `account` and gives what it gives; the
+/// account is `maybe_caller()` within it. A failure of `run` is this call's,
+/// unchanged.
+///
+/// ```jet
+/// ann: auth.AccountID.from_string("ann")
+/// name: as_caller(ann, fn() { (maybe_caller() ?? auth.AccountID.from_string("no one")).raw() })
+/// name // => ann
+/// ```
 as_caller: fn<R, E>(account: auth.AccountID, run: fn() -> R E!) -> R E! {
     acting_within(Val(Acting.Account(account.copy())), run)!
 }
 
-// Runs `run` acting for the server itself, which no row policy limits, and
-// gives what it gives. A job or a schedule that reads every row runs so; a
-// request never does.
+/// Runs `run` acting for the server itself, which no row policy limits, and
+/// gives what it gives. A job or a schedule that reads every row runs so; a
+/// request never does.
+///
+/// ```jet
+/// nobody: as_system(fn() { maybe_caller() == None })
+/// nobody // => true
+/// ```
 as_system: fn<R, E>(run: fn() -> R E!) -> R E! { acting_within(Val(Acting.System), run)! }
 
-// The account this task acts for: None when it acts for the system or for
-// no one.
+/// The account this task acts for: None when it acts for the system or for
+/// no one.
+///
+/// ```jet
+/// ann: auth.AccountID.from_string("ann")
+/// inside: as_caller(ann, fn() { maybe_caller() == Val(auth.AccountID.from_string("ann")) })
+/// inside // => true
+/// maybe_caller() == None // => true
+/// ```
 maybe_caller: fn() -> auth.AccountID? {
     if acting_now(tasks.current_task()) == .Val(.Account(account)) { return Val(account) }
     None
 }
 
-// The account this task acts for, where a caller is certain: the compiler
-// accepts a call only on a path that starts at an `#App.SignedIn` method or
-// inside `as_caller`. A path the compiler can't follow (a function value
-// another task runs) that reaches it acting for no account stops here.
+/// The account this task acts for, where a caller is certain: the compiler
+/// accepts a call only on a path that starts at an `#App.SignedIn` method or
+/// inside `as_caller`. A path the compiler can't follow (a function value
+/// another task runs) that reaches it acting for no account stops here.
+///
+/// ```jet
+/// ann: auth.AccountID.from_string("ann")
+/// name: as_caller(ann, fn() { caller().raw() })
+/// name // => ann
+/// ```
 caller: fn() -> auth.AccountID {
     maybe_caller() ?? panic("app.caller() ran acting for no account")
 }
@@ -2782,19 +2895,29 @@ App: struct {
         self.copy()
     }
 
-    // Whether a device queues the writes it can't send (`.Queue`) or fails
-    // them at once (`.Off`, the start).
+    /// Whether a device queues the writes it can't send (`.Queue`) or fails
+    /// them at once (`.Off`, the start).
+    ///
+    /// ```jet
+    /// graph: new("Crew").offline(Offline.Queue)
+    /// graph.title // => Crew
+    /// ```
     offline: fn(self, mode: Offline) -> App {
         ^held: APP_GRAPH.guard_edit()
         held.value.offline = mode
         self.copy()
     }
 
-    // Makes the app installable from a browser: a server of the graph
-    // answers a web app manifest that names the app `name` in `color`
-    // (0xRRGGBB), with icons of 192 and 512 pixels and a maskable one of 512
-    // made from the one `icon` file, and every page it serves links the
-    // manifest. The last call holds.
+    /// Makes the app installable from a browser: a server of the graph
+    /// answers a web app manifest that names the app `name` in `color`
+    /// (0xRRGGBB), with icons of 192 and 512 pixels and a maskable one of 512
+    /// made from the one `icon` file, and every page it serves links the
+    /// manifest. The last call holds.
+    ///
+    /// ```jet
+    /// graph: new("Crew").installable("Crew", "icon.png", 0x2a5bd7)
+    /// graph.title // => Crew
+    /// ```
     installable: fn(self, name: String, icon: String, color: Int) -> App {
         if name == "" {
             panic("`.installable` needs the app's name: an installed app shows it under its icon")
@@ -2810,14 +2933,19 @@ App: struct {
         self.copy()
     }
 
-    // Gives the app the link scheme `name`: `{name}://tasks/7` opens what
-    // the address `/tasks/7` opens (`open_link`), and the desktop entry
-    // `launch` installs on Linux names the app the handler of `name:` links
-    // (`x-scheme-handler/{name}`), so the desktop opens such a link in the
-    // app. A scheme is a letter, then letters, digits, `+`, `-` or `.`; it is
-    // kept in lowercase, as schemes compare without case.
+    /// Gives the app the link scheme `name`: `{name}://tasks/7` opens what
+    /// the address `/tasks/7` opens (`open_link`), and the desktop entry
+    /// `launch` installs on Linux names the app the handler of `name:` links
+    /// (`x-scheme-handler/{name}`), so the desktop opens such a link in the
+    /// app. A scheme is a letter, then letters, digits, `+`, `-` or `.`; it is
+    /// kept in lowercase, as schemes compare without case.
+    ///
+    /// ```jet
+    /// entry: new("Crew").url_scheme("CrewBoard").desktop_entry("/usr/bin/crew")
+    /// entry.contains("MimeType=x-scheme-handler/crewboard;") // => true
+    /// ```
     url_scheme: fn(self, name: String) -> App {
-        scheme: name.lower()
+        scheme: name.to_lower()
         if !app_link_scheme_valid(scheme) {
             panic("`.url_scheme(\"{name}\")` is no link scheme: write a letter, then letters, digits, `+`, `-` or `.`, as \"crewboard\"")
         }
@@ -2829,13 +2957,19 @@ App: struct {
         self.copy()
     }
 
-    // Gives the app the web links of `domain`: `https://{domain}/tasks/7`
-    // opens what the address `/tasks/7` opens (`open_link`), as the page at
-    // that link does on the web. `domain` is a host name, without a scheme,
-    // port or path; it is kept in lowercase, as host names compare without
-    // case.
+    /// Gives the app the web links of `domain`: `https://{domain}/tasks/7`
+    /// opens what the address `/tasks/7` opens (`open_link`), as the page at
+    /// that link does on the web. `domain` is a host name, without a scheme,
+    /// port or path; it is kept in lowercase, as host names compare without
+    /// case.
+    ///
+    /// ```jet
+    /// graph: new("Crew").app_links("Crew.Example.com")
+    /// opened: graph.open_link("https://crew.example.com/tasks/7")
+    /// opened // => false
+    /// ```
     app_links: fn(self, domain: String) -> App {
-        host: domain.lower()
+        host: domain.to_lower()
         if host == "" || host.contains("/") || host.contains(":") || host.contains("@") || host.contains(" ") {
             panic("`.app_links(domain: \"{domain}\")` is no host name: write the domain alone, as \"crew.example.com\"")
         }
@@ -2844,16 +2978,24 @@ App: struct {
         self.copy()
     }
 
-    // Opens the screen state `link` addresses, through the graph's route
-    // set, as `go` opens a state: the state's fields are the texts of each
-    // `:name` segment of the screen's path and of each `#App.Query` field in
-    // the query, and the first screen, in the order the graph adds them,
-    // whose path the link's path fits and whose texts make its state opens.
-    // A link is an address (`/tasks/7`), a link of a scheme the app has
-    // (`url_scheme`: `crewboard://tasks/7`) or a web link of one of its
-    // domains (`app_links`: `https://crew.example.com/tasks/7`). Any other
-    // link, and one no screen opens, opens the not-found state: no screen
-    // is current, and `lost_link` gives the link. True when a screen opened.
+    /// Opens the screen state `link` addresses, through the graph's route
+    /// set, as `go` opens a state: the state's fields are the texts of each
+    /// `:name` segment of the screen's path and of each `#App.Query` field in
+    /// the query, and the first screen, in the order the graph adds them,
+    /// whose path the link's path fits and whose texts make its state opens.
+    /// A link is an address (`/tasks/7`), a link of a scheme the app has
+    /// (`url_scheme`: `crewboard://tasks/7`) or a web link of one of its
+    /// domains (`app_links`: `https://crew.example.com/tasks/7`). Any other
+    /// link, and one no screen opens, opens the not-found state: no screen
+    /// is current, and `lost_link` gives the link. True when a screen opened.
+    ///
+    /// ```jet
+    /// graph: new("Crew")
+    /// opened: graph.open_link("/tasks/7")
+    /// lost: graph.lost_link() ?? ""
+    /// opened // => false
+    /// lost // => /tasks/7
+    /// ```
     open_link: fn(self, link: String) -[Net, FS.Read, State]> Bool {
         found: app_link_address(link) ?? return app_link_lost(link)
         cut: found.partition("?")
@@ -2871,8 +3013,13 @@ App: struct {
         app_link_lost(link)
     }
 
-    // The link the not-found state shows (`open_link`), None while a screen
-    // is current or before a link opens.
+    /// The link the not-found state shows (`open_link`), None while a screen
+    /// is current or before a link opens.
+    ///
+    /// ```jet
+    /// graph: new("Crew")
+    /// graph.lost_link() == None // => true
+    /// ```
     lost_link: fn(self) -> String? {
         now: app_graph_current() ?? return None
         if now.state != "" { return None }
@@ -2915,24 +3062,34 @@ App: struct {
         }
     }
 
-    // The activation token of each later launch that handed this running
-    // copy its link (`launch`), in order, "" for a launch the desktop gave
-    // none. A launch's token is the one the desktop's activation protocol
-    // takes to bring the app's window to the front:
-    // `$XDG_ACTIVATION_TOKEN` (Wayland), else `$DESKTOP_STARTUP_ID` (X11).
+    /// The activation token of each later launch that handed this running
+    /// copy its link (`launch`), in order, "" for a launch the desktop gave
+    /// none. A launch's token is the one the desktop's activation protocol
+    /// takes to bring the app's window to the front:
+    /// `$XDG_ACTIVATION_TOKEN` (Wayland), else `$DESKTOP_STARTUP_ID` (X11).
+    ///
+    /// ```jet
+    /// graph: new("Crew")
+    /// graph.activations().len() // => 0
+    /// ```
     activations: fn(self) -> [String] {
         held: APP_GRAPH.guard_read()
         held.value.activations.copy()
     }
 
-    // Runs `run` in the background on a Linux desktop, every `every`
-    // while the app runs, from `launch` on. When `at_login`, the app also
-    // runs at login: `launch` installs its XDG autostart entry
-    // (`{config}/autostart/{id}.desktop`, `desktop_entry`), and a launch
-    // whose graph asks no work to run at login removes it. A run that
-    // fails puts its notice in the app's notice list (`notices`): no
-    // control shows it. Gives back the graph. Panics when `every` isn't
-    // positive.
+    /// Runs `run` in the background on a Linux desktop, every `every`
+    /// while the app runs, from `launch` on. When `at_login`, the app also
+    /// runs at login: `launch` installs its XDG autostart entry
+    /// (`{config}/autostart/{id}.desktop`, `desktop_entry`), and a launch
+    /// whose graph asks no work to run at login removes it. A run that
+    /// fails puts its notice in the app's notice list (`notices`): no
+    /// control shows it. Gives back the graph. Panics when `every` isn't
+    /// positive.
+    ///
+    /// ```jet
+    /// graph: new("Crew").background(15min, fn() Notice! { Ok() }, at_login: true)
+    /// graph.title // => Crew
+    /// ```
     background: fn(self, every: Duration, run: ^^fn() Notice!, at_login: Bool{false}) -> App {
         if every.ns <= 0 {
             panic("background work runs every positive duration, not every {every.ns}ns")
@@ -2942,54 +3099,69 @@ App: struct {
         self.copy()
     }
 
-    // Puts the app's icon in the Linux desktop's tray from `launch` on,
-    // where it stays while the app runs, whatever windows close. `icon`
-    // names it in the desktop's icon theme. Its menu is the items `menu`
-    // makes: the tray asks again every quarter second and after each call
-    // the desktop makes, so a menu made from a live binding (`state`)
-    // follows it, and the desktop hears when the items change. When `menu`
-    // fails, the tray keeps its last items under a first item, which can't
-    // be chosen, with the notice's text. Choosing an item runs it (`item`,
-    // `quit_item`). A desktop with no tray leaves a notice in the app's
-    // notice list (`notices`). Gives back the graph.
+    /// Puts the app's icon in the Linux desktop's tray from `launch` on,
+    /// where it stays while the app runs, whatever windows close. `icon`
+    /// names it in the desktop's icon theme. Its menu is the items `menu`
+    /// makes: the tray asks again every quarter second and after each call
+    /// the desktop makes, so a menu made from a live binding (`state`)
+    /// follows it, and the desktop hears when the items change. When `menu`
+    /// fails, the tray keeps its last items under a first item, which can't
+    /// be chosen, with the notice's text. Choosing an item runs it (`item`,
+    /// `quit_item`). A desktop with no tray leaves a notice in the app's
+    /// notice list (`notices`). Gives back the graph.
+    ///
+    /// ```jet
+    /// graph: new("Crew").tray("crew", fn() -> [MenuItem] Notice! { Ok([MenuItem]{quit_item()}) })
+    /// graph.title // => Crew
+    /// ```
     tray: fn(self, icon: String, make_items: ^^fn() -> [MenuItem] Notice!) -> App {
         ^held: APP_GRAPH.guard_edit()
         held.value.tray = Val(AppTray{icon: icon.copy(), menu: Shared{AppTrayMenu{menu: make_items.move()}}})
         self.copy()
     }
 
-    // Gives the app's window (`.window`) a menu bar: the menus `menus`
-    // makes (`menu`, `edit_menu`, `window_menu`). On a Linux desktop with
-    // a global menu (KDE Plasma's) the window names its menu, a dbusmenu
-    // on the session bus, through org_kde_kwin_appmenu, and the desktop
-    // shows it as the window's menu bar, each item with its key
-    // equivalent. The bar asks `menus` again every quarter second and
-    // after each call the desktop makes, as the tray does; when `menus`
-    // fails, it keeps its last menus under a first entry, which can't be
-    // chosen, with the notice's text. On any desktop, a key pressed in the
-    // window with exactly an enabled item's key equivalent chooses the
-    // item. Choosing an item runs it (`item`, `quit_item`); the Edit and
-    // Window menus' items act on the window. Gives back the graph.
+    /// Gives the app's window (`.window`) a menu bar: the menus `menus`
+    /// makes (`menu`, `edit_menu`, `window_menu`). On a Linux desktop with
+    /// a global menu (KDE Plasma's) the window names its menu, a dbusmenu
+    /// on the session bus, through org_kde_kwin_appmenu, and the desktop
+    /// shows it as the window's menu bar, each item with its key
+    /// equivalent. The bar asks `menus` again every quarter second and
+    /// after each call the desktop makes, as the tray does; when `menus`
+    /// fails, it keeps its last menus under a first entry, which can't be
+    /// chosen, with the notice's text. On any desktop, a key pressed in the
+    /// window with exactly an enabled item's key equivalent chooses the
+    /// item. Choosing an item runs it (`item`, `quit_item`); the Edit and
+    /// Window menus' items act on the window. Gives back the graph.
+    ///
+    /// ```jet
+    /// graph: new("Crew").menu_bar(fn() -> [Menu] Notice! { Ok([Menu]{edit_menu(), window_menu()}) })
+    /// graph.title // => Crew
+    /// ```
     menu_bar: fn(self, menus: ^^fn() -> [Menu] Notice!) -> App {
         ^held: APP_GRAPH.guard_edit()
         held.value.menu_bar = Val(Shared{AppMenuBar{menus: menus.move()}})
         self.copy()
     }
 
-    // Runs `on_resume` each time the app comes back from `launch` on: on
-    // a Linux desktop, when its window takes the focus again after it lost
-    // it, and when the machine wakes from sleep (logind's PrepareForSleep
-    // on the system bus), as the app's lifecycle hears them (`LIFECYCLE`,
-    // a listener of which this subscribes for the graph's life). Losing
-    // the focus and the machine going to sleep take the app away; only a
-    // focus or a wake after that brings it back, and the window being
-    // shown again does not. Coming back, with or without `on_resume`,
-    // first sends the writes the device queued (`offline(.Queue)`) and then
-    // re-runs every live binding at its next read, so the screen shows what
-    // changed while the app was away, in a task of its own. A notice
-    // `on_resume` fails with shows at the top of the window that came back
-    // until a click dismisses it; with no window open it joins the app's
-    // notice list (`notices`). Gives back the graph.
+    /// Runs `on_resume` each time the app comes back from `launch` on: on
+    /// a Linux desktop, when its window takes the focus again after it lost
+    /// it, and when the machine wakes from sleep (logind's PrepareForSleep
+    /// on the system bus), as the app's lifecycle hears them (`LIFECYCLE`,
+    /// a listener of which this subscribes for the graph's life). Losing
+    /// the focus and the machine going to sleep take the app away; only a
+    /// focus or a wake after that brings it back, and the window being
+    /// shown again does not. Coming back, with or without `on_resume`,
+    /// first sends the writes the device queued (`offline(.Queue)`) and then
+    /// re-runs every live binding at its next read, so the screen shows what
+    /// changed while the app was away, in a task of its own. A notice
+    /// `on_resume` fails with shows at the top of the window that came back
+    /// until a click dismisses it; with no window open it joins the app's
+    /// notice list (`notices`). Gives back the graph.
+    ///
+    /// ```jet
+    /// graph: new("Crew").lifecycle(fn() Notice! { Ok() })
+    /// graph.title // => Crew
+    /// ```
     lifecycle: fn(self, on_resume: ^^fn() Notice!) -> App {
         resumer: Shared{AppResume{run: on_resume.move()}}
         ^held: APP_LIFECYCLE.guard_edit()
@@ -3003,16 +3175,21 @@ App: struct {
         self.copy()
     }
 
-    // Gives the server the push services `app.notify(to:)` sends through:
-    // Apple's (`apns`), Google's (`fcm`) and the browsers' (`web`), each
-    // made by its maker (`apns`, `fcm`, `web_push`), which names the
-    // environment variables that hold its keys. This call reads them once,
-    // as secrets, so only an app that names push services reaches `Env`;
-    // a variable that is unset or empty, or that holds no key its service
-    // takes, refuses the server's start, naming the variable and this
-    // call's place. A service left out sends nothing: a push to one of its
-    // devices is skipped. A second `.push` on the graph refuses the start,
-    // naming both places. Gives back the graph.
+    /// Gives the server the push services `app.notify(to:)` sends through:
+    /// Apple's (`apns`), Google's (`fcm`) and the browsers' (`web`), each
+    /// made by its maker (`apns`, `fcm`, `web_push`), which names the
+    /// environment variables that hold its keys. This call reads them once,
+    /// as secrets, so only an app that names push services reaches `Env`;
+    /// a variable that is unset or empty, or that holds no key its service
+    /// takes, refuses the server's start, naming the variable and this
+    /// call's place. A service left out sends nothing: a push to one of its
+    /// devices is skipped. A second `.push` on the graph refuses the start,
+    /// naming both places. Gives back the graph.
+    ///
+    /// ```jet
+    /// graph: new("Crew").push(fcm: fcm("CREW_FCM_ACCOUNT"))
+    /// graph.title // => Crew
+    /// ```
     push: fn(self, *, apns apns_settings: APNs?{None}, fcm fcm_settings: FCM?{None}, web: WebPush?{None}, at: SourceLocation{#caller}) -[Env, State]> App {
         ^held: APP_GRAPH.guard_edit()
         if held.value.push == .Val(first) {
@@ -3022,22 +3199,27 @@ App: struct {
         ^named: AppPush{settings: push_wire.PushSettings{apns: None, fcm: None, web: None}, refused: "", at: at.copy(), again: None}
         if app_push_read(apns_settings, fcm_settings, web) == {
             .Ok(settings) -> { named.settings = settings }
-            .Err(problem) -> named.refused = problem.reason
+            .Err(problem) -> named.refused = problem.reason.copy()
         }
         held.value.push = Val(named)
         self.copy()
     }
 
-    // Lets a native app sign in to a server of the graph (`sign_in`) with
-    // an account core.auth keeps (`auth.register_user`): the server answers
-    // POST `{SESSION_PATH}/sign-in` and `{SESSION_PATH}/refresh` with the
-    // device's tokens, an access token, a core.auth session that lasts
-    // `access`, and a refresh token that lasts `refresh` and works once. A
-    // device the server revokes (`auth.revoke_device`) is signed out when
-    // its access token ends. The graph keeps core.auth's `tokens_login` and
-    // `tokens_refresh` for its servers to call, so the app that gives
-    // `.sessions` reaches `DB` and `Rand`, which they use, here. Gives back
-    // the graph. Panics when a lifetime is under a millisecond.
+    /// Lets a native app sign in to a server of the graph (`sign_in`) with
+    /// an account core.auth keeps (`auth.register_user`): the server answers
+    /// POST `{SESSION_PATH}/sign-in` and `{SESSION_PATH}/refresh` with the
+    /// device's tokens, an access token, a core.auth session that lasts
+    /// `access`, and a refresh token that lasts `refresh` and works once. A
+    /// device the server revokes (`auth.revoke_device`) is signed out when
+    /// its access token ends. The graph keeps core.auth's `tokens_login` and
+    /// `tokens_refresh` for its servers to call, so the app that gives
+    /// `.sessions` reaches `DB` and `Rand`, which they use, here. Gives back
+    /// the graph. Panics when a lifetime is under a millisecond.
+    ///
+    /// ```jet
+    /// graph: new("Crew").sessions(access: 10min, refresh: 7day)
+    /// graph.title // => Crew
+    /// ```
     sessions: fn(self, access: Duration{15min}, refresh: Duration{30day}) -[DB, Rand, State]> App {
         if access.ns < 1000000 || refresh.ns < 1000000 {
             panic("a session's tokens last at least a millisecond, not {access.ns}ns and {refresh.ns}ns")
@@ -3051,13 +3233,18 @@ App: struct {
         self.copy()
     }
 
-    // Shows the app in a window `width` x `height` logical pixels on a Linux
-    // desktop from `launch` on, titled the app's title. The window shows the
-    // current screen (`go`, `open_link`): the node tree its view gives, as
-    // core.ui lays it out and draws it, drawn again when another screen
-    // opens. Closing the window ends the app. A desktop with no display, or
-    // one that fails, leaves a notice in the app's notice list (`notices`).
-    // Gives back the graph. Panics when a side isn't positive.
+    /// Shows the app in a window `width` x `height` logical pixels on a Linux
+    /// desktop from `launch` on, titled the app's title. The window shows the
+    /// current screen (`go`, `open_link`): the node tree its view gives, as
+    /// core.ui lays it out and draws it, drawn again when another screen
+    /// opens. Closing the window ends the app. A desktop with no display, or
+    /// one that fails, leaves a notice in the app's notice list (`notices`).
+    /// Gives back the graph. Panics when a side isn't positive.
+    ///
+    /// ```jet
+    /// graph: new("Crew").window(800, 600)
+    /// graph.title // => Crew
+    /// ```
     window: fn(self, width: Int, height: Int) -> App {
         if width < 1 || height < 1 {
             panic("a window is at least one pixel on each side, not {width}x{height}")
@@ -3067,9 +3254,17 @@ App: struct {
         self.copy()
     }
 
-    // The text of the app's Linux desktop entry: an application named
-    // `title` that `exec` runs with the link it opens (`%u`), handling the
-    // links of each scheme the graph has (`x-scheme-handler/{scheme}`).
+    /// The text of the app's Linux desktop entry: an application named
+    /// `title` that `exec` runs with the link it opens (`%u`), handling the
+    /// links of each scheme the graph has (`x-scheme-handler/{scheme}`).
+    ///
+    /// ```jet
+    /// entry: new("Crew Board").desktop_entry("/usr/bin/crew")
+    /// lines: entry.split("\n").to_list()
+    /// lines[0] // => [Desktop Entry]
+    /// lines[2] // => Name=Crew Board
+    /// lines[3] // => Exec="/usr/bin/crew" %u
+    /// ```
     desktop_entry: fn(self, exec: String) -> String {
         ^lines: [String]{"[Desktop Entry]", "Type=Application", "Name={app_desktop_value(self.title)}", "Exec={app_desktop_exec(exec)} %u", "Terminal=false"}
         ^handlers: ""
@@ -3383,8 +3578,13 @@ Query: struct {
     }
 }
 
-// Starts the app graph, titled `title`: a graph with no services, screens,
-// heads, queue, links or lifecycle listeners of its own yet.
+/// Starts the app graph, titled `title`: a graph with no services, screens,
+/// heads, queue, links or lifecycle listeners of its own yet.
+///
+/// ```jet
+/// graph: new("Crew")
+/// graph.title // => Crew
+/// ```
 new: fn(title: String) -> App {
     ^held: APP_GRAPH.guard_edit()
     held.value = AppGraph{title: title.copy(), apis: [String:AppAPI]{}, endpoints: [String:AppEndpoint]{}, screens: [AppScreen]{}, offline: .Off, install: None, current: None, route_data: [Int]{}, schemes: [String]{}, link_domains: [String]{}, activations: [String]{}, backgrounds: [AppBackground]{}, tray: None, window: None, menu_bar: None, push: None, sessions: None}
@@ -3419,23 +3619,38 @@ WebPush: struct {
     contact: String,
 }
 
-// APNs's settings for `App.push(apns:)`: `key_env` and `key_id_env` name
-// the variables that hold the `.p8` key, as the file or its base64 on one
-// line, and its key ID; `team` and `topic` are the team's ID and the app's
-// bundle ID.
+/// APNs's settings for `App.push(apns:)`: `key_env` and `key_id_env` name
+/// the variables that hold the `.p8` key, as the file or its base64 on one
+/// line, and its key ID; `team` and `topic` are the team's ID and the app's
+/// bundle ID.
+///
+/// ```jet
+/// settings: apns("APNS_KEY", "APNS_KEY_ID", "TEAM1", "example.crew")
+/// settings.topic // => example.crew
+/// ```
 apns: fn(key_env: String, key_id_env: String, team: String, topic: String) -> APNs {
     APNs{key_env: key_env.copy(), key_id_env: key_id_env.copy(), team: team.copy(), topic: topic.copy()}
 }
 
-// FCM's settings for `App.push(fcm:)`: `service_account_env` names the
-// variable that holds the service account file, as the JSON or its base64
-// on one line.
+/// FCM's settings for `App.push(fcm:)`: `service_account_env` names the
+/// variable that holds the service account file, as the JSON or its base64
+/// on one line.
+///
+/// ```jet
+/// settings: fcm("FCM_ACCOUNT")
+/// settings.service_account_env // => FCM_ACCOUNT
+/// ```
 fcm: fn(service_account_env: String) -> FCM { FCM{service_account_env: service_account_env.copy()} }
 
-// Web Push's settings for `App.push(web:)`: `key_env` names the variable
-// that holds the VAPID private key, as the PEM file or its base64 on one
-// line, and `contact` is the `mailto:` or `https:` address push services
-// may write to.
+/// Web Push's settings for `App.push(web:)`: `key_env` names the variable
+/// that holds the VAPID private key, as the PEM file or its base64 on one
+/// line, and `contact` is the `mailto:` or `https:` address push services
+/// may write to.
+///
+/// ```jet
+/// settings: web_push("VAPID_KEY", "mailto:ops@crew.example")
+/// settings.contact // => mailto:ops@crew.example
+/// ```
 web_push: fn(key_env: String, contact: String) -> WebPush {
     WebPush{key_env: key_env.copy(), contact: contact.copy()}
 }
@@ -4147,35 +4362,72 @@ priv AppMenuRun: struct {
     run: fn() Notice!,
 }
 
-// An item labeled `label` that runs `run` when the person chooses it. Its
-// key equivalent `key` is modifiers among Cmd, Ctrl, Alt, Shift and Super
-// and then a key, joined by `+` (`Cmd+Shift+E`); Cmd is the platform's
-// command key, Control on Linux. An item that is not `enabled` shows but
-// can't be chosen. A run that fails puts its notice in the app's notice
-// list (`notices`). Panics on a key equivalent it can't read.
+/// An item labeled `label` that runs `run` when the person chooses it. Its
+/// key equivalent `key` is modifiers among Cmd, Ctrl, Alt, Shift and Super
+/// and then a key, joined by `+` (`Cmd+Shift+E`); Cmd is the platform's
+/// command key, Control on Linux. An item that is not `enabled` shows but
+/// can't be chosen. A run that fails puts its notice in the app's notice
+/// list (`notices`). Panics on a key equivalent it can't read.
+///
+/// ```jet
+/// export: item("Export", fn() Notice! { Ok() }, key: "Cmd+Shift+E", enabled: false)
+/// export.label // => Export
+/// export.key // => Cmd+Shift+E
+/// export.enabled // => false
+/// ```
 item: fn(label: String, run: ^^fn() Notice!, key: String{""}, enabled: Bool{true}) -> MenuItem {
     _: app_menu_shortcut(key)
     MenuItem{label: label.copy(), kind: .Item, key: key.copy(), enabled: enabled, run: Shared{AppMenuRun{run: run.move()}}}
 }
 
-// A separator line between items.
+/// A separator line between items.
+///
+/// ```jet
+/// line: separator()
+/// line.label.len() // => 0
+/// ```
 separator: fn() -> MenuItem { app_menu_entry("", .Separator, "") }
 
-// The item that quits the app (Cmd+Q).
+/// The item that quits the app (Cmd+Q).
+///
+/// ```jet
+/// quit: quit_item()
+/// quit.label // => Quit
+/// quit.key // => Cmd+Q
+/// ```
 quit_item: fn() -> MenuItem { app_menu_entry("Quit", .Quit, "Cmd+Q") }
 
-// The menu titled `title` with the items `items`.
+/// The menu titled `title` with the items `items`.
+///
+/// ```jet
+/// file: menu("File", [MenuItem]{separator(), quit_item()})
+/// file.title // => File
+/// file.items.len() // => 2
+/// ```
 menu: fn(title: String, items: [MenuItem]) -> Menu { Menu{title: title.copy(), items: items.copy()} }
 
-// The Edit menu: Cut (Cmd+X), Copy (Cmd+C) and Paste (Cmd+V), on the text
-// input the window's focus is on, through the clipboard. Cut and Copy take
-// its whole text.
+/// The Edit menu: Cut (Cmd+X), Copy (Cmd+C) and Paste (Cmd+V), on the text
+/// input the window's focus is on, through the clipboard. Cut and Copy take
+/// its whole text.
+///
+/// ```jet
+/// edit: edit_menu()
+/// edit.title // => Edit
+/// edit.items[0].key // => Cmd+X
+/// edit.items[2].label // => Paste
+/// ```
 edit_menu: fn() -> Menu {
     Menu{title: "Edit", items: [MenuItem]{app_menu_entry("Cut", .Cut, "Cmd+X"), app_menu_entry("Copy", .Copy, "Cmd+C"), app_menu_entry("Paste", .Paste, "Cmd+V")}}
 }
 
-// The Window menu: Minimize (Cmd+M), and Close (Cmd+W), which ends the app
-// as closing the window does.
+/// The Window menu: Minimize (Cmd+M), and Close (Cmd+W), which ends the app
+/// as closing the window does.
+///
+/// ```jet
+/// windows: window_menu()
+/// windows.items[0].label // => Minimize
+/// windows.items[1].key // => Cmd+W
+/// ```
 window_menu: fn() -> Menu {
     Menu{title: "Window", items: [MenuItem]{app_menu_entry("Minimize", .Minimize, "Cmd+M"), app_menu_entry("Close", .Quit, "Cmd+W")}}
 }
@@ -4221,7 +4473,7 @@ priv app_menu_key_names: fn(key: String) -> [String] {
     if bits & 2 != 0 { names.push("Alt") }
     if bits & 4 != 0 { names.push("Shift") }
     if bits & 8 != 0 { names.push("Super") }
-    names.push(shortcut.key)
+    names.push(shortcut.key.copy())
     names
 }
 
@@ -4321,7 +4573,7 @@ priv app_link_address: fn(link: String) -> String? {
     if rest.starts_with("/") && app_link_authority(rest) == None { return Val(rest) }
     cut: rest.partition(":")
     if cut.sep == "" || cut.head == "" { return None }
-    scheme: cut.head.lower()
+    scheme: cut.head.to_lower()
     after: cut.tail
     held: APP_GRAPH.guard_read()
     if held.value.schemes.contains(scheme) {
@@ -4340,7 +4592,7 @@ priv app_link_address: fn(link: String) -> String? {
         break
     }
     if authority.contains("@") { return None }
-    host: authority.lower().partition(":").head
+    host: authority.to_lower().partition(":").head
     if !held.value.link_domains.contains(host) { return None }
     Val(path)
 }
@@ -4517,7 +4769,7 @@ priv app_runtime_dir: fn() -[Env]> String {
 priv app_launch_hand: fn(socket: String, link: String, token: String) -[Net, Time.Wait]> Bool {
     ^stream: net.unix_connect(socket) !! return false
     message: live_json.to_string<[String]>([String]{link, token}) !! return false
-    net.unix_write(^stream, "{message}\n") !! return false
+    stream.write("{message}\n") !! return false
     // They are sent: the answer only paces the close, so a failed wait for it
     // still hands them over.
     _: app_launch_line(^stream) !! ""
@@ -4555,7 +4807,7 @@ priv app_launch_serve: fn(graph: App, listener: UnixListener) -[Net, FS.Read, Ti
             ^held: APP_GRAPH.guard_edit()
             held.value.activations.push(given[1].copy())
         }
-        net.unix_write(^peer, "ok\n") !! skip
+        peer.write("ok\n") !! skip
         net.unix_close(peer) !! skip
     }
 }
@@ -4687,9 +4939,13 @@ LifecycleEvent: struct {
 // platform promises a last word before it ends.
 LIFECYCLE: event.new<LifecycleEvent>()
 
-// The app's phase: the latest observation of its run its lifecycle's
-// listeners hear (`LIFECYCLE`), from `launch` on; `None` before `launch`
-// and once the app's window closed.
+/// The app's phase: the latest observation of its run its lifecycle's
+/// listeners hear (`LIFECYCLE`), from `launch` on; `None` before `launch`
+/// and once the app's window closed.
+///
+/// ```jet
+/// phase() == None // => true
+/// ```
 phase: fn() -> Phase? {
     held: APP_LIFECYCLE.guard_read()
     held.value.published.copy()
@@ -4818,12 +5074,12 @@ priv app_observe: fn(moment: AppMoment) -> Bool {
     visibility: if moment == {
         .Shown(shown) -> shown
         .Closed -> Visibility.Hidden
-        .Foreground | .Background | .Suspend | .Wake -> before.visibility
+        .Foreground | .Background | .Suspend | .Wake -> before.visibility.copy()
     }
     execution: if moment == {
         .Suspend -> Execution.Suspending
         .Wake -> Execution.Running
-        .Foreground | .Background | .Shown(_) | .Closed -> before.execution
+        .Foreground | .Background | .Shown(_) | .Closed -> before.execution.copy()
     }
     moved: visibility != before.visibility || execution != before.execution
     if !moved && (reason == .VisibilityChanged || reason == .SleepPreparing) { return false }
@@ -4863,7 +5119,7 @@ priv app_lifecycle_next: fn(handing: Bool) -> LifecycleEvent? {
     held.value.handing = true
     held.value.resuming = observed.came_back
     held.value.published = Val(observed.event.after.copy())
-    Val(observed.event)
+    Val(observed.event.copy())
 }
 
 // Whether the observation LIFECYCLE's listeners hear now brings the app
@@ -4963,7 +5219,7 @@ priv app_xdg_dir: fn(name: String, home: String, fallback: String) -[Env]> Strin
 priv app_desktop_id: fn(title: String) -> String {
     ^id: ""
     ^gap: false
-    loop scalar in unicode.scalars(title.lower()) {
+    loop scalar in unicode.scalars(title.to_lower()) {
         if !"abcdefghijklmnopqrstuvwxyz0123456789".contains(scalar) {
             gap = true
             skip
@@ -5097,7 +5353,7 @@ priv app_remember: fn(permission: Permission, grant: Grant) {
 priv app_asked: fn(permission: Permission) -> Grant? {
     held: ASKED.guard_read()
     loop asked in held.value {
-        if asked.permission == permission { return Val(asked.grant) }
+        if asked.permission == permission { return Val(asked.grant.copy()) }
     }
     None
 }
@@ -5148,8 +5404,11 @@ priv app_permission_key: fn(permission: Permission) -> String {
 // its entry can't wait for the browser.
 priv app_grant_web: fn(said: String?) -> Grant {
     answer: said.copy() ?? return Grant.Restricted
-    if answer == "granted" { return Grant.Granted }
-    if answer == "denied" { return Grant.Denied }
+    if answer == {
+        "granted" -> return Grant.Granted
+        "denied" -> return Grant.Denied
+        else -> {}
+    }
     Grant.Restricted
 }
 
@@ -5650,10 +5909,14 @@ priv FOLDER_CELL: Shared{LiveCell{bytes: [U8]{}}}
 
 priv FOLDER_STORE: "app.folders"
 
-// The folder kept under `key` (`PickedFolder.keep`), in this run or an
-// earlier one; `None` when none is, or it is no longer a folder. A page
-// asks its browser (`app_page_kept_folder`), which may ask the person
-// again for access to it.
+/// The folder kept under `key` (`PickedFolder.keep`), in this run or an
+/// earlier one; `None` when none is, or it is no longer a folder. A page
+/// asks its browser (`app_page_kept_folder`), which may ask the person
+/// again for access to it.
+///
+/// ```jet
+/// kept_folder("crew-exports") == None // => true
+/// ```
 kept_folder: fn(key: String) -[Env, FS.Read, State.Read]> PickedFolder? {
     #if #build.target.os == {
         .Linux -> { return app_kept_folder(key) }
@@ -5865,14 +6128,20 @@ priv app_page_share: fn(link: String) {
     if app_page_copied(link) { __keep_notice(Notice{text: "Copied the link to share it: {link}"}) }
 }
 
-// `body`, taking the files a person drops on it: each one of a kind in
-// `types` goes to `on_drop` as a PickedFile, and a notice `on_drop` fails
-// with shows beside `body`, as a button's does. A native target delivers
-// drops through the window that shows `body`: on Linux the app's window
-// (`App.window`) takes them (`app_window_drop`); the other native targets
-// keep a notice that says their drop target is not built yet and give
-// `body` back as it is. In a page the browser's drop gives the files
-// (`app_drop_web`), which the page keeps and `read` reads from there.
+/// `body`, taking the files a person drops on it: each one of a kind in
+/// `types` goes to `on_drop` as a PickedFile, and a notice `on_drop` fails
+/// with shows beside `body`, as a button's does. A native target delivers
+/// drops through the window that shows `body`: on Linux the app's window
+/// (`App.window`) takes them (`app_window_drop`); the other native targets
+/// keep a notice that says their drop target is not built yet and give
+/// `body` back as it is. In a page the browser's drop gives the files
+/// (`app_drop_web`), which the page keeps and `read` reads from there.
+///
+/// ```jet
+/// body: ui.box([UINode]{})
+/// zone: drop_files(body, [FileType]{.CSV}, fn(_dropped: [PickedFile]) Notice! { Ok() })
+/// _: zone
+/// ```
 drop_files: fn(body: UINode, types: [FileType], on_drop: ^^fn([PickedFile]) Notice!) -> UINode {
     #if #build.target.os == {
         .Linux -> { return app_drop_target(body, types, ^^on_drop) }
@@ -5988,15 +6257,21 @@ priv app_drop_once: fn(run: fn([PickedFile]) Notice!, dropped: [PickedFile]) {
     if run(dropped) == .Err(notice) { __keep_notice(notice) }
 }
 
-// `body` with the context menu `items`, which opens where the person
-// right-clicks on `body`: choosing an item runs it as a menu bar's item
-// runs (`item`, `edit_menu`, `window_menu`), and an item's run that fails
-// adds its notice to the app's notice list (`notices`), which the window
-// shows. On Linux the app's window (`App.window`) opens it over the
-// screen (`app_window_run`); in a web build the page opens it on the
-// browser's `contextmenu` event in place of the browser's own menu
-// (`app_context_web`). The other native targets keep a notice that says
-// their context menu is not built yet and give `body` back as it is.
+/// `body` with the context menu `items`, which opens where the person
+/// right-clicks on `body`: choosing an item runs it as a menu bar's item
+/// runs (`item`, `edit_menu`, `window_menu`), and an item's run that fails
+/// adds its notice to the app's notice list (`notices`), which the window
+/// shows. On Linux the app's window (`App.window`) opens it over the
+/// screen (`app_window_run`); in a web build the page opens it on the
+/// browser's `contextmenu` event in place of the browser's own menu
+/// (`app_context_web`). The other native targets keep a notice that says
+/// their context menu is not built yet and give `body` back as it is.
+///
+/// ```jet
+/// body: ui.box([UINode]{})
+/// menued: context_menu(body, [MenuItem]{item("Rename", fn() Notice! { Ok() }), separator(), quit_item()})
+/// _: menued
+/// ```
 context_menu: fn(body: UINode, items: [MenuItem]) -> UINode {
     #if #build.target.os == {
         .Linux -> { return app_context_target(body, items) }
@@ -6135,20 +6410,26 @@ priv app_context_draw: fn(frame: ui.Frame, open_menu: AppOpenMenu) {
     frame.__draw_menu(open_menu.x, open_menu.y, open_menu.width, open_menu.row, labels, enabled)
 }
 
-// `body` as one a person drags `value` with, named `label`: dropped on a
-// body that takes a `V` (`drop_zone`), `value` goes to that body's
-// `on_drop`; a drop zone that takes another type refuses it. The move
-// needs no drag, too. The keyboard reaches `body`: its first leaf that is
-// neither a button nor a text input joins the focus ring. Space picks it
-// up, the arrow keys step it through the drop zones by their labels,
-// Enter drops it on the one shown and Escape puts it back. A long press on
-// it (half a second, then letting go where it began) opens a menu of the
-// drop zones to move it to. On Linux the app's window (`App.window`)
-// carries the move; in a web build the page does, with the browser's drag
-// and drop, the same keys and, on its `contextmenu` (a long press on a
-// touch screen, or the menu key), the same menu (`app_drag_web`). The
-// other native targets keep a notice that says their drag and drop is not
-// built yet and give `body` back as it is.
+/// `body` as one a person drags `value` with, named `label`: dropped on a
+/// body that takes a `V` (`drop_zone`), `value` goes to that body's
+/// `on_drop`; a drop zone that takes another type refuses it. The move
+/// needs no drag, too. The keyboard reaches `body`: its first leaf that is
+/// neither a button nor a text input joins the focus ring. Space picks it
+/// up, the arrow keys step it through the drop zones by their labels,
+/// Enter drops it on the one shown and Escape puts it back. A long press on
+/// it (half a second, then letting go where it began) opens a menu of the
+/// drop zones to move it to. On Linux the app's window (`App.window`)
+/// carries the move; in a web build the page does, with the browser's drag
+/// and drop, the same keys and, on its `contextmenu` (a long press on a
+/// touch screen, or the menu key), the same menu (`app_drag_web`). The
+/// other native targets keep a notice that says their drag and drop is not
+/// built yet and give `body` back as it is.
+///
+/// ```jet
+/// body: ui.box([UINode]{})
+/// card: draggable<String>(body, "task-7", "Fix the gate")
+/// _: card
+/// ```
 draggable: fn<V: Encode>(body: UINode, value: V, label: String) -> UINode {
     #if #build.target.os == {
         .Linux -> { return app_drag_source(body, value.encode(), Type{V}, label) }
@@ -6160,14 +6441,20 @@ draggable: fn<V: Encode>(body: UINode, value: V, label: String) -> UINode {
     }
 }
 
-// `body`, named `label`, taking the values of type `V` a person drops on
-// it (`draggable`), each to `on_drop`; a notice `on_drop` fails with
-// joins the app's notices, as a button's does, and the window shows it.
-// A value of another type, and a file or text another program drops on
-// it, is refused with a notice and goes nowhere. On Linux the app's
-// window (`App.window`) delivers the drops, and in a web build the page
-// (`app_zone_web`); the other native targets keep a notice that says
-// their drag and drop is not built yet and give `body` back as it is.
+/// `body`, named `label`, taking the values of type `V` a person drops on
+/// it (`draggable`), each to `on_drop`; a notice `on_drop` fails with
+/// joins the app's notices, as a button's does, and the window shows it.
+/// A value of another type, and a file or text another program drops on
+/// it, is refused with a notice and goes nowhere. On Linux the app's
+/// window (`App.window`) delivers the drops, and in a web build the page
+/// (`app_zone_web`); the other native targets keep a notice that says
+/// their drag and drop is not built yet and give `body` back as it is.
+///
+/// ```jet
+/// body: ui.box([UINode]{})
+/// column: drop_zone<String>(body, "Done", fn(_task: String) Notice! { Ok() })
+/// _: column
+/// ```
 drop_zone: fn<V: Decode>(body: UINode, label: String, on_drop: ^^fn(V) Notice!) -> UINode {
     #if #build.target.os == {
         .Linux -> {
@@ -6491,7 +6778,7 @@ priv app_resumed_dismissed: fn(frame: ui.Frame, back: ^Notice?) -> Bool {
 // dialog matches it (`app_file_filter`): its name ends as one of the
 // kind's patterns, in any case.
 priv app_file_kind: fn(name: String, types: [FileType]) -> Bool {
-    lower: name.lower()
+    lower: name.to_lower()
     loop kind in types {
         loop glob in app_file_filter(kind).globs {
             if lower.ends_with(glob.removeprefix("*")) { return true }
@@ -6553,7 +6840,7 @@ priv app_save_web: fn(suggested: String, bytes: [U8], types: [FileType]) -> Bool
 // whose pattern its name matches, else the first kind's first one.
 priv app_save_media: fn(suggested: String, types: [FileType]) -> String {
     if types.len() == 0 { return "application/octet-stream" }
-    name: suggested.lower()
+    name: suggested.to_lower()
     loop kind in types {
         filter: app_file_filter(kind)
         loop (at, glob) in filter.globs {
@@ -6902,10 +7189,13 @@ priv app_orientation: fn(reading: dbus.DbusValue?) -> Orientation? {
 // How the device is held, by the sensor proxy's name for it, which a page
 // gives too; `None` for "undefined" and any other name.
 priv app_orientation_named: fn(name: String) -> Orientation? {
-    if name == "normal" { return Val(Orientation.Upright) }
-    if name == "bottom-up" { return Val(Orientation.UpsideDown) }
-    if name == "left-up" { return Val(Orientation.LeftUp) }
-    if name == "right-up" { return Val(Orientation.RightUp) }
+    if name == {
+        "normal" -> return Val(Orientation.Upright)
+        "bottom-up" -> return Val(Orientation.UpsideDown)
+        "left-up" -> return Val(Orientation.LeftUp)
+        "right-up" -> return Val(Orientation.RightUp)
+        else -> {}
+    }
     None
 }
 
@@ -7108,8 +7398,8 @@ priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Rea
                     chosen: app_context_chosen(frame, open)
                     open = None
                     stale = true
-                    if chosen == .Val(item) {
-                        _: app_window_choose(window, frame, ^tree, ^focused, item)
+                    if chosen == .Val(item_value) {
+                        _: app_window_choose(window, frame, ^tree, ^focused, item_value)
                     }
                     skip
                 }
@@ -7171,7 +7461,7 @@ priv app_window_run: fn(title: String, size: AppWindow) -[Env, Exec.Exit, FS.Rea
         if !stale { skip }
         tree.__draw(frame)
         if picked == .Val(held) { app_picked_draw(frame, tree, held) }
-        if open == .Val(menu) { app_context_draw(frame, menu) }
+        if open == .Val(menu_value) { app_context_draw(frame, menu_value) }
         app_notice_draw(frame)
         if back == .Val(notice) { app_resumed_draw(frame, notice) }
         drawn = true
@@ -7467,8 +7757,8 @@ priv app_window_keep: fn(window: ui.Window) {
 priv app_window_watch: fn(waker: ^^sys.Fd?) -[Env, Time.Wait, State]> {
     fd: waker ?? return
     pair: channel<Int>()
-    ^held: APP_WINDOW_WAKE.guard_edit()
-    held.value.wakes = [Sender<Int>]{pair.sender}
+    held: APP_WINDOW_WAKE.guard_edit()
+    held.value.wakes = [Sender<Int>]{pair.sender.copy()}
     relaying: task { app_window_relay(pair.receiver, fd) }
     relaying.detach()
 }
@@ -7604,9 +7894,9 @@ priv app_window_ask_paste: fn() -> Receiver<String?>? {
     ^held: APP_WINDOW_WAKE.guard_edit()
     if held.value.wakes.len() == 0 { return None }
     pair: channel<String?>()
-    held.value.pastes.push(pair.sender)
+    held.value.pastes.push(pair.sender.copy())
     app_window_rouse(^held.value)
-    Val(pair.receiver)
+    Val(pair.receiver.copy())
 }
 
 // The clipboard's text through `window`; None when it holds none. A read
@@ -7918,7 +8208,7 @@ priv app_lifecycle_test_hear: fn(moment: AppMoment) -> [String] {
     )
     ^focused: -1
     loop frame in window.frames() {
-        loop event in frame.events() { _: tree.__input(frame, event, ^focused) }
+        loop event_value in frame.events() { _: tree.__input(frame, event_value, ^focused) }
     }
     assert_eq(seen.rows, [String]{"click", "change abc", "drop text dropped", "drop uri https://example.test/"})
     assert(!ui_rt.web_attached())
@@ -8332,6 +8622,12 @@ BlobError: enum {
     Storage(String),
 
     impl Display {
+        /// The fixed caller-facing sentence for the failure.
+        ///
+        /// ```jet
+        /// text: fn(error: BlobError) -> String { "{error}" }
+        /// text(BlobError.WrongType) // => Unsupported file type.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .WrongType -> "Unsupported file type."
@@ -8341,6 +8637,12 @@ BlobError: enum {
     }
 
     impl Debug {
+        /// The failure with its detail.
+        ///
+        /// ```jet
+        /// detail: fn(error: BlobError) -> String { error.debug() }
+        /// detail(BlobError.Storage("disk full")) // => blob storage error: disk full
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .WrongType -> "blob rejected: wrong file type"
@@ -8365,8 +8667,13 @@ Blobs: struct {
     }
 }
 
-// The blob store `name`. A served app answers GET `{BLOB_PATH}/<id>` with a
-// blob from any store made so far (`blob_url`).
+/// The blob store `name`. A served app answers GET `{BLOB_PATH}/<id>` with a
+/// blob from any store made so far (`blob_url`).
+///
+/// ```jet
+/// avatars: blobs("avatars")
+/// avatars.name // => avatars
+/// ```
 blobs: fn(name: String) -> Blobs {
     ^held: BLOBS.guard_edit()
     if !held.value.stores.contains(name) { held.value.stores.push(name.copy()) }
@@ -8378,7 +8685,11 @@ blobs: fn(name: String) -> Blobs {
 // blob's id admits, and 404 to any other caller.
 BLOB_PATH: "/__jet/blobs"
 
-// The address a served app answers the blob `id` at.
+/// The address a served app answers the blob `id` at.
+///
+/// ```jet
+/// blob_url(BlobID.from_string("b1")) // => /__jet/blobs/b1
+/// ```
 blob_url: fn(id: BlobID) -> String { "{BLOB_PATH}/{id.raw()}" }
 
 // The directory, under the working directory, where each request's upload
@@ -9371,11 +9682,11 @@ priv CRON_SEARCH_DAYS: 2928
 priv cron_parse: fn(text: String) -> CronLine? {
     parsed: cron_syntax.parse_cron(text) ?? return None
     Val(CronLine{
-        minutes: parsed.minutes,
-        hours: parsed.hours,
-        days: parsed.days,
-        months: parsed.months,
-        weekdays: parsed.weekdays,
+        minutes: parsed.minutes.copy(),
+        hours: parsed.hours.copy(),
+        days: parsed.days.copy(),
+        months: parsed.months.copy(),
+        weekdays: parsed.weekdays.copy(),
         any_day: parsed.any_day,
         any_weekday: parsed.any_weekday,
     })
@@ -10116,14 +10427,21 @@ priv live_fields: fn(raw: [U8]) -> [String]? {
     Val(fields)
 }
 
-// Publish the canonical display of a CRDT document onto session `over`
-// (jet_sync_publish). A session keeps its generation and merged document; a
-// publication that changes the document advances the generation, and a
-// duplicate delivery returns the existing receipt. The document merges only
-// facts that survive the display: map keys with equal values, list members and
-// counter components. A conflicting map value or a differing text document is
-// denied rather than replaced by a lexical winner. The native runtime installs
-// no live transport subscribers.
+/// Publish the canonical display of a CRDT document onto session `over`
+/// (jet_sync_publish). A session keeps its generation and merged document; a
+/// publication that changes the document advances the generation, and a
+/// duplicate delivery returns the existing receipt. The document merges only
+/// facts that survive the display: map keys with equal values, list members and
+/// counter components. A conflicting map value or a differing text document is
+/// denied rather than replaced by a lexical winner. The native runtime installs
+/// no live transport subscribers.
+///
+/// ```jet
+/// refused: sync("[1]", " ")
+/// unread: sync("not a document", "board")
+/// refused // => SyncError(invalid session)
+/// unread // => SyncError(document is not a canonical CRDT value)
+/// ```
 sync: fn(doc_show: String, over: String) -> String {
     if over.trim() == "" || over.len() > SYNC_MAX_SESSION || unicode.has_control(over) {
         return "SyncError(invalid session)"
@@ -10180,7 +10498,7 @@ priv sync_session_decode: fn(value: String) -> SyncSession? {
     cut: value.partition(":")
     if cut.sep == "" { return None }
     generation: Int.parse(cut.head) !! return None
-    Val(SyncSession{generation: generation, document: cut.tail})
+    Val(SyncSession{generation: generation, document: cut.tail.copy()})
 }
 
 // The canonical document `value` names, or None when it is malformed or not in
@@ -10219,8 +10537,8 @@ priv sync_document_merge: fn(left: String, right: String) -> String? {
         merged = sync_map_show(entries)
     } else if left.starts_with("SyncList(") && right.starts_with("SyncList(") {
         ^items: sync_list_items(left) ?? return None
-        loop item in sync_list_items(right) ?? return None {
-            items = sync_pair_insert(items, item) ?? items
+        loop item_value in sync_list_items(right) ?? return None {
+            items = sync_pair_insert(items, item_value) ?? items
         }
         if items.len() > SYNC_MAX_ENTRIES { return None }
         merged = sync_list_show(items)
@@ -10257,7 +10575,7 @@ priv sync_map_entries: fn(value: String) -> [String:String]? {
         if !sync_token_valid(pair.first) || pair.second.len() > SYNC_MAX_TEXT || entries.get(pair.first) != .None {
             return None
         }
-        _: entries.add(pair.first, pair.second)
+        _: entries.add(pair.first.copy(), pair.second.copy())
     }
     Val(entries)
 }
@@ -10279,7 +10597,7 @@ priv sync_list_items: fn(value: String) -> [SyncPair]? {
     ^items: [SyncPair]{}
     loop pair in sync_syntax.list_body(body) ?? return None {
         if !sync_token_valid(pair.first) || pair.second.len() > SYNC_MAX_TEXT { return None }
-        items = sync_pair_insert(items, SyncPair{first: pair.first, second: pair.second}) ?? return None
+        items = sync_pair_insert(items, SyncPair{first: pair.first.copy(), second: pair.second.copy()}) ?? return None
     }
     if items.len() > SYNC_MAX_ENTRIES { return None }
     Val(items)
@@ -10315,7 +10633,7 @@ priv sync_counter_entries: fn(value: String) -> [String:SyncCount]? {
         positive: Int.parse(entry.positive) !! return None
         negative: Int.parse(entry.negative) !! return None
         if !sync_token_valid(entry.replica) || counts.get(entry.replica) != .None { return None }
-        _: counts.add(entry.replica, SyncCount{positive: positive, negative: negative})
+        _: counts.add(entry.replica.copy(), SyncCount{positive: positive, negative: negative})
     }
     if counts.len() > SYNC_MAX_REPLICAS { return None }
     // The checked total of positive minus negative counts must stay an Int.

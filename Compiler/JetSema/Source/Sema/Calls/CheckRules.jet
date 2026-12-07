@@ -48,6 +48,7 @@ use {
         marker_find,
         marker_option_word,
         marker_option_variant_string,
+        marker_option_variant_strings,
         NAME_MARKER_CODABLE,
         NAME_CODABLE_TAG,
         NAME_FIELD,
@@ -182,11 +183,11 @@ sema_call_rules: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, 
         rule_receiver: sema_user_rule_receiver(graph.interner, ^type_delta, graph.interner.names, graph.modules[written_index].program.tables, graph.modules[declaring_index].program.tables, declaration, marker)
         if declaration.check == .Val(span) {
             value: sema_checked_comptime(graph.interner, ^type_delta, rule_receiver) ?? skip
-            rules.push(SemaCallRule{module_identity: resolved.declaring_module_identity, marker: sema_graph_name_text(graph, declaration.name), span: span, value: value.move(), paired: declaration.pairs != None})
+            rules.push(SemaCallRule{module_identity: resolved.declaring_module_identity.copy(), marker: sema_graph_name_text(graph, declaration.name), span: span, value: value.move(), paired: declaration.pairs != None})
         }
         if lowers && declaration.lower == .Val(span) {
             value: sema_checked_comptime(graph.interner, ^type_delta, rule_receiver) ?? skip
-            rules.push(SemaCallRule{module_identity: resolved.declaring_module_identity, marker: sema_graph_name_text(graph, declaration.name), span: span, value: value, lowers: true})
+            rules.push(SemaCallRule{module_identity: resolved.declaring_module_identity.copy(), marker: sema_graph_name_text(graph, declaration.name), span: span, value: value, lowers: true})
         }
     }
     rules
@@ -595,8 +596,13 @@ sema_rule_call_value: fn(type_delta: ^[InternerDelta], environment_tables: ASTTa
         callee_key: sema_symbol_key(program, check.context, id)
         callee_identity = sema_rule_identity(graph, callee_key, ^check.context.rule_identities)
     }
+    // The loops around the call in its own body, outermost first: a lambda's
+    // body starts with none (check.scopes.loop_depth), though the loops of
+    // the body it is written in stay on check.context.defers.loops.
+    around: check.context.defers.loops.len()
+    first_loop: if around > check.scopes.loop_depth { around - check.scopes.loop_depth } else { 0 }
     ^heard: SemaCallRuleHeard{
-        words: [Int]{0, 0, 1, 2, 3, span.start, span.end, 4, name_span.start, name_span.end, args.len(), 0, 0, 0, check.scopes.loop_depth},
+        words: [Int]{0, 0, 1, 2, 3, span.start, span.end, 4, name_span.start, name_span.end, args.len(), 0, 0, 0, around - first_loop},
         texts: [String]{caller, callee_identity, "{environment.module_name}", file.copy(), "{name}"},
         types: [TComptimeValue]{},
         values: [TComptimeValue]{},
@@ -635,6 +641,12 @@ sema_rule_call_value: fn(type_delta: ^[InternerDelta], environment_tables: ASTTa
     heard.words.push(type_args.len())
     loop ty in type_args {
         heard.types.push(sema_comptime_reflection_type_id(graph, ^type_delta, environment.module_row, ty))
+        heard.words.push(heard.types.len() - 1)
+    }
+    loop at in first_loop..<around {
+        over: check.context.defers.loops[at].over
+        over_ty: if type_is_none(over) { types_intern_syntax(graph.interner, ^type_delta, Type.Named{name: "_"}) } else { TypeID{id: over.id} }
+        heard.types.push(sema_comptime_reflection_type_id(graph, ^type_delta, environment.module_row, over_ty))
         heard.words.push(heard.types.len() - 1)
     }
     heard
@@ -1076,7 +1088,7 @@ sema_rule_known_zero_arg_call: fn(callee: DeclID, program: SemaProgramTables, en
         if ast_stmt_kind(tables, body[0]) == .Expr { body_expr = Val(ast_stmt_expr(tables, body[0]).expr) }
         if ast_stmt_kind(tables, body[0]) == .Return { body_expr = ast_stmt_return(tables, body[0]).value }
         expr: body_expr ?? return None
-        if sema_rule_literal(program.registration_graph.interner.names, tables, tables, expr) == .Val(lit) { return lit.known }
+        if sema_rule_literal(program.registration_graph.interner.names, tables, tables, expr) == .Val(lit) { return lit.known.copy() }
         if ast_expr_kind(tables, expr) == .Field {
             field_view: ast_expr_field(tables, expr)
             variant: field_view.member
@@ -1479,7 +1491,7 @@ sema_rule_value_struct_dyn: fn(type_delta: ^[InternerDelta], graph: SemaRegistra
 sema_rule_value_enum_dyn: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, module_index: Int, definition: EnumDef, value: TComptimeValue, depth: Int) -> TComptimeValue? {
     mod_tables: graph.modules[module_index].program.tables
     has_tag_opt: if marker_find(definition.type_markers, NAME_MARKER_CODABLE) == .Val(cm) {
-        marker_option_variant_string(graph.interner.names, mod_tables, mod_tables, definition.type_markers[cm], NAME_CODABLE_TAG, NAME_FIELD) != None || marker_option_word(mod_tables, mod_tables, definition.type_markers[cm], NAME_CODABLE_TAG) == Val(NAME_KW_NONE)
+        marker_option_variant_string(graph.interner.names, mod_tables, mod_tables, definition.type_markers[cm], NAME_CODABLE_TAG, NAME_FIELD) != None || marker_option_variant_strings(graph.interner.names, mod_tables, mod_tables, definition.type_markers[cm], NAME_CODABLE_TAG, "Adjacent") != None || marker_option_word(mod_tables, mod_tables, definition.type_markers[cm], NAME_CODABLE_TAG) == Val(NAME_KW_NONE)
     } else { false }
     if definition.serde_markers.len() > 0 || has_tag_opt {
         return None
@@ -1660,8 +1672,9 @@ sema_call_rule_word_put: fn(out: ^[U8], word: Int) {
 // one), whether its rule is paired and how many loops the call is written
 // in, then its receiver's argument words (zeros when it has none) and each
 // argument's, then the count of its table's keys and each key's text, then
-// the count of its explicit type arguments and each one's type, which end
-// the row: the next row starts after its last type argument. An argument's
+// the count of its explicit type arguments and each one's type, then the
+// type each of its loops walks, outermost first, which end the row: the
+// next row starts after its innermost loop's type. An argument's
 // words are its label (0 when it has none, else its text's index plus
 // one), type, known value (0 when the build does not know it, else its
 // index plus one), named function (0 when it names none, else its
@@ -1734,6 +1747,8 @@ sema_call_rule_columns_add: fn(columns: ^SemaCallRuleColumns, staged: ^^SemaComp
     loop key in keys + 1..<keys + 1 + words[keys] { words[key] = texts[words[key]] }
     type_args: keys + 1 + words[keys]
     loop at in type_args + 1..<type_args + 1 + words[type_args] { words[at] = types[words[at]] }
+    loops: type_args + 1 + words[type_args]
+    loop at in loops..<loops + words[SEMA_CALL_RULE_LOOPS_WORD] { words[at] = types[words[at]] }
     loop word in words { sema_call_rule_word_put(^columns.words, word) }
 }
 
@@ -1844,7 +1859,7 @@ sema_call_rule_batch_text: fn(paired: Bool{false}, lowers: Bool{false}) -> Strin
     t: "__jet_t"
     answer: if lowers { "CompilerLowering?" } else { "CompilerRejection?" }
     call: sema_call_rule_call_text("row")
-    unpack: "        ^{w}: [Int]{{}}\n        ^__jet_word: 0\n        ^__jet_shift: 0\n        loop __jet_byte in __jet_b {{\n            __jet_part: Int{{__jet_byte}}\n            __jet_word += (__jet_part & 127) << __jet_shift\n            __jet_shift += 7\n            if __jet_part < 128 {{\n                {w}.push(__jet_word)\n                __jet_word = 0\n                __jet_shift = 0\n            }}\n        }}\n        ^__jet_rows: [Int]{{}}\n        ^__jet_at: 0\n        loop __jet_at < {w}.len() {{\n            __jet_rows.push(__jet_at)\n            __jet_keys: __jet_at + {SEMA_CALL_RULE_ARGS_WORD} + {SEMA_CALL_RULE_ARG_WORDS} * {w}[__jet_at + {SEMA_CALL_RULE_COUNT_WORD}]\n            __jet_types: __jet_keys + 1 + {w}[__jet_keys]\n            __jet_at = __jet_types + 1 + {w}[__jet_types]\n        }}\n"
+    unpack: "        ^{w}: [Int]{{}}\n        ^__jet_word: 0\n        ^__jet_shift: 0\n        loop __jet_byte in __jet_b {{\n            __jet_part: Int{{__jet_byte}}\n            __jet_word += (__jet_part & 127) << __jet_shift\n            __jet_shift += 7\n            if __jet_part < 128 {{\n                {w}.push(__jet_word)\n                __jet_word = 0\n                __jet_shift = 0\n            }}\n        }}\n        ^__jet_rows: [Int]{{}}\n        ^__jet_at: 0\n        loop __jet_at < {w}.len() {{\n            __jet_rows.push(__jet_at)\n            __jet_keys: __jet_at + {SEMA_CALL_RULE_ARGS_WORD} + {SEMA_CALL_RULE_ARG_WORDS} * {w}[__jet_at + {SEMA_CALL_RULE_COUNT_WORD}]\n            __jet_types: __jet_keys + 1 + {w}[__jet_keys]\n            __jet_at = __jet_types + 1 + {w}[__jet_types] + {w}[__jet_at + {SEMA_CALL_RULE_LOOPS_WORD}]\n        }}\n"
     checks: if lowers { "        [loop row in __jet_rows {{ __jet_r[{w}[row]].lower({call}) }}]\n" } else if paired { "        ^__jet_first: [Int]{{}}\n        ^__jet_seen: [String: Int]{{}}\n        loop row in __jet_rows {{\n            ^first: -1\n            if __jet_r[{w}[row]].row({call}) == .Val(key) {{\n                at: row + {SEMA_CALL_RULE_ARGS_WORD} + {SEMA_CALL_RULE_ARG_WORDS} * {w}[row + {SEMA_CALL_RULE_COUNT_WORD}]\n                loop k in 1..<{w}[at] + 1 {{\n                    if __jet_seen.get(\"{{{t}[{w}[at + k]]}}|{{key}}\") == .Val(earlier) && (first < 0 || earlier < first) {{ first = earlier }}\n                }}\n                own: \"{{{t}[{w}[at + {w}[at]]]}}|{{key}}\"\n                if __jet_seen.get(own) == None {{ __jet_seen[own] = row }}\n            }}\n            __jet_first.push(first)\n        }}\n        [loop (at, row) in __jet_rows {{ __jet_r[{w}[row]].check({call}, if __jet_first[at] < 0 {{ None }} else {{ Val({sema_call_rule_call_text("__jet_first[at]")}) }})! }}]\n" } else { "        [loop row in __jet_rows {{ __jet_r[{w}[row]].check({call})! }}]\n" }
     "RULE_BATCH: if {{\n    true -> {{\n        __jet_r: {SEMA_CALL_RULE_RULES_LOCAL}\n        __jet_b: {SEMA_CALL_RULE_WORDS_LOCAL}\n        {t}: {SEMA_CALL_RULE_TEXTS_LOCAL}\n        __jet_y: {SEMA_CALL_RULE_TYPES_LOCAL}\n        __jet_v: {SEMA_CALL_RULE_VALUES_LOCAL}\n        __jet_f: {SEMA_CALL_RULE_FUNCTIONS_LOCAL}\n        __jet_p: {SEMA_CALL_RULE_WRITTEN_LOCAL}\n        __jet_x: {SEMA_CALL_RULE_EXPRS_LOCAL}\n{unpack}{checks}    }}\n    else -> [{answer}]{{}}\n}}\n"
 }
@@ -1871,7 +1886,7 @@ sema_call_rule_batch_read_tables: fn(paired: Bool{false}, lowers: Bool{false}) -
     errors: [loop diagnostic in parsed.diagnostics if diagnostic.severity == DIAGNOSTIC_ERROR { diagnostic }]
     if errors.len() > 0 { return Err(sema_prelude_text_error(file, text, errors)) }
     if parsed.program.items.len() == 1 {
-        if parsed.program.items[0] == .Const(_) { return Ok(parsed.program.tables) }
+        if parsed.program.items[0] == .Const(_) { return Ok(parsed.program.tables.copy()) }
     }
     Err(SemaPreludeTextError{file: file, line: None, message: "is not one constant"})
 }
@@ -1887,7 +1902,8 @@ sema_call_rule_call_text: fn(row: String) -> String {
     source: "{w}[{row} + {SEMA_CALL_RULE_SOURCE_WORD}]"
     keys: "{row} + {SEMA_CALL_RULE_ARGS_WORD} + {SEMA_CALL_RULE_ARG_WORDS} * {w}[{row} + {SEMA_CALL_RULE_COUNT_WORD}]"
     types: "{keys} + 1 + {w}[{keys}]"
-    "CompilerCall{{caller: {t}[{w}[{row} + 1]].copy(), callee: {t}[{w}[{row} + 2]].copy(), module: {t}[{w}[{row} + 3]].copy(), span: {span}, name: CompilerName{{text: {t}[{w}[{row} + 7]].copy(), span: {name_span}}}, args: [loop arg in 0..<{w}[{row} + {SEMA_CALL_RULE_COUNT_WORD}] {{ {argument} }}], receiver: if {w}[{row} + {SEMA_CALL_RULE_HAS_RECEIVER_WORD}] == 0 {{ None }} else {{ Val({receiver}) }}, source: if {source} == 0 {{ None }} else {{ Val({t}[{source} - 1].copy()) }}, type_args: [loop k in 0..<{w}[{types}] {{ __jet_y[{w}[{types} + 1 + k]].copy() }}], loops: {w}[{row} + {SEMA_CALL_RULE_LOOPS_WORD}]}}"
+    loops: "{types} + 1 + {w}[{types}]"
+    "CompilerCall{{caller: {t}[{w}[{row} + 1]].copy(), callee: {t}[{w}[{row} + 2]].copy(), module: {t}[{w}[{row} + 3]].copy(), span: {span}, name: CompilerName{{text: {t}[{w}[{row} + 7]].copy(), span: {name_span}}}, args: [loop arg in 0..<{w}[{row} + {SEMA_CALL_RULE_COUNT_WORD}] {{ {argument} }}], receiver: if {w}[{row} + {SEMA_CALL_RULE_HAS_RECEIVER_WORD}] == 0 {{ None }} else {{ Val({receiver}) }}, source: if {source} == 0 {{ None }} else {{ Val({t}[{source} - 1].copy()) }}, type_args: [loop k in 0..<{w}[{types}] {{ __jet_y[{w}[{types} + 1 + k]].copy() }}], loops: [loop k in 0..<{w}[{row} + {SEMA_CALL_RULE_LOOPS_WORD}] {{ __jet_y[{w}[{loops} + k]].copy() }}]}}"
 }
 
 // The SourceSpan in the file of the call whose row starts at the word

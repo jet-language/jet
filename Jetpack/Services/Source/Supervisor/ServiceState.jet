@@ -1,9 +1,12 @@
 // Durable per-service runtime state under `.jet/services/<canonical-name>/`:
 // the verified process identity (`pid`), the lifecycle facts (`lifecycle`),
-// allocated ports, the shutdown marker, supervisor errors, and captured logs.
-// Every state file is replaced whole, so a reader never sees half a record.
+// allocated ports, the shutdown marker, the supervisor log, and captured
+// output. Every state file is replaced whole, so a reader never sees half a
+// record.
 use {
     files: core.files
+    json: core.encoding.json
+    log: core.log
     sys: core.sys
 }
 
@@ -16,6 +19,8 @@ SERVICES_MAX_LIFECYCLE_BYTES: 16384
 SERVICES_MAX_GENERATION: 1000000
 
 SERVICES_MAX_FAILURE_BYTES: 1024
+
+SERVICES_MAX_SUPERVISOR_LOG_BYTES: 65536
 
 SERVICES_SUPERVISOR_ENV: ENV_JETPACK_SERVICE_SUPERVISOR
 
@@ -100,7 +105,7 @@ services_phase_can_transition: fn(from: ServicePhase, to: ServicePhase) -> Bool 
     }
 }
 
-// Failure and recovery text persisted into `lifecycle` / `supervisor.error`
+// Failure and recovery text persisted into `lifecycle` / `supervisor.log`
 // stays single-line and strictly bounded to SERVICES_MAX_FAILURE_BYTES.
 services_bound_failure_text: fn(message: String) -> String {
     ^clean: [U8]{}
@@ -127,7 +132,8 @@ services_bound_failure_text: fn(message: String) -> String {
 
 // Durable facts for one supervised generation: the authority, containment,
 // phase, and recovery reason keep a record explainable after the supervisor
-// or the service has exited.
+// or the service has exited. `conflict` is the declared port or socket a
+// failed start found already held, which the parent `up` reports by type.
 LifecycleFacts: struct {
     backend: String,
     generation: Int,
@@ -138,6 +144,7 @@ LifecycleFacts: struct {
     unit: String?,
     guardian: String?,
     dependencies: [String],
+    conflict: ServiceConflict?,
 }
 
 // Which platform authority contains a service generation.
@@ -203,8 +210,12 @@ services_pid_path: fn(dir: String) -> String { files.join(dir, "pid") }
 
 services_stopping_path: fn(dir: String) -> String { files.join(dir, ".stopping") }
 
-services_supervisor_error_path: fn(dir: String) -> String {
-    files.join(dir, "supervisor.error")
+// Every lifecycle transition and failure of one service, as canonical
+// core.log JSON lines. The `lifecycle` file stays the state transitions are
+// decided on; this log is the evidence `services logs` shows and the failure
+// `services health` and the parent `up` report.
+services_supervisor_log_path: fn(dir: String) -> String {
+    files.join(dir, "supervisor.log")
 }
 
 services_supervisor_pid_path: fn(dir: String) -> String { files.join(dir, "supervisor.pid") }
@@ -219,10 +230,117 @@ services_stderr_path: fn(dir: String) -> String { files.join(dir, "stderr.log") 
 
 // The recorded supervisor failure for `plan`, if any.
 services_supervisor_failure: fn(project_dir: String, plan: DevServicePlan) -[FS]> String? {
-    text: services_read_text_bounded(services_supervisor_error_path(services_service_dir(project_dir, plan.name)), SERVICES_MAX_STATE_BYTES) !! return None
-    error: text.trim()
-    if error == "" { return None }
-    Val(error.copy())
+    services_recorded_failure(services_service_dir(project_dir, plan.name))
+}
+
+// A parsed supervisor log record: its level, body, `event` field, and every
+// field as text.
+SupervisorLogEntry: struct {
+    level: log.LogLevel,
+    body: String,
+    event: String,
+    fields: [log.LogField],
+}
+
+// Append `entry` to the supervisor log of `dir`. The log is replaced whole
+// like every other state file and keeps only its newest records within
+// SERVICES_MAX_SUPERVISOR_LOG_BYTES.
+services_append_supervisor_record: fn(dir: String, entry: log.LogRecord) -[FS, Env]> {
+    path: services_supervisor_log_path(dir)
+    existing: services_read_text_bounded(path, SERVICES_MAX_SUPERVISOR_LOG_BYTES) !! ""
+    ^kept: services_lines(existing)
+    kept.push(log.format(log.formatter("json"), entry))
+    ^total: 0
+    loop line in kept { total += line.bytes().len() + 1 }
+    ^first: 0
+    loop first < kept.len() - 1 && total > SERVICES_MAX_SUPERVISOR_LOG_BYTES {
+        total -= kept[first].bytes().len() + 1
+        first += 1
+    }
+    ^text: ""
+    loop index in first..<kept.len() { text = "{text}{kept[index]}\n" }
+    services_write_atomic(path, text.bytes()).drop("supervisor log evidence is best-effort")
+}
+
+// Record a failure of the service in `dir`; it stays the current failure
+// until a later clear record.
+services_record_failure: fn(dir: String, message: String) -[FS, Env]> {
+    services_append_supervisor_record(dir, log.record(.Error, services_bound_failure_text(message), [log.LogField]{log.field("event", "failure")}))
+}
+
+// Record that the current failure of `dir`, if any, no longer applies:
+// `reason` is `start` for a new generation, `stopped` or `down`.
+services_clear_failure: fn(dir: String, reason: String) -[FS, Env]> {
+    if services_recorded_failure(dir) == None { return }
+    services_append_supervisor_record(dir, log.record(.Info, reason, [log.LogField]{log.field("event", "clear")}))
+}
+
+// The body of the newest failure record of `dir`, unless a clear record
+// follows it.
+services_recorded_failure: fn(dir: String) -[FS]> String? {
+    text: services_read_text_bounded(services_supervisor_log_path(dir), SERVICES_MAX_SUPERVISOR_LOG_BYTES) !! return None
+    lines: services_lines(text)
+    ^index: lines.len() - 1
+    loop index >= 0 {
+        entry: services_parse_supervisor_record(lines[index])
+        index -= 1
+        found: entry ?? skip
+        if found.event == "failure" { return Val(found.body) }
+        if found.event == "clear" { return None }
+    }
+    None
+}
+
+// The supervisor log of `dir` in the core.log text layout, one record a line.
+services_supervisor_log_text: fn(dir: String) -[FS]> String {
+    text: services_read_text_bounded(services_supervisor_log_path(dir), SERVICES_MAX_SUPERVISOR_LOG_BYTES) !! return ""
+    ^out: ""
+    loop line in services_lines(text) {
+        found: services_parse_supervisor_record(line) ?? skip
+        out = "{out}{log.format(log.formatter("text"), log.record(found.level, found.body, found.fields))}\n"
+    }
+    out
+}
+
+services_parse_supervisor_record: fn(line: String) -> SupervisorLogEntry? {
+    tree: json.parse(line) !! return None
+    if tree == .Object(members) {
+        ^level: log.LogLevel.Info
+        ^body: ""
+        ^event: ""
+        ^fields: [log.LogField]{}
+        loop member in members {
+            key: member.key
+            text: if member.value == {
+                .Text(found) -> found.copy()
+                .Int(number) -> "{number}"
+                .Number(digits) -> digits.copy()
+                .Null | .Bool(_) | .Float(_) | .Bytes(_) | .DateTime(_) | .Array(_) | .Object(_) -> skip
+            }
+            if key == {
+                "level" -> level = services_log_level(text) ?? return None
+                "body" -> body = text
+                else -> {
+                    if key == "event" { event = text.copy() }
+                    fields.push(log.field(key, text))
+                }
+            }
+        }
+        return Val(SupervisorLogEntry{level: level, body: body, event: event, fields: fields})
+    }
+    None
+}
+
+services_log_level: fn(name: String) -> log.LogLevel? {
+    if name == {
+        "debug" -> Val(log.LogLevel.Debug)
+        "info" -> Val(log.LogLevel.Info)
+        "warn" -> Val(log.LogLevel.Warn)
+        "error" -> Val(log.LogLevel.Error)
+        "critical" -> Val(log.LogLevel.Critical)
+        "fatal" -> Val(log.LogLevel.Fatal)
+        else -> None
+    }
 }
 
 // Publish a small state file as one complete replacement through a
@@ -403,16 +521,31 @@ services_lifecycle_for: fn(authority: ServiceAuthority, generation: Int, phase: 
         unit: authority.unit(),
         guardian: authority.guardian(),
         dependencies: dependencies.copy(),
+        conflict: None,
     }
 }
 
+// Publish `facts` as the lifecycle state, then record the transition in the
+// supervisor log.
 services_write_lifecycle: fn(dir: String, facts: LifecycleFacts) -[FS, Env]> IOError! {
     ^encoded: "version=1\nbackend={facts.backend}\ngeneration={facts.generation}\nphase={facts.phase.as_str()}\ncontainment={facts.containment}\nrecovery={facts.recovery}\n"
     if facts.pid == .Val(pid) { encoded = "{encoded}pid={pid}\n" }
     if facts.unit == .Val(unit) { encoded = "{encoded}unit={unit}\n" }
     if facts.guardian == .Val(guardian) { encoded = "{encoded}guardian={guardian}\n" }
     loop dependency in facts.dependencies { encoded = "{encoded}dependency={dependency}\n" }
+    if facts.conflict == .Val(conflict) { encoded = "{encoded}conflict={conflict.record()}\n" }
     services_write_atomic(services_lifecycle_path(dir), encoded.bytes())!
+    ^fields: [log.LogField]{
+        log.field("event", "lifecycle"),
+        log.int("generation", facts.generation),
+        log.field("phase", facts.phase.as_str()),
+        log.field("recovery", facts.recovery),
+        log.field("backend", facts.backend),
+        log.field("containment", facts.containment),
+    }
+    if facts.pid == .Val(pid) { fields.push(log.int("pid", pid)) }
+    level: if facts.phase == ServicePhase.Failed { log.LogLevel.Error } else { log.LogLevel.Info }
+    services_append_supervisor_record(dir, log.record(level, "lifecycle", fields))
 }
 
 // Best-effort lifecycle publication.
@@ -441,6 +574,7 @@ services_read_lifecycle: fn(dir: String) -[FS]> LifecycleFacts? ServicesError! {
     ^unit: String?{None}
     ^guardian: String?{None}
     ^dependencies: [String]{}
+    ^conflict: ServiceConflict?{None}
     ^seen: [String]{}
     lines: services_lines(text)
     loop line in lines {
@@ -462,6 +596,7 @@ services_read_lifecycle: fn(dir: String) -[FS]> LifecycleFacts? ServicesError! {
                 if value == "" { return Err(invalid) }
                 phase = Val(ServicePhase.parse(value) ?? return Err(invalid))
             }
+            "conflict" -> conflict = Val(ServiceConflict.parse(value) ?? return Err(invalid))
             "backend" | "containment" | "recovery" | "unit" | "guardian" | "dependency" -> {
                 if value == "" { return Err(invalid) }
                 if key == {
@@ -487,6 +622,7 @@ services_read_lifecycle: fn(dir: String) -[FS]> LifecycleFacts? ServicesError! {
         unit: unit,
         guardian: guardian,
         dependencies: dependencies,
+        conflict: conflict,
     }
     services_validate_lifecycle_authority(facts, path)!
     Ok(Val(facts))

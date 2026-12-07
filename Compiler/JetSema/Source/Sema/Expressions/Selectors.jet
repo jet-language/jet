@@ -120,9 +120,10 @@ sema_expr_check_debuggable: fn(type_delta: ^[InternerDelta], checked: TExpr, sel
     false
 }
 
-// `{value:Pad(n)}` and `:PadLeft(n, "fill")`: core.text.fmt's `pad` or
-// `pad_left` of a String as it is, or of an integer's or a Float's Display
-// text; any other value is E0112 at the value. The width is an Int, a
+// `{value:Pad(n)}` and `:PadLeft(n, "fill")`: the core.text.fmt helper that
+// fills role FormatPad (left-aligned) or FormatPadLeft (right-aligned), found
+// through its role, of a String as it is, or of an integer's or a Float's
+// Display text; any other value is E0112 at the value. The width is an Int, a
 // literal or computed after the value (the part at `first`); the fill is
 // quoted text, the formatter's space when left out.
 sema_expr_check_padded: fn(type_delta: ^[InternerDelta], tables: ASTTables, checked: ^^TExpr, selector: StrSelector, parts: [StrPart], first: Int, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> [TStrPart]? {
@@ -167,10 +168,15 @@ sema_expr_check_padded: fn(type_delta: ^[InternerDelta], tables: ASTTables, chec
             }
         }
     }
-    function: if sema_name_is(program, check.context, selector.name, "Pad") { "pad" } else { "pad_left" }
+    role: if sema_name_is(program, check.context, selector.name, "Pad") { "FormatPad" } else { "FormatPadLeft" }
+    ^_: sema_call_core_module_identity(environment, program, "core.text.fmt") ?? return None
+    helper: sema_core_role_function(program.registration_graph, role) ?? {
+        check.diagnostics.push(sema_missing_core_role(role, span))
+        return None
+    }
     text: if ty == TYPE_ID_STRING { checked.move() } else { sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Interpolation{value: checked.move(), debug: false}}}, span) }
     filler: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_STRING, TExprKind.StrLit{parts: [TStrPart]{TStrPart.Literal{text: fill}}}, span)
-    call: sema_expression_core_source_call(type_delta, "core.text.fmt", function, [TExpr]{text, width, filler}, TYPE_ID_STRING, [TypeID]{}, span, program, environment, check) ?? return None
+    call: sema_expression_core_source_call(type_delta, "core.text.fmt", helper.name, [TExpr]{text, width, filler}, TYPE_ID_STRING, [TypeID]{}, span, program, environment, check) ?? return None
     Val([TStrPart]{TStrPart.Interpolation{value: call, debug: false}})
 }
 
@@ -389,5 +395,5 @@ sema_expr_check_format_style: fn(type_delta: ^[InternerDelta], tables: ASTTables
     payload: sema_expression_carrier_payload(program.registration_graph.interner, type_delta, call.ty)
     if type_is_none(payload) { return None }
     location: sema_expression_panic_location(environment, program, check.scopes, selector.span)
-    Val(sema_tree_node(program.registration_graph.interner, type_delta, payload, TExprKind.TryWithContext{inner: call, note: note, convert: conversion, file: location.file, line: location.line, function: location.function}, selector.span))
+    Val(sema_tree_node(program.registration_graph.interner, type_delta, payload, TExprKind.TryWithContext{inner: call, note: note, convert: conversion, file: location.file.copy(), line: location.line, function: location.function.copy()}, selector.span))
 }

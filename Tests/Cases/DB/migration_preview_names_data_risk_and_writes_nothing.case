@@ -1,0 +1,36 @@
+# A migration declaration, `jet new migration <Name> --up <SQL> --preview`,
+# prints the versioned file it would write, then the data its SQL drops or
+# renames, then the receipt, and writes nothing; the same declaration
+# previews byte for byte the same. A comment or a string literal never reads
+# as a drop. Written, the migration names the same risks.
+env: NO_COLOR=1
+write: shop/package.jet = "name: \"shop\"\nversion: \"0.1.0\"\n"
+step first: jet new migration DropLegacy --up 'DROP TABLE IF EXISTS main.legacy_orders; ALTER TABLE orders DROP COLUMN note; ALTER TABLE "orders" RENAME COLUMN memo TO remark' --preview
+cwd: {work}/shop
+exit: 0
+stdout: ~ "== Migrations/001_drop_legacy.jet\n// Migration 001_drop_legacy:" # the versioned file, by its version and name
+stdout: ~ "DROP TABLE IF EXISTS main.legacy_orders; ALTER TABLE orders DROP COLUMN note;" # the SQL as written
+stdout: ~ "== data risk\ndrops table `main.legacy_orders` and every row in it\ndrops column `note` of `orders` and every value in it\nrenames column `memo` of `orders` to `remark`, so code that reads `memo` no longer finds it\n== .jet/generated/migration-drop_legacy.receipt\n" # one line per dropped or renamed table or column, before the receipt
+file: shop/Migrations/001_drop_legacy.jet absent
+file: shop/.jet/generated/migration-drop_legacy.receipt absent
+step again: jet new migration DropLegacy --up 'DROP TABLE IF EXISTS main.legacy_orders; ALTER TABLE orders DROP COLUMN note; ALTER TABLE "orders" RENAME COLUMN memo TO remark' --preview
+cwd: {work}/shop
+exit: 0
+stdout: == first
+step: jet new migration AddIndex --up 'CREATE INDEX orders_by_user ON orders (user_id) -- DROP TABLE orders' --preview
+cwd: {work}/shop
+exit: 0
+stdout: ~ "== data risk\nnone: it drops and renames no table or column\n" # the commented-out drop is no risk
+step: jet new migration AddNote --up "INSERT INTO notes (body) VALUES ('DROP TABLE orders')" --preview --json
+cwd: {work}/shop
+exit: 0
+stdout: ~ "\"risks\":[]" # nor is a drop inside a string literal
+step: jet new migration DropLegacy --up 'DROP TABLE legacy_orders' --preview --json
+cwd: {work}/shop
+exit: 0
+stdout: ~ "\"version\":1,\"risks\":[\"drops table `legacy_orders` and every row in it\"]" # the JSON status carries the risks
+step: jet new migration DropLegacy --up 'DROP TABLE legacy_orders'
+cwd: {work}/shop
+exit: 0
+stderr: ~ "Created Migrations/001_drop_legacy.jet\nData risk: drops table `legacy_orders` and every row in it\nRecorded .jet/generated/migration-drop_legacy.receipt\n" # writing it names the risk too
+file: shop/Migrations/001_drop_legacy.jet ~ "DROP TABLE legacy_orders" # the declaration holds the SQL

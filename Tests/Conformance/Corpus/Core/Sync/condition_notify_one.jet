@@ -8,24 +8,27 @@ State: struct {
 
 wait_for_ready: fn(state: Shared<State>, changed: Condition, armed: Sender<Int>, woke: Sender<Int>) {
     guard: state.guard_edit()
-    armed.send(1)
-    guard.wait(changed, fn(value) { value.ready }) ?? panic("wait failed")
-    woke.send(1)
+    armed.send(1) !! panic("armed channel closed")
+    guard.wait(changed, fn(value) { value.ready }) !! panic("wait failed")
+    woke.send(1) !! panic("woke channel closed")
+}
+
+set_ready: fn(state: Shared<State>, changed: Condition) {
+    ^guard: state.guard_edit()
+    guard.value.ready = true
+    changed.notify_one()
 }
 
 run: fn() {
     state: Shared{State{ready: false}}
     changed: Condition.new()
-    {armed_sender, armed}: channel<Int>(capacity: 1)
-    {woke_sender, woke}: channel<Int>(capacity: 1)
+    { sender: armed_sender, receiver: armed }: channel<Int>(capacity: 1)
+    { sender: woke_sender, receiver: woke }: channel<Int>(capacity: 1)
 
     waiter: task wait_for_ready(state, changed, armed_sender, woke_sender)
-    armed.receive() ?? panic("waiter was not armed")
-    {
-        guard: state.guard_edit()
-        guard.value.ready = true
-        changed.notify_one()
-    }
-    print("notify_one:{woke.receive() ?? panic(\"waiter did not wake\")}")
-    waiter.join() ?? panic("waiter failed")
+    armed.receive() !! panic("waiter was not armed")
+    set_ready(state, changed)
+    woken: woke.receive() !! panic("waiter did not wake")
+    print("notify_one:{woken}")
+    waiter.join() !! panic("waiter failed")
 }

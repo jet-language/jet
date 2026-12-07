@@ -1,0 +1,52 @@
+use compute: core.compute
+
+// The scalar side of the differential: core.compute's documented f32 tile
+// order (8 partial sums over each whole block of 8, added in order, then the
+// tail one product at a time), every step rounded to F32, in a plain loop.
+f32: fn(value: Float) -> Float { Float.from_f32(F32.from_float(value) !! panic("not an F32 value")) }
+
+scalar_dot: fn(left: [Float], l: Int, right: [Float], r: Int, count: Int) -> Float {
+    ^sums: [Float]{0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0}
+    limit: count /% 8 * 8
+    ^index: 0
+    loop index < limit {
+        loop lane in 0..<8 { sums[lane] = f32(sums[lane] + f32(left[l + index + lane] * right[r + index + lane])) }
+        index += 8
+    }
+    ^total: Float{0.0}
+    loop sum in sums { total = f32(total + sum) }
+    loop index < count {
+        total = f32(total + f32(left[l + index] * right[r + index]))
+        index += 1
+    }
+    total
+}
+
+// Values F32 does not hold exactly, so every rounding step shows.
+values: fn(count: Int, scale: Float, offset: Float) -> [Float] {
+    [loop index in 0..<count { Float{index * 7 % 23} * scale - offset }]
+}
+
+run: fn() {
+    rows: 3
+    inner: 19
+    cols: 2
+    left_values: values(rows * inner, 0.1, 1.1)
+    right_values: values(inner * cols, 0.3, 2.3)
+    left: compute.reshape(compute.from_list(left_values.copy()) !! panic("left"), [rows, inner]) !! panic("left")
+    right: compute.reshape(compute.from_list(right_values.copy()) !! panic("right"), [inner, cols]) !! panic("right")
+    tile: compute.to_list(compute.matmul_f32_tile(left, right) !! panic("tile"))
+    narrowed: [loop value in left_values { f32(value) }]
+    packed: [loop cell in 0..<cols * inner { f32(right_values[(cell % inner) * cols + cell /% inner]) }]
+    ^equal: tile.len() == rows * cols
+    loop row in 0..<rows {
+        loop column in 0..<cols {
+            expected: scalar_dot(narrowed, row * inner, packed, column * inner, inner)
+            if tile[row * cols + column] != expected {
+                equal = false
+                print("differs at {row},{column}: simd {tile[row * cols + column]} scalar {expected}")
+            }
+        }
+    }
+    print("matmul_f32_tile byte-equal:{equal}")
+}

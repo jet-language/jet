@@ -19,8 +19,6 @@ EDIT_SCHEMA_VERSION: 1
 
 ACTION_SCHEMA_VERSION: 1
 
-PROJECT_SCHEMA_VERSION: 1
-
 CORE_CATALOG_SCHEMA_VERSION: 1
 
 PROOF_SCHEMA_VERSION: 1
@@ -98,7 +96,7 @@ runtime_event_json: fn(line: String) -> String? {
     ^values: [String:String]{}
     loop word in debug_words(line) {
         pair: word.split_once("=") ?? skip
-        values[pair.before] = pair.after
+        values[pair.before] = pair.after.copy()
     }
     ^members: [String]{}
     loop field in runtime_event_fields() {
@@ -160,7 +158,7 @@ project_source_roots: fn(ctx: ProjectContext) -> [String] {
 }
 
 project_capabilities_json: fn(packages: String, targets: String, environment: EnvProjectJSON) -> String {
-    target_text: "{packages}{targets}".lower()
+    target_text: "{packages}{targets}".to_lower()
     service: environment.services != "" || target_text.contains("\"kind\":\"service\"") || target_text.contains("\"target\":\"service\"")
     ^has_checked_output: false
     checked_kinds: [String]{"library", "executable", "service", "check", "environment", "image", "bundle"}
@@ -194,7 +192,7 @@ project_json_for_entry_inner: fn(path: String) -> String {
     capabilities_json: project_capabilities_json(packages_json, targets_json, environment)
     ^diagnostics: [String]{}
     if ctx.authority_diagnostic == .Val(diagnostic) { diagnostics.push(diagnostic_json(diagnostic)) }
-    if environment.diagnostics != "" { diagnostics.push(environment.diagnostics) }
+    if environment.diagnostics != "" { diagnostics.push(environment.diagnostics.copy()) }
     mode: if {
         ctx.workspace_root != None -> "workspace"
         ctx.manifest_root != None || ctx.ecosystem_root != None -> "package"
@@ -205,38 +203,8 @@ project_json_for_entry_inner: fn(path: String) -> String {
 }
 
 apply_project_transaction_json: fn(checker: LSPChecker, path: String, request: String) -> String Err! {
-    payload: apply_project_transaction_payload(checker, path, request) !! return Err(canvas_machine_error("canvas.project.edit", err.message))
+    payload: apply_project_transaction(checker, path, request) !! return Err(canvas_machine_error("canvas.project.edit", err.message))
     Ok(canvas_machine_success("canvas.project.edit", payload))
-}
-
-apply_project_transaction_payload: fn(checker: LSPChecker, path: String, request: String) -> String Err! {
-    ctx: project_context_for_entry(path)
-    if ctx.authority_diagnostic == .Val(diagnostic) {
-        return Err(project_edit_error("stale", diagnostic.what))
-    }
-    if (json_int_field(request, "schema_version") ?? 0) != PROJECT_SCHEMA_VERSION {
-        return Err(project_edit_error("schema", "Canvas project transaction schema_version must be 1"))
-    }
-    project_revision: required_project_string(request, "project_revision")!
-    if project_revision != ctx.project_revision {
-        return Err(project_edit_conflict("project changed since this Canvas transaction was drawn", ctx.project_revision))
-    }
-    op: required_project_string(request, "op")!
-    touched: required_project_touched_files(request)!
-    validate_touched_project_files(ctx, touched)!
-    if op == {
-        "add_dependency" -> return apply_project_add_dependency(checker, ctx, request, touched)!
-        "remove_dependency" -> return apply_project_remove_dependency(checker, ctx, request, touched)!
-        "edit_pkg_field" -> return apply_project_edit_pkg_field(checker, ctx, request, touched)!
-        "edit_game_selection" -> return apply_project_edit_game_selection(checker, ctx, request, touched)!
-        "add_target" -> return apply_project_add_target(checker, ctx, request, touched)!
-        "create_package" -> return apply_project_create_package(checker, ctx, request, touched)!
-        "add_workspace_member" -> return apply_project_add_workspace_member(checker, ctx, request, touched)!
-        "add_env_service" -> return apply_project_add_env_service(checker, ctx, request, touched)!
-        "rename_binding" | "rename_function" -> return apply_project_rename(checker, ctx, request, touched)!
-        else -> {}
-    }
-    Err(project_edit_error("unsupported", "unknown Canvas project transaction operation"))
 }
 
 // The source at `path`, refused unless it is still the revision the request
@@ -277,7 +245,10 @@ query_json_for_file_inner: fn(checker: LSPChecker, path: String, request: String
             return canvas_preview_rename(checker, path, src, symbol, to)!
         }
         "actions" | "palette_entries" -> return canvas_actions(checker, path, src)!
-        "core_catalog" | "corelib_catalog" -> return canvas_core_catalog_query(src, request)!
+        "core_catalog" | "corelib_catalog" -> {
+            context: open_query_context(checker, path, src)!
+            return canvas_core_catalog_query(src, context.core_declared, request)
+        }
         else -> {}
     }
     Err(query_error("unsupported", "unknown Canvas query operation"))
@@ -295,15 +266,18 @@ query_json_for_entry_inner: fn(checker: LSPChecker, entry: String, request: Stri
     }
     op: json_string_field(request, "op") ?? ""
     expected_project_revision: json_string_field(request, "project_revision")
-    if op == "project_search" {
-        src: current_query_source(path, request)!
-        query: required_query_string(request, "query")!
-        return canvas_project_find(checker, entry, path, src, query, expected_project_revision)!
-    }
-    if op == "references" {
-        src: current_query_source(path, request)!
-        symbol: required_query_string(request, "symbol")!
-        return canvas_project_references(checker, entry, path, src, symbol, expected_project_revision)!
+    if op == {
+        "project_search" -> {
+            src: current_query_source(path, request)!
+            query: required_query_string(request, "query")!
+            return canvas_project_find(checker, entry, path, src, query, expected_project_revision)!
+        }
+        "references" -> {
+            src: current_query_source(path, request)!
+            symbol: required_query_string(request, "symbol")!
+            return canvas_project_references(checker, entry, path, src, symbol, expected_project_revision)!
+        }
+        else -> {}
     }
     if op == "preview_rename" && expected_project_revision != None {
         src: current_query_source(path, request)!
@@ -313,12 +287,6 @@ query_json_for_entry_inner: fn(checker: LSPChecker, entry: String, request: Stri
         return canvas_project_preview_rename(checker, entry, path, src, symbol, to, expected_project_revision)!
     }
     query_json_for_file_inner(checker, path, request)!
-}
-
-core_catalog_json_for_entry: fn(entry: String, query: String) -> String Err! {
-    src: read_source_without_symlinks(entry) !! return Err(canvas_machine_error("canvas.core_catalog", query_error("io", err.message)))
-    payload: canvas_core_catalog(src, query) !! return Err(canvas_machine_error("canvas.core_catalog", err.message))
-    Ok(canvas_machine_success("canvas.core_catalog", payload))
 }
 
 // The Git text state of one project file.
@@ -356,7 +324,7 @@ source_control_json_for_entry_inner: fn(path: String) -> String {
         ^state: GitFileState{status: "", diff: "", dirty: false}
         if root == .Val(git) { state = git_file_state(git, abs, src) }
         if state.dirty { dirty_files += 1 }
-        if state.status != "" { statuses.push(state.status) }
+        if state.status != "" { statuses.push(state.status.copy()) }
         files.push("{{\"path\":{json_str(file.path)},\"revision\":{json_str(file.revision)},\"kind\":{json_str(file.kind)},\"available\":{json_bool(root != None)},\"dirty\":{json_bool(state.dirty)},\"status\":{json_str(state.status)},\"diff\":{json_str(state.diff)}}}")
     }
     ^history: [String]{}
@@ -485,7 +453,7 @@ run_jet_command: fn(cwd: String, args: [String]) -> CommandOutcome Err! {
     argv: [String]{schema_sys.executable(), ...args}
     receipt: schema_process.cmd(argv).cwd(cwd).stdout(.Capture).stderr(.Capture).output_limit(MAX_DEBUG_CHILD_OUTPUT_BYTES).run() !! return Err(query_error("resource_limit", "{err}"))
     exit_code: if receipt.signal == None { Val(receipt.code) } else { None }
-    Ok(CommandOutcome{success: receipt.success, exit_code: exit_code, stdout: receipt.output, stderr: receipt.errors, diagnostics: ""})
+    Ok(CommandOutcome{success: receipt.success, exit_code: exit_code, stdout: receipt.output.copy(), stderr: receipt.errors.copy(), diagnostics: ""})
 }
 
 apply_transaction_json: fn(checker: LSPChecker, path: String, request: String) -> String Err! {

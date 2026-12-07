@@ -151,7 +151,7 @@ jet_target_machine_base: fn(name: String, triple: String, no_os: Bool, linker: L
     TargetMachine{
         name: name.copy(),
         triple: triple.copy(),
-        layout: layout.facts,
+        layout: layout.facts.copy(),
         no_os: no_os,
         memory: [MemoryRegion]{},
         linker: linker.copy(),
@@ -564,6 +564,13 @@ jet_target_machine_denied_effects: fn(machine: TargetMachine) -> [String] {
     [String]{}
 }
 
+// The effect roots only an operating system serves: files, the network, the
+// process environment, and other processes. A Core operation whose row uses
+// one is the hosted runtime layer, which a machine with no OS does not run.
+jet_target_hosted_effects: fn() -> [String] {
+    [String]{"Net", "FS", "Env", "Exec"}
+}
+
 jet_target_provider_identity: fn(machine: TargetMachine) -> String {
     ^bytes: [U8]{}
     jet_target_append_frame(^bytes, "environment", jet_target_environment_identity(machine))
@@ -772,7 +779,7 @@ jet_target_capability_fact_names_read: fn() -> [String] {
     loop row in registration_fact_rows() {
         if row.target != RegistrationFactTarget.Build { skip }
         if row.gates.contains("provider") {
-            names.push(row.name)
+            names.push(row.name.copy())
         }
     }
     names
@@ -805,7 +812,7 @@ jet_target_capabilities_for_core_usage: fn(api: String) -> [TargetCapability] {
         "core.term" -> {
             // `input` is the ambient `input` and `input.edit` its in-place
             // edit (CoreUsage notes both).
-            reads: [String]{"", "input", "input.edit", "readline", "read_until", "read_all_input", "take_bytes", "take_within", "buffered", "stdin", "binread", "read_key", "confirm", "choose", "select"}
+            reads: [String]{"", "input", "input.edit", "readline", "read_until", "read_all_input", "take_bytes", "take_within", "buffered", "stdin", "binread", "keys", "confirm", "choose", "select"}
             writes: [String]{"", "input.edit", "print", "eprint", "progress", "binwrite", "stdout", "stderr", "style", "style_force"}
             if reads.contains(helper) { result.push(.IORead) }
             if writes.contains(helper) { result.push(.IOWrite) }
@@ -1123,7 +1130,7 @@ jet_target_validate_core_usage: fn(machine: TargetMachine, usage: TargetMachineU
     available: jet_target_max_runtime_layer(machine)
     loop row in jet_ring_classify_prelude_closure(usage.core_apis) {
         if jet_ring_layer_rank(row.layer) > jet_ring_layer_rank(available) {
-            errors.push(.CoreAPIUnavailable{api: row.key, required: row.layer, available: available})
+            errors.push(.CoreAPIUnavailable{api: row.key.copy(), required: row.layer.copy(), available: available})
         }
     }
 }
@@ -1433,10 +1440,10 @@ jet_target_machine_error_debug: fn(error: TargetMachineError) -> String {
         .InterruptEffectForbidden(interrupt, handler, effect_name) -> "InterruptEffectForbidden {{ interrupt: {interrupt:Debug}, handler: {handler:Debug}, effect: {effect_name:Debug} }}"
         .InterruptHandlerUnbounded(interrupt, handler) -> "InterruptHandlerUnbounded {{ interrupt: {interrupt:Debug}, handler: {handler:Debug} }}"
         .DuplicateDMAChannel(name) -> "DuplicateDmaChannel {{ name: {name:Debug} }}"
-        .DuplicateDMAChannelNumber(channel) -> "DuplicateDmaChannelNumber {{ channel: {channel} }}"
-        .DMATransferSizeZero(channel) -> "DmaTransferSizeZero {{ channel: {channel:Debug} }}"
-        .UnknownDMAChannel(channel) -> "UnknownDmaChannel {{ channel: {channel:Debug} }}"
-        .DMAOwnershipMismatch(channel, buffer, expected, actual) -> {
+        .DuplicateDMAChannelNumber(chan) -> "DuplicateDmaChannelNumber {{ channel: {chan} }}"
+        .DMATransferSizeZero(chan) -> "DmaTransferSizeZero {{ channel: {chan:Debug} }}"
+        .UnknownDMAChannel(chan) -> "UnknownDmaChannel {{ channel: {chan:Debug} }}"
+        .DMAOwnershipMismatch(chan, buffer, expected, actual) -> {
             expected_name: if expected == {
                 .CPU -> "Cpu"
                 .Device -> "Device"
@@ -1445,12 +1452,12 @@ jet_target_machine_error_debug: fn(error: TargetMachineError) -> String {
                 .CPU -> "Cpu"
                 .Device -> "Device"
             }
-            "DmaOwnershipMismatch {{ channel: {channel:Debug}, buffer: {buffer:Debug}, expected: {expected_name}, actual: {actual_name} }}"
+            "DmaOwnershipMismatch {{ channel: {chan:Debug}, buffer: {buffer:Debug}, expected: {expected_name}, actual: {actual_name} }}"
         }
-        .DMAStartWhileInFlight(channel, buffer) -> "DmaStartWhileInFlight {{ channel: {channel:Debug}, buffer: {buffer:Debug} }}"
-        .DMAWaitWithoutTransfer(channel, buffer) -> "DmaWaitWithoutTransfer {{ channel: {channel:Debug}, buffer: {buffer:Debug} }}"
-        .DMABufferUnavailable(channel, buffer) -> "DmaBufferUnavailable {{ channel: {channel:Debug}, buffer: {buffer:Debug} }}"
-        .DMAWaitChannelMismatch(channel, buffer) -> "DmaWaitChannelMismatch {{ channel: {channel:Debug}, buffer: {buffer:Debug} }}"
+        .DMAStartWhileInFlight(chan, buffer) -> "DmaStartWhileInFlight {{ channel: {chan:Debug}, buffer: {buffer:Debug} }}"
+        .DMAWaitWithoutTransfer(chan, buffer) -> "DmaWaitWithoutTransfer {{ channel: {chan:Debug}, buffer: {buffer:Debug} }}"
+        .DMABufferUnavailable(chan, buffer) -> "DmaBufferUnavailable {{ channel: {chan:Debug}, buffer: {buffer:Debug} }}"
+        .DMAWaitChannelMismatch(chan, buffer) -> "DmaWaitChannelMismatch {{ channel: {chan:Debug}, buffer: {buffer:Debug} }}"
     }
 }
 
@@ -1618,9 +1625,9 @@ jet_target_machine_display_name: fn(machine: TargetMachine) -> String {
 // filled in with `values[i]`.
 jet_target_registry_diagnostic: fn(code: String, names: [String], values: [String]) -> Diagnostic {
     row: diagnostic_registry_row_of(code)
-    ^what: row.what
-    ^why: row.why
-    ^fix: row.fix
+    ^what: row.what.copy()
+    ^why: row.why.copy()
+    ^fix: row.fix.copy()
     loop (at, name) in names {
         what = what.replace("{{{name}}}", values[at])
         why = why.replace("{{{name}}}", values[at])
@@ -1736,14 +1743,14 @@ jet_target_fact_detail: fn(error: TargetMachineError) -> String {
         .InterruptEffectForbidden(interrupt, handler, effect_name) -> "handler `{handler}` for `{interrupt}` uses forbidden effect `{effect_name}`"
         .InterruptHandlerUnbounded(interrupt, handler) -> "handler `{handler}` for `{interrupt}` is not bounded"
         .DuplicateDMAChannel(name) -> "DMA channel `{name}` is declared more than once"
-        .DuplicateDMAChannelNumber(channel) -> "DMA channel number {channel} is declared more than once"
-        .DMATransferSizeZero(channel) -> "DMA channel `{channel}` has a zero transfer limit"
-        .UnknownDMAChannel(channel) -> "DMA channel `{channel}` is not in the target profile"
-        .DMAOwnershipMismatch(channel, buffer, expected, actual) -> "DMA `{channel}` buffer `{buffer}` expects {jet_target_dma_owner_label(expected)} ownership, got {jet_target_dma_owner_label(actual)}"
-        .DMAStartWhileInFlight(channel, buffer) -> "DMA `{channel}` cannot start while buffer `{buffer}` is in flight"
-        .DMAWaitWithoutTransfer(channel, buffer) -> "DMA `{channel}` cannot wait for buffer `{buffer}` before start"
-        .DMABufferUnavailable(channel, buffer) -> "buffer `{buffer}` is unavailable while DMA `{channel}` owns it"
-        .DMAWaitChannelMismatch(channel, buffer) -> "DMA `{channel}` does not own in-flight buffer `{buffer}`"
+        .DuplicateDMAChannelNumber(chan) -> "DMA channel number {chan} is declared more than once"
+        .DMATransferSizeZero(chan) -> "DMA channel `{chan}` has a zero transfer limit"
+        .UnknownDMAChannel(chan) -> "DMA channel `{chan}` is not in the target profile"
+        .DMAOwnershipMismatch(chan, buffer, expected, actual) -> "DMA `{chan}` buffer `{buffer}` expects {jet_target_dma_owner_label(expected)} ownership, got {jet_target_dma_owner_label(actual)}"
+        .DMAStartWhileInFlight(chan, buffer) -> "DMA `{chan}` cannot start while buffer `{buffer}` is in flight"
+        .DMAWaitWithoutTransfer(chan, buffer) -> "DMA `{chan}` cannot wait for buffer `{buffer}` before start"
+        .DMABufferUnavailable(chan, buffer) -> "buffer `{buffer}` is unavailable while DMA `{chan}` owns it"
+        .DMAWaitChannelMismatch(chan, buffer) -> "DMA `{chan}` does not own in-flight buffer `{buffer}`"
         .MissingAllocatorPolicy | .MissingTargetCapability(_) | .HostedCapabilityRequiresOS(_) | .InvalidProviderContract(_, _, _) | .HeapRequiresAllocator | .CoreAPIUnavailable(_, _, _) | .MMIOOutsideRegion(_, _) | .MMIOMissingUnsafeGate(_) | .MMIOEmptyUnsafeReason(_) -> "the selected target fact is invalid"
     }
 }

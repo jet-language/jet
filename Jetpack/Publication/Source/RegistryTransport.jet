@@ -46,7 +46,7 @@ publication_registry_host_and_port: fn(authority: String) -> PublicationRegistry
         }
         raw_port: if pair.after.starts_with(":") { Val(pair.after.removeprefix(":")) } else { None }
         port: publication_parse_registry_port(raw_port)!
-        return Ok(PublicationRegistryAuthority{host: pair.before, port: port})
+        return Ok(PublicationRegistryAuthority{host: pair.before.copy(), port: port})
     }
     pair: authority.cut_last(":")
     host: if pair == .Val(parts) { parts.before } else { authority.copy() }
@@ -91,7 +91,7 @@ publication_parse_registry_endpoint: fn(registry: PublicationRegistryConfig) -> 
     if scheme != "git" && scheme != "http" && scheme != "https" && scheme != "ssh" {
         return Err(PublicationDiagnosticError{diagnostic: publication_e1235(registry.url, "the registry transport scheme is not allowed")})
     }
-    authority: if pair.after.split_once("/") == .Val(parts) { parts.before } else { pair.after }
+    authority: if pair.after.split_once("/") == .Val(parts) { parts.before } else { pair.after.copy() }
     if authority == "" || authority.contains("@") {
         return Err(PublicationDiagnosticError{diagnostic: publication_e1235(registry.url, "registry URL must not contain embedded credentials")})
     }
@@ -102,7 +102,7 @@ publication_parse_registry_endpoint: fn(registry: PublicationRegistryConfig) -> 
         "git" -> 9418
         else -> 22
     }
-    Ok(PublicationRegistryEndpoint.Network{scheme: scheme, host: parsed.host, port: parsed.port ?? default_port, explicit_port: parsed.port != None})
+    Ok(PublicationRegistryEndpoint.Network{scheme: scheme, host: parsed.host.copy(), port: parsed.port ?? default_port, explicit_port: parsed.port != None})
 }
 
 // The address is the FIRST member of the complete, validated resolver answer
@@ -225,10 +225,10 @@ PublicationRegistryNetwork: struct {
 
 publication_validate_registry_transport: fn(registry: PublicationRegistryConfig) -[Net, Time.Wait, State]> PublicationRegistryTransport PublicationDiagnosticError! {
     network: PublicationRegistryNetwork{}
-    publication_validate_registry_transport_with_network(registry, network)!
+    publication_validate_registry_transport_via_network(registry, network)!
 }
 
-publication_validate_registry_transport_with_network: fn<N: PublicationRegistryNet>(registry: PublicationRegistryConfig, network: N) -[Net, Time.Wait, State]> PublicationRegistryTransport PublicationDiagnosticError! {
+publication_validate_registry_transport_via_network: fn<N: PublicationRegistryNet>(registry: PublicationRegistryConfig, network: N) -[Net, Time.Wait, State]> PublicationRegistryTransport PublicationDiagnosticError! {
     endpoint: publication_parse_registry_endpoint(registry)!
     if endpoint == {
         .Local -> Ok(PublicationRegistryTransport.Local)

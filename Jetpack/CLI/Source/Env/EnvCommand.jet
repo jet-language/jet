@@ -118,7 +118,7 @@ cli_cmd_env_project: fn(verification: StoreVerification, cache: ^WorkspaceDeclar
     has_env_file: files.is_file(EnvFile.path_in(project_dir))
     ^plan: RunPlan.empty(project_dir, cli_builtin_table())
     if has_env_file || parsed.flags.packages.len() == 0 {
-        plan = cli_load_project_plan_with_selections(^cache, theme, parsed.flags.preset, parsed.flags.environment) !! return cli_exit_for(theme, err)
+        plan = cli_load_project_plan(^cache, theme, requested_preset: parsed.flags.preset, requested_environment: parsed.flags.environment) !! return cli_exit_for(theme, err)
     }
     cli_env_timing_mark(timing, ready_started, "plan-loaded")
     // U16: ad-hoc `-p` packages become ordinary Jetpack refs in the same plan.
@@ -128,7 +128,7 @@ cli_cmd_env_project: fn(verification: StoreVerification, cache: ^WorkspaceDeclar
     cli_apply_locked_channels(theme, project_dir, ^plan.table, flags) !! return cli_exit_for(theme, err)
     // U19: `jet env` never runs a project function, but it realizes the
     // project's declared packages, so first entry gates on trust.
-    if trust_gate_with_environment(theme, trust_store_path(), project_dir, plan.refs, plan.table, plan.secrets, plan.environment, flags.trust) == .Val(code) {
+    if trust_gate_environment(theme, trust_store_path(), project_dir, plan.refs, plan.table, plan.secrets, plan.environment, flags.trust) == .Val(code) {
         return code
     }
     cli_env_timing_mark(timing, ready_started, "trust-gate")
@@ -139,7 +139,7 @@ cli_cmd_env_project: fn(verification: StoreVerification, cache: ^WorkspaceDeclar
         .Err(_) -> None
     }
     reuse_verified_store: cli_receipt_secret_matches(previous_receipt, secret_identity)
-    cli_validate_declared_secrets_with_reuse(theme, project_dir, plan.secrets, plan.environment.active_environment, reuse_verified_store) !! return cli_exit_for(theme, err)
+    cli_validate_declared_secrets(theme, project_dir, plan.secrets, plan.environment.active_environment, reuse_verified_store: reuse_verified_store) !! return cli_exit_for(theme, err)
     cli_env_timing_mark(timing, ready_started, "secrets-validated")
     ^fingerprints: cli_environment_entry_definition_fingerprint(project_dir, parsed.flags.preset, parsed.flags.environment, plan, secret_identity)
     receipt_matches_plan: if previous_receipt == {
@@ -186,7 +186,7 @@ cli_cmd_env_project: fn(verification: StoreVerification, cache: ^WorkspaceDeclar
         cli_configure_project_catalog(theme, roots, project_dir, plan, ^flags) !! return cli_exit_for(theme, err)
     }
     cli_env_timing_mark(timing, ready_started, "catalog-configured")
-    composed: cli_compose_env_scoped_with_warm(verification, theme, roots, flags, plan, RealizeScope.Project, true, warm, !warm_reused) !! return cli_exit_for(theme, err)
+    composed: cli_compose_env_scoped_stats(verification, theme, roots, flags, plan, RealizeScope.Project, true, warm, !warm_reused) !! return cli_exit_for(theme, err)
     ^env: composed.env.move()
     #Defer { cli_release_env_leases(^env) }
     stats: composed.stats
@@ -392,7 +392,7 @@ cli_configure_project_catalog: fn(theme: Theme, roots: HangarRoots, project_dir:
         return
     }
     detected: cli_detected_project_catalog(project_dir)
-    if detected == None && (flags.assume_yes || !term.stdin().is_tty()) {
+    if detected == None && (flags.assume_yes || !term.stdin().is_terminal()) {
         // Honest fallback (U23): with no catalog and no terminal to choose
         // one, realize what needs no catalog; each package that needs one
         // is reported as an E1272 hole naming the fix.
@@ -423,17 +423,17 @@ cli_configure_project_catalog: fn(theme: Theme, roots: HangarRoots, project_dir:
 cli_cmd_env_test: fn(verification: StoreVerification, cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     project_dir: cli_project_env_root(^cache, cli_current_dir())
     roots: pkg_resolve_roots()
-    ^plan: cli_load_project_plan_with_selections(^cache, theme, parsed.flags.preset, parsed.flags.environment) !! return cli_exit_for(theme, err)
+    ^plan: cli_load_project_plan(^cache, theme, requested_preset: parsed.flags.preset, requested_environment: parsed.flags.environment) !! return cli_exit_for(theme, err)
     cli_apply_locked_channels(theme, project_dir, ^plan.table, parsed.flags) !! return cli_exit_for(theme, err)
-    if trust_gate_with_environment(theme, trust_store_path(), project_dir, plan.refs, plan.table, plan.secrets, plan.environment, parsed.flags.trust) == .Val(code) {
+    if trust_gate_environment(theme, trust_store_path(), project_dir, plan.refs, plan.table, plan.secrets, plan.environment, parsed.flags.trust) == .Val(code) {
         return code
     }
     cli_validate_declared_secrets(theme, project_dir, plan.secrets, plan.environment.active_environment) !! return cli_exit_for(theme, err)
     ^env: cli_compose_env(verification, theme, roots, parsed.flags, plan) !! return cli_exit_for(theme, err)
     #Defer { cli_release_env_leases(^env) }
     entry: cli_find_project_entry(project_dir)
-    cli_run_lifecycle_hooks_clean(verification, ^cache, theme, parsed, roots, project_dir, entry, ^env, plan.environment.lifecycle.on_enter, "on_enter") !! return cli_exit_for(theme, err)
-    cli_run_lifecycle_hooks_clean(verification, ^cache, theme, parsed, roots, project_dir, entry, ^env, plan.environment.lifecycle.checks, "check") !! return cli_exit_for(theme, err)
+    cli_run_lifecycle_hooks(verification, ^cache, theme, parsed, roots, project_dir, entry, ^env, plan.environment.lifecycle.on_enter, "on_enter", clean: true, strict: true, silent: true) !! return cli_exit_for(theme, err)
+    cli_run_lifecycle_hooks(verification, ^cache, theme, parsed, roots, project_dir, entry, ^env, plan.environment.lifecycle.checks, "check", clean: true, strict: true, silent: true) !! return cli_exit_for(theme, err)
     if parsed.command == .Val(command) {
         if command.len() > 0 { return env.run_clean_command(command) }
     }
@@ -460,9 +460,9 @@ cli_cmd_dev: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed
         theme.error_coded("E1254", "this project has no `jet dev` entry", "`jet dev` runs the entry file's top-level `dev: fn()` if it defines one, else `run: fn()`; `{entry}` defines neither", "add `dev: fn() {{ … }}` (a custom dev command) or `run: fn() {{ … }}` (the default) to the entry file.")
         return EXIT_USAGE
     }
-    ^plan: cli_load_project_plan_with_selections(^cache, theme, parsed.flags.preset, parsed.flags.environment) !! return cli_exit_for(theme, err)
+    ^plan: cli_load_project_plan(^cache, theme, requested_preset: parsed.flags.preset, requested_environment: parsed.flags.environment) !! return cli_exit_for(theme, err)
     cli_apply_locked_channels(theme, project_dir, ^plan.table, parsed.flags) !! return cli_exit_for(theme, err)
-    if trust_gate_with_environment(theme, trust_store_path(), project_dir, plan.refs, plan.table, plan.secrets, plan.environment, parsed.flags.trust) == .Val(code) {
+    if trust_gate_environment(theme, trust_store_path(), project_dir, plan.refs, plan.table, plan.secrets, plan.environment, parsed.flags.trust) == .Val(code) {
         return code
     }
     cli_validate_declared_secrets(theme, project_dir, plan.secrets, plan.environment.active_environment) !! return cli_exit_for(theme, err)
@@ -472,7 +472,7 @@ cli_cmd_dev: fn(verification: StoreVerification, theme: Theme, parsed: CLIParsed
     if plan.dev_services.len() > 0 {
         order: cli_services_order_or_report(theme, plan.dev_services, None, SERVICES_ORDER_FIX_DECLARE) ?? return EXIT_USAGE
         _: services_up_ordered_with(ServiceHost.Platform, project_dir, ^env, plan.dev_services, order, cli_service_health_timeout(), fn(^cache, svc: DevServicePlan) { cli_service_before_start(verification, ^cache, theme, parsed, roots, project_dir, entry, svc)! }) !! {
-            cli_report_service_start_error(theme, "couldn't start dev services", err.message)
+            cli_report_service_start_error(theme, "couldn't start dev services", err)
             return EXIT_USAGE
         }
     }
@@ -530,14 +530,14 @@ cli_cmd_env_fetch_toolchain: fn(verification: StoreVerification, theme: Theme, p
 // `jet env sync`: show and optionally apply the complete managed-file plan.
 cli_cmd_env_sync: fn(cache: ^WorkspaceDeclarationCache, theme: Theme, parsed: CLIParsed) -[IO, FS, Env, Exec, Net, Time, Time.Wait, Rand, Context.Read, State]> Int {
     project_dir: cli_project_env_root(^cache, cli_current_dir())
-    ^plan: cli_load_project_plan_with_selections(^cache, theme, parsed.flags.preset, parsed.flags.environment) !! return cli_exit_for(theme, err)
+    ^plan: cli_load_project_plan(^cache, theme, requested_preset: parsed.flags.preset, requested_environment: parsed.flags.environment) !! return cli_exit_for(theme, err)
     cli_apply_locked_channels(theme, project_dir, ^plan.table, parsed.flags) !! return cli_exit_for(theme, err)
     file_plan: env_files_plan(project_dir, plan.environment.files) !! {
         theme.error("couldn't plan managed environment files", err.message(), "resolve the reported path or ownership conflict, then run `jet env sync` again.")
         return EXIT_USAGE
     }
     source_snapshot: if plan.environment.files.len() == 0 { String?{None} } else { Val(file_plan.source_snapshot_hash()) }
-    if trust_gate_with_environment_and_snapshot(theme, trust_store_path(), project_dir, plan.refs, plan.table, plan.secrets, plan.environment, source_snapshot, parsed.flags.trust) == .Val(code) {
+    if trust_gate_environment(theme, trust_store_path(), project_dir, plan.refs, plan.table, plan.secrets, plan.environment, parsed.flags.trust, source_snapshot: source_snapshot) == .Val(code) {
         return code
     }
     cli_validate_declared_secrets(theme, project_dir, plan.secrets, plan.environment.active_environment) !! return cli_exit_for(theme, err)

@@ -1,0 +1,101 @@
+// `jet self lsp --serve` owns the workspace session: `jet build` attaches to
+// it (the owner compiles; no second compiler runs), `jet dev --serve` then
+// attaches as a client, and closing the owner leaves no endpoint, so the next
+// `jet build --verbose` notes a fresh compiler.
+use {
+    files: core.files
+    process: core.process
+    sys: core.sys
+    time: core.time
+}
+
+// A private scratch workspace and runtime directory for one driver.
+scratch: fn(tag: String) -> {root: String, ws: String, xdg: String} {
+    root: "{sys.temp_dir()}/jet-session-{tag}-{sys.getpid()}"
+    files.remove_all(root).drop("clear the prior scratch")
+    ws: "{root}/ws"
+    xdg: "{root}/xdg"
+    files.create_dir_all(ws) !! panic("create the workspace: {err}")
+    files.create_dir_all(xdg) !! panic("create the runtime directory: {err}")
+    files.set_mode(xdg, 0o700) !! panic("make the runtime directory private: {err}")
+    files.write("{ws}/package.jet", "name: \"session_{tag}\"\nversion: \"0.1.0\"\n") !! panic("write package.jet: {err}")
+    {root: root, ws: ws, xdg: xdg}
+}
+
+// `jet <args>` in the workspace, with its private runtime directory.
+jet_in: fn(jet: String, ws: String, xdg: String, args: [String]) -> ProcessSpec {
+    ^argv: [String]{jet}
+    loop arg in args { argv.push("{arg}") }
+    process.cmd(argv).cwd(ws).env("XDG_RUNTIME_DIR", xdg).env("NO_COLOR", "1").stdout(.Capture).stderr(.Capture)
+}
+
+// Start `jet self lsp --serve` and wait for its descriptor.
+start_owner: fn(jet: String, ws: String, xdg: String) -> ProcessChild {
+    owner: process.cmd([String]{jet, "self", "lsp", "--serve"}).cwd(ws).env("XDG_RUNTIME_DIR", xdg).env("NO_COLOR", "1").stdin(.Stream).stdout(.Capture).stderr(.Capture).spawn() !! panic("spawn jet self lsp --serve: {err}")
+    loop _ in 0..<400 {
+        if files.exists("{ws}/.jet/session") { return owner }
+        time.sleep(50ms)
+    }
+    panic("jet self lsp --serve did not publish .jet/session")
+}
+
+// Close the owner's stdin (its LSP stream) and wait for it to leave.
+stop_owner: fn(owner: ProcessChild) {
+    owner.stdin.close()
+    owner.wait().drop("wait for the owner to close")
+}
+
+// The text value of `key` in a one-line JSON object.
+json_text: fn(text: String, key: String) -> String {
+    parts: text.split_once("\"{key}\":\"") ?? return ""
+    end: parts.after.split_once("\"") ?? return ""
+    "{end.before}"
+}
+
+run: fn() {
+    jet: sys.get("JET_BIN") ?? "jet"
+    dirs: scratch("serve")
+    ws: dirs.ws
+    xdg: dirs.xdg
+    main_file: "{ws}/main.jet"
+    files.write(main_file, "run: fn() {{\n    print(\"served\")\n}}\n") !! panic("write main.jet: {err}")
+    owner: start_owner(jet, ws, xdg)
+    desc_path: "{ws}/.jet/session"
+    desc: files.read(desc_path) !! panic("read the descriptor: {err}")
+    socket: json_text(desc, "socket")
+    assert(socket != "" && files.exists(socket), "the descriptor names a live socket: {desc}")
+
+    // `jet build` attaches: the note names the owner's pid, so the owner compiled.
+    attached: jet_in(jet, ws, xdg, [String]{"build", "main.jet", "--session", "required", "--verbose"}).run() !! panic("attached build: {err}")
+    assert(attached.code == 0, "attached build failed: {attached.errors}")
+    assert(attached.errors.contains("Note: attached to workspace session (owner pid {owner.id()})"), "the build attached to the lsp owner: {attached.errors}")
+    assert(!attached.errors.contains("running a fresh compiler"), "an attached build runs no fresh compiler: {attached.errors}")
+    assert(files.exists("{ws}/.jet/build/main"), "the attached build wrote the binary")
+    print("build-attached-to-owner")
+
+    // `jet dev --serve` finds the owner and attaches as a client.
+    dev_client: process.cmd([String]{jet.copy(), "dev", "--serve"}).cwd(ws).env("XDG_RUNTIME_DIR", xdg).env("NO_COLOR", "1").stdout(.Capture).stderr(.Stream).spawn() !! panic("spawn jet dev --serve: {err}")
+    ^said: ""
+    loop line in dev_client.stderr.lines() {
+        if line.contains("workspace session") {
+            said = line
+            break
+        }
+    }
+    during: files.read(desc_path) !! panic("read the descriptor while dev --serve runs: {err}")
+    assert(during == desc, "jet dev --serve leaves the lsp owner's endpoint in place")
+    dev_client.kill().drop("stop the dev client")
+    dev_client.wait().drop("wait for the dev client")
+    assert(said.contains("jet dev: attached to workspace session") && said.contains("pid {owner.id()}"), "jet dev --serve attaches to the lsp owner as a client: {said}")
+    print("dev-serve-attached-as-client")
+
+    // Closing the owner leaves no endpoint; the next build notes a fresh compiler.
+    stop_owner(owner)
+    assert(!files.exists(desc_path), ".jet/session is removed when the owner closes")
+    assert(!files.exists(socket), "the socket is removed when the owner closes")
+    after: jet_in(jet, ws, xdg, [String]{"build", "main.jet", "--verbose"}).run() !! panic("build after close: {err}")
+    assert(after.code == 0, "build after close failed: {after.errors}")
+    assert(after.errors.contains("Note: no workspace session; running a fresh compiler"), "the fresh note follows the closed owner: {after.errors}")
+    print("closed-owner-leaves-no-endpoint")
+    files.remove_all(dirs.root).drop("remove the scratch")
+}

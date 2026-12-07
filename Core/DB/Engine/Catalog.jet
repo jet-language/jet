@@ -292,6 +292,38 @@ insert_builtin: fn(b: ^BuiltinFuncs, def: ^^conn.FuncDef) {
     }
 }
 
+// SQLITE_FUNC_HASH_SZ: the buckets of sqlite3BuiltinFunctions.
+FUNC_HASH_SZ: 23
+
+// The built-in FuncDefs in sqlite3BuiltinFunctions order, as PRAGMA
+// function_list walks them: bucket by bucket (SQLITE_FUNC_HASH of the
+// name's first letter and length), the latest name of a bucket first, each
+// name's overloads in chain order.
+builtin_funcs_in_hash_order: fn() -> [conn.FuncDef] {
+    guard: core.mem.__process_shared(init_builtin_funcs).guard_read()
+    ^buckets: [[Int]]{}
+    loop _ in 0..<FUNC_HASH_SZ { buckets.push([Int]{}) }
+    loop i in 0..<guard.value.defs.len() {
+        if conn.hash_find(guard.value.hash, guard.value.defs[i].name) == i {
+            h: (util.lower_byte(Int{guard.value.defs[i].name[0]}) + guard.value.defs[i].name.len()) % FUNC_HASH_SZ
+            buckets[h].push(i)
+        }
+    }
+    ^out: [conn.FuncDef]{}
+    loop h in 0..<FUNC_HASH_SZ {
+        ^k: buckets[h].len() - 1
+        loop k >= 0 {
+            ^j: buckets[h][k]
+            loop j >= 0 {
+                out.push(guard.value.defs[j].copy())
+                j = guard.value.next[j]
+            }
+            k -= 1
+        }
+    }
+    out
+}
+
 // One entry of the tables: `methods` is a set of M_* bits.
 bf: fn(b: ^BuiltinFuncs, name: String, n_arg: Int, flags: Int, user_data: Int, impl_id: Int, methods: Int) {
     def: conn.FuncDef{

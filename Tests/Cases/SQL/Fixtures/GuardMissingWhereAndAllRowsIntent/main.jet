@@ -1,0 +1,66 @@
+package: {
+    name: "sql_guard_missing_where"
+    authority: { allow: [DB, DB.Add, DB.Read, DB.Replace, IO] }
+}
+
+use {
+    db: core.db
+    json: core.encoding.json
+}
+
+raw_sql: fn(text: String, omit_where: Bool) -> db.SQL {
+    #Unsafe("test the run-time missing-WHERE guard on raw SQL") {
+        db.SQL.raw(text, omit_where: omit_where)
+    }
+}
+
+run: fn() {
+    store: db.open_memory()
+    _: db.migrate(store.all_rows(), "tasks-v1", [SQL{CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT)}]) !! panic("create: {err}")
+    loop (id, title) in [String]{"a", "b", "c", "d"} {
+        _: store.execute(SQL{INSERT INTO tasks (id, title) VALUES ({id + 1}, {title})}) !! panic("insert: {err}")
+    }
+
+    // A literal UPDATE or DELETE carries its own WHERE.
+    one: 1
+    two: 2
+    renamed: "b2"
+    updated: store.execute(SQL{UPDATE tasks SET title = {renamed} WHERE id = {two}}) !! panic("update: {err}")
+    deleted: store.execute(SQL{DELETE FROM tasks WHERE id = {one}}) !! panic("delete: {err}")
+    print("filtered=u{updated},d{deleted}")
+
+    // `WHERE true` spells a change to every row in a literal.
+    every: SQL{UPDATE tasks SET title = 'all' WHERE true}
+    print("where_true={every.statement_class()}:{store.execute(every) !! -1}")
+
+    // Raw text without WHERE runs only with `omit_where: true`.
+    if store.execute(raw_sql("DELETE FROM tasks", false)) == {
+        .Ok(_) -> print("raw_delete=accepted")
+        .Err(failure) -> print("raw_delete={failure.message()}")
+    }
+    if store.execute(raw_sql("UPDATE tasks SET title = 'x'", false)) == {
+        .Ok(_) -> print("raw_update=accepted")
+        .Err(failure) -> print("raw_update={failure.message()}")
+    }
+
+    // The all-rows intent survives transport, and decoding checks it
+    // against the statement's text.
+    purge: raw_sql("DELETE FROM tasks", true)
+    wire: json.to_string(purge) !! panic("encode: {err}")
+    decoded: db.SQL.decode(json.parse(wire) !! panic("parse: {err}")) !! panic("decode")
+    print("intent_after_decode={decoded == purge}")
+    checked_wire: json.to_string(SQL{DELETE FROM tasks WHERE id = 3}) !! panic("encode checked: {err}")
+    forged: checked_wire.replace("\"intent_all_rows\":false", "\"intent_all_rows\":true")
+    if db.SQL.decode(json.parse(forged) !! panic("parse forged: {err}")) == {
+        .Ok(_) -> print("forged_intent=accepted")
+        .Err(problems) -> print("forged_intent={problems[0].path}: {problems[0].reason}")
+    }
+    stripped: checked_wire.replace(" WHERE id = 3", "")
+    if db.SQL.decode(json.parse(stripped) !! panic("parse stripped: {err}")) == {
+        .Ok(_) -> print("stripped_where=accepted")
+        .Err(problems) -> print("stripped_where={problems[0].path}: {problems[0].reason}")
+    }
+
+    purged: store.execute(decoded) !! panic("purge: {err}")
+    print("purged_rows={purged}")
+}

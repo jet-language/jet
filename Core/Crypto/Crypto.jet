@@ -20,10 +20,12 @@ use {
     byte_words.[load_le32, push_le32]
     chacha20_core.[chacha20_rounds, chacha20_state, chacha20_words]
     crypto_rt: jet.runtime.crypto
+    parse: core.text.parse
     core.prelude.[Transient]
 }
 
 // core.crypto - safe envelopes and expert primitives.
+// Jet-original: specified by this file and Docs/Spec/Reference/core-library.md (`core.crypto`, `core.crypto.expert`).
 //
 // This package is the typed rung. Beginner APIs hide nonce handling and
 // algorithm choice. Raw algorithm control lives in `core.crypto.expert` and
@@ -59,10 +61,22 @@ CryptoError: enum {
     Unavailable,
 
     impl Display {
+        /// The fixed caller-facing sentence; the case stays in `debug`.
+        ///
+        /// ```jet
+        /// text: fn(error: CryptoError) -> String { "{error}" }
+        /// text(CryptoError.OpenFailed) // => Cryptographic operation failed.
+        /// ```
         display: fn(self) -> String { "Cryptographic operation failed." }
     }
 
     impl Debug {
+        /// The failed case, in a log's terms.
+        ///
+        /// ```jet
+        /// detail: fn(error: CryptoError) -> String { error.debug() }
+        /// detail(CryptoError.Length) // => crypto input length invalid
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .OpenFailed -> "crypto open/decrypt failed"
@@ -77,6 +91,12 @@ CryptoError: enum {
     // A bad key, tag or length stays bad, and a primitive the host lacks
     // stays missing: crypto fails closed, never on a second try.
     impl Transient {
+        /// Always false: no case passes on a second try.
+        ///
+        /// ```jet
+        /// again: fn(error: CryptoError) -> Bool { error.transient() }
+        /// again(CryptoError.OpenFailed) // => false
+        /// ```
         transient: fn(self) -[]> Bool {
             if self == {
                 .OpenFailed | .VerifyFailed | .KeyRejected | .Length | .Unavailable -> false
@@ -102,10 +122,22 @@ FileCryptoError: enum {
     DestinationIO,
 
     impl Display {
+        /// The fixed caller-facing sentence; the case stays in `debug`.
+        ///
+        /// ```jet
+        /// text: fn(error: FileCryptoError) -> String { "{error}" }
+        /// text(FileCryptoError.SourceIO) // => Encrypted file operation failed.
+        /// ```
         display: fn(self) -> String { "Encrypted file operation failed." }
     }
 
     impl Debug {
+        /// The failed case, in a log's terms.
+        ///
+        /// ```jet
+        /// detail: fn(error: FileCryptoError) -> String { error.debug() }
+        /// detail(FileCryptoError.DestinationExists) // => file crypto destination already exists
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .OpenFailed -> "file crypto open/decrypt failed"
@@ -120,6 +152,12 @@ FileCryptoError: enum {
     // A sealed file that does not open stays sealed, an existing destination
     // stays, and the I/O cases group every file failure.
     impl Transient {
+        /// Always false: no case passes on a second try.
+        ///
+        /// ```jet
+        /// again: fn(error: FileCryptoError) -> Bool { error.transient() }
+        /// again(FileCryptoError.SourceIO) // => false
+        /// ```
         transient: fn(self) -[]> Bool {
             if self == {
                 .OpenFailed | .SealFailed | .SourceIO | .DestinationExists | .DestinationIO -> false
@@ -139,11 +177,29 @@ FileCryptoError: enum {
 Digest256: struct {
     bytes: [U8],
 
+    /// The digest's 32 bytes.
+    ///
+    /// ```jet
+    /// digest: sha256("abc")
+    /// digest.as_bytes().len() // => 32
+    /// ```
     as_bytes: fn(self) -> [U8] { self.bytes.copy() }
 
+    /// The digest as 64 lowercase hex digits.
+    ///
+    /// ```jet
+    /// sha256("abc").hex() // => ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+    /// ```
     hex: fn(self) -> String { hex_encode(self.bytes) }
 
     impl Display {
+        /// The digest's lowercase hex (`hex`).
+        ///
+        /// ```jet
+        /// digest: sha256("abc")
+        /// shown: "{digest}"
+        /// shown // => ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+        /// ```
         display: fn(self) -> String { self.hex() }
     }
 }
@@ -151,11 +207,29 @@ Digest256: struct {
 Digest512: struct {
     bytes: [U8],
 
+    /// The digest's 64 bytes.
+    ///
+    /// ```jet
+    /// digest: sha512("abc".bytes())
+    /// digest.as_bytes().len() // => 64
+    /// ```
     as_bytes: fn(self) -> [U8] { self.bytes.copy() }
 
+    /// The digest as 128 lowercase hex digits.
+    ///
+    /// ```jet
+    /// sha512("abc".bytes()).hex() // => ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f
+    /// ```
     hex: fn(self) -> String { hex_encode(self.bytes) }
 
     impl Display {
+        /// The digest's lowercase hex (`hex`).
+        ///
+        /// ```jet
+        /// digest: sha512("abc".bytes())
+        /// shown: "{digest}"
+        /// shown.starts_with("ddaf35a1") // => true
+        /// ```
         display: fn(self) -> String { self.hex() }
     }
 }
@@ -166,14 +240,39 @@ Digest512: struct {
 Hasher: struct {
     priv ctx: hashes.HashCtx,
 
+    /// A SHA-256 hasher that has absorbed nothing yet.
+    ///
+    /// ```jet
+    /// ^hasher: Hasher.new()
+    /// hasher.update("abc".bytes())
+    /// hasher.digest() // => ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+    /// ```
     new: fn() -> Hasher { {ctx: hashes.hash_start_with(hashes.SHA256Hash{}, .SHA256)} }
 
+    /// Absorbs `bytes` after what the hasher already holds: input given in
+    /// pieces hashes as it would given whole.
+    ///
+    /// ```jet
+    /// ^hasher: Hasher.new()
+    /// hasher.update("ab".bytes())
+    /// hasher.update("c".bytes())
+    /// hasher.digest() // => ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+    /// ```
     update: fn(^self, bytes: [U8]) {
         hashes.hash_update_with(hashes.SHA256Hash{}, ^self.ctx, bytes)
     }
 
     /// The lowercase hex SHA-256 of everything absorbed so far; the hasher
     /// can keep absorbing afterwards.
+    ///
+    /// ```jet
+    /// ^hasher: Hasher.new()
+    /// hasher.update("ab".bytes())
+    /// partial: hasher.digest()
+    /// hasher.update("c".bytes())
+    /// partial // => fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603
+    /// hasher.digest() // => ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+    /// ```
     digest: fn(self) -> String {
         ^done: hashes.hash_clone(self.ctx)
         hex_encode(hashes.hash_finish_with(hashes.SHA256Hash{}, ^done))
@@ -181,10 +280,32 @@ Hasher: struct {
 }
 
 /// Hashlib-style module constructors for the default SHA-256 hasher.
+///
+/// ```jet
+/// ^hasher: new()
+/// update(^hasher, "abc".bytes())
+/// digest(^^hasher) // => ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+/// ```
 new: fn() -> Hasher { Hasher.new() }
 
+/// Absorbs `bytes` into `hasher` (`Hasher.update`).
+///
+/// ```jet
+/// ^hasher: new()
+/// update(^hasher, "ab".bytes())
+/// update(^hasher, "c".bytes())
+/// hasher.digest() // => ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+/// ```
 update: fn(hasher: ^Hasher, bytes: [U8]) { hasher.update(bytes) }
 
+/// The lowercase hex SHA-256 of everything `hasher` absorbed, which ends
+/// it (`Hasher.digest`).
+///
+/// ```jet
+/// ^hasher: new()
+/// update(^hasher, "abc".bytes())
+/// digest(^^hasher) // => ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+/// ```
 digest: fn(hasher: ^^Hasher) -> String { hasher.digest() }
 
 priv secret_adopt: fn(bytes: ^[U8]) -> Secret {
@@ -213,18 +334,30 @@ priv __x25519_secret_view: fn(key: X25519SecretKey) -> View<U8> from key {
 
 #[!Codable, !Equatable]
 Secret: struct {
-    priv handle: I64,
+    priv handle: builtin.SecretHandle,
     priv view_bytes: [U8],
 
     /// The UTF-8 bytes of `text` as secret material.
+    ///
+    /// ```jet
+    /// token: Secret.from_text("hunter2")
+    /// same: Secret.from_bytes("hunter2".bytes())
+    /// constant_time_equal(token, same) // => true
+    /// ```
     from_text: fn(text: String) -> Secret {
         ^raw: text.bytes()
         secret_adopt(^raw)
     }
 
     /// `bytes` as secret material. While the Secret lives, its pages are
-    /// guarded, a crash dump zeroes every run of its bytes, and process end or
-    /// Close wipes the buffer including spare capacity.
+    /// guarded and a crash dump zeroes every run of its bytes; when it is
+    /// dropped or closed, its buffer is wiped including spare capacity.
+    ///
+    /// ```jet
+    /// key: Secret.from_bytes([U8]{1, 2, 3})
+    /// other: Secret.from_bytes([U8]{1, 2, 4})
+    /// constant_time_equal(key, other) // => false
+    /// ```
     from_bytes: fn(bytes: [U8]) -> Secret {
         ^owned: bytes
         secret_adopt(^owned)
@@ -233,16 +366,31 @@ Secret: struct {
     // Configuration codecs construct the nominal secret from text.
     // There is deliberately no Encode implementation that could reveal its bytes.
     impl Decode {
+        /// The secret a configuration's text gives; any other value is a field
+        /// error.
+        ///
+        /// ```jet
+        /// read: Secret.decode(Dyn.Text("hunter2")) == .Err(_)
+        /// refused: Secret.decode(Dyn.Null) == .Err(_)
+        /// read // => false
+        /// refused // => true
+        /// ```
         decode: fn(tree: Dyn) -> Secret [FieldError]! {
             if tree == .Text(text) { return Ok(Secret.from_text(text)) }
             return Err([FieldError{path: "", reason: "expected a string"}])
         }
     }
 
+    // Consuming the Secret drops its runtime handle, and that drop wipes and
+    // frees the buffer, so the close has nothing left to do.
     impl Close {
-        close: fn(^^self) {
-            crypto_rt.secret_drop(self.handle)
-        }
+        /// Wipes the secret's bytes and releases its guarded pages.
+        ///
+        /// ```jet
+        /// key: Secret.from_text("hunter2")
+        /// close(key.move())
+        /// ```
+        close: fn(^^self) {}
     }
 }
 
@@ -251,21 +399,44 @@ SigningKey: struct {
     priv secret: Secret,
 
     /// A fresh Ed25519 seed from the OS CSPRNG. There is no fallback generator.
+    ///
+    /// ```jet
+    /// key: SigningKey.new_random() !! panic("no random source")
+    /// key.public_key().bytes.len() // => 32
+    /// ```
     new_random: fn() -[Rand]> SigningKey CryptoError! {
         ^seed: random.bytes(32) !! return Err(CryptoError.Unavailable)
         Ok(SigningKey{secret: secret_adopt(^seed)})
     }
 
     /// An Ed25519 seed. It must be exactly 32 bytes.
+    ///
+    /// ```jet
+    /// key: SigningKey.from_bytes(sha256("demo seed").as_bytes()) !! panic("seed rejected")
+    /// short: SigningKey.from_bytes([U8]{1, 2, 3}) == .Err(.Length)
+    /// key.public_key().bytes.len() // => 32
+    /// short // => true
+    /// ```
     from_bytes: fn(bytes: [U8]) -> SigningKey CryptoError! {
         if bytes.len() != 32 { return Err(CryptoError.Length) }
         Ok(SigningKey{secret: Secret.from_bytes(bytes)})
     }
 
     /// The RFC 8032 public key for this seed.
+    ///
+    /// ```jet
+    /// key: SigningKey.from_bytes([U8]{157, 97, 177, 157, 239, 253, 90, 96, 186, 132, 74, 244, 146, 236, 44, 196, 68, 73, 197, 105, 123, 50, 105, 25, 112, 59, 172, 3, 28, 174, 127, 96}) !! panic("seed rejected")
+    /// hex_encode(key.public_key().bytes) // => d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a
+    /// ```
     public_key: fn(self) -> VerifyKey { VerifyKey{bytes: ed25519_public_raw(secret_read(self.secret))} }
 
     impl Close {
+        /// Wipes the seed (`Secret.close`).
+        ///
+        /// ```jet
+        /// key: SigningKey.new_random() !! panic("no random source")
+        /// close(key.move())
+        /// ```
         close: fn(^^self) {
             close(self.secret.move())
         }
@@ -276,6 +447,14 @@ VerifyKey: struct {
     bytes: [U8],
 
     /// An encoded Ed25519 public key. It must be exactly 32 bytes.
+    ///
+    /// ```jet
+    /// key: SigningKey.new_random() !! panic("no random source")
+    /// public: VerifyKey.from_bytes(key.public_key().bytes) !! panic("not a key")
+    /// empty: VerifyKey.from_bytes([U8]{}) == .Err(.Length)
+    /// public.bytes.len() // => 32
+    /// empty // => true
+    /// ```
     from_bytes: fn(bytes: [U8]) -> VerifyKey CryptoError! {
         if bytes.len() != 32 { return Err(CryptoError.Length) }
         Ok(VerifyKey{bytes: bytes.copy()})
@@ -287,12 +466,24 @@ X25519SecretKey: struct {
     priv secret: Secret,
 
     /// A fresh X25519 private key from the OS CSPRNG.
+    ///
+    /// ```jet
+    /// key: X25519SecretKey.new_random() !! panic("no random source")
+    /// key.public_key().text().starts_with("jetx255191") // => true
+    /// ```
     new_random: fn() -[Rand]> X25519SecretKey CryptoError! {
         ^key: random.bytes(32) !! return Err(CryptoError.Unavailable)
         Ok(X25519SecretKey{secret: secret_adopt(^key)})
     }
 
     /// A raw X25519 private key. It must be exactly 32 bytes.
+    ///
+    /// ```jet
+    /// alice: X25519SecretKey.from_bytes([U8]{119, 7, 109, 10, 115, 24, 165, 125, 60, 22, 193, 114, 81, 178, 102, 69, 223, 76, 47, 135, 235, 192, 153, 42, 177, 119, 251, 165, 29, 185, 44, 42}) !! panic("key rejected")
+    /// short: X25519SecretKey.from_bytes([U8]{9}) == .Err(.Length)
+    /// hex_encode(alice.public_key().bytes) // => 8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a
+    /// short // => true
+    /// ```
     from_bytes: fn(bytes: [U8]) -> X25519SecretKey CryptoError! {
         if bytes.len() != 32 { return Err(CryptoError.Length) }
         Ok(X25519SecretKey{secret: Secret.from_bytes(bytes)})
@@ -300,11 +491,22 @@ X25519SecretKey: struct {
 
     /// The RFC 7748 public key. A key that isn't 32 bytes stops with a panic;
     /// `x25519_public` is the checked form.
+    ///
+    /// ```jet
+    /// key: X25519SecretKey.new_random() !! panic("no random source")
+    /// key.public_key().bytes.len() // => 32
+    /// ```
     public_key: fn(self) -> X25519PublicKey {
         X25519PublicKey{bytes: x25519_scalarmult(secret_read(self.secret), x25519_base_point())}
     }
 
     impl Close {
+        /// Wipes the private key (`Secret.close`).
+        ///
+        /// ```jet
+        /// key: X25519SecretKey.new_random() !! panic("no random source")
+        /// close(key.move())
+        /// ```
         close: fn(^^self) {
             close(self.secret.move())
         }
@@ -315,6 +517,14 @@ X25519PublicKey: struct {
     bytes: [U8],
 
     /// A raw X25519 public key. It must be exactly 32 bytes.
+    ///
+    /// ```jet
+    /// key: X25519SecretKey.new_random() !! panic("no random source")
+    /// public: X25519PublicKey.from_bytes(key.public_key().bytes) !! panic("not a key")
+    /// short: X25519PublicKey.from_bytes([U8]{9}) == .Err(.Length)
+    /// public.bytes.len() // => 32
+    /// short // => true
+    /// ```
     from_bytes: fn(bytes: [U8]) -> X25519PublicKey CryptoError! {
         if bytes.len() != 32 { return Err(CryptoError.Length) }
         Ok(X25519PublicKey{bytes: bytes.copy()})
@@ -322,12 +532,26 @@ X25519PublicKey: struct {
 
     /// Parse the Bech32m recipient text written by `text`. Anything else,
     /// including uppercase, truncation and a bad checksum, is `KeyRejected`.
+    ///
+    /// ```jet
+    /// key: X25519SecretKey.new_random() !! panic("no random source")
+    /// text: key.public_key().text()
+    /// parsed: X25519PublicKey.from_text(text) !! panic("unreadable recipient")
+    /// shouted: X25519PublicKey.from_text(text.to_upper()) == .Err(.KeyRejected)
+    /// parsed.text() == text // => true
+    /// shouted // => true
+    /// ```
     from_text: fn(text: String) -> X25519PublicKey CryptoError! {
         bytes: x25519_recipient_decode(text) ?? return Err(CryptoError.KeyRejected)
         Ok(X25519PublicKey{bytes: bytes})
     }
 
     /// Bech32m recipient text: `jetx25519` + `1` + 52 data symbols + checksum.
+    ///
+    /// ```jet
+    /// alice: X25519SecretKey.from_bytes([U8]{119, 7, 109, 10, 115, 24, 165, 125, 60, 22, 193, 114, 81, 178, 102, 69, 223, 76, 47, 135, 235, 192, 153, 42, 177, 119, 251, 165, 29, 185, 44, 42}) !! panic("key rejected")
+    /// alice.public_key().text() // => jetx255191s5s0qzvfxzn4gayt0hwtg0hhtgxm7wsdycup4a8t5j5ca25mfe4qe55x72
+    /// ```
     text: fn(self) -> String { x25519_recipient_encode(self.bytes) }
 }
 
@@ -336,6 +560,14 @@ SharedSecret: struct {
     priv secret: Secret,
 
     impl Close {
+        /// Wipes the shared secret (`Secret.close`).
+        ///
+        /// ```jet
+        /// ours: X25519SecretKey.new_random() !! panic("no random source")
+        /// theirs: X25519SecretKey.new_random() !! panic("no random source")
+        /// shared: x25519(ours, theirs.public_key()) !! panic("key rejected")
+        /// close(shared.move())
+        /// ```
         close: fn(^^self) {
             close(self.secret.move())
         }
@@ -346,6 +578,15 @@ Signature: struct {
     bytes: [U8],
 
     /// An Ed25519 signature. It must be exactly 64 bytes.
+    ///
+    /// ```jet
+    /// key: SigningKey.new_random() !! panic("no random source")
+    /// signed: sign(key, "hello".bytes()) !! panic("key rejected")
+    /// again: Signature.from_bytes(signed.bytes) !! panic("not a signature")
+    /// short: Signature.from_bytes([U8]{1}) == .Err(.Length)
+    /// again.bytes.len() // => 64
+    /// short // => true
+    /// ```
     from_bytes: fn(bytes: [U8]) -> Signature CryptoError! {
         if bytes.len() != 64 { return Err(CryptoError.Length) }
         Ok(Signature{bytes: bytes.copy()})
@@ -356,6 +597,15 @@ Sealed: struct {
     bytes: [U8],
 }
 
+/// The bytes of the sealed envelope `value`, to store or send: the `JETV`
+/// header, the recipient stanzas and the ciphertext.
+///
+/// ```jet
+/// key: generatekey() !! panic("no random source")
+/// box: privateencrypt(key, "hi".bytes()) !! panic("seal refused")
+/// wire: sealed_bytes(box)
+/// String.from_bytes_lossy(wire).starts_with("JETV") // => true
+/// ```
 sealed_bytes: fn(value: Sealed) -> [U8] { value.bytes.copy() }
 
 WrappedKey: struct {
@@ -386,10 +636,23 @@ KeyWrapError: struct {
     reason: String,
 
     impl Display {
+        /// The fixed caller-facing sentence; the reason stays in `debug`.
+        ///
+        /// ```jet
+        /// error: KeyWrapError{reason: "recipient mismatch"}
+        /// shown: "{error}"
+        /// shown // => Key wrapping failed.
+        /// ```
         display: fn(self) -> String { "Key wrapping failed." }
     }
 
     impl Debug {
+        /// The failure with its reason.
+        ///
+        /// ```jet
+        /// error: KeyWrapError{reason: "recipient mismatch"}
+        /// error.debug() // => key wrap error: recipient mismatch
+        /// ```
         debug: fn(self) -> String { "key wrap error: {self.reason}" }
     }
 }
@@ -397,6 +660,11 @@ KeyWrapError: struct {
 /// SHA-256 (FIPS 180-4). Allocates a 32-byte digest. Text hashes its UTF-8
 /// bytes, so `sha256("hello")` equals `sha256("hello".bytes())`. A `View<U8>`
 /// hashes the bytes it borrows where they lie, with no copy of the window.
+///
+/// ```jet
+/// sha256("abc").hex() // => ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+/// sha256("abc").hex() == sha256("abc".bytes()).hex() // => true
+/// ```
 sha256: fn(input: String | [U8] | View<U8>) -> Digest256 {
     if input == {
         .M__U8_(bytes) -> Digest256{bytes: hashes.hash_with(hashes.SHA256Hash{}, .SHA256, bytes)}
@@ -406,52 +674,104 @@ sha256: fn(input: String | [U8] | View<U8>) -> Digest256 {
 }
 
 /// SHA-224 (FIPS 180-4).
+///
+/// ```jet
+/// sha224("abc".bytes()) // => 23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7
+/// ```
 sha224: fn(bytes: [U8]) -> String {
     hex_encode(hashes.hash_with(hashes.SHA256Hash{}, .SHA224, bytes))
 }
 
 /// SHA-1 (FIPS 180-4). Prefer SHA-256; this exists for UUID v5 and legacy checks.
+///
+/// ```jet
+/// sha1("abc".bytes()) // => a9993e364706816aba3e25717850c26c9cd0d89d
+/// ```
 sha1: fn(bytes: [U8]) -> String {
     hex_encode(hashes.hash_with(hashes.SHA1Hash{}, .SHA1, bytes))
 }
 
 /// SHA-384 (FIPS 180-4).
+///
+/// ```jet
+/// sha384("abc".bytes()) // => cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7
+/// ```
 sha384: fn(bytes: [U8]) -> String {
     hex_encode(hashes.hash_with(hashes.SHA512Hash{}, .SHA384, bytes))
 }
 
 /// SHA-512 (FIPS 180-4).
+///
+/// ```jet
+/// sha512("abc".bytes()).hex() // => ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f
+/// ```
 sha512: fn(bytes: [U8]) -> Digest512 {
     {bytes: hashes.hash_with(hashes.SHA512Hash{}, .SHA512, bytes)}
 }
 
 /// SHA-3 (FIPS 202).
+///
+/// ```jet
+/// sha3_224("abc".bytes()) // => e642824c3f8cf24ad09234ee7d3c766fc9a3a5168d0c94ad73b46fdf
+/// ```
 sha3_224: fn(bytes: [U8]) -> String {
     hex_encode(hashes.hash_with(hashes.KeccakHash{}, .SHA3x224, bytes))
 }
 
+/// SHA3-256 (FIPS 202), as lowercase hex.
+///
+/// ```jet
+/// sha3_256("abc".bytes()) // => 3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532
+/// ```
 sha3_256: fn(bytes: [U8]) -> String {
     hex_encode(hashes.hash_with(hashes.KeccakHash{}, .SHA3x256, bytes))
 }
 
+/// SHA3-384 (FIPS 202), as lowercase hex.
+///
+/// ```jet
+/// sha3_384("abc".bytes()) // => ec01498288516fc926459f58e2c6ad8df9b473cb0fc08c2596da7cf0e49be4b298d88cea927ac7f539f1edf228376d25
+/// ```
 sha3_384: fn(bytes: [U8]) -> String {
     hex_encode(hashes.hash_with(hashes.KeccakHash{}, .SHA3x384, bytes))
 }
 
+/// SHA3-512 (FIPS 202), as lowercase hex.
+///
+/// ```jet
+/// sha3_512("abc".bytes()) // => b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0
+/// ```
 sha3_512: fn(bytes: [U8]) -> String {
     hex_encode(hashes.hash_with(hashes.KeccakHash{}, .SHA3x512, bytes))
 }
 
 /// BLAKE3-256. Tree hasher, 32-byte output.
+///
+/// ```jet
+/// blake3("".bytes()).hex() // => af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262
+/// ```
 blake3: fn(bytes: [U8]) -> Digest256 { {bytes: blake3_raw(bytes)} }
 
 /// HMAC-SHA256 (RFC 2104; test vectors RFC 4231).
+///
+/// ```jet
+/// mac: hmac_sha256("key".bytes(), "The quick brown fox jumps over the lazy dog".bytes())
+/// hex_encode(mac) // => f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8
+/// ```
 hmac_sha256: fn(key: [U8], data: [U8]) -> [U8] {
     hashes.hmac_with(hashes.SHA256Hash{}, .SHA256, key, data)
 }
 
 /// HKDF-SHA256 (RFC 5869), extract then expand. `len` is 0..=8160. The output
 /// is a `Secret` so callers cannot print it by accident.
+///
+/// ```jet
+/// first: hkdf_sha256("input key".bytes(), "salt".bytes(), "session".bytes(), 32) !! panic("length out of range")
+/// again: hkdf_sha256("input key".bytes(), "salt".bytes(), "session".bytes(), 32) !! panic("length out of range")
+/// other: hkdf_sha256("input key".bytes(), "salt".bytes(), "upload".bytes(), 32) !! panic("length out of range")
+/// constant_time_equal(first, again) // => true
+/// constant_time_equal(first, other) // => false
+/// ```
 hkdf_sha256: fn(ikm: [U8], salt: [U8], info: [U8], len: Int) -> Secret CryptoError! {
     if len < 0 || len > 8160 { return Err(CryptoError.Length) }
     ^out: hashes.hkdf_with(hashes.SHA256Hash{}, .SHA256, salt, ikm, info, len) ?? return Err(CryptoError.Length)
@@ -459,17 +779,34 @@ hkdf_sha256: fn(ikm: [U8], salt: [U8], info: [U8], len: Int) -> Secret CryptoErr
 }
 
 /// PBKDF2-HMAC-SHA256 (RFC 8018 section 5.2).
+///
+/// ```jet
+/// key: pbkdf2_hmac("password".bytes(), "salt".bytes(), 1, 32) !! panic("length out of range")
+/// hex_encode(key) // => 120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b
+/// ```
 pbkdf2_hmac: fn(password: [U8], salt: [U8], iterations: Int, key_len: Int) -> [U8] CryptoError! {
     if iterations < 1 || key_len < 1 || key_len > 67108864 { return Err(CryptoError.Length) }
     Ok(hashes.pbkdf2_with(hashes.SHA256Hash{}, .SHA256, password, salt, iterations, key_len))
 }
 
-// Zeroes the buffer in place through the runtime's wipe; this public entry
-// owns the user-facing signature.
+/// Zeroes `bytes` in place, spare capacity included, with a wipe the
+/// compiler can't drop; the length stays.
+///
+/// ```jet
+/// ^key: "hunter2".bytes()
+/// wipe(^key)
+/// key.len() // => 7
+/// key[0] // => 0
+/// ```
 wipe: fn(bytes: ^[U8]) { crypto_rt.wipe(^bytes) }
 
 /// Whether a and b hold the same bytes, in time that depends only on their
 /// lengths: the bytes fold into one U8 difference, with no branch on them.
+///
+/// ```jet
+/// constant_time_equal_bytes("abc".bytes(), "abc".bytes()) // => true
+/// constant_time_equal_bytes("abc".bytes(), "abd".bytes()) // => false
+/// ```
 constant_time_equal_bytes: fn(a: [U8], b: [U8]) -> Bool {
     ^diff: U8{0}
     if a.len() != b.len() { diff = U8{1} }
@@ -487,16 +824,33 @@ constant_time_equal_bytes: fn(a: [U8], b: [U8]) -> Bool {
     diff == U8{0}
 }
 
+/// Whether the secrets `a` and `b` hold the same bytes, in time that
+/// depends only on their lengths (`constant_time_equal_bytes`).
+///
+/// ```jet
+/// constant_time_equal(Secret.from_text("abc"), Secret.from_text("abc")) // => true
+/// constant_time_equal(Secret.from_text("abc"), Secret.from_text("abd")) // => false
+/// ```
 constant_time_equal: fn(a: Secret, b: Secret) -> Bool {
     constant_time_equal_bytes(secret_read(a), secret_read(b))
 }
 
-// X25519 recipients + XChaCha20-Poly1305.
-//
-// JETV1 wire format:
-// `JETV` || version || suite || flags || recipient_count ||
-// ephemeral_public || salt || payload_nonce ||
-// sorted recipient stanzas || plaintext_length || ciphertext||tag.
+/// X25519 recipients + XChaCha20-Poly1305.
+///
+/// JETV1 wire format:
+/// `JETV` || version || suite || flags || recipient_count ||
+/// ephemeral_public || salt || payload_nonce ||
+/// sorted recipient stanzas || plaintext_length || ciphertext||tag.
+///
+/// ```jet
+/// alice: X25519SecretKey.new_random() !! panic("no random source")
+/// bob: X25519SecretKey.new_random() !! panic("no random source")
+/// box: seal([X25519PublicKey]{alice.public_key(), bob.public_key()}, "meet at noon".bytes(), "board-7".bytes()) !! panic("seal refused")
+/// opened: open(bob, box, "board-7".bytes()) !! panic("open refused")
+/// moved: open(alice, box, "board-8".bytes()) == .Err(.OpenFailed)
+/// String.from_bytes_lossy(opened) // => meet at noon
+/// moved // => true
+/// ```
 seal: fn(recipients: [X25519PublicKey], bytes: [U8], aad: [U8]) -[Rand]> Sealed CryptoError! {
     if recipients.len() == 0 || recipients.len() > 256 { return Err(CryptoError.KeyRejected) }
     if bytes.len() > 16777216 || aad.len() > 16777216 { return Err(CryptoError.Length) }
@@ -663,16 +1017,47 @@ priv append_be32: fn(out: ^[U8], n: Int) -> Bool CryptoError! {
     true
 }
 
+/// The bytes `seal` sealed, opened by the recipient `identity` under the
+/// same `aad`: `.OpenFailed` when `identity` is no recipient, `aad` differs
+/// or the bytes changed.
+///
+/// ```jet
+/// bob: X25519SecretKey.new_random() !! panic("no random source")
+/// eve: X25519SecretKey.new_random() !! panic("no random source")
+/// box: seal([X25519PublicKey]{bob.public_key()}, "meet at noon".bytes(), [U8]{}) !! panic("seal refused")
+/// opened: open(bob, box, [U8]{}) !! panic("open refused")
+/// stranger: open(eve, box, [U8]{}) == .Err(.OpenFailed)
+/// String.from_bytes_lossy(opened) // => meet at noon
+/// stranger // => true
+/// ```
 open: fn(identity: X25519SecretKey, box: Sealed, aad: [U8]) -> [U8] CryptoError! {
     open_sealed(identity, box, aad)!
 }
 
+/// The Ed25519 signature (RFC 8032) of `bytes` by `signing_key`.
+///
+/// ```jet
+/// key: SigningKey.from_bytes([U8]{157, 97, 177, 157, 239, 253, 90, 96, 186, 132, 74, 244, 146, 236, 44, 196, 68, 73, 197, 105, 123, 50, 105, 25, 112, 59, 172, 3, 28, 174, 127, 96}) !! panic("seed rejected")
+/// signature: sign(key, [U8]{}) !! panic("key rejected")
+/// hex_encode(signature.bytes) // => e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b
+/// ```
 sign: fn(signing_key: SigningKey, bytes: [U8]) -> Signature CryptoError! {
     raw: secret_read(signing_key.secret)
     if raw.len() != 32 { return Err(CryptoError.KeyRejected) }
     Ok(Signature{bytes: ed25519_sign_raw(raw, bytes)})
 }
 
+/// Whether `signature` is `verify_key`'s Ed25519 signature of `bytes`; a
+/// key or signature of the wrong length is `.KeyRejected`.
+///
+/// ```jet
+/// key: SigningKey.new_random() !! panic("no random source")
+/// signature: sign(key, "release 1.2".bytes()) !! panic("key rejected")
+/// good: verify(key.public_key(), "release 1.2".bytes(), signature) !! panic("key rejected")
+/// forged: verify(key.public_key(), "release 1.3".bytes(), signature) !! panic("key rejected")
+/// good // => true
+/// forged // => false
+/// ```
 verify: fn(verify_key: VerifyKey, bytes: [U8], signature: Signature) -> Bool CryptoError! {
     if verify_key.bytes.len() != 32 || signature.bytes.len() != 64 {
         return Err(CryptoError.KeyRejected)
@@ -680,6 +1065,19 @@ verify: fn(verify_key: VerifyKey, bytes: [U8], signature: Signature) -> Bool Cry
     Ok(ed25519_verify_raw(verify_key.bytes, bytes, signature.bytes))
 }
 
+/// The X25519 shared secret (RFC 7748) of `secret_key` and `public_key`;
+/// a public key that gives the all-zero secret is `.KeyRejected`.
+///
+/// ```jet
+/// ours: X25519SecretKey.new_random() !! panic("no random source")
+/// theirs: X25519SecretKey.new_random() !! panic("no random source")
+/// ^zeros: [U8]{}
+/// loop _ in 0..<32 { zeros.push(U8{0}) }
+/// failed: x25519(ours, theirs.public_key()) == .Err(_)
+/// low: x25519(ours, X25519PublicKey.from_bytes(zeros) !! panic("not a key")) == .Err(.KeyRejected)
+/// failed // => false
+/// low // => true
+/// ```
 x25519: fn(secret_key: X25519SecretKey, public_key: X25519PublicKey) -> SharedSecret CryptoError! {
     raw: secret_read(secret_key.secret)
     if raw.len() != 32 || public_key.bytes.len() != 32 {
@@ -690,6 +1088,14 @@ x25519: fn(secret_key: X25519SecretKey, public_key: X25519PublicKey) -> SharedSe
     Ok(SharedSecret{secret: secret_adopt(^shared)})
 }
 
+/// The public key of `secret_key` (RFC 7748), as `public_key` gives it,
+/// with a malformed key as `.KeyRejected` rather than a panic.
+///
+/// ```jet
+/// key: X25519SecretKey.new_random() !! panic("no random source")
+/// public: x25519_public(key) !! panic("key rejected")
+/// public.bytes == key.public_key().bytes // => true
+/// ```
 x25519_public: fn(secret_key: X25519SecretKey) -> X25519PublicKey CryptoError! {
     raw: secret_read(secret_key.secret)
     if raw.len() != 32 { return Err(CryptoError.KeyRejected) }
@@ -804,28 +1210,81 @@ priv all_zero: fn(bytes: [U8]) -> Bool {
     diff == U8{0}
 }
 
+/// The X25519 shared secret of `secret_key` and `public_key` (`x25519`).
+///
+/// ```jet
+/// ours: X25519SecretKey.new_random() !! panic("no random source")
+/// theirs: X25519SecretKey.new_random() !! panic("no random source")
+/// failed: x25519_shared(ours, theirs.public_key()) == .Err(_)
+/// failed // => false
+/// ```
 x25519_shared: fn(secret_key: X25519SecretKey, public_key: X25519PublicKey) -> SharedSecret CryptoError! {
     x25519(secret_key, public_key)!
 }
 
 /// Generate a fresh X25519 private key for the beginner envelope helpers.
+///
+/// ```jet
+/// key: generatekey() !! panic("no random source")
+/// key.public_key().bytes.len() // => 32
+/// ```
 generatekey: fn() -[Rand]> X25519SecretKey CryptoError! {
     X25519SecretKey.new_random()!
 }
 
+/// Seals `bytes` for `key`'s own public key, with no associated data;
+/// `privatedecrypt` with the same key opens it.
+///
+/// ```jet
+/// key: generatekey() !! panic("no random source")
+/// box: privateencrypt(key, "diary".bytes()) !! panic("seal refused")
+/// opened: privatedecrypt(key, box) !! panic("open refused")
+/// String.from_bytes_lossy(opened) // => diary
+/// ```
 privateencrypt: fn(key: X25519SecretKey, bytes: [U8]) -[Rand]> Sealed CryptoError! {
     public: x25519_public(key) !! return Err(CryptoError.KeyRejected)
     seal([X25519PublicKey]{public}, bytes, [U8]{})!
 }
 
+/// Opens `box`, sealed with no associated data, with `key`; another key
+/// is `.OpenFailed`.
+///
+/// ```jet
+/// key: generatekey() !! panic("no random source")
+/// other: generatekey() !! panic("no random source")
+/// box: privateencrypt(key, "diary".bytes()) !! panic("seal refused")
+/// opened: privatedecrypt(key, box) !! panic("open refused")
+/// refused: privatedecrypt(other, box) == .Err(.OpenFailed)
+/// String.from_bytes_lossy(opened) // => diary
+/// refused // => true
+/// ```
 privatedecrypt: fn(key: X25519SecretKey, box: Sealed) -> [U8] CryptoError! {
     open_sealed(key, box, [U8]{})!
 }
 
+/// Seals `bytes` for the one recipient `key`, with no associated data;
+/// `privatedecrypt` with its private key opens it.
+///
+/// ```jet
+/// recipient: generatekey() !! panic("no random source")
+/// box: publicencrypt(recipient.public_key(), "invoice".bytes()) !! panic("seal refused")
+/// opened: privatedecrypt(recipient, box) !! panic("open refused")
+/// String.from_bytes_lossy(opened) // => invoice
+/// ```
 publicencrypt: fn(key: X25519PublicKey, bytes: [U8]) -[Rand]> Sealed CryptoError! {
     seal([X25519PublicKey]{key}, bytes, [U8]{})!
 }
 
+/// Wraps the key `key` for `recipient` (JETW1: X25519, HKDF-SHA256 and
+/// XChaCha20-Poly1305); only the recipient's private key unwraps it.
+///
+/// ```jet
+/// recipient: X25519SecretKey.new_random() !! panic("no random source")
+/// data_key: Secret.from_text("data key 0001")
+/// wrapped: wrap(data_key, recipient.public_key()) !! panic("wrap refused")
+/// back: unwrap(recipient, wrapped) !! panic("unwrap refused")
+/// constant_time_equal(back, data_key) // => true
+/// ```
 wrap: fn(key: Secret, recipient: X25519PublicKey) -[Rand]> WrappedKey CryptoError! {
     key_bytes: secret_read(key)
     if recipient.bytes.len() != 32 || key_bytes.len() > 1048576 {
@@ -867,6 +1326,19 @@ wrap: fn(key: Secret, recipient: X25519PublicKey) -[Rand]> WrappedKey CryptoErro
     Ok(WrappedKey{bytes: out})
 }
 
+/// The key `wrap` wrapped for `recipient`; a key wrapped for another
+/// recipient, or bytes that changed, is `.OpenFailed`.
+///
+/// ```jet
+/// recipient: X25519SecretKey.new_random() !! panic("no random source")
+/// stranger: X25519SecretKey.new_random() !! panic("no random source")
+/// data_key: Secret.from_text("data key 0001")
+/// wrapped: wrap(data_key, recipient.public_key()) !! panic("wrap refused")
+/// back: unwrap(recipient, wrapped) !! panic("unwrap refused")
+/// refused: unwrap(stranger, wrapped) == .Err(.OpenFailed)
+/// constant_time_equal(back, data_key) // => true
+/// refused // => true
+/// ```
 unwrap: fn(recipient: X25519SecretKey, wrapped: WrappedKey) -> Secret CryptoError! {
     raw: wrapped.bytes
     if raw.len() < 108 || raw.len() > 1048684 { return Err(CryptoError.KeyRejected) }
@@ -902,6 +1374,13 @@ unwrap: fn(recipient: X25519SecretKey, wrapped: WrappedKey) -> Secret CryptoErro
     Ok(secret_adopt(^plain))
 }
 
+/// The Argon2id hash of `password` (64 MiB, 3 passes, one lane) under a
+/// fresh 16-byte salt, in the PHC string format `password_verify` reads.
+///
+/// ```jet
+/// stored: password_hash(Secret.from_text("correct horse")) !! panic("no random source")
+/// stored.text.starts_with("$argon2id$v=19$m=65536,t=3,p=1$") // => true
+/// ```
 password_hash: fn(password: Secret) -[Rand]> PasswordHash CryptoError! {
     if secret_read(password).len() > 1048576 { return Err(CryptoError.Length) }
     salt: random.bytes(16) !! return Err(CryptoError.Unavailable)
@@ -913,6 +1392,19 @@ password_hash: fn(password: Secret) -[Rand]> PasswordHash CryptoError! {
     Ok(PasswordHash{text: text})
 }
 
+/// Whether `password` hashes to `stored` under the salt and Argon2id costs
+/// it names; a string that is not an Argon2id PHC string is
+/// `.KeyRejected`, and costs past the bounds are `.Length`.
+///
+/// ```jet
+/// stored: password_hash(Secret.from_text("correct horse")) !! panic("no random source")
+/// right: password_verify(Secret.from_text("correct horse"), stored) !! panic("unreadable hash")
+/// wrong: password_verify(Secret.from_text("wrong horse"), stored) !! panic("unreadable hash")
+/// foreign: password_verify(Secret.from_text("correct horse"), PasswordHash{text: "$2b$12$abc"}) == .Err(.KeyRejected)
+/// right // => true
+/// wrong // => false
+/// foreign // => true
+/// ```
 password_verify: fn(password: Secret, stored: PasswordHash) -> Bool CryptoError! {
     if secret_read(password).len() > 1048576 { return Err(CryptoError.Length) }
     parts: split_dollar(stored.text)
@@ -949,7 +1441,7 @@ priv parse_prefixed_int: fn(text: String, prefix: String) -> Int? {
         i += 1
     }
     value: String.from_bytes(slice_u8(raw, wanted.len(), raw.len())) !! return None
-    parse_int(value)
+    if parse.is_digit(value) { parse.parse_int(value) } else { None }
 }
 
 priv split_comma: fn(text: String) -> [String] {
@@ -980,16 +1472,19 @@ priv phc_b64_encode: fn(bytes: [U8]) -> String {
         i += 3
     }
     rest: bytes.len() - i
-    if rest == 1 {
-        n: U32{bytes[i]} << 16
-        out.push(b64_digit(n >> 18))
-        out.push(b64_digit(n >> 12))
-    }
-    if rest == 2 {
-        n: (U32{bytes[i]} << 16) | U32{bytes[i + 1]} << 8
-        out.push(b64_digit(n >> 18))
-        out.push(b64_digit(n >> 12))
-        out.push(b64_digit(n >> 6))
+    if rest == {
+        1 -> {
+            n: U32{bytes[i]} << 16
+            out.push(b64_digit(n >> 18))
+            out.push(b64_digit(n >> 12))
+        }
+        2 -> {
+            n: (U32{bytes[i]} << 16) | U32{bytes[i + 1]} << 8
+            out.push(b64_digit(n >> 18))
+            out.push(b64_digit(n >> 12))
+            out.push(b64_digit(n >> 6))
+        }
+        else -> {}
     }
     String.from_bytes_lossy(out)
 }
@@ -1063,6 +1558,11 @@ priv copy_bytes: fn(bytes: [U8]) -> [U8] {
 
 /// The lowercase hex of `bytes`, each digit computed with no branch or table
 /// lookup on it (`hex_digit`): the bytes may be a key's.
+///
+/// ```jet
+/// bytes: [U8]{0, 15, 255}
+/// hex_encode(bytes) // => 000fff
+/// ```
 hex_encode: fn(bytes: [U8]) -> String {
     ^out: [U8]{}
     loop b in bytes {
@@ -1100,19 +1600,6 @@ priv split_dollar: fn(text: String) -> [String] {
     }
     out.push(String.from_bytes(cur) !! panic("invalid UTF-8 in PHC field"))
     out
-}
-
-priv parse_int: fn(text: String) -> Int? {
-    ^n: 0
-    ^any: false
-    loop b in text.bytes() {
-        d: Int{b}
-        if d < 48 || d > 57 { return None }
-        n = n * 10 + (d - 48)
-        any = true
-    }
-    if !any { return None }
-    Val(n)
 }
 
 priv hex_decode: fn(text: String) -> [U8]? {

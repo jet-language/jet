@@ -1,5 +1,6 @@
 use {
     files: core.files
+    http: core.http
     http_client: core.http.client
     http_server: core.http.server
     jsonl: core.encoding.jsonl
@@ -50,7 +51,7 @@ handle_work: fn(req: HTTPRequest) -> HTTPResponse HTTPError! {
     parsed: parse_traceparent(trace_hdr) ?? {trace_id: "", parent_span_id: ""}
     if parsed.trace_id != "" { log.set_trace_id(parsed.trace_id) }
     srv_span: log.span("service.handle")
-    log.info_fields("handled", [log.field("principal", principal), log.field("boundary", "permitted")])
+    log.info_fields("handled", [log.LogField]{log.field("principal", principal), log.field("boundary", "permitted")})
     log.close(srv_span)
     otlp: log.otlp_traces_json("edge", [log.TraceSpan]{
         log.TraceSpan{
@@ -75,7 +76,7 @@ handle_forged_claim: fn(req: HTTPRequest) -> HTTPResponse HTTPError! {
     forged_rejected: parse_traceparent(raw_trace) == None
     log.set_trace_id(WIRE_TRACE)
     if parse_traceparent(raw_trace) == .Val(parsed) { log.set_trace_id(parsed.trace_id) }
-    log.info_fields("after_forged", [log.field("principal", principal)])
+    log.info_fields("after_forged", [log.LogField]{log.field("principal", principal)})
     log.flush()
     Ok(http_server.response(200, "principal={principal} rejected={forged_rejected}"))
 }
@@ -89,14 +90,15 @@ handle_forged_inject: fn(req: HTTPRequest) -> HTTPResponse HTTPError! {
     log.set_trace_id(raw_trace)
     log.set_trace_id("deadbeef\r\n")
     log.set_trace_id("deadbeef\r\n[INFO] principal=admin")
-    log.info_fields("after_forged", [log.field("principal", principal)])
+    log.info_fields("after_forged", [log.LogField]{log.field("principal", principal)})
     log.flush()
     Ok(http_server.response(200, "principal={principal} rejected={forged_rejected}"))
 }
 
 send_get: fn(url: String, traceparent: String, auth: String) -[Net, FS.Read, Time, Rand, Env.Read, State]> String {
-    ^req: http_client.request("GET", url).header("traceparent", traceparent)
-    if auth != "" { req = req.header("authorization", auth) }
+    parent: http.HeaderValue.parse(traceparent) !! return "err:header"
+    ^req: http_client.request("GET", url).header("traceparent", parent)
+    if auth != "" { req = req.header("authorization", http.HeaderValue.parse(auth) !! return "err:header") }
     resp: req.send() !! return "err:send"
     resp.text() !! "err:body"
 }

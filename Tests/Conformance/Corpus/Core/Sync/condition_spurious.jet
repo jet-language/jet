@@ -7,7 +7,7 @@ State: struct {
 }
 
 check_ready: fn(value: State, checks: Sender<Int>) -> Bool {
-    checks.send(1)
+    checks.send(1) !! panic("checks channel closed")
     return value.ready
 }
 
@@ -19,34 +19,36 @@ wait_for_ready: fn(
     woke: Sender<Bool>,
 ) {
     guard: state.guard_edit()
-    armed.send(1)
-    guard.wait(changed, fn(value) { check_ready(value, checks) }) ?? panic("wait failed")
-    woke.send(guard.value.ready)
+    armed.send(1) !! panic("armed channel closed")
+    guard.wait(changed, fn(value) { check_ready(value, checks) }) !! panic("wait failed")
+    woke.send(guard.value.ready) !! panic("woke channel closed")
+}
+
+// Sets `ready` while holding the guard, then wakes one waiter; with `ready`
+// still false the waiter's predicate fails and it waits again.
+notify_with: fn(state: Shared<State>, changed: Condition, ready: Bool) {
+    ^guard: state.guard_edit()
+    guard.value.ready = ready
+    changed.notify_one()
 }
 
 run: fn() {
     state: Shared{State{ready: false}}
     changed: Condition.new()
-    {armed_sender, armed}: channel<Int>(capacity: 1)
-    {checks_sender, checks}: channel<Int>(capacity: 4)
-    {woke_sender, woke}: channel<Bool>(capacity: 1)
+    { sender: armed_sender, receiver: armed }: channel<Int>(capacity: 1)
+    { sender: checks_sender, receiver: checks }: channel<Int>(capacity: 4)
+    { sender: woke_sender, receiver: woke }: channel<Bool>(capacity: 1)
 
     waiter: task wait_for_ready(state, changed, armed_sender, checks_sender, woke_sender)
-    armed.receive() ?? panic("waiter was not armed")
-    checks.receive() ?? panic("predicate was not checked")
-    {
-        guard: state.guard_edit()
-        changed.notify_one()
+    armed.receive() !! panic("waiter was not armed")
+    checks.receive() !! panic("predicate was not checked")
+    notify_with(state, changed, false)
+    checks.receive() !! panic("false notification was not rechecked")
+    notify_with(state, changed, true)
+    ready: woke.receive() !! panic("waiter did not wake")
+    if {
+        ready -> print("spurious:rechecked")
+        else -> print("spurious:failed")
     }
-    checks.receive() ?? panic("false notification was not rechecked")
-    {
-        guard: state.guard_edit()
-        guard.value.ready = true
-        changed.notify_one()
-    }
-    if woke.receive() ?? panic("waiter did not wake") {
-        true -> print("spurious:rechecked")
-        false -> print("spurious:failed")
-    }
-    waiter.join() ?? panic("waiter failed")
+    waiter.join() !! panic("waiter failed")
 }

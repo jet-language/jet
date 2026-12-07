@@ -449,7 +449,7 @@ vault_get_audit_owned: fn(fd: I64, scratch: I64, kind: I64) -> Bool {
     if (vault_linux_stat(fd, scratch) != I64{0}) { return false }
     mode: rt_text_word(wrapping(scratch + VAULT_STAT_MODE)) & I64{4294967295}
     uid: rt_text_word(wrapping(scratch + VAULT_STAT_UID)) & I64{4294967295}
-    (mode & I64{61440}) == kind && uid == trap_syscall(I64{107}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    (mode & I64{61440}) == kind && uid == host_sys_geteuid()
 }
 
 // Opens `<directory>/secrets-audit` for appending, else -1 after the warning.
@@ -471,12 +471,12 @@ vault_get_audit_open: fn(directory: I64) -> I64 {
     loop at < length {
         if (rt_text_byte(wrapping(path + at)) == I64{47}) {
             rt_text_put(wrapping(path + at), I64{0})
-            ^_: trap_syscall(I64{83}, path, VAULT_GET_AUDIT_DIR_MODE, I64{0}, I64{0}, I64{0}, I64{0})
+            ^_: host_sys_mkdir(path, VAULT_GET_AUDIT_DIR_MODE)
             rt_text_put(wrapping(path + at), I64{47})
         }
         at += I64{1}
     }
-    made: trap_syscall(I64{83}, path, VAULT_GET_AUDIT_DIR_MODE, I64{0}, I64{0}, I64{0}, I64{0})
+    made: host_sys_mkdir(path, VAULT_GET_AUDIT_DIR_MODE)
     folder: vault_linux_plain_open_at(I64{-100}, path, VAULT_O_DIRECTORY | VAULT_O_NOFOLLOW, I64{0})
     jet_rt_free(path, length + I64{1}, I64{1})
     if (folder < I64{0}) {
@@ -516,7 +516,7 @@ vault_get_audit_open: fn(directory: I64) -> I64 {
     }
     // A log made under a looser mode is narrowed to 0600 (fchmod).
     if (mode != VAULT_GET_AUDIT_FILE_MODE) {
-        ^_: trap_syscall(I64{91}, file, VAULT_GET_AUDIT_FILE_MODE, I64{0}, I64{0}, I64{0}, I64{0})
+        ^_: host_sys_fchmod(file, VAULT_GET_AUDIT_FILE_MODE)
     }
     file
 }

@@ -1,0 +1,770 @@
+// Private Core source part: what a TLS handshake is configured with and
+// agrees on, and the encoding of the handshake messages both TLS 1.3
+// machines exchange.
+//
+// Written for Jet from the specifications:
+// - TLS 1.3: RFC 8446 section 4 (handshake message layout: ClientHello,
+//   ServerHello and HelloRetryRequest, EncryptedExtensions, Certificate,
+//   CertificateRequest, CertificateVerify, Finished, KeyUpdate), section 4.2
+//   (extension blocks: one of each type, pre_shared_key last; supported
+//   versions, cookie, signature algorithms, supported groups, key share,
+//   PSK key exchange modes) and section 6.2 (which alert a bad encoding
+//   earns).
+// - TLS 1.2 hellos: RFC 5246 section 7.4.1 (the same ClientHello and
+//   ServerHello layout; extensions this part does not read are kept whole).
+// - DTLS 1.2: RFC 6347 section 4.2.1 (the ClientHello cookie field).
+// - Server Name Indication: RFC 6066 section 3.
+// - ALPN: RFC 7301 section 3.1.
+// - Test vectors: RFC 8448 section 3.
+//
+// Every decoder takes a whole message, header included, and checks its
+// type and length; every encoder returns a whole message. An encoder writes
+// exactly the extension types its value lists in `extensions`, in that
+// order, each from the value's fields, or from `others` for a type this
+// part has no field for.
+use {
+    core
+    pk: __core_crypto_pk
+    x509: __core_crypto_x509
+    x509crt: __core_crypto_x509crt
+    wire: __core_net_tls_wire
+}
+
+// ---- configuration and outcome ---------------------------------------------
+
+Role: enum {
+    Client,
+    Server,
+}
+
+/// A certificate chain, leaf first, and the private key of its leaf.
+Identity: struct {
+    chain: [x509crt.X509Crt],
+    key: pk.PKContext,
+}
+
+/// What one end of a connection offers and accepts; lists are in
+/// preference order.
+Config: struct {
+    role: Role,
+    /// Protocol versions, e.g. {0x0304}.
+    versions: [Int],
+    suites: [Int],
+    /// Named groups; a client sends a key share for the first.
+    groups: [Int],
+    /// Signature schemes accepted from the peer.
+    schemes: [Int],
+    alpn: [String],
+    /// Client: the name sent as SNI (not for an IP literal) and the name the
+    /// server's chain must hold.
+    server_name: String,
+    /// Client: whether the server's chain must lead to `roots`. TLS 1.2
+    /// server: whether the client must send a certificate.
+    verify: Bool,
+    /// Client: the roots the server's chain must lead to. TLS 1.2 server:
+    /// when non-empty, a client certificate is asked for, and a chain the
+    /// client sends must lead to these.
+    roots: [x509crt.X509Crt],
+    /// Server: its certificate. Client: what a CertificateRequest gets.
+    identity: Identity?,
+    verify_time: x509.X509Time,
+}
+
+/// What a finished handshake agreed on.
+Negotiated: struct {
+    version: Int,
+    suite: Int,
+    /// The protocol both ends chose, or "".
+    alpn: String,
+    /// Server: the SNI host name it heard, or "". Client: the name it sent.
+    server_name: String,
+    /// The peer's certificates as DER, leaf first; empty when the peer sent
+    /// none.
+    peer_chain: [[U8]],
+}
+
+/// The hellos of a handshake that settled on TLS 1.2, for the TLS 1.2
+/// machine to take over from.
+Handover: struct {
+    client_hello: [U8],
+    server_hello: [U8],
+}
+
+// ---- message values ---------------------------------------------------------
+
+/// An extension this part keeps whole.
+RawExtension: struct {
+    kind: Int,
+    body: [U8],
+}
+
+/// One KeyShareEntry; in a HelloRetryRequest `key` is empty and `group` is
+/// the selected group.
+KeyShareEntry: struct {
+    group: Int,
+    key: [U8],
+}
+
+ClientHello: struct {
+    legacy_version: Int,
+    random: [U8],
+    session_id: [U8],
+    /// DTLS: the cookie field after the session id.
+    dtls: Bool,
+    dtls_cookie: [U8],
+    suites: [Int],
+    compression: [U8],
+    /// The extension types in wire order.
+    extensions: [Int],
+    versions: [Int],
+    groups: [Int],
+    shares: [KeyShareEntry],
+    schemes: [Int],
+    schemes_cert: [Int],
+    /// The host_name of server_name, or empty.
+    server_name: [U8],
+    alpn: [[U8]],
+    cookie: [U8],
+    psk_modes: [Int],
+    others: [RawExtension],
+}
+
+/// A ClientHello with nothing in it, for a client to fill.
+client_hello_new: fn() -> ClientHello {
+    ClientHello{
+        legacy_version: wire.VERSION_TLS12, random: [U8]{}, session_id: [U8]{}, dtls: false, dtls_cookie: [U8]{},
+        suites: [Int]{}, compression: [U8]{0}, extensions: [Int]{}, versions: [Int]{}, groups: [Int]{},
+        shares: [KeyShareEntry]{}, schemes: [Int]{}, schemes_cert: [Int]{}, server_name: [U8]{},
+        alpn: [[U8]]{}, cookie: [U8]{}, psk_modes: [Int]{}, others: [RawExtension]{},
+    }
+}
+
+ServerHello: struct {
+    legacy_version: Int,
+    /// A HelloRetryRequest: `random` is HRR_RANDOM.
+    retry: Bool,
+    random: [U8],
+    session_id: [U8],
+    suite: Int,
+    compression: Int,
+    extensions: [Int],
+    /// supported_versions' selected version, 0 when absent.
+    version: Int,
+    share: KeyShareEntry,
+    cookie: [U8],
+    others: [RawExtension],
+}
+
+/// A ServerHello with nothing in it, for a server to fill.
+server_hello_new: fn() -> ServerHello {
+    ServerHello{
+        legacy_version: wire.VERSION_TLS12, retry: false, random: [U8]{}, session_id: [U8]{}, suite: 0, compression: 0,
+        extensions: [Int]{}, version: 0, share: KeyShareEntry{group: 0, key: [U8]{}}, cookie: [U8]{}, others: [RawExtension]{},
+    }
+}
+
+EncryptedExtensions: struct {
+    extensions: [Int],
+    /// The one protocol the server chose, or empty.
+    alpn: [U8],
+    /// An empty server_name: the server used the client's SNI.
+    server_name_ack: Bool,
+    others: [RawExtension],
+}
+
+Certificate13: struct {
+    context: [U8],
+    /// DER certificates, leaf first.
+    chain: [[U8]],
+}
+
+CertificateRequest13: struct {
+    context: [U8],
+    extensions: [Int],
+    schemes: [Int],
+    others: [RawExtension],
+}
+
+CertificateVerify: struct {
+    scheme: Int,
+    signature: [U8],
+}
+
+// ---- shared pieces ----------------------------------------------------------
+
+illegal: fn(raw: String) -> wire.TLSFailure { wire.failure(wire.ALERT_ILLEGAL_PARAMETER, raw) }
+
+/// The handshake type of a whole message, or -1 for an empty one.
+message_type: fn(raw: [U8]) -> Int {
+    if raw.len() == 0 { return -1 }
+    Int{raw[0]}
+}
+
+/// A reader over the body of `message`, which must be a `kind` message
+/// whose length field covers the rest of it.
+body: fn(raw: [U8], kind: Int, what: String) -> wire.Reader wire.TLSFailure! {
+    if message_type(raw) != kind { return Err(wire.failure(wire.ALERT_UNEXPECTED_MESSAGE, "expected {what}")) }
+    ^r: wire.reader(raw)
+    r.at = 1
+    n: wire.read_u24(raw, ^r) ?? return Err(wire.malformed(what))
+    if n != raw.len() - wire.HS_HEADER_LEN { return Err(wire.malformed(what)) }
+    Ok(r)
+}
+
+/// An extension block: no type twice and pre_shared_key, if any, last.
+extension_block: fn(raw: [U8], r: ^wire.Reader, what: String) -> [wire.Extension] wire.TLSFailure! {
+    exts: wire.read_extensions(raw, ^r) ?? return Err(wire.malformed(what))
+    if wire.duplicate_extension(exts) { return Err(illegal("{what} repeats an extension")) }
+    loop i in 0..<exts.len() {
+        if exts[i].kind == wire.EXT_PRE_SHARED_KEY && i != exts.len() - 1 { return Err(illegal("{what} has pre_shared_key before its last extension")) }
+    }
+    Ok(exts)
+}
+
+raw_extension: fn(raw: [U8], ext: wire.Extension) -> RawExtension {
+    RawExtension{kind: ext.kind, body: wire.window_bytes(raw, ext.body)}
+}
+
+/// The body of `others`' extension `kind`, or empty.
+raw_body: fn(others: [RawExtension], kind: Int) -> [U8] {
+    loop ext in others {
+        if ext.kind == kind { return ext.body.copy() }
+    }
+    [U8]{}
+}
+
+put_u16_list: fn(out: ^[U8], values: [Int], width: Int) {
+    mark: wire.open_vec(^out, width)
+    loop v in values { wire.put_u16(^out, v) }
+    wire.close_vec(^out, mark, width)
+}
+
+/// A whole message of type `kind` around `content`.
+message: fn(kind: Int, content: [U8]) -> [U8] {
+    ^out: [U8]{}
+    wire.put_u8(^out, kind)
+    wire.put_vec(^out, content, 3)
+    out
+}
+
+/// A list of 16-bit values filling `body` exactly, with a `width`-byte
+/// length; empty lists are decode_error.
+u16_list_body: fn(raw: [U8], reader: wire.Reader, width: Int, what: String) -> [Int] wire.TLSFailure! {
+    ^b: reader
+    list: wire.read_u16_list(raw, ^b, width) ?? return Err(wire.malformed(what))
+    if !wire.done(b) { return Err(wire.malformed(what)) }
+    Ok(list)
+}
+
+/// An opaque vector filling `body` exactly; empty is decode_error.
+vec_body: fn(raw: [U8], reader: wire.Reader, width: Int, what: String) -> [U8] wire.TLSFailure! {
+    ^b: reader
+    bytes: wire.read_vec_bytes(raw, ^b, width) ?? return Err(wire.malformed(what))
+    if bytes.len() == 0 || !wire.done(b) { return Err(wire.malformed(what)) }
+    Ok(bytes)
+}
+
+/// ProtocolNameList (RFC 7301 section 3.1): non-empty names in a non-empty
+/// list.
+alpn_list: fn(raw: [U8], reader: wire.Reader) -> [[U8]] wire.TLSFailure! {
+    ^b: reader
+    ^list: wire.read_vec(raw, ^b, 2) ?? return Err(wire.malformed("application_layer_protocol_negotiation"))
+    if !wire.done(b) || wire.done(list) { return Err(wire.malformed("application_layer_protocol_negotiation")) }
+    ^names: [[U8]]{}
+    loop !wire.done(list) {
+        name: wire.read_vec_bytes(raw, ^list, 1) ?? return Err(wire.malformed("application_layer_protocol_negotiation"))
+        if name.len() == 0 { return Err(wire.malformed("application_layer_protocol_negotiation")) }
+        names.push(name)
+    }
+    Ok(names)
+}
+
+put_alpn_list: fn(out: ^[U8], names: [[U8]]) {
+    mark: wire.open_vec(^out, 2)
+    loop name in names { wire.put_vec(^out, name, 1) }
+    wire.close_vec(^out, mark, 2)
+}
+
+// ---- ClientHello (RFC 8446 section 4.1.2) -----------------------------------
+
+decode_client_hello: fn(raw: [U8]) -> ClientHello wire.TLSFailure! { decode_hello(raw, false)! }
+
+/// A DTLS 1.2 ClientHello, which carries a cookie after the session id.
+decode_client_hello_dtls: fn(raw: [U8]) -> ClientHello wire.TLSFailure! { decode_hello(raw, true)! }
+
+decode_hello: fn(raw: [U8], dtls: Bool) -> ClientHello wire.TLSFailure! {
+    what: "ClientHello"
+    ^r: body(raw, wire.HS_CLIENT_HELLO, what) !! return Err(err)
+    ^ch: client_hello_new()
+    ch.dtls = dtls
+    ch.legacy_version = wire.read_u16(raw, ^r) ?? return Err(wire.malformed(what))
+    ch.random = wire.read_bytes(raw, ^r, 32) ?? return Err(wire.malformed(what))
+    ch.session_id = wire.read_vec_bytes(raw, ^r, 1) ?? return Err(wire.malformed(what))
+    if ch.session_id.len() > 32 { return Err(wire.malformed(what)) }
+    if dtls { ch.dtls_cookie = wire.read_vec_bytes(raw, ^r, 1) ?? return Err(wire.malformed(what)) }
+    ch.suites = wire.read_u16_list(raw, ^r, 2) ?? return Err(wire.malformed(what))
+    ch.compression = wire.read_vec_bytes(raw, ^r, 1) ?? return Err(wire.malformed(what))
+    if ch.compression.len() == 0 { return Err(wire.malformed(what)) }
+    if !wire.done(r) {
+        exts: extension_block(raw, ^r, what) !! return Err(err)
+        loop ext in exts {
+            ch.extensions.push(ext.kind)
+            _: read_client_extension(raw, ext, ^ch) !! return Err(err)
+        }
+    }
+    if !wire.done(r) { return Err(wire.malformed(what)) }
+    Ok(ch)
+}
+
+read_client_extension: fn(raw: [U8], ext: wire.Extension, ch: ^ClientHello) wire.TLSFailure! {
+    kind: ext.kind
+    if kind == wire.EXT_SUPPORTED_VERSIONS {
+        ch.versions = u16_list_body(raw, ext.body, 1, "supported_versions") !! return Err(err)
+        return
+    }
+    if kind == wire.EXT_SUPPORTED_GROUPS {
+        ch.groups = u16_list_body(raw, ext.body, 2, "supported_groups") !! return Err(err)
+        return
+    }
+    if kind == wire.EXT_SIGNATURE_ALGORITHMS {
+        ch.schemes = u16_list_body(raw, ext.body, 2, "signature_algorithms") !! return Err(err)
+        return
+    }
+    if kind == wire.EXT_SIGNATURE_ALGORITHMS_CERT {
+        ch.schemes_cert = u16_list_body(raw, ext.body, 2, "signature_algorithms_cert") !! return Err(err)
+        return
+    }
+    if kind == wire.EXT_COOKIE {
+        ch.cookie = vec_body(raw, ext.body, 2, "cookie") !! return Err(err)
+        return
+    }
+    if kind == wire.EXT_ALPN {
+        ch.alpn = alpn_list(raw, ext.body) !! return Err(err)
+        return
+    }
+    if kind == wire.EXT_PSK_KEY_EXCHANGE_MODES {
+        modes: vec_body(raw, ext.body, 1, "psk_key_exchange_modes") !! return Err(err)
+        loop mode in modes { ch.psk_modes.push(Int{mode}) }
+        return
+    }
+    if kind == wire.EXT_KEY_SHARE {
+        ^b: ext.body
+        ^list: wire.read_vec(raw, ^b, 2) ?? return Err(wire.malformed("key_share"))
+        if !wire.done(b) { return Err(wire.malformed("key_share")) }
+        loop !wire.done(list) {
+            group: wire.read_u16(raw, ^list) ?? return Err(wire.malformed("key_share"))
+            key: wire.read_vec_bytes(raw, ^list, 2) ?? return Err(wire.malformed("key_share"))
+            if key.len() == 0 { return Err(wire.malformed("key_share")) }
+            loop share in ch.shares {
+                if share.group == group { return Err(illegal("key_share offers group {group} twice")) }
+            }
+            ch.shares.push(KeyShareEntry{group: group, key: key})
+        }
+        return
+    }
+    if kind == wire.EXT_SERVER_NAME {
+        ^b: ext.body
+        ^list: wire.read_vec(raw, ^b, 2) ?? return Err(wire.malformed("server_name"))
+        if !wire.done(b) || wire.done(list) { return Err(wire.malformed("server_name")) }
+        ^seen: false
+        loop !wire.done(list) {
+            name_type: wire.read_u8(raw, ^list) ?? return Err(wire.malformed("server_name"))
+            name: wire.read_vec_bytes(raw, ^list, 2) ?? return Err(wire.malformed("server_name"))
+            if name_type == wire.SNI_HOST_NAME {
+                if seen { return Err(illegal("server_name holds two host names")) }
+                if name.len() == 0 { return Err(wire.malformed("server_name")) }
+                seen = true
+                ch.server_name = name
+            }
+        }
+        return
+    }
+    ch.others.push(raw_extension(raw, ext))
+}
+
+encode_client_hello: fn(ch: ClientHello) -> [U8] {
+    ^out: [U8]{}
+    wire.put_u16(^out, ch.legacy_version)
+    wire.put_bytes(^out, ch.random)
+    wire.put_vec(^out, ch.session_id, 1)
+    if ch.dtls { wire.put_vec(^out, ch.dtls_cookie, 1) }
+    put_u16_list(^out, ch.suites, 2)
+    wire.put_vec(^out, ch.compression, 1)
+    if ch.extensions.len() > 0 {
+        block: wire.open_vec(^out, 2)
+        loop kind in ch.extensions { wire.put_extension(^out, kind, client_extension_body(ch, kind)) }
+        wire.close_vec(^out, block, 2)
+    }
+    message(wire.HS_CLIENT_HELLO, out)
+}
+
+client_extension_body: fn(ch: ClientHello, kind: Int) -> [U8] {
+    ^out: [U8]{}
+    if kind == wire.EXT_SUPPORTED_VERSIONS {
+        put_u16_list(^out, ch.versions, 1)
+    } else if kind == wire.EXT_SUPPORTED_GROUPS {
+        put_u16_list(^out, ch.groups, 2)
+    } else if kind == wire.EXT_SIGNATURE_ALGORITHMS {
+        put_u16_list(^out, ch.schemes, 2)
+    } else if kind == wire.EXT_SIGNATURE_ALGORITHMS_CERT {
+        put_u16_list(^out, ch.schemes_cert, 2)
+    } else if kind == wire.EXT_COOKIE {
+        wire.put_vec(^out, ch.cookie, 2)
+    } else if kind == wire.EXT_ALPN {
+        put_alpn_list(^out, ch.alpn)
+    } else if kind == wire.EXT_PSK_KEY_EXCHANGE_MODES {
+        mark: wire.open_vec(^out, 1)
+        loop mode in ch.psk_modes { wire.put_u8(^out, mode) }
+        wire.close_vec(^out, mark, 1)
+    } else if kind == wire.EXT_KEY_SHARE {
+        mark: wire.open_vec(^out, 2)
+        loop share in ch.shares {
+            wire.put_u16(^out, share.group)
+            wire.put_vec(^out, share.key, 2)
+        }
+        wire.close_vec(^out, mark, 2)
+    } else if kind == wire.EXT_SERVER_NAME {
+        mark: wire.open_vec(^out, 2)
+        wire.put_u8(^out, wire.SNI_HOST_NAME)
+        wire.put_vec(^out, ch.server_name, 2)
+        wire.close_vec(^out, mark, 2)
+    } else {
+        return raw_body(ch.others, kind)
+    }
+    out
+}
+
+// ---- ServerHello and HelloRetryRequest (RFC 8446 section 4.1.3, 4.1.4) ------
+
+decode_server_hello: fn(raw: [U8]) -> ServerHello wire.TLSFailure! {
+    what: "ServerHello"
+    ^r: body(raw, wire.HS_SERVER_HELLO, what) !! return Err(err)
+    ^sh: server_hello_new()
+    sh.legacy_version = wire.read_u16(raw, ^r) ?? return Err(wire.malformed(what))
+    sh.random = wire.read_bytes(raw, ^r, 32) ?? return Err(wire.malformed(what))
+    sh.retry = sh.random == wire.HRR_RANDOM
+    sh.session_id = wire.read_vec_bytes(raw, ^r, 1) ?? return Err(wire.malformed(what))
+    if sh.session_id.len() > 32 { return Err(wire.malformed(what)) }
+    sh.suite = wire.read_u16(raw, ^r) ?? return Err(wire.malformed(what))
+    sh.compression = wire.read_u8(raw, ^r) ?? return Err(wire.malformed(what))
+    if !wire.done(r) {
+        exts: extension_block(raw, ^r, what) !! return Err(err)
+        loop ext in exts {
+            sh.extensions.push(ext.kind)
+            _: read_server_extension(raw, ext, ^sh) !! return Err(err)
+        }
+    }
+    if !wire.done(r) { return Err(wire.malformed(what)) }
+    Ok(sh)
+}
+
+read_server_extension: fn(raw: [U8], ext: wire.Extension, sh: ^ServerHello) wire.TLSFailure! {
+    kind: ext.kind
+    ^b: ext.body
+    if kind == wire.EXT_SUPPORTED_VERSIONS {
+        sh.version = wire.read_u16(raw, ^b) ?? return Err(wire.malformed("supported_versions"))
+        if !wire.done(b) { return Err(wire.malformed("supported_versions")) }
+        return
+    }
+    if kind == wire.EXT_KEY_SHARE {
+        sh.share.group = wire.read_u16(raw, ^b) ?? return Err(wire.malformed("key_share"))
+        if !sh.retry {
+            sh.share.key = wire.read_vec_bytes(raw, ^b, 2) ?? return Err(wire.malformed("key_share"))
+            if sh.share.key.len() == 0 { return Err(wire.malformed("key_share")) }
+        }
+        if !wire.done(b) { return Err(wire.malformed("key_share")) }
+        return
+    }
+    if kind == wire.EXT_COOKIE {
+        sh.cookie = vec_body(raw, ext.body, 2, "cookie") !! return Err(err)
+        return
+    }
+    sh.others.push(raw_extension(raw, ext))
+}
+
+encode_server_hello: fn(sh: ServerHello) -> [U8] {
+    ^out: [U8]{}
+    wire.put_u16(^out, sh.legacy_version)
+    wire.put_bytes(^out, if sh.retry { wire.HRR_RANDOM } else { sh.random.copy() })
+    wire.put_vec(^out, sh.session_id, 1)
+    wire.put_u16(^out, sh.suite)
+    wire.put_u8(^out, sh.compression)
+    if sh.extensions.len() > 0 {
+        block: wire.open_vec(^out, 2)
+        loop kind in sh.extensions { wire.put_extension(^out, kind, server_extension_body(sh, kind)) }
+        wire.close_vec(^out, block, 2)
+    }
+    message(wire.HS_SERVER_HELLO, out)
+}
+
+server_extension_body: fn(sh: ServerHello, kind: Int) -> [U8] {
+    ^out: [U8]{}
+    if kind == wire.EXT_SUPPORTED_VERSIONS {
+        wire.put_u16(^out, sh.version)
+    } else if kind == wire.EXT_KEY_SHARE {
+        wire.put_u16(^out, sh.share.group)
+        if !sh.retry { wire.put_vec(^out, sh.share.key, 2) }
+    } else if kind == wire.EXT_COOKIE {
+        wire.put_vec(^out, sh.cookie, 2)
+    } else {
+        return raw_body(sh.others, kind)
+    }
+    out
+}
+
+// ---- EncryptedExtensions (RFC 8446 section 4.3.1) ---------------------------
+
+decode_encrypted_extensions: fn(raw: [U8]) -> EncryptedExtensions wire.TLSFailure! {
+    what: "EncryptedExtensions"
+    ^r: body(raw, wire.HS_ENCRYPTED_EXTENSIONS, what) !! return Err(err)
+    ^ee: EncryptedExtensions{extensions: [Int]{}, alpn: [U8]{}, server_name_ack: false, others: [RawExtension]{}}
+    exts: extension_block(raw, ^r, what) !! return Err(err)
+    if !wire.done(r) { return Err(wire.malformed(what)) }
+    loop ext in exts {
+        ee.extensions.push(ext.kind)
+        if ext.kind == wire.EXT_ALPN {
+            names: alpn_list(raw, ext.body) !! return Err(err)
+            if names.len() != 1 { return Err(wire.malformed("application_layer_protocol_negotiation")) }
+            ee.alpn = names[0].copy()
+        } else if ext.kind == wire.EXT_SERVER_NAME {
+            if !wire.done(ext.body) { return Err(wire.malformed("server_name")) }
+            ee.server_name_ack = true
+        } else {
+            ee.others.push(raw_extension(raw, ext))
+        }
+    }
+    Ok(ee)
+}
+
+encode_encrypted_extensions: fn(ee: EncryptedExtensions) -> [U8] {
+    ^out: [U8]{}
+    block: wire.open_vec(^out, 2)
+    loop kind in ee.extensions {
+        if kind == wire.EXT_ALPN {
+            ^names: [[U8]]{}
+            names.push(ee.alpn.copy())
+            ^alpn: [U8]{}
+            put_alpn_list(^alpn, names)
+            wire.put_extension(^out, kind, alpn)
+        } else if kind == wire.EXT_SERVER_NAME {
+            wire.put_extension(^out, kind, [U8]{})
+        } else {
+            wire.put_extension(^out, kind, raw_body(ee.others, kind))
+        }
+    }
+    wire.close_vec(^out, block, 2)
+    message(wire.HS_ENCRYPTED_EXTENSIONS, out)
+}
+
+// ---- Certificate (RFC 8446 section 4.4.2) -----------------------------------
+
+decode_certificate13: fn(raw: [U8]) -> Certificate13 wire.TLSFailure! {
+    what: "Certificate"
+    ^r: body(raw, wire.HS_CERTIFICATE, what) !! return Err(err)
+    context: wire.read_vec_bytes(raw, ^r, 1) ?? return Err(wire.malformed(what))
+    ^list: wire.read_vec(raw, ^r, 3) ?? return Err(wire.malformed(what))
+    if !wire.done(r) { return Err(wire.malformed(what)) }
+    ^chain: [[U8]]{}
+    loop !wire.done(list) {
+        der: wire.read_vec_bytes(raw, ^list, 3) ?? return Err(wire.malformed(what))
+        if der.len() == 0 { return Err(wire.malformed(what)) }
+        // Per-certificate extensions (status_request, SCT) are not used.
+        _: wire.read_vec(raw, ^list, 2) ?? return Err(wire.malformed(what))
+        chain.push(der)
+    }
+    Ok(Certificate13{context: context, chain: chain})
+}
+
+encode_certificate13: fn(cert: Certificate13) -> [U8] {
+    ^out: [U8]{}
+    wire.put_vec(^out, cert.context, 1)
+    list: wire.open_vec(^out, 3)
+    loop der in cert.chain {
+        wire.put_vec(^out, der, 3)
+        wire.put_u16(^out, 0)
+    }
+    wire.close_vec(^out, list, 3)
+    message(wire.HS_CERTIFICATE, out)
+}
+
+// ---- CertificateRequest (RFC 8446 section 4.3.2) ----------------------------
+
+decode_certificate_request13: fn(raw: [U8]) -> CertificateRequest13 wire.TLSFailure! {
+    what: "CertificateRequest"
+    ^r: body(raw, wire.HS_CERTIFICATE_REQUEST, what) !! return Err(err)
+    context: wire.read_vec_bytes(raw, ^r, 1) ?? return Err(wire.malformed(what))
+    exts: extension_block(raw, ^r, what) !! return Err(err)
+    if !wire.done(r) { return Err(wire.malformed(what)) }
+    ^request: CertificateRequest13{context: context, extensions: [Int]{}, schemes: [Int]{}, others: [RawExtension]{}}
+    loop ext in exts {
+        request.extensions.push(ext.kind)
+        if ext.kind == wire.EXT_SIGNATURE_ALGORITHMS {
+            request.schemes = u16_list_body(raw, ext.body, 2, "signature_algorithms") !! return Err(err)
+        } else {
+            request.others.push(raw_extension(raw, ext))
+        }
+    }
+    if !request.extensions.contains(wire.EXT_SIGNATURE_ALGORITHMS) {
+        return Err(wire.failure(wire.ALERT_MISSING_EXTENSION, "CertificateRequest has no signature_algorithms"))
+    }
+    Ok(request)
+}
+
+encode_certificate_request13: fn(request: CertificateRequest13) -> [U8] {
+    ^out: [U8]{}
+    wire.put_vec(^out, request.context, 1)
+    block: wire.open_vec(^out, 2)
+    loop kind in request.extensions {
+        if kind == wire.EXT_SIGNATURE_ALGORITHMS {
+            ^schemes: [U8]{}
+            put_u16_list(^schemes, request.schemes, 2)
+            wire.put_extension(^out, kind, schemes)
+        } else {
+            wire.put_extension(^out, kind, raw_body(request.others, kind))
+        }
+    }
+    wire.close_vec(^out, block, 2)
+    message(wire.HS_CERTIFICATE_REQUEST, out)
+}
+
+// ---- CertificateVerify, Finished, KeyUpdate (RFC 8446 section 4.4.3, 4.4.4, 4.6.3)
+
+decode_certificate_verify: fn(raw: [U8]) -> CertificateVerify wire.TLSFailure! {
+    what: "CertificateVerify"
+    ^r: body(raw, wire.HS_CERTIFICATE_VERIFY, what) !! return Err(err)
+    scheme: wire.read_u16(raw, ^r) ?? return Err(wire.malformed(what))
+    signature: wire.read_vec_bytes(raw, ^r, 2) ?? return Err(wire.malformed(what))
+    if signature.len() == 0 || !wire.done(r) { return Err(wire.malformed(what)) }
+    Ok(CertificateVerify{scheme: scheme, signature: signature})
+}
+
+encode_certificate_verify: fn(verify: CertificateVerify) -> [U8] {
+    ^out: [U8]{}
+    wire.put_u16(^out, verify.scheme)
+    wire.put_vec(^out, verify.signature, 2)
+    message(wire.HS_CERTIFICATE_VERIFY, out)
+}
+
+/// The verify_data of a Finished, which must be `len` bytes.
+decode_finished: fn(raw: [U8], len: Int) -> [U8] wire.TLSFailure! {
+    r: body(raw, wire.HS_FINISHED, "Finished") !! return Err(err)
+    if wire.left(r) != len { return Err(wire.malformed("Finished")) }
+    Ok(wire.window_bytes(raw, r))
+}
+
+encode_finished: fn(verify_data: [U8]) -> [U8] { message(wire.HS_FINISHED, verify_data) }
+
+/// Whether a KeyUpdate asks for one back (update_requested).
+decode_key_update: fn(raw: [U8]) -> Bool wire.TLSFailure! {
+    ^r: body(raw, wire.HS_KEY_UPDATE, "KeyUpdate") !! return Err(err)
+    request: wire.read_u8(raw, ^r) ?? return Err(wire.malformed("KeyUpdate"))
+    if !wire.done(r) { return Err(wire.malformed("KeyUpdate")) }
+    if request > 1 { return Err(illegal("KeyUpdate request {request} is neither 0 nor 1")) }
+    Ok(request == 1)
+}
+
+encode_key_update: fn(request: Bool) -> [U8] {
+    if request { return message(wire.HS_KEY_UPDATE, [U8]{1}) }
+    message(wire.HS_KEY_UPDATE, [U8]{0})
+}
+
+// ---- tests ------------------------------------------------------------------
+
+#Test("RFC 8448's ClientHello decodes into its offer and encodes back to the same bytes") {
+    bytes: wire.unhex("010000c00303cb34ecb1e78163ba1c38c6dacb196a6dffa21a8d9912ec18a2ef6283024dece7000006130113031302010000910000000b0009000006736572766572ff01000100000a00140012001d0017001800190100010101020103010400230000003300260024001d002099381de560e4bd43d23d8e435a7dbafeb3c06e51c13cae4d5413691e529aaf2c002b0003020304000d0020001e040305030603020308040805080604010501060102010402050206020202002d00020101001c00024001")
+    ch: decode_client_hello(bytes) !! panic("{err:Debug}")
+    assert_eq(ch.legacy_version, 0x0303)
+    assert_eq(ch.session_id.len(), 0)
+    assert_eq(ch.suites, [Int]{0x1301, 0x1303, 0x1302})
+    assert_eq(ch.extensions, [Int]{0, 0xff01, 10, 0x23, 51, 43, 13, 45, 0x1c})
+    assert_eq(ch.server_name, "server".bytes())
+    assert_eq(ch.versions, [Int]{0x0304})
+    assert_eq(ch.groups, [Int]{0x1d, 0x17, 0x18, 0x19, 0x100, 0x101, 0x102, 0x103, 0x104})
+    assert_eq(ch.shares.len(), 1)
+    assert_eq(ch.shares[0].group, wire.GROUP_X25519)
+    assert_eq(ch.shares[0].key, wire.unhex("99381de560e4bd43d23d8e435a7dbafeb3c06e51c13cae4d5413691e529aaf2c"))
+    assert_eq(ch.schemes.len(), 15)
+    assert_eq(ch.psk_modes, [Int]{1})
+    assert_eq(ch.others.len(), 3)
+    assert_eq(encode_client_hello(ch), bytes)
+}
+
+#Test("RFC 8448's ServerHello, EncryptedExtensions, Certificate, CertificateVerify and Finished round-trip") {
+    sh_bytes: wire.unhex("020000560303a6af06a4121860dc5e6e60249cd34c95930c8ac5cb1434dac155772ed3e2692800130100002e00330024001d0020c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f002b00020304")
+    sh: decode_server_hello(sh_bytes) !! panic("{err:Debug}")
+    assert(!sh.retry)
+    assert_eq(sh.suite, wire.SUITE_AES_128_GCM_SHA256)
+    assert_eq(sh.version, wire.VERSION_TLS13)
+    assert_eq(sh.share.group, wire.GROUP_X25519)
+    assert_eq(sh.share.key, wire.unhex("c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f"))
+    assert_eq(encode_server_hello(sh), sh_bytes)
+
+    ee_bytes: wire.unhex("080000240022000a00140012001d00170018001901000101010201030104001c0002400100000000")
+    ee: decode_encrypted_extensions(ee_bytes) !! panic("{err:Debug}")
+    assert_eq(ee.extensions, [Int]{10, 0x1c, 0})
+    assert(ee.server_name_ack)
+    assert_eq(ee.alpn.len(), 0)
+    assert_eq(encode_encrypted_extensions(ee), ee_bytes)
+
+    cert_bytes: wire.unhex("0b0001b9000001b50001b0308201ac30820115a003020102020102300d06092a864886f70d01010b0500300e310c300a06035504031303727361301e170d3136303733303031323335395a170d3236303733303031323335395a300e310c300a0603550403130372736130819f300d06092a864886f70d010101050003818d0030818902818100b4bb498f8279303d980836399b36c6988c0c68de55e1bdb826d3901a2461eafd2de49a91d015abbc9a95137ace6c1af19eaa6af98c7ced43120998e187a80ee0ccb0524b1b018c3e0b63264d449a6d38e22a5fda430846748030530ef0461c8ca9d9efbfae8ea6d1d03e2bd193eff0ab9a8002c47428a6d35a8d88d79f7f1e3f0203010001a31a301830090603551d1304023000300b0603551d0f0404030205a0300d06092a864886f70d01010b05000381810085aad2a0e5b9276b908c65f73a7267170618a54c5f8a7b337d2df7a594365417f2eae8f8a58c8f8172f9319cf36b7fd6c55b80f21a03015156726096fd335e5e67f2dbf102702e608ccae6bec1fc63a42a99be5c3eb7107c3c54e9b9eb2bd5203b1c3b84e0a8b2f759409ba3eac9d91d402dcc0cc8f8961229ac9187b42b4de10000")
+    cert: decode_certificate13(cert_bytes) !! panic("{err:Debug}")
+    assert_eq(cert.context.len(), 0)
+    assert_eq(cert.chain.len(), 1)
+    assert_eq(cert.chain[0].len(), 432)
+    assert_eq(encode_certificate13(cert), cert_bytes)
+
+    cv_bytes: wire.unhex("0f000084080400805a747c5d88fa9bd2e55ab085a61015b7211f824cd484145ab3ff52f1fda8477b0b7abc90db78e2d33a5c141a078653fa6bef780c5ea248eeaaa785c4f394cab6d30bbe8d4859ee511f602957b15411ac027671459e46445c9ea58c181e818e95b8c3fb0bf3278409d3be152a3da5043e063dda65cdf5aea20d53dfacd42f74f3")
+    cv: decode_certificate_verify(cv_bytes) !! panic("{err:Debug}")
+    assert_eq(cv.scheme, wire.SIG_RSA_PSS_RSAE_SHA256)
+    assert_eq(cv.signature.len(), 128)
+    assert_eq(encode_certificate_verify(cv), cv_bytes)
+
+    fin_bytes: wire.unhex("140000209b9b141d906337fbd2cbdce71df4deda4ab42c309572cb7fffee5454b78f0718")
+    verify_data: decode_finished(fin_bytes, 32) !! panic("{err:Debug}")
+    assert_eq(encode_finished(verify_data), fin_bytes)
+    assert(finished_fails(fin_bytes, 48))
+}
+
+finished_fails: fn(raw: [U8], len: Int) -> Bool {
+    _: decode_finished(raw, len) !! return true
+    false
+}
+
+/// The alert decoding `message` earns; 0 (close_notify) when it decodes.
+client_hello_alert: fn(raw: [U8]) -> Int {
+    _: decode_client_hello(raw) !! return err.alert
+    0
+}
+
+#Test("A HelloRetryRequest and a KeyUpdate round-trip, and bad hellos earn their alerts") {
+    ^hrr: server_hello_new()
+    hrr.retry = true
+    hrr.suite = wire.SUITE_AES_128_GCM_SHA256
+    hrr.version = wire.VERSION_TLS13
+    hrr.share = KeyShareEntry{group: wire.GROUP_SECP256R1, key: [U8]{}}
+    hrr.cookie = "opaque".bytes()
+    hrr.extensions = [Int]{wire.EXT_SUPPORTED_VERSIONS, wire.EXT_KEY_SHARE, wire.EXT_COOKIE}
+    back: decode_server_hello(encode_server_hello(hrr)) !! panic("{err:Debug}")
+    assert(back.retry)
+    assert_eq(back.random, wire.HRR_RANDOM)
+    assert_eq(back.share.group, wire.GROUP_SECP256R1)
+    assert_eq(back.cookie, "opaque".bytes())
+
+    assert(decode_key_update(encode_key_update(true)) !! panic("{err:Debug}"))
+    assert(!(decode_key_update(encode_key_update(false)) !! panic("{err:Debug}")))
+
+    ^ch: client_hello_new()
+    ch.random = wire.unhex("0000000000000000000000000000000000000000000000000000000000000000")
+    ch.suites = [Int]{wire.SUITE_AES_128_GCM_SHA256}
+    ch.versions = [Int]{wire.VERSION_TLS13}
+    ch.extensions = [Int]{wire.EXT_SUPPORTED_VERSIONS, wire.EXT_SUPPORTED_VERSIONS}
+    assert_eq(client_hello_alert(encode_client_hello(ch)), wire.ALERT_ILLEGAL_PARAMETER)
+    ch.extensions = [Int]{wire.EXT_SUPPORTED_VERSIONS}
+    ^cut: encode_client_hello(ch)
+    _: cut.pop()
+    assert_eq(client_hello_alert(cut), wire.ALERT_DECODE_ERROR)
+    ch.dtls = true
+    ch.dtls_cookie = "cookie".bytes()
+    dtls: decode_client_hello_dtls(encode_client_hello(ch)) !! panic("{err:Debug}")
+    assert_eq(dtls.dtls_cookie, "cookie".bytes())
+}

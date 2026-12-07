@@ -1,0 +1,37 @@
+# Full duplex on one TLS connection: after `split()` a reader task waits in
+# a read while a writer task writes, line by line, against `openssl s_server
+# -rev`, which answers each line reversed. The writer's `close_write()` sends
+# close_notify; a later write is Closed, the server answers with its own
+# close_notify, and the reader reads every answer intact before an end of
+# stream that stays the end. Identical on O0, O1, O2 and an AOT release
+# build.
+requires: os:unix
+requires: tool:openssl
+fixture: FullDuplexTLS.fixture
+copy: {root}/Tests/Fixtures/TLS/custom-root.ca.cert.pem ca.pem
+copy: {root}/Tests/Fixtures/TLS/custom-root.server.cert.pem server.cert.pem
+copy: {root}/Tests/Fixtures/TLS/custom-root.server.key.pem server.key.pem
+env: NO_COLOR=1
+session echo raw: openssl s_server -quiet -rev -accept {free-port:echo} -cert server.cert.pem -key server.key.pem
+sleep: 250ms
+write: main.jet FullDuplexTLS.fixture/main.template
+step: jet fmt --check main.jet
+exit: 0
+step o0: jet run -A -O0 main.jet
+exit: 0
+stdout: = full_duplex_tls.out
+stderr: empty
+step o1: jet run -A -O1 main.jet
+exit: 0
+stdout: == o0
+stderr: empty
+step o2: jet run -A -O2 main.jet
+exit: 0
+stdout: == o0
+stderr: empty
+step: jet build -A --release main.jet
+exit: 0
+step aot: built
+exit: 0
+stdout: == o0
+stderr: empty

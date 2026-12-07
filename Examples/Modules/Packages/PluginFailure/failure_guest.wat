@@ -1,6 +1,6 @@
-;; Four real Component exports and one scoped host import,
-;; `read: func(path: string) -> string`, lowered with the memory module's bump
-;; `cabi_realloc` for its result.
+;; A trapping, a denied and a spinning export, a `normal` one that succeeds,
+;; and one scoped host import, `read: func(path: string) -> string`, lowered
+;; with the memory module's bump `cabi_realloc` for its result.
 ;; wasm-tools parse failure_guest.wat -o failure_guest.wasm
 (component
   (type $read-type (func (param "path" string) (result string)))

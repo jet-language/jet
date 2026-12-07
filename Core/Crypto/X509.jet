@@ -1,19 +1,16 @@
-// SPDX-License-Identifier: Apache-2.0
-// Translated from Mbed TLS 3.6.7 (library/x509.c); Copyright The Mbed TLS Contributors; see LICENSE-mbedtls and NOTICE-mbedtls beside this file.
-// Private Core source part: the X.509 structures that certificates, CRLs
-// and certificate requests share.
+// Private Core source part: the parts of an X.509 structure that
+// certificates, revocation lists and certification requests share, read
+// from DER: serial numbers, algorithm identifiers, names, times,
+// signatures, extensions and the subject alternative name, key usage and
+// Netscape certificate type extensions; the verification flags and the
+// clock.
 //
-// A port of mbedtls 3.6.7's x509.c with MBEDTLS_X509_RSASSA_PSS_SUPPORT and
-// MBEDTLS_HAVE_TIME_DATE: serial numbers, algorithm identifiers and their
-// RSASSA-PSS parameters, distinguished names, times, signatures,
-// extensions, subject alternative names, key usage and Netscape certificate
-// types, and the text forms mbedtls prints for them.
-//
-// A reader walks `data` from the cursor `p` up to `end`, as Asn1.jet's do,
-// and parsed items refer to their bytes by offset into `data`; a name holds
-// copies of its attribute types and values. The text writers append to a
-// byte list that grows to fit, so the only BUFFER_TOO_SMALL left is
-// mbedtls's limit on one name value (MBEDTLS_X509_MAX_DN_NAME_SIZE).
+// Written for Jet from the specifications:
+//   RFC 5280 (Internet X.509 Public Key Infrastructure Certificate and CRL
+//     Profile), sections 4.1 and 4.2;
+//   RFC 4055 section 3.1 (RSASSA-PSS parameters);
+//   RFC 4108 section 5 (the hardwareModuleName otherName);
+//   ITU-T X.690 (02/2021) for the DER encodings.
 use {
     core
     cipher: __core_crypto_cipher
@@ -24,57 +21,80 @@ use {
     pem: __core_crypto_pem
 }
 
-/// The most intermediate CAs a chain may hold
-/// (MBEDTLS_X509_MAX_INTERMEDIATE_CA).
+/// The most intermediate CA certificates a verified path holds below its
+/// trust anchor.
 X509_MAX_INTERMEDIATE_CA: 8
 
-/// The longest text one name value may take, its NUL included
-/// (MBEDTLS_X509_MAX_DN_NAME_SIZE).
+/// The most bytes one attribute value of a name written from text holds.
 X509_MAX_DN_NAME_SIZE: 256
 
-/// Verification failure flags (MBEDTLS_X509_BADCERT_* and
-/// MBEDTLS_X509_BADCRL_*).
+// The verification flags: one bit per reason a certificate or a revocation
+// list in a path was not accepted.
+
+/// The certificate's validity period ended.
 X509_BADCERT_EXPIRED: 0x01
 
+/// The certificate is on its issuer's revocation list.
 X509_BADCERT_REVOKED: 0x02
 
+/// The certificate does not name the expected host.
 X509_BADCERT_CN_MISMATCH: 0x04
 
+/// No trust anchor issued the path.
 X509_BADCERT_NOT_TRUSTED: 0x08
 
+/// A revocation list's signature or issuer could not be trusted.
 X509_BADCRL_NOT_TRUSTED: 0x10
 
+/// A revocation list's next update has passed.
 X509_BADCRL_EXPIRED: 0x20
 
+/// No certificate was presented.
 X509_BADCERT_MISSING: 0x40
 
+/// The certificate was not verified.
 X509_BADCERT_SKIP_VERIFY: 0x80
 
+/// Another reason, a verification callback's.
 X509_BADCERT_OTHER: 0x0100
 
+/// The certificate's validity period has not begun.
 X509_BADCERT_FUTURE: 0x0200
 
+/// A revocation list's this update is in the future.
 X509_BADCRL_FUTURE: 0x0400
 
+/// The key usage extension does not permit the use.
 X509_BADCERT_KEY_USAGE: 0x0800
 
+/// The extended key usage extension does not permit the purpose.
 X509_BADCERT_EXT_KEY_USAGE: 0x1000
 
+/// The Netscape certificate type does not permit the use.
 X509_BADCERT_NS_CERT_TYPE: 0x2000
 
+/// The certificate's signature uses a digest the profile refuses.
 X509_BADCERT_BAD_MD: 0x4000
 
+/// The certificate's signature uses a key algorithm the profile refuses.
 X509_BADCERT_BAD_PK: 0x8000
 
+/// The certificate's key is one the profile refuses: an RSA key too short
+/// or a curve not allowed.
 X509_BADCERT_BAD_KEY: 0x010000
 
+/// A revocation list's signature uses a digest the profile refuses.
 X509_BADCRL_BAD_MD: 0x020000
 
+/// A revocation list's signature uses a key algorithm the profile refuses.
 X509_BADCRL_BAD_PK: 0x040000
 
+/// A revocation list is signed by a key the profile refuses.
 X509_BADCRL_BAD_KEY: 0x080000
 
-/// The GeneralName tag numbers (MBEDTLS_X509_SAN_*).
+// The GeneralName choices (RFC 5280 section 4.2.1.6): the context tag
+// number of each.
+
 X509_SAN_OTHER_NAME: 0
 
 X509_SAN_RFC822_NAME: 1
@@ -93,8 +113,9 @@ X509_SAN_IP_ADDRESS: 7
 
 X509_SAN_REGISTERED_ID: 8
 
-/// keyUsage bits as mbedtls numbers them (MBEDTLS_X509_KU_*): the first
-/// content byte low, the second above it.
+// The KeyUsage bits (RFC 5280 section 4.2.1.3) as the extension's first
+// octet holds them, with decipherOnly, bit 8, in the second.
+
 X509_KU_DIGITAL_SIGNATURE: 0x80
 
 X509_KU_NON_REPUDIATION: 0x40
@@ -113,7 +134,9 @@ X509_KU_ENCIPHER_ONLY: 0x01
 
 X509_KU_DECIPHER_ONLY: 0x8000
 
-/// Netscape certificate type bits (MBEDTLS_X509_NS_CERT_TYPE_*).
+// The Netscape certificate type bits, as the extension's one octet holds
+// them.
+
 X509_NS_CERT_TYPE_SSL_CLIENT: 0x80
 
 X509_NS_CERT_TYPE_SSL_SERVER: 0x40
@@ -130,14 +153,14 @@ X509_NS_CERT_TYPE_EMAIL_CA: 0x02
 
 X509_NS_CERT_TYPE_OBJECT_SIGNING_CA: 0x01
 
-// The SEQUENCE and SET tags, constructed.
+/// The identifier octet of a SEQUENCE.
 X509_SEQUENCE: 0x30
 
+/// The identifier octet of a SET.
 X509_SET: 0x31
 
-/// Why parsing, printing or verifying an X.509 structure failed
-/// (MBEDTLS_ERR_X509_*), with the ASN.1 or OID failure mbedtls adds to the
-/// code, or the error of the layer below that mbedtls passes on unchanged.
+/// Why reading, writing or verifying an X.509 structure failed. The field
+/// that was malformed carries the DER failure under it when there is one.
 #Error
 X509Error: enum {
     FeatureUnavailable(oids.OIDError?),
@@ -168,10 +191,24 @@ X509Error: enum {
     impl Display {
         display: fn(self) -> String {
             if self == {
-                .InvalidDate(_) -> "Certificate is expired or not yet valid."
-                .InvalidSignature(_) | .SigMismatch | .CertVerifyFailed(_) -> "Certificate verification failed."
-                .FeatureUnavailable(_) | .UnknownOid | .UnknownVersion | .UnknownSigAlg(_) -> "Unsupported certificate format."
-                .InvalidFormat(_) | .InvalidVersion(_) | .InvalidSerial(_) | .InvalidAlg(_) | .InvalidAlgOid(_) | .InvalidName(_) | .InvalidExtensions(_) | .CertUnknownFormat | .BadInput | .BufferTooSmall | .FatalError | .Callback(_) | .Asn1(_) | .PK(_) | .PEM(_) | .OID(_) -> "Invalid X.509 certificate."
+                .FeatureUnavailable(_) -> "The certificate uses a feature that is not supported."
+                .UnknownOid | .InvalidAlgOid(_) | .OID(_) -> "The certificate names an unknown object identifier."
+                .InvalidFormat(_) | .Asn1(_) -> "The certificate is malformed."
+                .InvalidVersion(_) | .UnknownVersion -> "The certificate has an unsupported version."
+                .InvalidSerial(_) -> "The certificate's serial number is malformed."
+                .InvalidAlg(_) -> "The certificate's algorithm identifier is malformed."
+                .InvalidName(_) -> "The certificate's name is malformed."
+                .InvalidDate(_) -> "The certificate's validity dates are malformed."
+                .InvalidSignature(_) -> "The certificate's signature is malformed."
+                .InvalidExtensions(_) -> "The certificate's extensions are malformed."
+                .UnknownSigAlg(_) -> "The certificate's signature algorithm is not supported."
+                .SigMismatch -> "The certificate's two signature algorithms differ."
+                .CertVerifyFailed(_) -> "The certificate could not be verified."
+                .CertUnknownFormat -> "The data is neither a DER nor a PEM certificate."
+                .BadInput | .BufferTooSmall | .FatalError -> "The X.509 operation failed."
+                .Callback(_) -> "The certificate verification callback failed."
+                .PK(_) -> "The certificate's public key is malformed or not supported."
+                .PEM(_) -> "The certificate's PEM encoding is malformed."
             }
         }
     }
@@ -179,74 +216,50 @@ X509Error: enum {
     impl Debug {
         debug: fn(self) -> String {
             if self == {
-                .FeatureUnavailable(e) -> if e == .Val(inner) { "x509 feature unavailable: {inner.debug()}" } else { "x509 error: feature unavailable" }
-                .InvalidFormat(e) -> if e == .Val(inner) { "x509 invalid format: {inner.debug()}" } else { "x509 error: invalid format" }
-                .InvalidVersion(e) -> if e == .Val(inner) { "x509 invalid version: {inner.debug()}" } else { "x509 error: invalid version" }
-                .InvalidSerial(e) -> if e == .Val(inner) { "x509 invalid serial: {inner.debug()}" } else { "x509 error: invalid serial" }
-                .InvalidAlg(e) -> if e == .Val(inner) { "x509 invalid alg: {inner.debug()}" } else { "x509 error: invalid alg" }
-                .InvalidAlgOid(e) -> "x509 invalid alg oid: {e.debug()}"
-                .InvalidName(e) -> if e == .Val(inner) { "x509 invalid name: {inner.debug()}" } else { "x509 error: invalid name" }
-                .InvalidDate(e) -> if e == .Val(inner) { "x509 invalid date: {inner.debug()}" } else { "x509 error: invalid date" }
-                .InvalidSignature(e) -> if e == .Val(inner) { "x509 invalid signature: {inner.debug()}" } else { "x509 error: invalid signature" }
-                .InvalidExtensions(e) -> if e == .Val(inner) { "x509 invalid extensions: {inner.debug()}" } else { "x509 error: invalid extensions" }
-                .UnknownSigAlg(e) -> if e == .Val(inner) { "x509 unknown sig alg: {inner.debug()}" } else { "x509 error: unknown sig alg" }
-                .CertVerifyFailed(flags) -> "x509 certificate verify failed (flags {flags})"
-                .Callback(code) -> "x509 callback error (code {code})"
+                .FeatureUnavailable(e) -> "x509 error: feature unavailable{x509_oid_cause(e)}"
+                .UnknownOid -> "x509 error: unknown object identifier"
+                .InvalidFormat(e) -> "x509 error: invalid format{x509_der_cause(e)}"
+                .InvalidVersion(e) -> "x509 error: invalid version{x509_der_cause(e)}"
+                .InvalidSerial(e) -> "x509 error: invalid serial{x509_der_cause(e)}"
+                .InvalidAlg(e) -> "x509 error: invalid algorithm identifier{x509_der_cause(e)}"
+                .InvalidAlgOid(e) -> "x509 error: invalid algorithm identifier: {e.debug()}"
+                .InvalidName(e) -> "x509 error: invalid name{x509_der_cause(e)}"
+                .InvalidDate(e) -> "x509 error: invalid date{x509_der_cause(e)}"
+                .InvalidSignature(e) -> "x509 error: invalid signature{x509_der_cause(e)}"
+                .InvalidExtensions(e) -> "x509 error: invalid extensions{x509_der_cause(e)}"
+                .UnknownVersion -> "x509 error: unknown version"
+                .UnknownSigAlg(e) -> "x509 error: unknown signature algorithm{x509_oid_cause(e)}"
+                .SigMismatch -> "x509 error: the signature algorithms differ"
+                .CertVerifyFailed(flags) -> "x509 error: verification failed (flags {flags})"
+                .CertUnknownFormat -> "x509 error: unknown certificate format"
+                .BadInput -> "x509 error: bad input"
+                .BufferTooSmall -> "x509 error: buffer too small"
+                .FatalError -> "x509 error: fatal error"
+                .Callback(code) -> "x509 error: callback failed (code {code})"
                 .Asn1(e) -> "x509 asn1 error: {e.debug()}"
                 .PK(e) -> "x509 pk error: {e.debug()}"
                 .PEM(e) -> "x509 pem error: {e.debug()}"
                 .OID(e) -> "x509 oid error: {e.debug()}"
-                .UnknownOid -> "x509 error: UnknownOid"
-                .UnknownVersion -> "x509 error: UnknownVersion"
-                .SigMismatch -> "x509 error: SigMismatch"
-                .CertUnknownFormat -> "x509 error: CertUnknownFormat"
-                .BadInput -> "x509 error: BadInput"
-                .BufferTooSmall -> "x509 error: BufferTooSmall"
-                .FatalError -> "x509 error: FatalError"
             }
         }
     }
 }
 
-/// An unsupported feature (FEATURE_UNAVAILABLE, -0x2080): a critical
-/// extension or GeneralName mbedtls cannot read, or, with OID
-/// NOT_FOUND, an RSASSA-PSS mask that is not MGF1.
-/// The OID is unknown (UNKNOWN_OID, -0x2100).
-/// The structure is malformed (INVALID_FORMAT, -0x2180).
-/// The version field is malformed (INVALID_VERSION, -0x2200).
-/// The serial number is malformed (INVALID_SERIAL, -0x2280).
-/// An AlgorithmIdentifier is malformed (INVALID_ALG, -0x2300).
-/// An AlgorithmIdentifier names a digest mbedtls lacks (INVALID_ALG plus
-/// OID NOT_FOUND).
-/// A name is malformed (INVALID_NAME, -0x2380).
-/// A time is malformed or not a calendar date (INVALID_DATE, -0x2400).
-/// The signature is malformed (INVALID_SIGNATURE, -0x2480).
-/// An extension is malformed, repeated or critical and unknown
-/// (INVALID_EXTENSIONS, -0x2500).
-/// The version is not one mbedtls reads (UNKNOWN_VERSION, -0x2580).
-/// The signature algorithm is unknown (UNKNOWN_SIG_ALG, -0x2600), with
-/// OID NOT_FOUND when its OID has no table row.
-/// The inner and outer signature algorithms differ
-/// (SIG_MISMATCH, -0x2680).
-/// Verification failed, with the flags that say why
-/// (CERT_VERIFY_FAILED, -0x2700).
-/// The input is neither DER nor PEM (CERT_UNKNOWN_FORMAT, -0x2780).
-/// Bad input parameters (BAD_INPUT_DATA, -0x2800).
-/// A name value is too long to print, or a CSR's key size label too
-/// wide for its column (BUFFER_TOO_SMALL, -0x2980).
-/// The chain is too long, or a verification callback returned
-/// CertVerifyFailed (FATAL_ERROR, -0x3000).
-/// A verification callback failed with this code of its own, which
-/// mbedtls returns unchanged as the result.
-/// A bare ASN.1 failure (MBEDTLS_ERR_ASN1_*): a malformed directoryName
-/// or CRL revokedCertificates.
-/// A public-key failure (MBEDTLS_ERR_PK_* and below): the subject's key
-/// or a signature check.
-/// A malformed PEM block (MBEDTLS_ERR_PEM_*).
-/// An OID failure mbedtls passes on unchanged: a certificate or request
-/// writer's key and digest name no signature algorithm (OID NOT_FOUND).
+priv x509_der_cause: fn(e: asn1.ASN1Error?) -> String {
+    if e == {
+        Val(inner) -> ": {inner.debug()}"
+        None -> ""
+    }
+}
 
-/// A date and time to the second (mbedtls_x509_time).
+priv x509_oid_cause: fn(e: oids.OIDError?) -> String {
+    if e == {
+        Val(inner) -> ": {inner.debug()}"
+        None -> ""
+    }
+}
+
+/// A UTC date and time, to the second.
 X509Time: struct {
     year: Int,
     mon: Int,
@@ -256,17 +269,16 @@ X509Time: struct {
     sec: Int,
 }
 
-/// The hardwareModuleName of an otherName (RFC 4108): its type-id, the
-/// hwType OID and the hwSerialNum (mbedtls_x509_san_other_name).
+/// An otherName holding a hardwareModuleName (RFC 4108 section 5): the
+/// otherName's type, and the module's type OID and serial number.
 SanOtherName: struct {
     type_id: asn1.ASN1Buf,
     hw_type: asn1.ASN1Buf,
     hw_serial: asn1.ASN1Buf,
 }
 
-/// One subject alternative name of a type mbedtls reads
-/// (mbedtls_x509_subject_alternative_name); the buffers hold the name's
-/// content.
+/// One GeneralName of a subject alternative name extension, of the kinds
+/// read here.
 SubjectAltName: enum {
     OtherName(SanOtherName),
     Rfc822Name(asn1.ASN1Buf),
@@ -276,724 +288,516 @@ SubjectAltName: enum {
     IPAddress(asn1.ASN1Buf),
 }
 
-/// RSASSA-PSS-params: the message digest, the MGF1 digest and the salt
-/// length, SHA-1, SHA-1 and 20 when absent.
+/// The RSASSA-PSS-params of a signature (RFC 4055 section 3.1).
 X509PssParams: struct {
     md: hashes.Md,
     mgf1_md: hashes.Md,
     salt_len: Int,
 }
 
-/// A signature algorithm: its digest (None for RSASSA-PSS's OID row), its
-/// key type and, for RSASSA-PSS, the options its parameters give.
+/// A signature algorithm read from its AlgorithmIdentifier: the digest,
+/// the key algorithm and, for RSASSA-PSS, the options of the verification.
 X509SigAlg: struct {
     md: hashes.Md?,
     pk: oids.PKType,
     pss: pk.PSSOptions?,
 }
 
-/// A CertificateSerialNumber: an INTEGER, or the [2] form some CRLs carry
-/// (mbedtls_x509_get_serial).
+/// One extension's header (RFC 5280 section 4.1): its extnID, its critical
+/// flag and the end of its extnValue, whose content the cursor is left on.
+X509Extension: struct {
+    oid: asn1.ASN1Buf,
+    critical: Bool,
+    end: Int,
+}
+
+/// The identifier octet of a constructed context-specific tag `n`, as an
+/// EXPLICIT tag is written.
+x509_explicit: fn(n: Int) -> Int { asn1.ASN1_CONTEXT_SPECIFIC | asn1.ASN1_CONSTRUCTED | n }
+
+/// A CertificateSerialNumber (RFC 5280 section 4.1.2.2): the INTEGER's
+/// content. A CA may have issued a negative serial or one longer than 20
+/// octets, so neither is refused when read.
 x509_get_serial: fn(data: [U8], p: ^Int, end: Int) -> asn1.ASN1Buf X509Error! {
-    if end - p < 1 { return Err(.InvalidSerial(Val(.OutOfData))) }
-    tag_id: Int{data[p]}
-    if tag_id != asn1.ASN1_CONTEXT_SPECIFIC | 2 && tag_id != asn1.ASN1_INTEGER {
-        return Err(.InvalidSerial(Val(.UnexpectedTag)))
-    }
-    p += 1
-    len: asn1.get_len(data, ^p, end) !! return Err(.InvalidSerial(Val(err)))
-    serial: asn1.ASN1Buf{tag_id: tag_id, p: p, len: len}
+    len: asn1.get_tag(data, ^p, end, asn1.ASN1_INTEGER) !! return Err(.InvalidSerial(Val(err)))
+    if len == 0 { return Err(.InvalidSerial(Val(.InvalidLength))) }
+    serial: asn1.ASN1Buf{tag_id: asn1.ASN1_INTEGER, p: p, len: len}
     p += len
     Ok(serial)
 }
 
-/// An AlgorithmIdentifier whose parameters are absent or NULL
-/// (mbedtls_x509_get_alg_null).
-x509_get_alg_null: fn(data: [U8], p: ^Int, end: Int) -> asn1.ASN1Buf X509Error! {
-    alg: asn1.get_alg_null(data, ^p, end) !! return Err(.InvalidAlg(Val(err)))
-    Ok(alg)
-}
-
-/// An AlgorithmIdentifier and its parameters (mbedtls_x509_get_alg).
+/// An AlgorithmIdentifier: its OID and its parameters, absent as
+/// `asn1.asn1_none()`.
 x509_get_alg: fn(data: [U8], p: ^Int, end: Int) -> {alg: asn1.ASN1Buf, params: asn1.ASN1Buf} X509Error! {
     got: asn1.get_alg(data, ^p, end) !! return Err(.InvalidAlg(Val(err)))
-    Ok(got)
+    Ok({alg: got.alg.copy(), params: got.params.copy()})
 }
 
-// x509_get_hash_alg: a HashAlgorithm, a SEQUENCE holding a digest OID and
-// absent or NULL parameters.
-x509_get_hash_alg: fn(data: [U8], alg: asn1.ASN1Buf) -> hashes.Md X509Error! {
-    if alg.tag_id != X509_SEQUENCE { return Err(.InvalidAlg(Val(.UnexpectedTag))) }
-    ^p: alg.p
-    end: alg.p + alg.len
-    if p >= end { return Err(.InvalidAlg(Val(.OutOfData))) }
-    len: asn1.get_tag(data, ^p, end, asn1.ASN1_OID) !! return Err(.InvalidAlg(Val(err)))
-    md_oid: asn1.ASN1Buf{tag_id: asn1.ASN1_OID, p: p, len: len}
-    p += len
-    md: oids.md_alg(data, md_oid) !! return Err(.InvalidAlgOid(err))
-    if p == end { return Ok(md) }
-    null_len: asn1.get_tag(data, ^p, end, asn1.ASN1_NULL) !! return Err(.InvalidAlg(Val(err)))
-    if null_len != 0 { return Err(.InvalidAlg(None)) }
+/// Whether the parameters of an AlgorithmIdentifier are absent or NULL.
+priv x509_params_empty: fn(params: asn1.ASN1Buf) -> Bool {
+    (params.tag_id == 0 || params.tag_id == asn1.ASN1_NULL) && params.len == 0
+}
+
+/// The digest the AlgorithmIdentifier content data[p..end] names: the
+/// hash's OID, then parameters that are absent or NULL (RFC 4055 section
+/// 2.1).
+priv x509_digest_in: fn(data: [U8], p: ^Int, end: Int) -> hashes.Md X509Error! {
+    oid_len: asn1.get_tag(data, ^p, end, asn1.ASN1_OID) !! return Err(.InvalidAlg(Val(err)))
+    oid: asn1.ASN1Buf{tag_id: asn1.ASN1_OID, p: p, len: oid_len}
+    p += oid_len
+    if p < end {
+        null_len: asn1.get_tag(data, ^p, end, asn1.ASN1_NULL) !! return Err(.InvalidAlg(Val(err)))
+        if null_len != 0 { return Err(.InvalidAlg(Val(.InvalidLength))) }
+    }
     if p != end { return Err(.InvalidAlg(Val(.LengthMismatch))) }
+    md: oids.md_alg(data, oid) !! return Err(.FeatureUnavailable(Val(err)))
     Ok(md)
 }
 
-// The tag of an explicit [n] field.
-x509_explicit: fn(n: Int) -> Int { asn1.ASN1_CONTEXT_SPECIFIC | asn1.ASN1_CONSTRUCTED | n }
+/// The digest of the hash AlgorithmIdentifier at the cursor.
+priv x509_get_digest: fn(data: [U8], p: ^Int, end: Int) -> hashes.Md X509Error! {
+    len: asn1.get_tag(data, ^p, end, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) !! return Err(.InvalidAlg(Val(err)))
+    x509_digest_in(data, ^p, p + len)!
+}
 
-/// RSASSA-PSS-params (RFC 4055), each field defaulted when absent; the
-/// trailerField, when present, must be 1 (mbedtls_x509_get_rsassa_pss_params).
+/// The content end of an EXPLICIT tag `n` at the cursor, the cursor left
+/// on its content; -1, the cursor unmoved, when the next item has another
+/// tag or there is none.
+priv x509_open_explicit: fn(data: [U8], p: ^Int, end: Int, n: Int) -> Int X509Error! {
+    if p >= end || Int{asn1.layout_byte(data, p)} != x509_explicit(n) { return Ok(-1) }
+    len: asn1.get_tag(data, ^p, end, x509_explicit(n)) !! return Err(.InvalidAlg(Val(err)))
+    Ok(p + len)
+}
+
+/// The RSASSA-PSS-params `params` holds (RFC 4055 section 3.1):
+///   SEQUENCE { hashAlgorithm [0] DEFAULT sha1,
+///              maskGenAlgorithm [1] DEFAULT mgf1SHA1,
+///              saltLength [2] INTEGER DEFAULT 20,
+///              trailerField [3] INTEGER DEFAULT 1 }
+/// The mask generation must be MGF1 and the trailer field 1.
 x509_get_rsassa_pss_params: fn(data: [U8], params: asn1.ASN1Buf) -> X509PssParams X509Error! {
-    ^out: X509PssParams{md: .SHA1, mgf1_md: .SHA1, salt_len: 20}
-    if params.tag_id != X509_SEQUENCE { return Err(.InvalidAlg(Val(.UnexpectedTag))) }
+    if params.tag_id != (asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) { return Err(.InvalidAlg(Val(.UnexpectedTag))) }
     ^p: params.p
     end: params.p + params.len
-    if p == end { return Ok(out) }
-    // hashAlgorithm [0]: an AlgorithmIdentifier without parameters.
-    if asn1.get_tag(data, ^p, end, x509_explicit(0)) == {
-        .Ok(len) -> {
-            end2: p + len
-            alg_id: x509_get_alg_null(data, ^p, end2)!
-            out.md = oids.md_alg(data, alg_id) !! return Err(.InvalidAlgOid(err))
-            if p != end2 { return Err(.InvalidAlg(Val(.LengthMismatch))) }
-        }
-        .Err(e) -> {
-            if e != .UnexpectedTag { return Err(.InvalidAlg(Val(e))) }
-        }
+    ^result: X509PssParams{md: .SHA1, mgf1_md: .SHA1, salt_len: 20}
+    hash_end: x509_open_explicit(data, ^p, end, 0)!
+    if hash_end >= 0 {
+        result.md = x509_get_digest(data, ^p, hash_end)!
+        if p != hash_end { return Err(.InvalidAlg(Val(.LengthMismatch))) }
     }
-    if p == end { return Ok(out) }
-    // maskGenAlgorithm [1]: MGF1 with a HashAlgorithm.
-    if asn1.get_tag(data, ^p, end, x509_explicit(1)) == {
-        .Ok(len) -> {
-            end2: p + len
-            mask: x509_get_alg(data, ^p, end2)!
-            if !oids.is(oids.OID_MGF1, data, mask.alg) {
-                return Err(.FeatureUnavailable(Val(.NotFound)))
-            }
-            out.mgf1_md = x509_get_hash_alg(data, mask.params)!
-            if p != end2 { return Err(.InvalidAlg(Val(.LengthMismatch))) }
-        }
-        .Err(e) -> {
-            if e != .UnexpectedTag { return Err(.InvalidAlg(Val(e))) }
-        }
+    mgf_end: x509_open_explicit(data, ^p, end, 1)!
+    if mgf_end >= 0 {
+        mgf: x509_get_alg(data, ^p, mgf_end)!
+        if !oids.is(oids.OID_MGF1, data, mgf.alg) { return Err(.FeatureUnavailable(None)) }
+        if mgf.params.tag_id != (asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) { return Err(.InvalidAlg(Val(.UnexpectedTag))) }
+        // The MGF1 parameters are the hash's AlgorithmIdentifier, whose
+        // content get_alg points at.
+        ^q: mgf.params.p
+        result.mgf1_md = x509_digest_in(data, ^q, mgf.params.p + mgf.params.len)!
+        if p != mgf_end { return Err(.InvalidAlg(Val(.LengthMismatch))) }
     }
-    if p == end { return Ok(out) }
-    // saltLength [2].
-    if asn1.get_tag(data, ^p, end, x509_explicit(2)) == {
-        .Ok(len) -> {
-            end2: p + len
-            out.salt_len = asn1.get_int(data, ^p, end2) !! return Err(.InvalidAlg(Val(err)))
-            if p != end2 { return Err(.InvalidAlg(Val(.LengthMismatch))) }
-        }
-        .Err(e) -> {
-            if e != .UnexpectedTag { return Err(.InvalidAlg(Val(e))) }
-        }
+    salt_end: x509_open_explicit(data, ^p, end, 2)!
+    if salt_end >= 0 {
+        result.salt_len = asn1.get_int(data, ^p, salt_end) !! return Err(.InvalidAlg(Val(err)))
+        if p != salt_end { return Err(.InvalidAlg(Val(.LengthMismatch))) }
     }
-    if p == end { return Ok(out) }
-    // trailerField [3].
-    if asn1.get_tag(data, ^p, end, x509_explicit(3)) == {
-        .Ok(len) -> {
-            end2: p + len
-            trailer: asn1.get_int(data, ^p, end2) !! return Err(.InvalidAlg(Val(err)))
-            if p != end2 { return Err(.InvalidAlg(Val(.LengthMismatch))) }
-            if trailer != 1 { return Err(.InvalidAlg(None)) }
-        }
-        .Err(e) -> {
-            if e != .UnexpectedTag { return Err(.InvalidAlg(Val(e))) }
-        }
+    trailer_end: x509_open_explicit(data, ^p, end, 3)!
+    if trailer_end >= 0 {
+        trailer: asn1.get_int(data, ^p, trailer_end) !! return Err(.InvalidAlg(Val(err)))
+        if trailer != 1 { return Err(.InvalidAlg(None)) }
+        if p != trailer_end { return Err(.InvalidAlg(Val(.LengthMismatch))) }
     }
     if p != end { return Err(.InvalidAlg(Val(.LengthMismatch))) }
-    Ok(out)
+    Ok(result)
 }
 
-// x509_get_attr_type_value: one AttributeTypeAndValue, its value a string
-// type or a BIT STRING.
-x509_get_attr_type_value: fn(data: [U8], p: ^Int, end: Int) -> asn1.NamedData X509Error! {
-    len: asn1.get_tag(data, ^p, end, X509_SEQUENCE) !! return Err(.InvalidName(Val(err)))
-    item_end: p + len
-    if item_end - p < 1 { return Err(.InvalidName(Val(.OutOfData))) }
-    oid_len: asn1.get_tag(data, ^p, item_end, asn1.ASN1_OID) !! return Err(.InvalidName(Val(err)))
-    oid: cipher.bytes_of(data, p, oid_len)
-    p += oid_len
-    if item_end - p < 1 { return Err(.InvalidName(Val(.OutOfData))) }
-    val_tag: Int{data[p]}
-    if !asn1.is_string_tag(val_tag) && val_tag != asn1.ASN1_BIT_STRING {
-        return Err(.InvalidName(Val(.UnexpectedTag)))
+/// The signature algorithm of `sig_oid` with its parameters. PKCS #1 v1.5
+/// takes NULL or absent parameters (RFC 4055 section 5), ECDSA absent ones
+/// (RFC 5758 section 3.2), RSASSA-PSS its own.
+x509_get_sig_alg: fn(data: [U8], sig_oid: asn1.ASN1Buf, sig_params: asn1.ASN1Buf) -> X509SigAlg X509Error! {
+    found: oids.sig_alg(data, sig_oid) !! return Err(.UnknownSigAlg(Val(err)))
+    if found.pk == .RSASSAPSS {
+        pss: x509_get_rsassa_pss_params(data, sig_params)!
+        return Ok(X509SigAlg{md: Val(pss.md.copy()), pk: .RSASSAPSS, pss: Val(pk.PSSOptions{mgf1_hash_id: Val(pss.mgf1_md.copy()), expected_salt_len: pss.salt_len})})
     }
-    p += 1
-    val_len: asn1.get_len(data, ^p, item_end) !! return Err(.InvalidName(Val(err)))
-    val: cipher.bytes_of(data, p, val_len)
-    p += val_len
-    if p != item_end { return Err(.InvalidName(Val(.LengthMismatch))) }
-    Ok(asn1.NamedData{oid: oid, val_tag: val_tag, val: val, next_merged: false})
+    if !x509_params_empty(sig_params) { return Err(.InvalidAlg(None)) }
+    Ok(X509SigAlg{md: found.md.copy(), pk: found.pk.copy(), pss: None})
 }
 
-/// A Name: its RDNSequence flattened, each attribute of a multi-valued RDN
-/// but the last marked next_merged (mbedtls_x509_get_name). The name must
-/// end at `end`.
+/// The RDNSequence of a Name (RFC 5280 section 4.1.2.4) whose content is
+/// data[p..end], in encoding order: each AttributeTypeAndValue as an entry
+/// holding its type OID, its value's tag and its value's content, with
+/// `next_merged` set when the next entry is in the same
+/// RelativeDistinguishedName.
 x509_get_name: fn(data: [U8], p: ^Int, end: Int) -> [asn1.NamedData] X509Error! {
     ^names: [asn1.NamedData]{}
-    loop {
-        set_len: asn1.get_tag(data, ^p, end, X509_SET) !! return Err(.InvalidName(Val(err)))
-        end_set: p + set_len
-        loop {
-            ^entry: x509_get_attr_type_value(data, ^p, end_set)!
-            last: p == end_set
-            entry.next_merged = !last
-            names.push(entry)
-            if last { break }
+    loop p < end {
+        set_len: asn1.get_tag(data, ^p, end, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SET) !! return Err(.InvalidName(Val(err)))
+        if set_len == 0 { return Err(.InvalidName(Val(.InvalidLength))) }
+        set_end: p + set_len
+        loop p < set_end {
+            pair_len: asn1.get_tag(data, ^p, set_end, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) !! return Err(.InvalidName(Val(err)))
+            pair_end: p + pair_len
+            oid_len: asn1.get_tag(data, ^p, pair_end, asn1.ASN1_OID) !! return Err(.InvalidName(Val(err)))
+            oid: cipher.bytes_of(data, p, oid_len)
+            p += oid_len
+            if p >= pair_end { return Err(.InvalidName(Val(.OutOfData))) }
+            val_tag: Int{asn1.layout_byte(data, p)}
+            p += 1
+            val_len: asn1.get_len(data, ^p, pair_end) !! return Err(.InvalidName(Val(err)))
+            val: cipher.bytes_of(data, p, val_len)
+            p += val_len
+            if p != pair_end { return Err(.InvalidName(Val(.LengthMismatch))) }
+            names.push(asn1.NamedData{oid: oid, val_tag: val_tag, val: val, next_merged: p < set_end})
         }
-        if p == end { return Ok(names) }
     }
+    Ok(names)
 }
 
-// x509_date_is_valid: a calendar date from year 0 to 9999 and a time of
-// day without leap seconds.
+/// Whether `t` is a real date and time of the Gregorian calendar.
 x509_date_is_valid: fn(t: X509Time) -> Bool {
-    if t.mon < 1 || t.mon > 12 { return false }
-    leap: t.year & 3 == 0 && (t.year %% 100 != 0 || t.year %% 400 == 0)
-    month_days: if {
-        t.mon == 2 && leap -> 29
-        t.mon == 2 -> 28
-        t.mon == 4 || t.mon == 6 || t.mon == 9 || t.mon == 11 -> 30
+    if t.year < 0 || t.year > 9999 || t.mon < 1 || t.mon > 12 || t.day < 1 { return false }
+    if t.hour < 0 || t.hour > 23 || t.min < 0 || t.min > 59 || t.sec < 0 || t.sec > 59 { return false }
+    leap: t.year %% 4 == 0 && (t.year %% 100 != 0 || t.year %% 400 == 0)
+    days: if t.mon == {
+        2 -> if leap { 29 } else { 28 }
+        4 | 6 | 9 | 11 -> 30
         else -> 31
     }
-    if t.day < 1 || t.day > month_days { return false }
-    if t.year < 0 || t.year > 9999 { return false }
-    t.hour >= 0 && t.hour <= 23 && t.min >= 0 && t.min <= 59 && t.sec >= 0 && t.sec <= 59
+    t.day <= days
 }
 
-// x509_parse2_int: two decimal digits, or -1.
-x509_parse2_int: fn(data: [U8], at: Int) -> Int {
-    d1: Int{data[at]} - 48
-    d2: Int{data[at + 1]} - 48
-    if d1 < 0 || d1 > 9 || d2 < 0 || d2 > 9 { return -1 }
-    d1 * 10 + d2
-}
-
-// x509_parse_time: a UTCTime (two-digit year, 1950 to 2049) or a
-// GeneralizedTime (four-digit year) from data[at].
-x509_parse_time: fn(data: [U8], at: Int, year_len: Int) -> X509Time X509Error! {
-    first: x509_parse2_int(data, at)
-    if first < 0 { return Err(.InvalidDate(None)) }
-    second: if year_len == 4 { x509_parse2_int(data, at + 2) } else { 0 }
-    if second < 0 { return Err(.InvalidDate(None)) }
-    year: if {
-        year_len == 4 -> first * 100 + second
-        first < 50 -> 2000 + first
-        else -> 1900 + first
+/// The `count` decimal digits at data[at], or -1 when one is not a digit.
+priv x509_digits: fn(data: [U8], at: Int, count: Int) -> Int {
+    ^value: 0
+    loop i in 0..<count {
+        c: Int{asn1.layout_byte(data, at + i)}
+        if c < 48 || c > 57 { return -1 }
+        value = value * 10 + c - 48
     }
-    q: at + year_len - 2
+    value
+}
+
+/// A Time (RFC 5280 section 4.1.2.5): a UTCTime YYMMDDHHMMSSZ, whose YY
+/// below 50 is 20YY and otherwise 19YY, or a GeneralizedTime
+/// YYYYMMDDHHMMSSZ. Both are UTC with seconds and no fraction.
+x509_get_time: fn(data: [U8], p: ^Int, end: Int) -> X509Time X509Error! {
+    if p >= end { return Err(.InvalidDate(Val(.OutOfData))) }
+    tag_id: Int{asn1.layout_byte(data, p)}
+    year_len: if tag_id == {
+        asn1.ASN1_UTC_TIME -> 2
+        asn1.ASN1_GENERALIZED_TIME -> 4
+        else -> return Err(.InvalidDate(Val(.UnexpectedTag)))
+    }
+    len: asn1.get_tag(data, ^p, end, tag_id) !! return Err(.InvalidDate(Val(err)))
+    if len != year_len + 11 { return Err(.InvalidDate(Val(.InvalidLength))) }
+    at: p
+    p += len
+    if Int{asn1.layout_byte(data, at + len - 1)} != 90 { return Err(.InvalidDate(None)) }
+    ^year: x509_digits(data, at, year_len)
+    if year < 0 { return Err(.InvalidDate(None)) }
+    if year_len == 2 { year += if year < 50 { 2000 } else { 1900 } }
     t: X509Time{
         year: year,
-        mon: x509_parse2_int(data, q + 2),
-        day: x509_parse2_int(data, q + 4),
-        hour: x509_parse2_int(data, q + 6),
-        min: x509_parse2_int(data, q + 8),
-        sec: x509_parse2_int(data, q + 10),
+        mon: x509_digits(data, at + year_len, 2),
+        day: x509_digits(data, at + year_len + 2, 2),
+        hour: x509_digits(data, at + year_len + 4, 2),
+        min: x509_digits(data, at + year_len + 6, 2),
+        sec: x509_digits(data, at + year_len + 8, 2),
     }
     if !x509_date_is_valid(t) { return Err(.InvalidDate(None)) }
     Ok(t)
 }
 
-// The 'Z' that may end a time.
-X509_ZULU: U8{90}
-
-/// A Time: UTCTime or GeneralizedTime, to the second, with an optional
-/// trailing Z (mbedtls_x509_get_time).
-x509_get_time: fn(data: [U8], p: ^Int, end: Int) -> X509Time X509Error! {
-    if end - p < 1 { return Err(.InvalidDate(Val(.OutOfData))) }
-    tag_id: Int{data[p]}
-    year_len: if {
-        tag_id == asn1.ASN1_UTC_TIME -> 2
-        tag_id == asn1.ASN1_GENERALIZED_TIME -> 4
-        else -> {
-            return Err(.InvalidDate(Val(.UnexpectedTag)))
-        }
-    }
-    p += 1
-    len: asn1.get_len(data, ^p, end) !! return Err(.InvalidDate(Val(err)))
-    if len != year_len + 10 && !(len == year_len + 11 && data[p + len - 1] == X509_ZULU) {
-        return Err(.InvalidDate(None))
-    }
-    p += len
-    x509_parse_time(data, p - len, year_len)!
-}
-
-/// The signature BIT STRING's content after its unused-bits byte, which
-/// must be zero (mbedtls_x509_get_sig).
+/// A signatureValue BIT STRING, which holds whole octets: its content
+/// after the unused-bits octet.
 x509_get_sig: fn(data: [U8], p: ^Int, end: Int) -> asn1.ASN1Buf X509Error! {
-    if end - p < 1 { return Err(.InvalidSignature(Val(.OutOfData))) }
-    tag_id: Int{data[p]}
     len: asn1.get_bitstring_null(data, ^p, end) !! return Err(.InvalidSignature(Val(err)))
-    sig: asn1.ASN1Buf{tag_id: tag_id, p: p, len: len}
+    sig: asn1.ASN1Buf{tag_id: asn1.ASN1_BIT_STRING, p: p, len: len}
     p += len
     Ok(sig)
 }
 
-/// The digest, key type and RSASSA-PSS options of a signature algorithm;
-/// any other algorithm's parameters must be absent or NULL
-/// (mbedtls_x509_get_sig_alg).
-x509_get_sig_alg: fn(data: [U8], sig_oid: asn1.ASN1Buf, sig_params: asn1.ASN1Buf) -> X509SigAlg X509Error! {
-    got: oids.sig_alg(data, sig_oid) !! return Err(.UnknownSigAlg(Val(err)))
-    if got.pk == .RSASSAPSS {
-        params: x509_get_rsassa_pss_params(data, sig_params)!
-        options: pk.PSSOptions{mgf1_hash_id: Val(params.mgf1_md), expected_salt_len: params.salt_len}
-        return Ok(X509SigAlg{md: Val(params.md), pk: .RSASSAPSS, pss: Val(options)})
-    }
-    if (sig_params.tag_id != asn1.ASN1_NULL && sig_params.tag_id != 0) || sig_params.len != 0 {
-        return Err(.InvalidAlg(None))
-    }
-    Ok(X509SigAlg{md: got.md, pk: got.pk, pss: None})
-}
-
-/// The explicit [tag] wrapper of an Extensions SEQUENCE, which must fill it;
-/// the cursor stops at the first Extension (mbedtls_x509_get_ext).
+/// The Extensions SEQUENCE inside the EXPLICIT tag `tag_num` at the cursor,
+/// which must end with that tag: the cursor is left on the SEQUENCE's
+/// content. Without that tag next, `asn1.asn1_none()` and the cursor
+/// unmoved.
 x509_get_ext: fn(data: [U8], p: ^Int, end: Int, tag_num: Int) -> asn1.ASN1Buf X509Error! {
-    ext_tag: x509_explicit(tag_num)
-    len: asn1.get_tag(data, ^p, end, ext_tag) !! return Err(.InvalidExtensions(Val(err)))
-    ext: asn1.ASN1Buf{tag_id: ext_tag, p: p, len: len}
+    if p >= end || Int{asn1.layout_byte(data, p)} != x509_explicit(tag_num) { return Ok(asn1.asn1_none()) }
+    outer: asn1.get_tag(data, ^p, end, x509_explicit(tag_num)) !! return Err(.InvalidExtensions(Val(err)))
+    outer_end: p + outer
+    len: asn1.get_tag(data, ^p, outer_end, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) !! return Err(.InvalidExtensions(Val(err)))
+    if p + len != outer_end { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
+    Ok(asn1.ASN1Buf{tag_id: asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE, p: p, len: len})
+}
+
+/// The header of the Extension at the cursor:
+///   Extension ::= SEQUENCE { extnID OBJECT IDENTIFIER,
+///                            critical BOOLEAN DEFAULT FALSE,
+///                            extnValue OCTET STRING }
+/// The cursor is left on the extnValue's content, which ends the Extension.
+x509_get_extension: fn(data: [U8], p: ^Int, end: Int) -> X509Extension X509Error! {
+    len: asn1.get_tag(data, ^p, end, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) !! return Err(.InvalidExtensions(Val(err)))
     ext_end: p + len
-    seq_len: asn1.get_tag(data, ^p, ext_end, X509_SEQUENCE) !! return Err(.InvalidExtensions(Val(err)))
-    if ext_end != p + seq_len { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
-    Ok(ext)
-}
-
-// Text helpers: an upper-case hex digit, a byte as two, and a value with at
-// least `width` digits.
-x509_hex_digit: fn(n: Int) -> U8 {
-    if n < 10 { return U8{48 + n} }
-    U8{55 + n}
-}
-
-x509_push_hex2: fn(out: ^[U8], b: Int) {
-    out.push(x509_hex_digit(b >> 4))
-    out.push(x509_hex_digit(b & 15))
-}
-
-x509_hex_text: fn(value: Int, width: Int) -> [U8] {
-    ^digits: [U8]{}
-    ^v: value
-    loop v > 0 || digits.len() < width {
-        digits.push(x509_hex_digit(v & 15))
-        v = v >> 4
+    oid_len: asn1.get_tag(data, ^p, ext_end, asn1.ASN1_OID) !! return Err(.InvalidExtensions(Val(err)))
+    oid: asn1.ASN1Buf{tag_id: asn1.ASN1_OID, p: p, len: oid_len}
+    p += oid_len
+    critical: if p < ext_end && Int{asn1.layout_byte(data, p)} == asn1.ASN1_BOOLEAN {
+        asn1.get_bool(data, ^p, ext_end) !! return Err(.InvalidExtensions(Val(err)))
+    } else {
+        false
     }
-    ^out: [U8]{}
-    loop i in 0..<digits.len() { out.push(digits[digits.len() - 1 - i]) }
-    out
+    value_len: asn1.get_tag(data, ^p, ext_end, asn1.ASN1_OCTET_STRING) !! return Err(.InvalidExtensions(Val(err)))
+    if p + value_len != ext_end { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
+    Ok(X509Extension{oid: oid, critical: critical, end: ext_end})
 }
 
-// The bytes a name value escapes with a backslash (RFC 4514 section 2.4).
-X509_DN_SPECIALS: [U8]{44, 61, 43, 60, 62, 59, 34, 92}
-
-X509_BACKSLASH: U8{92}
-
-X509_HASH_SIGN: U8{35}
-
-X509_SPACE: U8{32}
-
-// The OID of a name attribute as an item of its own bytes.
-x509_oid_item: fn(oid: [U8]) -> asn1.ASN1Buf {
-    asn1.ASN1Buf{tag_id: asn1.ASN1_OID, p: 0, len: oid.len()}
-}
-
-// The value of one hexadecimal digit, -1 for any other byte.
-x509_hex_value: fn(c: Int) -> Int {
-    if c >= 48 && c <= 57 { return c - 48 }
-    upper: c & 0xDF
-    if upper >= 65 && upper <= 70 { return upper - 55 }
-    return -1
-}
-
-// One name value as mbedtls prints it: a UTF8String, PrintableString or
-// IA5String as text with RFC 4514 escapes, anything else (or an attribute
-// without a short name) as # and the hex of its DER encoding. Either form
-// must fit MBEDTLS_X509_MAX_DN_NAME_SIZE with its NUL.
-x509_dn_value: fn(entry: asn1.NamedData, print_hex: Bool) -> [U8] X509Error! {
-    limit: X509_MAX_DN_NAME_SIZE - 1
-    ^s: [U8]{}
-    if print_hex {
-        s.push(X509_HASH_SIGN)
-        ^head: cipher.zero_bytes(6)
-        ^at: head.len()
-        ^n: asn1.write_len(^head, ^at, 0, entry.val.len()) !! return Err(.FatalError)
-        n += asn1.write_tag(^head, ^at, 0, entry.val_tag) !! return Err(.FatalError)
-        ^encoded: cipher.bytes_of(head, at, n)
-        encoded.extend(entry.val.copy())
-        loop c in encoded {
-            if s.len() + 1 >= limit { return Err(.BufferTooSmall) }
-            x509_push_hex2(^s, Int{c})
-        }
-        return Ok(s)
-    }
-    n: entry.val.len()
-    loop i in 0..<n {
-        if s.len() >= limit { return Err(.BufferTooSmall) }
-        c: entry.val[i]
-        if c == (U8{0}) { return Err(.InvalidName(None)) }
-        escaped: X509_DN_SPECIALS.contains(c) || (i == 0 && (c == X509_HASH_SIGN || c == X509_SPACE)) || (i == n - 1 && c == X509_SPACE)
-        if escaped {
-            if s.len() + 1 >= limit { return Err(.BufferTooSmall) }
-            s.push(X509_BACKSLASH)
-        }
-        code: Int{c}
-        if {
-            code < 32 || code >= 127 -> {
-                if s.len() + 3 >= limit { return Err(.BufferTooSmall) }
-                s.push(X509_BACKSLASH)
-                x509_push_hex2(^s, code)
-            }
-            else -> s.push(c)
-        }
-    }
-    Ok(s)
-}
-
-/// A name as RFC 4514-style text, "C=NL, O=PolarSSL, CN=PolarSSL Test CA",
-/// the attributes of one multi-valued RDN joined by " + "
-/// (mbedtls_x509_dn_gets).
-x509_dn_gets: fn(dn: [asn1.NamedData]) -> [U8] X509Error! {
-    ^out: [U8]{}
-    ^merge: false
-    loop i in 0..<dn.len() {
-        entry: dn[i]
-        if i > 0 { out.extend((if merge { " + " } else { ", " }).bytes()) }
-        ^print_hex: entry.val_tag != asn1.ASN1_UTF8_STRING && entry.val_tag != asn1.ASN1_PRINTABLE_STRING && entry.val_tag != asn1.ASN1_IA5_STRING
-        if oids.attr_short_name(entry.oid, x509_oid_item(entry.oid)) == {
-            .Ok(short_name) -> { out.extend("{short_name}=".bytes()) }
-            .Err(_) -> {
-                if oids.numeric_string(entry.oid, x509_oid_item(entry.oid)) == {
-                    .Ok(text) -> {
-                        out.extend("{text}=".bytes())
-                        print_hex = true
-                    }
-                    .Err(_) -> out.extend("??=".bytes())
-                }
-            }
-        }
-        out.extend(x509_dn_value(entry, print_hex)!)
-        merge = entry.next_merged
-    }
-    Ok(out)
-}
-
-/// The index of the RDN after the one `dn[at]` starts, past the entries
-/// `next_merged` joins to it; dn.len() after the last
-/// (mbedtls_x509_dn_get_next).
-x509_dn_get_next: fn(dn: [asn1.NamedData], at: Int) -> Int {
-    ^i: at
-    loop dn[i].next_merged && i + 1 < dn.len() { i += 1 }
-    i + 1
-}
-
-// Two decimal digits, or four for a year.
-x509_pad: fn(n: Int, width: Int) -> String {
-    ^text: "{n}"
-    loop text.len() < width { text = "0{text}" }
-    text
-}
-
-/// A time as the info texts print it, %04d-%02d-%02d %02d:%02d:%02d.
-x509_time_text: fn(t: X509Time) -> String {
-    "{x509_pad(t.year, 4)}-{x509_pad(t.mon, 2)}-{x509_pad(t.day, 2)} {x509_pad(t.hour, 2)}:{x509_pad(t.min, 2)}:{x509_pad(t.sec, 2)}"
-}
-
-/// A serial number as colon-separated hex, a leading zero byte dropped and
-/// anything past 32 bytes cut to 28 and "...." (mbedtls_x509_serial_gets).
-x509_serial_gets: fn(data: [U8], serial: asn1.ASN1Buf) -> [U8] {
-    ^out: [U8]{}
-    nr: if serial.len <= 32 { serial.len } else { 28 }
-    loop i in 0..<nr {
-        b: Int{data[serial.p + i]}
-        if i == 0 && nr > 1 && b == 0 { skip }
-        x509_push_hex2(^out, b)
-        if i < nr - 1 { out.extend(":".bytes()) }
-    }
-    if nr != serial.len { out.extend("....".bytes()) }
-    out
-}
-
-// md_type_to_string: the digest names RSASSA-PSS parameters print.
-x509_md_name: fn(md: hashes.Md?) -> String {
-    given: md.copy() ?? return "???"
-    if given == {
-        .MD5 -> "MD5"
-        .SHA1 -> "SHA1"
-        .SHA224 -> "SHA224"
-        .SHA256 -> "SHA256"
-        .SHA384 -> "SHA384"
-        .SHA512 -> "SHA512"
-        .RIPEMD160 -> "RIPEMD160"
-        .SHA3x224 | .SHA3x256 | .SHA3x384 | .SHA3x512 -> "???"
-    }
-}
-
-/// A signature algorithm's description, "RSA with SHA-256", with
-/// " (SHA256, MGF1-SHA256, 0x20)" after an RSASSA-PSS one
-/// (mbedtls_x509_sig_alg_gets).
-x509_sig_alg_gets: fn(data: [U8], sig_oid: asn1.ASN1Buf, alg: X509SigAlg) -> [U8] {
-    ^out: [U8]{}
-    if oids.sig_alg(data, sig_oid) == {
-        .Ok(got) -> { out.extend(got.description.bytes()) }
-        .Err(_) -> out.extend("???".bytes())
-    }
-    if alg.pk == .RSASSAPSS {
-        options: alg.pss.copy() ?? pk.PSSOptions{mgf1_hash_id: None, expected_salt_len: 0}
-        out.extend(" ({x509_md_name(alg.md)}, MGF1-{x509_md_name(options.mgf1_hash_id)}, 0x".bytes())
-        out.extend(x509_hex_text(options.expected_salt_len, 2))
-        out.extend(")".bytes())
-    }
-    out
-}
-
-/// "<name> key size" (mbedtls_x509_key_size_helper).
-x509_key_size_helper: fn(name: String) -> String { "{name} key size" }
-
-/// Negative, zero or positive as t1 is before, at or after t2
-/// (mbedtls_x509_time_cmp).
-x509_time_cmp: fn(t1: X509Time, t2: X509Time) -> Int {
-    x: ((t1.year << 9) | t1.mon << 5 | t1.day) - ((t2.year << 9) | t2.mon << 5 | t2.day)
-    if x != 0 { return x }
-    ((t1.hour << 12) | t1.min << 6 | t1.sec) - ((t2.hour << 12) | t2.min << 6 | t2.sec)
-}
-
-/// The UTC date and time of a Unix time in seconds
-/// (mbedtls_x509_time_gmtime).
-x509_time_gmtime: fn(seconds: Int) -> X509Time {
-    at: core.time.from_timestamp(seconds)
-    X509Time{year: at.year(), mon: at.month(), day: at.day(), hour: at.hour(), min: at.minute(), sec: at.second()}
-}
-
-// x509_get_current_time.
-x509_now: fn() -[Time]> X509Time { x509_time_gmtime(core.time.now_utc().to_timestamp()) }
-
-/// Whether `to` has passed (mbedtls_x509_time_is_past).
-x509_time_is_past: fn(to: X509Time) -[Time]> Bool { x509_time_cmp(to, x509_now()) < 0 }
-
-/// Whether `from` is still to come (mbedtls_x509_time_is_future).
-x509_time_is_future: fn(from: X509Time) -[Time]> Bool { x509_time_cmp(from, x509_now()) > 0 }
-
-// x509_get_other_name: an otherName holding a hardwareModuleName, the only
-// type mbedtls reads.
+/// The otherName `san` holds, of the one kind read: a hardwareModuleName
+/// (RFC 4108 section 5).
+///   OtherName ::= SEQUENCE { type-id OBJECT IDENTIFIER,
+///                            value [0] EXPLICIT ANY }
+///   HardwareModuleName ::= SEQUENCE { hwType OBJECT IDENTIFIER,
+///                                     hwSerialNum OCTET STRING }
 x509_get_other_name: fn(data: [U8], san: asn1.ASN1Buf) -> SanOtherName X509Error! {
-    if san.tag_id & (asn1.ASN1_TAG_CLASS_MASK | asn1.ASN1_TAG_VALUE_MASK) != asn1.ASN1_CONTEXT_SPECIFIC | X509_SAN_OTHER_NAME {
-        return Err(.BadInput)
-    }
     ^p: san.p
     end: san.p + san.len
-    ^len: asn1.get_tag(data, ^p, end, asn1.ASN1_OID) !! return Err(.InvalidExtensions(Val(err)))
-    type_id: asn1.ASN1Buf{tag_id: asn1.ASN1_OID, p: p, len: len}
+    type_len: asn1.get_tag(data, ^p, end, asn1.ASN1_OID) !! return Err(.InvalidExtensions(Val(err)))
+    type_id: asn1.ASN1Buf{tag_id: asn1.ASN1_OID, p: p, len: type_len}
+    p += type_len
     if !oids.is(oids.OID_ON_HW_MODULE_NAME, data, type_id) { return Err(.FeatureUnavailable(None)) }
-    p += len
-    len = asn1.get_tag(data, ^p, end, asn1.ASN1_CONSTRUCTED | asn1.ASN1_CONTEXT_SPECIFIC) !! return Err(.InvalidExtensions(Val(err)))
-    if end != p + len { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
-    len = asn1.get_tag(data, ^p, end, X509_SEQUENCE) !! return Err(.InvalidExtensions(Val(err)))
-    if end != p + len { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
-    len = asn1.get_tag(data, ^p, end, asn1.ASN1_OID) !! return Err(.InvalidExtensions(Val(err)))
-    hw_type: asn1.ASN1Buf{tag_id: asn1.ASN1_OID, p: p, len: len}
-    p += len
-    len = asn1.get_tag(data, ^p, end, asn1.ASN1_OCTET_STRING) !! return Err(.InvalidExtensions(Val(err)))
-    hw_serial: asn1.ASN1Buf{tag_id: asn1.ASN1_OCTET_STRING, p: p, len: len}
-    p += len
+    value_len: asn1.get_tag(data, ^p, end, x509_explicit(0)) !! return Err(.InvalidExtensions(Val(err)))
+    if p + value_len != end { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
+    module_len: asn1.get_tag(data, ^p, end, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) !! return Err(.InvalidExtensions(Val(err)))
+    if p + module_len != end { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
+    hw_type_len: asn1.get_tag(data, ^p, end, asn1.ASN1_OID) !! return Err(.InvalidExtensions(Val(err)))
+    hw_type: asn1.ASN1Buf{tag_id: asn1.ASN1_OID, p: p, len: hw_type_len}
+    p += hw_type_len
+    serial_len: asn1.get_tag(data, ^p, end, asn1.ASN1_OCTET_STRING) !! return Err(.InvalidExtensions(Val(err)))
+    hw_serial: asn1.ASN1Buf{tag_id: asn1.ASN1_OCTET_STRING, p: p, len: serial_len}
+    p += serial_len
     if p != end { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
     Ok(SanOtherName{type_id: type_id, hw_type: hw_type, hw_serial: hw_serial})
 }
 
-/// One GeneralName read as mbedtls reads it: otherName (hardwareModuleName),
-/// rfc822Name, dNSName, directoryName, uniformResourceIdentifier, or an IPv4
-/// or IPv6 iPAddress; FeatureUnavailable for the other types
-/// (mbedtls_x509_parse_subject_alt_name).
+/// The GeneralName `san` holds (RFC 5280 section 4.2.1.6). The string
+/// forms and iPAddress are primitive; otherName and directoryName are
+/// constructed. An iPAddress holds 4 or 16 octets. Other kinds are
+/// FeatureUnavailable.
 x509_parse_subject_alt_name: fn(data: [U8], san: asn1.ASN1Buf) -> SubjectAltName X509Error! {
-    kind: san.tag_id & (asn1.ASN1_TAG_CLASS_MASK | asn1.ASN1_TAG_VALUE_MASK)
-    if kind & asn1.ASN1_TAG_CLASS_MASK != asn1.ASN1_CONTEXT_SPECIFIC {
-        return Err(.FeatureUnavailable(None))
-    }
-    if kind & asn1.ASN1_TAG_VALUE_MASK == {
+    constructed: san.tag_id & asn1.ASN1_CONSTRUCTED != 0
+    kind: san.tag_id & asn1.ASN1_TAG_VALUE_MASK
+    if kind == {
         X509_SAN_OTHER_NAME -> {
-            other: x509_get_other_name(data, san)!
-            Ok(.OtherName(other))
+            if !constructed { return Err(.InvalidExtensions(Val(.UnexpectedTag))) }
+            Ok(.OtherName(x509_get_other_name(data, san)!))
         }
-        X509_SAN_UNIFORM_RESOURCE_IDENTIFIER -> Ok(.UniformResourceIdentifier(san))
-        X509_SAN_DNS_NAME -> Ok(.DNSName(san))
-        X509_SAN_IP_ADDRESS -> {
-            if san.len != 4 && san.len != 16 { return Err(.BadInput) }
-            Ok(.IPAddress(san))
+        X509_SAN_RFC822_NAME | X509_SAN_DNS_NAME | X509_SAN_UNIFORM_RESOURCE_IDENTIFIER | X509_SAN_IP_ADDRESS -> {
+            if constructed { return Err(.InvalidExtensions(Val(.UnexpectedTag))) }
+            if kind == {
+                X509_SAN_RFC822_NAME -> Ok(.Rfc822Name(san))
+                X509_SAN_DNS_NAME -> Ok(.DNSName(san))
+                X509_SAN_UNIFORM_RESOURCE_IDENTIFIER -> Ok(.UniformResourceIdentifier(san))
+                else -> {
+                    if san.len != 4 && san.len != 16 { return Err(.InvalidExtensions(Val(.InvalidLength))) }
+                    Ok(.IPAddress(san))
+                }
+            }
         }
-        X509_SAN_RFC822_NAME -> Ok(.Rfc822Name(san))
         X509_SAN_DIRECTORY_NAME -> {
+            if !constructed { return Err(.InvalidExtensions(Val(.UnexpectedTag))) }
             ^p: san.p
-            name_len: asn1.get_tag(data, ^p, san.p + san.len, X509_SEQUENCE) !! return Err(.Asn1(err))
-            names: x509_get_name(data, ^p, p + name_len)!
-            Ok(.DirectoryName(names))
+            end: san.p + san.len
+            len: asn1.get_tag(data, ^p, end, asn1.ASN1_CONSTRUCTED | asn1.ASN1_SEQUENCE) !! return Err(.InvalidExtensions(Val(err)))
+            if p + len != end { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
+            Ok(.DirectoryName(x509_get_name(data, ^p, end)!))
         }
         else -> Err(.FeatureUnavailable(None))
     }
 }
 
-/// The GeneralNames from the cursor to `end`, each context-specific and
-/// readable or of a type mbedtls skips (mbedtls_x509_get_subject_alt_name_ext).
-x509_get_subject_alt_name_ext: fn(data: [U8], p: ^Int, end: Int) -> [asn1.ASN1Buf] X509Error! {
-    ^names: [asn1.ASN1Buf]{}
-    loop p < end {
-        tag_id: Int{data[p]}
-        p += 1
-        len: asn1.get_len(data, ^p, end) !! return Err(.InvalidExtensions(Val(err)))
-        item: asn1.ASN1Buf{tag_id: tag_id, p: p, len: len}
-        if tag_id & asn1.ASN1_TAG_CLASS_MASK != asn1.ASN1_CONTEXT_SPECIFIC {
-            return Err(.InvalidExtensions(Val(.UnexpectedTag)))
-        }
-        if x509_parse_subject_alt_name(data, item) == {
-            .Ok(_) -> {}
-            .Err(e) -> {
-                if e != X509Error.FeatureUnavailable(None) { return Err(e) }
-            }
-        }
-        names.push(item)
-        p += len
-    }
-    if p != end { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
-    Ok(names)
-}
-
-/// A SubjectAltName extension's GeneralNames, a SEQUENCE that must fill
-/// the extension (mbedtls_x509_get_subject_alt_name).
+/// The GeneralNames of a subject alternative name extension at data[p..end]
+/// (RFC 5280 section 4.2.1.6): at least one, each context-specific. Each
+/// entry keeps its identifier octet; one of a kind that is read must be
+/// well formed, one of another kind is kept as it is.
 x509_get_subject_alt_name: fn(data: [U8], p: ^Int, end: Int) -> [asn1.ASN1Buf] X509Error! {
-    len: asn1.get_tag(data, ^p, end, X509_SEQUENCE) !! return Err(.InvalidExtensions(Val(err)))
-    if p + len != end { return Err(.InvalidExtensions(Val(.LengthMismatch))) }
-    x509_get_subject_alt_name_ext(data, ^p, end)!
+    ^kept: asn1.SequenceItems{items: [asn1.ASN1Buf]{}}
+    asn1.traverse_sequence_of(data, ^p, end, 0, 0, 0, 0, ^kept) !! return Err(.InvalidExtensions(Val(err)))
+    if kept.items.len() == 0 { return Err(.InvalidExtensions(Val(.InvalidLength))) }
+    loop name in kept.items {
+        if name.tag_id & asn1.ASN1_TAG_CLASS_MASK != asn1.ASN1_CONTEXT_SPECIFIC { return Err(.InvalidExtensions(Val(.UnexpectedTag))) }
+        if x509_parse_subject_alt_name(data, name) == .Err(e) {
+            if e != .FeatureUnavailable(None) { return Err(e) }
+        }
+    }
+    Ok(kept.items.copy())
 }
 
-/// A Netscape certificate type, one byte of flags, zero when the BIT
-/// STRING is empty (mbedtls_x509_get_ns_cert_type).
-x509_get_ns_cert_type: fn(data: [U8], p: ^Int, end: Int) -> Int X509Error! {
-    bs: asn1.get_bitstring(data, ^p, end) !! return Err(.InvalidExtensions(Val(err)))
-    if bs.len == 0 { return Ok(0) }
-    if bs.len != 1 { return Err(.InvalidExtensions(Val(.InvalidLength))) }
-    Ok(Int{data[bs.p]})
-}
-
-/// The keyUsage flags, the first content byte lowest and at most four bytes
-/// read (mbedtls_x509_get_key_usage).
+/// A KeyUsage BIT STRING (RFC 5280 section 4.2.1.3) as the X509_KU_* bits.
+/// At least one bit is set when the extension is present.
 x509_get_key_usage: fn(data: [U8], p: ^Int, end: Int) -> Int X509Error! {
-    bs: asn1.get_bitstring(data, ^p, end) !! return Err(.InvalidExtensions(Val(err)))
-    ^usage: 0
-    loop i in 0..<bs.len {
-        if i >= 4 { break }
-        usage |= Int{data[bs.p + i]} << (8 * i)
-    }
-    Ok(usage)
+    bits: asn1.get_bitstring(data, ^p, end) !! return Err(.InvalidExtensions(Val(err)))
+    if bits.len == 0 { return Err(.InvalidExtensions(Val(.InvalidLength))) }
+    ^usage: Int{asn1.layout_byte(data, bits.p)}
+    if bits.len > 1 { usage |= Int{asn1.layout_byte(data, bits.p + 1)} << 8 }
+    Ok(usage & (0xFF | X509_KU_DECIPHER_ONLY))
 }
 
-/// The subject alternative names as mbedtls's certificate information
-/// lists them, each on a line after `prefix` (mbedtls_x509_info_subject_alt_name).
-x509_info_subject_alt_name: fn(out: ^[U8], data: [U8], names: [asn1.ASN1Buf], prefix: String) X509Error! {
-    loop item in names {
-        if x509_parse_subject_alt_name(data, item) == {
-            .Err(e) -> {
-                out.extend((if e == X509Error.FeatureUnavailable(None) { "\n{prefix}    <unsupported>" } else { "\n{prefix}    <malformed>" }).bytes())
-            }
-            .Ok(san) -> x509_info_one_san(^out, data, san, prefix)!
-        }
-    }
+/// A Netscape certificate type BIT STRING as the X509_NS_CERT_TYPE_* bits.
+x509_get_ns_cert_type: fn(data: [U8], p: ^Int, end: Int) -> Int X509Error! {
+    bits: asn1.get_bitstring(data, ^p, end) !! return Err(.InvalidExtensions(Val(err)))
+    if bits.len == 0 { return Ok(0) }
+    Ok(Int{asn1.layout_byte(data, bits.p)})
 }
 
-// One readable subject alternative name.
-x509_info_one_san: fn(out: ^[U8], data: [U8], san: SubjectAltName, prefix: String) X509Error! {
-    if san == {
-        .OtherName(other) -> {
-            out.extend("\n{prefix}    otherName :".bytes())
-            if oids.is(oids.OID_ON_HW_MODULE_NAME, data, other.type_id) {
-                out.extend("\n{prefix}        hardware module name :".bytes())
-                out.extend("\n{prefix}            hardware type          : ".bytes())
-                hw_type: oids.numeric_string(data, other.hw_type) !! return Err(.BufferTooSmall)
-                out.extend(hw_type.bytes())
-                out.extend("\n{prefix}            hardware serial number : ".bytes())
-                loop i in 0..<other.hw_serial.len {
-                    x509_push_hex2(^out, Int{data[other.hw_serial.p + i]})
-                }
+/// Whether `buf` holds the bytes of `text` anywhere, as a PEM header.
+x509_has_text: fn(buf: [U8], text: String) -> Bool {
+    needle: text.bytes()
+    if buf.len() < needle.len() { return false }
+    loop at in 0..<(buf.len() - needle.len() + 1) {
+        ^same: true
+        loop i in 0..<needle.len() {
+            if buf[at + i] != needle[i] {
+                same = false
+                break
             }
         }
-        .UniformResourceIdentifier(item) -> {
-            out.extend("\n{prefix}    uniformResourceIdentifier : ".bytes())
-            out.extend(cipher.bytes_of(data, item.p, item.len))
-        }
-        .DNSName(item) -> {
-            out.extend("\n{prefix}    dNSName : ".bytes())
-            out.extend(cipher.bytes_of(data, item.p, item.len))
-        }
-        .Rfc822Name(item) -> {
-            out.extend("\n{prefix}    rfc822Name : ".bytes())
-            out.extend(cipher.bytes_of(data, item.p, item.len))
-        }
-        .IPAddress(item) -> {
-            out.extend("\n{prefix}    iPAddress : ".bytes())
-            ip: cipher.bytes_of(data, item.p, item.len)
-            if item.len == 4 {
-                out.extend("{Int{ip[0]}}.{Int{ip[1]}}.{Int{ip[2]}}.{Int{ip[3]}}".bytes())
-                return
-            }
-            loop i in 0..<16 {
-                if i > 0 && i %% 2 == 0 { out.extend(":".bytes()) }
-                out.extend(x509_hex_text(Int{ip[i]}, 1))
-            }
-        }
-        .DirectoryName(names) -> {
-            out.extend("\n{prefix}    directoryName : ".bytes())
-            out.extend(x509_dn_gets(names)!)
-        }
+        if same { return true }
     }
+    false
 }
 
-// The comma-separated names of the flags set in `bits`.
-x509_info_flags: fn(out: ^[U8], bits: Int, flags: [Int], names: [String]) {
-    ^sep: ""
-    loop i in 0..<flags.len() {
-        if bits & flags[i] != 0 {
-            out.extend("{sep}{names[i]}".bytes())
-            sep = ", "
-        }
+/// -1, 0 or 1 as `t1` is before, at or after `t2`.
+x509_time_cmp: fn(t1: X509Time, t2: X509Time) -> Int {
+    a: [Int]{t1.year, t1.mon, t1.day, t1.hour, t1.min, t1.sec}
+    b: [Int]{t2.year, t2.mon, t2.day, t2.hour, t2.min, t2.sec}
+    loop i in 0..<6 {
+        if a[i] < b[i] { return -1 }
+        if a[i] > b[i] { return 1 }
     }
+    0
 }
 
-/// The Netscape certificate types set (mbedtls_x509_info_cert_type).
-x509_info_cert_type: fn(out: ^[U8], ns_cert_type: Int) {
-    flags: [Int]{
-        X509_NS_CERT_TYPE_SSL_CLIENT,
-        X509_NS_CERT_TYPE_SSL_SERVER,
-        X509_NS_CERT_TYPE_EMAIL,
-        X509_NS_CERT_TYPE_OBJECT_SIGNING,
-        X509_NS_CERT_TYPE_RESERVED,
-        X509_NS_CERT_TYPE_SSL_CA,
-        X509_NS_CERT_TYPE_EMAIL_CA,
-        X509_NS_CERT_TYPE_OBJECT_SIGNING_CA,
-    }
-    names: [String]{"SSL Client", "SSL Server", "Email", "Object Signing", "Reserved", "SSL CA", "Email CA", "Object Signing CA"}
-    x509_info_flags(^out, ns_cert_type, flags, names)
+/// The UTC date and time `seconds` after 1970-01-01T00:00:00Z, in the
+/// proleptic Gregorian calendar. The date counts days in 400-year eras of
+/// 146097 days from 0000-03-01, so that a leap day ends each year.
+x509_time_gmtime: fn(seconds: Int) -> X509Time {
+    days: seconds /% 86400
+    rest: seconds %% 86400
+    shifted: days + 719468
+    era: shifted /% 146097
+    day_of_era: shifted - era * 146097
+    year_of_era: (day_of_era - day_of_era /% 1460 + day_of_era /% 36524 - day_of_era /% 146096) /% 365
+    day_of_year: day_of_era - (365 * year_of_era + year_of_era /% 4 - year_of_era /% 100)
+    month_from_march: (5 * day_of_year + 2) /% 153
+    day: day_of_year - (153 * month_from_march + 2) /% 5 + 1
+    month: if month_from_march < 10 { month_from_march + 3 } else { month_from_march - 9 }
+    january_or_february: if month <= 2 { 1 } else { 0 }
+    year: year_of_era + era * 400 + january_or_february
+    X509Time{year: year, mon: month, day: day, hour: rest /% 3600, min: rest /% 60 %% 60, sec: rest %% 60}
 }
 
-/// The key usages set (mbedtls_x509_info_key_usage).
-x509_info_key_usage: fn(out: ^[U8], key_usage: Int) {
-    flags: [Int]{
-        X509_KU_DIGITAL_SIGNATURE,
-        X509_KU_NON_REPUDIATION,
-        X509_KU_KEY_ENCIPHERMENT,
-        X509_KU_DATA_ENCIPHERMENT,
-        X509_KU_KEY_AGREEMENT,
-        X509_KU_KEY_CERT_SIGN,
-        X509_KU_CRL_SIGN,
-        X509_KU_ENCIPHER_ONLY,
-        X509_KU_DECIPHER_ONLY,
+/// The current UTC time.
+x509_now: fn() -[Time]> X509Time { x509_time_gmtime(core.time.now_utc().to_timestamp()) }
+
+/// Whether `to` has passed.
+x509_time_is_past: fn(to: X509Time) -[Time]> Bool { x509_time_cmp(to, x509_now()) < 0 }
+
+/// Whether `from` is still to come.
+x509_time_is_future: fn(from: X509Time) -[Time]> Bool { x509_time_cmp(from, x509_now()) > 0 }
+
+// ---------------------------------------------------------------------------
+// Tests.
+
+#Test("a UTCTime and a GeneralizedTime read as RFC 5280 dates them, and a bad date is refused") {
+    // UTCTime 491231235959Z is 2049, 500101000000Z is 1950.
+    utc: [U8]{0x17, 0x0D, 0x34, 0x39, 0x31, 0x32, 0x33, 0x31, 0x32, 0x33, 0x35, 0x39, 0x35, 0x39, 0x5A}
+    ^at: 0
+    t: x509_get_time(utc, ^at, utc.len()) !! panic("UTCTime")
+    assert(t.year == 2049 && t.mon == 12 && t.day == 31 && t.hour == 23 && t.min == 59 && t.sec == 59, "2049-12-31T23:59:59Z")
+    old: [U8]{0x17, 0x0D, 0x35, 0x30, 0x30, 0x31, 0x30, 0x31, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x5A}
+    at = 0
+    assert_eq((x509_get_time(old, ^at, old.len()) !! panic("1950")).year, 1950)
+    general: "20240229120000Z".bytes()
+    ^gt: [U8]{0x18, 0x0F}
+    gt.extend(general)
+    at = 0
+    leap: x509_get_time(gt, ^at, gt.len()) !! panic("GeneralizedTime")
+    assert(leap.year == 2024 && leap.mon == 2 && leap.day == 29, "2024 is a leap year")
+    ^bad: [U8]{0x18, 0x0F}
+    bad.extend("21000229120000Z".bytes())
+    at = 0
+    assert(x509_get_time(bad, ^at, bad.len()) == .Err(.InvalidDate(None)), "2100 is not a leap year")
+    ^local: [U8]{0x18, 0x0F}
+    local.extend("202402291200001".bytes())
+    at = 0
+    assert(x509_get_time(local, ^at, local.len()) == .Err(.InvalidDate(None)), "a time without Z is refused")
+}
+
+#Test("seconds since the epoch become the UTC calendar date") {
+    epoch: x509_time_gmtime(0)
+    assert(epoch.year == 1970 && epoch.mon == 1 && epoch.day == 1 && epoch.hour == 0, "the epoch")
+    // 2016-12-31T23:59:59Z and 2000-02-29T00:00:00Z.
+    end_2016: x509_time_gmtime(1483228799)
+    assert(end_2016.year == 2016 && end_2016.mon == 12 && end_2016.day == 31 && end_2016.hour == 23 && end_2016.min == 59 && end_2016.sec == 59, "the end of 2016")
+    leap_day: x509_time_gmtime(951782400)
+    assert(leap_day.year == 2000 && leap_day.mon == 2 && leap_day.day == 29, "2000-02-29")
+    before: x509_time_gmtime(-1)
+    assert(before.year == 1969 && before.mon == 12 && before.day == 31 && before.sec == 59, "one second before the epoch")
+    assert_eq(x509_time_cmp(end_2016, leap_day), 1)
+    assert_eq(x509_time_cmp(leap_day, leap_day), 0)
+}
+
+#Test("a Name reads its attributes in order, a multi-valued RDN marked as merged") {
+    // SET { CN=a, O=b }, SET { C=NL }
+    empty_rdn: [U8]{0x31, 0x00}
+    ^at: 0
+    assert(x509_get_name(empty_rdn, ^at, empty_rdn.len()) == .Err(.InvalidName(Val(.InvalidLength))), "an empty RDN is refused")
+    whole: [U8]{
+        0x31, 0x14,
+        0x30, 0x08, 0x06, 0x03, 0x55, 0x04, 0x03, 0x0C, 0x01, 0x61,
+        0x30, 0x08, 0x06, 0x03, 0x55, 0x04, 0x0A, 0x13, 0x01, 0x62,
+        0x31, 0x0B, 0x30, 0x09, 0x06, 0x03, 0x55, 0x04, 0x06, 0x13, 0x02, 0x4E, 0x4C,
     }
-    names: [String]{
-        "Digital Signature",
-        "Non Repudiation",
-        "Key Encipherment",
-        "Data Encipherment",
-        "Key Agreement",
-        "Key Cert Sign",
-        "CRL Sign",
-        "Encipher Only",
-        "Decipher Only",
+    at = 0
+    names: x509_get_name(whole, ^at, whole.len()) !! panic("name")
+    assert_eq(names.len(), 3)
+    assert(names[0].next_merged && !names[1].next_merged && !names[2].next_merged, "CN and O share an RDN")
+    assert_eq(names[0].oid, oids.OID_AT_CN)
+    assert_eq(names[1].val, "b".bytes())
+    assert_eq(names[2].val_tag, asn1.ASN1_PRINTABLE_STRING)
+    assert_eq(at, whole.len())
+}
+
+#Test("RSASSA-PSS parameters read with their defaults, and a SHA-256 set reads as given") {
+    empty: [U8]{0x30, 0x00}
+    defaults: x509_get_rsassa_pss_params(empty, asn1.ASN1Buf{tag_id: 0x30, p: 2, len: 0}) !! panic("defaults")
+    assert(defaults.md == .SHA1 && defaults.mgf1_md == .SHA1 && defaults.salt_len == 20, "SHA-1, MGF1 with SHA-1, 20")
+    // hashAlgorithm sha256, maskGenAlgorithm mgf1 with sha256, saltLength 32.
+    sha256: [U8]{
+        0x30, 0x34,
+        0xA0, 0x0F, 0x30, 0x0D, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00,
+        0xA1, 0x1C, 0x30, 0x1A, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x08,
+        0x30, 0x0D, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00,
+        0xA2, 0x03, 0x02, 0x01, 0x20,
     }
-    x509_info_flags(^out, key_usage, flags, names)
+    got: x509_get_rsassa_pss_params(sha256, asn1.ASN1Buf{tag_id: 0x30, p: 2, len: sha256.len() - 2}) !! panic("sha256")
+    assert(got.md == .SHA256 && got.mgf1_md == .SHA256 && got.salt_len == 32, "SHA-256, MGF1 with SHA-256, 32")
+}
+
+#Test("a subject alternative name reads its DNS and IP names and refuses a malformed address") {
+    // SEQUENCE { [2] "a.example", [7] 127.0.0.1 }
+    ^ext: [U8]{0x30, 0x11, 0x82, 0x09}
+    ext.extend("a.example".bytes())
+    ext.extend([U8]{0x87, 0x04, 127, 0, 0, 1})
+    ^at: 0
+    names: x509_get_subject_alt_name(ext, ^at, ext.len()) !! panic("san")
+    assert_eq(names.len(), 2)
+    assert_eq(names[0].tag_id & asn1.ASN1_TAG_VALUE_MASK, X509_SAN_DNS_NAME)
+    assert_eq(cipher.bytes_of(ext, names[0].p, names[0].len), "a.example".bytes())
+    short: [U8]{0x30, 0x05, 0x87, 0x03, 127, 0, 0}
+    at = 0
+    assert(x509_get_subject_alt_name(short, ^at, short.len()) == .Err(.InvalidExtensions(Val(.InvalidLength))), "a 3-octet address is refused")
+    empty: [U8]{0x30, 0x00}
+    at = 0
+    assert(x509_get_subject_alt_name(empty, ^at, empty.len()) == .Err(.InvalidExtensions(Val(.InvalidLength))), "an empty GeneralNames is refused")
 }

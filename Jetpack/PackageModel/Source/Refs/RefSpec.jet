@@ -80,7 +80,7 @@ RefSource: enum {
         }
         loop row in PROVIDER_ROWS {
             if row.source == .Val(source) {
-                if source == self { return row.name }
+                if source == self { return row.name.copy() }
             }
         }
         panic("every built-in ref source has one provider row")
@@ -109,7 +109,7 @@ RefSource: enum {
     // The built-in source the provider row `name` declares.
     builtin: fn(name: String) -> RefSource? {
         row: pkg_provider_row(name) ?? return None
-        row.source
+        row.source.copy()
     }
 
     // The provider kind a direct `package@source` ref realizes through
@@ -170,7 +170,7 @@ ProviderKind: enum {
         if self == ProviderKind.Infer { return "infer" }
         loop row in PROVIDER_ROWS {
             if row.kind == .Val(kind) {
-                if kind == self { return row.name }
+                if kind == self { return row.name.copy() }
             }
         }
         panic("every provider kind but Infer has one provider row")
@@ -246,7 +246,7 @@ ProviderFamily: enum {
     label: fn(self) -> String {
         loop row in PROVIDER_ROWS {
             if row.family == .Val(family) {
-                if family == self { return row.name }
+                if family == self { return row.name.copy() }
             }
         }
         panic("every provider family has a provider row")
@@ -455,7 +455,7 @@ RefSpec: struct {
         if raw.copy().split_once(".") == {
             .Val(parts) -> {
                 if parts.before != "" && parts.after != "" && table.upstream(parts.before) != None {
-                    return Ok(RefSpec{source: RefSource.Named(parts.before), package: parts.after, raw: raw.copy()})
+                    return Ok(RefSpec{source: RefSource.Named(parts.before.copy()), package: parts.after.copy(), raw: raw.copy()})
                 }
             }
             .None -> {}
@@ -464,7 +464,7 @@ RefSpec: struct {
         // Workspace-aware callers probe their member index before reaching
         // this branch; a direct classifier has no workspace to consult.
         if raw.copy() != "" && !raw.contains("/") {
-            return RefSpec.classify_in(pkg_with_default_source(raw.copy()), table)!
+            return RefSpec.classify_in(pkg_default_source_ref(raw.copy()), table)!
         }
         Err(RefError.MissingSeparator(raw.copy()))
     }
@@ -648,7 +648,7 @@ pkg_is_bare_path: fn(raw: String) -> Bool {
 // Attach the canonical built-in package source to a bare package ref.
 // Workspace member/path refs stay untouched and are resolved by the caller's
 // index.
-pkg_with_default_source: fn(input: String) -> String {
+pkg_default_source_ref: fn(input: String) -> String {
     raw: input.trim()
     if raw.contains(REF_PROVIDER_AT) || pkg_is_bare_path(raw.copy()) { return raw.copy() }
     if raw.copy().split_once(REF_CHANNEL_MARKER) == {
@@ -690,7 +690,7 @@ pkg_ref_valid_source: fn(source: String) -> Bool {
 pkg_ref_split_selector: fn(text: String) -> {source: String, selector: String?, empty_half: Bool} {
     parts: text.split_once(REF_CHANNEL_MARKER) ?? return {empty_half: false, selector: None, source: text}
     empty_half: parts.before == "" || parts.after == ""
-    {empty_half: empty_half, selector: Val(parts.after), source: parts.before}
+    {empty_half: empty_half, selector: Val(parts.after.copy()), source: parts.before.copy()}
 }
 
 // Up to three closest labels to `query` by edit distance, for a did-you-mean
@@ -707,7 +707,7 @@ pkg_ref_nearest: fn(query: String, labels: [String]) -> [String] {
         if out.len() == 3 { break }
         label_len: entry.label.bytes().len()
         longest: if query_len > label_len { query_len } else { label_len }
-        if entry.distance <= longest /% 2 + 1 { out.push(entry.label) }
+        if entry.distance <= longest /% 2 + 1 { out.push(entry.label.copy()) }
     }
     out
 }
@@ -824,13 +824,13 @@ ProviderRef: struct {
         if split.empty_half || !pkg_ref_valid_source(split.source) {
             return Err(RefError.Malformed(raw.copy()))
         }
-        provider: RefSource.builtin(split.source) ?? return Err(RefError.UnknownSource{source: split.source, raw: raw.copy(), declared: [String]{}})
+        provider: RefSource.builtin(split.source) ?? return Err(RefError.UnknownSource{source: split.source.copy(), raw: raw.copy(), declared: [String]{}})
         if provider == {
             .Path | .Nixpkgs -> return Err(RefError.Malformed(raw.copy()))
             .Jetpack | .Github | .Cran | .LuaRocks | .RubyGems | .Cpan | .Packagist | .JetRegistry | .Npm | .Cargo | .PyPI | .SwiftPM | .Maven | .NuGet | .Conan | .Vcpkg | .Homebrew | .Binary | .Releases | .Named(_) -> {}
         }
         tracked: ProviderRef.track(halves.before, split.selector)
-        Ok(ProviderRef{provider: provider, target: tracked.target, channel: tracked.channel, policy: tracked.policy, raw: raw.copy()})
+        Ok(ProviderRef{provider: provider, target: tracked.target.copy(), channel: tracked.channel.copy(), policy: tracked.policy.copy(), raw: raw.copy()})
     }
 
     // Read a source selector: `#auto` and `#latest` track the latest release
@@ -878,7 +878,7 @@ pkg_policy_for_ref: fn(raw: String) -> ChannelPolicy {
 pkg_split_channel_ref: fn(text: String) -> {base: String, channel: ChannelRef?} {
     halves: text.cut_last("#") ?? return {base: text, channel: None}
     if ChannelRef.parse_selector(halves.after) == {
-        .Val(channel) -> {base: halves.before, channel: Val(channel)}
+        .Val(channel) -> {base: halves.before.copy(), channel: Val(channel)}
         .None -> {base: text, channel: None}
     }
 }

@@ -1,0 +1,91 @@
+// Runs each plugin phase 100000 times and measures what it retains after
+// round 1000 and after round 100000: the allocator's live blocks as heap
+// snapshots, and the mappings and resident memory outside the allocator,
+// where a load maps its guest memories and tables.
+use {
+    plugin: core.plugin
+    files: core.files
+    perf: core.perf
+}
+
+ROUNDS_FIRST: 1000
+
+ROUNDS_TOTAL: 100000
+
+// The resident growth a flat phase stays under: 100000 rounds that each kept
+// 11 bytes, or one 64 KiB guest page every 7000 rounds, pass it.
+RESIDENT_SLACK_KB: 1024
+
+External: struct {
+    maps: Int,
+    resident_kb: Int,
+}
+
+policy: fn() -> Authority { Authority.from_rights(["FS.Read(\".\")"]) }
+
+// Keeps a heap snapshot named `name`, then reads this process's mappings and
+// resident kilobytes.
+measure: fn(name: String) -> External {
+    perf.heap_mark(name)
+    maps: files.read("/proc/self/maps") !! ""
+    status: files.read("/proc/self/status") !! ""
+    ^resident_kb: 0
+    loop line in status.split("\n") {
+        if line.starts_with("VmRSS:") {
+            resident_kb = Int.parse(line.removeprefix("VmRSS:").removesuffix("kB").trim()) !! 0
+        }
+    }
+    External{maps: maps.split("\n").to_list().len(), resident_kb: resident_kb}
+}
+
+verdict: fn(phase: String, first: External, total: External) {
+    print("{phase}: maps {first.maps} -> {total.maps}, resident {first.resident_kb} -> {total.resident_kb} kB")
+    flat: total.maps == first.maps && total.resident_kb - first.resident_kb < RESIDENT_SLACK_KB
+    print("{phase}: external {if flat { "flat" } else { "grew" }}")
+}
+
+// A fresh instance each round, released when the round ends.
+prepare: fn(from: Int, to: Int) {
+    loop _ in from..<to { _: plugin.load("guest.wat", policy()) }
+}
+
+// A fresh instance each round that runs a call and a failed call, so its
+// release frees what both left in it.
+release: fn(from: Int, to: Int) {
+    loop _ in from..<to {
+        guest: plugin.load("guest.wat", policy())
+        _: guest.bump() !! 0
+        _: guest.trap() !! 0
+    }
+}
+
+run: fn() {
+    prepare(0, ROUNDS_FIRST)
+    prepared: measure("prepare_1k")
+    prepare(ROUNDS_FIRST, ROUNDS_TOTAL)
+    verdict("prepare", prepared, measure("prepare_100k"))
+
+    // One instance serves every call and every failed call.
+    guest: plugin.load("guest.wat", policy())
+    loop _ in 0..<ROUNDS_FIRST { _: guest.bump() !! 0 }
+    called: measure("call_1k")
+    loop _ in ROUNDS_FIRST..<ROUNDS_TOTAL { _: guest.bump() !! 0 }
+    verdict("call", called, measure("call_100k"))
+
+    ^failed: 0
+    loop _ in 0..<ROUNDS_FIRST {
+        if guest.trap() == .Err(_) { failed += 1 }
+    }
+    failing: measure("failure_1k")
+    loop _ in ROUNDS_FIRST..<ROUNDS_TOTAL {
+        if guest.trap() == .Err(_) { failed += 1 }
+    }
+    verdict("failure", failing, measure("failure_100k"))
+
+    release(0, ROUNDS_FIRST)
+    released: measure("release_1k")
+    release(ROUNDS_FIRST, ROUNDS_TOTAL)
+    verdict("release", released, measure("release_100k"))
+
+    print("one instance: {guest.bump() !! 0} bumps, {failed} failed calls")
+}

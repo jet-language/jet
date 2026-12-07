@@ -164,7 +164,7 @@ pkg_dart_bind: fn(path: String, source: String, lib: String, cache: String) -[FS
     ^provenance: "schema={DART_BIND_SCHEMA}\nsha256={pkg_sha256_hex(identity)}\ndart={dart}\nsdk={sdk}\ncontract={canonical}\n"
     pkg_binder_append_artifact_boundary(^provenance, DART_MODULE_ROOT, "Dart", lib, canonical, archive, "dart={dart};{pkg_binder_cc_ar_identity()}")!
     ^bound: [String]{}
-    loop function in functions { bound.push(function.jet) }
+    loop function in functions { bound.push(function.jet.copy()) }
     result: DartBindResult{
         source: pkg_dart_render_jet(lib, functions),
         host_source: pkg_dart_render_host(canonical, lib, functions),
@@ -418,11 +418,14 @@ pkg_dart_matching_close: fn(raw: [U8], open: Int) -> Int {
             quote = code
             skip
         }
-        if code == 40 { depth += 1 }
-        if code == 41 {
-            if depth == 0 { return -1 }
-            depth -= 1
-            if depth == 0 { return i }
+        if code == {
+            40 -> depth += 1
+            41 -> {
+                if depth == 0 { return -1 }
+                depth -= 1
+                if depth == 0 { return i }
+            }
+            else -> {}
         }
     }
     -1
@@ -436,7 +439,7 @@ pkg_dart_render_jet: fn(lib: String, functions: [DartFunction]) -> String {
     }
     out = "{out}}}\nuse abi: c.{abi}\n\nDartError: enum {{ NotInitialized, CallbackUnavailable }}\n\n"
     loop function in functions {
-        out = "{out}{function.jet}: fn{pkg_dart_jet_params(function.params)} -[FFI]> {function.result.jet()} DartError! {{\n    result: abi.{function.jet}{pkg_dart_call_args(function.params)}\n    code: abi.take_error()\n    if code == 1 {{ return Err(DartError.NotInitialized) }}\n    if code == 2 {{ return Err(DartError.CallbackUnavailable) }}\n    return Ok(result)\n}}\n\n"
+        out = "{out}{function.jet}: fn{pkg_dart_jet_params(function.params)} -[FFI]> {function.result.jet()} DartError! {{\n    result: abi.{function.jet}{pkg_dart_call_args(function.params)}\n    code: abi.take_error()\n    if code == {{\n        1 -> return Err(DartError.NotInitialized)\n        2 -> return Err(DartError.CallbackUnavailable)\n        else -> {{}}\n    }}\n    return Ok(result)\n}}\n\n"
     }
     out
 }
@@ -561,9 +564,9 @@ pkg_dart_find_named: fn(root: String, name: String) -[FS]> String? ForeignBindEr
         entries: files.list_dir(current.dir) !! return Err(ForeignBindError.IO("could not inspect the Dart SDK at `{current.dir}`: {err:Debug}"))
         loop entry in entries {
             seen += 1
-            if entry.name == name { return Ok(Val(entry.path)) }
+            if entry.name == name { return Ok(Val(entry.path.copy())) }
             if current.depth < DART_SDK_SEARCH_DEPTH && entry.is_dir {
-                queue.push({dir: entry.path, depth: current.depth + 1})
+                queue.push({dir: entry.path.copy(), depth: current.depth + 1})
             }
         }
     }
@@ -659,6 +662,6 @@ pkg_dart_run: fn(argv: [String], tool: String) -[Exec, Time.Wait]> ForeignBindEr
     if output.success {
         return
     }
-    detail: if output.stderr.len() == 0 { output.stdout } else { output.stderr }
+    detail: if output.stderr.len() == 0 { output.stdout.copy() } else { output.stderr.copy() }
     return Err(ForeignBindError.ToolFailed{tool: tool.copy(), action: DART_TOOL_ACTION, detail: pkg_binder_launder_first_line(detail)})
 }

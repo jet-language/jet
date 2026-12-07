@@ -1,0 +1,270 @@
+// A board image as `jet flash` reads it: the allocated sections of a
+// little-endian ELF file, where each one runs and where its bytes are stored,
+// the flash and RAM budget of a target machine they fill, and the commands
+// that program it through one of the machine's declared programmers.
+//
+// A section with bytes in the file is stored at its load address, the
+// physical address of the load segment that holds it; a section that runs
+// from RAM but loads from flash fills both. A section with no bytes in the
+// file (`.bss`) fills only the memory it runs from.
+
+// One allocated section of a board image.
+FlashImageSection: struct {
+    name: String,
+    // Where the section runs.
+    address: Int,
+    // Where its bytes are stored; `address` when no load segment moves it.
+    load: Int,
+    size: Int,
+    // Whether the file carries the section's bytes.
+    stored: Bool,
+}
+
+// A board image's ELF machine number and its allocated sections.
+FlashImage: struct {
+    machine: Int,
+    sections: [FlashImageSection],
+}
+
+// Why bytes are not a board image `jet flash` can program.
+#Error
+FlashImageError: struct {
+    reason: String,
+}
+
+// One section's place in one flash or RAM region.
+FlashBudgetUse: struct {
+    section: String,
+    region: String,
+    address: Int,
+    size: Int,
+}
+
+// One flash or RAM region of the machine and the bytes the image fills in it.
+FlashBudgetRegion: struct {
+    name: String,
+    kind: MemoryKind,
+    origin: Int,
+    capacity: Int,
+    used: Int,
+}
+
+// Where an image's sections fall in the machine's flash and RAM, and each
+// section placement that starts in no flash or RAM region.
+FlashBudget: struct {
+    uses: [FlashBudgetUse],
+    regions: [FlashBudgetRegion],
+    outside: [String],
+}
+
+// The ELF machine number a target triple's code is built for; None for a
+// triple Jet names no ELF machine for.
+jet_flash_elf_machine: fn(triple: String) -> Int? {
+    if {
+        triple.starts_with("aarch64") -> Val(183)
+        triple.starts_with("thumb") || triple.starts_with("arm") -> Val(40)
+        triple.starts_with("riscv") -> Val(243)
+        triple.starts_with("x86_64") -> Val(62)
+        else -> None
+    }
+}
+
+// The little-endian `width`-byte value at `at`; -1 past the end.
+priv jet_flash_le: fn(bytes: [U8], at: Int, width: Int) -> Int {
+    if at < 0 || at + width > bytes.len() { return -1 }
+    ^value: 0
+    loop k in 0..<width { value |= Int{bytes[at + k]} << (8 * k) }
+    value
+}
+
+// The address-sized value at `at`: 8 bytes in a 64-bit image, 4 in a 32-bit
+// one; -1 past the end or at 2^63 and above.
+priv jet_flash_word: fn(bytes: [U8], at: Int, wide: Bool) -> Int {
+    if !wide { return jet_flash_le(bytes, at, 4) }
+    high: jet_flash_le(bytes, at + 4, 4)
+    if high < 0 || high >= 0x80000000 { return -1 }
+    jet_flash_le(bytes, at, 4) + high * 0x100000000
+}
+
+// The NUL-terminated name at `at`; "" past the end.
+priv jet_flash_name: fn(bytes: [U8], at: Int) -> String {
+    ^name: [U8]{}
+    ^index: at
+    loop index >= 0 && index < bytes.len() && Int{bytes[index]} != 0 {
+        name.push(bytes[index])
+        index += 1
+    }
+    String.from_bytes(name) !! ""
+}
+
+priv jet_flash_refuse: fn(reason: String) -> FlashImageError {
+    FlashImageError{reason: reason.copy()}
+}
+
+// The board image `bytes` hold: its machine and allocated sections, each
+// with its load address from the load segment that holds it.
+jet_flash_image_read: fn(bytes: [U8]) -> FlashImage FlashImageError! {
+    if bytes.len() < 52 || Int{bytes[0]} != 0x7F || Int{bytes[1]} != 69 || Int{bytes[2]} != 76 || Int{bytes[3]} != 70 {
+        return Err(jet_flash_refuse("it is not an ELF file"))
+    }
+    class: Int{bytes[4]}
+    if class != 1 && class != 2 {
+        return Err(jet_flash_refuse("its ELF class {class} is neither 32-bit nor 64-bit"))
+    }
+    if Int{bytes[5]} != 1 {
+        return Err(jet_flash_refuse("it is not a little-endian ELF file"))
+    }
+    wide: class == 2
+    // The header field offsets of the class: 64-bit, else 32-bit.
+    header_size: if wide { 64 } else { 52 }
+    ph_entry_min: if wide { 56 } else { 32 }
+    sh_entry_min: if wide { 64 } else { 40 }
+    sh_addr: if wide { 16 } else { 12 }
+    sh_offset: if wide { 24 } else { 16 }
+    sh_size: if wide { 32 } else { 20 }
+    p_vaddr: if wide { 16 } else { 8 }
+    p_paddr: if wide { 24 } else { 12 }
+    p_memsz: if wide { 40 } else { 20 }
+    if bytes.len() < header_size {
+        return Err(jet_flash_refuse("its ELF header runs past the end of the file"))
+    }
+    machine: jet_flash_le(bytes, 18, 2)
+    phoff: jet_flash_word(bytes, if wide { 32 } else { 28 }, wide)
+    shoff: jet_flash_word(bytes, if wide { 40 } else { 32 }, wide)
+    phentsize: jet_flash_le(bytes, if wide { 54 } else { 42 }, 2)
+    phnum: jet_flash_le(bytes, if wide { 56 } else { 44 }, 2)
+    shentsize: jet_flash_le(bytes, if wide { 58 } else { 46 }, 2)
+    shnum: jet_flash_le(bytes, if wide { 60 } else { 48 }, 2)
+    shstrndx: jet_flash_le(bytes, if wide { 62 } else { 50 }, 2)
+    if phnum > 0 && (phoff < 0 || phentsize < ph_entry_min || phoff + phnum * phentsize > bytes.len()) {
+        return Err(jet_flash_refuse("its program header table runs past the end of the file"))
+    }
+    if shnum == 0 {
+        return Err(jet_flash_refuse("it has no section header table"))
+    }
+    if shoff < 0 || shentsize < sh_entry_min || shoff + shnum * shentsize > bytes.len() || shstrndx >= shnum {
+        return Err(jet_flash_refuse("its section header table runs past the end of the file"))
+    }
+    names: jet_flash_word(bytes, shoff + shstrndx * shentsize + sh_offset, wide)
+    if names < 0 {
+        return Err(jet_flash_refuse("its section name table runs past the end of the file"))
+    }
+    ^sections: [FlashImageSection]{}
+    loop index in 0..<shnum {
+        header: shoff + index * shentsize
+        kind: jet_flash_le(bytes, header + 4, 4)
+        flags: jet_flash_word(bytes, header + 8, wide)
+        address: jet_flash_word(bytes, header + sh_addr, wide)
+        size: jet_flash_word(bytes, header + sh_size, wide)
+        if flags < 0 || address < 0 || size < 0 {
+            return Err(jet_flash_refuse("section {index} has an address or size past 2^63"))
+        }
+        // SHF_ALLOC: the section occupies memory on the board.
+        if (flags & 2) == 0 || size == 0 { skip }
+        name: jet_flash_name(bytes, names + jet_flash_le(bytes, header, 4))
+        // SHT_NOBITS: the file carries no bytes for the section.
+        stored: kind != 8
+        ^load: address
+        if stored {
+            loop segment in 0..<phnum {
+                at: phoff + segment * phentsize
+                // PT_LOAD: a segment the board's memory holds.
+                if jet_flash_le(bytes, at, 4) != 1 { skip }
+                vaddr: jet_flash_word(bytes, at + p_vaddr, wide)
+                paddr: jet_flash_word(bytes, at + p_paddr, wide)
+                memsz: jet_flash_word(bytes, at + p_memsz, wide)
+                if vaddr >= 0 && paddr >= 0 && memsz >= 0 && address >= vaddr && address + size <= vaddr + memsz {
+                    load = paddr + (address - vaddr)
+                    break
+                }
+            }
+        }
+        sections.push(FlashImageSection{name: if name == "" { "section {index}" } else { name }, address: address, load: load, size: size, stored: stored})
+    }
+    Ok(FlashImage{machine: machine, sections: sections})
+}
+
+// Where `image`'s sections fall in the flash and RAM regions of `memory`: a
+// section counts in the region its address starts in, and a stored section
+// loaded elsewhere counts again where it loads.
+jet_flash_budget: fn(image: FlashImage, memory: [MemoryRegion]) -> FlashBudget {
+    ^regions: [loop region in memory if region.kind == .Flash || region.kind == .Ram { FlashBudgetRegion{name: region.name.copy(), kind: region.kind, origin: region.origin, capacity: region.size.bytes, used: 0} }]
+    ^uses: [FlashBudgetUse]{}
+    ^outside: [String]{}
+    loop section in image.sections {
+        jet_flash_budget_place(section.name, section.address, section.size, ^regions, ^uses, ^outside)
+        if section.stored && section.load != section.address {
+            jet_flash_budget_place(section.name, section.load, section.size, ^regions, ^uses, ^outside)
+        }
+    }
+    FlashBudget{uses: uses, regions: regions, outside: outside}
+}
+
+priv jet_flash_budget_place: fn(section: String, address: Int, size: Int, regions: ^[FlashBudgetRegion], uses: ^[FlashBudgetUse], outside: ^[String]) {
+    loop at in 0..<regions.len() {
+        if address >= regions[at].origin && address < regions[at].origin + regions[at].capacity {
+            regions[at].used += size
+            uses.push(FlashBudgetUse{section: section.copy(), region: regions[at].name.copy(), address: address, size: size})
+            return
+        }
+    }
+    outside.push("`{section}` ({size} bytes at {jet_target_address_hex(address)})")
+}
+
+// Each way `budget` does not fit its machine: a region filled past its size,
+// and a section placed in no flash or RAM region. Empty when the image fits.
+jet_flash_budget_overruns: fn(budget: FlashBudget) -> [String] {
+    ^overruns: [loop region in budget.regions if region.used > region.capacity { "{jet_target_memory_kind_label(region.kind)} region `{region.name}` needs {region.used} bytes of its {region.capacity}" }]
+    loop placed in budget.outside { overruns.push("section {placed} is in no flash or RAM region") }
+    overruns
+}
+
+// The budget as `jet flash` prints it: each section's place, then each
+// region's use against its size.
+jet_flash_budget_render: fn(machine: String, budget: FlashBudget) -> String {
+    ^out: "Memory budget of {machine}\n"
+    loop placed in budget.uses {
+        out = "{out}  {placed.section}: {placed.size} bytes in {placed.region} at {jet_target_address_hex(placed.address)}\n"
+    }
+    loop placed in budget.outside {
+        out = "{out}  {placed}: in no flash or RAM region\n"
+    }
+    loop region in budget.regions {
+        over: if region.used > region.capacity { ", over by {region.used - region.capacity} bytes" } else { "" }
+        out = "{out}  {region.name} ({jet_target_memory_kind_label(region.kind)}): {region.used} of {region.capacity} bytes, {region.used * 100 / region.capacity}%{over}\n"
+    }
+    out
+}
+
+// The commands that program `image` through `programmer`, built from its
+// facts alone. Its config entries are the adapter's own: OpenOCD's `-f`
+// scripts, and extra arguments for the emulator and probe-rs.
+jet_flash_programmer_invocations: fn(programmer: TargetProgrammerFacts, image: String) -> [[String]] {
+    ^argv: [String]{programmer.executable.copy()}
+    if programmer.adapter == {
+        .Emulator -> {
+            argv.extend([String]{"-machine", programmer.machine.copy() ?? "", "-cpu", programmer.cpu.copy() ?? "", "-display", "none", "-monitor", "none", "-serial", "stdio"})
+            loop word in programmer.config { argv.push(word.copy()) }
+            argv.extend([String]{"-kernel", image.copy()})
+            [[String]]{argv}
+        }
+        .ProbeRs -> {
+            chip: programmer.chip.copy() ?? ""
+            argv.extend([String]{"download", "--chip", chip.copy()})
+            if programmer.speed_khz == .Val(speed) { argv.extend([String]{"--speed", "{speed}"}) }
+            if programmer.interface == .Val(protocol) { argv.extend([String]{"--protocol", protocol.copy()}) }
+            loop word in programmer.config { argv.push(word.copy()) }
+            argv.push(image.copy())
+            if !programmer.reset { return [[String]]{argv} }
+            [[String]]{argv, [String]{programmer.executable.copy(), "reset", "--chip", chip}}
+        }
+        .OpenOcd -> {
+            if programmer.interface == .Val(interface) { argv.extend([String]{"-f", interface.copy()}) }
+            loop script in programmer.config { argv.extend([String]{"-f", script.copy()}) }
+            if programmer.speed_khz == .Val(speed) { argv.extend([String]{"-c", "adapter speed {speed}"}) }
+            reset: if programmer.reset { " reset" } else { "" }
+            argv.extend([String]{"-c", "program {image} verify{reset} exit"})
+            [[String]]{argv}
+        }
+    }
+}

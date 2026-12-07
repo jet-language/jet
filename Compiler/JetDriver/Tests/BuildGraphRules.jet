@@ -107,12 +107,7 @@ build_graph_rules_failed: fn(reply: BuildSessionReply) -> Bool {
     reply.kind == .Failure
 }
 
-build_graph_rules_failure: fn(reply: BuildSessionReply) -> BuildSessionDiagnostic? {
-    if reply.kind == .Failure { return reply.error.copy() }
-    None
-}
-
-// `b.found(b.probe("tool", "find_program", "tool"))`: the program the
+// `b.found(b.probe("tool", .FindProgram, "tool"))`: the program the
 // session's steps run.
 build_graph_rules_tool: fn(session: ^BuildSession) -> BuildSessionValue {
     probe: build_graph_rules_value(build_session_call(^session, build_session_probe, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "tool"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "find_program"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "tool"}}, None, true, 1, 2))
@@ -341,33 +336,17 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
 }
 
 // A second compile (a workspace) is another Compiler value from the same
-// `b.compiler(output)`. No option of a build that holds a Compiler value may
-// skip or weaken a check: `bounds: off` or `report` is refused before
-// `b.compiler` or after it, pinned or not; any other value, and a build
-// without a Compiler value, stay as they were.
-#Test("compiler_sessions_keep_checking_on") {
+// `b.compiler(output)`, numbered in call order.
+#Test("compiler_values_count_in_call_order") {
     ^a: build_graph_rules_session(190)
     empty: build_graph_rules_list([String]{})
     app: build_graph_rules_value(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty.copy(), empty.copy()}, None, false, 1, 2))
-    tool: build_graph_rules_value(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "tool"}, empty.copy(), empty.copy()}, None, false, 3, 4))
+    tool: build_graph_rules_value(build_session_call(^a, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "tool"}, empty.copy(), empty}, None, false, 3, 4))
     assert(build_graph_rules_ok(build_session_call(^a, build_session_option, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "optimize"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "O2"}}, None, false, 5, 6)))
-    first: build_graph_rules_value(build_session_call(^a, build_session_compiler, [BuildSessionValue]{app.copy()}, None, false, 7, 8))
+    first: build_graph_rules_value(build_session_call(^a, build_session_compiler, [BuildSessionValue]{app}, None, false, 7, 8))
     second: build_graph_rules_value(build_session_call(^a, build_session_compiler, [BuildSessionValue]{tool}, None, false, 9, 10))
     assert_eq(first, BuildSessionValue{kind: BuildSessionValueKind.Handle, text: "Compiler", number: 190, extra: 0})
     assert_eq(second, BuildSessionValue{kind: BuildSessionValueKind.Handle, text: "Compiler", number: 190, extra: 1})
-    after: build_graph_rules_failure(build_session_call(^a, build_session_option, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "bounds"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "off"}}, None, false, 11, 12)) ?? panic("bounds off after b.compiler was accepted")
-    assert_eq(after.code, "E3503")
-    assert_eq(after.what, "`b.bounds(.Off)` weakens checking in a build that holds a `Compiler` value")
-    assert_eq(after.start, 11)
-    pinned: build_graph_rules_failure(build_session_call(^a, build_session_pin, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "bounds"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "report"}}, None, false, 13, 14)) ?? panic("a pinned bounds report after b.compiler was accepted")
-    assert_eq(pinned.what, "`b.pin(.bounds, .Report)` weakens checking in a build that holds a `Compiler` value")
-    assert(build_graph_rules_ok(build_session_call(^a, build_session_option, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "bounds"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "fatal"}}, None, false, 15, 16)))
-    ^b: build_graph_rules_session(191)
-    other: build_graph_rules_value(build_session_call(^b, build_session_add_executable, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "app"}, empty.copy(), empty}, None, false, 1, 2))
-    assert(build_graph_rules_ok(build_session_call(^b, build_session_option, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "bounds"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "off"}}, None, false, 3, 4)))
-    before: build_graph_rules_failure(build_session_call(^b, build_session_compiler, [BuildSessionValue]{other}, None, false, 5, 6)) ?? panic("b.compiler after bounds off was accepted")
-    assert_eq(before.code, "E3503")
-    assert_eq(before.start, 5)
 }
 
 // `meta.report(finding, at: c)` (build_session_compiler_report): the finding is kept in
@@ -433,13 +412,16 @@ build_graph_rules_made: fn(session: ^BuildSession, tool: BuildSessionValue, name
         ^session: build_graph_rules_session(90 + index)
         tool: build_graph_rules_tool(^session)
         step: build_graph_rules_value(build_graph_rules_made(^session, tool, "same", [String]{"build/out"}))
-        if control == "toolchain" {
-            cross: build_graph_rules_value(build_session_call(^session, build_session_toolchain, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "cross"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "wasm32-wasi"}}, None, false, 7, 8))
-            assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_toolchain, step, [BuildSessionValue]{cross})))
-        }
-        if control == "sign" {
-            signer: build_graph_rules_value(build_session_call(^session, build_session_signing, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "dev"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "Developer"}}, None, false, 7, 8))
-            assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_sign, step, [BuildSessionValue]{signer})))
+        if control == {
+            "toolchain" -> {
+                cross: build_graph_rules_value(build_session_call(^session, build_session_toolchain, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "cross"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "wasm32-wasi"}}, None, false, 7, 8))
+                assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_toolchain, step, [BuildSessionValue]{cross})))
+            }
+            "sign" -> {
+                signer: build_graph_rules_value(build_session_call(^session, build_session_signing, [BuildSessionValue]{BuildSessionValue{kind: BuildSessionValueKind.Text, text: "dev"}, BuildSessionValue{kind: BuildSessionValueKind.Text, text: "Developer"}}, None, false, 7, 8))
+                assert(build_graph_rules_ok(build_graph_rules_step(^session, build_session_step_sign, step, [BuildSessionValue]{signer})))
+            }
+            else -> {}
         }
         plan: build_graph_rules_value(build_session_call(^session, build_session_plan, [BuildSessionValue]{}, None, false, 11, 12))
         graph: build_session_graph(session, plan).graph ?? panic("plan graph")

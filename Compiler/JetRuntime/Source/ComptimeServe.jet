@@ -48,10 +48,10 @@ comptime_serving: fn() -> Bool { comptime_serve_root != I64{0} }
 // program's limit gives the same answer on every machine.
 ^comptime_serve_steps: I64{0}
 
-comptime_serve_move: fn(fd: I64, number: I64, address: I64, count: I64) {
+comptime_serve_move: fn(fd: I64, reading: Bool, address: I64, count: I64) {
     ^at: I64{0}
     loop at < count {
-        moved: trap_syscall(number, fd, address + at, count - at, I64{0}, I64{0}, I64{0})
+        moved: if reading { host_sys_read(fd, address + at, count - at) } else { host_sys_write(fd, address + at, count - at) }
         if (moved == I64{-4}) { skip }
         // The compiler went away or sent a bad address: nothing is left to serve.
         if (moved <= I64{0}) {
@@ -63,11 +63,11 @@ comptime_serve_move: fn(fd: I64, number: I64, address: I64, count: I64) {
 }
 
 comptime_serve_receive: fn(address: I64, count: I64) {
-    comptime_serve_move(I64{3}, I64{0}, address, count)
+    comptime_serve_move(I64{3}, true, address, count)
 }
 
 comptime_serve_send: fn(address: I64, count: I64) {
-    comptime_serve_move(I64{4}, I64{1}, address, count)
+    comptime_serve_move(I64{4}, false, address, count)
 }
 
 // Fills `frame` with `kind` and four words (the rest zero).
@@ -109,33 +109,27 @@ comptime_serve_filter: fn(frame: I64, handler: I64, length: I64, cookie: I64, tr
     }
     program: jet_rt_alloc(if (length < I64{8}) { I64{8} } else { length }, I64{8})
     comptime_serve_receive(program, length)
-    action: jet_rt_alloc(I64{32}, I64{8})
     // SA_SIGINFO | SA_RESTORER | SA_ONSTACK; a handler that answered an
     // admitted call returns through the runtime's rt_sigreturn rail, and runs
     // on the thread's alternate stack.
-    trap_store(action, handler)
-    trap_store(wrapping(action + I64{8}), I64{201326596})
-    trap_store(wrapping(action + I64{16}), rt_process_signal_restore_address())
-    trap_store(wrapping(action + I64{24}), I64{0})
-    installed: trap_syscall(I64{13}, I64{31}, action, I64{0}, I64{8}, I64{0}, I64{0})
-    private: trap_syscall(I64{157}, I64{38}, I64{1}, I64{0}, I64{0}, I64{0}, I64{0})
+    installed: host_sys_rt_sigaction(I64{31}, handler, I64{201326596}, rt_process_signal_restore_address(), I64{0}, I64{0})
+    private: host_sys_prctl(I64{38}, I64{1}, I64{0}, I64{0}, I64{0})
     // PR_SET_PTRACER, before the filter that would refuse it: a nonzero
     // `tracer` names the compiler under `jet debug --build`, while 0 allows
     // same-UID tracers (PR_SET_PTRACER_ANY = -1) so `jet perf attach` on a
     // running `jet check` can sample its compile-time child under ptrace_scope=1.
     ^traced: I64{0}
     if (tracer != I64{0}) {
-        traced = trap_syscall(I64{157}, I64{1499557217}, tracer, I64{0}, I64{0}, I64{0}, I64{0})
+        traced = host_sys_prctl(I64{1499557217}, tracer, I64{0}, I64{0}, I64{0})
     } else {
-        ^_: trap_syscall(I64{157}, I64{1499557217}, I64{-1}, I64{0}, I64{0}, I64{0}, I64{0})
+        ^_: host_sys_prctl(I64{1499557217}, I64{-1}, I64{0}, I64{0}, I64{0})
     }
     fprog: jet_rt_alloc(I64{16}, I64{8})
     trap_store(fprog, length /% I64{8})
     trap_store(wrapping(fprog + I64{8}), program)
     // SECCOMP_FILTER_FLAG_TSYNC: the runtime's own threads are refused too.
-    filtered: trap_syscall(I64{317}, I64{1}, I64{1}, fprog, I64{0}, I64{0}, I64{0})
+    filtered: host_sys_seccomp(I64{1}, I64{1}, fprog)
     jet_rt_free(fprog, I64{16}, I64{8})
-    jet_rt_free(action, I64{32}, I64{8})
     jet_rt_free(program, if (length < I64{8}) { I64{8} } else { length }, I64{8})
     comptime_serve_reply(frame, I64{1}, installed, private, filtered, traced)
 }
@@ -200,7 +194,7 @@ comptime_serve_loop: fn(frame: I64) -> I64 {
             skip
         }
         if (kind == I64{11}) {
-            comptime_serve_reply(frame, I64{1}, trap_syscall(I64{10}, a, b, c, I64{0}, I64{0}, I64{0}), I64{0}, I64{0}, I64{0})
+            comptime_serve_reply(frame, I64{1}, host_sys_mprotect(a, b, c), I64{0}, I64{0}, I64{0})
             skip
         }
         if (kind == I64{12}) {
@@ -235,8 +229,8 @@ comptime_serve_loop: fn(frame: I64) -> I64 {
 // Maps the shared staging memfd passed on fd 6 and closes fd 6 immediately
 // so seccomp and `#Impure` file opens start cleanly from fd 6.
 comptime_serve_shm_init: fn() -> I64 {
-    mapped: trap_syscall(I64{9}, I64{0}, I64{4194304}, I64{3}, I64{1}, I64{6}, I64{0})
-    ^_: trap_syscall(I64{3}, I64{6}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    mapped: host_sys_mmap(I64{0}, I64{4194304}, I64{3}, I64{1}, I64{6}, I64{0})
+    ^_: host_sys_close(I64{6})
     if (mapped > I64{0}) { mapped } else { I64{0} }
 }
 
@@ -278,7 +272,7 @@ comptime_serve_shm_load: fn(count: I64) -> I64 {
         if (file_size > I64{0}) {
             rt_text_bytes_copy(vaddr, wrapping(comptime_serve_shm + shm_offset), file_size)
         }
-        protected: trap_syscall(I64{10}, low, map_size, protection, I64{0}, I64{0}, I64{0})
+        protected: host_sys_mprotect(low, map_size, protection)
         if (protected != I64{0}) { return protected }
         index += I64{1}
     }
@@ -365,7 +359,7 @@ rt_comptime_serve_stop_address: fn() -> I64 {
     number: trap_word(wrapping(info + I64{24})) & I64{4294967295}
     first: trap_word(wrapping(context + I64{104}))
     if (comptime_serve_admitted != I64{0}) {
-        result: trap_syscall(number, first, trap_word(wrapping(context + I64{112})), trap_word(wrapping(context + I64{136})), trap_word(wrapping(context + I64{56})), trap_word(wrapping(context + I64{40})), comptime_serve_cookie)
+        result: os_seccomp_reissue_i64(number, first, trap_word(wrapping(context + I64{112})), trap_word(wrapping(context + I64{136})), trap_word(wrapping(context + I64{56})), trap_word(wrapping(context + I64{40})), comptime_serve_cookie)
         if (result != I64{-4095}) {
             trap_store(wrapping(context + I64{144}), result)
             return

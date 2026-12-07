@@ -27,7 +27,8 @@ request_head: fn(stream: ^TCPStream) -> [U8] {
     // Original request_head10-23: 5s per read,512-byte reads, positive read, <=64KiB bound, exact CRLFCRLF terminator.
     ^request: [U8]{}
     loop !contains_bytes(request, [U8]{13,10,13,10}, false) {
-        block: stream.read_bytes(512, deadline: 5s) !! panic("request read")
+        ^block: [U8]{}
+        #Deadline(5s) { block = stream.read_bytes(512) !! panic("request read") }
         assert(block.len() > 0)
         loop byte in block { request.push(byte) }
         assert(request.len() <= 65536)
@@ -92,7 +93,7 @@ run: fn() {
         // Original clock starts after runner spawn; AOT build is not moved outside the budget.
         started: time.instant()
         loop index in 0..<5 {
-            client: retry_connect(address, started)
+            ^client: retry_connect(address, started)
             ^body: "hello".bytes()
             if index == 4 { body = [U8]{0, 255, 1} }
             path: paths[index]
@@ -100,18 +101,21 @@ run: fn() {
             client.write_bytes(body) !! panic("body")
             ^response: [U8]{}
             loop {
-                if client.read_bytes(8192, deadline: 10s) == {
-                    .Ok(block) -> {
-                        if block.len() == 0 { break }
-                        loop byte in block { response.push(byte) }
-                    }
-                    .Err(error) -> {
-                        // NetHTTP.rs660-689 preserves raw OS errno. Aborted/BrokenPipe are NOT accepted.
-                        if error == {
-                            .ConnectionReset(detail) -> assert_eq(detail.os_code, Val(reset_errno()))
-                            .InvalidInput(_) | .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionRefused(_) | .NotConnected(_) | .Closed(_) | .Timeout(_) | .Canceled(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) | .DNS(_) -> panic("expected ONLY ErrorKind.ConnectionReset")
+                #Deadline(10s) {
+                    if client.read_bytes(8192) == {
+                        .Ok(block) -> {
+                            if block.len() == 0 { break }
+                            loop byte in block { response.push(byte) }
                         }
-                        break
+                        .Err(error) -> {
+                            // NetHTTP.rs660-689 preserves raw OS errno. Aborted/BrokenPipe are NOT accepted.
+                            if error == {
+                                // A reset is IOError.Other carrying the reset errno.
+                                .Other(context) -> assert_eq(context.os_code, Val(reset_errno()))
+                                .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .TimedOut(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> panic("expected ONLY a connection reset")
+                            }
+                            break
+                        }
                     }
                 }
             }

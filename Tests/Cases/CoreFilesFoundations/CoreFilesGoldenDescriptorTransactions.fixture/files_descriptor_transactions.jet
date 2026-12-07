@@ -1,6 +1,6 @@
 package: {
     name: "files_descriptor_transactions"
-    authority: { allow: [FS, FS.Add, FS.Read, FS.Replace, IO] }
+    authority: { allow: [Env, FS, FS.Add, FS.Read, FS.Replace, IO] }
 }
 
 use files: core.files
@@ -82,27 +82,31 @@ publication: fn() Err! {
     assert(files.read(outside)! == "old")
 }
 
-advisory_lock: fn() Err! {
+directory_lock: fn() Err! {
     scratch: files.temp_dir("descriptor-flock")!
     path: files.join(scratch.path, "before")
     moved: files.join(scratch.path, "after")
     files.create_dir_all(path)!
     directory: files.open_directory(path)!
-    lock: directory.lock()!
-    assert(directory.lock() == .Err(_))
+    lock: directory.lock(".lock")!
+    assert((directory.try_lock(".lock")!) == None)
     files.rename(path, moved)!
     other: files.open_directory(moved)!
-    assert(other.lock() == .Err(_))
+    assert((other.try_lock(".lock")!) == None)
     close(directory)
-    assert(other.lock() == .Err(_))
+    assert((other.try_lock(".lock")!) == None)
     close(lock)
-    again: other.lock()!
+    again: other.lock(".lock")!
     close(again)
     scoped_lock(other)!
-    _released: other.lock()!
+    _released: other.lock(".lock", timeout: Val(1000ms))!
+    assert(files.exists(files.join(moved, ".lock")))
+    files.symlink(".lock", files.join(moved, "link"))!
+    assert(other.try_lock("link") == .Err(.InvalidInput(_)))
+    assert(other.lock("../escape") == .Err(.InvalidInput(_)))
 }
 
-scoped_lock: fn(directory: files.Directory) Err! { _lock: directory.lock()! }
+scoped_lock: fn(directory: files.Directory) Err! { _lock: directory.lock(".lock")! }
 
 entry_names: fn() Err! {
     scratch: files.temp_dir("descriptor-names")!
@@ -123,8 +127,8 @@ run: fn() {
     print("descriptor read/write/fsync/stat/set_mode: true")
     publication()!
     print("held atomic publication and no-follow removal: true")
-    advisory_lock()!
-    print("directory flock survives rename, closes and releases: true")
+    directory_lock()!
+    print("directory lock file survives rename, closes and releases: true")
     entry_names()!
     print("directory listing preserves Unicode raw bytes: true")
 }
@@ -137,8 +141,8 @@ run: fn() {
     publication()
 }
 
-#Test("directory flock ownership across rename and close") {
-    advisory_lock()
+#Test("directory lock file ownership across rename and close") {
+    directory_lock()
 }
 
 #Test("Directory.list raw basename and fresh listing") {

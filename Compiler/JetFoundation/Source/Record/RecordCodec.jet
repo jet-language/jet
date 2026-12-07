@@ -197,7 +197,7 @@ record_value_as_str: fn(value: RecordValue) -> RecordStringResult {
 record_value_as_optional_str: fn(value: RecordValue) -> RecordOptionalStringResult {
     if value == .Null { return RecordOptionalStringResult{value: None, problem: None} }
     decoded: record_value_as_str(value)
-    RecordOptionalStringResult{value: decoded.value, problem: decoded.problem}
+    RecordOptionalStringResult{value: decoded.value.copy(), problem: decoded.problem.copy()}
 }
 
 record_value_as_int: fn(value: RecordValue) -> RecordIntResult {
@@ -210,7 +210,7 @@ record_value_as_int: fn(value: RecordValue) -> RecordIntResult {
 // A count: a non-negative integer that fits a 64-bit unsigned word.
 record_value_as_usize: fn(value: RecordValue) -> RecordCountResult {
     decoded: record_value_as_int(value)
-    number: decoded.value ?? return RecordCountResult{value: None, problem: decoded.problem}
+    number: decoded.value ?? return RecordCountResult{value: None, problem: decoded.problem.copy()}
     if number < 0 || number > 18446744073709551615 {
         return RecordCountResult{value: None, problem: Val("record is malformed: negative or oversized count")}
     }
@@ -248,7 +248,7 @@ record_value_as_digest: fn(value: RecordValue) -> RecordDigestResult {
 // A required map field.
 record_value_field: fn(value: RecordValue, name: String) -> RecordValueResult {
     decoded: record_value_as_map(value)
-    fields: decoded.value ?? return RecordValueResult{value: None, problem: decoded.problem}
+    fields: decoded.value ?? return RecordValueResult{value: None, problem: decoded.problem.copy()}
     loop field in fields {
         if field.name == name { return RecordValueResult{value: Val(field.value.copy()), problem: None} }
     }
@@ -257,12 +257,12 @@ record_value_field: fn(value: RecordValue, name: String) -> RecordValueResult {
 
 record_value_str_list: fn(value: RecordValue) -> RecordStringsResult {
     decoded: record_value_as_list(value)
-    items: decoded.value ?? return RecordStringsResult{value: None, problem: decoded.problem}
+    items: decoded.value ?? return RecordStringsResult{value: None, problem: decoded.problem.copy()}
     ^texts: [String]{}
     loop item in items {
         text: record_value_as_str(item)
-        if text.problem != None { return RecordStringsResult{value: None, problem: text.problem} }
-        texts.push(text.value ?? "")
+        if text.problem != None { return RecordStringsResult{value: None, problem: text.problem.copy()} }
+        texts.push(text.value.copy() ?? "")
     }
     RecordStringsResult{value: Val(texts), problem: None}
 }
@@ -844,7 +844,7 @@ record_section_element: fn(reader: RecordReader, section: Int, index: Int) -> Re
     if cursor.problem == None && cursor.at != cursor.end {
         record_malformed(^cursor, "element has trailing bytes")
     }
-    if cursor.problem != None { return RecordValueResult{value: None, problem: cursor.problem} }
+    if cursor.problem != None { return RecordValueResult{value: None, problem: cursor.problem.copy()} }
     RecordValueResult{value: Val(value), problem: None}
 }
 
@@ -879,7 +879,7 @@ record_element_bytes_span: fn(reader: RecordReader, id: Int, index: Int) -> Reco
     if cursor.problem == None && cursor.at + len != cursor.end {
         record_malformed(^cursor, "element has trailing bytes")
     }
-    if cursor.problem != None { return RecordSpanResult{start: 0, end: 0, problem: cursor.problem} }
+    if cursor.problem != None { return RecordSpanResult{start: 0, end: 0, problem: cursor.problem.copy()} }
     RecordSpanResult{start: cursor.at, end: cursor.end, problem: None}
 }
 
@@ -889,7 +889,7 @@ record_elements: fn(reader: RecordReader, id: Int) -> RecordElementsResult {
     ^values: [RecordValue]{}
     loop index in 0..<record_section_elements(reader, section) {
         decoded: record_section_element(reader, section, index)
-        value: decoded.value ?? return RecordElementsResult{value: None, problem: decoded.problem}
+        value: decoded.value ?? return RecordElementsResult{value: None, problem: decoded.problem.copy()}
         values.push(value.copy())
     }
     RecordElementsResult{value: Val(values), problem: None}
@@ -898,13 +898,13 @@ record_elements: fn(reader: RecordReader, id: Int) -> RecordElementsResult {
 // Decode a whole record.
 record_decode: fn(bytes: [U8]) -> RecordDecodeResult {
     opened: record_open(bytes)
-    reader: opened.reader ?? return RecordDecodeResult{record: None, problem: opened.problem}
+    reader: opened.reader ?? return RecordDecodeResult{record: None, problem: opened.problem.copy()}
     ^sections: [RecordSection]{}
     loop section in 0..<reader.ids.len() {
         ^elements: [RecordValue]{}
         loop index in 0..<record_section_elements(reader, section) {
             decoded: record_section_element(reader, section, index)
-            value: decoded.value ?? return RecordDecodeResult{record: None, problem: decoded.problem}
+            value: decoded.value ?? return RecordDecodeResult{record: None, problem: decoded.problem.copy()}
             elements.push(value.copy())
         }
         sections.push(RecordSection{id: reader.ids[section], elements: elements})
@@ -915,7 +915,7 @@ record_decode: fn(bytes: [U8]) -> RecordDecodeResult {
 // The content digest a record would have, without keeping the bytes.
 record_digest: fn(schema: String, sections: [RecordSection]) -> RecordDigestResult {
     encoded: record_encode(schema, sections)
-    bytes: encoded.bytes ?? return RecordDigestResult{value: None, problem: encoded.problem}
+    bytes: encoded.bytes ?? return RecordDigestResult{value: None, problem: encoded.problem.copy()}
     RecordDigestResult{value: Val(bytes.slice(bytes.len() - RECORD_CHECKSUM_BYTES, bytes.len())), problem: None}
 }
 
@@ -944,7 +944,7 @@ record_hex_value: fn(byte: Int) -> Int? {
 // Any record rendered as JSON for tests and debugging; not a user surface.
 record_json: fn(bytes: [U8]) -> RecordStringResult {
     decoded: record_decode(bytes)
-    record: decoded.record ?? return RecordStringResult{value: None, problem: decoded.problem}
+    record: decoded.record ?? return RecordStringResult{value: None, problem: decoded.problem.copy()}
     ^out: [U8]{}
     foundation_json_append(^out, "{{\"schema\":\"{foundation_json_escape(record.schema)}\",\"digest\":\"{record_digest_hex(record.digest)}\",\"sections\":{{")
     loop (index, section) in record.sections {

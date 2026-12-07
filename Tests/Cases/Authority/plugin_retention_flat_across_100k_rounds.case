@@ -1,0 +1,84 @@
+# Claim: what a plugin phase retains stays flat from round 1000 to round
+# 100000, for prepare (a fresh instance loaded and released each round),
+# call, failure (a trapping call on the same instance) and release (an
+# instance that ran a call and a failed call, then released). Each phase is
+# measured at both rounds three ways. The allocator's live blocks and bytes
+# come from the `jet perf run --lens alloc` heap snapshots, which count
+# every runtime block a load allocates. The managed roots are the
+# snapshot's retained list. The external roots are this process's mappings
+# and resident kilobytes, where guest memories and tables live. Every 100k
+# snapshot equals its 1k snapshot. Only the one instance the call and
+# failure phases share stays live, no managed root holds a block, and the
+# mappings and resident memory stay flat. It holds at -O0 and -O2 under the
+# lens and on jet run --release without it.
+requires: os-name:linux
+requires: arch:x86_64
+fixture: PluginRetentionFlatAcross100kRounds.fixture
+env: NO_COLOR=1
+env: JETPACK_ROOT={work}/jetpack
+step o0: jet perf run -O0 --lens alloc main.jet --out {work}/o0.jettrace
+timeout: 120s
+exit: 0
+stdout: ~ "prepare: external flat\n" # the same mappings, and resident growth under 1024 kB
+stdout: ~ "call: external flat\n" # the same mappings, and resident growth under 1024 kB
+stdout: ~ "failure: external flat\n" # the same mappings, and resident growth under 1024 kB
+stdout: ~ "release: external flat\n" # the same mappings, and resident growth under 1024 kB
+stdout: ~ "one instance: 200001 bumps, 100000 failed calls\n" # every call and failed call ran in the one instance
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="prepare_1k"][0].blocks = 1
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="prepare_1k"][0].bytes = 64
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="prepare_100k"][0].blocks = 1 # no instance stays live
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="prepare_100k"][0].bytes = 64
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="prepare_100k"][0].retained #= 0 # no managed root holds a block
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="call_1k"][0].blocks = 11
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="call_1k"][0].bytes = 1760
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="call_100k"][0].blocks = 11 # the one instance and one runtime block
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="call_100k"][0].bytes = 1760
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="call_100k"][0].retained #= 0 # no managed root holds a block
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="failure_1k"][0].blocks = 11
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="failure_1k"][0].bytes = 1760
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="failure_100k"][0].blocks = 11 # the one instance and one runtime block
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="failure_100k"][0].bytes = 1760
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="failure_100k"][0].retained #= 0 # no managed root holds a block
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="release_1k"][0].blocks = 11
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="release_1k"][0].bytes = 1824
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="release_100k"][0].blocks = 11 # the one instance and one runtime block, as after round 1000
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="release_100k"][0].bytes = 1824
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="release_100k"][0].retained #= 0 # no managed root holds a block
+json: file o0.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="release_100k"][0].sites[?line=69][?blocks=10] #= 1 # the live blocks are the instance loaded on line 69
+step o2: jet perf run -O2 --lens alloc main.jet --out {work}/o2.jettrace
+timeout: 120s
+exit: 0
+stdout: ~ "prepare: external flat\n" # flat at -O2 too
+stdout: ~ "call: external flat\n" # flat at -O2 too
+stdout: ~ "failure: external flat\n" # flat at -O2 too
+stdout: ~ "release: external flat\n" # flat at -O2 too
+stdout: ~ "one instance: 200001 bumps, 100000 failed calls\n" # the same instance at -O2
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="prepare_1k"][0].blocks = 1
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="prepare_1k"][0].bytes = 64
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="prepare_100k"][0].blocks = 1
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="prepare_100k"][0].bytes = 64
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="prepare_100k"][0].retained #= 0
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="call_1k"][0].blocks = 11
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="call_1k"][0].bytes = 1760
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="call_100k"][0].blocks = 11
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="call_100k"][0].bytes = 1760
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="call_100k"][0].retained #= 0
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="failure_1k"][0].blocks = 11
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="failure_1k"][0].bytes = 1760
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="failure_100k"][0].blocks = 11
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="failure_100k"][0].bytes = 1760
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="failure_100k"][0].retained #= 0
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="release_1k"][0].blocks = 11
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="release_1k"][0].bytes = 1824
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="release_100k"][0].blocks = 11
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="release_100k"][0].bytes = 1824
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="release_100k"][0].retained #= 0
+json: file o2.jettrace doc $.content.receipt_sections[?name="heap"][0].value.snapshots[?name="release_100k"][0].sites[?line=69][?blocks=10] #= 1
+step: jet run --release main.jet
+timeout: 120s
+exit: 0
+stdout: ~ "prepare: external flat\n" # flat without the lens's checked heap
+stdout: ~ "call: external flat\n" # flat without the lens's checked heap
+stdout: ~ "failure: external flat\n" # flat without the lens's checked heap
+stdout: ~ "release: external flat\n" # flat without the lens's checked heap
+stdout: ~ "one instance: 200001 bumps, 100000 failed calls\n" # the same instance without the lens

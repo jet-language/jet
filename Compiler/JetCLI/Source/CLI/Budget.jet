@@ -16,7 +16,7 @@ use {
     cli_sys: core.sys
     cli_time: core.time
     jet_driver.[JetDriverBudgetFacts, JetDriverBudgetSpec, JetDriverCompileMode, JetDriverSourceDocument, JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USAGE, JET_DRIVER_EXIT_USER_ERROR, jet_driver_budget_projection, jet_driver_present_diagnostics, jet_driver_run_receipt_frame]
-    jet_foundation.[CORE_SOURCE_OWNED_ROWS, CanonicalJSON, CanonicalJSONField, Diagnostic, diagnostic_from_registry, diagnostic_render_all, perf_report_object_new, perf_stable_id]
+    jet_foundation.[CORE_SOURCE_OWNED_ROWS, CanonicalJSON, CanonicalJSONField, Diagnostic, JET_BUILD_DEFAULT_PROFILE, build_stock_profile, diagnostic_from_registry, diagnostic_render_all, perf_report_object_new, perf_stable_id]
     jet_sema.[BudgetAxis, BudgetSpec, sema_budget_ascii_lower, sema_budget_baseline_name, sema_budget_provider_identity, sema_budget_provider_kind, sema_budget_safe_relative_path]
     jet_pkg_model.[JET_VERSION]
 }
@@ -105,9 +105,9 @@ jet_cli_budget_parse: fn(raw: [String]) -> JetCLIBudgetOptions JetCLIUsageError!
                 if value.starts_with("-") {
                     return Err(jet_cli_usage_error("E2104", "flag `{flag}` needs a value"))
                 }
-                if {
-                    flag == "--baseline" -> out.baseline = Val(value)
-                    flag == "--reason" -> { out.reason = Val(value) }
+                if flag == {
+                    "--baseline" -> out.baseline = Val(value)
+                    "--reason" -> { out.reason = Val(value) }
                     else -> {
                         if value != "auto" && value != "none" && value != "github" {
                             return Err(jet_cli_usage_error("E2104", "`--annotations` accepts auto, none, or github"))
@@ -308,10 +308,10 @@ jet_cli_budget_compile_workload: fn(root: String, spec: BudgetSpec, profile: Str
     }
 }
 
-// Whether `profile` is a stock profile, or one the package's `build` block
-// declares.
+// Whether `profile` is the default profile, a stock profile, or one the
+// package's `build` block declares.
 jet_cli_budget_compile_profile: fn(root: String, profile: String) -> Bool {
-    if profile == "dev" || profile == "release" || profile == "hardened" || profile == "debug" || profile == "ci" || profile == "small" {
+    if profile == JET_BUILD_DEFAULT_PROFILE || build_stock_profile(profile) {
         return true
     }
     manifest: jet_cli_root_manifest(root) ?? return false
@@ -351,9 +351,9 @@ jet_cli_budget_update: fn(options: JetCLIBudgetOptions, root: String, built: Jet
         )
         return jet_cli_budget_json(options, built, report_path, planned, options.yes, JET_DRIVER_EXIT_OK)
     }
-    old: plan.prior_head_report_id ?? "none"
+    old: plan.prior_head_report_id.copy() ?? "none"
     ^stderr: "{if created { "+" } else { "~" }} report {built.report_id}\n~ baseline {baseline} {old} -> {built.report_id}\n"
-    interactive: budget_term.stdin().is_tty()
+    interactive: budget_term.stdin().is_terminal()
     ^apply: options.yes
     if !apply && interactive {
         // The plan precedes the prompt on the terminal.
@@ -366,7 +366,7 @@ jet_cli_budget_update: fn(options: JetCLIBudgetOptions, root: String, built: Jet
         apply -> {
             if jet_cli_budget_accept(root, plan, built) == .Err(failure) {
                 refused: jet_cli_budget_report_failure(options, built.report_id, failure.message, color)
-                return JetDriverVerbOutput{stdout: refused.stdout, stderr: "{stderr}{refused.stderr}", exit_code: refused.exit_code}
+                return JetDriverVerbOutput{stdout: refused.stdout.copy(), stderr: "{stderr}{refused.stderr}", exit_code: refused.exit_code}
             }
         }
         interactive -> { stderr = "{stderr}Plan canceled; no baseline changed\n" }
@@ -437,8 +437,8 @@ jet_cli_budget_subject: fn(root: String, sources: [JetCLIBudgetSource], measured
     ordered.sort_by(fn(left: JetCLIBudgetSource, right: JetCLIBudgetSource) { if left.path == right.path { left.sha256 <=> right.sha256 } else { left.path <=> right.path } })
     members: [loop source in ordered { perf_report_object_new(
         [CanonicalJSONField]{
-            CanonicalJSONField{key: "path", value: CanonicalJSON.String(source.path)},
-            CanonicalJSONField{key: "sha256", value: CanonicalJSON.String(source.sha256)},
+            CanonicalJSONField{key: "path", value: CanonicalJSON.String(source.path.copy())},
+            CanonicalJSONField{key: "sha256", value: CanonicalJSON.String(source.sha256.copy())},
         },
     ) }]
     target_id: jet_cli_budget_package(root)

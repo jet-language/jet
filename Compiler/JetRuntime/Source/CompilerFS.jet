@@ -133,7 +133,7 @@ compiler_fs_read_whole: fn(path: I64, align: I64, cells: I64, error: I64) -> I64
     if !compiler_fs_path(path, HOST_IO_OP_READ, error) { return I64{0} }
     began: perf_samples_io_start()
     name: fd_c_fs_path(path)
-    fd: host_call(I64{2}, name, I64{524288}, I64{0})
+    fd: host_sys_open(name, I64{524288}, I64{0})
     if (fd < I64{0}) {
         fd_c_fs_path_drop(name)
         perf_samples_io(began, PERF_SAMPLES_IO_READ, fd, PERF_SAMPLES_TARGET_PATH, rt_text_data(path), rt_text_len(path))
@@ -143,7 +143,7 @@ compiler_fs_read_whole: fn(path: I64, align: I64, cells: I64, error: I64) -> I64
     // A regular file's size sizes the buffer once: the reads fill it exactly
     // and the EOF probe ends them, with no growth copies and no final copy.
     facts: jet_rt_alloc(I64{144}, I64{8})
-    if (host_call(I64{5}, fd, facts, I64{0}) == I64{0}) {
+    if (host_sys_fstat(fd, facts) == I64{0}) {
         size: rt_text_word(wrapping(facts + I64{48}))
         if (rt_text_word(wrapping(facts + I64{24})) & I64{61440} == I64{32768} && size > I64{0}) {
             capacity = size
@@ -160,7 +160,7 @@ compiler_fs_read_whole: fn(path: I64, align: I64, cells: I64, error: I64) -> I64
             probe: name
             ^count: I64{0}
             loop {
-                count = replay_read(probe, I64{1}, host_call(I64{0}, fd, probe, I64{1}))
+                count = replay_read(probe, I64{1}, host_sys_read(fd, probe, I64{1}))
                 if (count != I64{-4}) { break }
             }
             if (count <= I64{0}) {
@@ -176,7 +176,7 @@ compiler_fs_read_whole: fn(path: I64, align: I64, cells: I64, error: I64) -> I64
             capacity = grown
             used += I64{1}
         }
-        count: replay_read(bytes + used, capacity - used, host_call(I64{0}, fd, bytes + used, capacity - used))
+        count: replay_read(bytes + used, capacity - used, host_sys_read(fd, bytes + used, capacity - used))
         if (count == I64{-4}) { skip }
         if (count <= I64{0}) {
             failure = count
@@ -184,7 +184,7 @@ compiler_fs_read_whole: fn(path: I64, align: I64, cells: I64, error: I64) -> I64
         }
         used += count
     }
-    ^_: host_call(I64{3}, fd, I64{0}, I64{0})
+    ^_: host_sys_close(fd)
     fd_c_fs_path_drop(name)
     perf_samples_io(began, PERF_SAMPLES_IO_READ, if (failure < I64{0}) { failure } else { used }, PERF_SAMPLES_TARGET_PATH, rt_text_data(path), rt_text_len(path))
     if (failure < I64{0}) {
@@ -213,7 +213,7 @@ compiler_fs_write_open: fn(path: I64, data_value: I64, length: I64, error: I64, 
     if !compiler_fs_path(path, HOST_IO_OP_WRITE, error) { return I64{0} }
     began: perf_samples_io_start()
     name: fd_c_fs_path(path)
-    fd: host_call(I64{2}, name, flags, I64{438})
+    fd: host_sys_open(name, flags, I64{438})
     fd_c_fs_path_drop(name)
     if (fd < I64{0}) {
         perf_samples_io(began, PERF_SAMPLES_IO_WRITE, fd, PERF_SAMPLES_TARGET_PATH, rt_text_data(path), rt_text_len(path))
@@ -225,7 +225,7 @@ compiler_fs_write_open: fn(path: I64, data_value: I64, length: I64, error: I64, 
     ^at: I64{0}
     ^failure: I64{0}
     loop at < length {
-        count: host_call(I64{1}, fd, packed + at, length - at)
+        count: host_sys_write(fd, packed + at, length - at)
         if (count == I64{-4}) { skip }
         if (count <= I64{0}) {
             failure = if (count == I64{0}) { HOST_WRITE_ZERO } else { count }
@@ -234,7 +234,7 @@ compiler_fs_write_open: fn(path: I64, data_value: I64, length: I64, error: I64, 
         at += count
     }
     if temporary { jet_rt_free(packed, length, I64{8}) }
-    ^_: host_call(I64{3}, fd, I64{0}, I64{0})
+    ^_: host_sys_close(fd)
     perf_samples_io(began, PERF_SAMPLES_IO_WRITE, if (failure < I64{0} && failure != HOST_WRITE_ZERO) { failure } else { at }, PERF_SAMPLES_TARGET_PATH, rt_text_data(path), rt_text_len(path))
     if (failure == HOST_WRITE_ZERO) {
         return host_io_other(HOST_IO_OP_WRITE, path, host_write_zero_text(), error)
@@ -244,18 +244,17 @@ compiler_fs_write_open: fn(path: I64, data_value: I64, length: I64, error: I64, 
 }
 
 // mkdir of the NUL-terminated prefix name[0, at): 1 when made, 0 when a directory is
-// already there, else the negative errno (-2 when a parent is missing).
+// already there, else the negative errno (-2 when a parent is missing). `scratch` holds
+// a 144-byte kernel struct stat, whose st_mode is at 24.
 compiler_fs_mkdir_prefix: fn(name: I64, at: I64, scratch: I64) -> I64 {
     saved: rt_text_byte(wrapping(name + at))
     rt_text_put(wrapping(name + at), I64{0})
-    ^result: host_call(I64{83}, name, I64{511}, I64{0})
+    ^result: host_sys_mkdir(name, I64{511})
     if (result < I64{0}) {
         // create_dir_all accepts existing directories, not existing files.
-        #Unsafe("the prefix remains terminated and scratch lends 128 writable portable stat-fact bytes") {
-            stat: os_stat_facts_i64(I64{4}, name, scratch)
-            if (stat >= I64{0} && (rt_text_word(wrapping(scratch + I64{16})) & I64{61440}) == I64{16384}) {
-                result = I64{0}
-            }
+        stat: host_sys_stat(name, scratch)
+        if (stat >= I64{0} && (rt_text_word(wrapping(scratch + I64{24})) & I64{61440}) == I64{16384}) {
+            result = I64{0}
         }
     } else { result = I64{1} }
     rt_text_put(wrapping(name + at), saved)
@@ -272,11 +271,8 @@ compiler_fs_mkdir_prefix: fn(name: I64, at: I64, scratch: I64) -> I64 {
     if (length == I64{0}) { return I64{1} }
     name: fd_c_fs_path(path)
     name_len: files_c_len(name)
-    scratch: jet_rt_alloc(I64{128}, I64{8})
-    ^present: false
-    #Unsafe("name is NUL-terminated and scratch lends 128 writable portable stat-fact bytes") {
-        present = os_stat_facts_i64(I64{4}, name, scratch) >= I64{0} && (rt_text_word(wrapping(scratch + I64{16})) & I64{61440}) == I64{16384}
-    }
+    scratch: jet_rt_alloc(I64{144}, I64{8})
+    present: host_sys_stat(name, scratch) >= I64{0} && (rt_text_word(wrapping(scratch + I64{24})) & I64{61440}) == I64{16384}
     ^result: I64{1}
     if !present {
         ^at: name_len
@@ -296,7 +292,7 @@ compiler_fs_mkdir_prefix: fn(name: I64, at: I64, scratch: I64) -> I64 {
             result = compiler_fs_mkdir_prefix(name, at, scratch)
         }
     }
-    jet_rt_free(scratch, I64{128}, I64{8})
+    jet_rt_free(scratch, I64{144}, I64{8})
     fd_c_fs_path_drop(name)
     if (result < I64{0}) { return compiler_fs_errno(HOST_IO_OP_WRITE, path, -result, error) }
     I64{1}
@@ -332,7 +328,7 @@ compiler_fs_mkdir_prefix: fn(name: I64, at: I64, scratch: I64) -> I64 {
     if compiler_fs_fault(path, error) { return I64{0} }
     if !compiler_fs_path(path, HOST_IO_OP_READ, error) { return I64{0} }
     name: fd_c_fs_path(path)
-    fd: host_call(I64{2}, name, I64{526336}, I64{0})
+    fd: host_sys_open(name, I64{526336}, I64{0})
     fd_c_fs_path_drop(name)
     if (fd < I64{0}) { return compiler_fs_errno(HOST_IO_OP_READ, path, -fd, error) }
     rt_text_store(output, fd_new(fd, path, false))
@@ -512,7 +508,7 @@ compiler_fs_space_bytes: fn(blocks: I64, unit: I64) -> I64 {
     if !compiler_fs_path(path, HOST_IO_OP_READ, error) { return I64{0} }
     name: fd_c_fs_path(path)
     facts: jet_rt_alloc(I64{120}, I64{8})
-    result: host_call(I64{137}, name, facts, I64{0})
+    result: host_sys_statfs(name, facts)
     fd_c_fs_path_drop(name)
     if (result < I64{0}) {
         jet_rt_free(facts, I64{120}, I64{8})

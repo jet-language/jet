@@ -10,6 +10,7 @@ use {
     combinatorics: core.math.combinatorics
     crypto: core.crypto
     files: core.files
+    core_http: core.http
     http: core.http.client
     json: core.encoding.json
     net: core.net
@@ -579,7 +580,7 @@ setting: fn(adapter: Adapter, env: [String:String], key: String) -> String {
 
 selected_transport: fn(adapter: Adapter, env: [String:String]) -> String Failure! {
     configured: joined(member(adapter.spec, "default_transport"))
-    value: (env.get(adapter.transport_env) ?? configured).trim().lower()
+    value: (env.get(adapter.transport_env) ?? configured).trim().to_lower()
     if value != "api" && value != "command" {
         usage("{adapter.id}: transport must be api or command")!
     }
@@ -741,7 +742,7 @@ free_port: fn() -> String {
 
 // The probe's answer: status 0 when there is none.
 request: fn(port: String, method: String, path: String, body: String?, timeout_ms: Int) -> {status: Int, body: String, content_type: String} {
-    ^req: http.request(method, "http://127.0.0.1:{port}{path}").timeout(timeout_ms)
+    ^req: http.request(method, "http://127.0.0.1:{port}{path}").timeout(timeout_ms * 1ms)
     if body == .Val(given) { req = req.header("content-type", "text/plain").body(given) }
     answer: req.send() !! return {status: 0, body: "", content_type: ""}
     {status: answer.status(), body: answer.text(1048576) !! "", content_type: answer.header("content-type") ?? ""}
@@ -788,7 +789,7 @@ serve_case: fn(task: Task, port: String, child: ProcessChild, row: ^Dyn) {
     loop i in 0..<task.probes.len() {
         probe: task.probes[i]
         answer: request(port, probe.method, probe.path, Val(probe.body), 3000)
-        if answer.status != probe.status || answer.body != probe.body || (probe.content_type != "" && !answer.content_type.lower().starts_with(probe.content_type.lower())) {
+        if answer.status != probe.status || answer.body != probe.body || (probe.content_type != "" && !answer.content_type.to_lower().starts_with(probe.content_type.to_lower())) {
             row["error"] = "run:probe-{i}"
             return
         }
@@ -866,7 +867,8 @@ call_api: fn(adapter: Adapter, prompt: String, env: [String:String]) -> String F
     body["temperature"] = 0
     body["seed"] = 0
     body["max_tokens"] = 4096
-    req: http.request("POST", setting(adapter, env, "endpoint_env")).header("content-type", "application/json").header("authorization", "Bearer {setting(adapter, env, "api_key_env")}").body(json.to_string(body) !! "").timeout(TIMEOUT_MS)
+    authorization: core_http.HeaderValue.parse("Bearer {setting(adapter, env, "api_key_env")}") !! return Err(blocked("{adapter.id}: the API key is no header value"))
+    req: http.request("POST", setting(adapter, env, "endpoint_env")).header("content-type", "application/json").header("authorization", authorization).body(json.to_string(body) !! "").timeout(TIMEOUT_MS * 1ms)
     answer: req.send() !! return Err(blocked("{adapter.id}: API request failed: {if err == .Timeout(_) { "timeout" } else { "network" }}"))
     if (Int.parse(answer.header("content-length") ?? "0") !! 0) > OUTPUT_LIMIT {
         block("{adapter.id}: API response exceeded limit")!

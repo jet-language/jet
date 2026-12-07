@@ -60,6 +60,9 @@ KitEnv: struct {
     // A cap in nanoseconds on each wait for an answer (recv, poll, await, a
     // wait with a deadline, repeat while); 0 is none. A known-failing case sets it.
     answer_limit: Int{0},
+    // The child runs in user, mount and network namespaces of its own
+    // (ProcessSpec.isolate): a `host-port:` golden row's program.
+    own_network: Bool{false},
 }
 
 // An entry's memory claim in bytes, which its rows' runs raise (KitEnv.peak).
@@ -362,7 +365,7 @@ KitStep: struct {
     limit_memory: Int{0},
     limit_resident: Int{0},
     // "no-nix" (the `isolate:` launcher), "netns" (a network namespace of its
-    // own: a `host-port:` golden row's program, kit_netns_argv) or "".
+    // own: a `host-port:` golden row's program, KitEnv.own_network) or "".
     isolate: String{""},
     isolate_network: String{"disabled"},
     env_clear: Bool{false},
@@ -394,7 +397,7 @@ KitPlan: struct {
     replacements: [KitReplacement]{[KitReplacement]{}},
     free_ports: [String]{[String]{}},
     // A fixed TCP port the case binds; 0 is none. A golden row's program
-    // binds it in a network namespace of its own (kit_netns_argv).
+    // binds it in a network namespace of its own (KitEnv.own_network).
     host_port: Int{0},
 }
 
@@ -514,7 +517,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
     ^state: KitStepState{last: kit_exec_failed("no steps"), built: "", built_once: false}
     plan: context.plan
     if plan.error != "" {
-        return KitOutcome{verdict: kit_expect_verdict("REFUSED", plan.error), run: state.last}
+        return KitOutcome{verdict: kit_expect_verdict("REFUSED", plan.error), run: state.last.copy()}
     }
     loop requirement in plan.requires {
         if kit_steps_build_target_text(requirement) {
@@ -537,24 +540,24 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
     }
     requirement: kit_steps_required(plan, context.env, context.work, context.scratch)
     if requirement == {
-        .Val(value) -> return KitOutcome{verdict: value, run: state.last}
+        .Val(value) -> return KitOutcome{verdict: value, run: state.last.copy()}
         .None -> {}
     }
     if kit_expect_named(plan.normalize, "version") && (context.env.version == "" || context.env.version_error != "") {
-        return KitOutcome{verdict: kit_expect_verdict("ERROR", "jet version: {context.env.version_error}"), run: state.last}
+        return KitOutcome{verdict: kit_expect_verdict("ERROR", "jet version: {context.env.version_error}"), run: state.last.copy()}
     }
     if plan.compile_only && context.golden == None {
-        return KitOutcome{verdict: kit_expect_verdict("REFUSED", "run: none is golden-only"), run: state.last}
+        return KitOutcome{verdict: kit_expect_verdict("REFUSED", "run: none is golden-only"), run: state.last.copy()}
     }
     if plan.refused != "" {
-        return KitOutcome{verdict: kit_expect_verdict("REFUSED", plan.refused), run: state.last}
+        return KitOutcome{verdict: kit_expect_verdict("REFUSED", plan.refused), run: state.last.copy()}
     }
     if plan.steps.len() == 0 {
-        return KitOutcome{verdict: kit_expect_verdict("REFUSED", "case has no steps"), run: state.last}
+        return KitOutcome{verdict: kit_expect_verdict("REFUSED", "case has no steps"), run: state.last.copy()}
     }
     blessing: kit_steps_bless_plan(plan, context.id, context.bless)
     if blessing == {
-        .Val(value) -> return KitOutcome{verdict: value, run: state.last}
+        .Val(value) -> return KitOutcome{verdict: value, run: state.last.copy()}
         .None -> {}
     }
     files.create_dir_all(files.join(context.scratch, "tmp")) !! return kit_steps_finish(state, kit_expect_verdict("ERROR", "create case temp directory: {err:Debug}"))
@@ -645,7 +648,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
                 cursor = end + 1
                 skip
             }
-            frame: KitLoopFrame{start: index, end: end, kind: original.argv[1].copy(), name: original.argv[original.argv.len() - 1].copy(), values: values, captures: state.captures, bindings: state.bindings, started: time.instant()}
+            frame: KitLoopFrame{start: index, end: end, kind: original.argv[1].copy(), name: original.argv[original.argv.len() - 1].copy(), values: values, captures: state.captures.copy(), bindings: state.bindings.copy(), started: time.instant()}
             loops.push(frame.copy())
             state = kit_steps_loop_bind(frame, state)
             skip
@@ -660,7 +663,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
                 cursor = end + 1
                 skip
             }
-            loops.push(KitLoopFrame{start: index, end: end, kind: "repeat", captures: state.captures, bindings: state.bindings, started: time.instant(), cpu_ns: kit_steps_repeat_cpu(original, context, state)})
+            loops.push(KitLoopFrame{start: index, end: end, kind: "repeat", captures: state.captures.copy(), bindings: state.bindings.copy(), started: time.instant(), cpu_ns: kit_steps_repeat_cpu(original, context, state)})
             skip
         }
         if original.action == "end for" || original.action == "end repeat" {
@@ -698,7 +701,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
         if original.action == "parallel" {
             end: kit_steps_block_end(plan.steps, index)
             invoked: kit_steps_parallel(plan.steps.slice(cursor, end), context, state)!
-            state = invoked.state
+            state = invoked.state.copy()
             if invoked.verdict.status != "PASS" { return kit_steps_finish(state, invoked.verdict) }
             cursor = end + 1
             skip
@@ -714,7 +717,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
             return kit_steps_finish(state, kit_expect_verdict("FAIL", step.argv[1]))
         }
         invoked: if step.action == "poll" { kit_steps_poll(step, index, context, state, hooks) } else if kit_steps_setup_kind(step.action) || kit_expect_named(["assert", "apply-edits", "await", "session", "send", "recv", "signal", "close", "spawn", "wait", "capture", "write", "inventory"], step.action) { kit_steps_action(step, context, state) } else { kit_steps_hook_invoke(hooks, step, index, context, state) }
-        state = invoked.state
+        state = invoked.state.copy()
         if invoked.verdict.status != "PASS" || state.settled {
             return kit_steps_finish(state, invoked.verdict)
         }
@@ -724,7 +727,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
         if kit_expect_named(["spawn", "session", "send", "signal"], step.action) { skip }
         if kit_expect_named(["", "wait", "close", "poll"], step.action) {
             wired: kit_steps_wiring_finish(step, context, state)
-            state = wired.state
+            state = wired.state.copy()
             if wired.verdict.status != "PASS" { return kit_steps_finish(state, wired.verdict) }
         }
         if step.action == "capture" || step.action == "assert" {
@@ -735,7 +738,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
             skip
         }
         step.replacements = kit_steps_replacements(step.replacements, context, state) ?? return kit_steps_finish(state, kit_expect_verdict("ERROR", "replacement token unavailable"))
-        state.replacements = step.replacements
+        state.replacements = step.replacements.copy()
         state.json_stdout = None
         state.json_stderr = None
         if kit_expect_named(["", "wait", "close", "poll"], step.action) && (plan.json_normalize.len() > 0 || step.json_normalize.len() > 0) && kit_steps_failure(step, state.last) == None {
@@ -749,8 +752,8 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
             if errors.error != "" {
                 return kit_steps_finish(state, kit_expect_verdict("FAIL", errors.error))
             }
-            state.json_stdout = Val(output.text)
-            state.json_stderr = Val(errors.text)
+            state.json_stdout = Val(output.text.copy())
+            state.json_stderr = Val(errors.text.copy())
         }
         if step.label != "" && kit_expect_named(["", "wait", "close", "poll"], step.action) {
             source_name: if context.golden == {
@@ -759,7 +762,7 @@ kit_steps_execute: fn(original_context: KitStepCtx, hooks: KitStepHooks) -> KitO
             }
             state.history.push(
                 KitCapturedStep{
-                    label: step.label,
+                    label: step.label.copy(),
                     stdout: kit_steps_replace(kit_steps_normalize(state.json_stdout ?? state.last.stdout, context.env, context.work, context.scratch, plan.normalize, state.built, source_name), step.replacements, context, state, true, source_name),
                     stderr: kit_steps_replace(kit_steps_normalize(state.json_stderr ?? state.last.stderr, context.env, context.work, context.scratch, plan.normalize, state.built, source_name), step.replacements, context, state, true, source_name),
                     elapsed_ns: state.last.elapsed_ns,
@@ -966,7 +969,7 @@ kit_execute_suites: fn(options: KitOptions, root: String, selected_suites: [Stri
         return kit_execution_refused("REFUSED\tselection\t\tsuite not installed: {options.suite}")
     }
     limits: kit_run_limits(options.timeout) !! return kit_execution_refused("REFUSED\tselection\t\ttimeout: {err:Debug}")
-    discovery_env: KitEnv{root: root.copy(), scratch: "", jet: options.jet.copy(), jetpack: options.jetpack.copy(), timeout: limits.wall, cpu_limit: Val(limits.cpu), memory_limit: 0}
+    discovery_env: KitEnv{root: root.copy(), scratch: "", jet: options.jet.copy(), jetpack: options.jetpack.copy(), timeout: limits.wall.copy(), cpu_limit: Val(limits.cpu.copy()), memory_limit: 0}
     discovery_ctx: KitCtx{options: options.copy(), env: discovery_env, root: root.copy(), scratch: "", bless: options.bless.copy(), known: [String:String]{}}
     ^corpus: [KitSelected]{}
     loop suite in selected_suites {
@@ -1019,7 +1022,7 @@ kit_execute_suites: fn(options: KitOptions, root: String, selected_suites: [Stri
     // (#6648).
     scratch_memory: kit_exec_memory_backed(canonical)
     ffi_cache: if scratch_memory { "" } else { files.join(state, "ffi") }
-    ^env: KitEnv{root: root.copy(), scratch: run_scratch.copy(), jet: jet.copy(), jetpack: jetpack.copy(), timeout: limits.wall, cpu_limit: Val(limits.cpu), memory_limit: 0, resident_limit: kit_resident_guard(), ffi_cache: ffi_cache, scratch_memory: scratch_memory}
+    ^env: KitEnv{root: root.copy(), scratch: run_scratch.copy(), jet: jet.copy(), jetpack: jetpack.copy(), timeout: limits.wall.copy(), cpu_limit: Val(limits.cpu.copy()), memory_limit: 0, resident_limit: kit_resident_guard(), ffi_cache: ffi_cache, scratch_memory: scratch_memory}
     // Golden and cases C rows build on every tier, each with a fresh Hangar:
     // the run takes the pack once, so no tier unpacks a copy of its own, and
     // the musl libraries are built once beside that pack, which each row's
@@ -1044,7 +1047,7 @@ kit_execute_suites: fn(options: KitOptions, root: String, selected_suites: [Stri
     ^results: [KitCaseResult]{}
     ^ran_suites: [String]{}
     loop run in kit_execute_entries(entries, schedule, options, env, kit_known_load(options.ledger), root, run_scratch)! {
-        if run.ran && !kit_expect_named(ran_suites, run.suite) { ran_suites.push(run.suite) }
+        if run.ran && !kit_expect_named(ran_suites, run.suite) { ran_suites.push(run.suite.copy()) }
         loop result in run.results { results.push(result) }
     }
     kit_history_save(history_dir, ran_suites, history, results)
@@ -1451,7 +1454,7 @@ kit_execute_entry: fn(index: Int, item: KitSelected, options: KitOptions, env: K
     peak: Shared{KitPeak{bytes: 0}}
     context.env.peak = Val(peak.copy())
     loop outcome in kit_suite_run(item.suite, entry, context)! {
-        run.results.push(KitCaseResult{suite: entry.suite.copy(), case: entry.path.copy(), tier: outcome.tier, status: outcome.verdict.status, detail: outcome.verdict.detail, exit: outcome.run.code, diff: outcome.verdict.diff})
+        run.results.push(KitCaseResult{suite: entry.suite.copy(), case: entry.path.copy(), tier: outcome.tier.copy(), status: outcome.verdict.status.copy(), detail: outcome.verdict.detail.copy(), exit: outcome.run.code, diff: outcome.verdict.diff.copy()})
     }
     kit_exec_stop_strays(scratch)
     kit_exec_remove_tree(scratch) !! {

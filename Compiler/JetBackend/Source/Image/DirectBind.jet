@@ -236,7 +236,7 @@ link_direct_bind: fn(c: ^LinkContext, exe: ^X64Executable, program: X64ObjectMod
     }
     link_pad_to(^out, eh_start - program_base, 0)
     eh_from: out.len()
-    out.extend(eh.bytes)
+    out.extend(eh.bytes.copy())
     loop rela in eh.relas {
         value: code_at + rela.addend - (eh_start + rela.at)
         if !link_fits32(value) { return false }
@@ -267,14 +267,17 @@ link_direct_bind: fn(c: ^LinkContext, exe: ^X64Executable, program: X64ObjectMod
     }
     link_pad_to(^out, startup_at - program_base, 0xcc)
     startup_from: out.len()
-    out.extend(startup.text)
+    out.extend(startup.text.copy())
     loop (k, at) in startup.rel_at {
         rel_name: startup.rel_names[k]
         kind: startup.rel_types[k]
         if kind != LINK_R_PC32 && kind != LINK_R_PLT32 { return false }
         ^target: link_direct_startup_address(startup, rel_name, startup_at, bss_at)
-        if rel_name == "__jet_bind_eh" { target = eh_start }
-        if rel_name == "main" { target = main_at }
+        if rel_name == {
+            "__jet_bind_eh" -> target = eh_start
+            "main" -> target = main_at
+            else -> {}
+        }
         if target < 0 { target = link_direct_import(c, view, ^names, ^looked, ^import_at, rel_name) }
         if target < 0 { return false }
         value: target + startup.rel_addends[k] - (startup_at + at)
@@ -335,8 +338,11 @@ link_direct_startup_address: fn(startup: LinkSynth, name: String, text_at: Int, 
     loop (k, defined) in startup.def_names {
         if defined != name { skip }
         section: startup.def_sections[k]
-        if section == 1 { return text_at + startup.def_values[k] }
-        if section == 3 { return bss_at + startup.def_values[k] }
+        if section == {
+            1 -> return text_at + startup.def_values[k]
+            3 -> return bss_at + startup.def_values[k]
+            else -> {}
+        }
         return -1
     }
     -1

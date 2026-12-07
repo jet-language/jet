@@ -385,7 +385,7 @@ parser_expression_form_arm_atom: fn(state: ^JetParserState, subject: ExprNode, o
         .Ident | .Field | .Call | .MethodCall -> prefer_predicate
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> false
     }
-    if is_predicate { return raw.expr }
+    if is_predicate { return raw.expr.copy() }
     binary_span: parser_cover(ast_expr_span(state.ast[0], subject), raw.span)
     binary_id: parser_node_id(^state)
     ast_add_expr_binary(^state.ast[0], op, subject, raw.expr.move(), binary_span, binary_id)
@@ -449,7 +449,7 @@ parser_expression_form_arm_bool_operand: fn(state: ^JetParserState, subject: Exp
     }
     group: parser_expression_form_arm_alternates(^state, subject, op, true, depth + 1)
     if group.count > 1 { parser_expression_form_distributed_group(^state, group.span) }
-    group.cond
+    group.cond.copy()
 }
 
 parser_expression_form_arm_and: fn(state: ^JetParserState, subject: ExprNode, op: BinOp, depth: Int) -> ExprNode {
@@ -457,7 +457,7 @@ parser_expression_form_arm_and: fn(state: ^JetParserState, subject: ExprNode, op
     if first.count > 1 && (parser_current_kind(^state) == TOKEN_AND_AND || parser_current_kind(^state) == TOKEN_OR_OR) {
         parser_expression_form_distributed_group(^state, first.span)
     }
-    ^result: first.cond
+    ^result: first.cond.copy()
     loop parser_current_kind(^state) == TOKEN_AND_AND {
         parser_bump(^state)
         next: parser_expression_form_arm_bool_operand(^state, subject, op, depth + 1)
@@ -571,7 +571,7 @@ parser_expression_form_value_block: fn(state: ^JetParserState, depth: Int) -> Pa
                         no_else_id_5: parser_node_id(^state)
                         return ParserExpressionFormValueBranch{body: statements.move(), value: ast_add_expr_no_else(^state.ast[0], Span{start: close.span.start, end: close.span.start}, no_else_id_5), span: parser_cover(open.span, close.span)}
                     }
-                    return ParserExpressionFormValueBranch{body: statements.move(), value: parsed.expr, span: parser_cover(open.span, close.span)}
+                    return ParserExpressionFormValueBranch{body: statements.move(), value: parsed.expr.copy(), span: parser_cover(open.span, close.span)}
                 }
             }
             parser_rewind(^state, saved_position, saved_diagnostics, saved_blocks, saved_else_arms)
@@ -604,7 +604,7 @@ parser_expression_form_selected_value: fn(state: ^JetParserState, depth: Int) ->
         return ParserExpressionFormValueBranch{body: [StmtNode]{control}, value: ast_add_expr_no_else(^state.ast[0], Span{start: end, end: end}, no_else_id), span: Span{start: start.start, end: end}}
     }
     value: parser_parse_expression(^state, 1, depth + 1)
-    ParserExpressionFormValueBranch{body: [StmtNode]{}, value: value.expr, span: value.span}
+    ParserExpressionFormValueBranch{body: [StmtNode]{}, value: value.expr.copy(), span: value.span.copy()}
 }
 
 parser_expression_form_nest_arms: fn(state: ^JetParserState, arms: [ParserExpressionFormArm], else_body: [StmtNode], else_value: ExprNode, start: Span, end: Span) -> ParsedExpr {
@@ -635,8 +635,8 @@ parser_expression_form_parse_guard_table: fn(state: ^JetParserState, start: Span
             parser_bump(^state)
             parser_expect_unified_arrow(^state, "after `else` in a value guard")
             branch: parser_expression_form_selected_value(^state, depth + 1)
-            else_body = branch.body
-            else_value = branch.value
+            else_body = branch.body.copy()
+            else_value = branch.value.copy()
             parser_table_arm_separator(^state)
             parser_skip_semicolons(^state)
             end = parser_current(^state).span
@@ -646,13 +646,13 @@ parser_expression_form_parse_guard_table: fn(state: ^JetParserState, start: Span
         }
         if kind == TOKEN_RBRACE {
             close: parser_bump(^state)
-            end = close.span
+            end = close.span.copy()
             parser_expression_form_error(^state, "E0003", close.span, "a guard table used as a value needs a final `else` arm", "arbitrary Boolean guards cannot prove that one arm always matches", "add `else -> value` so every path produces a value")
             break
         }
         if kind == TOKEN_EOF {
             token: parser_current(^state)
-            end = token.span
+            end = token.span.copy()
             parser_expression_form_error(^state, "E0003", token.span, "expected a final `else` arm and `}}` for this value guard", "a value guard must produce a value on every path", "add `else -> value` and a closing `}}`")
             break
         }
@@ -660,7 +660,7 @@ parser_expression_form_parse_guard_table: fn(state: ^JetParserState, start: Span
         condition: parser_parse_subjectless_arm_head(^state)
         parser_expect_unified_arrow(^state, "after a value guard condition")
         branch: parser_expression_form_selected_value(^state, depth + 1)
-        arms.push(ParserExpressionFormArm{cond: condition.move(), body: branch.body, value: branch.value})
+        arms.push(ParserExpressionFormArm{cond: condition.move(), body: branch.body.copy(), value: branch.value.copy()})
         parser_table_arm_separator(^state)
         // A fatal arm error ends the table; malformed input that consumed
         // nothing must not retry forever either.
@@ -722,12 +722,12 @@ parser_expression_form_parse_dispatch_table: fn(state: ^JetParserState, subject:
             branch: parser_expression_form_selected_value(^state, depth + 1)
             parser_postfix_arm_markers(^state)
             arm_end: parser_previous_end(state)
-            else_body = branch.body
-            else_value = branch.value
+            else_body = branch.body.copy()
+            else_value = branch.value.copy()
             parser_table_arm_separator(^state)
             parser_skip_semicolons(^state)
             close: parser_expect(^state, TOKEN_RBRACE, "after the final `else` value dispatch arm")
-            end = close.span
+            end = close.span.copy()
             // E0641: sema reports this arm when the table's subject is a
             // closed set; its edit names the cases the `else` stands for.
             ^else_arm: parser_else_arm_span(state, parser_cover(start, close.span), open_end, arm_before_end, else_token.span.start, arm_end)
@@ -737,7 +737,7 @@ parser_expression_form_parse_dispatch_table: fn(state: ^JetParserState, subject:
         }
         if kind == TOKEN_RBRACE {
             close: parser_bump(^state)
-            end = close.span
+            end = close.span.copy()
             ^all_patterns: arms.len() > 0
             loop arm in arms {
                 if !parser_expression_form_pattern_arm(state.ast[0], arm.cond) { all_patterns = false }
@@ -755,7 +755,7 @@ parser_expression_form_parse_dispatch_table: fn(state: ^JetParserState, subject:
         }
         if kind == TOKEN_EOF {
             token: parser_current(^state)
-            end = token.span
+            end = token.span.copy()
             parser_expression_form_error(^state, "E0003", token.span, "expected a final `else` arm and `}}` for this value dispatch", "a value dispatch must produce a value on every path", "add `else -> value` and a closing `}}`")
             break
         }
@@ -764,7 +764,7 @@ parser_expression_form_parse_dispatch_table: fn(state: ^JetParserState, subject:
         parser_expect_unified_arrow(^state, "after a value dispatch arm head")
         branch: parser_expression_form_selected_value(^state, depth + 1)
         parser_postfix_arm_markers(^state)
-        arms.push(ParserExpressionFormArm{cond: condition.move(), body: branch.body, value: branch.value})
+        arms.push(ParserExpressionFormArm{cond: condition.move(), body: branch.body.copy(), value: branch.value.copy()})
         parser_table_arm_separator(^state)
         if parser_aborting(^state) { break }
         if state.position == arm_position { parser_bump(^state) }
@@ -927,8 +927,8 @@ parser_dispatch_hole_fill: fn(state: ^JetParserState, header: ExprNode, candidat
         .Binary -> {
             binary_view: ast_expr_binary(state.ast[0], header)
             op: binary_view.op
-            left: binary_view.left.move()
-            right: binary_view.right.move()
+            left: binary_view.left.copy()
+            right: binary_view.right.copy()
             span: binary_view.span
             if {
                 parser_dispatch_hole_count(state.ast[0], left) > 0 -> {
@@ -963,7 +963,7 @@ parser_dispatch_hole_fill: fn(state: ^JetParserState, header: ExprNode, candidat
         .Field -> {
             field_view: ast_expr_field(state.ast[0], header)
             base: field_view.base
-            member: field_view.member.move()
+            member: field_view.member.copy()
             span: field_view.span
             field_base: parser_dispatch_hole_fill(^state, base, candidate)
             field_id: parser_node_id(^state)
@@ -1006,7 +1006,7 @@ parser_dispatch_hole_fill: fn(state: ^JetParserState, header: ExprNode, candidat
         }
         .MethodCall -> {
             method_call_view: ast_expr_method_call(state.ast[0], header)
-            receiver: method_call_view.receiver.move()
+            receiver: method_call_view.receiver.copy()
             method: method_call_view.method
             method_span: method_call_view.method_span
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
@@ -1162,13 +1162,13 @@ parser_dispatch_hole_comparison: fn(tables: ASTTables, header: ExprNode) -> Pars
         paren_view: ast_expr_paren(tables, header)
         value: paren_view.value
         inner: parser_dispatch_hole_comparison(tables, value) ?? return None
-        return Val(ParserDispatchHoleComparison{subject: inner.subject, op: inner.op, hole: inner.hole, hole_left: inner.hole_left, parens: inner.parens + 1})
+        return Val(ParserDispatchHoleComparison{subject: inner.subject.copy(), op: inner.op.copy(), hole: inner.hole.copy(), hole_left: inner.hole_left, parens: inner.parens + 1})
     }
     if ast_expr_kind(tables, header) == .Binary {
         binary_view: ast_expr_binary(tables, header)
-        op: binary_view.op.move()
-        left: binary_view.left.move()
-        right: binary_view.right.move()
+        op: binary_view.op.copy()
+        left: binary_view.left.copy()
+        right: binary_view.right.copy()
         if parser_expression_form_dispatch_op_kind(op) {
             hole_right: parser_dispatch_hole_is(tables, right) && parser_dispatch_hole_count(tables, left) == 0
             hole_left: parser_dispatch_hole_is(tables, left) && parser_dispatch_hole_count(tables, right) == 0
@@ -1319,17 +1319,17 @@ parser_expression_form_parse_if: fn(state: ^JetParserState, depth: Int, lint_sty
     // read, so a speculative parse about to be rewound stays cheap.
     if parser_current_kind(^state) == TOKEN_LBRACE && !parser_braced_if_else_follows(state, state.position) {
         parser_add_fatal_code(^state, "E0003", start.span, "an `if` used as a value needs an `else` branch", "when `if` produces a value, both branches must produce one", "add `else {{ value }}` so every path has a value")
-        return ParsedExpr{expr: condition.expr, span: parser_cover(start.span, condition.span)}
+        return ParsedExpr{expr: condition.expr.copy(), span: parser_cover(start.span, condition.span)}
     }
     then_branch: parser_expression_form_if_branch(^state, depth + 1, "if", false, cond_span, ^parts)
     // Once the body opener is missing, the value form ends here.
     if parser_aborting(^state) {
-        return ParsedExpr{expr: condition.expr, span: parser_cover(start.span, condition.span)}
+        return ParsedExpr{expr: condition.expr.copy(), span: parser_cover(start.span, condition.span)}
     }
     ^else_body: [StmtNode]{}
     no_else_id: parser_node_id(^state)
     ^else_value: ast_add_expr_no_else(^state.ast[0], then_branch.span, no_else_id)
-    ^end: then_branch.span
+    ^end: then_branch.span.copy()
     if parser_current_kind(^state) != TOKEN_KW_ELSE {
         at: parser_current(^state).span
         parser_expression_form_error(^state, "E0003", at, "an `if` used as a value needs an `else` branch", "when `if` produces a value, both branches must produce one", "add `else {{ value }}` so every path has a value")
@@ -1341,14 +1341,14 @@ parser_expression_form_parse_if: fn(state: ^JetParserState, depth: Int, lint_sty
     if {
         chained -> {
             nested: parser_expression_form_parse_if(^state, depth + 1, false, ^parts)
-            else_value = nested.expr
-            end = nested.span
+            else_value = nested.expr.copy()
+            end = nested.span.copy()
         }
         else -> {
             else_branch: parser_expression_form_if_branch(^state, depth + 1, "else", true, cond_span, ^parts)
-            else_body = else_branch.body
-            else_value = else_branch.value
-            end = else_branch.span
+            else_body = else_branch.body.copy()
+            else_value = else_branch.value.copy()
+            end = else_branch.span.copy()
         }
     }
     span: parser_cover(start.span, end)
@@ -1374,7 +1374,7 @@ parser_expression_form_if_branch: fn(state: ^JetParserState, depth: Int, head: S
         found: parser_describe_token(state, token)
         parser_add_error(^state, token.span, "expected `{{` to open the `{head}` branch of a value `if`, found {found}", "an `if` used as a value writes each branch inside braces", "write the branch as `{{ value }}`")
         no_else_id: parser_node_id(^state)
-        return ParserExpressionFormValueBranch{body: [StmtNode]{}, value: ast_add_expr_no_else(^state.ast[0], token.span, no_else_id), span: token.span}
+        return ParserExpressionFormValueBranch{body: [StmtNode]{}, value: ast_add_expr_no_else(^state.ast[0], token.span, no_else_id), span: token.span.copy()}
     }
     parser_bump(^state)
     body_start: parser_current(^state).span.start

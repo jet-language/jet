@@ -1,0 +1,59 @@
+// Keyed set operations over one-shot sources. The first item pulled with a
+// key is its representative; output comes from the left source in its pull
+// order unless the operation says otherwise. The traces show which side is
+// consumed when: union reads left, then right, lazily; intersection and
+// difference drain the right (membership) side on the first demand.
+use iter: core.collections.iter
+
+Row: struct {
+    id: String,
+    note: String,
+}
+
+traced: fn(side: String, rows: [Row]) -> Iter<Row> {
+    rows.lazy().map(fn(row: Row) {
+        print("  pull {side} {row.id}{row.note}")
+        row
+    })
+}
+
+by_id: fn(row: Row) -> String { row.id.copy() }
+
+show: fn(label: String, rows: ^^Stream<Row>) {
+    print("{label}:")
+    ^out: [String]{}
+    loop row in rows {
+        print("  emit {row.id}{row.note}")
+        out.push("{row.id}{row.note}")
+    }
+    print("  = {out.join(" ")}")
+}
+
+run: fn() {
+    // Left a b a, right b c (notes mark which copy each item is).
+    left: [Row]{{id: "a", note: "1"}, {id: "b", note: "1"}, {id: "a", note: "2"}}
+    right: [Row]{{id: "b", note: "R"}, {id: "c", note: "R"}}
+
+    // a1 b1 from left (a2 is a later a), then cR, the one right key left lacked.
+    show("union", iter.union_by(traced("L", left), traced("R", right), by_id))
+    // Right is drained before left is pulled; b1 is left's representative.
+    show("intersection", iter.intersection_by(traced("L", left), traced("R", right), by_id))
+    // a1 only: b is in right, a2 repeats a.
+    show("difference", iter.difference_by(traced("L", left), traced("R", right), by_id))
+
+    // The keys stand alone: plain values key by themselves.
+    ^words: [String]{}
+    loop word in iter.union_by(["x", "y", "x"].lazy(), ["y", "z"].lazy(), fn(w: String) { w.copy() }) { words.push(word) }
+    print("union of values: {words.join(" ")}")
+
+    // An unbounded left side is fine for intersection: right is finite and
+    // drained once, then left is pulled one item per demand.
+    ^counter: 0
+    evens: [0].lazy().cycle(Int.MAX).map(fn(^counter, _: Int) {
+        counter += 1
+        counter * 2
+    })
+    ^hits: [Int]{}
+    loop n in iter.take(iter.intersection_by(evens, [4, 5, 6, 8].lazy(), fn(n: Int) { n }), 3) { hits.push(n) }
+    print("unbounded left: {hits} after {counter} left pulls")
+}

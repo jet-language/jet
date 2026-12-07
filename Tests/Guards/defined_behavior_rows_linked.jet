@@ -1,0 +1,82 @@
+use db_files: core.files
+
+// Docs/Spec/spec.md's Defined behavior table gives each operation its one
+// result. Every row links one case under Tests/Cases/DefinedBehavior/ that
+// exists and runs the operation on O0, O1 and O2, and every case there is the
+// proof of some row.
+DB_SPEC: "Docs/Spec/spec.md"
+
+DB_CASES: "Tests/Cases/DefinedBehavior"
+
+DB_LINK: "](../../Tests/Cases/DefinedBehavior/"
+
+// The table rows of the spec's `## Defined behavior` section, header and
+// separator left out.
+defined_behavior_rows: fn(spec: String) -> [String] {
+    ^rows: [String]{}
+    ^inside: false
+    loop line in spec.lines() {
+        if line.starts_with("## ") { inside = line.starts_with("## Defined behavior") }
+        if inside && line.starts_with("| ") && !line.starts_with("| Operation |") { rows.push(line.copy()) }
+    }
+    rows
+}
+
+// The case a row links, or "" when it links none or more than one.
+defined_behavior_row_case: fn(row: String) -> String {
+    parts: row.split(DB_LINK).to_list()
+    if parts.len() != 2 { return "" }
+    ends: parts[1].split(".case)").to_list()
+    if ends.len() < 2 { return "" }
+    ends[0].copy()
+}
+
+// The problems with the rows and the case directory, one line each.
+defined_behavior_problems: fn(rows: [String], cases: [String]) -> [String] {
+    ^problems: [String]{}
+    ^linked: [String]{}
+    if rows.len() == 0 { problems.push("{DB_SPEC} has no `## Defined behavior` table") }
+    loop row in rows {
+        name: defined_behavior_row_case(row)
+        if name == "" {
+            problems.push("this row links no single case under {DB_CASES}: {row}")
+            skip
+        }
+        path: "{DB_CASES}/{name}.case"
+        if linked.contains(name) { problems.push("{path} is linked by two rows") }
+        linked.push(name.copy())
+        if !db_files.exists(path) {
+            problems.push("{path} is linked from {DB_SPEC} but does not exist")
+            skip
+        }
+        text: db_files.read(path) !! panic("{path} did not read: {err}")
+        loop tier in ["-O0", "-O1", "-O2"] {
+            if !text.contains("step: jet run {tier} ") { problems.push("{path} has no `jet run {tier}` step") }
+        }
+    }
+    loop stem in cases {
+        if !linked.contains(stem) { problems.push("{DB_CASES}/{stem}.case is no row's proof in {DB_SPEC}") }
+    }
+    problems
+}
+
+// The case names in the DefinedBehavior directory.
+defined_behavior_cases: fn() -> [String] {
+    entries: db_files.list_dir(DB_CASES) !! panic("list {DB_CASES}: {err}")
+    [loop entry in entries if entry.name.ends_with(".case") { entry.name.replace(".case", "") }]
+}
+
+#Test("defined_behavior_rows_linked: every Defined behavior row links a case run on O0, O1 and O2") {
+    guards_enter_root()
+    spec: db_files.read(DB_SPEC) !! panic("{DB_SPEC} did not read")
+    assert_eq(defined_behavior_problems(defined_behavior_rows(spec), defined_behavior_cases()).join("\n"), "")
+}
+
+#Test("defined_behavior_rows_linked: a row without a case, a missing case and an unlinked case are each reported") {
+    rows: [String]{"| `x` | y | none |", "| `z` | w | [`absent_case`](../../Tests/Cases/DefinedBehavior/absent_case.case) |"}
+    problems: defined_behavior_problems(rows, [String]{"orphan_case"})
+    assert_eq(problems.len(), 3)
+    assert(problems[0].starts_with("this row links no single case"))
+    assert(problems[1].ends_with("absent_case.case is linked from Docs/Spec/spec.md but does not exist"))
+    assert(problems[2].ends_with("orphan_case.case is no row's proof in Docs/Spec/spec.md"))
+}

@@ -154,8 +154,12 @@ lsp_reasoning_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
     }]
     clean_now: lsp_checked_is_clean(view.checked)
     last_good: server.clean_local_obligations.get(uri)
-    source_id: view.module_path ?? view.doc.path
-    current_sha256: sha256_hex(view.doc.text)
+    // The retained facts are keyed by the checked module's path and hash the
+    // Jet text the check read (a host document's extracted source), whether
+    // or not that text still matches the buffer.
+    check_path: lsp_doc_check_path(view.doc)
+    source_id: if lsp_checked_module_at(view.checked, check_path) == .Val(module_index) { view.checked.modules[module_index].path.copy() } else { check_path }
+    current_sha256: sha256_hex(lsp_doc_jet_text(view.doc))
     obligations: semindex_local_obligations_for_editor(clean_now, current_obligations, last_good, source_id, current_sha256)
     shown: if selection == "" { "all" } else { selection }
     limits: "{{\"records\":{selected},\"records_truncated\":{records.len() < selected},\"expanded\":{expanded}}}"
@@ -184,7 +188,7 @@ lsp_reasoning_lenses: fn() -> [LSPReasoningLens] {
 // Every lens name in display order, `relationships` last.
 lsp_reasoning_lens_names: fn() -> [String] {
     ^names: [String]{}
-    loop lens in lsp_reasoning_lenses() { names.push(lens.name) }
+    loop lens in lsp_reasoning_lenses() { names.push(lens.name.copy()) }
     names.push("relationships")
     names
 }
@@ -195,7 +199,7 @@ lsp_reasoning_lens: fn(record: DerivationRecord) -> String {
     text: "{record.subject} {record.claim} {record.rule} {record.producer}".to_lower()
     loop lens in lsp_reasoning_lenses() {
         loop needle in lens.needles {
-            if text.contains(needle) { return lens.name }
+            if text.contains(needle) { return lens.name.copy() }
         }
     }
     "relationships"

@@ -15,7 +15,7 @@ use {
 }
 
 answer: fn(listener: TCPListener, head: String, body: String) {
-    stream: listener.accept() !! panic("accept")
+    ^stream: listener.accept() !! panic("accept")
     _request: stream.read(8192) !! panic("request")
     stream.write_bytes("{head}\r\n\r\n{body}".bytes()) !! panic("write")
 }
@@ -33,13 +33,13 @@ run: fn() (Closed | HTTPError | NetError | TaskFailure)! {
         // The first half of the body, then the rest only once the client
         // has read that half: a client that buffered the whole body first
         // would time out instead.
-        half: listener.accept() !! panic("accept")
+        ^half: listener.accept() !! panic("accept")
         _half_request: half.read(8192) !! panic("request")
         half.write_bytes("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nfirst".bytes()) !! panic("write")
         ^_: go.receive() !! panic("go")
         half.write_bytes("-last".bytes()) !! panic("write")
         // A body that stalls after three of its ten bytes.
-        stalled: listener.accept() !! panic("accept")
+        ^stalled: listener.accept() !! panic("accept")
         _stalled_request: stalled.read(8192) !! panic("request")
         stalled.write_bytes("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc".bytes()) !! panic("write")
         ^_: done.receive() !! panic("done")
@@ -56,7 +56,7 @@ run: fn() (Closed | HTTPError | NetError | TaskFailure)! {
     print("chunked: {pieces.join("|")}")
     to_end: http.get("http://{addr}/end") !! panic("end")
     print("to the end: {to_end.body().text(64) !! panic("end text")}")
-    half: http_client.request("GET", "http://{addr}/half").read_timeout(5000).send() !! panic("half")
+    half: http_client.request("GET", "http://{addr}/half").read_timeout(5s).send() !! panic("half")
     ^seen: [String]{}
     loop piece in half.body().chunks(5) {
         raw: piece !! panic("half piece")
@@ -64,13 +64,13 @@ run: fn() (Closed | HTTPError | NetError | TaskFailure)! {
         if seen.len() == 1 { go_send.send("go") !! panic("send") }
     }
     print("half: {seen.join("|")}")
-    stalled: http_client.request("GET", "http://{addr}/stalled").read_timeout(300).send() !! panic("stalled")
+    stalled: http_client.request("GET", "http://{addr}/stalled").read_timeout(300ms).send() !! panic("stalled")
     if stalled.text() == {
         .Ok(text) -> { print("stalled: read {text}") }
         .Err(error) -> {
             if error == {
                 .Timeout(phase) -> print("stalled: Timeout during {phase}")
-                .InvalidMethod | .InvalidURL | .InvalidHeader | .InvalidStatus | .BodyConsumed | .InvalidFraming | .UnsupportedEncoding | .Canceled | .BodyTooLarge(_) | .Resolve(_) | .Connect(_) | .TLS(_) | .Proxy(_) | .Redirect(_) | .Protocol(_) | .IO(_) | .Policy(_) | .ResourceUnavailable(_) | .Internal(_) | .UnsupportedTarget(_) -> {
+                .InvalidMethod | .InvalidURL | .InvalidHeader | .InvalidStatus | .BodyConsumed | .InvalidFraming | .UnsupportedEncoding | .Canceled | .BodyTooLarge(_) | .Resolve(_) | .Connect(_) | .TLS(_) | .Proxy(_) | .Redirect(_) | .Protocol(_) | .IO(_) | .Policy(_) | .ResourceUnavailable(_) | .Internal(_) | .UnsupportedTarget(_) | .Decode(_) -> {
                     print("stalled: {error}")
                 }
             }

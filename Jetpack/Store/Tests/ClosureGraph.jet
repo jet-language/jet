@@ -1,8 +1,8 @@
 // Closure registration claims.
 use {
     files: core.files
-    sys: core.sys
     process: core.process
+    time: core.time
 }
 
 store_test_closure_ingest: fn(verification: StoreVerification, roots: HangarRoots, name: String, references: [String], payload: String, provenance: String) -> IngestedObject {
@@ -62,9 +62,8 @@ store_test_register_entry_locked: fn(verification: StoreVerification, roots: Han
         loop name in order.names {
             path: files.join(journal, name)
             files.write(path, "same") !! panic("journal file")
-            #Unsafe("the test owns the journal file it just wrote") {
-                sys.utime(path, 1, 1) !! panic("set mtime")
-            }
+            at: time.from_unix_seconds(1)
+            files.set_times(path, modified: Val(at), accessed: Val(at)) !! panic("set mtime")
         }
     }
     assert_eq(store_wal_state_stamp(first_roots) !! panic("first stamp"), store_wal_state_stamp(second_roots) !! panic("second stamp"))
@@ -239,7 +238,7 @@ store_test_register_entry_locked: fn(verification: StoreVerification, roots: Han
         store_make_tree_writable_for_removal(object) !! panic("chmod object")
         files.remove_all(object) !! panic("remove object")
     }
-    refused: if store_test_register_with_hook(verification, roots, ingested.entry, disappear) == {
+    refused: if store_test_register_hooked(verification, roots, ingested.entry, disappear) == {
         .Ok(_) -> panic("a disappearing output must fail registration")
         .Err(error) -> error.message().contains("does not exist")
     }
@@ -257,9 +256,9 @@ store_test_register_entry_locked: fn(verification: StoreVerification, roots: Han
     store_test_drop_roots(roots)
 }
 
-store_test_register_with_hook: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, hook: fn()) -> Bool StoreError! {
+store_test_register_hooked: fn(verification: StoreVerification, roots: HangarRoots, entry: StoreEntry, hook: fn()) -> Bool StoreError! {
     _hangar_lock: env_runtime_lock(roots.root, "hangar")!
-    store_register_entry_unlocked_with_hook(verification, roots, entry, hook)!
+    store_register_entry_unlocked_hooked(verification, roots, entry, hook)!
 }
 
 // Give each entry a hashed `payload` dependency object and optionally make it

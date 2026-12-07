@@ -297,7 +297,11 @@ The `PluginFault` retains the export, message, and bounded guest frames, each a
 `PluginFrame { function, component, offset }`; a propagated failure retains the
 host call line through the ordinary failure journey. Loading a
 malformed Component does not stop the host: its first call reports `Guest` with
-export `load` and no frames.
+export `load` and no frames. A failure in the host itself, such as a linear
+memory it cannot reserve, reports `Defect`, through the first call with export
+`load` when the load fails. `"{error}"` is the cause's caller-safe sentence and
+`"{error:Debug}"` carries the fault. No cause is transient: retrying the same
+call does not clear it.
 
 Every call runs under budgets, and running past one fails as
 `Budget(limit, fault)`. The optional `limits:` label of `plugin.load` sets
@@ -384,11 +388,15 @@ the build path.
 
 Build code registers typed values. Targets include
 `b.add_executable`, `b.add_library`, `b.add_test`, `b.add_asset_bundle`,
-`b.add_doc`, `b.add_install`, `b.add_package`, and `b.add_publish`. Each returns
+`b.add_doc`, `b.add_install`, `b.add_package`, and `b.add_publish`. Each takes
+a name and its sources; the steps it waits on, the targets it links, its
+probes, toolchain and signing identity may be left out, and each left out is
+empty (`b.add_executable("app", ["main.jet"])`). Each returns
 a `BuildTarget`. `b.plan()` or `b.plan(default)` hands one
 canonical graph to scheduling, caching, execution, queries, and LSP.
-`b.toolchain(name, target_triple)` records target identity. `b.probe` supports
-`find_program`, `find_folder`, `pkg_config`, and `header` probes.
+`b.toolchain(name, target_triple)` records target identity. `b.probe(name,
+kind, value)` takes a `BuildProbeKind` of `core.build`: `.FindProgram`,
+`.FindFolder`, `.PkgConfig`, `.Header` or `.CompileCheck`.
 `b.args()` returns the words after `--` on the command line as a `[String]`
 (`jet build -- release-notes` gives `["release-notes"]`; no `--` gives
 `[]`), so a build entry can choose its default target or options from them.
@@ -431,7 +439,9 @@ dependency's function is rewritten only after the root writes
 fails the build (E3514). The consent names the dependency the build loads at
 its locked version, and the rewrite changes only this build's copy of it.
 
-`b.run(name, tool, caps)` declares one step and returns its `BuildStepHandle`.
+`b.run(name, tool, effects)` declares one step and returns its
+`BuildStepHandle`; its effects are cases of `core.compiler.lang`'s `Effect`
+(`[.Exec, .FS]`), so a misspelt effect fails where it is written.
 The tool is a `BuildFile`. `b.found(probe)` is the program a `find_program`
 probe finds, and a step's `.output(path)` is a file that step makes, so one
 step can build the tool the next one runs. `b.host(target)` is the executable
@@ -473,7 +483,8 @@ package's file without reaching outside its own folder. Example:
 A step is also a plain value. `build.action(name, run:, inputs:, outputs:,
 allow:)` of `core.build` makes a `BuildAction`: the command `run` runs, the
 files it reads and the files it makes, and the effects it may use, as cases
-of `core.compiler.lang`'s `Effect` (`allow: [.Exec]`). Making one runs
+of `core.compiler.lang`'s `Effect` (`allow: [.Exec]`). Every option after the
+name is written by its label, and one left out is empty. Making one runs
 nothing; a function returns one for Jet to run, as a link or post-link hook
 does (`link` and `post_link` in Output places, link inputs and targets).
 `b.action(step)` declares the step a `BuildAction` describes and returns its
@@ -481,8 +492,10 @@ does (`link` and `post_link` in Output places, link inputs and targets).
 program is found as a `find_program` probe of the same name finds it, its
 other words are the step's arguments, each input is a file it reads and
 each output one it makes, and `allow` are its effects. A link or post-link
-hook's action is declared the same way. Example:
-[`Tests/Cases/BuildEntry/build_action_declares_a_step.case`](../../../Tests/Cases/BuildEntry/build_action_declares_a_step.case).
+hook's action is declared the same way. Examples:
+[`Tests/Cases/BuildEntry/build_action_declares_a_step.case`](../../../Tests/Cases/BuildEntry/build_action_declares_a_step.case)
+and
+[`Tests/Cases/Build/action_labelled_options.case`](../../../Tests/Cases/Build/action_labelled_options.case).
 
 A step can also read a whole folder. `b.folder(path)` is the folder at `path`
 in the build's package (`.` is the package itself), `.folder(path)` on
@@ -500,7 +513,7 @@ Example:
 [`Tests/Cases/BuildEntry/run_steps_read_a_folder.case`](../../../Tests/Cases/BuildEntry/run_steps_read_a_folder.case).
 
 A `find_folder` probe finds a folder on the machine:
-`b.probe("musl", "find_folder", "libc.a")` looks for the file `libc.a` in
+`b.probe("musl", .FindFolder, "libc.a")` looks for the file `libc.a` in
 each absolute LIBRARY_PATH entry, then `/usr/local/lib`, `/usr/lib`, `/lib`,
 `/usr/lib/musl/lib` and `/usr/local/musl/lib`, and chooses the first folder
 where it fits. Any file fits, except that a `libc.a` fits only when it is
@@ -591,9 +604,9 @@ it after the graph runs.
 ```jet
 build: fn(b: Build) -[Exec, FS]> Err! {
     #Impure("run declared toolchain probe and step") {
-        shell: b.probe("shell", "find_program", "sh")!
+        shell: b.probe("shell", .FindProgram, "sh")!
         native: b.toolchain("native", "x86_64-linux")!
-        stamp: b.run("stamp", b.found(shell), ["Exec", "FS"])!
+        stamp: b.run("stamp", b.found(shell), [.Exec, .FS])!
         stamp.arg("-c")
         stamp.arg("cp assets/version.txt build/version.txt")
         stamp.reads("assets/version.txt")

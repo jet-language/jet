@@ -133,7 +133,7 @@ use jet_foundation.[
     ast_over_stmt_unsafe,
     ast_over_stmt_val,
     ast_over_stmt_while,
-    ast_over_stmt_yield,
+    ast_over_stmt_emit,
     ast_visit_expr,
     ast_visit_statement,
     checked_symbol_local,
@@ -268,6 +268,9 @@ sema_stmt_leading_guard_variant: fn(ast_names: NameTable, tables: ASTTables, own
     }
 }
 
+// The distinct literals a guard run compares its subject with, or 0 when a
+// literal repeats: two guards that both take one literal may both run, which
+// no table states.
 sema_stmt_categorical_guard_distinct_count: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, statements: [StmtNode], start: Int, end: Int) -> Int {
     ^keys: [String]{}
     loop index in start..<end {
@@ -275,9 +278,19 @@ sema_stmt_categorical_guard_distinct_count: fn(ast_names: NameTable, tables: AST
             sema_stmt_collect_category_keys(ast_names, tables, own, ast_over_stmt_switch(tables, own, statements[index]).arms[0].cond, ^keys)
         }
     }
+    if sema_stmt_keys_repeat(keys) { return 0 }
     keys.len()
 }
 
+// Whether a literal key occurs twice.
+sema_stmt_keys_repeat: fn(keys: [String]) -> Bool {
+    loop index in 1..<keys.len() {
+        if keys[0..<index].contains(keys[index]) { return true }
+    }
+    false
+}
+
+// Each literal a condition compares with, in order, repeats included.
 sema_stmt_collect_category_keys: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, condition: ExprNode, keys: ^[String]) {
     if ast_over_expr_kind(tables, own, condition) == {
         .Paren -> {
@@ -313,7 +326,7 @@ sema_stmt_collect_category_keys: fn(ast_names: NameTable, tables: ASTTables, own
                     }
                     .StrMatchLit | .BinMatchLit | .Float | .Bool | .Unit | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> ""
                 }
-                if key != "" && !keys.contains(key) { keys.push(key) }
+                if key != "" { keys.push(key) }
             }
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Ident | .Call | .Unary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .Field | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Pipe | .TypeValue -> {}
@@ -334,7 +347,7 @@ sema_stmt_lint_same_subject_dispatch: fn(tables: ASTTables, statements: [StmtNod
             loop run_end < statements.len() && sema_stmt_categorical_guard_subject(program.registration_graph.interner.names, tables, check.tables_own, statements[run_end]) == (Val(subject)) {
                 run_end += 1
             }
-            if run_end - index >= 2 && sema_stmt_categorical_guard_distinct_count(program.registration_graph.interner.names, tables, check.tables_own, statements, index, run_end) >= 2 && sema_stmt_guard_run_keeps_subject(program.registration_graph.interner.names, tables, check.tables_own, statements, index, run_end, subject) {
+            if run_end - index >= 2 && sema_stmt_categorical_guard_distinct_count(program.registration_graph.interner.names, tables, check.tables_own, statements, index, run_end) >= 2 && sema_stmt_guard_run_keeps_subject(program.registration_graph.interner.names, tables, check.tables_own, statements, index, run_end, subject) && !sema_stmt_guard_run_writes_subject(tables, statements, index, run_end, subject, program, environment, check) {
                 ^diagnostic: sema_lint("L0514", sema_compiler_index_stmt_span(tables, check.tables_own, statements[index]), "Adjacent categorical guards over `{subject}` can be one ordered subject table", "Exclusive guards repeat one stable subject; an ordered table keeps the categories together", "Rewrite as `if {subject} == {{ … }}` and group aliases with `|`; see `Examples/Apps/Programs/Dispatch.jet`")
                 if sema_stmt_same_subject_table_edit(tables, statements, index, run_end, subject, program, environment, check) == .Val(edit) {
                     diagnostic = diagnostic_with_edit_grade(diagnostic, edit, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview)
@@ -365,7 +378,7 @@ sema_stmt_lint_same_subject_table: fn(tables: ASTTables, arms: [SwitchArm], else
             if sema_stmt_assigned_local(names, tables, check.tables_own, body_statement) == (Val(subject)) { return }
         }
     }
-    if keys.len() < 2 { return }
+    if keys.len() < 2 || sema_stmt_keys_repeat(keys) { return }
     if else_body == .Val(else_statements) {
         loop body_statement in else_statements {
             if sema_stmt_assigned_local(names, tables, check.tables_own, body_statement) == (Val(subject)) { return }
@@ -387,6 +400,8 @@ sema_stmt_subjectless_table_edit: fn(tables: ASTTables, arms: [SwitchArm], has_e
     raw: graph.modules[caller].source_bytes
     if head.start < 0 || head.end > raw.len() || head.end - head.start != 2 { return None }
     table: sema_stmt_guard_body_text(raw, head.end, "") ?? return None
+    // A body that writes the subject at any depth keeps the table as written.
+    if sema_stmt_text_writes_word(table.text, subject) { return None }
     ^text: "if {subject} =="
     ^at: head.end
     loop arm in arms {
@@ -746,6 +761,8 @@ sema_stmt_identifier_byte: fn(byte: U8) -> Bool {
 // The L0514 rewrite: one `if subject == { … }` table whose arms keep the
 // guards' order, with each guard's literals as one `|` head and its body as
 // the arm body, closed by an empty `else` (a String or Int subject is open).
+// Comments between the guards stay: one on a guard's closing line ends its
+// arm, and one on its own line sits between the arms.
 sema_stmt_same_subject_table_edit: fn(tables: ASTTables, statements: [StmtNode], start: Int, end: Int, subject: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> TextEdit? {
     graph: program.registration_graph
     caller: sema_scope_caller_index(environment, graph) ?? return None
@@ -761,6 +778,19 @@ sema_stmt_same_subject_table_edit: fn(tables: ASTTables, statements: [StmtNode],
     loop index in start..<end {
         if ast_over_stmt_kind(tables, check.tables_own, statements[index]) == {
             .Switch -> {
+                if index > start {
+                    stmt_start: sema_compiler_index_stmt_span(tables, check.tables_own, statements[index]).start
+                    if stmt_start < table_end || stmt_start > raw.len() { return None }
+                    gap: String.from_bytes(raw[table_end..<stmt_start]) !! return None
+                    ^first_piece: true
+                    loop line in gap.split("\n") {
+                        piece: line.trim()
+                        if piece.len() > 0 {
+                            text = if first_piece { "{text.trim_end()} {piece}\n" } else { "{text}{indent}    {piece}\n" }
+                        }
+                        first_piece = false
+                    }
+                }
                 switch_view: ast_over_stmt_switch(tables, check.tables_own, statements[index])
                 arms: switch_view.arms
                 ^heads: [String]{}
@@ -769,11 +799,66 @@ sema_stmt_same_subject_table_edit: fn(tables: ASTTables, statements: [StmtNode],
                 text = "{text}{indent}    {heads.join(" | ")} -> {body.text}\n"
                 table_end = body.end
             }
-            .Expr | .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> return None
+            .Expr | .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> return None
         }
     }
     text = "{text}{indent}    else -> {{}}\n{indent}}}"
     Val(TextEdit{span: Span{start: first.start, end: table_end}, new_text: text})
+}
+
+// Whether a guard body of the run writes `subject` at any depth
+// (sema_stmt_text_writes_word): the guards' order then matters.
+sema_stmt_guard_run_writes_subject: fn(tables: ASTTables, statements: [StmtNode], start: Int, end: Int, subject: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+    graph: program.registration_graph
+    caller: sema_scope_caller_index(environment, graph) ?? return false
+    raw: graph.modules[caller].source_bytes
+    loop index in start..<end {
+        if ast_over_stmt_kind(tables, check.tables_own, statements[index]) == {
+            .Switch -> {
+                switch_view: ast_over_stmt_switch(tables, check.tables_own, statements[index])
+                arms: switch_view.arms
+                body: sema_stmt_guard_body_text(raw, ast_over_expr_span(tables, check.tables_own, arms[0].cond).end, "") ?? skip
+                if sema_stmt_text_writes_word(body.text, subject) { return true }
+            }
+            .Expr | .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {}
+        }
+    }
+    false
+}
+
+// Whether `text` writes the local `word`, named as a whole identifier: an
+// assignment (`word = …`, `word += …`, `word <<= …`) or a mutable borrow
+// (`^word`). A field of the same name (`.word = …`) is not the local. Text
+// inside comments or strings counts as well, which only keeps more guards as
+// written.
+sema_stmt_text_writes_word: fn(text: String, word: String) -> Bool {
+    bytes: text.bytes()
+    wanted: word.bytes()
+    operators: "+-*/%&|^<>".bytes()
+    loop at in 0..<bytes.len() {
+        end: at + wanted.len()
+        if end > bytes.len() || bytes[at..<end] != wanted { skip }
+        if at > 0 && (sema_stmt_identifier_byte(bytes[at - 1]) || bytes[at - 1] == (U8{46})) { skip }
+        if end < bytes.len() && sema_stmt_identifier_byte(bytes[end]) { skip }
+        if at > 0 && bytes[at - 1] == (U8{94}) { return true }
+        ^next: end
+        loop next < bytes.len() && bytes[next] == (U8{32}) { next += 1 }
+        ^op: next
+        loop op < bytes.len() && op < next + 2 && operators.contains(bytes[op]) { op += 1 }
+        if op >= bytes.len() || bytes[op] != (U8{61}) { skip }
+        if op + 1 < bytes.len() && bytes[op + 1] == (U8{61}) { skip }
+        if sema_stmt_compound_assign_prefix(bytes[next..<op]) { return true }
+    }
+    false
+}
+
+// Whether the bytes before an `=` make it an assignment: none (`=`), one
+// arithmetic or bit operator (`+=`, `|=`) or a shift (`<<=`, `>>=`), but not
+// a comparison (`<=`, `>=`).
+sema_stmt_compound_assign_prefix: fn(prefix: [U8]) -> Bool {
+    if prefix.len() == 0 { return true }
+    if prefix.len() == 1 { return "+-*/%&|^".bytes().contains(prefix[0]) }
+    prefix.len() == 2 && prefix[0] == prefix[1] && (prefix[0] == (U8{60}) || prefix[0] == (U8{62}))
 }
 
 // The literal source of each `subject == literal` disjunct, in order.
@@ -949,7 +1034,7 @@ sema_stmt_categorical_guard_subject: fn(ast_names: NameTable, tables: ASTTables,
             }
             sema_stmt_categorical_condition_subject(ast_names, tables, own, arms[0].cond)
         }
-        .Expr | .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> None
+        .Expr | .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> None
     }
 }
 
@@ -1003,7 +1088,7 @@ sema_stmt_guard_run_keeps_subject: fn(ast_names: NameTable, tables: ASTTables, o
                     }
                 }
             }
-            .Expr | .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {}
+            .Expr | .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {}
         }
     }
     true
@@ -1019,7 +1104,7 @@ sema_stmt_assigned_local: fn(ast_names: NameTable, tables: ASTTables, own: ASTTa
                 .Index(_, _, _, _) | .Field(_, _, _) -> return None
             }
         }
-        .Expr | .Val | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> None
+        .Expr | .Val | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> None
     }
 }
 
@@ -1301,7 +1386,7 @@ sema_stmt_state_nested_writes: fn(type_table: Interner, type_delta: ^[InternerDe
             }
             false
         }
-        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> false
+        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Emit | .DeferClose -> false
     }
 }
 
@@ -1529,7 +1614,7 @@ sema_stmt_contains_current_continue: fn(ast_names: NameTable, tables: ASTTables,
             body: scope_member_view.body
             sema_stmt_body_contains_current_continue(ast_names, tables, own, body.copy(), label)
         }
-        .Expr | .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .BreakLabel | .BreakLabelValue | .Loop | .CountedLoop | .Yield | .DeferClose -> false
+        .Expr | .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .BreakLabel | .BreakLabelValue | .Loop | .CountedLoop | .Emit | .DeferClose -> false
     }
 }
 
@@ -1585,7 +1670,7 @@ sema_stmt_refutable_statement_exits: fn(type_table: Interner, type_delta: ^[Inte
             body: counted_loop_view.body
             sema_stmt_refutable_expr_is_true(tables, own, cond) && !sema_stmt_refutable_loop_body_can_break(type_table, ^type_delta, ast_names, tables, own, body.copy())
         }
-        .Val | .Assign | .For | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> false
+        .Val | .Assign | .For | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
     }
 }
 
@@ -2139,8 +2224,8 @@ sema_stmt_refutable_loop_body_can_break_inner: fn(type_table: Interner, type_del
                 value: return_view.value
                 sema_stmt_refutable_optional_expr_can_break(type_table, ^type_delta, ast_names, tables, own, value, nested_labels, allow_unlabeled)
             }
-            .Yield -> {
-                yield_view: ast_over_stmt_yield(tables, own, statement)
+            .Emit -> {
+                yield_view: ast_over_stmt_emit(tables, own, statement)
                 value: yield_view.value
                 sema_stmt_refutable_expr_can_break(type_table, ^type_delta, ast_names, tables, own, value, nested_labels, allow_unlabeled)
             }
@@ -2296,9 +2381,9 @@ sema_stmt_check_refutable_fallback: fn(type_delta: ^[InternerDelta], tables: AST
                 check.diagnostics.push(sema_error("E0405", block_span, "`??` fallback blocks cannot continue after a refutable binding", "a refutable binding needs one direct diverging miss route", "end the block with `return`, `panic(...)`, `break`, or `skip`"))
             }
             if valid {
-                block_expr: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_NEVER, TExprKind.InlineBlock{body: checked_block.value}, block_span)
+                block_expr: sema_tree_node(program.registration_graph.interner, type_delta, TYPE_ID_NEVER, TExprKind.InlineBlock{body: checked_block.value.copy()}, block_span)
                 result.or_fallback = Val(TOrFallback.Value{value: block_expr})
-                result.statements = checked_block.value
+                result.statements = checked_block.value.copy()
                 result.complete = true
             }
         }
@@ -2456,7 +2541,7 @@ sema_stmt_check_refutable_binding: fn(type_delta: ^[InternerDelta], tables: ASTT
     checked_fallback: sema_stmt_check_refutable_fallback(^type_delta, tables, fallback, subject.ty, span, program, environment, ^check)
     move_valid: !move_subject || sema_stmt_move_direct(^type_delta, tables, binding.init, program, environment, ^check, "the pattern binding")
     ^locals: [TLocal]{}
-    ^checked_pattern_tree: checked_pattern.checked
+    ^checked_pattern_tree: checked_pattern.checked.copy()
     loop name in names {
         fact: sema_stmt_refutable_capture_fact(program.registration_graph.interner.names, check.context, checked_pattern.bindings, name)
         // A refused hole has no binding fact; recovery must leave its
@@ -2485,10 +2570,10 @@ sema_stmt_check_refutable_binding: fn(type_delta: ^[InternerDelta], tables: ASTT
     payload: sema_stmt_refutable_capture_payload(program.registration_graph.interner, type_delta, typed.pattern, typed.subject.ty)
     if !type_is_none(payload) && names.len() == 1 {
         local: locals[0]
-        initializer: sema_tree_node(program.registration_graph.interner, type_delta, payload, TExprKind.OrFallback{value: typed.subject, fallback: fallback_tree.copy(), ambient_err: checked_fallback.ambient_err}, span)
+        initializer: sema_tree_node(program.registration_graph.interner, type_delta, payload, TExprKind.OrFallback{value: typed.subject.copy(), fallback: fallback_tree.copy(), ambient_err: checked_fallback.ambient_err.copy()}, span)
         return Val(TStmt.Let{local: local.copy(), let_ty: TLetTy.Inferred, init: initializer, span: Span{start: local.span.start, end: ast_over_expr_span(tables, check.tables_own, binding.init).end}})
     }
-    Val(TStmt.RefutableBind{pattern: typed.pattern, init: typed.subject, fallback: checked_fallback.statements, span: span})
+    Val(TStmt.RefutableBind{pattern: typed.pattern.copy(), init: typed.subject.copy(), fallback: checked_fallback.statements.copy(), span: span})
 }
 
 // The stable Optional (an immutable local or parameter of type
@@ -2501,7 +2586,7 @@ sema_stmt_optional_exit_guard_name: fn(type_table: Interner, type_delta: ^[Inter
     if !sema_stmt_refutable_block_exits(type_table, ^type_delta, ast_names, tables, own, arms[0].body) { return None }
     test: sema_expression_absent_optional_test(ast_names, tables, own, arms[0].cond) ?? return None
     if type_is_none(sema_expression_flow_optional_payload(type_table, ^type_delta, scopes, ast_over_name_text(ast_names, own, test.name.name))) { return None }
-    Val(test.name)
+    Val(test.name.copy())
 }
 
 // The refutable binding a statement guard `if !(x == .Val(v)) { … }` stands
@@ -2595,7 +2680,7 @@ sema_stmt_else_presence_names: fn(type_table: Interner, type_delta: ^[InternerDe
         loop name in names {
             if name.name == test.name.name { repeated = true }
         }
-        if !repeated { names.push(test.name) }
+        if !repeated { names.push(test.name.copy()) }
     }
     names
 }

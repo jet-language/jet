@@ -24,6 +24,13 @@ ZstdFileError: enum {
     Checksum,
 
     impl Display {
+        /// The caller-facing sentence for each case.
+        ///
+        /// ```jet
+        /// error: ZstdFileError.Checksum
+        /// shown: "{error}"
+        /// shown // => Zstd integrity check failed.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .Read -> "Failed to read zstd file."
@@ -36,6 +43,12 @@ ZstdFileError: enum {
     }
 
     impl Debug {
+        /// The case, in a log's terms.
+        ///
+        /// ```jet
+        /// error: ZstdFileError.Checksum
+        /// error.debug() // => zstd content checksum mismatch
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .Read -> "zstd file read failed"
@@ -94,10 +107,25 @@ priv xxh_p4: fn() -> U64 { U64{9650029242287828579} }
 
 priv xxh_p5: fn() -> U64 { U64{2870177450012600261} }
 
-/// Encode one single-segment frame: compressed, RLE or raw blocks, whichever
-/// is smallest per block. Input above the 64 MiB codec budget is
-/// `ZstdFileError.Unsupported`, never an empty buffer.
-compress: fn(data: [U8]) -> [U8] ZstdFileError! {
+/// Encode one single-segment frame of `data`, or of a text's UTF-8 bytes:
+/// compressed, RLE or raw blocks, whichever is smallest per block. Input
+/// above the 64 MiB codec budget is `ZstdFileError.Unsupported`, never an
+/// empty buffer.
+///
+/// ```jet
+/// packed: compress("hello".bytes()) !! panic("compress failed")
+/// is_zstd(packed) // => true
+/// decompress_text(packed) !! panic("bad zstd") // => hello
+/// decompress_text(compress("hello") !! panic("compress failed")) !! panic("bad zstd") // => hello
+/// ```
+compress: fn(data: String | [U8]) -> [U8] ZstdFileError! {
+    if data == {
+        .M__U8_(bytes) -> compress_bytes(bytes)!
+        .String(text) -> compress_bytes(text.bytes())!
+    }
+}
+
+priv compress_bytes: fn(data: [U8]) -> [U8] ZstdFileError! {
     if data.len() > C_OUTPUT_MAX { return Err(ZstdFileError.Unsupported) }
     ^out: [U8]{}
     put32(^out, C_MAGIC)
@@ -930,6 +958,12 @@ priv zml_code: fn(length: Int) -> Int {
 /// Truncated or corrupt input is `ZstdFileError.Malformed`, a content checksum
 /// mismatch `ZstdFileError.Checksum`, and output above the 64 MiB codec budget
 /// or a dictionary frame `ZstdFileError.Unsupported`.
+///
+/// ```jet
+/// packed: compress("hello") !! panic("compress failed")
+/// body: decompress(packed) !! panic("bad zstd")
+/// body.len() // => 5
+/// ```
 decompress: fn(data: [U8]) -> [U8] ZstdFileError! {
     if data.len() < 5 { return Err(ZstdFileError.Malformed) }
     ^frame_decoder: bounded_decoder(C_OUTPUT_MAX, C_WINDOW_MAX)
@@ -964,6 +998,15 @@ ZstdDecoder: struct {
     priv max_window: Int,
     priv hash: ZHash,
 
+    /// Appends compressed `bytes`, in chunks of any size.
+    ///
+    /// ```jet
+    /// packed: compress("hello") !! panic("compress failed")
+    /// ^dec: decoder()
+    /// dec.feed(packed)
+    /// out: dec.read_bytes(64) !! panic("bad zstd")
+    /// out.len() // => 5
+    /// ```
     feed: fn(^self, bytes: [U8]) {
         if self.consumed > 0 {
             self.input = self.input[self.consumed..<self.input.len()].copy()
@@ -972,6 +1015,17 @@ ZstdDecoder: struct {
         loop byte in bytes { self.input.push(byte) }
     }
 
+    /// At most `limit` decoded bytes; empty when more input is needed or every fed frame is done.
+    ///
+    /// ```jet
+    /// packed: compress("hello") !! panic("compress failed")
+    /// ^dec: decoder()
+    /// dec.feed(packed)
+    /// out: dec.read_bytes(64) !! panic("bad zstd")
+    /// rest: dec.read_bytes(64) !! panic("bad zstd")
+    /// out.len() // => 5
+    /// rest.len() // => 0
+    /// ```
     read_bytes: fn(^self, limit: Int) -> [U8] ZstdFileError! {
         if limit <= 0 { return Ok([U8]{}) }
         loop self.ready >= self.state.out.len() {
@@ -990,26 +1044,46 @@ ZstdDecoder: struct {
         Ok(out)
     }
 
+    /// Checks that the input ended between frames; a truncated frame is `ZstdFileError.Malformed`.
+    ///
+    /// ```jet
+    /// packed: compress("hello") !! panic("compress failed")
+    /// ^dec: decoder()
+    /// dec.feed(packed)
+    /// out: dec.read_bytes(64) !! panic("bad zstd")
+    /// rest: dec.read_bytes(64) !! panic("bad zstd")
+    /// dec.finish() !! panic("truncated zstd")
+    /// out.len() // => 5
+    /// rest.len() // => 0
+    /// ```
     finish: fn(self) ZstdFileError! {
         if self.phase != 0 || self.consumed < self.input.len() {
             return Err(ZstdFileError.Malformed)
         }
     }
 
-    // Decode the next frame header, block or checksum if it is fully buffered.
+    /// Decode the next frame header, block or checksum if it is fully buffered.
+    ///
+    /// ```jet
+    /// packed: compress("hello") !! panic("compress failed")
+    /// ^dec: decoder()
+    /// dec.feed(packed)
+    /// progressed: dec.step() !! panic("bad zstd")
+    /// progressed // => true
+    /// ```
     step: fn(^self) -> Bool ZstdFileError! {
         available: self.input.len() - self.consumed
         if self.phase == 0 {
             if available < 4 { return Ok(false) }
-            magic: read_u32le(self.input, self.consumed)
-            if (magic >> 4) == (C_SKIPPABLE >> 4) {
+            magic_value: read_u32le(self.input, self.consumed)
+            if (magic_value >> 4) == (C_SKIPPABLE >> 4) {
                 if available < 8 { return Ok(false) }
                 skip: read_u32le(self.input, self.consumed + 4)
                 if available - 8 < skip { return Ok(false) }
                 self.consumed += 8 + skip
                 return Ok(true)
             }
-            if magic != C_MAGIC { return Err(ZstdFileError.Malformed) }
+            if magic_value != C_MAGIC { return Err(ZstdFileError.Malformed) }
             found: zframe_header(self.input, self.consumed + 4, self.max_window, self.output_limit)!
             frame: found ?? return Ok(false)
             if self.output_limit >= 0 && frame.content >= 0 && frame.content > self.output_limit - self.total_produced {
@@ -1063,6 +1137,13 @@ priv bounded_decoder: fn(limit: Int, max_window: Int) -> ZstdDecoder {
 
 /// A fresh incremental decoder. `max_window` caps the frame window size in
 /// bytes (default 128 MiB).
+///
+/// ```jet
+/// ^dec: decoder()
+/// dec.feed(compress("hi") !! panic("compress failed"))
+/// out: dec.read_bytes(16) !! panic("bad zstd")
+/// out.len() // => 2
+/// ```
 decoder: fn(max_window: Int{C_WINDOW_MAX}) -> ZstdDecoder {
     bounded_decoder(-1, max_window)
 }
@@ -1083,6 +1164,16 @@ ZstdReader: struct<R: Reader> {
     priv ended: Bool,
 
     impl Reader {
+        /// At most `limit` decoded bytes, reading more of the input as needed; empty at its end.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("zstd-reader")
+        /// core.files.write_bytes("{dir}/a.zst", compress("hello") !! panic("{err}")) !! panic("{err}")
+        /// file: core.files.open("{dir}/a.zst") !! panic("{err}")
+        /// ^source: reader(file)
+        /// out: source.read_bytes(64) !! panic("{err}")
+        /// out.len() // => 5
+        /// ```
         read_bytes: fn(^self, limit: Int) -> [U8] IOError! {
             if limit <= 0 { return Ok([U8]{}) }
             loop {
@@ -1096,6 +1187,18 @@ ZstdReader: struct<R: Reader> {
             }
         }
 
+        /// Appends at most `limit` decoded bytes to `buffer`, returning how many.
+        ///
+        /// ```jet
+        /// dir: core.testing.temp_dir("zstd-reader")
+        /// core.files.write_bytes("{dir}/a.zst", compress("hello") !! panic("{err}")) !! panic("{err}")
+        /// file: core.files.open("{dir}/a.zst") !! panic("{err}")
+        /// ^source: reader(file)
+        /// ^buffer: [U8]{}
+        /// n: source.read_into(^buffer, 64) !! panic("{err}")
+        /// n // => 5
+        /// buffer.len() // => 5
+        /// ```
         read_into: fn(^self, buffer: ^[U8], limit: Int) -> Int IOError! {
             part: self.read_bytes(limit)!
             loop byte in part { buffer.push(byte) }
@@ -1106,6 +1209,15 @@ ZstdReader: struct<R: Reader> {
 
 /// Decode Zstandard frames from any `Reader` as it is read.
 /// `max_window` caps the frame window size in bytes (default 128 MiB).
+///
+/// ```jet
+/// dir: core.testing.temp_dir("zstd-reader")
+/// core.files.write_bytes("{dir}/a.zst", compress("hello") !! panic("{err}")) !! panic("{err}")
+/// file: core.files.open("{dir}/a.zst") !! panic("{err}")
+/// ^source: reader(file)
+/// out: source.read_bytes(64) !! panic("{err}")
+/// out.len() // => 5
+/// ```
 reader: fn<R: Reader>(input: ^^R, max_window: Int{C_WINDOW_MAX}) -> ZstdReader<R> {
     ZstdReader<R>{input: input.move(), decoder: bounded_decoder(-1, max_window), ended: false}
 }
@@ -1131,14 +1243,20 @@ priv zframe_header: fn(data: [U8], start: Int, max_window: Int, output_limit: In
     dictionary_flag: descriptor & 3
     content_flag: descriptor >> 6
     ^dictionary_bytes: 0
-    if dictionary_flag == 1 { dictionary_bytes = 1 }
-    if dictionary_flag == 2 { dictionary_bytes = 2 }
-    if dictionary_flag == 3 { dictionary_bytes = 4 }
+    if dictionary_flag == {
+        1 -> dictionary_bytes = 1
+        2 -> dictionary_bytes = 2
+        3 -> dictionary_bytes = 4
+        else -> {}
+    }
     ^content_bytes: 0
     if content_flag == 0 && single { content_bytes = 1 }
-    if content_flag == 1 { content_bytes = 2 }
-    if content_flag == 2 { content_bytes = 4 }
-    if content_flag == 3 { content_bytes = 8 }
+    if content_flag == {
+        1 -> content_bytes = 2
+        2 -> content_bytes = 4
+        3 -> content_bytes = 8
+        else -> {}
+    }
     window_bytes: if single { 0 } else { 1 }
     size: 1 + window_bytes + dictionary_bytes + content_bytes
     if start + size > data.len() { return Ok(None) }
@@ -1331,8 +1449,11 @@ priv ZState: struct {
             return Ok(header + 1)
         }
         ^header: 3
-        if format == 2 { header = 4 }
-        if format == 3 { header = 5 }
+        if format == {
+            2 -> header = 4
+            3 -> header = 5
+            else -> {}
+        }
         if start + header > end { return Err(ZstdFileError.Malformed) }
         ^bits: 0
         loop k in 0..<header { bits |= u8_int(data[start + k]) << (8 * k) }
@@ -1539,8 +1660,11 @@ priv zfse_read: fn(data: [U8], start: Int, end: Int, max_log: Int, max_symbols: 
 }
 
 priv zseq_symbols: fn(kind: Int) -> Int {
-    if kind == 0 { return 36 }
-    if kind == 1 { return 32 }
+    if kind == {
+        0 -> return 36
+        1 -> return 32
+        else -> {}
+    }
     53
 }
 
@@ -1548,20 +1672,26 @@ priv zseq_symbols: fn(kind: Int) -> Int {
 // lengths) in `mode` (RFC 8878 3.1.1.3.2.1): predefined, RLE, FSE-described,
 // or repeated (log -2).
 priv zseq_table: fn(data: [U8], start: Int, end: Int, mode: Int, kind: Int) -> ZFse ZstdFileError! {
-    if mode == 0 {
-        if kind == 0 { return zfse_build(C_LL_DEFAULT, 6, 0)! }
-        if kind == 1 { return zfse_build(C_OF_DEFAULT, 5, 0)! }
-        return zfse_build(C_ML_DEFAULT, 6, 0)!
-    }
-    if mode == 1 {
-        if start >= end { return Err(ZstdFileError.Malformed) }
-        symbol: u8_int(data[start])
-        if symbol >= zseq_symbols(kind) { return Err(ZstdFileError.Malformed) }
-        return Ok(ZFse{log: 0, symbols: [Int]{symbol}, bits: [Int]{0}, base: [Int]{0}, size: 1})
-    }
-    if mode == 2 {
-        max_log: if kind == 1 { 8 } else { 9 }
-        return zfse_read(data, start, end, max_log, zseq_symbols(kind))!
+    if mode == {
+        0 -> {
+            if kind == {
+                0 -> return zfse_build(C_LL_DEFAULT, 6, 0)!
+                1 -> return zfse_build(C_OF_DEFAULT, 5, 0)!
+                else -> {}
+            }
+            return zfse_build(C_ML_DEFAULT, 6, 0)!
+        }
+        1 -> {
+            if start >= end { return Err(ZstdFileError.Malformed) }
+            symbol: u8_int(data[start])
+            if symbol >= zseq_symbols(kind) { return Err(ZstdFileError.Malformed) }
+            return Ok(ZFse{log: 0, symbols: [Int]{symbol}, bits: [Int]{0}, base: [Int]{0}, size: 1})
+        }
+        2 -> {
+            max_log: if kind == 1 { 8 } else { 9 }
+            return zfse_read(data, start, end, max_log, zseq_symbols(kind))!
+        }
+        else -> {}
     }
     Ok(ZFse{log: -2, symbols: [Int]{}, bits: [Int]{}, base: [Int]{}, size: 0})
 }
@@ -1817,14 +1947,30 @@ priv xxh_merge_round: fn(acc: U64, value: U64) -> U64 {
     wrapping(wrapping(((acc) ~ xxh_round(U64{0}, value)) * xxh_p1()) + xxh_p4())
 }
 
+/// True when `data` starts with the Zstandard frame magic bytes.
+///
+/// ```jet
+/// is_zstd(magic()) // => true
+/// is_zstd("hello".bytes()) // => false
+/// ```
 is_zstd: fn(data: [U8]) -> Bool {
     data.len() >= 4 && data[0] == (U8{40}) && data[1] == (U8{181}) && data[2] == (U8{47}) && data[3] == (U8{253})
 }
 
+/// The four bytes every Zstandard frame starts with.
+///
+/// ```jet
+/// magic().len() // => 4
+/// magic()[1] // => 181
+/// ```
 magic: fn() -> [U8] { [U8]{(U8{40}), (U8{181}), (U8{47}), (U8{253})} }
 
-compress_text: fn(text: String) -> [U8] ZstdFileError! { compress(text.bytes())! }
-
+/// `decompress`, as UTF-8 text; decoded bytes that are not UTF-8 are `ZstdFileError.Malformed`.
+///
+/// ```jet
+/// packed: compress("hello") !! panic("compress failed")
+/// decompress_text(packed) !! panic("bad zstd") // => hello
+/// ```
 decompress_text: fn(data: [U8]) -> String ZstdFileError! {
     body: decompress(data)!
     String.from_bytes(body) !! return Err(ZstdFileError.Malformed)
@@ -1834,21 +1980,41 @@ priv host_read_bytes: fn(path: String) -[FS]> [U8] ZstdFileError! {
     core.files.read_bytes(path) !! return Err(ZstdFileError.Read)
 }
 
-priv host_write_bytes: fn(path: String, data: [U8]) -> Bool ZstdFileError! {
+priv host_write_bytes: fn(path: String, data: [U8]) ZstdFileError! {
     core.files.write_bytes(path, data) !! return Err(ZstdFileError.Write)
-    Ok(true)
+    Ok()
 }
 
-compress_file: fn(src: String, dst: String) -> Bool ZstdFileError! {
+/// Compresses file `src` into file `dst`.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("zstd-compress-file")
+/// core.files.write_bytes("{dir}/a.txt", "hello".bytes()) !! panic("{err}")
+/// compress_file("{dir}/a.txt", "{dir}/a.txt.zst") !! panic("{err}")
+/// packed: core.files.read_bytes("{dir}/a.txt.zst") !! panic("{err}")
+/// decompress_text(packed) !! panic("bad zstd") // => hello
+/// ```
+compress_file: fn(src: String, dst: String) ZstdFileError! {
     data: host_read_bytes(src)!
-    encoded: compress(data)!
+    encoded: compress_bytes(data)!
     host_write_bytes(dst, encoded)!
+    Ok()
 }
 
-decompress_file: fn(src: String, dst: String) -> Bool ZstdFileError! {
+/// Decompresses Zstandard file `src` into file `dst`.
+///
+/// ```jet
+/// dir: core.testing.temp_dir("zstd-decompress-file")
+/// core.files.write_bytes("{dir}/a.zst", compress("hello") !! panic("{err}")) !! panic("{err}")
+/// decompress_file("{dir}/a.zst", "{dir}/a.txt") !! panic("{err}")
+/// body: core.files.read_bytes("{dir}/a.txt") !! panic("{err}")
+/// body.len() // => 5
+/// ```
+decompress_file: fn(src: String, dst: String) ZstdFileError! {
     data: host_read_bytes(src)!
     body: decompress(data)!
     host_write_bytes(dst, body)!
+    Ok()
 }
 
 #Test("zstd frames whose declared output exceeds the 64 MiB bound report Unsupported") {

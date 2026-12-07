@@ -1,0 +1,156 @@
+// Core's byte, text and number primitives each have one home, and Core
+// modules reach it instead of carrying a private copy. ASCII case folding
+// lives in core.text.runtime.kernel_unicode_string (`text.to_ascii_lower()`
+// and `text.to_ascii_upper()` read it). The census reads every function
+// declared in Core's Jet sources and finds the primitive helpers: a name with
+// an `ascii`, `hex`, `utf8` or `nibble` word, or one starting `json_escape`,
+// `escape_json` or `checked_`. A primitive name declared in two or more files
+// is a finding unless DH_CENSUS lists it, and a listed name may only lose
+// copies: a new copy is a finding, and so is a row that counts more copies
+// than are left, so the census shrinks as the copies move to their home.
+use dh_process: core.process
+
+DuplicateHelper: struct {
+    name: String,
+    files: Int,
+}
+
+// The primitive helpers Core still declares in more than one file, with how
+// many files declare each.
+DH_CENSUS: [DuplicateHelper]{
+    DuplicateHelper{name: "ascii", files: 2},
+    DuplicateHelper{name: "ascii_alpha", files: 2},
+    DuplicateHelper{name: "ascii_case", files: 2},
+    DuplicateHelper{name: "ascii_space", files: 4},
+    DuplicateHelper{name: "decode_hex", files: 2},
+    DuplicateHelper{name: "hex", files: 2},
+    DuplicateHelper{name: "hex_decode", files: 2},
+    DuplicateHelper{name: "hex_digit", files: 9},
+    DuplicateHelper{name: "hex_nibble", files: 6},
+    DuplicateHelper{name: "hex_text", files: 2},
+    DuplicateHelper{name: "hex_val", files: 2},
+    DuplicateHelper{name: "hex_value", files: 5},
+    DuplicateHelper{name: "is_ascii", files: 3},
+    DuplicateHelper{name: "is_hex_byte", files: 2},
+    DuplicateHelper{name: "json_escape", files: 3},
+    DuplicateHelper{name: "nibble", files: 2},
+    DuplicateHelper{name: "slice_ascii", files: 3},
+    DuplicateHelper{name: "trim_ascii", files: 4},
+    DuplicateHelper{name: "utf8_width", files: 2},
+    DuplicateHelper{name: "write_ascii", files: 2},
+}
+
+// Whether the function `name` is a byte, text or number primitive.
+dh_primitive: fn(name: String) -> Bool {
+    if name.starts_with("json_escape") || name.starts_with("escape_json") || name.starts_with("checked_") { return true }
+    loop part in name.split("_") {
+        if part == "ascii" || part == "hex" || part == "utf8" || part == "nibble" { return true }
+    }
+    false
+}
+
+// The declared function name on code line `text`, or "" for none.
+dh_declared: fn(text: String) -> String {
+    body: if text.starts_with("priv ") { text.slice(5, text.len()) } else { text.copy() }
+    at: body.find(": fn") ?? return ""
+    name: body.slice(0, at)
+    loop byte in name.bytes() {
+        code: Int{byte}
+        if !((code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code == 95) { return "" }
+    }
+    name
+}
+
+// The findings for `git grep -n` output `lines` over Core's Jet sources,
+// held against `census`.
+dh_findings: fn(lines: [String], census: [DuplicateHelper]) -> [String] {
+    ^seen: [String]{}
+    ^names: [String]{}
+    ^counts: [Int]{}
+    ^homes: [String]{}
+    loop line in lines {
+        parts: line.split(":").to_list()
+        if parts.len() < 3 || !parts[0].starts_with("Core/") || !parts[0].ends_with(".jet") { skip }
+        ^text: parts[2].copy()
+        loop index in 3..<parts.len() { text = "{text}:{parts[index]}" }
+        name: dh_declared(text)
+        if name == "" || !dh_primitive(name) { skip }
+        key: "{name} {parts[0]}"
+        if seen.contains(key) { skip }
+        seen.push(key)
+        if names.index_of(name) == {
+            .Val(at) -> {
+                counts[at] = counts[at] + 1
+                homes[at] = "{homes[at]}, {parts[0]}"
+            }
+            .None -> {
+                names.push(name.copy())
+                counts.push(1)
+                homes.push(parts[0].copy())
+            }
+        }
+    }
+    ^findings: [String]{}
+    loop (at, name) in names {
+        count: counts[at]
+        ^listed: 0
+        loop row in census {
+            if row.name == name { listed = row.files }
+        }
+        if count > 1 && count > listed {
+            findings.push("`{name}` is declared in {count} Core files ({homes[at]}): call its one home instead of adding a private copy")
+        }
+    }
+    loop row in census {
+        ^count: 0
+        if names.index_of(row.name) == {
+            .Val(at) -> { count = counts[at] }
+            .None -> {}
+        }
+        if count < row.files {
+            fix: if count <= 1 { "at most one file declares it now, so delete the row" } else { "{count} files declare it now, so lower the row to {count}" }
+            findings.push("DH_CENSUS row `{row.name}` is stale: {fix}")
+        }
+    }
+    findings
+}
+
+// `git grep -n` over Core's Jet sources for function declarations.
+dh_grep: fn() -> [String] {
+    argv: [String]{"git", "-c", "core.quotePath=false", "grep", "-I", "-n", "-E", "^(priv )?[a-z][a-z0-9_]*: fn", "--", ":(glob)Core/**/*.jet"}
+    listed: dh_process.cmd(argv).stdout(.Capture).stderr(.Capture).run() !! panic("run git grep: {err}")
+    assert(listed.code == 0 || listed.code == 1, "git grep failed: {dh_process.combined_output(listed).trim()}")
+    ^lines: [String]{}
+    loop line in dh_process.stdout_lines(listed) {
+        if line.len() > 0 { lines.push(line) }
+    }
+    lines
+}
+
+#Test("duplicate_helpers: a new private copy of a primitive is a finding, and a census row may only shrink") {
+    findings: dh_findings([String]{
+        "Core/Net/Net.jet:3:priv ascii_lower: fn(text: String) -> String {{",
+        "Core/Log/Log.jet:9:ascii_lower: fn(text: String) -> String {{",
+        "Core/Log/Log.jet:20:priv hex_digit: fn(n: Int) -> U8 {{",
+        "Core/UI/UI.jet:4:priv hex_digit: fn(n: Int) -> U8 {{",
+        "Core/UI/UI.jet:5:priv nibble: fn(n: Int) -> U8 {{",
+        "Core/UI/UI.jet:6:priv parse: fn(text: String) -> Int {{",
+        "Core/Net/Net.jet:7:priv parse: fn(text: String) -> Int {{",
+        "Core/Text/Text.jet:8:ascii_upper: fn(text: String) -> String {{",
+        "Docs/a.jet:1:priv ascii_upper: fn(text: String) -> String {{",
+    }, [DuplicateHelper]{
+        DuplicateHelper{name: "hex_digit", files: 2},
+        DuplicateHelper{name: "nibble", files: 2},
+        DuplicateHelper{name: "trim_ascii", files: 3},
+    })
+    assert_eq(findings, [String]{
+        "`ascii_lower` is declared in 2 Core files (Core/Net/Net.jet, Core/Log/Log.jet): call its one home instead of adding a private copy",
+        "DH_CENSUS row `nibble` is stale: at most one file declares it now, so delete the row",
+        "DH_CENSUS row `trim_ascii` is stale: at most one file declares it now, so delete the row",
+    })
+}
+
+#Test("duplicate_helpers: Core's byte, text and number primitives gain no new private copy") {
+    guards_enter_root()
+    assert_eq(dh_findings(dh_grep(), DH_CENSUS).join("\n"), "")
+}

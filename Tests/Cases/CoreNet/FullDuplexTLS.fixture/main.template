@@ -1,0 +1,92 @@
+// Full duplex on one TLS connection. `split()` gives a read half and a write
+// half; a reader task waits in a read on the read half while a writer task
+// writes through the write half. The peer (`openssl s_server -rev`) sends
+// each line back reversed, and the writer sends the next line only after the
+// reader has read the answer to the last one, so every write happens while a
+// read is waiting on the same session. After the last line the writer closes
+// its sending side with close_notify: a later write is Closed, the peer
+// answers with its own close_notify, and the reader reads every answer before
+// its end of the stream, which stays the end on the next read.
+use {
+    files: core.files
+    net: core.net
+    tls: core.net.tls
+}
+
+ROUNDS: 64
+
+LINE: "full duplex: one task reads while another task writes\n"
+
+io_kind: fn(error: IOError) -> String {
+    if error == {
+        .InvalidInput(_) -> "InvalidInput"
+        .TimedOut(_) -> "TimedOut"
+        .Canceled(_) -> "Canceled"
+        .Closed(_) -> "Closed"
+        .NotFound(_) | .PermissionDenied(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> "other: {error:Debug}"
+    }
+}
+
+// Whether `chunk`, read at byte `offset` of the answers, holds them: each
+// answer is the line reversed, then its newline.
+matches: fn(chunk: [U8], offset: Int) -> Bool {
+    text: LINE.bytes()
+    ^line: [U8]{}
+    loop back in 1..<text.len() { line.push(text[text.len() - 1 - back]) }
+    line.push(10)
+    loop index in 0..<chunk.len() {
+        if chunk[index] != line[(offset + index) % line.len()] { return false }
+    }
+    true
+}
+
+run: fn() {
+    ca: files.read_bytes("ca.pem") !! panic("CA fixture")
+    roots: tls.RootCertificates.from_pem(ca) !! panic("CA roots")
+    config: tls.ClientConfig.default().with_trust(.CustomOnly(roots)) !! panic("trust policy")
+    tcp: net.tcp_connect("127.0.0.1:{free-port:echo}") !! panic("connect")
+    stream: tls.client(tcp, server_name: "localhost", config: config, deadline: 10s) !! panic("TLS handshake")
+    halves: stream.split()
+    read_half: halves.reader.move()
+    write_half: halves.writer.move()
+    { sender: ack_tx, receiver: ack_rx }: channel<Int>()
+    reading: task {
+        ^reader: read_half.move()
+        acks: ack_tx.move()
+        ^total: 0
+        ^acked: 0
+        ^intact: true
+        loop {
+            ^chunk: [U8]{}
+            #Deadline(30s) { chunk = reader.read_bytes(4096) !! panic("read") }
+            if chunk.len() == 0 { break }
+            if !matches(chunk, total) { intact = false }
+            total += chunk.len()
+            loop acked * LINE.len() + LINE.len() <= total {
+                acked += 1
+                acks.send(acked) !! panic("ack")
+            }
+        }
+        ^again: [U8]{}
+        #Deadline(5s) { again = reader.read_bytes(16) !! panic("read after the end") }
+        word: if intact && total == acked * LINE.len() { "intact" } else { "damaged" }
+        "reader: {acked} lines {word}, then the end of the stream, then {again.len()} bytes"
+    }
+    writing: task {
+        ^writer: write_half.move()
+        answers: ack_rx.move()
+        loop round in 0..<ROUNDS {
+            #Deadline(30s) { writer.write_bytes(LINE.bytes()) !! panic("write") }
+            seen: answers.receive() !! panic("ack")
+            if seen != round + 1 { panic("echo {seen} arrived for line {round + 1}") }
+        }
+        writer.close_write() !! panic("close write")
+        late: if writer.write_bytes(LINE.bytes()) == {
+            .Ok(_) -> "accepted"
+            .Err(error) -> io_kind(error)
+        }
+        "writer: {ROUNDS} lines, closed the sending side, then a write is {late}"
+    }
+    print(writing.join() !! panic("writer task"))
+    print(reading.join() !! panic("reader task"))
+}

@@ -1,22 +1,24 @@
-// Workspace member selection claims. The pinned snapshot's Error/Why/Fix
-// lines are compared field by field.
+// Workspace member selection claims. Each refusal's report is compared with
+// its committed snapshot.
 use {
     jetpack_foundation.[PACKAGE_FILE]
-    jet_foundation.[diagnostic_display_name]
+    jet_foundation.[Diagnostic, diagnostic_render_all]
     files: core.files
     process: core.process
+    sys: core.sys
 }
 
-// The text of Tests/Fixtures/JetpackDiagnostics/E1231.stderr and
-// E1295.stderr. It is written here because an embed may not leave this
-// package (E0957).
-MEMBER_SELECT_E1231_SNAPSHOT: "Error: Jet.UnknownWorkspaceMember: `biling` is not a workspace member\n Why: A `-p` selector must name a member listed in the workspace index (`workspace.jet` `members:`).\n Fix: Did you mean: billing?\nMore: jet-lang.dev/e/Jet.UnknownWorkspaceMember\n"
-
-MEMBER_SELECT_E1295_SNAPSHOT: "Error: Jet.UnknownGitRef: Git ref `orgin/main` not found\n Why: `--affected-since` needs a resolvable git ref so Jet can diff member input hashes against that baseline (no commit matches that ref).\n Fix: Did you mean: main?\nMore: jet-lang.dev/e/Jet.UnknownGitRef\n"
-
-env_select_test_snapshot: fn(snapshot: String, diagnostic: Diagnostic) {
-    expected: "Error: {diagnostic_display_name(diagnostic.code)}: {diagnostic.what}\n Why: {diagnostic.why}\n Fix: {diagnostic.fix}\n"
-    assert(snapshot.starts_with(expected))
+// Compare `diagnostic`'s report with the committed snapshot at `path`, read
+// from JETPACK_TEST_REPO_ROOT (the packages suite sets it to the checkout);
+// `UPDATE_EXPECT` rewrites the snapshot first.
+env_select_test_snapshot: fn(path: String, diagnostic: Diagnostic) -[FS, Env]> {
+    rendered: diagnostic_render_all("", "", [Diagnostic]{diagnostic}, false)
+    root: sys.get("JETPACK_TEST_REPO_ROOT") ?? panic("JETPACK_TEST_REPO_ROOT must name the Jet repository whose committed snapshots the claims read")
+    snapshot: files.join(root, path)
+    if sys.get("UPDATE_EXPECT") != None {
+        files.write(snapshot, rendered) !! panic("write the snapshot")
+    }
+    assert_eq(rendered, files.read(snapshot) !! panic("missing diagnostic snapshot {path}"))
 }
 
 env_select_test_dir: fn(label: String) -[FS]> String {
@@ -115,7 +117,7 @@ env_select_test_names: fn(members: [WorkspacePlanMember]) -> [String] {
         .Err(error) -> {
             assert_eq(error.diagnostic.code, "E1231")
             assert(error.diagnostic.fix.contains("billing"))
-            env_select_test_snapshot(MEMBER_SELECT_E1231_SNAPSHOT, error.diagnostic)
+            env_select_test_snapshot("Tests/Fixtures/JetpackDiagnostics/E1231.stderr", error.diagnostic)
         }
     }
     files.remove_all(root).drop("test cleanup")
@@ -155,7 +157,7 @@ env_select_test_names: fn(members: [WorkspacePlanMember]) -> [String] {
         .Err(error) -> {
             assert_eq(error.diagnostic.code, "E1295")
             assert(error.diagnostic.fix.contains("main") || error.diagnostic.what.contains("orgin/main"))
-            env_select_test_snapshot(MEMBER_SELECT_E1295_SNAPSHOT, error.diagnostic)
+            env_select_test_snapshot("Tests/Fixtures/JetpackDiagnostics/E1295.stderr", error.diagnostic)
         }
     }
     files.remove_all(root).drop("test cleanup")

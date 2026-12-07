@@ -1,6 +1,6 @@
 // One compile-time read model for source and policy gates.
 use {
-    jet_foundation.[ast_module_is_code, ast_module_is_template, ASTTables, CallArg, DeriveBodyItem, ExprNode, Func, GateDiagnostic, GateEntry, GateKind, GateLedger, GateOperation, GateSet, Interner, InternerDelta, Item, MARKER_ALLOW, MARKER_SCRUB, Marker, NameLedger, PolicyKey, PolicyValue, Program, RuleSite, Span, StateDecl, StmtNode, StructureFact, TYPE_ID_STRING, ast_expr_call, ast_expr_field, ast_expr_ident, ast_expr_kind, ast_expr_method_call, ast_expr_raw_of, ast_expr_source_start, ast_expr_str, ast_name_is, ast_name_text, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_impure, ast_stmt_kind, ast_stmt_unsafe, ast_stmt_val, ast_visit_expr, ast_visit_statement, gate_kind_policy_key, gate_ledger_push, gate_ledger_sort, gate_source_entry, name_empty, policy_gate_forbidding, policy_key_name, ast_view_owned]
+    jet_foundation.[ast_module_is_code, ast_module_is_template, ASTTables, CallArg, DeriveBodyItem, ExprNode, Func, GateDiagnostic, GateEntry, GateKind, GateLedger, GateOperation, GateSet, Interner, InternerDelta, Item, MARKER_ALLOW, MARKER_SCRUB, MARKER_UNCHECKED, Marker, NameLedger, PolicyKey, PolicyValue, Program, RuleSite, Span, StateDecl, StmtNode, StructureFact, TYPE_ID_STRING, ast_expr_call, ast_expr_field, ast_expr_ident, ast_expr_kind, ast_expr_method_call, ast_expr_raw_of, ast_expr_source_start, ast_expr_str, ast_name_is, ast_name_text, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_impure, ast_stmt_kind, ast_stmt_switched, ast_stmt_unsafe, ast_stmt_val, ast_visit_expr, ast_visit_statement, gate_kind_policy_key, gate_ledger_push, gate_ledger_sort, gate_source_entry, name_empty, policy_gate_forbidding, policy_key_name, ast_view_owned]
     jet_foundation.[Diagnostic, Name, NameTable, Type, StrPart, ast_program, name_count, name_find, name_intern, name_table_sized, name_text]
     jet_lexer.[Token]
     jet_parser.[jfmt_fmt_expr, jfmt_new, jfmt_out_text]
@@ -20,14 +20,14 @@ sema_gate_ledger_collect: fn(type_table: Interner, type_delta: ^[InternerDelta],
         ^operations: [GateOperation]{}
         loop operation in gate.operations {
             if !operation.discharged { discharged = false }
-            operations.push(GateOperation{kind: operation.kind, span: operation.span, required: operation.required, asserted: operation.asserted, discharged: operation.discharged})
+            operations.push(GateOperation{kind: operation.kind.copy(), span: operation.span.copy(), required: operation.required.copy(), asserted: operation.asserted.copy(), discharged: operation.discharged})
         }
-        ^provenance: gate.provenance
+        ^provenance: gate.provenance.copy()
         provenance.push("{gate.source}:{gate.span.start}..{gate.span.end}")
-        gate_ledger_push(^ledger, GateEntry{kind: GateKind.Unsafe, domain: "security", scope: "source", source: gate.source, span: Val(gate.span), subject: "#Unsafe", reason: gate.reason, status: Val(if discharged { "discharged" } else { "missing" }), detail: "mode={gate.mode}", provenance: provenance, operations: operations.move()})
+        gate_ledger_push(^ledger, GateEntry{kind: GateKind.Unsafe, domain: "security", scope: "source", source: gate.source.copy(), span: Val(gate.span.copy()), subject: "#Unsafe", reason: gate.reason.copy(), status: Val(if discharged { "discharged" } else { "missing" }), detail: "mode={gate.mode}", provenance: provenance, operations: operations.move()})
     }
     loop entry in inspection.diagnostics {
-        ledger.diagnostic_rows.push(GateDiagnostic{source: entry.source, diagnostic: entry.diagnostic})
+        ledger.diagnostic_rows.push(GateDiagnostic{source: entry.source.copy(), diagnostic: entry.diagnostic.copy()})
     }
     // The ledger is the given modules' own: a structure fact of any other
     // loaded source (a Core module the caller left out) is not theirs.
@@ -375,15 +375,14 @@ sema_gate_expression_value: fn(ast_names: NameTable, tables: ASTTables, source: 
                 }
                 ast_name_is(ast_names, method, "raw") -> {
                     if sema_gate_checked_receiver_name(ast_names, tables, receiver, context.dsl_string_types) == .Val(checked_type) {
-                        explicit_reason: if args.len() >= 2 { sema_gate_literal_text(ast_names, tables, Val(args[1].expr)) } else { None }
-                        gate_ledger_push(^ledger, sema_gate_checked_raw_named(source, span, "{checked_type}.raw", explicit_reason, context))
+                        gate_ledger_push(^ledger, sema_gate_checked_raw_named(source, span, "{checked_type}.raw", context))
                     } else {
                         gate_ledger_push(^ledger, gate_source_entry(GateKind.PrecisionDemotion, "knowledge", "expression", source, span, ".raw", None, "typed fact extracted as a raw value", "recorded"))
                     }
                 }
                 ast_name_is(ast_names, method, "build") -> {
                     if sema_gate_checked_receiver_name(ast_names, tables, receiver, context.dsl_string_types) == .Val(checked_type) {
-                        gate_ledger_push(^ledger, sema_gate_checked_raw_named(source, span, "{checked_type}.build", None, context))
+                        gate_ledger_push(^ledger, sema_gate_checked_raw_named(source, span, "{checked_type}.build", context))
                     }
                 }
                 ast_name_text(ast_names, method) == "detach" -> {
@@ -442,11 +441,11 @@ sema_gate_checked_receiver_name: fn(ast_names: NameTable, tables: ASTTables, rec
     None
 }
 
-sema_gate_checked_raw: fn(source: String, span: Span, explicit_reason: String?, context: SemaGateContext) -> GateEntry {
-    sema_gate_checked_raw_named(source, span, "Type.raw", explicit_reason, context)
+sema_gate_checked_raw: fn(source: String, span: Span, context: SemaGateContext) -> GateEntry {
+    sema_gate_checked_raw_named(source, span, "Type.raw", context)
 }
 
-sema_gate_checked_raw_named: fn(source: String, span: Span, label: String, explicit_reason: String?, context: SemaGateContext) -> GateEntry {
+sema_gate_checked_raw_named: fn(source: String, span: Span, label: String, context: SemaGateContext) -> GateEntry {
     ^enclosing: UnsafeGateInspection?{None}
     loop gate in context.unsafe_gates {
         if gate.source != source || gate.span.start > span.start || span.end > gate.span.end { skip }
@@ -459,8 +458,7 @@ sema_gate_checked_raw_named: fn(source: String, span: Span, label: String, expli
         }
         enclosing = Val(gate.copy())
     }
-    enclosing_reason: if enclosing == .Val(enclosing_gate) { enclosing_gate.reason } else { String?{None} }
-    reason: if explicit_reason == .Val(text) { Val(text) } else { enclosing_reason }
+    reason: if enclosing == .Val(enclosing_gate) { enclosing_gate.reason } else { String?{None} }
     ^entry: gate_source_entry(GateKind.Unsafe, "security", "expression", source, span, label, reason, "checked text raw construction requires an audited unsafe region", if reason != None { "recorded" } else { "missing" })
     if enclosing == .Val(gate) {
         entry.provenance.push("unsafe gate {gate.source}:{gate.span.start}..{gate.span.end}")
@@ -554,7 +552,7 @@ sema_gate_statement_gates: fn(ast_names: NameTable, tables: ASTTables, source: S
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 caps: ast_view_owned(authority_scope_view.caps)
                 span: authority_scope_view.span
-                effects: [loop cap in caps { cap.name }]
+                effects: [loop cap in caps { cap.name.copy() }]
                 gate_ledger_push(^ledger, gate_source_entry(GateKind.DependencyGrant, "security", "block", source, span, "#FX", None, "effects: {effects.join(",")}", "recorded"))
             }
             .AssumeDet -> {
@@ -564,7 +562,15 @@ sema_gate_statement_gates: fn(ast_names: NameTable, tables: ASTTables, source: S
                 span: assume_det_view.span
                 gate_ledger_push(^ledger, gate_source_entry(GateKind.Nondeterministic, "security", "block", source, span, "assume_deterministic", Val(ast_name_text(ast_names, reason)), "determinism escape", "recorded"))
             }
-            .Expr | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .Transact | .Yield | .ScopeMember | .DeferClose -> {}
+            // `#Unchecked(bounds)` drops the bounds checks of its block on O1
+            // and O2: the `check_removal` gate a policy can forbid (E3415).
+            .Switched -> {
+                switched_view: ast_stmt_switched(tables, statement)
+                if ast_name_text(ast_names, switched_view.marker.name) == MARKER_UNCHECKED {
+                    gate_ledger_push(^ledger, gate_source_entry(GateKind.CheckRemoval, "security", "block", source, switched_view.span, "#Unchecked", None, "drops list bounds checks on O1 and O2", "recorded"))
+                }
+            }
+            .Expr | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Reactive | .Shield | .Defer | .Region | .Policy | .TaskGroup | .Layout | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .Transact | .Emit | .ScopeMember | .DeferClose -> {}
         }
         if ast_stmt_kind(tables, statement) == .Unsafe {
             unsafe_view: ast_stmt_unsafe(tables, statement)

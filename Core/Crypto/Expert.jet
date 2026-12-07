@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// Specifications: RFC 7748 (X25519), RFC 8032 (Ed25519), NIST SP 800-38D (AES-GCM), RFC 8439 with draft-irtf-cfrg-xchacha (XChaCha20-Poly1305), RFC 9106 (Argon2id).
 // core.crypto.expert - raw-byte cryptography behind `#Unsafe`.
 //
 // Every function here is an interoperability control, not a beginner API.
@@ -256,12 +258,32 @@ priv xchacha_open: fn(key: [U8], nonce24: [U8], aad: [U8], cipher: [U8]) -> [U8]
     chacha_poly_open(sub, nonce, aad, cipher)
 }
 
+/// AES-256-GCM: `plain` sealed under a 32-byte `key` and 12-byte `nonce`, authenticating `aad`; the result is the ciphertext then a 16-byte tag. A `nonce` must never seal twice under one key.
+///
+/// ```jet
+/// key: "0123456789abcdef0123456789abcdef".bytes()
+/// nonce: "unique-nonce".bytes()
+/// sealed: aes256gcm_seal(key, nonce, "hello".bytes(), [U8]{}) !! panic("{err}")
+/// sealed.len() // => 21
+/// aes256gcm_seal(key, "short".bytes(), "hello".bytes(), [U8]{}) == .Err(.Length) // => true
+/// ```
 aes256gcm_seal: fn(key: [U8], nonce: [U8], plain: [U8], aad: [U8]) -> [U8] CryptoError! {
     if key.len() != 32 || nonce.len() != 12 { return Err(.Length) }
     if plain.len() > 1073741824 || aad.len() > 16777216 { return Err(.Length) }
     Ok(aes_gcm_seal(key, nonce, aad, plain))
 }
 
+/// The plaintext of an `aes256gcm_seal` result; a wrong key, nonce, `aad` or a changed byte is `CryptoError.OpenFailed`.
+///
+/// ```jet
+/// key: "0123456789abcdef0123456789abcdef".bytes()
+/// nonce: "unique-nonce".bytes()
+/// sealed: aes256gcm_seal(key, nonce, "hello".bytes(), "v1".bytes()) !! panic("{err}")
+/// plain: aes256gcm_open(key, nonce, sealed, "v1".bytes()) !! panic("{err}")
+/// text: String.from_bytes(plain) !! panic("{err}")
+/// text // => hello
+/// aes256gcm_open(key, nonce, sealed, "v2".bytes()) == .Err(.OpenFailed) // => true
+/// ```
 aes256gcm_open: fn(key: [U8], nonce: [U8], cipher: [U8], aad: [U8]) -> [U8] CryptoError! {
     if key.len() != 32 || nonce.len() != 12 || cipher.len() < 16 || cipher.len() > 1073741840 {
         return Err(.Length)
@@ -271,12 +293,31 @@ aes256gcm_open: fn(key: [U8], nonce: [U8], cipher: [U8], aad: [U8]) -> [U8] Cryp
     Ok(p)
 }
 
+/// XChaCha20-Poly1305: `plain` sealed under a 32-byte `key` and 24-byte `nonce`, authenticating `aad`; the result is the ciphertext then a 16-byte tag.
+///
+/// ```jet
+/// key: "0123456789abcdef0123456789abcdef".bytes()
+/// nonce: "unique-nonce-for-xchacha".bytes()
+/// sealed: xchacha20poly1305_seal(key, nonce, "hello".bytes(), [U8]{}) !! panic("{err}")
+/// sealed.len() // => 21
+/// ```
 xchacha20poly1305_seal: fn(key: [U8], nonce: [U8], plain: [U8], aad: [U8]) -> [U8] CryptoError! {
     if key.len() != 32 || nonce.len() != 24 { return Err(.Length) }
     if plain.len() > 1073741824 || aad.len() > 16777216 { return Err(.Length) }
     Ok(xchacha_seal(key, nonce, aad, plain))
 }
 
+/// The plaintext of an `xchacha20poly1305_seal` result; a wrong key, nonce, `aad` or a changed byte is `CryptoError.OpenFailed`.
+///
+/// ```jet
+/// key: "0123456789abcdef0123456789abcdef".bytes()
+/// nonce: "unique-nonce-for-xchacha".bytes()
+/// sealed: xchacha20poly1305_seal(key, nonce, "hello".bytes(), [U8]{}) !! panic("{err}")
+/// plain: xchacha20poly1305_open(key, nonce, sealed, [U8]{}) !! panic("{err}")
+/// text: String.from_bytes(plain) !! panic("{err}")
+/// text // => hello
+/// xchacha20poly1305_open(key, nonce, sealed, "aad".bytes()) == .Err(.OpenFailed) // => true
+/// ```
 xchacha20poly1305_open: fn(key: [U8], nonce: [U8], cipher: [U8], aad: [U8]) -> [U8] CryptoError! {
     if key.len() != 32 || nonce.len() != 24 || cipher.len() < 16 || cipher.len() > 1073741840 {
         return Err(.Length)
@@ -287,6 +328,14 @@ xchacha20poly1305_open: fn(key: [U8], nonce: [U8], cipher: [U8], aad: [U8]) -> [
 }
 
 /// RFC 9106 Argon2id with bounded portable memory and one to eight lanes.
+///
+/// ```jet
+/// #Unsafe("a doc example hashes a constant password") {
+///     derived: argon2id(Secret.from_bytes("hunter2".bytes()), "saltsalt".bytes(), 8192, 1, 1, 16) !! panic("{err}")
+///     assert_eq(secret_bytes(derived).len(), 16)
+///     assert(argon2id(Secret.from_bytes("hunter2".bytes()), "salt".bytes(), 8192, 1, 1, 16) == .Err(.Length))
+/// }
+/// ```
 #Unsafe("crypto expert: the caller vouches for the password it hands the hash; its bytes stay in this call")
 argon2id: fn(password: Secret, salt: [U8], memory_kib: Int, iterations: Int, lanes: Int, output_len: Int) -> Secret CryptoError! {
     pw: __secret_borrow(password)
@@ -299,11 +348,27 @@ argon2id: fn(password: Secret, salt: [U8], memory_kib: Int, iterations: Int, lan
     Ok(Secret.from_bytes(argon2id_raw(pw, salt, memory_kib, iterations, lanes, output_len)))
 }
 
+/// The RFC 8032 Ed25519 signature of `bytes` under the 32-byte seed `secret`.
+///
+/// ```jet
+/// seed: crypto.sha256("demo seed").as_bytes()
+/// signature: ed25519_sign(seed, "hi".bytes()) !! panic("{err}")
+/// signature.bytes.len() // => 64
+/// ```
 ed25519_sign: fn(secret: [U8], bytes: [U8]) -> Signature CryptoError! {
     if secret.len() != 32 { return Err(.KeyRejected) }
     Ok(Signature{bytes: ed25519_sign_raw(secret, bytes)})
 }
 
+/// Whether `signature` is `public`'s strict RFC 8032 signature of `message`; a public key that is not a valid point is `CryptoError.KeyRejected`.
+///
+/// ```jet
+/// seed: crypto.sha256("demo seed").as_bytes()
+/// public: SigningKey.from_bytes(seed.copy()) !! panic("{err}")
+/// signature: ed25519_sign(seed, "hi".bytes()) !! panic("{err}")
+/// ed25519_verify_strict(public.public_key().bytes, "hi".bytes(), signature.bytes) !! false // => true
+/// ed25519_verify_strict(public.public_key().bytes, "ho".bytes(), signature.bytes) !! true // => false
+/// ```
 ed25519_verify_strict: fn(public: [U8], message: [U8], signature: [U8]) -> Bool CryptoError! {
     if public.len() != 32 || signature.len() != 64 || message.len() > 1073741824 {
         return Err(.Length)
@@ -313,10 +378,28 @@ ed25519_verify_strict: fn(public: [U8], message: [U8], signature: [U8]) -> Bool 
     Ok(result == 1)
 }
 
+/// `crypto.hkdf_sha256`: `len` bytes of RFC 5869 HKDF-SHA256 output, as a Secret.
+///
+/// ```jet
+/// derived: hkdf_sha256_raw("input key".bytes(), "salt".bytes(), "context".bytes(), 32) !! panic("{err}")
+/// again: crypto.hkdf_sha256("input key".bytes(), "salt".bytes(), "context".bytes(), 32) !! panic("{err}")
+/// crypto.constant_time_equal(derived, again) // => true
+/// ```
 hkdf_sha256_raw: fn(ikm: [U8], salt: [U8], info: [U8], len: Int) -> Secret CryptoError! {
     crypto.hkdf_sha256(ikm, salt, info, len)!
 }
 
+/// The RFC 7748 X25519 shared secret of the raw 32-byte private key `secret_raw` and peer public key `public_bytes`; an all-zero result is `CryptoError.KeyRejected`.
+///
+/// ```jet
+/// alice_raw: crypto.sha256("alice").as_bytes()
+/// bob_raw: crypto.sha256("bob").as_bytes()
+/// alice: X25519SecretKey.from_bytes(alice_raw.copy()) !! panic("{err}")
+/// bob: X25519SecretKey.from_bytes(bob_raw.copy()) !! panic("{err}")
+/// ab: x25519_raw(alice_raw, bob.public_key().bytes) !! panic("{err}")
+/// ba: x25519_raw(bob_raw, alice.public_key().bytes) !! panic("{err}")
+/// crypto.constant_time_equal(ab, ba) // => true
+/// ```
 x25519_raw: fn(secret_raw: [U8], public_bytes: [U8]) -> Secret CryptoError! {
     if secret_raw.len() != 32 || public_bytes.len() != 32 { return Err(.KeyRejected) }
     shared: x25519_scalarmult(secret_raw, public_bytes)
@@ -330,15 +413,50 @@ priv all_zero: fn(bytes: [U8]) -> Bool {
     diff == U8{0}
 }
 
+/// A copy of `secret`'s bytes, which the caller now has to wipe.
+///
+/// ```jet
+/// #Unsafe("a doc example reads back its own constant") {
+///     assert_eq(secret_bytes(Secret.from_bytes([U8]{1, 2, 3})), [U8]{1, 2, 3})
+/// }
+/// ```
 #Unsafe("crypto expert: the caller takes custody of the secret's raw bytes and wipes them")
 secret_bytes: fn(secret: Secret) -> [U8] { owned_bytes(__secret_borrow(secret)) }
 
+/// A copy of the shared secret's bytes, which the caller now has to wipe.
+///
+/// ```jet
+/// alice: X25519SecretKey.from_bytes(crypto.sha256("alice").as_bytes()) !! panic("{err}")
+/// bob: X25519SecretKey.from_bytes(crypto.sha256("bob").as_bytes()) !! panic("{err}")
+/// shared: crypto.x25519(alice, bob.public_key()) !! panic("{err}")
+/// #Unsafe("a doc example inspects its own shared secret") {
+///     assert_eq(shared_secret_bytes(shared).len(), 32)
+/// }
+/// ```
 #Unsafe("crypto expert: the caller takes custody of the shared secret's raw bytes and wipes them")
 shared_secret_bytes: fn(secret: SharedSecret) -> [U8] { owned_bytes(__shared_secret_borrow(secret)) }
 
+/// A copy of `key`'s 32-byte seed, which the caller now has to wipe.
+///
+/// ```jet
+/// seed: crypto.sha256("demo seed").as_bytes()
+/// key: SigningKey.from_bytes(seed.copy()) !! panic("{err}")
+/// #Unsafe("a doc example reads back its own seed") {
+///     assert_eq(signing_key_bytes(key), seed)
+/// }
+/// ```
 #Unsafe("crypto expert: the caller takes custody of the signing seed's raw bytes and wipes them")
 signing_key_bytes: fn(key: SigningKey) -> [U8] { owned_bytes(__signing_key_borrow(key)) }
 
+/// A copy of `key`'s 32 private bytes, which the caller now has to wipe.
+///
+/// ```jet
+/// raw: crypto.sha256("alice").as_bytes()
+/// key: X25519SecretKey.from_bytes(raw.copy()) !! panic("{err}")
+/// #Unsafe("a doc example reads back its own key") {
+///     assert_eq(x25519_secret_bytes(key), raw)
+/// }
+/// ```
 #Unsafe("crypto expert: the caller takes custody of the X25519 private key's raw bytes and wipes them")
 x25519_secret_bytes: fn(key: X25519SecretKey) -> [U8] { owned_bytes(__x25519_secret_borrow(key)) }
 
@@ -348,6 +466,22 @@ priv open_v1_body: fn(key: [U8], mode: U8, nonce: [U8], body: [U8]) -> [U8]? {
     None
 }
 
+/// The plaintext of a version-1 `JETC` envelope under the 32-byte `key`: magic, version 1, a mode byte (1 ChaCha20-Poly1305, 2 AES-256-GCM), a 12-byte nonce, then the sealed body. Anything else, or a failed tag, is `CryptoError.OpenFailed`.
+///
+/// ```jet
+/// key: "0123456789abcdef0123456789abcdef".bytes()
+/// nonce: "unique-nonce".bytes()
+/// sealed: aes256gcm_seal(key, nonce, "hello".bytes(), [U8]{}) !! panic("{err}")
+/// ^envelope: "JETC".bytes()
+/// envelope.push(U8{1})
+/// envelope.push(U8{2})
+/// loop b in nonce { envelope.push(b) }
+/// loop b in sealed { envelope.push(b) }
+/// plain: open_v1(key, envelope) !! panic("{err}")
+/// text: String.from_bytes(plain) !! panic("{err}")
+/// text // => hello
+/// open_v1(key, sealed) == .Err(.OpenFailed) // => true
+/// ```
 open_v1: fn(key: [U8], envelope: [U8]) -> [U8] CryptoError! {
     if key.len() != 32 || envelope.len() < 34 || envelope.len() > 1073741858 {
         return Err(.OpenFailed)

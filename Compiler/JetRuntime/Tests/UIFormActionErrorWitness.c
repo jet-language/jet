@@ -27,16 +27,13 @@ static void observe_alloc(H a, H bytes, H align) {if(tracking){assert(a&&bytes>0
 static void observe_free(H a,H bytes,H align){if(tracking){for(size_t i=allocations;i>0;--i)if(ledger[i-1].address==a&&ledger[i-1].live){assert(ledger[i-1].bytes==bytes&&ledger[i-1].align==align);ledger[i-1].live=false;++frees;return;}assert(!"untracked/static/double free");}}
 static H h(const void *p){return (H)(uintptr_t)p;}
 static void balanced(void){assert(allocations==frees);for(size_t i=0;i<allocations;++i)assert(!ledger[i].live);allocations=frees=0;}
-/* Producers consume heap texts: one counted block at t-8, plus a separate byte buffer past 64 bytes. */
+/* Producers consume heap texts: one 96-byte block, plus a separate byte buffer past 48 bytes. */
 static H owned(const void *bytes,size_t n){return h(jet_rt_string_from_static(bytes,(H)n));}
-/* Heap text is [count][data,len,cap,cache]; the owner count is the word before. */
-static int64_t owners(Text *t){return *(int64_t *)((char *)t-8)&INT64_C(0x3fffffffffffffff);}
 /* A runtime static text (a literal's view of owner 0, top byte 0x90, or a C
- * caller's cap 0) is immortal: shared, never counted. A heap text's cap is
+ * caller's cap 0) is immortal: its clone is itself. A heap text's cap is
  * positive, a slice's -3. */
-static bool counted(Text *t){return t->cap!=0&&t->cap!=UINT64_C(0x9000000000000000);}
-/* An owned copy of t whose first byte differs: clones share t's bytes, so a
- * differing field is a different text, never a write through a shared one. */
+static bool on_heap(Text *t){return t->cap!=0&&t->cap!=UINT64_C(0x9000000000000000);}
+/* An owned copy of t whose first byte differs, to stand in for a field. */
 static Text *flipped(Text *t){char raw[64];assert(t->len>0&&t->len<=64);memcpy(raw,t->data,(size_t)t->len);raw[0]^=1;return jet_rt_string_from_static(raw,(H)t->len);}
 static void differs(Error *a,Error *b,Text **slot){Text *kept=*slot;*slot=flipped(kept);assert(!jet_rt_handle_eq_jet_web_form_action_error(h(a),h(b)));jet_rt_string_drop(*slot);*slot=kept;}
 static H string(const char *s){return owned(s,strlen(s));}
@@ -49,9 +46,10 @@ static void clone_and_drop(Error *a){
     Error *b=(Error *)(uintptr_t)jet_rt_handle_clone_jet_web_form_action_error(h(a));
     assert(a!=b&&jet_rt_handle_eq_jet_web_form_action_error(h(a),h(b)));
     assert(b->fields.cap==b->fields.len&&b->form.cap==b->form.len);
-    /* Lists are reallocated; keys and messages are shared by owner count. */
-    if(a->fields.len){assert(a->fields.data!=b->fields.data);Entry *x=a->fields.data,*y=b->fields.data;for(size_t i=0;i<a->fields.len;++i){assert(x[i].key==y[i].key&&owners(x[i].key)==2);assert(y[i].messages.cap==y[i].messages.len);if(x[i].messages.len)assert(x[i].messages.data!=y[i].messages.data);for(size_t j=0;j<x[i].messages.len;++j){Text *u=message(&x[i].messages,j),*v=message(&y[i].messages,j);assert(u==v&&owners(u)==2);}}}
-    if(a->form.len){assert(a->form.data!=b->form.data);for(size_t j=0;j<a->form.len;++j){Text *u=message(&a->form,j);assert(u==message(&b->form,j)&&(!counted(u)||owners(u)==2));}}
+    /* Lists are reallocated, and every heap key and message is copied into an
+     * owner of its own; a static text is its own copy. */
+    if(a->fields.len){assert(a->fields.data!=b->fields.data);Entry *x=a->fields.data,*y=b->fields.data;for(size_t i=0;i<a->fields.len;++i){assert(x[i].key!=y[i].key);text_eq(y[i].key,x[i].key->data,x[i].key->len);assert(y[i].messages.cap==y[i].messages.len);if(x[i].messages.len)assert(x[i].messages.data!=y[i].messages.data);for(size_t j=0;j<x[i].messages.len;++j){Text *u=message(&x[i].messages,j),*v=message(&y[i].messages,j);assert(on_heap(u)?u!=v:u==v);text_eq(v,u->data,u->len);}}}
+    if(a->form.len){assert(a->form.data!=b->form.data);for(size_t j=0;j<a->form.len;++j){Text *u=message(&a->form,j),*v=message(&b->form,j);assert(on_heap(u)?u!=v:u==v);text_eq(v,u->data,u->len);}}
     jet_rt_handle_drop_jet_web_form_action_error(h(a));assert(jet_rt_handle_eq_jet_web_form_action_error(h(b),h(b)));jet_rt_handle_drop_jet_web_form_action_error(h(b));balanced();
 }
 static void ordered_case(void){

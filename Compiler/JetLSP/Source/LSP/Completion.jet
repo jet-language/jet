@@ -352,7 +352,7 @@ lsp_stmt_find_local_owner: fn(ast_names: NameTable, tables: ASTTables, stmts: [S
                     else -> None
                 }
             }
-            .Expr | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> None
+            .Expr | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Emit | .DeferClose -> None
         }
         if found != None { return found }
     }
@@ -413,7 +413,7 @@ lsp_member_scope: fn(view: LSPView, receiver_end: Int) -> LSPMemberScope? {
         }
         .Param(ty) -> Val(LSPMemberScope.Owner{name: lsp_type_owner(type_name(ty))})
         .Field(ty, _) -> Val(LSPMemberScope.Owner{name: lsp_type_owner(type_name(ty))})
-        .Struct(_, _) | .Enum(_, _) | .Trait | .Type(_) -> Val(LSPMemberScope.Owner{name: def.name})
+        .Struct(_, _) | .Enum(_, _) | .Trait | .Type(_) -> Val(LSPMemberScope.Owner{name: def.name.copy()})
         .Module -> {
             module_path: view.module_path ?? return None
             doc_module: view.checked.modules[lsp_module_index(view.checked, module_path) ?? return None]
@@ -509,11 +509,14 @@ lsp_completion_in_write_arg_slot: fn(view: LSPView, index: SemIndex, start: Int)
         }
         return false
     }
+    // Each bare argument from the variadic on is the variadic's, even when
+    // label-only options follow it.
+    variadic: loop (position, candidate) in callable.params {
+        if candidate.variadic { break Val(position) }
+    } ?? None
     ^bound: arg_index
-    if bound >= callable.params.len() {
-        if callable.params.len() == 0 || !callable.params[callable.params.len() - 1].variadic { return false }
-        bound = callable.params.len() - 1
-    }
+    if variadic == .Val(rest) && bound >= rest { bound = rest }
+    if bound >= callable.params.len() { return false }
     param: callable.params[bound]
     if param.zone == ParamZone.LabelOnly { return false }
     param.access == AccessConvention.Write

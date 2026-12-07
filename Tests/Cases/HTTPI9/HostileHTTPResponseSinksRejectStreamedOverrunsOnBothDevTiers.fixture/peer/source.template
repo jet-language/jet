@@ -26,7 +26,8 @@ request_head: fn(stream: ^TCPStream) -> [U8] {
     // Original request_head10-23: 5s per read,512-byte reads, positive read, <=64KiB bound, exact CRLFCRLF terminator.
     ^request: [U8]{}
     loop !contains_bytes(request, [U8]{13,10,13,10}, false) {
-        block: stream.read_bytes(512, deadline: 5s) !! panic("request read")
+        ^block: [U8]{}
+        #Deadline(5s) { block = stream.read_bytes(512) !! panic("request read") }
         if block.len() == 0 { break }
         loop byte in block { request.push(byte) }
     }
@@ -144,16 +145,16 @@ run: fn() {
         ^stream: listener.accept() !! panic("connection")
         request: request_head(^stream)
         if contains_bytes(request, "/gzip-get".bytes(), false) || contains_bytes(request, "/gzip-request".bytes(), false) {
-    _: stream.write_bytes("HTTP/1.1 200 OK{PEER_CRLF}Content-Encoding: gzip{PEER_CRLF}Content-Length: {gzip.len()}{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}".bytes(), deadline: 10s)!
-            _: stream.write_bytes(gzip, deadline: 10s)!
+    #Deadline(10s) { _: stream.write_bytes("HTTP/1.1 200 OK{PEER_CRLF}Content-Encoding: gzip{PEER_CRLF}Content-Length: {gzip.len()}{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}".bytes())! }
+            #Deadline(10s) { _: stream.write_bytes(gzip)! }
         } else {
             chunked: contains_bytes(request, "/chunked-get".bytes(), false) || contains_bytes(request, "/chunked-request".bytes(), false)
             close: contains_bytes(request, "/close-get".bytes(), false) || contains_bytes(request, "/close-request".bytes(), false)
             assert(chunked || close)
             if chunked {
-    _: stream.write_bytes("HTTP/1.1 200 OK{PEER_CRLF}Transfer-Encoding: chunked{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}".bytes(), deadline: 10s)!
+                #Deadline(10s) { _: stream.write_bytes("HTTP/1.1 200 OK{PEER_CRLF}Transfer-Encoding: chunked{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}".bytes())! }
             } else {
-    _: stream.write_bytes("HTTP/1.1 200 OK{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}".bytes(), deadline: 10s)!
+                #Deadline(10s) { _: stream.write_bytes("HTTP/1.1 200 OK{PEER_CRLF}Connection: close{PEER_CRLF}{PEER_CRLF}".bytes())! }
             }
             ^remaining: 67108865
             loop remaining > 0 {
@@ -162,24 +163,30 @@ run: fn() {
                 ^size: "10000"
                 if count == 1 { size = "1" }
                 if chunked {
-                    if stream.write_bytes("{size}{PEER_CRLF}".bytes(), deadline: 10s) == {
+                    #Deadline(10s) {
+                        if stream.write_bytes("{size}{PEER_CRLF}".bytes()) == {
+                            .Err(_) -> break
+                            .Ok(_) -> {}
+                        }
+                    }
+                }
+                #Deadline(10s) {
+                    if stream.write_bytes(block.slice(0, count)) == {
                         .Err(_) -> break
                         .Ok(_) -> {}
                     }
                 }
-                if stream.write_bytes(block.slice(0, count), deadline: 10s) == {
-                    .Err(_) -> break
-                    .Ok(_) -> {}
-                }
                 if chunked {
-                    if stream.write_bytes(PEER_CRLF.bytes(), deadline: 10s) == {
-                        .Err(_) -> break
-                        .Ok(_) -> {}
+                    #Deadline(10s) {
+                        if stream.write_bytes(PEER_CRLF.bytes()) == {
+                            .Err(_) -> break
+                            .Ok(_) -> {}
+                        }
                     }
                 }
                 remaining -= count
             }
-            if chunked && remaining == 0 { _: stream.write_bytes("0{PEER_CRLF}{PEER_CRLF}".bytes(), deadline: 10s)! }
+            if chunked && remaining == 0 { #Deadline(10s) { _: stream.write_bytes("0{PEER_CRLF}{PEER_CRLF}".bytes())! } }
         }
         close(stream)
     }

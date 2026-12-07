@@ -1,0 +1,28 @@
+# A write loop over one field of a local locks only that field: in the body
+# of `loop ^body in world.bodies`, another field changes directly
+# (`world.hits += body`), and methods whose receiver footprint, stated or
+# inferred, leaves `bodies` out run on `world` or `self`. It runs the same on
+# every tier. Changing the walked field itself, calling a method whose
+# footprint reaches it, or calling a whole-`self` method is still E0507.
+fixture: WriteLoopOverAFieldKeepsOtherFieldsLive.fixture
+env: NO_COLOR=1
+step: jet check run.jet
+exit: 0
+step: jet run -O0 run.jet
+exit: 0
+stdout: = "[4, 6, 8] 12 [hit 2, hit 3, hit 4]\n"
+step: jet run -O1 run.jet
+exit: 0
+stdout: = "[4, 6, 8] 12 [hit 2, hit 3, hit 4]\n"
+step: jet run -O2 run.jet
+exit: 0
+stdout: = "[4, 6, 8] 12 [hit 2, hit 3, hit 4]\n"
+step walked: jet check walked.jet
+exit: nonzero
+stderr: ~ "Error: Jet.CollectionChangedWhileRead: While `loop ^body` mutates the elements of `world.bodies` in place, `world.bodies` cannot be accessed directly" # the body changes the walked field
+step overlap: jet check overlap.jet
+exit: nonzero
+stderr: ~ "Error: Jet.CollectionChangedWhileRead: While `loop ^body` mutates the elements of `self.bodies` in place, `self.bodies` cannot be accessed directly" # the footprint reaches the walked field
+step whole: jet check whole.jet
+exit: nonzero
+stderr: ~ "Error: Jet.CollectionChangedWhileRead: While `loop ^body` mutates the elements of `world.bodies` in place, `world.bodies` cannot be accessed directly" # a whole-`self` method touches every field

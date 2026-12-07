@@ -70,15 +70,15 @@ admit: fn(pool: DBPool, path: String, ledger: Shared<Ledger>, request: HTTPReque
 crlf: fn() -> String { "\r\n" }
 
 // Sends one payment request and returns the open connection.
-send: fn(addr: String, who: String, mode: String, deadline: Int) -> TCPStream NetError! {
-    client: net.tcp_connect(addr) !! return Err(err)
+send: fn(addr: String, who: String, mode: String, deadline: Int) -> TCPStream (IOError | NetError)! {
+    ^client: net.tcp_connect(addr) !! return Err(err)
     limit: if deadline > 0 { "x-deadline-ms: {deadline}{crlf()}" } else { "" }
     client.write_bytes("POST /pay HTTP/1.1{crlf()}Host: local{crlf()}x-user: {who}{crlf()}{limit}Content-Length: {mode.bytes().len()}{crlf()}Connection: close{crlf()}{crlf()}{mode}".bytes()) !! return Err(err)
     Ok(client)
 }
 
 // The body of the reply on `client`, read until the server closes it.
-reply: fn(client: TCPStream) -> String {
+reply: fn(client: ^TCPStream) -> String {
     ^parts: [String]{}
     loop {
         part: client.read(8192) !! break
@@ -116,10 +116,10 @@ run: fn() (HTTPError | IOError | NetError | TaskFailure)! {
     serving: task { listening.serve() !! panic("serve") }
 
     // ana's request is held while bo's runs start to finish.
-    ana: send(addr, "ana", "hold rollback", 0)!
-    bo: send(addr, "bo", "commit", 0)!
-    print("first reply: {reply(bo)}")
-    print("second reply: {reply(ana)}")
+    ^ana: send(addr, "ana", "hold rollback", 0)!
+    ^bo: send(addr, "bo", "commit", 0)!
+    print("first reply: {reply(^bo)}")
+    print("second reply: {reply(^ana)}")
 
     // cy hangs up before the reply; the payment still commits.
     cy: send(addr, "cy", "slow", 0)!
@@ -132,8 +132,8 @@ run: fn() (HTTPError | IOError | NetError | TaskFailure)! {
     print("cy hung up before the reply")
 
     // dee's deadline passed before dispatch.
-    dee: send(addr, "dee", "commit", time.now().to_unix_ms() - 1)!
-    print("dee reply: {reply(dee)}")
+    ^dee: send(addr, "dee", "commit", time.now().to_unix_ms() - 1)!
+    print("dee reply: {reply(^dee)}")
 
     _: listening.shutdown()!
     serving.join()!
@@ -147,8 +147,8 @@ run: fn() (HTTPError | IOError | NetError | TaskFailure)! {
     again: second.bind("127.0.0.1:0")!
     again_addr: again.local_addr()!
     again_serving: task { again.serve() !! panic("serve again") }
-    eve: send(again_addr, "eve", "commit", 0)!
-    print("second app reply: {reply(eve)}")
+    ^eve: send(again_addr, "eve", "commit", 0)!
+    print("second app reply: {reply(^eve)}")
     _: again.shutdown()!
     again_serving.join()!
     drained: pool.drain(deadline: 2s) !! panic("drain")

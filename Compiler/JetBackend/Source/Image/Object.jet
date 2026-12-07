@@ -271,7 +271,7 @@ x64_object_main: fn(entry: X64FunctionID, owned: Bool, attach: Bool, observe: Bo
         relocs.push(x64_reloc_function(entry_at, entry.value))
         end: if observe { "jet_rt_main_owned_end" } else { "jet_rt_stdout_flush" }
         relocs.push(x64_reloc_runtime(flush_at, end))
-        return X64CompiledFunction{id: X64FunctionID{value: -1}, name: "main", code: code.bytes, relocs: relocs, align: X64_FUNCTION_ALIGN}
+        return X64CompiledFunction{id: X64FunctionID{value: -1}, name: "main", code: code.bytes.copy(), relocs: relocs.copy(), align: X64_FUNCTION_ALIGN}
     }
     entry_at: x64_lea_rip(^code, X64_RDI)
     call_at: x64_call_rel32(^code)
@@ -284,7 +284,7 @@ x64_object_main: fn(entry: X64FunctionID, owned: Bool, attach: Bool, observe: Bo
     relocs.push(x64_reloc_function(entry_at, entry.value))
     relocs.push(x64_reloc_runtime(call_at, "jet_rt_main"))
     relocs.push(x64_reloc_runtime(flush_at, "jet_rt_stdout_flush"))
-    X64CompiledFunction{id: X64FunctionID{value: -1}, name: "main", code: code.bytes, relocs: relocs, align: X64_FUNCTION_ALIGN}
+    X64CompiledFunction{id: X64FunctionID{value: -1}, name: "main", code: code.bytes.copy(), relocs: relocs, align: X64_FUNCTION_ALIGN}
 }
 
 // The function `id` a library's constructor runs to register its site table
@@ -808,7 +808,7 @@ x64_object_test_field: fn(bytes: [U8], at: Int, width: Int) -> Int {
     loop variant in 0..<2 {
         threads: if variant == 0 { compiler_threads_single() } else { CompilerThreads{cap: Val(8), cores: 8, memory_available: None} }
         ^functions: [X64CompiledFunction]{}
-        ^debug: [X64FunctionDebug]{}
+        ^debug_value: [X64FunctionDebug]{}
         ^sources: [X64FunctionSource]{}
         loop id in 0..<3000 {
             ^code: [U8]{}
@@ -819,12 +819,12 @@ x64_object_test_field: fn(bytes: [U8], at: Int, width: Int) -> Int {
             }
             code.push(U8{0xc3})
             functions.push(X64CompiledFunction{id: X64FunctionID{value: id}, name: "f{id}", code: code.move(), relocs: [X64Reloc]{}, align: X64_FUNCTION_ALIGN})
-            debug.push(X64FunctionDebug{lines: lines.move(), body: 0, cfi: [U8]{U8{0x0e}, U8{0x10}}, ranges: [X64VariableRange]{}})
+            debug_value.push(X64FunctionDebug{lines: lines.move(), body: 0, cfi: [U8]{U8{0x0e}, U8{0x10}}, ranges: [X64VariableRange]{}})
             sources.push(X64FunctionSource{name: "f{id}", file: id % 2, line: id + 1, variables: [X64DebugVariable]{}})
         }
         program: X64ObjectModule{data: [X64Data]{}, debug: X64ModuleDebug{directory: "", files: [String]{"a.jet", "b.jet"}, types: [X64DebugType]{}}, functions: sources.move()}
         exports: [X64RuntimeExport]{X64RuntimeExport{function: X64FunctionID{value: 0}, symbol: "first", guards: [Int]{}}}
-        object: x64_object_functions_threads(program, functions, debug, exports, [X64DataExport]{}, threads, true, false)
+        object: x64_object_functions_threads(program, functions, debug_value, exports, [X64DataExport]{}, threads, true, false)
         assert_eq(object.errors, [String]{})
         objects.push(object.bytes.move())
     }
@@ -1008,7 +1008,7 @@ x64_object_functions_threads: fn(program: ^^X64ObjectModule, compiled: ^^[X64Com
     // thread of their own while the file is assembled; a smaller object
     // assembles its file first and they drop as this returns.
     if laid.workers <= 1 {
-        ^assembled: x64_object_file_assembled(dwarf, laid.text, text_align, laid.data, laid.data_align, laid.rodata, laid.rodata_align, laid.rela_text, laid.symtab, laid.xindex, laid.strtab, laid.first_global, laid.data_relas, exports, guard_sections, laid.own, zone_spans, false, split)
+        ^assembled: x64_object_file_assembled(dwarf, laid.text, text_align, laid.data, laid.data_align, laid.rodata, laid.rodata_align, laid.rela_text, laid.symtab, laid.xindex, laid.strtab, laid.first_global, laid.data_relas, exports, guard_sections, laid.own.copy(), zone_spans, false, split)
         assembled.imports = laid.imports.move()
         return assembled
     }
@@ -1017,7 +1017,7 @@ x64_object_functions_threads: fn(program: ^^X64ObjectModule, compiled: ^^[X64Com
         drop_fns: #Task ^^functions { functions.len() }
         drop_dbg: #Task ^^debug_value { debug_value.len() }
         drop_prog: #Task ^^program { program.data.len() }
-        files.push(x64_object_file_assembled(dwarf, laid.text, text_align, laid.data, laid.data_align, laid.rodata, laid.rodata_align, laid.rela_text, laid.symtab, laid.xindex, laid.strtab, laid.first_global, laid.data_relas, exports, guard_sections, laid.own, zone_spans, true, split))
+        files.push(x64_object_file_assembled(dwarf, laid.text, text_align, laid.data, laid.data_align, laid.rodata, laid.rodata_align, laid.rela_text, laid.symtab, laid.xindex, laid.strtab, laid.first_global, laid.data_relas, exports, guard_sections, laid.own.copy(), zone_spans, true, split))
         _: compiler_threads_joined(drop_fns)
         _: compiler_threads_joined(drop_dbg)
         _: compiler_threads_joined(drop_prog)
@@ -1300,7 +1300,7 @@ x64_object_lay: fn(program: X64ObjectModule, functions: [X64CompiledFunction], c
     pending_finalize.reverse()
     finalized: x64_object_text_finalize_items(pending_finalize)
     loop rows in finalized.move() {
-        errors.extend(rows.errors)
+        errors.extend(rows.errors.copy())
         symtab_at: symtab_size
         symtab_size += rows.symtab.len()
         symtab.push(X64ObjectPiece{at: symtab_at, bytes: rows.symtab.move()})

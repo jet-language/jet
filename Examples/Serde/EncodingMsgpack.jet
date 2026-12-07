@@ -1,0 +1,123 @@
+// MessagePack profile: `parse` reads one value into a Dyn tree, `decode<T>`
+// reads it into a Codable struct and `encode` writes a value. Integers stay
+// exact out to uint64 and int64; the 32-, 64- and 96-bit timestamps read as
+// UTC DateTimes; every other extension keeps its signed type and payload
+// through msgpack.Extension, and `parse` refuses those as Unsupported instead
+// of dropping them. Unknown fields follow the target's policy. The reserved
+// byte, trailing bytes, non-string keys and oversized input are errors at
+// their byte. The codec is ordinary Jet over Dyn and Codable.
+use {
+    core.encoding.[EncodingError, EncodingLimits, bytes_to_hex]
+    core.encoding.msgpack.[Extension]
+    msgpack: core.encoding.msgpack
+    json: core.encoding.json
+    time: core.time
+}
+
+#Codable
+Reading: struct {
+    sensor: String,
+    count: Int,
+    total: Int,
+    offset: Int,
+    ratio: Float,
+    raw: [U8],
+    at: time.ZonedDateTime,
+    tag: Extension,
+}
+
+#Codable
+Sensor: struct {
+    sensor: String,
+}
+
+#Codable(unknown: .Deny)
+StrictSensor: struct {
+    sensor: String,
+}
+
+failure_line: fn(label: String, failure: EncodingError) -> String {
+    "{label}: {failure.kind:Debug} at byte {failure.byte_offset} {failure.path}: {failure.reason}"
+}
+
+run: fn() {
+    // 1. The {"count": 2} fixture as a Dyn tree.
+    count: [U8]{0x81, 0xA5, 0x63, 0x6F, 0x75, 0x6E, 0x74, 0x02}
+    tree: msgpack.parse(count) !! panic("parse: {err}")
+    print("msgpack.tree={json.to_string(tree) !! panic("render")}")
+
+    // 2. A Codable struct with every category writes and reads back.
+    reading: Reading{
+        sensor: "north",
+        count: 2,
+        total: 18446744073709551615,
+        offset: -9223372036854775808,
+        ratio: 0.25,
+        raw: [U8]{0, 255},
+        at: time.zoned(time.from_unix_nanoseconds(1710510330000000001), time.utc()),
+        tag: Extension{type: I8{7}, bytes: [U8]{1, 2, 3}},
+    }
+    bytes: msgpack.encode(reading) !! panic("encode: {err}")
+    print("msgpack.bytes={bytes_to_hex(bytes)}")
+    back: msgpack.decode<Reading>(bytes) !! panic("decode: {err[0].reason}")
+    print("msgpack.decode={back.sensor} {back.count} {back.total} {back.offset} {back.ratio} {bytes_to_hex(back.raw)} {back.at.to_datetime().format_rfc3339()} ext {back.tag.type} {bytes_to_hex(back.tag.bytes)}")
+    print("msgpack.same_bytes={(msgpack.encode(back) !! panic("re-encode: {err}")) == bytes}")
+
+    // 3. Timestamps in their 32-, 64- and 96-bit forms; the writer picks the
+    // smallest form again.
+    stamps: [[U8]]{
+        [U8]{0xD6, 0xFF, 0x65, 0xF4, 0x50, 0xFA},
+        [U8]{0xD7, 0xFF, 0, 0, 0, 4, 0x65, 0xF4, 0x50, 0xFA},
+        [U8]{0xC7, 12, 0xFF, 0, 0, 0, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF},
+    }
+    loop stamp in stamps {
+        at: msgpack.decode<time.ZonedDateTime>(stamp) !! panic("timestamp: {err[0].reason}")
+        again: msgpack.encode(at) !! panic("timestamp: {err}")
+        print("msgpack.timestamp {bytes_to_hex(stamp)} = {at.to_datetime().format_rfc3339()} -> {bytes_to_hex(again)}")
+    }
+
+    // 4. parse has no Dyn category for an application extension.
+    if msgpack.parse(bytes) == {
+        .Ok(_) -> panic("an extension parsed into a Dyn tree")
+        .Err(err) -> print(failure_line("msgpack.parse_ext", err))
+    }
+
+    // 5. Unknown fields: ignored by default, refused under `unknown: .Deny`.
+    extra: [U8]{0x82, 0xA6, 0x73, 0x65, 0x6E, 0x73, 0x6F, 0x72, 0xA4, 0x65, 0x61, 0x73, 0x74, 0xA4, 0x6E, 0x6F, 0x74, 0x65, 0xD4, 0x09, 0x01}
+    sensor: msgpack.decode<Sensor>(extra) !! panic("sensor: {err[0].reason}")
+    print("msgpack.unknown_ignored={sensor.sensor}")
+    if msgpack.decode<StrictSensor>(extra) == {
+        .Ok(_) -> panic("an unknown field was accepted")
+        .Err(err) -> print("msgpack.unknown_denied={err[0].path}: {err[0].reason}")
+    }
+
+    // 6. The strict profile: each malformed input fails at its byte.
+    malformed: [[U8]]{
+        [U8]{0xC1},
+        [U8]{0xC0, 0xC0},
+        [U8]{0x81, 0x01, 0xC0},
+        [U8]{0xA2, 0x61},
+        [U8]{0xD7, 0xFF, 0xEE, 0x6B, 0x28, 0, 0, 0, 0, 0},
+        [U8]{0xDD, 0xFF, 0xFF, 0xFF, 0xFF, 0xC0},
+    }
+    loop input in malformed {
+        if msgpack.parse(input) == {
+            .Ok(_) -> panic("malformed MessagePack accepted")
+            .Err(err) -> print(failure_line("msgpack.malformed", err))
+        }
+    }
+
+    // 7. Limits bound the input and the nesting.
+    ^small: EncodingLimits.safe()
+    small.max_total_bytes = Val(4)
+    if msgpack.parse(count, small) == {
+        .Ok(_) -> panic("oversized MessagePack accepted")
+        .Err(err) -> print(failure_line("msgpack.limit", err))
+    }
+    ^shallow: EncodingLimits.safe()
+    shallow.max_depth = 1
+    if msgpack.parse([U8]{0x91, 0x91, 0xC0}, shallow) == {
+        .Ok(_) -> panic("deep MessagePack accepted")
+        .Err(err) -> print(failure_line("msgpack.depth", err))
+    }
+}

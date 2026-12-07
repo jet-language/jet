@@ -346,6 +346,25 @@ sema_footprint_for_method_span: fn(module_row: SemaRegistrationModule, span: Spa
     None
 }
 
+// The solved receiver footprint of the registered method `symbol` in any
+// module of `graph`, or None for a whole-receiver method or a symbol that no
+// registered nominal or impl method holds.
+sema_footprint_for_method_symbol: fn(graph: SemaRegistrationGraph, symbol: SymbolID) -> [String]? {
+    loop module_row in graph.modules {
+        loop nominal in module_row.nominals {
+            loop method in nominal.methods {
+                if method.symbol.id == symbol { return method.receiver_footprint.copy() }
+            }
+        }
+        loop implementation in module_row.impls {
+            loop method in implementation.methods {
+                if method.symbol.id == symbol { return method.receiver_footprint.copy() }
+            }
+        }
+    }
+    None
+}
+
 sema_footprint_add_owner: fn(owners: ^[SemaFootprintOwner], name: String, methods: ^^[SemaFootprintMethodRef]) {
     loop index in 0..<owners.len() {
         if owners[index].name == name {
@@ -418,7 +437,7 @@ sema_footprint_solve_owner: fn(type_table: Interner, type_delta: ^[InternerDelta
                 return
             }
             body: sema_footprint_body_uses(type_table, ^type_delta, ast_names, tables, method, known)
-            solved.push(Val(SemaFootprint{fields: body.fields, spans: body.spans, whole: body.whole}))
+            solved.push(Val(SemaFootprint{fields: body.fields.copy(), spans: body.spans.copy(), whole: body.whole.copy()}))
             uses.push(Val(body))
         })
     }
@@ -531,8 +550,8 @@ sema_footprint_solve_owner: fn(type_table: Interner, type_delta: ^[InternerDelta
     ^bump_fields: [String]?{None}
     ^record_fields: [String]?{None}
     loop entry in solved.footprints {
-        if entry.method == "bump" { bump_fields = entry.fields }
-        if entry.method == "record" { record_fields = entry.fields }
+        if entry.method == "bump" { bump_fields = entry.fields.copy() }
+        if entry.method == "record" { record_fields = entry.fields.copy() }
     }
     assert_eq(bump_fields, Val([String]{"hits"}))
     assert_eq(record_fields, Val([String]{"hits", "log"}))
@@ -540,7 +559,7 @@ sema_footprint_solve_owner: fn(type_table: Interner, type_delta: ^[InternerDelta
     sema_public_api_items(type_table, ^type_delta, parsed.names, parsed.program.tables, parsed.program.items, [FnBody]{}, "", ^rows)
     ^record_sig: ""
     loop row in rows {
-        if row.name == "Counter.record" { record_sig = row.signature }
+        if row.name == "Counter.record" { record_sig = row.signature.copy() }
     }
     assert(record_sig.ends_with("; footprint = self.[hits, log]"))
     span: Span{start: 0, end: 1}
@@ -635,10 +654,11 @@ sema_footprint_display_type: fn(type_table: Interner, type_delta: [InternerDelta
             loop j < bytes.len() {
                 c: Int{bytes[j]}
                 // Stop at type-syntax delimiters: space, `,`, `]`, `>`, `?`, `)`, `(`
-                if c == 32 || c == 44 || c == 93 || c == 62 || c == 63 || c == 41 || c == 40 {
-                    break
+                if c == {
+                    32 | 44 | 93 | 62 | 63 | 41 | 40 -> break
+                    46 -> last_dot = j
+                    else -> {}
                 }
-                if c == 46 { last_dot = j }
                 j += 1
             }
             if last_dot >= i {
@@ -1068,13 +1088,13 @@ sema_footprint_extract_place: fn(tree: BodyTree, node_id: Int, walk: SemaFootpri
                 }
                 return None
             }
-            Val(SemaFootprintPlace{root: local.copy(), fields: [String]{}, ty: local.ty})
+            Val(SemaFootprintPlace{root: local.copy(), fields: [String]{}, ty: local.ty.copy()})
         }
         .Field(receiver, field) -> {
             base: sema_footprint_extract_place(tree, receiver, walk) ?? return None
-            ^fields: base.fields
-            fields.push(field.name)
-            Val(SemaFootprintPlace{root: base.root, fields: fields, ty: field.ty})
+            ^fields: base.fields.copy()
+            fields.push(field.name.copy())
+            Val(SemaFootprintPlace{root: base.root.copy(), fields: fields, ty: field.ty.copy()})
         }
         .Index(base_id, _, _, _, _, _) -> sema_footprint_extract_place(tree, base_id, walk)
         .Borrow(inner, _) | .Move(inner) | .Deref(inner) -> sema_footprint_extract_place(tree, inner, walk)
@@ -1116,13 +1136,13 @@ sema_footprint_walk_place_indices: fn(type_table: Interner, type_delta: ^[Intern
 sema_footprint_builtin_receiver_access: fn(op: TBuiltinOp) -> PlaceAccess {
     if op == {
         .AtomicMethod(operation) -> {
-            if operation == "store" || operation == "add" || operation == "try_add" || operation == "compare_exchange" {
+            if operation == "store" || operation == "add" || operation == "try_add" || operation == "compare_exchange" || operation == "compare_exchange_weak" || operation == "swap" || operation == "fetch_add_relaxed" {
                 return PlaceAccess.Write
             }
             PlaceAccess.Read
         }
-        .Push | .TryPush | .TryReserve | .TryInsertMap | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertMap | .AddNewMap | .MapUpdate | .MapMerge | .MapMergeWith | .InsertList | .RemoveMap | .RemoveList(_, _) | .ExtendList | .Reverse | .SwapList | .SwapMap | .ListFill | .ListFillRepeat | .Sort | .SortDesc | .Clear | .MapPopFirst | .ListReplace | .SetInsert | .SetUpdate | .SetDifferenceUpdate | .SetIntersectionUpdate | .SetSymmetricDifferenceUpdate | .SetRemove | .SetPop | .SetReplace | .SetSort | .SetShuffle | .SortedSetInsert | .SortedSetRemove | .PriorityQueueRemove(_, _) | .LRUPut | .LRUAddNew | .LRURemove | .BitSetAdd | .BitSetRemove | .ByteBufferWrite(_) | .BagAdd | .BagRemove | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequeDelete | .DequeReverse | .DequeSplit | .SplitWrite | .GetDisjointWrite | .IterNext -> PlaceAccess.Write
-        .LenString | .LenList | .IsEmpty | .ListTryNew | .ListTryWithCapacity | .CountList | .Counts | .ConcatList | .GetMap | .GetList | .First | .Last | .Contains | .IndexOf | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .Slice(_) | .After | .Before | .TrimView | .AfterView | .BeforeView | .Keys | .Values | .ContainsKey | .ToString | .Take | .Skip | .IterToList | .IterCollect | .ListLazy | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterShuffle | .IterIsSorted | .IterLastIndexOf | .IterAverage(_) | .IterCompare | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListMinMax | .MapEqual | .MapFirst | .MapToList | .MapTopN | .MapMin | .MapMax | .MapIntersection | .MapSliceKeys | .MapFromKeys | .MapContainsValue | .Indexed | .Indexes | .Zip(_, _, _, _, _, _) | .OptionZip(_) | .SetFrom | .SetToList | .SetUnion | .SetIntersection | .SetDifference | .SetSymmetricDifference | .SetIsSubset | .SetIsSuperset | .SetIsDisjoint | .SetEqual | .SetCapacity | .SetFirst | .SetValues | .SortedSetFrom | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .KeyOrdered(_, _) | .LRUGet | .LRUCapacity | .LRUKeys | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagHas | .BagCount | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeToList | .DequeJoin | .DequeFrom | .TryCollect | .ViewNew(_) | .RangeRev -> PlaceAccess.Read
+        .Push | .TryPush | .TryReserve | .TryInsertMap | .TryStringPush | .StringEdit(_) | .Pop | .PriorityQueuePop | .InsertMap | .AddNewMap | .MapUpdate | .MapMerge | .MapMergeWith | .InsertList | .RemoveMap | .RemoveList(_, _) | .ExtendList | .Reverse | .SwapList | .SwapMap | .ListFill | .ListFillRepeat | .Sort | .SortDesc | .Clear | .MapPopFirst | .ListReplace | .SetInsert | .SetUpdate | .SetDifferenceUpdate | .SetIntersectionUpdate | .SetSymmetricDifferenceUpdate | .SetRemove | .SetPop | .SetReplace | .SetSort | .SortedSetInsert | .SortedSetRemove | .PriorityQueueRemove(_, _) | .LRUPut | .LRUAddNew | .LRURemove | .BitSetAdd | .BitSetRemove | .ByteBufferWrite(_) | .BagAdd | .BagRemove | .DequePushFront | .DequePushBack | .DequePopFront | .DequePopBack | .DequeDelete | .DequeReverse | .DequeSplit | .SplitWrite | .GetDisjointWrite | .IterNext -> PlaceAccess.Write
+        .LenString | .LenList | .IsEmpty | .ListTryNew | .ListTryWithCapacity | .CountList | .Counts | .ConcatList | .GetMap | .GetList | .First | .Last | .Contains | .IndexOf | .OrderingThen | .OrderingReverse | .JoinSep | .Sum(_, _) | .Product(_) | .Min(_) | .Max(_) | .Flatten | .Intersperse | .Unzip | .Chars | .Bytes(_) | .StringFromBytes | .StringFromBytesLossy | .StringWithCapacity | .Trim | .TrimStart | .TrimEnd | .PadStart | .PadEnd | .StringIndexOf | .StringCount | .StringIsAlphabetic | .StringIsNumeric | .StringIsWhitespace | .StringIsASCII | .StringToTitle | .StringMethod(_) | .StringSplitOnce | .StringCutLast | .Split | .Lines | .ParseInt | .ParseFloat | .IntToRadix | .IntFromRadix | .StartsWith | .EndsWith | .Replace | .ToUpper | .ToLower | .ToASCIILower | .ToASCIIUpper | .Repeat | .After | .Before | .TrimView | .AfterView | .BeforeView | .Keys | .Values | .ContainsKey | .ToString | .Take | .Skip | .IterToList | .IterCollect | .ListLazy | .StepBy | .Dedup | .Chunks | .Windows | .IterRepeat | .IterCycle | .IterDropLast | .IterIsSorted | .IterLastIndexOf | .IterAverage(_) | .IterCompare | .IterSplit | .ListSlice | .ListEqual | .ListBinarySearch | .ListUnion | .ListIntersection | .ListDifference | .ListRandom | .ListMinMax | .MapEqual | .MapFirst | .MapToList | .MapTopN | .MapMin | .MapMax | .MapIntersection | .MapSliceKeys | .MapFromKeys | .MapContainsValue | .Indexed | .Indexes | .Zip(_, _, _, _, _, _) | .OptionZip(_) | .SetFrom | .SetToList | .SetUnion | .SetIntersection | .SetDifference | .SetSymmetricDifference | .SetIsSubset | .SetIsSuperset | .SetIsDisjoint | .SetEqual | .SetCapacity | .SetFirst | .SetValues | .SortedSetFrom | .SortedSetToList | .SortedSetUnion | .SortedSetIntersection | .SortedSetDifference | .SortedSetSymmetricDifference | .SortedSetIsSubset | .SortedSetIsSuperset | .SortedSetIsDisjoint | .PriorityQueueFrom | .PriorityQueuePeek | .PriorityQueueToSortedList | .KeyOrdered(_, _) | .LRUGet | .LRUCapacity | .LRUKeys | .BitSetCount | .BitSetToList | .ByteBufferFrom | .ByteBufferToBytes | .ByteBufferMethod(_) | .ByteBufferWithCapacity | .BagHas | .BagCount | .DequePeekFront | .DequePeekBack | .DequeCapacity | .DequeContains | .DequeGet | .DequeToList | .DequeJoin | .DequeFrom | .TryCollect | .ViewNew(_) | .RangeRev | .FixedFilled -> PlaceAccess.Read
     }
 }
 
@@ -1131,7 +1151,7 @@ sema_footprint_handle_receiver_access: fn(op: BodyHandleOp) -> PlaceAccess {
     if op == {
         .AllocAlloc | .AllocTryAlloc | .AllocReset | .ChannelReceive | .ChannelTryReceive | .ChannelClose | .SenderSend | .SenderTrySend | .ReactiveSet | .DynRemove | .DynSetPath(_, _, _) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderSeek | .ReaderSkip | .ReaderTake | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .TaskCancel | .TaskPause | .TaskResume | .RealtimeCancel -> PlaceAccess.Write
         .TaskJoin | .TaskDetach -> PlaceAccess.Take
-        .DurationNew(_, _) | .LinesIter | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeIsCanceled | .GameSceneNew | .GameReplayRecord | .GameBackendHeadless | .GameBackendShouldContinue | .GameBackendPresent | .GameSceneOnFrame(_, _) | .GameSceneComponent | .GameSceneQuery | .GameAssetsImage | .GameAssetsSound | .GameInputBind | .GameInputPressed | .DurationNsValue | .DurationScale | .DurationDivide | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ReactiveGet | .ReactiveEffectMethod | .EventMethod(_) | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynIndexKey(_, _) | .DynIndexAt(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderPeek | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .ProcessLines -> PlaceAccess.Read
+        .DurationNew(_, _) | .LinesIter | .IteratorIter(_) | .IteratorFlatten(_) | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeIsCanceled | .GameSceneNew | .GameReplayRecord | .GameBackendHeadless | .GameBackendShouldContinue | .GameBackendPresent | .GameSceneOnFrame(_, _) | .GameSceneComponent | .GameSceneQuery | .GameAssetsImage | .GameAssetsSound | .GameInputBind | .GameInputPressed | .DurationNsValue | .DurationScale | .DurationDivide | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ReactiveGet | .ReactiveEffectMethod | .EventMethod(_) | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynIndexKey(_, _) | .DynIndexAt(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderPeek | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .ProcessLines -> PlaceAccess.Read
     }
 }
 
@@ -1320,7 +1340,7 @@ sema_footprint_walk_expr: fn(type_table: Interner, type_delta: ^[InternerDelta],
                 if field_names.len() > 0 {
                     sema_footprint_mark_pin_consumed(tree, receiver, ^walk)
                     loop i in 0..<field_names.len() {
-                        ^expanded: place.fields
+                        ^expanded: place.fields.copy()
                         expanded.push("{field_names[i]}")
                         i_id: types_intern_syntax(type_table, ^type_delta, types_syntax(type_table, type_delta, field_tys[i]))
                         sema_footprint_record(^walk, place.root, expanded, i_id, recv_access, node.span.start)
@@ -1847,7 +1867,7 @@ sema_block_footprint: fn(type_table: Interner, type_delta: ^[InternerDelta],ast_
             .Take -> takes.push(entry)
         }
     }
-    ^effects: walk.effects
+    ^effects: walk.effects.copy()
     effects.sort_by(fn(left: String, right: String) { left <=> right })
     Val(SemaBlockFootprint{
         module_path: target_mod.path.copy(),
@@ -1954,7 +1974,7 @@ sema_block_footprint_summary: fn(footprint: SemaBlockFootprint) -> String {
             .Take -> takes1.push(entry)
         }
     }
-    fp1: SemaBlockFootprint{module_path: "test.jet", function_name: "demo", span: Span{start: 20, end: 41}, entries: entries1, reads: reads1, writes: writes1, takes: takes1, effects: walk1.effects}
+    fp1: SemaBlockFootprint{module_path: "test.jet", function_name: "demo", span: Span{start: 20, end: 41}, entries: entries1, reads: reads1, writes: writes1, takes: takes1, effects: walk1.effects.copy()}
     assert_eq(sema_block_footprint_summary(fp1), "reads step | writes ^x | takes ^^drop_me")
     params1: sema_block_footprint_params(fp1)
     assert_eq(params1.len(), 3)
@@ -1969,6 +1989,6 @@ sema_block_footprint_summary: fn(footprint: SemaBlockFootprint) -> String {
     loop idx in sel2 { sema_footprint_walk_stmt(type_table, ^type_delta, tree, idx, None, ^walk2) }
     assert_eq(walk2.effects, [String]{"IO"})
     entries2: walk2.entries.move()
-    fp2: SemaBlockFootprint{module_path: "test.jet", function_name: "demo", span: Span{start: 60, end: 68}, entries: entries2.copy(), reads: entries2, writes: [SemaFootprintEntry]{}, takes: [SemaFootprintEntry]{}, effects: walk2.effects}
+    fp2: SemaBlockFootprint{module_path: "test.jet", function_name: "demo", span: Span{start: 60, end: 68}, entries: entries2.copy(), reads: entries2, writes: [SemaFootprintEntry]{}, takes: [SemaFootprintEntry]{}, effects: walk2.effects.copy()}
     assert_eq(sema_block_footprint_summary(fp2), "reads x | effects IO")
 }

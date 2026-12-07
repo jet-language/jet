@@ -1,6 +1,7 @@
 use {
     files: core.files
     jet_environment_names.[ENV_JETPACK_BIN, ENV_JET_COMPILER_EXTENSION, ENV_JET_FFI_CACHE_DIR, ENV_JET_FRONT_CORE_CARRIED, ENV_JET_FRONT_CORE_OBJECT_OUTPUT, ENV_JET_FRONT_CORE_SOURCE, ENV_JET_FRONT_LIBRARY_OBJECT_OUTPUT, ENV_JET_ORG_UNSAFE_POLICY, ENV_JET_SCHEMA_CACHE_DIR, ENV_JET_TOOLCHAIN_ROOT]
+    jet_foundation.[COMMENT_PREFIX]
 }
 
 // Ordered exactly like uiInvocation: the first invocation row wins. Hook-only
@@ -25,6 +26,9 @@ kit_ui_directives: fn() -> [KitUIDirective] {
         // declared), and with a live scope it refuses (E2104).
         {name: "inspect_target", argv: ["inspect", "target", "$arg"], parent: false, exit: "nonzero", streams: "both", capability: ""},
         {name: "inspect_target_live", argv: ["inspect", "target", "--live", "$arg"], parent: false, exit: "nonzero", streams: "both", capability: ""},
+        // `jet flash` with the directive's flags: a board with no programmer
+        // on PATH is refused (E3315).
+        {name: "flash", argv: ["flash", "$arg"], parent: false, exit: "nonzero", streams: "both", capability: ""},
         // `jet inspect live --attach` of the process id the directive spells:
         // one another user owns is refused (E2105).
         {name: "inspect_live", argv: ["inspect", "live", "--attach", "$arg"], parent: false, exit: "nonzero", streams: "both", capability: ""},
@@ -38,8 +42,8 @@ kit_ui_directives: fn() -> [KitUIDirective] {
         // refused (E2127).
         {name: "carried_core", argv: ["doc", "$file"], parent: false, exit: "nonzero", streams: "both", capability: ""},
         // `jet build` of the file under the build option the directive
-        // spells (`@build_option --bounds off`): a check removal its package
-        // or organization policy forbids is refused (E3415).
+        // spells (`@build_option --backtrace off`): an option its package
+        // policy forbids is refused (E2113).
         {name: "build_option", argv: ["build", "$file", "$arg"], parent: false, exit: "nonzero", streams: "both", capability: ""},
         {name: "cli_build", argv: ["build", "$file"], parent: false, exit: "any", streams: "both", capability: ""},
         // A programmable build entry's `jet build` under the invocation grants
@@ -98,6 +102,9 @@ kit_ui_directives: fn() -> [KitUIDirective] {
         // `jet lint --cost` is the surface of L2510 and exits nonzero when a
         // loop repeats a hidden dynamic cost.
         {name: "cost_cli", argv: ["lint", "--cost", "$file"], parent: false, exit: "nonzero", streams: "rendered", capability: ""},
+        // `jet lint --api` is the surface of the `api` group (L2401, L2402,
+        // L2403) and exits nonzero when it finds one.
+        {name: "api_cli", argv: ["lint", "--api", "$file"], parent: false, exit: "nonzero", streams: "rendered", capability: ""},
         // `jet lint <file>` is the surface of the advice (the report tier),
         // which exits 0 with or without a report.
         {name: "report_cli", argv: ["lint", "$file"], parent: false, exit: "any", streams: "rendered", capability: ""},
@@ -108,6 +115,10 @@ kit_ui_directives: fn() -> [KitUIDirective] {
         // workspace root each lists the members.
         {name: "status_cli", argv: ["status"], parent: true, exit: "any", streams: "both", capability: ""},
         {name: "parts_cli", argv: ["project", "parts"], parent: true, exit: "any", streams: "both", capability: ""},
+        // `jet <words>` in the project directory, the words as the directive
+        // spells them (`@jet budget frobnicate`): the surface of a command no
+        // other row runs, with both streams as the command wrote them.
+        {name: "jet", argv: ["$arg"], parent: true, exit: "any", streams: "both", capability: ""},
         {name: "compiler_extension", argv: [], parent: false, exit: "any", streams: "", capability: ""},
         {name: "requires", argv: [], parent: false, exit: "any", streams: "", capability: ""},
         // `@env NAME=VALUE` sets NAME to VALUE (`@env NAME=` to empty) for
@@ -137,8 +148,8 @@ kit_ui_arg: fn(source: String, name: String) -> String? {
     ^present: false
     loop raw in source.split("\n") {
         line: raw.trim().copy()
-        if !line.starts_with("//") { skip }
-        directive: kit_steps_byte_slice(line, 2, line.count_bytes()).trim().copy()
+        if !line.starts_with(COMMENT_PREFIX) { skip }
+        directive: kit_steps_byte_slice(line, COMMENT_PREFIX.count_bytes(), line.count_bytes()).trim().copy()
         prefix: "@{name}"
         if {
             directive == prefix -> {
@@ -161,8 +172,8 @@ kit_ui_args: fn(source: String, name: String) -> [String] {
     ^found: [String]{}
     loop raw in source.split("\n") {
         line: raw.trim().copy()
-        if !line.starts_with("//") { skip }
-        directive: kit_steps_byte_slice(line, 2, line.count_bytes()).trim().copy()
+        if !line.starts_with(COMMENT_PREFIX) { skip }
+        directive: kit_steps_byte_slice(line, COMMENT_PREFIX.count_bytes(), line.count_bytes()).trim().copy()
         if directive.starts_with("{prefix} ") || directive.starts_with("{prefix}\t") || directive == prefix {
             found.push(kit_steps_byte_slice(directive, prefix.count_bytes(), directive.count_bytes()).trim())
         }
@@ -194,15 +205,15 @@ kit_ui_invocation: fn(source: String, file: String, lint: Bool) -> KitUICall {
     rows: kit_ui_directives()
     loop raw in source.split("\n") {
         line: raw.trim().copy()
-        if !line.starts_with("//") { skip }
-        body: kit_steps_byte_slice(line, 2, line.count_bytes()).trim().copy()
+        if !line.starts_with(COMMENT_PREFIX) { skip }
+        body: kit_steps_byte_slice(line, COMMENT_PREFIX.count_bytes(), line.count_bytes()).trim().copy()
         if !body.starts_with("@") { skip }
         name: kit_steps_byte_slice(body, 1, body.count_bytes()).replace("\t", " ").split(" ").to_list()[0].copy()
         ^known: false
         loop row in rows {
             if row.name == name {
                 known = true
-                if row.capability != "" { call.refused = row.capability }
+                if row.capability != "" { call.refused = row.capability.copy() }
             }
         }
         if !known { call.refused = "unported fixture directive: {name}" }
@@ -230,16 +241,20 @@ kit_ui_invocation: fn(source: String, file: String, lint: Bool) -> KitUICall {
         argument: kit_ui_arg(source, row.name) ?? ""
         loop arg in row.argv {
             // A whole `$arg` word is the directive's words: `@build_option
-            // --bounds off` is the flag and its value.
+            // --backtrace off` is the flag and its value.
             if arg == "$arg" {
                 call.argv.extend(argument.replace("\t", " ").split(" ").filter(fn(word) { word != "" }).to_list())
                 skip
             }
             call.argv.push(arg.replace("$file", file).replace("$base", files.basename(file)).replace("$arg", argument).replace("$max", if maximum.len() >= 2 { maximum[1] } else { "" }))
         }
+        if row.name == "jet" && call.argv.len() == 0 {
+            call.refused = "@jet names no jet command"
+            return call
+        }
         call.parent = row.parent
-        call.exit = row.exit
-        call.streams = if lint && row.name != "a11y_cli" && row.name != "cost_cli" { "lint" } else { row.streams }
+        call.exit = row.exit.copy()
+        call.streams = if lint && row.name != "a11y_cli" && row.name != "cost_cli" && row.name != "api_cli" { "lint" } else { row.streams.copy() }
         call.unlocked_toolchain = row.name == "jetpack_e1250"
         call.hangar_tamper = row.name == "jetpack_hangar_digest_mismatch"
         call.fetch_first = row.name == "fetched_build_locked"
@@ -263,7 +278,7 @@ kit_ui_invocation: fn(source: String, file: String, lint: Bool) -> KitUICall {
         if row.name == "repl_deny" {
             loop line in source.split("\n") {
                 trimmed: line.trim()
-                if trimmed.copy() != "" && !trimmed.starts_with("//") {
+                if trimmed.copy() != "" && !trimmed.starts_with(COMMENT_PREFIX) {
                     call.stdin = "{call.stdin}{line}\n"
                 }
             }
@@ -504,7 +519,7 @@ kit_ui_stage_support: fn(root: String, directory: String, scratch: String) -> Bo
     ^holds: owned.len() > 0
     loop child in children {
         if child.name == ".git" || child.name == ".jet" { skip }
-        name: if child.name == "state" || child.name == "fixture-state" { ".jet" } else { child.name }
+        name: if child.name == "state" || child.name == "fixture-state" { ".jet" } else { child.name.copy() }
         if {
             child.is_dir && ((!child.name.starts_with(".") && kit_ui_project_entry(child.path) != "") || kit_ui_stage_support(root, files.join(directory, child.name), scratch)) -> {
                 holds = true
@@ -1001,8 +1016,70 @@ kit_ui_set_coverage: fn(rows: [KitUIRegistryRow], emitted: [String], rendered: [
     kit_expect_verdict("PASS", "diagnostic snapshot coverage")
 }
 
+// A test source that compares a committed snapshot with a live run, as its
+// code lines: a whole-line comment checks nothing, so it is dropped
+// (Tests/Guards/diagnostics_coverage.jet reads producers by the same rule).
+KitUIProducer: struct {
+    path: String,
+    code: String,
+}
+
+// `text` without its whole-line comments (`comment` opens one).
+kit_ui_code_lines: fn(text: String, comment: String) -> String {
+    ^kept: [String]{}
+    loop line in text.split("\n") {
+        if !line.trim().starts_with(comment) { kept.push(line.copy()) }
+    }
+    kept.join("\n")
+}
+
+// The producers under `directory` (relative to `root`): every `.case` and
+// every `.jet` under a package's `Tests` directory, skipping dot directories.
+kit_ui_producer_walk: fn(root: String, directory: String, tests: Bool, out: ^[KitUIProducer]) {
+    path: files.join(root, directory)
+    if !files.exists(path) {
+        return
+    }
+    loop child in (files.list_dir(path) !! panic("coverage producer scan: {err:Debug}")) {
+        relative: "{directory}/{child.name}"
+        if {
+            child.is_dir -> {
+                if !child.name.starts_with(".") { kit_ui_producer_walk(root, relative, tests || child.name == "Tests", ^out) }
+            }
+            child.name.ends_with(".case") || (tests && child.name.ends_with(".jet")) -> {
+                text: files.read(child.path) !! skip
+                out.push(KitUIProducer{path: relative, code: kit_ui_code_lines(text, if child.name.ends_with(".case") { "#" } else { "//" })})
+            }
+            else -> {}
+        }
+    }
+}
+
+// Whether a live producer compares the report fixture `name` in `directory`:
+// a producer's code names the file, or a producer builds the path from the
+// directory and an interpolated name (`"{directory}/{code}.stderr"`) and a
+// producer of its test package quotes the fixture's `stem` (`"E1327"`).
+kit_ui_producer_checked: fn(producers: [KitUIProducer], directory: String, name: String, stem: String) -> Bool {
+    loop producer in producers {
+        if producer.code.contains(name) { return true }
+    }
+    template: "{directory}/{{"
+    quoted: "\"{stem}\""
+    loop producer in producers {
+        at: producer.path.index("/Tests/") ?? skip
+        if !producer.code.contains(template) { skip }
+        package: kit_steps_byte_slice(producer.path, 0, at + 7)
+        loop other in producers {
+            if other.path.starts_with(package) && other.code.contains(quoted) { return true }
+        }
+    }
+    false
+}
+
 // Snapshot coverage over the registry, the implementation sources and every
-// rendered report. A blessed run rewrites the allowlist without its stale rows.
+// rendered report a live producer checks: each UI and lint entry's expected
+// snapshot, and each report fixture a producer names. A blessed run rewrites
+// the allowlist without its stale rows.
 kit_ui_coverage: fn(root: String, bless: Bool) -> KitVerdict {
     registry: files.read(files.join(root, "Compiler/Prelude/Diagnostics.jet")) !! return kit_expect_verdict("ERROR", "read diagnostic registry: {err:Debug}")
     allowlist: files.join(root, KIT_UI_ALLOWLIST)
@@ -1020,13 +1097,17 @@ kit_ui_coverage: fn(root: String, bless: Bool) -> KitVerdict {
     loop entry in kit_ui_collect(root, "Tests/UILint", true) {
         snapshots.push(files.join(root, entry.expected))
     }
+    ^producers: [KitUIProducer]{}
+    loop directory in ["Tests/Cases", "Compiler", "Jetpack"] { kit_ui_producer_walk(root, directory, false, ^producers) }
     loop pair in
         ["Tests/CLI\t.txt", "Tests/Release\t.txt", "Tests/Fixtures/CLIDiagnostics\t.stderr", "Tests/Fixtures/JetpackDiagnostics\t.stderr", "Tests/Fixtures/ModuleEvalDiagnostics\t.stderr"] {
         fields: pair.split("\t").to_list()
         path: files.join(root, fields[0])
         if !files.exists(path) { skip }
         loop child in (files.list_dir(path) !! panic("coverage report scan: {err:Debug}")) {
-            if !child.is_dir && child.name.ends_with(fields[1]) { snapshots.push(child.path) }
+            if child.is_dir || !child.name.ends_with(fields[1]) { skip }
+            stem: kit_steps_byte_slice(child.name, 0, child.name.count_bytes() - fields[1].count_bytes())
+            if kit_ui_producer_checked(producers, fields[0], child.name, stem) { snapshots.push(child.path.copy()) }
         }
     }
     ^rendered: [String]{}

@@ -177,7 +177,7 @@ sema_expand_items_head_target: fn(ast_names: NameTable, declaration: ImportDecl,
     loop bindings.len() > 0 {
         binding: bindings.pop() ?? break
         if name == binding.local {
-            return if binding.original == .Val(original) { Val("{binding.module_alias}.{original}") } else { Val(binding.module_alias) }
+            return if binding.original == .Val(original) { Val("{binding.module_alias}.{original}") } else { Val(binding.module_alias.copy()) }
         }
         if name.starts_with("{binding.local}.") {
             suffix: name.slice(binding.local.len(), name.len())
@@ -320,8 +320,8 @@ priv sema_expand_items_copies: fn(copied: [CtValue], copied_from: [CtValue]) -> 
 }
 
 priv sema_expand_items_unpack: fn(value: ^^CtValue) -> SemaExpandItemsUnpacked? {
-    if value.move() == .Struct(type_name, fields) {
-        if type_name != SEMA_EXPAND_ITEMS_PACK_TYPE { return None }
+    if value.move() == .Struct(type_name_value, fields) {
+        if type_name_value != SEMA_EXPAND_ITEMS_PACK_TYPE { return None }
         ^def_mod: ""
         ^data_type: ""
         ^source: ""
@@ -343,7 +343,7 @@ priv sema_expand_items_unpack: fn(value: ^^CtValue) -> SemaExpandItemsUnpacked? 
                 }
                 "copied" -> if entry.value == .List(rows) { copied = rows }
                 "copied_from" -> if entry.value == .List(rows) { copied_from = rows }
-                "data" -> data = entry.value
+                "data" -> data = entry.value.copy()
                 else -> {}
             }
         }
@@ -357,7 +357,7 @@ priv sema_expand_items_unpack: fn(value: ^^CtValue) -> SemaExpandItemsUnpacked? 
 priv sema_expand_items_raw_span: fn(tables: ASTTables, value: ExprNode) -> Span? {
     if ast_expr_kind(tables, value) != .TypedLit { return None }
     dsl: typed_lit_body_as_dsl(ast_expr_typed_lit(tables, value).body) ?? return None
-    Val(dsl.raw_span)
+    Val(dsl.raw_span.copy())
 }
 
 // Moves each generated token inside a copy to where the author wrote that
@@ -567,7 +567,7 @@ sema_expand_items_apply: fn(type_table: Interner, type_delta: ^[InternerDelta], 
             }
         }
         if index < 0 { skip }
-        unpacked: sema_expand_items_unpack(entry.value) ?? skip
+        unpacked: sema_expand_items_unpack(entry.value.copy()) ?? skip
         if unpacked.errors.len() > 0 {
             if program.items[index] == .Const(definition) {
                 loop err in unpacked.errors.move() {
@@ -622,8 +622,8 @@ sema_expand_items_apply: fn(type_table: Interner, type_delta: ^[InternerDelta], 
                 ^data_def: ast_const(name_intern(^ast_names, data_const_name), span, span, init)
                 data_def.is_pub = false
                 data_def.is_package_pub = false
-                data_def.ty = Val(parse_type_text(unpacked.data_type) ?? Type.Named{name: unpacked.data_type})
-                data_def.ct = Val(unpacked.data)
+                data_def.ty = Val(parse_type_text(unpacked.data_type) ?? Type.Named{name: unpacked.data_type.copy()})
+                data_def.ct = Val(unpacked.data.copy())
                 if unpacked.definition_module != "" {
                     data_def.definition_module = "{unpacked.definition_module}"
                     data_def.site_names = [loop s in site_names { "{s}" }]

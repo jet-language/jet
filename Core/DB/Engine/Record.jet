@@ -20,8 +20,11 @@ serial_len: fn(t: Int) -> Int {
         if t == 0 { return 0 }
         return t
     }
-    if t == 5 { return 6 }
-    if t == 6 || t == 7 { return 8 }
+    if t == {
+        5 -> return 6
+        6 | 7 -> return 8
+        else -> {}
+    }
     0
 }
 
@@ -46,8 +49,11 @@ serial_get: fn(buf: [U8], at: Int, t: Int, enc: Int) -> Mem {
     }
     if t == 10 { return base.mem_init(MEM_NULL | MEM_ZERO) }
     if t >= 1 && t <= 6 { return base.mem_int(get_signed(buf, at, serial_len(t))) }
-    if t == 7 { return base.mem_real(math.from_bits(get_signed(buf, at, 8))) }
-    if t == 8 || t == 9 { return base.mem_int(t - 8) }
+    if t == {
+        7 -> return base.mem_real(math.from_bits(get_signed(buf, at, 8)))
+        8 | 9 -> return base.mem_int(t - 8)
+        else -> {}
+    }
     base.mem_null()
 }
 
@@ -406,8 +412,11 @@ record_unpack: fn(info: KeyInfo, n_key: Int, key: [U8], p: ^UnpackedRecord) {
 decode_int: fn(t: Int, buf: [U8], at: Int) -> Int {
     if t <= 1 { return key_signed(buf, at, 1) }
     if t <= 4 { return key_signed(buf, at, t) }
-    if t == 5 { return key_signed(buf, at, 6) }
-    if t == 6 { return key_signed(buf, at, 8) }
+    if t == {
+        5 -> return key_signed(buf, at, 6)
+        6 -> return key_signed(buf, at, 8)
+        else -> {}
+    }
     t - 8
 }
 
@@ -433,11 +442,11 @@ coll_of: fn(info: KeyInfo, i: Int) -> Int {
     if i < info.colls.len() { info.colls[i] } else { COLL_NONE }
 }
 
-// sqlite3VdbeRecordCompareWithSkip: compare the n_key1-byte record at
-// buf[at] with p, negative when the record sorts first; with skip the
-// first fields are known equal. A corrupt record sets p.err_code and
-// compares 0.
-record_compare_with_skip: fn(n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord, skip: Bool) -> Int {
+// sqlite3VdbeRecordCompare and sqlite3VdbeRecordCompareWithSkip: compare
+// the n_key1-byte record at buf[at] with p, negative when the record sorts
+// first; with skip the first fields are known equal. A corrupt record sets
+// p.err_code and compares 0.
+record_compare: fn(n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord, *, skip: Bool{false}) -> Int {
     ^d1: 0
     ^i: 0
     ^sz_hdr1: 0
@@ -546,11 +555,6 @@ record_compare_with_skip: fn(n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord
     p.default_rc
 }
 
-// sqlite3VdbeRecordCompare.
-record_compare: fn(n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord) -> Int {
-    record_compare_with_skip(n_key1, buf, at, ^p, false)
-}
-
 // vdbeRecordCompareInt: the first field of p is an integer and the
 // record's header size fits in one byte.
 record_compare_int: fn(n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord) -> Int {
@@ -563,7 +567,7 @@ record_compare_int: fn(n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord) -> I
     v: p.u_i
     if v > lhs { return p.r1 }
     if v < lhs { return p.r2 }
-    if p.n_field > 1 { return record_compare_with_skip(n_key1, buf, at, ^p, true) }
+    if p.n_field > 1 { return record_compare(n_key1, buf, at, ^p, skip: true) }
     p.eq_seen = true
     p.default_rc
 }
@@ -593,7 +597,7 @@ record_compare_string: fn(n_key1: Int, buf: [U8], at: Int, p: ^UnpackedRecord) -
     res = n_str - n
     if res > 0 { return p.r2 }
     if res < 0 { return p.r1 }
-    if p.n_field > 1 { return record_compare_with_skip(n_key1, buf, at, ^p, true) }
+    if p.n_field > 1 { return record_compare(n_key1, buf, at, ^p, skip: true) }
     p.eq_seen = true
     p.default_rc
 }

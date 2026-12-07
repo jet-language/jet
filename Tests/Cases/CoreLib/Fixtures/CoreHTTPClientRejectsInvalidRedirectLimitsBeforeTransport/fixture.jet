@@ -9,13 +9,13 @@ use {
 
 http_crlf: fn() -> String { "\r\n" }
 
-http_read: fn(stream: ^net.TCPStream) -> String {
-    String.from_bytes(stream.read_bytes(4096, deadline: 1s) !! panic("read request")) !! panic("request UTF-8")
+#Deadline(1s) http_read: fn(stream: ^net.TCPStream) -> String {
+    String.from_bytes(stream.read_bytes(4096) !! panic("read request")) !! panic("request UTF-8")
 }
 
 http_reply: fn(stream: ^net.TCPStream, file: String) {
     bytes: files.read_bytes(file) !! panic("response bytes")
-    net.tcp_write_all_bytes(stream, bytes) !! panic("write response")
+    stream.write_bytes(bytes) !! panic("write response")
     net.tcp_close(stream) !! panic("drop peer stream")
 }
 
@@ -25,7 +25,7 @@ require_redirect: fn(request: HTTPRequest) {
         .Err(error) -> {
             if error == {
                 .Redirect(_) -> { _: 0 }
-                .InvalidMethod | .InvalidURL | .InvalidHeader | .InvalidStatus | .BodyConsumed | .InvalidFraming | .UnsupportedEncoding | .Canceled | .BodyTooLarge(_) | .Resolve(_) | .Connect(_) | .TLS(_) | .Timeout(_) | .Proxy(_) | .Protocol(_) | .IO(_) | .Policy(_) | .ResourceUnavailable(_) | .Internal(_) | .UnsupportedTarget(_) -> {
+                .InvalidMethod | .InvalidURL | .InvalidHeader | .InvalidStatus | .BodyConsumed | .InvalidFraming | .UnsupportedEncoding | .Canceled | .BodyTooLarge(_) | .Resolve(_) | .Connect(_) | .TLS(_) | .Timeout(_) | .Proxy(_) | .Protocol(_) | .IO(_) | .Policy(_) | .ResourceUnavailable(_) | .Internal(_) | .UnsupportedTarget(_) | .Decode(_) -> {
                     panic("original Redirect variant lost")
                 }
             }
@@ -68,7 +68,7 @@ check_redirect_limits: fn() Err! {
                     crlf: http_crlf()
                     next: step + 1
                     response: "HTTP/1.1 302 Found{crlf}Location: /{chain}/{next}{crlf}Content-Length: 0{crlf}Connection: close{crlf}{crlf}"
-                    net.tcp_write_all_bytes(stream, response.bytes()) !! panic("redirect response")
+                    stream.write_bytes(response.bytes()) !! panic("redirect response")
                     net.tcp_close(stream) !! panic("drop")
                 }
             }

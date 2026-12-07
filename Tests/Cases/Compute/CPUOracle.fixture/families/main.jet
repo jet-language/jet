@@ -1,0 +1,122 @@
+use compute: core.compute
+
+// A second implementation of every exactly comparable kernel of the kernel
+// IR, in plain Jet over the row-major buffers: `launch` admits its answer
+// only when it equals the CPU oracle's, and the program compares the two
+// again.
+Reference: struct {
+    impl compute.Accelerator {
+        name: fn(self) -> String { "Reference" }
+
+        kind: fn(self) -> String { "test" }
+
+        caps: fn(self) -> [String] { [String]{compute.KERNEL_IR, "add", "sub", "mul", "div", "maximum", "minimum", "negate", "abs", "matmul"} }
+
+        launch: fn(self, kernel: String, buffers: [[Float]], shapes: [[Int]]) -[GPU]> [Float] compute.ComputeError! {
+            Ok(if kernel == {
+                "matmul" -> reference_matmul(buffers[0], buffers[1], shapes[0], shapes[1])
+                "negate" -> [loop x in buffers[0] { -x }]
+                "abs" -> [loop x in buffers[0] { if x < 0.0 { -x } else { x } }]
+                else -> [loop (index, x) in buffers[0] { reference_binary(kernel, x, buffers[1][index]) }]
+            })
+        }
+    }
+}
+
+reference_binary: fn(kernel: String, x: Float, y: Float) -> Float {
+    if kernel == {
+        "add" -> x + y
+        "sub" -> x - y
+        "mul" -> x * y
+        "div" -> x / y
+        "maximum" -> if x > y { x } else { y }
+        else -> if x < y { x } else { y }
+    }
+}
+
+reference_matmul: fn(left: [Float], right: [Float], left_shape: [Int], right_shape: [Int]) -> [Float] {
+    rows: left_shape[0]
+    inner: left_shape[1]
+    cols: right_shape[1]
+    ^out: [Float]{}
+    loop row in 0..<rows {
+        loop column in 0..<cols {
+            ^total: Float{0.0}
+            loop k in 0..<inner { total += left[row * inner + k] * right[k * cols + column] }
+            out.push(total)
+        }
+    }
+    out
+}
+
+// The CPU oracle's answer to `kernel`, called through the public operation.
+oracle: fn(kernel: String, a: Tensor, b: Tensor) -> Tensor compute.ComputeError! {
+    if kernel == {
+        "add" -> compute.add(a, b)!
+        "sub" -> compute.sub(a, b)!
+        "mul" -> compute.mul(a, b)!
+        "div" -> compute.div(a, b)!
+        "maximum" -> compute.maximum(a, b)!
+        "minimum" -> compute.minimum(a, b)!
+        "negate" -> compute.negate(b)!
+        "abs" -> compute.abs(a)!
+        else -> compute.matmul(a, b)!
+    }
+}
+
+#Kernel(.parallel) lane: fn(x: Int, y: Int) -> Int { x * 3 + y }
+
+product: fn(left: Tensor, right: Tensor) -> Tensor { compute.mul(left, right) !! panic("product") }
+
+run: fn() {
+    a: compute.reshape(compute.from_list([1.5, -2.0, 3.0, 4.0]) !! panic("a"), [2, 2]) !! panic("a")
+    b: compute.reshape(compute.from_list([0.5, 8.0, 0.25, 2.0]) !! panic("b"), [2, 2]) !! panic("b")
+
+    // operations: each kernel on the provider backend against the CPU oracle
+    loop kernel in [String]{"add", "sub", "mul", "div", "maximum", "minimum", "negate", "abs", "matmul"} {
+        operands: if kernel == {
+            "negate" -> [Tensor]{b.copy()}
+            "abs" -> [Tensor]{a.copy()}
+            else -> [Tensor]{a.copy(), b.copy()}
+        }
+        launched: compute.launch(Reference{}, kernel, operands) !! panic("launch {kernel}: {err:Debug}")
+        cpu: oracle(kernel, a.copy(), b.copy()) !! panic("oracle {kernel}: {err:Debug}")
+        print("{kernel}:{compute.to_list(launched)} cpu:{compute.to_list(launched) == compute.to_list(cpu)} on:{compute.device(launched)}")
+    }
+
+    // storage
+    ^grid: compute.zeros([2, 2]) !! panic("grid")
+    compute.set(^grid, [1, 0], 7.0) !! panic("set")
+    print("storage:{compute.to_list(grid)} get:{compute.get(grid, [1, 0]) !! panic("get")}")
+
+    // views
+    values: compute.from_list([1.0, 2.0, 3.0, 4.0]) !! panic("values")
+    window: values[1..2].copy()
+    print("view:{compute.to_list(window)}")
+
+    // precision: the F32 tile against the F64 product of F32-exact values
+    tile: compute.matmul_f32_tile(a, b) !! panic("tile")
+    wide: compute.matmul(a, b) !! panic("wide")
+    print("precision:{compute.to_list(tile)} f64:{compute.to_list(tile) == compute.to_list(wide)}")
+
+    // placement and streams
+    placed: compute.on_device(a, compute.device_cpu()) !! panic("placed")
+    print("placement:{compute.device(placed)}")
+    stream: compute.stream_new_on(compute.device_auto()) !! panic("stream")
+    compute.stream_sync(stream) !! panic("sync")
+    print("stream:{compute.stream_show(stream)}")
+
+    // kernels
+    print("kernel:{lane(4, 2)}")
+
+    // derivatives
+    left: compute.from_list([2.0]) !! panic("left")
+    right: compute.from_list([3.0]) !! panic("right")
+    gradient: compute.gradient(product, left, right)
+    print("gradient:{compute.to_list(gradient.left)}")
+
+    // serialization
+    wire: compute.serialize(a) !! panic("wire")
+    back: compute.deserialize(wire) !! panic("back")
+    print("serialization:{compute.to_list(back) == compute.to_list(a)} shape:{compute.shape(back)}")
+}

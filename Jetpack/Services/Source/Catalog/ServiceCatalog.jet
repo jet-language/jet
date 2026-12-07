@@ -9,15 +9,48 @@ use {
     process: core.process
 }
 
-// Every Services failure is final diagnostic text.
+// A Services failure is final diagnostic text. A reservation conflict also
+// names the declared port or socket a live listener already holds, so a
+// caller tells it apart by type rather than by its text.
 #Error
 ServicesError: struct {
     message: String,
+    conflict: ServiceConflict?,
 
-    new: fn(message: String) -> ServicesError { ServicesError{message: message.copy()} }
+    new: fn(message: String) -> ServicesError { ServicesError{message: message.copy(), conflict: None} }
+
+    in_use: fn(conflict: ServiceConflict, message: String) -> ServicesError {
+        ServicesError{message: message.copy(), conflict: Val(conflict.copy())}
+    }
 
     impl From(IOError) {
-        from: fn(error: IOError) -> ServicesError { return ServicesError{message: "{error}"} }
+        from: fn(error: IOError) -> ServicesError { return ServicesError{message: "{error}", conflict: None} }
+    }
+}
+
+// A declared port, or a declared project-relative socket path, that a live
+// listener already held when the supervisor reserved it.
+ServiceConflict: enum {
+    Port(Int),
+    Socket(String),
+
+    // The value of the lifecycle record's `conflict=` line.
+    record: fn(self) -> String {
+        if self == {
+            .Port(port) -> "port:{port}"
+            .Socket(path) -> "socket:{path}"
+        }
+    }
+
+    // The conflict a lifecycle `conflict=` value records; None when it is
+    // malformed.
+    parse: fn(text: String) -> ServiceConflict? {
+        pair: text.split_once(":") ?? return None
+        if pair.before == {
+            "port" -> Val(ServiceConflict.Port(Int.parse(pair.after) !! return None))
+            "socket" -> if pair.after == "" { None } else { Val(ServiceConflict.Socket(pair.after)) }
+            else -> None
+        }
     }
 }
 
@@ -472,6 +505,9 @@ services_image_run_command: fn(plan: DevServicePlan) -> [String] ServicesError! 
             return Err(ServicesError.new("service {plan.name} has an invalid empty run command"))
         }
         return Ok(run.copy())
+    }
+    if plan.run_output == .Val(output) {
+        return Err(ServicesError.new("service {plan.name} runs the Service output `{output}`, which an image cannot carry until the package build is verified"))
     }
     kind: services_catalog(plan.name) ?? return Err(ServicesError.new("service {plan.name} has no run command and is not a built-in service"))
     kind.require_runtime(plan.name)!

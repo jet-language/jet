@@ -89,7 +89,7 @@ Atom: struct {
 }
 
 priv atom_field: fn(name: String) -> Atom [FieldError]! {
-    atom: Atom.new(name) !! return Err([FieldError{path: "", reason: err.reason}])
+    atom: Atom.new(name) !! return Err([FieldError{path: "", reason: err.reason.copy()}])
     Ok(atom)
 }
 
@@ -174,7 +174,7 @@ to_json: fn(bytes: [U8], limits: EncodingLimits{EncodingLimits.safe()}) -> Strin
 /// decode<String>([U8]{131, 97, 2}) == .Err(_) // => true
 /// ```
 decode: fn<T: Decode>(bytes: [U8], layout: TermLayout{.Map}, strings: StringEncoding{.UTF8Binary}, byte_arrays: ByteEncoding{.Binary}, limits: EncodingLimits{EncodingLimits.safe()}) -> T [FieldError]! {
-    tree: read(bytes, false, layout, strings, limits) !! return Err([FieldError]{FieldError{path: err.path, reason: "{err.kind:Debug}: {err.reason}"}})
+    tree: read(bytes, false, layout, strings, limits) !! return Err([FieldError]{FieldError{path: err.path.copy(), reason: "{err.kind:Debug}: {err.reason}"}})
     previous: rt.etf_strings_enter(if strings == .UTF8Binary { 1 } else { 2 })
     if tree.decode<T>() == {
         .Ok(value) -> {
@@ -213,7 +213,7 @@ encode: fn<T: Encode>(value: T, layout: TermLayout{.Map}, strings: StringEncodin
     if limits.max_total_bytes == Val(total) && writer.out.len() > total {
         return Err(etf_error(.Limit, 0, "", "max_total_bytes {total} exceeded by the ETF output"))
     }
-    Ok(writer.out)
+    Ok(writer.out.copy())
 }
 
 priv etf_error: fn(kind: EncodingErrorKind, offset: Int, path: String, reason: String) -> EncodingError {
@@ -279,14 +279,17 @@ priv read: fn(bytes: [U8], view: Bool, layout: TermLayout, strings: StringEncodi
 
 // What the native identity tags this data profile refuses are.
 priv identity_name: fn(op: Int) -> String? {
-    if op == 88 || op == 103 { return Val("a pid") }
-    if op == 89 || op == 102 || op == 120 { return Val("a port") }
-    if op == 90 || op == 101 || op == 114 { return Val("a reference") }
-    if op == 112 || op == 117 { return Val("a fun") }
-    if op == 113 { return Val("an export") }
-    if op == 121 { return Val("a LOCAL_EXT term") }
-    if op == 82 { return Val("an atom-cache reference") }
-    if op == 68 || op == 69 { return Val("a distribution header") }
+    if op == {
+        88 | 103 -> return Val("a pid")
+        89 | 102 | 120 -> return Val("a port")
+        90 | 101 | 114 -> return Val("a reference")
+        112 | 117 -> return Val("a fun")
+        113 -> return Val("an export")
+        121 -> return Val("a LOCAL_EXT term")
+        82 -> return Val("an atom-cache reference")
+        68 | 69 -> return Val("a distribution header")
+        else -> {}
+    }
     None
 }
 
@@ -354,126 +357,130 @@ priv TermReader: struct {
         }
         self.need(1, path) !! return Err(err)
         op: self.byte()
-        if op == 97 {
-            self.need(1, path) !! return Err(err)
-            value: self.byte()
-            return Ok(Dyn.Int(value))
-        }
-        if op == 98 {
-            self.need(4, path) !! return Err(err)
-            raw: self.take_u32()
-            return Ok(Dyn.Int(if raw >= 2147483648 { raw - 4294967296 } else { raw }))
-        }
-        if op == 110 || op == 111 {
-            self.need(if op == 110 { 2 } else { 5 }, path) !! return Err(err)
-            ^count: 0
-            if op == 110 { count = self.byte() } else { count = self.take_u32() }
-            self.need(1, path) !! return Err(err)
-            sign: self.byte()
-            if sign > 1 {
-                return Err(self.fail(.Syntax, path, "a bignum sign byte is 0 or 1, not {sign}"))
-            }
-            self.item(count, path, "a bignum") !! return Err(err)
-            ^magnitude: 0
-            loop i in 0..<count {
-                magnitude = magnitude * 256 + (Int{self.bytes[self.at + count - 1 - i]})
-            }
-            self.at += count
-            return Ok(Dyn.Int(if sign == 1 { -magnitude } else { magnitude }))
-        }
-        if op == 70 {
-            self.need(8, path) !! return Err(err)
-            value: binary.unpack_f64be(self.bytes, self.at) ?? return Err(self.fail(.Syntax, path, "a NEW_FLOAT_EXT needs eight bytes"))
-            self.at += 8
-            return self.finite(value, path)!
-        }
-        if op == 99 {
-            // FLOAT_EXT: 31 bytes of printf text, NUL-padded.
-            self.need(31, path) !! return Err(err)
-            ^text: [U8]{}
-            loop i in 0..<31 {
-                b: self.bytes[self.at + i]
-                if b == (U8{0}) { break }
-                text.push(b)
-            }
-            self.at += 31
-            digits: stream.text_from_bytes(text) !! return Err(self.fail(.Syntax, path, "a FLOAT_EXT is not ASCII text"))
-            value: Float.parse(digits.trim()) !! return Err(self.fail(.Syntax, path, "a FLOAT_EXT does not hold a float"))
-            return self.finite(value, path)!
-        }
-        if op == 100 || op == 115 || op == 118 || op == 119 {
-            name: self.atom(op, path) !! return Err(err)
-            if name == "true" { return Ok(Dyn.Bool(true)) }
-            if name == "false" { return Ok(Dyn.Bool(false)) }
-            if name == "nil" && !self.view { return Ok(Dyn.Null) }
-            return Ok(Dyn.Text(name))
-        }
-        if op == 104 || op == 105 {
-            self.need(if op == 104 { 1 } else { 4 }, path) !! return Err(err)
-            ^count: 0
-            if op == 104 { count = self.byte() } else { count = self.take_u32() }
-            return self.elements(count, path, depth)!
-        }
-        if op == 106 { return Ok(Dyn.Array([Dyn]{})) }
-        if op == 107 {
-            self.need(2, path) !! return Err(err)
-            count: self.take_u16()
-            self.item(count, path, "a byte list") !! return Err(err)
-            ^items: [Dyn]{}
-            loop _ in 0..<count {
+        if op == {
+            97 -> {
+                self.need(1, path) !! return Err(err)
                 value: self.byte()
-                items.push(Dyn.Int(value))
+                return Ok(Dyn.Int(value))
             }
-            return Ok(Dyn.Array(items))
-        }
-        if op == 108 {
-            self.need(4, path) !! return Err(err)
-            count: self.take_u32()
-            proplist: !self.view && self.layout == .Proplist && count > 0 && self.bytes.len() - self.at >= 2 && Int{self.bytes[self.at]} == 104 && Int{self.bytes[self.at + 1]} == 2
-            ^tree: Dyn.Null
-            if proplist { tree = self.pairs(count, path, depth) !! return Err(err) } else {
-                tree = self.elements(count, path, depth) !! return Err(err)
+            98 -> {
+                self.need(4, path) !! return Err(err)
+                raw: self.take_u32()
+                return Ok(Dyn.Int(if raw >= 2147483648 { raw - 4294967296 } else { raw }))
             }
-            self.need(1, path) !! return Err(err)
-            if (Int{self.bytes[self.at]}) != 106 {
-                return Err(self.fail(.Unsupported, path, "an improper list (its tail is not NIL)"))
-            }
-            self.at += 1
-            return Ok(tree)
-        }
-        if op == 109 || op == 77 {
-            self.need(if op == 109 { 4 } else { 5 }, path) !! return Err(err)
-            count: self.take_u32()
-            if op == 77 {
-                bits: self.byte()
-                if bits != 8 {
-                    return Err(self.fail(.Unsupported, path, "a bitstring whose last byte holds {bits} bits is not byte-aligned"))
+            110 | 111 -> {
+                self.need(if op == 110 { 2 } else { 5 }, path) !! return Err(err)
+                ^count: 0
+                if op == 110 { count = self.byte() } else { count = self.take_u32() }
+                self.need(1, path) !! return Err(err)
+                sign: self.byte()
+                if sign > 1 {
+                    return Err(self.fail(.Syntax, path, "a bignum sign byte is 0 or 1, not {sign}"))
                 }
+                self.item(count, path, "a bignum") !! return Err(err)
+                ^magnitude: 0
+                loop i in 0..<count {
+                    magnitude = magnitude * 256 + (Int{self.bytes[self.at + count - 1 - i]})
+                }
+                self.at += count
+                return Ok(Dyn.Int(if sign == 1 { -magnitude } else { magnitude }))
             }
-            self.item(count, path, "a binary") !! return Err(err)
-            payload: slice(self.bytes, self.at, self.at + count)
-            self.at += count
-            return Ok(Dyn.Bytes(payload))
-        }
-        if op == 116 {
-            self.need(4, path) !! return Err(err)
-            count: self.take_u32()
-            self.arity(count, 2, path) !! return Err(err)
-            ^entries: [{key: String, value: Dyn}]{}
-            loop i in 0..<count {
-                key: self.key("{path}[key {i}]") !! return Err(err)
-                loop entry in entries {
-                    if entry.key == key {
-                        return Err(self.fail(.Syntax, path, "two map keys are the text {key:Debug}"))
+            70 -> {
+                self.need(8, path) !! return Err(err)
+                value: binary.unpack_f64be(self.bytes, self.at) ?? return Err(self.fail(.Syntax, path, "a NEW_FLOAT_EXT needs eight bytes"))
+                self.at += 8
+                return self.finite(value, path)!
+            }
+            99 -> {
+                // FLOAT_EXT: 31 bytes of printf text, NUL-padded.
+                self.need(31, path) !! return Err(err)
+                ^text: [U8]{}
+                loop i in 0..<31 {
+                    b: self.bytes[self.at + i]
+                    if b == (U8{0}) { break }
+                    text.push(b)
+                }
+                self.at += 31
+                digits: stream.text_from_bytes(text) !! return Err(self.fail(.Syntax, path, "a FLOAT_EXT is not ASCII text"))
+                value: Float.parse(digits.trim()) !! return Err(self.fail(.Syntax, path, "a FLOAT_EXT does not hold a float"))
+                return self.finite(value, path)!
+            }
+            100 | 115 | 118 | 119 -> {
+                name: self.atom(op, path) !! return Err(err)
+                if name == {
+                    "true" -> return Ok(Dyn.Bool(true))
+                    "false" -> return Ok(Dyn.Bool(false))
+                    else -> {}
+                }
+                if name == "nil" && !self.view { return Ok(Dyn.Null) }
+                return Ok(Dyn.Text(name))
+            }
+            104 | 105 -> {
+                self.need(if op == 104 { 1 } else { 4 }, path) !! return Err(err)
+                ^count: 0
+                if op == 104 { count = self.byte() } else { count = self.take_u32() }
+                return self.elements(count, path, depth)!
+            }
+            106 -> return Ok(Dyn.Array([Dyn]{}))
+            107 -> {
+                self.need(2, path) !! return Err(err)
+                count: self.take_u16()
+                self.item(count, path, "a byte list") !! return Err(err)
+                ^items: [Dyn]{}
+                loop _ in 0..<count {
+                    value: self.byte()
+                    items.push(Dyn.Int(value))
+                }
+                return Ok(Dyn.Array(items))
+            }
+            108 -> {
+                self.need(4, path) !! return Err(err)
+                count: self.take_u32()
+                proplist: !self.view && self.layout == .Proplist && count > 0 && self.bytes.len() - self.at >= 2 && Int{self.bytes[self.at]} == 104 && Int{self.bytes[self.at + 1]} == 2
+                ^tree: Dyn.Null
+                if proplist { tree = self.pairs(count, path, depth) !! return Err(err) } else {
+                    tree = self.elements(count, path, depth) !! return Err(err)
+                }
+                self.need(1, path) !! return Err(err)
+                if (Int{self.bytes[self.at]}) != 106 {
+                    return Err(self.fail(.Unsupported, path, "an improper list (its tail is not NIL)"))
+                }
+                self.at += 1
+                return Ok(tree)
+            }
+            109 | 77 -> {
+                self.need(if op == 109 { 4 } else { 5 }, path) !! return Err(err)
+                count: self.take_u32()
+                if op == 77 {
+                    bits: self.byte()
+                    if bits != 8 {
+                        return Err(self.fail(.Unsupported, path, "a bitstring whose last byte holds {bits} bits is not byte-aligned"))
                     }
                 }
-                value: self.term("{path}[{key:Debug}]", depth + 1) !! return Err(err)
-                entries.push({key: key, value: value})
+                self.item(count, path, "a binary") !! return Err(err)
+                payload: slice(self.bytes, self.at, self.at + count)
+                self.at += count
+                return Ok(Dyn.Bytes(payload))
             }
-            return Ok(stream.object_from_entries(entries))
-        }
-        if op == 80 {
-            return Err(self.fail(.Unsupported, path, "a compressed term is only the whole input"))
+            116 -> {
+                self.need(4, path) !! return Err(err)
+                count: self.take_u32()
+                self.arity(count, 2, path) !! return Err(err)
+                ^entries: [{key: String, value: Dyn}]{}
+                loop i in 0..<count {
+                    key: self.key("{path}[key {i}]") !! return Err(err)
+                    loop entry in entries {
+                        if entry.key == key {
+                            return Err(self.fail(.Syntax, path, "two map keys are the text {key:Debug}"))
+                        }
+                    }
+                    value: self.term("{path}[{key:Debug}]", depth + 1) !! return Err(err)
+                    entries.push({key: key, value: value})
+                }
+                return Ok(stream.object_from_entries(entries))
+            }
+            80 -> return Err(self.fail(.Unsupported, path, "a compressed term is only the whole input"))
+            else -> {}
         }
         if identity_name(op) == Val(name) {
             return Err(self.fail(.Unsupported, path, "{name} (tag {op}) is a native identity, not data"))
@@ -546,65 +553,68 @@ priv TermReader: struct {
     key: fn(^self, path: String) -> String EncodingError! {
         self.need(1, path) !! return Err(err)
         op: self.byte()
-        if op == 100 || op == 115 || op == 118 || op == 119 { return self.atom(op, path)! }
-        if op == 109 {
-            self.need(4, path) !! return Err(err)
-            count: self.take_u32()
-            self.item(count, path, "a binary key") !! return Err(err)
-            raw: slice(self.bytes, self.at, self.at + count)
-            self.at += count
-            text: stream.text_from_bytes(raw) !! return Err(self.fail(.Syntax, path, "a binary key is not valid UTF-8"))
-            return Ok(text)
-        }
-        if op == 106 { return Ok("") }
-        if op == 107 || op == 108 {
-            ^raw: [U8]{}
-            if op == 107 {
-                self.need(2, path) !! return Err(err)
-                count: self.take_u16()
-                self.item(count, path, "a byte-list key") !! return Err(err)
-                loop _ in 0..<count {
-                    element: self.byte()
-                    if self.view { append_scalar(^raw, element) } else { raw.push(U8{element}) }
-                }
-            } else {
+        if op == {
+            100 | 115 | 118 | 119 -> return self.atom(op, path)!
+            109 -> {
                 self.need(4, path) !! return Err(err)
                 count: self.take_u32()
-                self.arity(count, 2, path) !! return Err(err)
-                loop _ in 0..<count {
-                    self.need(1, path) !! return Err(err)
-                    element: self.byte()
-                    ^scalar: -1
-                    if element == 97 {
-                        self.need(1, path) !! return Err(err)
-                        scalar = self.byte()
-                    } else if element == 98 {
-                        self.need(4, path) !! return Err(err)
-                        scalar = self.take_u32()
-                    }
-                    if self.view {
-                        if scalar < 0 || scalar > 1114111 || (scalar >= 55296 && scalar <= 57343) {
-                            return Err(self.fail(.Syntax, path, "a list key holds something other than Unicode scalars"))
-                        }
-                        append_scalar(^raw, scalar)
-                    } else {
-                        if scalar < 0 || scalar > 255 {
-                            return Err(self.fail(.Syntax, path, "a list key holds something other than bytes"))
-                        }
-                        raw.push(U8{scalar})
-                    }
-                    if raw.len() > self.limits.max_item_bytes {
-                        return Err(self.fail(.Limit, path, "max_item_bytes {self.limits.max_item_bytes} exceeded by a list key"))
-                    }
-                }
-                self.need(1, path) !! return Err(err)
-                tail: self.byte()
-                if tail != 106 {
-                    return Err(self.fail(.Unsupported, path, "an improper list (its tail is not NIL)"))
-                }
+                self.item(count, path, "a binary key") !! return Err(err)
+                raw: slice(self.bytes, self.at, self.at + count)
+                self.at += count
+                text: stream.text_from_bytes(raw) !! return Err(self.fail(.Syntax, path, "a binary key is not valid UTF-8"))
+                return Ok(text)
             }
-            text: stream.text_from_bytes(raw) !! return Err(self.fail(.Syntax, path, "a list key is not UTF-8 text"))
-            return Ok(text)
+            106 -> return Ok("")
+            107 | 108 -> {
+                ^raw: [U8]{}
+                if op == 107 {
+                    self.need(2, path) !! return Err(err)
+                    count: self.take_u16()
+                    self.item(count, path, "a byte-list key") !! return Err(err)
+                    loop _ in 0..<count {
+                        element: self.byte()
+                        if self.view { append_scalar(^raw, element) } else { raw.push(U8{element}) }
+                    }
+                } else {
+                    self.need(4, path) !! return Err(err)
+                    count: self.take_u32()
+                    self.arity(count, 2, path) !! return Err(err)
+                    loop _ in 0..<count {
+                        self.need(1, path) !! return Err(err)
+                        element: self.byte()
+                        ^scalar: -1
+                        if element == 97 {
+                            self.need(1, path) !! return Err(err)
+                            scalar = self.byte()
+                        } else if element == 98 {
+                            self.need(4, path) !! return Err(err)
+                            scalar = self.take_u32()
+                        }
+                        if self.view {
+                            if scalar < 0 || scalar > 1114111 || (scalar >= 55296 && scalar <= 57343) {
+                                return Err(self.fail(.Syntax, path, "a list key holds something other than Unicode scalars"))
+                            }
+                            append_scalar(^raw, scalar)
+                        } else {
+                            if scalar < 0 || scalar > 255 {
+                                return Err(self.fail(.Syntax, path, "a list key holds something other than bytes"))
+                            }
+                            raw.push(U8{scalar})
+                        }
+                        if raw.len() > self.limits.max_item_bytes {
+                            return Err(self.fail(.Limit, path, "max_item_bytes {self.limits.max_item_bytes} exceeded by a list key"))
+                        }
+                    }
+                    self.need(1, path) !! return Err(err)
+                    tail: self.byte()
+                    if tail != 106 {
+                        return Err(self.fail(.Unsupported, path, "an improper list (its tail is not NIL)"))
+                    }
+                }
+                text: stream.text_from_bytes(raw) !! return Err(self.fail(.Syntax, path, "a list key is not UTF-8 text"))
+                return Ok(text)
+            }
+            else -> {}
         }
         if identity_name(op) == Val(name) {
             return Err(self.fail(.Unsupported, path, "{name} (tag {op}) is a native identity, not data"))

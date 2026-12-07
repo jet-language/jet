@@ -344,12 +344,16 @@ sema_prelude_conversion_spelling: fn(type_table: Interner, type_delta: [Interner
 
 // The message a Prelude conversion gives the default `Err`, as its
 // Prelude/Errors.jet declaration writes it: a refused send's names no
-// payload, which need not be displayable; a refused allocation reports without
-// allocating (static text, never the formatted AllocError); every other
-// member shows itself.
+// payload, which need not be displayable; a closed receive's has no value
+// to show; a refused allocation reports without allocating (static text,
+// never the formatted AllocError); every other member shows itself.
 sema_prelude_conversion_message: fn(leaf: String) -> String {
-    if leaf == "SendError" { return "send on a closed channel" }
-    if leaf == "AllocError" { return "memory allocation refused" }
+    if leaf == {
+        "SendError" -> return "send on a closed channel"
+        "Closed" -> return "receive on a closed channel"
+        "AllocError" -> return "memory allocation refused"
+        else -> {}
+    }
     "{{error:Debug}}"
 }
 
@@ -1018,7 +1022,7 @@ sema_error_conversion_items: fn(type_table: Interner, type_delta: ^[InternerDelt
                 convention: if kept { definition.methods[0].params[0].convention } else { AccessConvention.Move }
                 if !kept {
                     loop marker in definition.markers {
-                        facts.push(AppliedRuleApplication{marker: marker, target: Val(route.from_span), site: Val(RuleSite.Impl)})
+                        facts.push(AppliedRuleApplication{marker: marker, target: Val(route.from_span.copy()), site: Val(RuleSite.Impl)})
                     }
                 }
                 routine: sema_error_conversion_routine(type_table, ^type_delta, ^ast_names, route, ast_name_text(ast_names, param_name), convention, type_params, declared_types, package_types, ^edges, ^diagnostics) ?? skip
@@ -1507,7 +1511,7 @@ sema_inject_prelude_error_conversions: fn(tables: ASTTables, module_identity: St
         }
         conversion: built.function
         routine_name: built.name
-        ^conv_tables: built.tables
+        ^conv_tables: built.tables.copy()
         // The routine's names past the shared table (its parameter's among
         // them) live in conv_delta; its signature reads them through the
         // tables' name overlay, as a body check's own tables do.
@@ -1727,7 +1731,9 @@ sema_check_failure_contract_type: fn(type_delta: ^[InternerDelta], ty: TypeID, s
             if unresolved && !generic_names.contains(name) {
                 diagnostics.push(sema_unknown_type_name(name, span, sema_failure_declared_type_names(environment, program), sema_call_source_word_span(environment, program, span, name)))
             }
-            if !unresolved && !private_core && sema_failure_written_name_unknown(^type_delta, name, generic_names, environment, program, Val(span)) {
+            if sema_type_written_projection(name, generic_names) == .Val(parameter) {
+                diagnostics.push(sema_type_written_projection_error(name, parameter, span))
+            } else if !unresolved && !private_core && sema_failure_written_name_unknown(^type_delta, name, generic_names, environment, program, Val(span)) {
                 diagnostics.push(sema_unknown_type_name(name, span, sema_failure_declared_type_names(environment, program), sema_call_source_word_span(environment, program, span, name)))
             } else if !unresolved && !private_core && sema_failure_core_leaf_ambiguity(^type_delta, name, generic_names, span, environment, program) == .Val(ambiguous) {
                 diagnostics.push(ambiguous)
@@ -1810,7 +1816,7 @@ sema_check_failure_contract_type: fn(type_delta: ^[InternerDelta], ty: TypeID, s
         .Union(members) -> {
             sema_type_union_case_conflicts_in(type_delta, members, environment, program, span, ^diagnostics)
             loop member in members {
-                if sema_union_member_open(program.registration_graph.interner, type_delta, member, generic_names) {
+                if sema_union_member_refused(^type_delta, member, generic_names, environment, program) {
                     diagnostics.push(sema_error("E0363", span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, member))}` can't be a union member", "anonymous unions hold concrete closed types — not type parameters, trait objects, or function types", "use a named enum when a member needs an open shape"))
                 }
                 sema_check_failure_contract_type(^type_delta, member, span, false, generic_names, environment, program, ^diagnostics)
@@ -1949,11 +1955,10 @@ priv sema_unknown_type_suggestion: fn(name: String, declared: [String]) -> Strin
 }
 
 sema_unknown_type_name: fn(name: String, span: Span, declared: [String], name_span: Span?) -> Diagnostic {
-    if name == "Text" {
-        return sema_error("E0119", span, "there's no type called `Text`", "Jet's text type is `String`", "write `String` instead of `Text`")
-    }
-    if name == "Any" {
-        return sema_error("E0119", span, "there's no type called `Any`", "Jet has no catch-all type, since every value has one type the compiler knows", "use an enum for a closed set of types, a trait for an open set, or `reflect.of(value)` to inspect any value")
+    if name == {
+        "Text" -> return sema_error("E0119", span, "there's no type called `Text`", "Jet's text type is `String`", "write `String` instead of `Text`")
+        "Any" -> return sema_error("E0119", span, "there's no type called `Any`", "Jet has no catch-all type, since every value has one type the compiler knows", "use an enum for a closed set of types, a trait for an open set, or `reflect.of(value)` to inspect any value")
+        else -> {}
     }
     if sema_dead_key_type_name(name, span, declared, name_span) == .Val(dead) { return dead }
     if sema_type_core_path_import(name) == .Val(import) {
@@ -2064,6 +2069,15 @@ sema_failure_core_leaf_unanswered: fn(type_delta: ^[InternerDelta], name: String
         }
     }
     sema_type_core_leaf_unanswered(^type_delta, graph, sema_scope_caller_row(environment, graph), name, generic_names) != None
+}
+
+// Whether `member` can't be an anonymous union member (E0363): an open one
+// (sema_union_member_open), or a trait named as a member (`Shown | Int`),
+// which is a trait object.
+sema_union_member_refused: fn(type_delta: ^[InternerDelta], member: TypeID, generic_names: [String], environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
+    if sema_union_member_open(program.registration_graph.interner, type_delta, member, generic_names) { return true }
+    resolved: sema_call_resolved_type(^type_delta, member, environment, program)
+    types_view(program.registration_graph.interner, type_delta, resolved) == .TraitObject(_)
 }
 
 // A member with an open shape, or a member that mentions one of the
@@ -2410,7 +2424,7 @@ sema_never_module_call_diverges: fn(type_delta: ^[InternerDelta], tables: ASTTab
     imported: found ?? return false
     if !sema_call_core_import_is_unshadowed(environment, program, scopes, imported) { return false }
     member: sema_call_core_import_member(imported, method) ?? return false
-    ^module_name: imported.module_name
+    ^module_name: imported.module_name.copy()
     ^module_identity: sema_call_core_import_source_identity(environment, program, imported) ?? module_none()
     if nested {
         if imported.item != None { return false }

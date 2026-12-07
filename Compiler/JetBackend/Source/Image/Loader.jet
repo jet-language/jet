@@ -369,12 +369,13 @@ loader_segments: fn(header: [U8], table: [U8], table_at: Int, size: Int) -> X64S
     loop k in 0..<phnum {
         at: phoff - table_at + k * 56
         kind: loader_u32(table, at)
-        if kind == 2 || kind == 3 {
-            return loader_segments_failed("the image is dynamically linked and runs through the operating system loader")
-        }
-        if kind == 6 {
-            phdr = loader_u64(table, at + 16)
-            phdr_known = true
+        if kind == {
+            2 | 3 -> return loader_segments_failed("the image is dynamically linked and runs through the operating system loader")
+            6 -> {
+                phdr = loader_u64(table, at + 16)
+                phdr_known = true
+            }
+            else -> {}
         }
         if kind != 1 { skip }
         segment: X64Segment{vaddr: loader_u64(table, at + 16), file_size: loader_u64(table, at + 32), memory_size: loader_u64(table, at + 40), flags: loader_u32(table, at + 4), offset: loader_u64(table, at + 8)}
@@ -500,7 +501,7 @@ x64_image_function_find: fn(functions: [X64ImageFunction], pc: Int) -> Int {
 // jet_cli_launch). Returns "" once written, else why it wasn't.
 x64_image_perf_map: fn(bytes: [U8], pid: Int) -> String {
     read: x64_image_functions(bytes)
-    if read.failure != "" { return read.failure }
+    if read.failure != "" { return read.failure.copy() }
     separators: " \n".bytes()
     ^out: [U8]{}
     loop function in read.functions {
@@ -586,7 +587,7 @@ x64_executable_load: fn(exe: X64Executable) -> X64LoadedImage {
     }
     // The ELF header as patched: the image's own names the image's program headers.
     plan: x64_executable_segments(exe)
-    ^failure: plan.failure
+    ^failure: plan.failure.copy()
     if failure == "" { failure = loader_reserve(plan) }
     if failure != "" {
         if !held { loader_close(file) }
@@ -653,7 +654,7 @@ loader_protect: fn(plan: X64Segments) -> String {
         if segment.flags & 2 != 0 { protection += OS_PROT_WRITE }
         if segment.flags & 1 != 0 { protection += OS_PROT_EXEC }
         if protection == OS_PROT_READ + OS_PROT_WRITE { skip }
-        result: os_protect(start, end - start, protection)
+        result: Int{os_mprotect_i64(I64{start}, I64{os_page_round(end - start)}, I64{protection})}
         if os_failed(result) {
             return if protection & OS_PROT_EXEC != 0 { "executable memory was refused (errno {-result})" } else { "protecting the image failed (errno {-result})" }
         }
@@ -775,10 +776,10 @@ loader_view: fn(image: ^X64LoadedImage, exe: X64Executable, file: Int, memfd: In
         if os_failed(mapped) {
             return "mapping the runtime image's symbols failed (errno {-mapped})"
         }
-        sealed: os_protect(view + table_at, os_page_round(table.len()), OS_PROT_READ)
+        sealed: Int{os_mprotect_i64(I64{view + table_at}, I64{os_page_round(table.len())}, I64{OS_PROT_READ})}
         if os_failed(sealed) { return "protecting the image file view failed (errno {-sealed})" }
     }
-    result: os_protect(view, exe.tail_at, OS_PROT_READ)
+    result: Int{os_mprotect_i64(I64{view}, I64{os_page_round(exe.tail_at)}, I64{OS_PROT_READ})}
     if os_failed(result) { return "protecting the image file view failed (errno {-result})" }
     ""
 }
@@ -891,7 +892,7 @@ x64_image_part_file: fn(name: String) -> X64ImagePart? {
     // executable when its identity still matches `before`.
     if label.len() <= 112 {
         cached: loader_self_part_lookup(label, before)
-        if cached.checked { return cached.found }
+        if cached.checked { return cached.found.copy() }
         header: x64_self_read(0, 64) ?? return None
         phoff: loader_u64(header, 32)
         phnum: loader_u16(header, 56)
@@ -930,7 +931,7 @@ x64_image_part_file: fn(name: String) -> X64ImagePart? {
         if !loader_same_stamp(loader_file_stamp(X64_SELF_EXECUTABLE), before) { return None }
         loader_self_parts_store(before, labels, ats, sizes)
         again: loader_self_part_lookup(label, before)
-        if again.checked { return again.found }
+        if again.checked { return again.found.copy() }
         return None
     }
     header: x64_self_read(0, 64) ?? return None
@@ -1088,7 +1089,7 @@ loader_image_file_failed: fn(failure: String) -> X64ImageFile {
 x64_executable_complete: fn(exe: ^X64Executable) -> String {
     if exe.image_gap > 0 {
         whole: loader_image_part_whole(exe)
-        if whole.failure != "" { return whole.failure }
+        if whole.failure != "" { return whole.failure.copy() }
         exe.image = whole.bytes.move()
         exe.image_gap_at = 0
         exe.image_gap = 0
@@ -1142,7 +1143,7 @@ x64_executable_write: fn(exe: X64Executable, path: String) -> String {
         if {
             exe.image_gap > 0 && exe.image.len() <= exe.image_gap_at -> {
                 whole: loader_image_part_whole(exe)
-                if whole.failure != "" { return whole.failure }
+                if whole.failure != "" { return whole.failure.copy() }
                 named = link_bind_named_tail(exe, whole.bytes, 0, 0) ?? return no_symbols
             }
             else -> {
@@ -1225,7 +1226,7 @@ x64_process_nap: fn(microseconds: Int) {
     }
     #Unsafe("the timespec lies in the fresh zeroed page; nanosleep only reads it") {
         os_store_word(nap + 8, microseconds * 1000)
-        ^_: os_syscall(OS_SYS_NANOSLEEP, nap, 0, 0, 0, 0, 0)
+        ^_: Int{os_nanosleep_i64(I64{nap}, I64{0})}
     }
     ^_: os_unmap(nap, 16)
 }
@@ -1380,7 +1381,7 @@ loader_mm_record: fn(rows: ^[Int], map: Int, stack: Int, arg_start: Int, arg_end
     start_data: Int.parse(fields[42]) !! return
     end_data: Int.parse(fields[43]) !! return
     start_brk: Int.parse(fields[44]) !! return
-    brk: os_syscall(OS_SYS_BRK, 0, 0, 0, 0, 0, 0)
+    brk: Int{os_brk_i64(I64{0})}
     words: [Int]{start_code, end_code, start_data, end_data, start_brk, brk, stack, arg_start, arg_end, env_start, env_end, 0, -4294967296}
     loop (k, word) in words { os_store_word(map + k * 8, word) }
     // PR_SET_MM, PR_SET_MM_MAP
@@ -1459,7 +1460,7 @@ loader_unmap_records: fn(rows: ^[Int], kept: [Int]) {
 #Unsafe("the caller's executor page is its own fresh read+write mapping of one page")
 loader_executor_fill: fn(executor: Int) -> Int {
     loop (k, byte) in LOADER_EXECUTOR { os_store_byte(executor + k, byte) }
-    os_protect(executor, OS_PAGE_SIZE, OS_PROT_READ + OS_PROT_EXEC)
+    Int{os_mprotect_i64(I64{executor}, I64{OS_PAGE_SIZE}, I64{OS_PROT_READ + OS_PROT_EXEC})}
 }
 
 // The records that open a forking plan: the fork, then PR_SET_PDEATHSIG:
@@ -1539,8 +1540,10 @@ loader_plan: fn(image: X64LoadedImage, launch: X64Launch, fds: [Int], fork: Bool
     loop signal in 1..<65 {
         if signal == 9 || signal == 19 { skip }
         ^handler: 0
-        #Unsafe("rt_sigaction with no new action writes the old one (32 bytes) to the scratch") {
-            if os_syscall(OS_SYS_RT_SIGACTION, signal, 0, data + LOADER_DATA_SCRATCH, 8, 0, 0) == 0 {
+        // With handler SIG_ERR, rt_sigaction installs nothing and writes the
+        // current action (32 bytes) to the scratch.
+        if os_rt_sigaction_i64(I64{signal}, I64{-1}, I64{0}, I64{0}, I64{0}, I64{data + LOADER_DATA_SCRATCH}) == I64{0} {
+            #Unsafe("the scratch's first word is the action rt_sigaction just wrote") {
                 handler = os_load_word(data + LOADER_DATA_SCRATCH)
             }
         }
@@ -1565,7 +1568,7 @@ loader_plan: fn(image: X64LoadedImage, launch: X64Launch, fds: [Int], fork: Bool
     }
     plan.stack_low = stack
     plan.stack_size = stack_size + OS_PAGE_SIZE
-    ^_: os_protect(stack, OS_PAGE_SIZE, 0)
+    ^_: Int{os_mprotect_i64(I64{stack}, I64{OS_PAGE_SIZE}, I64{0})}
     ^at: stack + plan.stack_size
     at -= 16
     random: at
@@ -1580,7 +1583,7 @@ loader_plan: fn(image: X64LoadedImage, launch: X64Launch, fds: [Int], fork: Bool
     ^env_start: 0
     ^argv: [Int]{}
     #Unsafe("getrandom fills the 16 stack bytes at `random`, and each string goes below them, in the fresh main stack this plan owns") {
-        ^_: os_syscall(OS_SYS_GETRANDOM, random, 16, 0, 0, 0, 0)
+        ^_: Int{os_getrandom_i64(I64{random}, I64{16}, I64{0})}
         at = loader_put_text(at, "x86_64")
         platform = at
         at = loader_put_text(at, launch.executable)
@@ -1617,10 +1620,11 @@ loader_plan: fn(image: X64LoadedImage, launch: X64Launch, fds: [Int], fork: Bool
         kind: x64_comptime_word(auxv, pair)
         value: x64_comptime_word(auxv, pair + 8)
         pair += 16
-        if kind == 0 { break }
-        // AT_PHDR AT_PHENT AT_PHNUM AT_BASE AT_ENTRY AT_PLATFORM AT_BASE_PLATFORM AT_RANDOM AT_EXECFN
-        if kind == 3 || kind == 4 || kind == 5 || kind == 7 || kind == 9 || kind == 15 || kind == 24 || kind == 25 || kind == 31 {
-            skip
+        if kind == {
+            0 -> break
+            // AT_PHDR AT_PHENT AT_PHNUM AT_BASE AT_ENTRY AT_PLATFORM AT_BASE_PLATFORM AT_RANDOM AT_EXECFN
+            3 | 4 | 5 | 7 | 9 | 15 | 24 | 25 | 31 -> skip
+            else -> {}
         }
         if kind >= LOADER_AT_EXECUTABLE && kind <= LOADER_AT_RELAUNCH { skip }
         words.push(kind)
@@ -1685,7 +1689,7 @@ x64_image_exec: fn(image: X64LoadedImage, launch: X64Launch) -> String {
     threads: x64_process_threads()
     if threads != 1 { return "{threads} threads are running" }
     plan: loader_plan(image, launch, [Int]{}, false)
-    if plan.failure != "" { return plan.failure }
+    if plan.failure != "" { return plan.failure.copy() }
     confined: x64_confine(launch.scope)
     if confined != "" {
         loader_free(plan)
@@ -1703,7 +1707,7 @@ x64_image_exec: fn(image: X64LoadedImage, launch: X64Launch) -> String {
 // confined.
 x64_image_spawn: fn(image: X64LoadedImage, launch: X64Launch, fds: [Int]) -> X64Spawned {
     plan: loader_plan(image, launch, fds, true)
-    if plan.failure != "" { return X64Spawned{pid: -1, failure: plan.failure} }
+    if plan.failure != "" { return X64Spawned{pid: -1, failure: plan.failure.copy()} }
     confined: x64_confine(launch.scope)
     if confined != "" {
         loader_free(plan)
@@ -1745,7 +1749,7 @@ loader_spawn_memfd: fn(exe: X64Executable, launch: X64Launch, fds: [Int], memfd:
     moved.push(memfd)
     image_fd: fds.len()
     exec: loader_exec_block("/proc/self/fd/{image_fd}", launch.argv, launch.env)
-    if exec.failure != "" { return X64Spawned{pid: -1, failure: exec.failure} }
+    if exec.failure != "" { return X64Spawned{pid: -1, failure: exec.failure.copy()} }
     ^rows: [Int]{}
     loader_fork_records(^rows, launch)
     loader_fd_records(^rows, moved)
@@ -1824,14 +1828,14 @@ loader_fork: fn(plan: LoaderPlan) -> Int {
         loop k in 0..<count {
             record: plan.plan + 8 + k * 64
             if os_load_word(record) == OS_SYS_MUNMAP {
-                ^_: os_syscall(OS_SYS_MADVISE, os_load_word(record + 8), os_load_word(record + 16), OS_MADV_DONTFORK, 0, 0, 0)
+                ^_: Int{os_madvise_i64(I64{os_load_word(record + 8)}, I64{os_load_word(record + 16)}, I64{OS_MADV_DONTFORK})}
             }
         }
         pid = os_call_address(plan.executor, plan.plan)
         loop k in 0..<count {
             record: plan.plan + 8 + k * 64
             if os_load_word(record) == OS_SYS_MUNMAP {
-                ^_: os_syscall(OS_SYS_MADVISE, os_load_word(record + 8), os_load_word(record + 16), OS_MADV_DOFORK, 0, 0, 0)
+                ^_: Int{os_madvise_i64(I64{os_load_word(record + 8)}, I64{os_load_word(record + 16)}, I64{OS_MADV_DOFORK})}
             }
         }
     }
@@ -1872,21 +1876,20 @@ LOADER_LANDLOCK_CREATE_RULESET_VERSION: 1
 x64_confine: fn(scope: EffectScopePaths) -> String {
     if scope.read.len() == 0 && scope.write.len() == 0 { return "" }
     read_dir: if scope.read.len() > 0 { LOADER_LANDLOCK_READ_FILE + LOADER_LANDLOCK_READ_DIR } else { 0 }
-    ^write_file: 0
+    ^write_file_rights: 0
     if scope.write.len() > 0 {
-        ^abi: 0
-        #Unsafe("landlock_create_ruleset with no attribute and the version flag only reports the kernel's Landlock ABI") {
-            abi = os_syscall(OS_SYS_LANDLOCK_CREATE_RULESET, 0, 0, LOADER_LANDLOCK_CREATE_RULESET_VERSION, 0, 0, 0)
-        }
-        write_file = if abi >= 3 { LOADER_LANDLOCK_WRITE_FILE + LOADER_LANDLOCK_TRUNCATE } else { LOADER_LANDLOCK_WRITE_FILE }
+        // With no attribute and the version flag, landlock_create_ruleset only
+        // reports the kernel's Landlock ABI.
+        abi: Int{os_landlock_create_ruleset_i64(I64{0}, I64{0}, I64{LOADER_LANDLOCK_CREATE_RULESET_VERSION})}
+        write_file_rights = if abi >= 3 { LOADER_LANDLOCK_WRITE_FILE + LOADER_LANDLOCK_TRUNCATE } else { LOADER_LANDLOCK_WRITE_FILE }
     }
-    write_dir: if write_file != 0 { write_file + LOADER_LANDLOCK_WRITE_DIR } else { 0 }
+    write_dir: if write_file_rights != 0 { write_file_rights + LOADER_LANDLOCK_WRITE_DIR } else { 0 }
     page: os_map(OS_PAGE_SIZE, OS_PROT_READ + OS_PROT_WRITE)
     if os_failed(page) { return "mapping the file confinement failed (errno {-page})" }
     ^ruleset: 0
     #Unsafe("landlock_create_ruleset reads the 8-byte handled-access word at the start of the fresh page") {
         os_store_word(page, read_dir + write_dir)
-        ruleset = os_syscall(OS_SYS_LANDLOCK_CREATE_RULESET, page, 8, 0, 0, 0, 0)
+        ruleset = Int{os_landlock_create_ruleset_i64(I64{page}, I64{8}, I64{0})}
     }
     if os_failed(ruleset) {
         ^_: os_unmap(page, OS_PAGE_SIZE)
@@ -1902,23 +1905,23 @@ x64_confine: fn(scope: EffectScopePaths) -> String {
     if failure == "" {
         loop path in scope.write {
             #Unsafe("`page` is this function's fresh scratch page") {
-                failure = loader_landlock_allow(ruleset, page, path, write_dir, write_file, "write")
+                failure = loader_landlock_allow(ruleset, page, path, write_dir, write_file_rights, "write")
             }
             if failure != "" { break }
         }
     }
-    #Unsafe("no_new_privs and landlock_restrict_self change only this thread's own rights; the ruleset fd is this function's") {
-        if failure == "" {
-            ^result: os_syscall(OS_SYS_PRCTL, OS_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0, 0)
-            if !os_failed(result) {
-                result = os_syscall(OS_SYS_LANDLOCK_RESTRICT_SELF, ruleset, 0, 0, 0, 0, 0)
-            }
-            if os_failed(result) {
-                failure = "the kernel refused the file confinement (errno {-result})"
-            }
+    // no_new_privs and landlock_restrict_self change only this thread's own
+    // rights; the ruleset fd is this function's.
+    if failure == "" {
+        ^result: Int{os_prctl_i64(I64{OS_PR_SET_NO_NEW_PRIVS}, I64{1}, I64{0}, I64{0}, I64{0})}
+        if !os_failed(result) {
+            result = Int{os_landlock_restrict_self_i64(I64{ruleset}, I64{0})}
         }
-        ^_: os_syscall(OS_SYS_CLOSE, ruleset, 0, 0, 0, 0, 0)
+        if os_failed(result) {
+            failure = "the kernel refused the file confinement (errno {-result})"
+        }
     }
+    ^_: Int{os_close_i64(I64{ruleset})}
     ^_: os_unmap(page, OS_PAGE_SIZE)
     failure
 }
@@ -1933,17 +1936,17 @@ loader_landlock_allow: fn(ruleset: Int, page: Int, path: String, dir: Int, file:
     name: loader_c_string(path)
     if name == 0 { return "mapping the granted path `{path}` failed" }
     ^rights: dir
-    ^fd: os_syscall(OS_SYS_OPENAT, OS_AT_FDCWD, name, OS_O_PATH_CLOEXEC + OS_O_DIRECTORY, 0, 0, 0)
+    ^fd: Int{os_openat_i64(I64{OS_AT_FDCWD}, I64{name}, I64{OS_O_PATH_CLOEXEC + OS_O_DIRECTORY}, I64{0})}
     if fd == -OS_ENOTDIR {
         rights = file
-        fd = os_syscall(OS_SYS_OPENAT, OS_AT_FDCWD, name, OS_O_PATH_CLOEXEC, 0, 0, 0)
+        fd = Int{os_openat_i64(I64{OS_AT_FDCWD}, I64{name}, I64{OS_O_PATH_CLOEXEC}, I64{0})}
     }
     ^_: os_unmap(name, path.len() + 1)
     if os_failed(fd) { return "the granted path `{path}` can't be opened (errno {-fd})" }
     os_store_word(page, rights)
     os_store_word(page + 8, fd)
-    result: os_syscall(OS_SYS_LANDLOCK_ADD_RULE, ruleset, LOADER_LANDLOCK_RULE_PATH_BENEATH, page, 0, 0, 0)
-    ^_: os_syscall(OS_SYS_CLOSE, fd, 0, 0, 0, 0, 0)
+    result: Int{os_landlock_add_rule_i64(I64{ruleset}, I64{LOADER_LANDLOCK_RULE_PATH_BENEATH}, I64{page}, I64{0})}
+    ^_: Int{os_close_i64(I64{fd})}
     if os_failed(result) {
         return "the kernel refused to let the program {access} `{path}` (errno {-result})"
     }
@@ -1956,7 +1959,7 @@ x64_process_wait: fn(pid: Int) -> Int {
     if os_failed(word) { return word }
     ^result: -OS_EINTR
     #Unsafe("wait4 writes one int status to the fresh page") {
-        loop result == -OS_EINTR { result = os_syscall(OS_SYS_WAIT4, pid, word, 0, 0, 0, 0) }
+        loop result == -OS_EINTR { result = Int{os_wait4_i64(I64{pid}, I64{word}, I64{0}, I64{0})} }
         if result == pid { result = os_load_word(word) & 0xffffffff }
     }
     ^_: os_unmap(word, 8)
@@ -1979,16 +1982,8 @@ x64_process_wait_foreground: fn(pid: Int) -> Int {
 // Ignore SIGINT and SIGQUIT from here on: a child in the foreground takes
 // the terminal's.
 loader_foreground: fn() {
-    action: os_map(32, OS_PROT_READ + OS_PROT_WRITE)
-    if os_failed(action) {
-        return
-    }
-    #Unsafe("a kernel sigaction with handler SIG_IGN on a fresh page") {
-        os_store_word(action, 1)
-        ^_: os_syscall(OS_SYS_RT_SIGACTION, 2, action, 0, 8, 0, 0)
-        ^_: os_syscall(OS_SYS_RT_SIGACTION, 3, action, 0, 8, 0, 0)
-    }
-    ^_: os_unmap(action, 32)
+    ^_: os_rt_sigaction_i64(I64{2}, I64{1}, I64{0}, I64{0}, I64{0}, I64{0})
+    ^_: os_rt_sigaction_i64(I64{3}, I64{1}, I64{0}, I64{0}, I64{0}, I64{0})
 }
 
 // End this process the way wait status `status` says its child ended: the
@@ -1997,14 +1992,9 @@ loader_foreground: fn() {
 x64_process_mirror: fn(status: Int) -> Int {
     signal: status & 0x7f
     if signal == 0 { return (status >> 8) & 0xff }
-    page: os_map(OS_PAGE_SIZE, OS_PROT_READ + OS_PROT_WRITE)
-    if !os_failed(page) {
-        #Unsafe("a zeroed kernel sigaction (SIG_DFL) on a fresh page") {
-            ^_: os_syscall_forwarded_i64(I64{OS_SYS_RT_SIGACTION}, I64{signal}, I64{page}, I64{0}, I64{8}, I64{0}, I64{0})
-        }
-        ^_: os_rt_sigprocmask_i64(I64{2}, I64{page + 64}, I64{0}, I64{8})
-        ^_: os_kill_i64(os_getpid_i64(), I64{signal})
-    }
+    ^_: os_rt_sigaction_i64(I64{signal}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    ^_: os_rt_sigprocmask_i64(I64{2}, I64{0})
+    ^_: os_kill_i64(os_getpid_i64(), I64{signal})
     128 + signal
 }
 
@@ -2013,14 +2003,14 @@ x64_process_mirror: fn(status: Int) -> Int {
 // (x64_confine). Returns only on failure, with why.
 x64_file_exec: fn(path: String, launch: X64Launch) -> String {
     exec: loader_exec_block(path, launch.argv, launch.env)
-    if exec.failure != "" { return exec.failure }
+    if exec.failure != "" { return exec.failure.copy() }
     confined: x64_confine(launch.scope)
     if confined != "" {
         ^_: os_unmap(exec.block, exec.size)
         return confined
     }
     // execve keeps the signal mask; the program starts with none blocked.
-    ^_: os_rt_sigprocmask_i64(I64{2}, I64{exec.block}, I64{0}, I64{8})
+    ^_: os_rt_sigprocmask_i64(I64{2}, I64{0})
     result: Int{os_execve_i64(I64{exec.path}, I64{exec.argv}, I64{exec.envp})}
     ^_: os_unmap(exec.block, exec.size)
     "execve of {path} failed (errno {-result})"
@@ -2273,10 +2263,9 @@ X64_TRACE_RAX: 10
 // The scratch page of a trace, which its helper shares: the register block
 // (or a siginfo) at 0, the word a call returns through at
 // LOADER_TRACE_WORD, the call the helper makes at LOADER_TRACE_CALL (its
-// number and six arguments, then the words at LOADER_TRACE_RESULT,
-// LOADER_TRACE_SIGNAL and LOADER_TRACE_MASK), process_vm_readv's two iovecs
-// at LOADER_TRACE_IOV, the rusage of a step's wait at LOADER_TRACE_RUSAGE,
-// the zeroed sigaction at LOADER_TRACE_DEFAULT_ACTION, the refused
+// number and six arguments, then the words at LOADER_TRACE_RESULT and
+// LOADER_TRACE_SIGNAL), process_vm_readv's two iovecs at LOADER_TRACE_IOV,
+// the rusage of a step's wait at LOADER_TRACE_RUSAGE, the refused
 // PTRACE_TRACEME's error at LOADER_TRACE_REFUSED and the bytes
 // process_vm_readv reads from LOADER_TRACE_BYTES.
 LOADER_TRACE_WORD: 256
@@ -2295,13 +2284,11 @@ LOADER_POLLIN: 1
 
 LOADER_TRACE_CALL: 320
 
-// Within the call: the call's result, the byte that crosses the channel
-// each way, and the signal mask the helper runs with (every signal blocked).
+// Within the call: the call's result and the byte that crosses the channel
+// each way.
 LOADER_TRACE_RESULT: 56
 
 LOADER_TRACE_SIGNAL: 64
-
-LOADER_TRACE_MASK: 72
 
 LOADER_TRACE_IOV: 512
 
@@ -2309,10 +2296,6 @@ LOADER_TRACE_IOV: 512
 // the thread a step's wait reaped (x64_trace_syscall_step), every child it
 // waited for included.
 LOADER_TRACE_RUSAGE: 544
-
-// 32 zeroed bytes nothing writes: a kernel sigaction with handler SIG_DFL,
-// which the program a trace starts takes for SIGPIPE before its execve.
-LOADER_TRACE_DEFAULT_ACTION: 704
 
 // The error the kernel refused the program's PTRACE_TRACEME with, stored by
 // the program before it exits unrun; 0 while none.
@@ -2481,7 +2464,7 @@ loader_trace_start: fn(path: String, argv: [String], env: [String]?, input: Int,
     trace.scratch = scratch
     exec: loader_exec_block(path, argv, env)
     if exec.failure != "" {
-        trace.failure = exec.failure
+        trace.failure = exec.failure.copy()
         return trace
     }
     ends: loader_trace_ends(^trace)
@@ -2491,24 +2474,22 @@ loader_trace_start: fn(path: String, argv: [String], env: [String]?, input: Int,
     if !os_failed(theirs) && !os_failed(life) {
         // The words the helper and the program use, made before the fork.
         call: I64{scratch + LOADER_TRACE_CALL}
-        channel: I64{theirs}
+        chan: I64{theirs}
         lifeline: I64{life}
         input_fd: I64{input}
         output_fd: I64{output}
         errors_fd: I64{errors}
-        default_action: I64{scratch + LOADER_TRACE_DEFAULT_ACTION}
         refused: I64{scratch + LOADER_TRACE_REFUSED}
         unrandomized: fixed
         program_path: I64{exec.path}
         program_argv: I64{exec.argv}
         program_envp: I64{exec.envp}
-        program_mask: I64{exec.block}
         #Unsafe("fork copies this thread alone; the helper and the program it starts make only system calls on words computed before the fork and on the shared scratch page, allocating nothing, so no lock another thread held at the fork can stop them; execve reads the argument block") {
-            helper = os_syscall(OS_SYS_FORK, 0, 0, 0, 0, 0, 0)
+            helper = Int{os_fork_i64()}
             if helper == 0 {
                 // The helper: the program's input, output and errors move to
                 // 0, 1 and 2.
-                loader_trace_hold(lifeline, channel, input_fd, output_fd, errors_fd, call)
+                loader_trace_hold(lifeline, chan, input_fd, output_fd, errors_fd)
                 program: os_fork_i64()
                 if program == 0 {
                     traced: os_ptrace_i64(I64{LOADER_PTRACE_TRACEME}, I64{0}, I64{0}, I64{0})
@@ -2522,8 +2503,8 @@ loader_trace_start: fn(path: String, argv: [String], env: [String]?, input: Int,
                             ^_: os_personality_i64(persona | I64{LOADER_ADDR_NO_RANDOMIZE})
                         }
                     }
-                    ^_: os_syscall_forwarded_i64(I64{OS_SYS_RT_SIGACTION}, I64{13}, default_action, I64{0}, I64{8}, I64{0}, I64{0})
-                    ^_: os_rt_sigprocmask_i64(I64{2}, program_mask, I64{0}, I64{8})
+                    ^_: os_rt_sigaction_i64(I64{13}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+                    ^_: os_rt_sigprocmask_i64(I64{2}, I64{0})
                     ^_: os_execve_i64(program_path, program_argv, program_envp)
                     ^_: os_exit_group_i64(I64{127})
                 }
@@ -2658,9 +2639,9 @@ LoaderTraceEnds: struct {
 loader_trace_ends: fn(trace: ^X64Trace) -> LoaderTraceEnds {
     ^ends: LoaderTraceEnds{channel: 0, lifeline: 0}
     #Unsafe("socketpair and pipe2 each write their two int descriptors to the trace's scratch word, which is read before the next call") {
-        pair: os_syscall(OS_SYS_SOCKETPAIR, LOADER_SOCKET_UNIX, LOADER_SOCKET_STREAM_CLOEXEC, 0, trace.scratch + LOADER_TRACE_WORD, 0, 0)
+        pair: Int{os_socketpair_i64(I64{LOADER_SOCKET_UNIX}, I64{LOADER_SOCKET_STREAM_CLOEXEC}, I64{0}, I64{trace.scratch + LOADER_TRACE_WORD})}
         ends.channel = if os_failed(pair) { pair } else { Int{os_load_i64(I64{trace.scratch + LOADER_TRACE_WORD})} }
-        made: os_syscall(OS_SYS_PIPE2, trace.scratch + LOADER_TRACE_WORD, LOADER_O_CLOEXEC, 0, 0, 0, 0)
+        made: Int{os_pipe2_i64(I64{trace.scratch + LOADER_TRACE_WORD}, I64{LOADER_O_CLOEXEC})}
         ends.lifeline = if os_failed(made) { made } else { Int{os_load_i64(I64{trace.scratch + LOADER_TRACE_WORD})} }
     }
     if !os_failed(ends.channel) {
@@ -2682,7 +2663,7 @@ loader_trace_ends: fn(trace: ^X64Trace) -> LoaderTraceEnds {
 // then moves to LOADER_TRACE_FD, the lifeline to LOADER_TRACE_LIFELINE_FD,
 // `input` to 0, `output` to 1 and `errors` to 2; every descriptor above
 // closes, so it holds none of this process's files open, and it blocks
-// every signal (the mask word of the `call` words). The write end it
+// every signal. The write end it
 // inherited closes only after the tie, so a process that ended before the
 // tie ends the helper then. This process holds the only write end left;
 // the kernel closes it when this process ends, however it ends, and
@@ -2694,8 +2675,8 @@ loader_trace_ends: fn(trace: ^X64Trace) -> LoaderTraceEnds {
 // any carrier of the scheduler, which retires while the session lives once
 // more carriers run than it needs (a Canvas session runs each request on
 // the dev loop's task). A helper that can't tie itself ends.
-#Unsafe("fcntl, dup2, dup3, close_range, rt_sigprocmask and exit_group of the helper's own descriptors and itself; `call` is the call words of the trace's scratch page")
-loader_trace_hold: fn(lifeline: I64, channel_value: I64, input: I64, output: I64, errors: I64, call: I64) {
+#Unsafe("fcntl, dup2, dup3, close_range and exit_group of the helper's own descriptors and itself")
+loader_trace_hold: fn(lifeline: I64, channel_value: I64, input: I64, output: I64, errors: I64) {
     held: os_fcntl_i64(lifeline, I64{LOADER_F_DUPFD_CLOEXEC}, I64{LOADER_TRACE_LIFELINE_FD + 1})
     helper: os_getpid_i64()
     owned: os_fcntl_i64(held, I64{LOADER_F_SETOWN}, helper)
@@ -2715,8 +2696,7 @@ loader_trace_hold: fn(lifeline: I64, channel_value: I64, input: I64, output: I64
         ^_: os_exit_group_i64(I64{0})
     }
     ^_: os_close_range_i64(I64{LOADER_TRACE_LIFELINE_FD + 1}, I64{0xffffffff}, I64{0})
-    os_store_i64(call + I64{LOADER_TRACE_MASK}, I64{-1})
-    ^_: os_rt_sigprocmask_i64(I64{2}, call + I64{LOADER_TRACE_MASK}, I64{0}, I64{8})
+    ^_: os_rt_sigprocmask_i64(I64{2}, I64{-1})
 }
 
 // A trace of the program `pid`, already running, by a new helper that
@@ -2739,15 +2719,15 @@ x64_trace_attach: fn(pid: Int) -> X64Trace {
     ^helper: -1
     if !os_failed(theirs) && !os_failed(life) && !os_failed(null) {
         call: I64{scratch + LOADER_TRACE_CALL}
-        channel: I64{theirs}
+        chan: I64{theirs}
         lifeline: I64{life}
         input: I64{null}
         program: I64{pid}
         #Unsafe("fork copies this thread alone; the helper makes only system calls on words computed before the fork and on the shared scratch page, allocating nothing, so no lock another thread held at the fork can stop it") {
-            helper = os_syscall(OS_SYS_FORK, 0, 0, 0, 0, 0, 0)
+            helper = Int{os_fork_i64()}
             if helper == 0 {
                 // The helper's standard files read and write /dev/null.
-                loader_trace_hold(lifeline, channel, input, input, input, call)
+                loader_trace_hold(lifeline, chan, input, input, input)
                 loader_trace_serve(call, program)
             }
         }
@@ -2825,7 +2805,7 @@ x64_trace_call: fn(trace: X64Trace, number: Int, a1: Int, a2: Int, a3: Int, a4: 
         os_store_i64(call + I64{40}, I64{a5})
         os_store_i64(call + I64{48}, I64{a6})
         loop sent == -OS_EINTR {
-            sent = os_syscall(OS_SYS_SENDTO, trace.channel, trace.scratch + LOADER_TRACE_CALL + LOADER_TRACE_SIGNAL, 1, LOADER_MSG_NOSIGNAL, 0, 0)
+            sent = Int{os_sendto_i64(I64{trace.channel}, I64{trace.scratch + LOADER_TRACE_CALL + LOADER_TRACE_SIGNAL}, I64{1}, I64{LOADER_MSG_NOSIGNAL}, I64{0}, I64{0})}
         }
     }
     if sent != 1 { return -LOADER_ESRCH }
@@ -2840,7 +2820,7 @@ x64_trace_reply: fn(trace: X64Trace) -> Int {
     ^result: -LOADER_ESRCH
     #Unsafe("read writes one byte to the trace's call signal byte; the helper stored the result before it answered") {
         loop got == -OS_EINTR {
-            got = os_syscall(OS_SYS_READ, trace.channel, trace.scratch + LOADER_TRACE_CALL + LOADER_TRACE_SIGNAL, 1, 0, 0, 0)
+            got = Int{os_read_i64(I64{trace.channel}, I64{trace.scratch + LOADER_TRACE_CALL + LOADER_TRACE_SIGNAL}, I64{1})}
         }
         if got == 1 {
             result = Int{os_load_i64(I64{trace.scratch + LOADER_TRACE_CALL + LOADER_TRACE_RESULT})}
@@ -2903,7 +2883,7 @@ x64_trace_wait_or_input: fn(trace: X64Trace, input: Int) -> X64TraceStop? {
             }
             if result == 0 {
                 os_store_i64(I64{trace.scratch + LOADER_TRACE_POLL}, I64{input | LOADER_POLLIN << 32})
-                ready = os_syscall(OS_SYS_POLL, trace.scratch + LOADER_TRACE_POLL, 1, 1, 0, 0, 0)
+                ready = Int{os_poll_i64(I64{trace.scratch + LOADER_TRACE_POLL}, I64{1}, I64{1})}
             }
         }
         if result != 0 { return Val(X64TraceStop{thread: result, status: status}) }
@@ -3001,7 +2981,7 @@ x64_trace_read: fn(trace: X64Trace, address: Int, count: Int, chunk: Int{OS_PAGE
             os_store_word(iov + 8, want)
             os_store_word(iov + 16, address + bytes.len())
             os_store_word(iov + 24, want)
-            got = os_syscall(OS_SYS_PROCESS_VM_READV, trace.thread, iov, 1, iov + 16, 1, 0)
+            got = Int{os_process_vm_readv_i64(I64{trace.thread}, I64{iov}, I64{1}, I64{iov + 16}, I64{1}, I64{0})}
             if got > 0 && !mem.list_append<U8>(^bytes, mem.Ptr<U8>.from_addr(trace.scratch + LOADER_TRACE_BYTES), got) {
                 got = 0
             }
@@ -3029,13 +3009,13 @@ x64_trace_write: fn(trace: X64Trace, address: Int, bytes: [U8]) -> Bool {
     #Unsafe("the mem file's NUL-terminated path, then each piece of `bytes`, at most `chunk` long, are copied to LOADER_TRACE_BYTES of the trace's scratch page, inside it, and openat and pwrite64 read them there") {
         loop (k, byte) in path { os_store_byte(trace.scratch + LOADER_TRACE_BYTES + k, Int{byte}) }
         os_store_byte(trace.scratch + LOADER_TRACE_BYTES + path.len(), 0)
-        fd = os_syscall(OS_SYS_OPENAT, OS_AT_FDCWD, trace.scratch + LOADER_TRACE_BYTES, OS_O_RDWR_CLOEXEC, 0, 0, 0)
+        fd = Int{os_openat_i64(I64{OS_AT_FDCWD}, I64{trace.scratch + LOADER_TRACE_BYTES}, I64{OS_O_RDWR_CLOEXEC}, I64{0})}
         loop !os_failed(fd) && done < bytes.len() {
             want: if bytes.len() - done < chunk { bytes.len() - done } else { chunk }
             loop k in 0..<want {
                 os_store_byte(trace.scratch + LOADER_TRACE_BYTES + k, Int{bytes[done + k]})
             }
-            wrote: os_syscall(OS_SYS_PWRITE64, fd, trace.scratch + LOADER_TRACE_BYTES, want, address + done, 0, 0)
+            wrote: Int{os_pwrite64_i64(I64{fd}, I64{trace.scratch + LOADER_TRACE_BYTES}, I64{want}, I64{address + done})}
             if wrote == -OS_EINTR { skip }
             if wrote <= 0 { break }
             done += wrote
@@ -3198,7 +3178,7 @@ x64_trace_wait_within: fn(trace: X64Trace, thread: Int, milliseconds: Int) -> In
             if result == 0 && slept < budget {
                 os_store_i64(I64{trace.scratch + LOADER_TRACE_SLEEP}, I64{0})
                 os_store_i64(I64{trace.scratch + LOADER_TRACE_SLEEP + 8}, I64{nap})
-                ^_: os_syscall(OS_SYS_NANOSLEEP, trace.scratch + LOADER_TRACE_SLEEP, 0, 0, 0, 0, 0)
+                ^_: Int{os_nanosleep_i64(I64{trace.scratch + LOADER_TRACE_SLEEP}, I64{0})}
             }
         }
         if result == thread { return Val(status) }
@@ -3575,7 +3555,7 @@ X64SampledRun: struct {
 x64_sampled_start: fn(path: String, argv: [String], env: [String]?, cpus: [Int], period_ns: Int) -> X64SampledRun {
     ^run: X64SampledRun{command: loader_command_fork(path, argv, env), sampler: X64Sampler{rings: [X64SampleRing]{}, origin_ns: 0, origin_unix_ns: 0, failure: ""}, status: -1, failure: "", cpu_ns: 0, peak_rss_bytes: 0}
     if run.command.failure != "" {
-        run.failure = run.command.failure
+        run.failure = run.command.failure.copy()
         return run
     }
     attr: run.command.page + LOADER_COUNTED_ATTR
@@ -3652,8 +3632,8 @@ LOADER_PERF_COUNT_TRACED_FLAGS: 0x62
 
 LOADER_PERF_COUNT_READ_FORMAT: 3
 
-// The words of a command's page (loader_command_fork): a zeroed kernel
-// sigaction (SIG_DFL) at its start, the failed execve's result, the go
+// The words of a command's page (loader_command_fork): the failed execve's
+// result, the go
 // byte, the wait status, the rusage (struct rusage: ru_utime, ru_stime,
 // then ru_maxrss in KiB), a counter's read, then the events' attributes.
 LOADER_COUNTED_ERRNO: 32
@@ -3722,7 +3702,7 @@ loader_command_fork: fn(path: String, argv: [String], env: [String]?) -> LoaderC
     ^command: LoaderCommand{child: -1, page: 0, go: -1, report: -1, failure: ""}
     exec: loader_exec_block(path, argv, env)
     if exec.failure != "" {
-        command.failure = exec.failure
+        command.failure = exec.failure.copy()
         return command
     }
     page: os_map(OS_PAGE_SIZE, OS_PROT_READ + OS_PROT_WRITE)
@@ -3748,11 +3728,10 @@ loader_command_fork: fn(path: String, argv: [String], env: [String]?) -> LoaderC
         program_path: I64{exec.path}
         program_argv: I64{exec.argv}
         program_envp: I64{exec.envp}
-        program_mask: I64{exec.block}
         #Unsafe("fork copies this thread alone; the child makes only system calls on words computed before the fork and on its copy of the page, allocating nothing, so no lock another thread held at the fork can stop it; execve reads the argument block") {
-            child = os_syscall(OS_SYS_FORK, 0, 0, 0, 0, 0, 0)
+            child = Int{os_fork_i64()}
             if child == 0 {
-                loader_counted_child(go_read, go_write, report_read, report_write, words, program_path, program_argv, program_envp, program_mask)
+                loader_counted_child(go_read, go_write, report_read, report_write, words, program_path, program_argv, program_envp)
             }
         }
     }
@@ -3792,7 +3771,7 @@ loader_command_go: fn(command: LoaderCommand, path: String) -> String {
     ^got: -OS_EINTR
     #Unsafe("read fills the failed execve's word of the command's page") {
         loop got == -OS_EINTR {
-            got = os_syscall(OS_SYS_READ, command.report, command.page + LOADER_COUNTED_ERRNO, 8, 0, 0, 0)
+            got = Int{os_read_i64(I64{command.report}, I64{command.page + LOADER_COUNTED_ERRNO}, I64{8})}
         }
         if got == 8 {
             failure = "execve of {path} failed (errno {-os_load_word(command.page + LOADER_COUNTED_ERRNO)})"
@@ -3841,7 +3820,7 @@ x64_counted_run: fn(path: String, argv: [String], env: [String]?) -> X64Counted 
     ^counted: X64Counted{status: -1, failure: "", instructions: None, cycles: None, errno: 0, scaled: false, cpu_ns: 0, peak_rss_bytes: 0}
     command: loader_command_fork(path, argv, env)
     if command.failure != "" {
-        counted.failure = command.failure
+        counted.failure = command.failure.copy()
         return counted
     }
     page: command.page
@@ -3875,8 +3854,8 @@ x64_counted_run: fn(path: String, argv: [String], env: [String]?) -> X64Counted 
         instructions = loader_counter_read(page, instructions_fd)
         cycles = loader_counter_read(page, cycles_fd)
     }
-    counted.instructions = instructions.value
-    counted.cycles = cycles.value
+    counted.instructions = instructions.value.copy()
+    counted.cycles = cycles.value.copy()
     counted.scaled = instructions.scaled || cycles.scaled
     ^_: os_unmap(page, OS_PAGE_SIZE)
     counted
@@ -3887,7 +3866,7 @@ x64_counted_run: fn(path: String, argv: [String], env: [String]?) -> X64Counted 
 // or the failed call's result.
 #Unsafe("pipe2 writes two int descriptors to the caller's word `word`, read at once")
 loader_pipe: fn(word: Int) -> Int {
-    made: os_syscall(OS_SYS_PIPE2, word, LOADER_O_CLOEXEC, 0, 0, 0, 0)
+    made: Int{os_pipe2_i64(I64{word}, I64{LOADER_O_CLOEXEC})}
     if os_failed(made) { return made }
     os_load_word(word)
 }
@@ -3899,8 +3878,8 @@ loader_pipe: fn(word: Int) -> Int {
 // default, unblocks every signal and execs; a failed execve sends its result
 // on `report_write`, which a successful one closes. It allocates nothing,
 // so it may run in a fork.
-#Unsafe("close, read, rt_sigaction, rt_sigprocmask, execve, write and exit_group of the child's own descriptors and itself; `page` is its copy of the counted run's page, whose start is a zeroed sigaction, and execve reads the argument block")
-loader_counted_child: fn(go_read: I64, go_write: I64, report_read: I64, report_write: I64, page: I64, path: I64, argv: I64, envp: I64, mask: I64) {
+#Unsafe("close, read, write, execve and exit_group of the child's own descriptors and itself; `page` is its copy of the counted run's page, and execve reads the argument block")
+loader_counted_child: fn(go_read: I64, go_write: I64, report_read: I64, report_write: I64, page: I64, path: I64, argv: I64, envp: I64) {
     ^_: os_close_i64(go_write)
     ^_: os_close_i64(report_read)
     ^got: I64{-OS_EINTR}
@@ -3909,8 +3888,8 @@ loader_counted_child: fn(go_read: I64, go_write: I64, report_read: I64, report_w
     }
     if got != 1 { ^_: os_exit_group_i64(I64{127}) }
     ^_: os_close_i64(go_read)
-    ^_: os_syscall_forwarded_i64(I64{OS_SYS_RT_SIGACTION}, I64{13}, page, I64{0}, I64{8}, I64{0}, I64{0})
-    ^_: os_rt_sigprocmask_i64(I64{2}, mask, I64{0}, I64{8})
+    ^_: os_rt_sigaction_i64(I64{13}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    ^_: os_rt_sigprocmask_i64(I64{2}, I64{0})
     result: os_execve_i64(path, argv, envp)
     os_store_i64(page + I64{LOADER_COUNTED_ERRNO}, result)
     ^_: os_write_i64(report_write, page + I64{LOADER_COUNTED_ERRNO}, I64{8})
@@ -3976,8 +3955,8 @@ x64_counters_close: fn(counters: X64Counters, counted: ^X64Counted) {
         instructions = loader_counter_read(counters.page, counters.instructions)
         cycles = loader_counter_read(counters.page, counters.cycles)
     }
-    counted.instructions = instructions.value
-    counted.cycles = cycles.value
+    counted.instructions = instructions.value.copy()
+    counted.cycles = cycles.value.copy()
     counted.scaled = instructions.scaled || cycles.scaled
     ^_: os_unmap(counters.page, OS_PAGE_SIZE)
 }
@@ -3990,7 +3969,7 @@ loader_counter_read: fn(page: Int, fd: Int) -> LoaderCount {
     ^count: LoaderCount{value: None, scaled: false}
     if os_failed(fd) { return count }
     words: page + LOADER_COUNTED_READ
-    got: os_syscall(OS_SYS_READ, fd, words, 24, 0, 0, 0)
+    got: Int{os_read_i64(I64{fd}, I64{words}, I64{24})}
     value: os_load_word(words)
     enabled: os_load_word(words + 8)
     running: os_load_word(words + 16)

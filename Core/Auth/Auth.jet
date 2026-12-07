@@ -45,6 +45,13 @@ AuthError: enum {
     TokenNotYetValid,
 
     impl Display {
+        /// The caller-facing sentence; signature and claim faults all read as invalid credentials.
+        ///
+        /// ```jet
+        /// error: AuthError.TokenExpired
+        /// shown: "{error}"
+        /// shown // => Authentication token expired.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .MalformedToken(_) -> "Malformed authentication token."
@@ -57,6 +64,11 @@ AuthError: enum {
     }
 
     impl Debug {
+        /// The fault with its payload, for operators.
+        ///
+        /// ```jet
+        /// AuthError.MissingClaim("exp").debug() // => auth token missing required claim `exp`
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .MalformedToken(reason) -> "malformed auth token: {reason}"
@@ -101,6 +113,13 @@ Session: struct {
     expires_at: Int,
 
     impl Display {
+        /// `session_show(self)`: the id and cookie bytes are never printed.
+        ///
+        /// ```jet
+        /// session: Session{id: "sess-1", user_id: "ada", cookie: "jet_session=sess-1", expires_at: 61000}
+        /// shown: "{session}"
+        /// shown // => Session(id=<redacted>, user=ada, exp=61000, cookie_len=18)
+        /// ```
         display: fn(self) -> String { session_show(self) }
     }
 }
@@ -121,11 +140,22 @@ Auth: struct {
 }
 
 /// Password and magic-link auth over `users_table`, with no OAuth provider.
+///
+/// ```jet
+/// auth("users").users_table // => users
+/// auth("users; drop").users_table == "" // => true
+/// ```
 auth: fn(users_table: String) -> Auth {
     Auth{users_table: canonical_table(users_table), providers: [String]{}}
 }
 
 /// `auth` with the comma- or space-separated OAuth `providers`.
+///
+/// ```jet
+/// settings: auth_oauth(auth("users"), "github, google github")
+/// settings.providers.len() // => 2
+/// settings.providers[1] // => google
+/// ```
 auth_oauth: fn(settings: Auth, providers: String) -> Auth {
     ^configured: [String]{}
     loop comma_group in providers.split(",") {
@@ -140,6 +170,10 @@ auth_oauth: fn(settings: Auth, providers: String) -> Auth {
 }
 
 /// The routes `auth` serves, in order.
+///
+/// ```jet
+/// auth_routes(auth("users")) // => AuthRoutes(POST /login -> password (users); POST /logout -> revoke session; GET /magic -> begin magic link; POST /magic -> consume magic link)
+/// ```
 auth_routes: fn(settings: Auth) -> String {
     table: canonical_table(settings.users_table)
     ^routes: [String]{
@@ -156,6 +190,11 @@ auth_routes: fn(settings: Auth) -> String {
     "AuthRoutes({routes.join("; ")})"
 }
 
+/// A summary of the users table and providers, canonicalized as every reader sees them.
+///
+/// ```jet
+/// auth_show(auth_oauth(auth("users"), "github")) // => Auth(users=users, providers=[github])
+/// ```
 auth_show: fn(settings: Auth) -> String {
     table: canonical_table(settings.users_table)
     providers: canonical_providers(settings.providers)
@@ -212,6 +251,12 @@ priv contains_string: fn(values: [String], value: String) -> Bool {
 // signed nanoseconds and widens both the expiry and the not-before bound.
 
 /// Verify a three-part HS256 JWT (key at least 32 bytes).
+///
+/// ```jet
+/// key: "0123456789abcdef0123456789abcdef".bytes()
+/// verify_jwt("a.b", key: key, audience: "app") == .Err(_) // => true
+/// verify_jwt("a.b.c", key: "short".bytes(), audience: "app") == .Err(_) // => true
+/// ```
 verify_jwt: fn(token: String, /, *, key: [U8], audience: String, issuer: String?{None}, clock_skew: Duration{0ms}) -[Time]> Claims AuthError! {
     if key.len() < 32 { return Err(AuthError.WeakKey) }
     parts: split_dot(token)
@@ -234,6 +279,11 @@ verify_jwt: fn(token: String, /, *, key: [U8], audience: String, issuer: String?
 
 /// Verify a `v4.public` PASETO with a 32-byte Ed25519 public key. `footer`
 /// must equal the token footer; `implicit` is the implicit assertion.
+///
+/// ```jet
+/// key: "0123456789abcdef0123456789abcdef".bytes()
+/// verify_paseto("v2.local.abc", key: key, audience: "app") == .Err(_) // => true
+/// ```
 verify_paseto: fn(token: String, /, *, key: [U8], audience: String, issuer: String?{None}, clock_skew: Duration{0ms}, footer: [U8]{[U8]{}}, implicit: [U8]{[U8]{}}) -[Time]> Claims AuthError! {
     if key.len() != 32 { return Err(AuthError.WeakKey) }
     parts: split_dot(token)
@@ -301,7 +351,7 @@ priv same_text: fn(actual: String?, expected: String) -> Bool {
 
 /// The strict parse of a claims/header object; a parse failure keeps its reason.
 priv claims_object: fn(text: String) -> encoding.Dyn AuthError! {
-    tree: json.parse(text) !! return Err(AuthError.DecodeError(err.reason))
+    tree: json.parse(text) !! return Err(AuthError.DecodeError(err.reason.copy()))
     if !is_object(tree) { return Err(AuthError.MalformedToken("token JSON must be an object")) }
     Ok(tree)
 }
@@ -499,6 +549,11 @@ priv store_replace: fn(expected: [U8], replacement: ^^[U8]) -[DB, State]> Bool {
 }
 
 /// Register an identity with an already-computed password hash.
+///
+/// ```jet
+/// register_user("register@example.com", "hash-1") !! panic("{err}")
+/// register_user("register@example.com", "hash-2") == .Err(_) // => true
+/// ```
 register_user: fn(user_id: String, password_hash: String) -[DB, State]> Err! {
     if !valid_identifier(user_id, 512) { return Err("user id is invalid") }
     if password_hash.trim().len() == 0 || password_hash.len() > 4096 {
@@ -519,6 +574,14 @@ register_user: fn(user_id: String, password_hash: String) -[DB, State]> Err! {
 }
 
 /// Check the credentials and issue a session valid until `now_ms + ttl_ms`.
+///
+/// ```jet
+/// register_user("login@example.com", "hash-1") !! panic("{err}")
+/// session: password_login("login@example.com", "hash-1", 1000, 60000) !! panic("{err}")
+/// session_user(session) // => login@example.com
+/// session.expires_at // => 61000
+/// password_login("login@example.com", "wrong", 1000, 60000) == .Err(_) // => true
+/// ```
 password_login: fn(user_id: String, password_hash: String, now_ms: Int, ttl_ms: Int) -[DB, Rand, State]> Session Err! {
     session: new_session(user_id, now_ms, ttl_ms)!
     loop {
@@ -540,6 +603,14 @@ password_login: fn(user_id: String, password_hash: String, now_ms: Int, ttl_ms: 
 /// its shape, is compared with every session the store keeps, so how long
 /// the check takes doesn't tell a malformed or forged id from an unknown or
 /// expired one.
+///
+/// ```jet
+/// register_user("validate@example.com", "hash-1") !! panic("{err}")
+/// session: password_login("validate@example.com", "hash-1", 1000, 60000) !! panic("{err}")
+/// live: session_validate(session_id(session), 2000) !! panic("{err}")
+/// live.user_id // => validate@example.com
+/// session_validate(session_id(session), 61000) == .Err(_) // => true
+/// ```
 session_validate: fn(session_key: String, now_ms: Int) -[DB, State.Read]> Session Err! {
     shaped: valid_session_id(session_key)
     records: decode_store(store_load()) ?? return Err("auth store is unavailable")
@@ -556,6 +627,12 @@ session_validate: fn(session_key: String, now_ms: Int) -[DB, State.Read]> Sessio
 }
 
 /// Issue a single-use magic-link token for a registered delivery identity.
+///
+/// ```jet
+/// register_user("magic-issue@example.com", "hash-1") !! panic("{err}")
+/// token: magic_link_issue("magic-issue@example.com", 1000, 600000) !! panic("{err}")
+/// token.starts_with("magic-") // => true
+/// ```
 magic_link_issue: fn(user_id: String, now_ms: Int, ttl_ms: Int) -[DB, Rand, State]> String Err! {
     expires_at: expiry(now_ms, ttl_ms)!
     if !valid_identifier(user_id, 512) { return Err("user id is invalid") }
@@ -577,6 +654,14 @@ magic_link_issue: fn(user_id: String, now_ms: Int, ttl_ms: Int) -[DB, Rand, Stat
 }
 
 /// Consume a live magic-link token once and issue its session.
+///
+/// ```jet
+/// register_user("magic-consume@example.com", "hash-1") !! panic("{err}")
+/// token: magic_link_issue("magic-consume@example.com", 1000, 600000) !! panic("{err}")
+/// session: magic_link_consume(token, 2000, 60000) !! panic("{err}")
+/// session_user(session) // => magic-consume@example.com
+/// magic_link_consume(token, 3000, 60000) == .Err(_) // => true
+/// ```
 magic_link_consume: fn(token: String, now_ms: Int, ttl_ms: Int) -[DB, Rand, State]> Session Err! {
     _: expiry(now_ms, ttl_ms)!
     if !valid_identifier(token, 256) { return Err("token expired") }
@@ -649,13 +734,36 @@ oauth_finish: fn(state: String, assertion: String, now_ms: Int, ttl_ms: Int) -[D
     }
 }
 
+/// The user the session belongs to.
+///
+/// ```jet
+/// session: Session{id: "sess-1", user_id: "ada", cookie: "jet_session=sess-1", expires_at: 61000}
+/// session_user(session) // => ada
+/// ```
 session_user: fn(session: Session) -> String { session.user_id.copy() }
 
+/// The `Set-Cookie` value that carries the session.
+///
+/// ```jet
+/// session: Session{id: "sess-1", user_id: "ada", cookie: "jet_session=sess-1", expires_at: 61000}
+/// session_cookie(session) // => jet_session=sess-1
+/// ```
 session_cookie: fn(session: Session) -> String { session.cookie.copy() }
 
+/// The session id, as `session_validate` takes it.
+///
+/// ```jet
+/// session: Session{id: "sess-1", user_id: "ada", cookie: "jet_session=sess-1", expires_at: 61000}
+/// session_id(session) // => sess-1
+/// ```
 session_id: fn(session: Session) -> String { session.id.copy() }
 
 /// A redacted summary: the id and cookie bytes are never printed.
+///
+/// ```jet
+/// session: Session{id: "sess-1", user_id: "ada", cookie: "jet_session=sess-1", expires_at: 61000}
+/// session_show(session) // => Session(id=<redacted>, user=ada, exp=61000, cookie_len=18)
+/// ```
 session_show: fn(session: Session) -> String {
     "Session(id=<redacted>, user={session.user_id}, exp={session.expires_at}, cookie_len={session.cookie.bytes().len()})"
 }
@@ -681,6 +789,13 @@ Tokens: struct {
     device: String,
 
     impl Display {
+        /// A summary that never prints a token.
+        ///
+        /// ```jet
+        /// tokens: Tokens{access: "sess-1", refresh: "refresh-1", access_expires_at: 61000, device: "phone"}
+        /// shown: "{tokens}"
+        /// shown // => Tokens(access=<redacted>, refresh=<redacted>, device=phone, exp=61000)
+        /// ```
         display: fn(self) -> String {
             "Tokens(access=<redacted>, refresh=<redacted>, device={self.device}, exp={self.access_expires_at})"
         }
@@ -691,6 +806,13 @@ Tokens: struct {
 /// valid until `now_ms + access_ms` and a refresh token valid until
 /// `now_ms + refresh_ms`. The new refresh token replaces any the device
 /// held.
+///
+/// ```jet
+/// register_user("tokens-login@example.com", "hash-1") !! panic("{err}")
+/// tokens: tokens_login("tokens-login@example.com", "hash-1", "phone", 1000, 60000, 600000) !! panic("{err}")
+/// tokens.device // => phone
+/// tokens.access_expires_at // => 61000
+/// ```
 tokens_login: fn(user_id: String, password_hash: String, device: String, now_ms: Int, access_ms: Int, refresh_ms: Int) -[DB, Rand, State]> Tokens Err! {
     if !valid_identifier(device, 256) { return Err("device name is invalid") }
     session: new_session(user_id, now_ms, access_ms)!
@@ -710,7 +832,7 @@ tokens_login: fn(user_id: String, password_hash: String, device: String, now_ms:
         next.push(session_record(session))
         next.push(AuthRecord{kind: 5, a: refresh.copy(), b: user_id.copy(), c: device.copy(), n: refresh_until})
         if store_replace(seen, encode_store(next)) {
-            return Ok(Tokens{access: session.id, refresh: refresh, access_expires_at: session.expires_at, device: device.copy()})
+            return Ok(Tokens{access: session.id.copy(), refresh: refresh.copy(), access_expires_at: session.expires_at, device: device.copy()})
         }
     }
 }
@@ -718,6 +840,14 @@ tokens_login: fn(user_id: String, password_hash: String, device: String, now_ms:
 /// Spend the live refresh token `refresh` for its device's next pair of
 /// tokens, as `tokens_login` makes them. A refresh token works once; an
 /// unknown, spent, expired or revoked one fails.
+///
+/// ```jet
+/// register_user("tokens-refresh@example.com", "hash-1") !! panic("{err}")
+/// first: tokens_login("tokens-refresh@example.com", "hash-1", "phone", 1000, 60000, 600000) !! panic("{err}")
+/// renewed: tokens_refresh(first.refresh, 2000, 60000, 600000) !! panic("{err}")
+/// renewed.access_expires_at // => 62000
+/// tokens_refresh(first.refresh, 3000, 60000, 600000) == .Err(_) // => true
+/// ```
 tokens_refresh: fn(refresh: String, now_ms: Int, access_ms: Int, refresh_ms: Int) -[DB, Rand, State]> Tokens Err! {
     refresh_until: expiry(now_ms, refresh_ms)!
     if !valid_identifier(refresh, 256) { return Err("refresh token expired or revoked") }
@@ -733,18 +863,27 @@ tokens_refresh: fn(refresh: String, now_ms: Int, access_ms: Int, refresh_ms: Int
         next.push(session_record(session))
         next.push(AuthRecord{kind: 5, a: next_refresh.copy(), b: entry.b.copy(), c: entry.c.copy(), n: refresh_until})
         if store_replace(seen, encode_store(next)) {
-            return Ok(Tokens{access: session.id, refresh: next_refresh, access_expires_at: session.expires_at, device: entry.c.copy()})
+            return Ok(Tokens{access: session.id.copy(), refresh: next_refresh.copy(), access_expires_at: session.expires_at, device: entry.c.copy()})
         }
     }
 }
 
 /// The devices `user_id` signed in with a refresh token live at `now_ms`,
 /// in the order of their latest sign-in or refresh.
+///
+/// ```jet
+/// register_user("devices@example.com", "hash-1") !! panic("{err}")
+/// _: tokens_login("devices@example.com", "hash-1", "phone", 1000, 60000, 600000) !! panic("{err}")
+/// _: tokens_login("devices@example.com", "hash-1", "laptop", 1000, 60000, 600000) !! panic("{err}")
+/// signed_in: devices("devices@example.com", 2000) !! panic("{err}")
+/// signed_in.len() // => 2
+/// signed_in[1] // => laptop
+/// ```
 devices: fn(user_id: String, now_ms: Int) -[DB, State.Read]> [String] Err! {
     records: decode_store(store_load()) ?? return Err("auth store is unavailable")
     ^out: [String]{}
     loop record in records {
-        if record.kind == 5 && record.b == user_id && now_ms < record.n { out.push(record.c) }
+        if record.kind == 5 && record.b == user_id && now_ms < record.n { out.push(record.c.copy()) }
     }
     Ok(out)
 }
@@ -752,6 +891,13 @@ devices: fn(user_id: String, now_ms: Int) -[DB, State.Read]> [String] Err! {
 /// Revoke `user_id`'s device `device`: its refresh token is dropped, so its
 /// next refresh fails and the device is signed out once its access token
 /// ends. Whether the device was signed in.
+///
+/// ```jet
+/// register_user("revoke@example.com", "hash-1") !! panic("{err}")
+/// _: tokens_login("revoke@example.com", "hash-1", "phone", 1000, 60000, 600000) !! panic("{err}")
+/// revoke_device("revoke@example.com", "phone") !! false // => true
+/// revoke_device("revoke@example.com", "phone") !! true // => false
+/// ```
 revoke_device: fn(user_id: String, device: String) -[DB, State]> Bool Err! {
     loop {
         seen: store_load()
@@ -1095,26 +1241,26 @@ priv oauth_claims: fn(text: String) -> OAuthClaims Err! {
             value: json_string(raw, pos) ?? return Err("OAuth claim `{name}` must be text")
             pos = value.next
             ^duplicated: false
-            if {
-                name == "alg" -> {
+            if name == {
+                "alg" -> {
                     duplicated = claims.alg != None
-                    claims.alg = Val(value.text)
+                    claims.alg = Val(value.text.copy())
                 }
-                name == "nonce" -> {
+                "nonce" -> {
                     duplicated = claims.nonce != None
-                    claims.nonce = Val(value.text)
+                    claims.nonce = Val(value.text.copy())
                 }
-                name == "iss" -> {
+                "iss" -> {
                     duplicated = claims.iss != None
-                    claims.iss = Val(value.text)
+                    claims.iss = Val(value.text.copy())
                 }
-                name == "aud" -> {
+                "aud" -> {
                     duplicated = claims.aud != None
-                    claims.aud = Val(value.text)
+                    claims.aud = Val(value.text.copy())
                 }
                 else -> {
                     duplicated = claims.sub != None
-                    claims.sub = Val(value.text)
+                    claims.sub = Val(value.text.copy())
                 }
             }
             if duplicated { return Err("OAuth claim `{name}` is duplicated") }
@@ -1219,14 +1365,14 @@ priv json_string: fn(raw: [U8], start: Int) -> JSONText? {
             if pos >= raw.len() { return None }
             e: Int{raw[pos]}
             pos += 1
-            if {
-                e == 34 || e == 92 || e == 47 -> out.push(wrapping(U8{e}))
-                e == 98 -> out.push(U8{8})
-                e == 102 -> out.push(U8{12})
-                e == 110 -> out.push(U8{10})
-                e == 114 -> out.push(U8{13})
-                e == 116 -> out.push(U8{9})
-                e == 117 -> {
+            if e == {
+                34 | 92 | 47 -> out.push(wrapping(U8{e}))
+                98 -> out.push(U8{8})
+                102 -> out.push(U8{12})
+                110 -> out.push(U8{10})
+                114 -> out.push(U8{13})
+                116 -> out.push(U8{9})
+                117 -> {
                     high: json_hex4(raw, pos) ?? return None
                     pos += 4
                     if high >= 55296 && high <= 56319 {
@@ -1254,30 +1400,33 @@ priv json_string: fn(raw: [U8], start: Int) -> JSONText? {
 priv json_skip_value: fn(raw: [U8], start: Int) -> Int? {
     if start >= raw.len() { return None }
     first: Int{raw[start]}
-    if first == 34 {
-        value: json_string(raw, start) ?? return None
-        return Val(value.next)
-    }
-    if first == 123 || first == 91 {
-        ^closers: [Int]{}
-        closers.push(if first == 123 { 125 } else { 93 })
-        ^pos: start + 1
-        loop pos < raw.len() {
-            n: Int{raw[pos]}
-            if n == 34 {
-                value: json_string(raw, pos) ?? return None
-                pos = value.next
-            } else if n == 123 || n == 91 {
-                closers.push(if n == 123 { 125 } else { 93 })
-                pos += 1
-            } else if n == 125 || n == 93 {
-                if closers[closers.len() - 1] != n { return None }
-                ^_: closers.pop()
-                pos += 1
-                if closers.len() == 0 { return Val(pos) }
-            } else { pos += 1 }
+    if first == {
+        34 -> {
+            value: json_string(raw, start) ?? return None
+            return Val(value.next)
         }
-        return None
+        123 | 91 -> {
+            ^closers: [Int]{}
+            closers.push(if first == 123 { 125 } else { 93 })
+            ^pos: start + 1
+            loop pos < raw.len() {
+                n: Int{raw[pos]}
+                if n == 34 {
+                    value: json_string(raw, pos) ?? return None
+                    pos = value.next
+                } else if n == 123 || n == 91 {
+                    closers.push(if n == 123 { 125 } else { 93 })
+                    pos += 1
+                } else if n == 125 || n == 93 {
+                    if closers[closers.len() - 1] != n { return None }
+                    ^_: closers.pop()
+                    pos += 1
+                    if closers.len() == 0 { return Val(pos) }
+                } else { pos += 1 }
+            }
+            return None
+        }
+        else -> {}
     }
     end: json_scalar_end(raw, start)
     if end > start { return Val(end) }

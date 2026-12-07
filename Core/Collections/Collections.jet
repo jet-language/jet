@@ -491,8 +491,8 @@ priv counter_copy: fn(c: Counter) -> Counter {
 /// ```
 subtract: fn(a: Counter, b: Counter) -> Counter {
     out: counter_copy(a)
-    ^keys: out.keys
-    ^counts: out.counts
+    ^keys: out.keys.copy()
+    ^counts: out.counts.copy()
     ^i: 0
     entries: counter_entries(b)
     loop i < entries {
@@ -511,8 +511,8 @@ subtract: fn(a: Counter, b: Counter) -> Counter {
 /// ```
 merge_add: fn(a: Counter, b: Counter) -> Counter {
     out: counter_copy(a)
-    ^keys: out.keys
-    ^counts: out.counts
+    ^keys: out.keys.copy()
+    ^counts: out.counts.copy()
     ^i: 0
     entries: counter_entries(b)
     loop i < entries {
@@ -754,7 +754,7 @@ nsmallest: fn(n: Int, xs: [Int]) -> [Int] {
         pair: max_heappop(h)
         v: pair.value ?? break
         out.push(v)
-        h = pair.heap
+        h = pair.heap.copy()
     }
     ^i: 0
     ^j: out.len() - 1
@@ -779,7 +779,7 @@ nlargest: fn(n: Int, xs: [Int]) -> [Int] {
     loop x in xs {
         if h.len() < n { h = heappush(h, x) } else if h.len() > 0 && x > h[0] {
             pair: heapreplace(h, x)
-            h = pair.heap
+            h = pair.heap.copy()
         }
     }
     ^out: [Int]{}
@@ -787,7 +787,7 @@ nlargest: fn(n: Int, xs: [Int]) -> [Int] {
         pair: heappop(h)
         v: pair.value ?? break
         out.push(v)
-        h = pair.heap
+        h = pair.heap.copy()
     }
     ^i: 0
     ^j: out.len() - 1
@@ -1139,6 +1139,647 @@ chain_get: fn(c: Chain, key: String) -> String? {
 /// chain_contains(chain_push(chain(), [String]{"a"}, [String]{"1"}), "a") // => true
 /// ```
 chain_contains: fn(c: Chain, key: String) -> Bool { chain_get(c, key) != None }
+
+/// What a `next_if_map` step does with the item it was handed: `Keep`
+/// gives an item back to wait as the next one (the same item, or its
+/// replacement), and `Take` consumes it and makes `value` the call's result.
+ReadStep: enum<T, U> {
+    Keep(T),
+    Take(U),
+}
+
+/// An iterator that can look at its next item before consuming it, made by
+/// `it.peekable()`. It holds at most one pulled item: the first `peek` after
+/// a consume pulls it from the source, so that item's source side effects
+/// happen there, once, and later peeks see the same buffered item. A
+/// conditional consume that declines leaves the item waiting; one that
+/// accepts hands it over without a copy. A peeked view is a loan of the
+/// Peekable, so it ends before the next consume.
+///
+/// ```jet
+/// ^digits: [1, 2, 3].lazy().peekable()
+/// digits.next_if(fn(n: Int) { n > 1 }) == None // => true
+/// digits.next() == Val(1) // => true
+/// ```
+Peekable: struct<T> {
+    priv source: Iter<T>,
+    priv pending: [T],
+
+    // The waiting item, pulled once from the source when none waits.
+    priv fill: fn(^self) {
+        if self.pending.len() == 0 {
+            if self.source.next() == .Val(item) { self.pending.push(item) }
+        }
+    }
+
+    /// A read view of the next item, one item long, or None at the end of
+    /// the source. The item stays next.
+    ///
+    /// ```jet
+    /// ^digits: [7, 8].lazy().peekable()
+    /// if digits.peek() == .Val(next) { next[0] } else { 0 } // => 7
+    /// ```
+    peek: fn(^self) -> View<T>? from self {
+        self.fill()
+        if self.pending.len() == 0 { return None }
+        Val(self.pending[0..<1])
+    }
+
+    /// A write view of the next item, one item long, or None at the end of
+    /// the source: a write through it changes the item the next consume
+    /// hands over.
+    ///
+    /// ```jet
+    /// ^digits: [7, 8].lazy().peekable()
+    /// if digits.peek_mut() == .Val(slot) { slot[0] = 70 }
+    /// digits.next() == Val(70) // => true
+    /// ```
+    peek_mut: fn(^self) -> ViewMut<T>? from self {
+        self.fill()
+        if self.pending.len() == 0 { return None }
+        window: self.pending[0..<1].in_place()
+        Val(window)
+    }
+
+    /// The next item when `accept` approves it; None leaves it next.
+    ///
+    /// ```jet
+    /// ^digits: [1, 2].lazy().peekable()
+    /// digits.next_if(fn(n: Int) { n == 1 }) == Val(1) // => true
+    /// ```
+    next_if: fn(^self, accept: fn(T) -> Bool) -> T? {
+        self.fill()
+        if self.pending.len() == 0 { return None }
+        if !accept(self.pending[0]) { return None }
+        self.pending.pop()
+    }
+
+    /// Hands the next item to `step`, which takes it (`Take(value)`, the
+    /// call's result) or gives it back to stay next (`Keep(item)`, None).
+    /// None at the end of the source, without calling `step`.
+    next_if_map: fn<U>(^self, step: fn(^^T) -> ReadStep<T, U>) -> U? {
+        self.fill()
+        item: self.pending.pop() ?? return None
+        if step(item) == {
+            .Keep(kept) -> {
+                self.pending.push(kept)
+                None
+            }
+            .Take(value) -> Val(value)
+        }
+    }
+
+    /// Lets `step` change the next item in place: a value consumes the item
+    /// and is the call's result, and None leaves the item, with `step`'s
+    /// changes, next.
+    next_if_map_mut: fn<U>(^self, step: fn(^T) -> U?) -> U? {
+        self.fill()
+        if self.pending.len() == 0 { return None }
+        taken: step(^self.pending[0]) ?? return None
+        _: self.pending.pop()
+        Val(taken)
+    }
+
+    impl Iterator {
+        Item: T,
+
+        next: fn(^self) -> T? {
+            if self.pending.len() > 0 { return self.pending.pop() }
+            self.source.next()
+        }
+    }
+}
+
+/// One fixed-width group read from an iterator. `Complete` holds `width`
+/// items. `Partial` holds every item the source had left when it ended
+/// inside the group, so a short final group is never lost; an empty
+/// `Partial` means the source had ended. `collect_exact` alone gives
+/// `Excess`: the first `width` items and the one extra item it pulled to
+/// tell, with the rest of the source unread.
+ExactGroup: enum<T> {
+    Complete([T]),
+    Partial([T]),
+    Excess(items: [T], next: T),
+}
+
+// `it.peekable()`: the Iter moves into the Peekable.
+priv iter_peekable: fn<T>(source: ^^Iter<T>) -> Peekable<T> {
+    Peekable<T>{source: source, pending: [T]{}}
+}
+
+// `it.read_exact(width)`: pulls at most `width` items from the held Iter,
+// which keeps every later item.
+priv iter_read_exact: fn<T>(source: ^Iter<T>, width: Int) -> ExactGroup<T> {
+    if width < 0 { panic("`read_exact` needs a width of 0 or more, got {width}") }
+    ^items: [T]{}
+    loop items.len() < width {
+        item: source.next() ?? return ExactGroup.Partial(items)
+        items.push(item)
+    }
+    ExactGroup.Complete(items)
+}
+
+// `it.collect_exact(width)`: reads one group and, when it is complete, pulls
+// one more item to tell an exact source from a longer one. The rest of the
+// source is dropped unread with the Iter.
+priv iter_collect_exact: fn<T>(source: ^^Iter<T>, width: Int) -> ExactGroup<T> {
+    ^held: source
+    group: iter_read_exact(^held, width)
+    if group == .Complete(items) {
+        if held.next() == .Val(extra) { return ExactGroup.Excess{items: items, next: extra} }
+        return ExactGroup.Complete(items)
+    }
+    group
+}
+
+/// A borrowed cursor over a list or view, from `items.iter()`. Each item is
+/// a one-item read view into the source, so a record is read where it
+/// lives and never copied. Items come off the front (`next`) or the back
+/// (`next_back`), and `remaining()` is the unread middle, still in the
+/// source.
+///
+/// ```jet
+/// values: [Int]{1, 2, 3, 4}
+/// ^cursor: values.iter()
+/// _: cursor.next()
+/// _: cursor.next_back()
+/// cursor.remaining().len() // => 2
+/// ```
+SliceIter: struct<T> {
+    priv items: View<T>,
+    priv front: Int,
+    priv back: Int,
+
+    /// The last unread item, or None when every item has been read.
+    next_back: fn(^self) -> View<T>? from self.items {
+        if self.front >= self.back { return None }
+        self.back -= 1
+        Val(self.items[self.back..<self.back + 1])
+    }
+
+    /// The unread items, a read view into the source: every item neither
+    /// `next` nor `next_back` has handed out.
+    remaining: fn(self) -> View<T> from self.items { self.items[self.front..<self.back] }
+
+    /// Every unread item as its own one-item read view, in order. The list
+    /// holds views into the source, so no item is copied; the cursor does
+    /// not move.
+    to_views: fn(self) -> [View<T>] from self.items {
+        [loop index in self.front..<self.back { self.items[index..<index + 1] }]
+    }
+
+    impl Iterator {
+        Item: View<T>,
+
+        next: fn(^self) -> View<T>? {
+            if self.front >= self.back { return None }
+            start: self.front
+            self.front += 1
+            Val(self.items[start..<start + 1])
+        }
+    }
+}
+
+/// An exclusive cursor over a list or write view, from `items.iter_mut()`.
+/// Each item is a one-item write view: a write through it changes the
+/// source. The cursor stays lent to the item it handed out until that
+/// item's last use, so two items are never open at once.
+///
+/// ```jet
+/// ^values: [Int]{1, 2, 3}
+/// ^cursor: values.iter_mut()
+/// if cursor.next() == .Val(first) { first[0] = 10 }
+/// values[0] // => 10
+/// ```
+SliceIterMut: struct<T> {
+    priv items: ViewMut<T>,
+    priv front: Int,
+    priv back: Int,
+
+    /// The next unread item as a one-item write view, or None at the end.
+    next: fn(^self) -> ViewMut<T>? from self {
+        if self.front >= self.back { return None }
+        start: self.front
+        self.front += 1
+        window: self.items[start..<start + 1].in_place()
+        Val(window)
+    }
+
+    /// The last unread item as a one-item write view, or None at the end.
+    next_back: fn(^self) -> ViewMut<T>? from self {
+        if self.front >= self.back { return None }
+        self.back -= 1
+        window: self.items[self.back..<self.back + 1].in_place()
+        Val(window)
+    }
+
+    /// The unread items as one write view. The cursor stays lent to it, so
+    /// it cannot advance while the view is in use.
+    remaining: fn(^self) -> ViewMut<T> from self {
+        window: self.items[self.front..<self.back].in_place()
+        window
+    }
+}
+
+/// Borrowed pieces of a list or view, each a read view into the source.
+/// On a view, `chunks(width)` cuts pieces from the front, the last one
+/// short when `width` does not divide the length; on any list or view,
+/// `rchunks(width)` cuts them from the back, the short one at the front.
+/// Pieces never overlap, and `next_back` takes the piece at the other end.
+///
+/// ```jet
+/// values: [Int]{1, 2, 3, 4, 5}
+/// ^pieces: values.rchunks(2)
+/// if pieces.next() == .Val(piece) { piece[0] } else { 0 } // => 4
+/// ```
+SliceChunks: struct<T> {
+    priv items: View<T>,
+    priv width: Int,
+    priv front: Int,
+    priv back: Int,
+    priv from_back: Bool,
+
+    /// The piece at the far end from `next`'s, or None when every piece
+    /// has been read.
+    next_back: fn(^self) -> View<T>? from self.items {
+        if self.front >= self.back { return None }
+        ^size: (self.back - self.front) % self.width
+        if size == 0 { size = self.width }
+        if self.from_back {
+            start: self.front
+            self.front = start + size
+            return Val(self.items[start..<self.front])
+        }
+        end: self.back
+        self.back = end - size
+        Val(self.items[self.back..<end])
+    }
+
+    /// Every unread piece as a read view, in `next` order. The cursor does
+    /// not move.
+    to_views: fn(self) -> [View<T>] from self.items {
+        ^front: self.front
+        ^back: self.back
+        ^views: [View<T>]{}
+        loop front < back {
+            if self.from_back {
+                ^start: back - self.width
+                if start < front { start = front }
+                views.push(self.items[start..<back])
+                back = start
+            } else {
+                ^end: front + self.width
+                if end > back { end = back }
+                views.push(self.items[front..<end])
+                front = end
+            }
+        }
+        views
+    }
+
+    impl Iterator {
+        Item: View<T>,
+
+        next: fn(^self) -> View<T>? {
+            if self.front >= self.back { return None }
+            if self.from_back {
+                end: self.back
+                ^start: end - self.width
+                if start < self.front { start = self.front }
+                self.back = start
+                return Val(self.items[start..<end])
+            }
+            start: self.front
+            ^end: start + self.width
+            if end > self.back { end = self.back }
+            self.front = end
+            Val(self.items[start..<end])
+        }
+    }
+}
+
+/// The full `width`-long pieces of a list or view, from
+/// `items.chunks_exact(width)`, each a read view into the source. The
+/// short tail that makes no full piece is `remainder()`, which no piece
+/// includes; `remaining()` is the unread full pieces.
+///
+/// ```jet
+/// values: [Int]{1, 2, 3, 4, 5, 6, 7}
+/// pieces: values.chunks_exact(3)
+/// pieces.remainder()[0] // => 7
+/// ```
+ExactChunks: struct<T> {
+    priv items: View<T>,
+    priv width: Int,
+    priv front: Int,
+    priv back: Int,
+
+    /// The last unread full piece, or None when every full piece has been
+    /// read.
+    next_back: fn(^self) -> View<T>? from self.items {
+        if self.front >= self.back { return None }
+        end: self.back
+        self.back = end - self.width
+        Val(self.items[self.back..<end])
+    }
+
+    /// The tail shorter than `width` that makes no full piece: empty when
+    /// `width` divides the length.
+    remainder: fn(self) -> View<T> from self.items {
+        whole: self.items.len()
+        self.items[whole - whole % self.width..<whole]
+    }
+
+    /// The unread full pieces as one read view into the source.
+    remaining: fn(self) -> View<T> from self.items { self.items[self.front..<self.back] }
+
+    /// Every unread full piece as a read view, in order. The cursor does
+    /// not move.
+    to_views: fn(self) -> [View<T>] from self.items {
+        ^views: [View<T>]{}
+        ^start: self.front
+        loop start < self.back {
+            views.push(self.items[start..<start + self.width])
+            start += self.width
+        }
+        views
+    }
+
+    impl Iterator {
+        Item: View<T>,
+
+        next: fn(^self) -> View<T>? {
+            if self.front >= self.back { return None }
+            start: self.front
+            self.front = start + self.width
+            Val(self.items[start..<self.front])
+        }
+    }
+}
+
+/// Every run of `width` neighbouring items of a view, from
+/// `view.windows(width)`, each a read view into the source. Runs overlap,
+/// so windows are read-only: there is no write form.
+SliceWindows: struct<T> {
+    priv items: View<T>,
+    priv width: Int,
+    priv front: Int,
+    priv back: Int,
+
+    /// The last unread window, or None when every window has been read.
+    next_back: fn(^self) -> View<T>? from self.items {
+        if self.back - self.front < self.width { return None }
+        end: self.back
+        self.back = end - 1
+        Val(self.items[end - self.width..<end])
+    }
+
+    /// Every unread window as a read view, in order. The cursor does not
+    /// move.
+    to_views: fn(self) -> [View<T>] from self.items {
+        if self.back - self.front < self.width { return [View<T>]{} }
+        [loop start in self.front..<self.back - self.width + 1 { self.items[start..<start + self.width] }]
+    }
+
+    impl Iterator {
+        Item: View<T>,
+
+        next: fn(^self) -> View<T>? {
+            if self.back - self.front < self.width { return None }
+            start: self.front
+            self.front = start + 1
+            Val(self.items[start..<start + self.width])
+        }
+    }
+}
+
+/// The runs of a list or view whose neighbours `same` joins, from
+/// `items.chunk_by(same)` (and `view.chunk_while(same)`), each a read view
+/// into the source. `same` sees each neighbouring pair once per read.
+///
+/// ```jet
+/// values: [Int]{1, 2, 4, 5, 6}
+/// ^runs: values.chunk_by(fn(a: Int, b: Int) { b == a + 1 })
+/// if runs.next() == .Val(run) { run.len() } else { 0 } // => 2
+/// ```
+ChunkBy: struct<T> {
+    priv items: View<T>,
+    priv same: fn(T, T) -> Bool,
+    priv front: Int,
+    priv back: Int,
+
+    /// The last unread run, or None when every run has been read.
+    next_back: fn(^self) -> View<T>? from self.items {
+        if self.front >= self.back { return None }
+        end: self.back
+        ^start: end - 1
+        loop start > self.front && (self.same)(self.items[start - 1], self.items[start]) { start -= 1 }
+        self.back = start
+        Val(self.items[start..<end])
+    }
+
+    impl Iterator {
+        Item: View<T>,
+
+        next: fn(^self) -> View<T>? {
+            if self.front >= self.back { return None }
+            start: self.front
+            ^end: start + 1
+            loop end < self.back && (self.same)(self.items[end - 1], self.items[end]) { end += 1 }
+            self.front = end
+            Val(self.items[start..<end])
+        }
+    }
+}
+
+/// The non-overlapping `width`-long pieces of a list or write view, from
+/// `items.chunks_mut(width)`, each a write view into the source; the last
+/// piece is short when `width` does not divide the length. The cursor
+/// stays lent to the piece it handed out until that piece's last use, so
+/// two pieces are never open at once.
+///
+/// ```jet
+/// ^values: [Int]{1, 2, 3, 4, 5}
+/// ^pieces: values.chunks_mut(2)
+/// loop pieces.next() == .Val(piece) { piece[0] = 0 }
+/// values[2] // => 0
+/// ```
+SliceChunksMut: struct<T> {
+    priv items: ViewMut<T>,
+    priv width: Int,
+    priv front: Int,
+    priv back: Int,
+
+    /// The next piece as a write view, or None at the end.
+    next: fn(^self) -> ViewMut<T>? from self {
+        if self.front >= self.back { return None }
+        start: self.front
+        ^end: start + self.width
+        if end > self.back { end = self.back }
+        self.front = end
+        window: self.items[start..<end].in_place()
+        Val(window)
+    }
+
+    /// The last piece as a write view, or None at the end.
+    next_back: fn(^self) -> ViewMut<T>? from self {
+        if self.front >= self.back { return None }
+        ^size: (self.back - self.front) % self.width
+        if size == 0 { size = self.width }
+        end: self.back
+        self.back = end - size
+        window: self.items[self.back..<end].in_place()
+        Val(window)
+    }
+}
+
+// A piece width a borrowed producer can cut: zero or below stops the
+// program, as the owning `chunks(0)` does.
+priv slice_piece_width: fn(method: String, width: Int) -> Int {
+    if width <= 0 { panic("{method} requires a positive size") }
+    width
+}
+
+// `items.iter()` on a list or view.
+priv slice_iter: fn<T>(items: [T]) -> SliceIter<T> from items {
+    whole: items[0..<items.len()]
+    SliceIter<T>{items: whole, front: 0, back: items.len()}
+}
+
+// `items.iter_mut()` on a list.
+priv slice_iter_mut: fn<T>(items: ^[T]) -> SliceIterMut<T> from items {
+    count: items.len()
+    window: items[0..<count].in_place()
+    SliceIterMut<T>{items: window, front: 0, back: count}
+}
+
+// `window.iter_mut()` on a write view.
+priv window_iter_mut: fn<T>(items: ViewMut<T>) -> SliceIterMut<T> from items {
+    count: items.len()
+    window: items[0..<count].in_place()
+    SliceIterMut<T>{items: window, front: 0, back: count}
+}
+
+// `view.chunks(width)` on a view: borrowed pieces from the front.
+priv slice_chunks: fn<T>(items: [T], width: Int) -> SliceChunks<T> from items {
+    whole: items[0..<items.len()]
+    SliceChunks<T>{items: whole, width: slice_piece_width("chunks", width), front: 0, back: items.len(), from_back: false}
+}
+
+// `items.rchunks(width)`: borrowed pieces from the back.
+priv slice_rchunks: fn<T>(items: [T], width: Int) -> SliceChunks<T> from items {
+    whole: items[0..<items.len()]
+    SliceChunks<T>{items: whole, width: slice_piece_width("rchunks", width), front: 0, back: items.len(), from_back: true}
+}
+
+// `items.chunks_exact(width)`: the full pieces, the short tail kept apart.
+priv slice_chunks_exact: fn<T>(items: [T], width: Int) -> ExactChunks<T> from items {
+    whole: items[0..<items.len()]
+    checked: slice_piece_width("chunks_exact", width)
+    ExactChunks<T>{items: whole, width: checked, front: 0, back: items.len() - items.len() % checked}
+}
+
+// `view.windows(width)` on a view.
+priv slice_windows: fn<T>(items: [T], width: Int) -> SliceWindows<T> from items {
+    whole: items[0..<items.len()]
+    SliceWindows<T>{items: whole, width: slice_piece_width("windows", width), front: 0, back: items.len()}
+}
+
+// `items.chunk_by(same)`, and `view.chunk_while(same)` on a view.
+priv slice_chunk_by: fn<T>(items: [T], same: ^^fn(T, T) -> Bool) -> ChunkBy<T> from items {
+    whole: items[0..<items.len()]
+    ChunkBy<T>{items: whole, same: same, front: 0, back: items.len()}
+}
+
+// `items.chunks_mut(width)` on a list.
+priv slice_chunks_mut: fn<T>(items: ^[T], width: Int) -> SliceChunksMut<T> from items {
+    count: items.len()
+    checked: slice_piece_width("chunks_mut", width)
+    window: items[0..<count].in_place()
+    SliceChunksMut<T>{items: window, width: checked, front: 0, back: count}
+}
+
+// `window.chunks_mut(width)` on a write view.
+priv window_chunks_mut: fn<T>(items: ViewMut<T>, width: Int) -> SliceChunksMut<T> from items {
+    count: items.len()
+    checked: slice_piece_width("chunks_mut", width)
+    window: items[0..<count].in_place()
+    SliceChunksMut<T>{items: window, width: checked, front: 0, back: count}
+}
+
+// Whether `left` ranks ahead of `right`: the smaller first, or the larger
+// first when `largest`. An unordered key (a float NaN, the one value not
+// `<=` itself) ranks after every ordered one when smallest come first and
+// before them when largest do. Equal keys, signed zeros among them, never
+// rank ahead, so ties keep source order.
+priv view_rank_before: fn<K: Comparable>(left: K, right: K, largest: Bool) -> Bool {
+    left_unordered: !(left <= left)
+    right_unordered: !(right <= right)
+    if largest {
+        if left_unordered { return !right_unordered }
+        if right_unordered { return false }
+        return left > right
+    }
+    if left_unordered { return false }
+    if right_unordered { return true }
+    left < right
+}
+
+// The positions of the first `count` keys in rank order, ties in source
+// order. Each key moves in ahead of the kept keys it outranks, so a later
+// equal key never displaces an earlier one, even at the cutoff.
+priv view_rank_select: fn<K: Comparable>(keys: [K], count: Int, largest: Bool) -> [Int] {
+    ^chosen: [Int]{}
+    loop index in 0..<keys.len() {
+        ^at: chosen.len()
+        loop at > 0 && view_rank_before<K>(keys[index], keys[chosen[at - 1]], largest) { at -= 1 }
+        if at < count {
+            chosen.insert(at, index)
+            if chosen.len() > count { _: chosen.pop() }
+        }
+    }
+    chosen
+}
+
+// A count of zero answers [] before reading an item; a negative one stops
+// the program, as a negative `take` does.
+priv view_rank_count: fn(count: Int) -> Int {
+    if count < 0 { panic("sequence count must be nonnegative") }
+    count
+}
+
+priv view_ranked: fn<T: Comparable>(items: [T], count: Int, largest: Bool) -> [View<T>] from items {
+    if view_rank_count(count) == 0 { return [View<T>]{} }
+    whole: items[0..<items.len()]
+    [loop index in view_rank_select<T>(items, count, largest) { whole[index..<index + 1] }]
+}
+
+// Calls `key` once per item, in source order; the first failure ends the
+// call with no result and no later call.
+priv view_ranked_by: fn<T, K: Comparable, E>(items: [T], count: Int, key: fn(T) -> K E!, largest: Bool) -> [View<T>] E! from items {
+    if view_rank_count(count) == 0 { return Ok([View<T>]{}) }
+    ^keys: [K]{}
+    loop item in items { keys.push(key(item)!) }
+    whole: items[0..<items.len()]
+    Ok([loop index in view_rank_select<K>(keys, count, largest) { whole[index..<index + 1] }])
+}
+
+// `items.smallest_views(count)`: one-item read views of the `count`
+// smallest items, smallest first.
+priv view_smallest: fn<T: Comparable>(items: [T], count: Int) -> [View<T>] from items { view_ranked<T>(items, count, false) }
+
+// `items.largest_views(count)`: the `count` largest, largest first.
+priv view_largest: fn<T: Comparable>(items: [T], count: Int) -> [View<T>] from items { view_ranked<T>(items, count, true) }
+
+// `items.smallest_views_by(count, key)`: ranked by `key`'s result.
+priv view_smallest_by: fn<T, K: Comparable, E>(items: [T], count: Int, key: fn(T) -> K E!) -> [View<T>] E! from items {
+    Ok(view_ranked_by<T, K, E>(items, count, key, false)!)
+}
+
+// `items.largest_views_by(count, key)`.
+priv view_largest_by: fn<T, K: Comparable, E>(items: [T], count: Int, key: fn(T) -> K E!) -> [View<T>] E! from items {
+    Ok(view_ranked_by<T, K, E>(items, count, key, true)!)
+}
 
 #Test("slice_clamped holds its bounds inside the list, as a Python slice does") {
     items: [Int]{1, 2, 3, 4, 5}

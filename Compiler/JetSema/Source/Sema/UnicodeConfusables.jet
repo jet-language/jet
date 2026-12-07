@@ -19,6 +19,7 @@ use {
         Diagnostic,
         Func,
         Item,
+        KEYWORD_NAMES,
         Program,
         Span,
         diagnostic_with_label,
@@ -61,7 +62,7 @@ use {
         ast_stmt_unsafe,
         ast_stmt_val,
         ast_stmt_while,
-        ast_stmt_yield,
+        ast_stmt_emit,
         ast_view_owned,
 ]
     unicode: core.text
@@ -403,10 +404,6 @@ sema_confusable_skeleton: fn(text: String) -> String {
     unicode.nfd(String.from_bytes(out) !! text)
 }
 
-sema_confusable_is_keyword: fn(word: String) -> Bool {
-    word == "fn" || word == "if" || word == "else" || word == "loop" || word == "break" || word == "skip" || word == "return" || word == "yield" || word == "struct" || word == "enum" || word == "trait" || word == "impl" || word == "use" || word == "priv" || word == "true" || word == "false" || word == "None" || word == "self" || word == "module" || word == "extern" || word == "in" || word == "as"
-}
-
 SemaConfusableDecl: struct {
     name: String,
     span: Span,
@@ -460,8 +457,8 @@ sema_confusable_collect_stmts: fn(ast_names: NameTable, tables: ASTTables, stmts
                 expr: expr_view.expr
                 sema_confusable_collect_expr(ast_names, tables, expr, ^out, module_index, source_file)
             }
-            .Yield -> {
-                yield_view: ast_stmt_yield(tables, stmt)
+            .Emit -> {
+                yield_view: ast_stmt_emit(tables, stmt)
                 expr: yield_view.value
                 sema_confusable_collect_expr(ast_names, tables, expr, ^out, module_index, source_file)
             }
@@ -827,10 +824,10 @@ sema_confusable_findings: fn(decls: [SemaConfusableDecl]) -> [SemaConfusableFind
     loop (idx, decl) in unique {
         non_ascii: sema_confusable_has_non_ascii(decl.name)
         skeleton: sema_confusable_skeleton(decl.name)
-        if non_ascii && sema_confusable_is_keyword(skeleton) {
+        if non_ascii && KEYWORD_NAMES.contains(skeleton) {
             findings.push(SemaConfusableFinding{
-                name: decl.name,
-                span: decl.span,
+                name: decl.name.copy(),
+                span: decl.span.copy(),
                 module_index: decl.module_index,
                 other_name: None,
                 other_span: None,
@@ -852,8 +849,8 @@ sema_confusable_findings: fn(decls: [SemaConfusableDecl]) -> [SemaConfusableFind
         prev: unique[prev_idx]
         if non_ascii || sema_confusable_has_non_ascii(prev.name) {
             findings.push(SemaConfusableFinding{
-                name: decl.name,
-                span: decl.span,
+                name: decl.name.copy(),
+                span: decl.span.copy(),
                 module_index: decl.module_index,
                 other_name: Val(prev.name.copy()),
                 other_span: Val(prev.span),
@@ -871,8 +868,8 @@ sema_confusable_findings: fn(decls: [SemaConfusableDecl]) -> [SemaConfusableFind
         if reported_name[idx] { skip }
         if sema_confusable_mixed_script(decl.name) == .Val(scripts) {
             findings.push(SemaConfusableFinding{
-                name: decl.name,
-                span: decl.span,
+                name: decl.name.copy(),
+                span: decl.span.copy(),
                 module_index: decl.module_index,
                 other_name: None,
                 other_span: None,
@@ -949,6 +946,18 @@ sema_confusable_check_inputs: fn(ast_names: NameTable, inputs: [SemaRegistration
     assert_eq(findings[0].other_name ?? "", "a")
     assert_eq(findings[1].what, "`іf` looks like keyword `if`")
     assert(findings[2].what.contains("mixes scripts (Latin and Cyrillic)"), "mixed-script finding")
+    // The keyword look-alikes come from the one keyword catalog: a contextual
+    // keyword (`task`) and the loop word `skip` are keywords, the retired
+    // `yield` is an ordinary name, so its look-alike is only a mixed-script name.
+    catalog_findings: sema_confusable_findings([SemaConfusableDecl]{
+        SemaConfusableDecl{name: "tаsk", span: Span{start: 0, end: 5}, module_index: 0, source_file: "m.jet"},
+        SemaConfusableDecl{name: "ѕkip", span: Span{start: 10, end: 15}, module_index: 0, source_file: "m.jet"},
+        SemaConfusableDecl{name: "уield", span: Span{start: 20, end: 26}, module_index: 0, source_file: "m.jet"},
+    })
+    assert_eq(catalog_findings.len(), 3)
+    assert_eq(catalog_findings[0].what, "`tаsk` looks like keyword `task`")
+    assert_eq(catalog_findings[1].what, "`ѕkip` looks like keyword `skip`")
+    assert(catalog_findings[2].what.contains("mixes scripts (Latin and Cyrillic)"), "a retired keyword is an ordinary name")
     // Pure-ASCII names never trigger confusable findings against each other.
     ascii_decls: [SemaConfusableDecl]{
         SemaConfusableDecl{name: "m", span: Span{start: 0, end: 1}, module_index: 0, source_file: "m.jet"},

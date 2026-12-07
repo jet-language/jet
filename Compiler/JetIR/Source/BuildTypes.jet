@@ -3,8 +3,8 @@
 // rendering (Display/Show/Debug) and numeric conversions.
 use {
     jet_foundation.[CORE_ENUM_CASE_ROWS, IRRuntimeHandle, Interner, JET_TARGET_LAYOUT_VARIANT_INLINE_BYTES, ModuleID, Name, NameTable, Span, SymbolID, TYPE_ID_UNIT, Type, TypeID, TypeKind, TypeTupleField, build_time_refused, delta_type_intern_syntax, delta_type_kind, delta_type_syntax, interner_fork_delta, type_b_type, type_find_syntax, type_id_well_known, type_kind, type_syntax, BinOp, TCLIBinding, TCompilerBuiltin, TComptimeValue, TDeclarationOwnership, TField, FnBody, TGenericParam, TNarrowOutcome, TNumericOp, TSerdeAttribute, TShapeFieldNames, TTextPatternPart, TTryConvert, TTypeDef, TTypeDefKind, TVariant, TVariantPayload, core_identity_module, core_module_has_type, core_record_layout_names, core_source_owns_type, core_source_part_owns_type, ir_host_value_leaf, jet_target_layout_aggregate_size, jet_target_layout_place, measure_literal_value, module_is_core, module_none, name_column, name_column_get, name_column_set, name_column_table, name_column_value, name_count, name_find, name_index, name_intern, name_table_sized, type_carrier_identity, type_carrier_identity_grouped, type_name, type_union_member_payload, type_union_member_tag, type_union_member_tag_in, type_written_head, TYPE_ID_BOOL, TYPE_ID_FLOAT, TYPE_ID_INT, TYPE_ID_NEVER, TYPE_ID_STRING, TYPE_ID_U64, TYPE_ID_U8, TYPE_ID_I64, TypeIDTupleField, type_is_none, type_none, type_view, type_intern_syntax]
-    jet_foundation.[IR_GENERATED_RECORDS, TShapeFormatName, atomic_carrier_named, core_type_modules, intrinsic_precise_type_named, ir_handle_laid_opaque, ir_record_schema, ir_record_schema_row, ir_record_variant_position, owned_operator_role, owned_trait_arithmetic, owned_trait_for_role, str_selector_style, symbol_key_leaf, symbol_key_names]
-    jet_foundation.[InternerDelta, TypeView, compiler_take_rows, delta_has_rows, interner_merge_delta, name_empty, slots_parts, stable_id, type_id_remap, type_is_string_view_element, types_make, types_view]
+    jet_foundation.[IR_GENERATED_RECORDS, TShapeFormatName, atomic_carrier_named, atomic_word_bits, core_type_modules, intrinsic_precise_type_named, ir_handle_laid_opaque, ir_record_schema, ir_record_schema_row, ir_record_variant_position, owned_operator_role, owned_trait_arithmetic, owned_trait_for_role, str_selector_style, symbol_key_leaf, symbol_key_names]
+    jet_foundation.[InternerDelta, TypeView, compiler_take_rows, delta_has_rows, interner_merge_delta, name_empty, sema_collection_iter_element, slots_parts, stable_id, type_id_remap, type_is_string_view_element, types_make, types_view]
     jet_sema.[JET_CORE_ERROR_FAMILY, sema_type_def_instance_type]
 }
 
@@ -74,7 +74,7 @@ ir_type_path_type: fn(m: ^IRModule, p: IRProgram, ty: TypeID) -> TypeID {
             return ir_type_make(^m, p, TypeView.Result{ok: path_type6, err: path_type7})
         }
         .Tuple(fields) -> {
-            mapped: [loop field in fields { TypeIDTupleField{name: field.name, ty: ir_type_path_type(^m, p, field.ty)} }]
+            mapped: [loop field in fields { TypeIDTupleField{name: field.name.copy(), ty: ir_type_path_type(^m, p, field.ty)} }]
             return ir_type_make(^m, p, TypeView.Tuple{fields: mapped})
         }
         .FixedList(elem, len) -> {
@@ -694,6 +694,8 @@ ir_value_type_laid: fn(m: ^IRModule, p: IRProgram, ty: TypeID, tid: TypeID, layi
     if !type_is_none(scalar) {
         return Val(ir_atomic_row(^m, p, ty, ir_atomic_lane(m, p, scalar) ?? ""))
     }
+    word_bits: ir_atomic_word_bits(m, p, ty)
+    if word_bits > 0 { return Val(ir_atomic_word_row(^m, p, ty, word_bits)) }
     // A raw pointer `*T` is a bare address: no drop and no copy fixup. A
     // `Pin<T>` is the pinned place's address, which it never owns.
     if ir_raw_pointer(m, p, ty) || !type_is_none(ir_pin_target(m, p, ty)) {
@@ -800,8 +802,11 @@ ir_atomic_lane: fn(m: IRModule, p: IRProgram, scalar: TypeID) -> String? {
         .Bool -> return Val("bool")
         .Int -> return Val("int")
         .IntN(signed, bits) -> {
-            if bits == 32 { return Val(if signed { "i32" } else { "u32" }) }
-            if bits == 64 { return Val(if signed { "i64" } else { "u64" }) }
+            if bits == {
+                32 -> return Val(if signed { "i32" } else { "u32" })
+                64 -> return Val(if signed { "i64" } else { "u64" })
+                else -> {}
+            }
         }
         .InlineRange(inner, _, _) | .Quantity(inner, _) -> return ir_atomic_lane(m, p, inner)
         .Named(_) | .Never -> {
@@ -831,6 +836,22 @@ ir_atomic_row: fn(m: ^IRModule, p: IRProgram, ty: TypeID, lane: String) -> Int {
     row: ir_intern_type(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), ir_layout(IRTypeKind.Aggregate, tid, 8, 8, IRClass.Pointer, false, 64, name_empty()))
     if lane == "int" && m.types[row].drop.id == U32{0} { m.types[row].drop = ir_drop_name(^m, row) }
     row
+}
+
+// The width of core.mem.native atomic word type `ty` (atomic_word_bits), 0
+// for any other type.
+ir_atomic_word_bits: fn(m: IRModule, p: IRProgram, ty: TypeID) -> Int {
+    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Named(name) { return atomic_word_bits(name) }
+    0
+}
+
+// The row of atomic word type `ty`, `bits` wide: an inline aggregate of the
+// word's own width and alignment whose value is its storage address. It
+// owns nothing, so it drops nothing.
+ir_atomic_word_row: fn(m: ^IRModule, p: IRProgram, ty: TypeID, bits: Int) -> Int {
+    tid: ir_intern_tid(^m, p, ir_tid_syntax(m, p, ty))
+    bytes: bits /% 8
+    ir_intern_type(^m, type_carrier_identity(ir_tid_syntax(m, p, ty)), ir_layout(IRTypeKind.Aggregate, tid, bytes, bytes, IRClass.Pointer, false, 64, name_empty()))
 }
 
 // The row of struct declaration `row` applied to `args` (`identity`), None
@@ -966,8 +987,8 @@ ir_handle_row_laid: fn(m: ^IRModule, p: IRProgram, ty: TypeID, name: String) -> 
     // A bare `Group` is the task group handle (sema types `#Task(.Group)`'s
     // binding so); Core's data `Group` is always applied to its arguments.
     // A private Core part's nominal is never what a bare spelling names: the
-    // part is internal, so a bare `Field` is core.reflect's handle, not the
-    // `Field` struct of the private __core_crypto_ecp part.
+    // part is internal, so a bare `Field` is core.reflect's handle, not a
+    // private part's type of the same name.
     if found == .Val(row) && name != "Group" && (name == p.types[row].key || !core_source_part_owns_type(p.types[row].key)) {
         definition: p.types[row]
         builtin_err: definition.compiler_builtin == (Val(TCompilerBuiltin.DefaultErr))
@@ -1467,7 +1488,7 @@ ir_handle_field_lent: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, node: Int, s
     ^field_name: ""
     if ir_body_node(p, b, target).kind == .Field(rec, field) {
         receiver = rec
-        field_name = field.name
+        field_name = field.name.copy()
     } else {
         return None
     }
@@ -1546,6 +1567,33 @@ ir_unguard_lent_handle_base: fn(b: ^IRBuilder, at: Int) {
         return
     }
     _: b.statement_guards.remove(at, .Slot)
+}
+
+// Guards fresh operand `slot` of an aggregate being built (a List, tuple or
+// struct literal) while its later operands are built: an early exit or a
+// stop out of them ends it (ir_exit_statement_guards), since the aggregate
+// does not hold it yet. A Task handle no join has taken is settled first
+// (ir_task_settle_glue), so the child a `#Task` branch started never
+// outlives the stop that abandons it. The guard's index, -1 when `slot`
+// needs no end; the aggregate drops its guards (ir_unguard_operands) once it
+// holds every operand.
+ir_guard_operand: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, slot: Int, span: Span) -> Int {
+    if slot < 0 || !b.fresh[slot] || ir_name(m, m.types[b.f.slot_type[slot]].drop) != "jet_rt_native_task_drop" {
+        return ir_guard_lent_handle_base(^m, p, ^b, slot, span)
+    }
+    at: b.statement_guards.len()
+    ir_hold_statement_guard(^b, slot, ir_task_settle_glue(^m, b.f.slot_type[slot]), true)
+    at
+}
+
+// Drops the guards ir_guard_operand took, latest first, so each index still
+// names its own guard when it is removed.
+ir_unguard_operands: fn(b: ^IRBuilder, guards: [Int]) {
+    ^index: guards.len() - 1
+    loop index >= 0 {
+        ir_unguard_lent_handle_base(^b, guards[index])
+        index -= 1
+    }
 }
 
 // The runtime record a value of `ty` crosses a route as: a struct or payload
@@ -2723,7 +2771,7 @@ ir_render_push: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, builder: Int, slot
         // as a positional tuple's are.
         if fields.len() > 0 && fields[0].name != "" {
             ^names: [String]{}
-            loop field in fields { names.push(field.name) }
+            loop field in fields { names.push(field.name.copy()) }
             ir_push_static(p, ^m, ^b, builder, "({names.join(",")}) {{ ")
             loop (index, field) in members {
                 if index > 0 { ir_render_push_separator(^m, p, ^b, builder, mode, span) }
@@ -2810,7 +2858,7 @@ ir_render_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, builde
     builder: ir_new_slot(^a, builder_row, IRSlotKind.Param, ir_intern_name(^m, "builder"))
     ir_render_nominal(^m, p, ^a, builder, value, mode, span)
     loop call in a.deferred {
-        b.deferred.push(IRDeferredCall{at: call.at, key: call.key, function: if call.function >= 0 { call.function } else { id }, args: call.args})
+        b.deferred.push(IRDeferredCall{at: call.at, key: call.key.copy(), function: if call.function >= 0 { call.function } else { id }, args: call.args.copy()})
     }
     if a.error != "" {
         ir_emit(^a.f, IROp.Unreachable, -1, -1, -1, -1, a.line)
@@ -3774,7 +3822,8 @@ ir_equal: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, left: Int, right: Int, s
 
 // Leaves the Block `differ` unless the values `left` and `right` of type row
 // `row` are equal: scalars and Strings compare in place, a runtime handle
-// through its jet_rt_handle_eq_<T>; an Option, Result, List, Map, tuple,
+// through its jet_rt_handle_eq_<T>, a function value or trait value by
+// identity; an Option, Result, List, Map, tuple,
 // struct or payload enum member by member in declaration order. Only the
 // `outer` struct or enum compares its members inline; a nested one compares
 // through its row's helper function, so each row's comparison is built once
@@ -3789,6 +3838,14 @@ ir_equal_into: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, row: Int, left: Int
     // An inline Option compares its Int payloads (the Option arm): two big
     // Ints of one value are two words. A Type handle compares as a Type.
     if kind == .Int || (kind == .Word && !ir_option_inline(m, row) && !ir_type_handle(m, p, ty)) || kind == .Bool || kind == .Char || kind == .Float || kind == .Float32 {
+        equal: ir_bool_op(p, ^m, ^b, IROp.Eq, left, right)
+        return ir_exit_unless(m, ^b, equal, differ)
+    }
+    // A function value or trait value has no value equality; only a
+    // `#Memo` key compares one (JetSema ContextKeys.jet
+    // sema_context_key_comparable), as the one counted box every copy
+    // shares (ir_closure_row, the trait value box).
+    if ir_type_view(m, p, ty) == .Fn(_, _, _, _, _, _) || ir_type_view(m, p, ty) == .TraitObject(_) {
         equal: ir_bool_op(p, ^m, ^b, IROp.Eq, left, right)
         return ir_exit_unless(m, ^b, equal, differ)
     }
@@ -4735,8 +4792,8 @@ IRCompilerOwnedRecordSpec: struct {
 ir_compiler_owned_record_specs: fn() -> [IRCompilerOwnedRecordSpec] {
     ^records: [String]{"FieldError", IR_RANGE_RECORD}
     loop name in IR_COMPILER_OWNED_CARRIER_RECORDS { records.push(name) }
-    loop record in IR_COMPILER_OWNED_CORE_RECORDS { records.push(record.name) }
-    loop record in IR_COMPILER_OWNED_MATH_RECORDS { records.push(record.name) }
+    loop record in IR_COMPILER_OWNED_CORE_RECORDS { records.push(record.name.copy()) }
+    loop record in IR_COMPILER_OWNED_MATH_RECORDS { records.push(record.name.copy()) }
     core: ir_compiler_owned_core_fields()
     ^record_fields: [loop name in records { ir_compiler_owned_record_fields(name, core) ?? build_time_refused("compiler-owned record `{name}` has no field rows") }]
     ^boxed: ir_compiler_owned_boxed_edges(records, record_fields)
@@ -4842,7 +4899,7 @@ ir_add_compiler_owned_types: fn(types: ^[TTypeDef], table: ^Interner) {
             skip
         }
         ^_: name_intern(^declared, name)
-        ^definition: row.definition
+        ^definition: row.definition.copy()
         definition.module_identity = module_identity
         types.push(definition)
     }
@@ -5668,16 +5725,13 @@ ir_view_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
     type_none()
 }
 
-// The element of an `Iter<T>`, of a `ViewIter<T>` (the same native iterator
-// over borrowed views, as `MappedFile.lines()` yields), or of a `Stream<T>`,
-// a generator's native iterator (BuildGenerator.jet).
+// The element of a native iterator, by the classifier sema checked it with
+// (sema_collection_iter_element): an `Iter<T>`, a `ViewIter<T>` (the same
+// native iterator over borrowed views, as `MappedFile.lines()` yields) or a
+// generator's `Stream<T>` (BuildGenerator.jet).
 ir_iter_element: fn(m: IRModule, p: IRProgram, ty: TypeID) -> TypeID {
-    if ir_type_view(m, p, ir_untag(m, p, ty)) == .Apply(name, args) {
-        if (name == "Iter" || name == "ViewIter" || name == "Stream") && args.len() == 1 {
-            ^items: args
-            return items.pop() ?? type_none()
-        }
-    }
+    if ir_interner_live(p.interner) { return sema_collection_iter_element(p.interner, m.type_delta, ty) }
+    if m.interner.len() > 0 { return sema_collection_iter_element(m.interner[0], [InternerDelta]{}, ty) }
     type_none()
 }
 
@@ -5853,7 +5907,7 @@ ir_declared_field_type: fn(m: ^IRModule, p: IRProgram, ty: TypeID, name: String)
     plain: ir_untag(m, p, ty)
     if ir_type_view(m, p, plain) == .Tuple(fields) {
         loop field in fields {
-            if field.name == name { return field.ty }
+            if field.name == name { return field.ty.copy() }
         }
         return type_none()
     }
@@ -6217,8 +6271,11 @@ ir_fixed_fit_word: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, value: Int, t_s
             if op == .ConstBigInt { boxed += 1 }
             if op == .CallRuntime {
                 name: ir_name_at(m, b.f.a[at])
-                if name == "jet_int_owned_from_i64" || name == "jet_int_compare" { boxed += 1 }
-                if name == "jet_int_fixed_fits" { tested += 1 }
+                if name == {
+                    "jet_int_owned_from_i64" | "jet_int_compare" -> boxed += 1
+                    "jet_int_fixed_fits" -> tested += 1
+                    else -> {}
+                }
             }
         }
         assert_eq(boxed, 0)

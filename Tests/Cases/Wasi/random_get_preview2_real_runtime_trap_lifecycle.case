@@ -1,0 +1,35 @@
+# The WASI image under wasmtime, a real WASI runtime. wasmtime serves WASI
+# `random_get` through its preview2 `wasi:random/random@0.2.0`
+# `get-random-bytes`, which has no error result: it either fills the buffer
+# or traps. `-S max-random-size=N` makes every request longer than N trap.
+# The default run draws real entropy in every phase: the main body (32
+# bytes), the joined task (33) and after the join (34). The limited runs then
+# trap after the join, in the task and in the main body. Each trap keeps the
+# lines printed before it, runs nothing after it, and ends the run with
+# wasmtime's exit 1.
+requires: tool:wasmtime
+fixture: RandomGet.fixture
+env: NO_COLOR=1
+step: jet build main.jet --target wasm.wasi
+exit: 0
+step: wasmtime run .jet/build/main.wasm
+exit: 0
+stdout: = "bounds: Length Length ok len=0 nonzero=false\nmain: ok len=32 nonzero=true\ntask: ok len=33 nonzero=true\nafter: ok len=34 nonzero=true\n"
+stderr: empty
+step: wasmtime run -S max-random-size=34 .jet/build/main.wasm
+exit: 0
+stdout: = "bounds: Length Length ok len=0 nonzero=false\nmain: ok len=32 nonzero=true\ntask: ok len=33 nonzero=true\nafter: ok len=34 nonzero=true\n"
+stderr: empty # a request at the limit is served
+step: wasmtime run -S max-random-size=33 .jet/build/main.wasm
+exit: 1
+stdout: = "bounds: Length Length ok len=0 nonzero=false\nmain: ok len=32 nonzero=true\ntask: ok len=33 nonzero=true\n"
+stderr: ~ "failed to call `get-random-bytes`"
+stderr: ~ "requested len 34 exceeds limit 33" # the trap after the join
+step: wasmtime run -S max-random-size=32 .jet/build/main.wasm
+exit: 1
+stdout: = "bounds: Length Length ok len=0 nonzero=false\nmain: ok len=32 nonzero=true\n"
+stderr: ~ "requested len 33 exceeds limit 32" # the trap in the task; the code after the join never runs
+step: wasmtime run -S max-random-size=31 .jet/build/main.wasm
+exit: 1
+stdout: = "bounds: Length Length ok len=0 nonzero=false\n"
+stderr: ~ "requested len 32 exceeds limit 31" # the trap in the main body; the task never starts

@@ -1,0 +1,34 @@
+# A watched service with no restart policy gets three watch restarts. The
+# fourth change ends supervision: the generation is failed and the
+# supervisor records the exhausted watch budget.
+requires: os-name:linux
+env: JETPACK_ROOT={work}/root
+env: HOME={work}/home
+env: PATH={work}/bin:{env:PATH}
+env: JETPACK_FAKE_SYSTEMD_STATE={work}/state
+mkdir: root
+mkdir: home
+mkdir: state
+mkdir: project
+copy: {root}/Tests/Cases/JetpackServices/ServicesUpHealthLogsDownRoundtrip.fixture/bin bin
+chmod: bin/systemd-run 755
+chmod: bin/systemctl 755
+mkdir: project/src
+append: project/src/input "0\n"
+write: project/env.jet bounded_watch_restart_budget_exhausts.env.template
+write: project/run.jet bounded_watch_restart_budget_exhausts.run.template
+step: jetpack config trust add {work}/project
+step: jetpack services up --no-color
+cwd: project
+await: file starts lines >= 1 timeout 30s every 50ms # the first generation runs
+append: project/src/input "1\n"
+await: file starts lines >= 2 timeout 30s every 50ms # watch restart 1
+append: project/src/input "2\n"
+await: file starts lines >= 3 timeout 30s every 50ms # watch restart 2
+append: project/src/input "3\n"
+await: file starts lines >= 4 timeout 30s every 50ms # watch restart 3, the last the budget allows
+append: project/src/input "4\n"
+await: file project/.jet/services/api/pid absent timeout 30s every 50ms # the fourth change ends supervision
+file: starts = "start\nstart\nstart\nstart\n" # no fifth generation
+file: project/.jet/services/api/supervisor.error ~ "service watch restart limit exhausted"
+file: project/.jet/services/api/lifecycle ~ "phase=failed"

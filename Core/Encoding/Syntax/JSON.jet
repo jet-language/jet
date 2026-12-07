@@ -157,16 +157,16 @@ priv unescape_json_span: fn(raw: [U8], start: Int, end: Int, path: [String]) -> 
         if i >= inner_end { return Err(syntax_at(raw, i, path, "unterminated string escape")) }
         esc: Int{raw[i]}
         i += 1
-        if {
-            esc == 34 -> out.push(U8{34})
-            esc == 92 -> out.push(U8{92})
-            esc == 47 -> out.push(U8{47})
-            esc == 98 -> out.push(U8{8})
-            esc == 102 -> out.push(U8{12})
-            esc == 110 -> out.push(U8{10})
-            esc == 114 -> out.push(U8{13})
-            esc == 116 -> out.push(U8{9})
-            esc == 117 -> {
+        if esc == {
+            34 -> out.push(U8{34})
+            92 -> out.push(U8{92})
+            47 -> out.push(U8{47})
+            98 -> out.push(U8{8})
+            102 -> out.push(U8{12})
+            110 -> out.push(U8{10})
+            114 -> out.push(U8{13})
+            116 -> out.push(U8{9})
+            117 -> {
                 unit: parse_hex4_bytes(raw, i) ?? return Err(syntax_at(raw, i, path, "\\u escape needs four hexadecimal digits"))
                 i += 4
                 if unit >= 55296 && unit <= 56319 {
@@ -324,7 +324,7 @@ priv JSONDynSink: struct {
                     frame: self.frames.pop() ?? return
                     self.depth -= 1
                     if frame.pushed_path { ^_: self.path.pop() }
-                    self.finish_value(stream.object_from_entries(frame.entries))
+                    self.finish_value(stream.object_from_entries(frame.entries.copy()))
                 }
                 .LeftBracket -> { self.open_container(false, start) }
                 .RightBracket -> {
@@ -432,18 +432,19 @@ priv diagnose_broken_string: fn(bytes: [U8], start: Int, path: [String]) -> Enco
             if i >= bytes.len() { return syntax_at(bytes, i, path, "unterminated string escape") }
             e: Int{bytes[i]}
             i += 1
-            if e == 34 || e == 92 || e == 47 || e == 98 || e == 102 || e == 110 || e == 114 || e == 116 {
-                skip
-            }
-            if e == 117 {
-                loop _ in 0..<4 {
-                    if i >= bytes.len() { return syntax_at(bytes, i, path, "truncated \\u escape") }
-                    if hex_nibble(bytes[i]) < 0 {
-                        return syntax_at(bytes, i + 1, path, "\\u escape needs four hexadecimal digits")
+            if e == {
+                34 | 92 | 47 | 98 | 102 | 110 | 114 | 116 -> skip
+                117 -> {
+                    loop _ in 0..<4 {
+                        if i >= bytes.len() { return syntax_at(bytes, i, path, "truncated \\u escape") }
+                        if hex_nibble(bytes[i]) < 0 {
+                            return syntax_at(bytes, i + 1, path, "\\u escape needs four hexadecimal digits")
+                        }
+                        i += 1
                     }
-                    i += 1
+                    skip
                 }
-                skip
+                else -> {}
             }
             return syntax_at(bytes, i, path, "unknown string escape; JSON allows \\\", \\\\, \\/, \\b, \\f, \\n, \\r, \\t, \\uXXXX")
         }
@@ -465,12 +466,12 @@ priv diagnose_literal: fn(bytes: [U8], start: Int, path: [String], spelling: Str
 priv diagnose_value_error: fn(bytes: [U8], offset: Int, path: [String], typed_rail: Bool) -> EncodingError {
     if offset >= bytes.len() { return truncated_at(bytes, offset, path) }
     b: Int{bytes[offset]}
-    if {
-        b == 34 -> diagnose_broken_string(bytes, offset, path)
-        b == 116 -> diagnose_literal(bytes, offset, path, "true")
-        b == 102 -> diagnose_literal(bytes, offset, path, "false")
-        b == 110 -> diagnose_literal(bytes, offset, path, "null")
-        b == 45 -> {
+    if b == {
+        34 -> diagnose_broken_string(bytes, offset, path)
+        116 -> diagnose_literal(bytes, offset, path, "true")
+        102 -> diagnose_literal(bytes, offset, path, "false")
+        110 -> diagnose_literal(bytes, offset, path, "null")
+        45 -> {
             if offset + 1 >= bytes.len() {
                 return syntax_at(bytes, offset + 1, path, "input ended inside a number")
             }
@@ -494,11 +495,10 @@ priv classify_grammar_error: fn(bytes: [U8], gerr: GrammarError, sink: JSONDynSi
         if sink.last_num_is_zero && nb >= 48 && nb <= 57 {
             return syntax_at(bytes, offset, sink.path, "leading zeros are not allowed in JSON numbers")
         }
-        if nb == 46 {
-            return syntax_at(bytes, offset + 1, sink.path, "decimal point must be followed by a digit")
-        }
-        if nb == 101 || nb == 69 {
-            return syntax_at(bytes, offset + 1, sink.path, "exponent must contain a digit")
+        if nb == {
+            46 -> return syntax_at(bytes, offset + 1, sink.path, "decimal point must be followed by a digit")
+            101 | 69 -> return syntax_at(bytes, offset + 1, sink.path, "exponent must contain a digit")
+            else -> {}
         }
     }
     if sink.has_root {
@@ -572,7 +572,7 @@ json_parse_into: fn(text: String, allow_duplicates: Bool, max_depth: Int, max_it
         .Ok(_) -> {
             if sink.error == .Val(err) { return Err(err) }
             if !sink.has_root { return Err(truncated_at(bytes, bytes.len(), sink.path)) }
-            Ok(sink.root)
+            Ok(sink.root.copy())
         }
         .Err(gerr) -> {
             if sink.error == .Val(err) { return Err(err) }

@@ -1,0 +1,89 @@
+// The grammar arm of the sql_engine grammar pair (Tools/Perf/GrammarPair.jet):
+// the engine's SQL parser as it is now, the checked SQL `Grammar` literal of
+// Parse.jet and its CST walker, run N times over the pair's corpus of one
+// statement per line, each statement parsed into a fresh AST arena with the
+// parser tests' recording builder. Hand/main.jet runs the LALR(1) parser the
+// grammar replaced over the same statements; AST.jet, Base.jet and Util.jet
+// are Core's in both arms, and both print the same digest.
+use {
+    files: core.files
+    ast: "AST"
+    parse: "Parse"
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+// What parsing one statement left: the parser's result, where it stopped,
+// the error it reported and how many builder calls it made.
+Parsed: struct {
+    rc: Int,
+    tail: Int,
+    errmsg: String?,
+    events: Int,
+}
+
+corpus_statements: fn(text: String) -> [String] {
+    ^statements: [String]{}
+    loop line in text.split("\n") {
+        if line != "" { statements.push(line) }
+    }
+    statements
+}
+
+parse_all: fn(statements: [String]) -> [Parsed] {
+    ^out: [Parsed]{}
+    loop sql in statements {
+        ^a: ast.new_ast()
+        ^r: parse.new_recorder()
+        rc: parse.parse_with(^a, ^r, sql)
+        out.push(Parsed{rc: rc, tail: a.ctx.tail, errmsg: a.ctx.errmsg.copy(), events: r.log.len()})
+    }
+    out
+}
+
+event_sum: fn(rows: [Parsed]) -> Int {
+    ^sum: 0
+    loop row in rows { sum += row.events }
+    sum
+}
+
+mix: fn(hash: Int, bytes: [U8]) -> Int {
+    ^h: hash
+    loop b in bytes { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+// Statements, how many the parser refused, the bytes of the accepted ones
+// and a hash of each refusal's message.
+digest: fn(rows: [Parsed]) -> String {
+    ^refused: 0
+    ^tail: 0
+    ^hash: 7
+    loop row in rows {
+        if row.rc == 0 {
+            tail += row.tail
+            skip
+        }
+        refused += 1
+        hash = mix(hash, (row.errmsg.copy() ?? "").bytes())
+    }
+    "statements {rows.len()} refused {refused} accepted_bytes {tail} errors {hash}"
+}
+
+// The digest is taken once, so the timed work is the parsing.
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    statements: corpus_statements(text)
+    first: parse_all(statements)
+    per_pass: event_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += event_sum(parse_all(statements))
+    }
+    if count != per_pass * args.n { panic("a pass parsed another corpus") }
+    print(digest(first))
+}

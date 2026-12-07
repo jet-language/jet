@@ -1,0 +1,80 @@
+use {
+    files: core.files
+}
+
+// The Core reference answers every item of Rust's stable `std::iter` surface
+// in one table. The items are the inventory rows the iterator mining report
+// records under its stable-iterator-method, stable-trait-contract and
+// stable-module-item headings. Each item has exactly one row in the table,
+// and the row gives its Jet form, a status (current, decided or none), what
+// holds and what does not hold.
+RII_REPORT: "Docs/Research/mine-for-jet-2026-09-12.md"
+RII_REFERENCE: "Docs/Spec/Reference/core-library.md"
+RII_SECTIONS: [String]{"stable-iterator-method", "stable-trait-contract", "stable-module-item"}
+RII_TABLE_HEADING: "### Rust's stable iterator surface in Jet"
+RII_STATUSES: [String]{"current", "decided", "none"}
+
+// The item names of the report's inventory rows under the three headings.
+rii_inventory: fn(text: String) -> [String] {
+    ^names: [String]{}
+    ^inside: false
+    loop line in text.lines() {
+        if line.starts_with("#") && !line.starts_with("#####") {
+            inside = false
+            loop section in RII_SECTIONS {
+                if line.starts_with("#### {section} (") { inside = true }
+            }
+            skip
+        }
+        if !inside || !line.starts_with("| <a id=\"capability-iterators-") { skip }
+        cells: line.split(" | ").to_list()
+        if cells.len() < 3 { skip }
+        names.push(cells[2].trim())
+    }
+    names
+}
+
+// The table's rows, each split into its cells.
+rii_table: fn(text: String) -> [[String]] {
+    ^rows: [[String]]{}
+    ^state: 0
+    loop line in text.lines() {
+        if state == 0 {
+            if line == RII_TABLE_HEADING { state = 1 }
+            skip
+        }
+        if state == 1 {
+            if line.starts_with("| Rust item |") { state = 2 }
+            skip
+        }
+        if state == 2 {
+            state = 3
+            skip
+        }
+        if !line.starts_with("| ") || !line.ends_with(" |") { break }
+        rows.push(line.slice(2, line.len() - 2).split(" | ").to_list())
+    }
+    rows
+}
+
+#Test("the Core reference answers every stable Rust iterator inventory item in one table") {
+    guards_enter_root()
+    report: files.read(RII_REPORT) !! panic("read {RII_REPORT}: {err}")
+    reference: files.read(RII_REFERENCE) !! panic("read {RII_REFERENCE}: {err}")
+    inventory: rii_inventory(report)
+    assert(inventory.len() > 0, "{RII_REPORT} has no inventory rows under {RII_SECTIONS.join(", ")}")
+    rows: rii_table(reference)
+    ^listed: [String:Int]{}
+    loop row in rows {
+        assert(row.len() == 5, "{RII_REFERENCE}: the row `{row.join(" | ")}` needs 5 cells: Rust item, Jet, Status, Holds, Does not hold")
+        loop cell in row { assert(cell.trim().len() > 0, "{RII_REFERENCE}: the row for {row[0]} has an empty cell") }
+        status: row[2].split(" ").first() ?? ""
+        assert(RII_STATUSES.contains(status), "{RII_REFERENCE}: the row for {row[0]} has status `{row[2]}`, not one of {RII_STATUSES.join(", ")}")
+        listed[row[0]] = (listed.get(row[0]) ?? 0) + 1
+    }
+    loop name in inventory {
+        count: listed.get("`{name}`") ?? 0
+        assert(count == 1, "{RII_REFERENCE}: `{name}` from the {RII_REPORT} inventory has {count} rows in \"{RII_TABLE_HEADING}\", not 1")
+    }
+    assert(rows.len() == inventory.len(), "{RII_REFERENCE}: \"{RII_TABLE_HEADING}\" has {rows.len()} rows for {inventory.len()} inventory items")
+}

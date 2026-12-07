@@ -377,10 +377,9 @@ scheduler_control_current: fn() -> I64 { sync_load(wrapping(thread_base() + I64{
 // defect: do not recurse into a reporter whose ownership cannot be established.
 // An unattached thread's GS names the detached zero word; report it as 0.
 scheduler_report_base: fn() -> I64 {
-    ^base: I64{0}
-    #Unsafe("the cold OS leaf borrows its initialized stack word; a successful nonzero base is this attached thread's live Jet TCB or the detached zero word") {
-        base = os_tls_base_probe_i64()
-    }
+    // A successful nonzero base is this attached thread's live Jet TCB or the
+    // detached zero word.
+    base: os_arch_prctl_i64(I64{4100}, I64{0})
     if (base < I64{0}) { trap_gs_failure() }
     if (base == thread_detached_base()) { I64{0} } else { base }
 }
@@ -1541,7 +1540,9 @@ scheduler_carrier_free_index: fn(list: I64) -> I64 {
 // both see a complete record, and two starts never take one index. The
 // record is a retired carrier's when one is spare; that carrier's thread,
 // which returned at its retirement, is joined first, and its ring, empty
-// since it retired, is the new carrier's.
+// since it retired, is the new carrier's. A record or ring the heap has no
+// room for refuses the start as the host's refusal does (ENOMEM), and a
+// record that gets no ring is kept spare without one.
 scheduler_start_worker: fn(root: I64) {
     ^_: scheduler_start_worker_try(root)
 }
@@ -1554,18 +1555,23 @@ scheduler_start_worker_try: fn(root: I64) -> Bool {
     }
     sync_thread_unlock(root)
     ^ring: I64{0}
-    if (record == I64{0}) { record = jet_rt_alloc(SCHEDULER_CARRIER_BYTES, I64{8}) } else {
+    if (record == I64{0}) { record = jet_rt_alloc_try(SCHEDULER_CARRIER_BYTES, I64{8}) } else {
         retired: sync_load(wrapping(record + I64{8}))
         if (retired != I64{0}) { ^_: thread_join(retired, I64{0}) }
         ring = sync_load(wrapping(record + SCHEDULER_CARRIER_RING))
     }
-    thread_zero(record, SCHEDULER_CARRIER_BYTES)
-    sync_store(record, root)
-    if (ring == I64{0}) { ring = jet_rt_alloc(wrapping(SCHEDULER_RING_SLOTS * I64{8}), I64{8}) }
-    sync_store(wrapping(record + SCHEDULER_CARRIER_RING), ring)
+    if (record != I64{0}) {
+        thread_zero(record, SCHEDULER_CARRIER_BYTES)
+        sync_store(record, root)
+        if (ring == I64{0}) { ring = jet_rt_alloc_try(wrapping(SCHEDULER_RING_SLOTS * I64{8}), I64{8}) }
+        sync_store(wrapping(record + SCHEDULER_CARRIER_RING), ring)
+    }
     sync_thread_lock(root)
-    sync_store(wrapping(record + SCHEDULER_CARRIER_INDEX), scheduler_carrier_free_index(scheduler_carrier_list(root)))
-    handle: thread_spawn(rt_scheduler_worker_address(), record)
+    ^handle: I64{-12}
+    if (ring != I64{0}) {
+        sync_store(wrapping(record + SCHEDULER_CARRIER_INDEX), scheduler_carrier_free_index(scheduler_carrier_list(root)))
+        handle = thread_spawn(rt_scheduler_worker_address(), record)
+    }
     if (handle < I64{0}) {
         // The carrier scheduler_submit or the monitor counted for this start
         // never runs. With others running the pool settles at them: the queued
@@ -1578,7 +1584,7 @@ scheduler_start_worker_try: fn(root: I64) -> Bool {
         if (started > I64{0} && (pool < I64{0} || started < pool)) {
             ^_: sync_swap(wrapping(root + I64{112}), started)
         }
-        scheduler_carrier_spare(root, record)
+        if (record != I64{0}) { scheduler_carrier_spare(root, record) }
         sync_thread_unlock(root)
         if (started == I64{0}) { scheduler_first_worker_refused(-handle) }
         return false
@@ -1699,10 +1705,10 @@ scheduler_join_starves: fn() -> Bool {
     list: sync_load(wrapping(root + I64{128}))
     if (list != I64{0} && sync_load(wrapping(root + I64{120})) <= sync_load(wrapping(root + I64{160})) && !scheduler_carrier_room(root)) {
         length: sync_load(list)
-        data: sync_load(wrapping(list + I64{16}))
+        buf_data: sync_load(wrapping(list + I64{16}))
         ^at: I64{0}
         loop at < length {
-            if (sync_load(wrapping(sync_load(wrapping(data + at * I64{8})) + I64{24})) == base) {
+            if (sync_load(wrapping(sync_load(wrapping(buf_data + at * I64{8})) + I64{24})) == base) {
                 starves = true
                 break
             }
@@ -1765,7 +1771,7 @@ scheduler_thread_cpu_ns: fn(tid: I64) -> I64 {
     ^scratch: I64{0}
     #Unsafe("clock_gettime writes two words of thread-owned TCB scratch; no pointer escapes") {
         scratch = wrapping(os_tls_base_i64() + I64{232})
-        if (host_syscall(I64{228}, clock, scratch, I64{0}, I64{0}, I64{0}, I64{0}) != I64{0}) {
+        if (host_sys_clock_gettime(clock, scratch) != I64{0}) {
             return I64{-1}
         }
     }
@@ -1823,14 +1829,11 @@ scheduler_put_number: fn(at: I64, value: I64) -> I64 {
 // SCHEDULER_STAT_BYTES: the bytes read, or a negative count when the file
 // cannot be opened or read.
 scheduler_read_path: fn(buffer: I64) -> I64 {
-    ^got: I64{-1}
-    #Unsafe("openat, read and close the path and fill only the caller's own scratch; the descriptor is closed before return") {
-        // openat(AT_FDCWD, path, O_RDONLY | O_CLOEXEC).
-        descriptor: host_syscall(I64{257}, I64{-100}, buffer, I64{524288}, I64{0}, I64{0}, I64{0})
-        if (descriptor < I64{0}) { return descriptor }
-        got = host_syscall(I64{0}, descriptor, buffer, SCHEDULER_STAT_BYTES, I64{0}, I64{0}, I64{0})
-        ^_: host_syscall(I64{3}, descriptor, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
-    }
+    // openat(AT_FDCWD, path, O_RDONLY | O_CLOEXEC).
+    descriptor: host_sys_openat(I64{-100}, buffer, I64{524288}, I64{0})
+    if (descriptor < I64{0}) { return descriptor }
+    got: host_sys_read(descriptor, buffer, SCHEDULER_STAT_BYTES)
+    ^_: host_sys_close(descriptor)
     got
 }
 
@@ -2685,9 +2688,7 @@ scheduler_timer_shutdown: fn(root: I64) -> I64 {
     sync_mutex_unlock(wheel)
     // scheduler_timer_root publishes the handle right after the spawn.
     loop sync_load(wrapping(wheel + (I64{40}))) == (I64{0}) {
-        #Unsafe("sched_yield retains no memory and yields this OS thread") {
-            ^_: host_syscall(I64{24}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
-        }
+        ^_: host_sys_sched_yield()
     }
     ^_: thread_join_gone(sync_load(wrapping(wheel + I64{40})))
     sync_store(wrapping(root + I64{104}), I64{0})
@@ -2754,9 +2755,7 @@ scheduler_timer_shutdown: fn(root: I64) -> I64 {
     ^joined: timer + scheduler_carrier_list_join(carriers)
     // scheduler_monitor_kick publishes the handle right after the spawn.
     loop sync_load(wrapping(root + (I64{224}))) == (I64{-1}) {
-        #Unsafe("sched_yield retains no memory and yields this OS thread") {
-            ^_: host_syscall(I64{24}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
-        }
+        ^_: host_sys_sched_yield()
     }
     monitor: sync_load(wrapping(root + I64{224}))
     if (monitor > I64{0}) {

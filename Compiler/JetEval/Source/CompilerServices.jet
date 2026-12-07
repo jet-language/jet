@@ -692,11 +692,11 @@ jet_eval_compiler_services_syntax_value: fn(source: String, parsed: ParseResult)
 jet_eval_compiler_services_parse: fn(input: JetCompilerServicesSourceInput) -> JetCompilerServicesParseFacts? {
     lex_facts: jet_eval_compiler_services_lex(input) ?? return None
     parsed: if {
-        lex_facts.lexed.diagnostics.len() > 0 -> ParseResult{program: ast_program(), diagnostics: lex_facts.lexed.diagnostics}
+        lex_facts.lexed.diagnostics.len() > 0 -> ParseResult{program: ast_program(), diagnostics: lex_facts.lexed.diagnostics.copy()}
         else -> parse_lexed(lex_facts.lexed.copy())
     }
     value: jet_eval_compiler_services_syntax_value(input.source, parsed)
-    Val(JetCompilerServicesParseFacts{source: input.source.copy(), compiler_source: lex_facts.compiler_source, lexed: lex_facts.lexed, parsed: parsed, value: value})
+    Val(JetCompilerServicesParseFacts{source: input.source.copy(), compiler_source: lex_facts.compiler_source.copy(), lexed: lex_facts.lexed.copy(), parsed: parsed, value: value})
 }
 
 // `package` is the identity of the package that declares the function, as
@@ -749,8 +749,8 @@ jet_eval_compiler_services_function_info: fn(registration: SemaRegistrationGraph
             TComptimeField{name: "markers", value: TComptimeValue.List{values: markers.copy()}},
             TComptimeField{name: "location", value: sema_comptime_reflection_location(registration.interner, ^types, registration_module.source_segments, sema_comptime_reflection_module_of(registration_module), Val(function.name_span))},
             TComptimeField{name: "documentation", value: TComptimeValue.List{values: sema_comptime_reflection_documentation(source, Val(function.name_span))}},
-            TComptimeField{name: "recorded", value: TComptimeValue.List{values: recorded.recorded}},
-            TComptimeField{name: "returns", value: TComptimeValue.List{values: recorded.returns}},
+            TComptimeField{name: "recorded", value: TComptimeValue.List{values: recorded.recorded.copy()}},
+            TComptimeField{name: "returns", value: TComptimeValue.List{values: recorded.returns.copy()}},
             TComptimeField{name: "repeatable", value: TComptimeValue.Bool{value: sema_comptime_reflection_func_repeatable(registration.interner.names, function, solved_effects, library_reached)}},
             TComptimeField{name: "callees", value: TComptimeValue.List{values: callees}},
             TComptimeField{name: "type_params", value: TComptimeValue.List{values: [loop param in function.type_params { jet_eval_compiler_services_string(ast_name_text(registration.interner.names, param.name)) }]}},
@@ -884,12 +884,13 @@ jet_eval_compiler_services_name_entry: fn(registration: ^SemaRegistrationGraph, 
 // methods after its functions, each named by its owner; a module the
 // compiler supplies adds none. Its Types are of `registration` and
 // `reflected`.
-jet_eval_compiler_services_functions: fn(registration: SemaRegistrationGraph, graph: SemaGraphResult, reflected: ^[InternerDelta], methods: Bool{false}) -> [TComptimeValue] {
+jet_eval_compiler_services_functions: fn(registration: SemaRegistrationGraph, graph: SemaGraphResult, reflected: ^[InternerDelta], methods: Bool{false}, root_only: Bool{false}) -> [TComptimeValue] {
     ^functions: [TComptimeValue]{}
     catalog: TAppliedRuleCatalog{rows: [TAppliedRule]{}, argument_menus: [TAppliedRuleArgumentMenu]{}}
     package_registry: sema_comptime_reflection_package_registry(^reflected, registration, catalog)
     loop (module_index, registration_module) in registration.modules {
         if jet_eval_compiler_services_module_is_supplied(registration_module) { skip }
+        if root_only && registration_module.package_identity != registration.package_identity { skip }
         module_text_value: sema_comptime_reflection_doc_source(registration_module.source, registration_module.source_file)
         ^checked_module: SemaGraphModuleResult?{None}
         loop candidate in graph.modules {
@@ -998,7 +999,7 @@ jet_eval_compiler_services_checked: fn(input: JetCompilerServicesCheckedInput) -
         if jet_eval_compiler_services_error_diagnostic(diagnostic) { has_errors = true }
     }
     ^semantic_index: TComptimeValue.Failed{report: TComptimeReport.Clean{ty: types_intern_syntax(registration.interner, ^reflected, Type.Named{name: "CompilerSemanticIndex"})}}
-    if !has_errors && index.complete { semantic_index = TComptimeValue.Present{value: index.value} }
+    if !has_errors && index.complete { semantic_index = TComptimeValue.Present{value: index.value.copy()} }
     ^value: TComptimeValue.Struct{
         type_name: "CompilerChecked",
         fields: [TComptimeField]{
@@ -1121,8 +1122,8 @@ jet_eval_compiler_services_program_info: fn(registration: SemaRegistrationGraph,
                 }
                 .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
             }
-            if name == .Val(type_name) {
-                value: sema_comptime_reflection_type_info(registration, ^reflected, module_row.module_identity, type_name, catalog, [TypeID]{}) ?? return .Missing{fact: "type `{module_row.module_name}.{type_name}` has no TypeInfo"}
+            if name == .Val(type_name_value) {
+                value: sema_comptime_reflection_type_info(registration, ^reflected, module_row.module_identity, type_name_value, catalog, [TypeID]{}) ?? return .Missing{fact: "type `{module_row.module_name}.{type_name_value}` has no TypeInfo"}
                 types.push(value.copy())
                 module_types.push(value)
             }
@@ -1175,9 +1176,9 @@ jet_eval_compiler_services_program_info: fn(registration: SemaRegistrationGraph,
                     {name: "name", value: jet_eval_compiler_services_string(package.name)},
                     {name: "identity", value: jet_eval_compiler_services_string(package.identity)},
                     {name: "version", value: jet_eval_compiler_services_string(package.version)},
-                    {name: "modules", value: TComptimeValue.List{values: package.modules}},
-                    {name: "types", value: TComptimeValue.List{values: package.types}},
-                    {name: "functions", value: TComptimeValue.List{values: package.functions}},
+                    {name: "modules", value: TComptimeValue.List{values: package.modules.copy()}},
+                    {name: "types", value: TComptimeValue.List{values: package.types.copy()}},
+                    {name: "functions", value: TComptimeValue.List{values: package.functions.copy()}},
                     {name: "settings", value: TComptimeValue.List{values: package_settings}},
                 },
             },
@@ -1206,7 +1207,7 @@ jet_eval_compiler_services_program_info: fn(registration: SemaRegistrationGraph,
         loop name in ([String]{"definitions", "references", "calls", "structural_nodes"}) {
             ^value: TComptimeValue?{None}
             loop field in index_fields {
-                if field.name == name { value = Val(field.value) }
+                if field.name == name { value = Val(field.value.copy()) }
             }
             fields.push(TComptimeField{name: if name == "calls" { "call_edges" } else { name }, value: value ?? return .Missing{fact: "the semantic index has no `{name}`"}})
         }

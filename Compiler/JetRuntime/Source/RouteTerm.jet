@@ -339,7 +339,7 @@ stdin_utf8_error: fn(error: I64) -> I64 {
 #Export(c) jet_terminal8_stty: fn(height: I64, width: I64) -> I64 {
     size: jet_rt_alloc(I64{8}, I64{8})
     thread_zero(size, I64{8})
-    result: host_call(I64{16}, I64{0}, I64{21523}, size)
+    result: host_sys_ioctl(I64{0}, I64{21523}, size)
     packed: rt_text_word(size)
     jet_rt_free(size, I64{8}, I64{8})
     rows: packed & I64{65535}
@@ -388,20 +388,19 @@ term_mode_saved_key: fn() -> I64 {
 
 // musl's tcgetattr: ioctl(fd, TCGETS, termios), 0 or -1.
 term_tcgetattr: fn(fd: I64, termios: I64) -> I64 {
-    #Unsafe("TCGETS writes the kernel termios into the caller's writable 64-byte struct") {
-        if (host_syscall(I64{16}, fd, I64{21505}, termios, I64{0}, I64{0}, I64{0}) < I64{0}) {
-            return I64{-1}
-        }
+    // TCGETS writes the kernel termios into the caller's writable 64-byte
+    // struct.
+    if (host_sys_ioctl(fd, I64{21505}, termios) < I64{0}) {
+        return I64{-1}
     }
     I64{0}
 }
 
 // musl's tcsetattr(fd, TCSANOW, termios): ioctl(fd, TCSETS, termios), 0 or -1.
 term_tcsetattr: fn(fd: I64, termios: I64) -> I64 {
-    #Unsafe("TCSETS reads the kernel termios from the caller's initialized struct") {
-        if (host_syscall(I64{16}, fd, I64{21506}, termios, I64{0}, I64{0}, I64{0}) < I64{0}) {
-            return I64{-1}
-        }
+    // TCSETS reads the kernel termios from the caller's initialized struct.
+    if (host_sys_ioctl(fd, I64{21506}, termios) < I64{0}) {
+        return I64{-1}
     }
     I64{0}
 }
@@ -447,4 +446,51 @@ term_tcsetattr: fn(fd: I64, termios: I64) -> I64 {
     jet_rt_tls_set(key, trap_word(node))
     ^_: term_tcsetattr(I64{0}, node + I64{8})
     jet_rt_free(node, I64{72}, I64{8})
+}
+
+// The stdin mode saved before core.term's ledger (term.execute) first
+// changed it, for the whole process: a 64-byte struct termios, or 0.
+^term_ledger_saved: I64{0}
+
+// core.term's ledger, which calls this under its own guard: mode 0 restores
+// the saved mode (nothing saved is a no-op), 1 enters raw mode and 2 raw mode
+// with ISIG cleared too, so Ctrl-C, Ctrl-Z and Ctrl-\ arrive as input. Each
+// non-zero mode starts from the saved one. Whether it did; a tcgetattr or
+// tcsetattr failure is false and saves nothing new.
+#Export(c) jet_term_ledger_mode: fn(mode: I64) -> Bool {
+    saved: term_ledger_saved
+    if (mode == I64{0}) {
+        if (saved != I64{0}) {
+            ^_: term_tcsetattr(I64{0}, saved)
+            jet_rt_free(saved, I64{64}, I64{8})
+            #Unsafe("core.term's ledger guard serializes every caller") { term_ledger_saved = I64{0} }
+        }
+        return true
+    }
+    ^base: saved
+    if (base == I64{0}) {
+        base = jet_rt_alloc(I64{64}, I64{8})
+        thread_zero(base, I64{64})
+        if (term_tcgetattr(I64{0}, base) != I64{0}) {
+            jet_rt_free(base, I64{64}, I64{8})
+            return false
+        }
+    }
+    next: jet_rt_alloc(I64{64}, I64{8})
+    rt_text_bytes_copy(next, base, I64{64})
+    flags: net_load_uint(wrapping(next + I64{12}), I64{4})
+    cleared: if (mode == I64{2}) { flags & I64{4294967284} } else { flags & I64{4294967285} }
+    net_store_uint(wrapping(next + I64{12}), I64{4}, cleared)
+    net_store_uint(wrapping(wrapping(next + I64{17}) + I64{6}), I64{1}, I64{1})
+    net_store_uint(wrapping(wrapping(next + I64{17}) + I64{5}), I64{1}, I64{0})
+    status: term_tcsetattr(I64{0}, next)
+    jet_rt_free(next, I64{64}, I64{8})
+    if (status != I64{0}) {
+        if (saved == I64{0}) { jet_rt_free(base, I64{64}, I64{8}) }
+        return false
+    }
+    if (saved == I64{0}) {
+        #Unsafe("core.term's ledger guard serializes every caller") { term_ledger_saved = base }
+    }
+    true
 }

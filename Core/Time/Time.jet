@@ -215,7 +215,7 @@ Clock: struct {
     __fork: fn(self) -> Clock {
         guard: self.state.guard_read()
         if guard.value == {
-            .Manual(now) -> Clock.new(now)
+            .Manual(now_value) -> Clock.new(now_value)
             .System(_, _) -> {
                 started: rt.clock_mono_ns()
                 offset: clock_state_now(guard.value)
@@ -524,12 +524,13 @@ is_leap_year: fn(year: Int) -> Bool {
 /// days_in_month(2024, 13) // => 30
 /// ```
 days_in_month: fn(year: Int, month: Int) -> Int {
-    if month == 1 || month == 3 || month == 5 || month == 7 || month == 8 || month == 10 || month == 12 {
-        return 31
-    }
-    if month == 2 {
-        if is_leap_year(year) { return 29 }
-        return 28
+    if month == {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 -> return 31
+        2 -> {
+            if is_leap_year(year) { return 29 }
+            return 28
+        }
+        else -> {}
     }
     30
 }
@@ -1245,8 +1246,8 @@ LocalDate: struct {
     /// its days.
     ///
     /// ```jet
-    /// new(2024, 3, 15).add_period(period(1, 1, 1)) // => 2025-04-16
-    /// new(2024, 1, 31).add_period(period_months(1)) // => 2024-02-29
+    /// new(2024, 3, 15).add_period(period(years: 1, months: 1, days: 1)) // => 2025-04-16
+    /// new(2024, 1, 31).add_period(period(months: 1)) // => 2024-02-29
     /// ```
     add_period: fn(self, value: Period) -> LocalDate {
         self.add_months(saturating_add_ns(saturating_scale_ns(value.years_value, 12), value.months_value)).add_days(value.days_value)
@@ -1255,7 +1256,7 @@ LocalDate: struct {
     /// The date moved back by the period.
     ///
     /// ```jet
-    /// new(2024, 3, 15).subtract_period(period(0, 1, 5)) // => 2024-02-10
+    /// new(2024, 3, 15).subtract_period(period(months: 1, days: 5)) // => 2024-02-10
     /// ```
     subtract_period: fn(self, value: Period) -> LocalDate {
         self.add_period(value.negated())
@@ -1292,8 +1293,11 @@ LocalDate: struct {
     /// new(2024, 3, 15).truncate("day") // => 2024-03-15
     /// ```
     truncate: fn(self, unit: String) -> LocalDate {
-        if unit == "year" { return new(self.date_y, 1, 1) }
-        if unit == "month" { return new(self.date_y, self.date_m, 1) }
+        if unit == {
+            "year" -> return new(self.date_y, 1, 1)
+            "month" -> return new(self.date_y, self.date_m, 1)
+            else -> {}
+        }
         self.copy()
     }
 
@@ -1306,12 +1310,15 @@ LocalDate: struct {
     /// day.with(2023, 2, 30, overflow: "reject") == .Err(_) // => true
     /// ```
     with: fn(self, year: Int, month: Int, day: Int, overflow: String{"constrain"}) -> LocalDate TimeError! {
-        if overflow == "constrain" || overflow == "clamp" { return Ok(new(year, month, day)) }
-        if overflow == "reject" {
-            if month >= 1 && month <= 12 && day >= 1 && day <= days_in_month(year, month) {
-                return Ok(new(year, month, day))
+        if overflow == {
+            "constrain" | "clamp" -> return Ok(new(year, month, day))
+            "reject" -> {
+                if month >= 1 && month <= 12 && day >= 1 && day <= days_in_month(year, month) {
+                    return Ok(new(year, month, day))
+                }
+                return Err(TimeError.new("date fields are outside the valid range: {civil_signed_pad(year, 4)}-{civil_signed_pad(month, 2)}-{civil_signed_pad(day, 2)}"))
             }
-            return Err(TimeError.new("date fields are outside the valid range: {civil_signed_pad(year, 4)}-{civil_signed_pad(month, 2)}-{civil_signed_pad(day, 2)}"))
+            else -> {}
         }
         Err(TimeError.new("invalid overflow policy: {overflow}"))
     }
@@ -1417,25 +1424,24 @@ LocalDate: struct {
     ///
     /// ```jet
     /// day: new(2024, 1, 15)
-    /// day.period_total(period_months(1), "day") // => 31.0
-    /// day.period_total(period(0, 1, 7), "week") // => 5.428571428571429
-    /// day.period_total(period_years(1), "month") // => 12.0
+    /// day.period_total(period(months: 1), "day") // => 31.0
+    /// day.period_total(period(months: 1, days: 7), "week") // => 5.428571428571429
+    /// day.period_total(period(years: 1), "month") // => 12.0
     /// ```
     period_total: fn(self, value: Period, unit: String) -> Float {
         end: self.add_period(value)
         months: saturating_add_ns(saturating_scale_ns(value.years_value, 12), value.months_value)
         anchor: self.add_months(months)
         residual: Float{end.diff_days(anchor)}
-        if unit == "day" || unit == "days" || unit == "d" { return Float{end.diff_days(self)} }
-        if unit == "week" || unit == "weeks" || unit == "w" {
-            return Float{end.diff_days(self)} / 7.0
-        }
-        if unit == "month" || unit == "months" {
-            return Float{months} + residual / Float{anchor.days_in_month()}
-        }
-        if unit == "year" || unit == "years" || unit == "y" {
-            year_days: Float{if anchor.is_leap_year() { 366 } else { 365 }}
-            return Float{months} / 12.0 + residual / year_days
+        if unit == {
+            "day" | "days" | "d" -> return Float{end.diff_days(self)}
+            "week" | "weeks" | "w" -> return Float{end.diff_days(self)} / 7.0
+            "month" | "months" -> return Float{months} + residual / Float{anchor.days_in_month()}
+            "year" | "years" | "y" -> {
+                year_days: Float{if anchor.is_leap_year() { 366 } else { 365 }}
+                return Float{months} / 12.0 + residual / year_days
+            }
+            else -> {}
         }
         0.0
     }
@@ -1970,7 +1976,7 @@ DateTime: struct {
     /// day clamps to the target month.
     ///
     /// ```jet
-    /// datetime(2024, 1, 31, 8, 0, 0).add_period(period_months(1)) // => 2024-02-29 08:00:00 UTC
+    /// datetime(2024, 1, 31, 8, 0, 0).add_period(period(months: 1)) // => 2024-02-29 08:00:00 UTC
     /// ```
     add_period: fn(self, value: Period) -> DateTime {
         d: self.date().add_period(value)
@@ -1980,7 +1986,7 @@ DateTime: struct {
     /// The instant moved back by a calendar period.
     ///
     /// ```jet
-    /// datetime(2024, 2, 29, 8, 0, 0).subtract_period(period_years(1)) // => 2023-02-28 08:00:00 UTC
+    /// datetime(2024, 2, 29, 8, 0, 0).subtract_period(period(years: 1)) // => 2023-02-28 08:00:00 UTC
     /// ```
     subtract_period: fn(self, value: Period) -> DateTime { self.add_period(value.negated()) }
 
@@ -2147,9 +2153,9 @@ DateTime: struct {
     ///
     /// ```jet
     /// dt: datetime(2024, 1, 15, 0, 0, 0)
-    /// dt.period_total(period_days(1), "hour") // => 24.0
-    /// dt.period_total(period_months(1), "month") // => 1.0
-    /// dt.period_total(period_days(1), "fortnight") // => 0.0
+    /// dt.period_total(period(days: 1), "hour") // => 24.0
+    /// dt.period_total(period(months: 1), "month") // => 1.0
+    /// dt.period_total(period(days: 1), "fortnight") // => 0.0
     /// ```
     period_total: fn(self, value: Period, unit: String) -> Float {
         end: self.add_period(value)
@@ -2157,12 +2163,13 @@ DateTime: struct {
         date: self.date().add_months(months)
         anchor: __datetime_literal(date.date_y, date.date_m, date.date_d, self.hour(), self.minute(), self.second(), self.nanos)
         residual: Float{civil_datetime_ns(end) - civil_datetime_ns(anchor)}
-        if unit == "month" || unit == "months" {
-            return Float{months} + residual / (Float{date.days_in_month()} * 86400000000000.0)
-        }
-        if unit == "year" || unit == "years" || unit == "y" {
-            year_days: Float{if date.is_leap_year() { 366 } else { 365 }}
-            return Float{months} / 12.0 + residual / (year_days * 86400000000000.0)
+        if unit == {
+            "month" | "months" -> return Float{months} + residual / (Float{date.days_in_month()} * 86400000000000.0)
+            "year" | "years" | "y" -> {
+                year_days: Float{if date.is_leap_year() { 366 } else { 365 }}
+                return Float{months} / 12.0 + residual / (year_days * 86400000000000.0)
+            }
+            else -> {}
         }
         scale: civil_unit_ns(unit) ?? return 0.0
         Float{civil_datetime_ns(end) - civil_datetime_ns(self)} / Float{scale}
@@ -2285,20 +2292,23 @@ priv datetime_dsl_tokens: fn(raw: String) -[]> [DSLToken] {
     loop i < n {
         b: Int{bytes[i]}
         if b >= 48 && b <= 57 {
-            start: i
+            start_value: i
             loop i < n && (Int{bytes[i]}) >= 48 && (Int{bytes[i]}) <= 57 { i += 1 }
-            tokens.push(DSLToken{span: DSLSpan{start: start, end: i}, kind: 8})
+            tokens.push(DSLToken{span: DSLSpan{start: start_value, end: i}, kind: 8})
             skip
         }
-        if b == 84 || b == 116 || b == 90 || b == 122 {
-            tokens.push(DSLToken{span: DSLSpan{start: i, end: i + 1}, kind: 0})
-            i += 1
-            skip
-        }
-        if b == 45 || b == 58 || b == 46 || b == 43 {
-            tokens.push(DSLToken{span: DSLSpan{start: i, end: i + 1}, kind: 10})
-            i += 1
-            skip
+        if b == {
+            84 | 116 | 90 | 122 -> {
+                tokens.push(DSLToken{span: DSLSpan{start: i, end: i + 1}, kind: 0})
+                i += 1
+                skip
+            }
+            45 | 58 | 46 | 43 -> {
+                tokens.push(DSLToken{span: DSLSpan{start: i, end: i + 1}, kind: 10})
+                i += 1
+                skip
+            }
+            else -> {}
         }
         i += 1
     }
@@ -2314,29 +2324,29 @@ Period: struct {
     /// The years field.
     ///
     /// ```jet
-    /// period(1, 2, 3).years() // => 1
+    /// period(years: 1, months: 2, days: 3).years() // => 1
     /// ```
     years: fn(self) -> Int { self.years_value }
 
     /// The months field.
     ///
     /// ```jet
-    /// period(1, 2, 3).months() // => 2
+    /// period(years: 1, months: 2, days: 3).months() // => 2
     /// ```
     months: fn(self) -> Int { self.months_value }
 
     /// The days field.
     ///
     /// ```jet
-    /// period(1, 2, 3).days() // => 3
+    /// period(years: 1, months: 2, days: 3).days() // => 3
     /// ```
     days: fn(self) -> Int { self.days_value }
 
     /// `P{years}Y{months}M{days}D`.
     ///
     /// ```jet
-    /// period(1, 2, 3).to_string() // => P1Y2M3D
-    /// period(0, -1, 0).to_string() // => P0Y-1M0D
+    /// period(years: 1, months: 2, days: 3).to_string() // => P1Y2M3D
+    /// period(months: -1).to_string() // => P0Y-1M0D
     /// ```
     to_string: fn(self) -> String {
         "P{self.years_value}Y{self.months_value}M{self.days_value}D"
@@ -2345,8 +2355,8 @@ Period: struct {
     /// The sign of the first nonzero field: 1, -1, or 0 for an empty period.
     ///
     /// ```jet
-    /// period(0, -1, 5).sign() // => -1
-    /// period(0, 0, 0).sign() // => 0
+    /// period(months: -1, days: 5).sign() // => -1
+    /// period().sign() // => 0
     /// ```
     sign: fn(self) -> Int {
         if self.years_value != 0 { return civil_sign(self.years_value) }
@@ -2357,8 +2367,8 @@ Period: struct {
     /// Whether every field is zero.
     ///
     /// ```jet
-    /// period(0, 0, 0).is_zero() // => true
-    /// period_days(1).is_zero() // => false
+    /// period().is_zero() // => true
+    /// period(days: 1).is_zero() // => false
     /// ```
     is_zero: fn(self) -> Bool {
         self.years_value == 0 && self.months_value == 0 && self.days_value == 0
@@ -2367,34 +2377,34 @@ Period: struct {
     /// Every field made nonnegative.
     ///
     /// ```jet
-    /// period(0, -1, 5).abs() // => P0Y1M5D
+    /// period(months: -1, days: 5).abs() // => P0Y1M5D
     /// ```
     abs: fn(self) -> Period {
-        period(civil_abs(self.years_value), civil_abs(self.months_value), civil_abs(self.days_value))
+        period(years: civil_abs(self.years_value), months: civil_abs(self.months_value), days: civil_abs(self.days_value))
     }
 
     /// Every field negated.
     ///
     /// ```jet
-    /// period(1, 2, 3).negated() // => P-1Y-2M-3D
+    /// period(years: 1, months: 2, days: 3).negated() // => P-1Y-2M-3D
     /// ```
     negated: fn(self) -> Period {
-        period(civil_negated(self.years_value), civil_negated(self.months_value), civil_negated(self.days_value))
+        period(years: civil_negated(self.years_value), months: civil_negated(self.months_value), days: civil_negated(self.days_value))
     }
 
     /// The field-by-field sum, with no carrying between fields.
     ///
     /// ```jet
-    /// period(1, 11, 20).add(period(0, 2, 15)) // => P1Y13M35D
+    /// period(years: 1, months: 11, days: 20).add(period(months: 2, days: 15)) // => P1Y13M35D
     /// ```
     add: fn(self, other: Period) -> Period {
-        period(saturating_add_ns(self.years_value, other.years_value), saturating_add_ns(self.months_value, other.months_value), saturating_add_ns(self.days_value, other.days_value))
+        period(years: saturating_add_ns(self.years_value, other.years_value), months: saturating_add_ns(self.months_value, other.months_value), days: saturating_add_ns(self.days_value, other.days_value))
     }
 
     /// The field-by-field difference.
     ///
     /// ```jet
-    /// period(1, 2, 3).sub(period(0, 3, 1)) // => P1Y-1M2D
+    /// period(years: 1, months: 2, days: 3).sub(period(months: 3, days: 1)) // => P1Y-1M2D
     /// ```
     sub: fn(self, other: Period) -> Period { self.add(other.negated()) }
 
@@ -2402,13 +2412,13 @@ Period: struct {
     /// `period_total` gives it.
     ///
     /// ```jet
-    /// period_months(1).total_in("day", new(2024, 2, 1)) // => 29.0
-    /// period_days(1).total_in("minute", datetime(2024, 2, 1, 0, 0, 0)) // => 1440.0
+    /// period(months: 1).total_in("day", new(2024, 2, 1)) // => 29.0
+    /// period(days: 1).total_in("minute", datetime(2024, 2, 1, 0, 0, 0)) // => 1440.0
     /// ```
     total_in: fn(self, unit: String, anchor: DateTime | LocalDate) -> Float {
         if anchor == {
             .LocalDate(date) -> date.period_total(self, unit)
-            .DateTime(datetime) -> datetime.period_total(self, unit)
+            .DateTime(datetime_value) -> datetime_value.period_total(self, unit)
         }
     }
 
@@ -2416,7 +2426,7 @@ Period: struct {
         /// `to_string`.
         ///
         /// ```jet
-        /// period(1, 2, 3).display() // => P1Y2M3D
+        /// period(years: 1, months: 2, days: 3).display() // => P1Y2M3D
         /// ```
         display: fn(self) -> String { self.to_string() }
     }
@@ -2425,19 +2435,19 @@ Period: struct {
         /// `to_string`.
         ///
         /// ```jet
-        /// span: period(1, 2, 3)
+        /// span: period(years: 1, months: 2, days: 3)
         /// span.debug() // => P1Y2M3D
         /// ```
         debug: fn(^^self) -> String { self.to_string() }
     }
 
     impl Equatable {
-        /// Whether every field matches; `period_months(12)` is not
-        /// `period_years(1)`.
+        /// Whether every field matches; `period(months: 12)` is not
+        /// `period(years: 1)`.
         ///
         /// ```jet
-        /// period(1, 2, 3).equal(period(1, 2, 3)) // => true
-        /// period_months(12) == period_years(1) // => false
+        /// period(years: 1, months: 2, days: 3).equal(period(years: 1, months: 2, days: 3)) // => true
+        /// period(months: 12) == period(years: 1) // => false
         /// ```
         equal: fn(self, rhs: Period) -> Bool {
             self.years_value == rhs.years_value && self.months_value == rhs.months_value && self.days_value == rhs.days_value
@@ -2708,7 +2718,7 @@ ZonedDateTime: struct {
     /// ```jet
     /// ams: zone("Europe/Amsterdam") !! panic("{err}")
     /// at: zoned_local(new(2024, 3, 30), local_time(12, 0, 0), ams) !! panic("{err}")
-    /// at.add_period(period_days(1)) // => 2024-03-31 12:00:00 Europe/Amsterdam (+02:00)
+    /// at.add_period(period(days: 1)) // => 2024-03-31 12:00:00 Europe/Amsterdam (+02:00)
     /// ```
     add_period: fn(self, value: Period) -> ZonedDateTime {
         date: self.date().add_period(value)
@@ -2721,7 +2731,7 @@ ZonedDateTime: struct {
     /// ```jet
     /// ams: zone("Europe/Amsterdam") !! panic("{err}")
     /// at: zoned_local(new(2024, 4, 15), local_time(9, 0, 0), ams) !! panic("{err}")
-    /// at.subtract_period(period_months(1)) // => 2024-03-15 09:00:00 Europe/Amsterdam (+01:00)
+    /// at.subtract_period(period(months: 1)) // => 2024-03-15 09:00:00 Europe/Amsterdam (+01:00)
     /// ```
     subtract_period: fn(self, value: Period) -> ZonedDateTime {
         self.add_period(value.negated())
@@ -3212,47 +3222,30 @@ priv civil_time_from_ns: fn(value: Int) -> LocalTime {
     civil_time(seconds /% 3600, (seconds /% 60) %% 60, seconds %% 60, total %% 1000000000)
 }
 
-/// A period of `years`, `months` and `days`; fields may be negative.
+/// A period of `years`, `months` and `days`; each defaults to 0 and may be
+/// negative.
 ///
 /// ```jet
-/// period(1, 2, 3) // => P1Y2M3D
+/// period(years: 1, months: 2, days: 3) // => P1Y2M3D
+/// period(days: 10) // => P0Y0M10D
+/// period(months: -2) // => P0Y-2M0D
 /// ```
-period: fn(years: Int, months: Int, days: Int) -> Period {
+period: fn(*, years: Int{0}, months: Int{0}, days: Int{0}) -> Period {
     Period{years_value: years, months_value: months, days_value: days}
 }
 
-/// A period of `days` days.
-///
-/// ```jet
-/// period_days(10) // => P0Y0M10D
-/// ```
-period_days: fn(days: Int) -> Period { period(0, 0, days) }
-
-/// A period of `months` months.
-///
-/// ```jet
-/// period_months(-2) // => P0Y-2M0D
-/// ```
-period_months: fn(months: Int) -> Period { period(0, months, 0) }
-
-/// A period of `years` years.
-///
-/// ```jet
-/// period_years(5) // => P5Y0M0D
-/// ```
-period_years: fn(years: Int) -> Period { period(years, 0, 0) }
-
 priv civil_unit_ns: fn(unit: String) -> Int? {
-    if unit == "nanosecond" || unit == "nanoseconds" || unit == "ns" { return Val(1) }
-    if unit == "microsecond" || unit == "microseconds" || unit == "us" || unit == "µs" {
-        return Val(1000)
+    if unit == {
+        "nanosecond" | "nanoseconds" | "ns" -> return Val(1)
+        "microsecond" | "microseconds" | "us" | "µs" -> return Val(1000)
+        "millisecond" | "milliseconds" | "ms" -> return Val(1000000)
+        "second" | "seconds" | "s" -> return Val(1000000000)
+        "minute" | "minutes" | "min" -> return Val(60000000000)
+        "hour" | "hours" | "h" -> return Val(3600000000000)
+        "day" | "days" | "d" -> return Val(86400000000000)
+        "week" | "weeks" | "w" -> return Val(604800000000000)
+        else -> {}
     }
-    if unit == "millisecond" || unit == "milliseconds" || unit == "ms" { return Val(1000000) }
-    if unit == "second" || unit == "seconds" || unit == "s" { return Val(1000000000) }
-    if unit == "minute" || unit == "minutes" || unit == "min" { return Val(60000000000) }
-    if unit == "hour" || unit == "hours" || unit == "h" { return Val(3600000000000) }
-    if unit == "day" || unit == "days" || unit == "d" { return Val(86400000000000) }
-    if unit == "week" || unit == "weeks" || unit == "w" { return Val(604800000000000) }
     None
 }
 
@@ -3269,10 +3262,13 @@ priv civil_round: fn(value: Int, unit: String, increment: Int, mode: String) -> 
     away: trunc + civil_sign(value)
     floor: if value < 0 { trunc - 1 } else { trunc }
     ceil: if value > 0 { trunc + 1 } else { trunc }
-    if mode == "trunc" || mode == "toward_zero" { return trunc * quantum }
-    if mode == "expand" || mode == "away_from_zero" { return away * quantum }
-    if mode == "floor" { return floor * quantum }
-    if mode == "ceil" { return ceil * quantum }
+    if mode == {
+        "trunc" | "toward_zero" -> return trunc * quantum
+        "expand" | "away_from_zero" -> return away * quantum
+        "floor" -> return floor * quantum
+        "ceil" -> return ceil * quantum
+        else -> {}
+    }
     // Round in the exact intermediate domain, then clamp the final Duration.
     // Date differences can exceed i64 nanoseconds before rounding.
     twice: (if remainder < 0 { -remainder } else { remainder }) * 2
@@ -3459,7 +3455,7 @@ priv civil_slice: fn(raw: [U8], begin: Int, end: Int) -> String {
 
 priv civil_split: fn(value: String, separator: String) -> {head: String, tail: String}? {
     pair: value.split_once(separator) ?? return None
-    Val({head: pair.before, tail: pair.after})
+    Val({head: pair.before.copy(), tail: pair.after.copy()})
 }
 
 /// The date in strict `YYYY-MM-DD` text; a leading `-` marks a negative
@@ -3545,7 +3541,7 @@ priv civil_time_parts: fn(value: String, fractions: Bool) -> CivilTimeParts Time
     m: civil_split(h.tail, ":") ?? return Err(TimeError{reason: "invalid time: {value}"})
     hour: civil_integer(h.head, "hour")!
     minute: civil_integer(m.head, "minute")!
-    ^seconds: m.tail
+    ^seconds: m.tail.copy()
     ^nanos: 0
     if fractions {
         if civil_split(m.tail, ".") == {
@@ -3553,10 +3549,10 @@ priv civil_time_parts: fn(value: String, fractions: Bool) -> CivilTimeParts Time
                 if parts.tail.len() == 0 || parts.tail.bytes().len() > 9 || !civil_digits(parts.tail) {
                     return Err(TimeError{reason: "bad fractional second: {m.tail}"})
                 }
-                ^fraction: parts.tail
+                ^fraction: parts.tail.copy()
                 loop fraction.bytes().len() < 9 { fraction = "{fraction}0" }
                 nanos = Int.parse(fraction) !! return Err(TimeError{reason: "bad fractional second: {parts.tail}"})
-                seconds = parts.head
+                seconds = parts.head.copy()
             }
             .None -> {}
         }
@@ -3837,14 +3833,14 @@ priv civil_tzif_header: fn(bytes: [U8], base: Int) -> {version: Int, counts: [In
 
 priv civil_tzif: fn(name: String, bytes: [U8]) -> Zone TimeError! {
     header: civil_tzif_header(bytes, 0)!
-    ^counts: header.counts
+    ^counts: header.counts.copy()
     ^base: 44
     ^width: 4
     if header.version == 50 || header.version == 51 || header.version == 52 {
         block: counts[3] * 5 + counts[4] * 6 + counts[5] + counts[2] * 8 + counts[0] + counts[1]
         base = 44 + block
         second: civil_tzif_header(bytes, base)!
-        counts = second.counts
+        counts = second.counts.copy()
         base += 44
         width = 8
     }
@@ -3920,16 +3916,16 @@ priv civil_tz_rule: fn(raw: [U8]) -> ZoneRule TimeError! {
     // A daylight zone written without edges takes the US ones, as POSIX
     // hosts do.
     if at == raw.len() {
-        start: ZoneRuleEdge{form: ZoneRuleForm.Weekday, month: 3, week: 2, day: 0, at: 7200}
+        start_value: ZoneRuleEdge{form: ZoneRuleForm.Weekday, month: 3, week: 2, day: 0, at: 7200}
         end: ZoneRuleEdge{form: ZoneRuleForm.Weekday, month: 11, week: 1, day: 0, at: 7200}
-        return Ok(ZoneRule{standard: standard, saving: Val(ZoneSaving{info: info, start: start, end: end})})
+        return Ok(ZoneRule{standard: standard, saving: Val(ZoneSaving{info: info, start: start_value, end: end})})
     }
     if raw[at] != (U8{44}) { return Err(civil_tz_error(raw)) }
     begin: civil_tz_edge(raw, at + 1)!
     if begin.end >= raw.len() || raw[begin.end] != (U8{44}) { return Err(civil_tz_error(raw)) }
     end: civil_tz_edge(raw, begin.end + 1)!
     if end.end != raw.len() { return Err(civil_tz_error(raw)) }
-    Ok(ZoneRule{standard: standard, saving: Val(ZoneSaving{info: info, start: begin.edge, end: end.edge})})
+    Ok(ZoneRule{standard: standard, saving: Val(ZoneSaving{info: info, start: begin.edge.copy(), end: end.edge.copy()})})
 }
 
 // The end of a zone abbreviation: three or more letters, or `<...>` quoting
@@ -4025,9 +4021,9 @@ priv civil_tz_edge: fn(raw: [U8], at: Int) -> {edge: ZoneRuleEdge, end: Int} Tim
         end = day.end
     }
     if end < raw.len() && raw[end] == (U8{47}) {
-        time: civil_tz_time(raw, end + 1)!
-        edge.at = time.seconds
-        end = time.end
+        time_value: civil_tz_time(raw, end + 1)!
+        edge.at = time_value.seconds
+        end = time_value.end
     }
     Ok({edge: edge, end: end})
 }
@@ -4040,10 +4036,10 @@ priv civil_rule_day: fn(edge: ZoneRuleEdge, year: Int) -> Int {
         .Julian -> if is_leap_year(year) && edge.day >= 60 { first + edge.day } else { first + edge.day - 1 }
         .Ordinal -> first + edge.day
         .Weekday -> {
-            start: civil_day(new(year, edge.month, 1))
+            start_value: civil_day(new(year, edge.month, 1))
             // civil_day counts from a Monday, so `day + 1` mod 7 is 0 on a Sunday.
-            ^day: start + civil_mod(edge.day - civil_mod(start + 1, 7), 7) + (edge.week - 1) * 7
-            loop day >= start + days_in_month(year, edge.month) { day -= 7 }
+            ^day: start_value + civil_mod(edge.day - civil_mod(start_value + 1, 7), 7) + (edge.week - 1) * 7
+            loop day >= start_value + days_in_month(year, edge.month) { day -= 7 }
             day
         }
     }
@@ -4165,9 +4161,10 @@ priv civil_local_utc: fn(value: Zone, date: LocalDate, t: LocalTime, disambiguat
     }
     loop shift in civil_zone_shifts(value, local) {
         if shift.after > shift.before && local >= saturating_add_ns(shift.at, shift.before) && local < saturating_add_ns(shift.at, shift.after) {
-            if disambiguation == "earlier" { return Ok(saturating_sub_ns(local, shift.after)) }
-            if disambiguation == "reject" {
-                return Err(TimeError{reason: "nonexistent local time in {value.name_value}"})
+            if disambiguation == {
+                "earlier" -> return Ok(saturating_sub_ns(local, shift.after))
+                "reject" -> return Err(TimeError{reason: "nonexistent local time in {value.name_value}"})
+                else -> {}
             }
             return Ok(saturating_sub_ns(local, shift.before))
         }
@@ -4346,9 +4343,22 @@ priv civil_scalar_width: fn(byte: U8) -> Int {
     4
 }
 
-priv civil_byte_character: fn(byte: U8) -> String {
-    if byte < (U8{128}) { return String.from_bytes([U8]{byte}) !! panic("core.time.time.civil_byte_character: Core-built text is not UTF-8: {err:Debug}") }
-    String.from_bytes([U8]{U8{192 + Int{byte} /% 64}, U8{128 + Int{byte} %% 64}}) !! panic("core.time.time.civil_byte_character: Core-built text is not UTF-8: {err:Debug}")
+// The whole UTF-8 scalar of `raw` that starts at byte `at`, never one byte
+// of a longer scalar.
+priv civil_scalar_at: fn(raw: [U8], at: Int) -> String {
+    end: at + civil_scalar_width(raw[at])
+    String.from_bytes(raw[at..<if end < raw.len() { end } else { raw.len() }]) !! panic("core.time.time.civil_scalar_at: a format pattern's scalar is not UTF-8: {err:Debug}")
+}
+
+#Test("a format pattern keeps non-ASCII text and names a bad token by its whole scalar") {
+    if civil_format_tokenize("%é ok", true, true) == .Err(error) {
+        assert_eq(error.message, "Jet.InvalidTimeFormat: unsupported format token `%é`")
+    } else { panic("a `%é` token is refused") }
+    if civil_format_tokenize("%:日", true, true) == .Err(error) {
+        assert_eq(error.message, "Jet.InvalidTimeFormat: unsupported format token `%:日`")
+    } else { panic("a `%:日` token is refused") }
+    kept: civil_format_engine("Ünï %é 😀", None, None, None, false) !! panic("lenient format: {err:Debug}")
+    assert_eq(kept, "Ünï %é 😀")
 }
 
 priv civil_format_tokenize: fn(pattern: String, strict: Bool, allow_quotes: Bool) -> [TimeFormatToken] TextError! {
@@ -4394,7 +4404,7 @@ priv civil_format_tokenize: fn(pattern: String, strict: Bool, allow_quotes: Bool
             // GNU no-pad flag: `%-Y`, `%-m`, `%-d`, `%-j`, `%-H`, `%-I`, `%-M`, `%-S`.
             if next_b == (U8{45}) {
                 if i + 2 < raw.len() && raw[i + 2] < (U8{128}) {
-                    ch: civil_byte_character(raw[i + 2])
+                    ch: civil_scalar_at(raw, i + 2)
                     if civil_format_spec_lookup(ch) == .Val(spec) && spec.allows_no_pad {
                         tokens.push(TimeFormatToken.Directive{code: ch.copy(), no_pad: true, raw: "%-{ch}"})
                         i += 3
@@ -4418,7 +4428,7 @@ priv civil_format_tokenize: fn(pattern: String, strict: Bool, allow_quotes: Bool
                     skip
                 }
                 if strict {
-                    bad: if i + 2 < raw.len() { civil_byte_character(raw[i + 2]) } else { "" }
+                    bad: if i + 2 < raw.len() { civil_scalar_at(raw, i + 2) } else { "" }
                     return Err(TextError{message: "Jet.InvalidTimeFormat: unsupported format token `%:{bad}`"})
                 }
                 tokens.push(TimeFormatToken.RawBytes([U8]{raw[i], next_b}))
@@ -4426,7 +4436,7 @@ priv civil_format_tokenize: fn(pattern: String, strict: Bool, allow_quotes: Bool
                 skip
             }
             if next_b < (U8{128}) {
-                ch: civil_byte_character(next_b)
+                ch: civil_scalar_at(raw, i + 1)
                 if civil_format_spec_lookup(ch) != None {
                     tokens.push(TimeFormatToken.Directive{code: ch.copy(), no_pad: false, raw: "%{ch}"})
                     i += 2
@@ -4436,7 +4446,7 @@ priv civil_format_tokenize: fn(pattern: String, strict: Bool, allow_quotes: Bool
                     return Err(TextError{message: "Jet.InvalidTimeFormat: unsupported format token `%{ch}`"})
                 }
             } else if strict {
-                return Err(TextError{message: "Jet.InvalidTimeFormat: unsupported format token `%{civil_byte_character(next_b)}`"})
+                return Err(TextError{message: "Jet.InvalidTimeFormat: unsupported format token `%{civil_scalar_at(raw, i + 1)}`"})
             }
             // Preserve the exact UTF-8 byte sequence of an unknown directive in lenient mode.
             tokens.push(TimeFormatToken.RawBytes([U8]{raw[i], next_b}))
@@ -4475,44 +4485,53 @@ priv civil_format_render_directive: fn(code: String, no_pad: Bool, raw_token: St
     }
     if spec.part == .Zone {
         z: zone_opt.copy() ?? return Ok(raw_token)
-        if code == "z" { return Ok(civil_offset_compact(z.offset)) }
-        if code == ":z" { return Ok(civil_offset(z.offset)) }
-        return Ok(z.name)
+        if code == {
+            "z" -> return Ok(civil_offset_compact(z.offset))
+            ":z" -> return Ok(civil_offset(z.offset))
+            else -> {}
+        }
+        return Ok(z.name.copy())
     }
     if spec.part == .Date {
         date: date_opt.copy() ?? return Ok(raw_token)
         day: date.weekday()
         doy: date.day_of_year()
-        if code == "Y" { return Ok(if no_pad { "{date.year()}" } else { civil_year(date.year()) }) }
-        if code == "y" { return Ok(pad2(civil_mod(date.year(), 100), 2)) }
-        if code == "m" { return Ok(if no_pad { "{date.month()}" } else { pad2(date.month(), 2) }) }
-        if code == "d" { return Ok(if no_pad { "{date.day()}" } else { pad2(date.day(), 2) }) }
-        if code == "e" { return Ok(if date.day() < 10 { " {date.day()}" } else { "{date.day()}" }) }
-        if code == "j" { return Ok(if no_pad { "{doy}" } else { pad2(doy, 3) }) }
-        if code == "a" { return Ok(TIME_WEEKDAYS_SHORT[day].copy()) }
-        if code == "A" { return Ok(TIME_WEEKDAYS_LONG[day].copy()) }
-        if code == "b" { return Ok(TIME_MONTHS_SHORT[date.month() - 1].copy()) }
-        if code == "B" { return Ok(TIME_MONTHS_LONG[date.month() - 1].copy()) }
-        if code == "w" { return Ok("{day}") }
-        if code == "U" { return Ok(pad2((doy + 6 - day) /% 7, 2)) }
-        if code == "W" { return Ok(pad2((doy + 6 - (day + 6) %% 7) /% 7, 2)) }
-        if code == "F" { return Ok("{civil_year(date.year())}-{pad2(date.month(), 2)}-{pad2(date.day(), 2)}") }
-        if code == "D" { return Ok("{pad2(date.month(), 2)}/{pad2(date.day(), 2)}/{pad2(civil_mod(date.year(), 100), 2)}") }
+        if code == {
+            "Y" -> return Ok(if no_pad { "{date.year()}" } else { civil_year(date.year()) })
+            "y" -> return Ok(pad2(civil_mod(date.year(), 100), 2))
+            "m" -> return Ok(if no_pad { "{date.month()}" } else { pad2(date.month(), 2) })
+            "d" -> return Ok(if no_pad { "{date.day()}" } else { pad2(date.day(), 2) })
+            "e" -> return Ok(if date.day() < 10 { " {date.day()}" } else { "{date.day()}" })
+            "j" -> return Ok(if no_pad { "{doy}" } else { pad2(doy, 3) })
+            "a" -> return Ok(TIME_WEEKDAYS_SHORT[day].copy())
+            "A" -> return Ok(TIME_WEEKDAYS_LONG[day].copy())
+            "b" -> return Ok(TIME_MONTHS_SHORT[date.month() - 1].copy())
+            "B" -> return Ok(TIME_MONTHS_LONG[date.month() - 1].copy())
+            "w" -> return Ok("{day}")
+            "U" -> return Ok(pad2((doy + 6 - day) /% 7, 2))
+            "W" -> return Ok(pad2((doy + 6 - (day + 6) %% 7) /% 7, 2))
+            "F" -> return Ok("{civil_year(date.year())}-{pad2(date.month(), 2)}-{pad2(date.day(), 2)}")
+            "D" -> return Ok("{pad2(date.month(), 2)}/{pad2(date.day(), 2)}/{pad2(civil_mod(date.year(), 100), 2)}")
+            else -> {}
+        }
         return Ok(raw_token)
     }
     if spec.part == .Clock {
         t: time_opt.copy() ?? return Ok(raw_token)
         h12: ((t.hour() + 11) %% 12) + 1
-        if code == "H" { return Ok(if no_pad { "{t.hour()}" } else { pad2(t.hour(), 2) }) }
-        if code == "I" { return Ok(if no_pad { "{h12}" } else { pad2(h12, 2) }) }
-        if code == "M" { return Ok(if no_pad { "{t.minute()}" } else { pad2(t.minute(), 2) }) }
-        if code == "S" { return Ok(if no_pad { "{t.second()}" } else { pad2(t.second(), 2) }) }
-        if code == "p" { return Ok(if t.hour() < 12 { "AM" } else { "PM" }) }
-        if code == "L" { return Ok(pad2(t.millisecond(), 3)) }
-        if code == "f" { return Ok(pad2(t.microsecond(), 6)) }
-        if code == "N" { return Ok(pad2(t.nanosecond(), 9)) }
-        if code == "T" { return Ok("{pad2(t.hour(), 2)}:{pad2(t.minute(), 2)}:{pad2(t.second(), 2)}") }
-        if code == "R" { return Ok("{pad2(t.hour(), 2)}:{pad2(t.minute(), 2)}") }
+        if code == {
+            "H" -> return Ok(if no_pad { "{t.hour()}" } else { pad2(t.hour(), 2) })
+            "I" -> return Ok(if no_pad { "{h12}" } else { pad2(h12, 2) })
+            "M" -> return Ok(if no_pad { "{t.minute()}" } else { pad2(t.minute(), 2) })
+            "S" -> return Ok(if no_pad { "{t.second()}" } else { pad2(t.second(), 2) })
+            "p" -> return Ok(if t.hour() < 12 { "AM" } else { "PM" })
+            "L" -> return Ok(pad2(t.millisecond(), 3))
+            "f" -> return Ok(pad2(t.microsecond(), 6))
+            "N" -> return Ok(pad2(t.nanosecond(), 9))
+            "T" -> return Ok("{pad2(t.hour(), 2)}:{pad2(t.minute(), 2)}:{pad2(t.second(), 2)}")
+            "R" -> return Ok("{pad2(t.hour(), 2)}:{pad2(t.minute(), 2)}")
+            else -> {}
+        }
         return Ok(raw_token)
     }
     // DateTime composite: `%c` (asctime form).
@@ -4679,7 +4698,7 @@ priv civil_parse_expand_tokens: fn(tokens: [TimeFormatToken]) -> [TimeFormatToke
 }
 
 priv civil_parse_fields: fn(text: String, pattern: String, allow_date: Bool, allow_clock: Bool, allow_zone: Bool) -> TimeParsedFields TimeError! {
-    tokens: civil_format_tokenize(pattern, true, true) !! return Err(TimeError{reason: err.message})
+    tokens: civil_format_tokenize(pattern, true, true) !! return Err(TimeError{reason: err.message.copy()})
     expanded: civil_parse_expand_tokens(tokens)
     raw: text.bytes()
     ^pos: 0
@@ -4841,7 +4860,7 @@ priv civil_parse_date_format: fn(text: String, pattern: String) -> LocalDate Tim
 priv civil_parse_time_format: fn(text: String, pattern: String) -> LocalTime TimeError! {
     fields: civil_parse_fields(text, pattern, false, true, false)!
     built: civil_build_parsed_clock(fields, false)!
-    Ok(built.time)
+    Ok(built.time.copy())
 }
 
 priv civil_parse_datetime_format: fn(text: String, pattern: String) -> DateTime TimeError! {
@@ -5008,7 +5027,7 @@ priv civil_codec_datetime: fn(value: String) -> DateTime TimeError! {
     ^clean: time_text.copy()
     ^nanos: 0
     if civil_split(time_text, ".") == .Val(fraction) {
-        clean = fraction.head
+        clean = fraction.head.copy()
         ^digits: ""
         ^count: 0
         loop scalar in fraction.tail.chars() {
@@ -5158,10 +5177,10 @@ priv civil_dyn_datetime: fn(text: String) -> ZonedDateTime? {
 
 #Test("Period totals and local-time rounding keep calendar and duration units distinct") {
     anchor: new(2024, 1, 31)
-    assert_eq(period_months(1).total_in("days", anchor), 29.0)
-    assert_eq(period_months(1).total_in("months", anchor), 1.0)
-    assert_eq(period(0, -1, 2).sign(), -1)
-    assert_eq(period(time_int_min(), 0, 0).abs().years(), time_int_max())
+    assert_eq(period(months: 1).total_in("days", anchor), 29.0)
+    assert_eq(period(months: 1).total_in("months", anchor), 1.0)
+    assert_eq(period(months: -1, days: 2).sign(), -1)
+    assert_eq(period(years: time_int_min()).abs().years(), time_int_max())
     t: parse_time("23:59:59.123456789") !! panic("local time")
     assert_eq(t.add_duration(duration_seconds(2)).to_string(), "00:00:01.123456789")
     assert_eq(t.round("second").to_string(), "23:59:59")
@@ -5341,8 +5360,8 @@ priv civil_footer_test_stamp: fn(text: String) -> Int {
     assert_eq(new(2024, 1, 31).add_months(1), date)
     assert_eq(new(2024, 1, 31).add_months(-1), new(2023, 12, 31))
     assert_eq(date.diff_days(new(2024, 3, 1)), -1)
-    assert_eq(date.add_period(period(1, -12, 1)), new(2024, 3, 1))
-    assert_eq(date.subtract_period(period_days(-1)), new(2024, 3, 1))
+    assert_eq(date.add_period(period(years: 1, months: -12, days: 1)), new(2024, 3, 1))
+    assert_eq(date.subtract_period(period(days: -1)), new(2024, 3, 1))
 }
 
 #Test("Date alias truncation formatting and rounded differences preserve errors") {

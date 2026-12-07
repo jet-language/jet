@@ -25,7 +25,7 @@ http_probe: fn(port: Int, probe: Dyn, timeout_ms: Int) -[Net, FS.Read, Time, Ran
     started: time.instant()
     method: or_text(member(probe, "method"), "GET")
     path: if truthy_at(probe, "path") { js_text(dyn_at(probe, "path")) } else { "/" }
-    ^request: client.request(method, "http://127.0.0.1:{port}{path}").timeout(timeout_ms).redirects(0)
+    ^request: client.request(method, "http://127.0.0.1:{port}{path}").timeout(timeout_ms * 1ms).redirects(0)
     if value_at(probe, "body") == .Val(sent) { request = request.body(js_text(sent)) }
     answer: request.send() !! return failed_probe(probe_error(err, port, started, timeout_ms), started)
     body: answer.text() !! return failed_probe(probe_error(err, port, started, timeout_ms), started)
@@ -57,8 +57,8 @@ probe_matches: fn(probe: Dyn, result: Dyn, protocol: Dyn) -> Bool {
 expected_headers_match: fn(expected: Dyn, actual: Dyn) -> Bool {
     if !is_header_map(expected) || !(actual == .Object(_)) { return false }
     ^lowered: Dyn.object()
-    loop header in members(actual) { lowered[header.key.lower()] = header.value }
-    members(expected).all(fn(header) { header_matches(header.key, js_text(header.value), dyn_at(lowered, header.key.lower())) })
+    loop header in members(actual) { lowered[header.key.to_lower()] = header.value }
+    members(expected).all(fn(header) { header_matches(header.key, js_text(header.value), dyn_at(lowered, header.key.to_lower())) })
 }
 
 // Whether the response header `found` is a string that compares equal to
@@ -74,19 +74,19 @@ header_matches: fn(name: String, value: String, found: Dyn) -> Bool {
 // and parameter names also in lowercase and its parameters sorted.
 normalized_header_value: fn(name: String, value: String) -> String {
     trimmed: value.trim()
-    if name.lower() != "content-type" { return trimmed.copy() }
+    if name.to_lower() != "content-type" { return trimmed.copy() }
     parts: trimmed.copy().split(";").to_list()
     ^parameters: parts.slice(1, parts.len()).map(fn(part) { normalized_parameter(part) })
     parameters.sort()
-    [parts[0].trim().lower()].concat(parameters).join(";")
+    [parts[0].trim().to_lower()].concat(parameters).join(";")
 }
 
 // A content-type parameter as it is compared: its name trimmed and in
 // lowercase, its value trimmed.
 normalized_parameter: fn(part: String) -> String {
     pieces: part.split("=").to_list()
-    if pieces.len() == 1 { return part.trim().lower() }
-    "{pieces[0].trim().lower()}={pieces.slice(1, pieces.len()).join("=").trim()}"
+    if pieces.len() == 1 { return part.trim().to_lower() }
+    "{pieces[0].trim().to_lower()}={pieces.slice(1, pieces.len()).join("=").trim()}"
 }
 
 // The probe's answer when the request failed.
@@ -121,7 +121,7 @@ latency: fn(started: time.Instant) -> Dyn {
 node_headers: fn(fields: [http.Header]) -> Dyn {
     ^out: Dyn.object()
     loop field in fields {
-        name: field.name.lower()
+        name: field.name.to_lower()
         seen: dyn_at(out, name)
         out[name] = if {
             name == "set-cookie" -> Dyn.Array(items_at(seen, "").concat([Dyn.Text(field.value.copy())]))
@@ -147,10 +147,10 @@ node_headers: fn(fields: [http.Header]) -> Dyn {
 line_probe: fn(port: Int, probe: Dyn, timeout_ms: Int) -[Net, Time, Time.Wait]> Dyn {
     started: time.instant()
     address: net.socket_addr_parse("127.0.0.1:{port}") !! return failed_probe("{err:Debug}", started)
-    stream: connect_within(address, timeout_ms) !! return failed_probe(line_error(started, timeout_ms, "connect ECONNREFUSED 127.0.0.1:{port}"), started)
+    ^stream: connect_within(address, timeout_ms) !! return failed_probe(line_error(started, timeout_ms, "connect ECONNREFUSED 127.0.0.1:{port}"), started)
     sent: if dyn_at(probe, "send") == .Null { "" } else { js_text(dyn_at(probe, "send")) }
-    net.tcp_write_text(stream, sent) !! return closed_probe(stream, failed_probe("{err:Debug}", started))
-    net.tcp_shutdown(stream, NetShutdown.Write) !! return closed_probe(stream, failed_probe("{err:Debug}", started))
+    stream.write(sent) !! return closed_probe(stream, failed_probe("{err:Debug}", started))
+    stream.shutdown(NetShutdown.Write) !! return closed_probe(stream, failed_probe("{err:Debug}", started))
     ^body: [U8]{}
     loop {
         remaining: timeout_ms - started.elapsed_millis()
@@ -161,7 +161,7 @@ line_probe: fn(port: Int, probe: Dyn, timeout_ms: Int) -[Net, Time, Time.Wait]> 
         if !net.ready_readable(ready) {
             return closed_probe(stream, failed_probe("line probe timeout", started))
         }
-        part: net.tcp_read_bytes(stream, 8192) !! return closed_probe(stream, failed_probe("{err:Debug}", started))
+        part: stream.read_bytes(8192) !! return closed_probe(stream, failed_probe("{err:Debug}", started))
         if part.len() == 0 { break }
         body = body.concat(part)
         text: String.from_bytes_lossy(body)
@@ -225,11 +225,11 @@ header_mismatch: fn(probe: Dyn, result: Dyn) -> String {
     ^lowered: Dyn.object()
     if dyn_at(result, "headers") == .Object(_) {
         loop header in members(dyn_at(result, "headers")) {
-            lowered[header.key.lower()] = header.value
+            lowered[header.key.to_lower()] = header.value
         }
     }
     loop header in members(expected) {
-        found: value_at(lowered, header.key.lower()) ?? return "header {header.key} is missing, expected {json.stringify(header.value)}"
+        found: value_at(lowered, header.key.to_lower()) ?? return "header {header.key} is missing, expected {json.stringify(header.value)}"
         if !header_matches(header.key, js_text(header.value), found) {
             return "header {header.key} was {json.stringify(found)}, expected {json.stringify(header.value)}"
         }

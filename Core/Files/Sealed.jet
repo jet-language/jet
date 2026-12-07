@@ -16,6 +16,7 @@ use {
     random: core.crypto.random
     core.files.[basename, dirname, join]
     rt: jet.runtime.files
+    sys: core.sys
     tasks_rt: jet.runtime.tasks
     jetc: __core_crypto_jetc
     hashes: __core_crypto_md
@@ -267,8 +268,11 @@ priv jetc_stat: fn(file: JetcFd, error: FileCryptoError) -> JetcStat FileCryptoE
 priv jetc_walk_directory: fn(path: String) -> JetcFd FileCryptoError! {
     ^current: jetc_fd(rt.jetc_open_directory(if path.starts_with("/") { "/" } else { "." }), .DestinationIO)!
     loop name in path.split("/") {
-        if name == "" || name == "." { skip }
-        if name == ".." { return Err(.DestinationIO) }
+        if name == {
+            "" | "." -> skip
+            ".." -> return Err(.DestinationIO)
+            else -> {}
+        }
         next: jetc_fd(rt.jetc_open_child_directory(current.fd, name), .DestinationIO)!
         close(current)
         current = next.move()
@@ -313,7 +317,7 @@ priv jetc_source: fn(path: String, error: FileCryptoError) -> JetcFd FileCryptoE
 }
 
 priv jetc_same_source: fn(left: JetcStat, right: JetcStat) -> Bool {
-    identity: if rt.os_family() == "unix" { left.dev == right.dev && left.ino == right.ino } else { true }
+    identity: if sys.family() == "unix" { left.dev == right.dev && left.ino == right.ino } else { true }
     identity && left.len == right.len && left.mtime == right.mtime && left.mtime_ns == right.mtime_ns
 }
 
@@ -357,7 +361,7 @@ priv jetc_read: fn(file: JetcFd, count: Int, name: String, error: FileCryptoErro
         requested: if rt.fault_should_fail("{name}.short") { jetc_min(count, 17) } else { count }
         result: rt.jetc_read(file.fd, requested)
         if result.value < 0 {
-            if result.errno == 4 && rt.os_family() == "unix" { skip }
+            if result.errno == 4 && sys.family() == "unix" { skip }
             return Err(error)
         }
         return Ok(JetcBytes{bytes: result.bytes.move()})
@@ -389,7 +393,7 @@ priv jetc_write_span: fn(file: JetcFd, bytes: [U8], start: Int, end: Int, name: 
         count: if rt.fault_should_fail("{name}.short") { jetc_min(end - offset, 17) } else { end - offset }
         result: rt.jetc_write(file.fd, bytes, offset, count)
         if result.value < 0 {
-            if result.errno == 4 && rt.os_family() == "unix" { skip }
+            if result.errno == 4 && sys.family() == "unix" { skip }
             return Err(.DestinationIO)
         }
         if result.value == 0 { return Err(.DestinationIO) }
@@ -552,9 +556,9 @@ priv jetc_verify_output: fn(input: JetcFd, writer: ^^jetc.Writer, length: Int) F
     // key and header tag, without retaining writer ephemeral private material.
     if !constant_time_equal_bytes(prefix.bytes, writer.prefix) { return Err(.OpenFailed) }
     ^reader: jetc.ChunkReader{
-        header_hash: writer.header_hash,
+        header_hash: writer.header_hash.copy(),
         key: writer.key.move(),
-        nonce_prefix: writer.nonce_prefix,
+        nonce_prefix: writer.nonce_prefix.copy(),
         remaining: metadata.len - writer.prefix.len(),
         index: 1,
         final: false,
@@ -574,7 +578,7 @@ priv jetc_verify_output: fn(input: JetcFd, writer: ^^jetc.Writer, length: Int) F
 }
 
 #Test("JETC2 never overwrites destinations and removes unauthenticated outputs") {
-    if rt.os_family() == "unix" && !rt.path_windows() {
+    if sys.family() == "unix" && !rt.path_windows() {
         root: core.files.mktemp("jetc-source-contract")
         core.files.create_dir_all(root) !! panic("create directory")
         source: Path.from(join(root, "source"))

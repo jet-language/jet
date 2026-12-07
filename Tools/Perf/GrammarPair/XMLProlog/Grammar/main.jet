@@ -1,0 +1,261 @@
+// The grammar arm of the xml_prolog grammar pair
+// (Tools/Perf/GrammarPair.jet): the pair's corpus of XML declaration fields
+// (`X ` lines) and DOCTYPE headers (`D ` lines) read N times through the
+// DeclFields and DoctypeBody `Grammar` literals of
+// Core/Encoding/Syntax/XML.jet. Hand/main.jet runs the hand-written readers
+// those grammars replaced, and both print the same digest. Core's checks
+// after the read run the same on both paths, so neither arm runs them.
+use {
+    core.grammar.[Grammar]
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+Field: struct {
+    key: String,
+    value: String,
+}
+
+// One prolog line as read: a DOCTYPE header (core.encoding.xml
+// `DoctypeFields`) or an XML declaration's fields.
+Row: enum {
+    Doctype(name: String, public_id: String?, system_id: String?, internal_subset: String?),
+    Declaration(fields: [Field]),
+}
+
+Entry: struct {
+    doctype: Bool,
+    text: String,
+}
+
+// copy: Core/Encoding/Syntax/XML.jet `DeclFieldPair`, `DeclFieldsResult`,
+// `DeclFields`, `unquote_xml_literal`, `parse_declaration_fields`,
+// `DoctypeBodyResult`, `DoctypeBody` and `parse_doctype_body`.
+DeclFieldPair: struct {
+    key: String,
+    value: String,
+}
+
+DeclFieldsResult: enum {
+    Fields(items: [DeclFieldPair]),
+    Error(offset: Int, reason: String),
+}
+
+DeclFields: Grammar{
+        decl_fields : items+=decl_field* EOF ;
+        decl_field  : key=KEY '=' val=QUOTED ;
+
+        QUOTED      : '"' [^"]* '"' | '\'' [^']* '\'' ;
+        KEY         : [^="' \t\r\n]+ ;
+        WS          : [ \t\r\n]+ -> skip ;
+}
+
+unquote_xml_literal: fn(raw: String) -> String {
+    if raw.len() >= 2 { raw.slice(1, raw.len() - 1) } else { "" }
+}
+
+parse_declaration_fields: fn(data: String) -> DeclFieldsResult {
+    if DeclFields.parse(data) == {
+        .Ok(parsed) -> {
+            ^out: [DeclFieldPair]{}
+            loop item in parsed.items {
+                out.push(DeclFieldPair{key: item.key, value: unquote_xml_literal(item.val)})
+            }
+            DeclFieldsResult.Fields{items: out}
+        }
+        .Err(err) -> DeclFieldsResult.Error{offset: err.offset, reason: "malformed XML declaration field"}
+    }
+}
+
+DoctypeBodyResult: enum {
+    Parsed(name: String, public_id: String?, system_id: String?, internal_subset: String?),
+    Error(offset: Int, reason: String),
+}
+
+DoctypeBody: Grammar{
+        doctype_body : name=dt_name ext=ext_id? subset=DT_SUBSET? EOF ;
+        dt_name      : text='SYSTEM' # SysName
+                     | text='PUBLIC' # PubName
+                     | text=DT_TOK   # PlainName
+                     ;
+        ext_id       : 'SYSTEM' sys=QUOTED                  # Sys
+                     | 'PUBLIC' pub=QUOTED sys=QUOTED       # Pub
+                     ;
+
+        DT_SUBSET    : '[' ([^\]"'] | '"' [^"]* '"' | '\'' [^']* '\'')* ']' ;
+        QUOTED       : '"' [^"]* '"' | '\'' [^']* '\'' ;
+        DT_TOK       : [^\[\]"' \t\r\n\u{0085}\u{00A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}]+ ;
+        WS           : [ \t\r\n\u{0085}\u{00A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}]+ -> skip ;
+}
+
+parse_doctype_body: fn(inside: String) -> DoctypeBodyResult {
+    if DoctypeBody.parse(inside) == {
+        .Ok(parsed) -> {
+            name: if parsed.name == {
+                .SysName(_) -> "SYSTEM"
+                .PubName(_) -> "PUBLIC"
+                .PlainName(t) -> t
+            }
+            ^public_id: String?{None}
+            ^system_id: String?{None}
+            if parsed.ext == .Val(ext) {
+                if ext == {
+                    .Sys(sys) -> system_id = Val(unquote_xml_literal(sys))
+                    .Pub(pub_val, sys) -> {
+                        public_id = Val(unquote_xml_literal(pub_val))
+                        system_id = Val(unquote_xml_literal(sys))
+                    }
+                }
+            }
+            subset: if parsed.subset == {
+                .Val(raw) -> Val(if raw.len() >= 2 { raw.slice(1, raw.len() - 1) } else { "" })
+                .None -> String?{None}
+            }
+            DoctypeBodyResult.Parsed{name: name, public_id: public_id, system_id: system_id, internal_subset: subset}
+        }
+        .Err(err) -> DoctypeBodyResult.Error{offset: err.offset, reason: "invalid DOCTYPE header"}
+    }
+}
+
+// copy: core.encoding.xml `doctype_fields` on its DoctypeBody grammar, up to
+// its name check, with None for its fault.
+doctype_fields: fn(inside: String) -> Row? {
+    if parse_doctype_body(inside) == {
+        .Parsed(name, public_id, system_id, internal_subset) -> Val(Row.Doctype{name: name, public_id: public_id, system_id: system_id, internal_subset: internal_subset})
+        .Error(_, _) -> None
+    }
+}
+
+// copy: core.encoding.xml `declaration_fields`' read on its DeclFields
+// grammar, with None for its fault.
+declaration_fields: fn(data: String) -> Row? {
+    if parse_declaration_fields(data) == {
+        .Fields(items) -> {
+            ^fields: [Field]{}
+            loop item in items { fields.push(Field{key: item.key, value: item.value}) }
+            Val(Row.Declaration{fields: fields})
+        }
+        .Error(_, _) -> None
+    }
+}
+
+// copy: Hand/main.jet `read_row`, `unescape`, `corpus_entries`, `read_all`,
+// `row_sum`, `mix`, `optional_text`, `digest` and `run`.
+read_row: fn(entry: Entry) -> Row? {
+    if entry.doctype { return doctype_fields(entry.text) }
+    declaration_fields(entry.text)
+}
+
+// One corpus line's text: `\n`, `\r` and `\\` spell a line feed, a carriage
+// return and a backslash.
+unescape: fn(raw: [U8], start: Int) -> String {
+    ^out: [U8]{}
+    ^i: start
+    loop i < raw.len() {
+        b: raw[i]
+        if b == (U8{92}) && i + 1 < raw.len() {
+            next: raw[i + 1]
+            code: if {
+                next == (U8{110}) -> U8{10}
+                next == (U8{114}) -> U8{13}
+                else -> next
+            }
+            out.push(code)
+            i += 2
+            skip
+        }
+        out.push(b)
+        i += 1
+    }
+    String.from_bytes(out) !! panic("unescape: a corpus line is not UTF-8: {err:Debug}")
+}
+
+corpus_entries: fn(text: String) -> [Entry] {
+    ^entries: [Entry]{}
+    loop line in text.split("\n") {
+        raw: line.bytes()
+        if raw.len() >= 2 { entries.push(Entry{doctype: raw[0] == (U8{68}), text: unescape(raw, 2)}) }
+    }
+    entries
+}
+
+read_all: fn(entries: [Entry]) -> [Row?] {
+    ^out: [Row?]{}
+    loop entry in entries { out.push(read_row(entry)) }
+    out
+}
+
+// The rows and fields read: each pass sums them, so none is dead work.
+row_sum: fn(rows: [Row?]) -> Int {
+    ^sum: 0
+    loop row in rows {
+        if row == .Val(read) {
+            sum += if read == {
+                .Doctype(_, _, _, _) -> 1
+                .Declaration(fields) -> 1 + fields.len()
+            }
+        }
+    }
+    sum
+}
+
+// A polynomial hash of one text's bytes, folded into `hash`, with a
+// separator so that adjacent texts cannot trade bytes.
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+optional_text: fn(value: String?) -> String {
+    if value == .Val(text) { return "={text}" }
+    "-"
+}
+
+digest: fn(rows: [Row?]) -> String {
+    ^doctypes: 0
+    ^declarations: 0
+    ^field_count: 0
+    ^refused: 0
+    ^hash: 7
+    loop row in rows {
+        read: row.copy() ?? {
+            refused += 1
+            hash = mix(hash, "refused")
+            skip
+        }
+        if read == {
+            .Doctype(name, public_id, system_id, internal_subset) -> {
+                doctypes += 1
+                hash = mix(mix(mix(mix(hash, name), optional_text(public_id)), optional_text(system_id)), optional_text(internal_subset))
+            }
+            .Declaration(fields) -> {
+                declarations += 1
+                loop field in fields {
+                    field_count += 1
+                    hash = mix(mix(hash, field.key), field.value)
+                }
+            }
+        }
+    }
+    "rows {rows.len()} doctypes {doctypes} declarations {declarations} fields {field_count} refused {refused} hash {hash}"
+}
+
+// The digest is taken once, so the timed work is the reading.
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    entries: corpus_entries(text)
+    first: read_all(entries)
+    per_pass: row_sum(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += row_sum(read_all(entries))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

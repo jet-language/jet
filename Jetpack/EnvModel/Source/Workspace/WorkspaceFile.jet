@@ -84,7 +84,7 @@ impl EnvModelEvalError.From(AuthorityError) {
 envmodel_workspace_load: fn(cache: ^WorkspaceDeclarationCache, dir: String) -[FS, Env, Exec, Time.Wait]> WorkspacePlan? EnvModelEvalError! {
     loaded: envmodel_workspace_load_checked(^cache, dir)!
     snapshot: loaded ?? return Ok(None)
-    Ok(Val(snapshot.plan))
+    Ok(Val(snapshot.plan.copy()))
 }
 
 // Load the source and retain the checked authority snapshot through
@@ -97,13 +97,13 @@ envmodel_workspace_load_checked: fn(cache: ^WorkspaceDeclarationCache, dir: Stri
             return Err(EnvModelEvalError{diagnostic: error.workspace_diagnostic()})
         }
     }
-    envmodel_workspace_load_checked_with_resolver(^cache, resolver)!
+    envmodel_workspace_load_checked_via_resolver(^cache, resolver)!
 }
 
 // Load and evaluate the index selected by an already-open authority root. The
 // resolver and source snapshot cross the evaluation boundary together; this
 // never reopens the selected source by pathname.
-envmodel_workspace_load_checked_with_resolver: fn(cache: ^WorkspaceDeclarationCache, resolver: AuthorityResolver) -[FS, Env, Exec, Time.Wait]> WorkspaceSnapshot? EnvModelEvalError! {
+envmodel_workspace_load_checked_via_resolver: fn(cache: ^WorkspaceDeclarationCache, resolver: AuthorityResolver) -[FS, Env, Exec, Time.Wait]> WorkspaceSnapshot? EnvModelEvalError! {
     resolved: if resolver.resolve_workspace_source(^cache) == {
         .Ok(found) -> found
         .Err(error) -> {
@@ -183,13 +183,13 @@ envmodel_workspace_evaluate: fn(src: String, base_dir: String) -[FS, Env, Exec, 
 // the member index.
 envmodel_workspace_evaluate_source: fn(src: String, base_dir: String, role: WorkspaceSourceRole) -[FS, Env, Exec, Time.Wait]> WorkspacePlan EnvModelEvalError! {
     resolver: AuthorityResolver.open(base_dir)!
-    envmodel_workspace_evaluate_with_resolver(src, base_dir, role, resolver)!
+    envmodel_workspace_evaluate_via_resolver(src, base_dir, role, resolver)!
 }
 
 // Evaluate an already-resolved source without reopening it by pathname.
 envmodel_workspace_evaluate_checked_source: fn(source: WorkspaceSource, resolver: AuthorityResolver) -[FS, Env, Exec, Time.Wait]> WorkspacePlan EnvModelEvalError! {
     resolver.revalidate_source(source)!
-    plan: if envmodel_workspace_file_name(source.path) == PACKAGE_FILE { envmodel_workspace_evaluate_package_source(source, resolver)! } else { envmodel_workspace_evaluate_with_resolver(source.source, resolver.root, source.role, resolver)! }
+    plan: if envmodel_workspace_file_name(source.path) == PACKAGE_FILE { envmodel_workspace_evaluate_package_source(source, resolver)! } else { envmodel_workspace_evaluate_via_resolver(source.source, resolver.root, source.role, resolver)! }
     resolver.revalidate_source(source)!
     Ok(plan)
 }
@@ -199,10 +199,10 @@ envmodel_workspace_file_name: fn(path: String) -> String {
     ^trimmed: path
     loop trimmed.ends_with("/") { trimmed = trimmed.removesuffix("/") }
     parts: trimmed.cut_last("/") ?? return trimmed
-    parts.after
+    parts.after.copy()
 }
 
-envmodel_workspace_evaluate_with_resolver: fn(src: String, base_dir: String, role: WorkspaceSourceRole, resolver: AuthorityResolver) -[FS, Env, Exec, Time.Wait]> WorkspacePlan EnvModelEvalError! {
+envmodel_workspace_evaluate_via_resolver: fn(src: String, base_dir: String, role: WorkspaceSourceRole, resolver: AuthorityResolver) -[FS, Env, Exec, Time.Wait]> WorkspacePlan EnvModelEvalError! {
     overlay_policy: if pkg_parse_workspace_policy(src) == {
         .Ok(policy) -> policy
         .Err(error) -> {
@@ -256,24 +256,24 @@ envmodel_workspace_evaluate_with_resolver: fn(src: String, base_dir: String, rol
     // top-level `fn`s and module values (envmodel_compute_values), so it can
     // compose a sibling `PACKAGES: […]` or call a local helper `fn`, not only
     // inline literals and the `find("./dir")` fast path.
-    ^scope: ModuleEvalScope{base_dir: base_dir.copy(), source: eval_src.copy(), values: [Int:CtValue]{}, names: parsed.names}
+    ^scope: ModuleEvalScope{base_dir: base_dir.copy(), source: eval_src.copy(), values: [Int:CtValue]{}, names: parsed.names.copy()}
     constants: envmodel_module_constants(parsed.names, program.tables, program.items, [String:CtValue]{})
     ^value_plan: envmodel_value_program(parsed.names, eval_src, [String:CtValue]{})
     loop expr in workspace_module.members {
         envmodel_workspace_plan_members(program.tables, ^value_plan, expr, constants.globals)!
     }
     computed: envmodel_compute_values(program.items, scope, [String:CtValue]{}, value_plan, constants)!
-    scope.values = computed.values
+    scope.values = computed.values.copy()
 
     // Evaluate each `members:` expression (typically just one).
     ^members: [WorkspacePlanMember]{}
     ^comptime_inputs: [ComptimeInput]{}
     loop expr in workspace_module.members {
         evaluated: envmodel_workspace_eval_members_expr(program.tables, expr, resolver, scope)!
-        comptime_inputs.extend(evaluated.inputs)
+        comptime_inputs.extend(evaluated.inputs.copy())
         loop member_path in evaluated.paths {
             identity: envmodel_workspace_validate_member_path(member_path.path, resolver, members, Val(member_path.span))!
-            members.push(WorkspacePlanMember{name: identity.name, path: member_path.path, canonical_path: identity.canonical_path})
+            members.push(WorkspacePlanMember{name: identity.name.copy(), path: member_path.path.copy(), canonical_path: identity.canonical_path.copy()})
         }
     }
 
@@ -454,7 +454,7 @@ envmodel_workspace_locked_input: fn(ast_names: NameTable, tables: ASTTables, exp
     loop site in comptime_walk_calls(tables, tables, expr) {
         site_name: ast_name_text(ast_names, site.name)
         if site_name == "embed_file" || site_name == "embed_bytes" || site_name == BUILTIN_FIND || site_name == "fetch" {
-            return Val({name: site_name, span: site.span})
+            return Val({name: site_name, span: site.span.copy()})
         }
     }
     None

@@ -1,0 +1,26 @@
+# A `.jetnb` file holds only source and cell markers. A run's outputs live in
+# the session: saving after a run writes the source unchanged, a reopened
+# notebook has no outputs until its cells run again, and editing one cell
+# changes only that cell's lines in `git diff`.
+fixture: JetnbHoldsSourceAndOneCellEditChangesOnlyItsLines.fixture
+env: NO_COLOR=1
+requires: tool:git
+step: jet notebook original.jetnb --protocol
+stdin: commands.stdin
+exit: 0
+json: stdout ndjson $[0].body ~ "text=40" # the first run computes the output
+json: stdout ndjson $[1].body ~ "\"live\":true" # the session holds that output
+file: ran.jetnb == original.jetnb # saving after a run stores no output: the file is the source, byte for byte
+json: stdout ndjson $[3].status = "ok" # the saved file reopens
+json: stdout ndjson $[4].body !~ "\"live\":true" # a reopened notebook holds no output
+json: stdout ndjson $[4].body ~ "\"status\":\"idle\"" # every cell waits to run again
+json: stdout ndjson $[5].body ~ "text=40" # running again recomputes the output
+json: stdout ndjson $[6].body = "edited=doubled"
+file: edited.jetnb == expected.jetnb # the edit rewrites only the edited cell's source line
+step: git diff --no-index --no-color --no-ext-diff --unified=0 original.jetnb edited.jetnb
+exit: 1
+stdout: count "\n@@ " = 1 # one hunk
+stdout: ~ "\n@@ -10 +10 @@" # at the edited cell's line
+stdout: count "\n-" = 2 # the `---` header and one removed line
+stdout: count "\n+" = 2 # the `+++` header and one added line
+stdout: ~ "\n-print(base_count() * 2)\n+print(base_count() * 4)\n" # the edited cell's line and nothing else

@@ -10,7 +10,7 @@
 // build profile names share one namespace, and `defaults: { test: <profile> }`
 // picks the profile a bare `jet test` runs.
 use {
-    jet_foundation.[JET_TEST_SETTINGS, TestSetting, TestSettingKind, test_setting_hint, test_setting_row, test_setting_value, test_settings_get]
+    jet_foundation.[JET_TEST_SETTINGS, TestSetting, TestSettingKind, build_stock_profile, test_setting_hint, test_setting_row, test_setting_value, test_settings_get]
     jet_lexer.[TOKEN_COLON, TOKEN_DOT, TOKEN_IDENT, TOKEN_LPAREN, TOKEN_STRING, lex]
 }
 
@@ -23,9 +23,6 @@ TEST_SUITE_TESTS: "tests"
 
 // The file whose `test: fn` declares the package's code suites.
 TEST_CODE_SUITES_FILE: "test.jet"
-
-// The build profiles every package has without declaring them.
-TEST_STOCK_BUILD_PROFILES: [String]{"debug", "release", "ci", "hardened"}
 
 // One named test profile declared in `test: { … }`.
 TestProfileDef: struct {
@@ -92,7 +89,7 @@ pkg_parse_test_profile: fn(name: String, value: String) -> TestProfileDef Packag
         if seen.contains(field.key) {
             return Err(PackageParseError.Composition("{site} declares `{field.key}` more than once"))
         }
-        seen.push(field.key)
+        seen.push(field.key.copy())
         if field.key == {
             "suites" -> profile.suites = pkg_test_names(field.value, "{site} field `suites`")!
             "baseline" -> {
@@ -193,7 +190,7 @@ impl PackageFacts {
     validate_test_profiles: fn(self) PackageParseError! {
         loop profile in self.test_profiles {
             clash: profile.name.copy()
-            if TEST_STOCK_BUILD_PROFILES.contains(profile.name) || self.build_profiles.any(fn(build) { build.name == clash }) {
+            if build_stock_profile(profile.name) || self.build_profiles.any(fn(build) { build.name == clash }) {
                 return Err(PackageParseError.Composition("test profile `{profile.name}` has the name of a build profile; test and build profiles share one namespace, so rename one"))
             }
         }
@@ -328,7 +325,7 @@ pkg_test_suites_refusal: fn(body: String) -> String {
 }
 
 #Test("test profile fields refuse unknown fields, bad values and empty suites") {
-    assert_eq(pkg_test_profiles_refusal(`quick: TestProfile{ suites: [tests], workers: 4 }`), "test profile `quick` has an unknown field `workers` (allowed: suites, baseline, docs, filter, capture, update_snapshots, shuffle, serial, measure, trace_tiers, optimize, time_limit, opt_in, shard, list, cases, jobs, memory, allow_shrink, diagnostic_coverage, results, compiler, jetpack, coverage, grade, iterations, seed, record, browser_engines, browser_retries, browser_reporter, browser_ui, browser_trace)")
+    assert_eq(pkg_test_profiles_refusal(`quick: TestProfile{ suites: [tests], workers: 4 }`), "test profile `quick` has an unknown field `workers` (allowed: suites, baseline, docs, filter, capture, update_snapshots, shuffle, serial, measure, trace_tiers, optimize, time_limit, opt_in, shard, list, cases, jobs, memory, allow_shrink, diagnostic_coverage, results, compiler, jetpack, coverage, grade, iterations, seed, reruns, record, browser_engines, browser_retries, browser_reporter, browser_ui, browser_trace)")
     assert_eq(pkg_test_profiles_refusal(`quick: TestProfile{ suites: [tests], watch: true }`), "test profile `quick` field `watch` is not ported to the Jet test runner yet")
     assert_eq(pkg_test_profiles_refusal(`quick: TestProfile{ suites: [tests], jobs: 0 }`), "test profile `quick` needs `jobs:` as a whole number of at least 1")
     assert_eq(pkg_test_profiles_refusal(`quick: TestProfile{ suites: [tests], memory: lots }`), "test profile `quick` needs `memory:` as a positive size such as `16G`, `8gib` or `512mib`")

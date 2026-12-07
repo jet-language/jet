@@ -977,46 +977,52 @@ jet_cli_picker_keys: fn(bytes: [U8]) -> JetCLIPickerKeys {
     ^at: 0
     loop at < bytes.len() {
         byte: Int{bytes[at]}
-        if byte == 27 {
-            follow: if at + 1 < bytes.len() { (Int{bytes[at + 1]}) } else { -1 }
-            // CSI (ESC [) and SS3 (ESC O) run to a final byte in 64..126.
-            if follow == 91 || follow == 79 {
-                ^end: at + 2
-                loop end < bytes.len() && (Int{bytes[end]} < 64 || Int{bytes[end]} > 126) {
-                    end += 1
+        if byte == {
+            27 -> {
+                follow: if at + 1 < bytes.len() { (Int{bytes[at + 1]}) } else { -1 }
+                // CSI (ESC [) and SS3 (ESC O) run to a final byte in 64..126.
+                if follow == {
+                    91 | 79 -> {
+                        ^end: at + 2
+                        loop end < bytes.len() && (Int{bytes[end]} < 64 || Int{bytes[end]} > 126) {
+                            end += 1
+                        }
+                        if end >= bytes.len() {
+                            loop index in at..<bytes.len() { rest.push(bytes[index]) }
+                            return JetCLIPickerKeys{keys: keys.move(), rest: rest.move()}
+                        }
+                        keys.push(jet_cli_picker_sequence(follow, bytes, at + 2, end))
+                        at = end + 1
+                        skip
+                    }
+                    13 | 10 -> {
+                        keys.push(JetCLIPickerKey.AltEnter)
+                        at += 2
+                        skip
+                    }
+                    else -> {}
                 }
-                if end >= bytes.len() {
-                    loop index in at..<bytes.len() { rest.push(bytes[index]) }
-                    return JetCLIPickerKeys{keys: keys.move(), rest: rest.move()}
-                }
-                keys.push(jet_cli_picker_sequence(follow, bytes, at + 2, end))
-                at = end + 1
+                keys.push(JetCLIPickerKey.Escape)
+                at += 1
                 skip
             }
-            if follow == 13 || follow == 10 {
-                keys.push(JetCLIPickerKey.AltEnter)
-                at += 2
+            13 | 10 -> {
+                keys.push(JetCLIPickerKey.Enter)
+                at += 1
                 skip
             }
-            keys.push(JetCLIPickerKey.Escape)
-            at += 1
-            skip
-        }
-        if byte == 13 || byte == 10 {
-            keys.push(JetCLIPickerKey.Enter)
-            at += 1
-            skip
-        }
-        if byte == 9 || byte == 127 || byte == 8 || byte == 3 || byte == 4 {
-            keys.push(
-                if {
-                    byte == 9 -> JetCLIPickerKey.Tab
-                    byte == 3 || byte == 4 -> JetCLIPickerKey.Quit
-                    else -> JetCLIPickerKey.Backspace
-                },
-            )
-            at += 1
-            skip
+            9 | 127 | 8 | 3 | 4 -> {
+                keys.push(
+                    if {
+                        byte == 9 -> JetCLIPickerKey.Tab
+                        byte == 3 || byte == 4 -> JetCLIPickerKey.Quit
+                        else -> JetCLIPickerKey.Backspace
+                    },
+                )
+                at += 1
+                skip
+            }
+            else -> {}
         }
         if byte < 32 {
             keys.push(JetCLIPickerKey.Other)
@@ -1048,10 +1054,13 @@ jet_cli_picker_keys: fn(bytes: [U8]) -> JetCLIPickerKeys {
 // bytes are `bytes[from..<final]`.
 jet_cli_picker_sequence: fn(introducer: Int, bytes: [U8], from: Int, final: Int) -> JetCLIPickerKey {
     last: Int{bytes[final]}
-    if last == 65 { return JetCLIPickerKey.Up }
-    if last == 66 { return JetCLIPickerKey.Down }
-    if last == 67 { return JetCLIPickerKey.Right }
-    if last == 68 { return JetCLIPickerKey.Left }
+    if last == {
+        65 -> return JetCLIPickerKey.Up
+        66 -> return JetCLIPickerKey.Down
+        67 -> return JetCLIPickerKey.Right
+        68 -> return JetCLIPickerKey.Left
+        else -> {}
+    }
     if introducer == 79 && last == 80 { return JetCLIPickerKey.F1 }
     // ESC [ 1 1 ~ is F1 on the terminals that send it as a function key.
     if introducer == 91 && last == 126 && final - from == 2 && bytes[from] == (U8{49}) && bytes[from + 1] == (U8{49}) {
@@ -1151,7 +1160,7 @@ jet_cli_picker: fn(color: Bool) -[IO, Time.Wait]> JetCLIPlan? {
         ^bytes: pending.move()
         loop byte in input.bytes { bytes.push(byte) }
         decoded: jet_cli_picker_keys(bytes)
-        pending = decoded.rest
+        pending = decoded.rest.copy()
         loop key in decoded.keys {
             action: jet_cli_picker_apply(^state, key)
             if action == {

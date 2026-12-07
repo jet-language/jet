@@ -1,0 +1,28 @@
+# A burst of watched-file changes, each closer to the last than the 250 ms
+# debounce window, restarts the service once, after the tree is quiet.
+requires: os-name:linux
+env: JETPACK_ROOT={work}/root
+env: HOME={work}/home
+env: PATH={work}/bin:{env:PATH}
+env: JETPACK_FAKE_SYSTEMD_STATE={work}/state
+mkdir: root
+mkdir: home
+mkdir: state
+mkdir: project
+copy: {root}/Tests/Cases/JetpackServices/ServicesUpHealthLogsDownRoundtrip.fixture/bin bin
+chmod: bin/systemd-run 755
+chmod: bin/systemctl 755
+mkdir: project/src
+append: project/src/input "0\n"
+write: project/env.jet bounded_watch_debounce_coalesces_a_burst.env.template
+write: project/run.jet bounded_watch_debounce_coalesces_a_burst.run.template
+step: jetpack config trust add {work}/project
+step: jetpack services up --no-color
+cwd: project
+await: file starts lines >= 1 timeout 30s every 50ms # the first generation runs
+step: sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do echo $i > {work}/project/src/input; sleep 0.02; done'
+await: file starts lines >= 2 timeout 30s every 50ms # the burst restarted the service
+step: sleep 1
+file: starts = "start\nstart\n" # ten changes inside the debounce window: one restart
+step: jetpack services down --no-color
+cwd: project

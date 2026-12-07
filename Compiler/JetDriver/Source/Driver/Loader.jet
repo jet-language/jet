@@ -104,12 +104,15 @@ jet_driver_file_import_path: fn(importing_relative_path: String, import_path: St
     imported_parts: import_path.split("/").to_list()
     ^imported_count: 0
     loop part in imported_parts {
-        if part == "" || part == "." { skip }
-        if part == ".." {
-            if target_parts.len() == 0 { return JetDriverFilePath{path: "", valid: false} }
-            ^_: target_parts.pop()
-            imported_count += 1
-            skip
+        if part == {
+            "" | "." -> skip
+            ".." -> {
+                if target_parts.len() == 0 { return JetDriverFilePath{path: "", valid: false} }
+                ^_: target_parts.pop()
+                imported_count += 1
+                skip
+            }
+            else -> {}
         }
         target_parts.push(part)
         imported_count += 1
@@ -139,6 +142,7 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     ^failed_stage: JetDriverStage?{None}
     ^catalog: jet_driver_build_source_catalog(request)
     jet_driver_mark_toolchain_packages(request, ^catalog.packages)
+    jet_driver_mark_native_providers(request, ^catalog.packages)
     loop diagnostic in catalog.diagnostics { diagnostics.push(diagnostic) }
     if !catalog.complete {
         failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Collect)
@@ -165,12 +169,12 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     if jet_driver_has_errors(diagnostics) {
         jet_driver_fill_line_starts(request, ^catalog.source_units)
         return JetDriverLoadResult{
-            package_identity: catalog.entry_package_identity,
-            packages: catalog.packages,
-            source_units: catalog.source_units,
+            package_identity: catalog.entry_package_identity.copy(),
+            packages: catalog.packages.copy(),
+            source_units: catalog.source_units.copy(),
             entry_source_identity: "",
             entry_module_identity: module_none(),
-            deferred_entries: catalog.deferred_entries,
+            deferred_entries: catalog.deferred_entries.copy(),
             module_table: table.move(),
             modules: [JetDriverLoadedModule]{},
             imports: [SemaRegistrationImportEdge]{},
@@ -182,7 +186,7 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
         }
     }
 
-    ^source_units: catalog.source_units
+    ^source_units: catalog.source_units.copy()
     selected_entry: source_units[entry_index ?? 0]
     // The organization floor, then the entry package's policy, apply to the
     // entire user-source closure, including imports, not each dependency's
@@ -356,6 +360,9 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     if modules.len() > 0 && failed_stage != Val(JetDriverStage.Collect) && !jet_driver_expand_imported_marker_groups(^compilation_names, ^modules, ^resolved_imports, source_units, provenance.files, ^diagnostics, request.trace_sink) {
         failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Parse)
     }
+    if modules.len() > 0 && !jet_driver_expand_asset_dirs(^compilation_names, ^modules, source_units, request, ^diagnostics) {
+        failed_stage = jet_driver_set_failed_stage(failed_stage, JetDriverStage.Load)
+    }
     jet_driver_replaced_import_uses(request, ^modules, source_units)
     complete: failed_stage == None && !jet_driver_has_errors(diagnostics)
     run_member_paths: jet_driver_run_member_paths(compilation_names, modules, source_units, catalog.entry_package_identity)
@@ -365,19 +372,19 @@ jet_driver_load_reach: fn(request: JetDriverCompileRequest, use_driven: Bool) ->
     entry_run_module: jet_driver_entry_run_module(compilation_names, request, modules, source_units, entry_module_identity)
     jet_driver_join_package_marker_names(^compilation_names, ^catalog.packages)
     JetDriverLoadResult{
-        package_identity: catalog.entry_package_identity,
-        packages: catalog.packages,
+        package_identity: catalog.entry_package_identity.copy(),
+        packages: catalog.packages.copy(),
         source_units: source_units,
         entry_source_identity: entry_source_identity,
         entry_module_identity: entry_module_identity,
         entry_run_module: entry_run_module,
         co_roots: co_roots,
-        deferred_entries: catalog.deferred_entries,
+        deferred_entries: catalog.deferred_entries.copy(),
         module_table: table,
         compilation_names: compilation_names.move(),
         modules: modules,
         imports: resolved_imports,
-        source_files: provenance.files,
+        source_files: provenance.files.copy(),
         generated_source_files: generated_records,
         diagnostics: diagnostics,
         failed_stage: failed_stage,
@@ -912,6 +919,8 @@ jet_driver_load_walk: fn(
                                 diagnostics.push(jet_driver_unknown_core_module(request.core_sources, name_text, span, "use"))
                             }
                         }
+                    } else if name_text.starts_with("project.") {
+                        target_index = jet_driver_find_project_module(request, source_units, unit, name_text, span, ^diagnostics)
                     } else {
                         target_index = jet_driver_find_module_import_target(
                             compilation_names,
@@ -950,11 +959,11 @@ jet_driver_load_walk: fn(
             }
             edge: SemaRegistrationImportEdge{
                 source_module_identity: module_identity,
-                source_scope: scoped.scope,
+                source_scope: scoped.scope.copy(),
                 source_scope_exported: scoped.exported,
                 target_module_identity: target_identity,
                 target_package_identity: target_unit.package_identity.copy(),
-                declaration: scoped.declaration,
+                declaration: scoped.declaration.copy(),
                 foreign_binding: None,
             }
             jet_driver_module_edges_add(^module_edges, edge)
@@ -1059,8 +1068,8 @@ jet_driver_load_walk: fn(
                     // Name the file relative to the declaring file, without
                     // its extension: `name` or `name/module`.
                     direct: jet_driver_file_import_path(unit.relative_path, def_name_text)
-                    import_path: if direct.valid && direct.path == target_unit.relative_path { definition.name } else { name_intern(^compilation_names, "{def_name_text}/module") }
-                    synthetic_imports.push(ImportDecl{kind: ImportKind.File{path: Name{id: import_path.id}, span: definition.name_span}, alias: Name{id: definition.name.id}, alias_span: definition.name_span, span: definition.span, item_spans: [Span]{}, local_spans: [Span]{}, is_pub: definition.is_pub, is_package_pub: definition.is_package_pub, inline_version: None})
+                    import_path: if direct.valid && direct.path == target_unit.relative_path { definition.name.copy() } else { name_intern(^compilation_names, "{def_name_text}/module") }
+                    synthetic_imports.push(ImportDecl{kind: ImportKind.File{path: Name{id: import_path.id}, span: definition.name_span.copy()}, alias: Name{id: definition.name.id}, alias_span: definition.name_span.copy(), span: definition.span.copy(), item_spans: [Span]{}, local_spans: [Span]{}, is_pub: definition.is_pub, is_package_pub: definition.is_package_pub, inline_version: None})
                     if declared_modules.get(target_unit_index) == None {
                         outer: declared_modules.get(source_unit_index) ?? ""
                         declared_modules[target_unit_index] = if outer == "" { ast_name_text(compilation_names, definition.name) } else { "{outer}.{def_name_text}" }
@@ -1070,7 +1079,7 @@ jet_driver_load_walk: fn(
                         source_module_identity: module_identity,
                         target_module_identity: target_identity,
                         target_package_identity: target_unit.package_identity.copy(),
-                        declaration: ImportDecl{kind: ImportKind.File{path: Name{id: import_path.id}, span: definition.name_span}, alias: Name{id: definition.name.id}, alias_span: definition.name_span, span: definition.span, item_spans: [Span]{}, local_spans: [Span]{}, is_pub: definition.is_pub, is_package_pub: definition.is_package_pub, inline_version: None},
+                        declaration: ImportDecl{kind: ImportKind.File{path: Name{id: import_path.id}, span: definition.name_span.copy()}, alias: Name{id: definition.name.id}, alias_span: definition.name_span.copy(), span: definition.span.copy(), item_spans: [Span]{}, local_spans: [Span]{}, is_pub: definition.is_pub, is_package_pub: definition.is_package_pub, inline_version: None},
                         foreign_binding: None,
                     }
                     jet_driver_module_edges_add(^module_edges, edge)
@@ -1174,11 +1183,11 @@ jet_driver_load_walk: fn(
                     resolved_imports.push(
                         SemaRegistrationImportEdge{
                             source_module_identity: module_identity,
-                            source_scope: scoped.scope,
+                            source_scope: scoped.scope.copy(),
                             source_scope_exported: scoped.exported,
                             target_module_identity: module_intern(^table, jet_driver_unit_module_identity(target_unit)),
                             target_package_identity: target_unit.package_identity.copy(),
-                            declaration: scoped.declaration,
+                            declaration: scoped.declaration.copy(),
                             foreign_binding: None,
                         },
                     )

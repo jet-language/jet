@@ -44,6 +44,21 @@ s1_authority_manifest_error: fn(text: String) -> Diagnostic {
     assert(needs.why.contains("`FS.Read(\"data/\")` is the right `FS.Read` with a scope argument"), needs.why)
 }
 
+// A manifest denial takes arguments: `deny: [Mem.Alloc(above: 65536)]` keeps
+// its byte bound, a plain `Mem.Alloc` stays plain, and a bound that is no
+// positive byte count is refused.
+#Test("manifest_deny_mem_alloc_bound") {
+    bounded: PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ deny: [Mem.Alloc(above: 65536)] }}\n", "package.jet") !! panic("a bounded memory denial parses")
+    assert_eq(bounded.effects_deny, Val([String]{"Mem.Alloc(above: 65536)"}))
+    plain: PackageFacts.parse("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ deny: [Mem.Alloc] }}\n", "package.jet") !! panic("a plain memory denial parses")
+    assert_eq(plain.effects_deny, Val([String]{"Mem.Alloc"}))
+    loop bad in [String]{"Mem.Alloc(above: 0)", "Mem.Alloc(above: big)", "Mem.Alloc(below: 64)"} {
+        diagnostic: s1_authority_manifest_error("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ deny: [{bad}] }}\n")
+        assert_eq(diagnostic.code, "E1221")
+        assert(diagnostic.why.contains("`{bad}` has an invalid parameterized rights entry"), diagnostic.why)
+    }
+}
+
 #Test("a deny-only right in allow is refused with its deletion") {
     loop right in [String]{"Mem.Alloc", "Mem", "Panic", "Time.Wait", "Unsafe"} {
         diagnostic: s1_authority_manifest_error("name: \"demo\"\nversion: \"0.1.0\"\nauthority: {{ allow: [IO, {right}] }}\n")
@@ -66,13 +81,13 @@ s1_authority_manifest_error: fn(text: String) -> Diagnostic {
 }
 
 #Test("policy_keeps_unsafe_mode_and_package_floors") {
-    facts: PackageFacts.parse("\nname: \"demo\"\nversion: \"0.1.0\"\npolicy: {{ unsafe: .Deny, explicit_units: true, copies: .Explicit }}\nauthority: {{ deny: [Mem.Alloc] }}\n", "package.jet") !! panic("policy floors")
+    facts: PackageFacts.parse("\nname: \"demo\"\nversion: \"0.1.0\"\npolicy: {{ unsafe: .Deny, explicit_units: true }}\nauthority: {{ deny: [Mem.Alloc] }}\n", "package.jet") !! panic("policy floors")
     // `unsafe:` is a package-only field: `.Deny` is an empty path list beside
     // the source policy declarations, never one of them.
     assert_eq(facts.policy.unsafe_paths, Val([String]{}))
     ^keys: [String]{}
     loop declaration in facts.policy.declarations { keys.push(policy_key_name(declaration.key)) }
-    assert_eq(keys, [String]{"explicit_units", "copies"})
+    assert_eq(keys, [String]{"explicit_units"})
     assert_eq(facts.authority.deny, Val([String]{"Mem.Alloc"}))
     assert_eq(facts.authority.trust, None)
     assert(facts.authority.providers.is_empty())

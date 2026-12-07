@@ -28,7 +28,7 @@ use {
 }
 
 // The fix line for a `jet perf` flag or value it refuses.
-JET_CLI_PERF_FIX: "correct the named flag, or run `jet help` to see the flags"
+JET_CLI_PERF_FIX: "correct the named flag, or run `jet help --all` to see the flags"
 
 // `jet perf <action> …`: `argv` starts at `perf`. The front door answers the
 // group's help and refuses an unknown or unbuilt action before this runs.
@@ -49,20 +49,23 @@ jet_cli_perf: fn(argv: [String], color: Bool) -[FS, Env, Exec, IO, Time, FFI, St
             }
             if word == "--" { passthrough = true }
             if jet_cli_is_help_flag(word) { help = true }
-            if word == "--quiet" {
-                quiet = true
-                skip
-            }
-            if word == "--color" {
-                color_value = true
-                skip
+            if word == {
+                "--quiet" -> {
+                    quiet = true
+                    skip
+                }
+                "--color" -> {
+                    color_value = true
+                    skip
+                }
+                else -> {}
             }
         }
         rest.push(word)
     }
     if help && jet_cli_nested_command("perf", action) == .Val(found) {
         spec: JET_CLI_COMMANDS[found.group].actions[found.action]
-        return JetDriverVerbOutput{stdout: "jet perf {spec.name} — {spec.summary}\nUsage: {spec.usage}\n", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+        return JetDriverVerbOutput{stdout: jet_cli_perf_action_help(spec.name, spec.summary), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     }
     if action == {
         "run" | "test" -> jet_cli_perf_session(action, rest, quiet, color)
@@ -72,6 +75,82 @@ jet_cli_perf: fn(argv: [String], color: Bool) -[FS, Env, Exec, IO, Time, FFI, St
         "export" -> jet_cli_perf_export(rest, color)
         else -> jet_cli_perf_report("E2101", "unknown `jet perf` action `{action}`", "run `jet perf --help` to see its actions", color)
     }
+}
+
+// One flag a `jet perf` action takes, as the action's `--help` lists it:
+// the flag with the shape of its value, and what it does.
+JetCLIPerfFlagHelp: struct {
+    action: String,
+    flag: String,
+    help: String,
+}
+
+// Every flag each `jet perf` action's parser takes, in the order its
+// `--help` lists them: jet_cli_perf_session_args for run and test,
+// jet_cli_perf_attach, jet_cli_perf_view, jet_cli_perf_compare and
+// jet_cli_perf_export. A flag a parser gains is a row here.
+JET_CLI_PERF_FLAG_HELP: [JetCLIPerfFlagHelp]{
+    {action: "run", flag: "--lens <lens,...>", help: "What to sample: cpu (the default), memory, alloc and topdown, or causal alone"},
+    {action: "run", flag: "--out <path>", help: "Write the trace to this path"},
+    {action: "run", flag: "--capture <field,...>", help: "Keep these privacy fields in the trace"},
+    {action: "run", flag: "--quiet", help: "Print no `Trace:` line"},
+    {action: "test", flag: "--out <path>", help: "Write the trace to this path"},
+    {action: "test", flag: "--capture <field,...>", help: "Keep these privacy fields in the trace"},
+    {action: "test", flag: "--quiet", help: "Print no `Trace:` line"},
+    {action: "attach", flag: "--for <window>", help: "Sample the process from outside this long, as 2s, at most 10 minutes"},
+    {action: "attach", flag: "--zones <window>", help: "Record the program's zones this long, as 500ms"},
+    {action: "attach", flag: "--follow", help: "Print each zone row as it arrives, until Ctrl-C or the program ends"},
+    {action: "attach", flag: "--lens <lens,...>", help: "alloc: a heap snapshot of the running program; counts or syscalls: count or trace the command after `--`"},
+    {action: "attach", flag: "--source <file.jet>", help: "The source the samples are attributed to"},
+    {action: "attach", flag: "--out <path>", help: "Write the trace to this path"},
+    {action: "attach", flag: "--capture <field,...>", help: "Keep these privacy fields in the trace"},
+    {action: "attach", flag: "--quiet", help: "Print no summary or `Trace:` line"},
+    {action: "view", flag: "--json", help: "The view as JSON"},
+    {action: "view", flag: "--html", help: "The view as one self-contained HTML page"},
+    {action: "view", flag: "--frames jet|all", help: "Jet frames only (the default), or every frame the trace kept"},
+    {action: "view", flag: "--retained-by <type>", help: "What retains the live blocks of this type in each heap snapshot"},
+    {action: "view", flag: "--instructions", help: "The instructions the samples landed in, in the hottest function"},
+    {action: "view", flag: "--instructions-in <name|file:line>", help: "The instructions of the function so named, Jet or native, or of one source line"},
+    {action: "compare", flag: "--heap <base>..<head>", help: "Set two heap snapshots by name against each other"},
+    {action: "compare", flag: "--baseline <name>", help: "Judge the head against this pinned baseline"},
+    {action: "compare", flag: "--override-identity", help: "Compare traces of different toolchains or machines"},
+    {action: "compare", flag: "--json", help: "The comparison as JSON"},
+    {action: "export", flag: "--json", help: "The whole trace in the status envelope (the default)"},
+    {action: "export", flag: "--pprof", help: "A gzip pprof profile.proto, beside the trace unless `--out` names a path"},
+    {action: "export", flag: "--otel", help: "OTLP/JSON spans and per-line totals"},
+    {action: "export", flag: "--chrome", help: "Chrome Trace Event JSON"},
+    {action: "export", flag: "--emit-profile-map", help: "The profile map JSON"},
+    {action: "export", flag: "--stacks", help: "Folded stacks, one a line"},
+    {action: "export", flag: "--out <path>", help: "Write the export to this path"},
+}
+
+// The forms of `jet perf <action>`, one a line.
+jet_cli_perf_action_usage: fn(action: String) -> [String] {
+    extension: artifact_extension()
+    if action == {
+        "run" -> [String]{"jet perf run <file.jet|executable> [flags] [-- <args>]"}
+        "test" -> [String]{"jet perf test [<test args>] [flags]"}
+        "attach" -> [String]{"jet perf attach [<pid>] [flags]", "jet perf attach --lens counts|syscalls -- <command>"}
+        "view" -> [String]{"jet perf view <path{extension}|path.pb.gz|path.json> [flags]"}
+        "compare" -> [String]{"jet perf compare <base> <head> [flags]", "jet perf compare <path{extension}> --heap <base>..<head>"}
+        "export" -> [String]{"jet perf export <path{extension}> [flags]"}
+        else -> [String]{}
+    }
+}
+
+// `jet perf <action> --help`: the action's summary, its forms and every
+// flag it takes (JET_CLI_PERF_FLAG_HELP).
+jet_cli_perf_action_help: fn(action: String, summary: String) -> String {
+    ^out: "jet perf {action} — {summary}\n"
+    loop (index, form) in jet_cli_perf_action_usage(action) {
+        lead: if index == 0 { "Usage: " } else { "       " }
+        out = "{out}{lead}{form}\n"
+    }
+    out = "{out}\nFlags:\n"
+    loop row in JET_CLI_PERF_FLAG_HELP {
+        if row.action == action { out = "{out}{jet_cli_help_row(row.flag, 28, row.help)}" }
+    }
+    out
 }
 
 // `perf_error_with_fix`: one E2104 usage report, for input `jet perf` can't
@@ -141,47 +220,50 @@ jet_cli_perf_view: fn(args: [String], color: Bool) -[FS, Env, Exec, Time]> JetDr
             skip = false
             skip
         }
-        if arg == "--retained-by" {
-            if index + 1 >= args.len() {
-                return jet_cli_perf_error("`--retained-by` needs a type", usage, color)
-            }
-            retained_at = index + 1
-            skip = true
-            skip
-        }
-        if arg == "--instructions" || arg == "--instructions-in" {
-            if instructions != None {
-                return jet_cli_perf_error("`--instructions` and `--instructions-in` set one setting two ways", "keep one of `--instructions` and `--instructions-in`", color)
-            }
-            if arg == "--instructions" {
-                instructions = Val("")
+        if arg == {
+            "--retained-by" -> {
+                if index + 1 >= args.len() {
+                    return jet_cli_perf_error("`--retained-by` needs a type", usage, color)
+                }
+                retained_at = index + 1
+                skip = true
                 skip
             }
-            if index + 1 >= args.len() {
-                return jet_cli_perf_error("`--instructions-in` needs a function NAME or a FILE:LINE", usage, color)
+            "--instructions" | "--instructions-in" -> {
+                if instructions != None {
+                    return jet_cli_perf_error("`--instructions` and `--instructions-in` set one setting two ways", "keep one of `--instructions` and `--instructions-in`", color)
+                }
+                if arg == "--instructions" {
+                    instructions = Val("")
+                    skip
+                }
+                if index + 1 >= args.len() {
+                    return jet_cli_perf_error("`--instructions-in` needs a function NAME or a FILE:LINE", usage, color)
+                }
+                instructions = Val(args[index + 1].copy())  // copy: the argument list keeps its word.
+                skip = true
+                skip
             }
-            instructions = Val(args[index + 1].copy())  // copy: the argument list keeps its word.
-            skip = true
-            skip
-        }
-        if arg == "--json" {
-            mode = "json"
-            skip
-        }
-        if arg == "--html" {
-            mode = "html"
-            skip
-        }
-        if arg == "--frames" {
-            if index + 1 >= args.len() {
-                return jet_cli_perf_error("`--frames` needs `jet` or `all`", JET_CLI_PERF_FIX, color)
+            "--json" -> {
+                mode = "json"
+                skip
             }
-            if args[index + 1] != "jet" && args[index + 1] != "all" {
-                return jet_cli_perf_error("`--frames` accepts only `jet` or `all`", JET_CLI_PERF_FIX, color)
+            "--html" -> {
+                mode = "html"
+                skip
             }
-            frames = if args[index + 1] == "all" { "all" } else { "jet" }
-            skip = true
-            skip
+            "--frames" -> {
+                if index + 1 >= args.len() {
+                    return jet_cli_perf_error("`--frames` needs `jet` or `all`", JET_CLI_PERF_FIX, color)
+                }
+                if args[index + 1] != "jet" && args[index + 1] != "all" {
+                    return jet_cli_perf_error("`--frames` accepts only `jet` or `all`", JET_CLI_PERF_FIX, color)
+                }
+                frames = if args[index + 1] == "all" { "all" } else { "jet" }
+                skip = true
+                skip
+            }
+            else -> {}
         }
         if arg.starts_with("-") {
             return jet_cli_perf_report("E2102", "unknown `jet perf view` flag `{arg}`", usage, color)
@@ -247,11 +329,10 @@ jet_cli_perf_view: fn(args: [String], color: Bool) -[FS, Env, Exec, Time]> JetDr
     table: jet_cli_perf_line_table(totals, costs)
     hot_functions: jet_cli_perf_line_hot_functions(totals)
     callers: jet_cli_perf_callers_lines(trace, hot_functions)
-    if mode == "html" {
-        return JetDriverVerbOutput{stdout: jet_cli_perf_view_html(trace_id(trace) !! "unknown", frames, flame, timeline, table), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
-    }
-    if mode == "text" {
-        return JetDriverVerbOutput{stdout: jet_cli_perf_view_text(trace, frames, flame, timeline, table, callers, costs.notes, color), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+    if mode == {
+        "html" -> return JetDriverVerbOutput{stdout: jet_cli_perf_view_html(trace_id(trace) !! "unknown", frames, flame, timeline, table), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+        "text" -> return JetDriverVerbOutput{stdout: jet_cli_perf_view_text(trace, frames, flame, timeline, table, callers, costs.notes, color), stderr: "", exit_code: JET_DRIVER_EXIT_OK}
+        else -> {}
     }
     view: CanonicalJSON.Object(
         [CanonicalJSONField]{
@@ -467,24 +548,27 @@ jet_cli_perf_compare: fn(args: [String], color: Bool) -[FS, Env]> JetDriverVerbO
             skip = false
             skip
         }
-        if arg == "--override-identity" {
-            override_identity = true
-            skip
-        }
-        if arg == "--json" {
-            json = true
-            skip
-        }
-        if arg == "--baseline" || arg == "--heap" {
-            if index + 1 >= args.len() {
-                needs: if arg == "--heap" { "two heap snapshots, `<base>..<head>`" } else { "a pinned baseline name" }
-                return jet_cli_perf_error("`{arg}` needs {needs}", JET_CLI_PERF_FIX, color)
+        if arg == {
+            "--override-identity" -> {
+                override_identity = true
+                skip
             }
-            // copy: the argument list keeps its word; the flag's value owns its own.
-            value: args[index + 1].copy()
-            if arg == "--heap" { heap = Val(value) } else { baseline = Val(value) }
-            skip = true
-            skip
+            "--json" -> {
+                json = true
+                skip
+            }
+            "--baseline" | "--heap" -> {
+                if index + 1 >= args.len() {
+                    needs: if arg == "--heap" { "two heap snapshots, `<base>..<head>`" } else { "a pinned baseline name" }
+                    return jet_cli_perf_error("`{arg}` needs {needs}", JET_CLI_PERF_FIX, color)
+                }
+                // copy: the argument list keeps its word; the flag's value owns its own.
+                value: args[index + 1].copy()
+                if arg == "--heap" { heap = Val(value) } else { baseline = Val(value) }
+                skip = true
+                skip
+            }
+            else -> {}
         }
         if arg.starts_with("-") {
             return jet_cli_perf_report("E2102", "unknown `jet perf compare` flag `{arg}`", usage, color)
@@ -1236,7 +1320,7 @@ jet_cli_perf_tasks_receipt: fn(trace: CanonicalJSON) -> CanonicalJSON? {
     items: jet_cli_perf_rows(trace, "receipt_sections") !! return None
     loop item in items {
         section: trace_receipt_section_from_json(item) !! skip
-        if section.name == "tasks" { return Val(section.value) }
+        if section.name == "tasks" { return Val(section.value.copy()) }
     }
     None
 }
@@ -1315,15 +1399,18 @@ jet_cli_perf_native_summary: fn(trace: CanonicalJSON) -> String? {
     status: jet_cli_perf_member_text(first, "status") ?? return None
     target: jet_cli_perf_member_text(first, "target") ?? return None
     symbol: jet_cli_perf_member_symbol(first) ?? "?"
-    if status == "captured" {
-        duration: jet_cli_perf_member_integer(first, "duration_ns") ?? return None
-        observed: jet_cli_perf_member_integer(first, "observed_at_ns") ?? return None
-        task: jet_cli_perf_member_integer(first, "task_id") ?? return None
-        return Val("native process_cpu={duration}ns observed_at={observed}ns target={target} task={task} · {symbol}")
-    }
-    if status == "unavailable" {
-        reason: jet_cli_perf_member_text(first, "reason") ?? return None
-        return Val("native unavailable target={target} reason={reason} · {symbol}")
+    if status == {
+        "captured" -> {
+            duration: jet_cli_perf_member_integer(first, "duration_ns") ?? return None
+            observed: jet_cli_perf_member_integer(first, "observed_at_ns") ?? return None
+            task: jet_cli_perf_member_integer(first, "task_id") ?? return None
+            return Val("native process_cpu={duration}ns observed_at={observed}ns target={target} task={task} · {symbol}")
+        }
+        "unavailable" -> {
+            reason: jet_cli_perf_member_text(first, "reason") ?? return None
+            return Val("native unavailable target={target} reason={reason} · {symbol}")
+        }
+        else -> {}
     }
     None
 }
@@ -1535,8 +1622,8 @@ jet_cli_perf_wait_text: fn(item: CanonicalJSON) -> String {
             text = "{text} spawned at {path}:{line}"
         }
     }
-    if jet_cli_perf_member_integer(item, "channel_id") == .Val(channel) {
-        text = "{text} for channel {channel}"
+    if jet_cli_perf_member_integer(item, "channel_id") == .Val(chan) {
+        text = "{text} for channel {chan}"
     }
     if jet_cli_perf_member_text(item, "local_address") == .Val(local) {
         text = "{text} on socket {local}"
@@ -1545,8 +1632,11 @@ jet_cli_perf_wait_text: fn(item: CanonicalJSON) -> String {
         text = "{text} with peer {peer}"
     }
     waker: jet_cli_perf_member_text(item, "waker") ?? ""
-    if waker == "runtime" { return "{text}, woken by the runtime" }
-    if waker == "peer" { return "{text}, woken by its peer" }
+    if waker == {
+        "runtime" -> return "{text}, woken by the runtime"
+        "peer" -> return "{text}, woken by its peer"
+        else -> {}
+    }
     if waker != "task" { return "{text}, woken by its timeout" }
     text = "{text}, woken by task {jet_cli_perf_member_integer(item, "waker_task_id") ?? "?"}"
     if jet_cli_perf_member_integer(item, "waker_line") == .Val(line) {
@@ -1935,11 +2025,11 @@ jet_cli_perf_flame_profile: fn(rows: ^^[JetCLIPerfProfileRow], interval_us: Int?
         }
         if found < 0 {
             found = functions.len()
-            functions.push(JetCLIPerfFlameFunction{symbol: row.symbol, clock: row.clock, weight: 0, lines: [{line: Int, weight: Int, inclusive: Int?, allocations: Int?, events: String}]{}})
+            functions.push(JetCLIPerfFlameFunction{symbol: row.symbol.copy(), clock: row.clock.copy(), weight: 0, lines: [{line: Int, weight: Int, inclusive: Int?, allocations: Int?, events: String}]{}})
         }
         functions[found].weight += row.weight
         if row.line == .Val(line) {
-            functions[found].lines.push({line: line, weight: row.weight, inclusive: row.inclusive, allocations: row.allocations, events: row.events})
+            functions[found].lines.push({line: line, weight: row.weight, inclusive: row.inclusive.copy(), allocations: row.allocations.copy(), events: row.events.copy()})
         }
     }
     functions.sort_by(fn(left: JetCLIPerfFlameFunction, right: JetCLIPerfFlameFunction) { right.weight <=> left.weight })
@@ -2001,7 +2091,7 @@ jet_cli_perf_package_lines: fn(parts: [{dir: String, weight: Int}], total: Int, 
     out.push("{heading}")
     listed: if order.len() > 12 { 12 } else { order.len() }
     loop part in order[0..<listed] {
-        name: if part.dir == "" { "(none)" } else { part.dir }
+        name: if part.dir == "" { "(none)" } else { part.dir.copy() }
         out.push("  {name} samples={part.weight}{jet_cli_perf_cpu_us(interval_us, part.weight)} share={part.weight * 100 /% total}%")
     }
     out
@@ -2034,9 +2124,9 @@ jet_cli_perf_sample_us: fn(trace: CanonicalJSON) -> Int? {
 jet_cli_perf_symbol_package: fn(symbol: String) -> String {
     path: symbol.partition("#").head
     sources: path.partition("/Source/")
-    if sources.sep != "" && sources.head != "" { return sources.head }
+    if sources.sep != "" && sources.head != "" { return sources.head.copy() }
     slash: path.rpartition("/")
-    if slash.sep == "" { "." } else { slash.head }
+    if slash.sep == "" { "." } else { slash.head.copy() }
 }
 
 // The line of a profile row whose source is one line.

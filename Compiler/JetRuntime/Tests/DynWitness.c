@@ -74,21 +74,15 @@ static void observe_free(void *pointer, int64_t size, int64_t align) {
         assert(++watched[i].frees == 1);
     }
 }
-// A block watched again before it is freed is another owner of the same
-// refcounted text: it stays one entry that must be freed exactly once.
+// Every tree owns its own text, so no block is watched twice.
 static void watch(void *pointer, int64_t size, int64_t align) {
     assert(watched_count < sizeof(watched) / sizeof(watched[0]));
-    for (size_t i = 0; i < watched_count; ++i) if (watched[i].pointer == pointer) {
-        assert(!watched[i].frees && size == watched[i].size && align == watched[i].align);
-        return;
-    }
+    for (size_t i = 0; i < watched_count; ++i) assert(watched[i].pointer != pointer);
     watched[watched_count].pointer = pointer;
     watched[watched_count].size = size;
     watched[watched_count].align = align;
     watched[watched_count++].frees = 0;
 }
-// Heap text is [count][data,len,cap,cache,hi,lo][buffer]; the owner count is the word before.
-static int64_t owners(Text *text) { return *(int64_t *)((char *)text - 8) & INT64_C(0x3fffffffffffffff); }
 static void watch_tree(Tree *tree) {
     watch(tree, 32, 8);
     if (tree->tag == 4 || tree->tag == 5) jet_string_watch_blocks(&tree->text, watch);
@@ -157,9 +151,8 @@ static void scalar_cases(void) {
 static void text_cases(void) {
     Text *input = text("\"\\\b\t\n\f\r\001\037 snow \xc3\xa9");
     Tree *a = jet_rt_record_new_dyn_text(JET_STRING_ARG(input)), *b = jet_rt_handle_clone_dyn(a);
-    // Trees are reallocated; a short text is held inline in each tree, so the
-    // caller's handle keeps its sole owner.
-    assert(a != b && jet_string_is_inline(&a->text) && jet_string_is_inline(&b->text) && owners(input) == 1);
+    // Trees are reallocated; a short text is held inline in each tree.
+    assert(a != b && jet_string_is_inline(&a->text) && jet_string_is_inline(&b->text));
     jet_rt_string_drop(input);
     expect(jet_rt_handle_show_dyn(a), "\"\\\b\t\n\f\r\001\037 snow \xc3\xa9");
     expect(jet_rt_record_get_dyn_text(b), "\"\\\b\t\n\f\r\001\037 snow \xc3\xa9");
@@ -168,14 +161,14 @@ static void text_cases(void) {
     jet_rt_string_drop(changed);
     assert(jet_rt_handle_eq_dyn(a,b) && !jet_rt_handle_eq_dyn(a,c) && jet_rt_handle_eq_dyn(c,d));
     drop_pair(a,b); drop_pair(c,d);
-    // A long text's buffer is shared by owner count: both trees' values name
-    // the caller's handle as their owner, and a getter's value is released.
+    // A long text is copied into an owner of its own in each tree, not the
+    // caller's handle, and a getter's value is released.
     Text *wide = text("0123456789abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ");
     a = jet_rt_record_new_dyn_text(JET_STRING_ARG(wide)); b = jet_rt_handle_clone_dyn(a);
-    assert(jet_string_owner(&a->text) == (uintptr_t)wide && jet_string_owner(&b->text) == (uintptr_t)wide && owners(wide) == 3);
-    jet_rt_string_drop(wide); assert(owners(wide) == 2);
+    assert(jet_string_is_owned(&a->text) && jet_string_is_owned(&b->text) && jet_string_owner(&a->text) != (uintptr_t)wide && jet_string_owner(&b->text) != (uintptr_t)wide && jet_string_owner(&a->text) != jet_string_owner(&b->text));
+    jet_rt_string_drop(wide);
     expect(jet_rt_record_get_dyn_text(b), "0123456789abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ");
-    assert(owners(wide) == 2 && jet_rt_handle_eq_dyn(a,b));
+    assert(jet_rt_handle_eq_dyn(a,b));
     drop_pair(a,b);
     input = text("1.2300e+09"); a = jet_rt_record_new_dyn_number(JET_STRING_ARG(input)); b = jet_rt_record_new_dyn_text(JET_STRING_ARG(input));
     jet_rt_string_drop(input);

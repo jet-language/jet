@@ -1,0 +1,213 @@
+// Diagnostic guide pages: the site generator (Docs/Site/generate.jet) gives
+// every registered row exactly one guide page, under its name, and under its
+// code only a page that sends a reader there. Each guide page carries every
+// section a reader looks for, in order: What, Why and Fix from the row,
+// Causes, Pitfalls, an exercised example or an honest N/A, and the status.
+// Every link a page or the error index makes lands inside the generated site,
+// and the prose a page prints cites no decision ID.
+//
+// The test runs the generator with the compiler under test (JET, else `jet`
+// on PATH), then reads Docs/Site/Dist/e.
+use {
+    dg_files: core.files
+    dg_process: core.process
+}
+
+DG_SITE: "Docs/Site"
+
+DG_DIST: "Docs/Site/Dist"
+
+// A guide page's section headings, in the order a page prints them.
+DG_SECTIONS: [String]{"What", "Why", "Fix", "Causes", "Pitfalls", "Exercised example", "Status"}
+
+// The link prefixes that leave the site: a page may name them, and no check
+// follows them.
+DG_EXTERNAL: [String]{"http:", "https:", "mailto:", "data:", "//", "#"}
+
+// Every `href` and `src` value in `html`, in the order the attributes occur
+// per kind.
+dg_links: fn(html: String) -> [String] {
+    ^links: [String]{}
+    loop attribute in [String]{" href=\"", " src=\""} {
+        parts: html.split(attribute).to_list()
+        loop part in parts.slice(1, parts.len()) {
+            if part.split_once("\"") == .Val(cut) { links.push(cut.before.copy()) }
+        }
+    }
+    links
+}
+
+// Whether `link` names a file of the site rather than leaving it.
+dg_local: fn(link: String) -> Bool {
+    if link == "" { return false }
+    loop prefix in DG_EXTERNAL {
+        if link.starts_with(prefix) { return false }
+    }
+    true
+}
+
+// The site path a local `link` on a page in `directory` (relative to the
+// site root, "" for the root) names, its fragment and query dropped; None
+// when it climbs above the site root.
+dg_resolve: fn(directory: String, link: String) -> String? {
+    ^path: link.copy()
+    if path.split_once("#") == .Val(cut) { path = cut.before.copy() }
+    if path.split_once("?") == .Val(cut) { path = cut.before.copy() }
+    ^segments: [String]{}
+    if directory != "" {
+        loop segment in directory.split("/") { segments.push(segment.copy()) }
+    }
+    loop segment in path.split("/") {
+        if segment == {
+            "" | "." -> skip
+            ".." -> {
+                if segments.len() == 0 { return None }
+                segments.pop()
+            }
+            else -> segments.push(segment.copy())
+        }
+    }
+    if path.ends_with("/") || path == "" { segments.push("index.html") }
+    Val(segments.join("/"))
+}
+
+// The site file a resolved path lands on: a directory serves its index.
+dg_landing: fn(path: String) -> String {
+    disk: "{DG_DIST}/{path}"
+    if dg_files.is_dir(disk) { return "{path}/index.html" }
+    path.copy()
+}
+
+// `html` with every `<pre>` block and `<code>` span cut out: what is left is
+// prose the page writes, not source or reports it quotes.
+dg_prose: fn(html: String) -> String {
+    dg_cut(dg_cut(html, "<pre", "</pre>"), "<code>", "</code>")
+}
+
+// `text` with every span from `open` to the `close` after it cut out.
+dg_cut: fn(text: String, open: String, close: String) -> String {
+    ^kept: [String]{}
+    ^rest: text.copy()
+    loop {
+        opened: rest.split_once(open) ?? break
+        kept.push(opened.before.copy())
+        closed: opened.after.split_once(close) ?? panic("an unclosed `{open}` span")
+        rest = closed.after.copy()
+    }
+    kept.push(rest)
+    kept.join("")
+}
+
+// Each broken link on the page at `page` (relative to Dist), as
+// `page -> link`.
+dg_broken_links: fn(page: String, html: String, out: ^[String]) {
+    directory: if page.contains("/") { dg_parent(page) } else { "" }
+    loop link in dg_links(html) {
+        if {
+            !dg_local(link) -> skip
+            dg_resolve(directory, link) == .Val(resolved) -> {
+                if !dg_files.exists("{DG_DIST}/{dg_landing(resolved)}") { out.push("{page} -> {link}") }
+            }
+            else -> out.push("{page} -> {link} (above the site root)")
+        }
+    }
+}
+
+// The directory part of a site path that has one.
+dg_parent: fn(path: String) -> String {
+    parts: path.split("/").to_list()
+    parts.slice(0, parts.len() - 1).join("/")
+}
+
+// What is wrong with the guide page `html` of the row `name` (code `code`).
+dg_page_problems: fn(name: String, code: String, html: String, out: ^[String]) {
+    if !html.contains("<h1>{name}</h1>") { out.push("{name}: the page does not head itself with its name") }
+    if !html.contains("// diagnostic {code}</p>") { out.push("{name}: the page does not state its code {code}") }
+    ^rest: html.copy()
+    loop section in DG_SECTIONS {
+        heading: "<h2>{section}</h2>"
+        if !rest.contains(heading) {
+            out.push("{name}: no `{section}` section after the ones before it")
+            return
+        }
+        cut: rest.split_once(heading) ?? return
+        if cut.after.contains(heading) { out.push("{name}: two `{section}` sections") }
+        rest = cut.after.copy()
+    }
+    causes: html.split_once("<h2>Causes</h2>") ?? return
+    if !causes.after.contains("<ul class=\"diag-causes\">") && !causes.after.contains("<p>N/A: ") { out.push("{name}: the Causes section lists no report and says no N/A") }
+    example: html.split_once("<h2>Exercised example</h2>") ?? return
+    if !example.after.contains("<pre class=\"diag\">") && !example.after.contains("<p>N/A: ") { out.push("{name}: the example section shows no report and says no N/A") }
+    if !html.contains("<p class=\"diag-status\">") {
+        out.push("{name}: no status line")
+        return
+    }
+    status: html.split_once("<p class=\"diag-status\">") ?? return
+    if !status.after.starts_with("Active. ") && !status.after.starts_with("Retired. ") { out.push("{name}: the status is neither Active nor Retired") }
+}
+
+#Test("a page's links resolve inside the site, and only local ones are followed") {
+    html: "<a href=\"../index.html\">x</a><link rel=\"icon\" href=\"../../assets/favicon.svg\"><img src=\"pic.png\"><a href=\"https://jet-lang.dev\">y</a><a href=\"#top\">z</a>"
+    assert_eq(dg_links(html), [String]{"../index.html", "../../assets/favicon.svg", "https://jet-lang.dev", "#top", "pic.png"})
+    assert(dg_local("../index.html") && dg_local("pic.png"))
+    assert(!dg_local("https://jet-lang.dev") && !dg_local("#top") && !dg_local("//cdn.example/x.js") && !dg_local(""))
+    assert_eq(dg_resolve("e/Jet.Foo", "../../assets/site.css"), Val("assets/site.css"))
+    assert_eq(dg_resolve("e/E0001", "../Jet.Foo/"), Val("e/Jet.Foo/index.html"))
+    assert_eq(dg_resolve("e", "Jet.Foo/#why"), Val("e/Jet.Foo/index.html"))
+    assert_eq(dg_resolve("e", "../tour.html?x=1"), Val("tour.html"))
+    assert_eq(dg_resolve("e", "../../outside.html"), None)
+}
+
+#Test("a page's prose leaves out what it quotes") {
+    assert_eq(dg_prose("a<pre class=\"diag\">D-X1</pre>b <code>(S8)</code> c"), "ab  c")
+    assert_eq(dg_parent("e/Jet.Foo/index.html"), "e/Jet.Foo")
+    ^problems: [String]{}
+    dg_page_problems("Jet.Foo", "E0001", "<h1>Jet.Foo</h1><p class=\"eyebrow\">// diagnostic E0001</p><h2>What</h2><h2>Why</h2><h2>Fix</h2><h2>Causes</h2><p>N/A: none</p><h2>Pitfalls</h2><h2>Exercised example</h2><p>N/A: none</p><h2>Status</h2><p class=\"diag-status\">Active. yes</p>", ^problems)
+    assert_eq(problems, [String]{})
+    dg_page_problems("Jet.Foo", "E0001", "<h1>Jet.Foo</h1><p class=\"eyebrow\">// diagnostic E0001</p><h2>What</h2><h2>Fix</h2><h2>Why</h2>", ^problems)
+    assert_eq(problems, [String]{"Jet.Foo: no `Fix` section after the ones before it"})
+}
+
+#Test("diagnostic_guide_pages: every registered row has one guide page whose links resolve") {
+    guards_enter_root()
+    jet: md_jet()
+    ^spec: dg_process.cmd([String]{jet, "generate.jet"}).cwd(DG_SITE).env("NO_COLOR", "1")
+    loop name in (dg_process.env_keys() !! panic("read the environment: {err}")) {
+        if name.starts_with("JET_TEST") || name == "JET_UPDATE_SNAPSHOTS" { spec = spec.env_remove(name) }
+    }
+    ran: spec.stdout(.Capture).stderr(.Capture).run() !! panic("run the site generator: {err}")
+    assert(ran.code == 0, "the site generator failed:\n{ran.output}\n{dg_process.stderr_lines(ran).join("\n")}")
+
+    ^problems: [String]{}
+    ^owned: [String]{}
+    rows: dc_registered_rows()
+    loop row in rows {
+        owned.push(row.name.copy())
+        owned.push(row.code.copy())
+        page: "e/{row.name}/index.html"
+        redirect: "e/{row.code}/index.html"
+        if !dg_files.exists("{DG_DIST}/{page}") {
+            problems.push("{row.name}: no guide page")
+            skip
+        }
+        html: dc_read("{DG_DIST}/{page}")
+        dg_page_problems(row.name, row.code, html, ^problems)
+        dg_broken_links(page, html, ^problems)
+        loop (index, line) in dg_prose(html).lines() {
+            if decision_id_in_line(line) || short_decision_id_in_line(line) { problems.push("{page}:{index + 1}: cites a decision ID: {line}") }
+        }
+        if !dg_files.exists("{DG_DIST}/{redirect}") {
+            problems.push("{row.code}: no page sends its code to {row.name}")
+            skip
+        }
+        sent: dc_read("{DG_DIST}/{redirect}")
+        if !sent.contains("url=../{row.name}/") { problems.push("{redirect} does not send a reader to {row.name}") }
+        if sent.contains("<h2>") { problems.push("{redirect} is a second guide page for {row.name}") }
+        dg_broken_links(redirect, sent, ^problems)
+    }
+    loop child in (dg_files.list_dir("{DG_DIST}/e") !! panic("list {DG_DIST}/e: {err}")) {
+        if child.is_dir && !owned.contains(child.name) { problems.push("e/{child.name}: a page for no registered row") }
+    }
+    dg_broken_links("e/index.html", dc_read("{DG_DIST}/e/index.html"), ^problems)
+    assert_eq(problems.join("\n"), "")
+}

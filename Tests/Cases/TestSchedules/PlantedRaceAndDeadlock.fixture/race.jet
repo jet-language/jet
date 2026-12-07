@@ -1,0 +1,41 @@
+// A planted lost update: `bump` reads the count, then writes one more back,
+// two statements and two turns of the lock, so a task that runs between
+// them loses an increment, in some orders only. `add` does both in one
+// statement and keeps every increment in every order.
+
+Score: struct {
+    count: Int,
+}
+
+bump: fn(tally: Shared<Score>) -> Int {
+    seen: tally.count
+    tally.count = seen + 1
+    seen
+}
+
+add: fn(tally: Shared<Score>) -> Int {
+    tally.count += 1
+    1
+}
+
+#Test("two bumps keep both increments", reruns: 20) {
+    tally: Shared{Score{count: 0}}
+    first: task bump(tally)
+    second: task bump(tally)
+    seen: (first.join() !! -1) + (second.join() !! -1)
+    assert_eq(seen, 1)
+    assert_eq(tally.count, 2)
+}
+
+#Test("two adds keep both increments", reruns: 1000) {
+    tally: Shared{Score{count: 0}}
+    first: task add(tally)
+    second: task add(tally)
+    assert_eq((first.join() !! 0) + (second.join() !! 0), 2)
+    assert_eq(tally.count, 2)
+}
+
+run: fn() {
+    tally: Shared{Score{count: 0}}
+    print("bumped from {bump(tally)} to {tally.count}")
+}

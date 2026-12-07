@@ -97,33 +97,21 @@ static void observe_free(void *p,int64_t bytes,int64_t align) {
         assert(bytes==watched[i].bytes && align==watched[i].align); assert(++watched[i].frees==1);
     }
 }
-// A block watched again before it is freed is another owner of the same
-// refcounted allocation: it stays one entry that must be freed exactly once.
+// Every value owns its own text, so no block is watched twice.
 static void watch(void *p,int64_t bytes,int64_t align) {
     assert(p && count<256);
-    for(size_t i=0;i<count;++i) if(watched[i].pointer==p) { assert(!watched[i].frees && bytes==watched[i].bytes && align==watched[i].align); return; }
+    for(size_t i=0;i<count;++i) assert(watched[i].pointer!=p);
     watched[count].pointer=p; watched[count].bytes=bytes; watched[count].align=align; watched[count++].frees=0;
-}
-static unsigned frees_of(const void *p) {
-    for(size_t i=0;i<count;++i) if(watched[i].pointer==p) return watched[i].frees;
-    assert(!"block not watched"); return 0;
 }
 static void watch_text(const JetString *t) { jet_string_watch_blocks(t,watch); }
 static void done(void) { assert(intercepted>0); for(size_t i=0;i<count;++i) assert(watched[i].frees==1); count=0; }
-// The long texts here are past the compact sizes: an owned heap text is
-// [count][data,len,cap,cache], and the owner count is the word before it.
-static int64_t owners(const JetString *t) {
-    assert(jet_string_is_owned(t) && !(t->w2 & JET_STRING_COMPACT));
-    return *(const int64_t *)(uintptr_t)(jet_string_owner(t)-8)&INT64_C(0x3fffffffffffffff);
-}
-static const void *header(const JetString *t) { return (const char *)(uintptr_t)jet_string_owner(t)-8; }
 static JetString text(const char *s) { JetString v; jet_rt_string_from_static_into(&v,s,(int64_t)strlen(s)); return v; }
 static void value_is(const JetString *v,const char *s) { assert(jet_string_len(v)==(int64_t)strlen(s)); assert(memcmp(jet_string_data(v),s,strlen(s))==0); }
-// A record's text slot holds `source`'s text: a long one shares its owner,
-// a short one is inline.
+// A record's text slot holds a copy of `source`'s text: a long one in an
+// owner of its own, a short one inline.
 static void holds(const JetString *slot,const JetString *source) {
     assert(jet_string_len(slot)==jet_string_len(source) && memcmp(jet_string_data(slot),jet_string_data(source),(size_t)jet_string_len(source))==0);
-    if(jet_string_is_owned(source)) assert(jet_string_owner(slot)==jet_string_owner(source));
+    if(jet_string_is_owned(source)) assert(jet_string_is_owned(slot) && jet_string_owner(slot)!=jet_string_owner(source));
     else assert(jet_string_is_inline(slot));
 }
 // A rendering is a String value the caller owns: its drop frees each block it holds once.
@@ -158,17 +146,14 @@ static void solvers(void) {
     owned_text_is(jet_rt_handle_show_solver(a),"Solver { seed: -9223372036854775808, checked: 9223372036854775807, failures: -9223372036854775808 }");
     watch(a,24,8); watch(b,24,8); jet_rt_handle_drop_solver(a); jet_rt_handle_drop_solver(b); done(); jet_rt_handle_drop_solver(NULL);
 }
-// A new Value holds its texts by value: the lent values keep their own
-// owner, and the Value is the only one once they are dropped.
+// A new Value holds copies of its texts: the lent values stay the caller's,
+// and the Value's copies outlive their drop.
 static Value *value(const char *type,const char *path,const char *display,List *list) {
     JetString t=text(type), p=text(path), d=text(display);
     Value *v=jet_rt_record_new_jet_reflect_value(&t,&p,&d,list);
     holds(&v->type_name,&t); holds(&v->path,&p); holds(&v->display,&d); assert(v->fields==list && v->kind==0 && v->held==NULL);
-    JetString *lent[]={&t,&p,&d}, *kept[]={&v->type_name,&v->path,&v->display};
-    for(size_t i=0;i<3;++i) {
-        bool shared=jet_string_is_owned(lent[i]); if(shared) assert(owners(lent[i])==2);
-        jet_rt_string_drop(lent[i]); if(shared) assert(owners(kept[i])==1);
-    }
+    jet_rt_string_drop(&t); jet_rt_string_drop(&p); jet_rt_string_drop(&d);
+    value_is(&v->type_name,type); value_is(&v->path,path); value_is(&v->display,display);
     return v;
 }
 static Field *field(const char *name,Value *v) {
@@ -201,30 +186,28 @@ static void reflections(void) {
     Field *extra=field("other",value("Int","root.other","7",jet_rt_record_seq_list_rec_jet_reflect_field_new(0)));
     watch(old,capacity*8,8); jet_rt_record_seq_list_rec_jet_reflect_field_push(rows,extra); done(); // reserve frees old buffer exactly once
     Value *root=value(RECORD_TYPE,"root",RECORD_DISPLAY,rows), *clone=jet_rt_handle_clone_jet_reflect_value(root);
-    // A clone is a new record and field list whose long texts share the source's by owner count.
+    // A clone is a new record and field list with copies of its own of the long texts.
     assert(root!=clone && root->fields!=clone->fields && root->fields->data!=clone->fields->data);
     holds(&clone->type_name,&root->type_name); holds(&clone->path,&root->path); holds(&clone->display,&root->display);
-    assert(owners(&root->type_name)==2 && owners(&root->display)==2);
     Field *copied=jet_rt_record_seq_list_rec_jet_reflect_field_get(clone->fields,0);
     assert(copied!=f && copied->value!=leaf && copied->value->fields!=empty);
     holds(&copied->name,&f->name); holds(&copied->value->display,&leaf->display);
     assert(jet_rt_record_get_jet_reflect_value_fields(root)==rows);
     JetString tn=jet_rt_record_get_jet_reflect_value_type_name(root), p=jet_rt_record_get_jet_reflect_value_path(root), d=jet_rt_record_get_jet_reflect_value_display(root), name=jet_rt_record_get_jet_reflect_field_name(f);
-    // Long reads share the record's owner; short ones are inline.
+    // Long reads are copies of their own; short ones are inline.
     holds(&tn,&root->type_name); holds(&p,&root->path); holds(&d,&root->display); holds(&name,&f->name);
-    assert(owners(&root->type_name)==3 && owners(&root->display)==3);
     Value *got=jet_rt_record_get_jet_reflect_field_value(f); Field *fc=jet_rt_handle_clone_jet_reflect_field(f);
     assert(got!=leaf && fc!=f && fc->value!=leaf); holds(&got->display,&leaf->display); holds(&fc->name,&f->name);
     char shown_type[128]; snprintf(shown_type,sizeof shown_type,"Value(%s)",RECORD_TYPE);
     owned_text_is(jet_rt_handle_show_jet_reflect_value(root),shown_type);
-    JetString shown=jet_rt_handle_display_jet_reflect_value(root); // the display is the record's text, one owner more
-    holds(&shown,&root->display); assert(owners(&root->display)==4); jet_rt_string_drop(&shown); assert(owners(&root->display)==3);
+    JetString shown=jet_rt_handle_display_jet_reflect_value(root); // the display is a copy of the record's text
+    holds(&shown,&root->display); holds(&shown,&d); jet_rt_string_drop(&shown);
     owned_text_is(jet_rt_handle_show_jet_reflect_field(f),"Field(x: 42)");
     watch_value(root); watch_value(clone); watch_value(got); watch_field(fc);
     jet_rt_handle_drop_jet_reflect_value(root); jet_rt_handle_drop_jet_reflect_value(clone); jet_rt_handle_drop_jet_reflect_value(got); jet_rt_handle_drop_jet_reflect_field(fc);
-    // The long reads outlive every record: their texts go with the last read.
-    assert(frees_of(header(&tn))==0 && frees_of(header(&d))==0 && owners(&tn)==1 && owners(&d)==1);
+    // The long reads outlive every record: each is a text of its own.
     value_is(&tn,RECORD_TYPE); value_is(&p,"root"); value_is(&d,RECORD_DISPLAY); value_is(&name,"x");
+    watch_text(&tn); watch_text(&p); watch_text(&d); watch_text(&name);
     jet_rt_string_drop(&tn); jet_rt_string_drop(&p); jet_rt_string_drop(&d); jet_rt_string_drop(&name);
     done();
     jet_rt_handle_drop_jet_reflect_value(NULL); jet_rt_handle_drop_jet_reflect_field(NULL);
@@ -240,18 +223,18 @@ static void cases(void) {
     jet_rt_record_seq_list_rec_jet_reflect_field_push(payload,field("radius",value("Int","Int","2",jet_rt_record_seq_list_rec_jet_reflect_field_new(0))));
     JetString n=text("Circle"), p=text(CASE_PATH);
     Case *c=jet_rt_record_new_jet_reflect_case(&n,&p,payload);
-    holds(&c->name,&n); holds(&c->path,&p); assert(c->fields==payload && jet_string_is_inline(&c->name) && owners(&p)==2);
-    jet_rt_string_drop(&n); jet_rt_string_drop(&p); assert(owners(&c->path)==1);
+    holds(&c->name,&n); holds(&c->path,&p); assert(c->fields==payload && jet_string_is_inline(&c->name));
+    jet_rt_string_drop(&n); jet_rt_string_drop(&p); value_is(&c->path,CASE_PATH);
     Value *shape=value("Shape","shapes.Shape","Circle(radius: 2)",jet_rt_record_seq_list_rec_jet_reflect_field_new(0));
     jet_rt_reflect_value_set_case(shape,c); assert(shape->held==c);
     Value *twin=jet_rt_handle_clone_jet_reflect_value(shape);
-    assert(twin->held!=c && twin->held->fields!=payload); holds(&twin->held->name,&c->name); holds(&twin->held->path,&c->path); assert(owners(&c->path)==2);
+    assert(twin->held!=c && twin->held->fields!=payload); holds(&twin->held->name,&c->name); holds(&twin->held->path,&c->path);
     assert(jet_rt_reflect_value_case(shape,&out)==1);
-    Case *read=(Case *)out; assert(read!=c); holds(&read->path,&c->path); assert(owners(&c->path)==3);
+    Case *read=(Case *)out; assert(read!=c); holds(&read->path,&c->path); holds(&read->path,&twin->held->path);
     assert(jet_rt_record_get_jet_reflect_case_fields(read)==read->fields && read->fields->length==1);
     JetString name=jet_rt_record_get_jet_reflect_case_name(read), path=jet_rt_record_get_jet_reflect_case_path(read);
-    value_is(&name,"Circle"); holds(&path,&c->path); assert(owners(&c->path)==4);
-    jet_rt_string_drop(&name); jet_rt_string_drop(&path); assert(owners(&c->path)==3);
+    value_is(&name,"Circle"); holds(&path,&c->path); holds(&path,&read->path);
+    jet_rt_string_drop(&name); jet_rt_string_drop(&path);
     owned_text_is(jet_rt_handle_show_jet_reflect_case(read),"Case(Circle)");
     Case *copy=jet_rt_handle_clone_jet_reflect_case(read);
     watch_case(read); watch_case(copy); watch_value(plain); watch_value(shape); watch_value(twin);
@@ -260,9 +243,9 @@ static void cases(void) {
     done();
     jet_rt_handle_drop_jet_reflect_case(NULL);
 }
-// A held scalar is the Value's own owner: a String read writes a value that
-// holds one more owner of it, a clone shares it, and a read of another kind
-// (or of a Value with none) is absent.
+// A held scalar is the Value's own text: a String read writes a copy of it,
+// a clone copies it, and a read of another kind (or of a Value with none) is
+// absent.
 static void scalars(void) {
     int64_t out=0; double real=0; JetString said={0,0,0};
     Value *none=value("Unit","Unit","()",jet_rt_record_seq_list_rec_jet_reflect_field_new(0));
@@ -282,15 +265,16 @@ static void scalars(void) {
     Value *letter=value("Char","Char","z",jet_rt_record_seq_list_rec_jet_reflect_field_new(0));
     jet_rt_reflect_value_hold_char(letter,'z');
     assert(letter->kind==4 && jet_rt_reflect_value_char(letter,&out)==1 && out=='z');
-    // Past the compact sizes, so the value read names the held text's owner.
+    // Past the compact sizes, so the held text, each read and each clone are
+    // heap texts of their own.
     const char *long_text="a String scalar past the inline bytes and the compact sizes";
     JetString s=text(long_text); Value *words=value("String","String",long_text,jet_rt_record_seq_list_rec_jet_reflect_field_new(0));
     jet_rt_reflect_value_hold_string(words,&s); assert(words->kind==5); holds(&words->scalar.text,&s);
-    assert(owners(&s)==2); jet_rt_string_drop(&s); assert(owners(&words->scalar.text)==1);
+    jet_rt_string_drop(&s); value_is(&words->scalar.text,long_text);
     assert(jet_rt_reflect_value_string(words,&said)==1); holds(&said,&words->scalar.text); value_is(&said,long_text);
-    assert(owners(&said)==2); jet_rt_string_drop(&said); assert(owners(&words->scalar.text)==1);
+    jet_rt_string_drop(&said); value_is(&words->scalar.text,long_text);
     Value *echo=jet_rt_handle_clone_jet_reflect_value(words);
-    assert(echo->kind==5); holds(&echo->scalar.text,&words->scalar.text); assert(owners(&words->scalar.text)==2);
+    assert(echo->kind==5); holds(&echo->scalar.text,&words->scalar.text);
     JetString short_text=text("short"); Value *brief=value("String","String","short",jet_rt_record_seq_list_rec_jet_reflect_field_new(0));
     jet_rt_reflect_value_hold_string(brief,&short_text); jet_rt_string_drop(&short_text);
     assert(brief->kind==5 && jet_string_is_inline(&brief->scalar.text) && jet_rt_reflect_value_string(brief,&said)==1 && jet_string_is_inline(&said)); value_is(&said,"short"); jet_rt_string_drop(&said);

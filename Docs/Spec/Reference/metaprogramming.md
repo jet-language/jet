@@ -278,7 +278,7 @@ Compile-time effects are classified by what they can observe:
 | Tier | Allowed work | Reproducibility rule |
 |---|---|---|
 | 0 | Pure Jet values, effect-free Core calls, and task-context reads | No external input is read. A context read (`Context.Read`) sees the build's root context: `context.thread` is 0, `context.deadline` is `None` and every key holds its default. |
-| 1 | `embed_file`, `embed_bytes`, `find(glob)`, and pinned `net.fetch(url, sha256:)` | File inputs and their hashes are recorded in `.jet/lock`, and a fetch's hash is the pin written in the source; equal inputs produce equal values. Each file read is an input of the build identity: editing it rebuilds under `jet build` and reruns under `jet dev`. |
+| 1 | `embed_file`, `embed_bytes`, `find(glob)`, `#Dir("path")`, and pinned `net.fetch(url, sha256:)` | File inputs and their hashes are recorded in `.jet/lock`, and a fetch's hash is the pin written in the source; equal inputs produce equal values. Each file read is an input of the build identity: editing it rebuilds under `jet build` and reruns under `jet dev`. |
 | 2 | Ambient filesystem, environment, process, clock, random, or unpinned network access | The source uses `#Impure("reason")`, and the build invocation grants `impure`. |
 
 The examples show the Tier 1 boundary: [`embed.jet`](../../../Examples/Metaprogramming/Comptime/Embed.jet)
@@ -288,6 +288,25 @@ text or raw `[U8]` data into the program, while
 relative paths with their input identity. An empty `find` result is still a
 typed empty `[String]`; the comptime tier-parity case
 [`find_empty.jet`](../../../Tests/Cases/ComptimeCLIParity/Fixtures/TierParityExamplesRunThroughAOTJITAndO0/comptime_find_empty/find_empty.jet) proves it.
+
+[`AssetDirs.jet`](../../../Examples/Metaprogramming/Comptime/AssetDirs.jet)
+reads a folder as a value: `assets: #Dir("Assets")` is a named tuple with a
+field for each file (its path from the file's directory, `assets.hero`) and
+each subfolder (`assets.levels.boss_fight`). The compiler reads the folder
+while it loads the file, so the folder is a written string, and checks the
+value as any tuple literal: a field the folder doesn't hold is E0302, so a
+missing asset fails to compile
+([`dir_missing_file_is_unknown_field.jet`](../../../Tests/UI/AssetDirs/dir_missing_file_is_unknown_field.jet)).
+A field is the entry's name without its extension, its words in lower case
+joined by `_`; an entry that makes no field of its own (a
+name that starts with a digit, a keyword, or a field two entries share) is
+E0458
+([`dir_field_collision.jet`](../../../Tests/UI/AssetDirs/dir_field_collision.jet)),
+and a missing folder is E0955. The folder's sorted membership is recorded as
+the glob `path/**`, so adding, removing or renaming a file rebuilds the
+value and makes `jet dev` rebuild
+([`dev_rebuilds_when_a_dir_folder_changes.case`](../../../Tests/Cases/AssetDirs/dev_rebuilds_when_a_dir_folder_changes.case)).
+The value holds names only; read a file's bytes with `embed_bytes`.
 
 These Tier 1 inputs are ordinary effect-governed calls: `embed_file`,
 `embed_bytes` and `find` read `FS.Read`, and `net.fetch` reaches `Net`. A
@@ -389,9 +408,11 @@ it does not become a second configuration language. `Build` exposes typed
 graph operations: `b.add_executable`,
 `b.add_library`, `b.add_test`, `b.add_asset_bundle`, `b.add_doc`,
 `b.add_install`, `b.add_package`, and `b.add_publish` register targets;
-`b.run(name, tool, caps)` registers a typed step; `b.probe(name, kind, value)`
-registers a typed `find_program`, `find_folder`, `pkg_config` or `header`
-probe; and `b.generate(name) { ... }` registers an additive generated module.
+`b.run(name, tool, effects)` registers a step whose effects are `Effect`
+cases (`[.Exec, .FS]`); `b.probe(name, kind, value)` registers a probe whose
+kind is a `BuildProbeKind` (`.FindProgram`, `.FindFolder`, `.PkgConfig`,
+`.Header` or `.CompileCheck`); and `b.generate(name) { ... }` registers an
+additive generated module.
 A target call may end with `toolchain: t` and
 `options: { settings: { key: value } }`, which give that output its own
 values for the package's declared settings and, on its own toolchain, that
@@ -906,7 +927,9 @@ decode, the schema exports, form actions and the test generator read, and a
 type with no rules lists none. The compiler answers it from the reflected
 declaration, so the record is one it knows where the call is written (a
 written `Booking.reflect()`, or a prepared constant's); a record it can't
-name there is E0956. The list is built with `PredicateInfo.of` on every tier
+name there is E0956. In a generic body, a `#run` site that reads
+`T.reflect().predicates()` is answered per instance, with the rules of the
+type that fills `T`. The list is built with `PredicateInfo.of` on every tier
 and while compiling, as
 [`Predicates`](../../../Examples/Data/Predicates.jet) shows.
 A PackageInfo's `settings` lists the built package's settings, one
@@ -1111,13 +1134,20 @@ A wrap marker lists only sites with a body: `.Function`, `.Method`, `.Block`
 and `.Expression`. Another site, or an `inherits` or `jumps` setting, is
 E0978, and a wrap marker on a declaration with no body, such as a trait
 method, is E0979. At `.Expression`, `#Audit("value") load()` wraps that one
-value. At `.Block`, a marked block wraps the block: a value block
+value. The marked value is the operand with its whole postfix chain, as
+minus reads one: calls, members, indexes and the failure marks `!` and `?`
+belong to it, so `#M a.b(c)[i]` marks `a.b(c)[i]`, while binary operators,
+`!!` and `??` included, stay outside, so `#M a + b` is `(#M a) + b`. At
+`.Block`, a marked block wraps the block: a value block
 `x: #Audit("block") { … }`, whose last value is what `call()` returns, or a
 block on its own line, `#Audit("step") { … }`, whose last value the
-statement drops. When `call` is fallible (`fn() -> R
-F!`), a marked fallible value such as `#Retry.Retry(…) load(id)` passes its
-failure to `call`, as if written `load(id)!` inside it, and the marked value
-is the wrap's result, failure included. A failure in the block passes to the
+statement drops. When `call` is fallible (`fn() -> R F!`), the marked value
+is the body of `call`, so a fallible call in it writes its own `!` to pass
+each attempt's failure to the wrap: `#Retry.Retry(…) load(id)!`. The marked
+value is the wrap's result, failure included, so passing its last failure
+up takes a second mark outside, `(#Retry.Retry(…) load(id)!)!`, and in
+`#Retry.Retry(…) load(id)! !! fallback` the fallback runs once, after the
+last attempt. A failure in a marked block passes to the
 wrap, which decides what to do with it; a `return`, or a `break` or `skip`
 that would leave the block, is E0983, since it would leave the wrap midway.
 
@@ -1246,10 +1276,7 @@ passed that package its `Build`, so a dependency can't make one. A function
 that receives the value acts for the root, and the value expires with the
 build that made it. A second compile (a workspace) is another `Compiler`
 value from the same `b.compiler(output)`, one per call; there is no separate
-workspace API. Every such session is checked like any compile: in a build
-that holds a `Compiler` value, an option that skips or weakens a check
-(`b.bounds(.Off)` or `.Report`, set or pinned before `b.compiler` or after
-it) is refused (E3503). `#code { items }` is a `Code` value holding its items,
+workspace API. Every such session is checked like any compile. `#code { items }` is a `Code` value holding its items,
 and `meta.add(code, scope: "name")` adds them to the value's target as the
 generated module `name`, checked with the program like hand-written code.
 A `#{name}` in the items that names a String build local pastes the name or

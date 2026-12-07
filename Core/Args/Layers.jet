@@ -1,0 +1,636 @@
+package: {
+    name: "core.args.layers"
+    version: "0.0.1"
+    edition: "2026"
+    description: "Rooted, bounded JSON configuration layers with includes, decoded into one typed value."
+    license: "MIT"
+    outputs: {
+        layers: .Library{ entry: layers }
+    }
+}
+
+// core.args.layers — configuration read from an explicit, ordered list of
+// JSON files below one root directory, then decoded once into a type.
+//
+// `load_json_layers<T>(paths, root, include_key)` reads each path in order
+// and merges it over the ones before. The rules:
+// - Each file holds one JSON object. The member named `include_key`, at any
+//   object, holds a relative path or a list of them; each named file is read
+//   into that object where the member stands, so members after it override
+//   the included ones and members before it are overridden. Objects merge
+//   member by member; any other value replaces what was there.
+// - An include is relative to the file that names it. An absolute include,
+//   a path that leaves the root, and a `paths` entry not below the root are
+//   `Escape`. Each directory and file is opened from the one holding it
+//   without following a symbolic link, so a link anywhere is `Link` and no
+//   read reaches outside the root. A file that includes itself through the
+//   files including it is `Cycle`; the same file included twice side by side
+//   is read once and applied twice.
+// - `ConfigLimits` bounds the files opened, how deep includes nest, the bytes
+//   read across all files, and each file's JSON through `EncodingLimits`.
+// - Only the merged value is decoded, so defaults, required fields and
+//   unknown-field checks run once on the final value. A refusal lists each
+//   field with the include chain of the file that last set it; its reason
+//   keeps the decode's expectation and drops the value, so a secret in a
+//   field is never shown.
+// - A missing or unreadable file is `IO` with the `IOError`, and malformed
+//   JSON is `Encoding` with the `EncodingError`. Decoding is never effectful:
+//   only this call reads files.
+use {
+    files: core.files
+    file_path: core.files.path
+    json: core.encoding.json
+    core.encoding.[EncodingError, EncodingLimits]
+    core.files.[Directory, FileID, FileReader]
+    core.files.path.[Path]
+}
+
+/// Bounds on one `load_json_layers` call. `encoding` bounds each file's
+/// JSON; `max_files` counts every file opened, so a file included twice
+/// counts twice; `max_include_depth` is how deep includes nest below a
+/// file named in `paths`; `max_total_source_bytes` caps the bytes read
+/// across all files.
+///
+/// ```jet
+/// limits: ConfigLimits.safe()
+/// limits.max_files // => 64
+/// limits.max_include_depth // => 32
+/// limits.max_total_source_bytes // => 67108864
+/// ```
+ConfigLimits: struct {
+    encoding: EncodingLimits,
+    max_files: Int,
+    max_include_depth: Int,
+    max_total_source_bytes: Int,
+
+    safe: fn() -> ConfigLimits {
+        ConfigLimits{encoding: EncodingLimits.safe(), max_files: 64, max_include_depth: 32, max_total_source_bytes: 67108864}
+    }
+}
+
+/// Which check stopped a load.
+ConfigFailure: enum {
+    /// A file could not be opened or read; `ConfigError.io` holds the cause.
+    IO,
+    /// A file is not JSON within the limits; `ConfigError.encoding` holds it.
+    Encoding,
+    /// The merged value is not the requested type; `ConfigError.fields`
+    /// lists each refused field.
+    Fields,
+    /// An include member is not a path or a list of paths, or a file holds
+    /// something other than an object.
+    Include,
+    /// A path is absolute or leaves the root.
+    Escape,
+    /// A path passes through a symbolic link.
+    Link,
+    /// A file includes itself through the files that include it.
+    Cycle,
+    /// A `ConfigLimits` bound was reached.
+    Limit,
+}
+
+/// One field of the merged value that the type refused. `chain` is the
+/// include chain of the file that last set the field or the object holding
+/// it, from the file named in `paths` down; it is empty when no file did.
+/// `error.reason` keeps the decode's expectation, never the value.
+ConfigField: struct {
+    error: FieldError,
+    chain: [String],
+}
+
+/// Why `load_json_layers` failed. `chain` lists the files open when it
+/// stopped, root-relative, from the file named in `paths` down to the one at
+/// fault (empty for the final decode, whose fields carry their own chains).
+/// `io`, `encoding` and `fields` hold the structured cause for `IO`,
+/// `Encoding` and `Fields`.
+///
+/// ```jet
+/// error: ConfigError{failure: .Cycle, chain: [String]{"a.json", "b.json"}, reason: "a.json includes itself", io: None, encoding: None, fields: [ConfigField]{}}
+/// "{error}" // => Configuration could not be loaded.
+/// "{error:Debug}" // => Cycle in a.json > b.json: a.json includes itself
+/// ```
+#Error
+ConfigError: struct {
+    failure: ConfigFailure,
+    chain: [String],
+    reason: String,
+    io: IOError?,
+    encoding: EncodingError?,
+    fields: [ConfigField],
+
+    impl Display {
+        display: fn(self) -> String { "Configuration could not be loaded." }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String {
+            if self.chain.len() == 0 { return "{self.failure:Debug}: {self.reason}" }
+            "{self.failure:Debug} in {self.chain.join(" > ")}: {self.reason}"
+        }
+    }
+}
+
+/// Read the JSON files `paths`, in order, below `root`, following each
+/// object's `include_key` member, and decode the merged value as `T`. The
+/// module comment gives the rules; a `paths` entry is written the way
+/// `root` is, both absolute or both relative to the working directory.
+///
+/// ```jet
+/// held: files.temp_dir("layers-doc") !! panic("{err}")
+/// root: held.path
+/// files.write("{root}/base.json", "{{\"port\": 80, \"workers\": 2}}") !! panic("{err}")
+/// files.write("{root}/app.json", "{{\"include\": \"base.json\", \"port\": 81}}") !! panic("{err}")
+/// merged: load_json_layers<[String: Int]>([Path]{file_path.of("{root}/app.json")}, file_path.of(root), "include") !! panic("{err:Debug}")
+/// "{merged["port"]} {merged["workers"]}" // => 81 2
+/// ```
+load_json_layers: fn<T: Decode>(paths: [Path], root: Path, include_key: String, limits: ConfigLimits{ConfigLimits.safe()}) -[FS.Read]> T ConfigError! {
+    if include_key == "" { return Err(failure(.Include, [String]{}, "the include key is empty")) }
+    held: files.open_directory(root.to_string()) !! return Err(io_failure([String]{}, err))
+    base: file_path.collapse(root)
+    ^state: Load{
+        include_key: include_key.copy(),
+        limits: limits.copy(),
+        files: 0,
+        bytes: 0,
+        chain: [String]{},
+        active: [FileID]{},
+        cache: [{id: FileID, tree: Dyn}]{},
+        origins: [String:[String]]{},
+    }
+    ^merged: [{key: String, value: Dyn}]{}
+    loop given in paths {
+        spot: file_path.collapse(given)
+        if !spot.is_within(base) {
+            return Err(failure(.Escape, [String]{given.to_string()}, "{given} is not below the root"))
+        }
+        parts: path_parts(file_path.relative_to(spot, base).to_string())
+        apply_file(held, ^state, ^merged, parts, "")!
+    }
+    tree: Dyn.Object(merged)
+    tree.decode<T>() !! return Err(field_failure(state, err))
+}
+
+// The state of one load: the bounds, what was read so far, the files open
+// now (names and identities), each file's parsed value by identity, and the
+// include chain that last set each value path.
+priv Load: struct {
+    include_key: String,
+    limits: ConfigLimits,
+    files: Int,
+    bytes: Int,
+    chain: [String],
+    active: [FileID],
+    cache: [{id: FileID, tree: Dyn}],
+    origins: [String:[String]],
+}
+
+priv failure: fn(kind: ConfigFailure, chain: [String], reason: String) -> ConfigError {
+    ConfigError{failure: kind, chain: chain.copy(), reason: reason.copy(), io: None, encoding: None, fields: [ConfigField]{}}
+}
+
+priv io_failure: fn(chain: [String], cause: IOError) -> ConfigError {
+    ConfigError{failure: .IO, chain: chain.copy(), reason: "{cause:Debug}", io: Val(cause.copy()), encoding: None, fields: [ConfigField]{}}
+}
+
+priv encoding_failure: fn(chain: [String], cause: EncodingError) -> ConfigError {
+    ConfigError{failure: .Encoding, chain: chain.copy(), reason: "{cause:Debug}", io: None, encoding: Val(cause.copy()), fields: [ConfigField]{}}
+}
+
+// The plain parts of a root-relative path; `collapse` already removed `.`
+// and `..`.
+priv path_parts: fn(relative: String) -> [String] {
+    ^parts: [String]{}
+    loop part in relative.split("/") {
+        if part != "" && part != "." { parts.push("{part}") }
+    }
+    parts
+}
+
+// The parts of `name` read from the directory `dir`, or None when `..`
+// leaves the root.
+priv resolve: fn(dir: [String], name: String) -> [String]? {
+    ^parts: dir.copy()
+    loop part in name.split("/") {
+        if part == "" || part == "." { skip }
+        if part == ".." {
+            if parts.len() == 0 { return None }
+            _: parts.pop()
+            skip
+        }
+        parts.push("{part}")
+    }
+    Val(parts)
+}
+
+priv shown: fn(chain: [String], name: String) -> [String] {
+    ^out: chain.copy()
+    out.push(name.copy())
+    out
+}
+
+priv where: fn(at: String) -> String {
+    if at == "" { return "the top" }
+    at.copy()
+}
+
+priv member_path: fn(at: String, key: String) -> String {
+    if at == "" { return key.copy() }
+    "{at}.{key}"
+}
+
+priv category: fn(value: Dyn) -> String {
+    if value == {
+        .Null -> "null"
+        .Bool(_) -> "a boolean"
+        .Int(_) | .Float(_) | .Number(_) -> "a number"
+        .Text(_) -> "a string"
+        .Bytes(_) -> "bytes"
+        .DateTime(_) -> "a date"
+        .Array(_) -> "an array"
+        .Object(_) -> "an object"
+    }
+}
+
+// The directory parts of the file `parts` names.
+priv directory_of: fn(parts: [String]) -> [String] {
+    ^out: [String]{}
+    loop i in 0..<parts.len() - 1 { out.push(parts[i].copy()) }
+    out
+}
+
+// An open failure at `name` in `dir`: a symbolic link there is `Link`,
+// anything else the `IOError`.
+priv open_failure: fn(dir: Directory, name: String, chain: [String], cause: IOError) -[FS.Read]> ConfigError {
+    if dir.entry_stat(name) == .Ok(info) {
+        if info.is_symlink {
+            return failure(.Link, chain, "{name} is a symbolic link, which is not followed")
+        }
+    }
+    io_failure(chain, cause)
+}
+
+// The file `parts` below `root`, each directory opened from the one holding
+// it and the file itself without following a link.
+priv open_file: fn(root: Directory, parts: [String], chain: [String]) -[FS.Read]> FileReader ConfigError! {
+    last: parts.len() - 1
+    if last == 0 {
+        opened: root.open(parts[0]) !! return Err(open_failure(root, parts[0], chain, err))
+        return Ok(opened)
+    }
+    ^held: [Directory]{}
+    first: root.open_directory(parts[0]) !! return Err(open_failure(root, parts[0], chain, err))
+    held.push(first)
+    loop index in 1..<last {
+        next: held[held.len() - 1].open_directory(parts[index]) !! return Err(open_failure(held[held.len() - 1], parts[index], chain, err))
+        held.push(next)
+    }
+    opened: held[held.len() - 1].open(parts[last]) !! return Err(open_failure(held[held.len() - 1], parts[last], chain, err))
+    Ok(opened)
+}
+
+// The bytes of `reader`, read after `used` bytes of other files, so that
+// together they stay within `limit`.
+priv read_bounded: fn(reader: ^FileReader, size: Int, used: Int, limit: Int, chain: [String]) -[FS.Read]> [U8] ConfigError! {
+    if used + size > limit {
+        return Err(failure(.Limit, chain, "max_total_source_bytes {limit} exceeded by {size} more bytes after {used}"))
+    }
+    ^bytes: [U8]{}
+    loop {
+        chunk: reader.read_bytes(65536) !! return Err(io_failure(chain, err))
+        if chunk.len() == 0 { break }
+        bytes.extend(chunk)
+        if used + bytes.len() > limit {
+            return Err(failure(.Limit, chain, "max_total_source_bytes {limit} exceeded: the file grew while it was read"))
+        }
+    }
+    Ok(bytes)
+}
+
+// The parsed value of the file `parts`, read once per identity.
+priv file_tree: fn(root: Directory, state: ^Load, parts: [String], chain: [String]) -[FS.Read]> {id: FileID, tree: Dyn} ConfigError! {
+    if state.files >= state.limits.max_files {
+        return Err(failure(.Limit, chain, "more files than max_files {state.limits.max_files}"))
+    }
+    state.files += 1
+    ^reader: open_file(root, parts, chain)!
+    opened: reader.stat() !! return Err(io_failure(chain, err))
+    if !opened.is_file {
+        return Err(failure(.Include, chain, "{chain[chain.len() - 1]} is not a regular file"))
+    }
+    if state.active.contains(opened.id) {
+        return Err(failure(.Cycle, chain, "{chain[chain.len() - 1]} includes itself"))
+    }
+    loop kept in state.cache {
+        if kept.id == opened.id { return Ok({id: opened.id.copy(), tree: kept.tree.copy()}) }
+    }
+    bytes: read_bounded(^reader, opened.size, state.bytes, state.limits.max_total_source_bytes, chain)!
+    state.bytes += bytes.len()
+    text: String.from_bytes(bytes) !! return Err(encoding_failure(chain, EncodingError.new(.JSON, .Syntax, 0, None, None, "$", "the file is not UTF-8")))
+    tree: json.parse(text, state.limits.encoding) !! return Err(encoding_failure(chain, err))
+    state.cache.push({id: opened.id.copy(), tree: tree.copy()})
+    Ok({id: opened.id.copy(), tree: tree})
+}
+
+// Apply the file `parts` to `target`, the object at `at`.
+priv apply_file: fn(root: Directory, state: ^Load, target: ^[{key: String, value: Dyn}], parts: [String], at: String) -[FS.Read]> ConfigError! {
+    chain: shown(state.chain, parts.join("/"))
+    if parts.len() == 0 {
+        return Err(failure(.Include, chain, "the path names the root directory, not a file"))
+    }
+    if state.chain.len() > state.limits.max_include_depth {
+        return Err(failure(.Limit, chain, "includes nest deeper than max_include_depth {state.limits.max_include_depth}"))
+    }
+    read: file_tree(root, ^state, parts, chain)!
+    if read.tree == .Object(entries) {
+        state.active.push(read.id.copy())
+        state.chain.push(chain[chain.len() - 1].copy())
+        apply_object(root, ^state, ^target, entries, at, directory_of(parts))!
+        _: state.chain.pop()
+        _: state.active.pop()
+        return Ok()
+    }
+    Err(failure(.Include, chain, "the file holds {category(read.tree)}, not an object"))
+}
+
+// Apply the members `entries`, read from the directory `dir`, to `target`,
+// the object at `at`, in order.
+priv apply_object: fn(root: Directory, state: ^Load, target: ^[{key: String, value: Dyn}], entries: [{key: String, value: Dyn}], at: String, dir: [String]) -[FS.Read]> ConfigError! {
+    loop entry in entries {
+        if entry.key != state.include_key {
+            apply_member(root, ^state, ^target, entry.key, entry.value, at, dir)!
+            skip
+        }
+        names: include_names(entry.value) ?? return Err(failure(.Include, state.chain, "the {state.include_key} member at {where(at)} holds {category(entry.value)}, not a path or a list of paths"))
+        loop name in names {
+            if name.starts_with("/") {
+                return Err(failure(.Escape, shown(state.chain, name), "an include is a path relative to the file naming it"))
+            }
+            parts: resolve(dir, name) ?? return Err(failure(.Escape, shown(state.chain, name), "{name} leaves the root"))
+            apply_file(root, ^state, ^target, parts, at)!
+        }
+    }
+    Ok()
+}
+
+// The paths an include member names: one string or a list of strings.
+priv include_names: fn(value: Dyn) -> [String]? {
+    if value == .Text(name) { return Val([String]{name.copy()}) }
+    if value == .Array(items) {
+        ^names: [String]{}
+        loop item in items {
+            if item == .Text(name) { names.push(name.copy()) } else { return None }
+        }
+        return Val(names)
+    }
+    None
+}
+
+// Set the member `key` of `target` to `value`: objects merge member by
+// member, anything else replaces what was there.
+priv apply_member: fn(root: Directory, state: ^Load, target: ^[{key: String, value: Dyn}], key: String, value: Dyn, at: String, dir: [String]) -[FS.Read]> ConfigError! {
+    spot: member_path(at, key)
+    state.origins[spot.copy()] = state.chain.copy()
+    ^index: -1
+    loop i in 0..<target.len() {
+        if target[i].key == key {
+            index = i
+            break
+        }
+    }
+    ^kept: [{key: String, value: Dyn}]{}
+    if index >= 0 {
+        if target[index].value == .Object(entries) { kept = entries.copy() }
+    }
+    placed: resolved(root, ^state, kept, value, spot, dir)!
+    if index >= 0 {
+        target[index] = {key: key.copy(), value: placed}
+        return Ok()
+    }
+    target.push({key: key.copy(), value: placed})
+    Ok()
+}
+
+// `value` with every include below it applied; an object merges over the
+// members `kept`.
+priv resolved: fn(root: Directory, state: ^Load, kept: [{key: String, value: Dyn}], value: Dyn, spot: String, dir: [String]) -[FS.Read]> Dyn ConfigError! {
+    if value == .Object(children) {
+        ^inner: kept.copy()
+        apply_object(root, ^state, ^inner, children, spot, dir)!
+        return Ok(Dyn.Object(inner))
+    }
+    if value == .Array(items) {
+        ^out: [Dyn]{}
+        loop i in 0..<items.len() {
+            out.push(resolved(root, ^state, [{key: String, value: Dyn}]{}, items[i], "{spot}[{i}]", dir)!)
+        }
+        return Ok(Dyn.Array(out))
+    }
+    Ok(value.copy())
+}
+
+// The decode's reason up to its first comma or quote: the expectation,
+// without the value it found.
+priv plain_reason: fn(reason: String) -> String {
+    raw: reason.bytes()
+    ^end: raw.len()
+    loop i in 0..<raw.len() {
+        if raw[i] == U8{44} || raw[i] == U8{34} {
+            end = i
+            break
+        }
+    }
+    loop {
+        if end == 0 || raw[end - 1] != U8{32} { break }
+        end -= 1
+    }
+    String.from_bytes(raw.slice(0, end)) !! panic("core.args.layers: a prefix ending before ASCII is UTF-8")
+}
+
+// The chain that last set `path` or the nearest object holding it.
+priv origin: fn(state: Load, path: String) -> [String] {
+    ^spot: path.copy()
+    loop {
+        if state.origins.get(spot) == .Val(chain) { return chain.copy() }
+        raw: spot.bytes()
+        ^cut: -1
+        loop i in 0..<raw.len() {
+            if raw[i] == U8{46} || raw[i] == U8{91} || raw[i] == U8{47} { cut = i }
+        }
+        if cut <= 0 { return [String]{} }
+        spot = String.from_bytes(raw.slice(0, cut)) !! panic("core.args.layers: a path prefix ending before ASCII is UTF-8")
+    }
+}
+
+priv field_failure: fn(state: Load, errors: [FieldError]) -> ConfigError {
+    ^fields: [ConfigField]{}
+    ^lines: [String]{}
+    loop error in errors {
+        reason: plain_reason(error.reason)
+        chain: origin(state, error.path)
+        source: if chain.len() == 0 { "no file" } else { chain.join(" > ") }
+        lines.push("{if error.path == "" { "the value" } else { error.path }} from {source}: {reason}")
+        fields.push(ConfigField{error: FieldError{path: error.path.copy(), reason: reason}, chain: chain})
+    }
+    ConfigError{failure: .Fields, chain: [String]{}, reason: lines.join("; "), io: None, encoding: None, fields: fields}
+}
+
+#Codable
+priv LayerCount: struct {
+    count: Int,
+}
+
+#Codable
+priv LayerServer: struct {
+    host: String,
+    port: Int,
+}
+
+#Codable
+priv LayerApp: struct {
+    name: String,
+    server: LayerServer,
+    tags: [String],
+}
+
+#Codable
+priv LayerFleet: struct {
+    servers: [LayerServer],
+}
+
+priv put: fn(root: String, name: String, text: String) {
+    files.write("{root}/{name}", text) !! panic("write {name}: {err:Debug}")
+}
+
+priv load_in: fn<T: Decode>(root: String, names: [String], limits: ConfigLimits) -[FS.Read]> T ConfigError! {
+    ^paths: [Path]{}
+    loop name in names { paths.push(file_path.of("{root}/{name}")) }
+    load_json_layers<T>(paths, file_path.of(root), "include", limits)!
+}
+
+priv refusal: fn<T: Decode>(root: String, names: [String], limits: ConfigLimits) -[FS.Read]> ConfigError {
+    if load_in<T>(root, names, limits) == {
+        .Ok(_) -> panic("{names} loaded")
+        .Err(err) -> err
+    }
+}
+
+priv layer_root: fn(prefix: String) -[FS, State]> files.TempDir {
+    held: files.temp_dir(prefix) !! panic("{err:Debug}")
+    files.create_dir_all("{held.path}/sub") !! panic("{err:Debug}")
+    put(held.path, "base.json", "{{\"name\": \"base\", \"server\": {{\"host\": \"local\", \"port\": 80}}, \"tags\": [\"a\"]}}")
+    put(held.path, "sub/server.json", "{{\"port\": 8080}}")
+    held
+}
+
+#Test("layers merge in include order and the last value wins") {
+    held: layer_root("layers-order")
+    root: held.path
+    put(root, "app.json", "{{\"include\": \"base.json\", \"name\": \"app\", \"server\": {{\"include\": \"sub/server.json\", \"host\": \"example\"}}}}")
+    put(root, "override.json", "{{\"tags\": [\"b\", \"c\"], \"server\": {{\"port\": 9090}}}}")
+    put(root, "first.json", "{{\"name\": \"mine\", \"include\": \"base.json\"}}")
+    put(root, "one.json", "{{\"name\": \"one\"}}")
+    put(root, "two.json", "{{\"name\": \"two\"}}")
+    put(root, "list.json", "{{\"include\": [\"base.json\", \"two.json\", \"one.json\"]}}")
+    put(root, "fleet.json", "{{\"servers\": [{{\"host\": \"x\", \"include\": \"sub/server.json\"}}, {{\"include\": \"sub/server.json\", \"host\": \"y\", \"port\": 1}}]}}")
+    app: load_in<LayerApp>(root, [String]{"app.json"}, ConfigLimits.safe()) !! panic("{err:Debug}")
+    assert_eq("{app.name} {app.server.host} {app.server.port} {app.tags}", "app example 8080 [a]")
+    layered: load_in<LayerApp>(root, [String]{"app.json", "override.json"}, ConfigLimits.safe()) !! panic("{err:Debug}")
+    assert_eq("{layered.name} {layered.server.host} {layered.server.port} {layered.tags}", "app example 9090 [b, c]")
+    first: load_in<LayerApp>(root, [String]{"first.json"}, ConfigLimits.safe()) !! panic("{err:Debug}")
+    assert_eq(first.name, "base")
+    listed: load_in<LayerApp>(root, [String]{"list.json"}, ConfigLimits.safe()) !! panic("{err:Debug}")
+    assert_eq(listed.name, "one")
+    fleet: load_in<LayerFleet>(root, [String]{"fleet.json"}, ConfigLimits.safe()) !! panic("{err:Debug}")
+    assert_eq("{fleet.servers[0].host}:{fleet.servers[0].port} {fleet.servers[1].host}:{fleet.servers[1].port}", "x:8080 y:1")
+}
+
+#Test("escapes, links and cycles stop before any read outside the root") {
+    held: layer_root("layers-escape")
+    root: held.path
+    put(root, "escape.json", "{{\"include\": \"../outside.json\"}}")
+    put(root, "absolute.json", "{{\"include\": \"/etc/hostname\"}}")
+    put(root, "sub/up.json", "{{\"include\": \"../../x.json\"}}")
+    files.symlink("{root}/base.json", "{root}/link.json") !! panic("{err:Debug}")
+    files.symlink("{root}/sub", "{root}/linkdir") !! panic("{err:Debug}")
+    put(root, "via_link.json", "{{\"include\": \"link.json\"}}")
+    put(root, "via_linkdir.json", "{{\"include\": \"linkdir/server.json\"}}")
+    put(root, "a.json", "{{\"include\": \"b.json\"}}")
+    put(root, "b.json", "{{\"x\": {{\"include\": \"a.json\"}}}}")
+    put(root, "self.json", "{{\"include\": [\"base.json\", \"self.json\"]}}")
+    put(root, "twice.json", "{{\"include\": [\"base.json\", \"base.json\"], \"tags\": {{\"include\": \"base.json\"}}}}")
+    cases: [{names: [String], want: String}]{
+        {names: [String]{"escape.json"}, want: "Escape in escape.json > ../outside.json: ../outside.json leaves the root"},
+        {names: [String]{"absolute.json"}, want: "Escape in absolute.json > /etc/hostname: an include is a path relative to the file naming it"},
+        {names: [String]{"sub/up.json"}, want: "Escape in sub/up.json > ../../x.json: ../../x.json leaves the root"},
+        {names: [String]{"via_link.json"}, want: "Link in via_link.json > link.json: link.json is a symbolic link, which is not followed"},
+        {names: [String]{"via_linkdir.json"}, want: "Link in via_linkdir.json > linkdir/server.json: linkdir is a symbolic link, which is not followed"},
+        {names: [String]{"link.json"}, want: "Link in link.json: link.json is a symbolic link, which is not followed"},
+        {names: [String]{"a.json"}, want: "Cycle in a.json > b.json > a.json: a.json includes itself"},
+        {names: [String]{"self.json"}, want: "Cycle in self.json > self.json: self.json includes itself"},
+    }
+    loop case in cases {
+        assert_eq("{refusal<LayerApp>(root, case.names, ConfigLimits.safe()):Debug}", case.want)
+    }
+    outside: refusal<LayerApp>(root, [String]{"../elsewhere.json"}, ConfigLimits.safe())
+    assert(outside.failure == .Escape && outside.reason.ends_with("is not below the root"))
+    // The same file side by side is not a cycle; it is read once and
+    // applied wherever it is named.
+    twice: load_in<[String:Dyn]>(root, [String]{"twice.json"}, ConfigLimits.safe()) !! panic("{err:Debug}")
+    assert(twice["tags"] == .Object(_))
+}
+
+#Test("file, depth and byte bounds stop a load") {
+    held: layer_root("layers-limits")
+    root: held.path
+    put(root, "app.json", "{{\"include\": \"sub/nested.json\"}}")
+    put(root, "sub/nested.json", "{{\"include\": \"server.json\"}}")
+    put(root, "deep.json", "{{\"a\": {{\"b\": {{\"c\": 1}}}}}}")
+    ^few: ConfigLimits.safe()
+    few.max_files = 2
+    assert_eq("{refusal<LayerApp>(root, [String]{"app.json"}, few):Debug}", "Limit in app.json > sub/nested.json > sub/server.json: more files than max_files 2")
+    ^shallow: ConfigLimits.safe()
+    shallow.max_include_depth = 1
+    assert_eq("{refusal<LayerApp>(root, [String]{"app.json"}, shallow):Debug}", "Limit in app.json > sub/nested.json > sub/server.json: includes nest deeper than max_include_depth 1")
+    ^small: ConfigLimits.safe()
+    small.max_total_source_bytes = 80
+    assert_eq("{refusal<LayerApp>(root, [String]{"base.json", "base.json", "sub/server.json"}, small):Debug}", "Limit in sub/server.json: max_total_source_bytes 80 exceeded by 14 more bytes after 72")
+    ^nested: ConfigLimits.safe()
+    nested.encoding.max_depth = 2
+    deep: refusal<LayerApp>(root, [String]{"deep.json"}, nested)
+    assert_eq("{deep:Debug}", "Encoding in deep.json: JSON Limit at byte 12, line 1, column 13, path /a/b: nesting exceeds max_depth (2)")
+    assert((deep.encoding ?? panic("no cause")).kind == .Limit)
+}
+
+#Test("refusals name the file and never show a field's value") {
+    held: layer_root("layers-fields")
+    root: held.path
+    put(root, "secret.json", "{{\"count\": \"hunter2\"}}")
+    put(root, "app.json", "{{\"include\": \"secret.json\"}}")
+    put(root, "empty.json", "{{}}")
+    put(root, "partial.json", "{{\"server\": {{\"port\": 1}}, \"tags\": []}}")
+    put(root, "member.json", "{{\"include\": 3}}")
+    put(root, "list.json", "[1]")
+    put(root, "broken.json", "{{\"include\": \"sub/broken.json\"}}")
+    put(root, "sub/broken.json", "{{\"port\": }}")
+    secret: refusal<LayerCount>(root, [String]{"app.json"}, ConfigLimits.safe())
+    assert_eq("{secret:Debug}", "Fields: count from app.json > secret.json: expected Int")
+    assert_eq(secret.fields[0].chain, [String]{"app.json", "secret.json"})
+    assert_eq(secret.fields[0].error.path, "count")
+    assert(!"{secret:Debug}".contains("hunter2") && !secret.fields[0].error.reason.contains("hunter2"))
+    assert_eq("{refusal<LayerCount>(root, [String]{"empty.json"}, ConfigLimits.safe()):Debug}", "Fields: count from no file: Jet.MissingRequiredField: missing required field `count`")
+    partial: refusal<LayerApp>(root, [String]{"partial.json"}, ConfigLimits.safe())
+    assert_eq("{partial:Debug}", "Fields: name from no file: Jet.MissingRequiredField: missing required field `name`; server.host from partial.json: Jet.MissingRequiredField: missing required field `host`")
+    assert_eq("{refusal<LayerApp>(root, [String]{"member.json"}, ConfigLimits.safe()):Debug}", "Include in member.json: the include member at the top holds a number, not a path or a list of paths")
+    assert_eq("{refusal<LayerApp>(root, [String]{"list.json"}, ConfigLimits.safe()):Debug}", "Include in list.json: the file holds an array, not an object")
+    broken: refusal<LayerApp>(root, [String]{"broken.json"}, ConfigLimits.safe())
+    assert_eq(broken.chain, [String]{"broken.json", "sub/broken.json"})
+    assert((broken.encoding ?? panic("no cause")).kind == .Syntax)
+    missing: refusal<LayerApp>(root, [String]{"missing.json"}, ConfigLimits.safe())
+    assert(missing.failure == .IO && missing.io == .Val(.NotFound(_)))
+    assert_eq(missing.chain, [String]{"missing.json"})
+    if load_json_layers<LayerApp>([Path]{}, file_path.of("{root}/absent"), "include") == {
+        .Ok(_) -> { panic("a missing root was opened") }
+        .Err(err) -> assert(err.failure == .IO && err.io == .Val(.NotFound(_)))
+    }
+}

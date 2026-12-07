@@ -127,8 +127,8 @@ sema_coverage_collect_nested: fn(shape: TPatternShape, key: String, inner: ^[TPa
         return
     }
     part: sema_coverage_nested_part(shape) ?? return
-    if !sema_coverage_has_key(partial_keys, part.key) { partial_keys.push(part.key) }
-    if part.key == key { inner.push(part.inner) }
+    if !sema_coverage_has_key(partial_keys, part.key) { partial_keys.push(part.key.copy()) }
+    if part.key == key { inner.push(part.inner.copy()) }
 }
 
 // The payload type of field `field` behind a head key, when nested coverage
@@ -140,8 +140,11 @@ sema_coverage_payload_type: fn(type_delta: ^[InternerDelta], subject_ty: TypeID,
             if key == "Val" { return inner.copy() }
         }
         .Result(ok, err) -> {
-            if key == "Ok" { return ok }
-            if key == "Err" { return err }
+            if key == {
+                "Ok" -> return ok
+                "Err" -> return err
+                else -> {}
+            }
         }
         .Named(_) | .Never | .Apply(_, _) -> {
             graph: program.registration_graph
@@ -191,12 +194,12 @@ sema_coverage_group_nested: fn(shape: TPatternShape, groups: ^SemaCoverageGroups
     }
     part: sema_coverage_nested_part(shape) ?? return
     if name_column_get(groups.names, groups.rows, part.key) == .Val(row) {
-        groups.groups[row].push({field: part.field, inner: part.inner})
+        groups.groups[row].push({field: part.field, inner: part.inner.copy()})
         return
     }
     name_column_set(^groups.names, ^groups.rows, part.key, groups.keys.len())
-    groups.groups.push([{field: Int, inner: TPatternShape}]{{field: part.field, inner: part.inner}})
-    groups.keys.push(part.key)
+    groups.groups.push([{field: Int, inner: TPatternShape}]{{field: part.field, inner: part.inner.copy()}})
+    groups.keys.push(part.key.copy())
 }
 
 // S31: the covered keys of a set of arm shapes over `subject_ty`. A head key
@@ -543,7 +546,7 @@ sema_coverage_check_table: fn(type_delta: ^[InternerDelta], conditions: [TExpr],
     }
     // A union E0363 refused where it was written has no case list to cover:
     // its arms add no second report.
-    if types_view(program.registration_graph.interner, type_delta, subject_ty) == .Union(members) && sema_coverage_union_refused(type_delta, members, program, environment, check) {
+    if types_view(program.registration_graph.interner, type_delta, subject_ty) == .Union(members) && sema_coverage_union_refused(^type_delta, members, program, environment, check) {
         return
     }
     // An `#Open` enum from another package may add new cases in future
@@ -1011,7 +1014,7 @@ sema_coverage_else_head_of_expr: fn(condition: TExpr) -> SemaCoverageElseHead? {
         .Binary(op, _, _, lhs, _) -> {
             if op != BinOp.And { return None }
             inner: sema_coverage_else_head_of_expr(lhs) ?? return None
-            Val(SemaCoverageElseHead{subject: inner.subject, shape: None})
+            Val(SemaCoverageElseHead{subject: inner.subject.copy(), shape: None})
         }
         .IntLit(_, _) | .StrLit(_) | .Local(_) | .InlineBlock(_) | .CtLit(_) | .Call(_, _, _) | .IndirectCall(_, _, _, _) | .MethodCall(_, _, _, _) | .DistinctCtor(_) | .TraitBox(_, _) | .UnitConvert(_, _, _, _, _, _, _, _) | .MathBuiltin(_, _, _) | .PreciseBuiltin(_, _, _) | .Print(_) | .Drop(_) | .Close(_) | .Move(_) | .RequireStop(_, _, _) | .CompareChain(_, _, _) | .Unary(_, _) | .StructLit(_) | .Field(_, _) | .Index(_, _, _, _, _, _) | .Slice(_, _, _, _, _) | .Range(_, _, _) | .Tuple(_) | .List(_, _) | .Map(_) | .Try(_, _, _) | .TryWithContext(_, _, _, _, _, _) | .Lambda(_) | .Borrow(_, _) | .RawAddressOf(_) | .Deref(_) | .PtrFromAddr(_, _) | .LayoutLiteral(_) | .LayoutCompare(_, _, _) | .SharedGuardValue(_) | .SharedGuardWait(_, _, _) | .HostCall(_) | .AllocNew(_, _) | .EnumLit(_, _, _) | .JSONLit(_, _, _) | .ListLit(_) | .ListSpread(_) | .MapLit(_) | .PoolSlot(_, _, _, _, _, _) | .Clone(_, _) | .ExplicitCopy(_) | .MaterializeView(_) | .StaticCall(_, _, _, _, _) | .BuiltinMethod(_, _, _) | .IfExpr(_, _, _, _, _) | .RawOf(_) | .DistinctRaw(_) | .Present(_) | .Ok(_) | .Err(_) | .OrFallback(_, _, _) | .OptField(_, _, _) | .OptMethodCall(_, _, _, _) | .ClosureMethod(_, _, _) | .NumericMethod(_, _) | .NumericBinaryMethod(_, _, _) | .OverflowOpt(_, _, _, _, _) | .HandleMethod(_, _, _) | .CoreClosureCall(_) | .TaskGroupAll(_) | .TaskGroupRace(_) | .TaskGroupAny(_) | .SelectRecv(_, _) | .SelectAfter(_, _, _) | .FnValue(_) | .Flat(_) -> None
     }
@@ -1038,7 +1041,7 @@ sema_coverage_else_head_of_cond: fn(type_table: Interner, type_delta: [InternerD
         .IfLet(pattern, subject) -> sema_coverage_else_head_of_expr(sema_coverage_if_let_value(type_table, type_delta, pattern, subject))
         .And(left, _) -> {
             inner: sema_coverage_else_head_of_cond(type_table, type_delta, left) ?? return None
-            Val(SemaCoverageElseHead{subject: inner.subject, shape: None})
+            Val(SemaCoverageElseHead{subject: inner.subject.copy(), shape: None})
         }
     }
 }
@@ -1197,7 +1200,7 @@ sema_coverage_check_closed_else: fn(type_delta: ^[InternerDelta], heads: [SemaCo
     }
     subject_span: table[0].subject.span
     subject_ty: sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, table[0].subject.ty)
-    if types_view(program.registration_graph.interner, type_delta, subject_ty) == .Union(members) && sema_coverage_union_refused(type_delta, members, program, environment, check) {
+    if types_view(program.registration_graph.interner, type_delta, subject_ty) == .Union(members) && sema_coverage_union_refused(^type_delta, members, program, environment, check) {
         return
     }
     if !sema_coverage_is_closed_set(^type_delta, subject_ty, program, environment, check) {
@@ -1239,7 +1242,7 @@ sema_coverage_check_closed_else: fn(type_delta: ^[InternerDelta], heads: [SemaCo
                 return
             }
             if arm.catch_all == .Val(catch_span) {
-                check.context.catch_alls.push(TCatchAllFact{arm_span: arm.arm, marker_span: catch_span, subject: display_subject, cases: missing})
+                check.context.catch_alls.push(TCatchAllFact{arm_span: arm.arm.copy(), marker_span: catch_span, subject: display_subject, cases: missing})
                 return
             }
             check.diagnostics.push(sema_error("E0641", arm.arm, "this `else` stands for cases of the closed set `{shown}`", sema_coverage_closed_else_why(shown, fixed_cases), "write an arm for each remaining case of `{shown}` in place of the `else`: {missing.join(", ")}"))
@@ -1248,20 +1251,20 @@ sema_coverage_check_closed_else: fn(type_delta: ^[InternerDelta], heads: [SemaCo
         if !patterns.contains(pattern) { patterns.push(pattern) }
     }
     if arm.catch_all == .Val(catch_span) && patterns.len() > 0 {
-        check.context.catch_alls.push(TCatchAllFact{arm_span: arm.arm, marker_span: catch_span, subject: display_subject, cases: patterns})
+        check.context.catch_alls.push(TCatchAllFact{arm_span: arm.arm.copy(), marker_span: catch_span, subject: display_subject, cases: patterns})
         return
     }
     sema_coverage_report_closed_else(arm, shown, fixed_cases, patterns, ^check.diagnostics)
 }
 
 // Whether E0363 refused the union `members` where it was written: a type
-// parameter, trait object or function member (sema_union_member_open), or a
-// named case another member's name takes (sema_type_union_case_conflicts).
+// parameter, trait object or function member (sema_union_member_refused), or
+// a named case another member's name takes (sema_type_union_case_conflicts).
 // A table over it then adds no E0307 or E0641 of its own.
-sema_coverage_union_refused: fn(type_delta: [InternerDelta], members: [TypeID], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
+sema_coverage_union_refused: fn(type_delta: ^[InternerDelta], members: [TypeID], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
     generic_names: [loop param in environment.generic_params { param.name.copy() }]
     loop member in members {
-        if sema_union_member_open(program.registration_graph.interner, type_delta, member, generic_names) { return true }
+        if sema_union_member_refused(^type_delta, member, generic_names, environment, program) { return true }
     }
     ^conflicts: [Diagnostic]{}
     sema_type_union_case_conflicts_in(type_delta, members, environment, program, Span{start: 0, end: 0}, ^conflicts)
@@ -1299,7 +1302,7 @@ sema_coverage_report_closed_else: fn(arm: ElseArmSpan, shown: String, fixed_case
         return
     }
     inner: "{layout.indent}    "
-    diagnostics.push(diagnostic_with_edit(diagnostic, TextEdit{span: layout.span, new_text: "\n{inner}{layout.head}\n{inner}{written}{layout.tail}\n{layout.indent}"}))
+    diagnostics.push(diagnostic_with_edit(diagnostic, TextEdit{span: layout.span.copy(), new_text: "\n{inner}{layout.head}\n{inner}{written}{layout.tail}\n{layout.indent}"}))
 }
 
 SemaPatternCoverageCell: enum {
@@ -1435,7 +1438,7 @@ sema_pattern_matrix_constructors: fn(type_delta: ^[InternerDelta], ty: TypeID, p
     ^ignored: [Diagnostic]{}
     loop name in names {
         payload: sema_pattern_payload(^type_delta, ty, name, environment, program, Span{start: 0, end: 0}, ^ignored)
-        constructors.push(SemaPatternCoverageConstructor{name: name, payload: payload.types})
+        constructors.push(SemaPatternCoverageConstructor{name: name, payload: payload.types.copy()})
     }
     constructors
 }
@@ -1472,7 +1475,7 @@ sema_pattern_matrix_constructor_rows: fn(rows: [SemaPatternCoverageRow], constru
                         }
                         .Present(_, _, inner, _) | .Ok(_, _, inner, _) | .Err(_, _, inner, _) -> {
                             if inner == .Val(nested) && cells.len() > 0 {
-                                cells[0] = SemaPatternCoverageCell.Shape{shape: nested.shape}
+                                cells[0] = SemaPatternCoverageCell.Shape{shape: nested.shape.copy()}
                             }
                         }
                         .Absent(_) | .Range(_, _, _) | .Or(_, _) | .Struct(_, _) | .List(_, _, _) | .Map(_, _, _) | .Text(_, _) | .Binary(_, _) -> {}
@@ -1559,7 +1562,7 @@ sema_pattern_matrix_complete: fn(type_delta: ^[InternerDelta], written_rows: [Se
     constructors: sema_pattern_matrix_constructors(^type_delta, ty, program, environment, check)
     if constructors.len() == 0 { return false }
     loop constructor in constructors {
-        ^payload: constructor.payload
+        ^payload: constructor.payload.copy()
         loop rest_ty in tail { payload.push(rest_ty) }
         if !sema_pattern_matrix_complete(^type_delta, sema_pattern_matrix_constructor_rows(rows, constructor), payload, program, environment, check) {
             return false
@@ -1612,7 +1615,7 @@ sema_pattern_matrix_witness: fn(type_delta: ^[InternerDelta], written_rows: [Sem
     ty: sema_pattern_unwrap_tags(program.registration_graph.interner, type_delta, types[0])
     if types_view(program.registration_graph.interner, type_delta, ty) == .Union(_) { return Val(wild) }
     loop constructor in sema_pattern_matrix_constructors(^type_delta, ty, program, environment, check) {
-        ^payload: constructor.payload
+        ^payload: constructor.payload.copy()
         loop rest_ty in tail { payload.push(rest_ty) }
         found: sema_pattern_matrix_witness(^type_delta, sema_pattern_matrix_constructor_rows(rows, constructor), payload, program, environment, check) ?? skip
         arity: constructor.payload.len()

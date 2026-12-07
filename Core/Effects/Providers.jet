@@ -36,8 +36,19 @@ Clock: trait {
 // Host wall and monotonic clock backed by `core.time`.
 SystemClock: struct {
     impl Clock {
+        /// Wall-clock Unix milliseconds from the host.
+        ///
+        /// ```jet
+        /// SystemClock{}.now_ms() > 0 // => true
+        /// ```
         now_ms: fn(self) -[Time]> Int { ef_time.now().to_unix_ms() }
 
+        /// The host monotonic clock in nanoseconds; it never runs backward.
+        ///
+        /// ```jet
+        /// first: SystemClock{}.monotonic_ns()
+        /// SystemClock{}.monotonic_ns() >= first // => true
+        /// ```
         monotonic_ns: fn(self) -[Time]> Int { ef_time.instant().start_ns }
     }
 }
@@ -48,8 +59,19 @@ FixedClock: struct {
     mono_ns: Int{0},
 
     impl Clock {
+        /// Always `at_ms`.
+        ///
+        /// ```jet
+        /// FixedClock{at_ms: 1000}.now_ms() // => 1000
+        /// ```
         now_ms: fn(self) -> Int { self.at_ms }
 
+        /// Always `mono_ns`, 0 unless set.
+        ///
+        /// ```jet
+        /// FixedClock{at_ms: 1000}.monotonic_ns() // => 0
+        /// FixedClock{at_ms: 1000, mono_ns: 7}.monotonic_ns() // => 7
+        /// ```
         monotonic_ns: fn(self) -> Int { self.mono_ns }
     }
 }
@@ -60,37 +82,78 @@ FixedClock: struct {
 SteppingClock: struct {
     current_ms: Shared<Int>,
 
+    /// A clock reading `start_ms` until a call moves it.
+    ///
+    /// ```jet
+    /// SteppingClock.new(100).now() // => 100
+    /// ```
     new: fn(start_ms: Int) -> SteppingClock {
         SteppingClock{current_ms: Shared{start_ms}}
     }
 
+    /// The current reading in milliseconds.
+    ///
+    /// ```jet
+    /// clock: SteppingClock.new(100)
+    /// clock.now() // => 100
+    /// ```
     now: fn(self) -> Int {
         guard: self.current_ms.guard_read()
         guard.value
     }
 
+    /// Sets the reading to `unix_ms`; every copy sees it.
+    ///
+    /// ```jet
+    /// clock: SteppingClock.new(100)
+    /// clock.set(40)
+    /// clock.now() // => 40
+    /// ```
     set: fn(self, unix_ms: Int) {
         ^guard: self.current_ms.guard_edit()
         guard.value = unix_ms
     }
 
+    /// Moves the clock `delta_ms` forward and returns the new reading.
+    ///
+    /// ```jet
+    /// clock: SteppingClock.new(100)
+    /// clock.tick(25) // => 125
+    /// ```
     tick: fn(self, delta_ms: Int) -> Int {
         ^guard: self.current_ms.guard_edit()
         guard.value += delta_ms
         guard.value
     }
 
+    /// Moves the clock `delta_ms` forward.
+    ///
+    /// ```jet
+    /// clock: SteppingClock.new(100)
+    /// clock.advance(10)
+    /// clock.now() // => 110
+    /// ```
     advance: fn(self, delta_ms: Int) {
         ^guard: self.current_ms.guard_edit()
         guard.value += delta_ms
     }
 
     impl Clock {
+        /// The current reading, as the `Clock` effect reads it.
+        ///
+        /// ```jet
+        /// SteppingClock.new(100).now_ms() // => 100
+        /// ```
         now_ms: fn(self) -> Int {
             guard: self.current_ms.guard_read()
             guard.value
         }
 
+        /// The current reading in nanoseconds.
+        ///
+        /// ```jet
+        /// SteppingClock.new(3).monotonic_ns() // => 3000000
+        /// ```
         monotonic_ns: fn(self) -> Int {
             guard: self.current_ms.guard_read()
             guard.value * 1000000
@@ -109,20 +172,49 @@ priv ReplayClockState: struct {
 ReplayClock: struct {
     state: Shared<ReplayClockState>,
 
+    /// A replay clock with the single sample `unix_ms`.
+    ///
+    /// ```jet
+    /// clock: ReplayClock.at(500)
+    /// clock.now_ms() // => 500
+    /// clock.now_ms() // => 500
+    /// ```
     at: fn(unix_ms: Int) -> ReplayClock {
         ReplayClock{state: Shared{ReplayClockState{samples: [Int]{unix_ms}, cursor: 0}}}
     }
 
+    /// A replay clock returning `samples` in order, then holding the last.
+    ///
+    /// ```jet
+    /// clock: ReplayClock.sequence([Int]{10, 20})
+    /// clock.now_ms() // => 10
+    /// clock.now_ms() // => 20
+    /// clock.now_ms() // => 20
+    /// ```
     sequence: fn(samples: [Int]) -> ReplayClock {
         ReplayClock{state: Shared{ReplayClockState{samples: samples.copy(), cursor: 0}}}
     }
 
+    /// How many readings the clock has answered.
+    ///
+    /// ```jet
+    /// clock: ReplayClock.at(500)
+    /// _: clock.now_ms()
+    /// clock.reads() // => 1
+    /// ```
     reads: fn(self) -> Int {
         guard: self.state.guard_read()
         guard.value.cursor
     }
 
     impl Clock {
+        /// The next recorded sample, or the last once they run out; 0 with no samples.
+        ///
+        /// ```jet
+        /// clock: ReplayClock.sequence([Int]{10, 20})
+        /// clock.now_ms() // => 10
+        /// ReplayClock.sequence([Int]{}).now_ms() // => 0
+        /// ```
         now_ms: fn(self) -> Int {
             ^guard: self.state.guard_edit()
             n: guard.value.samples.len()
@@ -133,6 +225,11 @@ ReplayClock: struct {
             value
         }
 
+        /// The next sample in nanoseconds.
+        ///
+        /// ```jet
+        /// ReplayClock.at(5).monotonic_ns() // => 5000000
+        /// ```
         monotonic_ns: fn(self) -> Int {
             self.now_ms() * 1000000
         }
@@ -166,14 +263,38 @@ FileSystem: trait {
 // Host filesystem backed by `core.files`.
 HostFS: struct {
     impl FileSystem {
+        /// The file at `path` as text.
+        ///
+        /// ```jet
+        /// dir: ef_testing.temp_dir("hostfs-read")
+        /// path: "{dir}/note.txt"
+        /// HostFS{}.write_text(path, "hi") !! panic("{err}")
+        /// HostFS{}.read_text(path) !! "" // => hi
+        /// ```
         read_text: fn(self, path: String) -[FS.Read]> String IOError! {
             ef_files.read(path)!
         }
 
+        /// Writes `content` to `path`, replacing the file.
+        ///
+        /// ```jet
+        /// dir: ef_testing.temp_dir("hostfs-write")
+        /// path: "{dir}/note.txt"
+        /// HostFS{}.write_text(path, "hi") !! panic("{err}")
+        /// HostFS{}.exists(path) // => true
+        /// ```
         write_text: fn(self, path: String, content: String) -[FS.Replace]> IOError! {
             ef_files.write(path, content)!
         }
 
+        /// Whether anything exists at `path`.
+        ///
+        /// ```jet
+        /// dir: ef_testing.temp_dir("hostfs-exists")
+        /// HostFS{}.exists(dir) // => true
+        /// path: "{dir}/missing.txt"
+        /// HostFS{}.exists(path) // => false
+        /// ```
         exists: fn(self, path: String) -[FS.Read]> Bool {
             ef_files.exists(path)
         }
@@ -184,34 +305,72 @@ HostFS: struct {
 MemoryFS: struct {
     entries: Shared<[String:String]>,
 
+    /// An empty in-memory filesystem.
+    ///
+    /// ```jet
+    /// MemoryFS.new().snapshot().len() // => 0
+    /// ```
     new: fn() -> MemoryFS {
         MemoryFS{entries: Shared{[String:String]{}}}
     }
 
+    /// Adds the file `path` and returns the filesystem; copies share the files.
+    ///
+    /// ```jet
+    /// fs: MemoryFS.new().with_file("a.txt", "hi")
+    /// fs.exists("a.txt") // => true
+    /// ```
     with_file: fn(self, path: String, content: String) -> MemoryFS {
         ^guard: self.entries.guard_edit()
         guard.value[path.copy()] = content.copy()
         MemoryFS{entries: self.entries.copy()}
     }
 
+    /// A copy of every path and its text.
+    ///
+    /// ```jet
+    /// fs: MemoryFS.new().with_file("a.txt", "hi").with_file("b.txt", "yo")
+    /// fs.snapshot().len() // => 2
+    /// ```
     snapshot: fn(self) -> [String:String] {
         guard: self.entries.guard_read()
         guard.value.copy()
     }
 
     impl FileSystem {
+        /// The text at `path`, or `NotFound`.
+        ///
+        /// ```jet
+        /// fs: MemoryFS.new().with_file("a.txt", "hi")
+        /// fs.read_text("a.txt") !! "" // => hi
+        /// fs.read_text("b.txt") == .Err(_) // => true
+        /// ```
         read_text: fn(self, path: String) -> String IOError! {
             guard: self.entries.guard_read()
             if guard.value.get(path) == .Val(text) { return Ok(text.copy()) }
             Err(IOError.NotFound(IOContext{operation: .Read, resource: Val(path.copy()), os_code: None, cause: Val("missing from MemoryFS")}))
         }
 
+        /// Stores `content` at `path`.
+        ///
+        /// ```jet
+        /// fs: MemoryFS.new()
+        /// fs.write_text("b.txt", "yo") !! panic("{err}")
+        /// fs.read_text("b.txt") !! "" // => yo
+        /// ```
         write_text: fn(self, path: String, content: String) IOError! {
             ^guard: self.entries.guard_edit()
             guard.value[path.copy()] = content.copy()
             Ok()
         }
 
+        /// Whether `path` holds a file.
+        ///
+        /// ```jet
+        /// fs: MemoryFS.new().with_file("a.txt", "hi")
+        /// fs.exists("a.txt") // => true
+        /// fs.exists("b.txt") // => false
+        /// ```
         exists: fn(self, path: String) -> Bool {
             guard: self.entries.guard_read()
             guard.value.has_key(path)
@@ -232,6 +391,12 @@ Random: trait {
 // Host entropy provider backed by `core.crypto.random`.
 SystemRandom: struct {
     impl Random {
+        /// A host-random value in `0..<bound`; 0 when `bound` is at most 1.
+        ///
+        /// ```jet
+        /// SystemRandom{}.next_int(6) < 6 // => true
+        /// SystemRandom{}.next_int(1) // => 0
+        /// ```
         next_int: fn(self, bound: Int) -[Rand]> Int {
             if bound <= 1 { return 0 }
             // A failed entropy source must not read as a "random" 0.
@@ -244,12 +409,25 @@ SystemRandom: struct {
 SeededRandom: struct {
     state: Shared<Int>,
 
+    /// A generator seeded with `seed`; seed 0 acts as seed 1.
+    ///
+    /// ```jet
+    /// zero: SeededRandom.new(0)
+    /// one: SeededRandom.new(1)
+    /// zero.next_int(1000) == one.next_int(1000) // => true
+    /// ```
     new: fn(seed: Int) -> SeededRandom {
         initial: if seed == 0 { 1 } else { seed }
         SeededRandom{state: Shared{initial}}
     }
 
     impl Random {
+        /// The next value of the seeded sequence in `0..<bound`; 0 when `bound` is at most 1.
+        ///
+        /// ```jet
+        /// SeededRandom.new(42).next_int(100) // => 27
+        /// SeededRandom.new(42).next_int(1) // => 0
+        /// ```
         next_int: fn(self, bound: Int) -> Int {
             if bound <= 1 { return 0 }
             ^guard: self.state.guard_edit()
@@ -273,6 +451,11 @@ Environment: trait {
 // Host environment provider backed by `core.sys`.
 HostEnvironment: struct {
     impl Environment {
+        /// The host variable `name`, if set.
+        ///
+        /// ```jet
+        /// HostEnvironment{}.get("JET_DOC_EXAMPLE_UNSET") ?? "unset" // => unset
+        /// ```
         get: fn(self, name: String) -[Env.Read]> String? {
             ef_sys.get(name)
         }
@@ -284,6 +467,15 @@ MemoryEnvironment: struct {
     vars: [String:String],
 
     impl Environment {
+        /// The map's value for `name`, if any.
+        ///
+        /// ```jet
+        /// ^vars: [String:String]{}
+        /// vars["HOME"] = "/home/ada"
+        /// environment: MemoryEnvironment{vars: vars}
+        /// environment.get("HOME") ?? "" // => /home/ada
+        /// environment.get("SHELL") ?? "unset" // => unset
+        /// ```
         get: fn(self, name: String) -> String? {
             if self.vars.get(name) == .Val(val) { Val(val.copy()) } else { None }
         }
@@ -303,6 +495,11 @@ Console: trait {
 // Host standard-output console backed by `print`.
 HostConsole: struct {
     impl Console {
+        /// Prints `line` to standard output.
+        ///
+        /// ```jet
+        /// HostConsole{}.write_line("hello")
+        /// ```
         write_line: fn(self, line: String) -[IO]> {
             print(line)
         }
@@ -313,16 +510,37 @@ HostConsole: struct {
 BufferConsole: struct {
     lines: Shared<[String]>,
 
+    /// A console with no captured lines.
+    ///
+    /// ```jet
+    /// BufferConsole.new().output().len() // => 0
+    /// ```
     new: fn() -> BufferConsole {
         BufferConsole{lines: Shared{[String]{}}}
     }
 
+    /// The lines written so far, in order.
+    ///
+    /// ```jet
+    /// console: BufferConsole.new()
+    /// console.write_line("one")
+    /// console.write_line("two")
+    /// console.output().len() // => 2
+    /// console.output()[1] // => two
+    /// ```
     output: fn(self) -> [String] {
         guard: self.lines.guard_read()
         guard.value.copy()
     }
 
     impl Console {
+        /// Captures `line`.
+        ///
+        /// ```jet
+        /// console: BufferConsole.new()
+        /// console.write_line("hello")
+        /// console.output()[0] // => hello
+        /// ```
         write_line: fn(self, line: String) {
             ^guard: self.lines.guard_edit()
             guard.value.push(line.copy())
@@ -343,6 +561,11 @@ Logger: trait {
 // Host structured logger backed by `core.log`.
 HostLogger: struct {
     impl Logger {
+        /// Logs `message` at `level`: `debug`, `warn` and `error` by name, anything else as info.
+        ///
+        /// ```jet
+        /// HostLogger{}.log("info", "started")
+        /// ```
         log: fn(self, level: String, message: String) -[Log]> {
             if level == {
                 "debug" -> ef_log.debug(message)
@@ -358,16 +581,35 @@ HostLogger: struct {
 BufferLogger: struct {
     records: Shared<[String]>,
 
+    /// A logger with no captured records.
+    ///
+    /// ```jet
+    /// BufferLogger.new().entries().len() // => 0
+    /// ```
     new: fn() -> BufferLogger {
         BufferLogger{records: Shared{[String]{}}}
     }
 
+    /// The records so far as `[level] message`, in order.
+    ///
+    /// ```jet
+    /// logger: BufferLogger.new()
+    /// logger.log("warn", "disk low")
+    /// logger.entries()[0] // => [warn] disk low
+    /// ```
     entries: fn(self) -> [String] {
         guard: self.records.guard_read()
         guard.value.copy()
     }
 
     impl Logger {
+        /// Captures `[level] message`.
+        ///
+        /// ```jet
+        /// logger: BufferLogger.new()
+        /// logger.log("info", "started")
+        /// logger.entries().len() // => 1
+        /// ```
         log: fn(self, level: String, message: String) {
             ^guard: self.records.guard_edit()
             guard.value.push("[{level}] {message}")
@@ -388,6 +630,13 @@ Network: trait {
 // Host resolver backed by `core.net`.
 HostNetwork: struct {
     impl Network {
+        /// The addresses `host` resolves to at `port`; none when it fails.
+        ///
+        /// ```jet
+        /// addrs: HostNetwork{}.resolve("127.0.0.1", 80)
+        /// addrs.len() // => 1
+        /// addrs[0] // => 127.0.0.1:80
+        /// ```
         resolve: fn(self, host: String, port: Int) -[Net, Time.Wait]> [String] {
             if ef_net.socket_addrs(host, port) == .Ok(addrs) {
                 return [loop addr in addrs { addr.display() }]
@@ -402,6 +651,15 @@ StubNetwork: struct {
     hosts: [String:[String]],
 
     impl Network {
+        /// The mapped addresses of `host`; none for an unknown host or a negative port.
+        ///
+        /// ```jet
+        /// ^hosts: [String:[String]]{}
+        /// hosts["db.internal"] = [String]{"10.0.0.5:5432"}
+        /// network: StubNetwork{hosts: hosts}
+        /// network.resolve("db.internal", 5432)[0] // => 10.0.0.5:5432
+        /// network.resolve("other", 80).len() // => 0
+        /// ```
         resolve: fn(self, host: String, port: Int) -> [String] {
             if port < 0 { return [String]{} }
             if self.hosts.get(host) == .Val(addrs) { addrs.copy() } else { [String]{} }
@@ -423,12 +681,23 @@ Database: trait {
 // Host database provider opening an on-disk or memory store via `core.db`.
 HostDatabase: struct {
     impl Database {
+        /// Opens a memory store; no row is ever found.
+        ///
+        /// ```jet
+        /// HostDatabase{}.get_row("user:1") ?? "absent" // => absent
+        /// ```
         get_row: fn(self, key: String) -[DB.Read, State]> String? {
             if key == "" { return None }
             _: ef_db.open_memory()
             None
         }
 
+        /// Opens a memory store; false only for an empty key and value.
+        ///
+        /// ```jet
+        /// HostDatabase{}.put_row("user:1", "ada") // => true
+        /// HostDatabase{}.put_row("", "") // => false
+        /// ```
         put_row: fn(self, key: String, value: String) -[DB.Read, DB.Replace, State]> Bool {
             if key == "" && value == "" { return false }
             _: ef_db.open_memory()
@@ -441,21 +710,47 @@ HostDatabase: struct {
 MemoryDatabase: struct {
     rows: Shared<[String:String]>,
 
+    /// An empty in-memory database.
+    ///
+    /// ```jet
+    /// MemoryDatabase.new().snapshot().len() // => 0
+    /// ```
     new: fn() -> MemoryDatabase {
         MemoryDatabase{rows: Shared{[String:String]{}}}
     }
 
+    /// A copy of every key and row.
+    ///
+    /// ```jet
+    /// store: MemoryDatabase.new()
+    /// _: store.put_row("user:1", "ada")
+    /// store.snapshot().len() // => 1
+    /// ```
     snapshot: fn(self) -> [String:String] {
         guard: self.rows.guard_read()
         guard.value.copy()
     }
 
     impl Database {
+        /// The row stored at `key`, if any.
+        ///
+        /// ```jet
+        /// store: MemoryDatabase.new()
+        /// _: store.put_row("user:1", "ada")
+        /// store.get_row("user:1") ?? "" // => ada
+        /// store.get_row("user:2") ?? "absent" // => absent
+        /// ```
         get_row: fn(self, key: String) -> String? {
             guard: self.rows.guard_read()
             if guard.value.get(key) == .Val(val) { Val(val.copy()) } else { None }
         }
 
+        /// Stores `value` at `key`, replacing any row; always true.
+        ///
+        /// ```jet
+        /// store: MemoryDatabase.new()
+        /// store.put_row("user:1", "ada") // => true
+        /// ```
         put_row: fn(self, key: String, value: String) -> Bool {
             ^guard: self.rows.guard_edit()
             guard.value[key.copy()] = value.copy()
@@ -477,6 +772,11 @@ ProcessRunner: trait {
 // Host child-process runner backed by `core.process`.
 HostProcessRunner: struct {
     impl ProcessRunner {
+        /// Runs `argv` and returns its exit code.
+        ///
+        /// ```jet
+        /// HostProcessRunner{}.run_status([String]{"true"}) !! -1 // => 0
+        /// ```
         run_status: fn(self, argv: [String]) -[Exec, Time.Wait]> Int IOError! {
             receipt: ef_process.cmd(argv).run()!
             Ok(receipt.code)
@@ -489,16 +789,36 @@ StubProcessRunner: struct {
     exit_code: Int{0},
     commands: Shared<[String]>,
 
+    /// A runner that records each command and answers `exit_code`.
+    ///
+    /// ```jet
+    /// runner: StubProcessRunner.new(exit_code: 3)
+    /// runner.run_status([String]{"make"}) !! -1 // => 3
+    /// ```
     new: fn(exit_code: Int{0}) -> StubProcessRunner {
         StubProcessRunner{exit_code: exit_code, commands: Shared{[String]{}}}
     }
 
+    /// Each recorded command, space-joined, in order.
+    ///
+    /// ```jet
+    /// runner: StubProcessRunner.new()
+    /// _: runner.run_status([String]{"git", "status"}) !! -1
+    /// runner.ran()[0] // => git status
+    /// ```
     ran: fn(self) -> [String] {
         guard: self.commands.guard_read()
         guard.value.copy()
     }
 
     impl ProcessRunner {
+        /// Records `argv` and answers `exit_code`.
+        ///
+        /// ```jet
+        /// runner: StubProcessRunner.new()
+        /// runner.run_status([String]{"ls"}) !! -1 // => 0
+        /// runner.ran().len() // => 1
+        /// ```
         run_status: fn(self, argv: [String]) -> Int IOError! {
             ^guard: self.commands.guard_edit()
             guard.value.push(argv.join(" "))

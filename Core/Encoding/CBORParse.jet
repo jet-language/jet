@@ -52,13 +52,16 @@ narrow_bits: fn(bits: Int, exponent_bits: Int, fraction_bits: Int) -> Int? {
     exponent: (bits >> 52) & 2047
     fraction: bits & 4503599627370495
     max_exponent: (1 << exponent_bits) - 1
-    if exponent == 2047 {
-        if fraction != 0 { return Val((max_exponent << fraction_bits) | (1 << (fraction_bits - 1))) }
-        return Val(sign | (max_exponent << fraction_bits))
-    }
-    if exponent == 0 {
-        if fraction == 0 { return Val(sign) }
-        return None
+    if exponent == {
+        2047 -> {
+            if fraction != 0 { return Val((max_exponent << fraction_bits) | (1 << (fraction_bits - 1))) }
+            return Val(sign | (max_exponent << fraction_bits))
+        }
+        0 -> {
+            if fraction == 0 { return Val(sign) }
+            return None
+        }
+        else -> {}
     }
     bias: (1 << (exponent_bits - 1)) - 1
     target_exponent: exponent - 1023 + bias
@@ -646,23 +649,27 @@ Parser: struct {
         self.count(start, path) !! return Err(err)
         major: head >> 5
         additional: head & 31
-        if major == 0 || major == 1 {
-            raw: self.argument_u64(input, additional, start, path) !! return Err(err)
-            if raw > INT_INLINE_MAX_U64 {
-                self.charge(INT_BOXED_64_BYTES, start, path, "CBOR integer") !! return Err(err)
+        if major == {
+            0 | 1 -> {
+                raw: self.argument_u64(input, additional, start, path) !! return Err(err)
+                if raw > INT_INLINE_MAX_U64 {
+                    self.charge(INT_BOXED_64_BYTES, start, path, "CBOR integer") !! return Err(err)
+                }
+                number: u64_to_int(raw)
+                return Ok(Dyn.Int(if major == 0 { number } else { -number - 1 }))
             }
-            number: u64_to_int(raw)
-            return Ok(Dyn.Int(if major == 0 { number } else { -number - 1 }))
+            2 | 3 -> return self.string(input, additional, start, depth, path, major)!
+            4 -> return self.array(input, additional, start, depth, path)!
+            5 -> return self.object(input, additional, start, depth, path)!
+            6 -> return self.tagged(input, additional, start, depth, path)!
+            else -> {}
         }
-        if major == 2 || major == 3 {
-            return self.string(input, additional, start, depth, path, major)!
+        if additional == {
+            20 -> return Ok(Dyn.Bool(false))
+            21 -> return Ok(Dyn.Bool(true))
+            22 -> return Ok(Dyn.Null)
+            else -> {}
         }
-        if major == 4 { return self.array(input, additional, start, depth, path)! }
-        if major == 5 { return self.object(input, additional, start, depth, path)! }
-        if major == 6 { return self.tagged(input, additional, start, depth, path)! }
-        if additional == 20 { return Ok(Dyn.Bool(false)) }
-        if additional == 21 { return Ok(Dyn.Bool(true)) }
-        if additional == 22 { return Ok(Dyn.Null) }
         if additional >= 25 && additional <= 27 { return self.float(input, additional, start, path)! }
         if additional == 31 {
             return Err(failure(.Syntax, start, path, "CBOR break outside an indefinite container"))

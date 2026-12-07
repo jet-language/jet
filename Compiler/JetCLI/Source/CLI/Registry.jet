@@ -1,7 +1,7 @@
 // Lookups and renders over the shared foundation CLICommands.jet table: usage
 // page, the greeting, per-command and per-group help, command usage shapes,
 // command-scoped flags, retired spellings, and "did you mean" suggestions.
-use jet_foundation.[JET_CLI_COMMANDS, JET_CLI_FORMS, JET_CLI_HANDLERS, JET_CLI_FLAGS, JET_CLI_INPUT_HELP, JET_CLI_JOB_INVOCATION_HELP, JET_CLI_RUN_INPUT_HELP, JetCLIActionSpec, JetCLIFlagSpec, JetCLIFormSpec]
+use jet_foundation.[JET_CLI_COMMANDS, JET_CLI_DEBUG_START_HELP, JET_CLI_FORMS, JET_CLI_HANDLERS, JET_CLI_FLAGS, JET_CLI_INPUT_HELP, JET_CLI_JOB_INVOCATION_HELP, JET_CLI_RUN_INPUT_HELP, JetCLIActionSpec, JetCLIFlagSpec, JetCLIFormSpec]
 
 // jet-foundation Syntax `BINARY_NAME` and `LANG_NAME`. The `jet` version is
 // the package model's JET_VERSION, the one constant `jet --version`, help,
@@ -31,6 +31,43 @@ jet_cli_pad: fn(text: String, width: Int) -> String {
     // the new value owns its own.
     if padding <= 0 { return text.copy() }
     "{text}{" ".repeat(padding)}"
+}
+
+// The column no help line passes: on a terminal this wide every help line
+// shows whole, broken only at a space (jet_cli_help_wrap).
+JET_CLI_HELP_WIDTH: 80
+
+// How many of the most-used listed commands (`frequency_rank`) `jet help`
+// lists; `jet help --all` lists every command, group action and flag.
+JET_CLI_HELP_COMMON: 30
+
+// `text` laid out after `first`, the line's opening, breaking only at a space
+// so no line passes JET_CLI_HELP_WIDTH; each later line starts with `indent`
+// spaces. A word too long for any line stands alone on its own line.
+jet_cli_help_wrap: fn(first: String, text: String, indent: Int) -> String {
+    ^out: ""
+    ^line: first.copy()  // copy: the caller keeps its opening.
+    ^empty: true
+    loop word in text.split(" ").to_list() {
+        if word == "" { skip }
+        if !empty && line.len() + 1 + word.len() > JET_CLI_HELP_WIDTH {
+            out = "{out}{line}\n"
+            line = " ".repeat(indent)
+            empty = true
+        }
+        line = if empty { "{line}{word}" } else { "{line} {word}" }
+        empty = false
+    }
+    "{out}{line}\n"
+}
+
+// One help row: `left` in a field `column` wide after two spaces, then `text`
+// wrapped under the field. A `left` wider than the field takes its own lines
+// and `text` starts on the next one, under the field.
+jet_cli_help_row: fn(left: String, column: Int, text: String) -> String {
+    indent: column + 3
+    if left.len() <= column { return jet_cli_help_wrap("  {jet_cli_pad(left, column)} ", text, indent) }
+    "{jet_cli_help_wrap("  ", left, 4)}{jet_cli_help_wrap(" ".repeat(indent), text, indent)}"
 }
 
 jet_cli_command_index: fn(name: String) -> Int? {
@@ -243,7 +280,7 @@ jet_cli_closest: fn(needle: String, candidates: [String]) -> String? {
 jet_cli_closest_command: fn(name: String) -> String? {
     ^names: [String]{}
     loop command in JET_CLI_COMMANDS {
-        if jet_cli_is_canonical_top_level(command.name) { names.push(command.name) }
+        if jet_cli_is_canonical_top_level(command.name) { names.push(command.name.copy()) }
     }
     jet_cli_closest(name, names)
 }
@@ -251,7 +288,7 @@ jet_cli_closest_command: fn(name: String) -> String? {
 jet_cli_closest_flag: fn(flag: String) -> String? {
     ^names: [String]{}
     loop spec in JET_CLI_FLAGS {
-        names.push(spec.long)
+        names.push(spec.long.copy())
         if jet_cli_flag_pairs(spec) { names.push(jet_cli_flag_off(spec.long)) }
     }
     jet_cli_closest(flag, names)
@@ -301,13 +338,13 @@ jet_cli_group_usage: fn(name: String, family: Bool) -> String {
     group: JET_CLI_COMMANDS[index]
     ^out: ""
     if group.usage == .Val(usage) {
-        out = "  {JET_CLI_BINARY} {jet_cli_pad(usage, 48)} {group.summary}\n"
+        out = jet_cli_help_row("{JET_CLI_BINARY} {usage}", 40, group.summary)
     }
     loop action in group.actions {
         if !family && !jet_cli_form_ported("{group.name} {action.name}") { skip }
         summary: jet_cli_action_help_summary(group.name, action)
         loop usage in action.usage.split("\n").to_list() {
-            out = "{out}  {JET_CLI_BINARY} {group.name} {jet_cli_pad(usage, 48)} {summary}\n"
+            out = "{out}{jet_cli_help_row("{JET_CLI_BINARY} {group.name} {usage}", 40, summary)}"
         }
     }
     out
@@ -430,7 +467,7 @@ jet_cli_flags_for_command: fn(name: String) -> [JetCLIFlagSpec] {
         shown: jet_cli_flag_ported_help(spec) ?? skip
         help: jet_cli_flag_help_for(shown, name)
         if help == "" && !global { skip }
-        flags.push(JetCLIFlagSpec{long: spec.long, help: if help == "" { shown } else { help }, value: spec.value, typed: spec.typed, of: spec.of})
+        flags.push(JetCLIFlagSpec{long: spec.long.copy(), help: if help == "" { shown } else { help }, value: spec.value.copy(), typed: spec.typed.copy(), of: spec.of.copy()})
     }
     flags
 }
@@ -617,11 +654,10 @@ jet_cli_name_before: fn(left: String, right: String) -> Bool {
 }
 
 jet_cli_command_before: fn(left: Int, right: Int, order: String) -> Bool {
-    if order == "az" {
-        return jet_cli_name_before(JET_CLI_COMMANDS[left].name, JET_CLI_COMMANDS[right].name)
-    }
-    if order == "za" {
-        return jet_cli_name_before(JET_CLI_COMMANDS[right].name, JET_CLI_COMMANDS[left].name)
+    if order == {
+        "az" -> return jet_cli_name_before(JET_CLI_COMMANDS[left].name, JET_CLI_COMMANDS[right].name)
+        "za" -> return jet_cli_name_before(JET_CLI_COMMANDS[right].name, JET_CLI_COMMANDS[left].name)
+        else -> {}
     }
     JET_CLI_COMMANDS[left].frequency_rank < JET_CLI_COMMANDS[right].frequency_rank
 }
@@ -657,17 +693,38 @@ jet_cli_command_listed: fn(name: String) -> Bool {
     jet_cli_is_canonical_top_level(name) && jet_cli_form_ported(name)
 }
 
-// `jet help`: every listed command, each group's ported actions, then every
-// flag with its ported scopes. `version` is the running build's version, as
-// `jet --version` spells it (`a0.0.43-dev+29517f5447`, or `a0.0.43` for a
-// release).
+// `jet help` and `jet --help`: the JET_CLI_HELP_COMMON most-used listed
+// commands, in `order`, one row each, then where the rest is.
+jet_cli_common_page: fn(order: String, version: String) -> String {
+    ^common: [Int]{}
+    ^column: 0
+    loop index in jet_cli_commands_in("frequency") {
+        if common.len() == JET_CLI_HELP_COMMON { break }
+        name: JET_CLI_COMMANDS[index].name
+        if !jet_cli_command_listed(name) { skip }
+        common.push(index)
+        if JET_CLI_BINARY.len() + 1 + name.len() > column { column = JET_CLI_BINARY.len() + 1 + name.len() }
+    }
+    ^out: "Welcome to {JET_CLI_LANG_NAME}! ({version})\n\nUsage: {JET_CLI_BINARY} <command> [args]\n\nCommon Commands:\n"
+    loop index in jet_cli_commands_in(order) {
+        if !common.contains(index) { skip }
+        command: JET_CLI_COMMANDS[index]
+        out = "{out}{jet_cli_help_row("{JET_CLI_BINARY} {command.name}", column, command.summary)}"
+    }
+    "{out}\nRun `{JET_CLI_BINARY} help <command>` for one command's usage and flags.\nRun `{JET_CLI_BINARY} help --all` for every command, action and flag.\n"
+}
+
+// `jet help --all`: every listed command, each group's ported actions, then
+// every flag with its ported scopes. `version` is the running build's
+// version, as `jet --version` spells it (`a0.0.43-dev+29517f5447`, or
+// `a0.0.43` for a release).
 jet_cli_usage_page: fn(order: String, version: String) -> String {
     ^out: "Welcome to {JET_CLI_LANG_NAME}! ({version})\n\nUsage:\n"
     commands: jet_cli_commands_in(order)
     loop index in commands {
         command: JET_CLI_COMMANDS[index]
         if jet_cli_command_listed(command.name) {
-            out = "{out}  {jet_cli_pad(jet_cli_command_usage(command.name), 36)} {command.summary}\n"
+            out = "{out}{jet_cli_help_row(jet_cli_command_usage(command.name), 36, command.summary)}"
         }
     }
     loop index in commands {
@@ -679,7 +736,7 @@ jet_cli_usage_page: fn(order: String, version: String) -> String {
     out = "{out}\nFlags:\n"
     loop spec in JET_CLI_FLAGS {
         help: jet_cli_flag_ported_help(spec) ?? skip
-        out = "{out}  {jet_cli_pad(jet_cli_flag_shown(spec), 28)} {help}\n"
+        out = "{out}{jet_cli_help_row(jet_cli_flag_shown(spec), 28, help)}"
     }
     out
 }
@@ -711,16 +768,16 @@ jet_cli_palette: fn(version_line: String) -> String {
             if !jet_cli_command_listed(command.name) || jet_cli_palette_category(command.name) != category {
                 skip
             }
-            out = "{out}  {jet_cli_pad("{JET_CLI_BINARY} {command.name}", 18)} {command.summary}\n"
+            out = "{out}{jet_cli_help_row("{JET_CLI_BINARY} {command.name}", 18, command.summary)}"
         }
     }
-    out = "{out}\nErrors\n  {jet_cli_pad("{JET_CLI_BINARY} explain <NAME>", 18)} Show a diagnostic's full help, such as `{JET_CLI_BINARY} explain Jet.UnknownFunction`\n"
-    "{out}\nRun `{JET_CLI_BINARY} help` for every command's usage and flags.\n"
+    out = "{out}\nErrors\n{jet_cli_help_row("{JET_CLI_BINARY} explain <NAME>", 18, "Show a diagnostic's full help, such as `{JET_CLI_BINARY} explain Jet.UnknownFunction`")}"
+    "{out}\nRun `{JET_CLI_BINARY} help --all` for every command's usage and flags.\n"
 }
 
 jet_cli_flag_help_rows: fn(flags: [JetCLIFlagSpec]) -> String {
     ^out: ""
-    loop spec in flags { out = "{out}  {jet_cli_pad(jet_cli_flag_shown(spec), 28)} {spec.help}\n" }
+    loop spec in flags { out = "{out}{jet_cli_help_row(jet_cli_flag_shown(spec), 28, spec.help)}" }
     out
 }
 
@@ -728,7 +785,7 @@ jet_cli_flag_help_rows: fn(flags: [JetCLIFlagSpec]) -> String {
 // group's whole family.
 jet_cli_group_help: fn(name: String) -> String {
     index: jet_cli_group_index(name) ?? return ""
-    "{JET_CLI_BINARY} {name} — {JET_CLI_COMMANDS[index].summary}\n{jet_cli_group_usage(name, true)}"
+    "{jet_cli_help_wrap("", "{JET_CLI_BINARY} {name} — {JET_CLI_COMMANDS[index].summary}", 2)}{jet_cli_group_usage(name, true)}"
 }
 
 // `jet <cmd> --help` and `jet help <cmd>`.
@@ -736,7 +793,7 @@ jet_cli_command_help: fn(name: String) -> String {
     // `diff`/`merge` carry their own structural usage (StructuralMerge.jet).
     if jet_cli_structural_help(name) == .Val(bespoke) { return bespoke }
     if jet_cli_group_index(name) == .Val(index) {
-        ^out: "{JET_CLI_BINARY} {name} — {JET_CLI_COMMANDS[index].summary}\n\n{jet_cli_group_usage(name, true)}"
+        ^out: "{jet_cli_help_wrap("", "{JET_CLI_BINARY} {name} — {JET_CLI_COMMANDS[index].summary}", 2)}\n{jet_cli_group_usage(name, true)}"
         if name == "db" {
             out = "{out}\nFlags:\n{jet_cli_flag_help_rows(jet_cli_flags_for_command(name))}"
         }
@@ -747,17 +804,18 @@ jet_cli_command_help: fn(name: String) -> String {
         action: group.actions[moved.action]
         ^lines: ""
         loop usage in action.usage.split("\n").to_list() {
-            lines = "{lines}  {JET_CLI_BINARY} {group.name} {usage}\n"
+            lines = "{lines}{jet_cli_help_wrap("  ", "{JET_CLI_BINARY} {group.name} {usage}", 4)}"
         }
-        return "{JET_CLI_BINARY} {group.name} {name} — {jet_cli_action_help_summary(group.name, action)}\n\n{lines}"
+        return "{jet_cli_help_wrap("", "{JET_CLI_BINARY} {group.name} {name} — {jet_cli_action_help_summary(group.name, action)}", 2)}\n{lines}"
     }
     // `input` is no command: its page lists the names a program reads through.
     if name == "input" { return JET_CLI_INPUT_HELP }
-    index: jet_cli_command_index(name) ?? return "{JET_CLI_BINARY} {name}\n\nRun `{JET_CLI_BINARY} help` to see every command.\n"
+    index: jet_cli_command_index(name) ?? return "{JET_CLI_BINARY} {name}\n\nRun `{JET_CLI_BINARY} help --all` to see every command.\n"
     trailer: if name == {
+        "debug" -> JET_CLI_DEBUG_START_HELP
         "jobs" -> JET_CLI_JOB_INVOCATION_HELP
         "run" -> JET_CLI_RUN_INPUT_HELP
         else -> ""
     }
-    "{JET_CLI_BINARY} {name} — {JET_CLI_COMMANDS[index].summary}\n\n  {jet_cli_command_usage(name)}\n{jet_cli_flag_help_rows(jet_cli_flags_for_command(name))}{trailer}"
+    "{jet_cli_help_wrap("", "{JET_CLI_BINARY} {name} — {JET_CLI_COMMANDS[index].summary}", 2)}\n{jet_cli_help_wrap("  ", jet_cli_command_usage(name), 4)}{jet_cli_flag_help_rows(jet_cli_flags_for_command(name))}{trailer}"
 }

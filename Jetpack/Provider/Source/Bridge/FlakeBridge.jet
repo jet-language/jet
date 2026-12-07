@@ -60,7 +60,7 @@ provider_read_devshell_output_facts: fn(flake_dir: String, fixtures: String?, ou
     source: files.read(flake_path) !! return Err(ProviderError.Unsupported("couldn't read `{flake_path}`: {err:Debug}"))
     source_root: files.canonicalize(flake_dir) !! return Err(ProviderError.Unsupported("couldn't resolve flake project root `{flake_dir}`: {err:Debug}"))
     authority: provider_native_authority(source_root)!
-    evaluation: nix_evaluate_devshell_output_with_import_authority(source, provider_bridge_host_system(), output, Val(authority)) !! return Err(provider_projection_error(err.message()))
+    evaluation: nix_evaluate_devshell_output_authorized(source, provider_bridge_host_system(), output, Val(authority)) !! return Err(provider_projection_error(err.message()))
     Ok(provider_devshell_facts_from(evaluation))
 }
 
@@ -156,8 +156,11 @@ provider_normalize_authority_path: fn(raw: String) -> String NixEvalError! {
     }
     ^parts: [String]{}
     loop part in raw.split("/") {
-        if part == "" { skip }
-        if part == "." || part == ".." { return Err(denied) }
+        if part == {
+            "" -> skip
+            "." | ".." -> return Err(denied)
+            else -> {}
+        }
         parts.push(part)
     }
     Ok(parts.join("/"))
@@ -372,7 +375,7 @@ provider_bridge_commit_graph: fn(theme: Theme, dir: String, flake_path: String, 
                 return Val(1)
             }
         }
-        if nix_evaluate_derivation_output_with_import_authority(source, output.system, output.attribute, Val(authority.move())) == {
+        if nix_evaluate_derivation_output_authorized(source, output.system, output.attribute, Val(authority.move())) == {
             .Ok(derivation) -> {
                 derivations.push({name: output.name.copy(), system: output.system.copy(), derivation: derivation})
             }

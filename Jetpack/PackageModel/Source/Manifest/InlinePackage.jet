@@ -207,18 +207,21 @@ pkg_balanced_block_end: fn(bytes: [U8], open: Int) -> Int? {
             i += 1
             skip
         }
-        if code == 34 {
-            quote = 34
-            if pkg_bytes_starts_with(bytes, i, "\"\"\"".bytes()) {
-                triple = true
-                i += 3
-            } else { i += 1 }
-            skip
-        }
-        if code == 39 {
-            quote = 39
-            i += 1
-            skip
+        if code == {
+            34 -> {
+                quote = 34
+                if pkg_bytes_starts_with(bytes, i, "\"\"\"".bytes()) {
+                    triple = true
+                    i += 3
+                } else { i += 1 }
+                skip
+            }
+            39 -> {
+                quote = 39
+                i += 1
+                skip
+            }
+            else -> {}
         }
         if code == 47 && pkg_bytes_code(bytes, i + 1) == 47 {
             i += 2
@@ -386,12 +389,12 @@ pkg_extract_inline_package: fn(source: String) -> InlinePackageBlock? InlinePack
         block: pkg_inline_package_block(start.start, start.end, end)
         if pkg_find_top_level_inline_package(bytes, end) == .Val(duplicate) {
             duplicate_end: pkg_balanced_block_end(bytes, duplicate.end) ?? bytes.len()
-            return Err(InlinePackageError.Duplicate{first: block.span, duplicate: Span{start: duplicate.start, end: duplicate_end}})
+            return Err(InlinePackageError.Duplicate{first: block.span.copy(), duplicate: Span{start: duplicate.start, end: duplicate_end}})
         }
         // The header markers of a Package record are `package.jet`'s; the
         // field reader would take a `#` at the head of these braces for one.
         if pkg_bytes_code(bytes, pkg_skip_inline_trivia(bytes, block.body_span.start)) == 35 {
-            return Err(InlinePackageError.Malformed{span: block.span, detail: "a marker isn't a field of the inline Package record"})
+            return Err(InlinePackageError.Malformed{span: block.span.copy(), detail: "a marker isn't a field of the inline Package record"})
         }
         return Ok(Val(block))
     }
@@ -611,10 +614,13 @@ pkg_package_marker_args_end: fn(bytes: [U8], open: Int) -> Int? {
             i = pkg_skip_block_comment(bytes, i)
             skip
         }
-        if code == 40 || code == 91 || code == 123 { depth += 1 }
-        if code == 41 || code == 93 || code == 125 {
-            depth -= 1
-            if depth == 0 { return if code == 41 { Val(i + 1) } else { None } }
+        if code == {
+            40 | 91 | 123 -> depth += 1
+            41 | 93 | 125 -> {
+                depth -= 1
+                if depth == 0 { return if code == 41 { Val(i + 1) } else { None } }
+            }
+            else -> {}
         }
         i += 1
     }

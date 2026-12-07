@@ -252,7 +252,6 @@ priv foundation_decode_chunked: fn(url_text: String, raw_body: [U8], max_body_by
         }
         pos += 2
     }
-    Ok(out)
 }
 
 // Parse an HTTP/1.x response into status code, optional Location header, and
@@ -359,13 +358,14 @@ foundation_comptime_http_fetch_limited: fn(url_text: String, max_body_bytes: Int
     loop {
         req: foundation_fetch_build_request(current_url)!
         addresses: foundation_resolve_public_addresses(req.host, req.port)!
-        stream: foundation_connect_pinned(addresses)!
+        ^stream: foundation_connect_pinned(addresses)!
         ^raw: [U8]{}
         if req.is_tls {
-            tls_stream: tls.client(^^stream, server_name: req.host, config: tls.config(req.host), deadline: timeout) !! return Err(foundation_fetch_http_error(current_url, "{err:Debug}"))
-            tls_stream.write_bytes(req.request.bytes(), deadline: timeout) !! return Err(foundation_fetch_http_error(current_url, "{err:Debug}"))
+            ^tls_stream: tls.client(^^stream, server_name: req.host, config: tls.config(req.host), deadline: timeout) !! return Err(foundation_fetch_http_error(current_url, "{err:Debug}"))
+            #Deadline(timeout) { tls_stream.write_bytes(req.request.bytes()) !! return Err(foundation_fetch_http_error(current_url, "{err:Debug}")) }
             loop {
-                chunk: tls_stream.read_bytes(8192, deadline: timeout) !! return Err(foundation_fetch_http_error(current_url, "{err:Debug}"))
+                ^chunk: [U8]{}
+                #Deadline(timeout) { chunk = tls_stream.read_bytes(8192) !! return Err(foundation_fetch_http_error(current_url, "{err:Debug}")) }
                 if chunk.len() == 0 { break }
                 if chunk.len() > max_wire_bytes - raw.len() {
                     return Err(FoundationFetchError.IO("fetch response exceeded maximum byte limit"))
@@ -373,9 +373,10 @@ foundation_comptime_http_fetch_limited: fn(url_text: String, max_body_bytes: Int
                 loop byte in chunk { raw.push(byte) }
             }
         } else {
-            stream.write_bytes(req.request.bytes(), deadline: timeout) !! return Err(foundation_fetch_http_error(current_url, "{err:Debug}"))
+            #Deadline(timeout) { stream.write_bytes(req.request.bytes()) !! return Err(foundation_fetch_http_error(current_url, "{err:Debug}")) }
             loop {
-                chunk: stream.read_bytes(8192, deadline: timeout) !! return Err(foundation_fetch_http_error(current_url, "{err:Debug}"))
+                ^chunk: [U8]{}
+                #Deadline(timeout) { chunk = stream.read_bytes(8192) !! return Err(foundation_fetch_http_error(current_url, "{err:Debug}")) }
                 if chunk.len() == 0 { break }
                 if chunk.len() > max_wire_bytes - raw.len() {
                     return Err(FoundationFetchError.IO("fetch response exceeded maximum byte limit"))
@@ -385,7 +386,7 @@ foundation_comptime_http_fetch_limited: fn(url_text: String, max_body_bytes: Int
         }
         parsed: foundation_parse_http_response(current_url, raw, max_body_bytes)!
         if parsed.status >= 200 && parsed.status < 300 {
-            return Ok(parsed.body)
+            return Ok(parsed.body.copy())
         }
         if foundation_is_redirect(parsed.status) {
             if redirects >= FOUNDATION_FETCH_MAX_REDIRECTS {
@@ -402,7 +403,6 @@ foundation_comptime_http_fetch_limited: fn(url_text: String, max_body_bytes: Int
         }
         return Err(foundation_fetch_http_error(current_url, "HTTP status {parsed.status}"))
     }
-    Err(foundation_fetch_http_error(current_url, "fetch loop ended unexpectedly"))
 }
 
 // Fetch an HTTP(S) URL with default compile-time bounds (16 MiB body cap, 30s deadline).

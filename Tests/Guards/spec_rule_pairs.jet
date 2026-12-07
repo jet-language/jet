@@ -1,0 +1,239 @@
+use {
+    srp_files: core.files
+    srp_process: core.process
+}
+
+// The spec's typing and ownership rules each have a pair of programs. A rule
+// is a compile-time refusal Docs/Spec/spec.md cites by code in one of
+// SRP_SECTIONS: a code whose Compiler/Prelude/Diagnostics.jet row is
+// reported while checking (its `stage` list is absent or names `.Sema`).
+// SRP_TABLE gives each rule one row: the code, its diagnostic name, a program
+// `jet check` must accept and a program it must refuse with that code. The
+// guard fails when a rule has no row, a row names no rule or another name, a
+// program is missing, the accepted program reports an error, or the refused
+// program does not report its rule's code. Both run through `jet check` of
+// the compiler under test (JET, else `jet` on PATH).
+SRP_SPEC: "Docs/Spec/spec.md"
+
+SRP_REGISTRY: "Compiler/Prelude/Diagnostics.jet"
+
+SRP_TABLE: "Tests/Conformance/SpecRules/rules.tsv"
+
+// The spec sections whose cited codes are typing and ownership rules.
+SRP_SECTIONS: [String]{
+    "Values, expressions, and calls",
+    "Data types and methods",
+    "Fixed-size lists",
+    "Closures and function values",
+    "Errors as values",
+    "Ownership and borrowing",
+    "Access sigils",
+}
+
+// A registry row: its code, its name, and whether checking reports it.
+SpecRuleDiagnostic: struct {
+    code: String,
+    name: String,
+    checks: Bool,
+}
+
+// One rule's row of SRP_TABLE: the programs are paths from the repository root.
+SpecRulePair: struct {
+    code: String,
+    name: String,
+    accepts: String,
+    refuses: String,
+}
+
+// The codes `line` cites: `E` and four digits, not inside a longer word.
+srp_line_codes: fn(line: String) -> [String] {
+    ^codes: [String]{}
+    if !line.contains("E") { return codes }
+    bytes: line.bytes()
+    loop at in 0..<bytes.len() {
+        if (Int{bytes[at]}) != 69 || at + 5 > bytes.len() { skip }
+        if at > 0 && s3_truth_ascii_word_byte(bytes[at - 1]) { skip }
+        if at + 5 < bytes.len() && s3_truth_ascii_word_byte(bytes[at + 5]) { skip }
+        if [loop offset in 1..4 if !s3_decision_is_digit(bytes[at + offset]) { offset }].is_empty() {
+            codes.push(policy_slice_raw(bytes, at, at + 5))
+        }
+    }
+    codes
+}
+
+// The codes the spec cites in SRP_SECTIONS, each once, in the order first cited.
+srp_spec_codes: fn(spec: String) -> [String] {
+    ^codes: [String]{}
+    ^inside: false
+    loop line in spec.lines() {
+        if line.starts_with("## ") {
+            inside = SRP_SECTIONS.contains(line.slice(3, line.len()))
+            skip
+        }
+        if !inside { skip }
+        loop code in srp_line_codes(line) {
+            if !codes.contains(code) { codes.push(code.copy()) }
+        }
+    }
+    codes
+}
+
+// The registry's rows: each top-level struct's name with its `code`, and
+// whether its `stage` list, when it writes one, names `.Sema`.
+srp_registry: fn(source: String) -> [SpecRuleDiagnostic] {
+    ^rows: [SpecRuleDiagnostic]{}
+    ^name: ""
+    loop line in source.lines() {
+        if line.ends_with(": struct {{") && !line.starts_with(" ") {
+            name = line.replace(": struct {{", "")
+            skip
+        }
+        text: line.trim()
+        if text.starts_with("code: \"E") && name != "" {
+            rows.push(SpecRuleDiagnostic{code: text.replace("code: \"", "").replace("\",", ""), name: name.copy(), checks: true})
+            skip
+        }
+        if text.starts_with("stage: [") && rows.len() > 0 && rows[rows.len() - 1].name == name { rows[rows.len() - 1].checks = text.contains(".Sema") }
+    }
+    rows
+}
+
+// The spec's typing and ownership rules, in the order the spec first cites them.
+srp_rules: fn(spec: String, registry: [SpecRuleDiagnostic]) -> [SpecRuleDiagnostic] {
+    ^rules: [SpecRuleDiagnostic]{}
+    loop code in srp_spec_codes(spec) {
+        loop row in registry {
+            if row.code == code && row.checks { rules.push(row.copy()) }
+        }
+    }
+    rules
+}
+
+// The table's rows; blank lines and `#` lines are comments. A row without
+// four tab-separated cells keeps its text as its code and no programs.
+srp_table: fn(text: String) -> [SpecRulePair] {
+    ^rows: [SpecRulePair]{}
+    loop line in text.lines() {
+        if line == "" || line.starts_with("#") { skip }
+        cells: line.split("\t").to_list()
+        if cells.len() != 4 {
+            rows.push(SpecRulePair{code: line.copy(), name: "", accepts: "", refuses: ""})
+            skip
+        }
+        rows.push(SpecRulePair{code: cells[0].copy(), name: cells[1].copy(), accepts: cells[2].copy(), refuses: cells[3].copy()})
+    }
+    rows
+}
+
+// What is wrong with the table against the rules, one line each: a malformed
+// row, a second row for one code, a row for no rule, a name that is not the
+// code's, and a rule with no row.
+srp_table_problems: fn(rules: [SpecRuleDiagnostic], rows: [SpecRulePair]) -> [String] {
+    ^problems: [String]{}
+    ^seen: [String]{}
+    loop row in rows {
+        if row.accepts == "" || row.refuses == "" {
+            problems.push("{SRP_TABLE}: this row is not `code<TAB>name<TAB>accepts<TAB>refuses`: {row.code}")
+            skip
+        }
+        if seen.contains(row.code) { problems.push("{SRP_TABLE}: {row.code} has two rows") }
+        seen.push(row.code.copy())
+        found: [loop rule in rules if rule.code == row.code { rule.name.copy() }]
+        if found.is_empty() {
+            problems.push("{SRP_TABLE}: {row.code} is no typing or ownership rule of {SRP_SPEC}; delete its row")
+            skip
+        }
+        if found[0] != row.name { problems.push("{SRP_TABLE}: {row.code} is `{found[0]}` in {SRP_REGISTRY}, not `{row.name}`") }
+    }
+    loop rule in rules {
+        if !seen.contains(rule.code) {
+            problems.push("{rule.code} `{rule.name}` is a typing or ownership rule of {SRP_SPEC} with no row in {SRP_TABLE}: add a program `jet check` accepts and one it refuses with {rule.code}")
+        }
+    }
+    problems
+}
+
+// What is wrong with one program's `jet check`, or "" when it is right: the
+// accepted program reports no error, and the refused one reports its rule's.
+srp_run_problem: fn(row: SpecRulePair, accepts: Bool, code: Int, output: String) -> String {
+    if accepts {
+        if code == 0 && !output.contains("Error: ") { return "" }
+        return "{row.code} {row.accepts} must check clean, but `jet check` exited {code}:\n{output.trim()}"
+    }
+    if code != 0 && output.contains("Error: Jet.{row.name}:") { return "" }
+    "{row.code} {row.refuses} must be refused with `Jet.{row.name}`, but `jet check` exited {code}:\n{output.trim()}"
+}
+
+#Test("spec_rule_pairs: every typing and ownership rule of the spec has a program `jet check` accepts and one it refuses with the rule's code") {
+    guards_enter_root()
+    spec: srp_files.read(SRP_SPEC) !! panic("{SRP_SPEC} did not read: {err}")
+    registry: srp_registry(srp_files.read(SRP_REGISTRY) !! panic("{SRP_REGISTRY} did not read: {err}"))
+    rows: srp_table(srp_files.read(SRP_TABLE) !! panic("{SRP_TABLE} did not read: {err}"))
+    ^problems: srp_table_problems(srp_rules(spec, registry), rows)
+    jet: md_jet()
+    ^specs: [ProcessSpec]{}
+    ^runs: [SpecRulePair]{}
+    loop row in rows {
+        if row.accepts == "" { skip }
+        ^ready: true
+        loop path in [String]{row.accepts.copy(), row.refuses.copy()} {
+            if !srp_files.exists(path) {
+                problems.push("{row.code}: {path} does not exist")
+                ready = false
+            }
+        }
+        if !ready { skip }
+        specs.push(srp_process.cmd([String]{jet.copy(), "check", row.accepts.copy()}).env("NO_COLOR", "1").stdout(.Capture).stderr(.Capture))
+        specs.push(srp_process.cmd([String]{jet.copy(), "check", row.refuses.copy()}).env("NO_COLOR", "1").stdout(.Capture).stderr(.Capture))
+        runs.push(row.copy())
+    }
+    results: srp_process.run_all(specs, 8) !! panic("run_all jet check: {err}")
+    loop pair in 0..<runs.len() {
+        loop side in 0..<2 {
+            if results[pair * 2 + side] == {
+                .Ok(receipt) -> {
+                    problem: srp_run_problem(runs[pair], side == 0, receipt.code, srp_process.combined_output(receipt))
+                    if problem != "" { problems.push(problem) }
+                }
+                .Err(error) -> problems.push("{runs[pair].code}: jet check did not run: {error}")
+            }
+        }
+    }
+    assert(problems.is_empty(), "{problems.len()} spec rule pair problem(s):\n{problems.join("\n\n")}")
+}
+
+#Test("spec_rule_pairs: a code is cited only as `E` and four digits standing alone") {
+    assert_eq(srp_line_codes("A move is `E0209`, (E0142) and **E0176**; not XE0001, E01234 or E12.").join(","), "E0209,E0142,E0176")
+}
+
+#Test("spec_rule_pairs: only the codes the typing and ownership sections cite that checking reports are rules") {
+    spec: "## Lexical structure\n\nE0001 is not a typing rule.\n\n## Ownership and borrowing\n\nA move is E0209, a lent value E0142, and E0209 again.\n\n## Defined behavior\n\nE0965 is outside the sections.\n"
+    registry: srp_registry("StrayCharacter: struct {{\n    impl Diagnostic {{\n        code: \"E0001\",\n        stage: [.Lex],\n    }}\n}}\n\nLinearLent: struct {{\n    impl Diagnostic {{\n        code: \"E0142\",\n    }}\n}}\n\nMoveWithoutMarker: struct {{\n    impl Diagnostic {{\n        code: \"E0209\",\n        stage: [.Parse, .Sema],\n    }}\n}}\n\nFixedListIndexOutOfRange: struct {{\n    impl Diagnostic {{\n        code: \"E0965\",\n    }}\n}}\n")
+    assert_eq([loop row in registry { "{row.code}={row.name}:{row.checks}" }].join(","), "E0001=StrayCharacter:false,E0142=LinearLent:true,E0209=MoveWithoutMarker:true,E0965=FixedListIndexOutOfRange:true")
+    assert_eq([loop rule in srp_rules(spec, registry) { rule.code.copy() }].join(","), "E0209,E0142")
+}
+
+#Test("spec_rule_pairs: a rule without a row, a stale row, a wrong name, a second row and a malformed row are each reported") {
+    rules: [SpecRuleDiagnostic]{
+        SpecRuleDiagnostic{code: "E0209", name: "MoveWithoutMarker", checks: true},
+        SpecRuleDiagnostic{code: "E0142", name: "LinearLent", checks: true},
+    }
+    rows: srp_table("# code\tname\taccepts\trefuses\n\nE0209\tUseAfterMove\ta.jet\tr.jet\nE0001\tStrayCharacter\ta.jet\tr.jet\nE0001\tStrayCharacter\ta.jet\tr.jet\nE0110 only\n")
+    problems: srp_table_problems(rules, rows)
+    assert(problems.len() == 6, problems.join("\n"))
+    assert(problems[0].ends_with("E0209 is `MoveWithoutMarker` in Compiler/Prelude/Diagnostics.jet, not `UseAfterMove`"), problems[0])
+    assert(problems[1].contains("E0001 is no typing or ownership rule"), problems[1])
+    assert(problems[2].ends_with("E0001 has two rows"), problems[2])
+    assert(problems[3].contains("E0001 is no typing or ownership rule"), problems[3])
+    assert(problems[4].ends_with("is not `code<TAB>name<TAB>accepts<TAB>refuses`: E0110 only"), problems[4])
+    assert(problems[5].starts_with("E0142 `LinearLent` is a typing or ownership rule"), problems[5])
+}
+
+#Test("spec_rule_pairs: an accepted program that reports an error and a refused one without its code are each reported") {
+    row: SpecRulePair{code: "E0142", name: "LinearLent", accepts: "ok.jet", refuses: "bad.jet"}
+    assert_eq(srp_run_problem(row, true, 0, "Warning: Jet.UnreadField: Field `Lock.id` is never read.\n"), "")
+    assert(srp_run_problem(row, true, 1, "Error: Jet.UnknownName: Nothing named `x` exists here\n").starts_with("E0142 ok.jet must check clean"))
+    assert_eq(srp_run_problem(row, false, 1, "Error: Jet.LinearLent: `db` still owes `consume`, so it can't be shared\n"), "")
+    assert(srp_run_problem(row, false, 1, "Error: Jet.LinearDropped: This value still owes `join` or `detach`\n").starts_with("E0142 bad.jet must be refused with `Jet.LinearLent`"))
+    assert(srp_run_problem(row, false, 0, "").starts_with("E0142 bad.jet must be refused"))
+}

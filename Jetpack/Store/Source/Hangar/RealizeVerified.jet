@@ -132,7 +132,7 @@ store_reuse_verified_environment: fn(verification: StoreVerification, roots: Han
     _hangar_lock: env_runtime_lock(roots.root, "hangar")!
     entries: store_list_read_only(roots)
     index: EnvironmentEntryIndex.from_entries_for_selections(entries, selections)
-    actual_stamp: store_environment_entry_stamp_with_index(roots, project, definition_fingerprint, selections, index)!
+    actual_stamp: store_environment_entry_stamp_from_index(roots, project, definition_fingerprint, selections, index)!
     if actual_stamp != expected_stamp { return Ok(None) }
     ^selected: [StoreEntry]{}
     loop selection in selections {
@@ -149,7 +149,7 @@ store_reuse_verified_environment: fn(verification: StoreVerification, roots: Han
             }
         }
     }
-    leases: store_snapshot_leases_with_entries_unlocked(verification, roots, selected, entries)!
+    leases: store_snapshot_leases_among_entries_unlocked(verification, roots, selected, entries)!
     ^realizations: [VerifiedRealization]{}
     ^index_at: 0
     loop lease in leases.move() {
@@ -213,7 +213,7 @@ store_record_realized_mode: fn(verification: StoreVerification, roots: HangarRoo
     store_record_realized_mode_unlocked(verification, roots, realized, None)!
 }
 
-store_record_realized_mode_with_fresh_agreement: fn(verification: StoreVerification, roots: HangarRoots, action_key: String, realized: Realized) -> StoreEntry StoreError! {
+store_record_realized_mode_agreed: fn(verification: StoreVerification, roots: HangarRoots, action_key: String, realized: Realized) -> StoreEntry StoreError! {
     _hangar_lock: env_runtime_lock(roots.root, "hangar")!
     store_record_realized_mode_unlocked(verification, roots, realized, Val(action_key))!
 }
@@ -467,7 +467,7 @@ store_register_prepared: fn(verification: StoreVerification, roots: HangarRoots,
     store_require_catalog_permission(realized.producer.facts.get("nix.index.tier"), ctx.allow_local_nix_catalog) !! return Err(RealizeError.LockedNix(err))
     store_progress_phase(ctx, "Registering")
     recorded: if prepared.action_key == {
-        .Val(action_key) -> store_record_realized_mode_with_fresh_agreement(verification, roots, action_key, realized) !! return Err(RealizeError.Store(err))
+        .Val(action_key) -> store_record_realized_mode_agreed(verification, roots, action_key, realized) !! return Err(RealizeError.Store(err))
         .None -> store_record_realized_mode(verification, roots, realized) !! return Err(RealizeError.Store(err))
     }
     ^entry: recorded
@@ -569,7 +569,7 @@ store_certify_prepared: fn(verification: StoreVerification, roots: HangarRoots, 
     realized.producer.facts["cache.reproducibility"] = attestation.copy()
     provider_validate_nix_lock_before_store(ctx, realized) !! return Err(RealizeError.Provider(err))
     store_require_catalog_permission(realized.producer.facts.get("nix.index.tier"), ctx.allow_local_nix_catalog) !! return Err(RealizeError.LockedNix(err))
-    ^entry: store_record_realized_mode_with_fresh_agreement(verification, roots, action_key, realized) !! return Err(RealizeError.Store(err))
+    ^entry: store_record_realized_mode_agreed(verification, roots, action_key, realized) !! return Err(RealizeError.Store(err))
     entry = provider_record_nix_lock_after_store(verification, ctx, roots, entry) !! return Err(RealizeError.Provider(err))
     store_authorize_and_project_realization(ctx, entry)!
     if !store_is_private_untrusted_build(realized.producer) {
@@ -849,7 +849,7 @@ store_realize_adapter_tools: fn(verification: StoreVerification, roots: HangarRo
         // provider. It is not a named SourceTable entry.
         default_source: dependency.source == "" || dependency.source == DEFAULT_SOURCE
         spec: if {
-            default_source -> RefSpec{source: RefSource.Jetpack, package: dependency.name.copy(), raw: pkg_with_default_source(dependency.name)}
+            default_source -> RefSpec{source: RefSource.Jetpack, package: dependency.name.copy(), raw: pkg_default_source_ref(dependency.name)}
             else -> RefSpec.classify_in(raw, table) !! return Err(RealizeError.Provider(ProviderError.Adapter("build dependency `{raw}` is not a resolvable package ref: {err:Debug}")))
         }
         // Native Nix admission remains in the caller's Hangar even while an

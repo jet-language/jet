@@ -4,11 +4,11 @@ use files: core.files
 // names and their flags: o0 runs the entry (`jet run`), o1 builds it with
 // `-O1` and o2 with `--release`.
 kit_golden_tiers: fn() -> [KitTier] {
-    [
-        KitTier{name: "o0", level: "O0", flags: [], direct: true, test_flags: ["-O0"]},
-        KitTier{name: "o1", level: "O1", flags: ["-O1"], direct: false, test_flags: ["-O1"]},
-        KitTier{name: "o2", level: "O2", flags: ["--release"], direct: false, test_flags: ["--release"]},
-    ]
+    [KitTier]{
+        {name: "o0", level: "O0", flags: [], direct: true, test_flags: ["-O0"]},
+        {name: "o1", level: "O1", flags: ["-O1"], direct: false, test_flags: ["-O1"]},
+        {name: "o2", level: "O2", flags: ["--release"], direct: false, test_flags: ["--release"]},
+    }
 }
 
 // The tier named `name`; the first tier for any other name.
@@ -22,7 +22,7 @@ kit_golden_tier: fn(name: String) -> KitTier {
 // The name of the tier that builds at optimize level `level`.
 kit_golden_tier_of_level: fn(level: String) -> String? {
     loop row in kit_golden_tiers() {
-        if row.level == level { return Val(row.name) }
+        if row.level == level { return Val(row.name.copy()) }
     }
     None
 }
@@ -328,7 +328,7 @@ kit_golden_run_entry: fn(entry: KitEntry, tier: KitTier, env: KitEnv, scratch: S
     // one skips the row. A row whose programs reach one another keeps the
     // host network (kit_golden_own_network).
     if kit_golden_own_network(plan) {
-        if kit_netns_required(env, scratch) == .Val(skipped) {
+        if kit_netns_required(env) == .Val(skipped) {
             return KitOutcome{verdict: skipped, run: last}
         }
     }
@@ -428,14 +428,14 @@ kit_golden_step_invoke: fn(step: KitStep, index: Int, context: KitStepCtx, previ
             return KitStepResult{state: state, verdict: kit_expect_verdict("REFUSED", "build step takes no arguments")}
         }
         compiled: kit_golden_build(golden.entry, golden.tier, plan, context.env, golden.source, context.work, context.scratch, step)
-        state.last = compiled.run
+        state.last = compiled.run.copy()
         if compiled.verdict.status != "PASS" {
             // A default case whose expected streams (the stem's or this
             // tier's) spell `.err.out` compares a rejected build like a failing
             // run, and that comparison settles the case.
             expected_failure: compiled.verdict.status == "FAIL" && compiled.run.code != 0 && !plan.compile_only && !golden.last_explicit && kit_golden_exists("{kit_golden_tier_expected(golden.expected, golden.tier.name)}.err.out")
-            if !expected_failure { return KitStepResult{state: state, verdict: compiled.verdict} }
-            ^streams: compiled.run
+            if !expected_failure { return KitStepResult{state: state.copy(), verdict: compiled.verdict.copy()} }
+            ^streams: compiled.run.copy()
             streams.stderr = streams.stderr.replace("{golden.source}/", "")
             state.settled = true
             return KitStepResult{state: state, verdict: kit_golden_stream_verdict(context.id, golden.expected, golden.tier.name, streams, context.bless, "", kit_golden_source_name(golden.entry), true)}
@@ -503,7 +503,7 @@ kit_golden_step_check: fn(step: KitStep, index: Int, context: KitStepCtx, state:
             if named.code != 0 {
                 return kit_expect_verdict("FAIL", "jet crash exit {named.code}: {named.stderr}")
             }
-            streams.stderr = named.stdout
+            streams.stderr = named.stdout.copy()
         }
         // The direct tier runs the staged entry by its absolute path; a report
         // that echoes the path compares repo-relative, as the snapshot spells it.

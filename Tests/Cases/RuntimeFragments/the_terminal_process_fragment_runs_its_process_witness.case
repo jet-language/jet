@@ -1,0 +1,39 @@
+# The TerminalProcess runtime test fragment
+# (Compiler/JetRuntime/Tests/Fragments.fixture/TerminalProcessTests.jet) lowers
+# with the runtime as one library, and its C host
+# (Compiler/JetRuntime/Tests/TerminalProcessWitness.c, built freestanding with
+# its Jet fixture hooks) links against that object and runs: the plain
+# transport's steps (Tools/Agent/CompilerRegistries.jet drive). A process
+# witness observes the checked heap's frees, so the library keeps the full
+# lifecycle list, jet_rt_alloc_check_init included. The library step leaves no
+# issues file, so every runtime function lowered with no internal error.
+requires: os-name:linux
+requires: arch:x86_64
+requires: tool:cc
+requires: tool:as
+mkdir: native/Source
+mkdir: scratch
+step unit: jet {root}/Compiler/Toolchain/RuntimePack.jet --root {root}/Compiler unit raw --test TerminalProcess
+timeout: 600s
+exit: 0
+copy: raw/unit.jet native/Source/Fixture.jet
+copy: raw/package.jet native/package.jet
+step library: jet doc {work}/native/Source/Fixture.jet
+cwd: native/Source
+env: JET_FRONT_LIBRARY_OBJECT_OUTPUT={work}/native/fixture
+env: JET_FRONT_LIBRARY_LIFECYCLE={root}/Compiler/JetRuntime/lifecycle.list
+timeout: 1800s
+exit: 0
+file: native/fixture.issues absent # the front lowered every function of the unit
+file: native/fixture.o exists
+write: fault-report.S = "    .text\n    .globl jet_rt_fault_report\n    .type jet_rt_fault_report, @function\njet_rt_fault_report:\n    .include \"{root}/Compiler/JetRuntime/Assets/FaultReport/report.S\"\n    .size jet_rt_fault_report, . - jet_rt_fault_report\n    .section .note.GNU-stack,\"\",@progbits\n"
+step: as --64 -o fault-report.o fault-report.S
+exit: 0
+step: cc -std=c11 -O1 -fno-stack-protector -fno-PIE -no-pie -fno-builtin -Wall -Wextra -Werror -DJET_PROCESS_JET_FIXTURES=1 {root}/Compiler/JetRuntime/Tests/TerminalProcessWitness.c native/fixture.o fault-report.o -lpthread -ldl -lm -o witness
+exit: 0
+step run: {work}/witness
+env: TMPDIR={work}/scratch
+timeout: 120s
+exit: 0
+stdout: = {root}/Compiler/JetRuntime/Tests/TerminalProcessWitness.stdout
+stderr: empty

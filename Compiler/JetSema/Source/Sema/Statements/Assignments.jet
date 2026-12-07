@@ -377,7 +377,7 @@ sema_stmt_transaction_collect_roots: fn(ast_names: NameTable, tables: ASTTables,
             }
             .ComptimeBlock | .ComptimeSwitch -> {}
             .Transact -> {}
-            .Expr | .Val | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .ScopeMember | .DeferClose -> {}
+            .Expr | .Val | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Emit | .ScopeMember | .DeferClose -> {}
         }
     }
 }
@@ -886,14 +886,14 @@ sema_stmt_check_transaction: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     check.scopes.transaction_wall_depth = previous_transaction_wall_depth
     sema_linear_leave_scope(^check)
     if !nested.complete { return None }
-    if inside_transaction { return Val(TStmt.Region{body: nested.value, span: span}) }
+    if inside_transaction { return Val(TStmt.Region{body: nested.value.copy(), span: span}) }
     sema_stmt_transaction_written_roots(ast_names, tables, check.tables_own, body, written, check.scopes, ^roots)
     sema_stmt_transaction_snapshots(^type_delta, roots, assigned, program, environment, ^check, ^snapshots)
     ^stm: TLocal?{None}
     if sema_stmt_tree_statements_touch_shared(type_delta, nested.value, program, environment, check) {
         stm = Val(sema_stmt_transaction_stm_local(program.registration_graph.interner, ^type_delta, span))
     }
-    Val(TStmt.Transact{snapshots: snapshots, stm: stm, body: nested.value, span: span})
+    Val(TStmt.Transact{snapshots: snapshots, stm: stm, body: nested.value.copy(), span: span})
 }
 
 sema_stmt_defer_close_resource: fn(ast_names: NameTable, tables: ASTTables, own: ASTTables, close: ExprNode, scopes: SemaScopeTable) -> SymbolID? {
@@ -1127,7 +1127,7 @@ sema_expect_fail_code: fn(ast_names: NameTable, tables: ASTTables, own: ASTTable
         ident_view: ast_over_expr_ident(tables, own, argument)
         value: ident_view.name
         row: diagnostic_registry_row(ast_over_name_text(ast_names, own, value)) ?? return None
-        if row.code.starts_with("E30") { return Val(row.code) }
+        if row.code.starts_with("E30") { return Val(row.code.copy()) }
     }
     if ast_over_expr_kind(tables, own, argument) == .Field {
         field_view: ast_over_expr_field(tables, own, argument)
@@ -1137,7 +1137,7 @@ sema_expect_fail_code: fn(ast_names: NameTable, tables: ASTTables, own: ASTTable
             ident_view: ast_over_expr_ident(tables, own, base)
             head: ident_view.name
             row: diagnostic_registry_row_named("{ast_over_name_text(ast_names, own, head)}.{ast_over_name_text(ast_names, own, member)}") ?? return None
-            if row.code.starts_with("E30") { return Val(row.code) }
+            if row.code.starts_with("E30") { return Val(row.code.copy()) }
         }
     }
     None
@@ -1190,7 +1190,7 @@ sema_stmt_check_scope_member: fn(type_delta: ^[InternerDelta], tables: ASTTables
         }
         nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "scope-dsl@{span.start}", loop_depth)
         if !dsl_args_valid || !nested.complete { return None }
-        return Val(TStmt.Region{body: nested.value, span: span})
+        return Val(TStmt.Region{body: nested.value.copy(), span: span})
     }
     ^kind: TScopeMemberKind?{None}
     if name == {
@@ -1323,7 +1323,7 @@ sema_stmt_check_scope_member: fn(type_delta: ^[InternerDelta], tables: ASTTables
     }
     if !nested.complete || kind == None { return None }
     member: kind ?? return None
-    Val(TStmt.ScopeMember{kind: member, body: nested.value, span: span})
+    Val(TStmt.ScopeMember{kind: member, body: nested.value.copy(), span: span})
 }
 
 sema_stmt_check_shared_transaction: fn(type_delta: ^[InternerDelta], tables: ASTTables, transaction: StmtNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TStmt? {
@@ -1333,7 +1333,7 @@ sema_stmt_check_shared_transaction: fn(type_delta: ^[InternerDelta], tables: AST
             span: ast_over_stmt_transact(tables, check.tables_own, transaction).span
             sema_stmt_check_transaction(^type_delta, tables, body, true, span, program, environment, ^check)
         }
-        .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Yield | .ScopeMember | .DeferClose -> None
+        .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Emit | .ScopeMember | .DeferClose -> None
     }
 }
 
@@ -1351,7 +1351,7 @@ sema_stmt_check_shared_bound: fn(type_delta: ^[InternerDelta], tables: ASTTables
     loop_depth: check.scopes.loop_depth
     nested: sema_stmt_check_block(^type_delta, tables, bound.body, return_type, program, environment, ^check, "shared-edit@{bound.span.start}", loop_depth)
     if !nested.complete { return None }
-    Val(TStmt.Region{body: nested.value, span: bound.span})
+    Val(TStmt.Region{body: nested.value.copy(), span: bound.span})
 }
 
 // When the right side or an index below the cell may lock, the statement
@@ -1419,7 +1419,7 @@ sema_stmt_check_assignment_place: fn(type_delta: ^[InternerDelta], tables: ASTTa
 sema_stmt_is_dyn_index: fn(operation: BodyHandleOp) -> Bool {
     if operation == {
         .DynIndexKey(_, _) | .DynIndexAt(_, _) -> true
-        .DurationNew(_, _) | .LinesIter | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .GameSceneNew | .GameReplayRecord | .GameBackendHeadless | .GameBackendShouldContinue | .GameBackendPresent | .GameSceneOnFrame(_, _) | .GameSceneComponent | .GameSceneQuery | .GameAssetsImage | .GameAssetsSound | .GameInputBind | .GameInputPressed | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .SenderTrySend | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .EventMethod(_) | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> false
+        .DurationNew(_, _) | .LinesIter | .IteratorIter(_) | .IteratorFlatten(_) | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .GameSceneNew | .GameReplayRecord | .GameBackendHeadless | .GameBackendShouldContinue | .GameBackendPresent | .GameSceneOnFrame(_, _) | .GameSceneComponent | .GameSceneQuery | .GameAssetsImage | .GameAssetsSound | .GameInputBind | .GameInputPressed | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .SenderTrySend | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .EventMethod(_) | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> false
     }
 }
 
@@ -1433,13 +1433,13 @@ sema_stmt_dyn_path_root: fn(place: ^^TExpr, keys: ^[Bool], steps: ^[TExpr]) -> T
                 keys.push(
                     if operation == {
                         .DynIndexKey(_, _) -> true
-                        .DurationNew(_, _) | .LinesIter | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .GameSceneNew | .GameReplayRecord | .GameBackendHeadless | .GameBackendShouldContinue | .GameBackendPresent | .GameSceneOnFrame(_, _) | .GameSceneComponent | .GameSceneQuery | .GameAssetsImage | .GameAssetsSound | .GameInputBind | .GameInputPressed | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .SenderTrySend | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .EventMethod(_) | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynIndexAt(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> false
+                        .DurationNew(_, _) | .LinesIter | .IteratorIter(_) | .IteratorFlatten(_) | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .GameSceneNew | .GameReplayRecord | .GameBackendHeadless | .GameBackendShouldContinue | .GameBackendPresent | .GameSceneOnFrame(_, _) | .GameSceneComponent | .GameSceneQuery | .GameAssetsImage | .GameAssetsSound | .GameInputBind | .GameInputPressed | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .SenderTrySend | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .EventMethod(_) | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynIndexAt(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> false
                     },
                 )
                 steps.push(args[0].copy())
                 return root
             }
-            .DurationNew(_, _) | .LinesIter | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .GameSceneNew | .GameReplayRecord | .GameBackendHeadless | .GameBackendShouldContinue | .GameBackendPresent | .GameSceneOnFrame(_, _) | .GameSceneComponent | .GameSceneQuery | .GameAssetsImage | .GameAssetsSound | .GameInputBind | .GameInputPressed | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .SenderTrySend | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .EventMethod(_) | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> {}
+            .DurationNew(_, _) | .LinesIter | .IteratorIter(_) | .IteratorFlatten(_) | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .GameSceneNew | .GameReplayRecord | .GameBackendHeadless | .GameBackendShouldContinue | .GameBackendPresent | .GameSceneOnFrame(_, _) | .GameSceneComponent | .GameSceneQuery | .GameAssetsImage | .GameAssetsSound | .GameInputBind | .GameInputPressed | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .SenderTrySend | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .EventMethod(_) | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> {}
         }
     }
     place
@@ -1460,7 +1460,7 @@ sema_stmt_check_projected_assignment: fn(type_delta: ^[InternerDelta], tables: A
             if kp_written.stmt == None {
                 return sema_stmt_assign_exit(^check, exit_diagnostics, exit_reasons, "projected_assignment key path")
             }
-            return kp_written.stmt
+            return kp_written.stmt.copy()
         }
     }
     if target == {
@@ -1734,7 +1734,7 @@ sema_stmt_check_place_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTa
         span: place.span
         site: if operation == {
             .DynIndexKey(text, _) | .DynIndexAt(text, _) -> text
-            .DurationNew(_, _) | .LinesIter | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .GameSceneNew | .GameReplayRecord | .GameBackendHeadless | .GameBackendShouldContinue | .GameBackendPresent | .GameSceneOnFrame(_, _) | .GameSceneComponent | .GameSceneQuery | .GameAssetsImage | .GameAssetsSound | .GameInputBind | .GameInputPressed | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .SenderTrySend | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .EventMethod(_) | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> "…"
+            .DurationNew(_, _) | .LinesIter | .IteratorIter(_) | .IteratorFlatten(_) | .DataStreamNext | .RealtimeNextDeadline | .RealtimeReceipt | .RealtimeCancel | .RealtimeIsCanceled | .GameSceneNew | .GameReplayRecord | .GameBackendHeadless | .GameBackendShouldContinue | .GameBackendPresent | .GameSceneOnFrame(_, _) | .GameSceneComponent | .GameSceneQuery | .GameAssetsImage | .GameAssetsSound | .GameInputBind | .GameInputPressed | .DurationNsValue | .DurationScale | .DurationDivide | .AllocAlloc | .AllocTryAlloc | .AllocReset | .PreciseMethod(_, _) | .ReflectValueRead(_) | .ReflectValueFields | .ReflectFieldName | .ReflectFieldValue | .TaskJoin | .TaskDetach | .TaskPause | .TaskResume | .TaskCancel | .ChannelReceive | .ChannelTryReceive | .ChannelIsTimer | .ChannelIsInterval | .ChannelIsCanceled | .ChannelIsReady | .ChannelDelayMs | .ChannelClose | .SenderSend | .SenderTrySend | .ReactiveGet | .ReactiveSet | .ReactiveEffectMethod | .EventMethod(_) | .LayoutMethod(_) | .DynField | .DynAt | .DynInt | .DynText | .DynBool | .DynFloat | .DynToText | .DynEqualUnordered | .DynDecode(_, _) | .DynGetKey | .DynGetAt | .DynHas | .DynKeys | .DynLen(_, _) | .DynRemove | .DynBinary(_, _, _) | .DynCompare(_, _, _) | .DynSetPath(_, _, _) | .SerdeEncode(_) | .PluginInvoke(_, _) | .ReaderOver(_) | .ReaderReadU8 | .ReaderReadI8 | .ReaderReadU16Le | .ReaderReadU16Be | .ReaderReadI16Le | .ReaderReadI16Be | .ReaderReadU32Le | .ReaderReadU32Be | .ReaderReadI32Le | .ReaderReadI32Be | .ReaderReadU64Le | .ReaderReadU64Be | .ReaderReadI64Le | .ReaderReadI64Be | .ReaderReadF32Le | .ReaderReadF32Be | .ReaderReadF64Le | .ReaderReadF64Be | .ReaderPeek | .ReaderSeek | .ReaderSkip | .ReaderTake | .ReaderRemaining | .ReaderAtEnd | .CursorOver | .CursorTakeUntil | .CursorSkipWs | .CursorTakePattern(_, _) | .ReaderTakePattern(_, _) | .ProcessLines -> "…"
         }
         root: sema_stmt_dyn_path_root(place, ^keys, ^steps)
         _df_1778_2: sema_dyn_type(program.registration_graph.interner, ^type_delta)
@@ -2026,7 +2026,7 @@ sema_stmt_link_step: fn(tables: ASTTables, own: ASTTables, chain: ExprNode) -> S
         opt_field_view: ast_over_expr_opt_field(tables, own, chain)
         member_span: opt_field_view.member_span
         if !opt_field_view.flatten {
-            return Val(SemaLinkPlace{link: opt_field_view.base, span: Span{start: member_span.start - 2, end: member_span.start - 1}})
+            return Val(SemaLinkPlace{link: opt_field_view.base.copy(), span: Span{start: member_span.start - 2, end: member_span.start - 1}})
         }
     }
     None
@@ -2324,6 +2324,9 @@ sema_stmt_check_assignment_target: fn(type_delta: ^[InternerDelta], tables: ASTT
             if local == None {
                 sema_expr_number_label_write(program.registration_graph.interner, type_delta, sema_name_text(program, check.context, name), name_span, ast_over_expr_span(tables, check.tables_own, expr), written, ^check)
             }
+            if op == None && local == .Val(.Assign(_, _, value, _, _)) {
+                sema_stmt_lint_filter_rebuild(type_delta, sema_name_text(program, check.context, name), name_span, value, program, environment, ^check)
+            }
             local
         }
         .Field(_, _, _) -> sema_stmt_check_projected_assignment(^type_delta, tables, place_node, target, op, op_span, expr, program, environment, ^check)
@@ -2349,4 +2352,38 @@ sema_stmt_check_assignment_target: fn(type_delta: ^[InternerDelta], tables: ASTT
         check.diagnostics.push(sema_error("E0201", ast_over_expr_span(tables, check.tables_own, expr), "an ExpiringSecret loan cannot replace an owned value", "the callback parameter is a temporary read-only loan that ends when `.with` returns", "use the loan inside the callback and assign only a non-secret result"))
     }
     checked
+}
+
+// L0542: `values = values.filter(keep)` builds a list of the survivors and
+// drops the old one; `values.retain(keep)` keeps the same items, in the same
+// order, in the list's own storage, and a failing test leaves the list as it
+// was either way. Reported for an infallible `filter` of a List local whose
+// test is a function value or a lambda that captures nothing named `values`:
+// a test that reads the list could not run while `retain` holds it. The
+// fix rewrites the statement to the `retain` call with the test's own text.
+sema_stmt_lint_filter_rebuild: fn(type_delta: [InternerDelta], name: String, name_span: Span, value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
+    if value.kind == .ClosureMethod(receiver, .Filter, args) && args.len() == 1 && receiver.kind == .Local(list) && list.name == name {
+        if !sema_call_collections_list_receiver(program.registration_graph.interner, type_delta, receiver.ty) || !sema_stmt_retain_test(args[0], name) { return }
+        statement: Span{start: name_span.start, end: value.span.end}
+        ^diagnostic: sema_lint("L0542", statement, "`{name}` is rebuilt by `filter` to keep some of its items", "`filter` builds a new list of the items it keeps and the old list is then dropped, one allocation and one copy of every kept item on each pass; `retain` keeps the same items in the same order inside `{name}`'s own storage, and a failing test leaves `{name}` as it was either way", "Keep the items in place: `{name}.retain(…)` with the same test")
+        graph: program.registration_graph
+        if sema_scope_caller_index(environment, graph) == .Val(caller) && sema_stmt_source_text(graph.modules[caller].source_bytes, args[0].span) == .Val(test_text) {
+            diagnostic = diagnostic_with_edit_grade(diagnostic, TextEdit{span: statement, new_text: "{name}.retain({test_text})"}, DiagnosticFixApplicability.Suggested, DiagnosticFixSafety.NeedsReview)
+        }
+        check.diagnostics.push(diagnostic)
+    }
+}
+
+// Whether `test`, the test a `filter` of `name` runs, could run while
+// `retain` holds `name`: a function value of another name, or a lambda that
+// captures nothing named `name`.
+sema_stmt_retain_test: fn(test: TExpr, name: String) -> Bool {
+    if test.kind == .Local(local) { return local.name != name }
+    if test.kind == .Lambda(lambda) {
+        loop capture in lambda.captures {
+            if capture.source == name { return false }
+        }
+        return true
+    }
+    false
 }

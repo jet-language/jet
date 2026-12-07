@@ -172,8 +172,8 @@ process_execution_policy_material: fn(spec: I64) -> I64 {
     process_execution_material_field(text, rt_static_text("stderr"), process_execution_mode(fd_word(spec, PROCESS_SPEC_STDERR)))
     process_execution_material_field(text, rt_static_text("detached"), if (fd_word(spec, PROCESS_SPEC_DETACHED) & I64{255} == I64{0}) { rt_static_text("false") } else { rt_static_text("true") })
     process_execution_material_field(text, rt_static_text("terminal"), if (fd_word(spec, PROCESS_SPEC_TERMINAL) == I64{0}) { rt_static_text("none") } else { rt_static_text("requested") })
-    // Only a spec that pins CPUs, sets an I/O priority or asks for a memory
-    // scope adds those fields, so every other digest stays.
+    // Only a spec that pins CPUs, sets an I/O priority, asks for a memory
+    // scope or isolates its child adds those fields, so every other digest stays.
     cpus: fd_word(spec, PROCESS_SPEC_CPU_AFFINITY)
     if (cpus != I64{0}) {
         affinity: process_execution_affinity_text(cpus)
@@ -186,9 +186,22 @@ process_execution_policy_material: fn(spec: I64) -> I64 {
         jet_rt_string_drop(io_priority)
     }
     if (fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE) != I64{0}) {
-        scope: process_execution_decimal(fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_BYTES))
+        scope: process_execution_scope_text(spec)
         process_execution_material_field(text, rt_static_text("memory-scope"), scope)
         jet_rt_string_drop(scope)
+    }
+    isolation: process_execution_isolation_text(spec)
+    if (isolation != I64{0}) {
+        process_execution_material_field(text, rt_static_text("isolate"), isolation)
+        jet_rt_string_drop(isolation)
+    }
+    binds: fd_word(spec, PROCESS_SPEC_BINDS)
+    at = I64{0}
+    loop binds != I64{0} && at < fd_word(binds, I64{0}) {
+        bind: process_execution_bind_text(wrapping(fd_word(binds, I64{16}) + at * PROCESS_ENV_ROW_BYTES))
+        process_execution_material_field(text, rt_static_text("bind"), bind)
+        jet_rt_string_drop(bind)
+        at += I64{1}
     }
     jet_rt_string_drop(names)
     process_text_list_drop(envkeys, false)
@@ -226,12 +239,29 @@ process_execution_limits: fn(spec: I64) -> I64 {
         process_text_list_take(list, entry)
         jet_rt_string_drop(io_priority)
     }
-    // `memory-scope=<bytes>`, only when the spec asks for one.
+    // `memory-scope=<bytes>[,high=N][,swap=N]`, only when the spec asks for one.
     if (fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE) != I64{0}) {
-        scope: process_execution_decimal(fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_BYTES))
+        scope: process_execution_scope_text(spec)
         entry: scheduler_text_concat(rt_static_text("memory-scope="), scope)
         process_text_list_take(list, entry)
         jet_rt_string_drop(scope)
+    }
+    // `isolate=root|caller[,host-network]` and each `bind=SOURCE:TARGET`,
+    // only when the spec isolates its child.
+    isolation: process_execution_isolation_text(spec)
+    if (isolation != I64{0}) {
+        entry: scheduler_text_concat(rt_static_text("isolate="), isolation)
+        process_text_list_take(list, entry)
+        jet_rt_string_drop(isolation)
+    }
+    binds: fd_word(spec, PROCESS_SPEC_BINDS)
+    at = I64{0}
+    loop binds != I64{0} && at < fd_word(binds, I64{0}) {
+        bind: process_execution_bind_text(wrapping(fd_word(binds, I64{16}) + at * PROCESS_ENV_ROW_BYTES))
+        entry: scheduler_text_concat(rt_static_text("bind="), bind)
+        process_text_list_take(list, entry)
+        jet_rt_string_drop(bind)
+        at += I64{1}
     }
     list
 }
@@ -427,12 +457,16 @@ process_receipt_build: fn(spec: I64, pid: I64, code: I64, success: Bool, signal:
 // largest single process) or, under a memory_scope, the scope's memory.peak
 // (all its processes together, rounded up to KiB); user_cpu_ns and
 // system_cpu_ns of the child and the descendants it waited for. A negative
-// word (not reaped here) leaves all three absent.
+// CPU word (not reaped here) leaves all three absent; a negative peak alone
+// (the reap could not tell the child's peak from this process's) leaves the
+// peak absent.
 process_receipt_usage: fn(receipt: I64, peak_kib: I64, user_ns: I64, system_ns: I64) {
-    if (peak_kib < I64{0} || user_ns < I64{0} || system_ns < I64{0}) {
+    if (user_ns < I64{0} || system_ns < I64{0}) {
         return
     }
-    fd_put(receipt, PROCESS_RECEIPT_PEAK_MEMORY, jet_int_owned_from_i64(peak_kib * I64{1024}))
+    if (peak_kib >= I64{0}) {
+        fd_put(receipt, PROCESS_RECEIPT_PEAK_MEMORY, jet_int_owned_from_i64(peak_kib * I64{1024}))
+    }
     fd_put(receipt, PROCESS_RECEIPT_USER_CPU, jet_int_owned_from_i64(user_ns))
     fd_put(receipt, PROCESS_RECEIPT_SYSTEM_CPU, jet_int_owned_from_i64(system_ns))
 }

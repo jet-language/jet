@@ -80,7 +80,7 @@ use {
         ast_over_stmt_unsafe,
         ast_over_stmt_val,
         ast_over_stmt_while,
-        ast_over_stmt_yield,
+        ast_over_stmt_emit,
         ast_over_lvalue,
         ast_list_owned,
         name_empty,
@@ -176,7 +176,7 @@ jfmt_stmt_span: fn(tables: ASTTables, own: ASTTables, stmt: StmtNode) -> Span {
         .AssumeDet -> ast_over_stmt_assume_det(tables, own, stmt).span
         .Transact -> ast_over_stmt_transact(tables, own, stmt).span
         .ScopeMember -> ast_over_stmt_scope_member(tables, own, stmt).span
-        .Yield -> ast_over_stmt_yield(tables, own, stmt).span
+        .Emit -> ast_over_stmt_emit(tables, own, stmt).span
     }
 }
 
@@ -212,7 +212,6 @@ jfmt_policy_key_name: fn(key: PolicyKey) -> String {
         .LinkOverride -> "link_override"
         .HostFacts -> "host_facts"
         .ExplicitUnits -> "explicit_units"
-        .Copies -> "copies"
         .Runtime -> "runtime"
     }
 }
@@ -230,7 +229,6 @@ jfmt_policy_value_display: fn(value: PolicyValue) -> String {
         .Track -> ".Track"
         .Skip -> ".Skip"
         .Allow -> ".Allow"
-        .Explicit -> ".Explicit"
         .NoEager -> ".NoEager"
         .Only -> ".Only"
     }
@@ -242,7 +240,7 @@ jfmt_fmt_policy_entry: fn(f: ^JetFmt, declaration: PolicyDeclaration) {
     jfmt_write(^f, jfmt_policy_key_name(declaration.key))
     if declaration.value == {
         .Limit(limit) -> jfmt_write(^f, "({limit})")
-        .Explicit | .NoEager | .Only -> {
+        .NoEager | .Only -> {
             jfmt_write(^f, ": ")
             jfmt_write(^f, jfmt_policy_value_display(declaration.value))
         }
@@ -272,7 +270,7 @@ jfmt_block_marker: fn(f: JetFmt, tables: ASTTables, own: ASTTables, stmt: StmtNo
                 if target != span { skip }
                 tracked: if declaration.value == {
                     .Track | .Skip -> true
-                    .Enabled | .Limit(_) | .Forbid | .Default | .GateOnly | .Obligations | .Relaxed | .PerSite | .Allow | .Explicit | .NoEager | .Only -> false
+                    .Enabled | .Limit(_) | .Forbid | .Default | .GateOnly | .Obligations | .Relaxed | .PerSite | .Allow | .NoEager | .Only -> false
                 }
                 if !tracked { skip }
                 // The tracked mode prints as a bare name after its label.
@@ -342,13 +340,13 @@ jfmt_block_marker: fn(f: JetFmt, tables: ASTTables, own: ASTTables, stmt: StmtNo
         .Live -> Val(JetFmtBlockMarker{name: "Live", negated: false, args: [JetFmtMarkerArgument]{}})
         .AssumeDet -> {
             assume_det_view: ast_over_stmt_assume_det(tables, own, stmt)
-            reason_expr: assume_det_view.reason_expr.move()
+            reason_expr: assume_det_view.reason_expr.copy()
             Val(JetFmtBlockMarker{name: "Nondeterministic", negated: false, args: [JetFmtMarkerArgument]{JetFmtMarkerArgument.Expr{label: None, value: reason_expr}}})
         }
         .Transact -> {
             Val(JetFmtBlockMarker{name: "Transact", negated: false, args: [JetFmtMarkerArgument]{}})
         }
-        .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Switched | .TaskGroup | .Layout | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Yield | .ScopeMember | .DeferClose | .Defer -> None
+        .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Switched | .TaskGroup | .Layout | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Emit | .ScopeMember | .DeferClose | .Defer -> None
     }
 }
 
@@ -946,7 +944,7 @@ jfmt_fmt_statement_rules: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt
             ast_over_expr_source_start(tables, own, expr)
         }
         .Assign -> jfmt_stmt_gap_next(tables, own, stmt)
-        .Val | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> jfmt_stmt_start(tables, own, stmt)
+        .Val | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> jfmt_stmt_start(tables, own, stmt)
     }
     jfmt_fmt_rules_before(tables, own, ^f, RuleSite.Statement, start)
 }
@@ -966,14 +964,14 @@ jfmt_comptime_else_chain: fn(tables: ASTTables, own: ASTTables, f: JetFmt, body:
             }
             index >= 3 && f.src_bytes[index - 3] == 101 && f.src_bytes[index - 2] == 108 && f.src_bytes[index - 1] == 115 && f.src_bytes[index] == 101
         }
-        .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> false
+        .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
     }
 }
 
 jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode) {
     is_switched: if ast_over_stmt_kind(tables, own, stmt) == {
         .Switched -> true
-        .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> false
+        .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
     }
     if !is_switched {
         jfmt_fmt_statement_rules(tables, own, ^f, stmt)
@@ -1067,10 +1065,10 @@ jfmt_fmt_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, stmt: StmtNode)
                 jfmt_fmt_expr(tables, own, ^f, e, JFMT_PREC_OR_FALLBACK)
             }
         }
-        .Yield -> {
+        .Emit -> {
             // A collecting loop's item has no source word: it is the body's
             // final expression.
-            yield_view: ast_over_stmt_yield(tables, own, stmt)
+            yield_view: ast_over_stmt_emit(tables, own, stmt)
             jfmt_fmt_expr(tables, own, ^f, yield_view.value, JFMT_PREC_OR_FALLBACK)
         }
         .While -> {
@@ -2069,7 +2067,7 @@ jfmt_fmt_arm_body: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, body: [Stmt
     // dispatch unreadable when the next arm starts with a leading dot.
     first_is_return: if ast_over_stmt_kind(tables, own, body[0]) == {
         .Return -> true
-        .Expr | .Val | .Assign | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> false
+        .Expr | .Val | .Assign | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
     }
     force: force_braces && !first_is_return
     if was_braceless && force {
@@ -2544,10 +2542,10 @@ jfmt_fmt_bind_renamed: fn(f: ^JetFmt, elem: BindName, mutable: Bool) {
 
 jfmt_fmt_bind_pattern: fn(f: ^JetFmt, pat: BindPattern, mutable: Bool) {
     if pat == {
-        .Struct(type_name, _, fields, rest, _) -> {
+        .Struct(type_name_value, _, fields, rest, _) -> {
             // Emit `Type{x, y}`.
             // Preserve a `field: rename` and a trailing `..`.
-            jfmt_write(^f, jfmt_name(f, type_name))
+            jfmt_write(^f, jfmt_name(f, type_name_value))
             jfmt_write(^f, "{{")
             loop index in 0..<fields.len() {
                 if index > 0 { jfmt_write(^f, ", ") }
@@ -2633,7 +2631,7 @@ jfmt_single_str_lit: fn(names: NameTable, tables: ASTTables, own: ASTTables, e: 
 jfmt_fmt_layout_stmt: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, layout_name: String, stmt: StmtNode) {
     resugars: if ast_over_stmt_kind(tables, own, stmt) == {
         .Expr | .DeferClose | .Val -> true
-        .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember -> false
+        .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember -> false
     }
     if !resugars {
         jfmt_fmt_stmt(tables, own, ^f, stmt)

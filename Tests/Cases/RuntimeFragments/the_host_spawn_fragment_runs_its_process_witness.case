@@ -1,0 +1,38 @@
+# The HostSpawn runtime test fragment
+# (Compiler/JetRuntime/Tests/Fragments.fixture/HostSpawnTests.jet) lowers with
+# the whole runtime as one library, and its C witness
+# (Compiler/JetRuntime/Tests/HostSpawnTests.c) links against that object and
+# runs: the `c` transport's steps (Tools/Agent/CompilerRegistries.jet
+# c_verdict). The library step leaves no issues file, so every runtime
+# function lowered with no internal error. Without a writable cgroup v2
+# parent the witness first prints that it skipped its memory_scope check, so
+# the verdict is its closing line.
+requires: os-name:linux
+requires: arch:x86_64
+requires: tool:cc
+requires: tool:as
+mkdir: scratch
+step unit: jet {root}/Compiler/Toolchain/RuntimePack.jet --root {root}/Compiler unit library --test HostSpawn
+timeout: 600s
+exit: 0
+mkdir: library/Source
+rename: library/unit.jet library/Source/Runtime.jet
+step library: jet doc {work}/library/Source/Runtime.jet
+cwd: library/Source
+env: JET_FRONT_LIBRARY_OBJECT_OUTPUT={work}/jet_runtime_jet
+env: JET_FRONT_LIBRARY_LIFECYCLE={root}/Compiler/JetRuntime/lifecycle.list
+timeout: 1800s
+exit: 0
+file: jet_runtime_jet.issues absent # the front lowered every function of the unit
+file: jet_runtime_jet.o exists
+write: fault-report.S = "    .text\n    .globl jet_rt_fault_report\n    .type jet_rt_fault_report, @function\njet_rt_fault_report:\n    .include \"{root}/Compiler/JetRuntime/Assets/FaultReport/report.S\"\n    .size jet_rt_fault_report, . - jet_rt_fault_report\n    .section .note.GNU-stack,\"\",@progbits\n"
+step: as --64 -o fault-report.o fault-report.S
+exit: 0
+step: cc -std=c11 -Wall -Wextra -Werror {root}/Compiler/JetRuntime/Tests/HostSpawnTests.c jet_runtime_jet.o fault-report.o -lpthread -ldl -lm -o witness
+exit: 0
+step run: {work}/witness
+env: TMPDIR={work}/scratch
+timeout: 120s
+exit: 0
+stdout: $= "process raw: ok\n"
+stderr: empty

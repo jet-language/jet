@@ -1,7 +1,7 @@
 // One graph node, region, or nested block per statement of a function body.
 use {
     textparse: core.text.parse
-    jet_foundation.[ast_name_text, name_empty, ASTTables, ExprNode, PatternNode, Span, StmtNode, SwitchArm, ast_expr_span, foundation_byte_text, policy_key_name, ast_pattern_absent, ast_pattern_bin_match, ast_pattern_err, ast_pattern_kind, ast_pattern_list, ast_pattern_map, ast_pattern_ok, ast_pattern_or, ast_pattern_present, ast_pattern_range, ast_pattern_str_match, ast_pattern_struct, ast_pattern_variant, ast_stmt_assign, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_break, ast_stmt_break_label, ast_stmt_break_label_value, ast_stmt_break_value, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_continue, ast_stmt_continue_label, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_defer_close, ast_stmt_expr, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_return, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, ast_stmt_yield, ast_expr_kind, ast_expr_list_lit, ast_expr_pattern_test, ast_lvalue, ast_list_owned, ast_view_owned]
+    jet_foundation.[ast_name_text, name_empty, ASTTables, ExprNode, PatternNode, Span, StmtNode, SwitchArm, ast_expr_span, foundation_byte_text, policy_key_name, ast_pattern_absent, ast_pattern_bin_match, ast_pattern_err, ast_pattern_kind, ast_pattern_list, ast_pattern_map, ast_pattern_ok, ast_pattern_or, ast_pattern_present, ast_pattern_range, ast_pattern_str_match, ast_pattern_struct, ast_pattern_variant, ast_stmt_assign, ast_stmt_assume_det, ast_stmt_authority_scope, ast_stmt_break, ast_stmt_break_label, ast_stmt_break_label_value, ast_stmt_break_value, ast_stmt_comptime_block, ast_stmt_comptime_if, ast_stmt_comptime_switch, ast_stmt_context_block, ast_stmt_continue, ast_stmt_continue_label, ast_stmt_counted_loop, ast_stmt_defer, ast_stmt_defer_close, ast_stmt_expr, ast_stmt_for, ast_stmt_impure, ast_stmt_kind, ast_stmt_layout, ast_stmt_live, ast_stmt_loop, ast_stmt_policy, ast_stmt_reactive, ast_stmt_region, ast_stmt_return, ast_stmt_scope_member, ast_stmt_shield, ast_stmt_switch, ast_stmt_switched, ast_stmt_task_group, ast_stmt_transact, ast_stmt_unsafe, ast_stmt_val, ast_stmt_while, ast_stmt_emit, ast_expr_kind, ast_expr_list_lit, ast_expr_pattern_test, ast_lvalue, ast_list_owned, ast_view_owned]
     jet_parser.[jfmt_is_subjectless_guard, jfmt_uses_classic_if_spelling]
     jet_semindex.[SemIndex]
 }
@@ -28,7 +28,7 @@ stmt_row_step: fn(tables: ASTTables, stmt: StmtNode) -> Int {
             value: assign_view.value
             multi_input_item_count(tables, value)
         }
-        .Expr | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> 0
+        .Expr | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> 0
     }
     extra: if items > 2 { items - 2 } else { 0 }
     130 + extra * 55
@@ -46,7 +46,7 @@ project_stmt: fn(g: ^GraphBuilder, index: SemIndex, src: String, stmt: StmtNode,
             b: val_view.binding
             bname: ast_name_text(g.ast_names, b.name)
             node_id: "{g.graph_id}:stmt:{ordinal}:binding"
-            ty: binding_type(g, bname, b)
+            ty: binding_type(g, index, bname, b)
             binding_span: binding_source_span(g.tables, src, b)
             add_node(^g, node_id, "binding", ast_name_text(g.ast_names, b.name), binding_span, x, y, [String]{"local"}, [String]{"rename_binding", "edit_inline_expr", "source_jump"})
             meta: meta_attr_json(g.ast_names, g.tables, b.meta)
@@ -55,6 +55,7 @@ project_stmt: fn(g: ^GraphBuilder, index: SemIndex, src: String, stmt: StmtNode,
             output_pin: add_pin(^g, node_id, ast_name_text(g.ast_names, b.name), "output", ty, "", false)
             g.local_pins[bname] = output_pin
             g.local_types[bname] = ty
+            record_channel_halves(^g, index, b)
             init_span: if b.pattern == None { binding_init_span(g.tables, src, b) } else { ast_expr_span(g.tables, b.init) }
             connect_expr_to_input_with_span(^g, index, src, b.init, init_span, ordinal, "init", node_id, input_pin, x - 220, y)
         }
@@ -138,19 +139,19 @@ project_stmt: fn(g: ^GraphBuilder, index: SemIndex, src: String, stmt: StmtNode,
                     .Assign -> {
                         assign_view_2: ast_stmt_assign(g.tables, step_stmt)
                         target: ast_lvalue(g.tables, assign_view_2.place)
-                        value: assign_view_2.value.move()
+                        value: assign_view_2.value.copy()
                         pin: add_pin(^g, node_id, "afterthought", "input", "Value", "", false)
                         afterthought_span: Span{start: lvalue_span(target).start, end: expr_source_end(g.tables, value)}
                         connect_expr_to_input_with_span(^g, index, src, value, afterthought_span, ordinal * 10 + 2, "afterthought", node_id, pin, x - 220, y + 60)
                     }
                     .Expr -> {
                         expr_view_2: ast_stmt_expr(g.tables, step_stmt)
-                        value: expr_view_2.expr.move()
+                        value: expr_view_2.expr.copy()
                         pin: add_pin(^g, node_id, "afterthought", "input", "Value", "", false)
                         value_span: ast_expr_span(g.tables, value)
                         connect_expr_to_input_with_span(^g, index, src, value, value_span, ordinal * 10 + 2, "afterthought", node_id, pin, x - 220, y + 60)
                     }
-                    .Val | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {}
+                    .Val | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {}
                 }
             }
             project_stmt_block(^g, index, src, body, ordinal * 100 + 30, x + 230, y + 200)
@@ -360,31 +361,48 @@ project_stmt: fn(g: ^GraphBuilder, index: SemIndex, src: String, stmt: StmtNode,
             project_stmt_block(^g, index, src, body, ordinal * 100 + 190, x + 230, y + 70)
         }
         .ContextBlock -> {
+            fields: ast_view_owned(ast_stmt_context_block(g.tables, stmt).fields)
             body: ast_view_owned(ast_stmt_context_block(g.tables, stmt).body)
             span: ast_stmt_context_block(g.tables, stmt).span
-            add_region(^g, ordinal, "scope", "scope", span)
+            ^deadline: ExprNode?{None}
+            ^names: [String]{}
+            loop field in fields {
+                fname: ast_name_text(g.ast_names, field.name)
+                if fname == "deadline" { deadline = Val(field.value.copy()) }
+                names.push(fname)
+            }
+            if deadline == {
+                .Val(budget) -> {
+                    add_region(^g, ordinal, "deadline", "#Deadline", span)
+                    node_id: "{g.graph_id}:stmt:{ordinal}:deadline"
+                    budget_span: ast_expr_span(g.tables, budget)
+                    add_node(^g, node_id, "deadline", "#Deadline({snippet(src, budget_span)})", span, x, y, [String]{"task"}, [String]{"edit_inline_expr", "source_jump"})
+                    add_inline(^g, node_id, ordinal, "budget", src, budget_span)
+                }
+                .None -> add_region(^g, ordinal, "context", if names.contains("frame") { "#Frame" } else { "#Context({names.join(", ")})" }, span)
+            }
             project_stmt_block(^g, index, src, body, ordinal * 100 + 200, x + 230, y + 70)
         }
         .Live -> {
             body: ast_view_owned(ast_stmt_live(g.tables, stmt).body)
             span: ast_stmt_live(g.tables, stmt).span
-            add_region(^g, ordinal, "scope", "scope", span)
+            add_region(^g, ordinal, "live", "#Live", span)
             project_stmt_block(^g, index, src, body, ordinal * 100 + 200, x + 230, y + 70)
         }
         .AssumeDet -> {
             body: ast_view_owned(ast_stmt_assume_det(g.tables, stmt).body)
             span: ast_stmt_assume_det(g.tables, stmt).span
-            add_region(^g, ordinal, "scope", "scope", span)
+            add_region(^g, ordinal, "assume_det", "#AssumeDet", span)
             project_stmt_block(^g, index, src, body, ordinal * 100 + 200, x + 230, y + 70)
         }
         .Transact -> {
             body: ast_view_owned(ast_stmt_transact(g.tables, stmt).body)
             span: ast_stmt_transact(g.tables, stmt).span
-            add_region(^g, ordinal, "scope", "scope", span)
+            add_region(^g, ordinal, "transact", "transact", span)
             project_stmt_block(^g, index, src, body, ordinal * 100 + 200, x + 230, y + 70)
         }
-        .Yield -> {
-            yield_view: ast_stmt_yield(g.tables, stmt)
+        .Emit -> {
+            yield_view: ast_stmt_emit(g.tables, stmt)
             value: yield_view.value
             span: yield_view.span
             node_id: "{g.graph_id}:stmt:{ordinal}:yield"
@@ -666,8 +684,11 @@ balance_closing_parens: fn(text: String) -> String {
     ^opens: 0
     ^closes: 0
     loop byte in text.bytes() {
-        if byte == 40 { opens += 1 }
-        if byte == 41 { closes += 1 }
+        if byte == {
+            40 -> opens += 1
+            41 -> closes += 1
+            else -> {}
+        }
     }
     ^closing: ""
     loop _ in closes..<opens { closing = "{closing})" }

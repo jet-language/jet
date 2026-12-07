@@ -1,0 +1,424 @@
+// core.mem.native - the private native tools Jet's own runtime port and
+// owner-admitted native providers build on.
+//
+// The module is `priv(toolchain)`: Core, the packages of the Jet
+// distribution that supplied Core, and an outside package the Jet compiler's
+// native provider registry admits at the exact content hash its lock records
+// reach it; any other package's `use` or path into it is E0605. Each tool
+// checks its contract where the value is made or read: a fill-once slot
+// refuses a second fill and a read of an empty or taken slot, and a byte
+// extent refuses a negative length, a null pointer for bytes, and a load past
+// its end. An atomic word is one 4- or 8-byte word tasks change without
+// ever seeing half of a change, under an order its operation's type admits.
+// An exact word is the one owned word that holds an exact Int, and a clone
+// read from an atomic word holds the number until the clone is dropped.
+use {
+    mem: core.mem
+}
+
+/// Why an `Uninit` slot refused a step: it holds no value yet, it already
+/// holds one, or its value was taken.
+#Error
+InitError: enum {
+    Empty,
+    AlreadyFilled,
+    Taken,
+
+    impl Display {
+        /// The caller-facing sentence.
+        ///
+        /// ```jet
+        /// InitError.Taken.display() // => The slot's value was already taken.
+        /// ```
+        display: fn(self) -> String {
+            if self == {
+                .Empty -> "The slot holds no value yet."
+                .AlreadyFilled -> "The slot already holds a value."
+                .Taken -> "The slot's value was already taken."
+            }
+        }
+    }
+}
+
+/// A slot filled at most once: empty, then filled by `write_once`, then
+/// taken by `take`, never filled again. `borrow_initialized` reads the value
+/// in place, and the slot cannot be filled or taken while that read lives.
+Uninit: struct<T> {
+    priv slot: [T]{[]},
+    priv taken: Bool{false},
+
+    /// An empty slot.
+    ///
+    /// ```jet
+    /// slot: Uninit<String>.new()
+    /// slot.borrow_initialized() == .Err(.Empty) // => true
+    /// ```
+    new: fn() -> Uninit<T> { Uninit<T>{} }
+
+    /// Fills the slot with `value`. A slot that already holds a value is
+    /// `InitError.AlreadyFilled` and one whose value was taken is
+    /// `InitError.Taken`; either refusal drops `value` once, here.
+    ///
+    /// ```jet
+    /// ^slot: Uninit<String>.new()
+    /// filled: slot.write_once("first") == .Ok(_)
+    /// refused: slot.write_once("second") == .Err(.AlreadyFilled)
+    /// filled // => true
+    /// refused // => true
+    /// ```
+    write_once: fn(^self, value: ^^T) InitError! {
+        if self.taken { return Err(InitError.Taken) }
+        if self.slot.len() > 0 { return Err(InitError.AlreadyFilled) }
+        self.slot.push(value)
+    }
+
+    /// A read view of the value, one item long, never a copy.
+    /// `InitError.Empty` before `write_once`, `InitError.Taken` after `take`.
+    ///
+    /// ```jet
+    /// ^slot: Uninit<String>.new()
+    /// slot.write_once("first") !! panic("{err}")
+    /// shown: if slot.borrow_initialized() == {
+    ///     .Ok(view) -> view[0].copy()
+    ///     .Err(_) -> ""
+    /// }
+    /// shown // => first
+    /// ```
+    borrow_initialized: fn(self) -> View<T> InitError! from self {
+        if self.slot.len() == 0 {
+            return Err(if self.taken { InitError.Taken } else { InitError.Empty })
+        }
+        Ok(self.slot[0..<1])
+    }
+
+    /// Moves the value out and leaves the slot taken for good.
+    /// `InitError.Empty` before `write_once`, `InitError.Taken` on a second
+    /// take.
+    ///
+    /// ```jet
+    /// ^slot: Uninit<String>.new()
+    /// slot.write_once("first") !! panic("{err}")
+    /// value: slot.take() !! ""
+    /// again: slot.take() == .Err(.Taken)
+    /// value // => first
+    /// again // => true
+    /// ```
+    take: fn(^self) -> T InitError! {
+        if self.taken { return Err(InitError.Taken) }
+        value: self.slot.pop() ?? return Err(InitError.Empty)
+        self.taken = true
+        Ok(value)
+    }
+}
+
+/// Why a `ByteExtent` refused: a negative length, a null pointer for a
+/// nonzero length, or a load that reaches past the extent's end.
+#Error
+ExtentError: enum {
+    NegativeLength,
+    NullPointer,
+    OutOfBounds,
+
+    impl Display {
+        /// The caller-facing sentence.
+        ///
+        /// ```jet
+        /// ExtentError.NullPointer.display() // => The byte extent's pointer is null.
+        /// ```
+        display: fn(self) -> String {
+            if self == {
+                .NegativeLength -> "The byte extent's length is negative."
+                .NullPointer -> "The byte extent's pointer is null."
+                .OutOfBounds -> "The load reaches past the byte extent's end."
+            }
+        }
+    }
+}
+
+/// The byte order a fixed-width load reads: least significant byte first,
+/// most significant first, or the build target's own. Every code generator
+/// Jet ships stores words least significant byte first, so `.Native` reads
+/// as `.Little`.
+ByteOrder: enum {
+    Little,
+    Big,
+    Native,
+}
+
+/// The bytes a native owner keeps alive at a raw pointer, read through an
+/// ordinary View tied to that owner and fixed-width loads checked against
+/// the extent's length.
+ByteExtent: struct {
+    priv bytes: View<U8>,
+
+    /// The `length` bytes at `pointer`. `length` below zero is
+    /// `ExtentError.NegativeLength`; a null `pointer` is allowed only for a
+    /// zero length, else `ExtentError.NullPointer`. The extent lives no
+    /// longer than `owner`.
+    #Unsafe("`pointer` names `length` live bytes that `owner` keeps alive and unchanged by anything else while the extent lives")
+    from_raw: fn<O>(pointer: *U8, length: Int, owner: O) -> ByteExtent ExtentError! from owner {
+        if length < 0 { return Err(ExtentError.NegativeLength) }
+        if length > 0 && mem.address_of(pointer.*) == 0 { return Err(ExtentError.NullPointer) }
+        Ok(ByteExtent{bytes: mem.window(owner, pointer, length)})
+    }
+
+    /// The extent's bytes as a read view, never a copy.
+    bytes: fn(self) -> View<U8> from self { self.bytes }
+
+    /// How many bytes the extent holds.
+    len: fn(self) -> Int { self.bytes.len() }
+
+    /// The 2-byte word at `offset` in `order`; `ExtentError.OutOfBounds`
+    /// unless all 2 bytes lie inside the extent.
+    load_u16: fn(self, offset: Int, order: ByteOrder) -> U16 ExtentError! {
+        U16{extent_word(self.bytes, offset, 2, order)!}
+    }
+
+    /// The 4-byte word at `offset` in `order`, bounded as `load_u16` is.
+    load_u32: fn(self, offset: Int, order: ByteOrder) -> U32 ExtentError! {
+        U32{extent_word(self.bytes, offset, 4, order)!}
+    }
+
+    /// The 8-byte word at `offset` in `order`, bounded as `load_u16` is.
+    load_u64: fn(self, offset: Int, order: ByteOrder) -> U64 ExtentError! {
+        extent_word(self.bytes, offset, 8, order)!
+    }
+
+    /// The 2-byte word at `offset` in `order` as two's complement bits.
+    load_i16: fn(self, offset: Int, order: ByteOrder) -> I16 ExtentError! {
+        bits: Int{extent_word(self.bytes, offset, 2, order)!}
+        I16{if bits >= 32768 { bits - 65536 } else { bits }}
+    }
+
+    /// The 4-byte word at `offset` in `order` as two's complement bits.
+    load_i32: fn(self, offset: Int, order: ByteOrder) -> I32 ExtentError! {
+        bits: Int{extent_word(self.bytes, offset, 4, order)!}
+        I32{if bits >= 2147483648 { bits - 4294967296 } else { bits }}
+    }
+
+    /// The 8-byte word at `offset` in `order` as two's complement bits.
+    load_i64: fn(self, offset: Int, order: ByteOrder) -> I64 ExtentError! {
+        bits: extent_word(self.bytes, offset, 8, order)!
+        if bits < U64{0x8000000000000000} { return I64{bits} }
+        // bits - 2^64, stepped so no intermediate leaves I64.
+        I64{bits - U64{0x8000000000000000}} - I64{0x7fffffffffffffff} - I64{1}
+    }
+}
+
+// The `width`-byte word at `offset` in `bytes`, read in `order`. The bound
+// `offset > bytes.len() - width` cannot overflow: the length is not negative
+// and `width` is at most 8.
+priv extent_word: fn(bytes: View<U8>, offset: Int, width: Int, order: ByteOrder) -> U64 ExtentError! {
+    if offset < 0 || offset > bytes.len() - width { return Err(ExtentError.OutOfBounds) }
+    big: if order == {
+        .Big -> true
+        .Little | .Native -> false
+    }
+    ^word: U64{0}
+    loop step in 0..<width {
+        index: if big { offset + step } else { offset + width - 1 - step }
+        word = (word << 8) | U64{bytes[index]}
+    }
+    Ok(word)
+}
+
+/// The orders an atomic word's load takes. `.Relaxed` makes the load atomic
+/// and no more; `.Acquire` also makes every write the store it reads
+/// published visible after it; `.SeqCst` also puts it in the one order every
+/// SeqCst operation shares. A release names no load, so `.Release` here is a
+/// type error.
+LoadOrder: enum {
+    Relaxed,
+    Acquire,
+    SeqCst,
+}
+
+/// The orders an atomic word's store takes. `.Release` publishes every
+/// write before the store to the load that reads it with `.Acquire`.
+StoreOrder: enum {
+    Relaxed,
+    Release,
+    SeqCst,
+}
+
+/// The orders an atomic word's read-modify-write (swap and the success of a
+/// compare-exchange) takes: its read acquires, its write releases, or both.
+Order: enum {
+    Relaxed,
+    Acquire,
+    Release,
+    AcqRel,
+    SeqCst,
+}
+
+/// The one owned word holding an exact Int: the number itself while it fits
+/// the word's inline range, else the owner of the number's shared storage.
+/// It moves and never copies; `retain` is the one way to a second owner.
+#!Copy
+ExactWord: struct {
+    priv value: Int,
+
+    /// The exact word that owns `value`.
+    ///
+    /// ```jet
+    /// ExactWord.from_int(42).borrow() // => 42
+    /// ```
+    from_int: fn(value: ^^Int) -> ExactWord { ExactWord{value: value} }
+
+    /// The number this word holds. An Int has no borrowed form, so the read
+    /// is the Int itself: an inline number is the word, and a larger one
+    /// shares the word's storage.
+    borrow: fn(self) -> Int { self.value }
+
+    /// A second owner of the same number. The storage is shared, never
+    /// copied.
+    ///
+    /// ```jet
+    /// first: ExactWord.from_int(1 << 100)
+    /// second: first.retain()
+    /// second.borrow() == first.borrow() // => true
+    /// ```
+    retain: fn(self) -> ExactWord { ExactWord{value: self.value} }
+
+    /// The number, moved out of the word.
+    consume: fn(^^self) -> Int { self.value }
+
+    /// The number as an I64, or a `RangeError` when it lies outside I64's
+    /// range, the refusal a checked conversion makes.
+    ///
+    /// ```jet
+    /// (ExactWord.from_int(-7).to_i64() !! I64{0}) == I64{-7} // => true
+    /// ExactWord.from_int(1 << 63).to_i64() == .Err(_) // => true
+    /// ```
+    to_i64: fn(self) -> I64 RangeError! {
+        Ok(checked(I64{self.value}) ?? return Err(RangeError{reason: "exact Int {self.value} lies outside I64"}))
+    }
+
+    /// A clone of the exact Int `word` publishes. The read holds a hazard on
+    /// the published word, loads the word again, and retries while the word
+    /// changed before the hazard held, so the storage it names cannot be
+    /// freed and reused under the read. The clone owns the number, so a
+    /// comparison against it keeps that storage alive until the comparison
+    /// ends and a word published again at the same address is never mistaken
+    /// for it.
+    #Unsafe("`word` holds the published word of an exact Int, which the word owns")
+    clone_from_atomic: fn(word: AtomicWord64) -> ExactWord { ExactWord{value: word.clone_exact_int()} }
+}
+
+#Test("an Uninit slot fills once, reads in place, and takes once") {
+    ^slot: Uninit<String>.new()
+    assert(slot.borrow_initialized() == .Err(.Empty))
+    assert(slot.take() == .Err(.Empty))
+    assert(slot.write_once("first") == .Ok(_))
+    assert(slot.write_once("second") == .Err(.AlreadyFilled))
+    if slot.borrow_initialized() == {
+        .Ok(view) -> assert(view[0] == "first")
+        .Err(_) -> panic("a filled slot reads its value")
+    }
+    assert((slot.take() !! panic("a filled slot gives its value")) == "first")
+    assert(slot.take() == .Err(.Taken))
+    assert(slot.borrow_initialized() == .Err(.Taken))
+    assert(slot.write_once("third") == .Err(.Taken))
+}
+
+#Test("an atomic word loads, stores and swaps under every order its operation takes") {
+    cell: AtomicWord64.new(U64{1})
+    loop order in [StoreOrder]{.Relaxed, .Release, .SeqCst} { cell.store(U64{2}, order) }
+    loop order in [LoadOrder]{.Relaxed, .Acquire, .SeqCst} { assert(cell.load(order) == U64{2}) }
+    ^next: U64{3}
+    loop order in [Order]{.Relaxed, .Acquire, .Release, .AcqRel, .SeqCst} {
+        assert(cell.swap(next, order) == next - U64{1})
+        next += U64{1}
+    }
+    assert(cell.fetch_add_relaxed(U64{10}) == U64{7})
+    assert(cell.load(.Acquire) == U64{17})
+}
+
+#Test("an atomic word's compare-exchange compares the full word under any failure order") {
+    high: U64{0xffffffff00000001}
+    cell: AtomicWord64.new(high)
+    missed: cell.compare_exchange(U64{1}, U64{2}, .SeqCst, .SeqCst)
+    assert(!missed.exchanged && missed.observed == high)
+    hit: cell.compare_exchange(high, U64{0xffffffffffffffff}, .AcqRel, .Acquire)
+    assert(hit.exchanged && hit.observed == high)
+    stronger: cell.compare_exchange(U64{0xffffffffffffffff}, U64{3}, .Relaxed, .SeqCst)
+    assert(stronger.exchanged && stronger.observed == U64{0xffffffffffffffff})
+    ^weak: cell.compare_exchange_weak(U64{3}, U64{4}, .Release, .Relaxed)
+    loop !weak.exchanged {
+        assert(weak.observed == U64{3})
+        weak = cell.compare_exchange_weak(U64{3}, U64{4}, .Release, .Relaxed)
+    }
+    assert(cell.load(.SeqCst) == U64{4})
+}
+
+#Test("a 32-bit atomic word holds its own four bytes and wraps at their width") {
+    cell: AtomicWord32.new(U32{0xffffffff})
+    assert(cell.fetch_add_relaxed(U32{1}) == U32{0xffffffff})
+    assert(cell.load(.Relaxed) == U32{0})
+    assert(cell.swap(U32{0x80000000}, .AcqRel) == U32{0})
+    turned: cell.compare_exchange(U32{0x80000000}, U32{5}, .SeqCst, .Relaxed)
+    assert(turned.exchanged && turned.observed == U32{0x80000000})
+    cell.store(U32{6}, .Release)
+    assert(cell.load(.Acquire) == U32{6})
+}
+
+#Test("an exact word moves, retains, converts and clones from a published atomic word") {
+    large: 1 << 100
+    first: ExactWord.from_int(large)
+    second: first.retain()
+    assert(second.borrow() == large && first.borrow() == large)
+    assert(second.consume() == large)
+    assert(first.to_i64() == .Err(_))
+    assert((ExactWord.from_int(-9223372036854775808).to_i64() !! panic("I64's least value fits")) == I64{-9223372036854775808})
+    // An inline exact Int publishes as its own word.
+    cell: AtomicWord64.new(U64{42})
+    #Unsafe("the cell holds the inline exact word of 42") {
+        cloned: ExactWord.clone_from_atomic(cell)
+        assert(cloned.borrow() == 42)
+        assert(cloned.consume() == 42)
+    }
+    assert(cell.load(.SeqCst) == U64{42})
+}
+
+#Test("an atomic word's signed view is its two's complement bits") {
+    cell: AtomicWord64.new(wrapping(U64{I64{-1}}))
+    assert(cell.load(.Relaxed) == U64{0xffffffffffffffff})
+    assert(wrapping(I64{cell.load(.Acquire)}) == I64{-1})
+    narrow: AtomicWord32.new(wrapping(U32{I32{-2}}))
+    assert(wrapping(I32{narrow.load(.SeqCst)}) == I32{-2})
+}
+
+#Test("a ByteExtent loads checked fixed-width words in each byte order") {
+    backing: [U8]{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x88, 0xff}
+    #Unsafe("`backing` holds 9 live bytes and outlives the extent") {
+        pointer: mem.from_addr<U8>(mem.address_of(backing[0]))
+        extent: ByteExtent.from_raw(pointer, 9, backing) !! panic("a live pointer and a length in range make an extent")
+        assert(extent.len() == 9)
+        assert(extent.bytes()[8] == U8{0xff})
+        assert((extent.load_u16(0, .Little) !! panic("in range")) == U16{0x0201})
+        assert((extent.load_u16(0, .Big) !! panic("in range")) == U16{0x0102})
+        assert((extent.load_u16(0, .Native) !! panic("in range")) == U16{0x0201})
+        assert((extent.load_u32(1, .Big) !! panic("in range")) == U32{0x02030405})
+        assert((extent.load_u64(0, .Little) !! panic("in range")) == U64{0x8807060504030201})
+        assert((extent.load_u64(1, .Big) !! panic("in range")) == U64{0x02030405060788ff})
+        assert((extent.load_i16(7, .Little) !! panic("in range")) == I16{-120})
+        assert((extent.load_i32(5, .Big) !! panic("in range")) == I32{0x060788ff})
+        assert((extent.load_i64(0, .Little) !! panic("in range")) == I64{-8644934341102468607})
+        assert(extent.load_u16(8, .Little) == .Err(.OutOfBounds))
+        assert(extent.load_u64(2, .Little) == .Err(.OutOfBounds))
+        assert(extent.load_u16(-1, .Little) == .Err(.OutOfBounds))
+        assert(extent.load_u16(9223372036854775807, .Little) == .Err(.OutOfBounds))
+    }
+}
+
+#Test("a ByteExtent refuses a negative length and a null pointer for bytes") {
+    backing: [U8]{0x01}
+    #Unsafe("the null pointer is never read: it is refused or names zero bytes") {
+        null: mem.from_addr<U8>(0)
+        assert(ByteExtent.from_raw(null, 4, backing) == .Err(.NullPointer))
+        assert(ByteExtent.from_raw(null, -1, backing) == .Err(.NegativeLength))
+        empty: ByteExtent.from_raw(null, 0, backing) !! panic("a null pointer names zero bytes")
+        assert(empty.len() == 0)
+        assert(empty.load_u16(0, .Big) == .Err(.OutOfBounds))
+    }
+}

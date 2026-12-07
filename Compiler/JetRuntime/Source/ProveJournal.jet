@@ -72,12 +72,12 @@ rt_prove_journal_open: fn() {
         trap_store(wrapping(out + I64{8}), I64{0})
         if (jet_time_raw_zone_file_bytes(trap_word(wrapping(root + I64{16})), out, wrapping(out + I64{8})) != I64{0}) {
             served: trap_word(wrapping(out + I64{8}))
-            data: trap_word(out)
+            buf_data: trap_word(out)
             ^seen: I64{0}
             loop seen < served {
-                mark: rt_text_byte(wrapping(data + seen))
+                mark: rt_text_byte(wrapping(buf_data + seen))
                 if (mark == PROVE_JOURNAL_REQUEST && seen + I64{9} <= served) {
-                    seen += I64{9} + rt_prove_le(wrapping(data + seen + I64{1}))
+                    seen += I64{9} + rt_prove_le(wrapping(buf_data + seen + I64{1}))
                 } else if (mark != I64{67} || !rt_prove_journal_skip(root)) {
                     trap_store(wrapping(root + I64{8}), I64{3})
                     break
@@ -202,11 +202,7 @@ rt_prove_journal_timed_out: fn(root: I64, capacity: I64) -> Bool {
 // terminal read that would wait for typing.
 rt_prove_stdin_os_read: fn(into: I64, capacity: I64) -> I64 {
     if replay_replaying() { return replay_read(into, capacity, I64{0}) }
-    ^got: I64{0}
-    #Unsafe("into lends `capacity` writable bytes for a raw Linux read of stdin") {
-        got = host_syscall(I64{0}, I64{0}, into, capacity, I64{0}, I64{0}, I64{0})
-    }
-    replay_read(into, capacity, got)
+    replay_read(into, capacity, host_sys_read(I64{0}, into, capacity))
 }
 
 // Whether stdin has a byte within `wait` nanoseconds: 1 ready (or the wait
@@ -223,35 +219,32 @@ rt_prove_stdin_os_wait: fn(wait: I64) -> I64 {
 // takes the terminal's foreground, with SIGTTOU blocked so the kernel allows
 // that, then gives it back. Stdin that is no terminal reads as it is.
 rt_prove_stdin_terminal_read: fn(into: I64, capacity: I64) -> I64 {
-    // cell0: a process group id; cell8: the SIGTTOU mask; cell16: the old mask.
-    cell: jet_rt_alloc(I64{24}, I64{8})
-    thread_zero(cell, I64{24})
+    // cell0: a process group id.
+    cell: jet_rt_alloc(I64{8}, I64{8})
+    thread_zero(cell, I64{8})
     ^owner: I64{0}
-    ^own: I64{0}
-    #Unsafe("cell lends 24 writable bytes to TIOCGPGRP and getpgrp takes none") {
-        if (host_syscall(I64{16}, I64{0}, I64{21519}, cell, I64{0}, I64{0}, I64{0}) == I64{0}) {
-            owner = trap_word(cell) & I64{4294967295}
-        }
-        own = host_syscall(I64{111}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    // cell lends eight writable bytes to TIOCGPGRP.
+    if (host_sys_ioctl(I64{0}, I64{21519}, cell) == I64{0}) {
+        owner = trap_word(cell) & I64{4294967295}
     }
+    own: host_sys_getpgrp()
     handoff: owner > I64{0} && own > I64{0} && owner != own
+    ^mask: I64{0}
     if handoff {
-        trap_store(wrapping(cell + I64{8}), I64{1} << I64{21})
+        // SIGTTOU blocked: the old mask comes back for the restore.
+        mask = host_sys_rt_sigprocmask(I64{0}, I64{1} << I64{21})
         trap_store(cell, own)
-        #Unsafe("cell lends the new and old signal masks and the group id to rt_sigprocmask and TIOCSPGRP") {
-            ^_: host_syscall(I64{14}, I64{0}, wrapping(cell + I64{8}), wrapping(cell + I64{16}), I64{8}, I64{0}, I64{0})
-            ^_: host_syscall(I64{16}, I64{0}, I64{21520}, cell, I64{0}, I64{0}, I64{0})
-        }
+        // cell lends the group id to TIOCSPGRP.
+        ^_: host_sys_ioctl(I64{0}, I64{21520}, cell)
     }
     got: rt_prove_stdin_os_read(into, capacity)
     if handoff {
         trap_store(cell, owner)
-        #Unsafe("cell lends the group id to TIOCSPGRP and the old mask to rt_sigprocmask") {
-            ^_: host_syscall(I64{16}, I64{0}, I64{21520}, cell, I64{0}, I64{0}, I64{0})
-            ^_: host_syscall(I64{14}, I64{2}, wrapping(cell + I64{16}), I64{0}, I64{8}, I64{0}, I64{0})
-        }
+        // cell lends the group id to TIOCSPGRP.
+        ^_: host_sys_ioctl(I64{0}, I64{21520}, cell)
+        ^_: host_sys_rt_sigprocmask(I64{2}, mask)
     }
-    jet_rt_free(cell, I64{24}, I64{8})
+    jet_rt_free(cell, I64{8}, I64{8})
     got
 }
 

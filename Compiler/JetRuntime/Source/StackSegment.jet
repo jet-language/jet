@@ -278,16 +278,16 @@ stack_segment_take: fn(tcb: I64, need: I64) -> I64 {
 stack_segment_map: fn(bytes: I64) -> I64 {
     if (bytes < STACK_SEGMENT_HUGE) { return thread_stack_map(bytes) }
     total: wrapping(bytes + THREAD_GUARD_BYTES)
-    #Unsafe("a fresh private anonymous mapping, owned by this thread's segment chain; its first page becomes the guard") {
-        mapping: os_map_untracked_i64(I64{0}, total, I64{3}, I64{34}, I64{-1}, I64{0})
-        if (mapping < I64{0}) { return mapping }
-        protect: os_mprotect_i64(mapping, THREAD_GUARD_BYTES, I64{0})
-        if (protect != I64{0}) {
-            ^_: os_unmap_untracked_i64(mapping, total)
-            return protect
-        }
-        return mapping
+    // A fresh private anonymous mapping, owned by this thread's segment chain;
+    // its first page becomes the guard.
+    mapping: os_map_untracked_i64(I64{0}, total, I64{3}, I64{34}, I64{-1}, I64{0})
+    if (mapping < I64{0}) { return mapping }
+    protect: os_mprotect_i64(mapping, THREAD_GUARD_BYTES, I64{0})
+    if (protect != I64{0}) {
+        ^_: os_unmap_untracked_i64(mapping, total)
+        return protect
     }
+    return mapping
 }
 
 // Unmaps the segment of `record`, which no frame runs on, and gives its
@@ -296,9 +296,8 @@ stack_segment_unmap: fn(tcb: I64, record: I64) {
     mapping: sync_load(wrapping(record + I64{16}))
     total: sync_load(wrapping(record + I64{24}))
     sync_store(wrapping(tcb + STACK_TCB_ROOM), wrapping(sync_load(wrapping(tcb + STACK_TCB_ROOM)) + total))
-    #Unsafe("no frame runs on a returned segment and nothing else holds its address") {
-        ^_: os_unmap_untracked_i64(mapping, total)
-    }
+    // No frame runs on a returned segment and nothing else holds its address.
+    ^_: os_unmap_untracked_i64(mapping, total)
 }
 
 // Unmaps the spare segment of a TCB that is going away: a thread's detach
@@ -310,6 +309,30 @@ stack_release: fn(tcb: I64) {
     }
     sync_store(wrapping(tcb + STACK_TCB_SPARE), I64{0})
     stack_segment_unmap(tcb, spare)
+}
+
+// Runs a stack of the caller's own from its 16-aligned top `top`: seeds it,
+// as fiber_new seeds a fiber, to start at `entry` (the address of a C-ABI
+// export of one word) with a zero return address and frame pointer above,
+// saves this stack's pointer at `save`, and switches to it. Returns once a
+// switch back to `save` resumes this stack: stack_leave, or a fault handler
+// that resumes the saved context (PluginHost.jet pg_fault_land).
+stack_enter: fn(save: I64, top: I64, entry: I64) {
+    seed: wrapping(top - I64{16})
+    sync_store(seed, entry)
+    sync_store(wrapping(seed + I64{8}), I64{0})
+    #Unsafe("the stack at top is the caller's own mapping and nothing runs on it: each entry seeds it afresh, and the entry switches back to save") {
+        os_fiber_switch_i64(save, seed)
+    }
+}
+
+// Leaves a stack stack_enter started for the stack pointer it saved,
+// `resume`. The stack left is never resumed: its pointer goes to `save`,
+// and its next run starts from a fresh seed.
+stack_leave: fn(save: I64, resume: I64) {
+    #Unsafe("resume is the pointer stack_enter saved on the stack it suspended, which only this switch or the fault handler's landing resumes") {
+        os_fiber_switch_i64(save, resume)
+    }
 }
 
 // The frame the frame at `frame` returns to: its saved frame pointer when

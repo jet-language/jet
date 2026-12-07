@@ -49,14 +49,10 @@ PathLawError: struct {
     message: fn(self) -> String { "{self.what()} — {self.detail}" }
 }
 
-// Reject one path component under the native ingest law.
-pkg_validate_path_component: fn(name: [U8]) PathLawError! {
-    pkg_validate_path_component_with_mode(name, false)!
-}
-
-// Validate one component; Nix admission (`allow_nix_store_symlinks`) accepts
-// exactly Nix's own component law: any byte except `/` and NUL, not `.`/`..`.
-pkg_validate_path_component_with_mode: fn(name: [U8], allow_nix_store_symlinks: Bool) PathLawError! {
+// Reject one path component under the native ingest law; Nix admission
+// (`allow_nix_store_symlinks`) accepts exactly Nix's own component law: any
+// byte except `/` and NUL, not `.`/`..`.
+pkg_validate_path_component: fn(name: [U8], *, allow_nix_store_symlinks: Bool{false}) PathLawError! {
     if name.len() == 0 {
         return Err(PathLawError{code: "empty", path: "", detail: "empty path component"})
     }
@@ -81,29 +77,29 @@ pkg_validate_path_component_with_mode: fn(name: [U8], allow_nix_store_symlinks: 
     }
 }
 
-// Validate every component of a relative store path under the native law.
-pkg_validate_rel_path: fn(rel: String) PathLawError! { pkg_validate_rel_path_with_mode(rel, false)! }
-
-// Validate a relative store path; the empty path is the output root itself.
-// An interior `.` is skipped while a leading `.` and every `..` are rejected.
-pkg_validate_rel_path_with_mode: fn(rel: String, allow_nix_store_symlinks: Bool) PathLawError! {
+// Validate every component of a relative store path, under the native law
+// unless `allow_nix_store_symlinks`; the empty path is the output root
+// itself. An interior `.` is skipped while a leading `.` and every `..` are
+// rejected.
+pkg_validate_rel_path: fn(rel: String, *, allow_nix_store_symlinks: Bool{false}) PathLawError! {
     if rel.starts_with("/") {
         return Err(PathLawError{code: "absolute", path: rel.copy(), detail: "store paths must be relative"})
     }
     parts: rel.split("/").to_list()
     loop index in 0..<parts.len() {
         part: parts[index]
-        if part == "" { skip }
-        if part == "." {
-            if index == 0 {
-                return Err(PathLawError{code: "dot", path: rel.copy(), detail: "`.` and `..` are not store path components"})
+        if part == {
+            "" -> skip
+            "." -> {
+                if index == 0 {
+                    return Err(PathLawError{code: "dot", path: rel.copy(), detail: "`.` and `..` are not store path components"})
+                }
+                skip
             }
-            skip
+            ".." -> return Err(PathLawError{code: "dot", path: rel.copy(), detail: "`.` and `..` are not store path components"})
+            else -> {}
         }
-        if part == ".." {
-            return Err(PathLawError{code: "dot", path: rel.copy(), detail: "`.` and `..` are not store path components"})
-        }
-        pkg_validate_path_component_with_mode(part.bytes(), allow_nix_store_symlinks)!
+        pkg_validate_path_component(part.bytes(), allow_nix_store_symlinks: allow_nix_store_symlinks)!
     }
 }
 

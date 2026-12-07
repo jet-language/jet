@@ -1,12 +1,9 @@
 // Unit tests for REPL raw TTY editor, completion, cursor docs, history search,
-// live bindings pane, soft-wrap redraw, color resolution, indexed list pager,
+// live bindings pane, soft-wrap redraw, syntax color, indexed list pager,
 // :rerun replay with effect skip/staleness, and crash recovery.
 use {
     test_files: core.files
     jet_cli.[
-        JET_CLI_REPL_COLOR_ALWAYS,
-        JET_CLI_REPL_COLOR_AUTO,
-        JET_CLI_REPL_COLOR_NEVER,
         JetCLIReplBinding,
         JetCLIReplOptions,
         JetCLIReplSession,
@@ -31,7 +28,6 @@ use {
         jet_cli_repl_docs_text,
         jet_cli_repl_has_effect,
         jet_cli_repl_parse_list_echo,
-        jet_cli_repl_plan,
         jet_cli_repl_raw_bindings_pane,
         jet_cli_repl_raw_build_frame,
         jet_cli_repl_raw_completions,
@@ -45,7 +41,6 @@ use {
         jet_cli_repl_raw_render_pager,
         jet_cli_repl_raw_word_at_cursor,
         jet_cli_repl_recover_lost_bindings,
-        jet_cli_repl_resolve_color,
         jet_cli_repl_session,
         jet_cli_repl_turns_text,
     ]
@@ -186,12 +181,6 @@ repl_test_cleanup: fn(session: JetCLIReplSession) {
 }
 
 #Test("repl_wave1_soft_wrap_color_ghost_and_menus_render_accurately") {
-    // Color resolution matrix: --color always, --color never, NO_COLOR=, FORCE_COLOR=1.
-    assert(jet_cli_repl_resolve_color(JET_CLI_REPL_COLOR_ALWAYS, false, true, false, true))
-    assert(!jet_cli_repl_resolve_color(JET_CLI_REPL_COLOR_NEVER, true, false, true, true))
-    assert(!jet_cli_repl_resolve_color(JET_CLI_REPL_COLOR_AUTO, false, true, true, true))
-    assert(jet_cli_repl_resolve_color(JET_CLI_REPL_COLOR_AUTO, false, false, true, false))
-
     // Syntax highlighting emits ANSI only when color is true.
     esc: String.from_bytes([U8]{27}) !! panic("test: ESC is UTF-8")
     colored: jet_cli_repl_raw_highlight("value: \"hi\"", true)
@@ -275,19 +264,39 @@ repl_test_cleanup: fn(session: JetCLIReplSession) {
     repl_test_cleanup(session)
 }
 
-#Test("repl_wave1_effect_detection_crlf_and_plan_color_modes") {
+#Test("repl_wave1_effect_detection_and_crlf") {
     assert(!jet_cli_repl_has_effect("^x: 1", "", "", false))
     assert(!jet_cli_repl_has_effect("y: x + 1", "", "", false))
     assert(jet_cli_repl_has_effect("print(\"COOKED_EFFECT\")", "COOKED_EFFECT\n", "", false))
     assert(jet_cli_repl_has_effect("#FX(authority: FS) {{ fs.read(\"a\") }}", "", "", true))
 
     assert_eq(jet_cli_repl_crlf("a\nb\r\nc\n"), "a\r\nb\r\nc\r\n")
+}
 
-    plan_always: jet_cli_repl_plan([String]{"--color", "always"}, [String]{"repl"}, true, false)
-    assert(plan_always == .Repl(_, _, _, _))
-    if plan_always == .Repl(_, _, opts, _) { assert_eq(opts.color_mode, JET_CLI_REPL_COLOR_ALWAYS) }
-
-    plan_never: jet_cli_repl_plan([String]{"--color", "never"}, [String]{"repl"}, false, false)
-    assert(plan_never == .Repl(_, _, _, _))
-    if plan_never == .Repl(_, _, opts, _) { assert_eq(opts.color_mode, JET_CLI_REPL_COLOR_NEVER) }
+#Test("a turn's progress lines count its finished statements and leave its output and problem places as written") {
+    session: repl_test_session(false)
+    mark: jet_cli.jet_cli_repl_mark(session)
+    source: "items.push(4); items[10]"
+    marked: jet_cli.jet_cli_repl_marked(session, source, [Int]{0, 15})
+    assert_eq(marked.text, "items.push(4); print(\"{mark}done 1\")\nitems[10]")
+    // A problem past a progress line is placed where the user wrote it.
+    assert_eq(jet_cli.jet_cli_repl_unmarked_offset(marked.text.count_bytes() - 2, marked.marks), source.count_bytes() - 2)
+    assert_eq(jet_cli.jet_cli_repl_unmarked_offset(3, marked.marks), 3)
+    // Output with no line break before a progress line keeps the user's bytes.
+    bounds: jet_cli.jet_cli_repl_parse_outcome(session, "{mark}turn\nhi{mark}done 1\n", "{mark}turn\nStop: Jet.ArithmeticOrBoundsFailure: `index out of bounds`\n", 70, None)
+    if bounds == .Stopped(stdout, _, ran, fatal) {
+        assert_eq(stdout, "hi")
+        assert_eq(ran, 1)
+        assert(!fatal)
+    } else {
+        panic("a bounds stop is a stopped turn")
+    }
+    panicked: jet_cli.jet_cli_repl_parse_outcome(session, "{mark}turn\n", "{mark}turn\nStop: Jet.Panic: `panic: boom`\n", 70, None)
+    if panicked == .Stopped(_, _, ran, fatal) {
+        assert_eq(ran, 0)
+        assert(fatal)
+    } else {
+        panic("a panic is a stopped turn")
+    }
+    repl_test_cleanup(session)
 }

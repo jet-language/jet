@@ -281,6 +281,32 @@
     return String(checkedGraph && checkedGraph.function && checkedGraph.function.docs || "").trim();
   }
 
+  // The declaration of a type a pin's type names, when the source declares
+  // it: its name, its `///` docs, and the span of the declaration a type
+  // link jumps to. `[Point]` and `Point?` name `Point`.
+  function declaredTypeDocs(type) {
+    const names = String(type || "").match(/[A-Za-z_][A-Za-z0-9_]*/g) || [];
+    for (const name of names) {
+      for (const view of (latestDoc && latestDoc.declarations) || []) {
+        if (view.kind !== "type" && view.kind !== "trait") continue;
+        const decl = (view.nodes || []).find((candidate) => candidate.node_id === view.decl_node);
+        const meta = decl && decl.meta || {};
+        if (meta.pin_type !== name) continue;
+        return { type: name, docs: String(meta.docs || "").trim(), view_id: view.view_id, source_span: meta.declaration_span || decl.source_span || null };
+      }
+    }
+    return null;
+  }
+
+  // A pin's hover text: its name and type, then the docs of the type the
+  // source declares, else what the type is for.
+  function pinTooltipText(pin) {
+    if (!pin) return "";
+    const declared = isExecPin(pin) ? null : declaredTypeDocs(pin.type);
+    const about = declared && declared.docs ? declared.docs.split("\n")[0] : typeExplanation(pin.type);
+    return pinName(pin) + " : " + exactPinType(pin) + " - " + about;
+  }
+
   function nodeDescription(node, graph) {
     const docs = checkedFunctionDocs(node, graph);
     if (docs) return docs;
@@ -1034,6 +1060,9 @@
     if (window.__jetCanvasExecConvergencePreview && window.__jetCanvasExecConvergencePreview.revision !== doc.revision) {
       window.__jetCanvasExecConvergencePreview = null;
     }
+    if (window.__jetCanvasExecReorderPreview && window.__jetCanvasExecReorderPreview.revision !== doc.revision) {
+      window.__jetCanvasExecReorderPreview = null;
+    }
     const graph = graphWithViewState(sourceGraph);
     if (reprojected) {
       hoverPin = null;
@@ -1182,7 +1211,9 @@
       }
     }
     const selectedNode = nodes.get(selectedNodeId);
-    if (window.__jetCanvasExecConvergencePreview && typeof renderExecConvergencePreview === "function") {
+    if (window.__jetCanvasExecReorderPreview && typeof renderExecReorderPreview === "function") {
+      renderExecReorderPreview();
+    } else if (window.__jetCanvasExecConvergencePreview && typeof renderExecConvergencePreview === "function") {
       renderExecConvergencePreview();
     } else if (selectedVariableName) {
       renderVariableDetails(graph, selectedVariableName);
@@ -1260,6 +1291,7 @@
       debugState: window.__jetCanvasDebugState || null,
       debugLiveness: debugLiveness && debugLiveness.textContent || "",
       execConvergencePreview: window.__jetCanvasExecConvergencePreview || null,
+      execReorderPreview: window.__jetCanvasExecReorderPreview || null,
       wirePreview: window.__jetCanvasWirePreview || null,
       lastConnectionPlan: window.__jetCanvasLastConnectionPlan || null,
       nodeDescriptors: latestDoc.node_descriptors || [],
@@ -1284,6 +1316,9 @@
       lastToast: toast ? toast.textContent : "",
       hoveredNodeTitle: hoverNode && hoverNode.title || "",
       hoveredNodeDescription: hoverNode ? nodeDescription(hoverNode, graph) : "",
+      hoveredPinName: hoverPin ? pinName(hoverPin) : "",
+      hoveredPinTooltip: pinTooltipText(hoverPin),
+      pinTypeDocs: (type) => declaredTypeDocs(type),
       graphTitle: graph.title || graph.graph_id,
       review: typeof reviewTestState === "function" ? reviewTestState() : null,
       libraryPanel: window.__jetCanvasLibraryPanel || null,

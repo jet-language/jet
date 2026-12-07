@@ -39,7 +39,6 @@ use jet_foundation.[
     Span,
     SymbolID,
     SymbolKind,
-    Type,
     name_column,
     name_column_get,
     name_column_set,
@@ -98,6 +97,10 @@ use jet_foundation.[
     interner,
     TypeView,
     types_make,
+    api_lint_constant_sibling,
+    api_lint_long_positional,
+    api_lint_positional_count,
+    api_lint_positional_bool,
 ]
 
 SemaFunctionHeaderMarkerGate: struct {
@@ -141,10 +144,11 @@ sema_function_header_lint_prelude_shadow: fn(function: Func, name: String, diagn
     diagnostics.push(sema_lint("L0510", function.name_span, what, why, "Rename `{name}` and its calls to a name the prelude does not open."))
 }
 
-// L2401: a public function or method with a positional `Bool`
-// parameter and no default invites transposed `true`/`false` arguments at the
-// call site. A program's entry file and a dedicated test file have no outside
-// callers, so the lint does not judge them (sema_public_api_lint_exempt).
+// L2401: a public function or method with a `Bool` parameter a caller must
+// pass and may pass by position invites transposed `true`/`false` arguments
+// at the call site (api_lint_positional_bool). A program's entry file and a
+// dedicated test file have no outside callers, so the lint does not judge
+// them (sema_public_api_lint_exempt).
 sema_function_header_lint_positional_bools: fn(function: Func, is_method: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) {
     if !function.is_pub || function.compiler_generated {
         return
@@ -153,9 +157,7 @@ sema_function_header_lint_positional_bools: fn(function: Func, is_method: Bool, 
     name: sema_inline_member_source_name(sema_program_name_text(program, function.name))
     ^judged: false
     loop parameter in function.params {
-        if parameter.ty != Type.Bool || parameter.name == NAME_SELF || parameter.default != None {
-            skip
-        }
+        if !api_lint_positional_bool(parameter) { skip }
         // Decided only once a parameter would be reported.
         if !judged {
             if sema_public_api_lint_exempt(environment, program) { return }
@@ -165,11 +167,37 @@ sema_function_header_lint_positional_bools: fn(function: Func, is_method: Bool, 
     }
 }
 
-// The public-API lints (L2401, L2421) judge what a library promises its
+// The `api` group's declaration rules on a public function or method, judged
+// where L2401 is (sema_public_api_lint_exempt): L2402, a wrapper whose whole
+// body passes a private worker its parameters and constants, and L2403, a
+// list of more required positional parameters than a call can show clearly
+// (APILints.jet holds both rules).
+sema_function_header_lint_api: fn(function: Func, is_method: Bool, tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) {
+    if !function.is_pub || function.compiler_generated {
+        return
+    }
+    graph: program.registration_graph
+    module_index: sema_scope_caller_index(environment, graph) ?? return
+    worker: api_lint_constant_sibling(tables, own, graph.modules[module_index].program.items, function)
+    long: api_lint_long_positional(function)
+    if worker == None && !long { return }
+    if sema_public_api_lint_exempt(environment, program) { return }
+    noun: if is_method { "method" } else { "function" }
+    name: sema_inline_member_source_name(sema_program_name_text(program, function.name))
+    if worker == .Val(callee) {
+        worker_name: ast_name_text(graph.interner.names, callee)
+        diagnostics.push(sema_lint("L2402", function.name_span, "Public {noun} `{name}` only passes its parameters and constants to private `{worker_name}`", "A wrapper over a hidden worker seals off every variant it does not spell, so a caller past its case has no documented route", "Make `{worker_name}` public and documented, give it each constant as a label-only option with that default, and fold `{name}` into it"))
+    }
+    if long {
+        diagnostics.push(sema_lint("L2403", function.name_span, "Public {noun} `{name}` takes {api_lint_positional_count(function)} required parameters by position", "Past four positional arguments a reader of a call cannot tell which argument is which", "Move the options after `*` so callers write them by label, or give them defaults"))
+    }
+}
+
+// The public-API lints (L2401, L2402, L2403, L2421) judge what a library promises its
 // callers. A program's entry file (its `run: fn` written, or generated from
 // top-level statements) and a dedicated test file (one holding `#Test` items
-// whose path names a test file) have no outside callers, so neither lint
-// judges their functions.
+// whose path names a test file) have no outside callers, so no public-API
+// lint judges their functions.
 sema_public_api_lint_exempt: fn(environment: SemaScopeEnvironment, program: SemaProgramTables) -> Bool {
     graph: program.registration_graph
     module_index: sema_scope_caller_index(environment, graph) ?? return false
@@ -482,9 +510,7 @@ sema_function_header_inline_has_core_mem: fn(ast_names: NameTable, module_row: S
 // single concrete type, so its only supported use is the collection of one
 // top-level `loop x in name { … }` loop. Every other reference is reported.
 sema_function_header_check_variadic_bound_shape: fn(type_delta: ^[InternerDelta], tables: ASTTables, function: Func, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) -> Bool {
-    if function.params.len() == 0 { return true }
-    last: function.params[function.params.len() - 1]
-    if !last.variadic { return true }
+    last: function.params[sema_variadic_param_index(function) ?? return true]
     ^bounded: false
     if last.variadic_bound_list == .Val(list) { bounded = list.len() > 0 } else {
         if last.ty == .Named(trait_name) && trait_name != "" {
@@ -622,7 +648,7 @@ sema_function_header_variadic_statement: fn(type_table: Interner, type_delta: ^[
         }
         // Scope wrappers (`#Unsafe { }`, regions, groups, …) stay out of the v1
         // scan.
-        .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember -> {}
+        .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember -> {}
     }
 }
 

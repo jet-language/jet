@@ -16,6 +16,7 @@ use jet_foundation.[
     Lambda,
     MARKER_OFF,
     MARKER_ON,
+    MARKER_UNCHECKED,
     Marker,
     NAME_UNDERSCORE,
     Name,
@@ -106,7 +107,7 @@ use jet_foundation.[
     ast_over_stmt_unsafe,
     ast_over_stmt_val,
     ast_over_stmt_while,
-    ast_over_stmt_yield,
+    ast_over_stmt_emit,
     checked_symbol_local,
     expr_source_end,
     interner,
@@ -199,7 +200,7 @@ sema_stmt_block_has_no_fallthrough: fn(type_table: Interner, type_delta: ^[Inter
         .Loop -> !sema_stmt_refutable_loop_body_can_break(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_loop(tables, own, last).body))
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         .Transact -> sema_stmt_block_has_no_fallthrough(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(ast_over_stmt_transact(tables, own, last).body))
-        .Expr | .Val | .Assign | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Yield | .ScopeMember | .DeferClose -> false
+        .Expr | .Val | .Assign | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Emit | .ScopeMember | .DeferClose -> false
     }
 }
 
@@ -249,7 +250,7 @@ sema_stmt_definitely_returns: fn(type_table: Interner, type_delta: ^[InternerDel
             // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
             sema_stmt_block_definitely_returns(type_table, ^type_delta, ast_names, tables, own, ast_view_owned(context_block_view.body))
         }
-        .Val | .Assign | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> false
+        .Val | .Assign | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
     }
 }
 
@@ -284,7 +285,7 @@ sema_stmt_value_tail_marker: fn(tables: ASTTables, own: ASTTables, statements: [
                 body: ast_view_owned(unsafe_view.body)
                 return sema_stmt_value_tail_marker(tables, own, body)
             }
-            .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> return None
+            .Val | .Assign | .Return | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> return None
         }
     }
     None
@@ -326,7 +327,7 @@ sema_stmt_check_value_block_end: fn(type_table: Interner, type_delta: ^[Interner
                 span: unsafe_view.span
                 return sema_stmt_check_value_block_end(type_table, ^type_delta, ast_names, tables, own, body, checked, expected, span, function_name, scopes, ^diagnostics)
             }
-            .Val | .Assign | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {}
+            .Val | .Assign | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {}
         }
         if !sema_stmt_tree_block_can_fall_through(checked) || sema_stmt_definitely_returns(type_table, ^type_delta, ast_names, tables, own, last) {
             return true
@@ -402,7 +403,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
     }
     tail_frame_depth: check.context.lambda_statement_tails.len()
     tail_body_id: sema_statement_tail_store_add_body(^check.tail_store, statements, trailing)
-    check.context.lambda_statement_tails.push(SemaStatementTailFrame{body_id: tail_body_id, start_index: 0})
+    check.context.lambda_statement_tails.push(SemaStatementTailFrame{body_id: tail_body_id, start_index: 0, scope: check.scopes.current})
     previous_return_type: check.scopes.return_type
     previous_failure_carrier: check.scopes.failure_carrier
     previous_loop_depth: check.scopes.loop_depth
@@ -459,7 +460,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
         // #3708: these statements own a failure route of their own (task
         // groups, transactions, reactive scopes, generators, deferred closes).
         if ast_over_stmt_kind(tables, check.tables_own, statements[index]) == {
-            .TaskGroup | .Transact | .Live | .Reactive | .Shield | .Switched | .ScopeMember | .Yield | .DeferClose -> {
+            .TaskGroup | .Transact | .Live | .Reactive | .Shield | .Switched | .ScopeMember | .Emit | .DeferClose -> {
                 check.context.failure_direct_source = true
             }
             .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Region | .Policy | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .AssumeDet | .Defer -> {}
@@ -601,8 +602,8 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                             if binding.pattern == .Val(destructure_pattern) {
                                 loop bound in sema_stmt_destructure_names(destructure_pattern) {
                                     if !bound.mutable { skip }
-                                    local_name: if bound.rename == .Val(rename) { rename.name } else { bound.name }
-                                    local_span: if bound.rename == .Val(rename) { rename.span } else { bound.span }
+                                    local_name: if bound.rename == .Val(rename) { rename.name } else { bound.name.copy() }
+                                    local_span: if bound.rename == .Val(rename) { rename.span } else { bound.span.copy() }
                                     if local_name != NAME_UNDERSCORE {
                                         sema_ownership_note_mutable_binding(^check.state, SemaOwnershipMutableBinding{name: sema_name_text(program, check.context, local_name), name_span: local_span, starts: [Int]{local_span.start}})
                                     }
@@ -678,6 +679,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                     else -> {
                         // `value` is narrowed to the returned expression here (the
                         // None arm above); it is read in place through a read parameter.
+                        sema_stmt_return_err_infers_failure(^type_delta, tables, value, return_type, program, environment, ^check)
                         checked: if type_is_none(return_type) && check.context.callback_return_open { sema_stmt_check_open_callback_return(^type_delta, tables, value, program, environment, ^check) } else { sema_stmt_check_returned_value(^type_delta, tables, value, return_type, program, environment, ^check) }
                         if {
                             checked == None -> { complete = false }
@@ -726,7 +728,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                         if step_expr != None && step_value == None { valid = false }
                         ^range_var_type: TYPE_ID_INT
                         if start_value == {
-                            .Val(value) -> { range_var_type = value.ty }
+                            .Val(value) -> { range_var_type = value.ty.copy() }
                             .None -> {}
                         }
 
@@ -769,7 +771,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                         previous_arrow_loop_body: check.context.arrow_loop_body
                         check.context.arrow_loop_body = arrow_body
                         trip_bound: sema_defer_range_trip_bound(tables, check.tables_own, start_expr, end_expr, step_expr, exclusive)
-                        check.context.defers.loops.push(SemaScopeLoopEntry{label: label_name ?? "", scope_depth: check.state.scope_depth, trip_bound: trip_bound})
+                        check.context.defers.loops.push(SemaScopeLoopEntry{label: label_name ?? "", scope_depth: check.state.scope_depth, trip_bound: trip_bound, over: type_none()})
                         ^nested: sema_check_statements(^type_delta, tables, body, return_type, program, environment, ^check, loop_depth + 1)
                         if check.context.defers.loops.len() > 0 { ^_: check.context.defers.loops.pop() }
                         if !nested.complete { valid = false }
@@ -799,7 +801,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                                     return SemaStatementResult{value: output, complete: false}
                                 }
                                 local: checked_symbol_local(sema_name_text(program, check.context, var), var_span, symbol.id, range_var_type)
-                                output.push(TStmt.ForRange{label: label_name, local: local, start: start_tree, end: end_tree, step: step_value, exclusive: exclusive, body: nested.value, vectorization: None, span: span})
+                                output.push(TStmt.ForRange{label: label_name, local: local, start: start_tree, end: end_tree, step: step_value, exclusive: exclusive, body: nested.value.copy(), vectorization: None, span: span})
                             }
                         }
                     }
@@ -808,7 +810,8 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                         mut_item_name: if var2 == .Val(second) { second.name } else { var }
                         // `loop x in xs.move()` takes the source: every shape
                         // check below reads it as the exact take.
-                        collection_expr: sema_expr_take_place_form(program.registration_graph.interner.names, tables, written_collection, ^check) ?? written_collection
+                        take_form: sema_expr_take_place_form(program.registration_graph.interner.names, tables, written_collection, ^check)
+                        collection_expr: take_form ?? written_collection
                         collection_value: sema_check_expression(^type_delta, tables, collection_expr, type_none(), program, environment, ^check)
                         collection: collection_value ?? sema_node(program.registration_graph.interner, ^check.context, TYPE_ID_UNIT, NodeKind.Unit, ast_over_expr_span(tables, check.tables_own, collection_expr))
                         if collection_value != None && var2 == None && !item_mutable {
@@ -830,12 +833,18 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                                 iterable_checked_mark = true
                             } else {
                                 iterable = sema_stmt_for_in_reader_fact(^type_delta, program, environment, check, collection.ty)
+                                if iterable == None {
+                                    iterable = sema_stmt_for_in_iterator_fact(^type_delta, tables, program, environment, ^check, collection.ty, ast_over_expr_span(tables, check.tables_own, collection_expr), span, failure_mark)
+                                }
                                 if iterable != None { iterable_checked_mark = true }
                             }
                             if iterable != None {
                                 fact: iterable ?? SemaForInIterableFact{method_kind: TForInMethod.Chars, item_type: TYPE_ID_UNIT}
                                 if !fact.routed { valid = false }
-                                method_kind = Val(fact.method_kind)
+                                method_kind = Val(fact.method_kind.copy())
+                                if fact.method_kind == .Iterable(_, _, iter_symbol, _, _, _) && iter_symbol == "" && collection_value != None {
+                                    if !sema_stmt_for_in_iterator_place(program.registration_graph.interner.names, tables, collection_expr, take_form != None, ^check) { valid = false }
+                                }
                                 iterable_item_type = Val(types_syntax(program.registration_graph.interner, type_delta, fact.item_type))
                             }
                         }
@@ -943,7 +952,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                         ^second_type: Type?{None}
                         if var2 != None && pair_types != None {
                             pair: pair_types
-                            first_type = pair.first
+                            first_type = pair.first.copy()
                             second_type = Val(types_syntax(program.registration_graph.interner, type_delta, pair.second))
                         }
                         source_checked: collection_value != None
@@ -1009,7 +1018,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                         if bindingless && !nested_bindingless {
                             check.context.implicit_loop_subject_depth += 1
                         }
-                        check.context.defers.loops.push(SemaScopeLoopEntry{label: label_name ?? "", scope_depth: check.state.scope_depth, trip_bound: None})
+                        check.context.defers.loops.push(SemaScopeLoopEntry{label: label_name ?? "", scope_depth: check.state.scope_depth, trip_bound: None, over: TypeID{id: collection.ty.id}})
                         ^nested: sema_check_statements(^type_delta, tables, body, return_type, program, environment, ^check, loop_depth + 1)
                         if check.context.defers.loops.len() > 0 { ^_: check.context.defers.loops.pop() }
                         if bindingless && !nested_bindingless {
@@ -1019,7 +1028,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                             ^_: check.context.lending_view_parameter_keys.pop()
                         }
                         if item_mutable && valid {
-                            if !sema_stmt_for_in_check_mut_exclusivity(mut_root_name, mut_root_id, sema_name_text(program, check.context, mut_item_name), ast_over_expr_source_span(tables, check.tables_own, collection_expr), references_before, diagnostics_before, nested.value, ^check) {
+                            if !sema_stmt_for_in_check_mut_exclusivity(mut_root_name, mut_root_id, sema_stmt_for_in_source_field(program.registration_graph.interner.names, tables, check.tables_own, collection_expr), sema_name_text(program, check.context, mut_item_name), ast_over_expr_source_span(tables, check.tables_own, collection_expr), references_before, diagnostics_before, nested.value, program.registration_graph, ^check) {
                                 valid = false
                             }
                         }
@@ -1055,7 +1064,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                                     range_source -> {
                                         zero_start: sema_stmt_for_in_range_zero(program.registration_graph.interner, type_delta, span)
                                         zero_end: sema_stmt_for_in_range_zero(program.registration_graph.interner, type_delta, span)
-                                        output.push(TStmt.Range{label: label_name, variable: variable, source: Val(collection), start: zero_start, end: zero_end, step: step_value, exclusive: false, vectorization: None, body: nested.value, span: span})
+                                        output.push(TStmt.Range{label: label_name, variable: variable, source: Val(collection), start: zero_start, end: zero_end, step: step_value, exclusive: false, vectorization: None, body: nested.value.copy(), span: span})
                                     }
                                     else -> {
                                         source_value: sema_stmt_for_in_source(program.registration_graph.interner.names, tables, check.tables_own, collection_expr, collection, method_kind)
@@ -1063,7 +1072,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                                         // `loop (k, v) in table.move()` takes the map, so its walk takes the entries.
                                         by_value: !item_mutable && ((consumes_collection && (sema_stmt_for_in_by_value(program.registration_graph.interner, type_delta, collection.ty, item_type) || sema_stmt_for_in_is_list(program.registration_graph.interner, type_delta, collection.ty))) || sema_stmt_for_in_takes_map(program.registration_graph.interner, type_delta, tables, check.tables_own, collection_expr, collection.ty))
                                         stable: !item_mutable && source_stable && method_kind == None && step_value == None && !by_value && !columnar && sema_stmt_for_in_stable_list(program.registration_graph.interner, type_delta, collection.ty)
-                                        output.push(TStmt.ForIn{label: label_name, variable: variable, variable_two: variable_two, source: source_value, collection: collection, step: step_value, method_kind: method_kind, columnar: columnar, by_value: by_value, source_stable: stable, body: nested.value, span: span})
+                                        output.push(TStmt.ForIn{label: label_name, variable: variable, variable_two: variable_two, source: source_value, collection: collection, step: step_value, method_kind: method_kind, columnar: columnar, by_value: by_value, source_stable: stable, body: nested.value.copy(), span: span})
                                     }
                                 }
                             }
@@ -1093,6 +1102,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                 }
                 init_tree: sema_stmt_check_binding(^type_delta, tables, init, init_lambda_escapes, program, environment, ^check)
                 sema_shared_access_lint_busy_wait(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, cond, body, None, check.scopes, ^check.diagnostics)
+                if !check.context.compiler_generated { sema_stmt_lint_constant_loop_condition(tables, cond, false, program, environment, ^check) }
                 cond_tree: sema_check_expression(^type_delta, tables, cond, type_none(), program, environment, ^check)
                 ^cond_valid: cond_tree != None
                 if cond_tree != None && sema_stmt_condition_type(cond_tree) != TYPE_ID_BOOL {
@@ -1107,7 +1117,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                 sema_loop_value_push_frame(program.registration_graph.interner, ^check.context, label_name, loop_fork)
                 previous_arrow_loop_body: check.context.arrow_loop_body
                 check.context.arrow_loop_body = arrow_body
-                check.context.defers.loops.push(SemaScopeLoopEntry{label: label_name ?? "", scope_depth: check.state.scope_depth, trip_bound: None})
+                check.context.defers.loops.push(SemaScopeLoopEntry{label: label_name ?? "", scope_depth: check.state.scope_depth, trip_bound: None, over: type_none()})
                 ^nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "counted.body@{span.start}", loop_depth + 1)
                 if check.context.defers.loops.len() > 0 { ^_: check.context.defers.loops.pop() }
                 check.context.arrow_loop_body = previous_arrow_loop_body
@@ -1140,7 +1150,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                             sema_stmt_restore_statement_scopes(^check.scopes, previous_return_type, previous_failure_carrier, previous_loop_depth)
                             return SemaStatementResult{value: output, complete: false}
                         }
-                        output.push(TStmt.CountedLoop{label: label_name, init: init_value, condition: cond_value, step: step_tree, vectorization: None, body: nested.value, span: span})
+                        output.push(TStmt.CountedLoop{label: label_name, init: init_value, condition: cond_value, step: step_tree, vectorization: None, body: nested.value.copy(), span: span})
                     }
                 }
             }
@@ -1151,6 +1161,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                 arrow_body: ast_over_stmt_while(tables, check.tables_own, statements[index]).arrow_body
                 label: ast_over_stmt_while(tables, check.tables_own, statements[index]).label
                 sema_shared_access_lint_busy_wait(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, condition, body, Val(span), check.scopes, ^check.diagnostics)
+                if !check.context.compiler_generated { sema_stmt_lint_constant_loop_condition(tables, condition, !arrow_body, program, environment, ^check) }
                 // `loop items.pop() == .Val(item) { … }` binds the payload for
                 // each pass, checked as `loop { if items.pop() == .Val(item) { … }
                 // else { break } }` so the pattern test runs before every pass.
@@ -1189,7 +1200,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                         sema_loop_value_push_frame(program.registration_graph.interner, ^check.context, label_name, loop_fork)
                         previous_arrow_loop_body: check.context.arrow_loop_body
                         check.context.arrow_loop_body = arrow_body
-                        check.context.defers.loops.push(SemaScopeLoopEntry{label: label_name ?? "", scope_depth: check.state.scope_depth, trip_bound: None})
+                        check.context.defers.loops.push(SemaScopeLoopEntry{label: label_name ?? "", scope_depth: check.state.scope_depth, trip_bound: None, over: type_none()})
                         ^nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "while.body@{span.start}", loop_depth + 1)
                         if check.context.defers.loops.len() > 0 { ^_: check.context.defers.loops.pop() }
                         check.context.arrow_loop_body = previous_arrow_loop_body
@@ -1210,7 +1221,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                         if {
                             !nested.complete || !loop_scope_valid -> complete = false
                             else -> {
-                                output.push(TStmt.While{label: label_name, condition: cond, body: nested.value, span: span})
+                                output.push(TStmt.While{label: label_name, condition: cond, body: nested.value.copy(), span: span})
                             }
                         }
                     }
@@ -1328,8 +1339,8 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                     }
                 }
             }
-            .Yield -> {
-                yield_view: ast_over_stmt_yield(tables, check.tables_own, statements[index])
+            .Emit -> {
+                yield_view: ast_over_stmt_emit(tables, check.tables_own, statements[index])
                 value: yield_view.value
                 span: yield_view.span
                 checked: sema_stmt_check_yield(^type_delta, tables, value, span, return_type, program, environment, ^check)
@@ -1396,7 +1407,10 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
             .Loop -> {
                 loop_view: ast_over_stmt_loop(tables, check.tables_own, statements[index])
                 body: loop_view.body
-                if !sema_stmt_refutable_loop_body_can_break(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body.copy()) { reachable = false }
+                if !sema_stmt_refutable_loop_body_can_break(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body.copy()) {
+                    reachable = false
+                    if !check.context.compiler_generated { sema_stmt_lint_unreachable_after_loop(tables, check.tables_own, statements, index, ^check.diagnostics) }
+                }
             }
             // A table whose every path leaves, or a literal `true` loop that
             // nothing breaks, ends the reachable path too. A fallback table's
@@ -1409,7 +1423,10 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                 }
             }
             .While | .CountedLoop -> {
-                if sema_stmt_refutable_statement_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, statements[index]) { reachable = false }
+                if sema_stmt_refutable_statement_exits(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, statements[index]) {
+                    reachable = false
+                    if !check.context.compiler_generated { sema_stmt_lint_unreachable_after_loop(tables, check.tables_own, statements, index, ^check.diagnostics) }
+                }
             }
             .Unsafe -> {
                 unsafe_view: ast_over_stmt_unsafe(tables, check.tables_own, statements[index])
@@ -1464,7 +1481,7 @@ sema_check_statements_before: fn(type_delta: ^[InternerDelta], tables: ASTTables
                 body: policy_view.body
                 if sema_stmt_block_has_no_fallthrough(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, body.copy()) { reachable = false }
             }
-            .Expr | .Val | .Assign | .For | .Reactive | .Switched | .TaskGroup | .Layout | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Yield | .DeferClose | .Defer -> {}
+            .Expr | .Val | .Assign | .For | .Reactive | .Switched | .TaskGroup | .Layout | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Emit | .DeferClose | .Defer -> {}
         }
         if output.len() > output_start && sema_stmt_checked_never(output[output.len() - 1]) {
             reachable = false
@@ -1792,7 +1809,7 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
                         else -> {
                             line: source_line ?? 0
                             gate: TUnsafeGate{file: source_file, line: line, reason: sema_name_text(program, check.context, audit), enabled: true, fenced: false}
-                            output.push(TStmt.UnsafeBlock{gate: gate, body: nested.value, span: span})
+                            output.push(TStmt.UnsafeBlock{gate: gate, body: nested.value.copy(), span: span})
                         }
                     }
                 }
@@ -1810,7 +1827,7 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "impure@{span.start}", loop_depth)
             if {
                 !nested.complete -> { complete = false }
-                else -> { output.push(TStmt.Impure{body: nested.value, span: span}) }
+                else -> { output.push(TStmt.Impure{body: nested.value.copy(), span: span}) }
             }
         }
         .Reactive -> {
@@ -1829,7 +1846,7 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "shield@{span.start}", loop_depth)
             if {
                 !nested.complete -> { complete = false }
-                else -> { output.push(TStmt.Shield{body: nested.value, span: span}) }
+                else -> { output.push(TStmt.Shield{body: nested.value.copy(), span: span}) }
             }
         }
         // A deferred body runs as its block ends: an exit or a propagated
@@ -1855,7 +1872,7 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "live@{span.start}", loop_depth)
             if {
                 !nested.complete -> complete = false
-                else -> output.push(TStmt.Live{body: nested.value, span: span})
+                else -> output.push(TStmt.Live{body: nested.value.copy(), span: span})
             }
         }
         // The audited `#Nondeterministic("reason")` body is a lexical block
@@ -1866,7 +1883,7 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             nested: sema_stmt_check_block(^type_delta, tables, body, return_type, program, environment, ^check, "nondeterministic@{span.start}", loop_depth)
             if {
                 !nested.complete -> complete = false
-                else -> output.push(TStmt.Region{body: nested.value, span: span})
+                else -> output.push(TStmt.Region{body: nested.value.copy(), span: span})
             }
         }
         .Region -> {
@@ -1877,7 +1894,7 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
             if check.context.defers.regions.len() > 0 { ^_: check.context.defers.regions.pop() }
             if {
                 !nested.complete -> { complete = false }
-                else -> { output.push(TStmt.Region{body: nested.value, span: span}) }
+                else -> { output.push(TStmt.Region{body: nested.value.copy(), span: span}) }
             }
         }
         .ScopeMember -> {
@@ -1955,14 +1972,25 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
                             }
                         }
                         kept && sema_name_text(program, check.context, marker.name) == MARKER_OFF -> {
-                            output.push(TStmt.DebugOnly{body: checked.value, span: span})
+                            output.push(TStmt.DebugOnly{body: checked.value.copy(), span: span})
                         }
-                        kept -> output.push(TStmt.DeepCheck{body: checked.value, span: span})
+                        kept -> output.push(TStmt.DeepCheck{body: checked.value.copy(), span: span})
                     }
                 }
                 // Any other switched marker's body checks as a plain block,
-                // sealed when its registry row is.
+                // sealed when its registry row is. `#Unchecked(bounds)`,
+                // written inside `#Unsafe`, also records its span, so IR
+                // drops the block's list bounds checks on O1 and O2.
                 else -> {
+                    unchecked: sema_name_text(program, check.context, marker.name) == MARKER_UNCHECKED
+                    dropped: if unchecked { sema_switch_condition(program.registration_graph.interner.names, tables, check.tables_own, marker) } else { "" }
+                    if unchecked && check.context.unsafe_depth == 0 {
+                        check.diagnostics.push(sema_unchecked_outside_unsafe(marker.span))
+                    }
+                    // A missing argument is the marker registry's report.
+                    if unchecked && dropped != "" && dropped != "bounds" {
+                        check.diagnostics.push(sema_unchecked_unknown_check(dropped, marker.span))
+                    }
                     sealed_mark: sema_scope_mark(^check.scopes)
                     if registration_marker_seals(sema_name_text(program, check.context, marker.name)) {
                         check.scopes.sealed_body = Val(SemaSealedFrame{construct: "#{sema_name_text(program, check.context, marker.name)}", loop_depth: check.scopes.loop_depth, labels: check.scopes.loop_labels.len()})
@@ -1971,7 +1999,12 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
                     sema_scope_rollback(^check.scopes, sealed_mark)
                     if {
                         !nested.complete -> complete = false
-                        else -> output.push(TStmt.Region{body: nested.value, span: span})
+                        else -> {
+                            if unchecked && check.context.unsafe_depth > 0 && dropped == "bounds" {
+                                check.context.unchecked_bounds.push(span)
+                            }
+                            output.push(TStmt.Region{body: nested.value.copy(), span: span})
+                        }
                     }
                 }
             }
@@ -2028,7 +2061,7 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
                 local_module: sema_scope_environment_module_text(environment, program)
                 key: symbol_key_text(SymbolKind.Local, local_module, owner, sema_name_text(program, check.context, handle.name))
                 id: sema_symbol_id_of(program, ^check.context, key)
-                symbol: Symbol{id: id, kind: SymbolKind.Local, name: sema_name_text(program, check.context, handle.name), module_identity: environment.module_identity, owner: Val(owner), span: handle.span, ty: Val(types_syntax(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Authority"}))), visibility: 0}
+                symbol: Symbol{id: id, kind: SymbolKind.Local, name: sema_name_text(program, check.context, handle.name), module_identity: environment.module_identity, owner: Val(owner), span: handle.span.copy(), ty: Val(types_syntax(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Authority"}))), visibility: 0}
                 if {
                     sema_scope_declare_local(^check.scopes, symbol, key, false, AccessConvention.Read, None, false) -> {
                         sema_ownership_declare_binding(^check.state, symbol, false)
@@ -2048,7 +2081,7 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
                             ^_: sema_effect_record_intrinsic_effects(program, environment, ^check, "Authority.from_rights", handle.span, [EffectRowEntry]{})
                             rights_arg: TCallArg{value: rights_value, template_items: [SymbolID]{}, borrow: false, mut_borrow: false, fn_coerce: None, widen_to_vec: false, widen_to_union: type_none(), box_as_trait: type_none(), label: None, spread: false}
                             init: sema_tree_node(program.registration_graph.interner, type_delta, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Authority"}), TExprKind.StaticCall{owner: TStaticOwner.Prelude{rooted: true, path: "JetAuthority", generics: [TPreludeArg]{}}, owner_type: type_none(), method: reference, type_args: [TypeID]{}, args: [TCallArg]{rights_arg}}, handle.span)
-                            region_body.push(TStmt.Let{local: checked_symbol_local(sema_name_text(program, check.context, handle.name), handle.span, symbol.id, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Authority"})), let_ty: TLetTy.Annotated{ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Authority"}), wrapper: TLetWrapper.Plain}, init: init, span: handle.span})
+                            region_body.push(TStmt.Let{local: checked_symbol_local(sema_name_text(program, check.context, handle.name), handle.span, symbol.id, types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Authority"})), let_ty: TLetTy.Annotated{ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: "Authority"}), wrapper: TLetWrapper.Plain}, init: init, span: handle.span.copy()})
                         }
                     }
                     else -> {
@@ -2081,7 +2114,7 @@ sema_stmt_check_scoped_statement: fn(type_delta: ^[InternerDelta], tables: ASTTa
                 .None -> complete = false
             }
         }
-        .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Layout | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Yield | .DeferClose -> {}
+        .Expr | .Val | .Assign | .Return | .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Layout | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Emit | .DeferClose -> {}
     }
     complete
 }

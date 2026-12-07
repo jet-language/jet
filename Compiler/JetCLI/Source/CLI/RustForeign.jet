@@ -102,9 +102,15 @@ jet_cli_rust_foreign_home: fn() -[Env]> String {
     cli_sys.get("HOME") ?? (cli_sys.get("USERPROFILE") ?? "/tmp")
 }
 
+// JET_FFI_CACHE_DIR, else `jet/ffi` in the user cache home: an absolute
+// XDG_CACHE_HOME, else `~/.cache`.
 jet_cli_rust_foreign_cache: fn() -[Env]> String {
     // Even the empty override is used verbatim, as cache_dir.
-    cli_sys.get(ENV_JET_FFI_CACHE_DIR) ?? "{jet_cli_rust_foreign_home()}/.cache/jet/ffi"
+    if cli_sys.get(ENV_JET_FFI_CACHE_DIR) == .Val(explicit) { return explicit }
+    if cli_sys.get("XDG_CACHE_HOME") == .Val(cache) {
+        if cache.starts_with("/") { return "{cache}/jet/ffi" }
+    }
+    "{jet_cli_rust_foreign_home()}/.cache/jet/ffi"
 }
 
 jet_cli_rust_foreign_rustc: fn() -[Env]> String {
@@ -779,7 +785,7 @@ jet_cli_rust_foreign_realize: fn(facts: JetDriverRustForeignFacts, link: JetDriv
     key_lock: cli_files.lock(cli_files.join(key.cache, "{key.plan.key}.build-lock")) !! return Err(jet_cli_rust_foreign_io("couldn't lock the FFI build folder: {err:Debug}"))
     cli_files.create_dir_all(key.target_dir) !! return Err(jet_cli_rust_foreign_io("couldn't create the FFI target folder: {err:Debug}"))
     jet_cli_rust_foreign_build(key.plan, key.cache, key.source, key.target_dir, key.release, key.toolchain, key.link_closure, cargo)!
-    Ok(Val(JetCLIRustForeignArtifact{plan: key.plan, release: key.release}))
+    Ok(Val(JetCLIRustForeignArtifact{plan: key.plan.copy(), release: key.release.copy()}))
 }
 
 // `jet check` reports what Rust says about the helper without building or
@@ -803,7 +809,7 @@ jet_cli_rust_foreign_check: fn(facts: JetDriverRustForeignFacts, link: JetDriver
     jet_cli_rust_foreign_write(private_source, "Cargo.toml", key.plan.manifest.bytes())!
     jet_cli_rust_foreign_write(private_src, "lib.rs", key.plan.source.bytes())!
     _: jet_cli_rust_foreign_resolve(key.plan, key.cache, bwrap, cargo, registry, private_source, private_output)!
-    checked: jet_cli_rust_foreign_run(bwrap, cargo, private_source.path, private_output.path, registry, [String]{"check", "--release", "--target", key.plan.target, "--manifest-path", "/work/source/Cargo.toml"})!
+    checked: jet_cli_rust_foreign_run(bwrap, cargo, private_source.path, private_output.path, registry, [String]{"check", "--release", "--target", key.plan.target.copy(), "--manifest-path", "/work/source/Cargo.toml"})!
     if !checked.success {
         return Err(jet_cli_rust_foreign_cargo_error(key.plan, checked.errors, key.cache, true))
     }

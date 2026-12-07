@@ -35,6 +35,13 @@ ModError: enum {
     Unsupported(String),
 
     impl Display {
+        /// The caller-facing sentence; the provider's reason stays out of it.
+        ///
+        /// ```jet
+        /// error: ModError.NotFound("plugins/a.jetlib")
+        /// shown: "{error}"
+        /// shown // => Module not found.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .Denied(_) -> "Module access denied."
@@ -46,6 +53,11 @@ ModError: enum {
     }
 
     impl Debug {
+        /// The case with the provider's reason, for operators.
+        ///
+        /// ```jet
+        /// ModError.Denied("effect Net").debug() // => module denied: effect Net
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .Denied(reason) -> "module denied: {reason}"
@@ -59,6 +71,11 @@ ModError: enum {
     // A denied grant, a missing or damaged file and an unsupported build
     // stay as they are until the caller changes the request.
     impl Transient {
+        /// Always false.
+        ///
+        /// ```jet
+        /// ModError.Invalid("bad header").transient() // => false
+        /// ```
         transient: fn(self) -[]> Bool {
             if self == {
                 .Denied(_) | .NotFound(_) | .Invalid(_) | .Unsupported(_) -> false
@@ -88,12 +105,12 @@ load: fn(lib_path: String, grant: ModGrant) -[FS, Exec]> Mod ModError! {
     }
     handle: rt.read_context(lib_path, grant.read) !! return Err(mod_error(err.message))
     context: LoadContext{handle: handle}
-    rt.parse_context(handle) !! return Err(ModError.Invalid(err.message))
+    rt.parse_context(handle) !! return Err(ModError.Invalid(err.message.copy()))
     rt.check_context(handle) !! return Err(mod_error(err.message))
     if !rt.context_digest(handle) {
         return Err(ModError.Invalid("cannot map library payload: `{rt.context_name(handle)}` has a content digest that does not match its metadata"))
     }
-    rt.stage_context(handle) !! return Err(ModError.Invalid(err.message))
+    rt.stage_context(handle) !! return Err(ModError.Invalid(err.message.copy()))
     // A target without a native loader refuses as Unsupported.
     rt.open_context(handle) !! return Err(if err.message.starts_with("Unsupported: ") { mod_error(err.message) } else { ModError.Invalid("cannot map library payload: {err.message}") })
     ^text_exports: false
@@ -132,8 +149,19 @@ priv mod_error: fn(reason: String) -> ModError {
     ModError.Invalid(reason.copy())
 }
 
+/// Whether the compiler gave `compiled` a live handle.
+///
+/// ```jet
+/// is_loaded(CompiledModule{path: "build/plugin.jetmod", handle: 3}) // => true
+/// is_loaded(CompiledModule{path: "build/plugin.jetmod", handle: 0}) // => false
+/// ```
 is_loaded: fn(compiled: CompiledModule) -> Bool { compiled.handle > 0 }
 
+/// The file `compiled` was built to.
+///
+/// ```jet
+/// path(CompiledModule{path: "build/plugin.jetmod", handle: 3}) // => build/plugin.jetmod
+/// ```
 path: fn(compiled: CompiledModule) -> String { compiled.path.copy() }
 
 #Test("module loader preserves tagged refusal categories and reasons") {

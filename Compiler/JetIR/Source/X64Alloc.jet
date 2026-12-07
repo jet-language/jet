@@ -291,15 +291,17 @@ ir_x64_inline_unique: fn(m: IRModule, f: IRFunction, at: Int) -> Bool {
 
 // The operation ("init", "load", "store", "add" or "compare_exchange") when
 // `at` calls one of jet_rt_atomic_i64_* and jet_rt_atomic_u64_* (JetRuntime
-// Atomic.jet) with its arguments, which X64Select.jet ir_x64_atomic selects
-// inline; else "".
+// Atomic.jet) with its arguments, or the 64-bit atomic word's init, load,
+// store or fetch_add_relaxed, which X64Select.jet ir_x64_atomic selects
+// inline; else "". A word's compare-exchange answers its observed word, not
+// the Bool the inline form sets, so it stays a call.
 ir_x64_inline_atomic: fn(m: IRModule, f: IRFunction, at: Int) -> String {
     if f.op[at] != .CallRuntime || f.a[at] < 0 || f.a[at] >= name_count(m.names) { return "" }
     operation: if m.names.texts[f.a[at]] == {
-        "jet_rt_atomic_i64_init" | "jet_rt_atomic_u64_init" -> "init"
-        "jet_rt_atomic_i64_load" | "jet_rt_atomic_u64_load" -> "load"
-        "jet_rt_atomic_i64_store" | "jet_rt_atomic_u64_store" -> "store"
-        "jet_rt_atomic_i64_add" | "jet_rt_atomic_u64_add" -> "add"
+        "jet_rt_atomic_i64_init" | "jet_rt_atomic_u64_init" | "jet_rt_atomic_word64_init" -> "init"
+        "jet_rt_atomic_i64_load" | "jet_rt_atomic_u64_load" | "jet_rt_atomic_word64_load" -> "load"
+        "jet_rt_atomic_i64_store" | "jet_rt_atomic_u64_store" | "jet_rt_atomic_word64_store" -> "store"
+        "jet_rt_atomic_i64_add" | "jet_rt_atomic_u64_add" | "jet_rt_atomic_word64_fetch_add_relaxed" -> "add"
         "jet_rt_atomic_i64_compare_exchange" | "jet_rt_atomic_u64_compare_exchange" -> "compare_exchange"
         else -> {
             return ""
@@ -848,8 +850,11 @@ ir_x64_heat: fn(hot: Int, armed: Bool) -> Int {
 // The spill weight of one reference at loop level `level` (0 to 3).
 ir_x64_level_weight: fn(level: Int) -> Int {
     if level <= 0 { return 1 }
-    if level == 1 { return IR_X64_LOOP_WEIGHT }
-    if level == 2 { return IR_X64_LOOP_WEIGHT * IR_X64_LOOP_WEIGHT }
+    if level == {
+        1 -> return IR_X64_LOOP_WEIGHT
+        2 -> return IR_X64_LOOP_WEIGHT * IR_X64_LOOP_WEIGHT
+        else -> {}
+    }
     IR_X64_LOOP_WEIGHT * IR_X64_LOOP_WEIGHT * IR_X64_LOOP_WEIGHT
 }
 

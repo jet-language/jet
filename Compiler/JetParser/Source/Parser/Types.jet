@@ -87,14 +87,14 @@ parser_parse_type: fn(state: ^JetParserState, depth: Int) -> ParsedType {
     // `E!` or `(A | B)!`, the unit-success carrier.
     if parser_suffix_contract_ahead(^state) >= 0 {
         error_type: parser_parse_suffix_contract(^state, depth + 1)
-        return ParsedType{ty: Type.Result{ok: Type.Named{name: "Unit"}, err: error_type.ty}, span: parser_cover(start.span, error_type.span)}
+        return ParsedType{ty: Type.Result{ok: Type.Named{name: "Unit"}, err: error_type.ty.copy()}, span: parser_cover(start.span, error_type.span)}
     }
     ty: parser_parse_type_atom(^state, depth + 1)
     // The error contract follows the success type:
     // `Int ParseError!`, `Entry? (DBError | TimeoutError)!`.
     if parser_suffix_contract_ahead(^state) >= 0 {
         error_type: parser_parse_suffix_contract(^state, depth + 1)
-        result: Type.Result{ok: ty.ty, err: error_type.ty}
+        result: Type.Result{ok: ty.ty.copy(), err: error_type.ty.copy()}
         return ParsedType{ty: result, span: parser_cover(start.span, error_type.span)}
     }
 
@@ -170,7 +170,7 @@ parser_scan_contract_member: fn(state: JetParserState, start: Int) -> Int {
 // rest of the signature still parses.
 parser_refuse_lone_failure_mark: fn(state: ^JetParserState) {
     bang: parser_bump(^state)
-    parser_add_error_code_edit(^state, "E0003", bang.span, "a lone `!` is no failure contract", "a failure contract names its errors, and `Err!` leaves them unnamed: on a function with a body the compiler infers them, and elsewhere any error may pass", "write `Err!`, or name the errors, such as `IOError!`", TextEdit{span: bang.span, new_text: "Err!"})
+    parser_add_error_code_edit(^state, "E0003", bang.span, "a lone `!` is no failure contract", "a failure contract names its errors, and `Err!` leaves them unnamed: on a function with a body the compiler infers them, and elsewhere any error may pass", "write `Err!`, or name the errors, such as `IOError!`", TextEdit{span: bang.span.copy(), new_text: "Err!"})
 }
 
 // After a plain arrow a contract follows the result type, so `-> T!` (or
@@ -205,7 +205,6 @@ parser_suffix_contract_ahead: fn(state: ^JetParserState) -> Int {
         if kind != TOKEN_PIPE { return -1 }
         index = next_index + 1
     }
-    -1
 }
 
 // The error half of a contract and its `!`. A union needs
@@ -222,7 +221,7 @@ parser_parse_suffix_contract: fn(state: ^JetParserState, depth: Int) -> ParsedTy
         marked: parser_tokens_text(state, parser_contract_last_member(state, first_index), end_index)
         parser_add_type_mark_error(^state, "E-ERR-UNION", span, "`{text}!` marks only `{marked}` as the error contract.", "The `!` mark follows one type, so a union of error types is grouped for the mark to cover every member.", "Write `({text})!`.", "({text})!")
     }
-    ParsedType{ty: error_type.ty, span: span.move()}
+    ParsedType{ty: error_type.ty.copy(), span: span.move()}
 }
 
 // The token where the last member of a bare `A | B` union starts: the one
@@ -240,7 +239,6 @@ parser_contract_last_member: fn(state: JetParserState, first: Int) -> Int {
         start = member
         index = member
     }
-    start
 }
 
 parser_type_starts: fn(kind: Int) -> Bool {
@@ -290,8 +288,8 @@ parser_parse_type_union_tail: fn(state: ^JetParserState, first: ParsedType, dept
     loop parser_current_kind(^state) == TOKEN_PIPE {
         parser_bump(^state)
         next: if parser_union_case_ahead(^state, true) { parser_parse_union_case(^state, depth + 1) } else { parser_parse_type_atom(^state, depth + 1) }
-        if members.len() == 0 { members.push(result.ty) }
-        members.push(next.ty)
+        if members.len() == 0 { members.push(result.ty.copy()) }
+        members.push(next.ty.copy())
         result.span.end = next.span.end
     }
     // Every union is written in canonical member order, so two spellings of
@@ -325,7 +323,6 @@ parser_union_case_ahead: fn(state: ^JetParserState, in_union: Bool) -> Bool {
         }
         offset += 1
     }
-    false
 }
 
 // A union's named case `Name(T)`, written as inside an enum.
@@ -334,7 +331,7 @@ parser_parse_union_case: fn(state: ^JetParserState, depth: Int) -> ParsedType {
     parser_bump(^state)
     payload: parser_parse_type(^state, depth + 1)
     close: parser_expect(^state, TOKEN_RPAREN, "`)` after the named case's payload type")
-    ParsedType{ty: Type.Case{name: parser_value(state, name), payload: payload.ty}, span: parser_cover(name.span, close.span)}
+    ParsedType{ty: Type.Case{name: parser_value(state, name), payload: payload.ty.copy()}, span: parser_cover(name.span, close.span)}
 }
 
 // `?` follows the type it marks and binds tightly, so
@@ -354,8 +351,8 @@ parser_parse_type_atom: fn(state: ^JetParserState, depth: Int) -> ParsedType {
     if kind == TOKEN_QUESTION_QUESTION || already_optional {
         parser_add_error_code(^state, "E0309", mark.span, "`??` isn't allowed on a type", "an optional value is written `T?` once; there is no optional optional", "use a single `?`, like `Int?`")
     }
-    if already_optional { return ParsedType{ty: base.ty, span: span} }
-    ParsedType{ty: Type.Option{inner: base.ty}, span: span.move()}
+    if already_optional { return ParsedType{ty: base.ty.copy(), span: span} }
+    ParsedType{ty: Type.Option{inner: base.ty.copy()}, span: span.move()}
 }
 
 // An inline range `Int(lo..hi)` may follow a type in every type position;
@@ -400,13 +397,13 @@ parser_parse_type_base: fn(state: ^JetParserState, depth: Int) -> ParsedType {
         parser_bump(^state)
         marker_token: parser_bump(^state)
         inner: parser_parse_type(^state, depth + 1)
-        return ParsedType{ty: Type.Tagged{marker: TagMarker.User{name: parser_value(state, marker_token)}, inner: inner.ty}, span: parser_cover(start.span, inner.span)}
+        return ParsedType{ty: Type.Tagged{marker: TagMarker.User{name: parser_value(state, marker_token)}, inner: inner.ty.copy()}, span: parser_cover(start.span, inner.span)}
     }
     if kind == {
         TOKEN_STAR -> {
             parser_bump(^state)
             elem: parser_parse_type_atom(^state, depth + 1)
-            ParsedType{ty: Type.Apply{name: "Ptr", args: [Type]{elem.ty}}, span: parser_cover(start.span, elem.span)}
+            ParsedType{ty: Type.Apply{name: "Ptr", args: [Type]{elem.ty.copy()}}, span: parser_cover(start.span, elem.span)}
         }
         TOKEN_KW_FN -> parser_parse_function_type(^state, depth + 1)
         TOKEN_LBRACKET -> parser_parse_collection_type(^state, depth + 1)
@@ -419,30 +416,30 @@ parser_parse_type_base: fn(state: ^JetParserState, depth: Int) -> ParsedType {
                 if kind != TOKEN_EOF && kind != TOKEN_RBRACE && kind != TOKEN_COMMA {
                     parser_bump(^state)
                 }
-                return ParsedType{ty: Type.Named{name: "__jet_error"}, span: start.span}
+                return ParsedType{ty: Type.Named{name: "__jet_error"}, span: start.span.copy()}
             }
             // (E1107): the per-container prefix spelling `columnar [T]` is
             // reserved; nothing ships, so it is a fatal teaching error at the
             // prefix word.
             if kind == TOKEN_IDENT && parser_value(state, start) == "columnar" && parser_kind_at(^state, 1) == TOKEN_LBRACKET {
                 parser_add_fatal_code(^state, "E1107", start.span, "the `columnar [T]` per-container layout form is reserved", "a per-use columnar override isn't built yet — only the whole-struct form ships", "put `#Layout(columnar)` on the `struct` declaration instead")
-                return ParsedType{ty: Type.Named{name: "__jet_error"}, span: start.span}
+                return ParsedType{ty: Type.Named{name: "__jet_error"}, span: start.span.copy()}
             }
             parser_bump(^state)
             ^name: parser_value(state, start)
-            ^end: start.span
-            ^head: start.span
+            ^end: start.span.copy()
+            ^head: start.span.copy()
             if site_value {
                 word: parser_bump(^state)
                 name = "#{parser_value(state, word)}"
-                end = word.span
+                end = word.span.copy()
                 head = parser_cover(start.span, word.span)
             }
             loop parser_current_kind(^state) == TOKEN_DOT {
                 parser_bump(^state)
                 member: parser_expect_name(^state, "after `.` in a type path")
                 name = "{name}.{parser_value(state, member)}"
-                end = member.span
+                end = member.span.copy()
             }
             if parser_current_kind(^state) == TOKEN_LT {
                 return parser_parse_applied_type(^state, name, parser_cover(start.span, end), depth + 1)
@@ -452,7 +449,7 @@ parser_parse_type_base: fn(state: ^JetParserState, depth: Int) -> ParsedType {
             if parser_current_kind(^state) == TOKEN_LT_GT {
                 empty: parser_bump(^state)
                 diagnostic: diagnostic_from_registry("E0440", Val(empty.span), "`{name}<>` has an empty type-argument list", "A type's arguments go between `<` and `>`; `<>` lists none, so it only adds noise", "Write the type arguments, such as `{name}<Int>`, or drop the `<>`")
-                state.diagnostics.push(diagnostic_with_edit(diagnostic, TextEdit{span: empty.span, new_text: ""}))
+                state.diagnostics.push(diagnostic_with_edit(diagnostic, TextEdit{span: empty.span.copy(), new_text: ""}))
                 base_ty: parser_named_type(state, name)
                 return ParsedType{ty: base_ty, span: parser_cover(start.span, empty.span)}
             }
@@ -660,16 +657,16 @@ parser_parse_collection_type: fn(state: ^JetParserState, depth: Int) -> ParsedTy
         parser_bump(^state)
         value: parser_parse_type(^state, depth + 1)
         close: parser_expect(^state, TOKEN_RBRACKET, "`]` after the map value type")
-        return ParsedType{ty: Type.Map{key: first.ty, key_span: Val(first.span), value: value.ty}, span: parser_cover(open.span, close.span)}
+        return ParsedType{ty: Type.Map{key: first.ty.copy(), key_span: Val(first.span.copy()), value: value.ty.copy()}, span: parser_cover(open.span, close.span)}
     }
     if parser_current_kind(^state) == TOKEN_HASH {
         parser_bump(^state)
         measure: parser_parse_measure(^state, "length", depth + 1)
         close: parser_expect(^state, TOKEN_RBRACKET, "`]` after the fixed-list length")
-        return ParsedType{ty: Type.FixedList{elem: first.ty, len: measure.move()}, span: parser_cover(open.span, close.span)}
+        return ParsedType{ty: Type.FixedList{elem: first.ty.copy(), len: measure.move()}, span: parser_cover(open.span, close.span)}
     }
     close: parser_expect(^state, TOKEN_RBRACKET, "`]` after the list element type")
-    ParsedType{ty: Type.List{element: first.ty}, span: parser_cover(open.span, close.span)}
+    ParsedType{ty: Type.List{element: first.ty.copy()}, span: parser_cover(open.span, close.span)}
 }
 
 parser_parse_tuple_type: fn(state: ^JetParserState, depth: Int) -> ParsedType {
@@ -681,7 +678,7 @@ parser_parse_tuple_type: fn(state: ^JetParserState, depth: Int) -> ParsedType {
     ^fields: [TypeTupleField]{}
     loop {
         ty: parser_parse_type(^state, depth + 1)
-        fields.push(TypeTupleField{name: "", ty: ty.ty})
+        fields.push(TypeTupleField{name: "", ty: ty.ty.copy()})
         if parser_current_kind(^state) == TOKEN_RPAREN { break }
         if parser_current_kind(^state) != TOKEN_COMMA {
             token: parser_current(^state)
@@ -710,7 +707,7 @@ parser_parse_record_type: fn(state: ^JetParserState, depth: Int) -> ParsedType {
         name: parser_expect_name(^state, "for a record member name")
         parser_expect(^state, TOKEN_COLON, "`:` after a record member name")
         ty: parser_parse_type(^state, depth + 1)
-        fields.push(TypeTupleField{name: parser_value(state, name), ty: ty.ty})
+        fields.push(TypeTupleField{name: parser_value(state, name), ty: ty.ty.copy()})
         parser_finish_data_member(^state, "record member")
         if parser_current_kind(^state) == TOKEN_RBRACE || parser_current_kind(^state) == TOKEN_EOF || parser_aborting(^state) || state.position == member_start {
             break
@@ -899,7 +896,7 @@ parser_parse_function_type_with_once: fn(state: ^JetParserState, depth: Int, sta
         }
         parser_at_unified_arrow(^state) -> {
             arrow_tok: parser_bump(^state)
-            fn_effect_span = Val(arrow_tok.span)
+            fn_effect_span = Val(arrow_tok.span.copy())
             fn_effect_replaces_arrow = true
             arrow_return = true
             result = parser_parse_unit_fallible_return(^state)
@@ -913,10 +910,10 @@ parser_parse_function_type_with_once: fn(state: ^JetParserState, depth: Int, sta
         }
     }
     ^returned: Type?{None}
-    ^end: close.span
+    ^end: close.span.copy()
     if result == .Val(parsed) {
-        returned = Val(parsed.ty)
-        end = parsed.span
+        returned = Val(parsed.ty.copy())
+        end = parsed.span.copy()
         if arrow_return && parser_is_unit_fallible(parsed.ty) {
             if effect_bound == None { parser_refuse_arrow_marked_result(^state, parsed.span) }
         }

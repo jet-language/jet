@@ -1,0 +1,204 @@
+// `jet dev`'s `#Persist` cells (JetCLI Host.jet jet_cli_dev_loop). jet
+// holds the store; each program it starts gets that store as the value of
+// JET_DEV_STATE, the write end of a private pipe as descriptor
+// DEV_STATE_FD and the read end of a stop pipe as descriptor DEV_STOP_FD.
+// The store is one row per cell, `<key>\t<type>\t<word>\n`: the binding's
+// module key, its type's name and its value word in decimal.
+// The entry (JetIR Build.jet ir_dev_state_call) hands each mutable
+// `#Persist` cell here twice. Before the program runs, jet_rt_dev_state_restore
+// writes the stored word into the cell when its key and type both match,
+// and tells jet what it did: `kept\t<key>\n`, `fresh\t<key>\n` (no row has
+// the key) or `reset\t<key>\t<old type>\t<new type>\n`. As the entry
+// returns, jet_rt_dev_state_publish tells jet the cell's word:
+// `value\t<key>\t<type>\t<word>\n`, or `-` for an exact Int's node, which
+// no other process can read. A program that is stopped before its entry
+// returns hands its cells back too: jet_rt_dev_state_watch starts a thread
+// that waits for jet to close the stop pipe's write end, then copies every
+// cell whole into the same `value` rows and ends them with `stopped\n`. No
+// pause is needed, since each write to a cell replaces its whole word. A
+// program started without JET_DEV_STATE (any other run) writes nothing and
+// leaves every cell at its initializer.
+
+DEV_STATE_FD: I64{3}
+
+DEV_STOP_FD: I64{4}
+
+// 1 once jet_rt_dev_state_restore found JET_DEV_STATE: the pipe is open.
+^dev_state_live: I64{0}
+
+// The cells jet_rt_dev_state_restore was handed, for the stop thread
+// (jet_rt_dev_state_watcher): DEV_STATE_CELL_BYTES each, the restore's six
+// arguments in order. The entry fills them before it starts that thread.
+DEV_STATE_CELL_BYTES: I64{48}
+
+^dev_state_cells: I64{0}
+
+^dev_state_count: I64{0}
+
+^dev_state_capacity: I64{0}
+
+rt_dev_state_watcher_address: fn() -> I64 {
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
+}
+
+#Export(c) jet_rt_dev_state_restore: fn(key: I64, key_length: I64, type_name: I64, type_length: I64, exact: I64, cell: I64) {
+    store: rt_env_get(env_name_jet_dev_state())
+    if (store == I64{0}) { return }
+    #Unsafe("the entry restores its cells before any other thread exists") {
+        dev_state_live = I64{1}
+        dev_state_remember(key, key_length, type_name, type_length, exact, cell)
+    }
+    data_value: rt_text_data(store)
+    length: rt_text_len(store)
+    report: jet_rt_string_builder_new()
+    ^done: false
+    ^line: I64{0}
+    loop !done && line < length {
+        end: dev_state_field_end(data_value, line, length, I64{10})
+        key_end: dev_state_field_end(data_value, line, end, I64{9})
+        if (key_end < end && dev_state_same(wrapping(data_value + line), wrapping(key_end - line), key, key_length)) {
+            type_start: wrapping(key_end + I64{1})
+            type_end: dev_state_field_end(data_value, type_start, end, I64{9})
+            if (type_end < end) {
+                done = true
+                if {
+                    dev_state_same(wrapping(data_value + type_start), wrapping(type_end - type_start), type_name, type_length) -> {
+                        rt_text_store(cell, dev_state_word(data_value, wrapping(type_end + I64{1}), end))
+                        jet_rt_string_builder_push(report, rt_static_text("kept\t"))
+                        jet_rt_string_builder_push_static(report, key, key_length)
+                    }
+                    else -> {
+                        jet_rt_string_builder_push(report, rt_static_text("reset\t"))
+                        jet_rt_string_builder_push_static(report, key, key_length)
+                        jet_rt_string_builder_push(report, rt_static_text("\t"))
+                        jet_rt_string_builder_push_static(report, wrapping(data_value + type_start), wrapping(type_end - type_start))
+                        jet_rt_string_builder_push(report, rt_static_text("\t"))
+                        jet_rt_string_builder_push_static(report, type_name, type_length)
+                    }
+                }
+            }
+        }
+        line = wrapping(end + I64{1})
+    }
+    if !done {
+        jet_rt_string_builder_push(report, rt_static_text("fresh\t"))
+        jet_rt_string_builder_push_static(report, key, key_length)
+    }
+    jet_rt_string_builder_push(report, rt_static_text("\n"))
+    ^_: host_write_all(DEV_STATE_FD, rt_text_data(report), rt_text_len(report))
+    jet_rt_string_drop(report)
+    jet_rt_string_drop(store)
+}
+
+#Export(c) jet_rt_dev_state_publish: fn(key: I64, key_length: I64, type_name: I64, type_length: I64, exact: I64, cell: I64) {
+    if (dev_state_live == I64{0}) { return }
+    dev_state_send_value(key, key_length, type_name, type_length, exact, cell)
+}
+
+// After the restores: starts the thread that answers jet's stop request
+// (jet_rt_dev_state_watcher). Nothing in a run without JET_DEV_STATE.
+#Export(c) jet_rt_dev_state_watch: fn() {
+    if (dev_state_live == I64{0}) { return }
+    worker: thread_spawn(rt_dev_state_watcher_address(), I64{0})
+    if (worker >= I64{0}) { ^_: thread_detach(worker) }
+}
+
+// Waits on the stop pipe. When jet closes its write end (or writes to it),
+// it hands every cell back and ends with `stopped`. A run with no stop pipe
+// (EBADF) hands nothing back here; its entry still publishes on return.
+#Export(c) jet_rt_dev_state_watcher: fn(_argument: I64) -> I64 {
+    scratch: jet_rt_alloc(I64{8}, I64{8})
+    ^moved: I64{-4}
+    loop moved == I64{-4} { moved = host_sys_read(DEV_STOP_FD, scratch, I64{1}) }
+    jet_rt_free(scratch, I64{8}, I64{8})
+    if (moved == I64{-9}) { return I64{0} }
+    ^at: I64{0}
+    loop at < dev_state_count {
+        record: wrapping(dev_state_cells + wrapping(at * DEV_STATE_CELL_BYTES))
+        dev_state_send_value(sync_load(record), sync_load(wrapping(record + I64{8})), sync_load(wrapping(record + I64{16})), sync_load(wrapping(record + I64{24})), sync_load(wrapping(record + I64{32})), sync_load(wrapping(record + I64{40})))
+        at = wrapping(at + I64{1})
+    }
+    stopped: rt_static_text("stopped\n")
+    ^_: host_write_all(DEV_STATE_FD, rt_text_data(stopped), rt_text_len(stopped))
+    I64{0}
+}
+
+// Tells jet a cell's word: `value\t<key>\t<type>\t<word>\n`, or `-` for
+// an exact Int's node.
+dev_state_send_value: fn(key: I64, key_length: I64, type_name: I64, type_length: I64, exact: I64, cell: I64) {
+    word: rt_text_word(cell)
+    report: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(report, rt_static_text("value\t"))
+    jet_rt_string_builder_push_static(report, key, key_length)
+    jet_rt_string_builder_push(report, rt_static_text("\t"))
+    jet_rt_string_builder_push_static(report, type_name, type_length)
+    jet_rt_string_builder_push(report, rt_static_text("\t"))
+    if (exact != I64{0} && !int_inline(word)) { jet_rt_string_builder_push(report, rt_static_text("-")) } else { jet_rt_string_builder_push_i64(report, word) }
+    jet_rt_string_builder_push(report, rt_static_text("\n"))
+    ^_: host_write_all(DEV_STATE_FD, rt_text_data(report), rt_text_len(report))
+    jet_rt_string_drop(report)
+}
+
+// Adds one cell to dev_state_cells, growing it twofold when full.
+dev_state_remember: fn(key: I64, key_length: I64, type_name: I64, type_length: I64, exact: I64, cell: I64) {
+    if (dev_state_count == dev_state_capacity) {
+        capacity: if (dev_state_capacity == I64{0}) { I64{8} } else { wrapping(dev_state_capacity * I64{2}) }
+        grown: jet_rt_alloc(wrapping(capacity * DEV_STATE_CELL_BYTES), I64{8})
+        words: wrapping(dev_state_count * I64{6})
+        ^at: I64{0}
+        loop at < words {
+            sync_store(wrapping(grown + wrapping(at * I64{8})), sync_load(wrapping(dev_state_cells + wrapping(at * I64{8}))))
+            at = wrapping(at + I64{1})
+        }
+        if (dev_state_cells != I64{0}) { jet_rt_free(dev_state_cells, wrapping(dev_state_capacity * DEV_STATE_CELL_BYTES), I64{8}) }
+        #Unsafe("only the entry's restores, before any other thread, grow the table") {
+            dev_state_cells = grown
+            dev_state_capacity = capacity
+        }
+    }
+    record: wrapping(dev_state_cells + wrapping(dev_state_count * DEV_STATE_CELL_BYTES))
+    sync_store(record, key)
+    sync_store(wrapping(record + I64{8}), key_length)
+    sync_store(wrapping(record + I64{16}), type_name)
+    sync_store(wrapping(record + I64{24}), type_length)
+    sync_store(wrapping(record + I64{32}), exact)
+    sync_store(wrapping(record + I64{40}), cell)
+    #Unsafe("only the entry's restores, before any other thread, add cells") {
+        dev_state_count = wrapping(dev_state_count + I64{1})
+    }
+}
+
+// The index of the first byte `stop` in `data_value[from..<end]`, else `end`.
+dev_state_field_end: fn(data_value: I64, from: I64, end: I64, stop: I64) -> I64 {
+    ^at: from
+    loop at < end && rt_text_byte(wrapping(data_value + at)) != stop {
+        at = wrapping(at + I64{1})
+    }
+    at
+}
+
+// Whether the `length` bytes at `left` are the `other_length` bytes at `right`.
+dev_state_same: fn(left: I64, length: I64, right: I64, other_length: I64) -> Bool {
+    if (length != other_length) { return false }
+    ^at: I64{0}
+    loop at < length {
+        if (rt_text_byte(wrapping(left + at)) != rt_text_byte(wrapping(right + at))) { return false }
+        at = wrapping(at + I64{1})
+    }
+    true
+}
+
+// The word the decimal `data_value[from..<end]` spells, as two's complement
+// (jet_rt_dev_state_publish writes every word, Float bits included, signed).
+dev_state_word: fn(data_value: I64, from: I64, end: I64) -> I64 {
+    ^at: from
+    negative: at < end && rt_text_byte(wrapping(data_value + at)) == I64{45}
+    if negative { at = wrapping(at + I64{1}) }
+    ^value: I64{0}
+    loop at < end {
+        digit: wrapping(rt_text_byte(wrapping(data_value + at)) - I64{48})
+        value = wrapping(value * I64{10} + digit)
+        at = wrapping(at + I64{1})
+    }
+    if negative { wrapping(I64{0} - value) } else { value }
+}

@@ -117,7 +117,7 @@ jet_cli_test_stop: fn(stderr: String) -> JetCLITestStop? {
     lines: stderr.split("\n").to_list()
     loop (index, line) in lines {
         head: diagnostic_stop_parse(line) ?? skip
-        ^stop: JetCLITestStop{code: head.code, message: head.what, file: "", line: U32{0}}
+        ^stop: JetCLITestStop{code: head.code.copy(), message: head.what.copy(), file: "", line: U32{0}}
         if index + 1 < lines.len() {
             location: lines[index + 1].trim()
             if location.starts_with("--> ") {
@@ -311,7 +311,7 @@ jet_cli_test_outcome: fn(file: String, source: String, build_options: BuildOptio
     ^report: evidence_report_new(report_id, EvidenceProducerKind.Test, EvidenceSource{path: file.copy(), line: U32{0}, column: U32{1}}, build.copy(), revision.copy())
     ^tally: JetCLITestTally{passed: 0, failed: 0, skipped: 0, expected_failures: 0, unexpected_passes: 0}
     loop (index, wire) in wires {
-        parts: jet_cli_native_test_wire_parts(wire) !! return Err(err.message)
+        parts: jet_cli_native_test_wire_parts(wire) !! return Err(err.message.copy())
         has_claim: index < tests.len()
         claim_kind: if has_claim { tests[index].kind } else { 0 }
         claim_file: if has_claim { tests[index].file.copy() } else { file.copy() }
@@ -334,7 +334,7 @@ jet_cli_test_outcome: fn(file: String, source: String, build_options: BuildOptio
         // A doctest whose output contradicted a claimed value, without a stop.
         has_mismatch: !skipped && ran_failed && stop == None && has_claim && tests[index].mismatch != None
         ^message: ""
-        if stop == .Val(found) { message = found.message }
+        if stop == .Val(found) { message = found.message.copy() }
         if has_mismatch && tests[index].mismatch == .Val(found) { message = found.message.copy() }
         state: if {
             skipped -> 2
@@ -344,7 +344,7 @@ jet_cli_test_outcome: fn(file: String, source: String, build_options: BuildOptio
         // A property's record counts the generated cases that ran where
         // others have a line; the cases its `#Pre` rejected never count.
         line: if claim_kind == 3 { checked(U32{parts.property.map(fn(run) { run.cases }) ?? 0}) ?? (U32{0}) } else { claim_line }
-        ^record: evidence_record_from_test_codes(claim_kind, state, parts.name, message, claim_file, line, report_id, build, revision) !! return Err(err.message)
+        ^record: evidence_record_from_test_codes(claim_kind, state, parts.name, message, claim_file, line, report_id, build, revision) !! return Err(err.message.copy())
         if has_mismatch && tests[index].mismatch == .Val(found) {
             record.diagnostics = [EvidenceDiagnostic]{EvidenceDiagnostic{code: found.code.copy(), message: found.message.copy(), source: Val(EvidenceSource{path: found.file.copy(), line: found.line, column: U32{1}})}}
         }
@@ -352,10 +352,10 @@ jet_cli_test_outcome: fn(file: String, source: String, build_options: BuildOptio
         if claim_kind == 3 && state == 1 && jet_cli_test_property_failure(parts.stderr) == .Val(failure) {
             record.attachments.push(EvidenceAttachment{name: "case", value: "{failure.case_number}"})
             if parts.property == None {
-                record.attachments.push(EvidenceAttachment{name: "seed", value: failure.seed})
+                record.attachments.push(EvidenceAttachment{name: "seed", value: failure.seed.copy()})
             }
             if failure.minimized != "" {
-                record.attachments.push(EvidenceAttachment{name: "minimized_inputs", value: failure.minimized})
+                record.attachments.push(EvidenceAttachment{name: "minimized_inputs", value: failure.minimized.copy()})
             }
         }
         if expected_failure && !skipped {
@@ -364,8 +364,8 @@ jet_cli_test_outcome: fn(file: String, source: String, build_options: BuildOptio
         derivation: evidence_record_checked_derivation(record)
         evidence_report_add_record_with_derivation(^report, record, derivation) !! return Err(evidence_merge_error_text(err))
         if stop == .Val(found) {
-            place: if found.file == "" { file.copy() } else { found.file }
-            ^observed: evidence_record_from_test_codes(2, 1, found.code, found.message, place, found.line, report_id, build, revision) !! return Err(err.message)
+            place: if found.file == "" { file.copy() } else { found.file.copy() }
+            ^observed: evidence_record_from_test_codes(2, 1, found.code, found.message, place, found.line, report_id, build, revision) !! return Err(err.message.copy())
             // A property case and a failed assertion catch their stop; any
             // other stop (flag 8) ended the test at a runtime stop.
             caught: if {
@@ -380,7 +380,7 @@ jet_cli_test_outcome: fn(file: String, source: String, build_options: BuildOptio
             if caught != "" {
                 observed.attachments.push(EvidenceAttachment{name: "caught_by", value: caught.copy()})
                 // A caught and an uncaught stop at one site stay two records.
-                observed.identity.evidence_id = evidence_stable_token([String]{observed.identity.evidence_id, "caught_by", caught})
+                observed.identity.evidence_id = evidence_stable_token([String]{observed.identity.evidence_id.copy(), "caught_by", caught})
             }
             if expected_failure {
                 evidence_record_set_expectation(^observed, EvidenceExpectation.ExpectedFailure) !! return Err(evidence_expectation_error_text(err))
@@ -399,7 +399,7 @@ jet_cli_test_outcome: fn(file: String, source: String, build_options: BuildOptio
     // fail with their expectations, so the claims projection is taken first.
     // A clause that fails inside an expected failure doesn't fail the floor.
     loop contract in contracts {
-        record: jet_cli_test_contract_record(contract, file, report_id, build, revision) !! return Err(err.message)
+        record: jet_cli_test_contract_record(contract, file, report_id, build, revision) !! return Err(err.message.copy())
         derivation: evidence_record_checked_derivation(record)
         evidence_report_add_record_with_derivation(^report, record, derivation) !! return Err(evidence_merge_error_text(err))
     }
@@ -481,7 +481,7 @@ jet_cli_test_contract_record: fn(contract: JetNativeTestContract, file: String, 
         last: if contract.last { "true" } else { "false" }
         record.attachments.push(EvidenceAttachment{name: "test", value: contract.test.copy()})
         record.attachments.push(EvidenceAttachment{name: "last", value: last.copy()})
-        record.identity.evidence_id = evidence_stable_token([String]{record.identity.evidence_id, "test", contract.test.copy(), last})
+        record.identity.evidence_id = evidence_stable_token([String]{record.identity.evidence_id.copy(), "test", contract.test.copy(), last})
     }
     Ok(record)
 }

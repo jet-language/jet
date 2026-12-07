@@ -82,17 +82,16 @@ runtime_generators_main: fn(args: [String]) -[Exec, FS, IO]> String GeneratorErr
     ^check: false
     ^defects_only: false
     loop arg in args {
-        if {
-            arg == "--check" -> check = true
-            arg == "--defects-only" -> defects_only = true
+        if arg == {
+            "--check" -> check = true
+            "--defects-only" -> defects_only = true
             else -> return Err(generator_fail(USAGE))
         }
     }
     registry: diagnostic_registry_rows()
-    routes: files.read(ROUTES_PATH) !! return Err(generator_fail("cannot read {ROUTES_PATH}: {err:Debug}"))
     debug_source: files.read(DEBUG_PATH) !! return Err(generator_fail("cannot read {DEBUG_PATH}: {err:Debug}"))
     ^problems: [String]{}
-    if render_trap_messages(registry, routes, debug_source) == {
+    if render_trap_messages(registry, debug_source) == {
         .Ok(trap) -> {
             source_current: output_current(TRAP_TARGET_PATH, trap.source) !! return Err(err)
             defects_current: output_current(TRAP_DEFECT_TARGET_PATH, trap.defects) !! return Err(err)
@@ -105,10 +104,10 @@ runtime_generators_main: fn(args: [String]) -[Exec, FS, IO]> String GeneratorErr
                         write_output(TRAP_DEFECT_TARGET_PATH, trap.defects) !! return Err(err)
                     }
                 }
-                .Err(error) -> problems.push(error.message)
+                .Err(error) -> problems.push(error.message.copy())
             }
         }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if defects_only {
         if problems.len() > 0 { return Err(generator_fail(problems.join("\n"))) }
@@ -117,57 +116,57 @@ runtime_generators_main: fn(args: [String]) -[Exec, FS, IO]> String GeneratorErr
     ^outputs: [GeneratedFile]{}
     if render_scheduler_messages(registry) == {
         .Ok(text) -> { outputs.push(GeneratedFile{path: SCHEDULER_TARGET_PATH, text: text}) }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if render_test_messages(registry) == {
         .Ok(text) -> { outputs.push(GeneratedFile{path: TEST_TARGET_PATH, text: text}) }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if render_observe_messages() == {
         .Ok(text) -> { outputs.push(GeneratedFile{path: OBSERVE_TARGET_PATH, text: text}) }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if render_services_messages(registry) == {
         .Ok(text) -> { outputs.push(GeneratedFile{path: SERVICES_TARGET_PATH, text: text}) }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if render_lifecycle_list() == {
         .Ok(text) -> { outputs.push(GeneratedFile{path: LIFECYCLE_TARGET_PATH, text: text}) }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if read_needed_text() == {
         .Ok(needed) -> {
             loop file in needed { outputs.push(file) }
         }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if read_c_exports() == {
         .Ok(text) -> { outputs.push(GeneratedFile{path: C_EXPORTS_TARGET_PATH, text: text}) }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if read_host_errors() == {
         .Ok(text) -> { outputs.push(GeneratedFile{path: HOST_ERRORS_TARGET_PATH, text: text}) }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if read_host_carriers() == {
         .Ok(text) -> { outputs.push(GeneratedFile{path: HOST_CARRIERS_TARGET_PATH, text: text}) }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if read_dyn_kinds() == {
         .Ok(generated) -> {
             loop file in generated { outputs.push(file) }
         }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if read_exit_codes() == {
         .Ok(generated) -> {
             loop file in generated { outputs.push(file) }
         }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if read_process_grants() == {
         .Ok(text) -> { outputs.push(GeneratedFile{path: PROCESS_GRANTS_RUNTIME_PATH, text: text}) }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     loop output in outputs {
         current: output_current(output.path, output.text) !! return Err(err)
@@ -180,7 +179,7 @@ runtime_generators_main: fn(args: [String]) -[Exec, FS, IO]> String GeneratorErr
         .Ok(found) -> {
             loop problem in found { problems.push(problem) }
         }
-        .Err(error) -> problems.push(error.message)
+        .Err(error) -> problems.push(error.message.copy())
     }
     if problems.len() > 0 { return Err(generator_fail(problems.join("\n"))) }
     if check { return Ok("runtime generated tables are current") }
@@ -329,21 +328,22 @@ quoted_literal: fn(text: String) -> QuotedLiteral? {
     ^index: 1
     loop index < bytes.len() {
         code: Int{bytes[index]}
-        if code == 34 {
-            return Val(QuotedLiteral{value: String.from_bytes_lossy(out), spelling_len: index + 1})
-        }
-        if code == 92 {
-            if index + 1 >= bytes.len() { return None }
-            escaped: Int{bytes[index + 1]}
-            if {
-                escaped == 34 || escaped == 92 -> out.push(bytes[index + 1])
-                escaped == 110 -> out.push(U8{10})
-                escaped == 116 -> out.push(U8{9})
-                escaped == 114 -> out.push(U8{13})
-                else -> return None
+        if code == {
+            34 -> return Val(QuotedLiteral{value: String.from_bytes_lossy(out), spelling_len: index + 1})
+            92 -> {
+                if index + 1 >= bytes.len() { return None }
+                escaped: Int{bytes[index + 1]}
+                if escaped == {
+                    34 | 92 -> out.push(bytes[index + 1])
+                    110 -> out.push(U8{10})
+                    116 -> out.push(U8{9})
+                    114 -> out.push(U8{13})
+                    else -> return None
+                }
+                index += 2
+                skip
             }
-            index += 2
-            skip
+            else -> {}
         }
         out.push(bytes[index])
         index += 1
@@ -615,7 +615,7 @@ code_word: fn(code: String) -> Int {
 // name, for every runtime row and every coded stop. Any other code is pushed
 // as it was recorded.
 test_scope_name_appender: fn(registry: [DiagnosticRegistryRow]) -> String GeneratorError! {
-    coded: [loop stop in coded_stop_rows() { stop.code }]
+    coded: [loop stop in coded_stop_rows() { stop.code.copy() }]
     ^source: ""
     ^branches: ""
     loop row in registry {
@@ -628,8 +628,8 @@ test_scope_name_appender: fn(registry: [DiagnosticRegistryRow]) -> String Genera
         }
         name: row.name
         body: builder_writes("builder", name) !! return Err(err)
-        source = "{source}{fmt_block("", "test_scope_name_{code.lower()}: fn(builder: I64)", body)}\n"
-        branches = "{branches}        (word == I64{{{code_word(code)}}}) -> test_scope_name_{code.lower()}(builder)\n"
+        source = "{source}{fmt_block("", "test_scope_name_{code.to_lower()}: fn(builder: I64)", body)}\n"
+        branches = "{branches}        (word == I64{{{code_word(code)}}}) -> test_scope_name_{code.to_lower()}(builder)\n"
     }
     Ok("{source}test_scope_push_name: fn(builder: I64, code: I64) {{\n    word: test_scope_code_word(code)\n    if {{\n{branches}        else -> jet_rt_string_builder_push(builder, code)\n    }}\n}}\n\n")
 }
@@ -749,14 +749,14 @@ render_services_messages: fn(registry: [DiagnosticRegistryRow]) -> String Genera
     sentries: ["R0801", "R0802", "R0803", "R0804", "R0805", "R0806", "R0807"]
     ^rows: [DiagnosticRegistryRow]{}
     loop code in sentries { rows.push(registry_row(registry, code) !! return Err(err)) }
-    ^literals: services_literals([loop row in rows { row.name }])
+    ^literals: services_literals([loop row in rows { row.name.copy() }])
     loop row in rows {
         // A fault's first line is its heading: the row's label and name, then
         // its What.
         label: registry_label(registry, row.code) !! return Err(err)
-        literals.push(MessageLiteral{name: "sentry_{row.code.lower()}_what", text: "{label}: {row.name}: {row.what}"})
-        literals.push(MessageLiteral{name: "sentry_{row.code.lower()}_why", text: row.why})
-        literals.push(MessageLiteral{name: "sentry_{row.code.lower()}_fix", text: row.fix})
+        literals.push(MessageLiteral{name: "sentry_{row.code.to_lower()}_what", text: "{label}: {row.name}: {row.what}"})
+        literals.push(MessageLiteral{name: "sentry_{row.code.to_lower()}_why", text: row.why.copy()})
+        literals.push(MessageLiteral{name: "sentry_{row.code.to_lower()}_fix", text: row.fix.copy()})
     }
     ^source: "// Generated by Tools/Agent/RuntimeGenerators.jet; owned E4 literals.\n{COMMITTED_NOTE}\n"
     loop literal in literals {
@@ -773,31 +773,7 @@ TRAP_TARGET_PATH: "Compiler/JetRuntime/Source/TrapMessages.jet"
 
 TRAP_DEFECT_TARGET_PATH: "Compiler/JetRuntime/Source/TrapDefectMessages.jet"
 
-ROUTES_PATH: "Compiler/JetIR/Source/RouteCarriers.jet"
-
 DEBUG_PATH: "Compiler/JetFoundation/Source/Text/RustDebug.jet"
-
-// The native TLS refusal is defined once, in the IR route table that reports it at
-// compile time; the runtime's stop and String-error leaves use this projection.
-native_tls_refusal: fn(routes: String) -> String GeneratorError! {
-    marker: "\nir_tls_transport_message: fn() -> String {{\n    "
-    at: routes.find(marker) ?? return Err(generator_fail("missing RouteCarriers.jet ir_tls_transport_message literal"))
-    rest: byte_slice(routes, at + byte_len(marker), byte_len(routes))
-    literal: quoted_literal(rest) ?? return Err(generator_fail("missing RouteCarriers.jet ir_tls_transport_message literal"))
-    if !String.from_bytes_lossy(rest.bytes()[literal.spelling_len..<rest.bytes().len()]).starts_with("\n}}") {
-        return Err(generator_fail("missing RouteCarriers.jet ir_tls_transport_message literal"))
-    }
-    if literal.value == "" {
-        return Err(generator_fail("native TLS refusal must be printable ASCII for word projection"))
-    }
-    loop byte in literal.value.bytes() {
-        code: Int{byte}
-        if code < 32 || code > 126 {
-            return Err(generator_fail("native TLS refusal must be printable ASCII for word projection"))
-        }
-    }
-    Ok(literal.value)
-}
 
 // One writing function for `text`; ordinary stack-word rows also get the
 // matching `trap_build_*` appender into an owned text builder. An ordinary
@@ -895,7 +871,7 @@ coded_stop_rows: fn() -> [CodedStop] {
     }
 }
 
-render_trap_messages: fn(registry: [DiagnosticRegistryRow], routes: String, debug_source: String) -> TrapOutputs GeneratorError! {
+render_trap_messages: fn(registry: [DiagnosticRegistryRow], debug_source: String) -> TrapOutputs GeneratorError! {
     ^source: "// Generated by Tools/Agent/RuntimeGenerators.jet; do not hand-edit.\n{COMMITTED_NOTE}\n// Process-static texts and little-endian UTF-8 word constants. No heap String,\n// allocation, mutable global, or numeric runtime is reached while writing these rows.\n\n"
     loop code in ["E3001", "E3010", "E3011", "E0128"] {
         row: registry_row(registry, code) !! return Err(err)
@@ -903,7 +879,7 @@ render_trap_messages: fn(registry: [DiagnosticRegistryRow], routes: String, debu
         why: row.why
         fix: row.fix
         source = "{source}// {code} Why: {why}\n// Fix: {fix}\n"
-        footer: emit("trap_footer_{code.lower()}", " Why: {why}\n Fix: {fix}\nMore: jet-lang.dev/e/{name}\n", "trap_write_word") !! return Err(err)
+        footer: emit("trap_footer_{code.to_lower()}", " Why: {why}\n Fix: {fix}\nMore: jet-lang.dev/e/{name}\n", "trap_write_word") !! return Err(err)
         source = "{source}{footer}\n"
     }
     // A failed `#Pre`/`#Post` clause (Trap.jet trap_contract_stop): the row's
@@ -934,7 +910,6 @@ render_trap_messages: fn(registry: [DiagnosticRegistryRow], routes: String, debu
     layout_what: if !e3001_what.contains("{{msg}}") { e3001_what.copy() } else { "{before_hole(e3001_what)}invalid box layout{after_hole(e3001_what)}" }
     layout: emit("trap_invalid_layout_head", "Stop: {e3001_name}: {layout_what}\n  --> <core.prelude>:0\n", "trap_write_word") !! return Err(err)
     source = "{source}{layout}"
-    tls: native_tls_refusal(routes) !! return Err(err)
     // A host stop whose code has no active runtime row is a Jet defect, not a
     // diagnostic: no row speaks for it, so it prints one `internal error:`
     // line with no Why, Fix or More. The code word sits between these two literals.
@@ -959,21 +934,21 @@ render_trap_messages: fn(registry: [DiagnosticRegistryRow], routes: String, debu
         why: row.why
         fix: row.fix
         source = "{source}\n// {code} Why: {why}\n// Fix: {fix}\n"
-        head: emit("trap_head_{code.lower()}", "Stop: {name}: ", "trap_write_word") !! return Err(err)
-        footer: emit("trap_footer_{code.lower()}", " Why: {why}\n Fix: {fix}\nMore: jet-lang.dev/e/{name}\n", "trap_write_word") !! return Err(err)
+        head: emit("trap_head_{code.to_lower()}", "Stop: {name}: ", "trap_write_word") !! return Err(err)
+        footer: emit("trap_footer_{code.to_lower()}", " Why: {why}\n Fix: {fix}\nMore: jet-lang.dev/e/{name}\n", "trap_write_word") !! return Err(err)
         source = "{source}{head}\n{footer}"
         word: code_word(code)
         registered.push("code == I64{{{word}}}")
         if index != coded_stops.len() - 1 {
-            branches = "{branches}        (code == I64{{{word}}}) -> trap_footer_{code.lower()}()\n"
-            heads = "{heads}        (code == I64{{{word}}}) -> trap_head_{code.lower()}()\n"
+            branches = "{branches}        (code == I64{{{word}}}) -> trap_footer_{code.to_lower()}()\n"
+            heads = "{heads}        (code == I64{{{word}}}) -> trap_head_{code.to_lower()}()\n"
         }
         if stop.exit != "EXIT_RUNTIME_PANIC" {
             exit: fmt_block("    ", "if (code == I64{{{word}}})", "        return {stop.exit}\n")
             exits = "{exits}{exit}"
         }
     }
-    last_coded: coded_stops[coded_stops.len() - 1].code.lower()
+    last_coded: coded_stops[coded_stops.len() - 1].code.to_lower()
     source = "{source}\ntrap_coded_registered: fn(code: I64) -> Bool {{\n    {registered.join(" || ")}\n}}\n"
     source = "{source}\ntrap_coded_head: fn(code: I64) {{\n    if {{\n{heads}        else -> trap_head_{last_coded}()\n    }}\n}}\n"
     source = "{source}\ntrap_coded_footer: fn(code: I64) {{\n    if {{\n{branches}        else -> trap_footer_{last_coded}()\n    }}\n}}\n"
@@ -990,6 +965,7 @@ render_trap_messages: fn(registry: [DiagnosticRegistryRow], routes: String, debu
         MessageLiteral{name: "sequence_step", text: "step_by requires a positive step"},
         MessageLiteral{name: "sequence_chunks", text: "chunks requires a positive size"},
         MessageLiteral{name: "sequence_windows", text: "windows requires a positive size"},
+        MessageLiteral{name: "sequence_cycle", text: "cycle() needs a source it can run again"},
         MessageLiteral{name: "cursor_step", text: "iterator loop stride must be positive"},
         MessageLiteral{name: "cursor_exhausted", text: "iterator loop value requested after exhaustion"},
         MessageLiteral{name: "location", text: "  --> "},
@@ -1014,11 +990,6 @@ render_trap_messages: fn(registry: [DiagnosticRegistryRow], routes: String, debu
         // (JetRuntime trap_list_bounds_reason); the E3010 row keeps its Why/Fix.
         MessageLiteral{name: "list_count_hint", text: "; positions stop one below the count, and xs.last() reads the last item"},
         MessageLiteral{name: "list_negative_hint", text: "; positions count up from 0, and xs.get(i) gives None outside the list"},
-        // `bounds: report` (JetRuntime jet_rt_report_list_bounds): the failed
-        // check's line, then its file and line; the program goes on.
-        MessageLiteral{name: "report_list_head", text: "bounds report: the list has "},
-        MessageLiteral{name: "report_list_at", text: " doesn't exist ("},
-        MessageLiteral{name: "report_list_end", text: ")\n"},
         MessageLiteral{name: "unreachable", text: "internal error: entered unreachable code: "},
         MessageLiteral{name: "locals", text: "locals: "},
         MessageLiteral{name: "todo", text: "#Todo at "},
@@ -1034,7 +1005,6 @@ render_trap_messages: fn(registry: [DiagnosticRegistryRow], routes: String, debu
         MessageLiteral{name: "exclusive", text: "exclusive"},
         MessageLiteral{name: "inclusive", text: "inclusive"},
         MessageLiteral{name: "range_end", text: ")`\n"},
-        MessageLiteral{name: "native_tls", text: tls},
         MessageLiteral{name: "inactive_row_head", text: "internal error: runtime stop `"},
         MessageLiteral{name: "inactive_row_tail", text: "` has no active runtime row, so Jet cannot report it; please report this as a Jet defect"},
     }
@@ -1116,9 +1086,8 @@ plan_error: fn(check: Bool, defects_only: Bool, source_current: Bool, defects_cu
 
 #Test("the private defect rows are the ordinary unreachable prefix and newline words") {
     registry: diagnostic_registry_rows()
-    routes: files.read(ROUTES_PATH) !! panic("the lowering routes did not read")
     debug_source: files.read(DEBUG_PATH) !! panic("the Debug table did not read")
-    outputs: render_trap_messages(registry, routes, debug_source) !! panic("the trap messages did not render: {err.message}")
+    outputs: render_trap_messages(registry, debug_source) !! panic("the trap messages did not render: {err.message}")
     prefix: emitted_words(outputs.defects, "trap_defect_unreachable_head", "trap_write_word_raw")
     newline: emitted_words(outputs.defects, "trap_defect_newline", "trap_write_word_raw")
     // The ordinary unreachable prefix is one static text; its defect row is
@@ -1237,10 +1206,11 @@ export_head: fn(source: String, bytes: [U8], start: Int) -> ExportHead? {
     signature_start: at
     loop at < bytes.len() {
         code: Int{bytes[at]}
-        if code == 123 {
-            return Val(ExportHead{name: name, signature: byte_slice(source, signature_start, at), body: at + 1})
+        if code == {
+            123 -> return Val(ExportHead{name: name, signature: byte_slice(source, signature_start, at), body: at + 1})
+            125 -> return None
+            else -> {}
         }
-        if code == 125 { return None }
         at += 1
     }
     None
@@ -1422,7 +1392,7 @@ runtime_exports: fn(source: String, path: String) -> ParsedExports {
                     loop problem in masked_parameter_problems(source, head, path) {
                         problems.push(problem)
                     }
-                    exports.push(RuntimeExport{name: head.name, lifecycle: lifecycle})
+                    exports.push(RuntimeExport{name: head.name.copy(), lifecycle: lifecycle})
                 }
                 .None -> {}
             }
@@ -1455,7 +1425,7 @@ placed_exports: fn(sources: [RuntimeSource]) -> [PlacedExport] GeneratorError! {
                 skip
             }
             names.push(export.name.copy())  // copy: the row keeps the name too
-            placed.push(PlacedExport{name: export.name, path: source.path.copy(), lifecycle: export.lifecycle})  // copy: one row per export of the source
+            placed.push(PlacedExport{name: export.name.copy(), path: source.path.copy(), lifecycle: export.lifecycle.copy()})  // copy: one row per export of the source
         }
     }
     if names.len() == 0 { problems.push("empty runtime #Export(c) declarations") }
@@ -1491,7 +1461,7 @@ read_runtime_sources: fn() -[FS]> [RuntimeSource] GeneratorError! {
     listed: files.list_dir(RUNTIME_SOURCE_DIRECTORY) !! return Err(generator_fail("cannot list {RUNTIME_SOURCE_DIRECTORY}: {err:Debug}"))
     ^names: [String]{}
     loop entry in listed {
-        if entry.name.ends_with(".jet") { names.push(entry.name) }
+        if entry.name.ends_with(".jet") { names.push(entry.name.copy()) }
     }
     ^sources: [RuntimeSource]{}
     ^problems: unlisted_runtime_sources(listing, names)
@@ -2048,7 +2018,7 @@ runtime_c_export_names: fn(sources: [RuntimeSource]) -> [String] GeneratorError!
                 loop export in parsed.exports {
                     if names.contains(export.name) {
                         problems.push("duplicate runtime #Export(c) {export.name}")
-                    } else { names.push(export.name) }
+                    } else { names.push(export.name.copy()) }
                 }
             }
             .Err(error) -> problems.push("{source.path}: {error.message}")
@@ -2077,7 +2047,7 @@ read_c_exports: fn() -[FS]> String GeneratorError! {
     ^names: [String]{}
     listed: files.list_dir(RUNTIME_SOURCE_DIRECTORY) !! return Err(generator_fail("cannot list {RUNTIME_SOURCE_DIRECTORY}: {err:Debug}"))
     loop entry in listed {
-        if entry.name.ends_with(".jet") { names.push(entry.name) }
+        if entry.name.ends_with(".jet") { names.push(entry.name.copy()) }
     }
     names.sort()
     ^sources: [RuntimeSource]{}
@@ -2215,8 +2185,8 @@ errno_messages: fn(table: String, definitions: [ErrnoDefinition]) -> [ErrnoMessa
         literal: quoted_literal(literal_text) ?? return Err(generator_fail("unsupported strerror literal: {line}"))
         if !byte_tail(literal_text, literal.spelling_len).starts_with(")") { skip }
         if errno_number(definitions, name) == {
-            .Ok(number) -> { messages.push(ErrnoMessage{number: number, text: literal.value}) }
-            .Err(error) -> problems.push(error.message)
+            .Ok(number) -> { messages.push(ErrnoMessage{number: number, text: literal.value.copy()}) }
+            .Err(error) -> problems.push(error.message.copy())
         }
     }
     if problems.len() > 0 { return Err(generator_fail(problems.join("\n"))) }
@@ -2486,7 +2456,7 @@ render_host_carriers: fn(rows: String, cases: String) -> String GeneratorError! 
     loop at in 0..<names.len() {
         if enum_variants(rows, cases, names[at]) == {
             .Ok(values) -> { tables.push(HostCarrierTable{prefix: prefixes[at].copy(), values: values}) }
-            .Err(error) -> problems.push(error.message)
+            .Err(error) -> problems.push(error.message.copy())
         }
     }
     if problems.len() > 0 { return Err(generator_fail(problems.join("\n"))) }
@@ -2656,7 +2626,7 @@ dyn_kind_rows: fn(source: String) -> [DynKind] GeneratorError! {
                 return Err(generator_fail("__dyn_kind word for {variant} is not plain printable ASCII"))
             }
         }
-        rows.push(DynKind{variant: variant, word: literal.value})
+        rows.push(DynKind{variant: variant, word: literal.value.copy()})
     }
     if rows.len() == 0 {
         return Err(generator_fail("{DYN_KIND_SOURCE_PATH}: the __dyn_kind table has no arms"))
@@ -2666,17 +2636,17 @@ dyn_kind_rows: fn(source: String) -> [DynKind] GeneratorError! {
 
 // The runtime tree tag constant of Dyn variant `variant`.
 dyn_kind_runtime_tag: fn(variant: String) -> String? {
-    if {
-        variant == "Null" -> Val("DYN_NULL")
-        variant == "Bool" -> Val("DYN_BOOL")
-        variant == "Int" -> Val("DYN_INT")
-        variant == "Float" -> Val("DYN_FLOAT")
-        variant == "Number" -> Val("DYN_NUMBER")
-        variant == "Text" -> Val("DYN_TEXT")
-        variant == "Bytes" -> Val("DYN_BYTE_LIST")
-        variant == "DateTime" -> Val("DYN_DATETIME")
-        variant == "Array" -> Val("DYN_ARRAY")
-        variant == "Object" -> Val("DYN_OBJECT")
+    if variant == {
+        "Null" -> Val("DYN_NULL")
+        "Bool" -> Val("DYN_BOOL")
+        "Int" -> Val("DYN_INT")
+        "Float" -> Val("DYN_FLOAT")
+        "Number" -> Val("DYN_NUMBER")
+        "Text" -> Val("DYN_TEXT")
+        "Bytes" -> Val("DYN_BYTE_LIST")
+        "DateTime" -> Val("DYN_DATETIME")
+        "Array" -> Val("DYN_ARRAY")
+        "Object" -> Val("DYN_OBJECT")
         else -> None
     }
 }
@@ -2842,7 +2812,7 @@ render_fault_reports: fn() -[Exec, FS]> String GeneratorError! {
     ^problems: [String]{}
     loop report in fault_report_sources() {
         object: files.join(scratch, "report.o")
-        assembled: process.cmd([String]{"as", "--64", "-o", object.copy(), report.path}).run() !! {
+        assembled: process.cmd([String]{"as", "--64", "-o", object.copy(), report.path.copy()}).run() !! {
             problems.push("{report.path}: `as` cannot start: {err:Debug}")
             skip
         }
@@ -2856,7 +2826,7 @@ render_fault_reports: fn() -[Exec, FS]> String GeneratorError! {
         }
         if fault_report_text(report.path, bytes) == {
             .Ok(text) -> { source = "{source}{render_fault_report_table(report, text)}" }
-            .Err(error) -> problems.push(error.message)
+            .Err(error) -> problems.push(error.message.copy())
         }
     }
     files.remove_all(scratch) !! ()
@@ -3001,7 +2971,7 @@ read_exit_codes: fn() -[FS]> [GeneratedFile] GeneratorError! {
 // by its words, the runs of letters and digits, so `trap_exit`, `rt.exit` and
 // `exit_code` name one while `decode_error` and `unicode` name none.
 names_exit: fn(text: String, code: Bool) -> Bool {
-    lower: text.lower()
+    lower: text.to_lower()
     bytes: lower.bytes()
     ^start: 0
     loop at in 0..<(bytes.len() + 1) {

@@ -12,6 +12,13 @@ WebRouterError: enum {
     Invalid,
 
     impl Display {
+        /// The caller-facing sentence for each case.
+        ///
+        /// ```jet
+        /// error: WebRouterError.NotFound
+        /// shown: "{error}"
+        /// shown // => Route not found.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .NotFound -> "Route not found."
@@ -21,6 +28,12 @@ WebRouterError: enum {
     }
 
     impl Debug {
+        /// The case, in a log's terms.
+        ///
+        /// ```jet
+        /// error: WebRouterError.Invalid
+        /// error.debug() // => web router error: invalid route
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .NotFound -> "web router error: route not found"
@@ -95,18 +108,47 @@ WebRouter: struct {
     cache_status: [WebRouterCacheStatus],
 }
 
+/// A router with no routes, at `/`.
+///
+/// ```jet
+/// router: new()
+/// current(router).path // => /
+/// router.routes.len() // => 0
+/// ```
 new: fn() -> WebRouter {
     WebRouter{routes: [WebRoute]{}, current: "/", status: WebNavigationStatus.Idle, cache: [String]{}, cache_status: [WebRouterCacheStatus]{}}
 }
 
-route: fn<E>(router: WebRouter, pattern: String, fields: [WebRouterField], search: [WebRouterField], handler: fn(WebNavigation) -> String E!) -> WebRouter (E | WebRouterError)! {
-    add_route(router, pattern, fields, search, WebRouterSearchCodec.Query, handler, false)!
-}
-
-route_with_search_codec: fn<E>(router: WebRouter, pattern: String, fields: [WebRouterField], search: [WebRouterField], codec: WebRouterSearchCodec, handler: fn(WebNavigation) -> String E!) -> WebRouter (E | WebRouterError)! {
+/// `router` with a route for `pattern`, whose `:name` segments are `fields` and whose query names are `search`, read and written by `codec`; `handler` builds the route's response. A bad or repeated pattern, or fields that do not match it, is `WebRouterError.Invalid`.
+///
+/// ```jet
+/// id: WebRouterField{name: "id", value: ""}
+/// tab: WebRouterField{name: "tab", value: ""}
+/// page: fn(nav: WebNavigation) -> String { nav.path.copy() }
+/// router: route(new(), "/users/:id", [WebRouterField]{id}, [WebRouterField]{tab}, page) !! panic("bad route")
+/// nav: navigate(router, "/users/42?tab=posts") !! panic("no route")
+/// nav.params[0].value // => 42
+/// nav.search[0].value // => posts
+/// coded: route(new(), "/users/:id", [WebRouterField]{id}, [WebRouterField]{tab}, page, codec: .JSON) !! panic("bad route")
+/// coded_nav: navigate(coded, "/users/42?{{\"tab\":\"posts\"}}") !! panic("no route")
+/// coded_nav.search[0].value // => posts
+/// ```
+route: fn<E>(router: WebRouter, pattern: String, fields: [WebRouterField], search: [WebRouterField], handler: fn(WebNavigation) -> String E!, *, codec: WebRouterSearchCodec{.Query}) -> WebRouter (E | WebRouterError)! {
     add_route(router, pattern, fields, search, codec, handler, false)!
 }
 
+/// `router` with a fallback route that matches any path no other route does; a second fallback is `WebRouterError.Invalid`.
+///
+/// ```jet
+/// id: WebRouterField{name: "id", value: ""}
+/// tab: WebRouterField{name: "tab", value: ""}
+/// page: fn(nav: WebNavigation) -> String { nav.path.copy() }
+/// router: route(new(), "/users/:id", [WebRouterField]{id}, [WebRouterField]{tab}, page) !! panic("bad route")
+/// missing: fn(path: String) -> String { "no page at {path}" }
+/// fallback: not_found(router, missing) !! panic("bad fallback")
+/// nav: navigate(fallback, "/nowhere") !! panic("no route")
+/// nav.name // => not_found
+/// ```
 not_found: fn<E>(router: WebRouter, handler: fn(String) -> String E!) -> WebRouter (E | WebRouterError)! {
     loop existing in router.routes {
         if existing.pattern == "*" { return Err(WebRouterError.Invalid) }
@@ -121,6 +163,17 @@ not_found: fn<E>(router: WebRouter, handler: fn(String) -> String E!) -> WebRout
     Ok(WebRouter{routes: routes, current: router.current.copy(), status: router.status, cache: router.cache.copy(), cache_status: router.cache_status.copy()})
 }
 
+/// The most specific route matching `path`, with its path and query fields; no match is `WebRouterError.NotFound`.
+///
+/// ```jet
+/// id: WebRouterField{name: "id", value: ""}
+/// tab: WebRouterField{name: "tab", value: ""}
+/// page: fn(nav: WebNavigation) -> String { nav.path.copy() }
+/// router: route(new(), "/users/:id", [WebRouterField]{id}, [WebRouterField]{tab}, page) !! panic("bad route")
+/// nav: navigate(router, "/users/42") !! panic("no route")
+/// nav.name // => /users/:id
+/// nav.status == WebNavigationStatus.Ready // => true
+/// ```
 navigate: fn(router: WebRouter, path: String) -> WebNavigation WebRouterError! {
     if path.len() == 0 || path.len() > C_MAX_ROUTER_PATH || !valid_percent_encoding(path) {
         return Err(WebRouterError.Invalid)
@@ -129,6 +182,17 @@ navigate: fn(router: WebRouter, path: String) -> WebNavigation WebRouterError! {
     Ok(nav)
 }
 
+/// Navigates to `path` ahead of time, caching it as stale until it is shown.
+///
+/// ```jet
+/// id: WebRouterField{name: "id", value: ""}
+/// tab: WebRouterField{name: "tab", value: ""}
+/// page: fn(nav: WebNavigation) -> String { nav.path.copy() }
+/// ^router: route(new(), "/users/:id", [WebRouterField]{id}, [WebRouterField]{tab}, page) !! panic("bad route")
+/// nav: preload(^router, "/users/42") !! panic("no route")
+/// nav.status == WebNavigationStatus.Preloading // => true
+/// cache_show(router) // => /users/42
+/// ```
 preload: fn(router: ^WebRouter, path: String) -> WebNavigation WebRouterError! {
     if path.len() == 0 || path.len() > C_MAX_ROUTER_PATH || !valid_percent_encoding(path) {
         return Err(WebRouterError.Invalid)
@@ -143,6 +207,18 @@ preload: fn(router: ^WebRouter, path: String) -> WebNavigation WebRouterError! {
     Ok(nav)
 }
 
+/// Stops a preload or pending navigation; false when none is running.
+///
+/// ```jet
+/// id: WebRouterField{name: "id", value: ""}
+/// tab: WebRouterField{name: "tab", value: ""}
+/// page: fn(nav: WebNavigation) -> String { nav.path.copy() }
+/// ^router: route(new(), "/users/:id", [WebRouterField]{id}, [WebRouterField]{tab}, page) !! panic("bad route")
+/// _: preload(^router, "/users/42") !! panic("no route")
+/// aborted: abort(^router)
+/// aborted // => true
+/// current(router).status == WebNavigationStatus.Aborted // => true
+/// ```
 abort: fn(router: ^WebRouter) -> Bool {
     if router.status != WebNavigationStatus.Preloading && router.status != WebNavigationStatus.Pending {
         return false
@@ -151,12 +227,33 @@ abort: fn(router: ^WebRouter) -> Bool {
     true
 }
 
+/// 1 when the router's cached result for `path` is stale, else 0.
+///
+/// ```jet
+/// id: WebRouterField{name: "id", value: ""}
+/// tab: WebRouterField{name: "tab", value: ""}
+/// page: fn(nav: WebNavigation) -> String { nav.path.copy() }
+/// ^router: route(new(), "/users/:id", [WebRouterField]{id}, [WebRouterField]{tab}, page) !! panic("bad route")
+/// _: preload(^router, "/users/42") !! panic("no route")
+/// stale(router, "/users/42") // => 1
+/// ```
 stale: fn(router: WebRouter, path: String) -> Int {
     if cache_state(router, path) == WebRouterCacheStatus.Stale { return 1 }
     0
 }
 
-// Drops the cached result for `path`; 1 when the router held one.
+/// Drops the cached result for `path`; 1 when the router held one.
+///
+/// ```jet
+/// id: WebRouterField{name: "id", value: ""}
+/// tab: WebRouterField{name: "tab", value: ""}
+/// page: fn(nav: WebNavigation) -> String { nav.path.copy() }
+/// ^router: route(new(), "/users/:id", [WebRouterField]{id}, [WebRouterField]{tab}, page) !! panic("bad route")
+/// _: preload(^router, "/users/42") !! panic("no route")
+/// dropped: expire(^router, "/users/42")
+/// dropped // => 1
+/// cache_state(router, "/users/42") == WebRouterCacheStatus.Invalidated // => true
+/// ```
 expire: fn(router: ^WebRouter, path: String) -> Int {
     idx: cache_index(router.cache, path)
     if idx < 0 { return 0 }
@@ -164,6 +261,18 @@ expire: fn(router: ^WebRouter, path: String) -> Int {
     1
 }
 
+/// Collects the cached result for `path`; 1 when the router held one.
+///
+/// ```jet
+/// id: WebRouterField{name: "id", value: ""}
+/// tab: WebRouterField{name: "tab", value: ""}
+/// page: fn(nav: WebNavigation) -> String { nav.path.copy() }
+/// ^router: route(new(), "/users/:id", [WebRouterField]{id}, [WebRouterField]{tab}, page) !! panic("bad route")
+/// _: preload(^router, "/users/42") !! panic("no route")
+/// collected: collect(^router, "/users/42")
+/// collected // => 1
+/// cache_state(router, "/users/42") == WebRouterCacheStatus.Collected // => true
+/// ```
 collect: fn(router: ^WebRouter, path: String) -> Int {
     idx: cache_index(router.cache, path)
     if idx < 0 { return 0 }
@@ -171,10 +280,26 @@ collect: fn(router: ^WebRouter, path: String) -> Int {
     1
 }
 
+/// The current path and navigation status.
+///
+/// ```jet
+/// current(new()).path // => /
+/// ```
 current: fn(router: WebRouter) -> WebNavigationState {
     WebNavigationState{path: router.current.copy(), status: router.status}
 }
 
+/// The path for route `name` with `params` filled in and `search` as its query; a missing or unknown field is `WebRouterError.Invalid`, an unknown name `WebRouterError.NotFound`.
+///
+/// ```jet
+/// id: WebRouterField{name: "id", value: ""}
+/// tab: WebRouterField{name: "tab", value: ""}
+/// page: fn(nav: WebNavigation) -> String { nav.path.copy() }
+/// router: route(new(), "/users/:id", [WebRouterField]{id}, [WebRouterField]{tab}, page) !! panic("bad route")
+/// params: [String:String]{"id": "42"}
+/// search: [String:String]{"tab": "posts"}
+/// link(router, "/users/:id", params, search) !! panic("no link") // => /users/42?tab=posts
+/// ```
 link: fn(router: WebRouter, name: String, params: [String:String], search: [String:String]) -> String WebRouterError! {
     if name.len() == 0 { return Err(WebRouterError.Invalid) }
     loop r in router.routes {
@@ -196,6 +321,17 @@ link: fn(router: WebRouter, name: String, params: [String:String], search: [Stri
     Err(WebRouterError.NotFound)
 }
 
+/// The cached paths, comma-separated.
+///
+/// ```jet
+/// id: WebRouterField{name: "id", value: ""}
+/// tab: WebRouterField{name: "tab", value: ""}
+/// page: fn(nav: WebNavigation) -> String { nav.path.copy() }
+/// ^router: route(new(), "/users/:id", [WebRouterField]{id}, [WebRouterField]{tab}, page) !! panic("bad route")
+/// _: preload(^router, "/users/42") !! panic("no route")
+/// _: preload(^router, "/users/7") !! panic("no route")
+/// cache_show(router) // => /users/42,/users/7
+/// ```
 cache_show: fn(router: WebRouter) -> String {
     ^out: ""
     loop i in 0..<router.cache.len() {
@@ -205,6 +341,17 @@ cache_show: fn(router: WebRouter) -> String {
     out
 }
 
+/// The cached state of `path`; `Collected` when the router holds none.
+///
+/// ```jet
+/// id: WebRouterField{name: "id", value: ""}
+/// tab: WebRouterField{name: "tab", value: ""}
+/// page: fn(nav: WebNavigation) -> String { nav.path.copy() }
+/// ^router: route(new(), "/users/:id", [WebRouterField]{id}, [WebRouterField]{tab}, page) !! panic("bad route")
+/// _: preload(^router, "/users/42") !! panic("no route")
+/// cache_state(router, "/users/42") == WebRouterCacheStatus.Stale // => true
+/// cache_state(router, "/users/7") == WebRouterCacheStatus.Collected // => true
+/// ```
 cache_state: fn(router: WebRouter, path: String) -> WebRouterCacheStatus {
     idx: cache_index(router.cache, path)
     if idx < 0 || idx >= router.cache_status.len() { return WebRouterCacheStatus.Collected }
@@ -680,16 +827,26 @@ priv slice_text: fn(text: String, start: Int, end: Int) -> String {
 
 priv map_has: fn(m: [String:String], key: String) -> Bool { m.get(key) != None }
 
+// Percent-encoding of a path segment or query part: unreserved ASCII as is,
+// every other byte (each byte of a non-ASCII scalar) as `%XX`, built as one
+// byte run.
 priv percent_encode: fn(text: String) -> String {
-    ^out: ""
+    digits: "0123456789ABCDEF".bytes()
+    ^out: [U8]{}
     loop b in text.bytes() {
         n: Int{b}
         if (n >= 48 && n <= 57) || (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || n == 45 || n == 46 || n == 95 || n == 126 {
-            ch: String.from_bytes([U8]{b}) !! panic("core.web.router.percent_encode: Core-built text is not UTF-8: {err:Debug}")
-            out = "{out}{ch}"
-        } else { out = "{out}%{hex_digit(n /% 16)}{hex_digit(n %% 16)}" }
+            out.push(b)
+        } else {
+            out.push(U8{37})
+            out.push(digits[n /% 16])
+            out.push(digits[n %% 16])
+        }
     }
-    out
+    String.from_bytes(out) !! panic("core.web.router.percent_encode: Core-built text is not UTF-8: {err:Debug}")
 }
 
-priv hex_digit: fn(n: Int) -> String { slice_text("0123456789ABCDEF", n, n + 1) }
+#Test("route percent-encoding writes each byte of a non-ASCII scalar as its pair") {
+    assert_eq(percent_encode("é/x y"), "%C3%A9%2Fx%20y")
+    assert_eq(percent_encode("日~"), "%E6%97%A5~")
+}

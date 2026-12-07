@@ -1,0 +1,152 @@
+// The unsafe regions added outside the debugger and profiler from 2026-11-15
+// to 2026-11-20, each reviewed by hand: a region with a safe replacement is
+// gone, and every other one stays with a reason that states the contract a
+// reader can check against its code. The unsafe ratchet's baseline
+// (Docs/Spec/safety.md) accepts exactly the kept regions, and each reviewed
+// file holds no region beyond the ones counted here, so a new region in one
+// of them fails this guard until someone reviews it and updates its count.
+use urr_files: core.files
+
+URR_SAFETY: "Docs/Spec/safety.md"
+
+UrrRegion: struct {
+    file: String,
+    reason: String,
+    // How many of the file's regions give `reason`; 0 for a removed one.
+    count: Int,
+}
+
+URR_REGIONS: [UrrRegion]{
+    // Writes from `#Export(c)` hooks; the host-lock count includes the click slots' older region.
+    UrrRegion{file: "Compiler/JetRuntime/Source/UIBackends.jet", reason: "written under the host lock", count: 2},
+    // The web text buffer's two regions are gone: the host passes the bytes and length back to the drop or change hook instead of the runtime keeping them in globals.
+    UrrRegion{file: "Compiler/JetRuntime/Source/UIBackends.jet", reason: "a web page's module runs on one thread", count: 2},
+    UrrRegion{file: "Compiler/JetRuntime/Source/Secret.jet", reason: "secret is a registered Secret header that stays live: only perf_flight_dump redacts, while every other thread waits in its capture, so no Close frees it; its length and data words are read", count: 1},
+    UrrRegion{file: "Compiler/JetRuntime/Source/Secret.jet", reason: "secret is a registered Secret header that stays live: only perf_flight_dump redacts, while every other thread waits in its capture, so no Close frees it; its capacity and data words are read", count: 1},
+    UrrRegion{file: "Compiler/JetRuntime/Source/Secret.jet", reason: "secret is a registered live Secret header; its length and data words are read", count: 0},
+    UrrRegion{file: "Compiler/JetRuntime/Source/Secret.jet", reason: "secret is a registered live Secret header; its capacity and data words are read", count: 0},
+    UrrRegion{file: "Compiler/JetRuntime/Source/World.jet", reason: "the entry function sets the device store before any other thread exists", count: 1},
+    UrrRegion{file: "Compiler/JetRuntime/Source/World.jet", reason: "device_mutex is held", count: 1},
+    UrrRegion{file: "Compiler/JetRuntime/Source/Channel.jet", reason: "an idempotent flag: every writer stores the same 1", count: 1},
+    UrrRegion{file: "Compiler/JetRuntime/Source/Host.jet", reason: "cpuid only reports processor identification", count: 1},
+    // The futex region is gone: Sync.jet calls the OS layer's typed futex wrapper, which holds the syscall's only region.
+    UrrRegion{file: "Compiler/JetRuntime/Source/Sync.jet", reason: "futex borrows a live aligned word and retains no pointer", count: 0},
+    UrrRegion{file: "Core/Tasks/Tasks.jet", reason: "`handle` is a task the runtime submitted that no carrier has taken, and it goes back to the runtime once", count: 1},
+    // The retired debug-eval proposal's leftover probes are deleted.
+    UrrRegion{file: "Docs/Proposals/DebugEvalNative20261118/Probes/fx_line.jet", reason: "probe: a raw write under the empty row", count: 0},
+    UrrRegion{file: "Docs/Proposals/DebugEvalNative20261118/Probes/row_compose.jet", reason: "probe: a raw write under the empty row", count: 0},
+    UrrRegion{file: "Docs/Proposals/DebugEvalNative20261118/Probes/unsafe_callee.jet", reason: "probe: a raw write in a callee", count: 0},
+    // Fixtures whose raw access is the fault or refusal they pin, or the accepted form shown beside the refused one.
+    UrrRegion{file: "Tests/UI/runtime_r0801.jet", reason: "external address must be a live allocation", count: 1},
+    UrrRegion{file: "Tests/UI/runtime_r0801_misaligned_without_storage.jet", reason: "a fixed odd address stands for a pointer with no storage", count: 1},
+    UrrRegion{file: "Tests/UI/runtime_r0802.jet", reason: "pointer is used only after arena reset to prove quarantine", count: 1},
+    UrrRegion{file: "Tests/UI/runtime_r0803.jet", reason: "the read starts one byte into a live Int", count: 1},
+    UrrRegion{file: "Tests/UI/secret_read_requires_unsafe.jet", reason: "the length leaves this function, never the key bytes", count: 1},
+    UrrRegion{file: "Tests/UI/sink_needs_dsl_type.jet", reason: "audited: the text is a fixed literal", count: 1},
+    UrrRegion{file: "Tests/UI/inline_always_foreign.jet", reason: "register-only increment", count: 1},
+    UrrRegion{file: "Tests/UI/inline_always_foreign.jet", reason: "the scalar ABI contract matches the C definition", count: 1},
+    UrrRegion{file: "Tests/UI/inline_always_foreign.jet", reason: "this program owns the exit status it passes", count: 1},
+    UrrRegion{file: "Tests/UI/inline_always_foreign.jet", reason: "call the audited foreign contracts", count: 1},
+    UrrRegion{file: "Tests/Cases/Comptime/NativeO0SharedTasksSelect.fixture/ffi.jet", reason: "the scalar ABI contract matches the C definition", count: 1},
+    UrrRegion{file: "Tests/Cases/Comptime/NativeO0SharedTasksSelect.fixture/ffi.jet", reason: "call the audited inline C contract", count: 1},
+    UrrRegion{file: "Tests/Conformance/Corpus/Core/Tasks/queued_handle.jet", reason: "the handles stay in this program and never reach the runtime's queue", count: 1},
+    UrrRegion{file: "Tests/Conformance/Corpus/Core/Tasks/queued_task.jet", reason: "the handle stays in this program and never reaches the runtime's queue", count: 1},
+}
+
+UrrFile: struct {
+    file: String,
+    // Every region the file holds, reviewed ones and older ones alike.
+    regions: Int,
+}
+
+URR_FILES: [UrrFile]{
+    UrrFile{file: "Compiler/JetRuntime/Source/UIBackends.jet", regions: 5},
+    UrrFile{file: "Compiler/JetRuntime/Source/Secret.jet", regions: 7},
+    UrrFile{file: "Compiler/JetRuntime/Source/World.jet", regions: 2},
+    UrrFile{file: "Compiler/JetRuntime/Source/Channel.jet", regions: 17},
+    UrrFile{file: "Compiler/JetRuntime/Source/Host.jet", regions: 4},
+    UrrFile{file: "Compiler/JetRuntime/Source/Sync.jet", regions: 22},
+    UrrFile{file: "Core/Tasks/Tasks.jet", regions: 1},
+    UrrFile{file: "Tests/UI/runtime_r0801.jet", regions: 1},
+    UrrFile{file: "Tests/UI/runtime_r0801_misaligned_without_storage.jet", regions: 1},
+    UrrFile{file: "Tests/UI/runtime_r0802.jet", regions: 1},
+    UrrFile{file: "Tests/UI/runtime_r0803.jet", regions: 1},
+    UrrFile{file: "Tests/UI/secret_read_requires_unsafe.jet", regions: 1},
+    UrrFile{file: "Tests/UI/sink_needs_dsl_type.jet", regions: 1},
+    UrrFile{file: "Tests/UI/inline_always_foreign.jet", regions: 4},
+    UrrFile{file: "Tests/Cases/Comptime/NativeO0SharedTasksSelect.fixture/ffi.jet", regions: 2},
+    UrrFile{file: "Tests/Conformance/Corpus/Core/Tasks/queued_handle.jet", regions: 1},
+    UrrFile{file: "Tests/Conformance/Corpus/Core/Tasks/queued_task.jet", regions: 1},
+}
+
+// How many times `needle` occurs in `text`.
+urr_occurrences: fn(text: String, needle: String) -> Int { text.split(needle).to_list().len() - 1 }
+
+// The baseline's region rows, each [file, reason]: the table lines
+// `| package | file | line:column | "reason" |`.
+urr_baseline_rows: fn(safety: String) -> [[String]] {
+    ^rows: [[String]]{}
+    loop line in safety.lines() {
+        if !line.starts_with("| ") || !line.ends_with("\" |") { skip }
+        parts: line.split(" | ").to_list()
+        if parts.len() != 4 || !parts[3].starts_with("\"") { skip }
+        rows.push([String]{parts[1].copy(), parts[3].slice(1, parts[3].len() - 3)})
+    }
+    rows
+}
+
+// How many baseline rows name `file` and, when `reason` is not empty, give it.
+urr_baseline_count: fn(rows: [[String]], file: String, reason: String) -> Int {
+    ^count: 0
+    loop row in rows {
+        if row[0] == file && (reason == "" || row[1] == reason) { count += 1 }
+    }
+    count
+}
+
+// A file's text, or "" when it is gone.
+urr_source: fn(file: String) -> String {
+    if !urr_files.exists(file) { return "" }
+    urr_files.read(file) !! panic("read {file}: {err}")
+}
+
+#Test("each reviewed unsafe region is removed or kept with its reviewed reason, in the source and the baseline") {
+    guards_enter_root()
+    safety: urr_files.read(URR_SAFETY) !! panic("read {URR_SAFETY}: {err}")
+    rows: urr_baseline_rows(safety)
+    assert(rows.len() > 1000, "the baseline table holds only {rows.len()} region rows")
+    ^findings: [String]{}
+    loop region in URR_REGIONS {
+        in_source: urr_occurrences(urr_source(region.file), "Unsafe(\"{region.reason}\")")
+        if in_source != region.count {
+            findings.push("{region.file}: {in_source} regions give \"{region.reason}\", and the review kept {region.count}")
+        }
+        in_baseline: urr_baseline_count(rows, region.file, region.reason)
+        if in_baseline != region.count {
+            findings.push("{URR_SAFETY}: {in_baseline} rows of {region.file} give \"{region.reason}\", and the review kept {region.count}")
+        }
+    }
+    assert_eq(findings.join("\n"), "")
+}
+
+#Test("a reviewed file holds no unsafe region beyond the reviewed count") {
+    guards_enter_root()
+    safety: urr_files.read(URR_SAFETY) !! panic("read {URR_SAFETY}: {err}")
+    rows: urr_baseline_rows(safety)
+    ^findings: [String]{}
+    loop entry in URR_FILES {
+        in_source: urr_occurrences(urr_source(entry.file), "Unsafe(\"")
+        if in_source != entry.regions {
+            findings.push("{entry.file}: holds {in_source} unsafe regions, and the review counted {entry.regions}; review the change and update URR_FILES")
+        }
+        in_baseline: urr_baseline_count(rows, entry.file, "")
+        if in_baseline != entry.regions {
+            findings.push("{URR_SAFETY}: names {in_baseline} regions of {entry.file}, and the review counted {entry.regions}")
+        }
+    }
+    loop region in URR_REGIONS {
+        if region.count == 0 { skip }
+        if !URR_FILES.any(fn(entry) { entry.file == region.file }) { findings.push("{region.file}: a kept region's file has no reviewed count") }
+    }
+    assert_eq(findings.join("\n"), "")
+}

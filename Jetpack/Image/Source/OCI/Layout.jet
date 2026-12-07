@@ -123,14 +123,10 @@ OCINode: enum {
 }
 
 // Build the OCI layout into `out_dir` (created if absent). `ref_name` is the
-// human label recorded in `index.json`; it never enters a digest.
-image_build: fn(spec: OCIBuildSpec, out_dir: String, ref_name: String) -[FS, Env]> OCIBuiltImage ImageError! {
-    image_build_with_base(spec, out_dir, ref_name, None)!
-}
-
-// Build an OCI layout and append the new layer to a local OCI base layout. The
-// base is a directory obtained through a separately verified transport.
-image_build_with_base: fn(spec: OCIBuildSpec, out_dir: String, ref_name: String, base: String?) -[FS, Env]> OCIBuiltImage ImageError! {
+// human label recorded in `index.json`; it never enters a digest. A `base`
+// is a local OCI layout, obtained through a separately verified transport,
+// that the new layer is appended to.
+image_build: fn(spec: OCIBuildSpec, out_dir: String, ref_name: String, *, base: String?{None}) -[FS, Env]> OCIBuiltImage ImageError! {
     image_ensure_real_layout_directory(out_dir)!
     architecture: image_oci_architecture(spec.platform)!
     layer_files: image_sorted_layer_files(spec.files)
@@ -327,7 +323,7 @@ image_write_blob: fn(out_dir: String, digest: String, data: [U8]) -[FS, Env]> Im
         }
         return Err(ImageError.AlreadyExists("OCI blob `{digest}` already has conflicting bytes"))
     }
-    temporary: image_with_extension(path, "partial-{sys.pid()}")
+    temporary: image_replace_extension(path, "partial-{sys.pid()}")
     image_remove_stale_temporary(temporary)!
     result: image_link_new_blob(temporary, path, digest, data)!
     image_remove_quiet(temporary)
@@ -700,7 +696,7 @@ image_write_layout_file: fn(path: String, bytes: [U8]) -[FS, Env]> ImageError! {
     if node != OCINode.Missing && !node.is_file() {
         return Err(image_invalid("OCI layout metadata is not a regular file"))
     }
-    temporary: image_with_extension(path, "tmp-{sys.pid()}")
+    temporary: image_replace_extension(path, "tmp-{sys.pid()}")
     image_remove_stale_temporary(temporary)!
     if image_replace_through(temporary, path, bytes) == .Err(error) {
         image_remove_quiet(temporary)
@@ -714,7 +710,7 @@ image_replace_through: fn(temporary: String, path: String, bytes: [U8]) -[FS]> I
 }
 
 // Replace the file name's extension, if any.
-image_with_extension: fn(path: String, extension: String) -> String {
+image_replace_extension: fn(path: String, extension: String) -> String {
     name: files.basename(path)
     raw: name.bytes()
     ^dot: raw.len() - 1
@@ -734,8 +730,11 @@ image_path_starts_with: fn(path: String, prefix: String) -> Bool {
 image_validate_real_path: fn(path: String) -[FS, Env]> ImageError! {
     ^current: if files.is_abs(path) { "/" } else { sys.current_dir()! }
     loop component in files.split_slash(path) {
-        if component == "" || component == "." { skip }
-        if component == ".." { return Err(image_invalid("OCI path contains a parent component")) }
+        if component == {
+            "" | "." -> skip
+            ".." -> return Err(image_invalid("OCI path contains a parent component"))
+            else -> {}
+        }
         current = files.join(current, component)
         if (image_node(current) !! OCINode.Missing) == OCINode.Symlink {
             return Err(image_invalid("OCI path cannot traverse a symlink"))

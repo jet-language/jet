@@ -195,40 +195,11 @@ kit_no_nix_failure: fn(step: KitStep, run: KitRun) -> KitVerdict? {
 }
 
 // A `host-port:` golden row runs its program in a network namespace of its
-// own, so the fixed port it binds is free whatever the host holds: a user
-// namespace that maps the caller to root holds a fresh network namespace,
-// whose loopback the launcher (`no_nix --netns`) raises with the host `ip`
-// before it runs the program.
-kit_netns_helpers: fn() -> [String] Err! {
-    if sys.name() != "linux" { return Err("a private network namespace requires Linux") }
-    ^helpers: [String]{}
-    loop name in ["unshare", "ip"] {
-        helper: kit_no_nix_helper(name) ?? return Err("a private network namespace requires `{name}`")
-        helpers.push(helper)
-    }
-    Ok(helpers)
-}
-
-// unshare's argv for `argv` in a fresh network namespace; an empty `argv` is
-// the probe that only raises the loopback. The launcher is built under
-// SCRATCH/netns, shared by the row's probe and its steps.
-kit_netns_argv: fn(env: KitEnv, argv: [String], scratch: String) -> [String] Err! {
-    helpers: kit_netns_helpers() !! return Err("{err:Debug}")
-    bootstrap: files.join(scratch, "netns")
-    files.create_dir_all(bootstrap) !! return Err("netns bootstrap mkdir: {err:Debug}")
-    launcher: kit_no_nix_launcher(env, bootstrap) !! return Err(err)
-    ^result: [String]{helpers[0].copy(), "--user", "--map-root-user", "--net", launcher, "--netns", helpers[1].copy()}
-    loop argument in argv { result.push(argument.copy()) }
-    Ok(result)
-}
-
-// SKIP-HOST with the reason when this host can't give a row its own network
-// namespace: a helper is missing, or a probe can't raise a loopback in one.
-// A launcher that doesn't build is the kit's ERROR, not the host's.
-kit_netns_required: fn(env: KitEnv, scratch: String) -> KitVerdict? {
-    ^_: kit_netns_helpers() !! return Val(kit_expect_verdict("SKIP-HOST", "host-port: {err:Debug}"))
-    argv: kit_netns_argv(env, [String]{}, scratch) !! return Val(kit_expect_verdict("ERROR", "host-port: {err:Debug}"))
-    probe: process.cmd(argv).stdout(.Capture).stderr(.Capture).run() !! return Val(kit_expect_verdict("SKIP-HOST", "host-port: private network namespace probe: {err:Debug}"))
+// own (ProcessSpec.isolate, KitEnv.own_network). SKIP-HOST with the reason
+// when this host can't give it one: a probe run of the tested jet in one is
+// refused.
+kit_netns_required: fn(env: KitEnv) -> KitVerdict? {
+    probe: process.cmd([env.jet.copy(), "--version"]).isolate().stdout(.Capture).stderr(.Capture).run() !! return Val(kit_expect_verdict("SKIP-HOST", "host-port: this host refuses a private network namespace: {err:Debug}"))
     if probe.code != 0 {
         return Val(kit_expect_verdict("SKIP-HOST", "host-port: this host refuses a private network namespace: {probe.errors.trim()}"))
     }

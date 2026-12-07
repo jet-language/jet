@@ -213,6 +213,29 @@ sema_app_no_screen: fn(state: String, span: Span) -> Diagnostic {
     sema_error("E2821", span, entry.what.replace("{{state}}", state), entry.why.replace("{{state}}", state), entry.fix.replace("{{state}}", state))
 }
 
+sema_app_entry_screen: fn(state: String, span: Span) -> Diagnostic {
+    entry: sema_diagnostic_row("E2825")
+    sema_error("E2825", span, entry.what.replace("{{state}}", state), entry.why, entry.fix.replace("{{state}}", state))
+}
+
+// The entry packages of the program: each package an output names, by a
+// resolved `Output` constant of its own or, for the entry package, by its
+// manifest's `outputs.*.entry`.
+sema_app_entry_packages: fn(graph: SemaRegistrationGraph) -> [String] {
+    ^packages: [String]{}
+    if graph.manifest_entry { packages.push(graph.package_identity.copy()) }
+    loop module_row in graph.modules {
+        if module_is_core(module_row.module_identity) || packages.contains(module_row.package_identity) { skip }
+        loop constant in module_row.constants {
+            if constant.declaration.resolved_output != None {
+                packages.push(module_row.package_identity.copy())
+                break
+            }
+        }
+    }
+    packages
+}
+
 // `graph.screen(path, view, signed_in:)` on an `app.App`: checks `view`'s
 // state against `path` and lowers the call to `graph.__screen<V>(path, key,
 // query, signed_in, open)`, where `open` is the screen's opener
@@ -376,7 +399,7 @@ sema_call_app_screen: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiv
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
     result_type: sema_call_resolved_type(^type_delta, sema_owned_infallible(program.registration_graph.interner, type_delta, declared_result), environment, program)
-    built: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.MethodCall{receiver: receiver_value.copy(), method: registered.method, type_args: [TypeID]{types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, viewed))}, args: registration}, span)
+    built: sema_tree_node(program.registration_graph.interner, type_delta, result_type, TExprKind.MethodCall{receiver: receiver_value.copy(), method: registered.method.copy(), type_args: [TypeID]{types_intern_syntax(program.registration_graph.interner, ^type_delta, types_syntax(program.registration_graph.interner, type_delta, viewed))}, args: registration}, span)
     SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, built, expected, environment, program, ^check.diagnostics)}
 }
 
@@ -604,7 +627,7 @@ sema_app_screen_opener: fn(type_delta: ^[InternerDelta], tables: ASTTables, view
             service != None -> {
                 remote_graph: sema_app_ident(graph.interner.names, ^check.tables_own, ^check.context, graph_name, span)
                 remote_key: sema_app_text(graph.interner.names, ^check.tables_own, ^check.context, service.key, span)
-                sema_app_member_call(graph.interner, type_delta, graph.interner.names, remote_graph, "__remote", [TypeID]{service.ty}, [CallArg]{sema_app_arg(remote_key, AccessConvention.Read, span)}, span, ^check)
+                sema_app_member_call(graph.interner, type_delta, graph.interner.names, remote_graph, "__remote", [TypeID]{service.ty.copy()}, [CallArg]{sema_app_arg(remote_key, AccessConvention.Read, span)}, span, ^check)
             }
             else -> sema_app_ident(graph.interner.names, ^check.tables_own, ^check.context, state_name, span)
         }
@@ -613,7 +636,7 @@ sema_app_screen_opener: fn(type_delta: ^[InternerDelta], tables: ASTTables, view
     called: if {
         ast_over_expr_kind(tables, check.tables_own, view) == .Ident -> {
             ident_view: ast_over_expr_ident(tables, check.tables_own, view)
-            call: Call{name: ident_view.name, name_span: ident_view.span, type_args: [Type]{}, args: view_args}
+            call: Call{name: ident_view.name.copy(), name_span: ident_view.span.copy(), type_args: [Type]{}, args: view_args}
             ast_add_expr_call(^check.tables_own, call, AST_NODE_GENERATED)
         }
         ast_over_expr_kind(tables, check.tables_own, view) == .Field -> {
@@ -1023,6 +1046,19 @@ sema_app_route_diagnostics: fn(type_delta: ^[InternerDelta], graph: SemaRegistra
     // a second screen opens. Id 0 is the empty name, so one name is none.
     ^opened: name_table()
     ^reports: [SemaAppCallerReport]{}
+    // Only the package that builds the shared graph adds screens: a
+    // `.screen` in an entry package is E2825.
+    entries: sema_app_entry_packages(graph)
+    if entries.len() > 0 {
+        loop scan in scans {
+            loop site in scan.screens {
+                registration: sema_registration_module_index(graph, modules[site.module_index].module_identity) ?? skip
+                if entries.contains(graph.modules[registration].package_identity) {
+                    reports.push(SemaAppCallerReport{module_index: site.module_index, diagnostic: sema_app_entry_screen(site.name, site.span)})
+                }
+            }
+        }
+    }
     loop scan in scans {
         loop site in scan.screens {
             known: name_count(opened)
@@ -1043,7 +1079,7 @@ sema_app_route_diagnostics: fn(type_delta: ^[InternerDelta], graph: SemaRegistra
     ^diagnostics: [Diagnostic]{}
     loop report in reports.move() {
         start: diagnostics.len()
-        diagnostics.push(report.diagnostic)
+        diagnostics.push(report.diagnostic.copy())
         registration: sema_registration_module_index(graph, modules[report.module_index].module_identity) ?? skip
         sema_attach_diagnostic_source_locations(^diagnostics, start, graph.modules[registration].source_segments)
     }
@@ -1084,7 +1120,7 @@ sema_app_route_scan: fn(graph: SemaRegistrationGraph, modules: [SemaGraphModuleR
             ty: sema_app_route_state_type(node.kind)
             if type_is_none(ty) { skip }
             found: sema_app_state(^type_delta, graph, ty, modules[place.module_index].module_identity) ?? skip
-            site: SemaAppRouteSite{key: found.key, name: found.name, span: node.span, module_index: place.module_index}
+            site: SemaAppRouteSite{key: found.key.copy(), name: found.name.copy(), span: node.span, module_index: place.module_index}
             if callee == screen { scan.screens.push(site) } else { scan.addresses.push(site) }
         }
     }

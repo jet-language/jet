@@ -30,8 +30,8 @@ pipeline_nonblocking: fn(number: I64) {
     if (number < I64{0}) {
         return
     }
-    flags: host_call(I64{72}, number, I64{3}, I64{0})
-    if (flags >= I64{0}) { ^_: host_call(I64{72}, number, I64{4}, flags | I64{2048}) }
+    flags: host_sys_fcntl(number, I64{3}, I64{0})
+    if (flags >= I64{0}) { ^_: host_sys_fcntl(number, I64{4}, flags | I64{2048}) }
 }
 
 pipeline_close: fn(slot: I64) {
@@ -45,7 +45,7 @@ pipeline_stop_groups: fn(rows: I64, count: I64) {
     loop at < count {
         row: pipeline_row(rows, at)
         if (fd_word(row, I64{0}) != I64{0}) {
-            ^_: host_call(I64{62}, I64{0} - pipeline_pid(row), I64{9}, I64{0})
+            ^_: host_sys_kill(I64{0} - pipeline_pid(row), I64{9})
         }
         at += I64{1}
     }
@@ -58,9 +58,9 @@ pipeline_cleanup: fn(rows: I64, count: I64, scratch: I64) {
         row: pipeline_row(rows, at)
         native: fd_word(row, I64{0})
         if (native != I64{0}) {
-            ^_: host_call(I64{62}, I64{0} - pipeline_pid(row), I64{9}, I64{0})
+            ^_: host_sys_kill(I64{0} - pipeline_pid(row), I64{9})
             if (fd_word(native, I64{16}) != I64{1}) {
-                ^_: host_call(I64{62}, pipeline_pid(row), I64{9}, I64{0})
+                ^_: host_sys_kill(pipeline_pid(row), I64{9})
             }
         }
         at += I64{1}
@@ -79,7 +79,7 @@ pipeline_cleanup: fn(rows: I64, count: I64, scratch: I64) {
 
 // After a stage's own wait: its group may still hold pipes.
 pipeline_stop_after_wait: fn(row: I64) {
-    ^_: host_call(I64{62}, I64{0} - pipeline_pid(row), I64{9}, I64{0})
+    ^_: host_sys_kill(I64{0} - pipeline_pid(row), I64{9})
 }
 
 // jet_process_output_reserve against the stage's shared budget.
@@ -95,7 +95,7 @@ pipeline_reserve: fn(row: I64, count: I64) -> I64 {
 
 pipeline_read: fn(number: I64, buffer: I64) -> I64 {
     loop {
-        count: host_call(I64{0}, number, buffer, PIPELINE_CHUNK_BYTES)
+        count: host_sys_read(number, buffer, PIPELINE_CHUNK_BYTES)
         if (count != I64{-4}) { return count }
     }
 }
@@ -161,7 +161,7 @@ pipeline_relay: fn(top: I64, rows: I64, row: I64, previous: I64) -> Bool {
         start: fd_word(row, I64{80})
         end: fd_word(row, I64{88})
         if (start < end) {
-            written: host_call(I64{1}, fd_word(row, I64{64}), buffer + start, end - start)
+            written: host_sys_write(fd_word(row, I64{64}), buffer + start, end - start)
             if (written == I64{-4}) { skip }
             if (written == I64{-11}) { return moved }
             if (written < I64{0}) {
@@ -599,16 +599,19 @@ pipeline_text: fn(builder: I64) -> I64 { rt_text_copy(rt_text_data(builder), rt_
     I64{1}
 }
 
-// A pipeline receipt's usage: the largest peak RSS and the summed CPU of its
-// steps, absent unless every step was reaped here.
+// A pipeline receipt's usage: the largest attributed peak RSS and the summed
+// CPU of its steps, absent unless every step was reaped here. A step whose
+// peak the reap could not attribute stayed within this process's own peak,
+// so the largest attributed peak is the largest step's; with none, the peak
+// is absent.
 pipeline_usage: fn(receipt: I64, rows: I64, count: I64) {
-    ^peak: I64{0}
+    ^peak: I64{-1}
     ^user: I64{0}
     ^system: I64{0}
     ^at: I64{0}
     loop at < count {
         native: fd_word(pipeline_row(rows, at), I64{0})
-        if (native == I64{0} || fd_word(native, I64{72}) < I64{0}) {
+        if (native == I64{0} || fd_word(native, I64{80}) < I64{0}) {
             return
         }
         if (fd_word(native, I64{72}) > peak) { peak = fd_word(native, I64{72}) }

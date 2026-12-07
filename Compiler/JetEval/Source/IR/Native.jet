@@ -619,7 +619,7 @@ jet_eval_native_start: fn(c: ^JetEvalNativeChild, session: JetEvalNativeSession,
     x64_comptime_close(^c.child)
     ^spawned: x64_comptime_spawn(c.stub, stdout, build_debug_tracer())
     if spawned.failure != "" {
-        c.failure = spawned.failure
+        c.failure = spawned.failure.copy()
         x64_comptime_close(^spawned)
         return false
     }
@@ -822,9 +822,9 @@ jet_eval_native_load_on: fn(program: ^JetEvalNativeProgram, c: ^JetEvalNativeChi
     ^symbol_ids: [Int]{}
     loop function in compiled.program.functions {
         named: if {
-            function.symbol.id != U32{0} -> function.symbol
-            function.key.id != U32{0} -> function.key
-            else -> function.name
+            function.symbol.id != U32{0} -> function.symbol.copy()
+            function.key.id != U32{0} -> function.key.copy()
+            else -> function.name.copy()
         }
         id: name_index(name_intern(^symbols, compiled.program.names.texts[Int{named.id}]))
         symbol_ids.push(id)
@@ -1136,7 +1136,7 @@ jet_eval_native_run: fn(program: ^JetEvalNativeProgram, item: Int, args: [TCompt
     ^out: jet_eval_ir_result(s, value)
     if stop_frames.len() > 0 {
         prev: out.error.move()
-        out.error = if prev == .Val(error) { Val(JetEvalError{kind: error.kind, diagnostic: error.diagnostic.move(), stop_frames: stop_frames.move()}) } else { None }
+        out.error = if prev == .Val(error) { Val(JetEvalError{kind: error.kind.copy(), diagnostic: error.diagnostic.move(), stop_frames: stop_frames.move()}) } else { None }
     }
     out
 }
@@ -1689,7 +1689,7 @@ jet_eval_ir_comptime_input_route: fn(s: ^JetEvalIRState, types: IRModule, layout
             .Ok(read) -> read
             .Err(error) -> {
                 if s.failure == None {
-                    s.failure = Val(JetEvalError{kind: JetEvalErrorKind.Source, diagnostic: error.diagnostic})
+                    s.failure = Val(JetEvalError{kind: JetEvalErrorKind.Source, diagnostic: error.diagnostic.copy()})
                 }
                 return None
             }
@@ -2142,15 +2142,15 @@ jet_eval_ir_float32: fn(bits: Int) -> Float {
     exponent: (bits >> 23) & 255
     fraction: bits & 8388607
     ^magnitude: math.from_bits(0)
-    if {
-        exponent == 255 -> {
+    if exponent == {
+        255 -> {
             if fraction != 0 {
                 nan: 9218868437227405312 | fraction << 29
                 return math.from_bits(if sign { nan - 9223372036854775807 - 1 } else { nan })
             }
             magnitude = math.from_bits(9218868437227405312)
         }
-        exponent == 0 -> {
+        0 -> {
             // Subnormal: fraction * 2^-149.
             magnitude = Float.from_int(fraction) * math.from_bits(3936146074321813504)
         }

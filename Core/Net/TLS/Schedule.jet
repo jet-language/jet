@@ -1,0 +1,217 @@
+// Private Core source part: the TLS 1.3 key schedule and handshake
+// transcript, bytes in and bytes out.
+//
+// Written for Jet from the specifications:
+// - TLS 1.3: RFC 8446 section 4.4.1 (the transcript hash, and the
+//   message_hash that replaces a ClientHello answered by a
+//   HelloRetryRequest), section 4.4.4 (Finished), section 4.6.3 (the next
+//   application traffic secret), section 7.1 (HKDF-Expand-Label,
+//   Derive-Secret and the Early, Handshake and Master Secrets) and
+//   section 7.3 (traffic keys and IVs).
+// - HKDF: RFC 5869 over HMAC (RFC 2104) with SHA-256 or SHA-384 (FIPS 180-4).
+// - Test vectors: RFC 8448 section 3 (a simple 1-RTT handshake).
+//
+// Nothing here keeps state between calls but the transcript: each function
+// takes the secret it derives from and returns a fresh one, so the
+// handshake decides which secrets live and wipes them when it is done.
+// This engine never resumes, so the Early Secret always extracts from a
+// zero PSK.
+use {
+    core
+    crypto_rt: jet.runtime.crypto
+    hashes: __core_crypto_md
+    wire: __core_net_tls_wire
+}
+
+/// Hash.length zero bytes: the absent PSK and the absent (EC)DHE input.
+zeros: fn(n: Int) -> [U8] {
+    ^out: [U8]{}
+    loop _ in 0..<n { out.push(U8{0}) }
+    out
+}
+
+/// Zeroes a secret in place.
+wipe: fn(bytes: ^[U8]) { crypto_rt.wipe(^bytes) }
+
+/// HKDF-Expand-Label(Secret, Label, Context, Length) with the label
+/// "tls13 " || Label (RFC 8446 section 7.1).
+expand_label: fn(md: hashes.Md, secret: [U8], label: String, context: [U8], len: Int) -> [U8] {
+    ^info: [U8]{}
+    wire.put_u16(^info, len)
+    wire.put_vec(^info, "tls13 {label}".bytes(), 1)
+    wire.put_vec(^info, context, 1)
+    hashes.hkdf_expand_bytes(md, secret, info, len)
+}
+
+/// Derive-Secret(Secret, Label, Messages), given the transcript hash of
+/// Messages.
+derive_secret: fn(md: hashes.Md, secret: [U8], label: String, digest: [U8]) -> [U8] {
+    expand_label(md, secret, label, digest, hashes.md_size(md))
+}
+
+/// Early Secret = HKDF-Extract(0, PSK) with no PSK.
+early_secret: fn(md: hashes.Md) -> [U8] {
+    n: hashes.md_size(md)
+    hashes.hkdf_extract(md, zeros(n), zeros(n))
+}
+
+/// Handshake Secret = HKDF-Extract(Derive-Secret(early, "derived", ""),
+/// (EC)DHE).
+handshake_secret: fn(md: hashes.Md, early: [U8], shared: [U8]) -> [U8] {
+    ^salt: derive_secret(md, early, "derived", hashes.hash(md, [U8]{}))
+    secret: hashes.hkdf_extract(md, salt, shared)
+    wipe(^salt)
+    secret
+}
+
+/// Master Secret = HKDF-Extract(Derive-Secret(handshake, "derived", ""), 0).
+master_secret: fn(md: hashes.Md, handshake: [U8]) -> [U8] {
+    ^salt: derive_secret(md, handshake, "derived", hashes.hash(md, [U8]{}))
+    secret: hashes.hkdf_extract(md, salt, zeros(hashes.md_size(md)))
+    wipe(^salt)
+    secret
+}
+
+/// The write key of a traffic secret (RFC 8446 section 7.3).
+traffic_key: fn(md: hashes.Md, secret: [U8], key_len: Int) -> [U8] {
+    expand_label(md, secret, "key", [U8]{}, key_len)
+}
+
+/// The write IV of a traffic secret; every TLS 1.3 AEAD takes 12 bytes.
+TRAFFIC_IV_LEN: 12
+
+traffic_iv: fn(md: hashes.Md, secret: [U8]) -> [U8] {
+    expand_label(md, secret, "iv", [U8]{}, TRAFFIC_IV_LEN)
+}
+
+/// Finished.verify_data = HMAC(finished_key, Transcript-Hash), finished_key
+/// = HKDF-Expand-Label(BaseKey, "finished", "", Hash.length).
+finished_mac: fn(md: hashes.Md, base_key: [U8], digest: [U8]) -> [U8] {
+    ^key: expand_label(md, base_key, "finished", [U8]{}, hashes.md_size(md))
+    mac: hashes.hmac(md, key, digest)
+    wipe(^key)
+    mac
+}
+
+/// application_traffic_secret_N+1 (RFC 8446 section 7.2).
+next_traffic_secret: fn(md: hashes.Md, secret: [U8]) -> [U8] {
+    expand_label(md, secret, "traffic upd", [U8]{}, hashes.md_size(md))
+}
+
+/// Whether two MACs are equal, every byte compared whatever an earlier one
+/// held.
+mac_equal: fn(a: [U8], b: [U8]) -> Bool {
+    if a.len() != b.len() { return false }
+    ^diff: U8{0}
+    loop i in 0..<a.len() { diff = diff | (a[i] ~ b[i]) }
+    diff == U8{0}
+}
+
+// ---- transcript -------------------------------------------------------------
+
+/// The running hash of the handshake messages. A client sends its
+/// ClientHello before it knows the suite's hash, so the messages wait in
+/// `pending` until `transcript_select` names it.
+Transcript: struct {
+    started: Bool,
+    md: hashes.Md,
+    ctx: hashes.HashCtx,
+    pending: [U8],
+}
+
+transcript_new: fn() -> Transcript {
+    Transcript{started: false, md: hashes.Md.SHA256, ctx: hashes.hash_start(hashes.Md.SHA256), pending: [U8]{}}
+}
+
+/// Fixes the hash and takes in what waited. Selecting again changes
+/// nothing.
+transcript_select: fn(t: ^Transcript, md: hashes.Md) {
+    if t.started { return }
+    t.md = md
+    t.ctx = hashes.hash_start(md)
+    hashes.hash_update(^t.ctx, t.pending)
+    wipe(^t.pending)
+    t.pending = [U8]{}
+    t.started = true
+}
+
+/// Adds one whole handshake message, header included.
+transcript_add: fn(t: ^Transcript, message: [U8]) {
+    if t.started {
+        hashes.hash_update(^t.ctx, message)
+    } else {
+        wire.put_bytes(^t.pending, message)
+    }
+}
+
+/// Transcript-Hash of the messages so far; the transcript goes on.
+transcript_hash: fn(t: Transcript) -> [U8] {
+    ^snapshot: hashes.hash_clone(t.ctx)
+    hashes.hash_finish(^snapshot)
+}
+
+/// Replaces ClientHello1 with message_hash: handshake type 254, a 24-bit
+/// length of Hash.length and Hash(ClientHello1) (RFC 8446 section 4.4.1).
+/// Called after `transcript_select`, with ClientHello1 the only message.
+transcript_restart: fn(t: ^Transcript) {
+    first: transcript_hash(t)
+    t.ctx = hashes.hash_start(t.md)
+    ^synthetic: [U8]{}
+    wire.put_u8(^synthetic, wire.HS_MESSAGE_HASH)
+    wire.put_u24(^synthetic, first.len())
+    wire.put_bytes(^synthetic, first)
+    hashes.hash_update(^t.ctx, synthetic)
+}
+
+#Test("The key schedule derives RFC 8448's simple 1-RTT secrets, keys and Finished") {
+    md: hashes.Md.SHA256
+    early: early_secret(md)
+    assert_eq(early, wire.unhex("33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a"))
+    assert_eq(derive_secret(md, early, "derived", hashes.hash(md, [U8]{})), wire.unhex("6f2615a108c702c5678f54fc9dbab69716c076189c48250cebeac3576c3611ba"))
+    shared: wire.unhex("8bd4054fb55b9d63fdfbacf9f04b9f0d35e6d63f537563efd46272900f89492d")
+    hs: handshake_secret(md, early, shared)
+    assert_eq(hs, wire.unhex("1dc826e93606aa6fdc0aadc12f741b01046aa6b99f691ed221a9f0ca043fbeac"))
+    hello_hash: wire.unhex("860c06edc07858ee8e78f0e7428c58edd6b43f2ca3e6e95f02ed063cf0e1cad8")
+    client_hs: derive_secret(md, hs, "c hs traffic", hello_hash)
+    server_hs: derive_secret(md, hs, "s hs traffic", hello_hash)
+    assert_eq(client_hs, wire.unhex("b3eddb126e067f35a780b3abf45e2d8f3b1a950738f52e9600746a0e27a55a21"))
+    assert_eq(server_hs, wire.unhex("b67b7d690cc16c4e75e54213cb2d37b4e9c912bcded9105d42befd59d391ad38"))
+    assert_eq(traffic_key(md, server_hs, 16), wire.unhex("3fce516009c21727d0f2e4e86ee403bc"))
+    assert_eq(traffic_iv(md, server_hs), wire.unhex("5d313eb2671276ee13000b30"))
+    assert_eq(traffic_key(md, client_hs, 16), wire.unhex("dbfaa693d1762c5b666af5d950258d01"))
+    assert_eq(traffic_iv(md, client_hs), wire.unhex("5bd3c71b836e0b76bb73265f"))
+    master: master_secret(md, hs)
+    assert_eq(master, wire.unhex("18df06843d13a08bf2a449844c5f8a478001bc4d4c627984d5a41da8d0402919"))
+    finished_hash: wire.unhex("9608102a0f1ccc6db6250b7b7e417b1a000eaada3daae4777a7686c9ff83df13")
+    client_ap: derive_secret(md, master, "c ap traffic", finished_hash)
+    server_ap: derive_secret(md, master, "s ap traffic", finished_hash)
+    assert_eq(client_ap, wire.unhex("9e40646ce79a7f9dc05af8889bce6552875afa0b06df0087f792ebb7c17504a5"))
+    assert_eq(server_ap, wire.unhex("a11af9f05531f856ad47116b45a950328204b4f44bfb6b3a4b4f1f3fcb631643"))
+    assert_eq(traffic_key(md, server_ap, 16), wire.unhex("9f02283b6c9c07efc26bb9f2ac92e356"))
+    assert_eq(traffic_iv(md, server_ap), wire.unhex("cf782b88dd83549aadf1e984"))
+    assert_eq(traffic_key(md, client_ap, 16), wire.unhex("17422dda596ed5d9acd890e3c63f5051"))
+    // The client's Finished covers the transcript through the server's
+    // Finished, the hash the application secrets take.
+    assert_eq(finished_mac(md, client_hs, finished_hash), wire.unhex("a8ec436d677634ae525ac1fcebe11a039ec17694fac6e98527b642f2edd5ce61"))
+    assert(mac_equal(wire.unhex("a8ec"), wire.unhex("a8ec")))
+    assert(!mac_equal(wire.unhex("a8ec"), wire.unhex("a8ed")))
+    assert(!mac_equal(wire.unhex("a8ec"), wire.unhex("a8")))
+}
+
+#Test("A transcript started before its hash is known hashes RFC 8448's ClientHello and ServerHello") {
+    client_hello: wire.unhex("010000c00303cb34ecb1e78163ba1c38c6dacb196a6dffa21a8d9912ec18a2ef6283024dece7000006130113031302010000910000000b0009000006736572766572ff01000100000a00140012001d0017001800190100010101020103010400230000003300260024001d002099381de560e4bd43d23d8e435a7dbafeb3c06e51c13cae4d5413691e529aaf2c002b0003020304000d0020001e040305030603020308040805080604010501060102010402050206020202002d00020101001c00024001")
+    server_hello: wire.unhex("020000560303a6af06a4121860dc5e6e60249cd34c95930c8ac5cb1434dac155772ed3e2692800130100002e00330024001d0020c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f002b00020304")
+    ^t: transcript_new()
+    transcript_add(^t, client_hello)
+    transcript_select(^t, hashes.Md.SHA256)
+    transcript_add(^t, server_hello)
+    assert_eq(transcript_hash(t), wire.unhex("860c06edc07858ee8e78f0e7428c58edd6b43f2ca3e6e95f02ed063cf0e1cad8"))
+    // A restart keeps only message_hash(ClientHello1).
+    ^retry: transcript_new()
+    transcript_add(^retry, client_hello)
+    transcript_select(^retry, hashes.Md.SHA256)
+    transcript_restart(^retry)
+    ^synthetic: [U8]{254, 0, 0, 32}
+    wire.put_bytes(^synthetic, hashes.hash(hashes.Md.SHA256, client_hello))
+    assert_eq(transcript_hash(retry), hashes.hash(hashes.Md.SHA256, synthetic))
+}

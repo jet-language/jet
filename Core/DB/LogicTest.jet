@@ -1,0 +1,420 @@
+// core.db.logictest - the sqllogictest runner that proves the Jet SQL engine
+// against SQLite's public sqllogictest corpus.
+//
+// A sqllogictest script is a run of records separated by blank lines:
+// `statement ok` or `statement error` over its SQL, `query TYPES [SORT]
+// [LABEL]` over its SQL, a `----` line and the result values, `hash-threshold
+// N`, and `halt`; `skipif DB` and `onlyif DB` lines lead a record that only
+// some databases run, and a line that starts with `#` is a comment. `run`
+// replays one script the way the upstream runner's -verify mode replays it
+// against SQLite (src/sqllogictest.c with src/slt_sqlite.c), as the database
+// `sqlite`, on a fresh in-memory connection to the engine.
+//
+// The module is `priv(toolchain)`: Core and the packages of the Jet
+// distribution that supplied Core reach it. The #Tests below replay the
+// corpus files the checkout vendors under Tests/Data/SQLLogicTest/test/;
+// Compiler/test.jet's `sqllogictest` suite replays every file of the pinned
+// corpus.
+use {
+    prep: __core_db_prepare
+    api: __core_db_vdbeapi
+    conn: __core_db_conn
+    base: __core_db_base
+    os: __core_db_os
+    printf: __core_db_printf
+    hashes: __core_crypto_md
+    hex: core.encoding.hex
+    files: core.files
+}
+
+/// One script's replay on the engine: the statements and queries it ran, the
+/// records its `skipif`/`onlyif` lines kept from the engine, and one line per
+/// failure, `NAME:LINE: what went wrong`. The script passes when `failures`
+/// is empty.
+LogicTestRun: struct {
+    commands: Int,
+    skipped: Int,
+    failures: [String],
+}
+
+/// Replays `script`, the sqllogictest script `name` names in its failures, on
+/// a fresh in-memory connection to the Jet SQL engine, as the upstream
+/// runner's -verify mode replays it against SQLite.
+run: fn(name: String, script: String) -[DB]> LogicTestRun {
+    opened: prep.open_v2(":memory:", os.OPEN_READWRITE | os.OPEN_CREATE)
+    ^db: opened.db
+    ^replay: LogicTestRun{commands: 0, skipped: 0, failures: [String]{}}
+    if opened.rc == base.OK { replay_script(^db, name, script, ^replay) } else { replay.failures.push("{name}: the engine opened no in-memory database: {prep.errmsg(db)}") }
+    _: prep.close_v2(^db)
+    replay
+}
+
+// The upstream runner's default hash threshold (DEFAULT_HASH_THRESHOLD): a
+// query answering more values than this is checked by their MD5 hash.
+priv HASH_THRESHOLD: 8
+
+// The database a `skipif` or `onlyif` line names to reach this runner, as
+// the upstream SQLite runner names itself, in any case.
+priv ENGINE_NAME: "sqlite"
+
+// A script line the upstream runner reads (nextLine): its 1-based number in
+// the script, and its text without a trailing "\r", empty when it is all
+// whitespace.
+priv ScriptLine: struct {
+    number: Int,
+    text: String,
+}
+
+// What a query answered: its rendered values, or the problem that kept it
+// from answering (empty when it answered).
+priv QueryAnswer: struct {
+    values: [String],
+    problem: String,
+}
+
+priv replay_script: fn(db: ^conn.Conn, name: String, script: String, replay: ^LogicTestRun) -[DB]> {
+    lines: script_lines(script)
+    ^labels: [String:String]{}
+    ^threshold: HASH_THRESHOLD
+    ^at: 0
+    loop at < lines.len() {
+        if lines[at].text == "" {
+            at += 1
+            skip
+        }
+        ^end: at
+        loop end < lines.len() && lines[end].text != "" { end += 1 }
+        if !replay_record(^db, name, lines, at, end, ^labels, ^threshold, ^replay) { break }
+        at = end
+    }
+}
+
+// Replays the record of lines[first..<end]; false when the script stops
+// there (`halt`, or a record the runner cannot read).
+priv replay_record: fn(db: ^conn.Conn, name: String, lines: [ScriptLine], first: Int, end: Int, labels: ^[String:String], threshold: ^Int, replay: ^LogicTestRun) -[DB]> Bool {
+    ^head: first
+    ^skipped: false
+    loop head < end {
+        guard: line_tokens(lines[head].text)
+        if guard[0] != "skipif" && guard[0] != "onlyif" { break }
+        names_engine: token_at(guard, 1).to_ascii_lower() == ENGINE_NAME
+        if (guard[0] == "skipif") == names_engine { skipped = true }
+        head += 1
+    }
+    header: if head < end { line_tokens(lines[head].text) } else { [String]{""} }
+    if skipped {
+        replay.skipped += 1
+        // A skipped query still files its label's hash, from its expected
+        // values, as the upstream runner's -verify mode does.
+        if header[0] == "query" && token_at(header, 3) != "" {
+            expected: record_results(lines, head + 1, end)
+            if expected.len() > 0 { file_label(^labels, token_at(header, 3), expected_hash(expected), "{name}:{lines[head].number}", ^replay) }
+        }
+        return true
+    }
+    at: "{name}:{lines[if head < end { head } else { end - 1 }].number}"
+    kind: header[0]
+    if kind == "statement" {
+        replay.commands += 1
+        rc: prep.exec_sql(^db, record_sql(lines, head + 1, end).bytes())
+        if token_at(header, 1) == {
+            "ok" -> {
+                if rc != base.OK { replay.failures.push("{at}: statement error: {prep.errmsg(db)}") }
+            }
+            "error" -> {
+                if rc == base.OK { replay.failures.push("{at}: statement error: the statement ran; the script expects an error") }
+            }
+            else -> { replay.failures.push("{at}: statement argument should be 'ok' or 'error'") }
+        }
+        return true
+    }
+    if kind == "query" { return replay_query(^db, at, header, lines, head + 1, end, ^labels, threshold, ^replay) }
+    if kind == "hash-threshold" {
+        threshold = token_at(header, 1).to_int() !! 0
+        return true
+    }
+    if kind != "halt" { replay.failures.push("{at}: unknown record type: '{kind}'") }
+    false
+}
+
+// Replays the query record whose header is `header` and whose SQL, `----`
+// line and expected values are lines[first..<end].
+priv replay_query: fn(db: ^conn.Conn, at: String, header: [String], lines: [ScriptLine], first: Int, end: Int, labels: ^[String:String], threshold: Int, replay: ^LogicTestRun) -[DB]> Bool {
+    types: token_at(header, 1)
+    loop kind in types.bytes() {
+        if kind != 73 && kind != 82 && kind != 84 {
+            replay.failures.push("{at}: unknown type character in type string '{types}'")
+            return true
+        }
+    }
+    if types == "" {
+        replay.failures.push("{at}: missing type string")
+        return false
+    }
+    ^dashes: first
+    loop dashes < end && lines[dashes].text != "----" { dashes += 1 }
+    replay.commands += 1
+    ^answer: query_values(^db, record_sql(lines, first, dashes), types.bytes())
+    if answer.problem != "" {
+        replay.failures.push("{at}: query failed: {answer.problem}")
+        return true
+    }
+    sort: token_at(header, 2)
+    if sort == {
+        "" | "nosort" -> {}
+        "rowsort" -> { answer.values = rows_sorted(answer.values, types.len()) }
+        "valuesort" -> { answer.values.sort() }
+        else -> { replay.failures.push("{at}: unknown sort method: '{sort}'") }
+    }
+    ^label: token_at(header, 3)
+    if label.len() > 20 { label = label.slice(0, 20) }
+    ^digest: ""
+    if label != "" || (threshold > 0 && answer.values.len() > threshold) {
+        hash: values_hash(answer.values)
+        digest = "{answer.values.len()} values hashing to {hash}"
+        if label != "" { file_label(^labels, label, hash, at, ^replay) }
+    }
+    if dashes == end {
+        replay.failures.push("{at}: the query has no ---- line before its results")
+        return true
+    }
+    expected: record_results(lines, first, end)
+    if {
+        threshold == 0 || answer.values.len() <= threshold -> {
+            if expected != answer.values { replay.failures.push("{at}: {result_difference(expected, answer.values)}") }
+        }
+        expected.len() == 0 || expected[0] != digest -> replay.failures.push("{at}: wrong result hash - expected [{expected.join(" ")}] got [{digest}]")
+        else -> {}
+    }
+    true
+}
+
+// How a query's values differ from the `expected` ones, as the upstream
+// runner reports it: the first value that differs, or too few or too many.
+priv result_difference: fn(expected: [String], got: [String]) -> String {
+    loop index in 0..<expected.len() {
+        if index >= got.len() { return "too few result rows - expected {expected.len()} got {got.len()}" }
+        if expected[index] != got[index] { return "wrong result - expected [{expected[index]}] got [{got[index]}] at value {index + 1}" }
+    }
+    "too many result rows - expected {expected.len()} got {got.len()}"
+}
+
+// The values `sql` answers, as the upstream SQLite runner renders them
+// (sqliteQuery): row by row, a column of type `T` as its text, cut at its
+// first NUL, with each byte outside " ".."~" made "@" and the empty text
+// "(empty)"; `I` as sqlite3_column_int in decimal; `R` as
+// sqlite3_column_double through sqlite3_snprintf's "%.3f"; NULL as "NULL".
+// A step that fails ends the rows, as there.
+priv query_values: fn(db: ^conn.Conn, sql: String, types: [U8]) -[DB]> QueryAnswer {
+    prepared: prep.prepare_v3(^db, sql.bytes(), 0)
+    if prepared.rc != base.OK { return QueryAnswer{values: [String]{}, problem: prep.errmsg(db)} }
+    columns: if prepared.stmt < 0 { 0 } else { api.column_count(db, prepared.stmt) }
+    if columns != types.len() {
+        _: prep.finalize_stmt(^db, prepared.stmt)
+        return QueryAnswer{values: [String]{}, problem: "wrong number of result columns: expected {types.len()} but got {columns}"}
+    }
+    ^values: [String]{}
+    loop prep.step(^db, prepared.stmt) == base.ROW {
+        loop column in 0..<columns { values.push(cell_text(^db, prepared.stmt, column, types[column])) }
+    }
+    _: prep.finalize_stmt(^db, prepared.stmt)
+    QueryAnswer{values: values, problem: ""}
+}
+
+priv cell_text: fn(db: ^conn.Conn, s: Int, column: Int, kind: U8) -[DB]> String {
+    if api.column_type(^db, s, column) == base.SQL_NULL { return "NULL" }
+    if kind == 73 { return "{api.column_int(^db, s, column)}" }
+    if kind == 82 { return ascii_text(printf.snprintf(200, "%.3f".bytes(), [base.Mem]{base.mem_real(api.column_double(^db, s, column))})) }
+    text: api.column_text(^db, s, column) ?? [U8]{}
+    ^shown: [U8]{}
+    loop byte in text {
+        if byte == 0 { break }
+        shown.push(if byte < 32 || byte > 126 { U8{64} } else { byte })
+    }
+    if shown.len() == 0 { return "(empty)" }
+    ascii_text(shown)
+}
+
+// The text of `bytes`, which the runner made printable ASCII.
+priv ascii_text: fn(bytes: [U8]) -> String { String.from_bytes(bytes) !! "" }
+
+// `values` in the order of their rows of `width` values, each row compared
+// value by value (rowsort); values past the last whole row stay last.
+priv rows_sorted: fn(values: [String], width: Int) -> [String] {
+    ^rows: [[String]]{}
+    ^at: 0
+    loop at + width <= values.len() {
+        ^row: [String]{}
+        loop index in at..<at + width { row.push(values[index].copy()) }
+        rows.push(row)
+        at += width
+    }
+    rows.sort_by(fn(left: [String], right: [String]) { row_order(left, right) })
+    ^sorted: [String]{}
+    loop row in rows {
+        loop value in row { sorted.push(value.copy()) }
+    }
+    loop index in at..<values.len() { sorted.push(values[index].copy()) }
+    sorted
+}
+
+priv row_order: fn(left: [String], right: [String]) -> Ordering {
+    loop index in 0..<left.len() {
+        order: left[index] <=> right[index]
+        if order != Ordering.Equal { return order }
+    }
+    Ordering.Equal
+}
+
+// The lowercase hex MD5 of `values`, each followed by "\n".
+priv values_hash: fn(values: [String]) -> String {
+    text: if values.len() == 0 { "" } else { "{values.join("\n")}\n" }
+    hex.encode(hashes.hash(.MD5, text.bytes()))
+}
+
+// The hash a skipped query's expected values file under its label: the hash
+// a "N values hashing to H" line names, else the hash of the values.
+priv expected_hash: fn(expected: [String]) -> String {
+    words: line_tokens(expected[0])
+    if words.len() == 5 && words[1] == "values" && words[2] == "hashing" && words[3] == "to" { return words[4].copy() }
+    values_hash(expected)
+}
+
+// Files `hash` under `label`; a label that already holds another hash is a
+// failure at `at`.
+priv file_label: fn(labels: ^[String:String], label: String, hash: String, at: String, replay: ^LogicTestRun) {
+    if labels.get(label) == .Val(known) {
+        if known != hash { replay.failures.push("{at}: labeled result [{label}] does not agree with previous values") }
+        return
+    }
+    labels[label] = hash.copy()
+}
+
+// The SQL of a record: lines[first..<end] up to its `----` line, joined
+// with "\n".
+priv record_sql: fn(lines: [ScriptLine], first: Int, end: Int) -> String {
+    ^sql: [String]{}
+    loop index in first..<end {
+        if lines[index].text == "----" { break }
+        sql.push(lines[index].text.copy())
+    }
+    sql.join("\n")
+}
+
+// The expected values of a query record: the lines after its `----` line.
+priv record_results: fn(lines: [ScriptLine], first: Int, end: Int) -> [String] {
+    ^dashes: first
+    loop dashes < end && lines[dashes].text != "----" { dashes += 1 }
+    ^results: [String]{}
+    loop index in dashes + 1..<end { results.push(lines[index].text.copy()) }
+    results
+}
+
+// The lines of `script` the upstream runner reads (nextLine): each without
+// its trailing "\r", an all-whitespace one empty, and none that starts with
+// "#", a comment.
+priv script_lines: fn(script: String) -> [ScriptLine] {
+    ^lines: [ScriptLine]{}
+    ^number: 0
+    loop raw in script.split("\n") {
+        number += 1
+        text: raw.removesuffix("\r")
+        if text.starts_with("#") { skip }
+        lines.push(ScriptLine{number: number, text: if is_blank(text) { "" } else { text.copy() }})
+    }
+    lines
+}
+
+priv is_blank: fn(text: String) -> Bool {
+    loop byte in text.bytes() {
+        if !is_space(byte) { return false }
+    }
+    true
+}
+
+// C's isspace: " ", "\t", "\n", "\v", "\f" and "\r".
+priv is_space: fn(byte: U8) -> Bool { byte == 32 || (byte >= 9 && byte <= 13) }
+
+// The whitespace-separated tokens of `line` (tokenizeLine reads the first
+// four).
+priv line_tokens: fn(line: String) -> [String] {
+    ^tokens: [String]{}
+    ^word: [U8]{}
+    loop byte in line.bytes() {
+        if !is_space(byte) {
+            word.push(byte)
+            skip
+        }
+        if word.len() > 0 {
+            tokens.push(String.from_bytes(word) !! "")
+            word = [U8]{}
+        }
+    }
+    if word.len() > 0 { tokens.push(String.from_bytes(word) !! "") }
+    if tokens.len() == 0 { tokens.push("") }
+    tokens
+}
+
+priv token_at: fn(tokens: [String], index: Int) -> String { if index < tokens.len() { tokens[index].copy() } else { "" } }
+
+// ---------------------------------------------------------------------------
+// The vendored corpus files, replayed from the checkout root `jet test` runs
+// in. The `sqllogictest` suite replays these with the rest of the corpus.
+
+priv VENDORED: "Tests/Data/SQLLogicTest/test"
+
+// The failures of the vendored corpus file `path` on the engine, the first
+// 20 of them with the count of the rest; empty when it passes.
+priv vendored_failures: fn(path: String) -[DB, FS.Read]> String {
+    script: files.read("{VENDORED}/{path}") !! return "{VENDORED}/{path} did not read: {err:Debug}"
+    replay: run(path, script)
+    if replay.failures.len() <= 20 { return replay.failures.join("\n") }
+    ^shown: [String]{}
+    loop index in 0..<20 { shown.push(replay.failures[index].copy()) }
+    "{shown.join("\n")}\n... and {replay.failures.len() - 20} more failures"
+}
+
+#Test("sqllogictest select1.test passes on the Jet SQL engine") { assert_eq(vendored_failures("select1.test"), "") }
+
+#Test("sqllogictest select2.test passes on the Jet SQL engine") { assert_eq(vendored_failures("select2.test"), "") }
+
+#Test("sqllogictest select3.test passes on the Jet SQL engine") { assert_eq(vendored_failures("select3.test"), "") }
+
+#Test("sqllogictest select4.test passes on the Jet SQL engine") { assert_eq(vendored_failures("select4.test"), "") }
+
+#Test("sqllogictest select5.test passes on the Jet SQL engine") { assert_eq(vendored_failures("select5.test"), "") }
+
+#Test("sqllogictest evidence/in1.test passes on the Jet SQL engine") { assert_eq(vendored_failures("evidence/in1.test"), "") }
+
+#Test("sqllogictest evidence/in2.test passes on the Jet SQL engine") { assert_eq(vendored_failures("evidence/in2.test"), "") }
+
+#Test("sqllogictest evidence/slt_lang_aggfunc.test passes on the Jet SQL engine") { assert_eq(vendored_failures("evidence/slt_lang_aggfunc.test"), "") }
+
+#Test("sqllogictest evidence/slt_lang_createtrigger.test passes on the Jet SQL engine") { assert_eq(vendored_failures("evidence/slt_lang_createtrigger.test"), "") }
+
+#Test("sqllogictest evidence/slt_lang_createview.test passes on the Jet SQL engine") { assert_eq(vendored_failures("evidence/slt_lang_createview.test"), "") }
+
+#Test("sqllogictest evidence/slt_lang_dropindex.test passes on the Jet SQL engine") { assert_eq(vendored_failures("evidence/slt_lang_dropindex.test"), "") }
+
+#Test("sqllogictest evidence/slt_lang_droptable.test passes on the Jet SQL engine") { assert_eq(vendored_failures("evidence/slt_lang_droptable.test"), "") }
+
+#Test("sqllogictest evidence/slt_lang_droptrigger.test passes on the Jet SQL engine") { assert_eq(vendored_failures("evidence/slt_lang_droptrigger.test"), "") }
+
+#Test("sqllogictest evidence/slt_lang_dropview.test passes on the Jet SQL engine") { assert_eq(vendored_failures("evidence/slt_lang_dropview.test"), "") }
+
+#Test("sqllogictest evidence/slt_lang_reindex.test passes on the Jet SQL engine") { assert_eq(vendored_failures("evidence/slt_lang_reindex.test"), "") }
+
+#Test("sqllogictest evidence/slt_lang_replace.test passes on the Jet SQL engine") { assert_eq(vendored_failures("evidence/slt_lang_replace.test"), "") }
+
+#Test("sqllogictest evidence/slt_lang_update.test passes on the Jet SQL engine") { assert_eq(vendored_failures("evidence/slt_lang_update.test"), "") }
+
+#Test("a query's rowsort, label, hash threshold and REAL rendering follow the upstream runner") {
+    // SQLite's own runner (-verify) answers this script with the one label
+    // failure: the skipped `onlyif mysql` query files another hash under
+    // label-one.
+    script: "statement ok\nCREATE TABLE t(a, b)\n\nstatement ok\nINSERT INTO t VALUES(2, 'x'), (1, NULL), (1, '')\n\nquery IT rowsort\nSELECT a, b FROM t\n----\n1\n(empty)\n1\nNULL\n2\nx\n\nquery I nosort label-one\nSELECT a FROM t ORDER BY a\n----\n1\n1\n2\n\nonlyif mysql\nquery I nosort label-one\nSELECT 9\n----\n9\n\nhash-threshold 2\n\nquery I valuesort\nSELECT a FROM t\n----\n3 values hashing to {values_hash([String]{"1", "1", "2"})}\n\nquery R nosort\nSELECT 1.0 / 3\n----\n0.333\n"
+    replay: run("demo.test", script)
+    assert_eq(replay.failures.join("\n"), "demo.test:25: labeled result [label-one] does not agree with previous values")
+    assert_eq(replay.commands, 6)
+    assert_eq(replay.skipped, 1)
+}

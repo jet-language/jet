@@ -220,15 +220,23 @@ git_in: fn(repo: String, args: [String]) -[Exec, Time.Wait]> {rc: Int, out: Stri
     {rc: if receipt.signal == .Val(_) { 128 } else { receipt.code }, out: receipt.output.trim().copy(), err: receipt.errors.trim().copy()}
 }
 
-// The command a logged run starts: killed when this process dies, pinned to
-// the build slot's CPUs when there is one, and killed with its whole process
-// group after `seconds` (then SIGKILL 30 s later).
-logged_argv: fn(argv: [String], seconds: Int) -[Env]> [String] {
+// A CPU list ("24-31,40") as its CPUs.
+parse_cpus: fn(text: String) -> [Int] {
+    ^cpus: [Int]{}
+    loop part in text.split(",") {
+        span: part.trim().partition("-")
+        first: Int.parse(span.head) !! skip
+        last: if span.sep == "" { first } else { Int.parse(span.tail) !! first }
+        loop cpu in first..<(last + 1) { cpus.push(cpu) }
+    }
+    cpus
+}
+
+// The command a logged run starts: killed when this process dies, and killed
+// with its whole process group after `seconds` (then SIGKILL 30 s later).
+logged_argv: fn(argv: [String], seconds: Int) -> [String] {
     ^out: [String]{"setpriv", "--pdeathsig", "KILL", "--"}
     if seconds > 0 { out.extend([String]{"timeout", "-k", "30", "{seconds}"}) }
-    if sys.get("SLOT_CPUS") == .Val(cpus) && cpus != "" {
-        out.extend([String]{"taskset", "-c", cpus.copy()})
-    }
     out.extend(argv.copy())
     out
 }
@@ -238,12 +246,14 @@ finished_of: fn(code: Int, signaled: Bool, seconds: Int, wall: Int) -> Finished 
     Finished{rc: rc, timed_out: seconds > 0 && (rc == 124 || rc == 137) && wall >= seconds, wall: wall}
 }
 
-// Runs `argv` in `cwd` with `vars` to completion. Its output and errors go
-// into `log` as they arrive (appended to it when `append`).
+// Runs `argv` in `cwd` with `vars` to completion, pinned to the build slot's
+// CPUs when there is one. Its output and errors go into `log` as they arrive
+// (appended to it when `append`).
 run_logged: fn(argv: [String], cwd: String, vars: [Var], log: String, seconds: Int, append: Bool{false}) -[Env, Exec, FS, Time, Time.Wait]> Finished {
     watch: time.start()
     if !append { files.write(log, "") !! return Finished{rc: 127, timed_out: false, wall: 0} }
     ^spec: process.cmd(logged_argv(argv, seconds)).cwd(cwd).stdout(.Stream).stderr(.Stream)
+    if sys.get("SLOT_CPUS") == .Val(cpus) && cpus != "" { spec = spec.cpu_affinity(parse_cpus(cpus)) }
     loop change in vars {
         spec = if change.drop { spec.env_remove(change.name) } else { spec.env(change.name, change.value) }
     }

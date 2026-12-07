@@ -42,6 +42,15 @@ sema_pure_root_diagnostic: fn(root: String, call: ^^String, path: ^[String], spa
     diagnostic_with_rights(sema_error("E3401", span, what, why, fix), "pure", chain, [String]{}, None)
 }
 
+// Whether a row in `names` makes a call impure for the walk. `State` and
+// `Context` need no grant: a pure (`-[]>`) function's reach of them is the
+// row check's E0740 (`shallow`), and `jet eval --pure` runs its root under
+// the probe ceiling `State.Read, Context.Read`.
+sema_pure_root_impure: fn(names: [String], shallow: Bool) -> Bool {
+    if shallow { return sema_effect_uncovered(names, [String]{"State", "Context"}).len() > 0 }
+    sema_effect_uncovered(names, SEMA_EVAL_PROBE_CEILING).len() > 0
+}
+
 // `module_index` is the module of `owner`, whose call facts the walk reads.
 sema_pure_root_expr: fn(root: String, modules: [SemaGraphModuleResult], decls: DeclTable, symbols: SymbolTable, places: [SemaPureRootPosition], calls: SemaEffectCallIndex, owner: FnBody, module_index: Int, expression: Int, shallow: Bool, visited: ^[Bool], path: ^[String]) -> Diagnostic? {
     node: body_node(owner.tree, expression)
@@ -72,11 +81,11 @@ sema_pure_root_expr: fn(root: String, modules: [SemaGraphModuleResult], decls: D
                 // A callee outside the checked modules (a Core body or
                 // method) has no stamped row; its call fact carries its
                 // declared one.
-                ^impure: sema_effect_without_deny_only(callee_body.effects.solved).len() > 0
+                ^impure: sema_pure_root_impure(callee_body.effects.solved, shallow)
                 if !impure && fact == .Val(at) {
                     if modules[module_index].call_facts[at].facts.effect_bound == .Val(row) {
                         names: [loop entry in row { entry.name.copy() }]
-                        impure = sema_effect_without_deny_only(names).len() > 0
+                        impure = sema_pure_root_impure(names, shallow)
                     }
                 }
                 call: if node.kind == {
@@ -90,20 +99,20 @@ sema_pure_root_expr: fn(root: String, modules: [SemaGraphModuleResult], decls: D
             if fact == .Val(at) {
                 if modules[module_index].call_facts[at].facts.effect_bound == .Val(row) {
                     names: [loop entry in row { entry.name.copy() }]
-                    denied = sema_effect_without_deny_only(names).len() > 0
+                    denied = sema_pure_root_impure(names, shallow)
                 } else {
                     // A written lambda's call is its body, walked where the
                     // lambda is written; a pass-through callback or trait-value
                     // call inside a helper whose own solved row is pure has its
                     // concrete effects charged to its caller.
-                    pass_pure: (node.kind == .IndirectCall(_, _, _, _) || node.kind == .MethodCall(_, _, _, _)) && sema_effect_without_deny_only(owner.effects.solved).len() == 0
+                    pass_pure: (node.kind == .IndirectCall(_, _, _, _) || node.kind == .MethodCall(_, _, _, _)) && !sema_pure_root_impure(owner.effects.solved, shallow)
                     denied = !sema_effect_is_compiler_intrinsic(node.kind) && !sema_effect_local_lambda_call(owner.tree, node.kind) && !pass_pure
                 }
             } else {
                 // Use the source witnesses already published by the one effect
                 // solver, rather than maintaining another builtin-effect list.
                 loop witness in owner.effects.direct_spans {
-                    if sema_effect_span_contains(node.span, witness.span) && sema_effect_without_deny_only([String]{witness.name.copy()}).len() > 0 {
+                    if sema_effect_span_contains(node.span, witness.span) && sema_pure_root_impure([String]{witness.name.copy()}, shallow) {
                         denied = true
                         break
                     }

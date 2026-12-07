@@ -1,0 +1,306 @@
+// One stream law for a TCP, a Unix and a TLS stream, each printing the same
+// lines. A read limit below 1 is invalid input. `write_bytes` delivers every
+// byte, and once the write side is closed a write, even an empty one, is
+// Closed while the read side still reads to the end of the stream. The end
+// reads as empty, again and again. A read that waits is Canceled when its
+// task is canceled and a Timeout when its deadline runs out, and the stream
+// still works after either. After a full close every read and write is
+// Closed.
+use {
+    files: core.files
+    net: core.net
+    server: core.http.server
+    time: core.time
+    tls: core.net.tls
+    web: core.web
+}
+
+// 512 KiB: under the HTTP server's body limit.
+BLOCKS: 8
+
+ALPHABET: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+payload: fn() -> [U8] {
+    ^block: [U8]{}
+    loop _ in 0..<1024 { block.extend(ALPHABET.bytes()) }
+    ^bytes: [U8]{}
+    loop _ in 0..<BLOCKS { bytes.extend(block.copy()) }
+    bytes
+}
+
+// Whether `chunk`, read at `offset`, holds the payload's bytes there.
+matches: fn(chunk: [U8], offset: Int) -> Bool {
+    pattern: ALPHABET.bytes()
+    loop index in 0..<chunk.len() {
+        if chunk[index] != pattern[(offset + index) & 63] { return false }
+    }
+    true
+}
+
+verdict: fn(total: Int, intact: Bool) -> String {
+    word: if intact { "intact" } else { "damaged" }
+    "{total} {word}"
+}
+
+io_kind: fn(error: IOError) -> String {
+    if error == {
+        .InvalidInput(_) -> "InvalidInput"
+        .TimedOut(_) -> "Timeout"
+        .Canceled(_) -> "Canceled"
+        .Closed(_) -> "Closed"
+        .NotFound(_) | .PermissionDenied(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> "other: {error:Debug}"
+    }
+}
+
+io_unit: fn(result: IOError!) -> String {
+    if result == {
+        .Ok(_) -> "accepted"
+        .Err(error) -> io_kind(error)
+    }
+}
+
+io_bytes: fn(result: [U8] IOError!) -> String {
+    if result == {
+        .Ok(bytes) -> "read {bytes.len()}"
+        .Err(error) -> io_kind(error)
+    }
+}
+
+text: fn(bytes: [U8]) -> String { String.from_bytes(bytes) !! "<not UTF-8>" }
+
+// ---- TCP ----------------------------------------------------------------
+
+tcp_tally: fn(stream: ^net.TCPStream) -> String {
+    ^total: 0
+    ^intact: true
+    loop {
+        ^chunk: [U8]{}
+        #Deadline(30s) { chunk = stream.read_bytes(65536) !! panic("tcp peer read") }
+        if chunk.len() == 0 { break }
+        if !matches(chunk, total) { intact = false }
+        total += chunk.len()
+    }
+    verdict(total, intact)
+}
+
+tcp_rest: fn(stream: ^net.TCPStream) -> [U8] {
+    ^all: [U8]{}
+    loop {
+        ^chunk: [U8]{}
+        #Deadline(30s) { chunk = stream.read_bytes(4096) !! panic("tcp read") }
+        if chunk.len() == 0 { break }
+        all.extend(chunk)
+    }
+    all
+}
+
+tcp_part: fn(bytes: [U8]) {
+    listener: net.tcp_listen("127.0.0.1:0") !! panic("tcp listen")
+    addr: listener.local_addr() !! panic("tcp address")
+    { sender: done_tx, receiver: done_rx }: channel<Int>()
+    peer: task {
+        ^bulk: listener.accept() !! panic("tcp accept")
+        tally: tcp_tally(^bulk)
+        bulk.write(tally) !! panic("tcp tally reply")
+        bulk.shutdown(.Write) !! panic("tcp peer shutdown")
+        // Held open, silent, until the canceled read is over.
+        _held: listener.accept() !! panic("tcp accept held")
+        _done: done_rx.receive() !! panic("tcp done")
+        ^quiet: listener.accept() !! panic("tcp accept quiet")
+        #Deadline(30s) { _: quiet.read_bytes(1) !! panic("tcp quiet wait") }
+        quiet.write("late") !! panic("tcp late")
+    }
+
+    ^stream: net.tcp_connect(addr) !! panic("tcp connect")
+    print("tcp limit 0: {io_bytes(stream.read_bytes(0))}")
+    stream.write_bytes(bytes) !! panic("tcp write")
+    stream.shutdown(.Write) !! panic("tcp shutdown write")
+    print("tcp half-close: write {io_unit(stream.write_bytes("x".bytes()))}, empty write {io_unit(stream.write_bytes([U8]{}))}")
+    print("tcp peer read: {text(tcp_rest(^stream))}")
+    print("tcp end of stream: {io_bytes(stream.read_bytes(16))}, then {io_bytes(stream.read_bytes(16))}")
+
+    { sender: ready_tx, receiver: ready_rx }: channel<Int>()
+    target: addr.copy()
+    reader: task {
+        ^held: net.tcp_connect(target) !! panic("tcp connect held")
+        ready_tx.send(1) !! panic("tcp ready")
+        ^outcome: ""
+        #Deadline(30s) { outcome = io_bytes(held.read_bytes(1)) }
+        outcome
+    }
+    _ready: ready_rx.receive() !! panic("tcp reader ready")
+    time.sleep(50ms)
+    reader.cancel()
+    print("tcp cancel: {reader.join() !! "join failed"}")
+    done_tx.send(1) !! panic("tcp done")
+
+    ^quiet: net.tcp_connect(addr) !! panic("tcp connect quiet")
+    #Deadline(50ms) { print("tcp deadline: {io_bytes(quiet.read_bytes(1))}") }
+    quiet.write_bytes("x".bytes()) !! panic("tcp wake")
+    print("tcp after cancel and deadline: {text(tcp_rest(^quiet))}")
+    quiet.shutdown(.Both) !! panic("tcp close")
+    print("tcp after close: read {io_bytes(quiet.read_bytes(1))}, write {io_unit(quiet.write_bytes("x".bytes()))}")
+    peer.join() !! panic("tcp peer")
+}
+
+// ---- Unix ---------------------------------------------------------------
+
+unix_tally: fn(stream: ^net.UnixStream) -> String {
+    ^total: 0
+    ^intact: true
+    loop {
+        ^chunk: [U8]{}
+        #Deadline(30s) { chunk = stream.read_bytes(65536) !! panic("unix peer read") }
+        if chunk.len() == 0 { break }
+        if !matches(chunk, total) { intact = false }
+        total += chunk.len()
+    }
+    verdict(total, intact)
+}
+
+unix_rest: fn(stream: ^net.UnixStream) -> [U8] {
+    ^all: [U8]{}
+    loop {
+        ^chunk: [U8]{}
+        #Deadline(30s) { chunk = stream.read_bytes(4096) !! panic("unix read") }
+        if chunk.len() == 0 { break }
+        all.extend(chunk)
+    }
+    all
+}
+
+unix_part: fn(bytes: [U8]) {
+    path: "lifecycle.sock"
+    listener: net.unix_listen(path) !! panic("unix listen")
+    { sender: done_tx, receiver: done_rx }: channel<Int>()
+    peer: task {
+        ^bulk: listener.accept(deadline: 30s) !! panic("unix accept")
+        tally: unix_tally(^bulk)
+        #Deadline(30s) { bulk.write(tally) !! panic("unix tally reply") }
+        bulk.shutdown(.Write) !! panic("unix peer shutdown")
+        _held: listener.accept(deadline: 30s) !! panic("unix accept held")
+        _done: done_rx.receive() !! panic("unix done")
+        ^quiet: listener.accept(deadline: 30s) !! panic("unix accept quiet")
+        #Deadline(30s) { _: quiet.read_bytes(1) !! panic("unix quiet wait") }
+        #Deadline(30s) { quiet.write("late") !! panic("unix late") }
+    }
+
+    ^stream: net.unix_connect(path, deadline: 5s) !! panic("unix connect")
+    #Deadline(1s) { print("unix limit 0: {io_bytes(stream.read_bytes(0))}") }
+    #Deadline(30s) { stream.write_bytes(bytes) !! panic("unix write") }
+    stream.shutdown(.Write) !! panic("unix shutdown write")
+    #Deadline(1s) { print("unix half-close: write {io_unit(stream.write_bytes("x".bytes()))}, empty write {io_unit(stream.write_bytes([U8]{}))}") }
+    print("unix peer read: {text(unix_rest(^stream))}")
+    #Deadline(1s) { print("unix end of stream: {io_bytes(stream.read_bytes(16))}, then {io_bytes(stream.read_bytes(16))}") }
+
+    { sender: ready_tx, receiver: ready_rx }: channel<Int>()
+    target: path.copy()
+    reader: task {
+        ^held: net.unix_connect(target, deadline: 5s) !! panic("unix connect held")
+        ready_tx.send(1) !! panic("unix ready")
+        ^outcome: ""
+        #Deadline(30s) { outcome = io_bytes(held.read_bytes(1)) }
+        outcome
+    }
+    _ready: ready_rx.receive() !! panic("unix reader ready")
+    time.sleep(50ms)
+    reader.cancel()
+    print("unix cancel: {reader.join() !! "join failed"}")
+    done_tx.send(1) !! panic("unix done")
+
+    ^quiet: net.unix_connect(path, deadline: 5s) !! panic("unix connect quiet")
+    #Deadline(50ms) { print("unix deadline: {io_bytes(quiet.read_bytes(1))}") }
+    #Deadline(5s) { quiet.write_bytes("x".bytes()) !! panic("unix wake") }
+    print("unix after cancel and deadline: {text(unix_rest(^quiet))}")
+    quiet.shutdown(.Both) !! panic("unix close")
+    #Deadline(1s) { print("unix after close: read {io_bytes(quiet.read_bytes(1))}, write {io_unit(quiet.write_bytes("x".bytes()))}") }
+    peer.join() !! panic("unix peer")
+}
+
+// ---- TLS ----------------------------------------------------------------
+
+tls_connect: fn(addr: String, ca: String) -> tls.TLSStream {
+    roots: tls.RootCertificates.from_pem(ca.bytes()) !! panic("CA roots")
+    config: tls.ClientConfig.default().with_trust(.CustomOnly(roots)) !! panic("trust policy")
+    tcp: net.tcp_connect(addr) !! panic("TLS connect")
+    tls.client(tcp, server_name: "localhost", config: config, deadline: 10s) !! panic("TLS handshake")
+}
+
+tls_rest: fn(stream: ^tls.TLSStream) -> [U8] {
+    ^all: [U8]{}
+    loop {
+        ^chunk: [U8]{}
+        #Deadline(30s) { chunk = stream.read_bytes(4096) !! panic("tls read") }
+        if chunk.len() == 0 { break }
+        all.extend(chunk)
+    }
+    all
+}
+
+// The body of the HTTP response `stream` reads to its end.
+tls_body: fn(stream: ^tls.TLSStream) -> String {
+    cut: text(tls_rest(^stream)).partition("\r\n\r\n")
+    cut.tail.copy()
+}
+
+tls_part: fn(bytes: [U8]) {
+    ca: files.read("ca.pem") !! panic("CA fixture")
+    cert: files.read("server.cert.pem") !! panic("server certificate fixture")
+    key: files.read("server.key.pem") !! panic("server key fixture")
+    mux: web.app()
+    mux.post("/tally", fn(request: HTTPRequest) {
+        ^total: 0
+        ^intact: true
+        loop packet in request.body().chunks(65536) {
+            chunk: packet !! panic("body chunk")
+            if !matches(chunk, total) { intact = false }
+            total += chunk.len()
+        }
+        Ok(server.response(200, verdict(total, intact)))
+    })
+    mux.get("/late", fn(_request: HTTPRequest) { Ok(server.response(200, "late")) })
+    listener: mux.bind("127.0.0.1:0", tls: server.tls(cert, key)) !! panic("bind TLS server")
+    addr: listener.local_addr() !! panic("TLS server address")
+    serving: task { listener.serve() !! panic("serve TLS") }
+    crlf: "\r\n"
+
+    ^stream: tls_connect(addr, ca)
+    #Deadline(1s) { print("tls limit 0: {io_bytes(stream.read_bytes(0))}") }
+    #Deadline(10s) { stream.write_bytes("POST /tally HTTP/1.1{crlf}Host: localhost{crlf}Content-Length: {bytes.len()}{crlf}Connection: close{crlf}{crlf}".bytes()) !! panic("tls request") }
+    #Deadline(30s) { stream.write_bytes(bytes) !! panic("tls write") }
+    #Deadline(10s) { stream.close_write() !! panic("tls close write") }
+    #Deadline(1s) { print("tls half-close: write {io_unit(stream.write_bytes("x".bytes()))}, empty write {io_unit(stream.write_bytes([U8]{}))}") }
+    print("tls peer read: {tls_body(^stream)}")
+    #Deadline(1s) { print("tls end of stream: {io_bytes(stream.read_bytes(16))}, then {io_bytes(stream.read_bytes(16))}") }
+
+    { sender: ready_tx, receiver: ready_rx }: channel<Int>()
+    target: addr.copy()
+    roots: ca.copy()
+    reader: task {
+        ^held: tls_connect(target, roots)
+        ready_tx.send(1) !! panic("tls ready")
+        ^outcome: ""
+        #Deadline(30s) { outcome = io_bytes(held.read_bytes(1)) }
+        outcome
+    }
+    _ready: ready_rx.receive() !! panic("tls reader ready")
+    time.sleep(50ms)
+    reader.cancel()
+    print("tls cancel: {reader.join() !! "join failed"}")
+
+    ^quiet: tls_connect(addr, ca)
+    #Deadline(50ms) { print("tls deadline: {io_bytes(quiet.read_bytes(1))}") }
+    #Deadline(10s) { quiet.write_bytes("GET /late HTTP/1.1{crlf}Host: localhost{crlf}Connection: close{crlf}{crlf}".bytes()) !! panic("tls wake") }
+    print("tls after cancel and deadline: {tls_body(^quiet)}")
+    quiet.finish() !! panic("tls close")
+    #Deadline(1s) { print("tls after close: read {io_bytes(quiet.read_bytes(1))}, write {io_unit(quiet.write_bytes("x".bytes()))}") }
+    _: listener.shutdown(100ms) !! panic("TLS server shutdown")
+    _: serving.join() !! panic("TLS server join")
+}
+
+run: fn() {
+    bytes: payload()
+    tcp_part(bytes)
+    unix_part(bytes)
+    tls_part(bytes)
+}

@@ -294,13 +294,13 @@ x64_asm_line: fn(s: ^X64AsmState, line: String) -> String? {
             if reg < 0 {
                 return Val("unsupported register or operand read after its bound register was written")
             }
-            if {
-                mnemonic == "push" -> {
+            if mnemonic == {
+                "push" -> {
                     x64_push(^s.code, reg)
                     s.depth += 1
                     s.stack.push(s.values[reg])
                 }
-                mnemonic == "pop" -> {
+                "pop" -> {
                     if s.depth == 0 { return Val("pop reads outside the template stack") }
                     x64_pop(^s.code, reg)
                     s.depth -= 1
@@ -510,19 +510,23 @@ x64_asm_line: fn(s: ^X64AsmState, line: String) -> String? {
         }
         mnemonic == "cmpxchg" || mnemonic == "xchg" || mnemonic == "xadd" -> {
             if operands.len() != 2 { return Val("expected memory and register operands") }
-            mem: x64_asm_memory(s, first, "qword") ?? return Val("unsupported atomic address or stale placeholder")
-            reg: x64_asm_reg(s, second, true)
+            // A 32-bit register names a 4-byte word (`dword ptr`), which the
+            // instruction reads and writes without REX.W, leaving the bytes
+            // after it alone.
+            dword: x64_asm_dword_register(second) >= 0
+            mem: x64_asm_memory(s, first, if dword { "dword" } else { "qword" }) ?? return Val("unsupported atomic address or stale placeholder")
+            reg: if dword { x64_asm_dword_register(second) } else { x64_asm_reg(s, second, true) }
             if reg < 0 || (mnemonic == "cmpxchg" && mem.disp != 0) {
                 return Val("unsupported atomic operand")
             }
             if mnemonic != "xchg" { x64_byte(^s.code.bytes, 0xf0) }
-            x64_rex(^s.code.bytes, true, reg, mem.base)
-            if {
-                mnemonic == "cmpxchg" -> {
+            x64_rex(^s.code.bytes, !dword, reg, mem.base)
+            if mnemonic == {
+                "cmpxchg" -> {
                     x64_byte(^s.code.bytes, 0x0f)
                     x64_byte(^s.code.bytes, 0xb1)
                 }
-                mnemonic == "xadd" -> {
+                "xadd" -> {
                     x64_byte(^s.code.bytes, 0x0f)
                     x64_byte(^s.code.bytes, 0xc1)
                 }
@@ -730,7 +734,7 @@ x64_assemble_template: fn(template: String, names: [String], returns: Bool, rail
     loop raw in lines {
         if x64_asm_names_r8_r9(raw) { quiet = false }
     }
-    X64AsmResult{code: s.code.bytes, regs: regs, result: s.result, error: None, quiet: quiet, syscalls: s.syscalls.move()}
+    X64AsmResult{code: s.code.bytes.copy(), regs: regs, result: s.result, error: None, quiet: quiet, syscalls: s.syscalls.move()}
 }
 
 // Whether template line `line` (its comment too) names r8 or r9 at any

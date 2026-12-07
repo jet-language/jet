@@ -2,6 +2,7 @@
 // literals, and the repeated-head and struct-head lints.
 use jet_foundation.[
     ASTTables,
+    AST_EMPTY_CALL_ARG_FLAGS,
     AST_NODE_GENERATED,
     AccessConvention,
     Binding,
@@ -11,18 +12,32 @@ use jet_foundation.[
     ExprNode,
     Interner,
     InternerDelta,
+    Lambda,
+    LambdaBody,
+    LambdaParam,
     Marker,
     NameTable,
+    NamedSpan,
     Span,
     StmtNode,
     SymbolKind,
+    TBuiltinOp,
     TextEdit,
+    TryConvert,
     Type,
     TypeID,
+    ast_add_expr_call_value,
     ast_add_expr_ident,
+    ast_add_expr_int,
+    ast_add_expr_lambda,
+    ast_add_expr_paren,
+    ast_add_expr_try,
     ast_add_expr_typed_lit,
+    ast_add_stmt_expr,
     ast_add_stmt_val,
+    ast_empty_lambda_meta,
     ast_over_expr_kind,
+    ast_over_expr_lambda,
     ast_over_expr_span,
     ast_over_expr_struct_lit,
     ast_over_expr_typed_lit,
@@ -41,60 +56,183 @@ use jet_foundation.[
     types_view,
 ]
 
-// A static call on a written list type. `[T#N].filled(value)` is N copies of
-// one value: it is the hand-written form `v: T = value` then `[T#N]{v, …, v}`
-// in a frame of its own, so the value is checked against `T` and evaluated
-// once, every slot but the last shares it and the last takes it. A copy that
-// `T` refuses is refused there (E0211). Any other static is E0311.
+// A static call on a written list type. A fixed array has two. `[T#N].filled(value)`
+// is N copies of one value; `[T#N].from_fn(make)` is `make(0)` through
+// `make(N - 1)`, one fresh value per slot, and needs N as a number. A
+// `filled` whose N is a number parameter of the declaration being checked is
+// filled per instance, each with its own N. Any other static is E0311.
 sema_expr_check_list_type_static: fn(type_delta: ^[InternerDelta], tables: ASTTables, written: TypeID, method: String, method_span: Span, args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
-    if types_view(program.registration_graph.interner, type_delta, written) == .FixedList(element, _) && method == "filled" {
+    if types_view(program.registration_graph.interner, type_delta, written) == .FixedList(element, _) && (method == "filled" || method == "from_fn") {
+        shown: type_name(types_syntax(program.registration_graph.interner, type_delta, written))
+        filled: method == "filled"
         if args.len() != 1 {
-            check.diagnostics.push(sema_error("E0104", method_span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, written))}.filled` expects 1 argument, got {args.len()}", "`filled` takes the one value every slot holds; the length is the type's `#N`", "Call `.filled(value)` with one value."))
+            takes: if filled { "the one value every slot holds" } else { "the function that makes each slot's value from its position" }
+            call: if filled { "`.filled(value)` with one value" } else { "`.from_fn(make)` with one function" }
+            check.diagnostics.push(sema_error("E0104", method_span, "`{shown}.{method}` expects 1 argument, got {args.len()}", "`{method}` takes {takes}; the length is the type's `#N`", "Call {call}."))
             return None
         }
-        length: sema_loop_fixed_length(program.registration_graph.interner, type_delta, sema_expr_expected_type(^type_delta, written, environment, program)) ?? {
-            check.diagnostics.push(sema_error("E0311", method_span, "`{type_name(types_syntax(program.registration_graph.interner, type_delta, written))}.filled` needs a known length", "`filled` writes one copy of the value per slot, so the length must be a number when the program is built", "write the length as a number, as in `[{type_name(types_syntax(program.registration_graph.interner, type_delta, element))}#3].filled(value)`"))
-            return None
-        }
+        resolved: sema_expr_expected_type(^type_delta, written, environment, program)
         span: Span{start: method_span.start, end: args[0].span.end}
-        name: "__jet_filled_{method_span.start}"
-        // copy: the literal holds its own `args[0].expr`; the caller keeps `args`.
-        interned_name_51_0: sema_intern_name(program, ^check.context, name)
-        binding: ast_add_stmt_val(^check.tables_own, Binding{mutable: false, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: interned_name_51_0, name_span: method_span, sigil_span: None, pattern: None, ty: Val(types_syntax(program.registration_graph.interner, type_delta, element)), ty_span: Val(method_span), init: args[0].expr.copy(), is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false})
-        // copy: each slot's `ast_add_expr_ident` stores its own `name`; the binding above holds `name` too.
-        slots: [loop _ in 0..<length { ast_add_expr_ident(^check.tables_own, interned_name_51_0, method_span, AST_NODE_GENERATED) }]
-        // copy: the result owns its `written`; the caller keeps `written`.
-        filled: ast_add_expr_typed_lit(^check.tables_own, if type_is_none(written) { None } else { Val(types_syntax(program.registration_graph.interner, type_delta, written)) }, TypedLitBody.Elements{elements: slots}, span, AST_NODE_GENERATED)
-        return_type: check.scopes.return_type
-        mark: sema_scope_mark(^check.scopes)
-        sema_scope_enter(^check.scopes, ^check.state, "filled@{method_span.start}")
-        checked_binding: sema_check_statements(^type_delta, tables, [StmtNode]{binding}, return_type, program, environment, ^check, check.scopes.loop_depth)
-        if !checked_binding.complete {
-            sema_scope_leave(^check.scopes, ^check.state)
+        length: sema_loop_fixed_length(program.registration_graph.interner, type_delta, resolved)
+        if filled && length == None && types_view(program.registration_graph.interner, type_delta, resolved) == .FixedList(_, measure) && sema_expression_number_parameter_measure_name(measure, check.context.generic_params) != None {
+            return sema_expr_check_fixed_filled(^type_delta, tables, resolved, element, None, method_span, args[0].expr, span, expected, program, environment, ^check)
+        }
+        count: length ?? {
+            why: if filled { "`filled` writes one copy of the value per slot" } else { "`from_fn` makes one value per slot" }
+            check.diagnostics.push(sema_error("E0311", method_span, "`{shown}.{method}` needs a known length", "{why}, so the length must be a number when the program is built", "write the length as a number, as in `[{type_name(types_syntax(program.registration_graph.interner, type_delta, element))}#3].{method}({if filled { "value" } else { "make" }})`"))
             return None
         }
-        value: sema_check_expression(^type_delta, tables, filled, expected, program, environment, ^check) ?? {
-            sema_scope_leave(^check.scopes, ^check.state)
-            return None
-        }
-        sema_linear_leave_scope(^check)
-        sema_scope_rollback(^check.scopes, mark)
-        ^body: checked_binding.value
-        body.push(TStmt.ExprStmt{value: value.copy(), span: span})
-        return Val(sema_tree_node(program.registration_graph.interner, type_delta, value.ty, TExprKind.InlineBlock{body: body}, span))
+        if filled { return sema_expr_check_fixed_filled(^type_delta, tables, written, element, Val(count), method_span, args[0].expr, span, expected, program, environment, ^check) }
+        return sema_expr_check_fixed_from_fn(^type_delta, tables, written, count, method_span, args[0].expr, span, expected, program, environment, ^check)
     }
     check.diagnostics.push(sema_expr_list_type_static_error(program.registration_graph.interner, type_delta, written, method, method_span))
     None
 }
 
+// `[T#N].filled(value)` is the hand-written form `v: T = value` then
+// `[T#N]{v, …, v}` in a frame of its own, so the value is checked against
+// `T` and evaluated once, every slot but the last shares it and the last
+// takes it. A `T` the copy law refuses, such as a value with cleanup, is
+// refused up front (E0211) with `from_fn`, which makes one value per slot.
+// With no `length` (N is a number parameter) no literal can be written, so
+// the frame ends in the per-instance fill of `v` instead (TBuiltinOp
+// FixedFilled), which copies it into each instance's N slots.
+sema_expr_check_fixed_filled: fn(type_delta: ^[InternerDelta], tables: ASTTables, written: TypeID, element: TypeID, length: Int?, method_span: Span, value: ExprNode, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    facts: sema_copy_classify(^type_delta, element, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false)
+    if !facts.accepted {
+        shown: type_name(types_syntax(program.registration_graph.interner, type_delta, written))
+        element_shown: type_name(types_syntax(program.registration_graph.interner, type_delta, element))
+        why: if sema_copy_refusal(^type_delta, facts, method_span, environment, program) == .Val(refusal) { refusal.why.copy() } else { "`{element_shown}` can't be copied" }
+        check.diagnostics.push(sema_error("E0211", method_span, "`{shown}.filled` would copy one `{element_shown}` into every slot", why, "make a separate `{element_shown}` for every slot with `{shown}.from_fn(i -> …)`, which calls the function once per position"))
+        return None
+    }
+    name: "__jet_filled_{method_span.start}"
+    // copy: the literal holds its own `value`; the caller keeps its arguments.
+    interned_name_51_0: sema_intern_name(program, ^check.context, name)
+    binding: ast_add_stmt_val(^check.tables_own, Binding{mutable: false, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: interned_name_51_0, name_span: method_span, sigil_span: None, pattern: None, ty: Val(types_syntax(program.registration_graph.interner, type_delta, element)), ty_span: Val(method_span), init: value.copy(), is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false})
+    return_type: check.scopes.return_type
+    mark: sema_scope_mark(^check.scopes)
+    sema_scope_enter(^check.scopes, ^check.state, "filled@{method_span.start}")
+    checked_binding: sema_check_statements(^type_delta, tables, [StmtNode]{binding}, return_type, program, environment, ^check, check.scopes.loop_depth)
+    if !checked_binding.complete {
+        sema_scope_leave(^check.scopes, ^check.state)
+        return None
+    }
+    filled: if length == {
+        .Val(count) -> {
+            // copy: each slot's `ast_add_expr_ident` stores its own `name`; the binding above holds `name` too.
+            slots: [loop _ in 0..<count { ast_add_expr_ident(^check.tables_own, interned_name_51_0, method_span, AST_NODE_GENERATED) }]
+            // copy: the result owns its `written`; the caller keeps `written`.
+            built: ast_add_expr_typed_lit(^check.tables_own, if type_is_none(written) { None } else { Val(types_syntax(program.registration_graph.interner, type_delta, written)) }, TypedLitBody.Elements{elements: slots}, span, AST_NODE_GENERATED)
+            sema_check_expression(^type_delta, tables, built, expected, program, environment, ^check) ?? {
+                sema_scope_leave(^check.scopes, ^check.state)
+                return None
+            }
+        }
+        None -> {
+            source: ast_add_expr_ident(^check.tables_own, interned_name_51_0, method_span, AST_NODE_GENERATED)
+            read: sema_check_expression(^type_delta, tables, source, element, program, environment, ^check) ?? {
+                sema_scope_leave(^check.scopes, ^check.state)
+                return None
+            }
+            fill: sema_tree_node(program.registration_graph.interner, type_delta, written, TExprKind.BuiltinMethod{receiver: read, operation: TBuiltinOp.FixedFilled, args: [TExpr]{}}, span)
+            sema_expr_expected_owned(^type_delta, fill, expected, environment, program, ^check.diagnostics) ?? {
+                sema_scope_leave(^check.scopes, ^check.state)
+                return None
+            }
+        }
+    }
+    sema_linear_leave_scope(^check)
+    sema_scope_rollback(^check.scopes, mark)
+    ^body: checked_binding.value.copy()
+    body.push(TStmt.ExprStmt{value: filled.copy(), span: span})
+    Val(sema_tree_node(program.registration_graph.interner, type_delta, filled.ty, TExprKind.InlineBlock{body: body}, span))
+}
+
+// `[T#N].from_fn(make)` binds `make` once, then builds the array from
+// `make(0)` through `make(N - 1)`, in order, so N = 0 makes no call. A lambda
+// whose position parameter has no written type takes `Int`. When `make`
+// fails (`fn(Int) -> T E!`), the result is `[T#N] E!`: the slots are built
+// one binding at a time inside a function of their own, so the first `Err`
+// leaves through `?` and the slots already built are dropped once, newest
+// first, by the ordinary cleanup; that `Err` is the result unchanged.
+sema_expr_check_fixed_from_fn: fn(type_delta: ^[InternerDelta], tables: ASTTables, written: TypeID, length: Int, method_span: Span, make: ExprNode, span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> TExpr? {
+    // copy: the binding holds its own `make`; the caller keeps its arguments.
+    ^init: make.copy()
+    if ast_over_expr_kind(tables, check.tables_own, make) == .Lambda {
+        view: ast_over_expr_lambda(tables, check.tables_own, make)
+        ^lambda: view.lambda.copy()
+        loop index in 0..<lambda.params.len() {
+            if lambda.params[index].ty == None { lambda.params[index].ty = Val(Type.Int) }
+        }
+        init = ast_add_expr_lambda(^check.tables_own, lambda, view.id)
+    }
+    make_name: sema_intern_name(program, ^check.context, "__jet_make_{method_span.start}")
+    binding: ast_add_stmt_val(^check.tables_own, Binding{mutable: false, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: make_name, name_span: method_span, sigil_span: None, pattern: None, ty: None, ty_span: None, init: init, is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false})
+    return_type: check.scopes.return_type
+    mark: sema_scope_mark(^check.scopes)
+    sema_scope_enter(^check.scopes, ^check.state, "from_fn@{method_span.start}")
+    checked_binding: sema_check_statements(^type_delta, tables, [StmtNode]{binding}, return_type, program, environment, ^check, check.scopes.loop_depth)
+    if !checked_binding.complete {
+        sema_scope_leave(^check.scopes, ^check.state)
+        return None
+    }
+    // The bound function's failure, when its result is a `Result`.
+    ^failure: Type?{None}
+    if sema_scope_resolve_index(check.scopes, "__jet_make_{method_span.start}") == .Val(index) && check.scopes.bindings[index].symbol.ty == .Val(make_type) {
+        make_id: types_intern_syntax(program.registration_graph.interner, ^type_delta, make_type)
+        if types_view(program.registration_graph.interner, type_delta, make_id) == .Fn(_, ret, _, _, _, _) {
+            if types_view(program.registration_graph.interner, type_delta, ret) == .Result(_, err) { failure = Val(types_syntax(program.registration_graph.interner, type_delta, err)) }
+        }
+    }
+    written_syntax: types_syntax(program.registration_graph.interner, type_delta, written)
+    calls: [loop position in 0..<length {
+        callee: ast_add_expr_ident(^check.tables_own, make_name, method_span, AST_NODE_GENERATED)
+        at: ast_add_expr_int(^check.tables_own, position, method_span, None, name_empty(), AST_NODE_GENERATED)
+        call_args: [CallArg]{CallArg{convention: AccessConvention.Read, expr: at, span: method_span, flags: AST_EMPTY_CALL_ARG_FLAGS, label: None, spread: false}}
+        ast_add_expr_call_value(^check.tables_own, callee, call_args, method_span, AST_NODE_GENERATED)
+    }]
+    built: if failure == {
+        // `{ s0: make(0)?  s1: make(1)?  …  [T#N]{s0, s1, …} }` as a
+        // function of its own, called at once.
+        .Val(err) -> {
+            ^body: [StmtNode]{}
+            ^slots: [ExprNode]{}
+            loop (position, call) in calls {
+                slot_name: sema_intern_name(program, ^check.context, "__jet_slot_{method_span.start}_{position}")
+                tried: ast_add_expr_try(^check.tables_own, call, method_span, TryConvert.NoConversion, None, false, AST_NODE_GENERATED)
+                body.push(ast_add_stmt_val(^check.tables_own, Binding{mutable: false, markers: [Marker]{}, reactive_upgrade: false, meta: None, name: slot_name, name_span: method_span, sigil_span: None, pattern: None, ty: None, ty_span: None, init: tried, is_comptime: false, ct: None, uninit: false, arena_view: false, string_view: false}))
+                slots.push(ast_add_expr_ident(^check.tables_own, slot_name, method_span, AST_NODE_GENERATED))
+            }
+            array: ast_add_expr_typed_lit(^check.tables_own, Val(written_syntax.copy()), TypedLitBody.Elements{elements: slots}, span, AST_NODE_GENERATED)
+            body.push(ast_add_stmt_expr(^check.tables_own, array))
+            lambda: Lambda{take_names: [NamedSpan]{}, params: [LambdaParam]{}, effects: None, body: LambdaBody.Block{body: body}, span: span, meta: ast_empty_lambda_meta(), result: Val(Type.Result{ok: written_syntax, err: err})}
+            function: ast_add_expr_lambda(^check.tables_own, lambda, AST_NODE_GENERATED)
+            callee: ast_add_expr_paren(^check.tables_own, function, span, AST_NODE_GENERATED)
+            ast_add_expr_call_value(^check.tables_own, callee, [CallArg]{}, span, AST_NODE_GENERATED)
+        }
+        .None -> ast_add_expr_typed_lit(^check.tables_own, Val(written_syntax), TypedLitBody.Elements{elements: calls}, span, AST_NODE_GENERATED)
+    }
+    value: sema_check_expression(^type_delta, tables, built, expected, program, environment, ^check) ?? {
+        sema_scope_leave(^check.scopes, ^check.state)
+        return None
+    }
+    sema_linear_leave_scope(^check)
+    sema_scope_rollback(^check.scopes, mark)
+    ^block: checked_binding.value.copy()
+    block.push(TStmt.ExprStmt{value: value.copy(), span: span})
+    Val(sema_tree_node(program.registration_graph.interner, type_delta, value.ty, TExprKind.InlineBlock{body: block}, span))
+}
+
 // E0311 for a static named through a list type, which has none but the
-// fixed array's `filled`. The fix names the list literal and `[T#N].filled`.
+// fixed array's `filled` and `from_fn`. The fix names the list literal and
+// the fixed array's statics.
 sema_expr_list_type_static_error: fn(type_table: Interner, type_delta: [InternerDelta], written: TypeID, method: String, method_span: Span) -> Diagnostic {
     shown: type_name(types_syntax(type_table, type_delta, written))
     fixed: types_view(type_table, type_delta, written) == .FixedList(_, _)
-    why: if fixed { "`{shown}` before `.` is a fixed-array type, whose one static is `filled`" } else { "`{shown}` before `.` is a list type, and a list type has no static methods; list statics belong to `List`" }
+    why: if fixed { "`{shown}` before `.` is a fixed-array type, whose statics are `filled` and `from_fn`" } else { "`{shown}` before `.` is a list type, and a list type has no static methods; list statics belong to `List`" }
     fix: if {
-        fixed -> "write `{shown}.filled(value)` for a copy of one value in every slot, or the literal `{shown}{{…}}` for a fixed array of values"
+        fixed -> "write `{shown}.filled(value)` for a copy of one value in every slot, `{shown}.from_fn(i -> …)` for a value made from each position, or the literal `{shown}{{…}}` for a fixed array of values"
         method == "filled" -> {
             element: if types_view(type_table, type_delta, written) == {
                 .List(inner) | .FixedList(inner, _) -> type_name(types_syntax(type_table, type_delta, inner))

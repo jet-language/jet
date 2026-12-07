@@ -173,12 +173,12 @@ sema_output_path: fn(ast_names: NameTable, tables: ASTTables, value: ExprNode) -
     if ast_expr_kind(tables, value) == {
         .Ident -> {
             ident_view: ast_expr_ident(tables, value)
-            Val({members: [ExprMember]{}, root: ast_name_text(ast_names, ident_view.name), root_span: ident_view.span})
+            Val({members: [ExprMember]{}, root: ast_name_text(ast_names, ident_view.name), root_span: ident_view.span.copy()})
         }
         .Field -> {
             field_view: ast_expr_field(tables, value)
             ^path: sema_output_path(ast_names, tables, field_view.base) ?? return None
-            path.members.push(ExprMember{name: field_view.member, span: field_view.span})
+            path.members.push(ExprMember{name: field_view.member.copy(), span: field_view.span.copy()})
             Val(path.move())
         }
         .Str | .StrMatchLit | .BinMatchLit | .Int | .Float | .Bool | .Unit | .Char | .ListLit | .MemberSpread | .Spread | .MapLit | .Index | .Slice | .Range | .Call | .Unary | .Binary | .CompareChain | .UnitLit | .Deref | .RawOf | .Copy | .Place | .OptField | .MethodCall | .OptMethodCall | .StructLit | .TypedLit | .EnumLit | .Tainted | .Present | .Absent | .Todo | .NoElse | .PatternTest | .Ok | .Err | .Try | .OrFallback | .If | .TupleLit | .Lambda | .CallValue | .PtrFromAddr | .ComptimeName | .Paren | .Pipe | .TypeValue -> None
@@ -220,7 +220,7 @@ sema_output_callable_target: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
                 // copy: the resolved symbol owns its texts, while `found` is a payload view of the
                 // export row in the read-only graph, which keeps them.
                 if exported == .Val(found) {
-                    resolved = Val(SemaRegistrationResolvedSymbol{place: SemaRegistrationSymbolPlace.Detached{symbol: found.symbol}, source_module_identity: found.source_module_identity, target_module_identity: found.source_module_identity, visibility: found.visibility})
+                    resolved = Val(SemaRegistrationResolvedSymbol{place: SemaRegistrationSymbolPlace.Detached{symbol: found.symbol.copy()}, source_module_identity: found.source_module_identity.copy(), target_module_identity: found.source_module_identity.copy(), visibility: found.visibility})
                 }
             }
         }
@@ -235,7 +235,7 @@ sema_output_callable_target: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
         }
         loop surface in owner.inline_bindings.modules {
             if surface.name != path.root { skip }
-            names: [loop member in path.members { member.name }]
+            names: [loop member in path.members { member.name.copy() }]
             member_path: names.join(".")
             if path.members.len() != 1 {
                 diagnostics.push(sema_output_error(path.members[path.members.len() - 1].span, "module `{path.root}` has no function `{member_path}`", "Output entries use ordinary module member resolution", "update `entry:` to a function that exists"))
@@ -252,7 +252,7 @@ sema_output_callable_target: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
                         }
                         target_index: sema_registration_module_index(graph, imported.target_module_identity) ?? break
                         exported: sema_registration_resolve_export(^type_delta, graph, target_index, target.member, owner.module_identity, owner.package_identity) ?? break
-                        registered = Val(SemaRegistrationResolvedSymbol{place: SemaRegistrationSymbolPlace.Detached{symbol: exported.symbol}, source_module_identity: exported.source_module_identity, target_module_identity: exported.source_module_identity, visibility: exported.visibility})
+                        registered = Val(SemaRegistrationResolvedSymbol{place: SemaRegistrationSymbolPlace.Detached{symbol: exported.symbol.copy()}, source_module_identity: exported.source_module_identity.copy(), target_module_identity: exported.source_module_identity.copy(), visibility: exported.visibility})
                         break
                     }
                 } else {
@@ -264,9 +264,9 @@ sema_output_callable_target: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
             callable: if registered == .Val(found) { sema_registration_callable_row_of(graph, sema_resolved_id(graph, found)) } else { None }
             if callable == .Val(row) {
                 if row == .Function(module_index, function_index) {
-                    ^members: path.members
+                    ^members: path.members.copy()
                     members.reverse()
-                    first_member: members.pop() ?? ExprMember{name: name_empty(), span: path.root_span}
+                    first_member: members.pop() ?? ExprMember{name: name_empty(), span: path.root_span.copy()}
                     return Val(SemaOutputTarget{module_index: module_index, function_index: function_index, source_name: sema_graph_name_text(graph, first_member.name), references: references.move()})
                 }
             }
@@ -295,7 +295,7 @@ sema_output_callable_target: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
             }
         }
         target_identity: root_target ?? {
-            names: [loop member in path.members { member.name }]
+            names: [loop member in path.members { member.name.copy() }]
             member_path: names.join(".")
             diagnostics.push(sema_output_error(path.root_span, "no module named `{path.root}` is in scope", "qualified Output entries use ordinary imported module aliases", "import the module before `entry: {path.root}.{member_path}`"))
             return None
@@ -306,7 +306,7 @@ sema_output_callable_target: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
             // Otherwise an intermediate module could grant package visibility
             // that the Output's declaring module never possessed.
             exported: sema_registration_resolve_export(^type_delta, graph, current, sema_graph_name_text(graph, member.name), owner.module_identity, owner.package_identity) ?? {
-                names: [loop item in path.members { item.name }]
+                names: [loop item in path.members { item.name.copy() }]
                 member_path: names.join(".")
                 direct: sema_registration_direct_symbol(graph.interner.names, graph.modules[current], sema_graph_name_text(graph, member.name))
                 if direct != None || sema_output_has_import(graph.interner.names, graph.modules[current], sema_graph_name_text(graph, member.name)) {
@@ -329,16 +329,16 @@ sema_output_callable_target: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
                     last: path.members[path.members.len() - 1]
                     modules: [loop position in index..<path.members.len() - 1 { path.members[position].name.copy() }]
                     lifted: sema_inline_member_name(modules.join("."), sema_graph_name_text(graph, last.name))
-                    names: [loop item in path.members { item.name }]
+                    names: [loop item in path.members { item.name.copy() }]
                     member_path: names.join(".")
                     nested_visible: sema_output_nested_modules_visible(graph.modules[current], path.members, index, owner.package_identity)
                     if nested_visible == (Val(true)) {
                         if sema_registration_resolve_export(^type_delta, graph, current, lifted, owner.module_identity, owner.package_identity) == .Val(found) {
                             references.push(sema_output_import_reference(graph, graph.modules[current], exported.source_module_identity, sema_graph_name_text(graph, member.name), exported.symbol.span, exported.visibility))
-                            ^members: path.members
-                            last_member: members.pop() ?? ExprMember{name: name_empty(), span: path.root_span}
+                            ^members: path.members.copy()
+                            last_member: members.pop() ?? ExprMember{name: name_empty(), span: path.root_span.copy()}
                             source_name = Val(sema_graph_name_text(graph, last_member.name))
-                            resolved = Val(SemaRegistrationResolvedSymbol{place: SemaRegistrationSymbolPlace.Detached{symbol: found.symbol}, source_module_identity: found.source_module_identity, target_module_identity: found.source_module_identity, visibility: found.visibility})
+                            resolved = Val(SemaRegistrationResolvedSymbol{place: SemaRegistrationSymbolPlace.Detached{symbol: found.symbol.copy()}, source_module_identity: found.source_module_identity.copy(), target_module_identity: found.source_module_identity.copy(), visibility: found.visibility})
                             break
                         }
                     }
@@ -352,7 +352,7 @@ sema_output_callable_target: fn(type_delta: ^[InternerDelta], graph: SemaRegistr
                 references.push(sema_output_import_reference(graph, graph.modules[current], exported.source_module_identity, sema_graph_name_text(graph, member.name), exported.symbol.span, exported.visibility))
                 current = sema_registration_module_index(graph, exported.source_module_identity) ?? return None
             } else {
-                resolved = Val(SemaRegistrationResolvedSymbol{place: SemaRegistrationSymbolPlace.Detached{symbol: exported.symbol}, source_module_identity: exported.source_module_identity, target_module_identity: exported.source_module_identity, visibility: exported.visibility})
+                resolved = Val(SemaRegistrationResolvedSymbol{place: SemaRegistrationSymbolPlace.Detached{symbol: exported.symbol.copy()}, source_module_identity: exported.source_module_identity.copy(), target_module_identity: exported.source_module_identity.copy(), visibility: exported.visibility})
             }
         }
     } else {
@@ -484,7 +484,7 @@ sema_output_fact: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph,
     // copy: the ResolvedOutput fact owns its texts. address/output_name are the caller's read
     // parameters, and module_path, source_name and the declaration name/return stay in the
     // read-only graph rows.
-    fact: ResolvedOutput{address: address.copy(), kind: kind, output_name: output_name.copy(), module_id: target.module_index, source_path: module_row.module_path.copy(), source_name: target.source_name, semantic_name: sema_graph_name_text(graph, function.declaration.name.copy()), lowered_name: lowered_name.move(), params: params.move(), return_type: function.declaration.return_type.copy(), failure_contract: failure_contract_of_function(function.declaration.return_type, function.declaration.return_type_span), reference: entry_span, definition: function.symbol.span, authority: OutputCallableAuthority.SafeJet, effects: [String]{}, selected: false, selection_reason: "not selected"}
+    fact: ResolvedOutput{address: address.copy(), kind: kind, output_name: output_name.copy(), module_id: target.module_index, source_path: module_row.module_path.copy(), source_name: target.source_name.copy(), semantic_name: sema_graph_name_text(graph, function.declaration.name.copy()), lowered_name: lowered_name.move(), params: params.move(), return_type: function.declaration.return_type.copy(), failure_contract: failure_contract_of_function(function.declaration.return_type, function.declaration.return_type_span), reference: entry_span, definition: function.symbol.span, authority: OutputCallableAuthority.SafeJet, effects: [String]{}, selected: false, selection_reason: "not selected"}
     target.references.push(sema_name_reference(entry_span, function.symbol, Val(SymbolKind.Function)))
     Val({fact: fact.move(), references: target.references.move()})
 }
@@ -516,6 +516,15 @@ sema_output_row_index: fn(rows: [SemaOutputRow], entry_index: Int, address: Stri
     None
 }
 
+// The entry module's Output whose `name:` is `name`: an explicit selection
+// (`jet run --output <name>`) names an Output by its stable user-facing name.
+sema_output_named_row_index: fn(rows: [SemaOutputRow], entry_index: Int, name: String) -> Int? {
+    loop (index, row) in rows {
+        if row.module_index == entry_index && row.fact.output_name == name { return Val(index) }
+    }
+    None
+}
+
 sema_output_entry_span: fn(graph: SemaRegistrationGraph, entry_index: Int) -> Span {
     loop item in graph.modules[entry_index].program.items {
         if item == .Const(definition) { return definition.name_span }
@@ -528,6 +537,7 @@ sema_output_entry_span: fn(graph: SemaRegistrationGraph, entry_index: Int) -> Sp
 // `manifest_entry`: the entry package's manifest binds an `outputs.*.entry`
 // function, which the driver starts at when no source Output is selected.
 sema_output_resolve: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGraph, intent: SemaOutputIntent, explicit_address: String?, manifest_entry: Bool) -> [Diagnostic] {
+    graph.manifest_entry = manifest_entry
     ^diagnostics: [Diagnostic]{}
     ^rows: [SemaOutputRow]{}
     loop (module_index, module_row) in graph.modules {
@@ -609,7 +619,7 @@ sema_output_resolve: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGr
     }
     if intent == SemaOutputIntent.Run {
         if explicit_address == .Val(address) {
-            candidate: sema_output_row_index(rows, entry_index, address)
+            candidate: sema_output_named_row_index(rows, entry_index, address)
             if candidate == .Val(index) {
                 if rows[index].fact.kind == OutputKind.Executable || rows[index].fact.kind == OutputKind.Service {
                     rows[index].fact.selected = true
@@ -621,7 +631,7 @@ sema_output_resolve: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGr
                 ^choices: [String]{}
                 loop row in rows {
                     if row.module_index == entry_index && (row.fact.kind == OutputKind.Executable || row.fact.kind == OutputKind.Service) {
-                        choices.push(row.fact.address)
+                        choices.push(row.fact.output_name.copy())
                     }
                 }
                 choices.sort()
@@ -690,7 +700,7 @@ sema_output_resolve: fn(type_delta: ^[InternerDelta], graph: ^SemaRegistrationGr
             // copy: the resolved fact is stored twice: on this registered
             // constant and, moved, on the program item below.
             if graph.modules[row.module_index].constants[constant_index].declaration.name_span == declaration_span {
-                graph.modules[row.module_index].constants[constant_index].declaration.resolved_output = Val(row.fact)
+                graph.modules[row.module_index].constants[constant_index].declaration.resolved_output = Val(row.fact.copy())
             }
         }
         if graph.modules[row.module_index].program.items[row.item_index] == .Const(definition) {

@@ -1,0 +1,91 @@
+// Checked local obligations ride on the check result itself
+// (`FnBody.local_obligations`). Each point is a snapshot of the checker's own
+// ownership state at one statement edge, taken while that check runs: a later
+// move never rewrites an earlier point, the move a point reports is the one
+// the checker recorded, and checking the same text again gives the same points.
+use {
+    jet_parser.[parse_generated_source]
+    jet_sema.[SemaSourceSegment, check_program]
+    jet_foundation.[LocalObligationPoint]
+}
+
+LO_REUSE_SOURCE: `take_all: fn(items: ^^[Int]) -> Int {
+    items.len()
+}
+
+run: fn() -> Int {
+    ^values: [Int]{1, 2}
+    values.push(3)
+    moved: take_all(^^values)
+    moved
+}
+`
+
+LO_REUSE_MOVE_TEXT: "take_all(^^values)"
+
+// The points of `run` from one check of LO_REUSE_SOURCE, which must check clean.
+lo_reuse_points: fn() -> [LocalObligationPoint] {
+    parsed: parse_generated_source(LO_REUSE_SOURCE.bytes())
+    if parsed.diagnostics.len() != 0 { panic("local obligations fixture did not parse") }
+    checked: check_program(parsed.names, parsed.program.move(), "user/fixture", "user/fixture/obligations.jet", [SemaSourceSegment]{})
+    loop diagnostic in checked.diagnostics {
+        if diagnostic.code.starts_with("E") { panic("local obligations fixture: {diagnostic.code}: {diagnostic.what}") }
+    }
+    loop function in checked.functions {
+        if function.name != "run" { skip }
+        assert(!function.local_obligations_truncated, "a short body is not truncated")
+        return function.local_obligations.copy()
+    }
+    panic("run was not checked")
+}
+
+lo_reuse_point: fn(points: [LocalObligationPoint], binding: String, access: String, edge: String) -> LocalObligationPoint {
+    ^found: LocalObligationPoint?{None}
+    loop point in points {
+        if point.binding_name != binding || point.access_required != access || point.edge != edge { skip }
+        if found == .Val(_) { panic("more than one {edge} point for {binding} needing {access}") }
+        found = Val(point.copy())
+    }
+    found ?? panic("no {edge} point for {binding} needing {access}")
+}
+
+#Test("local_obligations_reuse_check_state: a point is the checker's snapshot at its edge") {
+    points: lo_reuse_points()
+    move_start: (LO_REUSE_SOURCE.split_once(LO_REUSE_MOVE_TEXT) ?? panic("fixture lost its move")).before.count_bytes()
+    move_end: move_start + LO_REUSE_MOVE_TEXT.count_bytes()
+
+    // Writing through the mutable binding: required and available.
+    pushed: lo_reuse_point(points, "values", "write", "before")
+    assert(pushed.binding_mutable, "values is a mutable binding")
+    assert(pushed.access_available, "nothing borrows or moved values before push")
+    assert_eq(pushed.ownership_state, "available")
+
+    // Before the move the snapshot still holds values; the move that follows
+    // does not reach back into it.
+    before_move: lo_reuse_point(points, "values", "take", "before")
+    assert_eq(before_move.ownership_state, "available")
+    assert(before_move.moved_span == None, "nothing has moved values before the move")
+    assert(before_move.access_available, "values can be taken before the move")
+
+    // After the move the snapshot reads the move the checker recorded, at the
+    // call that took it.
+    after_move: lo_reuse_point(points, "values", "take", "after")
+    assert_eq(after_move.ownership_state, "moved")
+    assert(!after_move.access_available, "a moved binding cannot be taken again")
+    moved_at: after_move.moved_span ?? panic("a moved point names where it moved")
+    assert(moved_at.start >= move_start && moved_at.end <= move_end, "the move is the call's: {moved_at.start}..{moved_at.end} in {move_start}..{move_end}")
+    assert(after_move.cleanup_obligations.len() == 0, "a moved binding owes no cleanup")
+
+    loop point in points {
+        assert(point.reachability_state == "reachable", "every edge of run is reachable")
+    }
+}
+
+#Test("local_obligations_reuse_check_state: checking the same text again gives the same points") {
+    first: lo_reuse_points()
+    second: lo_reuse_points()
+    assert_eq(first.len(), second.len())
+    loop (index, point) in first {
+        assert_eq("{point:Debug}", "{second[index]:Debug}")
+    }
+}

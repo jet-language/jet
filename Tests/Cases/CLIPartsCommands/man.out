@@ -71,6 +71,9 @@ List target machines or show the dossier of one
 .B inspect events
 Print the JSON Schema of compiler events
 .TP
+.B inspect code
+Read the machine code a build or an observed run retained, without building
+.TP
 .B inspect graph
 Show the build graph
 .TP
@@ -200,6 +203,9 @@ Show what the project has proved
 .B build
 Create a native executable
 .TP
+.B flash
+Flash firmware to a target board
+.TP
 .B cc
 Compile and link C with the pinned Jetpack toolchain
 .TP
@@ -220,6 +226,9 @@ Name the functions and lines of a release crash report
 .TP
 .B repl
 Try Jet code interactively
+.TP
+.B notebook
+Open a Jet notebook (.jetnb) or Jupyter adapter
 .TP
 .B import
 Convert supported source code into editable Jet
@@ -318,7 +327,7 @@ Remove unused package-store data
 Print generated build output
 .TP
 .B eval
-Evaluate pure Jet and print the value (`--json` for JSON)
+Run Jet code or a file and show its value (`--json` for JSON)
 .TP
 .B budget
 Check performance limits or update baselines
@@ -366,6 +375,9 @@ With inspect live: Print one view and exit instead of watching
 .B --[no-]observe
 With run: Expose bounded live runtime facts for attachment
 .TP
+.B --[no-]capture-code
+With run --observe: Keep the linked code this run executes from as a captured generation for jet inspect code, kept only in the project's .jet/code, never uploaded, and evicted oldest first under JET_RECORD_BUDGET_BYTES
+.TP
 .B --log
 With run/dev: Set the log level filter, such as warn,shop.db=debug; above JET_LOG
 .TP
@@ -379,7 +391,7 @@ With run/dev/test/build/debug/repl: Keep the deep checks of one package, module,
 With debug: Speak the Debug Adapter Protocol over stdio
 .TP
 .B --[no-]build
-With debug: Debug the build `jet build` runs with the same words: breakpoints in prep blocks, prep fn recipes, marker bodies and build: fn
+With debug: Debug the build `jet build` runs with the same words: breakpoints in prep blocks, prep fn recipes, marker bodies and build: fn; with inspect code: Read the artifact of the build receipt ID the next word names
 .TP
 .B --break
 With debug: Stop first at <file.jet>:<line> (repeatable) instead of the start of run
@@ -480,9 +492,6 @@ With fmt: Rewrite to the simplest canonical spelling
 .B --[no-]changed
 With fmt: Format only VCS-changed .jet files (requires git)
 .TP
-.B --[no-]explicit-copies
-With fmt: Materialize implicit read-view copies as `.copy()`
-.TP
 .B --[no-]skipped
 With project parts: Show modules omitted from automatic discovery
 .TP
@@ -559,7 +568,7 @@ With doctor/inspect gates: Allow network checks
 With doctor: Apply auto-fixable problems
 .TP
 .B --[no-]dry-run
-With fix/fmt/rewrite commands: Preview changes without writing
+With fix/fmt/inspect codemod: Preview changes without writing
 .TP
 .B --entry
 With build/run/check/test/dev: Select a declared entry or generator job source file
@@ -578,6 +587,9 @@ With fix: Move every marker set above its declaration or into its body --markers
 .TP
 .B --try-anyway
 With inspect gates: Evaluate past unsupported features (no guarantees)
+.TP
+.B --[no-]swap
+With dev: Hot-swap compatible edits and restart after type changes
 .TP
 .B --[no-]caps
 With explain effects: List every effect cap written under a file or directory
@@ -600,11 +612,14 @@ With dev: With --canvas, bind an explicit port
 .B --project
 With repl: Load package settings and imports from this directory
 .TP
+.B --[no-]protocol
+With notebook: Use the bounded headless JSONL/script session
+.TP
+.B --[no-]headless
+With notebook: Use the bounded headless session
+.TP
 .B --[no-]prepare
 With run: Prepare the Jetpack project environment first, on by default
-.TP
-.B -e
-With run: Run CODE as the body of the program's run function and show its last value, as jet -e CODE [<args>]; jet run - reads the program from standard input
 .TP
 .B --[no-]pure
 With eval: Reject code with side effects
@@ -685,7 +700,7 @@ With build/jobs/check/run/dev/test/explain: Short form of --verbose; with cc/c++
 With build/run/dev/jobs/check/inspect gates: Allow one audited gate as --gate name=allow
 .TP
 .B --target
-With build/jobs/check/doctor/inspect/cc/c++: Select a target (triple, board.<name>, or named database target)
+With build/jobs/check/doctor/inspect/cc/c++/flash: Select a target (triple, board.<name>, or named database target)
 .TP
 .B --up
 With new: Checked forward SQL
@@ -698,6 +713,15 @@ With new: Checked inverse SQL for rollback
 .TP
 .B --risk
 With new: Data-risk note shown before writes
+.TP
+.B --image
+With flash: Firmware image to program
+.TP
+.B --adapter
+With flash: Flash adapter: probe-rs, openocd, or emulator
+.TP
+.B --[no-]run
+With inspect code: Read the captured code of the observed run ID the next word names
 .TP
 .B --env
 With env/test: Select one declared env.<name> module
@@ -781,10 +805,13 @@ With test: Select the generated property-test grade: generated; --grade <text>, 
 With test: Generated-grade case budget (default 1000); --iterations <n>, `iterations: 4`, `t.iterations(4)`
 .TP
 .B --time
---time <n>, `time: 4`, `t.time(4)`
+--time 60s, `time: 60s`, `t.time("60s")`
 .TP
 .B --seed
-With test: Generated-grade base PRNG seed (default: fixed 0, reproducible); --seed <n>, `seed: 7`, `t.seed(7)`
+With test: The base seed of seeded choices: the generated grade's PRNG (default: fixed 0) and the task order a `reruns:` test replays; --seed <n>, `seed: 7`, `t.seed(7)`
+.TP
+.B --reruns
+With test: Run each `reruns:` test this many times, each in another task order; --reruns <n>, `reruns: 4`, `t.reruns(4)`
 .TP
 .B --corpus
 --corpus <text>, `corpus: "x"`, `t.corpus("x")`
@@ -841,7 +868,16 @@ With emit: Print pre-link x86-64 assembly mapped to Jet source lines
 With emit --ast/--ir: Print only the named function
 .TP
 .B --symbol
-With emit --asm: Print only the named symbol
+With emit --asm/inspect code: Print only the named symbol
+.TP
+.B --view
+With inspect code: The code view to read: asm, disasm, mir, backend-ir, or bridge
+.TP
+.B --artifact
+With inspect code: Read the build artifact with this SHA-256
+.TP
+.B --generation
+With inspect code: The captured code generation of --run to read
 .TP
 .B -u
 Short form of --update-snapshots
@@ -860,9 +896,6 @@ With build/run/dev/test/inspect: How hard to optimize: O0, O1 or O2; this flag i
 .TP
 .B -O2
 With build/run/dev/test/inspect: How hard to optimize: O0, O1 or O2; this flag is O2; with test: Run the tests at each listed optimize level: O0, O1 or O2; -O0 -O2, `optimize: [O0, O2]`, `t.optimize(["O0", "O2"])`
-.TP
-.B --bounds
-With build/run/dev/test/inspect: What a failed bounds check does: fatal, report or off
 .TP
 .B --debug-info
 With build/run/dev/test/inspect: Whether the image carries DWARF debug info: true, false or split

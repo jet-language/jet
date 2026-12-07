@@ -282,10 +282,10 @@ sema_writer_task_note_args: fn(modules: [SemaGraphModuleResult], facts: SemaWrit
         target: sema_writer_task_param_index(modules, facts, callee.node, callee.offset, position, arg) ?? skip
         value: body_node(function.tree, arg.value)
         if sema_writer_bound_at(function.tree, writers, arg.value) == .Val(bound_lambda) {
-            sites.push(SemaWriterTaskSite{input: at.input, module_row: at.module_row, function_row: at.function_row, value: bound_lambda, span: value.span, to: callee.node, to_param: target})
+            sites.push(SemaWriterTaskSite{input: at.input, module_row: at.module_row, function_row: at.function_row, value: bound_lambda, span: value.span.copy(), to: callee.node, to_param: target})
         } else if value.kind == .Lambda(lambda) {
             if sema_writer_task_lambda_matters(lambda) {
-                sites.push(SemaWriterTaskSite{input: at.input, module_row: at.module_row, function_row: at.function_row, value: arg.value, span: value.span, to: callee.node, to_param: target})
+                sites.push(SemaWriterTaskSite{input: at.input, module_row: at.module_row, function_row: at.function_row, value: arg.value, span: value.span.copy(), to: callee.node, to_param: target})
             }
         } else if value.kind == .Local(local) {
             if node_index < 0 || node_index >= node_count { skip }
@@ -365,7 +365,8 @@ sema_writer_bound_lambdas: fn(tree: BodyTree, confined: Bool) -> [SemaWriterBoun
     bound
 }
 
-// The local node `id` reads, through the wrappers a read argument gets.
+// The local node `id` reads, through the wrappers a read argument gets and
+// those a lambda argument gets (sema_writer_escape_lambda).
 sema_writer_read_symbol: fn(tree: BodyTree, id: Int) -> SymbolID? {
     index: sema_effect_pass_node_index(tree, id)
     if index < 0 { return None }
@@ -379,6 +380,8 @@ sema_writer_read_symbol: fn(tree: BodyTree, id: Int) -> SymbolID? {
     if node.kind == .Clone(inner, _) { return sema_writer_read_symbol(tree, inner) }
     if node.kind == .ExplicitCopy(inner) { return sema_writer_read_symbol(tree, inner) }
     if node.kind == .MaterializeView(inner) { return sema_writer_read_symbol(tree, inner) }
+    if node.kind == .Present(inner) { return sema_writer_read_symbol(tree, inner) }
+    if node.kind == .TraitBox(inner, _) { return sema_writer_read_symbol(tree, inner) }
     None
 }
 
@@ -417,7 +420,7 @@ sema_writer_note_local_call: fn(function: FnBody, writers: [SemaWriterBound], ca
     ^local: -1
     loop (position, arg) in args {
         value: body_node(function.tree, arg.value)
-        ^site_span: value.span
+        ^site_span: value.span.copy()
         ^lambda_value: sema_writer_bound_at(function.tree, writers, arg.value) ?? -1
         if lambda_value < 0 {
             if value.kind == .Lambda(lambda) {
@@ -597,8 +600,10 @@ sema_effect_check_writer_escapes: fn(modules: [SemaGraphModuleResult], inputs: [
     // function, and then no body is walked again.
     ^sites: [SemaWriterTaskSite]{}
     loop (input_index, module_row) in inputs {
+        ^unlent: [Diagnostic]{}
         loop (function_index, function) in modules[module_row.module_index].functions {
             writers: sema_writer_bound_lambdas(function.tree, false)
+            sema_writer_bound_unlent_reads(function, writers, calls, node_count, ^unlent)
             at: SemaWriterTaskSite{input: input_index, module_row: module_row.module_index, function_row: function_index, value: -1, span: Span{start: 0, end: 0}, to: -1, to_param: -1}
             loop (call_index, node) in function.tree.nodes {
                 if node.kind == .IndirectCall(local_callee, _, local_args, _) {
@@ -625,6 +630,9 @@ sema_effect_check_writer_escapes: fn(modules: [SemaGraphModuleResult], inputs: [
                     sites.push(SemaWriterTaskSite{input: input_index, module_row: module_row.module_index, function_row: function_index, value: value, span: span, to: target_callee.node, to_param: target, call: call_index})
                 }
             }
+        }
+        if unlent.len() > 0 {
+            sema_effect_publish_diagnostics(^diagnostics, module_row.source_segments, unlent)
         }
     }
     if sites.len() == 0 { return }
@@ -679,6 +687,68 @@ sema_effect_check_writer_escapes: fn(modules: [SemaGraphModuleResult], inputs: [
         if found.len() > 0 {
             sema_effect_publish_diagnostics(^diagnostics, module_row.source_segments, found)
         }
+    }
+}
+
+// A local bound to a lent lambda (sema_writer_lent) is handed by its name
+// only where it runs inside the call: a call of it, an argument of a closure
+// method that runs it in place, or an argument of a call whose callee the
+// sites above judge. A read anywhere else, an argument of a built-in method
+// that keeps it (`fns.push(read)`) or of a parallel callback among them,
+// lets it outlive the call, as the same lambda written there does (E0233,
+// E0236).
+sema_writer_bound_unlent_reads: fn(function: FnBody, writers: [SemaWriterBound], calls: SemaEffectCallIndex, node_count: Int, found: ^[Diagnostic]) {
+    if writers.len() == 0 { return }
+    tree: function.tree
+    ^safe: [loop _ in tree.nodes { false }]
+    loop node in tree.nodes {
+        if node.kind == .IndirectCall(callee, _, indirect_args, _) {
+            sema_effect_pass_mark_chain(tree, callee, ^safe)
+            loop arg in indirect_args { sema_writer_mark_passed(tree, arg.value, ^safe) }
+        } else if node.kind == .FnValue(kind) {
+            if kind == .Call(callee, _) { sema_effect_pass_mark_chain(tree, callee, ^safe) }
+        } else if node.kind == .ClosureMethod(_, operation, closure_args) {
+            if !sema_writer_parallel_op(operation) {
+                loop arg in closure_args { sema_writer_mark_passed(tree, arg, ^safe) }
+            }
+        } else if node.kind == .Call(_, _, call_args) {
+            loop arg in call_args { sema_writer_mark_passed(tree, arg.value, ^safe) }
+        } else {
+            args: sema_writer_call_args(node) ?? skip
+            callee: sema_writer_callee_of(node, calls) ?? skip
+            if callee.node >= node_count { skip }
+            loop arg in args { sema_writer_mark_passed(tree, arg.value, ^safe) }
+        }
+    }
+    guard_row: sema_diagnostic_row("E0236")
+    row: sema_diagnostic_row("E0233")
+    loop (index, node) in tree.nodes {
+        if safe[index] { skip }
+        if node.kind == .Local(local) {
+            read_symbol: local.symbol_id ?? skip
+            loop entry in writers {
+                if entry.symbol != read_symbol { skip }
+                lambda: sema_writer_escape_lambda(tree, entry.lambda) ?? skip
+                if lambda.capture_facts.guards.len() > 0 {
+                    found.push(sema_error("E0236", node.span, "this lambda holds the guard `{lambda.capture_facts.guards[0]}` and can outlive the scope that took it", "a lambda's type does not show the guard it captures: returned, stored, or handed to a task, it would keep the cell locked for as long as it lives, and a task could run it on another thread", guard_row.fix))
+                } else if sema_writer_escape_written(lambda) == .Val(name) {
+                    found.push(sema_error("E0233", node.span, "this lambda changes `{name}`, so it can't be stored, returned, or handed off", row.why, row.fix))
+                }
+            }
+        }
+    }
+}
+
+// Marks argument `id` safe, through the wrappers a lambda argument gets
+// (sema_writer_read_symbol).
+sema_writer_mark_passed: fn(tree: BodyTree, id: Int, safe: ^[Bool]) {
+    sema_effect_pass_mark_chain(tree, id, ^safe)
+    index: sema_effect_pass_node_index(tree, id)
+    if index < 0 { return }
+    if tree.nodes[index].kind == .Present(inner) {
+        sema_writer_mark_passed(tree, inner, ^safe)
+    } else if tree.nodes[index].kind == .TraitBox(inner, _) {
+        sema_writer_mark_passed(tree, inner, ^safe)
     }
 }
 

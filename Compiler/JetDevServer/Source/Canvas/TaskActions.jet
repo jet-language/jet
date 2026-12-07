@@ -1,0 +1,48 @@
+// The core.tasks palette actions: a spawn with its join, a join, a channel
+// with a send and a receive, a send, a receive, and a deadline block. Each
+// one is a source transaction at the graph's insert point; a join, send or
+// receive reads the handle local its typed pin names.
+use {
+    jet_driver.[jet_driver_apply_edits]
+    jet_foundation.[Span, TextEdit]
+    jet_lsp.[LSPChecker]
+}
+
+apply_insert_task_form: fn(checker: LSPChecker, path: String, src: String, graph_id: String, op: String, receiver: String?, origin_pin_id: String?, target_pin: String?) -> String Err! {
+    projection: projection_for_edit(checker, path, src)!
+    anchor: graph_anchor(projection.graph_anchors, graph_id)!
+    target: structural_insert_target(src, graph_id, projection, anchor, origin_pin_id, target_pin)!
+    indent: target.indent
+    statement: if op == {
+        "insert_task_spawn" -> {
+            handle: fresh_local(src, "worker")
+            "{indent}{handle}: task {{\n{indent}    0\n{indent}}}\n{indent}print({handle}.join() !! 0)\n"
+        }
+        "insert_channel" -> {
+            sender: fresh_local(src, "outbox")
+            receiver_name: fresh_local(src, "inbox")
+            "{indent}{{ sender: {sender}, receiver: {receiver_name} }}: channel<Int>(capacity: 1)\n{indent}{sender}.send(0) !! panic(\"channel closed\")\n{indent}print({receiver_name}.receive() !! 0)\n"
+        }
+        "insert_deadline" -> "{indent}#Deadline(1s) {{\n{indent}    print(\"deadline\")\n{indent}}}\n"
+        "insert_task_join" | "insert_channel_send" | "insert_channel_receive" -> {
+            handle: if receiver == .Val(found) { found } else { return Err(edit_error("bad_request", "this Canvas task action reads a handle: wire it from a Task, Sender or Receiver pin")) }
+            if op == {
+                "insert_task_join" -> "{indent}print({handle}.join() !! 0)\n"
+                "insert_channel_send" -> "{indent}{handle}.send(0) !! panic(\"channel closed\")\n"
+                else -> "{indent}print({handle}.receive() !! 0)\n"
+            }
+        }
+        else -> return Err(edit_error("unsupported", "unknown Canvas task operation"))
+    }
+    changed: jet_driver_apply_edits(src, [TextEdit]{edit(Span{start: target.offset, end: target.offset}, statement)}) !! return Err(edit_error("overlap", "Canvas task insert overlapped"))
+    write_checked_formatted(checker, path, src, changed)!
+}
+
+// `base`, or `base` with the first number that the source does not
+// already spell.
+fresh_local: fn(src: String, base: String) -> String {
+    if !src.contains(base) { return "{base}" }
+    ^n: 2
+    loop src.contains("{base}{n}") { n += 1 }
+    "{base}{n}"
+}

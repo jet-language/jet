@@ -1,14 +1,15 @@
 // BUILD: a port of SQLite 3.45.0 build.c, the routines the parser calls to
-// build the schema: CREATE TABLE (with its implied indexes), CREATE INDEX, DROP TABLE,
-// the column and constraint clauses, and transactions; with attach.c's
-// DbFixer (DBFixer here).
+// build the schema: CREATE TABLE (with its implied indexes), CREATE INDEX,
+// CREATE VIEW, DROP TABLE, DROP VIEW, DROP INDEX, REINDEX, the column and
+// constraint clauses, and transactions; with trigger.c's CREATE TRIGGER and
+// DROP TRIGGER, and attach.c's DbFixer (DBFixer here).
 //
-// This build of the engine has no triggers, foreign-key actions, virtual
-// tables, ALTER TABLE or RETURNING (those come with the full library), so
-// the branches build.c takes for them are left out: a schema here never
-// holds a trigger, a virtual table or a foreign key with actions, and the
-// parser never runs in a rename mode. The statements that would make them
-// fail with an error in the Host.
+// This build of the engine has no virtual tables, ALTER TABLE or RETURNING
+// (those come with the full library), so the branches build.c and
+// trigger.c take for them are left out: a schema here never holds a
+// virtual table or a shadow table, and the parser never runs in a rename
+// mode. The statements that would make them fail with an error in the
+// Host.
 //
 // A Table, Index or Trigger is a p.db slot; the Token pointers C keeps
 // into the SQL text are ast.SQLToks, offsets into a.ctx.sql. C's
@@ -33,6 +34,7 @@ use {
     ex: __core_db_expr
     wh: __core_db_where
     sel: __core_db_select
+    dl: __core_db_delete
 }
 
 // LEGACY_SCHEMA_TABLE and LEGACY_TEMP_SCHEMA_TABLE (sqliteInt.h).
@@ -320,7 +322,7 @@ start_table: fn(p: ^cg.Parse, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok,
             return
         }
         i_db = r.i_db
-        name = r.name
+        name = r.name.copy()
         if is_temp && name2.n > 0 && i_db != 1 {
             ast.error(^a, "temporary table name must be unqualified")
             return
@@ -614,6 +616,77 @@ add_check_constraint: fn(p: ^cg.Parse, a: ^ast.AST, e: Int, start: Int, end: Int
     } else { ast.expr_delete(^a, e) }
 }
 
+// sqlite3CreateForeignKey: a FOREIGN KEY (or REFERENCES) constraint on the
+// table being built. from_cols is the list of its columns, -1 for the
+// last column alone; to_cols the referenced columns of table `to`, -1 for
+// its PRIMARY KEY; flags the ON DELETE action in the low byte and the ON
+// UPDATE action in the next. The constraint owns both lists.
+create_foreign_key: fn(p: ^cg.Parse, a: ^ast.AST, from_cols: Int, *, to: ast.SQLTok, to_cols: Int, flags: Int) {
+    add_foreign_key(^p, ^a, from_cols, to, to_cols, flags)
+    ast.expr_list_delete(^a, from_cols)
+    ast.expr_list_delete(^a, to_cols)
+}
+
+priv add_foreign_key: fn(p: ^cg.Parse, a: ^ast.AST, from_cols: Int, to: ast.SQLTok, to_cols: Int, flags: Int) {
+    t: p.f.new_table
+    if t < 0 || a.ctx.parse_mode == ast.PARSE_MODE_DECLARE_VTAB { return }
+    n_tab_col: p.db.tables[t].cols.len()
+    ^n_col: 1
+    if from_cols < 0 {
+        if n_tab_col == 0 { return }
+        if to_cols >= 0 && ast.list_len(a, to_cols) != 1 {
+            col_name: ast.text(p.db.tables[t].cols[n_tab_col - 1].name)
+            ast.error(^a, "foreign key on {col_name} should reference only one column of table {ast.text(ast.tok_bytes(a, to))}")
+            return
+        }
+    } else if to_cols >= 0 && ast.list_len(a, to_cols) != ast.list_len(a, from_cols) {
+        ast.error(^a, "number of columns in foreign key does not match the number of columns in the referenced table")
+        return
+    } else { n_col = ast.list_len(a, from_cols) }
+
+    ^cols: [conn.FKeyCol]{}
+    if from_cols < 0 { cols.push(conn.FKeyCol{i_from: n_tab_col - 1, col: None}) } else {
+        loop i in 0..<n_col {
+            name: a.lists[from_cols].items[i].ename.copy() ?? [U8]{}
+            ^j: 0
+            loop j < n_tab_col && util.str_icmp(p.db.tables[t].cols[j].name, name) != 0 { j += 1 }
+            if j >= n_tab_col {
+                ast.error(^a, "unknown column \"{ast.text(name)}\" in foreign key definition")
+                return
+            }
+            cols.push(conn.FKeyCol{i_from: j, col: None})
+        }
+    }
+    if to_cols >= 0 {
+        loop i in 0..<n_col { cols[i].col = Val(a.lists[to_cols].items[i].ename.copy() ?? [U8]{}) }
+    }
+
+    to_name: util.dequote(ast.tok_bytes(a, to))
+    fk: conn.fkey_alloc(^p.db)
+    p.db.fkeys[fk].from = t
+    p.db.fkeys[fk].next_from = p.db.tables[t].fkey
+    p.db.fkeys[fk].to = to_name.copy()
+    p.db.fkeys[fk].cols = cols
+    p.db.fkeys[fk].actions = [Int]{flags & 255, (flags >> 8) & 255}
+    // Link it at the head of the keys that refer to the table `to`.
+    s: p.db.tables[t].schema
+    next_to: conn.hash_insert(^p.db.schemas[s].fkey_hash, to_name, fk)
+    if next_to >= 0 {
+        p.db.fkeys[fk].next_to = next_to
+        p.db.fkeys[next_to].prev_to = fk
+    }
+    p.db.tables[t].fkey = fk
+}
+
+// sqlite3DeferForeignKey: DEFERRABLE INITIALLY DEFERRED (is_deferred 1) or
+// not, on the last foreign key of the table being built.
+defer_foreign_key: fn(p: ^cg.Parse, is_deferred: Int) {
+    t: p.f.new_table
+    if t < 0 || p.db.tables[t].tab_type != conn.TABTYP_NORM { return }
+    fk: p.db.tables[t].fkey
+    if fk >= 0 { p.db.fkeys[fk].is_deferred = is_deferred != 0 }
+}
+
 // sqlite3AddCollateType: COLLATE `name` on the last column.
 add_collate_type: fn(p: ^cg.Parse, a: ^ast.AST, name: ast.SQLTok) {
     t: p.f.new_table
@@ -834,6 +907,135 @@ end_table: fn(p: ^cg.Parse, a: ^ast.AST, cons0: ast.SQLTok, end: ast.SQLTok, tab
 }
 
 // ---------------------------------------------------------------------------
+// Views.
+
+// sqlite3CreateView: CREATE VIEW name1.name2(cols) AS select, `begin` the
+// CREATE token. The view keeps copies of select and cols, which are
+// deleted here.
+create_view: fn(p: ^cg.Parse, a: ^ast.AST, begin: ast.SQLTok, *, name1: ast.SQLTok, name2: ast.SQLTok, cols: Int, select: Int, is_temp: Bool, no_err: Bool) -[DB]> {
+    create_view_table(^p, ^a, begin, name1, name2, cols, select, is_temp, no_err)
+    ast.select_delete(^a, select)
+    ast.expr_list_delete(^a, cols)
+}
+
+// The body of sqlite3CreateView up to create_view_fail.
+priv create_view_table: fn(p: ^cg.Parse, a: ^ast.AST, begin: ast.SQLTok, name1: ast.SQLTok, name2: ast.SQLTok, cols: Int, select: Int, is_temp: Bool, no_err: Bool) -[DB]> {
+    if a.ctx.nvar > 0 {
+        ast.error(^a, "parameters are not allowed in views")
+        return
+    }
+    start_table(^p, ^a, name1, name2, is_temp, true, false, no_err)
+    t: p.f.new_table
+    if t < 0 || cg.n_err(a) > 0 {
+        return
+    }
+    p.db.tables[t].tab_flags = p.db.tables[t].tab_flags | ast.TF_NO_VISIBLE_ROWID
+    name: two_part_name(p, ^a, name1, name2).name
+    i_db: conn.schema_to_index(p.db, p.db.tables[t].schema)
+    ^f: fix_init(p, i_db, "view", ast.tok_text(a, name), ast.tok_offset(a, name))
+    if fix_select(^f, ^a, select) != 0 {
+        return
+    }
+    a.selects[select].sel_flags = a.selects[select].sel_flags | ast.SF_VIEW
+    p.db.tables[t].select = ast.select_dup(^a, select, ast.EXPRDUP_REDUCE)
+    p.db.tables[t].check = ast.expr_list_dup(^a, cols, ast.EXPRDUP_REDUCE)
+    p.db.tables[t].tab_type = conn.TABTYP_VIEW
+    if p.db.malloc_failed {
+        return
+    }
+    // The statement ends at its last non-space byte before the ";" or
+    // the end of the text.
+    last: a.ctx.last_token
+    ^end_z: last.z
+    if util.sql_byte(a.ctx.sql, last.z) != 59 { end_z += last.n }
+    ^n: end_z - begin.z
+    loop n > 1 && util.is_space(util.sql_byte(a.ctx.sql, begin.z + n - 1)) { n -= 1 }
+    end_table(^p, ^a, ast.SQLTok{z: -1, n: 0}, ast.SQLTok{z: begin.z + n - 1, n: 1}, 0, -1)
+}
+
+// sqlite3ViewGetColumnNames: the columns of view t, computed from its
+// SELECT the first time they are needed; nonzero on error. An ordinary
+// table has its columns. No virtual table exists in this build.
+view_get_column_names: fn(p: ^cg.Parse, a: ^ast.AST, t: Int) -[DB]> Int {
+    tab_type: p.db.tables[t].tab_type
+    if tab_type == conn.TABTYP_NORM {
+        return 0
+    }
+    if tab_type == conn.TABTYP_VTAB {
+        ast.error(^a, "Virtual tables are not supported in this build")
+        return 1
+    }
+    // C's nCol < 0: the columns are being computed, so two or more views
+    // refer to each other.
+    if p.db.tables[t].cols_pending {
+        ast.error(^a, "view {ast.text(p.db.tables[t].name)} is circularly defined")
+        return 1
+    }
+    if p.db.tables[t].cols.len() > 0 {
+        return 0
+    }
+    // The result set is computed on a copy of the view's SELECT, whose
+    // "*" expansion and cursors must not stay in the view.
+    vsel: ast.select_dup(^a, p.db.tables[t].select, 0)
+    ^errs: 0
+    parse_mode: a.ctx.parse_mode
+    n_tab: p.f.n_tab
+    n_select: a.ctx.nselect
+    a.ctx.parse_mode = ast.PARSE_MODE_NORMAL
+    p.f.n_tab = ast.src_list_assign_cursors(^a, a.selects[vsel].src, p.f.n_tab)
+    p.db.tables[t].cols_pending = true
+    saved_auth: p.db.has_auth
+    p.db.has_auth = false
+    sel_tab: sel.result_set_of_select(^p, ^a, vsel, base.AFF_NONE)
+    p.db.has_auth = saved_auth
+    p.f.n_tab = n_tab
+    a.ctx.nselect = n_select
+    p.db.tables[t].cols_pending = false
+    check: p.db.tables[t].check
+    if {
+        sel_tab < 0 -> {
+            p.db.tables[t].cols = [conn.Column]{}
+            errs += 1
+        }
+        check >= 0 -> {
+            // CREATE VIEW name(arglist): the list names the columns.
+            p.db.tables[t].cols = sel.columns_from_expr_list(p, a, check)
+            if cg.n_err(a) == 0 && p.db.tables[t].cols.len() == ast.list_len(a, a.selects[vsel].elist) {
+                sel.subquery_column_types(^p, ^a, t, vsel, base.AFF_NONE)
+            }
+        }
+        else -> {
+            p.db.tables[t].cols = p.db.tables[sel_tab].cols.copy()
+            p.db.tables[t].tab_flags = p.db.tables[t].tab_flags | p.db.tables[sel_tab].tab_flags & conn.COLFLAG_NOINSERT
+            p.db.tables[sel_tab].cols = [conn.Column]{}
+        }
+    }
+    p.db.tables[t].n_nv_col = p.db.tables[t].cols.len()
+    conn.delete_table(^p.db, sel_tab)
+    ast.select_delete(^a, vsel)
+    a.ctx.parse_mode = parse_mode
+    s: p.db.tables[t].schema
+    p.db.schemas[s].schema_flags = p.db.schemas[s].schema_flags | conn.DB_UNRESET_VIEWS
+    errs
+}
+
+// sqliteViewResetAll: forget the computed columns of every view of
+// database i_db once a table they may read is dropped.
+view_reset_all: fn(db: ^conn.Conn, i_db: Int) {
+    s: db.dbs[i_db].schema
+    if db.schemas[s].schema_flags & conn.DB_UNRESET_VIEWS == 0 {
+        return
+    }
+    loop t in conn.hash_values(db.schemas[s].tbl_hash) {
+        if db.tables[t].tab_type == conn.TABTYP_VIEW {
+            db.tables[t].cols = [conn.Column]{}
+            db.tables[t].n_nv_col = 0
+        }
+    }
+    db.schemas[s].schema_flags = util.clear_bits(db.schemas[s].schema_flags, conn.DB_UNRESET_VIEWS)
+}
+
+// ---------------------------------------------------------------------------
 // Indexes.
 
 // sqlite3DefaultRowEst: the aiRowLogEst[] guesses used without ANALYZE.
@@ -941,7 +1143,7 @@ create_index_object: fn(p: ^cg.Parse, a: ^ast.AST, s: ^CreateIndexState, name1: 
         r: two_part_name(p, ^a, name1, name2)
         if r.i_db < 0 { return -1 }
         i_db = r.i_db
-        name = r.name
+        name = r.name.copy()
         ^f: fix_init(p, i_db, "index", ast.tok_text(a, name), ast.tok_offset(a, name))
         _: fix_src_list(^f, ^a, tbl)
         tbl_item: ast.src_item(a, tbl, 0)
@@ -1162,9 +1364,10 @@ create_index_object: fn(p: ^cg.Parse, a: ^ast.AST, s: ^CreateIndexState, name1: 
     ix
 }
 
-// sqlite3RefillIndex for a new index: every row of its table keyed into a
-// sorter, then written in key order to the index btree whose root page is
-// in register mem_root_page. A UNIQUE index stops at a duplicate key.
+// sqlite3RefillIndex: every row of its table keyed into a sorter, then
+// written in key order to the index btree: a new index's, whose root page
+// is in register mem_root_page, or with mem_root_page -1 (REINDEX) the
+// index's own, cleared first. A UNIQUE index stops at a duplicate key.
 refill_index: fn(p: ^cg.Parse, a: ^ast.AST, ix: Int, mem_root_page: Int) -[DB]> {
     t: p.db.indexes[ix].table
     i_db: conn.schema_to_index(p.db, p.db.indexes[ix].schema)
@@ -1189,8 +1392,15 @@ refill_index: fn(p: ^cg.Parse, a: ^ast.AST, ix: Int, mem_root_page: Int) -[DB]> 
     wh.resolve_part_idx_label(^p, row_key.label)
     _: cg.op2(^p, opc.OP_NEXT, i_tab, addr1 + 1)
     cg.v_jump_here(^p, addr1)
-    _: cg.op4(^p, opc.OP_OPEN_WRITE, i_idx, mem_root_page, i_db, conn.P4.KeyInfo(key.copy()))
-    cg.v_change_p5(^p, conn.OPFLAG_BULKCSR | conn.OPFLAG_P2ISREG)
+    ^tnum: mem_root_page
+    ^p5: conn.OPFLAG_BULKCSR | conn.OPFLAG_P2ISREG
+    if mem_root_page < 0 {
+        tnum = p.db.indexes[ix].tnum
+        p5 = conn.OPFLAG_BULKCSR
+        _: cg.op2(^p, opc.OP_CLEAR, tnum, i_db)
+    }
+    _: cg.op4(^p, opc.OP_OPEN_WRITE, i_idx, tnum, i_db, conn.P4.KeyInfo(key.copy()))
+    cg.v_change_p5(^p, p5)
     addr1 = cg.op2(^p, opc.OP_SORTER_SORT, i_sorter, 0)
     ^addr2: 0
     if p.db.indexes[ix].on_error != ast.OE_NONE {
@@ -1213,6 +1423,453 @@ refill_index: fn(p: ^cg.Parse, a: ^ast.AST, ix: Int, mem_root_page: Int) -[DB]> 
     _: cg.op1(^p, opc.OP_CLOSE, i_tab)
     _: cg.op1(^p, opc.OP_CLOSE, i_idx)
     _: cg.op1(^p, opc.OP_CLOSE, i_sorter)
+}
+
+// ---------------------------------------------------------------------------
+// DROP INDEX and REINDEX.
+
+// sqlite3DropIndex: DROP INDEX of the one-item SrcList `name`.
+drop_index: fn(p: ^cg.Parse, a: ^ast.AST, name: Int, *, if_exists: Bool) -[DB]> {
+    drop_index_code(^p, ^a, name, if_exists)
+    ast.src_list_delete(^a, name)
+}
+
+// The body of sqlite3DropIndex up to exit_drop_index.
+priv drop_index_code: fn(p: ^cg.Parse, a: ^ast.AST, name: Int, if_exists: Bool) -[DB]> {
+    if p.db.malloc_failed {
+        return
+    }
+    g: p.up
+    if g.read_schema(^p, ^a) != base.OK {
+        return
+    }
+    si: ast.src_item(a, name, 0)
+    z_name: a.items[si].name.copy() ?? [U8]{}
+    item_db: a.items[si].database.copy()
+    ix: conn.find_index(p.db, z_name, item_db.copy())
+    if ix < 0 {
+        if if_exists {
+            cg.code_verify_named_schema(^p, ^a, item_db)
+            force_not_read_only(^p)
+        } else {
+            shown: if item_db == .Val(z_db) { "{ast.text(z_db)}.{ast.text(z_name)}" } else { ast.text(z_name) }
+            ast.error(^a, "no such index: {shown}")
+        }
+        p.f.check_schema = true
+        return
+    }
+    if p.db.indexes[ix].idx_type != ast.IDXTYPE_APPDEF {
+        ast.error(^a, "index associated with UNIQUE or PRIMARY KEY constraint cannot be dropped")
+        return
+    }
+    i_db: conn.schema_to_index(p.db, p.db.indexes[ix].schema)
+    z_db: p.db.dbs[i_db].name.copy()
+    iname: p.db.indexes[ix].name.copy()
+    tnum: p.db.indexes[ix].tnum
+    if cg.auth_check(^p, ^a, conn.AUTH_DELETE, Val(schema_table(i_db).bytes()), None, Val(z_db.copy())) != base.OK {
+        return
+    }
+    code: if i_db == 1 { conn.AUTH_DROP_TEMP_INDEX } else { conn.AUTH_DROP_INDEX }
+    tname: p.db.tables[p.db.indexes[ix].table].name.copy()
+    if cg.auth_check(^p, ^a, code, Val(iname.copy()), Val(tname), Val(z_db.copy())) != base.OK {
+        return
+    }
+    cg.get_vdbe(^p)
+    cg.begin_write_operation(^p, ^a, true, i_db)
+    nested_parse(^p, ^a, "DELETE FROM %Q.sqlite_master WHERE name=%Q AND type='index'", [base.Mem]{pf.txt(z_db), pf.txt(iname.copy())})
+    clear_stat_tables(^p, ^a, i_db, "idx", iname.copy())
+    change_cookie(^p, i_db)
+    destroy_root_page(^p, ^a, tnum, i_db)
+    _: cg.op4_text(^p, opc.OP_DROP_INDEX, i_db, 0, 0, iname)
+}
+
+// collationMatch: index ix has a table column with collation z_coll.
+collation_match: fn(db: conn.Conn, z_coll: [U8], ix: Int) -> Bool {
+    loop i in 0..<db.indexes[ix].n_column {
+        if db.indexes[ix].ai_column[i] >= 0 && util.str_icmp(db.indexes[ix].coll[i], z_coll) == 0 {
+            return true
+        }
+    }
+    false
+}
+
+// reindexTable: the indexes of table t that use collation z_coll, or all
+// of them for None.
+reindex_table: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, z_coll: [U8]?) -[DB]> {
+    if p.db.tables[t].tab_type == conn.TABTYP_VTAB {
+        return
+    }
+    ^ix: p.db.tables[t].index
+    loop ix >= 0 {
+        if z_coll == .Val(z) && !collation_match(p.db, z, ix) {
+            ix = p.db.indexes[ix].next
+            skip
+        }
+        i_db: conn.schema_to_index(p.db, p.db.tables[t].schema)
+        cg.begin_write_operation(^p, ^a, false, i_db)
+        refill_index(^p, ^a, ix, -1)
+        ix = p.db.indexes[ix].next
+    }
+}
+
+// reindexDatabases: the indexes of every table of every database that use
+// collation z_coll, or all of them for None.
+reindex_databases: fn(p: ^cg.Parse, a: ^ast.AST, z_coll: [U8]?) -[DB]> {
+    loop i_db in 0..<p.db.dbs.len() {
+        s: p.db.dbs[i_db].schema
+        loop t in conn.hash_values(p.db.schemas[s].tbl_hash) { reindex_table(^p, ^a, t, z_coll.copy()) }
+    }
+}
+
+// sqlite3Reindex: REINDEX of everything (no name1), of the indexes using
+// collation name1, of table or index name1.name2.
+reindex: fn(p: ^cg.Parse, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok) -[DB]> {
+    g: p.up
+    if g.read_schema(^p, ^a) != base.OK {
+        return
+    }
+    if name1.z < 0 {
+        reindex_databases(^p, ^a, None)
+        return
+    }
+    if name2.z < 0 {
+        z_coll: name_from_token(a, name1) ?? {
+            return
+        }
+        if cat.find_coll_seq(^p.db, z_coll, false) >= 0 {
+            reindex_databases(^p, ^a, Val(z_coll))
+            return
+        }
+    }
+    r: two_part_name(p, ^a, name1, name2)
+    if r.i_db < 0 {
+        return
+    }
+    z: name_from_token(a, r.name) ?? {
+        return
+    }
+    z_db: if name2.n > 0 { Val(p.db.dbs[r.i_db].name.copy()) } else { None }
+    t: conn.find_table(p.db, z, z_db.copy())
+    if t >= 0 {
+        reindex_table(^p, ^a, t, None)
+        return
+    }
+    ix: conn.find_index(p.db, z, z_db)
+    if ix >= 0 {
+        i_db: conn.schema_to_index(p.db, p.db.tables[p.db.indexes[ix].table].schema)
+        cg.begin_write_operation(^p, ^a, false, i_db)
+        refill_index(^p, ^a, ix, -1)
+        return
+    }
+    ast.error(^a, "unable to identify the object to be reindexed")
+}
+
+// ---------------------------------------------------------------------------
+// CREATE TRIGGER and DROP TRIGGER (trigger.c). A trigger is a p.db slot;
+// its WHEN, UPDATE OF columns and steps are in the connection's AST.
+
+// sqlite3DeleteTriggerStep.
+priv delete_trigger_steps: fn(a: ^ast.AST, step: Int) {
+    ^s: step
+    loop s >= 0 {
+        ast.expr_delete(^a, a.steps[s].where_expr)
+        ast.expr_list_delete(^a, a.steps[s].elist)
+        ast.select_delete(^a, a.steps[s].select)
+        ast.upsert_delete(^a, a.steps[s].upsert)
+        ast.src_list_delete(^a, a.steps[s].from)
+        s = a.steps[s].next_step
+    }
+}
+
+// sqlite3DeleteTrigger: trigger tr with its steps and WHEN. The RETURNING
+// trigger is the statement's: delete_returning frees it.
+delete_trigger: fn(p: ^cg.Parse, a: ^ast.AST, tr: Int) {
+    if tr < 0 || p.db.triggers[tr].b_returning {
+        return
+    }
+    delete_trigger_steps(^a, p.db.triggers[tr].step_list)
+    ast.expr_delete(^a, p.db.triggers[tr].when)
+    conn.free_trigger(^p.db, tr)
+}
+
+// sqlite3AddReturning: the RETURNING clause `list` of the statement being
+// parsed, as a TEMP trigger of its own whose one step is the list. Its op
+// is TK_RETURNING until triggers_exist first sees it, which gives it the
+// statement's. The trigger lives until the statement is prepared.
+add_returning: fn(p: ^cg.Parse, a: ^ast.AST, list: Int) {
+    if p.f.new_trigger >= 0 { ast.error(^a, "cannot use RETURNING in a trigger") }
+    p.f.b_returning = true
+    tr: conn.trigger_alloc(^p.db)
+    name: "sqlite_returning_{tr}".bytes()
+    tmp: p.db.dbs[1].schema
+    ^step: ast.new_step(tk.TK_RETURNING)
+    step.trig = tr
+    step.elist = list
+    a.steps.push(step)
+    s: a.steps.len() - 1
+    p.db.triggers[tr].name = name.copy()
+    p.db.triggers[tr].op = tk.TK_RETURNING
+    p.db.triggers[tr].tr_tm = ast.TRIGGER_AFTER
+    p.db.triggers[tr].b_returning = true
+    p.db.triggers[tr].schema = tmp
+    p.db.triggers[tr].tab_schema = tmp
+    p.db.triggers[tr].step_list = s
+    p.returnings.push(cg.Returning{return_el: list, ret_trig: tr, ret_tstep: s, i_ret_cur: 0, n_ret_col: 0, i_ret_reg: 0, name: name.copy()})
+    p.f.returning = p.returnings.len() - 1
+    _: conn.hash_insert(^p.db.schemas[tmp].trig_hash, name, tr)
+}
+
+// sqlite3DeleteReturning: the end of the statement's RETURNING trigger,
+// once the statement is prepared.
+delete_returning: fn(p: ^cg.Parse, a: ^ast.AST) {
+    r: p.f.returning
+    if r < 0 { return }
+    tmp: p.db.dbs[1].schema
+    name: p.returnings[r].name.copy()
+    _: conn.hash_insert(^p.db.schemas[tmp].trig_hash, name, -1)
+    ast.expr_list_delete(^a, p.returnings[r].return_el)
+    a.steps[p.returnings[r].ret_tstep].elist = -1
+    tr: p.returnings[r].ret_trig
+    conn.free_trigger(^p.db, tr)
+    p.f.returning = -1
+}
+
+// sqlite3FixTriggerStep: nonzero when a step names an object outside the
+// trigger's database.
+priv fix_trigger_step: fn(f: ^DBFixer, a: ^ast.AST, step: Int) -> Int {
+    ^s: step
+    loop s >= 0 {
+        if fix_select(^f, ^a, a.steps[s].select) != 0 || fix_expr(^f, ^a, a.steps[s].where_expr) != 0 || ast.walk_expr_list<DBFixer>(^f, ^a, a.steps[s].elist) != 0 || fix_src_list(^f, ^a, a.steps[s].from) != 0 {
+            return 1
+        }
+        ^u: a.steps[s].upsert
+        loop u >= 0 {
+            if ast.walk_expr_list<DBFixer>(^f, ^a, a.upserts[u].target) != 0 || fix_expr(^f, ^a, a.upserts[u].target_where) != 0 || ast.walk_expr_list<DBFixer>(^f, ^a, a.upserts[u].set) != 0 || fix_expr(^f, ^a, a.upserts[u].where_expr) != 0 {
+                return 1
+            }
+            u = a.upserts[u].next_upsert
+        }
+        s = a.steps[s].next_step
+    }
+    0
+}
+
+// sqlite3BeginTrigger: the trigger of CREATE TRIGGER name1.name2, which
+// fires `tr_tm` (TK_BEFORE, TK_AFTER or TK_INSTEAD) the `op` (TK_INSERT,
+// TK_UPDATE or TK_DELETE) of the one-item SrcList `table`, becomes
+// p.f.new_trigger. The trigger keeps `columns` and a copy of `when`.
+begin_trigger: fn(p: ^cg.Parse, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok, *, tr_tm: Int, op: Int, columns: Int, table: Int, when: Int, is_temp: Bool, no_err: Bool) -[DB]> {
+    begin_trigger_body(^p, ^a, name1, name2, tr_tm, op, columns, table, when, is_temp, no_err)
+    ast.src_list_delete(^a, table)
+    ast.expr_delete(^a, when)
+}
+
+// trigger_orphan_error: a trigger the schema of TEMP holds on a table that
+// is not there is left out, not an error of the schema.
+priv trigger_orphan: fn(p: ^cg.Parse) {
+    if p.db.init.i_db == 1 { p.db.init.orphan_trigger = true }
+}
+
+// The body of sqlite3BeginTrigger up to trigger_cleanup.
+priv begin_trigger_body: fn(p: ^cg.Parse, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok, tr_tm: Int, op: Int, columns: Int, table: Int, when: Int, is_temp: Bool, no_err: Bool) -[DB]> {
+    ^i_db: 1
+    ^name: name1
+    if is_temp {
+        if name2.n > 0 {
+            ast.error(^a, "temporary trigger may not have qualified name")
+            return
+        }
+    } else {
+        r: two_part_name(p, ^a, name1, name2)
+        if r.i_db < 0 {
+            return
+        }
+        i_db = r.i_db
+        name = r.name.copy()
+    }
+    if table < 0 || p.db.malloc_failed {
+        return
+    }
+    si: ast.src_item(a, table, 0)
+    // An unqualified table of a trigger outside TEMP is in the trigger's
+    // database, whatever an old schema row says.
+    if p.db.init.busy && i_db != 1 { a.items[si].database = None }
+    ^t: dl.src_list_lookup(^p, ^a, table)
+    if !p.db.init.busy && name2.n == 0 && t >= 0 && p.db.tables[t].schema == p.db.dbs[1].schema { i_db = 1 }
+    if p.db.malloc_failed {
+        return
+    }
+    ^f: fix_init(p, i_db, "trigger", ast.tok_text(a, name), ast.tok_offset(a, name))
+    if fix_src_list(^f, ^a, table) != 0 {
+        return
+    }
+    t = dl.src_list_lookup(^p, ^a, table)
+    if t < 0 {
+        trigger_orphan(^p)
+        return
+    }
+    if ex.is_virtual(p.db, t) {
+        ast.error(^a, "cannot create triggers on virtual tables")
+        trigger_orphan(^p)
+        return
+    }
+    z_name: name_from_token(a, name) ?? {
+        return
+    }
+    tname: p.db.tables[t].name.copy()
+    if check_object_name(p, ^a, z_name, "trigger", tname) != base.OK {
+        return
+    }
+    if conn.hash_find(p.db.schemas[p.db.dbs[i_db].schema].trig_hash, z_name) >= 0 {
+        if no_err { cg.code_verify_schema(^p, ^a, i_db) } else { ast.error(^a, "trigger {ast.tok_text(a, name)} already exists") }
+        return
+    }
+    if util.str_nicmp(tname, "sqlite_".bytes(), 7) == 0 {
+        ast.error(^a, "cannot create trigger on system table")
+        return
+    }
+    is_view: p.db.tables[t].tab_type == conn.TABTYP_VIEW
+    if is_view && tr_tm != tk.TK_INSTEAD {
+        kind: if tr_tm == tk.TK_BEFORE { "BEFORE" } else { "AFTER" }
+        ast.error(^a, "cannot create {kind} trigger on view: {wh.src_item_text(a, si)}")
+        trigger_orphan(^p)
+        return
+    }
+    if !is_view && tr_tm == tk.TK_INSTEAD {
+        ast.error(^a, "cannot create INSTEAD OF trigger on table: {wh.src_item_text(a, si)}")
+        trigger_orphan(^p)
+        return
+    }
+    i_tab_db: conn.schema_to_index(p.db, p.db.tables[t].schema)
+    z_db: p.db.dbs[i_tab_db].name.copy()
+    z_db_trig: if is_temp { p.db.dbs[1].name.copy() } else { z_db.copy() }
+    code: if i_tab_db == 1 || is_temp { conn.AUTH_CREATE_TEMP_TRIGGER } else { conn.AUTH_CREATE_TRIGGER }
+    if cg.auth_check(^p, ^a, code, Val(z_name.copy()), Val(tname), Val(z_db_trig)) != base.OK {
+        return
+    }
+    if cg.auth_check(^p, ^a, conn.AUTH_INSERT, Val(schema_table(i_tab_db).bytes()), None, Val(z_db)) != base.OK {
+        return
+    }
+    // An INSTEAD OF trigger is coded as a BEFORE trigger.
+    tr: conn.trigger_alloc(^p.db)
+    p.db.triggers[tr].name = z_name
+    p.db.triggers[tr].table = a.items[si].name.copy() ?? [U8]{}
+    p.db.triggers[tr].schema = p.db.dbs[i_db].schema
+    p.db.triggers[tr].tab_schema = p.db.tables[t].schema
+    p.db.triggers[tr].op = op
+    p.db.triggers[tr].tr_tm = if tr_tm == tk.TK_AFTER { ast.TRIGGER_AFTER } else { ast.TRIGGER_BEFORE }
+    p.db.triggers[tr].when = ast.expr_dup(^a, when, ast.EXPRDUP_REDUCE)
+    p.db.triggers[tr].columns = columns
+    p.f.new_trigger = tr
+}
+
+// sqlite3FinishTrigger: p.f.new_trigger gets the `steps` of its body;
+// `all` is the statement from the trigger's name to its END. Outside the
+// schema load this codes the schema row; during it the trigger joins the
+// schema.
+finish_trigger: fn(p: ^cg.Parse, a: ^ast.AST, steps: Int, all: ast.SQLTok) -[DB]> {
+    tr: p.f.new_trigger
+    p.f.new_trigger = -1
+    if cg.n_err(a) > 0 || tr < 0 {
+        delete_trigger_steps(^a, steps)
+        return
+    }
+    if !finish_trigger_body(^p, ^a, tr, steps, all) { delete_trigger(^p, ^a, tr) }
+}
+
+// The body of sqlite3FinishTrigger up to triggerfinish_cleanup: true when
+// the schema keeps trigger tr.
+priv finish_trigger_body: fn(p: ^cg.Parse, a: ^ast.AST, tr: Int, steps: Int, all: ast.SQLTok) -[DB]> Bool {
+    z_name: p.db.triggers[tr].name.copy()
+    i_db: conn.schema_to_index(p.db, p.db.triggers[tr].schema)
+    p.db.triggers[tr].step_list = steps
+    ^s: steps
+    loop s >= 0 {
+        a.steps[s].trig = tr
+        s = a.steps[s].next_step
+    }
+    ^f: fix_init(p, i_db, "trigger", ast.text(z_name), -1)
+    if fix_trigger_step(^f, ^a, steps) != 0 || fix_expr(^f, ^a, p.db.triggers[tr].when) != 0 {
+        return false
+    }
+    if !p.db.init.busy {
+        cg.get_vdbe(^p)
+        cg.begin_write_operation(^p, ^a, false, i_db)
+        z: a.ctx.sql[all.z..<(all.z + all.n)].copy()
+        nested_parse(^p, ^a, "INSERT INTO %Q.sqlite_master VALUES('trigger',%Q,%Q,0,'CREATE TRIGGER %q')", [base.Mem]{pf.txt(p.db.dbs[i_db].name.copy()), pf.txt(z_name.copy()), pf.txt(p.db.triggers[tr].table.copy()), pf.txt(z)})
+        change_cookie(^p, i_db)
+        add_parse_schema_op(^p, i_db, cg.sql_mprintf(p, "type='trigger' AND name='%q'", [base.Mem]{pf.txt(z_name)}), 0)
+        return false
+    }
+    s_db: p.db.dbs[i_db].schema
+    _: conn.hash_insert(^p.db.schemas[s_db].trig_hash, z_name, tr)
+    tab_schema: p.db.triggers[tr].tab_schema
+    if p.db.triggers[tr].schema == tab_schema {
+        t: conn.hash_find(p.db.schemas[tab_schema].tbl_hash, p.db.triggers[tr].table)
+        p.db.triggers[tr].next = p.db.tables[t].trigger
+        p.db.tables[t].trigger = tr
+    }
+    true
+}
+
+// sqlite3DbIsNamed: database i_db is named z ("main" names database 0).
+priv db_is_named: fn(db: conn.Conn, i_db: Int, z: [U8]) -> Bool {
+    util.str_icmp(db.dbs[i_db].name, z) == 0 || (i_db == 0 && util.str_icmp("main".bytes(), z) == 0)
+}
+
+// sqlite3DropTrigger: DROP TRIGGER of the one-item SrcList `name`, TEMP
+// searched before main.
+drop_trigger: fn(p: ^cg.Parse, a: ^ast.AST, name: Int, *, no_err: Bool) -[DB]> {
+    drop_trigger_code(^p, ^a, name, no_err)
+    ast.src_list_delete(^a, name)
+}
+
+// The body of sqlite3DropTrigger up to drop_trigger_cleanup.
+priv drop_trigger_code: fn(p: ^cg.Parse, a: ^ast.AST, name: Int, no_err: Bool) -[DB]> {
+    if p.db.malloc_failed {
+        return
+    }
+    g: p.up
+    if g.read_schema(^p, ^a) != base.OK {
+        return
+    }
+    si: ast.src_item(a, name, 0)
+    z_db: a.items[si].database.copy()
+    z_name: a.items[si].name.copy() ?? [U8]{}
+    ^tr: -1
+    loop i in 0..<p.db.dbs.len() {
+        j: if i < 2 { i ~ 1 } else { i }
+        if z_db == .Val(zd) && !db_is_named(p.db, j, zd) { skip }
+        tr = conn.hash_find(p.db.schemas[p.db.dbs[j].schema].trig_hash, z_name)
+        if tr >= 0 { break }
+    }
+    if tr < 0 {
+        if no_err { cg.code_verify_named_schema(^p, ^a, z_db) } else { ast.error(^a, "no such trigger: {wh.src_item_text(a, si)}") }
+        p.f.check_schema = true
+        return
+    }
+    drop_trigger_ptr(^p, ^a, tr)
+}
+
+// sqlite3DropTriggerPtr: code the removal of trigger tr from the schema.
+priv drop_trigger_ptr: fn(p: ^cg.Parse, a: ^ast.AST, tr: Int) -[DB]> {
+    i_db: conn.schema_to_index(p.db, p.db.triggers[tr].schema)
+    z_db: p.db.dbs[i_db].name.copy()
+    z_name: p.db.triggers[tr].name.copy()
+    t: conn.table_of_trigger(p.db, tr)
+    if t >= 0 {
+        code: if i_db == 1 { conn.AUTH_DROP_TEMP_TRIGGER } else { conn.AUTH_DROP_TRIGGER }
+        if cg.auth_check(^p, ^a, code, Val(z_name.copy()), Val(p.db.tables[t].name.copy()), Val(z_db.copy())) != base.OK {
+            return
+        }
+        if cg.auth_check(^p, ^a, conn.AUTH_DELETE, Val(schema_table(i_db).bytes()), None, Val(z_db.copy())) != base.OK {
+            return
+        }
+    }
+    cg.get_vdbe(^p)
+    nested_parse(^p, ^a, "DELETE FROM %Q.sqlite_master WHERE name=%Q AND type='trigger'", [base.Mem]{pf.txt(z_db), pf.txt(z_name.copy())})
+    change_cookie(^p, i_db)
+    _: cg.op4_text(^p, opc.OP_DROP_TRIGGER, i_db, 0, 0, z_name)
 }
 
 // ---------------------------------------------------------------------------
@@ -1264,12 +1921,15 @@ clear_stat_tables: fn(p: ^cg.Parse, a: ^ast.AST, i_db: Int, typ: String, name: [
     }
 }
 
-// sqlite3CodeDropTable. This build has no triggers, virtual tables or
-// views with computed columns, so there are no triggers to drop and
-// sqliteViewResetAll has nothing to reset.
+// sqlite3CodeDropTable. This build has no virtual tables.
 code_drop_table: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, i_db: Int, is_view: Bool) -[DB]> {
     cg.get_vdbe(^p)
     cg.begin_write_operation(^p, ^a, true, i_db)
+    ^tr: dl.trigger_list(^p, t)
+    loop tr >= 0 {
+        drop_trigger_ptr(^p, ^a, tr)
+        tr = p.db.triggers[tr].next
+    }
     z_db: p.db.dbs[i_db].name.copy()
     tname: p.db.tables[t].name.copy()
     if p.db.tables[t].tab_flags & ast.TF_AUTOINCREMENT != 0 {
@@ -1279,6 +1939,7 @@ code_drop_table: fn(p: ^cg.Parse, a: ^ast.AST, t: Int, i_db: Int, is_view: Bool)
     if !is_view { destroy_table(^p, ^a, t) }
     _: cg.op4_text(^p, opc.OP_DROP_TABLE, i_db, 0, 0, tname)
     change_cookie(^p, i_db)
+    view_reset_all(^p.db, i_db)
 }
 
 // tableMayNotBeDropped.
@@ -1353,7 +2014,10 @@ drop_table_code: fn(p: ^cg.Parse, a: ^ast.AST, name: Int, is_view: Bool, no_err:
     }
     cg.get_vdbe(^p)
     cg.begin_write_operation(^p, ^a, true, i_db)
-    if !is_view { clear_stat_tables(^p, ^a, i_db, "tbl", tname) }
+    if !is_view {
+        clear_stat_tables(^p, ^a, i_db, "tbl", tname)
+        dl.fk_drop_table(^p, ^a, name, t)
+    }
     code_drop_table(^p, ^a, t, i_db, is_view)
 }
 

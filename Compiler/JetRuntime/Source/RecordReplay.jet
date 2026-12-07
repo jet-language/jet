@@ -29,6 +29,10 @@
 // same way. A context with no replay id (a runtime thread, a parallel loop's
 // worker, code before the main task's root) logs and waits for nothing.
 //
+// A `#Test(reruns: n)` test runs its reruns under REPLAY_SCHEDULE
+// (TestSchedule.jet): the same sync points are where its tasks pause for
+// the turn a seeded schedule gives them; nothing is recorded or replayed.
+//
 // The file: REPLAY_MAGIC, REPLAY_VERSION, the event count, the data bytes;
 // then each event's four words (task, kind, object, extra); then the data
 // the input events point into (object the length, extra the offset).
@@ -38,6 +42,8 @@ REPLAY_OFF: I64{0}
 REPLAY_RECORD: I64{1}
 
 REPLAY_REPLAY: I64{2}
+
+REPLAY_SCHEDULE: I64{3}
 
 // "JETRPLY1" as a little-endian word.
 REPLAY_MAGIC: I64{3555957288648066378}
@@ -223,25 +229,25 @@ replay_record_start: fn(path: I64) {
 // events and data sized to fill the file exactly.
 replay_replay_start: fn(path: I64) {
     name: fd_c_path(path)
-    fd: host_call(I64{2}, name, I64{524288}, I64{0})
+    fd: host_sys_open(name, I64{524288}, I64{0})
     fd_c_path_drop(name, path)
     if (fd < I64{0}) {
         replay_refuse(rt_static_text("replay: cannot open the recording "), path)
         return
     }
-    size: host_call(I64{8}, fd, I64{0}, I64{2})
-    ^_: host_call(I64{8}, fd, I64{0}, I64{0})
+    size: host_sys_lseek(fd, I64{0}, I64{2})
+    ^_: host_sys_lseek(fd, I64{0}, I64{0})
     region: if (size >= REPLAY_HEADER_BYTES) { alloc_map_try(size) } else { I64{0} }
     ^got: I64{0}
     if (region != I64{0}) {
         loop got < size {
-            read: host_call(I64{0}, fd, wrapping(region + got), wrapping(size - got))
+            read: host_sys_read(fd, wrapping(region + got), wrapping(size - got))
             if (read == I64{-4}) { skip }
             if (read <= I64{0}) { break }
             got = wrapping(got + read)
         }
     }
-    ^_: host_call(I64{3}, fd, I64{0}, I64{0})
+    ^_: host_sys_close(fd)
     whole: region != I64{0} && got == size
     count: if whole { rt_text_word(wrapping(region + I64{16})) } else { I64{-1} }
     bytes: if whole { rt_text_word(wrapping(region + I64{24})) } else { I64{-1} }
@@ -263,6 +269,21 @@ replay_replay_start: fn(path: I64) {
         replay_mode = REPLAY_REPLAY
     }
     observe_exit_install()
+}
+
+// The reruns of one test (TestSchedule.jet schedule_begin): each sync
+// point is a pause point, and its turn the schedule's.
+replay_schedule_start: fn() {
+    #Unsafe("the test harness runs one test at a time, with no task of it left") {
+        replay_turn_code = rt_replay_take_turn_address()
+        replay_mode = REPLAY_SCHEDULE
+    }
+}
+
+replay_schedule_end: fn() {
+    #Unsafe("the test harness runs one test at a time, with no task of it left") {
+        replay_mode = REPLAY_OFF
+    }
 }
 
 // A control's replay id: 1 for a root, 0 for a context that has none.
@@ -322,7 +343,7 @@ replay_spawned: fn(control: I64) {
 // channel calls are each inlined on every tier, so a run that neither
 // records nor replays pays one flag test per hook and no call.
 #Inline(Always) replay_take: fn(kind: I64, object: I64) -> I64 {
-    if (replay_mode != REPLAY_REPLAY) { return I64{-1} }
+    if (replay_mode < REPLAY_REPLAY) { return I64{-1} }
     coll_call2(replay_turn_code, kind, object)
 }
 
@@ -330,6 +351,7 @@ replay_spawned: fn(control: I64) {
 // task, then checks the recorded event and answers its kind. -1 for a task
 // with no replay id: nothing to give back.
 #Export(c) priv jet_rt_replay_take_turn: fn(kind: I64, object: I64) -> I64 {
+    if (replay_mode == REPLAY_SCHEDULE) { return schedule_turn(kind, object) }
     id: replay_task(scheduler_control_current())
     if (id == I64{0}) { return I64{-1} }
     count: replay_count()
@@ -393,13 +415,17 @@ replay_recorded: fn(at: I64) -> I64 {
 // the operation completes, inside the lock that orders it
 // (replay_log_event).
 #Inline(Always) replay_log: fn(kind: I64, object: I64) {
-    if (replay_mode != REPLAY_RECORD) {
+    if (replay_mode == REPLAY_OFF || replay_mode == REPLAY_REPLAY) {
         return
     }
     replay_log_event(kind, object)
 }
 
 replay_log_event: fn(kind: I64, object: I64) {
+    if (replay_mode == REPLAY_SCHEDULE) {
+        schedule_logged(kind, object)
+        return
+    }
     id: replay_task(scheduler_control_current())
     if (id != I64{0}) { replay_append(id, kind, object, I64{0}) }
 }
@@ -608,7 +634,7 @@ replay_read: fn(bytes: I64, length: I64, result: I64) -> I64 {
 // that faults replays to its fault; a replay that exits before its log's
 // end diverged there.
 replay_exit: fn(stop: I64) {
-    if (replay_mode == REPLAY_OFF || sync_swap(wrapping(replay_root + I64{56}), I64{1}) != I64{0}) {
+    if (replay_mode == REPLAY_OFF || replay_mode == REPLAY_SCHEDULE || sync_swap(wrapping(replay_root + I64{56}), I64{1}) != I64{0}) {
         return
     }
     if (replay_mode == REPLAY_RECORD) {
@@ -643,12 +669,12 @@ replay_write: fn() {
     name: wrapping(header + REPLAY_HEADER_BYTES)
     rt_text_bytes_copy(name, rt_text_data(path), length)
     // O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, owner-only.
-    fd: host_call(I64{2}, name, I64{524865}, I64{384})
+    fd: host_sys_open(name, I64{524865}, I64{384})
     if (fd >= I64{0}) {
         ^_: host_write_all(fd, header, REPLAY_HEADER_BYTES)
         ^_: host_write_all(fd, replay_event(I64{0}), count * REPLAY_EVENT_BYTES)
         ^_: host_write_all(fd, replay_data(), bytes)
-        ^_: host_call(I64{3}, fd, I64{0}, I64{0})
+        ^_: host_sys_close(fd)
     }
     alloc_unmap(header, size)
 }

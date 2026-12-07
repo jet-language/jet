@@ -5,9 +5,9 @@
 // (sema_script_probe_recheck). A method job is its own type (SemaMethodJob),
 // so the method lists and checks never meet a top-level job.
 use {
-    jet_foundation.[InternerDelta, Span, compiler_threads_single, effect_vocabulary_module, jet_target_machine_hosted, module_intern, module_table, name_table_compilation]
+    jet_foundation.[InternerDelta, Span, compiler_threads_single, effect_vocabulary_module, jet_target_machine_hosted, module_intern, module_table]
     jet_parser.[parse_source]
-    jet_driver.[jet_driver_canonical_effect_module, jet_driver_remap_parsed_program]
+    jet_driver.[jet_driver_canonical_effect_module]
     jet_sema.[
         SemaBodyJob,
         SemaBodyJobKind,
@@ -57,10 +57,6 @@ TopLevelJobProbe: struct {
 top_level_job_probe: fn(source: String) -> TopLevelJobProbe {
     parsed: parse_source(source.bytes())
     if parsed.diagnostics.len() != 0 { panic("fixture did not parse: {parsed.diagnostics:Debug}") }
-    // The fixture's words join the compilation's names, as the loader merges
-    // each source's.
-    ^names: name_table_compilation()
-    program: jet_driver_remap_parsed_program(^names, parsed.names, parsed.program.move())
     ^table: module_table()
     main_id: module_intern(^table, "user/main")
     effects: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\nPanic: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? panic("canonical effect module declares no effects")
@@ -68,8 +64,10 @@ top_level_job_probe: fn(source: String) -> TopLevelJobProbe {
     file: "user/main.jet"
     facts: SemaBuildFacts{package_name: "user", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
     segment: SemaSourceSegment{generated: Span{start: 0, end: source.len()}, source_file: file.copy(), source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
-    input: SemaRegistrationModuleInput{package_identity: "user", module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: file, source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: program, foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source.copy()}
-    graph: sema_registration_prepare_graph([SemaRegistrationModuleInput]{input, effects}, [SemaRegistrationImportEdge]{}, "user", main_id, effects_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single(), compilation_names: Val(names.move())) !! panic("registration failed {err:Debug}")
+    input: SemaRegistrationModuleInput{package_identity: "user", module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: file, source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: parsed.program.move(), foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source.copy()}
+    // The parse's names, which start with the compilation's well-known
+    // prefix, are the compilation names the program's nodes carry.
+    graph: sema_registration_prepare_graph([SemaRegistrationModuleInput]{input, effects}, [SemaRegistrationImportEdge]{}, "user", main_id, effects_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single(), compilation_names: parsed.names.move()) !! panic("registration failed {err:Debug}")
     ^type_delta: [InternerDelta]{}
     stage: sema_collect_comptime_declarations(^type_delta, graph, [SemaRegistrationPackagePolicy]{}, compiler_threads_single(), None) !! panic("declaration checking failed {err:Debug}")
     probe: sema_script_probe_open(^type_delta, stage) ?? panic("the declaration pass kept no registration graph")

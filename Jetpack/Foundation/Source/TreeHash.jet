@@ -116,23 +116,23 @@ foundation_collect_tree_files: fn(directory: String, relative_dir: String, root:
     }
     loop entry in entries {
         if budget.nodes >= MAX_TREE_NODES {
-            return Err(TreeHashError.TooLarge{path: entry.path, limit: MAX_TREE_NODES})
+            return Err(TreeHashError.TooLarge{path: entry.path.copy(), limit: MAX_TREE_NODES})
         }
         budget.nodes += 1
         stat: if files.stat(entry.path) == {
             .Ok(found) -> found
             .Err(error) -> {
-                return Err(TreeHashError.IO{path: entry.path, detail: "{error:Debug}"})
+                return Err(TreeHashError.IO{path: entry.path.copy(), detail: "{error:Debug}"})
             }
         }
-        if stat.is_symlink { return Err(TreeHashError.Symlink(entry.path)) }
-        if !stat.is_dir && !stat.is_file { return Err(TreeHashError.Special(entry.path)) }
+        if stat.is_symlink { return Err(TreeHashError.Symlink(entry.path.copy())) }
+        if !stat.is_dir && !stat.is_file { return Err(TreeHashError.Special(entry.path.copy())) }
         if entry.name.starts_with(".") || entry.name == "build" || entry.name == "target" { skip }
-        relative: if relative_dir == "" { entry.name } else { "{relative_dir}/{entry.name}" }
+        relative: if relative_dir == "" { entry.name.copy() } else { "{relative_dir}/{entry.name}" }
         if {
             stat.is_dir -> {
                 if depth >= MAX_TREE_DEPTH {
-                    return Err(TreeHashError.TooLarge{path: entry.path, limit: MAX_TREE_DEPTH})
+                    return Err(TreeHashError.TooLarge{path: entry.path.copy(), limit: MAX_TREE_DEPTH})
                 }
                 foundation_collect_tree_files(entry.path, relative, root, ^out, depth + 1, ^budget)!
             }
@@ -140,7 +140,7 @@ foundation_collect_tree_files: fn(directory: String, relative_dir: String, root:
                 if out.len() >= MAX_TREE_FILES {
                     return Err(TreeHashError.TooLarge{path: root.copy(), limit: MAX_TREE_FILES})
                 }
-                out.push(TreeHashFile{relative: relative.replace("\\", "/"), path: entry.path, stat: stat})
+                out.push(TreeHashFile{relative: relative.replace("\\", "/"), path: entry.path.copy(), stat: stat})
             }
         }
     }
@@ -534,7 +534,7 @@ FoundationDirectoryAuthority: struct {
         self.revalidate()!
         info: self.directories[self.directories.len() - 1].handle.stat()!
         self.revalidate()!
-        Ok(info.id)
+        Ok(info.id.copy())
     }
 
     // Markers are opened relative to the retained parent, never a pathname.
@@ -716,9 +716,9 @@ foundation_held_tree_names: fn(directory: Directory) -[FS]> [String] IOError! {
     ^out: [String]{}
     loop entry in directory.list()! {
         if !entry.name_is_unicode {
-            return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(entry.path), os_code: None, cause: Val("package tree contains a non-UTF-8 name")}))
+            return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(entry.path.copy()), os_code: None, cause: Val("package tree contains a non-UTF-8 name")}))
         }
-        out.push(entry.name)
+        out.push(entry.name.copy())
     }
     Ok(out)
 }
@@ -950,7 +950,7 @@ foundation_stage_and_rename: fn(directories: [FoundationPublicationDirectory], p
     } else {
         parent.rename(temporary, final_name) !! return Err(FoundationPublicationError{phase: .Rename, error: err})
     }
-    Ok(staged.id)
+    Ok(staged.id.copy())
 }
 
 // The identity of the publication target, None when absent. A link, a
@@ -962,7 +962,7 @@ foundation_inspect_destination: fn(parent: Directory, name: String, links: Found
                 if stat.links != 1 {
                     return Err(IOError.PermissionDenied(IOContext{operation: .Write, resource: Val(name.copy()), os_code: None, cause: Val("file authority publication target has multiple hard links")}))
                 }
-                return Ok(Val(stat.id))
+                return Ok(Val(stat.id.copy()))
             }
             if stat.is_symlink || !stat.is_file {
                 return Err(IOError.PermissionDenied(IOContext{operation: .Write, resource: Val(name.copy()), os_code: None, cause: Val("file authority publication target is not a regular file")}))
@@ -1035,9 +1035,10 @@ foundation_normal_components: fn(write: Bool, relative: String) -> [String] IOEr
     }
     ^components: [String]{}
     loop part in relative.split("/") {
-        if part == "" || part == "." { skip }
-        if part == ".." {
-            return Err(foundation_io_error(write, relative, "file authority path must be relative and normalized"))
+        if part == {
+            "" | "." -> skip
+            ".." -> return Err(foundation_io_error(write, relative, "file authority path must be relative and normalized"))
+            else -> {}
         }
         components.push(part)
     }
@@ -1052,7 +1053,7 @@ foundation_io_error: fn(write: Bool, resource: String, cause: String) -> IOError
 
 // Attach availability detail to an IOError: the kind and the operation,
 // resource and OS code stay; only the cause is replaced.
-foundation_io_error_with_cause: fn(error: IOError, cause: String) -> IOError {
+foundation_io_error_caused: fn(error: IOError, cause: String) -> IOError {
     if error == {
         .NotFound(context) -> IOError.NotFound(IOContext{operation: context.operation, resource: context.resource.copy(), os_code: context.os_code.copy(), cause: Val(cause.copy())})
         .PermissionDenied(context) -> IOError.PermissionDenied(IOContext{operation: context.operation, resource: context.resource.copy(), os_code: context.os_code.copy(), cause: Val(cause.copy())})

@@ -10,7 +10,8 @@
 //
 // <spec> names the secrets (`root <function> <variable>...`), the functions
 // judged (`check <source path part>`, or `check <function>` for one function
-// of a file that is not judged whole), the functions whose result is public
+// of a file that is not judged whole), the harness files under a judged part
+// that are not judged (`harness <source path part>`), the functions whose result is public
 // (`public <function>`: a tag compare's verdict, a text layout class), the
 // types public wherever they sit (`public-type <type>`: error kinds,
 // algorithm ids, curve parameters), the public members of a struct whose
@@ -177,6 +178,9 @@ Spec: struct {
     expected: [String:String],
     // Parts of the source paths whose functions the check judges.
     checked: [String],
+    // Source files under a checked part that hold the entry's harness: they
+    // carry the secrets but are not judged.
+    harness: [String],
 }
 
 check_new: fn() -> Check {
@@ -995,12 +999,13 @@ member_keys: fn(c: Check, ty: String) -> [String] {
 /// the log does not tell it (an Option, a Result, an unlisted struct).
 type_size: fn(c: Check, ty: String) -> Int {
     if is_list(ty) { return 24 }
-    if ty == "Int" || ty == "I64" || ty == "U64" || ty == "Float" || ty == "String" {
-        return if ty == "String" { 24 } else { 8 }
+    if ty == {
+        "Int" | "I64" | "U64" | "Float" | "String" -> return if ty == "String" { 24 } else { 8 }
+        "I32" | "U32" | "Float32" | "Char" -> return 4
+        "I16" | "U16" -> return 2
+        "Bool" | "I8" | "U8" -> return 1
+        else -> {}
     }
-    if ty == "I32" || ty == "U32" || ty == "Float32" || ty == "Char" { return 4 }
-    if ty == "I16" || ty == "U16" { return 2 }
-    if ty == "Bool" || ty == "I8" || ty == "U8" { return 1 }
     if is_tuple(ty) {
         ^from: 0
         loop element in tuple_elements(ty) {
@@ -1347,14 +1352,14 @@ findings_of: fn(c: Check, spec: Spec, i: Int, seen: ^[String:Bool]) -> [String] 
         // A cleared callee or routine takes secret memory, never a secret word.
         word: any_value(c, ins)
         ^line: ""
-        if {
-            op == "call" -> {
+        if op == {
+            "call" -> {
                 base: key_base(c.op_callee[k])
                 if c.by_key.get(c.op_callee[k]) != None { skip }
                 if (spec.callees.get(base) != None || spec.runtime.get(base) != None) && !word { skip }
                 line = "{c.fn_base[f]} at `{c.op_text[k]}`: a secret reaches `{base}`, which the log does not hold"
             }
-            op == "call_runtime" -> {
+            "call_runtime" -> {
                 if spec.runtime.get(c.op_callee[k]) != None && !word { skip }
                 line = "{c.fn_base[f]} at `{c.op_text[k]}`: a secret reaches the runtime routine `{c.op_callee[k]}`"
             }
@@ -1373,8 +1378,12 @@ root_matches: fn(root: String, base: String) -> Bool {
 }
 
 /// Whether the function `base` of source file `file` is judged: a `check`
-/// part names its file (a path part) or the function itself.
+/// part names its file (a path part) or the function itself, and no
+/// `harness` part names its file.
 judged: fn(spec: Spec, file: String, base: String) -> Bool {
+    loop part in spec.harness {
+        if file.contains(part) { return false }
+    }
     loop part in spec.checked {
         if file.contains(part) || base == part { return true }
     }
@@ -1384,7 +1393,7 @@ judged: fn(spec: Spec, file: String, base: String) -> Bool {
 /// The spec in `text`, less the directive lines in `dropped` (each must be
 /// one of its lines).
 read_spec: fn(text: String, dropped: [String:Bool]) -> Spec {
-    ^spec: Spec{roots: [String:[String]]{}, public: [String:Bool]{}, callees: [String:Bool]{}, runtime: [String:Bool]{}, secret_structs: [String:Bool]{}, public_types: [String:Bool]{}, public_fields: [String:Bool]{}, public_tags: [String:Bool]{}, expected: [String:String]{}, checked: [String]{}}
+    ^spec: Spec{roots: [String:[String]]{}, public: [String:Bool]{}, callees: [String:Bool]{}, runtime: [String:Bool]{}, secret_structs: [String:Bool]{}, public_types: [String:Bool]{}, public_fields: [String:Bool]{}, public_tags: [String:Bool]{}, expected: [String:String]{}, checked: [String]{}, harness: [String]{}}
     ^seen: [String:Bool]{}
     loop raw in text.split("\n") {
         line: raw.trim()
@@ -1420,6 +1429,7 @@ read_spec: fn(text: String, dropped: [String:Bool]) -> Spec {
                 spec.expected[words[1].copy()] = why
             }
             "check" -> spec.checked.push(words[1].copy())
+            "harness" -> spec.harness.push(words[1].copy())
             else -> {}
         }
     }

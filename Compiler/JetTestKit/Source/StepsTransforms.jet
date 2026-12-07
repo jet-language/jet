@@ -120,31 +120,34 @@ kit_steps_strip_ansi: fn(text: String) -> String {
 
 // Terminal helper semantics of the PTY help steps, not a terminal emulator.
 kit_steps_terminal_transform: fn(text: String, name: String) -> String? {
-    if name == "visible_cols" {
-        ^result: [String]{}
-        loop line in kit_steps_rust_lines(text) {
-            result.push("{kit_steps_scalar_count(kit_steps_strip_sgr(line))}")
-        }
-        return Val(result.join("\n"))
-    }
-    if name == "cursor_up_counts" {
-        bytes: text.bytes()
-        ^result: [String]{}
-        ^i: 0
-        loop i + 3 < bytes.len() {
-            if bytes[i] == (U8{27}) && bytes[i + 1] == (U8{91}) && bytes[i + 2] >= (U8{48}) && bytes[i + 2] <= (U8{57}) {
-                ^end: i + 2
-                loop end < bytes.len() && bytes[end] >= (U8{48}) && bytes[end] <= (U8{57}) {
-                    end += 1
-                }
-                if end < bytes.len() && bytes[end] == (U8{65}) {
-                    result.push("{Int.parse(String.from_bytes(bytes.slice(i + 2, end)) !! return None) !! return None}")
-                    i = end
-                }
+    if name == {
+        "visible_cols" -> {
+            ^result: [String]{}
+            loop line in kit_steps_rust_lines(text) {
+                result.push("{kit_steps_scalar_count(kit_steps_strip_sgr(line))}")
             }
-            i += 1
+            return Val(result.join("\n"))
         }
-        return Val(result.join("\n"))
+        "cursor_up_counts" -> {
+            bytes: text.bytes()
+            ^result: [String]{}
+            ^i: 0
+            loop i + 3 < bytes.len() {
+                if bytes[i] == (U8{27}) && bytes[i + 1] == (U8{91}) && bytes[i + 2] >= (U8{48}) && bytes[i + 2] <= (U8{57}) {
+                    ^end: i + 2
+                    loop end < bytes.len() && bytes[end] >= (U8{48}) && bytes[end] <= (U8{57}) {
+                        end += 1
+                    }
+                    if end < bytes.len() && bytes[end] == (U8{65}) {
+                        result.push("{Int.parse(String.from_bytes(bytes.slice(i + 2, end)) !! return None) !! return None}")
+                        i = end
+                    }
+                }
+                i += 1
+            }
+            return Val(result.join("\n"))
+        }
+        else -> {}
     }
     esc: kit_steps_ascii_scalar(27)
     normalized: text.replace(kit_steps_ascii_scalar(13), "")
@@ -164,68 +167,74 @@ kit_steps_terminal_transform: fn(text: String, name: String) -> String? {
 }
 
 kit_steps_transform_one: fn(text: String, part: String) -> String? {
-    if part == "trim" { return Val(text.trim().copy()) }
-    if part == "trim_start" { return Val(strtext.trim_start(text)) }
-    if part == "trim_end" { return Val(strtext.trim_end(text)) }
-    if part == "strip_sgr" { return Val(kit_steps_strip_sgr(text)) }
-    if part == "strip_ansi" { return Val(kit_steps_strip_ansi(text)) }
-    if part == "normalize_failure_journey_paths" { return kit_steps_failure_paths(text) }
-    if part == "normalize_contract_source_arrow" { return Val(kit_steps_contract_arrow(text)) }
-    if part == "normalize_journey_paths" {
-        ^lines: [String]{}
-        loop line in kit_steps_rust_lines(text) {
-            open: kit_steps_byte_index(line, " (")
-            ^colon: Int?{None}
-            loop (index, byte) in line.bytes() {
-                if byte == (U8{58}) { colon = Val(index) }
-            }
-            if open == {
-                .Val(start) -> {
-                    if colon == {
-                        .Val(end) -> {
-                            // A line whose last colon comes before ` (`
-                            // names no journey path; it stays as it is.
-                            if end >= start + 2 && kit_steps_byte_slice(line, start + 2, end).contains(".jet") {
-                                lines.push("{kit_steps_byte_slice(line, 0, start + 2)}<source>:{kit_steps_byte_slice(line, end + 1, line.count_bytes())}")
-                                skip
-                            }
-                        }
-                        .None -> {}
-                    }
+    if part == {
+        "trim" -> return Val(text.trim().copy())
+        "trim_start" -> return Val(strtext.trim_start(text))
+        "trim_end" -> return Val(strtext.trim_end(text))
+        "strip_sgr" -> return Val(kit_steps_strip_sgr(text))
+        "strip_ansi" -> return Val(kit_steps_strip_ansi(text))
+        "normalize_failure_journey_paths" -> return kit_steps_failure_paths(text)
+        "normalize_contract_source_arrow" -> return Val(kit_steps_contract_arrow(text))
+        "normalize_journey_paths" -> {
+            ^lines: [String]{}
+            loop line in kit_steps_rust_lines(text) {
+                open: kit_steps_byte_index(line, " (")
+                ^colon: Int?{None}
+                loop (index, byte) in line.bytes() {
+                    if byte == (U8{58}) { colon = Val(index) }
                 }
-                .None -> {}
+                if open == {
+                    .Val(start) -> {
+                        if colon == {
+                            .Val(end) -> {
+                                // A line whose last colon comes before ` (`
+                                // names no journey path; it stays as it is.
+                                if end >= start + 2 && kit_steps_byte_slice(line, start + 2, end).contains(".jet") {
+                                    lines.push("{kit_steps_byte_slice(line, 0, start + 2)}<source>:{kit_steps_byte_slice(line, end + 1, line.count_bytes())}")
+                                    skip
+                                }
+                            }
+                            .None -> {}
+                        }
+                    }
+                    .None -> {}
+                }
+                lines.push(line)
             }
-            lines.push(line)
+            return Val("{lines.join("\n")}{if text.ends_with("\n") { "\n" } else { "" }}")
         }
-        return Val("{lines.join("\n")}{if text.ends_with("\n") { "\n" } else { "" }}")
+        else -> {}
     }
     if kit_expect_named(["final_frame", "cursor_up_counts", "visible_cols"], part) {
         return kit_steps_terminal_transform(text, part)
     }
-    if part == "strip_whitespace" || part == "strip_ascii_whitespace" {
-        bytes: text.bytes()
-        ^result: [U8]{}
-        ^index: 0
-        loop index < bytes.len() {
-            scalar: kit_steps_scalar(bytes, index)
-            whitespace: if part == "strip_whitespace" { kit_steps_unicode_space(scalar.value) } else { scalar.value == 32 || (scalar.value >= 9 && scalar.value <= 13) }
-            if !whitespace {
-                loop at in index..<scalar.next { result.push(bytes[at]) }
+    if part == {
+        "strip_whitespace" | "strip_ascii_whitespace" -> {
+            bytes: text.bytes()
+            ^result: [U8]{}
+            ^index: 0
+            loop index < bytes.len() {
+                scalar: kit_steps_scalar(bytes, index)
+                whitespace: if part == "strip_whitespace" { kit_steps_unicode_space(scalar.value) } else { scalar.value == 32 || (scalar.value >= 9 && scalar.value <= 13) }
+                if !whitespace {
+                    loop at in index..<scalar.next { result.push(bytes[at]) }
+                }
+                index = scalar.next
             }
-            index = scalar.next
+            return Val(String.from_bytes(result) !! panic("whitespace strip changed UTF-8"))
         }
-        return Val(String.from_bytes(result) !! panic("whitespace strip changed UTF-8"))
-    }
-    if part == "trim_lines" || part == "first_words" || part == "until_blank" {
-        ^lines: [String]{}
-        loop line in kit_steps_rust_lines(text) {
-            if part == "until_blank" && line == "" { break }
-            if part == "trim_lines" { lines.push(line.trim().copy()) } else if part == "first_words" {
-                words: kit_steps_whitespace_words(line)
-                if words.len() > 0 { lines.push(words[0].copy()) }
-            } else { lines.push(line) }
+        "trim_lines" | "first_words" | "until_blank" -> {
+            ^lines: [String]{}
+            loop line in kit_steps_rust_lines(text) {
+                if part == "until_blank" && line == "" { break }
+                if part == "trim_lines" { lines.push(line.trim().copy()) } else if part == "first_words" {
+                    words: kit_steps_whitespace_words(line)
+                    if words.len() > 0 { lines.push(words[0].copy()) }
+                } else { lines.push(line) }
+            }
+            return Val(lines.join("\n"))
         }
-        return Val(lines.join("\n"))
+        else -> {}
     }
     open: kit_steps_byte_index(part, "(") ?? return None
     name: kit_steps_byte_slice(part, 0, open)
@@ -240,94 +249,96 @@ kit_steps_transform_one: fn(text: String, part: String) -> String? {
         return Val(lines.join("\n"))
     }
     args: kit_steps_transform_args(body) ?? return None
-    if name == "bit_and" {
-        mask: kit_steps_mask(args[0]) ?? return None
-        ^values: [String]{}
-        loop line in kit_steps_rust_lines(text) {
-            number: Int.parse(line) !! return None
-            values.push("{number & mask}")
-        }
-        return Val(values.join("\n"))
-    }
-    if name == "filter" {
-        ^lines: [String]{}
-        negative: args[0] == "!~" || args[0] == "!^=" || args[0] == "!="
-        loop line in kit_steps_rust_lines(text) {
-            ^matched: negative
-            loop value in args.slice(1, args.len()) {
-                one: kit_steps_line_atom(line, args[0], value)
-                if negative { matched = matched && one } else { matched = matched || one }
+    if name == {
+        "bit_and" -> {
+            mask: kit_steps_mask(args[0]) ?? return None
+            ^values: [String]{}
+            loop line in kit_steps_rust_lines(text) {
+                number: Int.parse(line) !! return None
+                values.push("{number & mask}")
             }
-            if matched { lines.push(line) }
+            return Val(values.join("\n"))
         }
-        return Val(lines.join("\n"))
-    }
-    if name == "prepend" { return Val("{args[0]}{text}") }
-    if name == "append" { return Val("{text}{args[0]}") }
-    if name == "replace" { return Val(text.replace(args[0], args[1])) }
-    if name == "replace_first" {
-        at: kit_steps_byte_index(text, args[0]) ?? return Val(text)
-        return Val("{kit_steps_byte_slice(text, 0, at)}{args[1]}{kit_steps_byte_slice(text, at + args[0].count_bytes(), text.count_bytes())}")
-    }
-    if name == "strip_prefix" {
-        if !text.starts_with(args[0]) { return None }
-        return Val(kit_steps_byte_slice(text, args[0].count_bytes(), text.count_bytes()))
-    }
-    if name == "strip_prefix_lines" {
-        ^lines: [String]{}
-        loop line in kit_steps_rust_lines(text) {
-            if line.starts_with(args[0]) {
-                lines.push(kit_steps_byte_slice(line, args[0].count_bytes(), line.count_bytes()))
+        "filter" -> {
+            ^lines: [String]{}
+            negative: args[0] == "!~" || args[0] == "!^=" || args[0] == "!="
+            loop line in kit_steps_rust_lines(text) {
+                ^matched: negative
+                loop value in args.slice(1, args.len()) {
+                    one: kit_steps_line_atom(line, args[0], value)
+                    if negative { matched = matched && one } else { matched = matched || one }
+                }
+                if matched { lines.push(line) }
+            }
+            return Val(lines.join("\n"))
+        }
+        "prepend" -> return Val("{args[0]}{text}")
+        "append" -> return Val("{text}{args[0]}")
+        "replace" -> return Val(text.replace(args[0], args[1]))
+        "replace_first" -> {
+            at: kit_steps_byte_index(text, args[0]) ?? return Val(text)
+            return Val("{kit_steps_byte_slice(text, 0, at)}{args[1]}{kit_steps_byte_slice(text, at + args[0].count_bytes(), text.count_bytes())}")
+        }
+        "strip_prefix" -> {
+            if !text.starts_with(args[0]) { return None }
+            return Val(kit_steps_byte_slice(text, args[0].count_bytes(), text.count_bytes()))
+        }
+        "strip_prefix_lines" -> {
+            ^lines: [String]{}
+            loop line in kit_steps_rust_lines(text) {
+                if line.starts_with(args[0]) {
+                    lines.push(kit_steps_byte_slice(line, args[0].count_bytes(), line.count_bytes()))
+                }
+            }
+            return Val(lines.join("\n"))
+        }
+        "after_first" | "from_or_all" | "cut" -> {
+            at: kit_steps_byte_index(text, args[0]) ?? return if name == "after_first" { None } else { Val(text) }
+            if name == {
+                "after_first" -> return Val(kit_steps_byte_slice(text, at + args[0].count_bytes(), text.count_bytes()))
+                "from_or_all" -> return Val(kit_steps_byte_slice(text, at, text.count_bytes()))
+                else -> {}
+            }
+            ^result: kit_steps_byte_slice(text, 0, at)
+            loop result.ends_with("\n\n") {
+                result = kit_steps_byte_slice(result, 0, result.count_bytes() - 1)
+            }
+            if !result.ends_with("\n") { result = "{result}\n" }
+            return Val(result)
+        }
+        "after_last" -> return Val(if textparse.rfind(text, args[0]) == .Val(at) { kit_steps_byte_slice(text, at + args[0].count_bytes(), text.count_bytes()) } else { text.copy() })
+        "slice" -> {
+            start: Int.parse(args[0]) !! return None
+            end: Int.parse(args[1]) !! return None
+            bytes: text.bytes()
+            if start < 0 || start > end || end > bytes.len() { return None }
+            return Val(String.from_bytes(bytes.slice(start, end)) !! return None)
+        }
+        "skip_lines" -> {
+            lines: kit_steps_rust_lines(text)
+            count: Int.parse(args[0]) !! return None
+            if count < 0 { return None }
+            if count >= lines.len() { return Val("") }
+            return Val(lines.slice(count, lines.len()).join("\n"))
+        }
+        "line" -> {
+            lines: kit_steps_rust_lines(text)
+            index: Int.parse(args[0]) !! return None
+            if index < 0 || index >= lines.len() { return None }
+            return Val(lines[index].copy())
+        }
+        "split" -> {
+            parts: text.split(args[0]).to_list()
+            index: Int.parse(args[1]) !! return None
+            if index < 0 || index >= parts.len() { return None }
+            return Val(parts[index].copy())
+        }
+        "find_block" -> {
+            loop block in text.split(args[0]) {
+                if block.contains(args[2]) { return Val(block) }
             }
         }
-        return Val(lines.join("\n"))
-    }
-    if name == "after_first" || name == "from_or_all" || name == "cut" {
-        at: kit_steps_byte_index(text, args[0]) ?? return if name == "after_first" { None } else { Val(text) }
-        if name == "after_first" {
-            return Val(kit_steps_byte_slice(text, at + args[0].count_bytes(), text.count_bytes()))
-        }
-        if name == "from_or_all" { return Val(kit_steps_byte_slice(text, at, text.count_bytes())) }
-        ^result: kit_steps_byte_slice(text, 0, at)
-        loop result.ends_with("\n\n") {
-            result = kit_steps_byte_slice(result, 0, result.count_bytes() - 1)
-        }
-        if !result.ends_with("\n") { result = "{result}\n" }
-        return Val(result)
-    }
-    if name == "after_last" {
-        return Val(if textparse.rfind(text, args[0]) == .Val(at) { kit_steps_byte_slice(text, at + args[0].count_bytes(), text.count_bytes()) } else { text.copy() })
-    }
-    if name == "slice" {
-        start: Int.parse(args[0]) !! return None
-        end: Int.parse(args[1]) !! return None
-        bytes: text.bytes()
-        if start < 0 || start > end || end > bytes.len() { return None }
-        return Val(String.from_bytes(bytes.slice(start, end)) !! return None)
-    }
-    if name == "skip_lines" {
-        lines: kit_steps_rust_lines(text)
-        count: Int.parse(args[0]) !! return None
-        if count < 0 { return None }
-        if count >= lines.len() { return Val("") }
-        return Val(lines.slice(count, lines.len()).join("\n"))
-    }
-    if name == "line" {
-        lines: kit_steps_rust_lines(text)
-        index: Int.parse(args[0]) !! return None
-        if index < 0 || index >= lines.len() { return None }
-        return Val(lines[index].copy())
-    }
-    if name == "split" {
-        parts: text.split(args[0]).to_list()
-        index: Int.parse(args[1]) !! return None
-        if index < 0 || index >= parts.len() { return None }
-        return Val(parts[index].copy())
-    }
-    if name == "find_block" {
-        loop block in text.split(args[0]) {
-            if block.contains(args[2]) { return Val(block) }
-        }
+        else -> {}
     }
     None
 }

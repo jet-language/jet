@@ -1,0 +1,92 @@
+use core.mem
+
+Counter: struct {
+    region: mem.Region,
+    kept: [mem.Block],
+    taken: Int,
+    given: Int,
+
+    impl mem.Allocator {
+        allocate: fn(^self, size: Int, align: Int) -> mem.Block mem.AllocError! {
+            block: self.region.claim(size, align) ?? return Err(mem.AllocError{requested_bytes: size, allocator: "Counter"})
+            self.taken += 1
+            Ok(block)
+        }
+
+        release: fn(^self, block: ^^mem.Block) {
+            self.given += 1
+            self.kept.push(block)
+        }
+
+        resize: fn(^self, block: ^mem.Block, new_size: Int) -> Bool {
+            if new_size <= 0 || new_size >= block.size() { return false }
+            self.kept.push(block.split(new_size))
+            true
+        }
+    }
+}
+
+fill: fn(into: ^[Int], n: Int) {
+    loop i in 0..<n { into.push(i + 1) }
+}
+
+build: fn(n: Int) -> [Int] {
+    ^xs: [Int]{}
+    fill(^xs, n)
+    xs
+}
+
+stash: fn(into: ^[[Int]], list: ^^[Int]) {
+    into.push(list)
+}
+
+run: fn() {
+    region: mem.Region.reserve(1 << 20) !! panic("reserve")
+    ^counter: Counter{region: region, kept: [mem.Block]{}, taken: 0, given: 0}
+
+    ^lent_last: 0
+    #Context(allocator: counter) {
+        ^grown: [Int]{}
+        fill(^grown, 64)
+        lent_last = grown[63]
+    }
+    lent_taken: counter.taken
+    print("grown by a callee: {lent_last}, served {lent_taken > 0}")
+
+    ^built_len: 0
+    #Context(allocator: counter) {
+        ^outer: [[Int]]{}
+        outer.push(build(64))
+        built_len = outer[0].len()
+    }
+    built_taken: counter.taken
+    print("built by a callee: {built_len}, served {built_taken > lent_taken}")
+
+    ^kept_len: 0
+    #Context(allocator: counter) {
+        ^kept: [[Int]]{}
+        stash(^kept, build(64))
+        stash(^kept, build(64))
+        kept_len = kept.len() + kept[1].len()
+    }
+    kept_taken: counter.taken
+    print("kept by a callee: {kept_len}, served {kept_taken > built_taken}")
+
+    ^bound_len: 0
+    #Context(allocator: counter) {
+        loop _ in 0..<4 {
+            list: build(64)
+            bound_len += list.len()
+        }
+    }
+    bound_taken: counter.taken
+    print("bound in the block: {bound_len}, served {bound_taken > kept_taken}")
+
+    ^outside: [Int]{}
+    fill(^outside, 64)
+    print("outside the blocks: {outside.len()}, served {counter.taken > bound_taken}")
+    print("all released: {counter.taken == counter.given}")
+    #Unsafe("the counter's kept blocks were claimed from its region, which unmaps them all") {
+        consume(counter)
+    }
+}

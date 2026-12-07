@@ -1,0 +1,118 @@
+// Guard: Docs/Spec/spec.md keeps one boundary crossing grid under
+// `## Boundary crossings`. The grid has the time, schema, checker, evolution
+// and fact columns, and every row fills them. Every boundary feature in the
+// instance table names exactly one grid cell: a grid row, written as its time
+// with ` / ` (`build / manifest`), or a column every row carries
+// (`every row / Fact left`). Each ratified boundary rule has its row.
+use spec_links_files: core.files
+
+SPEC_LINKS_COLUMNS: [String]{"Time", "Schema named by", "Checked by", "Evolves by", "Fact left"}
+SPEC_LINKS_INSTANCE_COLUMNS: [String]{"Instance", "Grid cell", "Existing rule"}
+SPEC_LINKS_RULES: [String]{"literal", "manifest", "dependency", "link", "wire", "validation", "migration", "fact", "trust", "error"}
+
+// The trimmed cells of one markdown table line `| a | b |`.
+spec_links_cells: fn(line: String) -> [String] {
+    parts: line.trim().split("|").to_list()
+    ^cells: [String]{}
+    if parts.len() < 3 { return cells }
+    loop i in 1..<(parts.len() - 1) { cells.push(parts[i].trim()) }
+    cells
+}
+
+spec_links_has: fn(items: [String], item: String) -> Bool {
+    loop candidate in items {
+        if candidate == item { return true }
+    }
+    false
+}
+
+spec_links_same: fn(left: [String], right: [String]) -> Bool {
+    if left.len() != right.len() { return false }
+    loop i in 0..<left.len() {
+        if left[i] != right[i] { return false }
+    }
+    true
+}
+
+// The body rows of the table whose header is `header`, inside the
+// `## Boundary crossings` section of `text`.
+spec_links_table: fn(text: String, header: [String]) -> [[String]] {
+    ^rows: [[String]]{}
+    ^in_section: false
+    ^in_table: false
+    loop line in text.lines() {
+        if line.starts_with("## ") {
+            in_section = line.trim() == "## Boundary crossings"
+            in_table = false
+            skip
+        }
+        if !in_section { skip }
+        if !line.trim().starts_with("|") {
+            in_table = false
+            skip
+        }
+        cells: spec_links_cells(line)
+        if spec_links_same(cells, header) {
+            in_table = true
+            skip
+        }
+        if !in_table || cells.len() == 0 || cells[0].starts_with("---") { skip }
+        rows.push(cells)
+    }
+    rows
+}
+
+// Every way `text` breaks the one-grid rule, as readable lines.
+spec_links_grid_problems: fn(text: String) -> [String] {
+    ^problems: [String]{}
+    grid: spec_links_table(text, SPEC_LINKS_COLUMNS)
+    if grid.len() == 0 {
+        problems.push("no table with the columns `{SPEC_LINKS_COLUMNS.join(" | ")}` under `## Boundary crossings`")
+        return problems
+    }
+    ^cells: [String]{}
+    loop row in grid {
+        if row.len() != SPEC_LINKS_COLUMNS.len() || spec_links_has(row, "") {
+            problems.push("grid row `{row.join(" | ")}` leaves a column empty")
+            skip
+        }
+        cells.push(row[0].split(" — ").to_list().join(" / "))
+    }
+    loop column in SPEC_LINKS_COLUMNS { cells.push("every row / {column}") }
+    ^named: [String]{}
+    loop row in spec_links_table(text, SPEC_LINKS_INSTANCE_COLUMNS) {
+        if row.len() != SPEC_LINKS_INSTANCE_COLUMNS.len() {
+            problems.push("boundary feature row `{row.join(" | ")}` does not have one grid cell and one rule")
+            skip
+        }
+        if spec_links_has(named, row[0]) {
+            problems.push("boundary feature `{row[0]}` has two rows")
+        }
+        named.push(row[0].copy())
+        if !spec_links_has(cells, row[1]) {
+            problems.push("boundary feature `{row[0]}` names `{row[1]}`, which is not one grid cell")
+        }
+    }
+    loop rule in SPEC_LINKS_RULES {
+        if !spec_links_has(named, rule) {
+            problems.push("the {rule} rule names no grid cell")
+        }
+    }
+    problems
+}
+
+#Test("spec_links_boundary_grid") {
+    guards_enter_root()
+    text: spec_links_files.read("Docs/Spec/spec.md") !! panic("read Docs/Spec/spec.md: {err}")
+    problems: spec_links_grid_problems(text)
+    assert(problems.len() == 0, "the boundary crossing grid in Docs/Spec/spec.md:\n{problems.join("\n")}")
+}
+
+#Test("spec_links_boundary_grid_rejects_a_second_mechanism") {
+    sample: "## Boundary crossings\n\n| Time | Schema named by | Checked by | Evolves by | Fact left |\n| --- | --- | --- | --- | --- |\n| run — wire value | the type | decode | migration | origin |\n\n| Instance | Grid cell | Existing rule |\n| --- | --- | --- |\n| wire | run / wire value | one codec path |\n| plugin | load / plugin | a second mechanism |\n| wire | every row / Fact left | again |\n\n## Next\n\n| Instance | Grid cell | Existing rule |\n| --- | --- | --- |\n| outside | nowhere | not in the section |\n"
+    problems: spec_links_grid_problems(sample)
+    assert(spec_links_has(problems, "boundary feature `plugin` names `load / plugin`, which is not one grid cell"), problems.join("\n"))
+    assert(spec_links_has(problems, "boundary feature `wire` has two rows"), problems.join("\n"))
+    assert(spec_links_has(problems, "the trust rule names no grid cell"), problems.join("\n"))
+    assert(!spec_links_has(problems, "boundary feature `outside` names `nowhere`, which is not one grid cell"), problems.join("\n"))
+}

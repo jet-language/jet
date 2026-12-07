@@ -32,6 +32,8 @@ use jet_foundation.[
     types_intern_syntax,
     types_syntax,
     types_view,
+    sema_collection_is_iter,
+    sema_collection_iter_element,
 ]
 
 sema_expression_zip_family_name: fn(name: String) -> Bool {
@@ -45,29 +47,23 @@ sema_expression_zip_sequence_elem: fn(type_table: Interner, type_delta: [Interne
         .List(inner) -> return inner.copy()
         // copy: `inner` is a payload of read parameter `ty`, which keeps the original; the Val carrier owns this one
         .FixedList(inner, _) -> return inner.copy()
-        .Apply(name, args) -> {
-            if (name == "Iter" || name == "ViewIter") && args.len() == 1 { return args[0] }
-        }
+        .Apply(_, _) -> return sema_collection_iter_element(type_table, type_delta, ty)
         .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
     type_none()
 }
 
-sema_expression_zip_is_iter: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> Bool {
-    if types_view(type_table, type_delta, ty) == {
-        .Apply(name, args) -> return (name == "Iter" || name == "ViewIter") && args.len() == 1
-        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
-    }
-}
-
 sema_expression_zip_field_name: fn(index: Int, label: String?) -> String {
     if label == .Val(name) { return name.copy() }
-    if index == 0 { return "a" }
-    if index == 1 { return "b" }
-    if index == 2 { return "c" }
-    if index == 3 { return "d" }
-    if index == 4 { return "e" }
-    if index == 5 { return "f" }
+    if index == {
+        0 -> return "a"
+        1 -> return "b"
+        2 -> return "c"
+        3 -> return "d"
+        4 -> return "e"
+        5 -> return "f"
+        else -> {}
+    }
     "column_{index}"
 }
 
@@ -149,7 +145,7 @@ sema_expression_zip_family: fn(type_delta: ^[InternerDelta], method: String, inp
             return sema_expr_expected_owned(^type_delta, value, expected, environment, program, ^check.diagnostics)
         }
         receiver: inputs[0]
-        if sema_expression_zip_is_iter(program.registration_graph.interner, type_delta, receiver.ty) {
+        if sema_collection_is_iter(program.registration_graph.interner, type_delta, receiver.ty) {
             return sema_expr_expected(^type_delta, receiver, expected, environment, program, ^check.diagnostics)
         }
         value: sema_tree_node(program.registration_graph.interner, type_delta, result_ty, TExprKind.BuiltinMethod{receiver: receiver.copy(), operation: TBuiltinOp.ListLazy, args: [TExpr]{}}, span)
@@ -217,7 +213,7 @@ sema_expression_zip_family: fn(type_delta: ^[InternerDelta], method: String, inp
     tuple_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tuple{fields: tuple_fields.copy()})
     result_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: "Iter", args: [TypeID]{tuple_ty}})
     receiver: inputs[0]
-    field_types: [loop field in tuple_fields { field.ty }]
+    field_types: [loop field in tuple_fields { field.ty.copy() }]
     ^fill_mode: TZipFillMode.DefaultNone
     if method == "zip_pad" && fill_args.len() == 1 {
         if types_view(program.registration_graph.interner, type_delta, fill_args[0].ty) == {
@@ -228,8 +224,11 @@ sema_expression_zip_family: fn(type_delta: ^[InternerDelta], method: String, inp
         }
     }
     ^mode: TZipMode.Strict
-    if method == "zip_short" { mode = TZipMode.Short }
-    if method == "zip_pad" { mode = TZipMode.Pad }
+    if method == {
+        "zip_short" -> mode = TZipMode.Short
+        "zip_pad" -> mode = TZipMode.Pad
+        else -> {}
+    }
     operation: TBuiltinOp.Zip{mode: mode, fields: names, flatten: false, input_count: inputs.len(), fill_mode: fill_mode, field_types: field_types}
     ^lowered_args: [TExpr]{}
     loop index in 1..<inputs.len() { lowered_args.push(inputs[index].copy()) }
@@ -294,7 +293,7 @@ sema_expression_zip_consume_receiver: fn(type_delta: ^[InternerDelta], tables: A
             receiver_span: ident_view.span
             index: sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, name)) ?? return true
             binding: check.scopes.bindings[index]
-            if binding.symbol.kind == SymbolKind.Parameter && !sema_ownership_type_is_copy(program.registration_graph.interner, ^type_delta, receiver_type) && (binding.access == AccessConvention.Read || binding.access == AccessConvention.Write) {
+            if binding.symbol.kind == SymbolKind.Parameter && !sema_copy_scope_type_is_copy(^type_delta, receiver_type, environment, program) && (binding.access == AccessConvention.Read || binding.access == AccessConvention.Write) {
                 check.diagnostics.push(sema_error("E0120", receiver_span, "`{sema_name_text(program, check.context, name)}` was not moved here, so `.{method}()` can't take it", "this function has read access only and does not own the value", "call it on a copy, or take ownership: `{sema_name_text(program, check.context, name)}: ^^{type_name(types_syntax(program.registration_graph.interner, type_delta, receiver_type))}`"))
                 return false
             }
@@ -341,7 +340,7 @@ sema_expression_zip_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, 
             }
         }
     }
-    if sema_expression_zip_is_iter(program.registration_graph.interner, type_delta, receiver_value.ty) {
+    if sema_collection_is_iter(program.registration_graph.interner, type_delta, receiver_value.ty) {
         if !sema_expression_zip_consume_receiver(^type_delta, tables, receiver, receiver_value.ty, method, program, environment, ^check) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }

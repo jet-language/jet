@@ -52,7 +52,7 @@ strategic guidance document.
 | Language checks | The semantic checker ([`Compiler/JetSema/`](../Compiler/JetSema/Source/)) and [tests](../Tests/) |
 | Core APIs and runtime meaning | [Core library sources](../Core/) and the [Prelude](../Compiler/Prelude/) |
 | Diagnostic text | [Diagnostic registry](../Compiler/Prelude/Diagnostics.jet), [UI snapshots](../Tests/UI/), and `jet explain Jet.Name` |
-| Commands and flags | `jet help` and the [command registry](../Compiler/JetFoundation/Source/Registry/CLICommands.jet) |
+| Commands and flags | `jet help --all` and the [command registry](../Compiler/JetFoundation/Source/Registry/CLICommands.jet) |
 
 The Jet-authored compiler under `Compiler/` is the production implementation;
 it builds itself from an admitted seed compiler. See

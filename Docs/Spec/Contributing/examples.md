@@ -77,6 +77,7 @@ jet test Compiler --profile cases                           # Tests/Cases
 jet test Compiler --profile packages                        # the #Tests of every other package under Compiler/ and Jetpack/
 jet test Compiler --profile core                            # every Core #Test at optimize O0, O1 and O2
 jet test Compiler --profile fuzz                            # Tests/Fuzz/Sema: check verdicts, differential runs agree at O0, O1 and O2
+jet test Compiler --profile sqllogictest                    # the pinned public sqllogictest corpus on the Jet SQL engine; Tests/Data/SQLLogicTest/manifest.tsv names its cache
 jet test Compiler --profile full                            # every package's and Core's #Tests, all three corpora, fuzz, selfhost and perf
 jet test Compiler --profile corpora                         # all three corpora, no #Tests
 jet test Compiler --profile golden Basics/FizzBuzz          # rows whose ID contains the filter

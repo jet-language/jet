@@ -312,7 +312,7 @@ ir_pool_facts: fn(p: IRProgram, pins: ^^[IRPoolMark]) -> IRPoolFacts {
         facts.facts[row].bounded = false
         facts.facts[row].lineage = "compile-time code read its layout"
         _: name_intern(^facts.removed, pin.key)
-        facts.facts[row].pin = pin.cause
+        facts.facts[row].pin = pin.cause.copy()
     }
     facts
 }
@@ -460,7 +460,7 @@ ir_pool_refuted: fn(facts: IRPoolFacts, marks: ^^[IRPoolMark], m: IRModule, entr
     loop mark in marks.move() {
         row: name_column_get(facts.keys, facts.rows, mark.key) ?? skip
         if facts.facts[row].lineage != "" { skip }
-        ^cause: mark.cause
+        ^cause: mark.cause.copy()
         if cause == "" {
             stores[row] = stores[row] + 1
             if stores[row] > 1 { cause = "more than one store of it is made" } else if reentered { cause = "the program entry that makes its store may run again" }
@@ -470,7 +470,7 @@ ir_pool_refuted: fn(facts: IRPoolFacts, marks: ^^[IRPoolMark], m: IRModule, entr
         loop earlier in refuted {
             if earlier.key == mark.key { known = true }
         }
-        if !known { refuted.push(IRPoolMark{key: mark.key, cause: cause}) }
+        if !known { refuted.push(IRPoolMark{key: mark.key.copy(), cause: cause}) }
     }
     refuted
 }
@@ -490,7 +490,7 @@ ir_pool_candidates: fn(facts: IRPoolFacts) -> Bool {
 ir_pool_refute: fn(facts: ^IRPoolFacts, refuted: ^^[IRPoolMark]) {
     loop mark in refuted.move() {
         row: name_column_get(facts.keys, facts.rows, mark.key) ?? skip
-        facts.facts[row].lineage = mark.cause
+        facts.facts[row].lineage = mark.cause.copy()
     }
 }
 
@@ -507,10 +507,14 @@ ir_pool_generic_names: fn(p: IRProgram) -> NameTable {
 }
 
 // Whether `ty` names a type parameter of `generics` that no declared type
-// shares: a store of it may be any element type's.
+// shares, or a projection of one (`S.Item`, ir_instance_projections): a
+// store of it may be any element type's.
 ir_pool_open: fn(p: IRProgram, generics: NameTable, ty: TypeID) -> Bool {
     if type_view(p.interner, ty) == {
-        .Named(name) -> name_find(generics, name) != None && ir_type_def(p, name) == None
+        .Named(name) -> {
+            parameter: if name.split_once(".") == .Val(projected) { projected.before } else { name.copy() }
+            name_find(generics, parameter) != None && ir_type_def(p, name) == None
+        }
         .Apply(_, args) -> {
             loop arg in args {
                 if ir_pool_open(p, generics, arg) { return true }
@@ -651,10 +655,10 @@ ir_pool_reflect: fn(m: ^IRModule, p: IRProgram, fields: [TComptimeField]) -> [TC
     // copy: the caller keeps the record as checked; the answer is its own.
     loop field in fields.copy() {
         if field.name == "fields" {
-            answered.push(TComptimeField{name: field.name, value: ir_pool_reflect_offsets(^m, p, row, field.value.move(), false)})
+            answered.push(TComptimeField{name: field.name.copy(), value: ir_pool_reflect_offsets(^m, p, row, field.value.move(), false)})
         } else if field.name == "layout" {
             if field.value.move() == .Struct(type_name, members) {
-                answered.push(TComptimeField{name: field.name, value: ir_pool_reflect_layout(^m, p, row, ^^type_name, ^^members)})
+                answered.push(TComptimeField{name: field.name.copy(), value: ir_pool_reflect_layout(^m, p, row, ^^type_name, ^^members)})
             }
         } else {
             answered.push(field)
@@ -695,13 +699,13 @@ ir_pool_reflect_layout: fn(m: ^IRModule, p: IRProgram, row: Int, type_name: ^^St
     ^laid: [TComptimeField]{}
     loop member in members.move() {
         if member.name == "size" {
-            laid.push(TComptimeField{name: member.name, value: ir_pool_reflect_int(m.types[row].size)})
+            laid.push(TComptimeField{name: member.name.copy(), value: ir_pool_reflect_int(m.types[row].size)})
         } else if member.name == "alignment" {
-            laid.push(TComptimeField{name: member.name, value: ir_pool_reflect_int(m.types[row].align)})
+            laid.push(TComptimeField{name: member.name.copy(), value: ir_pool_reflect_int(m.types[row].align)})
         } else if member.name == "stride" {
-            laid.push(TComptimeField{name: member.name, value: ir_pool_reflect_int(ir_list_stride(m, row))})
+            laid.push(TComptimeField{name: member.name.copy(), value: ir_pool_reflect_int(ir_list_stride(m, row))})
         } else if member.name == "fields" {
-            laid.push(TComptimeField{name: member.name, value: ir_pool_reflect_offsets(^m, p, row, member.value.move(), true)})
+            laid.push(TComptimeField{name: member.name.copy(), value: ir_pool_reflect_offsets(^m, p, row, member.value.move(), true)})
         } else {
             laid.push(member)
         }
@@ -735,9 +739,9 @@ ir_pool_reflect_record: fn(m: ^IRModule, p: IRProgram, row: Int, type_name: ^^St
     ^laid: [TComptimeField]{}
     loop item in members.move() {
         if item.name == "offset" {
-            laid.push(TComptimeField{name: item.name, value: ir_pool_reflect_int(member.offset)})
+            laid.push(TComptimeField{name: item.name.copy(), value: ir_pool_reflect_int(member.offset)})
         } else if item.name == "size" && sized {
-            laid.push(TComptimeField{name: item.name, value: ir_pool_reflect_int(size)})
+            laid.push(TComptimeField{name: item.name.copy(), value: ir_pool_reflect_int(size)})
         } else {
             laid.push(item)
         }

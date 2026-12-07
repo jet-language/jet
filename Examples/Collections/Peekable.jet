@@ -1,0 +1,58 @@
+// `it.peekable()` looks at the next item without consuming it. The first
+// peek after a consume pulls that item from the source, so its pull runs
+// there, once: a second peek sees the same buffered item. `next_if` consumes
+// the item only when its test accepts it. `next_if_map` hands the item to a
+// step that takes it or gives it, or a replacement, back. `peek_mut` and
+// `next_if_map_mut` change the buffered item in place. A peeked view is a
+// loan of the Peekable, so it ends before the next consume.
+use core.collections.[ReadStep]
+
+Ticket: struct {
+    name: String,
+
+    impl Close {
+        close: fn(^^self) { print("closed {self.name}") }
+    }
+}
+
+traced: fn(items: [Int]) -> Iter<Int> {
+    items.lazy().map(fn(n: Int) {
+        print("pull {n}")
+        n
+    })
+}
+
+// An even item is taken as text; an odd one goes back, ten times larger.
+describe: fn(n: ^^Int) -> ReadStep<Int, String> {
+    if n % 2 == 0 { return ReadStep.Take("even {n}") }
+    ReadStep.Keep(n * 10)
+}
+
+run: fn() {
+    ^numbers: traced([1, 2, 3, 4, 5, 6]).peekable()
+    if numbers.peek() == .Val(next) { print("peek {next[0]}") }
+    if numbers.peek() == .Val(next) { print("peek again {next[0]}") }
+    print(numbers.next_if(fn(n: Int) { n > 1 }))
+    print(numbers.next_if(fn(n: Int) { n == 1 }))
+    print(numbers.next_if_map(describe))
+    print(numbers.next_if_map(describe))
+    print(numbers.next())
+    if numbers.peek_mut() == .Val(slot) { slot[0] = 40 }
+    print(numbers.next())
+    print(numbers.next_if_map_mut(fn(n: ^Int) {
+        n += 100
+        if n > 200 { Val("big {n}") } else { None }
+    }))
+    print(numbers.next())
+    print(numbers.next())
+    print(numbers.peek() == None)
+
+    // An accepted consume hands the item over: it closes once, with its new
+    // owner, and the one still waiting closes with the Peekable.
+    ^desk: [Ticket]{{name: "a"}, {name: "b"}}.lazy().peekable()
+    if desk.next_if(fn(t: Ticket) { t.name == "a" }) == .Val(first) {
+        print("took {first.name}")
+    }
+    if desk.peek() == .Val(next) { print("waiting {next[0].name}") }
+    print("end")
+}

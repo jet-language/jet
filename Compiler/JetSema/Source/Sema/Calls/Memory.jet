@@ -28,6 +28,7 @@ use jet_foundation.[
     AST_EMPTY_CALL_ARG_FLAGS,
     measure_literal_value,
     module_is_core,
+    core_identity_in_module,
     ir_runtime_handle_row,
     ASTTables,
     ExprNode,
@@ -135,11 +136,11 @@ sema_call_memory_pin: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: 
     if sema_pin_type(program.registration_graph.interner, type_delta, checked.ty) {
         return sema_expr_expected_owned(^type_delta, checked, expected, environment, program, ^check.diagnostics)
     }
-    parameter: SemaCallParam{label: "place", name: "place", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Write, ty: checked.ty, variadic: false}
+    parameter: SemaCallParam{label: "place", name: "place", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Write, ty: checked.ty.copy(), variadic: false}
     ^call_args: [CallArg]{argument.copy()}
     ownership: sema_ownership_check_call_arguments(^type_delta, tables, ^check.tables_own, program, environment, ^check.state, "pin", [SemaCallParam]{parameter}, ^call_args, check.scopes, ^check.diagnostics)
     if !ownership.accepted { return None }
-    pinned_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: SEMA_CORE_PIN, args: [TypeID]{checked.ty}})
+    pinned_ty: types_make(program.registration_graph.interner, ^type_delta, TypeView.Apply{name: SEMA_CORE_PIN, args: [TypeID]{checked.ty.copy()}})
     pinned: sema_tree_node(program.registration_graph.interner, type_delta, pinned_ty, TExprKind.Borrow{place: checked, access: AccessConvention.Write}, span)
     sema_expr_expected_owned(^type_delta, pinned, expected, environment, program, ^check.diagnostics)
 }
@@ -152,20 +153,37 @@ SEMA_MEMORY_ARENA: "<corelib>/core.mem.Arena"
 // (`context.scratch`, a view of the task's arena, answers the same methods):
 // the runtime type its handle row declares (`JetArena`, IR_RUNTIME_HANDLES)
 // without the runtime's prefix, bare or by Core identity, as the IR names it
-// (BuildRoutes.jet ir_allocator_family).
+// (BuildRoutes.jet ir_allocator_family). An allocator is a core.mem
+// declaration carried by a runtime handle that never clones: it owns its
+// storage (Core/Mem/Mem.jet), where core.mem's cloned rows are values.
 sema_call_memory_allocator_name: fn(type_table: Interner, type_delta: [InternerDelta], ty: TypeID) -> String? {
     if types_view(type_table, type_delta, ty) == .Named(name) {
+        if !core_identity_in_module(name, "core.mem") { return None }
         row: ir_runtime_handle_row(name) ?? return None
-        family: IR_RUNTIME_HANDLES[row].runtime.removeprefix("Jet")
-        if family == "Arena" || family == "Bump" || family == "Pool" || family == "Fixed" {
-            return Val(family)
-        }
-        return None
+        if IR_RUNTIME_HANDLES[row].clone { return None }
+        return Val(IR_RUNTIME_HANDLES[row].runtime.removeprefix("Jet"))
     }
     if types_view(type_table, type_delta, ty) == .Tagged(marker, inner) && marker == (TagMarker.Internal{internal_tag: InternalTag.AllocatorView}) {
         return sema_call_memory_allocator_name(type_table, type_delta, inner)
     }
     return None
+}
+
+// Whether allocator `ty` keeps its storage in its caller's frame: its
+// core.mem declaration has a constructor that fills FixedFrame
+// (sema_call_try_memory_fixed). A view of an allocator answers for the
+// allocator it views.
+sema_call_memory_frame_allocator: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment) -> Bool {
+    if types_view(program.registration_graph.interner, type_delta, ty) == .Tagged(marker, inner) && marker == (TagMarker.Internal{internal_tag: InternalTag.AllocatorView}) {
+        return sema_call_memory_frame_allocator(^type_delta, inner, program, environment)
+    }
+    row: sema_type_resolve_nominal_row(^type_delta, program.registration_graph, ty, environment.module_identity) ?? return false
+    if !module_is_core(program.registration_graph.modules[row.module_index].module_identity) { return false }
+    loop function in program.registration_graph.modules[row.module_index].nominals[row.row].methods {
+        if function.declaration.markers.len() == 0 { skip }
+        if sema_core_role(function.declaration.markers, program.registration_graph, program.registration_graph.modules[row.module_index].module_identity) == SEMA_CORE_ROLE_FIXED_FRAME { return true }
+    }
+    false
 }
 
 sema_call_memory_discard_args: fn(type_delta: ^[InternerDelta], tables: ASTTables, args: [CallArg], program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) {
@@ -420,12 +438,13 @@ sema_call_memory_allocator_method: fn(type_delta: ^[InternerDelta], tables: ASTT
         // An allocator's storage is the runtime's audited interior-mutable
         // storage, so `arena.reset()` runs no write-capability gate (a `:` arena
         // resets) and invalidates the arena's views below instead of refusing
-        // them. Only `Fixed` refuses while a view of its owner is live.
+        // them. Only an allocator in its caller's frame (`Fixed`) refuses while
+        // a view of its owner is live.
         sema_ownership_note_call_receiver(tables, check.tables_own, ^check.state, receiver, AccessConvention.Write)
         if sema_ownership_block_allocator_refuses(check.state, sema_ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, check.tables_own, receiver, check.scopes, check.state), "be reset", span, ^check.diagnostics) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
-        if name == "Fixed" && !sema_ownership_check_write_change(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, ^check.state, receiver, "be reset", check.scopes, ^check.diagnostics) {
+        if sema_call_memory_frame_allocator(^type_delta, receiver_value.ty, program, environment) && !sema_ownership_check_write_change(program.registration_graph.interner, ^type_delta, program.registration_graph.interner.names, tables, check.tables_own, ^check.state, receiver, "be reset", check.scopes, ^check.diagnostics) {
             return SemaMethodSpecialCheck{handled: true, value: None}
         }
         result_type: TYPE_ID_UNIT
@@ -451,7 +470,7 @@ sema_call_memory_allocator_method: fn(type_delta: ^[InternerDelta], tables: ASTT
         return SemaMethodSpecialCheck{handled: true, value: sema_expr_expected(^type_delta, value, expected, environment, program, ^check.diagnostics)}
     }
     payload: sema_check_expression(^type_delta, tables, updated_args[0].expr, type_none(), program, environment, ^check) ?? return SemaMethodSpecialCheck{handled: true, value: None}
-    parameter: SemaCallParam{label: "value", name: "value", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Move, ty: payload.ty, variadic: false}
+    parameter: SemaCallParam{label: "value", name: "value", zone: ParamZone.Either, default: None, default_ref: None, convention: AccessConvention.Move, ty: payload.ty.copy(), variadic: false}
     // `arena.alloc(v)` records no receiver write: it reads the allocator
     // handle (only `reset` writes it). On an allocator name that read is no
     // place read, so the arena's own views never meet it; the name's moves were
@@ -460,7 +479,7 @@ sema_call_memory_allocator_method: fn(type_delta: ^[InternerDelta], tables: ASTT
     if !ownership.accepted || !ownership.complete {
         return SemaMethodSpecialCheck{handled: true, value: None}
     }
-    view: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tagged{marker: TagMarker.Internal{internal_tag: InternalTag.AllocatorView}, inner: payload.ty})
+    view: types_make(program.registration_graph.interner, ^type_delta, TypeView.Tagged{marker: TagMarker.Internal{internal_tag: InternalTag.AllocatorView}, inner: payload.ty.copy()})
     named_id: types_make(program.registration_graph.interner, ^type_delta, TypeView.Named{name: SEMA_CORE_ALLOC_ERROR})
     result: if method == "try_alloc" { types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: view, err: named_id}) } else { view }
     operation: if method == "try_alloc" { BodyHandleOp.AllocTryAlloc } else { BodyHandleOp.AllocAlloc }

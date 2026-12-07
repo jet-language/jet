@@ -90,7 +90,9 @@ ListScan: struct {
 
 // ---- Reorder ----
 
-apply_reorder_statements: fn(checker: LSPChecker, path: String, src: String, graph_id: String, moved: Span, anchor: Span, position: String) -> String Err! {
+// Move one statement before or after another of the same block. A preview
+// returns the checked, formatted diff and writes nothing.
+apply_reorder_statements: fn(checker: LSPChecker, path: String, src: String, graph_id: String, moved: Span, anchor: Span, position: String, preview: Bool) -> String Err! {
     func: checked_func_for_graph(checker, path, src, graph_id)!
     ^locs: [StatementLoc]{}
     ^block: [Int]{}
@@ -102,14 +104,17 @@ apply_reorder_statements: fn(checker: LSPChecker, path: String, src: String, gra
     if !same_block(locs[moved_at].block, locs[anchor_at].block) {
         return Err(edit_error("bad_request", "can't move a step into a different branch yet"))
     }
-    if locs[moved_at].index == locs[anchor_at].index { return Ok(edit_ok(false, path)) }
+    if locs[moved_at].index == locs[anchor_at].index {
+        if preview { return Ok(preview_ok(path, src, src)) }
+        return Ok(edit_ok(false, path))
+    }
     if moved_full.start <= anchor_full.start && anchor_full.start < moved_full.end {
         return Err(edit_error("bad_request", "can't anchor a step inside the moved source yet"))
     }
     ^insert: 0
-    if {
-        position == "before" -> { insert = anchor_full.start }
-        position == "after" -> { insert = anchor_full.end }
+    if position == {
+        "before" -> { insert = anchor_full.start }
+        "after" -> { insert = anchor_full.end }
         else -> {
             return Err(edit_error("bad_request", "Canvas reorder position must be before or after"))
         }
@@ -125,7 +130,9 @@ apply_reorder_statements: fn(checker: LSPChecker, path: String, src: String, gra
     if insert < 0 { insert = 0 }
     rest_bytes: rest.bytes()
     if insert > rest_bytes.len() { insert = rest_bytes.len() }
-    write_checked_formatted(checker, path, src, "{foundation_byte_text(rest_bytes, 0, insert)}{chunk}{foundation_byte_text(rest_bytes, insert, rest_bytes.len())}")!
+    candidate: "{foundation_byte_text(rest_bytes, 0, insert)}{chunk}{foundation_byte_text(rest_bytes, insert, rest_bytes.len())}"
+    if preview { return Ok(preview_ok(path, src, checked_formatted(checker, path, candidate)!)) }
+    write_checked_formatted(checker, path, src, candidate)!
 }
 
 loc_by_anchor: fn(locs: [StatementLoc], anchor: Span) -> Int? {
@@ -174,28 +181,30 @@ apply_exec_convergence: fn(checker: LSPChecker, path: String, src: String, graph
     }
     index: checked.index ?? return Err(edit_error("check", "Canvas could not resolve convergence captures: the check built no semantic index"))
     params: convergence_params(index, doc.path, target.span)!
-    arg_names: [loop param in params { param.name }]
+    arg_names: [loop param in params { param.name.copy() }]
     args: arg_names.join(", ")
     ^call_name: function
     ^edits: [TextEdit]{}
-    if strategy == "helper" {
-        name: helper_name.copy() ?? ""
-        if name == "" {
-            return Err(edit_error("bad_request", "Canvas exact-body helper choice has no helper name"))
+    if strategy == {
+        "helper" -> {
+            name: helper_name.copy() ?? ""
+            if name == "" {
+                return Err(edit_error("bad_request", "Canvas exact-body helper choice has no helper name"))
+            }
+            validate_ident(name)!
+            if (exact_body_helper_name(doc.ast_names, doc.tables, doc.items, src, target_text, func.name) ?? "") != name {
+                return Err(edit_error("stale", "The selected helper body no longer matches the converged source"))
+            }
+            call_name = name
         }
-        validate_ident(name)!
-        if (exact_body_helper_name(doc.ast_names, doc.tables, doc.items, src, target_text, func.name) ?? "") != name {
-            return Err(edit_error("stale", "The selected helper body no longer matches the converged source"))
+        "extract" -> {
+            if function_name_exists(doc.ast_names, doc.items, function) {
+                return Err(edit_error("bad_request", "Canvas helper name already exists; choose another name"))
+            }
+            signature_parts: [loop param in params { "{param.name}: {param.ty}" }]
+            edits.push(edit(Span{start: 0, end: 0}, "{function}: fn({signature_parts.join(", ")}) {{\n{target_text.trim()}\n}}\n\n"))
         }
-        call_name = name
-    }
-    if strategy == "extract" {
-        if function_name_exists(doc.ast_names, doc.items, function) {
-            return Err(edit_error("bad_request", "Canvas helper name already exists; choose another name"))
-        }
-        signature_parts: [loop param in params { "{param.name}: {param.ty}" }]
-        body_lines: [loop line in target_text.lines() { "    {line.trim()}\n" }]
-        edits.push(edit(Span{start: 0, end: 0}, "{function}: fn({signature_parts.join(", ")}) {{\n{body_lines.join("")}}}\n\n"))
+        else -> {}
     }
     if strategy != "duplicate" {
         suffix: foundation_byte_text(src.bytes(), target.span.end, target.full.end)
@@ -210,6 +219,23 @@ apply_exec_convergence: fn(checker: LSPChecker, path: String, src: String, graph
 // The locals and parameters `target` reads, in source order, each with the
 // type its definition records.
 convergence_params: fn(index: SemIndex, module_path: String, target: Span) -> [NamedType] Err! {
+    ^params: [NamedType]{}
+    ^seen: [String:Bool]{}
+    loop at in ordered_references(index, module_path, target) {
+        reference: index.references[at]
+        anchor: reference.target ?? skip
+        found: binding_value(index, anchor.module_path, anchor.def_span)!
+        value: found ?? skip
+        if seen.has_key(reference.name) { skip }
+        seen[reference.name] = true
+        params.push(NamedType{name: reference.name.copy(), ty: value.ty.copy()})
+    }
+    Ok(params)
+}
+
+// The references of `module_path` inside `target`, as indexes into
+// `index.references`, in source order.
+ordered_references: fn(index: SemIndex, module_path: String, target: Span) -> [Int] {
     ^order: [Int]{}
     loop (at, reference) in index.references {
         if reference.module_path == module_path && reference.span.start >= target.start && reference.span.end <= target.end {
@@ -225,32 +251,193 @@ convergence_params: fn(index: SemIndex, module_path: String, target: Span) -> [N
             cursor -= 1
         }
     }
-    ^params: [NamedType]{}
+    order
+}
+
+// A local or parameter as a value crossing an edit's edge: its name, its type
+// as source spells it, and whether its binding is mutable.
+BindingValue: struct {
+    name: String,
+    ty: String,
+    mutable: Bool,
+}
+
+// The local or parameter defined at `def_span` of `module_path`; None for any
+// other definition.
+binding_value: fn(index: SemIndex, module_path: String, def_span: Span) -> BindingValue? Err! {
+    loop definition in index.definitions {
+        def: definition.def
+        if def.module_path != module_path || !same_span(def.def_span, def_span) { skip }
+        if {
+            def.kind == .Local(mutable, local_ty) -> {
+                found: local_ty.copy() ?? return Err(edit_error("ambiguous", "Canvas could not preserve the type of `{def.name}`"))
+                return Ok(Val(BindingValue{name: def.name.copy(), ty: type_name(found), mutable: mutable}))
+            }
+            def.kind == .Param(param_ty) -> {
+                return Ok(Val(BindingValue{name: def.name.copy(), ty: type_name(param_ty), mutable: false}))
+            }
+        }
+        return Ok(None)
+    }
+    Ok(None)
+}
+
+// ---- Collapse extraction ----
+
+// Replace the statements a collapsed region views with a call of a new helper
+// `function`, written after the function that held them, and drop the
+// region's hint. The helper's parameters are the locals and parameters the
+// statements read from outside the region; the bindings they make that later
+// source reads are its result, one value or a record destructured again at
+// the call. A statement that leaves the region (return, break, continue)
+// keeps it in place, and the candidate must check like every other edit.
+apply_extract_collapsed_region: fn(checker: LSPChecker, path: String, src: String, region_id: String, function: String) -> String Err! {
+    validate_ident(function)!
+    projection: projection_for_edit(checker, path, src)!
+    hint: find_hint_region(src, projection.json, region_id, "collapse") ?? return Err(edit_error("not_found", "Canvas collapsed region no longer exists"))
+    region: hint.anchor
+    if region.start >= region.end || region.end > src.count_bytes() {
+        return Err(edit_error("bad_request", "Canvas collapsed region span is stale"))
+    }
+    checked: checked_source(checker, path, src)!
+    doc: checked.modules[checked.at]
+    func: find_func_containing_span(doc.ast_names, doc.tables, doc.items, region) ?? return Err(edit_error("not_found", "Canvas collapsed region is not inside a function"))
+    if function_name_exists(doc.ast_names, doc.items, function) {
+        return Err(edit_error("bad_request", "Canvas helper name already exists; choose another name"))
+    }
+    if region_leaves(func.tables, func.body, region) {
+        return Err(edit_error("bad_request", "Canvas extract cannot move a return, break or continue out of its function"))
+    }
+    index: checked.index ?? return Err(edit_error("check", "Canvas could not resolve the region's captures: the check built no semantic index"))
+    shape: RegionShape{
+        region: region,
+        hint_line: Span{start: hint.hint_span.start, end: line_after(src, hint.hint_span.start)},
+        helper_at: func.span.end,
+        params: region_captures(index, doc.path, region)!,
+        returns: region_returns(index, doc.path, region, func.span)!,
+    }
+    ^changeable: false
+    loop value in shape.returns {
+        if value.mutable { changeable = true }
+    }
+    // A changeable binding stays changeable at the call only when later
+    // source still changes it; otherwise the checker refuses the `^` and the
+    // call binds it plainly.
+    marked: extract_source(src, shape, function, true)!
+    formatted: checked_formatted(checker, path, marked) !! {
+        if !changeable { return Err(err) }
+        checked_formatted(checker, path, extract_source(src, shape, function, false)!)!
+    }
+    write_candidate(path, src, formatted)!
+}
+
+// Where a collapsed region's extraction cuts and writes, and the values that
+// cross its edge.
+RegionShape: struct {
+    region: Span,
+    hint_line: Span,
+    helper_at: Int,
+    params: [BindingValue],
+    returns: [BindingValue],
+}
+
+// `src` with the region replaced by a call of the helper `function` and the
+// helper written after the function that held it; `marks` keeps the `^` of
+// each changeable binding the call returns.
+extract_source: fn(src: String, shape: RegionShape, function: String, marks: Bool) -> String Err! {
+    open: "{{"
+    close: "}}"
+    body: foundation_byte_text(src.bytes(), shape.region.start, shape.region.end).trim_end()
+    params: [loop param in shape.params { "{param.name}: {param.ty}" }]
+    args: [loop param in shape.params { param.name.copy() }]
+    signature: params.join(", ")
+    call: "{function}({args.join(", ")})"
+    ^helper: "{function}: fn({signature}) {open}\n{body}\n{close}"
+    ^call_line: call.copy()
+    if shape.returns.len() == 1 {
+        value: shape.returns[0]
+        mark: if marks && value.mutable { "^" } else { "" }
+        helper = "{function}: fn({signature}) -> {value.ty} {open}\n{body}\n{value.name}\n{close}"
+        call_line = "{mark}{value.name}: {call}"
+    }
+    if shape.returns.len() > 1 {
+        fields: [loop value in shape.returns { "{value.name}: {value.ty}" }]
+        record: [loop value in shape.returns { "{value.name}: {value.name}" }]
+        names: [loop value in shape.returns { if marks && value.mutable { "^{value.name}" } else { value.name.copy() } }]
+        helper = "{function}: fn({signature}) -> {open}{fields.join(", ")}{close} {open}\n{body}\n{open}{record.join(", ")}{close}\n{close}"
+        call_line = "{open}{names.join(", ")}{close}: {call}"
+    }
+    indent: indentation_at(src, line_after(src, shape.region.start) - 1)
+    ^replaced: shape.region
+    ^edits: [TextEdit]{}
+    if shape.hint_line.start == shape.region.end {
+        replaced = Span{start: shape.region.start, end: shape.hint_line.end}
+    } else {
+        edits.push(edit(shape.hint_line, ""))
+    }
+    edits.push(edit(replaced, "{indent}{call_line}\n"))
+    edits.push(edit(Span{start: shape.helper_at, end: shape.helper_at}, "\n\n{helper}"))
+    jet_driver_apply_edits(src, edits) !! return Err(edit_error("overlap", "Canvas extract source edits overlapped"))
+}
+
+// Whether a statement inside `region` among `stmts` (at any depth) returns,
+// breaks or continues.
+region_leaves: fn(tables: ASTTables, stmts: [StmtNode], region: Span) -> Bool {
+    loop stmt in stmts {
+        span: stmt_source_span(tables, stmt)
+        if span.end <= region.start || span.start >= region.end { skip }
+        if span_within(span, region) && stmt_is_terminal(tables, stmt) { return true }
+        ^nested: false
+        stmt_each_body(tables, stmt, fn(^nested, body: [StmtNode]) {
+            if region_leaves(tables, body, region) { nested = true }
+        })
+        if nested { return true }
+    }
+    false
+}
+
+// The locals and parameters the statements of `region` read from outside it,
+// in source order: the extracted helper's parameters.
+region_captures: fn(index: SemIndex, module_path: String, region: Span) -> [BindingValue] Err! {
+    ^values: [BindingValue]{}
     ^seen: [String:Bool]{}
-    loop at in order {
+    loop at in ordered_references(index, module_path, region) {
         reference: index.references[at]
         anchor: reference.target ?? skip
-        ^shown: String?{None}
-        loop definition in index.definitions {
-            def: definition.def
-            if def.module_path != anchor.module_path || !same_span(def.def_span, anchor.def_span) {
-                skip
-            }
-            if {
-                def.kind == .Local(_, local_ty) -> {
-                    found: local_ty.copy() ?? return Err(edit_error("ambiguous", "Canvas could not preserve a convergence capture type"))
-                    shown = Val(type_name(found))
-                }
-                def.kind == .Param(param_ty) -> { shown = Val(type_name(param_ty)) }
-            }
-            break
-        }
-        ty: shown ?? skip
-        if seen.has_key(reference.name) { skip }
-        seen[reference.name] = true
-        params.push(NamedType{name: reference.name.copy(), ty: ty})
+        if anchor.module_path == module_path && span_within(anchor.def_span, region) { skip }
+        found: binding_value(index, anchor.module_path, anchor.def_span)!
+        value: found ?? skip
+        if seen.has_key(value.name) { skip }
+        seen[value.name.copy()] = true
+        values.push(value)
     }
-    Ok(params)
+    Ok(values)
+}
+
+// The locals `region` defines that source after it, up to the end of
+// `scope`, reads: the extracted helper's return values.
+region_returns: fn(index: SemIndex, module_path: String, region: Span, scope: Span) -> [BindingValue] Err! {
+    ^values: [BindingValue]{}
+    loop definition in index.definitions {
+        def: definition.def
+        if def.module_path != module_path || !span_within(def.def_span, region) { skip }
+        if !read_between(index, module_path, def.def_span, region.end, scope.end) { skip }
+        found: binding_value(index, module_path, def.def_span)!
+        value: found ?? skip
+        values.push(value)
+    }
+    Ok(values)
+}
+
+// Whether a reference of `module_path` between `from` and `to` reads the
+// definition at `def_span`.
+read_between: fn(index: SemIndex, module_path: String, def_span: Span, from: Int, to: Int) -> Bool {
+    loop reference in index.references {
+        if reference.module_path != module_path || reference.span.start < from || reference.span.end > to { skip }
+        anchor: reference.target ?? skip
+        if anchor.module_path == module_path && same_span(anchor.def_span, def_span) { return true }
+    }
+    false
 }
 
 span_before: fn(left: Span, right: Span) -> Bool {
@@ -264,7 +451,7 @@ find_expression_selection: fn(tables: ASTTables, stmts: [StmtNode], target: Span
         stmt_each_body(tables, stmt, fn(^scan, body: [StmtNode]) { note_expression_selection(tables, ^scan, body, src) })
         if scan.found != None { break }
     }
-    scan.found
+    scan.found.copy()
 }
 
 note_expression_selection: fn(tables: ASTTables, scan: ^SelectionScan, body: [StmtNode], src: String) {
@@ -400,8 +587,11 @@ switch_node_matches: fn(tables: ASTTables, arms: [SwitchArm], span: Span, node_s
 // and `else` of a comptime if, else `then` (the first arm), `armN` and `else`.
 exec_branch_index: fn(tables: ASTTables, stmt: StmtNode, pin_name: String) -> Int? {
     if ast_stmt_kind(tables, stmt) == .ComptimeIf {
-        if pin_name == "then" { return Val(0) }
-        if pin_name == "else" { return Val(1) }
+        if pin_name == {
+            "then" -> return Val(0)
+            "else" -> return Val(1)
+            else -> {}
+        }
         return None
     }
     ^arm_count: 0
@@ -415,10 +605,13 @@ exec_branch_index: fn(tables: ASTTables, stmt: StmtNode, pin_name: String) -> In
         arms: comptime_switch_view.arms
         arm_count = arms.len()
     }
-    if pin_name == "else" { return Val(arm_count) }
-    if pin_name == "then" {
-        if arm_count > 0 { return Val(0) }
-        return None
+    if pin_name == {
+        "else" -> return Val(arm_count)
+        "then" -> {
+            if arm_count > 0 { return Val(0) }
+            return None
+        }
+        else -> {}
     }
     if !pin_name.starts_with("arm") { return None }
     number: pin_name.slice(3, pin_name.len()).to_int() !! return None
@@ -445,7 +638,7 @@ branch_source_span: fn(tables: ASTTables, src: String, stmt: StmtNode) -> Span {
 stmt_is_structured: fn(tables: ASTTables, stmt: StmtNode) -> Bool {
     if ast_stmt_kind(tables, stmt) == {
         .While | .For | .Loop | .CountedLoop | .Switch | .ComptimeSwitch | .ComptimeIf -> true
-        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose | .Defer -> false
+        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose | .Defer -> false
     }
 }
 
@@ -519,7 +712,7 @@ formatted_expression_matches: fn(left: String, right: String) -> Bool {
 canvas_match_source: fn(expression: String) -> String {
     candidate: "canvas_match: fn() {{\n    {expression.trim()}\n}}\n"
     formatted: jet_format_source(candidate, false)
-    if formatted.ok { return formatted.text }
+    if formatted.ok { return formatted.text.copy() }
     candidate
 }
 
@@ -995,7 +1188,7 @@ checked_source: fn(checker: LSPChecker, path: String, src: String) -> CheckedSou
         return Err(diagnostics_error(path, src, error_diagnostics(checked.diagnostics)))
     }
     at: canvas_event_module(path, src, checked.modules) ?? return Err(edit_error("check", "Canvas could not find this file among its checked modules"))
-    Ok(CheckedSource{modules: checked.modules, name_ledger: checked.name_ledger, at: at, index: checked.index})
+    Ok(CheckedSource{modules: checked.modules.copy(), name_ledger: checked.name_ledger.copy(), at: at, index: checked.index.copy()})
 }
 
 error_diagnostics: fn(diagnostics: [Diagnostic]) -> [Diagnostic] {
@@ -1152,7 +1345,7 @@ stmt_source_span: fn(tables: ASTTables, stmt: StmtNode) -> Span {
     if ast_stmt_kind(tables, stmt) == .Assign {
         assign_view: ast_stmt_assign(tables, stmt)
         target: ast_lvalue(tables, assign_view.place)
-        value: assign_view.value.move()
+        value: assign_view.value.copy()
         return Span{start: lvalue_span(target).start, end: ast_expr_span(tables, value).end}
     }
     if ast_stmt_kind(tables, stmt) == .Expr {
@@ -1170,13 +1363,13 @@ stmt_source_span: fn(tables: ASTTables, stmt: StmtNode) -> Span {
     }
     if ast_stmt_kind(tables, stmt) == .BreakValue {
         break_value_view: ast_stmt_break_value(tables, stmt)
-        value: break_value_view.value.move()
+        value: break_value_view.value.copy()
         span: break_value_view.span
         return Span{start: span.start, end: ast_expr_span(tables, value).end}
     }
     if ast_stmt_kind(tables, stmt) == .BreakLabelValue {
         break_label_value_view: ast_stmt_break_label_value(tables, stmt)
-        value: break_label_value_view.value.move()
+        value: break_label_value_view.value.copy()
         span: break_label_value_view.span
         return Span{start: span.start, end: ast_expr_span(tables, value).end}
     }
@@ -1198,14 +1391,14 @@ source_expression_span: fn(tables: ASTTables, src: String, expression: ExprNode)
         }
         ast_expr_kind(tables, expression) == .MethodCall -> {
             method_call_view: ast_expr_method_call(tables, expression)
-            receiver: method_call_view.receiver.move()
+            receiver: method_call_view.receiver.copy()
             method_span: method_call_view.method_span
             start = source_expression_span(tables, src, receiver).start
             end = ast_call_close_end(tables, method_span.start) ?? span.end
         }
         ast_expr_kind(tables, expression) == .Try -> {
             try_view: ast_expr_try(tables, expression)
-            value: try_view.value.move()
+            value: try_view.value.copy()
             try_span: try_view.span
             inner: source_expression_span(tables, src, value)
             start = inner.start
@@ -1215,7 +1408,7 @@ source_expression_span: fn(tables: ASTTables, src: String, expression: ExprNode)
         }
         ast_expr_kind(tables, expression) == .OrFallback -> {
             or_fallback_view: ast_expr_or_fallback(tables, expression)
-            value: or_fallback_view.value.move()
+            value: or_fallback_view.value.copy()
             start = source_expression_span(tables, src, value).start
         }
     }
@@ -1351,7 +1544,7 @@ stmt_each_body: fn(tables: ASTTables, stmt: StmtNode, visit: fn([StmtNode]) -[Me
             visit(then_body.copy())
             if else_body == .Val(body) { visit(body.copy()) }
         }
-        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> {}
+        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Emit | .DeferClose -> {}
     }
 }
 
@@ -1486,7 +1679,7 @@ stmt_each_branch: fn(tables: ASTTables, stmt: StmtNode, visit: fn(Int, [StmtNode
             visit(0, then_body.copy())
             if else_body == .Val(body) { visit(1, body.copy()) }
         }
-        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Yield | .DeferClose -> {}
+        .Expr | .Val | .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Emit | .DeferClose -> {}
     }
 }
 

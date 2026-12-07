@@ -145,6 +145,13 @@ sema_expr_registration_method_candidates: fn(type_delta: ^[InternerDelta], table
             }
         }
     }
+    // A Core math type (`Vec2`, `Decimal`) answers a method its own surface
+    // lacks from the impls a module wrote for it of its own trait, as a
+    // built-in scalar does (sema_registration_core_impl_target).
+    if candidates.len() == 0 && sema_registration_core_impl_target(sema_call_method_leaf(receiver_name)) {
+        impl_candidates: sema_expr_builtin_impl_method_candidates(^type_delta, graph, lookup_type, method, type_args, caller_module, caller_package, span, environment, program, ^diagnostics)
+        if impl_candidates.len() > 0 { return impl_candidates }
+    }
     if !found_owner {
         return sema_call_local_method_candidates(^type_delta, tables, own, environment, program, method, owner_type_args, type_args)
     }
@@ -162,7 +169,7 @@ sema_expr_restated_type_args: fn(params: [SemaRegistrationGenericParam], owner: 
     if written.len() > 0 || params.len() == 0 { return written.copy() }
     args: [loop param in params {
         binding: sema_inference_binding_at(owner, param.name) ?? return [TypeID]{}
-        binding.ty
+        binding.ty.copy()
     }]
     args
 }
@@ -209,6 +216,8 @@ sema_expr_impl_conditions_check: fn(type_delta: ^[InternerDelta], graph: SemaReg
 sema_expr_builtin_impl_method_candidates: fn(type_delta: ^[InternerDelta], graph: SemaRegistrationGraph, receiver: TypeID, method: String, type_args: [TypeID], caller_module: ModuleID, caller_package: String, span: Span, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) -> [SemaCallMethodCandidate] {
     ^candidates: [SemaCallMethodCandidate]{}
     ^keys: [String]{type_name(types_syntax(graph.interner, type_delta, receiver))}
+    // A Core math type's impls are keyed by the name they were written with.
+    if keys[0].cut_last(".") == .Val(parts) { keys.push(parts.after.copy()) }
     if type_structural_family(types_syntax(graph.interner, type_delta, receiver)) == .Val(family) { keys.push(family) }
     // An impl of the receiver's own type name answers before its shape's.
     loop key in keys {
@@ -229,7 +238,7 @@ sema_expr_builtin_impl_method_candidates: fn(type_delta: ^[InternerDelta], graph
                 if function.symbol.name != method || function.parameters.len() == 0 || function.parameters[0].name != "self" {
                     skip
                 }
-                ^generics: [loop binding in head_bindings { TGenericParam{name: binding.name, bounds: [SymbolID]{}} }]
+                ^generics: [loop binding in head_bindings { TGenericParam{name: binding.name.copy(), bounds: [SymbolID]{}} }]
                 loop param in function.generic_params {
                     generics.push(TGenericParam{name: param.name.copy(), bounds: [SymbolID]{}})
                 }

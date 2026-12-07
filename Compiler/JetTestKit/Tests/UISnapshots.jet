@@ -14,8 +14,8 @@ kit_ui_test_context: fn(root: String, label: String) -> KitCtx Err! {
     ^options: kit_test_checkout_options(root)
     options.tiers = ["o0", "o1"]
     limits: kit_test_run_limits()
-    env: KitEnv{root: root.copy(), scratch: root.copy(), jet: files.join(sys.current_dir()!, "Compiler/JetTestKit/Tests/Fixtures/UI/compiler.jet"), jetpack: "", timeout: limits.wall, cpu_limit: Val(limits.cpu), memory_limit: 0}
-    KitCtx{env: env, root: root.copy(), scratch: files.join(root, label), bless: options.bless, known: kit_known_load(options.ledger), options: options}
+    env: KitEnv{root: root.copy(), scratch: root.copy(), jet: files.join(sys.current_dir()!, "Compiler/JetTestKit/Tests/Fixtures/UI/compiler.jet"), jetpack: "", timeout: limits.wall.copy(), cpu_limit: Val(limits.cpu.copy()), memory_limit: 0}
+    KitCtx{env: env, root: root.copy(), scratch: files.join(root, label), bless: options.bless.copy(), known: kit_known_load(options.ledger), options: options}
 }
 
 kit_ui_test_run: fn(code: Int, stderr: String) -> KitRun {
@@ -62,7 +62,7 @@ kit_ui_test_run: fn(code: Int, stderr: String) -> KitRun {
 
 #Test("UI directive table preserves argv cwd streams and refuses internal or unknown facts") {
     loop row in kit_ui_directives() {
-        argument: if row.name == "complexity_cli" { "branches 8" } else if row.name == "compiler_extension" { "Tools/hook.wasm" } else if row.name == "org_policy" { "organization.policy" } else if row.name == "signal_child" { "KILL" } else if row.name == "package_engine" { "silent" } else { "" }
+        argument: if row.name == "complexity_cli" { "branches 8" } else if row.name == "compiler_extension" { "Tools/hook.wasm" } else if row.name == "org_policy" { "organization.policy" } else if row.name == "signal_child" { "KILL" } else if row.name == "package_engine" { "silent" } else if row.name == "jet" { "budget frobnicate" } else { "" }
         call: kit_ui_invocation("// @{row.name} {argument}\nprint(1)\n", "Tests/UI/a.jet", false)
         if row.capability != "" {
             assert_eq(call.refused, row.capability)
@@ -78,7 +78,7 @@ kit_ui_test_run: fn(code: Int, stderr: String) -> KitRun {
             assert_eq(call.parent, row.parent)
             assert_eq(call.streams, row.streams)
             assert_eq(call.exit, row.exit)
-            assert_eq(call.argv[0], row.argv[0])
+            assert_eq(call.argv[0], if row.name == "jet" { "budget" } else { row.argv[0] })
         }
         if row.name == "check_cli" { assert_eq(call.argv[1], "a.jet") }
         if row.name == "complexity_cli" { assert(call.argv[3] == "--max" && call.argv[4] == "8", "complexity_cli passes `--max 8`") }
@@ -105,7 +105,12 @@ kit_ui_test_run: fn(code: Int, stderr: String) -> KitRun {
     assert_eq(kit_ui_invocation("// @run_deny FS\n", "Tests/UI/e.jet", false).argv, ["run", "--deny", "FS", "Tests/UI/e.jet"])
     assert_eq(kit_ui_invocation("// @run_json\n", "Tests/UI/e.jet", false).argv, ["run", "--json", "Tests/UI/e.jet"])
     assert_eq(kit_ui_invocation("// @deep_checks tree.run\n", "Tests/UI/e.jet", false).argv, ["run", "--deep-checks-in", "tree.run", "Tests/UI/e.jet"])
-    assert_eq(kit_ui_invocation("// @build_option --bounds off\n", "Tests/UI/e.jet", false).argv, ["build", "Tests/UI/e.jet", "--bounds", "off"])
+    assert_eq(kit_ui_invocation("// @build_option --backtrace off\n", "Tests/UI/e.jet", false).argv, ["build", "Tests/UI/e.jet", "--backtrace", "off"])
+    // `@jet` runs its words as the jet command line, in the project directory.
+    spelled: kit_ui_invocation("// @jet project parts --json\n", "Tests/UI/w/run.jet", false)
+    assert_eq(spelled.argv, ["project", "parts", "--json"])
+    assert(spelled.parent)
+    assert_eq(kit_ui_invocation("// @jet\n", "Tests/UI/w/run.jet", false).refused, "@jet names no jet command")
     // The hangar row runs jetpack, with the tampered object's digest appended.
     hangar: kit_ui_invocation("// @jetpack_hangar_digest_mismatch\n", "Tests/UI/d.jet", false)
     assert(hangar.hangar_tamper)
@@ -468,12 +473,12 @@ kit_ui_test_run: fn(code: Int, stderr: String) -> KitRun {
     entry: KitEntry{path: "Tests/UILint/lint.jet", expected: "Tests/UILint/lint.warn", project: "Tests/UILint", suite: "ui", mode: "lint"}
     call: kit_ui_invocation("", entry.path, true)
     ^ctx: kit_ui_test_context(root, "scratch")!
-    ctx.bless.ids = [entry.path]
+    ctx.bless.ids = [entry.path.copy()]
     assert_eq(kit_ui_snapshot(entry, call, kit_ui_test_run(0, ""), "", ctx).status, "FAIL")
     assert_eq(kit_ui_snapshot(entry, call, kit_ui_test_run(1, "Warning: Jet.SameEnumGuardTable: lint\n"), "Warning: Jet.SameEnumGuardTable: lint\n", ctx).status, "FAIL")
     kit_exec_write(files.join(root, entry.expected), "Warning: Jet.SameEnumGuardTable: lint\nWarning: Jet.RepeatedListHead: another\n")
     assert_eq(kit_ui_snapshot(entry, call, kit_ui_test_run(0, "Warning: Jet.SameEnumGuardTable: lint\n"), "Warning: Jet.SameEnumGuardTable: lint\n", ctx).status, "REFUSED")
-    ctx.bless.allow_shrink = [entry.path]
+    ctx.bless.allow_shrink = [entry.path.copy()]
     assert_eq(kit_ui_snapshot(entry, call, kit_ui_test_run(0, "Warning: Jet.SameEnumGuardTable: lint\n"), "Warning: Jet.SameEnumGuardTable: lint\n", ctx).status, "PASS")
     assert_eq(files.read(files.join(root, entry.expected)) !! "", "Warning: Jet.SameEnumGuardTable: lint\n")
     files.remove_all(root) !! panic("remove UI bless scratch: {err:Debug}")

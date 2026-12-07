@@ -1,7 +1,7 @@
 // No public Core function can never succeed: every public fallible function
-// declared in a Core source module must have at least one non-Err exit path,
-// and runtime capability checks gating `Unsupported` must not unconditionally
-// return false on every target.
+// declared in a Core source module must have at least one non-Err exit path
+// that does not hinge on empty input, and runtime capability checks gating
+// `Unsupported` must not unconditionally return false on every target.
 use {
     core_never_files: core.files
 }
@@ -357,6 +357,55 @@ core_never_block_always_err: fn(inner: String) -> Bool {
     false
 }
 
+// Whether `cond` only asks if one value is empty: `x.len() == 0`,
+// `x.is_empty()` or `x == ""`.
+core_never_is_empty_test: fn(cond: String) -> Bool {
+    ^subject: ""
+    if cond.ends_with(".len() == 0") {
+        subject = cond.removesuffix(".len() == 0")
+    } else if cond.ends_with(".is_empty()") {
+        subject = cond.removesuffix(".is_empty()")
+    } else if cond.ends_with(" == \"\"") {
+        subject = cond.removesuffix(" == \"\"")
+    } else {
+        return false
+    }
+    sb: subject.trim().bytes()
+    if sb.len() == 0 { return false }
+    loop b in sb {
+        if !core_never_ident_byte(b) && b != U8{46} { return false }
+    }
+    true
+}
+
+// Whether block body `inner` succeeds only on empty input: every statement
+// before its last is `if <empty test> { return Ok(…) }` and its last is an
+// `Err(…)`, so every non-empty input fails.
+core_never_block_empty_only: fn(inner: String) -> Bool {
+    stmts: core_never_split_statements(core_never_clean(inner))
+    if stmts.len() < 2 { return false }
+    if !core_never_is_err_expr(stmts[stmts.len() - 1]) { return false }
+    loop at in 0..<(stmts.len() - 1) {
+        stmt: stmts[at]
+        if !stmt.starts_with("if ") { return false }
+        raw: stmt.bytes()
+        ^open: -1
+        loop k in 0..<raw.len() {
+            if raw[k] == U8{123} {
+                open = k
+                break
+            }
+        }
+        if open < 0 { return false }
+        close: core_never_match_delim(raw, open, U8{123}, U8{125})
+        if close != raw.len() - 1 { return false }
+        if !core_never_is_empty_test(core_never_slice(raw, 3, open).trim()) { return false }
+        body: core_never_split_statements(core_never_slice(raw, open + 1, close))
+        if body.len() != 1 || !body[0].starts_with("return Ok(") { return false }
+    }
+    true
+}
+
 // Scan one Jet source file for public fallible functions that can never succeed.
 core_never_scan_source: fn(file: String, source: String) -> [CoreNeverFinding] {
     raw: source.bytes()
@@ -505,9 +554,16 @@ core_never_scan_source: fn(file: String, source: String) -> [CoreNeverFinding] {
                                 if core_never_block_always_err(body_inner) {
                                     findings.push(CoreNeverFinding{
                                         file: file.copy(),
-                                        name: word,
+                                        name: word.copy(),
                                         line: line,
                                         reason: "every exit path returns Err",
+                                    })
+                                } else if core_never_block_empty_only(body_inner) {
+                                    findings.push(CoreNeverFinding{
+                                        file: file.copy(),
+                                        name: word.copy(),
+                                        line: line,
+                                        reason: "succeeds only on empty input; every other input returns Err",
                                     })
                                 }
                             }
@@ -552,7 +608,7 @@ core_never_public_core_files: fn() -> [String] {
 }
 
 #Test("core_never_succeeds catches synthetic always-Err functions and ignores conditional Unsupported") {
-    always_unsupported: "unload: fn(x: Int) -[FS]> Int ModError! {{\n    Err(ModError.Unsupported(\"unavailable\"))\n}}\n"
+    always_unsupported: "unload: fn(x: Int) -[FS]> Int LoadError! {{\n    Err(LoadError.Unsupported(\"unavailable\"))\n}}\n"
     f1: core_never_scan_source("synthetic.jet", always_unsupported)
     assert_eq(f1.len(), 1)
     assert_eq(f1[0].name, "unload")
@@ -562,13 +618,24 @@ core_never_public_core_files: fn() -> [String] {
     assert_eq(f2.len(), 1)
     assert_eq(f2[0].name, "do_it")
 
-    conditional_ok: "load: fn(flag: Bool) -> Int ModError! {{\n    if !flag {{\n        return Err(ModError.Unsupported(\"target\"))\n    }}\n    Ok(42)\n}}\n"
+    conditional_ok: "load: fn(flag: Bool) -> Int LoadError! {{\n    if !flag {{\n        return Err(LoadError.Unsupported(\"target\"))\n    }}\n    Ok(42)\n}}\n"
     f3: core_never_scan_source("synthetic.jet", conditional_ok)
     assert_eq(f3.len(), 0)
 
-    priv_stub: "priv helper: fn() -> Int ModError! {{\n    Err(ModError.Unsupported(\"internal\"))\n}}\npriv module {{\n    hidden: fn() -> Int ModError! {{\n        Err(ModError.Unsupported(\"hidden\"))\n    }}\n}}\n"
+    priv_stub: "priv helper: fn() -> Int LoadError! {{\n    Err(LoadError.Unsupported(\"internal\"))\n}}\npriv module {{\n    hidden: fn() -> Int LoadError! {{\n        Err(LoadError.Unsupported(\"hidden\"))\n    }}\n}}\n"
     f4: core_never_scan_source("synthetic.jet", priv_stub)
     assert_eq(f4.len(), 0)
+}
+
+#Test("core_never_succeeds catches a function that succeeds only on empty input") {
+    empty_only: "contains: fn(set: WatchSet, target: String) -> Bool IOError! {{\n    if target.len() == 0 {{ return Ok(false) }}\n    Err(IOError.Other(IOContext{{operation: .Resolve, resource: Val(target), os_code: None, cause: Val(\"no lookup\")}}))\n}}\n"
+    f1: core_never_scan_source("synthetic.jet", empty_only)
+    assert_eq(f1.len(), 1)
+    assert_eq(f1[0].name, "contains")
+    assert(f1[0].reason.contains("empty input"), f1[0].reason)
+
+    searching: "find: fn(xs: [Int], x: Int) -> Int NotFound! {{\n    if xs.len() == 0 {{ return Ok(0) }}\n    loop v in xs {{\n        if v == x {{ return Ok(v) }}\n    }}\n    Err(NotFound{{}})\n}}\n"
+    assert_eq(core_never_scan_source("synthetic.jet", searching).len(), 0)
 }
 
 #Test("core_never_succeeds reports zero always-failing public Core functions") {

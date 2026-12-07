@@ -55,7 +55,7 @@ run: fn() {
     deadline: time.instant() + 20s
     ^requests: [String]{}
     loop requests.len() < 7 && time.instant() < deadline {
-        stream: if listener.accept(deadline: 0s) == {
+        ^stream: if listener.accept(deadline: 0s) == {
             .Ok(stream) -> stream
             .Err(_) -> {
                 // Original let-else retries ANY accept error, not just WouldBlock.
@@ -66,7 +66,8 @@ run: fn() {
         ^request: [U8]{}
         ^header_end: -1
         loop {
-            chunk: stream.read_bytes(4096, deadline: 2s) !! panic("read registry headers")
+            ^chunk: [U8]{}
+            #Deadline(2s) { chunk = stream.read_bytes(4096) !! panic("read registry headers") }
             if chunk.len() == 0 { break }
             loop byte in chunk { request.push(byte) }
             boundary: registry_find(request, [U8]{13, 10, 13, 10})
@@ -88,13 +89,14 @@ run: fn() {
         ^content_length: 0
         loop line in lines {
             field: parse.split_once(line, ":")
-            if field.found && parse.lower(field.head) == "content-length" {
+            if field.found && field.head.to_ascii_lower() == "content-length" {
                 content_length = Int.parse(field.tail.trim()) !! panic("registry content-length")
                 break
             }
         }
         loop request.len() < header_end + content_length {
-            chunk: stream.read_bytes(4096, deadline: 2s) !! panic("read registry body")
+            ^chunk: [U8]{}
+            #Deadline(2s) { chunk = stream.read_bytes(4096) !! panic("read registry body") }
             if chunk.len() == 0 { break }
             loop byte in chunk { request.push(byte) }
         }
@@ -115,7 +117,7 @@ run: fn() {
         } else if method == "PUT" && path.contains("/manifests/") { status = 201 }
         crlf: "\r\n"
         response: "HTTP/1.1 {status} Test{crlf}{extra}Content-Length: 0{crlf}Connection: close{crlf}{crlf}"
-        net.tcp_write_text(stream, response) !! panic("write registry response")
+        stream.write(response) !! panic("write registry response")
         net.tcp_close(stream) !! panic("close registry connection")
     }
     print("[{parse.join(requests, ",")}]")

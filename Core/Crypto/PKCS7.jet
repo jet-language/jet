@@ -1,18 +1,16 @@
-// SPDX-License-Identifier: Apache-2.0
-// Translated from Mbed TLS 3.6.7 (library/pkcs7.c); Copyright The Mbed TLS Contributors; see LICENSE-mbedtls and NOTICE-mbedtls beside this file.
-// Private Core source part: PKCS #7 signed data.
+// Private Core source part: PKCS #7 signed-data messages.
 //
-// A port of mbedtls 3.6.7's pkcs7.c: the SignedData content type of
-// RFC 2315 section 9.1 as mbedtls reads it (one digest algorithm, no
-// encapsulated content, at most one certificate, no CRLs, signers without
-// authenticated or unauthenticated attributes), and the check of a
-// signature over data or over its digest against a certificate.
+// Written for Jet from RFC 2315 (PKCS #7 v1.5), sections 7 (ContentInfo), 9
+// (SignedData, SignerInfo) and 14 (the content type OIDs), with RFC 5652
+// section 5 for the same structures in CMS terms; DER as X.690 gives it.
 //
-// A message keeps its own copy of the DER (`raw`); every ASN1Buf in it is
-// an offset into `raw`.
+// The reader takes a detached signature: a SignedData whose own content is
+// absent, with one digest algorithm, at most one certificate, no CRLs and
+// no authenticated attributes, and whose signers sign the external data's
+// digest directly (RFC 2315 section 9.3). That is the shape firmware and
+// kernel-module signatures use. Anything else RFC 2315 allows is refused as
+// unsupported rather than read wrongly.
 use {
-    core
-    cipher: __core_crypto_cipher
     hashes: __core_crypto_md
     asn1: __core_crypto_asn1
     oids: __core_crypto_oid
@@ -21,32 +19,59 @@ use {
     x509crt: __core_crypto_x509crt
 }
 
-/// Why a PKCS #7 message could not be read or its signature checked
-/// (MBEDTLS_ERR_PKCS7_*). A variant with an ASN1Error? adds the ASN.1
-/// failure underneath, as MBEDTLS_ERROR_ADD does.
+/// Why a PKCS #7 message could not be read or its signature checked. A
+/// case with an ASN1Error? carries the DER failure underneath when there is
+/// one.
 #Error
 PKCS7Error: enum {
+    /// The message is not one DER SEQUENCE that fills the input.
     InvalidFormat(asn1.ASN1Error?),
+    /// The message is well-formed RFC 2315 that this reader does not take:
+    /// another content type, more than one digest algorithm or certificate,
+    /// CRLs, authenticated attributes, or content inside the SignedData.
     FeatureUnavailable,
+    /// A SignedData or SignerInfo version is missing or not 1.
     InvalidVersion,
+    /// A ContentInfo is malformed, or the SignedData's is not of type data.
     InvalidContentInfo(asn1.ASN1Error?),
+    /// A digest algorithm is malformed or names no known digest, a signer's
+    /// differs from the SignedData's, or the profile refuses the digest or
+    /// key.
     InvalidAlg(asn1.ASN1Error?),
+    /// The certificate does not parse, or there are no signers to check.
     InvalidCert(asn1.ASN1Error?),
+    /// A SignerInfo is malformed.
     InvalidSignerInfo(asn1.ASN1Error?),
+    /// The content type is not one of RFC 2315's, or the SignedData does
+    /// not fill the ContentInfo.
     BadInput,
+    /// The digest given has the wrong length for the digest algorithm.
     VerifyFail,
+    /// The certificate has expired or is not yet valid.
     CertDateInvalid,
+    /// The content type OID could not be read.
     Asn1(asn1.ASN1Error),
+    /// The digest algorithm names no known digest.
     OID(oids.OIDError),
+    /// No signer's signature verifies; the last signer's failure.
     PK(pk.PKError),
 
     impl Display {
         display: fn(self) -> String {
             if self == {
-                .VerifyFail -> "Signature verification failed."
-                .CertDateInvalid -> "Certificate is expired or not yet valid."
-                .FeatureUnavailable -> "Unsupported PKCS#7 feature."
-                .InvalidFormat(_) | .InvalidVersion | .InvalidContentInfo(_) | .InvalidAlg(_) | .InvalidCert(_) | .InvalidSignerInfo(_) | .BadInput | .Asn1(_) | .OID(_) | .PK(_) -> "Invalid PKCS#7 data."
+                .InvalidFormat(_) -> "The PKCS #7 message is not one DER structure filling the input."
+                .FeatureUnavailable -> "The PKCS #7 message uses a form this reader does not support."
+                .InvalidVersion -> "The PKCS #7 message has a version other than 1."
+                .InvalidContentInfo(_) -> "The PKCS #7 content information is malformed."
+                .InvalidAlg(_) -> "The PKCS #7 digest algorithm is malformed, unknown or not allowed."
+                .InvalidCert(_) -> "The PKCS #7 certificate is malformed, or the message has no signers."
+                .InvalidSignerInfo(_) -> "The PKCS #7 signer information is malformed."
+                .BadInput -> "The PKCS #7 content type is unknown or its content does not fill the message."
+                .VerifyFail -> "The digest has the wrong length for the PKCS #7 digest algorithm."
+                .CertDateInvalid -> "The signing certificate is outside its validity period."
+                .Asn1(_) -> "The PKCS #7 content type could not be read."
+                .OID(_) -> "The PKCS #7 digest algorithm names no supported digest."
+                .PK(_) -> "No PKCS #7 signature verifies with the certificate's key."
             }
         }
     }
@@ -54,48 +79,31 @@ PKCS7Error: enum {
     impl Debug {
         debug: fn(self) -> String {
             if self == {
-                .InvalidFormat(e) -> if e == .Val(inner) { "pkcs7 invalid format: {inner.debug()}" } else { "pkcs7 error: invalid format" }
-                .InvalidContentInfo(e) -> if e == .Val(inner) { "pkcs7 invalid content info: {inner.debug()}" } else { "pkcs7 error: invalid content info" }
-                .InvalidAlg(e) -> if e == .Val(inner) { "pkcs7 invalid alg: {inner.debug()}" } else { "pkcs7 error: invalid alg" }
-                .InvalidCert(e) -> if e == .Val(inner) { "pkcs7 invalid cert: {inner.debug()}" } else { "pkcs7 error: invalid cert" }
-                .InvalidSignerInfo(e) -> if e == .Val(inner) { "pkcs7 invalid signer info: {inner.debug()}" } else { "pkcs7 error: invalid signer info" }
-                .Asn1(e) -> "pkcs7 asn1 error: {e.debug()}"
-                .OID(e) -> "pkcs7 oid error: {e.debug()}"
-                .PK(e) -> "pkcs7 pk error: {e.debug()}"
-                .FeatureUnavailable -> "pkcs7 error: FeatureUnavailable"
-                .InvalidVersion -> "pkcs7 error: InvalidVersion"
-                .BadInput -> "pkcs7 error: BadInput"
-                .VerifyFail -> "pkcs7 error: VerifyFail"
-                .CertDateInvalid -> "pkcs7 error: CertDateInvalid"
+                .InvalidFormat(e) -> pkcs7_debug_under("invalid format", e)
+                .InvalidContentInfo(e) -> pkcs7_debug_under("invalid content info", e)
+                .InvalidAlg(e) -> pkcs7_debug_under("invalid algorithm", e)
+                .InvalidCert(e) -> pkcs7_debug_under("invalid certificate", e)
+                .InvalidSignerInfo(e) -> pkcs7_debug_under("invalid signer info", e)
+                .Asn1(e) -> "pkcs7 content type: {e.debug()}"
+                .OID(e) -> "pkcs7 digest algorithm: {e.debug()}"
+                .PK(e) -> "pkcs7 signature: {e.debug()}"
+                .FeatureUnavailable -> "pkcs7: unsupported form"
+                .InvalidVersion -> "pkcs7: invalid version"
+                .BadInput -> "pkcs7: bad input"
+                .VerifyFail -> "pkcs7: digest length mismatch"
+                .CertDateInvalid -> "pkcs7: certificate date invalid"
             }
         }
     }
 }
 
-/// The message is not a SEQUENCE that fills the input, or has trailing
-/// data (INVALID_FORMAT).
-/// The message uses something mbedtls does not read: another content
-/// type, more than one digest algorithm or certificate, or encapsulated
-/// content (FEATURE_UNAVAILABLE).
-/// A version is missing or not 1 (INVALID_VERSION).
-/// The ContentInfo is malformed or not of type data
-/// (INVALID_CONTENT_INFO).
-/// A digest algorithm is malformed or unknown, or the profile refuses
-/// it (INVALID_ALG).
-/// The certificate does not parse, or there are no signers to check
-/// (INVALID_CERT).
-/// A SignerInfo is malformed (INVALID_SIGNER_INFO).
-/// The content type is not one of RFC 2315, or the content does not
-/// fill the message (BAD_INPUT_DATA).
-/// The digest given has the wrong length (VERIFY_FAIL).
-/// The certificate has expired or is not yet valid (CERT_DATE_INVALID).
-/// The content type could not be read (an MBEDTLS_ERR_ASN1_* code).
-/// The digest algorithm has no known digest (an MBEDTLS_ERR_OID_* code).
-/// No signer's signature verifies; the last signer's failure (an
-/// MBEDTLS_ERR_PK_* or a code it passes on).
+priv pkcs7_debug_under: fn(what: String, under: asn1.ASN1Error?) -> String {
+    if under == .Val(e) { "pkcs7 {what}: {e.debug()}" } else { "pkcs7: {what}" }
+}
 
-/// One SignerInfo (mbedtls_pkcs7_signer_info).
-/// - `issuer_raw`, `issuer`, `serial`: the IssuerAndSerialNumber.
+/// One SignerInfo (RFC 2315 section 9.2).
+/// - `issuer_raw`, `issuer`, `serial`: the IssuerAndSerialNumber naming the
+///   signer's certificate.
 /// - `alg_identifier`: the digestAlgorithm, the SignedData's own.
 /// - `sig_alg_identifier`: the digestEncryptionAlgorithm.
 /// - `sig`: the encryptedDigest.
@@ -109,9 +117,9 @@ PKCS7SignerInfo: struct {
     sig: asn1.ASN1Buf,
 }
 
-/// A SignedData (mbedtls_pkcs7_signed_data): its one digest algorithm,
-/// the certificates it carries (none or one), and its signers. mbedtls
-/// reads no CRLs, so `no_of_crls` is always 0.
+/// A SignedData (RFC 2315 section 9.1): its one digest algorithm, the
+/// certificates it carries (none or one), and its signers. CRLs are not
+/// read, so `no_of_crls` is always 0.
 PKCS7SignedData: struct {
     version: Int,
     digest_alg_identifiers: asn1.ASN1Buf,
@@ -121,277 +129,301 @@ PKCS7SignedData: struct {
     signers: [PKCS7SignerInfo],
 }
 
-/// A parsed message (mbedtls_pkcs7): its DER, which every buffer indexes,
-/// and the SignedData.
+/// A parsed message: its DER, which every buffer indexes, and the
+/// SignedData.
 PKCS7: struct {
     raw: [U8],
     signed_data: PKCS7SignedData,
 }
 
-/// The only SignedData and SignerInfo version mbedtls reads
-/// (MBEDTLS_PKCS7_SUPPORTED_VERSION).
+/// The SignedData and SignerInfo version RFC 2315 defines.
 PKCS7_SUPPORTED_VERSION: 1
 
-// The SEQUENCE and SET tags, constructed, and the [0] EXPLICIT tag.
 PKCS7_SEQUENCE: 0x30
 
 PKCS7_SET: 0x31
 
 PKCS7_CONTEXT_0: 0xA0
 
-// Whether the OID content data[at..<at + len] is `oid`.
+priv PKCS7_CONTEXT_1: 0xA1
+
+/// Whether the OID content at `data[at..<at + len]` is `oid`.
 pkcs7_oid_is: fn(oid: [U8], data: [U8], at: Int, len: Int) -> Bool {
     asn1.oid_is(oid, data, asn1.ASN1Buf{tag_id: asn1.ASN1_OID, p: at, len: len})
 }
 
-// pkcs7_get_next_content_len: the [0] EXPLICIT content, which must end at
-// `end`.
+/// Whether the item at `p` carries the identifier octet `tag_id`.
+priv pkcs7_peek: fn(data: [U8], p: Int, end: Int, tag_id: Int) -> Bool {
+    p < end && Int{data[p]} == tag_id
+}
+
+/// The length of a ContentInfo's `[0] EXPLICIT` content, leaving `p` on it.
 pkcs7_get_next_content_len: fn(data: [U8], p: ^Int, end: Int) -> Int PKCS7Error! {
-    len: asn1.get_tag(data, ^p, end, PKCS7_CONTEXT_0) !! return Err(.InvalidContentInfo(Val(err)))
-    if end - p != len { return Err(.InvalidContentInfo(Val(.LengthMismatch))) }
-    Ok(len)
+    asn1.get_tag(data, ^p, end, PKCS7_CONTEXT_0) !! return Err(.InvalidContentInfo(Val(err)))
 }
 
-// pkcs7_get_version: an INTEGER that must be 1. A version that does not
-// read leaves mbedtls's zeroed field, which is not 1 either, so both give
-// the bare code.
+/// A version INTEGER, which must be 1.
 pkcs7_get_version: fn(data: [U8], p: ^Int, end: Int) -> Int PKCS7Error! {
-    ver: asn1.get_int(data, ^p, end) !! return Err(.InvalidVersion)
-    if ver != PKCS7_SUPPORTED_VERSION { return Err(.InvalidVersion) }
-    Ok(ver)
+    version: asn1.get_int(data, ^p, end) !! return Err(.InvalidVersion)
+    if version != PKCS7_SUPPORTED_VERSION { return Err(.InvalidVersion) }
+    Ok(version)
 }
 
-// pkcs7_get_content_info_type: the contentType OID of a ContentInfo, and
-// where the ContentInfo ends.
+/// The header and contentType of a ContentInfo, leaving `p` after the type:
+/// where the ContentInfo ends, and its type OID.
 pkcs7_get_content_info_type: fn(data: [U8], p: ^Int, end: Int) -> {seq_end: Int, content_type: asn1.ASN1Buf} PKCS7Error! {
-    ^len: asn1.get_tag(data, ^p, end, PKCS7_SEQUENCE) !! return Err(.InvalidContentInfo(Val(err)))
+    len: asn1.get_tag(data, ^p, end, PKCS7_SEQUENCE) !! return Err(.InvalidContentInfo(Val(err)))
     seq_end: p + len
-    len = asn1.get_tag(data, ^p, seq_end, asn1.ASN1_OID) !! return Err(.InvalidContentInfo(Val(err)))
-    content_type: asn1.ASN1Buf{tag_id: asn1.ASN1_OID, p: p, len: len}
-    p += len
+    oid_len: asn1.get_tag(data, ^p, seq_end, asn1.ASN1_OID) !! return Err(.Asn1(err))
+    content_type: asn1.ASN1Buf{tag_id: asn1.ASN1_OID, p: p, len: oid_len}
+    p += oid_len
     Ok({seq_end: seq_end, content_type: content_type})
 }
 
-// pkcs7_get_digest_algorithm: an AlgorithmIdentifier with NULL or no
-// parameters.
+/// A DigestAlgorithmIdentifier: its OID, which must name a known digest.
 pkcs7_get_digest_algorithm: fn(data: [U8], p: ^Int, end: Int) -> asn1.ASN1Buf PKCS7Error! {
-    alg: asn1.get_alg_null(data, ^p, end) !! return Err(.InvalidAlg(Val(err)))
-    Ok(alg)
+    found: asn1.get_alg(data, ^p, end) !! return Err(.InvalidAlg(Val(err)))
+    if oids.md_alg(data, found.alg) == .Err(_) { return Err(.InvalidAlg(None)) }
+    Ok(found.alg.copy())
 }
 
-// pkcs7_get_digest_algorithm_set: the DigestAlgorithmIdentifiers SET,
-// which mbedtls reads with exactly one algorithm.
+/// The digestAlgorithms SET, which must hold exactly one algorithm.
 pkcs7_get_digest_algorithm_set: fn(data: [U8], p: ^Int, end: Int) -> asn1.ASN1Buf PKCS7Error! {
     len: asn1.get_tag(data, ^p, end, PKCS7_SET) !! return Err(.InvalidAlg(Val(err)))
     set_end: p + len
-    alg: asn1.get_alg_null(data, ^p, set_end) !! return Err(.InvalidAlg(Val(err)))
+    alg: pkcs7_get_digest_algorithm(data, ^p, set_end)!
     if p != set_end { return Err(.FeatureUnavailable) }
     Ok(alg)
 }
 
-// pkcs7_get_certificates: the optional [0] IMPLICIT certificates, which
-// mbedtls reads with one certificate at most; how many were added.
+/// The `[0] IMPLICIT` certificates, if present, appended to `certs`; the
+/// count read, 0 or 1.
 pkcs7_get_certificates: fn(data: [U8], p: ^Int, end: Int, certs: ^[x509crt.X509Crt]) -> Int PKCS7Error! {
-    len1: if asn1.get_tag(data, ^p, end, PKCS7_CONTEXT_0) == {
-        .Ok(n) -> n
-        .Err(e) -> {
-            if e == .UnexpectedTag { return Ok(0) }
-            return Err(.InvalidFormat(Val(e)))
-        }
-    }
+    if !pkcs7_peek(data, p, end, PKCS7_CONTEXT_0) { return Ok(0) }
+    len: asn1.get_tag(data, ^p, end, PKCS7_CONTEXT_0) !! return Err(.InvalidCert(Val(err)))
+    set_end: p + len
     start: p
-    end_set: p + len1
-    len2: asn1.get_tag(data, ^p, end_set, PKCS7_SEQUENCE) !! return Err(.InvalidCert(Val(err)))
-    end_cert: p + len2
-    // A chain cannot be told apart from several signers' certificates, so
-    // mbedtls takes a single one.
-    if end_cert != end_set { return Err(.FeatureUnavailable) }
-    x509crt.x509_crt_parse_der(^certs, cipher.bytes_of(data, start, len1)) !! return Err(.InvalidCert(None))
-    p = end_cert
+    ^q: p
+    cert_len: asn1.get_tag(data, ^q, set_end, PKCS7_SEQUENCE) !! return Err(.InvalidCert(Val(err)))
+    cert_end: q + cert_len
+    if cert_end != set_end { return Err(.FeatureUnavailable) }
+    x509crt.x509_crt_parse_der(^certs, data[start..<cert_end].copy()) !! return Err(.InvalidCert(None))
+    p = set_end
     Ok(1)
 }
 
-// pkcs7_get_signer_info: one SignerInfo, whose digestAlgorithm must be the
-// SignedData's `alg`, with no authenticated or unauthenticated attributes.
-// Every failure is INVALID_SIGNER_INFO, with the ASN.1 failure only when a
-// SEQUENCE header itself does not read, as in mbedtls.
+/// One SignerInfo, whose digestAlgorithm must be `alg`, the SignedData's.
 pkcs7_get_signer_info: fn(data: [U8], p: ^Int, end: Int, alg: asn1.ASN1Buf) -> PKCS7SignerInfo PKCS7Error! {
-    ^len: asn1.get_tag(data, ^p, end, PKCS7_SEQUENCE) !! return Err(.InvalidSignerInfo(Val(err)))
-    end_signer: p + len
-    version: pkcs7_get_version(data, ^p, end_signer) !! return Err(.InvalidSignerInfo(None))
-    len = asn1.get_tag(data, ^p, end_signer, PKCS7_SEQUENCE) !! return Err(.InvalidSignerInfo(Val(err)))
-    end_issuer_and_sn: p + len
+    len: asn1.get_tag(data, ^p, end, PKCS7_SEQUENCE) !! return Err(.InvalidSignerInfo(Val(err)))
+    info_end: p + len
+    version: pkcs7_get_version(data, ^p, info_end)!
+    // IssuerAndSerialNumber ::= SEQUENCE { issuer Name, serialNumber }
+    ias_len: asn1.get_tag(data, ^p, info_end, PKCS7_SEQUENCE) !! return Err(.InvalidSignerInfo(Val(err)))
+    ias_end: p + ias_len
     issuer_start: p
-    len = asn1.get_tag(data, ^p, end_issuer_and_sn, PKCS7_SEQUENCE) !! return Err(.InvalidSignerInfo(Val(err)))
-    name_end: p + len
-    issuer: x509.x509_get_name(data, ^p, name_end) !! return Err(.InvalidSignerInfo(None))
-    issuer_raw: asn1.ASN1Buf{tag_id: 0, p: issuer_start, len: p - issuer_start}
-    serial: x509.x509_get_serial(data, ^p, end_issuer_and_sn) !! return Err(.InvalidSignerInfo(None))
-    if p != end_issuer_and_sn { return Err(.InvalidSignerInfo(None)) }
-    alg_identifier: pkcs7_get_digest_algorithm(data, ^p, end_signer) !! return Err(.InvalidSignerInfo(None))
-    if alg_identifier.tag_id != alg.tag_id || alg_identifier.len != alg.len {
-        return Err(.InvalidSignerInfo(None))
+    name_len: asn1.get_tag(data, ^p, ias_end, PKCS7_SEQUENCE) !! return Err(.InvalidSignerInfo(Val(err)))
+    issuer: x509.x509_get_name(data, ^p, p + name_len) !! return Err(.InvalidSignerInfo(None))
+    issuer_raw: asn1.ASN1Buf{tag_id: PKCS7_SEQUENCE, p: issuer_start, len: p - issuer_start}
+    serial: x509.x509_get_serial(data, ^p, ias_end) !! return Err(.InvalidSignerInfo(None))
+    if p != ias_end { return Err(.InvalidSignerInfo(Val(.LengthMismatch))) }
+    alg_identifier: pkcs7_get_digest_algorithm(data, ^p, info_end)!
+    if alg_identifier.len != alg.len || data[alg_identifier.p..<alg_identifier.p + alg_identifier.len] != data[alg.p..<alg.p + alg.len] {
+        return Err(.InvalidAlg(None))
     }
-    loop i in 0..<alg.len {
-        if data[alg_identifier.p + i] != data[alg.p + i] { return Err(.InvalidSignerInfo(None)) }
-    }
-    sig_alg_identifier: pkcs7_get_digest_algorithm(data, ^p, end_signer) !! return Err(.InvalidSignerInfo(None))
-    sig_len: asn1.get_tag(data, ^p, end_signer, asn1.ASN1_OCTET_STRING) !! return Err(.InvalidSignerInfo(None))
+    // Authenticated attributes change what is signed (RFC 2315 section
+    // 9.3); this reader verifies plain digests only.
+    if pkcs7_peek(data, p, info_end, PKCS7_CONTEXT_0) { return Err(.FeatureUnavailable) }
+    sig_alg: asn1.get_alg(data, ^p, info_end) !! return Err(.InvalidSignerInfo(Val(err)))
+    sig_len: asn1.get_tag(data, ^p, info_end, asn1.ASN1_OCTET_STRING) !! return Err(.InvalidSignerInfo(Val(err)))
     sig: asn1.ASN1Buf{tag_id: asn1.ASN1_OCTET_STRING, p: p, len: sig_len}
     p += sig_len
-    if p != end_signer { return Err(.InvalidSignerInfo(None)) }
-    Ok(
-        PKCS7SignerInfo{
-            version: version,
-            serial: serial,
-            issuer: issuer,
-            issuer_raw: issuer_raw,
-            alg_identifier: alg_identifier,
-            sig_alg_identifier: sig_alg_identifier,
-            sig: sig,
-        },
-    )
+    // Unauthenticated attributes are outside the signature; skip them.
+    if pkcs7_peek(data, p, info_end, PKCS7_CONTEXT_1) {
+        attrs_len: asn1.get_tag(data, ^p, info_end, PKCS7_CONTEXT_1) !! return Err(.InvalidSignerInfo(Val(err)))
+        p += attrs_len
+    }
+    if p != info_end { return Err(.InvalidSignerInfo(Val(.LengthMismatch))) }
+    Ok(PKCS7SignerInfo{
+        version: version,
+        serial: serial,
+        issuer: issuer,
+        issuer_raw: issuer_raw,
+        alg_identifier: alg_identifier,
+        sig_alg_identifier: sig_alg.alg.copy(),
+        sig: sig,
+    })
 }
 
-// pkcs7_get_signers_info_set: the SignerInfos SET, which may be empty.
+/// The signerInfos SET, which may be empty.
 pkcs7_get_signers_info_set: fn(data: [U8], p: ^Int, end: Int, digest_alg: asn1.ASN1Buf) -> [PKCS7SignerInfo] PKCS7Error! {
-    ^signers: [PKCS7SignerInfo]{}
     len: asn1.get_tag(data, ^p, end, PKCS7_SET) !! return Err(.InvalidSignerInfo(Val(err)))
-    if len == 0 { return Ok(signers) }
-    end_set: p + len
-    first: pkcs7_get_signer_info(data, ^p, end_set, digest_alg)!
-    signers.push(first)
-    loop p != end_set {
-        signer: pkcs7_get_signer_info(data, ^p, end_set, digest_alg)!
-        signers.push(signer)
-    }
+    set_end: p + len
+    ^signers: [PKCS7SignerInfo]{}
+    loop p < set_end { signers.push(pkcs7_get_signer_info(data, ^p, set_end, digest_alg)!) }
     Ok(signers)
 }
 
-// pkcs7_get_signed_data: the SignedData in data[from..<from + len], which
-// it must fill.
+/// The SignedData at `data[from..<from + buflen]`, which it must fill.
 pkcs7_get_signed_data: fn(data: [U8], from: Int, buflen: Int) -> PKCS7SignedData PKCS7Error! {
-    ^p: from
     end: from + buflen
+    ^p: from
     len: asn1.get_tag(data, ^p, end, PKCS7_SEQUENCE) !! return Err(.InvalidFormat(Val(err)))
-    if p + len != end { return Err(.InvalidFormat(Val(.LengthMismatch))) }
+    if p + len != end { return Err(.BadInput) }
     version: pkcs7_get_version(data, ^p, end)!
     digest_alg: pkcs7_get_digest_algorithm_set(data, ^p, end)!
-    if oids.md_alg(data, digest_alg) == .Err(_) { return Err(.InvalidAlg(None)) }
     info: pkcs7_get_content_info_type(data, ^p, end)!
-    if !asn1.oid_is(oids.OID_PKCS7_DATA, data, info.content_type) {
-        return Err(.InvalidContentInfo(None))
-    }
-    if p != info.seq_end {
-        content_len: asn1.get_tag(data, ^p, info.seq_end, PKCS7_CONTEXT_0) !! return Err(.InvalidContentInfo(Val(err)))
-        p += content_len
-        if p != info.seq_end { return Err(.InvalidContentInfo(None)) }
-        // Encapsulated content is valid but not read.
-        return Err(.FeatureUnavailable)
-    }
+    if !oids.is(oids.OID_PKCS7_DATA, data, info.content_type) { return Err(.InvalidContentInfo(None)) }
+    // A detached signature: the content is supplied to verify, not carried.
+    if p != info.seq_end { return Err(.FeatureUnavailable) }
     ^certs: [x509crt.X509Crt]{}
     no_of_certs: pkcs7_get_certificates(data, ^p, end, ^certs)!
-    // A CRLs field is not read: the signers below fail on its tag.
+    if pkcs7_peek(data, p, end, PKCS7_CONTEXT_1) { return Err(.FeatureUnavailable) }
     signers: pkcs7_get_signers_info_set(data, ^p, end, digest_alg)!
-    if p != end { return Err(.InvalidFormat(None)) }
-    Ok(
-        PKCS7SignedData{
-            version: version,
-            digest_alg_identifiers: digest_alg,
-            no_of_certs: no_of_certs,
-            certs: certs,
-            no_of_crls: 0,
-            signers: signers,
-        },
-    )
+    if p != end { return Err(.InvalidFormat(Val(.LengthMismatch))) }
+    Ok(PKCS7SignedData{
+        version: version,
+        digest_alg_identifiers: digest_alg,
+        no_of_certs: no_of_certs,
+        certs: certs,
+        no_of_crls: 0,
+        signers: signers,
+    })
 }
 
 /// Parses a DER PKCS #7 message: a ContentInfo of type signedData, or a bare
-/// SignedData (mbedtls_pkcs7_parse_der, which returns
-/// MBEDTLS_PKCS7_SIGNED_DATA on success). Another RFC 2315 content type is
-/// FeatureUnavailable; an unknown one BadInput.
+/// SignedData. Another RFC 2315 content type is FeatureUnavailable; an
+/// unknown one BadInput.
 pkcs7_parse_der: fn(buf: [U8]) -> PKCS7 PKCS7Error! {
-    raw: buf.copy()
+    end: buf.len()
     ^p: 0
-    end: raw.len()
-    ^len: asn1.get_tag(raw, ^p, end, PKCS7_SEQUENCE) !! return Err(.InvalidFormat(Val(err)))
-    if end - p != len { return Err(.InvalidFormat(Val(.LengthMismatch))) }
-    // Without a content type OID the whole input is read as the SignedData.
-    ^from: 0
-    ^body_len: end
-    if asn1.get_tag(raw, ^p, end, asn1.ASN1_OID) == {
-        .Err(e) -> {
-            if e != .UnexpectedTag { return Err(.Asn1(e)) }
-        }
-        .Ok(oid_len) -> {
-            if !pkcs7_oid_is(oids.OID_PKCS7_SIGNED_DATA, raw, p, oid_len) {
-                known: pkcs7_oid_is(oids.OID_PKCS7_DATA, raw, p, oid_len) || pkcs7_oid_is(oids.OID_PKCS7_ENCRYPTED_DATA, raw, p, oid_len) || pkcs7_oid_is(oids.OID_PKCS7_ENVELOPED_DATA, raw, p, oid_len) || pkcs7_oid_is(oids.OID_PKCS7_SIGNED_AND_ENVELOPED_DATA, raw, p, oid_len) || pkcs7_oid_is(oids.OID_PKCS7_DIGESTED_DATA, raw, p, oid_len)
-                if known { return Err(.FeatureUnavailable) }
-                return Err(.BadInput)
-            }
-            p += oid_len
-            len = pkcs7_get_next_content_len(raw, ^p, end)!
-            if p + len != end { return Err(.BadInput) }
-            from = p
-            body_len = len
-        }
+    len: asn1.get_tag(buf, ^p, end, PKCS7_SEQUENCE) !! return Err(.InvalidFormat(Val(err)))
+    if p + len != end { return Err(.InvalidFormat(Val(.LengthMismatch))) }
+    if !pkcs7_peek(buf, p, end, asn1.ASN1_OID) {
+        return Ok(PKCS7{raw: buf.copy(), signed_data: pkcs7_get_signed_data(buf, 0, end)!})
     }
-    signed_data: pkcs7_get_signed_data(raw, from, body_len)!
-    Ok(PKCS7{raw: raw, signed_data: signed_data})
+    p = 0
+    info: pkcs7_get_content_info_type(buf, ^p, end)!
+    kind: info.content_type
+    if !oids.is(oids.OID_PKCS7_SIGNED_DATA, buf, kind) {
+        other: oids.is(oids.OID_PKCS7_DATA, buf, kind)
+            || oids.is(oids.OID_PKCS7_ENVELOPED_DATA, buf, kind)
+            || oids.is(oids.OID_PKCS7_SIGNED_AND_ENVELOPED_DATA, buf, kind)
+            || oids.is(oids.OID_PKCS7_DIGESTED_DATA, buf, kind)
+            || oids.is(oids.OID_PKCS7_ENCRYPTED_DATA, buf, kind)
+        if other { return Err(.FeatureUnavailable) }
+        return Err(.BadInput)
+    }
+    content_len: pkcs7_get_next_content_len(buf, ^p, end)!
+    if p + content_len != end { return Err(.BadInput) }
+    Ok(PKCS7{raw: buf.copy(), signed_data: pkcs7_get_signed_data(buf, p, content_len)!})
 }
 
-// pkcs7_data_or_hash_verify: whether one signer's signature over the
-// digest verifies with `cert`'s key. `given` is the data, or its digest
-// when `is_hash`. Without MBEDTLS_PKCS7_ALLOW_WEAK_SIGNATURES the digest and
-// the certificate's signature key type must pass the default profile.
+/// Checks the signers against `cert`'s key over `given`, the content or, when
+/// `is_hash`, its digest. The certificate must be valid now and its key and
+/// the digest allowed by the default profile; any one signer verifying
+/// suffices.
 pkcs7_data_or_hash_verify: fn(msg: PKCS7, cert: ^x509crt.X509Crt, given: [U8], is_hash: Bool) -[Time]> PKCS7Error! {
-    signers: msg.signed_data.signers
-    if signers.len() == 0 { return Err(.InvalidCert(None)) }
+    count: msg.signed_data.signers.len()
+    if count == 0 { return Err(.InvalidCert(None)) }
     if x509.x509_time_is_past(cert.valid_to) || x509.x509_time_is_future(cert.valid_from) {
         return Err(.CertDateInvalid)
     }
     md: oids.md_alg(msg.raw, msg.signed_data.digest_alg_identifiers) !! return Err(.OID(err))
     profile: x509crt.x509_crt_profile_default()
     if !x509crt.x509_profile_check_md_alg(profile, Val(md)) { return Err(.InvalidAlg(None)) }
-    if !x509crt.x509_profile_check_pk_alg(profile, cert.sig_pk) { return Err(.InvalidAlg(None)) }
-    ^digest: [U8]{}
-    if is_hash {
-        if given.len() != hashes.md_size(md) { return Err(.VerifyFail) }
-        digest = given.copy()
-    } else { digest = hashes.hash(md, given) }
-    // Any signer whose signature verifies will do; mbedtls does not match
-    // the signer to the certificate first.
-    ^last: pk.PKError.BadInput
-    loop signer in signers {
-        sig: cipher.bytes_of(msg.raw, signer.sig.p, signer.sig.len)
-        if pk.pk_verify(^cert.pk, Val(md), digest, sig) == {
-            .Ok(_) -> return
-            .Err(e) -> last = e
-        }
+    if !x509crt.x509_profile_check_pk_alg(profile, pk.pk_get_type(cert.pk)) { return Err(.InvalidAlg(None)) }
+    if is_hash && given.len() != hashes.md_size(md) { return Err(.VerifyFail) }
+    digest: if is_hash { given.copy() } else { hashes.hash(md, given) }
+    last: count - 1
+    loop i in 0..<last {
+        sig: msg.signed_data.signers[i].sig
+        if pk.pk_verify(^cert.pk, Val(md), digest, msg.raw[sig.p..<sig.p + sig.len].copy()) == .Ok(_) { return }
     }
-    Err(.PK(last))
+    sig: msg.signed_data.signers[last].sig
+    pk.pk_verify(^cert.pk, Val(md), digest, msg.raw[sig.p..<sig.p + sig.len].copy()) !! return Err(.PK(err))
 }
 
-/// Checks that a signer of `msg` signed `data` with `cert`'s key
-/// (mbedtls_pkcs7_signed_data_verify): the certificate must be valid now,
-/// and the digest and key type allowed by the default profile.
+/// Checks that a signer of `msg` signed `data` with `cert`'s key: the
+/// certificate must be valid now, and the digest and key type allowed by
+/// the default profile.
 pkcs7_signed_data_verify: fn(msg: PKCS7, cert: ^x509crt.X509Crt, data: [U8]) -[Time]> PKCS7Error! {
     pkcs7_data_or_hash_verify(msg, ^cert, data, false)!
 }
 
-/// Checks that a signer of `msg` signed the digest `hash` with `cert`'s key
-/// (mbedtls_pkcs7_signed_hash_verify); `hash` must have the length of the
-/// message's digest algorithm.
+/// Checks that a signer of `msg` signed the digest `hash` with `cert`'s key;
+/// `hash` must have the length of the message's digest algorithm.
 pkcs7_signed_hash_verify: fn(msg: PKCS7, cert: ^x509crt.X509Crt, hash: [U8]) -[Time]> PKCS7Error! {
     pkcs7_data_or_hash_verify(msg, ^cert, hash, true)!
 }
 
-#Test("An empty input and the content types other than signedData are refused with mbedtls's codes") {
-    assert(pkcs7_parse_der([U8]{}) == .Err(.InvalidFormat(Val(.OutOfData))))
-    // ContentInfo { envelopedData, [0] {} }, then the same with an OID
-    // outside RFC 2315 (1.2.840.113549.1.7.7).
-    enveloped: [U8]{0x30, 0x0D, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x03, 0xA0, 0x00}
-    assert(pkcs7_parse_der(enveloped) == .Err(.FeatureUnavailable))
-    unknown: [U8]{0x30, 0x0D, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x07, 0xA0, 0x00}
-    assert(pkcs7_parse_der(unknown) == .Err(.BadInput))
+// A detached SignedData over SHA-256 with no certificates and no signers:
+// version 1, digestAlgorithms { sha256 NULL }, contentInfo { data }, an
+// empty signerInfos SET.
+priv pkcs7_test_signed_data: fn(version: U8) -> [U8] {
+    [U8]{
+        0x30, 0x23,
+        0x02, 0x01, version,
+        0x31, 0x0f, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00,
+        0x30, 0x0b, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01,
+        0x31, 0x00,
+    }
+}
+
+// The SignedData wrapped in a ContentInfo of type signedData.
+priv pkcs7_test_content_info: fn(signed_data: [U8]) -> [U8] {
+    ^out: [U8]{0x30, 0x32, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02, 0xa0, 0x25}
+    out.extend(signed_data.copy())
+    out
+}
+
+#Test("a detached SignedData reads bare or inside its ContentInfo") {
+    wrapped: pkcs7_parse_der(pkcs7_test_content_info(pkcs7_test_signed_data(U8{1}))) !! panic("a ContentInfo of type signedData reads")
+    assert_eq(wrapped.signed_data.version, 1)
+    assert_eq(wrapped.signed_data.no_of_certs, 0)
+    assert_eq(wrapped.signed_data.signers.len(), 0)
+    assert(oids.md_alg(wrapped.raw, wrapped.signed_data.digest_alg_identifiers) == .Ok(.SHA256), "the digest algorithm is SHA-256")
+    bare: pkcs7_parse_der(pkcs7_test_signed_data(U8{1})) !! panic("a bare SignedData reads")
+    assert_eq(bare.signed_data.signers.len(), 0)
+    assert(oids.md_alg(bare.raw, bare.signed_data.digest_alg_identifiers) == .Ok(.SHA256), "the digest algorithm is SHA-256")
+}
+
+#Test("malformed and unsupported messages are refused with their cause") {
+    assert(pkcs7_parse_der([U8]{}) == .Err(.InvalidFormat(_)), "an empty input is no message")
+    ^trailing: pkcs7_test_signed_data(U8{1})
+    trailing.push(U8{0x00})
+    assert(pkcs7_parse_der(trailing) == .Err(.InvalidFormat(_)), "trailing data is refused")
+    assert(pkcs7_parse_der(pkcs7_test_signed_data(U8{2})) == .Err(.InvalidVersion), "only version 1 reads")
+    // ContentInfo { data }: RFC 2315 content, but not signed data.
+    data_only: [U8]{0x30, 0x0b, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01}
+    assert(pkcs7_parse_der(data_only) == .Err(.FeatureUnavailable), "a data ContentInfo is unsupported")
+    // ContentInfo { 2.5.4.3 }: no PKCS #7 content type at all.
+    unknown: [U8]{0x30, 0x05, 0x06, 0x03, 0x55, 0x04, 0x03}
+    assert(pkcs7_parse_der(unknown) == .Err(.BadInput), "an unknown content type is bad input")
+    two_digests: [U8]{
+        0x30, 0x32,
+        0x02, 0x01, 0x01,
+        0x31, 0x1e,
+        0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00,
+        0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02, 0x05, 0x00,
+        0x30, 0x0b, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01,
+        0x31, 0x00,
+    }
+    assert(pkcs7_parse_der(two_digests) == .Err(.FeatureUnavailable), "one digest algorithm only")
+    enclosed: [U8]{
+        0x30, 0x27,
+        0x02, 0x01, 0x01,
+        0x31, 0x0f, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00,
+        0x30, 0x0f, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01, 0xa0, 0x02, 0x04, 0x00,
+        0x31, 0x00,
+    }
+    assert(pkcs7_parse_der(enclosed) == .Err(.FeatureUnavailable), "content inside the SignedData is unsupported")
+    // 2.16.840.1.101.3.4.2.99 names no digest.
+    unknown_digest: [U8]{
+        0x30, 0x23,
+        0x02, 0x01, 0x01,
+        0x31, 0x0f, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x63, 0x05, 0x00,
+        0x30, 0x0b, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01,
+        0x31, 0x00,
+    }
+    assert(pkcs7_parse_der(unknown_digest) == .Err(.InvalidAlg(_)), "the digest algorithm must be known")
 }

@@ -9,13 +9,14 @@
 // Three types join the parts below to the parser and the VDBE:
 // - EngineBuilder holds the Parse of the statement being compiled and
 //   implements the grammar's SQLBuilder by calling build.c, select.c,
-//   insert.c, update.c, delete.c and pragma.c (Build, Select, Insert,
-//   Update, Delete and Func). The statements this build does not have fail
-//   with "... is not supported in this build": triggers, views, virtual
-//   tables, ALTER TABLE, ATTACH and DETACH, VACUUM, REINDEX, ANALYZE,
-//   SAVEPOINT, foreign keys, RETURNING and DELETE with ORDER BY or LIMIT.
+//   insert.c, update.c and delete.c (Build, Select, Insert, Update and
+//   Delete) and pragma.c (below). The statements this build does not have
+//   fail with "... is not supported in this build": virtual tables, ALTER
+//   TABLE, ATTACH and DETACH, VACUUM, ANALYZE, SAVEPOINT and DELETE with
+//   ORDER BY or LIMIT.
 // - EngineGen is the Parse's Gen: the calls the code generators make up
-//   the part order (sqlite3ReadSchema, sqlite3NestedParse, sqlite3Select).
+//   the part order (sqlite3ReadSchema, sqlite3NestedParse, sqlite3Select,
+//   codeTriggerProgram).
 // - EngineHost is the VDBE's Host: SQL functions, OP_SqlExec,
 //   OP_ParseSchema and sqlite3Reprepare. No hook, trace, user authorizer or
 //   virtual table module can be registered in this build, so the callbacks
@@ -34,6 +35,7 @@ use {
     base: __core_db_base
     ast: __core_db_ast
     util: __core_db_util
+    tk: __core_db_tokenize
     conn: __core_db_conn
     btree: __core_db_btree
     wal: __core_db_wal
@@ -45,6 +47,7 @@ use {
     cg: __core_db_codegen
     cat: __core_db_catalog
     ex: __core_db_expr
+    wh: __core_db_where
     parse: __core_db_parse
     sel: __core_db_select
     del: __core_db_delete
@@ -52,6 +55,7 @@ use {
     upd: __core_db_update
     bld: __core_db_build
     func: __core_db_func
+    vs: __core_db_vdbeschema
     mem: core.mem
 }
 
@@ -163,11 +167,13 @@ take_parse: fn(p: ^cg.Parse) -> cg.Parse {
 }
 
 // The end of sqlite3RunParser (tokenize.c): the table a failed CREATE TABLE
-// left in pNewTable is freed, and the statement's parameter list. Triggers
-// are not in this build, so pNewTrigger is never set.
+// left in pNewTable and the trigger a failed CREATE TRIGGER left in
+// pNewTrigger are freed, and the statement's parameter list.
 run_parser_cleanup: fn(p: ^cg.Parse, a: ^ast.AST) {
     if p.f.new_table >= 0 && !cg.in_special_parse(a) { conn.delete_table(^p.db, p.f.new_table) }
     p.f.new_table = -1
+    if p.f.new_trigger >= 0 { bld.delete_trigger(^p, ^a, p.f.new_trigger) }
+    p.f.new_trigger = -1
     a.ctx.vlist = [ast.SQLVar]{}
 }
 
@@ -189,8 +195,22 @@ finish_coding: fn(p: ^cg.Parse, a: ^ast.AST) -[DB]> {
         }
         cg.get_vdbe(^p)
     }
-    // RETURNING is not in this build (add_returning fails), so bReturning
-    // is never set and its cursor loop is not coded.
+    // The RETURNING rows, once the statement's changes are done and its
+    // immediate foreign keys hold.
+    if p.f.b_returning {
+        r: p.f.returning
+        n: p.returnings[r].n_ret_col
+        if n > 0 {
+            _: cg.op0(^p, opc.OP_FK_CHECK)
+            cur: p.returnings[r].i_ret_cur
+            addr_rewind: cg.op1(^p, opc.OP_REWIND, cur)
+            reg: p.returnings[r].i_ret_reg
+            loop i in 0..<n { _: cg.op3(^p, opc.OP_COLUMN, cur, i, reg + i) }
+            _: cg.op2(^p, opc.OP_RESULT_ROW, reg, n)
+            _: cg.op2(^p, opc.OP_NEXT, cur, addr_rewind + 1)
+            cg.v_jump_here(^p, addr_rewind)
+        }
+    }
     _: cg.op0(^p, opc.OP_HALT)
     // The cookie mask has a bit for each database the statement uses:
     // start a transaction on each and verify its schema cookie.
@@ -214,6 +234,12 @@ finish_coding: fn(p: ^cg.Parse, a: ^ast.AST) -[DB]> {
         loop i in 0..<ast.list_len(a, l) {
             ex.expr_code(^p, ^a, a.lists[l].items[i].expr, a.lists[l].items[i].const_reg)
         }
+    }
+    if p.f.b_returning {
+        r: p.f.returning
+        n: p.returnings[r].n_ret_col
+        cur: p.returnings[r].i_ret_cur
+        if n > 0 { _: cg.op2(^p, opc.OP_OPEN_EPHEMERAL, cur, n) }
     }
     _: cg.goto(^p, 1)
     if a.ctx.nerr == 0 {
@@ -283,12 +309,12 @@ EngineBuilder: struct {
         }
 
         create_foreign_key: fn(^self, a: ^ast.AST, from_cols: Int, to: ast.SQLTok, to_cols: Int, flags: Int) -[DB]> {
-            unsupported(^a, "FOREIGN KEY")
+            bld.create_foreign_key(^self.p, ^a, from_cols, to: to, to_cols: to_cols, flags: flags)
         }
 
-        // sqlite3DeferForeignKey returns when the table has no foreign key,
-        // which is always here (create_foreign_key fails).
-        defer_foreign_key: fn(^self, a: ^ast.AST, deferred: Int) -[DB]> {}
+        defer_foreign_key: fn(^self, a: ^ast.AST, deferred: Int) -[DB]> {
+            bld.defer_foreign_key(^self.p, deferred)
+        }
 
         add_collate_type: fn(^self, a: ^ast.AST, name: ast.SQLTok) -[DB]> {
             bld.add_collate_type(^self.p, ^a, name)
@@ -303,7 +329,7 @@ EngineBuilder: struct {
         }
 
         create_view: fn(^self, a: ^ast.AST, begin: ast.SQLTok, name1: ast.SQLTok, name2: ast.SQLTok, cols: Int, select: Int, is_temp: Int, no_err: Int) -[DB]> {
-            unsupported(^a, "CREATE VIEW")
+            bld.create_view(^self.p, ^a, begin, name1: name1, name2: name2, cols: cols, select: select, is_temp: is_temp != 0, no_err: no_err != 0)
         }
 
         // cmd ::= select: sqlite3Select with an SRT_Output destination.
@@ -314,8 +340,8 @@ EngineBuilder: struct {
 
         // The grammar passes ORDER BY and LIMIT on DELETE only when built with
         // SQLITE_ENABLE_UPDATE_DELETE_LIMIT, which this build is not.
-        delete_from: fn(^self, a: ^ast.AST, src: Int, where_expr: Int, order_by: Int, limit: Int) -[DB]> {
-            if order_by >= 0 || limit >= 0 {
+        delete_from: fn(^self, a: ^ast.AST, src: Int, where_expr: Int, order_by: Int, limit_expr: Int) -[DB]> {
+            if order_by >= 0 || limit_expr >= 0 {
                 unsupported(^a, "ORDER BY or LIMIT on DELETE")
                 ast.src_list_delete(^a, src)
                 ast.expr_delete(^a, where_expr)
@@ -325,11 +351,11 @@ EngineBuilder: struct {
         }
 
         add_returning: fn(^self, a: ^ast.AST, list: Int) -[DB]> {
-            unsupported(^a, "RETURNING")
+            bld.add_returning(^self.p, ^a, list)
         }
 
-        update: fn(^self, a: ^ast.AST, src: Int, changes_expr: Int, where_expr: Int, on_error: Int, order_by: Int, limit: Int, upsert: Int) -[DB]> {
-            upd.update(^self.p, ^a, src, changes_expr, where_expr, on_error, order_by, limit, upsert)
+        update: fn(^self, a: ^ast.AST, src: Int, changes_expr: Int, where_expr: Int, on_error: Int, order_by: Int, limit_expr: Int, upsert: Int) -[DB]> {
+            upd.update(^self.p, ^a, src, changes_expr, where_expr, on_error, order_by, limit_expr, upsert)
         }
 
         insert: fn(^self, a: ^ast.AST, src: Int, select: Int, cols: Int, on_error: Int, upsert: Int) -[DB]> {
@@ -337,7 +363,7 @@ EngineBuilder: struct {
         }
 
         drop_index: fn(^self, a: ^ast.AST, name: Int, if_exists: Int) -[DB]> {
-            unsupported(^a, "DROP INDEX")
+            bld.drop_index(^self.p, ^a, name, if_exists: if_exists != 0)
         }
 
         vacuum: fn(^self, a: ^ast.AST, name: ast.SQLTok, into: Int) -[DB]> {
@@ -345,19 +371,19 @@ EngineBuilder: struct {
         }
 
         pragma: fn(^self, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok, value: ast.SQLTok, minus: Int) -[DB]> {
-            func.pragma(^self.p, ^a, name1, name2, value, minus)
+            code_pragma(^self.p, ^a, name1, name2, value, minus)
         }
 
         begin_trigger: fn(^self, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok, tr_tm: Int, op: Int, columns: Int, table: Int, when: Int, is_temp: Int, no_err: Int) -[DB]> {
-            unsupported(^a, "CREATE TRIGGER")
+            bld.begin_trigger(^self.p, ^a, name1, name2, tr_tm: tr_tm, op: op, columns: columns, table: table, when: when, is_temp: is_temp != 0, no_err: no_err != 0)
         }
 
         finish_trigger: fn(^self, a: ^ast.AST, steps: Int, all: ast.SQLTok) -[DB]> {
-            unsupported(^a, "CREATE TRIGGER")
+            bld.finish_trigger(^self.p, ^a, steps, all)
         }
 
         drop_trigger: fn(^self, a: ^ast.AST, name: Int, no_err: Int) -[DB]> {
-            unsupported(^a, "DROP TRIGGER")
+            bld.drop_trigger(^self.p, ^a, name, no_err: no_err != 0)
         }
 
         attach: fn(^self, a: ^ast.AST, filename: Int, dbname: Int, key: Int) -[DB]> {
@@ -367,7 +393,7 @@ EngineBuilder: struct {
         detach: fn(^self, a: ^ast.AST, dbname: Int) -[DB]> { unsupported(^a, "DETACH") }
 
         reindex: fn(^self, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok) -[DB]> {
-            unsupported(^a, "REINDEX")
+            bld.reindex(^self.p, ^a, name1, name2)
         }
 
         analyze: fn(^self, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok) -[DB]> {
@@ -562,12 +588,8 @@ EngineGen: struct {
             sel.result_set_of_select(^p, ^a, s, aff)
         }
 
-        // sqlite3ViewGetColumnNames: an ordinary table has its columns. Views
-        // and virtual tables are not in this build.
         view_get_column_names: fn(self, p: ^cg.Parse, a: ^ast.AST, t: Int) -[DB]> Int {
-            if p.db.tables[t].tab_type == conn.TABTYP_NORM { return 0 }
-            ast.error(^a, "Views are not supported in this build")
-            1
+            bld.view_get_column_names(^p, ^a, t)
         }
 
         // No module is registered in this build: no eponymous virtual table.
@@ -584,6 +606,50 @@ EngineGen: struct {
 
         vtab_find_function: fn(self, p: ^cg.Parse, a: ^ast.AST, t: Int, n_arg: Int, name: [U8]) -[DB]> Int {
             0
+        }
+
+        // codeTriggerProgram (trigger.c): each step's statement, coded as
+        // the statement itself is, then OP_ResetCount so that it counts no
+        // changes of its own.
+        code_trigger_program: fn(self, p: ^cg.Parse, a: ^ast.AST, steps: Int, orconf: Int) -[DB]> {
+            ^s: steps
+            loop s >= 0 {
+                p.f.e_orconf = if orconf == ast.OE_DEFAULT { a.steps[s].orconf } else { orconf }
+                if a.steps[s].span == .Val(span) {
+                    _: cg.op4(^p, opc.OP_TRACE, 2147483647, 1, 0, conn.P4.Text(concat("-- ".bytes(), span)))
+                }
+                op: a.steps[s].op
+                if {
+                    op == tk.TK_UPDATE -> {
+                        src: del.trigger_step_src(p, ^a, s)
+                        changes: ast.expr_list_dup(^a, a.steps[s].elist, 0)
+                        w: ast.expr_dup(^a, a.steps[s].where_expr, 0)
+                        upd.update(^p, ^a, src, changes, w, p.f.e_orconf, -1, -1, -1)
+                        _: cg.op0(^p, opc.OP_RESET_COUNT)
+                    }
+                    op == tk.TK_INSERT -> {
+                        src: del.trigger_step_src(p, ^a, s)
+                        select: ast.select_dup(^a, a.steps[s].select, 0)
+                        cols: ast.id_list_dup(^a, a.steps[s].idlist)
+                        upsert: ast.upsert_dup(^a, a.steps[s].upsert)
+                        ins.insert(^p, ^a, src, select, cols, p.f.e_orconf, upsert)
+                        _: cg.op0(^p, opc.OP_RESET_COUNT)
+                    }
+                    op == tk.TK_DELETE -> {
+                        src: del.trigger_step_src(p, ^a, s)
+                        w: ast.expr_dup(^a, a.steps[s].where_expr, 0)
+                        del.delete_from(^p, ^a, src, w)
+                        _: cg.op0(^p, opc.OP_RESET_COUNT)
+                    }
+                    else -> {
+                        select: ast.select_dup(^a, a.steps[s].select, 0)
+                        ^dest: ex.select_dest_init(cg.SRT_DISCARD, 0)
+                        _: sel.select(^p, ^a, select, ^dest)
+                        ast.select_delete(^a, select)
+                    }
+                }
+                s = a.steps[s].next_step
+            }
         }
     }
 }
@@ -723,7 +789,7 @@ EngineHost: struct {
             // corrupt.
             if rc == base.OK && data.n_init_row == 0 { rc = base.CORRUPT }
             db.init.busy = false
-            if data.err != None { failure = data.err }
+            if data.err != None { failure = data.err.copy() }
             db.ast = a
             rc
         }
@@ -837,7 +903,7 @@ init_one: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, i_db: Int, failure
     args: [[U8]?]{Val("table".bytes()), Val(schema_name), Val(schema_name), Val("1".bytes()), Val(SCHEMA_TABLE_SQL.bytes())}
     _: init_callback<H>(^h, ^db, ^a, ^data, Val(args))
     db.m_db_flags &= mask
-    if data.err != None { failure = data.err }
+    if data.err != None { failure = data.err.copy() }
     ^rc: data.rc
     ^opened: false
     if rc == base.OK {
@@ -1012,7 +1078,7 @@ prepare_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql0: [U8], n_by
     ^sql: sql0
     if n_bytes >= 0 {
         if n_bytes > p.db.limits[ast.LIMIT_SQL_LENGTH] {
-            aux.error_with_msg(^p.db, base.TOOBIG, "statement too long".bytes())
+            aux.set_error_message(^p.db, base.TOOBIG, "statement too long".bytes())
             out.rc = aux.api_exit(^p.db, base.TOOBIG)
             db = cg.take_conn(^p.db)
             return out
@@ -1021,7 +1087,7 @@ prepare_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql0: [U8], n_by
     }
     ast.begin_statement(^a, sql)
     a.init_busy = p.db.init.busy
-    a.limits = p.db.limits
+    a.limits = p.db.limits.copy()
     a.opt_flags = p.db.db_opt_flags
     a.suppress_err = p.db.suppress_err != 0
     a.err_offset = -1
@@ -1033,6 +1099,7 @@ prepare_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql0: [U8], n_by
     _: parse.run_parser<EngineBuilder>(^b, ^a)
     p = b.p
     run_parser_cleanup(^p, ^a)
+    bld.delete_returning(^p, ^a)
     out.tail = a.ctx.tail
     if !p.db.init.busy && p.f.has_vdbe {
         aux.set_sql(^p.f.v, a.ctx.sql[0..<out.tail].copy(), prep_flags)
@@ -1051,7 +1118,7 @@ prepare_in: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, a: ^ast.AST, sql0: [U8], n_by
         }
         out.rc = a.ctx.rc
         if a.ctx.errmsg == .Val(msg) {
-            aux.error_with_msg(^p.db, out.rc, msg.bytes())
+            aux.set_error_message(^p.db, out.rc, msg.bytes())
             p.db.err_byte_offset = a.err_offset
         } else { aux.sql_error(^p.db, out.rc) }
     } else {
@@ -1121,10 +1188,10 @@ reprepare: fn<H: aux.Host>(h: ^H, db: ^conn.Conn, v: ^conn.Vdbe) -[DB]> Int {
     ^old: v
     v = conn.vdbe_take(^db, r.stmt)
     v.slot = old.slot
-    v.sql = old.sql
+    v.sql = old.sql.copy()
     v.expmask = old.expmask
     v.prep_flags = old.prep_flags
-    v.counters = old.counters
+    v.counters = old.counters.copy()
     v.counters[conn.STMTSTATUS_REPREPARE] = v.counters[conn.STMTSTATUS_REPREPARE] + 1
     old.slot = r.stmt
     // Vdbe.expired is part of the swapped contents: it lives in the slot's
@@ -1246,8 +1313,10 @@ open_v2: fn(path: String, flags_in: Int) -[DB]> {rc: Int, db: conn.Conn} {
     db.auto_commit = true
     db.next_autovac = -1
     db.next_pagesize = 0
-    // The default flags of a 3.45.0 build with no SQLITE_* options.
-    db.flags = db.flags | conn.SQLITE_SHORT_COL_NAMES | conn.SQLITE_ENABLE_TRIGGER | conn.SQLITE_ENABLE_VIEW | conn.SQLITE_CACHE_SPILL | conn.SQLITE_TRUSTED_SCHEMA | conn.SQLITE_DQS_DML | conn.SQLITE_DQS_DDL | conn.SQLITE_AUTO_INDEX
+    // The default flags of this build: 3.45.0's with no SQLITE_* options,
+    // and SQLITE_DEFAULT_FOREIGN_KEYS and SQLITE_DEFAULT_RECURSIVE_TRIGGERS
+    // on, as PRAGMA compile_options reports.
+    db.flags = db.flags | conn.SQLITE_SHORT_COL_NAMES | conn.SQLITE_ENABLE_TRIGGER | conn.SQLITE_ENABLE_VIEW | conn.SQLITE_CACHE_SPILL | conn.SQLITE_TRUSTED_SCHEMA | conn.SQLITE_DQS_DML | conn.SQLITE_DQS_DDL | conn.SQLITE_AUTO_INDEX | conn.SQLITE_FOREIGN_KEYS | conn.SQLITE_REC_TRIGGERS
     db.open_flags = flags
     // Only READONLY, READWRITE and READWRITE|CREATE make sense.
     ^rc: base.OK
@@ -1257,7 +1326,7 @@ open_v2: fn(path: String, flags_in: Int) -[DB]> {rc: Int, db: conn.Conn} {
     } else if flags & os.OPEN_URI != 0 && path.starts_with("file:") {
         // sqlite3ParseUri's URI branch.
         rc = base.ERROR
-        aux.error_with_msg(^db, rc, "URI filenames are not supported in this build".bytes())
+        aux.set_error_message(^db, rc, "URI filenames are not supported in this build".bytes())
     } else {
         // sqlite3ParseUri of a plain filename: the URI bit goes.
         flags = util.clear_bits(flags, os.OPEN_URI)
@@ -1340,6 +1409,13 @@ errmsg: fn(db: conn.Conn) -> String {
     if db.malloc_failed { return base.error_string(base.NOMEM) }
     if db.err_code != 0 && db.err_msg == .Val(z) { return ast.text(z) }
     base.error_string(db.err_code)
+}
+
+// sqlite3_extended_errcode.
+extended_errcode: fn(db: conn.Conn) -> Int {
+    if !safety_check_sick_or_ok(db) { return base.MISUSE }
+    if db.malloc_failed { return base.NOMEM }
+    db.err_code
 }
 
 // sqlite3_error_offset.
@@ -1428,4 +1504,1717 @@ exec_sql: fn(db: ^conn.Conn, sql: [U8]) -[DB]> Int {
     rc: exec_in<EngineHost>(^h, ^db, ^a, sql, false, ^data, ^ignored)
     db.ast = a
     rc
+}
+
+// ---------------------------------------------------------------------------
+// PRAGMA (pragma.c), with the main.c and malloc.c calls its pragmas make:
+// sqlite3_limit, sqlite3_wal_autocheckpoint, sqlite3_db_release_memory and
+// the soft and hard heap limits.
+//
+// The build has no virtual tables, so the pragma_* table-valued functions
+// (PragFlg_Result0, Result1, SchemaOpt and SchemaReq) are not built from
+// this table. PRAGMA integrity_check and quick_check run OP_IntegrityCk
+// over every b-tree of the schema; they do not yet check rows against
+// their indexes, NOT NULL or CHECK as C does.
+
+// The PragTyp_* of SQLite 3.45.0 pragma.h.
+PRAG_TYP_ANALYSIS_LIMIT: 1
+PRAG_TYP_HEADER_VALUE: 2
+PRAG_TYP_AUTO_VACUUM: 3
+PRAG_TYP_FLAG: 4
+PRAG_TYP_BUSY_TIMEOUT: 5
+PRAG_TYP_CACHE_SIZE: 6
+PRAG_TYP_CACHE_SPILL: 7
+PRAG_TYP_CASE_SENSITIVE_LIKE: 8
+PRAG_TYP_COLLATION_LIST: 9
+PRAG_TYP_COMPILE_OPTIONS: 10
+PRAG_TYP_DATABASE_LIST: 12
+PRAG_TYP_DEFAULT_CACHE_SIZE: 13
+PRAG_TYP_ENCODING: 14
+PRAG_TYP_FOREIGN_KEY_CHECK: 15
+PRAG_TYP_FOREIGN_KEY_LIST: 16
+PRAG_TYP_FUNCTION_LIST: 17
+PRAG_TYP_HARD_HEAP_LIMIT: 18
+PRAG_TYP_INCREMENTAL_VACUUM: 19
+PRAG_TYP_INDEX_INFO: 20
+PRAG_TYP_INDEX_LIST: 21
+PRAG_TYP_INTEGRITY_CHECK: 22
+PRAG_TYP_JOURNAL_MODE: 23
+PRAG_TYP_JOURNAL_SIZE_LIMIT: 24
+PRAG_TYP_LOCKING_MODE: 26
+PRAG_TYP_PAGE_COUNT: 27
+PRAG_TYP_MMAP_SIZE: 28
+PRAG_TYP_MODULE_LIST: 29
+PRAG_TYP_OPTIMIZE: 30
+PRAG_TYP_PAGE_SIZE: 31
+PRAG_TYP_PRAGMA_LIST: 32
+PRAG_TYP_SECURE_DELETE: 33
+PRAG_TYP_SHRINK_MEMORY: 34
+PRAG_TYP_SOFT_HEAP_LIMIT: 35
+PRAG_TYP_SYNCHRONOUS: 36
+PRAG_TYP_TABLE_INFO: 37
+PRAG_TYP_TABLE_LIST: 38
+PRAG_TYP_TEMP_STORE: 39
+PRAG_TYP_TEMP_STORE_DIRECTORY: 40
+PRAG_TYP_THREADS: 41
+PRAG_TYP_WAL_AUTOCHECKPOINT: 42
+PRAG_TYP_WAL_CHECKPOINT: 43
+
+// The PragFlg_* of pragma.h. NeedSchema: read the schema first.
+// NoColumns: no result columns. NoColumns1: none when given a value. The
+// rest shape the pragma_* virtual tables.
+PRAG_FLG_NEED_SCHEMA: 1
+PRAG_FLG_NO_COLUMNS: 2
+PRAG_FLG_NO_COLUMNS1: 4
+PRAG_FLG_READ_ONLY: 8
+PRAG_FLG_RESULT0: 16
+PRAG_FLG_RESULT1: 32
+PRAG_FLG_SCHEMA_OPT: 64
+PRAG_FLG_SCHEMA_REQ: 128
+
+// struct PragmaName (pragma.h): cols are its pragCName run; none means one
+// column named for the pragma.
+PragmaName: struct {
+    name: String,
+    typ: Int,
+    flags: Int,
+    cols: [String],
+    arg: Int,
+}
+
+// aPragmaName of pragma.h for this build, in name order for pragmaLocate.
+PRAGMA_NAMES: [PragmaName]{
+    PragmaName{name: "analysis_limit", typ: PRAG_TYP_ANALYSIS_LIMIT, flags: PRAG_FLG_RESULT0, cols: [String]{}, arg: 0},
+    PragmaName{name: "application_id", typ: PRAG_TYP_HEADER_VALUE, flags: PRAG_FLG_NO_COLUMNS1 | PRAG_FLG_RESULT0, cols: [String]{}, arg: btree.BTREE_APPLICATION_ID},
+    PragmaName{name: "auto_vacuum", typ: PRAG_TYP_AUTO_VACUUM, flags: PRAG_FLG_NEED_SCHEMA | PRAG_FLG_RESULT0 | PRAG_FLG_SCHEMA_REQ | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: 0},
+    PragmaName{name: "automatic_index", typ: PRAG_TYP_FLAG, flags: PRAG_FLG_RESULT0 | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: conn.SQLITE_AUTO_INDEX},
+    PragmaName{name: "busy_timeout", typ: PRAG_TYP_BUSY_TIMEOUT, flags: PRAG_FLG_RESULT0, cols: [String]{"timeout"}, arg: 0},
+    PragmaName{name: "cache_size", typ: PRAG_TYP_CACHE_SIZE, flags: PRAG_FLG_NEED_SCHEMA | PRAG_FLG_RESULT0 | PRAG_FLG_SCHEMA_REQ | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: 0},
+    PragmaName{name: "cache_spill", typ: PRAG_TYP_CACHE_SPILL, flags: PRAG_FLG_RESULT0 | PRAG_FLG_SCHEMA_REQ | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: 0},
+    PragmaName{name: "case_sensitive_like", typ: PRAG_TYP_CASE_SENSITIVE_LIKE, flags: PRAG_FLG_NO_COLUMNS, cols: [String]{}, arg: 0},
+    PragmaName{name: "cell_size_check", typ: PRAG_TYP_FLAG, flags: PRAG_FLG_RESULT0 | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: btree.SQLITE_CELL_SIZE_CK},
+    PragmaName{name: "checkpoint_fullfsync", typ: PRAG_TYP_FLAG, flags: PRAG_FLG_RESULT0 | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: conn.SQLITE_CKPT_FULL_FSYNC},
+    PragmaName{name: "collation_list", typ: PRAG_TYP_COLLATION_LIST, flags: PRAG_FLG_RESULT0, cols: [String]{"seq", "name"}, arg: 0},
+    PragmaName{name: "compile_options", typ: PRAG_TYP_COMPILE_OPTIONS, flags: PRAG_FLG_RESULT0, cols: [String]{}, arg: 0},
+    PragmaName{name: "count_changes", typ: PRAG_TYP_FLAG, flags: PRAG_FLG_RESULT0 | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: conn.SQLITE_COUNT_ROWS},
+    PragmaName{name: "data_version", typ: PRAG_TYP_HEADER_VALUE, flags: PRAG_FLG_READ_ONLY | PRAG_FLG_RESULT0, cols: [String]{}, arg: btree.BTREE_DATA_VERSION},
+    PragmaName{name: "database_list", typ: PRAG_TYP_DATABASE_LIST, flags: PRAG_FLG_RESULT0, cols: [String]{"seq", "name", "file"}, arg: 0},
+    PragmaName{name: "default_cache_size", typ: PRAG_TYP_DEFAULT_CACHE_SIZE, flags: PRAG_FLG_NEED_SCHEMA | PRAG_FLG_RESULT0 | PRAG_FLG_SCHEMA_REQ | PRAG_FLG_NO_COLUMNS1, cols: [String]{"cache_size"}, arg: 0},
+    PragmaName{name: "defer_foreign_keys", typ: PRAG_TYP_FLAG, flags: PRAG_FLG_RESULT0 | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: conn.SQLITE_DEFER_FKS},
+    PragmaName{name: "empty_result_callbacks", typ: PRAG_TYP_FLAG, flags: PRAG_FLG_RESULT0 | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: conn.SQLITE_NULL_CALLBACK},
+    PragmaName{name: "encoding", typ: PRAG_TYP_ENCODING, flags: PRAG_FLG_RESULT0 | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: 0},
+    PragmaName{name: "foreign_key_check", typ: PRAG_TYP_FOREIGN_KEY_CHECK, flags: PRAG_FLG_NEED_SCHEMA | PRAG_FLG_RESULT0 | PRAG_FLG_RESULT1 | PRAG_FLG_SCHEMA_OPT, cols: [String]{"table", "rowid", "parent", "fkid"}, arg: 0},
+    PragmaName{name: "foreign_key_list", typ: PRAG_TYP_FOREIGN_KEY_LIST, flags: PRAG_FLG_NEED_SCHEMA | PRAG_FLG_RESULT1 | PRAG_FLG_SCHEMA_OPT, cols: [String]{"id", "seq", "table", "from", "to", "on_update", "on_delete", "match"}, arg: 0},
+    PragmaName{name: "foreign_keys", typ: PRAG_TYP_FLAG, flags: PRAG_FLG_RESULT0 | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: conn.SQLITE_FOREIGN_KEYS},
+    PragmaName{name: "freelist_count", typ: PRAG_TYP_HEADER_VALUE, flags: PRAG_FLG_READ_ONLY | PRAG_FLG_RESULT0, cols: [String]{}, arg: btree.BTREE_FREE_PAGE_COUNT},
+    PragmaName{name: "full_column_names", typ: PRAG_TYP_FLAG, flags: PRAG_FLG_RESULT0 | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: conn.SQLITE_FULL_COL_NAMES},
+    PragmaName{name: "fullfsync", typ: PRAG_TYP_FLAG, flags: PRAG_FLG_RESULT0 | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: conn.SQLITE_FULL_FSYNC},
+    PragmaName{name: "function_list", typ: PRAG_TYP_FUNCTION_LIST, flags: PRAG_FLG_RESULT0, cols: [String]{"name", "builtin", "type", "enc", "narg", "flags"}, arg: 0},
+    PragmaName{name: "hard_heap_limit", typ: PRAG_TYP_HARD_HEAP_LIMIT, flags: PRAG_FLG_RESULT0, cols: [String]{}, arg: 0},
+    PragmaName{name: "ignore_check_constraints", typ: PRAG_TYP_FLAG, flags: PRAG_FLG_RESULT0 | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: conn.SQLITE_IGNORE_CHECKS},
+    PragmaName{name: "incremental_vacuum", typ: PRAG_TYP_INCREMENTAL_VACUUM, flags: PRAG_FLG_NEED_SCHEMA | PRAG_FLG_NO_COLUMNS, cols: [String]{}, arg: 0},
+    PragmaName{name: "index_info", typ: PRAG_TYP_INDEX_INFO, flags: PRAG_FLG_NEED_SCHEMA | PRAG_FLG_RESULT1 | PRAG_FLG_SCHEMA_OPT, cols: [String]{"seqno", "cid", "name"}, arg: 0},
+    PragmaName{name: "index_list", typ: PRAG_TYP_INDEX_LIST, flags: PRAG_FLG_NEED_SCHEMA | PRAG_FLG_RESULT1 | PRAG_FLG_SCHEMA_OPT, cols: [String]{"seq", "name", "unique", "origin", "partial"}, arg: 0},
+    PragmaName{name: "index_xinfo", typ: PRAG_TYP_INDEX_INFO, flags: PRAG_FLG_NEED_SCHEMA | PRAG_FLG_RESULT1 | PRAG_FLG_SCHEMA_OPT, cols: [String]{"seqno", "cid", "name", "desc", "coll", "key"}, arg: 1},
+    PragmaName{name: "integrity_check", typ: PRAG_TYP_INTEGRITY_CHECK, flags: PRAG_FLG_NEED_SCHEMA | PRAG_FLG_RESULT0 | PRAG_FLG_RESULT1 | PRAG_FLG_SCHEMA_OPT, cols: [String]{}, arg: 0},
+    PragmaName{name: "journal_mode", typ: PRAG_TYP_JOURNAL_MODE, flags: PRAG_FLG_NEED_SCHEMA | PRAG_FLG_RESULT0 | PRAG_FLG_SCHEMA_REQ, cols: [String]{}, arg: 0},
+    PragmaName{name: "journal_size_limit", typ: PRAG_TYP_JOURNAL_SIZE_LIMIT, flags: PRAG_FLG_RESULT0 | PRAG_FLG_SCHEMA_REQ, cols: [String]{}, arg: 0},
+    PragmaName{name: "legacy_alter_table", typ: PRAG_TYP_FLAG, flags: PRAG_FLG_RESULT0 | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: conn.SQLITE_LEGACY_ALTER},
+    PragmaName{name: "locking_mode", typ: PRAG_TYP_LOCKING_MODE, flags: PRAG_FLG_RESULT0 | PRAG_FLG_SCHEMA_REQ, cols: [String]{}, arg: 0},
+    PragmaName{name: "max_page_count", typ: PRAG_TYP_PAGE_COUNT, flags: PRAG_FLG_NEED_SCHEMA | PRAG_FLG_RESULT0 | PRAG_FLG_SCHEMA_REQ, cols: [String]{}, arg: 0},
+    PragmaName{name: "mmap_size", typ: PRAG_TYP_MMAP_SIZE, flags: 0, cols: [String]{}, arg: 0},
+    PragmaName{name: "module_list", typ: PRAG_TYP_MODULE_LIST, flags: PRAG_FLG_RESULT0, cols: [String]{"name"}, arg: 0},
+    PragmaName{name: "optimize", typ: PRAG_TYP_OPTIMIZE, flags: PRAG_FLG_RESULT1 | PRAG_FLG_NEED_SCHEMA, cols: [String]{}, arg: 0},
+    PragmaName{name: "page_count", typ: PRAG_TYP_PAGE_COUNT, flags: PRAG_FLG_NEED_SCHEMA | PRAG_FLG_RESULT0 | PRAG_FLG_SCHEMA_REQ, cols: [String]{}, arg: 0},
+    PragmaName{name: "page_size", typ: PRAG_TYP_PAGE_SIZE, flags: PRAG_FLG_RESULT0 | PRAG_FLG_SCHEMA_REQ | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: 0},
+    PragmaName{name: "pragma_list", typ: PRAG_TYP_PRAGMA_LIST, flags: PRAG_FLG_RESULT0, cols: [String]{"name"}, arg: 0},
+    PragmaName{name: "query_only", typ: PRAG_TYP_FLAG, flags: PRAG_FLG_RESULT0 | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: conn.SQLITE_QUERY_ONLY},
+    PragmaName{name: "quick_check", typ: PRAG_TYP_INTEGRITY_CHECK, flags: PRAG_FLG_NEED_SCHEMA | PRAG_FLG_RESULT0 | PRAG_FLG_RESULT1 | PRAG_FLG_SCHEMA_OPT, cols: [String]{}, arg: 0},
+    PragmaName{name: "read_uncommitted", typ: PRAG_TYP_FLAG, flags: PRAG_FLG_RESULT0 | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: conn.SQLITE_READ_UNCOMMIT},
+    PragmaName{name: "recursive_triggers", typ: PRAG_TYP_FLAG, flags: PRAG_FLG_RESULT0 | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: conn.SQLITE_REC_TRIGGERS},
+    PragmaName{name: "reverse_unordered_selects", typ: PRAG_TYP_FLAG, flags: PRAG_FLG_RESULT0 | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: conn.SQLITE_REVERSE_ORDER},
+    PragmaName{name: "schema_version", typ: PRAG_TYP_HEADER_VALUE, flags: PRAG_FLG_NO_COLUMNS1 | PRAG_FLG_RESULT0, cols: [String]{}, arg: btree.BTREE_SCHEMA_VERSION},
+    PragmaName{name: "secure_delete", typ: PRAG_TYP_SECURE_DELETE, flags: PRAG_FLG_RESULT0, cols: [String]{}, arg: 0},
+    PragmaName{name: "short_column_names", typ: PRAG_TYP_FLAG, flags: PRAG_FLG_RESULT0 | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: conn.SQLITE_SHORT_COL_NAMES},
+    PragmaName{name: "shrink_memory", typ: PRAG_TYP_SHRINK_MEMORY, flags: PRAG_FLG_NO_COLUMNS, cols: [String]{}, arg: 0},
+    PragmaName{name: "soft_heap_limit", typ: PRAG_TYP_SOFT_HEAP_LIMIT, flags: PRAG_FLG_RESULT0, cols: [String]{}, arg: 0},
+    PragmaName{name: "synchronous", typ: PRAG_TYP_SYNCHRONOUS, flags: PRAG_FLG_NEED_SCHEMA | PRAG_FLG_RESULT0 | PRAG_FLG_SCHEMA_REQ | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: 0},
+    PragmaName{name: "table_info", typ: PRAG_TYP_TABLE_INFO, flags: PRAG_FLG_NEED_SCHEMA | PRAG_FLG_RESULT1 | PRAG_FLG_SCHEMA_OPT, cols: [String]{"cid", "name", "type", "notnull", "dflt_value", "pk"}, arg: 0},
+    PragmaName{name: "table_list", typ: PRAG_TYP_TABLE_LIST, flags: PRAG_FLG_NEED_SCHEMA | PRAG_FLG_RESULT1, cols: [String]{"schema", "name", "type", "ncol", "wr", "strict"}, arg: 0},
+    PragmaName{name: "table_xinfo", typ: PRAG_TYP_TABLE_INFO, flags: PRAG_FLG_NEED_SCHEMA | PRAG_FLG_RESULT1 | PRAG_FLG_SCHEMA_OPT, cols: [String]{"cid", "name", "type", "notnull", "dflt_value", "pk", "hidden"}, arg: 1},
+    PragmaName{name: "temp_store", typ: PRAG_TYP_TEMP_STORE, flags: PRAG_FLG_RESULT0 | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: 0},
+    PragmaName{name: "temp_store_directory", typ: PRAG_TYP_TEMP_STORE_DIRECTORY, flags: PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: 0},
+    PragmaName{name: "threads", typ: PRAG_TYP_THREADS, flags: PRAG_FLG_RESULT0, cols: [String]{}, arg: 0},
+    PragmaName{name: "trusted_schema", typ: PRAG_TYP_FLAG, flags: PRAG_FLG_RESULT0 | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: conn.SQLITE_TRUSTED_SCHEMA},
+    PragmaName{name: "user_version", typ: PRAG_TYP_HEADER_VALUE, flags: PRAG_FLG_NO_COLUMNS1 | PRAG_FLG_RESULT0, cols: [String]{}, arg: btree.BTREE_USER_VERSION},
+    PragmaName{name: "wal_autocheckpoint", typ: PRAG_TYP_WAL_AUTOCHECKPOINT, flags: 0, cols: [String]{}, arg: 0},
+    PragmaName{name: "wal_checkpoint", typ: PRAG_TYP_WAL_CHECKPOINT, flags: PRAG_FLG_NEED_SCHEMA, cols: [String]{"busy", "log", "checkpointed"}, arg: 0},
+    PragmaName{name: "writable_schema", typ: PRAG_TYP_FLAG, flags: PRAG_FLG_RESULT0 | PRAG_FLG_NO_COLUMNS1, cols: [String]{}, arg: btree.SQLITE_WRITE_SCHEMA | conn.SQLITE_NO_SCHEMA_ERROR},
+}
+
+// A word getSafetyLevel knows and the level it means.
+SafetyWord: struct {
+    word: String,
+    level: Int,
+}
+
+// getSafetyLevel's zText, iOffset, iLength and iValue as words.
+SAFETY_WORDS: [SafetyWord]{
+    SafetyWord{word: "on", level: 1},
+    SafetyWord{word: "no", level: 0},
+    SafetyWord{word: "off", level: 0},
+    SafetyWord{word: "false", level: 0},
+    SafetyWord{word: "yes", level: 1},
+    SafetyWord{word: "true", level: 1},
+    SafetyWord{word: "extra", level: 3},
+    SafetyWord{word: "full", level: 2},
+}
+
+// An encoding name PRAGMA encoding knows; enc 0 is the native UTF-16.
+EncName: struct {
+    name: String,
+    enc: Int,
+}
+
+// encnames of sqlite3Pragma: [1], [2] and [3] name SQLITE_UTF8,
+// SQLITE_UTF16LE and SQLITE_UTF16BE.
+ENC_NAMES: [EncName]{
+    EncName{name: "UTF8", enc: base.UTF8},
+    EncName{name: "UTF-8", enc: base.UTF8},
+    EncName{name: "UTF-16le", enc: base.UTF16LE},
+    EncName{name: "UTF-16be", enc: base.UTF16BE},
+    EncName{name: "UTF16le", enc: base.UTF16LE},
+    EncName{name: "UTF16be", enc: base.UTF16BE},
+    EncName{name: "UTF-16", enc: 0},
+    EncName{name: "UTF16", enc: 0},
+}
+
+// SQLITE_MAX_WORKER_THREADS: the hard limit of SQLITE_LIMIT_WORKER_THREADS.
+MAX_WORKER_THREADS: 8
+
+// The least SQLITE_LIMIT_LENGTH sqlite3_limit sets.
+MIN_LIMIT_LENGTH: 30
+
+// The pragma being coded: its PRAGMA_NAMES entry, the database it names
+// (i_db, and db_name when the statement names one), its name and its
+// value. named is pId2->n>0, a schema name given.
+PragmaCall: struct {
+    entry: Int,
+    i_db: Int,
+    named: Bool,
+    db_name: [U8]?,
+    left: [U8],
+    right: [U8]?,
+}
+
+// mem0.alarmThreshold and mem0.hardLimit of malloc.c, process-wide.
+HeapLimits: struct {
+    soft: Int,
+    hard: Int,
+}
+
+init_heap_limits: fn() -> Shared<HeapLimits> {
+    Shared{HeapLimits{soft: 0, hard: 0}}
+}
+
+// sqlite3_soft_heap_limit64. The build counts no heap use, so no use is
+// over the new limit and nothing is released.
+priv soft_heap_limit64: fn(n_in: Int) -> Int {
+    ^guard: mem.__world_shared(init_heap_limits).guard_edit()
+    prior: guard.value.soft
+    if n_in < 0 { return prior }
+    ^n: n_in
+    hard: guard.value.hard
+    if hard > 0 && (n > hard || n == 0) { n = hard }
+    guard.value.soft = n
+    prior
+}
+
+// sqlite3_hard_heap_limit64.
+priv hard_heap_limit64: fn(n: Int) -> Int {
+    ^guard: mem.__world_shared(init_heap_limits).guard_edit()
+    prior: guard.value.hard
+    if n >= 0 {
+        guard.value.hard = n
+        soft: guard.value.soft
+        if n < soft || soft == 0 { guard.value.soft = n }
+    }
+    prior
+}
+
+// sqlite3_limit: set limit `id` to new_limit (capped at its hard limit; a
+// negative new_limit only asks) and answer the old value, or -1 for an id
+// out of range.
+priv limit: fn(db: ^conn.Conn, id: Int, new_limit: Int) -> Int {
+    if id < 0 || id >= db.limits.len() { return -1 }
+    old: db.limits[id]
+    if new_limit >= 0 {
+        hard: if id == ast.LIMIT_WORKER_THREADS { MAX_WORKER_THREADS } else { ast.DEFAULT_LIMITS[id] }
+        ^n: new_limit
+        if n > hard { n = hard } else if n < MIN_LIMIT_LENGTH && id == ast.LIMIT_LENGTH { n = MIN_LIMIT_LENGTH }
+        db.limits[id] = n
+    }
+    old
+}
+
+// sqlite3_wal_autocheckpoint: checkpoint after a commit leaves n frames or
+// more in the WAL; n <= 0 turns it off.
+priv wal_autocheckpoint: fn(db: ^conn.Conn, n: Int) {
+    if n > 0 {
+        db.wal_hook = conn.WAL_HOOK_AUTOCHECKPOINT
+        db.wal_arg = n
+    } else {
+        db.wal_hook = conn.WAL_HOOK_NONE
+        db.wal_arg = 0
+    }
+}
+
+// sqlite3_db_release_memory.
+priv db_release_memory: fn(db: ^conn.Conn) {
+    loop i in 0..<db.dbs.len() {
+        bt: db.dbs[i].bt
+        if bt >= 0 { pgr.pager_shrink(^db.btrees[bt].pager) }
+    }
+}
+
+// A text Mem of z.
+priv text_mem: fn(z: [U8]) -> base.Mem { base.mem_text(z, base.UTF8) }
+
+// getSafetyLevel: z as a safety level (a number, or a word of
+// SAFETY_WORDS; omit_full leaves out full and extra), else dflt.
+priv get_safety_level: fn(z: [U8], omit_full: Bool, dflt: Int) -> Int {
+    if z.len() > 0 && util.is_digit(Int{z[0]}) { return util.atoi(z) & 255 }
+    loop w in SAFETY_WORDS {
+        if w.word.count_bytes() == z.len() && util.str_nicmp(w.word.bytes(), z, z.len()) == 0 && (!omit_full || w.level <= 1) { return w.level }
+    }
+    dflt
+}
+
+// sqlite3GetBoolean.
+priv get_boolean: fn(z: [U8], dflt: Int) -> Bool { get_safety_level(z, true, dflt) != 0 }
+
+// getLockingMode.
+priv get_locking_mode: fn(z: [U8]?) -> Int {
+    if z == .Val(s) {
+        if util.str_icmp(s, "exclusive".bytes()) == 0 { return pgr.LOCKINGMODE_EXCLUSIVE }
+        if util.str_icmp(s, "normal".bytes()) == 0 { return pgr.LOCKINGMODE_NORMAL }
+    }
+    pgr.LOCKINGMODE_QUERY
+}
+
+// getAutoVacuum: 0 none, 1 full, 2 incremental.
+priv get_auto_vacuum: fn(z: [U8]) -> Int {
+    if util.str_icmp(z, "none".bytes()) == 0 { return 0 }
+    if util.str_icmp(z, "full".bytes()) == 0 { return 1 }
+    if util.str_icmp(z, "incremental".bytes()) == 0 { return 2 }
+    i: util.atoi(z)
+    if i >= 0 && i <= 2 { i } else { 0 }
+}
+
+// getTempStore: 0 default, 1 file, 2 memory.
+priv get_temp_store: fn(z: [U8]) -> Int {
+    c: if z.len() > 0 { Int{z[0]} } else { 0 }
+    if c >= 48 && c <= 50 { return c - 48 }
+    if util.str_icmp(z, "file".bytes()) == 0 { return 1 }
+    if util.str_icmp(z, "memory".bytes()) == 0 { return 2 }
+    0
+}
+
+// invalidateTempStorage: close the temp database so that the next use
+// opens it under the new temp_store, unless a transaction holds it.
+priv invalidate_temp_storage: fn(p: ^cg.Parse, a: ^ast.AST) -[DB]> Int {
+    bt: p.db.dbs[1].bt
+    if bt >= 0 {
+        if !p.db.auto_commit || btree.btree_txn_state(p.db.btrees[bt]) != btree.TRANS_NONE {
+            ast.error(^a, "temporary storage cannot be changed from within a transaction")
+            return base.ERROR
+        }
+        _: btree.btree_close(^p.db.btrees[bt])
+        conn.btree_slot_free(^p.db, bt)
+        p.db.dbs[1].bt = -1
+        conn.reset_all_schemas(^p.db)
+    }
+    base.OK
+}
+
+// changeTempStorage.
+priv change_temp_storage: fn(p: ^cg.Parse, a: ^ast.AST, z: [U8]) -[DB]> Int {
+    ts: get_temp_store(z)
+    if p.db.temp_store == ts { return base.OK }
+    if invalidate_temp_storage(^p, ^a) != base.OK { return base.ERROR }
+    p.db.temp_store = ts
+    base.OK
+}
+
+// setPragmaResultColumnNames.
+priv set_pragma_result_column_names: fn(p: ^cg.Parse, e: Int) {
+    n: PRAGMA_NAMES[e].cols.len()
+    cg.v_set_num_cols(^p, if n == 0 { 1 } else { n })
+    if n == 0 {
+        cg.v_set_col_name(^p, 0, conn.COLNAME_NAME, PRAGMA_NAMES[e].name.bytes())
+        return
+    }
+    loop i in 0..<n { cg.v_set_col_name(^p, i, conn.COLNAME_NAME, PRAGMA_NAMES[e].cols[i].bytes()) }
+}
+
+// returnSingleInt.
+priv return_single_int: fn(p: ^cg.Parse, value: Int) {
+    _: cg.op4(^p, opc.OP_INT64, 0, 1, 0, .Int64(value))
+    _: cg.op2(^p, opc.OP_RESULT_ROW, 1, 1)
+}
+
+// returnSingleText for a value that is there.
+priv return_single_text: fn(p: ^cg.Parse, z: [U8]) {
+    _: cg.v_load_string(^p, 1, z)
+    _: cg.op2(^p, opc.OP_RESULT_ROW, 1, 1)
+}
+
+// setAllPagerFlags: each pager's synchronous level and the connection's
+// fsync and spill flags, outside a transaction.
+priv set_all_pager_flags: fn(db: ^conn.Conn) {
+    if !db.auto_commit { return }
+    mask: pgr.PAGER_FULLFSYNC | pgr.PAGER_CKPT_FULLFSYNC | pgr.PAGER_CACHESPILL
+    loop i in 0..<db.dbs.len() {
+        bt: db.dbs[i].bt
+        if bt >= 0 {
+            flags: db.dbs[i].safety_level | (db.flags & mask)
+            btree.btree_set_pager_flags(^db.btrees[bt], flags)
+        }
+    }
+}
+
+// pragmaLocate: the PRAGMA_NAMES entry of z, or -1.
+priv pragma_locate: fn(z: [U8]) -> Int {
+    ^lwr: 0
+    ^upr: PRAGMA_NAMES.len() - 1
+    loop lwr <= upr {
+        mid: (lwr + upr) /% 2
+        rc: util.str_icmp(z, PRAGMA_NAMES[mid].name.bytes())
+        if rc == 0 { return mid }
+        if rc < 0 { upr = mid - 1 } else { lwr = mid + 1 }
+    }
+    -1
+}
+
+// sqlite3PreferredTableName: the sqlite_schema names of the legacy schema
+// table names.
+priv preferred_table_name: fn(z: [U8]) -> [U8] {
+    if util.str_nicmp(z, "sqlite_".bytes(), 7) == 0 {
+        ^rest: [U8]{}
+        loop i in 7..<z.len() { rest.push(z[i]) }
+        if util.str_icmp(rest, "master".bytes()) == 0 { return "sqlite_schema".bytes() }
+        if util.str_icmp(rest, "temp_master".bytes()) == 0 { return "sqlite_temp_schema".bytes() }
+    }
+    z.copy()
+}
+
+// pragmaFunclistLine for one FuncDef.
+priv pragma_funclist_line: fn(p: ^cg.Parse, def: conn.FuncDef, builtin: Int, show_intern: Bool) {
+    if !def.has_sfunc && !def.has_step { return }
+    if def.flags & conn.FUNC_INTERNAL != 0 && !show_intern { return }
+    typ: if def.has_value { "w" } else if def.has_finalize { "a" } else { "s" }
+    mask: if show_intern { 4294967295 } else { conn.FUNC_DETERMINISTIC | conn.FUNC_DIRECT | conn.FUNC_SUBTYPE | conn.FUNC_INNOCUOUS | conn.FUNC_INTERNAL }
+    e: def.flags & 3
+    enc: if e == base.UTF8 { text_mem("utf8".bytes()) } else if e == base.UTF16LE { text_mem("utf16le".bytes()) } else if e == base.UTF16BE { text_mem("utf16be".bytes()) } else { base.mem_null() }
+    vals: [base.Mem]{text_mem(def.name), base.mem_int(builtin), text_mem(typ.bytes()), enc, base.mem_int(def.n_arg), base.mem_int((def.flags & mask) ~ conn.FUNC_INNOCUOUS)}
+    cg.v_multi_load(^p, 1, vals, true)
+}
+
+// sqlite3Pragma: code PRAGMA [schema.]name, PRAGMA [schema.]name=value or
+// PRAGMA [schema.]name(value); minus is nonzero for a '-' before value.
+// An unknown pragma does nothing, with no error.
+priv code_pragma: fn(p: ^cg.Parse, a: ^ast.AST, name1: ast.SQLTok, name2: ast.SQLTok, value: ast.SQLTok, minus: Int) -[DB]> {
+    cg.get_vdbe(^p)
+    cg.v_run_only_once(^p)
+    p.f.n_mem = 2
+    r: bld.two_part_name(p, ^a, name1, name2)
+    i_db: r.i_db
+    if i_db < 0 { return }
+    // A temp database named explicitly must be open.
+    if i_db == 1 && cg.open_temp_database(^p, ^a) { return }
+    z_left: bld.name_from_token(a, r.name) ?? return
+    z_right: if minus != 0 { Val("-{ast.tok_text(a, value)}".bytes()) } else { bld.name_from_token(a, value) }
+    z_db: if name2.n > 0 { Val(p.db.dbs[i_db].name.copy()) } else { None }
+    if cg.auth_check(^p, ^a, conn.AUTH_PRAGMA, Val(z_left.copy()), z_right, z_db) != 0 { return }
+    // db->busyHandler.nBusy = 0. C then offers the pragma to the VFS as
+    // SQLITE_FCNTL_PRAGMA; the unix and memdb VFSes of the build answer
+    // SQLITE_NOTFOUND for every pragma, so that step is left out.
+    loop b in 0..<p.db.btrees.len() { p.db.btrees[b].pager.busy.n_busy = 0 }
+    e: pragma_locate(z_left)
+    if e < 0 { return }
+    flags: PRAGMA_NAMES[e].flags
+    if flags & PRAG_FLG_NEED_SCHEMA != 0 {
+        g: p.up
+        if g.read_schema(^p, ^a) != base.OK { return }
+    }
+    if flags & PRAG_FLG_NO_COLUMNS == 0 && (flags & PRAG_FLG_NO_COLUMNS1 == 0 || z_right == None) { set_pragma_result_column_names(^p, e) }
+    x: PragmaCall{entry: e, i_db: i_db, named: name2.n > 0, db_name: z_db, left: z_left, right: z_right}
+    typ: PRAGMA_NAMES[e].typ
+    if typ == PRAG_TYP_DEFAULT_CACHE_SIZE { pragma_default_cache_size(^p, ^a, x) }
+    if typ == PRAG_TYP_PAGE_SIZE { pragma_page_size(^p, x) }
+    if typ == PRAG_TYP_SECURE_DELETE { pragma_secure_delete(^p, x) }
+    if typ == PRAG_TYP_PAGE_COUNT { pragma_page_count(^p, ^a, x) }
+    if typ == PRAG_TYP_LOCKING_MODE { pragma_locking_mode(^p, x) }
+    if typ == PRAG_TYP_JOURNAL_MODE { pragma_journal_mode(^p, x) }
+    if typ == PRAG_TYP_JOURNAL_SIZE_LIMIT { pragma_journal_size_limit(^p, x) }
+    if typ == PRAG_TYP_AUTO_VACUUM { pragma_auto_vacuum(^p, x) }
+    if typ == PRAG_TYP_INCREMENTAL_VACUUM { pragma_incremental_vacuum(^p, ^a, x) }
+    if typ == PRAG_TYP_CACHE_SIZE { pragma_cache_size(^p, x) }
+    if typ == PRAG_TYP_CACHE_SPILL { pragma_cache_spill(^p, x) }
+    if typ == PRAG_TYP_MMAP_SIZE { pragma_mmap_size(^p, ^a, x) }
+    if typ == PRAG_TYP_TEMP_STORE { pragma_temp_store(^p, ^a, x) }
+    if typ == PRAG_TYP_TEMP_STORE_DIRECTORY { pragma_temp_store_directory(^p, ^a, x) }
+    if typ == PRAG_TYP_SYNCHRONOUS { pragma_synchronous(^p, ^a, x) }
+    if typ == PRAG_TYP_FLAG { pragma_flag(^p, x) }
+    if typ == PRAG_TYP_TABLE_INFO { pragma_table_info(^p, ^a, x) }
+    if typ == PRAG_TYP_TABLE_LIST { pragma_table_list(^p, ^a, x) }
+    if typ == PRAG_TYP_INDEX_INFO { pragma_index_info(^p, ^a, x) }
+    if typ == PRAG_TYP_INDEX_LIST { pragma_index_list(^p, ^a, x) }
+    if typ == PRAG_TYP_FOREIGN_KEY_LIST { pragma_foreign_key_list(^p, ^a, x) }
+    if typ == PRAG_TYP_FOREIGN_KEY_CHECK { pragma_foreign_key_check(^p, ^a, x) }
+    if typ == PRAG_TYP_DATABASE_LIST { pragma_database_list(^p) }
+    if typ == PRAG_TYP_COLLATION_LIST { pragma_collation_list(^p) }
+    if typ == PRAG_TYP_FUNCTION_LIST { pragma_function_list(^p) }
+    if typ == PRAG_TYP_MODULE_LIST { pragma_module_list(^p) }
+    if typ == PRAG_TYP_PRAGMA_LIST { pragma_pragma_list(^p) }
+    if typ == PRAG_TYP_INTEGRITY_CHECK { pragma_integrity_check(^p, ^a, x) }
+    if typ == PRAG_TYP_ENCODING { pragma_encoding(^p, ^a, x) }
+    if typ == PRAG_TYP_HEADER_VALUE { pragma_header_value(^p, x) }
+    if typ == PRAG_TYP_COMPILE_OPTIONS { pragma_compile_options(^p) }
+    if typ == PRAG_TYP_WAL_CHECKPOINT { pragma_wal_checkpoint(^p, x) }
+    if typ == PRAG_TYP_WAL_AUTOCHECKPOINT { pragma_wal_autocheckpoint(^p, x) }
+    if typ == PRAG_TYP_SHRINK_MEMORY { db_release_memory(^p.db) }
+    if typ == PRAG_TYP_OPTIMIZE { pragma_optimize(^p, ^a, x) }
+    if typ == PRAG_TYP_BUSY_TIMEOUT { pragma_busy_timeout(^p, x) }
+    if typ == PRAG_TYP_SOFT_HEAP_LIMIT { pragma_soft_heap_limit(^p, x) }
+    if typ == PRAG_TYP_HARD_HEAP_LIMIT { pragma_hard_heap_limit(^p, x) }
+    if typ == PRAG_TYP_THREADS { pragma_threads(^p, x) }
+    if typ == PRAG_TYP_ANALYSIS_LIMIT { pragma_analysis_limit(^p, x) }
+    if typ == PRAG_TYP_CASE_SENSITIVE_LIKE {
+        if x.right == .Val(z) { func.register_like_functions(^p.db, get_boolean(z, 0)) }
+    }
+}
+
+// PRAGMA [schema.]default_cache_size [= N]: the cache size the database
+// header records.
+priv pragma_default_cache_size: fn(p: ^cg.Parse, a: ^ast.AST, x: PragmaCall) -[DB]> {
+    cg.v_uses_btree(^p, x.i_db)
+    if x.right == .Val(z) {
+        size: util.abs_int32(util.atoi(z))
+        cg.begin_write_operation(^p, ^a, false, x.i_db)
+        _: cg.op3(^p, opc.OP_SET_COOKIE, x.i_db, btree.BTREE_DEFAULT_CACHE_SIZE, size)
+        s: p.db.dbs[x.i_db].schema
+        p.db.schemas[s].cache_size = size
+        bt: p.db.dbs[x.i_db].bt
+        btree.btree_set_cache_size(^p.db.btrees[bt], size)
+        return
+    }
+    p.f.n_mem += 2
+    _: cg.v_op_list(^p, [aux.VdbeOpList]{
+        aux.VdbeOpList{opcode: opc.OP_TRANSACTION, p1: x.i_db, p2: 0, p3: 0},
+        aux.VdbeOpList{opcode: opc.OP_READ_COOKIE, p1: x.i_db, p2: 1, p3: btree.BTREE_DEFAULT_CACHE_SIZE},
+        aux.VdbeOpList{opcode: opc.OP_IF_POS, p1: 1, p2: 8, p3: 0},
+        aux.VdbeOpList{opcode: opc.OP_INTEGER, p1: 0, p2: 2, p3: 0},
+        aux.VdbeOpList{opcode: opc.OP_SUBTRACT, p1: 1, p2: 2, p3: 1},
+        aux.VdbeOpList{opcode: opc.OP_IF_POS, p1: 1, p2: 8, p3: 0},
+        aux.VdbeOpList{opcode: opc.OP_INTEGER, p1: btree.DEFAULT_CACHE_SIZE, p2: 1, p3: 0},
+        aux.VdbeOpList{opcode: opc.OP_NOOP, p1: 0, p2: 0, p3: 0},
+        aux.VdbeOpList{opcode: opc.OP_RESULT_ROW, p1: 1, p2: 1, p3: 0},
+    })
+}
+
+// PRAGMA [schema.]page_size [= N].
+priv pragma_page_size: fn(p: ^cg.Parse, x: PragmaCall) -[DB]> {
+    bt: p.db.dbs[x.i_db].bt
+    if x.right == .Val(z) {
+        size: util.atoi(z)
+        p.db.next_pagesize = size
+        if btree.btree_set_page_size(^p.db.btrees[bt], size, 0, false) == base.NOMEM { aux.oom_fault(^p.db) }
+        return
+    }
+    size: if bt >= 0 { btree.btree_get_page_size(p.db.btrees[bt]) } else { 0 }
+    return_single_int(^p, size)
+}
+
+// PRAGMA [schema.]secure_delete [= boolean|fast]: without a schema name,
+// every database's.
+priv pragma_secure_delete: fn(p: ^cg.Parse, x: PragmaCall) {
+    b: if x.right == .Val(z) {
+        if util.str_icmp(z, "fast".bytes()) == 0 { 2 } else if get_boolean(z, 0) { 1 } else { 0 }
+    } else {
+        -1
+    }
+    if !x.named && b >= 0 {
+        loop ii in 0..<p.db.dbs.len() {
+            bt: p.db.dbs[ii].bt
+            if bt >= 0 { _: btree.btree_secure_delete(^p.db.btrees[bt], b) }
+        }
+    }
+    bt: p.db.dbs[x.i_db].bt
+    r: if bt >= 0 { btree.btree_secure_delete(^p.db.btrees[bt], b) } else { 0 }
+    return_single_int(^p, r)
+}
+
+// PRAGMA [schema.]page_count and PRAGMA [schema.]max_page_count [= N].
+priv pragma_page_count: fn(p: ^cg.Parse, a: ^ast.AST, x: PragmaCall) -[DB]> {
+    cg.code_verify_schema(^p, ^a, x.i_db)
+    p.f.n_mem += 1
+    reg: p.f.n_mem
+    if util.lower_byte(Int{x.left[0]}) == 112 {
+        _: cg.op2(^p, opc.OP_PAGECOUNT, x.i_db, reg)
+    } else {
+        ^n: 0
+        if x.right == .Val(z) {
+            v: util.dec_or_hex_to_i64(z)
+            if v.rc == 0 { n = if v.value < 0 { 0 } else if v.value > 4294967294 { 4294967294 } else { v.value } }
+        }
+        _: cg.op3(^p, opc.OP_MAX_PGCNT, x.i_db, reg, n)
+    }
+    _: cg.op2(^p, opc.OP_RESULT_ROW, reg, 1)
+}
+
+// PRAGMA [schema.]locking_mode [= normal|exclusive]: without a schema
+// name, every database's and the default for those attached later.
+priv pragma_locking_mode: fn(p: ^cg.Parse, x: PragmaCall) {
+    ^mode: get_locking_mode(x.right)
+    if !x.named && mode == pgr.LOCKINGMODE_QUERY {
+        mode = p.db.dflt_lock_mode
+    } else {
+        if !x.named {
+            loop ii in 2..<p.db.dbs.len() {
+                bt: p.db.dbs[ii].bt
+                if bt >= 0 { _: pgr.pager_locking_mode(^p.db.btrees[bt].pager, mode) }
+            }
+            p.db.dflt_lock_mode = mode
+        }
+        bt: p.db.dbs[x.i_db].bt
+        mode = pgr.pager_locking_mode(^p.db.btrees[bt].pager, mode)
+    }
+    return_single_text(^p, if mode == pgr.LOCKINGMODE_EXCLUSIVE { "exclusive".bytes() } else { "normal".bytes() })
+}
+
+// PRAGMA [schema.]journal_mode [= mode]: a mode is any prefix of its name;
+// without a schema name a change applies to every database.
+priv pragma_journal_mode: fn(p: ^cg.Parse, x: PragmaCall) {
+    ^mode: pgr.JOURNALMODE_QUERY
+    if x.right == .Val(z) {
+        n: z.len()
+        ^m: 0
+        loop m < vs.JOURNAL_MODE_NAMES.len() && util.str_nicmp(z, vs.JOURNAL_MODE_NAMES[m].bytes(), n) != 0 { m += 1 }
+        mode = if m < vs.JOURNAL_MODE_NAMES.len() { m } else { pgr.JOURNALMODE_QUERY }
+        // Do not allow journal_mode=OFF in defensive mode.
+        if mode == pgr.JOURNALMODE_OFF && p.db.flags & btree.SQLITE_DEFENSIVE != 0 { mode = pgr.JOURNALMODE_QUERY }
+    }
+    ^i_db: x.i_db
+    ^named: x.named
+    if mode == pgr.JOURNALMODE_QUERY && !named {
+        // A query without a schema name asks of main.
+        i_db = 0
+        named = true
+    }
+    ^ii: p.db.dbs.len() - 1
+    loop ii >= 0 {
+        if p.db.dbs[ii].bt >= 0 && (ii == i_db || !named) {
+            cg.v_uses_btree(^p, ii)
+            _: cg.op3(^p, opc.OP_JOURNAL_MODE, ii, 1, mode)
+        }
+        ii -= 1
+    }
+    _: cg.op2(^p, opc.OP_RESULT_ROW, 1, 1)
+}
+
+// PRAGMA [schema.]journal_size_limit [= N]: -1 is no limit.
+priv pragma_journal_size_limit: fn(p: ^cg.Parse, x: PragmaCall) {
+    bt: p.db.dbs[x.i_db].bt
+    ^lim: -2
+    if x.right == .Val(z) {
+        lim = util.dec_or_hex_to_i64(z).value
+        if lim < -1 { lim = -1 }
+    }
+    r: pgr.pager_journal_size_limit(^p.db.btrees[bt].pager, lim)
+    return_single_int(^p, r)
+}
+
+// PRAGMA [schema.]auto_vacuum [= none|full|incremental]: the change takes
+// effect for a new database, or on VACUUM; a database already in
+// auto-vacuum mode switches between full and incremental in place.
+priv pragma_auto_vacuum: fn(p: ^cg.Parse, x: PragmaCall) {
+    bt: p.db.dbs[x.i_db].bt
+    if x.right == .Val(z) {
+        e_auto: get_auto_vacuum(z)
+        p.db.next_autovac = e_auto
+        rc: btree.btree_set_auto_vacuum(^p.db.btrees[bt], e_auto)
+        if rc == base.OK && (e_auto == 1 || e_auto == 2) {
+            _: cg.v_op_list(^p, [aux.VdbeOpList]{
+                aux.VdbeOpList{opcode: opc.OP_TRANSACTION, p1: x.i_db, p2: 1, p3: 0},
+                aux.VdbeOpList{opcode: opc.OP_READ_COOKIE, p1: x.i_db, p2: 1, p3: btree.BTREE_LARGEST_ROOT_PAGE},
+                aux.VdbeOpList{opcode: opc.OP_IF, p1: 1, p2: 4, p3: 0},
+                aux.VdbeOpList{opcode: opc.OP_HALT, p1: base.OK, p2: ast.OE_ABORT, p3: 0},
+                aux.VdbeOpList{opcode: opc.OP_SET_COOKIE, p1: x.i_db, p2: btree.BTREE_INCR_VACUUM, p3: e_auto - 1},
+            })
+            cg.v_uses_btree(^p, x.i_db)
+        }
+        return
+    }
+    n: btree.btree_get_auto_vacuum(p.db.btrees[bt])
+    return_single_int(^p, n)
+}
+
+// PRAGMA [schema.]incremental_vacuum [(N)]: free up to N pages, all when
+// N is missing or not positive.
+priv pragma_incremental_vacuum: fn(p: ^cg.Parse, a: ^ast.AST, x: PragmaCall) -[DB]> {
+    ^lim: 0
+    if x.right == .Val(z) { lim = util.get_int32(z) ?? 0 }
+    if lim <= 0 { lim = 2147483647 }
+    cg.begin_write_operation(^p, ^a, false, x.i_db)
+    _: cg.op2(^p, opc.OP_INTEGER, lim, 1)
+    addr: cg.op1(^p, opc.OP_INCR_VACUUM, x.i_db)
+    _: cg.op1(^p, opc.OP_RESULT_ROW, 1)
+    _: cg.op2(^p, opc.OP_ADD_IMM, 1, -1)
+    _: cg.op2(^p, opc.OP_IF_POS, 1, addr)
+    cg.v_jump_here(^p, addr)
+}
+
+// PRAGMA [schema.]cache_size [= N]: pages if positive, else -N KiB.
+priv pragma_cache_size: fn(p: ^cg.Parse, x: PragmaCall) {
+    s: p.db.dbs[x.i_db].schema
+    if x.right == .Val(z) {
+        size: util.atoi(z)
+        p.db.schemas[s].cache_size = size
+        bt: p.db.dbs[x.i_db].bt
+        btree.btree_set_cache_size(^p.db.btrees[bt], size)
+        return
+    }
+    n: p.db.schemas[s].cache_size
+    return_single_int(^p, n)
+}
+
+// PRAGMA [schema.]cache_spill [= boolean|N]: a number sets the spill
+// size as well as turning spilling on or off.
+priv pragma_cache_spill: fn(p: ^cg.Parse, x: PragmaCall) {
+    bt: p.db.dbs[x.i_db].bt
+    if x.right == .Val(z) {
+        ^size: 1
+        if util.get_int32(z) == .Val(n) {
+            size = n
+            _: btree.btree_set_spill_size(^p.db.btrees[bt], size)
+        }
+        if get_boolean(z, if size != 0 { 1 } else { 0 }) { p.db.flags |= conn.SQLITE_CACHE_SPILL } else { p.db.flags = util.clear_bits(p.db.flags, conn.SQLITE_CACHE_SPILL) }
+        set_all_pager_flags(^p.db)
+        return
+    }
+    n: if p.db.flags & conn.SQLITE_CACHE_SPILL == 0 { 0 } else { btree.btree_set_spill_size(^p.db.btrees[bt], 0) }
+    return_single_int(^p, n)
+}
+
+// PRAGMA [schema.]mmap_size [= N]: the mmap limit; without a schema name
+// a change applies to every database and the default. An in-memory main
+// database has no file to ask, so no row.
+priv pragma_mmap_size: fn(p: ^cg.Parse, a: ^ast.AST, x: PragmaCall) {
+    if x.right == .Val(z) {
+        ^sz: util.dec_or_hex_to_i64(z).value
+        // sqlite3GlobalConfig.szMmap, SQLITE_DEFAULT_MMAP_SIZE.
+        if sz < 0 { sz = 0 }
+        if !x.named { p.db.sz_mmap = sz }
+        ^ii: p.db.dbs.len() - 1
+        loop ii >= 0 {
+            bt: p.db.dbs[ii].bt
+            // sqlite3BtreeSetMmapLimit: pagerFixMaplimit hands the limit
+            // to an open file.
+            if bt >= 0 && (ii == x.i_db || !x.named) && os.os_is_open(p.db.btrees[bt].pager.fd.os) { _: os.os_mmap_size(^p.db.btrees[bt].pager.fd.os, sz) }
+            ii -= 1
+        }
+    }
+    // sqlite3_file_control(db, zDb, SQLITE_FCNTL_MMAP_SIZE, -1).
+    i_file: if x.named { x.i_db } else { 0 }
+    bt: p.db.dbs[i_file].bt
+    if bt < 0 {
+        a.ctx.nerr += 1
+        a.ctx.rc = base.ERROR
+        return
+    }
+    if !os.os_is_open(p.db.btrees[bt].pager.fd.os) { return }
+    n: os.os_mmap_size(^p.db.btrees[bt].pager.fd.os, -1)
+    return_single_int(^p, n)
+}
+
+// PRAGMA temp_store [= default|file|memory].
+priv pragma_temp_store: fn(p: ^cg.Parse, a: ^ast.AST, x: PragmaCall) -[DB]> {
+    if x.right == .Val(z) {
+        _: change_temp_storage(^p, ^a, z)
+        return
+    }
+    n: p.db.temp_store
+    return_single_int(^p, n)
+}
+
+// PRAGMA temp_store_directory [= dir]: the process-wide
+// sqlite3_temp_directory; '' clears it.
+priv pragma_temp_store_directory: fn(p: ^cg.Parse, a: ^ast.AST, x: PragmaCall) -[DB]> {
+    if x.right == None {
+        if os.os_temp_directory() == .Val(dir) { return_single_text(^p, dir.bytes()) }
+        return
+    }
+    z: x.right ?? return
+    if z.len() > 0 && !os.os_access(ast.text(z), os.ACCESS_READWRITE) {
+        ast.error(^a, "not a writable directory")
+        return
+    }
+    // SQLITE_TEMP_STORE is 1: a temp database on file unless temp_store
+    // is 2.
+    if p.db.temp_store <= 1 { _: invalidate_temp_storage(^p, ^a) }
+    os.os_set_temp_directory(if z.len() > 0 { Val(ast.text(z)) } else { None })
+}
+
+// PRAGMA [schema.]synchronous [= off|normal|full|extra|N].
+priv pragma_synchronous: fn(p: ^cg.Parse, a: ^ast.AST, x: PragmaCall) {
+    if x.right == .Val(z) {
+        if !p.db.auto_commit {
+            ast.error(^a, "Safety level may not be changed inside a transaction")
+        } else if x.i_db != 1 {
+            ^level: (get_safety_level(z, false, 1) + 1) & pgr.PAGER_SYNCHRONOUS_MASK
+            if level == 0 { level = 1 }
+            p.db.dbs[x.i_db].safety_level = level
+            p.db.dbs[x.i_db].b_sync_set = true
+            set_all_pager_flags(^p.db)
+        }
+        return
+    }
+    n: p.db.dbs[x.i_db].safety_level - 1
+    return_single_int(^p, n)
+}
+
+// The boolean pragmas of a db->flags bit: foreign_keys, recursive_triggers
+// and the rest.
+priv pragma_flag: fn(p: ^cg.Parse, x: PragmaCall) {
+    arg: PRAGMA_NAMES[x.entry].arg
+    if x.right == None {
+        v: if p.db.flags & arg != 0 { 1 } else { 0 }
+        return_single_int(^p, v)
+        return
+    }
+    z: x.right ?? return
+    ^mask: arg
+    // Foreign key support may not be enabled or disabled while not in
+    // auto-commit mode.
+    if !p.db.auto_commit { mask = util.clear_bits(mask, conn.SQLITE_FOREIGN_KEYS) }
+    if get_boolean(z, 0) {
+        if mask & btree.SQLITE_WRITE_SCHEMA == 0 || p.db.flags & btree.SQLITE_DEFENSIVE == 0 { p.db.flags |= mask }
+    } else {
+        p.db.flags = util.clear_bits(p.db.flags, mask)
+        if mask == conn.SQLITE_DEFER_FKS { p.db.n_deferred_imm_cons = 0 }
+        if mask & btree.SQLITE_WRITE_SCHEMA != 0 && util.str_icmp(z, "reset".bytes()) == 0 {
+            // IMP: R-60817-01178 If the argument is "RESET" then the schema
+            // is reloaded.
+            conn.reset_all_schemas(^p.db)
+        }
+    }
+    // Many of the flag-pragmas modify the code generated by the SQL
+    // compiler, so expire every prepared statement.
+    _: cg.op0(^p, opc.OP_EXPIRE)
+    set_all_pager_flags(^p.db)
+}
+
+// PRAGMA table_info(table) and table_xinfo(table) (arg 1): a row for each
+// column of the table: cid, name, type, notnull, dflt_value, pk and, for
+// table_xinfo, hidden.
+priv pragma_table_info: fn(p: ^cg.Parse, a: ^ast.AST, x: PragmaCall) -[DB]> {
+    z: x.right ?? return
+    cg.code_verify_named_schema(^p, ^a, x.db_name)
+    table: cat.locate_table(^p, ^a, cat.LOCATE_NOERR, z, x.db_name)
+    if table < 0 { return }
+    i_arg: PRAGMA_NAMES[x.entry].arg
+    pk: cat.primary_key_index(p.db, table)
+    p.f.n_mem = 7
+    _: bld.view_get_column_names(^p, ^a, table)
+    ^n_hidden: 0
+    n_tab_col: p.db.tables[table].cols.len()
+    loop i in 0..<n_tab_col {
+        col: p.db.tables[table].cols[i]
+        ^is_hidden: 0
+        if col.col_flags & conn.COLFLAG_NOINSERT != 0 {
+            if i_arg == 0 {
+                n_hidden += 1
+                skip
+            }
+            if col.col_flags & conn.COLFLAG_VIRTUAL != 0 {
+                // GENERATED ALWAYS AS ... VIRTUAL.
+                is_hidden = 2
+            } else if col.col_flags & conn.COLFLAG_STORED != 0 {
+                // GENERATED ALWAYS AS ... STORED.
+                is_hidden = 3
+            } else { is_hidden = 1 }
+        }
+        ^k: 0
+        if col.col_flags & conn.COLFLAG_PRIMKEY != 0 {
+            k = 1
+            if pk >= 0 {
+                ai: p.db.indexes[pk].ai_column
+                loop k <= n_tab_col && k - 1 < ai.len() && ai[k - 1] != i { k += 1 }
+            }
+        }
+        ce: cat.column_expr(p.db, a, table, i)
+        ^dflt: base.mem_null()
+        if is_hidden < 2 && ce >= 0 {
+            if a.exprs[ce].token == .Val(t) { dflt = text_mem(t) }
+        }
+        ^vals: [base.Mem]{base.mem_int(i - n_hidden), text_mem(col.name), text_mem(cat.column_decl_type(col, [U8]{})), base.mem_int(if col.not_null != 0 { 1 } else { 0 }), dflt, base.mem_int(k)}
+        if i_arg != 0 { vals.push(base.mem_int(is_hidden)) }
+        cg.v_multi_load(^p, 1, vals, true)
+    }
+}
+
+// PRAGMA [schema.]table_list [(table)]: schema, name, type, ncol, wr and
+// strict of each table, view and virtual table.
+priv pragma_table_list: fn(p: ^cg.Parse, a: ^ast.AST, x: PragmaCall) -[DB]> {
+    p.f.n_mem = 6
+    cg.code_verify_named_schema(^p, ^a, x.db_name)
+    loop ii in 0..<p.db.dbs.len() {
+        if x.db_name == .Val(zdb) {
+            if util.str_icmp(zdb, p.db.dbs[ii].name) != 0 { skip }
+        }
+        s: p.db.dbs[ii].schema
+        if s < 0 { skip }
+        // Find the column count of each view. C compiles each in a
+        // separate statement whose errors go unreported; a view whose
+        // columns cannot be found keeps none.
+        loop t in conn.hash_values(p.db.schemas[s].tbl_hash) {
+            if p.db.tables[t].cols.len() > 0 { skip }
+            saved: a.suppress_err
+            a.suppress_err = true
+            _: bld.view_get_column_names(^p, ^a, t)
+            a.suppress_err = saved
+        }
+        loop t in conn.hash_values(p.db.schemas[s].tbl_hash) {
+            if x.right == .Val(z) {
+                if util.str_icmp(z, p.db.tables[t].name) != 0 { skip }
+            }
+            tab_type: p.db.tables[t].tab_type
+            tab_flags: p.db.tables[t].tab_flags
+            typ: if tab_type == conn.TABTYP_VIEW { "view" } else if tab_type == conn.TABTYP_VTAB { "virtual" } else if tab_flags & ast.TF_SHADOW != 0 { "shadow" } else { "table" }
+            vals: [base.Mem]{text_mem(p.db.dbs[ii].name), text_mem(preferred_table_name(p.db.tables[t].name)), text_mem(typ.bytes()), base.mem_int(p.db.tables[t].cols.len()), base.mem_int(if tab_flags & ast.TF_WITHOUT_ROWID != 0 { 1 } else { 0 }), base.mem_int(if tab_flags & ast.TF_STRICT != 0 { 1 } else { 0 })}
+            cg.v_multi_load(^p, 1, vals, true)
+        }
+    }
+}
+
+// PRAGMA index_info(index) and index_xinfo(index) (arg 1): a row for each
+// column of the index, or of a WITHOUT ROWID table's primary key.
+priv pragma_index_info: fn(p: ^cg.Parse, a: ^ast.AST, x: PragmaCall) -[DB]> {
+    z: x.right ?? return
+    ^idx: conn.find_index(p.db, z, x.db_name)
+    if idx < 0 {
+        t: cat.locate_table(^p, ^a, cat.LOCATE_NOERR, z, x.db_name)
+        if t >= 0 && p.db.tables[t].tab_flags & ast.TF_WITHOUT_ROWID != 0 { idx = cat.primary_key_index(p.db, t) }
+    }
+    if idx < 0 { return }
+    i_idx_db: conn.schema_to_index(p.db, p.db.indexes[idx].schema)
+    xinfo: PRAGMA_NAMES[x.entry].arg != 0
+    n_key_col: p.db.indexes[idx].n_key_col
+    mx: if xinfo { p.db.indexes[idx].n_column } else { n_key_col }
+    p.f.n_mem = if xinfo { 6 } else { 3 }
+    t: p.db.indexes[idx].table
+    cg.code_verify_schema(^p, ^a, i_idx_db)
+    loop i in 0..<mx {
+        cnum: p.db.indexes[idx].ai_column[i]
+        name: if cnum < 0 { base.mem_null() } else { text_mem(p.db.tables[t].cols[cnum].name) }
+        vals: [base.Mem]{base.mem_int(i), base.mem_int(cnum), name}
+        cg.v_multi_load(^p, 1, vals, false)
+        if xinfo {
+            more: [base.Mem]{base.mem_int(p.db.indexes[idx].sort_order[i]), text_mem(p.db.indexes[idx].coll[i]), base.mem_int(if i < n_key_col { 1 } else { 0 })}
+            cg.v_multi_load(^p, 4, more, false)
+        }
+        n: p.f.n_mem
+        _: cg.op2(^p, opc.OP_RESULT_ROW, 1, n)
+    }
+}
+
+// PRAGMA index_list(table): seq, name, unique, origin (c, u or pk) and
+// partial of each index of the table.
+priv pragma_index_list: fn(p: ^cg.Parse, a: ^ast.AST, x: PragmaCall) -[DB]> {
+    z: x.right ?? return
+    t: conn.find_table(p.db, z, x.db_name)
+    if t < 0 { return }
+    i_tab_db: conn.schema_to_index(p.db, p.db.tables[t].schema)
+    p.f.n_mem = 5
+    cg.code_verify_schema(^p, ^a, i_tab_db)
+    ^idx: p.db.tables[t].index
+    ^i: 0
+    loop idx >= 0 {
+        idx_type: p.db.indexes[idx].idx_type
+        origin: if idx_type == ast.IDXTYPE_UNIQUE { "u" } else if idx_type == ast.IDXTYPE_PRIMARYKEY { "pk" } else { "c" }
+        vals: [base.Mem]{base.mem_int(i), text_mem(p.db.indexes[idx].name), base.mem_int(if p.db.indexes[idx].on_error != ast.OE_NONE { 1 } else { 0 }), text_mem(origin.bytes()), base.mem_int(if p.db.indexes[idx].part_idx_where >= 0 { 1 } else { 0 })}
+        cg.v_multi_load(^p, 1, vals, true)
+        idx = p.db.indexes[idx].next
+        i += 1
+    }
+}
+
+// actionName: an ON DELETE or ON UPDATE action as foreign_key_list shows
+// it.
+priv fk_action_name: fn(action: Int) -> String {
+    if action == ast.OE_SET_NULL { return "SET NULL" }
+    if action == ast.OE_SET_DFLT { return "SET DEFAULT" }
+    if action == ast.OE_CASCADE { return "CASCADE" }
+    if action == ast.OE_RESTRICT { return "RESTRICT" }
+    "NO ACTION"
+}
+
+// PRAGMA foreign_key_list(table): id, seq, table, from, to, on_update,
+// on_delete and match of each column of each foreign key of the table.
+priv pragma_foreign_key_list: fn(p: ^cg.Parse, a: ^ast.AST, x: PragmaCall) -[DB]> {
+    z: x.right ?? return
+    t: conn.find_table(p.db, z, x.db_name)
+    if t < 0 || p.db.tables[t].tab_type != conn.TABTYP_NORM || p.db.tables[t].fkey < 0 { return }
+    i_tab_db: conn.schema_to_index(p.db, p.db.tables[t].schema)
+    p.f.n_mem = 8
+    cg.code_verify_schema(^p, ^a, i_tab_db)
+    ^fk: p.db.tables[t].fkey
+    ^i: 0
+    loop fk >= 0 {
+        loop j in 0..<p.db.fkeys[fk].cols.len() {
+            i_from: p.db.fkeys[fk].cols[j].i_from
+            to_col: if p.db.fkeys[fk].cols[j].col == .Val(c) { text_mem(c) } else { base.mem_null() }
+            on_update: fk_action_name(p.db.fkeys[fk].actions[1])
+            on_delete: fk_action_name(p.db.fkeys[fk].actions[0])
+            vals: [base.Mem]{base.mem_int(i), base.mem_int(j), text_mem(p.db.fkeys[fk].to), text_mem(p.db.tables[t].cols[i_from].name), to_col, text_mem(on_update.bytes()), text_mem(on_delete.bytes()), text_mem("NONE".bytes())}
+            cg.v_multi_load(^p, 1, vals, true)
+        }
+        i += 1
+        fk = p.db.fkeys[fk].next_from
+    }
+}
+
+// PRAGMA foreign_key_check[(table)]: table, rowid, parent and fkid of each
+// row of the table (or of every table of the schema) whose foreign key has
+// no parent row.
+priv pragma_foreign_key_check: fn(p: ^cg.Parse, a: ^ast.AST, x: PragmaCall) -[DB]> {
+    reg_result: p.f.n_mem + 1
+    p.f.n_mem += 5
+    reg_row: p.f.n_mem
+    all: conn.hash_values(p.db.schemas[p.db.dbs[x.i_db].schema].tbl_hash)
+    if all.len() == 0 { return }
+    ^tabs: all
+    if x.right == .Val(z) { tabs = [Int]{cat.locate_table(^p, ^a, 0, z, x.db_name.copy())} }
+    loop t in tabs {
+        if t < 0 || p.db.tables[t].tab_type != conn.TABTYP_NORM || p.db.tables[t].fkey < 0 { skip }
+        i_db: conn.schema_to_index(p.db, p.db.tables[t].schema)
+        z_db: p.db.dbs[i_db].name.copy()
+        cg.code_verify_schema(^p, ^a, i_db)
+        cg.touch_register(^p, p.db.tables[t].cols.len() + reg_row)
+        ex.open_table(^p, ^a, 0, i_db, t, opc.OP_OPEN_READ)
+        tname: p.db.tables[t].name.copy()
+        _: cg.v_load_string(^p, reg_result, tname)
+
+        // A cursor on each parent key, numbered from 1.
+        ^i: 1
+        ^fk: p.db.tables[t].fkey
+        loop fk >= 0 {
+            parent: conn.find_table(p.db, p.db.fkeys[fk].to, Val(z_db.copy()))
+            if parent >= 0 {
+                key: del.fk_locate_index(^p, ^a, parent, fk)
+                if key.err { return }
+                if key.idx < 0 { ex.open_table(^p, ^a, i, i_db, parent, opc.OP_OPEN_READ) } else {
+                    _: cg.op3(^p, opc.OP_OPEN_READ, i, p.db.indexes[key.idx].tnum, i_db)
+                    ex.set_p4_key_info(^p, ^a, key.idx)
+                }
+            }
+            i += 1
+            fk = p.db.fkeys[fk].next_from
+        }
+        if p.f.n_tab < i { p.f.n_tab = i }
+
+        // Each row: each foreign key whose non-NULL child key has no
+        // parent is a result row.
+        addr_top: cg.op1(^p, opc.OP_REWIND, 0)
+        i = 1
+        fk = p.db.tables[t].fkey
+        loop fk >= 0 {
+            parent: conn.find_table(p.db, p.db.fkeys[fk].to, Val(z_db.copy()))
+            ^idx: -1
+            ^ai_cols: [Int]{}
+            if parent >= 0 {
+                key: del.fk_locate_index(^p, ^a, parent, fk)
+                idx = key.idx
+                ai_cols = key.cols.copy()
+            }
+            addr_ok: cg.v_make_label(^p)
+            n: p.db.fkeys[fk].cols.len()
+            cg.touch_register(^p, reg_row + n)
+            loop j in 0..<n {
+                i_col: if ai_cols.len() > 0 { ai_cols[j] } else { p.db.fkeys[fk].cols[j].i_from }
+                ex.expr_code_get_column_of_table(^p, ^a, t, 0, i_col, reg_row + j)
+                _: cg.op2(^p, opc.OP_IS_NULL, reg_row + j, addr_ok)
+            }
+            if idx >= 0 {
+                aff: wh.index_affinity_str(^p.db, a, idx)
+                _: cg.op4(^p, opc.OP_AFFINITY, reg_row, n, 0, conn.P4.Text(aff[0..<n].copy()))
+                _: cg.op4_int(^p, opc.OP_FOUND, i, addr_ok, reg_row, n)
+            } else if parent >= 0 {
+                jmp: cg.v_current_addr(p) + 2
+                _: cg.op3(^p, opc.OP_SEEK_ROWID, i, jmp, reg_row)
+                _: cg.goto(^p, addr_ok)
+            }
+            if ex.has_rowid(p.db, t) { _: cg.op2(^p, opc.OP_ROWID, 0, reg_result + 1) } else { _: cg.op2(^p, opc.OP_NULL, 0, reg_result + 1) }
+            vals: [base.Mem]{text_mem(p.db.fkeys[fk].to), base.mem_int(i - 1)}
+            cg.v_multi_load(^p, reg_result + 2, vals, false)
+            _: cg.op2(^p, opc.OP_RESULT_ROW, reg_result, 4)
+            cg.v_resolve_label(^p, addr_ok)
+            i += 1
+            fk = p.db.fkeys[fk].next_from
+        }
+        _: cg.op2(^p, opc.OP_NEXT, 0, addr_top + 1)
+        cg.v_jump_here(^p, addr_top)
+    }
+}
+
+// PRAGMA database_list: seq, name and file of each open database.
+priv pragma_database_list: fn(p: ^cg.Parse) {
+    p.f.n_mem = 3
+    loop i in 0..<p.db.dbs.len() {
+        bt: p.db.dbs[i].bt
+        if bt < 0 { skip }
+        vals: [base.Mem]{base.mem_int(i), text_mem(p.db.dbs[i].name), text_mem(btree.btree_get_filename(p.db.btrees[bt]).bytes())}
+        cg.v_multi_load(^p, 1, vals, true)
+    }
+}
+
+// PRAGMA collation_list: the collating sequences in db->aCollSeq order.
+priv pragma_collation_list: fn(p: ^cg.Parse) {
+    p.f.n_mem = 2
+    ^h: conn.hash_new()
+    loop c in p.db.colls { _: conn.hash_insert(^h, c.name, 0) }
+    ^i: 0
+    loop name in conn.hash_keys(h) {
+        vals: [base.Mem]{base.mem_int(i), text_mem(name)}
+        cg.v_multi_load(^p, 1, vals, true)
+        i += 1
+    }
+}
+
+// PRAGMA function_list: the built-in functions in sqlite3BuiltinFunctions
+// order (bucket by bucket, the latest registered of a bucket first, each
+// name's overloads in turn), then the connection's own.
+priv pragma_function_list: fn(p: ^cg.Parse) {
+    p.f.n_mem = 6
+    show_intern: p.db.m_db_flags & conn.DBFLAG_INTERNAL_FUNC != 0
+    loop def in cat.builtin_funcs_in_hash_order() { pragma_funclist_line(^p, def, 1, show_intern) }
+    loop first in conn.hash_values(p.db.func_hash) {
+        ^j: first
+        loop j >= 0 {
+            def: p.db.funcs[j].copy()
+            pragma_funclist_line(^p, def, 0, show_intern)
+            j = p.db.func_next[j]
+        }
+    }
+}
+
+// PRAGMA module_list: the virtual table modules registered.
+priv pragma_module_list: fn(p: ^cg.Parse) {
+    p.f.n_mem = 1
+    loop m in conn.hash_values(p.db.modules) {
+        vals: [base.Mem]{text_mem(p.db.module_list[m].name)}
+        cg.v_multi_load(^p, 1, vals, true)
+    }
+}
+
+// PRAGMA pragma_list.
+priv pragma_pragma_list: fn(p: ^cg.Parse) {
+    p.f.n_mem = 1
+    loop e in PRAGMA_NAMES {
+        vals: [base.Mem]{text_mem(e.name.bytes())}
+        cg.v_multi_load(^p, 1, vals, true)
+    }
+}
+
+// PRAGMA [schema.]integrity_check [(N)] and quick_check: OP_IntegrityCk
+// across the schema table, every table and index b-tree and the freelist,
+// "ok" when it finds no error, else its report of up to N (100) errors.
+priv pragma_integrity_check: fn(p: ^cg.Parse, a: ^ast.AST, x: PragmaCall) -[DB]> {
+    i_db: x.i_db
+    if p.db.dbs[i_db].bt < 0 {
+        p.f.n_mem = 2
+        _: cg.op4_text(^p, opc.OP_STRING8, 0, 1, 0, "ok".bytes())
+        _: cg.op2(^p, opc.OP_RESULT_ROW, 1, 1)
+        return
+    }
+    cg.code_verify_schema(^p, ^a, i_db)
+    cg.v_uses_btree(^p, i_db)
+    ^mx_err: 100
+    if x.right == .Val(z) {
+        n: util.atoi(z)
+        if n > 0 { mx_err = n }
+    }
+    s: p.db.dbs[i_db].schema
+    ^roots: [Int]{1}
+    loop tab in conn.hash_values(p.db.schemas[s].tbl_hash) {
+        tnum: p.db.tables[tab].tnum
+        if tnum > 1 && !roots.contains(tnum) { roots.push(tnum) }
+    }
+    loop idx in conn.hash_values(p.db.schemas[s].idx_hash) {
+        tnum: p.db.indexes[idx].tnum
+        if tnum > 1 && !roots.contains(tnum) { roots.push(tnum) }
+    }
+    ^ai: [Int]{roots.len()}
+    loop root in roots { ai.push(root) }
+    p.f.n_mem = 3
+    _: cg.op2(^p, opc.OP_INTEGER, mx_err, 2)
+    _: cg.op4(^p, opc.OP_INTEGRITY_CK, 1, roots.len(), 2, .IntArray(ai))
+    cg.v_change_p5(^p, i_db)
+    addr_ok: cg.op2(^p, opc.OP_IS_NULL, 1, 0)
+    _: cg.op2(^p, opc.OP_RESULT_ROW, 1, 1)
+    addr_done: cg.goto(^p, 0)
+    cg.v_jump_here(^p, addr_ok)
+    _: cg.op4_text(^p, opc.OP_STRING8, 0, 1, 0, "ok".bytes())
+    _: cg.op2(^p, opc.OP_RESULT_ROW, 1, 1)
+    cg.v_jump_here(^p, addr_done)
+}
+
+// PRAGMA encoding [= name]: a new database's text encoding, settable until
+// the encoding is fixed.
+priv pragma_encoding: fn(p: ^cg.Parse, a: ^ast.AST, x: PragmaCall) -[DB]> {
+    if x.right == None {
+        g: p.up
+        if g.read_schema(^p, ^a) != base.OK { return }
+        name: ENC_NAMES[p.db.enc].name
+        return_single_text(^p, name.bytes())
+        return
+    }
+    z: x.right ?? return
+    if p.db.m_db_flags & conn.DBFLAG_ENCODING_FIXED != 0 { return }
+    loop en in ENC_NAMES {
+        if util.str_icmp(z, en.name.bytes()) == 0 {
+            enc: if en.enc != 0 { en.enc } else { base.UTF16NATIVE }
+            s: p.db.dbs[0].schema
+            p.db.schemas[s].enc = enc
+            cat.set_text_encoding(^p.db, enc)
+            return
+        }
+    }
+    ast.error(^a, "unsupported encoding: {ast.text(z)}")
+}
+
+// The header-value pragmas: schema_version, user_version, application_id
+// (settable) and data_version and freelist_count (read-only).
+priv pragma_header_value: fn(p: ^cg.Parse, x: PragmaCall) {
+    cookie: PRAGMA_NAMES[x.entry].arg
+    cg.v_uses_btree(^p, x.i_db)
+    if PRAGMA_NAMES[x.entry].flags & PRAG_FLG_READ_ONLY == 0 {
+        if x.right == .Val(z) {
+            addr: cg.v_op_list(^p, [aux.VdbeOpList]{
+                aux.VdbeOpList{opcode: opc.OP_TRANSACTION, p1: x.i_db, p2: 1, p3: 0},
+                aux.VdbeOpList{opcode: opc.OP_SET_COOKIE, p1: x.i_db, p2: cookie, p3: util.atoi(z)},
+            })
+            if addr < 0 { return }
+            cg.v_change_p5(^p, 1)
+            if cookie == btree.BTREE_SCHEMA_VERSION && p.db.flags & btree.SQLITE_DEFENSIVE != 0 {
+                // Do not allow the use of PRAGMA schema_version=VALUE in
+                // defensive mode.
+                cg.v_change_opcode(^p, addr + 1, opc.OP_NOOP)
+            }
+            return
+        }
+    }
+    _: cg.v_op_list(^p, [aux.VdbeOpList]{
+        aux.VdbeOpList{opcode: opc.OP_TRANSACTION, p1: x.i_db, p2: 0, p3: 0},
+        aux.VdbeOpList{opcode: opc.OP_READ_COOKIE, p1: x.i_db, p2: 1, p3: cookie},
+        aux.VdbeOpList{opcode: opc.OP_RESULT_ROW, p1: 1, p2: 1, p3: 0},
+    })
+    aux.reusable(^p.f.v)
+}
+
+// PRAGMA compile_options.
+priv pragma_compile_options: fn(p: ^cg.Parse) {
+    p.f.n_mem = 1
+    ^i: 0
+    loop func.compileoption_get(i) != None {
+        z: func.compileoption_get(i) ?? [U8]{}
+        _: cg.v_load_string(^p, 1, z)
+        _: cg.op2(^p, opc.OP_RESULT_ROW, 1, 1)
+        i += 1
+    }
+    aux.reusable(^p.f.v)
+}
+
+// PRAGMA [schema.]wal_checkpoint [(passive|full|restart|truncate)]:
+// without a schema name, every database.
+priv pragma_wal_checkpoint: fn(p: ^cg.Parse, x: PragmaCall) {
+    i_bt: if x.named { x.i_db } else { conn.MAX_DB }
+    ^mode: wal.CHECKPOINT_PASSIVE
+    if x.right == .Val(z) {
+        if util.str_icmp(z, "full".bytes()) == 0 { mode = wal.CHECKPOINT_FULL } else if util.str_icmp(z, "restart".bytes()) == 0 { mode = wal.CHECKPOINT_RESTART } else if util.str_icmp(z, "truncate".bytes()) == 0 { mode = wal.CHECKPOINT_TRUNCATE }
+    }
+    p.f.n_mem = 3
+    _: cg.op3(^p, opc.OP_CHECKPOINT, i_bt, mode, 1)
+    _: cg.op2(^p, opc.OP_RESULT_ROW, 1, 3)
+}
+
+// PRAGMA wal_autocheckpoint [= N].
+priv pragma_wal_autocheckpoint: fn(p: ^cg.Parse, x: PragmaCall) {
+    if x.right == .Val(z) { wal_autocheckpoint(^p.db, util.atoi(z)) }
+    n: if p.db.wal_hook == conn.WAL_HOOK_AUTOCHECKPOINT { p.db.wal_arg } else { 0 }
+    return_single_int(^p, n)
+}
+
+// PRAGMA [schema.]optimize [(mask)]: ANALYZE each table whose statistics
+// a query used and that has an index without them or has grown 25-fold
+// since; mask bit 0x1 shows the ANALYZE statements instead of running
+// them, and without bit 0x2 nothing is done.
+priv pragma_optimize: fn(p: ^cg.Parse, a: ^ast.AST, x: PragmaCall) -[DB]> {
+    ^op_mask: 65534
+    if x.right == .Val(z) {
+        op_mask = util.atoi(z) & 4294967295
+        if op_mask & 2 == 0 { return }
+    }
+    i_tab_cur: p.f.n_tab
+    p.f.n_tab += 1
+    i_db_last: if x.db_name != None { x.i_db } else { p.db.dbs.len() - 1 }
+    loop i_db in x.i_db..<i_db_last + 1 {
+        if i_db == 1 { skip }
+        cg.code_verify_schema(^p, ^a, i_db)
+        s: p.db.dbs[i_db].schema
+        loop t in conn.hash_values(p.db.schemas[s].tbl_hash) {
+            // Skip a table whose statistics no query used.
+            if p.db.tables[t].tab_flags & ast.TF_STATS_USED == 0 { skip }
+            // Reanalyze if the table is 25 times larger than at the last
+            // analysis.
+            ^threshold: p.db.tables[t].n_row_log_est + 46
+            ^idx: p.db.tables[t].index
+            loop idx >= 0 {
+                if !p.db.indexes[idx].has_stat1 {
+                    threshold = 0
+                    break
+                }
+                idx = p.db.indexes[idx].next
+            }
+            if threshold != 0 {
+                ex.open_table(^p, ^a, i_tab_cur, i_db, t, opc.OP_OPEN_READ)
+                target: cg.v_current_addr(p) + 2 + (op_mask & 1)
+                _: cg.op3(^p, opc.OP_IF_SMALLER, i_tab_cur, target, threshold)
+            }
+            sub_sql: "ANALYZE \"{ast.text(quote_w(p.db.dbs[i_db].name))}\".\"{ast.text(quote_w(p.db.tables[t].name))}\"".bytes()
+            if op_mask & 1 != 0 {
+                r1: cg.get_temp_reg(^p)
+                _: cg.op4_text(^p, opc.OP_STRING8, 0, r1, 0, sub_sql)
+                _: cg.op2(^p, opc.OP_RESULT_ROW, r1, 1)
+            } else {
+                _: cg.op4_text(^p, opc.OP_SQL_EXEC, 0, 0, 0, sub_sql)
+            }
+        }
+    }
+    _: cg.op0(^p, opc.OP_EXPIRE)
+}
+
+// PRAGMA busy_timeout [= ms].
+priv pragma_busy_timeout: fn(p: ^cg.Parse, x: PragmaCall) {
+    if x.right == .Val(z) { _: busy_timeout(^p.db, util.atoi(z)) }
+    n: p.db.busy_timeout
+    return_single_int(^p, n)
+}
+
+// PRAGMA soft_heap_limit [= N].
+priv pragma_soft_heap_limit: fn(p: ^cg.Parse, x: PragmaCall) {
+    if x.right == .Val(z) {
+        v: util.dec_or_hex_to_i64(z)
+        if v.rc == 0 { _: soft_heap_limit64(v.value) }
+    }
+    return_single_int(^p, soft_heap_limit64(-1))
+}
+
+// PRAGMA hard_heap_limit [= N]: only lowers a limit set.
+priv pragma_hard_heap_limit: fn(p: ^cg.Parse, x: PragmaCall) {
+    if x.right == .Val(z) {
+        v: util.dec_or_hex_to_i64(z)
+        if v.rc == 0 {
+            prior: hard_heap_limit64(-1)
+            if v.value > 0 && (prior == 0 || prior > v.value) { _: hard_heap_limit64(v.value) }
+        }
+    }
+    return_single_int(^p, hard_heap_limit64(-1))
+}
+
+// PRAGMA threads [= N]: SQLITE_LIMIT_WORKER_THREADS.
+priv pragma_threads: fn(p: ^cg.Parse, x: PragmaCall) {
+    if x.right == .Val(z) {
+        v: util.dec_or_hex_to_i64(z)
+        if v.rc == 0 && v.value >= 0 { _: limit(^p.db, ast.LIMIT_WORKER_THREADS, v.value & 2147483647) }
+    }
+    n: limit(^p.db, ast.LIMIT_WORKER_THREADS, -1)
+    return_single_int(^p, n)
+}
+
+// PRAGMA analysis_limit [= N]: the rows ANALYZE reads of each index, 0
+// for all.
+priv pragma_analysis_limit: fn(p: ^cg.Parse, x: PragmaCall) {
+    if x.right == .Val(z) {
+        v: util.dec_or_hex_to_i64(z)
+        if v.rc == 0 && v.value >= 0 { p.db.n_analysis_limit = v.value & 2147483647 }
+    }
+    n: p.db.n_analysis_limit
+    return_single_int(^p, n)
+}
+
+// ---------------------------------------------------------------------------
+// The SQLite 3.45 feature census.
+
+// One feature of SQLite 3.45.0 and how to see it: a statement form, a
+// built-in function by name and argument count (as PRAGMA function_list
+// lists them), a pragma (as PRAGMA pragma_list lists them) or a virtual
+// table module (as PRAGMA module_list lists them, with the pragma_*
+// table-valued functions). `probe` runs on a fresh in-memory connection
+// after `setup`; `sqlite` is what SQLite 3.45.0, built with the
+// COMPILE_OPTIONS of Func, answers, rendered as census_answer renders it.
+// The engine has the feature when it answers the same.
+SQLiteFeature: struct {
+    kind: String,
+    name: String,
+    setup: String,
+    probe: String,
+    sqlite: String,
+}
+
+// What `probe` answers on a fresh in-memory connection once `setup` has run
+// through sqlite3_exec: a line per row of its cells' sqlite3_column_text
+// joined with "|" (NULL is the empty cell), or "error: " and sqlite3_errmsg
+// when the setup, the compile or a step fails.
+census_answer: fn(setup: String, probe: String) -[DB]> String {
+    opened: open_v2(":memory:", os.OPEN_READWRITE | os.OPEN_CREATE)
+    ^db: opened.db.copy()
+    answer: census_run(^db, opened.rc, setup, probe)
+    _: close_v2(^db)
+    answer
+}
+
+census_run: fn(db: ^conn.Conn, opened: Int, setup: String, probe: String) -[DB]> String {
+    if opened != base.OK || exec_sql(^db, setup.bytes()) != base.OK { return "error: {errmsg(db)}" }
+    prepared: prepare_v3(^db, probe.bytes(), 0)
+    if prepared.rc != base.OK { return "error: {errmsg(db)}" }
+    ^answer: ""
+    loop {
+        status: step(^db, prepared.stmt)
+        if status != base.ROW {
+            if status != base.DONE { answer = "error: {errmsg(db)}" }
+            break
+        }
+        ^cells: [String]{}
+        loop i in 0..<api.column_count(db, prepared.stmt) { cells.push(api.text_of(api.column_text(^db, prepared.stmt, i))) }
+        answer += "{cells.join("|")}\n"
+    }
+    _: finalize_stmt(^db, prepared.stmt)
+    answer
+}
+
+#Test("every statement, function, pragma and virtual table of SQLite 3.45 answers as SQLite 3.45 does") {
+    ^missing: [String]{}
+    loop feature in sqlite_345_features() {
+        answer: census_answer(feature.setup, feature.probe)
+        if answer != feature.sqlite {
+            missing.push("{feature.kind} {feature.name}: the engine answers {answer:Debug}, SQLite 3.45 answers {feature.sqlite:Debug}")
+        }
+    }
+    assert_eq(missing.join("\n"), "")
+}
+
+// The census: every SQLiteFeature of SQLite 3.45.0.
+sqlite_345_features: fn() -> [SQLiteFeature] {
+    [SQLiteFeature]{
+        SQLiteFeature{kind: "statement", name: "ALTER TABLE RENAME TO", setup: "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT NOT NULL, c); ALTER TABLE t RENAME TO u;", probe: "SELECT name FROM sqlite_schema", sqlite: "u\n"},
+        SQLiteFeature{kind: "statement", name: "ALTER TABLE RENAME COLUMN", setup: "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT NOT NULL, c); ALTER TABLE t RENAME COLUMN c TO d;", probe: "SELECT sql FROM sqlite_schema", sqlite: "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT NOT NULL, d)\n"},
+        SQLiteFeature{kind: "statement", name: "ALTER TABLE ADD COLUMN", setup: "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT NOT NULL, c); ALTER TABLE t ADD COLUMN d INTEGER DEFAULT 4; INSERT INTO t(b) VALUES('x');", probe: "SELECT * FROM t", sqlite: "1|x||4\n"},
+        SQLiteFeature{kind: "statement", name: "ALTER TABLE DROP COLUMN", setup: "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT NOT NULL, c); INSERT INTO t VALUES(1,'x',3); ALTER TABLE t DROP COLUMN c;", probe: "SELECT * FROM t", sqlite: "1|x\n"},
+        SQLiteFeature{kind: "statement", name: "ANALYZE", setup: "CREATE TABLE t(a); CREATE INDEX i ON t(a); INSERT INTO t VALUES(1),(1),(2); ANALYZE;", probe: "SELECT tbl, idx, stat FROM sqlite_stat1", sqlite: "t|i|3 2\n"},
+        SQLiteFeature{kind: "statement", name: "ATTACH DATABASE", setup: "ATTACH ':memory:' AS aux; CREATE TABLE aux.t(a); INSERT INTO aux.t VALUES(5);", probe: "SELECT a FROM aux.t", sqlite: "5\n"},
+        SQLiteFeature{kind: "statement", name: "DETACH DATABASE", setup: "ATTACH ':memory:' AS aux; DETACH aux;", probe: "PRAGMA database_list", sqlite: "0|main|\n"},
+        SQLiteFeature{kind: "statement", name: "BEGIN DEFERRED / COMMIT", setup: "CREATE TABLE t(a); BEGIN DEFERRED; INSERT INTO t VALUES(1); COMMIT;", probe: "SELECT a FROM t", sqlite: "1\n"},
+        SQLiteFeature{kind: "statement", name: "BEGIN IMMEDIATE / END", setup: "CREATE TABLE t(a); BEGIN IMMEDIATE; INSERT INTO t VALUES(1); END;", probe: "SELECT a FROM t", sqlite: "1\n"},
+        SQLiteFeature{kind: "statement", name: "BEGIN EXCLUSIVE / ROLLBACK", setup: "CREATE TABLE t(a); BEGIN EXCLUSIVE; INSERT INTO t VALUES(1); ROLLBACK;", probe: "SELECT count(*) FROM t", sqlite: "0\n"},
+        SQLiteFeature{kind: "statement", name: "SAVEPOINT / RELEASE / ROLLBACK TO", setup: "CREATE TABLE t(a); SAVEPOINT s1; INSERT INTO t VALUES(1); SAVEPOINT s2; INSERT INTO t VALUES(2); ROLLBACK TO s2; RELEASE s1;", probe: "SELECT a FROM t", sqlite: "1\n"},
+        SQLiteFeature{kind: "statement", name: "CREATE TABLE", setup: "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT NOT NULL, c);", probe: "SELECT name, type FROM pragma_table_info('t') ORDER BY cid", sqlite: "a|INTEGER\nb|TEXT\nc|\n"},
+        SQLiteFeature{kind: "statement", name: "CREATE TEMP TABLE", setup: "CREATE TEMP TABLE t(a); INSERT INTO t VALUES(1);", probe: "SELECT name FROM sqlite_temp_schema", sqlite: "t\n"},
+        SQLiteFeature{kind: "statement", name: "CREATE TABLE AS SELECT", setup: "CREATE TABLE t AS SELECT 1 AS a, 'x' AS b;", probe: "SELECT * FROM t", sqlite: "1|x\n"},
+        SQLiteFeature{kind: "statement", name: "CREATE TABLE WITHOUT ROWID", setup: "CREATE TABLE t(k TEXT PRIMARY KEY, v) WITHOUT ROWID; INSERT INTO t VALUES('b',2),('a',1);", probe: "SELECT * FROM t", sqlite: "a|1\nb|2\n"},
+        SQLiteFeature{kind: "statement", name: "CREATE TABLE STRICT", setup: "CREATE TABLE t(a INTEGER, b TEXT) STRICT;", probe: "INSERT INTO t VALUES('x', 1)", sqlite: "error: cannot store TEXT value in INTEGER column t.a"},
+        SQLiteFeature{kind: "statement", name: "generated columns", setup: "CREATE TABLE t(a, b AS (a * 2), c AS (a + 1) STORED); INSERT INTO t(a) VALUES(3);", probe: "SELECT * FROM t", sqlite: "3|6|4\n"},
+        SQLiteFeature{kind: "statement", name: "CHECK constraint", setup: "CREATE TABLE t(a CHECK (a > 0));", probe: "INSERT INTO t VALUES(-1)", sqlite: "error: CHECK constraint failed: a > 0"},
+        SQLiteFeature{kind: "statement", name: "UNIQUE constraint", setup: "CREATE TABLE t(a UNIQUE); INSERT INTO t VALUES(1);", probe: "INSERT INTO t VALUES(1)", sqlite: "error: UNIQUE constraint failed: t.a"},
+        SQLiteFeature{kind: "statement", name: "NOT NULL constraint", setup: "CREATE TABLE t(a NOT NULL);", probe: "INSERT INTO t VALUES(NULL)", sqlite: "error: NOT NULL constraint failed: t.a"},
+        SQLiteFeature{kind: "statement", name: "AUTOINCREMENT", setup: "CREATE TABLE t(id INTEGER PRIMARY KEY AUTOINCREMENT, v); INSERT INTO t(v) VALUES(1),(2); DELETE FROM t WHERE id = 2; INSERT INTO t(v) VALUES(3);", probe: "SELECT id, v FROM t UNION ALL SELECT name, seq FROM sqlite_sequence", sqlite: "1|1\n3|3\nt|3\n"},
+        SQLiteFeature{kind: "statement", name: "FOREIGN KEY enforcement", setup: "CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(pid REFERENCES p(id));", probe: "INSERT INTO c VALUES(9)", sqlite: "error: FOREIGN KEY constraint failed"},
+        SQLiteFeature{kind: "statement", name: "FOREIGN KEY ON DELETE CASCADE", setup: "CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(pid REFERENCES p(id) ON DELETE CASCADE); INSERT INTO p VALUES(1); INSERT INTO c VALUES(1); DELETE FROM p;", probe: "SELECT count(*) FROM c", sqlite: "0\n"},
+        SQLiteFeature{kind: "statement", name: "COLLATE NOCASE and RTRIM", setup: "", probe: "SELECT 'a' = 'A' COLLATE NOCASE, 'a ' = 'a' COLLATE RTRIM, 'a' = 'A' COLLATE BINARY", sqlite: "1|1|0\n"},
+        SQLiteFeature{kind: "statement", name: "CREATE INDEX", setup: "CREATE TABLE t(a, b); CREATE INDEX i ON t(b DESC, a);", probe: "SELECT name, tbl_name FROM sqlite_schema WHERE type = 'index'", sqlite: "i|t\n"},
+        SQLiteFeature{kind: "statement", name: "CREATE UNIQUE INDEX", setup: "CREATE TABLE t(a); CREATE UNIQUE INDEX i ON t(a); INSERT INTO t VALUES(1);", probe: "INSERT INTO t VALUES(1)", sqlite: "error: UNIQUE constraint failed: t.a"},
+        SQLiteFeature{kind: "statement", name: "partial index", setup: "CREATE TABLE t(a, b); CREATE INDEX i ON t(a) WHERE b IS NOT NULL; INSERT INTO t VALUES(1, NULL), (2, 'x');", probe: "SELECT a FROM t INDEXED BY i WHERE a > 0 AND b IS NOT NULL", sqlite: "2\n"},
+        SQLiteFeature{kind: "statement", name: "expression index", setup: "CREATE TABLE t(a); CREATE INDEX i ON t(lower(a)); INSERT INTO t VALUES('X'), ('y');", probe: "SELECT a FROM t WHERE lower(a) = 'x'", sqlite: "X\n"},
+        SQLiteFeature{kind: "statement", name: "CREATE VIEW", setup: "CREATE TABLE t(a); INSERT INTO t VALUES(1), (2); CREATE VIEW v AS SELECT a * 10 AS b FROM t;", probe: "SELECT b FROM v", sqlite: "10\n20\n"},
+        SQLiteFeature{kind: "statement", name: "CREATE TEMP VIEW", setup: "CREATE TEMP VIEW v AS SELECT 1 AS a;", probe: "SELECT a FROM v", sqlite: "1\n"},
+        SQLiteFeature{kind: "statement", name: "CREATE TRIGGER AFTER INSERT", setup: "CREATE TABLE t(a); CREATE TABLE log(x); CREATE TRIGGER tr AFTER INSERT ON t BEGIN INSERT INTO log VALUES(new.a * 2); END; INSERT INTO t VALUES(21);", probe: "SELECT x FROM log", sqlite: "42\n"},
+        SQLiteFeature{kind: "statement", name: "CREATE TRIGGER BEFORE UPDATE", setup: "CREATE TABLE t(a); CREATE TABLE log(x); CREATE TRIGGER tr BEFORE UPDATE OF a ON t WHEN new.a > old.a BEGIN INSERT INTO log VALUES(old.a || '>' || new.a); END; INSERT INTO t VALUES(1); UPDATE t SET a = 5; UPDATE t SET a = 2;", probe: "SELECT x FROM log", sqlite: "1>5\n"},
+        SQLiteFeature{kind: "statement", name: "CREATE TRIGGER AFTER DELETE", setup: "CREATE TABLE t(a); CREATE TABLE log(x); CREATE TRIGGER tr AFTER DELETE ON t FOR EACH ROW BEGIN INSERT INTO log VALUES(old.a); END; INSERT INTO t VALUES(1), (2); DELETE FROM t;", probe: "SELECT x FROM log ORDER BY x", sqlite: "1\n2\n"},
+        SQLiteFeature{kind: "statement", name: "CREATE TRIGGER INSTEAD OF", setup: "CREATE TABLE t(a); CREATE VIEW v AS SELECT a FROM t; CREATE TRIGGER tr INSTEAD OF INSERT ON v BEGIN INSERT INTO t VALUES(new.a + 100); END; INSERT INTO v VALUES(1);", probe: "SELECT a FROM t", sqlite: "101\n"},
+        SQLiteFeature{kind: "statement", name: "RAISE in a trigger", setup: "CREATE TABLE t(a); CREATE TRIGGER tr BEFORE INSERT ON t BEGIN SELECT RAISE(ABORT, 'no rows here'); END;", probe: "INSERT INTO t VALUES(1)", sqlite: "error: no rows here"},
+        SQLiteFeature{kind: "statement", name: "CREATE VIRTUAL TABLE", setup: "CREATE VIRTUAL TABLE f USING fts5(body); INSERT INTO f VALUES('apple pie'),('apple apple tart'),('cherry');", probe: "SELECT name FROM sqlite_schema WHERE sql LIKE 'CREATE VIRTUAL%'", sqlite: "f\n"},
+        SQLiteFeature{kind: "statement", name: "DROP TABLE", setup: "CREATE TABLE t(a); CREATE TABLE u(a); DROP TABLE t; DROP TABLE IF EXISTS nothere;", probe: "SELECT name FROM sqlite_schema", sqlite: "u\n"},
+        SQLiteFeature{kind: "statement", name: "DROP INDEX", setup: "CREATE TABLE t(a); CREATE INDEX i ON t(a); DROP INDEX i;", probe: "SELECT count(*) FROM sqlite_schema WHERE type = 'index'", sqlite: "0\n"},
+        SQLiteFeature{kind: "statement", name: "DROP VIEW", setup: "CREATE VIEW v AS SELECT 1; DROP VIEW v;", probe: "SELECT count(*) FROM sqlite_schema", sqlite: "0\n"},
+        SQLiteFeature{kind: "statement", name: "DROP TRIGGER", setup: "CREATE TABLE t(a); CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT 1; END; DROP TRIGGER tr;", probe: "SELECT count(*) FROM sqlite_schema WHERE type = 'trigger'", sqlite: "0\n"},
+        SQLiteFeature{kind: "statement", name: "INSERT VALUES", setup: "CREATE TABLE t(a, b); INSERT INTO t VALUES(1, 'x'), (2, 'y');", probe: "SELECT * FROM t", sqlite: "1|x\n2|y\n"},
+        SQLiteFeature{kind: "statement", name: "INSERT SELECT", setup: "CREATE TABLE t(a); INSERT INTO t SELECT value FROM json_each('[1,2]');", probe: "SELECT a FROM t", sqlite: "1\n2\n"},
+        SQLiteFeature{kind: "statement", name: "INSERT DEFAULT VALUES", setup: "CREATE TABLE t(a DEFAULT 7, b DEFAULT (1 + 1)); INSERT INTO t DEFAULT VALUES;", probe: "SELECT * FROM t", sqlite: "7|2\n"},
+        SQLiteFeature{kind: "statement", name: "INSERT OR REPLACE / REPLACE", setup: "CREATE TABLE t(k PRIMARY KEY, v); INSERT INTO t VALUES(1, 'a'); INSERT OR REPLACE INTO t VALUES(1, 'b'); REPLACE INTO t VALUES(2, 'c');", probe: "SELECT * FROM t", sqlite: "1|b\n2|c\n"},
+        SQLiteFeature{kind: "statement", name: "INSERT OR IGNORE", setup: "CREATE TABLE t(k PRIMARY KEY, v); INSERT INTO t VALUES(1, 'a'); INSERT OR IGNORE INTO t VALUES(1, 'b');", probe: "SELECT * FROM t", sqlite: "1|a\n"},
+        SQLiteFeature{kind: "statement", name: "UPSERT", setup: "CREATE TABLE t(k PRIMARY KEY, n); INSERT INTO t VALUES(1, 1); INSERT INTO t VALUES(1, 1) ON CONFLICT(k) DO UPDATE SET n = n + excluded.n; INSERT INTO t VALUES(1, 5) ON CONFLICT DO NOTHING;", probe: "SELECT * FROM t", sqlite: "1|2\n"},
+        SQLiteFeature{kind: "statement", name: "INSERT RETURNING", setup: "CREATE TABLE t(id INTEGER PRIMARY KEY, v);", probe: "INSERT INTO t(v) VALUES('a'), ('b') RETURNING id, v", sqlite: "1|a\n2|b\n"},
+        SQLiteFeature{kind: "statement", name: "UPDATE", setup: "CREATE TABLE t(a, b); INSERT INTO t VALUES(1, 'x'), (2, 'y'); UPDATE t SET b = 'z' WHERE a = 2;", probe: "SELECT * FROM t", sqlite: "1|x\n2|z\n"},
+        SQLiteFeature{kind: "statement", name: "UPDATE FROM", setup: "CREATE TABLE t(a, b); CREATE TABLE s(a, b); INSERT INTO t VALUES(1, 'x'); INSERT INTO s VALUES(1, 'new'); UPDATE t SET b = s.b FROM s WHERE s.a = t.a;", probe: "SELECT * FROM t", sqlite: "1|new\n"},
+        SQLiteFeature{kind: "statement", name: "UPDATE RETURNING", setup: "CREATE TABLE t(a); INSERT INTO t VALUES(1), (2);", probe: "UPDATE t SET a = a * 10 RETURNING a", sqlite: "10\n20\n"},
+        SQLiteFeature{kind: "statement", name: "DELETE", setup: "CREATE TABLE t(a); INSERT INTO t VALUES(1), (2), (3); DELETE FROM t WHERE a = 2;", probe: "SELECT a FROM t", sqlite: "1\n3\n"},
+        SQLiteFeature{kind: "statement", name: "DELETE RETURNING", setup: "CREATE TABLE t(a); INSERT INTO t VALUES(1), (2);", probe: "DELETE FROM t WHERE a = 1 RETURNING a", sqlite: "1\n"},
+        SQLiteFeature{kind: "statement", name: "SELECT DISTINCT / GROUP BY / HAVING", setup: "", probe: "SELECT column1 % 2 AS k, count(*) FROM (VALUES(1),(2),(3),(5)) GROUP BY k HAVING count(*) > 1", sqlite: "1|3\n"},
+        SQLiteFeature{kind: "statement", name: "ORDER BY NULLS FIRST / LAST", setup: "", probe: "SELECT group_concat(coalesce(column1, 'n'), ',') FROM (SELECT column1 FROM (VALUES(2),(NULL),(1)) ORDER BY column1 NULLS LAST)", sqlite: "1,2,n\n"},
+        SQLiteFeature{kind: "statement", name: "LIMIT / OFFSET", setup: "", probe: "SELECT column1 FROM (VALUES(1),(2),(3),(4)) LIMIT 2 OFFSET 1", sqlite: "2\n3\n"},
+        SQLiteFeature{kind: "statement", name: "compound SELECT", setup: "", probe: "SELECT 1 UNION SELECT 2 EXCEPT SELECT 2 UNION ALL SELECT 3 INTERSECT SELECT 3", sqlite: "3\n"},
+        SQLiteFeature{kind: "statement", name: "INNER / LEFT / CROSS JOIN", setup: "CREATE TABLE a(x); CREATE TABLE b(x); INSERT INTO a VALUES(1), (2); INSERT INTO b VALUES(2), (3);", probe: "SELECT a.x, b.x FROM a LEFT JOIN b USING (x) ORDER BY a.x", sqlite: "1|\n2|2\n"},
+        SQLiteFeature{kind: "statement", name: "RIGHT and FULL OUTER JOIN", setup: "CREATE TABLE a(x); CREATE TABLE b(x); INSERT INTO a VALUES(1), (2); INSERT INTO b VALUES(2), (3);", probe: "SELECT a.x, b.x FROM a FULL OUTER JOIN b ON a.x = b.x ORDER BY coalesce(a.x, b.x)", sqlite: "1|\n2|2\n|3\n"},
+        SQLiteFeature{kind: "statement", name: "NATURAL JOIN", setup: "CREATE TABLE a(x, y); CREATE TABLE b(x, z); INSERT INTO a VALUES(1, 'a'); INSERT INTO b VALUES(1, 'b');", probe: "SELECT * FROM a NATURAL JOIN b", sqlite: "1|a|b\n"},
+        SQLiteFeature{kind: "statement", name: "subqueries: scalar, IN, EXISTS", setup: "", probe: "SELECT (SELECT 5), 2 IN (SELECT 1 UNION SELECT 2), EXISTS (SELECT 1 WHERE 0)", sqlite: "5|1|0\n"},
+        SQLiteFeature{kind: "statement", name: "WITH common table expression", setup: "", probe: "WITH t(a) AS (SELECT 4) SELECT a * a FROM t", sqlite: "16\n"},
+        SQLiteFeature{kind: "statement", name: "WITH RECURSIVE", setup: "", probe: "WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 5) SELECT group_concat(i) FROM c", sqlite: "1,2,3,4,5\n"},
+        SQLiteFeature{kind: "statement", name: "MATERIALIZED CTE hints", setup: "", probe: "WITH t AS MATERIALIZED (SELECT 1 AS a), u AS NOT MATERIALIZED (SELECT 2 AS b) SELECT a, b FROM t, u", sqlite: "1|2\n"},
+        SQLiteFeature{kind: "statement", name: "window functions with frames", setup: "", probe: "SELECT column1, sum(column1) OVER (ORDER BY column1 ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM (VALUES(1),(2),(2),(3))", sqlite: "1|1\n2|3\n2|4\n3|5\n"},
+        SQLiteFeature{kind: "statement", name: "named WINDOW clause and EXCLUDE", setup: "", probe: "SELECT column1, group_concat(column1) OVER w FROM (VALUES(1),(2),(2),(3)) WINDOW w AS (ORDER BY column1 GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW)", sqlite: "1|2,2\n2|1,2,3\n2|1,2,3\n3|2,2\n"},
+        SQLiteFeature{kind: "statement", name: "aggregate FILTER clause", setup: "", probe: "SELECT count(*) FILTER (WHERE column1 > 1) FROM (VALUES(1),(2),(2),(3))", sqlite: "3\n"},
+        SQLiteFeature{kind: "statement", name: "aggregate ORDER BY", setup: "", probe: "SELECT group_concat(column1, '' ORDER BY column1 DESC) FROM (VALUES(1),(2),(2),(3))", sqlite: "3221\n"},
+        SQLiteFeature{kind: "statement", name: "CASE / CAST / BETWEEN / IS DISTINCT FROM", setup: "", probe: "SELECT CASE WHEN 1 THEN 'y' END, CAST('12abc' AS INTEGER), 2 BETWEEN 1 AND 3, NULL IS NOT DISTINCT FROM NULL", sqlite: "y|12|1|1\n"},
+        SQLiteFeature{kind: "statement", name: "LIKE ESCAPE / GLOB", setup: "", probe: "SELECT 'a%b' LIKE 'a\\%b' ESCAPE '\\', 'abc' GLOB '[a-c]*'", sqlite: "1|1\n"},
+        SQLiteFeature{kind: "statement", name: "blob and hex literals", setup: "", probe: "SELECT hex(x'0aff'), 0x1F, 1e2", sqlite: "0AFF|31|100.0\n"},
+        SQLiteFeature{kind: "statement", name: "bound parameters", setup: "", probe: "SELECT ?1 IS NULL, :name IS NULL, @x IS NULL, $y IS NULL", sqlite: "1|1|1|1\n"},
+        SQLiteFeature{kind: "statement", name: "INDEXED BY / NOT INDEXED", setup: "CREATE TABLE t(a); CREATE INDEX i ON t(a); INSERT INTO t VALUES(1);", probe: "SELECT a FROM t NOT INDEXED WHERE a = 1", sqlite: "1\n"},
+        SQLiteFeature{kind: "statement", name: "EXPLAIN", setup: "", probe: "EXPLAIN SELECT 1", sqlite: "0|Init|0|4|0||0|\n1|Integer|1|1|0||0|\n2|ResultRow|1|1|0||0|\n3|Halt|0|0|0||0|\n4|Goto|0|1|0||0|\n"},
+        SQLiteFeature{kind: "statement", name: "EXPLAIN QUERY PLAN", setup: "CREATE TABLE t(a); CREATE INDEX i ON t(a);", probe: "EXPLAIN QUERY PLAN SELECT a FROM t WHERE a = 1", sqlite: "2|0|0|SEARCH t USING COVERING INDEX i (a=?)\n"},
+        SQLiteFeature{kind: "statement", name: "REINDEX", setup: "CREATE TABLE t(a); CREATE INDEX i ON t(a); INSERT INTO t VALUES(2), (1); REINDEX; REINDEX t; REINDEX i;", probe: "PRAGMA integrity_check", sqlite: "ok\n"},
+        SQLiteFeature{kind: "statement", name: "VACUUM", setup: "CREATE TABLE t(a); INSERT INTO t VALUES(1); DELETE FROM t; VACUUM;", probe: "PRAGMA freelist_count", sqlite: "0\n"},
+        SQLiteFeature{kind: "statement", name: "VACUUM INTO", setup: "CREATE TABLE t(a); INSERT INTO t VALUES(1);", probe: "VACUUM INTO ':memory:'", sqlite: ""},
+        SQLiteFeature{kind: "statement", name: "PRAGMA schema-qualified", setup: "ATTACH ':memory:' AS aux; PRAGMA aux.user_version = 3;", probe: "PRAGMA aux.user_version", sqlite: "3\n"},
+        SQLiteFeature{kind: "statement", name: "sqlite_schema table", setup: "CREATE TABLE t(a);", probe: "SELECT type, name, tbl_name, rootpage > 0, sql FROM sqlite_schema", sqlite: "table|t|t|1|CREATE TABLE t(a)\n"},
+        SQLiteFeature{kind: "function", name: "->/2", setup: "", probe: "SELECT '{{\"a\":[1,2]}}' -> '$.a', '{{\"a\":[1,2]}}' -> 'a'", sqlite: "[1,2]|[1,2]\n"},
+        SQLiteFeature{kind: "function", name: "->>/2", setup: "", probe: "SELECT '{{\"a\":\"x\",\"b\":[3]}}' ->> 'a', '{{\"a\":\"x\",\"b\":[3]}}' ->> '$.b[0]'", sqlite: "x|3\n"},
+        SQLiteFeature{kind: "function", name: "abs/1", setup: "", probe: "SELECT abs(-3), abs(-2.5), abs(NULL)", sqlite: "3|2.5|\n"},
+        SQLiteFeature{kind: "function", name: "avg/1", setup: "", probe: "SELECT avg(column1) FROM (VALUES(1),(2),(2),(3))", sqlite: "2.0\n"},
+        SQLiteFeature{kind: "function", name: "bm25/-1", setup: "CREATE VIRTUAL TABLE f USING fts5(body); INSERT INTO f VALUES('apple pie'),('apple apple tart'),('cherry');", probe: "SELECT body, round(bm25(f), 6) FROM f WHERE f MATCH 'apple' ORDER BY bm25(f)", sqlite: "apple apple tart|-1.0e-06\napple pie|-1.0e-06\n"},
+        SQLiteFeature{kind: "function", name: "changes/0", setup: "CREATE TABLE t(a); INSERT INTO t VALUES(1), (2), (3); UPDATE t SET a = a + 1 WHERE a > 1;", probe: "SELECT changes()", sqlite: "2\n"},
+        SQLiteFeature{kind: "function", name: "char/-1", setup: "", probe: "SELECT char(72, 105, 0x263a)", sqlite: "Hi☺\n"},
+        SQLiteFeature{kind: "function", name: "coalesce/-1", setup: "", probe: "SELECT coalesce(NULL, NULL, 3), coalesce(NULL, 'x')", sqlite: "3|x\n"},
+        SQLiteFeature{kind: "function", name: "concat/-1", setup: "", probe: "SELECT concat('a', NULL, 1, 2.5)", sqlite: "a12.5\n"},
+        SQLiteFeature{kind: "function", name: "concat_ws/-1", setup: "", probe: "SELECT concat_ws('-', 'a', NULL, 'b', 3)", sqlite: "a-b-3\n"},
+        SQLiteFeature{kind: "function", name: "count/0", setup: "", probe: "SELECT count(*) FROM (VALUES(1),(NULL))", sqlite: "2\n"},
+        SQLiteFeature{kind: "function", name: "count/1", setup: "", probe: "SELECT count(column1) FROM (VALUES(1),(NULL))", sqlite: "1\n"},
+        SQLiteFeature{kind: "function", name: "cume_dist/0", setup: "", probe: "SELECT column1, cume_dist() OVER (ORDER BY column1) FROM (VALUES(1),(2),(2),(3))", sqlite: "1|0.25\n2|0.75\n2|0.75\n3|1.0\n"},
+        SQLiteFeature{kind: "function", name: "current_date/0", setup: "", probe: "SELECT length(current_date), length(CURRENT_DATE)", sqlite: "10|10\n"},
+        SQLiteFeature{kind: "function", name: "current_time/0", setup: "", probe: "SELECT length(current_time), length(CURRENT_TIME)", sqlite: "8|8\n"},
+        SQLiteFeature{kind: "function", name: "current_timestamp/0", setup: "", probe: "SELECT length(current_timestamp), length(CURRENT_TIMESTAMP)", sqlite: "19|19\n"},
+        SQLiteFeature{kind: "function", name: "date/-1", setup: "", probe: "SELECT date('2024-02-29', '+1 year'), date(2460370.5)", sqlite: "2025-03-01|2024-03-01\n"},
+        SQLiteFeature{kind: "function", name: "datetime/-1", setup: "", probe: "SELECT datetime(1700000000, 'unixepoch'), datetime('2024-03-15 10:00', '-01:30')", sqlite: "2023-11-14 22:13:20|2024-03-15 08:30:00\n"},
+        SQLiteFeature{kind: "function", name: "dense_rank/0", setup: "", probe: "SELECT column1, dense_rank() OVER (ORDER BY column1) FROM (VALUES(1),(2),(2),(3))", sqlite: "1|1\n2|2\n2|2\n3|3\n"},
+        SQLiteFeature{kind: "function", name: "first_value/1", setup: "", probe: "SELECT column1, first_value(column1) OVER (ORDER BY column1 DESC) FROM (VALUES(1),(2),(2),(3))", sqlite: "3|3\n2|3\n2|3\n1|3\n"},
+        SQLiteFeature{kind: "function", name: "format/-1", setup: "", probe: "SELECT format('%d-%s-%.2f-%q', 7, 'x', 2.5, 'it''s')", sqlite: "7-x-2.50-it''s\n"},
+        SQLiteFeature{kind: "function", name: "fts3_tokenizer/1", setup: "", probe: "SELECT typeof(fts3_tokenizer('simple'))", sqlite: "null\n"},
+        SQLiteFeature{kind: "function", name: "fts3_tokenizer/2", setup: "", probe: "SELECT fts3_tokenizer('mine', fts3_tokenizer('simple'))", sqlite: "error: fts3tokenize disabled"},
+        SQLiteFeature{kind: "function", name: "fts5/1", setup: "", probe: "SELECT fts5(NULL)", sqlite: "\n"},
+        SQLiteFeature{kind: "function", name: "fts5_source_id/0", setup: "", probe: "SELECT fts5_source_id()", sqlite: "fts5: 2024-01-15 17:01:13 1066602b2b1976fe58b5150777cced894af17c803e068f5918390d6915b46e1d\n"},
+        SQLiteFeature{kind: "function", name: "glob/2", setup: "", probe: "SELECT glob('a*', 'abc'), glob('a?', 'abc'), 'abc' GLOB 'a[b]c'", sqlite: "1|0|1\n"},
+        SQLiteFeature{kind: "function", name: "group_concat/1", setup: "", probe: "SELECT group_concat(column1) FROM (VALUES(1),(2),(2),(3))", sqlite: "1,2,2,3\n"},
+        SQLiteFeature{kind: "function", name: "group_concat/2", setup: "", probe: "SELECT group_concat(column1, ';') FROM (VALUES(1),(2),(2),(3))", sqlite: "1;2;2;3\n"},
+        SQLiteFeature{kind: "function", name: "hex/1", setup: "", probe: "SELECT hex('ab'), hex(255), hex(x'00ff')", sqlite: "6162|323535|00FF\n"},
+        SQLiteFeature{kind: "function", name: "highlight/-1", setup: "CREATE VIRTUAL TABLE f USING fts5(body); INSERT INTO f VALUES('apple pie'),('apple apple tart'),('cherry');", probe: "SELECT highlight(f, 0, '[', ']') FROM f WHERE f MATCH 'apple' ORDER BY rowid", sqlite: "[apple] pie\n[apple] [apple] tart\n"},
+        SQLiteFeature{kind: "function", name: "ifnull/2", setup: "", probe: "SELECT ifnull(NULL, 'b'), ifnull('a', 'b')", sqlite: "b|a\n"},
+        SQLiteFeature{kind: "function", name: "iif/3", setup: "", probe: "SELECT iif(1 > 0, 'yes', 'no'), iif(NULL, 'yes', 'no')", sqlite: "yes|no\n"},
+        SQLiteFeature{kind: "function", name: "instr/2", setup: "", probe: "SELECT instr('banana', 'na'), instr(x'0102', x'02'), instr('a', NULL)", sqlite: "3|2|\n"},
+        SQLiteFeature{kind: "function", name: "json/1", setup: "", probe: "SELECT json(' [1, {{\"a\" : 2}}] '), json('{{a:1}}')", sqlite: "[1,{{\"a\":2}}]|{{\"a\":1}}\n"},
+        SQLiteFeature{kind: "function", name: "json_array/-1", setup: "", probe: "SELECT json_array(1, 'a', NULL, json('[2]'))", sqlite: "[1,\"a\",null,[2]]\n"},
+        SQLiteFeature{kind: "function", name: "json_array_length/1", setup: "", probe: "SELECT json_array_length('[1,2,3]')", sqlite: "3\n"},
+        SQLiteFeature{kind: "function", name: "json_array_length/2", setup: "", probe: "SELECT json_array_length('{{\"a\":[1,2]}}', '$.a')", sqlite: "2\n"},
+        SQLiteFeature{kind: "function", name: "json_error_position/1", setup: "", probe: "SELECT json_error_position('[1,2'), json_error_position('[1]')", sqlite: "5|0\n"},
+        SQLiteFeature{kind: "function", name: "json_extract/-1", setup: "", probe: "SELECT json_extract('{{\"a\":{{\"b\":[5,6]}}}}', '$.a.b[1]', '$.a')", sqlite: "[6,{{\"b\":[5,6]}}]\n"},
+        SQLiteFeature{kind: "function", name: "json_group_array/1", setup: "", probe: "SELECT json_group_array(column1) FROM (VALUES(1),(2),(2),(3))", sqlite: "[1,2,2,3]\n"},
+        SQLiteFeature{kind: "function", name: "json_group_object/2", setup: "", probe: "SELECT json_group_object('k' || column1, column1) FROM (VALUES(1),(2))", sqlite: "{{\"k1\":1,\"k2\":2}}\n"},
+        SQLiteFeature{kind: "function", name: "json_insert/-1", setup: "", probe: "SELECT json_insert('{{\"a\":1}}', '$.a', 9, '$.b', 2)", sqlite: "{{\"a\":1,\"b\":2}}\n"},
+        SQLiteFeature{kind: "function", name: "json_object/-1", setup: "", probe: "SELECT json_object('a', 1, 'b', json('[2]'))", sqlite: "{{\"a\":1,\"b\":[2]}}\n"},
+        SQLiteFeature{kind: "function", name: "json_patch/2", setup: "", probe: "SELECT json_patch('{{\"a\":1,\"b\":2}}', '{{\"b\":null,\"c\":3}}')", sqlite: "{{\"a\":1,\"c\":3}}\n"},
+        SQLiteFeature{kind: "function", name: "json_quote/1", setup: "", probe: "SELECT json_quote('a\"b'), json_quote(3.5)", sqlite: "\"a\\\"b\"|3.5\n"},
+        SQLiteFeature{kind: "function", name: "json_remove/-1", setup: "", probe: "SELECT json_remove('[0,1,2]', '$[1]'), json_remove('{{\"a\":1,\"b\":2}}', '$.a')", sqlite: "[0,2]|{{\"b\":2}}\n"},
+        SQLiteFeature{kind: "function", name: "json_replace/-1", setup: "", probe: "SELECT json_replace('{{\"a\":1}}', '$.a', 'x', '$.b', 2)", sqlite: "{{\"a\":\"x\"}}\n"},
+        SQLiteFeature{kind: "function", name: "json_set/-1", setup: "", probe: "SELECT json_set('{{\"a\":1}}', '$.a', 'x', '$.b', 2)", sqlite: "{{\"a\":\"x\",\"b\":2}}\n"},
+        SQLiteFeature{kind: "function", name: "json_type/1", setup: "", probe: "SELECT json_type('[1]'), json_type('3.5')", sqlite: "array|real\n"},
+        SQLiteFeature{kind: "function", name: "json_type/2", setup: "", probe: "SELECT json_type('{{\"a\":[1,null]}}', '$.a[1]')", sqlite: "null\n"},
+        SQLiteFeature{kind: "function", name: "json_valid/1", setup: "", probe: "SELECT json_valid('{{\"a\":1}}'), json_valid('{{a:1}}')", sqlite: "1|0\n"},
+        SQLiteFeature{kind: "function", name: "json_valid/2", setup: "", probe: "SELECT json_valid('{{a:1}}', 2), json_valid(jsonb('[1]'), 4)", sqlite: "1|1\n"},
+        SQLiteFeature{kind: "function", name: "jsonb/1", setup: "", probe: "SELECT hex(jsonb('[1,\"a\"]'))", sqlite: "4B13311761\n"},
+        SQLiteFeature{kind: "function", name: "jsonb_array/-1", setup: "", probe: "SELECT hex(jsonb_array(1, 'a'))", sqlite: "4B13311761\n"},
+        SQLiteFeature{kind: "function", name: "jsonb_extract/-1", setup: "", probe: "SELECT hex(jsonb_extract('{{\"a\":[1,2]}}', '$.a'))", sqlite: "4B13311332\n"},
+        SQLiteFeature{kind: "function", name: "jsonb_group_array/1", setup: "", probe: "SELECT hex(jsonb_group_array(column1)) FROM (VALUES(1),(2))", sqlite: "4B13311332\n"},
+        SQLiteFeature{kind: "function", name: "jsonb_group_object/2", setup: "", probe: "SELECT hex(jsonb_group_object('k', column1)) FROM (VALUES(1))", sqlite: "4C176B1331\n"},
+        SQLiteFeature{kind: "function", name: "jsonb_insert/-1", setup: "", probe: "SELECT json(jsonb_insert('{{\"a\":1}}', '$.b', 2))", sqlite: "{{\"a\":1,\"b\":2}}\n"},
+        SQLiteFeature{kind: "function", name: "jsonb_object/-1", setup: "", probe: "SELECT hex(jsonb_object('a', 1))", sqlite: "4C17611331\n"},
+        SQLiteFeature{kind: "function", name: "jsonb_patch/2", setup: "", probe: "SELECT json(jsonb_patch('{{\"a\":1}}', '{{\"b\":2}}'))", sqlite: "{{\"a\":1,\"b\":2}}\n"},
+        SQLiteFeature{kind: "function", name: "jsonb_remove/-1", setup: "", probe: "SELECT json(jsonb_remove('[0,1,2]', '$[0]'))", sqlite: "[1,2]\n"},
+        SQLiteFeature{kind: "function", name: "jsonb_replace/-1", setup: "", probe: "SELECT json(jsonb_replace('{{\"a\":1}}', '$.a', 3))", sqlite: "{{\"a\":3}}\n"},
+        SQLiteFeature{kind: "function", name: "jsonb_set/-1", setup: "", probe: "SELECT json(jsonb_set('{{\"a\":1}}', '$.c', 3))", sqlite: "{{\"a\":1,\"c\":3}}\n"},
+        SQLiteFeature{kind: "function", name: "julianday/-1", setup: "", probe: "SELECT julianday('2024-02-29 18:00')", sqlite: "2460370.25\n"},
+        SQLiteFeature{kind: "function", name: "lag/1", setup: "", probe: "SELECT column1, lag(column1) OVER (ORDER BY column1) FROM (VALUES(1),(2),(2),(3))", sqlite: "1|\n2|1\n2|2\n3|2\n"},
+        SQLiteFeature{kind: "function", name: "lag/2", setup: "", probe: "SELECT column1, lag(column1, 2) OVER (ORDER BY column1) FROM (VALUES(1),(2),(2),(3))", sqlite: "1|\n2|\n2|1\n3|2\n"},
+        SQLiteFeature{kind: "function", name: "lag/3", setup: "", probe: "SELECT column1, lag(column1, 2, 0) OVER (ORDER BY column1) FROM (VALUES(1),(2),(2),(3))", sqlite: "1|0\n2|0\n2|1\n3|2\n"},
+        SQLiteFeature{kind: "function", name: "last_insert_rowid/0", setup: "CREATE TABLE t(a); INSERT INTO t VALUES('x'), ('y');", probe: "SELECT last_insert_rowid()", sqlite: "2\n"},
+        SQLiteFeature{kind: "function", name: "last_value/1", setup: "", probe: "SELECT column1, last_value(column1) OVER (ORDER BY column1) FROM (VALUES(1),(2),(2),(3))", sqlite: "1|1\n2|2\n2|2\n3|3\n"},
+        SQLiteFeature{kind: "function", name: "lead/1", setup: "", probe: "SELECT column1, lead(column1) OVER (ORDER BY column1) FROM (VALUES(1),(2),(2),(3))", sqlite: "1|2\n2|2\n2|3\n3|\n"},
+        SQLiteFeature{kind: "function", name: "lead/2", setup: "", probe: "SELECT column1, lead(column1, 2) OVER (ORDER BY column1) FROM (VALUES(1),(2),(2),(3))", sqlite: "1|2\n2|3\n2|\n3|\n"},
+        SQLiteFeature{kind: "function", name: "lead/3", setup: "", probe: "SELECT column1, lead(column1, 2, -1) OVER (ORDER BY column1) FROM (VALUES(1),(2),(2),(3))", sqlite: "1|2\n2|3\n2|-1\n3|-1\n"},
+        SQLiteFeature{kind: "function", name: "length/1", setup: "", probe: "SELECT length('héllo'), length(x'0102'), length(12.5)", sqlite: "5|2|4\n"},
+        SQLiteFeature{kind: "function", name: "like/2", setup: "", probe: "SELECT like('a%', 'ABC'), 'abc' LIKE 'a_c'", sqlite: "1|1\n"},
+        SQLiteFeature{kind: "function", name: "like/3", setup: "", probe: "SELECT like('a!%', 'a%', '!'), like('a!%', 'ab', '!')", sqlite: "1|0\n"},
+        SQLiteFeature{kind: "function", name: "likelihood/2", setup: "", probe: "SELECT likelihood(5, 0.25)", sqlite: "5\n"},
+        SQLiteFeature{kind: "function", name: "likely/1", setup: "", probe: "SELECT likely(5)", sqlite: "5\n"},
+        SQLiteFeature{kind: "function", name: "load_extension/1", setup: "", probe: "SELECT load_extension('no_such_extension')", sqlite: "error: not authorized"},
+        SQLiteFeature{kind: "function", name: "load_extension/2", setup: "", probe: "SELECT load_extension('no_such_extension', 'entry')", sqlite: "error: not authorized"},
+        SQLiteFeature{kind: "function", name: "lower/1", setup: "", probe: "SELECT lower('ABC'), lower('ÀB')", sqlite: "abc|Àb\n"},
+        SQLiteFeature{kind: "function", name: "ltrim/1", setup: "", probe: "SELECT '[' || ltrim('  a ') || ']'", sqlite: "[a ]\n"},
+        SQLiteFeature{kind: "function", name: "ltrim/2", setup: "", probe: "SELECT ltrim('xxaxx', 'x')", sqlite: "axx\n"},
+        SQLiteFeature{kind: "function", name: "match/2", setup: "", probe: "SELECT match('a', 'b')", sqlite: "error: unable to use function MATCH in the requested context"},
+        SQLiteFeature{kind: "function", name: "matchinfo/1", setup: "CREATE VIRTUAL TABLE f USING fts4(body); INSERT INTO f VALUES('apple pie'),('apple apple tart'),('cherry');", probe: "SELECT hex(matchinfo(f)) FROM f WHERE f MATCH 'apple' ORDER BY rowid", sqlite: "0100000001000000010000000300000002000000\n0100000001000000020000000300000002000000\n"},
+        SQLiteFeature{kind: "function", name: "matchinfo/2", setup: "CREATE VIRTUAL TABLE f USING fts4(body); INSERT INTO f VALUES('apple pie'),('apple apple tart'),('cherry');", probe: "SELECT hex(matchinfo(f, 'pcx')) FROM f WHERE f MATCH 'apple' ORDER BY rowid", sqlite: "0100000001000000010000000300000002000000\n0100000001000000020000000300000002000000\n"},
+        SQLiteFeature{kind: "function", name: "max/-1", setup: "", probe: "SELECT max(1, 3, 2), max('a', 'b')", sqlite: "3|b\n"},
+        SQLiteFeature{kind: "function", name: "max/1", setup: "", probe: "SELECT max(column1) FROM (VALUES(1),(2),(2),(3))", sqlite: "3\n"},
+        SQLiteFeature{kind: "function", name: "min/-1", setup: "", probe: "SELECT min(1, 3, 2), min('a', 'b')", sqlite: "1|a\n"},
+        SQLiteFeature{kind: "function", name: "min/1", setup: "", probe: "SELECT min(column1) FROM (VALUES(1),(2),(2),(3))", sqlite: "1\n"},
+        SQLiteFeature{kind: "function", name: "nth_value/2", setup: "", probe: "SELECT column1, nth_value(column1, 2) OVER (ORDER BY column1) FROM (VALUES(1),(2),(2),(3))", sqlite: "1|\n2|2\n2|2\n3|2\n"},
+        SQLiteFeature{kind: "function", name: "ntile/1", setup: "", probe: "SELECT column1, ntile(3) OVER (ORDER BY column1) FROM (VALUES(1),(2),(2),(3))", sqlite: "1|1\n2|1\n2|2\n3|3\n"},
+        SQLiteFeature{kind: "function", name: "nullif/2", setup: "", probe: "SELECT nullif(1, 1), nullif(1, 2)", sqlite: "|1\n"},
+        SQLiteFeature{kind: "function", name: "octet_length/1", setup: "", probe: "SELECT octet_length('héllo'), octet_length(12)", sqlite: "6|2\n"},
+        SQLiteFeature{kind: "function", name: "offsets/1", setup: "CREATE VIRTUAL TABLE f USING fts4(body); INSERT INTO f VALUES('apple pie'),('apple apple tart'),('cherry');", probe: "SELECT offsets(f) FROM f WHERE f MATCH 'apple' ORDER BY rowid", sqlite: "0 0 0 5\n0 0 0 5 0 0 6 5\n"},
+        SQLiteFeature{kind: "function", name: "optimize/1", setup: "CREATE VIRTUAL TABLE f USING fts4(body); INSERT INTO f VALUES('apple pie'),('apple apple tart'),('cherry');", probe: "SELECT optimize(f) FROM f LIMIT 1", sqlite: "Index already optimal\n"},
+        SQLiteFeature{kind: "function", name: "percent_rank/0", setup: "", probe: "SELECT column1, percent_rank() OVER (ORDER BY column1) FROM (VALUES(1),(2),(2),(3))", sqlite: "1|0.0\n2|0.333333333333333\n2|0.333333333333333\n3|1.0\n"},
+        SQLiteFeature{kind: "function", name: "printf/-1", setup: "", probe: "SELECT printf('%5.1f|%-3d|%x|%c|%s', 3.14159, 7, 255, 'z', NULL)", sqlite: "  3.1|7  |ff|z|\n"},
+        SQLiteFeature{kind: "function", name: "quote/1", setup: "", probe: "SELECT quote('it''s'), quote(x'0a'), quote(NULL), quote(1.5)", sqlite: "'it''s'|X'0A'|NULL|1.5\n"},
+        SQLiteFeature{kind: "function", name: "random/0", setup: "", probe: "SELECT typeof(random())", sqlite: "integer\n"},
+        SQLiteFeature{kind: "function", name: "randomblob/1", setup: "", probe: "SELECT typeof(randomblob(5)), length(randomblob(5))", sqlite: "blob|5\n"},
+        SQLiteFeature{kind: "function", name: "rank/0", setup: "", probe: "SELECT column1, rank() OVER (ORDER BY column1) FROM (VALUES(1),(2),(2),(3))", sqlite: "1|1\n2|2\n2|2\n3|4\n"},
+        SQLiteFeature{kind: "function", name: "replace/3", setup: "", probe: "SELECT replace('banana', 'an', 'AN')", sqlite: "bANANa\n"},
+        SQLiteFeature{kind: "function", name: "round/1", setup: "", probe: "SELECT round(2.5), round(-2.5)", sqlite: "3.0|-3.0\n"},
+        SQLiteFeature{kind: "function", name: "round/2", setup: "", probe: "SELECT round(3.14159, 2), round(1234.5, -2)", sqlite: "3.14|1235.0\n"},
+        SQLiteFeature{kind: "function", name: "row_number/0", setup: "", probe: "SELECT column1, row_number() OVER (ORDER BY column1) FROM (VALUES(1),(2),(2),(3))", sqlite: "1|1\n2|2\n2|3\n3|4\n"},
+        SQLiteFeature{kind: "function", name: "rtreecheck/-1", setup: "CREATE VIRTUAL TABLE r USING rtree(id, x0, x1); INSERT INTO r VALUES(1,0,10),(2,5,15);", probe: "SELECT rtreecheck('r')", sqlite: "ok\n"},
+        SQLiteFeature{kind: "function", name: "rtreedepth/1", setup: "CREATE VIRTUAL TABLE r USING rtree(id, x0, x1); INSERT INTO r VALUES(1,0,10),(2,5,15);", probe: "SELECT rtreedepth(data) FROM r_node WHERE nodeno = 1", sqlite: "0\n"},
+        SQLiteFeature{kind: "function", name: "rtreenode/2", setup: "CREATE VIRTUAL TABLE r USING rtree(id, x0, x1); INSERT INTO r VALUES(1,0,10),(2,5,15);", probe: "SELECT rtreenode(1, data) FROM r_node WHERE nodeno = 1", sqlite: "{{1 0 10}} {{2 5 15}}\n"},
+        SQLiteFeature{kind: "function", name: "rtrim/1", setup: "", probe: "SELECT '[' || rtrim(' a  ') || ']'", sqlite: "[ a]\n"},
+        SQLiteFeature{kind: "function", name: "rtrim/2", setup: "", probe: "SELECT rtrim('xxaxx', 'x')", sqlite: "xxa\n"},
+        SQLiteFeature{kind: "function", name: "sign/1", setup: "", probe: "SELECT sign(-3), sign(0), sign(2.5), sign('x')", sqlite: "-1|0|1|\n"},
+        SQLiteFeature{kind: "function", name: "snippet/-1 (fts5)", setup: "CREATE VIRTUAL TABLE f USING fts5(body); INSERT INTO f VALUES('apple pie'),('apple apple tart'),('cherry');", probe: "SELECT snippet(f, 0, '[', ']', '...', 4) FROM f WHERE f MATCH 'apple' ORDER BY rowid", sqlite: "[apple] pie\n[apple] [apple] tart\n"},
+        SQLiteFeature{kind: "function", name: "snippet/-1 (fts3)", setup: "CREATE VIRTUAL TABLE f USING fts4(body); INSERT INTO f VALUES('apple pie'),('apple apple tart'),('cherry');", probe: "SELECT snippet(f) FROM f WHERE f MATCH 'apple' ORDER BY rowid", sqlite: "<b>apple</b> pie\n<b>apple</b> <b>apple</b> tart\n"},
+        SQLiteFeature{kind: "function", name: "soundex/1", setup: "", probe: "SELECT soundex('Robert'), soundex('')", sqlite: "R163|?000\n"},
+        SQLiteFeature{kind: "function", name: "sqlite_compileoption_get/1", setup: "", probe: "SELECT sqlite_compileoption_get(0)", sqlite: "ATOMIC_INTRINSICS=1\n"},
+        SQLiteFeature{kind: "function", name: "sqlite_compileoption_used/1", setup: "", probe: "SELECT sqlite_compileoption_used('THREADSAFE'), sqlite_compileoption_used('SQLITE_ENABLE_FTS5'), sqlite_compileoption_used('NOPE')", sqlite: "1|1|0\n"},
+        SQLiteFeature{kind: "function", name: "sqlite_log/2", setup: "", probe: "SELECT sqlite_log(1, 'census')", sqlite: "\n"},
+        SQLiteFeature{kind: "function", name: "sqlite_source_id/0", setup: "", probe: "SELECT sqlite_source_id()", sqlite: "2024-01-15 17:01:13 1066602b2b1976fe58b5150777cced894af17c803e068f5918390d6915b46e1d\n"},
+        SQLiteFeature{kind: "function", name: "sqlite_version/0", setup: "", probe: "SELECT sqlite_version()", sqlite: "3.45.0\n"},
+        SQLiteFeature{kind: "function", name: "strftime/-1", setup: "", probe: "SELECT strftime('%Y-%m-%d %H:%M:%f %j %w %s', '2024-02-29 13:45:30.25')", sqlite: "2024-02-29 13:45:30.250 060 4 1709214330\n"},
+        SQLiteFeature{kind: "function", name: "string_agg/2", setup: "", probe: "SELECT string_agg(column1, '+') FROM (VALUES(1),(2),(2),(3))", sqlite: "1+2+2+3\n"},
+        SQLiteFeature{kind: "function", name: "substr/2", setup: "", probe: "SELECT substr('hello', 2), substr('hello', -3)", sqlite: "ello|llo\n"},
+        SQLiteFeature{kind: "function", name: "substr/3", setup: "", probe: "SELECT substr('hello', 2, 3), substr(x'010203', 2, 1) = x'02'", sqlite: "ell|1\n"},
+        SQLiteFeature{kind: "function", name: "substring/2", setup: "", probe: "SELECT substring('hello', 4)", sqlite: "lo\n"},
+        SQLiteFeature{kind: "function", name: "substring/3", setup: "", probe: "SELECT substring('hello', 1, 2)", sqlite: "he\n"},
+        SQLiteFeature{kind: "function", name: "subtype/1", setup: "", probe: "SELECT subtype(json('[1]')), subtype(1)", sqlite: "74|0\n"},
+        SQLiteFeature{kind: "function", name: "sum/1", setup: "", probe: "SELECT sum(column1), sum(NULL) FROM (VALUES(1),(2),(2),(3))", sqlite: "8|\n"},
+        SQLiteFeature{kind: "function", name: "time/-1", setup: "", probe: "SELECT time('13:45:30.1234', 'subsec'), time('12:00', '+90 minutes')", sqlite: "13:45:30.123|13:30:00\n"},
+        SQLiteFeature{kind: "function", name: "timediff/2", setup: "", probe: "SELECT timediff('2024-03-15 12:00', '2023-01-31 06:30:15.5')", sqlite: "+0001-01-13 05:29:44.500\n"},
+        SQLiteFeature{kind: "function", name: "total/1", setup: "", probe: "SELECT total(column1), total(NULL) FROM (VALUES(1),(2),(2),(3))", sqlite: "8.0|0.0\n"},
+        SQLiteFeature{kind: "function", name: "total_changes/0", setup: "CREATE TABLE t(a); INSERT INTO t VALUES(1), (2); DELETE FROM t;", probe: "SELECT total_changes()", sqlite: "4\n"},
+        SQLiteFeature{kind: "function", name: "trim/1", setup: "", probe: "SELECT '[' || trim('  a  ') || ']'", sqlite: "[a]\n"},
+        SQLiteFeature{kind: "function", name: "trim/2", setup: "", probe: "SELECT trim('xyaxy', 'xy')", sqlite: "a\n"},
+        SQLiteFeature{kind: "function", name: "typeof/1", setup: "", probe: "SELECT typeof(1), typeof(1.5), typeof('a'), typeof(x'00'), typeof(NULL)", sqlite: "integer|real|text|blob|null\n"},
+        SQLiteFeature{kind: "function", name: "unhex/1", setup: "", probe: "SELECT hex(unhex('0aFF')), unhex('zz') IS NULL", sqlite: "0AFF|1\n"},
+        SQLiteFeature{kind: "function", name: "unhex/2", setup: "", probe: "SELECT hex(unhex('0a-ff', '-'))", sqlite: "0AFF\n"},
+        SQLiteFeature{kind: "function", name: "unicode/1", setup: "", probe: "SELECT unicode('é'), unicode('')", sqlite: "233|\n"},
+        SQLiteFeature{kind: "function", name: "unixepoch/-1", setup: "", probe: "SELECT unixepoch('2024-02-29 18:00'), unixepoch('1970-01-01 00:00:01.25', 'subsec')", sqlite: "1709229600|1.25\n"},
+        SQLiteFeature{kind: "function", name: "unlikely/1", setup: "", probe: "SELECT unlikely(5)", sqlite: "5\n"},
+        SQLiteFeature{kind: "function", name: "upper/1", setup: "", probe: "SELECT upper('abc'), upper('àb')", sqlite: "ABC|àB\n"},
+        SQLiteFeature{kind: "function", name: "zeroblob/1", setup: "", probe: "SELECT length(zeroblob(3)), hex(zeroblob(2))", sqlite: "3|0000\n"},
+        SQLiteFeature{kind: "pragma", name: "analysis_limit", setup: "PRAGMA analysis_limit = 100;", probe: "PRAGMA analysis_limit", sqlite: "100\n"},
+        SQLiteFeature{kind: "pragma", name: "application_id", setup: "PRAGMA application_id = 7;", probe: "PRAGMA application_id", sqlite: "7\n"},
+        SQLiteFeature{kind: "pragma", name: "auto_vacuum", setup: "PRAGMA auto_vacuum = 2;", probe: "PRAGMA auto_vacuum", sqlite: "2\n"},
+        SQLiteFeature{kind: "pragma", name: "automatic_index", setup: "PRAGMA automatic_index = 0;", probe: "PRAGMA automatic_index", sqlite: "0\n"},
+        SQLiteFeature{kind: "pragma", name: "busy_timeout", setup: "PRAGMA busy_timeout = 250;", probe: "PRAGMA busy_timeout", sqlite: "250\n"},
+        SQLiteFeature{kind: "pragma", name: "cache_size", setup: "PRAGMA cache_size = -500;", probe: "PRAGMA cache_size", sqlite: "-500\n"},
+        SQLiteFeature{kind: "pragma", name: "cache_spill", setup: "PRAGMA cache_spill = 0;", probe: "PRAGMA cache_spill", sqlite: "0\n"},
+        SQLiteFeature{kind: "pragma", name: "case_sensitive_like", setup: "PRAGMA case_sensitive_like = 1;", probe: "SELECT 'a' LIKE 'A', 'a' LIKE 'a'", sqlite: "0|1\n"},
+        SQLiteFeature{kind: "pragma", name: "cell_size_check", setup: "PRAGMA cell_size_check = 1;", probe: "PRAGMA cell_size_check", sqlite: "1\n"},
+        SQLiteFeature{kind: "pragma", name: "checkpoint_fullfsync", setup: "PRAGMA checkpoint_fullfsync = 1;", probe: "PRAGMA checkpoint_fullfsync", sqlite: "1\n"},
+        SQLiteFeature{kind: "pragma", name: "collation_list", setup: "", probe: "PRAGMA collation_list", sqlite: "0|RTRIM\n1|NOCASE\n2|BINARY\n"},
+        SQLiteFeature{kind: "pragma", name: "compile_options", setup: "", probe: "PRAGMA compile_options", sqlite: "ATOMIC_INTRINSICS=1\nDEFAULT_AUTOVACUUM\nDEFAULT_CACHE_SIZE=-2000\nDEFAULT_FILE_FORMAT=4\nDEFAULT_FOREIGN_KEYS\nDEFAULT_JOURNAL_SIZE_LIMIT=-1\nDEFAULT_MMAP_SIZE=0\nDEFAULT_PAGE_SIZE=4096\nDEFAULT_PCACHE_INITSZ=20\nDEFAULT_RECURSIVE_TRIGGERS\nDEFAULT_SECTOR_SIZE=4096\nDEFAULT_SYNCHRONOUS=2\nDEFAULT_WAL_AUTOCHECKPOINT=1000\nDEFAULT_WAL_SYNCHRONOUS=2\nDEFAULT_WORKER_THREADS=0\nDIRECT_OVERFLOW_READ\nENABLE_API_ARMOR\nENABLE_COLUMN_METADATA\nENABLE_DBSTAT_VTAB\nENABLE_FTS3\nENABLE_FTS3_PARENTHESIS\nENABLE_FTS5\nENABLE_LOAD_EXTENSION\nENABLE_MEMORY_MANAGEMENT\nENABLE_RTREE\nENABLE_STAT4\nHAVE_ISNAN\nMALLOC_SOFT_LIMIT=1024\nMAX_ATTACHED=10\nMAX_COLUMN=2000\nMAX_COMPOUND_SELECT=500\nMAX_DEFAULT_PAGE_SIZE=8192\nMAX_EXPR_DEPTH=1000\nMAX_FUNCTION_ARG=127\nMAX_LENGTH=1000000000\nMAX_LIKE_PATTERN_LENGTH=50000\nMAX_MMAP_SIZE=0x7fff0000\nMAX_PAGE_COUNT=0xfffffffe\nMAX_PAGE_SIZE=65536\nMAX_SQL_LENGTH=1000000000\nMAX_TRIGGER_DEPTH=1000\nMAX_VARIABLE_NUMBER=32766\nMAX_VDBE_OP=250000000\nMAX_WORKER_THREADS=8\nMUTEX_PTHREADS\nSOUNDEX\nSYSTEM_MALLOC\nTEMP_STORE=1\nTHREADSAFE=1\nUSE_URI\n"},
+        SQLiteFeature{kind: "pragma", name: "count_changes", setup: "PRAGMA count_changes = 1;", probe: "PRAGMA count_changes", sqlite: "1\n"},
+        SQLiteFeature{kind: "pragma", name: "data_version", setup: "", probe: "PRAGMA data_version", sqlite: "1\n"},
+        SQLiteFeature{kind: "pragma", name: "database_list", setup: "", probe: "PRAGMA database_list", sqlite: "0|main|\n"},
+        SQLiteFeature{kind: "pragma", name: "default_cache_size", setup: "", probe: "PRAGMA default_cache_size", sqlite: "-2000\n"},
+        SQLiteFeature{kind: "pragma", name: "defer_foreign_keys", setup: "PRAGMA defer_foreign_keys = 1;", probe: "PRAGMA defer_foreign_keys", sqlite: "1\n"},
+        SQLiteFeature{kind: "pragma", name: "empty_result_callbacks", setup: "PRAGMA empty_result_callbacks = 1;", probe: "PRAGMA empty_result_callbacks", sqlite: "1\n"},
+        SQLiteFeature{kind: "pragma", name: "encoding", setup: "", probe: "PRAGMA encoding", sqlite: "UTF-8\n"},
+        SQLiteFeature{kind: "pragma", name: "foreign_key_check", setup: "PRAGMA foreign_keys=0; CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(pid REFERENCES p(id) ON DELETE CASCADE); INSERT INTO c VALUES(1);", probe: "PRAGMA foreign_key_check", sqlite: "c|1|p|0\n"},
+        SQLiteFeature{kind: "pragma", name: "foreign_key_list", setup: "PRAGMA foreign_keys=0; CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE c(pid REFERENCES p(id) ON DELETE CASCADE); INSERT INTO c VALUES(1);", probe: "PRAGMA foreign_key_list(c)", sqlite: "0|0|p|pid|id|NO ACTION|CASCADE|NONE\n"},
+        SQLiteFeature{kind: "pragma", name: "foreign_keys", setup: "", probe: "PRAGMA foreign_keys", sqlite: "1\n"},
+        SQLiteFeature{kind: "pragma", name: "freelist_count", setup: "", probe: "PRAGMA freelist_count", sqlite: "0\n"},
+        SQLiteFeature{kind: "pragma", name: "full_column_names", setup: "PRAGMA full_column_names = 1;", probe: "PRAGMA full_column_names", sqlite: "1\n"},
+        SQLiteFeature{kind: "pragma", name: "fullfsync", setup: "PRAGMA fullfsync = 1;", probe: "PRAGMA fullfsync", sqlite: "1\n"},
+        SQLiteFeature{kind: "pragma", name: "function_list", setup: "", probe: "PRAGMA function_list", sqlite: "group_concat|1|w|utf8|1|2097152\ngroup_concat|1|w|utf8|2|2097152\njson_type|1|s|utf8|1|2099200\njson_type|1|s|utf8|2|2099200\njsonb_set|1|s|utf8|-1|3147776\njulianday|1|s|utf8|-1|2099200\nntile|1|w|utf8|1|2097152\nnullif|1|s|utf8|2|2099200\nsqlite_compileoption_get|1|s|utf8|1|2097152\njson_valid|1|s|utf8|1|2099200\njson_valid|1|s|utf8|2|2099200\njson_quote|1|s|utf8|1|3147776\njson_patch|1|s|utf8|2|2099200\n->|1|s|utf8|2|2099200\njson_array|1|s|utf8|-1|3147776\ncurrent_timestamp|1|s|utf8|0|2097152\nsqlite_compileoption_used|1|s|utf8|1|2097152\njson_remove|1|s|utf8|-1|2099200\njsonb_patch|1|s|utf8|2|2099200\njson_object|1|s|utf8|-1|3147776\njson_insert|1|s|utf8|-1|3147776\n->>|1|s|utf8|2|2099200\njsonb_array|1|s|utf8|-1|3147776\nsum|1|w|utf8|1|2097152\nquote|1|s|utf8|1|2099200\nprintf|1|s|utf8|-1|2099200\nlikelihood|1|s|utf8|2|2099200\njson_replace|1|s|utf8|-1|3147776\njsonb_remove|1|s|utf8|-1|2099200\njsonb_object|1|s|utf8|-1|3147776\njsonb_insert|1|s|utf8|-1|3147776\njson_extract|1|s|utf8|-1|2099200\nlast_value|1|w|utf8|1|2097152\nrank|1|w|utf8|0|2097152\nsign|1|s|utf8|1|2099200\nround|1|s|utf8|1|2099200\nround|1|s|utf8|2|2099200\nrtrim|1|s|utf8|1|2099200\nrtrim|1|s|utf8|2|2099200\njsonb_replace|1|s|utf8|-1|3147776\njsonb_extract|1|s|utf8|-1|2099200\nnth_value|1|w|utf8|2|2097152\nrandom|1|s|utf8|0|2097152\ntrim|1|s|utf8|1|2099200\ntrim|1|s|utf8|2|2099200\ntime|1|s|utf8|-1|2099200\ntotal|1|w|utf8|1|2097152\nsubstr|1|s|utf8|2|2099200\nsubstr|1|s|utf8|3|2099200\nreplace|1|s|utf8|3|2099200\nunhex|1|s|utf8|1|2099200\nunhex|1|s|utf8|2|2099200\nupper|1|s|utf8|1|2099200\nsubtype|1|s|utf8|1|2099200\ntypeof|1|s|utf8|1|2099200\nload_extension|1|s|utf8|1|524288\nload_extension|1|s|utf8|2|524288\nsoundex|1|s|utf8|1|2099200\njson_group_array|1|w|utf8|1|3147776\navg|1|w|utf8|1|2097152\nabs|1|s|utf8|1|2099200\noctet_length|1|s|utf8|1|2099200\njson_group_object|1|w|utf8|2|3147776\njsonb_group_array|1|w|utf8|1|3147776\njson_array_length|1|s|utf8|1|2099200\njson_array_length|1|s|utf8|2|2099200\nstrftime|1|s|utf8|-1|2099200\nsubstring|1|s|utf8|2|2099200\nsubstring|1|s|utf8|3|2099200\nrandomblob|1|s|utf8|1|2097152\nunicode|1|s|utf8|1|2099200\njsonb_group_object|1|w|utf8|2|3147776\ntimediff|1|s|utf8|2|2099200\npercent_rank|1|w|utf8|0|2097152\nrow_number|1|w|utf8|0|2097152\nstring_agg|1|w|utf8|2|2097152\nlast_insert_rowid|1|s|utf8|0|2097152\nsqlite_log|1|s|utf8|2|2099200\nunlikely|1|s|utf8|1|2099200\njson_error_position|1|s|utf8|1|2099200\nchar|1|s|utf8|-1|2099200\nunixepoch|1|s|utf8|-1|2099200\ncount|1|w|utf8|0|2097152\ncount|1|w|utf8|1|2097152\ndate|1|s|utf8|-1|2099200\nconcat|1|s|utf8|-1|2099200\ntotal_changes|1|s|utf8|0|2097152\nchanges|1|s|utf8|0|2097152\nsqlite_version|1|s|utf8|0|2097152\ncoalesce|1|s|utf8|-1|2099200\nglob|1|s|utf8|2|2099200\nzeroblob|1|s|utf8|1|2099200\nhex|1|s|utf8|1|2099200\niif|1|s|utf8|3|2099200\nsqlite_source_id|1|s|utf8|0|2097152\nconcat_ws|1|s|utf8|-1|2099200\nformat|1|s|utf8|-1|2099200\ndatetime|1|s|utf8|-1|2099200\ncume_dist|1|w|utf8|0|2097152\ninstr|1|s|utf8|2|2099200\njson|1|s|utf8|1|2099200\ndense_rank|1|w|utf8|0|2097152\nifnull|1|s|utf8|2|2099200\njsonb|1|s|utf8|1|2099200\ncurrent_date|1|s|utf8|0|2097152\ncurrent_time|1|s|utf8|0|2097152\nlag|1|w|utf8|1|2097152\nlag|1|w|utf8|3|2097152\nlag|1|w|utf8|2|2097152\nlike|1|s|utf8|2|2099200\nlike|1|s|utf8|3|2099200\nmax|1|s|utf8|-1|2099200\nmax|1|w|utf8|1|2097152\nmin|1|s|utf8|-1|2099200\nmin|1|w|utf8|1|2097152\nlead|1|w|utf8|1|2097152\nlead|1|w|utf8|3|2097152\nlead|1|w|utf8|2|2097152\nlower|1|s|utf8|1|2099200\nltrim|1|s|utf8|1|2099200\nltrim|1|s|utf8|2|2099200\nfirst_value|1|w|utf8|1|2097152\nlength|1|s|utf8|1|2099200\nlikely|1|s|utf8|1|2099200\njson_set|1|s|utf8|-1|3147776\nrtreedepth|0|s|utf8|1|0\nmatch|0|s|utf8|2|0\nsnippet|0|s|utf8|-1|0\nfts5_source_id|0|s|utf8|0|2099200\noffsets|0|s|utf8|1|0\nmatchinfo|0|s|utf8|2|0\nmatchinfo|0|s|utf8|1|0\noptimize|0|s|utf8|1|0\nrtreecheck|0|s|utf8|-1|0\nrtreenode|0|s|utf8|2|0\nhighlight|0|s|utf8|-1|0\nbm25|0|s|utf8|-1|0\nfts3_tokenizer|0|s|utf8|2|524288\nfts3_tokenizer|0|s|utf8|1|524288\nfts5|0|s|utf8|1|0\n"},
+        SQLiteFeature{kind: "pragma", name: "hard_heap_limit", setup: "", probe: "PRAGMA hard_heap_limit", sqlite: "0\n"},
+        SQLiteFeature{kind: "pragma", name: "ignore_check_constraints", setup: "PRAGMA ignore_check_constraints = 1;", probe: "PRAGMA ignore_check_constraints", sqlite: "1\n"},
+        SQLiteFeature{kind: "pragma", name: "incremental_vacuum", setup: "PRAGMA auto_vacuum = 2; CREATE TABLE t(x); WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 20) INSERT INTO t SELECT zeroblob(3000) FROM c; DELETE FROM t; PRAGMA incremental_vacuum(5);", probe: "PRAGMA freelist_count", sqlite: "15\n"},
+        SQLiteFeature{kind: "pragma", name: "index_info", setup: "CREATE TABLE t(a, b); CREATE INDEX i ON t(b, a);", probe: "PRAGMA index_info(i)", sqlite: "0|1|b\n1|0|a\n"},
+        SQLiteFeature{kind: "pragma", name: "index_list", setup: "CREATE TABLE t(a UNIQUE, b); CREATE INDEX i ON t(b);", probe: "PRAGMA index_list(t)", sqlite: "0|i|0|c|0\n1|sqlite_autoindex_t_1|1|u|0\n"},
+        SQLiteFeature{kind: "pragma", name: "index_xinfo", setup: "CREATE TABLE t(a, b); CREATE INDEX i ON t(b DESC);", probe: "PRAGMA index_xinfo(i)", sqlite: "0|1|b|1|BINARY|1\n1|-1||0|BINARY|0\n"},
+        SQLiteFeature{kind: "pragma", name: "integrity_check", setup: "CREATE TABLE t(a); CREATE INDEX i ON t(a); INSERT INTO t VALUES(1);", probe: "PRAGMA integrity_check", sqlite: "ok\n"},
+        SQLiteFeature{kind: "pragma", name: "journal_mode", setup: "", probe: "PRAGMA journal_mode", sqlite: "memory\n"},
+        SQLiteFeature{kind: "pragma", name: "journal_size_limit", setup: "PRAGMA journal_size_limit = 100;", probe: "PRAGMA journal_size_limit", sqlite: "100\n"},
+        SQLiteFeature{kind: "pragma", name: "legacy_alter_table", setup: "PRAGMA legacy_alter_table = 1;", probe: "PRAGMA legacy_alter_table", sqlite: "1\n"},
+        SQLiteFeature{kind: "pragma", name: "locking_mode", setup: "PRAGMA locking_mode = EXCLUSIVE;", probe: "PRAGMA locking_mode", sqlite: "exclusive\n"},
+        SQLiteFeature{kind: "pragma", name: "max_page_count", setup: "PRAGMA max_page_count = 1000;", probe: "PRAGMA max_page_count", sqlite: "1000\n"},
+        SQLiteFeature{kind: "pragma", name: "mmap_size", setup: "", probe: "PRAGMA mmap_size", sqlite: ""},
+        SQLiteFeature{kind: "pragma", name: "module_list", setup: "", probe: "PRAGMA module_list", sqlite: "json_tree\njson_each\nfts4aux\nfts3\nfts4\nfts3tokenize\nfts5vocab\nrtree_i32\nfts5\nrtree\ndbstat\n"},
+        SQLiteFeature{kind: "pragma", name: "optimize", setup: "CREATE TABLE t(a); CREATE INDEX i ON t(a);", probe: "PRAGMA optimize", sqlite: ""},
+        SQLiteFeature{kind: "pragma", name: "page_count", setup: "CREATE TABLE t(a);", probe: "PRAGMA page_count", sqlite: "2\n"},
+        SQLiteFeature{kind: "pragma", name: "page_size", setup: "PRAGMA page_size = 8192; CREATE TABLE t(a);", probe: "PRAGMA page_size", sqlite: "8192\n"},
+        SQLiteFeature{kind: "pragma", name: "pragma_list", setup: "", probe: "PRAGMA pragma_list", sqlite: "analysis_limit\napplication_id\nauto_vacuum\nautomatic_index\nbusy_timeout\ncache_size\ncache_spill\ncase_sensitive_like\ncell_size_check\ncheckpoint_fullfsync\ncollation_list\ncompile_options\ncount_changes\ndata_version\ndatabase_list\ndefault_cache_size\ndefer_foreign_keys\nempty_result_callbacks\nencoding\nforeign_key_check\nforeign_key_list\nforeign_keys\nfreelist_count\nfull_column_names\nfullfsync\nfunction_list\nhard_heap_limit\nignore_check_constraints\nincremental_vacuum\nindex_info\nindex_list\nindex_xinfo\nintegrity_check\njournal_mode\njournal_size_limit\nlegacy_alter_table\nlocking_mode\nmax_page_count\nmmap_size\nmodule_list\noptimize\npage_count\npage_size\npragma_list\nquery_only\nquick_check\nread_uncommitted\nrecursive_triggers\nreverse_unordered_selects\nschema_version\nsecure_delete\nshort_column_names\nshrink_memory\nsoft_heap_limit\nsynchronous\ntable_info\ntable_list\ntable_xinfo\ntemp_store\ntemp_store_directory\nthreads\ntrusted_schema\nuser_version\nwal_autocheckpoint\nwal_checkpoint\nwritable_schema\n"},
+        SQLiteFeature{kind: "pragma", name: "query_only", setup: "PRAGMA query_only = 1;", probe: "PRAGMA query_only", sqlite: "1\n"},
+        SQLiteFeature{kind: "pragma", name: "quick_check", setup: "CREATE TABLE t(a); INSERT INTO t VALUES(1);", probe: "PRAGMA quick_check", sqlite: "ok\n"},
+        SQLiteFeature{kind: "pragma", name: "read_uncommitted", setup: "PRAGMA read_uncommitted = 1;", probe: "PRAGMA read_uncommitted", sqlite: "1\n"},
+        SQLiteFeature{kind: "pragma", name: "recursive_triggers", setup: "", probe: "PRAGMA recursive_triggers", sqlite: "1\n"},
+        SQLiteFeature{kind: "pragma", name: "reverse_unordered_selects", setup: "PRAGMA reverse_unordered_selects = 1;", probe: "PRAGMA reverse_unordered_selects", sqlite: "1\n"},
+        SQLiteFeature{kind: "pragma", name: "schema_version", setup: "CREATE TABLE t(a); CREATE TABLE u(a);", probe: "PRAGMA schema_version", sqlite: "2\n"},
+        SQLiteFeature{kind: "pragma", name: "secure_delete", setup: "PRAGMA secure_delete = 1;", probe: "PRAGMA secure_delete", sqlite: "1\n"},
+        SQLiteFeature{kind: "pragma", name: "short_column_names", setup: "PRAGMA short_column_names = 0;", probe: "PRAGMA short_column_names", sqlite: "0\n"},
+        SQLiteFeature{kind: "pragma", name: "shrink_memory", setup: "", probe: "PRAGMA shrink_memory", sqlite: ""},
+        SQLiteFeature{kind: "pragma", name: "soft_heap_limit", setup: "", probe: "PRAGMA soft_heap_limit", sqlite: "0\n"},
+        SQLiteFeature{kind: "pragma", name: "synchronous", setup: "PRAGMA synchronous = 1;", probe: "PRAGMA synchronous", sqlite: "1\n"},
+        SQLiteFeature{kind: "pragma", name: "table_info", setup: "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT NOT NULL, c);", probe: "PRAGMA table_info(t)", sqlite: "0|a|INTEGER|0||1\n1|b|TEXT|1||0\n2|c||0||0\n"},
+        SQLiteFeature{kind: "pragma", name: "table_list", setup: "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT NOT NULL, c);", probe: "PRAGMA table_list", sqlite: "main|t|table|3|0|0\nmain|sqlite_schema|table|5|0|0\ntemp|sqlite_temp_schema|table|5|0|0\n"},
+        SQLiteFeature{kind: "pragma", name: "table_xinfo", setup: "CREATE TABLE t(a, b AS (a + 1));", probe: "PRAGMA table_xinfo(t)", sqlite: "0|a||0||0|0\n1|b||0||0|2\n"},
+        SQLiteFeature{kind: "pragma", name: "temp_store", setup: "PRAGMA temp_store = 2;", probe: "PRAGMA temp_store", sqlite: "2\n"},
+        SQLiteFeature{kind: "pragma", name: "temp_store_directory", setup: "", probe: "PRAGMA temp_store_directory", sqlite: ""},
+        SQLiteFeature{kind: "pragma", name: "threads", setup: "PRAGMA threads = 4;", probe: "PRAGMA threads", sqlite: "4\n"},
+        SQLiteFeature{kind: "pragma", name: "trusted_schema", setup: "PRAGMA trusted_schema = 0;", probe: "PRAGMA trusted_schema", sqlite: "0\n"},
+        SQLiteFeature{kind: "pragma", name: "user_version", setup: "PRAGMA user_version = 7;", probe: "PRAGMA user_version", sqlite: "7\n"},
+        SQLiteFeature{kind: "pragma", name: "wal_autocheckpoint", setup: "", probe: "PRAGMA wal_autocheckpoint", sqlite: "1000\n"},
+        SQLiteFeature{kind: "pragma", name: "wal_checkpoint", setup: "", probe: "PRAGMA wal_checkpoint", sqlite: "0|-1|-1\n"},
+        SQLiteFeature{kind: "pragma", name: "writable_schema", setup: "PRAGMA writable_schema = 1;", probe: "PRAGMA writable_schema", sqlite: "1\n"},
+        SQLiteFeature{kind: "virtual table", name: "json_each", setup: "", probe: "SELECT key, value, type FROM json_each('{{\"a\":1,\"b\":[2]}}')", sqlite: "a|1|integer\nb|[2]|array\n"},
+        SQLiteFeature{kind: "virtual table", name: "json_tree", setup: "", probe: "SELECT fullkey, type FROM json_tree('{{\"a\":[1]}}')", sqlite: "$|object\n$.a|array\n$.a[0]|integer\n"},
+        SQLiteFeature{kind: "virtual table", name: "pragma table-valued functions", setup: "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT NOT NULL, c);", probe: "SELECT name FROM pragma_table_info('t') ORDER BY cid", sqlite: "a\nb\nc\n"},
+        SQLiteFeature{kind: "virtual table", name: "dbstat", setup: "CREATE TABLE t(a);", probe: "SELECT name, pageno FROM dbstat ORDER BY name", sqlite: "sqlite_schema|1\nt|2\n"},
+        SQLiteFeature{kind: "virtual table", name: "fts3", setup: "CREATE VIRTUAL TABLE f USING fts3(body); INSERT INTO f VALUES('apple pie'), ('cherry');", probe: "SELECT body FROM f WHERE f MATCH 'apple'", sqlite: "apple pie\n"},
+        SQLiteFeature{kind: "virtual table", name: "fts4", setup: "CREATE VIRTUAL TABLE f USING fts4(body); INSERT INTO f VALUES('apple pie'),('apple apple tart'),('cherry');", probe: "SELECT body FROM f WHERE body MATCH 'apple' ORDER BY rowid", sqlite: "apple pie\napple apple tart\n"},
+        SQLiteFeature{kind: "virtual table", name: "fts4aux", setup: "CREATE VIRTUAL TABLE f USING fts4(body); INSERT INTO f VALUES('apple pie'),('apple apple tart'),('cherry'); CREATE VIRTUAL TABLE v USING fts4aux(f);", probe: "SELECT term, col, documents, occurrences FROM v WHERE col = '*'", sqlite: "apple|*|2|3\ncherry|*|1|1\npie|*|1|1\ntart|*|1|1\n"},
+        SQLiteFeature{kind: "virtual table", name: "fts3tokenize", setup: "CREATE VIRTUAL TABLE tok USING fts3tokenize(simple);", probe: "SELECT token, start, \"end\", position FROM tok WHERE input = 'Hello, World'", sqlite: "hello|0|5|0\nworld|7|12|1\n"},
+        SQLiteFeature{kind: "virtual table", name: "fts5", setup: "CREATE VIRTUAL TABLE f USING fts5(body); INSERT INTO f VALUES('apple pie'),('apple apple tart'),('cherry');", probe: "SELECT body FROM f WHERE f MATCH 'apple NOT pie'", sqlite: "apple apple tart\n"},
+        SQLiteFeature{kind: "virtual table", name: "fts5vocab", setup: "CREATE VIRTUAL TABLE f USING fts5(body); INSERT INTO f VALUES('apple pie'),('apple apple tart'),('cherry'); CREATE VIRTUAL TABLE v USING fts5vocab(f, row);", probe: "SELECT term, doc, cnt FROM v", sqlite: "apple|2|3\ncherry|1|1\npie|1|1\ntart|1|1\n"},
+        SQLiteFeature{kind: "virtual table", name: "rtree", setup: "CREATE VIRTUAL TABLE r USING rtree(id, x0, x1); INSERT INTO r VALUES(1,0,10),(2,5,15);", probe: "SELECT id FROM r WHERE x0 <= 6 AND x1 >= 6 ORDER BY id", sqlite: "1\n2\n"},
+        SQLiteFeature{kind: "virtual table", name: "rtree_i32", setup: "CREATE VIRTUAL TABLE r USING rtree_i32(id, x0, x1); INSERT INTO r VALUES(1, 0.5, 10.7);", probe: "SELECT * FROM r", sqlite: "1|0|10\n"},
+    }
 }

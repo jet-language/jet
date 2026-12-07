@@ -154,6 +154,45 @@ argument types reuse existing Core type diagnostics. A new compiler
 diagnostic still requires `diagnostics.md` and a UI snapshot under I4.
 (I4; D-ENCSTREAM-SURFACE1=A)
 
+### Data tree fixtures
+
+Each format reads its wire categories into these `Dyn` variants, or refuses a
+category `Dyn` has no place for as `Unsupported` at its byte, never guessing a
+replacement. Typed `decode<T>` of a wire equals `decode<T>` of the `Dyn` tree
+that the same wire parses to, for an accepted value and for a refused field
+alike. Enum variants use the one `#Codable` shape everywhere: a unit case is its
+name, and a payload case is a one-entry object, so `[.Dot, .Circle(3)]` reads
+back unchanged through every row. A map typed `[Int: String]` has no wire form
+in any format (`Jet.NotSerializable`). (D-DATATREE-RULES1=A)
+
+| Format | Non-string key | Tags and extensions | Bytes | Numbers |
+| --- | --- | --- | --- | --- |
+| JSON, JSONC | `{1:2}` is `Syntax`: object keys must be strings | none | written as base64 `Text`; `decode<[U8]>` reads it back | `Number` keeps the spelling: `18446744073709551616`, `1.50`, `-0.0`, `1e400` |
+| YAML | `1: a` is the text key `"1"` | `!!binary` is `Bytes` | written as `!!binary`, read as `Bytes` | `Number` keeps the spelling |
+| TOML | `1 = "a"` is the text key `"1"` | an offset date-time is `DateTime` | written as base64 `Text` | `Number` keeps the spelling, past the 64-bit range too; the typed read checks the range |
+| INI | `1 = a` is the text key `"1"` | none | none | every value is `Text` |
+| CSV | header cells are text | none | none | every cell is `Text` |
+| XML | names are text | none | none | text nodes and attribute values are `Text` |
+| CBOR | a non-text key is `Unsupported` | tags 0 and 1 are `DateTime`, bignum tags 2 and 3 are `Int`, any other tag is `Unsupported` | byte string is `Bytes` | `Int` from -2^64 to 2^64 - 1; half, single and double floats are `Float` |
+| MessagePack | a non-string key is `Unsupported` | the timestamp extension (-1) is `DateTime`; any other extension is `Unsupported`, read through `msgpack.Extension` | `bin` is `Bytes` | `Int` from -2^63 to 2^64 - 1; `float 32` and `float 64` are `Float` |
+| BSON | keys are strings on the wire | UTC datetime is `DateTime`; an ObjectId is `Unsupported`, read through `bson.ObjectID` | binary subtype 0 is `Bytes` | int32 and int64 are `Int`; writing an `Int` outside int64 is `Unsupported` |
+| BEVE | an object with integer keys is `Unsupported` | complex numbers, matrices and aligned arrays are `Unsupported` | `[U8]` is a typed `uint8` array, read as an `Array` of `Int` | `Int` up to 128 bits; `float32` and `float64` are `Float` |
+| Property list | a non-string dictionary key is `Unsupported` | a UID is `Unsupported`, read through `plist.PlistUID` | `data` is `Bytes` | `Int` from -2^63 to 2^64 - 1; writing an `Int` outside that range is `Unsupported` |
+| ETF | a key that is not text is `Unsupported` | atoms are `Text` | binaries are base64 text in the `to_json` view | bignums are exact |
+
+The bounded readers mean what the full decode means. JSON reader events equal
+`json.events` of the parsed tree for text, literals and nesting. JSONL reader
+records equal `jsonl.parse`, CSV reader rows equal `csv.rows`, and XML reader
+events list the same tags, attributes and character data as the parsed tree.
+An element written as one empty tag has no `element_end` event and no end tag
+in the tree. CBOR reader events equal `json.events` of `cbor.parse`. A
+malformed input, a truncated input and a `max_depth` limit stop the reader and
+the full decode with the same kind at the same byte (and line and column,
+for text), each in its own wording. A typed projection such as
+`json.decode<Small>` still checks the whole input, so a malformed field it
+does not keep is still an error. `Examples/Serde/DatatreeLosslessness.jet`
+holds one fixture for each cell. (D-ENCSTREAM1=A)
+
 <a id="d-encstream-surface1--public-streaming-encoding-surface"></a>
 ## Bounded reader and writer lifecycle
 
@@ -999,6 +1038,67 @@ run: fn() {
 // ini.parse("[a]\nx = 1\nx = 2\n") is Err: duplicate option `x` in section `a` (first at line 2) (line 3, column 1)
 ```
 
+## Layered JSON configuration
+
+`core.args.layers` loads one configuration from layered JSON files.
+`load_json_layers<T>(paths, root, include_key, limits)` reads each file of
+`paths` in the order given; every one must lie below `root`. An object member
+named `include_key` holds one path or a list of paths, each relative to the
+file that names it. The member is applied where it stands, so a later member
+of the same object overrides what the include set, and a later file overrides
+an earlier one. Objects merge member by member and the last value wins; an
+array or scalar replaces what was there. An object inside an array resolves
+its own includes. The merged tree is decoded into `T` once, at the end,
+through the ordinary `Decode` path.
+
+Files are opened through the root directory one component at a time without
+following links. An absolute include, a path that climbs out of the root and
+a `paths` entry outside it are `Escape`. A symbolic link anywhere on the way
+to a file is `Link`. A file that includes itself through any chain, judged by
+file identity, is `Cycle`. The same file named twice side by side is no cycle:
+it is read once and applied at each place. `ConfigLimits` bounds the number
+of files opened (`max_files`, 64), the include nesting (`max_include_depth`,
+32), the bytes read across all files (`max_total_source_bytes`, 64 MiB) and
+each file's parse (`encoding`, the strict JSON `EncodingLimits`); a breach is
+`Limit`.
+
+Every refusal is one `ConfigError` with its `failure` kind and the include
+chain from a `paths` entry to the file at fault, each written relative to the
+root. An unreadable file is `IO` and carries its `IOError`, so a missing file
+is `NotFound`. A parse failure is `Encoding` and carries its `EncodingError`.
+An include member that is not a path or a list of paths and a file that
+holds no object are `Include`. When `T` refuses the merged tree, the error
+is `Fields`, and each `ConfigField` pairs the `FieldError` with the chain of
+the file that last set that field or its nearest parent. A reason is cut
+before any quoted value, so no configured value, secrets included, reaches
+the error. Nothing reads the environment or searches for files.
+(D-CORE-CONFIG-LAYERS1=A, D-CORE-LAYERS1=A)
+
+```jet
+use {
+    file_path: core.files.path
+    layers: core.args.layers
+    core.files.path.[Path]
+}
+
+#Codable
+Settings: struct {
+    name: String,
+    workers: Int,
+}
+
+run: fn() {
+    // base.json: {"name": "base", "workers": 1}
+    // app.json:  {"include": "base.json", "workers": 8}
+    settings: layers.load_json_layers<Settings>([Path]{file_path.of("config/app.json")}, file_path.of("config"), "include") !! panic("{err:Debug}")
+    print("{settings.name} {settings.workers}")
+}
+
+// base 8
+// with "workers": "hunter2" in app.json the error is
+// Fields: workers from app.json: expected Int
+```
+
 ## CBOR binary interchange
 
 Use CBOR (RFC 8949) as the canonical binary interchange format. An IETF
@@ -1213,9 +1313,9 @@ binary subtype 0 Bytes and a UTC datetime `Dyn.DateTime` at `+00:00`.
 ObjectId, the other binary subtypes, timestamp, regex, JavaScript, scoped
 JavaScript and decimal128 have no `Dyn` category: `parse` reports them as
 `Unsupported`, and `decode<T>` and `encode` carry them through the module's
-public records `Binary`, `ObjectID`, `Timestamp`, `BSONRegex`, `JavaScript`,
-`JavaScriptScope<T>` and `Decimal128` (`core.regex` owns the bare name
-`Regex`). JavaScript stays inert text. Undefined, DBPointer and Symbol
+public records `Binary`, `ObjectID`, `Timestamp`, `Regex`, `JavaScript`,
+`JavaScriptScope<T>` and `Decimal128` (a bare `Regex` stays `core.regex`'s, so
+this one is spelled `bson.Regex`). JavaScript stays inert text. Undefined, DBPointer and Symbol
 (deprecated) and MinKey and MaxKey (database sort sentinels) are bounds-checked
 and then `Unsupported`.
 
@@ -1247,6 +1347,239 @@ run: fn() {
 
 // 32 2
 // bson.parse(bytes) is Err: Unsupported at $.id, an ObjectID has no Dyn category
+```
+
+## MessagePack values
+
+`core.encoding.msgpack` is one strict MessagePack 2.0 profile. `parse` reads
+exactly one value into a `Dyn` tree, `decode<T>` reads it into a `Codable`
+type and `encode` writes a value; streaming MessagePack is not part of this
+surface. The root is any value. Short input is `Truncated`, and bytes after
+the value are a `Syntax` error. Every length is checked against the bytes
+that remain before anything is kept. So is every count: an array of n values
+needs at least n bytes and a map of n entries at least 2n.
+
+The rest of the profile:
+- **Integers:** every int and uint wire form reads as an exact `Int`, out to
+  uint64 and int64, and never passes through a float. A typed target checks
+  its own bounds.
+- **Floats:** float32 widens exactly to `Float` and float64 is `Float`. A
+  nonfinite float is `Unsupported`.
+- **Other categories:** str is strict UTF-8 Text, bin is `Dyn.Bytes` (a `[U8]`
+  writes bin), nil is Null, array is Array and map is Object.
+- **Map keys:** a key is a string. A key of any other type is `Unsupported`,
+  never turned into text, because a Jet map decodes by String key. A repeated
+  key is an error.
+- **Timestamps:** extension type -1 is the standard timestamp. Its 32-, 64- and
+  96-bit forms (in any extension container of 4, 8 or 12 bytes) read as
+  `Dyn.DateTime` at `+00:00`, with the nanoseconds checked to at most
+  999999999 and the seconds exact. A timestamp no Jet DateTime holds is
+  `Unsupported` rather than truncated.
+- **Other extensions:** every other extension type keeps its signed type and
+  payload through the module's one public record, `Extension{type: I8, bytes:
+  [U8]}`. `parse` has no `Dyn` category for it and reports `Unsupported`;
+  `decode<T>` and `encode` carry it. An `Extension` target also accepts a
+  timestamp, as its type -1 payload.
+- **0xC1:** the byte 0xC1 is never used and is a `Syntax` error.
+- **Unknown fields:** they follow the target's `Codable` policy: ignored by
+  default, refused under `unknown: .Deny`. In `decode<T>` an unknown field
+  holding an extension is still a value, so a `Dyn` field keeps it.
+
+The writer picks the smallest integer form, float64 for every Float, the
+smallest str, bin, array, map and extension header, and the smallest
+timestamp form (32-bit seconds, then 34-bit seconds with nanoseconds, then
+int64 seconds). It reports these as `Unsupported` at their path:
+- an Int beyond uint64 or int64;
+- a nonfinite Float;
+- a `Number`;
+- a DateTime off UTC;
+- an `Extension` of type -1 whose payload is not a timestamp;
+- a malformed carrier;
+- a repeated key.
+
+Alternate legal encodings read the same, and the writer does not promise to
+reproduce the input's widths. `EncodingLimits` bounds the input
+(`max_total_bytes`), nesting (`max_depth`), each string, binary and extension
+payload (`max_item_bytes`) and the output. Errors carry format MSGPACK. The
+codec is ordinary Jet over `Dyn` and `Codable`, with no separate runtime.
+(D-CORE-MSGPACK1=A; D-CORE-MSGPACK-PROFILE1=A)
+
+```jet
+use {
+    core.encoding.msgpack.[Extension]
+    msgpack: core.encoding.msgpack
+}
+
+#Codable
+Tagged: struct {
+    count: Int,
+    tag: Extension,
+}
+
+run: fn() {
+    bytes: msgpack.encode(Tagged{count: 2, tag: Extension{type: I8{1}, bytes: [U8]{2}}}) !! panic("encode")
+    back: msgpack.decode<Tagged>(bytes) !! panic("decode")
+    print("{bytes.len()} {back.count} {back.tag.type}")
+}
+
+// 15 2 1
+// msgpack.parse(bytes) is Err: Unsupported at $.tag, extension type 1 has no Dyn category
+```
+
+## BEVE values
+
+`core.encoding.beve` is one strict BEVE Version 2 profile. `parse` reads
+exactly one value into a `Dyn` tree, `decode<T>` reads it into a `Codable`
+type and `encode` writes a value. Streaming, header inspection and
+caller-buffer forms are not part of this surface. The wire is
+little-endian. Every value opens with a header byte whose low three bits
+are its type. SIZE is a compressed count: the low two bits of its first
+byte select a 1-, 2-, 4- or 8-byte field, which holds the count shifted
+left by two, so the counts 63, 16383 and 2^30 - 1 are the last ones each
+field holds. A reader takes a count in a wider field than it needs.
+
+The rest of the profile:
+- **Whole input:** the input is one complete value. Short input is
+  `Truncated`, and bytes after the value are a `Syntax` error. Every SIZE is
+  checked against the bytes that remain before anything is kept. A typed
+  array's SIZE is first multiplied by its element width, so a 62-bit count
+  never allocates.
+- **Reserved bits:** a header bit the specification leaves unspecified must
+  be zero. Type 7, number kind 3, object key kind 3, typed-array subtypes
+  past aligned and extension IDs past 3 are reserved. Each is a `Syntax`
+  error. So are nonzero padding bits after the last Bool of a packed Bool
+  array, whose bits are packed least significant first.
+- **Numbers:** int8 to int128 and uint8 to uint128 read as an exact `Int`.
+  float32 and float64 read as `Float`. bfloat16, float16, float128,
+  integers wider than 128 bits and nonfinite floats are `Unsupported`. A
+  typed target checks its own bounds.
+- **Strings and objects:** a string, an object key and a string-array
+  element are strict UTF-8. An object needs string keys: an integer-keyed
+  object is `Unsupported`, never turned into text. A repeated key is an
+  error.
+- **Arrays:** typed arrays of numbers, Bools and strings read as an Array of
+  their values at their declared widths. A generic array is an Array.
+- **Outside the profile:** an aligned typed array and every extension (data
+  delimiter, matrix, complex) are `Unsupported`. So is the Version 1 type tag
+  (extension 1). A Version 2 read never takes it, or any other Version 1
+  form, in place of a value.
+
+The writer emits Version 2 only:
+- null and Bool;
+- an Int as the narrowest of int32, int64, uint64, int128 and uint128 that
+  holds it (int32 is the narrowest, so the count fixture writes byte for
+  byte);
+- a Float as float64;
+- Text as a string;
+- Bytes as a uint8 typed array (which reads back as an Array of Int, as a
+  `[U8]` target accepts);
+- Arrays as generic arrays and Objects with string keys.
+
+Each SIZE takes its smallest field. A `Number`, a `DateTime`, a nonfinite
+Float, an Int beyond 128 bits and a repeated key are `Unsupported` at their
+path. `EncodingLimits` bounds the input (`max_total_bytes`), nesting
+(`max_depth`), each string and typed-array payload (`max_item_bytes`) and
+the output. Errors carry format BEVE. The codec is ordinary Jet over `Dyn`
+and `Codable`. (D-CORE-BEVE1=A)
+
+```jet
+use {
+    core.encoding.[bytes_to_hex]
+    beve: core.encoding.beve
+}
+
+#Codable
+CountRecord: struct {
+    count: I32,
+}
+
+run: fn() {
+    bytes: beve.encode(CountRecord{count: I32{2}}) !! panic("encode")
+    back: beve.decode<CountRecord>(bytes) !! panic("decode")
+    print("{bytes_to_hex(bytes)} {back.count}")
+}
+
+// 030414636f756e744902000000 2
+```
+
+## Property lists
+
+`core.encoding.plist` is one strict property-list profile over both forms.
+`parse` reads the bytes of either form into a `Dyn` tree, `parse_string`
+reads XML text, `decode<T>` and `decode_string<T>` read into a `Codable`
+type, `encode` writes the binary form (`bplist00`) and `to_string` writes
+the XML form. Both forms read to the same tree, so a value read from one
+writes to the other.
+
+The rest of the profile:
+- **Form selection:** byte input is binary only after `bplist00` and XML
+  only after `<?xml` or `<plist`, with an optional UTF-8 byte order mark
+  first. Anything else is a `Syntax` error. The selected form is validated
+  whole, and a failure is never retried as the other form. Other binary
+  versions are `Unsupported`.
+- **Values:** strings are strict Unicode (ASCII or UTF-16 in binary, whose
+  lone surrogates are a `Syntax` error). Integers are an exact `Int` from
+  -2^63 to 2^64 - 1; beyond is `Unsupported` on both sides. Reals are a
+  finite `Float`. Data is `Dyn.Bytes`, a `[U8]` target. Dictionaries are
+  Objects in their order, with string keys; a non-string key is
+  `Unsupported` and a repeated key is an error.
+- **Dates:** a date is `Dyn.DateTime` at `+00:00`, a `ZonedDateTime`
+  target. A binary date is float64 seconds from 2001-01-01T00:00:00Z, read
+  to the nearest nanosecond. The writer needs a UTC offset and refuses a
+  date that float64 seconds do not hold exactly. An XML date holds whole
+  seconds, `YYYY-MM-DDTHH:MM:SSZ`; a date with a fraction is `Unsupported`
+  there.
+- **UIDs:** a UID (the keyed-archive reference, binary only, 0 to 2^64 - 1)
+  keeps its value only through `PlistUID`. `decode<T>` and `encode` carry
+  it. `parse` has no `Dyn` category for it and reports `Unsupported`, and
+  the XML writer reports `Unsupported`. A UID wider than 8 bytes is
+  `Unsupported`.
+- **Binary structure:** the trailer's sizes, object count, top object and
+  offset table, and every offset and reference, are checked against the
+  input before anything is kept. An object that contains itself is a
+  `Syntax` error. Objects read again through shared references count
+  against `max_expansion_bytes`. Sets, the null marker and fill bytes are
+  not values here.
+- **XML structure:** only the property-list elements are read, and any
+  other element is a `Syntax` error. The document type is never fetched.
+  An internal DTD subset, a processing instruction and a declared encoding
+  other than UTF-8 are `Unsupported`. Only XML's five entities and character
+  references expand, so no reference grows past one character. Comments and
+  CDATA are read.
+
+The binary writer lays objects out as plistlib does: each container before
+what it holds, a dictionary's keys before its values, the narrowest integer,
+count, offset and reference widths, and no shared objects. The XML writer
+uses Apple's layout: the standard header, tab indents, base64 data lines of
+at most 76 columns less the indent, and `<dict/>` and `<array/>` when empty.
+A carriage return in a string is written as `&#13;` so it reads back. A
+`Number`, null, a nonfinite Float, a repeated key and a string XML 1.0
+cannot carry (for the XML form) are `Unsupported` at their path.
+`EncodingLimits` bounds the input (`max_total_bytes`), nesting
+(`max_depth`), each string and data payload (`max_item_bytes`),
+shared-reference expansion and the output. Both readers hold the whole
+input, bounded by `max_total_bytes`; there is no incremental reader.
+Errors carry format PLIST. (D-CORE-PLIST1=A)
+
+```jet
+use {
+    core.encoding.[bytes_to_hex]
+    plist: core.encoding.plist
+}
+
+#Codable
+CountRecord: struct {
+    count: Int,
+}
+
+run: fn() {
+    bytes: plist.encode(CountRecord{count: 2}) !! panic("encode")
+    text: plist.to_string(CountRecord{count: 2}) !! panic("to_string")
+    back: plist.decode_string<CountRecord>(text) !! panic("decode")
+    print("{bytes.len()} {bytes_to_hex(bytes.slice(0, 19))} {back.count}")
+}
+
+// 54 62706c6973743030d1010255636f756e741002 2
 ```
 
 ## Erlang External Term Format
@@ -1468,6 +1801,51 @@ internal whitespace, odd-length text, and non-hex characters; do not trim or
 silently repair input. These runtime parse/decode failures are typed Core
 values, not compiler diagnostics. Executable examples and goldens snapshot
 the observable rejection text. (D-BYTESDECODE1=A)
+
+## Caller-owned codec buffers
+
+`core.encoding.base64` (the padded standard alphabet), `core.encoding.base32`
+and `core.encoding.hex` each pair their owning conversions with a
+caller-owned form that allocates nothing:
+
+```jet ignore
+encoded_len: fn(count: Int) -> Int
+decoded_len: fn(src: [U8]) -> Int?
+encode_to: fn(data: [U8], dst: ^[U8]) -> Int BufferError!
+decode_to: fn(src: [U8], dst: ^[U8]) -> Int BufferError!
+```
+
+`encoded_len` is the exact length `encode` produces for `count` bytes.
+`decoded_len` is the exact byte count `decode` yields, read from the input's
+length and trailing `=` alone; it is None for a length no strict text has
+(base64 not a multiple of four, base32 not a multiple of eight or a padding
+run other than 0, 1, 3, 4 or 6, odd hex). `encode_to` and `decode_to` write
+the output over the front of `dst` and return the count written; bytes of
+`dst` past the count are untouched. Encoding and decoding are the same
+single engine as `encode` and `decode`, so the two forms cannot disagree on
+bytes or on the strict decoder's reasons.
+
+The failure is `core.encoding.BufferError{kind, needed, reason}`:
+
+- `.Limit` when `dst` is shorter than the output. `needed` is the exact size
+  the output takes and the reason reads `dst holds <N> bytes; the output
+  needs <M>`. The size check runs before anything is written, and for
+  `decode_to` before any character is read, so a short buffer fails the same
+  way whatever characters the input holds; only a length no strict text has
+  (`decoded_len` None) is reported as `.Syntax` first.
+- `.Syntax` when the strict decoder refuses the input, with `needed` 0 and
+  the reason `decode` gives, character for character.
+
+The input of `decode_to` is a borrowed byte view: `src` is a read borrow of
+the caller's bytes, read in place and never copied, and `dst` an exclusive
+borrow the call writes in place. That view is distinct from the owning
+conversions: `decode(text)` and `encode(data)` allocate and return a fresh
+`[U8]` or String the caller then owns. Other alphabets (base64url,
+base32hex, Ascii85, Base85) keep only their owning forms.
+
+[`Examples/Serde/EncodingFixedBuffers.jet`](../../Examples/Serde/EncodingFixedBuffers.jet)
+is the golden: one reused buffer, exact sizes, Limit errors naming the size
+they need, and Syntax errors carrying the strict reasons.
 
 ## Evidence and migration contracts
 

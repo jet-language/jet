@@ -776,8 +776,11 @@ link_sym_shndx: fn(c: LinkContext, obj: Int, k: Int) -> Int {
         else -> {
             // Reserved st_shndx values have meaning only in the 16-bit field.
             // An extended section index equal to SHN_ABS/COMMON is still a section.
-            if index == 0xfff1 { return LINK_ABS }
-            if index == 0xfff2 { return LINK_COMMON }
+            if index == {
+                0xfff1 -> return LINK_ABS
+                0xfff2 -> return LINK_COMMON
+                else -> {}
+            }
         }
     }
     if index <= 0 || index >= c.obj_count[obj] { return LINK_UNDEF }
@@ -1104,10 +1107,13 @@ link_parse_eh: fn(c: ^LinkContext, obj: Int, s: Int) {
     ^off: 0
     loop off + 4 <= size {
         length: link_u32(c.bufs, b, base + off)
-        if length == 0 { break }
-        if length == 0xffffffff {
-            link_reloc_error(^c, s, off, "64-bit .eh_frame records are not supported")
-            return
+        if length == {
+            0 -> break
+            0xffffffff -> {
+                link_reloc_error(^c, s, off, "64-bit .eh_frame records are not supported")
+                return
+            }
+            else -> {}
         }
         total: length + 4
         id: link_u32(c.bufs, b, base + off + 4)
@@ -1626,15 +1632,15 @@ link_shims: fn(c: ^LinkContext) -> Bool {
             }
             skip
         }
-        if {
-            name == "__res_init" -> {
+        if name == {
+            "__res_init" -> {
                 // xor eax, eax; ret: musl's resolver reads resolv.conf on every
                 // lookup, so there is no cached state to reload (musl's own
                 // `res_init` is the same).
                 link_synth_function(^s, name)
                 link_synth_code(^s, [Int]{0x31, 0xc0, 0xc3})
             }
-            name == "gnu_get_libc_version" -> {
+            "gnu_get_libc_version" -> {
                 // lea rax, [rip + __jet_libc_version]; ret. The gnu-target std
                 // asks only to decide whether to call `__res_init` after a
                 // resolver failure; 2.26 is the first glibc that reloads
@@ -1648,6 +1654,7 @@ link_shims: fn(c: ^LinkContext) -> Bool {
                 loop byte in "2.26".bytes() { s.data.push(byte) }
                 s.data.push(U8{0})
             }
+            else -> {}
         }
     }
     if s.def_names.len() == 0 && report.def_names.len() == 0 && !changed { link_eh_shims(c, ^s) }
@@ -2056,7 +2063,7 @@ link_in_spans: fn(spans: [Int], offset: Int) -> Bool {
     program: X64ObjectModule{data: [X64Data]{}, debug: X64ModuleDebug{directory: "", files: [String]{}, types: [X64DebugType]{}}, functions: sources.move()}
     object: x64_object_functions_threads(program, functions, debug, exports, [X64DataExport]{}, compiler_threads_single(), false, true)
     assert_eq(object.errors, [String]{})
-    ^c: link_context([[U8]]{object.bytes}, LINK_BASE)
+    ^c: link_context([[U8]]{object.bytes.copy()}, LINK_BASE)
     link_load_inputs(^c, [String]{"zones.o"})
     assert_eq(c.errors, [String]{})
     ^sections: [Int]{}
@@ -2100,7 +2107,7 @@ link_in_spans: fn(spans: [Int], offset: Int) -> Bool {
             X64CompiledFunction{id: X64FunctionID{value: 0}, name: "_start", code: [U8]{0xe8, 0, 0, 0, 0, 0xc3}, relocs: [X64Reloc]{x64_reloc_function(1, 1)}, align: X64_FUNCTION_ALIGN},
             X64CompiledFunction{id: X64FunctionID{value: 1}, name: "helper", code: [U8]{0x48, 0x8d, 0x05, 0, 0, 0, 0, 0xc3}, relocs: [X64Reloc]{x64_reloc_data(3, 0)}, align: X64_FUNCTION_ALIGN},
         }
-        debug: [X64FunctionDebug]{
+        debug_value: [X64FunctionDebug]{
             X64FunctionDebug{lines: [X64LineRow]{X64LineRow{at: 0, line: 10}}, body: 0, cfi: [U8]{U8{0x0e}, U8{0x10}}, ranges: [X64VariableRange]{}},
             X64FunctionDebug{lines: [X64LineRow]{X64LineRow{at: 0, line: 20}}, body: 0, cfi: [U8]{U8{0x0e}, U8{0x10}}, ranges: [X64VariableRange]{}},
         }
@@ -2111,7 +2118,7 @@ link_in_spans: fn(spans: [Int], offset: Int) -> Bool {
         exports: [X64RuntimeExport]{X64RuntimeExport{function: X64FunctionID{value: 0}, symbol: "_start", guards: [Int]{}}}
         data: [X64Data]{X64Data{id: X64DataID{value: 0}, bytes: [U8]{1, 2, 3, 4, 5, 6, 7, 8}, align: 8, relocs: [X64DataReloc]{}, read_only: true}}
         program: X64ObjectModule{data: data.move(), debug: X64ModuleDebug{directory: "", files: [String]{"main.jet"}, types: [X64DebugType]{}}, functions: sources.move()}
-        built_objs.push(x64_object_functions_threads(program, functions, debug, exports, [X64DataExport]{}, compiler_threads_single(), true, false, variant == 1))
+        built_objs.push(x64_object_functions_threads(program, functions, debug_value, exports, [X64DataExport]{}, compiler_threads_single(), true, false, variant == 1))
     }
     split_obj: built_objs.pop() ?? panic("missing split obj")
     flat_obj: built_objs.pop() ?? panic("missing flat obj")
@@ -2606,17 +2613,17 @@ link_apply_got: fn(c: LinkContext, errors: ^[String], out: ^[U8], obj: Int, s: I
     if !link_fits32(value) {
         errors.push(link_reloc_text(c, s, off, "relaxed GOT relocation out of range"))
     }
-    if {
-        form == 1 -> {
+    if form == {
+        1 -> {
             out[pos - 2] = U8{0x8d}
             link_put32(^out, pos, value)
         }
-        form == 2 -> {
+        2 -> {
             out[pos - 2] = U8{0x67}
             out[pos - 1] = U8{0xe8}
             link_put32(^out, pos, value)
         }
-        form == 3 -> {
+        3 -> {
             out[pos - 2] = U8{0xe9}
             link_put32(^out, pos - 1, value + 1)
             out[pos + 3] = U8{0x90}
@@ -3441,8 +3448,8 @@ link_emit_pieces: fn(c: ^^LinkContext, rows: [Int], threads: CompilerThreads) ->
     }
     loop (idx, res) in slice_results.move() {
         row: split_slices[idx].row
-        pieces.chunks[row].push(res.bytes)
-        pieces.errors[row].extend(res.errors)
+        pieces.chunks[row].push(res.bytes.copy())
+        pieces.errors[row].extend(res.errors.copy())
     }
     loop (part, held_in) in parts.move() {
         ^held: held_in.move()
@@ -4173,7 +4180,7 @@ link_debug_moves: fn(name: String) -> Bool {
 // file, or a `.gnu_debuglink` or build id already.
 x64_executable_debug_apart: fn(image: [U8], debug_link: String, threads: CompilerThreads) -> X64DebugApart Err! {
     plan: x64_image_segments(image)
-    if plan.failure != "" { return Err(plan.failure) }
+    if plan.failure != "" { return Err(plan.failure.copy()) }
     shoff: loader_u64(image, 40)
     count: loader_u16(image, 60)
     names_index: loader_u16(image, 62)

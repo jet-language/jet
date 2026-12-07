@@ -68,40 +68,90 @@ Emit: trait<T> {
     emit: fn(^self, item: T)
 }
 
-// `keep` is the compiler's identity/use-site barrier. The other helpers,
-// including the optional-to-failure view, are ordinary reachable Jet bodies.
+/// `keep` is the compiler's identity/use-site barrier. The other helpers,
+/// including the optional-to-failure view, are ordinary reachable Jet bodies.
+///
+/// ```jet
+/// keep(42) // => 42
+/// ```
 keep: fn<T>(value: T) -> T { value.copy() }
 
+/// Returns the text it is given.
+///
+/// ```jet
+/// identity("jet") // => jet
+/// ```
 identity: fn(value: ^^String) -> String { value }
 
+/// Returns the Bool it is given.
+///
+/// ```jet
+/// always(true) // => true
+/// ```
 always: fn(value: Bool) -> Bool { value }
 
+/// Returns the Int it is given.
+///
+/// ```jet
+/// identity_int(7) // => 7
+/// ```
 identity_int: fn(value: Int) -> Int { value }
 
+/// Returns the Float it is given.
+///
+/// ```jet
+/// identity_float(2.5) // => 2.5
+/// ```
 identity_float: fn(value: Float) -> Float { value }
 
+/// Returns the Bool it is given.
+///
+/// ```jet
+/// identity_bool(false) // => false
+/// ```
 identity_bool: fn(value: Bool) -> Bool { value }
 
+/// Returns `value` and ignores the second argument.
+///
+/// ```jet
+/// const_int(1, 99) // => 1
+/// ```
 const_int: fn(value: Int, ignored: Int) -> Int {
     _: ignored
     value
 }
 
+/// Returns `value` and ignores the second argument.
+///
+/// ```jet
+/// const_bool(true, false) // => true
+/// ```
 const_bool: fn(value: Bool, ignored: Bool) -> Bool {
     _: ignored
     value
 }
 
+/// The negation of `value`.
+///
+/// ```jet
+/// not_bool(true) // => false
+/// not_bool(false) // => true
+/// ```
 not_bool: fn(value: Bool) -> Bool {
     if value { return false }
     true
 }
 
-// `min`, `max` and `clamp` are prelude names (no import) over any one ordered
-// type: Int and the sized integers, Float/F32, Decimal, Duration, Instant,
-// String, Char, or a type that implements Comparable. They order by
-// `compare`, so Floats follow IEEE 754 totalOrder (-NaN < -inf < ... < -0.0 <
-// +0.0 < ... < +inf < NaN). Among equal values the first argument wins.
+/// `min`, `max` and `clamp` are prelude names (no import) over any one ordered
+/// type: Int and the sized integers, Float/F32, Decimal, Duration, Instant,
+/// String, Char, or a type that implements Comparable. They order by
+/// `compare`, so Floats follow IEEE 754 totalOrder (-NaN < -inf < ... < -0.0 <
+/// +0.0 < ... < +inf < NaN). Among equal values the first argument wins.
+///
+/// ```jet
+/// min(3, 1, 2) // => 1
+/// min("pear", "apple") // => apple
+/// ```
 min: fn<T: Comparable>(a: T, b: T, rest: ...T) -> T {
     ^best: a
     if b.compare(best) == .Less { best = b.copy() }
@@ -111,6 +161,12 @@ min: fn<T: Comparable>(a: T, b: T, rest: ...T) -> T {
     best
 }
 
+/// The greatest of the arguments, by `compare`; among equal values the first wins.
+///
+/// ```jet
+/// max(3, 9, 2) // => 9
+/// max(-4, -7) // => -4
+/// ```
 max: fn<T: Comparable>(a: T, b: T, rest: ...T) -> T {
     ^best: a
     if b.compare(best) == .Greater { best = b.copy() }
@@ -120,7 +176,13 @@ max: fn<T: Comparable>(a: T, b: T, rest: ...T) -> T {
     best
 }
 
-// Reversed bounds are accepted: `clamp(x, 10, 0)` clamps to `0..=10`.
+/// Reversed bounds are accepted: `clamp(x, 10, 0)` clamps to `0..=10`.
+///
+/// ```jet
+/// clamp(15, 0, 10) // => 10
+/// clamp(-3, 0, 10) // => 0
+/// clamp(5, 10, 0) // => 5
+/// ```
 clamp: fn<T: Comparable>(x: T, lo: T, hi: T) -> T {
     if hi.compare(lo) == .Less {
         if x.compare(hi) == .Less { return hi.copy() }
@@ -132,9 +194,15 @@ clamp: fn<T: Comparable>(x: T, lo: T, hi: T) -> T {
     x.copy()
 }
 
-// The caller materializes the receiver and then `why`,
-// even when the payload is present. Own those evaluated values, not a later
-// read of the caller's optional. Construct an Err only for clean absence.
+/// The caller materializes the receiver and then `why`,
+/// even when the payload is present. Own those evaluated values, not a later
+/// read of the caller's optional. Construct an Err only for clean absence.
+///
+/// ```jet
+/// port: fn(found: Int?) -> Int { option_or_err(found.copy(), "no port") !! 0 }
+/// port(Val(8080)) // => 8080
+/// port(None) // => 0
+/// ```
 option_or_err: fn<T>(value: ^^T?, why: ^^String) -> T Err! {
     return if value == {
         .Val(payload) -> Ok(payload)
@@ -159,6 +227,13 @@ SourceLocation: struct {
     source_hash: String{""},
 
     impl Display {
+        /// Shows `file:line:column`.
+        ///
+        /// ```jet
+        /// place: SourceLocation{file: "main.jet", line: 3, column: 5, function: "run"}
+        /// shown: "{place}"
+        /// shown // => main.jet:3:5
+        /// ```
         display: fn(self) -> String { "{self.file}:{self.line}:{self.column}" }
     }
 }
@@ -199,10 +274,24 @@ KeyPath: struct<T, V> {
     priv path_name: String,
     priv ops: Shared<KeyPathOps<T, V>>,
 
-    // The canonical dotted field path, e.g. `"address.city"`.
+    /// The canonical dotted field path, e.g. `"address.city"`.
+    ///
+    /// ```jet
+    /// label: KeyPath<DebugItem, String>{.label}
+    /// start: KeyPath<DSLToken, Int>{.span.start}
+    /// label.name() // => label
+    /// start.name() // => span.start
+    /// ```
     name: fn(self) -> String { self.path_name.copy() }
 
-    // The individual field segments along this path, e.g. `["address", "city"]`.
+    /// The individual field segments along this path, e.g. `["address", "city"]`.
+    ///
+    /// ```jet
+    /// start: KeyPath<DSLToken, Int>{.span.start}
+    /// parts: start.segments()
+    /// parts.len() // => 2
+    /// parts[0] // => span
+    /// ```
     segments: fn(self) -> [String] {
         ^parts: [String]{}
         loop part in self.path_name.split(".") {
@@ -211,27 +300,56 @@ KeyPath: struct<T, V> {
         parts
     }
 
-    // Reads the addressed field from `root`.
+    /// Reads the addressed field from `root`.
+    ///
+    /// ```jet
+    /// label: KeyPath<DebugItem, String>{.label}
+    /// row: DebugItem{label: "port", value: "8080"}
+    /// label.get(row) // => port
+    /// ```
     get: fn(self, root: T) -> V {
         guard: self.ops.guard_read()
         guard.value.reader(root)
     }
 
-    // Writes `value` into the addressed field of `root` in place.
+    /// Writes `value` into the addressed field of `root` in place.
+    ///
+    /// ```jet
+    /// label: KeyPath<DebugItem, String>{.label}
+    /// ^row: DebugItem{label: "port", value: "8080"}
+    /// label.set(^row, "host")
+    /// row.label // => host
+    /// ```
     set: fn(self, root: ^T, value: ^^V) {
         guard: self.ops.guard_read()
         guard.value.writer(^root, ^^value)
     }
 
-    // Applies `f` to the addressed field of `root`. A failure of `f` is this
-    // call's, and leaves the field as it was.
+    /// Applies `f` to the addressed field of `root`. A failure of `f` is this
+    /// call's, and leaves the field as it was.
+    ///
+    /// ```jet
+    /// label: KeyPath<DebugItem, String>{.label}
+    /// ^row: DebugItem{label: "port", value: "8080"}
+    /// label.modify(^row, fn(text: ^String) Never! { text = "{text}:tcp" })
+    /// row.label // => port:tcp
+    /// ```
     modify: fn<E>(self, root: ^T, f: ^^fn(^V) E!) E! {
         ^value: self.get(root)
         f(^value)!
         self.set(^root, ^^value)
     }
 
-    // Composes this path `T -> V` with a further path `V -> W`.
+    /// Composes this path `T -> V` with a further path `V -> W`.
+    ///
+    /// ```jet
+    /// span: KeyPath<DSLToken, DSLSpan>{.span}
+    /// end: KeyPath<DSLSpan, Int>{.end}
+    /// token_end: span.then(end)
+    /// token: DSLToken.keyword(2, 5)
+    /// token_end.name() // => span.end
+    /// token_end.get(token) // => 5
+    /// ```
     then: fn<W>(self, next: KeyPath<V, W>) -> KeyPath<T, W> {
         a_r: self.ops.copy()
         b_r: next.ops.copy()
@@ -277,10 +395,28 @@ KeyPath: struct<T, V> {
     }
 
     impl Equatable {
+        /// Two paths are equal when they name the same field chain.
+        ///
+        /// ```jet
+        /// label: KeyPath<DebugItem, String>{.label}
+        /// again: KeyPath<DebugItem, String>{.label}
+        /// other: KeyPath<DebugItem, String>{.value}
+        /// same: label.equal(again)
+        /// differs: label == other
+        /// same // => true
+        /// differs // => false
+        /// ```
         equal: fn(self, rhs: KeyPath<T, V>) -> Bool { self.path_name == rhs.path_name }
     }
 
     impl Display {
+        /// Shows the dotted field path.
+        ///
+        /// ```jet
+        /// start: KeyPath<DSLToken, Int>{.span.start}
+        /// shown: "{start}"
+        /// shown // => span.start
+        /// ```
         display: fn(self) -> String { "{self.path_name}" }
     }
 }
@@ -312,15 +448,36 @@ SendError: struct<T> {
     value: T,
 
     impl Display {
+        /// The fixed caller-facing sentence; the detail stays in `debug`.
+        ///
+        /// ```jet
+        /// failed: SendError<Int>{value: 7}
+        /// text: fn(error: SendError<Int>) -> String { "{error}" }
+        /// text(failed) // => Channel is closed.
+        /// ```
         display: fn(self) -> String { "Channel is closed." }
     }
 
     impl Debug {
+        /// The failure in a log's terms.
+        ///
+        /// ```jet
+        /// failed: SendError<Int>{value: 7}
+        /// detail: fn(error: SendError<Int>) -> String { error.debug() }
+        /// detail(failed) // => send on a closed channel
+        /// ```
         debug: fn(self) -> String { "send on a closed channel" }
     }
 
     // A closed channel stays closed.
     impl Transient {
+        /// Always false: asking again unchanged fails the same way.
+        ///
+        /// ```jet
+        /// failed: SendError<Int>{value: 7}
+        /// again: fn(error: SendError<Int>) -> Bool { error.transient() }
+        /// again(failed) // => false
+        /// ```
         transient: fn(self) -[]> Bool { false }
     }
 }
@@ -334,6 +491,12 @@ SendRefused: enum<T> {
     Closed(T),
 
     impl Display {
+        /// The fixed caller-facing sentence; the detail stays in `debug`.
+        ///
+        /// ```jet
+        /// text: fn(error: SendRefused<Int>) -> String { "{error}" }
+        /// text(.Full(3)) // => Channel is full.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .Full(_) -> "Channel is full."
@@ -343,6 +506,12 @@ SendRefused: enum<T> {
     }
 
     impl Debug {
+        /// The failure in a log's terms.
+        ///
+        /// ```jet
+        /// detail: fn(error: SendRefused<Int>) -> String { error.debug() }
+        /// detail(.Closed(3)) // => send on a closed channel
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .Full(_) -> "channel is full"
@@ -353,6 +522,12 @@ SendRefused: enum<T> {
 
     // Backpressure and a closed channel: the caller decides.
     impl Transient {
+        /// Always false: asking again unchanged fails the same way.
+        ///
+        /// ```jet
+        /// again: fn(error: SendRefused<Int>) -> Bool { error.transient() }
+        /// again(.Full(3)) // => false
+        /// ```
         transient: fn(self) -[]> Bool { false }
     }
 }
@@ -377,6 +552,13 @@ Refused: struct<T> {
     reason: RefusedReason,
 
     impl Display {
+        /// The fixed caller-facing sentence; the detail stays in `debug`.
+        ///
+        /// ```jet
+        /// full: Refused<Int>{value: 1, reason: .Full}
+        /// text: fn(error: Refused<Int>) -> String { "{error}" }
+        /// text(full) // => Store is full.
+        /// ```
         display: fn(self) -> String {
             if self.reason == {
                 .Full -> "Store is full."
@@ -386,6 +568,13 @@ Refused: struct<T> {
     }
 
     impl Debug {
+        /// The failure in a log's terms.
+        ///
+        /// ```jet
+        /// spent: Refused<Int>{value: 1, reason: .Spent}
+        /// detail: fn(error: Refused<Int>) -> String { error.debug() }
+        /// detail(spent) // => the store has used every index
+        /// ```
         debug: fn(self) -> String {
             if self.reason == {
                 .Full -> "the store is full"
@@ -396,6 +585,13 @@ Refused: struct<T> {
 
     // A full or spent store is a resource stop: the caller decides.
     impl Transient {
+        /// Always false: asking again unchanged fails the same way.
+        ///
+        /// ```jet
+        /// full: Refused<Int>{value: 1, reason: .Full}
+        /// again: fn(error: Refused<Int>) -> Bool { error.transient() }
+        /// again(full) // => false
+        /// ```
         transient: fn(self) -[]> Bool { false }
     }
 }
@@ -413,6 +609,12 @@ TaskFailure: enum {
     Panicked(String),
 
     impl Display {
+        /// The fixed caller-facing sentence; the detail stays in `debug`.
+        ///
+        /// ```jet
+        /// text: fn(error: TaskFailure) -> String { "{error}" }
+        /// text(.DeadlineBlown) // => Request timed out.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .Canceled -> "Request was canceled."
@@ -423,6 +625,12 @@ TaskFailure: enum {
     }
 
     impl Debug {
+        /// The failure in a log's terms.
+        ///
+        /// ```jet
+        /// detail: fn(error: TaskFailure) -> String { error.debug() }
+        /// detail(.Panicked("boom")) // => task panicked: boom
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .Canceled -> "task canceled"
@@ -435,6 +643,12 @@ TaskFailure: enum {
     // A cancellation, a blown deadline or a panic: trying again past them
     // would break the caller's budget or repeat a bug.
     impl Transient {
+        /// Always false: asking again unchanged fails the same way.
+        ///
+        /// ```jet
+        /// again: fn(error: TaskFailure) -> Bool { error.transient() }
+        /// again(.Canceled) // => false
+        /// ```
         transient: fn(self) -[]> Bool { false }
     }
 }
@@ -450,20 +664,49 @@ ParseError: struct {
     message: String,
 
     impl Display {
+        /// The fixed caller-facing sentence; the detail stays in `debug`.
+        ///
+        /// ```jet
+        /// bad: ParseError{message: "cannot parse `x` as an integer"}
+        /// text: fn(error: ParseError) -> String { "{error}" }
+        /// text(bad) // => Invalid numeric input.
+        /// ```
         display: fn(self) -> String { "Invalid numeric input." }
     }
 
     impl Debug {
+        /// The failure in a log's terms.
+        ///
+        /// ```jet
+        /// bad: ParseError{message: "cannot parse `x` as an integer"}
+        /// detail: fn(error: ParseError) -> String { error.debug() }
+        /// detail(bad) // => cannot parse `x` as an integer
+        /// ```
         debug: fn(self) -> String { self.message.copy() }
     }
 
     // The same text never parses on a second try.
     impl Transient {
+        /// Always false: asking again unchanged fails the same way.
+        ///
+        /// ```jet
+        /// bad: ParseError{message: "cannot parse `x` as an integer"}
+        /// again: fn(error: ParseError) -> Bool { error.transient() }
+        /// again(bad) // => false
+        /// ```
         transient: fn(self) -[]> Bool { false }
     }
 }
 
 impl Err.Display {
+    /// The caller-facing sentence: a short code made of letters, digits, `_` and `-` is shown; any other code, and no code, is not.
+    ///
+    /// ```jet
+    /// coded: Err{message: "db down", code: Val("db_down"), cause: None}
+    /// text: fn(error: Err) -> String { "{error}" }
+    /// text(coded) // => Request failed (db_down).
+    /// text(Err("db down")) // => An internal error occurred.
+    /// ```
     display: fn(self) -> String {
         if self.code == .Val(code) {
             raw: code.bytes()
@@ -485,6 +728,14 @@ impl Err.Display {
 }
 
 impl Err.Debug {
+    /// The message, after its code in brackets, then each cause on a `caused by:` line.
+    ///
+    /// ```jet
+    /// coded: Err{message: "db down", code: Val("db_down"), cause: None}
+    /// detail: fn(error: Err) -> String { error.debug() }
+    /// detail(coded) // => [db_down] db down
+    /// detail(Err("db down")) // => db down
+    /// ```
     debug: fn(self) -> String {
         head: if self.code == .Val(code) && code.bytes().len() > 0 { "[{code}] {self.message}" } else { "{self.message}" }
         if self.cause == .Val(inner) {
@@ -495,6 +746,13 @@ impl Err.Debug {
 }
 
 impl IOError.Display {
+    /// The fixed caller-facing sentence for the kind; the resource and cause stay in `debug`.
+    ///
+    /// ```jet
+    /// missing: IOError.NotFound(IOContext{operation: .Read, resource: Val("config.toml"), os_code: None, cause: Val("no such file")})
+    /// text: fn(error: IOError) -> String { "{error}" }
+    /// text(missing) // => Resource not found.
+    /// ```
     display: fn(self) -> String {
         if self == {
             .InvalidInput(_) -> "Invalid input."
@@ -514,6 +772,14 @@ impl IOError.Display {
 // The operator text: the kind, the operation it failed in, the resource it
 // named and the cause the platform gave.
 impl IOError.Debug {
+    /// The kind, the operation, the resource and the platform's cause.
+    ///
+    /// ```jet
+    /// missing: IOError.NotFound(IOContext{operation: .Read, resource: Val("config.toml"), os_code: None, cause: Val("no such file")})
+    /// detail: fn(error: IOError) -> String { error.debug() }
+    /// detail(missing) // => not found during read `config.toml`: no such file
+    /// detail(.ResourceLimit(.Memory)) // => process resource limit exceeded: memory
+    /// ```
     debug: fn(self) -> String {
         if self == .ResourceLimit(limit) {
             label: if limit == {
@@ -569,6 +835,15 @@ impl IOError.Debug {
 // handle and an exchange cut off mid-way (a broken pipe), so it is false; a
 // cancellation and a resource-limit stop are never transient.
 impl IOError.Transient {
+    /// True only for a wait that expired.
+    ///
+    /// ```jet
+    /// missing: IOError.NotFound(IOContext{operation: .Read, resource: Val("config.toml"), os_code: None, cause: Val("no such file")})
+    /// slow: IOError.TimedOut(IOContext{operation: .Connect, resource: None, os_code: None, cause: None})
+    /// again: fn(error: IOError) -> Bool { error.transient() }
+    /// again(slow) // => true
+    /// again(missing) // => false
+    /// ```
     transient: fn(self) -[]> Bool {
         if self == {
             .TimedOut(_) -> true
@@ -578,38 +853,101 @@ impl IOError.Transient {
 }
 
 impl RangeError.Display {
+    /// The fixed caller-facing sentence; the detail stays in `debug`.
+    ///
+    /// ```jet
+    /// wide: RangeError{reason: "port 70000 is above 65535"}
+    /// text: fn(error: RangeError) -> String { "{error}" }
+    /// text(wide) // => Value out of range.
+    /// ```
     display: fn(self) -> String { "Value out of range." }
 }
 
 impl RangeError.Debug {
+    /// The failure in a log's terms.
+    ///
+    /// ```jet
+    /// wide: RangeError{reason: "port 70000 is above 65535"}
+    /// detail: fn(error: RangeError) -> String { error.debug() }
+    /// detail(wide) // => port 70000 is above 65535
+    /// ```
     debug: fn(self) -> String { self.reason.copy() }
 }
 
 impl RangeError.Transient {
+    /// Always false: asking again unchanged fails the same way.
+    ///
+    /// ```jet
+    /// wide: RangeError{reason: "port 70000 is above 65535"}
+    /// again: fn(error: RangeError) -> Bool { error.transient() }
+    /// again(wide) // => false
+    /// ```
     transient: fn(self) -[]> Bool { false }
 }
 
 impl TextError.Display {
+    /// The fixed caller-facing sentence; the detail stays in `debug`.
+    ///
+    /// ```jet
+    /// bad: TextError{message: "format ends after `%`"}
+    /// text: fn(error: TextError) -> String { "{error}" }
+    /// text(bad) // => Invalid text format.
+    /// ```
     display: fn(self) -> String { "Invalid text format." }
 }
 
 impl TextError.Debug {
+    /// The failure in a log's terms.
+    ///
+    /// ```jet
+    /// bad: TextError{message: "format ends after `%`"}
+    /// detail: fn(error: TextError) -> String { error.debug() }
+    /// detail(bad) // => format ends after `%`
+    /// ```
     debug: fn(self) -> String { self.message.copy() }
 }
 
 impl TextError.Transient {
+    /// Always false: asking again unchanged fails the same way.
+    ///
+    /// ```jet
+    /// bad: TextError{message: "format ends after `%`"}
+    /// again: fn(error: TextError) -> Bool { error.transient() }
+    /// again(bad) // => false
+    /// ```
     transient: fn(self) -[]> Bool { false }
 }
 
 impl UTF8Error.Display {
+    /// The fixed caller-facing sentence; the detail stays in `debug`.
+    ///
+    /// ```jet
+    /// bytes: [U8]{104, 255}
+    /// text: fn(raw: [U8]) -> String { if String.from_bytes(raw) == .Err(failure) { "{failure}" } else { "" } }
+    /// text(bytes) // => Invalid UTF-8 text.
+    /// ```
     display: fn(self) -> String { "Invalid UTF-8 text." }
 }
 
 impl UTF8Error.Debug {
+    /// The failure in a log's terms.
+    ///
+    /// ```jet
+    /// bytes: [U8]{104, 255}
+    /// detail: fn(raw: [U8]) -> String { if String.from_bytes(raw) == .Err(failure) { failure.debug() } else { "" } }
+    /// detail(bytes) == "" // => false
+    /// ```
     debug: fn(self) -> String { self.message.copy() }
 }
 
 impl UTF8Error.Transient {
+    /// Always false: asking again unchanged fails the same way.
+    ///
+    /// ```jet
+    /// bytes: [U8]{104, 255}
+    /// again: fn(raw: [U8]) -> Bool { if String.from_bytes(raw) == .Err(failure) { failure.transient() } else { true } }
+    /// again(bytes) // => false
+    /// ```
     transient: fn(self) -[]> Bool { false }
 }
 
@@ -619,6 +957,11 @@ DSLSpan: struct {
     end: Int,
 
     /// Slices raw UTF-8 bytes `[from, to)` into a String.
+    ///
+    /// ```jet
+    /// DSLSpan.byte_slice("hello".bytes(), 1, 4) // => ell
+    /// DSLSpan.byte_slice("hello".bytes(), 3, 99) // => lo
+    /// ```
     byte_slice: fn(bytes: [U8], from: Int, to: Int) -[]> String {
         lo: if from < 0 { 0 } else { from }
         hi: if to > bytes.len() { bytes.len() } else { to }
@@ -629,6 +972,13 @@ DSLSpan: struct {
     }
 
     /// Maps a `(part, offset)` pair from a part-based checker back to the exact byte offset in `raw`.
+    ///
+    /// ```jet
+    /// split: DSLSpan.split_holes("a{{x}}b{{y}}", false, false, false, false)
+    /// DSLSpan.part_offset(split, 1, 0) // => 4
+    /// DSLSpan.part_offset(split, 2, 0) // => 8
+    /// DSLSpan.part_offset(split, 9, 0) // => 0
+    /// ```
     part_offset: fn(split: DSLBracedSplit, part: Int, offset: Int) -[]> Int {
         if part < 0 || part >= split.part_starts.len() { return 0 }
         base: split.part_starts[part]
@@ -638,6 +988,15 @@ DSLSpan: struct {
 
     /// Splits `raw` into literal parts around balanced `{expr}` Jet holes while
     /// respecting nested `{}` and quotes inside holes.
+    ///
+    /// ```jet
+    /// split: DSLSpan.split_holes("a{{x}}b{{y}}", false, false, false, false)
+    /// quoted: DSLSpan.split_holes("say \"{{x}}\" {{y}}", false, true, false, false)
+    /// split.parts.len() // => 3
+    /// split.parts[1] // => b
+    /// split.hole_spans[0].start // => 2
+    /// quoted.hole_spans.len() // => 1
+    /// ```
     split_holes: fn(raw: String, skip_single: Bool, skip_double: Bool, skip_backslash: Bool, skip_sql_comments: Bool) -[]> DSLBracedSplit {
         bytes: raw.bytes()
         n: bytes.len()
@@ -701,35 +1060,38 @@ DSLSpan: struct {
                 ^j: i + 1
                 loop j < n && depth > 0 {
                     hb: Int{bytes[j]}
-                    if hb == 34 {
-                        j += 1
-                        loop j < n {
-                            if (Int{bytes[j]}) == 92 && j + 1 < n {
-                                j += 2
-                                skip
-                            }
-                            if (Int{bytes[j]}) == 34 {
-                                j += 1
-                                break
-                            }
+                    if hb == {
+                        34 -> {
                             j += 1
-                        }
-                        skip
-                    }
-                    if hb == 39 {
-                        j += 1
-                        loop j < n {
-                            if (Int{bytes[j]}) == 92 && j + 1 < n {
-                                j += 2
-                                skip
-                            }
-                            if (Int{bytes[j]}) == 39 {
+                            loop j < n {
+                                if (Int{bytes[j]}) == 92 && j + 1 < n {
+                                    j += 2
+                                    skip
+                                }
+                                if (Int{bytes[j]}) == 34 {
+                                    j += 1
+                                    break
+                                }
                                 j += 1
-                                break
                             }
-                            j += 1
+                            skip
                         }
-                        skip
+                        39 -> {
+                            j += 1
+                            loop j < n {
+                                if (Int{bytes[j]}) == 92 && j + 1 < n {
+                                    j += 2
+                                    skip
+                                }
+                                if (Int{bytes[j]}) == 39 {
+                                    j += 1
+                                    break
+                                }
+                                j += 1
+                            }
+                            skip
+                        }
+                        else -> {}
                     }
                     if hb == 123 { depth += 1
                     } else if hb == 125 { depth -= 1 }
@@ -768,18 +1130,109 @@ DSLToken: struct {
     kind: Int,
     modifiers: Int{0},
 
+    /// A `keyword` token over bytes `[start, end)`: kind 0.
+    ///
+    /// ```jet
+    /// token: DSLToken.keyword(2, 5)
+    /// token.kind // => 0
+    /// token.span.end // => 5
+    /// ```
     keyword: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 0} }
+    /// A `type` token over bytes `[start, end)`: kind 1.
+    ///
+    /// ```jet
+    /// token: DSLToken.type_tok(2, 5)
+    /// token.kind // => 1
+    /// token.span.end // => 5
+    /// ```
     type_tok: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 1} }
+    /// A `function` token over bytes `[start, end)`: kind 2.
+    ///
+    /// ```jet
+    /// token: DSLToken.func(2, 5)
+    /// token.kind // => 2
+    /// token.span.end // => 5
+    /// ```
     func: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 2} }
+    /// A `variable` token over bytes `[start, end)`: kind 3.
+    ///
+    /// ```jet
+    /// token: DSLToken.variable(2, 5)
+    /// token.kind // => 3
+    /// token.span.end // => 5
+    /// ```
     variable: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 3} }
+    /// A `parameter` token over bytes `[start, end)`: kind 4.
+    ///
+    /// ```jet
+    /// token: DSLToken.parameter(2, 5)
+    /// token.kind // => 4
+    /// token.span.end // => 5
+    /// ```
     parameter: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 4} }
+    /// A `property` token over bytes `[start, end)`: kind 5.
+    ///
+    /// ```jet
+    /// token: DSLToken.property(2, 5)
+    /// token.kind // => 5
+    /// token.span.end // => 5
+    /// ```
     property: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 5} }
+    /// An `enumMember` token over bytes `[start, end)`: kind 6.
+    ///
+    /// ```jet
+    /// token: DSLToken.enum_member(2, 5)
+    /// token.kind // => 6
+    /// token.span.end // => 5
+    /// ```
     enum_member: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 6} }
+    /// A `string` token over bytes `[start, end)`: kind 7.
+    ///
+    /// ```jet
+    /// token: DSLToken.string(2, 5)
+    /// token.kind // => 7
+    /// token.span.end // => 5
+    /// ```
     string: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 7} }
+    /// A `number` token over bytes `[start, end)`: kind 8.
+    ///
+    /// ```jet
+    /// token: DSLToken.number(2, 5)
+    /// token.kind // => 8
+    /// token.span.end // => 5
+    /// ```
     number: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 8} }
+    /// A `comment` token over bytes `[start, end)`: kind 9.
+    ///
+    /// ```jet
+    /// token: DSLToken.comment(2, 5)
+    /// token.kind // => 9
+    /// token.span.end // => 5
+    /// ```
     comment: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 9} }
+    /// An `operator` token over bytes `[start, end)`: kind 10.
+    ///
+    /// ```jet
+    /// token: DSLToken.operator(2, 5)
+    /// token.kind // => 10
+    /// token.span.end // => 5
+    /// ```
     operator: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 10} }
+    /// A `namespace` token over bytes `[start, end)`: kind 11.
+    ///
+    /// ```jet
+    /// token: DSLToken.namespace(2, 5)
+    /// token.kind // => 11
+    /// token.span.end // => 5
+    /// ```
     namespace: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 11} }
+    /// A `decorator` token over bytes `[start, end)`: kind 12.
+    ///
+    /// ```jet
+    /// token: DSLToken.decorator(2, 5)
+    /// token.kind // => 12
+    /// token.span.end // => 5
+    /// ```
     decorator: fn(start: Int, end: Int) -[]> DSLToken { DSLToken{span: DSLSpan{start: start, end: end}, kind: 12} }
 }
 
@@ -1207,9 +1660,17 @@ EffectAccess: enum {
     Adds,
     Replaces,
 
-    // Derives MCP ToolAnnotations from this EffectAccess class, repeatability
-    // fact, and whether the operation's effect row reaches an open-world
-    // external boundary (`Net`, `Browser`, `Exec`, or `FFI`).
+    /// Derives MCP ToolAnnotations from this EffectAccess class, repeatability
+    /// fact, and whether the operation's effect row reaches an open-world
+    /// external boundary (`Net`, `Browser`, `Exec`, or `FFI`).
+    ///
+    /// ```jet
+    /// notes: EffectAccess.Replaces.tool_annotations(false, true)
+    /// notes.destructive_hint // => true
+    /// notes.idempotent_hint // => false
+    /// notes.open_world_hint // => true
+    /// EffectAccess.Reads.tool_annotations(false, false).idempotent_hint // => true
+    /// ```
     tool_annotations: fn(self, repeatable: Bool, open_world: Bool) -> ToolAnnotations {
         read_only: self == EffectAccess.Reads
         ToolAnnotations{

@@ -111,6 +111,8 @@ COMMA: 44
 
 MINUS: 45
 
+DOT: 46
+
 SLASH: 47
 
 COLON: 58
@@ -521,10 +523,13 @@ after_generics: fn(tokens: [Token], at: Int) -> Int {
     ^depth: 0
     loop index in at..<tokens.len() {
         value: tokens[index].value
-        if value == "<" { depth += 1 }
-        if value == ">" {
-            depth -= 1
-            if depth == 0 { return index + 1 }
+        if value == {
+            "<" -> depth += 1
+            ">" -> {
+                depth -= 1
+                if depth == 0 { return index + 1 }
+            }
+            else -> {}
         }
     }
     at
@@ -1000,6 +1005,21 @@ with_head: fn(head: String, parts: [String]) -> String {
     "{head}.{parts[1..<parts.len()].join(".")}"
 }
 
+// The enum whose variant `target` names (`core.net.NetError.Closed`): the
+// type before a capitalized last name that is neither a function nor a type;
+// "" for anything else.
+variant_owner: fn(table: Table, target: String) -> String {
+    if table.by_id.has_key(target) || table.types.has_key(target) { return "" }
+    bytes: target.bytes()
+    ^dot: bytes.len() - 1
+    loop dot > 0 && (Int{bytes[dot]}) != DOT { dot -= 1 }
+    if dot <= 0 || dot + 1 >= bytes.len() { return "" }
+    first: Int{bytes[dot + 1]}
+    if first < 65 || first > 90 { return "" }
+    owner: target.slice(0..<dot)
+    if table.types.has_key(owner) { owner } else { "" }
+}
+
 // The type a binding initialized by a call of `row` holds, for crediting the
 // methods later called on it: the declared result without its type arguments
 // or `?` (a binding that keeps the option calls none of the type's methods),
@@ -1152,11 +1172,23 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
             else -> {}
         }
         // An interpolation displays its value: one that ends in a typed
-        // binding (`{server}`) calls that type's `display`.
+        // binding (`{server}`) or a variant (`{Kind.Ready}`) calls that type's
+        // `display`, or its `debug` under `:Debug` (`{server:Debug}`).
         if value == INTERPOLATION_END {
-            shown: receivers.get(token(tokens, i - 1)) ?? ""
-            row: if shown != "" && token(tokens, i - 2) != "." { table.by_id.get("{shown}.display") ?? -1 } else { -1 }
-            if row >= 0 { calls.push(Call{index: row, offset: tokens[i - 1].offset}) }
+            debugged: token(tokens, i - 1) == "Debug" && token(tokens, i - 2) == ":"
+            last: if debugged { i - 3 } else { i - 1 }
+            ^first: last
+            loop token(tokens, first - 1) == "." && is_identifier(token(tokens, first - 2)) { first -= 2 }
+            ^parts: [String]{}
+            ^at: first
+            loop at <= last {
+                parts.push(token(tokens, at))
+                at += 2
+            }
+            shown: if first == last { receivers.get(token(tokens, last)) ?? "" } else { variant_owner(table, expand(parts, aliases)) }
+            method: if debugged { "debug" } else { "display" }
+            row: if shown != "" { table.by_id.get("{shown}.{method}") ?? -1 } else { -1 }
+            if row >= 0 { calls.push(Call{index: row, offset: tokens[last].offset}) }
             i += 1
             skip
         }
@@ -1184,6 +1216,9 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
                 // A function the program declares, called, holds its declared
                 // result; it shadows a Core name it shares.
                 declared: if rhs.parts.len() == 1 && results.has_key(rhs.parts[0]) { expand(results[rhs.parts[0]], aliases) } else { "" }
+                // A variant (`Kind.Ready`, `Kind.Failed(…)`, `Kind.Io{…}`) is a
+                // value of its enum.
+                variant: variant_owner(table, target)
                 if {
                     !listed_param && declared != "" -> {
                         if called && table.types.has_key(declared) {
@@ -1191,6 +1226,8 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
                         }
                     }
                     table.types.has_key(target) -> typed = target.copy()
+                    !listed_param && variant != "" && called -> typed = chained_type(tokens, table, variant, open)
+                    !listed_param && variant != "" -> typed = variant.copy()
                     !listed_param && table.by_id.get(target) == .Val(row) && called -> {
                         typed = chained_type(tokens, table, bound_type(table, row), open)
                     }
@@ -1211,10 +1248,11 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
             i += 1
             skip
         }
-        // A typed literal (`Type{…}`) is a value of that type: a method called
-        // on it is that type's.
+        // A typed literal (`Type{…}`, or a variant's `Kind.Io{…}`) is a value
+        // of that type: a method called on it is that type's.
         kind: expand(found_chain.parts, aliases)
-        if token(tokens, found_chain.end) == "{{" && table.types.has_key(kind) {
+        literal: if table.types.has_key(kind) { kind.copy() } else { variant_owner(table, kind) }
+        if token(tokens, found_chain.end) == "{{" && literal != "" {
             ^close: found_chain.end + 1
             ^depth: 1
             loop close < tokens.len() && depth > 0 {
@@ -1224,19 +1262,29 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
             }
             return_at[close - 1] = return_closes.len()
             return_closes.push(close - 1)
-            return_types.push(kind.copy())
+            return_types.push(literal.copy())
             i = found_chain.end
             skip
         }
-        at: after_generics(tokens, found_chain.end)
+        // A static call through a generic type (`Slot<Int>.new()`) is that type's.
+        generic_end: after_generics(tokens, found_chain.end)
+        ^parts: found_chain.parts.copy()
+        ^chain_end: found_chain.end
+        if generic_end != found_chain.end && token(tokens, generic_end) == "." && is_identifier(token(tokens, generic_end + 1)) && table.types.has_key(kind) {
+            parts.push(token(tokens, generic_end + 1))
+            chain_end = generic_end + 2
+        }
+        at: after_generics(tokens, chain_end)
         if token(tokens, at) != "(" {
             i += 1
             skip
         }
-        parts: found_chain.parts
         receiver: receivers.get(parts[0]) ?? ""
         target: if receiver != "" && parts.len() > 1 { with_head(receiver, parts) } else { expand(parts, aliases) }
-        row: table.by_id.get(target) ?? -1
+        // A method called on a unit variant (`Kind.Ready.label()`) is its enum's.
+        leaf: parts[parts.len() - 1]
+        on_variant: if parts.len() > 2 { variant_owner(table, target.slice(0..<target.len() - leaf.len() - 1)) } else { "" }
+        row: table.by_id.get(target) ?? table.by_id.get("{on_variant}.{leaf}") ?? -1
         if row >= 0 { calls.push(Call{index: row, offset: tokens[i].offset}) }
         ^close: at + 1
         ^depth: 1
@@ -1244,23 +1292,25 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
             depth += paren_step(tokens[close].value)
             close += 1
         }
+        variant: variant_owner(table, target)
         ^returned: ""
         if {
             row >= 0 && table.returns[row] != "" -> returned = table.returns[row].copy()
             table.types.has_key(target) -> returned = target.copy()
+            variant != "" -> returned = variant.copy()
         }
         if returned != "" {
             slot: return_at.get(close - 1) ?? -1
             if slot >= 0 {
                 return_types[slot] = returned.copy()
-                i = found_chain.end
+                i = chain_end
                 skip
             }
             return_at[close - 1] = return_closes.len()
             return_closes.push(close - 1)
             return_types.push(returned.copy())
         }
-        i = found_chain.end
+        i = chain_end
     }
     loop slot in 0..<return_closes.len() {
         ^close: return_closes[slot]
@@ -1551,7 +1601,7 @@ bare_spellings: fn(root: String) -[FS]> [Alias] {
         loop entry_text in body.split(",") {
             pair: entry_text.trim().partition(":")
             if pair.head == "" { skip }
-            declared: if pair.sep != "" { pair.tail } else { pair.head }
+            declared: if pair.sep != "" { pair.tail.copy() } else { pair.head.copy() }
             found.push(Alias{name: pair.head.copy(), target: "{module_text}.{declared}"})
         }
     }
@@ -2203,8 +2253,8 @@ function_ids: fn(rows: [Function]) -> [String] { rows.map(fn(row) { row.id.copy(
     assert_eq(ids("use t: core.text\n    run: fn() {{\n      {{ use t: core.math; t.trim() }}\n      t.trim(\"a\")\n    }}", ""), [String]{"core.math.trim", "core.text.trim"})
 }
 
-#Test("qualified types, typed receivers, inferred constructors and chained calls") {
-    assert_eq(ids("use crypto: core.crypto\n    use core.crypto.[Hasher]\n    run: fn(h: Hasher) {{\n      h.digest()\n      value: crypto.new()\n      value.digest()\n      Hasher.new().digest()\n      unknown.digest()\n    }}", ""), [String]{"core.crypto.Hasher.digest", "core.crypto.new", "core.crypto.Hasher.digest", "core.crypto.Hasher.new", "core.crypto.Hasher.digest"})
+#Test("qualified types, typed receivers, inferred constructors, generic static calls and chained calls") {
+    assert_eq(ids("use crypto: core.crypto\n    use core.crypto.[Hasher]\n    run: fn(h: Hasher) {{\n      h.digest()\n      value: crypto.new()\n      value.digest()\n      Hasher.new().digest()\n      Hasher<Int>.new().digest()\n      unknown.digest()\n    }}", ""), [String]{"core.crypto.Hasher.digest", "core.crypto.new", "core.crypto.Hasher.digest", "core.crypto.Hasher.new", "core.crypto.Hasher.digest", "core.crypto.Hasher.new", "core.crypto.Hasher.digest"})
 }
 
 #Test("a binding from a typed receiver's method or a generic result holds the declared type") {
@@ -2216,8 +2266,11 @@ function_ids: fn(rows: [Function]) -> [String] { rows.map(fn(row) { row.id.copy(
     ^addressed: 0
     ^claimed: 0
     loop id in found {
-        if id == "core.mem.Block.address" { addressed += 1 }
-        if id == "core.mem.Region.claim" { claimed += 1 }
+        if id == {
+            "core.mem.Block.address" -> addressed += 1
+            "core.mem.Region.claim" -> claimed += 1
+            else -> {}
+        }
     }
     assert_eq(addressed, 2)
     assert_eq(claimed, 2)
@@ -2252,6 +2305,15 @@ function_ids: fn(rows: [Function]) -> [String] { rows.map(fn(row) { row.id.copy(
 
 #Test("a typed literal is a value of its type, and a literal kind is named unqualified") {
     assert_eq(ids("use crypto: core.crypto\n    run: fn() {{\n      Sh{{\"git status\"}}.ok()\n      crypto.Hasher{{}}.digest()\n      unknown{{}}.digest()\n    }}", ""), [String]{"core.process.Sh.ok", "core.crypto.Hasher.digest"})
+}
+
+#Test("a variant is a value of its enum, bound, interpolated, chained or built") {
+    table: table_of(public_functions("Core/Net/Net.jet", "NetError: enum {{\n    Closed,\n    Io(operation: String),\n    impl Display {{ display: fn(self) -> String {{ \"\" }} }}\n    impl Debug {{ debug: fn(self) -> String {{ \"\" }} }}\n  }}"))
+    ^found: [String]{}
+    loop call in call_sites("use net: core.net\n    run: fn() {{\n      error: net.NetError.Closed\n      print(\"{{error}} {{error:Debug}} {{net.NetError.Closed}} {{error.code}}\")\n      net.NetError.Closed.debug()\n      net.NetError.Io(\"read\").debug()\n      net.NetError.Io{{operation: \"read\"}}.debug()\n      net.NetError.closed()\n    }}", table, initial_aliases(table, "")) {
+        found.push(table.ids[call.index].copy())
+    }
+    assert_eq(found, [String]{"core.net.NetError.display", "core.net.NetError.debug", "core.net.NetError.display", "core.net.NetError.debug", "core.net.NetError.debug", "core.net.NetError.debug"})
 }
 
 #Test("embedded host programs isolate alias environments and ignore host comments") {

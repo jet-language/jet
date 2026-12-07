@@ -56,7 +56,7 @@ sema_expr_check_string: fn(type_delta: ^[InternerDelta], tables: ASTTables, part
                 // Formatting a value that holds an observable Clock reads ambient
                 // time (E3403 `Clock formatting` in a pure body).
                 if sema_copy_observable_clock(^type_delta, checked.ty, program, environment, check, check.context.generic_params) {
-                    ^_: sema_effect_record_intrinsic_effects(program, environment, ^check, "Clock formatting", checked.span, [EffectRowEntry]{EffectRowEntry{name: "Time", span: checked.span}})
+                    ^_: sema_effect_record_intrinsic_effects(program, environment, ^check, "Clock formatting", checked.span, [EffectRowEntry]{EffectRowEntry{name: "Time", span: checked.span.copy()}})
                 }
                 if format == .Val(selector) {
                     selected: sema_expr_check_selected(^type_delta, tables, value, checked, selector, parts, index + 1, program, environment, ^check) ?? return None
@@ -113,20 +113,32 @@ sema_expr_lint_raw_multiline_html: fn(parts: [StrPart], span: Span, expected: Ty
     }
 }
 
-// `<` then a letter or `/` and a letter, closed by a later `>`.
+// The elements whose tag marks a literal as an HTML fragment. Angle-bracket
+// text naming anything else (`fn<T>`, `#include <stdint.h>`, `<path>`) is not
+// markup.
+SEMA_HTML_FRAGMENT_TAGS: [String]{"html", "head", "body", "main", "section", "article", "header", "footer", "nav", "div", "span", "p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "a", "b", "i", "em", "strong", "button", "pre", "code", "meta", "link", "script", "style", "svg", "iframe", "form", "input", "label", "img", "br", "table", "tr", "td", "th"}
+
+// `<!doctype html` in any case, or `<` (or `</`) then the lowercase name of an
+// HTML element, ended by `>`, `/` or a blank and closed by a later `>`.
 sema_expr_text_has_html_tag: fn(text: String) -> Bool {
+    if text.contains("<!") && text.to_ascii_lower().contains("<!doctype html") { return true }
     bytes: text.bytes()
     ^index: 0
     loop index + 2 < bytes.len() {
         if bytes[index] == (U8{60}) {
             ^at: index + 1
             if bytes[at] == (U8{47}) { at += 1 }
-            if at < bytes.len() && sema_expr_ascii_letter(bytes[at]) {
-                ^close: at + 1
-                loop close < bytes.len() {
-                    if bytes[close] == (U8{62}) { return true }
-                    if bytes[close] == (U8{60}) { break }
-                    close += 1
+            start: at
+            loop at < bytes.len() && sema_expr_tag_name_byte(bytes[at]) { at += 1 }
+            if at > start && at < bytes.len() && sema_expr_tag_name_end(bytes[at]) {
+                name: String.from_bytes(bytes[start..<at]) !! ""
+                if SEMA_HTML_FRAGMENT_TAGS.contains(name) {
+                    ^close: at
+                    loop close < bytes.len() {
+                        if bytes[close] == (U8{62}) { return true }
+                        if bytes[close] == (U8{60}) { break }
+                        close += 1
+                    }
                 }
             }
         }
@@ -135,6 +147,12 @@ sema_expr_text_has_html_tag: fn(text: String) -> Bool {
     false
 }
 
-sema_expr_ascii_letter: fn(byte: U8) -> Bool {
-    (byte >= (U8{65}) && byte <= (U8{90})) || (byte >= (U8{97}) && byte <= (U8{122}))
+// A lowercase ASCII letter or a digit, as in `h1`.
+sema_expr_tag_name_byte: fn(byte: U8) -> Bool {
+    (byte >= (U8{97}) && byte <= (U8{122})) || (byte >= (U8{48}) && byte <= (U8{57}))
+}
+
+// `>`, `/`, a space, a tab or a line break.
+sema_expr_tag_name_end: fn(byte: U8) -> Bool {
+    byte == (U8{62}) || byte == (U8{47}) || byte == (U8{32}) || byte == (U8{9}) || byte == (U8{10}) || byte == (U8{13})
 }

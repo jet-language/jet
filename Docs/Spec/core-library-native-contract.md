@@ -875,7 +875,7 @@ runtime compatibility layer merely to make that comparison.
 
 `core.net.tls` has no native carriers or handles and binds no C.
 `Core/Net/TLS.jet` is plain Core source over the Jet TLS engine (the
-`Core/Net/SSL` parts, translated from Mbed TLS 3.6.7 under Apache-2.0, over the
+`Core/Net/TLS` parts, written from RFC 8446 and RFC 5246 over the
 `Core/Crypto` parts). The engine reads and writes records through in-memory
 buffers; `Core/Net/TLS.jet` moves those bytes over the connected `TCPStream`,
 which stays the socket's owner for the stream's lifetime. Trust selection,

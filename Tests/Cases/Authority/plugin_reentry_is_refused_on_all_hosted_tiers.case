@@ -1,0 +1,28 @@
+# Claim: a loaded plugin is never re-entered. Its guest reaches the host only
+# through FS.Read imports, which call no Jet code back. Another thread is the
+# only other way in, and it is refused at check. A `#Task(.Group)` child that
+# borrows the handle and a task that captures a copy of it each fail as E1102
+# naming `Plugin`, with the fix of loading the plugin inside the task. Two
+# tasks that each load their own instance call it on their own thread, beside
+# the host's handle, on jet run and jet run --release.
+fixture: PluginReentryIsRefusedOnAllHostedTiers.fixture
+env: NO_COLOR=1
+env: JETPACK_ROOT={work}/jetpack
+step: jet check main.jet
+cwd: shared
+exit: 1
+stderr: ~ "`guest` can't cross into a task because `Plugin` isn't sendable" # the group child that borrows the host's handle is refused
+stderr: ~ "`other` can't cross into a task because `Plugin` isn't sendable" # the task that captures a copy of the handle is refused
+stderr: ~ "`Plugin` owns thread-local state and must stay on the thread that created it" # the refusal names the plugin's one-thread instance
+stderr: ~ "Load the plugin inside the task that calls it" # the fix points at a per-task instance
+stderr: !~ "Internal compiler error" # the refusal is a diagnostic, not a compiler fault
+step: jet run main.jet
+cwd: own
+timeout: 120s
+exit: 0
+stdout: = "host ping: 7\ntask pings: 7, 7\nhost ping again: 7\n"
+step: jet run --release main.jet
+cwd: own
+timeout: 120s
+exit: 0
+stdout: = "host ping: 7\ntask pings: 7, 7\nhost ping again: 7\n"

@@ -1,0 +1,147 @@
+// The index's lookups over hand-built rows: each answers rows into the
+// index's own lists, first match in list order, and invalidation marks stale
+// exactly the records a later relation no longer holds.
+use {
+    jet_semindex.[
+        SemCall,
+        SemDef,
+        SemDefinition,
+        SemEffect,
+        SemEffectProvenance,
+        SemIndex,
+        SemKind,
+        SemRef,
+        SemTraitContract,
+        semindex_build_outline,
+        semindex_call_sites,
+        semindex_derivation,
+        semindex_derivation_window,
+        semindex_effect_of,
+        semindex_invalidate_derivations,
+        semindex_lookup,
+        semindex_lookup_identity,
+        semindex_references_to,
+    ]
+    jet_driver.[JetDriverDocModule]
+    jet_foundation.[
+        DerivationDisposition,
+        DerivationMethod,
+        DerivationRecord,
+        DerivationStore,
+        Span,
+        derivation_identity,
+        derivation_record,
+        derivation_store_add,
+        derivation_store_new,
+    ]
+}
+
+query_api_definition: fn(name: String, module_path: String) -> SemDefinition {
+    SemDefinition{
+        def: SemDef{
+            identity: "const:{module_path}.{name}",
+            name: name.copy(),
+            qualified_name: "{module_path}.{name}",
+            def_span: Span{start: 0, end: 0},
+            module_path: module_path.copy(),
+            kind: SemKind.Const,
+        },
+        view_provenance: None,
+        derives: [String]{},
+        nominal_base: None,
+        trait_contracts: [SemTraitContract]{},
+    }
+}
+
+query_api_reference: fn(name: String, start: Int) -> SemRef {
+    SemRef{name: name.copy(), span: Span{start: start, end: start + 5}, module_path: "main", scope_identity: None, target: None, fact: None}
+}
+
+query_api_call: fn(caller: String, callee: String, start: Int) -> SemCall {
+    SemCall{caller: caller.copy(), callee: callee.copy(), module_path: "main", span: Span{start: start, end: start + 5}}
+}
+
+query_api_effect: fn(function: String, direct: [String]) -> SemEffect {
+    SemEffect{function: function.copy(), direct: direct, callees: [String]{}, inferred: [String]{}, maximal: false, provenance: [SemEffectProvenance]{}}
+}
+
+// A checked definition's record: `content` stands for its source hash.
+query_api_record: fn(subject: String, rule: String, content: String) -> DerivationRecord {
+    derivation_record(subject, "fn:main.{subject}", "jet-sema", DerivationMethod.StaticDerivation, rule, [String]{content}, derivation_identity(content, "sig:{subject}", "", "main"))
+}
+
+query_api_store: fn(records: [DerivationRecord]) -> DerivationStore {
+    ^store: derivation_store_new()
+    loop record in records {
+        // copy: the store owns each record it holds.
+        _: derivation_store_add(^store, record.copy()) !! panic("query_api_store: {err.message}")
+    }
+    store
+}
+
+query_api_index: fn() -> SemIndex {
+    ^index: semindex_build_outline([JetDriverDocModule]{})
+    index.definitions = [SemDefinition]{query_api_definition("score", "a"), query_api_definition("score", "b"), query_api_definition("run", "a")}
+    index.references = [SemRef]{query_api_reference("score", 3), query_api_reference("run", 9), query_api_reference("score", 15)}
+    index.calls = [SemCall]{query_api_call("run", "score", 20), query_api_call("score", "leaf", 30), query_api_call("main", "score", 40)}
+    index.effects = [SemEffect]{query_api_effect("a.score", [String]{"IO"}), query_api_effect("run", [String]{})}
+    index.derivations = query_api_store([DerivationRecord]{
+        query_api_record("def:a", "checked-definition", "sha256:a"),
+        query_api_record("def:b", "checked-definition", "sha256:b"),
+        query_api_record("def:a", "checked-signature", "sha256:a"),
+        query_api_record("def:c", "checked-definition", "sha256:c"),
+    })
+    index
+}
+
+#Test("query_api_lookups_answer_the_first_row_in_list_order") {
+    index: query_api_index()
+    assert_eq(semindex_lookup(index, "score"), Val(0))
+    assert_eq(semindex_lookup(index, "run"), Val(2))
+    assert_eq(semindex_lookup(index, "missing"), None)
+    assert_eq(semindex_lookup_identity(index, "const:b.score"), Val(1))
+    assert_eq(semindex_lookup_identity(index, "score"), None)
+}
+
+#Test("query_api_references_and_call_sites_answer_every_matching_row") {
+    index: query_api_index()
+    assert_eq(semindex_references_to(index, "score"), [Int]{0, 2})
+    assert_eq(semindex_references_to(index, "leaf"), [Int]{})
+    assert_eq(semindex_call_sites(index, "score"), [Int]{0, 2})
+    assert_eq(semindex_call_sites(index, "run"), [Int]{})
+}
+
+#Test("query_api_effect_of_matches_the_whole_effect_key") {
+    index: query_api_index()
+    assert_eq(semindex_effect_of(index, "a.score"), Val(0))
+    assert_eq(semindex_effect_of(index, "run"), Val(1))
+    assert_eq(semindex_effect_of(index, "score"), None)
+}
+
+#Test("query_api_derivation_windows_read_the_records_of_a_subject") {
+    index: query_api_index()
+    signature: query_api_record("def:a", "checked-signature", "sha256:a")
+    assert_eq(semindex_derivation(index, signature.id), Val(2))
+    assert_eq(semindex_derivation(index, "missing"), None)
+    assert_eq(semindex_derivation_window(index, "def:a"), [Int]{0, 2})
+    assert_eq(semindex_derivation_window(index, "def:b"), [Int]{1})
+    assert_eq(semindex_derivation_window(index, "def:z"), [Int]{})
+}
+
+#Test("query_api_invalidate_derivations_marks_only_what_the_later_check_no_longer_holds") {
+    ^index: query_api_index()
+    // A later check: `def:a` unchanged, `def:b`'s source edited, `def:c` gone.
+    current: query_api_store([DerivationRecord]{
+        query_api_record("def:a", "checked-definition", "sha256:a"),
+        query_api_record("def:b", "checked-definition", "sha256:b2"),
+    })
+    assert_eq(semindex_invalidate_derivations(^index, current), 2)
+    assert(index.derivations.records[0].disposition == DerivationDisposition.Current)
+    assert(index.derivations.records[1].disposition == DerivationDisposition.Stale)
+    // `def:a`'s signature record shares the identity the later check holds.
+    assert(index.derivations.records[2].disposition == DerivationDisposition.Current)
+    assert(index.derivations.records[3].disposition == DerivationDisposition.Stale)
+    // A stale record stays stale, and its id still reads its row.
+    assert_eq(semindex_invalidate_derivations(^index, current), 0)
+    assert_eq(semindex_derivation(index, index.derivations.records[1].id), Val(1))
+}

@@ -1,0 +1,82 @@
+use {
+    text: core.text
+    parse: core.text.parse
+}
+
+// Text producers keep three positions apart: UTF-8 bytes, scalars (chars)
+// and graphemes (what a reader sees as one character). Each splitter states
+// its edge cases: an empty separator splits into scalars (the String method,
+// like Rust's, also yields an empty part at each end), a limit of zero gives
+// no parts, adjacent and trailing separators give empty parts, and lines end
+// at LF, CR or CRLF with no empty line after a final ending.
+// Invalid UTF-8 never reaches a String: from_bytes refuses it and lossy
+// decoding writes one U+FFFD per maximal invalid sequence. A part cut from a
+// String prints its content (Debug quotes it and escapes line endings), and
+// a part handed out of the function that made its source keeps its text.
+list: fn(label: String, parts: [String]) {
+    ^shown: ""
+    loop part in parts {
+        shown = if shown == "" { "{part:Debug}" } else { "{shown}, {part:Debug}" }
+    }
+    print("{label} ({parts.len()}): [{shown}]")
+}
+
+// A slice of text the caller owns may be handed back as it is.
+after_comma: fn(line: String) -> String { line.after(",") }
+
+// A slice of text this function made would outlive it, so the compiler asks
+// for `.copy()` (Jet.ViewOutlivesOwner without it).
+after_comma_built: fn(count: Int) -> String {
+    built: "alpha,{"beta".repeat(count)}"
+    built.after(",").copy()
+}
+
+run: fn() {
+    sample: "e\u{301}界👨‍👩‍👧!"
+    print("bytes={sample.bytes().len()} scalars={sample.chars().len()} graphemes={text.graphemes(sample).len()}")
+    list("bytes of e+U+0301 界", text.byte_views("e\u{301}界"))
+    list("scalars", text.scalars(sample))
+    list("char_indices (byte offsets)", text.char_indices(sample))
+    list("graphemes", text.graphemes(sample))
+    list("words", text.words("can't stop, 42 times! 日本語"))
+
+    list("line_views LF CRLF CR", text.line_views("a\nb\r\nc\rd\n"))
+    list("line_views blank between", text.line_views("a\n\nb"))
+    list("line_views empty", text.line_views(""))
+    list("String.lines", "x\r\ny\n".lines())
+    list("splitlines keepends", parse.splitlines("a\r\nb\nc", true))
+
+    list("split adjacent and trailing", parse.split(",a,,b,", ","))
+    list("split empty separator", parse.split("aé界", ""))
+    list("split absent separator", parse.split("abc", ";"))
+    list("split empty text", parse.split("", ","))
+    list("split multi-byte separator", parse.split("a界b界", "界"))
+    list("splitn 2", text.splitn("a,b,c", ",", 2))
+    list("splitn 0", text.splitn("a,b,c", ",", 0))
+    list("rsplitn 2", text.rsplitn("a,b,c", ",", 2))
+    list("rsplit max 1", parse.rsplit("a,b,c", ",", 1))
+    list("split_ws", parse.split_ws("  a \t b\n"))
+    once: parse.split_once("k=v=w", "=")
+    print("split_once k=v=w: found={once.found} head=\"{once.head}\" tail=\"{once.tail}\"")
+    missing: parse.split_once("kv", "=")
+    print("split_once kv: found={missing.found} head=\"{missing.head}\" tail=\"{missing.tail}\"")
+    ^method_parts: [String]{}
+    loop part in "a,,b".split(",") { method_parts.push(part) }
+    list("String.split", method_parts)
+    ^method_empty: [String]{}
+    loop part in "aé".split("") { method_empty.push(part) }
+    list("String.split empty separator", method_empty)
+
+    bad: [U8]{97, 255, 98, 226, 130}
+    strict: if String.from_bytes(bad) == { .Ok(_) -> "accepted", .Err(_) -> "refused" }
+    print("from_bytes(a FF b E2 82): {strict}")
+    invalid: String.from_bytes_lossy(bad)
+    print("lossy bytes={invalid.bytes().len()} scalars={invalid.chars().len()} graphemes={text.graphemes(invalid).len()}")
+    list("lossy scalars", text.scalars(invalid))
+
+    line: "name,  value  ,rest"
+    field: parse.split(line, ",")[1].copy()
+    print("trimmed field: [{field.trim()}] cut: [{line.before(",")}] [{line.after(",").trim()}]")
+    print("caller's slice handed back: [{after_comma(line)}]")
+    print("copied slice handed out: [{after_comma_built(2)}]")
+}

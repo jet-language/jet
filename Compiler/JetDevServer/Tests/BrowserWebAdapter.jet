@@ -4,6 +4,7 @@ use jet_devserver.[
     browser_web_js_string,
     browser_web_parse_action,
     browser_web_reconnect_json,
+    browser_web_release_json,
     browser_web_render_page,
     browser_web_view_json,
 ]
@@ -115,4 +116,22 @@ browser_web_test_panels: fn(sequence: Int) -> [JetDevtoolsPanelProjection] {
     assert_eq(browser_web_js_string("</script>\n\"\\"), "\\u003c/script\\u003e\\n\\\"\\\\")
     control: String.from_bytes([U8]{1}) !! panic("control byte")
     assert_eq(browser_web_js_string(control), "\\u0001")
+}
+
+#Test("authority_word_names_the_unavailable_reason_and_the_release_projection") {
+    ^envelope: JetDevtoolsEnvelope.new("s1", 0)
+    _: envelope.push(JetDevtoolsEvent.from_parts(101, "devserver", "state", "session", "{{\"state\":\"ready\"}}") !! panic("event"))
+    catalog: JetDevtoolsPanelCatalog.canonical() !! panic("catalog")
+    panels: catalog.project(envelope, .BrowserInApp, [JetDevtoolsPanelCapability]{.BuildRead})
+    ^state: BrowserWebState.new("s1")
+    state.sync(browser_web_test_projection(1), panels) !! panic("sync")
+    view: browser_web_view_json(state, .InApp)
+    assert(view.contains("unavailable:missing-authority"))
+    page: browser_web_render_page(state, .InApp)
+    assert(page.contains("needs a grant this session does not hold"))
+    release: browser_web_release_json(browser_web_test_projection(1), panels)
+    assert(release.contains("{{\"id\":\"routes\",\"title\":\"Routes\",\"available\":false,\"authority\":[\"Devtools.RequestRead\",\"Devtools.SourceRead\"]}}"))
+    assert(!release.contains("\"capabilities\""))
+    assert(!view.to_lower().contains("capabilit"))
+    assert(!page.to_lower().contains("capabilit"))
 }

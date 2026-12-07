@@ -176,7 +176,7 @@ HTML: struct {
     }
 
     impl Debug {
-        debug: fn(^^self) -> String { self.markup }
+        debug: fn(^^self) -> String { self.markup.copy() }
     }
 
     impl Equatable {
@@ -237,7 +237,7 @@ HTML: struct {
                 slot: if idx < codes.len() { html_slot_from_code(codes[idx]) } else { HTMLSlot.Text }
                 holes.push(DSLHoleSpec{span: hspan, slot: slot})
             }
-            DSLParseResult{shape: Val(split.parts), holes: holes, tokens: tokens, errors: [DSLError]{}}
+            DSLParseResult{shape: Val(split.parts.copy()), holes: holes, tokens: tokens, errors: [DSLError]{}}
         }
 
         /// Why a hole cannot sit in `slot`, or None when it can.
@@ -349,36 +349,42 @@ priv html_dsl_tokens: fn(raw: String, holes: [DSLSpan]) -[]> [DSLToken] {
                     skip
                 }
                 tb: Int{bytes[i]}
-                if tb == 32 || tb == 9 || tb == 10 || tb == 13 {
-                    i += 1
-                    skip
-                }
-                if tb == 62 {
-                    tokens.push(DSLToken{span: DSLSpan{start: i, end: i + 1}, kind: 10})
-                    i += 1
-                    break
+                if tb == {
+                    32 | 9 | 10 | 13 -> {
+                        i += 1
+                        skip
+                    }
+                    62 -> {
+                        tokens.push(DSLToken{span: DSLSpan{start: i, end: i + 1}, kind: 10})
+                        i += 1
+                        break
+                    }
+                    else -> {}
                 }
                 if tb == 47 && i + 1 < n && (Int{bytes[i + 1]}) == 62 {
                     tokens.push(DSLToken{span: DSLSpan{start: i, end: i + 2}, kind: 10})
                     i += 2
                     break
                 }
-                if tb == 61 {
-                    tokens.push(DSLToken{span: DSLSpan{start: i, end: i + 1}, kind: 10})
-                    i += 1
-                    skip
-                }
-                if tb == 34 || tb == 39 {
-                    q: tb
-                    q_start: i
-                    i += 1
-                    loop i < n && (Int{bytes[i]}) != q {
-                        if html_dsl_in_hole(i, holes) > i { break }
+                if tb == {
+                    61 -> {
+                        tokens.push(DSLToken{span: DSLSpan{start: i, end: i + 1}, kind: 10})
                         i += 1
+                        skip
                     }
-                    if i < n && (Int{bytes[i]}) == q { i += 1 }
-                    tokens.push(DSLToken{span: DSLSpan{start: q_start, end: i}, kind: 7})
-                    skip
+                    34 | 39 -> {
+                        q: tb
+                        q_start: i
+                        i += 1
+                        loop i < n && (Int{bytes[i]}) != q {
+                            if html_dsl_in_hole(i, holes) > i { break }
+                            i += 1
+                        }
+                        if i < n && (Int{bytes[i]}) == q { i += 1 }
+                        tokens.push(DSLToken{span: DSLSpan{start: q_start, end: i}, kind: 7})
+                        skip
+                    }
+                    else -> {}
                 }
                 if html_dsl_name_byte(tb) {
                     a_start: i
@@ -396,18 +402,21 @@ priv html_dsl_tokens: fn(raw: String, holes: [DSLSpan]) -[]> [DSLToken] {
 }
 
 priv entity: fn(name: String) -> String {
-    if name == "amp" { return "&" }
-    if name == "lt" { return "<" }
-    if name == "gt" { return ">" }
-    if name == "quot" { return "\"" }
-    if name == "apos" { return "'" }
-    if name == "nbsp" { return " " }
-    if name == "copy" { return "©" }
-    if name == "reg" { return "®" }
-    if name == "trade" { return "™" }
-    if name == "mdash" { return "—" }
-    if name == "ndash" { return "–" }
-    if name == "hellip" { return "…" }
+    if name == {
+        "amp" -> return "&"
+        "lt" -> return "<"
+        "gt" -> return ">"
+        "quot" -> return "\""
+        "apos" -> return "'"
+        "nbsp" -> return " "
+        "copy" -> return "©"
+        "reg" -> return "®"
+        "trade" -> return "™"
+        "mdash" -> return "—"
+        "ndash" -> return "–"
+        "hellip" -> return "…"
+        else -> {}
+    }
     raw: name.bytes()
     if raw.len() < 2 || raw[0] != (U8{35}) { return "" }
     ^n: 0

@@ -1,12 +1,17 @@
-// U19 env/dev trust store. `~/.jet/trust` holds plain
+// U19 env/dev trust store. `trust` in the user config home holds plain
 // newline-separated records: `hash:<sha256>` env grants, `pattern:<glob or
 // prefix>` project authorizations, and typed `grant:<scope>:<authority>:
 // <subject>` grants with `%`/`:` escaped. `Recipe` build trust uses the same
 // store and record format through these helpers. Record JSON and grant
 // selector parsing (the command surface) live in TrustCommandText.jet.
+//
+// Every write holds `<store>.lock` while it reads the store and replaces it in
+// one atomic rename, so a grant or revoke is never lost to another writer's
+// rewrite, and a link at the store's path is refused, never written through.
+// A failed write is returned to the caller, never dropped: nothing goes on as
+// granted unless the grant is in the store.
 use {
-    jetpack_foundation.[CONFIG_DEFAULT_DIR, TRUST_FILE]
-    sys: core.sys
+    jetpack_foundation.[TRUST_FILE, foundation_user_config_root]
     files: core.files
 }
 
@@ -149,15 +154,15 @@ trust_hex_value: fn(code: Int) -> Int {
     }
 }
 
-// `~/.jet/trust`; `HOME`, then `USERPROFILE`, then the working directory.
+// The user's trust records: `<config home>/trust`.
 trust_store_path: fn() -[Env]> String {
-    home: sys.get("HOME") ?? sys.get("USERPROFILE") ?? "."
-    files.join(files.join(home, CONFIG_DEFAULT_DIR), TRUST_FILE)
+    files.join(foundation_user_config_root(), TRUST_FILE)
 }
 
 // Trimmed non-empty store lines; an unreadable store is empty.
-trust_store_lines: fn(store: String) -[FS]> [String] {
-    text: files.read(store) !! ""
+trust_store_lines: fn(store: String) -[FS]> [String] { trust_store_text_lines(files.read(store) !! "") }
+
+trust_store_text_lines: fn(text: String) -> [String] {
     ^lines: [String]{}
     loop line in trust_text_lines(text) {
         trimmed: line.trim()
@@ -166,18 +171,42 @@ trust_store_lines: fn(store: String) -[FS]> [String] {
     lines
 }
 
-// Append one line, creating the parent directory; write failures are
-// ignored as in the reference.
-trust_store_append: fn(store: String, line: String) -[FS]> {
-    files.create_dir_all(files.dirname(store)).drop("trust-store directory creation remains best-effort")
-    ^existing: files.read(store) !! ""
-    if existing != "" && !existing.ends_with("\n") { existing = "{existing}\n" }
-    files.write(store, "{existing}{line}\n").drop("trust-store append remains best-effort")
+// The lock every writer holds while it reads and replaces the store, with the
+// store's directory created first.
+trust_store_lock: fn(store: String) -[FS, Env]> FileLock IOError! {
+    files.create_dir_all(files.dirname(store))!
+    files.lock("{store}.lock")!
 }
 
-trust_store_add_line: fn(store: String, line: String) -[FS]> Bool {
-    if trust_store_lines(store).contains(line) { return false }
-    trust_store_append(store, line)
+// The store's lines as a writer holding its lock reads them. A missing store
+// has none; a store that is a link or can't be read is an error, so a rewrite
+// never drops lines it could not see.
+trust_store_held_lines: fn(store: String) -[FS]> [String] IOError! {
+    info: files.lstat(store) !! {
+        if err == .NotFound(_) { return [String]{} }
+        return Err(err)
+    }
+    if info.is_symlink || !info.is_file {
+        return Err(IOError.InvalidInput(IOContext{operation: .Read, resource: Val(store.copy()), os_code: None, cause: Val("the trust store is not a regular file")}))
+    }
+    trust_store_text_lines(files.read(store)!)
+}
+
+// Replace the store with `lines` in one atomic rename, which replaces the
+// store's own directory entry.
+trust_store_publish: fn(store: String, lines: [String]) -[FS]> IOError! {
+    files.write_atomic(store, [loop line in lines { "{line}\n" }].join("").bytes())!
+}
+
+// Add `line` unless the store holds it; false when it already does. The
+// store holds the line before this returns true; the lock is released at
+// scope end.
+trust_store_add_line: fn(store: String, line: String) -[FS, Env]> Bool IOError! {
+    held: trust_store_lock(store)!
+    ^lines: trust_store_held_lines(store)!
+    if lines.contains(line) { return false }
+    lines.push(line.copy())
+    trust_store_publish(store, lines)!
     true
 }
 
@@ -192,25 +221,27 @@ trust_list_records: fn(store: String) -[FS]> [TrustRecord] {
 }
 
 // `jetpack config trust remove <pattern>`; false when absent.
-trust_remove_pattern: fn(store: String, pattern: String) -[FS]> Bool Err! {
+trust_remove_pattern: fn(store: String, pattern: String) -[FS, Env]> Bool Err! {
     target: "{TRUST_PATTERN_PREFIX}{pattern}"
-    lines: trust_store_lines(store)
+    held: trust_store_lock(store)!
+    lines: trust_store_held_lines(store)!
     if !lines.contains(target) { return false }
     ^kept: [String]{}
     loop line in lines {
-        if line != target { kept.push("{line}\n") }
+        if line != target { kept.push(line.copy()) }
     }
-    _: files.write(store, kept.join(""))!
+    trust_store_publish(store, kept)!
     true
 }
 
 // Remove every hash, pattern, grant, or raw line the selector names by exact
 // text, bare value, or grant key (`service:postgres.service`, with or
 // without its scope).
-trust_revoke: fn(store: String, selector: String) -[FS]> Bool Err! {
+trust_revoke: fn(store: String, selector: String) -[FS, Env]> Bool Err! {
+    held: trust_store_lock(store)!
     ^removed: false
     ^kept: [String]{}
-    loop line in trust_store_lines(store) {
+    loop line in trust_store_held_lines(store)! {
         record: TrustRecord.parse(line)
         matches: if record == {
             .Hash(hash) -> selector == line || selector == hash || selector == trust_record_line_text(TRUST_HASH_PREFIX, hash)
@@ -222,9 +253,9 @@ trust_revoke: fn(store: String, selector: String) -[FS]> Bool Err! {
             removed = true
             skip
         }
-        kept.push("{line}\n")
+        kept.push(line.copy())
     }
-    if removed { _: files.write(store, kept.join(""))! }
+    if removed { trust_store_publish(store, kept)! }
     removed
 }
 

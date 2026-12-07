@@ -39,7 +39,7 @@ use {
         TrustPolicy,
         pkg_lock_load,
         pkg_lock_parse,
-        pkg_lock_parse_with_path,
+        pkg_lock_parse_at,
         pkg_lock_read_text,
         pkg_lock_record_nix_realization,
         pkg_lock_record_rust_bridge,
@@ -48,9 +48,10 @@ use {
         pkg_lock_write,
         pkg_lock_write_atomically,
     ]
-    jet_foundation.[Diagnostic, RuntimeLayer]
+    jet_foundation.[Diagnostic, RuntimeLayer, diagnostic_render_all]
     jetpack_foundation.[UNIFIED_LOCK_FILE]
     files: core.files
+    sys: core.sys
 }
 
 pkg_lock_test_tricky: fn(label: String) -> String { "{label} \"quoted\" \\ slash" }
@@ -97,6 +98,19 @@ pkg_lock_test_reported: fn(error: LockError) -> Diagnostic {
         .Reported(diagnostic) -> diagnostic
         .Invalid(_) | .UnsupportedVersion(_) | .IO(_) | .Incomplete(_) -> panic("expected a registered lock diagnostic, got {error.message()}")
     }
+}
+
+// Compare `diagnostic`'s report with the committed snapshot at `path`, read
+// from JETPACK_TEST_REPO_ROOT (the packages suite sets it to the checkout);
+// `UPDATE_EXPECT` rewrites the snapshot first.
+pkg_lock_test_snapshot: fn(path: String, diagnostic: Diagnostic) -[FS, Env]> {
+    rendered: diagnostic_render_all("", "", [Diagnostic]{diagnostic}, false)
+    root: sys.get("JETPACK_TEST_REPO_ROOT") ?? panic("JETPACK_TEST_REPO_ROOT must name the Jet repository whose committed snapshots the claims read")
+    snapshot: files.join(root, path)
+    if sys.get("UPDATE_EXPECT") != None {
+        files.write(snapshot, rendered) !! panic("write the snapshot")
+    }
+    assert_eq(rendered, files.read(snapshot) !! panic("missing diagnostic snapshot {path}"))
 }
 
 #Test("lock roundtrip escaping is idempotent") {
@@ -481,7 +495,7 @@ pkg_lock_test_validation_error: fn(source: LockSource, closure: NixClosureRecord
 #Test("previous lock fixture is rejected with registered diagnostic") {
     raw: pkg_lock_test_v0_fixture()
     assert_eq(pkg_lock_test_parse_error(raw), "unsupported lock version 0; expected 1")
-    diagnostic: if pkg_lock_parse_with_path(raw, ".jet/lock") == {
+    diagnostic: if pkg_lock_parse_at(raw, ".jet/lock") == {
         .Ok(_) -> panic("previous lock schema must map to the lock diagnostic")
         .Err(error) -> pkg_lock_test_reported(error)
     }
@@ -491,31 +505,25 @@ pkg_lock_test_validation_error: fn(source: LockSource, closure: NixClosureRecord
     assert(diagnostic.fix != "")
 }
 
-// The registered E1214 row text (Tests/Fixtures/JetpackDiagnostics/
-// E1214.stderr); the What/Why/Fix renderer is not part of this unit.
+// The registered E1214 report, compared with its committed snapshot.
 #Test("unsupported lock version fills the registered E1214 row") {
-    diagnostic: if pkg_lock_parse_with_path(pkg_lock_test_v0_fixture(), ".jet/lock") == {
+    diagnostic: if pkg_lock_parse_at(pkg_lock_test_v0_fixture(), ".jet/lock") == {
         .Ok(_) -> panic("previous lock schema must be rejected")
         .Err(error) -> pkg_lock_test_reported(error)
     }
     assert_eq(diagnostic.code, "E1214")
-    assert_eq(diagnostic.what, "The lock file `.jet/lock` declares unsupported format version `0`.")
-    assert_eq(diagnostic.why, "During `jet build`, this reader supports lock format version `1`. An unsupported marker may change required meanings, so Jet stopped before using or rewriting the lock.")
-    assert_eq(diagnostic.fix, "Use a Jet toolchain that supports version `0`, or remove the lock only after confirming its dependencies and rerun an unlocked build to create version `1`.")
+    pkg_lock_test_snapshot("Tests/Fixtures/JetpackDiagnostics/E1214.stderr", diagnostic)
 }
 
-// The registered E1205 row text (Tests/Fixtures/JetpackDiagnostics/
-// E1205.stderr).
+// The registered E1205 report, compared with its committed snapshot.
 #Test("oversized lock value returns corrupt lock diagnostic") {
     raw: "version = 1\nprovenance = \"{pkg_lock_test_repeat("x", PKG_MAX_LOCK_VALUE_BYTES)}\"\n"
-    diagnostic: if pkg_lock_parse_with_path(raw, ".jet/lock") == {
+    diagnostic: if pkg_lock_parse_at(raw, ".jet/lock") == {
         .Ok(_) -> panic("an oversized lock value must stop parsing")
         .Err(error) -> pkg_lock_test_reported(error)
     }
     assert_eq(diagnostic.code, "E1205")
-    assert_eq(diagnostic.what, "The lock file `.jet/lock` is corrupt.")
-    assert_eq(diagnostic.why, "Jet found malformed lock data or a value larger than the 1 MiB safety limit, so it stopped before using the lock. The lock file is regenerable.")
-    assert_eq(diagnostic.fix, "Delete `.jet/lock` and rerun the command to regenerate it.")
+    pkg_lock_test_snapshot("Tests/Fixtures/JetpackDiagnostics/E1205.stderr", diagnostic)
 }
 
 #Test("lock parser preserves empty array members") {

@@ -48,9 +48,7 @@ use {
         DIAGNOSTIC_LINT,
         Span,
         build_option_argument,
-        build_option_check_removal_note,
         build_option_row,
-        build_options_check_removals,
         build_options_enforce_policy,
         build_options_identity,
         build_options_value,
@@ -76,6 +74,7 @@ use {
         pkg_lock_e3512,
         pkg_lock_e3513,
         pkg_lock_load,
+        pkg_lock_load_strict_reported,
         pkg_lock_locked_build_contribution_set,
         pkg_lock_record_build_contributions,
         pkg_lock_record_core,
@@ -317,14 +316,14 @@ jet_cli_build_package_as: fn(file: String, color: Bool, options: BuildOptions, b
                     selection = Val(build_plan_selection(plan))
                     execution = Val(build_plan_execution(plan))
                     receipt = query.graph.move()
-                    policy = query.authority_policy
+                    policy = query.authority_policy.copy()
                     generated = build_plan_generated(plan)
                     ^keyed: response.request.move()
                     if options.profile != "" { keyed.profile = options.profile.copy() }
                     keyed.setting_overrides = options.settings.copy()
                     entry_lock: jet_cli_entry_lock(snapshot)
                     if entry_lock.move() == .Val(lock) {
-                        keyed.build_contributions = lock.build_contributions
+                        keyed.build_contributions = lock.build_contributions.copy()
                     }
                     settings_request = Val(keyed.move())
                     // `query` reports no failure past this branch.
@@ -362,12 +361,6 @@ jet_cli_build_package_as: fn(file: String, color: Bool, options: BuildOptions, b
                 }
             }
             loop note in notes { jet_cli_write_notice("{note}\n") }
-            // The command line and profile removals were noted before the compile (jet_cli_build_options).
-            loop choice in build_options_check_removals(enforced) {
-                if choice.layer == BuildOptionLayer.Code {
-                    jet_cli_write_notice("{build_option_check_removal_note(choice)}\n")
-                }
-            }
             resolved_options = Val(enforced.move())
         }
     }
@@ -549,7 +542,7 @@ jet_cli_action_outputs_snapshot: fn(root: String, produced: [String]) -[FS]> [Je
 
 // Put each snapshotted action output back: its old bytes, or no file. One
 // that can't be put back is named in a notice beside the refusal.
-jet_cli_action_outputs_restore: fn(root: String, outputs: [JetCLIActionOutput]) -[FS, IO]> {
+jet_cli_action_outputs_restore: fn(root: String, outputs: [JetCLIActionOutput]) -[FS, IO, State.Read]> {
     loop output in outputs {
         full: jet_cli_entry_join(root, output.path)
         if {
@@ -628,7 +621,7 @@ jet_cli_generated_shadow: fn(file: String, root: String, generated: [BuildSessio
 // written puts back every module this write wrote, as each was before, and
 // fails with E3502 at its `b.generate` call in the build file `file`: no
 // module of a failed write is left behind.
-jet_cli_generated_write: fn(file: String, root: String, generated: [BuildSessionGeneratedModule], graph: BuildPlanExecution, write_all: Bool, color: Bool) -[FS, IO]> JetDriverVerbOutput? {
+jet_cli_generated_write: fn(file: String, root: String, generated: [BuildSessionGeneratedModule], graph: BuildPlanExecution, write_all: Bool, color: Bool) -[FS, IO, State.Read]> JetDriverVerbOutput? {
     ^written: [JetCLIActionOutput]{}
     loop source_file in generated {
         if !write_all && !jet_cli_build_steps_read(graph, source_file.path) { skip }
@@ -928,8 +921,8 @@ jet_cli_contributed_request: fn(owned_request: ^^JetDriverCompileRequest, load_g
     }
     loaded: pkg_lock_load(package.root)
     if loaded.move() == .Val(lock) {
-        contributed.build_stamp = lock.build_stamp
-        contributed.build_contributions = lock.build_contributions
+        contributed.build_stamp = lock.build_stamp.copy()
+        contributed.build_contributions = lock.build_contributions.copy()
     }
     {request: contributed.move(), refusal: None}
 }
@@ -995,12 +988,12 @@ jet_cli_record_build_contributions: fn(plan: BuildSessionPlan, package: JetCLISe
         value: jet_cli_build_fact_value(contribution.value) ?? return Val(jet_cli_ice("`build: fn` contributed `{contribution.key}` a value no setting holds"))
         facts.push(
             FactContribution{
-                key: contribution.key,
+                key: contribution.key.copy(),
                 value: value,
                 scope: SourceScope.Function,
                 layer: ContributionLayer.Environment,
                 span: Span{start: contribution.start, end: contribution.end},
-                source: contribution.source,
+                source: contribution.source.copy(),
                 reason: Val("computed by fn build"),
             },
         )
@@ -1103,12 +1096,14 @@ jet_cli_lock_comptime_inputs: fn(file: String, result: JetDriverCompileResult, l
 // After a build's checks pass: record the Core bundle it built against
 // (jet_cli_selected_core) in the `[core]` section of the lock of `file`'s
 // project (pkg_lock_record_core). A `locked` build writes nothing and refuses
-// a Core other than the locked one (E1365). A loose file or a project with no
-// lock records nothing, so only a locked project pays for the bundle digest.
+// a Core other than the locked one (E1365), and a lock it can't read or parse
+// (E1205, E1214). A loose file or a project with no lock records nothing, so
+// only a locked project pays for the bundle digest.
 jet_cli_lock_core: fn(file: String, locked: Bool, color: Bool) -[FS, Env, Exec, Time]> JetDriverVerbOutput {
     recorded: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     root: jet_cli_manifest_root(jet_cli_parent(file) ?? ".") ?? return recorded
-    lock: pkg_lock_load(root) ?? return recorded
+    loaded: if locked { pkg_lock_load_strict_reported(root) !! return jet_cli_lock_refusal(err, color) } else { pkg_lock_load(root) }
+    lock: loaded ?? return recorded
     current: jet_cli_selected_core(file)
     if lock.core == .Val(pinned) {
         if pinned == current { return recorded }

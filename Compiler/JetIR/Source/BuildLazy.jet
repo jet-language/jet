@@ -4,7 +4,7 @@
 // semantics; the builder only marshals typed slots through the nine-word
 // element descriptor and the helper functions built once per type
 // (BuildRuntimeMeta.jet).
-use jet_foundation.[BodyCallArg, Span, Type, TClosureOp, TLocal, TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_STRING, TYPE_ID_UNIT, TypeID, TypeView, type_is_none, type_none, type_or, TypeIDTupleField]
+use jet_foundation.[BodyCallArg, Span, Type, TClosureOp, TLocal, TYPE_ID_BOOL, TYPE_ID_INT, TYPE_ID_STRING, TYPE_ID_UNIT, TypeID, TypeView, type_carrier_identity, type_is_none, type_none, type_or, TypeIDTupleField]
 
 // ---------------------------------------------------------------------------
 // Operands.
@@ -136,7 +136,7 @@ ir_lazy_from_list: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, lent: Int, row:
 // Routes.
 
 ir_lazy_plain: fn(symbol: String) -> Bool {
-    symbol == "jet_iter_to_list" || symbol == "jet_iter_collect" || symbol == "jet_iter_first" || symbol == "jet_iter_next" || symbol == "jet_iter_len" || symbol == "jet_iter_is_empty" || symbol == "jet_iter_shuffle" || symbol == "jet_iter_average_int" || symbol == "jet_iter_average_float"
+    symbol == "jet_iter_to_list" || symbol == "jet_iter_collect" || symbol == "jet_iter_first" || symbol == "jet_iter_next" || symbol == "jet_iter_len" || symbol == "jet_iter_is_empty" || symbol == "jet_iter_cycle_replay" || symbol == "jet_iter_average_int" || symbol == "jet_iter_average_float"
 }
 
 ir_lazy_counted: fn(symbol: String) -> Bool {
@@ -154,21 +154,19 @@ ir_lazy_compared: fn(symbol: String) -> Bool {
 // Whether ir_lazy_route builds the route `symbol` over a first operand of
 // type `source_ty`.
 ir_lazy_iter_symbol: fn(symbol: String) -> Bool {
-    if symbol == "jet_iter_empty" || symbol == "jet_iter_indexes" || symbol == "jet_iter_enumerate" {
-        return true
-    }
-    if symbol == "jet_iter_from_vec" || symbol == "jet_iter_string_split" || symbol == "jet_iter_string_rsplit" {
-        return true
+    if symbol == {
+        "jet_iter_empty" | "jet_iter_indexes" | "jet_iter_enumerate" -> return true
+        "jet_iter_from_vec" | "jet_iter_string_split" | "jet_iter_string_rsplit" -> return true
+        else -> {}
     }
     symbol == "jet_list_sum" || symbol == "jet_list_sum_fixed_f64" || symbol == "jet_list_product" || ir_lazy_plain(symbol) || ir_lazy_counted(symbol) || ir_lazy_nested(symbol) || ir_lazy_compared(symbol) || symbol == "jet_iter_progress" || symbol == "jet_list_try_collect" || symbol == "jet_iter_split_at"
 }
 
 ir_lazy_symbol: fn(m: IRModule, p: IRProgram, symbol: String, source_ty: TypeID) -> Bool {
-    if symbol == "jet_iter_empty" || symbol == "jet_iter_indexes" || symbol == "jet_iter_enumerate" {
-        return true
-    }
-    if symbol == "jet_iter_from_vec" || symbol == "jet_iter_string_split" || symbol == "jet_iter_string_rsplit" {
-        return true
+    if symbol == {
+        "jet_iter_empty" | "jet_iter_indexes" | "jet_iter_enumerate" -> return true
+        "jet_iter_from_vec" | "jet_iter_string_split" | "jet_iter_string_rsplit" -> return true
+        else -> {}
     }
     if symbol == "jet_list_try_collect" && ir_type_view(m, p, ir_untag(m, p, source_ty)) == .List(_) { return true }
     if type_is_none(ir_iter_element(m, p, source_ty)) { return false }
@@ -351,19 +349,22 @@ ir_lazy_route: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String, ty:
         return ir_fail_slot(^b, span, "Iter route {symbol} has no checked source")
     }
     source: operands[0]
-    if symbol == "jet_iter_from_vec" { return ir_lazy_from_list(^m, p, ^b, source, result_row, span) }
-    if symbol == "jet_iter_string_split" || symbol == "jet_iter_string_rsplit" {
-        if operands.len() != 2 {
-            return ir_fail_slot(^b, span, "String Iter source {symbol} has no checked separator")
+    if symbol == {
+        "jet_iter_from_vec" -> return ir_lazy_from_list(^m, p, ^b, source, result_row, span)
+        "jet_iter_string_split" | "jet_iter_string_rsplit" -> {
+            if operands.len() != 2 {
+                return ir_fail_slot(^b, span, "String Iter source {symbol} has no checked separator")
+            }
+            elem: ir_iter_element(m, p, ty)
+            if type_is_none(elem) { return ir_fail_slot(^b, span, "String Iter source {symbol} has no checked element type") }
+            meta: ir_lazy_meta(^m, p, ^b, elem, span)
+            if meta < 0 { return -1 }
+            out: ir_runtime(^m, ^b, ir_lazy_runtime_symbol(symbol), [Int]{source, operands[1], meta}, result_row)
+            ir_release(m, ^b, source)
+            ir_release(m, ^b, operands[1])
+            return out
         }
-        elem: ir_iter_element(m, p, ty)
-        if type_is_none(elem) { return ir_fail_slot(^b, span, "String Iter source {symbol} has no checked element type") }
-        meta: ir_lazy_meta(^m, p, ^b, elem, span)
-        if meta < 0 { return -1 }
-        out: ir_runtime(^m, ^b, ir_lazy_runtime_symbol(symbol), [Int]{source, operands[1], meta}, result_row)
-        ir_release(m, ^b, source)
-        ir_release(m, ^b, operands[1])
-        return out
+        else -> {}
     }
     source_ty: ir_lazy_slot_type(m, p, b, source)
     list_source: (symbol == "jet_list_try_collect" || symbol == "jet_iter_split_at") && ir_type_view(m, p, ir_untag(m, p, source_ty)) == .List(_)
@@ -376,20 +377,23 @@ ir_lazy_route: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String, ty:
     }
     elem: element
     if type_is_none(elem) { return ir_fail_slot(^b, span, "Iter route {symbol} over {ir_type_name(m, p, source_ty)}") }
-    if symbol == "jet_list_sum" || symbol == "jet_list_sum_fixed_f64" || symbol == "jet_list_product" {
-        // The remaining items drain into a List the List reduction folds in
-        // order.
-        if operands.len() != 1 { return ir_fail_slot(^b, span, "Iter {symbol} with arguments") }
-        list_id: ir_type_make(^m, p, TypeView.List{element: elem})
-        list_row: ir_value_type(^m, p, list_id) ?? return ir_fail_slot(^b, span, "type [{ir_type_name(m, p, elem)}]")
-        list: ir_list_empty(^m, p, ^b, list_row)
-        _: ir_lazy_runtime(p, ^m, ^b, "jet_rt_native_iter_to_list", [Int]{handle, list}, -1, handle)
-        return ir_route(^m, p, ^b, symbol, [Int]{list}, [Bool]{true}, ty, span)
-    }
-    if symbol == "jet_iter_to_list" || symbol == "jet_iter_collect" {
-        out: ir_list_empty(^m, p, ^b, result_row)
-        _: ir_lazy_runtime(p, ^m, ^b, "jet_rt_native_iter_to_list", [Int]{handle, out}, -1, handle)
-        return out
+    if symbol == {
+        "jet_list_sum" | "jet_list_sum_fixed_f64" | "jet_list_product" -> {
+            // The remaining items drain into a List the List reduction folds in
+            // order.
+            if operands.len() != 1 { return ir_fail_slot(^b, span, "Iter {symbol} with arguments") }
+            list_id: ir_type_make(^m, p, TypeView.List{element: elem})
+            list_row: ir_value_type(^m, p, list_id) ?? return ir_fail_slot(^b, span, "type [{ir_type_name(m, p, elem)}]")
+            list: ir_list_empty(^m, p, ^b, list_row)
+            _: ir_lazy_runtime(p, ^m, ^b, "jet_rt_native_iter_to_list", [Int]{handle, list}, -1, handle)
+            return ir_route(^m, p, ^b, symbol, [Int]{list}, [Bool]{true}, ty, span)
+        }
+        "jet_iter_to_list" | "jet_iter_collect" -> {
+            out: ir_list_empty(^m, p, ^b, result_row)
+            _: ir_lazy_runtime(p, ^m, ^b, "jet_rt_native_iter_to_list", [Int]{handle, out}, -1, handle)
+            return out
+        }
+        else -> {}
     }
     splits: symbol == "jet_iter_split_at"
     compared: ir_lazy_compared(symbol)
@@ -422,12 +426,11 @@ ir_lazy_route: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String, ty:
     } else if compared {
         meta: ir_lazy_meta(^m, p, ^b, elem, span)
         if meta < 0 { return -1 }
-        if symbol == "jet_iter_join" { ir_lazy_meta_trait(^m, p, ^b, meta, elem, "show", span) }
-        if symbol == "jet_iter_dedup" || symbol == "jet_iter_last_index_of" {
-            ir_lazy_meta_trait(^m, p, ^b, meta, elem, "equal", span)
-        }
-        if symbol == "jet_iter_is_sorted" || symbol == "jet_iter_compare" {
-            ir_lazy_meta_trait(^m, p, ^b, meta, elem, "compare", span)
+        if symbol == {
+            "jet_iter_join" -> ir_lazy_meta_trait(^m, p, ^b, meta, elem, "show", span)
+            "jet_iter_dedup" | "jet_iter_last_index_of" -> ir_lazy_meta_trait(^m, p, ^b, meta, elem, "equal", span)
+            "jet_iter_is_sorted" | "jet_iter_compare" -> ir_lazy_meta_trait(^m, p, ^b, meta, elem, "compare", span)
+            else -> {}
         }
         if ir_failed(b) { return -1 }
         call_args.push(meta)
@@ -488,7 +491,9 @@ ir_lazy_route: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String, ty:
         _: ir_lazy_runtime(p, ^m, ^b, "jet_rt_native_iter_split_at", call_args, -1, handle)
         return out
     }
-    runtime: if collects { "jet_rt_native_iter_try_collect" } else { ir_lazy_runtime_symbol(symbol) }
+    // A flatten whose items are themselves Iters pulls through each item's
+    // own node; one over Lists walks each List it takes.
+    runtime: if collects { "jet_rt_native_iter_try_collect" } else if symbol == "jet_iter_flatten" && !type_is_none(ir_iter_element(m, p, elem)) { "jet_rt_native_iter_flatten_iters" } else { ir_lazy_runtime_symbol(symbol) }
     ^out: -1
     if symbol == "jet_iter_len" || symbol == "jet_iter_compare" {
         native: ir_lazy_runtime(p, ^m, ^b, runtime, call_args, word_row, handle)
@@ -508,7 +513,7 @@ ir_lazy_route: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, symbol: String, ty:
 
 // The single-callback Iter adapters over an Iter source.
 ir_lazy_callback_route: fn(symbol: String) -> Bool {
-    symbol == "jet_iter_map" || symbol == "jet_iter_map_mut" || symbol == "jet_iter_try_map" || symbol == "jet_iter_try_filter" || symbol == "jet_iter_filter" || symbol == "jet_iter_take_while" || symbol == "jet_iter_skip_while" || symbol == "jet_iter_flat_map" || symbol == "jet_iter_filter_map" || symbol == "jet_iter_dedup_by" || symbol == "jet_iter_chunk_while" || symbol == "jet_iter_is_sorted_by"
+    symbol == "jet_iter_map" || symbol == "jet_iter_map_mut" || symbol == "jet_iter_try_map" || symbol == "jet_iter_try_filter" || symbol == "jet_iter_filter" || symbol == "jet_iter_take_while" || symbol == "jet_iter_skip_while" || symbol == "jet_iter_flat_map" || symbol == "jet_iter_filter_map" || symbol == "jet_iter_dedup_by" || symbol == "jet_iter_chunk_while" || symbol == "jet_iter_is_sorted_by" || symbol == "jet_iter_intersperse_with"
 }
 
 // The List routes built as an Iter adapter over the List.
@@ -525,7 +530,7 @@ ir_lazy_closure_receiver: fn(m: IRModule, p: IRProgram, receiver_ty: TypeID, ope
         .List(_) | .FixedList(_, _) -> {}
         .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> return false
     }
-    operation == .TakeWhile || operation == .SkipWhile || operation == .FilterMap || operation == .IsSortedBy || operation == .DedupBy || operation == .ChunkWhile
+    operation == .TakeWhile || operation == .SkipWhile || operation == .FilterMap || operation == .IsSortedBy || operation == .DedupBy || operation == .ChunkWhile || operation == .IntersperseWith
 }
 
 // Whether `operation` on an Iter receiver runs its List method over the
@@ -612,7 +617,7 @@ ir_lazy_closure_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, checked_ty
     route: ir_closure_route(m, p, operation, receiver_ty) ?? return ir_fail_slot(^b, span, "closure method {ir_closure_op_name(operation)} on {ir_type_name(m, p, receiver_type)}")
     symbol: route.symbol
     scans: symbol == "jet_iter_scan"
-    list_source: ir_lazy_list_callback_route(symbol) || (type_is_none(ir_iter_element(m, p, receiver_ty)) && (symbol == "jet_iter_is_sorted_by" || symbol == "jet_iter_dedup_by" || symbol == "jet_iter_chunk_while"))
+    list_source: ir_lazy_list_callback_route(symbol) || (type_is_none(ir_iter_element(m, p, receiver_ty)) && (symbol == "jet_iter_is_sorted_by" || symbol == "jet_iter_dedup_by" || symbol == "jet_iter_chunk_while" || symbol == "jet_iter_intersperse_with"))
     if !scans && !ir_lazy_callback_route(symbol) && !list_source {
         return ir_fail_slot(^b, span, "closure method {ir_closure_op_name(operation)} on {ir_type_name(m, p, receiver_type)}")
     }
@@ -676,16 +681,19 @@ ir_lazy_closure_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, checked_ty
         item: item_el
         ^method: ""
         ^payload: type_none()
-        if symbol == "jet_iter_map" || symbol == "jet_iter_map_mut" {
-            method = "map"
-            payload = made
-        }
-        if symbol == "jet_iter_filter_map" || symbol == "jet_list_filter_map_iter" {
-            method = "filter_map"
-            if ir_type_view(m, p, ir_untag(m, p, made)) == {
-                .Option(inner) | .Result(inner, _) -> payload = inner
-                .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+        if symbol == {
+            "jet_iter_map" | "jet_iter_map_mut" -> {
+                method = "map"
+                payload = made
             }
+            "jet_iter_filter_map" | "jet_list_filter_map_iter" -> {
+                method = "filter_map"
+                if ir_type_view(m, p, ir_untag(m, p, made)) == {
+                    .Option(inner) | .Result(inner, _) -> payload = inner
+                    .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
+                }
+            }
+            else -> {}
         }
         if !type_is_none(payload) {
             item_row: ir_value_type(^m, p, item) ?? return ir_type_fail(m, p, ^b, span, item)
@@ -694,9 +702,10 @@ ir_lazy_closure_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, checked_ty
     }
     meta: ir_lazy_meta(^m, p, ^b, output_ty, span)
     if meta < 0 { return -1 }
-    if symbol == "jet_iter_dedup_by" { ir_lazy_meta_trait(^m, p, ^b, meta, output_ty, "equal", span) }
-    if symbol == "jet_iter_is_sorted_by" {
-        ir_lazy_meta_trait(^m, p, ^b, meta, output_ty, "compare", span)
+    if symbol == {
+        "jet_iter_dedup_by" -> ir_lazy_meta_trait(^m, p, ^b, meta, output_ty, "equal", span)
+        "jet_iter_is_sorted_by" -> ir_lazy_meta_trait(^m, p, ^b, meta, output_ty, "compare", span)
+        else -> {}
     }
     if ir_failed(b) { return -1 }
     runtime: if symbol == "jet_list_take_while_iter" { "jet_rt_native_iter_take_while" } else if symbol == "jet_list_skip_while_iter" { "jet_rt_native_iter_skip_while" } else if symbol == "jet_list_filter_map_iter" { "jet_rt_native_iter_filter_map" } else { ir_lazy_runtime_symbol(symbol) }
@@ -998,6 +1007,76 @@ ir_text_walk_input: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, variable: TLoc
     owned
 }
 
+// Whether a walk binds its item (the second variable of `loop (i, x) in
+// ...`) mutably: such a walk writes its items in place.
+ir_walk_item_mutable: fn(variable: TLocal, variable_two: TLocal?) -> Bool {
+    if variable_two == .Val(second) { return second.mutable }
+    variable.mutable
+}
+
+// `loop b in text.bytes()` (or `loop (i, b) in ...`) with no stride and an
+// immutable item: the walk reads each byte where the text holds it
+// (jet_rt_text_byte_view gives their address and count once), with no List,
+// allocation or copy, where the checked `text.bytes()` builds the List of
+// every byte. The walk holds the text unchanged for every step as
+// ir_text_walk does (ir_text_walk_input), so the address stays live.
+ir_text_bytes_walk: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, label: String?, variable: TLocal, variable_two: TLocal?, text_node: Int, body: [Int], span: Span) {
+    pointer_row: ir_pointer_row(^m)
+    word_row: ir_word_row(^m)
+    int_row: ir_type_row(^m, TYPE_ID_INT) ?? 0
+    item_ty: if variable_two == .Val(second) { second.ty } else { variable.ty }
+    byte_row: ir_value_type_id(^m, p, item_ty) ?? return ir_fail(^b, span, "loop over text bytes")
+    text_value: ir_expr(^m, p, ^b, text_node)
+    if ir_failed(b) || text_value < 0 {
+        return
+    }
+    ir_scope_open(^b)
+    text: ir_text_walk_input(^m, p, ^b, variable, text_value)
+    if ir_failed(b) || text < 0 {
+        return
+    }
+    cell: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.StackAddress, cell, 8, 8, -1, b.line)
+    length: ir_runtime(^m, ^b, "jet_rt_text_byte_view", [Int]{text, cell}, word_row)
+    data: ir_load_word(p, ^m, ^b, cell, 0)
+    index: ir_word_const(^m, ^b, 0)
+    one: ir_word_const(^m, ^b, 1)
+    scope_stop: ir_defer_open_loop_scope(^m, p, ^b, label, body)
+    edge: ir_loop_edge(p, ^m, ^b)
+    exit: ir_open(^b.f, IROp.Block, b.line)
+    _: ir_open(^b.f, IROp.Loop, b.line)
+    more: ir_bool_op(p, ^m, ^b, IROp.Lt, index, length)
+    ir_exit_unless(m, ^b, more, exit)
+    step_block: ir_open(^b.f, IROp.Block, b.line)
+    b.loops.push(IRLoopFrame{label: label.copy(), exit: exit, next: step_block, mark: b.bindings.len(), guards: b.statement_guards.len(), edge: edge, scope_stop: scope_stop})
+    ir_loop_check(^m, ^b)
+    address: ir_word_op(p, ^m, ^b, IROp.Add, data, index)
+    item: ir_load_at(m, ^b, address, 0, byte_row)
+    if variable_two == .Val(second) {
+        position: ir_new_slot(^b, int_row, IRSlotKind.Local, ir_intern_name(^m, variable.name))
+        ir_emit(^b.f, IROp.Copy, position, index, -1, -1, b.line)
+        _: ir_binder_holds(^m, p, ^b, variable, position, span)
+        b.bindings.push(IRBinding{name: variable.name.copy(), slot: position})
+        _: ir_binder_holds(^m, p, ^b, second, item, span)
+        ir_walk_item_named(^m, ^b, item, second)
+        b.bindings.push(IRBinding{name: second.name.copy(), slot: item})
+    } else {
+        _: ir_binder_holds(^m, p, ^b, variable, item, span)
+        ir_walk_item_named(^m, ^b, item, variable)
+        b.bindings.push(IRBinding{name: variable.name.copy(), slot: item})
+    }
+    ir_stmts(^m, p, ^b, body)
+    _: b.loops.pop()
+    ir_end(^b.f, b.line)
+    ir_emit(^b.f, IROp.Add, index, index, one, IR_OVERFLOW_WRAP, b.line)
+    ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    ir_end(^b.f, b.line)
+    ir_loop_join(p, ^m, ^b, edge, true)
+    ir_defer_close_loop_scope(^m, ^b, label)
+    ir_scope_close(^m, ^b)
+}
+
 // Whether `loop x in xs.move()` (or a walk of a fresh List, or one Sema checked as
 // consuming the variable's List, `by_value`) takes the List's items over:
 // the List is moved, fresh or consumed, and its items close (a Close method
@@ -1232,6 +1311,200 @@ ir_lines_source: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, handle_ty: TypeID
     ir_emit(^b.f, IROp.Store, -1, adapter, 16, release_address, b.line)
     ir_emit(^b.f, IROp.Store, -1, adapter, 24, clone_address, b.line)
     ir_runtime(^m, ^b, export, [Int]{adapter, moved, meta}, iter_row)
+}
+
+// The canonical Iter of an Iterator value (BodyHandleOp.IteratorIter), an
+// `Iter<Item>` like any other: the value moves into a heap box an owned
+// runtime source holds (jet_rt_native_iter_iterator_source over a borrowed
+// adapter32, IterSources.jet). Each pull runs lazy.iterator_next, the type's
+// own `next` on the boxed value in place; dropping the Iter runs
+// lazy.iterator_release, the value's drop and the box's free. Every Iter
+// adapter and terminal then reads it as it reads a built-in source.
+ir_iterator_iter: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, next_symbol: String, span: Span) -> Int {
+    cursor_ty: ir_ty(^m, p, b, receiver)
+    cursor_row: ir_value_type(^m, p, cursor_ty) ?? return ir_fail_slot(^b, span, "type {ir_type_name(m, p, cursor_ty)}")
+    if m.types[cursor_row].kind == .Unit {
+        return ir_fail_slot(^b, span, "an Iter over {ir_type_name(m, p, cursor_ty)}, an Iterator with no state")
+    }
+    item_ty: ir_iter_element(m, p, ty)
+    if type_is_none(item_ty) { return ir_fail_slot(^b, span, "Iter of {ir_type_name(m, p, ty)}") }
+    iter_row: ir_value_type(^m, p, ty) ?? return ir_fail_slot(^b, span, "type {ir_type_name(m, p, ty)}")
+    next_helper: ir_iterator_helper(^m, p, ^b, "iterator_next", cursor_ty, next_symbol, span)
+    if next_helper < 0 { return -1 }
+    release_helper: ir_iterator_helper(^m, p, ^b, "iterator_release", cursor_ty, next_symbol, span)
+    if release_helper < 0 { return -1 }
+    meta: ir_lazy_meta(^m, p, ^b, item_ty, span)
+    if ir_failed(b) { return -1 }
+    value: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || value < 0 { return -1 }
+    ir_iterator_source(^m, p, ^b, value, cursor_row, meta, next_helper, release_helper, iter_row)
+}
+
+// The owned runtime source over the Iterator `value` (a `cursor_row` value
+// that moves in): a heap box holding it, read through the borrowed adapter32
+// jet_rt_native_iter_iterator_source copies (IterSources.jet), whose pull runs
+// `next_helper` and whose drop runs `release_helper`.
+ir_iterator_source: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, value: Int, cursor_row: Int, meta: Int, next_helper: Int, release_helper: Int, iter_row: Int) -> Int {
+    pointer_row: ir_pointer_row(^m)
+    boxed: ir_box_alloc(p, ^m, ^b, ir_align8(m.types[cursor_row].size), pointer_row)
+    ir_store_at(^m, p, ^b, boxed, 0, value)
+    adapter: ir_temp(m, ^b, pointer_row)
+    ir_emit(^b.f, IROp.StackAddress, adapter, 32, 8, -1, b.line)
+    ir_emit(^b.f, IROp.Store, -1, adapter, 0, boxed, b.line)
+    next_address: ir_lazy_address(^m, ^b, next_helper)
+    release_address: ir_lazy_address(^m, ^b, release_helper)
+    no_clone: ir_word_const(^m, ^b, 0)
+    ir_emit(^b.f, IROp.Store, -1, adapter, 8, next_address, b.line)
+    ir_emit(^b.f, IROp.Store, -1, adapter, 16, release_address, b.line)
+    ir_emit(^b.f, IROp.Store, -1, adapter, 24, no_clone, b.line)
+    owned: ir_word_const(^m, ^b, 1)
+    ir_runtime(^m, ^b, "jet_rt_native_iter_iterator_source", [Int]{adapter, owned, meta}, iter_row)
+}
+
+// `outer.flatten()` over Iterator items (BodyHandleOp.IteratorFlatten): the
+// runtime flatten adapter over the outer Iter (taken over), which hands each
+// item it pulls to lazy.iterator_child, the item's canonical Iter, and pulls
+// through that until it ends.
+ir_iterator_flatten: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, receiver: Int, next_symbol: String, span: Span) -> Int {
+    source_ty: ir_ty(^m, p, b, receiver)
+    cursor_ty: ir_iter_element(m, p, source_ty)
+    if type_is_none(cursor_ty) { return ir_fail_slot(^b, span, "flatten over {ir_type_name(m, p, source_ty)}") }
+    item_ty: ir_iter_element(m, p, ty)
+    if type_is_none(item_ty) { return ir_fail_slot(^b, span, "Iter of {ir_type_name(m, p, ty)}") }
+    iter_row: ir_value_type(^m, p, ty) ?? return ir_fail_slot(^b, span, "type {ir_type_name(m, p, ty)}")
+    convert_helper: ir_iterator_child_helper(^m, p, ^b, cursor_ty, item_ty, next_symbol, span)
+    if convert_helper < 0 { return -1 }
+    meta: ir_lazy_meta(^m, p, ^b, item_ty, span)
+    if ir_failed(b) { return -1 }
+    source: ir_expr(^m, p, ^b, receiver)
+    if ir_failed(b) || source < 0 { return -1 }
+    convert: ir_lazy_address(^m, ^b, convert_helper)
+    ir_lazy_runtime(p, ^m, ^b, "jet_rt_native_iter_flatten_with", [Int]{source, convert, meta}, iter_row, source)
+}
+
+// The id of lazy.iterator_child(input) -> Iter for the Iterator type
+// `cursor_ty` with items `item_ty`: the value in the slot `input` moves into
+// the owned source ir_iterator_source makes, and the call returns that Iter.
+// Built on first use, keyed by the type as ir_iterator_helper keys its roles.
+ir_iterator_child_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, cursor_ty: TypeID, item_ty: TypeID, next_symbol: String, span: Span) -> Int {
+    key: "lazy.iterator_child<{type_carrier_identity(ir_tid_syntax(m, p, cursor_ty))}>"
+    if ir_keyed_function(m, key) == .Val(known) {
+        if known < 0 { return ir_fail_slot(^b, span, "lazy.iterator_child of {ir_type_name(m, p, cursor_ty)}") }
+        return known
+    }
+    cursor_row: ir_value_type(^m, p, cursor_ty) ?? return ir_fail_slot(^b, span, "type {ir_type_name(m, p, cursor_ty)}")
+    if m.types[cursor_row].kind == .Unit {
+        return ir_fail_slot(^b, span, "a flatten over {ir_type_name(m, p, cursor_ty)}, an Iterator with no state")
+    }
+    next_helper: ir_iterator_helper(^m, p, ^b, "iterator_next", cursor_ty, next_symbol, span)
+    if next_helper < 0 { return -1 }
+    release_helper: ir_iterator_helper(^m, p, ^b, "iterator_release", cursor_ty, next_symbol, span)
+    if release_helper < 0 { return -1 }
+    id: ir_reserve_slot(^m, key)
+    ^a: ir_builder_new(ir_hashed_function(^m, "lazy.iterator_child", key, "jet_ir_lazy_iterator_child_", "", 0))
+    ir_iterator_child_body(^m, p, ^a, cursor_row, item_ty, next_helper, release_helper, span)
+    failed: ir_failed(a)
+    message: a.error.copy()
+    ir_resolve_deferred(^m, p, ^a)
+    m.functions[id] = a.f.move()
+    if failed {
+        ir_function_bind(^m, key, -1)
+        return ir_fail_slot(^b, span, message)
+    }
+    id
+}
+
+// lazy.iterator_child(input) -> Iter: the value the flatten adapter pulled
+// into the slot `input` moves into its own source; the adapter frees the slot
+// and never drops what it held.
+ir_iterator_child_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, cursor_row: Int, item_ty: TypeID, next_helper: Int, release_helper: Int, span: Span) {
+    pointer_row: ir_pointer_row(^m)
+    a.f.result = pointer_row
+    input: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "input"))
+    meta: ir_lazy_meta(^m, p, ^a, item_ty, span)
+    if ir_failed(a) { return }
+    value: ir_load_at(m, ^a, input, 0, cursor_row)
+    source: ir_iterator_source(^m, p, ^a, value, cursor_row, meta, next_helper, release_helper, pointer_row)
+    _: ir_emit(^a.f, IROp.Return, -1, source, -1, -1, a.line)
+}
+
+// The id of helper `role` (iterator_next, iterator_release) of the Iterator
+// type `cursor_ty`, whose `next` is `next_symbol`, built on first use as
+// ir_lazy_helper builds its roles; -1 with `b` failed when its body cannot be
+// built. A type has one Iterator `next`, so the type keys the helper.
+ir_iterator_helper: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, role: String, cursor_ty: TypeID, next_symbol: String, span: Span) -> Int {
+    key: "lazy.{role}<{type_carrier_identity(ir_tid_syntax(m, p, cursor_ty))}>"
+    if ir_keyed_function(m, key) == .Val(known) {
+        if known < 0 { return ir_fail_slot(^b, span, "lazy.{role} of {ir_type_name(m, p, cursor_ty)}") }
+        return known
+    }
+    id: ir_reserve_slot(^m, key)
+    ^a: ir_builder_new(ir_hashed_function(^m, "lazy.{role}", key, "jet_ir_lazy_{role}_", "", 0))
+    if role == "iterator_next" { ir_iterator_next_body(^m, p, ^a, cursor_ty, next_symbol, span) } else { ir_iterator_release_body(^m, p, ^a, cursor_ty, span) }
+    failed: ir_failed(a)
+    message: a.error.copy()
+    ir_resolve_deferred(^m, p, ^a)
+    m.functions[id] = a.f.move()
+    if failed {
+        ir_function_bind(^m, key, -1)
+        return ir_fail_slot(^b, span, message)
+    }
+    id
+}
+
+// lazy.iterator_next(payload, output) -> 0 at end, 1 with the moved item's
+// value in `output`, -1 stopped: one call of the type's `next` on the boxed
+// value. An Aggregate value is its box's own storage, so `payload` is the
+// value; any other is the box, which a `^self` next writes through.
+ir_iterator_next_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, cursor_ty: TypeID, next_symbol: String, span: Span) {
+    pointer_row: ir_pointer_row(^m)
+    word_row: ir_word_row(^m)
+    a.f.result = word_row
+    a.stop_status = true
+    cursor_row: ir_value_type(^m, p, cursor_ty) ?? return ir_fail(^a, span, "type {ir_type_name(m, p, cursor_ty)}")
+    aggregate: m.types[cursor_row].kind == .Aggregate
+    payload: ir_new_slot(^a, if aggregate { cursor_row } else { pointer_row }, IRSlotKind.Param, ir_intern_name(^m, "payload"))
+    output: ir_new_slot(^a, pointer_row, IRSlotKind.Param, ir_intern_name(^m, "output"))
+    next_row: ir_function_row(p, next_symbol) ?? return ir_fail(^a, span, "Iterator `next` of {ir_type_name(m, p, cursor_ty)} is outside the checked program")
+    next_args: ir_owner_args(^m, p, p.functions[next_row], cursor_ty) ?? return ir_fail(^a, span, "Iterator {ir_type_name(m, p, cursor_ty)}, which does not spell its owner's type arguments")
+    ^receiver: payload
+    if !aggregate && ir_receiver_access(p.functions[next_row].kind) != "write" {
+        receiver = ir_load_at(m, ^a, payload, 0, cursor_row)
+    }
+    outcome: ir_call(^m, p, ^a, next_symbol, next_args, receiver, [IRWriteBack]{}, [BodyCallArg]{}, span)
+    if ir_failed(a) || outcome < 0 {
+        return
+    }
+    outcome_ty: ir_row_ty(m, p, a.f.slot_type[outcome])
+    ^item_ty: TYPE_ID_UNIT
+    if ir_type_view(m, p, ir_untag(m, p, outcome_ty)) == .Option(inner) { item_ty = inner } else {
+        return ir_fail(^a, span, "Iterator `next` result {ir_type_name(m, p, outcome_ty)}")
+    }
+    item_row: ir_value_type(^m, p, item_ty) ?? return ir_fail(^a, span, "type {ir_type_name(m, p, item_ty)}")
+    present: ir_option_is_some(p, ^m, ^a, outcome)
+    ir_open_if(^a.f, present, a.line)
+    item: ir_box_take(^m, p, ^a, outcome, 0, item_row)
+    ir_store_at(^m, p, ^a, output, 0, item)
+    moved: ir_word_const(^m, ^a, 1)
+    ir_emit(^a.f, IROp.Return, -1, moved, -1, -1, a.line)
+    ir_end(^a.f, a.line)
+    done: ir_word_const(^m, ^a, 0)
+    _: ir_emit(^a.f, IROp.Return, -1, done, -1, -1, a.line)
+}
+
+// lazy.iterator_release(payload): drops the Iterator value an Iter's source
+// holds and frees its box, once, when the Iter is dropped (IterSources.jet
+// release16).
+ir_iterator_release_body: fn(m: ^IRModule, p: IRProgram, a: ^IRBuilder, cursor_ty: TypeID, span: Span) {
+    pointer_row: ir_pointer_row(^m)
+    cursor_row: ir_value_type(^m, p, cursor_ty) ?? return ir_fail(^a, span, "type {ir_type_name(m, p, cursor_ty)}")
+    aggregate: m.types[cursor_row].kind == .Aggregate
+    payload: ir_new_slot(^a, if aggregate { cursor_row } else { pointer_row }, IRSlotKind.Param, ir_intern_name(^m, "payload"))
+    value: if aggregate { payload } else { ir_load_at(m, ^a, payload, 0, cursor_row) }
+    if ir_has_drop(m, a, value) { ir_emit(^a.f, IROp.Drop, -1, value, -1, -1, a.line) }
+    bytes: ir_word_const(^m, ^a, ir_align8(m.types[cursor_row].size))
+    ir_free(p, ^m, ^a, payload, bytes)
+    _: ir_emit(^a.f, IROp.Return, -1, -1, -1, -1, a.line)
 }
 
 // lazy.line_next(payload, output) -> 0 at end, 1 with the moved line's

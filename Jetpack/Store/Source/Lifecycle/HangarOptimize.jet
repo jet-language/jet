@@ -151,11 +151,11 @@ store_optimize_objects_cas_pool: fn(verification: StoreVerification, roots: Hang
     store_ensure_real_directory(hangar, "Hangar root")!
     store_ensure_real_directory(objects, "Hangar object pool")!
     object_dirs: store_optimize_object_dirs(objects)!
-    _shared_lock: store_with_shared_cas_lock(roots)!
+    _shared_lock: store_shared_cas_lock(roots)!
     ^report: CleanReport.empty()
     loop path in object_dirs {
         sealed: store_check_seal(verification, path, hangar)!
-        shared: store_share_tree_files_unlocked_with_report(verification, roots, path, false)!
+        shared: store_share_tree_files_unlocked_reported(verification, roots, path, false)!
         report.optimized_files += shared.optimized_files
         report.optimized_bytes += shared.optimized_bytes
         if shared.optimized_files > 0 && sealed == .Val(digest) {
@@ -261,7 +261,7 @@ store_verify_hangar_object_unlocked: fn(verification: StoreVerification, roots: 
 STORE_LEGACY_MIGRATION_PARTIAL: ".hangar-migration.partial"
 
 // Copy the pre-cutover user Hangar (`$XDG_STATE_HOME/jet/hangar`) into the
-// native user data Hangar (`$XDG_DATA_HOME/jet/hangar`) via an atomic staged
+// default user Hangar (`foundation_user_hangar_dir`) via an atomic staged
 // rename without consuming or modifying the legacy tree. Explicit
 // `JETPACK_ROOT` roots never migrate. Any escaping link or leftover staging
 // directory fails closed so repair state stays visible.
@@ -274,7 +274,7 @@ store_migrate_legacy_user_hangar: fn(roots: HangarRoots) -[FS, Env, Time]> Store
     if target == legacy || files.exists(target) {
         return
     }
-    partial: files.join(roots.root, STORE_LEGACY_MIGRATION_PARTIAL)
+    partial: files.join(files.dirname(target), STORE_LEGACY_MIGRATION_PARTIAL)
     if !files.exists(partial) && !files.exists(legacy) {
         return
     }
@@ -342,10 +342,13 @@ store_migrate_link_stays_inside: fn(link_path: String, link_target: String, lega
 store_migrate_normalize_lexical: fn(path: String) -> String {
     ^parts: [String]{}
     loop segment in path.split("/") {
-        if segment == "" || segment == "." { skip }
-        if segment == ".." {
-            if parts.len() > 0 { parts.pop().drop("pop parent path segment") }
-            skip
+        if segment == {
+            "" | "." -> skip
+            ".." -> {
+                if parts.len() > 0 { parts.pop().drop("pop parent path segment") }
+                skip
+            }
+            else -> {}
         }
         parts.push(segment)
     }

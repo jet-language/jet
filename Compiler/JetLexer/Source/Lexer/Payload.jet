@@ -599,7 +599,7 @@ lex_payload_from_facts_range: fn(source: [U8], facts: [Int], events: [Int], conf
                 text: intern_source(^tables, source, start, end)
                 built: payload_for(kind, source, facts, index, text, config_surface, allow_reserved_identifiers, depth, ^tables, ^diagnostics)
                 if built.keep {
-                    tokens.push(Token{kind: kind, span: Span{start: start, end: end}, text: text, decoded: built.decoded, literal: built.literal})
+                    tokens.push(Token{kind: kind, span: Span{start: start, end: end}, text: text, decoded: built.decoded.copy(), literal: built.literal})
                 }
             }
         }
@@ -784,7 +784,7 @@ lex_expression: fn(source: [U8], start: Int, end: Int, _config_surface: Bool, al
         token_shift_spans(^nested.tokens[index], start, ^tables.literals)
         index += 1
     }
-    nested.tokens
+    nested.tokens.copy()
 }
 
 only_whitespace: fn(source: [U8], start: Int, end: Int) -> Bool {
@@ -827,44 +827,47 @@ interpolation_end: fn(source: [U8], start: Int, limit: Int) -> Int {
             if comment_depth > 0 { return -1 }
             skip
         }
-        if value == 34 {
-            triple: byte_at(source, cursor + 1) == 34 && byte_at(source, cursor + 2) == 34
-            nested: if triple { scan_triple_string_end(source, cursor, false) } else { scan_plain_string_end(source, cursor, false) }
-            if nested < 0 || nested > limit { return -1 }
-            cursor = nested
-            skip
-        }
-        if value == 39 {
-            nested: scan_char_end(source, cursor)
-            if nested < 0 || nested > limit { return -1 }
-            cursor = nested
-            skip
-        }
-        if value == 96 {
-            ^fence: 0
-            loop cursor + fence < limit && byte_at(source, cursor + fence) == 96 { fence += 1 }
-            ^fence_end: cursor + fence
-            ^closed: false
-            loop fence_end < limit {
-                if byte_at(source, fence_end) != 96 {
-                    fence_end += 1
-                    skip
-                }
-                run_start: fence_end
-                loop fence_end < limit && byte_at(source, fence_end) == 96 { fence_end += 1 }
-                if fence_end - run_start == fence {
-                    closed = true
-                    break
-                }
+        if value == {
+            34 -> {
+                triple: byte_at(source, cursor + 1) == 34 && byte_at(source, cursor + 2) == 34
+                nested: if triple { scan_triple_string_end(source, cursor, false) } else { scan_plain_string_end(source, cursor, false) }
+                if nested < 0 || nested > limit { return -1 }
+                cursor = nested
+                skip
             }
-            if !closed { return -1 }
-            cursor = fence_end
-            skip
-        }
-        if value == 123 { depth += 1 }
-        if value == 125 {
-            depth -= 1
-            if depth == 0 { return cursor }
+            39 -> {
+                nested: scan_char_end(source, cursor)
+                if nested < 0 || nested > limit { return -1 }
+                cursor = nested
+                skip
+            }
+            96 -> {
+                ^fence: 0
+                loop cursor + fence < limit && byte_at(source, cursor + fence) == 96 { fence += 1 }
+                ^fence_end: cursor + fence
+                ^closed: false
+                loop fence_end < limit {
+                    if byte_at(source, fence_end) != 96 {
+                        fence_end += 1
+                        skip
+                    }
+                    run_start: fence_end
+                    loop fence_end < limit && byte_at(source, fence_end) == 96 { fence_end += 1 }
+                    if fence_end - run_start == fence {
+                        closed = true
+                        break
+                    }
+                }
+                if !closed { return -1 }
+                cursor = fence_end
+                skip
+            }
+            123 -> depth += 1
+            125 -> {
+                depth -= 1
+                if depth == 0 { return cursor }
+            }
+            else -> {}
         }
         cursor += utf8_width(source, cursor)
     }
@@ -923,91 +926,94 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
             cursor += 1
             skip
         }
-        if value == 10 {
-            literal.push(U8{10})
-            decoded.push(U8{10})
-            cursor += 1
-            if triple { at_line_start = true }
-            skip
-        }
-        if value == 92 {
-            // A typed head's body keeps each backslash as written. `\"` and
-            // `\\` stay pairs, so the text ends where plain text would.
-            if raw_head {
-                literal.push(U8{92})
-                decoded.push(U8{92})
-                paired: byte_at(source, cursor + 1)
-                if {
-                    paired == 34 || paired == 92 -> {
-                        literal.push(U8{paired})
-                        decoded.push(U8{paired})
-                        cursor += 2
-                    }
-                    else -> { cursor += 1 }
-                }
+        if value == {
+            10 -> {
+                literal.push(U8{10})
+                decoded.push(U8{10})
+                cursor += 1
+                if triple { at_line_start = true }
                 skip
             }
-            next_value: byte_at(source, cursor + 1)
-            if byte_head && next_value == 120 {
-                high: hex_value(byte_at(source, cursor + 2))
-                low: hex_value(byte_at(source, cursor + 3))
-                if high >= 0 && low >= 0 && cursor + 3 < end {
-                    if literal.len() > 0 {
-                        append_text_part(^parts, literal_start, cursor, name_intern_bytes(^tables.names, literal, 0, literal.len()))
-                        literal = [U8]{}
+            92 -> {
+                // A typed head's body keeps each backslash as written. `\"` and
+                // `\\` stay pairs, so the text ends where plain text would.
+                if raw_head {
+                    literal.push(U8{92})
+                    decoded.push(U8{92})
+                    paired: byte_at(source, cursor + 1)
+                    if {
+                        paired == 34 || paired == 92 -> {
+                            literal.push(U8{paired})
+                            decoded.push(U8{paired})
+                            cursor += 2
+                        }
+                        else -> { cursor += 1 }
                     }
-                    parts.push(
-                        StringPart{
-                            kind: STRING_PART_BYTE,
-                            span: Span{start: cursor, end: cursor + 4},
-                            text: name_empty(),
-                            byte: high * 16 + low,
-                            tokens: [Token]{},
-                        },
-                    )
-                    cursor += 4
-                    literal_start = cursor
                     skip
                 }
-                add_diagnostic(^diagnostics, "E0001", cursor, cursor + 4, "`\\x` needs two hexadecimal digits", "a byte escape writes one byte as `\\xNN`, where both digits are hexadecimal", "write two hexadecimal digits after `\\x`, for example `\\x00`")
-                cursor += 2
-                skip
-            }
-            if next_value == 117 {
-                // A byte literal holds bytes, so a scalar escape has no place
-                // in one; it still spans its braces, which open no hole.
-                if byte_head {
-                    ^skipped: [Diagnostic]{}
-                    escape: read_scalar_escape(source, cursor, end, 0, ^skipped)
-                    add_diagnostic(^diagnostics, "E0001", cursor, escape.end, "a byte literal has no `\\u{{…}}` escape", "a byte literal holds bytes, and `\\u{{H}}` names a Unicode scalar, which can take several bytes", "write each byte as `\\xNN`, or use a String")
+                next_value: byte_at(source, cursor + 1)
+                if byte_head && next_value == 120 {
+                    high: hex_value(byte_at(source, cursor + 2))
+                    low: hex_value(byte_at(source, cursor + 3))
+                    if high >= 0 && low >= 0 && cursor + 3 < end {
+                        if literal.len() > 0 {
+                            append_text_part(^parts, literal_start, cursor, name_intern_bytes(^tables.names, literal, 0, literal.len()))
+                            literal = [U8]{}
+                        }
+                        parts.push(
+                            StringPart{
+                                kind: STRING_PART_BYTE,
+                                span: Span{start: cursor, end: cursor + 4},
+                                text: name_empty(),
+                                byte: high * 16 + low,
+                                tokens: [Token]{},
+                            },
+                        )
+                        cursor += 4
+                        literal_start = cursor
+                        skip
+                    }
+                    add_diagnostic(^diagnostics, "E0001", cursor, cursor + 4, "`\\x` needs two hexadecimal digits", "a byte escape writes one byte as `\\xNN`, where both digits are hexadecimal", "write two hexadecimal digits after `\\x`, for example `\\x00`")
+                    cursor += 2
+                    skip
+                }
+                if next_value == 117 {
+                    // A byte literal holds bytes, so a scalar escape has no place
+                    // in one; it still spans its braces, which open no hole.
+                    if byte_head {
+                        ^skipped: [Diagnostic]{}
+                        escape: read_scalar_escape(source, cursor, end, 0, ^skipped)
+                        add_diagnostic(^diagnostics, "E0001", cursor, escape.end, "a byte literal has no `\\u{{…}}` escape", "a byte literal holds bytes, and `\\u{{H}}` names a Unicode scalar, which can take several bytes", "write each byte as `\\xNN`, or use a String")
+                        cursor = escape.end
+                        skip
+                    }
+                    escape: read_scalar_escape(source, cursor, end, 0, ^diagnostics)
+                    if escape.scalar >= 0 {
+                        push_scalar(^literal, escape.scalar)
+                        push_scalar(^decoded, escape.scalar)
+                    }
                     cursor = escape.end
                     skip
                 }
-                escape: read_scalar_escape(source, cursor, end, 0, ^diagnostics)
-                if escape.scalar >= 0 {
-                    push_scalar(^literal, escape.scalar)
-                    push_scalar(^decoded, escape.scalar)
+                escaped: escape_value(next_value)
+                escape_width: utf8_width(source, cursor + 1)
+                escape_end: cursor + 1 + escape_width
+                if {
+                    escaped < 0 && defer_escapes -> {
+                        escapes.push(TextEscape{span: Span{start: cursor, end: escape_end}, bytes: packed_bytes(source, cursor + 1, escape_end), before: diagnostics.len()})
+                    }
+                    escaped < 0 -> {
+                        add_unknown_escape(^diagnostics, cursor, escape_end, foundation_byte_text(source, cursor + 1, escape_end))
+                    }
+                    else -> {
+                        push_ascii_byte(^literal, escaped)
+                        push_ascii_byte(^decoded, escaped)
+                    }
                 }
-                cursor = escape.end
+                cursor = escape_end
                 skip
             }
-            escaped: escape_value(next_value)
-            escape_width: utf8_width(source, cursor + 1)
-            escape_end: cursor + 1 + escape_width
-            if {
-                escaped < 0 && defer_escapes -> {
-                    escapes.push(TextEscape{span: Span{start: cursor, end: escape_end}, bytes: packed_bytes(source, cursor + 1, escape_end), before: diagnostics.len()})
-                }
-                escaped < 0 -> {
-                    add_unknown_escape(^diagnostics, cursor, escape_end, foundation_byte_text(source, cursor + 1, escape_end))
-                }
-                else -> {
-                    push_ascii_byte(^literal, escaped)
-                    push_ascii_byte(^decoded, escaped)
-                }
-            }
-            cursor = escape_end
-            skip
+            else -> {}
         }
         if value == 123 && byte_at(source, cursor + 1) == 123 {
             literal.push(U8{123})
@@ -1032,51 +1038,57 @@ decode_string_content: fn(source: [U8], start: Int, end: Int, triple: Bool, inde
                 next_byte: byte_at(source, cursor)
                 literal.push(U8{(next_byte) & 255})
                 decoded.push(U8{(next_byte) & 255})
-                if next_byte == 123 { nesting += 1 }
-                if next_byte == 125 { nesting -= 1 }
+                if next_byte == {
+                    123 -> nesting += 1
+                    125 -> nesting -= 1
+                    else -> {}
+                }
                 cursor += 1
             }
             skip
         }
-        if value == 125 {
-            add_diagnostic(^diagnostics, "E0001", cursor, cursor + 1, "a lone `}}` inside quoted text", "inside quoted text, `{{` and `}}` mark an interpolated value, so a literal brace is doubled", "write `}}}}` to print a `}}`")
-            cursor += 1
-            skip
-        }
-        if value == 123 {
-            close: interpolation_end(source, cursor, end)
-            if close < 0 {
-                add_diagnostic(^diagnostics, "E0002", cursor, end, "this `{{` never gets a matching `}}`", "`{{` inside quoted text starts an interpolated value and needs a closing `}}` before the text ends; escaped braces use `{{{{`/`}}}}`, while raw backtick strings keep braces literal", "add a `}}` after the value, write `{{{{` for an escaped brace, or write the text as ``…`` for raw text")
-                valid = false
-                cursor = end
-                break
+        if value == {
+            125 -> {
+                add_diagnostic(^diagnostics, "E0001", cursor, cursor + 1, "a lone `}}` inside quoted text", "inside quoted text, `{{` and `}}` mark an interpolated value, so a literal brace is doubled", "write `}}}}` to print a `}}`")
+                cursor += 1
+                skip
             }
-            if only_whitespace(source, cursor + 1, close) {
-                add_diagnostic(^diagnostics, "E0003", cursor, close + 1, "there's nothing inside this `{{ }}` to show", "interpolation puts a value into the text, so the braces need a value", "put a value inside, like `{{name}}`, or write `{{{{}}}}` for literal braces")
+            123 -> {
+                close: interpolation_end(source, cursor, end)
+                if close < 0 {
+                    add_diagnostic(^diagnostics, "E0002", cursor, end, "this `{{` never gets a matching `}}`", "`{{` inside quoted text starts an interpolated value and needs a closing `}}` before the text ends; escaped braces use `{{{{`/`}}}}`, while raw backtick strings keep braces literal", "add a `}}` after the value, write `{{{{` for an escaped brace, or write the text as ``…`` for raw text")
+                    valid = false
+                    cursor = end
+                    break
+                }
+                if only_whitespace(source, cursor + 1, close) {
+                    add_diagnostic(^diagnostics, "E0003", cursor, close + 1, "there's nothing inside this `{{ }}` to show", "interpolation puts a value into the text, so the braces need a value", "put a value inside, like `{{name}}`, or write `{{{{}}}}` for literal braces")
+                    cursor = close + 1
+                    literal_start = cursor
+                    skip
+                }
+                if literal.len() > 0 {
+                    append_text_part(^parts, literal_start, cursor, name_intern_bytes(^tables.names, literal, 0, literal.len()))
+                    literal = [U8]{}
+                }
+                expr_start: cursor + 1
+                part_span: Span{start: cursor, end: close + 1}
+                children: lex_expression(source, expr_start, close, config_surface, allow_reserved_identifiers, depth, part_span, ^tables, ^diagnostics)
+                parts.push(
+                    StringPart{
+                        kind: STRING_PART_INTERPOLATION,
+                        span: part_span,
+                        text: intern_source(^tables, source, expr_start, close),
+                        byte: 0,
+                        tokens: children,
+                    },
+                )
+                interpolations += 1
                 cursor = close + 1
                 literal_start = cursor
                 skip
             }
-            if literal.len() > 0 {
-                append_text_part(^parts, literal_start, cursor, name_intern_bytes(^tables.names, literal, 0, literal.len()))
-                literal = [U8]{}
-            }
-            expr_start: cursor + 1
-            part_span: Span{start: cursor, end: close + 1}
-            children: lex_expression(source, expr_start, close, config_surface, allow_reserved_identifiers, depth, part_span, ^tables, ^diagnostics)
-            parts.push(
-                StringPart{
-                    kind: STRING_PART_INTERPOLATION,
-                    span: part_span,
-                    text: intern_source(^tables, source, expr_start, close),
-                    byte: 0,
-                    tokens: children,
-                },
-            )
-            interpolations += 1
-            cursor = close + 1
-            literal_start = cursor
-            skip
+            else -> {}
         }
         if value >= 0 && value < 128 {
             literal.push(U8{value})
@@ -1414,12 +1426,11 @@ identifier_respelling: fn(source: [U8], start: Int, end: Int, allow_reserved_ide
 
 scalar_codepoint: fn(source: [U8], start: Int, width: Int) -> Int {
     first: byte_at(source, start)
-    if width == 2 { return (first - 192) * 64 + (byte_at(source, start + 1) - 128) }
-    if width == 3 {
-        return (first - 224) * 4096 + (byte_at(source, start + 1) - 128) * 64 + (byte_at(source, start + 2) - 128)
-    }
-    if width == 4 {
-        return (first - 240) * 262144 + (byte_at(source, start + 1) - 128) * 4096 + (byte_at(source, start + 2) - 128) * 64 + (byte_at(source, start + 3) - 128)
+    if width == {
+        2 -> return (first - 192) * 64 + (byte_at(source, start + 1) - 128)
+        3 -> return (first - 224) * 4096 + (byte_at(source, start + 1) - 128) * 64 + (byte_at(source, start + 2) - 128)
+        4 -> return (first - 240) * 262144 + (byte_at(source, start + 1) - 128) * 4096 + (byte_at(source, start + 2) - 128) * 64 + (byte_at(source, start + 3) - 128)
+        else -> {}
     }
     first
 }
@@ -1448,8 +1459,11 @@ codepoint_hex: fn(value: Int) -> String {
 
 printable_character: fn(source: [U8], start: Int, width: Int) -> String {
     value: byte_at(source, start)
-    if value == 0 { return "\\0" }
-    if value == 9 { return "\\t" }
+    if value == {
+        0 -> return "\\0"
+        9 -> return "\\t"
+        else -> {}
+    }
     scalar: foundation_byte_text(source, start, start + width)
     if unicode.display_width(scalar) == 0 {
         return codepoint_hex(scalar_codepoint(source, start, width))
@@ -1488,48 +1502,51 @@ gap_diagnostic: fn(source: [U8], facts: [Int], start: Int, end: Int, config_surf
             if cursor < end { cursor += 1 }
             skip
         }
-        if value == 34 {
-            index: fact_index_at(facts, cursor)
-            triple: byte_at(source, cursor + 1) == 34 && byte_at(source, cursor + 2) == 34
-            if triple {
-                if {
-                    raw_foreign_body_at(source, facts, index) -> {
-                        add_diagnostic(^diagnostics, "E0002", cursor, source.len(), "this raw foreign body never gets a closing `\"\"\"`", "a `#FFI` body preserves everything between its opening and closing `\"\"\"`", "add a closing `\"\"\"` after the foreign source")
+        if value == {
+            34 -> {
+                index: fact_index_at(facts, cursor)
+                triple: byte_at(source, cursor + 1) == 34 && byte_at(source, cursor + 2) == 34
+                if triple {
+                    if {
+                        raw_foreign_body_at(source, facts, index) -> {
+                            add_diagnostic(^diagnostics, "E0002", cursor, source.len(), "this raw foreign body never gets a closing `\"\"\"`", "a `#FFI` body preserves everything between its opening and closing `\"\"\"`", "add a closing `\"\"\"` after the foreign source")
+                        }
+                        else -> {
+                            add_diagnostic(^diagnostics, "E0002", cursor, source.len(), "this multi-line text never gets a closing `\"\"\"`", "a multi-line string starts and ends with `\"\"\"`", "add a closing `\"\"\"` on its own line")
+                        }
                     }
-                    else -> {
-                        add_diagnostic(^diagnostics, "E0002", cursor, source.len(), "this multi-line text never gets a closing `\"\"\"`", "a multi-line string starts and ends with `\"\"\"`", "add a closing `\"\"\"` on its own line")
-                    }
+                    return
                 }
+                // An unclosed string still reports what its body teaches
+                // (escapes, lone braces, holes) up to the line end; an unclosed
+                // `{` hole is then its one error, else the quote is. Text a typed
+                // head may take reports as that head's body.
+                modes: string_head_modes(source, facts, index)
+                scanned: scan_plain_string_end(source, cursor, modes.raw_head)
+                stop: if scanned < 0 { -scanned - 1 } else { scanned }
+                ^unreported: [TextEscape]{}
+                body: decode_string_content(source, cursor + 1, stop, false, 0, modes.raw_head, modes.byte_head, config_surface, allow_reserved_identifiers, depth, ^tables, ^diagnostics, false, ^unreported)
+                if body.valid {
+                    add_diagnostic(^diagnostics, "E0002", cursor, stop, "this text never gets a closing quote", "a piece of text must start and end with a `\"` on the same line", "add a closing `\"` before the end of the line")
+                }
+                cursor = stop
+                skip
+            }
+            96 -> {
+                ^fence: 0
+                loop byte_at(source, cursor + fence) == 96 { fence += 1 }
+                plural: if fence == 1 { "" } else { "s" }
+                add_diagnostic(^diagnostics, "E0002", cursor, source.len(), "this raw text never gets a closing backtick fence", "a raw string closes with a backtick run that has the same length as its opening run", "add a closing fence of {fence} backtick{plural}")
                 return
             }
-            // An unclosed string still reports what its body teaches
-            // (escapes, lone braces, holes) up to the line end; an unclosed
-            // `{` hole is then its one error, else the quote is. Text a typed
-            // head may take reports as that head's body.
-            modes: string_head_modes(source, facts, index)
-            scanned: scan_plain_string_end(source, cursor, modes.raw_head)
-            stop: if scanned < 0 { -scanned - 1 } else { scanned }
-            ^unreported: [TextEscape]{}
-            body: decode_string_content(source, cursor + 1, stop, false, 0, modes.raw_head, modes.byte_head, config_surface, allow_reserved_identifiers, depth, ^tables, ^diagnostics, false, ^unreported)
-            if body.valid {
-                add_diagnostic(^diagnostics, "E0002", cursor, stop, "this text never gets a closing quote", "a piece of text must start and end with a `\"` on the same line", "add a closing `\"` before the end of the line")
-            }
-            cursor = stop
-            skip
-        }
-        if value == 96 {
-            ^fence: 0
-            loop byte_at(source, cursor + fence) == 96 { fence += 1 }
-            plural: if fence == 1 { "" } else { "s" }
-            add_diagnostic(^diagnostics, "E0002", cursor, source.len(), "this raw text never gets a closing backtick fence", "a raw string closes with a backtick run that has the same length as its opening run", "add a closing fence of {fence} backtick{plural}")
-            return
-        }
-        if value == 39 {
-            if cursor + 1 >= source.len() {
+            39 -> {
+                if cursor + 1 >= source.len() {
+                    return
+                }
+                add_diagnostic(^diagnostics, "E0002", cursor, source.len(), "a character literal must be exactly one character", "write `'x'` with a single character between the quotes", "use a String for longer text")
                 return
             }
-            add_diagnostic(^diagnostics, "E0002", cursor, source.len(), "a character literal must be exactly one character", "write `'x'` with a single character between the quotes", "use a String for longer text")
-            return
+            else -> {}
         }
         width: utf8_width(source, cursor)
         // A bidirectional control has its own report (E0088).
@@ -1560,11 +1577,11 @@ payload_for: fn(kind: Int, source: [U8], facts: [Int], index: Int, text: Name, c
             }
         }
         number: numeric_payload(kind, source, start, end, ^tables, ^diagnostics)
-        return {decoded: number.decoded, keep: true, literal: number.literal}
+        return {decoded: number.decoded.copy(), keep: true, literal: number.literal}
     }
     if kind == TOKEN_FLOAT || kind == TOKEN_UNIT_NUMBER {
         number: numeric_payload(kind, source, start, end, ^tables, ^diagnostics)
-        return {decoded: number.decoded, keep: true, literal: number.literal}
+        return {decoded: number.decoded.copy(), keep: true, literal: number.literal}
     }
     if kind == TOKEN_STRING {
         triple: end - start >= 6 && source[start] == (U8{34}) && source[start + 1] == (U8{34}) && source[start + 2] == (U8{34})
@@ -1649,7 +1666,7 @@ string_readings_payload: fn(source: [U8], start: Int, end: Int, raw_head: Bool, 
 lexed_from: fn(source: [U8], config_surface: Bool, allow_reserved_identifiers: Bool) -> Lexed {
     ^tables: token_tables()
     raw: lex_payload_at_depth(source, config_surface, allow_reserved_identifiers, 0, ^tables)
-    Lexed{tokens: raw.tokens, tables: tables, diagnostics: raw.diagnostics}
+    Lexed{tokens: raw.tokens.copy(), tables: tables, diagnostics: raw.diagnostics.copy()}
 }
 
 lex_payload: fn(source: [U8], config_surface: Bool) -> Lexed {

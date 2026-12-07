@@ -1,0 +1,502 @@
+// The source lens: each checked file whole, as the compiler checks it,
+// printed by `jet fmt`'s printer with what each marker made inlined under a
+// comment naming the marker, its Meta role and where it was written: each
+// item a marker template generated, each impl block a derive attached, and
+// each wrap a marker lowered (sema_user_wrap_lower_module) around a
+// function's body, an expression or a block. It reads the checked items
+// only: a generated item is one whose span lies in a marker declaration or
+// use of the module, or that another module's template wrote
+// (Func.definition_module); a wrap is the generated wrap call. The text is
+// the same every run, and is the file's companion under
+// BUILD_SESSION_EXPANDED_DIR: `jet inspect expand --lens source` (JetCLI
+// Expand.jet) prints and writes it, and a `jet build` image places the
+// functions a marker made at their labels there (jet_driver_expand_companions).
+use {
+    jet_foundation.[ASTTables, ExprNode, FnBody, Func, Item, Marker, NameTable, Span, StmtNode, TraitImplBlock]
+    jet_foundation.[ast_expr_call_value, ast_expr_kind, ast_expr_lambda, ast_expr_method_call, ast_expr_struct_lit, ast_module_is_code, ast_name_text, ast_program, ast_stmt_expr, ast_stmt_kind, ast_visit_body, diagnostic_column_at, diagnostic_line_at, name_empty]
+    jet_lexer.[Token]
+    jet_parser.[jfmt_fmt_func, jfmt_fmt_item, jfmt_fmt_trait_impl_block, jfmt_new, jfmt_out_text]
+    jet_sema.[SemaRegistrationModule, SemaSourceOrigin]
+}
+
+// A marker declaration or use of one module, by the span its output points
+// into.
+JetDriverExpandMarker: struct {
+    name: String,
+    span: Span,
+}
+
+jet_driver_expand_markers: fn(names: NameTable, items: [Item], markers: ^[JetDriverExpandMarker]) {
+    loop item in items {
+        if item == {
+            .MarkerDecl(declaration) -> markers.push(JetDriverExpandMarker{name: ast_name_text(names, declaration.name), span: declaration.span})
+            .Func(function) -> jet_driver_expand_marker_uses(names, function.markers, ^markers)
+            .Struct(structure) -> {
+                // A marker type: its template generates what lies in it.
+                if structure.marker != None { markers.push(JetDriverExpandMarker{name: ast_name_text(names, structure.name), span: structure.span}) }
+                jet_driver_expand_marker_uses(names, structure.type_markers, ^markers)
+                loop method in structure.methods { jet_driver_expand_marker_uses(names, method.markers, ^markers) }
+            }
+            .Enum(enumeration) -> {
+                jet_driver_expand_marker_uses(names, enumeration.type_markers, ^markers)
+                loop method in enumeration.methods { jet_driver_expand_marker_uses(names, method.markers, ^markers) }
+            }
+            .Impl(implementation) -> {
+                loop method in implementation.methods { jet_driver_expand_marker_uses(names, method.markers, ^markers) }
+            }
+            .Module(code) -> {
+                if ast_module_is_code(code) && code.body == .Val(body) { jet_driver_expand_markers(names, body, ^markers) }
+            }
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .FactDecl(_) -> {}
+        }
+    }
+}
+
+jet_driver_expand_marker_uses: fn(names: NameTable, uses: [Marker], markers: ^[JetDriverExpandMarker]) {
+    loop marker in uses {
+        markers.push(JetDriverExpandMarker{name: ast_name_text(names, marker.name), span: marker.span})
+    }
+}
+
+// The index of the marker whose declaration or use holds all of `span`: the
+// one that generated an item spanning there, or -1. The innermost holder
+// wins; an item never holds itself, and a marked item's own span runs past
+// its markers.
+jet_driver_expand_owner: fn(markers: [JetDriverExpandMarker], span: Span) -> Int {
+    ^owner: -1
+    ^width: -1
+    loop (index, marker) in markers {
+        if span == marker.span || span.start < marker.span.start || span.end > marker.span.end { skip }
+        holder_width: marker.span.end - marker.span.start
+        if width < 0 || holder_width < width {
+            owner = index
+            width = holder_width
+        }
+    }
+    owner
+}
+
+// One wrap a marker lowered: a generated `Name{…}.wrap(fn() { … })` call
+// whose method and marker value share the application's span. `block` is a
+// wrapped block, whose thunk calls the block in place as a sealed closure
+// (LambdaMeta.value_block); otherwise the thunk holds the wrapped
+// expression or, outermost in a function, the function's body.
+JetDriverExpandWrap: struct {
+    marker: String,
+    span: Span,
+    block: Bool,
+}
+
+jet_driver_expand_wrap_at: fn(tables: ASTTables, names: NameTable, expression: ExprNode) -> JetDriverExpandWrap? {
+    if ast_expr_kind(tables, expression) != .MethodCall { return None }
+    call: ast_expr_method_call(tables, expression)
+    if ast_name_text(names, call.method) != "wrap" || call.args.len() != 1 { return None }
+    if ast_expr_kind(tables, call.receiver) != .StructLit || ast_expr_kind(tables, call.args[0].expr) != .Lambda { return None }
+    value: ast_expr_struct_lit(tables, call.receiver)
+    if value.span != call.method_span { return None }
+    thunk: ast_expr_lambda(tables, call.args[0].expr).lambda
+    if thunk.params.len() != 0 { return None }
+    marker: if value.import_ns != name_empty() { "{ast_name_text(names, value.import_ns)}.{ast_name_text(names, value.type_name)}" } else { ast_name_text(names, value.type_name) }
+    ^block: false
+    if thunk.body == .Block(statements) {
+        if statements.len() == 1 && ast_stmt_kind(tables, statements[0]) == .Expr {
+            inner: ast_stmt_expr(tables, statements[0]).expr
+            if ast_expr_kind(tables, inner) == .CallValue {
+                callee: ast_expr_call_value(tables, inner).callee
+                block = ast_expr_kind(tables, callee) == .Lambda && ast_expr_lambda(tables, callee).lambda.meta.value_block != None
+            }
+        }
+    }
+    Val(JetDriverExpandWrap{marker: marker, span: Span{start: value.span.start, end: value.span.end}, block: block})
+}
+
+// The wraps lowered around a whole function `body`, outermost first: the
+// body is one wrap call, nested once per wrap.
+jet_driver_expand_wraps: fn(tables: ASTTables, names: NameTable, body: [StmtNode]) -> [JetDriverExpandWrap] {
+    ^wraps: [JetDriverExpandWrap]{}
+    jet_driver_expand_wraps_into(tables, names, body, ^wraps)
+    wraps
+}
+
+jet_driver_expand_wraps_into: fn(tables: ASTTables, names: NameTable, body: [StmtNode], wraps: ^[JetDriverExpandWrap]) {
+    if body.len() != 1 || ast_stmt_kind(tables, body[0]) != .Expr { return }
+    expression: ast_stmt_expr(tables, body[0]).expr
+    found: jet_driver_expand_wrap_at(tables, names, expression) ?? return
+    wraps.push(found)
+    call: ast_expr_method_call(tables, expression)
+    thunk: ast_expr_lambda(tables, call.args[0].expr).lambda
+    if thunk.body == .Block(statements) { jet_driver_expand_wraps_into(tables, names, statements, ^wraps) }
+}
+
+jet_driver_expand_text: fn(tables: ASTTables, names: NameTable, item: Item) -> String {
+    ^formatter: jfmt_new(names, ast_program(), "", [Token]{}, false)
+    jfmt_fmt_item(tables, tables, ^formatter, item)
+    jfmt_out_text(formatter)
+}
+
+jet_driver_expand_function_text: fn(tables: ASTTables, names: NameTable, function: Func) -> String {
+    ^formatter: jfmt_new(names, ast_program(), "", [Token]{}, false)
+    jfmt_fmt_func(tables, tables, ^formatter, function, false)
+    jfmt_out_text(formatter)
+}
+
+jet_driver_expand_block_text: fn(tables: ASTTables, names: NameTable, block: TraitImplBlock) -> String {
+    ^formatter: jfmt_new(names, ast_program(), "", [Token]{}, false)
+    jfmt_fmt_trait_impl_block(tables, tables, ^formatter, block)
+    jfmt_out_text(formatter)
+}
+
+// One labeled piece of a file's expansion: what `marker` (empty for a
+// marker of another module; the comma-joined chain for a function's wraps)
+// made in `role` for `name` at `span`. `text` is the printed source the
+// piece made, or empty when the enclosing item's text already shows it; a
+// function's wraps carry the whole lowered function, shown by `--marker`,
+// which the file shows in place. `lowered` is the span of the code the
+// marker made whole: the function a wrap chain lowered, or the item a
+// template generated; None for a label of code inside a written function
+// and for a derive's block.
+JetDriverExpandPiece: struct {
+    kind: String,
+    marker: String,
+    role: String,
+    name: String,
+    span: Span,
+    heading: String,
+    text: String,
+    lowered: Span?{None},
+}
+
+// The comment line that labels a piece of the file `path`, whose text is
+// `source`.
+jet_driver_expand_label: fn(path: String, source: String, span: Span, heading: String) -> String {
+    "// {path}:{diagnostic_line_at(source, span.start)}:{diagnostic_column_at(source, span.start)}: {heading}"
+}
+
+// The wraps lowered into `function`: the chain around its whole body,
+// outermost first, then each wrapped expression or block in its body, in
+// source order.
+jet_driver_expand_function: fn(tables: ASTTables, names: NameTable, function: Func, owner: String?, pieces: ^[JetDriverExpandPiece]) {
+    name: if owner == .Val(value) { "{value}.{ast_name_text(names, function.name)}" } else { ast_name_text(names, function.name) }
+    chain: jet_driver_expand_wraps(tables, names, function.body)
+    if chain.len() > 0 {
+        shown: [loop link in chain { "`#{link.marker}`" }]
+        written: [loop link in chain { "{link.marker}" }]
+        pieces.push(JetDriverExpandPiece{kind: "wrap", marker: written.join(","), role: "Meta.Wrap", name: "{name}", span: Span{start: function.name_span.start, end: function.name_span.end}, heading: "{shown.join(" then ")} wrap `{name}` (Meta.Wrap), outermost first", text: jet_driver_expand_function_text(tables, names, function), lowered: Val(Span{start: function.span.start, end: function.span.end})})
+    }
+    ^inner: [JetDriverExpandWrap]{}
+    ast_visit_body(tables, tables, function.body, fn(^inner, expression: ExprNode) {
+        if jet_driver_expand_wrap_at(tables, names, expression) == .Val(found) { inner.push(found) }
+    }, true)
+    inner.sort_by(fn(left: JetDriverExpandWrap, right: JetDriverExpandWrap) { left.span.start <=> right.span.start })
+    loop wrap in inner {
+        ^in_chain: false
+        loop link in chain {
+            if link.span == wrap.span { in_chain = true }
+        }
+        if in_chain { skip }
+        what: if wrap.block { "a block" } else { "an expression" }
+        pieces.push(JetDriverExpandPiece{kind: "wrap", marker: "{wrap.marker}", role: "Meta.Wrap", name: "{name}", span: Span{start: wrap.span.start, end: wrap.span.end}, heading: "`#{wrap.marker}` wraps {what} in `{name}` (Meta.Wrap)", text: ""})
+    }
+}
+
+// Whether a marker generated `item`, whose `span` and `definition_module`
+// are given; if so `pieces` gains it, its whole printed text.
+jet_driver_expand_generated: fn(tables: ASTTables, names: NameTable, markers: [JetDriverExpandMarker], item: Item, name: String, span: Span, definition_module: String, pieces: ^[JetDriverExpandPiece]) -> Bool {
+    at: jet_driver_expand_owner(markers, span)
+    if at < 0 && definition_module == "" { return false }
+    owner: if at >= 0 { "{markers[at].name}" } else { "" }
+    shown: if {
+        owner == "" -> "a marker of {definition_module}"
+        definition_module != "" -> "`#{owner}` of {definition_module}"
+        else -> "`#{owner}`"
+    }
+    pieces.push(JetDriverExpandPiece{kind: "generated", marker: owner, role: "Meta.Generate", name: "{name}", span: Span{start: span.start, end: span.end}, heading: "generated by {shown} (Meta.Generate)", text: jet_driver_expand_text(tables, names, item), lowered: Val(Span{start: span.start, end: span.end})})
+    true
+}
+
+// The blocks a derive attached to `owner`. A struct's printed text leaves
+// them out, so each carries its own text; an enum's prints them in its body
+// (`printed_inside`), so each is a label.
+jet_driver_expand_blocks: fn(tables: ASTTables, names: NameTable, owner: String, blocks: [TraitImplBlock], span: Span, printed_inside: Bool, pieces: ^[JetDriverExpandPiece]) {
+    loop block in blocks {
+        if !block.compiler_generated { skip }
+        trait_name: ast_name_text(names, block.trait_name)
+        at: if block.span == .Val(block_span) { Span{start: block_span.start, end: block_span.end} } else { Span{start: span.start, end: span.end} }
+        heading: if printed_inside { "`{trait_name}` derived on `{owner}` (Meta.Generate), printed in its body" } else { "`{trait_name}` derived on `{owner}` (Meta.Generate)" }
+        text: if printed_inside { "" } else { jet_driver_expand_block_text(tables, names, block) }
+        pieces.push(JetDriverExpandPiece{kind: "derived", marker: "{trait_name}", role: "Meta.Generate", name: "{owner}.{trait_name}", span: at, heading: heading, text: text})
+    }
+}
+
+// The pieces markers made in or as `item`, in source order, and whether the
+// item's own text prints after their labels (false when a marker made the
+// item itself, whose piece carries the text).
+jet_driver_expand_item: fn(tables: ASTTables, names: NameTable, markers: [JetDriverExpandMarker], item: Item, pieces: ^[JetDriverExpandPiece]) -> Bool {
+    if item == {
+        .Func(function) -> {
+            if jet_driver_expand_generated(tables, names, markers, item, ast_name_text(names, function.name), function.span, function.definition_module, ^pieces) { return false }
+            jet_driver_expand_function(tables, names, function, None, ^pieces)
+        }
+        .Struct(structure) -> {
+            owner: ast_name_text(names, structure.name)
+            if jet_driver_expand_generated(tables, names, markers, item, owner, structure.span, "", ^pieces) { return false }
+            loop method in structure.methods { jet_driver_expand_function(tables, names, method, Val("{owner}"), ^pieces) }
+            loop block in structure.trait_impls {
+                if block.compiler_generated { skip }
+                loop method in block.methods { jet_driver_expand_function(tables, names, method, Val("{owner}"), ^pieces) }
+            }
+            jet_driver_expand_blocks(tables, names, owner, structure.trait_impls, structure.name_span, false, ^pieces)
+        }
+        .Enum(enumeration) -> {
+            owner: ast_name_text(names, enumeration.name)
+            if jet_driver_expand_generated(tables, names, markers, item, owner, enumeration.span, "", ^pieces) { return false }
+            loop method in enumeration.methods { jet_driver_expand_function(tables, names, method, Val("{owner}"), ^pieces) }
+            loop block in enumeration.trait_impls {
+                if block.compiler_generated { skip }
+                loop method in block.methods { jet_driver_expand_function(tables, names, method, Val("{owner}"), ^pieces) }
+            }
+            jet_driver_expand_blocks(tables, names, owner, enumeration.trait_impls, enumeration.name_span, true, ^pieces)
+        }
+        .Impl(implementation) -> {
+            owner: ast_name_text(names, implementation.type_name)
+            if implementation.is_generated_serde {
+                // A derived codec's bodies are generated only where a call
+                // demands them (sema_codec_set_body); until one does, the
+                // checked block is a header with nothing to show.
+                trait_name: ast_name_text(names, implementation.trait_name)
+                ^made: false
+                loop method in implementation.methods {
+                    if method.body.len() > 0 { made = true }
+                }
+                heading: if made { "`{trait_name}` derived on `{owner}` (Meta.Generate)" } else { "`{trait_name}` derived on `{owner}` (Meta.Generate); its body is generated where a call demands it, and none in this program does" }
+                text: if made { jet_driver_expand_text(tables, names, item) } else { "" }
+                pieces.push(JetDriverExpandPiece{kind: "derived", marker: "{trait_name}", role: "Meta.Generate", name: "{owner}.{trait_name}", span: Span{start: implementation.span.start, end: implementation.span.end}, heading: heading, text: text})
+                return false
+            }
+            if jet_driver_expand_generated(tables, names, markers, item, owner, implementation.span, "", ^pieces) { return false }
+            loop method in implementation.methods { jet_driver_expand_function(tables, names, method, Val("{owner}"), ^pieces) }
+        }
+        .Module(code) -> {
+            // The module's printed text holds its items, so what markers
+            // made inside it is labeled before it.
+            if ast_module_is_code(code) && code.body == .Val(body) {
+                loop inner in body {
+                    ^inside: [JetDriverExpandPiece]{}
+                    ^_: jet_driver_expand_item(tables, names, markers, inner, ^inside)
+                    loop piece in inside {
+                        pieces.push(JetDriverExpandPiece{kind: piece.kind.copy(), marker: piece.marker.copy(), role: piece.role.copy(), name: piece.name.copy(), span: piece.span.copy(), heading: piece.heading.copy(), text: "", lowered: piece.lowered.copy()})
+                    }
+                }
+            }
+        }
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+    }
+    true
+}
+
+// Where a piece's label sits in its file's text: the companion line
+// (from 1) of the label of code a marker made whole (JetDriverExpandPiece
+// `lowered`). `within` is a generated item's, whose every function is the
+// marker's; otherwise it is the one function a wrap chain lowered.
+JetDriverExpandPlace: struct {
+    span: Span,
+    within: Bool,
+    line: Int,
+}
+
+// One checked file: `text` is the file as the compiler checks it (its
+// companion's content), `pieces` what markers made in it, in source order,
+// and `places` where the code they made whole is labeled in `text`.
+JetDriverExpandFile: struct {
+    path: String,
+    text: String,
+    pieces: [JetDriverExpandPiece],
+    places: [JetDriverExpandPlace],
+}
+
+// The lines `text` ends, its "\n" count.
+jet_driver_expand_line_count: fn(text: String) -> Int {
+    ^count: 0
+    loop byte in text.bytes() {
+        if byte == 10 { count += 1 }
+    }
+    count
+}
+
+// A label's place among one item's lines while its text is assembled: in
+// the labels before the item's text (`after` false) or after it, `offset`
+// lines into those.
+JetDriverExpandMark: struct {
+    lowered: Span,
+    within: Bool,
+    after: Bool,
+    offset: Int,
+}
+
+// The file `path`, whose text is `source`, as the compiler checks its
+// `items` (names in `tables` and `names`).
+jet_driver_expand_file: fn(path: String, source: String, items: [Item], tables: ASTTables, names: NameTable) -> JetDriverExpandFile {
+    ^markers: [JetDriverExpandMarker]{}
+    jet_driver_expand_markers(names, items, ^markers)
+    ^blocks: [String]{}
+    ^pieces: [JetDriverExpandPiece]{}
+    ^places: [JetDriverExpandPlace]{}
+    // The header's two lines and a blank line come before the first block.
+    ^line: 4
+    loop item in items {
+        ^own: [JetDriverExpandPiece]{}
+        printed: jet_driver_expand_item(tables, names, markers, item, ^own)
+        shown: if printed { jet_driver_expand_text(tables, names, item).trim_end() } else { "" }
+        ^before: ""
+        ^before_lines: 0
+        ^after: ""
+        ^after_lines: 0
+        ^marks: [JetDriverExpandMark]{}
+        loop piece in own {
+            label: jet_driver_expand_label(path, source, piece.span, piece.heading)
+            if {
+                piece.text == "" || piece.kind == "wrap" -> {
+                    if piece.lowered == .Val(lowered) { marks.push(JetDriverExpandMark{lowered: Span{start: lowered.start, end: lowered.end}, within: piece.kind == "generated", after: false, offset: before_lines}) }
+                    before = "{before}{label}\n"
+                    before_lines += 1
+                }
+                printed -> {
+                    if piece.lowered == .Val(lowered) { marks.push(JetDriverExpandMark{lowered: Span{start: lowered.start, end: lowered.end}, within: piece.kind == "generated", after: true, offset: after_lines + 2}) }
+                    chunk: "\n\n{label}\n{piece.text.trim_end()}"
+                    after_lines += jet_driver_expand_line_count(chunk)
+                    after = "{after}{chunk}"
+                }
+                else -> {
+                    if piece.lowered == .Val(lowered) { marks.push(JetDriverExpandMark{lowered: Span{start: lowered.start, end: lowered.end}, within: piece.kind == "generated", after: false, offset: before_lines}) }
+                    chunk: "{label}\n{piece.text.trim_end()}\n"
+                    before_lines += jet_driver_expand_line_count(chunk)
+                    before = "{before}{chunk}"
+                }
+            }
+        }
+        block: if printed { "{before}{shown}{after}" } else { "{before.trim_end()}" }
+        shown_end: line + before_lines + jet_driver_expand_line_count(shown)
+        loop mark in marks {
+            at: if mark.after { shown_end + mark.offset } else { line + mark.offset }
+            places.push(JetDriverExpandPlace{span: mark.lowered.copy(), within: mark.within, line: at})
+        }
+        // Blocks are joined by a blank line.
+        line += jet_driver_expand_line_count(block) + 2
+        blocks.push(block)
+        loop piece in own { pieces.push(piece) }
+    }
+    header: "// {path} as the compiler checks it: what each marker made is inlined\n// under a comment naming the marker, its Meta role and where it was written.\n"
+    JetDriverExpandFile{path: "{path}", text: "{header}\n{blocks.join("\n\n")}\n", pieces: pieces, places: places}
+}
+
+// Where the checked file `path` (relative to the entry's folder) keeps its
+// expanded companion, relative to that folder.
+jet_driver_expand_companion: fn(path: String) -> String {
+    "{BUILD_SESSION_EXPANDED_DIR}/{path}.expanded.jet"
+}
+
+// Whether a marker made code whole among `items`: a function whose body a
+// wrap chain is, or an item a template generated (jet_driver_expand_item's
+// `lowered` pieces), without printing anything.
+jet_driver_expand_lowers: fn(tables: ASTTables, names: NameTable, markers: [JetDriverExpandMarker], items: [Item]) -> Bool {
+    loop item in items {
+        if item == {
+            .Func(function) -> {
+                if function.definition_module != "" || jet_driver_expand_owner(markers, function.span) >= 0 || jet_driver_expand_wrapped(tables, names, function) { return true }
+            }
+            .Struct(structure) -> {
+                if jet_driver_expand_owner(markers, structure.span) >= 0 { return true }
+                loop method in structure.methods {
+                    if jet_driver_expand_wrapped(tables, names, method) { return true }
+                }
+                loop block in structure.trait_impls {
+                    if block.compiler_generated { skip }
+                    loop method in block.methods {
+                        if jet_driver_expand_wrapped(tables, names, method) { return true }
+                    }
+                }
+            }
+            .Enum(enumeration) -> {
+                if jet_driver_expand_owner(markers, enumeration.span) >= 0 { return true }
+                loop method in enumeration.methods {
+                    if jet_driver_expand_wrapped(tables, names, method) { return true }
+                }
+                loop block in enumeration.trait_impls {
+                    if block.compiler_generated { skip }
+                    loop method in block.methods {
+                        if jet_driver_expand_wrapped(tables, names, method) { return true }
+                    }
+                }
+            }
+            .Impl(implementation) -> {
+                if implementation.is_generated_serde { skip }
+                if jet_driver_expand_owner(markers, implementation.span) >= 0 { return true }
+                loop method in implementation.methods {
+                    if jet_driver_expand_wrapped(tables, names, method) { return true }
+                }
+            }
+            .Module(code) -> {
+                if ast_module_is_code(code) && code.body == .Val(body) && jet_driver_expand_lowers(tables, names, markers, body) { return true }
+            }
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        }
+    }
+    false
+}
+
+// Whether `function`'s body is a wrap chain.
+jet_driver_expand_wrapped: fn(tables: ASTTables, names: NameTable, function: Func) -> Bool {
+    if function.body.len() != 1 || ast_stmt_kind(tables, function.body[0]) != .Expr { return false }
+    jet_driver_expand_wrap_at(tables, names, ast_stmt_expr(tables, function.body[0]).expr) != None
+}
+
+// A checked function a `jet build` image places in an expanded companion:
+// the function `key`, all of whose code is at companion line `line`.
+JetDriverCompanionFunction: struct {
+    key: String,
+    line: Int,
+}
+
+// The expanded companion of the checked file `source_file`, as a `jet
+// build` image names it: its path from the entry's folder, its text, and
+// the functions a marker made whole there.
+JetDriverCompanion: struct {
+    source_file: String,
+    path: String,
+    text: String,
+    functions: [JetDriverCompanionFunction],
+}
+
+// The companions a `jet build` image's line rows name: user code keeps its
+// own file's lines, and code a marker made points into the file's
+// companion. A function whose body is a wrap
+// chain, and every function of an item a template generated, is placed at
+// its piece's label line: its line rows, call sites and declaration all
+// name that line of the companion, so a debugger stops there and a step
+// goes on into the wrap's code and the original body's own lines. Only the
+// files of the snapshot with such a function have one; each module's
+// checked program is the registration graph's (`modules`), whose names
+// are `names`, and `functions` the checked functions the image lowers.
+jet_driver_expand_companions: fn(modules: [SemaRegistrationModule], names: NameTable, functions: [FnBody]) -> [JetDriverCompanion] {
+    ^companions: [JetDriverCompanion]{}
+    loop unit in modules {
+        if unit.source_origin != SemaSourceOrigin.Snapshot || unit.source_file == "" || unit.source_file.starts_with("/") { skip }
+        ^markers: [JetDriverExpandMarker]{}
+        jet_driver_expand_markers(names, unit.program.items, ^markers)
+        if !jet_driver_expand_lowers(unit.program.tables, names, markers, unit.program.items) { skip }
+        file: jet_driver_expand_file(unit.source_file, unit.source, unit.program.items, unit.program.tables, names)
+        ^placed: [JetDriverCompanionFunction]{}
+        loop function in functions {
+            if function.source_file != unit.source_file { skip }
+            loop place in file.places {
+                held: if place.within { place.span.start <= function.source_span.start && function.source_span.end <= place.span.end } else { place.span == function.source_span }
+                if !held { skip }
+                placed.push(JetDriverCompanionFunction{key: function.key.copy(), line: place.line})  // copy: the companion row outlives the checked function's lowering.
+                break
+            }
+        }
+        if placed.len() == 0 { skip }
+        companions.push(JetDriverCompanion{source_file: unit.source_file.copy(), path: jet_driver_expand_companion(unit.source_file), text: file.text.move(), functions: placed.move()})  // copy: the registration graph keeps its module rows.
+    }
+    companions
+}

@@ -175,47 +175,11 @@ OS_EINTR: 4
 
 OS_ENOTDIR: 20
 
-// One raw system call with up to six arguments. The operands arrive in rdi,
-// rsi, rdx, rcx, r8, r9 and r10 (InlineAsm.jet X64_ASM_INPUTS), and each is
-// read before its register is written; r11 holds the sixth while r10 takes
-// the fourth. The leaf is a call, which clobbers the argument registers, so
-// none is restored.
-#[Unsafe("a raw Linux x86-64 system call; the caller passes the call number and arguments that call expects"), FFI(asm)]
-os_syscall: fn(number: Int, a1: Int, a2: Int, a3: Int, a4: Int, a5: Int, a6: Int) -> Int {
-    """
-    mov rax, {number}
-    mov rdi, {a1}
-    mov rsi, {a2}
-    mov rdx, {a3}
-    mov r11, {a6}
-    mov r10, {a4}
-    mov r8, {a5}
-    mov r9, r11
-    syscall
-    mov rax, rax ; -> return
-    ; clobbers rcx, r11, rdi, rsi, rdx, r8, r9, r10
-    """
-}
-
 // Whether a system call result is `-errno` rather than a value.
 os_failed: fn(result: Int) -> Bool { result < 0 && result > -4096 }
 
 os_page_round: fn(size: Int) -> Int {
     size + (OS_PAGE_SIZE - size % OS_PAGE_SIZE) % OS_PAGE_SIZE
-}
-
-// Read up to `count` bytes from `fd` into the memory at `address`.
-os_read: fn(fd: Int, address: Int, count: Int) -> Int {
-    #Unsafe("the caller owns `count` writable bytes at `address`") {
-        os_syscall(OS_SYS_READ, fd, address, count, 0, 0, 0)
-    }
-}
-
-// Write up to `count` bytes at `address` to `fd`.
-os_write: fn(fd: Int, address: Int, count: Int) -> Int {
-    #Unsafe("the caller owns `count` readable bytes at `address`") {
-        os_syscall(OS_SYS_WRITE, fd, address, count, 0, 0, 0)
-    }
 }
 
 // Map `size` bytes (rounded up to whole pages) of fresh zeroed private memory
@@ -236,13 +200,6 @@ os_map_with: fn(address: Int, size: Int, protection: Int, flags: Int, fd: Int, o
         mapped: Int{os_map_untracked_i64(I64{address}, I64{os_page_round(size)}, I64{protection}, I64{flags}, I64{fd}, I64{offset})}
         if !os_failed(mapped) { core_mem.mapped(mapped, size) }
         mapped
-    }
-}
-
-// Change the protection of the whole pages in `address .. address + size`.
-os_protect: fn(address: Int, size: Int, protection: Int) -> Int {
-    #Unsafe("the caller owns the mapping it changes") {
-        os_syscall(OS_SYS_MPROTECT, address, os_page_round(size), protection, 0, 0, 0)
     }
 }
 
@@ -325,9 +282,50 @@ os_mprotect_i64: fn(address: I64, bytes: I64, protection: I64) -> I64 {
     }
 }
 
-os_rt_sigprocmask_i64: fn(how: I64, set: I64, oldset: I64, sigsetsize: I64) -> I64 {
-    #Unsafe("rt_sigprocmask(2) reads `set` and writes `oldset` when non-zero, each `sigsetsize` bytes wide") {
-        os_syscall_i64(I64{14}, how, set, oldset, sigsetsize, I64{0}, I64{0})
+// rt_sigprocmask(2) by value: `set` is the new mask word and the result is
+// the old one. Both words live on the stack, so it needs no heap and serves
+// before allocation starts and inside a signal handler. `how` is SIG_BLOCK
+// (0), SIG_UNBLOCK (1) or SIG_SETMASK (2), so the call cannot fail.
+os_rt_sigprocmask_i64: fn(how: I64, set: I64) -> I64 {
+    #Unsafe("rt_sigprocmask(2) reads the new mask from one stack word and writes the old into another; neither outlives the call") {
+        os_sigprocmask_stack_i64(how, set)
+    }
+}
+
+// rt_sigaction(2) by value: the action's four words (handler, flags,
+// restorer, mask) go on the stack, so it needs no heap and serves before
+// allocation starts and inside a signal handler. The old action lands at
+// `old` when it is non-zero. Handler -1 (SIG_ERR, which no action installs)
+// installs nothing: the call only reports the current action at `old`.
+os_rt_sigaction_i64: fn(signal: I64, handler: I64, flags: I64, restorer: I64, mask: I64, old: I64) -> I64 {
+    #Unsafe("rt_sigaction(2) installs `handler`, which is SIG_DFL, SIG_IGN or a C-ABI export of this image whose signature `flags` names, returning through `restorer`, an rt_sigreturn rail, or with SIG_ERR installs nothing; `old` is zero or the caller's live four-word buffer") {
+        if (handler == I64{-1}) {
+            return os_syscall_i64(I64{13}, signal, I64{0}, old, I64{8}, I64{0}, I64{0})
+        }
+        os_sigaction_stack_i64(signal, handler, flags, restorer, mask, old)
+    }
+}
+
+// writev(2) by value: the caller's `length` bytes at `bytes`, then the first
+// `count` (0..=8) bytes of `word`, in one call. The iovecs and the word go on
+// the stack, so it needs no heap and serves fatal and pre-allocation
+// reporting; a line is its text with word 10, count 1, and a word alone has
+// zero `length`. Returns the bytes written or -errno.
+os_writev_i64: fn(fd: I64, bytes: I64, length: I64, word: I64, count: I64) -> I64 {
+    #Unsafe("writev(2) reads `length` bytes from the caller's live buffer at `bytes` (none when zero) and at most eight from a stack-local word; it retains neither pointer") {
+        os_writev_stack_i64(fd, bytes, length, word, count)
+    }
+}
+
+// clone(2) of a raw child that runs entry(arg) from the two words [entry, arg]
+// at `stack` and exits 0 if entry returns; the parent gets the child's id or
+// -errno. Precondition, which the caller vouches for: entry runs only Jet and
+// system calls, never libc or Rust (no FS TLS exists), on a stack the child
+// owns, and the `parent_tid`/`child_tid` words live until the kernel's
+// CHILD_CLEARTID and the join or reap that reads them.
+os_clone_entry_i64: fn(flags: I64, stack: I64, parent_tid: I64, child_tid: I64) -> I64 {
+    #Unsafe("clone(2) starts a raw child on the caller's seeded stack; the documented precondition makes the child run only Jet and system calls and keeps the TID words live") {
+        os_clone_i64(flags, stack, parent_tid, child_tid)
     }
 }
 
@@ -397,9 +395,15 @@ os_getrusage_i64: fn(who: I64, usage: I64) -> I64 {
     }
 }
 
-os_arch_prctl_i64: fn(code: I64, address: I64) -> I64 {
-    #Unsafe("arch_prctl(2) updates or reads thread segment base state for the caller's live `address`") {
-        os_syscall_i64(I64{158}, code, address, I64{0}, I64{0}, I64{0}, I64{0})
+// arch_prctl(2) by value: ARCH_SET_FS/ARCH_SET_GS (4098/4097) set the base to
+// `value` and return 0 or -errno; ARCH_GET_FS/ARCH_GET_GS (4099/4100) take a
+// zero `value` and return the base, read into a stack word, or -errno. The
+// get form reads no TLS and no heap, so it serves while GS is deliberately
+// zero.
+os_arch_prctl_i64: fn(code: I64, value: I64) -> I64 {
+    get: if (code == I64{4099} || code == I64{4100}) { I64{1} } else { I64{0} }
+    #Unsafe("arch_prctl(2) sets a segment base to `value`, which the caller vouches is its live TCB or zero, or writes the base into one stack word that does not outlive the call") {
+        os_arch_prctl_stack_i64(code, value, get)
     }
 }
 
@@ -511,10 +515,755 @@ os_close_range_i64: fn(first: I64, last: I64, flags: I64) -> I64 {
     }
 }
 
-// Dynamic-number Linux syscall forwarder for the runtime's profiled/observed
-// dispatch gates (`host_syscall`, `observe_syscall`, `perf_dump_syscall`) and
-// trace helper replay, keeping the raw `os_syscall_i64` asm leaf private to
-// this OS layer.
+os_pause_i64: fn() -> I64 {
+    #Unsafe("pause(2) takes no pointers and sleeps this thread until a signal arrives") {
+        os_syscall_i64(I64{34}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_umask_i64: fn(mask: I64) -> I64 {
+    #Unsafe("umask(2) takes no pointers and sets this process's file mode creation mask") {
+        os_syscall_i64(I64{95}, mask, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_getrlimit_i64: fn(resource: I64, limit: I64) -> I64 {
+    #Unsafe("getrlimit(2) writes a two-word struct rlimit into the caller's live buffer at `limit`") {
+        os_syscall_i64(I64{97}, resource, limit, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_sysinfo_i64: fn(info: I64) -> I64 {
+    #Unsafe("sysinfo(2) writes a struct sysinfo into the caller's live buffer at `info`") {
+        os_syscall_i64(I64{99}, info, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_getuid_i64: fn() -> I64 {
+    #Unsafe("getuid(2) takes no pointers and returns this process's real user id") {
+        os_syscall_i64(I64{102}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_getgid_i64: fn() -> I64 {
+    #Unsafe("getgid(2) takes no pointers and returns this process's real group id") {
+        os_syscall_i64(I64{104}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_geteuid_i64: fn() -> I64 {
+    #Unsafe("geteuid(2) takes no pointers and returns this process's effective user id") {
+        os_syscall_i64(I64{107}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_getegid_i64: fn() -> I64 {
+    #Unsafe("getegid(2) takes no pointers and returns this process's effective group id") {
+        os_syscall_i64(I64{108}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_setpgid_i64: fn(pid: I64, group: I64) -> I64 {
+    #Unsafe("setpgid(2) takes no pointers and moves process `pid` into process group `group`") {
+        os_syscall_i64(I64{109}, pid, group, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_getppid_i64: fn() -> I64 {
+    #Unsafe("getppid(2) takes no pointers and returns this process's parent id") {
+        os_syscall_i64(I64{110}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_getpgrp_i64: fn() -> I64 {
+    #Unsafe("getpgrp(2) takes no pointers and returns this process's group id") {
+        os_syscall_i64(I64{111}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_setsid_i64: fn() -> I64 {
+    #Unsafe("setsid(2) takes no pointers and makes this process a new session's leader") {
+        os_syscall_i64(I64{112}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_getgroups_i64: fn(size: I64, list: I64) -> I64 {
+    #Unsafe("getgroups(2) writes at most `size` 32-bit group ids into the caller's live buffer at `list`") {
+        os_syscall_i64(I64{115}, size, list, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_getresuid_i64: fn(real: I64, effective: I64, saved: I64) -> I64 {
+    #Unsafe("getresuid(2) writes one 32-bit user id at each of the caller's live words `real`, `effective` and `saved`") {
+        os_syscall_i64(I64{118}, real, effective, saved, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_getresgid_i64: fn(real: I64, effective: I64, saved: I64) -> I64 {
+    #Unsafe("getresgid(2) writes one 32-bit group id at each of the caller's live words `real`, `effective` and `saved`") {
+        os_syscall_i64(I64{120}, real, effective, saved, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_getpgid_i64: fn(pid: I64) -> I64 {
+    #Unsafe("getpgid(2) takes no pointers and returns process `pid`'s group id") {
+        os_syscall_i64(I64{121}, pid, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_getsid_i64: fn(pid: I64) -> I64 {
+    #Unsafe("getsid(2) takes no pointers and returns process `pid`'s session id") {
+        os_syscall_i64(I64{124}, pid, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_sigaltstack_i64: fn(stack: I64, old: I64) -> I64 {
+    #Unsafe("sigaltstack(2) reads the caller's live stack_t at `stack` and writes the old one at `old`, each when non-zero; the stack it names stays mapped while installed") {
+        os_syscall_i64(I64{131}, stack, old, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_prctl_i64: fn(option: I64, a2: I64, a3: I64, a4: I64, a5: I64) -> I64 {
+    #Unsafe("prctl(2) with an option whose word arguments the caller vets; a pointer argument names the caller's live buffer") {
+        os_syscall_i64(I64{157}, option, a2, a3, a4, a5, I64{0})
+    }
+}
+
+os_sched_setaffinity_i64: fn(pid: I64, size: I64, mask: I64) -> I64 {
+    #Unsafe("sched_setaffinity(2) reads `size` bytes of CPU mask from the caller's live buffer at `mask`") {
+        os_syscall_i64(I64{203}, pid, size, mask, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_sched_getaffinity_i64: fn(pid: I64, size: I64, mask: I64) -> I64 {
+    #Unsafe("sched_getaffinity(2) writes at most `size` bytes of CPU mask into the caller's live buffer at `mask`") {
+        os_syscall_i64(I64{204}, pid, size, mask, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_ioctl_i64: fn(fd: I64, request: I64, arg: I64) -> I64 {
+    #Unsafe("ioctl(2) `request` on descriptor `fd`; a pointer `arg` names the caller's live buffer of the size `request` reads or writes") {
+        os_syscall_i64(I64{16}, fd, request, arg, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_socket_i64: fn(domain: I64, kind: I64, protocol: I64) -> I64 {
+    #Unsafe("socket(2) takes no pointers and opens a descriptor this process owns") {
+        os_syscall_i64(I64{41}, domain, kind, protocol, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_mount_i64: fn(source: I64, target: I64, kind: I64, flags: I64, data_value: I64) -> I64 {
+    #Unsafe("mount(2) reads the caller's live NUL-terminated `source`, `target` and `kind` strings and `data_value` options, each when non-zero") {
+        os_syscall_i64(I64{165}, source, target, kind, flags, data_value, I64{0})
+    }
+}
+
+os_unshare_i64: fn(flags: I64) -> I64 {
+    #Unsafe("unshare(2) takes no pointers and detaches this thread's `flags` namespaces and contexts") {
+        os_syscall_i64(I64{272}, flags, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_msync_i64: fn(address: I64, bytes: I64, flags: I64) -> I64 {
+    #Unsafe("msync(2) writes back the caller's live file mapping in `address .. address + bytes` and retains no pointer") {
+        os_syscall_i64(I64{26}, address, bytes, flags, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_mlock_i64: fn(address: I64, bytes: I64) -> I64 {
+    #Unsafe("mlock(2) changes only the residency of the caller's pages in `address .. address + bytes`") {
+        os_syscall_i64(I64{149}, address, bytes, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_mlockall_i64: fn(flags: I64) -> I64 {
+    #Unsafe("mlockall(2) takes no pointers and changes only the residency of this process's pages") {
+        os_syscall_i64(I64{151}, flags, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_membarrier_i64: fn(command: I64, flags: I64) -> I64 {
+    #Unsafe("membarrier(2) takes no pointers and only orders memory across this process's threads") {
+        os_syscall_i64(I64{324}, command, flags, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_sendfile_i64: fn(out_fd: I64, in_fd: I64, offset: I64, count: I64) -> I64 {
+    #Unsafe("sendfile(2) reads and advances the caller's live 8-byte offset at `offset` when it is non-zero") {
+        os_syscall_i64(I64{40}, out_fd, in_fd, offset, count, I64{0}, I64{0})
+    }
+}
+
+os_connect_i64: fn(fd: I64, address: I64, length: I64) -> I64 {
+    #Unsafe("connect(2) reads `length` bytes of the caller's live sockaddr at `address`") {
+        os_syscall_i64(I64{42}, fd, address, length, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_sendto_i64: fn(fd: I64, buffer: I64, length: I64, flags: I64, address: I64, address_length: I64) -> I64 {
+    #Unsafe("sendto(2) reads `length` bytes of the caller's live buffer at `buffer` and, when `address` is non-zero, `address_length` bytes of its live sockaddr") {
+        os_syscall_i64(I64{44}, fd, buffer, length, flags, address, address_length)
+    }
+}
+
+os_recvfrom_i64: fn(fd: I64, buffer: I64, length: I64, flags: I64, address: I64, address_length: I64) -> I64 {
+    #Unsafe("recvfrom(2) writes at most `length` bytes into the caller's live buffer at `buffer` and, when `address` is non-zero, the sender's sockaddr there within the live 4-byte length at `address_length`, which it updates") {
+        os_syscall_i64(I64{45}, fd, buffer, length, flags, address, address_length)
+    }
+}
+
+os_sendmsg_i64: fn(fd: I64, message: I64, flags: I64) -> I64 {
+    #Unsafe("sendmsg(2) reads the caller's live msghdr at `message` and every buffer and control block it names") {
+        os_syscall_i64(I64{46}, fd, message, flags, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_recvmsg_i64: fn(fd: I64, message: I64, flags: I64) -> I64 {
+    #Unsafe("recvmsg(2) writes into the live buffers and control block the caller's msghdr at `message` names, and updates that msghdr's lengths and flags") {
+        os_syscall_i64(I64{47}, fd, message, flags, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_shutdown_i64: fn(fd: I64, how: I64) -> I64 {
+    #Unsafe("shutdown(2) takes no pointers and ends the `how` directions of socket `fd`") {
+        os_syscall_i64(I64{48}, fd, how, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_bind_i64: fn(fd: I64, address: I64, length: I64) -> I64 {
+    #Unsafe("bind(2) reads `length` bytes of the caller's live sockaddr at `address`") {
+        os_syscall_i64(I64{49}, fd, address, length, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_listen_i64: fn(fd: I64, backlog: I64) -> I64 {
+    #Unsafe("listen(2) takes no pointers and marks socket `fd` passive") {
+        os_syscall_i64(I64{50}, fd, backlog, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_getsockname_i64: fn(fd: I64, address: I64, length: I64) -> I64 {
+    #Unsafe("getsockname(2) writes the socket's sockaddr at `address` within the caller's live 4-byte length at `length`, which it updates") {
+        os_syscall_i64(I64{51}, fd, address, length, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_getpeername_i64: fn(fd: I64, address: I64, length: I64) -> I64 {
+    #Unsafe("getpeername(2) writes the peer's sockaddr at `address` within the caller's live 4-byte length at `length`, which it updates") {
+        os_syscall_i64(I64{52}, fd, address, length, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_setsockopt_i64: fn(fd: I64, level: I64, option: I64, value: I64, length: I64) -> I64 {
+    #Unsafe("setsockopt(2) reads `length` bytes of the caller's live option value at `value`") {
+        os_syscall_i64(I64{54}, fd, level, option, value, length, I64{0})
+    }
+}
+
+os_getsockopt_i64: fn(fd: I64, level: I64, option: I64, value: I64, length: I64) -> I64 {
+    #Unsafe("getsockopt(2) writes the option value at `value` within the caller's live 4-byte length at `length`, which it updates") {
+        os_syscall_i64(I64{55}, fd, level, option, value, length, I64{0})
+    }
+}
+
+os_accept4_i64: fn(fd: I64, address: I64, length: I64, flags: I64) -> I64 {
+    #Unsafe("accept4(2) writes the peer's sockaddr at `address`, when it is non-zero, within the caller's live 4-byte length at `length`, which it updates") {
+        os_syscall_i64(I64{288}, fd, address, length, flags, I64{0}, I64{0})
+    }
+}
+
+os_copy_file_range_i64: fn(in_fd: I64, in_offset: I64, out_fd: I64, out_offset: I64, count: I64, flags: I64) -> I64 {
+    #Unsafe("copy_file_range(2) reads and advances the caller's live 8-byte offsets at `in_offset` and `out_offset`, each when non-zero") {
+        os_syscall_i64(I64{326}, in_fd, in_offset, out_fd, out_offset, count, flags)
+    }
+}
+
+os_stat_i64: fn(path: I64, buffer: I64) -> I64 {
+    #Unsafe("stat(2) reads the NUL-terminated path at `path` and writes a struct stat into the caller's live buffer at `buffer`") {
+        os_syscall_i64(I64{4}, path, buffer, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_fstat_i64: fn(fd: I64, buffer: I64) -> I64 {
+    #Unsafe("fstat(2) writes a struct stat into the caller's live buffer at `buffer`") {
+        os_syscall_i64(I64{5}, fd, buffer, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_lstat_i64: fn(path: I64, buffer: I64) -> I64 {
+    #Unsafe("lstat(2) reads the NUL-terminated path at `path` and writes a struct stat into the caller's live buffer at `buffer`") {
+        os_syscall_i64(I64{6}, path, buffer, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_poll_i64: fn(fds: I64, count: I64, timeout: I64) -> I64 {
+    #Unsafe("poll(2) reads and updates `count` pollfd records in the caller's live array at `fds`") {
+        os_syscall_i64(I64{7}, fds, count, timeout, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_lseek_i64: fn(fd: I64, offset: I64, whence: I64) -> I64 {
+    #Unsafe("lseek(2) takes no pointers and moves descriptor `fd`'s offset") {
+        os_syscall_i64(I64{8}, fd, offset, whence, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_access_i64: fn(path: I64, mode: I64) -> I64 {
+    #Unsafe("access(2) reads the NUL-terminated path at `path`") {
+        os_syscall_i64(I64{21}, path, mode, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_pipe_i64: fn(fds: I64) -> I64 {
+    #Unsafe("pipe(2) writes two 4-byte descriptors into the caller's live buffer at `fds`") {
+        os_syscall_i64(I64{22}, fds, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_nanosleep_i64: fn(request: I64, remaining: I64) -> I64 {
+    #Unsafe("nanosleep(2) reads the caller's live timespec at `request` and, when `remaining` is non-zero, writes the unslept time there") {
+        os_syscall_i64(I64{35}, request, remaining, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_flock_i64: fn(fd: I64, operation: I64) -> I64 {
+    #Unsafe("flock(2) takes no pointers and locks or unlocks descriptor `fd`'s open file") {
+        os_syscall_i64(I64{73}, fd, operation, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_fsync_i64: fn(fd: I64) -> I64 {
+    #Unsafe("fsync(2) takes no pointers and flushes descriptor `fd`'s file") {
+        os_syscall_i64(I64{74}, fd, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_ftruncate_i64: fn(fd: I64, length: I64) -> I64 {
+    #Unsafe("ftruncate(2) takes no pointers and sets descriptor `fd`'s file length") {
+        os_syscall_i64(I64{77}, fd, length, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_chdir_i64: fn(path: I64) -> I64 {
+    #Unsafe("chdir(2) reads the NUL-terminated path at `path` and changes this process's working directory") {
+        os_syscall_i64(I64{80}, path, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_fchdir_i64: fn(fd: I64) -> I64 {
+    #Unsafe("fchdir(2) takes no pointers and changes this process's working directory to descriptor `fd`") {
+        os_syscall_i64(I64{81}, fd, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_rename_i64: fn(from: I64, to: I64) -> I64 {
+    #Unsafe("rename(2) reads the NUL-terminated paths at `from` and `to`") {
+        os_syscall_i64(I64{82}, from, to, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_mkdir_i64: fn(path: I64, mode: I64) -> I64 {
+    #Unsafe("mkdir(2) reads the NUL-terminated path at `path`") {
+        os_syscall_i64(I64{83}, path, mode, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_rmdir_i64: fn(path: I64) -> I64 {
+    #Unsafe("rmdir(2) reads the NUL-terminated path at `path`") {
+        os_syscall_i64(I64{84}, path, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_link_i64: fn(from: I64, to: I64) -> I64 {
+    #Unsafe("link(2) reads the NUL-terminated paths at `from` and `to`") {
+        os_syscall_i64(I64{86}, from, to, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_unlink_i64: fn(path: I64) -> I64 {
+    #Unsafe("unlink(2) reads the NUL-terminated path at `path`") {
+        os_syscall_i64(I64{87}, path, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_chmod_i64: fn(path: I64, mode: I64) -> I64 {
+    #Unsafe("chmod(2) reads the NUL-terminated path at `path`") {
+        os_syscall_i64(I64{90}, path, mode, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_fchmod_i64: fn(fd: I64, mode: I64) -> I64 {
+    #Unsafe("fchmod(2) takes no pointers and sets descriptor `fd`'s file mode") {
+        os_syscall_i64(I64{91}, fd, mode, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_chown_i64: fn(path: I64, user: I64, group: I64) -> I64 {
+    #Unsafe("chown(2) reads the NUL-terminated path at `path`") {
+        os_syscall_i64(I64{92}, path, user, group, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_fchown_i64: fn(fd: I64, user: I64, group: I64) -> I64 {
+    #Unsafe("fchown(2) takes no pointers and sets descriptor `fd`'s file owner") {
+        os_syscall_i64(I64{93}, fd, user, group, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_times_i64: fn(buffer: I64) -> I64 {
+    #Unsafe("times(2) writes a struct tms into the caller's live buffer at `buffer` when it is non-zero") {
+        os_syscall_i64(I64{100}, buffer, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_mknod_i64: fn(path: I64, mode: I64, device: I64) -> I64 {
+    #Unsafe("mknod(2) reads the NUL-terminated path at `path`") {
+        os_syscall_i64(I64{133}, path, mode, device, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_statfs_i64: fn(path: I64, buffer: I64) -> I64 {
+    #Unsafe("statfs(2) reads the NUL-terminated path at `path` and writes a struct statfs into the caller's live buffer at `buffer`") {
+        os_syscall_i64(I64{137}, path, buffer, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_fstatfs_i64: fn(fd: I64, buffer: I64) -> I64 {
+    #Unsafe("fstatfs(2) writes a struct statfs into the caller's live buffer at `buffer`") {
+        os_syscall_i64(I64{138}, fd, buffer, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_getpriority_i64: fn(which: I64, who: I64) -> I64 {
+    #Unsafe("getpriority(2) takes no pointers") {
+        os_syscall_i64(I64{140}, which, who, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_setpriority_i64: fn(which: I64, who: I64, priority: I64) -> I64 {
+    #Unsafe("setpriority(2) takes no pointers and sets the nice value of `which` and `who`") {
+        os_syscall_i64(I64{141}, which, who, priority, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_sched_getparam_i64: fn(pid: I64, param: I64) -> I64 {
+    #Unsafe("sched_getparam(2) writes a struct sched_param into the caller's live buffer at `param`") {
+        os_syscall_i64(I64{143}, pid, param, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_sched_setscheduler_i64: fn(pid: I64, policy: I64, param: I64) -> I64 {
+    #Unsafe("sched_setscheduler(2) reads a struct sched_param from the caller's live buffer at `param`") {
+        os_syscall_i64(I64{144}, pid, policy, param, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_sched_getscheduler_i64: fn(pid: I64) -> I64 {
+    #Unsafe("sched_getscheduler(2) takes no pointers") {
+        os_syscall_i64(I64{145}, pid, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_sched_rr_get_interval_i64: fn(pid: I64, interval_ptr: I64) -> I64 {
+    #Unsafe("sched_rr_get_interval(2) writes a timespec into the caller's live buffer at `interval`") {
+        os_syscall_i64(I64{148}, pid, interval_ptr, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_setrlimit_i64: fn(resource: I64, limit: I64) -> I64 {
+    #Unsafe("setrlimit(2) reads a struct rlimit from the caller's live buffer at `limit`") {
+        os_syscall_i64(I64{160}, resource, limit, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_sync_i64: fn() -> I64 {
+    #Unsafe("sync(2) takes no arguments and flushes every file system") {
+        os_syscall_i64(I64{162}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_lsetxattr_i64: fn(path: I64, name: I64, value: I64, size: I64, flags: I64) -> I64 {
+    #Unsafe("lsetxattr(2) reads the NUL-terminated path at `path` and name at `name`, and `size` bytes of the caller's live value at `value`") {
+        os_syscall_i64(I64{189}, path, name, value, size, flags, I64{0})
+    }
+}
+
+os_lgetxattr_i64: fn(path: I64, name: I64, value: I64, size: I64) -> I64 {
+    #Unsafe("lgetxattr(2) reads the NUL-terminated path at `path` and name at `name`, and writes at most `size` bytes into the caller's live buffer at `value`") {
+        os_syscall_i64(I64{192}, path, name, value, size, I64{0}, I64{0})
+    }
+}
+
+os_llistxattr_i64: fn(path: I64, list: I64, size: I64) -> I64 {
+    #Unsafe("llistxattr(2) reads the NUL-terminated path at `path` and writes at most `size` bytes into the caller's live buffer at `list`") {
+        os_syscall_i64(I64{195}, path, list, size, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_getdents64_i64: fn(fd: I64, buffer: I64, count: I64) -> I64 {
+    #Unsafe("getdents64(2) writes at most `count` bytes of dirent64 records into the caller's live buffer at `buffer`") {
+        os_syscall_i64(I64{217}, fd, buffer, count, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_fadvise64_i64: fn(fd: I64, offset: I64, length: I64, advice: I64) -> I64 {
+    #Unsafe("fadvise64(2) takes no pointers and only advises the page cache") {
+        os_syscall_i64(I64{221}, fd, offset, length, advice, I64{0}, I64{0})
+    }
+}
+
+os_timer_delete_i64: fn(timer: I64) -> I64 {
+    #Unsafe("timer_delete(2) takes no pointers and deletes POSIX timer `timer`") {
+        os_syscall_i64(I64{226}, timer, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_clock_settime_i64: fn(clock: I64, timespec: I64) -> I64 {
+    #Unsafe("clock_settime(2) reads the caller's live timespec at `timespec`") {
+        os_syscall_i64(I64{227}, clock, timespec, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_epoll_wait_i64: fn(epfd: I64, events: I64, count: I64, timeout: I64) -> I64 {
+    #Unsafe("epoll_wait(2) writes at most `count` epoll_event records into the caller's live array at `events`") {
+        os_syscall_i64(I64{232}, epfd, events, count, timeout, I64{0}, I64{0})
+    }
+}
+
+os_epoll_ctl_i64: fn(epfd: I64, operation: I64, fd: I64, epoll_event: I64) -> I64 {
+    #Unsafe("epoll_ctl(2) reads the caller's live epoll_event at `event` when it is non-zero") {
+        os_syscall_i64(I64{233}, epfd, operation, fd, epoll_event, I64{0}, I64{0})
+    }
+}
+
+os_ioprio_set_i64: fn(which: I64, who: I64, priority: I64) -> I64 {
+    #Unsafe("ioprio_set(2) takes no pointers and sets the I/O priority of `which` and `who`") {
+        os_syscall_i64(I64{251}, which, who, priority, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_mkdirat_i64: fn(dirfd: I64, path: I64, mode: I64) -> I64 {
+    #Unsafe("mkdirat(2) reads the NUL-terminated path at `path`") {
+        os_syscall_i64(I64{258}, dirfd, path, mode, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_newfstatat_i64: fn(dirfd: I64, path: I64, buffer: I64, flags: I64) -> I64 {
+    #Unsafe("newfstatat(2) reads the NUL-terminated path at `path` and writes a struct stat into the caller's live buffer at `buffer`") {
+        os_syscall_i64(I64{262}, dirfd, path, buffer, flags, I64{0}, I64{0})
+    }
+}
+
+os_unlinkat_i64: fn(dirfd: I64, path: I64, flags: I64) -> I64 {
+    #Unsafe("unlinkat(2) reads the NUL-terminated path at `path`") {
+        os_syscall_i64(I64{263}, dirfd, path, flags, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_renameat_i64: fn(from_dirfd: I64, from: I64, to_dirfd: I64, to: I64) -> I64 {
+    #Unsafe("renameat(2) reads the NUL-terminated paths at `from` and `to`") {
+        os_syscall_i64(I64{264}, from_dirfd, from, to_dirfd, to, I64{0}, I64{0})
+    }
+}
+
+os_linkat_i64: fn(from_dirfd: I64, from: I64, to_dirfd: I64, to: I64, flags: I64) -> I64 {
+    #Unsafe("linkat(2) reads the NUL-terminated paths at `from` and `to`") {
+        os_syscall_i64(I64{265}, from_dirfd, from, to_dirfd, to, flags, I64{0})
+    }
+}
+
+os_readlinkat_i64: fn(dirfd: I64, path: I64, buffer: I64, size: I64) -> I64 {
+    #Unsafe("readlinkat(2) reads the NUL-terminated path at `path` and writes at most `size` bytes into the caller's live buffer at `buffer`") {
+        os_syscall_i64(I64{267}, dirfd, path, buffer, size, I64{0}, I64{0})
+    }
+}
+
+os_faccessat_i64: fn(dirfd: I64, path: I64, mode: I64) -> I64 {
+    #Unsafe("faccessat(2) reads the NUL-terminated path at `path`") {
+        os_syscall_i64(I64{269}, dirfd, path, mode, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_ppoll_i64: fn(fds: I64, count: I64, timeout: I64, mask: I64, mask_size: I64) -> I64 {
+    #Unsafe("ppoll(2) reads and updates `count` pollfd records in the caller's live array at `fds`, and reads the live timespec at `timeout` and signal mask at `mask`, each when non-zero") {
+        os_syscall_i64(I64{271}, fds, count, timeout, mask, mask_size, I64{0})
+    }
+}
+
+os_utimensat_i64: fn(dirfd: I64, path: I64, times: I64, flags: I64) -> I64 {
+    #Unsafe("utimensat(2) reads the NUL-terminated path at `path`, when it is non-zero, and the caller's two live timespecs at `times`, when non-zero") {
+        os_syscall_i64(I64{280}, dirfd, path, times, flags, I64{0}, I64{0})
+    }
+}
+
+os_fallocate_i64: fn(fd: I64, mode: I64, offset: I64, length: I64) -> I64 {
+    #Unsafe("fallocate(2) takes no pointers and allocates or frees descriptor `fd`'s file space") {
+        os_syscall_i64(I64{285}, fd, mode, offset, length, I64{0}, I64{0})
+    }
+}
+
+os_epoll_create1_i64: fn(flags: I64) -> I64 {
+    #Unsafe("epoll_create1(2) takes no pointers and opens an epoll descriptor") {
+        os_syscall_i64(I64{291}, flags, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_pipe2_i64: fn(fds: I64, flags: I64) -> I64 {
+    #Unsafe("pipe2(2) writes two 4-byte descriptors into the caller's live buffer at `fds`") {
+        os_syscall_i64(I64{293}, fds, flags, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_prlimit64_i64: fn(pid: I64, resource: I64, limit: I64, old: I64) -> I64 {
+    #Unsafe("prlimit64(2) reads the caller's live rlimit at `limit` and writes the old one at `old`, each when non-zero") {
+        os_syscall_i64(I64{302}, pid, resource, limit, old, I64{0}, I64{0})
+    }
+}
+
+os_syncfs_i64: fn(fd: I64) -> I64 {
+    #Unsafe("syncfs(2) takes no pointers and flushes descriptor `fd`'s file system") {
+        os_syscall_i64(I64{306}, fd, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_kcmp_i64: fn(first: I64, second: I64, kind: I64, first_index: I64, second_index: I64) -> I64 {
+    #Unsafe("kcmp(2) takes no pointers and compares two processes' kernel objects") {
+        os_syscall_i64(I64{312}, first, second, kind, first_index, second_index, I64{0})
+    }
+}
+
+os_renameat2_i64: fn(from_dirfd: I64, from: I64, to_dirfd: I64, to: I64, flags: I64) -> I64 {
+    #Unsafe("renameat2(2) reads the NUL-terminated paths at `from` and `to`") {
+        os_syscall_i64(I64{316}, from_dirfd, from, to_dirfd, to, flags, I64{0})
+    }
+}
+
+os_seccomp_i64: fn(operation: I64, flags: I64, args: I64) -> I64 {
+    #Unsafe("seccomp(2) reads the caller's live filter program at `args` for SECCOMP_SET_MODE_FILTER, and installs it for this thread for life") {
+        os_syscall_i64(I64{317}, operation, flags, args, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_getrandom_i64: fn(buffer: I64, count: I64, flags: I64) -> I64 {
+    #Unsafe("getrandom(2) writes at most `count` bytes into the caller's live buffer at `buffer`") {
+        os_syscall_i64(I64{318}, buffer, count, flags, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_statx_i64: fn(dirfd: I64, path: I64, flags: I64, mask: I64, buffer: I64) -> I64 {
+    #Unsafe("statx(2) reads the NUL-terminated path at `path` and writes a struct statx into the caller's live buffer at `buffer`") {
+        os_syscall_i64(I64{332}, dirfd, path, flags, mask, buffer, I64{0})
+    }
+}
+
+os_pidfd_open_i64: fn(pid: I64, flags: I64) -> I64 {
+    #Unsafe("pidfd_open(2) takes no pointers and opens a descriptor for process `pid`") {
+        os_syscall_i64(I64{434}, pid, flags, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_openat2_i64: fn(dirfd: I64, path: I64, how: I64, size: I64) -> I64 {
+    #Unsafe("openat2(2) reads the NUL-terminated path at `path` and `size` bytes of the caller's live open_how at `how`") {
+        os_syscall_i64(I64{437}, dirfd, path, how, size, I64{0}, I64{0})
+    }
+}
+
+os_faccessat2_i64: fn(dirfd: I64, path: I64, mode: I64, flags: I64) -> I64 {
+    #Unsafe("faccessat2(2) reads the NUL-terminated path at `path`") {
+        os_syscall_i64(I64{439}, dirfd, path, mode, flags, I64{0}, I64{0})
+    }
+}
+
+os_futex_i64: fn(address: I64, operation: I64, value: I64, timeout: I64, address2: I64, value3: I64) -> I64 {
+    #Unsafe("futex(2) reads, and for a wait sleeps on, the caller's live aligned 4-byte word at `address`, and reads the live timespec at `timeout` and word at `address2` when `operation` uses them") {
+        os_syscall_i64(I64{202}, address, operation, value, timeout, address2, value3)
+    }
+}
+
+os_fdatasync_i64: fn(fd: I64) -> I64 {
+    #Unsafe("fdatasync(2) takes no pointers and flushes descriptor `fd`'s file data") {
+        os_syscall_i64(I64{75}, fd, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_symlink_i64: fn(target: I64, path: I64) -> I64 {
+    #Unsafe("symlink(2) reads the NUL-terminated strings at `target` and `path`") {
+        os_syscall_i64(I64{88}, target, path, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_setuid_i64: fn(uid: I64) -> I64 {
+    #Unsafe("setuid(2) takes no pointers and changes only this thread's credentials") {
+        os_syscall_i64(I64{105}, uid, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_setgid_i64: fn(gid: I64) -> I64 {
+    #Unsafe("setgid(2) takes no pointers and changes only this thread's credentials") {
+        os_syscall_i64(I64{106}, gid, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_setgroups_i64: fn(count: I64, list: I64) -> I64 {
+    #Unsafe("setgroups(2) reads `count` 4-byte group IDs from the caller's live list at `list` and changes only this thread's credentials") {
+        os_syscall_i64(I64{116}, count, list, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_setresuid_i64: fn(real: I64, effective: I64, saved: I64) -> I64 {
+    #Unsafe("setresuid(2) takes no pointers and changes only this thread's credentials") {
+        os_syscall_i64(I64{117}, real, effective, saved, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_setresgid_i64: fn(real: I64, effective: I64, saved: I64) -> I64 {
+    #Unsafe("setresgid(2) takes no pointers and changes only this thread's credentials") {
+        os_syscall_i64(I64{119}, real, effective, saved, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_brk_i64: fn(address: I64) -> I64 {
+    #Unsafe("brk(2) moves this process's program break to `address`, or with 0 only reports it; the caller owns the heap past the break") {
+        os_syscall_i64(I64{12}, address, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_signalfd4_i64: fn(fd: I64, mask: I64, size: I64, flags: I64) -> I64 {
+    #Unsafe("signalfd4(2) reads `size` bytes of signal mask from the caller's live buffer at `mask` and returns or updates a descriptor this process owns") {
+        os_syscall_i64(I64{289}, fd, mask, size, flags, I64{0}, I64{0})
+    }
+}
+
+os_landlock_create_ruleset_i64: fn(attr: I64, size: I64, flags: I64) -> I64 {
+    #Unsafe("landlock_create_ruleset(2) reads `size` bytes of ruleset attributes from the caller's live buffer at `attr` (none when zero) and returns a descriptor this process owns") {
+        os_syscall_i64(I64{444}, attr, size, flags, I64{0}, I64{0}, I64{0})
+    }
+}
+
+os_landlock_add_rule_i64: fn(ruleset: I64, kind: I64, attr: I64, flags: I64) -> I64 {
+    #Unsafe("landlock_add_rule(2) reads one rule of `kind` from the caller's live buffer at `attr` into the ruleset descriptor this process owns") {
+        os_syscall_i64(I64{445}, ruleset, kind, attr, flags, I64{0}, I64{0})
+    }
+}
+
+os_landlock_restrict_self_i64: fn(ruleset: I64, flags: I64) -> I64 {
+    #Unsafe("landlock_restrict_self(2) takes no pointers and only narrows this thread's own access") {
+        os_syscall_i64(I64{446}, ruleset, flags, I64{0}, I64{0}, I64{0}, I64{0})
+    }
+}
+
+// A system call the comptime seccomp filter trapped with SIGSYS, reissued
+// from the handler with the trapped call's own number and arguments and the
+// filter's cookie as its sixth: rax's answer, or -errno.
+os_seccomp_reissue_i64: fn(number: I64, a1: I64, a2: I64, a3: I64, a4: I64, a5: I64, cookie: I64) -> I64 {
+    #Unsafe("the trapped call's words come from the interrupted thread's own registers, so they name what the call itself named; the filter admits the reissue only with the cookie, and only for the file calls it allows") {
+        os_syscall_i64(number, a1, a2, a3, a4, a5, cookie)
+    }
+}
+
+// Dynamic-number Linux syscall forwarder for the loader's trace helper
+// replay, keeping the raw `os_syscall_i64` asm leaf private to this OS layer.
 #Unsafe("forwards a vetted runtime Linux x86-64 syscall number and its machine-word arguments")
 os_syscall_forwarded_i64: fn(number: I64, a1: I64, a2: I64, a3: I64, a4: I64, a5: I64, a6: I64) -> I64 {
     os_syscall_i64(number, a1, a2, a3, a4, a5, a6)
@@ -647,9 +1396,13 @@ os_call_address_two_unit: fn(address: Int, first: Int, second: Int) {
     """
 }
 
-// Runtime leaves use machine words, never exact Int: an allocator must not
-// enter the arbitrary-precision numeric runtime while bootstrapping its heap.
-// The registers move as os_syscall's do.
+// One raw system call with up to six arguments, in machine words, never
+// exact Int: an allocator must not enter the arbitrary-precision numeric
+// runtime while bootstrapping its heap. The operands arrive in rdi, rsi, rdx,
+// rcx, r8, r9 and r10 (InlineAsm.jet X64_ASM_INPUTS), and each is read before
+// its register is written; r11 holds the sixth while r10 takes the fourth.
+// The leaf is a call, which clobbers the argument registers, so none is
+// restored.
 #[Unsafe("a raw Linux x86-64 syscall; the caller supplies the syscall's valid machine-word arguments"), FFI(asm)]
 os_syscall_i64: fn(number: I64, a1: I64, a2: I64, a3: I64, a4: I64, a5: I64, a6: I64) -> I64 {
     """
@@ -695,6 +1448,69 @@ os_cas_i64: fn(address: I64, expected: I64, desired: I64) -> I64 {
     lock cmpxchg qword ptr [rcx], rdx
     mov rax, rax ; -> return
     ; clobbers rcx, rdx
+    """
+}
+
+// The 4-byte forms of the word leaves, for a word stored at its own width and
+// alignment: each reads or writes those four bytes and no byte after them,
+// and answers the word zero-extended. x86 TSO makes the aligned MOV load an
+// acquire load and the MOV store a release store; the locked forms are full
+// barriers.
+#[Unsafe("reads one aligned live 4-byte word"), FFI(asm)]
+os_load_u32: fn(address: I64) -> I64 {
+    """
+    mov eax, dword ptr [{address}]
+    mov rax, rax ; -> return
+    """
+}
+
+#[Unsafe("stores one aligned 4-byte word in storage the caller owns and has not published"), FFI(asm)]
+os_store_u32: fn(address: I64, value: I64) {
+    """
+    mov rax, {value}
+    mov dword ptr [{address}], eax
+    ; clobbers rax
+    """
+}
+
+#[Unsafe("atomically compares and exchanges one aligned live 4-byte word and returns its previous value"), FFI(asm)]
+os_cas_u32: fn(address: I64, expected: I64, desired: I64) -> I64 {
+    """
+    push {address}
+    push {expected}
+    push {desired}
+    pop rdx
+    pop rax
+    pop rcx
+    lock cmpxchg dword ptr [rcx], edx
+    mov rax, rax ; -> return
+    ; clobbers rcx, rdx
+    """
+}
+
+#[Unsafe("atomically adds to one aligned live 4-byte word and returns its previous value"), FFI(asm)]
+os_fetch_add_u32: fn(address: I64, delta: I64) -> I64 {
+    """
+    push {address}
+    push {delta}
+    pop rax
+    pop rcx
+    lock xadd dword ptr [rcx], eax
+    mov rax, rax ; -> return
+    ; clobbers rcx
+    """
+}
+
+#[Unsafe("atomically exchanges one aligned live 4-byte word; xchg has an implicit full barrier"), FFI(asm)]
+os_swap_u32: fn(address: I64, value: I64) -> I64 {
+    """
+    push {address}
+    push {value}
+    pop rax
+    pop rcx
+    xchg dword ptr [rcx], eax
+    mov rax, rax ; -> return
+    ; clobbers rcx
     """
 }
 
@@ -2229,43 +3045,25 @@ os_store_u8: fn(address: I64, value: I64) {
     """
 }
 
-// Heap-free diagnostic transport: the syscall borrows one stack word, and
-// balanced push/pop restore rsp before returning. count must be in 0..=8.
-#[Unsafe("writes at most eight bytes from a stack-local word while that word is live; the balanced pushes and pops do not expose stack storage after return"), FFI(asm)]
-os_write_word_i64: fn(fd: I64, word: I64, count: I64) -> I64 {
-    """
-    push {fd}
-    push {word}
-    push {count}
-    pop rdx
-    pop rax
-    pop rdi
-    push rax
-    mov rsi, rsp
-    mov rax, 1
-    syscall
-    pop rdx
-    mov rax, rax ; -> return
-    ; clobbers rcx, r11, rdi, rsi, rdx
-    """
-}
-
-// Borrow two iovecs and their LF byte only for the synchronous writev call.
-// The return count includes the LF if the complete frame was accepted.
-#[Unsafe("bytes lends length readable bytes; the second iovec lends a stack-local LF; writev retains neither pointer and every push is balanced"), FFI(asm)]
-os_write_line_i64: fn(fd: I64, bytes: I64, length: I64) -> I64 {
+// writev(2) of two iovecs, the caller's `length` bytes at `bytes`, then the
+// first `count` (0..=8) bytes of `word` from a stack word. Both iovecs and the
+// word live on the stack only for the call, and every push is balanced.
+#[Unsafe("bytes lends length readable bytes; the second iovec lends a stack-local word; writev retains neither pointer and every push is balanced"), FFI(asm)]
+os_writev_stack_i64: fn(fd: I64, bytes: I64, length: I64, word: I64, count: I64) -> I64 {
     """
     push {fd}
     push {bytes}
     push {length}
+    push {word}
+    push {count}
+    pop r8
+    pop rcx
     pop rdx
     pop rsi
     pop rdi
-    mov rax, 10
-    push rax
+    push rcx
     mov rcx, rsp
-    mov rax, 1
-    push rax
+    push r8
     push rcx
     push rdx
     push rsi
@@ -2279,18 +3077,16 @@ os_write_line_i64: fn(fd: I64, bytes: I64, length: I64) -> I64 {
     pop rdx
     pop rdx
     mov rax, rax ; -> return
-    ; clobbers rcx, r11, rdi, rsi, rdx
+    ; clobbers rcx, r11, rdi, rsi, rdx, r8
     """
 }
 
-// Invoke a syscall whose second argument borrows four stack-local words in
-// order [w0, w1, w2, w3], whose third argument is null, and whose fourth is a4.
-// This permits allocation-free rt_sigprocmask/rt_sigaction even before heap
-// initialization; none of the pointers may escape this synchronous syscall.
-// Preserve the six argument registers, as os_syscall_i64 does, so seven
-// generic inputs do not compete with nine fixed output/clobber registers.
-#[Unsafe("the syscall may read at most four initialized stack words and retains no pointer; all pushes are balanced before return"), FFI(asm)]
-os_syscall_stack4_i64: fn(number: I64, a1: I64, w0: I64, w1: I64, w2: I64, w3: I64, a4: I64) -> I64 {
+// rt_sigaction(2) with the new action's four words [handler, flags, restorer,
+// mask] pushed on the stack, the old action at `old` (or none when zero), and
+// an eight-byte mask. Preserve the six argument registers, as os_syscall_i64
+// does, so six generic inputs do not compete with the fixed registers.
+#[Unsafe("the syscall reads the four stack words of the action and writes the old action at `old` when non-zero; it retains no pointer and all pushes are balanced before return"), FFI(asm)]
+os_sigaction_stack_i64: fn(signal: I64, handler: I64, flags: I64, restorer: I64, mask: I64, old: I64) -> I64 {
     """
     push rdi
     push rsi
@@ -2298,26 +3094,25 @@ os_syscall_stack4_i64: fn(number: I64, a1: I64, w0: I64, w1: I64, w2: I64, w3: I
     push r10
     push r8
     push r9
-    push {number}
-    push {a1}
-    push {w0}
-    push {w1}
-    push {w2}
-    push {w3}
-    push {a4}
-    pop r10
+    push {signal}
+    push {handler}
+    push {flags}
+    push {restorer}
+    push {mask}
+    push {old}
+    pop rdx
     pop r9
     pop r8
-    pop rdx
+    pop r10
     pop rsi
     pop rdi
-    pop rax
     push r9
     push r8
-    push rdx
+    push r10
     push rsi
     mov rsi, rsp
-    mov rdx, 0
+    mov r10, 8
+    mov rax, 13
     syscall
     pop r10
     pop r10
@@ -2325,6 +3120,37 @@ os_syscall_stack4_i64: fn(number: I64, a1: I64, w0: I64, w1: I64, w2: I64, w3: I
     pop r10
     pop r9
     pop r8
+    pop r10
+    pop rdx
+    pop rsi
+    pop rdi
+    mov rax, rax ; -> return
+    ; clobbers rcx, r11
+    """
+}
+
+// rt_sigprocmask(2) with the new mask in one stack word and the old mask
+// written to a second, which is the result; the mask is eight bytes wide.
+#[Unsafe("the syscall reads one stack word and writes another; it retains no pointer and all pushes are balanced before return"), FFI(asm)]
+os_sigprocmask_stack_i64: fn(how: I64, set: I64) -> I64 {
+    """
+    push rdi
+    push rsi
+    push rdx
+    push r10
+    push {how}
+    push {set}
+    pop rax
+    pop rdi
+    push rax
+    mov rsi, rsp
+    push rax
+    mov rdx, rsp
+    mov r10, 8
+    mov rax, 14
+    syscall
+    pop rax
+    pop r10
     pop r10
     pop rdx
     pop rsi
@@ -2343,20 +3169,33 @@ os_tls_base_i64: fn() -> I64 {
     """
 }
 
-// Cold startup/defect reports may run while GS is deliberately zero. Probe the
-// actual base without dereferencing it; attached hot reads keep their leaf above.
-#[Unsafe("ARCH_GET_GS writes one initialized aligned stack word only during this syscall; no TLS or heap is read, and the push/pop is balanced"), FFI(asm)]
-os_tls_base_probe_i64: fn() -> I64 {
+// arch_prctl(2) with its address argument chosen without a branch: when `get`
+// is 1 the kernel writes into a stack word holding `value`, and the result is
+// that word or -errno; when `get` is 0 `value` is the argument itself and the
+// result the syscall's. The push/pop is balanced.
+#[Unsafe("a get writes one initialized aligned stack word only during this syscall; a set installs `value` as the segment base; no TLS or heap is read"), FFI(asm)]
+os_arch_prctl_stack_i64: fn(code: I64, value: I64, get: I64) -> I64 {
     """
-    mov rdx, 0
-    push rdx
-    mov rsi, rsp
-    mov rdi, 4100
+    push {code}
+    push {value}
+    push {get}
+    pop rdx
+    pop rsi
+    pop rdi
+    push rsi
+    mov rax, 0
+    sub rax, rdx
+    mov rdx, rsp
+    xor rdx, rsi
+    and rdx, rax
+    xor rsi, rdx
+    mov r8, rax
     mov rax, 158
     syscall
     pop rdx
+    and rdx, r8
     or rax, rdx ; -> return
-    ; clobbers rcx, r11, rdi, rsi, rdx
+    ; clobbers rcx, r11, rdi, rsi, rdx, r8
     """
 }
 
@@ -2674,129 +3513,6 @@ os_call5_i64: fn(address: I64, a: I64, b: I64, c: I64, d: I64, e: I64) -> I64 {
     """
 }
 
-#[Unsafe("ioctl reads one stack-local machine word with the supplied audited request and live fd; it retains no pointer and all pushes are balanced"), FFI(asm)]
-os_ioctl_word_i64: fn(fd: I64, request: I64, word: I64) -> I64 {
-    """
-    push {fd}
-    push {request}
-    push {word}
-    pop rdx
-    pop rsi
-    pop rdi
-    push rdx
-    mov rdx, rsp
-    mov rax, 16
-    syscall
-    pop rdx
-    mov rax, rax ; -> return
-    ; clobbers rcx, r11, rdi, rsi, rdx
-    """
-}
-
-// Translate Linux stat144 to the portable 128-byte scalar StatFacts row.
-// Offsets: dev0 ino8 mode16 nlink24 uid32 gid40 rdev48 size56;
-// atime64/72 mtime80/88 ctime96/104 blocks112 blockSize120.
-// Failed syscalls still copy initialized zeros; callers must inspect errno.
-#[Unsafe("object is a live fd for fstat or a terminated path for stat/lstat; output lends 128 writable bytes; the initialized stack stat frame never escapes"), FFI(asm)]
-os_stat_packed_i64: fn(number: I64, object: I64, output: I64) -> I64 {
-    """
-    push {number}
-    push {object}
-    push {output}
-    pop r8
-    pop rdi
-    pop rax
-    push r8
-    mov rdx, 0
-    push rdx
-    push rdx
-    push rdx
-    push rdx
-    push rdx
-    push rdx
-    push rdx
-    push rdx
-    push rdx
-    push rdx
-    push rdx
-    push rdx
-    push rdx
-    push rdx
-    push rdx
-    push rdx
-    push rdx
-    push rdx
-    mov rsi, rsp
-    mov qword ptr [rsi + 136], rdx
-    syscall
-    mov r8, qword ptr [rsi + 144]
-    mov rdx, qword ptr [rsi]
-    mov qword ptr [r8], rdx
-    mov rdx, qword ptr [rsi + 8]
-    mov qword ptr [r8 + 8], rdx
-    mov rdx, qword ptr [rsi + 24]
-    mov qword ptr [r8 + 16], rdx
-    mov rdx, qword ptr [rsi + 16]
-    mov qword ptr [r8 + 24], rdx
-    mov rdx, qword ptr [rsi + 24]
-    mov qword ptr [r8 + 32], rdx
-    mov rdx, qword ptr [rsi + 32]
-    mov qword ptr [r8 + 40], rdx
-    mov rdx, qword ptr [rsi + 40]
-    mov qword ptr [r8 + 48], rdx
-    mov rdx, qword ptr [rsi + 48]
-    mov qword ptr [r8 + 56], rdx
-    mov rdx, qword ptr [rsi + 72]
-    mov qword ptr [r8 + 64], rdx
-    mov rdx, qword ptr [rsi + 80]
-    mov qword ptr [r8 + 72], rdx
-    mov rdx, qword ptr [rsi + 88]
-    mov qword ptr [r8 + 80], rdx
-    mov rdx, qword ptr [rsi + 96]
-    mov qword ptr [r8 + 88], rdx
-    mov rdx, qword ptr [rsi + 104]
-    mov qword ptr [r8 + 96], rdx
-    mov rdx, qword ptr [rsi + 112]
-    mov qword ptr [r8 + 104], rdx
-    mov rdx, qword ptr [rsi + 64]
-    mov qword ptr [r8 + 112], rdx
-    mov rdx, qword ptr [rsi + 56]
-    mov qword ptr [r8 + 120], rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    mov rax, rax ; -> return
-    ; clobbers rcx, r11, rdi, rsi, rdx, r8
-    """
-}
-
-#Unsafe("the audited caller lends the stat scalar row and valid syscall object")
-os_stat_facts_i64: fn(number: I64, object: I64, output: I64) -> I64 {
-    #Unsafe("packed Linux 32-bit fields become independent portable machine words without any allocation") {
-        result: os_stat_packed_i64(number, object, output)
-        os_store_i64(wrapping(output + I64{16}), os_load_i64(wrapping(output + I64{16})) & I64{4294967295})
-        os_store_i64(wrapping(output + I64{32}), (os_load_i64(wrapping(output + I64{32})) >> I64{32}) & I64{4294967295})
-        os_store_i64(wrapping(output + I64{40}), os_load_i64(wrapping(output + I64{40})) & I64{4294967295})
-        result
-    }
-}
-
 // An indirect call of a function value passes its closure header as argument
 // zero; a C void(void) entry address is not that representation.
 #[Unsafe("calls a checked System V void(void) process entry that remains executable for the entire call"), FFI(asm)]
@@ -2806,100 +3522,6 @@ os_call0_unit: fn(address: I64) {
     pop r11
     call r11
     ; clobbers rax, rcx, rdx, rsi, rdi, r8, r9, r10, r11
-    """
-}
-
-#[Unsafe("directory and path identify a source-approved statx object; output lends three writable words; the zeroed 256-byte statx stack buffer never escapes"), FFI(asm)]
-os_statx_created_i64: fn(directory: I64, path: I64, flags: I64, output: I64) -> I64 {
-    """
-    push {directory}
-    push {path}
-    push {flags}
-    push {output}
-    pop r9
-    pop rdx
-    pop rsi
-    pop rdi
-    push r9
-    mov rax, 0
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    push rax
-    mov r8, rsp
-    mov r10, 2048
-    mov rax, 332
-    syscall
-    mov r9, qword ptr [r8 + 256]
-    mov rdx, qword ptr [r8]
-    mov qword ptr [r9], rdx
-    mov rdx, qword ptr [r8 + 80]
-    mov qword ptr [r9 + 8], rdx
-    mov rdx, qword ptr [r8 + 88]
-    mov qword ptr [r9 + 16], rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    pop rdx
-    mov rax, rax ; -> return
-    ; clobbers rcx, r11, rdi, rsi, rdx, r8, r9, r10
     """
 }
 

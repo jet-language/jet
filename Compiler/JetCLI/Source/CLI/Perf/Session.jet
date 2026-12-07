@@ -65,28 +65,31 @@ jet_cli_perf_session_args: fn(args: [String]) -> JetCLIPerfSessionArgs JetCLIRea
             parsed.child_args.push(arg.copy())
             skip
         }
-        if arg == "--out" {
-            if index + 1 >= args.len() { return Err(jet_cli_read_error("`--out` needs a path")) }
-            // copy: the argument list keeps its word; the output path owns its own.
-            parsed.out = Val(args[index + 1].copy())
-            skip = true
-            skip
-        }
-        if arg == "--capture" {
-            if index + 1 >= args.len() {
-                return Err(jet_cli_read_error("`--capture` needs a comma-separated allowlist"))
+        if arg == {
+            "--out" -> {
+                if index + 1 >= args.len() { return Err(jet_cli_read_error("`--out` needs a path")) }
+                // copy: the argument list keeps its word; the output path owns its own.
+                parsed.out = Val(args[index + 1].copy())
+                skip = true
+                skip
             }
-            parsed.allowlist = jet_cli_perf_capture_allowlist(args[index + 1])!
-            skip = true
-            skip
-        }
-        if arg == "--lens" {
-            if index + 1 >= args.len() {
-                return Err(jet_cli_read_error("`--lens` needs one or more of `cpu`, `memory`, `alloc` and `topdown`, comma-separated"))
+            "--capture" -> {
+                if index + 1 >= args.len() {
+                    return Err(jet_cli_read_error("`--capture` needs a comma-separated allowlist"))
+                }
+                parsed.allowlist = jet_cli_perf_capture_allowlist(args[index + 1])!
+                skip = true
+                skip
             }
-            parsed.lenses = jet_cli_perf_session_lenses(args[index + 1])!
-            skip = true
-            skip
+            "--lens" -> {
+                if index + 1 >= args.len() {
+                    return Err(jet_cli_read_error("`--lens` needs one or more of `cpu`, `memory`, `alloc` and `topdown`, comma-separated"))
+                }
+                parsed.lenses = jet_cli_perf_session_lenses(args[index + 1])!
+                skip = true
+                skip
+            }
+            else -> {}
         }
         if jet_cli_value_flag(arg) && index + 1 < args.len() {
             // copy: the argument list keeps its words; the child argv owns its own.
@@ -351,7 +354,7 @@ jet_cli_perf_session: fn(action: String, args: [String], quiet: Bool, color: Boo
             }
             jet_cli_perf_io_read(^capture, found.transfers.move(), source, 0)
             if causal {
-                if jet_cli_perf_causal_tasks_section("{source}", found.experiments, found.tasks) == .Val(section) {
+                if jet_cli_perf_causal_tasks_section("{source}", found.experiments.copy(), found.tasks.copy()) == .Val(section) {
                     capture.receipts.push(section)
                 }
                 capture.receipts.push(jet_cli_perf_causal_section("{source}", found.experiments.move(), found.points.move(), found.idle.move()))
@@ -435,63 +438,66 @@ jet_cli_perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exe
             break
         }
         value: if index + 1 < args.len() { args[index + 1].copy() } else { "" }  // copy: the argument list keeps its word.
-        if arg == "--lens" {
-            loop lens in value.split(",") {
-                if {
-                    lens == "alloc" -> alloc = true
-                    lens == "counts" -> counts = true
-                    lens == "syscalls" -> { syscalls = true }
-                    else -> {
-                        return jet_cli_perf_error("`--lens {value}` names a lens attach doesn't take: it takes `alloc` on a running program, and `counts` and `syscalls` on a command after `--`", "attach with `--lens alloc` for a heap snapshot, `--lens counts -- <command>` to count a command's work, `--lens syscalls -- <command>` to trace its system calls, or no lens for the flight ring", color)
+        if arg == {
+            "--lens" -> {
+                loop lens in value.split(",") {
+                    if lens == {
+                        "alloc" -> alloc = true
+                        "counts" -> counts = true
+                        "syscalls" -> { syscalls = true }
+                        else -> {
+                            return jet_cli_perf_error("`--lens {value}` names a lens attach doesn't take: it takes `alloc` on a running program, and `counts` and `syscalls` on a command after `--`", "attach with `--lens alloc` for a heap snapshot, `--lens counts -- <command>` to count a command's work, `--lens syscalls -- <command>` to trace its system calls, or no lens for the flight ring", color)
+                        }
                     }
                 }
+                skip = true
+                skip
             }
-            skip = true
-            skip
-        }
-        if arg == "--zones" {
-            zones_ms = jet_cli_perf_attach_window(value) ?? return jet_cli_perf_error("`--zones {value}` isn't a window jet understands", "write how long to record zones, as `--zones 500ms` or `--zones 2s`", color)
-            skip = true
-            skip
-        }
-        if arg == "--follow" {
-            follow = true
-            skip
-        }
-        if arg == "--for" {
-            window: jet_cli_perf_attach_window(value) ?? 0
-            if window <= 0 || window > JET_CLI_PERF_OUTSIDE_LONGEST_MS {
-                return jet_cli_perf_error("`--for {value}` isn't a window jet understands", "write how long to sample from outside, at most 10 minutes, as `--for 500ms` or `--for 20s`", color)
+            "--zones" -> {
+                zones_ms = jet_cli_perf_attach_window(value) ?? return jet_cli_perf_error("`--zones {value}` isn't a window jet understands", "write how long to record zones, as `--zones 500ms` or `--zones 2s`", color)
+                skip = true
+                skip
             }
-            for_ms = window
-            skip = true
-            skip
-        }
-        if arg == "--out" {
-            if index + 1 >= args.len() {
-                return jet_cli_perf_error("`--out` needs a path", JET_CLI_PERF_FIX, color)
+            "--follow" -> {
+                follow = true
+                skip
             }
-            // copy: the argument list keeps its word; the output path owns its own.
-            out = Val(value.copy())
-            skip = true
-            skip
-        }
-        if arg == "--source" {
-            if index + 1 >= args.len() {
-                return jet_cli_perf_error("`--source` needs a `.jet` path", JET_CLI_PERF_FIX, color)
+            "--for" -> {
+                window: jet_cli_perf_attach_window(value) ?? 0
+                if window <= 0 || window > JET_CLI_PERF_OUTSIDE_LONGEST_MS {
+                    return jet_cli_perf_error("`--for {value}` isn't a window jet understands", "write how long to sample from outside, at most 10 minutes, as `--for 500ms` or `--for 20s`", color)
+                }
+                for_ms = window
+                skip = true
+                skip
             }
-            // copy: the argument list keeps its word; the source path owns its own.
-            source = Val(value.copy())
-            skip = true
-            skip
-        }
-        if arg == "--capture" {
-            if index + 1 >= args.len() {
-                return jet_cli_perf_error("`--capture` needs a comma-separated allowlist", JET_CLI_PERF_FIX, color)
+            "--out" -> {
+                if index + 1 >= args.len() {
+                    return jet_cli_perf_error("`--out` needs a path", JET_CLI_PERF_FIX, color)
+                }
+                // copy: the argument list keeps its word; the output path owns its own.
+                out = Val(value.copy())
+                skip = true
+                skip
             }
-            allowlist = jet_cli_perf_capture_allowlist(args[index + 1]) !! return jet_cli_perf_error(err.message, JET_CLI_PERF_FIX, color)
-            skip = true
-            skip
+            "--source" -> {
+                if index + 1 >= args.len() {
+                    return jet_cli_perf_error("`--source` needs a `.jet` path", JET_CLI_PERF_FIX, color)
+                }
+                // copy: the argument list keeps its word; the source path owns its own.
+                source = Val(value.copy())
+                skip = true
+                skip
+            }
+            "--capture" -> {
+                if index + 1 >= args.len() {
+                    return jet_cli_perf_error("`--capture` needs a comma-separated allowlist", JET_CLI_PERF_FIX, color)
+                }
+                allowlist = jet_cli_perf_capture_allowlist(args[index + 1]) !! return jet_cli_perf_error(err.message, JET_CLI_PERF_FIX, color)
+                skip = true
+                skip
+            }
+            else -> {}
         }
         if arg.starts_with("-") {
             return jet_cli_perf_report("E2102", "unknown `jet perf attach` flag `{arg}`", JET_CLI_PERF_FIX, color)
@@ -576,7 +582,7 @@ jet_cli_perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exe
     ^live_error: String?{None}
     if jet_cli_perf_live_read(target_pid) == {
         .Ok(live) -> { observations.push(JetCLIPerfObservation{at_ns: U64{0}, live: live}) }
-        .Err(failure) -> live_error = Val(failure.message)
+        .Err(failure) -> live_error = Val(failure.message.copy())
     }
     ^capture: jet_cli_perf_capture_new(trace_profile_unsupported("source sampling requires a source capture"), [SourceIdentity]{})
     ^browser: JetCLIPerfBrowser?{None}
@@ -650,7 +656,7 @@ jet_cli_perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exe
             ^spans: String?{None}
             ^flight: JetCLIPerfSamples?{None}
             if zoned.move() == .Val(taken) {
-                spans = Val(taken.spans)
+                spans = Val(taken.spans.copy())
                 flight = taken.samples.move()
                 sampled = taken.held.move()
             }
@@ -727,9 +733,9 @@ jet_cli_perf_attach: fn(args: [String], quiet: Bool, color: Bool) -[FS, Env, Exe
             loop line in jet_cli_perf_outside_lines(taken.sections.functions.value) {
                 hot = "{hot}{line}\n"
             }
-            capture.receipts.push(taken.sections.functions)
-            capture.receipts.push(taken.sections.timeline)
-            sampled = Val(taken.window)
+            capture.receipts.push(taken.sections.functions.copy())
+            capture.receipts.push(taken.sections.timeline.copy())
+            sampled = Val(taken.window.copy())
             read = [String]{"the CPU of its threads and its children's, sampled from outside for {window_ms} ms"}
             observed = true
         }

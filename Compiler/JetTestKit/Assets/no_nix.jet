@@ -14,13 +14,6 @@
 // subject and the host tools need, hides /nix behind an empty tmpfs and runs
 // the subject. The mounts are the host `mount` and `umount`, run as children.
 //
-// A `host-port:` row runs it once, inside a fresh user and network namespace:
-//
-//   no_nix --netns IP [SUBJECT ARGS...]
-//
-// raises the namespace's loopback with the host `ip` (exit 125 when it
-// can't), then runs the subject; with no subject it is the kit's probe.
-//
 // Every subject argument arrives as argv, never as shell source. Core has no
 // exec leaf, so the subject runs as this launcher's child with inherited
 // stdio, and the launcher exits with its status (a signal death as 128+n, as
@@ -38,7 +31,6 @@ NO_NIX_FAILED: "JET_TESTKIT_NO_NIX_SETUP_FAILED"
 run: fn() {
     args: process.args()
     if args.len() > 1 && args[0] == "--outer" { no_nix_outer(args[1], args.slice(2, args.len())) }
-    if args.len() > 1 && args[0] == "--netns" { no_nix_netns(args[1], args.slice(2, args.len())) }
     if args.len() < 14 {
         no_nix_fail("the launcher takes BOOTSTRAP, 6 tools, 3 images, COUNT, HOST_PATH, the subjects and the step")
     }
@@ -84,31 +76,6 @@ no_nix_outer: fn(bootstrap: String, argv: [String]) -> Never {
     status: no_nix_wait(process.cmd(argv).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit), argv[0])
     if !files.exists(files.join(bootstrap, "entered")) { no_nix_say("{NO_NIX_FAILED}\n") }
     no_nix_exit(status)
-}
-
-// The network-namespace runner. A loopback that won't come up is 125, a
-// subject that can't start 127, as the shell wrapper's `exit 125` and `exec`.
-no_nix_netns: fn(ip: String, argv: [String]) -> Never {
-    raise: process.cmd([ip, "link", "set", "lo", "up"]).stdout(.Inherit).stderr(.Inherit)
-    raised: no_nix_netns_run(raise, ip, 125)
-    if raised != 0 { process.exit(125) }
-    if argv.len() == 0 { process.exit(0) }
-    no_nix_exit(no_nix_netns_run(process.cmd(argv).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit), argv[0], 127))
-}
-
-// `spec`'s status as a child that dies with this process (a signal death as
-// 128+n); one that can't start stops the launcher with `refused`.
-no_nix_netns_run: fn(spec: ProcessSpec, what: String, refused: Int) -> Int {
-    results: process.run_all([ProcessSpec]{spec}, 1) !! no_nix_netns_refuse("{what} could not start: {err:Debug}", refused)
-    if results[0] == {
-        .Ok(receipt) -> if receipt.signal == .Val(number) { 128 + number } else { receipt.code }
-        .Err(error) -> no_nix_netns_refuse("{what} could not start: {error:Debug}", refused)
-    }
-}
-
-no_nix_netns_refuse: fn(reason: String, code: Int) -> Never {
-    no_nix_say("netns: {reason}\n")
-    process.exit(code)
 }
 
 // A host tool run before the subject, on the host PATH; its output is the

@@ -27,7 +27,8 @@ request_head: fn(stream: ^TCPStream) -> [U8] {
     // Original request_head10-23: 5s per read,512-byte reads, positive read, <=64KiB bound, exact CRLFCRLF terminator.
     ^request: [U8]{}
     loop !contains_bytes(request, [U8]{13,10,13,10}, false) {
-        block: stream.read_bytes(512, deadline: 5s) !! panic("request read")
+        ^block: [U8]{}
+        #Deadline(5s) { block = stream.read_bytes(512) !! panic("request read") }
         assert(block.len() > 0)
         loop byte in block { request.push(byte) }
         assert(request.len() <= 65536)
@@ -45,26 +46,27 @@ Frame: struct {
     id: Int,
     payload: [U8],
 }
-read_exact: fn(stream: TCPStream, size: Int) -> [U8] {
+read_exact: fn(stream: ^TCPStream, size: Int) -> [U8] {
     ^out: [U8]{}
     loop out.len() < size {
-        chunk: stream.read_bytes(size - out.len(), deadline: 5s) !! panic("frame read_exact")
+        ^chunk: [U8]{}
+        #Deadline(5s) { chunk = stream.read_bytes(size - out.len()) !! panic("frame read_exact") }
         assert(chunk.len() > 0)
         loop byte in chunk { out.push(byte) }
     }
     return out
 }
 read_frame: fn(stream: TCPStream) -> Frame {
-    head: read_exact(stream, 9)
+    head: read_exact(^stream, 9)
     size: (Int{head[0]} << 16) | Int{head[1]} << 8 | Int{head[2]}
     id: ((Int{head[5]} << 24) | Int{head[6]} << 16 | Int{head[7]} << 8 | Int{head[8]}) & 2147483647
-    return Frame{kind: Int{head[3]}, flags: Int{head[4]}, id: id, payload: read_exact(stream, size)}
+    return Frame{kind: Int{head[3]}, flags: Int{head[4]}, id: id, payload: read_exact(^stream, size)}
 }
-write_frame: fn(stream: TCPStream, kind: Int, flags: Int, id: Int, payload: [U8]) {
+write_frame: fn(stream: ^TCPStream, kind: Int, flags: Int, id: Int, payload: [U8]) {
     size: payload.len()
     head: [U8]{(U8{(size >> 16) & 255}), (U8{(size >> 8) & 255}), (U8{size & 255}), (U8{kind}), (U8{flags}), (U8{(id >> 24) & 255}), (U8{(id >> 16) & 255}), (U8{(id >> 8) & 255}), (U8{id & 255})}
-    stream.write_bytes(head, deadline: 2s) !! panic("frame head write_all")
-    stream.write_bytes(payload, deadline: 2s) !! panic("frame payload write_all")
+    #Deadline(2s) { stream.write_bytes(head) !! panic("frame head write_all") }
+    #Deadline(2s) { stream.write_bytes(payload) !! panic("frame payload write_all") }
 }
 first_headers: fn(stream: TCPStream) -> Frame {
     loop {
@@ -73,19 +75,21 @@ first_headers: fn(stream: TCPStream) -> Frame {
     }
 }
 preface: fn(stream: ^TCPStream) {
-    assert_eq(read_exact(stream, 24), "PRI * HTTP/2.0{PEER_CRLF}{PEER_CRLF}SM{PEER_CRLF}{PEER_CRLF}".bytes())
+    assert_eq(read_exact(^stream, 24), "PRI * HTTP/2.0{PEER_CRLF}{PEER_CRLF}SM{PEER_CRLF}{PEER_CRLF}".bytes())
     assert(read_frame(stream).kind == 4)
-    write_frame(stream, 4, 0, 0, [U8]{})
+    write_frame(^stream, 4, 0, 0, [U8]{})
 }
 observed_closed: fn(stream: ^TCPStream) -> Bool {
     deadline: time.instant() + 500ms
     loop {
-        if stream.read_bytes(1, deadline: 50ms) == {
-            .Ok(bytes) -> { if bytes.len() == 0 { return true } }
-            .Err(error) -> {
-                if error == {
-                    .Timeout(_) -> { if time.instant() >= deadline { return false } }
-                    .InvalidInput(_) | .PermissionDenied(_) | .AddressInUse(_) | .AddressUnavailable(_) | .ConnectionRefused(_) | .ConnectionReset(_) | .NotConnected(_) | .Closed(_) | .Canceled(_) | .Unsupported(_) | .TLS(_) | .Protocol(_) | .Other(_) | .DNS(_) -> return true
+        #Deadline(50ms) {
+            if stream.read_bytes(1) == {
+                .Ok(bytes) -> { if bytes.len() == 0 { return true } }
+                .Err(error) -> {
+                    if error == {
+                        .TimedOut(_) -> { if time.instant() >= deadline { return false } }
+                        .InvalidInput(_) | .NotFound(_) | .PermissionDenied(_) | .Canceled(_) | .Closed(_) | .Protocol(_) | .Other(_) | .ResourceLimit(_) | .AlreadyExists(_) | .Unsupported(_) -> return true
+                    }
                 }
             }
         }
@@ -99,9 +103,9 @@ run: fn() {
     preface(^stream)
     request: first_headers(stream)
     assert_eq(request.id, 1)
-    write_frame(stream, 1, 4, 1, [U8]{136})
+    write_frame(^stream, 1, 4, 1, [U8]{136})
     ^chunk: [U8]{}
     loop i in 0..<65536 { chunk.push(U8{120}) }
-    write_frame(stream, 0, 0, 3, chunk)
+    write_frame(^stream, 0, 0, 3, chunk)
     assert(observed_closed(^stream))
 }

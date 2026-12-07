@@ -1,0 +1,162 @@
+// Named previews (`jet dev --preview`, the Canvas preview route): the entry's
+// `previews: fn()`, an ordinary function returning a `ui.UIPreviewRegistry`
+// (with or without an error contract), runs through a function jet appends to
+// the entry for this query alone (jet_driver_preview_harness). That function
+// calls `previews()` once, then renders each entry's node tree as HTML in
+// registration order, so a fixture the bodies share is set up once a run.
+use {
+    jet_foundation.[ast_name_text, Diagnostic, Span, TComptimeValue, type_name]
+    jet_eval.[jet_eval_runtime_config]
+    jet_parser.[parse_source]
+}
+
+// The function the harness appends to the entry, which the query runs.
+JET_DRIVER_PREVIEW_ENTRY: "jet_preview_frames"
+
+// The cells of one rendered entry the harness returns, in order.
+JET_DRIVER_PREVIEW_CELLS: 9
+
+// One rendered preview or playground: its kind ("preview" or "playground"),
+// name, viewport, the line and column of its `ui.preview` or `ui.playground`
+// call, and its node tree as HTML.
+JetDriverPreviewFrame: struct {
+    kind: String,
+    name: String,
+    device: String,
+    width: Int,
+    height: Int,
+    scale: Int,
+    line: Int,
+    column: Int,
+    html: String,
+}
+
+// The text the harness appends to the entry, or why the entry has no
+// previews to run.
+JetDriverPreviewHarness: struct {
+    appended: Bool,
+    text: String{""},
+    problem: String{""},
+    fix: String{""},
+}
+
+// What a preview run gave: the frames, or the failure of `previews()` or of a
+// body's render (`failure`, its Debug text; "" when every entry rendered);
+// the check's diagnostics; and the run's own output.
+JetDriverPreviewQueryResult: struct {
+    frames: [JetDriverPreviewFrame],
+    failure: String,
+    diagnostics: [Diagnostic],
+    complete: Bool,
+    internal_problem: String?,
+    stdout: String,
+    stderr: String,
+}
+
+jet_driver_preview_query_failed: fn(diagnostics: ^^[Diagnostic], problem: ^^String?, stdout: String{""}, stderr: String{""}) -> JetDriverPreviewQueryResult {
+    {frames: [JetDriverPreviewFrame]{}, failure: "", diagnostics: diagnostics.move(), complete: false, internal_problem: problem.move(), stdout: stdout.copy(), stderr: stderr.copy()}
+}
+
+// The harness for the entry text `source`: its top-level `previews` function
+// takes no parameters and returns a `UIPreviewRegistry`, or one with an error
+// contract, whose error the harness reports as the run's failure.
+jet_driver_preview_harness: fn(source: String) -> JetDriverPreviewHarness {
+    parsed: parse_source(source.bytes())
+    loop item in parsed.program.items {
+        if item == .Func(function) && ast_name_text(parsed.names, function.name) == "previews" {
+            shape: "write `previews: fn() -> ui.UIPreviewRegistry ui.UIPreviewError! {{ ui.previews([...])! }}`"
+            if function.params.len() != 0 {
+                return JetDriverPreviewHarness{appended: false, problem: "`previews` takes parameters; jet calls it with none", fix: shape.copy()}
+            }
+            declared: function.return_type.copy() ?? return JetDriverPreviewHarness{appended: false, problem: "`previews` returns nothing; jet renders the registry it returns", fix: shape.copy()}
+            ^fallible: false
+            registry: if declared == .Result(ok, _) {
+                fallible = true
+                type_name(ok)
+            } else {
+                type_name(declared)
+            }
+            if !registry.ends_with("UIPreviewRegistry") {
+                return JetDriverPreviewHarness{appended: false, problem: "`previews` returns `{registry}`, not a `UIPreviewRegistry`", fix: shape.copy()}
+            }
+            return JetDriverPreviewHarness{appended: true, text: jet_driver_preview_harness_text(fallible)}
+        }
+    }
+    JetDriverPreviewHarness{appended: false, problem: "the entry declares no `previews` function", fix: "declare `previews: fn() -> ui.UIPreviewRegistry ui.UIPreviewError! {{ ui.previews([ui.preview(\"Empty\", fn() -> ui.UINode {{ ... }})])! }}` in the entry"}
+}
+
+// The function the query runs, after a line break that ends the entry's last
+// line. A failure answers one row, "error" and the failure's Debug text.
+jet_driver_preview_harness_text: fn(fallible: Bool) -> String {
+    failed: "return [[String]]{{[String]{{\"error\", \"{{err:Debug}}\"}}}}"
+    registry: if fallible { "previews() !! {failed}" } else { "previews()" }
+    "\n\n// Written by jet for `jet dev --preview` and the Canvas preview route; never saved.\n{JET_DRIVER_PREVIEW_ENTRY}: fn() -> [[String]] {{\n    registry: {registry}\n    ^frames: [[String]]{{}}\n    loop entry in registry.entries {{\n        html: registry.render_html(entry.name) !! {failed}\n        kind: if entry.kind == .Playground {{ \"playground\" }} else {{ \"preview\" }}\n        device: if entry.viewport.device == {{\n            .Phone -> \"phone\"\n            .Tablet -> \"tablet\"\n            .Desktop -> \"desktop\"\n        }}\n        frames.push([String]{{kind, entry.name.copy(), device, \"{{entry.viewport.width}}\", \"{{entry.viewport.height}}\", \"{{entry.viewport.scale}}\", \"{{entry.at.line}}\", \"{{entry.at.column}}\", html}})\n    }}\n    frames\n}}\n"
+}
+
+// Run the harness the request's entry carries (its overlay holds the entry
+// text with jet_driver_preview_harness appended): check the program, then
+// evaluate the harness once.
+jet_driver_query_preview_frames: fn(owned_request: ^^JetDriverCompileRequest) -> JetDriverPreviewQueryResult Err! {
+    ^request: owned_request.move()
+    selection: jet_driver_lowering_inputs_selection(^request, JetDriverCompileMode.RootRun, None, Val(JET_DRIVER_PREVIEW_ENTRY), true, false, None)!
+    compiled: selection.compile.move()
+    if !compiled.complete || compiled.internal_problem != None {
+        return jet_driver_preview_query_failed(compiled.diagnostics.move(), compiled.internal_problem.move())
+    }
+    inputs: selection.inputs.move() ?? return jet_driver_preview_query_failed(compiled.diagnostics.move(), Val("the checked preview run lost its checked functions"))
+    ^config: jet_eval_runtime_config(request.eval_config)
+    run: jet_driver_invocation_run(inputs, [TComptimeValue]{}, ^config, Span{start: 0, end: 0})
+    ^errors: compiled.diagnostics.move()
+    evaluated: run.result.move() ?? return jet_driver_preview_query_failed(errors, run.problem.move())
+    if evaluated.error.move() == .Val(error) { errors.push(error.diagnostic.move()) }
+    if evaluated.internal_problem != None || !evaluated.complete {
+        problem: if evaluated.internal_problem == .Val(internal) {
+            Val("the preview run failed internally: {internal.message}")
+        } else {
+            None
+        }
+        return jet_driver_preview_query_failed(errors, problem, evaluated.stdout, evaluated.stderr)
+    }
+    value: evaluated.value.move() ?? return jet_driver_preview_query_failed(errors, Val("the preview run returned no frame list"), evaluated.stdout, evaluated.stderr)
+    rows: if value == .List(values) {
+        values
+    } else {
+        return jet_driver_preview_query_failed(errors, Val("the preview run returned no frame list"), evaluated.stdout, evaluated.stderr)
+    }
+    ^frames: [JetDriverPreviewFrame]{}
+    ^failure: ""
+    loop row in rows {
+        cells: jet_driver_preview_cells(row)
+        if cells.len() == 2 && cells[0] == "error" {
+            failure = cells[1].copy()
+            frames = [JetDriverPreviewFrame]{}
+            break
+        }
+        if cells.len() != JET_DRIVER_PREVIEW_CELLS {
+            return jet_driver_preview_query_failed(errors, Val("the preview run returned a frame of {cells.len()} cells"), evaluated.stdout, evaluated.stderr)
+        }
+        frames.push(JetDriverPreviewFrame{
+            kind: cells[0].copy(),
+            name: cells[1].copy(),
+            device: cells[2].copy(),
+            width: Int.parse(cells[3]) !! 0,
+            height: Int.parse(cells[4]) !! 0,
+            scale: Int.parse(cells[5]) !! 0,
+            line: Int.parse(cells[6]) !! 0,
+            column: Int.parse(cells[7]) !! 0,
+            html: cells[8].copy(),
+        })
+    }
+    JetDriverPreviewQueryResult{frames: frames, failure: failure, diagnostics: errors.move(), complete: true, internal_problem: None, stdout: evaluated.stdout.copy(), stderr: evaluated.stderr.copy()}
+}
+
+// The text cells of one harness row.
+jet_driver_preview_cells: fn(row: TComptimeValue) -> [String] {
+    ^cells: [String]{}
+    if row == .List(values) {
+        loop value in values {
+            if value == .String(text) { cells.push(text.copy()) }
+        }
+    }
+    cells
+}

@@ -57,13 +57,13 @@ parser_foreign_plain_string: fn(state: ^JetParserState, context: String) -> Name
     if token.kind != TOKEN_STRING && token.kind != TOKEN_RAW_STRING {
         parser_add_error(^state, token.span, "expected a plain string {context}", "foreign crate and path names are fixed source text", "write one non-interpolated string literal")
         if token.kind != TOKEN_EOF { parser_bump(^state) }
-        return NamedSpan{name: name_empty(), span: token.span}
+        return NamedSpan{name: name_empty(), span: token.span.copy()}
     }
     ^_: parser_take_text(^state, false)
     if parser_interpolations(state, token) > 0 {
         parser_add_error(^state, token.span, "foreign strings cannot interpolate", "FFI paths must be known before semantic checking", "write a plain string literal")
     }
-    NamedSpan{name: token.decoded, span: token.span}
+    NamedSpan{name: token.decoded.copy(), span: token.span.copy()}
 }
 
 parser_parse_extern_rust: fn(state: ^JetParserState) -> Item {
@@ -81,7 +81,7 @@ parser_parse_extern_rust: fn(state: ^JetParserState) -> Item {
         functions.push(parser_parse_extern_fn(^state, false))
     }
     close: parser_expect(^state, TOKEN_RBRACE, "`}}` after foreign declarations")
-    Item.ExternRust{value: ExternRustBlock{crate_spec: crate_value.name, crate_span: crate_value.span, functions: functions, span: parser_cover(start.span, close.span)}}
+    Item.ExternRust{value: ExternRustBlock{crate_spec: crate_value.name.copy(), crate_span: crate_value.span.copy(), functions: functions, span: parser_cover(start.span, close.span)}}
 }
 
 parser_parse_c_module: fn(state: ^JetParserState) -> Item {
@@ -96,13 +96,13 @@ parser_parse_c_module: fn(state: ^JetParserState) -> Item {
     }
     parser_expect(^state, TOKEN_DOT, "after `c` in a C module path")
     lib: parser_expect_name(^state, "as the C library name")
-    ^path_end: lib.span
+    ^path_end: lib.span.copy()
     ^has_suffix: false
     ^has_bindgen_segment: false
     if parser_current_kind(^state) == TOKEN_DOT {
         parser_bump(^state)
         segment: parser_expect_name(^state, "after `.` in a C module path")
-        path_end = segment.span
+        path_end = segment.span.copy()
         has_suffix = true
         if {
             parser_value(state, segment) == "__bindgen__" -> { has_bindgen_segment = true }
@@ -139,7 +139,7 @@ parser_parse_c_module: fn(state: ^JetParserState) -> Item {
     }
     close: parser_expect(^state, TOKEN_RBRACE, "to close the C module body")
     foreign: ModuleForeign{kind: kind, path_span: path_span, functions: functions}
-    Item.Module{value: ModuleDef{name: lib.decoded, name_span: lib.span, foreign: Val(foreign), span: parser_cover(marker.span, close.span)}}
+    Item.Module{value: ModuleDef{name: lib.decoded.copy(), name_span: lib.span.copy(), foreign: Val(foreign), span: parser_cover(marker.span, close.span)}}
 }
 
 parser_c_module_callback_metadata: fn(tok_tables: TokenTables, function: ^^ExternFn, lib: String) -> ExternFn {
@@ -180,7 +180,7 @@ parser_foreign_marker_name: fn(tables: ASTTables, marker: Marker, index: Int) ->
     if ast_expr_kind(tables, value) == {
         .Ident -> {
             ident_view: ast_expr_ident(tables, value)
-            name: ident_view.name.move()
+            name: ident_view.name.copy()
             span: ident_view.span
             Val(NamedSpan{name: name, span: span})
         }
@@ -237,32 +237,32 @@ parser_parse_extern_fn: fn(state: ^JetParserState, allow_missing_semicolon: Bool
         parser_current_kind(^state) == TOKEN_UNIFIED_ARROW -> {
             parser_bump(^state)
             parsed: parser_parse_type(^state, 0)
-            return_type = Val(parsed.ty)
-            return_span = Val(parsed.span)
+            return_type = Val(parsed.ty.copy())
+            return_span = Val(parsed.span.copy())
         }
         parser_current_kind(^state) == TOKEN_IDENT || parser_current_kind(^state) == TOKEN_QUESTION || parser_current_kind(^state) == TOKEN_LBRACKET || parser_current_kind(^state) == TOKEN_LPAREN -> {
             parsed: parser_parse_type(^state, 0)
-            return_type = Val(parsed.ty)
-            return_span = Val(parsed.span)
+            return_type = Val(parsed.ty.copy())
+            return_span = Val(parsed.span.copy())
         }
         else -> {}
     }
     parser_expect(^state, TOKEN_EQ, if allow_missing_semicolon { "`=` before the C symbol" } else { "`=` before the Rust path" })
     path_context: if allow_missing_semicolon { "after `=` in a C binding" } else { "after `=` in a foreign function" }
     path: parser_foreign_plain_string(^state, path_context)
-    ^end: path.span
+    ^end: path.span.copy()
     if {
         parser_current_kind(^state) == TOKEN_SEMI -> {
             close: parser_bump(^state)
-            end = close.span
+            end = close.span.copy()
         }
         !allow_missing_semicolon -> {
             close: parser_expect(^state, TOKEN_SEMI, "after the foreign path")
-            end = close.span
+            end = close.span.copy()
         }
         else -> {}
     }
-    ExternFn{abi: abi, name: name.decoded, name_span: name.span, params: params, return_type: return_type, return_type_span: return_span, rust_path: path.name, rust_path_span: path.span, generated: false, callback_transport: None, callback_plan_digest: None, callback_identity: None, effect_root: None, undo: undo, span: parser_cover(start, end)}
+    ExternFn{abi: abi, name: name.decoded.copy(), name_span: name.span.copy(), params: params, return_type: return_type, return_type_span: return_span, rust_path: path.name.copy(), rust_path_span: path.span.copy(), generated: false, callback_transport: None, callback_plan_digest: None, callback_identity: None, effect_root: None, undo: undo, span: parser_cover(start, end)}
 }
 
 parser_foreign_error: fn(state: ^JetParserState, span: Span, what: String, why: String, fix: String) {

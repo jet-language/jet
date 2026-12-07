@@ -102,14 +102,14 @@ CBindFiles: struct {
 // The one C header bind: `jet inspect bind <header.h>` and the compiler's
 // bind of each header import both write exactly these files.
 pkg_cbind_bind_files: fn(header_src: String, lib: String, overlay: HandleOverlay) -> CBindFiles CBindError! {
-    result: pkg_cbind_generate_with_overlay(header_src, lib, overlay)!
+    result: pkg_cbind_generate(header_src, lib, overlay: overlay)!
     ^facts: [FFIHandleFact]{}
     loop handle in result.handles { facts.push(pkg_cffi_canonical_handle_fact(handle)) }
     closure: pkg_cffi_canonical_link_closure(result.link_closure)
     closure_key: closure.stable_key()
     handle_keys: [loop fact in pkg_cffi_sorted_facts(facts) { fact.stable_key() }]
     metadata: if facts.len() == 0 && result.link_closure.transitive.len() == 0 { None } else { Val(pkg_cffi_render_binding_metadata(result.link_closure.primary, facts, closure)) }
-    Ok(CBindFiles{cache: result.source, metadata: metadata, hash: pkg_cbind_compute_bind_hash(header_src, ""), bound: result.bound, skipped: result.skipped, handle_skipped: result.handle_skipped, handle_keys: handle_keys, link_closure: closure_key, boundary: result.boundary})
+    Ok(CBindFiles{cache: result.source.copy(), metadata: metadata, hash: pkg_cbind_compute_bind_hash(header_src, ""), bound: result.bound.copy(), skipped: result.skipped.copy(), handle_skipped: result.handle_skipped.copy(), handle_keys: handle_keys, link_closure: closure_key, boundary: result.boundary.copy()})
 }
 
 // The binder schema a C binding's identity and provenance name.
@@ -251,28 +251,19 @@ pkg_cffi_render_binding_metadata: fn(lib: String, handle_facts: [FFIHandleFact],
     out
 }
 
-// Translate C header source into a `#Bindgen` cache for library `lib`. The
-// only failure is structural (no bindable function at all), so the caller can
-// surface E3208 instead of writing an empty cache.
-pkg_cbind_generate: fn(header_src: String, lib: String) -> CBindResult CBindError! {
-    pkg_cbind_generate_with_descriptor(header_src, lib, pkg_cbind_c_descriptor()!)!
-}
-
-// Generate with explicit opaque-handle overlay facts.
-pkg_cbind_generate_with_overlay: fn(header_src: String, lib: String, overlay: HandleOverlay) -> CBindResult CBindError! {
-    pkg_cbind_generate_with_descriptor_and_overlay(header_src, lib, pkg_cbind_c_descriptor()!, overlay)!
-}
-
-// The overlay as generator options.
-pkg_cbind_generate_with_options: fn(header_src: String, lib: String, overlay: HandleOverlay) -> CBindResult CBindError! {
-    pkg_cbind_generate_with_overlay(header_src, lib, overlay)!
+// Translate C header source into a `#Bindgen` cache for library `lib`, with
+// any explicit opaque-handle overlay facts. The only failure is structural
+// (no bindable function at all), so the caller can surface E3208 instead of
+// writing an empty cache.
+pkg_cbind_generate: fn(header_src: String, lib: String, *, overlay: HandleOverlay?{None}) -> CBindResult CBindError! {
+    pkg_cbind_generate_described(header_src, lib, pkg_cbind_c_descriptor()!, overlay ?? HandleOverlay.empty())!
 }
 
 // Generate a C cache and append caller-selected, already-resolved facades.
 // Plans are accepted only when their boundary digest matches this exact
 // header/overlay generation.
-pkg_cbind_generate_with_overlay_and_plans: fn(header_src: String, lib: String, overlay: HandleOverlay, plans: [String:BindingPlan]) -> CBindResult CBindError! {
-    ^result: pkg_cbind_generate_with_overlay(header_src, lib, overlay)!
+pkg_cbind_generate_planned: fn(header_src: String, lib: String, overlay: HandleOverlay, plans: [String:BindingPlan]) -> CBindResult CBindError! {
+    ^result: pkg_cbind_generate(header_src, lib, overlay: overlay)!
     pkg_cbind_attach_plans(^result, plans, "generated")!
     Ok(result)
 }
@@ -280,8 +271,8 @@ pkg_cbind_generate_with_overlay_and_plans: fn(header_src: String, lib: String, o
 // Generate against a caller-supplied canonical boundary contract and carry
 // the selected plans into the cache. The contract identity must still name
 // this exact header/library generation.
-pkg_cbind_generate_with_contract_and_plans: fn(header_src: String, lib: String, overlay: HandleOverlay, contract: ForeignBoundaryContract, plans: [String:BindingPlan]) -> CBindResult CBindError! {
-    ^result: pkg_cbind_generate_with_overlay(header_src, lib, overlay)!
+pkg_cbind_generate_contracted: fn(header_src: String, lib: String, overlay: HandleOverlay, contract: ForeignBoundaryContract, plans: [String:BindingPlan]) -> CBindResult CBindError! {
+    ^result: pkg_cbind_generate(header_src, lib, overlay: overlay)!
     if result.boundary.identity != contract.identity || result.boundary.library != contract.library {
         return Err(CBindError{message: "canonical foreign boundary contract is stale against the generated C source"})
     }
@@ -292,14 +283,10 @@ pkg_cbind_generate_with_contract_and_plans: fn(header_src: String, lib: String, 
     Ok(result)
 }
 
-// Generate from an explicit descriptor: the production entry points supply
-// the canonical C descriptor; descriptor mutation uses the same path.
-pkg_cbind_generate_with_descriptor: fn(header_src: String, lib: String, descriptor: BinderDescriptor) -> CBindResult CBindError! {
-    pkg_cbind_generate_with_descriptor_and_overlay(header_src, lib, descriptor, HandleOverlay.empty())!
-}
-
-// Descriptor-aware generation with explicit opaque-handle facts.
-pkg_cbind_generate_with_descriptor_and_overlay: fn(header_src: String, lib: String, descriptor: BinderDescriptor, overlay: HandleOverlay) -> CBindResult CBindError! {
+// Generate from an explicit descriptor with explicit opaque-handle facts: the
+// production entry points supply the canonical C descriptor; descriptor
+// mutation uses the same path.
+pkg_cbind_generate_described: fn(header_src: String, lib: String, descriptor: BinderDescriptor, overlay: HandleOverlay) -> CBindResult CBindError! {
     if pkg_cbind_overlay_contains_line_break(overlay) {
         return Err(CBindError{message: "C binding overlay identities cannot contain line breaks"})
     }
@@ -312,7 +299,7 @@ pkg_cbind_generate_with_descriptor_and_overlay: fn(header_src: String, lib: Stri
     ^lines: [String]{}
     ^used_names: [String]{}
     loop handle in discovery.handles {
-        if !used_names.contains(handle.jet_name) { used_names.push(handle.jet_name) }
+        if !used_names.contains(handle.jet_name) { used_names.push(handle.jet_name.copy()) }
     }
 
     ^close_returns_value: [String:Bool]{}
@@ -322,7 +309,7 @@ pkg_cbind_generate_with_descriptor_and_overlay: fn(header_src: String, lib: Stri
         proto: pkg_cbind_parse_prototype(decl.copy()) ?? skip
         if pkg_cbind_render_binding(proto, ^used_names, contract, discovery, catalog) == {
             .Ok(line) -> {
-                bound.push(proto.name)
+                bound.push(proto.name.copy())
                 close_returns_value[pkg_cbind_close_function_name(proto.name)] = pkg_cbind_normalize_type(proto.ret) != "void"
                 loop part in line.split("\n") { lines.push("    {part}\n") }
                 if pkg_cbind_managed_callback_param_index(proto, catalog) != None {
@@ -335,7 +322,7 @@ pkg_cbind_generate_with_descriptor_and_overlay: fn(header_src: String, lib: Stri
                     lines.push("    emit_async: fn(value: I64) -> Task<I64 Err!> = \"__jet_ffi_emit_async\"\n")
                 }
             }
-            .Err(skip) -> skipped.push({name: proto.name, reason: skip.reason})
+            .Err(skip) -> skipped.push({name: proto.name.copy(), reason: skip.reason.copy()})
         }
     }
 
@@ -371,7 +358,7 @@ pkg_cbind_generate_with_descriptor_and_overlay: fn(header_src: String, lib: Stri
         boundary.cleanup = "no generated close contract"
     } else {
         ^handle_names: [String]{}
-        loop handle in discovery.handles { handle_names.push(handle.jet_name) }
+        loop handle in discovery.handles { handle_names.push(handle.jet_name.copy()) }
         boundary.ownership = "owned opaque handles: {handle_names.join(",")}"
         boundary.cleanup = "generated impl Close invokes declared consuming close symbol"
     }
@@ -398,8 +385,8 @@ pkg_cbind_generate_with_descriptor_and_overlay: fn(header_src: String, lib: Stri
             source: source,
             bound: bound,
             skipped: skipped,
-            handles: discovery.handles,
-            handle_skipped: discovery.unresolved,
+            handles: discovery.handles.copy(),
+            handle_skipped: discovery.unresolved.copy(),
             link_closure: LinkClosure.new(lib, overlay.links),
             descriptor_stamp: descriptor_stamp,
             boundary: boundary,

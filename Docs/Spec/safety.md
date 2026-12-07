@@ -244,14 +244,14 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 <!-- unsafe-ratchet:data
 {
   "schema": 1,
-  "total": 1810,
+  "total": 1791,
   "counts": {
-    "Compiler": 879,
-    "Core": 190,
-    "Docs": 10,
-    "Examples": 49,
-    "Jetpack": 7,
-    "Tests": 647,
+    "Compiler": 847,
+    "Core": 193,
+    "Docs": 7,
+    "Examples": 52,
+    "Jetpack": 4,
+    "Tests": 660,
     "Tools": 28
   },
   "regions": [
@@ -265,630 +265,602 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 539,
+      "line": 540,
       "column": 9,
       "reason": "a private read-only view of the memfd aliases nothing writable"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 609,
+      "line": 610,
       "column": 17,
       "reason": "loader_map_file mapped this segment private and writable at its vaddr above"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 631,
+      "line": 632,
       "column": 5,
       "reason": "MAP_FIXED_NOREPLACE never replaces an existing mapping"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 674,
+      "line": 675,
       "column": 5,
       "reason": "MAP_FIXED replaces only the image's own reserved pages"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 679,
+      "line": 680,
       "column": 9,
       "reason": "the bytes lie in the segment's last file page, mapped private and writable above"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 689,
+      "line": 690,
       "column": 1,
       "reason": "the caller mapped [from, to) + delta private and writable"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 751,
+      "line": 752,
       "column": 5,
       "reason": "MAP_FIXED replaces only the view's own fresh pages"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 755,
+      "line": 756,
       "column": 5,
       "reason": "the bytes lie in the view's last image page, mapped private and writable above"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 758,
+      "line": 759,
       "column": 5,
       "reason": "the view's image pages are mapped private and writable above"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 762,
+      "line": 763,
       "column": 9,
       "reason": "MAP_FIXED replaces only the view's own fresh pages; the memfd is never written again"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 768,
+      "line": 769,
       "column": 9,
       "reason": "MAP_FIXED replaces only the view's own fresh pages past the program part; the table goes to more of them, the ELF header to the view's first page, mapped private and writable above"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1226,
+      "line": 1227,
       "column": 5,
       "reason": "the timespec lies in the fresh zeroed page; nanosleep only reads it"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1234,
+      "line": 1235,
       "column": 1,
       "reason": "the caller owns the stack bytes below `at`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1244,
+      "line": 1245,
       "column": 1,
       "reason": "the caller owns the stack bytes below `at`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1367,
+      "line": 1368,
       "column": 1,
       "reason": "the map's 104 bytes lie in the caller's data page, in its mm-map room; brk(0) only reports the current break"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1459,
+      "line": 1460,
       "column": 1,
       "reason": "the caller's executor page is its own fresh read+write mapping of one page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1506,
+      "line": 1507,
       "column": 5,
       "reason": "the data page is this plan's own fresh mapping"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1519,
+      "line": 1520,
       "column": 5,
       "reason": "`executor` is the one-page read+write mapping just made for it"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1542,
-      "column": 9,
-      "reason": "rt_sigaction with no new action writes the old one (32 bytes) to the scratch"
+      "line": 1546,
+      "column": 13,
+      "reason": "the scratch's first word is the action rt_sigaction just wrote"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1560,
+      "line": 1563,
       "column": 5,
       "reason": "a fresh anonymous reservation aliases nothing"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1582,
+      "line": 1585,
       "column": 5,
       "reason": "getrandom fills the 16 stack bytes at `random`, and each string goes below them, in the fresh main stack this plan owns"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1646,
+      "line": 1650,
       "column": 5,
       "reason": "the words lie in the stack mapping, above its guard page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1649,
+      "line": 1653,
       "column": 5,
       "reason": "the data page's mm-map room is this plan's own"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1672,
+      "line": 1676,
       "column": 5,
       "reason": "the block is this plan's own fresh mapping of plan_size bytes"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1694,
+      "line": 1698,
       "column": 5,
       "reason": "the executor's records only reset process state; it then enters the loaded image on its own stack"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1774,
+      "line": 1778,
       "column": 5,
       "reason": "`executor` is the one-page read+write mapping just made for it"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1790,
+      "line": 1794,
       "column": 5,
       "reason": "the block is this plan's own fresh mapping of plan_size bytes"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1822,
+      "line": 1826,
       "column": 5,
       "reason": "the record block holds its count, then that many records of eight words; madvise only marks whether a fork copies the mappings the child unmaps; the executor's first record forks, and the child runs only the executor and enters the image, whose pages and the plan's it keeps"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1878,
-      "column": 9,
-      "reason": "landlock_create_ruleset with no attribute and the version flag only reports the kernel's Landlock ABI"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1887,
+      "line": 1890,
       "column": 5,
       "reason": "landlock_create_ruleset reads the 8-byte handled-access word at the start of the fresh page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1897,
+      "line": 1900,
       "column": 9,
       "reason": "`page` is this function's fresh scratch page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1904,
+      "line": 1907,
       "column": 13,
       "reason": "`page` is this function's fresh scratch page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1910,
-      "column": 5,
-      "reason": "no_new_privs and landlock_restrict_self change only this thread's own rights; the ruleset fd is this function's"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1931,
+      "line": 1934,
       "column": 1,
       "reason": "landlock_add_rule reads the packed 12-byte rule this writes at the start of the caller's scratch `page`; openat reads the NUL-terminated path at `name`, and the O_PATH fd is this function's"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1958,
+      "line": 1961,
       "column": 5,
       "reason": "wait4 writes one int status to the fresh page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 1986,
-      "column": 5,
-      "reason": "a kernel sigaction with handler SIG_IGN on a fresh page"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2002,
-      "column": 9,
-      "reason": "a zeroed kernel sigaction (SIG_DFL) on a fresh page"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2060,
+      "line": 2050,
       "column": 5,
       "reason": "the bytes below `at` and the two arrays lie in the fresh block mapped above, sized for every string and word"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2433,
+      "line": 2416,
       "column": 9,
       "reason": "PTRACE_SETOPTIONS on the helper's own stopped tracee"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2456,
+      "line": 2439,
       "column": 5,
       "reason": "PTRACE_SETOPTIONS on the helper's own stopped tracee"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2506,
+      "line": 2487,
       "column": 9,
       "reason": "fork copies this thread alone; the helper and the program it starts make only system calls on words computed before the fork and on the shared scratch page, allocating nothing, so no lock another thread held at the fork can stop them; execve reads the argument block"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2562,
+      "line": 2543,
       "column": 9,
       "reason": "the program stored its refused PTRACE_TRACEME's result in the shared scratch page before it exited"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2581,
+      "line": 2562,
       "column": 1,
       "reason": "`call` is the call words of the trace's scratch page, which the helper shares with this process; the helper makes the system calls the words name"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2603,
+      "line": 2584,
       "column": 1,
       "reason": "`call` is the call words of the trace's scratch page, which the helper shares with this process; wait4 and PTRACE_GETREGS write only the scratch page's status word, rusage and register block"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2628,
+      "line": 2609,
       "column": 5,
       "reason": "the helper's step writes the status word, the rusage and the register block of the trace's scratch page, which are read once it answers"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2660,
+      "line": 2641,
       "column": 5,
       "reason": "socketpair and pipe2 each write their two int descriptors to the trace's scratch word, which is read before the next call"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2697,
+      "line": 2678,
       "column": 1,
-      "reason": "fcntl, dup2, dup3, close_range, rt_sigprocmask and exit_group of the helper's own descriptors and itself; `call` is the call words of the trace's scratch page"
+      "reason": "fcntl, dup2, dup3, close_range and exit_group of the helper's own descriptors and itself"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2746,
+      "line": 2726,
       "column": 9,
       "reason": "fork copies this thread alone; the helper makes only system calls on words computed before the fork and on the shared scratch page, allocating nothing, so no lock another thread held at the fork can stop it"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2791,
+      "line": 2771,
       "column": 5,
       "reason": "the helper's PTRACE_SEIZE and PTRACE_INTERRUPT of a thread of the program it is to trace"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2805,
+      "line": 2785,
       "column": 5,
       "reason": "the helper's PTRACE_DETACH of its own stopped tracee"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2814,
+      "line": 2794,
       "column": 1,
       "reason": "the helper makes the system call as given; an argument that points into memory points into the trace's scratch page, the only memory it shares with this process"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2819,
+      "line": 2799,
       "column": 5,
       "reason": "the call's number and arguments fill the first seven words of the trace's call; sendto reads its signal byte"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2841,
+      "line": 2821,
       "column": 5,
       "reason": "read writes one byte to the trace's call signal byte; the helper stored the result before it answered"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2857,
+      "line": 2837,
       "column": 5,
       "reason": "the helper's wait4 writes one int status to the trace's scratch word"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2875,
+      "line": 2855,
       "column": 5,
       "reason": "the helper's wait4 writes one int status to the trace's scratch word"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2897,
+      "line": 2877,
       "column": 9,
       "reason": "the helper's wait4 writes one int status to the trace's scratch word; poll reads and writes the one pollfd at LOADER_TRACE_POLL, in the scratch page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2929,
+      "line": 2909,
       "column": 5,
       "reason": "PTRACE_SETOPTIONS on a stopped thread of the helper's own tracee"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2962,
+      "line": 2942,
       "column": 5,
       "reason": "the helper's PTRACE_CONT, PTRACE_SINGLESTEP or PTRACE_SYSCALL on its own stopped tracee"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2971,
+      "line": 2951,
       "column": 5,
       "reason": "the helper's PTRACE_PEEKDATA stores the tracee's word to the trace's scratch word"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2982,
+      "line": 2962,
       "column": 5,
       "reason": "the helper's PTRACE_POKEDATA writes one word of its own stopped tracee"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 2998,
+      "line": 2978,
       "column": 9,
       "reason": "process_vm_readv reads the two iovecs at LOADER_TRACE_IOV and writes at most `want` bytes from LOADER_TRACE_BYTES, inside the trace's scratch page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3029,
+      "line": 3009,
       "column": 5,
       "reason": "the mem file's NUL-terminated path, then each piece of `bytes`, at most `chunk` long, are copied to LOADER_TRACE_BYTES of the trace's scratch page, inside it, and openat and pwrite64 read them there"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3064,
+      "line": 3044,
       "column": 5,
       "reason": "the helper's PTRACE_GETREGS writes the register block at the start of the trace's scratch page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3076,
+      "line": 3056,
       "column": 5,
       "reason": "the helper's PTRACE_GETFPREGS writes the 512-byte block at LOADER_TRACE_BYTES of the trace's scratch page, inside it, and the block is copied from there"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3092,
+      "line": 3072,
       "column": 5,
       "reason": "the helper's PTRACE_SETREGS reads the register block written at the start of the trace's scratch page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3104,
+      "line": 3084,
       "column": 5,
       "reason": "the helper's PTRACE_PEEKUSER stores one word of its own stopped tracee's user area to the trace's scratch word"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3117,
+      "line": 3097,
       "column": 5,
       "reason": "the helper's PTRACE_POKEUSER writes one debug register of its own stopped tracee"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3135,
+      "line": 3115,
       "column": 5,
       "reason": "the helper's PTRACE_GETEVENTMSG stores the message to the trace's scratch word"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3151,
+      "line": 3131,
       "column": 5,
       "reason": "the helper's PTRACE_GETSIGINFO writes the 128-byte siginfo at the start of the trace's scratch page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3168,
+      "line": 3148,
       "column": 5,
       "reason": "the helper's wait4 writes one int status to the trace's scratch word"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3191,
+      "line": 3171,
       "column": 9,
       "reason": "the helper's wait4 writes one int status to the trace's scratch word; nanosleep reads the timespec at LOADER_TRACE_SLEEP, in the scratch page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3230,
+      "line": 3210,
       "column": 17,
       "reason": "the helper's PTRACE_CONT of a stopped thread of its own tracee, which the kill ends"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3389,
+      "line": 3369,
       "column": 5,
       "reason": "`attr` is the fresh zeroed page just mapped: the attribute block at its start, the clock's two words at its middle"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3401,
+      "line": 3381,
       "column": 1,
       "reason": "the caller's zeroed attribute block `attr`, LOADER_PERF_ATTR_SIZE bytes"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3441,
+      "line": 3421,
       "column": 1,
       "reason": "clock_gettime writes two words at the caller's `scratch`, read before the next"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3455,
+      "line": 3435,
       "column": 9,
       "reason": "the ring is this sampler's live shared mapping: its header page, then `size` data bytes the kernel wrote up to data_head, read before data_tail lets it write there again"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3582,
+      "line": 3562,
       "column": 5,
       "reason": "the attribute block goes to the command's fresh page's attribute words"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3595,
+      "line": 3575,
       "column": 5,
       "reason": "clock_gettime writes the command's page's read words"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3736,
+      "line": 3716,
       "column": 5,
       "reason": "each pipe2 writes its two descriptors to the fresh page's status word, which is read before the next"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3752,
+      "line": 3731,
       "column": 9,
       "reason": "fork copies this thread alone; the child makes only system calls on words computed before the fork and on its copy of the page, allocating nothing, so no lock another thread held at the fork can stop it; execve reads the argument block"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3793,
+      "line": 3772,
       "column": 5,
       "reason": "read fills the failed execve's word of the command's page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3821,
+      "line": 3800,
       "column": 5,
       "reason": "the command's page holds the wait status and rusage its reap wrote"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3850,
+      "line": 3829,
       "column": 5,
       "reason": "the attributes go to the command's fresh page's attribute words"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3874,
+      "line": 3853,
       "column": 5,
       "reason": "each read goes to the command's page's read words"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3888,
+      "line": 3867,
       "column": 1,
       "reason": "pipe2 writes two int descriptors to the caller's word `word`, read at once"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3902,
+      "line": 3881,
       "column": 1,
-      "reason": "close, read, rt_sigaction, rt_sigprocmask, execve, write and exit_group of the child's own descriptors and itself; `page` is its copy of the counted run's page, whose start is a zeroed sigaction, and execve reads the argument block"
+      "reason": "close, read, write, execve and exit_group of the child's own descriptors and itself; `page` is its copy of the counted run's page, and execve reads the argument block"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3923,
+      "line": 3902,
       "column": 1,
       "reason": "the attributes go to the caller's zeroed counted-run page `page`, which perf_event_open only reads"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3955,
+      "line": 3934,
       "column": 5,
       "reason": "the attributes go to the fresh page's attribute words"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3975,
+      "line": 3954,
       "column": 5,
       "reason": "each read goes to the counters' own page's read words"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/Loader.jet",
-      "line": 3988,
+      "line": 3967,
       "column": 1,
       "reason": "read fills three words of the caller's counted-run page `page`"
     },
@@ -902,91 +874,56 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
-      "line": 148,
-      "column": 9,
-      "reason": "getrandom fills the first word of our scratch page"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
-      "line": 155,
+      "line": 153,
       "column": 9,
       "reason": "getrandom wrote the scratch page's first word"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
-      "line": 192,
+      "line": 190,
       "column": 1,
       "reason": "pipe2 writes two descriptors into the first word of the caller's scratch page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
-      "line": 202,
-      "column": 9,
-      "reason": "fcntl duplicates our own descriptor"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
-      "line": 216,
-      "column": 5,
-      "reason": "closes our own descriptor"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
-      "line": 232,
-      "column": 5,
-      "reason": "fcntl F_SETOWN names our own child as the owner of our own descriptor's signals"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
-      "line": 237,
-      "column": 5,
-      "reason": "fcntl F_SETFL sets O_ASYNC on our own descriptor"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
-      "line": 246,
+      "line": 240,
       "column": 1,
       "reason": "the caller owns the `size` bytes at `buffer`, a multiple of 8"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
-      "line": 268,
+      "line": 262,
       "column": 5,
       "reason": "the buffer is the child's scratch mapping past its first page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
-      "line": 293,
+      "line": 287,
       "column": 9,
       "reason": "the poll set is our scratch page's first three entries, which poll reads and writes"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
-      "line": 306,
+      "line": 300,
       "column": 9,
       "reason": "poll wrote the entries' returned events"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
-      "line": 320,
+      "line": 314,
       "column": 13,
-      "reason": "os_read just wrote `moved` bytes past the scratch page's first page"
+      "reason": "os_read_i64 just wrote `moved` bytes past the scratch page's first page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
-      "line": 346,
+      "line": 340,
       "column": 9,
       "reason": "the poll set is our scratch page's first two entries"
     },
@@ -995,1237 +932,1965 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
       "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
       "line": 351,
       "column": 9,
-      "reason": "poll reads and writes the two entries of our scratch page"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
-      "line": 359,
-      "column": 9,
       "reason": "poll wrote the entries' returned events"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
-      "line": 380,
+      "line": 372,
       "column": 5,
-      "reason": "os_read just wrote `moved` bytes past the scratch page's first page"
+      "reason": "os_read_i64 just wrote `moved` bytes past the scratch page's first page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
-      "line": 394,
+      "line": 386,
       "column": 1,
       "reason": "the caller's `count` bytes at `address` lie in our mapping"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
-      "line": 410,
-      "column": 9,
-      "reason": "kills our own child"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
-      "line": 417,
-      "column": 9,
-      "reason": "wait4 writes the status word into our scratch page"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
-      "line": 422,
+      "line": 414,
       "column": 5,
       "reason": "wait4 wrote the status word"
     },
     {
       "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
+      "line": 856,
+      "column": 5,
+      "reason": "the scratch page is this call's own, mapped above"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/Image/SessionHost.jet",
+      "line": 881,
+      "column": 9,
+      "reason": "os_read_i64 just wrote `moved` bytes into the buffer mapped above"
+    },
+    {
+      "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 183,
-      "column": 1,
-      "reason": "a raw Linux x86-64 system call; the caller passes the call number and arguments that call expects"
+      "line": 199,
+      "column": 5,
+      "reason": "the caller owns `address .. address + size` when it names one, so a fixed mapping replaces only its own pages; the pages mapped are the caller's alone"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
       "line": 209,
       "column": 5,
-      "reason": "the caller owns `count` writable bytes at `address`"
+      "reason": "the caller owns the mapping and nothing uses it any more"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 216,
-      "column": 5,
-      "reason": "the caller owns `count` readable bytes at `address`"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 235,
+      "line": 223,
       "column": 5,
       "reason": "the caller owns `address .. address + size` when it names one, so a fixed mapping replaces only its own pages; the pages mapped are the caller's alone"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 244,
-      "column": 5,
-      "reason": "the caller owns the mapping it changes"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 252,
+      "line": 231,
       "column": 5,
       "reason": "the caller owns the mapping and nothing uses it any more"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 266,
-      "column": 5,
-      "reason": "the caller owns `address .. address + size` when it names one, so a fixed mapping replaces only its own pages; the pages mapped are the caller's alone"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 274,
-      "column": 5,
-      "reason": "the caller owns the mapping and nothing uses it any more"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 284,
+      "line": 241,
       "column": 5,
       "reason": "the caller owns the mapping and keeps no pointer into it past this call but the result"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 293,
+      "line": 250,
       "column": 5,
       "reason": "read(2) writes at most `count` bytes into the caller's live buffer at `buffer`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 299,
+      "line": 256,
       "column": 5,
       "reason": "write(2) reads at most `count` bytes from the caller's live buffer at `buffer`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 305,
+      "line": 262,
       "column": 5,
       "reason": "open(2) reads the caller's NUL-terminated path string at `path`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 311,
+      "line": 268,
       "column": 5,
       "reason": "openat(2) reads the caller's NUL-terminated path string at `path`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 317,
+      "line": 274,
       "column": 5,
       "reason": "close(2) closes descriptor `fd` owned by this process"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 323,
+      "line": 280,
       "column": 5,
       "reason": "mprotect(2) changes page permissions on whole pages owned by the caller in `address .. address + bytes`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 329,
+      "line": 290,
       "column": 5,
-      "reason": "rt_sigprocmask(2) reads `set` and writes `oldset` when non-zero, each `sigsetsize` bytes wide"
+      "reason": "rt_sigprocmask(2) reads the new mask from one stack word and writes the old into another; neither outlives the call"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 335,
+      "line": 301,
+      "column": 5,
+      "reason": "rt_sigaction(2) installs `handler`, which is SIG_DFL, SIG_IGN or a C-ABI export of this image whose signature `flags` names, returning through `restorer`, an rt_sigreturn rail, or with SIG_ERR installs nothing; `old` is zero or the caller's live four-word buffer"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 315,
+      "column": 5,
+      "reason": "writev(2) reads `length` bytes from the caller's live buffer at `bytes` (none when zero) and at most eight from a stack-local word; it retains neither pointer"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 327,
+      "column": 5,
+      "reason": "clone(2) starts a raw child on the caller's seeded stack; the documented precondition makes the child run only Jet and system calls and keeps the TID words live"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 333,
       "column": 5,
       "reason": "pwrite64(2) reads at most `count` bytes from the caller's live buffer at `buffer`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 341,
+      "line": 339,
       "column": 5,
       "reason": "sched_yield(2) takes no pointers and yields the current thread"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 347,
+      "line": 345,
       "column": 5,
       "reason": "madvise(2) advises the kernel on pages owned by the caller in `address .. address + bytes`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 353,
+      "line": 351,
       "column": 5,
       "reason": "getpid(2) takes no pointers and returns this process's id"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 359,
+      "line": 357,
       "column": 5,
       "reason": "socketpair(2) writes two file descriptors into the caller's live 8-byte buffer at `sv`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 365,
+      "line": 363,
       "column": 5,
       "reason": "fork(2) clones this thread into a child process; the caller obeys async-signal-safe rules in the child"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 371,
+      "line": 369,
       "column": 5,
       "reason": "kill(2) sends `signal` to `pid` and retains no memory"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 377,
+      "line": 375,
       "column": 5,
       "reason": "fcntl(2) acts on descriptor `fd` and any live argument buffer `arg` required by `command`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 383,
+      "line": 381,
       "column": 5,
       "reason": "getcwd(2) writes at most `size` bytes into the caller's live buffer at `buffer`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 389,
+      "line": 387,
       "column": 5,
       "reason": "readlink(2) reads the NUL-terminated path at `path` and writes at most `size` bytes at `buffer`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 395,
+      "line": 393,
       "column": 5,
       "reason": "getrusage(2) writes a struct rusage into the caller's live buffer at `usage`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 401,
+      "line": 405,
       "column": 5,
-      "reason": "arch_prctl(2) updates or reads thread segment base state for the caller's live `address`"
+      "reason": "arch_prctl(2) sets a segment base to `value`, which the caller vouches is its live TCB or zero, or writes the base into one stack word that does not outlive the call"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 407,
+      "line": 411,
       "column": 5,
       "reason": "gettid(2) takes no pointers and returns this thread's id"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 413,
+      "line": 417,
       "column": 5,
       "reason": "timer_create(2) reads the caller's live sigevent and writes the timer id at `timerid`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 419,
+      "line": 423,
       "column": 5,
       "reason": "timer_settime(2) reads the caller's live itimerspec at `new_value` and writes `old_value` when non-zero"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 425,
+      "line": 429,
       "column": 5,
       "reason": "clock_gettime(2) writes two timespec words at the caller's live `timespec`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 431,
+      "line": 435,
       "column": 5,
       "reason": "exit_group(2) terminates all threads in this process with `status`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 437,
+      "line": 441,
       "column": 5,
       "reason": "tgkill(2) sends `signal` to thread `tid` of thread group `tgid`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 443,
+      "line": 447,
       "column": 5,
       "reason": "perf_event_open(2) reads the caller's live perf_event_attr words at `attr`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 449,
+      "line": 453,
       "column": 5,
       "reason": "getcpu(2) writes the 32-bit CPU id into the caller's live word at `cpu`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 455,
+      "line": 459,
       "column": 5,
       "reason": "process_vm_readv(2) copies between the caller's live local and remote iovec arrays"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 461,
+      "line": 465,
       "column": 5,
       "reason": "memfd_create(2) reads the caller's NUL-terminated name string at `name`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 467,
+      "line": 471,
       "column": 5,
       "reason": "pread64(2) writes at most `count` bytes into the caller's live buffer at `buffer`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 473,
+      "line": 477,
       "column": 5,
       "reason": "dup2(2) duplicates descriptor `oldfd` onto `newfd` for this process"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 479,
+      "line": 483,
       "column": 5,
       "reason": "execve(2) reads the caller's live NUL-terminated path and NULL-ended argument/environment arrays"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 485,
+      "line": 489,
       "column": 5,
       "reason": "wait4(2) writes child wait status at `status` and rusage at `rusage` when non-zero"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 491,
+      "line": 495,
       "column": 5,
       "reason": "ptrace(2) acts on traced process `pid` with caller-vetted `addr` and `data`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 497,
+      "line": 501,
       "column": 5,
       "reason": "personality(2) queries or sets this process's execution domain flags"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 503,
+      "line": 507,
       "column": 5,
       "reason": "dup3(2) duplicates descriptor `oldfd` onto `newfd` with `flags` for this process"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 509,
+      "line": 513,
       "column": 5,
       "reason": "close_range(2) closes this process's descriptors in `first ..= last`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 518,
+      "line": 519,
+      "column": 5,
+      "reason": "pause(2) takes no pointers and sleeps this thread until a signal arrives"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 525,
+      "column": 5,
+      "reason": "umask(2) takes no pointers and sets this process's file mode creation mask"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 531,
+      "column": 5,
+      "reason": "getrlimit(2) writes a two-word struct rlimit into the caller's live buffer at `limit`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 537,
+      "column": 5,
+      "reason": "sysinfo(2) writes a struct sysinfo into the caller's live buffer at `info`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 543,
+      "column": 5,
+      "reason": "getuid(2) takes no pointers and returns this process's real user id"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 549,
+      "column": 5,
+      "reason": "getgid(2) takes no pointers and returns this process's real group id"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 555,
+      "column": 5,
+      "reason": "geteuid(2) takes no pointers and returns this process's effective user id"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 561,
+      "column": 5,
+      "reason": "getegid(2) takes no pointers and returns this process's effective group id"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 567,
+      "column": 5,
+      "reason": "setpgid(2) takes no pointers and moves process `pid` into process group `group`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 573,
+      "column": 5,
+      "reason": "getppid(2) takes no pointers and returns this process's parent id"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 579,
+      "column": 5,
+      "reason": "getpgrp(2) takes no pointers and returns this process's group id"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 585,
+      "column": 5,
+      "reason": "setsid(2) takes no pointers and makes this process a new session's leader"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 591,
+      "column": 5,
+      "reason": "getgroups(2) writes at most `size` 32-bit group ids into the caller's live buffer at `list`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 597,
+      "column": 5,
+      "reason": "getresuid(2) writes one 32-bit user id at each of the caller's live words `real`, `effective` and `saved`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 603,
+      "column": 5,
+      "reason": "getresgid(2) writes one 32-bit group id at each of the caller's live words `real`, `effective` and `saved`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 609,
+      "column": 5,
+      "reason": "getpgid(2) takes no pointers and returns process `pid`'s group id"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 615,
+      "column": 5,
+      "reason": "getsid(2) takes no pointers and returns process `pid`'s session id"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 621,
+      "column": 5,
+      "reason": "sigaltstack(2) reads the caller's live stack_t at `stack` and writes the old one at `old`, each when non-zero; the stack it names stays mapped while installed"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 627,
+      "column": 5,
+      "reason": "prctl(2) with an option whose word arguments the caller vets; a pointer argument names the caller's live buffer"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 633,
+      "column": 5,
+      "reason": "sched_setaffinity(2) reads `size` bytes of CPU mask from the caller's live buffer at `mask`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 639,
+      "column": 5,
+      "reason": "sched_getaffinity(2) writes at most `size` bytes of CPU mask into the caller's live buffer at `mask`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 645,
+      "column": 5,
+      "reason": "ioctl(2) `request` on descriptor `fd`; a pointer `arg` names the caller's live buffer of the size `request` reads or writes"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 651,
+      "column": 5,
+      "reason": "socket(2) takes no pointers and opens a descriptor this process owns"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 657,
+      "column": 5,
+      "reason": "mount(2) reads the caller's live NUL-terminated `source`, `target` and `kind` strings and `data_value` options, each when non-zero"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 663,
+      "column": 5,
+      "reason": "unshare(2) takes no pointers and detaches this thread's `flags` namespaces and contexts"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 669,
+      "column": 5,
+      "reason": "msync(2) writes back the caller's live file mapping in `address .. address + bytes` and retains no pointer"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 675,
+      "column": 5,
+      "reason": "mlock(2) changes only the residency of the caller's pages in `address .. address + bytes`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 681,
+      "column": 5,
+      "reason": "mlockall(2) takes no pointers and changes only the residency of this process's pages"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 687,
+      "column": 5,
+      "reason": "membarrier(2) takes no pointers and only orders memory across this process's threads"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 693,
+      "column": 5,
+      "reason": "sendfile(2) reads and advances the caller's live 8-byte offset at `offset` when it is non-zero"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 699,
+      "column": 5,
+      "reason": "connect(2) reads `length` bytes of the caller's live sockaddr at `address`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 705,
+      "column": 5,
+      "reason": "sendto(2) reads `length` bytes of the caller's live buffer at `buffer` and, when `address` is non-zero, `address_length` bytes of its live sockaddr"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 711,
+      "column": 5,
+      "reason": "recvfrom(2) writes at most `length` bytes into the caller's live buffer at `buffer` and, when `address` is non-zero, the sender's sockaddr there within the live 4-byte length at `address_length`, which it updates"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 717,
+      "column": 5,
+      "reason": "sendmsg(2) reads the caller's live msghdr at `message` and every buffer and control block it names"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 723,
+      "column": 5,
+      "reason": "recvmsg(2) writes into the live buffers and control block the caller's msghdr at `message` names, and updates that msghdr's lengths and flags"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 729,
+      "column": 5,
+      "reason": "shutdown(2) takes no pointers and ends the `how` directions of socket `fd`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 735,
+      "column": 5,
+      "reason": "bind(2) reads `length` bytes of the caller's live sockaddr at `address`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 741,
+      "column": 5,
+      "reason": "listen(2) takes no pointers and marks socket `fd` passive"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 747,
+      "column": 5,
+      "reason": "getsockname(2) writes the socket's sockaddr at `address` within the caller's live 4-byte length at `length`, which it updates"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 753,
+      "column": 5,
+      "reason": "getpeername(2) writes the peer's sockaddr at `address` within the caller's live 4-byte length at `length`, which it updates"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 759,
+      "column": 5,
+      "reason": "setsockopt(2) reads `length` bytes of the caller's live option value at `value`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 765,
+      "column": 5,
+      "reason": "getsockopt(2) writes the option value at `value` within the caller's live 4-byte length at `length`, which it updates"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 771,
+      "column": 5,
+      "reason": "accept4(2) writes the peer's sockaddr at `address`, when it is non-zero, within the caller's live 4-byte length at `length`, which it updates"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 777,
+      "column": 5,
+      "reason": "copy_file_range(2) reads and advances the caller's live 8-byte offsets at `in_offset` and `out_offset`, each when non-zero"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 783,
+      "column": 5,
+      "reason": "stat(2) reads the NUL-terminated path at `path` and writes a struct stat into the caller's live buffer at `buffer`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 789,
+      "column": 5,
+      "reason": "fstat(2) writes a struct stat into the caller's live buffer at `buffer`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 795,
+      "column": 5,
+      "reason": "lstat(2) reads the NUL-terminated path at `path` and writes a struct stat into the caller's live buffer at `buffer`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 801,
+      "column": 5,
+      "reason": "poll(2) reads and updates `count` pollfd records in the caller's live array at `fds`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 807,
+      "column": 5,
+      "reason": "lseek(2) takes no pointers and moves descriptor `fd`'s offset"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 813,
+      "column": 5,
+      "reason": "access(2) reads the NUL-terminated path at `path`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 819,
+      "column": 5,
+      "reason": "pipe(2) writes two 4-byte descriptors into the caller's live buffer at `fds`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 825,
+      "column": 5,
+      "reason": "nanosleep(2) reads the caller's live timespec at `request` and, when `remaining` is non-zero, writes the unslept time there"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 831,
+      "column": 5,
+      "reason": "flock(2) takes no pointers and locks or unlocks descriptor `fd`'s open file"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 837,
+      "column": 5,
+      "reason": "fsync(2) takes no pointers and flushes descriptor `fd`'s file"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 843,
+      "column": 5,
+      "reason": "ftruncate(2) takes no pointers and sets descriptor `fd`'s file length"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 849,
+      "column": 5,
+      "reason": "chdir(2) reads the NUL-terminated path at `path` and changes this process's working directory"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 855,
+      "column": 5,
+      "reason": "fchdir(2) takes no pointers and changes this process's working directory to descriptor `fd`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 861,
+      "column": 5,
+      "reason": "rename(2) reads the NUL-terminated paths at `from` and `to`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 867,
+      "column": 5,
+      "reason": "mkdir(2) reads the NUL-terminated path at `path`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 873,
+      "column": 5,
+      "reason": "rmdir(2) reads the NUL-terminated path at `path`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 879,
+      "column": 5,
+      "reason": "link(2) reads the NUL-terminated paths at `from` and `to`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 885,
+      "column": 5,
+      "reason": "unlink(2) reads the NUL-terminated path at `path`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 891,
+      "column": 5,
+      "reason": "chmod(2) reads the NUL-terminated path at `path`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 897,
+      "column": 5,
+      "reason": "fchmod(2) takes no pointers and sets descriptor `fd`'s file mode"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 903,
+      "column": 5,
+      "reason": "chown(2) reads the NUL-terminated path at `path`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 909,
+      "column": 5,
+      "reason": "fchown(2) takes no pointers and sets descriptor `fd`'s file owner"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 915,
+      "column": 5,
+      "reason": "times(2) writes a struct tms into the caller's live buffer at `buffer` when it is non-zero"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 921,
+      "column": 5,
+      "reason": "mknod(2) reads the NUL-terminated path at `path`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 927,
+      "column": 5,
+      "reason": "statfs(2) reads the NUL-terminated path at `path` and writes a struct statfs into the caller's live buffer at `buffer`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 933,
+      "column": 5,
+      "reason": "fstatfs(2) writes a struct statfs into the caller's live buffer at `buffer`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 939,
+      "column": 5,
+      "reason": "getpriority(2) takes no pointers"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 945,
+      "column": 5,
+      "reason": "setpriority(2) takes no pointers and sets the nice value of `which` and `who`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 951,
+      "column": 5,
+      "reason": "sched_getparam(2) writes a struct sched_param into the caller's live buffer at `param`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 957,
+      "column": 5,
+      "reason": "sched_setscheduler(2) reads a struct sched_param from the caller's live buffer at `param`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 963,
+      "column": 5,
+      "reason": "sched_getscheduler(2) takes no pointers"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 969,
+      "column": 5,
+      "reason": "sched_rr_get_interval(2) writes a timespec into the caller's live buffer at `interval`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 975,
+      "column": 5,
+      "reason": "setrlimit(2) reads a struct rlimit from the caller's live buffer at `limit`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 981,
+      "column": 5,
+      "reason": "sync(2) takes no arguments and flushes every file system"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 987,
+      "column": 5,
+      "reason": "lsetxattr(2) reads the NUL-terminated path at `path` and name at `name`, and `size` bytes of the caller's live value at `value`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 993,
+      "column": 5,
+      "reason": "lgetxattr(2) reads the NUL-terminated path at `path` and name at `name`, and writes at most `size` bytes into the caller's live buffer at `value`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 999,
+      "column": 5,
+      "reason": "llistxattr(2) reads the NUL-terminated path at `path` and writes at most `size` bytes into the caller's live buffer at `list`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1005,
+      "column": 5,
+      "reason": "getdents64(2) writes at most `count` bytes of dirent64 records into the caller's live buffer at `buffer`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1011,
+      "column": 5,
+      "reason": "fadvise64(2) takes no pointers and only advises the page cache"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1017,
+      "column": 5,
+      "reason": "timer_delete(2) takes no pointers and deletes POSIX timer `timer`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1023,
+      "column": 5,
+      "reason": "clock_settime(2) reads the caller's live timespec at `timespec`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1029,
+      "column": 5,
+      "reason": "epoll_wait(2) writes at most `count` epoll_event records into the caller's live array at `events`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1035,
+      "column": 5,
+      "reason": "epoll_ctl(2) reads the caller's live epoll_event at `event` when it is non-zero"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1041,
+      "column": 5,
+      "reason": "ioprio_set(2) takes no pointers and sets the I/O priority of `which` and `who`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1047,
+      "column": 5,
+      "reason": "mkdirat(2) reads the NUL-terminated path at `path`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1053,
+      "column": 5,
+      "reason": "newfstatat(2) reads the NUL-terminated path at `path` and writes a struct stat into the caller's live buffer at `buffer`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1059,
+      "column": 5,
+      "reason": "unlinkat(2) reads the NUL-terminated path at `path`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1065,
+      "column": 5,
+      "reason": "renameat(2) reads the NUL-terminated paths at `from` and `to`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1071,
+      "column": 5,
+      "reason": "linkat(2) reads the NUL-terminated paths at `from` and `to`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1077,
+      "column": 5,
+      "reason": "readlinkat(2) reads the NUL-terminated path at `path` and writes at most `size` bytes into the caller's live buffer at `buffer`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1083,
+      "column": 5,
+      "reason": "faccessat(2) reads the NUL-terminated path at `path`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1089,
+      "column": 5,
+      "reason": "ppoll(2) reads and updates `count` pollfd records in the caller's live array at `fds`, and reads the live timespec at `timeout` and signal mask at `mask`, each when non-zero"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1095,
+      "column": 5,
+      "reason": "utimensat(2) reads the NUL-terminated path at `path`, when it is non-zero, and the caller's two live timespecs at `times`, when non-zero"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1101,
+      "column": 5,
+      "reason": "fallocate(2) takes no pointers and allocates or frees descriptor `fd`'s file space"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1107,
+      "column": 5,
+      "reason": "epoll_create1(2) takes no pointers and opens an epoll descriptor"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1113,
+      "column": 5,
+      "reason": "pipe2(2) writes two 4-byte descriptors into the caller's live buffer at `fds`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1119,
+      "column": 5,
+      "reason": "prlimit64(2) reads the caller's live rlimit at `limit` and writes the old one at `old`, each when non-zero"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1125,
+      "column": 5,
+      "reason": "syncfs(2) takes no pointers and flushes descriptor `fd`'s file system"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1131,
+      "column": 5,
+      "reason": "kcmp(2) takes no pointers and compares two processes' kernel objects"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1137,
+      "column": 5,
+      "reason": "renameat2(2) reads the NUL-terminated paths at `from` and `to`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1143,
+      "column": 5,
+      "reason": "seccomp(2) reads the caller's live filter program at `args` for SECCOMP_SET_MODE_FILTER, and installs it for this thread for life"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1149,
+      "column": 5,
+      "reason": "getrandom(2) writes at most `count` bytes into the caller's live buffer at `buffer`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1155,
+      "column": 5,
+      "reason": "statx(2) reads the NUL-terminated path at `path` and writes a struct statx into the caller's live buffer at `buffer`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1161,
+      "column": 5,
+      "reason": "pidfd_open(2) takes no pointers and opens a descriptor for process `pid`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1167,
+      "column": 5,
+      "reason": "openat2(2) reads the NUL-terminated path at `path` and `size` bytes of the caller's live open_how at `how`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1173,
+      "column": 5,
+      "reason": "faccessat2(2) reads the NUL-terminated path at `path`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1179,
+      "column": 5,
+      "reason": "futex(2) reads, and for a wait sleeps on, the caller's live aligned 4-byte word at `address`, and reads the live timespec at `timeout` and word at `address2` when `operation` uses them"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1185,
+      "column": 5,
+      "reason": "fdatasync(2) takes no pointers and flushes descriptor `fd`'s file data"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1191,
+      "column": 5,
+      "reason": "symlink(2) reads the NUL-terminated strings at `target` and `path`"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1197,
+      "column": 5,
+      "reason": "setuid(2) takes no pointers and changes only this thread's credentials"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1203,
+      "column": 5,
+      "reason": "setgid(2) takes no pointers and changes only this thread's credentials"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1209,
+      "column": 5,
+      "reason": "setgroups(2) reads `count` 4-byte group IDs from the caller's live list at `list` and changes only this thread's credentials"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1215,
+      "column": 5,
+      "reason": "setresuid(2) takes no pointers and changes only this thread's credentials"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1221,
+      "column": 5,
+      "reason": "setresgid(2) takes no pointers and changes only this thread's credentials"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1227,
+      "column": 5,
+      "reason": "brk(2) moves this process's program break to `address`, or with 0 only reports it; the caller owns the heap past the break"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1233,
+      "column": 5,
+      "reason": "signalfd4(2) reads `size` bytes of signal mask from the caller's live buffer at `mask` and returns or updates a descriptor this process owns"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1239,
+      "column": 5,
+      "reason": "landlock_create_ruleset(2) reads `size` bytes of ruleset attributes from the caller's live buffer at `attr` (none when zero) and returns a descriptor this process owns"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1245,
+      "column": 5,
+      "reason": "landlock_add_rule(2) reads one rule of `kind` from the caller's live buffer at `attr` into the ruleset descriptor this process owns"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1251,
+      "column": 5,
+      "reason": "landlock_restrict_self(2) takes no pointers and only narrows this thread's own access"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1260,
+      "column": 5,
+      "reason": "the trapped call's words come from the interrupted thread's own registers, so they name what the call itself named; the filter admits the reissue only with the cookie, and only for the file calls it allows"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1267,
       "column": 1,
       "reason": "forwards a vetted runtime Linux x86-64 syscall number and its machine-word arguments"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 523,
+      "line": 1272,
       "column": 1,
       "reason": "stores one word at an address the caller owns and has mapped writable"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 530,
+      "line": 1279,
       "column": 1,
       "reason": "reads one word at an address the caller owns and has mapped readable"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 537,
+      "line": 1286,
       "column": 1,
       "reason": "reads one byte at an address the caller owns and has mapped readable"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 544,
+      "line": 1293,
       "column": 1,
       "reason": "stores one byte at an address the caller owns and has mapped writable"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 555,
+      "line": 1304,
       "column": 1,
       "reason": "the caller owns `bytes.len()` rounded up to 8 bytes at `address`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 561,
+      "line": 1310,
       "column": 1,
       "reason": "the caller owns `count` rounded up to 8 bytes at `address`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 570,
+      "line": 1319,
       "column": 1,
       "reason": "calls machine code; the caller vouches for the code and its System V signature"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 583,
+      "line": 1332,
       "column": 1,
       "reason": "calls machine code; the caller vouches for the code and its two-word System V signature"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 598,
+      "line": 1347,
       "column": 1,
       "reason": "calls machine code; the caller holds the mapping and its checked zero-argument Unit System V signature"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 608,
+      "line": 1357,
       "column": 1,
       "reason": "calls machine code; the caller holds the mapping and its checked three-word Unit System V signature"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 624,
+      "line": 1373,
       "column": 1,
       "reason": "calls machine code; the caller holds the mapping and its checked one-word Unit System V signature"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 636,
+      "line": 1385,
       "column": 1,
       "reason": "calls machine code; the caller holds the mapping and its checked two-word Unit System V signature"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 653,
+      "line": 1406,
       "column": 1,
       "reason": "a raw Linux x86-64 syscall; the caller supplies the syscall's valid machine-word arguments"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 670,
+      "line": 1423,
       "column": 1,
       "reason": "reads one aligned machine word in live allocator-owned mapped memory"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 677,
+      "line": 1430,
       "column": 1,
       "reason": "stores one aligned machine word in live allocator-owned mapped memory; x86 TSO makes this a release store"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 686,
+      "line": 1439,
       "column": 1,
       "reason": "atomically compares and exchanges one aligned live machine word; every non-atomic access to protected data holds its lock"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 701,
+      "line": 1459,
+      "column": 1,
+      "reason": "reads one aligned live 4-byte word"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1467,
+      "column": 1,
+      "reason": "stores one aligned 4-byte word in storage the caller owns and has not published"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1476,
+      "column": 1,
+      "reason": "atomically compares and exchanges one aligned live 4-byte word and returns its previous value"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1491,
+      "column": 1,
+      "reason": "atomically adds to one aligned live 4-byte word and returns its previous value"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1504,
+      "column": 1,
+      "reason": "atomically exchanges one aligned live 4-byte word; xchg has an implicit full barrier"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
+      "line": 1517,
       "column": 1,
       "reason": "x86 pause only hints that this thread is waiting in a spin loop"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 711,
+      "line": 1527,
       "column": 1,
       "reason": "cpuid only reports processor identification; rbx is saved and restored"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 724,
+      "line": 1540,
       "column": 1,
       "reason": "cpuid only reports processor identification; rbx is saved and restored"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 738,
+      "line": 1554,
       "column": 1,
       "reason": "cpuid only reports processor identification; rbx is saved and restored"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 751,
+      "line": 1567,
       "column": 1,
       "reason": "cpuid only reports processor identification; rbx is saved and restored"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 766,
+      "line": 1582,
       "column": 1,
       "reason": "xgetbv only reads an extended control register; the caller has seen CPUID.1:ECX.OSXSAVE"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 780,
+      "line": 1596,
       "column": 1,
       "reason": "rdtsc only reads the time-stamp counter; the caller has seen it enabled for this process"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 796,
+      "line": 1612,
       "column": 1,
       "reason": "reads 32 state bytes at state, 64 block bytes at data and 272 table bytes at table, and writes the 32 state bytes; the caller has seen the SHA extensions"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 993,
+      "line": 1809,
       "column": 1,
       "reason": "reads 176 round-key bytes at keys and 64 bytes at src and at mask, and writes 64 bytes at out; the caller has seen AES-NI"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 1071,
+      "line": 1887,
       "column": 1,
       "reason": "reads 208 round-key bytes at keys and 64 bytes at src and at mask, and writes 64 bytes at out; the caller has seen AES-NI"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 1159,
+      "line": 1975,
       "column": 1,
       "reason": "reads 240 round-key bytes at keys and 64 bytes at src and at mask, and writes 64 bytes at out; the caller has seen AES-NI"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 1257,
+      "line": 2073,
       "column": 1,
       "reason": "reads 176 round-key bytes at keys and 64 bytes at src and at mask, and writes 64 bytes at out; the caller has seen AES-NI"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 1335,
+      "line": 2151,
       "column": 1,
       "reason": "reads 208 round-key bytes at keys and 64 bytes at src and at mask, and writes 64 bytes at out; the caller has seen AES-NI"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 1423,
+      "line": 2239,
       "column": 1,
       "reason": "reads 240 round-key bytes at keys and 64 bytes at src and at mask, and writes 64 bytes at out; the caller has seen AES-NI"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 1525,
+      "line": 2341,
       "column": 1,
       "reason": "reads 176 round-key bytes at keys and 16 bytes at src, pre and post, and writes 16 bytes at chain and at out; the caller has seen AES-NI"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 1561,
+      "line": 2377,
       "column": 1,
       "reason": "reads 208 round-key bytes at keys and 16 bytes at src, pre and post, and writes 16 bytes at chain and at out; the caller has seen AES-NI"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 1601,
+      "line": 2417,
       "column": 1,
       "reason": "reads 240 round-key bytes at keys and 16 bytes at src, pre and post, and writes 16 bytes at chain and at out; the caller has seen AES-NI"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 1654,
+      "line": 2470,
       "column": 1,
       "reason": "reads and writes 16 bytes at y and reads 16 bytes at data and at h and the 16-byte mask at table; the caller has seen PCLMULQDQ and SSSE3"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 1729,
+      "line": 2545,
       "column": 1,
       "reason": "reads and writes 16 bytes at y and reads 64 bytes at data and at powers and the 16-byte mask at table; the caller has seen PCLMULQDQ and SSSE3"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 1853,
+      "line": 2669,
       "column": 1,
       "reason": "reads the stack pointer register after one balanced push; no memory is read"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 1869,
+      "line": 2685,
       "column": 1,
       "reason": "the caller owns count readable bytes at source and count writable bytes at target; an overlap has target below source"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 1890,
+      "line": 2706,
       "column": 1,
       "reason": "the caller owns count readable bytes at source and count writable bytes at target, and count is 1 through 3"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 1913,
+      "line": 2729,
       "column": 1,
       "reason": "the caller owns count readable bytes at source and count writable bytes at target, and count is 4 through 7"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 1928,
+      "line": 2744,
       "column": 1,
       "reason": "the caller owns count readable bytes at source and count writable bytes at target, and count is 8 through 16"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 1943,
+      "line": 2759,
       "column": 1,
       "reason": "the caller owns count readable bytes at source and count writable bytes at target, and count is 16 through 32"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 1958,
+      "line": 2774,
       "column": 1,
       "reason": "the caller owns count readable bytes at source and count writable bytes at target, and count is 32 through 64"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 1977,
+      "line": 2793,
       "column": 1,
       "reason": "the caller owns count readable bytes at source and count writable bytes at target, and count is 64 through 128"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2006,
+      "line": 2822,
       "column": 1,
       "reason": "the caller owns 64 readable bytes at source and 64 writable bytes at target"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2024,
+      "line": 2840,
       "column": 1,
       "reason": "the caller holds 64 readable bytes at left and at right"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2053,
+      "line": 2869,
       "column": 1,
       "reason": "the caller holds the 32 bytes at at readable"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2071,
+      "line": 2887,
       "column": 1,
       "reason": "the caller owns count writable words starting at target"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2091,
+      "line": 2907,
       "column": 1,
       "reason": "the caller owns count writable bytes at target, and count is 1 through 3"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2107,
+      "line": 2923,
       "column": 1,
       "reason": "the caller owns count writable bytes at target, and count is 4 through 7"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2119,
+      "line": 2935,
       "column": 1,
       "reason": "the caller owns count writable bytes at target, and count is 8 through 16"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2130,
+      "line": 2946,
       "column": 1,
       "reason": "the caller owns count writable bytes at target, and count is 16 through 32"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2143,
+      "line": 2959,
       "column": 1,
       "reason": "the caller owns count writable bytes at target, and count is 32 through 64"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2160,
+      "line": 2976,
       "column": 1,
       "reason": "the caller owns count writable bytes at target, and count is 64 through 128"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2186,
+      "line": 3002,
       "column": 1,
       "reason": "the caller owns 64 writable bytes at target"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2202,
+      "line": 3018,
       "column": 1,
       "reason": "the caller owns count writable bytes at target"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2217,
+      "line": 3033,
       "column": 1,
       "reason": "reads one byte from a live readable mapped address supplied by the caller"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2224,
+      "line": 3040,
       "column": 1,
       "reason": "writes one byte to a live writable mapped address supplied by the caller"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2234,
+      "line": 3051,
       "column": 1,
-      "reason": "writes at most eight bytes from a stack-local word while that word is live; the balanced pushes and pops do not expose stack storage after return"
+      "reason": "bytes lends length readable bytes; the second iovec lends a stack-local word; writev retains neither pointer and every push is balanced"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2255,
+      "line": 3088,
       "column": 1,
-      "reason": "bytes lends length readable bytes; the second iovec lends a stack-local LF; writev retains neither pointer and every push is balanced"
+      "reason": "the syscall reads the four stack words of the action and writes the old action at `old` when non-zero; it retains no pointer and all pushes are balanced before return"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2292,
+      "line": 3134,
       "column": 1,
-      "reason": "the syscall may read at most four initialized stack words and retains no pointer; all pushes are balanced before return"
+      "reason": "the syscall reads one stack word and writes another; it retains no pointer and all pushes are balanced before return"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2339,
+      "line": 3165,
       "column": 1,
       "reason": "the calling thread is attached and GS points at its live Jet TCB"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2348,
+      "line": 3176,
       "column": 1,
-      "reason": "ARCH_GET_GS writes one initialized aligned stack word only during this syscall; no TLS or heap is read, and the push/pop is balanced"
+      "reason": "a get writes one initialized aligned stack word only during this syscall; a set installs `value` as the segment base; no TLS or heap is read"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2368,
+      "line": 3207,
       "column": 1,
       "reason": "base is a live self-addressed Jet TCB the calling thread runs on until the next switch, and the kernel enabled FSGSBASE"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2382,
+      "line": 3221,
       "column": 1,
       "reason": "only a signal restorer's own frame calls this, on the stack its handler returned to"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2400,
+      "line": 3239,
       "column": 1,
       "reason": "save is a writable word the resumer reads; target is a stack this switch or a fresh fiber seed left, owned by no running thread"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2425,
+      "line": 3264,
       "column": 1,
       "reason": "atomically adds to one aligned live word and returns its previous value"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2438,
+      "line": 3277,
       "column": 1,
       "reason": "atomically exchanges one aligned live word; xchg has an implicit full barrier"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2451,
+      "line": 3290,
       "column": 1,
       "reason": "calls executable System V code with one raw word argument"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2464,
+      "line": 3303,
       "column": 1,
       "reason": "calls a Jet closure's code with the live closure header and one raw word argument"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2482,
+      "line": 3321,
       "column": 1,
       "reason": "calls C code; the caller vouches for the code and its word-argument System V signature"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2509,
+      "line": 3348,
       "column": 1,
       "reason": "raw clone child runs only Jet/syscall code, never Rust or musl; supplied stack contains entry and argument"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2550,
+      "line": 3389,
       "column": 1,
       "reason": "calls checked System V Unit code; the caller lends one live raw machine-word argument"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2562,
+      "line": 3401,
       "column": 1,
       "reason": "calls checked System V Unit code; the caller vouches for both raw machine-word arguments"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2576,
+      "line": 3415,
       "column": 1,
       "reason": "calls checked System V Unit code; the caller vouches for all three raw machine-word arguments"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2592,
+      "line": 3431,
       "column": 1,
       "reason": "calls a checked native runtime callback with one machine-word argument"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2605,
+      "line": 3444,
       "column": 1,
       "reason": "calls a checked native runtime callback with two machine-word arguments"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2620,
+      "line": 3459,
       "column": 1,
       "reason": "calls a checked native runtime callback with three machine-word arguments"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2637,
+      "line": 3476,
       "column": 1,
       "reason": "calls a checked native runtime callback with four machine-word arguments"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2656,
+      "line": 3495,
       "column": 1,
       "reason": "calls a checked native runtime callback with five machine-word arguments"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2677,
-      "column": 1,
-      "reason": "ioctl reads one stack-local machine word with the supplied audited request and live fd; it retains no pointer and all pushes are balanced"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2700,
-      "column": 1,
-      "reason": "object is a live fd for fstat or a terminated path for stat/lstat; output lends 128 writable bytes; the initialized stack stat frame never escapes"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2789,
-      "column": 1,
-      "reason": "the audited caller lends the stat scalar row and valid syscall object"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2791,
-      "column": 5,
-      "reason": "packed Linux 32-bit fields become independent portable machine words without any allocation"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2802,
+      "line": 3518,
       "column": 1,
       "reason": "calls a checked System V void(void) process entry that remains executable for the entire call"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2812,
-      "column": 1,
-      "reason": "directory and path identify a source-approved statx object; output lends three writable words; the zeroed 256-byte statx stack buffer never escapes"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetBackend/Source/OS/Linux.jet",
-      "line": 2914,
+      "line": 3536,
       "column": 1,
       "reason": "calls machine code; the caller vouches for its three-word System V signature"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/Host.jet",
-      "line": 3018,
+      "line": 3037,
       "column": 9,
       "reason": "I2: jet alone among Jet programs ends a Jet defect with status 101, which process.exit maps to 1 for every program, so its ICE exit takes the unmapped process exit"
     },
     {
       "package": "Compiler",
-      "file": "Compiler/JetCLI/Source/CLI/Host.jet",
-      "line": 5373,
-      "column": 5,
-      "reason": "prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) only relaxes Yama for same-UID tracers of this tool process"
-    },
-    {
-      "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 140,
+      "line": 138,
       "column": 1,
       "reason": "caller provides a live mapped buffer with at least 4 writable bytes at addr"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 149,
+      "line": 147,
       "column": 1,
       "reason": "caller provides a live mapped buffer with at least 2 writable bytes at addr"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 156,
+      "line": 154,
       "column": 1,
       "reason": "caller provides a live mapped buffer with at least 4 readable bytes at addr"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 166,
+      "line": 164,
       "column": 1,
       "reason": "caller provides a live mapped buffer with at least 2 readable bytes at addr"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 176,
-      "column": 5,
-      "reason": "closes a raw file descriptor owned by the session layer"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 182,
+      "line": 179,
       "column": 1,
       "reason": "caller provides a live mapped buffer of size `cap` >= `path.bytes().len() + 1`"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 199,
+      "line": 196,
       "column": 5,
       "reason": "buf is a freshly mapped 4096-byte writable page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 207,
-      "column": 5,
-      "reason": "chdir(2) with a NUL-terminated path in a live mapped buffer"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 219,
+      "line": 214,
       "column": 5,
       "reason": "buf is a freshly mapped 4096-byte writable page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 227,
-      "column": 5,
-      "reason": "chmod(2) with a NUL-terminated path in a live mapped buffer"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 239,
+      "line": 232,
       "column": 5,
       "reason": "buf is a freshly mapped 4096-byte writable page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 247,
-      "column": 5,
-      "reason": "unlink(2) with a NUL-terminated path in a live mapped buffer"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 261,
+      "line": 252,
       "column": 5,
       "reason": "buf is a freshly mapped 4096-byte writable page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 270,
-      "column": 5,
-      "reason": "openat(2) with O_NOFOLLOW|O_CLOEXEC on a NUL-terminated path in mapped memory"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 277,
-      "column": 9,
-      "reason": "flock(2) LOCK_EX|LOCK_NB on the lock descriptor"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 293,
-      "column": 9,
-      "reason": "getrandom(2) into a 32-byte slice of a mapped page"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 303,
+      "line": 290,
       "column": 9,
       "reason": "reading 32 filled random bytes from mapped page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 364,
+      "line": 351,
       "column": 1,
       "reason": "caller provides a live mapped sockaddr_un page with at least 110 writable bytes"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 382,
+      "line": 369,
       "column": 5,
       "reason": "buf is a freshly mapped 4096-byte writable page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 391,
-      "column": 5,
-      "reason": "openat(2) with O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC on a NUL-terminated path in mapped memory"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 426,
-      "column": 5,
-      "reason": "socket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0)"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 440,
+      "line": 424,
       "column": 5,
       "reason": "buf is a freshly mapped 4096-byte writable page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 450,
-      "column": 5,
-      "reason": "bind(2) AF_UNIX sockaddr_un in live mapped memory"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 465,
-      "column": 5,
-      "reason": "listen(2) on owned AF_UNIX socket"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 481,
-      "column": 9,
-      "reason": "accept4(2) with SOCK_CLOEXEC on owned listener fd"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 494,
-      "column": 5,
-      "reason": "socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0)"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 508,
+      "line": 485,
       "column": 5,
       "reason": "buf is a freshly mapped 4096-byte writable page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 519,
-      "column": 9,
-      "reason": "connect(2) AF_UNIX sockaddr_un in live mapped memory"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 540,
+      "line": 516,
       "column": 5,
       "reason": "getsockopt(SO_PEERCRED) into a live mapped ucred buffer"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 562,
+      "line": 538,
       "column": 5,
-      "reason": "rt_sigprocmask(SIG_BLOCK, SIGINT and SIGTERM) with 8-byte sigset"
+      "reason": "the 8-byte sigset goes at the start of the fresh page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 571,
-      "column": 5,
-      "reason": "signalfd4(-1, SIGINT and SIGTERM, 8, SFD_NONBLOCK|SFD_CLOEXEC)"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 585,
-      "column": 5,
-      "reason": "rt_sigprocmask(SIG_UNBLOCK, SIGINT and SIGTERM) with 8-byte sigset"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 602,
+      "line": 564,
       "column": 5,
       "reason": "buf is a freshly mapped 4096-byte page holding up to 3 pollfd structs"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 631,
-      "column": 9,
-      "reason": "poll(2) on up to 3 pollfd entries in mapped memory"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetCLI/Source/CLI/SessionSocket.jet",
-      "line": 639,
+      "line": 600,
       "column": 13,
       "reason": "reading revents fields of up to 3 pollfd structs from mapped page"
     },
@@ -2234,7 +2899,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
       "file": "Compiler/JetCLI/Source/CLI/SessionWire.jet",
       "line": 101,
       "column": 5,
-      "reason": "buf holds `got` readable bytes from os_read within its mapped page"
+      "reason": "buf holds `got` readable bytes from os_read_i64 within its mapped page"
     },
     {
       "package": "Compiler",
@@ -2246,772 +2911,828 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 205,
+      "line": 206,
       "column": 5,
       "reason": "pointer is a fresh payload whose align >= 8 block reserved the word 24 bytes before it"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 213,
+      "line": 214,
       "column": 5,
       "reason": "pointer is an align >= 8 payload being freed with its allocated size; its block reserved the count word 24 bytes before it"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 245,
-      "column": 5,
-      "reason": "anonymous private mmap owns fresh writable bytes and cannot alias a live heap block; a failed syscall produces no allocation"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 265,
-      "column": 5,
-      "reason": "the caller owns this mapping and uses no pointer into it again"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 275,
-      "column": 5,
-      "reason": "a fresh shared mapping of the descriptor aliases no heap block; a failed syscall maps nothing"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 287,
-      "column": 5,
-      "reason": "the caller owns the reservation the fixed mapping replaces, and a shared mapping of the descriptor aliases no heap block"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 331,
+      "line": 349,
       "column": 5,
       "reason": "the root and span tables are process-lifetime mappings, zero where nothing is registered, whose aligned words are read atomically on x86"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 362,
+      "line": 380,
       "column": 5,
       "reason": "the caller holds the page lock, which serializes every table write; a fresh table is zero-filled before the aligned store that publishes it"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 387,
+      "line": 405,
       "column": 5,
       "reason": "the root and span tables of the range are mapped for the process's lifetime, and each unit's aligned word is written only by the range's owner"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 470,
-      "column": 5,
-      "reason": "a fresh inaccessible NORESERVE mapping aliases nothing; its link and record units are remapped writable inside it and its span tables mapped before its base is published, and a caller that loses the publication unmaps only its own mapping"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 515,
+      "line": 535,
       "column": 9,
       "reason": "row is the running TCB's own run stack of this class, and the link word of a run on it is this thread's alone"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 553,
-      "column": 5,
-      "reason": "the fresh run is this caller's alone, inside the window and inaccessible; the fixed mapping replaces only its own units"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 590,
+      "line": 610,
       "column": 5,
       "reason": "row is the running TCB's own run stack of this class, and the ended run's link word is no other thread's"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 764,
+      "line": 784,
       "column": 5,
       "reason": "runtime-init runs before any other thread exists; the fresh state page is private to initialization, which precedes every allocation"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 781,
+      "line": 801,
       "column": 5,
       "reason": "runtime-init runs before any other thread exists"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 810,
+      "line": 830,
       "column": 5,
       "reason": "initialization wrote the arena table word once, before any allocation"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 829,
+      "line": 849,
       "column": 5,
       "reason": "GS:0 is the attached thread's TCB or, unattached, the readable zero word; an unattached thread only reads its stack pointer register"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 852,
+      "line": 872,
       "column": 9,
       "reason": "the live totals are process-lifetime arena words; the quiescent caller needs no lock to read them"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 881,
+      "line": 901,
       "column": 5,
       "reason": "root is an aligned lock word in the process-lifetime state mapping; CAS/xchg acquire all metadata it protects and the futex wait only reads that word"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 902,
+      "line": 922,
       "column": 5,
       "reason": "the calling thread holds this lock; xchg publishes its completed metadata updates and reports sleepers, and the futex wake only names the word"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 951,
+      "line": 971,
       "column": 5,
       "reason": "slab and its linked neighbors are live heap-owned headers protected by the held heap lock"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 969,
+      "line": 989,
       "column": 5,
       "reason": "head and slab are live heap-owned metadata protected by the held heap lock"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1209,
+      "line": 1229,
       "column": 5,
       "reason": "the slab is this arena's alone: fresh from its region or off the free-slab stack; the held arena lock excludes all list readers"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1253,
+      "line": 1273,
       "column": 5,
       "reason": "the held arena lock protects the class list, the slab's free links, carve word and live count, the retained count and the arena live total; row is the caller's exclusive cache row; the blocks leave the slab before any caller sees them"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1302,
+      "line": 1322,
       "column": 5,
       "reason": "the held arena lock protects the slab's free links, carve word, live count, class list, retained count and live total; the block is no longer any payload or cache entry"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1335,
+      "line": 1355,
       "column": 5,
       "reason": "the held arena lock makes the arena's scratch row exclusive; it is emptied again before the lock is released"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1344,
+      "line": 1364,
       "column": 5,
       "reason": "block is this caller's exclusive block; its two cached words are read before the payload header overwrites them"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1359,
+      "line": 1379,
       "column": 5,
       "reason": "row is this thread's private cache row"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1377,
+      "line": 1397,
       "column": 5,
       "reason": "row is this thread's private cache row; the flag is idempotent: every writer stores the same 1"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1392,
+      "line": 1412,
       "column": 5,
       "reason": "row is this thread's private cache row and block its cached head; both cached words are read before the payload header overwrites them"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1407,
+      "line": 1427,
       "column": 5,
       "reason": "row is this thread's private cache row; each cached block's slab is live while the block is cached, so its arena word is readable, and the block returns under that arena's lock"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1439,
+      "line": 1459,
       "column": 9,
       "reason": "row is one of this thread's eight private cache rows"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1462,
+      "line": 1482,
       "column": 5,
       "reason": "tcb is a live TCB whose eight cache rows start at @320"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1471,
+      "line": 1491,
       "column": 9,
       "reason": "row is one of the TCB's eight cache rows, which only the thread running on it touches"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1496,
+      "line": 1516,
       "column": 13,
       "reason": "row is one of the running TCB's eight private cache rows"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1539,
+      "line": 1559,
       "column": 9,
       "reason": "row is one of the switched-out fiber's eight cache rows, which no thread runs on now"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1630,
+      "line": 1650,
       "column": 9,
       "reason": "row is one of the running TCB's kept-mapping rows, which only the thread running on it touches"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1652,
+      "line": 1672,
       "column": 9,
       "reason": "row is one of the running TCB's kept-mapping rows, which only the thread running on it touches"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1670,
+      "line": 1690,
       "column": 5,
       "reason": "the shard's lock owns its class lists; the mapping's first word is no live payload once it is freed"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1741,
+      "line": 1761,
       "column": 13,
       "reason": "the shard's lock owns its class lists and their link words"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1784,
+      "line": 1804,
       "column": 5,
       "reason": "pointer's two header words and the aligned payload are wholly within this page-rounded class mapping"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1807,
+      "line": 1827,
       "column": 5,
       "reason": "pointer is a live direct allocation of exactly `size` bytes at align 1 whose two header words name its mapping and the mapping's bytes; the mode and tracked-count words are aligned words read atomically on x86, as alloc_reserve and alloc_untrack read them; a refused mremap leaves the mapping as it was"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1847,
+      "line": 1867,
       "column": 9,
       "reason": "row is this thread's private cache row"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1866,
+      "line": 1886,
       "column": 5,
       "reason": "the caller holds the policy lock and cell is a counter in alloc_root"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1874,
+      "line": 1898,
       "column": 5,
       "reason": "the aligned mode word is read atomically on x86; system allocation needs no policy lock"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1880,
+      "line": 1904,
       "column": 5,
       "reason": "the policy lock exclusively owns the mode, cap and accounting words"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1909,
+      "line": 1933,
       "column": 5,
       "reason": "the policy lock exclusively owns live bytes; restoration does not erase outstanding tracked blocks"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1923,
+      "line": 1947,
       "column": 5,
       "reason": "the held policy lock serializes all native allocator configuration and reservations"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1940,
+      "line": 1964,
       "column": 5,
       "reason": "the policy lock serializes restoration with native reserve and free; tracked blocks remain in the side table"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1954,
+      "line": 1978,
       "column": 5,
       "reason": "the policy lock protects this bounded fact word in alloc_root"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1969,
+      "line": 1993,
       "column": 5,
       "reason": "the private raw-heap node is fully initialized before linking under the policy/tracker lock"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1982,
+      "line": 2006,
       "column": 5,
       "reason": "the process-lifetime tracker count is an aligned x86 word; a zero count avoids any lookup or lock"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 1989,
+      "line": 2013,
       "column": 5,
       "reason": "the policy/tracker lock exclusively owns all side-table links and count"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 2290,
+      "line": 2320,
       "column": 5,
       "reason": "reads the stack pointer register only; nothing is dereferenced"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 2543,
+      "line": 2639,
       "column": 13,
       "reason": "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row (TCB @320 + 16 per class, alloc_cache_row) and block its cached head, whose two cached words are read before the payload header overwrites them; an align <= 8 payload at block + header is aligned because blocks start 32-aligned"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 2590,
+      "line": 2714,
       "column": 13,
       "reason": "as in jet_rt_alloc: GS:0 is the attached thread's TCB or the readable zero word; the aligned mode word is read atomically on x86; row is this thread's private cache row and block its cached head, whose two cached words are read before the payload header overwrites them; an align <= 8 payload at block + header is aligned because blocks start 32-aligned"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 2626,
+      "line": 2750,
       "column": 13,
       "reason": "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the tracked count and the page-map root are aligned words read atomically, as alloc_untrack and alloc_page_region read them; row is this thread's private cache row; the lowering frees exactly once with the allocation's original layout, so the payload header is read before the block's cached words overwrite it"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 2651,
+      "line": 2775,
       "column": 5,
       "reason": "pointer is an align-8 payload being freed; its block reserved the count word 24 bytes before it"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 2691,
+      "line": 2815,
       "column": 17,
       "reason": "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose next word is read before the count overwrites it; the block's second word is its slab word, the payload header's; the payload at block + 24 is 8-aligned because blocks start 32-aligned"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 2719,
+      "line": 2843,
       "column": 21,
       "reason": "pointer is an active 8-byte-aligned allocation whose count word sits at pointer - 24"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 2730,
+      "line": 2854,
       "column": 21,
       "reason": "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the tracked count and the page-map root are aligned words read atomically, as alloc_untrack and alloc_page_region read them; row is this thread's private cache row of the size's class; the lowering frees exactly once with the allocation's original layout, so the payload header is read before the block's next word overwrites it; the block's second word stays its slab word; a count word with the zero-at-free mark takes the general entry, which wipes the payload"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 2766,
+      "line": 2890,
       "column": 13,
       "reason": "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row (TCB @320 + 16 per class, alloc_cache_row) and block its cached head, whose two cached words are read before the payload header overwrites them; an align <= 8 payload at block + header is aligned because blocks start 32-aligned"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 2811,
+      "line": 2935,
       "column": 17,
       "reason": "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose next word is read before the count overwrites it; the block's second word is its slab word, the payload header's; the payload at block + 24 is 8-aligned because blocks start 32-aligned"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 2854,
+      "line": 2978,
       "column": 13,
       "reason": "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose two cached words are read before the payload header overwrites them; an align-1 payload at block + 16 needs no alignment"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 2882,
+      "line": 3006,
       "column": 13,
       "reason": "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the tracked count and the page-map root are aligned words read atomically, as alloc_untrack and alloc_page_region read them; row is this thread's private cache row of the size's class; the caller frees exactly once with the allocation's original layout, so the payload header is read before the block's cached words overwrite it"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 2920,
+      "line": 3044,
       "column": 9,
       "reason": "row is this thread's private cache row; the lowering frees exactly once with the allocation's original layout, so the payload header is read before the block's cached words overwrite it"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 2936,
+      "line": 3060,
       "column": 5,
       "reason": "the lowering returns this still-live direct allocation with exactly its original size and alignment"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 2948,
+      "line": 3072,
       "column": 5,
       "reason": "the caller's live payload header names its slab, whose arena word is fixed when the slab is created"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 2953,
+      "line": 3077,
       "column": 5,
       "reason": "the lowering frees exactly once with the allocation's original layout; its slab remains live until this last payload is returned under its arena's lock"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3019,
+      "line": 3143,
       "column": 5,
       "reason": "the fresh state page is private to initialization, which precedes every allocation"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3022,
+      "line": 3148,
       "column": 5,
       "reason": "checked-heap start runs during runtime-init, before any other thread exists"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3036,
+      "line": 3163,
       "column": 5,
       "reason": "the state page's stub word, written only here"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3043,
+      "line": 3170,
       "column": 5,
       "reason": "the fresh stub page is private until its address is stored; it becomes read+execute before any call"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3062,
+      "line": 3189,
       "column": 5,
       "reason": "the frame stub (alloc_frames_start) only copies rbp to rax and returns; a missing stub leaves no chain"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3070,
+      "line": 3197,
       "column": 13,
       "reason": "frame is an active caller's [saved rbp][return address] pair on this thread's stack: each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3075,
+      "line": 3202,
       "column": 9,
       "reason": "out lends count writable words: a checked block's chain words or a trap's scratch page"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3090,
+      "line": 3217,
       "column": 5,
       "reason": "the frame stub (alloc_frames_start) only copies rbp to rax and returns; a missing stub leaves no chain"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3099,
+      "line": 3226,
       "column": 9,
       "reason": "frame is an active caller's [saved rbp][return address] pair on this thread's stack: each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3106,
+      "line": 3233,
       "column": 13,
       "reason": "into lends count writable words: a host call row's site words"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3140,
+      "line": 3267,
       "column": 5,
       "reason": "block is this caller's fresh heap block of prefix + size + 8 bytes; every word written lies in block .. pointer + size + 8"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3176,
+      "line": 3306,
       "column": 5,
       "reason": "a checked payload's canary word precedes it; the quarantine lock orders racing frees of one block and guards the live list"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3190,
+      "line": 3320,
       "column": 5,
       "reason": "the live canary proves pointer is a checked payload whose header and tail this free now owns"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3203,
+      "line": 3333,
       "column": 5,
       "reason": "the quarantine lock owns the ring and its counters; every parked block is freed and owned by the quarantine"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3238,
+      "line": 3368,
       "column": 5,
       "reason": "aligned whole-word stores; each checked take or give loads its observer word once"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3250,
+      "line": 3381,
       "column": 5,
-      "reason": "the observation start runs before the entry; a take links a block only once the entry starts the list"
+      "reason": "the observation start runs before the entry; a take links a block of the runtime's own until the entry starts the list"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3265,
+      "line": 3399,
       "column": 5,
       "reason": "an aligned whole-word store; a take on the observation's writer thread that loads the switch before it links no block, which its free leaves alone"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3277,
+      "line": 3423,
       "column": 5,
       "reason": "an aligned whole-word store; a take that loads the word before it is a take of another thread's"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3292,
+      "line": 3438,
       "column": 5,
       "reason": "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); only an attached TCB's own-takes word is read"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3314,
+      "line": 3460,
       "column": 5,
       "reason": "GS:0 is the attached thread's TCB, whose own-takes word only this thread writes; an unattached thread's takes link no block, so it keeps no count"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3325,
+      "line": 3471,
       "column": 5,
       "reason": "pointer is this take's fresh checked payload, whose freeing-chain words are unused while it lives; the held quarantine lock guards the list and its blocks' link words"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3338,
+      "line": 3484,
       "column": 5,
       "reason": "the live canary proves pointer a checked payload; the held quarantine lock guards the list and its blocks' link words"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3356,
+      "line": 3502,
       "column": 5,
       "reason": "the held quarantine lock guards the count"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3372,
+      "line": 3520,
       "column": 1,
       "reason": "pointer is 0 or a tracked live payload of the held live list"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3379,
+      "line": 3530,
       "column": 1,
       "reason": "pointer is a tracked live payload of the held live list"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3390,
+      "line": 3541,
       "column": 1,
       "reason": "the caller holds the live list (alloc_check_track_hold), or is a snapshot's forked child, whose one thread is the holder, and puts the head back before it lets the list go"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3402,
+      "line": 3553,
       "column": 5,
       "reason": "the frame stub (alloc_frames_start) only copies rbp to rax and returns; a missing stub leaves no chain"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3408,
+      "line": 3559,
       "column": 5,
       "reason": "frame is this call's live [saved rbp][return address] pair on this thread's stack"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3416,
+      "line": 3567,
       "column": 5,
       "reason": "the freeing caller owns size payload bytes at pointer"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3431,
+      "line": 3582,
       "column": 5,
       "reason": "pointer is a parked checked payload owned by the quarantine; its header, payload and tail stay mapped until retired"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3458,
+      "line": 3609,
       "column": 5,
       "reason": "the freed canary proved the checked header"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3467,
+      "line": 3618,
       "column": 5,
       "reason": "pointer is an inspected parked checked payload; its header still names the enclosing block and layout"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3498,
+      "line": 3666,
       "column": 5,
       "reason": "the quarantine lock owns the ring and its counters"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3514,
+      "line": 3708,
       "column": 5,
-      "reason": "data lends length readable bytes; write retains no pointer"
+      "reason": "the held quarantine lock guards the live list and its blocks' link words"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3551,
+      "line": 3737,
       "column": 5,
-      "reason": "path is a fresh private page; the image is mapped read-only and only read"
+      "reason": "sorted is this walk's fresh mapping of count entries; the held lock guards the list"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3575,
+      "line": 3751,
+      "column": 9,
+      "reason": "index is below count: its entry, its mark and the stack's next slot lie in the walk's mapping, and its block is a live payload of the held list"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/Alloc.jet",
+      "line": 3762,
+      "column": 5,
+      "reason": "the held quarantine lock guards the head, which goes back below"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/Alloc.jet",
+      "line": 3768,
       "column": 5,
       "reason": "image is a read-only private mapping of this executable's ELF64 file; its program header table lies inside it"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3604,
+      "line": 3778,
+      "column": 9,
+      "reason": "each program header lies inside the image's table"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/Alloc.jet",
+      "line": 3790,
+      "column": 5,
+      "reason": "the head this walk took from the live list goes back before the list is let go"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/Alloc.jet",
+      "line": 3799,
+      "column": 9,
+      "reason": "the held registry mutex guards its live-TCB list"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/Alloc.jet",
+      "line": 3807,
+      "column": 13,
+      "reason": "at + 1 is below the live-TCB list's length"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/Alloc.jet",
+      "line": 3822,
+      "column": 9,
+      "reason": "the stack and index words lie in this walk's mapping"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/Alloc.jet",
+      "line": 3839,
+      "column": 9,
+      "reason": "slot is a word of a loaded writable segment, of a runtime root or TCB, or of a live payload of the held list"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/Alloc.jet",
+      "line": 3857,
+      "column": 9,
+      "reason": "middle is below count, an entry of the witness's index"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/Alloc.jet",
+      "line": 3867,
+      "column": 5,
+      "reason": "found is below count; its entry, mark and the stack's next slot lie in the witness's mapping"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/Alloc.jet",
+      "line": 3891,
+      "column": 9,
+      "reason": "index is below count; its entry and mark lie in the witness's mapping"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/Alloc.jet",
+      "line": 3912,
+      "column": 9,
+      "reason": "index is below count; its entry and mark lie in the witness's mapping"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/Alloc.jet",
+      "line": 3920,
+      "column": 17,
+      "reason": "other is below count; its entry and mark lie in the witness's mapping, and its block is a live payload of the held list"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/Alloc.jet",
+      "line": 3953,
+      "column": 1,
+      "reason": "first and second are live payloads of the held list"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/Alloc.jet",
+      "line": 4022,
+      "column": 5,
+      "reason": "path is a fresh private page; the image is mapped read-only and only read"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/Alloc.jet",
+      "line": 4046,
+      "column": 5,
+      "reason": "image is a read-only private mapping of this executable's ELF64 file; its program header table lies inside it"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/Alloc.jet",
+      "line": 4075,
       "column": 9,
       "reason": "image is a read-only private mapping of this executable's ELF64 file; every offset read comes from its own section and symbol tables"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3647,
+      "line": 4118,
       "column": 9,
       "reason": "words lends count readable chain words"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3693,
+      "line": 4164,
       "column": 9,
       "reason": "the live canary proved the checked header"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3742,
-      "column": 5,
-      "reason": "remaining is in 1..=8, so write borrows only the initialized stack word; a short write advances within it"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Alloc.jet",
-      "line": 3809,
-      "column": 5,
-      "reason": "the stack-word syscalls unblock SIGABRT and, if necessary, restore its default disposition before raising it again; no heap pointer is needed"
     },
     {
       "package": "Compiler",
@@ -3155,31 +3876,10 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/CompilerFS.jet",
-      "line": 254,
-      "column": 9,
-      "reason": "the prefix remains terminated and scratch lends 128 writable portable stat-fact bytes"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/CompilerFS.jet",
-      "line": 277,
-      "column": 5,
-      "reason": "name is NUL-terminated and scratch lends 128 writable portable stat-fact bytes"
-    },
-    {
-      "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerHost.jet",
       "line": 12,
       "column": 5,
       "reason": "runtime-init runs before any other thread exists"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/CompilerHost.jet",
-      "line": 164,
-      "column": 5,
-      "reason": "page is a fresh private page: the path, then the [type, value] pairs read into it"
     },
     {
       "package": "Compiler",
@@ -3191,93 +3891,9 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 496,
-      "column": 5,
-      "reason": "the descriptor is this map's own; mmap creates exactly length read-only private bytes; the map owner alone unmaps them"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 509,
-      "column": 5,
-      "reason": "the descriptor is this map's own, open for reading and writing under its exclusive lock; mmap creates exactly length shared writable bytes; the map owner alone unmaps them"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 522,
-      "column": 5,
-      "reason": "the map owner unmaps its own mapping once, after its pages left the sentry's live storage"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 531,
-      "column": 5,
-      "reason": "closes a temp-file descriptor this map alone owns"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 539,
-      "column": 5,
-      "reason": "fcntl releases the lease on the map's own descriptor"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 550,
-      "column": 5,
-      "reason": "fstatfs writes one 120-byte statfs into the map's 160-byte scratch"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 606,
-      "column": 5,
-      "reason": "FICLONE shares the file's blocks with the empty unnamed spare this map owns"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 624,
-      "column": 9,
-      "reason": "copy_file_range and sendfile move bytes between two descriptors this map owns; the offset word is the caller's"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 639,
-      "column": 9,
-      "reason": "ftruncate sizes the unnamed temp file this map owns"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 681,
-      "column": 5,
-      "reason": "fcntl names the lease-break signal for, then takes a read lease on, the map's own read-only descriptor"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 733,
-      "column": 9,
-      "reason": "rt_sigaction borrows the four-word action on the stack; the handler is this runtime's three-word C-ABI export and the restorer its rt_sigreturn rail"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 737,
+      "line": 730,
       "column": 9,
       "reason": "written under the map registry mutex, before any lease can name a slot"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/CompilerMapped.jet",
-      "line": 833,
-      "column": 5,
-      "reason": "MAP_FIXED replaces exactly the held map's own read-only private pages with the same length of its copy; borrowed views keep their addresses"
     },
     {
       "package": "Compiler",
@@ -3296,21 +3912,21 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/ComptimeServe.jet",
-      "line": 159,
+      "line": 153,
       "column": 13,
       "reason": "the step word is set on the image's only serving thread, before the call that spends it"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/ComptimeServe.jet",
-      "line": 207,
+      "line": 201,
       "column": 13,
       "reason": "the compiler admits between calls of the one thread it drives; the handler only reads the flag"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/ComptimeServe.jet",
-      "line": 222,
+      "line": 216,
       "column": 5,
       "reason": "the serve entry runs once, on the image's only thread, before it serves"
     },
@@ -3324,7 +3940,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Coverage.jet",
-      "line": 25,
+      "line": 37,
       "column": 5,
       "reason": "runtime-init runs before any other thread exists"
     },
@@ -3365,10 +3981,24 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/CryptoEntropy.jet",
-      "line": 69,
+      "file": "Compiler/JetRuntime/Source/DevState.jet",
+      "line": 47,
       "column": 5,
-      "reason": "Linux getrandom flags0 writes only the exclusively borrowed writable span and retains no address; kernel negative errno is preserved"
+      "reason": "the entry restores its cells before any other thread exists"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/DevState.jet",
+      "line": 154,
+      "column": 9,
+      "reason": "only the entry's restores, before any other thread, grow the table"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/DevState.jet",
+      "line": 166,
+      "column": 5,
+      "reason": "only the entry's restores, before any other thread, add cells"
     },
     {
       "package": "Compiler",
@@ -3393,120 +4023,92 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/FFICallback.jet",
-      "line": 73,
-      "column": 5,
-      "reason": "ARCH_GET_GS probes the caller's GS base without dereferencing it"
-    },
-    {
-      "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Fault.jet",
-      "line": 63,
+      "line": 67,
       "column": 5,
       "reason": "the image's entry calls this before it starts any other thread"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Fault.jet",
-      "line": 82,
+      "line": 86,
       "column": 9,
       "reason": "jet_rt_main calls this on the main thread before the entry runs"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Fault.jet",
-      "line": 101,
-      "column": 5,
-      "reason": "rt_sigaction borrows the four-word action on the stack; handler is this runtime's C-ABI export with the (signal, info, context) signature"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Fault.jet",
-      "line": 114,
+      "line": 120,
       "column": 5,
       "reason": "stack is a fresh private mapping; sigaltstack copies its first three words (ss_sp, ss_flags, ss_size)"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Fault.jet",
-      "line": 134,
+      "line": 140,
       "column": 5,
       "reason": "stack is this thread's registered alternate stack, unused outside a handler; sigaltstack copies its first three words"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Fault.jet",
-      "line": 181,
-      "column": 5,
-      "reason": "rt_sigaction borrows the four-word SIG_DFL action on the stack; tgkill signals this thread"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Fault.jet",
-      "line": 243,
+      "line": 251,
       "column": 5,
       "reason": "stub is a fresh private page that holds `mov rax, rbp; ret` and becomes read+execute before the call"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Fault.jet",
-      "line": 255,
+      "line": 263,
       "column": 5,
       "reason": "frame is an active caller's [saved rbp][return address] pair on this thread's stack"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Fault.jet",
-      "line": 263,
+      "line": 271,
       "column": 5,
       "reason": "each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on this thread's chain"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Fault.jet",
-      "line": 315,
+      "line": 323,
       "column": 9,
       "reason": "path is a fresh private page; the executable is mapped read-only and only read"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Fault.jet",
-      "line": 442,
-      "column": 5,
-      "reason": "the trace made this mapping and holds no pointer into it past this call"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Fault.jet",
-      "line": 550,
+      "line": 557,
       "column": 5,
       "reason": "image is a read-only mapping of this executable's ELF64 file; every offset read comes from its own header and section table"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Fault.jet",
-      "line": 636,
+      "line": 643,
       "column": 9,
       "reason": "frame is an active caller's [saved rbp][return address] pair on this thread's stack"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Fault.jet",
-      "line": 649,
+      "line": 656,
       "column": 9,
       "reason": "each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on this thread's chain"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Fault.jet",
-      "line": 724,
+      "line": 731,
       "column": 9,
       "reason": "block + 12 is inside this block, which lies in the read-only table"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Fault.jet",
-      "line": 831,
+      "line": 838,
       "column": 5,
       "reason": "at lies in a mapping the trace reads: the executable's read-only ELF header, program or section table, notes or location table, or the page the host's frames were written to"
     },
@@ -3534,65 +4136,30 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Fiber.jet",
-      "line": 164,
-      "column": 5,
-      "reason": "sched_yield retains no memory and yields this OS thread"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Fiber.jet",
-      "line": 234,
+      "line": 232,
       "column": 9,
       "reason": "base is a live self-addressed TCB this carrier runs on until its next switch, and the kernel reported FSGSBASE"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Fiber.jet",
-      "line": 270,
+      "line": 268,
       "column": 9,
       "reason": "the fiber's saved stack is owned by no running thread: it is fresh, pooled or committed PARKED/RUNNABLE, and this carrier alone took it"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Fiber.jet",
-      "line": 356,
+      "line": 354,
       "column": 9,
       "reason": "an idempotent install: every writer stores 1, and a carrier that read the old 0 left its slice unstamped, which the read below stamps"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Fiber.jet",
-      "line": 483,
+      "line": 481,
       "column": 13,
       "reason": "written once, under the scheduler root lock, before any fiber can wait; a reader sees 0 (no fiber waiter exists) or the lot"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Fiber.jet",
-      "line": 560,
-      "column": 9,
-      "reason": "a fresh private anonymous stack mapping, unreserved until touched"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Fiber.jet",
-      "line": 725,
-      "column": 9,
-      "reason": "sched_yield retains no memory; the firing carrier clears the word right after its wake"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/FilesPathOps.jet",
-      "line": 37,
-      "column": 5,
-      "reason": "the terminated raw path and the 128-byte stat fact row are live for the syscall"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/FilesStreams.jet",
-      "line": 39,
-      "column": 9,
-      "reason": "the freshly opened owned descriptor and the 128-byte stat fact row are live for fstat"
     },
     {
       "package": "Compiler",
@@ -3604,70 +4171,28 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Host.jet",
-      "line": 55,
-      "column": 5,
-      "reason": "TCGETS writes its termios into the fresh mapping's scratch at 32 and retains no pointer"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Host.jet",
-      "line": 59,
+      "line": 58,
       "column": 5,
       "reason": "runtime startup publishes the root before any program thread exists"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Host.jet",
-      "line": 70,
-      "column": 5,
-      "reason": "rt_sigaction synchronously borrows the four-word SIG_IGN action; no signal handler or restorer runs for ignored SIGPIPE"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Host.jet",
-      "line": 89,
-      "column": 5,
-      "reason": "the caller lends length readable bytes for the complete synchronous write"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Host.jet",
-      "line": 106,
-      "column": 5,
-      "reason": "the caller lends length readable bytes; writev borrows its own LF until return"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Host.jet",
-      "line": 135,
+      "line": 130,
       "column": 5,
       "reason": "cpuid only reports processor identification"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Host.jet",
-      "line": 153,
+      "line": 148,
       "column": 5,
       "reason": "jet debug patches host_stdout_direct out of band through X64_DEBUG_EVAL_STORAGE"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Host.jet",
-      "line": 164,
-      "column": 5,
-      "reason": "the output lock exclusively owns the initialized buffer and length; write borrows its pending bytes"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Host.jet",
-      "line": 313,
-      "column": 5,
-      "reason": "the held host lock lends enough scratch for Linux TCGETS"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Host.jet",
-      "line": 467,
+      "line": 459,
       "column": 5,
       "reason": "an idempotent install: every writer stores the same code address"
     },
@@ -3687,241 +4212,10 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostDescriptors.jet",
-      "line": 180,
-      "column": 9,
-      "reason": "bytes owns cap writable bytes; pread retains no pointer and the caller's Fd keeps the descriptor open"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostDescriptors.jet",
-      "line": 373,
-      "column": 9,
-      "reason": "scratch lends the pollfd and timespec and ppoll retains neither; the caller's Fd keeps the descriptor open"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostDescriptors.jet",
-      "line": 400,
-      "column": 9,
-      "reason": "bytes owns cap writable bytes; read retains no pointer and the caller's Fd keeps the descriptor open"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostDescriptors.jet",
-      "line": 436,
-      "column": 9,
-      "reason": "packed lends count bytes; write retains no pointer and the caller's Fd keeps the descriptor open"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostDirectoryList.jet",
-      "line": 9,
-      "column": 9,
-      "reason": "getdents supplies a live terminated name; openat describes the entry without following links"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostDirectoryList.jet",
-      "line": 15,
-      "column": 13,
-      "reason": "the owned descriptor and full Linux stat buffer live through fstat and close"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostDirectoryList.jet",
-      "line": 47,
-      "column": 9,
-      "reason": "an owned fresh directory descriptor and writable getdents64 buffer"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostDirectoryList.jet",
-      "line": 82,
-      "column": 5,
-      "reason": "close the fresh stream descriptor once after reading"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostFileLock.jet",
-      "line": 83,
-      "column": 5,
-      "reason": "the borrowed lock descriptor and 128 writable stat-fact bytes live through fstat"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostFiles.jet",
-      "line": 340,
-      "column": 9,
-      "reason": "the caller lends 128 writable bytes for portable stat facts"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostFiles.jet",
-      "line": 438,
-      "column": 5,
-      "reason": "the terminated borrowed path and 128-byte stat fact output are live for the syscall"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostFiles.jet",
-      "line": 507,
-      "column": 9,
-      "reason": "the held directory and terminated source-approved single name stay live through openat"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostFiles.jet",
-      "line": 529,
-      "column": 9,
-      "reason": "the held directory and terminated final name live through O_PATH|O_NOFOLLOW|O_CLOEXEC openat; no read access or link traversal"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostFiles.jet",
-      "line": 537,
-      "column": 9,
-      "reason": "openat returned an exclusively owned descriptor and the caller lends StatFacts128; fstat copies initialized scalar facts"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostFiles.jet",
-      "line": 567,
-      "column": 9,
-      "reason": "the descriptor is held live, output begins with the borrowed empty pathname, statx writes only its private stack frame"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostFiles.jet",
-      "line": 578,
-      "column": 5,
-      "reason": "the terminated source-approved path and three writable birth-time output words stay live through statx"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostFiles.jet",
-      "line": 636,
-      "column": 5,
-      "reason": "both terminated borrowed names and the caller's optional compact byte output remain live only through lgetxattr"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostFiles.jet",
-      "line": 667,
-      "column": 9,
-      "reason": "the held directory, terminated plain name and writable byte range are borrowed only through readlinkat"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostFiles.jet",
-      "line": 695,
-      "column": 5,
-      "reason": "held directory duplicates and terminated names prevent any descriptor-close/reuse race during renameat2"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostFiles.jet",
-      "line": 719,
-      "column": 9,
-      "reason": "the held fd and stack-local source-validated winsize word live only through ioctl"
-    },
-    {
-      "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/HostHeldDirectory.jet",
       "line": 19,
       "column": 5,
       "reason": "runtime-init runs before any other thread exists"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostHeldDirectory.jet",
-      "line": 222,
-      "column": 13,
-      "reason": "the owned walk descriptor and terminated part live through openat"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostHeldDirectory.jet",
-      "line": 286,
-      "column": 13,
-      "reason": "the walk directory and terminated final part live through openat"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostHeldDirectory.jet",
-      "line": 446,
-      "column": 5,
-      "reason": "the terminated borrowed path and the 256-byte statx buffer are live for the syscall"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostHeldDirectory.jet",
-      "line": 548,
-      "column": 13,
-      "reason": "the walk directory and terminated final part live through O_PATH|O_NOFOLLOW|O_CLOEXEC openat"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostHeldDirectory.jet",
-      "line": 554,
-      "column": 17,
-      "reason": "the owned O_PATH descriptor and the caller's 128-byte stat facts live through fstat"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostHeldDirectory.jet",
-      "line": 561,
-      "column": 21,
-      "reason": "the owned O_PATH descriptor, birth's zeroed empty pathname and three writable words live through statx"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostHeldDirectory.jet",
-      "line": 640,
-      "column": 5,
-      "reason": "both walk directories and terminated final parts live through renameat/renameat2"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostHeldDirectory.jet",
-      "line": 654,
-      "column": 9,
-      "reason": "both walk directories and terminated final parts live through linkat"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostNetLookup.jet",
-      "line": 271,
-      "column": 5,
-      "reason": "socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0) takes no pointer"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostNetLookup.jet",
-      "line": 286,
-      "column": 5,
-      "reason": "ioctl(SIOCGIFINDEX) reads and writes exactly the owned 40-byte ifreq; close releases the descriptor opened here"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostNetLookup.jet",
-      "line": 348,
-      "column": 5,
-      "reason": "open(2) reads the owned NUL-terminated path; O_RDONLY|O_CLOEXEC retains no pointer"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostNetLookup.jet",
-      "line": 364,
-      "column": 5,
-      "reason": "close(2) releases the descriptor lk_open opened"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostNetLookup.jet",
-      "line": 380,
-      "column": 9,
-      "reason": "read(2) fills at most LK_READ bytes of the reader's owned buffer"
     },
     {
       "package": "Compiler",
@@ -3932,192 +4226,17 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostNetPoller.jet",
-      "line": 104,
-      "column": 5,
-      "reason": "the shard lock owns a packed 12B epoll_event; state retains the native fd through this synchronous call"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostNetPoller.jet",
-      "line": 140,
-      "column": 9,
-      "reason": "events owns 64 packed epoll_event entries; epoll_wait retains no buffer pointer"
-    },
-    {
-      "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/HostParallelism.jet",
-      "line": 485,
-      "column": 5,
-      "reason": "sched_getaffinity writes at most the owned 128-byte mask; pid0 names this thread"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostParallelism.jet",
-      "line": 561,
+      "line": 559,
       "column": 9,
       "reason": "the probe answer is fixed for the process; a racing probe stores the same word"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/HostParallelism.jet",
-      "line": 576,
+      "line": 574,
       "column": 9,
       "reason": "xgetbv only reports the OS-enabled state, which CPUID.1:ECX has just shown the OS reports (OSXSAVE)"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostProcess.jet",
-      "line": 5,
-      "column": 5,
-      "reason": "the audited caller supplies the Linux syscall's valid word arguments"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostProcess.jet",
-      "line": 33,
-      "column": 1,
-      "reason": "a raw Linux x86-64 syscall; the caller supplies the syscall's valid machine-word arguments"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostProcess.jet",
-      "line": 215,
-      "column": 5,
-      "reason": "rt_sigaction borrows the four-word SIG_DFL action on the stack and writes no old action"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostProcess.jet",
-      "line": 257,
-      "column": 5,
-      "reason": "buffer owns the sixteen-byte struct rlimit64 the kernel writes"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostProcess.jet",
-      "line": 285,
-      "column": 5,
-      "reason": "buffer owns the sixteen-byte struct rlimit64 the kernel reads and does not retain"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostProcess.jet",
-      "line": 331,
-      "column": 5,
-      "reason": "status lends an eight-byte out slot; wait4 writes its low four bytes and retains no pointer"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostSockets.jet",
-      "line": 14,
-      "column": 9,
-      "reason": "the FD72 lock prevents native descriptor close/reuse throughout this nonblocking syscall"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostSockets.jet",
-      "line": 62,
-      "column": 13,
-      "reason": "accept4 retains no address pointers and atomically sets CLOEXEC/NONBLOCK on the accepted socket"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostSockets.jet",
-      "line": 69,
-      "column": 13,
-      "reason": "private scratch lends sockaddr bytes and its exact 4B socklen; accept4 retains neither pointer"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostSockets.jet",
-      "line": 108,
-      "column": 9,
-      "reason": "private scratch lends one native int and its 4B socklen; getsockopt retains neither pointer"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostSockets.jet",
-      "line": 124,
-      "column": 9,
-      "reason": "private scratch lends exactly one native int; setsockopt retains no pointer"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostSockets.jet",
-      "line": 166,
-      "column": 9,
-      "reason": "the held FD72 lock lends its live nonblocking socket; packed lends exactly length bytes; no pointer survives recvfrom/sendto"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostSockets.jet",
-      "line": 208,
-      "column": 9,
-      "reason": "the FD72 lock retains the socket; private scratch lends sockaddr bytes; packed lends length bytes; sendto retains no pointers"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostSockets.jet",
-      "line": 228,
-      "column": 9,
-      "reason": "private scratch lends sockaddr/socklen and packed lends length mutable bytes; MSG_TRUNC returns the complete datagram length while writing at most length bytes"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostSpawn.jet",
-      "line": 331,
-      "column": 13,
-      "reason": "rt_sigaction borrows four initialized stack words; no allocator, mutex or TLS is touched after fork"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostSpawn.jet",
-      "line": 438,
-      "column": 13,
-      "reason": "rt_sigaction writes the four-word old action into this spawn's block; no allocator, mutex or TLS is touched in the child"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostSpawn.jet",
-      "line": 448,
-      "column": 5,
-      "reason": "rt_sigprocmask reads the parent's saved mask word in this spawn's block"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostSpawn.jet",
-      "line": 503,
-      "column": 5,
-      "reason": "the masks are words of this spawn's block; the child runs only jet_rt_process_spawn_child on the mapped stack and leaves through execve or exit_group before the parent resumes"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostSpawn.jet",
-      "line": 902,
-      "column": 9,
-      "reason": "ioctl borrows one stack word of source-validated winsize dimensions; no pointer escapes"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostSpawn.jet",
-      "line": 984,
-      "column": 21,
-      "reason": "readlink borrows the NUL-terminated output path and writes at most p (or the one dummy) bytes of the owned stack"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostSpawn.jet",
-      "line": 1025,
-      "column": 5,
-      "reason": "getcwd writes at most 4097 bytes of the owned stack"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/HostSpawn.jet",
-      "line": 1083,
-      "column": 5,
-      "reason": "source lends a NUL-terminated raw path including non-Unicode bytes and a writable 128-byte stat fact row"
     },
     {
       "package": "Compiler",
@@ -4234,56 +4353,56 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Main.jet",
-      "line": 130,
+      "line": 133,
       "column": 5,
       "reason": "an idempotent install: every writer stores the same code address"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Main.jet",
-      "line": 136,
+      "line": 139,
       "column": 5,
       "reason": "an idempotent install: every writer stores the same code address"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Main.jet",
-      "line": 145,
+      "line": 148,
       "column": 5,
       "reason": "an idempotent install: every writer stores the same code address"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Main.jet",
-      "line": 226,
+      "line": 229,
       "column": 5,
       "reason": "only the main thread running jet_rt_main writes its root control"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Main.jet",
-      "line": 318,
+      "line": 321,
       "column": 5,
       "reason": "only the main thread running jet_rt_main writes its root control"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Main.jet",
-      "line": 322,
+      "line": 325,
       "column": 5,
       "reason": "an idempotent install: every writer stores the same code address"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Main.jet",
-      "line": 334,
+      "line": 337,
       "column": 5,
       "reason": "only the main thread running jet_rt_main writes its root control"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Main.jet",
-      "line": 361,
+      "line": 364,
       "column": 5,
       "reason": "the entry has returned and drained its workers; only the main thread runs here"
     },
@@ -4307,20 +4426,6 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
       "line": 62,
       "column": 5,
       "reason": "runtime-init (jet_rt_layout_init) runs before any other thread exists"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/NetUnix.jet",
-      "line": 431,
-      "column": 5,
-      "reason": "private scratch lends one native int and its 4B socklen; getsockopt retains neither pointer"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/NetUnix.jet",
-      "line": 551,
-      "column": 13,
-      "reason": "the FD72 lock keeps the stream's descriptor live and unreused for the whole ppoll; the caller's Fd keeps the wake descriptor open; scratch lends the pollfds and timespec"
     },
     {
       "package": "Compiler",
@@ -4374,14 +4479,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/ObserveLive.jet",
-      "line": 404,
-      "column": 5,
-      "reason": "the vetted Linux calls of Observe and the profiler take words alone or borrow native buffers only for their duration"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/ObserveLive.jet",
-      "line": 709,
+      "line": 700,
       "column": 5,
       "reason": "runtime-init runs before any other thread exists"
     },
@@ -4416,366 +4514,303 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 780,
-      "column": 5,
-      "reason": "rt_sigaction borrows the four-word action on the stack; the handler is this runtime's three-word C-ABI export and the restorer its rt_sigreturn rail"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 820,
+      "line": 819,
       "column": 5,
       "reason": "clock_gettime writes the sampler's two words of the thread-owned TCB; no pointer escapes"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 980,
+      "line": 979,
       "column": 5,
       "reason": "only the observation writer changes it, under the flight recorder's lock; a starting thread reads it again after it arms"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 1025,
+      "line": 1024,
       "column": 5,
       "reason": "set once, before the table is published; a host call or spawn that reads perf_system 0 keeps no row"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 1306,
+      "line": 1305,
       "column": 9,
       "reason": "the table and the depth are set before the first sampler is armed, so no handler reads them before"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 1316,
+      "line": 1315,
       "column": 17,
       "reason": "no sampler is armed yet, so no thread reads the source or its period"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 1323,
+      "line": 1322,
       "column": 21,
       "reason": "no sampler is armed yet, so no thread reads the source"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 1332,
+      "line": 1331,
       "column": 13,
       "reason": "no sampler is armed yet, so no thread reads the source"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 1339,
+      "line": 1338,
       "column": 13,
       "reason": "no sampler is armed, so no handler reads the table"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 1350,
-      "column": 9,
-      "reason": "eight writes of a stack-local word, which the kernel copies before each call returns"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 2379,
-      "column": 9,
-      "reason": "one write of a stack-local word, which the kernel copies before the call returns"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 2579,
+      "line": 2577,
       "column": 5,
       "reason": "the exit and a window's close, under the flight recorder's lock, alone clear it; a handler reads it only while it holds its buffer, which the claims below order"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 2810,
+      "line": 2808,
       "column": 9,
       "reason": "registrations never overlap, since constructors run one at a time, and the fence below orders this store before a turn reads the tables"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 2854,
+      "line": 2852,
       "column": 9,
       "reason": "registrations never overlap, and a turn reads the page only once it is stored"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 2869,
+      "line": 2867,
       "column": 5,
       "reason": "the observation start, before the entry, and then its writer store the same roots"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 2885,
+      "line": 2883,
       "column": 9,
       "reason": "turns run one at a time, the observation start's before the entry and then its writer's, and a registration reads the code only after the zones word"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 2893,
+      "line": 2891,
       "column": 9,
       "reason": "turns run one at a time, the observation start's before the entry and then its writer's, and a zone route reads the rings' head and a registration the lock only after the zones word"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 2898,
+      "line": 2896,
       "column": 5,
       "reason": "turns run one at a time; the lock orders their patches with a registration's"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 3048,
+      "line": 3046,
       "column": 5,
       "reason": "rdtsc only reads the time-stamp counter, which the zones' calibration found invariant and enabled for this process"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 3065,
+      "line": 3063,
       "column": 5,
       "reason": "the first turn of zones runs alone, before it stores the zones word that every zone route reads first"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 3099,
+      "line": 3097,
       "column": 9,
       "reason": "x86 pause only hints that this thread is waiting in a spin loop"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 3620,
+      "line": 3618,
       "column": 5,
       "reason": "this thread holds the live list, or is the fork's child, whose copy of it its one thread held"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 3631,
+      "line": 3629,
       "column": 9,
       "reason": "block is a tracked live payload of the held live list"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 3644,
+      "line": 3642,
       "column": 9,
       "reason": "block is a tracked live payload of the held live list"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 3702,
+      "line": 3700,
       "column": 5,
       "reason": "this thread holds the live list, or is the fork's child, whose copy of it its one thread held"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 3715,
+      "line": 3713,
       "column": 5,
       "reason": "this thread holds the live list, or is the fork's child, whose copy of it its one thread held"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 3726,
+      "line": 3724,
       "column": 5,
       "reason": "this thread holds the live list, or is the fork's child, whose copy of it its one thread held"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 3731,
+      "line": 3729,
       "column": 9,
       "reason": "block is a tracked live payload of the held live list"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 3757,
+      "line": 3755,
       "column": 9,
       "reason": "block is a tracked live payload of the held live list"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 3788,
+      "line": 3786,
       "column": 9,
       "reason": "link is a live [saved rbp][return address] pair of this thread's frame pointer chain, above the snapshot's own frames"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 3815,
+      "line": 3813,
       "column": 9,
       "reason": "link is a live [saved rbp][return address] pair of this thread's frame pointer chain, above the snapshot's own frames"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 3847,
+      "line": 3845,
       "column": 5,
       "reason": "this thread holds the live list, or is the fork's child, whose copy of it its one thread held; the head goes back below"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 3887,
+      "line": 3885,
       "column": 5,
       "reason": "the head this scan took from the live list goes back before the list is let go"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 4067,
+      "line": 4065,
       "column": 5,
       "reason": "the observation start runs before the program's entry, whose takes read it"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 4163,
+      "line": 4161,
       "column": 5,
       "reason": "the held quarantine lock guards the count; every take reads it under the lock"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 4230,
+      "line": 4228,
       "column": 5,
       "reason": "the observation start runs before the entry, whose span closes read it"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 4629,
-      "column": 9,
-      "reason": "two writes of a stack-local word, which the kernel copies before each call returns"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 4683,
-      "column": 5,
-      "reason": "fcntl reads the two-word f_owner_ex built at `owner`"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 4964,
-      "column": 5,
-      "reason": "five writes of a stack-local word, which the kernel copies before each call returns"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 5004,
-      "column": 9,
-      "reason": "four writes of a stack-local word, which the kernel copies before each call returns"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 5013,
+      "line": 5009,
       "column": 5,
       "reason": "the observation start runs before the exit that reads these"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 5028,
+      "line": 5024,
       "column": 5,
       "reason": "the exit runs on one thread, after the start set these"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 5613,
+      "line": 5609,
       "column": 5,
       "reason": "the observation start runs before the timer whose handler reads these is armed"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 5705,
-      "column": 9,
-      "reason": "one write of a stack-local word, which the kernel copies before the call returns"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 5798,
+      "line": 5794,
       "column": 9,
       "reason": "each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on the thread's chain"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 5912,
+      "line": 5908,
       "column": 9,
       "reason": "only the observation writer opens a window, under the flight recorder's lock"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 5923,
+      "line": 5919,
       "column": 5,
       "reason": "only the observation writer opens a window, under the flight recorder's lock; a handler reads the descriptor once, and the buffering only while it holds its buffer (perf_samples_flush)"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 5934,
+      "line": 5930,
       "column": 5,
       "reason": "only the observation writer opens a window, under the flight recorder's lock"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 5966,
+      "line": 5962,
       "column": 5,
       "reason": "only the observation writer and the exit close a window, under the flight recorder's lock; a handler reads the descriptor once"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 6259,
+      "line": 6255,
       "column": 5,
       "reason": "the observation start runs before the writer and the stop that read it"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 6978,
+      "line": 6974,
       "column": 9,
       "reason": "only the observation writer opens a window, under the flight recorder's lock, and a record reads the state only once it is stored"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/PerfSamples.jet",
-      "line": 7718,
-      "column": 5,
-      "reason": "the dump's calls take words alone or borrow the state's scratch or the process's own mappings for their duration"
     },
     {
       "package": "Compiler",
@@ -4787,58 +4822,23 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/ProcessSignal.jet",
-      "line": 40,
-      "column": 5,
-      "reason": "rt_sigaction borrows the four-word action on the stack; handler is this runtime's one-word C-ABI export and the restorer its rt_sigreturn rail"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/ProcessSignal.jet",
-      "line": 63,
+      "line": 61,
       "column": 9,
       "reason": "written under the scheduler root mutex"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/ProcessSignal.jet",
-      "line": 227,
+      "line": 225,
       "column": 5,
       "reason": "an idempotent install: every writer stores the same code address"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/ProcessSignal.jet",
-      "line": 294,
+      "line": 292,
       "column": 9,
       "reason": "written under the scheduler root mutex, after every word the handler and dispatcher read"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/ProcessSignal.jet",
-      "line": 344,
-      "column": 5,
-      "reason": "rt_sigaction writes the signal's four-word action into the hub's preallocated table and sets none"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/ProcessSignal.jet",
-      "line": 348,
-      "column": 5,
-      "reason": "rt_sigaction borrows the four-word action on the stack; the handler is this runtime's one-word C-ABI export and the restorer its rt_sigreturn rail"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/ProcessSignal.jet",
-      "line": 357,
-      "column": 5,
-      "reason": "rt_sigaction reads the saved four-word action from the hub's table and writes no old action"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/ProcessSignal.jet",
-      "line": 604,
-      "column": 9,
-      "reason": "rt_sigaction borrows the four-word SIG_IGN or SIG_DFL action on the stack and writes no old action"
     },
     {
       "package": "Compiler",
@@ -4846,34 +4846,6 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
       "line": 104,
       "column": 5,
       "reason": "the harness main arms the journal before any test, so before any other thread reads it"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/ProveJournal.jet",
-      "line": 206,
-      "column": 5,
-      "reason": "into lends `capacity` writable bytes for a raw Linux read of stdin"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/ProveJournal.jet",
-      "line": 231,
-      "column": 5,
-      "reason": "cell lends 24 writable bytes to TIOCGPGRP and getpgrp takes none"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/ProveJournal.jet",
-      "line": 241,
-      "column": 9,
-      "reason": "cell lends the new and old signal masks and the group id to rt_sigprocmask and TIOCSPGRP"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/ProveJournal.jet",
-      "line": 249,
-      "column": 9,
-      "reason": "cell lends the group id to TIOCSPGRP and the old mask to rt_sigprocmask"
     },
     {
       "package": "Compiler",
@@ -5045,31 +5017,38 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/ReceiptSections.jet",
-      "line": 245,
-      "column": 5,
-      "reason": "the terminated path and the 128-byte stat fact row are live for the syscall"
-    },
-    {
-      "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/RecordReplay.jet",
-      "line": 180,
+      "line": 186,
       "column": 5,
       "reason": "the observation start runs on the main thread before any task"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/RecordReplay.jet",
-      "line": 215,
+      "line": 221,
       "column": 5,
       "reason": "the observation start runs on the main thread before any task"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/RecordReplay.jet",
-      "line": 259,
+      "line": 265,
       "column": 5,
       "reason": "the observation start runs on the main thread before any task"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/RecordReplay.jet",
+      "line": 277,
+      "column": 5,
+      "reason": "the test harness runs one test at a time, with no task of it left"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/RecordReplay.jet",
+      "line": 284,
+      "column": 5,
+      "reason": "the test harness runs one test at a time, with no task of it left"
     },
     {
       "package": "Compiler",
@@ -5080,31 +5059,10 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/RouteAEncoding.jet",
-      "line": 371,
-      "column": 5,
-      "reason": "the terminated raw path and the 128-byte stat fact row are live for the syscall"
-    },
-    {
-      "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/RouteAFiles.jet",
       "line": 38,
       "column": 5,
       "reason": "runtime-init runs before any other thread exists"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/RouteAFiles.jet",
-      "line": 553,
-      "column": 5,
-      "reason": "the audited caller supplies the Linux syscall's valid word arguments and live buffers"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/RouteAFiles.jet",
-      "line": 559,
-      "column": 5,
-      "reason": "the audited caller supplies the Linux syscall's valid word arguments and live buffers"
     },
     {
       "package": "Compiler",
@@ -5136,55 +5094,6 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/RouteSys.jet",
-      "line": 118,
-      "column": 5,
-      "reason": "close(2) releases a descriptor this route opened"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/RouteSys.jet",
-      "line": 128,
-      "column": 9,
-      "reason": "read(2) fills at most the caller's remaining owned bytes"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/RouteSys.jet",
-      "line": 150,
-      "column": 9,
-      "reason": "socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC) retains no memory"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/RouteSys.jet",
-      "line": 166,
-      "column": 9,
-      "reason": "connect(2) reads the owned 23-byte address"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/RouteSys.jet",
-      "line": 182,
-      "column": 9,
-      "reason": "sendto(2) with MSG_NOSIGNAL reads the owned request"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/RouteSys.jet",
-      "line": 624,
-      "column": 5,
-      "reason": "utimensat borrows the NUL-terminated path and the two owned timespecs for the synchronous call"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/RouteSys.jet",
-      "line": 671,
-      "column": 5,
-      "reason": "the terminated resolved path and 128-byte stat scratch remain live through stat"
-    },
-    {
-      "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/RouteTerm.jet",
       "line": 382,
       "column": 13,
@@ -5193,16 +5102,16 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/RouteTerm.jet",
-      "line": 391,
-      "column": 5,
-      "reason": "TCGETS writes the kernel termios into the caller's writable 64-byte struct"
+      "line": 466,
+      "column": 13,
+      "reason": "core.term's ledger guard serializes every caller"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/RouteTerm.jet",
-      "line": 401,
-      "column": 5,
-      "reason": "TCSETS reads the kernel termios from the caller's initialized struct"
+      "line": 493,
+      "column": 9,
+      "reason": "core.term's ledger guard serializes every caller"
     },
     {
       "package": "Compiler",
@@ -5263,86 +5172,58 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Scheduler.jet",
-      "line": 381,
-      "column": 5,
-      "reason": "the cold OS leaf borrows its initialized stack word; a successful nonzero base is this attached thread's live Jet TCB or the detached zero word"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Scheduler.jet",
-      "line": 457,
+      "line": 456,
       "column": 5,
       "reason": "written under the scheduler root mutex"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Scheduler.jet",
-      "line": 466,
+      "line": 465,
       "column": 9,
       "reason": "written under the scheduler root mutex"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Scheduler.jet",
-      "line": 480,
+      "line": 479,
       "column": 9,
       "reason": "written under the scheduler root mutex"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Scheduler.jet",
-      "line": 897,
+      "line": 896,
       "column": 9,
       "reason": "an idempotent install: every writer stores the same code address"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Scheduler.jet",
-      "line": 1054,
+      "line": 1053,
       "column": 9,
       "reason": "an idempotent install: every writer stores the same code address"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Scheduler.jet",
-      "line": 1401,
+      "line": 1400,
       "column": 5,
       "reason": "runtime-init runs before any other thread exists"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Scheduler.jet",
-      "line": 1766,
+      "line": 1772,
       "column": 5,
       "reason": "clock_gettime writes two words of thread-owned TCB scratch; no pointer escapes"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Scheduler.jet",
-      "line": 1827,
-      "column": 5,
-      "reason": "openat, read and close the path and fill only the caller's own scratch; the descriptor is closed before return"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Scheduler.jet",
-      "line": 2313,
+      "line": 2316,
       "column": 9,
       "reason": "x86 pause only hints that this thread is waiting in a spin loop"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Scheduler.jet",
-      "line": 2688,
-      "column": 9,
-      "reason": "sched_yield retains no memory and yields this OS thread"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Scheduler.jet",
-      "line": 2757,
-      "column": 9,
-      "reason": "sched_yield retains no memory and yields this OS thread"
     },
     {
       "package": "Compiler",
@@ -5370,21 +5251,14 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
       "file": "Compiler/JetRuntime/Source/Secret.jet",
       "line": 205,
       "column": 17,
-      "reason": "secret is a registered live Secret header; its length and data words are read"
+      "reason": "secret is a registered Secret header that stays live: only perf_flight_dump redacts, while every other thread waits in its capture, so no Close frees it; its length and data words are read"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Secret.jet",
       "line": 274,
       "column": 17,
-      "reason": "secret is a registered live Secret header; its capacity and data words are read"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Secret.jet",
-      "line": 300,
-      "column": 5,
-      "reason": "start..start+length covers the Secret buffer's mapped pages; madvise and mlock change only their dump and residency attributes"
+      "reason": "secret is a registered Secret header that stays live: only perf_flight_dump redacts, while every other thread waits in its capture, so no Close frees it; its capacity and data words are read"
     },
     {
       "package": "Compiler",
@@ -5424,7 +5298,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Shared.jet",
-      "line": 791,
+      "line": 800,
       "column": 9,
       "reason": "runtime-init runs before any other thread exists"
     },
@@ -5452,21 +5326,21 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/StackSegment.jet",
-      "line": 281,
+      "line": 324,
       "column": 5,
-      "reason": "a fresh private anonymous mapping, owned by this thread's segment chain; its first page becomes the guard"
+      "reason": "the stack at top is the caller's own mapping and nothing runs on it: each entry seeds it afresh, and the entry switches back to save"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/StackSegment.jet",
-      "line": 299,
+      "line": 333,
       "column": 5,
-      "reason": "no frame runs on a returned segment and nothing else holds its address"
+      "reason": "resume is the pointer stack_enter saved on the stack it suspended, which only this switch or the fault handler's landing resumes"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/StackSegment.jet",
-      "line": 320,
+      "line": 343,
       "column": 1,
       "reason": "frame is a live [saved rbp][return address] pair of the calling thread's frame-pointer chain"
     },
@@ -5508,100 +5382,121 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Sync.jet",
-      "line": 65,
+      "line": 43,
       "column": 5,
-      "reason": "futex wake borrows a live aligned word and retains no pointer"
+      "reason": "initializes caller-owned unpublished 4-byte word storage"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Sync.jet",
-      "line": 88,
+      "line": 47,
       "column": 5,
-      "reason": "futex borrows live state; timed wait uses this attached thread's reserved TCB scratch until the syscall returns"
+      "reason": "borrows an aligned live 4-byte atomic word"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Sync.jet",
-      "line": 104,
+      "line": 51,
       "column": 5,
-      "reason": "futex borrows a live aligned word and retains no pointer"
+      "reason": "atomic exchange on an aligned live 4-byte atomic word"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Sync.jet",
-      "line": 207,
+      "line": 55,
+      "column": 5,
+      "reason": "atomic fetch-add on an aligned live 4-byte atomic word"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/Sync.jet",
+      "line": 59,
+      "column": 5,
+      "reason": "atomic compare-exchange on an aligned live 4-byte atomic word"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/Sync.jet",
+      "line": 114,
+      "column": 5,
+      "reason": "the timed wait's timespec lives in this attached thread's reserved TCB scratch until the syscall returns"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/Sync.jet",
+      "line": 228,
       "column": 5,
       "reason": "base points into the kernel's vDSO image, mapped readable for the process lifetime"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Sync.jet",
-      "line": 231,
+      "line": 252,
       "column": 9,
       "reason": "an idempotent install: every writer stores the same resolved address"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Sync.jet",
-      "line": 237,
+      "line": 258,
       "column": 9,
       "reason": "the vDSO's clock_gettime(clockid_t, struct timespec *) writes the caller's two timespec words"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Sync.jet",
-      "line": 251,
+      "line": 272,
       "column": 5,
       "reason": "clock_gettime writes two words of thread-owned TCB scratch; no pointer escapes"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Sync.jet",
-      "line": 260,
+      "line": 281,
       "column": 5,
       "reason": "clock_gettime writes two words of thread-owned TCB scratch; no pointer escapes"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Sync.jet",
-      "line": 304,
+      "line": 325,
       "column": 9,
       "reason": "x86 pause only hints that this thread is waiting in a spin loop"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Sync.jet",
-      "line": 362,
+      "line": 383,
       "column": 5,
       "reason": "sync_sole_inflight is this sole thread's own count until sync_sole is cleared; sync_sole_end reads it only after a membarrier"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Sync.jet",
-      "line": 372,
+      "line": 393,
       "column": 5,
       "reason": "an elided section: only this thread has written the count since sync_sole_try"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Sync.jet",
-      "line": 383,
+      "line": 404,
       "column": 9,
       "reason": "an elided section: no other thread runs Jet code until it closes"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Sync.jet",
-      "line": 395,
+      "line": 416,
       "column": 5,
       "reason": "an elided section: only this thread has written the lock word since sync_sole_enter"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Sync.jet",
-      "line": 434,
+      "line": 455,
       "column": 5,
-      "reason": "getpid, membarrier and sched_yield retain no memory; sync_sole only ever goes from 1 to 0 and sync_sole_drained from 0 to 1"
+      "reason": "sync_sole only ever goes from 1 to 0 and sync_sole_drained from 0 to 1, and sync_sole_clearer names the process that cleared it"
     },
     {
       "package": "Compiler",
@@ -5641,7 +5536,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Task.jet",
-      "line": 882,
+      "line": 902,
       "column": 9,
       "reason": "written once, zeroed first, under the TLS registry mutex"
     },
@@ -5661,20 +5556,6 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/TerminalProcessRoutes.jet",
-      "line": 58,
-      "column": 9,
-      "reason": "TIOCSWINSZ borrows one initialized stack winsize word; the Child104 lock prevents close/recycling until ioctl returns"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Test.jet",
-      "line": 135,
-      "column": 9,
-      "reason": "the OS leaf borrows at most eight initialized bytes from its own stack word"
-    },
-    {
-      "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/TestCapture.jet",
       "line": 34,
       "column": 9,
@@ -5686,6 +5567,20 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
       "line": 31,
       "column": 5,
       "reason": "the harness main opens contracts before any test, so before any other thread observes one"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/TestSchedule.jet",
+      "line": 116,
+      "column": 5,
+      "reason": "the test harness runs one test at a time, with no task of it left"
+    },
+    {
+      "package": "Compiler",
+      "file": "Compiler/JetRuntime/Source/TestSchedule.jet",
+      "line": 125,
+      "column": 5,
+      "reason": "the test harness runs one test at a time, with no task of it left"
     },
     {
       "package": "Compiler",
@@ -5704,142 +5599,51 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Thread.jet",
-      "line": 119,
+      "line": 121,
       "column": 5,
       "reason": "every caller has attached before running Jet TLS code; an unattached thread's GS names the readable zero word, which the allocator alone treats as no TCB"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Thread.jet",
-      "line": 136,
-      "column": 5,
-      "reason": "gettid retains no memory; every caller runs after thread_set_base, so a counted call reads a live GS"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Thread.jet",
-      "line": 191,
-      "column": 5,
-      "reason": "getpid retains no memory"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Thread.jet",
-      "line": 259,
+      "line": 264,
       "column": 9,
       "reason": "runtime-init runs before any other thread exists"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Thread.jet",
-      "line": 355,
+      "line": 379,
       "column": 9,
       "reason": "the registry owns this live closure header whose code accepts header and one I64 value"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Thread.jet",
-      "line": 461,
-      "column": 5,
-      "reason": "rt_sigprocmask reads the spawner's mask from the live start record and retains no pointer"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Thread.jet",
-      "line": 483,
+      "line": 505,
       "column": 5,
       "reason": "the caller transferred a System V I64->I64 code address and one argument to this thread"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Thread.jet",
-      "line": 500,
-      "column": 5,
-      "reason": "getrlimit writes its two-word record into the owned 16-byte scratch and retains no pointer"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Thread.jet",
-      "line": 594,
-      "column": 5,
-      "reason": "a fresh private anonymous mapping, owned by the new thread's handle; its first page becomes the guard and madvise only changes its page size"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Thread.jet",
-      "line": 649,
-      "column": 5,
-      "reason": "the child inherits a fully blocked mask and starts on its own guarded stack seeded with jet_rt_thread_entry and the start record; the handle's tid word lives until join or reap"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Thread.jet",
-      "line": 689,
+      "line": 773,
       "column": 5,
       "reason": "the startup hands these over once, before the init arrays and any other thread"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Thread.jet",
-      "line": 699,
+      "line": 783,
       "column": 5,
       "reason": "the link's thread functions take words: the handle's live thread id word, jet_rt_thread_entry, its start record and a stack size, or a thread id"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetRuntime/Source/Thread.jet",
-      "line": 732,
-      "column": 5,
-      "reason": "rt_sigprocmask reads and writes the owned masks record; create writes the thread id into the live handle and hands jet_rt_thread_entry the start record, which the thread frees"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Thread.jet",
-      "line": 967,
-      "column": 5,
-      "reason": "a credential system call takes word arguments; setgroups' list is the synccall caller's, live until every thread has run"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Thread.jet",
-      "line": 1020,
-      "column": 5,
-      "reason": "getpid retains no memory"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Thread.jet",
-      "line": 1045,
-      "column": 13,
-      "reason": "tgkill names a live registered thread of this process"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Thread.jet",
-      "line": 1083,
-      "column": 9,
-      "reason": "a credential system call takes word arguments and retains no memory"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Thread.jet",
-      "line": 1095,
+      "line": 1179,
       "column": 13,
       "reason": "written under the registry mutex, before any handler can run"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Trap.jet",
-      "line": 20,
-      "column": 5,
-      "reason": "audited runtime syscall: write borrows live text, exit_group ends the process; getcwd, mkdir, open and close name caller-owned scratch or a descriptor"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/Trap.jet",
-      "line": 117,
-      "column": 9,
-      "reason": "the OS leaf borrows a stack word; generated calls have 1..8 valid bytes"
     },
     {
       "package": "Compiler",
@@ -5875,20 +5679,6 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
       "line": 102,
       "column": 9,
       "reason": "written under the host lock"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/UIBackends.jet",
-      "line": 141,
-      "column": 5,
-      "reason": "a web page's module runs on one thread"
-    },
-    {
-      "package": "Compiler",
-      "file": "Compiler/JetRuntime/Source/UIBackends.jet",
-      "line": 154,
-      "column": 5,
-      "reason": "a web page's module runs on one thread"
     },
     {
       "package": "Compiler",
@@ -6179,13 +5969,6 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Compiler",
-      "file": "Compiler/JetRuntime/Tests/Fragments.fixture/AllocTests.jet",
-      "line": 728,
-      "column": 5,
-      "reason": "the exact success line is two bounded stack words written to stdout"
-    },
-    {
-      "package": "Compiler",
       "file": "Compiler/JetRuntime/Tests/Fragments.fixture/CollectionsStopTests.jet",
       "line": 22,
       "column": 5,
@@ -6326,13 +6109,6 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Compiler",
-      "file": "Compiler/JetRuntime/Tests/Fragments.fixture/ThreadTests.jet",
-      "line": 365,
-      "column": 5,
-      "reason": "heap-free fixture success line is one eight-byte write"
-    },
-    {
-      "package": "Compiler",
       "file": "Compiler/JetSema/Tests/Fixtures/GlobalStateExportSafety.fixture/ExportSafety.jet",
       "line": 10,
       "column": 5,
@@ -6362,28 +6138,28 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetTestKit/Assets/no_nix.jet",
-      "line": 57,
+      "line": 49,
       "column": 9,
       "reason": "the no-nix launcher passes its subject's status 101 through unchanged; process.exit would report it as 1"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetTestKit/Source/Exec.jet",
-      "line": 641,
+      "line": 649,
       "column": 13,
       "reason": "the testkit signals the child of its own step child, as the row's `@signal_child` asks"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetTestKit/Source/Exec.jet",
-      "line": 735,
+      "line": 742,
       "column": 5,
       "reason": "the testkit stops its own step child at a resource guard"
     },
     {
       "package": "Compiler",
       "file": "Compiler/JetTestKit/Source/Exec.jet",
-      "line": 1024,
+      "line": 1031,
       "column": 9,
       "reason": "the testkit stops a process its own case left running in the case scratch"
     },
@@ -6397,7 +6173,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Compiler",
       "file": "Compiler/JetTestKit/Source/StepsSessions.jet",
-      "line": 445,
+      "line": 447,
       "column": 5,
       "reason": "the case explicitly authorizes signaling its own spawned child"
     },
@@ -6411,161 +6187,350 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Auth/Auth.jet",
-      "line": 257,
+      "line": 307,
       "column": 5,
       "reason": "auth PASETO v4.public verification uses the fixed Ed25519 primitive"
     },
     {
       "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 910,
+      "column": 1,
+      "reason": "`key` and `iv` are a vector record's, used for that record only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 913,
+      "column": 5,
+      "reason": "a vector record's key and nonce, used for that record only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 919,
+      "column": 1,
+      "reason": "`key` and `iv` are a vector record's, used for that record only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 922,
+      "column": 5,
+      "reason": "a vector record's key and nonce, used for that record only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 928,
+      "column": 1,
+      "reason": "`key` and `iv` are a vector record's, used for that record only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 931,
+      "column": 5,
+      "reason": "a vector record's key and nonce, used for that record only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 937,
+      "column": 1,
+      "reason": "`key` and `iv` are a vector record's, used for that record only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 940,
+      "column": 5,
+      "reason": "a vector record's key and nonce, used for that record only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 947,
+      "column": 5,
+      "reason": "each record's key and IV are used for that record only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 988,
+      "column": 13,
+      "reason": "the record's key and IV are used for that record only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 1012,
+      "column": 13,
+      "reason": "the record's key and nonce are used for that record only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 1024,
+      "column": 1,
+      "reason": "`private` is a vector record's key, used for that record only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 1027,
+      "column": 5,
+      "reason": "a vector record's private key, used for that record only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 1034,
+      "column": 1,
+      "reason": "the arguments are a vector record's public key, message and signature"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 1037,
+      "column": 5,
+      "reason": "verification of a vector record's public signature"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 1050,
+      "column": 13,
+      "reason": "the record's private key is used for that record only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 1066,
+      "column": 13,
+      "reason": "the record's public key, message and signature"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 1381,
+      "column": 1,
+      "reason": "`seed` is a timing run's test key, used for that run only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 1384,
+      "column": 5,
+      "reason": "a timing run's test key, used for that run only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 1400,
+      "column": 5,
+      "reason": "timing runs on test keys and nonces, each used for its run only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 1423,
+      "column": 1,
+      "reason": "a timing run's test key, used for that run only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 1431,
+      "column": 1,
+      "reason": "a timing run's test key, used for that run only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 1471,
+      "column": 5,
+      "reason": "timing runs on test keys, each used for its run only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 1719,
+      "column": 5,
+      "reason": "test keys and nonces, each used for this run only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 1722,
+      "column": 1,
+      "reason": "`r` draws test keys and nonces, each used for this run only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 1752,
+      "column": 5,
+      "reason": "test keys and nonces, each used for this run only"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Crypto/Assurance.jet",
+      "line": 1839,
+      "column": 5,
+      "reason": "constant-time audit: Argon2id with deterministic salt and derived key length checks"
+    },
+    {
+      "package": "Core",
       "file": "Core/Crypto/Crypto.jet",
-      "line": 369,
+      "line": 619,
       "column": 5,
       "reason": "vault key import: construct the typed recipient unlock request"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Crypto.jet",
-      "line": 375,
+      "line": 625,
       "column": 5,
       "reason": "vault key import: construct the typed passphrase unlock request"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Crypto.jet",
-      "line": 909,
+      "line": 1388,
       "column": 5,
       "reason": "crypto expert: Argon2id password hashing"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Crypto.jet",
-      "line": 936,
+      "line": 1428,
       "column": 5,
       "reason": "crypto expert: Argon2id password verification"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Crypto.jet",
-      "line": 1237,
+      "line": 1724,
       "column": 5,
       "reason": "crypto expert: the authenticated envelope owns the one-time Poly1305 key and MAC framing"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Crypto.jet",
-      "line": 1335,
+      "line": 1822,
       "column": 5,
       "reason": "crypto expert: typed key agreement validates key widths and rejects all-zero shared secrets"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Crypto.jet",
-      "line": 1344,
+      "line": 1831,
       "column": 5,
       "reason": "crypto expert: typed signing keys validate the Ed25519 seed width"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Crypto.jet",
-      "line": 1350,
+      "line": 1837,
       "column": 5,
       "reason": "crypto expert: typed verification validates public key and signature widths before strict verification"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Expert.jet",
-      "line": 290,
+      "line": 339,
       "column": 1,
       "reason": "crypto expert: the caller vouches for the password it hands the hash; its bytes stay in this call"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Expert.jet",
-      "line": 333,
+      "line": 423,
       "column": 1,
       "reason": "crypto expert: the caller takes custody of the secret's raw bytes and wipes them"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Expert.jet",
-      "line": 336,
+      "line": 436,
       "column": 1,
       "reason": "crypto expert: the caller takes custody of the shared secret's raw bytes and wipes them"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Expert.jet",
-      "line": 339,
+      "line": 448,
       "column": 1,
       "reason": "crypto expert: the caller takes custody of the signing seed's raw bytes and wipes them"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Expert.jet",
-      "line": 342,
+      "line": 460,
       "column": 1,
       "reason": "crypto expert: the caller takes custody of the X25519 private key's raw bytes and wipes them"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Jetc.jet",
-      "line": 120,
+      "line": 121,
       "column": 5,
       "reason": "Core JETC2 applies the fixed XChaCha20-Poly1305 suite and protocol-owned nonce/AAD domains"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Jetc.jet",
-      "line": 129,
+      "line": 130,
       "column": 5,
       "reason": "Core JETC2 authenticates a bounded record before releasing its plaintext"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Jetc.jet",
-      "line": 137,
+      "line": 138,
       "column": 5,
       "reason": "Core JETC2 borrows shared material through expert, wiping its copy before propagating HKDF success or failure"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Jetc.jet",
-      "line": 153,
+      "line": 154,
       "column": 5,
       "reason": "Core JETC2 exposes only an operation-scoped key copy and wipes it before either seal outcome escapes"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Jetc.jet",
-      "line": 169,
+      "line": 170,
       "column": 5,
       "reason": "Core JETC2 exposes only an operation-scoped key copy and wipes it before either authentication outcome escapes"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Jetc.jet",
-      "line": 185,
+      "line": 186,
       "column": 5,
       "reason": "Core JETC2 copies its derived wrap nonce and file key only for sealing, wiping both copies on either outcome"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Jetc.jet",
-      "line": 204,
+      "line": 205,
       "column": 5,
       "reason": "Core JETC2 copies its derived wrap nonce only for authentication, wiping the copy on either outcome"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Jetc.jet",
-      "line": 267,
+      "line": 268,
       "column": 5,
       "reason": "Core JETC2 checks secret draw widths through the audited exposure and wipes the temporary copy"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Jetc.jet",
-      "line": 312,
+      "line": 313,
       "column": 5,
       "reason": "Core JETC2 copies a validated ephemeral Secret into a zeroizing X25519SecretKey; both owners retain their Close duty"
     },
@@ -6586,224 +6551,210 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 276,
+      "line": 290,
       "column": 1,
       "reason": "vault key import: the caller's unlock request borrows the private key's bytes for the unlock only"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 281,
+      "line": 295,
       "column": 1,
       "reason": "vault key import: the caller's unlock request borrows the passphrase's bytes for the unlock only"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 304,
+      "line": 330,
       "column": 5,
       "reason": "vault typed load provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 316,
+      "line": 342,
       "column": 5,
       "reason": "vault typed current provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 320,
+      "line": 346,
       "column": 5,
       "reason": "vault typed status provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 325,
+      "line": 351,
       "column": 5,
       "reason": "vault typed versions provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 330,
+      "line": 356,
       "column": 5,
       "reason": "vault typed generation provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 335,
+      "line": 361,
       "column": 5,
       "reason": "vault typed store provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 341,
+      "line": 367,
       "column": 5,
       "reason": "vault key import: signing key material"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 349,
+      "line": 375,
       "column": 5,
       "reason": "vault key import: X25519 secret material"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 359,
+      "line": 385,
       "column": 5,
       "reason": "vault wrapped import provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 366,
+      "line": 392,
       "column": 5,
       "reason": "vault typed rotation provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 371,
+      "line": 397,
       "column": 5,
       "reason": "vault typed retirement provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 378,
+      "line": 404,
       "column": 5,
       "reason": "vault typed revocation provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 385,
+      "line": 411,
       "column": 5,
       "reason": "vault write authorization provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 392,
+      "line": 418,
       "column": 5,
       "reason": "vault wrapped authorization provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 398,
+      "line": 424,
       "column": 5,
       "reason": "vault typed generation commit provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 404,
+      "line": 430,
       "column": 5,
       "reason": "vault typed store commit provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 410,
+      "line": 436,
       "column": 5,
       "reason": "vault key import commit: signing key material"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 416,
+      "line": 442,
       "column": 5,
       "reason": "vault key import commit: X25519 secret material"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 422,
+      "line": 448,
       "column": 5,
       "reason": "vault wrapped import commit provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 428,
+      "line": 454,
       "column": 5,
       "reason": "vault typed rotation commit provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 434,
+      "line": 460,
       "column": 5,
       "reason": "vault typed retirement commit provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 440,
+      "line": 466,
       "column": 5,
       "reason": "vault typed revocation commit provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 446,
+      "line": 472,
       "column": 5,
       "reason": "vault passphrase export provider boundary"
     },
     {
       "package": "Core",
       "file": "Core/Crypto/Vault.jet",
-      "line": 455,
+      "line": 481,
       "column": 5,
       "reason": "vault recipient export provider boundary"
     },
     {
       "package": "Core",
-      "file": "Core/DB/DB.jet",
-      "line": 6025,
-      "column": 5,
-      "reason": "configure journal_mode pragma for crash-reopen test"
-    },
-    {
-      "package": "Core",
-      "file": "Core/DB/DB.jet",
-      "line": 6033,
-      "column": 5,
-      "reason": "configure synchronous pragma for crash-reopen test"
-    },
-    {
-      "package": "Core",
       "file": "Core/DB/Query.jet",
-      "line": 291,
+      "line": 305,
       "column": 5,
       "reason": "the exact owned query bytes passed the shared strict UTF-8 validator"
     },
     {
       "package": "Core",
       "file": "Core/DB/Query.jet",
-      "line": 307,
+      "line": 321,
       "column": 5,
       "reason": "dsl hook unit test"
     },
     {
       "package": "Core",
       "file": "Core/Data/Data.jet",
-      "line": 4954,
+      "line": 5594,
       "column": 5,
       "reason": "inspect existing private Decode carriers only inside checked Core data source"
     },
     {
       "package": "Core",
       "file": "Core/Data/Data.jet",
-      "line": 5361,
+      "line": 6001,
       "column": 5,
       "reason": "inspect existing private Decode carriers only inside checked Core data source"
     },
@@ -6852,21 +6803,21 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Encoding/Eetf.jet",
-      "line": 650,
+      "line": 660,
       "column": 9,
       "reason": "inspect private typed carriers without changing public Dyn variants"
     },
     {
       "package": "Core",
       "file": "Core/Encoding/JSON.jet",
-      "line": 708,
+      "line": 701,
       "column": 13,
       "reason": "preserve the native compiler-private Dyn carriers in Core JSON event projection"
     },
     {
       "package": "Core",
       "file": "Core/Encoding/JSON.jet",
-      "line": 713,
+      "line": 706,
       "column": 13,
       "reason": "preserve the native compiler-private Dyn carriers in Core JSON event projection"
     },
@@ -6915,49 +6866,49 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Encoding/Stream.jet",
-      "line": 1891,
+      "line": 1894,
       "column": 5,
       "reason": "the shared UTF-8 validator accepted this exact owned formatter buffer"
     },
     {
       "package": "Core",
       "file": "Core/Encoding/Stream.jet",
-      "line": 1906,
+      "line": 1909,
       "column": 13,
       "reason": "every byte before the closing quote is printable ASCII, so it is whole UTF-8"
     },
     {
       "package": "Core",
       "file": "Core/Encoding/Stream.jet",
-      "line": 2070,
+      "line": 2073,
       "column": 13,
       "reason": "retain a validated number lexeme in the private event carrier"
     },
     {
       "package": "Core",
       "file": "Core/Encoding/Stream.jet",
-      "line": 2075,
+      "line": 2078,
       "column": 13,
       "reason": "project the native compiler-private Bytes carrier into its event"
     },
     {
       "package": "Core",
       "file": "Core/Encoding/Stream.jet",
-      "line": 2141,
+      "line": 2144,
       "column": 13,
       "reason": "classify the private Bytes carrier without borrowing or exposing its payload"
     },
     {
       "package": "Core",
       "file": "Core/Encoding/Stream.jet",
-      "line": 2295,
+      "line": 2298,
       "column": 5,
       "reason": "owned validated UTF-8 allocation transfers in the encoding source seam"
     },
     {
       "package": "Core",
       "file": "Core/Encoding/Stream.jet",
-      "line": 2331,
+      "line": 2334,
       "column": 5,
       "reason": "exercise the typed Encode byte carrier at the JSON preflight boundary"
     },
@@ -6971,14 +6922,14 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Encoding/XMLEngine.jet",
-      "line": 3428,
+      "line": 3431,
       "column": 5,
       "reason": "attribute whitespace compaction preserves the already validated UTF-8 byte sequence"
     },
     {
       "package": "Core",
       "file": "Core/Encoding/YAML.jet",
-      "line": 620,
+      "line": 642,
       "column": 5,
       "reason": "inspect compiler-private Bytes and typed carriers; public Dyn variants are unchanged"
     },
@@ -6992,21 +6943,21 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Files/Files.jet",
-      "line": 2164,
+      "line": 2353,
       "column": 1,
       "reason": "no external writer modifies or truncates the file while this raw shared mapping or any view into it is live"
     },
     {
       "package": "Core",
       "file": "Core/Files/Files.jet",
-      "line": 2189,
+      "line": 2378,
       "column": 1,
       "reason": "no other process truncates or replaces the file while this writable shared mapping is live"
     },
     {
       "package": "Core",
       "file": "Core/Files/Sealed.jet",
-      "line": 227,
+      "line": 228,
       "column": 5,
       "reason": "the expert API explicitly authorizes authenticated legacy-v1 migration"
     },
@@ -7020,478 +6971,331 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/HTTP/Client.jet",
-      "line": 888,
+      "line": 932,
       "column": 5,
       "reason": "checked resolver octets and port transferred into the socket carrier"
     },
     {
       "package": "Core",
+      "file": "Core/HTTP/Client.jet",
+      "line": 5170,
+      "column": 5,
+      "reason": "the test owns the FIFOs under its temporary directory"
+    },
+    {
+      "package": "Core",
       "file": "Core/Jobs/Jobs.jet",
-      "line": 385,
+      "line": 405,
       "column": 13,
       "reason": "match the queue's existing raw wall-clock wait without advancing controlled scheduler time"
     },
     {
       "package": "Core",
       "file": "Core/Jobs/Jobs.jet",
-      "line": 690,
+      "line": 710,
       "column": 5,
       "reason": "publish already committed queue observations through the existing validated Devtools event/sink boundary"
     },
     {
       "package": "Core",
       "file": "Core/Jobs/Jobs.jet",
-      "line": 708,
+      "line": 728,
       "column": 5,
       "reason": "publish source-projected queue status through the existing validated Devtools event/sink boundary"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 121,
+      "line": 249,
       "column": 1,
       "reason": "`addr` is the address of a live, aligned `T` that stays valid for every use of the returned pointer"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 124,
+      "line": 252,
       "column": 1,
       "reason": "`pointer` names a live, aligned, readable `T` for the whole access"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 127,
+      "line": 255,
       "column": 1,
       "reason": "`pointer` names a live, aligned, writable `T` for the whole access"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 133,
+      "line": 261,
       "column": 1,
       "reason": "`to` and `from` each name `count` live, aligned `T`s, and a T that owns a resource has one owner after the copy"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 138,
+      "line": 266,
       "column": 1,
       "reason": "`to` names `count` live, aligned, writable `T`s that hold no value to drop"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 147,
+      "line": 275,
       "column": 1,
       "reason": "`from` names `count` live, aligned `T`s, and a T that owns a resource has one owner after the append"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 156,
+      "line": 284,
       "column": 1,
       "reason": "`to` names `count` live, aligned, writable `T`s that hold no value to drop, and a T that owns a resource has one owner after the copy"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 165,
+      "line": 293,
       "column": 1,
       "reason": "the storage is used only through pointers derived from the result, and `free_raw` releases it exactly once"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 170,
+      "line": 298,
       "column": 1,
       "reason": "`pointer` came unchanged from `alloc_raw`, is not released yet, and no copy of it is used after"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 181,
+      "line": 309,
       "column": 1,
       "reason": "`address` starts a mapping of `bytes` that the caller just made and alone owns"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 184,
+      "line": 312,
       "column": 1,
       "reason": "`address` and `bytes` name pages of a mapping the caller owns, which it unmaps next, so nothing reads or writes them after"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 194,
+      "line": 322,
       "column": 1,
       "reason": "`pointer` names `count` live, aligned Ts that `owner` keeps alive and unchanged by anything else while the View lives"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 202,
+      "line": 330,
       "column": 1,
       "reason": "`pointer` names `count` live, aligned Ts that `owner` keeps alive, and `count` is not negative"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 244,
+      "line": 378,
       "column": 1,
       "reason": "`pointer` and the T `count` elements past it lie in one live allocation"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 247,
+      "line": 381,
       "column": 1,
       "reason": "`pointer` and the address `bytes` past it lie in one live allocation"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 260,
+      "line": 394,
       "column": 1,
       "reason": "`pointer` names live, aligned, writable storage for a `T` that holds no value to drop"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 263,
+      "line": 397,
       "column": 1,
       "reason": "`pointer` names a live, aligned `T` that holds a value, and nothing reads that value again until a write fills the storage"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 266,
+      "line": 400,
       "column": 1,
       "reason": "`pointer` names a live, aligned `T` that holds a value, and nothing reads that value again until a write fills the storage"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 274,
+      "line": 408,
       "column": 1,
       "reason": "the pages are fresh and private; the caller unmaps them once, with `__region_release` at the length it reserved"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 277,
+      "line": 411,
       "column": 1,
       "reason": "`address` and `bytes` are a mapping `__region_reserve` answered, and nothing reads or writes its pages again"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 296,
+      "line": 436,
       "column": 9,
       "reason": "the runtime maps fresh private pages that no other owner can see; the region unmaps them once, at close"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 305,
+      "line": 445,
       "column": 5,
       "reason": "`address` names `bytes` of live, writable memory that nothing else reads or writes while the region and its blocks live"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 339,
+      "line": 500,
       "column": 13,
       "reason": "the region mapped these pages at reserve, and no block of it is used after close"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 377,
+      "line": 538,
       "column": 9,
       "reason": "`next`'s bytes now belong to this block, so its release duty is this block's"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 413,
+      "line": 574,
       "column": 9,
       "reason": "the block is fresh and this buffer alone holds it, so its header slot holds no value to drop; the close releases it once"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 429,
+      "line": 590,
       "column": 5,
       "reason": "the pointer is used only while the buffer lives, and a write through it ends the header's old value first"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 433,
+      "line": 594,
       "column": 5,
       "reason": "the pointer is used only while the buffer lives, and is read only while the slot holds a value"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 442,
+      "line": 603,
       "column": 5,
       "reason": "the pointer and the bytes past it are used only while the buffer lives, and only below `trailer_bytes`"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 446,
+      "line": 607,
       "column": 5,
       "reason": "slot `index` holds no value"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 450,
+      "line": 611,
       "column": 5,
       "reason": "slot `index` holds a value"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 454,
+      "line": 615,
       "column": 5,
       "reason": "slot `index` holds a value"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 459,
+      "line": 620,
       "column": 13,
       "reason": "the table ended every filled slot, the header holds its value until here, and the block came from `alloc_raw` and is released once"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 489,
+      "line": 650,
       "column": 5,
       "reason": "the allocator is a place the `#Context(allocator:)` block keeps in place until it ends"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 494,
+      "line": 655,
       "column": 9,
       "reason": "the runtime calls this only inside the block, while the allocator at `address` is live, in place and borrowed by nothing else"
     },
     {
       "package": "Core",
       "file": "Core/Mem/Mem.jet",
-      "line": 540,
+      "line": 701,
       "column": 13,
       "reason": "the block's bytes went back to the allocator that served them"
     },
     {
       "package": "Core",
+      "file": "Core/Mem/Native.jet",
+      "line": 158,
+      "column": 5,
+      "reason": "`pointer` names `length` live bytes that `owner` keeps alive and unchanged by anything else while the extent lives"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Mem/Native.jet",
+      "line": 304,
+      "column": 5,
+      "reason": "`word` holds the published word of an exact Int, which the word owns"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Mem/Native.jet",
+      "line": 375,
+      "column": 5,
+      "reason": "the cell holds the inline exact word of 42"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Mem/Native.jet",
+      "line": 393,
+      "column": 5,
+      "reason": "`backing` holds 9 live bytes and outlives the extent"
+    },
+    {
+      "package": "Core",
+      "file": "Core/Mem/Native.jet",
+      "line": 416,
+      "column": 5,
+      "reason": "the null pointer is never read: it is refused or names zero bytes"
+    },
+    {
+      "package": "Core",
       "file": "Core/Net/Net.jet",
-      "line": 450,
+      "line": 1087,
       "column": 5,
       "reason": "checked IPv4/IPv6 octets transferred into the native address carrier"
     },
     {
       "package": "Core",
       "file": "Core/Net/Net.jet",
-      "line": 521,
+      "line": 1187,
       "column": 5,
       "reason": "validated IP octets, port and IPv6 numeric scope transferred into the socket carrier"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 3622,
-      "column": 1,
-      "reason": "`key` and `iv` are a vector record's, used for that record only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 3625,
-      "column": 5,
-      "reason": "a vector record's key and nonce, used for that record only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 3631,
-      "column": 1,
-      "reason": "`key` and `iv` are a vector record's, used for that record only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 3634,
-      "column": 5,
-      "reason": "a vector record's key and nonce, used for that record only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 3640,
-      "column": 1,
-      "reason": "`key` and `iv` are a vector record's, used for that record only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 3643,
-      "column": 5,
-      "reason": "a vector record's key and nonce, used for that record only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 3649,
-      "column": 1,
-      "reason": "`key` and `iv` are a vector record's, used for that record only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 3652,
-      "column": 5,
-      "reason": "a vector record's key and nonce, used for that record only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 3659,
-      "column": 5,
-      "reason": "each record's key and IV are used for that record only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 3700,
-      "column": 13,
-      "reason": "the record's key and IV are used for that record only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 3724,
-      "column": 13,
-      "reason": "the record's key and nonce are used for that record only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 3736,
-      "column": 1,
-      "reason": "`private` is a vector record's key, used for that record only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 3739,
-      "column": 5,
-      "reason": "a vector record's private key, used for that record only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 3746,
-      "column": 1,
-      "reason": "the arguments are a vector record's public key, message and signature"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 3749,
-      "column": 5,
-      "reason": "verification of a vector record's public signature"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 3762,
-      "column": 13,
-      "reason": "the record's private key is used for that record only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 3778,
-      "column": 13,
-      "reason": "the record's public key, message and signature"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 4093,
-      "column": 1,
-      "reason": "`seed` is a timing run's test key, used for that run only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 4096,
-      "column": 5,
-      "reason": "a timing run's test key, used for that run only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 4112,
-      "column": 5,
-      "reason": "timing runs on test keys and nonces, each used for its run only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 4135,
-      "column": 1,
-      "reason": "a timing run's test key, used for that run only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 4143,
-      "column": 1,
-      "reason": "a timing run's test key, used for that run only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 4183,
-      "column": 5,
-      "reason": "timing runs on test keys, each used for its run only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 4594,
-      "column": 5,
-      "reason": "test keys and nonces, each used for this run only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 4597,
-      "column": 1,
-      "reason": "`r` draws test keys and nonces, each used for this run only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 4627,
-      "column": 5,
-      "reason": "test keys and nonces, each used for this run only"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Net/SSL/TLS.jet",
-      "line": 4727,
-      "column": 5,
-      "reason": "constant-time audit: Argon2id with deterministic salt and derived key length checks"
     },
     {
       "package": "Core",
@@ -7503,217 +7307,210 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Process/Process.jet",
-      "line": 429,
+      "line": 622,
       "column": 5,
       "reason": "transfer a fully initialized Jet process plan into the temporary native ProcessSpec carrier; paired environment columns have equal length"
     },
     {
       "package": "Core",
       "file": "Core/Process/Process.jet",
-      "line": 535,
+      "line": 751,
       "column": 1,
       "reason": "process exit_unmapped: the caller reports a Jet defect and owns the 101 defect status"
     },
     {
       "package": "Core",
       "file": "Core/Process/Process.jet",
-      "line": 1470,
+      "line": 2191,
       "column": 5,
       "reason": "test raw command"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1073,
+      "line": 1294,
       "column": 1,
       "reason": "posix umask: the caller owns the process file-creation mask and restores it when other code relies on it"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1277,
+      "line": 1600,
       "column": 1,
       "reason": "posix set_scheduling: the caller owns the CPU share of the process it changes"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1409,
+      "line": 1753,
       "column": 1,
       "reason": "posix set_wall_clock: the caller owns the machine's wall clock, which every process reads"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1510,
+      "line": 1864,
       "column": 5,
       "reason": "posix getpgid: inspect a process group"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1516,
+      "line": 1876,
       "column": 5,
       "reason": "posix getsid: inspect a process session"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1521,
+      "line": 1887,
       "column": 1,
       "reason": "posix getpriority: the caller vouches that `which` names this process or one it controls"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1529,
+      "line": 1903,
       "column": 1,
       "reason": "posix setpriority: the caller owns the scheduling priority of the process it changes"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1534,
-      "column": 1,
-      "reason": "posix utime: the caller owns the file whose timestamps it rewrites"
-    },
-    {
-      "package": "Core",
-      "file": "Core/Sys/Sys.jet",
-      "line": 1544,
+      "line": 1915,
       "column": 1,
       "reason": "posix stop: the caller accepts that the process ends here after the shared cleanup boundary"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1554,
+      "line": 1943,
       "column": 1,
       "reason": "posix pipe: the caller owns both returned descriptors and closes each exactly once"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1561,
+      "line": 1959,
       "column": 1,
       "reason": "posix close_fd: the caller owns `fd` and nothing uses it after this call"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1828,
+      "line": 2403,
       "column": 1,
       "reason": "posix mkfifo: the caller owns `path` and removes the named pipe it creates"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1848,
+      "line": 2428,
       "column": 1,
       "reason": "posix mknod: the caller owns `path` and grants every process that may open it access to the device it names"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1869,
+      "line": 2449,
       "column": 1,
       "reason": "posix fork: the caller handles both the parent and the child return and reaps the child"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1872,
+      "line": 2452,
       "column": 1,
       "reason": "posix setsid: the caller owns the process session topology it changes"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1875,
+      "line": 2455,
       "column": 1,
       "reason": "posix wait: the caller owns the child processes it reaps"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1882,
+      "line": 2469,
       "column": 1,
       "reason": "posix waitpid: the caller owns the child process it reaps"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1889,
+      "line": 2482,
       "column": 1,
       "reason": "posix setuid: the caller drops or changes process credentials deliberately"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1892,
+      "line": 2491,
       "column": 1,
       "reason": "posix setgid: the caller drops or changes process credentials deliberately"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1916,
+      "line": 2532,
       "column": 1,
       "reason": "posix set_user_ids: the caller drops or changes process credentials deliberately"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 1924,
+      "line": 2547,
       "column": 1,
       "reason": "posix set_group_ids: the caller drops or changes process credentials deliberately"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 2123,
+      "line": 2780,
       "column": 1,
       "reason": "posix setpgrp: the caller owns the process group topology it changes"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 2126,
+      "line": 2790,
       "column": 1,
       "reason": "posix setpgid: the caller owns the process group topology it changes"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 2131,
+      "line": 2803,
       "column": 1,
       "reason": "posix kill: the caller owns or is entitled to signal the target process"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 2139,
+      "line": 2816,
       "column": 1,
       "reason": "posix signal reset: the caller owns the process signal disposition it resets"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 2144,
+      "line": 2828,
       "column": 1,
       "reason": "posix initgroups: the caller changes supplementary groups deliberately"
     },
     {
       "package": "Core",
       "file": "Core/Sys/Sys.jet",
-      "line": 2472,
+      "line": 3194,
       "column": 5,
       "reason": "the test owns the files under its temporary directory and its own process's settings, which it puts back"
     },
     {
       "package": "Core",
       "file": "Core/TUI/TUI.jet",
-      "line": 109,
+      "line": 116,
       "column": 5,
       "reason": "Core TUI reads owned encoded OS environment bytes from the current host; no UTF-8 assumption"
     },
@@ -7727,7 +7524,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Core",
       "file": "Core/Testing/Testing.jet",
-      "line": 1779,
+      "line": 1909,
       "column": 5,
       "reason": "all appended bytes came from complete UTF-8 strings or ASCII"
     },
@@ -7775,27 +7572,6 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Docs",
-      "file": "Docs/Proposals/DebugEvalNative20261118/Probes/fx_line.jet",
-      "line": 13,
-      "column": 5,
-      "reason": "probe: a raw write under the empty row"
-    },
-    {
-      "package": "Docs",
-      "file": "Docs/Proposals/DebugEvalNative20261118/Probes/row_compose.jet",
-      "line": 21,
-      "column": 9,
-      "reason": "probe: a raw write under the empty row"
-    },
-    {
-      "package": "Docs",
-      "file": "Docs/Proposals/DebugEvalNative20261118/Probes/unsafe_callee.jet",
-      "line": 7,
-      "column": 5,
-      "reason": "probe: a raw write in a callee"
-    },
-    {
-      "package": "Docs",
       "file": "Docs/Spec/Reference/syntax-surface.jet",
       "line": 649,
       "column": 1,
@@ -7807,6 +7583,20 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
       "line": 652,
       "column": 5,
       "reason": "addr is the address of a live Int on this frame"
+    },
+    {
+      "package": "Examples",
+      "file": "Examples/Collections/BorrowedIteration.jet",
+      "line": 135,
+      "column": 5,
+      "reason": "the counter's kept blocks were claimed from its region, which unmaps them all"
+    },
+    {
+      "package": "Examples",
+      "file": "Examples/Collections/ListRetainAllocations.jet",
+      "line": 83,
+      "column": 5,
+      "reason": "the counter's kept blocks were claimed from its region, which unmaps them all"
     },
     {
       "package": "Examples",
@@ -8013,6 +7803,13 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Examples",
+      "file": "Examples/Memory/UncheckedBoundsScope.jet",
+      "line": 11,
+      "column": 5,
+      "reason": "every index is below the capacity the pop kept"
+    },
+    {
+      "package": "Examples",
       "file": "Examples/Memory/Unsafe/UnsafeHardened.jet",
       "line": 12,
       "column": 5,
@@ -8031,6 +7828,13 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
       "line": 8,
       "column": 5,
       "reason": "external address must be a live allocation"
+    },
+    {
+      "package": "Examples",
+      "file": "Examples/Memory/UserAllocatorCollections.jet",
+      "line": 69,
+      "column": 5,
+      "reason": "the counter's kept blocks were claimed from its region, which unmaps them all"
     },
     {
       "package": "Examples",
@@ -8112,13 +7916,6 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Examples",
       "file": "Examples/Systems/Process/SystemProjection.jet",
-      "line": 21,
-      "column": 5,
-      "reason": "the clock file was created above in this test-owned directory"
-    },
-    {
-      "package": "Examples",
-      "file": "Examples/Systems/Process/SystemProjection.jet",
       "line": 27,
       "column": 5,
       "reason": "fork and reap both children before returning"
@@ -8161,44 +7958,23 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Jetpack",
       "file": "Jetpack/Publication/Source/Sign.jet",
-      "line": 76,
+      "line": 67,
       "column": 5,
       "reason": "export a fresh Core signing seed only to descriptor-relative owner-only key publication; the Core key owner and temporary bytes are wiped on every outcome"
     },
     {
       "package": "Jetpack",
       "file": "Jetpack/Publication/Source/Sign.jet",
-      "line": 145,
+      "line": 136,
       "column": 5,
       "reason": "import the protected seed into Core signing; close the Core Secret and wipe temporary bytes on success and failure"
     },
     {
       "package": "Jetpack",
       "file": "Jetpack/Publication/Source/Sign.jet",
-      "line": 174,
+      "line": 165,
       "column": 5,
       "reason": "package author signatures require Core's strict Ed25519 verification; no raw verifier or helper process"
-    },
-    {
-      "package": "Jetpack",
-      "file": "Jetpack/Publication/Tests/Index.jet",
-      "line": 363,
-      "column": 5,
-      "reason": "the test owns the planted lock file it ages"
-    },
-    {
-      "package": "Jetpack",
-      "file": "Jetpack/Store/Tests/ClosureGraph.jet",
-      "line": 65,
-      "column": 13,
-      "reason": "the test owns the journal file it just wrote"
-    },
-    {
-      "package": "Jetpack",
-      "file": "Jetpack/Store/Tests/Seal.jet",
-      "line": 32,
-      "column": 5,
-      "reason": "the store test owns the fixture file whose mtime it pins"
     },
     {
       "package": "Tests",
@@ -8384,6 +8160,13 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
+      "file": "Tests/Cases/Canvas/CanvasProjection.fixture/forms.jet",
+      "line": 51,
+      "column": 5,
+      "reason": "the audited block has no low-level operation"
+    },
+    {
+      "package": "Tests",
       "file": "Tests/Cases/Cffi/CffiBorrowedByteViewCrossesForTheCall.fixture/main.jet",
       "line": 13,
       "column": 5,
@@ -8566,6 +8349,13 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
+      "file": "Tests/Cases/Context/ContextAllocatorServesBlockListsLentToCallees.fixture/lent.jet",
+      "line": 89,
+      "column": 5,
+      "reason": "the counter's kept blocks were claimed from its region, which unmaps them all"
+    },
+    {
+      "package": "Tests",
       "file": "Tests/Cases/Context/ContextAllocatorServesTheBlockAndItsLibraryCalls.fixture/served.jet",
       "line": 61,
       "column": 5,
@@ -8609,7 +8399,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Tests",
       "file": "Tests/Cases/CoreFilesOpaqueHandles/ExplicitCloseMethodEndsTheValueLikeClose.fixture/main.jet",
-      "line": 71,
+      "line": 72,
       "column": 5,
       "reason": "the case owns its file"
     },
@@ -8749,9 +8539,16 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Tests",
       "file": "Tests/Cases/DB/MetamorphicSQL.fixture/main.jet",
-      "line": 122,
+      "line": 125,
       "column": 5,
       "reason": "metamorphic SQL test harness"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/DB/TableChecksHoldPublishedRules.fixture/main.jet",
+      "line": 21,
+      "column": 5,
+      "reason": "a raw write past the table's typed rows"
     },
     {
       "package": "Tests",
@@ -8836,6 +8633,34 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
       "line": 6,
       "column": 5,
       "reason": "the program copies from an address it never mapped, to fault"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/DefinedBehavior/Rows.fixture/raw_expired/raw_expired.jet",
+      "line": 11,
+      "column": 5,
+      "reason": "the returned address outlives its owning Jet frame"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/DefinedBehavior/Rows.fixture/raw_misaligned/raw_misaligned.jet",
+      "line": 6,
+      "column": 5,
+      "reason": "the tuple storage is live but this raw Int is misaligned"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/DefinedBehavior/Rows.fixture/raw_outside/raw_outside.jet",
+      "line": 6,
+      "column": 5,
+      "reason": "the address must be a live allocation"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/DefinedBehavior/Rows.fixture/uninit_read.jet",
+      "line": 6,
+      "column": 5,
+      "reason": "the storage is written before it is read on one path only"
     },
     {
       "package": "Tests",
@@ -9207,6 +9032,20 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
       "line": 9,
       "column": 5,
       "reason": "probe"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Memory/LeakWitnessNamesWhereALeftBlockWasMade.fixture/main.jet",
+      "line": 6,
+      "column": 5,
+      "reason": "a raw block left on purpose, for the leak witness to find"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/Memory/LeakWitnessStopsAtABlockFreedTwice.fixture/main.jet",
+      "line": 6,
+      "column": 5,
+      "reason": "a raw block given back twice on purpose"
     },
     {
       "package": "Tests",
@@ -9693,22 +9532,22 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
-      "file": "Tests/Cases/SQL/Fixtures/GuardMissingWhereAndPurge/main.jet",
+      "file": "Tests/Cases/SQL/Fixtures/GuardMissingWhereAndAllRowsIntent/main.jet",
       "line": 12,
       "column": 5,
-      "reason": "test runtime missing-WHERE guard"
+      "reason": "test the run-time missing-WHERE guard on raw SQL"
     },
     {
       "package": "Tests",
       "file": "Tests/Cases/SQL/Fixtures/RawGateAndTransport/main.jet",
-      "line": 14,
+      "line": 12,
       "column": 5,
       "reason": "audited dynamic SQL test"
     },
     {
       "package": "Tests",
       "file": "Tests/Cases/SQL/Fixtures/StatementClass/main.jet",
-      "line": 28,
+      "line": 30,
       "column": 5,
       "reason": "classify dynamic SQL"
     },
@@ -9942,6 +9781,13 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
       "line": 5,
       "column": 5,
       "reason": "the steps stay inside the tuple's four Ints"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/Cases/UnsafeAndRuntime/RawPointerToolsWorkTogether.fixture/main.jet",
+      "line": 7,
+      "column": 5,
+      "reason": "the block holds four Ints, is read only inside them while it lives, and is released once"
     },
     {
       "package": "Tests",
@@ -11730,13 +11576,6 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
-      "file": "Tests/Conformance/Corpus/Core/Sys/utime.jet",
-      "line": 5,
-      "column": 5,
-      "reason": "probe timestamp update with an empty path"
-    },
-    {
-      "package": "Tests",
       "file": "Tests/Conformance/Corpus/Core/Sys/wait.jet",
       "line": 5,
       "column": 5,
@@ -11958,6 +11797,20 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
       "line": 3,
       "column": 5,
       "reason": "the organization policy refuses this audited escape"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/UI/CheckRemovalGateForbiddenByOrganization/run.jet",
+      "line": 7,
+      "column": 5,
+      "reason": "the caller passes a list with an item"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/UI/E0455_unchecked_unknown_check.jet",
+      "line": 5,
+      "column": 5,
+      "reason": "the caller passes a list with an item"
     },
     {
       "package": "Tests",
@@ -12668,6 +12521,20 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     },
     {
       "package": "Tests",
+      "file": "Tests/UI/target_mmio_outside_region_e3313.jet",
+      "line": 7,
+      "column": 5,
+      "reason": "this address is past the board's peripheral region"
+    },
+    {
+      "package": "Tests",
+      "file": "Tests/UI/unchecked_gate_forbidden.jet",
+      "line": 8,
+      "column": 5,
+      "reason": "every position is below xs.len()"
+    },
+    {
+      "package": "Tests",
       "file": "Tests/UI/unsafe_block_after_statement_parse_error.jet",
       "line": 8,
       "column": 5,
@@ -12732,7 +12599,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Tools",
       "file": "Tools/Agent/Cache/Lanes.jet",
-      "line": 322,
+      "line": 307,
       "column": 21,
       "reason": "the guard signals only compiler, build and test jobs of this user, chosen by name from /proc"
     },
@@ -12746,14 +12613,14 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
     {
       "package": "Tools",
       "file": "Tools/CI/CompiledWorkloadPeerLauncher.jet",
-      "line": 650,
+      "line": 656,
       "column": 9,
       "reason": "posix kill: every process in the sandbox's private PID namespace except its init and this supervisor belongs to the supervised command"
     },
     {
       "package": "Tools",
       "file": "Tools/CI/CompiledWorkloadPeerLauncher.jet",
-      "line": 664,
+      "line": 670,
       "column": 5,
       "reason": "posix signal reset + kill: restore SIG_DFL for one signal number, then re-raise it on this process so the caller observes the supervised command's signal"
     },
@@ -12933,413 +12800,516 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 
 | crate/package | regions |
 | --- | ---: |
-| Compiler | 879 |
-| Core | 190 |
-| Docs | 10 |
-| Examples | 49 |
-| Jetpack | 7 |
-| Tests | 647 |
+| Compiler | 847 |
+| Core | 193 |
+| Docs | 7 |
+| Examples | 52 |
+| Jetpack | 4 |
+| Tests | 660 |
 | Tools | 28 |
-| **total** | **1810** |
+| **total** | **1791** |
 
 ### Regions
 
 | crate/package | file | line | reason |
 | --- | --- | ---: | --- |
 | Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 272:5 | "`address` is the fresh mapping just made, page-rounded past the NUL" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 539:9 | "a private read-only view of the memfd aliases nothing writable" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 609:17 | "loader_map_file mapped this segment private and writable at its vaddr above" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 631:5 | "MAP_FIXED_NOREPLACE never replaces an existing mapping" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 674:5 | "MAP_FIXED replaces only the image's own reserved pages" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 679:9 | "the bytes lie in the segment's last file page, mapped private and writable above" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 689:1 | "the caller mapped [from, to) + delta private and writable" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 751:5 | "MAP_FIXED replaces only the view's own fresh pages" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 755:5 | "the bytes lie in the view's last image page, mapped private and writable above" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 758:5 | "the view's image pages are mapped private and writable above" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 762:9 | "MAP_FIXED replaces only the view's own fresh pages; the memfd is never written again" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 768:9 | "MAP_FIXED replaces only the view's own fresh pages past the program part; the table goes to more of them, the ELF header to the view's first page, mapped private and writable above" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1226:5 | "the timespec lies in the fresh zeroed page; nanosleep only reads it" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1234:1 | "the caller owns the stack bytes below `at`" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1244:1 | "the caller owns the stack bytes below `at`" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1367:1 | "the map's 104 bytes lie in the caller's data page, in its mm-map room; brk(0) only reports the current break" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1459:1 | "the caller's executor page is its own fresh read+write mapping of one page" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1506:5 | "the data page is this plan's own fresh mapping" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1519:5 | "`executor` is the one-page read+write mapping just made for it" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1542:9 | "rt_sigaction with no new action writes the old one (32 bytes) to the scratch" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1560:5 | "a fresh anonymous reservation aliases nothing" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1582:5 | "getrandom fills the 16 stack bytes at `random`, and each string goes below them, in the fresh main stack this plan owns" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1646:5 | "the words lie in the stack mapping, above its guard page" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1649:5 | "the data page's mm-map room is this plan's own" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1672:5 | "the block is this plan's own fresh mapping of plan_size bytes" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1694:5 | "the executor's records only reset process state; it then enters the loaded image on its own stack" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1774:5 | "`executor` is the one-page read+write mapping just made for it" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1790:5 | "the block is this plan's own fresh mapping of plan_size bytes" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1822:5 | "the record block holds its count, then that many records of eight words; madvise only marks whether a fork copies the mappings the child unmaps; the executor's first record forks, and the child runs only the executor and enters the image, whose pages and the plan's it keeps" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1878:9 | "landlock_create_ruleset with no attribute and the version flag only reports the kernel's Landlock ABI" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1887:5 | "landlock_create_ruleset reads the 8-byte handled-access word at the start of the fresh page" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1897:9 | "`page` is this function's fresh scratch page" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1904:13 | "`page` is this function's fresh scratch page" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1910:5 | "no_new_privs and landlock_restrict_self change only this thread's own rights; the ruleset fd is this function's" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1931:1 | "landlock_add_rule reads the packed 12-byte rule this writes at the start of the caller's scratch `page`; openat reads the NUL-terminated path at `name`, and the O_PATH fd is this function's" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1958:5 | "wait4 writes one int status to the fresh page" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1986:5 | "a kernel sigaction with handler SIG_IGN on a fresh page" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2002:9 | "a zeroed kernel sigaction (SIG_DFL) on a fresh page" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2060:5 | "the bytes below `at` and the two arrays lie in the fresh block mapped above, sized for every string and word" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2433:9 | "PTRACE_SETOPTIONS on the helper's own stopped tracee" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2456:5 | "PTRACE_SETOPTIONS on the helper's own stopped tracee" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2506:9 | "fork copies this thread alone; the helper and the program it starts make only system calls on words computed before the fork and on the shared scratch page, allocating nothing, so no lock another thread held at the fork can stop them; execve reads the argument block" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2562:9 | "the program stored its refused PTRACE_TRACEME's result in the shared scratch page before it exited" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2581:1 | "`call` is the call words of the trace's scratch page, which the helper shares with this process; the helper makes the system calls the words name" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2603:1 | "`call` is the call words of the trace's scratch page, which the helper shares with this process; wait4 and PTRACE_GETREGS write only the scratch page's status word, rusage and register block" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2628:5 | "the helper's step writes the status word, the rusage and the register block of the trace's scratch page, which are read once it answers" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2660:5 | "socketpair and pipe2 each write their two int descriptors to the trace's scratch word, which is read before the next call" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2697:1 | "fcntl, dup2, dup3, close_range, rt_sigprocmask and exit_group of the helper's own descriptors and itself; `call` is the call words of the trace's scratch page" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2746:9 | "fork copies this thread alone; the helper makes only system calls on words computed before the fork and on the shared scratch page, allocating nothing, so no lock another thread held at the fork can stop it" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2791:5 | "the helper's PTRACE_SEIZE and PTRACE_INTERRUPT of a thread of the program it is to trace" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2805:5 | "the helper's PTRACE_DETACH of its own stopped tracee" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2814:1 | "the helper makes the system call as given; an argument that points into memory points into the trace's scratch page, the only memory it shares with this process" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2819:5 | "the call's number and arguments fill the first seven words of the trace's call; sendto reads its signal byte" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2841:5 | "read writes one byte to the trace's call signal byte; the helper stored the result before it answered" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2857:5 | "the helper's wait4 writes one int status to the trace's scratch word" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2875:5 | "the helper's wait4 writes one int status to the trace's scratch word" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2897:9 | "the helper's wait4 writes one int status to the trace's scratch word; poll reads and writes the one pollfd at LOADER_TRACE_POLL, in the scratch page" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2929:5 | "PTRACE_SETOPTIONS on a stopped thread of the helper's own tracee" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2962:5 | "the helper's PTRACE_CONT, PTRACE_SINGLESTEP or PTRACE_SYSCALL on its own stopped tracee" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2971:5 | "the helper's PTRACE_PEEKDATA stores the tracee's word to the trace's scratch word" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2982:5 | "the helper's PTRACE_POKEDATA writes one word of its own stopped tracee" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2998:9 | "process_vm_readv reads the two iovecs at LOADER_TRACE_IOV and writes at most `want` bytes from LOADER_TRACE_BYTES, inside the trace's scratch page" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3029:5 | "the mem file's NUL-terminated path, then each piece of `bytes`, at most `chunk` long, are copied to LOADER_TRACE_BYTES of the trace's scratch page, inside it, and openat and pwrite64 read them there" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3064:5 | "the helper's PTRACE_GETREGS writes the register block at the start of the trace's scratch page" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3076:5 | "the helper's PTRACE_GETFPREGS writes the 512-byte block at LOADER_TRACE_BYTES of the trace's scratch page, inside it, and the block is copied from there" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3092:5 | "the helper's PTRACE_SETREGS reads the register block written at the start of the trace's scratch page" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3104:5 | "the helper's PTRACE_PEEKUSER stores one word of its own stopped tracee's user area to the trace's scratch word" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3117:5 | "the helper's PTRACE_POKEUSER writes one debug register of its own stopped tracee" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3135:5 | "the helper's PTRACE_GETEVENTMSG stores the message to the trace's scratch word" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3151:5 | "the helper's PTRACE_GETSIGINFO writes the 128-byte siginfo at the start of the trace's scratch page" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3168:5 | "the helper's wait4 writes one int status to the trace's scratch word" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3191:9 | "the helper's wait4 writes one int status to the trace's scratch word; nanosleep reads the timespec at LOADER_TRACE_SLEEP, in the scratch page" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3230:17 | "the helper's PTRACE_CONT of a stopped thread of its own tracee, which the kill ends" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3389:5 | "`attr` is the fresh zeroed page just mapped: the attribute block at its start, the clock's two words at its middle" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3401:1 | "the caller's zeroed attribute block `attr`, LOADER_PERF_ATTR_SIZE bytes" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3441:1 | "clock_gettime writes two words at the caller's `scratch`, read before the next" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3455:9 | "the ring is this sampler's live shared mapping: its header page, then `size` data bytes the kernel wrote up to data_head, read before data_tail lets it write there again" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3582:5 | "the attribute block goes to the command's fresh page's attribute words" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3595:5 | "clock_gettime writes the command's page's read words" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3736:5 | "each pipe2 writes its two descriptors to the fresh page's status word, which is read before the next" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3752:9 | "fork copies this thread alone; the child makes only system calls on words computed before the fork and on its copy of the page, allocating nothing, so no lock another thread held at the fork can stop it; execve reads the argument block" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3793:5 | "read fills the failed execve's word of the command's page" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3821:5 | "the command's page holds the wait status and rusage its reap wrote" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3850:5 | "the attributes go to the command's fresh page's attribute words" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3874:5 | "each read goes to the command's page's read words" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3888:1 | "pipe2 writes two int descriptors to the caller's word `word`, read at once" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3902:1 | "close, read, rt_sigaction, rt_sigprocmask, execve, write and exit_group of the child's own descriptors and itself; `page` is its copy of the counted run's page, whose start is a zeroed sigaction, and execve reads the argument block" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3923:1 | "the attributes go to the caller's zeroed counted-run page `page`, which perf_event_open only reads" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3955:5 | "the attributes go to the fresh page's attribute words" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3975:5 | "each read goes to the counters' own page's read words" |
-| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3988:1 | "read fills three words of the caller's counted-run page `page`" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 540:9 | "a private read-only view of the memfd aliases nothing writable" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 610:17 | "loader_map_file mapped this segment private and writable at its vaddr above" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 632:5 | "MAP_FIXED_NOREPLACE never replaces an existing mapping" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 675:5 | "MAP_FIXED replaces only the image's own reserved pages" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 680:9 | "the bytes lie in the segment's last file page, mapped private and writable above" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 690:1 | "the caller mapped [from, to) + delta private and writable" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 752:5 | "MAP_FIXED replaces only the view's own fresh pages" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 756:5 | "the bytes lie in the view's last image page, mapped private and writable above" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 759:5 | "the view's image pages are mapped private and writable above" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 763:9 | "MAP_FIXED replaces only the view's own fresh pages; the memfd is never written again" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 769:9 | "MAP_FIXED replaces only the view's own fresh pages past the program part; the table goes to more of them, the ELF header to the view's first page, mapped private and writable above" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1227:5 | "the timespec lies in the fresh zeroed page; nanosleep only reads it" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1235:1 | "the caller owns the stack bytes below `at`" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1245:1 | "the caller owns the stack bytes below `at`" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1368:1 | "the map's 104 bytes lie in the caller's data page, in its mm-map room; brk(0) only reports the current break" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1460:1 | "the caller's executor page is its own fresh read+write mapping of one page" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1507:5 | "the data page is this plan's own fresh mapping" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1520:5 | "`executor` is the one-page read+write mapping just made for it" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1546:13 | "the scratch's first word is the action rt_sigaction just wrote" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1563:5 | "a fresh anonymous reservation aliases nothing" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1585:5 | "getrandom fills the 16 stack bytes at `random`, and each string goes below them, in the fresh main stack this plan owns" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1650:5 | "the words lie in the stack mapping, above its guard page" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1653:5 | "the data page's mm-map room is this plan's own" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1676:5 | "the block is this plan's own fresh mapping of plan_size bytes" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1698:5 | "the executor's records only reset process state; it then enters the loaded image on its own stack" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1778:5 | "`executor` is the one-page read+write mapping just made for it" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1794:5 | "the block is this plan's own fresh mapping of plan_size bytes" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1826:5 | "the record block holds its count, then that many records of eight words; madvise only marks whether a fork copies the mappings the child unmaps; the executor's first record forks, and the child runs only the executor and enters the image, whose pages and the plan's it keeps" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1890:5 | "landlock_create_ruleset reads the 8-byte handled-access word at the start of the fresh page" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1900:9 | "`page` is this function's fresh scratch page" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1907:13 | "`page` is this function's fresh scratch page" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1934:1 | "landlock_add_rule reads the packed 12-byte rule this writes at the start of the caller's scratch `page`; openat reads the NUL-terminated path at `name`, and the O_PATH fd is this function's" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 1961:5 | "wait4 writes one int status to the fresh page" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2050:5 | "the bytes below `at` and the two arrays lie in the fresh block mapped above, sized for every string and word" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2416:9 | "PTRACE_SETOPTIONS on the helper's own stopped tracee" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2439:5 | "PTRACE_SETOPTIONS on the helper's own stopped tracee" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2487:9 | "fork copies this thread alone; the helper and the program it starts make only system calls on words computed before the fork and on the shared scratch page, allocating nothing, so no lock another thread held at the fork can stop them; execve reads the argument block" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2543:9 | "the program stored its refused PTRACE_TRACEME's result in the shared scratch page before it exited" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2562:1 | "`call` is the call words of the trace's scratch page, which the helper shares with this process; the helper makes the system calls the words name" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2584:1 | "`call` is the call words of the trace's scratch page, which the helper shares with this process; wait4 and PTRACE_GETREGS write only the scratch page's status word, rusage and register block" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2609:5 | "the helper's step writes the status word, the rusage and the register block of the trace's scratch page, which are read once it answers" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2641:5 | "socketpair and pipe2 each write their two int descriptors to the trace's scratch word, which is read before the next call" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2678:1 | "fcntl, dup2, dup3, close_range and exit_group of the helper's own descriptors and itself" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2726:9 | "fork copies this thread alone; the helper makes only system calls on words computed before the fork and on the shared scratch page, allocating nothing, so no lock another thread held at the fork can stop it" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2771:5 | "the helper's PTRACE_SEIZE and PTRACE_INTERRUPT of a thread of the program it is to trace" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2785:5 | "the helper's PTRACE_DETACH of its own stopped tracee" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2794:1 | "the helper makes the system call as given; an argument that points into memory points into the trace's scratch page, the only memory it shares with this process" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2799:5 | "the call's number and arguments fill the first seven words of the trace's call; sendto reads its signal byte" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2821:5 | "read writes one byte to the trace's call signal byte; the helper stored the result before it answered" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2837:5 | "the helper's wait4 writes one int status to the trace's scratch word" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2855:5 | "the helper's wait4 writes one int status to the trace's scratch word" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2877:9 | "the helper's wait4 writes one int status to the trace's scratch word; poll reads and writes the one pollfd at LOADER_TRACE_POLL, in the scratch page" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2909:5 | "PTRACE_SETOPTIONS on a stopped thread of the helper's own tracee" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2942:5 | "the helper's PTRACE_CONT, PTRACE_SINGLESTEP or PTRACE_SYSCALL on its own stopped tracee" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2951:5 | "the helper's PTRACE_PEEKDATA stores the tracee's word to the trace's scratch word" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2962:5 | "the helper's PTRACE_POKEDATA writes one word of its own stopped tracee" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 2978:9 | "process_vm_readv reads the two iovecs at LOADER_TRACE_IOV and writes at most `want` bytes from LOADER_TRACE_BYTES, inside the trace's scratch page" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3009:5 | "the mem file's NUL-terminated path, then each piece of `bytes`, at most `chunk` long, are copied to LOADER_TRACE_BYTES of the trace's scratch page, inside it, and openat and pwrite64 read them there" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3044:5 | "the helper's PTRACE_GETREGS writes the register block at the start of the trace's scratch page" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3056:5 | "the helper's PTRACE_GETFPREGS writes the 512-byte block at LOADER_TRACE_BYTES of the trace's scratch page, inside it, and the block is copied from there" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3072:5 | "the helper's PTRACE_SETREGS reads the register block written at the start of the trace's scratch page" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3084:5 | "the helper's PTRACE_PEEKUSER stores one word of its own stopped tracee's user area to the trace's scratch word" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3097:5 | "the helper's PTRACE_POKEUSER writes one debug register of its own stopped tracee" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3115:5 | "the helper's PTRACE_GETEVENTMSG stores the message to the trace's scratch word" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3131:5 | "the helper's PTRACE_GETSIGINFO writes the 128-byte siginfo at the start of the trace's scratch page" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3148:5 | "the helper's wait4 writes one int status to the trace's scratch word" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3171:9 | "the helper's wait4 writes one int status to the trace's scratch word; nanosleep reads the timespec at LOADER_TRACE_SLEEP, in the scratch page" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3210:17 | "the helper's PTRACE_CONT of a stopped thread of its own tracee, which the kill ends" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3369:5 | "`attr` is the fresh zeroed page just mapped: the attribute block at its start, the clock's two words at its middle" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3381:1 | "the caller's zeroed attribute block `attr`, LOADER_PERF_ATTR_SIZE bytes" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3421:1 | "clock_gettime writes two words at the caller's `scratch`, read before the next" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3435:9 | "the ring is this sampler's live shared mapping: its header page, then `size` data bytes the kernel wrote up to data_head, read before data_tail lets it write there again" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3562:5 | "the attribute block goes to the command's fresh page's attribute words" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3575:5 | "clock_gettime writes the command's page's read words" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3716:5 | "each pipe2 writes its two descriptors to the fresh page's status word, which is read before the next" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3731:9 | "fork copies this thread alone; the child makes only system calls on words computed before the fork and on its copy of the page, allocating nothing, so no lock another thread held at the fork can stop it; execve reads the argument block" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3772:5 | "read fills the failed execve's word of the command's page" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3800:5 | "the command's page holds the wait status and rusage its reap wrote" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3829:5 | "the attributes go to the command's fresh page's attribute words" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3853:5 | "each read goes to the command's page's read words" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3867:1 | "pipe2 writes two int descriptors to the caller's word `word`, read at once" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3881:1 | "close, read, write, execve and exit_group of the child's own descriptors and itself; `page` is its copy of the counted run's page, and execve reads the argument block" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3902:1 | "the attributes go to the caller's zeroed counted-run page `page`, which perf_event_open only reads" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3934:5 | "the attributes go to the fresh page's attribute words" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3954:5 | "each read goes to the counters' own page's read words" |
+| Compiler | Compiler/JetBackend/Source/Image/Loader.jet | 3967:1 | "read fills three words of the caller's counted-run page `page`" |
 | Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 66:9 | "the scratch mapping is the child's own, made above" |
-| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 148:9 | "getrandom fills the first word of our scratch page" |
-| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 155:9 | "getrandom wrote the scratch page's first word" |
-| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 192:1 | "pipe2 writes two descriptors into the first word of the caller's scratch page" |
-| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 202:9 | "fcntl duplicates our own descriptor" |
-| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 216:5 | "closes our own descriptor" |
-| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 232:5 | "fcntl F_SETOWN names our own child as the owner of our own descriptor's signals" |
-| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 237:5 | "fcntl F_SETFL sets O_ASYNC on our own descriptor" |
-| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 246:1 | "the caller owns the `size` bytes at `buffer`, a multiple of 8" |
-| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 268:5 | "the buffer is the child's scratch mapping past its first page" |
-| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 293:9 | "the poll set is our scratch page's first three entries, which poll reads and writes" |
-| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 306:9 | "poll wrote the entries' returned events" |
-| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 320:13 | "os_read just wrote `moved` bytes past the scratch page's first page" |
-| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 346:9 | "the poll set is our scratch page's first two entries" |
-| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 351:9 | "poll reads and writes the two entries of our scratch page" |
-| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 359:9 | "poll wrote the entries' returned events" |
-| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 380:5 | "os_read just wrote `moved` bytes past the scratch page's first page" |
-| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 394:1 | "the caller's `count` bytes at `address` lie in our mapping" |
-| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 410:9 | "kills our own child" |
-| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 417:9 | "wait4 writes the status word into our scratch page" |
-| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 422:5 | "wait4 wrote the status word" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 183:1 | "a raw Linux x86-64 system call; the caller passes the call number and arguments that call expects" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 209:5 | "the caller owns `count` writable bytes at `address`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 216:5 | "the caller owns `count` readable bytes at `address`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 235:5 | "the caller owns `address .. address + size` when it names one, so a fixed mapping replaces only its own pages; the pages mapped are the caller's alone" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 244:5 | "the caller owns the mapping it changes" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 252:5 | "the caller owns the mapping and nothing uses it any more" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 266:5 | "the caller owns `address .. address + size` when it names one, so a fixed mapping replaces only its own pages; the pages mapped are the caller's alone" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 274:5 | "the caller owns the mapping and nothing uses it any more" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 284:5 | "the caller owns the mapping and keeps no pointer into it past this call but the result" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 293:5 | "read(2) writes at most `count` bytes into the caller's live buffer at `buffer`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 299:5 | "write(2) reads at most `count` bytes from the caller's live buffer at `buffer`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 305:5 | "open(2) reads the caller's NUL-terminated path string at `path`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 311:5 | "openat(2) reads the caller's NUL-terminated path string at `path`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 317:5 | "close(2) closes descriptor `fd` owned by this process" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 323:5 | "mprotect(2) changes page permissions on whole pages owned by the caller in `address .. address + bytes`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 329:5 | "rt_sigprocmask(2) reads `set` and writes `oldset` when non-zero, each `sigsetsize` bytes wide" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 335:5 | "pwrite64(2) reads at most `count` bytes from the caller's live buffer at `buffer`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 341:5 | "sched_yield(2) takes no pointers and yields the current thread" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 347:5 | "madvise(2) advises the kernel on pages owned by the caller in `address .. address + bytes`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 353:5 | "getpid(2) takes no pointers and returns this process's id" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 359:5 | "socketpair(2) writes two file descriptors into the caller's live 8-byte buffer at `sv`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 365:5 | "fork(2) clones this thread into a child process; the caller obeys async-signal-safe rules in the child" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 371:5 | "kill(2) sends `signal` to `pid` and retains no memory" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 377:5 | "fcntl(2) acts on descriptor `fd` and any live argument buffer `arg` required by `command`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 383:5 | "getcwd(2) writes at most `size` bytes into the caller's live buffer at `buffer`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 389:5 | "readlink(2) reads the NUL-terminated path at `path` and writes at most `size` bytes at `buffer`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 395:5 | "getrusage(2) writes a struct rusage into the caller's live buffer at `usage`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 401:5 | "arch_prctl(2) updates or reads thread segment base state for the caller's live `address`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 407:5 | "gettid(2) takes no pointers and returns this thread's id" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 413:5 | "timer_create(2) reads the caller's live sigevent and writes the timer id at `timerid`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 419:5 | "timer_settime(2) reads the caller's live itimerspec at `new_value` and writes `old_value` when non-zero" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 425:5 | "clock_gettime(2) writes two timespec words at the caller's live `timespec`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 431:5 | "exit_group(2) terminates all threads in this process with `status`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 437:5 | "tgkill(2) sends `signal` to thread `tid` of thread group `tgid`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 443:5 | "perf_event_open(2) reads the caller's live perf_event_attr words at `attr`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 449:5 | "getcpu(2) writes the 32-bit CPU id into the caller's live word at `cpu`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 455:5 | "process_vm_readv(2) copies between the caller's live local and remote iovec arrays" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 461:5 | "memfd_create(2) reads the caller's NUL-terminated name string at `name`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 467:5 | "pread64(2) writes at most `count` bytes into the caller's live buffer at `buffer`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 473:5 | "dup2(2) duplicates descriptor `oldfd` onto `newfd` for this process" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 479:5 | "execve(2) reads the caller's live NUL-terminated path and NULL-ended argument/environment arrays" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 485:5 | "wait4(2) writes child wait status at `status` and rusage at `rusage` when non-zero" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 491:5 | "ptrace(2) acts on traced process `pid` with caller-vetted `addr` and `data`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 497:5 | "personality(2) queries or sets this process's execution domain flags" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 503:5 | "dup3(2) duplicates descriptor `oldfd` onto `newfd` with `flags` for this process" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 509:5 | "close_range(2) closes this process's descriptors in `first ..= last`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 518:1 | "forwards a vetted runtime Linux x86-64 syscall number and its machine-word arguments" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 523:1 | "stores one word at an address the caller owns and has mapped writable" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 530:1 | "reads one word at an address the caller owns and has mapped readable" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 537:1 | "reads one byte at an address the caller owns and has mapped readable" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 544:1 | "stores one byte at an address the caller owns and has mapped writable" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 555:1 | "the caller owns `bytes.len()` rounded up to 8 bytes at `address`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 561:1 | "the caller owns `count` rounded up to 8 bytes at `address`" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 570:1 | "calls machine code; the caller vouches for the code and its System V signature" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 583:1 | "calls machine code; the caller vouches for the code and its two-word System V signature" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 598:1 | "calls machine code; the caller holds the mapping and its checked zero-argument Unit System V signature" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 608:1 | "calls machine code; the caller holds the mapping and its checked three-word Unit System V signature" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 624:1 | "calls machine code; the caller holds the mapping and its checked one-word Unit System V signature" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 636:1 | "calls machine code; the caller holds the mapping and its checked two-word Unit System V signature" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 653:1 | "a raw Linux x86-64 syscall; the caller supplies the syscall's valid machine-word arguments" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 670:1 | "reads one aligned machine word in live allocator-owned mapped memory" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 677:1 | "stores one aligned machine word in live allocator-owned mapped memory; x86 TSO makes this a release store" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 686:1 | "atomically compares and exchanges one aligned live machine word; every non-atomic access to protected data holds its lock" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 701:1 | "x86 pause only hints that this thread is waiting in a spin loop" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 711:1 | "cpuid only reports processor identification; rbx is saved and restored" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 724:1 | "cpuid only reports processor identification; rbx is saved and restored" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 738:1 | "cpuid only reports processor identification; rbx is saved and restored" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 751:1 | "cpuid only reports processor identification; rbx is saved and restored" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 766:1 | "xgetbv only reads an extended control register; the caller has seen CPUID.1:ECX.OSXSAVE" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 780:1 | "rdtsc only reads the time-stamp counter; the caller has seen it enabled for this process" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 796:1 | "reads 32 state bytes at state, 64 block bytes at data and 272 table bytes at table, and writes the 32 state bytes; the caller has seen the SHA extensions" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 993:1 | "reads 176 round-key bytes at keys and 64 bytes at src and at mask, and writes 64 bytes at out; the caller has seen AES-NI" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1071:1 | "reads 208 round-key bytes at keys and 64 bytes at src and at mask, and writes 64 bytes at out; the caller has seen AES-NI" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1159:1 | "reads 240 round-key bytes at keys and 64 bytes at src and at mask, and writes 64 bytes at out; the caller has seen AES-NI" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1257:1 | "reads 176 round-key bytes at keys and 64 bytes at src and at mask, and writes 64 bytes at out; the caller has seen AES-NI" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1335:1 | "reads 208 round-key bytes at keys and 64 bytes at src and at mask, and writes 64 bytes at out; the caller has seen AES-NI" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1423:1 | "reads 240 round-key bytes at keys and 64 bytes at src and at mask, and writes 64 bytes at out; the caller has seen AES-NI" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1525:1 | "reads 176 round-key bytes at keys and 16 bytes at src, pre and post, and writes 16 bytes at chain and at out; the caller has seen AES-NI" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1561:1 | "reads 208 round-key bytes at keys and 16 bytes at src, pre and post, and writes 16 bytes at chain and at out; the caller has seen AES-NI" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1601:1 | "reads 240 round-key bytes at keys and 16 bytes at src, pre and post, and writes 16 bytes at chain and at out; the caller has seen AES-NI" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1654:1 | "reads and writes 16 bytes at y and reads 16 bytes at data and at h and the 16-byte mask at table; the caller has seen PCLMULQDQ and SSSE3" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1729:1 | "reads and writes 16 bytes at y and reads 64 bytes at data and at powers and the 16-byte mask at table; the caller has seen PCLMULQDQ and SSSE3" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1853:1 | "reads the stack pointer register after one balanced push; no memory is read" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1869:1 | "the caller owns count readable bytes at source and count writable bytes at target; an overlap has target below source" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1890:1 | "the caller owns count readable bytes at source and count writable bytes at target, and count is 1 through 3" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1913:1 | "the caller owns count readable bytes at source and count writable bytes at target, and count is 4 through 7" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1928:1 | "the caller owns count readable bytes at source and count writable bytes at target, and count is 8 through 16" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1943:1 | "the caller owns count readable bytes at source and count writable bytes at target, and count is 16 through 32" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1958:1 | "the caller owns count readable bytes at source and count writable bytes at target, and count is 32 through 64" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1977:1 | "the caller owns count readable bytes at source and count writable bytes at target, and count is 64 through 128" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2006:1 | "the caller owns 64 readable bytes at source and 64 writable bytes at target" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2024:1 | "the caller holds 64 readable bytes at left and at right" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2053:1 | "the caller holds the 32 bytes at at readable" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2071:1 | "the caller owns count writable words starting at target" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2091:1 | "the caller owns count writable bytes at target, and count is 1 through 3" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2107:1 | "the caller owns count writable bytes at target, and count is 4 through 7" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2119:1 | "the caller owns count writable bytes at target, and count is 8 through 16" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2130:1 | "the caller owns count writable bytes at target, and count is 16 through 32" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2143:1 | "the caller owns count writable bytes at target, and count is 32 through 64" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2160:1 | "the caller owns count writable bytes at target, and count is 64 through 128" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2186:1 | "the caller owns 64 writable bytes at target" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2202:1 | "the caller owns count writable bytes at target" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2217:1 | "reads one byte from a live readable mapped address supplied by the caller" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2224:1 | "writes one byte to a live writable mapped address supplied by the caller" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2234:1 | "writes at most eight bytes from a stack-local word while that word is live; the balanced pushes and pops do not expose stack storage after return" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2255:1 | "bytes lends length readable bytes; the second iovec lends a stack-local LF; writev retains neither pointer and every push is balanced" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2292:1 | "the syscall may read at most four initialized stack words and retains no pointer; all pushes are balanced before return" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2339:1 | "the calling thread is attached and GS points at its live Jet TCB" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2348:1 | "ARCH_GET_GS writes one initialized aligned stack word only during this syscall; no TLS or heap is read, and the push/pop is balanced" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2368:1 | "base is a live self-addressed Jet TCB the calling thread runs on until the next switch, and the kernel enabled FSGSBASE" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2382:1 | "only a signal restorer's own frame calls this, on the stack its handler returned to" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2400:1 | "save is a writable word the resumer reads; target is a stack this switch or a fresh fiber seed left, owned by no running thread" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2425:1 | "atomically adds to one aligned live word and returns its previous value" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2438:1 | "atomically exchanges one aligned live word; xchg has an implicit full barrier" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2451:1 | "calls executable System V code with one raw word argument" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2464:1 | "calls a Jet closure's code with the live closure header and one raw word argument" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2482:1 | "calls C code; the caller vouches for the code and its word-argument System V signature" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2509:1 | "raw clone child runs only Jet/syscall code, never Rust or musl; supplied stack contains entry and argument" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2550:1 | "calls checked System V Unit code; the caller lends one live raw machine-word argument" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2562:1 | "calls checked System V Unit code; the caller vouches for both raw machine-word arguments" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2576:1 | "calls checked System V Unit code; the caller vouches for all three raw machine-word arguments" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2592:1 | "calls a checked native runtime callback with one machine-word argument" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2605:1 | "calls a checked native runtime callback with two machine-word arguments" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2620:1 | "calls a checked native runtime callback with three machine-word arguments" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2637:1 | "calls a checked native runtime callback with four machine-word arguments" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2656:1 | "calls a checked native runtime callback with five machine-word arguments" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2677:1 | "ioctl reads one stack-local machine word with the supplied audited request and live fd; it retains no pointer and all pushes are balanced" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2700:1 | "object is a live fd for fstat or a terminated path for stat/lstat; output lends 128 writable bytes; the initialized stack stat frame never escapes" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2789:1 | "the audited caller lends the stat scalar row and valid syscall object" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2791:5 | "packed Linux 32-bit fields become independent portable machine words without any allocation" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2802:1 | "calls a checked System V void(void) process entry that remains executable for the entire call" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2812:1 | "directory and path identify a source-approved statx object; output lends three writable words; the zeroed 256-byte statx stack buffer never escapes" |
-| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2914:1 | "calls machine code; the caller vouches for its three-word System V signature" |
-| Compiler | Compiler/JetCLI/Source/CLI/Host.jet | 3018:9 | "I2: jet alone among Jet programs ends a Jet defect with status 101, which process.exit maps to 1 for every program, so its ICE exit takes the unmapped process exit" |
-| Compiler | Compiler/JetCLI/Source/CLI/Host.jet | 5373:5 | "prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) only relaxes Yama for same-UID tracers of this tool process" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 140:1 | "caller provides a live mapped buffer with at least 4 writable bytes at addr" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 149:1 | "caller provides a live mapped buffer with at least 2 writable bytes at addr" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 156:1 | "caller provides a live mapped buffer with at least 4 readable bytes at addr" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 166:1 | "caller provides a live mapped buffer with at least 2 readable bytes at addr" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 176:5 | "closes a raw file descriptor owned by the session layer" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 182:1 | "caller provides a live mapped buffer of size `cap` &gt;= `path.bytes().len() + 1`" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 199:5 | "buf is a freshly mapped 4096-byte writable page" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 207:5 | "chdir(2) with a NUL-terminated path in a live mapped buffer" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 219:5 | "buf is a freshly mapped 4096-byte writable page" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 227:5 | "chmod(2) with a NUL-terminated path in a live mapped buffer" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 239:5 | "buf is a freshly mapped 4096-byte writable page" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 247:5 | "unlink(2) with a NUL-terminated path in a live mapped buffer" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 261:5 | "buf is a freshly mapped 4096-byte writable page" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 270:5 | "openat(2) with O_NOFOLLOW&#124;O_CLOEXEC on a NUL-terminated path in mapped memory" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 277:9 | "flock(2) LOCK_EX&#124;LOCK_NB on the lock descriptor" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 293:9 | "getrandom(2) into a 32-byte slice of a mapped page" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 303:9 | "reading 32 filled random bytes from mapped page" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 364:1 | "caller provides a live mapped sockaddr_un page with at least 110 writable bytes" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 382:5 | "buf is a freshly mapped 4096-byte writable page" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 391:5 | "openat(2) with O_PATH&#124;O_DIRECTORY&#124;O_NOFOLLOW&#124;O_CLOEXEC on a NUL-terminated path in mapped memory" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 426:5 | "socket(AF_UNIX, SOCK_STREAM&#124;SOCK_NONBLOCK&#124;SOCK_CLOEXEC, 0)" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 440:5 | "buf is a freshly mapped 4096-byte writable page" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 450:5 | "bind(2) AF_UNIX sockaddr_un in live mapped memory" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 465:5 | "listen(2) on owned AF_UNIX socket" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 481:9 | "accept4(2) with SOCK_CLOEXEC on owned listener fd" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 494:5 | "socket(AF_UNIX, SOCK_STREAM&#124;SOCK_CLOEXEC, 0)" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 508:5 | "buf is a freshly mapped 4096-byte writable page" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 519:9 | "connect(2) AF_UNIX sockaddr_un in live mapped memory" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 540:5 | "getsockopt(SO_PEERCRED) into a live mapped ucred buffer" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 562:5 | "rt_sigprocmask(SIG_BLOCK, SIGINT and SIGTERM) with 8-byte sigset" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 571:5 | "signalfd4(-1, SIGINT and SIGTERM, 8, SFD_NONBLOCK&#124;SFD_CLOEXEC)" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 585:5 | "rt_sigprocmask(SIG_UNBLOCK, SIGINT and SIGTERM) with 8-byte sigset" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 602:5 | "buf is a freshly mapped 4096-byte page holding up to 3 pollfd structs" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 631:9 | "poll(2) on up to 3 pollfd entries in mapped memory" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 639:13 | "reading revents fields of up to 3 pollfd structs from mapped page" |
-| Compiler | Compiler/JetCLI/Source/CLI/SessionWire.jet | 101:5 | "buf holds `got` readable bytes from os_read within its mapped page" |
+| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 153:9 | "getrandom wrote the scratch page's first word" |
+| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 190:1 | "pipe2 writes two descriptors into the first word of the caller's scratch page" |
+| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 240:1 | "the caller owns the `size` bytes at `buffer`, a multiple of 8" |
+| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 262:5 | "the buffer is the child's scratch mapping past its first page" |
+| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 287:9 | "the poll set is our scratch page's first three entries, which poll reads and writes" |
+| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 300:9 | "poll wrote the entries' returned events" |
+| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 314:13 | "os_read_i64 just wrote `moved` bytes past the scratch page's first page" |
+| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 340:9 | "the poll set is our scratch page's first two entries" |
+| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 351:9 | "poll wrote the entries' returned events" |
+| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 372:5 | "os_read_i64 just wrote `moved` bytes past the scratch page's first page" |
+| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 386:1 | "the caller's `count` bytes at `address` lie in our mapping" |
+| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 414:5 | "wait4 wrote the status word" |
+| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 856:5 | "the scratch page is this call's own, mapped above" |
+| Compiler | Compiler/JetBackend/Source/Image/SessionHost.jet | 881:9 | "os_read_i64 just wrote `moved` bytes into the buffer mapped above" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 199:5 | "the caller owns `address .. address + size` when it names one, so a fixed mapping replaces only its own pages; the pages mapped are the caller's alone" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 209:5 | "the caller owns the mapping and nothing uses it any more" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 223:5 | "the caller owns `address .. address + size` when it names one, so a fixed mapping replaces only its own pages; the pages mapped are the caller's alone" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 231:5 | "the caller owns the mapping and nothing uses it any more" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 241:5 | "the caller owns the mapping and keeps no pointer into it past this call but the result" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 250:5 | "read(2) writes at most `count` bytes into the caller's live buffer at `buffer`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 256:5 | "write(2) reads at most `count` bytes from the caller's live buffer at `buffer`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 262:5 | "open(2) reads the caller's NUL-terminated path string at `path`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 268:5 | "openat(2) reads the caller's NUL-terminated path string at `path`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 274:5 | "close(2) closes descriptor `fd` owned by this process" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 280:5 | "mprotect(2) changes page permissions on whole pages owned by the caller in `address .. address + bytes`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 290:5 | "rt_sigprocmask(2) reads the new mask from one stack word and writes the old into another; neither outlives the call" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 301:5 | "rt_sigaction(2) installs `handler`, which is SIG_DFL, SIG_IGN or a C-ABI export of this image whose signature `flags` names, returning through `restorer`, an rt_sigreturn rail, or with SIG_ERR installs nothing; `old` is zero or the caller's live four-word buffer" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 315:5 | "writev(2) reads `length` bytes from the caller's live buffer at `bytes` (none when zero) and at most eight from a stack-local word; it retains neither pointer" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 327:5 | "clone(2) starts a raw child on the caller's seeded stack; the documented precondition makes the child run only Jet and system calls and keeps the TID words live" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 333:5 | "pwrite64(2) reads at most `count` bytes from the caller's live buffer at `buffer`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 339:5 | "sched_yield(2) takes no pointers and yields the current thread" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 345:5 | "madvise(2) advises the kernel on pages owned by the caller in `address .. address + bytes`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 351:5 | "getpid(2) takes no pointers and returns this process's id" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 357:5 | "socketpair(2) writes two file descriptors into the caller's live 8-byte buffer at `sv`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 363:5 | "fork(2) clones this thread into a child process; the caller obeys async-signal-safe rules in the child" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 369:5 | "kill(2) sends `signal` to `pid` and retains no memory" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 375:5 | "fcntl(2) acts on descriptor `fd` and any live argument buffer `arg` required by `command`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 381:5 | "getcwd(2) writes at most `size` bytes into the caller's live buffer at `buffer`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 387:5 | "readlink(2) reads the NUL-terminated path at `path` and writes at most `size` bytes at `buffer`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 393:5 | "getrusage(2) writes a struct rusage into the caller's live buffer at `usage`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 405:5 | "arch_prctl(2) sets a segment base to `value`, which the caller vouches is its live TCB or zero, or writes the base into one stack word that does not outlive the call" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 411:5 | "gettid(2) takes no pointers and returns this thread's id" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 417:5 | "timer_create(2) reads the caller's live sigevent and writes the timer id at `timerid`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 423:5 | "timer_settime(2) reads the caller's live itimerspec at `new_value` and writes `old_value` when non-zero" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 429:5 | "clock_gettime(2) writes two timespec words at the caller's live `timespec`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 435:5 | "exit_group(2) terminates all threads in this process with `status`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 441:5 | "tgkill(2) sends `signal` to thread `tid` of thread group `tgid`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 447:5 | "perf_event_open(2) reads the caller's live perf_event_attr words at `attr`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 453:5 | "getcpu(2) writes the 32-bit CPU id into the caller's live word at `cpu`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 459:5 | "process_vm_readv(2) copies between the caller's live local and remote iovec arrays" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 465:5 | "memfd_create(2) reads the caller's NUL-terminated name string at `name`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 471:5 | "pread64(2) writes at most `count` bytes into the caller's live buffer at `buffer`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 477:5 | "dup2(2) duplicates descriptor `oldfd` onto `newfd` for this process" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 483:5 | "execve(2) reads the caller's live NUL-terminated path and NULL-ended argument/environment arrays" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 489:5 | "wait4(2) writes child wait status at `status` and rusage at `rusage` when non-zero" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 495:5 | "ptrace(2) acts on traced process `pid` with caller-vetted `addr` and `data`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 501:5 | "personality(2) queries or sets this process's execution domain flags" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 507:5 | "dup3(2) duplicates descriptor `oldfd` onto `newfd` with `flags` for this process" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 513:5 | "close_range(2) closes this process's descriptors in `first ..= last`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 519:5 | "pause(2) takes no pointers and sleeps this thread until a signal arrives" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 525:5 | "umask(2) takes no pointers and sets this process's file mode creation mask" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 531:5 | "getrlimit(2) writes a two-word struct rlimit into the caller's live buffer at `limit`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 537:5 | "sysinfo(2) writes a struct sysinfo into the caller's live buffer at `info`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 543:5 | "getuid(2) takes no pointers and returns this process's real user id" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 549:5 | "getgid(2) takes no pointers and returns this process's real group id" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 555:5 | "geteuid(2) takes no pointers and returns this process's effective user id" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 561:5 | "getegid(2) takes no pointers and returns this process's effective group id" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 567:5 | "setpgid(2) takes no pointers and moves process `pid` into process group `group`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 573:5 | "getppid(2) takes no pointers and returns this process's parent id" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 579:5 | "getpgrp(2) takes no pointers and returns this process's group id" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 585:5 | "setsid(2) takes no pointers and makes this process a new session's leader" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 591:5 | "getgroups(2) writes at most `size` 32-bit group ids into the caller's live buffer at `list`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 597:5 | "getresuid(2) writes one 32-bit user id at each of the caller's live words `real`, `effective` and `saved`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 603:5 | "getresgid(2) writes one 32-bit group id at each of the caller's live words `real`, `effective` and `saved`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 609:5 | "getpgid(2) takes no pointers and returns process `pid`'s group id" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 615:5 | "getsid(2) takes no pointers and returns process `pid`'s session id" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 621:5 | "sigaltstack(2) reads the caller's live stack_t at `stack` and writes the old one at `old`, each when non-zero; the stack it names stays mapped while installed" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 627:5 | "prctl(2) with an option whose word arguments the caller vets; a pointer argument names the caller's live buffer" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 633:5 | "sched_setaffinity(2) reads `size` bytes of CPU mask from the caller's live buffer at `mask`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 639:5 | "sched_getaffinity(2) writes at most `size` bytes of CPU mask into the caller's live buffer at `mask`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 645:5 | "ioctl(2) `request` on descriptor `fd`; a pointer `arg` names the caller's live buffer of the size `request` reads or writes" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 651:5 | "socket(2) takes no pointers and opens a descriptor this process owns" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 657:5 | "mount(2) reads the caller's live NUL-terminated `source`, `target` and `kind` strings and `data_value` options, each when non-zero" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 663:5 | "unshare(2) takes no pointers and detaches this thread's `flags` namespaces and contexts" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 669:5 | "msync(2) writes back the caller's live file mapping in `address .. address + bytes` and retains no pointer" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 675:5 | "mlock(2) changes only the residency of the caller's pages in `address .. address + bytes`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 681:5 | "mlockall(2) takes no pointers and changes only the residency of this process's pages" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 687:5 | "membarrier(2) takes no pointers and only orders memory across this process's threads" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 693:5 | "sendfile(2) reads and advances the caller's live 8-byte offset at `offset` when it is non-zero" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 699:5 | "connect(2) reads `length` bytes of the caller's live sockaddr at `address`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 705:5 | "sendto(2) reads `length` bytes of the caller's live buffer at `buffer` and, when `address` is non-zero, `address_length` bytes of its live sockaddr" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 711:5 | "recvfrom(2) writes at most `length` bytes into the caller's live buffer at `buffer` and, when `address` is non-zero, the sender's sockaddr there within the live 4-byte length at `address_length`, which it updates" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 717:5 | "sendmsg(2) reads the caller's live msghdr at `message` and every buffer and control block it names" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 723:5 | "recvmsg(2) writes into the live buffers and control block the caller's msghdr at `message` names, and updates that msghdr's lengths and flags" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 729:5 | "shutdown(2) takes no pointers and ends the `how` directions of socket `fd`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 735:5 | "bind(2) reads `length` bytes of the caller's live sockaddr at `address`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 741:5 | "listen(2) takes no pointers and marks socket `fd` passive" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 747:5 | "getsockname(2) writes the socket's sockaddr at `address` within the caller's live 4-byte length at `length`, which it updates" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 753:5 | "getpeername(2) writes the peer's sockaddr at `address` within the caller's live 4-byte length at `length`, which it updates" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 759:5 | "setsockopt(2) reads `length` bytes of the caller's live option value at `value`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 765:5 | "getsockopt(2) writes the option value at `value` within the caller's live 4-byte length at `length`, which it updates" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 771:5 | "accept4(2) writes the peer's sockaddr at `address`, when it is non-zero, within the caller's live 4-byte length at `length`, which it updates" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 777:5 | "copy_file_range(2) reads and advances the caller's live 8-byte offsets at `in_offset` and `out_offset`, each when non-zero" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 783:5 | "stat(2) reads the NUL-terminated path at `path` and writes a struct stat into the caller's live buffer at `buffer`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 789:5 | "fstat(2) writes a struct stat into the caller's live buffer at `buffer`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 795:5 | "lstat(2) reads the NUL-terminated path at `path` and writes a struct stat into the caller's live buffer at `buffer`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 801:5 | "poll(2) reads and updates `count` pollfd records in the caller's live array at `fds`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 807:5 | "lseek(2) takes no pointers and moves descriptor `fd`'s offset" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 813:5 | "access(2) reads the NUL-terminated path at `path`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 819:5 | "pipe(2) writes two 4-byte descriptors into the caller's live buffer at `fds`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 825:5 | "nanosleep(2) reads the caller's live timespec at `request` and, when `remaining` is non-zero, writes the unslept time there" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 831:5 | "flock(2) takes no pointers and locks or unlocks descriptor `fd`'s open file" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 837:5 | "fsync(2) takes no pointers and flushes descriptor `fd`'s file" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 843:5 | "ftruncate(2) takes no pointers and sets descriptor `fd`'s file length" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 849:5 | "chdir(2) reads the NUL-terminated path at `path` and changes this process's working directory" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 855:5 | "fchdir(2) takes no pointers and changes this process's working directory to descriptor `fd`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 861:5 | "rename(2) reads the NUL-terminated paths at `from` and `to`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 867:5 | "mkdir(2) reads the NUL-terminated path at `path`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 873:5 | "rmdir(2) reads the NUL-terminated path at `path`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 879:5 | "link(2) reads the NUL-terminated paths at `from` and `to`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 885:5 | "unlink(2) reads the NUL-terminated path at `path`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 891:5 | "chmod(2) reads the NUL-terminated path at `path`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 897:5 | "fchmod(2) takes no pointers and sets descriptor `fd`'s file mode" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 903:5 | "chown(2) reads the NUL-terminated path at `path`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 909:5 | "fchown(2) takes no pointers and sets descriptor `fd`'s file owner" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 915:5 | "times(2) writes a struct tms into the caller's live buffer at `buffer` when it is non-zero" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 921:5 | "mknod(2) reads the NUL-terminated path at `path`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 927:5 | "statfs(2) reads the NUL-terminated path at `path` and writes a struct statfs into the caller's live buffer at `buffer`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 933:5 | "fstatfs(2) writes a struct statfs into the caller's live buffer at `buffer`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 939:5 | "getpriority(2) takes no pointers" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 945:5 | "setpriority(2) takes no pointers and sets the nice value of `which` and `who`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 951:5 | "sched_getparam(2) writes a struct sched_param into the caller's live buffer at `param`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 957:5 | "sched_setscheduler(2) reads a struct sched_param from the caller's live buffer at `param`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 963:5 | "sched_getscheduler(2) takes no pointers" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 969:5 | "sched_rr_get_interval(2) writes a timespec into the caller's live buffer at `interval`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 975:5 | "setrlimit(2) reads a struct rlimit from the caller's live buffer at `limit`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 981:5 | "sync(2) takes no arguments and flushes every file system" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 987:5 | "lsetxattr(2) reads the NUL-terminated path at `path` and name at `name`, and `size` bytes of the caller's live value at `value`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 993:5 | "lgetxattr(2) reads the NUL-terminated path at `path` and name at `name`, and writes at most `size` bytes into the caller's live buffer at `value`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 999:5 | "llistxattr(2) reads the NUL-terminated path at `path` and writes at most `size` bytes into the caller's live buffer at `list`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1005:5 | "getdents64(2) writes at most `count` bytes of dirent64 records into the caller's live buffer at `buffer`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1011:5 | "fadvise64(2) takes no pointers and only advises the page cache" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1017:5 | "timer_delete(2) takes no pointers and deletes POSIX timer `timer`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1023:5 | "clock_settime(2) reads the caller's live timespec at `timespec`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1029:5 | "epoll_wait(2) writes at most `count` epoll_event records into the caller's live array at `events`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1035:5 | "epoll_ctl(2) reads the caller's live epoll_event at `event` when it is non-zero" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1041:5 | "ioprio_set(2) takes no pointers and sets the I/O priority of `which` and `who`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1047:5 | "mkdirat(2) reads the NUL-terminated path at `path`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1053:5 | "newfstatat(2) reads the NUL-terminated path at `path` and writes a struct stat into the caller's live buffer at `buffer`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1059:5 | "unlinkat(2) reads the NUL-terminated path at `path`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1065:5 | "renameat(2) reads the NUL-terminated paths at `from` and `to`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1071:5 | "linkat(2) reads the NUL-terminated paths at `from` and `to`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1077:5 | "readlinkat(2) reads the NUL-terminated path at `path` and writes at most `size` bytes into the caller's live buffer at `buffer`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1083:5 | "faccessat(2) reads the NUL-terminated path at `path`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1089:5 | "ppoll(2) reads and updates `count` pollfd records in the caller's live array at `fds`, and reads the live timespec at `timeout` and signal mask at `mask`, each when non-zero" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1095:5 | "utimensat(2) reads the NUL-terminated path at `path`, when it is non-zero, and the caller's two live timespecs at `times`, when non-zero" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1101:5 | "fallocate(2) takes no pointers and allocates or frees descriptor `fd`'s file space" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1107:5 | "epoll_create1(2) takes no pointers and opens an epoll descriptor" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1113:5 | "pipe2(2) writes two 4-byte descriptors into the caller's live buffer at `fds`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1119:5 | "prlimit64(2) reads the caller's live rlimit at `limit` and writes the old one at `old`, each when non-zero" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1125:5 | "syncfs(2) takes no pointers and flushes descriptor `fd`'s file system" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1131:5 | "kcmp(2) takes no pointers and compares two processes' kernel objects" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1137:5 | "renameat2(2) reads the NUL-terminated paths at `from` and `to`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1143:5 | "seccomp(2) reads the caller's live filter program at `args` for SECCOMP_SET_MODE_FILTER, and installs it for this thread for life" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1149:5 | "getrandom(2) writes at most `count` bytes into the caller's live buffer at `buffer`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1155:5 | "statx(2) reads the NUL-terminated path at `path` and writes a struct statx into the caller's live buffer at `buffer`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1161:5 | "pidfd_open(2) takes no pointers and opens a descriptor for process `pid`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1167:5 | "openat2(2) reads the NUL-terminated path at `path` and `size` bytes of the caller's live open_how at `how`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1173:5 | "faccessat2(2) reads the NUL-terminated path at `path`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1179:5 | "futex(2) reads, and for a wait sleeps on, the caller's live aligned 4-byte word at `address`, and reads the live timespec at `timeout` and word at `address2` when `operation` uses them" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1185:5 | "fdatasync(2) takes no pointers and flushes descriptor `fd`'s file data" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1191:5 | "symlink(2) reads the NUL-terminated strings at `target` and `path`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1197:5 | "setuid(2) takes no pointers and changes only this thread's credentials" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1203:5 | "setgid(2) takes no pointers and changes only this thread's credentials" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1209:5 | "setgroups(2) reads `count` 4-byte group IDs from the caller's live list at `list` and changes only this thread's credentials" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1215:5 | "setresuid(2) takes no pointers and changes only this thread's credentials" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1221:5 | "setresgid(2) takes no pointers and changes only this thread's credentials" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1227:5 | "brk(2) moves this process's program break to `address`, or with 0 only reports it; the caller owns the heap past the break" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1233:5 | "signalfd4(2) reads `size` bytes of signal mask from the caller's live buffer at `mask` and returns or updates a descriptor this process owns" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1239:5 | "landlock_create_ruleset(2) reads `size` bytes of ruleset attributes from the caller's live buffer at `attr` (none when zero) and returns a descriptor this process owns" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1245:5 | "landlock_add_rule(2) reads one rule of `kind` from the caller's live buffer at `attr` into the ruleset descriptor this process owns" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1251:5 | "landlock_restrict_self(2) takes no pointers and only narrows this thread's own access" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1260:5 | "the trapped call's words come from the interrupted thread's own registers, so they name what the call itself named; the filter admits the reissue only with the cookie, and only for the file calls it allows" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1267:1 | "forwards a vetted runtime Linux x86-64 syscall number and its machine-word arguments" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1272:1 | "stores one word at an address the caller owns and has mapped writable" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1279:1 | "reads one word at an address the caller owns and has mapped readable" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1286:1 | "reads one byte at an address the caller owns and has mapped readable" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1293:1 | "stores one byte at an address the caller owns and has mapped writable" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1304:1 | "the caller owns `bytes.len()` rounded up to 8 bytes at `address`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1310:1 | "the caller owns `count` rounded up to 8 bytes at `address`" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1319:1 | "calls machine code; the caller vouches for the code and its System V signature" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1332:1 | "calls machine code; the caller vouches for the code and its two-word System V signature" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1347:1 | "calls machine code; the caller holds the mapping and its checked zero-argument Unit System V signature" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1357:1 | "calls machine code; the caller holds the mapping and its checked three-word Unit System V signature" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1373:1 | "calls machine code; the caller holds the mapping and its checked one-word Unit System V signature" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1385:1 | "calls machine code; the caller holds the mapping and its checked two-word Unit System V signature" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1406:1 | "a raw Linux x86-64 syscall; the caller supplies the syscall's valid machine-word arguments" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1423:1 | "reads one aligned machine word in live allocator-owned mapped memory" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1430:1 | "stores one aligned machine word in live allocator-owned mapped memory; x86 TSO makes this a release store" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1439:1 | "atomically compares and exchanges one aligned live machine word; every non-atomic access to protected data holds its lock" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1459:1 | "reads one aligned live 4-byte word" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1467:1 | "stores one aligned 4-byte word in storage the caller owns and has not published" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1476:1 | "atomically compares and exchanges one aligned live 4-byte word and returns its previous value" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1491:1 | "atomically adds to one aligned live 4-byte word and returns its previous value" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1504:1 | "atomically exchanges one aligned live 4-byte word; xchg has an implicit full barrier" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1517:1 | "x86 pause only hints that this thread is waiting in a spin loop" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1527:1 | "cpuid only reports processor identification; rbx is saved and restored" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1540:1 | "cpuid only reports processor identification; rbx is saved and restored" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1554:1 | "cpuid only reports processor identification; rbx is saved and restored" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1567:1 | "cpuid only reports processor identification; rbx is saved and restored" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1582:1 | "xgetbv only reads an extended control register; the caller has seen CPUID.1:ECX.OSXSAVE" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1596:1 | "rdtsc only reads the time-stamp counter; the caller has seen it enabled for this process" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1612:1 | "reads 32 state bytes at state, 64 block bytes at data and 272 table bytes at table, and writes the 32 state bytes; the caller has seen the SHA extensions" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1809:1 | "reads 176 round-key bytes at keys and 64 bytes at src and at mask, and writes 64 bytes at out; the caller has seen AES-NI" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1887:1 | "reads 208 round-key bytes at keys and 64 bytes at src and at mask, and writes 64 bytes at out; the caller has seen AES-NI" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 1975:1 | "reads 240 round-key bytes at keys and 64 bytes at src and at mask, and writes 64 bytes at out; the caller has seen AES-NI" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2073:1 | "reads 176 round-key bytes at keys and 64 bytes at src and at mask, and writes 64 bytes at out; the caller has seen AES-NI" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2151:1 | "reads 208 round-key bytes at keys and 64 bytes at src and at mask, and writes 64 bytes at out; the caller has seen AES-NI" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2239:1 | "reads 240 round-key bytes at keys and 64 bytes at src and at mask, and writes 64 bytes at out; the caller has seen AES-NI" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2341:1 | "reads 176 round-key bytes at keys and 16 bytes at src, pre and post, and writes 16 bytes at chain and at out; the caller has seen AES-NI" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2377:1 | "reads 208 round-key bytes at keys and 16 bytes at src, pre and post, and writes 16 bytes at chain and at out; the caller has seen AES-NI" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2417:1 | "reads 240 round-key bytes at keys and 16 bytes at src, pre and post, and writes 16 bytes at chain and at out; the caller has seen AES-NI" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2470:1 | "reads and writes 16 bytes at y and reads 16 bytes at data and at h and the 16-byte mask at table; the caller has seen PCLMULQDQ and SSSE3" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2545:1 | "reads and writes 16 bytes at y and reads 64 bytes at data and at powers and the 16-byte mask at table; the caller has seen PCLMULQDQ and SSSE3" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2669:1 | "reads the stack pointer register after one balanced push; no memory is read" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2685:1 | "the caller owns count readable bytes at source and count writable bytes at target; an overlap has target below source" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2706:1 | "the caller owns count readable bytes at source and count writable bytes at target, and count is 1 through 3" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2729:1 | "the caller owns count readable bytes at source and count writable bytes at target, and count is 4 through 7" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2744:1 | "the caller owns count readable bytes at source and count writable bytes at target, and count is 8 through 16" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2759:1 | "the caller owns count readable bytes at source and count writable bytes at target, and count is 16 through 32" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2774:1 | "the caller owns count readable bytes at source and count writable bytes at target, and count is 32 through 64" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2793:1 | "the caller owns count readable bytes at source and count writable bytes at target, and count is 64 through 128" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2822:1 | "the caller owns 64 readable bytes at source and 64 writable bytes at target" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2840:1 | "the caller holds 64 readable bytes at left and at right" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2869:1 | "the caller holds the 32 bytes at at readable" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2887:1 | "the caller owns count writable words starting at target" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2907:1 | "the caller owns count writable bytes at target, and count is 1 through 3" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2923:1 | "the caller owns count writable bytes at target, and count is 4 through 7" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2935:1 | "the caller owns count writable bytes at target, and count is 8 through 16" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2946:1 | "the caller owns count writable bytes at target, and count is 16 through 32" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2959:1 | "the caller owns count writable bytes at target, and count is 32 through 64" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 2976:1 | "the caller owns count writable bytes at target, and count is 64 through 128" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3002:1 | "the caller owns 64 writable bytes at target" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3018:1 | "the caller owns count writable bytes at target" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3033:1 | "reads one byte from a live readable mapped address supplied by the caller" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3040:1 | "writes one byte to a live writable mapped address supplied by the caller" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3051:1 | "bytes lends length readable bytes; the second iovec lends a stack-local word; writev retains neither pointer and every push is balanced" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3088:1 | "the syscall reads the four stack words of the action and writes the old action at `old` when non-zero; it retains no pointer and all pushes are balanced before return" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3134:1 | "the syscall reads one stack word and writes another; it retains no pointer and all pushes are balanced before return" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3165:1 | "the calling thread is attached and GS points at its live Jet TCB" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3176:1 | "a get writes one initialized aligned stack word only during this syscall; a set installs `value` as the segment base; no TLS or heap is read" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3207:1 | "base is a live self-addressed Jet TCB the calling thread runs on until the next switch, and the kernel enabled FSGSBASE" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3221:1 | "only a signal restorer's own frame calls this, on the stack its handler returned to" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3239:1 | "save is a writable word the resumer reads; target is a stack this switch or a fresh fiber seed left, owned by no running thread" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3264:1 | "atomically adds to one aligned live word and returns its previous value" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3277:1 | "atomically exchanges one aligned live word; xchg has an implicit full barrier" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3290:1 | "calls executable System V code with one raw word argument" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3303:1 | "calls a Jet closure's code with the live closure header and one raw word argument" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3321:1 | "calls C code; the caller vouches for the code and its word-argument System V signature" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3348:1 | "raw clone child runs only Jet/syscall code, never Rust or musl; supplied stack contains entry and argument" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3389:1 | "calls checked System V Unit code; the caller lends one live raw machine-word argument" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3401:1 | "calls checked System V Unit code; the caller vouches for both raw machine-word arguments" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3415:1 | "calls checked System V Unit code; the caller vouches for all three raw machine-word arguments" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3431:1 | "calls a checked native runtime callback with one machine-word argument" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3444:1 | "calls a checked native runtime callback with two machine-word arguments" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3459:1 | "calls a checked native runtime callback with three machine-word arguments" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3476:1 | "calls a checked native runtime callback with four machine-word arguments" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3495:1 | "calls a checked native runtime callback with five machine-word arguments" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3518:1 | "calls a checked System V void(void) process entry that remains executable for the entire call" |
+| Compiler | Compiler/JetBackend/Source/OS/Linux.jet | 3536:1 | "calls machine code; the caller vouches for its three-word System V signature" |
+| Compiler | Compiler/JetCLI/Source/CLI/Host.jet | 3037:9 | "I2: jet alone among Jet programs ends a Jet defect with status 101, which process.exit maps to 1 for every program, so its ICE exit takes the unmapped process exit" |
+| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 138:1 | "caller provides a live mapped buffer with at least 4 writable bytes at addr" |
+| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 147:1 | "caller provides a live mapped buffer with at least 2 writable bytes at addr" |
+| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 154:1 | "caller provides a live mapped buffer with at least 4 readable bytes at addr" |
+| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 164:1 | "caller provides a live mapped buffer with at least 2 readable bytes at addr" |
+| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 179:1 | "caller provides a live mapped buffer of size `cap` &gt;= `path.bytes().len() + 1`" |
+| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 196:5 | "buf is a freshly mapped 4096-byte writable page" |
+| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 214:5 | "buf is a freshly mapped 4096-byte writable page" |
+| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 232:5 | "buf is a freshly mapped 4096-byte writable page" |
+| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 252:5 | "buf is a freshly mapped 4096-byte writable page" |
+| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 290:9 | "reading 32 filled random bytes from mapped page" |
+| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 351:1 | "caller provides a live mapped sockaddr_un page with at least 110 writable bytes" |
+| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 369:5 | "buf is a freshly mapped 4096-byte writable page" |
+| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 424:5 | "buf is a freshly mapped 4096-byte writable page" |
+| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 485:5 | "buf is a freshly mapped 4096-byte writable page" |
+| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 516:5 | "getsockopt(SO_PEERCRED) into a live mapped ucred buffer" |
+| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 538:5 | "the 8-byte sigset goes at the start of the fresh page" |
+| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 564:5 | "buf is a freshly mapped 4096-byte page holding up to 3 pollfd structs" |
+| Compiler | Compiler/JetCLI/Source/CLI/SessionSocket.jet | 600:13 | "reading revents fields of up to 3 pollfd structs from mapped page" |
+| Compiler | Compiler/JetCLI/Source/CLI/SessionWire.jet | 101:5 | "buf holds `got` readable bytes from os_read_i64 within its mapped page" |
 | Compiler | Compiler/JetCLI/Source/CLI/SessionWire.jet | 174:9 | "buf holds `chunk_cap` writable bytes and `step &lt;= chunk_cap`" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 205:5 | "pointer is a fresh payload whose align &gt;= 8 block reserved the word 24 bytes before it" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 213:5 | "pointer is an align &gt;= 8 payload being freed with its allocated size; its block reserved the count word 24 bytes before it" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 245:5 | "anonymous private mmap owns fresh writable bytes and cannot alias a live heap block; a failed syscall produces no allocation" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 265:5 | "the caller owns this mapping and uses no pointer into it again" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 275:5 | "a fresh shared mapping of the descriptor aliases no heap block; a failed syscall maps nothing" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 287:5 | "the caller owns the reservation the fixed mapping replaces, and a shared mapping of the descriptor aliases no heap block" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 331:5 | "the root and span tables are process-lifetime mappings, zero where nothing is registered, whose aligned words are read atomically on x86" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 362:5 | "the caller holds the page lock, which serializes every table write; a fresh table is zero-filled before the aligned store that publishes it" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 387:5 | "the root and span tables of the range are mapped for the process's lifetime, and each unit's aligned word is written only by the range's owner" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 470:5 | "a fresh inaccessible NORESERVE mapping aliases nothing; its link and record units are remapped writable inside it and its span tables mapped before its base is published, and a caller that loses the publication unmaps only its own mapping" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 515:9 | "row is the running TCB's own run stack of this class, and the link word of a run on it is this thread's alone" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 553:5 | "the fresh run is this caller's alone, inside the window and inaccessible; the fixed mapping replaces only its own units" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 590:5 | "row is the running TCB's own run stack of this class, and the ended run's link word is no other thread's" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 764:5 | "runtime-init runs before any other thread exists; the fresh state page is private to initialization, which precedes every allocation" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 781:5 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 810:5 | "initialization wrote the arena table word once, before any allocation" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 829:5 | "GS:0 is the attached thread's TCB or, unattached, the readable zero word; an unattached thread only reads its stack pointer register" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 852:9 | "the live totals are process-lifetime arena words; the quiescent caller needs no lock to read them" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 881:5 | "root is an aligned lock word in the process-lifetime state mapping; CAS/xchg acquire all metadata it protects and the futex wait only reads that word" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 902:5 | "the calling thread holds this lock; xchg publishes its completed metadata updates and reports sleepers, and the futex wake only names the word" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 951:5 | "slab and its linked neighbors are live heap-owned headers protected by the held heap lock" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 969:5 | "head and slab are live heap-owned metadata protected by the held heap lock" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1209:5 | "the slab is this arena's alone: fresh from its region or off the free-slab stack; the held arena lock excludes all list readers" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1253:5 | "the held arena lock protects the class list, the slab's free links, carve word and live count, the retained count and the arena live total; row is the caller's exclusive cache row; the blocks leave the slab before any caller sees them" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1302:5 | "the held arena lock protects the slab's free links, carve word, live count, class list, retained count and live total; the block is no longer any payload or cache entry" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1335:5 | "the held arena lock makes the arena's scratch row exclusive; it is emptied again before the lock is released" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1344:5 | "block is this caller's exclusive block; its two cached words are read before the payload header overwrites them" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1359:5 | "row is this thread's private cache row" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1377:5 | "row is this thread's private cache row; the flag is idempotent: every writer stores the same 1" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1392:5 | "row is this thread's private cache row and block its cached head; both cached words are read before the payload header overwrites them" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1407:5 | "row is this thread's private cache row; each cached block's slab is live while the block is cached, so its arena word is readable, and the block returns under that arena's lock" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1439:9 | "row is one of this thread's eight private cache rows" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1462:5 | "tcb is a live TCB whose eight cache rows start at @320" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1471:9 | "row is one of the TCB's eight cache rows, which only the thread running on it touches" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1496:13 | "row is one of the running TCB's eight private cache rows" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1539:9 | "row is one of the switched-out fiber's eight cache rows, which no thread runs on now" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1630:9 | "row is one of the running TCB's kept-mapping rows, which only the thread running on it touches" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1652:9 | "row is one of the running TCB's kept-mapping rows, which only the thread running on it touches" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1670:5 | "the shard's lock owns its class lists; the mapping's first word is no live payload once it is freed" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1741:13 | "the shard's lock owns its class lists and their link words" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1784:5 | "pointer's two header words and the aligned payload are wholly within this page-rounded class mapping" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1807:5 | "pointer is a live direct allocation of exactly `size` bytes at align 1 whose two header words name its mapping and the mapping's bytes; the mode and tracked-count words are aligned words read atomically on x86, as alloc_reserve and alloc_untrack read them; a refused mremap leaves the mapping as it was" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1847:9 | "row is this thread's private cache row" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1866:5 | "the caller holds the policy lock and cell is a counter in alloc_root" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1874:5 | "the aligned mode word is read atomically on x86; system allocation needs no policy lock" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1880:5 | "the policy lock exclusively owns the mode, cap and accounting words" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1909:5 | "the policy lock exclusively owns live bytes; restoration does not erase outstanding tracked blocks" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1923:5 | "the held policy lock serializes all native allocator configuration and reservations" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1940:5 | "the policy lock serializes restoration with native reserve and free; tracked blocks remain in the side table" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1954:5 | "the policy lock protects this bounded fact word in alloc_root" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1969:5 | "the private raw-heap node is fully initialized before linking under the policy/tracker lock" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1982:5 | "the process-lifetime tracker count is an aligned x86 word; a zero count avoids any lookup or lock" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1989:5 | "the policy/tracker lock exclusively owns all side-table links and count" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2290:5 | "reads the stack pointer register only; nothing is dereferenced" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2543:13 | "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row (TCB @320 + 16 per class, alloc_cache_row) and block its cached head, whose two cached words are read before the payload header overwrites them; an align &lt;= 8 payload at block + header is aligned because blocks start 32-aligned" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2590:13 | "as in jet_rt_alloc: GS:0 is the attached thread's TCB or the readable zero word; the aligned mode word is read atomically on x86; row is this thread's private cache row and block its cached head, whose two cached words are read before the payload header overwrites them; an align &lt;= 8 payload at block + header is aligned because blocks start 32-aligned" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2626:13 | "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the tracked count and the page-map root are aligned words read atomically, as alloc_untrack and alloc_page_region read them; row is this thread's private cache row; the lowering frees exactly once with the allocation's original layout, so the payload header is read before the block's cached words overwrite it" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2651:5 | "pointer is an align-8 payload being freed; its block reserved the count word 24 bytes before it" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2691:17 | "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose next word is read before the count overwrites it; the block's second word is its slab word, the payload header's; the payload at block + 24 is 8-aligned because blocks start 32-aligned" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2719:21 | "pointer is an active 8-byte-aligned allocation whose count word sits at pointer - 24" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2730:21 | "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the tracked count and the page-map root are aligned words read atomically, as alloc_untrack and alloc_page_region read them; row is this thread's private cache row of the size's class; the lowering frees exactly once with the allocation's original layout, so the payload header is read before the block's next word overwrites it; the block's second word stays its slab word; a count word with the zero-at-free mark takes the general entry, which wipes the payload" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2766:13 | "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row (TCB @320 + 16 per class, alloc_cache_row) and block its cached head, whose two cached words are read before the payload header overwrites them; an align &lt;= 8 payload at block + header is aligned because blocks start 32-aligned" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2811:17 | "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose next word is read before the count overwrites it; the block's second word is its slab word, the payload header's; the payload at block + 24 is 8-aligned because blocks start 32-aligned" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2854:13 | "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose two cached words are read before the payload header overwrites them; an align-1 payload at block + 16 needs no alignment" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2882:13 | "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the tracked count and the page-map root are aligned words read atomically, as alloc_untrack and alloc_page_region read them; row is this thread's private cache row of the size's class; the caller frees exactly once with the allocation's original layout, so the payload header is read before the block's cached words overwrite it" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2920:9 | "row is this thread's private cache row; the lowering frees exactly once with the allocation's original layout, so the payload header is read before the block's cached words overwrite it" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2936:5 | "the lowering returns this still-live direct allocation with exactly its original size and alignment" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2948:5 | "the caller's live payload header names its slab, whose arena word is fixed when the slab is created" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2953:5 | "the lowering frees exactly once with the allocation's original layout; its slab remains live until this last payload is returned under its arena's lock" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3019:5 | "the fresh state page is private to initialization, which precedes every allocation" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3022:5 | "checked-heap start runs during runtime-init, before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3036:5 | "the state page's stub word, written only here" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3043:5 | "the fresh stub page is private until its address is stored; it becomes read+execute before any call" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3062:5 | "the frame stub (alloc_frames_start) only copies rbp to rax and returns; a missing stub leaves no chain" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3070:13 | "frame is an active caller's [saved rbp][return address] pair on this thread's stack: each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3075:9 | "out lends count writable words: a checked block's chain words or a trap's scratch page" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3090:5 | "the frame stub (alloc_frames_start) only copies rbp to rax and returns; a missing stub leaves no chain" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3099:9 | "frame is an active caller's [saved rbp][return address] pair on this thread's stack: each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3106:13 | "into lends count writable words: a host call row's site words" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3140:5 | "block is this caller's fresh heap block of prefix + size + 8 bytes; every word written lies in block .. pointer + size + 8" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3176:5 | "a checked payload's canary word precedes it; the quarantine lock orders racing frees of one block and guards the live list" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3190:5 | "the live canary proves pointer is a checked payload whose header and tail this free now owns" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3203:5 | "the quarantine lock owns the ring and its counters; every parked block is freed and owned by the quarantine" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3238:5 | "aligned whole-word stores; each checked take or give loads its observer word once" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3250:5 | "the observation start runs before the entry; a take links a block only once the entry starts the list" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3265:5 | "an aligned whole-word store; a take on the observation's writer thread that loads the switch before it links no block, which its free leaves alone" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3277:5 | "an aligned whole-word store; a take that loads the word before it is a take of another thread's" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3292:5 | "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); only an attached TCB's own-takes word is read" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3314:5 | "GS:0 is the attached thread's TCB, whose own-takes word only this thread writes; an unattached thread's takes link no block, so it keeps no count" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3325:5 | "pointer is this take's fresh checked payload, whose freeing-chain words are unused while it lives; the held quarantine lock guards the list and its blocks' link words" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3338:5 | "the live canary proves pointer a checked payload; the held quarantine lock guards the list and its blocks' link words" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3356:5 | "the held quarantine lock guards the count" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3372:1 | "pointer is 0 or a tracked live payload of the held live list" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3379:1 | "pointer is a tracked live payload of the held live list" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3390:1 | "the caller holds the live list (alloc_check_track_hold), or is a snapshot's forked child, whose one thread is the holder, and puts the head back before it lets the list go" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3402:5 | "the frame stub (alloc_frames_start) only copies rbp to rax and returns; a missing stub leaves no chain" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3408:5 | "frame is this call's live [saved rbp][return address] pair on this thread's stack" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3416:5 | "the freeing caller owns size payload bytes at pointer" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3431:5 | "pointer is a parked checked payload owned by the quarantine; its header, payload and tail stay mapped until retired" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3458:5 | "the freed canary proved the checked header" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3467:5 | "pointer is an inspected parked checked payload; its header still names the enclosing block and layout" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3498:5 | "the quarantine lock owns the ring and its counters" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3514:5 | "data lends length readable bytes; write retains no pointer" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3551:5 | "path is a fresh private page; the image is mapped read-only and only read" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3575:5 | "image is a read-only private mapping of this executable's ELF64 file; its program header table lies inside it" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3604:9 | "image is a read-only private mapping of this executable's ELF64 file; every offset read comes from its own section and symbol tables" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3647:9 | "words lends count readable chain words" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3693:9 | "the live canary proved the checked header" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3742:5 | "remaining is in 1..=8, so write borrows only the initialized stack word; a short write advances within it" |
-| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3809:5 | "the stack-word syscalls unblock SIGABRT and, if necessary, restore its default disposition before raising it again; no heap pointer is needed" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 206:5 | "pointer is a fresh payload whose align &gt;= 8 block reserved the word 24 bytes before it" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 214:5 | "pointer is an align &gt;= 8 payload being freed with its allocated size; its block reserved the count word 24 bytes before it" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 349:5 | "the root and span tables are process-lifetime mappings, zero where nothing is registered, whose aligned words are read atomically on x86" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 380:5 | "the caller holds the page lock, which serializes every table write; a fresh table is zero-filled before the aligned store that publishes it" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 405:5 | "the root and span tables of the range are mapped for the process's lifetime, and each unit's aligned word is written only by the range's owner" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 535:9 | "row is the running TCB's own run stack of this class, and the link word of a run on it is this thread's alone" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 610:5 | "row is the running TCB's own run stack of this class, and the ended run's link word is no other thread's" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 784:5 | "runtime-init runs before any other thread exists; the fresh state page is private to initialization, which precedes every allocation" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 801:5 | "runtime-init runs before any other thread exists" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 830:5 | "initialization wrote the arena table word once, before any allocation" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 849:5 | "GS:0 is the attached thread's TCB or, unattached, the readable zero word; an unattached thread only reads its stack pointer register" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 872:9 | "the live totals are process-lifetime arena words; the quiescent caller needs no lock to read them" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 901:5 | "root is an aligned lock word in the process-lifetime state mapping; CAS/xchg acquire all metadata it protects and the futex wait only reads that word" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 922:5 | "the calling thread holds this lock; xchg publishes its completed metadata updates and reports sleepers, and the futex wake only names the word" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 971:5 | "slab and its linked neighbors are live heap-owned headers protected by the held heap lock" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 989:5 | "head and slab are live heap-owned metadata protected by the held heap lock" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1229:5 | "the slab is this arena's alone: fresh from its region or off the free-slab stack; the held arena lock excludes all list readers" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1273:5 | "the held arena lock protects the class list, the slab's free links, carve word and live count, the retained count and the arena live total; row is the caller's exclusive cache row; the blocks leave the slab before any caller sees them" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1322:5 | "the held arena lock protects the slab's free links, carve word, live count, class list, retained count and live total; the block is no longer any payload or cache entry" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1355:5 | "the held arena lock makes the arena's scratch row exclusive; it is emptied again before the lock is released" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1364:5 | "block is this caller's exclusive block; its two cached words are read before the payload header overwrites them" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1379:5 | "row is this thread's private cache row" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1397:5 | "row is this thread's private cache row; the flag is idempotent: every writer stores the same 1" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1412:5 | "row is this thread's private cache row and block its cached head; both cached words are read before the payload header overwrites them" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1427:5 | "row is this thread's private cache row; each cached block's slab is live while the block is cached, so its arena word is readable, and the block returns under that arena's lock" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1459:9 | "row is one of this thread's eight private cache rows" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1482:5 | "tcb is a live TCB whose eight cache rows start at @320" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1491:9 | "row is one of the TCB's eight cache rows, which only the thread running on it touches" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1516:13 | "row is one of the running TCB's eight private cache rows" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1559:9 | "row is one of the switched-out fiber's eight cache rows, which no thread runs on now" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1650:9 | "row is one of the running TCB's kept-mapping rows, which only the thread running on it touches" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1672:9 | "row is one of the running TCB's kept-mapping rows, which only the thread running on it touches" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1690:5 | "the shard's lock owns its class lists; the mapping's first word is no live payload once it is freed" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1761:13 | "the shard's lock owns its class lists and their link words" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1804:5 | "pointer's two header words and the aligned payload are wholly within this page-rounded class mapping" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1827:5 | "pointer is a live direct allocation of exactly `size` bytes at align 1 whose two header words name its mapping and the mapping's bytes; the mode and tracked-count words are aligned words read atomically on x86, as alloc_reserve and alloc_untrack read them; a refused mremap leaves the mapping as it was" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1867:9 | "row is this thread's private cache row" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1886:5 | "the caller holds the policy lock and cell is a counter in alloc_root" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1898:5 | "the aligned mode word is read atomically on x86; system allocation needs no policy lock" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1904:5 | "the policy lock exclusively owns the mode, cap and accounting words" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1933:5 | "the policy lock exclusively owns live bytes; restoration does not erase outstanding tracked blocks" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1947:5 | "the held policy lock serializes all native allocator configuration and reservations" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1964:5 | "the policy lock serializes restoration with native reserve and free; tracked blocks remain in the side table" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1978:5 | "the policy lock protects this bounded fact word in alloc_root" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 1993:5 | "the private raw-heap node is fully initialized before linking under the policy/tracker lock" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2006:5 | "the process-lifetime tracker count is an aligned x86 word; a zero count avoids any lookup or lock" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2013:5 | "the policy/tracker lock exclusively owns all side-table links and count" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2320:5 | "reads the stack pointer register only; nothing is dereferenced" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2639:13 | "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row (TCB @320 + 16 per class, alloc_cache_row) and block its cached head, whose two cached words are read before the payload header overwrites them; an align &lt;= 8 payload at block + header is aligned because blocks start 32-aligned" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2714:13 | "as in jet_rt_alloc: GS:0 is the attached thread's TCB or the readable zero word; the aligned mode word is read atomically on x86; row is this thread's private cache row and block its cached head, whose two cached words are read before the payload header overwrites them; an align &lt;= 8 payload at block + header is aligned because blocks start 32-aligned" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2750:13 | "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the tracked count and the page-map root are aligned words read atomically, as alloc_untrack and alloc_page_region read them; row is this thread's private cache row; the lowering frees exactly once with the allocation's original layout, so the payload header is read before the block's cached words overwrite it" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2775:5 | "pointer is an align-8 payload being freed; its block reserved the count word 24 bytes before it" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2815:17 | "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose next word is read before the count overwrites it; the block's second word is its slab word, the payload header's; the payload at block + 24 is 8-aligned because blocks start 32-aligned" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2843:21 | "pointer is an active 8-byte-aligned allocation whose count word sits at pointer - 24" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2854:21 | "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the tracked count and the page-map root are aligned words read atomically, as alloc_untrack and alloc_page_region read them; row is this thread's private cache row of the size's class; the lowering frees exactly once with the allocation's original layout, so the payload header is read before the block's next word overwrites it; the block's second word stays its slab word; a count word with the zero-at-free mark takes the general entry, which wipes the payload" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2890:13 | "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row (TCB @320 + 16 per class, alloc_cache_row) and block its cached head, whose two cached words are read before the payload header overwrites them; an align &lt;= 8 payload at block + header is aligned because blocks start 32-aligned" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2935:17 | "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose next word is read before the count overwrites it; the block's second word is its slab word, the payload header's; the payload at block + 24 is 8-aligned because blocks start 32-aligned" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 2978:13 | "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the aligned mode word is read atomically on x86, as alloc_reserve reads it; row is this thread's private cache row of the size's class and block its cached head, whose two cached words are read before the payload header overwrites them; an align-1 payload at block + 16 needs no alignment" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3006:13 | "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); the tracked count and the page-map root are aligned words read atomically, as alloc_untrack and alloc_page_region read them; row is this thread's private cache row of the size's class; the caller frees exactly once with the allocation's original layout, so the payload header is read before the block's cached words overwrite it" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3044:9 | "row is this thread's private cache row; the lowering frees exactly once with the allocation's original layout, so the payload header is read before the block's cached words overwrite it" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3060:5 | "the lowering returns this still-live direct allocation with exactly its original size and alignment" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3072:5 | "the caller's live payload header names its slab, whose arena word is fixed when the slab is created" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3077:5 | "the lowering frees exactly once with the allocation's original layout; its slab remains live until this last payload is returned under its arena's lock" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3143:5 | "the fresh state page is private to initialization, which precedes every allocation" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3148:5 | "checked-heap start runs during runtime-init, before any other thread exists" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3163:5 | "the state page's stub word, written only here" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3170:5 | "the fresh stub page is private until its address is stored; it becomes read+execute before any call" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3189:5 | "the frame stub (alloc_frames_start) only copies rbp to rax and returns; a missing stub leaves no chain" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3197:13 | "frame is an active caller's [saved rbp][return address] pair on this thread's stack: each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3202:9 | "out lends count writable words: a checked block's chain words or a trap's scratch page" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3217:5 | "the frame stub (alloc_frames_start) only copies rbp to rax and returns; a missing stub leaves no chain" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3226:9 | "frame is an active caller's [saved rbp][return address] pair on this thread's stack: each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3233:13 | "into lends count writable words: a host call row's site words" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3267:5 | "block is this caller's fresh heap block of prefix + size + 8 bytes; every word written lies in block .. pointer + size + 8" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3306:5 | "a checked payload's canary word precedes it; the quarantine lock orders racing frees of one block and guards the live list" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3320:5 | "the live canary proves pointer is a checked payload whose header and tail this free now owns" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3333:5 | "the quarantine lock owns the ring and its counters; every parked block is freed and owned by the quarantine" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3368:5 | "aligned whole-word stores; each checked take or give loads its observer word once" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3381:5 | "the observation start runs before the entry; a take links a block of the runtime's own until the entry starts the list" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3399:5 | "an aligned whole-word store; a take on the observation's writer thread that loads the switch before it links no block, which its free leaves alone" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3423:5 | "an aligned whole-word store; a take that loads the word before it is a take of another thread's" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3438:5 | "GS:0 is the attached thread's TCB or, unattached, the readable zero word (thread_base); only an attached TCB's own-takes word is read" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3460:5 | "GS:0 is the attached thread's TCB, whose own-takes word only this thread writes; an unattached thread's takes link no block, so it keeps no count" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3471:5 | "pointer is this take's fresh checked payload, whose freeing-chain words are unused while it lives; the held quarantine lock guards the list and its blocks' link words" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3484:5 | "the live canary proves pointer a checked payload; the held quarantine lock guards the list and its blocks' link words" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3502:5 | "the held quarantine lock guards the count" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3520:1 | "pointer is 0 or a tracked live payload of the held live list" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3530:1 | "pointer is a tracked live payload of the held live list" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3541:1 | "the caller holds the live list (alloc_check_track_hold), or is a snapshot's forked child, whose one thread is the holder, and puts the head back before it lets the list go" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3553:5 | "the frame stub (alloc_frames_start) only copies rbp to rax and returns; a missing stub leaves no chain" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3559:5 | "frame is this call's live [saved rbp][return address] pair on this thread's stack" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3567:5 | "the freeing caller owns size payload bytes at pointer" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3582:5 | "pointer is a parked checked payload owned by the quarantine; its header, payload and tail stay mapped until retired" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3609:5 | "the freed canary proved the checked header" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3618:5 | "pointer is an inspected parked checked payload; its header still names the enclosing block and layout" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3666:5 | "the quarantine lock owns the ring and its counters" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3708:5 | "the held quarantine lock guards the live list and its blocks' link words" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3737:5 | "sorted is this walk's fresh mapping of count entries; the held lock guards the list" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3751:9 | "index is below count: its entry, its mark and the stack's next slot lie in the walk's mapping, and its block is a live payload of the held list" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3762:5 | "the held quarantine lock guards the head, which goes back below" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3768:5 | "image is a read-only private mapping of this executable's ELF64 file; its program header table lies inside it" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3778:9 | "each program header lies inside the image's table" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3790:5 | "the head this walk took from the live list goes back before the list is let go" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3799:9 | "the held registry mutex guards its live-TCB list" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3807:13 | "at + 1 is below the live-TCB list's length" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3822:9 | "the stack and index words lie in this walk's mapping" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3839:9 | "slot is a word of a loaded writable segment, of a runtime root or TCB, or of a live payload of the held list" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3857:9 | "middle is below count, an entry of the witness's index" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3867:5 | "found is below count; its entry, mark and the stack's next slot lie in the witness's mapping" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3891:9 | "index is below count; its entry and mark lie in the witness's mapping" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3912:9 | "index is below count; its entry and mark lie in the witness's mapping" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3920:17 | "other is below count; its entry and mark lie in the witness's mapping, and its block is a live payload of the held list" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 3953:1 | "first and second are live payloads of the held list" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 4022:5 | "path is a fresh private page; the image is mapped read-only and only read" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 4046:5 | "image is a read-only private mapping of this executable's ELF64 file; its program header table lies inside it" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 4075:9 | "image is a read-only private mapping of this executable's ELF64 file; every offset read comes from its own section and symbol tables" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 4118:9 | "words lends count readable chain words" |
+| Compiler | Compiler/JetRuntime/Source/Alloc.jet | 4164:9 | "the live canary proved the checked header" |
 | Compiler | Compiler/JetRuntime/Source/Authority.jet | 405:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/CABISession.jet | 21:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/CABISession.jet | 27:5 | "runtime-init runs before any other thread exists" |
@@ -13360,144 +13330,58 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/Channel.jet | 442:5 | "caller holds the channel mutex" |
 | Compiler | Compiler/JetRuntime/Source/Channel.jet | 474:5 | "channel mutex is held for channel_select_remove" |
 | Compiler | Compiler/JetRuntime/Source/Channel.jet | 517:5 | "node is freshly allocated and unpublished" |
-| Compiler | Compiler/JetRuntime/Source/CompilerFS.jet | 254:9 | "the prefix remains terminated and scratch lends 128 writable portable stat-fact bytes" |
-| Compiler | Compiler/JetRuntime/Source/CompilerFS.jet | 277:5 | "name is NUL-terminated and scratch lends 128 writable portable stat-fact bytes" |
 | Compiler | Compiler/JetRuntime/Source/CompilerHost.jet | 12:5 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/CompilerHost.jet | 164:5 | "page is a fresh private page: the path, then the [type, value] pairs read into it" |
 | Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 92:5 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 496:5 | "the descriptor is this map's own; mmap creates exactly length read-only private bytes; the map owner alone unmaps them" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 509:5 | "the descriptor is this map's own, open for reading and writing under its exclusive lock; mmap creates exactly length shared writable bytes; the map owner alone unmaps them" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 522:5 | "the map owner unmaps its own mapping once, after its pages left the sentry's live storage" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 531:5 | "closes a temp-file descriptor this map alone owns" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 539:5 | "fcntl releases the lease on the map's own descriptor" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 550:5 | "fstatfs writes one 120-byte statfs into the map's 160-byte scratch" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 606:5 | "FICLONE shares the file's blocks with the empty unnamed spare this map owns" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 624:9 | "copy_file_range and sendfile move bytes between two descriptors this map owns; the offset word is the caller's" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 639:9 | "ftruncate sizes the unnamed temp file this map owns" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 681:5 | "fcntl names the lease-break signal for, then takes a read lease on, the map's own read-only descriptor" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 733:9 | "rt_sigaction borrows the four-word action on the stack; the handler is this runtime's three-word C-ABI export and the restorer its rt_sigreturn rail" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 737:9 | "written under the map registry mutex, before any lease can name a slot" |
-| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 833:5 | "MAP_FIXED replaces exactly the held map's own read-only private pages with the same length of its copy; borrowed views keep their addresses" |
+| Compiler | Compiler/JetRuntime/Source/CompilerMapped.jet | 730:9 | "written under the map registry mutex, before any lease can name a slot" |
 | Compiler | Compiler/JetRuntime/Source/Comptime.jet | 18:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/ComptimeServe.jet | 107:5 | "the filter is installed once, on the image's only thread, before any call it traps" |
-| Compiler | Compiler/JetRuntime/Source/ComptimeServe.jet | 159:13 | "the step word is set on the image's only serving thread, before the call that spends it" |
-| Compiler | Compiler/JetRuntime/Source/ComptimeServe.jet | 207:13 | "the compiler admits between calls of the one thread it drives; the handler only reads the flag" |
-| Compiler | Compiler/JetRuntime/Source/ComptimeServe.jet | 222:5 | "the serve entry runs once, on the image's only thread, before it serves" |
+| Compiler | Compiler/JetRuntime/Source/ComptimeServe.jet | 153:13 | "the step word is set on the image's only serving thread, before the call that spends it" |
+| Compiler | Compiler/JetRuntime/Source/ComptimeServe.jet | 201:13 | "the compiler admits between calls of the one thread it drives; the handler only reads the flag" |
+| Compiler | Compiler/JetRuntime/Source/ComptimeServe.jet | 216:5 | "the serve entry runs once, on the image's only thread, before it serves" |
 | Compiler | Compiler/JetRuntime/Source/Context.jet | 1262:5 | "an idempotent install: every writer stores the same code address" |
-| Compiler | Compiler/JetRuntime/Source/Coverage.jet | 25:5 | "runtime-init runs before any other thread exists" |
+| Compiler | Compiler/JetRuntime/Source/Coverage.jet | 37:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/CryptoAES.jet | 26:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/CryptoAES.jet | 71:5 | "the caller holds (rounds + 1) round keys at keys and four blocks at src, mask and out" |
 | Compiler | Compiler/JetRuntime/Source/CryptoAES.jet | 99:5 | "the caller holds (rounds + 1) round keys at keys and one block at src, pre, post, out and chain" |
 | Compiler | Compiler/JetRuntime/Source/CryptoAES.jet | 242:5 | "y and h hold one block, the range check keeps every block inside the length borrowed bytes, and the powers table holds four" |
 | Compiler | Compiler/JetRuntime/Source/CryptoEntropy.jet | 23:5 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/CryptoEntropy.jet | 69:5 | "Linux getrandom flags0 writes only the exclusively borrowed writable span and retains no address; kernel negative errno is preserved" |
+| Compiler | Compiler/JetRuntime/Source/DevState.jet | 47:5 | "the entry restores its cells before any other thread exists" |
+| Compiler | Compiler/JetRuntime/Source/DevState.jet | 154:9 | "only the entry's restores, before any other thread, grow the table" |
+| Compiler | Compiler/JetRuntime/Source/DevState.jet | 166:5 | "only the entry's restores, before any other thread, add cells" |
 | Compiler | Compiler/JetRuntime/Source/DynCodec.jet | 137:9 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/DynCodec.jet | 167:9 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/FFICallback.jet | 56:9 | "published under thread_tls_registry lock and never freed" |
-| Compiler | Compiler/JetRuntime/Source/FFICallback.jet | 73:5 | "ARCH_GET_GS probes the caller's GS base without dereferencing it" |
-| Compiler | Compiler/JetRuntime/Source/Fault.jet | 63:5 | "the image's entry calls this before it starts any other thread" |
-| Compiler | Compiler/JetRuntime/Source/Fault.jet | 82:9 | "jet_rt_main calls this on the main thread before the entry runs" |
-| Compiler | Compiler/JetRuntime/Source/Fault.jet | 101:5 | "rt_sigaction borrows the four-word action on the stack; handler is this runtime's C-ABI export with the (signal, info, context) signature" |
-| Compiler | Compiler/JetRuntime/Source/Fault.jet | 114:5 | "stack is a fresh private mapping; sigaltstack copies its first three words (ss_sp, ss_flags, ss_size)" |
-| Compiler | Compiler/JetRuntime/Source/Fault.jet | 134:5 | "stack is this thread's registered alternate stack, unused outside a handler; sigaltstack copies its first three words" |
-| Compiler | Compiler/JetRuntime/Source/Fault.jet | 181:5 | "rt_sigaction borrows the four-word SIG_DFL action on the stack; tgkill signals this thread" |
-| Compiler | Compiler/JetRuntime/Source/Fault.jet | 243:5 | "stub is a fresh private page that holds `mov rax, rbp; ret` and becomes read+execute before the call" |
-| Compiler | Compiler/JetRuntime/Source/Fault.jet | 255:5 | "frame is an active caller's [saved rbp][return address] pair on this thread's stack" |
-| Compiler | Compiler/JetRuntime/Source/Fault.jet | 263:5 | "each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on this thread's chain" |
-| Compiler | Compiler/JetRuntime/Source/Fault.jet | 315:9 | "path is a fresh private page; the executable is mapped read-only and only read" |
-| Compiler | Compiler/JetRuntime/Source/Fault.jet | 442:5 | "the trace made this mapping and holds no pointer into it past this call" |
-| Compiler | Compiler/JetRuntime/Source/Fault.jet | 550:5 | "image is a read-only mapping of this executable's ELF64 file; every offset read comes from its own header and section table" |
-| Compiler | Compiler/JetRuntime/Source/Fault.jet | 636:9 | "frame is an active caller's [saved rbp][return address] pair on this thread's stack" |
-| Compiler | Compiler/JetRuntime/Source/Fault.jet | 649:9 | "each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on this thread's chain" |
-| Compiler | Compiler/JetRuntime/Source/Fault.jet | 724:9 | "block + 12 is inside this block, which lies in the read-only table" |
-| Compiler | Compiler/JetRuntime/Source/Fault.jet | 831:5 | "at lies in a mapping the trace reads: the executable's read-only ELF header, program or section table, notes or location table, or the page the host's frames were written to" |
+| Compiler | Compiler/JetRuntime/Source/Fault.jet | 67:5 | "the image's entry calls this before it starts any other thread" |
+| Compiler | Compiler/JetRuntime/Source/Fault.jet | 86:9 | "jet_rt_main calls this on the main thread before the entry runs" |
+| Compiler | Compiler/JetRuntime/Source/Fault.jet | 120:5 | "stack is a fresh private mapping; sigaltstack copies its first three words (ss_sp, ss_flags, ss_size)" |
+| Compiler | Compiler/JetRuntime/Source/Fault.jet | 140:5 | "stack is this thread's registered alternate stack, unused outside a handler; sigaltstack copies its first three words" |
+| Compiler | Compiler/JetRuntime/Source/Fault.jet | 251:5 | "stub is a fresh private page that holds `mov rax, rbp; ret` and becomes read+execute before the call" |
+| Compiler | Compiler/JetRuntime/Source/Fault.jet | 263:5 | "frame is an active caller's [saved rbp][return address] pair on this thread's stack" |
+| Compiler | Compiler/JetRuntime/Source/Fault.jet | 271:5 | "each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on this thread's chain" |
+| Compiler | Compiler/JetRuntime/Source/Fault.jet | 323:9 | "path is a fresh private page; the executable is mapped read-only and only read" |
+| Compiler | Compiler/JetRuntime/Source/Fault.jet | 557:5 | "image is a read-only mapping of this executable's ELF64 file; every offset read comes from its own header and section table" |
+| Compiler | Compiler/JetRuntime/Source/Fault.jet | 643:9 | "frame is an active caller's [saved rbp][return address] pair on this thread's stack" |
+| Compiler | Compiler/JetRuntime/Source/Fault.jet | 656:9 | "each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on this thread's chain" |
+| Compiler | Compiler/JetRuntime/Source/Fault.jet | 731:9 | "block + 12 is inside this block, which lies in the read-only table" |
+| Compiler | Compiler/JetRuntime/Source/Fault.jet | 838:5 | "at lies in a mapping the trace reads: the executable's read-only ELF header, program or section table, notes or location table, or the page the host's frames were written to" |
 | Compiler | Compiler/JetRuntime/Source/FaultAllocation.jet | 21:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/FaultSchedule.jet | 37:9 | "an idempotent install: every writer stores the same code address" |
 | Compiler | Compiler/JetRuntime/Source/Fiber.jet | 133:5 | "the carrier saved its stack at carrier+16 when it switched to this fiber and runs nothing else until this switch resumes it" |
-| Compiler | Compiler/JetRuntime/Source/Fiber.jet | 164:5 | "sched_yield retains no memory and yields this OS thread" |
-| Compiler | Compiler/JetRuntime/Source/Fiber.jet | 234:9 | "base is a live self-addressed TCB this carrier runs on until its next switch, and the kernel reported FSGSBASE" |
-| Compiler | Compiler/JetRuntime/Source/Fiber.jet | 270:9 | "the fiber's saved stack is owned by no running thread: it is fresh, pooled or committed PARKED/RUNNABLE, and this carrier alone took it" |
-| Compiler | Compiler/JetRuntime/Source/Fiber.jet | 356:9 | "an idempotent install: every writer stores 1, and a carrier that read the old 0 left its slice unstamped, which the read below stamps" |
-| Compiler | Compiler/JetRuntime/Source/Fiber.jet | 483:13 | "written once, under the scheduler root lock, before any fiber can wait; a reader sees 0 (no fiber waiter exists) or the lot" |
-| Compiler | Compiler/JetRuntime/Source/Fiber.jet | 560:9 | "a fresh private anonymous stack mapping, unreserved until touched" |
-| Compiler | Compiler/JetRuntime/Source/Fiber.jet | 725:9 | "sched_yield retains no memory; the firing carrier clears the word right after its wake" |
-| Compiler | Compiler/JetRuntime/Source/FilesPathOps.jet | 37:5 | "the terminated raw path and the 128-byte stat fact row are live for the syscall" |
-| Compiler | Compiler/JetRuntime/Source/FilesStreams.jet | 39:9 | "the freshly opened owned descriptor and the 128-byte stat fact row are live for fstat" |
+| Compiler | Compiler/JetRuntime/Source/Fiber.jet | 232:9 | "base is a live self-addressed TCB this carrier runs on until its next switch, and the kernel reported FSGSBASE" |
+| Compiler | Compiler/JetRuntime/Source/Fiber.jet | 268:9 | "the fiber's saved stack is owned by no running thread: it is fresh, pooled or committed PARKED/RUNNABLE, and this carrier alone took it" |
+| Compiler | Compiler/JetRuntime/Source/Fiber.jet | 354:9 | "an idempotent install: every writer stores 1, and a carrier that read the old 0 left its slice unstamped, which the read below stamps" |
+| Compiler | Compiler/JetRuntime/Source/Fiber.jet | 481:13 | "written once, under the scheduler root lock, before any fiber can wait; a reader sees 0 (no fiber waiter exists) or the lot" |
 | Compiler | Compiler/JetRuntime/Source/FilesWalk.jet | 66:5 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/Host.jet | 55:5 | "TCGETS writes its termios into the fresh mapping's scratch at 32 and retains no pointer" |
-| Compiler | Compiler/JetRuntime/Source/Host.jet | 59:5 | "runtime startup publishes the root before any program thread exists" |
-| Compiler | Compiler/JetRuntime/Source/Host.jet | 70:5 | "rt_sigaction synchronously borrows the four-word SIG_IGN action; no signal handler or restorer runs for ignored SIGPIPE" |
-| Compiler | Compiler/JetRuntime/Source/Host.jet | 89:5 | "the caller lends length readable bytes for the complete synchronous write" |
-| Compiler | Compiler/JetRuntime/Source/Host.jet | 106:5 | "the caller lends length readable bytes; writev borrows its own LF until return" |
-| Compiler | Compiler/JetRuntime/Source/Host.jet | 135:5 | "cpuid only reports processor identification" |
-| Compiler | Compiler/JetRuntime/Source/Host.jet | 153:5 | "jet debug patches host_stdout_direct out of band through X64_DEBUG_EVAL_STORAGE" |
-| Compiler | Compiler/JetRuntime/Source/Host.jet | 164:5 | "the output lock exclusively owns the initialized buffer and length; write borrows its pending bytes" |
-| Compiler | Compiler/JetRuntime/Source/Host.jet | 313:5 | "the held host lock lends enough scratch for Linux TCGETS" |
-| Compiler | Compiler/JetRuntime/Source/Host.jet | 467:5 | "an idempotent install: every writer stores the same code address" |
+| Compiler | Compiler/JetRuntime/Source/Host.jet | 58:5 | "runtime startup publishes the root before any program thread exists" |
+| Compiler | Compiler/JetRuntime/Source/Host.jet | 130:5 | "cpuid only reports processor identification" |
+| Compiler | Compiler/JetRuntime/Source/Host.jet | 148:5 | "jet debug patches host_stdout_direct out of band through X64_DEBUG_EVAL_STORAGE" |
+| Compiler | Compiler/JetRuntime/Source/Host.jet | 459:5 | "an idempotent install: every writer stores the same code address" |
 | Compiler | Compiler/JetRuntime/Source/HostDBVfs.jet | 400:5 | "serialized under Core/DB init_os_trace exclusive guard" |
 | Compiler | Compiler/JetRuntime/Source/HostDescriptors.jet | 40:5 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/HostDescriptors.jet | 180:9 | "bytes owns cap writable bytes; pread retains no pointer and the caller's Fd keeps the descriptor open" |
-| Compiler | Compiler/JetRuntime/Source/HostDescriptors.jet | 373:9 | "scratch lends the pollfd and timespec and ppoll retains neither; the caller's Fd keeps the descriptor open" |
-| Compiler | Compiler/JetRuntime/Source/HostDescriptors.jet | 400:9 | "bytes owns cap writable bytes; read retains no pointer and the caller's Fd keeps the descriptor open" |
-| Compiler | Compiler/JetRuntime/Source/HostDescriptors.jet | 436:9 | "packed lends count bytes; write retains no pointer and the caller's Fd keeps the descriptor open" |
-| Compiler | Compiler/JetRuntime/Source/HostDirectoryList.jet | 9:9 | "getdents supplies a live terminated name; openat describes the entry without following links" |
-| Compiler | Compiler/JetRuntime/Source/HostDirectoryList.jet | 15:13 | "the owned descriptor and full Linux stat buffer live through fstat and close" |
-| Compiler | Compiler/JetRuntime/Source/HostDirectoryList.jet | 47:9 | "an owned fresh directory descriptor and writable getdents64 buffer" |
-| Compiler | Compiler/JetRuntime/Source/HostDirectoryList.jet | 82:5 | "close the fresh stream descriptor once after reading" |
-| Compiler | Compiler/JetRuntime/Source/HostFileLock.jet | 83:5 | "the borrowed lock descriptor and 128 writable stat-fact bytes live through fstat" |
-| Compiler | Compiler/JetRuntime/Source/HostFiles.jet | 340:9 | "the caller lends 128 writable bytes for portable stat facts" |
-| Compiler | Compiler/JetRuntime/Source/HostFiles.jet | 438:5 | "the terminated borrowed path and 128-byte stat fact output are live for the syscall" |
-| Compiler | Compiler/JetRuntime/Source/HostFiles.jet | 507:9 | "the held directory and terminated source-approved single name stay live through openat" |
-| Compiler | Compiler/JetRuntime/Source/HostFiles.jet | 529:9 | "the held directory and terminated final name live through O_PATH&#124;O_NOFOLLOW&#124;O_CLOEXEC openat; no read access or link traversal" |
-| Compiler | Compiler/JetRuntime/Source/HostFiles.jet | 537:9 | "openat returned an exclusively owned descriptor and the caller lends StatFacts128; fstat copies initialized scalar facts" |
-| Compiler | Compiler/JetRuntime/Source/HostFiles.jet | 567:9 | "the descriptor is held live, output begins with the borrowed empty pathname, statx writes only its private stack frame" |
-| Compiler | Compiler/JetRuntime/Source/HostFiles.jet | 578:5 | "the terminated source-approved path and three writable birth-time output words stay live through statx" |
-| Compiler | Compiler/JetRuntime/Source/HostFiles.jet | 636:5 | "both terminated borrowed names and the caller's optional compact byte output remain live only through lgetxattr" |
-| Compiler | Compiler/JetRuntime/Source/HostFiles.jet | 667:9 | "the held directory, terminated plain name and writable byte range are borrowed only through readlinkat" |
-| Compiler | Compiler/JetRuntime/Source/HostFiles.jet | 695:5 | "held directory duplicates and terminated names prevent any descriptor-close/reuse race during renameat2" |
-| Compiler | Compiler/JetRuntime/Source/HostFiles.jet | 719:9 | "the held fd and stack-local source-validated winsize word live only through ioctl" |
 | Compiler | Compiler/JetRuntime/Source/HostHeldDirectory.jet | 19:5 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/HostHeldDirectory.jet | 222:13 | "the owned walk descriptor and terminated part live through openat" |
-| Compiler | Compiler/JetRuntime/Source/HostHeldDirectory.jet | 286:13 | "the walk directory and terminated final part live through openat" |
-| Compiler | Compiler/JetRuntime/Source/HostHeldDirectory.jet | 446:5 | "the terminated borrowed path and the 256-byte statx buffer are live for the syscall" |
-| Compiler | Compiler/JetRuntime/Source/HostHeldDirectory.jet | 548:13 | "the walk directory and terminated final part live through O_PATH&#124;O_NOFOLLOW&#124;O_CLOEXEC openat" |
-| Compiler | Compiler/JetRuntime/Source/HostHeldDirectory.jet | 554:17 | "the owned O_PATH descriptor and the caller's 128-byte stat facts live through fstat" |
-| Compiler | Compiler/JetRuntime/Source/HostHeldDirectory.jet | 561:21 | "the owned O_PATH descriptor, birth's zeroed empty pathname and three writable words live through statx" |
-| Compiler | Compiler/JetRuntime/Source/HostHeldDirectory.jet | 640:5 | "both walk directories and terminated final parts live through renameat/renameat2" |
-| Compiler | Compiler/JetRuntime/Source/HostHeldDirectory.jet | 654:9 | "both walk directories and terminated final parts live through linkat" |
-| Compiler | Compiler/JetRuntime/Source/HostNetLookup.jet | 271:5 | "socket(AF_UNIX, SOCK_DGRAM&#124;SOCK_CLOEXEC, 0) takes no pointer" |
-| Compiler | Compiler/JetRuntime/Source/HostNetLookup.jet | 286:5 | "ioctl(SIOCGIFINDEX) reads and writes exactly the owned 40-byte ifreq; close releases the descriptor opened here" |
-| Compiler | Compiler/JetRuntime/Source/HostNetLookup.jet | 348:5 | "open(2) reads the owned NUL-terminated path; O_RDONLY&#124;O_CLOEXEC retains no pointer" |
-| Compiler | Compiler/JetRuntime/Source/HostNetLookup.jet | 364:5 | "close(2) releases the descriptor lk_open opened" |
-| Compiler | Compiler/JetRuntime/Source/HostNetLookup.jet | 380:9 | "read(2) fills at most LK_READ bytes of the reader's owned buffer" |
 | Compiler | Compiler/JetRuntime/Source/HostNetPoller.jet | 45:5 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/HostNetPoller.jet | 104:5 | "the shard lock owns a packed 12B epoll_event; state retains the native fd through this synchronous call" |
-| Compiler | Compiler/JetRuntime/Source/HostNetPoller.jet | 140:9 | "events owns 64 packed epoll_event entries; epoll_wait retains no buffer pointer" |
-| Compiler | Compiler/JetRuntime/Source/HostParallelism.jet | 485:5 | "sched_getaffinity writes at most the owned 128-byte mask; pid0 names this thread" |
-| Compiler | Compiler/JetRuntime/Source/HostParallelism.jet | 561:9 | "the probe answer is fixed for the process; a racing probe stores the same word" |
-| Compiler | Compiler/JetRuntime/Source/HostParallelism.jet | 576:9 | "xgetbv only reports the OS-enabled state, which CPUID.1:ECX has just shown the OS reports (OSXSAVE)" |
-| Compiler | Compiler/JetRuntime/Source/HostProcess.jet | 5:5 | "the audited caller supplies the Linux syscall's valid word arguments" |
-| Compiler | Compiler/JetRuntime/Source/HostProcess.jet | 33:1 | "a raw Linux x86-64 syscall; the caller supplies the syscall's valid machine-word arguments" |
-| Compiler | Compiler/JetRuntime/Source/HostProcess.jet | 215:5 | "rt_sigaction borrows the four-word SIG_DFL action on the stack and writes no old action" |
-| Compiler | Compiler/JetRuntime/Source/HostProcess.jet | 257:5 | "buffer owns the sixteen-byte struct rlimit64 the kernel writes" |
-| Compiler | Compiler/JetRuntime/Source/HostProcess.jet | 285:5 | "buffer owns the sixteen-byte struct rlimit64 the kernel reads and does not retain" |
-| Compiler | Compiler/JetRuntime/Source/HostProcess.jet | 331:5 | "status lends an eight-byte out slot; wait4 writes its low four bytes and retains no pointer" |
-| Compiler | Compiler/JetRuntime/Source/HostSockets.jet | 14:9 | "the FD72 lock prevents native descriptor close/reuse throughout this nonblocking syscall" |
-| Compiler | Compiler/JetRuntime/Source/HostSockets.jet | 62:13 | "accept4 retains no address pointers and atomically sets CLOEXEC/NONBLOCK on the accepted socket" |
-| Compiler | Compiler/JetRuntime/Source/HostSockets.jet | 69:13 | "private scratch lends sockaddr bytes and its exact 4B socklen; accept4 retains neither pointer" |
-| Compiler | Compiler/JetRuntime/Source/HostSockets.jet | 108:9 | "private scratch lends one native int and its 4B socklen; getsockopt retains neither pointer" |
-| Compiler | Compiler/JetRuntime/Source/HostSockets.jet | 124:9 | "private scratch lends exactly one native int; setsockopt retains no pointer" |
-| Compiler | Compiler/JetRuntime/Source/HostSockets.jet | 166:9 | "the held FD72 lock lends its live nonblocking socket; packed lends exactly length bytes; no pointer survives recvfrom/sendto" |
-| Compiler | Compiler/JetRuntime/Source/HostSockets.jet | 208:9 | "the FD72 lock retains the socket; private scratch lends sockaddr bytes; packed lends length bytes; sendto retains no pointers" |
-| Compiler | Compiler/JetRuntime/Source/HostSockets.jet | 228:9 | "private scratch lends sockaddr/socklen and packed lends length mutable bytes; MSG_TRUNC returns the complete datagram length while writing at most length bytes" |
-| Compiler | Compiler/JetRuntime/Source/HostSpawn.jet | 331:13 | "rt_sigaction borrows four initialized stack words; no allocator, mutex or TLS is touched after fork" |
-| Compiler | Compiler/JetRuntime/Source/HostSpawn.jet | 438:13 | "rt_sigaction writes the four-word old action into this spawn's block; no allocator, mutex or TLS is touched in the child" |
-| Compiler | Compiler/JetRuntime/Source/HostSpawn.jet | 448:5 | "rt_sigprocmask reads the parent's saved mask word in this spawn's block" |
-| Compiler | Compiler/JetRuntime/Source/HostSpawn.jet | 503:5 | "the masks are words of this spawn's block; the child runs only jet_rt_process_spawn_child on the mapped stack and leaves through execve or exit_group before the parent resumes" |
-| Compiler | Compiler/JetRuntime/Source/HostSpawn.jet | 902:9 | "ioctl borrows one stack word of source-validated winsize dimensions; no pointer escapes" |
-| Compiler | Compiler/JetRuntime/Source/HostSpawn.jet | 984:21 | "readlink borrows the NUL-terminated output path and writes at most p (or the one dummy) bytes of the owned stack" |
-| Compiler | Compiler/JetRuntime/Source/HostSpawn.jet | 1025:5 | "getcwd writes at most 4097 bytes of the owned stack" |
-| Compiler | Compiler/JetRuntime/Source/HostSpawn.jet | 1083:5 | "source lends a NUL-terminated raw path including non-Unicode bytes and a writable 128-byte stat fact row" |
+| Compiler | Compiler/JetRuntime/Source/HostParallelism.jet | 559:9 | "the probe answer is fixed for the process; a racing probe stores the same word" |
+| Compiler | Compiler/JetRuntime/Source/HostParallelism.jet | 574:9 | "xgetbv only reports the OS-enabled state, which CPUID.1:ECX has just shown the OS reports (OSXSAVE)" |
 | Compiler | Compiler/JetRuntime/Source/HostStartup.jet | 38:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/HostStartup.jet | 99:5 | "host argument registration is single-threaded and precedes user code" |
 | Compiler | Compiler/JetRuntime/Source/HostStartup.jet | 109:5 | "host argument registration is single-threaded and precedes user code" |
@@ -13514,19 +13398,17 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/Main.jet | 56:5 | "an idempotent install: every writer stores the same code address" |
 | Compiler | Compiler/JetRuntime/Source/Main.jet | 72:5 | "an idempotent flag: every writer stores the same 1" |
 | Compiler | Compiler/JetRuntime/Source/Main.jet | 87:5 | "a whole-word setting: each setter stores one aligned word and the last setter wins, which is what setting it means" |
-| Compiler | Compiler/JetRuntime/Source/Main.jet | 130:5 | "an idempotent install: every writer stores the same code address" |
-| Compiler | Compiler/JetRuntime/Source/Main.jet | 136:5 | "an idempotent install: every writer stores the same code address" |
-| Compiler | Compiler/JetRuntime/Source/Main.jet | 145:5 | "an idempotent install: every writer stores the same code address" |
-| Compiler | Compiler/JetRuntime/Source/Main.jet | 226:5 | "only the main thread running jet_rt_main writes its root control" |
-| Compiler | Compiler/JetRuntime/Source/Main.jet | 318:5 | "only the main thread running jet_rt_main writes its root control" |
-| Compiler | Compiler/JetRuntime/Source/Main.jet | 322:5 | "an idempotent install: every writer stores the same code address" |
-| Compiler | Compiler/JetRuntime/Source/Main.jet | 334:5 | "only the main thread running jet_rt_main writes its root control" |
-| Compiler | Compiler/JetRuntime/Source/Main.jet | 361:5 | "the entry has returned and drained its workers; only the main thread runs here" |
+| Compiler | Compiler/JetRuntime/Source/Main.jet | 133:5 | "an idempotent install: every writer stores the same code address" |
+| Compiler | Compiler/JetRuntime/Source/Main.jet | 139:5 | "an idempotent install: every writer stores the same code address" |
+| Compiler | Compiler/JetRuntime/Source/Main.jet | 148:5 | "an idempotent install: every writer stores the same code address" |
+| Compiler | Compiler/JetRuntime/Source/Main.jet | 229:5 | "only the main thread running jet_rt_main writes its root control" |
+| Compiler | Compiler/JetRuntime/Source/Main.jet | 321:5 | "only the main thread running jet_rt_main writes its root control" |
+| Compiler | Compiler/JetRuntime/Source/Main.jet | 325:5 | "an idempotent install: every writer stores the same code address" |
+| Compiler | Compiler/JetRuntime/Source/Main.jet | 337:5 | "only the main thread running jet_rt_main writes its root control" |
+| Compiler | Compiler/JetRuntime/Source/Main.jet | 364:5 | "the entry has returned and drained its workers; only the main thread runs here" |
 | Compiler | Compiler/JetRuntime/Source/MemRegistry.jet | 22:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/NativeLayoutABI.jet | 112:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/NativeLayoutText.jet | 62:5 | "runtime-init (jet_rt_layout_init) runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/NetUnix.jet | 431:5 | "private scratch lends one native int and its 4B socklen; getsockopt retains neither pointer" |
-| Compiler | Compiler/JetRuntime/Source/NetUnix.jet | 551:13 | "the FD72 lock keeps the stream's descriptor live and unreused for the whole ppoll; the caller's Fd keeps the wake descriptor open; scratch lends the pollfds and timespec" |
 | Compiler | Compiler/JetRuntime/Source/Observe.jet | 29:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/Observe.jet | 35:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/Observe.jet | 235:5 | "an idempotent flag: every writer stores the same 1" |
@@ -13534,78 +13416,59 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/ObserveLive.jet | 83:9 | "an idempotent install: every writer stores the same code address" |
 | Compiler | Compiler/JetRuntime/Source/ObserveLive.jet | 182:9 | "an idempotent install: every writer stores the same code address" |
 | Compiler | Compiler/JetRuntime/Source/ObserveLive.jet | 232:9 | "an idempotent install: every writer stores the same code address" |
-| Compiler | Compiler/JetRuntime/Source/ObserveLive.jet | 404:5 | "the vetted Linux calls of Observe and the profiler take words alone or borrow native buffers only for their duration" |
-| Compiler | Compiler/JetRuntime/Source/ObserveLive.jet | 709:5 | "runtime-init runs before any other thread exists" |
+| Compiler | Compiler/JetRuntime/Source/ObserveLive.jet | 700:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 711:5 | "the observation start runs before the timer whose handler reads these is armed" |
 | Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 729:9 | "no timer is armed yet, so no handler reads these before they are set" |
 | Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 743:9 | "no timer is armed, so no handler reads the descriptor" |
 | Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 757:5 | "only the exit reads it, and no exit runs before the start returns" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 780:5 | "rt_sigaction borrows the four-word action on the stack; the handler is this runtime's three-word C-ABI export and the restorer its rt_sigreturn rail" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 820:5 | "clock_gettime writes the sampler's two words of the thread-owned TCB; no pointer escapes" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 980:5 | "only the observation writer changes it, under the flight recorder's lock; a starting thread reads it again after it arms" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 1025:5 | "set once, before the table is published; a host call or spawn that reads perf_system 0 keeps no row" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 1306:9 | "the table and the depth are set before the first sampler is armed, so no handler reads them before" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 1316:17 | "no sampler is armed yet, so no thread reads the source or its period" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 1323:21 | "no sampler is armed yet, so no thread reads the source" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 1332:13 | "no sampler is armed yet, so no thread reads the source" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 1339:13 | "no sampler is armed, so no handler reads the table" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 1350:9 | "eight writes of a stack-local word, which the kernel copies before each call returns" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 2379:9 | "one write of a stack-local word, which the kernel copies before the call returns" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 2579:5 | "the exit and a window's close, under the flight recorder's lock, alone clear it; a handler reads it only while it holds its buffer, which the claims below order" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 2810:9 | "registrations never overlap, since constructors run one at a time, and the fence below orders this store before a turn reads the tables" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 2854:9 | "registrations never overlap, and a turn reads the page only once it is stored" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 2869:5 | "the observation start, before the entry, and then its writer store the same roots" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 2885:9 | "turns run one at a time, the observation start's before the entry and then its writer's, and a registration reads the code only after the zones word" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 2893:9 | "turns run one at a time, the observation start's before the entry and then its writer's, and a zone route reads the rings' head and a registration the lock only after the zones word" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 2898:5 | "turns run one at a time; the lock orders their patches with a registration's" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3048:5 | "rdtsc only reads the time-stamp counter, which the zones' calibration found invariant and enabled for this process" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3065:5 | "the first turn of zones runs alone, before it stores the zones word that every zone route reads first" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3099:9 | "x86 pause only hints that this thread is waiting in a spin loop" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3620:5 | "this thread holds the live list, or is the fork's child, whose copy of it its one thread held" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3631:9 | "block is a tracked live payload of the held live list" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3644:9 | "block is a tracked live payload of the held live list" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3702:5 | "this thread holds the live list, or is the fork's child, whose copy of it its one thread held" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3715:5 | "this thread holds the live list, or is the fork's child, whose copy of it its one thread held" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3726:5 | "this thread holds the live list, or is the fork's child, whose copy of it its one thread held" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3731:9 | "block is a tracked live payload of the held live list" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3757:9 | "block is a tracked live payload of the held live list" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3788:9 | "link is a live [saved rbp][return address] pair of this thread's frame pointer chain, above the snapshot's own frames" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3815:9 | "link is a live [saved rbp][return address] pair of this thread's frame pointer chain, above the snapshot's own frames" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3847:5 | "this thread holds the live list, or is the fork's child, whose copy of it its one thread held; the head goes back below" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3887:5 | "the head this scan took from the live list goes back before the list is let go" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 4067:5 | "the observation start runs before the program's entry, whose takes read it" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 4163:5 | "the held quarantine lock guards the count; every take reads it under the lock" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 4230:5 | "the observation start runs before the entry, whose span closes read it" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 4629:9 | "two writes of a stack-local word, which the kernel copies before each call returns" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 4683:5 | "fcntl reads the two-word f_owner_ex built at `owner`" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 4964:5 | "five writes of a stack-local word, which the kernel copies before each call returns" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 5004:9 | "four writes of a stack-local word, which the kernel copies before each call returns" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 5013:5 | "the observation start runs before the exit that reads these" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 5028:5 | "the exit runs on one thread, after the start set these" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 5613:5 | "the observation start runs before the timer whose handler reads these is armed" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 5705:9 | "one write of a stack-local word, which the kernel copies before the call returns" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 5798:9 | "each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on the thread's chain" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 5912:9 | "only the observation writer opens a window, under the flight recorder's lock" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 5923:5 | "only the observation writer opens a window, under the flight recorder's lock; a handler reads the descriptor once, and the buffering only while it holds its buffer (perf_samples_flush)" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 5934:5 | "only the observation writer opens a window, under the flight recorder's lock" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 5966:5 | "only the observation writer and the exit close a window, under the flight recorder's lock; a handler reads the descriptor once" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 6259:5 | "the observation start runs before the writer and the stop that read it" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 6978:9 | "only the observation writer opens a window, under the flight recorder's lock, and a record reads the state only once it is stored" |
-| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 7718:5 | "the dump's calls take words alone or borrow the state's scratch or the process's own mappings for their duration" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 819:5 | "clock_gettime writes the sampler's two words of the thread-owned TCB; no pointer escapes" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 979:5 | "only the observation writer changes it, under the flight recorder's lock; a starting thread reads it again after it arms" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 1024:5 | "set once, before the table is published; a host call or spawn that reads perf_system 0 keeps no row" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 1305:9 | "the table and the depth are set before the first sampler is armed, so no handler reads them before" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 1315:17 | "no sampler is armed yet, so no thread reads the source or its period" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 1322:21 | "no sampler is armed yet, so no thread reads the source" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 1331:13 | "no sampler is armed yet, so no thread reads the source" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 1338:13 | "no sampler is armed, so no handler reads the table" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 2577:5 | "the exit and a window's close, under the flight recorder's lock, alone clear it; a handler reads it only while it holds its buffer, which the claims below order" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 2808:9 | "registrations never overlap, since constructors run one at a time, and the fence below orders this store before a turn reads the tables" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 2852:9 | "registrations never overlap, and a turn reads the page only once it is stored" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 2867:5 | "the observation start, before the entry, and then its writer store the same roots" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 2883:9 | "turns run one at a time, the observation start's before the entry and then its writer's, and a registration reads the code only after the zones word" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 2891:9 | "turns run one at a time, the observation start's before the entry and then its writer's, and a zone route reads the rings' head and a registration the lock only after the zones word" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 2896:5 | "turns run one at a time; the lock orders their patches with a registration's" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3046:5 | "rdtsc only reads the time-stamp counter, which the zones' calibration found invariant and enabled for this process" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3063:5 | "the first turn of zones runs alone, before it stores the zones word that every zone route reads first" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3097:9 | "x86 pause only hints that this thread is waiting in a spin loop" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3618:5 | "this thread holds the live list, or is the fork's child, whose copy of it its one thread held" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3629:9 | "block is a tracked live payload of the held live list" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3642:9 | "block is a tracked live payload of the held live list" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3700:5 | "this thread holds the live list, or is the fork's child, whose copy of it its one thread held" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3713:5 | "this thread holds the live list, or is the fork's child, whose copy of it its one thread held" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3724:5 | "this thread holds the live list, or is the fork's child, whose copy of it its one thread held" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3729:9 | "block is a tracked live payload of the held live list" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3755:9 | "block is a tracked live payload of the held live list" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3786:9 | "link is a live [saved rbp][return address] pair of this thread's frame pointer chain, above the snapshot's own frames" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3813:9 | "link is a live [saved rbp][return address] pair of this thread's frame pointer chain, above the snapshot's own frames" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3845:5 | "this thread holds the live list, or is the fork's child, whose copy of it its one thread held; the head goes back below" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 3885:5 | "the head this scan took from the live list goes back before the list is let go" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 4065:5 | "the observation start runs before the program's entry, whose takes read it" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 4161:5 | "the held quarantine lock guards the count; every take reads it under the lock" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 4228:5 | "the observation start runs before the entry, whose span closes read it" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 5009:5 | "the observation start runs before the exit that reads these" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 5024:5 | "the exit runs on one thread, after the start set these" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 5609:5 | "the observation start runs before the timer whose handler reads these is armed" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 5794:9 | "each followed link ascends by less than 16 MiB or crosses a stack segment's bridge frame, so frame stays on the thread's chain" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 5908:9 | "only the observation writer opens a window, under the flight recorder's lock" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 5919:5 | "only the observation writer opens a window, under the flight recorder's lock; a handler reads the descriptor once, and the buffering only while it holds its buffer (perf_samples_flush)" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 5930:5 | "only the observation writer opens a window, under the flight recorder's lock" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 5962:5 | "only the observation writer and the exit close a window, under the flight recorder's lock; a handler reads the descriptor once" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 6255:5 | "the observation start runs before the writer and the stop that read it" |
+| Compiler | Compiler/JetRuntime/Source/PerfSamples.jet | 6974:9 | "only the observation writer opens a window, under the flight recorder's lock, and a record reads the state only once it is stored" |
 | Compiler | Compiler/JetRuntime/Source/ProcessSignal.jet | 28:5 | "the kernel enters this restorer only from a returning handler, on its signal frame" |
-| Compiler | Compiler/JetRuntime/Source/ProcessSignal.jet | 40:5 | "rt_sigaction borrows the four-word action on the stack; handler is this runtime's one-word C-ABI export and the restorer its rt_sigreturn rail" |
-| Compiler | Compiler/JetRuntime/Source/ProcessSignal.jet | 63:9 | "written under the scheduler root mutex" |
-| Compiler | Compiler/JetRuntime/Source/ProcessSignal.jet | 227:5 | "an idempotent install: every writer stores the same code address" |
-| Compiler | Compiler/JetRuntime/Source/ProcessSignal.jet | 294:9 | "written under the scheduler root mutex, after every word the handler and dispatcher read" |
-| Compiler | Compiler/JetRuntime/Source/ProcessSignal.jet | 344:5 | "rt_sigaction writes the signal's four-word action into the hub's preallocated table and sets none" |
-| Compiler | Compiler/JetRuntime/Source/ProcessSignal.jet | 348:5 | "rt_sigaction borrows the four-word action on the stack; the handler is this runtime's one-word C-ABI export and the restorer its rt_sigreturn rail" |
-| Compiler | Compiler/JetRuntime/Source/ProcessSignal.jet | 357:5 | "rt_sigaction reads the saved four-word action from the hub's table and writes no old action" |
-| Compiler | Compiler/JetRuntime/Source/ProcessSignal.jet | 604:9 | "rt_sigaction borrows the four-word SIG_IGN or SIG_DFL action on the stack and writes no old action" |
+| Compiler | Compiler/JetRuntime/Source/ProcessSignal.jet | 61:9 | "written under the scheduler root mutex" |
+| Compiler | Compiler/JetRuntime/Source/ProcessSignal.jet | 225:5 | "an idempotent install: every writer stores the same code address" |
+| Compiler | Compiler/JetRuntime/Source/ProcessSignal.jet | 292:9 | "written under the scheduler root mutex, after every word the handler and dispatcher read" |
 | Compiler | Compiler/JetRuntime/Source/ProveJournal.jet | 104:5 | "the harness main arms the journal before any test, so before any other thread reads it" |
-| Compiler | Compiler/JetRuntime/Source/ProveJournal.jet | 206:5 | "into lends `capacity` writable bytes for a raw Linux read of stdin" |
-| Compiler | Compiler/JetRuntime/Source/ProveJournal.jet | 231:5 | "cell lends 24 writable bytes to TIOCGPGRP and getpgrp takes none" |
-| Compiler | Compiler/JetRuntime/Source/ProveJournal.jet | 241:9 | "cell lends the new and old signal masks and the group id to rt_sigprocmask and TIOCSPGRP" |
-| Compiler | Compiler/JetRuntime/Source/ProveJournal.jet | 249:9 | "cell lends the group id to TIOCSPGRP and the old mask to rt_sigprocmask" |
 | Compiler | Compiler/JetRuntime/Source/RawWords.jet | 11:5 | "address borrows an initialized aligned word in a live native layout the caller holds" |
 | Compiler | Compiler/JetRuntime/Source/RawWords.jet | 17:5 | "address is an aligned word of native storage the caller owns or holds the lock for" |
 | Compiler | Compiler/JetRuntime/Source/RawWords.jet | 23:5 | "address borrows an initialized byte inside the caller's live buffer" |
@@ -13630,29 +13493,20 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/RawWords.jet | 353:5 | "checked code(box, argument) address; the box and argument stay live for the synchronous call" |
 | Compiler | Compiler/JetRuntime/Source/Reactive.jet | 39:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/Reactive.jet | 79:5 | "the observer id is a label nothing reads back; a racing creator can only repeat a label" |
-| Compiler | Compiler/JetRuntime/Source/ReceiptSections.jet | 245:5 | "the terminated path and the 128-byte stat fact row are live for the syscall" |
-| Compiler | Compiler/JetRuntime/Source/RecordReplay.jet | 180:5 | "the observation start runs on the main thread before any task" |
-| Compiler | Compiler/JetRuntime/Source/RecordReplay.jet | 215:5 | "the observation start runs on the main thread before any task" |
-| Compiler | Compiler/JetRuntime/Source/RecordReplay.jet | 259:5 | "the observation start runs on the main thread before any task" |
+| Compiler | Compiler/JetRuntime/Source/RecordReplay.jet | 186:5 | "the observation start runs on the main thread before any task" |
+| Compiler | Compiler/JetRuntime/Source/RecordReplay.jet | 221:5 | "the observation start runs on the main thread before any task" |
+| Compiler | Compiler/JetRuntime/Source/RecordReplay.jet | 265:5 | "the observation start runs on the main thread before any task" |
+| Compiler | Compiler/JetRuntime/Source/RecordReplay.jet | 277:5 | "the test harness runs one test at a time, with no task of it left" |
+| Compiler | Compiler/JetRuntime/Source/RecordReplay.jet | 284:5 | "the test harness runs one test at a time, with no task of it left" |
 | Compiler | Compiler/JetRuntime/Source/RouteAEncoding.jet | 102:9 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/RouteAEncoding.jet | 371:5 | "the terminated raw path and the 128-byte stat fact row are live for the syscall" |
 | Compiler | Compiler/JetRuntime/Source/RouteAFiles.jet | 38:5 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/RouteAFiles.jet | 553:5 | "the audited caller supplies the Linux syscall's valid word arguments and live buffers" |
-| Compiler | Compiler/JetRuntime/Source/RouteAFiles.jet | 559:5 | "the audited caller supplies the Linux syscall's valid word arguments and live buffers" |
 | Compiler | Compiler/JetRuntime/Source/RouteALog.jet | 103:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/RouteALog.jet | 138:5 | "the log start runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/RouteALog.jet | 145:5 | "the entry function configures before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/RouteAMath.jet | 14:9 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/RouteSys.jet | 118:5 | "close(2) releases a descriptor this route opened" |
-| Compiler | Compiler/JetRuntime/Source/RouteSys.jet | 128:9 | "read(2) fills at most the caller's remaining owned bytes" |
-| Compiler | Compiler/JetRuntime/Source/RouteSys.jet | 150:9 | "socket(AF_UNIX, SOCK_STREAM&#124;SOCK_CLOEXEC) retains no memory" |
-| Compiler | Compiler/JetRuntime/Source/RouteSys.jet | 166:9 | "connect(2) reads the owned 23-byte address" |
-| Compiler | Compiler/JetRuntime/Source/RouteSys.jet | 182:9 | "sendto(2) with MSG_NOSIGNAL reads the owned request" |
-| Compiler | Compiler/JetRuntime/Source/RouteSys.jet | 624:5 | "utimensat borrows the NUL-terminated path and the two owned timespecs for the synchronous call" |
-| Compiler | Compiler/JetRuntime/Source/RouteSys.jet | 671:5 | "the terminated resolved path and 128-byte stat scratch remain live through stat" |
 | Compiler | Compiler/JetRuntime/Source/RouteTerm.jet | 382:13 | "written under the host lock" |
-| Compiler | Compiler/JetRuntime/Source/RouteTerm.jet | 391:5 | "TCGETS writes the kernel termios into the caller's writable 64-byte struct" |
-| Compiler | Compiler/JetRuntime/Source/RouteTerm.jet | 401:5 | "TCSETS reads the kernel termios from the caller's initialized struct" |
+| Compiler | Compiler/JetRuntime/Source/RouteTerm.jet | 466:13 | "core.term's ledger guard serializes every caller" |
+| Compiler | Compiler/JetRuntime/Source/RouteTerm.jet | 493:9 | "core.term's ledger guard serializes every caller" |
 | Compiler | Compiler/JetRuntime/Source/RouteTesting.jet | 145:13 | "written under the host lock" |
 | Compiler | Compiler/JetRuntime/Source/RouteTesting.jet | 154:9 | "written under the host lock" |
 | Compiler | Compiler/JetRuntime/Source/SHA256.jet | 108:5 | "runtime-init runs before any other thread exists" |
@@ -13661,96 +13515,79 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 63:5 | "an idempotent flag: every writer stores the same 1" |
 | Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 77:5 | "the monitor is the only thread that clears the flag; an arm it races restores it" |
 | Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 256:9 | "an idempotent install: every writer stores the same code address" |
-| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 381:5 | "the cold OS leaf borrows its initialized stack word; a successful nonzero base is this attached thread's live Jet TCB or the detached zero word" |
-| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 457:5 | "written under the scheduler root mutex" |
-| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 466:9 | "written under the scheduler root mutex" |
-| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 480:9 | "written under the scheduler root mutex" |
-| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 897:9 | "an idempotent install: every writer stores the same code address" |
-| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 1054:9 | "an idempotent install: every writer stores the same code address" |
-| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 1401:5 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 1766:5 | "clock_gettime writes two words of thread-owned TCB scratch; no pointer escapes" |
-| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 1827:5 | "openat, read and close the path and fill only the caller's own scratch; the descriptor is closed before return" |
-| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 2313:9 | "x86 pause only hints that this thread is waiting in a spin loop" |
-| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 2688:9 | "sched_yield retains no memory and yields this OS thread" |
-| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 2757:9 | "sched_yield retains no memory and yields this OS thread" |
+| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 456:5 | "written under the scheduler root mutex" |
+| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 465:9 | "written under the scheduler root mutex" |
+| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 479:9 | "written under the scheduler root mutex" |
+| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 896:9 | "an idempotent install: every writer stores the same code address" |
+| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 1053:9 | "an idempotent install: every writer stores the same code address" |
+| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 1400:5 | "runtime-init runs before any other thread exists" |
+| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 1772:5 | "clock_gettime writes two words of thread-owned TCB scratch; no pointer escapes" |
+| Compiler | Compiler/JetRuntime/Source/Scheduler.jet | 2316:9 | "x86 pause only hints that this thread is waiting in a spin loop" |
 | Compiler | Compiler/JetRuntime/Source/Secret.jet | 13:5 | "address names bytes bytes of live storage the caller owns or is freeing; effectful asm stores wipe every byte before release or reuse" |
 | Compiler | Compiler/JetRuntime/Source/Secret.jet | 40:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/Secret.jet | 164:17 | "secret is a registered live Secret header (Close unregisters before it clears); its buffer holds capacity bytes" |
-| Compiler | Compiler/JetRuntime/Source/Secret.jet | 205:17 | "secret is a registered live Secret header; its length and data words are read" |
-| Compiler | Compiler/JetRuntime/Source/Secret.jet | 274:17 | "secret is a registered live Secret header; its capacity and data words are read" |
-| Compiler | Compiler/JetRuntime/Source/Secret.jet | 300:5 | "start..start+length covers the Secret buffer's mapped pages; madvise and mlock change only their dump and residency attributes" |
+| Compiler | Compiler/JetRuntime/Source/Secret.jet | 205:17 | "secret is a registered Secret header that stays live: only perf_flight_dump redacts, while every other thread waits in its capture, so no Close frees it; its length and data words are read" |
+| Compiler | Compiler/JetRuntime/Source/Secret.jet | 274:17 | "secret is a registered Secret header that stays live: only perf_flight_dump redacts, while every other thread waits in its capture, so no Close frees it; its capacity and data words are read" |
 | Compiler | Compiler/JetRuntime/Source/Secret.jet | 337:5 | "secret is fresh aligned24B storage this call owns exclusively" |
 | Compiler | Compiler/JetRuntime/Source/Secret.jet | 365:5 | "secret is a live exclusively borrowed native24B Secret header; len/cap/data follow the native List layout and all byte owners remain inside its buffer" |
 | Compiler | Compiler/JetRuntime/Source/Sentry.jet | 68:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/Sentry.jet | 79:5 | "the entry sets it before the program starts any task; every later access only reads it" |
 | Compiler | Compiler/JetRuntime/Source/Shared.jet | 106:5 | "x86 pause only hints that this thread is waiting in a spin loop; no memory is touched" |
-| Compiler | Compiler/JetRuntime/Source/Shared.jet | 791:9 | "runtime-init runs before any other thread exists" |
+| Compiler | Compiler/JetRuntime/Source/Shared.jet | 800:9 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/SharedTransactions.jet | 20:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/SharedTransactions.jet | 24:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/StackSegment.jet | 115:5 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/StackSegment.jet | 281:5 | "a fresh private anonymous mapping, owned by this thread's segment chain; its first page becomes the guard" |
-| Compiler | Compiler/JetRuntime/Source/StackSegment.jet | 299:5 | "no frame runs on a returned segment and nothing else holds its address" |
-| Compiler | Compiler/JetRuntime/Source/StackSegment.jet | 320:1 | "frame is a live [saved rbp][return address] pair of the calling thread's frame-pointer chain" |
+| Compiler | Compiler/JetRuntime/Source/StackSegment.jet | 324:5 | "the stack at top is the caller's own mapping and nothing runs on it: each entry seeds it afresh, and the entry switches back to save" |
+| Compiler | Compiler/JetRuntime/Source/StackSegment.jet | 333:5 | "resume is the pointer stack_enter saved on the stack it suspended, which only this switch or the fault handler's landing resumes" |
+| Compiler | Compiler/JetRuntime/Source/StackSegment.jet | 343:1 | "frame is a live [saved rbp][return address] pair of the calling thread's frame-pointer chain" |
 | Compiler | Compiler/JetRuntime/Source/Sync.jet | 12:5 | "borrows an aligned live synchronization word" |
 | Compiler | Compiler/JetRuntime/Source/Sync.jet | 16:5 | "publishes an aligned live synchronization word with x86 release ordering" |
 | Compiler | Compiler/JetRuntime/Source/Sync.jet | 22:5 | "atomic exchange on an aligned live synchronization word" |
 | Compiler | Compiler/JetRuntime/Source/Sync.jet | 28:5 | "atomic fetch-add on an aligned live synchronization word" |
 | Compiler | Compiler/JetRuntime/Source/Sync.jet | 34:5 | "atomic compare-exchange on an aligned live synchronization word" |
-| Compiler | Compiler/JetRuntime/Source/Sync.jet | 65:5 | "futex wake borrows a live aligned word and retains no pointer" |
-| Compiler | Compiler/JetRuntime/Source/Sync.jet | 88:5 | "futex borrows live state; timed wait uses this attached thread's reserved TCB scratch until the syscall returns" |
-| Compiler | Compiler/JetRuntime/Source/Sync.jet | 104:5 | "futex borrows a live aligned word and retains no pointer" |
-| Compiler | Compiler/JetRuntime/Source/Sync.jet | 207:5 | "base points into the kernel's vDSO image, mapped readable for the process lifetime" |
-| Compiler | Compiler/JetRuntime/Source/Sync.jet | 231:9 | "an idempotent install: every writer stores the same resolved address" |
-| Compiler | Compiler/JetRuntime/Source/Sync.jet | 237:9 | "the vDSO's clock_gettime(clockid_t, struct timespec *) writes the caller's two timespec words" |
-| Compiler | Compiler/JetRuntime/Source/Sync.jet | 251:5 | "clock_gettime writes two words of thread-owned TCB scratch; no pointer escapes" |
-| Compiler | Compiler/JetRuntime/Source/Sync.jet | 260:5 | "clock_gettime writes two words of thread-owned TCB scratch; no pointer escapes" |
-| Compiler | Compiler/JetRuntime/Source/Sync.jet | 304:9 | "x86 pause only hints that this thread is waiting in a spin loop" |
-| Compiler | Compiler/JetRuntime/Source/Sync.jet | 362:5 | "sync_sole_inflight is this sole thread's own count until sync_sole is cleared; sync_sole_end reads it only after a membarrier" |
-| Compiler | Compiler/JetRuntime/Source/Sync.jet | 372:5 | "an elided section: only this thread has written the count since sync_sole_try" |
-| Compiler | Compiler/JetRuntime/Source/Sync.jet | 383:9 | "an elided section: no other thread runs Jet code until it closes" |
-| Compiler | Compiler/JetRuntime/Source/Sync.jet | 395:5 | "an elided section: only this thread has written the lock word since sync_sole_enter" |
-| Compiler | Compiler/JetRuntime/Source/Sync.jet | 434:5 | "getpid, membarrier and sched_yield retain no memory; sync_sole only ever goes from 1 to 0 and sync_sole_drained from 0 to 1" |
+| Compiler | Compiler/JetRuntime/Source/Sync.jet | 43:5 | "initializes caller-owned unpublished 4-byte word storage" |
+| Compiler | Compiler/JetRuntime/Source/Sync.jet | 47:5 | "borrows an aligned live 4-byte atomic word" |
+| Compiler | Compiler/JetRuntime/Source/Sync.jet | 51:5 | "atomic exchange on an aligned live 4-byte atomic word" |
+| Compiler | Compiler/JetRuntime/Source/Sync.jet | 55:5 | "atomic fetch-add on an aligned live 4-byte atomic word" |
+| Compiler | Compiler/JetRuntime/Source/Sync.jet | 59:5 | "atomic compare-exchange on an aligned live 4-byte atomic word" |
+| Compiler | Compiler/JetRuntime/Source/Sync.jet | 114:5 | "the timed wait's timespec lives in this attached thread's reserved TCB scratch until the syscall returns" |
+| Compiler | Compiler/JetRuntime/Source/Sync.jet | 228:5 | "base points into the kernel's vDSO image, mapped readable for the process lifetime" |
+| Compiler | Compiler/JetRuntime/Source/Sync.jet | 252:9 | "an idempotent install: every writer stores the same resolved address" |
+| Compiler | Compiler/JetRuntime/Source/Sync.jet | 258:9 | "the vDSO's clock_gettime(clockid_t, struct timespec *) writes the caller's two timespec words" |
+| Compiler | Compiler/JetRuntime/Source/Sync.jet | 272:5 | "clock_gettime writes two words of thread-owned TCB scratch; no pointer escapes" |
+| Compiler | Compiler/JetRuntime/Source/Sync.jet | 281:5 | "clock_gettime writes two words of thread-owned TCB scratch; no pointer escapes" |
+| Compiler | Compiler/JetRuntime/Source/Sync.jet | 325:9 | "x86 pause only hints that this thread is waiting in a spin loop" |
+| Compiler | Compiler/JetRuntime/Source/Sync.jet | 383:5 | "sync_sole_inflight is this sole thread's own count until sync_sole is cleared; sync_sole_end reads it only after a membarrier" |
+| Compiler | Compiler/JetRuntime/Source/Sync.jet | 393:5 | "an elided section: only this thread has written the count since sync_sole_try" |
+| Compiler | Compiler/JetRuntime/Source/Sync.jet | 404:9 | "an elided section: no other thread runs Jet code until it closes" |
+| Compiler | Compiler/JetRuntime/Source/Sync.jet | 416:5 | "an elided section: only this thread has written the lock word since sync_sole_enter" |
+| Compiler | Compiler/JetRuntime/Source/Sync.jet | 455:5 | "sync_sole only ever goes from 1 to 0 and sync_sole_drained from 0 to 1, and sync_sole_clearer names the process that cleared it" |
 | Compiler | Compiler/JetRuntime/Source/Task.jet | 174:5 | "last task refcount dropped to zero; child is exclusively owned" |
 | Compiler | Compiler/JetRuntime/Source/Task.jet | 202:5 | "child has not been submitted yet" |
 | Compiler | Compiler/JetRuntime/Source/Task.jet | 245:5 | "child is freshly allocated and unpublished during task_state_new" |
 | Compiler | Compiler/JetRuntime/Source/Task.jet | 270:5 | "child is not yet submitted; initializing identity and owned_world" |
 | Compiler | Compiler/JetRuntime/Source/Task.jet | 279:9 | "child is not yet submitted; initializing owned_world" |
-| Compiler | Compiler/JetRuntime/Source/Task.jet | 882:9 | "written once, zeroed first, under the TLS registry mutex" |
+| Compiler | Compiler/JetRuntime/Source/Task.jet | 902:9 | "written once, zeroed first, under the TLS registry mutex" |
 | Compiler | Compiler/JetRuntime/Source/TerminalColor.jet | 8:9 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/TerminalInput.jet | 26:5 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/TerminalProcessRoutes.jet | 58:9 | "TIOCSWINSZ borrows one initialized stack winsize word; the Child104 lock prevents close/recycling until ioctl returns" |
-| Compiler | Compiler/JetRuntime/Source/Test.jet | 135:9 | "the OS leaf borrows at most eight initialized bytes from its own stack word" |
 | Compiler | Compiler/JetRuntime/Source/TestCapture.jet | 34:9 | "written under the TLS registry mutex" |
 | Compiler | Compiler/JetRuntime/Source/TestContracts.jet | 31:5 | "the harness main opens contracts before any test, so before any other thread observes one" |
+| Compiler | Compiler/JetRuntime/Source/TestSchedule.jet | 116:5 | "the test harness runs one test at a time, with no task of it left" |
+| Compiler | Compiler/JetRuntime/Source/TestSchedule.jet | 125:5 | "the test harness runs one test at a time, with no task of it left" |
 | Compiler | Compiler/JetRuntime/Source/TestSuite.jet | 27:5 | "runtime-init runs before any other thread exists" |
 | Compiler | Compiler/JetRuntime/Source/TestSuite.jet | 89:5 | "`test: fn` calls `t.run()` on the harness's main thread, before any test task exists" |
-| Compiler | Compiler/JetRuntime/Source/Thread.jet | 119:5 | "every caller has attached before running Jet TLS code; an unattached thread's GS names the readable zero word, which the allocator alone treats as no TCB" |
-| Compiler | Compiler/JetRuntime/Source/Thread.jet | 136:5 | "gettid retains no memory; every caller runs after thread_set_base, so a counted call reads a live GS" |
-| Compiler | Compiler/JetRuntime/Source/Thread.jet | 191:5 | "getpid retains no memory" |
-| Compiler | Compiler/JetRuntime/Source/Thread.jet | 259:9 | "runtime-init runs before any other thread exists" |
-| Compiler | Compiler/JetRuntime/Source/Thread.jet | 355:9 | "the registry owns this live closure header whose code accepts header and one I64 value" |
-| Compiler | Compiler/JetRuntime/Source/Thread.jet | 461:5 | "rt_sigprocmask reads the spawner's mask from the live start record and retains no pointer" |
-| Compiler | Compiler/JetRuntime/Source/Thread.jet | 483:5 | "the caller transferred a System V I64-&gt;I64 code address and one argument to this thread" |
-| Compiler | Compiler/JetRuntime/Source/Thread.jet | 500:5 | "getrlimit writes its two-word record into the owned 16-byte scratch and retains no pointer" |
-| Compiler | Compiler/JetRuntime/Source/Thread.jet | 594:5 | "a fresh private anonymous mapping, owned by the new thread's handle; its first page becomes the guard and madvise only changes its page size" |
-| Compiler | Compiler/JetRuntime/Source/Thread.jet | 649:5 | "the child inherits a fully blocked mask and starts on its own guarded stack seeded with jet_rt_thread_entry and the start record; the handle's tid word lives until join or reap" |
-| Compiler | Compiler/JetRuntime/Source/Thread.jet | 689:5 | "the startup hands these over once, before the init arrays and any other thread" |
-| Compiler | Compiler/JetRuntime/Source/Thread.jet | 699:5 | "the link's thread functions take words: the handle's live thread id word, jet_rt_thread_entry, its start record and a stack size, or a thread id" |
-| Compiler | Compiler/JetRuntime/Source/Thread.jet | 732:5 | "rt_sigprocmask reads and writes the owned masks record; create writes the thread id into the live handle and hands jet_rt_thread_entry the start record, which the thread frees" |
-| Compiler | Compiler/JetRuntime/Source/Thread.jet | 967:5 | "a credential system call takes word arguments; setgroups' list is the synccall caller's, live until every thread has run" |
-| Compiler | Compiler/JetRuntime/Source/Thread.jet | 1020:5 | "getpid retains no memory" |
-| Compiler | Compiler/JetRuntime/Source/Thread.jet | 1045:13 | "tgkill names a live registered thread of this process" |
-| Compiler | Compiler/JetRuntime/Source/Thread.jet | 1083:9 | "a credential system call takes word arguments and retains no memory" |
-| Compiler | Compiler/JetRuntime/Source/Thread.jet | 1095:13 | "written under the registry mutex, before any handler can run" |
-| Compiler | Compiler/JetRuntime/Source/Trap.jet | 20:5 | "audited runtime syscall: write borrows live text, exit_group ends the process; getcwd, mkdir, open and close name caller-owned scratch or a descriptor" |
-| Compiler | Compiler/JetRuntime/Source/Trap.jet | 117:9 | "the OS leaf borrows a stack word; generated calls have 1..8 valid bytes" |
+| Compiler | Compiler/JetRuntime/Source/Thread.jet | 121:5 | "every caller has attached before running Jet TLS code; an unattached thread's GS names the readable zero word, which the allocator alone treats as no TCB" |
+| Compiler | Compiler/JetRuntime/Source/Thread.jet | 264:9 | "runtime-init runs before any other thread exists" |
+| Compiler | Compiler/JetRuntime/Source/Thread.jet | 379:9 | "the registry owns this live closure header whose code accepts header and one I64 value" |
+| Compiler | Compiler/JetRuntime/Source/Thread.jet | 505:5 | "the caller transferred a System V I64-&gt;I64 code address and one argument to this thread" |
+| Compiler | Compiler/JetRuntime/Source/Thread.jet | 773:5 | "the startup hands these over once, before the init arrays and any other thread" |
+| Compiler | Compiler/JetRuntime/Source/Thread.jet | 783:5 | "the link's thread functions take words: the handle's live thread id word, jet_rt_thread_entry, its start record and a stack size, or a thread id" |
+| Compiler | Compiler/JetRuntime/Source/Thread.jet | 1179:13 | "written under the registry mutex, before any handler can run" |
 | Compiler | Compiler/JetRuntime/Source/UIBackends.jet | 18:5 | "a web page's module runs on one thread" |
 | Compiler | Compiler/JetRuntime/Source/UIBackends.jet | 30:5 | "only an attached web build records, on its one thread" |
 | Compiler | Compiler/JetRuntime/Source/UIBackends.jet | 40:5 | "a web page's module runs on one thread" |
 | Compiler | Compiler/JetRuntime/Source/UIBackends.jet | 89:9 | "written under the host lock" |
 | Compiler | Compiler/JetRuntime/Source/UIBackends.jet | 102:9 | "written under the host lock" |
-| Compiler | Compiler/JetRuntime/Source/UIBackends.jet | 141:5 | "a web page's module runs on one thread" |
-| Compiler | Compiler/JetRuntime/Source/UIBackends.jet | 154:5 | "a web page's module runs on one thread" |
 | Compiler | Compiler/JetRuntime/Source/VaultGet.jet | 402:5 | "a once latch: every writer stores the same 1, so at worst two first failures racing on two threads each warn" |
 | Compiler | Compiler/JetRuntime/Source/VaultTestHooks.jet | 29:5 | "written under the TLS registry mutex" |
 | Compiler | Compiler/JetRuntime/Source/VaultTestHooks.jet | 34:5 | "written under the TLS registry mutex" |
@@ -13792,7 +13629,6 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Tests/Fragments.fixture/AllocTests.jet | 579:5 | "the run's pages were dropped at its release, and it stays writable for this region" |
 | Compiler | Compiler/JetRuntime/Tests/Fragments.fixture/AllocTests.jet | 593:5 | "the region owns its two units until its release below" |
 | Compiler | Compiler/JetRuntime/Tests/Fragments.fixture/AllocTests.jet | 628:5 | "runs holds count words this test owns, and the window's link words stay mapped" |
-| Compiler | Compiler/JetRuntime/Tests/Fragments.fixture/AllocTests.jet | 728:5 | "the exact success line is two bounded stack words written to stdout" |
 | Compiler | Compiler/JetRuntime/Tests/Fragments.fixture/CollectionsStopTests.jet | 22:5 | "the single-threaded fixture host owns the snapshot from a case to its check" |
 | Compiler | Compiler/JetRuntime/Tests/Fragments.fixture/CollectionsStopTests.jet | 37:5 | "the single-threaded fixture host owns the snapshot from a case to its check" |
 | Compiler | Compiler/JetRuntime/Tests/Fragments.fixture/PerfRingTests.jet | 108:5 | "the test runs on one thread and arms no sampler, so no handler reads these" |
@@ -13813,218 +13649,219 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Compiler | Compiler/JetRuntime/Tests/Fragments.fixture/SecretTests.jet | 271:5 | "the single-threaded fixture host owns the kept Secret from the entry to its ended check" |
 | Compiler | Compiler/JetRuntime/Tests/Fragments.fixture/SecretTests.jet | 294:5 | "kept is the live Secret header the entry registered and kept_data its live buffer; the process end only zeroed the buffer" |
 | Compiler | Compiler/JetRuntime/Tests/Fragments.fixture/SecretTests.jet | 307:5 | "this isolated native witness writes its17B success literal without introducing any text or collection runtime dependency" |
-| Compiler | Compiler/JetRuntime/Tests/Fragments.fixture/ThreadTests.jet | 365:5 | "heap-free fixture success line is one eight-byte write" |
 | Compiler | Compiler/JetSema/Tests/Fixtures/GlobalStateExportSafety.fixture/ExportSafety.jet | 10:5 | "raw word" |
 | Compiler | Compiler/JetSema/Tests/ScalarGlobalFixtures.jet | 33:5 | "single-threaded test: plain module writes of each scalar type" |
 | Compiler | Compiler/JetSema/Tests/XMLCheckerRootsFixtures.jet | 14:5 | "no raw operations in this regression" |
 | Compiler | Compiler/JetSema/Tests/XMLCheckerRootsFixtures.jet | 15:9 | "nested tail retains its value grammar" |
-| Compiler | Compiler/JetTestKit/Assets/no_nix.jet | 57:9 | "the no-nix launcher passes its subject's status 101 through unchanged; process.exit would report it as 1" |
-| Compiler | Compiler/JetTestKit/Source/Exec.jet | 641:13 | "the testkit signals the child of its own step child, as the row's `@signal_child` asks" |
-| Compiler | Compiler/JetTestKit/Source/Exec.jet | 735:5 | "the testkit stops its own step child at a resource guard" |
-| Compiler | Compiler/JetTestKit/Source/Exec.jet | 1024:9 | "the testkit stops a process its own case left running in the case scratch" |
+| Compiler | Compiler/JetTestKit/Assets/no_nix.jet | 49:9 | "the no-nix launcher passes its subject's status 101 through unchanged; process.exit would report it as 1" |
+| Compiler | Compiler/JetTestKit/Source/Exec.jet | 649:13 | "the testkit signals the child of its own step child, as the row's `@signal_child` asks" |
+| Compiler | Compiler/JetTestKit/Source/Exec.jet | 742:5 | "the testkit stops its own step child at a resource guard" |
+| Compiler | Compiler/JetTestKit/Source/Exec.jet | 1031:9 | "the testkit stops a process its own case left running in the case scratch" |
 | Compiler | Compiler/JetTestKit/Source/StepsControl.jet | 193:5 | "kill(pid, 0) observes the case-owned child without sending a signal" |
-| Compiler | Compiler/JetTestKit/Source/StepsSessions.jet | 445:5 | "the case explicitly authorizes signaling its own spawned child" |
+| Compiler | Compiler/JetTestKit/Source/StepsSessions.jet | 447:5 | "the case explicitly authorizes signaling its own spawned child" |
 | Compiler | Compiler/JetTestKit/Tests/Fixtures/Golden/compiler.jet | 32:9 | "the CLI double stands in for jet, whose internal compiler error alone ends with status 101 (I2); process.exit would report it as 1" |
-| Core | Core/Auth/Auth.jet | 257:5 | "auth PASETO v4.public verification uses the fixed Ed25519 primitive" |
-| Core | Core/Crypto/Crypto.jet | 369:5 | "vault key import: construct the typed recipient unlock request" |
-| Core | Core/Crypto/Crypto.jet | 375:5 | "vault key import: construct the typed passphrase unlock request" |
-| Core | Core/Crypto/Crypto.jet | 909:5 | "crypto expert: Argon2id password hashing" |
-| Core | Core/Crypto/Crypto.jet | 936:5 | "crypto expert: Argon2id password verification" |
-| Core | Core/Crypto/Crypto.jet | 1237:5 | "crypto expert: the authenticated envelope owns the one-time Poly1305 key and MAC framing" |
-| Core | Core/Crypto/Crypto.jet | 1335:5 | "crypto expert: typed key agreement validates key widths and rejects all-zero shared secrets" |
-| Core | Core/Crypto/Crypto.jet | 1344:5 | "crypto expert: typed signing keys validate the Ed25519 seed width" |
-| Core | Core/Crypto/Crypto.jet | 1350:5 | "crypto expert: typed verification validates public key and signature widths before strict verification" |
-| Core | Core/Crypto/Expert.jet | 290:1 | "crypto expert: the caller vouches for the password it hands the hash; its bytes stay in this call" |
-| Core | Core/Crypto/Expert.jet | 333:1 | "crypto expert: the caller takes custody of the secret's raw bytes and wipes them" |
-| Core | Core/Crypto/Expert.jet | 336:1 | "crypto expert: the caller takes custody of the shared secret's raw bytes and wipes them" |
-| Core | Core/Crypto/Expert.jet | 339:1 | "crypto expert: the caller takes custody of the signing seed's raw bytes and wipes them" |
-| Core | Core/Crypto/Expert.jet | 342:1 | "crypto expert: the caller takes custody of the X25519 private key's raw bytes and wipes them" |
-| Core | Core/Crypto/Jetc.jet | 120:5 | "Core JETC2 applies the fixed XChaCha20-Poly1305 suite and protocol-owned nonce/AAD domains" |
-| Core | Core/Crypto/Jetc.jet | 129:5 | "Core JETC2 authenticates a bounded record before releasing its plaintext" |
-| Core | Core/Crypto/Jetc.jet | 137:5 | "Core JETC2 borrows shared material through expert, wiping its copy before propagating HKDF success or failure" |
-| Core | Core/Crypto/Jetc.jet | 153:5 | "Core JETC2 exposes only an operation-scoped key copy and wipes it before either seal outcome escapes" |
-| Core | Core/Crypto/Jetc.jet | 169:5 | "Core JETC2 exposes only an operation-scoped key copy and wipes it before either authentication outcome escapes" |
-| Core | Core/Crypto/Jetc.jet | 185:5 | "Core JETC2 copies its derived wrap nonce and file key only for sealing, wiping both copies on either outcome" |
-| Core | Core/Crypto/Jetc.jet | 204:5 | "Core JETC2 copies its derived wrap nonce only for authentication, wiping the copy on either outcome" |
-| Core | Core/Crypto/Jetc.jet | 267:5 | "Core JETC2 checks secret draw widths through the audited exposure and wipes the temporary copy" |
-| Core | Core/Crypto/Jetc.jet | 312:5 | "Core JETC2 copies a validated ephemeral Secret into a zeroizing X25519SecretKey; both owners retain their Close duty" |
+| Core | Core/Auth/Auth.jet | 307:5 | "auth PASETO v4.public verification uses the fixed Ed25519 primitive" |
+| Core | Core/Crypto/Assurance.jet | 910:1 | "`key` and `iv` are a vector record's, used for that record only" |
+| Core | Core/Crypto/Assurance.jet | 913:5 | "a vector record's key and nonce, used for that record only" |
+| Core | Core/Crypto/Assurance.jet | 919:1 | "`key` and `iv` are a vector record's, used for that record only" |
+| Core | Core/Crypto/Assurance.jet | 922:5 | "a vector record's key and nonce, used for that record only" |
+| Core | Core/Crypto/Assurance.jet | 928:1 | "`key` and `iv` are a vector record's, used for that record only" |
+| Core | Core/Crypto/Assurance.jet | 931:5 | "a vector record's key and nonce, used for that record only" |
+| Core | Core/Crypto/Assurance.jet | 937:1 | "`key` and `iv` are a vector record's, used for that record only" |
+| Core | Core/Crypto/Assurance.jet | 940:5 | "a vector record's key and nonce, used for that record only" |
+| Core | Core/Crypto/Assurance.jet | 947:5 | "each record's key and IV are used for that record only" |
+| Core | Core/Crypto/Assurance.jet | 988:13 | "the record's key and IV are used for that record only" |
+| Core | Core/Crypto/Assurance.jet | 1012:13 | "the record's key and nonce are used for that record only" |
+| Core | Core/Crypto/Assurance.jet | 1024:1 | "`private` is a vector record's key, used for that record only" |
+| Core | Core/Crypto/Assurance.jet | 1027:5 | "a vector record's private key, used for that record only" |
+| Core | Core/Crypto/Assurance.jet | 1034:1 | "the arguments are a vector record's public key, message and signature" |
+| Core | Core/Crypto/Assurance.jet | 1037:5 | "verification of a vector record's public signature" |
+| Core | Core/Crypto/Assurance.jet | 1050:13 | "the record's private key is used for that record only" |
+| Core | Core/Crypto/Assurance.jet | 1066:13 | "the record's public key, message and signature" |
+| Core | Core/Crypto/Assurance.jet | 1381:1 | "`seed` is a timing run's test key, used for that run only" |
+| Core | Core/Crypto/Assurance.jet | 1384:5 | "a timing run's test key, used for that run only" |
+| Core | Core/Crypto/Assurance.jet | 1400:5 | "timing runs on test keys and nonces, each used for its run only" |
+| Core | Core/Crypto/Assurance.jet | 1423:1 | "a timing run's test key, used for that run only" |
+| Core | Core/Crypto/Assurance.jet | 1431:1 | "a timing run's test key, used for that run only" |
+| Core | Core/Crypto/Assurance.jet | 1471:5 | "timing runs on test keys, each used for its run only" |
+| Core | Core/Crypto/Assurance.jet | 1719:5 | "test keys and nonces, each used for this run only" |
+| Core | Core/Crypto/Assurance.jet | 1722:1 | "`r` draws test keys and nonces, each used for this run only" |
+| Core | Core/Crypto/Assurance.jet | 1752:5 | "test keys and nonces, each used for this run only" |
+| Core | Core/Crypto/Assurance.jet | 1839:5 | "constant-time audit: Argon2id with deterministic salt and derived key length checks" |
+| Core | Core/Crypto/Crypto.jet | 619:5 | "vault key import: construct the typed recipient unlock request" |
+| Core | Core/Crypto/Crypto.jet | 625:5 | "vault key import: construct the typed passphrase unlock request" |
+| Core | Core/Crypto/Crypto.jet | 1388:5 | "crypto expert: Argon2id password hashing" |
+| Core | Core/Crypto/Crypto.jet | 1428:5 | "crypto expert: Argon2id password verification" |
+| Core | Core/Crypto/Crypto.jet | 1724:5 | "crypto expert: the authenticated envelope owns the one-time Poly1305 key and MAC framing" |
+| Core | Core/Crypto/Crypto.jet | 1822:5 | "crypto expert: typed key agreement validates key widths and rejects all-zero shared secrets" |
+| Core | Core/Crypto/Crypto.jet | 1831:5 | "crypto expert: typed signing keys validate the Ed25519 seed width" |
+| Core | Core/Crypto/Crypto.jet | 1837:5 | "crypto expert: typed verification validates public key and signature widths before strict verification" |
+| Core | Core/Crypto/Expert.jet | 339:1 | "crypto expert: the caller vouches for the password it hands the hash; its bytes stay in this call" |
+| Core | Core/Crypto/Expert.jet | 423:1 | "crypto expert: the caller takes custody of the secret's raw bytes and wipes them" |
+| Core | Core/Crypto/Expert.jet | 436:1 | "crypto expert: the caller takes custody of the shared secret's raw bytes and wipes them" |
+| Core | Core/Crypto/Expert.jet | 448:1 | "crypto expert: the caller takes custody of the signing seed's raw bytes and wipes them" |
+| Core | Core/Crypto/Expert.jet | 460:1 | "crypto expert: the caller takes custody of the X25519 private key's raw bytes and wipes them" |
+| Core | Core/Crypto/Jetc.jet | 121:5 | "Core JETC2 applies the fixed XChaCha20-Poly1305 suite and protocol-owned nonce/AAD domains" |
+| Core | Core/Crypto/Jetc.jet | 130:5 | "Core JETC2 authenticates a bounded record before releasing its plaintext" |
+| Core | Core/Crypto/Jetc.jet | 138:5 | "Core JETC2 borrows shared material through expert, wiping its copy before propagating HKDF success or failure" |
+| Core | Core/Crypto/Jetc.jet | 154:5 | "Core JETC2 exposes only an operation-scoped key copy and wipes it before either seal outcome escapes" |
+| Core | Core/Crypto/Jetc.jet | 170:5 | "Core JETC2 exposes only an operation-scoped key copy and wipes it before either authentication outcome escapes" |
+| Core | Core/Crypto/Jetc.jet | 186:5 | "Core JETC2 copies its derived wrap nonce and file key only for sealing, wiping both copies on either outcome" |
+| Core | Core/Crypto/Jetc.jet | 205:5 | "Core JETC2 copies its derived wrap nonce only for authentication, wiping the copy on either outcome" |
+| Core | Core/Crypto/Jetc.jet | 268:5 | "Core JETC2 checks secret draw widths through the audited exposure and wipes the temporary copy" |
+| Core | Core/Crypto/Jetc.jet | 313:5 | "Core JETC2 copies a validated ephemeral Secret into a zeroizing X25519SecretKey; both owners retain their Close duty" |
 | Core | Core/Crypto/Tests/FileSeal.jet | 64:5 | "crypto expert: construct a legacy JETC v1 envelope for migration test" |
 | Core | Core/Crypto/Tests/FileSeal.jet | 72:5 | "crypto expert: exercise audited migrate_v1 no-overwrite and v1-&gt;v2 migration" |
-| Core | Core/Crypto/Vault.jet | 276:1 | "vault key import: the caller's unlock request borrows the private key's bytes for the unlock only" |
-| Core | Core/Crypto/Vault.jet | 281:1 | "vault key import: the caller's unlock request borrows the passphrase's bytes for the unlock only" |
-| Core | Core/Crypto/Vault.jet | 304:5 | "vault typed load provider boundary" |
-| Core | Core/Crypto/Vault.jet | 316:5 | "vault typed current provider boundary" |
-| Core | Core/Crypto/Vault.jet | 320:5 | "vault typed status provider boundary" |
-| Core | Core/Crypto/Vault.jet | 325:5 | "vault typed versions provider boundary" |
-| Core | Core/Crypto/Vault.jet | 330:5 | "vault typed generation provider boundary" |
-| Core | Core/Crypto/Vault.jet | 335:5 | "vault typed store provider boundary" |
-| Core | Core/Crypto/Vault.jet | 341:5 | "vault key import: signing key material" |
-| Core | Core/Crypto/Vault.jet | 349:5 | "vault key import: X25519 secret material" |
-| Core | Core/Crypto/Vault.jet | 359:5 | "vault wrapped import provider boundary" |
-| Core | Core/Crypto/Vault.jet | 366:5 | "vault typed rotation provider boundary" |
-| Core | Core/Crypto/Vault.jet | 371:5 | "vault typed retirement provider boundary" |
-| Core | Core/Crypto/Vault.jet | 378:5 | "vault typed revocation provider boundary" |
-| Core | Core/Crypto/Vault.jet | 385:5 | "vault write authorization provider boundary" |
-| Core | Core/Crypto/Vault.jet | 392:5 | "vault wrapped authorization provider boundary" |
-| Core | Core/Crypto/Vault.jet | 398:5 | "vault typed generation commit provider boundary" |
-| Core | Core/Crypto/Vault.jet | 404:5 | "vault typed store commit provider boundary" |
-| Core | Core/Crypto/Vault.jet | 410:5 | "vault key import commit: signing key material" |
-| Core | Core/Crypto/Vault.jet | 416:5 | "vault key import commit: X25519 secret material" |
-| Core | Core/Crypto/Vault.jet | 422:5 | "vault wrapped import commit provider boundary" |
-| Core | Core/Crypto/Vault.jet | 428:5 | "vault typed rotation commit provider boundary" |
-| Core | Core/Crypto/Vault.jet | 434:5 | "vault typed retirement commit provider boundary" |
-| Core | Core/Crypto/Vault.jet | 440:5 | "vault typed revocation commit provider boundary" |
-| Core | Core/Crypto/Vault.jet | 446:5 | "vault passphrase export provider boundary" |
-| Core | Core/Crypto/Vault.jet | 455:5 | "vault recipient export provider boundary" |
-| Core | Core/DB/DB.jet | 6025:5 | "configure journal_mode pragma for crash-reopen test" |
-| Core | Core/DB/DB.jet | 6033:5 | "configure synchronous pragma for crash-reopen test" |
-| Core | Core/DB/Query.jet | 291:5 | "the exact owned query bytes passed the shared strict UTF-8 validator" |
-| Core | Core/DB/Query.jet | 307:5 | "dsl hook unit test" |
-| Core | Core/Data/Data.jet | 4954:5 | "inspect existing private Decode carriers only inside checked Core data source" |
-| Core | Core/Data/Data.jet | 5361:5 | "inspect existing private Decode carriers only inside checked Core data source" |
+| Core | Core/Crypto/Vault.jet | 290:1 | "vault key import: the caller's unlock request borrows the private key's bytes for the unlock only" |
+| Core | Core/Crypto/Vault.jet | 295:1 | "vault key import: the caller's unlock request borrows the passphrase's bytes for the unlock only" |
+| Core | Core/Crypto/Vault.jet | 330:5 | "vault typed load provider boundary" |
+| Core | Core/Crypto/Vault.jet | 342:5 | "vault typed current provider boundary" |
+| Core | Core/Crypto/Vault.jet | 346:5 | "vault typed status provider boundary" |
+| Core | Core/Crypto/Vault.jet | 351:5 | "vault typed versions provider boundary" |
+| Core | Core/Crypto/Vault.jet | 356:5 | "vault typed generation provider boundary" |
+| Core | Core/Crypto/Vault.jet | 361:5 | "vault typed store provider boundary" |
+| Core | Core/Crypto/Vault.jet | 367:5 | "vault key import: signing key material" |
+| Core | Core/Crypto/Vault.jet | 375:5 | "vault key import: X25519 secret material" |
+| Core | Core/Crypto/Vault.jet | 385:5 | "vault wrapped import provider boundary" |
+| Core | Core/Crypto/Vault.jet | 392:5 | "vault typed rotation provider boundary" |
+| Core | Core/Crypto/Vault.jet | 397:5 | "vault typed retirement provider boundary" |
+| Core | Core/Crypto/Vault.jet | 404:5 | "vault typed revocation provider boundary" |
+| Core | Core/Crypto/Vault.jet | 411:5 | "vault write authorization provider boundary" |
+| Core | Core/Crypto/Vault.jet | 418:5 | "vault wrapped authorization provider boundary" |
+| Core | Core/Crypto/Vault.jet | 424:5 | "vault typed generation commit provider boundary" |
+| Core | Core/Crypto/Vault.jet | 430:5 | "vault typed store commit provider boundary" |
+| Core | Core/Crypto/Vault.jet | 436:5 | "vault key import commit: signing key material" |
+| Core | Core/Crypto/Vault.jet | 442:5 | "vault key import commit: X25519 secret material" |
+| Core | Core/Crypto/Vault.jet | 448:5 | "vault wrapped import commit provider boundary" |
+| Core | Core/Crypto/Vault.jet | 454:5 | "vault typed rotation commit provider boundary" |
+| Core | Core/Crypto/Vault.jet | 460:5 | "vault typed retirement commit provider boundary" |
+| Core | Core/Crypto/Vault.jet | 466:5 | "vault typed revocation commit provider boundary" |
+| Core | Core/Crypto/Vault.jet | 472:5 | "vault passphrase export provider boundary" |
+| Core | Core/Crypto/Vault.jet | 481:5 | "vault recipient export provider boundary" |
+| Core | Core/DB/Query.jet | 305:5 | "the exact owned query bytes passed the shared strict UTF-8 validator" |
+| Core | Core/DB/Query.jet | 321:5 | "dsl hook unit test" |
+| Core | Core/Data/Data.jet | 5594:5 | "inspect existing private Decode carriers only inside checked Core data source" |
+| Core | Core/Data/Data.jet | 6001:5 | "inspect existing private Decode carriers only inside checked Core data source" |
 | Core | Core/Encoding/CBOR.jet | 273:5 | "inspect private typed carriers without changing public Dyn variants" |
 | Core | Core/Encoding/CBOR.jet | 348:5 | "validated private carriers retain byte strings for typed Encode" |
 | Core | Core/Encoding/CBORStream.jet | 248:9 | "the retained key copies exactly the already validated text bytes" |
 | Core | Core/Encoding/CBORStream.jet | 357:17 | "the exact CBOR text allocation passed strict UTF-8 validation" |
 | Core | Core/Encoding/CSV.jet | 1364:9 | "each completed UTF-8 scalar was validated before its original bytes entered this field" |
 | Core | Core/Encoding/CSV.jet | 1527:25 | "every byte of the field is below 128, so it is whole UTF-8" |
-| Core | Core/Encoding/Eetf.jet | 650:9 | "inspect private typed carriers without changing public Dyn variants" |
-| Core | Core/Encoding/JSON.jet | 708:13 | "preserve the native compiler-private Dyn carriers in Core JSON event projection" |
-| Core | Core/Encoding/JSON.jet | 713:13 | "preserve the native compiler-private Dyn carriers in Core JSON event projection" |
+| Core | Core/Encoding/Eetf.jet | 660:9 | "inspect private typed carriers without changing public Dyn variants" |
+| Core | Core/Encoding/JSON.jet | 701:13 | "preserve the native compiler-private Dyn carriers in Core JSON event projection" |
+| Core | Core/Encoding/JSON.jet | 706:13 | "preserve the native compiler-private Dyn carriers in Core JSON event projection" |
 | Core | Core/Encoding/Stream.jet | 24:5 | "the shared parser validated this exact numeric lexeme" |
 | Core | Core/Encoding/Stream.jet | 461:9 | "the shared UTF-8 validator just accepted this owned byte allocation" |
 | Core | Core/Encoding/Stream.jet | 616:9 | "the shared UTF-8 validator just accepted this owned ASCII token" |
 | Core | Core/Encoding/Stream.jet | 621:13 | "retain a validated number lexeme in the private event carrier until typed decoding" |
 | Core | Core/Encoding/Stream.jet | 853:9 | "transfer already validated UTF-8 storage to inspect its actual owned capacity" |
 | Core | Core/Encoding/Stream.jet | 863:9 | "the private numeric event is projected only into the matching typed tree carrier" |
-| Core | Core/Encoding/Stream.jet | 1891:5 | "the shared UTF-8 validator accepted this exact owned formatter buffer" |
-| Core | Core/Encoding/Stream.jet | 1906:13 | "every byte before the closing quote is printable ASCII, so it is whole UTF-8" |
-| Core | Core/Encoding/Stream.jet | 2070:13 | "retain a validated number lexeme in the private event carrier" |
-| Core | Core/Encoding/Stream.jet | 2075:13 | "project the native compiler-private Bytes carrier into its event" |
-| Core | Core/Encoding/Stream.jet | 2141:13 | "classify the private Bytes carrier without borrowing or exposing its payload" |
-| Core | Core/Encoding/Stream.jet | 2295:5 | "owned validated UTF-8 allocation transfers in the encoding source seam" |
-| Core | Core/Encoding/Stream.jet | 2331:5 | "exercise the typed Encode byte carrier at the JSON preflight boundary" |
+| Core | Core/Encoding/Stream.jet | 1894:5 | "the shared UTF-8 validator accepted this exact owned formatter buffer" |
+| Core | Core/Encoding/Stream.jet | 1909:13 | "every byte before the closing quote is printable ASCII, so it is whole UTF-8" |
+| Core | Core/Encoding/Stream.jet | 2073:13 | "retain a validated number lexeme in the private event carrier" |
+| Core | Core/Encoding/Stream.jet | 2078:13 | "project the native compiler-private Bytes carrier into its event" |
+| Core | Core/Encoding/Stream.jet | 2144:13 | "classify the private Bytes carrier without borrowing or exposing its payload" |
+| Core | Core/Encoding/Stream.jet | 2298:5 | "owned validated UTF-8 allocation transfers in the encoding source seam" |
+| Core | Core/Encoding/Stream.jet | 2334:5 | "exercise the typed Encode byte carrier at the JSON preflight boundary" |
 | Core | Core/Encoding/XMLEngine.jet | 275:5 | "the caller selected a scalar-aligned window of validated UTF-8 bytes" |
-| Core | Core/Encoding/XMLEngine.jet | 3428:5 | "attribute whitespace compaction preserves the already validated UTF-8 byte sequence" |
-| Core | Core/Encoding/YAML.jet | 620:5 | "inspect compiler-private Bytes and typed carriers; public Dyn variants are unchanged" |
+| Core | Core/Encoding/XMLEngine.jet | 3431:5 | "attribute whitespace compaction preserves the already validated UTF-8 byte sequence" |
+| Core | Core/Encoding/YAML.jet | 642:5 | "inspect compiler-private Bytes and typed carriers; public Dyn variants are unchanged" |
 | Core | Core/Files/Data.jet | 330:9 | "native path bytes originate from the host environment and are split at ASCII boundaries" |
-| Core | Core/Files/Files.jet | 2164:1 | "no external writer modifies or truncates the file while this raw shared mapping or any view into it is live" |
-| Core | Core/Files/Files.jet | 2189:1 | "no other process truncates or replaces the file while this writable shared mapping is live" |
-| Core | Core/Files/Sealed.jet | 227:5 | "the expert API explicitly authorizes authenticated legacy-v1 migration" |
+| Core | Core/Files/Files.jet | 2353:1 | "no external writer modifies or truncates the file while this raw shared mapping or any view into it is live" |
+| Core | Core/Files/Files.jet | 2378:1 | "no other process truncates or replaces the file while this writable shared mapping is live" |
+| Core | Core/Files/Sealed.jet | 228:5 | "the expert API explicitly authorizes authenticated legacy-v1 migration" |
 | Core | Core/Files/Tests/PathGrammar.jet | 11:5 | "dsl hook unit test" |
-| Core | Core/HTTP/Client.jet | 888:5 | "checked resolver octets and port transferred into the socket carrier" |
-| Core | Core/Jobs/Jobs.jet | 385:13 | "match the queue's existing raw wall-clock wait without advancing controlled scheduler time" |
-| Core | Core/Jobs/Jobs.jet | 690:5 | "publish already committed queue observations through the existing validated Devtools event/sink boundary" |
-| Core | Core/Jobs/Jobs.jet | 708:5 | "publish source-projected queue status through the existing validated Devtools event/sink boundary" |
-| Core | Core/Mem/Mem.jet | 121:1 | "`addr` is the address of a live, aligned `T` that stays valid for every use of the returned pointer" |
-| Core | Core/Mem/Mem.jet | 124:1 | "`pointer` names a live, aligned, readable `T` for the whole access" |
-| Core | Core/Mem/Mem.jet | 127:1 | "`pointer` names a live, aligned, writable `T` for the whole access" |
-| Core | Core/Mem/Mem.jet | 133:1 | "`to` and `from` each name `count` live, aligned `T`s, and a T that owns a resource has one owner after the copy" |
-| Core | Core/Mem/Mem.jet | 138:1 | "`to` names `count` live, aligned, writable `T`s that hold no value to drop" |
-| Core | Core/Mem/Mem.jet | 147:1 | "`from` names `count` live, aligned `T`s, and a T that owns a resource has one owner after the append" |
-| Core | Core/Mem/Mem.jet | 156:1 | "`to` names `count` live, aligned, writable `T`s that hold no value to drop, and a T that owns a resource has one owner after the copy" |
-| Core | Core/Mem/Mem.jet | 165:1 | "the storage is used only through pointers derived from the result, and `free_raw` releases it exactly once" |
-| Core | Core/Mem/Mem.jet | 170:1 | "`pointer` came unchanged from `alloc_raw`, is not released yet, and no copy of it is used after" |
-| Core | Core/Mem/Mem.jet | 181:1 | "`address` starts a mapping of `bytes` that the caller just made and alone owns" |
-| Core | Core/Mem/Mem.jet | 184:1 | "`address` and `bytes` name pages of a mapping the caller owns, which it unmaps next, so nothing reads or writes them after" |
-| Core | Core/Mem/Mem.jet | 194:1 | "`pointer` names `count` live, aligned Ts that `owner` keeps alive and unchanged by anything else while the View lives" |
-| Core | Core/Mem/Mem.jet | 202:1 | "`pointer` names `count` live, aligned Ts that `owner` keeps alive, and `count` is not negative" |
-| Core | Core/Mem/Mem.jet | 244:1 | "`pointer` and the T `count` elements past it lie in one live allocation" |
-| Core | Core/Mem/Mem.jet | 247:1 | "`pointer` and the address `bytes` past it lie in one live allocation" |
-| Core | Core/Mem/Mem.jet | 260:1 | "`pointer` names live, aligned, writable storage for a `T` that holds no value to drop" |
-| Core | Core/Mem/Mem.jet | 263:1 | "`pointer` names a live, aligned `T` that holds a value, and nothing reads that value again until a write fills the storage" |
-| Core | Core/Mem/Mem.jet | 266:1 | "`pointer` names a live, aligned `T` that holds a value, and nothing reads that value again until a write fills the storage" |
-| Core | Core/Mem/Mem.jet | 274:1 | "the pages are fresh and private; the caller unmaps them once, with `__region_release` at the length it reserved" |
-| Core | Core/Mem/Mem.jet | 277:1 | "`address` and `bytes` are a mapping `__region_reserve` answered, and nothing reads or writes its pages again" |
-| Core | Core/Mem/Mem.jet | 296:9 | "the runtime maps fresh private pages that no other owner can see; the region unmaps them once, at close" |
-| Core | Core/Mem/Mem.jet | 305:5 | "`address` names `bytes` of live, writable memory that nothing else reads or writes while the region and its blocks live" |
-| Core | Core/Mem/Mem.jet | 339:13 | "the region mapped these pages at reserve, and no block of it is used after close" |
-| Core | Core/Mem/Mem.jet | 377:9 | "`next`'s bytes now belong to this block, so its release duty is this block's" |
-| Core | Core/Mem/Mem.jet | 413:9 | "the block is fresh and this buffer alone holds it, so its header slot holds no value to drop; the close releases it once" |
-| Core | Core/Mem/Mem.jet | 429:5 | "the pointer is used only while the buffer lives, and a write through it ends the header's old value first" |
-| Core | Core/Mem/Mem.jet | 433:5 | "the pointer is used only while the buffer lives, and is read only while the slot holds a value" |
-| Core | Core/Mem/Mem.jet | 442:5 | "the pointer and the bytes past it are used only while the buffer lives, and only below `trailer_bytes`" |
-| Core | Core/Mem/Mem.jet | 446:5 | "slot `index` holds no value" |
-| Core | Core/Mem/Mem.jet | 450:5 | "slot `index` holds a value" |
-| Core | Core/Mem/Mem.jet | 454:5 | "slot `index` holds a value" |
-| Core | Core/Mem/Mem.jet | 459:13 | "the table ended every filled slot, the header holds its value until here, and the block came from `alloc_raw` and is released once" |
-| Core | Core/Mem/Mem.jet | 489:5 | "the allocator is a place the `#Context(allocator:)` block keeps in place until it ends" |
-| Core | Core/Mem/Mem.jet | 494:9 | "the runtime calls this only inside the block, while the allocator at `address` is live, in place and borrowed by nothing else" |
-| Core | Core/Mem/Mem.jet | 540:13 | "the block's bytes went back to the allocator that served them" |
-| Core | Core/Net/Net.jet | 450:5 | "checked IPv4/IPv6 octets transferred into the native address carrier" |
-| Core | Core/Net/Net.jet | 521:5 | "validated IP octets, port and IPv6 numeric scope transferred into the socket carrier" |
-| Core | Core/Net/SSL/TLS.jet | 3622:1 | "`key` and `iv` are a vector record's, used for that record only" |
-| Core | Core/Net/SSL/TLS.jet | 3625:5 | "a vector record's key and nonce, used for that record only" |
-| Core | Core/Net/SSL/TLS.jet | 3631:1 | "`key` and `iv` are a vector record's, used for that record only" |
-| Core | Core/Net/SSL/TLS.jet | 3634:5 | "a vector record's key and nonce, used for that record only" |
-| Core | Core/Net/SSL/TLS.jet | 3640:1 | "`key` and `iv` are a vector record's, used for that record only" |
-| Core | Core/Net/SSL/TLS.jet | 3643:5 | "a vector record's key and nonce, used for that record only" |
-| Core | Core/Net/SSL/TLS.jet | 3649:1 | "`key` and `iv` are a vector record's, used for that record only" |
-| Core | Core/Net/SSL/TLS.jet | 3652:5 | "a vector record's key and nonce, used for that record only" |
-| Core | Core/Net/SSL/TLS.jet | 3659:5 | "each record's key and IV are used for that record only" |
-| Core | Core/Net/SSL/TLS.jet | 3700:13 | "the record's key and IV are used for that record only" |
-| Core | Core/Net/SSL/TLS.jet | 3724:13 | "the record's key and nonce are used for that record only" |
-| Core | Core/Net/SSL/TLS.jet | 3736:1 | "`private` is a vector record's key, used for that record only" |
-| Core | Core/Net/SSL/TLS.jet | 3739:5 | "a vector record's private key, used for that record only" |
-| Core | Core/Net/SSL/TLS.jet | 3746:1 | "the arguments are a vector record's public key, message and signature" |
-| Core | Core/Net/SSL/TLS.jet | 3749:5 | "verification of a vector record's public signature" |
-| Core | Core/Net/SSL/TLS.jet | 3762:13 | "the record's private key is used for that record only" |
-| Core | Core/Net/SSL/TLS.jet | 3778:13 | "the record's public key, message and signature" |
-| Core | Core/Net/SSL/TLS.jet | 4093:1 | "`seed` is a timing run's test key, used for that run only" |
-| Core | Core/Net/SSL/TLS.jet | 4096:5 | "a timing run's test key, used for that run only" |
-| Core | Core/Net/SSL/TLS.jet | 4112:5 | "timing runs on test keys and nonces, each used for its run only" |
-| Core | Core/Net/SSL/TLS.jet | 4135:1 | "a timing run's test key, used for that run only" |
-| Core | Core/Net/SSL/TLS.jet | 4143:1 | "a timing run's test key, used for that run only" |
-| Core | Core/Net/SSL/TLS.jet | 4183:5 | "timing runs on test keys, each used for its run only" |
-| Core | Core/Net/SSL/TLS.jet | 4594:5 | "test keys and nonces, each used for this run only" |
-| Core | Core/Net/SSL/TLS.jet | 4597:1 | "`r` draws test keys and nonces, each used for this run only" |
-| Core | Core/Net/SSL/TLS.jet | 4627:5 | "test keys and nonces, each used for this run only" |
-| Core | Core/Net/SSL/TLS.jet | 4727:5 | "constant-time audit: Argon2id with deterministic salt and derived key length checks" |
+| Core | Core/HTTP/Client.jet | 932:5 | "checked resolver octets and port transferred into the socket carrier" |
+| Core | Core/HTTP/Client.jet | 5170:5 | "the test owns the FIFOs under its temporary directory" |
+| Core | Core/Jobs/Jobs.jet | 405:13 | "match the queue's existing raw wall-clock wait without advancing controlled scheduler time" |
+| Core | Core/Jobs/Jobs.jet | 710:5 | "publish already committed queue observations through the existing validated Devtools event/sink boundary" |
+| Core | Core/Jobs/Jobs.jet | 728:5 | "publish source-projected queue status through the existing validated Devtools event/sink boundary" |
+| Core | Core/Mem/Mem.jet | 249:1 | "`addr` is the address of a live, aligned `T` that stays valid for every use of the returned pointer" |
+| Core | Core/Mem/Mem.jet | 252:1 | "`pointer` names a live, aligned, readable `T` for the whole access" |
+| Core | Core/Mem/Mem.jet | 255:1 | "`pointer` names a live, aligned, writable `T` for the whole access" |
+| Core | Core/Mem/Mem.jet | 261:1 | "`to` and `from` each name `count` live, aligned `T`s, and a T that owns a resource has one owner after the copy" |
+| Core | Core/Mem/Mem.jet | 266:1 | "`to` names `count` live, aligned, writable `T`s that hold no value to drop" |
+| Core | Core/Mem/Mem.jet | 275:1 | "`from` names `count` live, aligned `T`s, and a T that owns a resource has one owner after the append" |
+| Core | Core/Mem/Mem.jet | 284:1 | "`to` names `count` live, aligned, writable `T`s that hold no value to drop, and a T that owns a resource has one owner after the copy" |
+| Core | Core/Mem/Mem.jet | 293:1 | "the storage is used only through pointers derived from the result, and `free_raw` releases it exactly once" |
+| Core | Core/Mem/Mem.jet | 298:1 | "`pointer` came unchanged from `alloc_raw`, is not released yet, and no copy of it is used after" |
+| Core | Core/Mem/Mem.jet | 309:1 | "`address` starts a mapping of `bytes` that the caller just made and alone owns" |
+| Core | Core/Mem/Mem.jet | 312:1 | "`address` and `bytes` name pages of a mapping the caller owns, which it unmaps next, so nothing reads or writes them after" |
+| Core | Core/Mem/Mem.jet | 322:1 | "`pointer` names `count` live, aligned Ts that `owner` keeps alive and unchanged by anything else while the View lives" |
+| Core | Core/Mem/Mem.jet | 330:1 | "`pointer` names `count` live, aligned Ts that `owner` keeps alive, and `count` is not negative" |
+| Core | Core/Mem/Mem.jet | 378:1 | "`pointer` and the T `count` elements past it lie in one live allocation" |
+| Core | Core/Mem/Mem.jet | 381:1 | "`pointer` and the address `bytes` past it lie in one live allocation" |
+| Core | Core/Mem/Mem.jet | 394:1 | "`pointer` names live, aligned, writable storage for a `T` that holds no value to drop" |
+| Core | Core/Mem/Mem.jet | 397:1 | "`pointer` names a live, aligned `T` that holds a value, and nothing reads that value again until a write fills the storage" |
+| Core | Core/Mem/Mem.jet | 400:1 | "`pointer` names a live, aligned `T` that holds a value, and nothing reads that value again until a write fills the storage" |
+| Core | Core/Mem/Mem.jet | 408:1 | "the pages are fresh and private; the caller unmaps them once, with `__region_release` at the length it reserved" |
+| Core | Core/Mem/Mem.jet | 411:1 | "`address` and `bytes` are a mapping `__region_reserve` answered, and nothing reads or writes its pages again" |
+| Core | Core/Mem/Mem.jet | 436:9 | "the runtime maps fresh private pages that no other owner can see; the region unmaps them once, at close" |
+| Core | Core/Mem/Mem.jet | 445:5 | "`address` names `bytes` of live, writable memory that nothing else reads or writes while the region and its blocks live" |
+| Core | Core/Mem/Mem.jet | 500:13 | "the region mapped these pages at reserve, and no block of it is used after close" |
+| Core | Core/Mem/Mem.jet | 538:9 | "`next`'s bytes now belong to this block, so its release duty is this block's" |
+| Core | Core/Mem/Mem.jet | 574:9 | "the block is fresh and this buffer alone holds it, so its header slot holds no value to drop; the close releases it once" |
+| Core | Core/Mem/Mem.jet | 590:5 | "the pointer is used only while the buffer lives, and a write through it ends the header's old value first" |
+| Core | Core/Mem/Mem.jet | 594:5 | "the pointer is used only while the buffer lives, and is read only while the slot holds a value" |
+| Core | Core/Mem/Mem.jet | 603:5 | "the pointer and the bytes past it are used only while the buffer lives, and only below `trailer_bytes`" |
+| Core | Core/Mem/Mem.jet | 607:5 | "slot `index` holds no value" |
+| Core | Core/Mem/Mem.jet | 611:5 | "slot `index` holds a value" |
+| Core | Core/Mem/Mem.jet | 615:5 | "slot `index` holds a value" |
+| Core | Core/Mem/Mem.jet | 620:13 | "the table ended every filled slot, the header holds its value until here, and the block came from `alloc_raw` and is released once" |
+| Core | Core/Mem/Mem.jet | 650:5 | "the allocator is a place the `#Context(allocator:)` block keeps in place until it ends" |
+| Core | Core/Mem/Mem.jet | 655:9 | "the runtime calls this only inside the block, while the allocator at `address` is live, in place and borrowed by nothing else" |
+| Core | Core/Mem/Mem.jet | 701:13 | "the block's bytes went back to the allocator that served them" |
+| Core | Core/Mem/Native.jet | 158:5 | "`pointer` names `length` live bytes that `owner` keeps alive and unchanged by anything else while the extent lives" |
+| Core | Core/Mem/Native.jet | 304:5 | "`word` holds the published word of an exact Int, which the word owns" |
+| Core | Core/Mem/Native.jet | 375:5 | "the cell holds the inline exact word of 42" |
+| Core | Core/Mem/Native.jet | 393:5 | "`backing` holds 9 live bytes and outlives the extent" |
+| Core | Core/Mem/Native.jet | 416:5 | "the null pointer is never read: it is refused or names zero bytes" |
+| Core | Core/Net/Net.jet | 1087:5 | "checked IPv4/IPv6 octets transferred into the native address carrier" |
+| Core | Core/Net/Net.jet | 1187:5 | "validated IP octets, port and IPv6 numeric scope transferred into the socket carrier" |
 | Core | Core/Net/Tests/URLGrammar.jet | 17:5 | "dsl hook unit test" |
-| Core | Core/Process/Process.jet | 429:5 | "transfer a fully initialized Jet process plan into the temporary native ProcessSpec carrier; paired environment columns have equal length" |
-| Core | Core/Process/Process.jet | 535:1 | "process exit_unmapped: the caller reports a Jet defect and owns the 101 defect status" |
-| Core | Core/Process/Process.jet | 1470:5 | "test raw command" |
-| Core | Core/Sys/Sys.jet | 1073:1 | "posix umask: the caller owns the process file-creation mask and restores it when other code relies on it" |
-| Core | Core/Sys/Sys.jet | 1277:1 | "posix set_scheduling: the caller owns the CPU share of the process it changes" |
-| Core | Core/Sys/Sys.jet | 1409:1 | "posix set_wall_clock: the caller owns the machine's wall clock, which every process reads" |
-| Core | Core/Sys/Sys.jet | 1510:5 | "posix getpgid: inspect a process group" |
-| Core | Core/Sys/Sys.jet | 1516:5 | "posix getsid: inspect a process session" |
-| Core | Core/Sys/Sys.jet | 1521:1 | "posix getpriority: the caller vouches that `which` names this process or one it controls" |
-| Core | Core/Sys/Sys.jet | 1529:1 | "posix setpriority: the caller owns the scheduling priority of the process it changes" |
-| Core | Core/Sys/Sys.jet | 1534:1 | "posix utime: the caller owns the file whose timestamps it rewrites" |
-| Core | Core/Sys/Sys.jet | 1544:1 | "posix stop: the caller accepts that the process ends here after the shared cleanup boundary" |
-| Core | Core/Sys/Sys.jet | 1554:1 | "posix pipe: the caller owns both returned descriptors and closes each exactly once" |
-| Core | Core/Sys/Sys.jet | 1561:1 | "posix close_fd: the caller owns `fd` and nothing uses it after this call" |
-| Core | Core/Sys/Sys.jet | 1828:1 | "posix mkfifo: the caller owns `path` and removes the named pipe it creates" |
-| Core | Core/Sys/Sys.jet | 1848:1 | "posix mknod: the caller owns `path` and grants every process that may open it access to the device it names" |
-| Core | Core/Sys/Sys.jet | 1869:1 | "posix fork: the caller handles both the parent and the child return and reaps the child" |
-| Core | Core/Sys/Sys.jet | 1872:1 | "posix setsid: the caller owns the process session topology it changes" |
-| Core | Core/Sys/Sys.jet | 1875:1 | "posix wait: the caller owns the child processes it reaps" |
-| Core | Core/Sys/Sys.jet | 1882:1 | "posix waitpid: the caller owns the child process it reaps" |
-| Core | Core/Sys/Sys.jet | 1889:1 | "posix setuid: the caller drops or changes process credentials deliberately" |
-| Core | Core/Sys/Sys.jet | 1892:1 | "posix setgid: the caller drops or changes process credentials deliberately" |
-| Core | Core/Sys/Sys.jet | 1916:1 | "posix set_user_ids: the caller drops or changes process credentials deliberately" |
-| Core | Core/Sys/Sys.jet | 1924:1 | "posix set_group_ids: the caller drops or changes process credentials deliberately" |
-| Core | Core/Sys/Sys.jet | 2123:1 | "posix setpgrp: the caller owns the process group topology it changes" |
-| Core | Core/Sys/Sys.jet | 2126:1 | "posix setpgid: the caller owns the process group topology it changes" |
-| Core | Core/Sys/Sys.jet | 2131:1 | "posix kill: the caller owns or is entitled to signal the target process" |
-| Core | Core/Sys/Sys.jet | 2139:1 | "posix signal reset: the caller owns the process signal disposition it resets" |
-| Core | Core/Sys/Sys.jet | 2144:1 | "posix initgroups: the caller changes supplementary groups deliberately" |
-| Core | Core/Sys/Sys.jet | 2472:5 | "the test owns the files under its temporary directory and its own process's settings, which it puts back" |
-| Core | Core/TUI/TUI.jet | 109:5 | "Core TUI reads owned encoded OS environment bytes from the current host; no UTF-8 assumption" |
+| Core | Core/Process/Process.jet | 622:5 | "transfer a fully initialized Jet process plan into the temporary native ProcessSpec carrier; paired environment columns have equal length" |
+| Core | Core/Process/Process.jet | 751:1 | "process exit_unmapped: the caller reports a Jet defect and owns the 101 defect status" |
+| Core | Core/Process/Process.jet | 2191:5 | "test raw command" |
+| Core | Core/Sys/Sys.jet | 1294:1 | "posix umask: the caller owns the process file-creation mask and restores it when other code relies on it" |
+| Core | Core/Sys/Sys.jet | 1600:1 | "posix set_scheduling: the caller owns the CPU share of the process it changes" |
+| Core | Core/Sys/Sys.jet | 1753:1 | "posix set_wall_clock: the caller owns the machine's wall clock, which every process reads" |
+| Core | Core/Sys/Sys.jet | 1864:5 | "posix getpgid: inspect a process group" |
+| Core | Core/Sys/Sys.jet | 1876:5 | "posix getsid: inspect a process session" |
+| Core | Core/Sys/Sys.jet | 1887:1 | "posix getpriority: the caller vouches that `which` names this process or one it controls" |
+| Core | Core/Sys/Sys.jet | 1903:1 | "posix setpriority: the caller owns the scheduling priority of the process it changes" |
+| Core | Core/Sys/Sys.jet | 1915:1 | "posix stop: the caller accepts that the process ends here after the shared cleanup boundary" |
+| Core | Core/Sys/Sys.jet | 1943:1 | "posix pipe: the caller owns both returned descriptors and closes each exactly once" |
+| Core | Core/Sys/Sys.jet | 1959:1 | "posix close_fd: the caller owns `fd` and nothing uses it after this call" |
+| Core | Core/Sys/Sys.jet | 2403:1 | "posix mkfifo: the caller owns `path` and removes the named pipe it creates" |
+| Core | Core/Sys/Sys.jet | 2428:1 | "posix mknod: the caller owns `path` and grants every process that may open it access to the device it names" |
+| Core | Core/Sys/Sys.jet | 2449:1 | "posix fork: the caller handles both the parent and the child return and reaps the child" |
+| Core | Core/Sys/Sys.jet | 2452:1 | "posix setsid: the caller owns the process session topology it changes" |
+| Core | Core/Sys/Sys.jet | 2455:1 | "posix wait: the caller owns the child processes it reaps" |
+| Core | Core/Sys/Sys.jet | 2469:1 | "posix waitpid: the caller owns the child process it reaps" |
+| Core | Core/Sys/Sys.jet | 2482:1 | "posix setuid: the caller drops or changes process credentials deliberately" |
+| Core | Core/Sys/Sys.jet | 2491:1 | "posix setgid: the caller drops or changes process credentials deliberately" |
+| Core | Core/Sys/Sys.jet | 2532:1 | "posix set_user_ids: the caller drops or changes process credentials deliberately" |
+| Core | Core/Sys/Sys.jet | 2547:1 | "posix set_group_ids: the caller drops or changes process credentials deliberately" |
+| Core | Core/Sys/Sys.jet | 2780:1 | "posix setpgrp: the caller owns the process group topology it changes" |
+| Core | Core/Sys/Sys.jet | 2790:1 | "posix setpgid: the caller owns the process group topology it changes" |
+| Core | Core/Sys/Sys.jet | 2803:1 | "posix kill: the caller owns or is entitled to signal the target process" |
+| Core | Core/Sys/Sys.jet | 2816:1 | "posix signal reset: the caller owns the process signal disposition it resets" |
+| Core | Core/Sys/Sys.jet | 2828:1 | "posix initgroups: the caller changes supplementary groups deliberately" |
+| Core | Core/Sys/Sys.jet | 3194:5 | "the test owns the files under its temporary directory and its own process's settings, which it puts back" |
+| Core | Core/TUI/TUI.jet | 116:5 | "Core TUI reads owned encoded OS environment bytes from the current host; no UTF-8 assumption" |
 | Core | Core/Tasks/Tasks.jet | 121:1 | "`handle` is a task the runtime submitted that no carrier has taken, and it goes back to the runtime once" |
-| Core | Core/Testing/Testing.jet | 1779:5 | "all appended bytes came from complete UTF-8 strings or ASCII" |
+| Core | Core/Testing/Testing.jet | 1909:5 | "all appended bytes came from complete UTF-8 strings or ASCII" |
 | Core | Core/Time/Tests/DateTimeGrammar.jet | 15:5 | "dsl hook unit test" |
 | Docs | Docs/Audits/PlaceDefault20261121/Probes/returns.jet | 107:5 | "a raw word stands in for the destination word of the task's context" |
 | Docs | Docs/Audits/PlaceDefault20261121/Probes/returns.jet | 116:5 | "a raw word stands in for the destination word of the task's context" |
 | Docs | Docs/Audits/PlaceDefault20261121/Probes/returns.jet | 206:17 | "a raw word stands in for the destination word of the task's context" |
 | Docs | Docs/Audits/PlaceDefault20261121/Probes/returns.jet | 245:17 | "a raw word stands in for the destination word of the task's context" |
 | Docs | Docs/Audits/PlaceDefault20261121/Probes/returns.jet | 284:17 | "a raw word stands in for the destination word of the task's context" |
-| Docs | Docs/Proposals/DebugEvalNative20261118/Probes/fx_line.jet | 13:5 | "probe: a raw write under the empty row" |
-| Docs | Docs/Proposals/DebugEvalNative20261118/Probes/row_compose.jet | 21:9 | "probe: a raw write under the empty row" |
-| Docs | Docs/Proposals/DebugEvalNative20261118/Probes/unsafe_callee.jet | 7:5 | "probe: a raw write in a callee" |
 | Docs | Docs/Spec/Reference/syntax-surface.jet | 649:1 | "reads through a raw pointer; addr must be live and valid" |
 | Docs | Docs/Spec/Reference/syntax-surface.jet | 652:5 | "addr is the address of a live Int on this frame" |
+| Examples | Examples/Collections/BorrowedIteration.jet | 135:5 | "the counter's kept blocks were claimed from its region, which unmaps them all" |
+| Examples | Examples/Collections/ListRetainAllocations.jet | 83:5 | "the counter's kept blocks were claimed from its region, which unmaps them all" |
 | Examples | Examples/Concurrency/GlobalStateSafety.jet | 47:5 | "single-threaded setup of a raw word" |
 | Examples | Examples/Crypto/CryptoMigration.jet | 35:5 | "AES-256-GCM protocol interoperability" |
 | Examples | Examples/Crypto/CryptoSuite.jet | 40:5 | "known-answer check reads the RFC 7748 shared secret" |
@@ -14054,9 +13891,11 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Examples | Examples/Memory/ExpiringSecret.jet | 23:5 | "vault key import: expiring secret lifetime" |
 | Examples | Examples/Memory/Pin.jet | 42:5 | "node storage is fixed for the returned pin; self_addr names this place" |
 | Examples | Examples/Memory/StringStorage.jet | 18:5 | "reads a storage word of a String the caller holds" |
+| Examples | Examples/Memory/UncheckedBoundsScope.jet | 11:5 | "every index is below the capacity the pop kept" |
 | Examples | Examples/Memory/Unsafe/UnsafeHardened.jet | 12:5 | "the first word is written before any read; the second never is" |
 | Examples | Examples/Memory/Unsafe/UnsafeSentries.jet | 7:5 | "pointer is used only after arena reset to prove quarantine" |
 | Examples | Examples/Memory/Unsafe/UnsafeSentriesProvenance.jet | 8:5 | "external address must be a live allocation" |
+| Examples | Examples/Memory/UserAllocatorCollections.jet | 69:5 | "the counter's kept blocks were claimed from its region, which unmaps them all" |
 | Examples | Examples/Systems/Files/FilesMapWrite.jet | 26:5 | "this program is the file's only process, and nothing truncates it while the map lives" |
 | Examples | Examples/Systems/Files/FilesMapWrite.jet | 53:5 | "this program is the file's only process" |
 | Examples | Examples/Systems/Process/OSCPUTime.jet | 40:5 | "posix set_wall_clock: a time before 1970 is refused before it reaches the kernel" |
@@ -14068,19 +13907,15 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Examples | Examples/Systems/Process/ProcessExitCleanup.jet | 22:5 | "the exit callback has no captured state" |
 | Examples | Examples/Systems/Process/ProcessExitUnmapped.jet | 21:13 | "this child reports a Jet defect status on purpose" |
 | Examples | Examples/Systems/Process/SystemPrivilegedEntry.jet | 10:5 | "run only inside a disposable user namespace with a dedicated test identity" |
-| Examples | Examples/Systems/Process/SystemProjection.jet | 21:5 | "the clock file was created above in this test-owned directory" |
 | Examples | Examples/Systems/Process/SystemProjection.jet | 27:5 | "fork and reap both children before returning" |
 | Examples | Examples/Text/DSL/DSLRuntimeHole.jet | 21:5 | "DSL example output" |
 | Examples | Examples/Text/DSL/DSLRuntimeHoleStop.jet | 23:5 | "DSL example output" |
 | Examples | Examples/Text/DSL/DSLSQL.jet | 32:5 | "audited static HTML fragment" |
 | Examples | Examples/Text/DSL/DSLType.jet | 28:5 | "DSL example output" |
 | Jetpack | Jetpack/Provider/Batteries/embedded/embedded.jet | 183:5 | "host replay uses a stack cell for the CMSDK UART0 control register and never dereferences the target address" |
-| Jetpack | Jetpack/Publication/Source/Sign.jet | 76:5 | "export a fresh Core signing seed only to descriptor-relative owner-only key publication; the Core key owner and temporary bytes are wiped on every outcome" |
-| Jetpack | Jetpack/Publication/Source/Sign.jet | 145:5 | "import the protected seed into Core signing; close the Core Secret and wipe temporary bytes on success and failure" |
-| Jetpack | Jetpack/Publication/Source/Sign.jet | 174:5 | "package author signatures require Core's strict Ed25519 verification; no raw verifier or helper process" |
-| Jetpack | Jetpack/Publication/Tests/Index.jet | 363:5 | "the test owns the planted lock file it ages" |
-| Jetpack | Jetpack/Store/Tests/ClosureGraph.jet | 65:13 | "the test owns the journal file it just wrote" |
-| Jetpack | Jetpack/Store/Tests/Seal.jet | 32:5 | "the store test owns the fixture file whose mtime it pins" |
+| Jetpack | Jetpack/Publication/Source/Sign.jet | 67:5 | "export a fresh Core signing seed only to descriptor-relative owner-only key publication; the Core key owner and temporary bytes are wiped on every outcome" |
+| Jetpack | Jetpack/Publication/Source/Sign.jet | 136:5 | "import the protected seed into Core signing; close the Core Secret and wipe temporary bytes on success and failure" |
+| Jetpack | Jetpack/Publication/Source/Sign.jet | 165:5 | "package author signatures require Core's strict Ed25519 verification; no raw verifier or helper process" |
 | Tests | Tests/Cases/AllocatorFamilies/ContextAllocatorInAFieldOrElementRunsOnEveryTier.fixture/main.jet | 56:5 | "each counter's kept blocks were claimed from its region, which unmaps them all" |
 | Tests | Tests/Cases/Audit/RawTextCallsListing.fixture/main.jet | 12:5 | "sql audit" |
 | Tests | Tests/Cases/Audit/RawTextCallsListing.fixture/main.jet | 16:5 | "html audit" |
@@ -14107,6 +13942,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/CLIPartsInspect/Fixtures/Team/unsafe/main.jet | 2:5 | "audit" |
 | Tests | Tests/Cases/CLIPartsInspect/Fixtures/TestHardened/hardened/main.jet | 5:5 | "test deliberately reads after arena reset" |
 | Tests | Tests/Cases/CLIPartsInspect/Fixtures/TestHardened/release/main.jet | 5:5 | "test deliberately reads after arena reset" |
+| Tests | Tests/Cases/Canvas/CanvasProjection.fixture/forms.jet | 51:5 | "the audited block has no low-level operation" |
 | Tests | Tests/Cases/Cffi/CffiBorrowedByteViewCrossesForTheCall.fixture/main.jet | 13:5 | "the block holds the four bytes for the whole call, C keeps no pointer to it, and it is released once" |
 | Tests | Tests/Cases/Cffi/CffiNullStringReturnReadsAsAbsent.fixture/main.jet | 14:9 | "a non-null result names a static NUL-terminated string C never frees" |
 | Tests | Tests/Cases/Cffi/CffiPartialReadReturnsItsStatusAndLength.fixture/main.jet | 14:5 | "both blocks are live for the call, C writes at most `output_cap` bytes and keeps no pointer, and each is released once" |
@@ -14133,13 +13969,14 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/Context/ContextAllocatorMovesWhatLeavesTheBlock.fixture/moves.jet | 124:5 | "the reuser's kept blocks were claimed from its region, which unmaps them all" |
 | Tests | Tests/Cases/Context/ContextAllocatorPanicInAllocateStopsTheTask.fixture/refuse.jet | 38:5 | "the picky allocator's kept blocks were claimed from its region, which unmaps them all" |
 | Tests | Tests/Cases/Context/ContextAllocatorReadsBackTheUserAllocator.fixture/main.jet | 52:5 | "the counter's kept blocks were claimed from its region, which unmaps them all" |
+| Tests | Tests/Cases/Context/ContextAllocatorServesBlockListsLentToCallees.fixture/lent.jet | 89:5 | "the counter's kept blocks were claimed from its region, which unmaps them all" |
 | Tests | Tests/Cases/Context/ContextAllocatorServesTheBlockAndItsLibraryCalls.fixture/served.jet | 61:5 | "the counter's kept blocks were claimed from its region, which unmaps them all" |
 | Tests | Tests/Cases/Context/ContextScratchBlockRewindsAndMovesWhatLeaves.fixture/scratch.jet | 18:5 | "only reads the address of an item the caller keeps alive" |
 | Tests | Tests/Cases/ControlAndData/ExplicitExitUnmappedKeeps101OnEveryTier.fixture/main.jet | 5:5 | "this case reports a Jet defect status on purpose" |
 | Tests | Tests/Cases/ControlAndData/ExplicitProcessExitCleanupGoldenMatchesAllExecutionTiers.fixture/process_exit_cleanup.jet | 21:5 | "the exit callback has no captured state" |
 | Tests | Tests/Cases/ControlAndData/ProcessExitLeavesHeapToKernelAfterUserCleanup.fixture/main.jet | 39:5 | "the exit callback has no captured state" |
 | Tests | Tests/Cases/CoreCryptoArgon2ID/Argon2IDParallelLanesMatchRfcVectorAcrossTiers/Input/run.jet | 8:5 | "fixed Argon2id parallel-lane known-answer vector" |
-| Tests | Tests/Cases/CoreFilesOpaqueHandles/ExplicitCloseMethodEndsTheValueLikeClose.fixture/main.jet | 71:5 | "the case owns its file" |
+| Tests | Tests/Cases/CoreFilesOpaqueHandles/ExplicitCloseMethodEndsTheValueLikeClose.fixture/main.jet | 72:5 | "the case owns its file" |
 | Tests | Tests/Cases/CoreLib/CoreMemRegionsHandOutBlocksAndAWindowChecksItsIndex.fixture/main.jet | 16:5 | "the caller's block holds the bytes and stays unused while the adopted region and its blocks live" |
 | Tests | Tests/Cases/CoreLib/CoreMemRegionsHandOutBlocksAndAWindowChecksItsIndex.fixture/main.jet | 43:5 | "the shelf's blocks were claimed from regions that are closed, and nothing reads them again" |
 | Tests | Tests/Cases/CoreLib/CoreMemRegionsHandOutBlocksAndAWindowChecksItsIndex.fixture/window.jet | 6:5 | "the four Ints are fresh heap storage, every access stays inside them, and they are released once" |
@@ -14159,7 +13996,8 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/Custom/Fixtures/SentryFaultsAreTierParity/unsafe_sentries_misaligned_list/unsafe_sentries_misaligned_list.jet | 5:5 | "the list storage is live but this raw Int is misaligned" |
 | Tests | Tests/Cases/Custom/Fixtures/SentryFaultsAreTierParity/unsafe_sentries_provenance/unsafe_sentries_provenance.jet | 6:5 | "external address must be a live allocation" |
 | Tests | Tests/Cases/Custom/Fixtures/SentryFaultsAreTierParity/unsafe_sentries_quarantine/unsafe_sentries_quarantine.jet | 7:5 | "pointer is used only after arena reset to prove quarantine" |
-| Tests | Tests/Cases/DB/MetamorphicSQL.fixture/main.jet | 122:5 | "metamorphic SQL test harness" |
+| Tests | Tests/Cases/DB/MetamorphicSQL.fixture/main.jet | 125:5 | "metamorphic SQL test harness" |
+| Tests | Tests/Cases/DB/TableChecksHoldPublishedRules.fixture/main.jet | 21:5 | "a raw write past the table's typed rows" |
 | Tests | Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet | 65:5 | "dsl hook unit test" |
 | Tests | Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet | 78:5 | "dsl hook unit test" |
 | Tests | Tests/Cases/DSL/DSLHooksCheckEncodeAndBuild.fixture/hooks.jet | 88:5 | "dsl hook unit test" |
@@ -14172,6 +14010,10 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/DSLBlocks/TypedTextFormsCoverSQLHTMLShAndAuditedRaw/Input/run.jet | 9:5 | "audited raw SQL literal" |
 | Tests | Tests/Cases/DSLBlocks/TypedTextFormsCoverSQLHTMLShAndAuditedRaw/Input/run.jet | 12:5 | "audited raw HTML literal" |
 | Tests | Tests/Cases/Debug/AFaultNamesItsRoutineAndTask.fixture/main.jet | 6:5 | "the program copies from an address it never mapped, to fault" |
+| Tests | Tests/Cases/DefinedBehavior/Rows.fixture/raw_expired/raw_expired.jet | 11:5 | "the returned address outlives its owning Jet frame" |
+| Tests | Tests/Cases/DefinedBehavior/Rows.fixture/raw_misaligned/raw_misaligned.jet | 6:5 | "the tuple storage is live but this raw Int is misaligned" |
+| Tests | Tests/Cases/DefinedBehavior/Rows.fixture/raw_outside/raw_outside.jet | 6:5 | "the address must be a live allocation" |
+| Tests | Tests/Cases/DefinedBehavior/Rows.fixture/uninit_read.jet | 6:5 | "the storage is written before it is read on one path only" |
 | Tests | Tests/Cases/DevPartsRoutine/JIT1216AdversarialRegressions.fixture/raw_alias/run.jet | 5:5 | "the pointer stays inside this stack frame" |
 | Tests | Tests/Cases/DevPartsRoutine/UnsafeBlocksAreEvaluatedWithLiveSentries.fixture/fault.jet | 4:5 | "mapped address is valid and aligned" |
 | Tests | Tests/Cases/DiagnosticsCoverage/SentryMetadataUsesTheReturnedFaultExitCode.fixture/app/main.jet | 4:5 | "calls the audited dependency" |
@@ -14225,6 +14067,8 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/Linear/ReuseAfterDropIsE0121.fixture/source-1.jet | 11:5 | "done with it" |
 | Tests | Tests/Cases/LivenessLints/FallbackErrIsNeverAnUnusedLocal.fixture/main.jet | 3:1 | "probe" |
 | Tests | Tests/Cases/LivenessLints/FallbackErrIsNeverAnUnusedLocal.fixture/main.jet | 9:5 | "probe" |
+| Tests | Tests/Cases/Memory/LeakWitnessNamesWhereALeftBlockWasMade.fixture/main.jet | 6:5 | "a raw block left on purpose, for the leak witness to find" |
+| Tests | Tests/Cases/Memory/LeakWitnessStopsAtABlockFreedTwice.fixture/main.jet | 6:5 | "a raw block given back twice on purpose" |
 | Tests | Tests/Cases/MemoryCensus/Linear.fixture/safe.jet | 20:5 | "the spare lock guards nothing yet" |
 | Tests | Tests/Cases/MemoryCensus/Raw.fixture/safe.jet | 5:5 | "the pointer reads `value` while it is in scope" |
 | Tests | Tests/Cases/MemoryCensus/Raw.fixture/unsafe_temporary.jet | 6:5 | "the pointer would name the call's result" |
@@ -14294,9 +14138,9 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/ProcessSessions/Subjects/native/session_fixture.jet | 96:9 | "kill -0 only asks whether the killed descendant still exists" |
 | Tests | Tests/Cases/ProcessSignalDrain/AHandlerRunsWhenItsTaskIsAtItsGuard.fixture/main.jet | 29:9 | "the program signals itself: 0 only checks that it may, SIGINT is the subscribed signal" |
 | Tests | Tests/Cases/ResourceClose/ReplacedListElementMapValueAndModuleStorageCloseBeforeTheyDrop.fixture/main.jet | 19:5 | "the test runs one task" |
-| Tests | Tests/Cases/SQL/Fixtures/GuardMissingWhereAndPurge/main.jet | 12:5 | "test runtime missing-WHERE guard" |
-| Tests | Tests/Cases/SQL/Fixtures/RawGateAndTransport/main.jet | 14:5 | "audited dynamic SQL test" |
-| Tests | Tests/Cases/SQL/Fixtures/StatementClass/main.jet | 28:5 | "classify dynamic SQL" |
+| Tests | Tests/Cases/SQL/Fixtures/GuardMissingWhereAndAllRowsIntent/main.jet | 12:5 | "test the run-time missing-WHERE guard on raw SQL" |
+| Tests | Tests/Cases/SQL/Fixtures/RawGateAndTransport/main.jet | 12:5 | "audited dynamic SQL test" |
+| Tests | Tests/Cases/SQL/Fixtures/StatementClass/main.jet | 30:5 | "classify dynamic SQL" |
 | Tests | Tests/Cases/Taint/OriginFactsClearThroughScrubGate.fixture/main.jet | 8:5 | "audited raw SQL after scrub" |
 | Tests | Tests/Cases/TargetMachines/Fixtures/SelectedTargetMachineRejectsDirectMMIOOutsideRegion/main.jet | 4:5 | "this address is intentionally outside the board MMIO region" |
 | Tests | Tests/Cases/TargetMachines/Fixtures/SelectedTargetMachineValidatesDirectMMIOAccesses/main.jet | 4:5 | "timer register is mapped by board.sensor_v1" |
@@ -14330,6 +14174,7 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Cases/UnsafeAndRuntime/RawPointerToolsKeepTheirChecksInHardenedBuilds.fixture/freed.jet | 4:5 | "no copy of the pointer is read after the block is released" |
 | Tests | Tests/Cases/UnsafeAndRuntime/RawPointerToolsKeepTheirChecksInHardenedBuilds.fixture/misaligned.jet | 5:5 | "every Int read starts on an Int boundary" |
 | Tests | Tests/Cases/UnsafeAndRuntime/RawPointerToolsKeepTheirChecksInHardenedBuilds.fixture/range.jet | 5:5 | "the steps stay inside the tuple's four Ints" |
+| Tests | Tests/Cases/UnsafeAndRuntime/RawPointerToolsWorkTogether.fixture/main.jet | 7:5 | "the block holds four Ints, is read only inside them while it lives, and is released once" |
 | Tests | Tests/Cases/WebBuild/ModuleLocalDevIsValidatedAsWebRuntime.fixture/main.jet | 5:9 | "exercise the web gate" |
 | Tests | Tests/Conformance/Corpus/Core/Crypto/AES/nist_gcm.jet | 13:5 | "published KAT or frozen seed AES-GCM fixture" |
 | Tests | Tests/Conformance/Corpus/Core/Crypto/AES/seed_differential.jet | 13:5 | "published KAT or frozen seed AES-GCM fixture" |
@@ -14585,7 +14430,6 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Conformance/Corpus/Core/Sys/setuid.jet | 5:5 | "probe setuid with an invalid identifier" |
 | Tests | Tests/Conformance/Corpus/Core/Sys/stop.jet | 7:13 | "stop this dedicated witness successfully" |
 | Tests | Tests/Conformance/Corpus/Core/Sys/umask.jet | 5:5 | "set a deterministic mask for this short-lived witness" |
-| Tests | Tests/Conformance/Corpus/Core/Sys/utime.jet | 5:5 | "probe timestamp update with an empty path" |
 | Tests | Tests/Conformance/Corpus/Core/Sys/wait.jet | 5:5 | "wait for a child that this witness does not have" |
 | Tests | Tests/Conformance/Corpus/Core/Sys/waitpid.jet | 5:5 | "poll for a child that this witness does not have" |
 | Tests | Tests/Conformance/Corpus/Core/Tasks/queued_handle.jet | 17:5 | "the handles stay in this program and never reach the runtime's queue" |
@@ -14618,6 +14462,8 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/Run/UnsafeAndRuntime/MemFromAddrDirect.jet | 11:5 | "the borrowed value is live in the caller and the pointer never escapes" |
 | Tests | Tests/Run/UnsafeAndRuntime/NativeGlobalWord.jet | 6:5 | "run, the program's one thread, is the only writer" |
 | Tests | Tests/UI/AuditedGateLadderForbidden/run.jet | 3:5 | "the organization policy refuses this audited escape" |
+| Tests | Tests/UI/CheckRemovalGateForbiddenByOrganization/run.jet | 7:5 | "the caller passes a list with an item" |
+| Tests | Tests/UI/E0455_unchecked_unknown_check.jet | 5:5 | "the caller passes a list with an item" |
 | Tests | Tests/UI/E3113PackageWithoutKernelFiles/run.jet | 6:1 | "the caller releases the storage with `free_raw`, exactly once" |
 | Tests | Tests/UI/E3113RawMemoryOutsideKernel/kernel.jet | 4:1 | "the caller releases the storage with `free_raw`, exactly once" |
 | Tests | Tests/UI/E3113RawMemoryOutsideKernel/run.jet | 5:1 | "the caller releases the storage with `free_raw`, exactly once" |
@@ -14719,6 +14565,8 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/UI/runtime_r0807.jet | 23:5 | "lends the counter it took from the heap to one call" |
 | Tests | Tests/UI/secret_read_requires_unsafe.jet | 8:5 | "the length leaves this function, never the key bytes" |
 | Tests | Tests/UI/sink_needs_dsl_type.jet | 20:5 | "audited: the text is a fixed literal" |
+| Tests | Tests/UI/target_mmio_outside_region_e3313.jet | 7:5 | "this address is past the board's peripheral region" |
+| Tests | Tests/UI/unchecked_gate_forbidden.jet | 8:5 | "every position is below xs.len()" |
 | Tests | Tests/UI/unsafe_block_after_statement_parse_error.jet | 8:5 | "target outlives the read in this frame" |
 | Tests | Tests/UI/unsafe_deny_root.jet | 9:5 | "`cell` is live for the whole read" |
 | Tests | Tests/UI/unsafe_effect_module_cap.jet | 4:5 | "audited peek" |
@@ -14728,10 +14576,10 @@ may not name a file in a `Tests/` tree. The ratchet refuses either.
 | Tests | Tests/UILint/inline_asm_reads_its_core_mem_gate.jet | 8:1 | "the operands are scalar registers and the early-written r10 clobber does not overlap live inputs" |
 | Tests | Tests/UILint/inline_asm_reads_its_core_mem_gate.jet | 19:5 | "call the audited register-only assembly contract" |
 | Tests | Tests/UILint/raw_pointer_reads_its_core_mem_gate.jet | 10:5 | "the local cell is live for this raw read" |
-| Tools | Tools/Agent/Cache/Lanes.jet | 322:21 | "the guard signals only compiler, build and test jobs of this user, chosen by name from /proc" |
+| Tools | Tools/Agent/Cache/Lanes.jet | 307:21 | "the guard signals only compiler, build and test jobs of this user, chosen by name from /proc" |
 | Tools | Tools/Agent/Orchestrator/LaneCommit.jet | 224:5 | "signal 0 delivers nothing: it only asks whether a queued job's caller still runs" |
-| Tools | Tools/CI/CompiledWorkloadPeerLauncher.jet | 650:9 | "posix kill: every process in the sandbox's private PID namespace except its init and this supervisor belongs to the supervised command" |
-| Tools | Tools/CI/CompiledWorkloadPeerLauncher.jet | 664:5 | "posix signal reset + kill: restore SIG_DFL for one signal number, then re-raise it on this process so the caller observes the supervised command's signal" |
+| Tools | Tools/CI/CompiledWorkloadPeerLauncher.jet | 656:9 | "posix kill: every process in the sandbox's private PID namespace except its init and this supervisor belongs to the supervised command" |
+| Tools | Tools/CI/CompiledWorkloadPeerLauncher.jet | 670:5 | "posix signal reset + kill: restore SIG_DFL for one signal number, then re-raise it on this process so the caller observes the supervised command's signal" |
 | Tools | Tools/CI/CompiledWorkloadPeerProbe.jet | 78:5 | "posix kill: the probe ends itself with SIGTERM so the check observes the launcher propagating a signal death" |
 | Tools | Tools/Packaging/NativeCCompiler.jet | 77:9 | "re-raise the compiler's terminating signal on this process, as the parent shell expects" |
 | Tools | Tools/Perf/AsmParity/Allocfree/run.jet | 48:5 | "each slot holds the address of one block alloc_raw gave and nothing else does; the block is released once, before its slot takes the next one or after the passes" |

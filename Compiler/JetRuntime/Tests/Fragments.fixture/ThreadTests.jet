@@ -38,10 +38,8 @@ thread_test_identity: fn() {
 
 #Export(c) jet_rt_thread_fixture_parent: fn() -> I64 { thread_base() }
 
-#Export(c) jet_rt_thread_fixture_inherited_base: fn(scratch: I64, expected: I64) {
-    ^status: I64{0}
-    status = os_arch_prctl_i64(I64{4100}, scratch)
-    thread_test_require(status == I64{0} && sync_load(scratch) == expected)
+#Export(c) jet_rt_thread_fixture_inherited_base: fn(expected: I64) {
+    thread_test_require(os_arch_prctl_i64(I64{4100}, I64{0}) == expected)
 }
 
 #Export(c) jet_rt_thread_fixture_attached_child: fn(parent: I64) -> I64 {
@@ -111,7 +109,7 @@ thread_test_identity: fn() {
     thread_test_require(jet_rt_tls_get(key) == state)
     sync_store(state + I64{8}, thread_base())
     sync_store(state + I64{16}, sync_load(thread_base() + I64{8}))
-    ^_: os_rt_sigprocmask_i64(I64{0}, I64{0}, state + I64{24}, I64{8})
+    sync_store(state + I64{24}, os_rt_sigprocmask_i64(I64{0}, I64{0}))
     I64{41}
 }
 
@@ -229,10 +227,7 @@ thread_test_clone: fn(entry: I64) {
     thread_test_require(sync_load(state + I64{16}) != sync_load(parent + I64{8}))
     thread_test_require(thread_base() == parent && jet_rt_tls_get(key) == I64{0})
     // The child ran its entry under the spawner's signal mask.
-    own: jet_rt_alloc(I64{8}, I64{8})
-    ^_: os_rt_sigprocmask_i64(I64{0}, I64{0}, own, I64{8})
-    thread_test_require(sync_load(own) == sync_load(state + I64{24}))
-    jet_rt_free(own, I64{8}, I64{8})
+    thread_test_require(os_rt_sigprocmask_i64(I64{0}, I64{0}) == sync_load(state + I64{24}))
     jet_rt_free(state, I64{40}, I64{8})
 }
 
@@ -272,11 +267,11 @@ thread_test_registry_check: fn(slots: I64, count: I64) {
     sync_mutex_lock(thread_tls_registry)
     live: wrapping(thread_tls_registry + I64{64})
     length: sync_load(live)
-    data: sync_load(wrapping(live + I64{16}))
+    buf_data: sync_load(wrapping(live + I64{16}))
     ^fakes: I64{0}
     ^at: I64{0}
     loop at < length {
-        tcb: sync_load(wrapping(data + (at + I64{1}) * I64{8}))
+        tcb: sync_load(wrapping(buf_data + (at + I64{1}) * I64{8}))
         thread_test_require(sync_load(wrapping(tcb + THREAD_TCB_ROW)) == at)
         ^slot: I64{0}
         loop slot < count {
@@ -362,8 +357,7 @@ thread_test_registry_rows: fn() {
     thread_test_rearm(sync_load(callbacks + I64{40}), sync_load(callbacks + I64{32}))
     thread_test_inherited(sync_load(callbacks + I64{48}))
     thread_test_registry_rows()
-    #Unsafe("heap-free fixture success line is one eight-byte write") {
-        ^_: os_write_word_i64(I64{1}, I64{2932874797083764}, I64{7})
-    }
+    // Heap-free fixture success line is one eight-byte write.
+    ^_: os_writev_i64(I64{1}, I64{0}, I64{0}, I64{2932874797083764}, I64{7})
     I64{0}
 }

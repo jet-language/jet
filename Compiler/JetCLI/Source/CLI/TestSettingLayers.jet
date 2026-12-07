@@ -331,15 +331,28 @@ jet_cli_test_settings_apply: fn(options: ^JetCLITestOptions, settings: [TestSett
     options.settings = settings.copy()  // copy: the caller's decided list stays its own.
 }
 
-// The settings that steer the generated grade alone.
-JET_CLI_TEST_GENERATED_SETTINGS: [String]{"iterations", "seed"}
+// The settings that steer the generated grade alone. `seed` is not one: it
+// is also the order number a `#Test(reruns:)` test replays.
+JET_CLI_TEST_GENERATED_SETTINGS: [String]{"iterations", "time"}
 
 // The case budget of each property test under the generated grade: the
-// `iterations` setting, 1000 when unset; None when the run has no `grade`
-// (each property then keeps its default budget).
+// `iterations` setting, else every case its `time` allows (the runtime's
+// largest budget, TestProperty.jet), else 1000; None when the run has no
+// `grade` (each property then keeps its default budget).
 jet_cli_test_generated_iterations: fn(settings: [TestSetting]) -> String? {
     if test_settings_get(settings, "grade") == None { return None }
-    Val(test_settings_get(settings, "iterations") ?? "1000")
+    if test_settings_get(settings, "iterations") == .Val(count) { return Val(count) }
+    if test_settings_get(settings, "time") != None { return Val("9223372036854775807") }
+    Val("1000")
+}
+
+// The wall-clock budget, in milliseconds, of each property test under the
+// generated grade: the `time` setting; None when unset or the run has no
+// `grade`.
+jet_cli_test_generated_time_ms: fn(settings: [TestSetting]) -> String? {
+    if test_settings_get(settings, "grade") == None { return None }
+    value: test_settings_get(settings, "time") ?? return None
+    Val("{value.removesuffix("ms")}")
 }
 
 // The base seed of every property test under the generated grade: the
@@ -352,6 +365,15 @@ jet_cli_test_generated_seed: fn(settings: [TestSetting], inherited: Bool) -> Str
     if inherited { return None }
     Val("0")
 }
+
+// The count each `#Test(reruns:)` test of the child runs instead of its
+// own (JET_TEST_RERUNS): the `reruns` setting, None when unset.
+jet_cli_test_reruns: fn(settings: [TestSetting]) -> String? { test_settings_get(settings, "reruns") }
+
+// The one task order each `#Test(reruns:)` test of the child replays
+// (JET_TEST_RERUN_SEED): the `seed` setting, None when unset. A run with the
+// generated grade seeds its properties from the same value.
+jet_cli_test_rerun_seed: fn(settings: [TestSetting]) -> String? { test_settings_get(settings, "seed") }
 
 // The verdict row of one claim outcome: PASS or FAIL, KNOWN-FAILING and
 // UNEXPECTED-PASS for an expected failure, UNSUPPORTED for a claim that

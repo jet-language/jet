@@ -46,6 +46,12 @@ ComputeError: enum {
     Serialization,
 
     impl Display {
+        /// The fixed caller-facing sentence; the case stays in `debug`.
+        ///
+        /// ```jet
+        /// text: fn(error: ComputeError) -> String { "{error}" }
+        /// text(.Singular) // => Numerical computation failed.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .Shape | .RankMismatch -> "Incompatible tensor shape."
@@ -59,6 +65,12 @@ ComputeError: enum {
     }
 
     impl Debug {
+        /// The failed case, in a log's terms.
+        ///
+        /// ```jet
+        /// detail: fn(error: ComputeError) -> String { error.debug() }
+        /// detail(.Singular) // => compute error: singular matrix
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .Shape -> "compute error: shape mismatch"
@@ -77,6 +89,12 @@ ComputeError: enum {
 
     // The same tensors and device give the same failure on every try.
     impl Transient {
+        /// Always false: the same tensors and device fail the same way.
+        ///
+        /// ```jet
+        /// again: fn(error: ComputeError) -> Bool { error.transient() }
+        /// again(.Device) // => false
+        /// ```
         transient: fn(self) -[]> Bool {
             if self == {
                 .Shape | .RankMismatch | .OutOfBounds | .Device | .Unsupported | .Arithmetic | .Singular | .Index | .Parse | .Serialization -> false
@@ -106,12 +124,36 @@ priv PROFILE_F64: "F64Strict+Reproducible"
 
 priv PROFILE_F32: "F32Strict+Reproducible"
 
+/// A tensor of `dims` filled with 0.0, requested on `Auto`.
+///
+/// ```jet
+/// blank: zeros([2, 3]) !! panic("tensor refused")
+/// shape(blank) // => [2, 3]
+/// to_list(blank) // => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+/// ```
 zeros: fn(dims: [Int]) -> Tensor ComputeError! { filled(dims, 0.0, "Auto")! }
 
+/// A tensor of `dims` filled with 1.0, requested on `Auto`.
+///
+/// ```jet
+/// to_list(ones([2]) !! panic("tensor refused")) // => [1.0, 1.0]
+/// ```
 ones: fn(dims: [Int]) -> Tensor ComputeError! { filled(dims, 1.0, "Auto")! }
 
+/// A tensor of `dims` filled with `value`, requested on `Auto`.
+///
+/// ```jet
+/// to_list(full([2, 2], 3.5) !! panic("tensor refused")) // => [3.5, 3.5, 3.5, 3.5]
+/// ```
 full: fn(dims: [Int], value: Float) -> Tensor ComputeError! { filled(dims, value, "Auto")! }
 
+/// A rank-one tensor of `values`; a non-finite value is ComputeError.Arithmetic.
+///
+/// ```jet
+/// row: from_list([1.0, 2.5]) !! panic("tensor refused")
+/// shape(row) // => [2]
+/// to_list(row) // => [1.0, 2.5]
+/// ```
 from_list: fn(values: [Float]) -> Tensor ComputeError! {
     if !all_finite(values) { return Err(ComputeError.Arithmetic) }
     dims: [Int]{values.len()}
@@ -119,24 +161,52 @@ from_list: fn(values: [Float]) -> Tensor ComputeError! {
     Ok(Tensor{shape: dims, data: values.copy(), device: "CPU", numeric_profile: PROFILE_F64, requested: "Auto", reason: "", transfer: "", node: -1})
 }
 
-// The Vec and Matrix aliases share the Tensor storage law
-// and request the CPU explicitly.
+/// The Vec and Matrix aliases share the Tensor storage law
+/// and request the CPU explicitly.
+///
+/// ```jet
+/// row: vec(3, 1.0) !! panic("tensor refused")
+/// to_list(row) // => [1.0, 1.0, 1.0]
+/// device(row) // => CPU
+/// vec(-1, 0.0) == .Err(.Shape) // => true
+/// ```
 vec: fn(length: Int, value: Float) -> Tensor ComputeError! {
     if length < 0 { return Err(ComputeError.Shape) }
     filled([Int]{length}, value, "CPU")!
 }
 
+/// A `rows` by `cols` matrix filled with `value`, requested on the CPU.
+///
+/// ```jet
+/// grid: matrix(2, 3, 2.0) !! panic("tensor refused")
+/// shape(grid) // => [2, 3]
+/// sum(grid) !! 0.0 // => 12.0
+/// ```
 matrix: fn(rows: Int, cols: Int, value: Float) -> Tensor ComputeError! {
     if rows < 0 || cols < 0 { return Err(ComputeError.Shape) }
     filled([Int]{rows, cols}, value, "CPU")!
 }
 
+/// The extent of each axis.
+///
+/// ```jet
+/// shape(zeros([2, 3, 4]) !! panic("tensor refused")) // => [2, 3, 4]
+/// ```
 shape: fn(tensor: Tensor) -> [Int] { tensor.shape.copy() }
 
+/// The number of axes.
+///
+/// ```jet
+/// rank(zeros([2, 3, 4]) !! panic("tensor refused")) // => 3
+/// ```
 rank: fn(tensor: Tensor) -> Int { tensor.shape.len() }
 
-// The element count, or 0 for a shape with a negative axis or a count past
-// the Int range.
+/// The element count, or 0 for a shape with a negative axis or a count past
+/// the Int range.
+///
+/// ```jet
+/// numel(zeros([2, 3, 4]) !! panic("tensor refused")) // => 24
+/// ```
 numel: fn(tensor: Tensor) -> Int {
     ^n: 1
     loop dim in tensor.shape {
@@ -147,6 +217,13 @@ numel: fn(tensor: Tensor) -> Int {
     n
 }
 
+/// The values in row-major order.
+///
+/// ```jet
+/// values: from_list([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]) !! panic("tensor refused")
+/// grid: reshape(values, [2, 3]) !! panic("tensor refused")
+/// to_list(grid) // => [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+/// ```
 to_list: fn(tensor: Tensor) -> [Float] { tensor.data.copy() }
 
 // Tensor bracket windows (core-library.md:4293-4295). A
@@ -185,12 +262,22 @@ priv window_slab: fn(dims: [Int]) -> Int {
     slab
 }
 
+/// The device that holds the tensor.
+///
+/// ```jet
+/// device(zeros([2]) !! panic("tensor refused")) // => CPU
+/// ```
 device: fn(tensor: Tensor) -> String { tensor.device.copy() }
 
-// The placement receipt: the requested and selected device, the backend
-// that owns the storage, its numeric profile and abilities, and the reason
-// it sits there: the reason a transfer or deserialize recorded, else the
-// policy that selected it.
+/// The placement receipt: the requested and selected device, the backend
+/// that owns the storage, its numeric profile and abilities, and the reason
+/// it sits there: the reason a transfer or deserialize recorded, else the
+/// policy that selected it.
+///
+/// ```jet
+/// row: vec(2, 1.0) !! panic("tensor refused")
+/// placement(row) // => Placement(requested=CPU, selected=CPU, backend=cpu-oracle, version=builtin, profile=F64Strict+Reproducible, cache=none, abilities=["ranked-storage", "strided-view", "checked-bounds", "reproducible-reduction", "differential-oracle"], reason=policy=explicit; selected=cpu; ability=cpu-oracle.f64)
+/// ```
 placement: fn(tensor: Tensor) -> String {
     selected: tensor.device
     profile: tensor.numeric_profile
@@ -210,12 +297,27 @@ placement: fn(tensor: Tensor) -> String {
     "Placement(requested={tensor.requested}, selected={selected}, backend={backend}, version={version}, profile={profile}, cache={cache}, abilities={quoted(abilities(accelerated, profile))}, reason={reason})"
 }
 
+/// The value at `index`, one coordinate per axis.
+///
+/// ```jet
+/// values: from_list([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]) !! panic("tensor refused")
+/// grid: reshape(values, [2, 3]) !! panic("tensor refused")
+/// get(grid, [1, 0]) !! panic("tensor refused") // => 4.0
+/// get(grid, [2, 0]) == .Err(_) // => true
+/// ```
 get: fn(tensor: Tensor, index: [Int]) -> Float ComputeError! {
     ^_: checked(tensor)!
     at: offset(tensor, index)!
     Ok(tensor.data[at])
 }
 
+/// Writes `value` at `index` in place; a non-finite value is ComputeError.Arithmetic.
+///
+/// ```jet
+/// ^grid: zeros([2, 2]) !! panic("tensor refused")
+/// set(^grid, [0, 1], 4.0) !! panic("tensor refused")
+/// to_list(grid) // => [0.0, 4.0, 0.0, 0.0]
+/// ```
 set: fn(tensor: ^Tensor, index: [Int], value: Float) ComputeError! {
     if !math.is_finite(value) { return Err(ComputeError.Arithmetic) }
     if tensor.numeric_profile == PROFILE_F32 && !f32_exact(value) {
@@ -226,6 +328,14 @@ set: fn(tensor: ^Tensor, index: [Int], value: Float) ComputeError! {
     tensor.data[at] = value
 }
 
+/// The same values under `new_shape`, which must hold exactly as many.
+///
+/// ```jet
+/// values: from_list([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]) !! panic("tensor refused")
+/// grid: reshape(values, [2, 3]) !! panic("tensor refused")
+/// shape(grid) // => [2, 3]
+/// reshape(values, [4]) == .Err(.Shape) // => true
+/// ```
 reshape: fn(tensor: Tensor, new_shape: [Int]) -> Tensor ComputeError! {
     ^_: checked(tensor)!
     n: storage_len(new_shape)!
@@ -235,6 +345,13 @@ reshape: fn(tensor: Tensor, new_shape: [Int]) -> Tensor ComputeError! {
     Ok(out)
 }
 
+/// The tensor repeated out to `new_shape`, aligned from the last axis.
+///
+/// ```jet
+/// row: vec(3, 2.0) !! panic("tensor refused")
+/// wide: broadcast_to(row, [2, 3]) !! panic("tensor refused")
+/// to_list(wide) // => [2.0, 2.0, 2.0, 2.0, 2.0, 2.0]
+/// ```
 broadcast_to: fn(tensor: Tensor, new_shape: [Int]) -> Tensor ComputeError! {
     out: broadcast_shape(tensor.shape, new_shape)!
     if out != new_shape { return Err(ComputeError.Shape) }
@@ -245,6 +362,15 @@ broadcast_to: fn(tensor: Tensor, new_shape: [Int]) -> Tensor ComputeError! {
     Ok(result)
 }
 
+/// The matrix with rows and columns swapped; any other rank is ComputeError.RankMismatch.
+///
+/// ```jet
+/// values: from_list([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]) !! panic("tensor refused")
+/// grid: reshape(values, [2, 3]) !! panic("tensor refused")
+/// turned: transpose(grid) !! panic("tensor refused")
+/// shape(turned) // => [3, 2]
+/// to_list(turned) // => [1.0, 4.0, 2.0, 5.0, 3.0, 6.0]
+/// ```
 transpose: fn(tensor: Tensor) -> Tensor ComputeError! {
     ^_: checked(tensor)!
     if tensor.shape.len() != 2 { return Err(ComputeError.RankMismatch) }
@@ -259,8 +385,15 @@ transpose: fn(tensor: Tensor) -> Tensor ComputeError! {
     Ok(out)
 }
 
-// Sum over `axis`; the result drops that axis, and a rank-one input sums to
-// shape [1].
+/// Sum over `axis`; the result drops that axis, and a rank-one input sums to
+/// shape [1].
+///
+/// ```jet
+/// values: from_list([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]) !! panic("tensor refused")
+/// grid: reshape(values, [2, 3]) !! panic("tensor refused")
+/// to_list(sum_axis(grid, 0) !! panic("tensor refused")) // => [5.0, 7.0, 9.0]
+/// to_list(sum_axis(grid, 1) !! panic("tensor refused")) // => [6.0, 15.0]
+/// ```
 sum_axis: fn(tensor: Tensor, axis: Int) -> Tensor ComputeError! {
     ^_: checked(tensor)!
     if axis < 0 || axis >= tensor.shape.len() { return Err(ComputeError.OutOfBounds) }
@@ -298,9 +431,15 @@ sum_axis: fn(tensor: Tensor, axis: Int) -> Tensor ComputeError! {
     Ok(out)
 }
 
-// The sum of every element, added in storage order. The input is finite, so a
-// total that is not stays so: one test after the loop finds it and returns
-// ComputeError.Arithmetic.
+/// The sum of every element, added in storage order. The input is finite, so a
+/// total that is not stays so: one test after the loop finds it and returns
+/// ComputeError.Arithmetic.
+///
+/// ```jet
+/// values: from_list([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]) !! panic("tensor refused")
+/// grid: reshape(values, [2, 3]) !! panic("tensor refused")
+/// sum(grid) !! panic("tensor refused") // => 21.0
+/// ```
 sum: fn(tensor: Tensor) -> Float ComputeError! {
     ^_: checked(tensor)!
     f32: tensor.numeric_profile == PROFILE_F32
@@ -313,28 +452,108 @@ sum: fn(tensor: Tensor) -> Float ComputeError! {
     Ok(total)
 }
 
+/// Element by element; the shapes broadcast from the last axis.
+///
+/// ```jet
+/// a: from_list([1.0, 6.0]) !! panic("tensor refused")
+/// b: from_list([4.0, 3.0]) !! panic("tensor refused")
+/// to_list(add(a, b) !! panic("tensor refused")) // => [5.0, 9.0]
+/// ```
 add: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("add", 0, a, b)! }
 
+/// Element by element; the shapes broadcast from the last axis.
+///
+/// ```jet
+/// a: from_list([1.0, 6.0]) !! panic("tensor refused")
+/// b: from_list([4.0, 3.0]) !! panic("tensor refused")
+/// to_list(sub(a, b) !! panic("tensor refused")) // => [-3.0, 3.0]
+/// ```
 sub: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("sub", 1, a, b)! }
 
+/// Element by element; the shapes broadcast from the last axis.
+///
+/// ```jet
+/// a: from_list([1.0, 6.0]) !! panic("tensor refused")
+/// b: from_list([4.0, 3.0]) !! panic("tensor refused")
+/// to_list(mul(a, b) !! panic("tensor refused")) // => [4.0, 18.0]
+/// ```
 mul: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("mul", 2, a, b)! }
 
+/// Element by element; the shapes broadcast from the last axis.
+///
+/// ```jet
+/// a: from_list([1.0, 6.0]) !! panic("tensor refused")
+/// b: from_list([4.0, 3.0]) !! panic("tensor refused")
+/// to_list(div(a, b) !! panic("tensor refused")) // => [0.25, 2.0]
+/// ```
 div: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("div", 3, a, b)! }
 
+/// Element by element; the shapes broadcast from the last axis.
+///
+/// ```jet
+/// a: from_list([1.0, 6.0]) !! panic("tensor refused")
+/// b: from_list([4.0, 3.0]) !! panic("tensor refused")
+/// to_list(maximum(a, b) !! panic("tensor refused")) // => [4.0, 6.0]
+/// ```
 maximum: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("maximum", 4, a, b)! }
 
+/// Element by element; the shapes broadcast from the last axis.
+///
+/// ```jet
+/// a: from_list([1.0, 6.0]) !! panic("tensor refused")
+/// b: from_list([4.0, 3.0]) !! panic("tensor refused")
+/// to_list(minimum(a, b) !! panic("tensor refused")) // => [1.0, 3.0]
+/// ```
 minimum: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! { ad_binary("minimum", 5, a, b)! }
 
+/// Element by element.
+///
+/// ```jet
+/// input: from_list([1.0, -2.0]) !! panic("tensor refused")
+/// to_list(negate(input) !! panic("tensor refused")) // => [-1.0, 2.0]
+/// ```
 negate: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("negate", tensor)! }
 
+/// Element by element.
+///
+/// ```jet
+/// input: from_list([1.0, -2.0]) !! panic("tensor refused")
+/// to_list(abs(input) !! panic("tensor refused")) // => [1.0, 2.0]
+/// ```
 abs: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("abs", tensor)! }
 
+/// Element by element.
+///
+/// ```jet
+/// input: from_list([0.0]) !! panic("tensor refused")
+/// to_list(exp(input) !! panic("tensor refused")) // => [1.0]
+/// ```
 exp: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("exp", tensor)! }
 
+/// Element by element.
+///
+/// ```jet
+/// input: from_list([1.0]) !! panic("tensor refused")
+/// to_list(log(input) !! panic("tensor refused")) // => [0.0]
+/// ```
 log: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("log", tensor)! }
 
+/// Element by element.
+///
+/// ```jet
+/// input: from_list([4.0, 9.0]) !! panic("tensor refused")
+/// to_list(sqrt(input) !! panic("tensor refused")) // => [2.0, 3.0]
+/// ```
 sqrt: fn(tensor: Tensor) -> Tensor ComputeError! { ad_unary("sqrt", tensor)! }
 
+/// The matrix product; the inner extents must agree.
+///
+/// ```jet
+/// left: matrix(2, 3, 2.0) !! panic("tensor refused")
+/// column: reshape(vec(3, 1.0) !! panic("tensor refused"), [3, 1]) !! panic("tensor refused")
+/// to_list(matmul(left, column) !! panic("tensor refused")) // => [6.0, 6.0]
+/// matmul(left, left) == .Err(.RankMismatch) // => true
+/// ```
 matmul: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
     if a.shape.len() != 2 || b.shape.len() != 2 { return Err(ComputeError.RankMismatch) }
     ^_: checked(a)!
@@ -366,14 +585,23 @@ matmul: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
 
 // The f32 tile (core-library.md:4289-4292): a blocked matmul in f32 arithmetic
 // on the CPU oracle. Each output is the dot product of an `a` row and a packed
-// `b` column, reduced the way the host's SIMD dispatch executes it: `lanes`
-// running sums, combined in lane order, then the scalar tail, so the receipt
-// and the bits agree on every host. Inputs round to F32 and a non-finite
-// partial sum is ComputeError.Arithmetic. The result is a fresh CPU tensor
-// under the F32 profile; an F32 CPU tensor's placement reports this tile's
-// dispatch.
+// `b` column in one reduction order on every host (dot_f32), so the bits do
+// not depend on the host's SIMD dispatch; the receipt reports the dispatch.
+// Inputs round to F32 and a non-finite partial sum is
+// ComputeError.Arithmetic. The result is a fresh CPU tensor under the F32
+// profile; an F32 CPU tensor's placement reports this tile's dispatch.
+//
+// The SIMD set: the dot products of matmul_f32_tile are the one kernel that
+// runs at the host's f32 width. Every other operation is a scalar F64 loop.
 priv TILE: 8
 
+/// The matrix product in F32 arithmetic, blocked into 8 by 8 tiles; the result is under the F32 profile.
+///
+/// ```jet
+/// left: matrix(2, 3, 2.0) !! panic("tensor refused")
+/// column: reshape(vec(3, 1.0) !! panic("tensor refused"), [3, 1]) !! panic("tensor refused")
+/// to_list(matmul_f32_tile(left, column) !! panic("tensor refused")) // => [6.0, 6.0]
+/// ```
 matmul_f32_tile: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
     if a.shape.len() != 2 || b.shape.len() != 2 { return Err(ComputeError.RankMismatch) }
     ^_: checked(a)!
@@ -415,20 +643,32 @@ matmul_f32_tile: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
     Ok(out)
 }
 
+// The partial sums of an f32 dot product: the AVX2 width, which the SSE2 and
+// scalar paths reproduce.
+priv SIMD_BLOCK: 8
+
 // The f32 dot product of `count` values of `left` from `l` and `right` from
-// `r`: `lanes` sums each take every lanes-th product, the sums add in lane
-// order, then the remaining products add one at a time. One lane is the
-// scalar fold.
+// `r`, in one order on every host: SIMD_BLOCK partial sums, sum k taking every
+// product at an index k modulo SIMD_BLOCK below the last whole block, the sums
+// added in order, then the remaining products one at a time. `lanes` is the
+// width the host executes: 8 (AVX2) advances all the sums in one step, 4
+// (SSE2) in two halves, 1 one sum at a time; each sum sees the same products
+// in the same order, so every width gives the same bits.
 priv dot_f32: fn(left: [Float], l: Int, right: [Float], r: Int, count: Int, lanes: Int) -> Float ComputeError! {
     ^acc: [Float]{}
-    loop _ in 0..<lanes { acc.push(0.0) }
-    limit: count /% lanes * lanes
+    loop _ in 0..<SIMD_BLOCK { acc.push(0.0) }
+    step: if lanes == 8 || lanes == 4 { lanes } else { 1 }
+    limit: count /% SIMD_BLOCK * SIMD_BLOCK
     ^index: 0
     loop index < limit {
-        loop lane in 0..<lanes {
-            acc[lane] = narrow(acc[lane] + narrow(left[l + index + lane] * right[r + index + lane], true)!, true)!
+        ^first: 0
+        loop first < SIMD_BLOCK {
+            loop lane in first..<first + step {
+                acc[lane] = narrow(acc[lane] + narrow(left[l + index + lane] * right[r + index + lane], true)!, true)!
+            }
+            first += step
         }
-        index += lanes
+        index += SIMD_BLOCK
     }
     ^total: Float{0.0}
     loop lane in acc { total = narrow(total + lane, true)! }
@@ -439,13 +679,28 @@ priv dot_f32: fn(left: [Float], l: Int, right: [Float], r: Int, count: Int, lane
     total
 }
 
+#Test("every SIMD width of the f32 dot product gives the bits of the scalar order") {
+    ^left: [Float]{}
+    ^right: [Float]{}
+    loop index in 0..<19 {
+        left.push(narrow(Float{index * 7 % 23} * 0.1 - 1.1, true) !! panic("left"))
+        right.push(narrow(Float{index * 5 % 17} * 0.3 - 2.3, true) !! panic("right"))
+    }
+    scalar: dot_f32(left, 0, right, 0, 19, 1) !! panic("scalar")
+    assert_eq(dot_f32(left, 0, right, 0, 19, 4) !! panic("sse2"), scalar)
+    assert_eq(dot_f32(left, 0, right, 0, 19, 8) !! panic("avx2"), scalar)
+}
+
 // The f32 lanes the host executes (core-library.md:4289-4291): 8 is avx2, 4 is
 // sse2 and 1 the scalar loop, decided by the runtime from cpuid.
 priv simd_lanes: fn() -> Int { rt.simd_lanes() }
 
 priv simd_name: fn(lanes: Int) -> String {
-    if lanes == 8 { return "avx2" }
-    if lanes == 4 { return "sse2" }
+    if lanes == {
+        8 -> return "avx2"
+        4 -> return "sse2"
+        else -> {}
+    }
     "scalar"
 }
 
@@ -453,16 +708,32 @@ priv tile_receipt: fn(lanes: Int) -> String {
     "algorithm=blocked-matmul; tile={TILE}; arithmetic=f32; reduction=ordered; dispatch={simd_name(lanes)}; vector_width={lanes}; tail=scalar"
 }
 
+/// The receipt of the F32 CPU tile: backend, profile, tile and the host's SIMD dispatch.
+///
+/// ```jet
+/// profile_f32_strict().starts_with("backend=cpu-oracle;version=builtin;profile=F32Strict+Reproducible;algorithm=blocked-matmul;tile=8") // => true
+/// ```
 profile_f32_strict: fn() -> String {
     lanes: simd_lanes()
     "backend=cpu-oracle;version=builtin;profile={PROFILE_F32};algorithm=blocked-matmul;tile={TILE};dispatch={simd_name(lanes)};vector_width={lanes};tail=scalar;cache=none"
 }
 
+/// The same receipt as `profile_f32_strict`.
+///
+/// ```jet
+/// profile_show() == profile_f32_strict() // => true
+/// ```
 profile_show: fn() -> String { profile_f32_strict() }
 
-// The kernel index contract (core-library.md:4311): `index` holds one
-// coordinate per axis of a valid shape, each inside its extent. It checks
-// the contract only; no closure becomes a native kernel here.
+/// The kernel index contract (core-library.md:4311): `index` holds one
+/// coordinate per axis of a valid shape, each inside its extent. It checks
+/// the contract only; no closure becomes a native kernel here.
+///
+/// ```jet
+/// kernel_bounds_ok([2, 3], [1, 2]) !! panic("tensor refused") // => true
+/// kernel_bounds_ok([2, 3], [2, 0]) == .Err(.OutOfBounds) // => true
+/// kernel_bounds_ok([2, 3], [0]) == .Err(.RankMismatch) // => true
+/// ```
 kernel_bounds_ok: fn(dims: [Int], index: [Int]) -> Bool ComputeError! {
     if dims.len() != index.len() { return Err(ComputeError.RankMismatch) }
     ^_: storage_len(dims)!
@@ -482,6 +753,12 @@ ComputeDevice: struct {
     priv name: String,
 
     impl Display {
+        /// The device's name.
+        ///
+        /// ```jet
+        /// shown: "{device_webgpu()}"
+        /// shown // => WebGPU
+        /// ```
         display: fn(self) -> String { self.name.copy() }
     }
 }
@@ -498,16 +775,70 @@ SparseTensor: struct {
     priv values: [Float],
 }
 
+/// The CPU device. Only `Auto` and `CPU` are served here; a tensor placed on any other is refused with ComputeError.Device.
+///
+/// ```jet
+/// chosen: device_cpu()
+/// shown: "{chosen}"
+/// row: vec(2, 1.0) !! panic("tensor refused")
+/// shown // => CPU
+/// on_device(row, chosen) == .Err(.Device) // => false
+/// ```
 device_cpu: fn() -> ComputeDevice { ComputeDevice{name: "CPU"} }
 
+/// The Auto device. Only `Auto` and `CPU` are served here; a tensor placed on any other is refused with ComputeError.Device.
+///
+/// ```jet
+/// chosen: device_auto()
+/// shown: "{chosen}"
+/// row: vec(2, 1.0) !! panic("tensor refused")
+/// shown // => Auto
+/// on_device(row, chosen) == .Err(.Device) // => false
+/// ```
 device_auto: fn() -> ComputeDevice { ComputeDevice{name: "Auto"} }
 
+/// The Metal device. Only `Auto` and `CPU` are served here; a tensor placed on any other is refused with ComputeError.Device.
+///
+/// ```jet
+/// chosen: device_metal()
+/// shown: "{chosen}"
+/// row: vec(2, 1.0) !! panic("tensor refused")
+/// shown // => Metal
+/// on_device(row, chosen) == .Err(.Device) // => true
+/// ```
 device_metal: fn() -> ComputeDevice { ComputeDevice{name: "Metal"} }
 
+/// The CUDA device. Only `Auto` and `CPU` are served here; a tensor placed on any other is refused with ComputeError.Device.
+///
+/// ```jet
+/// chosen: device_cuda()
+/// shown: "{chosen}"
+/// row: vec(2, 1.0) !! panic("tensor refused")
+/// shown // => CUDA
+/// on_device(row, chosen) == .Err(.Device) // => true
+/// ```
 device_cuda: fn() -> ComputeDevice { ComputeDevice{name: "CUDA"} }
 
+/// The Vulkan device. Only `Auto` and `CPU` are served here; a tensor placed on any other is refused with ComputeError.Device.
+///
+/// ```jet
+/// chosen: device_vulkan()
+/// shown: "{chosen}"
+/// row: vec(2, 1.0) !! panic("tensor refused")
+/// shown // => Vulkan
+/// on_device(row, chosen) == .Err(.Device) // => true
+/// ```
 device_vulkan: fn() -> ComputeDevice { ComputeDevice{name: "Vulkan"} }
 
+/// The WebGPU device. Only `Auto` and `CPU` are served here; a tensor placed on any other is refused with ComputeError.Device.
+///
+/// ```jet
+/// chosen: device_webgpu()
+/// shown: "{chosen}"
+/// row: vec(2, 1.0) !! panic("tensor refused")
+/// shown // => WebGPU
+/// on_device(row, chosen) == .Err(.Device) // => true
+/// ```
 device_webgpu: fn() -> ComputeDevice { ComputeDevice{name: "WebGPU"} }
 
 // The kernel IR a provider implements. Version 1 names each kernel by the
@@ -583,7 +914,7 @@ launch: fn<A: Accelerator>(provider: A, kernel: String, operands: [Tensor]) -[GP
     expected: kernel_reference(kernel, cpu)!
     answer: provider.launch(kernel, buffers, shapes)!
     if answer != expected.data { return Err(ComputeError.Device) }
-    Ok(Tensor{shape: expected.shape, data: answer, device: name.copy(), numeric_profile: PROFILE_F64, requested: name, reason: "provider kind={provider.kind()}; kernel={kernel}; checked=cpu-oracle", transfer: "", node: -1})
+    Ok(Tensor{shape: expected.shape.copy(), data: answer, device: name.copy(), numeric_profile: PROFILE_F64, requested: name, reason: "provider kind={provider.kind()}; kernel={kernel}; checked=cpu-oracle", transfer: "", node: -1})
 }
 
 // The operand count of `kernel` in KERNEL_IR, or 0 for a name it lacks.
@@ -615,8 +946,15 @@ priv select: fn(target: ComputeDevice) -> String ComputeError! {
     Err(ComputeError.Device)
 }
 
-// `tensor` placed on `target`: the same values and profile, requested as
-// `target`, with a fresh placement and no transfer receipt.
+/// `tensor` placed on `target`: the same values and profile, requested as
+/// `target`, with a fresh placement and no transfer receipt.
+///
+/// ```jet
+/// row: zeros([2]) !! panic("tensor refused")
+/// placed: on_device(row, device_cpu()) !! panic("tensor refused")
+/// device(placed) // => CPU
+/// on_device(row, device_cuda()) == .Err(.Device) // => true
+/// ```
 on_device: fn(tensor: Tensor, target: ComputeDevice) -> Tensor ComputeError! {
     ^_: checked(tensor)!
     selected: select(target)!
@@ -625,11 +963,17 @@ on_device: fn(tensor: Tensor, target: ComputeDevice) -> Tensor ComputeError! {
     Ok(out)
 }
 
-// `tensor` moved to `target` (core-library.md:4330-4331) through
-// on_device, carrying the move's receipt: a move between the same device is
-// a no-op of 0 bytes; any other move copies the values at the profile's
-// element width (4 bytes under F32, else 8) and names no fallback. The
-// receipt is also the moved tensor's placement reason.
+/// `tensor` moved to `target` (core-library.md:4330-4331) through
+/// on_device, carrying the move's receipt: a move between the same device is
+/// a no-op of 0 bytes; any other move copies the values at the profile's
+/// element width (4 bytes under F32, else 8) and names no fallback. The
+/// receipt is also the moved tensor's placement reason.
+///
+/// ```jet
+/// row: vec(2, 1.0) !! panic("tensor refused")
+/// moved: transfer(row, device_cpu()) !! panic("tensor refused")
+/// transfer_show(moved) // => Transfer(from=CPU, to=CPU, bytes=0, fallback=none)
+/// ```
 transfer: fn(tensor: Tensor, target: ComputeDevice) -> Tensor ComputeError! {
     from: tensor.device.copy()
     width: if tensor.numeric_profile == PROFILE_F32 { 4 } else { 8 }
@@ -643,17 +987,29 @@ transfer: fn(tensor: Tensor, target: ComputeDevice) -> Tensor ComputeError! {
     Ok(moved)
 }
 
-// The last transfer's receipt, else the placement receipt.
+/// The last transfer's receipt, else the placement receipt.
+///
+/// ```jet
+/// row: vec(2, 1.0) !! panic("tensor refused")
+/// moved: transfer(row, device_cpu()) !! panic("tensor refused")
+/// transfer_show(moved) // => Transfer(from=CPU, to=CPU, bytes=0, fallback=none)
+/// transfer_show(row) == placement(row) // => true
+/// ```
 transfer_show: fn(tensor: Tensor) -> String {
     if tensor.transfer != "" { return tensor.transfer.copy() }
     placement(tensor)
 }
 
-// The canonical text form (core-library.md:4349, 4355-4357):
-// `shape=<axes>;data=<values>;profile=<profile>;checksum=<hex>`. Axes and
-// values are comma-separated in their shortest round-tripping spelling, and
-// the checksum is the FNV-1a 64 hash of the text before `;checksum=`, as 16
-// lowercase hex digits.
+/// The canonical text form (core-library.md:4349, 4355-4357):
+/// `shape=<axes>;data=<values>;profile=<profile>;checksum=<hex>`. Axes and
+/// values are comma-separated in their shortest round-tripping spelling, and
+/// the checksum is the FNV-1a 64 hash of the text before `;checksum=`, as 16
+/// lowercase hex digits.
+///
+/// ```jet
+/// row: from_list([1.0, 2.5]) !! panic("tensor refused")
+/// serialize(row) !! panic("tensor refused") // => shape=2;data=1.0,2.5;profile=F64Strict+Reproducible;checksum=215f09a0168869e8
+/// ```
 serialize: fn(tensor: Tensor) -> String ComputeError! {
     ^_: checked(tensor)!
     axes: [loop dim in tensor.shape { "{dim}" }]
@@ -662,14 +1018,21 @@ serialize: fn(tensor: Tensor) -> String ComputeError! {
     Ok("{body};checksum={wire_checksum(body)}")
 }
 
-// A Tensor from its canonical text form. A payload with fewer than four
-// fields is ComputeError.Shape, as is a shape no storage holds; any other
-// departure from the form serialize writes (extra or misnamed fields, an
-// empty or non-canonical axis or value, a non-finite value, an unknown
-// profile, a value the F32 profile does not hold, a checksum that does not
-// match, or data that does not fill the shape) is ComputeError.Serialization.
-// The result is a CPU tensor whose placement reason records that it was
-// deserialized.
+/// A Tensor from its canonical text form. A payload with fewer than four
+/// fields is ComputeError.Shape, as is a shape no storage holds; any other
+/// departure from the form serialize writes (extra or misnamed fields, an
+/// empty or non-canonical axis or value, a non-finite value, an unknown
+/// profile, a value the F32 profile does not hold, a checksum that does not
+/// match, or data that does not fill the shape) is ComputeError.Serialization.
+/// The result is a CPU tensor whose placement reason records that it was
+/// deserialized.
+///
+/// ```jet
+/// back: deserialize("shape=2;data=1.0,2.5;profile=F64Strict+Reproducible;checksum=215f09a0168869e8") !! panic("tensor refused")
+/// to_list(back) // => [1.0, 2.5]
+/// deserialize("shape=2;data=1.0,2.5;profile=F64Strict+Reproducible;checksum=0000000000000000") == .Err(.Serialization) // => true
+/// deserialize("shape=2") == .Err(.Shape) // => true
+/// ```
 deserialize: fn(payload: String) -> Tensor ComputeError! {
     fields: payload.split(";").to_list()
     if fields.len() < 4 { return Err(ComputeError.Shape) }
@@ -722,24 +1085,51 @@ priv wire_checksum: fn(body: String) -> String {
     String.from_bytes(out) !! panic("core.compute.compute.wire_checksum: Core-built text is not UTF-8: {err:Debug}")
 }
 
-// A stream orders work on its device. The CPU oracle runs each operation to
-// completion, so a CPU stream has nothing queued and synchronizes at once.
+/// A stream orders work on its device. The CPU oracle runs each operation to
+/// completion, so a CPU stream has nothing queued and synchronizes at once.
+///
+/// ```jet
+/// stream_show(stream_new()) // => ComputeStream(device=CPU)
+/// ```
 stream_new: fn() -> ComputeStream { ComputeStream{device: "CPU"} }
 
+/// A stream on the device `target` selects; a device not served here is ComputeError.Device.
+///
+/// ```jet
+/// stream: stream_new_on(device_auto()) !! panic("tensor refused")
+/// stream_show(stream) // => ComputeStream(device=CPU)
+/// stream_new_on(device_metal()) == .Err(.Device) // => true
+/// ```
 stream_new_on: fn(target: ComputeDevice) -> ComputeStream ComputeError! {
     Ok(ComputeStream{device: select(target)!})
 }
 
+/// Waits for the stream's queued work; a CPU stream has none.
+///
+/// ```jet
+/// stream_sync(stream_new()) == .Err(_) // => false
+/// ```
 stream_sync: fn(stream: ComputeStream) ComputeError! {
     if stream.device != "CPU" { return Err(ComputeError.Device) }
     return
 }
 
-// The stream's device only: stream identity is runtime-local.
+/// The stream's device only: stream identity is runtime-local.
+///
+/// ```jet
+/// stream_show(stream_new()) // => ComputeStream(device=CPU)
+/// ```
 stream_show: fn(stream: ComputeStream) -> String { "ComputeStream(device={stream.device})" }
 
-// The compressed-sparse-row form of a rank-2 tensor: `row_ptr[r]..<row_ptr[r + 1]`
-// indexes row r's nonzero `values` and their `col_idx` columns.
+/// The compressed-sparse-row form of a rank-2 tensor: `row_ptr[r]..<row_ptr[r + 1]`
+/// indexes row r's nonzero `values` and their `col_idx` columns.
+///
+/// ```jet
+/// dense: reshape(from_list([1.0, 0.0, 0.0, 2.0, 0.0, 3.0]) !! panic("tensor refused"), [2, 3]) !! panic("tensor refused")
+/// sparse: to_sparse(dense) !! panic("tensor refused")
+/// sparse_show(sparse) // => SparseCsr(2x3, nnz=3)
+/// to_sparse(vec(3, 1.0) !! panic("tensor refused")) == .Err(.RankMismatch) // => true
+/// ```
 to_sparse: fn(tensor: Tensor) -> SparseTensor ComputeError! {
     if tensor.shape.len() != 2 { return Err(ComputeError.RankMismatch) }
     ^_: checked(tensor)!
@@ -761,13 +1151,34 @@ to_sparse: fn(tensor: Tensor) -> SparseTensor ComputeError! {
     Ok(SparseTensor{rows: rows, cols: cols, row_ptr: row_ptr, col_idx: col_idx, values: values})
 }
 
+/// The count of stored nonzero values.
+///
+/// ```jet
+/// dense: reshape(from_list([1.0, 0.0, 0.0, 2.0, 0.0, 3.0]) !! panic("tensor refused"), [2, 3]) !! panic("tensor refused")
+/// sparse: to_sparse(dense) !! panic("tensor refused")
+/// sparse_nnz(sparse) // => 3
+/// ```
 sparse_nnz: fn(sparse: SparseTensor) -> Int { sparse.values.len() }
 
+/// The matrix's size and nonzero count.
+///
+/// ```jet
+/// dense: reshape(from_list([1.0, 0.0, 0.0, 2.0, 0.0, 3.0]) !! panic("tensor refused"), [2, 3]) !! panic("tensor refused")
+/// sparse: to_sparse(dense) !! panic("tensor refused")
+/// sparse_show(sparse) // => SparseCsr(2x3, nnz=3)
+/// ```
 sparse_show: fn(sparse: SparseTensor) -> String {
     "SparseCsr({sparse.rows}x{sparse.cols}, nnz={sparse.values.len()})"
 }
 
-// `sparse` times a length-`cols` vector: a fresh F64 CPU tensor of `rows`.
+/// `sparse` times a length-`cols` vector: a fresh F64 CPU tensor of `rows`.
+///
+/// ```jet
+/// dense: reshape(from_list([1.0, 0.0, 0.0, 2.0, 0.0, 3.0]) !! panic("tensor refused"), [2, 3]) !! panic("tensor refused")
+/// sparse: to_sparse(dense) !! panic("tensor refused")
+/// vector: from_list([1.0, 1.0, 2.0]) !! panic("tensor refused")
+/// to_list(sparse_mv(sparse, vector) !! panic("tensor refused")) // => [1.0, 8.0]
+/// ```
 sparse_mv: fn(sparse: SparseTensor, vector: Tensor) -> Tensor ComputeError! {
     ^_: checked(vector)!
     if vector.shape.len() != 1 || vector.shape[0] != sparse.cols {
@@ -792,6 +1203,12 @@ sparse_mv: fn(sparse: SparseTensor, vector: Tensor) -> Tensor ComputeError! {
 // below PIVOT_EPSILON makes det 0 and inv/solve ComputeError.Singular.
 priv PIVOT_EPSILON: Float{0.000000000000001}
 
+/// The `n` by `n` identity matrix on the CPU.
+///
+/// ```jet
+/// to_list(eye(2) !! panic("tensor refused")) // => [1.0, 0.0, 0.0, 1.0]
+/// eye(-1) == .Err(.Shape) // => true
+/// ```
 eye: fn(n: Int) -> Tensor ComputeError! {
     if n < 0 { return Err(ComputeError.Shape) }
     dims: [Int]{n, n}
@@ -807,7 +1224,12 @@ eye: fn(n: Int) -> Tensor ComputeError! {
     Ok(Tensor{shape: dims, data: data, device: "CPU", numeric_profile: PROFILE_F64, requested: "CPU", reason: "", transfer: "", node: -1})
 }
 
-// Gaussian elimination with partial pivoting; each row swap flips the sign.
+/// Gaussian elimination with partial pivoting; each row swap flips the sign.
+///
+/// ```jet
+/// square: reshape(from_list([4.0, 7.0, 2.0, 6.0]) !! panic("tensor refused"), [2, 2]) !! panic("tensor refused")
+/// det(square) !! panic("tensor refused") // => 10.0
+/// ```
 det: fn(tensor: Tensor) -> Float ComputeError! {
     ^_: checked(tensor)!
     if tensor.shape.len() != 2 || tensor.shape[0] != tensor.shape[1] {
@@ -846,7 +1268,14 @@ det: fn(tensor: Tensor) -> Float ComputeError! {
     Ok(product)
 }
 
-// Gauss-Jordan elimination of [tensor | I] with partial pivoting.
+/// Gauss-Jordan elimination of [tensor | I] with partial pivoting.
+///
+/// ```jet
+/// square: reshape(from_list([4.0, 7.0, 2.0, 6.0]) !! panic("tensor refused"), [2, 2]) !! panic("tensor refused")
+/// singular: reshape(from_list([1.0, 2.0, 2.0, 4.0]) !! panic("tensor refused"), [2, 2]) !! panic("tensor refused")
+/// to_list(inv(square) !! panic("tensor refused")) // => [0.6000000000000001, -0.7000000000000001, -0.2, 0.4]
+/// inv(singular) == .Err(.Singular) // => true
+/// ```
 inv: fn(tensor: Tensor) -> Tensor ComputeError! {
     if tensor.shape.len() != 2 || tensor.shape[0] != tensor.shape[1] {
         return Err(ComputeError.RankMismatch)
@@ -902,8 +1331,14 @@ inv: fn(tensor: Tensor) -> Tensor ComputeError! {
     Ok(out)
 }
 
-// Gauss-Jordan elimination of [a | b]; `b` is a length-n vector or an
-// n-row matrix and the result has b's shape.
+/// Gauss-Jordan elimination of [a | b]; `b` is a length-n vector or an
+/// n-row matrix and the result has b's shape.
+///
+/// ```jet
+/// system: reshape(from_list([0.0, 2.0, 1.0, 3.0]) !! panic("tensor refused"), [2, 2]) !! panic("tensor refused")
+/// rhs: from_list([4.0, 5.0]) !! panic("tensor refused")
+/// to_list(solve(system, rhs) !! panic("tensor refused")) // => [-1.0, 2.0]
+/// ```
 solve: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
     if a.shape.len() != 2 || a.shape[0] != a.shape[1] { return Err(ComputeError.RankMismatch) }
     ^_: checked(a)!
@@ -959,10 +1394,16 @@ solve: fn(a: Tensor, b: Tensor) -> Tensor ComputeError! {
     Ok(out)
 }
 
-// The discrete Fourier transform of a rank-one tensor as interleaved
-// real/imaginary values, 2n long. A power-of-two length runs radix-2
-// butterflies; any other length runs Bluestein's chirp convolution over a
-// padded power of two. Under the F32 profile every step rounds to F32.
+/// The discrete Fourier transform of a rank-one tensor as interleaved
+/// real/imaginary values, 2n long. A power-of-two length runs radix-2
+/// butterflies; any other length runs Bluestein's chirp convolution over a
+/// padded power of two. Under the F32 profile every step rounds to F32.
+///
+/// ```jet
+/// signal: from_list([1.0, 0.0, -1.0, 0.0]) !! panic("tensor refused")
+/// spectrum: fft(signal) !! panic("tensor refused")
+/// shape(spectrum) // => [8]
+/// ```
 fft: fn(tensor: Tensor) -> Tensor ComputeError! {
     n: checked(tensor)!
     if tensor.shape.len() != 1 { return Err(ComputeError.RankMismatch) }
@@ -1387,7 +1828,7 @@ priv device_key: fn(device_name: String) -> String {
         "CUDA" -> "cuda"
         "Vulkan" -> "vulkan"
         "WebGPU" -> "webgpu"
-        else -> device_name.lower()
+        else -> device_name.to_lower()
     }
 }
 
@@ -1587,43 +2028,47 @@ priv autodiff: module {
     ad_rule: fn(node: ADNode, index: Int, g: Tensor) -> Tensor ComputeError! {
         op: node.op
         a: node.inputs[0]
-        if op == "identity" {
-            if g.device == a.device && g.numeric_profile == a.numeric_profile { return Ok(g.copy()) }
-            // The f32 tile rule's read of its adjoint as the oracle's profile:
-            // the adjoint goes back in its input's contract, so it adds to
-            // that input's other adjoints. A tracked adjoint stays tracked.
-            ^back: like(a, g.shape.copy(), g.data.copy())
-            if g.node >= 0 { back.node = ad_record("identity", [Tensor]{g.copy()}, 0) }
-            return Ok(back)
-        }
-        if op == "negate" { return Ok(negate(g)!) }
-        if op == "exp" { return Ok(mul(g, exp(a)!)!) }
-        if op == "log" { return Ok(div(g, a)!) }
-        if op == "sqrt" {
-            root: sqrt(a)!
-            return Ok(div(g, add(root, root)!)!)
-        }
-        if op == "abs" { return Ok(mul(g, ad_sign(a))!) }
-        if op == "transpose" { return Ok(transpose(g)!) }
-        if op == "reshape" { return Ok(reshape(g, a.shape)!) }
-        if op == "broadcast_to" { return Ok(ad_unbroadcast(g, a.shape)!) }
-        if op == "sum_axis" {
-            ^kept: a.shape.copy()
-            kept[node.axis] = 1
-            return Ok(broadcast_to(reshape(g, kept)!, a.shape)!)
+        if op == {
+            "identity" -> {
+                if g.device == a.device && g.numeric_profile == a.numeric_profile { return Ok(g.copy()) }
+                // The f32 tile rule's read of its adjoint as the oracle's profile:
+                // the adjoint goes back in its input's contract, so it adds to
+                // that input's other adjoints. A tracked adjoint stays tracked.
+                ^back: like(a, g.shape.copy(), g.data.copy())
+                if g.node >= 0 { back.node = ad_record("identity", [Tensor]{g.copy()}, 0) }
+                return Ok(back)
+            }
+            "negate" -> return Ok(negate(g)!)
+            "exp" -> return Ok(mul(g, exp(a)!)!)
+            "log" -> return Ok(div(g, a)!)
+            "sqrt" -> {
+                root: sqrt(a)!
+                return Ok(div(g, add(root, root)!)!)
+            }
+            "abs" -> return Ok(mul(g, ad_sign(a))!)
+            "transpose" -> return Ok(transpose(g)!)
+            "reshape" -> return Ok(reshape(g, a.shape)!)
+            "broadcast_to" -> return Ok(ad_unbroadcast(g, a.shape)!)
+            "sum_axis" -> {
+                ^kept: a.shape.copy()
+                kept[node.axis] = 1
+                return Ok(broadcast_to(reshape(g, kept)!, a.shape)!)
+            }
+            else -> {}
         }
         b: node.inputs[1]
-        if op == "matmul" {
-            return Ok(if index == 0 { matmul(g, transpose(b)!)! } else { matmul(transpose(a)!, g)! })
-        }
-        // The f32 tile kernel differentiates on the CPU oracle, in its inputs'
-        // contract: its f32 adjoint is read as `a`'s profile. A tracked
-        // adjoint stays tracked through that read, so the backward pass
-        // differentiates in turn.
-        if op == "matmul_f32_tile" {
-            ^oracle: like(a, g.shape.copy(), g.data.copy())
-            if g.node >= 0 { oracle.node = ad_record("identity", [Tensor]{g.copy()}, 0) }
-            return Ok(if index == 0 { matmul(oracle, transpose(b)!)! } else { matmul(transpose(a)!, oracle)! })
+        if op == {
+            "matmul" -> return Ok(if index == 0 { matmul(g, transpose(b)!)! } else { matmul(transpose(a)!, g)! })
+            // The f32 tile kernel differentiates on the CPU oracle, in its inputs'
+            // contract: its f32 adjoint is read as `a`'s profile. A tracked
+            // adjoint stays tracked through that read, so the backward pass
+            // differentiates in turn.
+            "matmul_f32_tile" -> {
+                ^oracle: like(a, g.shape.copy(), g.data.copy())
+                if g.node >= 0 { oracle.node = ad_record("identity", [Tensor]{g.copy()}, 0) }
+                return Ok(if index == 0 { matmul(oracle, transpose(b)!)! } else { matmul(transpose(a)!, oracle)! })
+            }
+            else -> {}
         }
         contribution: if op == {
             "add" -> g.copy()

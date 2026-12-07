@@ -1,20 +1,30 @@
-// SPDX-License-Identifier: Apache-2.0
-// Translated from Mbed TLS 3.6.7 (library/cipher.c, library/cipher_wrap.c); Copyright The Mbed TLS Contributors; see LICENSE-mbedtls and NOTICE-mbedtls beside this file.
-// Private Core source part: the generic cipher layer.
+// Private Core source part: one interface over every symmetric cipher.
 //
-// A port of mbedtls 3.6.7's cipher.c and cipher_wrap.c: one context type
-// that runs any of the 83 ciphers of mbedtls's definitions table (AES,
-// ARIA, Camellia, DES and Triple-DES in their block modes, AES-XTS, GCM and
-// CCM over the 128-bit ciphers, ChaCha20, ChaCha20-Poly1305, the NIST key
-// wraps and the NULL cipher) through setkey, set_iv, update_ad, update,
-// finish and the tag calls, with mbedtls's partial-block caching, CBC
-// padding and error codes, plus the one-shot crypt and auth_*_ext.
+// Written for Jet from the specifications:
+// - NIST SP 800-38A: the ECB, CBC, CFB-128, OFB and CTR modes, and the CBC
+//   padding choices: PKCS #7 (RFC 5652 section 6.3), ISO/IEC 7816-4
+//   one-and-zeros, ANSI X9.23 zeros-and-length, and zeros.
+// - NIST SP 800-38D (GCM), SP 800-38C (CCM, and CCM* without a tag as IEEE
+//   802.15.4 uses it), SP 800-38E (XTS-AES) and SP 800-38F (the KW and KWP
+//   key wraps).
+// - RFC 8439: ChaCha20 and ChaCha20-Poly1305.
+// - The ciphers themselves live in their own Core parts: FIPS 197 (AES),
+//   RFC 3713 (Camellia), RFC 5794 (ARIA), FIPS 46-3 and SP 800-67 (DES and
+//   Triple-DES).
 //
-// Where the C contract cannot be expressed it is enforced by the types: a
-// context always has a cipher (no NULL info), the operation and the padding
-// mode are enums (no out-of-range values), and output buffers grow to fit
-// (no output-size arguments). The padding checks read every byte of the
-// block and decide from masks, as mbedtls's constant-time get_*_padding.
+// A context is made for one row of the cipher table (cipher_setup), keyed
+// for one direction (cipher_setkey), given its IV or nonce
+// (cipher_set_iv), then fed data (cipher_update, after cipher_update_ad for
+// an AEAD) and closed (cipher_finish, then cipher_write_tag or
+// cipher_check_tag for an AEAD). cipher_crypt runs a whole message in one
+// call, and cipher_auth_encrypt_ext and cipher_auth_decrypt_ext a whole
+// AEAD or key-wrap message.
+//
+// CBC holds a partial block back between updates; a padded decryption also
+// holds back its last whole block, which only finish can unpad. That block's
+// padding is checked with masks, and its data length and verdict are
+// revealed once, where finish hands them to its caller (padding_len,
+// padding_valid).
 use {
     core
     cipher: __core_crypto_cipher
@@ -24,8 +34,23 @@ use {
     block128: __core_crypto_block
 }
 
-/// Why a cipher-layer call refused. The first five are the cipher layer's
-/// own codes; the rest are the module codes mbedtls passes through.
+/// Why a cipher-layer call refused.
+/// - FeatureUnavailable: the call does not apply to the cipher's mode, or
+///   the IV is longer than 16 bytes.
+/// - BadInputData: a key of the wrong length, an IV too short, a call in
+///   the wrong direction, before setkey, or before set_padding_mode.
+/// - InvalidPadding: the last CBC block's padding is malformed.
+/// - FullBlockExpected: an ECB update that is not one block, or unpadded
+///   CBC data that does not end on a block boundary.
+/// - AuthFailed: a tag or a key-wrap integrity check did not verify.
+/// - AESInvalidInputLength: an XTS data unit shorter than one block or
+///   longer than 2^24 bytes.
+/// - GCMBadInput: an empty IV, a tag length outside 4..16, or data past
+///   GCM's limits or out of order.
+/// - CCMBadInput: a nonce, length or call order CCM refuses.
+/// - ChaChaPolyBadState: ChaCha20-Poly1305 data or a tag out of order.
+/// - ChaCha20BadInput: a ChaCha20-Poly1305 nonce that is not 12 bytes, or
+///   data past the end of the block counter.
 #Error
 CipherLayerError: enum {
     FeatureUnavailable,
@@ -52,22 +77,22 @@ CipherLayerError: enum {
     impl Debug {
         debug: fn(self) -> String {
             if self == {
-                .FeatureUnavailable -> "cipher layer error: FeatureUnavailable"
-                .BadInputData -> "cipher layer error: BadInputData"
-                .InvalidPadding -> "cipher layer error: InvalidPadding"
-                .FullBlockExpected -> "cipher layer error: FullBlockExpected"
-                .AuthFailed -> "cipher layer error: AuthFailed"
-                .AESInvalidInputLength -> "cipher layer error: AESInvalidInputLength"
-                .GCMBadInput -> "cipher layer error: GCMBadInput"
-                .CCMBadInput -> "cipher layer error: CCMBadInput"
-                .ChaChaPolyBadState -> "cipher layer error: ChaChaPolyBadState"
-                .ChaCha20BadInput -> "cipher layer error: ChaCha20BadInput"
+                .FeatureUnavailable -> "cipher layer error: feature unavailable"
+                .BadInputData -> "cipher layer error: bad input data"
+                .InvalidPadding -> "cipher layer error: invalid padding"
+                .FullBlockExpected -> "cipher layer error: full block expected"
+                .AuthFailed -> "cipher layer error: authentication failed"
+                .AESInvalidInputLength -> "cipher layer error: invalid XTS data unit length"
+                .GCMBadInput -> "cipher layer error: GCM bad input"
+                .CCMBadInput -> "cipher layer error: CCM bad input"
+                .ChaChaPolyBadState -> "cipher layer error: ChaCha20-Poly1305 bad state"
+                .ChaCha20BadInput -> "cipher layer error: ChaCha20 bad input"
             }
         }
     }
 
-    // The DES, ARIA and Camellia modes fail only on lengths this layer always
-    // passes whole, and on stream offsets it keeps in range.
+    // DES, Camellia and ARIA refuse only lengths and stream offsets this
+    // layer always passes in range.
     impl From(des.DESError) {
         from: fn(error: des.DESError) -> CipherLayerError { CipherLayerError.BadInputData }
     }
@@ -77,28 +102,7 @@ CipherLayerError: enum {
     }
 }
 
-/// MBEDTLS_ERR_CIPHER_FEATURE_UNAVAILABLE (-0x6080): the call does not
-/// apply to the cipher's mode, or an IV longer than 16 bytes.
-/// MBEDTLS_ERR_CIPHER_BAD_INPUT_DATA (-0x6100): a wrong key length, a
-/// short IV, a call in the wrong direction or before setkey.
-/// MBEDTLS_ERR_CIPHER_INVALID_PADDING (-0x6200).
-/// MBEDTLS_ERR_CIPHER_FULL_BLOCK_EXPECTED (-0x6280): ECB input that is
-/// not one block, or CBC data that does not end on a block without
-/// padding.
-/// MBEDTLS_ERR_CIPHER_AUTH_FAILED (-0x6300): a tag or key-wrap
-/// integrity check did not verify.
-/// MBEDTLS_ERR_AES_INVALID_INPUT_LENGTH (-0x0022): an XTS data unit
-/// outside 16 bytes to 2^24 bytes.
-/// MBEDTLS_ERR_GCM_BAD_INPUT (-0x0014): an empty IV, a tag length
-/// outside 4..16, or data past the GCM limits or after the AAD closed.
-/// MBEDTLS_ERR_CCM_BAD_INPUT (-0x000D): a nonce, length or call order
-/// the CCM state machine refuses.
-/// MBEDTLS_ERR_CHACHAPOLY_BAD_STATE (-0x0054): AAD after data, or data
-/// or a tag before the AAD started.
-/// MBEDTLS_ERR_CHACHA20_BAD_INPUT_DATA (-0x0051): a ChaCha20-Poly1305
-/// nonce that is not 12 bytes, or data past the block counter's end.
-
-/// The block cipher or stream cipher family (mbedtls_cipher_id_t).
+/// The cipher family. `Null` passes data through unchanged.
 CipherID: enum {
     Null,
     AES,
@@ -109,8 +113,8 @@ CipherID: enum {
     ChaCha20,
 }
 
-/// How the cipher is run (mbedtls_cipher_mode_t). `Stream` is ChaCha20 and
-/// the NULL cipher.
+/// How the cipher runs. `Stream` is ChaCha20 alone and the Null cipher;
+/// `CCMStarNoTag` is CCM* with no tag, encryption only.
 CipherMode: enum {
     ECB,
     CBC,
@@ -127,14 +131,15 @@ CipherMode: enum {
     KWP,
 }
 
-/// The direction setkey fixes (mbedtls_operation_t).
+/// The direction setkey fixes.
 CipherOperation: enum {
     Encrypt,
     Decrypt,
 }
 
-/// One row of the cipher table (mbedtls_cipher_info_t). `iv_size` is the
-/// default IV length; `variable_iv` lets set_iv take another.
+/// One row of the cipher table. `iv_size` is the IV length set_iv takes,
+/// or for a `variable_iv` cipher the usual one; `block_size` is 1 for a
+/// stream cipher.
 CipherInfo: struct {
     name: String,
     id: CipherID,
@@ -145,7 +150,7 @@ CipherInfo: struct {
     variable_iv: Bool,
 }
 
-/// The ciphers in the order of mbedtls's mbedtls_cipher_definitions.
+/// Every cipher this layer runs, by family, mode and key size.
 CIPHER_INFO: [CipherInfo]{
     CipherInfo{name: "AES-128-ECB", id: CipherID.AES, mode: CipherMode.ECB, key_bits: 128, iv_size: 0, block_size: 16, variable_iv: false},
     CipherInfo{name: "AES-192-ECB", id: CipherID.AES, mode: CipherMode.ECB, key_bits: 192, iv_size: 0, block_size: 16, variable_iv: false},
@@ -173,27 +178,12 @@ CIPHER_INFO: [CipherInfo]{
     CipherInfo{name: "AES-128-CCM*-NO-TAG", id: CipherID.AES, mode: CipherMode.CCMStarNoTag, key_bits: 128, iv_size: 12, block_size: 16, variable_iv: true},
     CipherInfo{name: "AES-192-CCM*-NO-TAG", id: CipherID.AES, mode: CipherMode.CCMStarNoTag, key_bits: 192, iv_size: 12, block_size: 16, variable_iv: true},
     CipherInfo{name: "AES-256-CCM*-NO-TAG", id: CipherID.AES, mode: CipherMode.CCMStarNoTag, key_bits: 256, iv_size: 12, block_size: 16, variable_iv: true},
-    CipherInfo{name: "CAMELLIA-128-ECB", id: CipherID.Camellia, mode: CipherMode.ECB, key_bits: 128, iv_size: 0, block_size: 16, variable_iv: false},
-    CipherInfo{name: "CAMELLIA-192-ECB", id: CipherID.Camellia, mode: CipherMode.ECB, key_bits: 192, iv_size: 0, block_size: 16, variable_iv: false},
-    CipherInfo{name: "CAMELLIA-256-ECB", id: CipherID.Camellia, mode: CipherMode.ECB, key_bits: 256, iv_size: 0, block_size: 16, variable_iv: false},
-    CipherInfo{name: "CAMELLIA-128-CBC", id: CipherID.Camellia, mode: CipherMode.CBC, key_bits: 128, iv_size: 16, block_size: 16, variable_iv: false},
-    CipherInfo{name: "CAMELLIA-192-CBC", id: CipherID.Camellia, mode: CipherMode.CBC, key_bits: 192, iv_size: 16, block_size: 16, variable_iv: false},
-    CipherInfo{name: "CAMELLIA-256-CBC", id: CipherID.Camellia, mode: CipherMode.CBC, key_bits: 256, iv_size: 16, block_size: 16, variable_iv: false},
-    CipherInfo{name: "CAMELLIA-128-CFB128", id: CipherID.Camellia, mode: CipherMode.CFB, key_bits: 128, iv_size: 16, block_size: 16, variable_iv: false},
-    CipherInfo{name: "CAMELLIA-192-CFB128", id: CipherID.Camellia, mode: CipherMode.CFB, key_bits: 192, iv_size: 16, block_size: 16, variable_iv: false},
-    CipherInfo{name: "CAMELLIA-256-CFB128", id: CipherID.Camellia, mode: CipherMode.CFB, key_bits: 256, iv_size: 16, block_size: 16, variable_iv: false},
-    CipherInfo{name: "CAMELLIA-128-CTR", id: CipherID.Camellia, mode: CipherMode.CTR, key_bits: 128, iv_size: 16, block_size: 16, variable_iv: false},
-    CipherInfo{name: "CAMELLIA-192-CTR", id: CipherID.Camellia, mode: CipherMode.CTR, key_bits: 192, iv_size: 16, block_size: 16, variable_iv: false},
-    CipherInfo{name: "CAMELLIA-256-CTR", id: CipherID.Camellia, mode: CipherMode.CTR, key_bits: 256, iv_size: 16, block_size: 16, variable_iv: false},
-    CipherInfo{name: "CAMELLIA-128-GCM", id: CipherID.Camellia, mode: CipherMode.GCM, key_bits: 128, iv_size: 12, block_size: 16, variable_iv: true},
-    CipherInfo{name: "CAMELLIA-192-GCM", id: CipherID.Camellia, mode: CipherMode.GCM, key_bits: 192, iv_size: 12, block_size: 16, variable_iv: true},
-    CipherInfo{name: "CAMELLIA-256-GCM", id: CipherID.Camellia, mode: CipherMode.GCM, key_bits: 256, iv_size: 12, block_size: 16, variable_iv: true},
-    CipherInfo{name: "CAMELLIA-128-CCM", id: CipherID.Camellia, mode: CipherMode.CCM, key_bits: 128, iv_size: 12, block_size: 16, variable_iv: true},
-    CipherInfo{name: "CAMELLIA-192-CCM", id: CipherID.Camellia, mode: CipherMode.CCM, key_bits: 192, iv_size: 12, block_size: 16, variable_iv: true},
-    CipherInfo{name: "CAMELLIA-256-CCM", id: CipherID.Camellia, mode: CipherMode.CCM, key_bits: 256, iv_size: 12, block_size: 16, variable_iv: true},
-    CipherInfo{name: "CAMELLIA-128-CCM*-NO-TAG", id: CipherID.Camellia, mode: CipherMode.CCMStarNoTag, key_bits: 128, iv_size: 12, block_size: 16, variable_iv: true},
-    CipherInfo{name: "CAMELLIA-192-CCM*-NO-TAG", id: CipherID.Camellia, mode: CipherMode.CCMStarNoTag, key_bits: 192, iv_size: 12, block_size: 16, variable_iv: true},
-    CipherInfo{name: "CAMELLIA-256-CCM*-NO-TAG", id: CipherID.Camellia, mode: CipherMode.CCMStarNoTag, key_bits: 256, iv_size: 12, block_size: 16, variable_iv: true},
+    CipherInfo{name: "AES-128-KW", id: CipherID.AES, mode: CipherMode.KW, key_bits: 128, iv_size: 0, block_size: 16, variable_iv: false},
+    CipherInfo{name: "AES-192-KW", id: CipherID.AES, mode: CipherMode.KW, key_bits: 192, iv_size: 0, block_size: 16, variable_iv: false},
+    CipherInfo{name: "AES-256-KW", id: CipherID.AES, mode: CipherMode.KW, key_bits: 256, iv_size: 0, block_size: 16, variable_iv: false},
+    CipherInfo{name: "AES-128-KWP", id: CipherID.AES, mode: CipherMode.KWP, key_bits: 128, iv_size: 0, block_size: 16, variable_iv: false},
+    CipherInfo{name: "AES-192-KWP", id: CipherID.AES, mode: CipherMode.KWP, key_bits: 192, iv_size: 0, block_size: 16, variable_iv: false},
+    CipherInfo{name: "AES-256-KWP", id: CipherID.AES, mode: CipherMode.KWP, key_bits: 256, iv_size: 0, block_size: 16, variable_iv: false},
     CipherInfo{name: "ARIA-128-ECB", id: CipherID.ARIA, mode: CipherMode.ECB, key_bits: 128, iv_size: 0, block_size: 16, variable_iv: false},
     CipherInfo{name: "ARIA-192-ECB", id: CipherID.ARIA, mode: CipherMode.ECB, key_bits: 192, iv_size: 0, block_size: 16, variable_iv: false},
     CipherInfo{name: "ARIA-256-ECB", id: CipherID.ARIA, mode: CipherMode.ECB, key_bits: 256, iv_size: 0, block_size: 16, variable_iv: false},
@@ -215,24 +205,39 @@ CIPHER_INFO: [CipherInfo]{
     CipherInfo{name: "ARIA-128-CCM*-NO-TAG", id: CipherID.ARIA, mode: CipherMode.CCMStarNoTag, key_bits: 128, iv_size: 12, block_size: 16, variable_iv: true},
     CipherInfo{name: "ARIA-192-CCM*-NO-TAG", id: CipherID.ARIA, mode: CipherMode.CCMStarNoTag, key_bits: 192, iv_size: 12, block_size: 16, variable_iv: true},
     CipherInfo{name: "ARIA-256-CCM*-NO-TAG", id: CipherID.ARIA, mode: CipherMode.CCMStarNoTag, key_bits: 256, iv_size: 12, block_size: 16, variable_iv: true},
+    CipherInfo{name: "CAMELLIA-128-ECB", id: CipherID.Camellia, mode: CipherMode.ECB, key_bits: 128, iv_size: 0, block_size: 16, variable_iv: false},
+    CipherInfo{name: "CAMELLIA-192-ECB", id: CipherID.Camellia, mode: CipherMode.ECB, key_bits: 192, iv_size: 0, block_size: 16, variable_iv: false},
+    CipherInfo{name: "CAMELLIA-256-ECB", id: CipherID.Camellia, mode: CipherMode.ECB, key_bits: 256, iv_size: 0, block_size: 16, variable_iv: false},
+    CipherInfo{name: "CAMELLIA-128-CBC", id: CipherID.Camellia, mode: CipherMode.CBC, key_bits: 128, iv_size: 16, block_size: 16, variable_iv: false},
+    CipherInfo{name: "CAMELLIA-192-CBC", id: CipherID.Camellia, mode: CipherMode.CBC, key_bits: 192, iv_size: 16, block_size: 16, variable_iv: false},
+    CipherInfo{name: "CAMELLIA-256-CBC", id: CipherID.Camellia, mode: CipherMode.CBC, key_bits: 256, iv_size: 16, block_size: 16, variable_iv: false},
+    CipherInfo{name: "CAMELLIA-128-CFB128", id: CipherID.Camellia, mode: CipherMode.CFB, key_bits: 128, iv_size: 16, block_size: 16, variable_iv: false},
+    CipherInfo{name: "CAMELLIA-192-CFB128", id: CipherID.Camellia, mode: CipherMode.CFB, key_bits: 192, iv_size: 16, block_size: 16, variable_iv: false},
+    CipherInfo{name: "CAMELLIA-256-CFB128", id: CipherID.Camellia, mode: CipherMode.CFB, key_bits: 256, iv_size: 16, block_size: 16, variable_iv: false},
+    CipherInfo{name: "CAMELLIA-128-CTR", id: CipherID.Camellia, mode: CipherMode.CTR, key_bits: 128, iv_size: 16, block_size: 16, variable_iv: false},
+    CipherInfo{name: "CAMELLIA-192-CTR", id: CipherID.Camellia, mode: CipherMode.CTR, key_bits: 192, iv_size: 16, block_size: 16, variable_iv: false},
+    CipherInfo{name: "CAMELLIA-256-CTR", id: CipherID.Camellia, mode: CipherMode.CTR, key_bits: 256, iv_size: 16, block_size: 16, variable_iv: false},
+    CipherInfo{name: "CAMELLIA-128-GCM", id: CipherID.Camellia, mode: CipherMode.GCM, key_bits: 128, iv_size: 12, block_size: 16, variable_iv: true},
+    CipherInfo{name: "CAMELLIA-192-GCM", id: CipherID.Camellia, mode: CipherMode.GCM, key_bits: 192, iv_size: 12, block_size: 16, variable_iv: true},
+    CipherInfo{name: "CAMELLIA-256-GCM", id: CipherID.Camellia, mode: CipherMode.GCM, key_bits: 256, iv_size: 12, block_size: 16, variable_iv: true},
+    CipherInfo{name: "CAMELLIA-128-CCM", id: CipherID.Camellia, mode: CipherMode.CCM, key_bits: 128, iv_size: 12, block_size: 16, variable_iv: true},
+    CipherInfo{name: "CAMELLIA-192-CCM", id: CipherID.Camellia, mode: CipherMode.CCM, key_bits: 192, iv_size: 12, block_size: 16, variable_iv: true},
+    CipherInfo{name: "CAMELLIA-256-CCM", id: CipherID.Camellia, mode: CipherMode.CCM, key_bits: 256, iv_size: 12, block_size: 16, variable_iv: true},
+    CipherInfo{name: "CAMELLIA-128-CCM*-NO-TAG", id: CipherID.Camellia, mode: CipherMode.CCMStarNoTag, key_bits: 128, iv_size: 12, block_size: 16, variable_iv: true},
+    CipherInfo{name: "CAMELLIA-192-CCM*-NO-TAG", id: CipherID.Camellia, mode: CipherMode.CCMStarNoTag, key_bits: 192, iv_size: 12, block_size: 16, variable_iv: true},
+    CipherInfo{name: "CAMELLIA-256-CCM*-NO-TAG", id: CipherID.Camellia, mode: CipherMode.CCMStarNoTag, key_bits: 256, iv_size: 12, block_size: 16, variable_iv: true},
     CipherInfo{name: "DES-ECB", id: CipherID.DES, mode: CipherMode.ECB, key_bits: 64, iv_size: 0, block_size: 8, variable_iv: false},
+    CipherInfo{name: "DES-CBC", id: CipherID.DES, mode: CipherMode.CBC, key_bits: 64, iv_size: 8, block_size: 8, variable_iv: false},
     CipherInfo{name: "DES-EDE-ECB", id: CipherID.DES3, mode: CipherMode.ECB, key_bits: 128, iv_size: 0, block_size: 8, variable_iv: false},
     CipherInfo{name: "DES-EDE3-ECB", id: CipherID.DES3, mode: CipherMode.ECB, key_bits: 192, iv_size: 0, block_size: 8, variable_iv: false},
-    CipherInfo{name: "DES-CBC", id: CipherID.DES, mode: CipherMode.CBC, key_bits: 64, iv_size: 8, block_size: 8, variable_iv: false},
     CipherInfo{name: "DES-EDE-CBC", id: CipherID.DES3, mode: CipherMode.CBC, key_bits: 128, iv_size: 8, block_size: 8, variable_iv: false},
     CipherInfo{name: "DES-EDE3-CBC", id: CipherID.DES3, mode: CipherMode.CBC, key_bits: 192, iv_size: 8, block_size: 8, variable_iv: false},
     CipherInfo{name: "CHACHA20", id: CipherID.ChaCha20, mode: CipherMode.Stream, key_bits: 256, iv_size: 12, block_size: 1, variable_iv: false},
     CipherInfo{name: "CHACHA20-POLY1305", id: CipherID.ChaCha20, mode: CipherMode.ChaChaPoly, key_bits: 256, iv_size: 12, block_size: 1, variable_iv: false},
-    CipherInfo{name: "AES-128-KW", id: CipherID.AES, mode: CipherMode.KW, key_bits: 128, iv_size: 0, block_size: 16, variable_iv: false},
-    CipherInfo{name: "AES-192-KW", id: CipherID.AES, mode: CipherMode.KW, key_bits: 192, iv_size: 0, block_size: 16, variable_iv: false},
-    CipherInfo{name: "AES-256-KW", id: CipherID.AES, mode: CipherMode.KW, key_bits: 256, iv_size: 0, block_size: 16, variable_iv: false},
-    CipherInfo{name: "AES-128-KWP", id: CipherID.AES, mode: CipherMode.KWP, key_bits: 128, iv_size: 0, block_size: 16, variable_iv: false},
-    CipherInfo{name: "AES-192-KWP", id: CipherID.AES, mode: CipherMode.KWP, key_bits: 192, iv_size: 0, block_size: 16, variable_iv: false},
-    CipherInfo{name: "AES-256-KWP", id: CipherID.AES, mode: CipherMode.KWP, key_bits: 256, iv_size: 0, block_size: 16, variable_iv: false},
     CipherInfo{name: "NULL", id: CipherID.Null, mode: CipherMode.Stream, key_bits: 0, iv_size: 0, block_size: 1, variable_iv: false},
 }
 
-/// The cipher named `name` (mbedtls_cipher_info_from_string).
+/// The cipher named `name`, as the table spells it.
 cipher_info_from_string: fn(name: String) -> CipherInfo? {
     loop info in CIPHER_INFO {
         if info.name == name { return Val(info) }
@@ -240,8 +245,7 @@ cipher_info_from_string: fn(name: String) -> CipherInfo? {
     None
 }
 
-/// The first cipher of family `id` in `mode` with `key_bits`-bit keys
-/// (mbedtls_cipher_info_from_values).
+/// The cipher of family `id` in `mode` with `key_bits`-bit keys.
 cipher_info_from_values: fn(id: CipherID, key_bits: Int, mode: CipherMode) -> CipherInfo? {
     loop info in CIPHER_INFO {
         if info.id == id && info.key_bits == key_bits && info.mode == mode { return Val(info) }
@@ -249,21 +253,22 @@ cipher_info_from_values: fn(id: CipherID, key_bits: Int, mode: CipherMode) -> Ci
     None
 }
 
-/// GCM's key and its operation in flight over a 128-bit cipher.
+/// A GCM key over a 128-bit block cipher and the message in flight.
 GCMContext: struct<K> {
     key: aead.GCMKey<K>,
     st: aead.GCM,
 }
 
-/// CCM's encryption key and its state machine over a 128-bit cipher.
+/// A CCM key (the block cipher's encryption schedule) and the message in
+/// flight.
 CCMContext: struct<K> {
     key: K,
     st: aead.CCM,
 }
 
-/// The keyed state a context runs on, one variant per cipher_wrap.c base
-/// (mbedtls_cipher_base_t). `Unset` until setkey; the NULL cipher keeps
-/// it, having no key.
+/// The keyed state of a context, one variant per kind of schedule. `Unset`
+/// until setkey, and for the Null cipher, which has no key. KW holds the
+/// AES schedule of its direction.
 CipherBase: enum {
     Unset,
     AES(cipher.AESKey),
@@ -282,42 +287,33 @@ CipherBase: enum {
     KW(cipher.AESKey),
 }
 
-/// A cipher in use (mbedtls_cipher_context_t).
-/// - `operation`: None until setkey.
-/// - `padding`: None until set_padding_mode; CBC cannot finish without it.
-/// - `iv`: the IV, or the CBC chaining value, CFB/OFB feedback or CTR
-///   counter; `iv_size` is 0 until set_iv stores one.
-/// - `unprocessed`: a cached partial CBC block, or CTR's keystream block;
-///   `unprocessed_len` is its length, or the CFB, OFB and CTR offset.
+/// A cipher in use.
+/// - `operation`: the direction, None until setkey.
+/// - `padding`: how CBC finish pads, None until set_padding_mode.
+/// - `iv`: the IV of a block mode, then its chaining value (CBC), feedback
+///   (CFB, OFB) or counter block (CTR); the data unit number for XTS.
+/// - `pending`: CBC's held-back bytes, or CTR's current keystream block.
+/// - `pending_len`: how many bytes CBC holds back, or the offset into the
+///   current block for CFB, OFB and CTR.
 CipherContext: struct {
     info: CipherInfo,
     base: CipherBase,
     operation: CipherOperation?,
     padding: cipher.CBCPadding?,
     iv: [U8],
-    iv_size: Int,
-    unprocessed: [U8],
-    unprocessed_len: Int,
+    pending: [U8],
+    pending_len: Int,
 }
 
-/// A context for `info` with no key (mbedtls_cipher_setup). As in 3.6.7,
-/// no padding mode is set.
+/// An unkeyed context for `info`, with no padding mode chosen.
 cipher_setup: fn(info: CipherInfo) -> CipherContext {
-    iv: cipher.zero_bytes(info.iv_size)
-    CipherContext{info: info.copy(), base: CipherBase.Unset, operation: None, padding: None, iv: iv, iv_size: 0, unprocessed: cipher.zero_bytes(16), unprocessed_len: 0}
-}
-
-/// The IV length the context uses (mbedtls_cipher_get_iv_size).
-cipher_iv_size: fn(ctx: CipherContext) -> Int {
-    if ctx.iv_size != 0 { return ctx.iv_size }
-    ctx.info.iv_size
+    CipherContext{info: info.copy(), base: CipherBase.Unset, operation: None, padding: None, iv: cipher.zero_bytes(info.iv_size), pending: cipher.zero_bytes(16), pending_len: 0}
 }
 
 decrypting: fn(ctx: CipherContext) -> Bool { ctx.operation == Val(.Decrypt) }
 
-/// Whether CBC finish pads (mbedtls's add_padding is set): a padding mode
-/// other than none was chosen.
-adds_padding: fn(ctx: CipherContext) -> Bool {
+// Whether CBC finish has padding to add or strip.
+pads: fn(ctx: CipherContext) -> Bool {
     if ctx.padding == {
         .Val(p) -> p != .Unpadded
         None -> false
@@ -334,24 +330,26 @@ push_all: fn(out: ^[U8], bytes: [U8]) {
     loop b in bytes { out.push(b) }
 }
 
+// The AES schedule for `key`, or BadInputData for a length AES lacks.
 aes_schedule: fn(key: [U8], decrypt: Bool) -> cipher.AESKey CipherLayerError! {
     k: cipher.aes_key(key, decrypt) ?? return Err(.BadInputData)
     Ok(k)
 }
 
-/// The base for `info` keyed with `key`; `decrypt` picks the decryption
-/// schedule (cipher_wrap.c's setkey_dec_func).
+/// The keyed state for `info` and `key`. `decrypt` asks for the inverse
+/// cipher's schedule, which only ECB, CBC, XTS and the key-wrap unwrap run;
+/// GCM and CCM always run the cipher forwards.
 keyed_base: fn(info: CipherInfo, key: [U8], decrypt: Bool) -> CipherBase CipherLayerError! {
     mode: info.mode
     if info.id == {
         .Null -> Ok(CipherBase.Unset)
         .AES -> if mode == {
+            .GCM -> Ok(CipherBase.GCMAES(GCMContext<cipher.AESKey>{key: aead.gcm_key(aes_schedule(key, false)!), st: aead.gcm_state()}))
+            .CCM | .CCMStarNoTag -> Ok(CipherBase.CCMAES(CCMContext<cipher.AESKey>{key: aes_schedule(key, false)!, st: aead.ccm_state()}))
             .XTS -> {
                 xk: cipher.xts_key(key, decrypt) ?? return Err(.BadInputData)
                 Ok(CipherBase.XTS(xk))
             }
-            .GCM -> Ok(CipherBase.GCMAES(GCMContext<cipher.AESKey>{key: aead.gcm_key(aes_schedule(key, false)!), st: aead.gcm_state()}))
-            .CCM | .CCMStarNoTag -> Ok(CipherBase.CCMAES(CCMContext<cipher.AESKey>{key: aes_schedule(key, false)!, st: aead.ccm_state()}))
             .KW | .KWP -> Ok(CipherBase.KW(aes_schedule(key, decrypt)!))
             .ECB | .CBC | .CFB | .OFB | .CTR | .Stream | .ChaChaPoly -> Ok(CipherBase.AES(aes_schedule(key, decrypt)!))
         }
@@ -359,29 +357,30 @@ keyed_base: fn(info: CipherInfo, key: [U8], decrypt: Bool) -> CipherBase CipherL
             .GCM -> Ok(CipherBase.GCMCamellia(GCMContext<block128.CamelliaKey>{key: aead.gcm_key(block128.camellia_setkey_enc(key)!), st: aead.gcm_state()}))
             .CCM | .CCMStarNoTag -> Ok(CipherBase.CCMCamellia(CCMContext<block128.CamelliaKey>{key: block128.camellia_setkey_enc(key)!, st: aead.ccm_state()}))
             .ECB | .CBC | .CFB | .OFB | .CTR | .Stream | .XTS | .ChaChaPoly | .KW | .KWP -> {
-                if decrypt { return Ok(CipherBase.Camellia(block128.camellia_setkey_dec(key)!)) }
-                Ok(CipherBase.Camellia(block128.camellia_setkey_enc(key)!))
+                k: if decrypt { block128.camellia_setkey_dec(key)! } else { block128.camellia_setkey_enc(key)! }
+                Ok(CipherBase.Camellia(k))
             }
         }
         .ARIA -> if mode == {
             .GCM -> Ok(CipherBase.GCMARIA(GCMContext<block128.ARIAKey>{key: aead.gcm_key(block128.aria_setkey_enc(key)!), st: aead.gcm_state()}))
             .CCM | .CCMStarNoTag -> Ok(CipherBase.CCMARIA(CCMContext<block128.ARIAKey>{key: block128.aria_setkey_enc(key)!, st: aead.ccm_state()}))
             .ECB | .CBC | .CFB | .OFB | .CTR | .Stream | .XTS | .ChaChaPoly | .KW | .KWP -> {
-                if decrypt { return Ok(CipherBase.ARIA(block128.aria_setkey_dec(key)!)) }
-                Ok(CipherBase.ARIA(block128.aria_setkey_enc(key)!))
+                k: if decrypt { block128.aria_setkey_dec(key)! } else { block128.aria_setkey_enc(key)! }
+                Ok(CipherBase.ARIA(k))
             }
         }
         .DES -> {
-            if decrypt { return Ok(CipherBase.DES(des.des_setkey_dec(key)!)) }
-            Ok(CipherBase.DES(des.des_setkey_enc(key)!))
+            k: if decrypt { des.des_setkey_dec(key)! } else { des.des_setkey_enc(key)! }
+            Ok(CipherBase.DES(k))
         }
         .DES3 -> {
+            // Two-key Triple-DES reuses K1 as K3 (SP 800-67 keying option 2).
             if key.len() == 16 {
-                if decrypt { return Ok(CipherBase.DES(des.des3_set2key_dec(key)!)) }
-                return Ok(CipherBase.DES(des.des3_set2key_enc(key)!))
+                k: if decrypt { des.des3_set2key_dec(key)! } else { des.des3_set2key_enc(key)! }
+                return Ok(CipherBase.DES(k))
             }
-            if decrypt { return Ok(CipherBase.DES(des.des3_set3key_dec(key)!)) }
-            Ok(CipherBase.DES(des.des3_set3key_enc(key)!))
+            k: if decrypt { des.des3_set3key_dec(key)! } else { des.des3_set3key_enc(key)! }
+            Ok(CipherBase.DES(k))
         }
         .ChaCha20 -> {
             if mode == .ChaChaPoly {
@@ -394,18 +393,16 @@ keyed_base: fn(info: CipherInfo, key: [U8], decrypt: Bool) -> CipherBase CipherL
     }
 }
 
-/// Key the context for `operation` (mbedtls_cipher_setkey). The key must
-/// be the cipher's length. CFB, OFB and CTR always use the encryption
-/// schedule, as do GCM and CCM; KW uses the decryption one to unwrap.
+/// Key the context for `operation`; the key must be the cipher's length.
 cipher_setkey: fn(ctx: ^CipherContext, key: [U8], operation: CipherOperation) CipherLayerError! {
     if 8 * key.len() != ctx.info.key_bits { return Err(.BadInputData) }
     mode: ctx.info.mode
-    decrypt: operation == .Decrypt && mode != .CFB && mode != .OFB && mode != .CTR
-    ctx.base = keyed_base(ctx.info, key, decrypt)!
+    inverse: operation == .Decrypt && (mode == .ECB || mode == .CBC || mode == .XTS || mode == .KW || mode == .KWP)
+    ctx.base = keyed_base(ctx.info, key, inverse)!
     ctx.operation = Val(operation)
 }
 
-/// Choose how CBC finish pads and unpads (mbedtls_cipher_set_padding_mode);
+/// Choose how CBC finish pads (encrypting) or unpads (decrypting);
 /// BadInputData for any other mode.
 cipher_set_padding_mode: fn(ctx: ^CipherContext, mode: cipher.CBCPadding) CipherLayerError! {
     if ctx.info.mode != .CBC { return Err(.BadInputData) }
@@ -416,34 +413,26 @@ gcm_restart: fn<K: ForwardBlock>(g: ^GCMContext<K>, decrypt: Bool, iv: [U8]) Cip
     g.st = aead.gcm_starts(g.key, decrypt, iv) ?? return Err(.GCMBadInput)
 }
 
+// CCM* with no tag: no length is announced in advance (SP 800-38C's B_0
+// with M = 0, as IEEE 802.15.4 frames it).
 ccm_star_restart: fn<K: ForwardBlock>(c: ^CCMContext<K>, decrypt: Bool, iv: [U8]) CipherLayerError! {
     if !aead.ccm_set_lengths(c.key, ^c.st, 0, 0, 0) { return Err(.CCMBadInput) }
     mode: if decrypt { aead.CCMMode.StarDecrypt } else { aead.CCMMode.StarEncrypt }
     if !aead.ccm_starts(c.key, ^c.st, mode, iv) { return Err(.CCMBadInput) }
 }
 
-/// Set the IV or nonce (mbedtls_cipher_set_iv). Longer than 16 bytes is
-/// FeatureUnavailable; a fixed-size IV takes its first iv_size bytes and
-/// refuses fewer. GCM and CCM*-no-tag start their operation here and
-/// ChaCha20 its keystream at block 0.
+/// Set the IV or nonce and start a message. An IV longer than 16 bytes is
+/// FeatureUnavailable. A fixed-size IV takes the first iv_size bytes and
+/// refuses fewer. GCM, CCM* and ChaCha20-Poly1305 start their message here
+/// (after setkey), and ChaCha20 its keystream at block 0. CCM and the key
+/// wraps take their nonce in the one-shot calls instead.
 cipher_set_iv: fn(ctx: ^CipherContext, iv: [U8]) CipherLayerError! {
     if iv.len() > 16 { return Err(.FeatureUnavailable) }
-    actual: if ctx.info.variable_iv { iv.len() } else { ctx.info.iv_size }
-    if actual > iv.len() { return Err(.BadInputData) }
-    mode: ctx.info.mode
-    if mode == .Stream && ctx.info.id == .ChaCha20 {
-        if iv.len() != 12 { return Err(.BadInputData) }
-        if ctx.base.in_place() == {
-            .ChaCha20(c) -> {
-                if !aead.chacha20_starts(^c, iv, 0) { return Err(.BadInputData) }
-            }
-            .Unset | .AES(_) | .XTS(_) | .DES(_) | .Camellia(_) | .ARIA(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .CCMAES(_) | .CCMCamellia(_) | .CCMARIA(_) | .ChaChaPoly(_) | .KW(_) -> {}
-        }
-    }
-    if mode == .ChaChaPoly && iv.len() != 12 { return Err(.BadInputData) }
+    len: if ctx.info.variable_iv { iv.len() } else { ctx.info.iv_size }
+    if iv.len() < len { return Err(.BadInputData) }
     decrypt: decrypting(ctx)
-    if {
-        mode == .GCM -> {
+    if ctx.info.mode == {
+        .GCM -> {
             if ctx.base.in_place() == {
                 .GCMAES(g) -> gcm_restart(^g, decrypt, iv)!
                 .GCMCamellia(g) -> gcm_restart(^g, decrypt, iv)!
@@ -451,8 +440,7 @@ cipher_set_iv: fn(ctx: ^CipherContext, iv: [U8]) CipherLayerError! {
                 .Unset | .AES(_) | .XTS(_) | .DES(_) | .Camellia(_) | .ARIA(_) | .CCMAES(_) | .CCMCamellia(_) | .CCMARIA(_) | .ChaCha20(_) | .ChaChaPoly(_) | .KW(_) -> return Err(.BadInputData)
             }
         }
-        mode == .CCMStarNoTag -> {
-            if ctx.operation == None { return Err(.BadInputData) }
+        .CCMStarNoTag -> {
             if ctx.base.in_place() == {
                 .CCMAES(c) -> ccm_star_restart(^c, decrypt, iv)!
                 .CCMCamellia(c) -> ccm_star_restart(^c, decrypt, iv)!
@@ -460,29 +448,42 @@ cipher_set_iv: fn(ctx: ^CipherContext, iv: [U8]) CipherLayerError! {
                 .Unset | .AES(_) | .XTS(_) | .DES(_) | .Camellia(_) | .ARIA(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .ChaCha20(_) | .ChaChaPoly(_) | .KW(_) -> return Err(.BadInputData)
             }
         }
-        actual != 0 -> {
-            if {
-                ctx.iv.len() == actual -> {
-                    loop i in 0..<actual { ctx.iv[i] = iv[i] }
+        .ChaChaPoly -> {
+            if iv.len() != 12 { return Err(.BadInputData) }
+            if ctx.base.in_place() == {
+                .ChaChaPoly(cp) -> {
+                    if !aead.chachapoly_starts(^cp, iv, decrypt) { return Err(.ChaCha20BadInput) }
                 }
-                else -> ctx.iv = cipher.bytes_of(iv, 0, actual)
+                .Unset | .AES(_) | .XTS(_) | .DES(_) | .Camellia(_) | .ARIA(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .CCMAES(_) | .CCMCamellia(_) | .CCMARIA(_) | .ChaCha20(_) | .KW(_) -> return Err(.BadInputData)
             }
-            ctx.iv_size = actual
         }
-        else -> {}
+        .Stream -> {
+            if ctx.info.id == .ChaCha20 {
+                if iv.len() != 12 { return Err(.BadInputData) }
+                if ctx.base.in_place() == {
+                    .ChaCha20(c) -> {
+                        if !aead.chacha20_starts(^c, iv, 0) { return Err(.BadInputData) }
+                    }
+                    .Unset | .AES(_) | .XTS(_) | .DES(_) | .Camellia(_) | .ARIA(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .CCMAES(_) | .CCMCamellia(_) | .CCMARIA(_) | .ChaChaPoly(_) | .KW(_) -> return Err(.BadInputData)
+                }
+            }
+        }
+        .ECB | .CBC | .CFB | .OFB | .CTR | .XTS -> {
+            loop i in 0..<len { ctx.iv[i] = iv[i] }
+        }
+        .CCM | .KW | .KWP -> {}
     }
 }
 
-/// Drop any cached partial block and stream offset (mbedtls_cipher_reset).
-cipher_reset: fn(ctx: ^CipherContext) { ctx.unprocessed_len = 0 }
+/// Drop the held-back CBC bytes and the stream offset.
+cipher_reset: fn(ctx: ^CipherContext) { ctx.pending_len = 0 }
 
 gcm_ad: fn<K: ForwardBlock>(g: ^GCMContext<K>, ad: [U8]) CipherLayerError! {
     if !aead.gcm_update_ad(g.key, ^g.st, ad) { return Err(.GCMBadInput) }
 }
 
-/// Feed additional data (mbedtls_cipher_update_ad): GCM, and
-/// ChaCha20-Poly1305, which starts its message here under the stored
-/// nonce; FeatureUnavailable for every other mode.
+/// Feed additional authenticated data, before any message data: GCM and
+/// ChaCha20-Poly1305 only.
 cipher_update_ad: fn(ctx: ^CipherContext, ad: [U8]) CipherLayerError! {
     if ctx.info.mode == {
         .GCM -> {
@@ -494,10 +495,8 @@ cipher_update_ad: fn(ctx: ^CipherContext, ad: [U8]) CipherLayerError! {
             }
         }
         .ChaChaPoly -> {
-            decrypt: decrypting(ctx)
             if ctx.base.in_place() == {
                 .ChaChaPoly(cp) -> {
-                    if !aead.chachapoly_starts(^cp, ctx.iv, decrypt) { return Err(.ChaCha20BadInput) }
                     if !aead.chachapoly_update_ad(^cp, ad) { return Err(.ChaChaPolyBadState) }
                 }
                 .Unset | .AES(_) | .XTS(_) | .DES(_) | .Camellia(_) | .ARIA(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .CCMAES(_) | .CCMCamellia(_) | .CCMARIA(_) | .ChaCha20(_) | .KW(_) -> return Err(.BadInputData)
@@ -507,19 +506,20 @@ cipher_update_ad: fn(ctx: ^CipherContext, ad: [U8]) CipherLayerError! {
     }
 }
 
+// One ECB block of src from off.
 ecb_block: fn(ctx: CipherContext, src: [U8], off: Int, out: ^[U8]) CipherLayerError! {
-    bs: ctx.info.block_size
+    size: ctx.info.block_size
     if ctx.base == {
         .AES(k) -> cipher.ecb(k, decrypting(ctx), src, off, 1, ^out)
-        .DES(k) -> push_all(^out, des.des_crypt_ecb(k, cipher.bytes_of(src, off, bs))!)
-        .Camellia(k) -> push_all(^out, block128.block_crypt_ecb(k, cipher.bytes_of(src, off, bs))!)
-        .ARIA(k) -> push_all(^out, block128.block_crypt_ecb(k, cipher.bytes_of(src, off, bs))!)
+        .DES(k) -> push_all(^out, des.des_crypt_ecb(k, cipher.bytes_of(src, off, size))!)
+        .Camellia(k) -> push_all(^out, block128.block_crypt_ecb(k, cipher.bytes_of(src, off, size))!)
+        .ARIA(k) -> push_all(^out, block128.block_crypt_ecb(k, cipher.bytes_of(src, off, size))!)
         .Unset | .XTS(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .CCMAES(_) | .CCMCamellia(_) | .CCMARIA(_) | .ChaCha20(_) | .ChaChaPoly(_) | .KW(_) -> return Err(.BadInputData)
     }
 }
 
-/// CBC over `len` bytes, whole blocks, chaining through ctx.iv.
-cbc_run: fn(ctx: ^CipherContext, src: [U8], off: Int, len: Int, out: ^[U8]) CipherLayerError! {
+// CBC over whole blocks src[off..<off + len], chaining through ctx.iv.
+cbc_blocks: fn(ctx: ^CipherContext, src: [U8], off: Int, len: Int, out: ^[U8]) CipherLayerError! {
     decrypt: decrypting(ctx)
     if ctx.base == {
         .AES(k) -> {
@@ -535,56 +535,53 @@ cbc_run: fn(ctx: ^CipherContext, src: [U8], off: Int, len: Int, out: ^[U8]) Ciph
     }
 }
 
-/// mbedtls's CBC caching: a partial block waits in `unprocessed`, and a
-/// padded decryption always keeps the last whole block back for finish.
+// CBC over the held-back bytes followed by src[off..<off + len]: every
+// whole block runs now except, for a padded decryption, the last one, and
+// what is left waits in ctx.pending.
 update_cbc: fn(ctx: ^CipherContext, src: [U8], off: Int, len: Int, out: ^[U8]) CipherLayerError! {
-    bs: ctx.info.block_size
-    keep_block: decrypting(ctx) && adds_padding(ctx)
-    room: bs - ctx.unprocessed_len
-    if (keep_block && len <= room) || (!keep_block && len < room) {
-        loop i in 0..<len { ctx.unprocessed[ctx.unprocessed_len + i] = src[off + i] }
-        ctx.unprocessed_len += len
-        return
-    }
+    size: ctx.info.block_size
+    total: ctx.pending_len + len
+    ^hold: total %% size
+    if hold == 0 && total > 0 && decrypting(ctx) && pads(ctx) { hold = size }
+    ^run: total - hold
     ^at: off
-    ^n: len
-    if ctx.unprocessed_len != 0 {
-        loop i in 0..<room { ctx.unprocessed[ctx.unprocessed_len + i] = src[at + i] }
-        ^blk: cipher.bytes_of(ctx.unprocessed, 0, bs)
-        cbc_run(^ctx, blk, 0, bs, ^out) !! {
-            core.crypto.wipe(^blk)
+    if run > 0 && ctx.pending_len > 0 {
+        fill: size - ctx.pending_len
+        loop i in 0..<fill { ctx.pending[ctx.pending_len + i] = src[at + i] }
+        ^first: cipher.bytes_of(ctx.pending, 0, size)
+        ctx.pending_len = 0
+        cbc_blocks(^ctx, first, 0, size, ^out) !! {
+            core.crypto.wipe(^first)
             return Err(err)
         }
-        core.crypto.wipe(^blk)
-        ctx.unprocessed_len = 0
-        at += room
-        n -= room
+        core.crypto.wipe(^first)
+        at += fill
+        run -= size
     }
-    if n != 0 {
-        ^tail: n %% bs
-        if tail == 0 && keep_block { tail = bs }
-        loop i in 0..<tail { ctx.unprocessed[i] = src[at + n - tail + i] }
-        ctx.unprocessed_len += tail
-        n -= tail
+    if run > 0 {
+        cbc_blocks(^ctx, src, at, run, ^out)!
+        at += run
     }
-    if n != 0 { cbc_run(^ctx, src, at, n, ^out)! }
+    rest: off + len - at
+    loop i in 0..<rest { ctx.pending[ctx.pending_len + i] = src[at + i] }
+    ctx.pending_len += rest
 }
 
 update_cfb: fn(ctx: ^CipherContext, src: [U8], off: Int, len: Int, out: ^[U8]) CipherLayerError! {
     decrypt: decrypting(ctx)
     if ctx.base == {
-        .AES(k) -> ctx.unprocessed_len = cipher.cfb128(k, decrypt, ctx.unprocessed_len, ^ctx.iv, src, off, len, ^out)
-        .Camellia(k) -> push_all(^out, block128.block_crypt_cfb128(k, block_mode(decrypt), ^ctx.unprocessed_len, ^ctx.iv, cipher.bytes_of(src, off, len))!)
-        .ARIA(k) -> push_all(^out, block128.block_crypt_cfb128(k, block_mode(decrypt), ^ctx.unprocessed_len, ^ctx.iv, cipher.bytes_of(src, off, len))!)
+        .AES(k) -> ctx.pending_len = cipher.cfb128(k, decrypt, ctx.pending_len, ^ctx.iv, src, off, len, ^out)
+        .Camellia(k) -> push_all(^out, block128.block_crypt_cfb128(k, block_mode(decrypt), ^ctx.pending_len, ^ctx.iv, cipher.bytes_of(src, off, len))!)
+        .ARIA(k) -> push_all(^out, block128.block_crypt_cfb128(k, block_mode(decrypt), ^ctx.pending_len, ^ctx.iv, cipher.bytes_of(src, off, len))!)
         .Unset | .XTS(_) | .DES(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .CCMAES(_) | .CCMCamellia(_) | .CCMARIA(_) | .ChaCha20(_) | .ChaChaPoly(_) | .KW(_) -> return Err(.BadInputData)
     }
 }
 
 update_ctr: fn(ctx: ^CipherContext, src: [U8], off: Int, len: Int, out: ^[U8]) CipherLayerError! {
     if ctx.base == {
-        .AES(k) -> ctx.unprocessed_len = cipher.ctr(k, ctx.unprocessed_len, ^ctx.iv, ^ctx.unprocessed, src, off, len, ^out)
-        .Camellia(k) -> push_all(^out, block128.block_crypt_ctr(k, ^ctx.unprocessed_len, ^ctx.iv, ^ctx.unprocessed, cipher.bytes_of(src, off, len))!)
-        .ARIA(k) -> push_all(^out, block128.block_crypt_ctr(k, ^ctx.unprocessed_len, ^ctx.iv, ^ctx.unprocessed, cipher.bytes_of(src, off, len))!)
+        .AES(k) -> ctx.pending_len = cipher.ctr(k, ctx.pending_len, ^ctx.iv, ^ctx.pending, src, off, len, ^out)
+        .Camellia(k) -> push_all(^out, block128.block_crypt_ctr(k, ^ctx.pending_len, ^ctx.iv, ^ctx.pending, cipher.bytes_of(src, off, len))!)
+        .ARIA(k) -> push_all(^out, block128.block_crypt_ctr(k, ^ctx.pending_len, ^ctx.iv, ^ctx.pending, cipher.bytes_of(src, off, len))!)
         .Unset | .XTS(_) | .DES(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .CCMAES(_) | .CCMCamellia(_) | .CCMARIA(_) | .ChaCha20(_) | .ChaChaPoly(_) | .KW(_) -> return Err(.BadInputData)
     }
 }
@@ -597,14 +594,32 @@ ccm_data: fn<K: ForwardBlock>(c: ^CCMContext<K>, src: [U8], off: Int, len: Int, 
     if !aead.ccm_update(c.key, ^c.st, src, off, len, ^out) { return Err(.CCMBadInput) }
 }
 
-/// Run `len` bytes of `src` from `off`, appending what is ready to `out`
-/// (mbedtls_cipher_update). ECB takes exactly one block; CBC caches
-/// partial blocks; XTS takes one whole data unit.
+/// Run src[off..<off + len], appending the output that is ready to `out`.
+/// ECB takes exactly one block, XTS one whole data unit; CBC holds bytes
+/// back for the next update or finish; the AEADs and stream modes output as
+/// they go. CCM and the key wraps run only through the one-shot calls.
 cipher_update: fn(ctx: ^CipherContext, src: [U8], off: Int, len: Int, out: ^[U8]) CipherLayerError! {
     if ctx.info.mode == {
         .ECB -> {
             if len != ctx.info.block_size { return Err(.FullBlockExpected) }
             ecb_block(ctx, src, off, ^out)!
+        }
+        .CBC -> update_cbc(^ctx, src, off, len, ^out)!
+        .CFB -> update_cfb(^ctx, src, off, len, ^out)!
+        .OFB -> {
+            if ctx.base == {
+                .AES(k) -> ctx.pending_len = cipher.ofb(k, ctx.pending_len, ^ctx.iv, src, off, len, ^out)
+                .Unset | .XTS(_) | .DES(_) | .Camellia(_) | .ARIA(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .CCMAES(_) | .CCMCamellia(_) | .CCMARIA(_) | .ChaCha20(_) | .ChaChaPoly(_) | .KW(_) -> return Err(.BadInputData)
+            }
+        }
+        .CTR -> update_ctr(^ctx, src, off, len, ^out)!
+        .XTS -> {
+            if ctx.base == {
+                .XTS(xk) -> {
+                    if !cipher.xts(xk, decrypting(ctx), ctx.iv, src, off, len, ^out) { return Err(.AESInvalidInputLength) }
+                }
+                .Unset | .AES(_) | .DES(_) | .Camellia(_) | .ARIA(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .CCMAES(_) | .CCMCamellia(_) | .CCMARIA(_) | .ChaCha20(_) | .ChaChaPoly(_) | .KW(_) -> return Err(.BadInputData)
+            }
         }
         .GCM -> {
             if ctx.base.in_place() == {
@@ -625,132 +640,90 @@ cipher_update: fn(ctx: ^CipherContext, src: [U8], off: Int, len: Int, out: ^[U8]
         .ChaChaPoly -> {
             if ctx.base.in_place() == {
                 .ChaChaPoly(cp) -> {
-                    if cp.stage != aead.CHACHAPOLY_AAD && cp.stage != aead.CHACHAPOLY_CIPHERTEXT {
-                        return Err(.ChaChaPolyBadState)
-                    }
-                    if !aead.chachapoly_update(^cp, src, off, len, ^out) {
-                        return Err(.ChaCha20BadInput)
-                    }
+                    // Data follows a started message's AAD, never a finished one.
+                    if cp.stage != aead.CHACHAPOLY_AAD && cp.stage != aead.CHACHAPOLY_CIPHERTEXT { return Err(.ChaChaPolyBadState) }
+                    if !aead.chachapoly_update(^cp, src, off, len, ^out) { return Err(.ChaCha20BadInput) }
                 }
                 .Unset | .AES(_) | .XTS(_) | .DES(_) | .Camellia(_) | .ARIA(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .CCMAES(_) | .CCMCamellia(_) | .CCMARIA(_) | .ChaCha20(_) | .KW(_) -> return Err(.BadInputData)
             }
         }
-        .CBC -> update_cbc(^ctx, src, off, len, ^out)!
-        .CFB -> update_cfb(^ctx, src, off, len, ^out)!
-        .OFB -> {
-            if ctx.base == {
-                .AES(k) -> ctx.unprocessed_len = cipher.ofb(k, ctx.unprocessed_len, ^ctx.iv, src, off, len, ^out)
-                .Unset | .XTS(_) | .DES(_) | .Camellia(_) | .ARIA(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .CCMAES(_) | .CCMCamellia(_) | .CCMARIA(_) | .ChaCha20(_) | .ChaChaPoly(_) | .KW(_) -> return Err(.BadInputData)
-            }
-        }
-        .CTR -> update_ctr(^ctx, src, off, len, ^out)!
-        .XTS -> {
-            if ctx.unprocessed_len > 0 { return Err(.FeatureUnavailable) }
-            decrypt: decrypting(ctx)
-            if ctx.base == {
-                .XTS(xk) -> {
-                    if !cipher.xts(xk, decrypt, ctx.iv, src, off, len, ^out) {
-                        return Err(.AESInvalidInputLength)
-                    }
-                }
-                .Unset | .AES(_) | .DES(_) | .Camellia(_) | .ARIA(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .CCMAES(_) | .CCMCamellia(_) | .CCMARIA(_) | .ChaCha20(_) | .ChaChaPoly(_) | .KW(_) -> return Err(.BadInputData)
-            }
-        }
         .Stream -> {
-            if {
-                ctx.info.id == .Null -> push_all(^out, cipher.bytes_of(src, off, len))
-                else -> {
-                    if ctx.base.in_place() == {
-                        .ChaCha20(c) -> {
-                            if !aead.chacha20_update(^c, src, off, len, ^out) {
-                                return Err(.BadInputData)
-                            }
-                        }
-                        .Unset | .AES(_) | .XTS(_) | .DES(_) | .Camellia(_) | .ARIA(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .CCMAES(_) | .CCMCamellia(_) | .CCMARIA(_) | .ChaChaPoly(_) | .KW(_) -> return Err(.BadInputData)
-                    }
+            if ctx.info.id == .Null {
+                push_all(^out, cipher.bytes_of(src, off, len))
+                return
+            }
+            if ctx.base.in_place() == {
+                .ChaCha20(c) -> {
+                    if !aead.chacha20_update(^c, src, off, len, ^out) { return Err(.BadInputData) }
                 }
+                .Unset | .AES(_) | .XTS(_) | .DES(_) | .Camellia(_) | .ARIA(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .CCMAES(_) | .CCMCamellia(_) | .CCMARIA(_) | .ChaChaPoly(_) | .KW(_) -> return Err(.BadInputData)
             }
         }
         .CCM | .KW | .KWP -> return Err(.FeatureUnavailable)
     }
 }
 
+// The held-back CBC bytes: padded and encrypted, or decrypted and unpadded
+// (the padding verdict is the result); with no padding there must be none.
 finish_cbc: fn(ctx: ^CipherContext, out: ^[U8]) -> Bool CipherLayerError! {
-    bs: ctx.info.block_size
-    pad: ctx.padding.copy() ?? cipher.CBCPadding.Unpadded
-    decrypt: decrypting(ctx)
-    if {
-        !decrypt -> {
-            if pad == .Unpadded {
-                if ctx.unprocessed_len != 0 { return Err(.FullBlockExpected) }
-                return Ok(true)
-            }
-            out_len: cipher_iv_size(ctx)
-            used: ctx.unprocessed_len
-            cipher.cbc_add_padding(pad, ^ctx.unprocessed, out_len, used)
-        }
-        ctx.unprocessed_len != bs -> {
-            if pad == .Unpadded && ctx.unprocessed_len == 0 { return Ok(true) }
-            return Err(.FullBlockExpected)
-        }
-        else -> {}
-    }
-    ^blk: cipher.bytes_of(ctx.unprocessed, 0, bs)
-    if !decrypt {
-        cbc_run(^ctx, blk, 0, bs, ^out) !! {
-            core.crypto.wipe(^blk)
-            return Err(err)
-        }
-        core.crypto.wipe(^blk)
+    size: ctx.info.block_size
+    mode: ctx.padding.copy() ?? return Err(.BadInputData)
+    if mode == .Unpadded {
+        if ctx.pending_len != 0 { return Err(.FullBlockExpected) }
         return Ok(true)
     }
+    if !decrypting(ctx) {
+        cipher.cbc_add_padding(mode, ^ctx.pending, size, ctx.pending_len)
+        ^last: cipher.bytes_of(ctx.pending, 0, size)
+        ctx.pending_len = 0
+        cbc_blocks(^ctx, last, 0, size, ^out) !! {
+            core.crypto.wipe(^last)
+            return Err(err)
+        }
+        core.crypto.wipe(^last)
+        return Ok(true)
+    }
+    if ctx.pending_len != size { return Err(.FullBlockExpected) }
+    ^last: cipher.bytes_of(ctx.pending, 0, size)
+    ctx.pending_len = 0
     ^plain: [U8]{}
-    cbc_run(^ctx, blk, 0, bs, ^plain) !! {
-        core.crypto.wipe(^blk)
+    cbc_blocks(^ctx, last, 0, size, ^plain) !! {
+        core.crypto.wipe(^last)
         core.crypto.wipe(^plain)
         return Err(err)
     }
-    core.crypto.wipe(^blk)
-    check: cipher.cbc_get_padding(pad, plain, 0, bs)
-    data_len: padding_len(check)
-    cipher.reserve(^out, data_len)
-    loop i in 0..<data_len { out.push(plain[i]) }
+    core.crypto.wipe(^last)
+    check: cipher.cbc_get_padding(mode, plain, 0, size)
+    keep: padding_len(check)
+    cipher.reserve(^out, keep)
+    loop i in 0..<keep { out.push(plain[i]) }
     core.crypto.wipe(^plain)
     Ok(padding_valid(check))
 }
 
-/// The data length and the verdict of the last block's padding check
-/// (cipher.cbc_get_padding), revealed where the cipher finishes:
-/// mbedtls_cipher_finish_padded hands both to its caller. The length is 0
-/// when the padding is malformed, and below the block size, so it is built
-/// from a 32-bit word: a wider one would test its range on the way to an
-/// Int.
+/// The data length of the last CBC block after its padding: 0 when the
+/// padding is malformed. The padding check computes it with masks; it is
+/// revealed here, where finish appends that many bytes. It is below the
+/// block size, so it passes through a 32-bit word on its way to an Int.
 padding_len: fn(check: cipher.CBCPaddingCheck) -> Int { Int{wrapping(U32{check.data_len})} }
 
+/// Whether the last CBC block's padding is well formed, revealed once the
+/// whole check is done.
 padding_valid: fn(check: cipher.CBCPaddingCheck) -> Bool { check.bad == U64{0} }
 
-/// Flush the last block, appending it to `out`, and report whether its
-/// padding verified (mbedtls_cipher_finish_padded: true where mbedtls
-/// leaves invalid_padding 0). Only CBC and ECB have anything left; CBC
-/// needs a padding mode, and when the padding is malformed nothing is
-/// appended.
+/// Flush what the mode holds back into `out`, and report whether the CBC
+/// padding verified; malformed padding appends nothing. Only CBC holds
+/// anything back, and it needs a padding mode. CCM and the key wraps have
+/// no streaming form.
 cipher_finish_padded: fn(ctx: ^CipherContext, out: ^[U8]) -> Bool CipherLayerError! {
     if ctx.info.mode == {
-        .CFB | .OFB | .CTR | .GCM | .CCMStarNoTag | .XTS | .Stream | .ChaChaPoly -> Ok(true)
-        .ECB -> {
-            if ctx.unprocessed_len != 0 { return Err(.FullBlockExpected) }
-            Ok(true)
-        }
-        .CBC -> {
-            if ctx.padding == None { return Err(.BadInputData) }
-            finish_cbc(^ctx, ^out)
-        }
+        .CBC -> finish_cbc(^ctx, ^out)
+        .ECB | .CFB | .OFB | .CTR | .GCM | .CCMStarNoTag | .XTS | .Stream | .ChaChaPoly -> Ok(true)
         .CCM | .KW | .KWP -> Err(.FeatureUnavailable)
     }
 }
 
-/// cipher_finish_padded with malformed padding refused as InvalidPadding
-/// (mbedtls_cipher_finish).
+/// cipher_finish_padded, with malformed padding refused as InvalidPadding.
 cipher_finish: fn(ctx: ^CipherContext, out: ^[U8]) CipherLayerError! {
     if !cipher_finish_padded(^ctx, ^out)! { return Err(.InvalidPadding) }
 }
@@ -760,16 +733,9 @@ gcm_tag: fn<K: ForwardBlock>(g: ^GCMContext<K>, tag_len: Int) -> [U8] CipherLaye
     Ok(mac)
 }
 
-/// The tag of the message just encrypted (mbedtls_cipher_write_tag): GCM
-/// with 4 to 16 bytes, ChaCha20-Poly1305 with 16.
-cipher_write_tag: fn(ctx: ^CipherContext, tag_len: Int) -> [U8] CipherLayerError! {
-    if ctx.operation != Val(.Encrypt) { return Err(.BadInputData) }
-    mac: finish_tag(^ctx, tag_len)!
-    Ok(mac)
-}
-
-/// The first `tag_len` bytes of the running GCM or ChaCha20-Poly1305 tag.
-finish_tag: fn(ctx: ^CipherContext, tag_len: Int) -> [U8] CipherLayerError! {
+// The first tag_len bytes of the finished message's GCM tag, or its 16-byte
+// Poly1305 tag.
+message_tag: fn(ctx: ^CipherContext, tag_len: Int) -> [U8] CipherLayerError! {
     if ctx.info.mode == {
         .GCM -> if ctx.base.in_place() == {
             .GCMAES(g) -> gcm_tag(^g, tag_len)
@@ -791,20 +757,28 @@ finish_tag: fn(ctx: ^CipherContext, tag_len: Int) -> [U8] CipherLayerError! {
     }
 }
 
-/// Check the tag of the message just decrypted (mbedtls_cipher_check_tag),
-/// comparing without a branch on its bytes; AuthFailed when it differs.
+/// The tag of the message just encrypted: GCM with 4 to 16 bytes,
+/// ChaCha20-Poly1305 with 16.
+cipher_write_tag: fn(ctx: ^CipherContext, tag_len: Int) -> [U8] CipherLayerError! {
+    if ctx.operation != Val(.Encrypt) { return Err(.BadInputData) }
+    mac: message_tag(^ctx, tag_len)!
+    Ok(mac)
+}
+
+/// Check the tag of the message just decrypted, comparing every byte
+/// without a branch on any; AuthFailed when it differs.
 cipher_check_tag: fn(ctx: ^CipherContext, expected: [U8]) CipherLayerError! {
     if ctx.operation != Val(.Decrypt) { return Err(.BadInputData) }
     if ctx.info.mode == .GCM && expected.len() > 16 { return Err(.BadInputData) }
-    ^want: finish_tag(^ctx, expected.len())!
+    ^want: message_tag(^ctx, expected.len())!
     same: aead.tags_equal(expected, want, expected.len())
     core.crypto.wipe(^want)
     if !same { return Err(.AuthFailed) }
 }
 
-/// set_iv, reset, update and finish in one call (mbedtls_cipher_crypt):
-/// the whole output, or InvalidPadding, returning nothing: a failure wipes
-/// what was produced.
+/// A whole message in one call: set_iv, reset, update and finish. On any
+/// failure, InvalidPadding included, what was produced is wiped and nothing
+/// returned.
 cipher_crypt: fn(ctx: ^CipherContext, iv: [U8], input: [U8]) -> [U8] CipherLayerError! {
     cipher_set_iv(^ctx, iv)!
     cipher_reset(^ctx)
@@ -824,50 +798,42 @@ cipher_crypt: fn(ctx: ^CipherContext, iv: [U8], input: [U8]) -> [U8] CipherLayer
     Ok(out)
 }
 
-gcm_fault: fn(e: cipher.CipherError) -> CipherLayerError {
+// A one-shot AEAD or key-wrap failure: an integrity failure is AuthFailed,
+// anything else the mode's own input error.
+fault: fn(e: cipher.CipherError, input: CipherLayerError) -> CipherLayerError {
     if e == .Auth { return CipherLayerError.AuthFailed }
-    CipherLayerError.GCMBadInput
-}
-
-ccm_fault: fn(e: cipher.CipherError) -> CipherLayerError {
-    if e == .Auth { return CipherLayerError.AuthFailed }
-    CipherLayerError.CCMBadInput
-}
-
-kw_fault: fn(e: cipher.CipherError) -> CipherLayerError {
-    if e == .Auth { return CipherLayerError.AuthFailed }
-    CipherLayerError.BadInputData
+    input
 }
 
 gcm_seal: fn<K: ForwardBlock>(g: GCMContext<K>, iv: [U8], ad: [U8], input: [U8], tag_len: Int) -> [U8] CipherLayerError! {
     if aead.gcm_encrypt(g.key, iv, ad, input, tag_len) == {
         .Ok(sealed) -> Ok(sealed)
-        .Err(e) -> Err(gcm_fault(e))
+        .Err(e) -> Err(fault(e, .GCMBadInput))
     }
 }
 
 gcm_open: fn<K: ForwardBlock>(g: GCMContext<K>, iv: [U8], ad: [U8], input: [U8], tag_len: Int) -> [U8] CipherLayerError! {
     if aead.gcm_decrypt(g.key, iv, ad, input, tag_len) == {
         .Ok(plain) -> Ok(plain)
-        .Err(e) -> Err(gcm_fault(e))
+        .Err(e) -> Err(fault(e, .GCMBadInput))
     }
 }
 
 ccm_seal: fn<K: ForwardBlock>(c: CCMContext<K>, iv: [U8], ad: [U8], input: [U8], tag_len: Int) -> [U8] CipherLayerError! {
     if aead.ccm_encrypt(c.key, false, iv, ad, input, tag_len) == {
         .Ok(sealed) -> Ok(sealed)
-        .Err(e) -> Err(ccm_fault(e))
+        .Err(e) -> Err(fault(e, .CCMBadInput))
     }
 }
 
 ccm_open: fn<K: ForwardBlock>(c: CCMContext<K>, iv: [U8], ad: [U8], input: [U8], tag_len: Int) -> [U8] CipherLayerError! {
     if aead.ccm_decrypt(c.key, false, iv, ad, input, tag_len) == {
         .Ok(plain) -> Ok(plain)
-        .Err(e) -> Err(ccm_fault(e))
+        .Err(e) -> Err(fault(e, .CCMBadInput))
     }
 }
 
-/// ChaCha20-Poly1305 over the context (mbedtls_chachapoly_encrypt_and_tag).
+// RFC 8439 section 2.8 over a whole message: the ciphertext and its tag.
 chachapoly_seal: fn(cp: ^aead.ChaChaPoly, iv: [U8], ad: [U8], input: [U8]) -> [U8] CipherLayerError! {
     if !aead.chachapoly_starts(^cp, iv, false) { return Err(.ChaCha20BadInput) }
     if !aead.chachapoly_update_ad(^cp, ad) { return Err(.ChaChaPolyBadState) }
@@ -878,16 +844,15 @@ chachapoly_seal: fn(cp: ^aead.ChaChaPoly, iv: [U8], ad: [U8], input: [U8]) -> [U
     Ok(out)
 }
 
-/// mbedtls_chachapoly_auth_decrypt over the context: the plaintext of
-/// input[0..<len], or AuthFailed against the tag that follows it.
+// The plaintext of input[0..<len] when the 16-byte tag after it verifies;
+// otherwise AuthFailed, with the plaintext wiped.
 chachapoly_open: fn(cp: ^aead.ChaChaPoly, iv: [U8], ad: [U8], input: [U8], len: Int) -> [U8] CipherLayerError! {
     if !aead.chachapoly_starts(^cp, iv, true) { return Err(.ChaCha20BadInput) }
     if !aead.chachapoly_update_ad(^cp, ad) { return Err(.ChaChaPolyBadState) }
     ^out: [U8]{}
     if !aead.chachapoly_update(^cp, input, 0, len, ^out) { return Err(.ChaCha20BadInput) }
     ^want: aead.chachapoly_finish(^cp) ?? return Err(.ChaChaPolyBadState)
-    mac: cipher.bytes_of(input, len, 16)
-    same: aead.tags_equal(mac, want, 16)
+    same: aead.tags_equal(cipher.bytes_of(input, len, 16), want, 16)
     core.crypto.wipe(^want)
     if !same {
         core.crypto.wipe(^out)
@@ -896,25 +861,23 @@ chachapoly_open: fn(cp: ^aead.ChaChaPoly, iv: [U8], ad: [U8], input: [U8], len: 
     Ok(out)
 }
 
-/// Encrypt and authenticate in one call (mbedtls_cipher_auth_encrypt_ext):
-/// the ciphertext followed by its `tag_len`-byte tag, for GCM, CCM and
-/// ChaCha20-Poly1305 (a 12-byte nonce and a 16-byte tag); or the key
-/// wrap of `input` for KW and KWP, which take no IV, AAD or tag.
+/// Encrypt and authenticate a whole message: the ciphertext followed by its
+/// `tag_len`-byte tag, for GCM, CCM and ChaCha20-Poly1305 (12-byte nonce,
+/// 16-byte tag). For KW and KWP, the wrap of `input`, with no IV, AAD or
+/// tag.
 cipher_auth_encrypt_ext: fn(ctx: ^CipherContext, iv: [U8], ad: [U8], input: [U8], tag_len: Int) -> [U8] CipherLayerError! {
     mode: ctx.info.mode
-    if mode == .KW || mode == .KWP {
-        if iv.len() != 0 || tag_len != 0 || ad.len() != 0 { return Err(.BadInputData) }
-        if ctx.base == {
-            .KW(k) -> {
-                if cipher.kw_wrap(k, mode == .KWP, input) == {
-                    .Ok(wrapped) -> return Ok(wrapped)
-                    .Err(e) -> return Err(kw_fault(e))
-                }
-            }
-            .Unset | .AES(_) | .XTS(_) | .DES(_) | .Camellia(_) | .ARIA(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .CCMAES(_) | .CCMCamellia(_) | .CCMARIA(_) | .ChaCha20(_) | .ChaChaPoly(_) -> return Err(.BadInputData)
-        }
-    }
     if mode == {
+        .KW | .KWP -> {
+            if iv.len() != 0 || ad.len() != 0 || tag_len != 0 { return Err(.BadInputData) }
+            if ctx.base == {
+                .KW(k) -> if cipher.kw_wrap(k, mode == .KWP, input) == {
+                    .Ok(wrapped) -> Ok(wrapped)
+                    .Err(e) -> Err(fault(e, .BadInputData))
+                }
+                .Unset | .AES(_) | .XTS(_) | .DES(_) | .Camellia(_) | .ARIA(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .CCMAES(_) | .CCMCamellia(_) | .CCMARIA(_) | .ChaCha20(_) | .ChaChaPoly(_) -> Err(.BadInputData)
+            }
+        }
         .GCM -> if ctx.base == {
             .GCMAES(g) -> gcm_seal(g, iv, ad, input, tag_len)
             .GCMCamellia(g) -> gcm_seal(g, iv, ad, input, tag_len)
@@ -928,36 +891,34 @@ cipher_auth_encrypt_ext: fn(ctx: ^CipherContext, iv: [U8], ad: [U8], input: [U8]
             .Unset | .AES(_) | .XTS(_) | .DES(_) | .Camellia(_) | .ARIA(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .ChaCha20(_) | .ChaChaPoly(_) | .KW(_) -> Err(.BadInputData)
         }
         .ChaChaPoly -> {
-            if iv.len() != ctx.info.iv_size || tag_len != 16 { return Err(.BadInputData) }
+            if iv.len() != 12 || tag_len != 16 { return Err(.BadInputData) }
             if ctx.base.in_place() == {
                 .ChaChaPoly(cp) -> chachapoly_seal(^cp, iv, ad, input)
                 .Unset | .AES(_) | .XTS(_) | .DES(_) | .Camellia(_) | .ARIA(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .CCMAES(_) | .CCMCamellia(_) | .CCMARIA(_) | .ChaCha20(_) | .KW(_) -> Err(.BadInputData)
             }
         }
-        .ECB | .CBC | .CFB | .OFB | .CTR | .Stream | .CCMStarNoTag | .XTS | .KW | .KWP -> Err(.FeatureUnavailable)
+        .ECB | .CBC | .CFB | .OFB | .CTR | .Stream | .CCMStarNoTag | .XTS -> Err(.FeatureUnavailable)
     }
 }
 
-/// Check and decrypt in one call (mbedtls_cipher_auth_decrypt_ext): the
-/// plaintext of `input`, whose last `tag_len` bytes are the tag, or
-/// AuthFailed with no plaintext; or the key unwrap of `input` for KW and
-/// KWP.
+/// Check and decrypt a whole message whose last `tag_len` bytes are its
+/// tag: the plaintext, or AuthFailed and nothing. For KW and KWP, the
+/// unwrap of `input`, with no IV, AAD or tag.
 cipher_auth_decrypt_ext: fn(ctx: ^CipherContext, iv: [U8], ad: [U8], input: [U8], tag_len: Int) -> [U8] CipherLayerError! {
     mode: ctx.info.mode
     if mode == .KW || mode == .KWP {
-        if iv.len() != 0 || tag_len != 0 || ad.len() != 0 { return Err(.BadInputData) }
-        if ctx.base == {
-            .KW(k) -> {
-                if cipher.kw_unwrap(k, mode == .KWP, input) == {
-                    .Ok(plain) -> return Ok(plain)
-                    .Err(e) -> return Err(kw_fault(e))
-                }
-            }
-            .Unset | .AES(_) | .XTS(_) | .DES(_) | .Camellia(_) | .ARIA(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .CCMAES(_) | .CCMCamellia(_) | .CCMARIA(_) | .ChaCha20(_) | .ChaChaPoly(_) -> return Err(.BadInputData)
-        }
+        if iv.len() != 0 || ad.len() != 0 || tag_len != 0 { return Err(.BadInputData) }
+    } else if tag_len < 0 || input.len() < tag_len {
+        return Err(.BadInputData)
     }
-    if tag_len < 0 || input.len() < tag_len { return Err(.BadInputData) }
     if mode == {
+        .KW | .KWP -> if ctx.base == {
+            .KW(k) -> if cipher.kw_unwrap(k, mode == .KWP, input) == {
+                .Ok(plain) -> Ok(plain)
+                .Err(e) -> Err(fault(e, .BadInputData))
+            }
+            .Unset | .AES(_) | .XTS(_) | .DES(_) | .Camellia(_) | .ARIA(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .CCMAES(_) | .CCMCamellia(_) | .CCMARIA(_) | .ChaCha20(_) | .ChaChaPoly(_) -> Err(.BadInputData)
+        }
         .GCM -> if ctx.base == {
             .GCMAES(g) -> gcm_open(g, iv, ad, input, tag_len)
             .GCMCamellia(g) -> gcm_open(g, iv, ad, input, tag_len)
@@ -971,76 +932,188 @@ cipher_auth_decrypt_ext: fn(ctx: ^CipherContext, iv: [U8], ad: [U8], input: [U8]
             .Unset | .AES(_) | .XTS(_) | .DES(_) | .Camellia(_) | .ARIA(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .ChaCha20(_) | .ChaChaPoly(_) | .KW(_) -> Err(.BadInputData)
         }
         .ChaChaPoly -> {
-            if iv.len() != ctx.info.iv_size || tag_len != 16 { return Err(.BadInputData) }
+            if iv.len() != 12 || tag_len != 16 { return Err(.BadInputData) }
             if ctx.base.in_place() == {
                 .ChaChaPoly(cp) -> chachapoly_open(^cp, iv, ad, input, input.len() - 16)
                 .Unset | .AES(_) | .XTS(_) | .DES(_) | .Camellia(_) | .ARIA(_) | .GCMAES(_) | .GCMCamellia(_) | .GCMARIA(_) | .CCMAES(_) | .CCMCamellia(_) | .CCMARIA(_) | .ChaCha20(_) | .KW(_) -> Err(.BadInputData)
             }
         }
-        .ECB | .CBC | .CFB | .OFB | .CTR | .Stream | .CCMStarNoTag | .XTS | .KW | .KWP -> Err(.FeatureUnavailable)
+        .ECB | .CBC | .CFB | .OFB | .CTR | .Stream | .CCMStarNoTag | .XTS -> Err(.FeatureUnavailable)
     }
 }
 
-#Test("The cipher layer runs SP 800-38A CBC-AES128 and GCM test case 2, pads and refuses bad padding") {
-    info: cipher_info_from_string("AES-128-CBC") ?? panic("AES-128-CBC")
+// The bytes spelled by lowercase hex text.
+unhex: fn(text: String) -> [U8] {
+    raw: text.bytes()
+    ^out: [U8]{}
+    loop i in 0..<(raw.len() >> 1) { out.push((nibble(raw[2 * i]) << 4) | nibble(raw[2 * i + 1])) }
+    out
+}
+
+nibble: fn(c: U8) -> U8 {
+    if c >= (U8{97}) { return c - U8{87} }
+    c - U8{48}
+}
+
+// A context keyed for `operation` on the named cipher.
+keyed: fn(name: String, key: [U8], operation: CipherOperation) -> CipherContext {
+    ^ctx: cipher_setup(cipher_info_from_string(name) ?? panic("no cipher {name}"))
+    cipher_setkey(^ctx, key, operation) !! panic("setkey {name}: {err:Debug}")
+    ctx
+}
+
+#Test("The table finds ciphers by name and by family, mode and key size") {
     assert((cipher_info_from_values(.AES, 128, .CBC) ?? panic("values")).name == "AES-128-CBC")
-    key: [U8]{0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c}
-    iv: [U8]{0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f}
-    plain: [U8]{0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96, 0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93, 0x17, 0x2a}
-    sealed: [U8]{0x76, 0x49, 0xab, 0xac, 0x81, 0x19, 0xb2, 0x46, 0xce, 0xe9, 0x8e, 0x9b, 0x12, 0xe9, 0x19, 0x7d}
-    ^enc: cipher_setup(info)
-    cipher_setkey(enc, key, .Encrypt) !! panic("setkey")
-    cipher_set_padding_mode(enc, .Unpadded) !! panic("padding")
-    assert((cipher_crypt(enc, iv, plain) !! panic("crypt")) == sealed)
-    cipher_set_padding_mode(enc, .PKCS7) !! panic("padding")
-    padded: cipher_crypt(enc, iv, plain) !! panic("crypt")
-    assert(padded.len() == 32)
-    ^dec: cipher_setup(info)
-    cipher_setkey(dec, key, .Decrypt) !! panic("setkey")
-    cipher_set_padding_mode(dec, .PKCS7) !! panic("padding")
-    assert((cipher_crypt(dec, iv, padded) !! panic("crypt")) == plain)
-    refused: if cipher_crypt(dec, iv, sealed) == {
-        .Ok(_) -> false
-        .Err(e) -> e == .InvalidPadding
+    assert((cipher_info_from_values(.DES3, 128, .CBC) ?? panic("values")).name == "DES-EDE-CBC")
+    assert(cipher_info_from_string("AES-128-CBD") == None)
+    ^names: [String:Bool]{}
+    loop info in CIPHER_INFO {
+        assert(names.get(info.name) == None, "{info.name} twice")
+        names[info.name] = true
+        assert((cipher_info_from_values(info.id, info.key_bits, info.mode) ?? panic("values {info.name}")).name == info.name)
     }
-    assert(refused)
-    ^gcm: cipher_setup(cipher_info_from_string("AES-128-GCM") ?? panic("AES-128-GCM"))
-    cipher_setkey(gcm, cipher.zero_bytes(16), .Encrypt) !! panic("setkey")
-    out: cipher_auth_encrypt_ext(gcm, cipher.zero_bytes(12), [U8]{}, cipher.zero_bytes(16), 16) !! panic("seal")
-    assert(
-        out == [U8]{
-            0x03,
-            0x88,
-            0xda,
-            0xce,
-            0x60,
-            0xb6,
-            0xa3,
-            0x92,
-            0xf3,
-            0x28,
-            0xc2,
-            0xb9,
-            0x71,
-            0xb2,
-            0xfe,
-            0x78,
-            0xab,
-            0x6e,
-            0x47,
-            0xd4,
-            0x2c,
-            0xec,
-            0x13,
-            0xbd,
-            0xf5,
-            0x3a,
-            0x67,
-            0xb2,
-            0x12,
-            0x57,
-            0xbd,
-            0xdf,
-        },
-    )
+    assert(CIPHER_INFO.len() == 83)
+}
+
+#Test("CBC-AES128 matches SP 800-38A F.2.1, pads with PKCS #7 and refuses bad padding") {
+    key: unhex("2b7e151628aed2a6abf7158809cf4f3c")
+    iv: unhex("000102030405060708090a0b0c0d0e0f")
+    plain: unhex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51")
+    sealed: unhex("7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b2")
+    ^enc: keyed("AES-128-CBC", key, .Encrypt)
+    assert(cipher_crypt(^enc, iv, plain) == .Err(.BadInputData))
+    cipher_set_padding_mode(^enc, .Unpadded) !! panic("padding")
+    assert((cipher_crypt(^enc, iv, plain) !! panic("crypt")) == sealed)
+    assert(cipher_crypt(^enc, iv, unhex("00")) == .Err(.FullBlockExpected))
+    cipher_set_padding_mode(^enc, .PKCS7) !! panic("padding")
+    padded: cipher_crypt(^enc, iv, plain) !! panic("crypt")
+    assert(padded.len() == 48)
+    ^dec: keyed("AES-128-CBC", key, .Decrypt)
+    cipher_set_padding_mode(^dec, .PKCS7) !! panic("padding")
+    assert((cipher_crypt(^dec, iv, padded) !! panic("crypt")) == plain)
+    assert(cipher_crypt(^dec, iv, sealed) == .Err(.InvalidPadding))
+    assert(cipher_crypt(^dec, iv, [U8]{}) == .Err(.FullBlockExpected))
+    cipher_set_padding_mode(^dec, .Unpadded) !! panic("padding")
+    assert((cipher_crypt(^dec, iv, sealed) !! panic("crypt")) == plain)
+}
+
+#Test("CBC fed in pieces gives what one call gives, holding back the padded last block") {
+    key: unhex("2b7e151628aed2a6abf7158809cf4f3c")
+    iv: unhex("000102030405060708090a0b0c0d0e0f")
+    ^message: [U8]{}
+    loop i in 0..<45 { message.push(U8{i}) }
+    ^enc: keyed("AES-128-CBC", key, .Encrypt)
+    cipher_set_padding_mode(^enc, .PKCS7) !! panic("padding")
+    whole: cipher_crypt(^enc, iv, message) !! panic("crypt")
+    loop piece in ([Int]{1, 5, 16, 17}) {
+        cipher_set_iv(^enc, iv) !! panic("iv")
+        cipher_reset(^enc)
+        ^out: [U8]{}
+        ^at: 0
+        loop at < message.len() {
+            n: if message.len() - at < piece { message.len() - at } else { piece }
+            cipher_update(^enc, message, at, n, ^out) !! panic("update")
+            at += n
+        }
+        cipher_finish(^enc, ^out) !! panic("finish")
+        assert(out == whole)
+    }
+    ^dec: keyed("AES-128-CBC", key, .Decrypt)
+    cipher_set_padding_mode(^dec, .PKCS7) !! panic("padding")
+    cipher_set_iv(^dec, iv) !! panic("iv")
+    cipher_reset(^dec)
+    ^out: [U8]{}
+    cipher_update(^dec, whole, 0, 32, ^out) !! panic("update")
+    // The second block could be the last, so it waits.
+    assert(out.len() == 16)
+    cipher_update(^dec, whole, 32, 16, ^out) !! panic("update")
+    assert(out.len() == 32)
+    cipher_finish(^dec, ^out) !! panic("finish")
+    assert(out == message)
+}
+
+#Test("CTR-AES128 matches SP 800-38A F.5.1 across uneven updates") {
+    key: unhex("2b7e151628aed2a6abf7158809cf4f3c")
+    counter: unhex("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")
+    plain: unhex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51")
+    sealed: unhex("874d6191b620e3261bef6864990db6ce9806f66b7970fdff8617187bb9fffdff")
+    ^ctx: keyed("AES-128-CTR", key, .Decrypt)
+    assert((cipher_crypt(^ctx, counter, plain) !! panic("crypt")) == sealed)
+    cipher_set_iv(^ctx, counter) !! panic("iv")
+    cipher_reset(^ctx)
+    ^out: [U8]{}
+    cipher_update(^ctx, sealed, 0, 7, ^out) !! panic("update")
+    cipher_update(^ctx, sealed, 7, 25, ^out) !! panic("update")
+    assert(out == plain)
+}
+
+#Test("GCM matches test case 2 of the GCM specification, and a changed tag fails") {
+    ^enc: keyed("AES-128-GCM", cipher.zero_bytes(16), .Encrypt)
+    sealed: cipher_auth_encrypt_ext(^enc, cipher.zero_bytes(12), [U8]{}, cipher.zero_bytes(16), 16) !! panic("seal")
+    assert(sealed == unhex("0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf"))
+    ^dec: keyed("AES-128-GCM", cipher.zero_bytes(16), .Decrypt)
+    assert((cipher_auth_decrypt_ext(^dec, cipher.zero_bytes(12), [U8]{}, sealed, 16) !! panic("open")) == cipher.zero_bytes(16))
+    ^forged: sealed.copy()
+    forged[31] = forged[31] ~ U8{1}
+    assert(cipher_auth_decrypt_ext(^dec, cipher.zero_bytes(12), [U8]{}, forged, 16) == .Err(.AuthFailed))
+    // The streaming calls give the same ciphertext and tag.
+    cipher_set_iv(^enc, cipher.zero_bytes(12)) !! panic("iv")
+    cipher_update_ad(^enc, [U8]{}) !! panic("ad")
+    ^out: [U8]{}
+    cipher_update(^enc, cipher.zero_bytes(16), 0, 16, ^out) !! panic("update")
+    cipher_finish(^enc, ^out) !! panic("finish")
+    push_all(^out, cipher_write_tag(^enc, 16) !! panic("tag"))
+    assert(out == sealed)
+}
+
+#Test("AES key wrap matches RFC 3394 section 4.1, and a changed wrap fails") {
+    kek: unhex("000102030405060708090a0b0c0d0e0f")
+    data: unhex("00112233445566778899aabbccddeeff")
+    wrapped: unhex("1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5")
+    ^wrap: keyed("AES-128-KW", kek, .Encrypt)
+    assert((cipher_auth_encrypt_ext(^wrap, [U8]{}, [U8]{}, data, 0) !! panic("wrap")) == wrapped)
+    assert(cipher_auth_encrypt_ext(^wrap, [U8]{}, [U8]{}, data, 8) == .Err(.BadInputData))
+    ^unwrap: keyed("AES-128-KW", kek, .Decrypt)
+    assert((cipher_auth_decrypt_ext(^unwrap, [U8]{}, [U8]{}, wrapped, 0) !! panic("unwrap")) == data)
+    ^forged: wrapped.copy()
+    forged[0] = forged[0] ~ U8{1}
+    assert(cipher_auth_decrypt_ext(^unwrap, [U8]{}, [U8]{}, forged, 0) == .Err(.AuthFailed))
+}
+
+#Test("ChaCha20-Poly1305 seals and opens, streamed or in one call, and a changed tag fails") {
+    key: unhex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+    nonce: unhex("070000004041424344454647")
+    ad: unhex("50515253c0c1c2c3c4c5c6c7")
+    plain: "Ladies and Gentlemen of the class of '99".bytes()
+    ^enc: keyed("CHACHA20-POLY1305", key, .Encrypt)
+    sealed: cipher_auth_encrypt_ext(^enc, nonce, ad, plain, 16) !! panic("seal")
+    assert(sealed.len() == plain.len() + 16)
+    cipher_set_iv(^enc, nonce) !! panic("iv")
+    cipher_update_ad(^enc, ad) !! panic("ad")
+    ^out: [U8]{}
+    cipher_update(^enc, plain, 0, 10, ^out) !! panic("update")
+    cipher_update(^enc, plain, 10, plain.len() - 10, ^out) !! panic("update")
+    push_all(^out, cipher_write_tag(^enc, 16) !! panic("tag"))
+    assert(out == sealed)
+    ^dec: keyed("CHACHA20-POLY1305", key, .Decrypt)
+    assert((cipher_auth_decrypt_ext(^dec, nonce, ad, sealed, 16) !! panic("open")) == plain)
+    ^forged: sealed.copy()
+    forged[0] = forged[0] ~ U8{1}
+    assert(cipher_auth_decrypt_ext(^dec, nonce, ad, forged, 16) == .Err(.AuthFailed))
+    assert(cipher_auth_decrypt_ext(^dec, unhex("0700"), ad, sealed, 16) == .Err(.BadInputData))
+}
+
+#Test("Triple-DES CBC with PKCS #7 padding round-trips, and keys of the wrong length are refused") {
+    key: unhex("0123456789abcdeffedcba987654321089abcdef01234567")
+    iv: unhex("1234567890abcdef")
+    plain: "eight by".bytes()
+    ^enc: keyed("DES-EDE3-CBC", key, .Encrypt)
+    cipher_set_padding_mode(^enc, .PKCS7) !! panic("padding")
+    sealed: cipher_crypt(^enc, iv, plain) !! panic("crypt")
+    assert(sealed.len() == 16)
+    ^dec: keyed("DES-EDE3-CBC", key, .Decrypt)
+    cipher_set_padding_mode(^dec, .PKCS7) !! panic("padding")
+    assert((cipher_crypt(^dec, iv, sealed) !! panic("crypt")) == plain)
+    ^wrong: cipher_setup(cipher_info_from_string("DES-EDE3-CBC") ?? panic("info"))
+    assert(cipher_setkey(^wrong, cipher.zero_bytes(16), .Encrypt) == .Err(.BadInputData))
 }

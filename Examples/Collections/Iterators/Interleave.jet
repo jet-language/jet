@@ -1,0 +1,61 @@
+// `interleave` alternates two one-shot sources by pull, starting with the
+// first, and states what happens when one is spent: `.Longest` drains the
+// other, `.Shortest` stops without pulling it again. The traces show every
+// pull; alternation is turn-taking, not a fairness promise.
+use iter: core.collections.iter
+
+traced: fn(name: String, xs: [String]) -> Iter<String> {
+    xs.lazy().map(fn(x: String) {
+        print("  pull {name} {x}")
+        x
+    })
+}
+
+// A reading source whose items can carry a failure.
+Reading: enum {
+    Value(Int),
+    Fault(String),
+}
+
+checked: fn(name: String, xs: [Reading]) -> Iter<Reading> {
+    xs.lazy().map(fn(x: Reading) {
+        print("  pull {name} {x}")
+        x
+    })
+}
+
+show: fn(label: String, items: ^^Stream<String>) {
+    print("{label}:")
+    ^out: [String]{}
+    loop item in items { out.push(item) }
+    print("  = {out.join(" ")}")
+}
+
+run: fn() {
+    show("longest", iter.interleave(traced("a", ["a1", "a2", "a3"]), traced("b", ["b1"])))
+    show("shortest", iter.interleave(traced("a", ["a1", "a2", "a3"]), traced("b", ["b1"]), end: .Shortest))
+    // An empty source is spent on its first pull: never pulled again under
+    // `.Longest`, and the end of the stream under `.Shortest`.
+    show("empty first, longest", iter.interleave(traced("a", [String]{}), traced("b", ["b1", "b2"])))
+    show("empty first, shortest", iter.interleave(traced("a", [String]{}), traced("b", ["b1", "b2"]), end: .Shortest))
+    show("empty second, shortest", iter.interleave(traced("a", ["a1", "a2"]), traced("b", [String]{}), end: .Shortest))
+
+    // A stopping consumer stops the pulls: nothing after the third item.
+    print("take 3:")
+    ^taken: [String]{}
+    loop item in iter.take(iter.interleave(traced("a", ["a1", "a2", "a3"]), traced("b", ["b1", "b2", "b3"])), 3) { taken.push(item) }
+    print("  = {taken.join(" ")}")
+
+    // Failure items pass through unchanged in their turn; the consumer
+    // stops at the first one, and neither source is pulled after it.
+    print("failing source:")
+    loop item in iter.interleave(checked("a", [.Value(1), .Fault("bad reading"), .Value(3)]), checked("b", [.Value(10), .Value(20)])) {
+        if item == {
+            .Value(value) -> print("  got {value}")
+            .Fault(reason) -> {
+                print("  stop: {reason}")
+                break
+            }
+        }
+    }
+}

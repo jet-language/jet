@@ -47,6 +47,13 @@ ImageError: enum {
     Limit,
 
     impl Display {
+        /// The caller-facing sentence.
+        ///
+        /// ```jet
+        /// error: ImageError.Unsupported
+        /// shown: "{error}"
+        /// shown // => Unsupported image format.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .Malformed -> "Invalid image data."
@@ -58,6 +65,11 @@ ImageError: enum {
     }
 
     impl Debug {
+        /// What the decode refused, for operators.
+        ///
+        /// ```jet
+        /// ImageError.TooLarge.debug() // => image decode failed: dimensions or bytes exceed limit
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .Malformed -> "image decode failed: malformed image bytes"
@@ -117,8 +129,17 @@ Image: struct {
     pixels: [U8],
 }
 
-// The header of `data`: its size, format and color, checked against
-// `limits` the way `decode` checks it.
+/// The header of `data`: its size, format and color, checked against
+/// `limits` the way `decode` checks it.
+///
+/// ```jet
+/// limits: Limits{max_input_bytes: 4096, max_pixels: 64, max_output_bytes: 4096}
+/// red_blue: Image{width: 2, height: 1, pixels: [U8]{255, 0, 0, 255, 0, 0, 255, 255}}
+/// png: encode(red_blue, ImageFormat.PNG, limits) !! panic("{err:Debug}")
+/// info: inspect(png, limits) !! panic("{err:Debug}")
+/// info.width // => 2
+/// info.format == ImageFormat.PNG // => true
+/// ```
 inspect: fn(data: [U8], limits: Limits) -> ImageInfo ImageError! {
     format: read_format(data, limits) !! return Err(err)
     if format == {
@@ -138,7 +159,15 @@ inspect: fn(data: [U8], limits: Limits) -> ImageInfo ImageError! {
     }
 }
 
-// The pixels of `data`, an encoded image, within `limits`.
+/// The pixels of `data`, an encoded image, within `limits`.
+///
+/// ```jet
+/// limits: Limits{max_input_bytes: 4096, max_pixels: 64, max_output_bytes: 4096}
+/// red_blue: Image{width: 2, height: 1, pixels: [U8]{255, 0, 0, 255, 0, 0, 255, 255}}
+/// png: encode(red_blue, ImageFormat.PNG, limits) !! panic("{err:Debug}")
+/// back: decode(png, limits) !! panic("{err:Debug}")
+/// back.pixels == red_blue.pixels // => true
+/// ```
 decode: fn(data: [U8], limits: Limits) -> Image ImageError! {
     format: read_format(data, limits) !! return Err(err)
     if format == {
@@ -157,10 +186,19 @@ decode: fn(data: [U8], limits: Limits) -> Image ImageError! {
     }
 }
 
-// `image` encoded as `format`. The pixel bytes are the input: they count
-// against the input budget and the image against the pixel budget, and the
-// bytes written against the output budget. An image whose pixels are not
-// `width * height * 4` bytes is `Malformed`.
+/// `image` encoded as `format`. The pixel bytes are the input: they count
+/// against the input budget and the image against the pixel budget, and the
+/// bytes written against the output budget. An image whose pixels are not
+/// `width * height * 4` bytes is `Malformed`.
+///
+/// ```jet
+/// limits: Limits{max_input_bytes: 4096, max_pixels: 64, max_output_bytes: 4096}
+/// red_blue: Image{width: 2, height: 1, pixels: [U8]{255, 0, 0, 255, 0, 0, 255, 255}}
+/// png: encode(red_blue, ImageFormat.PNG, limits) !! panic("{err:Debug}")
+/// png[1] == U8{80} // => true
+/// short: Image{width: 2, height: 1, pixels: [U8]{255}}
+/// encode(short, ImageFormat.PNG, limits) == .Err(.Malformed) // => true
+/// ```
 encode: fn(image: Image, format: ImageFormat, limits: Limits) -> [U8] ImageError! {
     Ok(encode_quality(image, format, C_JPEG_QUALITY, limits)!)
 }
@@ -376,97 +414,100 @@ priv gif_decode: fn(data: [U8], header: GIFHeader) -> Image ImageError! {
     loop p < data.len() {
         intro: byte_at(data, p)
         p += 1
-        if intro == 0x21 {
-            if p >= data.len() { return Err(.Malformed) }
-            label: byte_at(data, p)
-            p += 1
-            if label == 0xF9 {
-                if p + 6 > data.len() || byte_at(data, p) != 4 || byte_at(data, p + 5) != 0 {
+        if intro == {
+            0x21 -> {
+                if p >= data.len() { return Err(.Malformed) }
+                label: byte_at(data, p)
+                p += 1
+                if label == 0xF9 {
+                    if p + 6 > data.len() || byte_at(data, p) != 4 || byte_at(data, p + 5) != 0 {
+                        return Err(.Malformed)
+                    }
+                    has_trans = (byte_at(data, p + 1) & 1) != 0
+                    trans_index = byte_at(data, p + 4)
+                    p += 6
+                } else {
+                    loop {
+                        if p >= data.len() { return Err(.Malformed) }
+                        sz: byte_at(data, p)
+                        p += 1
+                        if sz == 0 { break }
+                        if p + sz > data.len() { return Err(.Malformed) }
+                        p += sz
+                    }
+                }
+                skip
+            }
+            0x2C -> {
+                if p + 9 > data.len() { return Err(.Malformed) }
+                left: le16(data, p)
+                top: le16(data, p + 2)
+                iw: le16(data, p + 4)
+                ih: le16(data, p + 6)
+                ipacked: byte_at(data, p + 8)
+                p += 9
+                if iw < 1 || ih < 1 || left + iw > header.width || top + ih > header.height {
                     return Err(.Malformed)
                 }
-                has_trans = (byte_at(data, p + 1) & 1) != 0
-                trans_index = byte_at(data, p + 4)
-                p += 6
-            } else {
+                interlaced: (ipacked & 0x40) != 0
+                ^pal_offset: header.gct_offset
+                ^pal_entries: header.gct_entries
+                if (ipacked & 0x80) != 0 {
+                    pal_entries = 1 << ((ipacked & 7) + 1)
+                    pal_offset = p
+                    if p + pal_entries * 3 > data.len() { return Err(.Malformed) }
+                    p += pal_entries * 3
+                }
+                if pal_entries == 0 { return Err(.Malformed) }
+                if p >= data.len() { return Err(.Malformed) }
+                min_code_size: byte_at(data, p)
+                p += 1
+                if min_code_size < 2 || min_code_size > 8 { return Err(.Malformed) }
+                ^lzw: [U8]{}
                 loop {
                     if p >= data.len() { return Err(.Malformed) }
                     sz: byte_at(data, p)
                     p += 1
                     if sz == 0 { break }
                     if p + sz > data.len() { return Err(.Malformed) }
+                    loop k in p..<p + sz { lzw.push(data[k]) }
                     p += sz
                 }
-            }
-            skip
-        }
-        if intro == 0x2C {
-            if p + 9 > data.len() { return Err(.Malformed) }
-            left: le16(data, p)
-            top: le16(data, p + 2)
-            iw: le16(data, p + 4)
-            ih: le16(data, p + 6)
-            ipacked: byte_at(data, p + 8)
-            p += 9
-            if iw < 1 || ih < 1 || left + iw > header.width || top + ih > header.height {
-                return Err(.Malformed)
-            }
-            interlaced: (ipacked & 0x40) != 0
-            ^pal_offset: header.gct_offset
-            ^pal_entries: header.gct_entries
-            if (ipacked & 0x80) != 0 {
-                pal_entries = 1 << ((ipacked & 7) + 1)
-                pal_offset = p
-                if p + pal_entries * 3 > data.len() { return Err(.Malformed) }
-                p += pal_entries * 3
-            }
-            if pal_entries == 0 { return Err(.Malformed) }
-            if p >= data.len() { return Err(.Malformed) }
-            min_code_size: byte_at(data, p)
-            p += 1
-            if min_code_size < 2 || min_code_size > 8 { return Err(.Malformed) }
-            ^lzw: [U8]{}
-            loop {
-                if p >= data.len() { return Err(.Malformed) }
-                sz: byte_at(data, p)
-                p += 1
-                if sz == 0 { break }
-                if p + sz > data.len() { return Err(.Malformed) }
-                loop k in p..<p + sz { lzw.push(data[k]) }
-                p += sz
-            }
-            indices: gif_lzw(lzw, min_code_size, iw * ih)!
-            ^pixels: [U8]{}
-            total_bytes: header.width * header.height * 4
-            loop _ in 0..<total_bytes { pixels.push(U8{0}) }
-            ^row_map: [Int]{}
-            if interlaced {
-                starts: [Int]{0, 4, 2, 1}
-                steps: [Int]{8, 8, 4, 2}
-                loop pass in 0..<4 {
-                    ^ry: starts[pass]
-                    loop ry < ih {
-                        row_map.push(ry)
-                        ry += steps[pass]
+                indices: gif_lzw(lzw, min_code_size, iw * ih)!
+                ^pixels: [U8]{}
+                total_bytes: header.width * header.height * 4
+                loop _ in 0..<total_bytes { pixels.push(U8{0}) }
+                ^row_map: [Int]{}
+                if interlaced {
+                    starts: [Int]{0, 4, 2, 1}
+                    steps: [Int]{8, 8, 4, 2}
+                    loop pass in 0..<4 {
+                        ^ry: starts[pass]
+                        loop ry < ih {
+                            row_map.push(ry)
+                            ry += steps[pass]
+                        }
+                    }
+                } else {
+                    loop ry in 0..<ih { row_map.push(ry) }
+                }
+                loop row in 0..<ih {
+                    dst_y: top + row_map[row]
+                    loop col in 0..<iw {
+                        idx: indices[row * iw + col]
+                        if idx < 0 || idx >= pal_entries { return Err(.Malformed) }
+                        if has_trans && idx == trans_index { skip }
+                        dst: (dst_y * header.width + (left + col)) * 4
+                        src: pal_offset + idx * 3
+                        pixels[dst] = data[src]
+                        pixels[dst + 1] = data[src + 1]
+                        pixels[dst + 2] = data[src + 2]
+                        pixels[dst + 3] = U8{255}
                     }
                 }
-            } else {
-                loop ry in 0..<ih { row_map.push(ry) }
+                return Ok(Image{width: header.width, height: header.height, pixels: pixels})
             }
-            loop row in 0..<ih {
-                dst_y: top + row_map[row]
-                loop col in 0..<iw {
-                    idx: indices[row * iw + col]
-                    if idx < 0 || idx >= pal_entries { return Err(.Malformed) }
-                    if has_trans && idx == trans_index { skip }
-                    dst: (dst_y * header.width + (left + col)) * 4
-                    src: pal_offset + idx * 3
-                    pixels[dst] = data[src]
-                    pixels[dst + 1] = data[src + 1]
-                    pixels[dst + 2] = data[src + 2]
-                    pixels[dst + 3] = U8{255}
-                }
-            }
-            return Ok(Image{width: header.width, height: header.height, pixels: pixels})
+            else -> {}
         }
         return Err(.Malformed)
     }
@@ -1943,7 +1984,7 @@ priv jpeg_encode: fn(image: Image, quality: Int, limits: Limits) -> [U8] ImageEr
     bits.out.push(U8{0xFF})
     bits.out.push(U8{C_JPEG_EOI})
     if bits.out.len() > limits.max_output_bytes { return Err(.TooLarge) }
-    Ok(bits.out)
+    Ok(bits.out.copy())
 }
 
 // How `resize` picks each destination pixel.
@@ -1956,10 +1997,18 @@ ResizeFilter: enum {
 // The source pixels the destination pixel covers, averaged by the area
 // each covers, color weighted by alpha.
 
-// `image` scaled to `width` x `height`. The source pixel bytes count against
-// the input budget, the result against the pixel budget and its bytes
-// against the output budget. A size below 1, or pixels that are not `width *
-// height * 4` bytes, is `Malformed`.
+/// `image` scaled to `width` x `height`. The source pixel bytes count against
+/// the input budget, the result against the pixel budget and its bytes
+/// against the output budget. A size below 1, or pixels that are not `width *
+/// height * 4` bytes, is `Malformed`.
+///
+/// ```jet
+/// limits: Limits{max_input_bytes: 4096, max_pixels: 64, max_output_bytes: 4096}
+/// red_blue: Image{width: 2, height: 1, pixels: [U8]{255, 0, 0, 255, 0, 0, 255, 255}}
+/// wide: resize(red_blue, 4, 2, ResizeFilter.Nearest, limits) !! panic("{err:Debug}")
+/// wide.pixels.len() // => 32
+/// wide.pixels[0] // => 255
+/// ```
 resize: fn(image: Image, width: Int, height: Int, filter: ResizeFilter, limits: Limits) -> Image ImageError! {
     if limits.max_input_bytes < 1 || limits.max_pixels < 1 || limits.max_output_bytes < 1 {
         return Err(.TooLarge)
@@ -2316,7 +2365,7 @@ priv test_jpeg: fn(width: Int, height: Int, sof: Int, sampling: [Int], blocks: [
     jpeg_flush(^bits)
     bits.out.push(U8{0xFF})
     bits.out.push(U8{C_JPEG_EOI})
-    bits.out
+    bits.out.copy()
 }
 
 priv jpeg_words: fn(data: [U8]) -> [Int] {

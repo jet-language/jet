@@ -1,10 +1,11 @@
-// Native core.text.fmt.decimal: rt_fmt_decimal. Owner ruling 2026-10-05
-// (#4588): round the exact binary value at `precision` decimals, half away
-// from zero (2.675 -> "2.67", 0.125 -> "0.13"). A negative value keeps its
-// sign when it rounds to zero (-0.001 -> "-0.00", #5072 c51), as JavaScript's
-// toFixed and Python's `:.2f` print it; negative zero is not below zero and
-// prints unsigned. One correctly rounded `value * 10^precision` names that
-// rounding unless it lies within an ulp of a half; then, and past 2^52 or 22
+// Native core.text.fmt.decimal: rt_fmt_decimal. Round the exact binary value
+// at `precision` decimals to nearest, ties to even (2.675 -> "2.67", 0.125 ->
+// "0.12", 62.5 at 0 places -> "62"), as Rust's `{:.N}` does. A negative
+// value keeps its sign when it rounds to zero (-0.001 -> "-0.00", #5072
+// c51), as JavaScript's toFixed and Python's `:.2f` print it; negative zero
+// is not below zero and prints unsigned. One correctly rounded
+// `value * 10^precision` names that rounding unless it lies within an ulp of
+// a half; then, and past 2^52 or 22
 // places, the exact binary expansion decides (text_fmt_exact). The Word
 // precision is the raw carrier word the adapter receives.
 TEXT_FMT_BIG_BYTES: I64{328}
@@ -76,7 +77,7 @@ text_fmt_next_digit: fn(remainder: I64, bits: I64) -> I64 {
     digit
 }
 
-// exact_fixed_half_away: the unsigned text of finite magnitude bits.
+// text_fmt_exact: the unsigned text of finite magnitude bits, ties to even.
 text_fmt_exact: fn(bits: I64, precision: I64) -> I64 {
     exponent: (bits >> I64{52}) & I64{2047}
     fraction: bits & I64{4503599627370495}
@@ -111,15 +112,27 @@ text_fmt_exact: fn(bits: I64, precision: I64) -> I64 {
         if (!rounding || at < precision) { rt_text_push_scalar(body, I64{48} + digit) }
         at += I64{1}
     }
+    // A dropped 5 with no bits left after it is an exact tie.
+    ^tie: false
+    if (rounding && digit == I64{5}) {
+        tie = true
+        ^limb: I64{0}
+        loop limb < display_word(big) {
+            if (float_big_limb(big, limb) != I64{0}) { tie = false }
+            limb += I64{1}
+        }
+    }
     jet_rt_free(big, TEXT_FMT_BIG_BYTES, I64{8})
     if !rounding {
         text_push_repeat_byte(body, I64{48}, precision - exact)
         return body
     }
-    // The dropped digit decides; an exact expansion makes >=5 the half-away tie.
+    // The dropped digit decides; a tie keeps an even last digit (the ASCII
+    // digits share their parity with their byte).
     if (precision == I64{0}) { rt_text_store(wrapping(body + I64{8}), rt_text_len(body) - I64{1}) }
     if (digit < I64{5}) { return body }
     data_value: rt_text_data(body)
+    if (tie && (rt_text_byte(wrapping(data_value + rt_text_len(body) - I64{1})) & I64{1}) == I64{0}) { return body }
     ^index: rt_text_len(body)
     loop index > (I64{0}) {
         index -= I64{1}

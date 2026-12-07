@@ -119,7 +119,7 @@ use {
         ast_over_stmt_unsafe,
         ast_over_stmt_val,
         ast_over_stmt_while,
-        ast_over_stmt_yield,
+        ast_over_stmt_emit,
         ast_stmt_counted_loop,
         ast_stmt_expr,
         ast_stmt_for,
@@ -564,7 +564,7 @@ jfmt_is_simple_stmt: fn(tables: ASTTables, own: ASTTables, stmt: StmtNode) -> Bo
         .Continue -> true
         .BreakLabel -> true
         .ContinueLabel -> true
-        .While | .For | .Switch | .BreakValue | .BreakLabelValue | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> false
+        .While | .For | .Switch | .BreakValue | .BreakLabelValue | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
     }
 }
 
@@ -615,8 +615,8 @@ jfmt_stmt_start: fn(tables: ASTTables, own: ASTTables, stmt: StmtNode) -> Int {
             span: return_view.span
             span.start
         }
-        .Yield -> {
-            yield_view: ast_over_stmt_yield(tables, own, stmt)
+        .Emit -> {
+            yield_view: ast_over_stmt_emit(tables, own, stmt)
             span: yield_view.span
             span.start
         }
@@ -807,8 +807,8 @@ jfmt_stmt_end: fn(tables: ASTTables, own: ASTTables, stmt: StmtNode) -> Int {
             if value == .Val(inner) { return ast_over_expr_span(tables, own, inner).end }
             span.end
         }
-        .Yield -> {
-            yield_view: ast_over_stmt_yield(tables, own, stmt)
+        .Emit -> {
+            yield_view: ast_over_stmt_emit(tables, own, stmt)
             value: yield_view.value
             ast_over_expr_span(tables, own, value).end
         }
@@ -1569,7 +1569,7 @@ jfmt_span_has_comment: fn(f: JetFmt, open: Int, close: Int) -> Bool {
 // lexer tokens to the first top-level terminator.
 jfmt_statement_source_end: fn(tables: ASTTables, own: ASTTables, f: JetFmt, stmt: StmtNode) -> Int {
     scanned: if ast_over_stmt_kind(tables, own, stmt) == {
-        .Expr | .DeferClose | .Val | .Assign | .Return | .Yield -> true
+        .Expr | .DeferClose | .Val | .Assign | .Return | .Emit -> true
         .While | .For | .Switch | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .ScopeMember -> false
     }
     if !scanned { return jfmt_stmt_end(tables, own, stmt) }
@@ -2119,10 +2119,10 @@ jfmt_self_typed: fn(tables: ASTTables, expr: ExprNode) -> Bool {
 jfmt_is_redundant_optional_value: fn(tables: ASTTables, value: ExprNode) -> Bool {
     if ast_expr_kind(tables, value) == .EnumLit {
         enum_lit_view: ast_expr_enum_lit(tables, value)
-        type_name: enum_lit_view.type_name
+        type_name_value: enum_lit_view.type_name
         variant: enum_lit_view.variant
         args: enum_lit_view.args
-        if type_name == name_empty() && variant == NAME_VAL && args.len() == 1 {
+        if type_name_value == name_empty() && variant == NAME_VAL && args.len() == 1 {
             if args[0] == .Positional(inner) { return jfmt_self_typed(tables, inner) }
         }
     }
@@ -2149,13 +2149,13 @@ jfmt_strip_optional_returns_in_if: fn(tables: ^ASTTables, expr: ExprNode) -> Exp
     if !jfmt_is_if_expr(tables, expr) { return expr.copy() }
     if ast_expr_kind(tables, expr) == .If {
         if_view: ast_expr_if(tables, expr)
-        cond: if_view.cond.move()
+        cond: if_view.cond.copy()
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         then_body: ast_view_owned(if_view.then_body)
-        then_value: if_view.then_value.move()
+        then_value: if_view.then_value.copy()
         // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
         else_body: ast_view_owned(if_view.else_body)
-        else_value: if_view.else_value.move()
+        else_value: if_view.else_value.copy()
         span: if_view.span
         if_then_body: jfmt_strip_optional_returns_in_body(^tables, then_body)
         if_else_body: jfmt_strip_optional_returns_in_body(^tables, else_body)
@@ -2173,7 +2173,7 @@ jfmt_stmt_strips_optional: fn(tables: ASTTables, stmt: StmtNode) -> Bool {
             value != None
         }
         .Expr | .While | .For | .Loop | .CountedLoop | .Switch -> true
-        .Val | .Assign | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> false
+        .Val | .Assign | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> false
     }
 }
 
@@ -2223,13 +2223,13 @@ jfmt_strip_optional_returns_in_body: fn(tables: ^ASTTables, body: ^^[StmtNode]) 
             }
             .Expr -> {
                 expr_view: ast_stmt_expr(tables, stmt)
-                expr: expr_view.expr.move()
+                expr: expr_view.expr.copy()
                 expr_expr: jfmt_strip_optional_returns_in_if(^tables, expr)
                 out.push(ast_add_stmt_expr(^tables, expr_expr))
             }
             .While -> {
                 while_view: ast_stmt_while(tables, stmt)
-                cond: while_view.cond.move()
+                cond: while_view.cond.copy()
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 inner: ast_view_owned(while_view.body)
                 span: while_view.span
@@ -2265,7 +2265,7 @@ jfmt_strip_optional_returns_in_body: fn(tables: ^ASTTables, body: ^^[StmtNode]) 
             .CountedLoop -> {
                 counted_loop_view: ast_stmt_counted_loop(tables, stmt)
                 init: ast_stmt_counted_loop(tables, stmt).init
-                cond: counted_loop_view.cond.move()
+                cond: counted_loop_view.cond.copy()
                 step: counted_loop_view.step
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 inner: ast_view_owned(counted_loop_view.body)
@@ -2277,7 +2277,7 @@ jfmt_strip_optional_returns_in_body: fn(tables: ^ASTTables, body: ^^[StmtNode]) 
             }
             .Switch -> {
                 switch_view: ast_stmt_switch(tables, stmt)
-                subject: switch_view.subject.move()
+                subject: switch_view.subject.copy()
                 // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
                 arms: ast_view_owned(switch_view.arms)
                 else_body: ast_list_owned(switch_view.else_body)
@@ -2289,7 +2289,7 @@ jfmt_strip_optional_returns_in_body: fn(tables: ^ASTTables, body: ^^[StmtNode]) 
                 }
                 out.push(ast_add_stmt_switch(^tables, subject, stripped_arms, stripped_else, span))
             }
-            .Val | .Assign | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> {}
+            .Val | .Assign | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> {}
         }
     }
     out
@@ -2596,8 +2596,8 @@ jfmt_guard_clause_edit: fn(tables: ASTTables, f: JetFmt, function: Func) -[]> Te
             return None
         }
         else_part: jfmt_branch_part(f, then_part.next + 1, TOKEN_SEMI) ?? return None
-        guard_part: if then_leaves { then_part.content } else { else_part.content }
-        work_part: if then_leaves { else_part.content } else { then_part.content }
+        guard_part: if then_leaves { then_part.content.copy() } else { else_part.content.copy() }
+        work_part: if then_leaves { else_part.content.copy() } else { then_part.content.copy() }
         start: jfmt_stmt_start(tables, tables, last)
         if jfmt_comment_between(f, start, then_part.content.start) || jfmt_comment_between(f, then_part.content.end, else_part.content.start) || jfmt_comment_between(f, else_part.content.end, else_part.end) || jfmt_comment_between(f, guard_part.start, guard_part.end) {
             return None
@@ -2808,7 +2808,7 @@ jfmt_inline_binding_edits: fn(tables: ASTTables, own: ASTTables, f: JetFmt, stat
     if value == "" || value.contains("\n") || (slot.primary && !primary_value) || (slot.header && value.contains("{{")) {
         return None
     }
-    Val([TextEdit]{TextEdit{span: Span{start: line_start, end: next_line_start}, new_text: ""}, TextEdit{span: slot.span, new_text: value}})
+    Val([TextEdit]{TextEdit{span: Span{start: line_start, end: next_line_start}, new_text: ""}, TextEdit{span: slot.span.copy(), new_text: value}})
 }
 
 // Whether a value is worth inlining, and whether it then reads the same as a
@@ -2854,7 +2854,7 @@ jfmt_first_evaluated: fn(tables: ASTTables, own: ASTTables, statement: StmtNode)
             if arms.len() == 0 { return None }
             jfmt_first_evaluated_in_header(tables, own, arms[0].cond)
         }
-        .Assign | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose -> None
+        .Assign | .While | .For | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Loop | .CountedLoop | .Unsafe | .Impure | .Reactive | .Shield | .Defer | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose -> None
     }
 }
 
@@ -3416,7 +3416,7 @@ jfmt_format_source_in: fn(src: String, simplify_requested: Bool, library: Bool, 
     source: src.bytes()
     lexed: if library { lex_generated(source) } else { lex(source) }
     if lexed.diagnostics.len() > 0 {
-        return JetFormatResult{ok: false, text: "", diagnostics: lexed.diagnostics}
+        return JetFormatResult{ok: false, text: "", diagnostics: lexed.diagnostics.copy()}
     }
     ^simplify: simplify_requested
     parsed: if library { parse_generated_layout(source) } else { parse_source_layout(source) }
@@ -3431,11 +3431,11 @@ jfmt_format_source_in: fn(src: String, simplify_requested: Bool, library: Bool, 
         else -> {
             simplify = false
             if !jfmt_fmt_parse_accepts(parsed.diagnostics) {
-                return JetFormatResult{ok: false, text: "", diagnostics: parsed.diagnostics}
+                return JetFormatResult{ok: false, text: "", diagnostics: parsed.diagnostics.copy()}
             }
         }
     }
-    ^prog: parsed.program
+    ^prog: parsed.program.copy()
     // The formatter's own items serve declaration lookups only, which
     // `--simplify` leaves alone, so they can be the program as parsed.
     ^f: jfmt_new(parsed.names, prog, src, lexed.tokens, simplify)

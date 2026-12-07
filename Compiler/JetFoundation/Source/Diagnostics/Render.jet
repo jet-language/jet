@@ -140,11 +140,11 @@ diagnostic_column_at: fn(source: String, offset: Int) -> Int {
     column
 }
 
-// One source's bytes and line starts, built once per file of a rendered
-// batch: every diagnostic of the file reads these bytes in place, and a line
-// or column is a binary search plus a scan of one line, never a copy and a
-// scan of the whole file (the self-hosted compiler unit is one 25 MB file
-// with thousands of lints).
+// One source's bytes and line starts, built once per file: a file's
+// DiagnosticOrigin holds it, and every diagnostic of the file reads these
+// bytes in place, so a line or column is a binary search plus a scan of one
+// line, never a copy and a scan of the whole file (the self-hosted compiler
+// unit is one 25 MB file with thousands of lints).
 DiagnosticSourceText: struct {
     bytes: [U8],
     // The byte offset of each line's first byte, ascending; line one is 0.
@@ -158,6 +158,12 @@ diagnostic_source_text: fn(source: String) -> DiagnosticSourceText {
         if bytes[index] == (U8{10}) { starts.push(index + 1) }
     }
     DiagnosticSourceText{bytes: bytes, line_starts: starts}
+}
+
+// The text `text` indexes, as one String: a copy of its bytes, for a reader
+// that measures a whole String.
+diagnostic_source_text_string: fn(text: DiagnosticSourceText) -> String {
+    foundation_byte_text(text.bytes, 0, text.bytes.len())
 }
 
 // The 0-based line holding the clamped offset `limit`: the last line start
@@ -199,15 +205,15 @@ diagnostic_source_texts: fn() -> DiagnosticSourceTexts {
 }
 
 // The position in `sources.texts` of the source a diagnostic reads: its
-// origin's bytes (keyed by path and revision), else the batch's `source`.
-// The source is indexed on first use.
+// origin's indexed text (keyed by path and revision), else the batch's
+// `source`, indexed on first use.
 diagnostic_source_position: fn(sources: ^DiagnosticSourceTexts, origin: DiagnosticOrigin?, source: String) -> Int {
     key: if origin == .Val(found) { "origin:{found.path}\n{found.revision}" } else { "batch" }
     loop (position, known) in sources.keys {
         if known == key { return position }
     }
     sources.keys.push(key)
-    if origin == .Val(found) { sources.texts.push(diagnostic_source_text(found.source)) } else {
+    if origin == .Val(found) { sources.texts.push(found.text.copy()) } else {
         sources.texts.push(diagnostic_source_text(source))
     }
     sources.keys.len() - 1
@@ -417,7 +423,7 @@ diagnostic_stop_parse: fn(line: String) -> DiagnosticStopHead? {
     if name.contains(" ") { return None }
     what: String.from_bytes(bytes.slice(open + close + DIAGNOSTIC_STOP_CLOSE.bytes().len(), bytes.len())) !! panic("diagnostic_stop_parse: a cut at an ASCII marker of UTF-8 text is UTF-8")
     if diagnostic_registry_row_named(name) == .Val(row) {
-        return Val(DiagnosticStopHead{code: row.code, what: what})
+        return Val(DiagnosticStopHead{code: row.code.copy(), what: what.copy()})
     }
     Val(DiagnosticStopHead{code: name, what: what})
 }

@@ -1,0 +1,65 @@
+// Safe Jet that makes text, lists, maps, closures, shared cells linked by a
+// weak back-edge, tasks, a channel, a caught failure, a module global and a
+// memo cache. At exit every block it made is either freed or held by the
+// global or the cache, so the leak witness has nothing to report.
+#Error Refused: struct { round: Int }
+
+#Memo label: fn(n: Int) -[]> String { "label {n} with a text too long to sit inline" }
+
+Log: struct { lines: [String] }
+
+LOG: Shared{Log{lines: [String]{}}}
+
+Node: struct {
+    name: String,
+    kids: [Shared<Node>],
+    parent: Shared.Weak<Node>?,
+}
+
+words: fn(round: Int) -> Int {
+    ^kept: [String]{}
+    loop i in 0..<4 { kept.push("word {round} {i} with a text too long to sit inline") }
+    counts: ["first {round} with a text too long to sit inline": kept.len(), "second {round}": round]
+    kept.len() + counts.len()
+}
+
+greeters: fn(round: Int) -> Int {
+    name: "greeter {round} captures a text too long to sit inline"
+    greet: fn(n: Int) -> Int { name.len() + n }
+    greet(round)
+}
+
+family: fn(round: Int) -> Int {
+    parent: Shared{Node{name: "parent {round} with a text too long to sit inline", kids: [Shared<Node>]{}, parent: None}}
+    child: Shared{Node{name: "child {round} with a text too long to sit inline", kids: [Shared<Node>]{}, parent: Val(parent.downgrade())}}
+    parent.kids.push(child)
+    parent.kids.len()
+}
+
+refused: fn(round: Int) -> Int Refused! {
+    text: "refused {round} with a text too long to sit inline"
+    if round % 2 == 0 { return Err(Refused{round: round}) }
+    text.len()
+}
+
+doubled: fn(n: Int) -> Int { n * 2 }
+
+run: fn() {
+    ^total: 0
+    loop round in 0..<50 {
+        total += words(round) + greeters(round) + family(round)
+        total += refused(round) !! 0
+        child: task doubled(round)
+        total += child.join() !! 0
+        total += label(round % 10).len()
+    }
+    { sender: tx, receiver: rx }: channel<String>(capacity: 4)
+    loop round in 0..<3 { tx.send("message {round} with a text too long to sit inline") !! return }
+    tx.close()
+    loop {
+        got: rx.receive() !! break
+        total += got.len()
+    }
+    LOG.lines.push("kept {total}")
+    print("total {total} lines {LOG.lines.len()}")
+}

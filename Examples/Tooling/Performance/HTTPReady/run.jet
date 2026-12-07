@@ -107,7 +107,7 @@ http_response: fn() -> [U8] {
     }
 }
 
-run: fn() (NetError | RangeError | TaskFailure)! {
+run: fn() (IOError | NetError | RangeError | TaskFailure)! {
     args: process.args()
     if args.len() > 0 && (args.get(0) ?? "") == "serve" {
         port: sys.get("JETPACK_SERVICE_PORT") ?? "18080"
@@ -115,9 +115,9 @@ run: fn() (NetError | RangeError | TaskFailure)! {
         budget: 10000ms
         print("ready")
         loop {
-            stream: listener.accept(deadline: budget)!
-            _request: stream.read(8192, deadline: budget)!
-            stream.write_bytes(http_response(), deadline: budget)!
+            ^stream: listener.accept(deadline: budget)!
+            #Deadline(budget) { _request: stream.read(8192)! }
+            #Deadline(budget) { stream.write_bytes(http_response())! }
         }
     }
 
@@ -126,8 +126,8 @@ run: fn() (NetError | RangeError | TaskFailure)! {
     print("ready")
     budget: 1000ms
     server: task {
-        stream: listener.accept(deadline: budget)!
-        _request: stream.read(8192, deadline: budget)!
+        ^stream: listener.accept(deadline: budget)!
+        #Deadline(budget) { _request: stream.read(8192)! }
         response: [U8]{
             72,
             84,
@@ -189,9 +189,9 @@ run: fn() (NetError | RangeError | TaskFailure)! {
             111,
             107,
         }
-        stream.write_bytes(response, deadline: budget)!
+        #Deadline(budget) { stream.write_bytes(response)! }
     }
-    client: net.tcp_connect(address)!
+    ^client: net.tcp_connect(address)!
     write_ready: client.ready(NetReadyInterest.Write, deadline: budget)!
     print(net.ready_writable(write_ready))
     request: [U8]{
@@ -231,8 +231,9 @@ run: fn() (NetError | RangeError | TaskFailure)! {
         13,
         10,
     }
-    client.write_bytes(request, deadline: budget)!
-    response: client.read(8192, deadline: budget)!
+    #Deadline(budget) { client.write_bytes(request)! }
+    ^response: ""
+    #Deadline(budget) { response = client.read(8192)! }
     print(response.starts_with("HTTP/1.1 200 OK"))
     print(response.ends_with("ok"))
     server.join() !! return Err(err)

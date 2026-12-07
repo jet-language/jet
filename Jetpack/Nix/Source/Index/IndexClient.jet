@@ -11,12 +11,14 @@ use {
     base64: core.encoding.base64
     jet_pkg_model.[HangarRoots, pkg_ascii_lower, pkg_sha256_hex]
     jetpack_nix_eval.[nixeval_is_ascii_digit, nixeval_is_ascii_hexdigit]
-    jetpack_foundation.[ProcessSequence, process_sequence_take]
+    jetpack_foundation.[HANGAR_SUBDIR, ProcessSequence, process_sequence_take]
 }
 
 NIX_INDEX_TEST_KEY_ID: "jet-test-index-v1"
 
-NIX_INDEX_ROOT: "hangar/nix-index/v1"
+// The fetched signed index under a Hangar: replaceable, so it lives with the
+// Hangar's payloads rather than the root's durable records.
+NIX_INDEX_ROOT: "nix-index/v1"
 
 NIX_INDEX_LOCAL_INDEX_ROOT: "index-v1"
 
@@ -54,6 +56,7 @@ NixIndexClock: enum {
 NixIndexClient: struct {
     priv endpoint: String,
     priv root: String,
+    priv index: String,
     priv key_id: String,
     priv public_key: crypto.VerifyKey?,
     priv local_catalog: Bool,
@@ -103,7 +106,7 @@ NixIndexClient: struct {
         endpoint: nix_index_parse_endpoint(endpoint_text.trim())!
         public_key: crypto.VerifyKey.from_bytes(key_bytes) !! return Err(NixIndexError.Invalid("nix index public key is invalid"))
         transport: nix_index_native_transport(endpoint)!
-        Ok(NixIndexClient{endpoint: endpoint, root: roots.root.copy(), key_id: key_id, public_key: Val(public_key), local_catalog: false, offline: offline, clock: NixIndexClock.System, transport: transport})
+        Ok(NixIndexClient{endpoint: endpoint, root: roots.root.copy(), index: files.join(roots.hangar_dir(), NIX_INDEX_ROOT), key_id: key_id, public_key: Val(public_key), local_catalog: false, offline: offline, clock: NixIndexClock.System, transport: transport})
     }
 
     // An explicit local, unsigned catalog directory.
@@ -117,14 +120,14 @@ NixIndexClient: struct {
                 nix_index_unconfigured_get(url, max_bytes)!
             },
         }
-        Ok(NixIndexClient{endpoint: "", root: catalog.copy(), key_id: "", public_key: None, local_catalog: true, offline: offline, clock: NixIndexClock.System, transport: transport})
+        Ok(NixIndexClient{endpoint: "", root: catalog.copy(), index: files.join(files.join(catalog, HANGAR_SUBDIR), NIX_INDEX_ROOT), key_id: "", public_key: None, local_catalog: true, offline: offline, clock: NixIndexClock.System, transport: transport})
     }
 
     // A signed client over an explicit transport and clock.
     with_transport: fn(root: String, endpoint: String, key_id: String, public_key: [U8], transport: ^^NixIndexTransport, clock: NixIndexClock, offline: Bool) -> NixIndexClient NixIndexError! {
         parsed: nix_index_parse_endpoint(endpoint)!
         key: crypto.VerifyKey.from_bytes(public_key) !! return Err(NixIndexError.Invalid("test index public key is invalid"))
-        Ok(NixIndexClient{endpoint: parsed, root: root.copy(), key_id: key_id.copy(), public_key: Val(key), local_catalog: false, offline: offline, clock: clock.copy(), transport: transport.move()})
+        Ok(NixIndexClient{endpoint: parsed, root: root.copy(), index: files.join(files.join(root, HANGAR_SUBDIR), NIX_INDEX_ROOT), key_id: key_id.copy(), public_key: Val(key), local_catalog: false, offline: offline, clock: clock.copy(), transport: transport.move()})
     }
 
     resolve: fn(self, key: NixIndexKey) -[FS, Env, Net, Time, Rand, State]> NixVerifiedIndexRecord NixIndexError! {
@@ -479,12 +482,12 @@ NixIndexClient: struct {
 
     manifest_dir: fn(self, channel_value: String) -> String NixIndexError! {
         nix_index_validate_channel(channel_value)!
-        Ok(files.join(files.join(files.join(self.root, NIX_INDEX_ROOT), "manifests"), channel_value))
+        Ok(files.join(files.join(self.index, "manifests"), channel_value))
     }
 
     generation_dir: fn(self, channel_value: String) -> String NixIndexError! {
         nix_index_validate_channel(channel_value)!
-        Ok(files.join(files.join(files.join(self.root, NIX_INDEX_ROOT), "generations"), channel_value))
+        Ok(files.join(files.join(self.index, "generations"), channel_value))
     }
 
     target_path: fn(self, key: NixIndexKey, digest: String) -> String NixIndexError! {
@@ -492,7 +495,7 @@ NixIndexClient: struct {
         if !nix_is_lower_hex(digest, 64) {
             return Err(NixIndexError.Invalid("nix index target digest is malformed"))
         }
-        targets: files.join(files.join(self.root, NIX_INDEX_ROOT), "targets")
+        targets: files.join(self.index, "targets")
         Ok(files.join(files.join(files.join(targets, key.revision), key.system), "{digest}.json.zst"))
     }
 }
@@ -524,7 +527,7 @@ nix_index_native_get: fn(scheme: String, url: String, max_bytes: Int) -[Net, Tim
     if requested.scheme != scheme {
         return Err(NixIndexError.Transport("signed nix index target changes the endpoint scheme"))
     }
-    request: http_client.request("GET", url).total_timeout(NIX_INDEX_TRANSPORT_TIMEOUT_MS).redirects(0)
+    request: http_client.request("GET", url).total_timeout(NIX_INDEX_TRANSPORT_TIMEOUT_MS * 1ms).redirects(0)
     response: http_client.send(request) !! return Err(NixIndexError.Transport("{err:Debug}"))
     status: response.status()
     if status != 200 { return Err(NixIndexError.Transport("index endpoint returned HTTP {status}")) }

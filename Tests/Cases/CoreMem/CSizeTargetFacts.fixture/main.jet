@@ -1,0 +1,22 @@
+// The selected target's pointer and `size_t` width are exact Int facts, and a
+// SQL LIMIT or column number is an exact Int, so a query means the same on a
+// 32-bit and a 64-bit target.
+use sql: core.db.sql
+
+run: fn() {
+    print("pointer {#build.target.layout.pointer_bytes} bytes, {#build.target.layout.pointer_bits} bits")
+    print("size_t max {#build.target.layout.usize_max}")
+    cell: fn(index: U64, field: String) -> sql.JetSQLValue? {
+        if field != "value" { return None }
+        Val(sql.JetSQLValue.Text("row{index}"))
+    }
+    loop limit in ([String]{"4294967296", "18446744073709551616"}) {
+        query: sql.parse_sql_query("SELECT value FROM source LIMIT {limit}") !! panic("LIMIT {limit} refused")
+        rows: sql.execute_sql_rows([String]{"value"}, U64{3}, query, cell) !! panic("LIMIT {limit} rows failed")
+        print("LIMIT {limit} keeps {rows.len()} of 3 rows")
+    }
+    loop column in ([String]{"0", "1", "2"}) {
+        verdict: if sql.parse_sql_query("SELECT value FROM source ORDER BY {column}") == .Ok(_) { "accepted" } else { "refused" }
+        print("ORDER BY {column} {verdict}")
+    }
+}

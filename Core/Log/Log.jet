@@ -14,6 +14,7 @@ use {
     crypto: core.crypto
     files: core.files
     rt: jet.runtime.log
+    parse: core.text.parse
     filter_syntax: __core_log_syntax_filter
     internal.[code_level, covering_rank, emit, enabled_for, level_name, level_rank, module_path_valid, parse_filter, render_filter]
 }
@@ -73,67 +74,148 @@ LogLevel: enum {
     Fatal,
 }
 
+/// Records `message` at `.Debug`; `debug_fields` adds fields.
+///
+/// ```jet
+/// debug("cache probe")
+/// ```
 debug: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
     emit(.Debug, message, [LogField]{}, at, None)
 }
 
+/// Records `message` at `.Info`; `info_fields` adds fields.
+///
+/// ```jet
+/// info("served")
+/// ```
 info: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
     emit(.Info, message, [LogField]{}, at, None)
 }
 
+/// Records `message` at `.Warn`; `warn_fields` adds fields.
+///
+/// ```jet
+/// warn("password retry")
+/// ```
 warn: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
     emit(.Warn, message, [LogField]{}, at, None)
 }
 
+/// Records `message` at `.Error`; `error_fields` adds fields.
+///
+/// ```jet
+/// error("login refused")
+/// ```
 error: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
     emit(.Error, message, [LogField]{}, at, None)
 }
 
-/// Emit a message at a caller-selected level.
+/// Records `message` at `level`, chosen when the program runs.
+///
+/// ```jet
+/// level: LogLevel.Warn
+/// log(level, "slow request")
+/// ```
 log: fn(level: LogLevel, message: String?, at: SourceLocation{#caller}) -[Log]> {
     emit(level, message, [LogField]{}, at, None)
 }
 
+/// Records `message` at `.Critical`.
+///
+/// ```jet
+/// critical("disk full")
+/// ```
 critical: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
     emit(.Critical, message, [LogField]{}, at, None)
 }
 
+/// Records `message` at `.Fatal`, then ends the process with exit code 1,
+/// whatever the level filter says.
+///
+/// ```jet
+/// start: fn(ready: Bool) -[Log]> { if !ready { fatal("cannot start") } }
+/// ```
 fatal: fn(message: String?, at: SourceLocation{#caller}) -[Log]> {
     emit(.Fatal, message, [LogField]{}, at, None)
 }
 
+/// Records `message` with `fields` at `.Debug`.
+///
+/// ```jet
+/// debug_fields("cache probe", [LogField]{int("hits", 3)})
+/// ```
 debug_fields: fn(message: String?, fields: [LogField], at: SourceLocation{#caller}) -[Log]> {
     emit(.Debug, message, fields, at, None)
 }
 
+/// Records `message` with `fields` at `.Info`.
+///
+/// ```jet
+/// info_fields("served", [LogField]{field("route", "/health"), int("status", 200)})
+/// ```
 info_fields: fn(message: String?, fields: [LogField], at: SourceLocation{#caller}) -[Log]> {
     emit(.Info, message, fields, at, None)
 }
 
+/// Records `message` with `fields` at `.Warn`.
+///
+/// ```jet
+/// warn_fields("password retry", [LogField]{redact("password")})
+/// ```
 warn_fields: fn(message: String?, fields: [LogField], at: SourceLocation{#caller}) -[Log]> {
     emit(.Warn, message, fields, at, None)
 }
 
+/// Records `message` with `fields` at `.Error`.
+///
+/// ```jet
+/// error_fields("login refused", [LogField]{field("reason", "locked")})
+/// ```
 error_fields: fn(message: String?, fields: [LogField], at: SourceLocation{#caller}) -[Log]> {
     emit(.Error, message, fields, at, None)
 }
 
+/// A text field `key` holding `value`.
+///
+/// ```jet
+/// field("route", "/health").value // => /health
+/// ```
 field: fn(key: String, value: String) -> LogField {
     LogField{key: key.copy(), value: value.copy(), kind: "string", redacted: false}
 }
 
+/// A number field `key` holding `value`; JSON sinks write it unquoted.
+///
+/// ```jet
+/// int("status", 200).value // => 200
+/// ```
 int: fn(key: String, value: Int) -> LogField {
     LogField{key: key.copy(), value: "{value}", kind: "int", redacted: false}
 }
 
+/// A floating-point field `key` holding `value`; JSON sinks write it unquoted.
+///
+/// ```jet
+/// float("ratio", 0.5).value // => 0.5
+/// ```
 float: fn(key: String, value: Float) -> LogField {
     LogField{key: key.copy(), value: "{value}", kind: "float", redacted: false}
 }
 
+/// A `true`/`false` field `key` holding `value`; JSON sinks write it unquoted.
+///
+/// ```jet
+/// bool("cached", true).value // => true
+/// ```
 bool: fn(key: String, value: Bool) -> LogField {
     LogField{key: key.copy(), value: "{value}", kind: "bool", redacted: false}
 }
 
+/// A field `key` whose value no sink prints: every view writes `[redacted]`.
+///
+/// ```jet
+/// redact("password").value // => [redacted]
+/// ```
 redact: fn(key: String) -> LogField {
     LogField{key: key.copy(), value: "[redacted]", kind: "redacted", redacted: true}
 }
@@ -149,7 +231,7 @@ event: fn(key: String) -> LogField {
 /// it (an early return or a failure too), or until `close` takes it.
 span: fn(name: String) -[Log]> LogSpan {
     allocated: rt.span_allocate(name)
-    opened: LogSpan{id: allocated.id, name: allocated.name}
+    opened: LogSpan{id: allocated.id, name: allocated.name.copy()}
     rt.span_enter(opened)
     opened
 }
@@ -165,7 +247,7 @@ close: fn(log_span: ^^LogSpan) -[Log]> {}
 /// The sink is the process's: records from every thread, task and handler
 /// reach it, each line whole.
 set_sink: fn(kind: String, path: String) -[Log]> {
-    normalized: ascii_lower(trim(kind))
+    normalized: trim(kind).to_ascii_lower()
     if normalized == "stderr" {
         rt.format_store(1)
         return rt.sink_store("")
@@ -180,6 +262,9 @@ set_sink: fn(kind: String, path: String) -[Log]> {
     rt.sink_store(path)
 }
 
+/// Keep one record in every `n` the process emits and drop the rest,
+/// counting them in `stats().sampled_dropped`. An `n` below 1 leaves
+/// sampling unchanged and logs an error record that says so.
 sample_every: fn(n: Int) -[Log]> {
     if n > 0 {
         rt.sample_store(n)
@@ -189,11 +274,16 @@ sample_every: fn(n: Int) -[Log]> {
     }
 }
 
+/// A counter field `metric.counter.{name}` holding `value`, also published
+/// to the process's metrics under `name`.
 counter: fn(name: String, value: Int) -> LogField {
     rt.metric_publish(name, value)
     LogField{key: "metric.counter.{name}", value: "{value}", kind: "counter", redacted: false}
 }
 
+/// Write records as JSON lines to the file at `path`, the layout an OTLP file
+/// exporter reads. An empty `path` leaves the sink unchanged, counts an
+/// exporter error and logs an error record that says so.
 otlp_file: fn(path: String) -[Log, FS]> {
     cleaned: trim(path)
     if cleaned.len() > 0 { set_sink("jsonl", cleaned) } else {
@@ -301,6 +391,9 @@ set_level: fn(level: LogLevel, path: String{""}, at: SourceLocation{#caller}) -[
     code_level(level_rank(level), path, at)
 }
 
+/// Tag the calling thread's records with the trace `id`; "" leaves the trace
+/// id unchanged. An id with whitespace or control characters is refused with
+/// an error record.
 set_trace_id: fn(id: String) -[Log]> {
     if normalize_trace_id(id) == {
         .None -> reject_setting("log.set_trace_id: trace id must not contain whitespace or control characters; trace id is unchanged")
@@ -322,22 +415,22 @@ setup: fn(spec: String) -[Log]> {
     loop raw in split_csv(spec) {
         if trim(raw).len() == 0 { skip }
         pair: split_once(raw, "=")
-        key: ascii_lower(trim(pair.left))
+        key: trim(pair.left).to_ascii_lower()
         value: trim(pair.right)
         if {
             value.len() == 0 && is_format(key) -> rt.format_store(format_code(key))
-            key == "format" && is_format(ascii_lower(value)) -> {
-                rt.format_store(format_code(ascii_lower(value)))
+            key == "format" && is_format(value.to_ascii_lower()) -> {
+                rt.format_store(format_code(value.to_ascii_lower()))
             }
             key == "sink" -> {
-                sink: ascii_lower(value)
+                sink: value.to_ascii_lower()
                 if sink == "stderr" || sink == "stdout" { set_sink(sink, "") } else {
                     set_sink("jsonl", value)
                 }
             }
             (key == "file" || key == "path") && value.len() > 0 -> set_sink("jsonl", value)
-            (key == "sample" || key == "sample_every") && (parse_int(value) ?? 0) > 0 -> {
-                sample_every(parse_int(value) ?? 0)
+            (key == "sample" || key == "sample_every") && sample_count(value) > 0 -> {
+                sample_every(sample_count(value))
             }
             key == "trace_id" && value.len() > 0 -> {
                 set_trace_id(if has_control_bytes(pair.right) { pair.right } else { value })
@@ -350,8 +443,11 @@ setup: fn(spec: String) -[Log]> {
 priv is_format: fn(name: String) -> Bool { name == "auto" || name == "json" || name == "text" }
 
 priv format_code: fn(name: String) -> Int {
-    if name == "json" { return 1 }
-    if name == "text" { return 2 }
+    if name == {
+        "json" -> return 1
+        "text" -> return 2
+        else -> {}
+    }
     0
 }
 
@@ -380,7 +476,7 @@ priv normalize_trace_id: fn(id: String) -> String? {
 }
 
 priv is_redacted: fn(item: LogField) -> Bool {
-    item.redacted || ascii_lower(trim(item.kind)) == "redacted"
+    item.redacted || trim(item.kind).to_ascii_lower() == "redacted"
 }
 
 priv valid_int_text: fn(text: String) -> Bool {
@@ -439,9 +535,12 @@ priv valid_float_text: fn(text: String) -> Bool {
 }
 
 priv valid_json_scalar: fn(kind: String, value: String) -> Bool {
-    if kind == "bool" { return value == "true" || value == "false" }
-    if kind == "int" || kind == "counter" { return valid_int_text(value) }
-    if kind == "float" { return valid_float_text(value) }
+    if kind == {
+        "bool" -> return value == "true" || value == "false"
+        "int" | "counter" -> return valid_int_text(value)
+        "float" -> return valid_float_text(value)
+        else -> {}
+    }
     false
 }
 
@@ -460,8 +559,10 @@ priv normalize_field: fn(item: LogField) -> LogField {
 
 priv reject_setting: fn(message: String) -[Log]> { rt.record_emit("error", message, [LogField]{}) }
 
+/// Stop writing records for the rest of the process; `fatal` still ends it.
 disable: fn() -[Log]> { rt.disabled_store(true) }
 
+/// Write every record still buffered to the sink before returning.
 flush: fn() -[Log]> { rt.flush() }
 
 /// Whether a record at `level` from the calling module would be written.
@@ -512,10 +613,10 @@ priv internal: module {
             Val(site)
         } else if attach_ambient {
             mode_code: rt.source_site_mode_load()
-            if {
-                mode_code == 1 -> Val(source_site(at: at))
-                mode_code == 2 -> Val(source_site_redacted())
-                mode_code == 3 -> Val(source_site_unavailable())
+            if mode_code == {
+                1 -> Val(source_site(at: at))
+                2 -> Val(source_site_redacted())
+                3 -> Val(source_site_unavailable())
                 else -> SourceSite?{None}
             }
         } else {
@@ -718,7 +819,7 @@ priv internal: module {
 }
 
 priv canon_mode: fn(mode: String) -> String {
-    normalized: ascii_lower(trim(mode))
+    normalized: trim(mode).to_ascii_lower()
     if normalized == "text" { return "text" }
     "json"
 }
@@ -727,27 +828,30 @@ priv escape: fn(text: String) -> String {
     ^out: [U8]{}
     loop b in text.bytes() {
         n: Int{b}
-        if n == 92 {
-            out.push(U8{92})
-            out.push(U8{92})
-            skip
-        }
-        if n == 34 {
-            out.push(U8{92})
-            out.push(U8{34})
-            skip
-        }
-        if n == 8 || n == 9 || n == 10 || n == 12 || n == 13 {
-            out.push(U8{92})
-            if n == {
-                8 -> out.push(U8{98})
-                9 -> out.push(U8{116})
-                10 -> out.push(U8{110})
-                12 -> out.push(U8{102})
-                13 -> out.push(U8{114})
-                else -> { ^_: 0 }
+        if n == {
+            92 -> {
+                out.push(U8{92})
+                out.push(U8{92})
+                skip
             }
-            skip
+            34 -> {
+                out.push(U8{92})
+                out.push(U8{34})
+                skip
+            }
+            8 | 9 | 10 | 12 | 13 -> {
+                out.push(U8{92})
+                if n == {
+                    8 -> out.push(U8{98})
+                    9 -> out.push(U8{116})
+                    10 -> out.push(U8{110})
+                    12 -> out.push(U8{102})
+                    13 -> out.push(U8{114})
+                    else -> { ^_: 0 }
+                }
+                skip
+            }
+            else -> {}
         }
         if n < 32 {
             out.push(U8{92})
@@ -1137,6 +1241,12 @@ Handler: struct {
     mode: String,
 }
 
+/// A record at `level` with `message` and `fields`, for `format` and
+/// `handle`.
+///
+/// ```jet
+/// record(.Warn, "slow", [LogField]{int("ms", 900)}).fields.len() // => 1
+/// ```
 record: fn(level: LogLevel, message: String?, fields: [LogField]) -> LogRecord {
     LogRecord{level: level, message: message.copy(), fields: normalize_fields(fields), source_site: None}
 }
@@ -1180,10 +1290,26 @@ record_attributes: fn(log_record: LogRecord) -> [LogField] {
     out
 }
 
+/// A formatter writing `mode`: `text` for a human-readable line, anything
+/// else for the canonical JSON line.
+///
+/// ```jet
+/// format(formatter("text"), record(.Info, "up", [LogField]{})) // => info: up
+/// ```
 formatter: fn(mode: String) -> Formatter { Formatter{mode: canon_mode(mode)} }
 
+/// A handler that passes records at `level` or above, as JSON lines.
+///
+/// ```jet
+/// handler(.Warn).minimum == .Warn // => true
+/// ```
 handler: fn(level: LogLevel) -> Handler { Handler{minimum: level, mode: "json"} }
 
+/// `target` writing `mode` instead (`text` or JSON), with its level kept.
+///
+/// ```jet
+/// handler_format(handler(.Info), "text").mode // => text
+/// ```
 handler_format: fn(target: Handler, mode: String) -> Handler {
     Handler{minimum: target.minimum, mode: canon_mode(mode)}
 }
@@ -1195,12 +1321,19 @@ handler_format: fn(target: Handler, mode: String) -> Handler {
 /// to `handle`.
 #ContextKey logger: Handler{minimum: .Info, mode: "json"}
 
+/// `log_record` as one line in `target`'s mode.
+///
+/// ```jet
+/// format(formatter("text"), record(.Info, "up", [LogField]{int("port", 80)})) // => info: up port=80
+/// ```
 format: fn(target: Formatter, log_record: LogRecord) -> String {
     mode: canon_mode(target.mode)
     if mode == "text" { return render_text(log_record) }
     render_json(log_record)
 }
 
+/// Write `log_record` through `target` when its level reaches the handler's
+/// minimum; a `text` handler writes the formatted line as the message.
 handle: fn(target: Handler, log_record: LogRecord, at: SourceLocation{#caller}) -[Log]> {
     if level_rank(log_record.level) < level_rank(target.minimum) {
         return
@@ -1274,48 +1407,52 @@ priv slice_ascii: fn(raw: [U8], start: Int, end: Int) -> String {
     }
 }
 
-priv ascii_lower: fn(text: String) -> String {
-    ^out: [U8]{}
-    loop b in text.bytes() {
-        n: b
-        if n >= 65 && n <= 90 { out.push(U8{n + 32}) } else { out.push(b) }
-    }
-    String.from_bytes(out) !! text.copy()
+// A `setup` sample count: unsigned decimal no wider than an i64, else 0.
+priv sample_count: fn(text: String) -> Int {
+    if !parse.is_digit(text) { return 0 }
+    count: parse.parse_int(text) ?? 0
+    if count > 9223372036854775807 { 0 } else { count }
 }
 
-priv parse_int: fn(text: String) -> Int? {
-    ^n: 0
-    ^any: false
-    loop b in text.bytes() {
-        d: b
-        if d < 48 || d > 57 { return None }
-        if n > 922337203685477580 || (n == 922337203685477580 && d > 7) { return None }
-        n = n * 10 + (d - 48)
-        any = true
-    }
-    if !any { return None }
-    Val(n)
-}
-
+/// `log_record` with `log_field` added after its fields.
+///
+/// ```jet
+/// add(record(.Info, "up", [LogField]{}), int("port", 80)).fields.len() // => 1
+/// ```
 add: fn(log_record: LogRecord, log_field: LogField) -> LogRecord {
     ^fields: normalize_fields(log_record.fields)
     fields.push(normalize_field(log_field))
     LogRecord{level: log_record.level, message: log_record.message.copy(), fields: fields, source_site: log_record.source_site.copy()}
 }
 
+/// `log_record` with every field key put under `prefix` (`http.status`).
+///
+/// ```jet
+/// group(record(.Info, "up", [LogField]{int("status", 200)}), "http").fields[0].key // => http.status
+/// ```
 group: fn(log_record: LogRecord, prefix: String) -> LogRecord {
     ^fields: [LogField]{}
     loop raw in log_record.fields {
         item: normalize_field(raw)
-        fields.push(LogField{key: "{prefix}.{item.key}", value: item.value, kind: item.kind, redacted: item.redacted})
+        fields.push(LogField{key: "{prefix}.{item.key}", value: item.value.copy(), kind: item.kind.copy(), redacted: item.redacted})
     }
     LogRecord{level: log_record.level, message: log_record.message.copy(), fields: fields, source_site: log_record.source_site.copy()}
 }
 
+/// `log_record` with a `time` field holding `timestamp`.
+///
+/// ```jet
+/// time(record(.Info, "up", [LogField]{}), 1700000000).fields[0].key // => time
+/// ```
 time: fn(log_record: LogRecord, timestamp: Int) -> LogRecord {
     add(log_record, int("time", timestamp))
 }
 
+/// `log_record` with no fields, its level, message and source site kept.
+///
+/// ```jet
+/// clear(record(.Info, "up", [LogField]{int("port", 80)})).fields.len() // => 0
+/// ```
 clear: fn(log_record: LogRecord) -> LogRecord {
     LogRecord{level: log_record.level, message: log_record.message.copy(), fields: [LogField]{}, source_site: log_record.source_site.copy()}
 }
@@ -1544,7 +1681,7 @@ priv test_redaction_views: fn(raw_secret: String) -> {scrubbed: Bool, grouped_ok
             kind: .Server,
             start_ns: 10,
             end_ns: 20,
-            attributes: added.fields,
+            attributes: added.fields.copy(),
             status: .Ok,
         },
     })
@@ -1663,7 +1800,7 @@ priv test_absent_views: fn() -> {no_msg_text: String, no_msg_json: String, empty
 #Test("optional versioned source-site states stay separate from event keys and emitter across text, JSON, and OTLP views") {
     sample_source: "fn run() {{\n    log.info(\"placed\")\n}}\n"
     sample_hash: "sha256:{crypto.sha256(sample_source.bytes()).hex()}"
-    loc: SourceLocation{file: "app/orders.jet", line: 2, column: 5, function: "run", module: "app.orders", source_hash: sample_hash}
+    loc: SourceLocation{file: "app/orders.jet", line: 2, column: 5, function: "run", module: "app.orders", source_hash: sample_hash.copy()}
 
     known_site: source_site(emitter: "orders.service", at: loc)
     assert_eq(known_site.version, SOURCE_SITE_SCHEMA_VERSION)
@@ -1740,7 +1877,7 @@ priv test_absent_views: fn() -> {no_msg_text: String, no_msg_json: String, empty
     source_v1: "line1\n    log.info(\"ok\")\nline3\n"
     source_v2: "line1\n    log.info(\"edited\")\nline3\n"
     hash_v1: "sha256:{crypto.sha256(source_v1.bytes()).hex()}"
-    loc: SourceLocation{file: "src/app.jet", line: 2, column: 5, function: "run", module: "app", source_hash: hash_v1}
+    loc: SourceLocation{file: "src/app.jet", line: 2, column: 5, function: "run", module: "app", source_hash: hash_v1.copy()}
     site: source_site(at: loc)
 
     // Matching content verifies and navigates to the exact source line.
@@ -1758,9 +1895,9 @@ priv test_absent_views: fn() -> {no_msg_text: String, no_msg_json: String, empty
     assert(mismatch_ok)
 
     // Fixed Prelude metadata is rejected both on construction and on lookup.
-    prelude_loc: SourceLocation{file: "<corelib>/Core/Prelude/Prelude.jet", line: 149, column: 1, function: "display", module: "core.prelude", source_hash: hash_v1}
+    prelude_loc: SourceLocation{file: "<corelib>/Core/Prelude/Prelude.jet", line: 149, column: 1, function: "display", module: "core.prelude", source_hash: hash_v1.copy()}
     assert(source_site(at: prelude_loc).state == .Unavailable)
-    prelude_loc2: SourceLocation{file: "Core/Prelude/Prelude.jet", line: 149, column: 1, function: "display", module: "core.prelude", source_hash: hash_v1}
+    prelude_loc2: SourceLocation{file: "Core/Prelude/Prelude.jet", line: 149, column: 1, function: "display", module: "core.prelude", source_hash: hash_v1.copy()}
     assert(source_site(at: prelude_loc2).state == .Unavailable)
 
     forged_prelude: SourceSite{

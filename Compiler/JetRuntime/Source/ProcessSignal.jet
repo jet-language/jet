@@ -34,12 +34,10 @@ rt_process_signal_interrupts_address: fn() -> I64 {
 // musl's signal(signal, handler): rt_sigaction with SA_RESTART | SA_RESTORER,
 // an empty mask and the mark restorer, plus SA_ONSTACK so the handler runs on
 // the thread's alternate stack even when the interrupted stack is at its
-// guard. -1 when the kernel refuses.
+// guard. The handler is this runtime's one-word C-ABI export and the
+// restorer its rt_sigreturn rail. -1 when the kernel refuses.
 process_signal_install: fn(signal: I64, handler: I64) -> I64 {
-    ^status: I64{0}
-    #Unsafe("rt_sigaction borrows the four-word action on the stack; handler is this runtime's one-word C-ABI export and the restorer its rt_sigreturn rail") {
-        status = os_syscall_stack4_i64(I64{13}, signal, handler, I64{469762048}, rt_process_signal_restore_address(), I64{0}, I64{8})
-    }
+    status: os_rt_sigaction_i64(signal, handler, I64{469762048}, rt_process_signal_restore_address(), I64{0}, I64{0})
     if (status < I64{0}) { I64{-1} } else { I64{0} }
 }
 
@@ -144,7 +142,7 @@ process_signal_cancel_process: fn() {
         trap_store(interval_value, I64{0})
         trap_store(wrapping(interval_value + I64{8}), I64{10000000})
         loop {
-            slept: host_call(I64{35}, interval_value, interval_value, I64{0})
+            slept: host_sys_nanosleep(interval_value, interval_value)
             if (slept != I64{-4}) { break }
         }
         interrupts: process_signal_interrupt_code
@@ -336,27 +334,19 @@ signal_hub_find: fn(hub: I64, id: I64) -> I64 {
     I64{0}
 }
 
-// Under the hub lock: save the signal's current action, then install the
-// mark handler. The kernel's negative errno when it refuses either.
+// Under the hub lock: install the mark handler, this runtime's one-word
+// C-ABI export returning through its rt_sigreturn rail, and save the
+// signal's previous action into the hub's preallocated table. The kernel's
+// negative errno when it refuses.
 signal_hub_install: fn(hub: I64, number: I64) -> I64 {
     saved: wrapping(sync_load(wrapping(hub + I64{48})) + (number - I64{1}) * I64{32})
-    ^status: I64{0}
-    #Unsafe("rt_sigaction writes the signal's four-word action into the hub's preallocated table and sets none") {
-        status = host_syscall(I64{13}, number, I64{0}, saved, I64{8}, I64{0}, I64{0})
-    }
-    if (status < I64{0}) { return status }
-    #Unsafe("rt_sigaction borrows the four-word action on the stack; the handler is this runtime's one-word C-ABI export and the restorer its rt_sigreturn rail") {
-        status = os_syscall_stack4_i64(I64{13}, number, rt_signal_mark_address(), I64{469762048}, rt_process_signal_restore_address(), I64{0}, I64{8})
-    }
-    status
+    host_sys_rt_sigaction(number, rt_signal_mark_address(), I64{469762048}, rt_process_signal_restore_address(), I64{0}, saved)
 }
 
 // Under the hub lock: the action saved by signal_hub_install again.
 signal_hub_restore: fn(hub: I64, number: I64) {
     saved: wrapping(sync_load(wrapping(hub + I64{48})) + (number - I64{1}) * I64{32})
-    #Unsafe("rt_sigaction reads the saved four-word action from the hub's table and writes no old action") {
-        ^_: host_syscall(I64{13}, number, saved, I64{0}, I64{8}, I64{0}, I64{0})
-    }
+    ^_: host_sys_rt_sigaction(number, sync_load(saved), sync_load(wrapping(saved + I64{8})), sync_load(wrapping(saved + I64{16})), sync_load(wrapping(saved + I64{24})), I64{0})
 }
 
 // Started once, by the first subscribed signal; a failed start is kept and
@@ -444,7 +434,7 @@ signal_hub_dispatch: fn(hub: I64) {
         trap_store(interval_value, I64{0})
         trap_store(wrapping(interval_value + I64{8}), I64{10000000})
         loop {
-            slept: host_call(I64{35}, interval_value, interval_value, I64{0})
+            slept: host_sys_nanosleep(interval_value, interval_value)
             if (slept != I64{-4}) { break }
         }
         signal_hub_dispatch(hub)
@@ -599,11 +589,11 @@ signal_hub_dispatch: fn(hub: I64) {
     handler: if (ignore & I64{255} != I64{0}) { I64{1} } else { I64{0} }
     hub: signal_hub_ensure()
     sync_mutex_lock(wrapping(hub + I64{8}))
-    ^status: I64{-16}
-    if (sync_load(wrapping(sync_load(wrapping(hub + I64{40})) + (native - I64{1}) * I64{8})) == I64{0}) {
-        #Unsafe("rt_sigaction borrows the four-word SIG_IGN or SIG_DFL action on the stack and writes no old action") {
-            status = os_syscall_stack4_i64(I64{13}, native, handler, I64{0}, I64{0}, I64{0}, I64{8})
-        }
+    status: if (sync_load(wrapping(sync_load(wrapping(hub + I64{40})) + (native - I64{1}) * I64{8})) == I64{0}) {
+        // SIG_IGN or SIG_DFL.
+        os_rt_sigaction_i64(native, handler, I64{0}, I64{0}, I64{0}, I64{0})
+    } else {
+        I64{-16}
     }
     sync_mutex_unlock(wrapping(hub + I64{8}))
     host_sample_out(status, available, value, errno)

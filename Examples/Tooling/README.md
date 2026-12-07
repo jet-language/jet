@@ -62,6 +62,7 @@ Run a lesson from the repository root, for example `jet run Examples/Tooling/<Le
 - [Doctests](Testing/Doctests.jet) — doctests.
 - [ExpectedFail](Testing/ExpectedFail.jet) — A marked test runs, stays green while failing, and turns red when the known bug is fixed but the marker remains.
 - [PropertyTests](Testing/PropertyTests.jet) — property tests.
+- [TaskOrders](Testing/TaskOrders.jet) — `#Test("…", reruns: N)` runs a test with tasks in up to N task orders and fails on the first order that fails.
 - [TestCompare](Testing/TestCompare/) — Equal finite samples are an honest matched result, not a universal proof.
 - [TestHistory](Testing/TestHistory/) — One ordinary public strategy owns resource-aware generation, rebuilding, validity, bounds, and weighted distributions.
 - [TestingFakeData](Testing/TestingFakeData.jet)

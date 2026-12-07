@@ -37,5 +37,5 @@ byte; core.crypto exports HMAC with SHA-256 only.
 
 Wycheproof and Mbed TLS suite data are not committed to the repository
 (#6694). The Wycheproof HKDF-SHA-256 and PBKDF2-HMAC-SHA-256 vectors for
-core.crypto's public KDFs run in Core/Net/SSL/TLS.jet's vector tests, which
+core.crypto's public KDFs run in Core/Crypto/Assurance.jet's vector tests, which
 fetch them at test time pinned by SHA-256 (Tests/Vectors/UPSTREAM.md).

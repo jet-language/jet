@@ -37,6 +37,8 @@
     if (body.op === "promote_to_binding") return "promote variable";
     if (body.op === "insert_visible_conversion") return "conversion";
     if (body.op === "extract_inline_expr") return "extract function";
+    if (body.op === "extract_collapsed_region") return "extract helper " + (body.function || "");
+    if (body.op === "inline_helper_call") return "inline helper";
     return String(body.op || "edit").replace(/_/g, " ");
   }
 
@@ -183,12 +185,15 @@
     return editorState.stagedWires.filter((wire) => wire.graph_id === graph.graph_id);
   }
 
+  // A collapsed region is a view over its source span: its nodes are hidden
+  // behind one node whose tunnel pins carry every wire that crosses the span,
+  // named for the value the wire carries.
   function graphWithViewState(graph) {
     if (!graph) return graph;
     const staged = graphStagedNodes(graph);
     const stagedPins = staged.flatMap((node) => node.pins || []);
     const collapsed = (graph.regions || []).filter((region) => region.kind === "collapse");
-    const hiddenIds = new Set();
+    const regionOfNode = new Map();
     const collapsedNodes = [];
     for (const region of collapsed) {
       const inside = (graph.nodes || []).filter((node) =>
@@ -198,7 +203,7 @@
         && node.source_span.start >= region.source_span.start
         && node.source_span.end <= region.source_span.end);
       if (!inside.length) continue;
-      inside.forEach((node) => hiddenIds.add(node.node_id));
+      inside.forEach((node) => regionOfNode.set(node.node_id, region.region_id));
       const first = inside.slice().sort((a, b) => a.source_span.start - b.source_span.start)[0];
       collapsedNodes.push({
         node_id: region.region_id,
@@ -211,13 +216,35 @@
         edit_affordances: ["expand_collapsed_region"]
       });
     }
-    const hiddenPins = new Set((graph.pins || [])
-      .filter((pin) => hiddenIds.has(pin.node_id))
-      .map((pin) => pin.pin_id));
+    const pinById = new Map((graph.pins || []).map((pin) => [pin.pin_id, pin]));
+    const tunnelPins = new Map();
+    const tunnel = (regionId, pin, value, direction) => {
+      const id = regionId + ":" + direction + ":" + pin.pin_id;
+      if (!tunnelPins.has(id)) {
+        tunnelPins.set(id, Object.assign({}, pin, { pin_id: id, node_id: regionId, direction, name: value.name, type: value.type, tunnel_of: pin.pin_id }));
+      }
+      return id;
+    };
+    const wires = [];
+    for (const wire of graph.wires || []) {
+      const from = pinById.get(wire.from_pin);
+      const to = pinById.get(wire.to_pin);
+      const fromRegion = from && regionOfNode.get(from.node_id);
+      const toRegion = to && regionOfNode.get(to.node_id);
+      if (!fromRegion && !toRegion) {
+        wires.push(wire);
+        continue;
+      }
+      if (fromRegion === toRegion) continue;
+      wires.push(Object.assign({}, wire, {
+        from_pin: fromRegion ? tunnel(fromRegion, from, from, "output") : wire.from_pin,
+        to_pin: toRegion ? tunnel(toRegion, to, from || to, "input") : wire.to_pin
+      }));
+    }
     return Object.assign({}, graph, {
-      nodes: (graph.nodes || []).filter((node) => !hiddenIds.has(node.node_id)).concat(collapsedNodes, staged),
-      pins: (graph.pins || []).filter((pin) => !hiddenPins.has(pin.pin_id)).concat(stagedPins),
-      wires: (graph.wires || []).filter((wire) => !hiddenPins.has(wire.from_pin) && !hiddenPins.has(wire.to_pin)).concat(graphStagedWires(graph))
+      nodes: (graph.nodes || []).filter((node) => !regionOfNode.has(node.node_id)).concat(collapsedNodes, staged),
+      pins: (graph.pins || []).filter((pin) => !regionOfNode.has(pin.node_id)).concat(Array.from(tunnelPins.values()), stagedPins),
+      wires: wires.concat(graphStagedWires(graph))
     });
   }
 

@@ -1,0 +1,26 @@
+# `jet check --listen -`: hello, `update` (a check of the files the command
+# line names), a typed `check{selection}`, a malformed line answered with an
+# E2104 report while the session continues, cancel, exit, and EOF.
+fixture: Fixtures/App
+env: NO_COLOR=1
+write: broken.jet = "run: fn() { print(missing_name) }\n"
+
+step: jet check main.jet --listen - --session off
+stdin: listen_check.stdin
+exit: 0
+stdout: ~ "\"schema\":\"jet.session.v1\",\"kind\":\"hello\"" # the session opens with a hello
+stdout: ~ "\"version\":\"" # hello names the compiler's release
+json: stdout ndjson $[?schema="jet.report/v4"][?message~="malformed"] #= 1 # the malformed line gets one report
+json: stdout ndjson $[?event="check.finished"] #= 2 # the update and the typed check both ran after the malformed line
+json: stdout ndjson $[?event="check.finished"][0].data.ok = true # update checks main.jet from the command line
+json: stdout ndjson $[?event="check.finished"][1].data.ok = false # check{selection} checks broken.jet instead
+json: stdout ndjson $[?schema="jet.report/v4"][?message~="missing_name"] #= 1 # the selection's diagnostic is reported
+json: stdout ndjson $[?event="build.finished"] #= 0 # check writes no artifacts
+stdout: ~ "\"id\":4,\"status\":\"canceled\"" # cancel answers canceled
+stdout: ~ "\"id\":5,\"status\":\"ok\"" # exit closes the session
+
+step: jet check main.jet --listen - --session off
+stdin: listen_eof.stdin
+exit: 0
+json: stdout ndjson $[?event="check.finished"][0].data.ok = true # the update before EOF is answered
+stdout: ~ "\"id\":2,\"status\":\"ok\"" # EOF ends the session with status 0

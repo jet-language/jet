@@ -549,6 +549,13 @@ channel_receive: fn(channel_value: I64, out: I64) -> Bool {
             sync_mutex_unlock(channel_value)
             break
         }
+        // A test's reruns (TestSchedule.jet): the task blocks in the
+        // schedule until a send, close or sender drop lets it try again.
+        if (replay_mode == REPLAY_SCHEDULE && object != I64{0}) {
+            sync_mutex_unlock(channel_value)
+            if schedule_block(REPLAY_RECEIVE, object) { skip }
+            sync_mutex_lock(channel_value)
+        }
         if (slot == I64{0}) {
             slot = sync_park_new()
             node = channel_wait_new(slot)
@@ -632,6 +639,12 @@ channel_receive: fn(channel_value: I64, out: I64) -> Bool {
             accepted = I64{1}
             break
         }
+        // A test's reruns: blocked until a receive makes room.
+        if (replay_mode == REPLAY_SCHEDULE && object != I64{0}) {
+            sync_mutex_unlock(channel_value)
+            if schedule_block(REPLAY_SEND, object) { skip }
+            sync_mutex_lock(channel_value)
+        }
         if (park == I64{0}) {
             park = sync_park_new()
             node = channel_wait_new(park)
@@ -699,7 +712,9 @@ channel_receive: fn(channel_value: I64, out: I64) -> Bool {
 
 #Export(c) jet_rt_native_sender_close: fn(channel_value: I64) { channel_close(channel_value, false) }
 
-#Export(c) jet_rt_native_receiver_close: fn(channel_value: I64) { channel_close(channel_value, false) }
+// Closing from the receiving end is the cancellation (tasks.cancel): it marks
+// canceled96 as well, so `is_canceled` tells it from a close by the senders.
+#Export(c) jet_rt_native_receiver_close: fn(channel_value: I64) { channel_close(channel_value, true) }
 
 #Export(c) jet_rt_native_sender_clone: fn(channel_value: I64) -> I64 {
     channel_retain(channel_value)
@@ -865,6 +880,13 @@ channel_reserve_send: fn(channel_value: I64, meta: I64) -> I64 {
             sync_mutex_unlock(channel_value)
             break
         }
+        // A test's reruns: blocked until a receive makes room.
+        object: sync_load(wrapping(channel_value + I64{160}))
+        if (replay_mode == REPLAY_SCHEDULE && object != I64{0}) {
+            sync_mutex_unlock(channel_value)
+            if schedule_block(REPLAY_SEND, object) { skip }
+            sync_mutex_lock(channel_value)
+        }
         if (park == I64{0}) {
             park = sync_park_new()
             node = channel_wait_new(park)
@@ -983,14 +1005,14 @@ channel_select_replayed: fn(receivers: I64, count: I64, arm: I64, value: I64) ->
     if (chosen == REPLAY_SELECT_CLOSED) { return I64{2} }
     ^payload: I64{0}
     if (chosen < count) {
-        channel: sync_load(wrapping(receivers + chosen * I64{8}))
-        sync_mutex_lock(channel)
-        if (sync_load(wrapping(channel + I64{16})) != I64{0}) {
-            payload = coll_slot_new(sync_load(wrapping(channel + I64{56})))
-            ^_: channel_pop_locked(channel, payload)
+        chan: sync_load(wrapping(receivers + chosen * I64{8}))
+        sync_mutex_lock(chan)
+        if (sync_load(wrapping(chan + I64{16})) != I64{0}) {
+            payload = coll_slot_new(sync_load(wrapping(chan + I64{56})))
+            ^_: channel_pop_locked(chan, payload)
         }
-        channel_update(channel)
-        sync_mutex_unlock(channel)
+        channel_update(chan)
+        sync_mutex_unlock(chan)
         if (payload == I64{0}) {
             replay_mismatch(REPLAY_SELECT + REPLAY_FAILED, chosen)
             return I64{0}
@@ -1068,13 +1090,13 @@ channel_select_drop_inputs: fn(receivers: I64, count: I64, capacity: I64, conver
         }
         at = I64{0}
         loop at < count {
-            channel: sync_load(wrapping(receivers + at * I64{8}))
+            chan: sync_load(wrapping(receivers + at * I64{8}))
             node: registrations + at * I64{24}
             sync_store(wrapping(node + I64{8}), park)
-            sync_mutex_lock(channel)
-            channel_wait_add(channel, node, false)
-            channel_update(channel)
-            sync_mutex_unlock(channel)
+            sync_mutex_lock(chan)
+            channel_wait_add(chan, node, false)
+            channel_update(chan)
+            sync_mutex_unlock(chan)
             at += I64{1}
         }
         at = I64{0}
@@ -1089,26 +1111,29 @@ channel_select_drop_inputs: fn(receivers: I64, count: I64, capacity: I64, conver
             }
             at = I64{0}
             loop at < count {
-                channel: sync_load(wrapping(receivers + at * I64{8}))
+                chan: sync_load(wrapping(receivers + at * I64{8}))
                 node: registrations + at * I64{24}
-                sync_mutex_lock(channel)
+                sync_mutex_lock(chan)
                 if ((sync_load(wrapping(node + I64{16})) & I64{1}) == I64{0}) {
-                    channel_wait_add(channel, node, false)
+                    channel_wait_add(chan, node, false)
                 }
-                sync_mutex_unlock(channel)
+                sync_mutex_unlock(chan)
                 at += I64{1}
             }
             // Reprobe after registration: close/send racing registration must
             // never disappear between the initial probe and first park.
             result = channel_select_probe(receivers, count, converted, timer_count, sync_now_ns(), arm, value)
             if (result != I64{0}) { break }
+            // A test's reruns: blocked until a step on a channel; a timer
+            // arm's wait is the clock's, which the reruns don't order.
+            if (replay_mode == REPLAY_SCHEDULE && timer_count == I64{0} && schedule_block(REPLAY_SELECT, REPLAY_SCHEDULE_ANY)) { skip }
             if (scheduler_yield(reason, park, I64{-1}) != I64{0}) { break }
         }
         jet_rt_string_drop(reason)
         at = I64{0}
         loop at < count {
-            channel: sync_load(wrapping(receivers + at * I64{8}))
-            channel_select_remove(channel, wrapping(registrations + at * I64{24}))
+            chan: sync_load(wrapping(receivers + at * I64{8}))
+            channel_select_remove(chan, wrapping(registrations + at * I64{24}))
             at += I64{1}
         }
         at = I64{0}

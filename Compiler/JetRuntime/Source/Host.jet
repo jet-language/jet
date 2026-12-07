@@ -51,10 +51,9 @@ HOST_ROOT_BYTES: I64{69632}
     // exists.
     root: alloc_map(HOST_ROOT_BYTES, HOST_ROOT_BYTES)
     // TCGETS identifies the stream once; any failure means non-terminal.
-    ^tty: I64{0}
-    #Unsafe("TCGETS writes its termios into the fresh mapping's scratch at 32 and retains no pointer") {
-        tty = host_syscall(I64{16}, I64{1}, I64{21505}, wrapping(root + I64{32}), I64{0}, I64{0}, I64{0})
-    }
+    // TCGETS writes its termios into the fresh mapping's scratch at 32 and
+    // retains no pointer.
+    tty: host_sys_ioctl(I64{1}, I64{21505}, wrapping(root + I64{32}))
     rt_text_store(wrapping(root + I64{16}), if (tty == I64{0}) { I64{1} } else { I64{0} })
     #Unsafe("runtime startup publishes the root before any program thread exists") {
         host_root = root
@@ -67,10 +66,9 @@ HOST_ROOT_BYTES: I64{69632}
 // reader therefore reaches a program as EPIPE, which host_print_failed turns
 // into status 141, as SIGPIPE's default action would end it.
 #Export(c) jet_rt_host_program_start: fn() {
-    #Unsafe("rt_sigaction synchronously borrows the four-word SIG_IGN action; no signal handler or restorer runs for ignored SIGPIPE") {
-        status: os_syscall_stack4_i64(I64{13}, I64{13}, I64{1}, I64{0}, I64{0}, I64{0}, I64{8})
-        if (status < I64{0}) { host_sigpipe_refused() }
-    }
+    // SIG_IGN: no signal handler or restorer runs for ignored SIGPIPE.
+    status: os_rt_sigaction_i64(I64{13}, I64{1}, I64{0}, I64{0}, I64{0}, I64{0})
+    if (status < I64{0}) { host_sigpipe_refused() }
     // The init arrays ran first and mapped the root (jet_rt_host_init).
     if (host_root != I64{0}) { rt_text_store(wrapping(host_root + HOST_PROGRAM_MAIN), I64{1}) }
 }
@@ -86,36 +84,33 @@ HOST_WRITE_ZERO: I64{-4096}
 
 host_write_all: fn(fd: I64, bytes: I64, length: I64) -> I64 {
     ^at: I64{0}
-    #Unsafe("the caller lends length readable bytes for the complete synchronous write") {
-        loop at < length {
-            count: host_syscall(I64{1}, fd, wrapping(bytes + at), wrapping(length - at), I64{0}, I64{0}, I64{0})
-            if (count == I64{-4}) { skip }
-            if (count < I64{0}) { return count }
-            if (count == I64{0}) { return HOST_WRITE_ZERO }
-            at = wrapping(at + count)
-        }
+    loop at < length {
+        count: host_sys_write(fd, wrapping(bytes + at), wrapping(length - at))
+        if (count == I64{-4}) { skip }
+        if (count < I64{0}) { return count }
+        if (count == I64{0}) { return HOST_WRITE_ZERO }
+        at = wrapping(at + count)
     }
     I64{0}
 }
 
 // `length` bytes, then an LF, to `fd` with no buffer, a writev a pass
-// (os_write_line_i64), retrying interrupted ones: 0, -errno or
+// (os_writev_i64 with word 10), retrying interrupted ones: 0, -errno or
 // HOST_WRITE_ZERO, as host_write_all. Under `jet perf run` each writev is
-// counted and timed as HostProcess.jet host_syscall counts its calls.
+// counted and timed as a HostSyscalls.jet wrapper counts its call.
 host_write_line: fn(fd: I64, bytes: I64, length: I64) -> I64 {
-    #Unsafe("the caller lends length readable bytes; writev borrows its own LF until return") {
-        ^at: I64{0}
-        loop at <= length {
-            table: perf_system
-            row: if (table == I64{0}) { I64{0} } else { perf_syscall_row(table, I64{20}) }
-            began: if (row == I64{0}) { I64{0} } else { perf_syscall_now() }
-            count: os_write_line_i64(fd, wrapping(bytes + at), wrapping(length - at))
-            perf_syscall_spent(row, began)
-            if (count == I64{-4}) { skip }
-            if (count == I64{0}) { return HOST_WRITE_ZERO }
-            if (count < I64{0}) { return count }
-            at = wrapping(at + count)
-        }
+    // The caller lends length readable bytes.
+    ^at: I64{0}
+    loop at <= length {
+        table: perf_system
+        row: if (table == I64{0}) { I64{0} } else { perf_syscall_row(table, I64{20}) }
+        began: if (row == I64{0}) { I64{0} } else { perf_syscall_now() }
+        count: os_writev_i64(fd, wrapping(bytes + at), wrapping(length - at), I64{10}, I64{1})
+        perf_syscall_spent(row, began)
+        if (count == I64{-4}) { skip }
+        if (count == I64{0}) { return HOST_WRITE_ZERO }
+        if (count < I64{0}) { return count }
+        at = wrapping(at + count)
     }
     I64{0}
 }
@@ -161,32 +156,30 @@ priv _host_stdout_direct_write: fn(value: I64) {
 // pending suffix, not duplicates. A failure is also stored at
 // HOST_STDOUT_FAILURE.
 host_stdout_flush_locked: fn() -> I64 {
-    #Unsafe("the output lock exclusively owns the initialized buffer and length; write borrows its pending bytes") {
-        length: rt_text_word(wrapping(host_root + I64{8}))
-        bytes: wrapping(host_root + I64{128})
-        ^at: I64{0}
-        ^failure: I64{0}
-        loop at < length {
-            count: host_syscall(I64{1}, I64{1}, wrapping(bytes + at), wrapping(length - at), I64{0}, I64{0}, I64{0})
-            if (count == I64{-4}) { skip }
-            if (count <= I64{0}) {
-                failure = if (count == I64{0}) { HOST_WRITE_ZERO } else { count }
-                break
-            }
-            at = wrapping(at + count)
+    length: rt_text_word(wrapping(host_root + I64{8}))
+    bytes: wrapping(host_root + I64{128})
+    ^at: I64{0}
+    ^failure: I64{0}
+    loop at < length {
+        count: host_sys_write(I64{1}, wrapping(bytes + at), wrapping(length - at))
+        if (count == I64{-4}) { skip }
+        if (count <= I64{0}) {
+            failure = if (count == I64{0}) { HOST_WRITE_ZERO } else { count }
+            break
         }
-        if (failure != I64{0}) { rt_text_store(wrapping(host_root + HOST_STDOUT_FAILURE), failure) }
-        remaining: wrapping(length - at)
-        if (at != I64{0}) {
-            ^index: I64{0}
-            loop index < remaining {
-                rt_text_put(wrapping(bytes + index), rt_text_byte(wrapping(wrapping(bytes + at) + index)))
-                index = wrapping(index + I64{1})
-            }
-        }
-        rt_text_store(wrapping(host_root + I64{8}), remaining)
-        return failure
+        at = wrapping(at + count)
     }
+    if (failure != I64{0}) { rt_text_store(wrapping(host_root + HOST_STDOUT_FAILURE), failure) }
+    remaining: wrapping(length - at)
+    if (at != I64{0}) {
+        ^index: I64{0}
+        loop index < remaining {
+            rt_text_put(wrapping(bytes + index), rt_text_byte(wrapping(wrapping(bytes + at) + index)))
+            index = wrapping(index + I64{1})
+        }
+    }
+    rt_text_store(wrapping(host_root + I64{8}), remaining)
+    failure
 }
 
 // Bytes are borrowed, never copied into an intermediate String/line
@@ -310,11 +303,10 @@ host_stderr_line: fn(bytes: I64, length: I64) -> I64 {
 
 host_is_tty: fn(fd: I64) -> Bool {
     host_lock()
-    #Unsafe("the held host lock lends enough scratch for Linux TCGETS") {
-        result: host_syscall(I64{16}, fd, I64{21505}, wrapping(host_root + I64{32}), I64{0}, I64{0}, I64{0})
-        host_unlock()
-        return result == I64{0}
-    }
+    // The held host lock lends enough scratch for Linux TCGETS.
+    result: host_sys_ioctl(fd, I64{21505}, wrapping(host_root + I64{32}))
+    host_unlock()
+    return result == I64{0}
 }
 
 // Runtime-private host fact for TUI capability sampling: raw native fd, not Int.
@@ -396,7 +388,7 @@ host_print_failed: fn(failure: I64) {
         if (owner != I64{0} && owner != tid) {
             // Another thread's failed print owns the report and the exit:
             // park until its exit_group ends the process, writing nothing.
-            loop { ^_: trap_syscall(I64{34}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0}) }
+            loop { ^_: host_sys_pause() }
         }
     }
     status: if (failure == HOST_EPIPE) { HOST_EXIT_BROKEN_PIPE } else { EXIT_USER_ERROR }

@@ -1,0 +1,102 @@
+// CLI flag ownership derives from the compiler's command declarations. Each
+// `With <forms>: ` clause of a flag row (JET_CLI_FLAGS) names, in every form,
+// a command JET_CLI_COMMANDS declares, one of its actions or the word an
+// action dispatches as, so the commands a flag belongs to are read from
+// those declarations and none is lost to a misspelled form. A form of flags
+// alone (`emit --ast/--ir`) continues the command of the form before it.
+// The application's command schemas (core.args, core.cli) and the
+// `jet.status/v1` output envelope stay apart from the compiler's command
+// table: neither side names the other.
+use {
+    cfd_files: core.files
+    guards.[guards_enter_root]
+    jet_foundation.[JET_CLI_COMMANDS, JET_CLI_FLAGS, JET_CLI_HANDLERS]
+}
+
+// The application's command schema sources.
+CFD_APP_SCHEMAS: [String]{"Core/Args/Args.jet", "Core/CLI/CLI.jet"}
+
+// The compiler's command declarations.
+CFD_COMMAND_TABLE: "Compiler/JetFoundation/Source/Registry/CLICommands.jet"
+
+// The home of the `jet.status/v1` output envelope.
+CFD_ENVELOPE: "Compiler/JetCLI/Source/CLI/Status.jet"
+
+// Whether `word` names a declared command, one of its actions or the word an
+// action dispatches as.
+cfd_declared: fn(word: String) -> Bool {
+    loop command in JET_CLI_COMMANDS {
+        if command.name == word { return true }
+        loop action in command.actions {
+            if action.name == word { return true }
+        }
+    }
+    loop handler in JET_CLI_HANDLERS {
+        if handler.dispatch_word == word { return true }
+    }
+    false
+}
+
+// Each form of `help`'s `With <forms>: ` clauses that names no declared
+// command, as a finding about flag `long`.
+cfd_unowned: fn(long: String, help: String) -> [String] {
+    ^found: [String]{}
+    loop clause in help.split("; ").to_list() {
+        if !clause.starts_with("With ") && !clause.starts_with("with ") { skip }
+        parts: clause.slice(5..<clause.len()).split(":").to_list()
+        if parts.len() < 2 { skip }
+        ^owned: false
+        loop form in parts[0].split("/").to_list() {
+            ^named: false
+            ^flags_only: true
+            loop word in form.split(" ").to_list() {
+                if cfd_declared(word) { named = true }
+                if !word.starts_with("-") { flags_only = false }
+            }
+            if {
+                named -> owned = true
+                !flags_only || !owned -> found.push("`{long}`: `{form}` in `With {parts[0]}:` names no declared command")
+                else -> {}
+            }
+        }
+    }
+    found
+}
+
+// The names in `needles` that the file at `path` holds, as findings.
+cfd_named: fn(path: String, needles: [String]) -> [String] {
+    text: cfd_files.read(path) !! panic("read {path}: {err}")
+    ^found: [String]{}
+    loop needle in needles {
+        if text.contains(needle) { found.push("{path} names `{needle}`") }
+    }
+    found
+}
+
+#Test("cli_flags_from_command_declarations: every flag's scope names commands the registry declares") {
+    ^found: [String]{}
+    loop row in JET_CLI_FLAGS {
+        loop finding in cfd_unowned(row.long, row.help) { found.push(finding) }
+    }
+    assert(found.len() == 0, "{found.len()} flag scopes name no declared command:\n{found.join("\n")}")
+}
+
+#Test("cli_flags_from_command_declarations: a scope form names its owner or continues the form before it") {
+    assert_eq(cfd_unowned("--x", "With emit --ast/--ir: Print"), [String]{})
+    assert_eq(cfd_unowned("--x", "With fix: Apply; with help: List"), [String]{})
+    assert_eq(cfd_unowned("--x", "With biuld: Build"), [String]{"`--x`: `biuld` in `With biuld:` names no declared command"})
+    assert_eq(cfd_unowned("--x", "With --ir/build: Print"), [String]{"`--x`: `--ir` in `With --ir/build:` names no declared command"})
+}
+
+#Test("cli_flags_from_command_declarations: application schemas, the output envelope and the command table stay apart") {
+    guards_enter_root()
+    ^found: [String]{}
+    loop path in CFD_APP_SCHEMAS {
+        loop finding in cfd_named(path, [String]{"JET_CLI_FLAGS", "JetCLIFlagSpec", "JET_CLI_COMMANDS", "JetCLICommandSpec", "jet_foundation", "jet.status/v1"}) {
+            found.push(finding)
+        }
+    }
+    loop finding in cfd_named(CFD_COMMAND_TABLE, [String]{"core.args", "CLISpec", "ArgsSpec", "jet.status/v1"}) { found.push(finding) }
+    loop finding in cfd_named(CFD_ENVELOPE, [String]{"JET_CLI_FLAGS", "jet_cli_flag_rows", "JET_CLI_COMMANDS"}) { found.push(finding) }
+    assert(found.len() == 0, "{found.len()} crossings between the command table, the app schemas and the envelope:\n{found.join("\n")}")
+}

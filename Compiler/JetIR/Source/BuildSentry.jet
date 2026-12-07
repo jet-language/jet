@@ -1,15 +1,17 @@
-use jet_foundation.[TUnsafeGate, Type, TYPE_ID_BOOL, TYPE_ID_U8, TypeID, TypeView]
+use jet_foundation.[FnBody, module_is_core, TUnsafeGate, Type, TYPE_ID_BOOL, TYPE_ID_U8, TypeID, TypeView]
 
 // ---------------------------------------------------------------------------
 // The memory sentry (JetRuntime Sentry.jet) under a program or test image
 // (IRProgram.sentries). An `#Unsafe` block enters a sentry gate naming its
 // file, line and audit text, saved in a stack area the block's exits restore
-// (ir_tx_leave_scopes). A function that takes raw addresses opens a sentry
-// stack frame, and each `*x` / `mem.address_of(place)` registers the
-// storage it names in it, so a pointer that outlives the frame faults. A
+// (ir_tx_leave_scopes), and an `#Unsafe("audit")` function outside Core
+// enters its own gate the same way, so a fault in its body names its own
+// audit rather than its caller's. A function that takes raw addresses opens
+// a sentry stack frame, and each `*x` / `mem.address_of(place)` registers
+// the storage it names in it, so a pointer that outlives the frame faults. A
 // raw read or a volatile access is checked against the gate in force (a
-// caller's, inside an `#Unsafe` function) and stops the run on a fault;
-// outside an enabled gate the check passes.
+// Core `#Unsafe` function's caller's) and stops the run on a fault; outside
+// an enabled gate the check passes.
 //
 // A dev build keeps the sentry at every optimization level. A release
 // build keeps it only when it is hardened (`policy.harden` or the
@@ -45,6 +47,27 @@ ir_unsafe_scope: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, gate: TUnsafeGate
         ir_stmts(^m, p, ^b, body)
         return
     }
+    save: ir_sentry_gate_enter(^m, p, ^b, gate)
+    ir_sentry_body(^m, p, ^b, save, body)
+}
+
+// On entry to an `#Unsafe("audit")` function outside Core: its body runs
+// under its own gate, which every return and stop edge leaves
+// (IRTxFrame.sentry), so the gate it replaced comes back. A Core `#Unsafe`
+// function keeps its caller's gate: the caller's audit is the one a fault
+// there names.
+ir_sentry_function_gate: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, function: FnBody) {
+    if !p.sentries || module_is_core(function.module_identity) {
+        return
+    }
+    gate: function.unsafe_gate ?? return
+    save: ir_sentry_gate_enter(^m, p, ^b, gate)
+    b.transactions.push(IRTxFrame{stm: -1, snapshots: [IRTxSnapshot]{}, loops: 0, shield: false, deadline: -1, sentry: save})
+}
+
+// Enters `gate`, saving the gate it replaces in a new stack save area,
+// which it returns.
+ir_sentry_gate_enter: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, gate: TUnsafeGate) -> Int {
     save: ir_sentry_save(^m, ^b)
     file: ir_static_text(p, ^m, ^b, gate.file)
     reason: ir_static_text(p, ^m, ^b, gate.reason)
@@ -52,7 +75,7 @@ ir_unsafe_scope: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, gate: TUnsafeGate
     fenced: ir_word_const(^m, ^b, if gate.fenced { 1 } else { 0 })
     line: ir_word_const(^m, ^b, gate.line)
     _: ir_runtime(^m, ^b, "jet_rt_sentry_scope_enter", [Int]{save, enabled, fenced, file[0], file[1], line, reason[0], reason[1]}, -1)
-    ir_sentry_body(^m, p, ^b, save, body)
+    save
 }
 
 // The stack save area of the gate a scope replaces: seven words.

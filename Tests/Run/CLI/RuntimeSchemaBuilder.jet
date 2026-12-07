@@ -1,0 +1,72 @@
+// A schema known only at run time. Each line of a table declares one input
+// as `kind|name|help|meta|extra`; the builder assembles the spec, and the
+// same Core parser that `#CLI` entries use reads argv against it. A refusal
+// prints without the usage after it and the help without its usage line,
+// since both name the program argv[0] runs as.
+use args: core.args
+
+TABLE: "short|verbose|print extra detail|v\nflag|dry-run|show what would change\nint|retries|attempts before giving up|N\nrepeat|host|target host|HOST\nchoice|level|log level|LEVEL|quiet,info,debug\ndefault|region|deploy region|REGION|eu\npositional|plan|plan file"
+
+// The spec `table` declares.
+schema: fn(table: String) -> ArgsSpec {
+    ^built: args.spec().description("Applies a plan to hosts.")
+    loop line in table.split("\n") {
+        ^cells: [String]{}
+        loop cell in line.split("|") { cells.push(cell.copy()) }
+        built = if cells[0] == {
+            "short" -> built.flag_short(cells[1], cells[3], cells[2])
+            "flag" -> built.flag(cells[1], cells[2])
+            "int" -> built.option_int(cells[1], cells[2], cells[3])
+            "repeat" -> built.repeat(cells[1], cells[2], cells[3])
+            "choice" -> built.option_choice(cells[1], cells[2], cells[3], cells[4])
+            "default" -> built.option_default(cells[1], cells[2], cells[3], cells[4])
+            else -> built.positional(cells[1], cells[2])
+        }
+    }
+    built
+}
+
+// The refusal `spec` gives `words`, or "parsed".
+refusal: fn(spec: ArgsSpec, words: [String]) -> String {
+    ^text: "parsed"
+    if spec.parse(words) == {
+        .Ok(_) -> {}
+        .Err(e) -> {
+            loop part in e.message.split("\n\nUsage: ") {
+                text = part.copy()
+                break
+            }
+        }
+    }
+    text
+}
+
+run: fn() {
+    spec: schema(TABLE)
+    parsed: spec.parse(["-v", "--retries", "3", "--host", "a.example", "--host=b.example", "--level", "debug", "deploy.plan"]) !! panic("{err}")
+    print(parsed.flag("verbose"))
+    print(parsed.flag("dry-run"))
+    print(parsed.option_int("retries") ?? 0)
+    print(parsed.options("host").join(","))
+    print(parsed.option("level") ?? "")
+    print(parsed.option("region") ?? "")
+    print(parsed.positional(0) ?? "")
+    print(parsed.option("plan") ?? "")
+
+    print(refusal(spec, ["--retries", "two", "p"]))
+    print(refusal(spec, ["--level", "loud", "p"]))
+    print(refusal(spec, ["--dry-run=yes", "p"]))
+    print(refusal(spec, ["--hots", "x", "p"]))
+    print(refusal(spec, ["-x", "p"]))
+    print(refusal(spec, [String]{}))
+    print(refusal(spec, ["p", "q"]))
+
+    print(spec.completion("bash"))
+    ^shown: [String]{}
+    ^k: 0
+    loop line in spec.help().split("\n") {
+        if k > 0 { shown.push(line.copy()) }
+        k += 1
+    }
+    print(shown.join("\n").trim_end())
+}

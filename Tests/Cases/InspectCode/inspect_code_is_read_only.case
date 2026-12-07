@@ -1,0 +1,44 @@
+# `jet inspect code` only reads: it never builds, runs, or writes. Asked
+# before any build it answers `missing` and leaves no `.jet` behind; after a
+# build it reads the retained image without running the program and leaves
+# the image and the record index byte for byte as they were, and an edited
+# source makes it answer `stale` instead of building again.
+write: main.jet = "run: fn() {\n    print(\"PROGRAM_MARKER_NEVER_RUN\")\n}\n"
+
+step before_build: jet inspect code main.jet
+env: NO_COLOR=1
+exit: 1
+stdout: ~ "code main.jet: missing"
+stdout: !~ "PROGRAM_MARKER_NEVER_RUN"
+file: .jet absent
+
+step before_build_json: jet inspect code main.jet --json
+env: NO_COLOR=1
+exit: 1
+file: .jet absent
+
+step build: jet build -O0 main.jet
+env: NO_COLOR=1
+exit: 0
+capture: bin = sha256 file .jet/build/main
+capture: index = sha256 file .jet/records/index.jsonl
+
+step inspect: jet inspect code main.jet --json
+env: NO_COLOR=1
+exit: 0
+stdout: !~ "PROGRAM_MARKER_NEVER_RUN"
+stderr: !~ "PROGRAM_MARKER_NEVER_RUN"
+file: .jet/build/main sha256 = "{cap:bin}"
+file: .jet/records/index.jsonl sha256 = "{cap:index}"
+file: .jet/code absent
+file: .jet/records/code-generations.jsonl absent
+
+write: main.jet = "run: fn() {\n    print(\"PROGRAM_MARKER_EDITED\")\n}\n"
+
+step edited: jet inspect code main.jet
+env: NO_COLOR=1
+exit: 1
+stdout: ~ "code main.jet: stale"
+stdout: !~ "PROGRAM_MARKER"
+file: .jet/build/main sha256 = "{cap:bin}"
+file: .jet/records/index.jsonl sha256 = "{cap:index}"

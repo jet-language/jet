@@ -286,7 +286,8 @@ semindex_local_obligations_build: fn(modules: [JetDriverDocModule]) -> SemLocalO
 
 // Clean-check publication gate for editor / LSP surfaces.
 // Invalid input never publishes recovered partial checker state as fresh: it
-// returns either `stale` over the last clean-checked snapshot or `unavailable`.
+// returns either `stale` over the last clean-checked snapshot or no points,
+// with coverage `invalid`.
 // An edit that changes `current_sha256` against retained facts likewise marks
 // the retained snapshot `stale`.
 semindex_local_obligations_for_editor: fn(current_valid: Bool, current: SemLocalObligationsReport?, last_good: SemLocalObligationsReport?, source_id: String, current_sha256: String) -> SemLocalObligationsReport {
@@ -358,7 +359,12 @@ semindex_local_obligations_for_editor: fn(current_valid: Bool, current: SemLocal
             }
         }
     }
-    semindex_local_obligations_unavailable("clean_check_required")
+    if current_valid { return semindex_local_obligations_unavailable("clean_check_required") }
+    // Input that fails its check and has no clean snapshot before it: no
+    // current facts, and coverage names why rather than reading as empty.
+    ^invalid: semindex_local_obligations_unavailable("invalid_input_no_clean_check")
+    invalid.coverage = "invalid"
+    invalid
 }
 
 // Lookup one selected statement point by source, byte offset, and edge (`before` or `after`).
@@ -514,11 +520,19 @@ semindex_local_obligations_json: fn(report: SemLocalObligationsReport) -> String
     assert(invalid_with_last.points.len() == 1)
     assert(invalid_with_last.points[0].freshness == "stale")
 
-    // 4. Invalid editor input with no last clean snapshot -> unavailable (never empty checked!).
+    // 4. Invalid editor input with no last clean snapshot -> no current facts,
+    // coverage `invalid` (never empty checked!).
     invalid_none: semindex_local_obligations_for_editor(false, None, None, "app/main.jet", "bad999")
     assert(invalid_none.freshness == "unavailable")
-    assert(invalid_none.coverage == "unavailable")
+    assert(invalid_none.coverage == "invalid")
+    assert(invalid_none.reason == "invalid_input_no_clean_check")
     assert(invalid_none.points.len() == 0)
+
+    // 4b. A clean check without an index projection stays `unavailable`.
+    unchecked: semindex_local_obligations_for_editor(true, Val(semindex_local_obligations_unavailable("unchecked")), None, "app/main.jet", "abc123")
+    assert(unchecked.freshness == "unavailable")
+    assert(unchecked.coverage == "unavailable")
+    assert(unchecked.reason == "unchecked")
 
     // 5. JSON encoding preserves schema, static_derivation, not_observed, and coverage fields.
     encoded: semindex_local_obligations_json(fresh)

@@ -110,14 +110,14 @@ store_write_nar_file: fn(root: String, destination: String) -> NarStats StoreErr
 // Read a NAR, fully validate it, and publish the decoded tree at
 // `destination`, which must not already exist.
 store_read_nar: fn(bytes: [U8], destination: String) -> NarStats StoreError! {
-    decoded: store_decode_nar_with_mode(bytes, false)!
+    decoded: store_decode_nar(bytes)!
     store_nar_publish_decoded_node(decoded.node, destination)!
     Ok(decoded.stats)
 }
 
 // Validate a NAR byte stream without materializing it.
 store_validate_nar: fn(bytes: [U8]) -> NarStats StoreError! {
-    Ok(store_decode_nar_with_mode(bytes, false)!.stats)
+    Ok(store_decode_nar(bytes)!.stats)
 }
 
 // Read and stage a NAR file before atomically publishing its decoded tree.
@@ -130,7 +130,7 @@ store_nar_digest: fn(bytes: [U8]) -> String { store_nar_digest_for(bytes) }
 
 store_nar_digest_for: fn(bytes: [U8]) -> String { "sha256:{store_sha256_hex(bytes)}" }
 
-store_decode_nar_with_mode: fn(bytes: [U8], allow_nix_store_symlinks: Bool) -> {node: NarNode, stats: NarStats} StoreError! {
+store_decode_nar: fn(bytes: [U8], *, allow_nix_store_symlinks: Bool{false}) -> {node: NarNode, stats: NarStats} StoreError! {
     if bytes.len() > STORE_MAX_NAR_BYTES {
         return Err(store_nar_invalid("NAR exceeds the 1 GiB limit"))
     }
@@ -364,14 +364,10 @@ store_nar_bytes_less: fn(left: [U8], right: [U8]) -> Bool {
 
 // Decode a NAR directly from a bounded source into a fresh destination.
 // Metadata is bounded separately and regular-file contents are copied in
-// fixed-size chunks; the whole archive is never retained in memory.
-store_read_nar_stream: fn(source: ^^NarByteSource, destination: String, expected_nar_size: Int) -> NarStats StoreError! {
-    store_read_nar_stream_with_mode(source, destination, expected_nar_size, false)!
-}
-
-// Read a NAR with the POSIX-only allowances used by standard Nix cache
-// admission. Native ingest keeps the strict wrapper above.
-store_read_nar_stream_with_mode: fn(source: ^^NarByteSource, destination: String, expected_nar_size: Int, allow_nix_store_symlinks: Bool) -> NarStats StoreError! {
+// fixed-size chunks; the whole archive is never retained in memory. Standard
+// Nix cache admission passes `allow_nix_store_symlinks` for its POSIX-only
+// allowances; native ingest keeps the strict default.
+store_read_nar_stream: fn(source: ^^NarByteSource, destination: String, expected_nar_size: Int, *, allow_nix_store_symlinks: Bool{false}) -> NarStats StoreError! {
     if expected_nar_size <= 0 { return Err(store_nar_invalid("NAR stream size must be nonzero")) }
     if files.lexists(destination) {
         return Err(store_nar_invalid("NAR stream destination already exists"))
@@ -671,7 +667,7 @@ store_nar_validate_name: fn(value: [U8], allow_nix_store_symlinks: Bool) StoreEr
         }
     }
     if unsafe_name { return Err(store_nar_invalid("NAR name is not one safe path component")) }
-    pkg_validate_path_component_with_mode(value, allow_nix_store_symlinks) !! return Err(store_nar_invalid("NAR path law rejected: {err.detail}"))
+    pkg_validate_path_component(value, allow_nix_store_symlinks: allow_nix_store_symlinks) !! return Err(store_nar_invalid("NAR path law rejected: {err.detail}"))
 }
 
 // An absolute target must pass the absolute law; a relative one needs a
@@ -726,7 +722,7 @@ store_nar_validate_relative_symlink_depth: fn(target: [U8], start_depth: Int, al
         if component == "" || component == "." { skip }
         if crossed_root {
             if component == ".." { skip }
-            pkg_validate_path_component_with_mode(component.bytes(), true) !! return Err(store_nar_invalid("NAR Nix relative symlink has an unsafe component: {err.detail}"))
+            pkg_validate_path_component(component.bytes(), allow_nix_store_symlinks: true) !! return Err(store_nar_invalid("NAR Nix relative symlink has an unsafe component: {err.detail}"))
             skip
         }
         if {
@@ -765,9 +761,10 @@ store_nar_validate_store_path_bytes: fn(value: [U8]) StoreError! {
 store_nar_validate_destination_parent: fn(path: String) StoreError! {
     ^current: if path.starts_with("/") { "/" } else { files.cwd()! }
     loop component in path.split("/") {
-        if component == "" || component == "." { skip }
-        if component == ".." {
-            return Err(store_nar_invalid("NAR destination contains a parent component"))
+        if component == {
+            "" | "." -> skip
+            ".." -> return Err(store_nar_invalid("NAR destination contains a parent component"))
+            else -> {}
         }
         current = files.join(current, component)
         if files.stat(current) == {
@@ -803,17 +800,13 @@ store_nar_unique_suffix: fn(sequence: Int) -> String {
     "{process.current_pid()}-{time.unix_ns()}-{sequence}"
 }
 
+store_nar_read_bounded_stable: fn(path: String, limit: Int, expected: Stat) -> [U8] StoreError! {
+    store_nar_read_bounded(path, limit, expected: expected)!
+}
+
 // Read a regular file of at most `limit` bytes without following a final
 // link, refusing a file that changes identity while it is read.
-store_nar_read_bounded: fn(path: String, limit: Int) -> [U8] StoreError! {
-    store_nar_read_bounded_with_expected(path, limit, None)!
-}
-
-store_nar_read_bounded_stable: fn(path: String, limit: Int, expected: Stat) -> [U8] StoreError! {
-    store_nar_read_bounded_with_expected(path, limit, Val(expected))!
-}
-
-store_nar_read_bounded_with_expected: fn(path: String, limit: Int, expected: Stat?) -> [U8] StoreError! {
+store_nar_read_bounded: fn(path: String, limit: Int, *, expected: Stat?{None}) -> [U8] StoreError! {
     metadata: files.stat(path)!
     if !metadata.is_file || metadata.is_symlink || metadata.size > limit {
         return Err(store_nar_invalid("binary-cache input is not a regular file within its limit"))

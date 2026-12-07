@@ -1,0 +1,237 @@
+// Named previews: `jet dev <file> --preview` and `POST
+// /__jet_canvas/preview` (and `/canvas/preview`, `/panel/preview`) of `jet dev
+// <file> --canvas` (Docs/Spec/Reference/canvas-protocol.md, "Preview"). Both
+// run the same checked entry the same way (jet_cli_preview_run): its
+// `previews: fn()` builds a `ui.UIPreviewRegistry` from ordinary `ui.preview`
+// and `ui.playground` values, called once a run, and every entry renders as
+// HTML in registration order. The run is named by the entry's source revision,
+// as its output and its errors are. The Canvas session keeps its last run and
+// the frames of the last run that rendered: a request at the same revision
+// (another variant selected) runs nothing again, and a run that fails reports
+// its errors while the last good frames stay served.
+use {
+    core.encoding.[Dyn]
+    jet_canvas.[CanvasHostEdit, CanvasHostReply, canvas_debug_text, canvas_machine_output, read_source_without_symlinks, source_revision]
+    jet_driver.[
+        JetDriverCompileMode,
+        JetDriverPreviewFrame,
+        JetDriverSourceDocument,
+        JetDriverVerbOutput,
+        JET_DRIVER_EXIT_OK,
+        JET_DRIVER_EXIT_USAGE,
+        JET_DRIVER_EXIT_USER_ERROR,
+        jet_driver_preview_harness,
+        jet_driver_query_preview_frames,
+        jet_driver_report_problems,
+    ]
+    jet_foundation.[foundation_json_parse, foundation_json_quote]
+}
+
+JET_CLI_PREVIEW_SCHEMA: 1
+
+// The plan of `jet dev <file> --preview`: the entry check `jet dev` makes,
+// then one preview run (jet_cli_dev_preview_host). `--canvas` serves the
+// previews instead, so the two are refused together.
+jet_cli_dev_preview_plan: fn(jet_argv: [String], args: [String], color: Bool, quiet: Bool, threads: Int?) -[FS, Env]> JetCLIPlan {
+    if jet_argv.contains("--canvas") {
+        return jet_cli_fail("E2104", "`--preview` prints the previews once, and `--canvas` serves them", jet_cli_why("E2104"), "run `jet dev <file.jet> --preview`, or `jet dev <file.jet> --canvas` and ask its preview route", color, JET_DRIVER_EXIT_USAGE)
+    }
+    entry: jet_cli_check(jet_argv, args, "dev", color, quiet, threads, false)
+    if entry == .Check(file, _, _, _, _, _, notice, _, _, _, _, _, _, _) {
+        return JetCLIPlan.Inspect{job: JetCLIInspectJob{action: "dev-preview", file: file, subject: None, json: jet_argv.contains("--json"), color: color, threads: threads.copy(), notice: notice, project: false}}
+    }
+    entry
+}
+
+// One preview run of the entry at one source revision: the frames it
+// rendered, or what kept them from rendering (`code` and its plain report;
+// both "" when they rendered), and the run's own output.
+JetCLIPreviewRun: struct {
+    revision: String,
+    frames: [JetDriverPreviewFrame],
+    code: String,
+    report: String,
+    stdout: String,
+    stderr: String,
+}
+
+jet_cli_preview_failed: fn(revision: String, code: String, report: String, stdout: String{""}, stderr: String{""}) -> JetCLIPreviewRun {
+    JetCLIPreviewRun{revision: revision.copy(), frames: [JetDriverPreviewFrame]{}, code: code.copy(), report: report.copy(), stdout: stdout.copy(), stderr: stderr.copy()}
+}
+
+// Run the previews of `source`, the text of the entry `file`: check it with
+// the harness appended, then render every entry once.
+jet_cli_preview_run: fn(file: String, source: String, threads: Int?) -> JetCLIPreviewRun Err! {
+    revision: source_revision(source)
+    found_harness: jet_driver_preview_harness(source)
+    if !found_harness.appended {
+        return jet_cli_preview_failed(revision, "E2104", jet_cli_report("E2104", "`{file}` has no previews to show: {found_harness.problem}", jet_cli_why("E2104"), found_harness.fix, false))
+    }
+    harness: found_harness.text
+    overlaid: "{source}{harness}"
+    prepared: jet_cli_prepare_overlays(file, file, [JetDriverSourceDocument]{JetDriverSourceDocument{path: file.copy(), source: overlaid.copy()}}, false, threads, JetDriverCompileMode.Doc, appended: true)
+    if prepared.move() == {
+        .Refused(output) -> jet_cli_preview_failed(revision, "E2105", output.stderr)
+        .Prepared(request, _) -> {
+            queried: jet_driver_query_preview_frames(request)!
+            errors: jet_cli_errors(queried.diagnostics)
+            if errors.len() > 0 {
+                return jet_cli_preview_failed(revision, errors[0].code, jet_driver_report_problems(file, overlaid, errors, false, false), queried.stdout, queried.stderr)
+            }
+            if queried.internal_problem == .Val(problem) {
+                return jet_cli_preview_failed(revision, "E2105", jet_cli_report("E2105", "the previews of `{file}` stopped: {problem}", jet_cli_why("E2105"), "fix the preview the run stopped in, then save again", false), queried.stdout, queried.stderr)
+            }
+            if !queried.complete {
+                return jet_cli_preview_failed(revision, "E2105", jet_cli_report("E2105", "the previews of `{file}` did not finish", jet_cli_why("E2105"), "fix the preview the run stopped in, then save again", false), queried.stdout, queried.stderr)
+            }
+            if queried.failure != "" {
+                return jet_cli_preview_failed(revision, "E2105", jet_cli_report("E2105", "the previews of `{file}` failed: {queried.failure}", jet_cli_why("E2105"), "give each preview a name of its own, at most 64 of them, then save again", false), queried.stdout, queried.stderr)
+            }
+            JetCLIPreviewRun{revision: revision, frames: queried.frames.copy(), code: "", report: "", stdout: queried.stdout.copy(), stderr: queried.stderr.copy()}
+        }
+    }
+}
+
+// `jet dev <file> --preview [--json]`: one preview run, printed. Its output
+// comes first, as it ran, then each frame's header and HTML; the revision is
+// a notice on stderr. With `--json`, one jet.preview document. A run that
+// does not render exits 1 with its report.
+jet_cli_dev_preview_host: fn(job: JetCLIInspectJob, source: String) -> JetDriverVerbOutput Err! {
+    run: jet_cli_preview_run(job.file, source, job.threads)!
+    exit_code: if run.code == "" { JET_DRIVER_EXIT_OK } else { JET_DRIVER_EXIT_USER_ERROR }
+    if job.json {
+        return JetDriverVerbOutput{stdout: "{jet_cli_preview_document(run)}\n", stderr: "", exit_code: exit_code}
+    }
+    ^shown: [String]{}
+    loop frame in run.frames {
+        shown.push("{frame.kind} {frame.name}: {frame.device} {frame.width}x{frame.height} @{frame.scale}x, {job.file}:{frame.line}:{frame.column}\n{frame.html}\n")
+    }
+    notice: "jet dev: previews of {job.file} at {run.revision}\n"
+    JetDriverVerbOutput{stdout: "{run.stdout}{shown.join("")}", stderr: "{notice}{run.stderr}{run.report}", exit_code: exit_code}
+}
+
+// The jet.preview document of `run`.
+jet_cli_preview_document: fn(run: JetCLIPreviewRun) -> String {
+    ok: if run.code == "" { "true" } else { "false" }
+    "{{\"protocol\":\"jet.preview\",\"schema_version\":{JET_CLI_PREVIEW_SCHEMA},\"revision\":{foundation_json_quote(run.revision)},\"ok\":{ok},\"frames\":{jet_cli_preview_frames_json(run.frames)},\"console\":{jet_cli_preview_console_json(run)},\"problems\":{jet_cli_preview_problems_json(run)}}}"
+}
+
+jet_cli_preview_frames_json: fn(frames: [JetDriverPreviewFrame]) -> String {
+    ^rows: [String]{}
+    loop frame in frames { rows.push(jet_cli_preview_frame_json(frame)) }
+    "[{rows.join(",")}]"
+}
+
+jet_cli_preview_frame_json: fn(frame: JetDriverPreviewFrame) -> String {
+    "{{\"kind\":{foundation_json_quote(frame.kind)},\"name\":{foundation_json_quote(frame.name)},\"device\":{foundation_json_quote(frame.device)},\"width\":{frame.width},\"height\":{frame.height},\"scale\":{frame.scale},\"line\":{frame.line},\"column\":{frame.column},\"html\":{foundation_json_quote(frame.html)}}}"
+}
+
+// The run's output, named by the revision it ran.
+jet_cli_preview_console_json: fn(run: JetCLIPreviewRun) -> String {
+    "{{\"revision\":{foundation_json_quote(run.revision)},\"stdout\":{foundation_json_quote(run.stdout)},\"stderr\":{foundation_json_quote(run.stderr)}}}"
+}
+
+// What kept the run from rendering, named by its revision; null when it rendered.
+jet_cli_preview_problems_json: fn(run: JetCLIPreviewRun) -> String {
+    if run.code == "" { return "null" }
+    "{{\"revision\":{foundation_json_quote(run.revision)},\"code\":{foundation_json_quote(run.code)},\"report\":{foundation_json_quote(run.report)}}}"
+}
+
+// The dev loop's preview state: how many runs it made, its last run, and the
+// frames of the last run that rendered with their revision ("" none yet).
+JetCLICanvasPreviews: struct {
+    runs: Int,
+    last: JetCLIPreviewRun?,
+    good: [JetDriverPreviewFrame],
+    good_revision: String,
+}
+
+jet_cli_canvas_previews: fn() -> JetCLICanvasPreviews {
+    JetCLICanvasPreviews{runs: 0, last: None, good: [JetDriverPreviewFrame]{}, good_revision: ""}
+}
+
+// The members of a preview request this route reads; a member of the wrong
+// type reads as absent.
+JetCLICanvasPreviewRequest: struct {
+    schema_version: Int,
+    source_id: String?,
+    preview: String?,
+}
+
+// Answer one preview request the listener handed the dev loop.
+jet_cli_canvas_preview_answer: fn(previews: ^JetCLICanvasPreviews, file: String, source_id: String, taken: CanvasHostEdit) Err! {
+    reply: jet_cli_canvas_preview_reply(^previews, file, source_id, taken.body)!
+    taken.reply.send(reply)!
+}
+
+// The answer to the preview request `body`: run the previews when the entry
+// changed since the last run, then answer the last good frames, the one the
+// request selects, and the last run's output and problems. A refused request
+// is a 409 carrying its jet.canvas.preview error.
+jet_cli_canvas_preview_reply: fn(previews: ^JetCLICanvasPreviews, file: String, source_id: String, body: String) -> CanvasHostReply Err! {
+    parsed: foundation_json_parse(body) !! return jet_cli_canvas_preview_refused("bad_request", "Canvas preview request is not JSON: {err.message}")
+    request: jet_cli_canvas_preview_request(^^parsed)
+    if request.schema_version != JET_CLI_PREVIEW_SCHEMA {
+        return jet_cli_canvas_preview_refused("schema", "Canvas preview schema_version must be 1")
+    }
+    named: request.source_id ?? return jet_cli_canvas_preview_refused("bad_request", "missing `source_id`")
+    if named != source_id {
+        return jet_cli_canvas_preview_refused("not_found", "Canvas preview source_id must name the projected entry `{source_id}`")
+    }
+    src: read_source_without_symlinks(file) !! return jet_cli_canvas_preview_refused("io", err.message)
+    revision: source_revision(src)
+    current: if previews.last == .Val(last) { last.revision == revision } else { false }
+    if !current {
+        run: jet_cli_preview_run(file, src, None)!
+        previews.runs += 1
+        if run.code == "" {
+            previews.good = run.frames.copy()
+            previews.good_revision = revision.copy()
+        }
+        previews.last = Val(run)
+    }
+    ^selected: "null"
+    if request.preview == .Val(wanted) {
+        ^found: false
+        loop frame in previews.good {
+            if frame.name == wanted {
+                selected = jet_cli_preview_frame_json(frame)
+                found = true
+            }
+        }
+        if !found {
+            return jet_cli_canvas_preview_refused("not_found", "no preview named `{wanted}` rendered at the last good revision")
+        }
+    }
+    ^console: "null"
+    ^problems: "null"
+    if previews.last == .Val(last) {
+        console = jet_cli_preview_console_json(last)
+        problems = jet_cli_preview_problems_json(last)
+    }
+    good_revision: if previews.good_revision == "" { "null" } else { foundation_json_quote(previews.good_revision) }
+    payload: "{{\"protocol\":\"jet.canvas.preview\",\"schema_version\":{JET_CLI_PREVIEW_SCHEMA},\"source_id\":{foundation_json_quote(source_id)},\"revision\":{foundation_json_quote(revision)},\"runs\":{previews.runs},\"frames_revision\":{good_revision},\"frames\":{jet_cli_preview_frames_json(previews.good)},\"selected\":{selected},\"console\":{console},\"problems\":{problems}}}"
+    CanvasHostReply{status: 200, body: canvas_machine_output("canvas.preview", true, payload)}
+}
+
+jet_cli_canvas_preview_refused: fn(kind: String, message: String) -> CanvasHostReply {
+    error: "{{\"protocol\":\"jet.canvas.preview\",\"schema_version\":{JET_CLI_PREVIEW_SCHEMA},\"ok\":false,\"kind\":{foundation_json_quote(kind)},\"message\":{foundation_json_quote(message)}}}"
+    CanvasHostReply{status: 409, body: canvas_machine_output("canvas.preview", false, error)}
+}
+
+// The request `value` is, taken out of it.
+jet_cli_canvas_preview_request: fn(value: ^^Dyn) -> JetCLICanvasPreviewRequest {
+    ^request: JetCLICanvasPreviewRequest{schema_version: -1, source_id: None, preview: None}
+    ^fields: jet_cli_dap_members(^^value)
+    fields.reverse()
+    loop fields.len() > 0 {
+        field: fields.pop() ?? break
+        if field.key == {
+            "schema_version" -> request.schema_version = jet_cli_dap_number(field.value)
+            "source_id" -> request.source_id = canvas_debug_text(field.value.move())
+            "preview" -> request.preview = canvas_debug_text(field.value.move())
+            else -> {}
+        }
+    }
+    request
+}

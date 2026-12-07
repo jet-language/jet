@@ -1,0 +1,38 @@
+// A task canceled while it sends through a fresh endpoint, 300 times: the
+// endpoint is a copy made for the one send, and the send parks on a full
+// channel until the cancel unwinds the task there. The unwind drops the
+// endpoint and the text it was sending, so the channel goes, with the text
+// it buffered, once its owner drops it.
+use core.perf
+use time: core.time
+
+endpoint: fn(tx: Sender<String>) -> Sender<String> {
+    tx.copy() // copy: the send takes an endpoint of its own
+}
+
+pusher: fn(round: Int, tx: Sender<String>) -> Int {
+    endpoint(tx).send("pusher {round} sends a text too long to sit inline") !! panic("send")
+    1
+}
+
+cancel_pusher: fn(round: Int) -> Int {
+    { sender: tx, receiver: rx }: channel<String>(capacity: 1)
+    tx.send("filler {round} is a text too long to sit inline") !! panic("fill")
+    parked: task pusher(round, tx)
+    time.sleep(1ms)
+    parked.cancel()
+    result: if parked.join() == {
+        .Ok(n) -> n
+        .Err(_) -> 0
+    }
+    tx.close()
+    rx.close()
+    result
+}
+
+run: fn() {
+    ^joined: 0
+    loop round in 0..<300 { joined += cancel_pusher(round) }
+    perf.heap_mark("done")
+    print("joined {joined}")
+}

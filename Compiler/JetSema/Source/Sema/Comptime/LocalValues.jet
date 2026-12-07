@@ -10,7 +10,9 @@
 // that reason and reports nothing. A local that reads a run-time value,
 // whose calls reach the outside world by their written rows, or that hands
 // a named function to a slot with a closed effect row, is never staged,
-// and neither is any local of a `jet check`, which lowers nothing. A Core
+// and neither is any local of a `jet check`, which lowers nothing. A local
+// inside a `#Context(allocator: a)` block stays run-time code with that
+// reason, as what it builds takes its buffers from `a`. A Core
 // or Prelude body's locals land in the Core library's check, whose captures
 // a plain compile loads (CoreBodies.jet sema_core_body_loaded), so a
 // keep-going compile that checks the body from text lands the same values.
@@ -154,6 +156,11 @@ sema_comptime_local_value: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     // is the reason hover and `jet inspect` give for it.
     if check.context.runtime_policy == .Val(mode) {
         return SemaComptimeLocalValue{value: None, reason: Val("`#Runtime({policy_value_display(mode)})` keeps it to run time")}
+    }
+    // Inside a `#Context(allocator: a)` block a value the local builds takes
+    // its buffers from `a` (Statements/ContextBlocks.jet), so it runs there.
+    if check.scopes.context_allocation == 2 {
+        return SemaComptimeLocalValue{value: None, reason: Val("`#Context(allocator:)` keeps it to run time: the block's allocator serves what it builds")}
     }
     source_span: ast_over_expr_span(tables, check.tables_own, expression)
     staged: sema_comptime_body_value_find_in(check.context, environment, environment.module_identity, sema_scope_function_owner_key(check.scopes), source_span, name_span) ?? {
@@ -679,7 +686,7 @@ sema_comptime_local_value_ahead_declares: fn(ast_names: NameTable, tables: ASTTa
                     }
                 }
             }
-            .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose | .Defer -> {}
+            .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose | .Defer -> {}
         }
     }
     false
@@ -708,7 +715,7 @@ sema_comptime_local_value_ahead_stmts: fn(type_table: Interner, type_delta: ^[In
                         name: ast_name_text(ast_names, binding.name),
                         source_file: sema_source_file_at(source_module.source_segments, source_module.source_file, source_module.source_origin, source_span),
                         kind: SemaComptimeItemKind.BodyExpression,
-                        expression: binding.init,
+                        expression: binding.init.copy(),
                         expected_type: type_none(),
                         span: source_span,
                         dependencies: [String]{},
@@ -767,7 +774,7 @@ sema_comptime_local_value_ahead_stmts: fn(type_table: Interner, type_delta: ^[In
                     sema_comptime_local_value_ahead_stmts(type_table, ^type_delta, ast_names, tables, ^sources, source_module, function_key, function, function_body, else_body)
                 }
             }
-            .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Yield | .ScopeMember | .DeferClose | .Defer -> {}
+            .Assign | .Return | .Break | .BreakValue | .Continue | .BreakLabel | .BreakLabelValue | .ContinueLabel | .Unsafe | .Impure | .Reactive | .Shield | .Switched | .Region | .Policy | .TaskGroup | .Layout | .AuthorityScope | .ComptimeIf | .ComptimeSwitch | .ComptimeBlock | .ContextBlock | .Live | .AssumeDet | .Transact | .Emit | .ScopeMember | .DeferClose | .Defer -> {}
         }
     }
 }

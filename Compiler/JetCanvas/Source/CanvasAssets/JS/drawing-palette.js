@@ -113,10 +113,10 @@
   function drawPinHoverTooltip(pin) {
     const point = pin && pinPoints.get(pin.pin_id);
     if (!point) return;
-    const text = pinName(pin) + " : " + exactPinType(pin) + " - " + typeExplanation(pin.type);
+    const text = pinTooltipText(pin);
     ctx.font = `${Math.max(10, 12 * view.zoom)}px ui-monospace, Consolas, monospace`;
     const padX = 9 * view.zoom;
-    const badgeW = Math.min(220 * view.zoom, ctx.measureText(text).width + padX * 2);
+    const badgeW = Math.min(360 * view.zoom, ctx.measureText(text).width + padX * 2);
     const badgeH = 25 * view.zoom;
     const bx = Math.max(8, Math.min(point.x + 14 * view.zoom, cssSize().width - badgeW - 8));
     const by = Math.max(8, point.y - badgeH - 13 * view.zoom);
@@ -128,7 +128,7 @@
     ctx.stroke();
     ctx.fillStyle = point.color;
     ctx.textAlign = "left";
-    ctx.fillText(clipText(text, 28), bx + padX, by + 17 * view.zoom);
+    ctx.fillText(clipText(text, 48), bx + padX, by + 17 * view.zoom);
   }
 
   function typeExplanation(type) {
@@ -352,7 +352,7 @@
 
   function graphHasFailureRail(graph) {
     const returns = graph && graph.function && String(graph.function.returns || "");
-    return returns.includes("?");
+    return returns.trim().endsWith("!");
   }
 
   function actionAvailability(action, graph = currentGraphOrNull()) {
@@ -666,7 +666,9 @@
       unavailable_reason_code: entry.unavailable_reason_code,
       run: entry.run ? () => entry.run() : () => runPalette(entry, pin)
     }));
-    actions.unshift({
+    // Pin refactors write source directly and carry no node descriptor, so
+    // they join the menu after the node filter.
+    const refactors = [{
       title: "Create Function Accepting " + (pin.type || "Value"),
       detail: pin.name || "value",
       group: "Function",
@@ -675,9 +677,9 @@
         const name = window.prompt("Function name", "use_" + base);
         if (name) postTransaction({ schema_version: 1, op: "create_function", revision: latestDoc.revision, name, params: "value: " + (pin.type || "Int"), ret_type: "Void" });
       }
-    });
+    }];
     if (pin.direction === "input") {
-      actions.unshift({
+      refactors.unshift({
         title: "Promote Pin to Binding",
         detail: pin.type || "value",
         group: "Refactor",
@@ -689,7 +691,17 @@
           else showToast("Select an inline expression to promote");
         }
       });
+      const graph = latestDoc ? currentGraph(latestDoc) : null;
+      const wire = graph && (graph.wires || []).find((w) => w.to_pin === pin.pin_id && w.wire_kind === "data" && w.source_span);
+      if (wire) {
+        refactors.unshift({
+          title: "Break Link",
+          detail: "leave #Todo in the source",
+          group: "Refactor",
+          run: () => postTransaction({ schema_version: 1, op: "break_link", revision: latestDoc.revision, wire_id: wire.wire_id })
+        });
+      }
     }
-    openActionPalette(x, y, "Add connected node", actions.filter(actionInsertsNode), { pin, context: "Insert node", graphPoint });
+    openActionPalette(x, y, "Add connected node", refactors.concat(actions.filter(actionInsertsNode)), { pin, context: "Insert node", graphPoint });
     return true;
   }

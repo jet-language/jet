@@ -18,11 +18,10 @@ use {
         pkg_sha256_hex,
         pkg_try_output_hash_of,
         pkg_try_output_hash_of_in_hangar,
-        pkg_try_output_hash_of_with_policy,
+        pkg_try_output_hash_of_hooked,
         pkg_u32_be_bytes,
         pkg_u64_be_bytes,
         pkg_validate_path_component,
-        pkg_validate_path_component_with_mode,
         pkg_xattr_value,
     ]
     files: core.files
@@ -61,7 +60,7 @@ pkg_test_envelope_hangar_error: fn(out: String, hangar: String) -[FS, Env]> Stri
 
 // The error of a hook-observed native hash.
 pkg_test_envelope_hook_error: fn(out: String, hook: ^EnvelopeWalkHook) -[FS, Env]> String {
-    if pkg_try_output_hash_of_with_policy(out, false, ^hook) == {
+    if pkg_try_output_hash_of_hooked(out, false, ^hook) == {
         .Ok(_) -> panic("the concurrent change must be refused")
         .Err(error) -> error.message()
     }
@@ -206,7 +205,7 @@ pkg_test_reference_encode_node: fn(path: String, rel: String, out: ^[U8], links:
     has_xattr: files.set_extended_attribute(files.join(nested, "payload"), name: "user.jet.stream_reference", value: "stream-reference".bytes()) == .Ok(_)
     root: files.canonicalize(dir) !! panic("canonicalize")
     ^hook: EnvelopeWalkHook.recording()
-    got: pkg_try_output_hash_of_with_policy(dir, has_xattr, ^hook) !! panic("stream hash")
+    got: pkg_try_output_hash_of_hooked(dir, has_xattr, ^hook) !! panic("stream hash")
     // Streamed archive bytes must match the materialized reference.
     assert_eq(got, "sha256-{pkg_sha256_hex(pkg_test_reference_archive(root, has_xattr))}")
     metadata: files.stat(files.join(dir, "small.txt")) !! panic("stat small")
@@ -606,7 +605,7 @@ pkg_test_reference_encode_node: fn(path: String, rel: String, out: ^[U8], links:
         .Ok(_) -> { panic("a backslash is refused outside Nix admission") }
         .Err(error) -> assert_eq(error.code, "backslash")
     }
-    assert(pkg_validate_path_component_with_mode(name.bytes(), true) == .Ok(_))
+    assert(pkg_validate_path_component(name.bytes(), allow_nix_store_symlinks: true) == .Ok(_))
     message: pkg_test_envelope_error(hangar)
     assert(message.contains("backslash") || message.contains("path component"))
     first: pkg_test_envelope_hangar_hash(hangar, hangar)
@@ -639,9 +638,9 @@ pkg_test_reference_encode_node: fn(path: String, rel: String, out: ^[U8], links:
     files.set_extended_attribute(file, name: "user.jet.identity", value: "first".bytes()) !! panic("set first")
     assert(pkg_try_output_hash_of(dir) == .Err(_))
     ^hook: EnvelopeWalkHook.recording()
-    first: pkg_try_output_hash_of_with_policy(dir, true, ^hook) !! panic("first hash")
+    first: pkg_try_output_hash_of_hooked(dir, true, ^hook) !! panic("first hash")
     files.set_extended_attribute(file, name: "user.jet.identity", value: "second".bytes()) !! panic("set second")
-    second: pkg_try_output_hash_of_with_policy(dir, true, ^hook) !! panic("second hash")
+    second: pkg_try_output_hash_of_hooked(dir, true, ^hook) !! panic("second hash")
     assert(first != second)
     files.remove_all(dir) !! panic("cleanup")
 }

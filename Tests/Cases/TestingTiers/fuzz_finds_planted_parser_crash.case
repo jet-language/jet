@@ -1,0 +1,19 @@
+# A coverage-guided `jet test --grade generated --time 30s` run of a parameterized #Test finds the planted crash in a header parser, which reads past its text only for a header starting `jet` compared one character at a time, within its time budget. The run shrinks the crash to `jet`, keeps the crashing input in the fuzz corpus as a regression case, and a later plain `jet test` replays it and fails on it until the parser is fixed.
+fixture: FuzzFindsPlantedParserCrash.fixture
+env: NO_COLOR=1
+
+step fuzz: jet test --grade generated --time 30s --seed 7 header.jet
+timeout: 120s
+exit: nonzero # the planted crash fails the property
+stdout: ~ "parse_header_never_crashes: FAIL" # the property is the failing claim
+stderr: ~ "within its time budget (seed 7; replay with JET_PROP_SEED=7)" # found before the time budget ran out
+stderr: ~ 'minimized_inputs: text = "jet"' # shrunk to the crashing header
+stdout: ~ "the minimized failure in testdata/fuzz/parse_header_never_crashes/" # kept in the corpus
+entries: testdata/fuzz/parse_header_never_crashes >= 1
+
+step regression: jet test header.jet
+exit: nonzero # a plain run replays the kept crash first
+stdout: ~ "parse_header_never_crashes: FAIL" # and fails on it
+stderr: ~ "property failed on the stored input testdata/fuzz/parse_header_never_crashes/" # naming the stored input
+stderr: ~ 'inputs: text = "jet"' # the crashing header itself
+stdout: ~ "fuzz parse_header_never_crashes: replayed " # the replay is a report row
