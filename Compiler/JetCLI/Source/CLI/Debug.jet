@@ -65,7 +65,8 @@ use {
     cli_process: core.process
     cli_sys: core.sys
     cli_term: core.term
-    jet_debug.[NATIVE_ATTACH_FAILED, NATIVE_DEBUG_PROMPT, NativeAttachRefused, NativeBreak, NativeDebugError, NativeDebugStep, NativeSession, NativeStopKind, native_attach_program, native_debug_build_argv, native_debug_image, native_image_command, native_image_session]
+    jet_backend.[X64LineRow, x64_jetline_next]
+    jet_debug.[NATIVE_ATTACH_FAILED, NATIVE_DEBUG_PROMPT, NativeAttachRefused, NativeBreak, NativeDebugError, NativeDebugStep, NativeFrame, NativeImage, NativeSaid, NativeSession, NativeSettled, NativeStopKind, native_attach_program, native_debug_build_argv, native_debug_image, native_image_command, native_image_session]
     jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USAGE, JET_DRIVER_EXIT_USER_ERROR]
     jet_environment_names.[ENV_JET_RECORD, ENV_JET_REPLAY]
     jet_foundation.[BuildSettingOverride, DeepChecks, deep_checks_malformed, deep_checks_read, diagnostic_registry_row, foundation_byte_text]
@@ -635,7 +636,11 @@ jet_cli_debug_commands: fn(session: ^NativeSession, first: NativeDebugStep, file
             jet_cli_debug_write(answer)
             skip
         }
-        step: session.command(command, stop, file, if edited.len() > 0 { edited } else { lines }) !! return jet_cli_debug_unavailable(err, color)
+        word: command.trim().before(" ")
+        step: if {
+            word == "s" || word == "step" -> jet_cli_debug_step_in_command(^session, file, if edited.len() > 0 { edited } else { lines }) !! return jet_cli_debug_unavailable(err, color)
+            else -> session.command(command, stop, file, if edited.len() > 0 { edited } else { lines }) !! return jet_cli_debug_unavailable(err, color)
+        }
         jet_cli_debug_write(step.text)
         refused = refused || step.refused
         stop = step.stop.copy()
@@ -647,6 +652,66 @@ jet_cli_debug_commands: fn(session: ^NativeSession, first: NativeDebugStep, file
     }
     failed: stop.kind == NativeStopKind.Signaled || (stop.kind == NativeStopKind.Exited && stop.code != 0)
     jet_cli_done("", "", if refused || failed { JET_DRIVER_EXIT_USER_ERROR } else { JET_DRIVER_EXIT_OK })
+}
+
+// Whether `frame` stands on the header line of a closure (`*.lambda@*`) whose
+// body has statement rows on later lines of the same function.
+jet_cli_debug_lambda_header_row: fn(image: NativeImage, frame: NativeFrame) -> Bool {
+    if !frame.function.contains(".lambda@") { return false }
+    loop function in image.lines.functions {
+        if function.name != frame.function { skip }
+        if function.file != frame.path && cli_files.basename(function.file) != frame.file { skip }
+        ^at: function.rows
+        ^row: X64LineRow{at: function.low, line: 1}
+        loop at < function.rows_end {
+            x64_jetline_next(image.lines.table, ^at, ^row)
+            if !row.call && row.line > frame.line { return true }
+        }
+    }
+    false
+}
+
+// One `step` (`s`) on `session`, stepping straight through synthetic
+// `.fn_widen@` adapter trampolines (and the entry header row of the wrapped
+// closure body they enter) so stepping into a wrapped function lands on its
+// body rather than the compiler-generated adapter.
+jet_cli_debug_step_in: fn(session: ^NativeSession) -[FS, Env, Exec, IO, Net, Time, FFI, State.Replace]> NativeSettled NativeDebugError! {
+    ^said: [NativeSaid]{}
+    ^widen_file: ""
+    ^widen_line: -1
+    ^settled: session.run("s") !! return Err(err)
+    loop piece in settled.said { said.push(NativeSaid{category: "{piece.category}", text: "{piece.text}"}) }
+    loop _ in 0..<8 {
+        if settled.stop.kind != NativeStopKind.Paused || settled.hit != None { break }
+        if settled.stop.reason != "step in" && settled.stop.reason != "step" { break }
+        ^continue_step: false
+        if settled.stop.frame == .Val(frame) {
+            synthetic_widen: frame.function.contains(".fn_widen@")
+            wrapped_entry: widen_line > 0 && frame.file == widen_file && frame.line == widen_line && jet_cli_debug_lambda_header_row(session.image, frame)
+            if {
+                synthetic_widen -> {
+                    widen_file = "{frame.file}"
+                    widen_line = frame.line
+                    continue_step = true
+                }
+                wrapped_entry -> { continue_step = true }
+            }
+        }
+        if !continue_step { break }
+        settled = session.run("s") !! return Err(err)
+        loop piece in settled.said { said.push(NativeSaid{category: "{piece.category}", text: "{piece.text}"}) }
+    }
+    Ok(NativeSettled{stop: settled.stop.move(), hit: settled.hit.move(), said: said})
+}
+
+// Console `s` / `step`: step in through synthetic `.fn_widen@` adapters and
+// report the settled stop once.
+jet_cli_debug_step_in_command: fn(session: ^NativeSession, file: String, lines: [String]) -[FS, Env, Exec, IO, Net, Time, FFI, State.Replace]> NativeDebugStep NativeDebugError! {
+    settled: jet_cli_debug_step_in(^session) !! return Err(err)
+    ^text: ""
+    loop said in settled.said { text = "{text}{said.text}" }
+    shown: session.report(settled.stop, file, lines) !! return Err(err)
+    Ok(NativeDebugStep{text: "{text}{shown}", stop: settled.stop.move(), moved: "s"})
 }
 
 // `why PLACE` (NativeSession.why). In a built image (`entry` ""), a place

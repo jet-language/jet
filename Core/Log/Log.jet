@@ -55,11 +55,29 @@ LogSpan: struct {
     id: Int,
     name: String,
 
+    /// Numeric identifier assigned to this span.
+    ///
+    /// ```jet
+    /// s: span("load")
+    /// s.id() >= 0 // => true
+    /// ```
     id: fn(self) -> Int { self.id }
 
+    /// Name given when this span was opened.
+    ///
+    /// ```jet
+    /// s: span("load")
+    /// s.name() // => load
+    /// ```
     name: fn(self) -> String { self.name.copy() }
 
     impl Close {
+        /// Exits the span on the calling thread.
+        ///
+        /// ```jet
+        /// s: span("load")
+        /// s.close()
+        /// ```
         close: fn(^^self) { rt.span_close(self) }
     }
 }
@@ -222,6 +240,10 @@ redact: fn(key: String) -> LogField {
 
 /// Developer-supplied event key field, kept distinct from compiler-verified
 /// source-site identity (`source_site.id`) and emitter identity (`emitter`).
+///
+/// ```jet
+/// event("order.placed").value // => order.placed
+/// ```
 event: fn(key: String) -> LogField {
     field("event", key)
 }
@@ -229,6 +251,11 @@ event: fn(key: String) -> LogField {
 /// Open the span `name` and enter it: the calling thread's records carry it
 /// until the block that holds the returned span ends, on every path out of
 /// it (an early return or a failure too), or until `close` takes it.
+///
+/// ```jet
+/// s: span("checkout")
+/// s.name() // => checkout
+/// ```
 span: fn(name: String) -[Log]> LogSpan {
     allocated: rt.span_allocate(name)
     opened: LogSpan{id: allocated.id, name: allocated.name.copy()}
@@ -238,6 +265,11 @@ span: fn(name: String) -[Log]> LogSpan {
 
 /// End `span` before its block does; it takes the span, so a span closes
 /// once.
+///
+/// ```jet
+/// s: span("checkout")
+/// close(s.move())
+/// ```
 close: fn(log_span: ^^LogSpan) -[Log]> {}
 
 /// Select the record sink. `stderr` (JSON lines on stderr) and the `json`,
@@ -246,6 +278,10 @@ close: fn(log_span: ^^LogSpan) -[Log]> {}
 /// record that names the rejected setting instead of returning silently.
 /// The sink is the process's: records from every thread, task and handler
 /// reach it, each line whole.
+///
+/// ```jet
+/// set_sink("stderr", "")
+/// ```
 set_sink: fn(kind: String, path: String) -[Log]> {
     normalized: trim(kind).to_ascii_lower()
     if normalized == "stderr" {
@@ -265,6 +301,10 @@ set_sink: fn(kind: String, path: String) -[Log]> {
 /// Keep one record in every `n` the process emits and drop the rest,
 /// counting them in `stats().sampled_dropped`. An `n` below 1 leaves
 /// sampling unchanged and logs an error record that says so.
+///
+/// ```jet
+/// sample_every(1)
+/// ```
 sample_every: fn(n: Int) -[Log]> {
     if n > 0 {
         rt.sample_store(n)
@@ -276,6 +316,10 @@ sample_every: fn(n: Int) -[Log]> {
 
 /// A counter field `metric.counter.{name}` holding `value`, also published
 /// to the process's metrics under `name`.
+///
+/// ```jet
+/// counter("requests", 5).key // => metric.counter.requests
+/// ```
 counter: fn(name: String, value: Int) -> LogField {
     rt.metric_publish(name, value)
     LogField{key: "metric.counter.{name}", value: "{value}", kind: "counter", redacted: false}
@@ -284,6 +328,12 @@ counter: fn(name: String, value: Int) -> LogField {
 /// Write records as JSON lines to the file at `path`, the layout an OTLP file
 /// exporter reads. An empty `path` leaves the sink unchanged, counts an
 /// exporter error and logs an error record that says so.
+///
+/// ```jet
+/// before: stats().exporter_errors
+/// otlp_file("")
+/// stats().exporter_errors > before // => true
+/// ```
 otlp_file: fn(path: String) -[Log, FS]> {
     cleaned: trim(path)
     if cleaned.len() > 0 { set_sink("jsonl", cleaned) } else {
@@ -304,6 +354,10 @@ LogStats: struct {
 }
 
 /// Read the process's live runtime observability counters and retention state.
+///
+/// ```jet
+/// stats().emitted >= 0 // => true
+/// ```
 stats: fn() -[Log]> LogStats {
     LogStats{
         emitted: rt.stats_load(0),
@@ -317,11 +371,23 @@ stats: fn() -[Log]> LogStats {
 }
 
 /// Reset the process's observability counters to zero.
+///
+/// ```jet
+/// reset_stats()
+/// stats().emitted // => 0
+/// ```
 reset_stats: fn() -[Log]> { rt.stats_reset() }
 
 /// Configure the bounded process retention ring capacity (0 disables in-memory
 /// retention). When full, new emitted records evict the oldest retained record
 /// and increment `stats().retention_dropped` without blocking callers.
+///
+/// ```jet
+/// set_retention(4)
+/// cap: stats().retention_capacity
+/// set_retention(0)
+/// cap // => 4
+/// ```
 set_retention: fn(capacity: Int) -[Log]> {
     if capacity < 0 {
         return reject_setting("log.set_retention: capacity must be non-negative; retention is unchanged")
@@ -330,6 +396,14 @@ set_retention: fn(capacity: Int) -[Log]> {
 }
 
 /// Return the currently retained log lines in oldest-to-newest order.
+///
+/// ```jet
+/// set_retention(2)
+/// info("kept")
+/// count: retained_records().len()
+/// set_retention(0)
+/// count >= 1 // => true
+/// ```
 retained_records: fn() -[Log]> [String] {
     count: rt.stats_load(5)
     ^out: [String]{}
@@ -348,6 +422,10 @@ SpanRetention: struct {
 }
 
 /// Create a bounded span retention buffer holding at most `capacity` spans.
+///
+/// ```jet
+/// span_retention(4).capacity // => 4
+/// ```
 span_retention: fn(capacity: Int) -> SpanRetention {
     bounded: if capacity < 0 { 0 } else { capacity }
     SpanRetention{capacity: bounded, spans: [TraceSpan]{}, dropped: 0}
@@ -356,6 +434,12 @@ span_retention: fn(capacity: Int) -> SpanRetention {
 /// Retain `span` in `buffer` if capacity permits; otherwise increment both
 /// `buffer.dropped` and the process's runtime `retention_dropped` counter
 /// without panicking or blocking.
+///
+/// ```jet
+/// ^ring: span_retention(1)
+/// kept: retain_span(^ring, TraceSpan{trace_id: "", span_id: "1", parent_span_id: "", name: "op", kind: .Internal, start_ns: 0, end_ns: 1, attributes: [LogField]{}, status: .Ok})
+/// kept // => true
+/// ```
 retain_span: fn(buffer: ^SpanRetention, log_span: ^^TraceSpan) -[Log]> Bool {
     if buffer.capacity <= 0 || buffer.spans.len() >= buffer.capacity {
         buffer.dropped += 1
@@ -369,6 +453,10 @@ retain_span: fn(buffer: ^SpanRetention, log_span: ^^TraceSpan) -[Log]> Bool {
 /// Export `spans` as OTLP/HTTP JSON to `path`. Exporter failures increment
 /// `stats().exporter_errors` and return `false` without panicking or blocking
 /// request execution.
+///
+/// ```jet
+/// export_otlp_traces_file("", "demo", [TraceSpan]{}) // => false
+/// ```
 export_otlp_traces_file: fn(path: String, service: String, spans: [TraceSpan]) -[Log, FS]> Bool {
     cleaned: trim(path)
     if cleaned.len() == 0 {
@@ -387,6 +475,11 @@ export_otlp_traces_file: fn(path: String, service: String, spans: [TraceSpan]) -
 /// it; "" is every module. The code's levels rank above the package's `log:`
 /// field and below JET_LOG and `--log`: when either names the same path, its
 /// level stays, and this call logs one `warn` note that says so.
+///
+/// ```jet
+/// set_level(.Info)
+/// enabled(.Info) // => true
+/// ```
 set_level: fn(level: LogLevel, path: String{""}, at: SourceLocation{#caller}) -[Log]> {
     code_level(level_rank(level), path, at)
 }
@@ -394,6 +487,10 @@ set_level: fn(level: LogLevel, path: String{""}, at: SourceLocation{#caller}) -[
 /// Tag the calling thread's records with the trace `id`; "" leaves the trace
 /// id unchanged. An id with whitespace or control characters is refused with
 /// an error record.
+///
+/// ```jet
+/// set_trace_id("trace-demo-1")
+/// ```
 set_trace_id: fn(id: String) -[Log]> {
     if normalize_trace_id(id) == {
         .None -> reject_setting("log.set_trace_id: trace id must not contain whitespace or control characters; trace id is unchanged")
@@ -411,6 +508,10 @@ set_trace_id: fn(id: String) -[Log]> {
 /// setting or value is reported as an error record and otherwise ignored. The
 /// host owns the sink and process-global cells; Jet owns normalization and
 /// dispatch.
+///
+/// ```jet
+/// setup("format=json,sample=1")
+/// ```
 setup: fn(spec: String) -[Log]> {
     loop raw in split_csv(spec) {
         if trim(raw).len() == 0 { skip }
@@ -560,12 +661,25 @@ priv normalize_field: fn(item: LogField) -> LogField {
 priv reject_setting: fn(message: String) -[Log]> { rt.record_emit("error", message, [LogField]{}) }
 
 /// Stop writing records for the rest of the process; `fatal` still ends it.
+///
+/// ```jet
+/// silence: fn(off: Bool) -[Log]> { if off { disable() } }
+/// ```
 disable: fn() -[Log]> { rt.disabled_store(true) }
 
 /// Write every record still buffered to the sink before returning.
+///
+/// ```jet
+/// flush()
+/// ```
 flush: fn() -[Log]> { rt.flush() }
 
 /// Whether a record at `level` from the calling module would be written.
+///
+/// ```jet
+/// set_level(.Warn)
+/// enabled(.Error) // => true
+/// ```
 enabled: fn(level: LogLevel, at: SourceLocation{#caller}) -[Log]> Bool {
     enabled_for(level_rank(level), at.module)
 }
@@ -972,6 +1086,13 @@ SourceLookupOutcome: enum {
 
 /// Configure whether runtime `core.log` calls emit optional source-site
 /// metadata (`.Off` by default).
+///
+/// ```jet
+/// set_source_site_mode(.Redacted)
+/// mode: source_site_mode()
+/// set_source_site_mode(.Off)
+/// mode == .Redacted // => true
+/// ```
 set_source_site_mode: fn(mode: SourceSiteMode) -[Log]> {
     code: if mode == {
         .Off -> 0
@@ -983,6 +1104,11 @@ set_source_site_mode: fn(mode: SourceSiteMode) -[Log]> {
 }
 
 /// Return the calling thread's current source-site emission mode.
+///
+/// ```jet
+/// set_source_site_mode(.Off)
+/// source_site_mode() == .Off // => true
+/// ```
 source_site_mode: fn() -[Log]> SourceSiteMode {
     code: rt.source_site_mode_load()
     if code == {
@@ -1044,6 +1170,12 @@ priv source_site_state_name: fn(state: SourceSiteState) -> String {
 /// Construct a compiler-verified `SourceSite` from the call site's
 /// `SourceLocation`. Fixed Prelude metadata or incomplete/unhashed locations
 /// are never reported as `.Known` and instead become `.Unavailable`.
+///
+/// ```jet
+/// hash: "sha256:{crypto.sha256("run: fn() {{}}\n".bytes()).hex()}"
+/// loc: SourceLocation{file: "src/app.jet", line: 1, column: 1, function: "run", module: "app", source_hash: hash}
+/// source_site(at: loc).state == .Known // => true
+/// ```
 source_site: fn(emitter: String{"core.log"}, at: SourceLocation{#caller}) -> SourceSite {
     clean_emitter: trim(emitter)
     if is_prelude_source(at.file, at.module) {
@@ -1067,6 +1199,10 @@ source_site: fn(emitter: String{"core.log"}, at: SourceLocation{#caller}) -> Sou
 
 /// Construct an explicitly redacted versioned `SourceSite` that stores no
 /// source path, hash, line, or column.
+///
+/// ```jet
+/// source_site_redacted(emitter: "api").state == .Redacted // => true
+/// ```
 source_site_redacted: fn(emitter: String{"core.log"}) -> SourceSite {
     SourceSite{
         version: SOURCE_SITE_SCHEMA_VERSION,
@@ -1082,6 +1218,10 @@ source_site_redacted: fn(emitter: String{"core.log"}) -> SourceSite {
 
 /// Construct an explicitly unavailable versioned `SourceSite` with absent
 /// location fields.
+///
+/// ```jet
+/// source_site_unavailable(emitter: "api").state == .Unavailable // => true
+/// ```
 source_site_unavailable: fn(emitter: String{"core.log"}) -> SourceSite {
     SourceSite{
         version: SOURCE_SITE_SCHEMA_VERSION,
@@ -1097,6 +1237,12 @@ source_site_unavailable: fn(emitter: String{"core.log"}) -> SourceSite {
 
 /// Scrub any `SourceSite` into `.Redacted` state while preserving schema
 /// version and separate emitter identity.
+///
+/// ```jet
+/// scrubbed: redact_source_site(source_site_unavailable(emitter: "worker"))
+/// scrubbed.state == .Redacted // => true
+/// scrubbed.emitter // => worker
+/// ```
 redact_source_site: fn(site: SourceSite) -> SourceSite {
     SourceSite{
         version: site.version,
@@ -1112,6 +1258,10 @@ redact_source_site: fn(site: SourceSite) -> SourceSite {
 
 /// Project a `SourceSite` into canonical typed `LogField`s shared across text,
 /// JSON, runtime sink, and OTLP telemetry views.
+///
+/// ```jet
+/// source_site_fields(source_site_unavailable(emitter: "api")).len() // => 3
+/// ```
 source_site_fields: fn(site: SourceSite) -> [LogField] {
     ^out: [LogField]{
         int("source_site.version", site.version),
@@ -1189,6 +1339,14 @@ priv validate_source_site_for_lookup: fn(site: SourceSite) -> SourceLookupOutcom
 /// Verify `site`'s content identity (SHA-256) against `source_text` before
 /// navigating to `site.line`. Refuses Prelude paths, redacted/unavailable
 /// sites, tampered identities, and drifted file content.
+///
+/// ```jet
+/// src: "line1\nline2\n"
+/// hash: "sha256:{crypto.sha256(src.bytes()).hex()}"
+/// loc: SourceLocation{file: "src/app.jet", line: 2, column: 1, function: "run", module: "app", source_hash: hash}
+/// ok: if verify_source_site(source_site(at: loc), src) == { .Verified(nav) -> nav.source_line == "line2", .HashMismatch(_, _) | .PreludeRejected(_) | .Redacted | .Unavailable(_) | .IOError(_) -> false }
+/// ok // => true
+/// ```
 verify_source_site: fn(site: SourceSite, source_text: String) -> SourceLookupOutcome {
     if validate_source_site_for_lookup(site) == .Val(rejected) {
         return rejected
@@ -1211,6 +1369,11 @@ verify_source_site: fn(site: SourceSite, source_text: String) -> SourceLookupOut
 /// Read the source file referenced by `site` (relative to `root_dir`, or the
 /// current working directory when `root_dir` is `""`), verify its SHA-256
 /// content identity before navigating, and return the verified source line.
+///
+/// ```jet
+/// redacted: if lookup_source_site(source_site_redacted()) == { .Redacted -> true, .Verified(_) | .HashMismatch(_, _) | .PreludeRejected(_) | .Unavailable(_) | .IOError(_) -> false }
+/// redacted // => true
+/// ```
 lookup_source_site: fn(site: SourceSite, root_dir: String{""}) -[FS.Read]> SourceLookupOutcome {
     if validate_source_site_for_lookup(site) == .Val(rejected) {
         return rejected
@@ -1253,6 +1416,10 @@ record: fn(level: LogLevel, message: String?, fields: [LogField]) -> LogRecord {
 
 /// Construct a `LogRecord` carrying optional compiler-verified `SourceSite`
 /// metadata from the call site.
+///
+/// ```jet
+/// record_at(.Info, "ready", [LogField]{}).source_site != None // => true
+/// ```
 record_at: fn(level: LogLevel, message: String?, fields: [LogField], emitter: String{"core.log"}, at: SourceLocation{#caller}) -> LogRecord {
     LogRecord{
         level: level,
@@ -1263,6 +1430,11 @@ record_at: fn(level: LogLevel, message: String?, fields: [LogField], emitter: St
 }
 
 /// Return a copy of `event` with `site` attached (or cleared when `None`).
+///
+/// ```jet
+/// rec: with_source_site(record(.Info, "hi", [LogField]{}), Val(source_site_redacted()))
+/// rec.source_site != None // => true
+/// ```
 with_source_site: fn(log_record: LogRecord, site: SourceSite?) -> LogRecord {
     LogRecord{
         level: log_record.level,
@@ -1275,6 +1447,10 @@ with_source_site: fn(log_record: LogRecord, site: SourceSite?) -> LogRecord {
 /// Return the canonical normalized attributes of `event`, including optional
 /// `source_site.*` metadata and separate `emitter` when attached, for parity
 /// across text, JSON, and OTLP telemetry views.
+///
+/// ```jet
+/// record_attributes(record(.Info, "hi", [LogField]{int("ms", 5)})).len() // => 1
+/// ```
 record_attributes: fn(log_record: LogRecord) -> [LogField] {
     ^out: [LogField]{}
     has_emitter: if log_record.source_site == .Val(site) { site.emitter.trim().len() > 0 } else { false }
@@ -1334,6 +1510,10 @@ format: fn(target: Formatter, log_record: LogRecord) -> String {
 
 /// Write `log_record` through `target` when its level reaches the handler's
 /// minimum; a `text` handler writes the formatted line as the message.
+///
+/// ```jet
+/// handle(handler(.Warn), record(.Info, "skipped", [LogField]{}))
+/// ```
 handle: fn(target: Handler, log_record: LogRecord, at: SourceLocation{#caller}) -[Log]> {
     if level_rank(log_record.level) < level_rank(target.minimum) {
         return
@@ -1492,6 +1672,10 @@ TraceSpan: struct {
 /// The OTLP/HTTP JSON export request (`ExportTraceServiceRequest`) that
 /// carries `spans` for the service named `service`: one resource, one
 /// instrumentation scope, the spans in the order given.
+///
+/// ```jet
+/// otlp_traces_json("api", [TraceSpan]{}).contains("\"service.name\"") // => true
+/// ```
 otlp_traces_json: fn(service: String, spans: [TraceSpan]) -> String {
     ^rows: [String]{}
     loop item in spans { rows.push(otlp_span_json(item)) }

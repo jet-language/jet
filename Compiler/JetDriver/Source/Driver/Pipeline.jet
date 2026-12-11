@@ -7535,7 +7535,7 @@ jet_driver_root_loop_waits: fn(load: JetDriverLoadResult) -> [SemaRootLoopValue]
     waits
 }
 
-priv JetDriverExpandWait: struct {
+JetDriverExpandWait: struct {
     module_identity: String,
     name: String,
     provider_module_identity: String,
@@ -7619,7 +7619,7 @@ jet_driver_comptime_expansions: fn(request: JetDriverCompileRequest, core_cache:
 
 // Discovers all `ExpandItems` providers in `load` and returns one wait per
 // declaring binding across `load`'s modules.
-priv jet_driver_comptime_expand_waits: fn(load: JetDriverLoadResult) -> [JetDriverExpandWait] {
+jet_driver_comptime_expand_waits: fn(load: JetDriverLoadResult) -> [JetDriverExpandWait] {
     ^providers: [SemaExpandItemsProvider]{}
     loop loaded in load.modules {
         sema_expand_items_module_providers(load.compilation_names, module_text(load.module_table, loaded.module_identity), loaded.module_name, loaded.package_identity, loaded.program.items, ^providers)
@@ -7697,25 +7697,24 @@ priv jet_driver_comptime_expand_helper_const: fn(ast_names: ^NameTable, tables: 
     Item.Const{value: def}
 }
 
-// `load` cut down for the `ComptimeBatch`: every non-declaring module that
-// does not depend on a cut module stays whole (including Core and user
-// `ExpandItems` provider modules), and each declaring module keeps only its
-// waited bindings, their synthesized `expand_items`/`expand_data` helper
-// constants, and the `use` rows that bind their heads.
-priv jet_driver_comptime_expand_load: fn(load: JetDriverLoadResult, waits: [JetDriverExpandWait]) -> JetDriverLoadResult {
+// `load` cut down for the `ComptimeBatch` via a minimal forward reachability
+// closure: keep only (a) the declaring modules (trimmed to waited `Const`
+// bindings, their synthesized `expand_items`/`expand_data` helper constants,
+// and the `use` rows that bind their heads), (b) the transitive forward import
+// closure of those kept head `use` rows (e.g. `core.grammar` or user
+// `ExpandItems` providers and their imports), plus `core.prelude`, and (c) an
+// empty stub for `entry_module_identity` when it is neither declaring nor
+// reached. Unrelated sibling modules are dropped from `batch_load` and
+// `imports`.
+jet_driver_comptime_expand_load: fn(load: JetDriverLoadResult, waits: [JetDriverExpandWait]) -> JetDriverLoadResult {
     ^batch_names: load.compilation_names.copy()
-    ^modules: [JetDriverLoadedModule]{}
-    ^kept: [U32:Bool]{}
+    ^declaring: [U32:Bool]{}
+    ^trimmed: [JetDriverLoadedModule]{}
+    ^trimmed_pos: [U32:Int]{}
     ^kept_rows: [U32:[Span]]{}
-    cut: jet_driver_comptime_expand_cut(load, waits)
     loop loaded in load.modules {
         identity: module_text(load.module_table, loaded.module_identity)
-        if !jet_driver_comptime_expand_declares(waits, identity) && loaded.module_identity != load.entry_module_identity {
-            if cut.get(loaded.module_identity.id) ?? false { skip }
-            modules.push(loaded.copy())
-            kept[loaded.module_identity.id] = true
-            skip
-        }
+        if !jet_driver_comptime_expand_declares(waits, identity) { skip }
         ^items: [Item]{}
         ^tables: ast_tables()
         ^heads: [String]{}
@@ -7762,9 +7761,46 @@ priv jet_driver_comptime_expand_load: fn(load: JetDriverLoadResult, waits: [JetD
             rule_facts: [AppliedRuleApplication]{},
             tables: tables.move(),
         }
-        kept[loaded.module_identity.id] = true
+        declaring[loaded.module_identity.id] = true
         kept_rows[loaded.module_identity.id] = spans.move()
-        modules.push(JetDriverLoadedModule{source_unit_index: loaded.source_unit_index, source_identity: loaded.source_identity.copy(), package_identity: loaded.package_identity.copy(), module_identity: loaded.module_identity, module_name: loaded.module_name.copy(), program: program, declared_module: loaded.declared_module.copy()})
+        trimmed_pos[loaded.module_identity.id] = trimmed.len()
+        trimmed.push(JetDriverLoadedModule{source_unit_index: loaded.source_unit_index, source_identity: loaded.source_identity.copy(), package_identity: loaded.package_identity.copy(), module_identity: loaded.module_identity, module_name: loaded.module_name.copy(), program: program, declared_module: loaded.declared_module.copy()})
+    }
+    reach: jet_driver_comptime_expand_reach(load, waits, declaring, kept_rows)
+    ^modules: [JetDriverLoadedModule]{}
+    ^kept: [U32:Bool]{}
+    loop loaded in load.modules {
+        id: loaded.module_identity.id
+        if trimmed_pos.get(id) == .Val(pos) {
+            kept[id] = true
+            modules.push(trimmed[pos].copy())
+            skip
+        }
+        if reach.get(id) ?? false {
+            kept[id] = true
+            modules.push(loaded.copy())
+            skip
+        }
+        if loaded.module_identity == load.entry_module_identity {
+            kept[id] = true
+            kept_rows[id] = [Span]{}
+            program: Program{
+                imports: [ImportDecl]{},
+                items: [Item]{},
+                script_body: [StmtNode]{},
+                block_spans: [Span]{},
+                fenced_statements: [FencedStatement]{},
+                web_target_ceiling: None,
+                no_prelude: loaded.program.no_prelude,
+                default_target: None,
+                html_path: None,
+                policy_declarations: [PolicyDeclaration]{},
+                applied_rules: [AppliedRuleApplication]{},
+                rule_facts: [AppliedRuleApplication]{},
+                tables: ast_tables(),
+            }
+            modules.push(JetDriverLoadedModule{source_unit_index: loaded.source_unit_index, source_identity: loaded.source_identity.copy(), package_identity: loaded.package_identity.copy(), module_identity: loaded.module_identity, module_name: loaded.module_name.copy(), program: program, declared_module: loaded.declared_module.copy()})
+        }
     }
     ^imports: [SemaRegistrationImportEdge]{}
     loop edge in load.imports {
@@ -7799,16 +7835,32 @@ priv jet_driver_comptime_expand_load: fn(load: JetDriverLoadResult, waits: [JetD
     }
 }
 
-// Modules left out of the `ComptimeBatch`: those that transitively import a
-// module declaring one of `waits` (since its expanded types do not exist yet
-// during the batch).
-priv jet_driver_comptime_expand_cut: fn(load: JetDriverLoadResult, waits: [JetDriverExpandWait]) -> [U32:Bool] {
-    ^declaring: [U32:Bool]{}
-    ^cut: [U32:Bool]{}
+priv jet_driver_comptime_expand_is_provider: fn(waits: [JetDriverExpandWait], identity: String) -> Bool {
+    loop wait in waits {
+        if wait.provider_module_identity == identity { return true }
+    }
+    false
+}
+
+// Forward reachability closure for `ComptimeBatch`: non-declaring modules
+// reachable from the kept head `use` rows of declaring modules (plus
+// `core.prelude` and namespace-resolved `ExpandItems` providers).
+priv jet_driver_comptime_expand_reach: fn(load: JetDriverLoadResult, waits: [JetDriverExpandWait], declaring: [U32:Bool], kept_rows: [U32:[Span]]) -> [U32:Bool] {
+    ^reach: [U32:Bool]{}
     ^any: false
+    loop edge in load.imports {
+        spans: kept_rows.get(edge.source_module_identity.id) ?? skip
+        if !spans.contains(edge.declaration.span) { skip }
+        target: edge.target_module_identity.id
+        if (declaring.get(target) ?? false) || (reach.get(target) ?? false) { skip }
+        reach[target] = true
+        any = true
+    }
     loop loaded in load.modules {
-        if jet_driver_comptime_expand_declares(waits, module_text(load.module_table, loaded.module_identity)) {
-            declaring[loaded.module_identity.id] = true
+        id: loaded.module_identity.id
+        if (declaring.get(id) ?? false) || (reach.get(id) ?? false) { skip }
+        if (module_is_core(loaded.module_identity) && loaded.module_name == "core.prelude") || jet_driver_comptime_expand_is_provider(waits, module_text(load.module_table, loaded.module_identity)) {
+            reach[id] = true
             any = true
         }
     }
@@ -7817,17 +7869,14 @@ priv jet_driver_comptime_expand_cut: fn(load: JetDriverLoadResult, waits: [JetDr
         grew = false
         loop edge in load.imports {
             source: edge.source_module_identity.id
-            if (cut.get(source) ?? false) || (declaring.get(source) ?? false) {
-                skip
-            }
+            if !(reach.get(source) ?? false) { skip }
             target: edge.target_module_identity.id
-            if (declaring.get(target) ?? false) || (cut.get(target) ?? false) {
-                cut[source] = true
-                grew = true
-            }
+            if (reach.get(target) ?? false) || (declaring.get(target) ?? false) { skip }
+            reach[target] = true
+            grew = true
         }
     }
-    cut
+    reach
 }
 
 // The function keys each registration module declares: `modules` binds a

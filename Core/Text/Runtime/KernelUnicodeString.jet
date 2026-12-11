@@ -26,13 +26,22 @@ use {
 
 UNICODE_STRING_VERSION: "17.0.0"
 
-// One private R0 byte-read seam for Unicode and the other text kernels.
-// #4318/#4392: the bootstrap byte builtin below still materializes a Vec.
-// Native cutover must retain String's original UTF-8 owner without copying;
-// callers do not claim allocation parity until that borrowed-result leaf lands.
+/// Returns the UTF-8 byte sequence of `text`.
+///
+/// ```jet
+/// utf8_bytes("hi") == [U8]{104, 105} // => true
+/// ```
 utf8_bytes: fn(text: String) -> [U8] { text.bytes() }
 
-// One caller-owned UTF-8 output buffer.
+/// Appends the mapped UTF-8 scalars for `cp` (or `cp` itself) into `out`.
+///
+/// ```jet
+/// index: [U8]{65, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0}
+/// pool: [U8]{97, 0, 0}
+/// ^out: [U8]{}
+/// append_mapping(^out, 65, index[0..<index.len()], pool[0..<pool.len()])
+/// out == [U8]{97} // => true
+/// ```
 append_mapping: fn(out: ^[U8], cp: Int, index: View<U8>, pool: View<U8>) {
     if text_asset.mapping(index, pool, cp) == .Val(span) {
         loop i in span.start..<(span.start + span.length) {
@@ -43,7 +52,14 @@ append_mapping: fn(out: ^[U8], cp: Int, index: View<U8>, pool: View<U8>) {
     append_cp(^out, cp)
 }
 
-// Compare the pinned full mapping without allocating a one-scalar String.
+/// Reports whether the mapping table transforms `cp` to something other than itself.
+///
+/// ```jet
+/// index: [U8]{65, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0}
+/// pool: [U8]{97, 0, 0}
+/// mapping_changes(65, index[0..<index.len()], pool[0..<pool.len()]) // => true
+/// mapping_changes(97, index[0..<index.len()], pool[0..<pool.len()]) // => false
+/// ```
 mapping_changes: fn(cp: Int, index: View<U8>, pool: View<U8>) -> Bool {
     if text_asset.mapping(index, pool, cp) == .Val(span) {
         return span.length != 1 || text_asset.scalar(pool, span.start) != cp
@@ -51,7 +67,11 @@ mapping_changes: fn(cp: Int, index: View<U8>, pool: View<U8>) -> Bool {
     false
 }
 
-// Final sigma: ignore Case_Ignorable in both directions.
+/// Reports whether scalar `chars[at]` satisfies the Unicode Final_Sigma context.
+///
+/// ```jet
+/// final_sigma([Int]{927, 931}, 1, text_unicode_cased.UNICODE_CASED, text_unicode_case_ignorable.UNICODE_CASE_IGNORABLE) // => true
+/// ```
 final_sigma: fn(chars: [Int], at: Int, cased: [U8], ignorable: [U8]) -> Bool {
     ^before: false
     ^i: at - 1
@@ -73,7 +93,11 @@ final_sigma: fn(chars: [Int], at: Int, cased: [U8], ignorable: [U8]) -> Bool {
     true
 }
 
-// Decode only the current UTF-8 scalar. String's checked owner guarantees UTF-8.
+/// Decodes the UTF-8 scalar starting at byte index `at` in `raw`.
+///
+/// ```jet
+/// scalar_at("Az".bytes(), 1) // => 122
+/// ```
 scalar_at: fn(raw: [U8], at: Int) -> Int {
     width: utf8_width_at(raw, at)
     ^cp: Int{raw[at]}
@@ -87,7 +111,11 @@ scalar_at: fn(raw: [U8], at: Int) -> Int {
     cp
 }
 
-// Only lowercase collects scalars.
+/// Maps `text` to full Unicode lowercase, including Greek Final_Sigma.
+///
+/// ```jet
+/// map_lower("HELLO") // => hello
+/// ```
 map_lower: fn(text: String) -> String {
     lower_index: text_unicode_lower_index.UNICODE_LOWER_INDEX
     lower_pool: text_unicode_lower_pool.UNICODE_LOWER_POOL
@@ -113,20 +141,33 @@ map_lower: fn(text: String) -> String {
     String.from_bytes(out) !! panic("Unicode lowercase produced invalid UTF-8")
 }
 
-// Streaming input, full expansion into one buffer.
+/// Maps `text` to full Unicode uppercase.
+///
+/// ```jet
+/// map_upper("hello") // => HELLO
+/// ```
 map_upper: fn(text: String) -> String {
     upper_index: text_unicode_upper_index.UNICODE_UPPER_INDEX
     upper_pool: text_unicode_upper_pool.UNICODE_UPPER_POOL
     map_stream(text, upper_index, upper_pool)
 }
 
-// Default C+F fold; no locale or Final_Sigma condition.
+/// Maps `text` with full Unicode C+F case folding.
+///
+/// ```jet
+/// casefold("Straße") // => strasse
+/// ```
 casefold: fn(text: String) -> String {
     fold_index: text_unicode_fold_index.UNICODE_FOLD_INDEX
     fold_pool: text_unicode_fold_pool.UNICODE_FOLD_POOL
     map_stream(text, fold_index, fold_pool)
 }
 
+/// Streams `text` through a validated Unicode mapping index and scalar pool.
+///
+/// ```jet
+/// map_stream("AbC", text_unicode_lower_index.UNICODE_LOWER_INDEX, text_unicode_lower_pool.UNICODE_LOWER_POOL) // => abc
+/// ```
 map_stream: fn(text: String, index_asset: [U8], pool_asset: [U8]) -> String {
     assert(text_asset.valid(index_asset, 4, 11) && text_asset.valid(pool_asset, 1, 3), "invalid Unicode mapping assets")
     index: index_asset[40..<index_asset.len()]
@@ -182,7 +223,11 @@ title: fn(text: String) -> String {
     String.from_bytes(out) !! panic("Unicode title mapping produced invalid UTF-8")
 }
 
-// Only the suffix participates in FinalSigma context.
+/// Titlecases the first scalar of `text` and lowercases the remainder.
+///
+/// ```jet
+/// capitalize("hELLO") // => Hello
+/// ```
 capitalize: fn(text: String) -> String {
     raw: utf8_bytes(text)
     if raw.len() == 0 { return "" }
@@ -198,8 +243,11 @@ capitalize: fn(text: String) -> String {
     String.from_bytes(out) !! panic("Unicode capitalization produced invalid UTF-8")
 }
 
-// Uppercase wins when both mappings change (titlecase digraphs). Sigma is
-// scalar-local here, unlike lowercase's FinalSigma.
+/// Swaps the case of every cased scalar in `text`.
+///
+/// ```jet
+/// swapcase("AbC") // => aBc
+/// ```
 swapcase: fn(text: String) -> String {
     cased: text_unicode_cased.UNICODE_CASED
     upper_index_asset: text_unicode_upper_index.UNICODE_UPPER_INDEX
@@ -274,13 +322,26 @@ all_cased_have: fn(text: String, property: [U8]) -> Bool {
     saw
 }
 
-// The sole deliberately byte-preserving ASCII kernel. Existing
-// String.to_ascii_lower/to_ascii_upper routing is a native/tier gate; these
-// private-module policies do not add a public core.text spelling.
+/// Lowercases ASCII letters `A..=Z` without modifying other bytes.
+///
+/// ```jet
+/// ascii_lower("AbC") // => abc
+/// ```
 ascii_lower: fn(text: String) -> String { ascii_case(text, false) }
 
+/// Uppercases ASCII letters `a..=z` without modifying other bytes.
+///
+/// ```jet
+/// ascii_upper("AbC") // => ABC
+/// ```
 ascii_upper: fn(text: String) -> String { ascii_case(text, true) }
 
+/// Maps ASCII letters to uppercase (`to_upper = true`) or lowercase (`false`).
+///
+/// ```jet
+/// ascii_case("Jet", true) // => JET
+/// ascii_case("Jet", false) // => jet
+/// ```
 ascii_case: fn(text: String, to_upper: Bool) -> String {
     raw: utf8_bytes(text)
     ^out: [U8]{}
@@ -329,22 +390,45 @@ is_title: fn(text: String) -> Bool {
     has_cased
 }
 
-// Pinned scalar properties, no scalar list.
+/// Reports whether `text` is non-empty and every scalar has the Unicode Alphabetic property.
+///
+/// ```jet
+/// is_alphabetic("hello") // => true
+/// is_alphabetic("hi1") // => false
+/// ```
 is_alphabetic: fn(text: String) -> Bool {
     asset: text_unicode_alphabetic.UNICODE_ALPHABETIC
     all_property(text, asset)
 }
 
+/// Reports whether `text` is non-empty and every scalar has the Unicode Numeric property.
+///
+/// ```jet
+/// is_numeric("123") // => true
+/// is_numeric("12a") // => false
+/// ```
 is_numeric: fn(text: String) -> Bool {
     asset: text_unicode_numeric.UNICODE_NUMERIC
     all_property(text, asset)
 }
 
+/// Reports whether `text` is non-empty and every scalar has the Unicode White_Space property.
+///
+/// ```jet
+/// is_whitespace(" \t\n") // => true
+/// is_whitespace(" a ") // => false
+/// ```
 is_whitespace: fn(text: String) -> Bool {
     asset: text_unicode_white_space.UNICODE_WHITE_SPACE
     all_property(text, asset)
 }
 
+/// Reports whether `text` is non-empty and every scalar belongs to `asset`.
+///
+/// ```jet
+/// all_property("abc", text_unicode_alphabetic.UNICODE_ALPHABETIC) // => true
+/// all_property("", text_unicode_alphabetic.UNICODE_ALPHABETIC) // => false
+/// ```
 all_property: fn(text: String, asset: [U8]) -> Bool {
     raw: utf8_bytes(text)
     if raw.len() == 0 { return false }
@@ -356,6 +440,12 @@ all_property: fn(text: String, asset: [U8]) -> Bool {
     true
 }
 
+/// Reports whether `text` is non-empty and every scalar is Alphabetic or Numeric.
+///
+/// ```jet
+/// is_alnum("abc42") // => true
+/// is_alnum("a-b") // => false
+/// ```
 is_alnum: fn(text: String) -> Bool {
     alphabetic: text_unicode_alphabetic.UNICODE_ALPHABETIC
     numeric: text_unicode_numeric.UNICODE_NUMERIC
@@ -372,8 +462,12 @@ is_alnum: fn(text: String) -> Bool {
     true
 }
 
-// The first scalar is `_` or Alphabetic and every later scalar is `_`,
-// Alphabetic, or Numeric (char::is_alphanumeric).
+/// Reports whether `text` starts with `_` or Alphabetic and continues with `_`, Alphabetic, or Numeric.
+///
+/// ```jet
+/// is_identifier("user_1") // => true
+/// is_identifier("1user") // => false
+/// ```
 is_identifier: fn(text: String) -> Bool {
     alphabetic: text_unicode_alphabetic.UNICODE_ALPHABETIC
     numeric: text_unicode_numeric.UNICODE_NUMERIC
@@ -390,8 +484,12 @@ is_identifier: fn(text: String) -> Bool {
     true
 }
 
-// Empty is printable; only General_Category Cc fails. Format, separators,
-// unassigned scalars and non-ASCII letters remain printable.
+/// Reports whether `text` contains no General_Category Cc control scalars.
+///
+/// ```jet
+/// isprintable("hello") // => true
+/// isprintable("a\nb") // => false
+/// ```
 isprintable: fn(text: String) -> Bool {
     category: text_unicode_category.UNICODE_GENERAL_CATEGORY
     raw: utf8_bytes(text)
@@ -408,6 +506,13 @@ isprintable: fn(text: String) -> Bool {
 // `String` slice owns its bytes), so it keeps its builtin route
 // (jet_unicode_trim_view).
 
+/// Computes scalar slice bounds after trimming leading (`left`) and/or trailing (`right`) White_Space.
+///
+/// ```jet
+/// b: trim_bounds("  hi ", true, true)
+/// b.start // => 2
+/// b.end // => 4
+/// ```
 trim_bounds: fn(text: String, left: Bool, right: Bool) -> {start: Int, end: Int} {
     whitespace_asset: text_unicode_white_space.UNICODE_WHITE_SPACE
     raw: utf8_bytes(text)
@@ -432,24 +537,41 @@ trim_bounds: fn(text: String, left: Bool, right: Bool) -> {start: Int, end: Int}
     {start: start, end: end}
 }
 
-// trim_start, trim_end and trim.
+/// Trims leading Unicode White_Space from `text`.
+///
+/// ```jet
+/// trim_start("  hi ") == "hi " // => true
+/// ```
 trim_start: fn(text: String) -> String {
     bounds: trim_bounds(text, true, false)
     text.slice(bounds.start, bounds.end)
 }
 
+/// Trims trailing Unicode White_Space from `text`.
+///
+/// ```jet
+/// trim_end(" hi  ") == " hi" // => true
+/// ```
 trim_end: fn(text: String) -> String {
     bounds: trim_bounds(text, false, true)
     text.slice(bounds.start, bounds.end)
 }
 
+/// Trims leading and trailing Unicode White_Space from `text`.
+///
+/// ```jet
+/// trim("  hi  ") // => hi
+/// ```
 trim: fn(text: String) -> String {
     bounds: trim_bounds(text, true, true)
     text.slice(bounds.start, bounds.end)
 }
 
-// Fields separated by White_Space runs; no empty fields. Field bytes are copied
-// whole, so UTF-8 sequences stay intact.
+/// Splits `text` on runs of Unicode White_Space, dropping empty fields.
+///
+/// ```jet
+/// split_whitespace("  a\tb  c ") == [String]{"a", "b", "c"} // => true
+/// ```
 split_whitespace: fn(text: String) -> [String] {
     whitespace_asset: text_unicode_white_space.UNICODE_WHITE_SPACE
     raw: utf8_bytes(text)
@@ -470,17 +592,32 @@ split_whitespace: fn(text: String) -> [String] {
     out
 }
 
+/// Decodes the validated UTF-8 byte slice `raw[start..<end]` as an owned String.
+///
+/// ```jet
+/// utf8_field("hello".bytes(), 1, 4) // => ell
+/// ```
 utf8_field: fn(raw: [U8], start: Int, end: Int) -> String {
     String.from_bytes(raw[start..<end]) !! panic("whitespace split keeps UTF-8 fields intact")
 }
 
-// Constant-storage two-way substring search: linear time without needle copies.
-// A reversed accessor implements rfind with the same search policy.
+/// Reads byte `at` from `bytes`, indexing from the end when `reverse` is true.
+///
+/// ```jet
+/// byte_at("abc".bytes(), 0, false) == U8{97} // => true
+/// byte_at("abc".bytes(), 0, true) == U8{99} // => true
+/// ```
 byte_at: fn(bytes: [U8], at: Int, reverse: Bool) -> U8 {
     if reverse { return bytes[bytes.len() - 1 - at] }
     bytes[at]
 }
 
+/// Computes the two-way critical factorization `{split, period}` of `needle`.
+///
+/// ```jet
+/// fac: maximal_suffix("ababa".bytes(), false, true)
+/// fac.period > 0 // => true
+/// ```
 maximal_suffix: fn(needle: [U8], reverse: Bool, order: Bool) -> {split: Int, period: Int} {
     ^suffix: -1
     ^candidate: 0
@@ -510,6 +647,12 @@ maximal_suffix: fn(needle: [U8], reverse: Bool, order: Bool) -> {split: Int, per
     {split: suffix + 1, period: period}
 }
 
+/// Finds the first (or last when `reverse` is true) byte offset of `needle` in `hay`.
+///
+/// ```jet
+/// find_bytes("banana".bytes(), "na".bytes(), 0, false) == Val(2) // => true
+/// find_bytes("banana".bytes(), "na".bytes(), 0, true) == Val(4) // => true
+/// ```
 find_bytes: fn(hay: [U8], needle: [U8], from: Int, reverse: Bool) -> Int? {
     size: needle.len()
     if size == 0 {
@@ -566,6 +709,11 @@ find_bytes: fn(hay: [U8], needle: [U8], from: Int, reverse: Bool) -> Int? {
     None
 }
 
+/// Converts a UTF-8 byte offset into its Unicode scalar index.
+///
+/// ```jet
+/// scalar_offset("éa".bytes(), 2) // => 1
+/// ```
 scalar_offset: fn(raw: [U8], byte: Int) -> Int {
     ^at: 0
     ^total: 0
@@ -576,20 +724,35 @@ scalar_offset: fn(raw: [U8], byte: Int) -> Int {
     total
 }
 
-// index_of and last_index_of: scalar, not byte.
+/// Returns the first scalar index of `needle` in `text`, or `None`.
+///
+/// ```jet
+/// index_of("banana", "na") == Val(2) // => true
+/// index_of("banana", "zz") == None // => true
+/// ```
 index_of: fn(text: String, needle: String) -> Int? {
     raw: utf8_bytes(text)
     byte: find_bytes(raw, utf8_bytes(needle), 0, false) ?? return None
     Val(scalar_offset(raw, byte))
 }
 
+/// Returns the last scalar index of `needle` in `text`, or `None`.
+///
+/// ```jet
+/// last_index_of("banana", "na") == Val(4) // => true
+/// ```
 last_index_of: fn(text: String, needle: String) -> Int? {
     raw: utf8_bytes(text)
     byte: find_bytes(raw, utf8_bytes(needle), 0, true) ?? return None
     Val(scalar_offset(raw, byte))
 }
 
-// Nonoverlapping; empty needle counts zero.
+/// Counts non-overlapping occurrences of `needle` in `text` (`0` for empty `needle`).
+///
+/// ```jet
+/// count("banana", "na") // => 2
+/// count("banana", "") // => 0
+/// ```
 count: fn(text: String, needle: String) -> Int {
     nd: utf8_bytes(needle)
     if nd.len() == 0 { return 0 }
@@ -604,12 +767,24 @@ count: fn(text: String, needle: String) -> Int {
     total
 }
 
-// split_once and cut_last: absent, never success with invented empty fields.
-// UTF-8 byte offsets are converted to scalar bounds.
+/// Splits `text` on the first occurrence of `sep`, or returns `None` when absent.
+///
+/// ```jet
+/// pair: split_once("a:b:c", ":") ?? panic("missing")
+/// pair.before // => a
+/// pair.after // => b:c
+/// ```
 split_once: fn(text: String, sep: String) -> {before: String, after: String}? {
     split_at(text, sep, false)
 }
 
+/// Splits `text` on the last occurrence of `sep`, or returns `None` when absent.
+///
+/// ```jet
+/// pair: cut_last("a:b:c", ":") ?? panic("missing")
+/// pair.before // => a:b
+/// pair.after // => c
+/// ```
 cut_last: fn(text: String, sep: String) -> {before: String, after: String}? {
     split_at(text, sep, true)
 }
@@ -624,6 +799,12 @@ priv split_at: fn(text: String, sep: String, reverse: Bool) -> {before: String, 
     Val({before: text.slice(0, head), after: text.slice(tail, end)})
 }
 
+/// Returns the byte length (1..=4) of the valid UTF-8 sequence starting at `raw[at]`.
+///
+/// ```jet
+/// utf8_width_at("a".bytes(), 0) // => 1
+/// utf8_width_at("é".bytes(), 0) // => 2
+/// ```
 utf8_width_at: fn(raw: [U8], at: Int) -> Int {
     if at < 0 || at >= raw.len() { return 1 }
     first: raw[at]
@@ -662,7 +843,13 @@ utf8_width_at: fn(raw: [U8], at: Int) -> Int {
     1
 }
 
-// Write into the caller's UTF-8 buffer: normalization allocates no per-scalar strings.
+/// Encodes Unicode scalar `cp` as UTF-8 bytes and appends them to `out`.
+///
+/// ```jet
+/// ^out: [U8]{}
+/// append_cp(^out, 65)
+/// out == [U8]{65} // => true
+/// ```
 append_cp: fn(out: ^[U8], cp: Int) {
     ^n: cp
     if n < 0 || n > 1114111 || (n >= 55296 && n <= 57343) { n = 65533 }

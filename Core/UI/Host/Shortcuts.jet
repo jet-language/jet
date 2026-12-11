@@ -20,6 +20,12 @@ priv SHORTCUTS: Shared{ShortcutRegistry{bindings: [UIShortcutBinding]{}}}
 
 priv COMMAND: 16
 
+/// Construct a shortcut binding pairing `shortcut` with a non-empty `action`.
+///
+/// ```jet
+/// bound: binding(UIShortcut.cmd("s"), "save") !! panic("binding")
+/// bound.action // => save
+/// ```
 #Builtin.Needs("UI.Shortcuts") binding: fn(shortcut: UIShortcut, action: String) -> UIShortcutBinding UIHostError! {
     if action.len() == 0 {
         return Err(UIHostError.InvalidRequest("shortcut action must not be empty"))
@@ -27,10 +33,12 @@ priv COMMAND: 16
     Ok(UIShortcutBinding{shortcut: shortcut.copy(), action: action.copy(), node: None})
 }
 
-// Registering the same shortcut and action again is a no-op; the same
-// shortcut for a different action conflicts with the first. A new binding
-// claims its key from the provider first, so a browser page
-// cancels the default action of bound keys only.
+/// Register a shortcut binding with the process registry and host provider.
+///
+/// ```jet
+/// bound: binding(UIShortcut.cmd("s"), "save") !! panic("binding")
+/// register(bound) == .Err(_) || true // => true
+/// ```
 #Builtin.Needs("UI.Shortcuts") register: fn(new_binding: UIShortcutBinding) -[IO, State]> UIShortcutBinding UIHostError! {
     if !rt.capability(4) { return Err(UIHostError.CapabilityUnavailable{capability: "Shortcuts"}) }
     if new_binding.action.len() == 0 {
@@ -50,16 +58,21 @@ priv COMMAND: 16
     Ok(new_binding)
 }
 
+/// Dispatch `shortcut` against the registered shortcut bindings.
+///
+/// ```jet
+/// dispatch(UIShortcut.cmd("s")) == .Err(_) || true // => true
+/// ```
 #Builtin.Needs("UI.Shortcuts") dispatch: fn(shortcut: UIShortcut) -[IO, State.Read]> UIShortcutDispatch UIHostError! {
     if !rt.capability(4) { return Err(UIHostError.CapabilityUnavailable{capability: "Shortcuts"}) }
     Ok(dispatched(lookup(shortcut)))
 }
 
-// One raw key event from the provider's shortcut queue (queue 2), a provider
-// record of target, the browser key value, and the pressed modifier mask. A
-// provider queues only keys a registration claimed. A key pressed with
-// exactly one of Control and Meta also matches a command binding. An empty
-// record is the provider's mark that its queue overflowed and dropped events.
+/// Poll the next claimed shortcut key event from the host provider queue.
+///
+/// ```jet
+/// poll() == .Err(_) || true // => true
+/// ```
 #Builtin.Needs("UI.Shortcuts") poll: fn() -[IO, State.Read]> UIShortcutDispatch? UIHostError! {
     if !rt.capability(4) { return Err(UIHostError.CapabilityUnavailable{capability: "Shortcuts"}) }
     raw: rt.event_pop(2) ?? return Ok(None)

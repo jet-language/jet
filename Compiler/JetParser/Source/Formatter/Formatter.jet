@@ -2552,61 +2552,90 @@ jfmt_guard_clause_edit: fn(tables: ASTTables, f: JetFmt, function: Func) -[]> Te
     count: function.body.len()
     if count == 0 || jfmt_inside_markers(function.markers).len() > 0 { return None }
     last: function.body[count - 1]
-    if ast_stmt_kind(tables, last) == .Switch {
-        switch_view: ast_stmt_switch(tables, last)
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        subject: switch_view.subject
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        arms: ast_view_owned(switch_view.arms)
-        // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
-        else_body: ast_list_owned(switch_view.else_body)
-        span: switch_view.span
-        if !parser_is_subjectless_guard(tables, tables, subject, span) || arms.len() != 1 || arms[0].through != None {
-            return None
+    ^cond_opt: ExprNode?{None}
+    ^then_leaves: false
+    ^else_leaves: false
+    ^work: [StmtNode]{}
+    if {
+        ast_stmt_kind(tables, last) == .Switch -> {
+            switch_view: ast_stmt_switch(tables, last)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            subject: switch_view.subject
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            arms: ast_view_owned(switch_view.arms)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            else_body: ast_list_owned(switch_view.else_body)
+            span: switch_view.span
+            if !parser_is_subjectless_guard(tables, tables, subject, span) || arms.len() != 1 || arms[0].through != None {
+                return None
+            }
+            otherwise: else_body ?? return None
+            then_body: arms[0].body
+            if then_body.len() == 0 || otherwise.len() == 0 { return None }
+            then_leaves = then_body.len() == 1 && jfmt_statement_leaves(tables, then_body[0])
+            else_leaves = otherwise.len() == 1 && jfmt_statement_leaves(tables, otherwise[0])
+            if then_leaves == else_leaves { return None }
+            work = if then_leaves { otherwise } else { then_body.copy() }
+            cond_opt = Val(arms[0].cond.copy())
         }
-        otherwise: else_body ?? return None
-        then_body: arms[0].body
-        if then_body.len() == 0 || otherwise.len() == 0 { return None }
-        then_leaves: then_body.len() == 1 && jfmt_statement_leaves(tables, then_body[0])
-        else_leaves: otherwise.len() == 1 && jfmt_statement_leaves(tables, otherwise[0])
-        if then_leaves == else_leaves { return None }
-        work: if then_leaves { otherwise } else { then_body.copy() }
-        // The work's bindings move to the body's own scope.
-        ^held: [String]{}
-        loop param in function.params { held.push(jfmt_name(f, param.name)) }
-        loop index in 0..<count - 1 {
-            if ast_stmt_kind(tables, function.body[index]) == .Val { held.push(jfmt_name(f, ast_stmt_val(tables, function.body[index]).binding.name)) }
+        ast_stmt_kind(tables, last) == .Expr -> {
+            expr: ast_stmt_expr(tables, last).expr
+            if ast_expr_kind(tables, expr) != .If || jfmt_is_guard_expr(tables, tables, f, expr) {
+                return None
+            }
+            if_view: ast_expr_if(tables, expr)
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            then_body: ast_view_owned(if_view.then_body)
+            then_value: if_view.then_value
+            // copy: view list was copied implicitly on every read; now copied only where an owned list is kept
+            else_body: ast_view_owned(if_view.else_body)
+            else_value: if_view.else_value
+            then_has_value: ast_expr_kind(tables, then_value) != .NoElse
+            else_has_value: ast_expr_kind(tables, else_value) != .NoElse
+            if (!then_has_value && then_body.len() == 0) || (!else_has_value && else_body.len() == 0) {
+                return None
+            }
+            then_leaves = (!then_has_value && then_body.len() == 1 && jfmt_statement_leaves(tables, then_body[0])) || (then_has_value && then_body.len() == 0 && parser_expression_definitely_diverges(tables, then_value))
+            else_leaves = (!else_has_value && else_body.len() == 1 && jfmt_statement_leaves(tables, else_body[0])) || (else_has_value && else_body.len() == 0 && parser_expression_definitely_diverges(tables, else_value))
+            if then_leaves == else_leaves { return None }
+            work = if then_leaves { else_body } else { then_body }
+            cond_opt = Val(if_view.cond.copy())
         }
-        loop statement in work {
-            if ast_stmt_kind(tables, statement) == .Defer || ast_stmt_kind(tables, statement) == .DeferClose { return None }
-            if ast_stmt_kind(tables, statement) == .Val {
-                binding: ast_stmt_val(tables, statement).binding
-                if binding.pattern != None || held.any(fn(name) { name == jfmt_name(f, binding.name) }) {
-                    return None
-                }
+    }
+    cond: cond_opt ?? return None
+    // The work's bindings move to the body's own scope.
+    ^held: [String]{}
+    loop param in function.params { held.push(jfmt_name(f, param.name)) }
+    loop index in 0..<count - 1 {
+        if ast_stmt_kind(tables, function.body[index]) == .Val { held.push(jfmt_name(f, ast_stmt_val(tables, function.body[index]).binding.name)) }
+    }
+    loop statement in work {
+        if ast_stmt_kind(tables, statement) == .Defer || ast_stmt_kind(tables, statement) == .DeferClose { return None }
+        if ast_stmt_kind(tables, statement) == .Val {
+            binding: ast_stmt_val(tables, statement).binding
+            if binding.pattern != None || held.any(fn(name) { name == jfmt_name(f, binding.name) }) {
+                return None
             }
         }
-        // The AST keeps only a call's name span and a block statement's last
-        // inner line, so the branches are read from the tokens.
-        cond: arms[0].cond
-        cond_start: ast_expr_source_start(tables, cond)
-        cond_end: jfmt_if_head_end(f, cond_start) ?? return None
-        then_part: jfmt_branch_part(f, jfmt_first_token_at(f, cond_end), TOKEN_KW_ELSE) ?? return None
-        if then_part.next >= f.source_toks.len() || f.source_toks[then_part.next].kind != TOKEN_KW_ELSE {
-            return None
-        }
-        else_part: jfmt_branch_part(f, then_part.next + 1, TOKEN_SEMI) ?? return None
-        guard_part: if then_leaves { then_part.content.copy() } else { else_part.content.copy() }
-        work_part: if then_leaves { else_part.content.copy() } else { then_part.content.copy() }
-        start: jfmt_stmt_start(tables, tables, last)
-        if jfmt_comment_between(f, start, then_part.content.start) || jfmt_comment_between(f, then_part.content.end, else_part.content.start) || jfmt_comment_between(f, else_part.content.end, else_part.end) || jfmt_comment_between(f, guard_part.start, guard_part.end) {
-            return None
-        }
-        head: if then_leaves { jfmt_src_text(f, cond_start, cond_end) } else { jfmt_negated_condition(tables, f, cond, cond_end) }
-        text: "if {head} {{ {jfmt_src_text(f, guard_part.start, guard_part.end)} }}\n{jfmt_src_text(f, work_part.start, work_part.end)}"
-        return Val(TextEdit{span: Span{start: start, end: else_part.end}, new_text: text})
     }
-    None
+    // The AST keeps only a call's name span and a block statement's last
+    // inner line, so the branches are read from the tokens.
+    cond_start: ast_expr_source_start(tables, cond)
+    cond_end: jfmt_if_head_end(f, cond_start) ?? return None
+    then_part: jfmt_branch_part(f, jfmt_first_token_at(f, cond_end), TOKEN_KW_ELSE) ?? return None
+    if then_part.next >= f.source_toks.len() || f.source_toks[then_part.next].kind != TOKEN_KW_ELSE {
+        return None
+    }
+    else_part: jfmt_branch_part(f, then_part.next + 1, TOKEN_SEMI) ?? return None
+    guard_part: if then_leaves { then_part.content.copy() } else { else_part.content.copy() }
+    work_part: if then_leaves { else_part.content.copy() } else { then_part.content.copy() }
+    start: jfmt_stmt_start(tables, tables, last)
+    if jfmt_comment_between(f, start, then_part.content.start) || jfmt_comment_between(f, then_part.content.end, else_part.content.start) || jfmt_comment_between(f, else_part.content.end, else_part.end) || jfmt_comment_between(f, guard_part.start, guard_part.end) {
+        return None
+    }
+    head: if then_leaves { jfmt_src_text(f, cond_start, cond_end) } else { jfmt_negated_condition(tables, f, cond, cond_end) }
+    text: "if {head} {{ {jfmt_src_text(f, guard_part.start, guard_part.end)} }}\n{jfmt_src_text(f, work_part.start, work_part.end)}"
+    Val(TextEdit{span: Span{start: start, end: else_part.end}, new_text: text})
 }
 
 // One branch of an `if` as written: its content, where the branch ends, and

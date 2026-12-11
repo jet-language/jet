@@ -297,6 +297,9 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 | `[T]` | `count(item)` | borrows | Measure | 0 | current |
 | `[T]` | `update_first(fn(item) { Bool }, item)` | exclusive, in place | Decide | false | current |
 | `[T]` | `retain(fn(item) { Bool })` | exclusive, in place | Retain | Unit | current |
+| `[T]` | `drain(Range, fn(item) { DrainStep })` | exclusive, in place | Retain | Unit | current |
+| `[T]` | `extract_if(fn(item) { Bool }, fn(item) { DrainStep })` | exclusive, in place | Retain | Unit | current |
+| `[T]` | `splice(Range, [item], [fn(item) { SpliceStep }])` | exclusive, in place | Retain | Unit | current |
 | `[T]` | `split_write(Int)` | exclusive, in place | Disjoint | Ok(two empty write views) at zero | current |
 | `[T]` | `get_disjoint_write([Int])` | exclusive, in place | Disjoint | Ok(empty view list) for no indexes | current |
 | `[T]` | `edit_disjoint([Int], fn(ViewMut<item>, ViewMut<item>) { T })` | exclusive, in place | Disjoint | Err for a selection that does not name two items | current |
@@ -404,10 +407,40 @@ Generated from `Core/` by `Tools/Agent/CoreSourceRows.jet` (never hand-edited):
 
 <!-- END GENERATED COLLECTION OPERATIONS -->
 
+### Destructive in-place iteration (`drain`, `extract_if`, `splice`)
+
+`drain`, `extract_if`, and `splice` remove or replace list items in place over
+an exclusive borrow of the list that lasts through the finish boundary, so live
+views into the list conflict with the call and callbacks cannot read or mutate
+the list while it is being edited. Each visitor may borrow the removed item or
+take ownership of it (`^^T`), and may return a plain step or a `Result` carrying
+that step (in which case the call returns `Unit E!`).
+
+- **`drain(range, visit)`**: Removes every item in `range` in order, passing
+  each removed item to `visit`, which returns `DrainStep` (`.Continue` or
+  `.Stop`). Stopping early with `.Stop` or a visitor `Err` stops visiting,
+  closes and drops all unread items remaining in `range`, and compacts the tail
+  down over the whole `range`. An empty range leaves shared storage untouched.
+- **`extract_if(pred, visit)`**: Scans the list in order. Items where `pred`
+  returns `true` are removed and handed to `visit` (`DrainStep`); rejected items
+  stay in place. Stopping early via `.Stop` or an `Err` from either callback
+  commits prior extractions, leaves all unvisited items intact, and compacts the
+  remaining items down. Shared storage stays shared if nothing is extracted.
+- **`splice(range, replacements)` / `splice(range, replacements, visit)`**:
+  Removes `range` (handing each removed item to `visit` when provided, which
+  returns `SpliceStep`: `.Continue`, `.Stop`, or `.Cancel`) and inserts
+  `replacements` in its place at the finish boundary. Returning `.Stop` drops
+  unread items in `range` and still commits and inserts `replacements`
+  (consuming owned `replacements` into the list). Returning `.Cancel` or a
+  visitor `Err` (`!`) drops all unread items in `range`, compacts the tail down
+  over the whole `range` without inserting `replacements`, and closes and drops
+  owned `replacements` instead of consuming them into the list.
+
 ### Adjacent groups
 
-Jet has no separate adjacent-group adapter. Split a source into runs of equal
-keys with `chunk_while(fn(a, b) { key(a) == key(b) })`. Keep the first item of
+Read adjacent equal-key runs incrementally without materializing each run with
+`core.collections.iter.chunk_by(source, key)`, or split a source into owned
+runs with `chunk_while(fn(a, b) { key(a) == key(b) })`. Keep the first item of
 each run with `dedup()` (the item is the key) or `dedup_by(fn(item) { key })`.
 All three compare an item only with its neighbor. They keep source order and
 never merge equal keys that are not adjacent:
@@ -638,7 +671,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.encoding.patchable`
 - `core.encoding.plist`
 - `core.encoding.validate`
-- `core.effects` — `#Effect` provider traits, host defaults (`default:`), and pure deterministic test fakes for `Clock`, `FileSystem`, `Random`, `Environment`, `Console`, `Logger`, `Network`, `Database`, and `ProcessRunner`, swappable via `#Context(...)` with static effect discharge (see [`Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet`](../../../Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet))
+- `core.effects` — `#Effect` provider traits, host defaults (`default:`), and pure deterministic test fakes for `Time`, `FS`, `Rand`, `Env`, `IO`, `Log`, `Net`, `DB`, and `Exec`, swappable via `#Context(...)` with static effect discharge (see [`Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet`](../../../Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet))
 - `core.encoding.json`
 - `core.encoding.jsonl`
 - `core.encoding.jsonc`
@@ -699,7 +732,7 @@ The built-module inventory is a source-facing registry, not a missing-domain led
 - `core.tasks`
 - `core.tasks.protocol`
 - `core.target`
-- `core.term` — stdio handles, terminal style, and the `Interaction` provider trait (`TerminalInteraction` default; `ask`, `readline`, `choose`, `confirm`, `secret`, `input_secret`, and `progress(label)` dispatched via `context.interaction` / `#Context(interaction:)`; `guided_mode` and `guided_page` for guided typed pages, which `#CLI` parses use through `core.args.cli_guided`; see [`Examples/Systems/Terminal/InteractionProvider.jet`](../../../Examples/Systems/Terminal/InteractionProvider.jet)). `progress(items, description, template)` wraps a List or an Iter in a lazy Iter that reports each item as the consumer pulls it, with no bookkeeping by the caller: the count is the items actually pulled, never clamped or filled in; the total, percent and remaining time come from a source that knows its length and show `?` otherwise; the template's `{{description}}`, `{{percent}}`, `{{count}}`, `{{total}}`, `{{elapsed}}`, `{{remaining}}` and `{{rate}}` are filled by the shared renderer, and an absent or empty template is its default line. On a terminal stderr the line is redrawn in place and closed when the traversal ends; off a terminal each update is its own line; NO_COLOR strips the template's ANSI sequences, FORCE_COLOR keeps them, and `JET_MACHINE_OUTPUT=1` writes none (see [`Examples/IO/Progress.jet`](../../../Examples/IO/Progress.jet))
+- `core.term` — stdio handles, terminal style, and the `Interaction` provider trait (`TerminalInteraction` default; `ask`, `readline`, `choose`, `confirm`, `secret`, `input_secret`, and `progress(label)` dispatched via `context.interaction` / `#Context(interaction:)`; `guided_mode` and `guided_page` for guided typed pages, which `#CLI` parses use through `core.args.cli_guided`; see [`Examples/Systems/Terminal/InteractionProvider.jet`](../../../Examples/Systems/Terminal/InteractionProvider.jet)). `progress(items, description, template)` wraps a List or an Iter in a lazy Iter that reports each item as the consumer pulls it, with no bookkeeping by the caller: the count is the items actually pulled, never clamped or filled in; the total, percent and remaining time come from a source that knows its length and show `?` otherwise; the template's `{{description}}`, `{{unit}}`, `{{percent}}`, `{{count}}`, `{{total}}`, `{{elapsed}}`, `{{remaining}}` and `{{rate}}` are filled by the shared renderer, and an absent or empty template is its default line (including `{{unit}}` when non-empty). Explicit task progress uses `ProgressTask` and `ProgressStatus` (`Running`, `Finished`, `Failed`, `Canceled`) with `increment`, `set_total`, `set_unknown_total`, `set_label`, `set_column`, `set_transient`, `child`, `finish`, `fail`, and `cancel`, plus the scoped helpers `progress_task`, `progress_each`, and `progress_bytes` (unit `"B"`, counting each buffer's byte length only after its callback succeeds, settling `.Finished` on `Ok`, `.Failed` on `Err`, and `.Canceled` via `#Defer` if unwound while still running). On a terminal stderr the line is redrawn in place and closed with a newline (or cleared in place with `\u{1b}[2K` when transient) when finished; off a terminal each update is its own line; NO_COLOR strips the template's ANSI sequences, FORCE_COLOR keeps them, and `JET_MACHINE_OUTPUT=1` writes none (see [`Examples/IO/Progress.jet`](../../../Examples/IO/Progress.jet))
 - `core.testing` — deterministic tests, goldens, snapshots, and fake clocks; ambient `assert` renders aligned subexpression values on failure across `O0`/`O1`/`O2` with zero passing-path formatting, and `assert_eq` prints path-level structural diffs for structs, lists, maps, and text
 - `core.text`
 - `core.text.fmt`
@@ -1295,7 +1328,7 @@ intersection_by: fn<T, K: Comparable>(left: ^^Iter<T>, right: ^^Iter<T>, key: fn
 difference_by: fn<T, K: Comparable>(left: ^^Iter<T>, right: ^^Iter<T>, key: fn(T) -> K) -> Stream<T>
 unique_by: fn<T, K: Comparable>(items: ^^Iter<T>, key: fn(T) -> K) -> Stream<T>
 duplicates_by: fn<T, K: Comparable>(items: ^^Iter<T>, key: fn(T) -> K) -> Stream<T>
-scan_emit: fn<T, S, U>(items: ^^Iter<T>, state: S, step: fn(^S, T) -> U?) -> Stream<U>
+scan_emit: fn<T, S, U>(items: ^^Iter<T>, state: ^^S, step: fn(^S, T) -> U?) -> Stream<U>
 chunk_by: fn<T, K: Equatable>(items: ^^Iter<T>, key: ^^fn(T) -> K) -> KeyRuns<T, K>
 take: fn<T>(items: ^^Stream<T>, n: Int) -> Stream<T>
 collect: fn<T>(items: ^^Stream<T>) -> [T]
@@ -3270,6 +3303,7 @@ shell: fn(line: String) -[Exec, Env]> ProcessSpec
 arg: fn(spec: ProcessSpec, extra: String) -> ProcessSpec
 args_extend: fn(spec: ProcessSpec, extra: [String]) -> ProcessSpec
 cmd: fn(argv: [String]) -[Exec]> ProcessSpec
+run: fn(argv: [String], authority: Authority?{None}) -[Exec]> ProcessReceipt IOError!
 current_pid: fn() -[Env]> Int
 cwd: fn(spec: ProcessSpec, path: String) -> ProcessSpec
 env: fn(spec: ProcessSpec, key: String, value: String) -> ProcessSpec
@@ -3603,7 +3637,7 @@ readline: fn(prompt: String{""}) -[IO, Time.Wait, Context.Read, State.Replace]> 
 secret: fn(prompt: String) -[IO, Time.Wait, Context.Read, State.Replace]> String IOError!
 input_secret: fn(prompt: String) -[IO, Time.Wait, Context.Read, State.Replace]> String IOError!
 guided_mode: fn() -[IO, Context.Read]> GuidedMode
-guided_page: fn<E>(title: String, fields: [GuidedField], check: fn(Int, String) -> String E!, submit: fn([String]) -> GuidedIssue? E!) -[IO, Time.Wait, Context.Read, State.Replace]> GuidedEnd (IOError | E)!
+guided_page: fn<E>(title: String, fields: [GuidedField], check: fn(Int, String) -> String E!, submit: fn([String]) -> GuidedIssue? E!) -[IO, Time.Wait, Context.Read, State.Replace]> GuidedEnd (E | IOError)!
 read_all_input: fn() -[IO, Time.Wait]> String IOError!
 read_until: fn(delimiter: String) -[IO, Time.Wait]> String IOError!
 take_bytes: fn(n: Int) -[IO, Time.Wait]> [U8] IOError!
@@ -3624,6 +3658,9 @@ keys: fn() -[IO, Time.Wait]> Receiver<Key>
 execute: fn(commands: ...Command) -[IO, Time.Wait, State]> IOError!
 restore: fn() -[IO, Time.Wait, State]> [Command] IOError!
 progress: fn(label: String) -[IO, Time.Wait, Context.Read, State.Replace]> IOError!
+progress_each: fn<T, E>(items: [T], description: String, work: fn(T) E!, *, template: String{""}, unit: String{""}, transient: Bool{false}, enabled: Bool{true}) -[IO]> Int E!
+progress_bytes: fn<E>(chunks: [[U8]], description: String, work: fn([U8]) E!, *, total: Int?{None}, template: String{""}, transient: Bool{false}, enabled: Bool{true}) -[IO]> Int E!
+progress_task: fn<R, E>(description: String, work: fn(^ProgressTask) -> R E!, *, total: Int?{None}, template: String{""}, unit: String{""}, transient: Bool{false}, enabled: Bool{true}) -[IO]> R E!
 ```
 
 ### `core.testing`

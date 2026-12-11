@@ -26,11 +26,25 @@ use {
 // descriptor (Build.jet IR_CORE_INTRINSICS); the body only names that
 // operation, and the monotonic clock read the timer makes for its deadline,
 // so a call reaches the `Time.Wait` its row declares.
+/// Returns a timer receiver that delivers `value` after `delay`.
+///
+/// ```jet
+/// rx: after(1ms, 7)
+/// recv(rx) // => 7
+/// ```
 #Builtin.Role(.InlineTimerAfter) after: fn<T>(delay: time.Duration, value: T) -[Time.Wait]> Receiver<T> {
     _: rt.clock_mono_ns()
     core.tasks.after(delay, value)
 }
 
+/// Returns a periodic timer receiver that ticks every `period`.
+///
+/// ```jet
+/// rx: interval(1ms)
+/// tick: recv(rx)
+/// _: cancel(rx)
+/// tick != None // => true
+/// ```
 interval: fn(period: time.Duration) -[Time.Wait]> Receiver<Int> {
     tasks_rt.interval(interval_milliseconds(period))
 }
@@ -72,11 +86,31 @@ priv interval_milliseconds: fn(period: time.Duration) -> Int {
 priv test_send: fn(sender: Sender<Int>, value: Int) Err! { sender.send(value)! }
 
 impl Condition {
+    /// Wakes one task waiting on this condition variable.
+    ///
+    /// ```jet
+    /// wake: fn(cond: Condition) { cond.notify_one() }
+    /// wake(Condition.new())
+    /// true // => true
+    /// ```
     notify_one: fn(self) { tasks_rt.condition_notify_one(self) }
 
+    /// Wakes every task waiting on this condition variable.
+    ///
+    /// ```jet
+    /// wake_all: fn(cond: Condition) { cond.notify_all() }
+    /// wake_all(Condition.new())
+    /// true // => true
+    /// ```
     notify_all: fn(self) { tasks_rt.condition_notify_all(self) }
 }
 
+/// Voluntarily yields the current task to the scheduler.
+///
+/// ```jet
+/// yield_now()
+/// true // => true
+/// ```
 yield_now: fn() -[Time.Wait]> { host_yield() }
 
 /// The running task's identity. Two reads by one task are equal and differ
@@ -86,10 +120,22 @@ TaskID: struct {
     priv value: Int,
 
     impl Display {
+        /// Formats the task identity as `"task <id>"`.
+        ///
+        /// ```jet
+        /// id: current_task()
+        /// "{id}".starts_with("task ") // => true
+        /// ```
         display: fn(self) -> String { "task {self.value}" }
     }
 }
 
+/// Returns the identity of the currently executing task (or thread).
+///
+/// ```jet
+/// id: current_task()
+/// id == current_task() // => true
+/// ```
 current_task: fn() -> TaskID { TaskID{value: tasks_rt.task_identity()} }
 
 /// A task the runtime has submitted and no carrier runs yet, as a scheduler
@@ -118,10 +164,28 @@ Scheduler: trait {
 }
 
 /// The task the runtime handed its scheduler hook as `handle`.
+///
+/// ```jet
+/// ^raw: 0
+/// #Unsafe("doc example: synthetic handle never submitted to scheduler") {
+///     q: queued_task(42)
+///     raw = queued_handle(q)
+/// }
+/// raw // => 42
+/// ```
 #Unsafe("`handle` is a task the runtime submitted that no carrier has taken, and it goes back to the runtime once")
 queued_task: fn(handle: Int) -> QueuedTask { QueuedTask{handle: handle} }
 
 /// The runtime's handle of `task`, which the scheduler hook hands back.
+///
+/// ```jet
+/// ^raw: 0
+/// #Unsafe("doc example: synthetic handle never submitted to scheduler") {
+///     q: queued_task(99)
+///     raw = queued_handle(q)
+/// }
+/// raw // => 99
+/// ```
 queued_handle: fn(task: QueuedTask) -> Int { task.handle }
 
 /// Runs one piece of work at most once across every task that shares the Once
@@ -131,11 +195,23 @@ queued_handle: fn(task: QueuedTask) -> Int { task.handle }
 Once: struct {
     priv done: Shared<Bool>,
 
+    /// Creates a new `Once` that has not yet run.
+    ///
+    /// ```jet
+    /// once: Once.new()
+    /// once.is_done() // => false
+    /// ```
     new: fn() -> Once { {done: Shared{false}} }
 
     /// Runs `work` unless this Once has already run it; true when this call
     /// ran it. The work must not call the same Once. A failure of `work` is
     /// this call's, unchanged, and leaves the work not yet run.
+    ///
+    /// ```jet
+    /// once: Once.new()
+    /// once.call(fn() {}) // => true
+    /// once.call(fn() {}) // => false
+    /// ```
     call: fn<E>(self, work: fn() E!) -[Time.Wait, State.Replace]> Bool E! {
         ^guard: self.done.guard_edit()
         if guard.value { return false }
@@ -145,6 +221,15 @@ Once: struct {
     }
 
     /// Whether the work has run; waits while a `call` holds the Once.
+    ///
+    /// ```jet
+    /// once: Once.new()
+    /// before: once.is_done()
+    /// _: once.call(fn() {})
+    /// after: once.is_done()
+    /// before // => false
+    /// after // => true
+    /// ```
     is_done: fn(self) -[Time.Wait]> Bool {
         guard: self.done.guard_read()
         guard.value
@@ -160,12 +245,23 @@ Semaphore: struct {
     priv changed: Condition,
 
     /// A semaphore holding `count` units (none when `count` is negative).
+    ///
+    /// ```jet
+    /// sem: Semaphore.new(2)
+    /// sem.value() // => 2
+    /// ```
     new: fn(count: Int) -> Semaphore {
         {count: Shared{if count < 0 { 0 } else { count }}, changed: Condition.new()}
     }
 
     /// Takes a unit, waiting until one is free; false when the wait ends
     /// without one, as when the task is canceled.
+    ///
+    /// ```jet
+    /// sem: Semaphore.new(1)
+    /// sem.acquire() // => true
+    /// sem.value() // => 0
+    /// ```
     acquire: fn(self) -[Time.Wait, State.Replace]> Bool {
         ^guard: self.count.guard_edit()
         guard.wait(self.changed, fn(units) { units > 0 }) !! return false
@@ -175,6 +271,12 @@ Semaphore: struct {
 
     /// Takes a unit when one is free, without waiting for one; it still
     /// waits its turn at the count's lock.
+    ///
+    /// ```jet
+    /// sem: Semaphore.new(1)
+    /// sem.try_acquire() // => true
+    /// sem.try_acquire() // => false
+    /// ```
     try_acquire: fn(self) -[Time.Wait, State.Replace]> Bool {
         ^guard: self.count.guard_edit()
         if guard.value <= 0 { return false }
@@ -185,6 +287,12 @@ Semaphore: struct {
     /// Takes a unit, waiting at most `limit` for one (sem_timedwait); false
     /// when none came in time or the task is canceled. A timer task marks
     /// the wait expired under the count's guard, so the waiter can't miss it.
+    ///
+    /// ```jet
+    /// sem: Semaphore.new(1)
+    /// sem.acquire_within(5ms) // => true
+    /// sem.acquire_within(1ms) // => false
+    /// ```
     acquire_within: fn(self, limit: time.Duration) -[Time.Wait, State.Replace]> Bool {
         if self.try_acquire() { return true }
         expired: Shared{false}
@@ -224,6 +332,12 @@ Semaphore: struct {
     }
 
     /// Returns a unit and wakes one waiting `acquire`.
+    ///
+    /// ```jet
+    /// sem: Semaphore.new(0)
+    /// sem.release()
+    /// sem.value() // => 1
+    /// ```
     release: fn(self) -[Time.Wait, State.Replace]> {
         ^guard: self.count.guard_edit()
         guard.value += 1
@@ -231,6 +345,11 @@ Semaphore: struct {
     }
 
     /// The free units now; another task may change it at once.
+    ///
+    /// ```jet
+    /// sem: Semaphore.new(3)
+    /// sem.value() // => 3
+    /// ```
     value: fn(self) -[Time.Wait]> Int {
         guard: self.count.guard_read()
         guard.value
@@ -242,6 +361,11 @@ Semaphore: struct {
 /// stands still while it is parked; on a plain thread it is the thread's CPU
 /// time. Only the difference of two reads by the same task means anything.
 /// A deterministic world has no CPU clock to control, so it rejects the read.
+///
+/// ```jet
+/// start: cpu_ns()
+/// cpu_ns() >= start // => true
+/// ```
 cpu_ns: fn() -[Time]> Int {
     rt.reject_uncontrolled("task CPU clock")
     tasks_rt.task_cpu_ns()
@@ -249,19 +373,48 @@ cpu_ns: fn() -[Time]> Int {
 
 /// Receive from a scheduler channel: the next value, or None once the
 /// channel is closed and drained.
+///
+/// ```jet
+/// rx: after(1ms, 42)
+/// recv(rx) // => 42
+/// ```
 recv: fn<T>(rx: Receiver<T>) -[Time.Wait]> T? {
     value: rx.receive() !! return None
     Val(value)
 }
 
-/// Blocking receive spellings used by queue/future adapters.
+/// Blocking receive spelling used by queue/future adapters.
+///
+/// ```jet
+/// rx: after(1ms, 10)
+/// get(rx) // => 10
+/// ```
 get: fn<T>(rx: Receiver<T>) -[Time.Wait]> T? { recv(rx) }
 
+/// Blocking receive spelling that reads the next value from `rx`.
+///
+/// ```jet
+/// rx: after(1ms, 11)
+/// result(rx) // => 11
+/// ```
 result: fn<T>(rx: Receiver<T>) -[Time.Wait]> T? { recv(rx) }
 
+/// Blocking receive spelling that waits for the next value on `rx`.
+///
+/// ```jet
+/// rx: after(1ms, 12)
+/// wait(rx) // => 12
+/// ```
 wait: fn<T>(rx: Receiver<T>) -[Time.Wait]> T? { recv(rx) }
 
 /// One receive per receiver, in order; None where a channel closed drained.
+///
+/// ```jet
+/// values: waitall([after(1ms, 1), after(1ms, 2)])
+/// values.len() // => 2
+/// values[0] // => 1
+/// values[1] // => 2
+/// ```
 waitall: fn<T>(receivers: [Receiver<T>]) -[Time.Wait]> [T?] {
     ^out: [T?]{}
     loop rx in receivers { out.push(recv(rx)) }
@@ -270,6 +423,12 @@ waitall: fn<T>(receivers: [Receiver<T>]) -[Time.Wait]> [T?] {
 
 /// The index of the receiver that answered and its value (None when that
 /// channel closed drained). The list must not be empty.
+///
+/// ```jet
+/// picked: waitany([after(1ms, 9)])
+/// picked.index // => 0
+/// picked.value // => 9
+/// ```
 waitany: fn<T>(receivers: [Receiver<T>]) -[Time.Wait]> {index: Int, value: T?} {
     if receivers.len() == 0 { panic("waitany needs at least one receiver") }
     // Receiver readiness is owned by the scheduler's opaque handle. This
@@ -287,25 +446,85 @@ priv host_yield: fn() -[Time.Wait]> { tasks_rt.yield_now() }
 /// each joined thread has left the process by the return, so a thread count
 /// read next sees none of them. The threads start again on the next task or
 /// timer.
+///
+/// ```jet
+/// _stopped: quiesce()
+/// true // => true
+/// ```
 quiesce: fn() -[Exec]> Bool { tasks_rt.quiesce() }
 
-/// Receiver metadata is owned by the scheduler's typed handle.
+/// Reports whether `rx` is backed by a timer.
+///
+/// ```jet
+/// rx: after(100ms, 1)
+/// is_timer(rx) // => true
+/// _: cancel(rx)
+/// ```
 is_timer: fn<T>(rx: Receiver<T>) -> Bool { rx.is_timer() }
 
+/// Reports whether `rx` is backed by a repeating interval timer.
+///
+/// ```jet
+/// rx: interval(100ms)
+/// is_interval(rx) // => true
+/// _: cancel(rx)
+/// ```
 is_interval: fn<T>(rx: Receiver<T>) -> Bool { rx.is_interval() }
 
+/// Reports whether `rx` has been canceled.
+///
+/// ```jet
+/// rx: after(100ms, 1)
+/// _: cancel(rx)
+/// is_canceled(rx) // => true
+/// ```
 is_canceled: fn<T>(rx: Receiver<T>) -> Bool { rx.is_canceled() }
 
+/// Reports whether `rx` currently has a ready value without blocking.
+///
+/// ```jet
+/// rx: after(10s, 1)
+/// ready: is_ready(rx)
+/// _: cancel(rx)
+/// ready // => false
+/// ```
 is_ready: fn<T>(rx: Receiver<T>) -> Bool { rx.is_ready() }
 
+/// Returns the timer delay configured on `rx` in milliseconds.
+///
+/// ```jet
+/// rx: after(50ms, 1)
+/// delay_ms(rx) >= 0 // => true
+/// _: cancel(rx)
+/// ```
 delay_ms: fn<T>(rx: Receiver<T>) -> Int { rx.delay_ms() }
 
+/// Waits for `delay` to elapse before returning.
+///
+/// ```jet
+/// timeout(1ms)
+/// true // => true
+/// ```
 timeout: fn(delay: time.Duration) -[Time.Wait]> { _: recv(core.tasks.after(delay, 0)) }
 
+/// Attempts a non-blocking receive from `rx`, returning `None` if no value is ready.
+///
+/// ```jet
+/// rx: after(10s, 1)
+/// got: try_recv(rx) == None
+/// _: cancel(rx)
+/// got // => true
+/// ```
 try_recv: fn<T>(rx: Receiver<T>) -> T? { rx.try_receive() }
 
 /// Closing the receiver wakes blocked consumers and is the host cancellation
 /// operation. The returned handle remains usable for identity/ownership.
+///
+/// ```jet
+/// rx: after(10s, 1)
+/// canceled: cancel(rx)
+/// is_canceled(canceled) // => true
+/// ```
 cancel: fn<T>(rx: Receiver<T>) -[Time]> Receiver<T> {
     rx.close()
     rx.copy()
@@ -327,6 +546,11 @@ GroupFailure: enum {
     Canceled,
 
     impl Display {
+        /// Formats the terminal failure for display.
+        ///
+        /// ```jet
+        /// "{GroupFailure.Canceled}" // => supervised group canceled
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .RestartExhausted(worker, restarts, window, last_failure) -> "worker `{worker}` exhausted restart limit ({restarts} in {window.ns /% 1000000}ms): {last_failure}"
@@ -336,12 +560,22 @@ GroupFailure: enum {
     }
 
     impl Debug {
+        /// Formats the terminal failure for debugging.
+        ///
+        /// ```jet
+        /// GroupFailure.Canceled.debug() // => supervised group canceled
+        /// ```
         debug: fn(self) -> String { self.display() }
     }
 
     // A worker that spent its restarts keeps failing, and a canceled group
     // stays canceled.
     impl Transient {
+        /// Always returns `false`: a supervised group failure is terminal.
+        ///
+        /// ```jet
+        /// GroupFailure.Canceled.transient() // => false
+        /// ```
         transient: fn(self) -[]> Bool {
             if self == {
                 .RestartExhausted(_, _, _, _) | .Canceled -> false
@@ -381,6 +615,13 @@ SupervisedGroup: struct {
 
     /// Spawns a named worker under this group's restart policy. Does nothing
     /// if the group has already been canceled or failed.
+    ///
+    /// ```jet
+    /// group: supervised_group(RestartPolicy{})
+    /// group.spawn("ok", fn() Err! { Ok() })
+    /// group.wait() !! panic("group failed")
+    /// true // => true
+    /// ```
     spawn: fn(self, name: String, work: ^^fn() Err!) -[Time.Wait, State.Replace]> {
         id: supervised_alloc_id(self.state) ?? return
         worker_name: name.copy()
@@ -398,6 +639,12 @@ SupervisedGroup: struct {
     }
 
     /// Cancels every running worker and stops all further restarts.
+    ///
+    /// ```jet
+    /// group: supervised_group(RestartPolicy{})
+    /// group.cancel()
+    /// group.wait() == .Err(.Canceled) // => true
+    /// ```
     cancel: fn(self) -[Time.Wait, State.Replace]> {
         ^guard: self.state.guard_edit()
         guard.value.canceled = true
@@ -407,6 +654,12 @@ SupervisedGroup: struct {
     /// Waits for every worker in the group to finish and joins them all.
     /// If this task is canceled while waiting, every worker is canceled and
     /// joined before unwinding so no worker outlives the group.
+    ///
+    /// ```jet
+    /// group: supervised_group(RestartPolicy{})
+    /// group.wait() !! panic("empty group failed")
+    /// true // => true
+    /// ```
     wait: fn(self) -[Time.Wait, State.Replace]> GroupFailure! {
         #Defer { supervised_cancel_and_join_all(self.state) }
         loop {
@@ -422,11 +675,25 @@ SupervisedGroup: struct {
     }
 
     impl Close {
+        /// Cancels and joins all workers in this supervised group.
+        ///
+        /// ```jet
+        /// group: supervised_group(RestartPolicy{})
+        /// group.close()
+        /// true // => true
+        /// ```
         close: fn(^^self) -[Time.Wait, State.Replace]> { supervised_cancel_and_join_all(self.state) }
     }
 }
 
 /// Creates a new supervised task group with `policy`.
+///
+/// ```jet
+/// group: supervised_group(RestartPolicy{limit: 2})
+/// limit: group.policy.limit
+/// group.close()
+/// limit // => 2
+/// ```
 supervised_group: fn(policy: RestartPolicy) -> SupervisedGroup {
     { sender: done_tx, receiver: done_rx }: channel_pair<Int>()
     SupervisedGroup{
@@ -623,6 +890,11 @@ TaskStateError: enum {
     InvalidCapacity(capacity: Int),
 
     impl Display {
+        /// Formats the transition error for display.
+        ///
+        /// ```jet
+        /// "{TaskStateError.Closed}" // => channel is closed
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .Closed -> "channel is closed"
@@ -634,20 +906,48 @@ TaskStateError: enum {
     }
 
     impl Debug {
+        /// Formats the transition error for debugging.
+        ///
+        /// ```jet
+        /// TaskStateError.AlreadyLocked.debug() // => lock is already held
+        /// ```
         debug: fn(self) -> String { self.display() }
     }
 }
 
 impl Err.From(TaskStateError) {
+    /// Converts a `TaskStateError` into a generic `Err` via `!`.
+    ///
+    /// ```jet
+    /// convert: fn() Err! {
+    ///     _: channel(0)!
+    /// }
+    /// msg: if convert() == { .Ok(_) -> "", .Err(e) -> e.debug() }
+    /// msg // => channel capacity must be at least 1, not 0
+    /// ```
     from: fn(error: TaskStateError) -> Err { return Err(error.display()) }
 }
 
-// Pure value-state transitions; these are separate from the runtime channel.
+/// Creates a pure value-state channel with the given positive `buffer_size`.
+///
+/// ```jet
+/// st: channel(4) !! panic("bad capacity")
+/// capacity(st) // => 4
+/// size(st) // => 0
+/// ```
 channel: fn(buffer_size: Int) -> TaskState TaskStateError! {
     if buffer_size < 1 { return Err(TaskStateError.InvalidCapacity{capacity: buffer_size}) }
     TaskState{values: [Int]{}, capacity: buffer_size, closed: false, locked: false, generation: 0}
 }
 
+/// Returns a new `TaskState` with `value` enqueued, failing if closed or full.
+///
+/// ```jet
+/// st: channel(2) !! panic("bad capacity")
+/// next: put(st, 9) !! panic("put failed")
+/// size(next) // => 1
+/// generation(next) // => 1
+/// ```
 put: fn(state: TaskState, value: Int) -> TaskState TaskStateError! {
     if state.closed { return Err(TaskStateError.Closed) }
     if state.capacity < 1 { return Err(TaskStateError.InvalidCapacity{capacity: state.capacity}) }
@@ -663,55 +963,153 @@ put: fn(state: TaskState, value: Int) -> TaskState TaskStateError! {
     }
 }
 
+/// Returns a `TaskState` with all buffered values removed.
+///
+/// ```jet
+/// st: put(channel(2) !! panic("bad"), 5) !! panic("full")
+/// empty: clear(st)
+/// size(empty) // => 0
+/// ```
 clear: fn(state: TaskState) -> TaskState {
     if state.values.len() == 0 { return state.copy() }
     TaskState{values: [Int]{}, capacity: state.capacity, closed: state.closed, locked: state.locked, generation: state.generation + 1}
 }
 
+/// Marks `state` as closed and increments its generation.
+///
+/// ```jet
+/// st: shutdown(channel(2) !! panic("bad"))
+/// is_closed(st) // => true
+/// ```
 shutdown: fn(state: TaskState) -> TaskState {
     if state.closed { return state.copy() }
     TaskState{values: state.values.copy(), capacity: state.capacity, closed: true, locked: state.locked, generation: state.generation + 1}
 }
 
+/// Alias for `shutdown`: marks `state` as closed.
+///
+/// ```jet
+/// st: stop(channel(2) !! panic("bad"))
+/// is_closed(st) // => true
+/// ```
 stop: fn(state: TaskState) -> TaskState { shutdown(state) }
 
+/// Clears buffered values, reopens, and unlocks `state`.
+///
+/// ```jet
+/// closed: shutdown(channel(2) !! panic("bad"))
+/// fresh: reset(closed)
+/// is_closed(fresh) // => false
+/// ```
 reset: fn(state: TaskState) -> TaskState {
     TaskState{values: [Int]{}, capacity: state.capacity, closed: false, locked: false, generation: state.generation + 1}
 }
 
+/// Creates an unlocked pure `TaskState` lock.
+///
+/// ```jet
+/// st: lock()
+/// is_locked(st) // => false
+/// ```
 lock: fn() -> TaskState {
     TaskState{values: [Int]{}, capacity: 1, closed: false, locked: false, generation: 0}
 }
 
+/// Returns a locked copy of `state`, failing if already locked or closed.
+///
+/// ```jet
+/// st: acquire(lock()) !! panic("acquire failed")
+/// is_locked(st) // => true
+/// ```
 acquire: fn(state: TaskState) -> TaskState TaskStateError! {
     if state.closed { return Err(TaskStateError.Closed) }
     if state.locked { return Err(TaskStateError.AlreadyLocked) }
     TaskState{values: state.values.copy(), capacity: state.capacity, closed: state.closed, locked: true, generation: state.generation + 1}
 }
 
+/// Returns an unlocked copy of `state`.
+///
+/// ```jet
+/// held: acquire(lock()) !! panic("acquire failed")
+/// free: release(held)
+/// is_locked(free) // => false
+/// ```
 release: fn(state: TaskState) -> TaskState {
     if !state.locked { return state.copy() }
     TaskState{values: state.values.copy(), capacity: state.capacity, closed: state.closed, locked: false, generation: state.generation + 1}
 }
 
+/// Advances `state`'s generation to represent a condition notification.
+///
+/// ```jet
+/// st: notify(lock())
+/// generation(st) // => 1
+/// ```
 notify: fn(state: TaskState) -> TaskState {
     TaskState{values: state.values.copy(), capacity: state.capacity, closed: state.closed, locked: state.locked, generation: state.generation + 1}
 }
 
+/// Returns a handle copy of `rx` ready for consumption.
+///
+/// ```jet
+/// rx: start(after(1ms, 3))
+/// recv(rx) // => 3
+/// ```
 start: fn<T>(rx: Receiver<T>) -> Receiver<T> { rx.copy() }
 
+/// Yields the current task to let other runnable tasks advance.
+///
+/// ```jet
+/// core.tasks.run() !! panic("run failed")
+/// true // => true
+/// ```
 run: fn() -[Time.Wait]> { yield_now() }
 
+/// Reports whether `state` is closed.
+///
+/// ```jet
+/// st: channel(1) !! panic("bad")
+/// is_closed(st) // => false
+/// is_closed(shutdown(st)) // => true
+/// ```
 is_closed: fn(state: TaskState) -> Bool { state.closed }
 
+/// Reports whether `state` is currently locked.
+///
+/// ```jet
+/// is_locked(lock()) // => false
+/// ```
 is_locked: fn(state: TaskState) -> Bool { state.locked }
 
+/// Returns the number of values currently buffered in `state`.
+///
+/// ```jet
+/// st: put(channel(3) !! panic("bad"), 7) !! panic("full")
+/// size(st) // => 1
+/// ```
 size: fn(state: TaskState) -> Int { state.values.len() }
 
+/// Returns the buffer capacity of `state`.
+///
+/// ```jet
+/// st: channel(8) !! panic("bad")
+/// capacity(st) // => 8
+/// ```
 capacity: fn(state: TaskState) -> Int { state.capacity }
 
+/// Returns the monotonic transition counter of `state`.
+///
+/// ```jet
+/// st: notify(notify(lock()))
+/// generation(st) // => 2
+/// ```
 generation: fn(state: TaskState) -> Int { state.generation }
 
+/// Returns a copy of the worker task `name`.
+///
+/// ```jet
+/// spawn_name("worker-1") // => worker-1
+/// ```
 spawn_name: fn(name: String) -> String { name.copy() }
 
 #Test("a Once runs its work once, however many tasks call it") {

@@ -3567,13 +3567,31 @@ parser_parse_trait_bounds: fn(state: ^JetParserState, list_context: String, clos
 }
 
 // One bound: a trait name with its module path, then the canonical text of
-// its arguments when it is a quantity bound or a parameterized trait
-// (`Store<Int>`).
+// its arguments when it is a quantity bound, a parameterized trait
+// (`Store<Int>`), or a conversion bound (`To(Float)`).
 parser_parse_bound: fn(state: ^JetParserState, context: String) -> String {
     bound_name: parser_parse_bound_path(^state, context)
+    if parser_current_kind(^state) == TOKEN_LPAREN {
+        return "{bound_name}{parser_parse_paren_bound_args(^state)}"
+    }
     if parser_current_kind(^state) != TOKEN_LT { return bound_name }
     if bound_name == "Quantity" { return parser_parse_quantity_bound(^state) }
     "{bound_name}{parser_parse_trait_args(^state)}"
+}
+
+// `(Float)` after a conversion bound's name (`S: To(Float)`): the canonical
+// text of its type arguments, which joins the name, `To(Float)`.
+parser_parse_paren_bound_args: fn(state: ^JetParserState) -> String {
+    parser_bump(^state)
+    ^written: [String]{}
+    loop {
+        parsed: parser_parse_type(^state, 0)
+        written.push(type_name(parsed.ty))
+        if parser_current_kind(^state) != TOKEN_COMMA { break }
+        parser_bump(^state)
+    }
+    parser_expect(^state, TOKEN_RPAREN, "`)` after the bound's type arguments")
+    "({written.join(", ")})"
 }
 
 // One bound name, with the module path of a dotted bound (`mem.Allocator`).

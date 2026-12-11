@@ -1,0 +1,160 @@
+// ComptimeBatch keeps only the minimal forward reachability closure of the
+// kept head imports of declaring modules (plus `core.prelude` and an empty
+// stub for the entry module when not declaring), never compiling unrelated
+// sibling modules.
+use {
+    jet_cli.[jet_cli_driver_request]
+    jet_driver.[
+        JetDriverAuthorizedSourceFile,
+        JetDriverAuthorizedSourceRoot,
+        JetDriverAuthorizedSourceSnapshot,
+        JetDriverCompileMode,
+        JetDriverCompileRequest,
+        JetDriverCoreSource,
+        JetDriverLoadResult,
+        jet_driver_comptime_expand_load,
+        jet_driver_comptime_expand_waits,
+        jet_driver_core_text,
+        jet_driver_has_errors,
+        jet_driver_load,
+    ]
+    jet_foundation.[module_text, name_text]
+}
+
+priv comptime_closure_request: fn(files: [JetDriverAuthorizedSourceFile], core_sources: ^^[JetDriverCoreSource]) -> JetDriverCompileRequest {
+    snapshot: JetDriverAuthorizedSourceSnapshot{
+        roots: [JetDriverAuthorizedSourceRoot]{
+            JetDriverAuthorizedSourceRoot{
+                canonical_path: "/closure-fixture",
+                identity: "closure-root",
+                allow_hardlinks: false,
+                files: files.copy(),
+                foreign_cache_files: [JetDriverAuthorizedSourceFile]{},
+            },
+        },
+        entry_root_identity: "closure-root",
+        entry_path: "/closure-fixture/main.jet",
+    }
+    jet_cli_driver_request(snapshot, ^^core_sources, Val(1), JetDriverCompileMode.Check)
+}
+
+priv comptime_closure_file: fn(relative: String, source: String) -> JetDriverAuthorizedSourceFile {
+    JetDriverAuthorizedSourceFile{
+        path: "/closure-fixture/{relative}",
+        relative_path: relative.copy(),
+        identity: "closure-{relative}",
+        source: source.copy(),
+    }
+}
+
+priv comptime_closure_has_module: fn(load: JetDriverLoadResult, name: String) -> Bool {
+    loop loaded in load.modules {
+        if loaded.module_name == name { return true }
+    }
+    false
+}
+
+priv comptime_closure_has_edge_touching: fn(load: JetDriverLoadResult, name: String) -> Bool {
+    loop edge in load.imports {
+        src: module_text(load.module_table, edge.source_module_identity)
+        dst: module_text(load.module_table, edge.target_module_identity)
+        if src.contains(name) || dst.contains(name) { return true }
+    }
+    false
+}
+
+priv comptime_closure_const_names: fn(load: JetDriverLoadResult, module_name: String) -> [String] {
+    ^names: [String]{}
+    loop loaded in load.modules {
+        if loaded.module_name != module_name { skip }
+        loop item in loaded.program.items {
+            if item == .Const(def) { names.push(name_text(load.compilation_names, def.name)) }
+        }
+    }
+    names
+}
+
+priv comptime_closure_stub_core: fn() -> [JetDriverCoreSource] {
+    prelude: "ExpandItemsResult: struct {{ source: String, errors: [String], members: [String], copied: [String], copied_from: [String] }}\nExpandItems: trait {{\n    expand_items: fn(self, binding: String) -[]> ExpandItemsResult\n}}\n"
+    grammar_plan: "GrammarData: struct {{ value: Int }}\n"
+    grammar: "use {{\n    core.prelude.[ExpandItems, ExpandItemsResult]\n    core.grammar.plan.[GrammarData]\n}}\n\nGrammar: struct {{\n    raw: String,\n\n    impl ExpandItems {{\n        expand_items: fn(self, _binding: String) -[]> ExpandItemsResult {{\n            ExpandItemsResult{{source: \"\", errors: [String]{{}}, members: [String]{{}}, copied: [String]{{}}, copied_from: [String]{{}}}}\n        }}\n    }}\n}}\n"
+    unrelated_core: "unused_core_value: fn() -> Int {{ 42 }}\n"
+    [JetDriverCoreSource]{
+        {module_name: "core.prelude", alias: "core_prelude", path: "Core/Prelude/Prelude.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text(prelude)},
+        {module_name: "core.grammar.plan", alias: "core_grammar_plan", path: "Core/Grammar/Plan.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text(grammar_plan)},
+        {module_name: "core.grammar", alias: "core_grammar", path: "Core/Grammar/Grammar.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text(grammar)},
+        {module_name: "core.devtools", alias: "core_devtools", path: "Core/Devtools/Devtools.jet", owner: "", owned_members: [String]{}, runtime: false, text: jet_driver_core_text(unrelated_core)},
+    }
+}
+
+#Test("ComptimeBatch drops unrelated sibling modules for a multi-module project with a user Grammar declaration") {
+    files: [JetDriverAuthorizedSourceFile]{
+        comptime_closure_file("main.jet", "use gram: \"gram.jet\"\nuse sibling: \"sibling.jet\"\nrun: fn() {{\n    _: sibling.work()\n}}\n"),
+        comptime_closure_file("gram.jet", "use core.grammar.[Grammar]\nuse sibling: \"sibling.jet\"\nuse tools: core.devtools\n\nPair: Grammar{{\n    pair : key=WORD '=' value=WORD ;\n    WORD : [a-z]+ ;\n}}\n\nhelper: fn() -> Int {{\n    sibling.work() + tools.unused_core_value()\n}}\n"),
+        comptime_closure_file("sibling.jet", "use leaf: \"leaf.jet\"\nwork: fn() -> Int {{ leaf.value() }}\n"),
+        comptime_closure_file("leaf.jet", "value: fn() -> Int {{ 7 }}\n"),
+    }
+    request: comptime_closure_request(files, comptime_closure_stub_core())
+    load: jet_driver_load(request)!
+    assert(load.complete && !jet_driver_has_errors(load.diagnostics), "multi-module fixture loads cleanly")
+    assert(comptime_closure_has_module(load, "sibling"))
+    assert(comptime_closure_has_module(load, "leaf"))
+    assert(comptime_closure_has_module(load, "core.devtools"))
+
+    waits: jet_driver_comptime_expand_waits(load)
+    assert_eq(waits.len(), 1)
+    assert_eq(waits[0].name, "Pair")
+
+    batch: jet_driver_comptime_expand_load(load, waits)
+    assert(comptime_closure_has_module(batch, "gram"), "declaring module stays in batch")
+    assert(comptime_closure_has_module(batch, "main"), "entry stub stays in batch")
+    assert(comptime_closure_has_module(batch, "core.grammar"), "head provider stays in batch")
+    assert(comptime_closure_has_module(batch, "core.grammar.plan"), "transitive import of provider stays in batch")
+    assert(comptime_closure_has_module(batch, "core.prelude"), "core.prelude stays in batch")
+
+    assert(!comptime_closure_has_module(batch, "sibling"), "unrelated sibling module must be dropped from ComptimeBatch")
+    assert(!comptime_closure_has_module(batch, "leaf"), "transitive import of unrelated sibling must be dropped")
+    assert(!comptime_closure_has_module(batch, "core.devtools"), "unrelated Core module imported only by non-head code must be dropped")
+    assert(!comptime_closure_has_edge_touching(batch, "sibling"), "no batch import edge may touch dropped sibling")
+    assert(!comptime_closure_has_edge_touching(batch, "leaf"), "no batch import edge may touch dropped leaf")
+    assert(!comptime_closure_has_edge_touching(batch, "core.devtools"), "no batch import edge may touch dropped core.devtools")
+
+    // Entry stub carries no items or imports.
+    loop loaded in batch.modules {
+        if loaded.module_name == "main" {
+            assert_eq(loaded.program.items.len(), 0)
+            assert_eq(loaded.program.imports.len(), 0)
+        }
+        if loaded.module_name == "gram" {
+            assert_eq(loaded.program.imports.len(), 1)
+        }
+    }
+    consts: comptime_closure_const_names(batch, "gram")
+    assert(consts.contains("Pair"))
+}
+
+#Test("ComptimeBatch keeps a user ExpandItems provider and its imports while dropping unrelated siblings") {
+    files: [JetDriverAuthorizedSourceFile]{
+        comptime_closure_file("main.jet", "use decl: \"decl.jet\"\nuse unrelated: \"unrelated.jet\"\nrun: fn() {{ _: unrelated.noise() }}\n"),
+        comptime_closure_file("decl.jet", "use provider: \"provider.jet\"\nuse unrelated: \"unrelated.jet\"\n\nSpec: provider.CustomHead{{hello}}\n\nother: fn() -> Int {{ unrelated.noise() }}\n"),
+        comptime_closure_file("provider.jet", "use core.prelude.[ExpandItems, ExpandItemsResult]\nuse dep: \"provider_dep.jet\"\n\nCustomHead: struct {{\n    text: String,\n\n    impl ExpandItems {{\n        expand_items: fn(self, _binding: String) -[]> ExpandItemsResult {{\n            _: dep.tag()\n            ExpandItemsResult{{source: \"\", errors: [String]{{}}, members: [String]{{}}, copied: [String]{{}}, copied_from: [String]{{}}}}\n        }}\n    }}\n}}\n"),
+        comptime_closure_file("provider_dep.jet", "tag: fn() -> Int {{ 1 }}\n"),
+        comptime_closure_file("unrelated.jet", "noise: fn() -> Int {{ 99 }}\n"),
+    }
+    request: comptime_closure_request(files, comptime_closure_stub_core())
+    load: jet_driver_load(request)!
+    assert(load.complete && !jet_driver_has_errors(load.diagnostics), "user provider fixture loads cleanly")
+
+    waits: jet_driver_comptime_expand_waits(load)
+    assert_eq(waits.len(), 1)
+    assert_eq(waits[0].name, "Spec")
+
+    batch: jet_driver_comptime_expand_load(load, waits)
+    assert(comptime_closure_has_module(batch, "decl"))
+    assert(comptime_closure_has_module(batch, "main"))
+    assert(comptime_closure_has_module(batch, "provider"))
+    assert(comptime_closure_has_module(batch, "provider_dep"))
+    assert(comptime_closure_has_module(batch, "core.prelude"))
+    assert(!comptime_closure_has_module(batch, "unrelated"))
+    assert(!comptime_closure_has_edge_touching(batch, "unrelated"))
+}

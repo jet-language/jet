@@ -7,6 +7,11 @@ use {
     core.grammar.plan.[GrammarPlan, GrammarSource]
 }
 
+/// Analyzes `text` into a `GrammarPlan`, panicking on any fault.
+///
+/// ```jet
+/// plan_of("item : name=NAME ; NAME : [a-z]+ ;").shapes.len() // => 1
+/// ```
 plan_of: fn(text: String) -> GrammarPlan {
     if analyze(text, "", [GrammarSource]{}) == {
         .Ok(plan) -> plan
@@ -14,17 +19,28 @@ plan_of: fn(text: String) -> GrammarPlan {
     }
 }
 
+/// Asserts that `text` fails with a single `Unprintable` fault and returns it.
+///
+/// ```jet
+/// only_fault("v : NUM ;\nNUM : [0-9]+ ;").kind == .Unprintable // => true
+/// ```
 only_fault: fn(text: String) -> GrammarFault {
     ^faults: [GrammarFault]{}
     if analyze(text, "", [GrammarSource]{}) == {
         .Ok(_) -> {}
-        .Err(error) -> faults = error.faults
+        .Err(error) -> faults = error.faults.copy()
     }
     assert_eq(faults.len(), 1)
     assert_eq(faults[0].kind, GrammarFaultKind.Unprintable)
-    faults[0]
+    faults[0].copy()
 }
 
+/// Returns the token kind index in `plan` whose error name equals `name`.
+///
+/// ```jet
+/// plan: plan_of("item : name=NAME ; NAME : [a-z]+ ;")
+/// kind_of(plan, "NAME") // => 1
+/// ```
 kind_of: fn(plan: GrammarPlan, name: String) -> Int {
     loop (k, token) in plan.tokens {
         if token.name == name { return k }
@@ -33,6 +49,11 @@ kind_of: fn(plan: GrammarPlan, name: String) -> Int {
 }
 
 /// Whether a token named `b` right after one named `a` takes a separator.
+///
+/// ```jet
+/// plan: plan_of("pair : a=NAME b=NAME ;\nNAME : [a-z]+ ;\nWS : ' '+ -> skip ;")
+/// glued(plan, "NAME", "NAME") // => true
+/// ```
 glued: fn(plan: GrammarPlan, a: String, b: String) -> Bool {
     bit: kind_of(plan, a) * plan.tokens.len() + kind_of(plan, b)
     ((plan.printer.glue[bit /% 32] >> (bit % 32)) & 1) == 1

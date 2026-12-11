@@ -21,6 +21,11 @@ use {
 
 /// The byte length of the UTF-8 sequence that starts with `lead`. Jet
 /// Strings are valid UTF-8.
+///
+/// ```jet
+/// code_point_width(65) // => 1
+/// code_point_width(195) // => 2
+/// ```
 code_point_width: fn(lead: Int) -> Int {
     if lead < 128 { return 1 }
     if lead < 224 { return 2 }
@@ -29,6 +34,10 @@ code_point_width: fn(lead: Int) -> Int {
 }
 
 /// The code point that starts at byte `at` of `bytes`.
+///
+/// ```jet
+/// code_point_at("A".bytes(), 0) // => 65
+/// ```
 code_point_at: fn(bytes: [U8], at: Int) -> Int {
     first: Int{bytes[at]}
     if first < 128 { return first }
@@ -48,6 +57,13 @@ code_point_at: fn(bytes: [U8], at: Int) -> Int {
 }
 
 /// The UTF-8 bytes of code point `cp`, appended to `out`.
+///
+/// ```jet
+/// ^out: [U8]{}
+/// push_code_point(^out, 65)
+/// out.len() // => 1
+/// Int{out[0]} // => 65
+/// ```
 push_code_point: fn(out: ^[U8], cp: Int) {
     if cp < 128 { out.push(U8{cp}) } else if cp < 2048 {
         out.push(U8{Int{192} | cp >> 6})
@@ -65,6 +81,10 @@ push_code_point: fn(out: ^[U8], cp: Int) {
 }
 
 /// The text of code point `cp`.
+///
+/// ```jet
+/// code_point_text(65) // => A
+/// ```
 code_point_text: fn(cp: Int) -> String {
     ^out: [U8]{}
     push_code_point(^out, cp)
@@ -73,6 +93,12 @@ code_point_text: fn(cp: Int) -> String {
 
 /// The Unicode property bits of an ASCII code point: 1 Alphabetic, 2
 /// Numeric, 4 White_Space (bit `1 << PROPERTY_…`).
+///
+/// ```jet
+/// ascii_property_bits(65) // => 1
+/// ascii_property_bits(48) // => 2
+/// ascii_property_bits(32) // => 4
+/// ```
 ascii_property_bits: fn(cp: Int) -> Int {
     if (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) { return 1 }
     if cp >= 48 && cp <= 57 { return 2 }
@@ -82,6 +108,11 @@ ascii_property_bits: fn(cp: Int) -> Int {
 
 /// The Unicode property bits of code point `cp`, as `\p{L}`, `\p{N}` and
 /// `\p{White_Space}` classes test them.
+///
+/// ```jet
+/// property_bits(97) // => 1
+/// property_bits(57) // => 2
+/// ```
 property_bits: fn(cp: Int) -> Int {
     if cp < 128 { return ascii_property_bits(cp) }
     text: code_point_text(cp)
@@ -93,12 +124,21 @@ property_bits: fn(cp: Int) -> Int {
 }
 
 /// How an `i` literal compares a code point: ASCII capitals lowered.
+///
+/// ```jet
+/// fold_code_point(65) // => 97
+/// fold_code_point(97) // => 97
+/// ```
 fold_code_point: fn(cp: Int) -> Int {
     if cp >= 65 && cp <= 90 { return cp + 32 }
     cp
 }
 
 /// `text` as an `i` literal compares it: ASCII capitals lowered.
+///
+/// ```jet
+/// fold_text("Select") // => select
+/// ```
 fold_text: fn(text: String) -> String {
     ^out: [U8]{}
     loop b in text.bytes() {
@@ -108,12 +148,22 @@ fold_text: fn(text: String) -> String {
 }
 
 /// Whether byte `b` is a word character: an ASCII letter, digit or `_`.
+///
+/// ```jet
+/// is_word_byte(95) // => true
+/// is_word_byte(45) // => false
+/// ```
 is_word_byte: fn(b: Int) -> Bool {
     (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || b == 95 || (b >= 97 && b <= 122)
 }
 
 /// Whether `text` is spelled as a word: an ASCII letter or `_`, then word
 /// characters. A literal spelled so is a keyword.
+///
+/// ```jet
+/// word_shaped("select") // => true
+/// word_shaped("123") // => false
+/// ```
 word_shaped: fn(text: String) -> Bool {
     bytes: text.bytes()
     if bytes.len() == 0 { return false }
@@ -127,6 +177,11 @@ word_shaped: fn(text: String) -> Bool {
 
 /// The end of the run of word characters that starts at byte `at`, before
 /// byte `stop`.
+///
+/// ```jet
+/// bytes: "foo+bar".bytes()
+/// word_end(bytes, 0, bytes.len()) // => 3
+/// ```
 word_end: fn(bytes: [U8], at: Int, stop: Int) -> Int {
     ^end: at
     loop end < stop && is_word_byte(Int{bytes[end]}) {
@@ -136,6 +191,10 @@ word_end: fn(bytes: [U8], at: Int, stop: Int) -> Int {
 }
 
 /// The hash of bytes `from..<to`, ASCII capitals lowered: 32-bit FNV-1a.
+///
+/// ```jet
+/// keyword_hash("LET".bytes(), 0, 3) == keyword_hash("let".bytes(), 0, 3) // => true
+/// ```
 keyword_hash: fn(bytes: [U8], from: Int, to: Int) -> Int {
     ^hash: 2166136261
     loop i in from..<to {
@@ -146,6 +205,11 @@ keyword_hash: fn(bytes: [U8], from: Int, to: Int) -> Int {
 
 /// The slot a keyword of hash `hash` takes in a table of `size` slots when
 /// its bucket is displaced by `shift`.
+///
+/// ```jet
+/// slot: keyword_slot(keyword_hash("let".bytes(), 0, 3), 0, 8)
+/// slot >= 0 && slot < 8 // => true
+/// ```
 keyword_slot: fn(hash: Int, shift: Int, size: Int) -> Int {
     ^x: (hash ~ (shift * 2654435761)) & 4294967295
     x = ((x ~ (x >> 16)) * 73244475) & 4294967295
@@ -154,6 +218,11 @@ keyword_slot: fn(hash: Int, shift: Int, size: Int) -> Int {
 }
 
 /// Whether keyword entry `entry` is spelled by bytes `from..<to`.
+///
+/// ```jet
+/// kw: GrammarKeywords{displace: [Int]{0}, slots: [Int]{0}, kinds: [Int]{1}, texts: [String]{"let"}, folds: [Bool]{true}, next: [Int]{-1}}
+/// keyword_spells(kw, 0, "LET".bytes(), 0, 3) // => true
+/// ```
 keyword_spells: fn(keywords: GrammarKeywords, entry: Int, bytes: [U8], from: Int, to: Int) -> Bool {
     text: keywords.texts[entry].bytes()
     if text.len() != to - from { return false }
@@ -172,6 +241,12 @@ keyword_spells: fn(keywords: GrammarKeywords, entry: Int, bytes: [U8], from: Int
 
 /// The first keyword entry from `entry` on its chain spelled by bytes
 /// `from..<to`, or -1.
+///
+/// ```jet
+/// kw: GrammarKeywords{displace: [Int]{0}, slots: [Int]{0}, kinds: [Int]{1}, texts: [String]{"let"}, folds: [Bool]{false}, next: [Int]{-1}}
+/// keyword_chain(kw, 0, "let".bytes(), 0, 3) // => 0
+/// keyword_chain(kw, 0, "var".bytes(), 0, 3) // => -1
+/// ```
 keyword_chain: fn(keywords: GrammarKeywords, entry: Int, bytes: [U8], from: Int, to: Int) -> Int {
     ^at: entry
     loop at >= 0 {
@@ -183,6 +258,11 @@ keyword_chain: fn(keywords: GrammarKeywords, entry: Int, bytes: [U8], from: Int,
 
 /// The keyword entry the word at bytes `from..<to` spells, or -1: one hash
 /// and one compare. `keywords.kinds[entry]` is its token kind.
+///
+/// ```jet
+/// kw: GrammarKeywords{displace: [Int]{0}, slots: [Int]{0}, kinds: [Int]{1}, texts: [String]{"let"}, folds: [Bool]{false}, next: [Int]{-1}}
+/// keyword_find(kw, "let".bytes(), 0, 3) // => 0
+/// ```
 keyword_find: fn(keywords: GrammarKeywords, bytes: [U8], from: Int, to: Int) -> Int {
     if keywords.slots.len() == 0 { return -1 }
     hash: keyword_hash(bytes, from, to)
@@ -192,11 +272,22 @@ keyword_find: fn(keywords: GrammarKeywords, bytes: [U8], from: Int, to: Int) -> 
 
 /// The next keyword entry after `entry` that the same word spells (it
 /// differs only in case), or -1.
+///
+/// ```jet
+/// kw: GrammarKeywords{displace: [Int]{0}, slots: [Int]{0}, kinds: [Int]{1, 2}, texts: [String]{"let", "LET"}, folds: [Bool]{true, true}, next: [Int]{1, -1}}
+/// keyword_next(kw, 0, "let".bytes(), 0, 3) // => 1
+/// ```
 keyword_next: fn(keywords: GrammarKeywords, entry: Int, bytes: [U8], from: Int, to: Int) -> Int {
     keyword_chain(keywords, keywords.next[entry], bytes, from, to)
 }
 
 /// The column of code point `cp` in `lexer`, found among its bounds.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0, 97, 123}, masked: false, columns: 3, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// bounds_column(lexer, 97) // => 1
+/// bounds_column(lexer, 65) // => 0
+/// ```
 bounds_column: fn(lexer: GrammarLexer, cp: Int) -> Int {
     ^low: 0
     ^high: lexer.bounds.len()
@@ -209,6 +300,13 @@ bounds_column: fn(lexer: GrammarLexer, cp: Int) -> Int {
 }
 
 /// The column of code point `cp` in `lexer`: ASCII from its table.
+///
+/// ```jet
+/// ^ascii: [Int]{}
+/// loop i in 0..<128 { ascii.push(if i >= 97 && i <= 122 { 1 } else { 0 }) }
+/// lexer: GrammarLexer{bounds: [Int]{0, 97, 123}, masked: false, columns: 3, ascii: ascii, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// lexer_column(lexer, 97) // => 1
+/// ```
 lexer_column: fn(lexer: GrammarLexer, cp: Int) -> Int {
     if cp < 128 { return lexer.ascii[cp] }
     bounds_column(lexer, cp)
@@ -216,11 +314,25 @@ lexer_column: fn(lexer: GrammarLexer, cp: Int) -> Int {
 
 /// The end of the longest match of token `kind` at byte `at` of `bytes`
 /// (the first match, past a non-greedy repeat), or -1 for none.
+///
+/// ```jet
+/// ^ascii: [Int]{}
+/// loop i in 0..<128 { ascii.push(if i >= 97 && i <= 122 { 1 } else { 0 }) }
+/// lexer: GrammarLexer{bounds: [Int]{0, 97, 123}, masked: false, columns: 2, ascii: ascii, starts: [Int]{-1, 0}, next: [Int]{-1, 1, -1, 1}, accept: [Int]{0, 1}}
+/// lexer_match(lexer, 1, "abc1".bytes(), 0) // => 3
+/// ```
 lexer_match: fn(lexer: GrammarLexer, kind: Int, bytes: [U8], at: Int) -> Int {
     lexer_match_to(lexer, kind, bytes, at, bytes.len())
 }
 
 /// `lexer_match` reading no byte at or past `stop`.
+///
+/// ```jet
+/// ^ascii: [Int]{}
+/// loop i in 0..<128 { ascii.push(if i >= 97 && i <= 122 { 1 } else { 0 }) }
+/// lexer: GrammarLexer{bounds: [Int]{0, 97, 123}, masked: false, columns: 2, ascii: ascii, starts: [Int]{-1, 0}, next: [Int]{-1, 1, -1, 1}, accept: [Int]{0, 1}}
+/// lexer_match_to(lexer, 1, "abcde".bytes(), 0, 2) // => 2
+/// ```
 lexer_match_to: fn(lexer: GrammarLexer, kind: Int, bytes: [U8], at: Int, stop: Int) -> Int {
     ^state: lexer.starts[kind]
     ^end: -1
@@ -277,6 +389,14 @@ GrammarCursor: struct {
 
 /// What a generated parser lexes and decides with: the scanner of token
 /// kinds `tokens` over `lexer` and `keywords`, deciding by `decisions`.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}, GrammarToken{name: "'+'", text: "+", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// scanner.names.len() // => 2
+/// ```
 grammar_scanner_of: fn(lexer: GrammarLexer, keywords: GrammarKeywords, tokens: [GrammarToken], decisions: [GrammarDecision]) -> GrammarScanner {
     ^names: [String]{}
     ^texts: [String]{}
@@ -320,17 +440,37 @@ grammar_scanner_of: fn(lexer: GrammarLexer, keywords: GrammarKeywords, tokens: [
 }
 
 /// What a generated parser lexes `plan`'s input with.
+///
+/// ```jet
+/// build: fn(plan: GrammarPlan) -> GrammarScanner {
+///     grammar_scanner(plan)
+/// }
+/// _f: build
+/// true // => true
+/// ```
 grammar_scanner: fn(plan: GrammarPlan) -> GrammarScanner {
     grammar_scanner_of(plan.lexer, plan.keywords, plan.tokens, plan.decisions)
 }
 
 /// A cursor at the start of `text`.
+///
+/// ```jet
+/// c: cursor_of("hello")
+/// c.at // => 0
+/// c.bytes.len() // => 5
+/// ```
 cursor_of: fn(text: String) -> GrammarCursor {
     GrammarCursor{text: text.copy(), bytes: text.bytes(), holes: [Int]{}, at: 0, hole: 0, depth: 0, quiet: false, errors: [GrammarError]{}}
 }
 
 /// A cursor at the start of a checked literal's `parts`, with a hole
 /// between each two.
+///
+/// ```jet
+/// c: cursor_of_parts([String]{"a", "b"})
+/// c.text // => ab
+/// c.holes[0] // => 1
+/// ```
 cursor_of_parts: fn(parts: [String]) -> GrammarCursor {
     ^holes: [Int]{}
     ^length: 0
@@ -343,6 +483,11 @@ cursor_of_parts: fn(parts: [String]) -> GrammarCursor {
 }
 
 /// Whether `kinds` holds `kind`.
+///
+/// ```jet
+/// kinds_have([Int]{1, 3, 5}, 3) // => true
+/// kinds_have([Int]{1, 3, 5}, 2) // => false
+/// ```
 kinds_have: fn(kinds: [Int], kind: Int) -> Bool {
     loop k in kinds {
         if k == kind { return true }
@@ -351,6 +496,15 @@ kinds_have: fn(kinds: [Int], kind: Int) -> Bool {
 }
 
 /// The end of literal `kind` at byte `at`, before byte `stop`, or -1.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}, GrammarToken{name: "'->'", text: "->", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// bytes: "->x".bytes()
+/// literal_end(scanner, 1, bytes, 0, bytes.len()) // => 2
+/// ```
 literal_end: fn(scanner: GrammarScanner, kind: Int, bytes: [U8], at: Int, stop: Int) -> Int {
     text: scanner.texts[kind].bytes()
     if at + text.len() > stop { return -1 }
@@ -369,6 +523,14 @@ literal_end: fn(scanner: GrammarScanner, kind: Int, bytes: [U8], at: Int, stop: 
 
 /// The skipped token at byte `at`, before byte `stop`: the longest match
 /// of a skip kind, or a `NO_TOKEN` lexeme when none matches.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// skip_at(scanner, "a".bytes(), 0, 1, 0).kind // => -1
+/// ```
 skip_at: fn(scanner: GrammarScanner, bytes: [U8], at: Int, stop: Int, hole: Int) -> GrammarLexeme {
     ^kind: NO_TOKEN
     ^end: at
@@ -386,6 +548,16 @@ skip_at: fn(scanner: GrammarScanner, bytes: [U8], at: Int, stop: Int, hole: Int)
 /// next hole: skipped tokens are passed first. At a hole it is the first
 /// hole kind among `kinds`, or `NO_HOLE`; at the end of the input kind 0;
 /// where no kind matches, `NO_TOKEN`.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}, GrammarToken{name: "'+'", text: "+", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// lex: scan_from(scanner, cursor_of("+"), 0, 0, [Int]{1})
+/// lex.kind // => 1
+/// lex.end // => 1
+/// ```
 scan_from: fn(scanner: GrammarScanner, cursor: GrammarCursor, at: Int, hole: Int, kinds: [Int]) -> GrammarLexeme {
     bytes: cursor.bytes
     ^stop: bytes.len()
@@ -439,17 +611,41 @@ scan_from: fn(scanner: GrammarScanner, cursor: GrammarCursor, at: Int, hole: Int
 }
 
 /// The next token among `kinds`; the cursor does not move.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}, GrammarToken{name: "'+'", text: "+", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// scan(scanner, cursor_of("+"), [Int]{1}).kind // => 1
+/// ```
 scan: fn(scanner: GrammarScanner, cursor: GrammarCursor, kinds: [Int]) -> GrammarLexeme {
     scan_from(scanner, cursor, cursor.at, cursor.hole, kinds)
 }
 
 /// The token after `before` among `kinds`, for a decision that reads more
 /// than one token; the cursor does not move.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}, GrammarToken{name: "'+'", text: "+", fold: false, rule: -1, skip: false, hole: ""}, GrammarToken{name: "'-'", text: "-", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// cur: cursor_of("+-")
+/// first: scan(scanner, cur, [Int]{1})
+/// scan_after(scanner, cur, first, [Int]{2}).kind // => 2
+/// ```
 scan_after: fn(scanner: GrammarScanner, cursor: GrammarCursor, before: GrammarLexeme, kinds: [Int]) -> GrammarLexeme {
     scan_from(scanner, cursor, before.end, before.hole, kinds)
 }
 
 /// Moves the cursor past `lexeme`.
+///
+/// ```jet
+/// ^cur: cursor_of("ab")
+/// cursor_take(^cur, GrammarLexeme{kind: 1, start: 0, end: 1, hole: 0})
+/// cur.at // => 1
+/// ```
 cursor_take: fn(cursor: ^GrammarCursor, lexeme: GrammarLexeme) {
     cursor.at = lexeme.end
     cursor.hole = lexeme.hole
@@ -458,6 +654,14 @@ cursor_take: fn(cursor: ^GrammarCursor, lexeme: GrammarLexeme) {
 /// How an error shows what the parser found: `end of input`, `end of
 /// line`, a hole, or the token's text (one character where no token
 /// matches) in quotes.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// lexeme_found(scanner, cursor_of(""), GrammarLexeme{kind: 0, start: 0, end: 0, hole: 0}) // => end of input
+/// ```
 lexeme_found: fn(scanner: GrammarScanner, cursor: GrammarCursor, lexeme: GrammarLexeme) -> String {
     bytes: cursor.bytes
     if lexeme.kind == NO_HOLE { return "a hole" }
@@ -473,6 +677,14 @@ lexeme_found: fn(scanner: GrammarScanner, cursor: GrammarCursor, lexeme: Grammar
 }
 
 /// How an error lists `kinds`: each name once, in order.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}, GrammarToken{name: "'+'", text: "+", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// expected_names(scanner, [Int]{1, 1, 0}).join(", ") // => '+', end of input
+/// ```
 expected_names: fn(scanner: GrammarScanner, kinds: [Int]) -> [String] {
     ^names: [String]{}
     loop k in kinds {
@@ -489,6 +701,17 @@ expected_names: fn(scanner: GrammarScanner, kinds: [Int]) -> [String] {
 /// Records that the parser expected one of `kinds` where it found
 /// `lexeme`, unless an error is already reported since the last
 /// resynchronization. Line and column are counted here, only on error.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}, GrammarToken{name: "'+'", text: "+", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// ^cur: cursor_of("-")
+/// cursor_fail(^cur, scanner, GrammarLexeme{kind: NO_TOKEN, start: 0, end: 0, hole: 0}, [Int]{1})
+/// cur.errors.len() // => 1
+/// cur.quiet // => true
+/// ```
 cursor_fail: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, lexeme: GrammarLexeme, kinds: [Int]) {
     if cursor.quiet { return }
     error: grammar_error_at(cursor.text, lexeme.start, expected_names(scanner, kinds), lexeme_found(scanner, cursor, lexeme))
@@ -498,6 +721,17 @@ cursor_fail: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, lexeme: Grammar
 
 /// The next token, taken when it is one of `kinds`; otherwise it stays,
 /// and the error is recorded.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}, GrammarToken{name: "'+'", text: "+", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// ^cur: cursor_of("+")
+/// tok: cursor_expect(^cur, scanner, [Int]{1})
+/// tok.kind // => 1
+/// cur.at // => 1
+/// ```
 cursor_expect: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, kinds: [Int]) -> GrammarLexeme {
     lexeme: scan(scanner, cursor, kinds)
     if kinds_have(kinds, lexeme.kind) { cursor_take(^cursor, lexeme) } else { cursor_fail(^cursor, scanner, lexeme, kinds) }
@@ -506,6 +740,12 @@ cursor_expect: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, kinds: [Int])
 
 /// Enters a rule: false, with an error recorded, when that nests deeper
 /// than `GRAMMAR_MAX_DEPTH`.
+///
+/// ```jet
+/// ^cur: cursor_of("")
+/// cursor_enter(^cur) // => true
+/// cur.depth // => 1
+/// ```
 cursor_enter: fn(cursor: ^GrammarCursor) -> Bool {
     cursor.depth += 1
     if cursor.depth <= GRAMMAR_MAX_DEPTH { return true }
@@ -517,11 +757,24 @@ cursor_enter: fn(cursor: ^GrammarCursor) -> Bool {
 }
 
 /// Leaves a rule.
+///
+/// ```jet
+/// ^cur: cursor_of("")
+/// _: cursor_enter(^cur)
+/// cursor_leave(^cur)
+/// cur.depth // => 0
+/// ```
 cursor_leave: fn(cursor: ^GrammarCursor) {
     cursor.depth -= 1
 }
 
 /// The rules the parse is inside.
+///
+/// ```jet
+/// ^cur: cursor_of("")
+/// _: cursor_enter(^cur)
+/// cursor_depth(cur) // => 1
+/// ```
 cursor_depth: fn(cursor: GrammarCursor) -> Int { cursor.depth }
 
 /// After an error, passes tokens up to the next of `stops` (the separator
@@ -529,6 +782,17 @@ cursor_depth: fn(cursor: GrammarCursor) -> Int { cursor.depth }
 /// untaken. Nothing is invented: a token of any kind is passed whole, and
 /// a character no token matches alone. Errors are reported again from a
 /// stop on; at the end of the input, unless it is a stop, they stay quiet.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}, GrammarToken{name: "';'", text: ";", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// ^cur: cursor_of("xx;")
+/// stop: cursor_resync(^cur, scanner, [Int]{1})
+/// stop.kind // => 1
+/// stop.start // => 2
+/// ```
 cursor_resync: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, stops: [Int]) -> GrammarLexeme {
     ^any: [Int]{}
     loop k in 1..<scanner.names.len() {
@@ -555,6 +819,11 @@ cursor_resync: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, stops: [Int])
 }
 
 /// The text of `lexeme`, as the input spells it.
+///
+/// ```jet
+/// cur: cursor_of("hello")
+/// lexeme_text(cur, GrammarLexeme{kind: 1, start: 1, end: 4, hole: 0}) // => ell
+/// ```
 lexeme_text: fn(cursor: GrammarCursor, lexeme: GrammarLexeme) -> String {
     ^out: [U8]{}
     loop i in lexeme.start..<lexeme.end { out.push(cursor.bytes[i]) }
@@ -565,6 +834,14 @@ lexeme_text: fn(cursor: GrammarCursor, lexeme: GrammarLexeme) -> String {
 /// depth in tokens and taking none. Where the token read leads nowhere,
 /// the decision takes its fallback, if it has one; otherwise the error is
 /// recorded and the branch is -1.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// scanner: GrammarScanner{lexer: lexer, keywords: kw, names: [String]{"end of input", "'+'"}, texts: [String]{"", "+"}, folds: [Bool]{false, false}, words: [Bool]{false, false}, skips: [Int]{}, holes: [Int]{}, alone: [[Int]]{[Int]{0}, [Int]{1}}, first_steps: [Int]{0}, fallbacks: [Int]{0}, step_kinds: [[Int]]{[Int]{1}}, routes: [[Int]]{[Int]{-1, 1}}}
+/// ^cur: cursor_of("+")
+/// parse_decide(^cur, scanner, 0) // => 1
+/// ```
 parse_decide: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, decision: Int) -> Int {
     ^step: scanner.first_steps[decision]
     ^lexeme: scan(scanner, cursor, scanner.step_kinds[step])
@@ -585,12 +862,31 @@ parse_decide: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, decision: Int)
 
 /// Takes the next token when it is of kind `kind`; otherwise it stays and
 /// the error is recorded. Whether it was taken.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}, GrammarToken{name: "'+'", text: "+", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// ^cur: cursor_of("+")
+/// parse_token(^cur, scanner, 1) // => true
+/// cur.at // => 1
+/// ```
 parse_token: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, kind: Int) -> Bool {
     cursor_expect(^cursor, scanner, scanner.alone[kind]).kind == kind
 }
 
 /// The text of the next token, taken, when it is of kind `kind`; otherwise
 /// it stays, the error is recorded and there is no text.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}, GrammarToken{name: "'->'", text: "->", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// ^cur: cursor_of("->")
+/// parse_text(^cur, scanner, 1) ?? "" // => ->
+/// ```
 parse_text: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, kind: Int) -> String? {
     lexeme: cursor_expect(^cursor, scanner, scanner.alone[kind])
     if lexeme.kind != kind { return None }
@@ -599,6 +895,15 @@ parse_text: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, kind: Int) -> St
 
 /// Whether a parse that built its value reached the end of the input with
 /// no error; trailing input is recorded as the error.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// ^cur: cursor_of("")
+/// parse_end(^cur, scanner) // => true
+/// ```
 parse_end: fn(cursor: ^GrammarCursor, scanner: GrammarScanner) -> Bool {
     if cursor.errors.len() > 0 { return false }
     parse_token(^cursor, scanner, 0)
@@ -606,12 +911,44 @@ parse_end: fn(cursor: ^GrammarCursor, scanner: GrammarScanner) -> Bool {
 
 /// The error a failed parse reports: its first. Every failed parse has
 /// recorded one.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}, GrammarToken{name: "'+'", text: "+", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// ^cur: cursor_of("-")
+/// _: parse_token(^cur, scanner, 1)
+/// parse_error(cur).offset // => 0
+/// ```
 parse_error: fn(cursor: GrammarCursor) -> GrammarError {
     // copy: the error outlives the cursor
     cursor.errors[0].copy()
 }
 
+priv RuntimeCountSink: struct {
+    tokens: Int,
+
+    impl GrammarSink {
+        open: fn(^self, _rule: Int) {}
+
+        close: fn(^self, _rule: Int) {}
+
+        token: fn(^self, _kind: Int, _start: Int, _end: Int) { self.tokens += 1 }
+    }
+}
+
 /// Sends `sink` the skipped tokens from the cursor up to byte `to`.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// ^sink: RuntimeCountSink{tokens: 0}
+/// into_skips<RuntimeCountSink>(cursor_of("a"), scanner, 0, ^sink)
+/// sink.tokens // => 0
+/// ```
 into_skips: fn<S: GrammarSink>(cursor: GrammarCursor, scanner: GrammarScanner, to: Int, sink: ^S) {
     ^at: cursor.at
     loop at < to {
@@ -625,6 +962,18 @@ into_skips: fn<S: GrammarSink>(cursor: GrammarCursor, scanner: GrammarScanner, t
 /// Takes the next token when it is of kind `kind`, sending `sink` the
 /// skipped tokens before it and then the token; otherwise it stays and the
 /// error is recorded. Whether it was taken.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}, GrammarToken{name: "'+'", text: "+", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// ^cur: cursor_of("+")
+/// ^sink: RuntimeCountSink{tokens: 0}
+/// ok: into_token<RuntimeCountSink>(^cur, scanner, 1, ^sink)
+/// ok // => true
+/// sink.tokens // => 1
+/// ```
 into_token: fn<S: GrammarSink>(cursor: ^GrammarCursor, scanner: GrammarScanner, kind: Int, sink: ^S) -> Bool {
     kinds: scanner.alone[kind]
     lexeme: scan(scanner, cursor, kinds)
@@ -640,6 +989,13 @@ into_token: fn<S: GrammarSink>(cursor: ^GrammarCursor, scanner: GrammarScanner, 
 
 /// What a parse into a sink returns: the end of the last token taken, or
 /// the first error recorded.
+///
+/// ```jet
+/// ^cur: cursor_of("ab")
+/// cursor_take(^cur, GrammarLexeme{kind: 1, start: 0, end: 2, hole: 0})
+/// pos: into_result(cur) !! panic("parse failed")
+/// pos // => 2
+/// ```
 into_result: fn(cursor: GrammarCursor) -> Int GrammarError! {
     if cursor.errors.len() > 0 { return Err(parse_error(cursor)) }
     Ok(cursor.at)
@@ -649,6 +1005,16 @@ into_result: fn(cursor: GrammarCursor) -> Int GrammarError! {
 /// `depth`, that of the rule the repeat is in, and passes tokens up to the
 /// next of `stops` (`cursor_resync`). Whether the repeat goes on: the stop
 /// is its `separator`.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}, GrammarToken{name: "','", text: ",", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// ^cur: cursor_of("x,")
+/// check_resync(^cur, scanner, 1, [Int]{1}, 1) // => true
+/// cur.depth // => 1
+/// ```
 check_resync: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, depth: Int, stops: [Int], separator: Int) -> Bool {
     cursor.depth = depth
     stop: cursor_resync(^cursor, scanner, stops)
@@ -658,6 +1024,15 @@ check_resync: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, depth: Int, st
 /// The errors a check of a literal's parts recorded, one per resync point;
 /// none when it passed. `ran` is whether the start rule's check ran to its
 /// end; the input must end there.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// ^cur: cursor_of("")
+/// check_errors(^cur, scanner, true).len() // => 0
+/// ```
 check_errors: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, ran: Bool) -> [GrammarError] {
     if ran {
         _: parse_token(^cursor, scanner, 0)
@@ -668,6 +1043,14 @@ check_errors: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, ran: Bool) -> 
 
 /// Where the hole a check took last sits: its byte in the parts joined. A
 /// grammar's `check_parts` records each hole's slot there.
+///
+/// ```jet
+/// ^cur: cursor_of_parts([String]{"ab", "cd"})
+/// cur.hole = 1
+/// span: check_hole_span(cur)
+/// span.start // => 2
+/// span.end // => 2
+/// ```
 check_hole_span: fn(cursor: GrammarCursor) -> DSLSpan {
     at: cursor.holes[cursor.hole - 1]
     DSLSpan{start: at, end: at}
@@ -676,6 +1059,15 @@ check_hole_span: fn(cursor: GrammarCursor) -> DSLSpan {
 /// The errors a check of a literal's `parts` recorded (`check_errors`) as
 /// `DSL.parse` reports them: each at its byte in the parts joined, shown as
 /// `line:column: …`.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// ^cur: cursor_of("extra")
+/// check_dsl_errors(^cur, scanner, true).len() // => 1
+/// ```
 check_dsl_errors: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, ran: Bool) -> [DSLError] {
     ^errors: [DSLError]{}
     loop error in check_errors(^cursor, scanner, ran) {
@@ -685,6 +1077,11 @@ check_dsl_errors: fn(cursor: ^GrammarCursor, scanner: GrammarScanner, ran: Bool)
 }
 
 /// A checked literal's shape: its `parts`, when the check recorded no error.
+///
+/// ```jet
+/// kept: check_shape([String]{"a", "b"}, [DSLError]{}) ?? [String]{}
+/// kept.len() // => 2
+/// ```
 check_shape: fn(parts: [String], errors: [DSLError]) -> [String]? {
     if errors.len() > 0 { return None }
     // copy: the shape keeps the parts apart from the caller's
@@ -700,12 +1097,24 @@ GrammarPen: struct {
 }
 
 /// A pen that prints onto the end of `out`.
+///
+/// ```jet
+/// pen: pen_of("ab".bytes())
+/// pen.start // => 2
+/// pen.last // => -1
+/// ```
 pen_of: fn(out: [U8]) -> GrammarPen {
     GrammarPen{start: out.len(), last: -1, error: None}
 }
 
 /// Whether the printer separates a token of kind `b` from one of kind `a`
 /// before it.
+///
+/// ```jet
+/// printer: GrammarPrinter{texts: [String]{"", "a", "b"}, separator: " ", glue: [Int]{32}, groups: [Int]{}}
+/// print_glued(printer, 1, 2) // => true
+/// print_glued(printer, 1, 1) // => false
+/// ```
 print_glued: fn(printer: GrammarPrinter, a: Int, b: Int) -> Bool {
     bit: a * printer.texts.len() + b
     ((printer.glue[bit /% 32] >> (bit % 32)) & 1) == 1
@@ -713,6 +1122,15 @@ print_glued: fn(printer: GrammarPrinter, a: Int, b: Int) -> Bool {
 
 /// Writes `bytes`, a token of kind `kind`, after the separator if the
 /// token before could run on into it.
+///
+/// ```jet
+/// printer: GrammarPrinter{texts: [String]{"", "a", "b"}, separator: " ", glue: [Int]{32}, groups: [Int]{}}
+/// ^out: [U8]{}
+/// ^pen: pen_of(out)
+/// print_bytes(^out, ^pen, printer, 1, "a".bytes())
+/// print_bytes(^out, ^pen, printer, 2, "b".bytes())
+/// print_result(out) // => a b
+/// ```
 print_bytes: fn(out: ^[U8], pen: ^GrammarPen, printer: GrammarPrinter, kind: Int, bytes: [U8]) {
     if pen.last >= 0 && print_glued(printer, pen.last, kind) {
         loop b in printer.separator.bytes() { out.push(b) }
@@ -722,12 +1140,29 @@ print_bytes: fn(out: ^[U8], pen: ^GrammarPen, printer: GrammarPrinter, kind: Int
 }
 
 /// Writes the token of kind `kind` that no field keeps: its fixed text.
+///
+/// ```jet
+/// printer: GrammarPrinter{texts: [String]{"", "->"}, separator: " ", glue: [Int]{0}, groups: [Int]{}}
+/// ^out: [U8]{}
+/// ^pen: pen_of(out)
+/// print_token(^out, ^pen, printer, 1)
+/// print_result(out) // => ->
+/// ```
 print_token: fn(out: ^[U8], pen: ^GrammarPen, printer: GrammarPrinter, kind: Int) {
     print_bytes(^out, ^pen, printer, kind, printer.texts[kind].bytes())
 }
 
 /// Whether all of `bytes`, and nothing less, is a token of kind `kind`: its
 /// literal text, folded as the scanner folds it, or a match of its rule.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}, GrammarToken{name: "'+'", text: "+", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// print_matches(scanner, 1, "+".bytes()) // => true
+/// print_matches(scanner, 1, "-".bytes()) // => false
+/// ```
 print_matches: fn(scanner: GrammarScanner, kind: Int, bytes: [U8]) -> Bool {
     if bytes.len() == 0 { return false }
     if scanner.texts[kind] != "" { return literal_end(scanner, kind, bytes, 0, bytes.len()) == bytes.len() }
@@ -737,6 +1172,19 @@ print_matches: fn(scanner: GrammarScanner, kind: Int, bytes: [U8]) -> Bool {
 /// Writes field `field`'s `text` as a token of kind `kind`, when it is all
 /// one such token; otherwise the error is recorded and nothing is written.
 /// Whether it was written.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}, GrammarToken{name: "'+'", text: "+", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// printer: GrammarPrinter{texts: [String]{"", "+"}, separator: " ", glue: [Int]{0}, groups: [Int]{}}
+/// ^out: [U8]{}
+/// ^pen: pen_of(out)
+/// ok: print_text(^out, ^pen, scanner, printer, "op", "+", 1)
+/// ok // => true
+/// print_result(out) // => +
+/// ```
 print_text: fn(out: ^[U8], pen: ^GrammarPen, scanner: GrammarScanner, printer: GrammarPrinter, field: String, text: String, kind: Int) -> Bool {
     bytes: text.bytes()
     if print_matches(scanner, kind, bytes) {
@@ -749,6 +1197,19 @@ print_text: fn(out: ^[U8], pen: ^GrammarPen, scanner: GrammarScanner, printer: G
 /// Writes field `field`'s `text` as the first token of `kinds`, the
 /// literals of a labeled choice, that it is all of; otherwise the error is
 /// recorded. Whether it was written.
+///
+/// ```jet
+/// lexer: GrammarLexer{bounds: [Int]{0}, masked: false, columns: 1, ascii: [Int]{}, starts: [Int]{}, next: [Int]{}, accept: [Int]{}}
+/// kw: GrammarKeywords{displace: [Int]{}, slots: [Int]{}, kinds: [Int]{}, texts: [String]{}, folds: [Bool]{}, next: [Int]{}}
+/// tokens: [GrammarToken]{GrammarToken{name: "end of input", text: "", fold: false, rule: -1, skip: false, hole: ""}, GrammarToken{name: "'+'", text: "+", fold: false, rule: -1, skip: false, hole: ""}, GrammarToken{name: "'-'", text: "-", fold: false, rule: -1, skip: false, hole: ""}}
+/// scanner: grammar_scanner_of(lexer, kw, tokens, [GrammarDecision]{})
+/// printer: GrammarPrinter{texts: [String]{"", "+", "-"}, separator: " ", glue: [Int]{0}, groups: [Int]{}}
+/// ^out: [U8]{}
+/// ^pen: pen_of(out)
+/// ok: print_text_in(^out, ^pen, scanner, printer, "op", "-", [Int]{1, 2})
+/// ok // => true
+/// print_result(out) // => -
+/// ```
 print_text_in: fn(out: ^[U8], pen: ^GrammarPen, scanner: GrammarScanner, printer: GrammarPrinter, field: String, text: String, kinds: [Int]) -> Bool {
     bytes: text.bytes()
     loop kind in kinds {
@@ -765,6 +1226,10 @@ print_text_in: fn(out: ^[U8], pen: ^GrammarPen, scanner: GrammarScanner, printer
 /// A field's text as an error names it: in double quotes, with quotes,
 /// backslashes, tabs and line breaks escaped, so a text that would inject a
 /// line still reads as one.
+///
+/// ```jet
+/// print_text_name("a\nb") // => "a\nb"
+/// ```
 print_text_name: fn(text: String) -> String {
     ^quoted: [U8]{U8{34}}
     loop b in text.bytes() {
@@ -786,24 +1251,52 @@ print_text_name: fn(text: String) -> String {
 
 /// Records that field `field` has no value, or list field `field` no more
 /// elements, where the grammar needs one. Always false.
+///
+/// ```jet
+/// out: [U8]{}
+/// ^pen: pen_of(out)
+/// print_missing(out, ^pen, "value") // => false
+/// pen.error != None // => true
+/// ```
 print_missing: fn(out: [U8], pen: ^GrammarPen, field: String) -> Bool {
     print_fail(out, ^pen, "a value for `{field}`", "none")
 }
 
 /// Records that list field `field` has an element the grammar has no
 /// place for. Always false.
+///
+/// ```jet
+/// out: [U8]{}
+/// ^pen: pen_of(out)
+/// print_extra(out, ^pen, "items") // => false
+/// pen.error != None // => true
+/// ```
 print_extra: fn(out: [U8], pen: ^GrammarPen, field: String) -> Bool {
     print_fail(out, ^pen, "the end of `{field}`", "another element")
 }
 
 /// Records that case `case` binds looser than its place and the rule has
 /// no grouping alternative to parenthesize it. Always false.
+///
+/// ```jet
+/// out: [U8]{}
+/// ^pen: pen_of(out)
+/// print_ungrouped(out, ^pen, "Add") // => false
+/// pen.error != None // => true
+/// ```
 print_ungrouped: fn(out: [U8], pen: ^GrammarPen, case: String) -> Bool {
     print_fail(out, ^pen, "a value that binds as tightly as its place", "`{case}`, which the grammar cannot parenthesize")
 }
 
 /// Records the error at the end of the text printed so far: the first
 /// failure stands. Always false.
+///
+/// ```jet
+/// out: [U8]{}
+/// ^pen: pen_of(out)
+/// print_fail(out, ^pen, "NAME", "\"\"") // => false
+/// pen.error != None // => true
+/// ```
 print_fail: fn(out: [U8], pen: ^GrammarPen, expected: String, found: String) -> Bool {
     if pen.error == .Val(_) { return false }
     ^printed: [U8]{}
@@ -815,6 +1308,16 @@ print_fail: fn(out: [U8], pen: ^GrammarPen, expected: String, found: String) -> 
 
 /// The error a failed print reports. What the print wrote is taken back
 /// off `out`, so a refused value leaves no partial text.
+///
+/// ```jet
+/// ^out: "ab".bytes()
+/// ^pen: pen_of(out)
+/// out.push(U8{99})
+/// _: print_missing(out, ^pen, "x")
+/// err: print_error(^out, pen)
+/// print_result(out) // => ab
+/// err.found // => none
+/// ```
 print_error: fn(out: ^[U8], pen: GrammarPen) -> GrammarError {
     loop out.len() > pen.start { _: out.pop() }
     // copy: the error outlives the pen
@@ -823,6 +1326,10 @@ print_error: fn(out: ^[U8], pen: GrammarPen) -> GrammarError {
 }
 
 /// The text printed onto `out`, from its start.
+///
+/// ```jet
+/// print_result("ok".bytes()) // => ok
+/// ```
 print_result: fn(out: [U8]) -> String {
     String.from_bytes(out) !! panic("core.grammar.runtime.print_result: Core-built text is not UTF-8: {err:Debug}")
 }

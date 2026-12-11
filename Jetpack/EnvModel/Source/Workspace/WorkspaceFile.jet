@@ -81,7 +81,7 @@ impl EnvModelEvalError.From(AuthorityError) {
 // declaration and may live in any top-level `.jet` file. The shared resolver
 // owns candidate scanning, ambiguity, and source I/O diagnostics.
 // The caller owns the session cache and shares it with discovery and lock I/O.
-envmodel_workspace_load: fn(cache: ^WorkspaceDeclarationCache, dir: String) -[FS, Env, Exec, Time.Wait]> WorkspacePlan? EnvModelEvalError! {
+envmodel_workspace_load: fn(cache: ^WorkspaceDeclarationCache, dir: String) -[FS, Env, Exec, Net, Time.Wait, State]> WorkspacePlan? EnvModelEvalError! {
     loaded: envmodel_workspace_load_checked(^cache, dir)!
     snapshot: loaded ?? return Ok(None)
     Ok(Val(snapshot.plan.copy()))
@@ -89,7 +89,7 @@ envmodel_workspace_load: fn(cache: ^WorkspaceDeclarationCache, dir: String) -[FS
 
 // Load the source and retain the checked authority snapshot through
 // evaluation. This is the only workspace read path that may produce a plan.
-envmodel_workspace_load_checked: fn(cache: ^WorkspaceDeclarationCache, dir: String) -[FS, Env, Exec, Time.Wait]> WorkspaceSnapshot? EnvModelEvalError! {
+envmodel_workspace_load_checked: fn(cache: ^WorkspaceDeclarationCache, dir: String) -[FS, Env, Exec, Net, Time.Wait, State]> WorkspaceSnapshot? EnvModelEvalError! {
     resolver: if AuthorityResolver.open(dir) == {
         .Ok(opened) -> opened
         .Err(error) -> {
@@ -103,7 +103,7 @@ envmodel_workspace_load_checked: fn(cache: ^WorkspaceDeclarationCache, dir: Stri
 // Load and evaluate the index selected by an already-open authority root. The
 // resolver and source snapshot cross the evaluation boundary together; this
 // never reopens the selected source by pathname.
-envmodel_workspace_load_checked_via_resolver: fn(cache: ^WorkspaceDeclarationCache, resolver: AuthorityResolver) -[FS, Env, Exec, Time.Wait]> WorkspaceSnapshot? EnvModelEvalError! {
+envmodel_workspace_load_checked_via_resolver: fn(cache: ^WorkspaceDeclarationCache, resolver: AuthorityResolver) -[FS, Env, Exec, Net, Time.Wait, State]> WorkspaceSnapshot? EnvModelEvalError! {
     resolved: if resolver.resolve_workspace_source(^cache) == {
         .Ok(found) -> found
         .Err(error) -> {
@@ -119,7 +119,7 @@ envmodel_workspace_load_checked_via_resolver: fn(cache: ^WorkspaceDeclarationCac
 // Evaluate an index from the same checked source snapshot selected by a
 // caller. The caller transfers the snapshot after selecting it; no second
 // authority read can silently replace its path, bytes, role, or identity.
-envmodel_workspace_load_checked_source: fn(resolver: AuthorityResolver, expected: ^^WorkspaceSource) -[FS, Env, Exec, Time.Wait]> WorkspaceSnapshot EnvModelEvalError! {
+envmodel_workspace_load_checked_source: fn(resolver: AuthorityResolver, expected: ^^WorkspaceSource) -[FS, Env, Exec, Net, Time.Wait, State]> WorkspaceSnapshot EnvModelEvalError! {
     if expected.role != WorkspaceSourceRole.Index {
         return Err(EnvModelEvalError{diagnostic: envmodel_changed_workspace_source_diagnostic(resolver.root)})
     }
@@ -174,20 +174,20 @@ envmodel_workspace_has_build_entry: fn(src: String) -> Bool {
 }
 
 // Evaluate a resolved workspace source string to a `WorkspacePlan`.
-envmodel_workspace_evaluate: fn(src: String, base_dir: String) -[FS, Env, Exec, Time.Wait]> WorkspacePlan EnvModelEvalError! {
+envmodel_workspace_evaluate: fn(src: String, base_dir: String) -[FS, Env, Exec, Net, Time.Wait, State]> WorkspacePlan EnvModelEvalError! {
     envmodel_workspace_evaluate_source(src, base_dir, WorkspaceSourceRole.Index)!
 }
 
 // Evaluate a resolved source according to its classified role. Arbitrary
 // authority modules contribute policy and a boundary only; they never become
 // the member index.
-envmodel_workspace_evaluate_source: fn(src: String, base_dir: String, role: WorkspaceSourceRole) -[FS, Env, Exec, Time.Wait]> WorkspacePlan EnvModelEvalError! {
+envmodel_workspace_evaluate_source: fn(src: String, base_dir: String, role: WorkspaceSourceRole) -[FS, Env, Exec, Net, Time.Wait, State]> WorkspacePlan EnvModelEvalError! {
     resolver: AuthorityResolver.open(base_dir)!
     envmodel_workspace_evaluate_via_resolver(src, base_dir, role, resolver)!
 }
 
 // Evaluate an already-resolved source without reopening it by pathname.
-envmodel_workspace_evaluate_checked_source: fn(source: WorkspaceSource, resolver: AuthorityResolver) -[FS, Env, Exec, Time.Wait]> WorkspacePlan EnvModelEvalError! {
+envmodel_workspace_evaluate_checked_source: fn(source: WorkspaceSource, resolver: AuthorityResolver) -[FS, Env, Exec, Net, Time.Wait, State]> WorkspacePlan EnvModelEvalError! {
     resolver.revalidate_source(source)!
     plan: if envmodel_workspace_file_name(source.path) == PACKAGE_FILE { envmodel_workspace_evaluate_package_source(source, resolver)! } else { envmodel_workspace_evaluate_via_resolver(source.source, resolver.root, source.role, resolver)! }
     resolver.revalidate_source(source)!
@@ -202,7 +202,7 @@ envmodel_workspace_file_name: fn(path: String) -> String {
     parts.after.copy()
 }
 
-envmodel_workspace_evaluate_via_resolver: fn(src: String, base_dir: String, role: WorkspaceSourceRole, resolver: AuthorityResolver) -[FS, Env, Exec, Time.Wait]> WorkspacePlan EnvModelEvalError! {
+envmodel_workspace_evaluate_via_resolver: fn(src: String, base_dir: String, role: WorkspaceSourceRole, resolver: AuthorityResolver) -[FS, Env, Exec, Net, Time.Wait, State]> WorkspacePlan EnvModelEvalError! {
     overlay_policy: if pkg_parse_workspace_policy(src) == {
         .Ok(policy) -> policy
         .Err(error) -> {

@@ -17,6 +17,8 @@ use {
     builtin: jet_builtins
     rt: jet.runtime.process
     files_rt: jet.runtime.files
+    authority_rt: jet.runtime.authority
+    runtime_rt: jet.runtime.rt
 }
 
 // The catchable POSIX signals, in signal-number order.
@@ -709,8 +711,19 @@ priv EXIT_ICE: 101
 
 // End of the generated exit codes.
 
-// A program's own exit status 101 becomes the user-error status 1: only
-// a Jet defect (a compiler or runtime panic) ends with 101.
+/// Ends the program with `code` after the shared cleanup boundary.
+/// A program's own exit status 101 becomes the user-error status 1: only
+/// a Jet defect (a compiler or runtime panic) ends with 101.
+///
+/// ```jet
+/// ^status: -1
+/// #Unsafe("fork a child that exits immediately via exit(0)") {
+///     pid: core.sys.fork() !! panic("{err}")
+///     if pid == 0 { exit(0) }
+///     status = core.sys.wait() !! panic("{err}")
+/// }
+/// status // => 0
+/// ```
 exit: fn(code: Int) -[Exec.Exit]> Never {
     rt.exit(if code == EXIT_ICE { EXIT_USER_ERROR } else { code })
     loop {
@@ -718,20 +731,40 @@ exit: fn(code: Int) -[Exec.Exit]> Never {
     }
 }
 
-// Ends the program with `code` after `message` and a newline on stderr: a
-// script's `echo "$message" >&2; exit $code` in one call. Status 101 maps to
-// 1, as in `exit`.
+/// Ends the program with `code` after `message` and a newline on stderr: a
+/// script's `echo "$message" >&2; exit $code` in one call. Status 101 maps to
+/// 1, as in `exit`.
+///
+/// ```jet
+/// ^status: -1
+/// #Unsafe("fork a child that exits via fail(0, ...)") {
+///     pid: core.sys.fork() !! panic("{err}")
+///     if pid == 0 { fail(0, "done") }
+///     status = core.sys.wait() !! panic("{err}")
+/// }
+/// status // => 0
+/// ```
 fail: fn(code: Int, message: String) -[Exec.Exit, IO, Time.Wait]> Never {
     core.term.eprint(message)
     exit(code)
 }
 
-// Runs `argv` with the terminal's stdin, stdout and stderr and `env` added to
-// this program's environment, then ends the program with its status as
-// `exit_status` gives it (128 + n after signal n; 101 maps to 1, as in
-// `exit`): a script's last line `NAME=value cmd args`, or `exec cmd args`.
-// A command that cannot start ends the program with 127 after
-// `argv[0]: <error>` on stderr, as a shell's "command not found" does.
+/// Runs `argv` with the terminal's stdin, stdout and stderr and `env` added to
+/// this program's environment, then ends the program with its status as
+/// `exit_status` gives it (128 + n after signal n; 101 maps to 1, as in
+/// `exit`): a script's last line `NAME=value cmd args`, or `exec cmd args`.
+/// A command that cannot start ends the program with 127 after
+/// `argv[0]: <error>` on stderr, as a shell's "command not found" does.
+///
+/// ```jet
+/// ^status: -1
+/// #Unsafe("fork a child that replaces its run via exec([\"true\"])") {
+///     pid: core.sys.fork() !! panic("{err}")
+///     if pid == 0 { exec([String]{"true"}) }
+///     status = core.sys.wait() !! panic("{err}")
+/// }
+/// status // => 0
+/// ```
 exec: fn(argv: [String], env env_vars: [String:String]{[String:String]{}}) -[Exec, IO, Time.Wait]> Never {
     // copy: the plan owns its argv; argv[0] is still read for the error.
     ^spec: cmd(argv.copy()).stdin(.Inherit).stdout(.Inherit).stderr(.Inherit)
@@ -748,6 +781,16 @@ exec: fn(argv: [String], env env_vars: [String:String]{[String:String]{}}) -[Exe
 /// End the process with exactly `code`, after the same cleanup boundary as
 /// `process.exit`, without mapping 101 to the user-error status 1. Only a tool
 /// that reports a Jet defect (a compiler panic) ends with 101.
+///
+/// ```jet
+/// ^status: -1
+/// #Unsafe("fork a child that exits via exit_unmapped(0)") {
+///     pid: core.sys.fork() !! panic("{err}")
+///     if pid == 0 { exit_unmapped(0) }
+///     status = core.sys.wait() !! panic("{err}")
+/// }
+/// status // => 0
+/// ```
 #Unsafe("process exit_unmapped: the caller reports a Jet defect and owns the 101 defect status")
 exit_unmapped: fn(code: Int) -[Exec.Exit]> Never {
     rt.exit(code)
@@ -760,6 +803,11 @@ exit_unmapped: fn(code: Int) -[Exec.Exit]> Never {
 /// parking (a network wait as `NetError.Canceled`, a sleep at once) and every
 /// live task is canceled, so a serving `HTTPServer` returns its report and
 /// the program drains to its end. `signals` takes a signal as a value instead.
+///
+/// ```jet
+/// on_signal(ProcessSignal.Usr1)
+/// true // => true
+/// ```
 on_signal: fn(signal: ProcessSignal) -[Exec]> {
     id: rt.signal_open(true)
     added: rt.signal_add(id, signal_number(signal), signal)
@@ -792,6 +840,37 @@ pipeline: fn(steps: [ProcessSpec]) -[Exec, Time.Wait]> ProcessReceipt IOError! {
         )
     }
     rt.pipeline(steps)!
+}
+
+/// Runs `argv` with stdout and stderr captured and stdin closed, answering its
+/// receipt. When `authority` is passed, stops with
+/// `Jet.ApplicationAuthorityDenied` if it does not cover `Exec`.
+///
+/// ```jet
+/// receipt: run(["printf", "%s", "hi"]) !! panic("{err}")
+/// receipt.output // => hi
+/// granted: run(["printf", "%s", "ok"], Authority.from_rights(["Exec"])) !! panic("{err}")
+/// granted.output // => ok
+/// ```
+run: fn(argv: [String], authority: Authority?{None}) -[Exec]> ProcessReceipt IOError! {
+    if authority == .Val(auth) {
+        if !authority_covers_exec(auth, argv) {
+            runtime_rt.coded_stop("E0712", "Jet.ApplicationAuthorityDenied: application authority denies `Exec` for `process.run`")
+        }
+    }
+    rt.spec_parent_death(cmd(argv)).run()!
+}
+
+priv authority_covers_exec: fn(authority: Authority, argv: [String]) -> Bool {
+    wire: files_rt.authority_to_wire(authority)
+    if wire == "" { return false }
+    program: if argv.len() > 0 { "Exec(\"{argv[0]}\")" } else { "" }
+    loop right in wire.split("\n") {
+        if right == "" { skip }
+        if authority_rt.covers(right, "Exec") { return true }
+        if program != "" && authority_rt.covers(right, program) { return true }
+    }
+    false
 }
 
 /// Runs `spec` and gives its receipt, as `spec.run()` does.
@@ -2161,10 +2240,10 @@ priv trim_pipe_line: fn(bytes: ^[U8]) {
 
 #Test("pipe next_line preserves final bare CR and removes only one CR before LF") {
     ^final: [U8]{120, 13}
-    trim_pipe_line(final)
+    trim_pipe_line(^final)
     assert_eq(final, [U8]{120, 13})
     ^crlf: [U8]{120, 13, 13, 10}
-    trim_pipe_line(crlf)
+    trim_pipe_line(^crlf)
     assert_eq(crlf, [U8]{120, 13})
     if pipe_line([U8]{10}) == .Ok(line) { assert_eq(line, Val("")) } else { panic("empty line") }
     if pipe_line([U8]{}) == .Ok(end) { assert_eq(end, None) } else { panic("EOF") }
@@ -2218,4 +2297,15 @@ continued}
     loop text in bad_inputs {
         if (Sh.parse(text)!).errors.len() == 0 { panic("expected Sh.parse to refuse `{text}`") }
     }
+}
+
+#Test("run executes argv with optional Exec authority check") {
+    plain: run(["printf", "%s", "hi"]) !! panic("run failed: {err:Debug}")
+    assert_eq(plain.output, "hi")
+    granted: run(["printf", "%s", "ok"], Authority.from_rights(["Exec"])) !! panic("authorized run failed: {err:Debug}")
+    assert_eq(granted.output, "ok")
+    assert(authority_covers_exec(Authority.from_rights(["Exec"]), [String]{"printf", "x"}))
+    assert(authority_covers_exec(Authority.from_rights(["Exec(\"printf\")"]), [String]{"printf", "x"}))
+    assert(!authority_covers_exec(Authority.from_rights(["IO"]), [String]{"printf", "x"}))
+    assert(!authority_covers_exec(Authority.from_rights(["Exec", "IO"]).without("Exec"), [String]{"printf", "x"}))
 }

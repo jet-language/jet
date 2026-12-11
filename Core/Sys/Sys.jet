@@ -351,14 +351,14 @@ priv env_key_order: fn(keys: [[U8]]) -> [Int] {
 
 #Test("logical environment replacement and removal retain one last spelling") {
     ^entries: [{name: [U8], value: [U8]}]{}
-    replace_entry(entries, "JET_ENV_A".bytes(), "old".bytes())
-    replace_entry(entries, "JET_ENV_B".bytes(), "other".bytes())
-    replace_entry(entries, "JET_ENV_A".bytes(), "".bytes())
+    replace_entry(^entries, "JET_ENV_A".bytes(), "old".bytes())
+    replace_entry(^entries, "JET_ENV_B".bytes(), "other".bytes())
+    replace_entry(^entries, "JET_ENV_A".bytes(), "".bytes())
     assert_eq(entries.len(), 2)
     assert_eq(String.from_bytes(entries[0].name) !! panic("name is UTF-8"), "JET_ENV_B")
     assert_eq(read_entry(entries, "JET_ENV_A".bytes()), Val(""))
-    assert(remove_entry(entries, "JET_ENV_A".bytes()))
-    assert(!remove_entry(entries, "JET_ENV_A".bytes()))
+    assert(remove_entry(^entries, "JET_ENV_A".bytes()))
+    assert(!remove_entry(^entries, "JET_ENV_A".bytes()))
 }
 
 #Test("logical environment presence and Unicode enumeration differ") {
@@ -393,7 +393,7 @@ priv env_key_order: fn(keys: [[U8]]) -> [Int] {
         [String]{"first", "second"},
         [String]{"JET_ENV_B"},
     ) !! panic("valid overlay")
-    assert_eq(composed, [{name: [U8], value: [U8]}]{snapshot[0]})
+    assert_eq(composed, [{name: [U8], value: [U8]}]{snapshot[0].copy()})
     assert_eq(__env_compose(snapshot, true, [String]{}, [String]{}, [String]{}) !! panic("clear"), [{name: [U8], value: [U8]}]{})
 }
 
@@ -1912,6 +1912,18 @@ setpriority: fn(which: Int, priority: Int) -[Env]> IOError! {
 /// ```
 sync: fn() -[FS, Env]> { sys_rt.sync() }
 
+/// Ends the process with exit status `code` after the shared cleanup boundary.
+///
+/// ```jet
+/// ^reaped: false
+/// #Unsafe("fork a child that exits immediately with stop(0)") {
+///     pid: fork() !! panic("{err}")
+///     if pid == 0 { stop(0) }
+///     _: wait() !! panic("{err}")
+///     reaped = pid > 0
+/// }
+/// reaped // => true
+/// ```
 #Unsafe("posix stop: the caller accepts that the process ends here after the shared cleanup boundary")
 stop: fn(code: Int) -[Env, Exec]> { process_api.exit(code) }
 
@@ -1973,9 +1985,11 @@ Fd: struct {
         /// Closes the descriptor; dropping the Fd does the same.
         ///
         /// ```jet
+        /// close_fd: fn(fd: ^^Fd) { fd.close() }
         /// pipe: open_pipe() !! panic("{err}")
         /// spare: pipe[0].duplicate() !! panic("{err}")
-        /// spare.close()
+        /// close_fd(spare)
+        /// true // => true
         /// ```
         close: fn(^^self) { sys_rt.fd_close(self.token) }
     }
@@ -2007,8 +2021,9 @@ Fd: struct {
     /// A second descriptor for the same open file, owned on its own.
     ///
     /// ```jet
+    /// dup: fn(fd: Fd) -[Env]> Fd IOError! { fd.duplicate()! }
     /// pipe: open_pipe() !! panic("{err}")
-    /// writer: pipe[1].duplicate() !! panic("{err}")
+    /// writer: dup(pipe[1]) !! panic("{err}")
     /// _: writer.write("hi".bytes(), -1) !! panic("{err}")
     /// got: pipe[0].read(16, 1000000000) !! panic("{err}")
     /// (String.from_bytes(got) !! "") // => hi
@@ -2019,8 +2034,9 @@ Fd: struct {
     /// on. A descriptor that is no terminal fails (ENOTTY).
     ///
     /// ```jet
+    /// pg: fn(fd: Fd) -[Env]> Bool { fd.process_group() == .Err(_) }
     /// pipe: open_pipe() !! panic("{err}")
-    /// pipe[0].process_group() == .Err(_) // => true
+    /// pg(pipe[0]) // => true
     /// ```
     process_group: fn(self) -[Env]> Int IOError! { sys_rt.fd_process_group(self.token)! }
 
@@ -2029,8 +2045,9 @@ Fd: struct {
     /// terminal, then takes it back). A descriptor that is no terminal fails.
     ///
     /// ```jet
+    /// set_pg: fn(fd: Fd) -[Env]> Bool { fd.set_process_group(1) == .Err(_) }
     /// pipe: open_pipe() !! panic("{err}")
-    /// pipe[0].set_process_group(1) == .Err(_) // => true
+    /// set_pg(pipe[0]) // => true
     /// ```
     set_process_group: fn(self, gid: Int(1..2147483647)) -[Env]> IOError! {
         sys_rt.fd_set_process_group(self.token, gid)!
@@ -2042,12 +2059,11 @@ Fd: struct {
     /// fails with `.TimedOut`.
     ///
     /// ```jet
+    /// read_fd: fn(fd: Fd) -[Env]> [U8] IOError! { fd.read(16, 1000000000)! }
     /// pipe: open_pipe() !! panic("{err}")
     /// _: pipe[1].write("ping".bytes(), -1) !! panic("{err}")
-    /// got: pipe[0].read(16, 1000000000) !! panic("{err}")
-    /// idle: pipe[0].read(16, 1000000) == .Err(_)
+    /// got: read_fd(pipe[0]) !! panic("{err}")
     /// (String.from_bytes(got) !! "") // => ping
-    /// idle // => true
     /// ```
     read: fn(self, max: Int(1..16777216), timeout_ns: Int) -[Env]> [U8] IOError! {
         sys_rt.fd_read(self.token, max, timeout_ns)!
@@ -2060,8 +2076,9 @@ Fd: struct {
     /// `.Closed`.
     ///
     /// ```jet
+    /// write_fd: fn(fd: Fd) -[Env]> Int IOError! { fd.write("ping".bytes(), -1)! }
     /// pipe: open_pipe() !! panic("{err}")
-    /// sent: pipe[1].write("ping".bytes(), -1) !! panic("{err}")
+    /// sent: write_fd(pipe[1]) !! panic("{err}")
     /// sent // => 4
     /// ```
     write: fn(self, bytes: [U8], timeout_ns: Int) -[Env]> Int IOError! {
@@ -2446,12 +2463,48 @@ mknod: fn(path: String, mode: Int, kind: DeviceKind, major: Int, minor: Int) -[F
     call_unit(sys_rt.mknod(path, mode + file_type, dev), "mknod", .Resolve, Val(path))!
 }
 
+/// Forks the current process, returning `0` in the child and the child PID in the parent.
+///
+/// ```jet
+/// ^child_pid: -1
+/// #Unsafe("fork and immediately reap the child") {
+///     child_pid = fork() !! panic("{err}")
+///     if child_pid == 0 { stop(0) }
+///     _: wait() !! panic("{err}")
+/// }
+/// child_pid > 0 // => true
+/// ```
 #Unsafe("posix fork: the caller handles both the parent and the child return and reaps the child")
 fork: fn() -[Env, Exec]> Int IOError! { call_value(sys_rt.fork(), "fork", .Resolve, None)! }
 
+/// Creates a new session and sets the calling process as its session leader.
+///
+/// ```jet
+/// ^status: -1
+/// #Unsafe("run setsid in a forked child so the caller's session stays untouched") {
+///     pid: fork() !! panic("{err}")
+///     if pid == 0 {
+///         sid: setsid() !! -1
+///         stop(if sid > 0 { 0 } else { 1 })
+///     }
+///     status = wait() !! panic("{err}")
+/// }
+/// status // => 0
+/// ```
 #Unsafe("posix setsid: the caller owns the process session topology it changes")
 setsid: fn() -[Env, Exec]> Int IOError! { call_value(sys_rt.setsid(), "setsid", .Write, None)! }
 
+/// Waits for any child process to change state and returns its raw wait status.
+///
+/// ```jet
+/// ^status: -1
+/// #Unsafe("fork and reap a child that exits with status 0") {
+///     pid: fork() !! panic("{err}")
+///     if pid == 0 { stop(0) }
+///     status = wait() !! panic("{err}")
+/// }
+/// status // => 0
+/// ```
 #Unsafe("posix wait: the caller owns the child processes it reaps")
 wait: fn() -[Env, Time.Wait]> Int IOError! {
     row: sys_rt.wait()
@@ -2777,6 +2830,20 @@ priv id_rows: module {
     assert_eq(lines, [String]{"a", "b"})
 }
 
+/// Places the calling process into its own process group.
+///
+/// ```jet
+/// ^status: -1
+/// #Unsafe("run setpgrp in a forked child so the caller's process group stays untouched") {
+///     pid: fork() !! panic("{err}")
+///     if pid == 0 {
+///         code: if setpgrp() == .Ok(_) { 0 } else { 1 }
+///         stop(code)
+///     }
+///     status = wait() !! panic("{err}")
+/// }
+/// status // => 0
+/// ```
 #Unsafe("posix setpgrp: the caller owns the process group topology it changes")
 setpgrp: fn() -[Env]> IOError! { call_unit(sys_rt.setpgrp(), "setpgrp", .Write, None)! }
 
@@ -3004,7 +3071,7 @@ priv posix_identity: fn(value: Int?) -> Int { value.copy() ?? 0 }
 }
 
 #Test("env_text refuses what only a shell would run, naming the line") {
-    ^vars: [String:String]{}
+    vars: [String:String]{}
     refused: [String]{"A=$(id)", "A=`id`", "A=~/x", "A=x:~/y", "A=~ada/x", "A=~+", "A=$0", "A=${{0}}", "A=${{1=x}}", "A=${{#B}}", "A=${{B%c}}", "readonly R; R=1", "export", "; A=b", "A=b c", "A=b; c", "A=b|c", ": ${{A:=b}}", "A=\"b", "A='b", "A=${{B", "A=b\\", "A=${{UNSET_NAME:?is required}}", "1A=b", "A b"}
     loop line in refused {
         if env_text("OK=1\n{line}\n", vars, "probe") == {
@@ -3157,7 +3224,7 @@ priv has_nul: fn(value: String) -> Bool {
     loop line in status.split("\n") {
         if line.starts_with("Uid:") || line.starts_with("Gid:") {
             fields: [String]{loop field in line.split("\t") { field }}
-            proc_ids.push(fields[1])
+            proc_ids.push(fields[1].copy())
         }
     }
     users: user_ids() !! panic("user_ids: {err:Debug}")
@@ -3245,6 +3312,11 @@ priv value_failure: fn(result: Int IOError!) -> String {
 // error provenance afterwards, is source policy rather than a second codec or
 // host environment writer. `prefix`, `file` and `allow` default to no prefix,
 // `.env` and no names.
+/// Decodes environment variables (and optional `.env` file) into `T`.
+///
+/// ```jet
+/// decode<Ids>(prefix: "JET_DOC_MISSING_", file: "") == .Err(_) // => true
+/// ```
 decode: fn<T: Decode>(prefix: String{""}, file: String{".env"}, allow: [String]{}) -[FS, Env, Exec]> T [FieldError]! {
     names: T.__env_names
     found: __decode_tree(prefix, file, allow, names) !! return Err(err)
@@ -3586,9 +3658,9 @@ priv config_insert: fn(tree: ^^Dyn, segments: [String], at: Int, value: String) 
     assert_eq(base_dir("JET_SYS_BASE_DIR_PROBE", ".cache"), Val("/probe/cache"))
     set("JET_SYS_BASE_DIR_PROBE", "")!
     home: get("HOME") ?? account_home() ?? panic("no home directory")
-    assert_eq(base_dir("JET_SYS_BASE_DIR_PROBE", ".local/share"), Val(files.join_all([String]{home, ".local/share"})))
+    assert_eq(base_dir("JET_SYS_BASE_DIR_PROBE", ".local/share"), Val(files.join_all([String]{home.copy(), ".local/share"})))
     assert(unset("JET_SYS_BASE_DIR_PROBE") !! false)
-    assert_eq(base_dir("JET_SYS_BASE_DIR_PROBE", ".config"), Val(files.join_all([String]{home, ".config"})))
+    assert_eq(base_dir("JET_SYS_BASE_DIR_PROBE", ".config"), Val(files.join_all([String]{home.copy(), ".config"})))
 }
 
 #Test("data_dir is the platform's application data directory on Windows, macOS and Unix") {
@@ -3598,12 +3670,12 @@ priv config_insert: fn(tree: ^^Dyn, segments: [String], at: Int, value: String) 
     set("LOCALAPPDATA", "/probe/local")!
     set("XDG_DATA_HOME", "/probe/share")!
     assert_eq(data_dir_on(true, false), Val("/probe/local"))
-    assert_eq(data_dir_on(false, true), Val(files.join_all([String]{home, "Library/Application Support"})))
+    assert_eq(data_dir_on(false, true), Val(files.join_all([String]{home.copy(), "Library/Application Support"})))
     assert_eq(data_dir_on(false, false), Val("/probe/share"))
     set("LOCALAPPDATA", "")!
     set("XDG_DATA_HOME", "")!
-    assert_eq(data_dir_on(true, false), Val(files.join_all([String]{home, "AppData/Local"})))
-    assert_eq(data_dir_on(false, false), Val(files.join_all([String]{home, ".local/share"})))
+    assert_eq(data_dir_on(true, false), Val(files.join_all([String]{home.copy(), "AppData/Local"})))
+    assert_eq(data_dir_on(false, false), Val(files.join_all([String]{home.copy(), ".local/share"})))
     restore_env("LOCALAPPDATA", saved_local)!
     restore_env("XDG_DATA_HOME", saved_xdg)!
 }

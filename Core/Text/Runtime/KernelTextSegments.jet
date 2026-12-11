@@ -88,8 +88,11 @@ WordUnit: struct {
     end: Int,
 }
 
-// WB4: Extend, Format and ZWJ attach to the preceding unit unless it is CR,
-// LF or Newline.
+/// Groups UTF-8 bytes into WB4 word units (attaching Extend/Format/ZWJ to the prior unit).
+///
+/// ```jet
+/// word_reduce("hi".bytes()).len() // => 2
+/// ```
 word_reduce: fn(raw: [U8]) -> [WordUnit] {
     word_asset: text_word_break.UNICODE_WORD_BREAK
     ^units: [WordUnit]{}
@@ -112,19 +115,48 @@ word_reduce: fn(raw: [U8]) -> [WordUnit] {
     units
 }
 
+/// Reports whether a Word_Break class is ALetter or Hebrew_Letter.
+///
+/// ```jet
+/// is_ahletter(WB_ALETTER) // => true
+/// is_ahletter(WB_NUMERIC) // => false
+/// ```
 is_ahletter: fn(class: Int) -> Bool { class == WB_ALETTER || class == WB_HEBREW }
 
+/// Reports whether a Word_Break class is MidLetter, MidNumLet, or Single_Quote.
+///
+/// ```jet
+/// is_midletter_q(WB_SINGLEQUOTE) // => true
+/// is_midletter_q(WB_ALETTER) // => false
+/// ```
 is_midletter_q: fn(class: Int) -> Bool {
     class == WB_MIDLETTER || class == WB_MIDNUMLET || class == WB_SINGLEQUOTE
 }
 
+/// Reports whether a Word_Break class is MidNum, MidNumLet, or Single_Quote.
+///
+/// ```jet
+/// is_midnum_q(WB_MIDNUM) // => true
+/// is_midnum_q(WB_ALETTER) // => false
+/// ```
 is_midnum_q: fn(class: Int) -> Bool {
     class == WB_MIDNUM || class == WB_MIDNUMLET || class == WB_SINGLEQUOTE
 }
 
+/// Reports whether a Word_Break class is Newline, CR, or LF.
+///
+/// ```jet
+/// is_word_newline(WB_LF) // => true
+/// is_word_newline(WB_ALETTER) // => false
+/// ```
 is_word_newline: fn(class: Int) -> Bool { class == WB_NEWLINE || class == WB_CR || class == WB_LF }
 
-// WB3-WB13b and WB999 between units i, i+1.
+/// Evaluates UAX #29 rules WB3-WB13b and WB999 between `units[i]` and `units[i + 1]`.
+///
+/// ```jet
+/// units: word_reduce("ab".bytes())
+/// word_break_at(units, 0, text_pictographic.UNICODE_EXTENDED_PICTOGRAPHIC) // => false
+/// ```
 word_break_at: fn(units: [WordUnit], i: Int, pictographic: [U8]) -> Bool {
     pc: units[i].class
     cc: units[i + 1].class
@@ -169,8 +201,11 @@ word_break_at: fn(units: [WordUnit], i: Int, pictographic: [U8]) -> Bool {
     true  // WB999
 }
 
-// The word boundary pass: WB15/WB16 regional indicator parity, otherwise
-// word_break_at. Returns each segment's end byte.
+/// Returns the exclusive end byte offset of each UAX #29 word segment in `raw`.
+///
+/// ```jet
+/// word_boundaries("hi there".bytes()) == [Int]{2, 3, 8} // => true
+/// ```
 word_boundaries: fn(raw: [U8]) -> [Int] {
     ^out: [Int]{}
     if raw.len() == 0 { return out }
@@ -190,14 +225,22 @@ word_boundaries: fn(raw: [U8]) -> [Int] {
     out
 }
 
-// Owned copy of one segment's validated UTF-8 byte range.
+/// Copies the validated UTF-8 byte range `start..<end` into an owned String.
+///
+/// ```jet
+/// owned_segment("hello".bytes(), 1, 4) // => ell
+/// ```
 owned_segment: fn(raw: [U8], start: Int, end: Int) -> String {
     ^out: [U8]{}
     loop at in start..<end { out.push(raw[at]) }
     String.from_bytes(out) !! panic("Unicode segment split a UTF-8 scalar")
 }
 
-// Every UAX #29 word segment, owned.
+/// Returns every UAX #29 word segment in `text`, including spaces and punctuation.
+///
+/// ```jet
+/// word_segments("hi, you") == [String]{"hi", ",", " ", "you"} // => true
+/// ```
 word_segments: fn(text: String) -> [String] {
     raw: text_string.utf8_bytes(text)
     ^out: [String]{}
@@ -209,8 +252,11 @@ word_segments: fn(text: String) -> [String] {
     out
 }
 
-// Keep segments containing an Alphabetic or Numeric (Nd/Nl/No) scalar; other
-// segments are rejected before materializing.
+/// Returns UAX #29 word segments that contain an Alphabetic or Numeric scalar.
+///
+/// ```jet
+/// words("hi, 42!") == [String]{"hi", "42"} // => true
+/// ```
 words: fn(text: String) -> [String] {
     raw: text_string.utf8_bytes(text)
     alphabetic: text_alphabetic.UNICODE_ALPHABETIC
@@ -232,6 +278,12 @@ words: fn(text: String) -> [String] {
     out
 }
 
+/// Reports whether a Sentence_Break class is Sep, CR, or LF.
+///
+/// ```jet
+/// is_sentence_para(SB_LF) // => true
+/// is_sentence_para(SB_LOWER) // => false
+/// ```
 is_sentence_para: fn(class: Int) -> Bool { class == SB_SEP || class == SB_CR || class == SB_LF }
 
 // A sentence unit: Sentence_Break class and exclusive end byte.
@@ -240,8 +292,12 @@ SentenceUnit: struct {
     end: Int,
 }
 
-// Sentence breaks (SB3-SB11). SB998/SB999 do not break; SB11 places the break
-// after ATerm/STerm Close* Sp* unless SB8/SB8a/SB9/SB10.
+/// Computes UAX #29 sentence break flags (SB3-SB11) between adjacent `units`.
+///
+/// ```jet
+/// units: [SentenceUnit]{SentenceUnit{class: SB_UPPER, end: 1}, SentenceUnit{class: SB_STERM, end: 2}, SentenceUnit{class: SB_UPPER, end: 3}}
+/// sentence_breaks(units) == [Bool]{false, true} // => true
+/// ```
 sentence_breaks: fn(units: [SentenceUnit]) -> [Bool] {
     n: units.len()
     ^breaks: [Bool]{}
@@ -287,8 +343,12 @@ sentence_breaks: fn(units: [SentenceUnit]) -> [Bool] {
     breaks
 }
 
-// SB8 lookahead: ATerm Close* Sp* × (¬(OLetter|Upper|
-// Lower|ParaSep|SATerm))* Lower.
+/// UAX #29 SB8 lookahead: reports whether a Lower unit follows without a stopper.
+///
+/// ```jet
+/// units: [SentenceUnit]{SentenceUnit{class: SB_SP, end: 1}, SentenceUnit{class: SB_LOWER, end: 2}}
+/// sentence_lower_follows(units, 0) // => true
+/// ```
 sentence_lower_follows: fn(units: [SentenceUnit], from: Int) -> Bool {
     ^k: from
     loop k < units.len() {
@@ -302,8 +362,11 @@ sentence_lower_follows: fn(units: [SentenceUnit], from: Int) -> Bool {
     false
 }
 
-// The sentence boundary pass. Extend and Format attach to the preceding unit
-// unless it is CR, LF or Sep (SB5).
+/// Returns the exclusive end byte offset of each UAX #29 sentence segment in `raw`.
+///
+/// ```jet
+/// sentence_boundaries("Hi! Bye.".bytes()) == [Int]{4, 8} // => true
+/// ```
 sentence_boundaries: fn(raw: [U8]) -> [Int] {
     ^out: [Int]{}
     if raw.len() == 0 { return out }
@@ -331,7 +394,11 @@ sentence_boundaries: fn(raw: [U8]) -> [Int] {
     out
 }
 
-// Every UAX #29 sentence segment, owned.
+/// Returns every UAX #29 sentence segment in `text` without trimming.
+///
+/// ```jet
+/// sentence_segments("Hi! Bye.") == [String]{"Hi! ", "Bye."} // => true
+/// ```
 sentence_segments: fn(text: String) -> [String] {
     raw: text_string.utf8_bytes(text)
     ^out: [String]{}
@@ -343,8 +410,11 @@ sentence_segments: fn(text: String) -> [String] {
     out
 }
 
-// Pinned White_Space trim of each segment; segments that trim to empty are
-// dropped.
+/// Returns UAX #29 sentence segments trimmed of Unicode White_Space, dropping blanks.
+///
+/// ```jet
+/// sentences("Hi! Bye.") == [String]{"Hi!", "Bye."} // => true
+/// ```
 sentences: fn(text: String) -> [String] {
     raw: text_string.utf8_bytes(text)
     ^out: [String]{}

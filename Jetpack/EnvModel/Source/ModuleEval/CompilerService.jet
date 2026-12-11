@@ -1,25 +1,38 @@
 // The jetpack side of the first-party compiler service (JetFoundation
 // CompilerService.jet): jetpack links only the front end, so a source's
-// module values, or a project entry that needs the checker, are answered by
-// the sibling `jet` through `jet __jetpack <op>` (one evaluator, one checker;
-// I8).
+// module values, or a project entry that needs the checker, are answered
+// through one `jet.session.v1` session — attaching directly to a running
+// workspace `--serve` session (`jet dev --serve` / `jet self lsp --serve`)
+// when present, or reusing one `jet check --listen -` child process for the
+// lifetime of the command.
 use {
+    core.encoding.[Dyn]
     jetpack_foundation.[BINARY_NAME]
+    jet_pkg_model.[JET_VERSION]
     jet_foundation.[
         ComptimeEvalError,
         CtValue,
+        Diagnostic,
         Item,
-        JET_COMPILER_SERVICE_MODULE_VALUES,
-        JET_COMPILER_SERVICE_VERB,
+        JET_SESSION_PROTOCOL_SCHEMA,
         JetModuleValuesOutcome,
         NamedCtValue,
-        compiler_service_comptime_request,
-        compiler_service_module_values_outcome,
+        compiler_service_check_entry_request,
+        compiler_service_evaluate_request,
+        compiler_service_get,
+        compiler_service_int,
+        compiler_service_module_values_from_response,
+        compiler_service_render,
+        compiler_service_report_diagnostic,
+        compiler_service_text,
         foundation_parse_protocol_json,
+        jet_module_values_refused,
     ]
     jet_parser.[jet_config_module_values_program]
     sys: core.sys
     files: core.files
+    mem: core.mem
+    net: core.net
     process: core.process
 }
 
@@ -33,6 +46,50 @@ CompilerServiceError: struct {
 // The `jet` a harness names for the run (the jetpack profile, check.sh and the
 // case runner set it to the compiler under test).
 ENV_JET_COMPILER: "JET"
+
+// Optional explicit compiler identity override matching `SessionWire.jet`.
+ENV_JET_COMPILER_IDENTITY_NAME: "JET_COMPILER_IDENTITY"
+
+// Maximum NDJSON line size matching `jet.session.v1` (1 MiB).
+ENVMODEL_SESSION_MAX_LINE_BYTES: 1048576
+
+// A running `jet check --listen -` child held open for the command.
+priv CompilerSessionChild: struct {
+    jet_path: String,
+    child: ProcessChild,
+    pending: [U8],
+    offset: Int,
+    next_id: Int,
+}
+
+// Process-wide session holder and spawn/attach counters.
+priv CompilerSessionState: struct {
+    active: CompilerSessionChild?,
+    spawn_count: Int,
+    attach_count: Int,
+}
+
+priv ENVMODEL_COMPILER_SESSION: Shared{CompilerSessionState{active: None, spawn_count: 0, attach_count: 0}}
+
+// Parsed validated workspace session descriptor from `.jet/session`.
+priv EnvModelSessionDescriptor: struct {
+    socket: String,
+    nonce: String,
+    toolchain: String,
+}
+
+// One parsed `jet.session.v1` reply: its `jet.report/v4` diagnostics and
+// terminal `response` object.
+priv EnvModelSessionReply: struct {
+    response: Dyn,
+    reports: [Diagnostic],
+}
+
+// Kind of session request to encode once a request id is assigned.
+priv EnvModelSessionOp: enum {
+    Evaluate(program: String, base_dir: String),
+    CheckEntry(file: String, source: String),
+}
 
 // The compiler that answers the service: the one `JET` names, else the
 // sibling `jet` next to the running `jetpack` process, else a bare PATH
@@ -51,20 +108,390 @@ envmodel_find_jet_binary: fn() -[FS, Env]> String {
     BINARY_NAME
 }
 
-// One request to `jet __jetpack <op>` and its parsed response.
-envmodel_compiler_service: fn(op: String, request: String) -[FS, Env, Exec, Time.Wait]> Dyn CompilerServiceError! {
-    jet: envmodel_find_jet_binary()
-    child: process.cmd([String]{jet.copy(), JET_COMPILER_SERVICE_VERB, op}).stdin(.Stream).stdout(.Capture).stderr(.Capture).spawn() !! return Err(CompilerServiceError{detail: "`{jet}` could not be started: {err:Debug}"})
-    child.stdin.write_bytes(request.bytes()) !! return Err(CompilerServiceError{detail: "the request could not be sent to `{jet}`: {err:Debug}"})
-    child.stdin.close()
-    receipt: child.wait() !! return Err(CompilerServiceError{detail: "`{jet}` could not be awaited: {err:Debug}"})
-    if receipt.signal != None || receipt.code != 0 {
-        status: if receipt.signal != None { "ended by a signal" } else { "exited with status {receipt.code}" }
-        reported: receipt.errors.trim()
-        return Err(CompilerServiceError{detail: if reported == "" { "`{jet} {JET_COMPILER_SERVICE_VERB} {op}` {status}" } else { "`{jet} {JET_COMPILER_SERVICE_VERB} {op}` {status}: {reported}" }})
+// Number of `jet check --listen -` children spawned in this process since the
+// last reset.
+envmodel_compiler_session_spawn_count: fn() -> Int {
+    held: ENVMODEL_COMPILER_SESSION.guard_read()
+    held.value.spawn_count
+}
+
+// Number of requests answered by attaching directly to a running workspace
+// `--serve` session since the last reset.
+envmodel_compiler_session_attach_count: fn() -> Int {
+    held: ENVMODEL_COMPILER_SESSION.guard_read()
+    held.value.attach_count
+}
+
+// Gracefully shut down any active `jet check --listen -` child without
+// resetting spawn/attach counters.
+envmodel_compiler_session_close: fn() {
+    ^held: ENVMODEL_COMPILER_SESSION.guard_edit()
+    if mem.replace(^held.value.active, None) == .Val(session) {
+        envmodel_child_shutdown(session)
     }
-    response: foundation_parse_protocol_json(receipt.output) ?? return Err(CompilerServiceError{detail: "`{jet} {JET_COMPILER_SERVICE_VERB} {op}` answered with a response that is not protocol JSON"})
-    Ok(response)
+}
+
+// Gracefully shut down any active child and zero the spawn/attach counters.
+envmodel_compiler_session_reset: fn() {
+    ^held: ENVMODEL_COMPILER_SESSION.guard_edit()
+    if mem.replace(^held.value.active, None) == .Val(session) {
+        envmodel_child_shutdown(session)
+    }
+    held.value.spawn_count = 0
+    held.value.attach_count = 0
+}
+
+priv envmodel_child_shutdown: fn(session: CompilerSessionChild) {
+    exit_req: "{{\"schema\":\"{JET_SESSION_PROTOCOL_SCHEMA}\",\"kind\":\"request\",\"id\":{session.next_id},\"op\":\"exit\"}}\n"
+    session.child.stdin.write_bytes(exit_req.bytes()).drop("best-effort session exit")
+    session.child.stdin.close()
+    session.child.wait().drop("reap compiler session child")
+}
+
+priv envmodel_encode_request: fn(req_id: Int, op: EnvModelSessionOp) -> String {
+    if op == {
+        .Evaluate(program, base_dir) -> compiler_service_evaluate_request(req_id, program.copy(), base_dir.copy())
+        .CheckEntry(file, source) -> compiler_service_check_entry_request(req_id, file.copy(), source.copy())
+    }
+}
+
+priv envmodel_response_ok_bool: fn(obj: Dyn) -> Bool {
+    if compiler_service_get(obj, "ok") == .Val(flag) {
+        return flag == Dyn.Bool(true)
+    }
+    false
+}
+
+priv envmodel_compact_buffer: fn(pending: ^[U8], offset: ^Int) {
+    if offset >= pending.len() {
+        pending = [U8]{}
+        offset = 0
+        return
+    }
+    if offset > 4096 {
+        ^tail: [U8]{}
+        loop idx in offset..<pending.len() { tail.push(pending[idx]) }
+        pending = tail.move()
+        offset = 0
+    }
+}
+
+priv envmodel_take_buffered_line: fn(pending: ^[U8], offset: ^Int) -> String? {
+    ^pos: offset
+    loop pos < pending.len() {
+        if pending[pos] == (U8{10}) {
+            ^end: pos
+            if end > offset && pending[end - 1] == (U8{13}) { end -= 1 }
+            ^slice: [U8]{}
+            loop idx in offset..<end { slice.push(pending[idx]) }
+            offset = pos + 1
+            envmodel_compact_buffer(^pending, ^offset)
+            text: String.from_bytes(slice) !! return None
+            return Val(text)
+        }
+        pos += 1
+    }
+    None
+}
+
+priv envmodel_child_read_line: fn(session: ^CompilerSessionChild) -> String CompilerServiceError! {
+    loop {
+        if envmodel_take_buffered_line(^session.pending, ^session.offset) == .Val(line) {
+            return Ok(line)
+        }
+        if session.pending.len() - session.offset > ENVMODEL_SESSION_MAX_LINE_BYTES {
+            return Err(CompilerServiceError{detail: "compiler session line exceeded the 1 MiB protocol limit"})
+        }
+        chunk: session.child.stdout.read_bytes(8192) !! return Err(CompilerServiceError{detail: "could not read from compiler session: {err:Debug}"})
+        if chunk.len() == 0 {
+            if session.offset < session.pending.len() {
+                ^rest: [U8]{}
+                loop idx in session.offset..<session.pending.len() { rest.push(session.pending[idx]) }
+                session.pending = [U8]{}
+                session.offset = 0
+                text: String.from_bytes(rest) !! return Err(CompilerServiceError{detail: "compiler session answered with invalid UTF-8"})
+                return Ok(text)
+            }
+            return Err(CompilerServiceError{detail: "compiler session ended unexpectedly"})
+        }
+        loop byte in chunk { session.pending.push(byte) }
+    }
+}
+
+priv envmodel_unix_read_line: fn(stream: ^net.UnixStream, pending: ^[U8], offset: ^Int) -> String? {
+    loop {
+        if envmodel_take_buffered_line(^pending, ^offset) == .Val(line) {
+            return Val(line)
+        }
+        if pending.len() - offset > ENVMODEL_SESSION_MAX_LINE_BYTES {
+            return None
+        }
+        chunk: stream.read_bytes(8192) !! return None
+        if chunk.len() == 0 {
+            if offset < pending.len() {
+                ^rest: [U8]{}
+                loop idx in offset..<pending.len() { rest.push(pending[idx]) }
+                pending = [U8]{}
+                offset = 0
+                text: String.from_bytes(rest) !! return None
+                return Val(text)
+            }
+            return None
+        }
+        loop byte in chunk { pending.push(byte) }
+    }
+}
+
+priv envmodel_toolchain_matches: fn(server_toolchain: String, jet_binary: String) -> Bool {
+    if sys.get(ENV_JET_COMPILER_IDENTITY_NAME) == .Val(expected) && expected != "" {
+        return server_toolchain == expected
+    }
+    if jet_binary != "" && files.is_file(jet_binary) {
+        id_path: files.join(files.dirname(jet_binary), "IDENTITY")
+        if files.read(id_path) == .Ok(raw) {
+            trimmed: raw.trim()
+            if trimmed != "" && !trimmed.contains("\n") {
+                return server_toolchain == trimmed
+            }
+        }
+    }
+    base: "jet@{JET_VERSION}"
+    server_toolchain == base || server_toolchain.starts_with("{base}#")
+}
+
+priv envmodel_check_private_dir: fn(dir: String, euid: Int) -> Bool {
+    info: files.lstat(dir) !! return false
+    if info.is_symlink || !info.is_dir { return false }
+    if info.owner != Val(euid) { return false }
+    (info.mode & 0o077) == 0
+}
+
+priv envmodel_read_session_descriptor_in: fn(dir: String, jet_binary: String, euid: Int) -> EnvModelSessionDescriptor? {
+    jet_dir: files.join(dir, ".jet")
+    jet_info: files.lstat(jet_dir) !! return None
+    if jet_info.is_symlink || !jet_info.is_dir { return None }
+    desc_path: files.join(jet_dir, "session")
+    info: files.lstat(desc_path) !! return None
+    if info.is_symlink || !info.is_file { return None }
+    if info.owner != Val(euid) || (info.mode & 0o077) != 0 { return None }
+    ^reader: files.open(desc_path, links: .Refuse) !! return None
+    raw: reader.read(65536) !! return None
+    text: String.from_bytes(raw) !! return None
+    obj: foundation_parse_protocol_json(text.trim()) ?? return None
+    if compiler_service_text(obj, "schema") != Val(JET_SESSION_PROTOCOL_SCHEMA) { return None }
+    socket: compiler_service_text(obj, "socket") ?? ""
+    nonce: compiler_service_text(obj, "nonce") ?? ""
+    toolchain: compiler_service_text(obj, "toolchain") ?? ""
+    pid: compiler_service_int(obj, "pid") ?? 0
+    uid: compiler_service_int(obj, "uid") ?? -1
+    if socket == "" || nonce == "" || toolchain == "" || pid <= 0 || uid != euid {
+        return None
+    }
+    if !envmodel_toolchain_matches(toolchain, jet_binary) { return None }
+    parent: files.dirname(socket)
+    if parent == "" || !envmodel_check_private_dir(parent, euid) { return None }
+    sock_info: files.lstat(socket) !! return None
+    if sock_info.is_symlink || sock_info.is_file || sock_info.is_dir { return None }
+    if sock_info.owner != Val(euid) || (sock_info.mode & 0o077) != 0 { return None }
+    Val(EnvModelSessionDescriptor{socket: socket, nonce: nonce, toolchain: toolchain})
+}
+
+priv envmodel_discover_session_walk: fn(start_dir: String, jet_binary: String, euid: Int) -> EnvModelSessionDescriptor? {
+    if start_dir == "" { return None }
+    ^dir: files.canonicalize(start_dir) !! start_dir.copy()
+    if files.is_file(dir) { dir = files.dirname(dir) }
+    loop {
+        if envmodel_read_session_descriptor_in(dir, jet_binary, euid) == .Val(found) {
+            return Val(found)
+        }
+        parent: files.dirname(dir)
+        if parent == "" || parent == dir { break }
+        dir = parent
+    }
+    None
+}
+
+priv envmodel_discover_session_descriptor: fn(hint_dir: String, jet_binary: String) -> EnvModelSessionDescriptor? {
+    euid: sys.geteuid()
+    if envmodel_discover_session_walk(hint_dir, jet_binary, euid) == .Val(found) {
+        return Val(found)
+    }
+    cwd: files.cwd() !! ""
+    if cwd != "" && cwd != hint_dir {
+        return envmodel_discover_session_walk(cwd, jet_binary, euid)
+    }
+    None
+}
+
+// Attempt to answer `op` through a running workspace `--serve` session over
+// its private Unix domain socket (spawning zero `jet` child processes).
+priv envmodel_try_serve_request: fn(hint_dir: String, jet_binary: String, op: EnvModelSessionOp) -> EnvModelSessionReply? {
+    desc: envmodel_discover_session_descriptor(hint_dir, jet_binary) ?? return None
+    euid: sys.geteuid()
+    ^stream: net.unix_connect(desc.socket) !! return None
+    peer: net.unix_peer(stream) !! {
+        net.unix_close(stream).drop("close peer-check failed socket")
+        return None
+    }
+    if peer.user != euid {
+        net.unix_close(stream).drop("close wrong-uid socket")
+        return None
+    }
+    hello: compiler_service_render(
+        Dyn.Object(
+            [
+                "schema": Dyn.Text(JET_SESSION_PROTOCOL_SCHEMA.copy()),
+                "kind": Dyn.Text("hello"),
+                "toolchain": Dyn.Text(desc.toolchain.copy()),
+                "nonce": Dyn.Text(desc.nonce.copy()),
+                "pid": Dyn.Int(sys.getpid()),
+            ],
+        ),
+    )
+    stream.write_bytes("{hello}\n".bytes()) !! {
+        net.unix_close(stream).drop("close failed hello socket")
+        return None
+    }
+    ^pending: [U8]{}
+    ^offset: 0
+    hello_line: envmodel_unix_read_line(^stream, ^pending, ^offset) ?? {
+        net.unix_close(stream).drop("close eof hello socket")
+        return None
+    }
+    hello_obj: foundation_parse_protocol_json(hello_line) ?? {
+        net.unix_close(stream).drop("close bad hello socket")
+        return None
+    }
+    if compiler_service_text(hello_obj, "kind") != Val("hello") || !envmodel_response_ok_bool(hello_obj) {
+        net.unix_close(stream).drop("close refused hello socket")
+        return None
+    }
+    req_id: 1
+    req_line: envmodel_encode_request(req_id, op)
+    stream.write_bytes("{req_line}\n".bytes()) !! {
+        net.unix_close(stream).drop("close failed request socket")
+        return None
+    }
+    ^reports: [Diagnostic]{}
+    ^response_obj: Dyn?{None}
+    loop {
+        line: envmodel_unix_read_line(^stream, ^pending, ^offset) ?? break
+        if line.trim() == "" { skip }
+        obj: foundation_parse_protocol_json(line) ?? skip
+        if compiler_service_report_diagnostic(obj) == .Val(diag) {
+            reports.push(diag)
+            skip
+        }
+        kind: compiler_service_text(obj, "kind") ?? ""
+        if kind == "response" {
+            rid: compiler_service_int(obj, "id")
+            if rid == None || (rid ?? -1) == req_id {
+                response_obj = Val(obj)
+                break
+            }
+        }
+    }
+    exit_line: "{{\"schema\":\"{JET_SESSION_PROTOCOL_SCHEMA}\",\"kind\":\"request\",\"id\":{req_id + 1},\"op\":\"exit\"}}\n"
+    stream.write_bytes(exit_line.bytes()).drop("best-effort socket exit")
+    net.unix_close(stream).drop("close session socket")
+    resp: response_obj ?? return None
+    Val(EnvModelSessionReply{response: resp, reports: reports})
+}
+
+priv envmodel_spawn_listen_child: fn(jet: String) -> CompilerSessionChild CompilerServiceError! {
+    child: process.cmd([String]{jet.copy(), "check", "--listen", "-", "--session", "off"}).stdin(.Stream).stdout(.Stream).stderr(.Capture).spawn() !! return Err(CompilerServiceError{detail: "`{jet}` could not be started: {err:Debug}"})
+    ^session: CompilerSessionChild{
+        jet_path: jet.copy(),
+        child: child,
+        pending: [U8]{},
+        offset: 0,
+        next_id: 1,
+    }
+    hello_line: envmodel_child_read_line(^session) !! {
+        session.child.stdin.close()
+        detail: if {
+            session.child.wait() == .Ok(receipt) && receipt.errors.trim() != "" -> {
+                "`{jet} check --listen -` failed to start: {receipt.errors.trim()}"
+            }
+            else -> "`{jet} check --listen -` closed before sending session hello: {err.detail}"
+        }
+        return Err(CompilerServiceError{detail: detail})
+    }
+    hello_obj: foundation_parse_protocol_json(hello_line) ?? {
+        envmodel_child_shutdown(session)
+        return Err(CompilerServiceError{detail: "`{jet} check --listen -` answered with a hello that is not protocol JSON"})
+    }
+    if compiler_service_text(hello_obj, "kind") != Val("hello") || !envmodel_response_ok_bool(hello_obj) {
+        envmodel_child_shutdown(session)
+        return Err(CompilerServiceError{detail: "`{jet} check --listen -` refused session handshake"})
+    }
+    Ok(session)
+}
+
+// Send one `jet.session.v1` request, attaching to a running workspace `--serve`
+// session when available (0 spawned children) or reusing the single process-wide
+// `jet check --listen -` child (1 spawned child per Jetpack command).
+priv envmodel_session_request: fn(hint_dir: String, op: EnvModelSessionOp) -> EnvModelSessionReply CompilerServiceError! {
+    ^held: ENVMODEL_COMPILER_SESSION.guard_edit()
+    jet: envmodel_find_jet_binary()
+    if envmodel_try_serve_request(hint_dir, jet, op.copy()) == .Val(reply) {
+        held.value.attach_count += 1
+        return Ok(reply)
+    }
+    ^session_opt: CompilerSessionChild?{None}
+    if mem.replace(^held.value.active, None) == .Val(existing) {
+        if {
+            existing.jet_path == jet && !(existing.child.exited() !! true) -> {
+                session_opt = Val(existing)
+            }
+            else -> envmodel_child_shutdown(existing)
+        }
+    }
+    ^session: if session_opt == {
+        .Val(live) -> live
+        .None -> {
+            started: envmodel_spawn_listen_child(jet)!
+            held.value.spawn_count += 1
+            started
+        }
+    }
+    req_id: session.next_id
+    session.next_id += 1
+    req_line: envmodel_encode_request(req_id, op)
+    session.child.stdin.write_bytes("{req_line}\n".bytes()) !! {
+        envmodel_child_shutdown(session)
+        return Err(CompilerServiceError{detail: "the session request could not be sent to `{jet}`: {err:Debug}"})
+    }
+    ^reports: [Diagnostic]{}
+    loop {
+        line: envmodel_child_read_line(^session) !! {
+            session.child.stdin.close()
+            detail: if {
+                session.child.wait() == .Ok(receipt) && receipt.errors.trim() != "" -> {
+                    "`{jet} check --listen -` failed: {receipt.errors.trim()}"
+                }
+                else -> "`{jet} check --listen -`: {err.detail}"
+            }
+            return Err(CompilerServiceError{detail: detail})
+        }
+        if line.trim() == "" { skip }
+        obj: foundation_parse_protocol_json(line) ?? {
+            envmodel_child_shutdown(session)
+            return Err(CompilerServiceError{detail: "`{jet} check --listen -` answered with a line that is not protocol JSON"})
+        }
+        if compiler_service_report_diagnostic(obj) == .Val(diag) {
+            reports.push(diag)
+            skip
+        }
+        kind: compiler_service_text(obj, "kind") ?? ""
+        if kind == "response" {
+            rid: compiler_service_int(obj, "id")
+            if rid == None || (rid ?? -1) == req_id {
+                held.value.active = Val(session)
+                return Ok(EnvModelSessionReply{response: obj, reports: reports})
+            }
+        }
+    }
 }
 
 // The typed records of the environment surface, as Jet declarations
@@ -89,12 +516,41 @@ module_values_program: fn(items: [Item], source: String, environment: [String:Ct
     Ok(ModuleValuesProgram{text: "{values}\n{generated}\n{ENVMODEL_ENVIRONMENT_SCHEMA}", generated_at: values.count_bytes() + 1})
 }
 
-// Every module value of `program`, computed by the sibling compiler in one
-// request (JetCLI `jet_config_module_values`), or the first diagnostic of
-// its check, at its span in the program.
-module_values_evaluate: fn(program: ^^String, base_dir: String) -[FS, Env, Exec, Time.Wait]> JetModuleValuesOutcome CompilerServiceError! {
-    // copy: the request owns its base directory; `base_dir` is a read parameter the caller keeps.
-    response: envmodel_compiler_service(JET_COMPILER_SERVICE_MODULE_VALUES, compiler_service_comptime_request(program, base_dir.copy())) !! return Err(err)
-    outcome: compiler_service_module_values_outcome(response) ?? return Err(CompilerServiceError{detail: "the compiler's answer is not a module-values response"})
-    Ok(outcome)
+// Every module value of `program`, computed by the compiler session in one
+// `evaluate` request (JetCLI `jet_config_module_values`), or the first
+// `jet.report/v4` diagnostic of its check, at its span in the program.
+module_values_evaluate: fn(program: ^^String, base_dir: String) -> JetModuleValuesOutcome CompilerServiceError! {
+    reply: envmodel_session_request(base_dir, EnvModelSessionOp.Evaluate{program: program, base_dir: base_dir.copy()})!
+    status: compiler_service_text(reply.response, "status") ?? ""
+    if status == "ok" {
+        outcome: compiler_service_module_values_from_response(reply.response) ?? return Err(CompilerServiceError{detail: "the compiler's answer is not a module-values response"})
+        return Ok(outcome)
+    }
+    if status == "failed" && reply.reports.len() > 0 {
+        return Ok(jet_module_values_refused(reply.reports[0].copy()))
+    }
+    msg: compiler_service_text(reply.response, "message") ?? (if reply.reports.len() > 0 { reply.reports[0].what.copy() } else { "the compiler session refused the evaluate request" })
+    Err(CompilerServiceError{detail: msg})
+}
+
+// Check a project entry's full bundle with in-memory `source` bytes through
+// the compiler session (`check` op), returning every presented diagnostic in
+// compiler order (decoded from standard `jet.report/v4` lines).
+envmodel_compiler_check_entry: fn(file: String, source: String) -> [Diagnostic] CompilerServiceError! {
+    hint_dir: files.dirname(file)
+    reply: envmodel_session_request(hint_dir, EnvModelSessionOp.CheckEntry{file: file.copy(), source: source.copy()})!
+    status: compiler_service_text(reply.response, "status") ?? ""
+    if status == "error" {
+        msg: compiler_service_text(reply.response, "message") ?? ""
+        detail: if {
+            msg != "" -> msg
+            reply.reports.len() > 0 -> reply.reports[0].what.copy()
+            else -> "the compiler session could not check `{file}`"
+        }
+        return Err(CompilerServiceError{detail: detail})
+    }
+    if status != "ok" && status != "failed" {
+        return Err(CompilerServiceError{detail: "the compiler's answer is not a valid check response"})
+    }
+    Ok(reply.reports.move())
 }

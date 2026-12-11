@@ -346,24 +346,43 @@ priv BrowserScope: struct {
 Browser: struct {
     __state: Shared<BrowserState>,
 
+    /// Returns the protocol capabilities (`bidi`, `cdp`, and `profile`) of this browser session.
+    ///
+    /// ```jet
+    /// check: fn(b: Browser) -> Bool { b.abilities().bidi }
+    /// ```
     abilities: fn(self) -> BrowserAbilities {
         guard: self.__state.guard_read()
         BrowserAbilities{bidi: true, cdp: guard.value.cdp, profile: guard.value.profile.copy()}
     }
 
+    /// Creates a new isolated BiDi user context on this browser session.
+    ///
+    /// ```jet
+    /// open_ctx: fn(b: Browser) -[Net, Time, State.Replace]> BrowserContext BrowserError! { Ok(b.context()!) }
+    /// ```
     context: fn(self) -[Net, Time, State.Replace]> BrowserContext BrowserError! {
         result: browser_command(self, "browser.createUserContext", empty_object())!
         id: browser_string(result, "userContext")!
         Ok(BrowserContext{__browser: self.copy(), __scope: new_scope(id)})
     }
 
-    // A BiDi event; CDP events go through `protocol("cdp").subscribe`.
+    /// Subscribes to a BiDi `event` (CDP events go through `protocol("cdp").subscribe`).
+    ///
+    /// ```jet
+    /// listen: fn(b: Browser) -[Net, Time, State.Replace]> BrowserError! { b.subscribe("log.entryAdded")!; Ok() }
+    /// ```
     subscribe: fn(self, event: String) -[Net, Time, State.Replace]> BrowserError! {
         if event.starts_with("goog:cdp") { return Err(BrowserError{kind: "unsupported protocol"}) }
         browser_command(self, "session.subscribe", obj([{key: "events", value: Dyn.Array([Dyn]{Dyn.Text(event.copy())})}]))!
         Ok()
     }
 
+    /// Waits up to `time_limit` for the next queued or incoming BiDi event.
+    ///
+    /// ```jet
+    /// read_event: fn(b: Browser) -[Net, Time, State.Replace]> BrowserEvent BrowserError! { Ok(b.next_event(BrowserTimeout{milliseconds: 100})!) }
+    /// ```
     next_event: fn(self, time_limit: BrowserTimeout) -[Net, Time, State.Replace]> BrowserEvent BrowserError! {
         if browser_closed(self) { return Err(BrowserError{kind: "closed"}) }
         if browser_pop_event(self) == .Val(queued) { return Ok(queued) }
@@ -377,6 +396,11 @@ Browser: struct {
         }
     }
 
+    /// Adds a BiDi network intercept for `phase` (`beforeRequestSent`, `responseStarted`, or `authRequired`).
+    ///
+    /// ```jet
+    /// watch: fn(b: Browser) -[Net, Time, State.Replace]> BrowserIntercept BrowserError! { Ok(b.add_intercept("beforeRequestSent")!) }
+    /// ```
     add_intercept: fn(self, phase: String) -[Net, Time, State.Replace]> BrowserIntercept BrowserError! {
         if !phase_ok(phase) { return Err(BrowserError{kind: "protocol"}) }
         result: browser_command(self, "network.addIntercept", obj([{key: "phases", value: Dyn.Array([Dyn]{Dyn.Text(phase.copy())})}]))!
@@ -384,6 +408,11 @@ Browser: struct {
         Ok(BrowserIntercept{__browser: self.copy(), __scope: new_scope(id)})
     }
 
+    /// Adds a BiDi network intercept filtered to requests matching `url_pattern`.
+    ///
+    /// ```jet
+    /// watch: fn(b: Browser) -[Net, Time, State.Replace]> BrowserIntercept BrowserError! { Ok(b.add_intercept_url("beforeRequestSent", "https://example.com/")!) }
+    /// ```
     add_intercept_url: fn(self, phase: String, url_pattern: String) -[Net, Time, State.Replace]> BrowserIntercept BrowserError! {
         if !phase_ok(phase) || url_pattern.len() == 0 { return Err(BrowserError{kind: "protocol"}) }
         pattern: obj([{key: "type", value: Dyn.Text("string")}, {key: "pattern", value: Dyn.Text(url_pattern.copy())}])
@@ -401,18 +430,33 @@ Browser: struct {
         Ok(BrowserIntercept{__browser: self.copy(), __scope: new_scope(id)})
     }
 
+    /// Resumes an intercepted network request identified by `request_id`.
+    ///
+    /// ```jet
+    /// resume: fn(b: Browser, id: String) -[Net, Time, State.Replace]> BrowserError! { b.continue_request(id)!; Ok() }
+    /// ```
     continue_request: fn(self, request_id: String) -[Net, Time, State.Replace]> BrowserError! {
         if request_id.len() == 0 { return Err(BrowserError{kind: "protocol"}) }
         browser_command(self, "network.continueRequest", obj([{key: "request", value: Dyn.Text(request_id.copy())}]))!
         Ok()
     }
 
+    /// Aborts an intercepted network request identified by `request_id`.
+    ///
+    /// ```jet
+    /// abort: fn(b: Browser, id: String) -[Net, Time, State.Replace]> BrowserError! { b.fail_request(id)!; Ok() }
+    /// ```
     fail_request: fn(self, request_id: String) -[Net, Time, State.Replace]> BrowserError! {
         if request_id.len() == 0 { return Err(BrowserError{kind: "protocol"}) }
         browser_command(self, "network.failRequest", obj([{key: "request", value: Dyn.Text(request_id.copy())}, {key: "errorReason", value: Dyn.Text("Failed")}]))!
         Ok()
     }
 
+    /// Answers an intercepted request with a synthetic HTTP `status` and `body`.
+    ///
+    /// ```jet
+    /// stub: fn(b: Browser, id: String) -[Net, Time, State.Replace]> BrowserError! { b.fulfill_request(id, 200, "ok")!; Ok() }
+    /// ```
     fulfill_request: fn(self, request_id: String, status: Int, body: String) -[Net, Time, State.Replace]> BrowserError! {
         if request_id.len() == 0 || status < 100 || status > 599 {
             return Err(BrowserError{kind: "protocol"})
@@ -431,7 +475,11 @@ Browser: struct {
         Ok()
     }
 
-    // Allow downloads into an absolute destination folder.
+    /// Allows downloads into an absolute destination `folder`.
+    ///
+    /// ```jet
+    /// enable_dl: fn(b: Browser) -[Net, Time, State.Replace]> BrowserError! { b.allow_downloads("/tmp")!; Ok() }
+    /// ```
     allow_downloads: fn(self, folder: String) -[Net, Time, State.Replace]> BrowserError! {
         if folder.len() == 0 { return Err(BrowserError{kind: "protocol"}) }
         behavior: obj([{key: "type", value: Dyn.Text("allowed")}, {key: "destinationFolder", value: Dyn.Text(folder.copy())}])
@@ -439,6 +487,11 @@ Browser: struct {
         Ok()
     }
 
+    /// Opens a raw `"bidi"` or `"cdp"` protocol handle on this browser session.
+    ///
+    /// ```jet
+    /// raw: fn(b: Browser) -> BrowserProtocol BrowserError! { Ok(b.protocol("bidi")!) }
+    /// ```
     protocol: fn(self, kind: String) -> BrowserProtocol BrowserError! {
         guard: self.__state.guard_read()
         if guard.value.closed { return Err(BrowserError{kind: "closed"}) }
@@ -447,20 +500,40 @@ Browser: struct {
         Ok(BrowserProtocol{__browser: self.copy(), __kind: kind.copy(), __context: new_scope(""), __page: new_scope(""), __session: new_scope("")})
     }
 
+    /// Returns a snapshot of the redacted protocol trace entries recorded so far.
+    ///
+    /// ```jet
+    /// trace_count: fn(b: Browser) -> Int { b.trace().entries.len() }
+    /// ```
     trace: fn(self) -> BrowserTrace {
         guard: self.__state.guard_read()
         BrowserTrace{entries: guard.value.trace.copy()}
     }
 
+    /// Returns the privacy guarantees enforced by this browser session.
+    ///
+    /// ```jet
+    /// is_isolated: fn(b: Browser) -> Bool { b.privacy().isolated_profiles }
+    /// ```
     privacy: fn(self) -> BrowserPrivacy {
         BrowserPrivacy{isolated_profiles: true, redact_receipts: true, shared_profiles: false}
     }
 
+    /// Returns a redacted receipt summarizing trace entries, isolation, and close state.
+    ///
+    /// ```jet
+    /// is_clean: fn(b: Browser) -> Bool { b.receipt().cleaned }
+    /// ```
     receipt: fn(self) -> BrowserReceipt {
         guard: self.__state.guard_read()
         BrowserReceipt{entries: guard.value.trace.copy(), isolated: true, cleaned: guard.value.closed}
     }
 
+    /// Ends the WebDriver BiDi session and marks this browser handle closed.
+    ///
+    /// ```jet
+    /// shutdown: fn(b: Browser) -[Net, Time, State.Replace]> BrowserError! { b.close()!; Ok() }
+    /// ```
     close: fn(self) -[Net, Time, State.Replace]> BrowserError! {
         if browser_closed(self) { return Ok() }
         if browser_session_started(self) { browser_command(self, "session.end", empty_object())! }
@@ -474,16 +547,39 @@ BrowserContext: struct {
     __browser: Browser,
     __scope: Shared<BrowserScope>,
 
+    /// Opens a new top-level page (tab) inside this isolated user context.
+    ///
+    /// ```jet
+    /// open_page: fn(ctx: BrowserContext) -[Net, Time, State.Replace]> BrowserPage BrowserError! { Ok(ctx.page()!) }
+    /// ```
     page: fn(self) -[Net, Time, State.Replace]> BrowserPage BrowserError! { context_create_tab(self)! }
 
+    /// Opens a new tab inside this isolated user context (alias for `page`).
+    ///
+    /// ```jet
+    /// open_tab: fn(ctx: BrowserContext) -[Net, Time, State.Replace]> BrowserPage BrowserError! { Ok(ctx.tab()!) }
+    /// ```
     tab: fn(self) -[Net, Time, State.Replace]> BrowserPage BrowserError! { context_create_tab(self)! }
 
-    // Contexts are always isolated BiDi user contexts.
+    /// Reports whether this context is an isolated BiDi user context (always `true`).
+    ///
+    /// ```jet
+    /// check: fn(ctx: BrowserContext) -> Bool { ctx.isolated() }
+    /// ```
     isolated: fn(self) -> Bool { true }
 
-    // The hashed user-context id; the raw id never leaves the session.
+    /// Returns the hashed user-context identifier; the raw id never leaves the session.
+    ///
+    /// ```jet
+    /// hash: fn(ctx: BrowserContext) -> String { ctx.user_hash() }
+    /// ```
     user_hash: fn(self) -> String { fact_hash(scope_id(self.__scope)) }
 
+    /// Removes the BiDi user context and marks this handle closed.
+    ///
+    /// ```jet
+    /// finish: fn(ctx: BrowserContext) -[Net, Time, State.Replace]> BrowserError! { ctx.close()!; Ok() }
+    /// ```
     close: fn(self) -[Net, Time, State.Replace]> BrowserError! {
         if scope_closed(self.__scope) { return Ok() }
         if !browser_closed(self.__browser) {
@@ -500,6 +596,11 @@ BrowserPage: struct {
     __context: Shared<BrowserScope>,
     __scope: Shared<BrowserScope>,
 
+    /// Navigates this page to `url` and waits until the document load completes.
+    ///
+    /// ```jet
+    /// nav: fn(page: BrowserPage) -[Env, Net, Time, State.Replace]> BrowserError! { page.goto("https://example.com")!; Ok() }
+    /// ```
     goto: fn(self, url: String) -[Env, Net, Time, State.Replace]> BrowserError! {
         page_live(self)!
         target: navigation_url(url)
@@ -517,6 +618,11 @@ BrowserPage: struct {
         Ok()
     }
 
+    /// Closes this browsing context (tab) and marks the page handle closed.
+    ///
+    /// ```jet
+    /// finish: fn(page: BrowserPage) -[Net, Time, State.Replace]> BrowserError! { page.close()!; Ok() }
+    /// ```
     close: fn(self) -[Net, Time, State.Replace]> BrowserError! {
         if scope_closed(self.__scope) { return Ok() }
         if !scope_closed(self.__context) && !browser_closed(self.__browser) {
@@ -526,9 +632,11 @@ BrowserPage: struct {
         Ok()
     }
 
-    // A CDP handle for this page alone: its commands carry the page's CDP
-    // session, and its events are this page's only. "bidi" is refused: BiDi
-    // commands already name their page.
+    /// Opens a page-scoped `"cdp"` protocol handle bound to this page's CDP session.
+    ///
+    /// ```jet
+    /// cdp: fn(page: BrowserPage) -> BrowserProtocol BrowserError! { Ok(page.protocol("cdp")!) }
+    /// ```
     protocol: fn(self, kind: String) -> BrowserProtocol BrowserError! {
         page_live(self)!
         if browser_closed(self.__browser) { return Err(BrowserError{kind: "closed"}) }
@@ -538,11 +646,21 @@ BrowserPage: struct {
         Ok(BrowserProtocol{__browser: self.__browser.copy(), __kind: "cdp", __context: self.__context.copy(), __page: self.__scope.copy(), __session: new_scope("")})
     }
 
+    /// Returns the main `BrowserFrame` for this page.
+    ///
+    /// ```jet
+    /// root: fn(page: BrowserPage) -> BrowserFrame BrowserError! { Ok(page.main_frame()!) }
+    /// ```
     main_frame: fn(self) -> BrowserFrame BrowserError! {
         page_live(self)!
         Ok(page_frame(self, scope_id(self.__scope)))
     }
 
+    /// Lists all frames (main and child) in this page's browsing-context tree.
+    ///
+    /// ```jet
+    /// all_frames: fn(page: BrowserPage) -[Net, Time, State.Replace]> [BrowserFrame] BrowserError! { Ok(page.frames()!) }
+    /// ```
     frames: fn(self) -[Net, Time, State.Replace]> [BrowserFrame] BrowserError! {
         page_live(self)!
         result: browser_command(self.__browser, "browsingContext.getTree", obj([{key: "root", value: Dyn.Text(scope_id(self.__scope))}]))!
@@ -556,7 +674,11 @@ BrowserPage: struct {
         Ok(out)
     }
 
-    // A viewport PNG, decoded from the protocol's base64; never traced.
+    /// Captures a viewport PNG screenshot as raw bytes (never recorded in traces).
+    ///
+    /// ```jet
+    /// snap: fn(page: BrowserPage) -[Net, Time, State.Replace]> [U8] BrowserError! { Ok(page.screenshot()!) }
+    /// ```
     screenshot: fn(self) -[Net, Time, State.Replace]> [U8] BrowserError! {
         page_live(self)!
         format: obj([{key: "type", value: Dyn.Text("image/png")}])
@@ -564,13 +686,22 @@ BrowserPage: struct {
         decode_data(result)!
     }
 
-    // A print-to-PDF document, decoded from the protocol's base64; never traced.
+    /// Prints this page to a PDF document as raw bytes (never recorded in traces).
+    ///
+    /// ```jet
+    /// doc: fn(page: BrowserPage) -[Net, Time, State.Replace]> [U8] BrowserError! { Ok(page.pdf()!) }
+    /// ```
     pdf: fn(self) -[Net, Time, State.Replace]> [U8] BrowserError! {
         page_live(self)!
         result: browser_command(self.__browser, "browsingContext.print", obj([{key: "context", value: Dyn.Text(scope_id(self.__scope))}]))!
         decode_data(result)!
     }
 
+    /// Sets a cookie named `name` with `value` on `domain` in this page's storage partition.
+    ///
+    /// ```jet
+    /// put_cookie: fn(page: BrowserPage) -[Net, Time, State.Replace]> BrowserError! { page.set_cookie("sid", "1", "example.com")!; Ok() }
+    /// ```
     set_cookie: fn(self, name: String, value: String, domain: String) -[Net, Time, State.Replace]> BrowserError! {
         page_live(self)!
         if name.len() == 0 || domain.len() == 0 { return Err(BrowserError{kind: "protocol"}) }
@@ -579,6 +710,11 @@ BrowserPage: struct {
         Ok()
     }
 
+    /// Reads the value of cookie `name` in this page's partition, or `None` if absent.
+    ///
+    /// ```jet
+    /// read_cookie: fn(page: BrowserPage) -[Net, Time, State.Replace]> String? BrowserError! { Ok(page.cookie("sid")!) }
+    /// ```
     cookie: fn(self, name: String) -[Net, Time, State.Replace]> String? BrowserError! {
         page_live(self)!
         if name.len() == 0 { return Err(BrowserError{kind: "protocol"}) }
@@ -593,12 +729,22 @@ BrowserPage: struct {
         Err(BrowserError{kind: "protocol"})
     }
 
+    /// Deletes all cookies in this page's storage partition.
+    ///
+    /// ```jet
+    /// wipe_cookies: fn(page: BrowserPage) -[Net, Time, State.Replace]> BrowserError! { page.clear_cookies()!; Ok() }
+    /// ```
     clear_cookies: fn(self) -[Net, Time, State.Replace]> BrowserError! {
         page_live(self)!
         browser_command(self.__browser, "storage.deleteCookies", obj([{key: "partition", value: page_partition(self)}]))!
         Ok()
     }
 
+    /// Reads `key` from `"local"` or `"session"` storage on this page.
+    ///
+    /// ```jet
+    /// read_store: fn(page: BrowserPage) -[Net, Time, State.Replace]> String? BrowserError! { Ok(page.storage_get("local", "theme")!) }
+    /// ```
     storage_get: fn(self, kind: String, key: String) -[Net, Time, State.Replace]> String? BrowserError! {
         store: storage_name(kind) ?? return Err(BrowserError{kind: "protocol"})
         if key.len() == 0 { return Err(BrowserError{kind: "protocol"}) }
@@ -606,6 +752,11 @@ BrowserPage: struct {
         remote_string(result)!
     }
 
+    /// Writes `value` under `key` in `"local"` or `"session"` storage on this page.
+    ///
+    /// ```jet
+    /// write_store: fn(page: BrowserPage) -[Net, Time, State.Replace]> BrowserError! { page.storage_set("local", "theme", "dark")!; Ok() }
+    /// ```
     storage_set: fn(self, kind: String, key: String, value: String) -[Net, Time, State.Replace]> BrowserError! {
         store: storage_name(kind) ?? return Err(BrowserError{kind: "protocol"})
         if key.len() == 0 { return Err(BrowserError{kind: "protocol"}) }
@@ -613,48 +764,103 @@ BrowserPage: struct {
         Ok()
     }
 
+    /// Clears all entries in `"local"` or `"session"` storage on this page.
+    ///
+    /// ```jet
+    /// clear_store: fn(page: BrowserPage) -[Net, Time, State.Replace]> BrowserError! { page.storage_clear("local")!; Ok() }
+    /// ```
     storage_clear: fn(self, kind: String) -[Net, Time, State.Replace]> BrowserError! {
         store: storage_name(kind) ?? return Err(BrowserError{kind: "protocol"})
         page_storage_call(self, "function() {{ {store}.clear(); }}", [Dyn]{})!
         Ok()
     }
 
+    /// Returns the page's current `location.href`.
+    ///
+    /// ```jet
+    /// href: fn(page: BrowserPage) -[Net, Time, State.Replace]> String BrowserError! { Ok(page.url()!) }
+    /// ```
     url: fn(self) -[Net, Time, State.Replace]> String BrowserError! {
         page_evaluate_text(self, "String(location.href)")!
     }
 
+    /// Returns the page's current `document.title`.
+    ///
+    /// ```jet
+    /// page_title: fn(page: BrowserPage) -[Net, Time, State.Replace]> String BrowserError! { Ok(page.title()!) }
+    /// ```
     title: fn(self) -[Net, Time, State.Replace]> String BrowserError! {
         page_evaluate_text(self, "String(document.title || '')")!
     }
 
+    /// Returns the page's visible `document.body.innerText`.
+    ///
+    /// ```jet
+    /// body_text: fn(page: BrowserPage) -[Net, Time, State.Replace]> String BrowserError! { Ok(page.text()!) }
+    /// ```
     text: fn(self) -[Net, Time, State.Replace]> String BrowserError! {
         page_evaluate_text(self, "document.body ? String(document.body.innerText || '') : ''")!
     }
 
+    /// Returns the page's serialized `document.documentElement.outerHTML`.
+    ///
+    /// ```jet
+    /// html: fn(page: BrowserPage) -[Net, Time, State.Replace]> String BrowserError! { Ok(page.dom()!) }
+    /// ```
     dom: fn(self) -[Net, Time, State.Replace]> String BrowserError! {
         page_evaluate_text(self, "document.documentElement ? document.documentElement.outerHTML : ''")!
     }
 
+    /// Creates an accessibility locator matching ARIA `role` and accessible `name`.
+    ///
+    /// ```jet
+    /// btn: fn(page: BrowserPage) -> BrowserLocator { page.get_by_role("button", "Submit") }
+    /// ```
     get_by_role: fn(self, role: String, name: String) -> BrowserLocator {
         page_locator(self, "accessibility", role, name, "")
     }
 
+    /// Creates a locator matching elements containing visible text `value`.
+    ///
+    /// ```jet
+    /// heading: fn(page: BrowserPage) -> BrowserLocator { page.get_by_text("Welcome") }
+    /// ```
     get_by_text: fn(self, value: String) -> BrowserLocator {
         page_locator(self, "innerText", "", "", value)
     }
 
+    /// Creates an accessibility locator matching elements by accessible label `name`.
+    ///
+    /// ```jet
+    /// email: fn(page: BrowserPage) -> BrowserLocator { page.get_by_label("Email") }
+    /// ```
     get_by_label: fn(self, name: String) -> BrowserLocator {
         page_locator(self, "accessibility", "", name, "")
     }
 
+    /// Creates a CSS locator matching inputs with `placeholder` equal to `value`.
+    ///
+    /// ```jet
+    /// search: fn(page: BrowserPage) -> BrowserLocator { page.get_by_placeholder("Search") }
+    /// ```
     get_by_placeholder: fn(self, value: String) -> BrowserLocator {
         page_locator(self, "css", "", "", css_attr_equals("placeholder", value))
     }
 
+    /// Creates a CSS locator matching elements with `data-testid` equal to `id`.
+    ///
+    /// ```jet
+    /// panel: fn(page: BrowserPage) -> BrowserLocator { page.get_by_test_id("checkout") }
+    /// ```
     get_by_test_id: fn(self, id: String) -> BrowserLocator {
         page_locator(self, "css", "", "", css_attr_equals("data-testid", id))
     }
 
+    /// Creates a locator matching elements by raw CSS `selector`.
+    ///
+    /// ```jet
+    /// form: fn(page: BrowserPage) -> BrowserLocator { page.get_by_css("form.login") }
+    /// ```
     get_by_css: fn(self, selector: String) -> BrowserLocator {
         page_locator(self, "css", "", "", selector)
     }
@@ -668,6 +874,11 @@ BrowserFrame: struct {
     __page: Shared<BrowserScope>,
     __scope: Shared<BrowserScope>,
 
+    /// Closes this frame's browsing context and marks the frame handle closed.
+    ///
+    /// ```jet
+    /// finish: fn(frame: BrowserFrame) -[Net, Time, State.Replace]> BrowserError! { frame.close()!; Ok() }
+    /// ```
     close: fn(self) -[Net, Time, State.Replace]> BrowserError! {
         if scope_closed(self.__scope) { return Ok() }
         if scope_closed(self.__page) || scope_closed(self.__context) || browser_closed(self.__browser) {
@@ -693,6 +904,11 @@ BrowserLocator: struct {
     __name: String,
     __value: String,
 
+    /// Polls until an element matching this locator appears, or fails after `time_limit`.
+    ///
+    /// ```jet
+    /// wait_for: fn(loc: BrowserLocator) -[Net, Time, Time.Wait, State.Replace]> BrowserError! { loc.wait(BrowserTimeout{milliseconds: 500})!; Ok() }
+    /// ```
     wait: fn(self, time_limit: BrowserTimeout) -[Net, Time, Time.Wait, State.Replace]> BrowserError! {
         started: time.instant()
         loop {
@@ -702,6 +918,11 @@ BrowserLocator: struct {
         }
     }
 
+    /// Polls until no element matches this locator, or fails after `time_limit`.
+    ///
+    /// ```jet
+    /// wait_hidden: fn(loc: BrowserLocator) -[Net, Time, Time.Wait, State.Replace]> BrowserError! { loc.wait_gone(BrowserTimeout{milliseconds: 500})!; Ok() }
+    /// ```
     wait_gone: fn(self, time_limit: BrowserTimeout) -[Net, Time, Time.Wait, State.Replace]> BrowserError! {
         started: time.instant()
         loop {
@@ -711,23 +932,41 @@ BrowserLocator: struct {
         }
     }
 
-    // The resolved element's shared id.
+    /// Resolves this locator to the matched element's BiDi `sharedId`.
+    ///
+    /// ```jet
+    /// id_of: fn(loc: BrowserLocator) -[Net, Time, State.Replace]> String BrowserError! { Ok(loc.resolve()!) }
+    /// ```
     resolve: fn(self) -[Net, Time, State.Replace]> String BrowserError! {
         found: if locator_query(self, browser_timeout_ms(self.__browser)) == { .Val(found) -> found, .None -> return Err(BrowserError{kind: "timeout"}), .Err(_) -> return Err(BrowserError{kind: "timeout"}) }
         Ok(found)
     }
 
+    /// Resolves the target element and dispatches a pointer click on it.
+    ///
+    /// ```jet
+    /// tap: fn(loc: BrowserLocator) -[Net, Time, State.Replace]> BrowserError! { loc.click()!; Ok() }
+    /// ```
     click: fn(self) -[Net, Time, State.Replace]> BrowserError! {
         shared_id: self.resolve()!
         locator_pointer(self, shared_id, true)!
     }
 
+    /// Resolves the target element and moves the pointer over it without clicking.
+    ///
+    /// ```jet
+    /// point: fn(loc: BrowserLocator) -[Net, Time, State.Replace]> BrowserError! { loc.hover()!; Ok() }
+    /// ```
     hover: fn(self) -[Net, Time, State.Replace]> BrowserError! {
         shared_id: self.resolve()!
         locator_pointer(self, shared_id, false)!
     }
 
-    // Clear, then assign through the DOM value path; no page data enters the trace.
+    /// Clears the matched input and sets its DOM value to `value` without tracing page data.
+    ///
+    /// ```jet
+    /// enter: fn(loc: BrowserLocator) -[Net, Time, State.Replace]> BrowserError! { loc.fill("alice")!; Ok() }
+    /// ```
     fill: fn(self, value: String) -[Net, Time, State.Replace]> BrowserError! {
         shared_id: self.resolve()!
         target: obj([{key: "context", value: Dyn.Text(scope_id(self.__page))}])
@@ -747,6 +986,11 @@ BrowserLocator: struct {
         Ok()
     }
 
+    /// Focuses the matched element and sends a keyboard keyDown/keyUp sequence for `key`.
+    ///
+    /// ```jet
+    /// submit: fn(loc: BrowserLocator) -[Net, Time, State.Replace]> BrowserError! { loc.press("Enter")!; Ok() }
+    /// ```
     press: fn(self, key: String) -[Net, Time, State.Replace]> BrowserError! {
         shared_id: self.resolve()!
         locator_pointer(self, shared_id, true)!
@@ -757,6 +1001,11 @@ BrowserLocator: struct {
         Ok()
     }
 
+    /// Attaches the local file at `path` to a matched `<input type="file">` element.
+    ///
+    /// ```jet
+    /// upload: fn(loc: BrowserLocator) -[Net, Time, State.Replace]> BrowserError! { loc.set_files("/tmp/sample.txt")!; Ok() }
+    /// ```
     set_files: fn(self, path: String) -[Net, Time, State.Replace]> BrowserError! {
         if path.len() == 0 { return Err(BrowserError{kind: "protocol"}) }
         shared_id: self.resolve()!
@@ -781,6 +1030,11 @@ BrowserIntercept: struct {
     __browser: Browser,
     __scope: Shared<BrowserScope>,
 
+    /// Removes this network intercept from the browser session.
+    ///
+    /// ```jet
+    /// drop_watch: fn(intercept: BrowserIntercept) -[Net, Time, State.Replace]> BrowserError! { intercept.remove()!; Ok() }
+    /// ```
     remove: fn(self) -[Net, Time, State.Replace]> BrowserError! {
         if scope_closed(self.__scope) { return Ok() }
         browser_command(self.__browser, "network.removeIntercept", obj([{key: "intercept", value: Dyn.Text(scope_id(self.__scope))}]))!
@@ -805,6 +1059,11 @@ BrowserProtocol: struct {
     // The page's CDP session, asked of the driver on first use.
     __session: Shared<BrowserScope>,
 
+    /// Sends a raw BiDi or CDP command with JSON object `params_json` and returns the JSON reply.
+    ///
+    /// ```jet
+    /// ping: fn(proto: BrowserProtocol) -[Net, Time, State.Replace]> String BrowserError! { Ok(proto.send("session.status", "{{}}")!) }
+    /// ```
     send: fn(self, method: String, params_json: String) -[Net, Time, State.Replace]> String BrowserError! {
         params: json.parse(params_json) !! return Err(BrowserError{kind: "protocol"})
         if !(params == .Object(_)) { return Err(BrowserError{kind: "protocol"}) }
@@ -826,6 +1085,11 @@ BrowserProtocol: struct {
         Ok(json.dumps(result) !! return Err(BrowserError{kind: "protocol"}))
     }
 
+    /// Subscribes this protocol handle to BiDi or CDP `event` notifications.
+    ///
+    /// ```jet
+    /// listen: fn(proto: BrowserProtocol) -[Net, Time, State.Replace]> BrowserError! { proto.subscribe("log.entryAdded")!; Ok() }
+    /// ```
     subscribe: fn(self, event: String) -[Net, Time, State.Replace]> BrowserError! {
         if self.__kind == "bidi" {
             self.__browser.subscribe(event)!
@@ -843,8 +1107,11 @@ BrowserProtocol: struct {
         Ok()
     }
 
-    // A page's handle waits for the next event of its own CDP session and
-    // leaves every other event queued.
+    /// Waits up to `time_limit` for the next event matching this protocol handle's session.
+    ///
+    /// ```jet
+    /// poll: fn(proto: BrowserProtocol) -[Net, Time, State.Replace]> BrowserEvent BrowserError! { Ok(proto.next_event(BrowserTimeout{milliseconds: 100})!) }
+    /// ```
     next_event: fn(self, time_limit: BrowserTimeout) -[Net, Time, State.Replace]> BrowserEvent BrowserError! {
         page_session: protocol_session(self)!
         session: page_session ?? return self.__browser.next_event(time_limit)!
@@ -2244,8 +2511,18 @@ priv fixture_open: fn(b: Browser) -[Net, Time, State.Replace]> BrowserTestFixtur
     Ok(BrowserTestFixture{__browser: b.copy(), __context: context, __page: page})
 }
 
+/// Returns the isolated `BrowserContext` owned by `fixture`.
+///
+/// ```jet
+/// ctx_of: fn(fixture: BrowserTestFixture) -> BrowserContext { fixture_context(fixture) }
+/// ```
 fixture_context: fn(fixture: BrowserTestFixture) -> BrowserContext { fixture.__context.copy() }
 
+/// Returns the initial `BrowserPage` opened inside `fixture`.
+///
+/// ```jet
+/// page_of: fn(fixture: BrowserTestFixture) -> BrowserPage { fixture_page(fixture) }
+/// ```
 fixture_page: fn(fixture: BrowserTestFixture) -> BrowserPage { fixture.__page.copy() }
 
 /// One browser test, run on each configured engine in the configured order.
@@ -2259,7 +2536,7 @@ fixture_page: fn(fixture: BrowserTestFixture) -> BrowserPage { fixture.__page.co
 /// ```jet
 /// ^test_config: config() !! panic("{err}")
 /// test_config.enabled = false
-/// case: run_case(test_config, "home", fn(page: BrowserPage) -[Env, Net, Time, Time.Wait]> BrowserError! { page.goto("https://example.com")! })
+/// case: run_case(test_config, "home", fn(page: BrowserPage) -[Env, Net, Time, Time.Wait]> BrowserError! { _: page.get_by_text("home"); Ok() })
 /// case.selected // => false
 /// case.attempts.len() // => 0
 /// ```

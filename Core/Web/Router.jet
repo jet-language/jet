@@ -1,5 +1,10 @@
 // core.web.router — typed routes, navigation, and cache state.
 
+use {
+    json: core.encoding.json
+    encoding_stream: __core_encoding_stream
+}
+
 priv C_MAX_ROUTER_PATH: 4096
 
 priv C_MAX_ROUTER_ROUTES: 1024
@@ -125,7 +130,7 @@ new: fn() -> WebRouter {
 /// id: WebRouterField{name: "id", value: ""}
 /// tab: WebRouterField{name: "tab", value: ""}
 /// page: fn(nav: WebNavigation) -> String { nav.path.copy() }
-/// router: route(new(), "/users/:id", [WebRouterField]{id}, [WebRouterField]{tab}, page) !! panic("bad route")
+/// router: route(new(), "/users/:id", [WebRouterField]{id.copy()}, [WebRouterField]{tab.copy()}, page) !! panic("bad route")
 /// nav: navigate(router, "/users/42?tab=posts") !! panic("no route")
 /// nav.params[0].value // => 42
 /// nav.search[0].value // => posts
@@ -500,76 +505,19 @@ priv query_fields: fn(path: String, fields: [WebRouterField], codec: WebRouterSe
 priv parse_json_query: fn(text: String, fields: [WebRouterField]) -> [WebRouterField]? {
     raw: text.bytes()
     if raw.len() < 2 || raw[0] != (U8{123}) || raw[raw.len() - 1] != (U8{125}) { return None }
-    inner: slice_text(text, 1, text.len() - 1)
-    if trim_json(inner).len() == 0 { return Val([WebRouterField]{}) }
+    parsed: json.parse(text) !! return None
+    if !(parsed == .Object(_)) { return None }
     ^seen: [String]{}
     ^out: [WebRouterField]{}
-    loop member in split_json_members(inner) {
-        piece: trim_json(member)
-        if piece.len() == 0 { return None }
-        colon: find_byte(piece, 58)
-        if colon <= 0 { return None }
-        key_text: trim_json(slice_text(piece, 0, colon))
-        value_text: trim_json(slice_text(piece, colon + 1, piece.len()))
-        key: json_unquote(key_text) ?? return None
-        value: json_unquote(value_text) ?? return None
-        if !valid_router_name(key) || !field_name_allowed(fields, key) || contains_text(seen, key) || has_control_text(value) {
+    loop entry in encoding_stream.object_entries(parsed) {
+        value: if entry.value == .Text(s) { s } else { return None }
+        if !valid_router_name(entry.key) || !field_name_allowed(fields, entry.key) || contains_text(seen, entry.key) || has_control_text(value) {
             return None
         }
-        seen.push(key.copy())
-        out.push(WebRouterField{name: key.copy(), value: value.copy()})
+        seen.push(entry.key.copy())
+        out.push(WebRouterField{name: entry.key.copy(), value: value.copy()})
     }
     Val(out)
-}
-
-priv split_json_members: fn(text: String) -> [String] {
-    raw: text.bytes()
-    ^out: [String]{}
-    ^start: 0
-    ^quoted: false
-    ^escaped: false
-    loop i in 0..<raw.len() {
-        b: raw[i]
-        if b == (U8{92}) && quoted {
-            escaped = !escaped
-            skip
-        }
-        if b == (U8{34}) && !escaped { quoted = !quoted }
-        if b == (U8{44}) && !quoted {
-            out.push(slice_text(text, start, i))
-            start = i + 1
-        }
-        escaped = false
-    }
-    out.push(slice_text(text, start, raw.len()))
-    out
-}
-
-priv json_unquote: fn(text: String) -> String? {
-    raw: text.bytes()
-    if raw.len() < 2 || raw[0] != (U8{34}) || raw[raw.len() - 1] != (U8{34}) { return None }
-    ^out: [U8]{}
-    ^i: 1
-    limit: raw.len() - 1
-    loop i < limit {
-        b: raw[i]
-        if b == (U8{92}) {
-            if i + 1 >= limit { return None }
-            escaped: raw[i + 1]
-            if escaped == (U8{34}) || escaped == (U8{92}) || escaped == (U8{47}) {
-                out.push(escaped)
-            } else if escaped == (U8{110}) { out.push(U8{10}) } else if escaped == (U8{114}) {
-                out.push(U8{13})
-            } else if escaped == (U8{116}) { out.push(U8{9}) } else { return None }
-            i += 2
-            skip
-        }
-        if b < 32 { return None }
-        out.push(b)
-        i += 1
-    }
-    decoded: String.from_bytes(out) !! return None
-    Val(decoded)
 }
 
 priv json_escape: fn(text: String) -> String {
@@ -586,21 +534,6 @@ priv json_escape: fn(text: String) -> String {
         }
     }
     String.from_bytes(out) !! panic("core.web.router.json_escape: escaped UTF-8 text is not UTF-8: {err:Debug}")
-}
-
-priv trim_json: fn(text: String) -> String {
-    raw: text.bytes()
-    ^start: 0
-    ^end: raw.len()
-    loop start < end {
-        n: Int{raw[start]}
-        if n == 32 || n == 9 || n == 10 || n == 13 { start += 1 } else { break }
-    }
-    loop end > start {
-        n: Int{raw[end - 1]}
-        if n == 32 || n == 9 || n == 10 || n == 13 { end -= 1 } else { break }
-    }
-    slice_text(text, start, end)
 }
 
 priv route_fields_valid: fn(pattern: String, fields: [WebRouterField], search: [WebRouterField]) -> Bool {

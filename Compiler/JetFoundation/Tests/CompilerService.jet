@@ -1,6 +1,7 @@
 // The compiler service wire (Encoding/CompilerService.jet): every config
-// value shape and every response row survives the JSON round trip exactly,
-// and anything else is refused rather than guessed.
+// value shape, `jet.session.v1` evaluate/check request, and standard
+// `jet.report/v4` diagnostic row survives JSON round trip, and malformed rows
+// are refused rather than guessed.
 use {
     math: core.math
     jet_foundation.[
@@ -10,25 +11,28 @@ use {
         CtMapEntry,
         CtReport,
         CtValue,
-        Diagnostic,
-        JetConfigOutcome,
+        DIAGNOSTIC_ERROR,
+        DIAGNOSTIC_LINT,
+        JET_SESSION_OP_CHECK,
+        JET_SESSION_OP_EVALUATE,
+        JET_SESSION_PROTOCOL_SCHEMA,
+        JET_SESSION_REPORT_SCHEMA,
+        JetModuleValuesOutcome,
         NamedCtKey,
         NamedCtValue,
         Span,
-        compiler_service_check_diagnostics,
-        compiler_service_check_request,
-        compiler_service_check_request_from,
-        compiler_service_check_response,
-        compiler_service_comptime_outcome,
-        compiler_service_comptime_request,
-        compiler_service_comptime_request_from,
-        compiler_service_comptime_response,
+        compiler_service_check_entry_request,
+        compiler_service_check_entry_request_from,
+        compiler_service_evaluate_request,
+        compiler_service_evaluate_request_from,
+        compiler_service_module_values_fields,
+        compiler_service_module_values_from_response,
         compiler_service_render,
+        compiler_service_report_diagnostic,
+        compiler_service_text,
         compiler_service_value_from_wire,
         compiler_service_value_wire,
-        diagnostic_from_registry,
         foundation_parse_protocol_json,
-        jet_config_eval_diagnostic,
     ]
 }
 
@@ -47,7 +51,7 @@ compiler_service_test_response: fn(text: String) -> Dyn {
 }
 
 #Test("compiler_service") {
-    // comptime-evaluate values: scalars, floats by bit pattern, and nesting.
+    // Config values: scalars, floats by bit pattern, and nesting.
     compiler_service_test_round_trip(CtValue.Int{value: -9223372036854775807})
     compiler_service_test_round_trip(CtValue.BigInt{value: "123456789012345678901234567890"})
     compiler_service_test_round_trip(CtValue.Bool{value: true})
@@ -75,47 +79,53 @@ compiler_service_test_response: fn(text: String) -> Dyn {
     assert(compiler_service_value_from_wire(compiler_service_test_response("{{\"Int\":1,\"Str\":\"x\"}}")) == None, "two tags are refused")
     assert(compiler_service_value_from_wire(compiler_service_test_response("{{\"Bytes\":[256]}}")) == None, "an out-of-range byte is refused")
 
-    // comptime-evaluate request and responses.
-    request: compiler_service_test_response(compiler_service_comptime_request("JET_CONFIG_VALUE: #run {{ 1 + 2 }}\n", "/tmp/project"))
-    fields: compiler_service_comptime_request_from(request) ?? panic("the comptime request reads back")
+    // `jet.session.v1` evaluate request and module-values response payload.
+    request: compiler_service_test_response(compiler_service_evaluate_request(7, "JET_CONFIG_VALUE: #run {{ 1 + 2 }}\n", "/tmp/project"))
+    assert_eq(compiler_service_text(request, "schema"), Val(JET_SESSION_PROTOCOL_SCHEMA))
+    assert_eq(compiler_service_text(request, "op"), Val(JET_SESSION_OP_EVALUATE))
+    fields: compiler_service_evaluate_request_from(request) ?? panic("the evaluate request reads back")
     assert_eq(fields.program, "JET_CONFIG_VALUE: #run {{ 1 + 2 }}\n")
     assert_eq(fields.base_dir, "/tmp/project")
-    assert(compiler_service_comptime_request_from(compiler_service_test_response("{{\"program\":\"x\"}}")) == None, "a request without base_dir is refused")
-    if compiler_service_comptime_outcome(compiler_service_test_response(compiler_service_comptime_response(JetConfigOutcome.Value{value: CtValue.Int{value: 3}}))) == {
-        .Val(.Value(.Int(three))) -> assert_eq(three, 3)
-        .Val(_) | .None -> panic("a value response reads back as the value")
-    }
-    refusal: jet_config_eval_diagnostic(None, "this config value produced no build-time value")
-    if compiler_service_comptime_outcome(compiler_service_test_response(compiler_service_comptime_response(JetConfigOutcome.Refused{diagnostic: refusal.copy()}))) == {
-        .Val(.Refused(diagnostic)) -> {
-            assert_eq(diagnostic.code, "E0956")
-            assert_eq(diagnostic.span, None)
-            assert_eq(diagnostic.severity, refusal.severity)
-            assert_eq(diagnostic.what, refusal.what)
-            assert_eq(diagnostic.why, refusal.why)
-            assert_eq(diagnostic.fix, refusal.fix)
-        }
-        .Val(_) | .None -> panic("a refusal response reads back as the refusal")
-    }
-    if compiler_service_comptime_outcome(compiler_service_test_response(compiler_service_comptime_response(JetConfigOutcome.Value{value: CtValue.Failed{report: CtReport.Told{value: CtValue.Str{value: "boom"}}}}))) == {
-        .Val(.Refused(diagnostic)) -> assert_eq(diagnostic.code, "E0956")
-        .Val(_) | .None -> {
-            panic("a value no wire spelling carries is refused as an unreadable result")
-        }
-    }
-    assert(compiler_service_comptime_outcome(compiler_service_test_response("{{}}")) == None, "an empty response is not an outcome")
+    assert(compiler_service_evaluate_request_from(compiler_service_test_response("{{\"program\":\"x\"}}")) == None, "a request without base_dir is refused")
 
-    // check-entry request and responses.
-    check: compiler_service_check_request_from(compiler_service_test_response(compiler_service_check_request("/p/main.jet", "run: fn() {{ }}\n"))) ?? panic("the check request reads back")
+    outcome: JetModuleValuesOutcome{
+        values: [NamedCtValue]{
+            NamedCtValue{name: "PORT", value: CtValue.Int{value: 8080}},
+            NamedCtValue{name: "BAD", value: CtValue.Failed{report: CtReport.Told{value: CtValue.Str{value: "boom"}}}},
+        },
+        unreadable: [String]{"HELPER"},
+        refused: None,
+    }
+    response_json: "{{{compiler_service_module_values_fields(outcome)}}}"
+    decoded: compiler_service_module_values_from_response(compiler_service_test_response(response_json)) ?? panic("module values decode")
+    assert_eq(decoded.values.len(), 1)
+    assert_eq(decoded.values[0].name, "PORT")
+    assert_eq(decoded.unreadable, [String]{"HELPER", "BAD"})
+    assert(compiler_service_module_values_from_response(compiler_service_test_response("{{}}")) == None, "an empty response is not module values")
+
+    // `jet.session.v1` check request with entry bytes.
+    check_req: compiler_service_test_response(compiler_service_check_entry_request(9, "/p/main.jet", "run: fn() {{ }}\n"))
+    assert_eq(compiler_service_text(check_req, "schema"), Val(JET_SESSION_PROTOCOL_SCHEMA))
+    assert_eq(compiler_service_text(check_req, "op"), Val(JET_SESSION_OP_CHECK))
+    check: compiler_service_check_entry_request_from(check_req) ?? panic("the check request reads back")
     assert_eq(check.file, "/p/main.jet")
     assert_eq(check.source, "run: fn() {{ }}\n")
-    placed: diagnostic_from_registry("E2105", Val(Span{start: 3, end: 9}), "first", "why", "fix")
-    rows: compiler_service_check_diagnostics(compiler_service_test_response(compiler_service_check_response([Diagnostic]{placed.copy(), refusal}))) ?? panic("the check response reads back")
-    assert_eq(rows.len(), 2)
-    assert_eq(rows[0].code, "E2105")
-    assert_eq(rows[0].span, Val(Span{start: 3, end: 9}))
-    assert_eq(rows[0].what, placed.what)
-    assert_eq(rows[1].code, "E0956")
-    assert_eq(compiler_service_check_diagnostics(compiler_service_test_response(compiler_service_check_response([Diagnostic]{}))) ?? panic("an empty check reads back"), [Diagnostic]{})
-    assert(compiler_service_check_diagnostics(compiler_service_test_response("{{\"diagnostics\":[{{\"code\":\"E0001\"}}]}}")) == None, "a partial diagnostic row is refused")
+
+    // Standard `jet.report/v4` diagnostic decoding (placed error, spanless lint, and malformed rejection).
+    placed_report: "{{\"schema\":\"{JET_SESSION_REPORT_SCHEMA}\",\"code\":\"E2105\",\"severity\":\"error\",\"message\":\"first\",\"why\":\"why\",\"fix\":\"fix\",\"span\":{{\"file\":\"main.jet\",\"start\":3,\"end\":9}}}}"
+    placed: compiler_service_report_diagnostic(compiler_service_test_response(placed_report)) ?? panic("placed report decodes")
+    assert_eq(placed.severity, DIAGNOSTIC_ERROR)
+    assert_eq(placed.code, "E2105")
+    assert_eq(placed.span, Val(Span{start: 3, end: 9}))
+    assert_eq(placed.what, "first")
+    assert_eq(placed.why, "why")
+    assert_eq(placed.fix, "fix")
+
+    lint_report: "{{\"schema\":\"{JET_SESSION_REPORT_SCHEMA}\",\"code\":\"L0001\",\"severity\":\"lint\",\"message\":\"unused\",\"why\":\"dead\",\"fix\":\"remove\",\"span\":null}}"
+    lint: compiler_service_report_diagnostic(compiler_service_test_response(lint_report)) ?? panic("lint report decodes")
+    assert_eq(lint.severity, DIAGNOSTIC_LINT)
+    assert_eq(lint.span, None)
+
+    assert(compiler_service_report_diagnostic(compiler_service_test_response("{{\"schema\":\"other\",\"code\":\"E0001\",\"severity\":\"error\",\"message\":\"m\",\"why\":\"w\",\"fix\":\"f\"}}")) == None, "non-report schema is refused")
+    assert(compiler_service_report_diagnostic(compiler_service_test_response("{{\"schema\":\"{JET_SESSION_REPORT_SCHEMA}\",\"code\":\"E0001\"}}")) == None, "partial report is refused")
 }

@@ -6413,7 +6413,7 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
                 sema_effect_record_call_decl_instantiation(type_table, type_delta, ^nodes, facts, node_index, callee, type_args, node.span)
             }
             result: body_type(type_table, tree, expression)
-            allocator: sema_call_memory_allocator_name(type_table, [InternerDelta]{}, result) ?? ""
+            allocator: sema_call_memory_allocator_name(type_table, type_delta, result) ?? ""
             if allocator == "Arena" || allocator == "Bump" {
                 if sema_effect_find_fact(facts, module_facts, caller, node.span) == .Val(position) {
                     if module_facts[position].callee == .Val(callee_sym) {
@@ -6506,8 +6506,14 @@ sema_effect_walk_expr_enter: fn(type_table: Interner, type_delta: ^[InternerDelt
             // as its Core identity resolves it, so they meet by family.
             raw_result: body_type(type_table, tree, expression)
             result: if types_view(type_table, type_delta, raw_result) == .Result(ok, _) { ok } else { raw_result }
-            allocator: sema_call_memory_allocator_name(type_table, [InternerDelta]{}, result) ?? ""
-            if (allocator == "Arena" || allocator == "Bump") && !type_is_none(owner_type) && sema_call_memory_allocator_name(type_table, [InternerDelta]{}, owner_type) == (Val(allocator)) {
+            allocator: sema_call_memory_allocator_name(type_table, type_delta, result) ?? ""
+            owner_matches: if {
+                (allocator != "Arena" && allocator != "Bump") || type_is_none(owner_type) -> false
+                sema_call_memory_allocator_name(type_table, type_delta, owner_type) == .Val(owner_allocator) && owner_allocator == allocator -> true
+                types_view(type_table, type_delta, owner_type) == .Named(owner_name) && owner_name == allocator -> true
+                else -> false
+            }
+            if owner_matches {
                 ^bound: Int?{None}
                 if args.len() > 0 && body_node(tree, args[0].value).kind == .IntLit(bytes, _) && bytes >= 0 {
                     bound = Val(bytes)

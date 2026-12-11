@@ -15,7 +15,11 @@ use {
     width_incb: core.text.runtime.assets.unicode_incb
 }
 
-// UTF-8 scalars; an invalid sequence decodes one byte as U+FFFD.
+/// Decodes UTF-8 into Unicode scalar values, replacing invalid bytes with U+FFFD.
+///
+/// ```jet
+/// decode_scalars("Az") == [Int]{65, 122} // => true
+/// ```
 decode_scalars: fn(text: String) -> [Int] {
     raw: width_string.utf8_bytes(text)
     ^out: [Int]{}
@@ -57,15 +61,22 @@ decode_scalars: fn(text: String) -> [Int] {
     out
 }
 
+/// Encodes a list of Unicode scalar values into a UTF-8 String.
+///
+/// ```jet
+/// encode_cps([Int]{106, 101, 116}) // => jet
+/// ```
 encode_cps: fn(cps: [Int]) -> String {
     ^out: [U8]{}
     loop cp in cps { width_string.append_cp(^out, cp) }
     String.from_bytes(out) !! panic("core.text.runtime.kerneltextwidth.encode_cps: Core-built text is not UTF-8: {err:Debug}")
 }
 
-// jet_text_graphemes: GB11 keeps the Extended_Pictographic state through
-// Extend/ZWJ, GB12/13 use RI parity, and GB9c tracks InCB
-// Consonant [Extend|Linker]* Linker [Extend|Linker]* × Consonant.
+/// Splits `text` into UAX #29 extended grapheme clusters.
+///
+/// ```jet
+/// graphemes("e\u{301}x").len() // => 2
+/// ```
 graphemes: fn(text: String) -> [String] {
     cps: decode_scalars(text)
     if cps.len() == 0 { return [String]{} }
@@ -107,9 +118,12 @@ graphemes: fn(text: String) -> [String] {
     out
 }
 
-// GB3-GB9b/GB999 over pinned Grapheme_Cluster_Break tags: 1 CR, 2 LF, 3
-// Control, 4 Extend, 5 ZWJ, 6 RI, 7 Prepend, 8 SpacingMark, 9 L, 10 V, 11 T, 12
-// LV, 13 LVT.
+/// Evaluates UAX #29 rules GB3-GB9b/GB999 for adjacent Grapheme_Cluster_Break classes.
+///
+/// ```jet
+/// grapheme_break_classes(1, 2) // => false
+/// grapheme_break_classes(0, 0) // => true
+/// ```
 grapheme_break_classes: fn(pc: Int, cc: Int) -> Bool {
     if pc == 1 && cc == 2 { return false }
     if pc == 1 || pc == 2 || pc == 3 { return true }
@@ -126,21 +140,46 @@ grapheme_break_classes: fn(pc: Int, cc: Int) -> Bool {
     true
 }
 
-// Indic_Conjunct_Break: 0 None, 1 Linker, 2 Consonant, 3 Extend.
+/// Indic_Conjunct_Break class: 0 None, 1 Linker, 2 Consonant, 3 Extend.
+///
+/// ```jet
+/// incb_class(65) // => 0
+/// ```
 incb_class: fn(cp: Int) -> Int { width_assets.asset_tag(width_incb.UNICODE_INCB, cp, 0) }
 
+/// Grapheme_Cluster_Break class tag for `cp` (0 = Other, 1 = CR, 2 = LF, ...).
+///
+/// ```jet
+/// grapheme_class(10) // => 2
+/// ```
 grapheme_class: fn(cp: Int) -> Int {
     width_assets.asset_tag(width_grapheme.UNICODE_GRAPHEME_BREAK, cp, 0)
 }
 
+/// Reports whether `cp` is a Regional_Indicator scalar.
+///
+/// ```jet
+/// is_ri(0x1F1FA) // => true
+/// is_ri(65) // => false
+/// ```
 is_ri: fn(cp: Int) -> Bool { grapheme_class(cp) == 6 }
 
+/// Reports whether `cp` carries the Unicode Extended_Pictographic property.
+///
+/// ```jet
+/// is_extended_pictographic(0x1F600) // => true
+/// is_extended_pictographic(65) // => false
+/// ```
 is_extended_pictographic: fn(cp: Int) -> Bool {
     width_assets.asset_contains(width_pictographic.UNICODE_EXTENDED_PICTOGRAPHIC, cp)
 }
 
-// Portable-default grapheme width. Emoji is not the Extended_Pictographic
-// property used by GB11, and VS16 alone is not wide.
+/// Portable-default terminal column width of a single grapheme cluster's scalars.
+///
+/// ```jet
+/// cluster_width([Int]{65}) // => 1
+/// cluster_width([Int]{0x65E5}) // => 2
+/// ```
 cluster_width: fn(cps: [Int]) -> Int {
     if cps.len() == 0 { return 0 }
     category_asset: width_category.UNICODE_GENERAL_CATEGORY
@@ -186,9 +225,12 @@ display_width: fn(text: String) -> Int {
     total
 }
 
-// jet_text_fill_columns: `columns` display columns of the first grapheme of
-// `fill`, repeated whole, then spaces for the remainder. An empty fill, or a
-// zero-width or too-wide unit, fills with spaces.
+/// Repeats the first grapheme of `fill` to occupy `columns` display columns,
+/// filling any remainder with ASCII spaces.
+///
+/// ```jet
+/// fill_columns("-", 3) // => ---
+/// ```
 fill_columns: fn(fill: String, columns: Int) -> String {
     n: if columns < 0 { 0 } else { columns }
     units: graphemes(fill)
@@ -204,10 +246,12 @@ fill_columns: fn(fill: String, columns: Int) -> String {
     String.from_bytes(out) !! panic("fill columns are whole graphemes and ASCII spaces")
 }
 
-// Pad `text` to `width` display columns with fill_columns units, before
-// (`left`), after (`right`) or split floor-left (both). The one padding owner
-// for core.text.pad_start/pad_end/center, core.text.parse.ljust/rjust/center
-// and the String methods.
+/// Pads `text` to `width` display columns with `fill` on the left, right, or both.
+///
+/// ```jet
+/// pad("hi", 5, ".", true, false) // => ...hi
+/// pad("hi", 5, ".", true, true) // => .hi..
+/// ```
 pad: fn(text: String, width: Int, fill: String, left: Bool, right: Bool) -> String {
     ^gap: width - display_width(text)
     if gap < 0 { gap = 0 }
@@ -216,6 +260,11 @@ pad: fn(text: String, width: Int, fill: String, left: Bool, right: Bool) -> Stri
     "{fill_columns(fill, before)}{text}{fill_columns(fill, after)}"
 }
 
+/// Returns a string of `n` ASCII space characters.
+///
+/// ```jet
+/// spaces(3).len() // => 3
+/// ```
 spaces: fn(n: Int) -> String {
     ^out: [U8]{}
     loop _ in 0..<n { out.push(U8{32}) }

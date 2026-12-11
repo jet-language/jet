@@ -70,10 +70,20 @@ PredicateExpr: struct {
     nodes: [PredicateNode],
     root: Int,
 
-    // The rule in its canonical spelling.
+    /// The rule in its canonical spelling.
+    ///
+    /// ```jet
+    /// expr: lift(".age >= 18", "", None)
+    /// expr.source() // => .age >= 18
+    /// ```
     source: fn(self) -> String { predicate_render(self, self.root) }
 
-    // The field paths the rule reads, each once, in first-read order.
+    /// The field paths the rule reads, each once, in first-read order.
+    ///
+    /// ```jet
+    /// expr: lift(".age >= 18 && .name.len() > 0", "", None)
+    /// expr.paths().len() // => 2
+    /// ```
     paths: fn(self) -> [String] {
         ^out: [String]{}
         loop node in self.nodes {
@@ -82,7 +92,12 @@ PredicateExpr: struct {
         out
     }
 
-    // The source of every part the structure can't spell, in order.
+    /// The source of every part the structure can't spell, in order.
+    ///
+    /// ```jet
+    /// expr: lift("custom_check(.x)", "", None)
+    /// expr.opaque_leaves().len() // => 1
+    /// ```
     opaque_leaves: fn(self) -> [String] {
         ^out: [String]{}
         loop node in self.nodes {
@@ -91,8 +106,13 @@ PredicateExpr: struct {
         out
     }
 
-    // The rule read from `prefix`'s value: `.len() > 0` under `name` is
-    // `.name.len() > 0`.
+    /// The rule read from `prefix`'s value: `.len() > 0` under `name` is
+    /// `.name.len() > 0`.
+    ///
+    /// ```jet
+    /// expr: lift(".len() > 0", "", None)
+    /// expr.rebased("name").source() // => .name.len() > 0
+    /// ```
     rebased: fn(self, prefix: String) -> PredicateExpr {
         ^nodes: [PredicateNode]{}
         loop node in self.nodes {
@@ -103,9 +123,14 @@ PredicateExpr: struct {
         PredicateExpr{nodes: nodes, root: self.root}
     }
 
-    // The rule with each unbound name read as the path `prefix` + name, so
-    // the prover relates a condition over local names (`age >= 18`) to the
-    // fields a value builds from them.
+    /// The rule with each unbound name read as the path `prefix` + name, so
+    /// the prover relates a condition over local names (`age >= 18`) to the
+    /// fields a value builds from them.
+    ///
+    /// ```jet
+    /// expr: lift("age >= 18", "", None)
+    /// expr.opened("$").paths()[0] // => $age
+    /// ```
     opened: fn(self, prefix: String) -> PredicateExpr {
         ^nodes: [PredicateNode]{}
         loop node in self.nodes {
@@ -125,7 +150,12 @@ PredicateCapture: struct {
     name: String,
     value: Dyn,
 
-    // `value`, captured under `name`.
+    /// `value`, captured under `name`.
+    ///
+    /// ```jet
+    /// cap: PredicateCapture.of("min", 18)
+    /// cap.name // => min
+    /// ```
     of: fn<V: Encode>(name: String, value: V) -> PredicateCapture {
         PredicateCapture{name: name.copy(), value: value.encode()}
     }
@@ -136,23 +166,53 @@ Predicate: struct<T> {
     expr: PredicateExpr,
     holds: fn(T) -[]> Bool,
 
-    // Whether `value` satisfies the rule.
+    /// Whether `value` satisfies the rule.
+    ///
+    /// ```jet
+    /// p: Predicate<Int>{expr: lift(". >= 10", "", None), holds: fn(n: Int) -[]> Bool { n >= 10 }}
+    /// p.test(12) // => true
+    /// ```
     test: fn(self, value: T) -> Bool { self.holds(value) }
 
-    // The rule in its canonical spelling.
+    /// The rule in its canonical spelling.
+    ///
+    /// ```jet
+    /// p: Predicate<Int>{expr: lift(". >= 10", "", None), holds: fn(n: Int) -[]> Bool { n >= 10 }}
+    /// p.source() // => . >= 10
+    /// ```
     source: fn(self) -> String { self.expr.source() }
 
-    // Both rules.
+    /// Both rules.
+    ///
+    /// ```jet
+    /// a: Predicate<Int>{expr: lift(". >= 10", "", None), holds: fn(n: Int) -[]> Bool { n >= 10 }}
+    /// b: Predicate<Int>{expr: lift(". <= 20", "", None), holds: fn(n: Int) -[]> Bool { n <= 20 }}
+    /// both: a.and(b)
+    /// both.test(15) // => true
+    /// ```
     and: fn(^^self, other: ^^Predicate<T>) -> Predicate<T> {
         Predicate<T>{expr: predicate_combine(self.expr, other.expr, PredicateKind.And), holds: predicate_both<T>(self.holds.copy(), other.holds.copy())}
     }
 
-    // Either rule.
+    /// Either rule.
+    ///
+    /// ```jet
+    /// a: Predicate<Int>{expr: lift(". < 5", "", None), holds: fn(n: Int) -[]> Bool { n < 5 }}
+    /// b: Predicate<Int>{expr: lift(". > 10", "", None), holds: fn(n: Int) -[]> Bool { n > 10 }}
+    /// either: a.or(b)
+    /// either.test(2) // => true
+    /// ```
     or: fn(^^self, other: ^^Predicate<T>) -> Predicate<T> {
         Predicate<T>{expr: predicate_combine(self.expr, other.expr, PredicateKind.Or), holds: predicate_either<T>(self.holds.copy(), other.holds.copy())}
     }
 
-    // The rule's negation.
+    /// The rule's negation.
+    ///
+    /// ```jet
+    /// p: Predicate<Int>{expr: lift(". >= 10", "", None), holds: fn(n: Int) -[]> Bool { n >= 10 }}
+    /// inv: p.not()
+    /// inv.test(5) // => true
+    /// ```
     not: fn(^^self) -> Predicate<T> {
         ^nodes: self.expr.nodes.copy()
         nodes.push(predicate_node(PredicateKind.Not, "", 0, self.expr.root, -1))
@@ -200,18 +260,28 @@ PredicateInfo: struct {
     message: String,
     expr: PredicateExpr,
 
-    // The published rule `source`, written at `site` (`""` on the type) and
-    // reported at `path`. The compiler resolves `path` once, as its
-    // generated `validate` reports it: the `at:` field when written, else
-    // the field the rule is written on, else the one top-level field the
-    // rule reads, else the value itself.
+    /// The published rule `source`, written at `site` (`""` on the type) and
+    /// reported at `path`. The compiler resolves `path` once, as its
+    /// generated `validate` reports it: the `at:` field when written, else
+    /// the field the rule is written on, else the one top-level field the
+    /// rule reads, else the value itself.
+    ///
+    /// ```jet
+    /// info: PredicateInfo.of(.Check, "age", "age", "adult", ". >= 18")
+    /// info.path // => age
+    /// ```
     of: fn(origin: PredicateOrigin, site: String, path: String, message: String, source: String) -> PredicateInfo {
         relative: lift(source, "", None)
         expr: if site == "" { relative } else { relative.rebased(site) }
         PredicateInfo{origin: origin, site: site.copy(), path: path.copy(), message: message.copy(), expr: expr}
     }
 
-    // The rule in its canonical spelling.
+    /// The rule in its canonical spelling.
+    ///
+    /// ```jet
+    /// info: PredicateInfo.of(.Check, "", "age", "adult", ".age >= 18")
+    /// info.source() // => .age >= 18
+    /// ```
     source: fn(self) -> String { self.expr.source() }
 }
 
@@ -251,11 +321,16 @@ priv PredicateParser: struct {
     failed: Bool,
 }
 
-// `source` as a rule over the value `subject` names (`""` for the value
-// itself). Given captures, a name reads its capture's value, and a name with
-// no capture is Opaque; given None, a name is a `Capture` placeholder, as a
-// compile-time check reads a rule whose captured values it doesn't know.
-// Source the canonical spelling can't read at all is one Opaque leaf.
+/// `source` as a rule over the value `subject` names (`""` for the value
+/// itself). Given captures, a name reads its capture's value, and a name with
+/// no capture is Opaque; given None, a name is a `Capture` placeholder, as a
+/// compile-time check reads a rule whose captured values it doesn't know.
+/// Source the canonical spelling can't read at all is one Opaque leaf.
+///
+/// ```jet
+/// expr: lift(".age >= 18", "", None)
+/// expr.paths()[0] // => age
+/// ```
 lift: fn(source: String, subject: String, captures: [PredicateCapture]?) -> PredicateExpr {
     bound: captures != None
     ^parser: PredicateParser{source: source.copy(), toks: predicate_tokens(source), at: 0, nodes: [PredicateNode]{}, subject: subject.copy(), captures: captures.copy() ?? [PredicateCapture]{}, bound: bound, failed: false}
@@ -846,23 +921,44 @@ PredicateSQLError: struct {
     reason: String,
 
     impl Display {
+        /// The caller-facing sentence for a rule that cannot run in SQL.
+        ///
+        /// ```jet
+        /// err: PredicateSQLError{leaf: "f()", reason: "jet only"}
+        /// err.display() // => The filter cannot run in SQL.
+        /// ```
         display: fn(self) -> String { "The filter cannot run in SQL." }
     }
 
     impl Debug {
+        /// The offending leaf and why it has no exact SQL form.
+        ///
+        /// ```jet
+        /// err: PredicateSQLError{leaf: "f()", reason: "jet only"}
+        /// err.debug() // => `f()` has no SQL form: jet only
+        /// ```
         debug: fn(self) -> String { "`{self.leaf}` has no SQL form: {self.reason}" }
     }
 }
 
-// What to write instead when a rule has no SQL condition: Table.where
-// refuses it rather than read every row behind the caller's back.
+/// What to write instead when a rule has no SQL condition: Table.where
+/// refuses it rather than read every row behind the caller's back.
+///
+/// ```jet
+/// sql_fix().contains("filter in memory") // => true
+/// ```
 sql_fix: fn() -> String {
     "filter in memory, where the whole rule runs as Jet: `rows: table.query()!.collect()!` then `rows.filter(fn(row) {{ … }})`; or rewrite the rule as comparisons of top-level fields"
 }
 
-// `expr` as a condition over the field columns named `<prefix>.<field>`
-// (`jet_row` for a table), exact for every row: a part with no exact SQL
-// form is an error, never a condition that reads more rows than asked.
+/// `expr` as a condition over the field columns named `<prefix>.<field>`
+/// (`jet_row` for a table), exact for every row: a part with no exact SQL
+/// form is an error, never a condition that reads more rows than asked.
+///
+/// ```jet
+/// sql: sql_where(lift(".age >= 18", "", None), "jet_row") !! panic("{err}")
+/// sql.values[0] // => 18
+/// ```
 sql_where: fn(expr: PredicateExpr, prefix: String) -> PredicateSQL PredicateSQLError! {
     ^values: [String]{}
     condition: predicate_sql_bool(expr, expr.root, prefix, ^values)!
@@ -990,10 +1086,15 @@ priv predicate_sql_operand: fn(expr: PredicateExpr, index: Int, prefix: String, 
     }
 }
 
-// The `CHECK` constraint a table can hold for `rule`, with its literals
-// written in (a constraint binds no values): the conjuncts with an exact SQL
-// form, so the constraint never refuses a row the rule accepts. None when
-// no conjunct has one.
+/// The `CHECK` constraint a table can hold for `rule`, with its literals
+/// written in (a constraint binds no values): the conjuncts with an exact SQL
+/// form, so the constraint never refuses a row the rule accepts. None when
+/// no conjunct has one.
+///
+/// ```jet
+/// rule: PredicateInfo.of(.Check, "", "age", "adult", ".age >= 18")
+/// sql_check(rule, "jet_row") != None // => true
+/// ```
 sql_check: fn(rule: PredicateInfo, prefix: String) -> String? {
     ^kept: [String]{}
     loop conjunct in predicate_conjuncts(rule.expr, rule.expr.root) {
@@ -1037,13 +1138,18 @@ priv predicate_sql_inline: fn(condition: String, values: [String]) -> String {
 // ---------------------------------------------------------------------------
 // JSON Schema: the keywords a field's rules give its property schema.
 
-// The JSON Schema members (comma-joined, without braces) the rules of
-// `rules` written on or about the top-level field `field` add to its
-// property schema; `""` for none. A bound is exact for a number; a length
-// rule counts UTF-8 bytes, which JSON Schema can't, so it gives the sound
-// code-point bound (`maxLength` n; `minLength` n/4 rounded up); prefix,
-// suffix and substring rules give one `pattern`. Every rule also travels
-// whole as `x-jet-checks` (its source and message), which a Jet client reads.
+/// The JSON Schema members (comma-joined, without braces) the rules of
+/// `rules` written on or about the top-level field `field` add to its
+/// property schema; `""` for none. A bound is exact for a number; a length
+/// rule counts UTF-8 bytes, which JSON Schema can't, so it gives the sound
+/// code-point bound (`maxLength` n; `minLength` n/4 rounded up); prefix,
+/// suffix and substring rules give one `pattern`. Every rule also travels
+/// whole as `x-jet-checks` (its source and message), which a Jet client reads.
+///
+/// ```jet
+/// rule: PredicateInfo.of(.Check, "", "age", "adult", ".age >= 18")
+/// json_schema_field([PredicateInfo]{rule}, "age").contains("\"minimum\":18") // => true
+/// ```
 json_schema_field: fn(rules: [PredicateInfo], field: String) -> String {
     ^keys: [String]{}
     ^by_key: [String:{num: Float, text: String}]{}
@@ -1072,8 +1178,13 @@ json_schema_field: fn(rules: [PredicateInfo], field: String) -> String {
     members.join(",")
 }
 
-// The `x-jet-checks` member of an object schema for the rules reported on
-// the value itself (path `""`), such as `.end > .start`; `""` for none.
+/// The `x-jet-checks` member of an object schema for the rules reported on
+/// the value itself (path `""`), such as `.end > .start`; `""` for none.
+///
+/// ```jet
+/// rule: PredicateInfo.of(.Check, "", "", "ordered", ".end > .start")
+/// json_schema_object([PredicateInfo]{rule}).contains("x-jet-checks") // => true
+/// ```
 json_schema_object: fn(rules: [PredicateInfo]) -> String { json_schema_field(rules, "") }
 
 priv predicate_json_put_bound: fn(keys: ^[String], by_key: ^[String:{num: Float, text: String}], key: String, num: Float, text: String, keep_max: Bool) {
@@ -1207,18 +1318,28 @@ priv predicate_json_quote: fn(text: String) -> String {
 // ---------------------------------------------------------------------------
 // Schema snapshot lines and testgen domains.
 
-// A rule's published-schema line: `check <path>: <source>`, `*` for the
-// value itself, so a snapshot diff names a tightened rule.
+/// A rule's published-schema line: `check <path>: <source>`, `*` for the
+/// value itself, so a snapshot diff names a tightened rule.
+///
+/// ```jet
+/// rule: PredicateInfo.of(.Check, "", "age", "adult", ".age >= 18")
+/// schema_line(rule) // => check age: .age >= 18
+/// ```
 schema_line: fn(rule: PredicateInfo) -> String {
     path: if rule.path == "" { "*" } else { rule.path.copy() }
     "check {path}: {rule.source()}"
 }
 
-// The integer range `rules` leave the Int field `field`, inside `low` to
-// `high` inclusive: each `.field op n` conjunct narrows it, and any other
-// rule leaves it alone. A caller that draws values within the range alone
-// (testgen) admits a type only when every rule is such bounds, so every
-// value in the range then passes `holds`.
+/// The integer range `rules` leave the Int field `field`, inside `low` to
+/// `high` inclusive: each `.field op n` conjunct narrows it, and any other
+/// rule leaves it alone. A caller that draws values within the range alone
+/// (testgen) admits a type only when every rule is such bounds, so every
+/// value in the range then passes `holds`.
+///
+/// ```jet
+/// rule: PredicateInfo.of(.Check, "", "age", "adult", ".age >= 18")
+/// int_domain([PredicateInfo]{rule}, "age", 0, 120).low // => 18
+/// ```
 int_domain: fn(rules: [PredicateInfo], field: String, low: Int, high: Int) -> {low: Int, high: Int} {
     ^lo: low
     ^hi: high
@@ -1259,9 +1380,13 @@ PredicateLinear: struct {
     constant: Int,
 }
 
-// The conjuncts of `expr` that are linear comparisons of Int paths and
-// literals, each moved to `terms op constant`; the others carry no fact the
-// solver reads.
+/// The conjuncts of `expr` that are linear comparisons of Int paths and
+/// literals, each moved to `terms op constant`; the others carry no fact the
+/// solver reads.
+///
+/// ```jet
+/// linear_facts(lift(".age >= 18", "", None)).len() // => 1
+/// ```
 linear_facts: fn(expr: PredicateExpr) -> [PredicateLinear] {
     ^out: [PredicateLinear]{}
     loop conjunct in predicate_conjuncts(expr, expr.root) {
@@ -1276,9 +1401,13 @@ linear_facts: fn(expr: PredicateExpr) -> [PredicateLinear] {
     out
 }
 
-// Every conjunct of `expr` as a linear fact, or None when one conjunct is
-// not one (a `!=`, a disjunction, a call, a length): the prover proves a
-// rule only when it reads the whole rule.
+/// Every conjunct of `expr` as a linear fact, or None when one conjunct is
+/// not one (a `!=`, a disjunction, a call, a length): the prover proves a
+/// rule only when it reads the whole rule.
+///
+/// ```jet
+/// linear_rule(lift(".age >= 18", "", None)) != None // => true
+/// ```
 linear_rule: fn(expr: PredicateExpr) -> [PredicateLinear]? {
     facts: linear_facts(expr)
     if facts.len() != predicate_conjuncts(expr, expr.root).len() { return None }
@@ -1343,21 +1472,28 @@ PredicateBinding: struct {
     value: PredicateExpr,
 }
 
-// What a value built from `fields` makes of `rule` where every condition of
-// `guards` holds (each read by `lift` with unbound names, as `age >= 18`).
-// Each field the rule reads is replaced by the expression it is built from,
-// and then each conjunct of the rule
-// - holds when it is spelled exactly as a conjunct of a guard
-//   (`.name.len() > 0` of `Person{name: name}` under `name.len() > 0`);
-// - else is computed when it reads only literals (a value built from
-//   literals, `Person{name: "Ada"}` for `.name.len() > 0`), as `holds`
-//   computes it (predicate_fold);
-// - else is decided when it is a linear comparison of Int literals and local
-//   names: each guard conjunct with one name bounds that name, and the
-//   conjunct's sum is bounded over those bounds;
-// - else is Unknown.
-// Unknown is the sound answer whenever the facts can't decide, and a field
-// the rule reads but `fields` doesn't build is Unknown too.
+/// What a value built from `fields` makes of `rule` where every condition of
+/// `guards` holds (each read by `lift` with unbound names, as `age >= 18`).
+/// Each field the rule reads is replaced by the expression it is built from,
+/// and then each conjunct of the rule
+/// - holds when it is spelled exactly as a conjunct of a guard
+///   (`.name.len() > 0` of `Person{name: name}` under `name.len() > 0`);
+/// - else is computed when it reads only literals (a value built from
+///   literals, `Person{name: "Ada"}` for `.name.len() > 0`), as `holds`
+///   computes it (predicate_fold);
+/// - else is decided when it is a linear comparison of Int literals and local
+///   names: each guard conjunct with one name bounds that name, and the
+///   conjunct's sum is bounded over those bounds;
+/// - else is Unknown.
+/// Unknown is the sound answer whenever the facts can't decide, and a field
+/// the rule reads but `fields` doesn't build is Unknown too.
+///
+/// ```jet
+/// rule: lift(".age >= 18", "", None)
+/// fields: [PredicateBinding]{PredicateBinding{field: "age", value: lift("x", "", None)}}
+/// guards: [PredicateExpr]{lift("x >= 21", "", None)}
+/// prove(rule, fields, guards) == .Holds // => true
+/// ```
 prove: fn(rule: PredicateExpr, fields: [PredicateBinding], guards: [PredicateExpr]) -> PredicateVerdict {
     built: predicate_substituted(rule, fields) ?? return PredicateVerdict.Unknown
     ^facts: [PredicateLinear]{}
@@ -1527,9 +1663,15 @@ priv predicate_shifted: fn(node: PredicateNode, offset: Int) -> PredicateNode {
     moved
 }
 
-// Whether `facts` decide `goal`. Each fact over one path bounds it; the
-// goal's sum is bounded over those bounds, a path with no bound leaving its
-// side open.
+/// Whether `facts` decide `goal`. Each fact over one path bounds it; the
+/// goal's sum is bounded over those bounds, a path with no bound leaving its
+/// side open.
+///
+/// ```jet
+/// facts: linear_facts(lift(".age >= 21", "", None))
+/// goal: linear_facts(lift(".age >= 18", "", None))[0].copy()
+/// decide(facts, goal) == .Holds // => true
+/// ```
 decide: fn(facts: [PredicateLinear], goal: PredicateLinear) -> PredicateVerdict {
     ^low: Int?{Val(0)}
     ^high: Int?{Val(0)}

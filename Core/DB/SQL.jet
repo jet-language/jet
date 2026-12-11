@@ -21,12 +21,12 @@ package: {
 // not in this worktree's fixed numeric registry. No native DB route is
 // implemented by this module.
 use {
+    core.grammar.[Grammar]
+    core.grammar.sink.[GrammarSink]
     sql_text: core.text.runtime.kernel_unicode_string
-    sql_assets: core.text.runtime.unicode_assets
-    sql_whitespace: core.text.runtime.assets.unicode_white_space
     sql_math: core.math
     sql_fixed: core.prelude.runtime.kernel_fixed_arithmetic
-    internal.[sql_error, push_token, ascii_alpha, keyword, clause_keyword, token_at, token_is, parse_alias, parse_select_item, projection_shape_error, decimal_magnitude, parse_count, parse_i64, parse_float, group_field, order_column_error, query_shape_error, float_compare, sql_number, sql_escape, sql_group_key, sum_add, sum_i64, count_increment, count_cast, sql_project_group, source_indices_compare, reverse_order, validate_sql_query_schema, sql_compare, sql_compare_values, aggregate_name, has_aggregate, value_number]
+    internal.[sql_error, ascii_alpha, keyword, projection_shape_error, decimal_magnitude, parse_count, parse_i64, parse_float, group_field, order_column_error, query_shape_error, float_compare, sql_number, sql_escape, sql_group_key, sum_add, sum_i64, count_increment, count_cast, sql_project_group, source_indices_compare, reverse_order, validate_sql_query_schema, sql_compare, sql_compare_values, aggregate_name, has_aggregate, value_number]
 }
 
 #Equatable
@@ -92,8 +92,60 @@ JetSQLSelectItem: enum {
     assert(JetSQLSelectItem.Wildcard.field() == None)
 }
 
-/// The SQL text split into tokens, quotes and comments honored; the byte
-/// cursor advances only by the canonical decoder.
+#Allow(Jet.RawMultilineHtml, "SQL token grammar uses `<` and `>` comparison operators")
+priv TokenStream: Grammar{
+        token_stream     : items+=tok_item* EOF ;
+        tok_item         : text=SQ_STR # Sq
+                         | text=DQ_STR # Dq
+                         | text=OP # Op
+                         | text=PUNCT # Punct
+                         | text=WORD # Word
+                         | text=MINUS # Minus
+                         | text=SLASH # Slash
+                         ;
+
+        LINE_COMMENT     : '--' [^\n]* -> skip ;
+        BLOCK_COMMENT    : '/*' ([^*] | '*' [^/])* '*/' -> skip ;
+        WS               : \p{White_Space}+ -> skip ;
+        SQ_STR           : '\'' ('\'\'' | [^'])* '\'' ;
+        DQ_STR           : '"' ('""' | [^"])* '"' ;
+        OP               : '==' | '!=' | '>=' | '<=' | '=' | '!' | '>' | '<' ;
+        PUNCT            : ',' | '(' | ')' | ';' ;
+        WORD             : ([^\p{White_Space},();=!><'"\-/] | '-' [^\p{White_Space},();=!><'"\-/] | '/' [^\p{White_Space},();=!><'"\-/*])+ ;
+        MINUS            : '-' ;
+        SLASH            : '/' ;
+}
+
+priv SQLTokenSink: struct {
+    bytes: [U8],
+    tokens: [String],
+    unclosed_comment: Bool,
+
+    impl GrammarSink {
+        open: fn(^self, _rule: Int) {}
+        close: fn(^self, _rule: Int) {}
+
+        token: fn(^self, kind: Int, start: Int, end: Int) {
+            if self.unclosed_comment { return }
+            tok: TokenStreamToken.from_int(kind) !! TokenStreamToken.Eof
+            if tok == {
+                .Ws | .LineComment | .BlockComment | .Eof -> {}
+                .Slash -> {
+                    if end < self.bytes.len() && self.bytes[end] == (U8{42}) {
+                        self.unclosed_comment = true
+                        return
+                    }
+                    self.tokens.push(String.from_bytes(self.bytes[start..<end]) !! panic("SQL token slice produced invalid UTF-8"))
+                }
+                .SqStr | .DqStr | .Op | .Punct | .Word | .Minus -> {
+                    self.tokens.push(String.from_bytes(self.bytes[start..<end]) !! panic("SQL token slice produced invalid UTF-8"))
+                }
+            }
+        }
+    }
+}
+
+/// The SQL text split into tokens, quotes and comments honored.
 ///
 /// ```jet
 /// tokens: sql_tokens("SELECT name FROM people") !! [String]{}
@@ -102,79 +154,23 @@ JetSQLSelectItem: enum {
 /// ```
 sql_tokens: fn(sql: String) -> [String] Err! {
     raw: sql_text.utf8_bytes(sql)
-    whitespace: sql_whitespace.UNICODE_WHITE_SPACE
-    ^tokens: [String]{}
-    ^token: [U8]{}
-    ^quote: 0
-    ^line_comment: false
-    ^block_comment: false
-    ^at: 0
-    loop at < raw.len() {
-        ch: sql_text.scalar_at(raw, at)
-        at += sql_text.utf8_width_at(raw, at)
-        peek: if at < raw.len() { sql_text.scalar_at(raw, at) } else { -1 }
-        if line_comment {
-            if ch == 10 { line_comment = false }
-            skip
-        }
-        if block_comment {
-            if ch == 42 && peek == 47 {
-                at += sql_text.utf8_width_at(raw, at)
-                block_comment = false
+    ^sink: SQLTokenSink{bytes: raw.copy(), tokens: [String]{}, unclosed_comment: false}
+    if TokenStream.parse_into(sql, ^sink) == .Err(error) {
+        if error.offset >= 0 && error.offset < raw.len() {
+            ch: raw[error.offset]
+            if ch == (U8{39}) || ch == (U8{34}) {
+                return Err(sql_error("SQL string literal is missing its closing quote"))
             }
-            skip
-        }
-        if quote != 0 {
-            sql_text.append_cp(^token, ch)
-            if ch == quote {
-                if peek == quote {
-                    sql_text.append_cp(^token, peek)
-                    at += sql_text.utf8_width_at(raw, at)
-                } else { quote = 0 }
+            if ch == (U8{47}) && error.offset + 1 < raw.len() && raw[error.offset + 1] == (U8{42}) {
+                return Err(sql_error("SQL block comment is missing its closing `*/`"))
             }
-            skip
         }
-        if ch == 45 && peek == 45 {
-            at += sql_text.utf8_width_at(raw, at)
-            token = push_token(^tokens, token)
-            line_comment = true
-            skip
-        }
-        if ch == 47 && peek == 42 {
-            at += sql_text.utf8_width_at(raw, at)
-            token = push_token(^tokens, token)
-            block_comment = true
-            skip
-        }
-        if {
-            ch == 39 || ch == 34 -> {
-                quote = ch
-                sql_text.append_cp(^token, ch)
-            }
-            sql_assets.asset_contains(whitespace, ch) -> token = push_token(^tokens, token)
-            ch == 44 || ch == 40 || ch == 41 || ch == 59 -> {
-                token = push_token(^tokens, token)
-                ^single: [U8]{}
-                sql_text.append_cp(^single, ch)
-                tokens.push(String.from_bytes(single) !! panic("SQL punctuation builder produced invalid UTF-8"))
-            }
-            ch == 61 || ch == 33 || ch == 62 || ch == 60 -> {
-                token = push_token(^tokens, token)
-                ^op: [U8]{}
-                sql_text.append_cp(^op, ch)
-                if peek == 61 {
-                    sql_text.append_cp(^op, peek)
-                    at += sql_text.utf8_width_at(raw, at)
-                }
-                tokens.push(String.from_bytes(op) !! panic("SQL operator builder produced invalid UTF-8"))
-            }
-            else -> sql_text.append_cp(^token, ch)
-        }
+        return Err(sql_error("SQL token syntax error at offset {error.offset}"))
     }
-    if quote != 0 { return Err(sql_error("SQL string literal is missing its closing quote")) }
-    if block_comment { return Err(sql_error("SQL block comment is missing its closing `*/`")) }
-    _: push_token(^tokens, token)
-    tokens
+    if sink.unclosed_comment {
+        return Err(sql_error("SQL block comment is missing its closing `*/`"))
+    }
+    sink.tokens.move()
 }
 
 /// `value` without its matching ASCII quotes, a doubled quote collapsed;
@@ -248,6 +244,113 @@ JetSQLQuery: struct {
     limit: Int?,
 }
 
+#Allow(Jet.RawMultilineHtml, "SQL query grammar uses `<` and `>` comparison operators")
+priv QueryStmt: Grammar{
+        query_stmt    : 'SELECT'i items+=q_item (',' items+=q_item)* 'FROM'i source=q_ident where_part=q_where? group_part=q_group? order_part=q_order? limit_part=q_limit? ';'? EOF ;
+        q_item        : '*' # Wildcard
+                      | head=q_ident tail=q_tail? alias=q_alias? # Expr
+                      ;
+        q_tail        : '(' arg=q_arg ')' ;
+        q_arg         : '*' # Star
+                      | col=q_ident # Col
+                      ;
+        q_alias       : 'AS'i name=q_ident # As
+                      | name=q_ident # Bare
+                      ;
+        q_where       : 'WHERE'i field=q_ident op=CMP_OP value=q_val ;
+        q_val         : text=NUMBER # Num
+                      | text=QMARK # Hole
+                      | name=q_ident # Ident
+                      ;
+        q_group       : 'GROUP'i 'BY'i keys+=q_gkey (',' keys+=q_gkey)* ;
+        q_gkey        : text=NUMBER # Ordinal
+                      | field=q_ident # Field
+                      ;
+        q_order       : 'ORDER'i 'BY'i target=q_otarget dir=q_odir? ;
+        q_otarget     : text=NUMBER # Ordinal
+                      | field=q_ident # Field
+                      ;
+        q_odir        : 'ASC'i # Asc
+                      | 'DESC'i # Desc
+                      ;
+        q_limit       : 'LIMIT'i count=NUMBER ;
+        q_ident       : text=IDENT # Bare
+                      | text=SQ_STR # Sq
+                      | text=DQ_STR # Dq
+                      ;
+
+        LINE_COMMENT  : '--' [^\n]* -> skip ;
+        BLOCK_COMMENT : '/*' ([^*] | '*' [^/])* '*/' -> skip ;
+        WS            : \p{White_Space}+ -> skip ;
+        SQ_STR        : '\'' ('\'\'' | [^'])* '\'' ;
+        DQ_STR        : '"' ('""' | [^"])* '"' ;
+        CMP_OP        : '!=' | '>=' | '<=' | '=' | '>' | '<' ;
+        QMARK         : '?' ;
+        NUMBER        : [+\-]? [0-9]+ ('.' [0-9]+)? ([eE] [+\-]? [0-9]+)? ;
+        IDENT         : [A-Za-z_] [A-Za-z0-9_.$]* ;
+}
+
+priv sql_q_ident_raw: fn(id: QIdent) -> String {
+    if id == {
+        .Bare(text) -> text.copy()
+        .Sq(text) -> text.copy()
+        .Dq(text) -> text.copy()
+    }
+}
+
+priv sql_q_val_raw: fn(value: QVal) -> String {
+    if value == {
+        .Num(text) -> text.copy()
+        .Hole(text) -> text.copy()
+        .Ident(id) -> sql_q_ident_raw(id)
+    }
+}
+
+priv sql_q_alias_name: fn(alias: QAlias?) -> String? Err! {
+    chosen: alias.copy() ?? return Ok(None)
+    raw: if chosen == {
+        .As(name) -> sql_q_ident_raw(name)
+        .Bare(name) -> sql_q_ident_raw(name)
+    }
+    name: identifier(Val(raw), "SELECT alias") !! return Err(err)
+    Ok(Val(name))
+}
+
+priv sql_q_project_item: fn(item: QItem) -> JetSQLSelectItem Err! {
+    if item == {
+        .Wildcard -> Ok(JetSQLSelectItem.Wildcard)
+        .Expr(head, tail, alias) -> {
+            name: identifier(Val(sql_q_ident_raw(head)), "SELECT column or function") !! return Err(err)
+            alias_name: sql_q_alias_name(alias) !! return Err(err)
+            call: tail.copy() ?? return Ok(JetSQLSelectItem.Field{field: name, alias: alias_name})
+            ^function: JetSQLAggregate.Count
+            lower: sql_text.ascii_lower(name)
+            if lower == {
+                "count" -> function = JetSQLAggregate.Count
+                "sum" -> function = JetSQLAggregate.Sum
+                "avg" -> function = JetSQLAggregate.Avg
+                "average" -> function = JetSQLAggregate.Avg
+                "min" -> function = JetSQLAggregate.Min
+                "max" -> function = JetSQLAggregate.Max
+                else -> return Err(sql_error("unsupported SQL aggregate `{name}`; accepted functions are COUNT, SUM, AVG, MIN, and MAX"))
+            }
+            ^field: String?{None}
+            if call.arg == {
+                .Star -> {
+                    if function != JetSQLAggregate.Count {
+                        return Err(sql_error("SQL `*` is only valid inside COUNT(*)"))
+                    }
+                }
+                .Col(col) -> {
+                    column: identifier(Val(sql_q_ident_raw(col)), "aggregate column") !! return Err(err)
+                    field = Val(column)
+                }
+            }
+            Ok(JetSQLSelectItem.Aggregate{function: function, field: field, alias: alias_name})
+        }
+    }
+}
+
 /// One SELECT statement parsed; one final terminator is removed, not all.
 ///
 /// ```jet
@@ -256,112 +359,58 @@ JetSQLQuery: struct {
 /// query.limit ?? 0 // => 2
 /// ```
 parse_sql_query: fn(sql: String) -> JetSQLQuery Err! {
-    trimmed: sql_text.trim(sql)  // #4303
-    ^tokens: sql_tokens(trimmed) !! return Err(err)
-    if tokens.len() > 0 && tokens[tokens.len() - 1] == ";" { _: tokens.pop() }
-    if tokens.len() == 0 { return Err("SQL query is empty") }
-    if !keyword(tokens[0], "select") { return Err("SQL query needs a SELECT statement") }
-    ^cursor: 1
+    trimmed: sql_text.trim(sql)
+    if trimmed == "" { return Err("SQL query is empty") }
+    parsed: QueryStmt.parse(trimmed) !! {
+        return Err("SQL query syntax error at offset {err.offset}")
+    }
     ^projection: [JetSQLSelectItem]{}
-    loop {
-        parsed: parse_select_item(tokens, cursor) !! return Err(err)
-        projection.push(parsed.item.copy())
-        cursor = parsed.cursor
-        if !token_is(tokens, cursor, ",") { break }
-        cursor += 1
-        // The trailing-comma test is deliberately case-sensitive.
-        if token_is(tokens, cursor, "from") { return Err("SQL SELECT has a trailing comma") }
+    loop item in parsed.items {
+        projected: sql_q_project_item(item) !! return Err(err)
+        projection.push(projected)
     }
-    from: token_at(tokens, cursor) ?? return Err("SQL query needs `FROM source` after its projection")
-    if !keyword(from, "from") { return Err("SQL query needs `FROM source` after its projection") }
-    cursor += 1
-    source: identifier(token_at(tokens, cursor), "source after FROM") !! return Err(err)
-    cursor += 1
-    ^query: JetSQLQuery{source: source, projection: projection, group_by: [JetSQLGroupKey]{}, filter: None, order: None, limit: None}
-    ^stage: U8{0}
-    loop cursor < tokens.len() {
-        clause: tokens[cursor]  // #4500
-        if keyword(clause, "where") {
-            if stage > (U8{1}) || query.filter != None {
-                return Err("SQL query has an out-of-order or repeated WHERE clause")
-            }
-            stage = U8{1}
-            field: identifier(token_at(tokens, cursor + 1), "WHERE field") !! return Err(err)
-            operator: token_at(tokens, cursor + 2) ?? return Err("SQL WHERE needs `field operator value`")
-            if operator != "=" && operator != "!=" && operator != ">" && operator != ">=" && operator != "<" && operator != "<=" {
-                return Err("SQL WHERE operator must be one of `=`, `!=`, `>`, `>=`, `<`, or `<=`")
-            }
-            value: token_at(tokens, cursor + 3) ?? return Err("SQL WHERE needs `field operator value`")
-            if clause_keyword(value) || value == "," || value == ")" {
-                return Err("SQL WHERE needs a literal value")
-            }
-            query.filter = Val({field: field, operator: operator.copy(), value: value.copy()})
-            cursor += 4
-            skip
-        }
-        if keyword(clause, "group") {
-            if stage > (U8{2}) || query.group_by.len() != 0 {
-                return Err("SQL query has an out-of-order or repeated GROUP BY clause")
-            }
-            by: token_at(tokens, cursor + 1) ?? return Err("SQL GROUP BY needs `GROUP BY field[, field]`")
-            if !keyword(by, "by") { return Err("SQL GROUP BY needs `GROUP BY field[, field]`") }
-            stage = U8{2}
-            cursor += 2
-            loop {
-                token: token_at(tokens, cursor) ?? return Err("SQL GROUP BY needs a field or ordinal")
-                if clause_keyword(token) || token == "," {
-                    return Err("SQL GROUP BY needs a field or ordinal")
-                }
-                if parse_count(token) == .Val(ordinal) {
+    source: identifier(Val(sql_q_ident_raw(parsed.source)), "source after FROM") !! return Err(err)
+    filter: if parsed.where_part == .Val(clause) {
+        field: identifier(Val(sql_q_ident_raw(clause.field)), "WHERE field") !! return Err(err)
+        Val({field: field, operator: clause.op.copy(), value: sql_q_val_raw(clause.value)})
+    } else {
+        None
+    }
+    ^group_by: [JetSQLGroupKey]{}
+    if parsed.group_part == .Val(clause) {
+        loop key in clause.keys {
+            if key == {
+                .Ordinal(raw) -> {
+                    ordinal: parse_count(raw) ?? return Err("SQL GROUP BY needs a field or ordinal")
                     if ordinal == 0 { return Err("SQL GROUP BY ordinals start at one") }
-                    query.group_by.push(.Ordinal(ordinal))
-                } else {
-                    field: identifier(Val(token), "GROUP BY field") !! return Err(err)
-                    query.group_by.push(.Field(field))
+                    group_by.push(.Ordinal(ordinal))
                 }
-                cursor += 1
-                if !token_is(tokens, cursor, ",") { break }
-                cursor += 1
-            }
-            skip
-        }
-        if keyword(clause, "order") {
-            if stage > (U8{3}) || query.order != None {
-                return Err("SQL query has an out-of-order or repeated ORDER BY clause")
-            }
-            by: token_at(tokens, cursor + 1) ?? return Err("SQL ORDER BY needs `ORDER BY field [ASC|DESC]`")
-            if !keyword(by, "by") { return Err("SQL ORDER BY needs `ORDER BY field [ASC|DESC]`") }
-            stage = U8{3}
-            token: token_at(tokens, cursor + 2) ?? return Err("SQL ORDER BY needs a field")
-            field: if parse_count(token) != None { token.copy() } else { identifier(Val(token), "ORDER BY field") !! return Err(err) }
-            ^descending: false
-            ^explicit: false
-            if token_at(tokens, cursor + 3) == .Val(direction) {
-                if keyword(direction, "asc") { explicit = true } else if keyword(direction, "desc") {
-                    descending = true
-                    explicit = true
-                } else if !clause_keyword(direction) {
-                    return Err("SQL ORDER BY direction must be `ASC` or `DESC`")
+                .Field(id) -> {
+                    field: identifier(Val(sql_q_ident_raw(id)), "GROUP BY field") !! return Err(err)
+                    group_by.push(.Field(field))
                 }
             }
-            query.order = Val({field: field, descending: descending})
-            cursor += if explicit { 4 } else { 3 }
-            skip
         }
-        if keyword(clause, "limit") {
-            if stage > (U8{4}) || query.limit != None {
-                return Err("SQL query has an out-of-order or repeated LIMIT clause")
-            }
-            stage = U8{4}
-            token: token_at(tokens, cursor + 1) ?? return Err("SQL LIMIT needs a non-negative integer")
-            limit: parse_count(token) ?? return Err("SQL LIMIT needs a non-negative integer")
-            query.limit = Val(limit)
-            cursor += 2
-            skip
-        }
-        if clause == ";" { return Err("SQL statement has more than one terminator") }
-        return Err("unsupported SQL clause `{clause}`; accepted clauses are WHERE, GROUP BY, ORDER BY, and LIMIT")
     }
+    order: if parsed.order_part == .Val(clause) {
+        field: if clause.target == {
+            .Ordinal(raw) -> {
+                if parse_count(raw) == None { return Err("SQL ORDER BY needs a field") }
+                raw.copy()
+            }
+            .Field(id) -> identifier(Val(sql_q_ident_raw(id)), "ORDER BY field") !! return Err(err)
+        }
+        descending: if clause.dir == .Val(.Desc) { true } else { false }
+        Val({field: field, descending: descending})
+    } else {
+        None
+    }
+    ^limit: Int?{None}
+    if parsed.limit_part == .Val(clause) {
+        parsed_limit: parse_count(clause.count) ?? return Err("SQL LIMIT needs a non-negative integer")
+        limit = Val(parsed_limit)
+    }
+    query: JetSQLQuery{source: source, projection: projection, group_by: group_by, filter: filter, order: order, limit: limit}
     if query_shape_error(query) == .Val(message) { return Err(message) }
     query
 }
@@ -739,14 +788,6 @@ priv internal: module {
     // Identity; each caller uses the canonical Err rail.
     sql_error: fn(message: ^^String) -> String { message }
 
-    // One scalar-builder buffer; no scalar list/parser.
-    push_token: fn(tokens: ^[String], token: [U8]) -> [U8] {
-        if token.len() > 0 {
-            tokens.push(String.from_bytes(token) !! panic("SQL token builder produced invalid UTF-8"))
-        }
-        [U8]{}
-    }
-
     ascii_alpha: fn(cp: Int) -> Bool { (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) }
 
     // ASCII-insensitive keywords only; Unicode case folding is not SQL grammar.
@@ -760,83 +801,6 @@ priv internal: module {
             if byte != wanted[i] { return false }
         }
         true
-    }
-
-    clause_keyword: fn(token: String) -> Bool {
-        keyword(token, "from") || keyword(token, "where") || keyword(token, "group") || keyword(token, "order") || keyword(token, "limit") || token == ";"
-    }
-
-    token_at: fn(tokens: [String], at: Int) -> String? {
-        if at < 0 || at >= tokens.len() { return None }
-        Val(tokens[at].copy())
-    }
-
-    token_is: fn(tokens: [String], at: Int, expected: String) -> Bool {
-        if token_at(tokens, at) == .Val(token) { return token == expected }
-        false
-    }
-
-    // The next cursor is a scalar tuple, not an owner.
-    parse_alias: fn(tokens: [String], cursor: Int) -> {alias: String?, cursor: Int} Err! {
-        if token_at(tokens, cursor) == .Val(token) {
-            if keyword(token, "as") {
-                alias: identifier(token_at(tokens, cursor + 1), "SELECT alias") !! return Err(err)
-                return {alias: Val(alias), cursor: cursor + 2}
-            }
-            if token != "," && !clause_keyword(token) {
-                alias: identifier(Val(token), "SELECT alias") !! return Err(err)
-                return {alias: Val(alias), cursor: cursor + 1}
-            }
-        }
-        {alias: None, cursor: cursor}
-    }
-
-    // No GROUP/ORDER/LIMIT or width assumptions.
-    parse_select_item: fn(tokens: [String], cursor: Int) -> {item: JetSQLSelectItem, cursor: Int} Err! {
-        first: token_at(tokens, cursor) ?? return Err(sql_error("SQL SELECT needs a projection"))
-        ^at: cursor + 1
-        if first == "*" {
-            if token_at(tokens, at) == .Val(next_token) {
-                if keyword(next_token, "as") {
-                    return Err(sql_error("SQL wildcard projection cannot have an alias"))
-                }
-            }
-            return {item: JetSQLSelectItem.Wildcard, cursor: at}
-        }
-        name: identifier(Val(first), "SELECT column or function") !! return Err(err)
-        if !token_is(tokens, at, "(") {
-            alias: parse_alias(tokens, at) !! return Err(err)
-            return {item: JetSQLSelectItem.Field{field: name.copy(), alias: alias.alias.copy()}, cursor: alias.cursor}
-        }
-        at += 1
-        ^function: JetSQLAggregate.Count
-        lower: sql_text.ascii_lower(name)
-        if lower == {
-            "count" -> function = JetSQLAggregate.Count
-            "sum" -> function = JetSQLAggregate.Sum
-            "avg" -> function = JetSQLAggregate.Avg
-            "average" -> function = JetSQLAggregate.Avg
-            "min" -> function = JetSQLAggregate.Min
-            "max" -> function = JetSQLAggregate.Max
-            else -> return Err(sql_error("unsupported SQL aggregate `{name}`; accepted functions are COUNT, SUM, AVG, MIN, and MAX"))
-        }
-        ^field: String?{None}
-        if token_is(tokens, at, "*") {
-            at += 1
-            if function != JetSQLAggregate.Count {
-                return Err(sql_error("SQL `*` is only valid inside COUNT(*)"))
-            }
-        } else {
-            column: identifier(token_at(tokens, at), "aggregate column") !! return Err(err)
-            field = Val(column)
-            at += 1
-        }
-        if !token_is(tokens, at, ")") {
-            return Err(sql_error("SQL aggregate call is missing its closing `)`"))
-        }
-        at += 1
-        alias: parse_alias(tokens, at) !! return Err(err)
-        {item: JetSQLSelectItem.Aggregate{function: function, field: field, alias: alias.alias.copy()}, cursor: alias.cursor}
     }
 
     // Kept as its independently tested prefix; full query validation below

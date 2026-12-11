@@ -23,6 +23,7 @@ use jet_foundation.[
     Name,
     NameTable,
     Program,
+    SemaNameCase,
     Span,
     StrPart,
     SymbolKind,
@@ -72,6 +73,7 @@ use jet_foundation.[
     name_index,
     name_intern,
     name_table_sized,
+    sema_casing_has_case,
     type_identity_key,
     type_name,
     types_intern_syntax,
@@ -90,7 +92,7 @@ use jet_foundation.[
 // bound.
 
 SemaGenericModuleParam: enum {
-    Type(name: String, bound: String?),
+    Type(name: String, bounds: [String]),
     Value(name: String, ty: Type),
     Invalid,
 }
@@ -130,12 +132,25 @@ SemaGenericModuleNode: struct {
 // module alias or a generic module (sema_generic_modules_written); every
 // other module has nothing to check. By now every valid alias in `graph` is
 // an expanded instance (`sema_generic_modules_expand`).
+sema_genmod_insert_diagnostic: fn(diagnostics: ^[Diagnostic], diagnostic: ^^Diagnostic) {
+    if (diagnostic.code == "E0357" || diagnostic.code == "E0358") && diagnostic.span == .Val(new_span) {
+        loop index in 0..<diagnostics.len() {
+            existing: diagnostics[index]
+            if existing.source_path == diagnostic.source_path && (existing.code == "E0357" || existing.code == "E0358") && existing.span == .Val(old_span) && old_span.start > new_span.start {
+                diagnostics.insert(index, ^^diagnostic)
+                return
+            }
+        }
+    }
+    diagnostics.push(diagnostic)
+}
+
 sema_generic_modules_check: fn(graph: ^SemaRegistrationGraph, inputs: [SemaRegistrationModuleInput]) {
     per_module: sema_generic_modules_collect(graph, inputs)
     ^module_index: 0
     loop diagnostics in per_module.move() {
         loop diagnostic in diagnostics.move() {
-            graph.diagnostics.push(sema_diagnostic_with_source_location(diagnostic, graph.modules[module_index].source_segments))
+            sema_genmod_insert_diagnostic(^graph.diagnostics, sema_diagnostic_with_source_location(diagnostic, graph.modules[module_index].source_segments))
         }
         module_index += 1
     }
@@ -150,7 +165,7 @@ sema_generic_modules_collect: fn(graph: SemaRegistrationGraph, inputs: [SemaRegi
         ^check: SemaGenericModuleCheck{module_identity: graph.modules[module_row_index].module_identity, diagnostics: [Diagnostic]{}, seen: SemaKeyRows{}}
         ^templates: [SemaGenericModuleTemplate]{}
         if sema_genmod_written_input(inputs, graph.modules[module_row_index].module_identity) == .Val(index) {
-            templates = sema_genmod_collect_templates(graph.interner.names, inputs[index].program.tables, inputs[index].program.items, index, ^check)
+            templates = sema_genmod_collect_templates(graph, inputs[index].program.tables, inputs[index].program.items, index, inputs[index].check_casing, ^check)
         }
         templates_by_module.push(templates)
         output.push(check.diagnostics.copy())
@@ -195,14 +210,16 @@ sema_genmod_declares_modules: fn(items: [Item]) -> Bool {
     false
 }
 
-sema_genmod_collect_templates: fn(ast_names: NameTable, tables: ASTTables, written: [Item], input: Int, check: ^SemaGenericModuleCheck) -> [SemaGenericModuleTemplate] {
+sema_genmod_collect_templates: fn(graph: SemaRegistrationGraph, tables: ASTTables, written: [Item], input: Int, check_casing: Bool, check: ^SemaGenericModuleCheck) -> [SemaGenericModuleTemplate] {
+    ast_names: graph.interner.names
     enums: sema_genmod_enums(ast_names, written, [ModuleDef]{})
+    traits: sema_genmod_traits(ast_names, written, [ModuleDef]{})
     values: sema_genmod_const_values(ast_names, tables, written, SemaInlineTypes{}, enums)
     ^templates: [SemaGenericModuleTemplate]{}
     loop item in written {
         if item == .Module(definition) && ast_module_is_template(definition) {
             // copy: the template owns its `definition` and `values`; `written` and the next template keep theirs.
-            templates.push(SemaGenericModuleTemplate{definition: definition.copy(), params: sema_genmod_resolve_params(ast_names, definition, enums, ^check), values: values.copy(), input: input})
+            templates.push(SemaGenericModuleTemplate{definition: definition.copy(), params: sema_genmod_resolve_params(graph, traits, definition, enums, check_casing, ^check), values: values.copy(), input: input})
         }
     }
     templates
@@ -340,24 +357,104 @@ sema_genmod_const_values: fn(ast_names: NameTable, tables: ASTTables, items: [It
     values
 }
 
-sema_genmod_resolve_params: fn(ast_names: NameTable, definition: ModuleDef, enums: SemaGenericModuleEnums, check: ^SemaGenericModuleCheck) -> [SemaGenericModuleParam] {
+sema_genmod_traits: fn(ast_names: NameTable, items: [Item], nested: [ModuleDef]) -> NameTable {
+    ^traits: name_table_sized(2)
+    sema_genmod_collect_traits(ast_names, items, ^traits)
+    loop definition in nested {
+        if definition.body == .Val(body) { sema_genmod_collect_traits(ast_names, body, ^traits) }
+    }
+    traits
+}
+
+sema_genmod_collect_traits: fn(ast_names: NameTable, items: [Item], traits: ^NameTable) {
+    loop item in items {
+        if item == .Trait(definition) {
+            ^_: name_intern(^traits, ast_name_text(ast_names, definition.name))
+        }
+    }
+}
+
+sema_genmod_is_declared_trait: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, local_traits: NameTable, name: String) -> Bool {
+    if name_find(local_traits, name) != None { return true }
+    ^type_delta: [InternerDelta]{}
+    if sema_type_graph_lookup_symbol(^type_delta, graph, module_identity, name) == .Val(resolved) {
+        return sema_resolved_kind(graph, resolved) == SymbolKind.Trait
+    }
+    sema_type_builtin_trait_symbol(name) != None
+}
+
+sema_genmod_check_type_param_casing: fn(param_name: String, name_span: Span, check_casing: Bool, check: ^SemaGenericModuleCheck) {
+    if !check_casing { return }
+    ^diags: [Diagnostic]{}
+    sema_casing_pascal(param_name, name_span, "type parameter", ^diags)
+    loop diagnostic in diags.move() { sema_genmod_push(^check, diagnostic) }
+}
+
+sema_genmod_check_value_param_casing: fn(param_name: String, name_span: Span, check_casing: Bool, check: ^SemaGenericModuleCheck) {
+    if !check_casing { return }
+    if sema_casing_has_case(param_name, SemaNameCase.Screaming) { return }
+    ^diags: [Diagnostic]{}
+    sema_casing_snake(param_name, name_span, "value parameter", ^diags)
+    loop diagnostic in diags.move() { sema_genmod_push(^check, diagnostic) }
+}
+
+sema_genmod_resolve_param_annotation: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, local_traits: NameTable, param_name: String, name_span: Span, ty: Type, enums: SemaGenericModuleEnums, check_casing: Bool, check: ^SemaGenericModuleCheck) -> SemaGenericModuleParam {
+    if sema_genmod_tier0_type(ty, enums) {
+        sema_genmod_check_value_param_casing(param_name, name_span, check_casing, ^check)
+        return SemaGenericModuleParam.Value{name: param_name.copy(), ty: ty.copy()}
+    }
+    if ty == {
+        .Named(bound_name) -> {
+            if sema_genmod_is_declared_trait(graph, module_identity, local_traits, bound_name) {
+                sema_genmod_check_type_param_casing(param_name, name_span, check_casing, ^check)
+                return SemaGenericModuleParam.Type{name: param_name.copy(), bounds: [String]{bound_name.copy()}}
+            }
+        }
+        .List(element) -> {
+            if element == .Named(bound_name) && sema_genmod_is_declared_trait(graph, module_identity, local_traits, bound_name) {
+                sema_genmod_check_type_param_casing(param_name, name_span, check_casing, ^check)
+                return SemaGenericModuleParam.Type{name: param_name.copy(), bounds: [String]{bound_name.copy()}}
+            }
+        }
+        .TraitObject(bound_names) -> {
+            ^valid: bound_names.len() > 0
+            ^bad_name: "[]"
+            loop bound_name in bound_names {
+                if !sema_genmod_is_declared_trait(graph, module_identity, local_traits, bound_name) {
+                    valid = false
+                    bad_name = bound_name.copy()
+                    break
+                }
+            }
+            if valid {
+                sema_genmod_check_type_param_casing(param_name, name_span, check_casing, ^check)
+                return SemaGenericModuleParam.Type{name: param_name.copy(), bounds: bound_names.copy()}
+            }
+            sema_genmod_push(^check, sema_error("E0856", name_span, "generic module value parameter `{param_name}` uses unsupported type `{bad_name}`", "value parameters admit only Bool, Int, Char, String, or a fieldless enum", "use a Tier-0 value type or a declared trait bound"))
+            return SemaGenericModuleParam.Invalid
+        }
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> {}
+    }
+    sema_genmod_push(^check, sema_error("E0856", name_span, "generic module value parameter `{param_name}` uses unsupported type `{sema_genmod_type_text(ty)}`", "value parameters admit only Bool, Int, Char, String, or a fieldless enum", "use a Tier-0 value type or a declared trait bound"))
+    SemaGenericModuleParam.Invalid
+}
+
+sema_genmod_resolve_params: fn(graph: SemaRegistrationGraph, local_traits: NameTable, definition: ModuleDef, enums: SemaGenericModuleEnums, check_casing: Bool, check: ^SemaGenericModuleCheck) -> [SemaGenericModuleParam] {
+    ast_names: graph.interner.names
+    module_identity: check.module_identity
     ^params: [SemaGenericModuleParam]{}
     loop param in definition.params {
         if param == {
-            .Type(name, _, bound) -> {
-                ^bound_name: String?{None}
-                if bound == .Val(bound_type) {
-                    if bound_type == .Named(trait_name) { bound_name = Val(trait_name.copy()) }
+            .Type(name, name_span, bound) -> {
+                param_name: ast_name_text(ast_names, name)
+                if bound == {
+                    .None -> { params.push(SemaGenericModuleParam.Type{name: param_name, bounds: [String]{}}) }
+                    .Val(ty) -> { params.push(sema_genmod_resolve_param_annotation(graph, module_identity, local_traits, param_name, name_span, ty, enums, check_casing, ^check)) }
                 }
-                params.push(SemaGenericModuleParam.Type{name: ast_name_text(ast_names, name), bound: bound_name})
             }
             .Value(name, name_span, ty) -> {
-                if sema_genmod_tier0_type(ty, enums) {
-                    params.push(SemaGenericModuleParam.Value{name: ast_name_text(ast_names, name), ty: ty.copy()})
-                } else {
-                    sema_genmod_push(^check, sema_error("E0856", name_span, "generic module value parameter `{ast_name_text(ast_names, name)}` uses unsupported type `{sema_genmod_type_text(ty)}`", "value parameters admit only Bool, Int, Char, String, or a fieldless enum", "use a Tier-0 value type, or make this a capitalized type parameter"))
-                    params.push(SemaGenericModuleParam.Invalid)
-                }
+                param_name: ast_name_text(ast_names, name)
+                params.push(sema_genmod_resolve_param_annotation(graph, module_identity, local_traits, param_name, name_span, ty, enums, check_casing, ^check))
             }
         }
     }
@@ -517,15 +614,24 @@ sema_genmod_arg_span: fn(arg: ModuleArg) -> Span {
 }
 
 // Whether a type implements a module bound. Only a bound that names a declared
-// trait is checked; a type that resolves to no declaration (a primitive, an
-// unknown name) implements no declared trait.
+// or compiler-owned trait is checked; a type with no nominal row and no
+// satisfied builtin/impl check does not satisfy the bound.
 sema_genmod_implements: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, ty: Type, bound: String) -> Bool {
-    resolved_bound: sema_registration_lookup_name(graph, module_identity, bound) ?? return true
-    if sema_resolved_kind(graph, resolved_bound) != SymbolKind.Trait { return true }
     ^type_delta: [InternerDelta]{}
+    if sema_type_graph_trait_symbol(^type_delta, graph, module_identity, bound) == None && sema_type_builtin_trait_symbol(bound) == None {
+        return true
+    }
     ty_id: types_intern_syntax(graph.interner, ^type_delta, ty)
-    if sema_type_resolve_nominal_row(^type_delta, graph, ty_id, module_identity) == None { return false }
-    sema_type_bound_satisfied(^type_delta, graph, ty_id, bound, module_identity) ?? true
+    if sema_type_bound_satisfied(^type_delta, graph, ty_id, bound, module_identity) == .Val(satisfied) {
+        return satisfied
+    }
+    sema_type_resolve_nominal_row(^type_delta, graph, ty_id, module_identity) != None
+}
+
+sema_genmod_is_type_name: fn(graph: SemaRegistrationGraph, module_identity: ModuleID, name: String) -> Bool {
+    resolved: sema_registration_lookup_name(graph, module_identity, name) ?? return false
+    kind: sema_resolved_kind(graph, resolved)
+    kind == SymbolKind.Type || kind == SymbolKind.Trait
 }
 
 sema_genmod_resolve_args: fn(graph: SemaRegistrationGraph, tables: ASTTables, alias: ModuleDef, template: SemaGenericModuleTemplate, values: SemaInlineTypes, enums: SemaGenericModuleEnums, check: ^SemaGenericModuleCheck) -> [SemaGenericModuleArg]? {
@@ -536,7 +642,7 @@ sema_genmod_resolve_args: fn(graph: SemaRegistrationGraph, tables: ASTTables, al
         span: sema_genmod_arg_span(arg)
         if param == {
             .Invalid -> return None
-            .Type(name, bound) -> {
+            .Type(name, bounds) -> {
                 ^ty: Type.Int
                 if arg == {
                     .Type(value, _) -> { ty = value.copy() }
@@ -551,7 +657,7 @@ sema_genmod_resolve_args: fn(graph: SemaRegistrationGraph, tables: ASTTables, al
                         }
                     }
                 }
-                if bound == .Val(trait_name) {
+                loop trait_name in bounds {
                     if !sema_genmod_implements(graph, check.module_identity, ty, trait_name) {
                         identity: sema_genmod_type_text(ty)
                         sema_genmod_push(^check, sema_error("E0852", span, "type argument `{identity}` does not satisfy `{trait_name}`", "generic module parameter `{name}` requires the `{trait_name}` bound", "pass a type that implements `{trait_name}`"))
@@ -573,8 +679,10 @@ sema_genmod_resolve_args: fn(graph: SemaRegistrationGraph, tables: ASTTables, al
                     }
                     .Type(value, _) -> {
                         if value == .Named(type_ident) {
-                            written = true
                             typed = sema_inline_type_of(values, type_ident)
+                            if typed != None || !sema_genmod_is_type_name(graph, check.module_identity, type_ident) {
+                                written = true
+                            }
                         }
                     }
                 }
@@ -719,7 +827,16 @@ sema_genmod_substitute_template: fn(definition: ModuleDef, names: [String], actu
     loop param in definition.params {
         if param == {
             .Type(name, name_span, bound) -> {
-                params.push(GenericModuleParam.Type{name: name, name_span: name_span, bound: bound.copy()})
+                ^updated_bound: Type?{None}
+                if bound == .Val(bound_ty) {
+                    tt: interner()
+                    ^td: [InternerDelta]{}
+                    ty_id: types_intern_syntax(tt, ^td, bound_ty)
+                    actual_ids: [loop actual in actuals { types_intern_syntax(tt, ^td, actual) }]
+                    sub_id: sema_inference_substitute_type(tt, ^td, ty_id, names, actual_ids)
+                    updated_bound = Val(types_syntax(tt, td, sub_id))
+                }
+                params.push(GenericModuleParam.Type{name: name, name_span: name_span, bound: updated_bound})
             }
             .Value(name, name_span, ty) -> {
                 tt: interner()
@@ -800,11 +917,17 @@ sema_genmod_instantiate_body: fn(graph: SemaRegistrationGraph, inputs: [SemaRegi
     // Nested templates close over the outer instance; their aliases resolve
     // now, with the outer arguments bound. An unknown nested target is left
     // to the instance body.
-    nested_enums: sema_genmod_enums(graph.interner.names, [Item]{}, nested_defs)
-    nested_templates: [loop nested in nested_defs.move() {
-        params: sema_genmod_resolve_params(graph.interner.names, nested, nested_enums, ^check)
-        SemaGenericModuleTemplate{definition: nested, params: params, values: values.copy(), input: input}
-    }]
+    ^nested_enums: enums.copy()
+    sema_genmod_collect_enums(graph.interner.names, body, ^nested_enums)
+    loop definition in nested_defs {
+        if definition.body == .Val(nested_body) { sema_genmod_collect_enums(graph.interner.names, nested_body, ^nested_enums) }
+    }
+    nested_traits: sema_genmod_traits(graph.interner.names, body, nested_defs)
+    ^nested_templates: [SemaGenericModuleTemplate]{}
+    loop nested in nested_defs.move() {
+        params: sema_genmod_resolve_params(graph, nested_traits, nested, nested_enums, inputs[input].check_casing, ^check)
+        nested_templates.push(SemaGenericModuleTemplate{definition: nested, params: params, values: values.copy(), input: input})
+    }
     loop nested_alias in sema_genmod_by_depth(graph.interner.names, nested_aliases) {
         resolved: sema_genmod_resolve_local(graph.interner.names, nested_alias, nested_aliases, ^check) ?? skip
         nested_template: sema_genmod_find_template(graph.interner.names, nested_templates, sema_graph_name_text(graph, resolved.target)) ?? skip
@@ -837,11 +960,13 @@ sema_genmod_check_code_module: fn(graph: SemaRegistrationGraph, inputs: [SemaReg
         return
     }
     enums: sema_genmod_enums(graph.interner.names, body, nested_defs)
+    traits: sema_genmod_traits(graph.interner.names, body, nested_defs)
     values: sema_genmod_const_values(graph.interner.names, inputs[input].program.tables, body, inherited, enums)
-    templates: [loop nested in nested_defs.move() {
-        params: sema_genmod_resolve_params(graph.interner.names, nested, enums, ^check)
-        SemaGenericModuleTemplate{definition: nested, params: params, values: values.copy(), input: input}
-    }]
+    ^templates: [SemaGenericModuleTemplate]{}
+    loop nested in nested_defs.move() {
+        params: sema_genmod_resolve_params(graph, traits, nested, enums, inputs[input].check_casing, ^check)
+        templates.push(SemaGenericModuleTemplate{definition: nested, params: params, values: values.copy(), input: input})
+    }
     sema_genmod_check_aliases(graph, inputs, input, aliases, templates, values, enums, name_table_sized(2), false, ^check)
 }
 
@@ -1430,17 +1555,66 @@ sema_genmod_rewrite_item: fn(ast_names: ^NameTable, tables: ^ASTTables, rewrite:
     }
 }
 
+sema_genmod_annotation_can_be_trait_bound: fn(ty: Type) -> Bool {
+    if ty == {
+        .Named(_) -> true
+        .List(element) -> element == .Named(_)
+        .TraitObject(bounds) -> bounds.len() > 0
+        .Int | .Float | .Bool | .String | .Char | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .Apply(_, _) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) | .Never -> false
+    }
+}
+
 // The arguments the checks accept: type arguments as written, value arguments
 // folded to their closed literal of the exact parameter type. The key is the
 // applicative instance identity.
 sema_genmod_bind: fn(ast_names: ^NameTable, tables: ^ASTTables, alias: ModuleDef, source: SemaGenericModuleSource, values: SemaInlineValues, enums: SemaGenericModuleEnums) -> SemaGenericModuleBinding? {
     definition: source.definition
     if alias.args.len() != definition.params.len() { return None }
+    ^template_enums: enums.copy()
+    if source.source_items.len() > 0 {
+        sema_genmod_collect_enums(ast_names, source.source_items, ^template_enums)
+    }
     ^binding: SemaGenericModuleBinding{key: source.key.copy(), type_names: [String]{}, type_actuals: [Type]{}, value_names: [String]{}, value_actuals: [ExprNode]{}, argument_keys: [String]{}}
     loop (index, param) in definition.params {
         arg: alias.args[index]
+        ^param_name: name_empty()
+        ^annotation: Type?{None}
         if param == {
-            .Type(name, _, _) -> {
+            .Type(name, _, bound) -> {
+                param_name = name
+                annotation = bound.copy()
+            }
+            .Value(name, _, ty) -> {
+                param_name = name
+                annotation = Val(ty.copy())
+            }
+        }
+        ^value_ty: Type?{None}
+        if annotation == .Val(annotated) {
+            if {
+                sema_genmod_tier0_type(annotated, template_enums) -> {
+                    value_ty = Val(annotated.copy())
+                }
+                !sema_genmod_annotation_can_be_trait_bound(annotated) -> return None
+                else -> {}
+            }
+        }
+        if value_ty == {
+            .Val(ty) -> {
+                // A bare name in a value slot folds to the constant it names,
+                // as an `.Ident` value does (sema_genmod_fold).
+                folded: if arg == {
+                    .Value(value, _) -> sema_genmod_fold(^ast_names, ^tables, value, values, template_enums) ?? return None
+                    .Type(value, _) -> if value == .Named(type_ident) { sema_inline_value_of(values, type_ident) ?? return None } else { return None }
+                }
+                actual_key: sema_genmod_literal_key(ast_names, tables, folded) ?? return None
+                if sema_genmod_tier0_key(ty) != Val(actual_key) { return None }
+                binding.value_names.push(ast_name_text(ast_names, param_name))
+                binding.argument_keys.push(sema_genmod_literal_text(ast_names, tables, folded))
+                binding.value_actuals.push(folded)
+                binding.key = "{binding.key}|{binding.argument_keys[index]}"
+            }
+            .None -> {
                 ^ty: Type.Int
                 if arg == {
                     .Type(value, _) -> { ty = value.copy() }
@@ -1452,23 +1626,9 @@ sema_genmod_bind: fn(ast_names: ^NameTable, tables: ^ASTTables, alias: ModuleDef
                         } else { return None }
                     }
                 }
-                binding.type_names.push(ast_name_text(ast_names, name))
+                binding.type_names.push(ast_name_text(ast_names, param_name))
                 binding.argument_keys.push(type_identity_key(ty))
                 binding.type_actuals.push(ty)
-                binding.key = "{binding.key}|{binding.argument_keys[index]}"
-            }
-            .Value(name, _, ty) -> {
-                // A bare name in a value slot folds to the constant it names,
-                // as an `.Ident` value does (sema_genmod_fold).
-                folded: if arg == {
-                    .Value(value, _) -> sema_genmod_fold(^ast_names, ^tables, value, values, enums) ?? return None
-                    .Type(value, _) -> if value == .Named(type_ident) { sema_inline_value_of(values, type_ident) ?? return None } else { return None }
-                }
-                actual_key: sema_genmod_literal_key(ast_names, tables, folded) ?? return None
-                if sema_genmod_tier0_key(ty) != Val(actual_key) { return None }
-                binding.value_names.push(ast_name_text(ast_names, name))
-                binding.argument_keys.push(sema_genmod_literal_text(ast_names, tables, folded))
-                binding.value_actuals.push(folded)
                 binding.key = "{binding.key}|{binding.argument_keys[index]}"
             }
         }

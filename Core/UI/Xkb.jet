@@ -104,6 +104,12 @@ Repeat: struct {
 
     /// How many repeats a key held `held_ms` milliseconds has produced in
     /// total: the first at `delay`, then one every 1000 / `rate` ms.
+    ///
+    /// ```jet
+    /// r: Repeat{rate: 25, delay: 600}
+    /// r.due(599) // => 0
+    /// r.due(640) // => 2
+    /// ```
     due: fn(self, held_ms: Int) -> Int {
         if self.rate <= 0 || held_ms < self.delay { return 0 }
         // Split so that a hostile rate (any int32) cannot overflow.
@@ -112,6 +118,11 @@ Repeat: struct {
     }
 
     /// The repeats that fall due while the hold grows from `from_ms` to `to_ms`.
+    ///
+    /// ```jet
+    /// r: Repeat{rate: 25, delay: 600}
+    /// r.between(630, 690) // => 2
+    /// ```
     between: fn(self, from_ms: Int, to_ms: Int) -> Int { self.due(to_ms) - self.due(from_ms) }
 }
 
@@ -248,6 +259,12 @@ Keymap: struct {
     /// Sets the state from the compositor's wl_keyboard.modifiers event.
     /// From then on the compositor owns the state and `press` stops
     /// applying key actions, as libxkbcommon requires.
+    ///
+    /// ```jet
+    /// ^km: keymap("xkb_keymap {{ xkb_keycodes {{ <AD01> = 24; }}; xkb_symbols {{ key <AD01> {{ [ q, Q ] }}; }}; }};".bytes()) !! panic("km")
+    /// km.modifiers(1, 0, 0, 0)
+    /// km.active("Shift") // => true
+    /// ```
     modifiers: fn(^self, depressed: Int, latched: Int, locked: Int, group: Int) {
         // The event's fields are uint32; the group is read as libxkbcommon
         // reads it, as an int32 that wraps into the key's groups.
@@ -265,6 +282,11 @@ Keymap: struct {
     /// A key press (`down`) or release of evdev key `code`: the key's
     /// level-1 symbol in the active group, and on a press the text it types
     /// ("" for none, for control characters and inside a Compose sequence).
+    ///
+    /// ```jet
+    /// ^km: keymap("xkb_keymap {{ xkb_keycodes {{ <AD01> = 24; }}; xkb_symbols {{ key <AD01> {{ [ q, Q ] }}; }}; }};".bytes()) !! panic("km")
+    /// km.press(16, true).text // => q
+    /// ```
     press: fn(^self, code: Int, down: Bool) -> {key: Key, text: String} {
         index: key_at(self, code + 8)
         if index < 0 { return {key: Key.Unknown, text: ""} }
@@ -275,12 +297,22 @@ Keymap: struct {
     }
 
     /// True when holding evdev key `code` repeats it. Modifier keys do not.
+    ///
+    /// ```jet
+    /// km: keymap("xkb_keymap {{ xkb_keycodes {{ <AD01> = 24; }}; xkb_symbols {{ key <AD01> {{ [ q, Q ] }}; }}; }};".bytes()) !! panic("km")
+    /// km.repeats(16) // => true
+    /// ```
     repeats: fn(self, code: Int) -> Bool {
         index: key_at(self, code + 8)
         index >= 0 && self.keys[index].repeats
     }
 
     /// The evdev codes of the keys with symbols at level 1 of group 1, in order.
+    ///
+    /// ```jet
+    /// km: keymap("xkb_keymap {{ xkb_keycodes {{ <AD01> = 24; }}; xkb_symbols {{ key <AD01> {{ [ q, Q ] }}; }}; }};".bytes()) !! panic("km")
+    /// km.codes().contains(16) // => true
+    /// ```
     codes: fn(self) -> [Int] {
         ^out: [Int]{}
         loop keycode in 9..<self.by_code.len() {
@@ -296,6 +328,11 @@ Keymap: struct {
 
     /// The keysym evdev key `code` produces in the current state, as
     /// xkb_state_key_get_one_sym; 0 for none. Ask before `press`.
+    ///
+    /// ```jet
+    /// km: keymap("xkb_keymap {{ xkb_keycodes {{ <AD01> = 24; }}; xkb_symbols {{ key <AD01> {{ [ q, Q ] }}; }}; }};".bytes()) !! panic("km")
+    /// km.keysym(16) // => 113
+    /// ```
     keysym: fn(self, code: Int) -> Int {
         index: key_at(self, code + 8)
         if index < 0 { return 0 }
@@ -305,6 +342,11 @@ Keymap: struct {
     /// The name of keysym `sym` as xkb_keysym_get_name writes it: "eacute",
     /// "Shift_L", "NoSymbol" for 0, "U20AC" for an unnamed Unicode keysym,
     /// else "0x" and eight hex digits. `sym` is read as a uint32.
+    ///
+    /// ```jet
+    /// km: keymap("xkb_keymap {{ xkb_keycodes {{ <AD01> = 24; }}; xkb_symbols {{ key <AD01> {{ [ q, Q ] }}; }}; }};".bytes()) !! panic("km")
+    /// km.keysym_name(0) // => NoSymbol
+    /// ```
     keysym_name: fn(self, sym: Int) -> String {
         value: sym & 4294967295
         if self.sym_names.get(value) == .Val(name) { return name }
@@ -313,6 +355,11 @@ Keymap: struct {
     }
 
     /// The active layout's name (name[GroupN]), else "Group N".
+    ///
+    /// ```jet
+    /// km: keymap("xkb_keymap {{ xkb_keycodes {{ <AD01> = 24; }}; xkb_symbols {{ name[Group1] = \"US\"; key <AD01> {{ [ q, Q ] }}; }}; }};".bytes()) !! panic("km")
+    /// km.layout() // => US
+    /// ```
     layout: fn(self) -> String {
         if self.group >= 0 && self.group < self.layouts.len() && self.layouts[self.group] != "" {
             return self.layouts[self.group].copy()
@@ -323,6 +370,11 @@ Keymap: struct {
     /// True when modifier `name` is in effect: a real modifier ("Shift",
     /// "Lock", "Control", "Mod1".."Mod5") or a virtual one the keymap maps
     /// ("Alt", "NumLock", "LevelThree", "Super").
+    ///
+    /// ```jet
+    /// km: keymap("xkb_keymap {{ xkb_keycodes {{ <AD01> = 24; }}; xkb_symbols {{ key <AD01> {{ [ q, Q ] }}; }}; }};".bytes()) !! panic("km")
+    /// km.active("Shift") // => false
+    /// ```
     active: fn(self, name: String) -> Bool {
         real: real_mod_index(name)
         if real >= 0 { return (self.mods >> real) & 1 == 1 }
@@ -336,6 +388,11 @@ Keymap: struct {
 }
 
 /// Compiles an XKB text-v1 keymap. Every failure is `UIError.Protocol`.
+///
+/// ```jet
+/// km: keymap("xkb_keymap {{ xkb_keycodes {{ <AD01> = 24; }}; xkb_symbols {{ name[Group1] = \"US\"; key <AD01> {{ [ q, Q ] }}; }}; }};".bytes()) !! panic("km")
+/// km.layout() // => US
+/// ```
 keymap: fn(bytes: [U8]) -> Keymap UIError! {
     ^p: Parser{
         toks: lex(bytes)!,
@@ -2190,7 +2247,7 @@ priv internal: module {
         if cut % 3 != 0 { skip }
         if keymap(source[0..<cut]) == .Ok(km) {
             ^hostile: km
-            exercise(hostile)
+            exercise(^hostile)
         }
     }
     swaps: "{{}};9\"<[]=+,-".bytes()
@@ -2201,14 +2258,14 @@ priv internal: module {
             mutated[at] = swap
             if keymap(mutated) == .Ok(km) {
                 ^hostile: km
-                exercise(hostile)
+                exercise(^hostile)
             }
         }
     }
     huge: "xkb_keymap {{ xkb_keycodes {{ <A> = 4294967296; }}; }};"
     assert(keymap(huge.bytes()) == .Err(.Protocol("xkb keymap line 1: keycode 4294967296 is out of range")))
     ^km: test_keymap()
-    exercise(km)
+    exercise(^km)
 }
 
 priv check_xkb_syntax: fn(text: String) -> Int? {

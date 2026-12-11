@@ -167,10 +167,15 @@ progress_substitute: fn(template: I64, key: I64, value: I64) -> I64 {
     output
 }
 
-progress_render: fn(description: I64, format: I64, count: I64, total: I64, elapsed: Float, color: Bool) -> I64 {
-    template: if (rt_text_len(format) == I64{0}) { rt_static_text("{{description}} {{percent}}% {{count}}/{{total}} elapsed {{elapsed}} remaining {{remaining}} rate {{rate}}") } else { format }
+progress_render_with_unit: fn(description: I64, format: I64, unit: I64, count: I64, total: I64, elapsed: Float, color: Bool) -> I64 {
+    template: if {
+        (rt_text_len(format) != I64{0}) -> format
+        (rt_text_len(unit) == I64{0}) -> rt_static_text("{{description}} {{percent}}% {{count}}/{{total}} elapsed {{elapsed}} remaining {{remaining}} rate {{rate}}")
+        else -> rt_static_text("{{description}} {{percent}}% {{count}}/{{total}} {{unit}} elapsed {{elapsed}} remaining {{remaining}} rate {{rate}}")
+    }
     ^rendered: progress_bound(template)
     rendered = progress_substitute(rendered, rt_static_text("{{description}}"), progress_bound(description))
+    rendered = progress_substitute(rendered, rt_static_text("{{unit}}"), progress_bound(unit))
     ^percent: rt_static_text("?")
     if (total >= I64{0}) {
         jet_rt_string_drop(percent)
@@ -204,6 +209,10 @@ progress_render: fn(description: I64, format: I64, count: I64, total: I64, elaps
     stripped: progress_strip_ansi(bounded)
     jet_rt_string_drop(bounded)
     stripped
+}
+
+progress_render: fn(description: I64, format: I64, count: I64, total: I64, elapsed: Float, color: Bool) -> I64 {
+    progress_render_with_unit(description, format, rt_static_text(""), count, total, elapsed, color)
 }
 
 // The output mode for a progress state made now: stderr's terminal decides
@@ -327,4 +336,48 @@ progress_write: fn(text: I64, newline: Bool) -> Bool {
     jet_rt_string_drop(wrapping(state + PROGRESS_STATE_DESCRIPTION))
     jet_rt_string_drop(wrapping(state + PROGRESS_STATE_FORMAT))
     jet_rt_free(state, PROGRESS_STATE_BYTES, I64{8})
+}
+
+#Export(c) jet_rt_progress_open_mode: fn() -> I64 { jet_int_owned_from_i64(progress_mode()) }
+
+#Export(c) jet_rt_progress_now_ns: fn() -> I64 {
+    instant: time_clock_read(I64{1})
+    seconds: sync_load(instant)
+    nanos: sync_load(wrapping(instant + I64{8}))
+    total_ns: if {
+        (seconds < I64{0}) -> I64{0}
+        (seconds > I64{9223372036} || (seconds == I64{9223372036} && nanos > I64{854775807})) -> I64{9223372036854775807}
+        else -> seconds * I64{1000000000} + nanos
+    }
+    jet_int_owned_from_i64(total_ns)
+}
+
+#Export(c) jet_rt_progress_emit: fn(description: I64, format: I64, unit: I64, count_int: I64, total_int: I64, elapsed_ns_int: I64, mode_int: I64) -> Bool {
+    mode: int_saturated(mode_int)
+    if ((mode & PROGRESS_MODE_SHOWN) == I64{0}) { return false }
+    raw_count: int_saturated(count_int)
+    count: if (raw_count < I64{0}) { I64{0} } else { raw_count }
+    raw_total: int_saturated(total_int)
+    total: if (raw_total < I64{0}) { I64{-1} } else { raw_total }
+    elapsed_ns: int_saturated(elapsed_ns_int)
+    seconds: if (elapsed_ns <= I64{0}) { I64{0} } else { elapsed_ns /% I64{1000000000} }
+    nanos: if (elapsed_ns <= I64{0}) { I64{0} } else { elapsed_ns % I64{1000000000} }
+    elapsed: Float{seconds} + Float{nanos} / Float{1000000000}
+    text: progress_render_with_unit(description, format, unit, count, total, elapsed, (mode & PROGRESS_MODE_COLOR) != I64{0})
+    terminal: (mode & PROGRESS_MODE_TERMINAL) != I64{0}
+    emitted: progress_write(text, !terminal)
+    jet_rt_string_drop(text)
+    emitted && terminal
+}
+
+#Export(c) jet_rt_progress_close: fn(mode_int: I64, transient: Bool) {
+    mode: int_saturated(mode_int)
+    if ((mode & PROGRESS_MODE_SHOWN) == I64{0} || (mode & PROGRESS_MODE_TERMINAL) == I64{0}) {
+        return
+    }
+    if transient {
+        ^_: progress_write(rt_static_text("\u{1b}[2K"), false)
+    } else {
+        ^_: progress_write(rt_static_text(""), true)
+    }
 }

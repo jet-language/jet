@@ -253,9 +253,9 @@ PlugCx: struct {
     dummy: Int,
     at: Int,
 
-    temp: fn(^self, row: Int) -> Int { ir_slot(^self.f, row, IRSlotKind.Temp, -1, 0) }
+    temp: fn(^self.f, row: Int) -> Int { ir_slot(^self.f, row, IRSlotKind.Temp, -1, 0) }
 
-    emit: fn(^self, op: IROp, dst: Int, a: Int, b: Int, c: Int) {
+    emit: fn(^self.f, op: IROp, dst: Int, a: Int, b: Int, c: Int) {
         _: ir_emit(^self.f, op, dst, a, b, c, 0)
     }
 
@@ -281,7 +281,7 @@ PlugCx: struct {
         dst
     }
 
-    emit_copy: fn(^self, row: Int, value: Int) -> Int {
+    emit_copy: fn(^self.f, row: Int, value: Int) -> Int {
         dst: self.temp(row)
         self.emit(IROp.Copy, dst, value, -1, -1)
         dst
@@ -340,14 +340,14 @@ PlugCx: struct {
         }
     }
 
-    push: fn(^self, slot: Int) { self.stack.push(slot) }
+    push: fn(^self.stack, slot: Int) { self.stack.push(slot) }
 
-    pop: fn(^self) -> Int {
+    pop: fn(^self.stack) -> Int {
         self.stack.pop() ?? panic("plugin translation popped an empty operand stack")
     }
 
     // The top `count` operands, in stack order.
-    pops: fn(^self, count: Int) -> [Int] {
+    pops: fn(^self.stack, count: Int) -> [Int] {
         ^out: [Int]{}
         loop _ in 0..<count { out.push(-1) }
         ^k: count
@@ -358,13 +358,13 @@ PlugCx: struct {
         out
     }
 
-    truncate: fn(^self, height: Int) {
+    truncate: fn(^self.stack, height: Int) {
         loop self.stack.len() > height { _: self.stack.pop() }
     }
 
     // Copies `values` into `slots`, through fresh temporaries when a value
     // is itself one of the slots.
-    transfer: fn(^self, values: [Int], slots: [Int]) {
+    transfer: fn(^self.f, values: [Int], slots: [Int]) {
         ^overlap: false
         loop value in values {
             if slots.contains(value) { overlap = true }
@@ -507,10 +507,11 @@ PlugCx: struct {
     // A branch to the label `depth` blocks out, carrying its values.
     branch: fn(^self, depth: Int) {
         target: self.frames.len() - 1 - depth
-        slots: if self.frames[target].kind == PLUG_FRAME_LOOP { self.frames[target].param_slots.copy() } else { self.frames[target].result_slots.copy() }
+        is_loop: self.frames[target].kind == PLUG_FRAME_LOOP
+        count: if is_loop { self.frames[target].param_slots.len() } else { self.frames[target].result_slots.len() }
         ^values: [Int]{}
-        loop k in (self.stack.len() - slots.len())..<self.stack.len() { values.push(self.stack[k]) }
-        self.transfer(values, slots)
+        loop k in (self.stack.len() - count)..<self.stack.len() { values.push(self.stack[k]) }
+        if is_loop { self.transfer(values, self.frames[target].param_slots) } else { self.transfer(values, self.frames[target].result_slots) }
         out: ir_depth(self.f, self.frames[target].opener)
         self.emit(IROp.Br, -1, out, -1, -1)
     }
@@ -519,8 +520,7 @@ PlugCx: struct {
         top: self.frames.len() - 1
         if !self.dead {
             values: self.pops(self.frames[top].results.len())
-            slots: self.frames[top].result_slots.copy()
-            self.transfer(values, slots)
+            self.transfer(values, self.frames[top].result_slots)
         }
         ir_else(^self.f, 0)
         self.truncate(self.frames[top].height)
@@ -561,7 +561,7 @@ PlugCx: struct {
         }
     }
 
-    open: fn(^self, kind: Int, sig: WasmFuncType, test: Int) {
+    open: fn(^self, kind: Int, sig: ^^WasmFuncType, test: Int) {
         args: self.pops(sig.params.len())
         ^params: [Int]{}
         loop (k, arg) in args {
@@ -575,19 +575,20 @@ PlugCx: struct {
             results.push(slot)
         }
         opener: if kind == PLUG_FRAME_IF { ir_open_if(^self.f, test, 0) } else { ir_open(^self.f, if kind == PLUG_FRAME_LOOP { IROp.Loop } else { IROp.Block }, 0) }
+        height: self.stack.len()
+        loop slot in params { self.push(slot) }
         self.frames.push(
             PlugFrame{
                 kind: kind,
                 opener: opener,
-                height: self.stack.len(),
-                params: sig.params.copy(),
-                results: sig.results.copy(),
-                param_slots: params.copy(),
+                height: height,
+                params: sig.params.move(),
+                results: sig.results.move(),
+                param_slots: params,
                 result_slots: results,
                 has_else: false,
             },
         )
-        loop slot in params { self.push(slot) }
         if kind == PLUG_FRAME_LOOP { self.fuel() }
     }
 }

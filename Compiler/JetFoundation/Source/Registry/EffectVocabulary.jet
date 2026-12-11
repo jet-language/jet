@@ -135,52 +135,6 @@ EFFECT_VOCABULARY_LEAVES: #run effect_vocabulary_names(EFFECT_VOCABULARY_ROWS, t
 // source order.
 EFFECT_VOCABULARY_MACHINE_ROOTS: #run effect_vocabulary_names(effect_vocabulary_source_rows(embed_file("toolchain:Compiler/Prelude/Effects.jet"), EFFECT_VOCABULARY_MACHINE_PATH, None)!, false)
 
-// A Core `#Effect` provider trait and the service root it provides (`Clock`
-// provides `Time`). Read while the compiler builds from
-// Core/Effects/Providers.jet: each `#Effect(parent: Root, …)` line followed,
-// past any other marker lines, by a `Name: trait {` line. The authority readers
-// take the trait's name as its root (authority_provider_right), so a name
-// a row may write can be granted and denied too.
-EffectProviderRow: struct {
-    name: String,
-    root: String,
-}
-
-EFFECT_PROVIDER_PATH: "Core/Effects/Providers.jet"
-
-// Every Core provider trait that names the root it provides, in source order.
-EFFECT_PROVIDER_ROWS: #run effect_vocabulary_provider_rows(embed_file("toolchain:Core/Effects/Providers.jet"), EFFECT_VOCABULARY_ROOTS)
-
-// The provider rows of `source`: a `parent:` that is no root of `roots`, or
-// a provider named like a root, stops the build.
-effect_vocabulary_provider_rows: fn(source: String, roots: [String]) -> [EffectProviderRow] {
-    head: "#Effect(parent: "
-    tail: ": trait {{"
-    ^rows: [EffectProviderRow]{}
-    ^pending: ""
-    loop line in source.split("\n") {
-        if line.starts_with(head) {
-            parts: line.removeprefix(head).split(",").to_list()
-            pending = parts[0].removesuffix(")").trim()
-            if !roots.contains(pending) {
-                build_time_refused("{EFFECT_PROVIDER_PATH}: `parent: {pending}` names no effect root")
-            }
-            skip
-        }
-        if pending == "" { skip }
-        if line.starts_with("#") { skip }
-        if line.ends_with(tail) && !line.starts_with(" ") {
-            name: line.removesuffix(tail)
-            if roots.contains(name) {
-                build_time_refused("{EFFECT_PROVIDER_PATH}: the provider trait `{name}` is named like an effect root")
-            }
-            rows.push(EffectProviderRow{name: name, root: pending})
-        }
-        pending = ""
-    }
-    rows
-}
-
 // The canonical effect module, made while the compiler builds so a compile
 // registers it without parsing it: the three files in order, each without
 // its trailing blank lines, one blank line between them.
@@ -216,6 +170,16 @@ effect_vocabulary_bundle_members: fn(name: String) -> [String]? {
     assert_eq(authority_expand_bundle("Ambient"), [String]{})
     assert_eq(authority_expand_bundle("!Net"), [String]{"!Net"})
     assert_eq(authority_expand_bundle("IO"), [String]{"IO"})
+}
+
+#Test("FS.Read.Include is a confined read leaf under FS.Read and Meta.Include is absent") {
+    assert(EFFECT_VOCABULARY_LEAVES.contains("FS.Read.Include"))
+    assert(!EFFECT_VOCABULARY_ROOTS.contains("FSInclude"))
+    assert(!EFFECT_VOCABULARY_LEAVES.contains("Meta.Include"))
+    assert_eq(effect_vocabulary_access("FS.Read.Include"), EffectAccess.Reads)
+    assert(effect_scope_covers("FS", "FS.Read.Include"))
+    assert(effect_scope_covers("FS.Read", "FS.Read.Include"))
+    assert(!effect_scope_covers("FS.Read.Include", "FS.Read"))
 }
 
 // An effect module's text, the byte where each of its lines starts, and the

@@ -1,0 +1,63 @@
+// A single-attempt wrap (`call: #Once fn() -> R`) admits bodies that move an
+// owned parameter or captured value when every enclosing wrap types `call` as
+// `#Once`. Under a plain repeatable `fn() -> R` wrap — alone or outside a
+// `#Once` wrap — moving a capture is refused (`Jet.UseAfterMove`).
+OnceWrap: struct {
+    label: String,
+
+    impl Marker {
+        sites: [.Function, .Block, .Expression],
+        repeatable: true,
+
+        wrap: fn<R>(self, call: #Once fn() -> R) -> R { call() }
+    }
+}
+
+RepeatWrap: struct {
+    label: String,
+
+    impl Marker {
+        sites: [.Function, .Block, .Expression],
+        repeatable: true,
+
+        wrap: fn<R>(self, call: fn() -> R) -> R { call() }
+    }
+}
+
+take_str: fn(s: ^^String) -> String { s }
+
+#OnceWrap("fn")
+consume_once: fn(s: ^^String) -> String {
+    take_str(^^s)
+}
+
+#[OnceWrap("outer"), OnceWrap("inner")]
+consume_stacked_once: fn(s: ^^String) -> String {
+    take_str(^^s)
+}
+
+#RepeatWrap("fn")
+consume_repeat: fn(s: ^^String) -> String {
+    take_str(^^s)
+}
+
+#[RepeatWrap("outer"), OnceWrap("inner")]
+consume_stacked_repeat: fn(s: ^^String) -> String {
+    take_str(^^s)
+}
+
+run: fn() {
+    a: "a"
+    b: "b"
+    c: "c"
+    d: "d"
+    e: "e"
+    f: "f"
+    r1: consume_once(^^a)
+    r2: consume_stacked_once(^^b)
+    r3: consume_repeat(^^c)
+    r4: consume_stacked_repeat(^^d)
+    r5: #OnceWrap("blk") { take_str(^^e) }
+    r6: #RepeatWrap("blk") { take_str(^^f) }
+    print("{r1} {r2} {r3} {r4} {r5} {r6}")
+}

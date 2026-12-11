@@ -229,6 +229,12 @@ HTTPErrorRecord: struct {
     public_message: String,
     detail: String,
 
+    /// Emits this error record as structured fields via `core.log.error_fields`.
+    ///
+    /// ```jet
+    /// rec: HTTPErrorRecord{request_id: "r1", method: "GET", path: "/items", status: 500, public_message: "Internal error", detail: "db closed"}
+    /// rec.log()
+    /// ```
     log: fn(self) -[Log]> {
         log.error_fields(
             "http request failed",
@@ -257,6 +263,12 @@ HTTPReadiness: enum {
     Closed,
 
     impl Display {
+        /// Renders the readiness probe word (`not ready`, `ready`, `draining`, or `closed`).
+        ///
+        /// ```jet
+        /// HTTPReadiness.Ready.display() // => ready
+        /// HTTPReadiness.Draining.display() // => draining
+        /// ```
         display: fn(self) -> String { readiness_word(self) }
     }
 }
@@ -270,6 +282,13 @@ priv HTTPHandlerCell: struct {
 HTTPHandler: struct {
     __cell: Shared<HTTPHandlerCell>,
 
+    /// Invokes the underlying handler function with `request`.
+    ///
+    /// ```jet
+    /// call: fn(h: HTTPHandler) -[Net, FS.Read, State]> HTTPResponse HTTPError! { Ok(h.handle(http.__request("GET", "/"))!) }
+    /// res: call(__handler(fn(req: HTTPRequest) { Ok(response(200, "ok")) })) !! panic("handler failed")
+    /// res.status() // => 200
+    /// ```
     handle: fn(self, request: HTTPRequest) -[Net, FS.Read, State]> HTTPResponse HTTPError! {
         guard: self.__cell.guard_read()
         guard.value.call(request)!
@@ -389,12 +408,22 @@ HTTPMux: struct {
 
     /// Registers an operator-side sink invoked whenever the HTTP boundary
     /// records a failure with its full `detail()`.
+    ///
+    /// ```jet
+    /// attach: fn(mux: HTTPMux) { mux.on_error(fn(rec) -[]> { _: rec.status }) }
+    /// attach(mux_new())
+    /// ```
     on_error: fn(self, sink: ^^fn(HTTPErrorRecord) -[]>) {
         ^guard: self.__state.guard_edit()
         guard.value.error_sinks.push(^^sink)
     }
 
     /// Returns the operator-side error records captured by this mux.
+    ///
+    /// ```jet
+    /// count: fn(mux: HTTPMux) -> Int { mux.error_records().len() }
+    /// count(mux_new()) // => 0
+    /// ```
     error_records: fn(self) -> [HTTPErrorRecord] {
         guard: self.__state.guard_read()
         guard.value.errors.copy()
@@ -403,6 +432,11 @@ HTTPMux: struct {
     /// Turns any `Display` + `Debug` failure into an HTTP response carrying only
     /// `"{error}"` (`Display`) while recording `"{error:Debug}"` (`Debug`) (with its cause chain)
     /// for operators.
+    ///
+    /// ```jet
+    /// make: fn(mux: HTTPMux) -> HTTPResponse { mux.respond_error(http.__request("GET", "/"), 500, HTTPError.InvalidFraming) }
+    /// make(mux_new()).status() // => 500
+    /// ```
     respond_error: fn<E: [Display, Debug]>(self, request: HTTPRequest, status: Int, error: E) -> HTTPResponse {
         mux_record_error_response(self, request, status, error)
     }
@@ -540,30 +574,72 @@ HTTPServer: struct {
     __done: Sender<Int>,
     __finished: Receiver<Int>,
 
+    /// Returns the bound listener's local socket address while the server is open.
+    ///
+    /// ```jet
+    /// check: fn(srv: HTTPServer) -[Net, State.Replace]> String HTTPError! {
+    ///     addr: srv.local_addr()!
+    ///     _: srv.shutdown()!
+    ///     Ok(addr)
+    /// }
+    /// addr: check(server_bind("127.0.0.1:0", mux_new(), None, None) !! panic("bind")) !! panic("addr")
+    /// addr.starts_with("127.0.0.1:") // => true
+    /// ```
     local_addr: fn(self) -[Net]> String HTTPError! {
         listener: server_listener(self) ?? return Err(.IO{operation: "local address: the server has stopped serving, so its listener is closed"})
         listener.local_addr() !! return Err(.IO{operation: "local address: {err:Debug}"})
     }
 
-    // What a readiness probe reads now (HTTPReadiness). It does no I/O.
+    /// Returns the server's current readiness state without performing I/O.
+    ///
+    /// ```jet
+    /// check: fn(srv: HTTPServer) -[Net, State.Replace]> HTTPReadiness HTTPError! {
+    ///     state: srv.readiness()
+    ///     _: srv.shutdown()!
+    ///     Ok(state)
+    /// }
+    /// state: check(server_bind("127.0.0.1:0", mux_new(), None, None) !! panic("bind")) !! panic("readiness")
+    /// state == .NotReady // => true
+    /// ```
     readiness: fn(self) -> HTTPReadiness { server_readiness(self.__state) }
 
     /// Registers an operator-side error sink on this server's mux.
+    ///
+    /// ```jet
+    /// attach: fn(srv: HTTPServer) -[Net, State.Replace]> HTTPError! {
+    ///     srv.on_error(fn(rec) -[]> { _: rec.status })
+    ///     _: srv.shutdown()!
+    ///     Ok()
+    /// }
+    /// attach(server_bind("127.0.0.1:0", mux_new(), None, None) !! panic("bind")) !! panic("attach")
+    /// ```
     on_error: fn(self, sink: ^^fn(HTTPErrorRecord) -[]>) {
         self.__mux.on_error(^^sink)
     }
 
     /// Returns the operator-side error records captured by this server's mux.
+    ///
+    /// ```jet
+    /// count: fn(srv: HTTPServer) -[Net, State.Replace]> Int HTTPError! {
+    ///     n: srv.error_records().len()
+    ///     _: srv.shutdown()!
+    ///     Ok(n)
+    /// }
+    /// n: count(server_bind("127.0.0.1:0", mux_new(), None, None) !! panic("bind")) !! panic("count")
+    /// n // => 0
+    /// ```
     error_records: fn(self) -> [HTTPErrorRecord] { self.__mux.error_records() }
 
-    // Each admitted connection is served by its own task, so a held
-    // connection does not hold up the next; one over the connection limits
-    // is answered 503 and closed. A connection's task shields its request
-    // from cancellation, so a delivered signal (which cancels every task)
-    // stops accepting while the requests in flight are answered. Serving
-    // then waits up to one connection deadline for them; the report counts
-    // the connections still open after that as canceled. What the app runs
-    // as it stops (`__on_stop`) has the rest of that time.
+    /// Accepts and serves HTTP connections until shutdown or cancellation, returning the shutdown report.
+    ///
+    /// ```jet
+    /// run_srv: fn(srv: HTTPServer) -[Net, FS.Read, Time, Rand, State]> HTTPShutdownReport HTTPError! {
+    ///     _: srv.shutdown()!
+    ///     Ok(srv.serve()!)
+    /// }
+    /// rep: run_srv(server_bind("127.0.0.1:0", mux_new(), None, None) !! panic("bind")) !! panic("serve")
+    /// rep.accepted // => 0
+    /// ```
     serve: fn(self) -[Net, FS.Read, Time, Rand, State]> HTTPShutdownReport HTTPError! {
         if !server_begin(self) { return Err(.IO{operation: "HTTP server can only be served once"}) }
         stops: mux_serving(self.__mux)
@@ -665,10 +741,25 @@ HTTPServer: struct {
         Ok(report)
     }
 
+    /// Runs `serve` and waits for the server to finish, returning its shutdown report.
+    ///
+    /// ```jet
+    /// await_srv: fn(srv: HTTPServer) -[Net, FS.Read, Time, Rand, State]> HTTPShutdownReport HTTPError! {
+    ///     _: srv.shutdown()!
+    ///     Ok(srv.wait()!)
+    /// }
+    /// rep: await_srv(server_bind("127.0.0.1:0", mux_new(), None, None) !! panic("bind")) !! panic("wait")
+    /// rep.accepted // => 0
+    /// ```
     wait: fn(self) -[Net, FS.Read, Time, Rand, State]> HTTPShutdownReport HTTPError! { self.serve()! }
 
-    // `serve` answers the connections in flight before it reports, for at
-    // most `grace` (none by default), and shutdown waits for that report.
+    /// Stops accepting new connections, drains in-flight requests up to `grace`, and returns the report.
+    ///
+    /// ```jet
+    /// stop_srv: fn(srv: HTTPServer) -[Net, State.Replace]> HTTPShutdownReport HTTPError! { Ok(srv.shutdown()!) }
+    /// rep: stop_srv(server_bind("127.0.0.1:0", mux_new(), None, None) !! panic("bind")) !! panic("shutdown")
+    /// rep.accepted // => 0
+    /// ```
     shutdown: fn(self, grace: Duration{0ms}) -[Net, State.Replace]> HTTPShutdownReport HTTPError! {
         phase: server_request_stop(self, grace)
         if phase == {
@@ -1117,16 +1208,23 @@ priv mount_static_files: fn(mux: HTTPMux, prefix: String, root: String, index: B
     route_add(mux, "GET", "{base}/*jet_static_path", __handler(fn(request: HTTPRequest) { Ok(static_serve(mount, request)) }), "", at)
 }
 
-// A handler's calls of `response` and `json` are `#Recorded`: a rule reads
-// the ones its return paths return, with their status and body type, from
-// the handler's FunctionInfo.
+/// Builds an `HTTPResponse` with `status` and plain-text `body`.
+///
+/// ```jet
+/// response(200, "ok").status() // => 200
+/// ```
 #Recorded response: fn(status: Int, body: String) -> HTTPResponse {
     payload: core.http.body_text(body)
     fields: core.http.headers()
     response_body(status, payload, fields)
 }
 
-// Head policy stays in Jet: an out-of-range status is a 500.
+/// Builds an `HTTPResponse` with `status`, `body`, and `headers`; statuses outside `100..=599` become `500`.
+///
+/// ```jet
+/// res: response_body(201, core.http.body_text("created"), core.http.headers())
+/// res.status() // => 201
+/// ```
 response_body: fn(status: Int, body: ^^Body, headers: ^^Headers) -> HTTPResponse {
     if status < 100 || status > 599 {
         return core.http.make_response(500, core.http.body_text(status_text(500)), headers)
@@ -1140,6 +1238,12 @@ priv status_text: fn(status: Int) -> String { "{status} {http.reason_phrase(stat
 
 priv status_page: fn(status: Int) -> HTTPResponse { response(status, status_text(status)) }
 
+/// Encodes `body` as JSON and returns an `HTTPResponse` with `status` and `application/json` content type.
+///
+/// ```jet
+/// res: json(200, "ok") !! panic("json failed")
+/// res.status() // => 200
+/// ```
 #Recorded json: fn<T: Encode>(status: Int, body: T) -> HTTPResponse HTTPError! {
     text: json_codec.to_string(body.encode()) !! return Err(HTTPError.InvalidFraming)
     fields: core.http.headers_set(core.http.headers(), "content-type", "application/json; charset=utf-8")
@@ -1147,11 +1251,23 @@ priv status_page: fn(status: Int) -> HTTPResponse { response(status, status_text
     response_body(status, payload, fields)
 }
 
+/// Reads the file at `path` into a `200` response with `content_type`, or `HTTPError.IO` if unreadable.
+///
+/// ```jet
+/// missing: if static_file("/nonexistent-jet-static-doc-file", "text/plain") == { .Err(.IO(_)) -> true, .Ok(_) | .Err(_) -> false }
+/// missing // => true
+/// ```
 static_file: fn(path: String, content_type: http.HeaderValue) -[FS.Read]> HTTPResponse HTTPError! {
     bytes: file_read(path) ?? return Err(.IO{operation: "static file `{path}` could not be opened with held identity"})
     Ok(bytes_response(200, bytes, content_type))
 }
 
+/// Serves a full or single-range (`206`) file response for `request` from `path`.
+///
+/// ```jet
+/// missing: if static_file_range(http.__request("GET", "/"), "/nonexistent-jet-static-doc-file", "text/plain") == { .Err(.IO(_)) -> true, .Ok(_) | .Err(_) -> false }
+/// missing // => true
+/// ```
 static_file_range: fn(request: HTTPRequest, path: String, content_type: http.HeaderValue) -[FS.Read]> HTTPResponse HTTPError! {
     bytes: file_read(path) ?? return Err(.IO{operation: "static file `{path}` could not be opened with held identity"})
     spec: request.header("range") ?? return Ok(bytes_response(200, bytes, content_type))
@@ -1161,6 +1277,11 @@ static_file_range: fn(request: HTTPRequest, path: String, content_type: http.Hea
     Ok(partial)
 }
 
+/// Constructs an `HTTPServerTLS` identity from PEM-encoded certificate and private key text.
+///
+/// ```jet
+/// tls("CERT", "KEY").cert_pem // => CERT
+/// ```
 tls: fn(cert: String, key: String) -> HTTPServerTLS {
     HTTPServerTLS{cert_pem: cert.copy(), key_pem: key.copy(), __ops: Shared{HTTPTLSOps{check: tls_check, accept: tls_accept}}}
 }
@@ -1182,6 +1303,11 @@ priv tls_accept: fn(accepted: Shared<[TCPStream]>, cert_pem: String, key_pem: St
     Val(http.secure_stream(secure))
 }
 
+/// Builds a `200` Server-Sent Events response (`text/event-stream`) carrying `data: <body>`.
+///
+/// ```jet
+/// sse("ping").status() // => 200
+/// ```
 sse: fn(body: String) -> HTTPResponse {
     fields: core.http.headers_set(core.http.headers(), "content-type", "text/event-stream")
     headers: core.http.headers_set(fields, "cache-control", "no-cache")
@@ -1189,6 +1315,12 @@ sse: fn(body: String) -> HTTPResponse {
     response_body(200, payload, headers)
 }
 
+/// Builds a validated `HTTPCorsPolicy`, rejecting `.Any` origins combined with `credentials: true`.
+///
+/// ```jet
+/// policy: cors_policy(HTTPCorsOrigins.Any) !! panic("cors")
+/// policy.max_age_secs // => 86400
+/// ```
 cors_policy: fn(origins: HTTPCorsOrigins | [String], methods: [String]{[String]{}}, headers: [String]{[String]{}}, credentials: Bool{false}, max_age: Int{86400}) -> HTTPCorsPolicy HTTPError! {
     selected: if origins == {
         .M__String_(names) -> HTTPCorsOrigins.List(names.copy())
@@ -1206,6 +1338,11 @@ cors_policy: fn(origins: HTTPCorsOrigins | [String], methods: [String]{[String]{
     }
 }
 
+/// Formats an access log line `"<METHOD> <route> <status>"`, stripping query strings when no route template is set.
+///
+/// ```jet
+/// access_log(http.__request("GET", "/items?secret=1"), 200) // => GET /items 200
+/// ```
 access_log: fn(request: HTTPRequest, status: Int) -[Net]> String {
     template: access_log_template(request)
     access_log_parts(request.method, request.path, template, status)
@@ -1218,6 +1355,11 @@ priv access_log_parts: fn(method: String, path: String, template: String?, statu
     "{method} {route} {status}"
 }
 
+/// Strips any `?query` suffix from `path` so query secrets do not appear in access logs.
+///
+/// ```jet
+/// access_log_path("/search?token=abc") // => /search
+/// ```
 access_log_path: fn(path: String) -> String {
     raw: path.bytes()
     ^end: 0

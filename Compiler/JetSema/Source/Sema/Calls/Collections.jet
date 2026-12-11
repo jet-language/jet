@@ -264,9 +264,12 @@ sema_call_collections_callback_value_mismatch: fn(type_delta: ^[InternerDelta], 
             callback_shown: [loop param in callback_params { type_name(types_syntax(type_table, type_delta, param)) }].join(", ")
             return Val(sema_error("E0108", span, "`.{method}()` calls this function with ({slot_shown}), but it takes ({callback_shown})", "the method hands each item to the function, so every parameter has to accept the value it is given", "pass a function whose parameters take ({slot_shown}), or convert each item in a lambda before calling this one"))
         }
-        if !type_is_none(slot_ret) && !failure_open && !(sema_call_type_assignable(^type_delta, slot_ret, callback_return, program, environment, check) ?? false) {
-            wanted: type_name(types_syntax(type_table, type_delta, slot_ret))
-            return Val(sema_error("E0108", span, "`.{method}()` needs this function to return {wanted}, not {type_name(types_syntax(type_table, type_delta, callback_return))}", "the method reads each call's result as {wanted}", "pass a function that returns {wanted}"))
+        if !type_is_none(slot_ret) && (!failure_open || method != "filter") {
+            checked_ret: if failure_open && types_view(type_table, type_delta, callback_return) == .Result(success, _) { success } else { callback_return }
+            if !(sema_call_type_assignable(^type_delta, slot_ret, checked_ret, program, environment, check) ?? false) {
+                wanted: type_name(types_syntax(type_table, type_delta, slot_ret))
+                return Val(sema_error("E0108", span, "`.{method}()` needs this function to return {wanted}, not {type_name(types_syntax(type_table, type_delta, callback_return))}", "the method reads each call's result as {wanted}", "pass a function that returns {wanted}"))
+            }
         }
     }
     None
@@ -429,7 +432,7 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
         }
     }
     // E0964: length-changing methods are forbidden on a fixed-size `[T#N]`.
-    if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_value.ty)) == .FixedList(_, _) && (method == "push" || method == "pop" || method == "insert" || method == "remove" || method == "clear" || method == "retain") {
+    if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, receiver_value.ty)) == .FixedList(_, _) && (method == "push" || method == "pop" || method == "insert" || method == "remove" || method == "clear" || method == "retain" || method == "drain" || method == "extract_if" || method == "splice") {
         check.diagnostics.push(sema_error("E0964", span, "`{method}` changes a list's length, but this is a fixed-size {sema_type_show(program.registration_graph.interner, type_delta, receiver_value.ty)}", "the length of `[T#N]` is fixed at compile time and cannot change", "bind a growable list to a `^` name (e.g. `^r: [...]`) if you need to change its length"))
         loop argument in updated_args { ^_: sema_check_expression(^type_delta, tables, argument.expr, type_none(), program, environment, ^check) }
         return SemaMethodSpecialCheck{handled: true, value: None}
@@ -466,7 +469,7 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
     }
     copies_receiver: if contract.row.op == {
         .Copy -> true
-        .Builtin(_) | .Closure(_) | .SetClosure(_) | .SetMinimum | .IterToSet | .SetBits | .SeqMap | .SeqFilter | .SeqEach | .SeqFold | .SetMap | .SetFilter | .SetEach | .SortBy | .SortByDesc | .Retain | .Sum | .Product | .Min | .Max | .Average | .Indexed | .Unzip | .Split | .SplitWrite | .Partition | .ListRemove | .PriorityQueueRemove | .MapMerge | .MapTopN | .MapToList | .ListMinMax | .ListMinMaxBy -> false
+        .Builtin(_) | .Closure(_) | .SetClosure(_) | .SetMinimum | .IterToSet | .SetBits | .SeqMap | .SeqFilter | .SeqEach | .SeqFold | .SetMap | .SetFilter | .SetEach | .SortBy | .SortByDesc | .Retain | .Drain | .ExtractIf | .Splice | .Sum | .Product | .Min | .Max | .Average | .Indexed | .Unzip | .Split | .SplitWrite | .Partition | .ListRemove | .PriorityQueueRemove | .MapMerge | .MapTopN | .MapToList | .ListMinMax | .ListMinMaxBy -> false
     }
     if copies_receiver {
         if !sema_ownership_check_call_receiver(^type_delta, tables, program, environment, ^check, receiver, AccessConvention.Read, span) {
@@ -512,7 +515,7 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
         if index == 0 && literal_remove_mode == (Val(TListRemoveMode.Slot)) { required = TYPE_ID_INT }
         // `place.move()` that a storing method receives is the call's take of
         // that place, as a take parameter's is (Calls/Checking.jet).
-        if (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate) && contract.row.name != "remove" && sema_expr_argument_move_place(program.registration_graph.interner.names, tables, check.tables_own, updated_args[index], check.scopes) == .Val(taken) {
+        if (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate || (contract.row.op == CollectionOp.Splice && collection_row_takes_argument(contract.row, index))) && contract.row.name != "remove" && sema_expr_argument_move_place(program.registration_graph.interner.names, tables, check.tables_own, updated_args[index], check.scopes) == .Val(taken) {
             updated_args[index].flags.written_move_span = Val(ast_over_expr_written_span(tables, check.tables_own, updated_args[index].expr) ?? ast_over_expr_source_span(tables, check.tables_own, updated_args[index].expr))
             updated_args[index].expr = taken
             updated_args[index].convention = AccessConvention.Move
@@ -531,7 +534,7 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
         // Map or view keeps its items after the call, so a `^^` item there
         // would move out of storage the receiver still owns (E0201).
         if callback && sema_call_collections_taken_item(tables, check.tables_own, updated_args[index].expr) == .Val(take_span) {
-            owned_items: contract.kind == .Iter(_) && (contract.row.op == CollectionOp.SeqMap || contract.row.op == CollectionOp.SeqEach)
+            owned_items: (contract.kind == .Iter(_) && (contract.row.op == CollectionOp.SeqMap || contract.row.op == CollectionOp.SeqEach)) || ((contract.row.op == CollectionOp.Drain || contract.row.op == CollectionOp.ExtractIf) && index == 1) || (contract.row.op == CollectionOp.Splice && index == 2)
             if !owned_items {
                 check.diagnostics.push(sema_error("E0201", take_span, "`.{method}()` lends each item, so this callback can't take it with `^^`", "the receiver keeps its items after the call, and a `^^` parameter would move one out of storage the receiver still owns", "read the item instead (drop the `^^`), or call `.{method}()` on an iterator that owns its items, which hands each one over"))
                 required_types.push(required)
@@ -540,7 +543,7 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
             }
             required = sema_call_collections_taking_slot(program.registration_graph.interner, ^type_delta, required)
         }
-        failure_open_slot: callback && (contract.row.result == CollectionResult.Filtered || contract.row.result == CollectionResult.ListFiltered || contract.row.op == CollectionOp.Retain)
+        failure_open_slot: callback && (contract.row.result == CollectionResult.Filtered || contract.row.result == CollectionResult.ListFiltered || contract.row.op == CollectionOp.Retain || contract.row.op == CollectionOp.Drain || contract.row.op == CollectionOp.ExtractIf || contract.row.op == CollectionOp.Splice)
         checked_arg: if {
             seed_argument -> sema_check_expression(^type_delta, tables, updated_args[index].expr, type_none(), program, environment, ^check)
             else -> {
@@ -567,8 +570,29 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
             required = value.ty.copy()
             seed = value.ty.copy()
         }
+        ^current_callback_return: type_none()
         if callback {
-            callback_return = sema_call_collections_callback_return(program.registration_graph.interner, type_delta, value)
+            current_callback_return = sema_call_collections_callback_return(program.registration_graph.interner, type_delta, value)
+            if type_is_none(callback_return) {
+                callback_return = current_callback_return
+            } else {
+                prev_err: if types_view(program.registration_graph.interner, type_delta, callback_return) == .Result(_, err) { err } else { type_none() }
+                cur_err: if types_view(program.registration_graph.interner, type_delta, current_callback_return) == .Result(_, err) { err } else { type_none() }
+                if {
+                    !type_is_none(prev_err) && !type_is_none(cur_err) -> {
+                        same_err: prev_err == cur_err || ((sema_call_type_assignable(^type_delta, prev_err, cur_err, program, environment, check) ?? false) && (sema_call_type_assignable(^type_delta, cur_err, prev_err, program, environment, check) ?? false))
+                        if !same_err {
+                            check.diagnostics.push(sema_error("E0108", updated_args[index].span, "`.{method}()` callbacks have different error types: `{sema_type_show(program.registration_graph.interner, type_delta, prev_err)}` and `{sema_type_show(program.registration_graph.interner, type_delta, cur_err)}`", "both callbacks of `.{method}()` must share one error type", "return the same error type from both callbacks"))
+                            required_types.push(required)
+                            args_ok = false
+                            skip
+                        }
+                        callback_return = current_callback_return
+                    }
+                    !type_is_none(prev_err) -> callback_return = types_make(program.registration_graph.interner, ^type_delta, TypeView.Result{ok: current_callback_return, err: prev_err})
+                    else -> callback_return = current_callback_return
+                }
+            }
             // Like a direct `f(item)`: the unresolved edge also reaches the
             // owner from inside a callback.
             if index == 0 && sema_call_collections_callback_takes_default_route(program.registration_graph.interner, type_delta, receiver_value.ty, method, value) {
@@ -576,7 +600,7 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
                 check.context.task_body_propagates = true
                 check.context.failure_edges.push("")
             }
-            callback_mutable = if value.kind == .Lambda(lambda) { lambda.capture_facts.needs_fn_mut } else { callback_mutable }
+            callback_mutable = if value.kind == .Lambda(lambda) { callback_mutable || lambda.capture_facts.needs_fn_mut } else { callback_mutable }
         }
         // A named binary function given to `sort_by` is its
         // comparator, like a two-parameter lambda.
@@ -584,20 +608,19 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
             comparator = true
             required = type_or(sema_collection_method_argument_type(program.registration_graph.interner, ^type_delta, contract, index, seed, true), required)
         }
-        if open_callback && sema_call_collections_callback_value_mismatch(^type_delta, method, required, value, callback_return, failure_open_slot, updated_args[index].span, program, environment, check) == .Val(mismatch) {
+        if open_callback && sema_call_collections_callback_value_mismatch(^type_delta, method, required, value, current_callback_return, failure_open_slot, updated_args[index].span, program, environment, check) == .Val(mismatch) {
             check.diagnostics.push(mismatch)
             required_types.push(required)
             args_ok = false
             skip
         }
-        // A slot the row stores owns what it receives (#6611,
-        // collection_row_takes_argument), so an unmarked name there is the
-        // call's take exactly as at a `^^` parameter (Calls/Checking.jet): a
-        // plain owned local moves at its last use, any other name moves out
-        // of its owner here. A call never copies on its own:
-        // a read parameter has no storage to give up (E0201). A slot that only
-        // compares (`contains`, `remove`, `discard`, ...) never takes, so a
-        // later read of the owner still finds its value.
+        // A slot the row stores owns what it receives (collection_row_takes_argument),
+        // so an unmarked name there is the call's take exactly as at a `^^`
+        // parameter (Calls/Checking.jet): a plain owned local moves at its last
+        // use, any other name moves out of its owner here. A call never copies
+        // on its own: a read parameter has no storage to give up (E0201). A slot
+        // that only compares (`contains`, `remove`, `discard`, ...) never takes,
+        // so a later read of the owner still finds its value.
         takes_argument: collection_row_takes_argument(contract.row, index)
         unmarked_take: takes_argument && updated_args[index].convention == AccessConvention.Read
         ^noted_take: false
@@ -614,7 +637,7 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
         // of materializing a copy. A bare name of a read parameter is reported
         // at the name by the ownership walk below, which names the consumer;
         // a field place reports at the mark.
-        stores_argument: (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate) && contract.row.stores
+        stores_argument: (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate || contract.row.op == CollectionOp.Splice) && contract.row.stores
         consuming_mark: stores_argument && (updated_args[index].convention == AccessConvention.Move || noted_take) && !value_is_copy
         ^taken_place: consuming_mark && sema_call_marked_move_place(^type_delta, tables, check.tables_own, updated_args[index].expr, value, program, environment)
         walk_reports: takes_argument && ast_over_expr_kind(tables, check.tables_own, updated_args[index].expr) == .Ident
@@ -672,7 +695,7 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
     // receives must not outlive the receiver's root local, as for
     // `receiver[i] = value` (sema_stmt_refuse_call_stored_views). The views
     // are read before the ownership walk takes the stored values.
-    if contract.receiver_access == AccessConvention.Write && (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate) && contract.row.stores && sema_stmt_type_may_hold_view(^type_delta, program, environment.module_identity, receiver_value.ty) {
+    if contract.receiver_access == AccessConvention.Write && (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate || contract.row.op == CollectionOp.Splice) && contract.row.stores && sema_stmt_type_may_hold_view(^type_delta, program, environment.module_identity, receiver_value.ty) {
         ^stored_values: [ExprNode]{}
         ^stored_types: [TypeID]{}
         ^stored_elements: [Bool]{}
@@ -689,7 +712,7 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
     }
     // A String slice the row stores must not outlive the local it borrows,
     // as for `receiver[i] = value`.
-    if contract.receiver_access == AccessConvention.Write && (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate) && contract.row.stores {
+    if contract.receiver_access == AccessConvention.Write && (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate || contract.row.op == CollectionOp.Splice) && contract.row.stores {
         carriers: sema_ownership_places_from_expr_in_state(program.registration_graph.interner.names, tables, check.tables_own, receiver, check.scopes, check.state)
         if carriers.len() > 0 {
             loop index in 0..<updated_args.len() {
@@ -711,8 +734,9 @@ sema_call_try_builtin_collections: fn(type_delta: ^[InternerDelta], tables: ASTT
     // read in place is refused (CopySites.jet), and an unmarked name inside a
     // carrier (`Val(name)`) or in a slot that does not take moves in when a
     // clone refuses it.
-    if (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate) && contract.row.stores {
+    if (contract.row.law == CollectionLaw.Mutate || contract.row.law == CollectionLaw.TryMutate || contract.row.op == CollectionOp.Splice) && contract.row.stores {
         loop index in 0..<updated_args.len() {
+            if contract.row.op == CollectionOp.Splice && !collection_row_takes_argument(contract.row, index) { skip }
             if index < typed.len() && !sema_copy_site_check_guard_owned(^type_delta, tables, typed[index], program, environment, ^check, false) {
                 return SemaMethodSpecialCheck{handled: true, value: None}
             }
@@ -976,7 +1000,7 @@ sema_call_collections_record_disjoint_views: fn(ast_names: NameTable, tables: AS
 sema_call_collections_receiver_two_phase: fn(type_table: Interner, type_delta: [InternerDelta], receiver_ty: TypeID, method: String) -> Bool {
     if method == {
         "next" -> return false
-        "remove" | "sort_by" | "sort_desc" | "sort_by_desc" | "update_first" | "retain" | "edit_disjoint" -> return !sema_call_collections_list_receiver(type_table, type_delta, receiver_ty)
+        "remove" | "sort_by" | "sort_desc" | "sort_by_desc" | "update_first" | "retain" | "drain" | "extract_if" | "splice" | "edit_disjoint" -> return !sema_call_collections_list_receiver(type_table, type_delta, receiver_ty)
         else -> {}
     }
     true

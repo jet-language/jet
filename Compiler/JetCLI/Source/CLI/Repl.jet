@@ -27,6 +27,7 @@ use {
         JET_DRIVER_EXIT_USER_ERROR,
         jet_driver_present_diagnostics,
     ]
+    jet_environment_names.[ENV_JET_REPL_FS_ROOT]
     jet_foundation.[
         ASTTables,
         AccessConvention,
@@ -148,11 +149,14 @@ JetCLIReplSession: struct {
     anchor_real: String,
     // Where turns run: the project directory, else the working directory.
     base_dir: String,
+    // Canonical project root for FS confinement when `--project` is set without `-A`.
+    project_root: String?{None},
     invocation: JetCLIInvocationAuthority?,
     deep_checks: DeepChecks,
     color: Bool,
     raw_mode: Bool{false},
     exit_requested: Bool{false},
+    turn_interrupted: Bool{false},
     last_interrupt_ns: Int{0},
     step: Int,
     imports: [String],
@@ -580,6 +584,35 @@ jet_cli_repl_checked: fn(session: JetCLIReplSession, result: JetDriverCompileRes
     JetCLIReplChecked.Checked{binary: "", locals: [JetCLIReplLocal]{}}
 }
 
+// Consumes leading Ctrl-C (0x03) bytes at the head of queued or
+// immediately-readable raw stdin without blocking, stopping at the first
+// non-0x03 byte so type-ahead input (and any later turn's 0x03) stays intact
+// in `session.pending_raw_bytes`. Returns true if leading Ctrl-C was seen
+// (recording the interrupt timestamp, and marking `exit_requested` if a
+// second leading Ctrl-C arrived).
+jet_cli_repl_poll_interrupt: fn(session: ^JetCLIReplSession) -> Bool {
+    if !session.raw_mode { return false }
+    if session.turn_interrupted { return true }
+    ^ctrl_c_count: 0
+    ^kept: [U8]{}
+    loop b in session.pending_raw_bytes {
+        if kept.len() == 0 && b == (U8{3}) { ctrl_c_count += 1 } else { kept.push(b) }
+    }
+    session.pending_raw_bytes = kept
+    loop session.pending_raw_bytes.len() == 0 {
+        chunk: repl_rt.terminal8_take_within(32, 0)
+        if chunk.read_error != None || chunk.waited_out || chunk.bytes.len() == 0 { break }
+        loop b in chunk.bytes {
+            if session.pending_raw_bytes.len() == 0 && b == (U8{3}) { ctrl_c_count += 1 } else { session.pending_raw_bytes.push(b) }
+        }
+    }
+    if ctrl_c_count == 0 { return false }
+    session.turn_interrupted = true
+    session.last_interrupt_ns = repl_time.unix_ns()
+    if ctrl_c_count >= 2 { session.exit_requested = true }
+    true
+}
+
 // Compile one turn's `program` and build the binary its child runs, in the
 // session's private directory. Problems in the user's input (from
 // `input_start`) come first; problems only the value lines past
@@ -588,10 +621,12 @@ jet_cli_repl_checked: fn(session: JetCLIReplSession, result: JetDriverCompileRes
 // program needs (jet_cli_repl_refusal); every program also passes the
 // authority check a run makes.
 jet_cli_repl_build: fn(session: ^JetCLIReplSession, program: JetCLIReplSource, input_start: Int, gate: Bool) -> JetCLIReplChecked Err! {
+    if jet_cli_repl_poll_interrupt(^session) { return JetCLIReplChecked.Refused{report: ""} }
     repl_files.write(session.anchor, program.text) !! return JetCLIReplChecked.Refused{report: jet_cli_repl_unwritable(session, "{err:Debug}")}
     prepared: jet_cli_prepare_overlays(session.anchor, session.anchor, [JetDriverSourceDocument]{JetDriverSourceDocument{path: session.anchor.copy(), source: program.text.copy()}}, session.color, None, JetDriverCompileMode.Program)
     options: jet_cli_repl_options(session)
     compiled: jet_cli_compile_executable(prepared, None, options, None, session.color)!
+    if jet_cli_repl_poll_interrupt(^session) { return JetCLIReplChecked.Refused{report: ""} }
     ^built: JetCLIReplChecked.Failed{diagnostics: [Diagnostic]{}, reports: false}
     if compiled.move() == {
         .Refused(output) -> { built = JetCLIReplChecked.Refused{report: output.stderr.copy()} }
@@ -638,7 +673,9 @@ jet_cli_repl_built: fn(session: ^JetCLIReplSession, program: JetCLIReplSource, i
     if jet_cli_authority_refusal(jet_cli_application_authority(result, session.invocation)) == .Val(refusal) {
         return JetCLIReplChecked.Failed{diagnostics: jet_cli_repl_unplaced([Diagnostic]{refusal}), reports: false}
     }
+    if jet_cli_repl_poll_interrupt(^session) { return JetCLIReplChecked.Refused{report: ""} }
     built: jet_cli_build_binary(session.anchor, "repl", "run", false, options, result, inputs, snapshot, session.invocation, jet_cli_build_digests(snapshot, options))
+    if jet_cli_repl_poll_interrupt(^session) { return JetCLIReplChecked.Refused{report: ""} }
     if built.move() == {
         .Failed(failure) -> JetCLIReplChecked.Refused{report: "{failure.stdout}{failure.stderr}"}
         .Image(executable, _) -> jet_cli_repl_written(session, executable, locals)
@@ -911,8 +948,9 @@ jet_cli_repl_unstarted: fn(error: String) -> JetCLIReplOutcome {
 }
 
 // `run_turn`: the child runs the turn's `binary`, named on its stdin
-// (`<byte length>\n<path>`), in the session's base directory. The binary is
-// gone once the child ended. In raw TTY mode, stdin is polled every 10ms so
+// (`<byte length>\n<path>`, optionally followed by `\n<byte length>\n<root>`
+// for project-root confinement), in the session's base directory. The binary is
+// gone once the child ended. In raw TTY mode, stdin is polled every 2ms so
 // Ctrl-C interrupts the child process group immediately, warns if blocking
 // external I/O takes >120ms to stop, and a second Ctrl-C exits the session.
 jet_cli_repl_run_child: fn(session: ^JetCLIReplSession, binary: String) -> JetCLIReplOutcome {
@@ -922,7 +960,12 @@ jet_cli_repl_run_child: fn(session: ^JetCLIReplSession, binary: String) -> JetCL
         jet_cli_repl_discard(binary)
         return jet_cli_repl_unstarted("{err:Debug}")
     }
-    child.stdin.write_bytes("{binary.count_bytes()}\n{binary}".bytes()).drop("a child that stopped reading reports why on stderr")
+    payload: if session.project_root == .Val(root) {
+        "{binary.count_bytes()}\n{binary}\n{root.count_bytes()}\n{root}"
+    } else {
+        "{binary.count_bytes()}\n{binary}"
+    }
+    child.stdin.write_bytes(payload.bytes()).drop("a child that stopped reading reports why on stderr")
     child.stdin.close()
     ^interrupted: false
     if session.raw_mode {
@@ -931,7 +974,7 @@ jet_cli_repl_run_child: fn(session: ^JetCLIReplSession, binary: String) -> JetCL
         loop {
             done: child.exited() !! true
             if done { break }
-            // Check already-buffered type-ahead for Ctrl-C first, then poll stdin for 10ms.
+            // Check already-buffered type-ahead for Ctrl-C first, then poll stdin for 2ms.
             ^ctrl_c_count: 0
             ^kept_pending: [U8]{}
             loop b in session.pending_raw_bytes {
@@ -939,7 +982,7 @@ jet_cli_repl_run_child: fn(session: ^JetCLIReplSession, binary: String) -> JetCL
             }
             session.pending_raw_bytes = kept_pending
             if ctrl_c_count == 0 {
-                chunk: repl_rt.terminal8_take_within(32, 10000000)
+                chunk: repl_rt.terminal8_take_within(32, 2000000)
                 if chunk.read_error == None && !chunk.waited_out {
                     loop b in chunk.bytes {
                         if b == (U8{3}) { ctrl_c_count += 1 } else { session.pending_raw_bytes.push(b) }
@@ -1074,18 +1117,34 @@ jet_cli_repl_fatal: fn(report: String, code: Int, signal: Int?) -> Bool {
 }
 
 // `jet __jet_repl_run_stdin --session <nonce>`: run one REPL turn's binary,
-// whose path stdin holds as `<byte length>\n<path>`, in place of this process
-// as `jet run` runs a program from a file, under the session's authority
-// rows (a scoped read or write grant confines it). Returns only when it can't.
+// whose path stdin holds as `<byte length>\n<path>` (optionally followed by
+// `\n<byte length>\n<project root>`), in place of this process as `jet run`
+// runs a program from a file, under the session's authority rows (a scoped
+// read or write grant confines it). Returns only when it can't.
 jet_cli_repl_child: fn(invocation: JetCLIInvocationAuthority?) -> JetDriverVerbOutput {
     framed: repl_term.read_all_input() !! return jet_cli_repl_child_failed("couldn't read the turn binary's path: {err:Debug}")
     newline: textparse.find(framed, "\n") ?? framed.count_bytes()
     length: Int.parse(jet_cli_repl_bytes(framed, 0, newline)) !! -1
-    if length < 0 || newline + 1 + length > framed.count_bytes() {
+    binary_end: newline + 1 + length
+    if length < 0 || binary_end > framed.count_bytes() {
         return jet_cli_repl_child_failed("the turn binary's path is not framed as `<byte length>\\n<path>`")
     }
-    binary: jet_cli_repl_bytes(framed, newline + 1, newline + 1 + length)
-    launch: jet_cli_launch_plan(binary, [String]{}, build_options_stock("run"), invocation, jet_cli_invocation_scope(invocation), [JetCLIEnvVar]{})
+    binary: jet_cli_repl_bytes(framed, newline + 1, binary_end)
+    ^vars: [JetCLIEnvVar]{}
+    if binary_end < framed.count_bytes() {
+        rest: jet_cli_repl_bytes(framed, binary_end, framed.count_bytes())
+        if rest.starts_with("\n") {
+            after_nl: jet_cli_repl_bytes(rest, 1, rest.count_bytes())
+            if textparse.find(after_nl, "\n") == .Val(root_nl) {
+                root_len: Int.parse(jet_cli_repl_bytes(after_nl, 0, root_nl)) !! -1
+                if root_len > 0 && root_nl + 1 + root_len <= after_nl.count_bytes() {
+                    root: jet_cli_repl_bytes(after_nl, root_nl + 1, root_nl + 1 + root_len)
+                    vars.push(JetCLIEnvVar{name: ENV_JET_REPL_FS_ROOT, value: root})
+                }
+            }
+        }
+    }
+    launch: jet_cli_launch_plan(binary, [String]{}, build_options_stock("run"), invocation, jet_cli_invocation_scope(invocation), vars)
     jet_cli_launch_failed(x64_file_exec(binary, launch), false)
 }
 
@@ -1344,6 +1403,11 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, ast_names: NameTable, tables
         if report.mutable { held_names.push(report.name.copy()) }
     }
     program: jet_cli_repl_turn_source(session, statement, starts, reports, held_names)
+    session.turn_interrupted = false
+    if jet_cli_repl_poll_interrupt(^session) {
+        session.turn_interrupted = false
+        return JetCLIReplTurnResult.Interrupted
+    }
     ^built: jet_cli_repl_build(^session, program, program.statements_at + prefix.count_bytes(), true)!
     // An echo of a value read in place (`files.status()[5]`, an element of a
     // call's list) would copy it into the echo's binding, a copy the compiler
@@ -1351,7 +1415,7 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, ast_names: NameTable, tables
     // echo only shows the value, so it writes that copy where the edit says,
     // as a debugger's print does (JetSema sema_eval_probe_copies); a value
     // that can't be copied has no such edit and stays refused.
-    if echo && shown_ident == None {
+    if !session.turn_interrupted && echo && shown_ident == None {
         if jet_cli_repl_echo_copy_at(built, check_source, last) == .Val(at) {
             copied: "{head}{prefix}{jet_cli_repl_bytes(check_source, last, at)}.copy(){jet_cli_repl_bytes(check_source, at, check_source.count_bytes())}"
             copying: jet_cli_repl_turn_source(session, copied, starts, reports, held_names)
@@ -1367,7 +1431,7 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, ast_names: NameTable, tables
     // binds: when only the value lines fail, the turn is built again showing
     // only the echo, and each binding keeps its type with no shown text.
     ^unshown: false
-    if built == .Failed(_, only_reports) { unshown = only_reports && bindings.len() > 0 }
+    if !session.turn_interrupted && built == .Failed(_, only_reports) { unshown = only_reports && bindings.len() > 0 }
     if unshown {
         ^echo_only: [JetCLIReplReport]{}
         if echoed { echo_only.push(JetCLIReplReport{name: echo_name.copy(), ty: None, mutable: false}) }
@@ -1381,7 +1445,7 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, ast_names: NameTable, tables
     // only the value lines fail, the turn is built again without the echo's.
     // A value of another type with no `Display` (`data.query(rows)`) still
     // runs and shows its type with no shown text.
-    retry: if built == .Failed(_, only_reports) { echoed && only_reports } else { false }
+    retry: if !session.turn_interrupted && built == .Failed(_, only_reports) { echoed && only_reports } else { false }
     ^echo_unshown: false
     if retry {
         bare: jet_cli_repl_turn_source(session, statement, starts, shown_bindings, held_names)
@@ -1392,6 +1456,11 @@ jet_cli_repl_stmts: fn(session: ^JetCLIReplSession, ast_names: NameTable, tables
         }
         built = rebuilt
         if unit { echoed = false } else { echo_unshown = true }
+    }
+    if session.turn_interrupted || jet_cli_repl_poll_interrupt(^session) {
+        if built == .Checked(binary, _) { jet_cli_repl_discard(binary) }
+        session.turn_interrupted = false
+        return JetCLIReplTurnResult.Interrupted
     }
     if built == {
         .Refused(report) -> JetCLIReplTurnResult.Failed{stdout: "", stderr: "", diagnostics: [Diagnostic]{}, report: report}
@@ -1721,6 +1790,7 @@ jet_cli_repl_functions: fn(items: [String]) -> [String] {
 // `run_session_program`: the session's statements (or its own `run`) as one
 // program, outside the turn loop. Its problems are named as a run names them.
 jet_cli_repl_run_program: fn(session: ^JetCLIReplSession, statements: String) -> String Err! {
+    session.turn_interrupted = false
     // The replayed statements bind the session's `^` names.
     ^held_names: [String]{}
     if statements != "run()" {
@@ -1730,6 +1800,11 @@ jet_cli_repl_run_program: fn(session: ^JetCLIReplSession, statements: String) ->
     }
     program: jet_cli_repl_source(session, "", "", false, true, statements, [JetCLIReplReport]{}, held_names)
     built: jet_cli_repl_build(^session, program, program.statements_at, false)!
+    if session.turn_interrupted || jet_cli_repl_poll_interrupt(^session) {
+        if built == .Checked(binary, _) { jet_cli_repl_discard(binary) }
+        session.turn_interrupted = false
+        return "{JET_CLI_REPL_INTERRUPTED}\n"
+    }
     if built == {
         .Checked(binary, _) -> jet_cli_repl_ran_program(^session, binary)
         .Failed(diagnostics, _) -> diagnostic_render_all("", "", jet_cli_repl_unplaced(diagnostics), session.color)
@@ -2277,6 +2352,14 @@ jet_cli_repl_preload: fn(file: String) -> String? {
 
 jet_cli_repl_session: fn(project: String?, options: JetCLIReplOptions, color: Bool) -> JetCLIReplSession? {
     base_dir: project.copy() ?? (repl_files.cwd() !! ".")
+    ^project_root: String?{None}
+    if project == .Val(dir) {
+        allow_all: if options.invocation == .Val(rows) { rows.all } else { false }
+        if !allow_all {
+            canonical: repl_files.realpath(dir) !! (repl_files.absolute(dir) !! dir.copy())
+            project_root = Val(canonical)
+        }
+    }
     dir: repl_files.mkdtemp("jet-repl") !! return None
     anchor: "{dir}/repl.jet"
     repl_files.write(anchor, "") !! return None
@@ -2289,6 +2372,7 @@ jet_cli_repl_session: fn(project: String?, options: JetCLIReplOptions, color: Bo
         anchor: anchor,
         anchor_real: anchor_real,
         base_dir: base_dir,
+        project_root: project_root,
         invocation: jet_cli_repl_rows(options.invocation),
         deep_checks: options.deep_checks.copy(),
         color: color,
@@ -2328,7 +2412,7 @@ jet_cli_repl: fn(project: String?, preload: String?, options: JetCLIReplOptions,
     }
     ^session: jet_cli_repl_session(project, options, effective_color) ?? return jet_cli_repl_no_session(effective_color)
     can_raw: !options.json && repl_rt.terminal8_stdin_tty() && repl_rt.terminal8_stdout_tty()
-    if can_raw && repl_rt.terminal8_mode_enter(true) {
+    if can_raw && repl_rt.terminal8_ledger_mode(2) {
         session.raw_mode = true
     }
     if !options.json { jet_cli_repl_banner(effective_color, session.raw_mode) }
@@ -2345,7 +2429,7 @@ jet_cli_repl: fn(project: String?, preload: String?, options: JetCLIReplOptions,
     if {
         session.raw_mode -> {
             jet_cli_repl_raw_loop(^session)!
-            repl_rt.terminal8_mode_leave()
+            _: repl_rt.terminal8_ledger_mode(0)
         }
         else -> {
             loop {

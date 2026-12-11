@@ -28,12 +28,25 @@ Repo: struct {
     /// environment unset and its errors shown, for a run that sets stdio,
     /// a timeout or more environment first:
     /// `w.spec(Sh{git fetch -q origin}).run()`.
+    ///
+    /// ```jet
+    /// r: repo(".")
+    /// r.spec(Sh{git --version}).run() == .Ok(_) // => true
+    /// ```
     spec: fn(self, line: Sh) -[Exec]> ProcessSpec {
         line.spec().cwd(self.dir).stderr(.Inherit).env_remove("GIT_DIR").env_remove("GIT_INDEX_FILE").env_remove("GIT_WORK_TREE")
     }
 
     /// The short sha of HEAD (`git rev-parse --short HEAD`), or "" when
     /// there is none.
+    ///
+    /// ```jet
+    /// dir: core.files.mkdtemp("git-head-") !! panic("dir")
+    /// r: repo(dir)
+    /// h: r.head()
+    /// core.files.remove_all(dir) !! {}
+    /// h // =>
+    /// ```
     head: fn(self) -[Exec, Time.Wait]> String {
         receipt: self.spec(Sh{git rev-parse --short HEAD}).stderr(.Capture).run() !! return ""
         if receipt.success { receipt.output.trim() } else { "" }
@@ -41,6 +54,15 @@ Repo: struct {
 
     /// Whether no tracked file has changes, staged or not
     /// (`git status --porcelain -uno` prints nothing).
+    ///
+    /// ```jet
+    /// dir: core.files.mkdtemp("git-clean-") !! panic("dir")
+    /// r: repo(dir)
+    /// _: r.spec(Sh{git init -q}).run() !! panic("git")
+    /// ok: r.clean()
+    /// core.files.remove_all(dir) !! {}
+    /// ok // => true
+    /// ```
     clean: fn(self) -[Exec, Time.Wait]> Bool {
         receipt: self.spec(Sh{git status --porcelain=v1 -uno}).run() !! return false
         receipt.success && receipt.output == ""
@@ -49,6 +71,14 @@ Repo: struct {
     /// Every path `patch` touches without repeats: each file under its new
     /// path in patch order, then the old path of each rename. Empty when
     /// the patch does not parse.
+    ///
+    /// ```jet
+    /// dir: core.files.mkdtemp("git-patch-") !! panic("dir")
+    /// r: repo(dir)
+    /// count: r.patch_paths(core.files.join(dir, "missing.patch")).len()
+    /// core.files.remove_all(dir) !! {}
+    /// count // => 0
+    /// ```
     patch_paths: fn(self, patch: String) -[Exec, Time.Wait, FS.Read]> [String] {
         receipt: self.spec(Sh{git apply --numstat -z {patch}}).stderr(.Capture).run() !! return [String]{}
         if !receipt.success { return [String]{} }
@@ -70,6 +100,15 @@ Repo: struct {
 
     /// Stages `patch` (`git apply --index`) and commits exactly the paths
     /// it staged, rename sources included, with `message`; the commit.
+    ///
+    /// ```jet
+    /// dir: core.files.mkdtemp("git-land-") !! panic("dir")
+    /// r: repo(dir)
+    /// _: r.spec(Sh{git init -q}).run() !! panic("git")
+    /// refused: r.land(core.files.join(dir, "missing.patch"), "apply") == .Err(.NoApply)
+    /// core.files.remove_all(dir) !! {}
+    /// refused // => true
+    /// ```
     land: fn(self, patch: String, message: String) -[Exec, Time.Wait]> Landed GitError! {
         if !git_ran(self.spec(Sh{git apply --index {patch}})) { return Err(.NoApply) }
         listed: self.spec(Sh{git diff --cached --name-only --no-renames -z}).run() !! return Err(.NoCommit)
@@ -81,6 +120,18 @@ Repo: struct {
     /// Stages `paths` as they are in the work tree, deletions included
     /// (`git add -A -f`), and commits exactly those paths with `message`;
     /// the new commit's short sha.
+    ///
+    /// ```jet
+    /// dir: core.files.mkdtemp("git-commit-") !! panic("dir")
+    /// r: repo(dir)
+    /// _: r.spec(Sh{git init -q}).run() !! panic("git")
+    /// _: r.spec(Sh{git config user.email test@example.com}).run() !! panic("git")
+    /// _: r.spec(Sh{git config user.name Test}).run() !! panic("git")
+    /// core.files.write(core.files.join(dir, "a.txt"), "hi\n") !! panic("write")
+    /// sha: r.commit([String]{"a.txt"}, "init") !! ""
+    /// core.files.remove_all(dir) !! {}
+    /// sha.len() > 0 // => true
+    /// ```
     commit: fn(self, paths: [String], message: String) -[Exec, Time.Wait]> String GitError! {
         if !git_ran(self.spec(Sh{git add -A -f --}.extend(paths.copy()))) { return Err(.NoCommit) }
         git_commit_staged(self, paths, message)!
@@ -88,6 +139,22 @@ Repo: struct {
 
     /// The tree of `commit` written into `dir`, created first
     /// (`git archive COMMIT | tar -x -C DIR`).
+    ///
+    /// ```jet
+    /// dir: core.files.mkdtemp("git-export-") !! panic("dir")
+    /// out: core.files.mkdtemp("git-export-out-") !! panic("dir")
+    /// r: repo(dir)
+    /// _: r.spec(Sh{git init -q}).run() !! panic("git")
+    /// _: r.spec(Sh{git config user.email test@example.com}).run() !! panic("git")
+    /// _: r.spec(Sh{git config user.name Test}).run() !! panic("git")
+    /// core.files.write(core.files.join(dir, "a.txt"), "hi\n") !! panic("write")
+    /// sha: r.commit([String]{"a.txt"}, "init") !! panic("commit")
+    /// r.export(sha, out) !! panic("export")
+    /// found: core.files.exists(core.files.join(out, "a.txt"))
+    /// core.files.remove_all(dir) !! {}
+    /// core.files.remove_all(out) !! {}
+    /// found // => true
+    /// ```
     export: fn(self, commit: String, dir: String) -[Exec, Time.Wait, FS.Add]> IOError! {
         core.files.create_dir_all(dir)!
         receipt: core.process.pipeline([ProcessSpec]{self.spec(Sh{git archive {commit}}), Sh{tar -x -C {dir}}.spec()})!
@@ -99,6 +166,22 @@ Repo: struct {
     /// git's order, then each file only `dir` has. Symlinks are not
     /// compared; `skip` names directories never entered under `dir` (build
     /// output).
+    ///
+    /// ```jet
+    /// dir: core.files.mkdtemp("git-drift-") !! panic("dir")
+    /// out: core.files.mkdtemp("git-drift-out-") !! panic("dir")
+    /// r: repo(dir)
+    /// _: r.spec(Sh{git init -q}).run() !! panic("git")
+    /// _: r.spec(Sh{git config user.email test@example.com}).run() !! panic("git")
+    /// _: r.spec(Sh{git config user.name Test}).run() !! panic("git")
+    /// core.files.write(core.files.join(dir, "a.txt"), "hi\n") !! panic("write")
+    /// sha: r.commit([String]{"a.txt"}, "init") !! panic("commit")
+    /// r.export(sha, out) !! panic("export")
+    /// count: (r.drift(out) !! [Drift]{}).len()
+    /// core.files.remove_all(dir) !! {}
+    /// core.files.remove_all(out) !! {}
+    /// count // => 0
+    /// ```
     drift: fn(self, dir: String, skip: [String]{[String]{}}) -[Exec, Time.Wait, FS.Read]> [Drift] IOError! {
         listed: self.spec(Sh{git ls-files -z}).run()!
         core.process.check(listed)!
@@ -181,6 +264,10 @@ Drift: struct {
 }
 
 /// The work tree at `dir`.
+///
+/// ```jet
+/// repo("/tmp").dir // => /tmp
+/// ```
 repo: fn(dir: String) -> Repo { Repo{dir: dir.copy()} }
 
 // The steps behind the Repo calls: not part of the git surface.

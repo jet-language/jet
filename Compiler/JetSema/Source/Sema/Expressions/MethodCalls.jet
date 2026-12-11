@@ -94,8 +94,29 @@ sema_expr_check_method_call: fn(type_delta: ^[InternerDelta], tables: ASTTables,
     if enum_variant.handled { return enum_variant.value.copy() }
     receipt_attach: sema_receipt_try_attach(^type_delta, tables, receiver, method, method_span, args, expected, program, environment, ^check)
     if receipt_attach.handled { return receipt_attach.value.copy() }
+    pre_diag_before: check.diagnostics.len()
     pre_receiver: sema_expr_try_method_static_routes(^type_delta, tables, receiver, method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
-    if pre_receiver.handled { return pre_receiver.value.copy() }
+    if pre_receiver.handled {
+        if pre_receiver.value == None && check.diagnostics.len() > pre_diag_before && check.diagnostics[pre_diag_before].code == "E0311" {
+            if sema_effect_trait_receiver_name(^type_delta, tables, receiver, owner_type_args, program, environment, check) == .Val(effect_written) {
+                if sema_context_resolve_effect_trait(^type_delta, effect_written, program, environment, check) == .Val(resolved_effect) {
+                    ^has_effect_method: false
+                    loop candidate in program.registration_graph.modules[resolved_effect.module_index].nominals[resolved_effect.nominal_row].trait_methods {
+                        if candidate.symbol.name == method {
+                            has_effect_method = true
+                            break
+                        }
+                    }
+                    if has_effect_method {
+                        loop check.diagnostics.len() > pre_diag_before { ^_: check.diagnostics.pop() }
+                        effect_trait_fallback: sema_call_effect_trait_method(^type_delta, tables, receiver, method, method_span, owner_type_args, type_args, args, expected, program, environment, ^check)
+                        if effect_trait_fallback.handled { return effect_trait_fallback.value.copy() }
+                    }
+                }
+            }
+        }
+        return pre_receiver.value.copy()
+    }
     memo_stats: sema_function_header_memo_stats(^type_delta, tables, receiver, method, args, method_span, program, environment, ^check)
     if memo_stats.handled { return memo_stats.value.copy() }
     root_call: sema_root_call_try(^type_delta, tables, receiver, method, method_span, type_args, args, expected, program, environment, ^check)

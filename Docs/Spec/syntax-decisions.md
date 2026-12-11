@@ -473,6 +473,16 @@ an explicit source read of the task context (`context.<field>`,
 `context.get(key)`) reaches `Context.Read` on every tier. It needs no grant;
 context-aware `#Memo` keying stays.
 
+**D-MODULE-COMPTIME-PARAM1=A — One comptime parameter list for generic modules**
+*(ratified 2026-12-07, card #7065)*: a generic module takes one `<…>` comptime
+parameter list with no extra keyword and no casing rule,
+`cache: module<K: Hash, capacity: Int>`, applied as `cache<Int, 64>` with a
+comparison inside an argument parenthesized (`keyed<(1 < 2)>`). What follows
+`:` gives each parameter's kind: no annotation is an unbounded type or module
+parameter, a Tier-0 value type (`Bool`, `Int`, `Char`, `String`, or a fieldless
+enum) is a build-time value parameter, a declared trait or `[Traits]` bound
+list is a bounded type or module parameter, and any other annotation is E0856.
+
 ### The `#Task` marker
 
 Branches and task groups have one spelling, the `#Task` marker:
@@ -484,17 +494,29 @@ parameter, spawns one child. The `task` keyword keeps the spawn outside a
 group (`task value`, `task { … }`, `task ^^name { … }`) and
 `task.timeout(duration)`; `timeout` is the only selector after `task.`.
 
-## Awaiting a ballot
+### Terminal IO and truthful progress
 
-**One comptime parameter list for generic modules** *(card #7065, ballot
-D-MODULE-COMPTIME-PARAM1 open)*: the ratified spelling has two lists, types in
-angles and typed values in parentheses, `cache: module<K: Hash>(capacity: Int)`
-applied as `cache<Int>(64)`. The compiler now builds one `<…>` list whose
-casing gives each parameter's kind, `cache: module<K: Hash, capacity: Int>`
-applied as `cache<Int, 64>`, with a comparison inside an argument parenthesized
-(`keyed<(1 < 2)>`). The ballot chooses between them and the alternatives
-(the annotation after `:` gives the kind, `const` marks a value, or one
-call-shaped list); until it rules, the one-list spelling is not ratified.
+`core.term` provides truthful progress reporting over one shared stderr
+renderer:
+
+- `progress(items, description, template)` wraps a `List` or `Iter` in a lazy
+  iterator that counts actual pulls without clamping or fabricating counts.
+- `ProgressTask` and `ProgressStatus` (`Running`, `Finished`, `Failed`,
+  `Canceled`) represent explicit task progress with `increment`, `set_total`,
+  `set_unknown_total`, `set_label`, `set_column`, `set_transient`, `child`,
+  `finish`, `fail`, and `cancel`.
+- Scoped helpers `progress_task`, `progress_each`, and `progress_bytes` (unit
+  `"B"`, counting each buffer's byte length only after its callback succeeds)
+  settle `.Finished` on `Ok`, `.Failed` on `Err`, and `.Canceled` via `#Defer`
+  if unwound while still running, never fabricating remaining counts or
+  clamping over-counts to `total`.
+- Templates substitute `{{description}}`, `{{unit}}`, `{{percent}}`,
+  `{{count}}`, `{{total}}`, `{{elapsed}}`, `{{remaining}}`, `{{rate}}`, and
+  any custom columns set via `set_column`. On a terminal stderr, updates redraw
+  in place and close once with a newline (or clear in place with `\u{1b}[2K`
+  when transient); off a terminal each update is its own line; `NO_COLOR`
+  strips ANSI styling, `FORCE_COLOR` keeps it, and `JET_MACHINE_OUTPUT=1`
+  suppresses progress output.
 
 ## Enforcement
 

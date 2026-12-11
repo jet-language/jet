@@ -3411,10 +3411,14 @@ alloc_check_witness_on: fn() -> Bool { alloc_check_tracking == I64{1} && perf_sa
 
 // A live block's link word (pointer - 144): 0 unlinked, ALLOC_CHECK_LINKED
 // for a block the program took once the entry started the live list,
-// ALLOC_CHECK_LINKED_BEFORE for one the runtime took while it was armed.
+// ALLOC_CHECK_LINKED_BEFORE for one the runtime took while it was armed,
+// ALLOC_CHECK_LINKED_REPORTED for a leaked block already attributed to an
+// earlier failing test so later tests are not blamed for it.
 ALLOC_CHECK_LINKED: I64{1}
 
 ALLOC_CHECK_LINKED_BEFORE: I64{2}
+
+ALLOC_CHECK_LINKED_REPORTED: I64{3}
 
 // The observation writer (ObserveLive.jet jet_rt_observe_writer), as it
 // starts: the live list leaves out every block it takes from now on.
@@ -3655,12 +3659,49 @@ alloc_check_witness_abandoned: fn(root: I64) {
     ^_: coll_call1(code, root)
 }
 
-// The sweep with 0, the abandoned tasks' names with the scheduler root.
-#Export(c) jet_rt_alloc_check_sweep: fn(root: I64) -> I64 {
-    if (root != I64{0}) {
-        task_live_witness(root)
-        return I64{0}
+// State page words for per-test checked-allocator sweeps and cached ELF image
+// mapping (alloc_root + 64..95, unused between frame-pointer stub 56 and
+// program allocator lock 136).
+ALLOC_CHECK_TEST_OUTCOME: I64{64}
+
+ALLOC_CHECK_TEST_ROOT_A: I64{72}
+
+ALLOC_CHECK_TEST_ROOT_B: I64{80}
+
+ALLOC_CHECK_CACHED_IMAGE: I64{88}
+
+// Sentinel argument to jet_rt_alloc_check_sweep selecting the per-test sweep
+// path (never collides with 0 or a user-space scheduler root pointer).
+ALLOC_CHECK_TEST_SWEEP_TAG: I64{-1}
+
+// Scratch buffer capacity for one formatted per-test leak report.
+ALLOC_CHECK_TEST_REPORT_CAP: I64{65536}
+
+// Per-test checked-allocator sweep: inspects quarantined blocks and walks
+// unreachable allocations since entry, treating `outcome` (and its owned
+// strings) and harness roots `extra_root_a` / `extra_root_b` as live.
+// Returns an owned runtime String handle summarizing any newly leaked blocks,
+// 0 when zero blocks leaked, or -1 when checked mode / witness did not
+// complete. Dispatches through alloc_check_sweep_code so unchecked builds
+// link zero bytes of the witness.
+#Export(c) jet_rt_alloc_check_test_sweep: fn(outcome: I64, extra_root_a: I64, extra_root_b: I64) -> I64 {
+    code: alloc_check_sweep_code
+    if (alloc_class_limit != I64{0} || code == I64{0}) {
+        return I64{-1}
     }
+    sync_store(wrapping(alloc_root + ALLOC_CHECK_TEST_OUTCOME), outcome)
+    sync_store(wrapping(alloc_root + ALLOC_CHECK_TEST_ROOT_A), extra_root_a)
+    sync_store(wrapping(alloc_root + ALLOC_CHECK_TEST_ROOT_B), extra_root_b)
+    report: coll_call1(code, ALLOC_CHECK_TEST_SWEEP_TAG)
+    sync_store(wrapping(alloc_root + ALLOC_CHECK_TEST_OUTCOME), I64{0})
+    sync_store(wrapping(alloc_root + ALLOC_CHECK_TEST_ROOT_A), I64{0})
+    sync_store(wrapping(alloc_root + ALLOC_CHECK_TEST_ROOT_B), I64{0})
+    report
+}
+
+// Inspect every block currently parked in the quarantine ring for writes after
+// free.
+priv alloc_check_quarantine_inspect: fn() {
     lock: wrapping(alloc_root + I64{16})
     alloc_lock(lock)
     #Unsafe("the quarantine lock owns the ring and its counters") {
@@ -3674,8 +3715,100 @@ alloc_check_witness_abandoned: fn(root: I64) {
         }
     }
     alloc_unlock(lock)
+}
+
+// The exit sweep with 0, the per-test sweep with ALLOC_CHECK_TEST_SWEEP_TAG,
+// or the abandoned tasks' names with the scheduler root.
+#Export(c) jet_rt_alloc_check_sweep: fn(root: I64) -> I64 {
+    if (root == ALLOC_CHECK_TEST_SWEEP_TAG) {
+        return alloc_check_test_sweep_run()
+    }
+    if (root != I64{0}) {
+        task_live_witness(root)
+        return I64{0}
+    }
+    alloc_check_quarantine_inspect()
     alloc_check_witness()
     I64{0}
+}
+
+// Per-test checked-allocator sweep body: runs quarantine inspection, walks
+// the live list with harness roots preserved, marks any newly leaked blocks
+// ALLOC_CHECK_LINKED_REPORTED so subsequent tests are not blamed for them,
+// and returns a formatted runtime String handle (0 when clean, -1 if the
+// witness could not complete).
+priv alloc_check_test_sweep_run: fn() -> I64 {
+    alloc_check_quarantine_inspect()
+    if (!alloc_check_witness_on()) {
+        return I64{-1}
+    }
+    image: alloc_check_image()
+    if (image == I64{0}) {
+        return I64{-1}
+    }
+    bias: alloc_check_bias(image)
+    root_0: sync_load(wrapping(alloc_root + ALLOC_CHECK_TEST_OUTCOME))
+    root_1: sync_load(wrapping(alloc_root + ALLOC_CHECK_TEST_ROOT_A))
+    root_2: sync_load(wrapping(alloc_root + ALLOC_CHECK_TEST_ROOT_B))
+    registry: thread_tls_registry
+    if (registry != I64{0}) { sync_mutex_lock(registry) }
+    alloc_check_track_lock()
+    ^count: I64{0}
+    ^block: alloc_check_live_head
+    loop block != (I64{0}) {
+        count = wrapping(count + I64{1})
+        block = rt_text_word(wrapping(block - I64{128}))
+    }
+    if (count == I64{0}) {
+        alloc_check_track_release()
+        if (registry != I64{0}) { sync_mutex_unlock(registry) }
+        return I64{0}
+    }
+    index_bytes: wrapping(count * I64{32})
+    sorted: alloc_map_try(index_bytes)
+    if (sorted == I64{0}) {
+        alloc_check_track_release()
+        if (registry != I64{0}) { sync_mutex_unlock(registry) }
+        return I64{-1}
+    }
+    alloc_check_witness_walk(image, bias, registry, sorted, count, root_0, root_1, root_2)
+    marks: wrapping(sorted + wrapping(count * I64{16}))
+    ^leaked: I64{0}
+    ^index: I64{0}
+    loop index < count {
+        if (rt_text_word(wrapping(marks + (index << I64{3}))) == I64{0}) {
+            leaked = wrapping(leaked + I64{1})
+        }
+        index = wrapping(index + I64{1})
+    }
+    if (leaked == I64{0}) {
+        alloc_unmap(sorted, index_bytes)
+        alloc_check_track_release()
+        if (registry != I64{0}) { sync_mutex_unlock(registry) }
+        return I64{0}
+    }
+    buf: alloc_map_try(ALLOC_CHECK_TEST_REPORT_CAP)
+    ^used: I64{0}
+    if (buf != I64{0}) {
+        used = alloc_check_witness_format(image, bias, sorted, count, buf, ALLOC_CHECK_TEST_REPORT_CAP)
+    }
+    index = I64{0}
+    loop index < count {
+        if (rt_text_word(wrapping(marks + (index << I64{3}))) != I64{1}) {
+            leaked_block: rt_text_word(wrapping(sorted + (index << I64{4})))
+            rt_text_store(wrapping(leaked_block - I64{144}), ALLOC_CHECK_LINKED_REPORTED)
+        }
+        index = wrapping(index + I64{1})
+    }
+    alloc_unmap(sorted, index_bytes)
+    alloc_check_track_release()
+    if (registry != I64{0}) { sync_mutex_unlock(registry) }
+    if (buf == I64{0}) {
+        return I64{-1}
+    }
+    report: rt_text_copy(buf, used)
+    alloc_unmap(buf, ALLOC_CHECK_TEST_REPORT_CAP)
+    report
 }
 
 // The leak witness of a checked build, at Main's normal return once every
@@ -3717,7 +3850,7 @@ alloc_check_witness: fn() {
     index_bytes: wrapping(count * I64{32})
     sorted: if (count == I64{0}) { I64{0} } else { alloc_map_try(index_bytes) }
     if (sorted != I64{0}) {
-        alloc_check_witness_walk(image, bias, registry, sorted, count)
+        alloc_check_witness_walk(image, bias, registry, sorted, count, I64{0}, I64{0}, I64{0})
         alloc_check_witness_report(image, bias, sorted, count)
         alloc_unmap(sorted, index_bytes)
     }
@@ -3727,11 +3860,13 @@ alloc_check_witness: fn() {
 
 // Mark every block of the witness's index of the held live list of `count`
 // blocks that something the program or the runtime holds reaches: the
-// runtime's own blocks (ALLOC_CHECK_LINKED_BEFORE), the words of the
+// runtime's own blocks (ALLOC_CHECK_LINKED_BEFORE), leaks already attributed
+// to an earlier failing test (ALLOC_CHECK_LINKED_REPORTED), the words of the
 // image's writable segments, of the thread registry's root and of every
-// registered thread's TCB (a fiber's with its header, Fiber.jet), then the
-// words of every block reached.
-priv alloc_check_witness_walk: fn(image: I64, bias: I64, registry: I64, sorted: I64, count: I64) {
+// registered thread's TCB (a fiber's with its header, Fiber.jet), the extra
+// harness roots (root_0, root_1, root_2), then the words of every block
+// reached.
+priv alloc_check_witness_walk: fn(image: I64, bias: I64, registry: I64, sorted: I64, count: I64, root_0: I64, root_1: I64, root_2: I64) {
     marks: wrapping(sorted + wrapping(count * I64{16}))
     stack: wrapping(marks + wrapping(count * I64{8}))
     #Unsafe("sorted is this walk's fresh mapping of count entries; the held lock guards the list") {
@@ -3749,7 +3884,8 @@ priv alloc_check_witness_walk: fn(image: I64, bias: I64, registry: I64, sorted: 
     ^index: I64{0}
     loop index < count {
         #Unsafe("index is below count: its entry, its mark and the stack's next slot lie in the walk's mapping, and its block is a live payload of the held list") {
-            if (os_load_i64(wrapping(os_load_i64(wrapping(sorted + (index << I64{4}))) - I64{144})) == ALLOC_CHECK_LINKED_BEFORE) {
+            link_state: os_load_i64(wrapping(os_load_i64(wrapping(sorted + (index << I64{4}))) - I64{144}))
+            if (link_state == ALLOC_CHECK_LINKED_BEFORE || link_state == ALLOC_CHECK_LINKED_REPORTED) {
                 os_store_i64(wrapping(marks + (index << I64{3})), I64{1})
                 os_store_i64(wrapping(stack + (depth << I64{3})), index)
                 depth = wrapping(depth + I64{1})
@@ -3757,8 +3893,9 @@ priv alloc_check_witness_walk: fn(image: I64, bias: I64, registry: I64, sorted: 
         }
         index = wrapping(index + I64{1})
     }
-    // The list's own head is no reference the program holds.
+    // The list's own head and sentry's bookkeeping root are no references the program holds.
     head: alloc_check_live_head
+    saved_sentry: sentry_witness_hide()
     #Unsafe("the held quarantine lock guards the head, which goes back below") {
         alloc_check_live_head = I64{0}
     }
@@ -3790,6 +3927,7 @@ priv alloc_check_witness_walk: fn(image: I64, bias: I64, registry: I64, sorted: 
     #Unsafe("the head this walk took from the live list goes back before the list is let go") {
         alloc_check_live_head = head
     }
+    sentry_witness_restore(saved_sentry)
     if (registry != I64{0}) {
         depth = alloc_check_witness_words(sorted, count, registry, THREAD_ROOT_BYTES, depth)
         // The live TCBs: [tid, tcb] word pairs, [tcb, tcb] for a fiber's.
@@ -3815,6 +3953,9 @@ priv alloc_check_witness_walk: fn(image: I64, bias: I64, registry: I64, sorted: 
             at = wrapping(at + I64{2})
         }
     }
+    depth = alloc_check_witness_root(sorted, count, root_0, depth)
+    depth = alloc_check_witness_root(sorted, count, root_1, depth)
+    depth = alloc_check_witness_root(sorted, count, root_2, depth)
     loop depth > (I64{0}) {
         depth = wrapping(depth - I64{1})
         ^block: I64{0}
@@ -3828,8 +3969,33 @@ priv alloc_check_witness_walk: fn(image: I64, bias: I64, registry: I64, sorted: 
     }
 }
 
+// Whether `address` falls inside any live block of the witness's sorted index.
+priv alloc_check_witness_contains: fn(sorted: I64, count: I64, address: I64) -> Bool {
+    ^low: I64{0}
+    ^high: count
+    loop low < high {
+        middle: wrapping(low + ((high - low) >> I64{1}))
+        start: rt_text_word(wrapping(sorted + (middle << I64{4})))
+        if (start <= address) { low = wrapping(middle + I64{1}) } else { high = middle }
+    }
+    if (low == I64{0}) { return false }
+    entry_at: wrapping(sorted + (wrapping(low - I64{1}) << I64{4}))
+    address < wrapping(rt_text_word(entry_at) + rt_text_word(wrapping(entry_at + I64{8})))
+}
+
+// Root one harness handle (`root` in the heap) or 24-byte stack Text cell
+// (`root` outside the heap, such as ir_test_env's records_path / selected).
+priv alloc_check_witness_root: fn(sorted: I64, count: I64, root: I64, depth: I64) -> I64 {
+    if (root == I64{0}) { return depth }
+    if alloc_check_witness_contains(sorted, count, root) {
+        return alloc_check_witness_reach(sorted, count, root, depth)
+    }
+    alloc_check_witness_words(sorted, count, root, RT_TEXT_VALUE_BYTES, depth)
+}
+
 // Reach (alloc_check_witness_reach) what each whole word of the `bytes`
-// bytes at `start` points into; the walk's stack depth then.
+// bytes at `start` points into (including owned Layout A Text headers whose
+// pointer sits in the low 48 bits of the tag word); the walk's stack depth then.
 priv alloc_check_witness_words: fn(sorted: I64, count: I64, start: I64, bytes: I64, depth: I64) -> I64 {
     ^reached: depth
     ^slot: wrapping(start + I64{7}) & I64{-8}
@@ -3840,6 +4006,12 @@ priv alloc_check_witness_words: fn(sorted: I64, count: I64, start: I64, bytes: I
             word = os_load_i64(slot)
         }
         reached = alloc_check_witness_reach(sorted, count, word, reached)
+        if (rt_text_tag_owned(word) || rt_text_tag_compact_owned(word)) {
+            owner: rt_text_owner(word)
+            if (owner != I64{0}) {
+                reached = alloc_check_witness_reach(sorted, count, owner, reached)
+            }
+        }
         slot = wrapping(slot + I64{8})
     }
     reached
@@ -3877,6 +4049,187 @@ priv alloc_check_witness_reach: fn(sorted: I64, count: I64, word: I64, depth: I6
         os_store_i64(wrapping(wrapping(marks + wrapping(count * I64{8})) + (depth << I64{3})), found)
     }
     wrapping(depth + I64{1})
+}
+
+// Bounded scratch-buffer formatting helpers for per-test leak summaries
+// (alloc_check_witness_format): no heap allocation while the live list lock
+// is held.
+priv alloc_check_buf_byte: fn(buf: I64, cap: I64, used: I64, byte: I64) -> I64 {
+    if (used >= cap) { return used }
+    rt_text_put(wrapping(buf + used), byte)
+    wrapping(used + I64{1})
+}
+
+priv alloc_check_buf_bytes: fn(buf: I64, cap: I64, used: I64, data: I64, length: I64) -> I64 {
+    ^out: used
+    ^at: I64{0}
+    loop at < length && out < cap {
+        rt_text_put(wrapping(buf + out), rt_text_byte(wrapping(data + at)))
+        out = wrapping(out + I64{1})
+        at = wrapping(at + I64{1})
+    }
+    out
+}
+
+priv alloc_check_buf_text: fn(buf: I64, cap: I64, used: I64, text: I64) -> I64 {
+    alloc_check_buf_bytes(buf, cap, used, rt_text_data(text), rt_text_len(text))
+}
+
+priv alloc_check_buf_size: fn(buf: I64, cap: I64, used: I64, size: I64) -> I64 {
+    ^out: used
+    ^scale: I64{1}
+    loop scale <= size /% (I64{10}) { scale = wrapping(scale * I64{10}) }
+    ^remaining: size
+    loop scale > (I64{0}) {
+        ^digit: I64{0}
+        loop remaining >= scale {
+            remaining = wrapping(remaining - scale)
+            digit = wrapping(digit + I64{1})
+        }
+        out = alloc_check_buf_byte(buf, cap, out, wrapping(I64{48} + digit))
+        scale = scale /% I64{10}
+    }
+    out
+}
+
+priv alloc_check_buf_hex: fn(buf: I64, cap: I64, used: I64, value: I64) -> I64 {
+    ^out: alloc_check_buf_byte(buf, cap, used, I64{48})
+    out = alloc_check_buf_byte(buf, cap, out, I64{120})
+    ^shift: I64{60}
+    loop shift > (I64{0}) && (value >> shift) & (I64{15}) == (I64{0}) {
+        shift = wrapping(shift - I64{4})
+    }
+    loop shift >= (I64{0}) {
+        digit: (value >> shift) & I64{15}
+        out = alloc_check_buf_byte(buf, cap, out, if (digit < I64{10}) { wrapping(I64{48} + digit) } else { wrapping(I64{87} + digit) })
+        shift = wrapping(shift - I64{4})
+    }
+    out
+}
+
+priv alloc_check_buf_symbol: fn(buf: I64, cap: I64, used: I64, image: I64, bias: I64, address: I64) -> I64 {
+    target: wrapping(address - bias)
+    if (image != I64{0}) {
+        sections: wrapping(image + rt_text_word(wrapping(image + I64{40})))
+        entry: rt_text_word(wrapping(image + I64{58})) & I64{65535}
+        count: rt_text_word(wrapping(image + I64{60})) & I64{65535}
+        ^index: I64{0}
+        loop index < count {
+            section: wrapping(sections + wrapping(index * entry))
+            if (rt_text_word(wrapping(section + I64{4})) & I64{4294967295} == I64{2}) {
+                link: rt_text_word(wrapping(section + I64{40})) & I64{4294967295}
+                names: wrapping(image + rt_text_word(wrapping(wrapping(sections + wrapping(link * entry)) + I64{24})))
+                symbols: wrapping(image + rt_text_word(wrapping(section + I64{24})))
+                total: rt_text_word(wrapping(section + I64{32})) /% I64{24}
+                ^at: I64{0}
+                loop at < total {
+                    symbol: wrapping(symbols + wrapping(at * I64{24}))
+                    start: rt_text_word(wrapping(symbol + I64{8}))
+                    extent: rt_text_word(wrapping(symbol + I64{16}))
+                    if (extent > I64{0} && target >= start && target < wrapping(start + extent)) {
+                        name: wrapping(names + (rt_text_word(symbol) & I64{4294967295}))
+                        ^length: I64{0}
+                        loop rt_text_byte(wrapping(name + length)) != (I64{0}) {
+                            length = wrapping(length + I64{1})
+                        }
+                        ^out: alloc_check_buf_bytes(buf, cap, used, name, length)
+                        out = alloc_check_buf_byte(buf, cap, out, I64{43})
+                        return alloc_check_buf_hex(buf, cap, out, wrapping(target - start))
+                    }
+                    at = wrapping(at + I64{1})
+                }
+            }
+            index = wrapping(index + I64{1})
+        }
+    }
+    out: alloc_check_buf_byte(buf, cap, used, I64{63})
+    alloc_check_buf_byte(buf, cap, out, I64{63})
+}
+
+priv alloc_check_buf_chain: fn(buf: I64, cap: I64, used: I64, image: I64, bias: I64, words: I64, count: I64) -> I64 {
+    ^out: used
+    ^index: I64{0}
+    loop index < count {
+        address: rt_text_word(wrapping(words + wrapping(index * I64{8})))
+        if (address == I64{0}) { return out }
+        out = alloc_check_buf_text(buf, cap, out, rt_static_text("    "))
+        out = alloc_check_buf_hex(buf, cap, out, address)
+        out = alloc_check_buf_byte(buf, cap, out, I64{32})
+        out = alloc_check_buf_symbol(buf, cap, out, image, bias, address)
+        out = alloc_check_buf_byte(buf, cap, out, I64{10})
+        index = wrapping(index + I64{1})
+    }
+    out
+}
+
+priv alloc_check_witness_same_words: fn(first: I64, second: I64) -> Bool {
+    ^at: I64{120}
+    loop at > (I64{40}) {
+        if (rt_text_word(wrapping(first - at)) != rt_text_word(wrapping(second - at))) { return false }
+        at = wrapping(at - I64{8})
+    }
+    true
+}
+
+// Formats the unreached blocks of `sorted` into `[buf, cap)` for a per-test
+// sweep; returns the number of formatted bytes (0 when none leaked).
+priv alloc_check_witness_format: fn(image: I64, bias: I64, sorted: I64, count: I64, buf: I64, cap: I64) -> I64 {
+    marks: wrapping(sorted + wrapping(count * I64{16}))
+    ^leaked: I64{0}
+    ^bytes: I64{0}
+    ^index: I64{0}
+    loop index < count {
+        if (rt_text_word(wrapping(marks + (index << I64{3}))) == I64{0}) {
+            leaked = wrapping(leaked + I64{1})
+            bytes = wrapping(bytes + rt_text_word(wrapping(wrapping(sorted + (index << I64{4})) + I64{8})))
+        }
+        index = wrapping(index + I64{1})
+    }
+    if (leaked == I64{0}) { return I64{0} }
+    ^used: alloc_check_buf_text(buf, cap, I64{0}, rt_static_text("jet checked allocator: "))
+    used = alloc_check_buf_size(buf, cap, used, leaked)
+    used = alloc_check_buf_text(buf, cap, used, if (leaked == I64{1}) { rt_static_text(" block (") } else { rt_static_text(" blocks (") })
+    used = alloc_check_buf_size(buf, cap, used, bytes)
+    used = alloc_check_buf_text(buf, cap, used, rt_static_text(" bytes) leaked by test, which nothing the program holds reaches\n"))
+    ^chains: I64{0}
+    ^shown: I64{0}
+    index = I64{0}
+    loop index < count && chains < ALLOC_CHECK_WITNESS_CHAINS {
+        ^first: I64{0}
+        if (rt_text_word(wrapping(marks + (index << I64{3}))) == I64{0}) {
+            first = rt_text_word(wrapping(sorted + (index << I64{4})))
+        }
+        if (first != I64{0}) {
+            ^blocks: I64{0}
+            ^group_bytes: I64{0}
+            ^other: index
+            loop other < count {
+                mark_at: wrapping(marks + (other << I64{3}))
+                entry_at: wrapping(sorted + (other << I64{4}))
+                if (rt_text_word(mark_at) == I64{0} && alloc_check_witness_same_words(first, rt_text_word(entry_at))) {
+                    rt_text_store(mark_at, I64{2})
+                    blocks = wrapping(blocks + I64{1})
+                    group_bytes = wrapping(group_bytes + rt_text_word(wrapping(entry_at + I64{8})))
+                }
+                other = wrapping(other + I64{1})
+            }
+            used = alloc_check_buf_text(buf, cap, used, rt_static_text("  "))
+            used = alloc_check_buf_size(buf, cap, used, blocks)
+            used = alloc_check_buf_text(buf, cap, used, if (blocks == I64{1}) { rt_static_text(" block (") } else { rt_static_text(" blocks (") })
+            used = alloc_check_buf_size(buf, cap, used, group_bytes)
+            used = alloc_check_buf_text(buf, cap, used, rt_static_text(" bytes) allocated at:\n"))
+            used = alloc_check_buf_chain(buf, cap, used, image, bias, alloc_check_live_chain(first), I64{10})
+            chains = wrapping(chains + I64{1})
+            shown = wrapping(shown + blocks)
+        }
+        index = wrapping(index + I64{1})
+    }
+    if (shown < leaked) {
+        used = alloc_check_buf_text(buf, cap, used, rt_static_text("  and "))
+        used = alloc_check_buf_size(buf, cap, used, wrapping(leaked - shown))
+        used = alloc_check_buf_text(buf, cap, used, rt_static_text(" more\n"))
+    }
+    used
 }
 
 // The witness's report of the index's unreached blocks: a line of their
@@ -4016,6 +4369,10 @@ alloc_check_hex: fn(value: I64) {
 alloc_check_image: fn() -> I64 {
     loaded: host_getauxval(HOST_AT_IMAGE)
     if (loaded != I64{0}) { return loaded }
+    if (alloc_root != I64{0}) {
+        cached: sync_load(wrapping(alloc_root + ALLOC_CHECK_CACHED_IMAGE))
+        if (cached != I64{0}) { return cached }
+    }
     path: alloc_map_try(I64{4096})
     if (path == I64{0}) { return I64{0} }
     ^image: I64{0}
@@ -4034,6 +4391,9 @@ alloc_check_image: fn() -> I64 {
         }
     }
     alloc_unmap(path, I64{4096})
+    if (image != I64{0} && alloc_root != I64{0}) {
+        sync_store(wrapping(alloc_root + ALLOC_CHECK_CACHED_IMAGE), image)
+    }
     image
 }
 

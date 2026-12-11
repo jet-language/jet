@@ -4263,7 +4263,7 @@ these roots, and keep a more precise leaf when the operation supplies one.
 | Root | What it covers |
 | --- | --- |
 | `Net` | `core.net`, `core.http`, and port watchers, as `Net.Read`, `Net.Add` and `Net.Replace` |
-| `FS` | `core.files` and file watchers, as `FS.Read`, `FS.Add` and `FS.Replace` |
+| `FS` | `core.files` and file watchers, as `FS.Read`, `FS.Read.Include` (compile-time file includes confined to declared input roots), `FS.Add` and `FS.Replace` |
 | `IO` | `print`, `eprint`, input, and terminal operations |
 | `Time` | ambient clock, zone, sleep, and timer operations; `Time.Wait` is the deny-only wait |
 | `Rand` | ambient random operations |
@@ -4279,7 +4279,7 @@ these roots, and keep a more precise leaf when the operation supplies one.
 | `DB` | database operations; queries refine to `DB.Read`, inserts to `DB.Add`, updates and deletes to `DB.Replace`, and migrations (`db.migrate`) to `DB.Schema` |
 | `Log` | `core.log` operations |
 | `Secret` | decrypted repository-secret reads |
-| `Meta` | compiler operations of library code running inside the compiler: the deny-only marker roles `Meta.Note`, `Meta.Check`, `Meta.Generate` and `Meta.Wrap`, `Meta.Include`, and the expert `Meta.Rewrite`, `Meta.Code` family and `Meta.Host` |
+| `Meta` | compiler operations of library code running inside the compiler: the deny-only marker roles `Meta.Note`, `Meta.Check`, `Meta.Generate` and `Meta.Wrap`, and the expert `Meta.Rewrite`, `Meta.Code` family and `Meta.Host` |
 
 Database operations carry three safety layers on top of `DB.Read`, `DB.Add`,
 `DB.Replace`, and `DB.Schema`. A `SQL` value is exactly one statement, and its
@@ -5652,15 +5652,19 @@ cache: module<K: Hash, capacity: Int> {
 int_cache: cache<Int, 64>
 ```
 
-Type and value parameters share the one angle list, and a parameter's casing
-gives its kind. A capitalized name is a type parameter with an optional bound
-(`K`, `K: Hash`); a module argument such as `billing<pricing>` fills one too.
-A lowercase name is a value parameter and must state its type
-(`capacity: Int`). An instance gives its arguments in the same order in its
-own angle list, `cache<Int, 64>`; a comparison inside an argument is
-parenthesized, `keyed<(1 < 2)>`, so its `>` closes nothing. A value argument
-must be an immutable Tier-0 comptime `Bool`, `Int`, `Char`, `String`, or
-fieldless-enum value. The compiler closes and normalizes each argument before
+Type and value parameters share the one angle list, and what follows `:`
+determines each parameter's kind regardless of casing. An unannotated name
+(`K`) is a type or module parameter with no bound; a module argument such as
+`billing<pricing>` fills one too. An annotation naming a declared trait or
+trait bound list (`K: Hash`, `k: [Hash, Eq]`) is a bounded type or module
+parameter. An annotation naming a Tier-0 value type (`Bool`, `Int`, `Char`,
+`String`, or a fieldless enum, such as `capacity: Int` or `N: Int`) is a
+build-time value parameter. Any other annotation (`Float`, `[Int]`, a
+non-trait struct, or an unknown name) is **E0856**. An instance gives its
+arguments in the same order in its own angle list, `cache<Int, 64>`; a
+comparison inside an argument is parenthesized, `keyed<(1 < 2)>`, so its `>`
+closes nothing. A value argument must be an immutable Tier-0 comptime `Bool`,
+`Int`, `Char`, `String`, or fieldless-enum value. The compiler closes and normalizes each argument before
 specialization. Registered build facts may be leaves in such an expression and
 use the same fuel-limited evaluator as other Tier-0 values. An `Int` value
 parameter may also supply the generic-module fixed-list layout form
@@ -6344,31 +6348,33 @@ A service can declare its operations and its effect name in one trait marked
 
 ```jet
 #FX(Time)
-#Effect(access: .Reads, action: "reads the clock", default: SystemClock)
-Clock: trait {
+#Effect(parent: Time, access: .Reads, action: "reads the clock", default: SystemClock)
+Time: trait {
     now_ms: fn(self) -> Int,
     monotonic_ns: fn(self) -> Int,
 }
 ```
 
-- **Metadata fields**: `#Effect` accepts optional `parent:` (an open effect or
-  package effect), `leaf:` (dotted leaf name under `parent`), `access:`
-  (`.Reads`, `.Adds`, or `.Replaces`), `irreversible: Bool`, `swappable: Bool`
-  (default `true`), `deny_only: Bool`, `expert: Bool`, `action: String`
+- **Metadata fields**: `#Effect` accepts optional `parent:` (an open effect,
+  service root, non-deny-only vocabulary leaf such as `Env.Read`, or package
+  effect), `leaf:` (dotted leaf name under `parent`), `access:` (`.Reads`,
+  `.Adds`, or `.Replaces`), `irreversible: Bool`, `swappable: Bool` (default
+  `true`), `deny_only: Bool`, `expert: Bool`, `action: String`
   (plain-English phrase for notices and authority prompts), and `default:`
   (a zero-field provider struct implementing the trait used when no `#Context`
   override is active).
-- **Ambient dispatch**: calling `Clock.now_ms()` on an `#Effect` trait charges
-  `Clock` to the enclosing function's effect row and dispatches to the
-  innermost `#Context(Clock: handler)` on the current task's context chain,
-  falling back to the trait's `default:` provider when no override is active.
-- **Installation and static discharge**: `#Context(Clock: handler) { ... }`
-  installs any value implementing `Clock` (passing a non-implementing type is
+- **Ambient dispatch**: calling `Time.now_ms()` on an `#Effect` trait charges
+  `Time` to the enclosing function's effect row and dispatches to the
+  innermost `#Context(Time: handler)` on the current task's context chain,
+  falling back to the trait's `default:` provider when no override is active
+  (the 9 `core.effects` service roots load on demand without an explicit import).
+- **Installation and static discharge**: `#Context(Time: handler) { ... }`
+  installs any value implementing `Time` (passing a non-implementing type is
   **E0762**), restores the enclosing handler on every exit (normal exit,
   `return`, `?`, or stop), and transforms the block's effect row:
-  - A concrete handler `H` discharges `Clock` and substitutes the concrete
-    effect row of `impl Clock for H` (so a pure `FixedClock` discharges
-    `-[Clock]>` to `-[]>`, while a `TracingClock` whose `now_ms` uses `-[IO]>`
+  - A concrete handler `H` discharges `Time` and substitutes the concrete
+    effect row of `impl Time for H` (so a pure `FixedClock` discharges
+    `-[Time]>` to `-[]>`, while a `TracingClock` whose `now_ms` uses `-[IO]>`
     substitutes `-[IO]>`).
   - An opaque trait-object handler preserves the trait's effect ceiling so a
     denied effect can never be laundered.
@@ -6377,19 +6383,19 @@ Clock: trait {
     cannot be installed in `#Context` (**E0782**).
 - **Owned vs borrowed handlers and concurrency safety**:
   - `self`-only `#Effect` traits (including all `core.effects` service traits)
-    accept owned installs `#Context(Clock: FixedClock{at_ms: 1000})` and are
+    accept owned installs `#Context(Time: FixedClock{at_ms: 1000})` and are
     safely inherited by spawned tasks.
   - Stateful `^self` traits and borrowed installs `#Context(AuditLog: ^buf)`
     pin the borrowed local for the block (**E0204** on move/alias) and cannot
     escape into a spawned task or returned closure (**E0783**).
 - **Core service providers (`core.effects`)**: `core.effects` provides
   `#Effect` traits, host default providers, and pure deterministic test fakes
-  for `Clock` (`SystemClock`, `FixedClock`, `SteppingClock`), `FileSystem`
-  (`HostFS`, `MemoryFS`), `Random` (`SystemRandom`, `SeededRandom`),
-  `Environment` (`HostEnvironment`, `MemoryEnvironment`), `Console`
-  (`HostConsole`, `BufferConsole`), `Logger` (`HostLogger`, `BufferLogger`),
-  `Network` (`HostNetwork`, `StubNetwork`), `Database` (`HostDatabase`,
-  `MemoryDatabase`), and `ProcessRunner` (`HostProcessRunner`,
+  for `Time` (`SystemClock`, `FixedClock`, `SteppingClock`), `FS`
+  (`HostFS`, `MemoryFS`), `Rand` (`SystemRandom`, `SeededRandom`),
+  `Env` (`HostEnvironment`, `MemoryEnvironment`), `IO`
+  (`HostConsole`, `BufferConsole`), `Log` (`HostLogger`, `BufferLogger`),
+  `Net` (`HostNetwork`, `StubNetwork`), `DB` (`HostDatabase`,
+  `MemoryDatabase`), and `Exec` (`HostProcessRunner`,
   `StubProcessRunner`). See
   [`Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet`](../../Examples/ErrorsAndEffects/Effects/EffectProviderTraits.jet).
 

@@ -29,6 +29,12 @@ C_NCOUNT: 588
 
 C_SCOUNT: 11172
 
+/// Algorithmically composes a Hangul L+V or LV+T scalar pair.
+///
+/// ```jet
+/// hangul_compose(4352, 4449) == Val(44032) // => true
+/// hangul_compose(65, 66) == None // => true
+/// ```
 hangul_compose: fn(a: Int, b: Int) -> Int? {
     lindex: a - C_LBASE
     if lindex >= 0 && lindex < C_LCOUNT {
@@ -45,15 +51,23 @@ hangul_compose: fn(a: Int, b: Int) -> Int? {
     None
 }
 
+/// Encodes the first `length` Unicode scalar values of `cps` into UTF-8.
+///
+/// ```jet
+/// encode_cps_prefix([Int]{104, 105, 33}, 2) // => hi
+/// ```
 encode_cps_prefix: fn(cps: [Int], length: Int) -> String {
     ^out: [U8]{}
     loop i in 0..<length { normal_string.append_cp(^out, cps[i]) }
     String.from_bytes(out) !! panic("core.text.runtime.kerneltextnormal.encode_cps_prefix: Core-built text is not UTF-8: {err:Debug}")
 }
 
-// Canonical decomposition; compatibility uses the same jet_unicode
-// decomposition index, including tagged rows. `compat` selects NFK*, `recompose`
-// selects *C.
+/// Unicode UAX #15 normalization: `compat` selects NFK*, `recompose` selects *C.
+///
+/// ```jet
+/// normalize("e\u{301}", false, true) == "\u{e9}" // => true
+/// normalize("\u{e9}", false, false) == "e\u{301}" // => true
+/// ```
 normalize: fn(text: String, compat: Bool, recompose: Bool) -> String {
     bytes: text.bytes()
     ^non_ascii: false
@@ -105,7 +119,14 @@ normalize: fn(text: String, compat: Bool, recompose: Bool) -> String {
     encode_cps_prefix(out, out.len())
 }
 
-// Recursive expansion appends to one buffer, including algorithmic Hangul LV/LVT.
+/// Recursively expands `cp` into `out`, including algorithmic Hangul LV/LVT.
+///
+/// ```jet
+/// empty: [U8]{}
+/// ^out: [Int]{}
+/// decompose_cp(^out, 44032, false, empty[0..<0], empty[0..<0])
+/// out.len() // => 2
+/// ```
 decompose_cp: fn(out: ^[Int], cp: Int, compat: Bool, index: View<U8>, pool: View<U8>) {
     sindex: cp - C_SBASE
     if sindex >= 0 && sindex < C_SCOUNT {
@@ -139,12 +160,23 @@ decompose_cp: fn(out: ^[Int], cp: Int, compat: Bool, index: View<U8>, pool: View
     out.push(cp)
 }
 
-// Binary search the generated nonzero ranges.
+/// Looks up the Canonical_Combining_Class of `cp` in a tagged CCC range table.
+///
+/// ```jet
+/// table: [U8]{0x01, 0x03, 0x00, 0x01, 0x03, 0x00, 230}
+/// normal_ccc(table[0..<table.len()], 0x0301) // => 230
+/// normal_ccc(table[0..<table.len()], 65) // => 0
+/// ```
 normal_ccc: fn(table: View<U8>, cp: Int) -> Int { normal_assets.range_tag(table, cp, 0) }
 
-// Canonical ordering. Stable counting sort of each nonstarter run gives
-// linear time even for hostile descending CCC sequences. Sorted runs (the usual
-// case) need no scratch allocation.
+/// Stably sorts each nonstarter run in `cps` by ascending Canonical_Combining_Class.
+///
+/// ```jet
+/// ccc: [U8]{0x01, 0x03, 0x00, 0x01, 0x03, 0x00, 230, 0x23, 0x03, 0x00, 0x23, 0x03, 0x00, 220}
+/// ^cps: [Int]{101, 0x0301, 0x0323}
+/// canon_order(^cps, ccc[0..<ccc.len()])
+/// cps[1] == 0x0323 // => true
+/// ```
 canon_order: fn(cps: ^[Int], ccc: View<U8>) {
     ^positions: [Int]{}
     ^scratch: [Int]{}
@@ -189,8 +221,14 @@ canon_order: fn(cps: ^[Int], ccc: View<U8>) {
     }
 }
 
-// Canonical composition/blocking. Compact in place: a successful composition
-// does not change last_class.
+/// Applies canonical composition in place over `cps` and encodes the result.
+///
+/// ```jet
+/// ccc: [U8]{0x01, 0x03, 0x00, 0x01, 0x03, 0x00, 230}
+/// pairs: [U8]{101, 0, 0, 0x01, 0x03, 0, 0xe9, 0, 0}
+/// ^cps: [Int]{101, 0x0301}
+/// compose(^cps, ccc[0..<ccc.len()], pairs[0..<pairs.len()]) == "\u{e9}" // => true
+/// ```
 compose: fn(cps: ^[Int], ccc: View<U8>, pairs: View<U8>) -> String {
     ^length: 0
     ^starter: 0
@@ -212,8 +250,12 @@ compose: fn(cps: ^[Int], ccc: View<U8>, pairs: View<U8>) -> String {
     encode_cps_prefix(cps, length)
 }
 
-// Pair composition; excluded compositions are absent from the generated pairs,
-// including singleton and nonstarter exclusions.
+/// Composes scalar pair `(a, b)` via Hangul arithmetic or the sorted pair table.
+///
+/// ```jet
+/// pairs: [U8]{101, 0, 0, 0x01, 0x03, 0, 0xe9, 0, 0}
+/// compose_pair(pairs[0..<pairs.len()], 101, 0x0301) == Val(0xe9) // => true
+/// ```
 compose_pair: fn(pairs: View<U8>, a: Int, b: Int) -> Int? {
     if hangul_compose(a, b) == .Val(cp) { return Val(cp) }
     ^low: 0

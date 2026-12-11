@@ -1,6 +1,9 @@
-// The compiler service's config-value request: it carries exactly the
-// config-value program `jet` evaluates in-process, and a refusal is placed on
-// the config expression as the in-process evaluator places it.
+// The compiler service's `jet.session.v1` request and session lifecycle:
+// config-value programs carry the exact expression text `jet` evaluates,
+// refusals decode from standard `jet.report/v4` and re-anchor on the config
+// expression, multiple evaluations reuse one `jet check --listen -` child
+// (spawn count == 1), and attaching to a running `jet dev --serve` session
+// spawns zero `jet` children (spawn count == 0).
 use {
     jet_foundation.[
         ASTTables,
@@ -8,22 +11,31 @@ use {
         ExprNode,
         Func,
         JET_CONFIG_VALUE_NAME,
-        JetConfigOutcome,
+        JET_SESSION_REPORT_SCHEMA,
         NameTable,
         NamedCtValue,
         ast_expr_span,
-        compiler_service_comptime_outcome,
-        compiler_service_comptime_request,
-        compiler_service_comptime_request_from,
-        compiler_service_comptime_response,
+        compiler_service_evaluate_request,
+        compiler_service_evaluate_request_from,
+        compiler_service_report_diagnostic,
         foundation_parse_protocol_json,
         jet_config_eval_diagnostic,
         jet_config_eval_placed,
     ]
     jet_parser.[jet_config_program, parse_source]
-    jet_env_model.[envmodel_find_jet_binary]
+    jet_env_model.[
+        envmodel_compiler_session_attach_count,
+        envmodel_compiler_session_close,
+        envmodel_compiler_session_reset,
+        envmodel_compiler_session_spawn_count,
+        envmodel_find_jet_binary,
+        module_values_evaluate,
+    ]
     jetpack_foundation.[BINARY_NAME]
     files: core.files
+    process: core.process
+    sys: core.sys
+    time: core.time
 }
 
 // The first top-level constant of `source`, with the source's functions, its
@@ -37,7 +49,7 @@ envmodel_service_test_constant: fn(source: String) -> {names: NameTable, tables:
         if item == {
             .Func(function) -> { funcs.push(function) }
             .Const(constant) -> {
-                if found == None { found = Val(constant.value) }
+                if found == None { found = Val(constant.value.copy()) }
             }
             .Struct(_) | .Enum(_) | .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Impl(_) | .Test(_) | .ExternRust(_) | .Module(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
@@ -45,7 +57,7 @@ envmodel_service_test_constant: fn(source: String) -> {names: NameTable, tables:
     {names: parsed.names.move(), tables: parsed.program.tables.move(), expr: found ?? panic("the fixture declares a constant"), funcs: funcs}
 }
 
-#Test("compiler service comptime request carries the config value program") {
+#Test("compiler service evaluate request carries the config value program") {
     source: "double: fn(x: Int) -> Int {{ x * 2 }}\nVALUE: double(PORT)\n"
     fixture: envmodel_service_test_constant(source)
     globals: [NamedCtValue]{NamedCtValue{name: "PORT", value: CtValue.Int{value: 21}}}
@@ -54,8 +66,8 @@ envmodel_service_test_constant: fn(source: String) -> {names: NameTable, tables:
     assert(program.contains("JET_CONFIG_GLOBAL_0: 21"), program)
     assert(program.contains("{JET_CONFIG_VALUE_NAME}: #run {{ double(JET_CONFIG_GLOBAL_0) }}"), program)
     // copy: the request owns its program text; the read-back below compares against `program`.
-    request: foundation_parse_protocol_json(compiler_service_comptime_request(program.copy(), "/srv/project")) ?? panic("the request is protocol JSON")
-    fields: compiler_service_comptime_request_from(request) ?? panic("the request reads back")
+    request: foundation_parse_protocol_json(compiler_service_evaluate_request(1, program.copy(), "/srv/project")) ?? panic("the request is protocol JSON")
+    fields: compiler_service_evaluate_request_from(request) ?? panic("the request reads back")
     assert_eq(fields.program, program)
     assert_eq(fields.base_dir, "/srv/project")
 }
@@ -87,25 +99,79 @@ envmodel_service_test_constant: fn(source: String) -> {names: NameTable, tables:
     assert(!program.contains("twice"), program)
 }
 
-#Test("compiler service refusal is placed on the config expression") {
+#Test("compiler service refusal is decoded from standard jet.report/v4 and placed on the config expression") {
     source: "VALUE: 1 + missing()\n"
     fixture: envmodel_service_test_constant(source)
     refusal: jet_config_eval_diagnostic(None, "this config value could not be evaluated: `missing` is not defined")
-    response: foundation_parse_protocol_json(compiler_service_comptime_response(JetConfigOutcome.Refused{diagnostic: refusal.copy()})) ?? panic("the response is protocol JSON")
-    if compiler_service_comptime_outcome(response) == {
-        .Val(.Refused(diagnostic)) -> {
-            placed: jet_config_eval_placed(fixture.tables, fixture.expr, diagnostic)
-            assert_eq(placed.diagnostic.code, "E0956")
-            assert_eq(placed.diagnostic.span, Val(ast_expr_span(fixture.tables, fixture.expr)))
-            assert_eq(placed.diagnostic.what, refusal.what)
-            assert_eq(placed.diagnostic.why, refusal.why)
-            assert_eq(placed.diagnostic.fix, refusal.fix)
-        }
-        .Val(_) | .None -> panic("the refusal reads back")
-    }
+    report_json: "{{\"schema\":\"{JET_SESSION_REPORT_SCHEMA}\",\"code\":\"{refusal.code}\",\"severity\":\"error\",\"message\":\"{refusal.what}\",\"why\":\"{refusal.why}\",\"fix\":\"{refusal.fix}\",\"span\":null}}"
+    report_obj: foundation_parse_protocol_json(report_json) ?? panic("the report is protocol JSON")
+    diagnostic: compiler_service_report_diagnostic(report_obj) ?? panic("the report decodes")
+    placed: jet_config_eval_placed(fixture.tables, fixture.expr, diagnostic)
+    assert_eq(placed.diagnostic.code, "E0956")
+    assert_eq(placed.diagnostic.span, Val(ast_expr_span(fixture.tables, fixture.expr)))
+    assert_eq(placed.diagnostic.what, refusal.what)
+    assert_eq(placed.diagnostic.why, refusal.why)
+    assert_eq(placed.diagnostic.fix, refusal.fix)
 }
 
 #Test("compiler service finds the JET compiler, the sibling jet or the PATH name") {
     found: envmodel_find_jet_binary()
     assert(found == BINARY_NAME || files.is_file(found), found)
+}
+
+#Test("compiler service reuses one jet check --listen - session across multiple module_values_evaluate calls") {
+    dir: files.tmpdir("jet-envmodel-session-reuse-") !! panic("create scratch dir")
+    envmodel_compiler_session_reset()
+    first_program: "PORT: #run {{ 8000 + 1 }}\n{JET_CONFIG_VALUE_NAME}: #run {{ 0 }}\n"
+    second_program: "PORT: #run {{ 9000 + 2 }}\n{JET_CONFIG_VALUE_NAME}: #run {{ 0 }}\n"
+    first: module_values_evaluate(first_program, dir) !! panic("first evaluate failed: {err.detail}")
+    second: module_values_evaluate(second_program, dir) !! panic("second evaluate failed: {err.detail}")
+    assert(first.refused == None, "first evaluate must succeed")
+    assert(second.refused == None, "second evaluate must succeed")
+    assert_eq(envmodel_compiler_session_spawn_count(), 1)
+    assert_eq(envmodel_compiler_session_attach_count(), 0)
+    envmodel_compiler_session_close()
+    files.remove_all(dir).drop("cleanup scratch dir")
+}
+
+#Test("compiler service attaches to running jet dev --serve with zero spawned children") {
+    if !sys.is_linux() { return }
+    root: files.tmpdir("jet-envmodel-serve-attach-") !! panic("create scratch root")
+    ws: files.join(root, "ws")
+    xdg: files.join(root, "xdg")
+    files.create_dir_all(ws) !! panic("create ws")
+    files.create_dir_all(xdg) !! panic("create xdg")
+    files.set_mode(xdg, 0o700) !! panic("chmod xdg 0700")
+    files.write(files.join(ws, "package.jet"), "name: \"envmodel_serve_test\"\nversion: \"0.1.0\"\n") !! panic("write package.jet")
+
+    jet: envmodel_find_jet_binary()
+    serve: process.cmd([String]{jet.copy(), "dev", "--serve"}).cwd(ws.copy()).env("XDG_RUNTIME_DIR", xdg.copy()).stdin(.Stream).stdout(.Capture).stderr(.Capture).spawn() !! panic("spawn jet dev --serve: {err:Debug}")
+    serve.stdin.close()
+
+    session_desc: files.join(files.join(ws, ".jet"), "session")
+    ^ready: false
+    loop _ in 0..<100 {
+        if files.is_file(session_desc) {
+            ready = true
+            break
+        }
+        time.sleep(50ms)
+    }
+    assert(ready, "jet dev --serve did not publish .jet/session in time")
+
+    envmodel_compiler_session_reset()
+    first_program: "PORT: #run {{ 7000 + 1 }}\n{JET_CONFIG_VALUE_NAME}: #run {{ 0 }}\n"
+    second_program: "PORT: #run {{ 7000 + 2 }}\n{JET_CONFIG_VALUE_NAME}: #run {{ 0 }}\n"
+    first: module_values_evaluate(first_program, ws) !! panic("attached first evaluate failed: {err.detail}")
+    second: module_values_evaluate(second_program, ws) !! panic("attached second evaluate failed: {err.detail}")
+    assert(first.refused == None, "attached first evaluate must succeed")
+    assert(second.refused == None, "attached second evaluate must succeed")
+    assert_eq(envmodel_compiler_session_spawn_count(), 0)
+    assert_eq(envmodel_compiler_session_attach_count(), 2)
+
+    serve.interrupt().drop("stop dev --serve")
+    serve.kill().drop("ensure dev --serve exits")
+    serve.wait().drop("reap dev --serve")
+    envmodel_compiler_session_reset()
+    files.remove_all(root).drop("cleanup scratch root")
 }

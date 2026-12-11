@@ -85,19 +85,24 @@ sema_context_non_swappable_builtin: fn(name: String) -> Bool {
     EFFECT_VOCABULARY_ROOTS.contains(root) && authority_is_deny_only(root)
 }
 
-// Resolves `written` (e.g. `Clock`, `Emit<Int>`, `mod.Clock`, or `FS.Read`)
+// Resolves `written` (e.g. `Time`, `Emit<Int>`, `mod.Time`, or `FS.Read`)
 // to an `#Effect`-marked trait visible from `check`.
 sema_context_resolve_effect_trait: fn(type_delta: ^[InternerDelta], written: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> SemaResolvedEffectTrait? {
     graph: program.registration_graph
     caller: sema_scope_caller_row(environment, graph)
     ^resolved_symbol: sema_type_graph_trait_symbol_at(^type_delta, graph, caller, written)
+    if resolved_symbol == None && EFFECT_VOCABULARY_ROOTS.contains(written) {
+        if sema_call_core_module_identity(environment, program, "core.effects") == .Val(effects_identity) {
+            resolved_symbol = sema_type_graph_trait_symbol_at(^type_delta, graph, sema_type_module_row(graph, effects_identity), written)
+        }
+    }
     if resolved_symbol == None && written.contains(".") {
         dot: written.partition(".")
         loop module_row in graph.modules {
             loop item in module_row.program.items {
                 if item == .Trait(definition) && definition.type_params.len() == 0 {
                     if sema_effect_trait_meta(program.registration_graph.interner.names, module_row.program.tables, definition) == .Val(meta) {
-                        if meta.leaf == dot.tail && meta.parent == .Val(parent_span) && parent_span.name == dot.head {
+                        if (meta.leaf == dot.tail && meta.parent == .Val(parent_span) && parent_span.name == dot.head) || (meta.leaf == "" && meta.parent == .Val(parent_span) && parent_span.name == written) {
                             resolved_symbol = sema_type_graph_trait_symbol_at(^type_delta, graph, sema_type_module_row(graph, module_row.module_identity), sema_name_text(program, check.context, definition.name))
                             if resolved_symbol != None { break }
                         }
@@ -186,8 +191,8 @@ sema_context_effect_handler_check: fn(type_delta: ^[InternerDelta], resolved: Se
     {satisfied: true, concrete: actual}
 }
 
-// Extracts an effect trait receiver name from `Clock.now()`, `Emit<Int>.emit(v)`,
-// or `mod.Clock.now()`, returning None when the receiver is a local value.
+// Extracts an effect trait receiver name from `Time.now_ms()`, `Emit<Int>.emit(v)`,
+// or `mod.Time.now_ms()`, returning None when the receiver is a local value.
 sema_effect_trait_receiver_name: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, owner_type_args: [TypeID], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String? {
     if ast_over_expr_kind(tables, check.tables_own, receiver) == {
         .Ident -> {
@@ -231,7 +236,7 @@ sema_effect_trait_receiver_name: fn(type_delta: ^[InternerDelta], tables: ASTTab
     }
 }
 
-// Ambient call through an `#Effect` trait name (`Clock.now()`,
+// Ambient call through an `#Effect` trait name (`Time.now_ms()`,
 // `Emit<Int>.emit(v)`): resolves the method on the `#Effect` trait, checks its
 // arguments, and emits `THostCall.EffectCall` dispatched through `#Context`.
 sema_call_effect_trait_method: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, method: String, method_span: Span, owner_type_args: [TypeID], type_args: [TypeID], args: [CallArg], expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaDirectSpecialCheck {

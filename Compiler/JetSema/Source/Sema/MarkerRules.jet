@@ -67,6 +67,7 @@ use {
         Type,
         TestDef,
         type_is_failure_inferred_mark,
+        type_is_once_fn,
         type_identity_equal,
         UnOp,
         COMPILER_EVENTS,
@@ -3209,6 +3210,24 @@ SemaMarkerWrapApplication: struct {
     // R F!`): a marked block then runs as `block()!` inside the closure, so
     // its failure passes up to `wrap`; a marked value writes its own `!`.
     fails: Bool{false},
+    // Whether the wrap's `call` parameter is `#Once fn() -> …`: single-attempt
+    // wraps call their thunk at most once (enforced at the wrap declaration by
+    // E0121/E0120) and admit move-capture bodies.
+    once: Bool{false},
+}
+
+// Whether the marker struct `marker_name` of `module_index` types its wrap
+// member's `call` parameter as `#Once fn() -> …`.
+sema_marker_rules_wrap_call_once: fn(graph: SemaRegistrationGraph, module_index: Int, marker_name: String) -> Bool {
+    loop item in graph.modules[module_index].program.items {
+        if item == .Struct(definition) && sema_graph_name_text(graph, definition.name) == marker_name {
+            loop method in definition.methods {
+                if !method.marker_check || method.params.len() != 2 || sema_graph_name_text(graph, method.name) != "wrap" { skip }
+                return type_is_once_fn(method.params[1].ty)
+            }
+        }
+    }
+    false
 }
 
 // The fields of `marker`'s value, bound through the same signature binder
@@ -3374,11 +3393,12 @@ sema_marker_rules_apply_operands: fn(type_delta: ^[InternerDelta], graph: SemaRe
         }
         declaring_index: sema_registration_module_index(graph, resolved.declaring_module_identity) ?? return None
         if !sema_user_marker_charge(graph, declaring_index, META_WRAP, written, marker.name_span, ^diagnostics) { return None }
-        application: sema_marker_rules_wrap_application(graph.interner, ^type_delta, graph.interner.names, tables, own, marker, declaration, resolved.declaring_module_identity) ?? {
+        ^application: sema_marker_rules_wrap_application(graph.interner, ^type_delta, graph.interner.names, tables, own, marker, declaration, resolved.declaring_module_identity) ?? {
             signature: sema_marker_rules_wrap_signature(graph.interner, ^type_delta, graph.interner.names, declaration)
             diagnostics.push(sema_marker_rules_signature_error(graph.interner.names, marker, signature, true))
             return None
         }
+        application.once = sema_marker_rules_wrap_call_once(graph, declaring_index, sema_graph_name_text(graph, declaration.name))
         applications.push(application)
     }
     Val(applications)

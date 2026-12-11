@@ -1,0 +1,250 @@
+// The hand arm of the sql_policy grammar pair (Tools/Perf/GrammarPair.jet):
+// the hand-written SQL word/quote scanner and policy target/clause/insert-shape
+// readers from Core/DB/DB.jet, run N times over the pair's corpus of SQL
+// statements. Grammar/main.jet extracts the same `PolicyFact` values through a
+// checked Grammar literal and GrammarSink, and both print the same digest.
+use {
+    files: core.files
+}
+
+#CLI
+Args: struct {
+    corpus: String,
+    n: Int,
+}
+
+SQLToken: struct {
+    start: Int,
+    end: Int,
+    word: String,
+}
+
+PolicyFact: struct {
+    kind: String,
+    simple: Bool,
+    table: String,
+    clause_start: Int,
+    insert_cols: Int,
+}
+
+sql_lower: fn(byte: U8) -> U8 {
+    n: Int{byte}
+    if n >= 65 && n <= 90 { U8{n + 32} } else { byte }
+}
+
+sql_word_byte: fn(byte: Int) -> Bool {
+    (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 95
+}
+
+sql_space_byte: fn(byte: Int) -> Bool {
+    byte == 32 || byte == 9 || byte == 10 || byte == 13
+}
+
+sql_skip_quoted: fn(raw: [U8], start: Int, quote: Int, limit: Int) -> Int {
+    ^at: start + 1
+    loop at < limit {
+        if (Int{raw[at]}) == quote {
+            if at + 1 < limit && (Int{raw[at + 1]}) == quote {
+                at += 2
+            } else {
+                return at + 1
+            }
+        } else {
+            at += 1
+        }
+    }
+    at
+}
+
+sql_tokens_hand: fn(raw: [U8]) -> [SQLToken] {
+    ^tokens: [SQLToken]{}
+    ^at: 0
+    loop at < raw.len() {
+        byte: Int{raw[at]}
+        if {
+            byte == 39 -> { at = sql_skip_quoted(raw, at, 39, raw.len()) }
+            sql_word_byte(byte) -> {
+                start: at
+                ^word: [U8]{}
+                loop at < raw.len() && sql_word_byte(Int{raw[at]}) {
+                    word.push(sql_lower(raw[at]))
+                    at += 1
+                }
+                tokens.push(SQLToken{start: start, end: at, word: String.from_bytes(word) !! panic("sql_policy hand: invalid UTF-8: {err:Debug}")})
+            }
+            else -> { at += 1 }
+        }
+    }
+    tokens
+}
+
+sql_word_index: fn(tokens: [SQLToken], word: String) -> Int {
+    loop index in 0..<tokens.len() {
+        if tokens[index].word == word { return index }
+    }
+    -1
+}
+
+sql_count: fn(tokens: [SQLToken], word: String) -> Int {
+    ^count: 0
+    loop token in tokens {
+        if token.word == word { count += 1 }
+    }
+    count
+}
+
+sql_clause_word: fn(word: String, with_where: Bool) -> Bool {
+    (with_where && word == "where") || word == "order" || word == "group" || word == "limit" || word == "offset" || word == "returning"
+}
+
+sql_blank: fn(raw: [U8], start: Int, end: Int) -> Bool {
+    loop at in start..<end {
+        if !sql_space_byte(Int{raw[at]}) { return false }
+    }
+    true
+}
+
+sql_find: fn(raw: [U8], start: Int, byte: Int) -> Int {
+    loop at in start..<raw.len() {
+        if (Int{raw[at]}) == byte { return at }
+    }
+    -1
+}
+
+sql_clause_start: fn(tokens: [SQLToken], after: Int) -> Int {
+    loop token in tokens {
+        if token.start > after && sql_clause_word(token.word, false) { return token.start }
+    }
+    -1
+}
+
+sql_target_index: fn(tokens: [SQLToken], kind: String) -> Int {
+    keyword: if {
+        kind == "select" || kind == "delete" -> "from"
+        kind == "insert" -> "into"
+        else -> kind.copy()
+    }
+    found: sql_word_index(tokens, keyword)
+    if found < 0 || found + 1 >= tokens.len() { return -1 }
+    found + 1
+}
+
+sql_simple_target: fn(raw: [U8], tokens: [SQLToken], kind: String) -> Bool {
+    selects: if kind == "select" { 1 } else { 0 }
+    froms: if kind == "select" || kind == "delete" { 1 } else { 0 }
+    words: [String]{"join", "union", "with", "except", "intersect", "conflict", "upsert", "replace"}
+    loop word in words {
+        if sql_count(tokens, word) > 0 { return false }
+    }
+    if sql_count(tokens, "select") > selects || sql_count(tokens, "from") > froms { return false }
+    target: sql_target_index(tokens, kind)
+    if target < 0 { return false }
+    target_end: tokens[target].end
+    first: target + 1
+    if kind == {
+        "select" | "delete" -> {
+            ^clause: raw.len()
+            loop index in first..<tokens.len() {
+                if sql_clause_word(tokens[index].word, true) {
+                    clause = tokens[index].start
+                    break
+                }
+            }
+            return sql_blank(raw, target_end, clause)
+        }
+        "update" -> {
+            loop index in first..<tokens.len() {
+                if tokens[index].word == "set" { return sql_blank(raw, target_end, tokens[index].start) }
+            }
+            return false
+        }
+        "insert" -> return sql_count(tokens, "values") == 1 && sql_count(tokens, "select") == 0
+        else -> {}
+    }
+    false
+}
+
+sql_insert_cols: fn(raw: [U8], tokens: [SQLToken]) -> Int {
+    into: sql_word_index(tokens, "into")
+    if into < 0 || into + 1 >= tokens.len() { return -1 }
+    values: sql_word_index(tokens, "values")
+    if values < 0 { return -1 }
+    column_start: sql_find(raw, tokens[into + 1].end, 40)
+    if column_start < 0 { return -1 }
+    column_end: sql_find(raw, column_start, 41)
+    if column_end < 0 || column_end > tokens[values].start { return -1 }
+    ^cols: 1
+    loop at in (column_start + 1)..<column_end {
+        if (Int{raw[at]}) == 44 { cols += 1 }
+    }
+    cols
+}
+
+analyze_statement: fn(sql: String) -> PolicyFact {
+    raw: sql.bytes()
+    tokens: sql_tokens_hand(raw)
+    if tokens.len() == 0 {
+        return PolicyFact{kind: "", simple: false, table: "", clause_start: -1, insert_cols: -1}
+    }
+    kind: tokens[0].word.copy()
+    simple: sql_simple_target(raw, tokens, kind)
+    target_idx: sql_target_index(tokens, kind)
+    table: if target_idx >= 0 { tokens[target_idx].word.copy() } else { "" }
+    after: if target_idx >= 0 { tokens[target_idx].end } else { 0 }
+    clause_start: sql_clause_start(tokens, after)
+    insert_cols: if kind == "insert" { sql_insert_cols(raw, tokens) } else { -1 }
+    PolicyFact{kind: kind, simple: simple, table: table, clause_start: clause_start, insert_cols: insert_cols}
+}
+
+corpus_statements: fn(text: String) -> [String] {
+    ^statements: [String]{}
+    loop line in text.split("\n") {
+        if line != "" { statements.push(line) }
+    }
+    statements
+}
+
+analyze_all: fn(statements: [String]) -> [PolicyFact] {
+    ^out: [PolicyFact]{}
+    loop sql in statements { out.push(analyze_statement(sql)) }
+    out
+}
+
+score_of: fn(facts: [PolicyFact]) -> Int {
+    ^total: 0
+    loop f in facts {
+        total += f.table.bytes().len() + (if f.simple { 1 } else { 0 }) + (if f.insert_cols > 0 { f.insert_cols } else { 0 })
+    }
+    total
+}
+
+mix: fn(hash: Int, text: String) -> Int {
+    ^h: hash
+    loop b in text.bytes() { h = (h * 31 + Int{b}) %% 4294967296 }
+    (h * 31 + 256) %% 4294967296
+}
+
+digest: fn(facts: [PolicyFact]) -> String {
+    ^simple_count: 0
+    ^insert_count: 0
+    ^hash: 7
+    loop f in facts {
+        if f.simple { simple_count += 1 }
+        if f.insert_cols > 0 { insert_count += 1 }
+        hash = mix(hash, "{f.kind}:{f.simple}:{f.table}:{f.clause_start}:{f.insert_cols}")
+    }
+    "statements {facts.len()} simple {simple_count} inserts {insert_count} hash {hash}"
+}
+
+run: fn(args: Args) {
+    text: files.read(args.corpus) !! panic("{args.corpus}: {err:Debug}")
+    statements: corpus_statements(text)
+    first: analyze_all(statements)
+    per_pass: score_of(first)
+    ^count: per_pass
+    loop _ in 1..<args.n {
+        count += score_of(analyze_all(statements))
+    }
+    if count != per_pass * args.n { panic("a pass read another corpus") }
+    print(digest(first))
+}

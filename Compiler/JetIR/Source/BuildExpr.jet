@@ -2,7 +2,7 @@
 // loops, calls, switches and patterns, carriers (`?`, `??`, returns),
 // closures, constants and program stops (Build.jet holds the shared state).
 use {
-    jet_foundation.[AccessConvention, BinEndian, BinMatchPart, BinOp, BodyNode, COMPTIME_SITE_TRAIT, DeclID, Span, StrMatchPart, SymbolID, Type, TBinaryPatternPart, TBuiltinOp, BodyCallArg, TCanonicalField, TComptimeEnumArg, TComptimeField, TComptimeKey, TComptimeMapEntry, TComptimeValue, TDestructureBinding, BodyEnumArg, BodyEnumPayload, NodeKind, FnBody, TFuncKind, BodyHandleOp, BodyIfCond, BodyLambda, BodyListSpreadPart, TLocal, BodyMapPatternEntry, BodyMatchArm, TMethodRef, BodyMixedArm, BodyNestedPattern, TNumericOp, BodyOrFallback, TPanicLoc, BodyPattern, BodyPatternBinding, BodyPatternShape, BodyRangeArm, BodyRequireKind, TStaticOwner, BodyStrPart, BodyStructFieldValue, TTextPatternPart, TTryConvert, TypeTupleField, comptime_site_constant_key, measure_literal_value, body_each_expr_child, body_each_or_fallback_child, body_each_stmt_child, body_node_index, body_stmt, checked_generated_local, checked_user_local, type_carrier_identity, StmtKind, TYPE_ID_BOOL, TYPE_ID_CHAR, TYPE_ID_FLOAT, TYPE_ID_I64, TYPE_ID_INT, TYPE_ID_STRING, TYPE_ID_U64, TYPE_ID_U8, TYPE_ID_UNIT, TypeID, TypeIDTupleField, TypeView, TYPE_ID_FLOAT32, type_is_none, type_none, type_or, type_view, type_syntax]
+    jet_foundation.[AccessConvention, BinEndian, BinMatchPart, BinOp, BodyNode, COMPTIME_SITE_TRAIT, DeclID, Span, StrMatchPart, SymbolID, Type, TBinaryPatternPart, TBuiltinOp, BodyCallArg, TCanonicalField, TComptimeEnumArg, TComptimeField, TComptimeKey, TComptimeMapEntry, TComptimeValue, TDestructureBinding, BodyEnumArg, BodyEnumPayload, NodeKind, FnBody, TFuncKind, BodyHandleOp, BodyIfCond, BodyLambda, BodyListSpreadPart, TLocal, BodyMapPatternEntry, BodyMatchArm, TMethodRef, BodyMixedArm, BodyNestedPattern, TNarrowOutcome, TNumericOp, BodyOrFallback, TPanicLoc, BodyPattern, BodyPatternBinding, BodyPatternShape, BodyRangeArm, BodyRequireKind, TStaticOwner, BodyStrPart, BodyStructFieldValue, TTextPatternPart, TTryConvert, TypeTupleField, comptime_site_constant_key, measure_literal_value, body_each_expr_child, body_each_or_fallback_child, body_each_stmt_child, body_node_index, body_stmt, checked_generated_local, checked_user_local, type_carrier_identity, StmtKind, TYPE_ID_BOOL, TYPE_ID_CHAR, TYPE_ID_FLOAT, TYPE_ID_I64, TYPE_ID_INT, TYPE_ID_STRING, TYPE_ID_U64, TYPE_ID_U8, TYPE_ID_UNIT, TypeID, TypeIDTupleField, TypeView, TYPE_ID_FLOAT32, type_is_none, type_none, type_or, type_view, type_syntax]
     jet_foundation.[AutoVectorizationFacts, NameTable, ast_name_text, FunctionCallMetadata, core_identity_is, function_param_writes, ir_host_value_name, name_column_get, name_column_set, number_argument_value, symbol_key_names, symbol_none, type_is_once_fn]
     jet_foundation.[ComponentSignatureDescriptor, ComponentTypeDescriptor, ComponentTypeField, FAILURE_INTO_ERR_METHOD]
     jet_backend.[ERR_CONTEXT, ERR_CONTEXT_BYTES, ERR_CONVERSIONS, ERR_CONVERSION_BYTES, ERR_DETAILS, ERR_DETAILS_BYTES, ERR_DETAILS_END, ERR_DETAILS_FIELDS, ERR_DETAILS_HAS_SPAN, ERR_DETAILS_START, ERR_DETAILS_VARIANT, ERR_FIELD_BYTES, ERR_HAS_IDENTITY, ERR_IDENTITY, ERR_PAYLOAD, ERR_ROW_SECOND, ERR_ROW_WORDS]
@@ -4414,6 +4414,9 @@ ir_static_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, owner:
         return ir_route(^m, p, ^b, symbol, slots, borrowed, result, span)
     }
     ^method_key: ir_body_symbol_key(p, b, method.symbol)
+    if method.trait_owner == .Val(bound_trait) && ir_short_name(ir_symbol_key(p, bound_trait)) == "From" && method.name == "from" && args.len() == 1 {
+        return ir_from_static_call(^m, p, ^b, ty, owner_type, bound_trait, args, span)
+    }
     if method.trait_owner != None {
         written: TypeID{id: owner_type.id}
         if type_is_none(written) { return ir_fail_slot(^b, span, "missing checked fact: trait static call of {method.name} without its owner type") }
@@ -4452,6 +4455,129 @@ ir_static_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, owner:
     all_id: [loop each_type in all { ir_intern_tid(^m, p, ir_tid_syntax(m, p, each_type)) }]
     value: ir_call(^m, p, ^b, method_key, all_id, -1, [IRWriteBack]{}, args, span)
     ir_trait_propagate(^m, p, ^b, method, value, ty, span)
+}
+
+// `Target{x}` / `Target.from(x)` from a `To(Target)` / `From(Source)` bound:
+// selects the concrete `impl Target.From(Source)` by both target and source
+// types, else lowers an identity or built-in scalar conversion.
+ir_from_static_call: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, owner_type: TypeID, bound_trait: SymbolID, args: [BodyCallArg], span: Span) -> Int {
+    if type_is_none(owner_type) {
+        return ir_fail_slot(^b, span, "missing checked fact: trait static call of from without its owner type")
+    }
+    target_ty: ir_fact(^m, p, ^b, owner_type, span)
+    if ir_failed(b) { return -1 }
+    source_ty: ir_ty(^m, p, b, args[0].value)
+    if ir_failed(b) { return -1 }
+    target_identity: ir_trait_identity(m, p, target_ty)
+    source_identity: ir_trait_identity(m, p, source_ty)
+    candidates: p.trait_methods.rows[ir_trait_method_slot(p.trait_methods, "From", "from")]
+    ^found_row: -1
+    loop row in candidates {
+        if p.functions[row].params.len() != 1 { skip }
+        implementer: if p.functions[row].kind == {
+            .Method(_, candidate_owner) -> candidate_owner
+            .TraitMethod(_, _, candidate_owner, trait_name, _) -> if trait_name == bound_trait || ir_short_name(ir_symbol_key(p, trait_name)) == "From" { candidate_owner } else { type_none() }
+            .TopLevel -> type_none()
+        }
+        if type_is_none(implementer) { skip }
+        if ir_trait_identity(m, p, implementer) != target_identity { skip }
+        if ir_trait_identity(m, p, p.functions[row].params[0].ty) == source_identity {
+            found_row = row
+            break
+        }
+    }
+    if found_row < 0 {
+        if ir_trait_head_identity(m, p, target_ty) == .Val(target_head) {
+            loop row in candidates {
+                if p.functions[row].params.len() != 1 { skip }
+                implementer: if p.functions[row].kind == {
+                    .Method(_, candidate_owner) -> candidate_owner
+                    .TraitMethod(_, _, candidate_owner, trait_name, _) -> if trait_name == bound_trait || ir_short_name(ir_symbol_key(p, trait_name)) == "From" { candidate_owner } else { type_none() }
+                    .TopLevel -> type_none()
+                }
+                if type_is_none(implementer) { skip }
+                if ir_trait_implementer_head(m, p, implementer) != target_head { skip }
+                if ir_trait_identity(m, p, p.functions[row].params[0].ty) == source_identity {
+                    found_row = row
+                    break
+                }
+            }
+        }
+    }
+    if found_row >= 0 {
+        ^all: [TypeID]{}
+        if ir_owner_binders(p, p.functions[found_row]).len() > 0 {
+            all = ir_owner_args(^m, p, p.functions[found_row], target_ty) ?? return ir_fail_slot(^b, span, "missing checked fact: static call of from on {ir_type_name(m, p, target_ty)}, which does not spell its owner's type arguments")
+        }
+        all_id: [loop each_type in all { ir_intern_tid(^m, p, ir_tid_syntax(m, p, each_type)) }]
+        return ir_call(^m, p, ^b, p.functions[found_row].key, all_id, -1, [IRWriteBack]{}, args, span)
+    }
+    if target_identity == source_identity {
+        slot: ir_expr(^m, p, ^b, args[0].value)
+        if ir_failed(b) || slot < 0 { return -1 }
+        if !b.fresh[slot] && ir_has_drop(m, b, slot) {
+            return ir_copy_value(^m, p, ^b, slot, span)
+        }
+        return slot
+    }
+    source_untagged: ir_untag(m, p, source_ty)
+    source_base_ty: if ir_type_view(m, p, source_untagged) == .InlineRange(base, _, _) { ir_untag(m, p, base) } else { source_untagged }
+    source_base: ir_type_view(m, p, source_base_ty)
+    target_view: ir_type_view(m, p, ir_untag(m, p, target_ty))
+    if target_view == .Float || target_view == .Float32 {
+        if source_base == .Int {
+            return ir_numeric_method(^m, p, ^b, ty, args[0].value, TNumericOp.CheckedIntToFloat{source_signed: true, target_f32: target_view == .Float32, line: b.line}, span)
+        }
+        if source_base == .IntN(signed, _) {
+            return ir_numeric_method(^m, p, ^b, ty, args[0].value, TNumericOp.CheckedIntToFloat{source_signed: signed, target_f32: target_view == .Float32, line: b.line}, span)
+        }
+        if target_view == .Float32 && source_base == .Float {
+            return ir_numeric_method(^m, p, ^b, ty, args[0].value, TNumericOp.FloatNarrow, span)
+        }
+        if target_view == .Float && source_base == .Float32 {
+            return ir_numeric_method(^m, p, ^b, ty, args[0].value, TNumericOp.CastAs{dst_rust: "f64"}, span)
+        }
+    }
+    if target_view == .Int {
+        if source_base == .Int || source_base == .IntN(_, _) {
+            return ir_numeric_method(^m, p, ^b, ty, args[0].value, TNumericOp.CastAs{dst_rust: "i64"}, span)
+        }
+    }
+    if target_view == .IntN(t_signed, t_bits) {
+        if source_base == .Int {
+            host_kind: ir_fixed_host_kind(t_signed, t_bits)
+            if host_kind >= 0 {
+                return ir_numeric_method(^m, p, ^b, ty, args[0].value, TNumericOp.CheckedIntToFixed{host_kind: host_kind, line: b.line}, span)
+            }
+        }
+        if source_base == .IntN(s_signed, s_bits) {
+            fits: (t_signed == s_signed && t_bits >= s_bits) || (t_signed && !s_signed && t_bits > s_bits)
+            if !fits {
+                return ir_numeric_method(^m, p, ^b, ty, args[0].value, TNumericOp.FixedNarrow{outcome: TNarrowOutcome.Stop, line: b.line}, span)
+            }
+            return ir_numeric_method(^m, p, ^b, ty, args[0].value, TNumericOp.CastAs{dst_rust: ""}, span)
+        }
+    }
+    ir_fail_slot(^b, span, "static call outside the checked program: {ir_type_name(m, p, target_ty)}.from({ir_type_name(m, p, source_ty)})")
+}
+
+ir_fixed_host_kind: fn(signed: Bool, bits: Int) -> Int {
+    if signed {
+        if bits == {
+            8 -> return 0
+            16 -> return 1
+            32 -> return 2
+            64 -> return 3
+            else -> return -1
+        }
+    }
+    if bits == {
+        8 -> return 4
+        16 -> return 5
+        32 -> return 6
+        64 -> return 7
+        else -> return -1
+    }
 }
 
 // `T.zero()` or `T.one()` under the compiler-owned `Numeric` where the

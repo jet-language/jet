@@ -1,11 +1,16 @@
 // One request and reply over a raw TCP stream, with every outcome a caller
-// can know. `write_bytes` returning Ok means every byte of the request was
-// handed to the kernel: the request was sent, whether or not anyone waits
-// for an answer. A read that times out or meets the end of the stream after
-// that leaves the peer's side unknown, and the peer here did act on each such
-// request. A write that fails never wrote the request's closing newline, and
-// the peer acts only on a whole line, so that request was not sent.
-use net: core.net
+// can know, plus event publication checks showing publication reports dispatch
+// state and never fabricates a handler result. `write_bytes` returning Ok means
+// every byte of the request was handed to the kernel: the request was sent,
+// whether or not anyone waits for an answer. A read that times out or meets the
+// end of the stream after that leaves the peer's side unknown, and the peer
+// here did act on each such request. A write that fails never wrote the
+// request's closing newline, and the peer acts only on a whole line, so that
+// request was not sent.
+use {
+    event: core.event
+    net: core.net
+}
 
 CallOutcome: enum {
     NotSent(reason: String),
@@ -45,7 +50,9 @@ read_line: fn(stream: ^net.TCPStream, wait: Duration) -[Net, Time.Wait]> String 
 call: fn(stream: ^net.TCPStream, request: String, wait: Duration) -[Net, Time.Wait]> CallOutcome {
     stream.write("{request}\n") !! return .NotSent{reason: "the write failed"}
     answer: read_line(^stream, wait) !! return .UnknownAfterSend{reason: "reply {io_kind(err)}"}
-    if !answer.ends_with("\n") { return .UnknownAfterSend{reason: "the stream ended before the reply"} }
+    if !answer.ends_with("\n") {
+        return .UnknownAfterSend{reason: "the stream ended before the reply"}
+    }
     CallOutcome.Replied{reply: answer.trim()}
 }
 
@@ -54,6 +61,35 @@ Answer: enum {
     Reply,
     Close,
     Hold,
+}
+
+// Event publication reports dispatch state, never a fabricated handler result.
+check_event_publication: fn() {
+    silent: event.new<String>()
+    print("event without listeners: {silent.emit("add 1").summary()}")
+
+    scope: event.scope()
+    queue: event.async_result<String, String>(AsyncPolicy{capacity: 1, overflow: .Block}, .Collect) !! panic("async event")
+    { sender: started_tx, receiver: started_rx }: channel<Int>()
+    { sender: release_tx, receiver: release_rx }: channel<Int>()
+    queue.on(scope, fn(_payload: String) {
+        started_tx.send(1) !! panic("event started")
+        _released: release_rx.receive() !! panic("event release")
+    })
+    pending: queue.emit_async("add 1")
+    _started: started_rx.receive() !! panic("event started")
+    print("event while handler runs: running={queue.running_count()}")
+    release_tx.send(1) !! panic("event release")
+    delivered: pending.join() !! panic("event join")
+    print("event after handler completes: accepted={delivered.accepted()} delivered={delivered.delivered_handlers()} state={delivered.state() == .Delivered}")
+    queue.close()
+
+    failing: event.async_result<String, String>(AsyncPolicy{capacity: 1, overflow: .Block}, .Collect) !! panic("failing event")
+    failing.on(scope, fn(_payload: String) { .Err("rejected") })
+    failed: failing.emit_async("add 1").join() !! panic("failing join")
+    print("event when handler fails: handler_failed={failed.state() == .HandlerFailed} failures={failed.failures().len()}")
+    failing.close()
+    scope.cancel()
 }
 
 run: fn() {
@@ -71,7 +107,7 @@ run: fn() {
             if line.ends_with("\n") {
                 applied += 1
                 if answer == {
-                    .Reply -> stream.write("ok {applied}\n") !! panic("peer reply")
+                    .Reply -> { stream.write("ok {applied}\n") !! panic("peer reply") }
                     .Close -> {}
                     .Hold -> {
                         // Reported before the caller gives up waiting.
@@ -110,4 +146,5 @@ run: fn() {
     print("call 5: sent without waiting")
     print("peer applied {applied_rx.receive() !! panic("applied")}")
     peer.join() !! panic("peer")
+    check_event_publication()
 }

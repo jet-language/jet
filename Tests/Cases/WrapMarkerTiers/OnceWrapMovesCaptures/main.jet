@@ -1,0 +1,94 @@
+// Single-attempt `#Once` wrap markers admit consuming bodies across functions,
+// stacked wraps, `#Linear` `^^self` methods, blocks, expressions, and fallible
+// calls, both while building (`#run`) and at run time.
+#Error
+WrapErr: enum {
+    Failed,
+}
+
+OnceWrap: struct {
+    tag: String,
+
+    impl Marker {
+        sites: [.Function, .Method, .Block, .Expression],
+        repeatable: true,
+
+        wrap: fn<R>(self, call: #Once fn() -> R) -> R { call() }
+    }
+}
+
+OnceFailWrap: struct {
+    tag: String,
+
+    impl Marker {
+        sites: [.Function, .Block, .Expression],
+
+        wrap: fn<R, F>(self, call: #Once fn() -> R F!) -> R F! { call()! }
+    }
+}
+
+#Linear
+Token: struct {
+    id: Int,
+
+    #OnceWrap("method")
+    redeem: fn(^^self) -> Int {
+        n: self.id
+        #Unsafe("consume linear token") { consume(self) }
+        n
+    }
+}
+
+take_str: fn(s: ^^String) -> String { s }
+
+may_take: fn(s: ^^String, fail: Bool) -> String WrapErr! {
+    if fail { return Err(WrapErr.Failed) }
+    Ok(s)
+}
+
+#OnceWrap("fn")
+consume_once: fn(s: ^^String) -> String {
+    "fn:{take_str(^^s)}"
+}
+
+#[OnceWrap("outer"), OnceWrap("inner")]
+consume_stacked: fn(s: ^^String) -> String {
+    "stacked:{take_str(^^s)}"
+}
+
+#OnceFailWrap("fail")
+consume_fallible: fn(s: ^^String, fail: Bool) -> String WrapErr! {
+    text: may_take(^^s, fail)!
+    Ok("fail:{text}")
+}
+
+summary: fn() -> String {
+    a: "alpha"
+    b: "beta"
+    c: "gamma"
+    d: "delta"
+    e: "epsilon"
+    f: "zeta"
+    g: "dropped"
+    token: Token{id: 7}
+    r_fn: consume_once(^^a)
+    r_stacked: consume_stacked(^^b)
+    r_lin: token.redeem()
+    r_blk: #OnceWrap("blk") { "blk:{take_str(^^c)}" }
+    r_exp: #OnceWrap("exp") take_str(^^d)
+    r_fail: consume_fallible(^^e, false) !! "err"
+    r_fblk: #OnceFailWrap("fblk") {
+        may_take(^^f, false)!
+    } !! "err"
+    #OnceWrap("stmt") {
+        _: take_str(^^g)
+    }
+    "{r_fn} {r_stacked} lin:{r_lin} {r_blk} exp:{r_exp} {r_fail} ok:{r_fblk}"
+}
+
+BAKED: #run summary()
+
+run: fn() {
+    print(BAKED)
+    print(summary())
+}

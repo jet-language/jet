@@ -2,7 +2,9 @@
 // skips, and the strace access proof.
 use {
     files: core.files
+    process: core.process
     sys: core.sys
+    time: core.time
 }
 
 cli_test_job_metadata: fn(cache: JobCachePolicy, inputs: [String], outputs: [String]) -> JobMetadata {
@@ -186,4 +188,69 @@ cli_test_host_compiler: fn() -> String {
     ^second: first.copy()
     second["PORT"] = "8081"
     assert(cli_task_environment_hash([RefSpec]{}, table, [SecretSpec]{}, facts, first) != cli_task_environment_hash([RefSpec]{}, table, [SecretSpec]{}, facts, second))
+}
+
+#Test("project entry check reuses one jet check --listen - child across multiple checks") {
+    root: cli_test_job_root("project-entry-reuse")
+    first_dir: files.join(root, "first")
+    second_dir: files.join(root, "second")
+    files.create_dir_all(first_dir) !! panic("create first_dir")
+    files.create_dir_all(second_dir) !! panic("create second_dir")
+    first_entry: files.join(first_dir, "first.jet")
+    second_entry: files.join(second_dir, "second.jet")
+    cli_test_write(first_entry, "#Job build_all: fn() {{ }}\n")
+    cli_test_write(second_entry, "#Job lint_all: fn() {{ }}\n#Job verify_all: fn() {{ }}\n")
+    envmodel_compiler_session_reset()
+
+    first_jobs: cli_list_project_jobs(first_entry)
+    second_jobs: cli_list_project_jobs(second_entry)
+    assert_eq(first_jobs, [String]{"build_all"})
+    assert_eq(second_jobs, [String]{"lint_all", "verify_all"})
+    assert_eq(envmodel_compiler_session_spawn_count(), 1)
+    assert_eq(envmodel_compiler_session_attach_count(), 0)
+
+    envmodel_compiler_session_close()
+    files.remove_all(root).drop("test cleanup")
+}
+
+#Test("project entry check attaches to running jet dev --serve with zero spawned children") {
+    if !sys.is_linux() { return }
+    root: cli_test_job_root("project-entry-serve")
+    ws: files.join(root, "ws")
+    xdg: files.join(root, "xdg")
+    files.create_dir_all(ws) !! panic("create ws")
+    files.create_dir_all(xdg) !! panic("create xdg")
+    files.set_mode(xdg, 0o700) !! panic("chmod xdg 0700")
+    cli_test_write(files.join(ws, "package.jet"), "name: \"project_entry_serve_test\"\nversion: \"0.1.0\"\n")
+    entry: files.join(ws, "jobs.jet")
+    cli_test_write(entry, "#Job build_all: fn() {{ }}\n#Job check_all: fn() {{ }}\n")
+
+    jet: envmodel_find_jet_binary()
+    serve: process.cmd([String]{jet.copy(), "dev", "--serve"}).cwd(ws.copy()).env("XDG_RUNTIME_DIR", xdg.copy()).stdin(.Stream).stdout(.Capture).stderr(.Capture).spawn() !! panic("spawn jet dev --serve: {err:Debug}")
+    serve.stdin.close()
+
+    session_desc: files.join(files.join(ws, ".jet"), "session")
+    ^ready: false
+    loop _ in 0..<100 {
+        if files.is_file(session_desc) {
+            ready = true
+            break
+        }
+        time.sleep(50ms)
+    }
+    assert(ready, "jet dev --serve did not publish .jet/session in time")
+
+    envmodel_compiler_session_reset()
+    first_reg: cli_checked_project_job_registry(entry) !! panic("first attached project entry check failed")
+    second_jobs: cli_list_project_jobs(entry)
+    assert_eq(first_reg.jobs().len(), 2)
+    assert_eq(second_jobs, [String]{"build_all", "check_all"})
+    assert_eq(envmodel_compiler_session_spawn_count(), 0)
+    assert_eq(envmodel_compiler_session_attach_count(), 2)
+
+    serve.interrupt().drop("stop dev --serve")
+    serve.kill().drop("ensure dev --serve exits")
+    serve.wait().drop("reap dev --serve")
+    envmodel_compiler_session_reset()
+    files.remove_all(root).drop("test cleanup")
 }

@@ -26,6 +26,11 @@ use {
 /// The plan of grammar `text`, or every fault in it. `start` is the
 /// binding name of the rule a parse starts from; "" lets every parser rule
 /// start one. `imports` are the grammars `import Name ;` may name.
+///
+/// ```jet
+/// plan: analyze("item : name=NAME ; NAME : [a-z]+ ;", "", [GrammarSource]{}) !! panic("bad grammar")
+/// plan.shapes.len() // => 1
+/// ```
 analyze: fn(text: String, start: String, imports: [GrammarSource]) -> GrammarPlan GrammarFaults! {
     ^work: resolve(text, start, imports)!
     if work.faults.len() > 0 { return Err(grammar_faults(work.faults)) }
@@ -65,10 +70,22 @@ Grammar: struct {
         Slot: DSLSlot,
         Shape: GrammarPlan,
 
+        /// Scans for the matching closing `}` of a grammar literal starting at `start`.
+        ///
+        /// ```jet
+        /// Grammar.scan_end("item : 'a' ; }}", 0) // => Val(13)
+        /// ```
         scan_end: fn(source: String, start: Int) -[]> Int? {
             grammar_notation_scan_end(source, start)
         }
 
+        /// Parses and analyzes raw grammar notation into a `GrammarPlan`.
+        ///
+        /// ```jet
+        /// parsed: Grammar.parse("item : name=NAME ; NAME : [a-z]+ ;")
+        /// parsed.errors.len() // => 0
+        /// parsed.shape != None // => true
+        /// ```
         parse: fn(raw: String) -[]> DSLParseResult<GrammarPlan, DSLSlot> {
             tokens: if raw.count_bytes() <= 16384 { grammar_notation_tokens(raw) } else { [DSLToken]{} }
             if analyze(raw, "", [GrammarSource]{}) == {
@@ -86,26 +103,64 @@ Grammar: struct {
             }
         }
 
+        /// Tokenizes raw grammar notation for semantic highlighting.
+        ///
+        /// ```jet
+        /// tokens: Grammar.highlight("item : name=NAME ; NAME : [a-z]+ ;")
+        /// tokens.len() > 0 // => true
+        /// ```
         highlight: fn(raw: String) -[]> [DSLToken] {
             grammar_notation_tokens(raw)
         }
 
+        /// Wraps an analyzed `GrammarPlan` into a `Grammar` value.
+        ///
+        /// ```jet
+        /// plan: analyze("item : name=NAME ; NAME : [a-z]+ ;", "", [GrammarSource]{}) !! panic("bad grammar")
+        /// ^gram: Grammar{plan: plan.copy()}
+        /// #Unsafe("doc example: plan came from analyze") { gram = Grammar.build(plan, [String]{}) }
+        /// gram.plan.shapes.len() // => 1
+        /// ```
         build: fn(shape: GrammarPlan, _holes: [String]) -[]> Grammar { Grammar{plan: shape.copy()} }
     }
 
     impl ExpandItems {
         Data: GrammarData,
 
+        /// Expands this grammar into generated parser, AST, and printer declarations.
+        ///
+        /// ```jet
+        /// plan: analyze("item : name=NAME ; NAME : [a-z]+ ;", "", [GrammarSource]{}) !! panic("bad grammar")
+        /// gram: Grammar{plan: plan}
+        /// expanded: gram.expand_items("Mini")
+        /// expanded.errors.len() // => 0
+        /// expanded.source.len() > 0 // => true
+        /// ```
         expand_items: fn(self, name: String) -[]> ExpandItemsResult {
             expand_grammar_items(self.plan, name)
         }
 
+        /// Packs this grammar's runtime tables into `GrammarData`.
+        ///
+        /// ```jet
+        /// plan: analyze("item : name=NAME ; NAME : [a-z]+ ;", "", [GrammarSource]{}) !! panic("bad grammar")
+        /// gram: Grammar{plan: plan}
+        /// data: gram.expand_data()
+        /// data.scanner.tokens.len() > 0 // => true
+        /// ```
         expand_data: fn(self) -[]> GrammarData {
             expand_grammar_data(self.plan)
         }
     }
 
     /// Auto-derives `DSL.parse(raw)` from an optional `Grammar?` returned by `DSL.grammar()`.
+    ///
+    /// ```jet
+    /// plan: analyze("item : name=NAME ; NAME : [a-z]+ ;", "", [GrammarSource]{}) !! panic("bad grammar")
+    /// gram: Grammar{plan: plan}
+    /// Grammar.dsl_parse_opt(Val(gram), "hello").errors.len() // => 0
+    /// Grammar.dsl_parse_opt(None, "hello").errors.len() // => 1
+    /// ```
     dsl_parse_opt: fn(g: Grammar?, raw: String) -[]> DSLParseResult<[String], DSLSlot> {
         if g == .Val(gram) { return grammar_dsl_parse(gram.plan, raw) }
         DSLParseResult{
@@ -117,17 +172,37 @@ Grammar: struct {
     }
 
     /// Auto-derives Stage-2 `DSL.scan_end(source, start)` from `DSL.grammar()`.
+    ///
+    /// ```jet
+    /// plan: analyze("item : name=NAME ; NAME : [a-z]+ ;", "", [GrammarSource]{}) !! panic("bad grammar")
+    /// gram: Grammar{plan: plan}
+    /// Grammar.dsl_scan_end_opt(Val(gram), "hello }}", 0) // => Val(6)
+    /// Grammar.dsl_scan_end_opt(None, "hello }}", 0) // => None
+    /// ```
     dsl_scan_end_opt: fn(g: Grammar?, source: String, start: Int) -[]> Int? {
         if g == .Val(gram) { return grammar_dsl_scan_end(gram.plan, source, start) }
         None
     }
 
     /// Auto-derives LSP semantic tokens from this grammar's compiled lexer DFA.
+    ///
+    /// ```jet
+    /// plan: analyze("item : name=NAME ; NAME : [a-z]+ ;", "", [GrammarSource]{}) !! panic("bad grammar")
+    /// gram: Grammar{plan: plan}
+    /// tokens: gram.dsl_tokens("hello")
+    /// tokens.len() > 0 // => true
+    /// ```
     dsl_tokens: fn(self, raw: String) -[]> [DSLToken] {
         grammar_dsl_tokens(self.plan, raw)
     }
 
     /// Auto-derives Stage-2 closing-brace scanning from this grammar's compiled lexer DFA.
+    ///
+    /// ```jet
+    /// plan: analyze("item : name=NAME ; NAME : [a-z]+ ;", "", [GrammarSource]{}) !! panic("bad grammar")
+    /// gram: Grammar{plan: plan}
+    /// gram.dsl_scan_end("hello }}", 0) // => Val(6)
+    /// ```
     dsl_scan_end: fn(self, source: String, start: Int) -[]> Int? {
         grammar_dsl_scan_end(self.plan, source, start)
     }

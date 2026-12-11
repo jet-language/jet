@@ -13,60 +13,75 @@
 // functions a marker made at their labels there (jet_driver_expand_companions).
 use {
     jet_foundation.[ASTTables, ExprNode, FnBody, Func, Item, Marker, NameTable, Span, StmtNode, TraitImplBlock]
-    jet_foundation.[ast_expr_call_value, ast_expr_kind, ast_expr_lambda, ast_expr_method_call, ast_expr_struct_lit, ast_module_is_code, ast_name_text, ast_program, ast_stmt_expr, ast_stmt_kind, ast_visit_body, diagnostic_column_at, diagnostic_line_at, name_empty]
+    jet_foundation.[ast_expr_call_value, ast_expr_kind, ast_expr_lambda, ast_expr_method_call, ast_expr_struct_lit, ast_module_is_code, ast_name_text, ast_program, ast_stmt_expr, ast_stmt_kind, ast_visit_body, diagnostic_column_at, diagnostic_line_at, foundation_byte_text, name_empty]
     jet_lexer.[Token]
     jet_parser.[jfmt_fmt_func, jfmt_fmt_item, jfmt_fmt_trait_impl_block, jfmt_new, jfmt_out_text]
     jet_sema.[SemaRegistrationModule, SemaSourceOrigin]
 }
 
 // A marker declaration or use of one module, by the span its output points
-// into.
+// into. `declaration` is true for a marker declaration, which never owns
+// itself; a marker use may share its exact span with an item it generated.
 JetDriverExpandMarker: struct {
     name: String,
     span: Span,
+    declaration: Bool,
 }
 
 jet_driver_expand_markers: fn(names: NameTable, items: [Item], markers: ^[JetDriverExpandMarker]) {
     loop item in items {
         if item == {
-            .MarkerDecl(declaration) -> markers.push(JetDriverExpandMarker{name: ast_name_text(names, declaration.name), span: declaration.span})
+            .MarkerDecl(declaration) -> markers.push(JetDriverExpandMarker{name: ast_name_text(names, declaration.name), span: declaration.span, declaration: true})
             .Func(function) -> jet_driver_expand_marker_uses(names, function.markers, ^markers)
             .Struct(structure) -> {
                 // A marker type: its template generates what lies in it.
-                if structure.marker != None { markers.push(JetDriverExpandMarker{name: ast_name_text(names, structure.name), span: structure.span}) }
+                if structure.marker != None { markers.push(JetDriverExpandMarker{name: ast_name_text(names, structure.name), span: structure.span, declaration: true}) }
                 jet_driver_expand_marker_uses(names, structure.type_markers, ^markers)
+                loop field in structure.fields { jet_driver_expand_marker_uses(names, field.serde_markers, ^markers) }
                 loop method in structure.methods { jet_driver_expand_marker_uses(names, method.markers, ^markers) }
+                loop block in structure.trait_impls {
+                    jet_driver_expand_marker_uses(names, block.markers, ^markers)
+                    loop method in block.methods { jet_driver_expand_marker_uses(names, method.markers, ^markers) }
+                }
             }
             .Enum(enumeration) -> {
                 jet_driver_expand_marker_uses(names, enumeration.type_markers, ^markers)
+                loop variant in enumeration.variants { jet_driver_expand_marker_uses(names, variant.serde_markers, ^markers) }
                 loop method in enumeration.methods { jet_driver_expand_marker_uses(names, method.markers, ^markers) }
+                loop block in enumeration.trait_impls {
+                    jet_driver_expand_marker_uses(names, block.markers, ^markers)
+                    loop method in block.methods { jet_driver_expand_marker_uses(names, method.markers, ^markers) }
+                }
             }
             .Impl(implementation) -> {
+                jet_driver_expand_marker_uses(names, implementation.markers, ^markers)
                 loop method in implementation.methods { jet_driver_expand_marker_uses(names, method.markers, ^markers) }
             }
+            .Distinct(definition) -> jet_driver_expand_marker_uses(names, definition.type_markers, ^markers)
+            .Const(constant) -> jet_driver_expand_marker_uses(names, constant.markers, ^markers)
             .Module(code) -> {
                 if ast_module_is_code(code) && code.body == .Val(body) { jet_driver_expand_markers(names, body, ^markers) }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .FactDecl(_) -> {}
+            .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .FactDecl(_) -> {}
         }
     }
 }
 
 jet_driver_expand_marker_uses: fn(names: NameTable, uses: [Marker], markers: ^[JetDriverExpandMarker]) {
     loop marker in uses {
-        markers.push(JetDriverExpandMarker{name: ast_name_text(names, marker.name), span: marker.span})
+        markers.push(JetDriverExpandMarker{name: ast_name_text(names, marker.name), span: marker.span, declaration: false})
     }
 }
 
 // The index of the marker whose declaration or use holds all of `span`: the
 // one that generated an item spanning there, or -1. The innermost holder
-// wins; an item never holds itself, and a marked item's own span runs past
-// its markers.
+// wins; a marker declaration never holds itself, and a marked item's own span
+// runs past its markers.
 jet_driver_expand_owner: fn(markers: [JetDriverExpandMarker], span: Span) -> Int {
     ^owner: -1
     ^width: -1
     loop (index, marker) in markers {
-        if span == marker.span || span.start < marker.span.start || span.end > marker.span.end { skip }
+        if (marker.declaration && span == marker.span) || span.start < marker.span.start || span.end > marker.span.end { skip }
         holder_width: marker.span.end - marker.span.start
         if width < 0 || holder_width < width {
             owner = index
@@ -74,6 +89,27 @@ jet_driver_expand_owner: fn(markers: [JetDriverExpandMarker], span: Span) -> Int
         }
     }
     owner
+}
+
+// The DSL head written at `span` (`Protocol{…}` -> `"Protocol"`), or "" when
+// `span` does not start at a typed DSL literal.
+jet_driver_expand_dsl_head: fn(source: String, span: Span) -> String {
+    bytes: source.bytes()
+    if span.start < 0 || span.start >= bytes.len() || span.end > bytes.len() || span.end <= span.start { return "" }
+    first: bytes[span.start]
+    if !((first >= U8{65} && first <= U8{90}) || (first >= U8{97} && first <= U8{122}) || first == U8{95}) { return "" }
+    ^at: span.start
+    loop at < span.end {
+        ch: bytes[at]
+        is_part: (ch >= U8{65} && ch <= U8{90}) || (ch >= U8{97} && ch <= U8{122}) || (ch >= U8{48} && ch <= U8{57}) || ch == U8{95} || ch == U8{46}
+        if !is_part { break }
+        at += 1
+    }
+    if at == span.start { return "" }
+    head_end: at
+    loop at < span.end && (bytes[at] == U8{32} || bytes[at] == U8{9}) { at += 1 }
+    if at >= span.end || bytes[at] != U8{123} { return "" }
+    foundation_byte_text(bytes, span.start, head_end)
 }
 
 // One wrap a marker lowered: a generated `Name{…}.wrap(fn() { … })` call
@@ -201,17 +237,57 @@ jet_driver_expand_function: fn(tables: ASTTables, names: NameTable, function: Fu
 
 // Whether a marker generated `item`, whose `span` and `definition_module`
 // are given; if so `pieces` gains it, its whole printed text.
-jet_driver_expand_generated: fn(tables: ASTTables, names: NameTable, markers: [JetDriverExpandMarker], item: Item, name: String, span: Span, definition_module: String, pieces: ^[JetDriverExpandPiece]) -> Bool {
+jet_driver_expand_generated: fn(tables: ASTTables, names: NameTable, source: String, markers: [JetDriverExpandMarker], item: Item, name: String, span: Span, definition_module: String, pieces: ^[JetDriverExpandPiece]) -> Bool {
     at: jet_driver_expand_owner(markers, span)
     if at < 0 && definition_module == "" { return false }
-    owner: if at >= 0 { "{markers[at].name}" } else { "" }
+    owner: if at >= 0 { "{markers[at].name}" } else { jet_driver_expand_dsl_head(source, span) }
     shown: if {
         owner == "" -> "a marker of {definition_module}"
-        definition_module != "" -> "`#{owner}` of {definition_module}"
-        else -> "`#{owner}`"
+        at >= 0 && definition_module != "" -> "`#{owner}` of {definition_module}"
+        at >= 0 -> "`#{owner}`"
+        else -> "`{owner}` of {definition_module}"
     }
     pieces.push(JetDriverExpandPiece{kind: "generated", marker: owner, role: "Meta.Generate", name: "{name}", span: Span{start: span.start, end: span.end}, heading: "generated by {shown} (Meta.Generate)", text: jet_driver_expand_text(tables, names, item), lowered: Val(Span{start: span.start, end: span.end})})
     true
+}
+
+// Whether a template generated the member `impl` whose methods lie in a marker
+// declaration or carry another module's `definition_module` while the impl's
+// own span is the marked type's name. If so `pieces` gains the whole impl.
+jet_driver_expand_generated_impl_methods: fn(tables: ASTTables, names: NameTable, markers: [JetDriverExpandMarker], item: Item, owner: String, span: Span, methods: [Func], pieces: ^[JetDriverExpandPiece]) -> Bool {
+    ^found: false
+    ^marker_name: ""
+    ^definition_module: ""
+    loop method in methods {
+        at: jet_driver_expand_owner(markers, method.span)
+        if at >= 0 {
+            found = true
+            marker_name = "{markers[at].name}"
+            definition_module = method.definition_module.copy()
+            break
+        }
+        if method.definition_module != "" {
+            found = true
+            definition_module = method.definition_module.copy()
+            break
+        }
+    }
+    if !found { return false }
+    shown: if {
+        marker_name == "" -> "a marker of {definition_module}"
+        definition_module != "" -> "`#{marker_name}` of {definition_module}"
+        else -> "`#{marker_name}`"
+    }
+    pieces.push(JetDriverExpandPiece{kind: "generated", marker: marker_name, role: "Meta.Generate", name: "{owner}", span: Span{start: span.start, end: span.end}, heading: "generated by {shown} (Meta.Generate)", text: jet_driver_expand_text(tables, names, item), lowered: Val(Span{start: span.start, end: span.end})})
+    true
+}
+
+// Whether any method in `methods` was generated by a marker template.
+jet_driver_expand_methods_generated: fn(markers: [JetDriverExpandMarker], methods: [Func]) -> Bool {
+    loop method in methods {
+        if method.definition_module != "" || jet_driver_expand_owner(markers, method.span) >= 0 { return true }
+    }
+    false
 }
 
 // The blocks a derive attached to `owner`. A struct's printed text leaves
@@ -231,15 +307,18 @@ jet_driver_expand_blocks: fn(tables: ASTTables, names: NameTable, owner: String,
 // The pieces markers made in or as `item`, in source order, and whether the
 // item's own text prints after their labels (false when a marker made the
 // item itself, whose piece carries the text).
-jet_driver_expand_item: fn(tables: ASTTables, names: NameTable, markers: [JetDriverExpandMarker], item: Item, pieces: ^[JetDriverExpandPiece]) -> Bool {
+jet_driver_expand_item: fn(tables: ASTTables, names: NameTable, source: String, markers: [JetDriverExpandMarker], item: Item, pieces: ^[JetDriverExpandPiece]) -> Bool {
     if item == {
         .Func(function) -> {
-            if jet_driver_expand_generated(tables, names, markers, item, ast_name_text(names, function.name), function.span, function.definition_module, ^pieces) { return false }
+            if jet_driver_expand_generated(tables, names, source, markers, item, ast_name_text(names, function.name), function.span, function.definition_module, ^pieces) { return false }
             jet_driver_expand_function(tables, names, function, None, ^pieces)
         }
         .Struct(structure) -> {
             owner: ast_name_text(names, structure.name)
-            if jet_driver_expand_generated(tables, names, markers, item, owner, structure.span, "", ^pieces) { return false }
+            if jet_driver_expand_generated(tables, names, source, markers, item, owner, structure.span, structure.definition_module, ^pieces) {
+                jet_driver_expand_blocks(tables, names, owner, structure.trait_impls, structure.name_span, false, ^pieces)
+                return false
+            }
             loop method in structure.methods { jet_driver_expand_function(tables, names, method, Val("{owner}"), ^pieces) }
             loop block in structure.trait_impls {
                 if block.compiler_generated { skip }
@@ -249,7 +328,10 @@ jet_driver_expand_item: fn(tables: ASTTables, names: NameTable, markers: [JetDri
         }
         .Enum(enumeration) -> {
             owner: ast_name_text(names, enumeration.name)
-            if jet_driver_expand_generated(tables, names, markers, item, owner, enumeration.span, "", ^pieces) { return false }
+            if enumeration.definition_module != "" || jet_driver_expand_owner(markers, enumeration.span) >= 0 {
+                jet_driver_expand_blocks(tables, names, owner, enumeration.trait_impls, enumeration.name_span, true, ^pieces)
+                if jet_driver_expand_generated(tables, names, source, markers, item, owner, enumeration.span, enumeration.definition_module, ^pieces) { return false }
+            }
             loop method in enumeration.methods { jet_driver_expand_function(tables, names, method, Val("{owner}"), ^pieces) }
             loop block in enumeration.trait_impls {
                 if block.compiler_generated { skip }
@@ -273,8 +355,12 @@ jet_driver_expand_item: fn(tables: ASTTables, names: NameTable, markers: [JetDri
                 pieces.push(JetDriverExpandPiece{kind: "derived", marker: "{trait_name}", role: "Meta.Generate", name: "{owner}.{trait_name}", span: Span{start: implementation.span.start, end: implementation.span.end}, heading: heading, text: text})
                 return false
             }
-            if jet_driver_expand_generated(tables, names, markers, item, owner, implementation.span, "", ^pieces) { return false }
+            if jet_driver_expand_generated(tables, names, source, markers, item, owner, implementation.span, implementation.definition_module, ^pieces) { return false }
+            if jet_driver_expand_generated_impl_methods(tables, names, markers, item, owner, implementation.span, implementation.methods, ^pieces) { return false }
             loop method in implementation.methods { jet_driver_expand_function(tables, names, method, Val("{owner}"), ^pieces) }
+        }
+        .Const(constant) -> {
+            if jet_driver_expand_generated(tables, names, source, markers, item, ast_name_text(names, constant.name), constant.span, constant.definition_module, ^pieces) { return false }
         }
         .Module(code) -> {
             // The module's printed text holds its items, so what markers
@@ -282,14 +368,14 @@ jet_driver_expand_item: fn(tables: ASTTables, names: NameTable, markers: [JetDri
             if ast_module_is_code(code) && code.body == .Val(body) {
                 loop inner in body {
                     ^inside: [JetDriverExpandPiece]{}
-                    ^_: jet_driver_expand_item(tables, names, markers, inner, ^inside)
+                    ^_: jet_driver_expand_item(tables, names, source, markers, inner, ^inside)
                     loop piece in inside {
                         pieces.push(JetDriverExpandPiece{kind: piece.kind.copy(), marker: piece.marker.copy(), role: piece.role.copy(), name: piece.name.copy(), span: piece.span.copy(), heading: piece.heading.copy(), text: "", lowered: piece.lowered.copy()})
                     }
                 }
             }
         }
-        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+        .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
     }
     true
 }
@@ -345,10 +431,11 @@ jet_driver_expand_file: fn(path: String, source: String, items: [Item], tables: 
     ^line: 4
     loop item in items {
         ^own: [JetDriverExpandPiece]{}
-        printed: jet_driver_expand_item(tables, names, markers, item, ^own)
+        printed: jet_driver_expand_item(tables, names, source, markers, item, ^own)
         shown: if printed { jet_driver_expand_text(tables, names, item).trim_end() } else { "" }
         ^before: ""
         ^before_lines: 0
+        ^before_has_text: false
         ^after: ""
         ^after_lines: 0
         ^marks: [JetDriverExpandMark]{}
@@ -367,10 +454,13 @@ jet_driver_expand_file: fn(path: String, source: String, items: [Item], tables: 
                     after = "{after}{chunk}"
                 }
                 else -> {
-                    if piece.lowered == .Val(lowered) { marks.push(JetDriverExpandMark{lowered: Span{start: lowered.start, end: lowered.end}, within: piece.kind == "generated", after: false, offset: before_lines}) }
-                    chunk: "{label}\n{piece.text.trim_end()}\n"
+                    sep: if before_has_text { "\n" } else { "" }
+                    sep_lines: if before_has_text { 1 } else { 0 }
+                    if piece.lowered == .Val(lowered) { marks.push(JetDriverExpandMark{lowered: Span{start: lowered.start, end: lowered.end}, within: piece.kind == "generated", after: false, offset: before_lines + sep_lines}) }
+                    chunk: "{sep}{label}\n{piece.text.trim_end()}\n"
                     before_lines += jet_driver_expand_line_count(chunk)
                     before = "{before}{chunk}"
+                    before_has_text = true
                 }
             }
         }
@@ -405,7 +495,7 @@ jet_driver_expand_lowers: fn(tables: ASTTables, names: NameTable, markers: [JetD
                 if function.definition_module != "" || jet_driver_expand_owner(markers, function.span) >= 0 || jet_driver_expand_wrapped(tables, names, function) { return true }
             }
             .Struct(structure) -> {
-                if jet_driver_expand_owner(markers, structure.span) >= 0 { return true }
+                if structure.definition_module != "" || jet_driver_expand_owner(markers, structure.span) >= 0 { return true }
                 loop method in structure.methods {
                     if jet_driver_expand_wrapped(tables, names, method) { return true }
                 }
@@ -417,7 +507,7 @@ jet_driver_expand_lowers: fn(tables: ASTTables, names: NameTable, markers: [JetD
                 }
             }
             .Enum(enumeration) -> {
-                if jet_driver_expand_owner(markers, enumeration.span) >= 0 { return true }
+                if enumeration.definition_module != "" || jet_driver_expand_owner(markers, enumeration.span) >= 0 { return true }
                 loop method in enumeration.methods {
                     if jet_driver_expand_wrapped(tables, names, method) { return true }
                 }
@@ -430,15 +520,18 @@ jet_driver_expand_lowers: fn(tables: ASTTables, names: NameTable, markers: [JetD
             }
             .Impl(implementation) -> {
                 if implementation.is_generated_serde { skip }
-                if jet_driver_expand_owner(markers, implementation.span) >= 0 { return true }
+                if implementation.definition_module != "" || jet_driver_expand_owner(markers, implementation.span) >= 0 || jet_driver_expand_methods_generated(markers, implementation.methods) { return true }
                 loop method in implementation.methods {
                     if jet_driver_expand_wrapped(tables, names, method) { return true }
                 }
             }
+            .Const(constant) -> {
+                if constant.definition_module != "" || jet_driver_expand_owner(markers, constant.span) >= 0 { return true }
+            }
             .Module(code) -> {
                 if ast_module_is_code(code) && code.body == .Val(body) && jet_driver_expand_lowers(tables, names, markers, body) { return true }
             }
-            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Const(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
+            .Distinct(_) | .TypeAlias(_) | .UnitFamily(_) | .Trait(_) | .Tag(_) | .EffectDecl(_) | .Test(_) | .ExternRust(_) | .TemplateLoop(_) | .MarkerDecl(_) | .FactDecl(_) -> {}
         }
     }
     false

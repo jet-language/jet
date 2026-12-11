@@ -1,23 +1,31 @@
-# A Core `#Effect` provider trait names the service root it provides
-# (`#Effect(parent: Time)` on `core.effects.Clock`), so the trait and the root
-# are one effect: a member-imported `Clock` resolves in rows, a `-[Time]>` row
-# covers a `Clock.now_ms()` call, `-[!Time]>` refuses an uninstalled `Clock`
-# reached through a callee, a `#Context(Clock: …)` install discharges it so the
-# same `-[!Time]>` function checks and runs on every tier, and `--deny` takes
-# the trait name as its root.
-write: time_is_clock.jet = "use core.effects.[Clock]\n\nstamp: fn() -[Time]> Int { Clock.now_ms() }\n\nrun: fn() -[IO, Time]> {\n    print(\"{stamp() > 0}\")\n}\n"
-write: deny_time.jet = "use core.effects.[Clock]\n\nstamp: fn() -[Clock]> Int { Clock.now_ms() }\n\npure_stamp: fn() -[!Time]> Int { stamp() }\n\nrun: fn() -[IO, Time]> {\n    print(\"{pure_stamp()}\")\n}\n"
-write: install.jet = "use core.effects.[Clock, FixedClock]\n\nstamp: fn() -[Clock]> Int { Clock.now_ms() }\n\npure_stamp: fn() -[!Time]> Int {\n    ^v: 0\n    #Context(Clock: FixedClock{at_ms: 5}) { v = stamp() }\n    v\n}\n\nrun: fn() {\n    print(\"{pure_stamp()}\")\n}\n"
+# A Core `#Effect` provider trait shares its service root's name
+# (`#Effect(parent: Time)` on `core.effects.Time`), so bare `Time.now_ms()` and
+# `#Context(Time: …)` resolve on demand without importing `core.effects`:
+# `-[Time]>` covers `Time.now_ms()`, `-[!Time]>` refuses an uninstalled `Time`
+# reached through a callee, `#Context(Time: …)` discharges it across every
+# tier, `--deny` accepts canonical roots (`Time`, `FS`) and refuses retired
+# aliases (`Clock`, `FileSystem`), and both `parent: Env.Read` and
+# `parent: Env, leaf: "Read"` fold to the leaf `Env.Read` without widening to
+# `Env.Replace`.
+write: time_is_bare.jet = "stamp: fn() -[Time]> Int { Time.now_ms() }\n\nrun: fn() -[IO, Time]> {\n    print(\"{stamp() > 0}\")\n}\n"
+write: deny_time.jet = "stamp: fn() -[Time]> Int { Time.now_ms() }\n\npure_stamp: fn() -[!Time]> Int { stamp() }\n\nrun: fn() -[IO, Time]> {\n    print(\"{pure_stamp()}\")\n}\n"
+write: install.jet = "use core.effects.[FixedClock]\n\nstamp: fn() -[Time]> Int { Time.now_ms() }\n\npure_stamp: fn() -[!Time]> Int {\n    ^v: 0\n    #Context(Time: FixedClock{at_ms: 5}) { v = stamp() }\n    v\n}\n\nrun: fn() {\n    print(\"{pure_stamp()}\")\n}\n"
 write: plain.jet = "run: fn() {\n    print(\"ok\")\n}\n"
+write: parent_env_read_ok.jet = "use sys: core.sys\n\n#FX(Env.Read)\n#Effect(parent: Env.Read, access: .Reads, default: HostEnvRead)\nEnvReader: trait {\n    get: fn(self, key: String) -> String?,\n}\n\nHostEnvRead: struct {\n    impl EnvReader {\n        get: fn(self, key: String) -[Env.Read]> String? { sys.get(key) }\n    }\n}\n\nread_mode: fn() -[Env.Read]> String { EnvReader.get(\"JET_TEST_UNSET\") ?? \"none\" }\n\nrun: fn() -[IO, Env.Read]> {\n    print(read_mode())\n}\n"
+write: parent_env_read_deny.jet = "use sys: core.sys\n\n#FX(Env.Read)\n#Effect(parent: Env.Read, access: .Reads, default: HostEnvRead)\nEnvReader: trait {\n    get: fn(self, key: String) -> String?,\n}\n\nHostEnvRead: struct {\n    impl EnvReader {\n        get: fn(self, key: String) -[Env.Read]> String? { sys.get(key) }\n    }\n}\n\nread_mode: fn() -[Env.Read]> String { EnvReader.get(\"JET_TEST_UNSET\") ?? \"none\" }\n\nno_read: fn() -[!Env.Read]> String { read_mode() }\n\nrun: fn() -[IO, Env.Read]> {\n    print(no_read())\n}\n"
+write: parent_env_read_blocks_replace.jet = "use sys: core.sys\n\n#FX(Env.Read)\n#Effect(parent: Env.Read, access: .Reads, default: HostEnvRead)\nEnvReader: trait {\n    get: fn(self, key: String) -> String?,\n}\n\nHostEnvRead: struct {\n    impl EnvReader {\n        get: fn(self, key: String) -[Env.Read]> String? { sys.get(key) }\n    }\n}\n\nbad_write: fn() -[Env.Read]> {\n    _: EnvReader.get(\"JET_TEST_UNSET\")\n    _: sys.set(\"JET_TEST_UNSET\", \"1\") !! ()\n}\n\nrun: fn() -[IO, Env]> {\n    bad_write()\n}\n"
+write: leaf_env_read_ok.jet = "use sys: core.sys\n\n#FX(Env.Read)\n#Effect(parent: Env, leaf: \"Read\", access: .Reads, default: HostEnvRead)\nEnvReader: trait {\n    get: fn(self, key: String) -> String?,\n}\n\nHostEnvRead: struct {\n    impl EnvReader {\n        get: fn(self, key: String) -[Env.Read]> String? { sys.get(key) }\n    }\n}\n\nread_mode: fn() -[Env.Read]> String { EnvReader.get(\"JET_TEST_UNSET\") ?? \"none\" }\n\nrun: fn() -[IO, Env.Read]> {\n    print(read_mode())\n}\n"
+write: leaf_env_read_deny.jet = "use sys: core.sys\n\n#FX(Env.Read)\n#Effect(parent: Env, leaf: \"Read\", access: .Reads, default: HostEnvRead)\nEnvReader: trait {\n    get: fn(self, key: String) -> String?,\n}\n\nHostEnvRead: struct {\n    impl EnvReader {\n        get: fn(self, key: String) -[Env.Read]> String? { sys.get(key) }\n    }\n}\n\nread_mode: fn() -[Env.Read]> String { EnvReader.get(\"JET_TEST_UNSET\") ?? \"none\" }\n\nno_read: fn() -[!Env.Read]> String { read_mode() }\n\nrun: fn() -[IO, Env.Read]> {\n    print(no_read())\n}\n"
+write: leaf_env_read_blocks_replace.jet = "use sys: core.sys\n\n#FX(Env.Read)\n#Effect(parent: Env, leaf: \"Read\", access: .Reads, default: HostEnvRead)\nEnvReader: trait {\n    get: fn(self, key: String) -> String?,\n}\n\nHostEnvRead: struct {\n    impl EnvReader {\n        get: fn(self, key: String) -[Env.Read]> String? { sys.get(key) }\n    }\n}\n\nbad_write: fn() -[Env.Read]> {\n    _: EnvReader.get(\"JET_TEST_UNSET\")\n    _: sys.set(\"JET_TEST_UNSET\", \"1\") !! ()\n}\n\nrun: fn() -[IO, Env]> {\n    bad_write()\n}\n"
 env: NO_COLOR=1
-step: jet check time_is_clock.jet
+step: jet check time_is_bare.jet
 exit: 0
-step: jet run time_is_clock.jet
+step: jet run time_is_bare.jet
 exit: 0
 stdout: = "true\n"
 step: jet check deny_time.jet
 exit: 1
-stderr: ~ "`pure_stamp` reaches the `Time` effect" # the uninstalled Clock is charged as Time
+stderr: ~ "`pure_stamp` reaches the `Time` effect" # uninstalled Time.now_ms() is charged as Time
 step: jet check install.jet
 exit: 0
 step: jet run -O0 install.jet
@@ -30,8 +38,30 @@ step: jet run -O2 install.jet
 exit: 0
 stdout: = "5\n"
 step: jet run --deny Clock plain.jet
-exit: 0
-stdout: = "ok\n" # `Clock` is a right: the root `Time`
+exit: 2
+stderr: ~ "Clock" # retired alias is refused as an unknown effect
 step: jet run --deny FileSystem plain.jet
+exit: 2
+stderr: ~ "FileSystem" # retired alias is refused as an unknown effect
+step: jet run --deny Time plain.jet
 exit: 0
-stdout: = "ok\n" # `FileSystem` is a right: the root `FS`
+stdout: = "ok\n"
+step: jet run --deny FS plain.jet
+exit: 0
+stdout: = "ok\n"
+step: jet check parent_env_read_ok.jet
+exit: 0
+step: jet check parent_env_read_deny.jet
+exit: 1
+stderr: ~ "Env.Read" # leaf parent denial names Env.Read
+step: jet check parent_env_read_blocks_replace.jet
+exit: 1
+stderr: ~ "Env.Replace" # leaf parent ceiling blocks Env.Replace
+step: jet check leaf_env_read_ok.jet
+exit: 0
+step: jet check leaf_env_read_deny.jet
+exit: 1
+stderr: ~ "Env.Read" # leaf denial names Env.Read
+step: jet check leaf_env_read_blocks_replace.jet
+exit: 1
+stderr: ~ "Env.Replace" # leaf ceiling blocks Env.Replace

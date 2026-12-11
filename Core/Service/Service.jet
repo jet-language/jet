@@ -1133,6 +1133,17 @@ ServiceTree: struct {
         typed_declare(^self, name, handler_name, capacity, false, fn(state: ^Bool, message: Q) -> R Err! { handler(message)! })!
     }
 
+    /// Declares a worker that owns mutable state `state`, passing `^state` and
+    /// each message to the top-level `handler`.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-stateful")
+    /// sink: services.stateful_worker("names", names_remove, state: [String]{"a", "b"}, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// ok: sink.send("a") == .Ok(_)
+    /// services.stop() !! panic("{err:Debug}")
+    /// ok // => true
+    /// ```
     #ServiceWorkerShape stateful_worker: fn<S, Q, R>(^self, name: String, handler: ^^fn(^S, Q) -> R Err!, *, state: ^^S, capacity: Int, handler_name: String{#run (handler.reflect()).name}) -> Endpoint<Q, R> ServiceError! {
         typed_declare(^self, name, handler_name, capacity, state, handler)!
     }
@@ -1165,6 +1176,16 @@ ServiceTree: struct {
     /// ```
     stop: fn(^self) ServiceError! { stop(^self)! }
 
+    /// Queues `message` on `endpoint` belonging to this tree without waiting for a reply.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-tree-send")
+    /// sink: services.stateful_worker("names", names_remove, state: [String]{"a"}, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// ok: services.send<String, ()>(sink, "a") == .Ok(_)
+    /// services.stop() !! panic("{err:Debug}")
+    /// ok // => true
+    /// ```
     #ServiceEndpointSend send: fn<Q, R>(self, endpoint: Endpoint<Q, R>, message: ^^Q) Refused<Q>! {
         if tree_check_endpoint(self, endpoint.id) == .Err(error) {
             return Err(Refused<Q>{reason: error, value: Val(message)})
@@ -6526,6 +6547,15 @@ Endpoint: struct<Q, R> {
     /// Queues `message` for the worker behind this endpoint, which runs its
     /// handler on it after every message sent before. Refusal before admission
     /// returns `message` in `Refused.value`.
+    ///
+    /// ```jet
+    /// ^services: tree("doc-endpoint-send")
+    /// sink: services.stateful_worker("names", names_remove, state: [String]{"a"}, capacity: 4) !! panic("{err:Debug}")
+    /// services.start() !! panic("{err:Debug}")
+    /// ok: sink.send("a") == .Ok(_)
+    /// services.stop() !! panic("{err:Debug}")
+    /// ok // => true
+    /// ```
     #ServiceEndpointSend send: fn(self, message: ^^Q) Refused<Q>! {
         endpoint_typed_send<Q, R>(self, message)!
     }

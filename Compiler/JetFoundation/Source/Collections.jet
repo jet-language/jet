@@ -168,6 +168,8 @@ CollectionArg: enum {
     EntryMerge,
     // `fn() -> item`: a factory that makes one item per call.
     Factory,
+    DrainVisitor,
+    SpliceVisitor,
 }
 
 // Result projections over the receiver element, key, callback result and seed.
@@ -247,6 +249,9 @@ CollectionOp: enum {
     SortBy,
     SortByDesc,
     Retain,
+    Drain,
+    ExtractIf,
+    Splice,
     Sum,
     Product,
     Min,
@@ -520,6 +525,9 @@ COLLECTION_OPERATIONS: #run { [CollectionOperationRow]{
     {receivers: CollectionReceivers.List, name: "count", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Read, args: [CollectionArg]{CollectionArg.Element}, result: CollectionResult.Int, op: CollectionOp.Builtin{op: TBuiltinOp.CountList}, law: CollectionLaw.Measure, empty: "0", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.List, name: "update_first", minimum_arity: 2, maximum_arity: 2, access: CollectionAccess.Write, args: [CollectionArg]{CollectionArg.ItemPredicate, CollectionArg.Element}, result: CollectionResult.Bool, op: CollectionOp.Closure{op: TClosureOp.UpdateFirst}, law: CollectionLaw.Decide, empty: "false", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.List, name: "retain", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Write, args: [CollectionArg]{CollectionArg.ItemPredicate}, result: CollectionResult.Edited, op: CollectionOp.Retain, law: CollectionLaw.Retain, empty: "Unit", status: CollectionStatus.Current},
+    {receivers: CollectionReceivers.List, name: "drain", minimum_arity: 2, maximum_arity: 2, access: CollectionAccess.Write, args: [CollectionArg]{CollectionArg.Range, CollectionArg.DrainVisitor}, result: CollectionResult.Edited, op: CollectionOp.Drain, law: CollectionLaw.Retain, empty: "Unit", status: CollectionStatus.Current},
+    {receivers: CollectionReceivers.List, name: "extract_if", minimum_arity: 2, maximum_arity: 2, access: CollectionAccess.Write, args: [CollectionArg]{CollectionArg.ItemPredicate, CollectionArg.DrainVisitor}, result: CollectionResult.Edited, op: CollectionOp.ExtractIf, law: CollectionLaw.Retain, empty: "Unit", status: CollectionStatus.Current},
+    {receivers: CollectionReceivers.List, name: "splice", minimum_arity: 2, maximum_arity: 3, access: CollectionAccess.Write, args: [CollectionArg]{CollectionArg.Range, CollectionArg.ElementList, CollectionArg.SpliceVisitor}, result: CollectionResult.Edited, op: CollectionOp.Splice, law: CollectionLaw.Retain, empty: "Unit", status: CollectionStatus.Current, stores: true},
     {receivers: CollectionReceivers.List, name: "split_write", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Write, args: [CollectionArg]{CollectionArg.Integer}, result: CollectionResult.WriteViewPair, op: CollectionOp.SplitWrite, law: CollectionLaw.Disjoint, empty: "Ok(two empty write views) at zero", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.List, name: "get_disjoint_write", minimum_arity: 1, maximum_arity: 1, access: CollectionAccess.Write, args: [CollectionArg]{CollectionArg.IntegerList}, result: CollectionResult.WriteViewList, op: CollectionOp.Builtin{op: TBuiltinOp.GetDisjointWrite}, law: CollectionLaw.Disjoint, empty: "Ok(empty view list) for no indexes", status: CollectionStatus.Current},
     {receivers: CollectionReceivers.List, name: "edit_disjoint", minimum_arity: 2, maximum_arity: 2, access: CollectionAccess.Write, args: [CollectionArg]{CollectionArg.IntegerList, CollectionArg.DisjointFn}, result: CollectionResult.DisjointUnit, op: CollectionOp.Closure{op: TClosureOp.EditDisjoint}, law: CollectionLaw.Disjoint, empty: "Err for a selection that does not name two items", status: CollectionStatus.Current},
@@ -737,7 +745,7 @@ collection_window_write: fn(type_table: Interner, type_delta: [InternerDelta], r
     if !window { return false }
     if row.op == {
         .Builtin(op) -> op == TBuiltinOp.Sort || op == TBuiltinOp.SortDesc || op == TBuiltinOp.Reverse
-        .Closure(_) | .SetClosure(_) | .SetMinimum | .IterToSet | .SetBits | .Copy | .SeqMap | .SeqFilter | .SeqEach | .SeqFold | .SetMap | .SetFilter | .SetEach | .SortBy | .SortByDesc | .Retain | .Sum | .Product | .Min | .Max | .Average | .Indexed | .Unzip | .Split | .SplitWrite | .Partition | .ListRemove | .PriorityQueueRemove | .MapMerge | .MapTopN | .MapToList | .ListMinMax | .ListMinMaxBy -> false
+        .Closure(_) | .SetClosure(_) | .SetMinimum | .IterToSet | .SetBits | .Copy | .SeqMap | .SeqFilter | .SeqEach | .SeqFold | .SetMap | .SetFilter | .SetEach | .SortBy | .SortByDesc | .Retain | .Drain | .ExtractIf | .Splice | .Sum | .Product | .Min | .Max | .Average | .Indexed | .Unzip | .Split | .SplitWrite | .Partition | .ListRemove | .PriorityQueueRemove | .MapMerge | .MapTopN | .MapToList | .ListMinMax | .ListMinMaxBy -> false
     }
 }
 
@@ -752,7 +760,7 @@ collection_access_convention: fn(access: CollectionAccess, family: CollectionRec
 
 collection_arg_is_callback: fn(arg: CollectionArg) -> Bool {
     if arg == {
-        .ItemFn | .ItemPredicate | .ItemOrdering | .PairPredicate | .DisjointFn | .Accumulator | .Comparator | .SortKey | .EntryFn | .EntryPredicate | .EntryAccumulator | .EntryFlatMap | .EntryMerge | .Factory -> true
+        .ItemFn | .ItemPredicate | .ItemOrdering | .PairPredicate | .DisjointFn | .Accumulator | .Comparator | .SortKey | .EntryFn | .EntryPredicate | .EntryAccumulator | .EntryFlatMap | .EntryMerge | .Factory | .DrainVisitor | .SpliceVisitor -> true
         .Element | .Key | .Value | .Integer | .Text | .IntegerList | .RemoveBy | .ElementList | .KeyList | .SameKind | .Entries | .Seed | .Range -> false
     }
 }
@@ -766,7 +774,7 @@ collection_row_takes_argument: fn(row: CollectionOperationRow, index: Int) -> Bo
     if !row.stores || index >= row.args.len() { return false }
     if row.args[index] == {
         .Element | .Key | .Value | .ElementList | .SameKind | .Entries -> true
-        .Integer | .Text | .IntegerList | .RemoveBy | .KeyList | .Seed | .ItemFn | .ItemPredicate | .ItemOrdering | .PairPredicate | .DisjointFn | .Accumulator | .Comparator | .SortKey | .EntryFn | .EntryPredicate | .EntryAccumulator | .EntryFlatMap | .EntryMerge | .Factory | .Range -> false
+        .Integer | .Text | .IntegerList | .RemoveBy | .KeyList | .Seed | .ItemFn | .ItemPredicate | .ItemOrdering | .PairPredicate | .DisjointFn | .Accumulator | .Comparator | .SortKey | .EntryFn | .EntryPredicate | .EntryAccumulator | .EntryFlatMap | .EntryMerge | .Factory | .DrainVisitor | .SpliceVisitor | .Range -> false
     }
 }
 
@@ -778,7 +786,7 @@ collection_row_stores_element: fn(row: CollectionOperationRow, index: Int) -> Bo
     if !collection_row_takes_argument(row, index) { return false }
     if row.args[index] == {
         .Element | .Key | .Value -> true
-        .ElementList | .SameKind | .Entries | .Integer | .Text | .IntegerList | .RemoveBy | .KeyList | .Seed | .ItemFn | .ItemPredicate | .ItemOrdering | .PairPredicate | .DisjointFn | .Accumulator | .Comparator | .SortKey | .EntryFn | .EntryPredicate | .EntryAccumulator | .EntryFlatMap | .EntryMerge | .Factory | .Range -> false
+        .ElementList | .SameKind | .Entries | .Integer | .Text | .IntegerList | .RemoveBy | .KeyList | .Seed | .ItemFn | .ItemPredicate | .ItemOrdering | .PairPredicate | .DisjointFn | .Accumulator | .Comparator | .SortKey | .EntryFn | .EntryPredicate | .EntryAccumulator | .EntryFlatMap | .EntryMerge | .Factory | .DrainVisitor | .SpliceVisitor | .Range -> false
     }
 }
 
@@ -982,6 +990,14 @@ sema_collection_method_argument_type: fn(type_table: Interner, type_delta: ^[Int
         }
         .EntryMerge -> sema_collection_fn(type_table, ^type_delta, [TypeID]{key, element, element}, element)
         .Factory -> sema_collection_fn(type_table, ^type_delta, [TypeID]{}, element)
+        .DrainVisitor -> {
+            step_id: types_make(type_table, ^type_delta, TypeView.Named{name: "DrainStep"})
+            sema_collection_fn(type_table, ^type_delta, [TypeID]{element}, step_id)
+        }
+        .SpliceVisitor -> {
+            step_id: types_make(type_table, ^type_delta, TypeView.Named{name: "SpliceStep"})
+            sema_collection_fn(type_table, ^type_delta, [TypeID]{element}, step_id)
+        }
     }
 }
 
@@ -1251,6 +1267,9 @@ sema_collection_method_operation: fn(type_table: Interner, type_delta: [Interner
         }
         .SortByDesc -> SemaCollectionOperation.Closure{operation: if fallible { TClosureOp.TrySortByDesc } else { TClosureOp.SortByDesc }}
         .Retain -> SemaCollectionOperation.Closure{operation: if fallible { TClosureOp.TryRetain } else { TClosureOp.Retain }}
+        .Drain -> SemaCollectionOperation.Closure{operation: if fallible { TClosureOp.TryDrain } else { TClosureOp.Drain }}
+        .ExtractIf -> SemaCollectionOperation.Closure{operation: if fallible { TClosureOp.TryExtractIf } else { TClosureOp.ExtractIf }}
+        .Splice -> SemaCollectionOperation.Closure{operation: if fallible { TClosureOp.TrySplice } else { TClosureOp.Splice }}
         .Sum -> SemaCollectionOperation.Builtin{operation: TBuiltinOp.Sum{float: is_float, f32: is_f32}}
         .Product -> SemaCollectionOperation.Builtin{operation: TBuiltinOp.Product{float: is_float}}
         .Min -> SemaCollectionOperation.Builtin{operation: TBuiltinOp.Min{float: is_float}}

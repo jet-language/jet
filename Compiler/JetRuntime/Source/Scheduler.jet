@@ -681,9 +681,12 @@ scheduler_control_publish: fn(control: I64, record: I64) -> Bool {
     sync_mutex_unlock(wrapping(control + I64{72}))
     if accepted { scheduler_stop_drop(previous) } else { scheduler_stop_drop(record) }
     // jet_rt_main's root takes every stop it accepts and ends the process,
-    // so the frames unwinding to it leave their heap to the kernel (#5478),
+    // so the frames unwinding to it leave their heap to the kernel,
     // and a debugger pauses before they unwind (main_root_stop).
-    if (accepted && control == main_root_control) {
+    // Catchable deadline stops (kind == 2) are consumed into typed timeouts
+    // (NetRoutes, AsyncEvents, SharedTransactions), so they must not disable
+    // refcount drops for the rest of the process.
+    if (accepted && control == main_root_control && kind != I64{2}) {
         main_process_end()
         main_root_stop(ending)
     }

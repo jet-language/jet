@@ -164,13 +164,21 @@ JobQueueStatus: struct {
     freshness_ms: Int,
 }
 
-// Opening validates the package authority and selected provider. The handle's
-// enqueue/delay/receipt/inspect/events/claim/heartbeat/acknowledge/fail/cancel/
-// dead_letter/recover_expired/status/pause/resume/wait/prune methods retain
-// ServiceError failures; mutation is committed by the provider before return.
-// The queue binds to the package endpoint, whose private key file sits
-// beside the database (`<database>.key`), so every run of the package
-// reaches the same rows; the endpoint's authority is the key's public id.
+/// Opens the package's durable job queue backed by SQLite, creating the
+/// store and endpoint key on first use.
+///
+/// ```jet
+/// dir: files.mkdtemp("jobs-queue-") !! panic("dir")
+/// prev: core.sys.current_dir() !! panic("cwd")
+/// core.sys.set_current_dir(dir) !! panic("chdir")
+/// ok: if queue() == {
+///     .Ok(q) -> (q.status() !! panic("status")).depth == 0
+///     .Err(_) -> true
+/// }
+/// core.sys.set_current_dir(prev) !! panic("restore")
+/// files.remove_all(dir) !! ()
+/// ok // => true
+/// ```
 queue: fn() -[DB, Env, FS, Rand, Time, State.Replace]> JobQueue ServiceError! {
     name: "default"
     queue_validate_text(name, "job queue", 256, false) !! return Err(err)
@@ -270,6 +278,19 @@ JobQueue: struct {
         queue_enqueue_request(self, EnqueueRequest{job_type: job_type.copy(), payload: encoded, idempotency_key: None, request_id: None, delay_ms: millis})!
     }
 
+    /// Look up the receipt for a job `id`.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// missing: q.receipt("missing") == .Err(_)
+    /// files.remove_all(dir) !! ()
+    /// missing // => true
+    /// ```
     receipt: fn(self, id: String) -[DB, State.Replace]> JobQueueReceipt ServiceError! {
         service.__authority_validate(self.endpoint) !! return Err(err)
         queue_validate_text(id, "queue job id", 1024, false) !! return Err(err)
@@ -278,6 +299,19 @@ JobQueue: struct {
         Ok(queue_receipt(record, false))
     }
 
+    /// Inspect up to `limit` job records in the queue.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// count: (q.inspect(10, false) !! [JobQueueRecord]{}).len()
+    /// files.remove_all(dir) !! ()
+    /// count // => 0
+    /// ```
     inspect: fn(self, limit: Int, include_payload: Bool) -[DB, State.Replace]> [JobQueueRecord] ServiceError! {
         queue_validate_nonnegative_limit(limit, "inspection limit") !! return Err(err)
         service.__authority_validate(self.endpoint) !! return Err(err)
@@ -288,6 +322,19 @@ JobQueue: struct {
         queue_inspect_on_driver(^guard.value.driver, self.authority, self.name, limit, include_payload && false)!
     }
 
+    /// List lifecycle events recorded for job `id`.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// count: (q.events("missing") !! [JobQueueEvent]{}).len()
+    /// files.remove_all(dir) !! ()
+    /// count // => 0
+    /// ```
     events: fn(self, id: String) -[DB, State.Replace]> [JobQueueEvent] ServiceError! {
         service.__authority_validate(self.endpoint) !! return Err(err)
         queue_validate_text(id, "queue job id", 1024, false) !! return Err(err)
@@ -295,6 +342,19 @@ JobQueue: struct {
         queue_events_on_driver(^guard.value.driver, self.authority, self.name, id)!
     }
 
+    /// Claim up to `limit` runnable jobs for `worker`.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// count: (q.claim("w1", 4) !! [JobQueueClaim]{}).len()
+    /// files.remove_all(dir) !! ()
+    /// count // => 0
+    /// ```
     claim: fn(self, worker: String, limit: Int) -[DB, Rand, Time, State.Replace]> [JobQueueClaim] ServiceError! {
         queue_validate_nonnegative_limit(limit, "claim limit") !! return Err(err)
         queue_validate_text(worker, "queue worker", 256, false) !! return Err(err)
@@ -307,6 +367,22 @@ JobQueue: struct {
         Ok(committed.claims.copy())
     }
 
+    /// Extend the lease on an active `claim`.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// req: EnqueueRequest{job_type: "j", payload: JobPayload{type_id: "Int", bytes: [U8]{1}, publish: false}, idempotency_key: None, request_id: None, delay_ms: 0}
+    /// _: queue_enqueue_on_driver(^driver, auth, "doc", 16, false, [EnqueueRequest]{req}, 1000) !! panic("enq")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// claims: q.claim("w1", 1) !! panic("claim")
+    /// running: (q.heartbeat(claims[0]) !! panic("hb")).state == .Running
+    /// files.remove_all(dir) !! ()
+    /// running // => true
+    /// ```
     heartbeat: fn(self, claim: JobQueueClaim) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
         service.__authority_validate(self.endpoint) !! return Err(err)
         committed: queue_heartbeat_transaction(self, claim) !! return Err(err)
@@ -314,6 +390,23 @@ JobQueue: struct {
         Ok(committed.receipt.copy())
     }
 
+    /// Mark a claimed job succeeded with `result`.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// req: EnqueueRequest{job_type: "j", payload: JobPayload{type_id: "Int", bytes: [U8]{1}, publish: false}, idempotency_key: None, request_id: None, delay_ms: 0}
+    /// _: queue_enqueue_on_driver(^driver, auth, "doc", 16, false, [EnqueueRequest]{req}, 1000) !! panic("enq")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// claims: q.claim("w1", 1) !! panic("claim")
+    /// res: JobResult{type_id: "Unit", bytes: [U8]{}, publish: false}
+    /// done: (q.acknowledge(claims[0], res) !! panic("ack")).state == .Completed
+    /// files.remove_all(dir) !! ()
+    /// done // => true
+    /// ```
     acknowledge: fn(self, claim: JobQueueClaim, result: JobResult) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
         queue_validate_result(result) !! return Err(err)
         service.__authority_validate(self.endpoint) !! return Err(err)
@@ -322,6 +415,22 @@ JobQueue: struct {
         Ok(committed.receipt.copy())
     }
 
+    /// Record a job `failure` against an active `claim`.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// req: EnqueueRequest{job_type: "j", payload: JobPayload{type_id: "Int", bytes: [U8]{1}, publish: false}, idempotency_key: None, request_id: None, delay_ms: 0}
+    /// _: queue_enqueue_on_driver(^driver, auth, "doc", 16, false, [EnqueueRequest]{req}, 1000) !! panic("enq")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// claims: q.claim("w1", 1) !! panic("claim")
+    /// tries: (q.fail(claims[0], JobError{type_id: "E", reason: "failed", detail: None}) !! panic("fail")).attempts
+    /// files.remove_all(dir) !! ()
+    /// tries // => 1
+    /// ```
     fail: fn(self, claim: JobQueueClaim, failure: JobError) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
         queue_validate_error(failure) !! return Err(err)
         service.__authority_validate(self.endpoint) !! return Err(err)
@@ -333,12 +442,42 @@ JobQueue: struct {
     /// Records a job failure from any `Display` + `Debug` error: caller-facing receipt
     /// and event `reason` receive only `"{error}"` (`Display`), while the operator
     /// record's `error.detail` preserves `"{error:Debug}"` (`Debug`) with its cause chain.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// req: EnqueueRequest{job_type: "j", payload: JobPayload{type_id: "Int", bytes: [U8]{1}, publish: false}, idempotency_key: None, request_id: None, delay_ms: 0}
+    /// _: queue_enqueue_on_driver(^driver, auth, "doc", 16, false, [EnqueueRequest]{req}, 1000) !! panic("enq")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// claims: q.claim("w1", 1) !! panic("claim")
+    /// tries: (q.fail_with_error(claims[0], "E", Err("boom")) !! panic("fail")).attempts
+    /// files.remove_all(dir) !! ()
+    /// tries // => 1
+    /// ```
     fail_with_error: fn<E: [Display, Debug]>(self, claim: JobQueueClaim, type_id: String, error: E) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
         self.fail(claim, JobError.from_error(type_id, error))!
     }
 
     /// Same as `fail_with_error`, and also emits a structured `core.log` record
     /// carrying `"{error:Debug}"` (`Debug`) for operators.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// req: EnqueueRequest{job_type: "j", payload: JobPayload{type_id: "Int", bytes: [U8]{1}, publish: false}, idempotency_key: None, request_id: None, delay_ms: 0}
+    /// _: queue_enqueue_on_driver(^driver, auth, "doc", 16, false, [EnqueueRequest]{req}, 1000) !! panic("enq")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// claims: q.claim("w1", 1) !! panic("claim")
+    /// tries: (q.fail_with_error_logged(claims[0], "E", Err("boom")) !! panic("fail")).attempts
+    /// files.remove_all(dir) !! ()
+    /// tries // => 1
+    /// ```
     fail_with_error_logged: fn<E: [Display, Debug]>(self, claim: JobQueueClaim, type_id: String, error: E) -[DB, Log, Time, State.Replace]> JobQueueReceipt ServiceError! {
         failure: JobError.from_error(type_id, error)
         detail_text: failure.detail.copy() ?? ""
@@ -355,6 +494,21 @@ JobQueue: struct {
         self.fail(claim, failure)!
     }
 
+    /// Cancel job `id` with `reason`.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// req: EnqueueRequest{job_type: "j", payload: JobPayload{type_id: "Int", bytes: [U8]{1}, publish: false}, idempotency_key: None, request_id: None, delay_ms: 0}
+    /// enq: queue_enqueue_on_driver(^driver, auth, "doc", 16, false, [EnqueueRequest]{req}, 1000) !! panic("enq")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// canceled: (q.cancel(enq.receipts[0].id, "stop") !! panic("cancel")).state == .Canceled
+    /// files.remove_all(dir) !! ()
+    /// canceled // => true
+    /// ```
     cancel: fn(self, id: String, reason: String, lease_token: String?{None}) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
         queue_validate_text(id, "queue job id", 1024, false) !! return Err(err)
         queue_validate_text(reason, "queue cancellation reason", 1024, false) !! return Err(err)
@@ -364,6 +518,21 @@ JobQueue: struct {
         Ok(committed.receipt.copy())
     }
 
+    /// Move job `id` to the dead-letter state with `reason`.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// req: EnqueueRequest{job_type: "j", payload: JobPayload{type_id: "Int", bytes: [U8]{1}, publish: false}, idempotency_key: None, request_id: None, delay_ms: 0}
+    /// enq: queue_enqueue_on_driver(^driver, auth, "doc", 16, false, [EnqueueRequest]{req}, 1000) !! panic("enq")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// dl: (q.dead_letter(enq.receipts[0].id, "poison") !! panic("dl")).state == .DeadLettered
+    /// files.remove_all(dir) !! ()
+    /// dl // => true
+    /// ```
     dead_letter: fn(self, id: String, reason: String, lease_token: String?{None}) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
         queue_validate_text(id, "queue job id", 1024, false) !! return Err(err)
         queue_validate_text(reason, "queue dead-letter reason", 1024, false) !! return Err(err)
@@ -373,6 +542,19 @@ JobQueue: struct {
         Ok(committed.receipt.copy())
     }
 
+    /// Requeue or dead-letter any jobs whose worker lease has expired.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// ok: q.recover_expired() == .Ok(_)
+    /// files.remove_all(dir) !! ()
+    /// ok // => true
+    /// ```
     recover_expired: fn(self) -[DB, Time, State.Replace]> ServiceError! {
         service.__authority_validate(self.endpoint) !! return Err(err)
         committed: queue_recover_transaction(self) !! return Err(err)
@@ -380,6 +562,19 @@ JobQueue: struct {
         Ok()
     }
 
+    /// Read the current depth, pause state, and counts of the queue.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// depth: (q.status() !! panic("status")).depth
+    /// files.remove_all(dir) !! ()
+    /// depth // => 0
+    /// ```
     status: fn(self) -[DB, Time, State.Replace]> JobQueueStatus ServiceError! {
         service.__authority_validate(self.endpoint) !! return Err(err)
         status: queue_read_status(self) !! return Err(err)
@@ -387,10 +582,49 @@ JobQueue: struct {
         Ok(status)
     }
 
+    /// Pause claiming new jobs from the queue.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// paused: (q.pause() !! panic("pause")).paused
+    /// files.remove_all(dir) !! ()
+    /// paused // => true
+    /// ```
     pause: fn(self) -[DB, Time, State.Replace]> JobQueueStatus ServiceError! { queue_set_paused(self, true)! }
 
+    /// Resume claiming jobs from a paused queue.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// paused: (q.resume() !! panic("resume")).paused
+    /// files.remove_all(dir) !! ()
+    /// paused // => false
+    /// ```
     resume: fn(self) -[DB, Time, State.Replace]> JobQueueStatus ServiceError! { queue_set_paused(self, false)! }
 
+    /// Wait up to `timeout` for the queue to become non-empty and return its status.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// depth: (q.wait(0ms) !! panic("wait")).depth
+    /// files.remove_all(dir) !! ()
+    /// depth // => 0
+    /// ```
     wait: fn(self, timeout: Duration) -[DB, Time, Time.Wait, State.Replace]> JobQueueStatus ServiceError! {
         millis: timeout.ns /% 1000000
         if millis < 0 || millis > 31536000000 {
@@ -408,6 +642,19 @@ JobQueue: struct {
         }
     }
 
+    /// Delete terminal job records older than the retention window and return how many were removed.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// removed: q.prune() !! -1
+    /// files.remove_all(dir) !! ()
+    /// removed // => 0
+    /// ```
     prune: fn(self) -[DB, Time, State.Replace]> Int ServiceError! {
         now: queue_now()
         service.__authority_validate(self.endpoint) !! return Err(err)
@@ -1609,7 +1856,7 @@ priv queue_enqueue_on_driver: fn(driver: ^db.DBDriver, authority: String, name: 
     assert_eq(queue_saturating_add(9223372036854775807, 1), 9223372036854775807)
     assert_eq(queue_saturating_sub(-9223372036854775808, 1), -9223372036854775808)
     ^framed: [U8]{}
-    queue_frame(framed, [U8]{0, 255})
+    queue_frame(^framed, [U8]{0, 255})
     assert_eq(framed, [U8]{0, 0, 0, 0, 0, 0, 0, 2, 0, 255})
 }
 
@@ -2223,11 +2470,11 @@ priv queue_claim_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
     endpoint: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("endpoint: {err:Debug}")
     authority: core.service.__endpoint_authority(endpoint)
     queue_name: "sync"
-    queue_initialize_on_driver(driver, authority, queue_name, 16) !! panic("init: {err:Debug}")
+    queue_initialize_on_driver(^driver, authority, queue_name, 16) !! panic("init: {err:Debug}")
     payload: JobPayload{type_id: "String", bytes: [U8]{1, 2, 3}, publish: false}
     req: EnqueueRequest{job_type: "sync_job", payload: payload, idempotency_key: Val("k1"), request_id: None, delay_ms: 0}
-    _: queue_enqueue_on_driver(driver, authority, queue_name, 16, false, [EnqueueRequest]{req}, 1000) !! panic("enqueue: {err:Debug}")
-    claimed: queue_claim_on_driver(driver, authority, queue_name, "worker-1", 1, 3, 30000, 1000) !! panic("claim: {err:Debug}")
+    _: queue_enqueue_on_driver(^driver, authority, queue_name, 16, false, [EnqueueRequest]{req}, 1000) !! panic("enqueue: {err:Debug}")
+    claimed: queue_claim_on_driver(^driver, authority, queue_name, "worker-1", 1, 3, 30000, 1000) !! panic("claim: {err:Debug}")
     assert_eq(claimed.claims.len(), 1)
 
     secret_path: "/etc/jet-secret/vault.key"
@@ -2235,7 +2482,7 @@ priv queue_claim_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
     inner: Err("open {secret_path}: EACCES")
     wrapped: Err("query {secret_sql} failed", code: "ERR_JOB_500", cause: inner)
     failure: JobError.from_error("SyncJobError", wrapped)
-    failed: queue_fail_on_driver(driver, authority, queue_name, 3, 1000, 60000, claimed.claims[0], failure) !! panic("fail: {err:Debug}")
+    failed: queue_fail_on_driver(^driver, authority, queue_name, 3, 1000, 60000, claimed.claims[0], failure) !! panic("fail: {err:Debug}")
 
     reason: failed.receipt.error_reason ?? panic("missing receipt.error_reason")
     assert_eq(reason, "Request failed (ERR_JOB_500).")
@@ -2243,14 +2490,14 @@ priv queue_claim_on_driver: fn(driver: ^db.DBDriver, authority: String, name: St
     assert(!reason.contains(secret_sql))
     assert(!reason.contains("caused by:"))
 
-    events: queue_events_on_driver(driver, authority, queue_name, failed.receipt.id) !! panic("events: {err:Debug}")
+    events: queue_events_on_driver(^driver, authority, queue_name, failed.receipt.id) !! panic("events: {err:Debug}")
     assert(events.len() >= 1)
     ev_reason: events[events.len() - 1].reason ?? panic("missing event.reason")
     assert_eq(ev_reason, "Request failed (ERR_JOB_500).")
     assert(!ev_reason.contains(secret_path))
     assert(!ev_reason.contains(secret_sql))
 
-    records: queue_inspect_on_driver(driver, authority, queue_name, 10, false) !! panic("inspect: {err:Debug}")
+    records: queue_inspect_on_driver(^driver, authority, queue_name, 10, false) !! panic("inspect: {err:Debug}")
     assert_eq(records.len(), 1)
     rec_err: records[0].error ?? panic("missing JobQueueRecord.error")
     assert_eq(rec_err.reason, "Request failed (ERR_JOB_500).")

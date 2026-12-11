@@ -1081,11 +1081,124 @@ kit_steps_prepare: fn(step: KitStep, env: KitEnv, work: String, scratch: String,
     // The stdin file's exact bytes: a case may feed input that is not UTF-8.
     stdin: if step.stdin == "" || step.stdin == "null" { [U8]{} } else { files.read_bytes(kit_steps_snapshot_path(snapshots, fixture, step.stdin)) !! return Err("stdin snapshot: {err:Debug}") }
     cwd: if step.cwd == "" { work.copy() } else { kit_steps_work_path(step.cwd, env, work, scratch, built) ?? return Err("cwd escapes work directory") }
+    argv = kit_steps_with_checked_alloc(argv, cwd, policy)
     if step.isolate == "no-nix" {
         bootstrap: if step.action == "spawn" { files.join(scratch, "child-{step.label}") } else { scratch.copy() }
         argv = kit_no_nix_argv(policy, argv, bootstrap, step.isolate_network) !! return Err("{err:Debug}")
     }
     Ok(KitProcessInput{argv: argv, cwd: cwd, stdin: stdin, env: policy, overlay: environment})
+}
+
+// Whether a `.jet` file declares `#Target(Web)`.
+kit_steps_file_is_web_target: fn(path: String) -> Bool {
+    text: files.read(path) !! return false
+    loop raw in text.split("\n") {
+        line: raw.trim()
+        if line == "#Target(Web)" || line.starts_with("#Target(Web) ") || line.starts_with("#Target(Web)//") {
+            return true
+        }
+    }
+    false
+}
+
+// Whether a directory's entry source or manifest declares a web target.
+kit_steps_dir_is_web_target: fn(dir: String, profile: String) -> Bool {
+    loop entry in ([String]{"run.jet", "main.jet", "app.jet"}) {
+        candidate: files.join(dir, entry)
+        if files.exists(candidate) && kit_steps_file_is_web_target(candidate) { return true }
+    }
+    manifest: files.join(dir, "package.jet")
+    if files.exists(manifest) {
+        text: files.read(manifest) !! return false
+        if profile == "web" && text.contains("os: web") { return true }
+        if profile == "" && (text.contains("target: web") || text.contains("#Target(Web)")) { return true }
+    }
+    false
+}
+
+// Whether `path` names a direct C or C++ source file (which does not accept
+// Jet's `--checked-alloc` build flag).
+kit_steps_is_c_source: fn(path: String) -> Bool {
+    path.ends_with(".c") || path.ends_with(".cc") || path.ends_with(".cpp") || path.ends_with(".cxx")
+}
+
+// Appends `--checked-alloc` to native `jet run`/`build`/`test` invocations
+// when `env.checked_alloc` is enabled, skipping web targets (`#Target(Web)`,
+// `--target web`, `--os web`), C/C++ source compiles, help/verify commands,
+// and steps that explicitly specify `--checked-alloc` or `--no-checked-alloc`.
+kit_steps_with_checked_alloc: fn(argv: ^^[String], cwd: String, env: KitEnv) -> [String] {
+    if !env.checked_alloc || argv.len() < 2 { return argv }
+    if argv[0] != env.jet && argv[0] != "jet" { return argv }
+    verb: argv[1]
+    if verb != "run" && verb != "build" && verb != "test" { return argv }
+    ^dash: argv.len()
+    loop i in 2..<argv.len() {
+        if argv[i] == "--" {
+            dash = i
+            break
+        }
+    }
+    ^explicit_native: false
+    ^profile: ""
+    ^targets: [String]{}
+    ^i: 2
+    loop i < dash {
+        argument: argv[i]
+        if argument == "--help" || argument == "-h" || argument == "--help-case" || argument == "--version" || argument == "-V" || argument == "--browser-scaffold" || argument == "--show-default" || argument == "--verify" || argument.starts_with("--verify=") {
+            return argv
+        }
+        if argument == "--checked-alloc" || argument == "--no-checked-alloc" {
+            return argv
+        }
+        if argument == "--target=web" || argument == "--os=web" {
+            return argv
+        }
+        if argument == "--target=native" || argument == "--os=linux" {
+            explicit_native = true
+            i += 1
+            skip
+        }
+        if (argument == "--target" || argument == "--os") && i + 1 < dash {
+            value: argv[i + 1]
+            if value == "web" { return argv }
+            if value == "native" || value == "linux" { explicit_native = true }
+            i += 2
+            skip
+        }
+        if argument == "--profile" && i + 1 < dash {
+            profile = argv[i + 1].copy()
+            i += 2
+            skip
+        }
+        if argument == "-o" || argument == "--out" || argument == "--output-dir" || argument == "-p" || argument == "--set" || argument == "--env" || argument == "--preset" || argument == "--color" || argument == "--threads" || argument == "--filter" || argument == "--capture" || argument == "--shuffle" || argument == "--shard" || argument == "--time-limit" || argument == "--cases" || argument == "--results" || argument == "--compiler" || argument == "--jetpack" || argument == "--grade" || argument == "--iterations" || argument == "--time" || argument == "--seed" || argument == "--reruns" || argument == "--corpus" || argument == "--record" || argument == "--libs" || argument == "--link-args" || argument == "--output-kind" || argument == "--arch" || argument == "--abi" || argument == "--deep-checks-in" || argument == "--entry" || argument == "--log" {
+            i += 2
+            skip
+        }
+        if !argument.starts_with("-") {
+            targets.push(argument.copy())
+        }
+        i += 1
+    }
+    loop target in targets {
+        if kit_steps_is_c_source(target) { return argv }
+    }
+    if !explicit_native {
+        if targets.len() == 0 {
+            if kit_steps_dir_is_web_target(cwd, profile) { return argv }
+        } else {
+            loop target in targets {
+                resolved: if target.starts_with("/") { target.copy() } else { files.join(cwd, target) }
+                if files.is_dir(resolved) {
+                    if kit_steps_dir_is_web_target(resolved, profile) { return argv }
+                } else if files.exists(resolved) {
+                    if kit_steps_file_is_web_target(resolved) { return argv }
+                }
+            }
+        }
+    }
+    ^out: [String]{argv[0].copy(), argv[1].copy(), "--checked-alloc"}
+    loop idx in 2..<argv.len() { out.push(argv[idx].copy()) }
+    out
 }
 
 // A wait for an answer, in nanoseconds, under the case's answer cap.

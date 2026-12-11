@@ -3910,6 +3910,34 @@ sema_expression_has_builtin_conversion: fn(type_delta: ^[InternerDelta], tables:
     sources.contains(sema_expression_type_leaf(type_name(types_syntax(program.registration_graph.interner, type_delta, probed.ty))))
 }
 
+// Whether `target{value}` converts through a `To(target)` / `From(source)`
+// bound on an enclosing generic parameter: probes `value` so its diagnostics
+// and moves come from the `target.from(value)` call it becomes.
+sema_expression_has_to_bound_conversion: fn(type_delta: ^[InternerDelta], tables: ASTTables, target: TypeID, value: ExprNode, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    if environment.generic_params.len() == 0 { return false }
+    ^probe_diagnostics: [Diagnostic]{}
+    probed: sema_probe_expression(^type_delta, tables, value, type_none(), program, environment, ^check, ^probe_diagnostics) ?? return false
+    graph: program.registration_graph
+    caller: sema_scope_caller_row(environment, graph)
+    function_name: check.scopes.location_function.copy() ?? environment.function_name.copy()
+    sema_type_param_has_to_bound(^type_delta, graph, probed.ty, target, caller, function_name, environment.generic_params)
+}
+
+// Whether nominal head `head` declares a field named `field_name`, so a
+// shorthand `{field_name}` stays a struct literal rather than a conversion.
+sema_expression_head_has_field: fn(type_delta: ^[InternerDelta], head: TypeID, field_name: String, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
+    if type_is_none(head) { return false }
+    if types_view(program.registration_graph.interner, type_delta, sema_expr_unwrap_tag(program.registration_graph.interner, type_delta, head)) == .Named(written_name) {
+        graph: program.registration_graph
+        symbol: sema_expression_type_symbol(^type_delta, ^check.scopes, environment, program, written_name) ?? return false
+        row: sema_type_graph_nominal_row(graph, symbol.id) ?? return false
+        loop field in graph.modules[row.module_index].nominals[row.row].fields {
+            if field.symbol.name == field_name { return true }
+        }
+    }
+    false
+}
+
 // The last segment of a written or resolved type name: `Celsius` for
 // `units.Celsius` and for a resolved `units.Celsius`.
 sema_expression_type_leaf: fn(text: String) -> String {
@@ -4117,7 +4145,7 @@ sema_expression_typed_literal: fn(type_delta: ^[InternerDelta], tables: ASTTable
                     // is its one-expression body (the parser reads `{n}` as a field
                     // shorthand before types are known) and reaches the E0753 conversion rule.
                     if fields.len() == 1 && sema_expression_field_is_shorthand(tables, check.tables_own, fields[0]) && sema_expr_distinct_facts(^type_delta, result_head, program, environment, ^check) != None {
-                        if sema_expression_conversion_head(^type_delta, head, None, program, environment, ^check) {
+                        if sema_expression_conversion_head(^type_delta, head, None, program, environment, ^check) || sema_expression_has_to_bound_conversion(^type_delta, tables, result_head, fields[0].value, program, environment, ^check) {
                             return sema_expression_conversion_for_head(^type_delta, tables, head, fields[0].value, span, expected, program, environment, ^check)
                         }
                         return sema_expression_typed_literal_single_value(^type_delta, tables, written_head, result_head, fields[0].value, word, true, span, expected, program, environment, ^check)
@@ -4125,7 +4153,8 @@ sema_expression_typed_literal: fn(type_delta: ^[InternerDelta], tables: ASTTable
                     // `Celsius{reading}` converts `reading` through `Celsius.From`
                     // when `reading` names no field of `Celsius`.
                     if fields.len() == 1 && sema_expression_field_is_shorthand(tables, check.tables_own, fields[0]) {
-                        if sema_expression_conversion_head(^type_delta, head, Val(sema_name_text(program, check.context, fields[0].name)), program, environment, ^check) {
+                        field_name: sema_name_text(program, check.context, fields[0].name)
+                        if sema_expression_conversion_head(^type_delta, head, Val(field_name.copy()), program, environment, ^check) || (!sema_expression_head_has_field(^type_delta, head, field_name, program, environment, ^check) && sema_expression_has_to_bound_conversion(^type_delta, tables, result_head, fields[0].value, program, environment, ^check)) {
                             return sema_expression_conversion_for_head(^type_delta, tables, head, fields[0].value, span, expected, program, environment, ^check)
                         }
                     }
@@ -4137,13 +4166,13 @@ sema_expression_typed_literal: fn(type_delta: ^[InternerDelta], tables: ASTTable
                     return sema_expr_expected_owned(^type_delta, checked, expected, environment, program, ^check.diagnostics)
                 }
                 .Value(value) -> {
-                    if sema_expression_conversion_head(^type_delta, head, None, program, environment, ^check) {
+                    if sema_expression_conversion_head(^type_delta, head, None, program, environment, ^check) || sema_expression_has_to_bound_conversion(^type_delta, tables, result_head, value, program, environment, ^check) {
                         return sema_expression_conversion_for_head(^type_delta, tables, head, value, span, expected, program, environment, ^check)
                     }
                 }
                 .Elements(elements) -> {
                     if elements.len() == 1 {
-                        if sema_expression_conversion_head(^type_delta, head, None, program, environment, ^check) {
+                        if sema_expression_conversion_head(^type_delta, head, None, program, environment, ^check) || sema_expression_has_to_bound_conversion(^type_delta, tables, result_head, elements[0], program, environment, ^check) {
                             return sema_expression_conversion_for_head(^type_delta, tables, head, elements[0], span, expected, program, environment, ^check)
                         }
                     }
@@ -4179,19 +4208,24 @@ sema_expression_typed_literal: fn(type_delta: ^[InternerDelta], tables: ASTTable
         .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Result(_, _) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .Tuple(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> {}
     }
 
-    // `Float{c}` with `impl Float.From(Celsius)` is `Float.from(c)`.
+    // `Float{c}` with `impl Float.From(Celsius)` or `S: To(Float)` is `Float.from(c)`.
     if body == {
         .Value(source) -> {
-            if sema_expression_has_builtin_conversion(^type_delta, tables, result_head, source, program, environment, ^check) {
+            if sema_expression_has_builtin_conversion(^type_delta, tables, result_head, source, program, environment, ^check) || sema_expression_has_to_bound_conversion(^type_delta, tables, result_head, source, program, environment, ^check) {
                 return sema_expression_conversion(^type_delta, tables, type_name(types_syntax(program.registration_graph.interner, type_delta, result_head)), source, span, expected, program, environment, ^check)
             }
         }
         .Elements(elements) -> {
-            if elements.len() == 1 && sema_expression_has_builtin_conversion(^type_delta, tables, result_head, elements[0], program, environment, ^check) {
+            if elements.len() == 1 && (sema_expression_has_builtin_conversion(^type_delta, tables, result_head, elements[0], program, environment, ^check) || sema_expression_has_to_bound_conversion(^type_delta, tables, result_head, elements[0], program, environment, ^check)) {
                 return sema_expression_conversion(^type_delta, tables, type_name(types_syntax(program.registration_graph.interner, type_delta, result_head)), elements[0], span, expected, program, environment, ^check)
             }
         }
-        .Fields(_) | .Entries(_) | .ByteText(_) | .Empty -> {}
+        .Fields(fields) -> {
+            if fields.len() == 1 && sema_expression_field_is_shorthand(tables, check.tables_own, fields[0]) && (sema_expression_has_builtin_conversion(^type_delta, tables, result_head, fields[0].value, program, environment, ^check) || sema_expression_has_to_bound_conversion(^type_delta, tables, result_head, fields[0].value, program, environment, ^check)) {
+                return sema_expression_conversion(^type_delta, tables, type_name(types_syntax(program.registration_graph.interner, type_delta, result_head)), fields[0].value, span, expected, program, environment, ^check)
+            }
+        }
+        .Entries(_) | .ByteText(_) | .Empty -> {}
     }
     if body == {
         .Value(value) -> return sema_expression_typed_literal_single_value(^type_delta, tables, written_head, result_head, value, word, true, span, expected, program, environment, ^check)

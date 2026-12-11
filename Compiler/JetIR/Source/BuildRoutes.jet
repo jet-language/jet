@@ -2807,7 +2807,7 @@ ir_closure_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, rec
     // The in-place methods write the List's own buffer, reached as a write
     // place (ir_builtin's receiver).
     in_place: if operation == {
-        .UpdateFirst | .Retain | .TryRetain | .SortBy | .SortByDesc | .TrySortBy | .TrySortByDesc | .SortByCompare | .EditDisjoint -> true
+        .UpdateFirst | .Retain | .TryRetain | .Drain | .TryDrain | .ExtractIf | .TryExtractIf | .Splice | .TrySplice | .SortBy | .SortByDesc | .TrySortBy | .TrySortByDesc | .SortByCompare | .EditDisjoint -> true
         .Map | .MapMut | .TryMap | .Filter | .TryFilter | .Each | .EachMut | .TryEach | .EachMap | .MapAny | .MapAll | .MapFilter | .MapMap | .MapFold | .MapFlatMap | .ListBinarySearchBy | .ListMinMaxBy | .Find | .Any | .BagAny | .All | .CountWhere | .Reduce | .TakeWhile | .SkipWhile | .DedupBy | .FlatMap | .Scan | .Position | .MinBy | .MaxBy | .MinByCompare | .MaxByCompare | .Fold | .GroupBy | .CountBy | .Partition | .IsSortedBy | .ChunkWhile | .IntersperseWith | .FilterMap | .ParaMap | .ParaFilter | .ParaPartition | .ParaFold | .OptionMap | .ViewFold | .ViewMap -> false
     }
     if walks {
@@ -2822,7 +2822,8 @@ ir_closure_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, rec
     // method puts back.
     list: ir_list_operand(^m, p, ^b, place, span)
     element: ir_list_element(^m, p, b, list) ?? return ir_fail_slot(^b, span, "closure method {ir_closure_op_name(operation)} on {ir_type_name(m, p, receiver_ty)}")
-    if in_place { ir_make_unique(^m, p, ^b, list) }
+    lazy_unique: operation == .Retain || operation == .TryRetain || operation == .Drain || operation == .TryDrain || operation == .ExtractIf || operation == .TryExtractIf
+    if in_place && !lazy_unique { ir_make_unique(^m, p, ^b, list) }
     ^operands: [Int]{}
     loop arg in args {
         slot: ir_expr(^m, p, ^b, arg)
@@ -2977,7 +2978,7 @@ ir_closure_map_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID,
             ir_walk_close(p, ^m, ^b, inner)
             ir_release(m, ^b, produced)
         }
-        .EditDisjoint | .Map | .MapMut | .TryMap | .Filter | .TryFilter | .Each | .EachMut | .TryEach | .MapFold | .ListBinarySearchBy | .ListMinMaxBy | .Find | .Any | .All | .CountWhere | .SortBy | .SortByDesc | .TrySortBy | .TrySortByDesc | .SortByCompare | .Reduce | .TakeWhile | .SkipWhile | .FlatMap | .Scan | .Position | .MinBy | .MaxBy | .MinByCompare | .MaxByCompare | .Fold | .GroupBy | .CountBy | .UpdateFirst | .Retain | .TryRetain | .Partition | .DedupBy | .IsSortedBy | .ChunkWhile | .IntersperseWith | .FilterMap | .ParaMap | .ParaFilter | .ParaPartition | .ParaFold | .OptionMap | .ViewFold | .ViewMap -> {
+        .EditDisjoint | .Map | .MapMut | .TryMap | .Filter | .TryFilter | .Each | .EachMut | .TryEach | .MapFold | .ListBinarySearchBy | .ListMinMaxBy | .Find | .Any | .All | .CountWhere | .SortBy | .SortByDesc | .TrySortBy | .TrySortByDesc | .SortByCompare | .Reduce | .TakeWhile | .SkipWhile | .FlatMap | .Scan | .Position | .MinBy | .MaxBy | .MinByCompare | .MaxByCompare | .Fold | .GroupBy | .CountBy | .UpdateFirst | .Retain | .TryRetain | .Drain | .TryDrain | .ExtractIf | .TryExtractIf | .Splice | .TrySplice | .Partition | .DedupBy | .IsSortedBy | .ChunkWhile | .IntersperseWith | .FilterMap | .ParaMap | .ParaFilter | .ParaPartition | .ParaFold | .OptionMap | .ViewFold | .ViewMap -> {
             next_value: ir_call_callback(^m, p, ^b, callback, callback_ty, [Int]{result, key, value}, result_row, span)
             if ir_has_drop(m, b, result) { ir_emit(^b.f, IROp.Drop, -1, result, -1, -1, b.line) }
             if ir_kind_of(m, b, result) == .Aggregate {
@@ -3266,6 +3267,9 @@ ir_closure_list_method: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID
             return -1
         }
         .TryRetain -> return ir_closure_try_retain(^m, p, ^b, ty, list, element, callback, callback_ty, span)
+        .Drain | .TryDrain -> return ir_closure_drain(^m, p, ^b, ty, list, element, operands, args, operation == .TryDrain, span)
+        .ExtractIf | .TryExtractIf -> return ir_closure_extract_if(^m, p, ^b, ty, list, element, operands, args, operation == .TryExtractIf, span)
+        .Splice | .TrySplice -> return ir_closure_splice(^m, p, ^b, ty, list, element, operands, args, operation == .TrySplice, span)
         .TryMap -> return ir_closure_try_map(^m, p, ^b, ty, list, element, callback, callback_ty, span)
         .TryEach -> return ir_closure_try_each(^m, p, ^b, ty, list, element, callback, callback_ty, span)
         .EditDisjoint -> {
@@ -4408,23 +4412,113 @@ ir_closure_try_filter: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID,
 // List of up to this many items allocates nothing.
 IR_RETAIN_STACK_BITS: 4096
 
-// `xs.retain(f)`: one pass in source order. A kept element moves down to the
-// next kept position, a rejected one is dropped where it stands, and the
-// length becomes the kept count: the buffer is reused, nothing is allocated
-// and no element is copied.
+// Validates a Range value against `list` and returns native bounds
+// `{start, stop, length}` (`0 <= start <= stop <= length`), trapping on
+// out-of-bounds or inverted ranges via `jet_rt_slice_end`.
+ir_list_range_bounds: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, range: Int, method: String, span: Span) -> {start: Int, stop: Int, length: Int}? {
+    if ir_kind_of(m, b, range) != .Aggregate {
+        ir_fail(^b, span, "{method} over a range that is not a Range value")
+        return None
+    }
+    ^bounds: [Int]{}
+    names: [String]{"start", "end", "exclusive"}
+    loop name in names {
+        member: ir_member_of(^m, p, b, range, name) ?? {
+            ir_fail(^b, span, "{method} over a Range without {name}")
+            return None
+        }
+        bounds.push(ir_member_value(^m, ^b, range, member))
+    }
+    loop index in 0..<2 { bounds[index] = ir_native_index(^m, p, ^b, bounds[index], span) }
+    if ir_failed(b) { return None }
+    length: ir_list_length(p, ^m, ^b, list)
+    ^stop_args: [Int]{bounds[0], bounds[1], bounds[2], length}
+    loop value in ir_location(p, ^m, ^b, b.line) { stop_args.push(value) }
+    word: ir_word_row(^m)
+    stop: ir_runtime(^m, ^b, "jet_rt_slice_end", stop_args, word)
+    Val({start: bounds[0], stop: stop, length: length})
+}
+
+// Retires one removed element of `list`: closes and drops it when the list
+// still owns it (`!moved`), or skips Close (and skips Drop when the visitor
+// took a non-cloneable value without copying) when a `^^T` visitor already
+// took ownership of the item.
+ir_list_drop_item: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, element: Int, close_glue: Int, item: Int, moved: Bool) {
+    if item < 0 { return }
+    if !moved && close_glue >= 0 { ir_close_call(^b, close_glue, item) }
+    if !ir_has_drop(m, b, item) { return }
+    if moved {
+        cloned: if m.types[element].kind == .Aggregate { ir_copy_needs(^m, p, element) } else { m.types[element].clone.id != U32{0} }
+        if !cloned { return }
+    }
+    ir_emit(^b.f, IROp.Drop, -1, item, -1, -1, b.line)
+}
+
+// `xs.retain(f)`: one pass in source order. Shared storage stays shared when
+// every item is kept and detaches once on the first rejected item. A kept
+// element moves down to the next kept position, a rejected one is closed and
+// dropped in place, and the length becomes the kept count.
 ir_closure_retain: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, list: Int, element: Int, callback: Int, closure_ty: TypeID, span: Span) {
     bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+    word_row: ir_word_row(^m)
+    stride: ir_list_stride(m, element)
+    close_glue: ir_close_glue(^m, p, ^b, element, false, span)
+    length: ir_list_length(p, ^m, ^b, list)
+    data: ir_temp(m, ^b, word_row)
+    initial_data: ir_list_data(p, ^m, ^b, list)
+    ir_emit(^b.f, IROp.Copy, data, initial_data, -1, -1, b.line)
+    detached: ir_temp(m, ^b, bool_row)
+    ir_emit(^b.f, IROp.Const, detached, 0, -1, -1, b.line)
     kept: ir_word_const(^m, ^b, 0)
-    walk: ir_walk_open(p, ^m, ^b, list, element)
-    keep_value: ir_call_callback(^m, p, ^b, callback, closure_ty, [Int]{walk.item}, bool_row, span)
-    ir_retain_settle(p, ^m, ^b, list, element, walk, keep_value, kept)
-    ir_walk_close(p, ^m, ^b, walk)
+    index: ir_word_const(^m, ^b, 0)
+    exit: ir_open(^b.f, IROp.Block, b.line)
+    _: ir_open(^b.f, IROp.Loop, b.line)
+    more: ir_bool_op(p, ^m, ^b, IROp.Lt, index, length)
+    ir_exit_unless(m, ^b, more, exit)
+    address: ir_element_address(p, ^m, ^b, data, index, stride)
+    item: ir_load_at(m, ^b, address, 0, element)
+    keep_value: ir_call_callback(^m, p, ^b, callback, closure_ty, [Int]{item}, bool_row, span)
+    ir_open_if(^b.f, keep_value, b.line)
+    if stride > 0 {
+        moved: ir_bool_op(p, ^m, ^b, IROp.Ne, kept, index)
+        ir_open_if(^b.f, moved, b.line)
+        from: ir_element_address(p, ^m, ^b, data, index, stride)
+        to: ir_element_address(p, ^m, ^b, data, kept, stride)
+        width: ir_word_const(^m, ^b, stride)
+        _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{to, from, width}, -1)
+        ir_end(^b.f, b.line)
+    }
+    one_keep: ir_word_const(^m, ^b, 1)
+    ir_emit(^b.f, IROp.Add, kept, kept, one_keep, IR_OVERFLOW_WRAP, b.line)
+    ir_else(^b.f, b.line)
+    not_detached: ir_temp(m, ^b, bool_row)
+    ir_emit(^b.f, IROp.Not, not_detached, detached, -1, -1, b.line)
+    ir_open_if(^b.f, not_detached, b.line)
+    ir_make_unique(^m, p, ^b, list)
+    reloaded: ir_list_data(p, ^m, ^b, list)
+    ir_emit(^b.f, IROp.Copy, data, reloaded, -1, -1, b.line)
+    ir_emit(^b.f, IROp.Const, detached, 1, -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    if close_glue >= 0 || m.types[element].drop.id != U32{0} {
+        drop_addr: ir_element_address(p, ^m, ^b, data, index, stride)
+        dropped_item: ir_load_at(m, ^b, drop_addr, 0, element)
+        ir_list_drop_item(^m, p, ^b, element, close_glue, dropped_item, false)
+    }
+    ir_end(^b.f, b.line)
+    one_step: ir_word_const(^m, ^b, 1)
+    ir_emit(^b.f, IROp.Add, index, index, one_step, IR_OVERFLOW_WRAP, b.line)
+    ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    ir_end(^b.f, b.line)
+    ir_open_if(^b.f, detached, b.line)
     _: ir_emit(^b.f, IROp.Store, -1, list, 0, kept, b.line)
+    ir_end(^b.f, b.line)
 }
 
 // One retain verdict: a kept element moves from the walk's index down to
-// position `kept`, which then counts it; a rejected one is dropped in place.
-ir_retain_settle: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, list: Int, element: Int, walk: IRWalk, keep_value: Int, kept: Int) {
+// position `kept`, which then counts it; a rejected one is closed and dropped
+// in place.
+ir_retain_settle: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, list: Int, element: Int, close_glue: Int, walk: IRWalk, keep_value: Int, kept: Int) {
     stride: ir_list_stride(m, element)
     ir_open_if(^b.f, keep_value, b.line)
     if stride > 0 {
@@ -4439,9 +4533,9 @@ ir_retain_settle: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, list: Int, eleme
     }
     one: ir_word_const(^m, ^b, 1)
     ir_emit(^b.f, IROp.Add, kept, kept, one, IR_OVERFLOW_WRAP, b.line)
-    if walk.item >= 0 && ir_has_drop(m, b, walk.item) {
+    if walk.item >= 0 && (close_glue >= 0 || ir_has_drop(m, b, walk.item)) {
         ir_else(^b.f, b.line)
-        ir_emit(^b.f, IROp.Drop, -1, walk.item, -1, -1, b.line)
+        ir_list_drop_item(^m, p, ^b, element, close_glue, walk.item, false)
     }
     ir_end(^b.f, b.line)
 }
@@ -4450,7 +4544,7 @@ ir_retain_settle: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, list: Int, eleme
 // any element moves, one bit per item (in the frame up to
 // IR_RETAIN_STACK_BITS items, else in one heap block freed before the call
 // returns). The first Err is the result and leaves the list untouched;
-// otherwise the verdicts settle as ir_closure_retain's do.
+// shared storage detaches in Pass 2 only when at least one item drops.
 ir_closure_try_retain: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, list: Int, element: Int, callback: Int, closure_ty: TypeID, span: Span) -> Int {
     err_ty: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(_, err) { err } else {
         return ir_fail_slot(^b, span, "fallible retain result is not a Result")
@@ -4490,6 +4584,8 @@ ir_closure_try_retain: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID,
     block: ir_runtime(^m, ^b, "jet_rt_alloc", [Int]{bytes, align}, word_row)
     ir_emit(^b.f, IROp.Copy, bits, block, -1, -1, b.line)
     ir_end(^b.f, b.line)
+    dropped_any: ir_temp(m, ^b, bool_row)
+    ir_emit(^b.f, IROp.Const, dropped_any, 0, -1, -1, b.line)
     // Decide: each item's verdict is one bit; a word is cleared as its
     // first item is reached.
     walk: ir_walk_open(p, ^m, ^b, list, element)
@@ -4520,12 +4616,17 @@ ir_closure_try_retain: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID,
     bit: ir_word_op(p, ^m, ^b, IROp.Shl, one, bit_index)
     marked: ir_word_op(p, ^m, ^b, IROp.BitOr, word, bit)
     ir_emit(^b.f, IROp.Store, -1, word_at, 0, marked, b.line)
+    ir_else(^b.f, b.line)
+    ir_emit(^b.f, IROp.Const, dropped_any, 1, -1, -1, b.line)
     ir_end(^b.f, b.line)
     ir_walk_close(p, ^m, ^b, walk)
-    // Commit: only once every verdict is Ok.
+    // Commit: only once every verdict is Ok, detaching only when items drop.
     clean: ir_is_null(p, ^m, ^b, result)
     ir_open_if(^b.f, clean, b.line)
+    ir_open_if(^b.f, dropped_any, b.line)
+    ir_make_unique(^m, p, ^b, list)
     kept: ir_word_const(^m, ^b, 0)
+    close_glue: ir_close_glue(^m, p, ^b, element, false, span)
     settle: ir_walk_open(p, ^m, ^b, list, element)
     settle_index: ir_word_op(p, ^m, ^b, IROp.Shr, settle.index, six)
     settle_at: ir_element_address(p, ^m, ^b, bits, settle_index, 8)
@@ -4534,9 +4635,10 @@ ir_closure_try_retain: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID,
     shifted: ir_word_op(p, ^m, ^b, IROp.Shr, settle_word, settle_bit)
     flag: ir_word_op(p, ^m, ^b, IROp.BitAnd, shifted, one)
     verdict: ir_bool_op(p, ^m, ^b, IROp.Ne, flag, zero)
-    ir_retain_settle(p, ^m, ^b, list, element, settle, verdict, kept)
+    ir_retain_settle(p, ^m, ^b, list, element, close_glue, settle, verdict, kept)
     ir_walk_close(p, ^m, ^b, settle)
     ir_emit(^b.f, IROp.Store, -1, list, 0, kept, b.line)
+    ir_end(^b.f, b.line)
     success: ir_result_box(^m, p, ^b, ty, true, -1)
     ir_emit(^b.f, IROp.Copy, result, success, -1, -1, b.line)
     ir_end(^b.f, b.line)
@@ -4544,6 +4646,608 @@ ir_closure_try_retain: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID,
     _: ir_runtime(^m, ^b, "jet_rt_free", [Int]{bits, bytes, align}, -1)
     ir_end(^b.f, b.line)
     result
+}
+
+// `xs.drain(range, visit)`: removes `range` from `list` in place, handing
+// each removed element in order to `visit`. Stopping early (`.Stop` or `Err`)
+// still closes and drops unread items in `range` and compacts the tail down.
+// An empty range leaves shared storage untouched.
+ir_closure_drain: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, list: Int, element: Int, operands: [Int], args: [Int], fallible: Bool, span: Span) -> Int {
+    if operands.len() != 2 || operands[0] < 0 || operands[1] < 0 {
+        return ir_fail_slot(^b, span, "drain without a range and a visitor")
+    }
+    visit: operands[1]
+    visit_ty: ir_ty(^m, p, b, args[1])
+    visit_ret: ir_closure_result(m, p, visit_ty)
+    if type_is_none(visit_ret) { return ir_fail_slot(^b, span, "drain visitor has no checked single-input type") }
+    visit_takes: ir_lazy_access(m, p, visit_ty, 0) == .Move
+    step_ty: if fallible {
+        if ir_type_view(m, p, ir_untag(m, p, visit_ret)) == .Result(ok, _) { ok } else {
+            return ir_fail_slot(^b, span, "fallible drain visitor does not return a Result")
+        }
+    } else {
+        type_or(ir_never_carrier_success(m, p, visit_ret), visit_ret)
+    }
+    step_row: ir_value_type(^m, p, step_ty) ?? return ir_type_fail(m, p, ^b, span, step_ty)
+    step_def: ir_enum_def(m, p, step_row) ?? return ir_fail_slot(^b, span, "drain visitor result {ir_type_name(m, p, step_ty)} has no definition")
+    stop_idx: ir_variant_index(p, step_def, "Stop") ?? return ir_fail_slot(^b, span, "drain visitor result {ir_type_name(m, p, step_ty)} has no Stop variant")
+    word_row: ir_word_row(^m)
+    zero: ir_word_const(^m, ^b, 0)
+    one: ir_word_const(^m, ^b, 1)
+    ^result: -1
+    ^err_row: -1
+    ^visit_ret_row: -1
+    ^shell: -1
+    if fallible {
+        err_ty: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(_, err) { err } else {
+            return ir_fail_slot(^b, span, "fallible drain result is not a Result")
+        }
+        err_row = ir_value_type(^m, p, err_ty) ?? return ir_type_fail(m, p, ^b, span, err_ty)
+        visit_ret_row = ir_value_type(^m, p, visit_ret) ?? return ir_type_fail(m, p, ^b, span, visit_ret)
+        result_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+        result = ir_fresh_temp(m, ^b, result_row)
+        ir_emit(^b.f, IROp.Const, result, 0, -1, -1, b.line)
+        shell_bytes: ir_result_box_bytes(^m, p, visit_ret)
+        shell = ir_word_const(^m, ^b, shell_bytes)
+    }
+    bounds: ir_list_range_bounds(^m, p, ^b, list, operands[0], "drain", span) ?? return -1
+    ir_release(m, ^b, operands[0])
+    non_empty: ir_bool_op(p, ^m, ^b, IROp.Lt, bounds.start, bounds.stop)
+    ir_open_if(^b.f, non_empty, b.line)
+    ir_make_unique(^m, p, ^b, list)
+    data: ir_list_data(p, ^m, ^b, list)
+    stride: ir_list_stride(m, element)
+    close_glue: ir_close_glue(^m, p, ^b, element, false, span)
+    index: ir_temp(m, ^b, word_row)
+    ir_emit(^b.f, IROp.Copy, index, bounds.start, -1, -1, b.line)
+    exit: ir_open(^b.f, IROp.Block, b.line)
+    _: ir_open(^b.f, IROp.Loop, b.line)
+    more: ir_bool_op(p, ^m, ^b, IROp.Lt, index, bounds.stop)
+    ir_exit_unless(m, ^b, more, exit)
+    address: ir_element_address(p, ^m, ^b, data, index, stride)
+    item: ir_load_at(m, ^b, address, 0, element)
+    ^step: -1
+    if fallible {
+        called: ir_call_closure(^m, p, ^b, visit, [Int]{item}, visit_ret_row)
+        b.fresh[called] = false
+        ir_list_drop_item(^m, p, ^b, element, close_glue, item, visit_takes)
+        ir_emit(^b.f, IROp.Add, index, index, one, IR_OVERFLOW_WRAP, b.line)
+        selector: ir_load_word(p, ^m, ^b, called, 0)
+        failed: ir_bool_op(p, ^m, ^b, IROp.Eq, selector, zero)
+        ir_open_if(^b.f, failed, b.line)
+        error: ir_load_at(m, ^b, called, 8, err_row)
+        if error >= 0 { b.fresh[error] = true }
+        failure: ir_result_box(^m, p, ^b, ty, false, error)
+        ir_emit(^b.f, IROp.Copy, result, failure, -1, -1, b.line)
+        ir_free(p, ^m, ^b, called, shell)
+        ir_emit(^b.f, IROp.Br, -1, ir_depth(b.f, exit), -1, -1, b.line)
+        ir_end(^b.f, b.line)
+        step = ir_load_at(m, ^b, called, 8, step_row)
+        ir_free(p, ^m, ^b, called, shell)
+    } else {
+        step = ir_call_callback(^m, p, ^b, visit, visit_ty, [Int]{item}, step_row, span)
+        ir_list_drop_item(^m, p, ^b, element, close_glue, item, visit_takes)
+        ir_emit(^b.f, IROp.Add, index, index, one, IR_OVERFLOW_WRAP, b.line)
+    }
+    tag: ir_enum_tag_of(p, ^m, ^b, step)
+    stop_const: ir_temp_like(m, ^b, tag)
+    ir_emit(^b.f, IROp.Const, stop_const, stop_idx, -1, -1, b.line)
+    stopped: ir_bool_op(p, ^m, ^b, IROp.Eq, tag, stop_const)
+    ir_open_if(^b.f, stopped, b.line)
+    ir_emit(^b.f, IROp.Br, -1, ir_depth(b.f, exit), -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    ir_end(^b.f, b.line)
+    if close_glue >= 0 || m.types[element].drop.id != U32{0} {
+        drop_exit: ir_open(^b.f, IROp.Block, b.line)
+        _: ir_open(^b.f, IROp.Loop, b.line)
+        more_unread: ir_bool_op(p, ^m, ^b, IROp.Lt, index, bounds.stop)
+        ir_exit_unless(m, ^b, more_unread, drop_exit)
+        unread_addr: ir_element_address(p, ^m, ^b, data, index, stride)
+        unread_item: ir_load_at(m, ^b, unread_addr, 0, element)
+        ir_list_drop_item(^m, p, ^b, element, close_glue, unread_item, false)
+        ir_emit(^b.f, IROp.Add, index, index, one, IR_OVERFLOW_WRAP, b.line)
+        ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
+        ir_end(^b.f, b.line)
+        ir_end(^b.f, b.line)
+    }
+    tail: ir_word_op(p, ^m, ^b, IROp.Sub, bounds.length, bounds.stop)
+    if stride > 0 {
+        has_tail: ir_bool_op(p, ^m, ^b, IROp.Gt, tail, zero)
+        ir_open_if(^b.f, has_tail, b.line)
+        from: ir_element_address(p, ^m, ^b, data, bounds.stop, stride)
+        to: ir_element_address(p, ^m, ^b, data, bounds.start, stride)
+        width: ir_word_const(^m, ^b, stride)
+        tail_bytes: ir_word_op(p, ^m, ^b, IROp.Mul, tail, width)
+        _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{to, from, tail_bytes}, -1)
+        ir_end(^b.f, b.line)
+    }
+    removed: ir_word_op(p, ^m, ^b, IROp.Sub, bounds.stop, bounds.start)
+    new_len: ir_word_op(p, ^m, ^b, IROp.Sub, bounds.length, removed)
+    _: ir_emit(^b.f, IROp.Store, -1, list, 0, new_len, b.line)
+    ir_end(^b.f, b.line)
+    if fallible {
+        clean: ir_is_null(p, ^m, ^b, result)
+        ir_open_if(^b.f, clean, b.line)
+        success: ir_result_box(^m, p, ^b, ty, true, -1)
+        ir_emit(^b.f, IROp.Copy, result, success, -1, -1, b.line)
+        ir_end(^b.f, b.line)
+        return result
+    }
+    -1
+}
+
+// `xs.extract_if(pred, visit)`: scans `list` in order; items accepted by
+// `pred` are removed and handed to `visit`, while rejected items stay in
+// place. Stopping early (`.Stop` or `Err`) commits prior removals and leaves
+// all unvisited items intact, compacting the tail down. Shared storage stays
+// shared if nothing is extracted.
+ir_closure_extract_if: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, list: Int, element: Int, operands: [Int], args: [Int], fallible: Bool, span: Span) -> Int {
+    if operands.len() != 2 || operands[0] < 0 || operands[1] < 0 {
+        return ir_fail_slot(^b, span, "extract_if without a predicate and a visitor")
+    }
+    pred: operands[0]
+    visit: operands[1]
+    pred_ty: ir_ty(^m, p, b, args[0])
+    visit_ty: ir_ty(^m, p, b, args[1])
+    pred_ret: ir_closure_result(m, p, pred_ty)
+    visit_ret: ir_closure_result(m, p, visit_ty)
+    if type_is_none(pred_ret) { return ir_fail_slot(^b, span, "extract_if predicate has no checked single-input type") }
+    if type_is_none(visit_ret) { return ir_fail_slot(^b, span, "extract_if visitor has no checked single-input type") }
+    pred_fallible: ir_is_result(m, p, pred_ret) && type_is_none(ir_never_carrier_success(m, p, pred_ret))
+    visit_fallible: ir_is_result(m, p, visit_ret) && type_is_none(ir_never_carrier_success(m, p, visit_ret))
+    visit_takes: ir_lazy_access(m, p, visit_ty, 0) == .Move
+    step_ty: if visit_fallible {
+        if ir_type_view(m, p, ir_untag(m, p, visit_ret)) == .Result(ok, _) { ok } else {
+            return ir_fail_slot(^b, span, "fallible extract_if visitor does not return a Result")
+        }
+    } else {
+        type_or(ir_never_carrier_success(m, p, visit_ret), visit_ret)
+    }
+    step_row: ir_value_type(^m, p, step_ty) ?? return ir_type_fail(m, p, ^b, span, step_ty)
+    step_def: ir_enum_def(m, p, step_row) ?? return ir_fail_slot(^b, span, "extract_if visitor result {ir_type_name(m, p, step_ty)} has no definition")
+    stop_idx: ir_variant_index(p, step_def, "Stop") ?? return ir_fail_slot(^b, span, "extract_if visitor result {ir_type_name(m, p, step_ty)} has no Stop variant")
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+    word_row: ir_word_row(^m)
+    zero: ir_word_const(^m, ^b, 0)
+    one: ir_word_const(^m, ^b, 1)
+    ^result: -1
+    ^err_row: -1
+    ^pred_ret_row: -1
+    ^pred_shell: -1
+    ^visit_ret_row: -1
+    ^visit_shell: -1
+    if fallible {
+        err_ty: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(_, err) { err } else {
+            return ir_fail_slot(^b, span, "fallible extract_if result is not a Result")
+        }
+        err_row = ir_value_type(^m, p, err_ty) ?? return ir_type_fail(m, p, ^b, span, err_ty)
+        result_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+        result = ir_fresh_temp(m, ^b, result_row)
+        ir_emit(^b.f, IROp.Const, result, 0, -1, -1, b.line)
+        if pred_fallible {
+            pred_ret_row = ir_value_type(^m, p, pred_ret) ?? return ir_type_fail(m, p, ^b, span, pred_ret)
+            pred_shell_bytes: ir_result_box_bytes(^m, p, pred_ret)
+            pred_shell = ir_word_const(^m, ^b, pred_shell_bytes)
+        }
+        if visit_fallible {
+            visit_ret_row = ir_value_type(^m, p, visit_ret) ?? return ir_type_fail(m, p, ^b, span, visit_ret)
+            visit_shell_bytes: ir_result_box_bytes(^m, p, visit_ret)
+            visit_shell = ir_word_const(^m, ^b, visit_shell_bytes)
+        }
+    }
+    stride: ir_list_stride(m, element)
+    close_glue: ir_close_glue(^m, p, ^b, element, false, span)
+    length: ir_list_length(p, ^m, ^b, list)
+    data: ir_temp(m, ^b, word_row)
+    initial_data: ir_list_data(p, ^m, ^b, list)
+    ir_emit(^b.f, IROp.Copy, data, initial_data, -1, -1, b.line)
+    detached: ir_temp(m, ^b, bool_row)
+    ir_emit(^b.f, IROp.Const, detached, 0, -1, -1, b.line)
+    kept: ir_word_const(^m, ^b, 0)
+    index: ir_word_const(^m, ^b, 0)
+    exit: ir_open(^b.f, IROp.Block, b.line)
+    _: ir_open(^b.f, IROp.Loop, b.line)
+    more: ir_bool_op(p, ^m, ^b, IROp.Lt, index, length)
+    ir_exit_unless(m, ^b, more, exit)
+    address: ir_element_address(p, ^m, ^b, data, index, stride)
+    item: ir_load_at(m, ^b, address, 0, element)
+    ^take_item: -1
+    if pred_fallible {
+        pred_called: ir_call_closure(^m, p, ^b, pred, [Int]{item}, pred_ret_row)
+        b.fresh[pred_called] = false
+        pred_sel: ir_load_word(p, ^m, ^b, pred_called, 0)
+        pred_failed: ir_bool_op(p, ^m, ^b, IROp.Eq, pred_sel, zero)
+        ir_open_if(^b.f, pred_failed, b.line)
+        error: ir_load_at(m, ^b, pred_called, 8, err_row)
+        if error >= 0 { b.fresh[error] = true }
+        failure: ir_result_box(^m, p, ^b, ty, false, error)
+        ir_emit(^b.f, IROp.Copy, result, failure, -1, -1, b.line)
+        ir_free(p, ^m, ^b, pred_called, pred_shell)
+        ir_emit(^b.f, IROp.Br, -1, ir_depth(b.f, exit), -1, -1, b.line)
+        ir_end(^b.f, b.line)
+        take_item = ir_load_at(m, ^b, pred_called, 8, bool_row)
+        ir_free(p, ^m, ^b, pred_called, pred_shell)
+    } else {
+        take_item = ir_call_callback(^m, p, ^b, pred, pred_ty, [Int]{item}, bool_row, span)
+    }
+    ir_open_if(^b.f, take_item, b.line)
+    not_detached: ir_temp(m, ^b, bool_row)
+    ir_emit(^b.f, IROp.Not, not_detached, detached, -1, -1, b.line)
+    ir_open_if(^b.f, not_detached, b.line)
+    ir_make_unique(^m, p, ^b, list)
+    reloaded: ir_list_data(p, ^m, ^b, list)
+    ir_emit(^b.f, IROp.Copy, data, reloaded, -1, -1, b.line)
+    ir_emit(^b.f, IROp.Const, detached, 1, -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    ext_addr: ir_element_address(p, ^m, ^b, data, index, stride)
+    extracted_item: ir_load_at(m, ^b, ext_addr, 0, element)
+    ^step: -1
+    if visit_fallible {
+        visit_called: ir_call_closure(^m, p, ^b, visit, [Int]{extracted_item}, visit_ret_row)
+        b.fresh[visit_called] = false
+        ir_list_drop_item(^m, p, ^b, element, close_glue, extracted_item, visit_takes)
+        ir_emit(^b.f, IROp.Add, index, index, one, IR_OVERFLOW_WRAP, b.line)
+        visit_sel: ir_load_word(p, ^m, ^b, visit_called, 0)
+        visit_failed: ir_bool_op(p, ^m, ^b, IROp.Eq, visit_sel, zero)
+        ir_open_if(^b.f, visit_failed, b.line)
+        error: ir_load_at(m, ^b, visit_called, 8, err_row)
+        if error >= 0 { b.fresh[error] = true }
+        failure: ir_result_box(^m, p, ^b, ty, false, error)
+        ir_emit(^b.f, IROp.Copy, result, failure, -1, -1, b.line)
+        ir_free(p, ^m, ^b, visit_called, visit_shell)
+        ir_emit(^b.f, IROp.Br, -1, ir_depth(b.f, exit), -1, -1, b.line)
+        ir_end(^b.f, b.line)
+        step = ir_load_at(m, ^b, visit_called, 8, step_row)
+        ir_free(p, ^m, ^b, visit_called, visit_shell)
+    } else {
+        step = ir_call_callback(^m, p, ^b, visit, visit_ty, [Int]{extracted_item}, step_row, span)
+        ir_list_drop_item(^m, p, ^b, element, close_glue, extracted_item, visit_takes)
+        ir_emit(^b.f, IROp.Add, index, index, one, IR_OVERFLOW_WRAP, b.line)
+    }
+    tag: ir_enum_tag_of(p, ^m, ^b, step)
+    stop_const: ir_temp_like(m, ^b, tag)
+    ir_emit(^b.f, IROp.Const, stop_const, stop_idx, -1, -1, b.line)
+    stopped: ir_bool_op(p, ^m, ^b, IROp.Eq, tag, stop_const)
+    ir_open_if(^b.f, stopped, b.line)
+    ir_emit(^b.f, IROp.Br, -1, ir_depth(b.f, exit), -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    ir_else(^b.f, b.line)
+    if stride > 0 {
+        moved: ir_bool_op(p, ^m, ^b, IROp.Ne, kept, index)
+        ir_open_if(^b.f, moved, b.line)
+        from: ir_element_address(p, ^m, ^b, data, index, stride)
+        to: ir_element_address(p, ^m, ^b, data, kept, stride)
+        width: ir_word_const(^m, ^b, stride)
+        _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{to, from, width}, -1)
+        ir_end(^b.f, b.line)
+    }
+    ir_emit(^b.f, IROp.Add, kept, kept, one, IR_OVERFLOW_WRAP, b.line)
+    ir_emit(^b.f, IROp.Add, index, index, one, IR_OVERFLOW_WRAP, b.line)
+    ir_end(^b.f, b.line)
+    ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
+    ir_end(^b.f, b.line)
+    ir_end(^b.f, b.line)
+    ir_open_if(^b.f, detached, b.line)
+    tail: ir_word_op(p, ^m, ^b, IROp.Sub, length, index)
+    if stride > 0 {
+        has_tail: ir_bool_op(p, ^m, ^b, IROp.Gt, tail, zero)
+        ir_open_if(^b.f, has_tail, b.line)
+        moved_tail: ir_bool_op(p, ^m, ^b, IROp.Ne, kept, index)
+        ir_open_if(^b.f, moved_tail, b.line)
+        from: ir_element_address(p, ^m, ^b, data, index, stride)
+        to: ir_element_address(p, ^m, ^b, data, kept, stride)
+        width: ir_word_const(^m, ^b, stride)
+        tail_bytes: ir_word_op(p, ^m, ^b, IROp.Mul, tail, width)
+        _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{to, from, tail_bytes}, -1)
+        ir_end(^b.f, b.line)
+        ir_end(^b.f, b.line)
+    }
+    new_len: ir_word_op(p, ^m, ^b, IROp.Add, kept, tail)
+    _: ir_emit(^b.f, IROp.Store, -1, list, 0, new_len, b.line)
+    ir_end(^b.f, b.line)
+    if fallible {
+        clean: ir_is_null(p, ^m, ^b, result)
+        ir_open_if(^b.f, clean, b.line)
+        success: ir_result_box(^m, p, ^b, ty, true, -1)
+        ir_emit(^b.f, IROp.Copy, result, success, -1, -1, b.line)
+        ir_end(^b.f, b.line)
+        return result
+    }
+    -1
+}
+
+// Copies `count` elements from `source` into `dst_data[start ..< start + count]`
+// when `source` cannot give up its buffer (borrowed or frozen).
+ir_list_splice_copy: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, dst_data: Int, start: Int, source: Int, count: Int, element: Int) {
+    stride: ir_list_stride(m, element)
+    if stride == 0 { return }
+    zero: ir_word_const(^m, ^b, 0)
+    has_items: ir_bool_op(p, ^m, ^b, IROp.Gt, count, zero)
+    ir_open_if(^b.f, has_items, b.line)
+    src_data: ir_load_word(p, ^m, ^b, source, 16)
+    if !ir_copy_needs(^m, p, element) {
+        width: ir_word_const(^m, ^b, stride)
+        bytes: ir_word_op(p, ^m, ^b, IROp.Mul, count, width)
+        dst_at: ir_element_address(p, ^m, ^b, dst_data, start, stride)
+        _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{dst_at, src_data, bytes}, -1)
+    } else {
+        at: ir_count_open(p, ^m, ^b, count)
+        src_at: ir_element_address(p, ^m, ^b, src_data, at, stride)
+        item: ir_load_at(m, ^b, src_at, 0, element)
+        pos: ir_word_op(p, ^m, ^b, IROp.Add, start, at)
+        dst_at: ir_element_address(p, ^m, ^b, dst_data, pos, stride)
+        ir_store_at(^m, p, ^b, dst_at, 0, item)
+        ir_count_close(p, ^m, ^b, at)
+        if m.user_values && ir_move_needs(^m, p, element) {
+            saved: ir_move_open(p, ^m, ^b, IR_MOVE_ENTER_AT, dst_data)
+            moved: ir_count_open(p, ^m, ^b, count)
+            pos2: ir_word_op(p, ^m, ^b, IROp.Add, start, moved)
+            elem_addr: ir_element_address(p, ^m, ^b, dst_data, pos2, stride)
+            ir_move_at(^m, p, ^b, element, elem_addr, 0)
+            ir_count_close(p, ^m, ^b, moved)
+            ir_move_close(p, ^m, ^b, saved)
+        }
+    }
+    ir_end(^b.f, b.line)
+}
+
+// `xs.splice(range, replacements)` or `xs.splice(range, replacements, visit)`:
+// removes `range` (handing each removed element to `visit` when given) and
+// inserts `replacements` in its place at the finish boundary. `.Stop` drops
+// unread items in `range` and commits `replacements`; `.Cancel` or `Err`
+// drops unread items in `range`, compacts the tail without inserting
+// `replacements`, and retires owned replacements.
+ir_closure_splice: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, list: Int, element: Int, operands: [Int], args: [Int], fallible: Bool, span: Span) -> Int {
+    if operands.len() < 2 || operands.len() > 3 || operands[0] < 0 || operands[1] < 0 {
+        return ir_fail_slot(^b, span, "splice without a range and replacements")
+    }
+    has_visit: operands.len() == 3
+    if has_visit && operands[2] < 0 {
+        return ir_fail_slot(^b, span, "splice without a visitor")
+    }
+    replacements: operands[1]
+    if ir_list_element(^m, p, b, replacements) != Val((element)) {
+        return ir_fail_slot(^b, span, "splice from a List of another element type")
+    }
+    rep_owned: b.fresh[replacements] || ir_body_node(p, b, args[1]).kind == .Move(_)
+    bool_row: ir_type_row(^m, TYPE_ID_BOOL) ?? 0
+    word_row: ir_word_row(^m)
+    zero: ir_word_const(^m, ^b, 0)
+    one: ir_word_const(^m, ^b, 1)
+    ^result: -1
+    ^err_row: -1
+    if fallible {
+        err_ty: if ir_type_view(m, p, ir_untag(m, p, ty)) == .Result(_, err) { err } else {
+            return ir_fail_slot(^b, span, "fallible splice result is not a Result")
+        }
+        err_row = ir_value_type(^m, p, err_ty) ?? return ir_type_fail(m, p, ^b, span, err_ty)
+        result_row: ir_value_type(^m, p, ty) ?? return ir_type_fail(m, p, ^b, span, ty)
+        result = ir_fresh_temp(m, ^b, result_row)
+        ir_emit(^b.f, IROp.Const, result, 0, -1, -1, b.line)
+    }
+    bounds: ir_list_range_bounds(^m, p, ^b, list, operands[0], "splice", span) ?? return -1
+    ir_release(m, ^b, operands[0])
+    stride: ir_list_stride(m, element)
+    close_glue: ir_close_glue(^m, p, ^b, element, false, span)
+    commit: ir_temp(m, ^b, bool_row)
+    ir_emit(^b.f, IROp.Const, commit, 1, -1, -1, b.line)
+    visited_end: ir_temp(m, ^b, word_row)
+    ir_emit(^b.f, IROp.Copy, visited_end, bounds.start, -1, -1, b.line)
+    if has_visit {
+        visit: operands[2]
+        visit_ty: ir_ty(^m, p, b, args[2])
+        visit_ret: ir_closure_result(m, p, visit_ty)
+        if type_is_none(visit_ret) { return ir_fail_slot(^b, span, "splice visitor has no checked single-input type") }
+        visit_takes: ir_lazy_access(m, p, visit_ty, 0) == .Move
+        step_ty: if fallible {
+            if ir_type_view(m, p, ir_untag(m, p, visit_ret)) == .Result(ok, _) { ok } else {
+                return ir_fail_slot(^b, span, "fallible splice visitor does not return a Result")
+            }
+        } else {
+            type_or(ir_never_carrier_success(m, p, visit_ret), visit_ret)
+        }
+        step_row: ir_value_type(^m, p, step_ty) ?? return ir_type_fail(m, p, ^b, span, step_ty)
+        step_def: ir_enum_def(m, p, step_row) ?? return ir_fail_slot(^b, span, "splice visitor result {ir_type_name(m, p, step_ty)} has no definition")
+        stop_idx: ir_variant_index(p, step_def, "Stop") ?? return ir_fail_slot(^b, span, "splice visitor result {ir_type_name(m, p, step_ty)} has no Stop variant")
+        cancel_idx: ir_variant_index(p, step_def, "Cancel") ?? return ir_fail_slot(^b, span, "splice visitor result {ir_type_name(m, p, step_ty)} has no Cancel variant")
+        ^visit_ret_row: -1
+        ^visit_shell: -1
+        if fallible {
+            visit_ret_row = ir_value_type(^m, p, visit_ret) ?? return ir_type_fail(m, p, ^b, span, visit_ret)
+            visit_shell_bytes: ir_result_box_bytes(^m, p, visit_ret)
+            visit_shell = ir_word_const(^m, ^b, visit_shell_bytes)
+        }
+        visit_data: ir_list_data(p, ^m, ^b, list)
+        exit: ir_open(^b.f, IROp.Block, b.line)
+        _: ir_open(^b.f, IROp.Loop, b.line)
+        more: ir_bool_op(p, ^m, ^b, IROp.Lt, visited_end, bounds.stop)
+        ir_exit_unless(m, ^b, more, exit)
+        address: ir_element_address(p, ^m, ^b, visit_data, visited_end, stride)
+        item: ir_load_at(m, ^b, address, 0, element)
+        ^step: -1
+        if fallible {
+            called: ir_call_closure(^m, p, ^b, visit, [Int]{item}, visit_ret_row)
+            b.fresh[called] = false
+            ir_list_drop_item(^m, p, ^b, element, close_glue, item, visit_takes)
+            ir_emit(^b.f, IROp.Add, visited_end, visited_end, one, IR_OVERFLOW_WRAP, b.line)
+            selector: ir_load_word(p, ^m, ^b, called, 0)
+            failed: ir_bool_op(p, ^m, ^b, IROp.Eq, selector, zero)
+            ir_open_if(^b.f, failed, b.line)
+            error: ir_load_at(m, ^b, called, 8, err_row)
+            if error >= 0 { b.fresh[error] = true }
+            failure: ir_result_box(^m, p, ^b, ty, false, error)
+            ir_emit(^b.f, IROp.Copy, result, failure, -1, -1, b.line)
+            ir_emit(^b.f, IROp.Const, commit, 0, -1, -1, b.line)
+            ir_free(p, ^m, ^b, called, visit_shell)
+            ir_emit(^b.f, IROp.Br, -1, ir_depth(b.f, exit), -1, -1, b.line)
+            ir_end(^b.f, b.line)
+            step = ir_load_at(m, ^b, called, 8, step_row)
+            ir_free(p, ^m, ^b, called, visit_shell)
+        } else {
+            step = ir_call_callback(^m, p, ^b, visit, visit_ty, [Int]{item}, step_row, span)
+            ir_list_drop_item(^m, p, ^b, element, close_glue, item, visit_takes)
+            ir_emit(^b.f, IROp.Add, visited_end, visited_end, one, IR_OVERFLOW_WRAP, b.line)
+        }
+        tag: ir_enum_tag_of(p, ^m, ^b, step)
+        cancel_const: ir_temp_like(m, ^b, tag)
+        ir_emit(^b.f, IROp.Const, cancel_const, cancel_idx, -1, -1, b.line)
+        canceled: ir_bool_op(p, ^m, ^b, IROp.Eq, tag, cancel_const)
+        ir_open_if(^b.f, canceled, b.line)
+        ir_emit(^b.f, IROp.Const, commit, 0, -1, -1, b.line)
+        ir_emit(^b.f, IROp.Br, -1, ir_depth(b.f, exit), -1, -1, b.line)
+        ir_end(^b.f, b.line)
+        stop_const: ir_temp_like(m, ^b, tag)
+        ir_emit(^b.f, IROp.Const, stop_const, stop_idx, -1, -1, b.line)
+        stopped: ir_bool_op(p, ^m, ^b, IROp.Eq, tag, stop_const)
+        ir_open_if(^b.f, stopped, b.line)
+        ir_emit(^b.f, IROp.Br, -1, ir_depth(b.f, exit), -1, -1, b.line)
+        ir_end(^b.f, b.line)
+        ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
+        ir_end(^b.f, b.line)
+        ir_end(^b.f, b.line)
+    }
+    if close_glue >= 0 || m.types[element].drop.id != U32{0} {
+        drop_data: ir_list_data(p, ^m, ^b, list)
+        drop_exit: ir_open(^b.f, IROp.Block, b.line)
+        _: ir_open(^b.f, IROp.Loop, b.line)
+        more_unread: ir_bool_op(p, ^m, ^b, IROp.Lt, visited_end, bounds.stop)
+        ir_exit_unless(m, ^b, more_unread, drop_exit)
+        unread_addr: ir_element_address(p, ^m, ^b, drop_data, visited_end, stride)
+        unread_item: ir_load_at(m, ^b, unread_addr, 0, element)
+        ir_list_drop_item(^m, p, ^b, element, close_glue, unread_item, false)
+        ir_emit(^b.f, IROp.Add, visited_end, visited_end, one, IR_OVERFLOW_WRAP, b.line)
+        ir_emit(^b.f, IROp.Br, -1, 0, -1, -1, b.line)
+        ir_end(^b.f, b.line)
+        ir_end(^b.f, b.line)
+    }
+    removed: ir_word_op(p, ^m, ^b, IROp.Sub, bounds.stop, bounds.start)
+    tail: ir_word_op(p, ^m, ^b, IROp.Sub, bounds.length, bounds.stop)
+    remaining_base: ir_word_op(p, ^m, ^b, IROp.Sub, bounds.length, removed)
+    ir_open_if(^b.f, commit, b.line)
+    rep_len: ir_load_word(p, ^m, ^b, replacements, 0)
+    new_len: ir_word_op(p, ^m, ^b, IROp.Add, remaining_base, rep_len)
+    if stride > 0 {
+        width: ir_word_const(^m, ^b, stride)
+        capacity: ir_load_word(p, ^m, ^b, list, 8)
+        need_grow: ir_bool_op(p, ^m, ^b, IROp.Gt, new_len, capacity)
+        ir_open_if(^b.f, need_grow, b.line)
+        growth: ir_list_growth(stride)
+        grown: ir_list_grown(p, ^m, ^b, capacity, growth.step)
+        first: ir_word_const(^m, ^b, growth.first)
+        small: ir_bool_op(p, ^m, ^b, IROp.Lt, grown, first)
+        ir_open_if(^b.f, small, b.line)
+        ir_emit(^b.f, IROp.Copy, grown, first, -1, -1, b.line)
+        ir_end(^b.f, b.line)
+        below: ir_bool_op(p, ^m, ^b, IROp.Lt, grown, new_len)
+        ir_open_if(^b.f, below, b.line)
+        ir_emit(^b.f, IROp.Copy, grown, new_len, -1, -1, b.line)
+        ir_end(^b.f, b.line)
+        grown_bytes: ir_word_op(p, ^m, ^b, IROp.Mul, grown, width)
+        new_data: ir_list_grow_buffer(^m, p, ^b, list, grown_bytes, false, element)
+        old_data: ir_load_word(p, ^m, ^b, list, 16)
+        has_prefix: ir_bool_op(p, ^m, ^b, IROp.Gt, bounds.start, zero)
+        ir_open_if(^b.f, has_prefix, b.line)
+        prefix_bytes: ir_word_op(p, ^m, ^b, IROp.Mul, bounds.start, width)
+        _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{new_data, old_data, prefix_bytes}, -1)
+        ir_end(^b.f, b.line)
+        has_tail_grow: ir_bool_op(p, ^m, ^b, IROp.Gt, tail, zero)
+        ir_open_if(^b.f, has_tail_grow, b.line)
+        tail_dst_idx: ir_word_op(p, ^m, ^b, IROp.Add, bounds.start, rep_len)
+        tail_dst: ir_element_address(p, ^m, ^b, new_data, tail_dst_idx, stride)
+        tail_src: ir_element_address(p, ^m, ^b, old_data, bounds.stop, stride)
+        tail_bytes: ir_word_op(p, ^m, ^b, IROp.Mul, tail, width)
+        _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{tail_dst, tail_src, tail_bytes}, -1)
+        ir_end(^b.f, b.line)
+        ir_release_moved_buffer(p, ^m, ^b, old_data, new_data, capacity, stride)
+        ir_emit(^b.f, IROp.Store, -1, list, 16, new_data, b.line)
+        ir_emit(^b.f, IROp.Store, -1, list, 8, grown, b.line)
+        ir_else(^b.f, b.line)
+        has_tail_keep: ir_bool_op(p, ^m, ^b, IROp.Gt, tail, zero)
+        ir_open_if(^b.f, has_tail_keep, b.line)
+        shift_needed: ir_bool_op(p, ^m, ^b, IROp.Ne, rep_len, removed)
+        ir_open_if(^b.f, shift_needed, b.line)
+        cur_data: ir_load_word(p, ^m, ^b, list, 16)
+        tail_dst_idx2: ir_word_op(p, ^m, ^b, IROp.Add, bounds.start, rep_len)
+        tail_dst2: ir_element_address(p, ^m, ^b, cur_data, tail_dst_idx2, stride)
+        tail_src2: ir_element_address(p, ^m, ^b, cur_data, bounds.stop, stride)
+        tail_bytes2: ir_word_op(p, ^m, ^b, IROp.Mul, tail, width)
+        _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{tail_dst2, tail_src2, tail_bytes2}, -1)
+        ir_end(^b.f, b.line)
+        ir_end(^b.f, b.line)
+        ir_end(^b.f, b.line)
+        dst_data: ir_load_word(p, ^m, ^b, list, 16)
+        if rep_owned {
+            rep_cap: ir_load_word(p, ^m, ^b, replacements, 8)
+            rep_frozen: ir_bool_op(p, ^m, ^b, IROp.Eq, rep_cap, zero)
+            ir_open_if(^b.f, rep_frozen, b.line)
+            ir_list_splice_copy(^m, p, ^b, dst_data, bounds.start, replacements, rep_len, element)
+            ir_else(^b.f, b.line)
+            ir_make_unique(^m, p, ^b, replacements)
+            has_reps: ir_bool_op(p, ^m, ^b, IROp.Gt, rep_len, zero)
+            ir_open_if(^b.f, has_reps, b.line)
+            rep_data: ir_load_word(p, ^m, ^b, replacements, 16)
+            rep_dst: ir_element_address(p, ^m, ^b, dst_data, bounds.start, stride)
+            rep_bytes: ir_word_op(p, ^m, ^b, IROp.Mul, rep_len, width)
+            _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{rep_dst, rep_data, rep_bytes}, -1)
+            if m.user_values && ir_move_needs(^m, p, element) {
+                saved: ir_move_open(p, ^m, ^b, IR_MOVE_ENTER_AT, dst_data)
+                moved: ir_count_open(p, ^m, ^b, rep_len)
+                pos: ir_word_op(p, ^m, ^b, IROp.Add, bounds.start, moved)
+                elem_addr: ir_element_address(p, ^m, ^b, dst_data, pos, stride)
+                ir_move_at(^m, p, ^b, element, elem_addr, 0)
+                ir_count_close(p, ^m, ^b, moved)
+                ir_move_close(p, ^m, ^b, saved)
+            }
+            ir_end(^b.f, b.line)
+            rep_cap_now: ir_load_word(p, ^m, ^b, replacements, 8)
+            ir_list_retire(p, ^m, ^b, replacements, element, rep_cap_now)
+            ir_end(^b.f, b.line)
+        } else {
+            ir_list_splice_copy(^m, p, ^b, dst_data, bounds.start, replacements, rep_len, element)
+        }
+    } else if rep_owned {
+        rep_cap: ir_load_word(p, ^m, ^b, replacements, 8)
+        rep_counted: ir_bool_op(p, ^m, ^b, IROp.Ne, rep_cap, zero)
+        ir_open_if(^b.f, rep_counted, b.line)
+        ir_list_retire(p, ^m, ^b, replacements, element, rep_cap)
+        ir_end(^b.f, b.line)
+    }
+    _: ir_emit(^b.f, IROp.Store, -1, list, 0, new_len, b.line)
+    ir_else(^b.f, b.line)
+    any_removed: ir_bool_op(p, ^m, ^b, IROp.Gt, removed, zero)
+    ir_open_if(^b.f, any_removed, b.line)
+    if stride > 0 {
+        has_tail_cancel: ir_bool_op(p, ^m, ^b, IROp.Gt, tail, zero)
+        ir_open_if(^b.f, has_tail_cancel, b.line)
+        cancel_data: ir_load_word(p, ^m, ^b, list, 16)
+        from: ir_element_address(p, ^m, ^b, cancel_data, bounds.stop, stride)
+        to: ir_element_address(p, ^m, ^b, cancel_data, bounds.start, stride)
+        width: ir_word_const(^m, ^b, stride)
+        tail_bytes_cancel: ir_word_op(p, ^m, ^b, IROp.Mul, tail, width)
+        _: ir_runtime(^m, ^b, "jet_rt_mem_move", [Int]{to, from, tail_bytes_cancel}, -1)
+        ir_end(^b.f, b.line)
+    }
+    _: ir_emit(^b.f, IROp.Store, -1, list, 0, remaining_base, b.line)
+    ir_end(^b.f, b.line)
+    if rep_owned {
+        rep_close: ir_close_glue(^m, p, ^b, b.f.slot_type[replacements], false, span)
+        if rep_close >= 0 { ir_close_call(^b, rep_close, replacements) }
+        if ir_has_drop(m, b, replacements) { ir_emit(^b.f, IROp.Drop, -1, replacements, -1, -1, b.line) }
+        loop offset in ([Int]{0, 8, 16}) { ir_emit(^b.f, IROp.Store, -1, replacements, offset, zero, b.line) }
+    }
+    ir_end(^b.f, b.line)
+    ir_release(m, ^b, replacements)
+    if fallible {
+        clean: ir_is_null(p, ^m, ^b, result)
+        ir_open_if(^b.f, clean, b.line)
+        success: ir_result_box(^m, p, ^b, ty, true, -1)
+        ir_emit(^b.f, IROp.Copy, result, success, -1, -1, b.line)
+        ir_end(^b.f, b.line)
+        return result
+    }
+    -1
 }
 
 ir_is_null: fn(p: IRProgram, m: ^IRModule, b: ^IRBuilder, pointer: Int) -> Int {

@@ -155,6 +155,16 @@ ByteExtent: struct {
     /// `ExtentError.NegativeLength`; a null `pointer` is allowed only for a
     /// zero length, else `ExtentError.NullPointer`. The extent lives no
     /// longer than `owner`.
+    ///
+    /// ```jet
+    /// backing: [U8]{1, 2}
+    /// #Unsafe("backing holds 2 live bytes") {
+    ///     ptr: mem.from_addr<U8>(mem.address_of(backing[0]))
+    ///     ext: ByteExtent.from_raw(ptr, 2, backing) !! panic("ext")
+    ///     assert_eq(ext.len(), 2)
+    /// }
+    /// true // => true
+    /// ```
     #Unsafe("`pointer` names `length` live bytes that `owner` keeps alive and unchanged by anything else while the extent lives")
     from_raw: fn<O>(pointer: *U8, length: Int, owner: O) -> ByteExtent ExtentError! from owner {
         if length < 0 { return Err(ExtentError.NegativeLength) }
@@ -163,40 +173,120 @@ ByteExtent: struct {
     }
 
     /// The extent's bytes as a read view, never a copy.
+    ///
+    /// ```jet
+    /// backing: [U8]{7, 9}
+    /// #Unsafe("backing holds 2 live bytes") {
+    ///     ptr: mem.from_addr<U8>(mem.address_of(backing[0]))
+    ///     ext: ByteExtent.from_raw(ptr, 2, backing) !! panic("ext")
+    ///     assert_eq(ext.bytes()[1], U8{9})
+    /// }
+    /// true // => true
+    /// ```
     bytes: fn(self) -> View<U8> from self { self.bytes }
 
     /// How many bytes the extent holds.
+    ///
+    /// ```jet
+    /// backing: [U8]{1, 2, 3}
+    /// #Unsafe("backing holds 3 live bytes") {
+    ///     ptr: mem.from_addr<U8>(mem.address_of(backing[0]))
+    ///     ext: ByteExtent.from_raw(ptr, 3, backing) !! panic("ext")
+    ///     assert_eq(ext.len(), 3)
+    /// }
+    /// true // => true
+    /// ```
     len: fn(self) -> Int { self.bytes.len() }
 
     /// The 2-byte word at `offset` in `order`; `ExtentError.OutOfBounds`
     /// unless all 2 bytes lie inside the extent.
+    ///
+    /// ```jet
+    /// backing: [U8]{0x01, 0x02}
+    /// #Unsafe("backing holds 2 live bytes") {
+    ///     ptr: mem.from_addr<U8>(mem.address_of(backing[0]))
+    ///     ext: ByteExtent.from_raw(ptr, 2, backing) !! panic("ext")
+    ///     assert_eq(ext.load_u16(0, .Big) !! U16{0}, U16{0x0102})
+    /// }
+    /// true // => true
+    /// ```
     load_u16: fn(self, offset: Int, order: ByteOrder) -> U16 ExtentError! {
         U16{extent_word(self.bytes, offset, 2, order)!}
     }
 
     /// The 4-byte word at `offset` in `order`, bounded as `load_u16` is.
+    ///
+    /// ```jet
+    /// backing: [U8]{0x01, 0x02, 0x03, 0x04}
+    /// #Unsafe("backing holds 4 live bytes") {
+    ///     ptr: mem.from_addr<U8>(mem.address_of(backing[0]))
+    ///     ext: ByteExtent.from_raw(ptr, 4, backing) !! panic("ext")
+    ///     assert_eq(ext.load_u32(0, .Big) !! U32{0}, U32{0x01020304})
+    /// }
+    /// true // => true
+    /// ```
     load_u32: fn(self, offset: Int, order: ByteOrder) -> U32 ExtentError! {
         U32{extent_word(self.bytes, offset, 4, order)!}
     }
 
     /// The 8-byte word at `offset` in `order`, bounded as `load_u16` is.
+    ///
+    /// ```jet
+    /// backing: [U8]{0, 0, 0, 0, 0, 0, 0, 7}
+    /// #Unsafe("backing holds 8 live bytes") {
+    ///     ptr: mem.from_addr<U8>(mem.address_of(backing[0]))
+    ///     ext: ByteExtent.from_raw(ptr, 8, backing) !! panic("ext")
+    ///     assert_eq(ext.load_u64(0, .Big) !! U64{0}, U64{7})
+    /// }
+    /// true // => true
+    /// ```
     load_u64: fn(self, offset: Int, order: ByteOrder) -> U64 ExtentError! {
         extent_word(self.bytes, offset, 8, order)!
     }
 
     /// The 2-byte word at `offset` in `order` as two's complement bits.
+    ///
+    /// ```jet
+    /// backing: [U8]{0xff, 0xff}
+    /// #Unsafe("backing holds 2 live bytes") {
+    ///     ptr: mem.from_addr<U8>(mem.address_of(backing[0]))
+    ///     ext: ByteExtent.from_raw(ptr, 2, backing) !! panic("ext")
+    ///     assert_eq(ext.load_i16(0, .Big) !! I16{0}, I16{-1})
+    /// }
+    /// true // => true
+    /// ```
     load_i16: fn(self, offset: Int, order: ByteOrder) -> I16 ExtentError! {
         bits: Int{extent_word(self.bytes, offset, 2, order)!}
         I16{if bits >= 32768 { bits - 65536 } else { bits }}
     }
 
     /// The 4-byte word at `offset` in `order` as two's complement bits.
+    ///
+    /// ```jet
+    /// backing: [U8]{0xff, 0xff, 0xff, 0xff}
+    /// #Unsafe("backing holds 4 live bytes") {
+    ///     ptr: mem.from_addr<U8>(mem.address_of(backing[0]))
+    ///     ext: ByteExtent.from_raw(ptr, 4, backing) !! panic("ext")
+    ///     assert_eq(ext.load_i32(0, .Big) !! I32{0}, I32{-1})
+    /// }
+    /// true // => true
+    /// ```
     load_i32: fn(self, offset: Int, order: ByteOrder) -> I32 ExtentError! {
         bits: Int{extent_word(self.bytes, offset, 4, order)!}
         I32{if bits >= 2147483648 { bits - 4294967296 } else { bits }}
     }
 
     /// The 8-byte word at `offset` in `order` as two's complement bits.
+    ///
+    /// ```jet
+    /// backing: [U8]{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
+    /// #Unsafe("backing holds 8 live bytes") {
+    ///     ptr: mem.from_addr<U8>(mem.address_of(backing[0]))
+    ///     ext: ByteExtent.from_raw(ptr, 8, backing) !! panic("ext")
+    ///     assert_eq(ext.load_i64(0, .Big) !! I64{0}, I64{-1})
+    /// }
+    /// true // => true
+    /// ```
     load_i64: fn(self, offset: Int, order: ByteOrder) -> I64 ExtentError! {
         bits: extent_word(self.bytes, offset, 8, order)!
         if bits < U64{0x8000000000000000} { return I64{bits} }
@@ -281,6 +371,11 @@ ExactWord: struct {
     retain: fn(self) -> ExactWord { ExactWord{value: self.value} }
 
     /// The number, moved out of the word.
+    ///
+    /// ```jet
+    /// word: ExactWord.from_int(99)
+    /// word.consume() // => 99
+    /// ```
     consume: fn(^^self) -> Int { self.value }
 
     /// The number as an I64, or a `RangeError` when it lies outside I64's
@@ -301,6 +396,15 @@ ExactWord: struct {
     /// comparison against it keeps that storage alive until the comparison
     /// ends and a word published again at the same address is never mistaken
     /// for it.
+    ///
+    /// ```jet
+    /// cell: AtomicWord64.new(U64{42})
+    /// #Unsafe("the cell holds the inline exact word of 42") {
+    ///     cloned: ExactWord.clone_from_atomic(cell)
+    ///     assert_eq(cloned.consume(), 42)
+    /// }
+    /// true // => true
+    /// ```
     #Unsafe("`word` holds the published word of an exact Int, which the word owns")
     clone_from_atomic: fn(word: AtomicWord64) -> ExactWord { ExactWord{value: word.clone_exact_int()} }
 }

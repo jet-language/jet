@@ -73,9 +73,13 @@ JetNativeTestOutcomes: struct {
     contracts: [JetNativeTestContract],
 }
 
+// Outcome flag bit 4: the per-test checked-allocator sweep completed.
+JET_NATIVE_TEST_FLAG_CHECKED_SWEEP: 16
+
 // One outcome wire's fields: `flags` as the runtime sets them (ok=1,
 // expected_failure=2, skipped=4, runtime_stop=8: the test ended at an
-// uncaught runtime stop, not a failed assertion); `property` a property
+// uncaught runtime stop, not a failed assertion, checked_sweep=16: the
+// per-test checked-allocator sweep completed); `property` a property
 // test's run and `reruns` a `#Test(reruns:)` test's (the header's fifth
 // field), None for any other test.
 JetNativeTestWire: struct {
@@ -181,9 +185,11 @@ jet_cli_test_shell_word: fn(word: String) -> String {
 
 // A killed writer can leave one incomplete final record. It contributes no
 // outcome; all complete records remain authoritative. Malformed complete
-// records are compiler/runtime protocol defects, never test failures. A
-// contract record (JetNativeTestContract) lands in `contracts`.
-jet_cli_native_test_records: fn(output: String, incomplete: Bool, contracts: ^[JetNativeTestContract]) -> [JetNativeTestRecord] Err! {
+// records are compiler/runtime protocol defects, never test failures. When
+// `checked_alloc` is true, every complete test record must carry
+// JET_NATIVE_TEST_FLAG_CHECKED_SWEEP (fail closed if missing). A contract
+// record (JetNativeTestContract) lands in `contracts`.
+jet_cli_native_test_records: fn(output: String, incomplete: Bool, contracts: ^[JetNativeTestContract], checked_alloc: Bool{false}) -> [JetNativeTestRecord] Err! {
     ^cursor: JetNativeTestCursor{bytes: output.bytes(), at: 0}
     ^records: [JetNativeTestRecord]{}
     // The failures since the last test record, by index in `contracts`.
@@ -227,7 +233,10 @@ jet_cli_native_test_records: fn(output: String, incomplete: Bool, contracts: ^[J
         fields: header.split(" ").to_list()
         if fields.len() != 5 { return Err("native test outcome header has wrong arity") }
         flags: Int.parse(fields[0]) !! return Err("native test outcome flags are invalid")
-        if flags < 0 || flags >= 16 { return Err("native test outcome flags are invalid") }
+        if flags < 0 || flags >= 32 { return Err("native test outcome flags are invalid") }
+        if checked_alloc && (flags & JET_NATIVE_TEST_FLAG_CHECKED_SWEEP) == 0 {
+            return Err("native test outcome is missing the checked-allocator sweep marker")
+        }
         name_length: jet_native_test_byte_count(fields[1])!
         stdout_length: jet_native_test_byte_count(fields[2])!
         stderr_length: jet_native_test_byte_count(fields[3])!
@@ -420,7 +429,7 @@ priv jet_native_test_fault_err: fn(message: String, path: String, cause: String)
     JetNativeTestError{message: message.copy(), fault: Val(JetNativeTestRecordsFault{path: path.copy(), cause: cause.copy()})}
 }
 
-jet_native_test_read_records: fn(path: String, receipt: ProcessReceipt, contracts: ^[JetNativeTestContract]) -> [JetNativeTestRecord] JetNativeTestError! {
+jet_native_test_read_records: fn(path: String, receipt: ProcessReceipt, contracts: ^[JetNativeTestContract], checked_alloc: Bool{false}) -> [JetNativeTestRecord] JetNativeTestError! {
     text: native_test_files.read(path) !! {
         native_test_files.remove(path).drop("the record read already failed")
         return Err(jet_native_test_fault_err("couldn't read native test records: {err:Debug}", path, jet_cli_io_error_text(err)))
@@ -433,7 +442,7 @@ jet_native_test_read_records: fn(path: String, receipt: ProcessReceipt, contract
         shown: receipt.errors.trim()
         return Err(jet_native_test_fault_err("native test record I/O failed: {receipt.errors}", path, if shown == "" { "the test harness was given no records file" } else { shown }))
     }
-    records: jet_cli_native_test_records(text, !receipt.success, ^contracts) !! return Err(jet_native_test_err(err.message))
+    records: jet_cli_native_test_records(text, !receipt.success, ^contracts, checked_alloc) !! return Err(jet_native_test_err(err.message))
     Ok(records)
 }
 
@@ -542,9 +551,9 @@ jet_cli_native_test_width: fn(cores: Int, available: Int?, claim: Int) -> Int {
 // (a panicking exit handler, a teardown fault) fails that test with
 // the fatal text: the process outlived the body, so the record alone isn't
 // the test's whole outcome.
-jet_native_test_one: fn(test: JetNativeTestCase, receipt: ProcessReceipt, path: String, contracts: ^[JetNativeTestContract]) -> String JetNativeTestError! {
+jet_native_test_one: fn(test: JetNativeTestCase, receipt: ProcessReceipt, path: String, contracts: ^[JetNativeTestContract], checked_alloc: Bool{false}) -> String JetNativeTestError! {
     start: contracts.len()
-    records: jet_native_test_read_records(path, receipt, ^contracts)!
+    records: jet_native_test_read_records(path, receipt, ^contracts, checked_alloc)!
     // A child that died before its record still ran only `test`.
     ^left: [Int]{}
     loop at in start..<contracts.len() {
@@ -609,7 +618,7 @@ jet_native_test_alone_run: fn(spec: ^^ProcessSpec) -> ProcessReceipt IOError! {
 // makes to the environment or working directory reaches no other test.
 // A records file it can't create, write or read returns `JetNativeTestError`
 // with `fault` populated.
-jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], check_names: [String], unrun_check_report: fn() -> String, serial: Bool, records_path: String, time_limit: Duration?) -> JetNativeTestOutcomes JetNativeTestError! {
+jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], check_names: [String], unrun_check_report: fn() -> String, serial: Bool, records_path: String, time_limit: Duration?, checked_alloc: Bool{false}) -> JetNativeTestOutcomes JetNativeTestError! {
     clean: spec.env_remove(ENV_JET_NATIVE_TEST_ID).env_remove(ENV_JET_NATIVE_TEST_REPORT_PATH).env_remove(ENV_JET_NATIVE_TEST_RECORDS_PATH)
     // The spec each test that runs alone starts from.
     ^alone: clean.copy().env_remove(ENV_JET_NATIVE_TEST_ID)
@@ -648,7 +657,7 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
             errors.push(batch.errors.copy())
             batch_success = batch.success
             batch_errors = batch.errors.copy()
-            completed: jet_native_test_read_records(batch_path, batch, ^observed)!
+            completed: jet_native_test_read_records(batch_path, batch, ^observed, checked_alloc)!
             // An unserial batch joins its tests after spawning them all, so its
             // failures can't name a test.
             if !serial {
@@ -696,7 +705,7 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
                     native_test_files.remove(path).drop("selected native test spawn already failed")
                     return Err(jet_native_test_err("couldn't run native test {test.name}: {err:Debug}"))
                 }
-                wire: jet_native_test_one(test, receipt, path, ^observed)!
+                wire: jet_native_test_one(test, receipt, path, ^observed, checked_alloc)!
                 if !receipt.success { fatal_attributed = true }
                 // A fatal receipt's raw streams already live inside its failure
                 // outcome. Successful tests' uncaptured streams remain separate.
@@ -738,7 +747,7 @@ jet_cli_native_test_run: fn(spec: ^^ProcessSpec, tests: [JetNativeTestCase], che
                         wait_error = Val(jet_native_test_err("couldn't wait for native test {running.test.name}: {err:Debug}"))
                         skip
                     }
-                    wire: jet_native_test_one(running.test, receipt, running.path, ^observed) !! {
+                    wire: jet_native_test_one(running.test, receipt, running.path, ^observed, checked_alloc) !! {
                         wait_error = Val(err)
                         skip
                     }
@@ -973,4 +982,30 @@ jet_cli_native_test_wire: fn(parts: JetNativeTestWire) -> String {
     assert_eq(jet_native_test_batch_failure(missing, false, ""), "the test process died while running one of `a`, `b`, each of which passed when run alone\n")
     isolated: [JetNativeTestCase]{JetNativeTestCase{id: U64{7}, key: "k7", name: "a", expected_failure: false, isolated: true}, JetNativeTestCase{id: U64{8}, key: "k8", name: "b", expected_failure: false}}
     assert_eq(jet_native_test_batch_failure(isolated, false, ""), "the test process died while running `b`, which passed when run alone\n")
+}
+
+#Test("checked-alloc test records require the checked-sweep completion marker and fail closed when missing or truncated") {
+    ^contracts: [JetNativeTestContract]{}
+    // Bit 4 (16) + ok (1) = 17: accepted under checked_alloc.
+    accepted: jet_cli_native_test_records("JET_NATIVE_TEST 7\n17 1 0 0 -\na\n", false, ^contracts, true)!
+    assert_eq(accepted.len(), 1)
+    assert_eq(accepted[0].wire, "17 1 0 0 -\na")
+    // Missing bit 4 (1): rejected fail-closed under checked_alloc.
+    missing: if {
+        jet_cli_native_test_records("JET_NATIVE_TEST 7\n1 1 0 0 -\na\n", false, ^contracts, true) == .Err(problem) -> problem.message
+        else -> ""
+    }
+    assert_eq(missing, "native test outcome is missing the checked-allocator sweep marker")
+    // Out-of-range flags (>= 32) rejected.
+    invalid: if {
+        jet_cli_native_test_records("JET_NATIVE_TEST 7\n32 1 0 0 -\na\n", false, ^contracts, true) == .Err(problem) -> problem.message
+        else -> ""
+    }
+    assert_eq(invalid, "native test outcome flags are invalid")
+    // Truncated record under checked_alloc fails closed when complete.
+    truncated: if {
+        jet_cli_native_test_records("JET_NATIVE_TEST 7\n17 3 0 0 -\na", false, ^contracts, true) == .Err(problem) -> problem.message
+        else -> ""
+    }
+    assert_eq(truncated, "native test outcome payload is truncated")
 }

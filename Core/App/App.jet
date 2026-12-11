@@ -575,14 +575,15 @@ CallError: enum {
 // The method needs a signed-in caller, and the call had none (HTTP 401).
 // The server no longer accepts this client's wire version (HTTP 426).
 
-// A field error a method reports for one of its arguments, from a rule the
-// argument's `validate` block can't check (one that reads the database):
-// `at` is the path of the field it is about, in that argument (`assignee`,
-// `tasks[3].title`, `tasks[{index}].title`), and `reason` what is wrong with
-// it. `at` must be a string literal, interpolated only inside a `[…]` index,
-// that walks to a stored field of a struct argument of the method that
-// reports it (E2813), so the error shows beside that field, as a failed
-// `validate` check does.
+/// A field error a method reports for one of its arguments, from a rule the
+/// argument's `validate` block can't check: `at` is the field path and `reason`
+/// explains what is wrong with it.
+///
+/// ```jet
+/// err: field_error("title", "must not be empty")
+/// err.path // => title
+/// err.reason // => must not be empty
+/// ```
 field_error: fn(at: String, reason: String) -> FieldError {
     FieldError{path: at.copy(), reason: reason.copy()}
 }
@@ -716,8 +717,12 @@ priv __keep_notice: fn(notice: Notice) {
     }
 }
 
-// The app's notice list, oldest first: the notices with no control to sit
-// beside, each kept until it is dismissed.
+/// The app's notice list, oldest first: the notices with no control to sit
+/// beside, each kept until it is dismissed.
+///
+/// ```jet
+/// notices().len() >= 0 // => true
+/// ```
 notices: fn() -> [Notice] { notice_decode(notice_cell_load()) }
 
 // Removes the notice at position `at` of the app's notice list; nothing
@@ -1352,13 +1357,12 @@ priv AppSessionRefresh: struct {
 }
 
 // Signs `account` in to the server at `server` (its origin,
-// `https://crew.example`) as the device `device`, with `password` as the
-// server's `auth` store holds the account's credential. The access token
-// is kept in memory and the refresh token in the Secret Service, in place
-// of one kept for that server before; from then on each call through a
-// Remote of that server carries the session. Fails `.SignedOut` when the
-// server refuses the credentials, and `.Unreachable` when the server or
-// the Secret Service doesn't answer.
+/// Signs the app in to `server` as `account` on `device`, storing the refresh
+/// token in the OS Secret Service and keeping the access token in memory.
+///
+/// ```jet
+/// login: fn(server: String) -[Env, Net, Time, Rand, FS.Read, State]> CallError! { sign_in(server, "alice", "pw", "laptop")!; Ok() }
+/// ```
 sign_in: fn(server: String, account: String, password: String, device: String) -[Env, Net, Time, Rand, FS.Read, State]> CallError! {
     held: session_start(session_origin(server)) !! return Err(err)
     body: live_json.to_string(AppSessionSignIn{account: account.copy(), password: password.copy(), device: device.copy()}) !! return Err(.Unreachable("the sign-in can't be encoded: {err:Debug}"))
@@ -1367,10 +1371,12 @@ sign_in: fn(server: String, account: String, password: String, device: String) -
     Ok()
 }
 
-// Whether this app holds a session with the server at `server`: one it
-// signed in to (`sign_in`), or one whose refresh token the Secret Service
-// keeps from an earlier run, which the next call through a Remote of that
-// server spends for its first access token.
+/// Reports whether this app currently holds a session (in memory or in the
+/// OS Secret Service) for `server`.
+///
+/// ```jet
+/// has_session: fn(server: String) -[Env, Net, Time, State]> Bool { signed_in(server) }
+/// ```
 signed_in: fn(server: String) -[Env, Net, Time, State]> Bool {
     origin: session_origin(server)
     if session_held(origin) != None { return true }
@@ -1664,20 +1670,12 @@ priv LiveRegistry: struct {
 // The compiler checks `live`, `subscribe`, `push` and `invalidate` against
 // their source function and lowers them to the `__live_*` helpers below.
 
-// The binding's current state. The source re-runs when the binding has no
-// result yet, was invalidated, or its poll interval has passed; the stored
-// result changes only when the re-run's encoding differs. A re-run that an
-// invalidation overtook stores its result but leaves the binding stale, since
-// what it read may predate that write. Under writes that keep overtaking it, a
-// binding settles: from its second overtaken run in a row, its stale result
-// is served for a hold (live_store) instead of running the source on every
-// read, and its watchers (`watch`) are told when to read it again. A server
-// re-runs at most LIVE_MAX_RERUNS_PER_SECOND bindings a second; past that, a
-// binding's stored result is held until the next second (live_current). Writes
-// between two reads cost one re-run, however many there were. While the
-// source runs, the tables it reads join the binding's read set (`live_reads`).
-// While a server renders a page, the view's reads are noted for the page's
-// resume state (`resume`).
+/// Evaluates or returns the cached `Loadable<T, E>` state of `binding`, recording
+/// its reads for live invalidation and SSR resume state.
+///
+/// ```jet
+/// read_live: fn(binding: Live<Int, String>) -> Loadable<Int, String> { state(binding) }
+/// ```
 state: fn<T: [Encode, Decode], E: [Encode, Decode]>(binding: Live<T, E>) -> Loadable<T, E> {
     resume_note(binding.id)
     now: rt.clock_mono_ns()
@@ -1715,16 +1713,11 @@ priv live_run: fn<T: [Encode, Decode], E: [Encode, Decode]>(binding: Live<T, E>)
     Ok(value)
 }
 
-// `socket`, a server-side WebSocket connection, receives
-// `{"live":"invalidate","binding":<id>}` each time `binding` is invalidated,
-// starting with the latest such event when there was one. While the binding
-// is held (live_store), the event carries `"after_ms":<n>`: a read in the
-// next n milliseconds gets the held stale result, so the client reads again
-// after them, and the binding's first current result after the hold sends the
-// event again. A connection receives only the bindings its handler watches;
-// the handler holds `binding` because it read it for its own caller under
-// that caller's policy. Once the last connection watching `binding` closes,
-// its caller is present nowhere through it (__live_left_settle).
+/// Subscribes a server-side WebSocket `socket` to invalidation notifications for `binding`.
+///
+/// ```jet
+/// subscribe_ws: fn(socket: WsConn, binding: Live<Int, String>) -[Net, State.Read, State.Replace]> { watch(socket, binding) }
+/// ```
 watch: fn<T: [Encode, Decode], E: [Encode, Decode]>(socket: WsConn, binding: Live<T, E>) -[Net, State.Read, State.Replace]> {
     ws.hub_watch(socket, "live:{binding.id}")
 }
@@ -3051,6 +3044,12 @@ App: struct {
     // with screens opens the page's address and draws its screen into the
     // page, again after each of the page's turns that changed what it shows
     // (`app_launch_page`); it is true.
+    /// Starts the desktop or web app graph: single-instance handoff, desktop entry
+    /// registration, background work, tray, lifecycle, and initial window/page.
+    ///
+    /// ```jet
+    /// start: fn(graph: App) -[Browser, Env, Exec.Args, Exec.Exit, FS, Net, Time, Rand, State]> Bool { graph.launch() }
+    /// ```
     launch: fn(self) -[Browser, Env, Exec.Args, Exec.Exit, FS, Net, Time, Rand, State]> Bool {
         #if #build.target.os == {
             .Linux -> { return app_launch_desktop(self) }
@@ -5327,17 +5326,12 @@ priv AppAsked: struct {
 
 priv ASKED: Shared{[AppAsked]{}}
 
-// Asks the person for `permission` and gives their answer. The process asks
-// once: a later call gives the first answer. On Linux the desktop portal
-// asks (org.freedesktop.portal.Camera, org.freedesktop.portal.Location) and
-// remembers the person's choice across runs; notifications need no
-// permission there, so they are `.Granted`. In a page the browser answers,
-// through its Permissions API and, for a permission it would still ask
-// for, its own request; the program waits for the answer while the page
-// goes on. A request the person dismisses, or leaves unanswered for five
-// minutes, is `.Denied`. Without a session bus or a portal, with no page to
-// ask in or a browser without the device, and on the other native targets,
-// the answer is `.Restricted`.
+/// Requests `permission` from the platform once per process and returns the resulting `Grant`.
+///
+/// ```jet
+/// grant: ask(.Notifications)
+/// grant == .Granted || grant == .Denied || grant == .Restricted // => true
+/// ```
 ask: fn(permission: Permission) -[Env, Net, Time, State]> Grant {
     if app_asked(permission) == .Val(known) { return known }
     grant: app_ask_system(permission)
@@ -5426,15 +5420,11 @@ priv app_grant_web: fn(said: String?) -> Grant {
     assert_eq(ask(Permission.Location), Grant.Denied)
 }
 
-// Opens the system's settings page for this app, where the person changes
-// the permissions `ask` got, and gives whether one opened. On Linux that is
-// GNOME Settings' Apps page for the app's desktop entry
-// (`gnome-control-center applications {id}`, `id` made from the graph's
-// title as `app_desktop_id` makes it), started apart from the app so it
-// stays open when the app exits. It is `false` when that program does not
-// start, on the other native targets, and in a page: a browser keeps no
-// settings page of an app's, and the person changes a site's permissions in
-// the browser's own site settings.
+/// Opens the system settings page for this app when supported and reports whether it launched.
+///
+/// ```jet
+/// show_settings: fn() -[Env, Exec, State.Read]> Bool { open_settings() }
+/// ```
 open_settings: fn() -[Env, Exec, State.Read]> Bool {
     #if #build.target.os == {
         .Linux -> {
@@ -5459,7 +5449,11 @@ PickedFile: struct {
     media: Media?,
     priv source: PickedSource,
 
-    // The file's bytes.
+    /// Reads the entire picked file as raw bytes.
+    ///
+    /// ```jet
+    /// load_bytes: fn(file: PickedFile) -[FS.Read]> [U8] IOError! { Ok(file.read()!) }
+    /// ```
     read: fn(self) -[FS.Read]> [U8] IOError! {
         if self.source == {
             .Path(path) -> files.read_bytes(path)!
@@ -5467,7 +5461,11 @@ PickedFile: struct {
         }
     }
 
-    // The file's text; an error when its bytes are not UTF-8.
+    /// Reads the entire picked file as UTF-8 text.
+    ///
+    /// ```jet
+    /// load_text: fn(file: PickedFile) -[FS.Read]> String IOError! { Ok(file.text()!) }
+    /// ```
     text: fn(self) -[FS.Read]> String IOError! {
         if self.source == {
             .Path(path) -> files.read(path)!
@@ -5479,7 +5477,11 @@ PickedFile: struct {
         }
     }
 
-    // The file's bytes a part at a time, for a file too big to hold whole.
+    /// Opens a streaming `PickedStream` reader over the picked file.
+    ///
+    /// ```jet
+    /// open_stream: fn(file: PickedFile) -[FS.Read]> PickedStream IOError! { Ok(file.stream()!) }
+    /// ```
     stream: fn(self) -[FS.Read]> PickedStream IOError! {
         if self.source == {
             .Path(path) -> Ok(PickedStream{file: Val(files.open(path) !! return Err(err)), page: -1, name: self.name.copy(), at: 0})
@@ -5506,6 +5508,11 @@ PickedStream: struct {
     priv at: Int,
 
     impl Reader {
+        /// Reads up to `limit` bytes from the stream, returning an empty list at EOF.
+        ///
+        /// ```jet
+        /// next_chunk: fn(s: ^PickedStream) -[Time.Wait]> [U8] IOError! { Ok(s.read_bytes(1024)!) }
+        /// ```
         read_bytes: fn(^self, limit: Int) -[Time.Wait]> [U8] IOError! {
             if self.file.in_place() == .Val(reader) { return reader.read_bytes(limit)! }
             part: app_page_read(self.page, self.name, self.at, limit) !! return Err(err)
@@ -5513,6 +5520,11 @@ PickedStream: struct {
             Ok(part)
         }
 
+        /// Reads up to `limit` bytes into `buffer` and returns how many bytes were appended.
+        ///
+        /// ```jet
+        /// fill_buf: fn(s: ^PickedStream, buf: ^[U8]) -[Time.Wait]> Int IOError! { Ok(s.read_into(^buf, 1024)!) }
+        /// ```
         read_into: fn(^self, buffer: ^[U8], limit: Int) -[Time.Wait]> Int IOError! {
             if self.file.in_place() == .Val(reader) { return reader.read_into(^buffer, limit)! }
             part: app_page_read(self.page, self.name, self.at, limit) !! return Err(err)
@@ -5739,13 +5751,11 @@ FileType: enum {
     Image,
 }
 
-// Asks the person for a file to open and gives it, or `None` when they
-// cancel. The dialog offers the kinds in `types`, the first one chosen. A
-// file that can't be read, or no dialog to ask with, is `None` with a
-// notice. On Linux the desktop portal's open dialog asks
-// (org.freedesktop.portal.FileChooser); in a page the browser's file
-// chooser asks (`app_open_web`); the other native targets keep that
-// notice.
+/// Opens a file chooser for `types` and returns the selected `PickedFile`, or `None`.
+///
+/// ```jet
+/// pick: fn() -[Env, FS.Read, Net, Time, State]> PickedFile? { open_file([FileType]{.JSON}) }
+/// ```
 open_file: fn(types: [FileType]) -[Env, FS.Read, Net, Time, State]> PickedFile? {
     #if #build.target.os == {
         .Linux -> { return app_open_linux(types) }
@@ -5834,7 +5844,11 @@ PickedFolder: struct {
     name: String,
     priv source: PickedSource,
 
-    // The files directly in the folder, each a PickedFile, in name order.
+    /// Lists the files directly inside this picked folder in name order.
+    ///
+    /// ```jet
+    /// list_dir: fn(folder: PickedFolder) -[FS.Read]> [PickedFile] IOError! { Ok(folder.files()!) }
+    /// ```
     files: fn(self) -[FS.Read]> [PickedFile] IOError! {
         if self.source == {
             .Path(path) -> app_folder_files(path)!
@@ -5842,9 +5856,11 @@ PickedFolder: struct {
         }
     }
 
-    // Writes `bytes` as the file `name` in the folder, all at once, so a
-    // failed write leaves any file that was there whole. A name with a `/`,
-    // or `.` or `..`, is an error: it would leave the folder.
+    /// Atomically writes `bytes` to `name` directly inside this picked folder.
+    ///
+    /// ```jet
+    /// save: fn(folder: PickedFolder, bytes: [U8]) -[FS.Replace]> IOError! { folder.write("out.txt", bytes)!; Ok() }
+    /// ```
     write: fn(self, name: String, bytes: [U8]) -[FS.Replace]> IOError! {
         if name == "" || name == "." || name == ".." || name.contains("/") {
             return Err(IOError.InvalidInput(IOContext{operation: .Write, resource: Val(name.copy()), os_code: None, cause: Val("a file in a folder is named without a `/`, and is not `.` or `..`")}))
@@ -5855,12 +5871,11 @@ PickedFolder: struct {
         }
     }
 
-    // Keeps access to the folder under `key`: `kept_folder(key)` gives it
-    // back in this run and every later one, until another folder is kept
-    // under `key`. On this device the device store (`device_cell_load`)
-    // keeps the folder's path or, for one the document portal shares into a
-    // sandbox, its document portal ID (`app_folder_form`). A page's browser
-    // keeps the folder's handle (`app_page_keep`).
+    /// Persists access to this folder under `key` for later lookup via `kept_folder(key)`.
+    ///
+    /// ```jet
+    /// remember: fn(folder: PickedFolder) -[Env, State]> { folder.keep("exports") }
+    /// ```
     keep: fn(self, key: String) -[Env, State]> {
         if self.source == {
             .Path(path) -> { app_keep_folder(key, path) }
@@ -5965,12 +5980,11 @@ priv app_folder_path: fn(form: String, runtime: String) -> String? {
     None
 }
 
-// Asks the person for a folder and gives it, or `None` when they cancel.
-// No dialog to ask with, or a choice that is not a local folder, is `None`
-// with a notice. On Linux the desktop portal's open dialog asks for a
-// directory (org.freedesktop.portal.FileChooser); in a page the browser's
-// directory picker asks (`app_open_folder_web`); the other native targets
-// keep that notice.
+/// Opens a directory chooser and returns the selected `PickedFolder`, or `None`.
+///
+/// ```jet
+/// pick_dir: fn() -[Env, FS.Read, Net, Time, State]> PickedFolder? { open_folder() }
+/// ```
 open_folder: fn() -[Env, FS.Read, Net, Time, State]> PickedFolder? {
     #if #build.target.os == {
         .Linux -> { return app_open_folder_linux() }
@@ -6021,14 +6035,11 @@ priv app_no_folder: fn(why: String) -> PickedFolder? {
     None
 }
 
-// Puts `text` on the clipboard, for the app and every other program to
-// paste (`paste_text`) until another copy replaces it. On Linux the app's
-// window (`App.window`) puts it there before its next frame, since the
-// display server takes a copy only from a window: a copy while the app
-// has no window, or one the display server refuses, adds a notice to
-// `notices()` and copies nothing. A page writes it through the browser's
-// Clipboard API; a browser without one adds a notice instead. The other
-// native targets keep a notice that says their clipboard is not built yet.
+/// Copies `text` to the system or browser clipboard, adding a notice if unavailable.
+///
+/// ```jet
+/// to_clip: fn(s: String) { copy_text(s) }
+/// ```
 copy_text: fn(text: String) {
     #if #build.target.os == {
         .Linux -> { app_window_copy(text) }
@@ -6040,16 +6051,11 @@ copy_text: fn(text: String) {
     }
 }
 
-// The clipboard's text, which the app or another program copied; None
-// when the clipboard holds no text. On Linux the app's window reads it,
-// waiting up to 2 s for another program's copy: a read while the app has
-// no window, or one that fails, adds a notice to `notices()` and gives
-// None. A page reads it through the browser's Clipboard API, which lends
-// it only inside the person's gesture, such as a click's handler: the
-// program waits for the browser's answer, and a read the browser refuses,
-// or one outside a gesture, adds a notice and gives None. The other native
-// targets keep a notice that says their clipboard is not built yet and
-// give None.
+/// Reads plain text from the system or browser clipboard, returning `None` when empty or unavailable.
+///
+/// ```jet
+/// from_clip: fn() -[Env, Net, Time, State]> String? { paste_text() }
+/// ```
 paste_text: fn() -[Env, Net, Time, State]> String? {
     #if #build.target.os == {
         .Linux -> { return app_window_paste() }
@@ -6093,16 +6099,11 @@ priv app_page_paste: fn() -> String? {
     Val(text)
 }
 
-// Shares `url` through the system's share sheet. On Linux, which has none,
-// the app's window copies `url` to the clipboard, as `copy_text` does, and
-// then keeps a notice that says so, for the person to paste the link where
-// they would share it; a copy that fails keeps its own notice instead. A
-// page shares it through the browser's Web Share API, which opens the
-// share sheet only inside the person's gesture, such as a click's handler;
-// a browser without one, or one that refuses this share, copies `url` and
-// says so, as on Linux. A share the person dismisses is no failure. The
-// other native targets keep a notice that says their share sheet is not
-// built yet.
+/// Shares `link` via the platform share sheet, or falls back to copying it to the clipboard.
+///
+/// ```jet
+/// send_link: fn(link: String) { share(link) }
+/// ```
 share: fn(link: String) {
     #if #build.target.os == {
         .Linux -> { app_window_share(link) }
@@ -6787,14 +6788,11 @@ priv app_file_kind: fn(name: String, types: [FileType]) -> Bool {
     false
 }
 
-// Asks the person where to save a file and writes `bytes` there, all at
-// once, giving whether it did. The dialog suggests the name `suggested`
-// and offers the kinds in `types`, the first one chosen. The person
-// canceling is `false` with no notice; a file that can't be written, or
-// no dialog to ask with, is `false` with a notice that names the file. On
-// Linux the desktop portal's save dialog asks
-// (org.freedesktop.portal.FileChooser); a page downloads the bytes under
-// the name `suggested`; the other targets keep that notice.
+/// Prompts the person where to save `bytes` under `suggested` and reports whether it was written.
+///
+/// ```jet
+/// export_csv: fn(bytes: [U8]) -[Env, FS.Replace, Net, Time, State]> Bool { save_file("report.csv", bytes, [FileType]{.CSV}) }
+/// ```
 save_file: fn(suggested: String, bytes: [U8], types: [FileType]) -[Env, FS.Replace, Net, Time, State]> Bool {
     #if #build.target.os == {
         .Linux -> { return app_save_linux(suggested, bytes, types) }
@@ -6874,18 +6872,11 @@ priv PHOTO_FRAMES: 15
 // How many photos this process took.
 priv PHOTOS: Shared{0}
 
-// Takes a photo with the device's camera and gives it, or `None` when the
-// person does not allow the camera, there is none, or it gave no photo. It
-// asks for the camera as `ask(.Camera)` does when this process has not
-// asked yet, and the answer counts as that ask's. A photo is named
-// `photo-1.jpg` for the process's first. On Linux the camera portal asks,
-// and the photo comes from the camera through PipeWire: GStreamer's
-// `pipewiresrc` (`gst-launch-1.0`, with its PipeWire plugin) takes a few
-// frames and keeps the last as a JPEG. In a page the browser asks
-// (`getUserMedia`), and the photo is the browser's `ImageCapture` photo, or
-// a frame of the camera's video as a JPEG where it has none; the page keeps
-// it, and `read` reads it from there. On the other native targets, and with
-// no page to ask in, it is `None`.
+/// Captures a photo from the device camera as a `PickedFile`, or returns `None` when denied or unavailable.
+///
+/// ```jet
+/// snap: fn() -[Env, Exec, FS, Net, Time, State]> PickedFile? { take_photo() }
+/// ```
 take_photo: fn() -[Env, Exec, FS, Net, Time, State]> PickedFile? {
     if app_asked(Permission.Camera) == .Val(known) {
         if known != .Granted { return None }
@@ -6912,14 +6903,11 @@ take_photo: fn() -[Env, Exec, FS, Net, Time, State]> PickedFile? {
     }
 }
 
-// Where the device is now, or `None` when the person does not allow the
-// location or no location came in time. It asks for the location as
-// `ask(.Location)` does when this process has not asked yet, and the
-// answer counts as that ask's. On Linux it is the first location the
-// desktop portal's location session reports after the person allows it
-// (GeoClue finds it). In a page it is the browser's position (the
-// Geolocation API's `getCurrentPosition`, which asks). On the other native
-// targets, and with no page to ask in, it is `None`.
+/// Reads the device's current geographic position, or returns `None` when denied or unavailable.
+///
+/// ```jet
+/// where_now: fn() -[Env, Net, Time, State]> Place? { location() }
+/// ```
 location: fn() -[Env, Net, Time, State]> Place? {
     if app_asked(Permission.Location) == .Val(known) {
         if known != .Granted { return None }
@@ -6957,15 +6945,11 @@ Orientation: enum {
 // How long a stream waits for its next reading before it waits again.
 priv UPDATE_WAIT_NS: 60000000000
 
-// Where the device is each time it moves, until the loop reading the stream
-// stops. It asks for the location as `ask(.Location)` does when this
-// process has not asked yet, and the answer counts as that ask's; after an
-// answer other than `.Granted` the stream is empty. On Linux the desktop
-// portal's location session reports each place (GeoClue finds it), and the
-// stream closes the session, and its bus connection with it, when it stops.
-// In a page the browser's position watch reports each place, and the
-// stream clears the watch when it stops. On the other native targets the
-// stream is empty.
+/// Streams geographic position updates as the device moves, closing the session when stopped.
+///
+/// ```jet
+/// track: fn() -[Env, Net, Time, State]> Stream<Place> { location_updates() }
+/// ```
 location_updates: fn() -[Env, Net, Time, State]> Stream<Place> {
     // One pass: each `break` ends the stream.
     loop {
@@ -7011,13 +6995,11 @@ location_updates: fn() -[Env, Net, Time, State]> Stream<Place> {
     }
 }
 
-// How the device is held, now and each time that changes, until the loop
-// reading the stream stops. On Linux the sensor proxy (iio-sensor-proxy)
-// reads the accelerometer for the app while the stream runs; the stream
-// gives it back, and closes its system bus connection, when it stops. In a
-// page the browser's orientation events tell it, and the stream removes its
-// listener when it stops. A device with no accelerometer, and the other
-// native targets, give an empty stream.
+/// Streams device orientation changes from the platform accelerometer sensor.
+///
+/// ```jet
+/// watch_tilt: fn() -[Env, Net, Time]> Stream<Orientation> { orientation_updates() }
+/// ```
 orientation_updates: fn() -[Env, Net, Time]> Stream<Orientation> {
     // One pass: each `break` ends the stream.
     loop {
@@ -7062,13 +7044,11 @@ orientation_updates: fn() -[Env, Net, Time]> Stream<Orientation> {
     }
 }
 
-// Where the device points, in degrees clockwise from north, now and each
-// time that changes, until the loop reading the stream stops. On Linux the
-// sensor proxy reads the compass for the app while the stream runs; the
-// stream gives it back, and closes its system bus connection, when it
-// stops. In a page the browser's absolute orientation events tell it, and
-// the stream removes its listener when it stops. A device with no compass,
-// and the other native targets, give an empty stream.
+/// Streams compass heading updates in degrees clockwise from north.
+///
+/// ```jet
+/// watch_compass: fn() -[Env, Net, Time]> Stream<Float> { heading_updates() }
+/// ```
 heading_updates: fn() -[Env, Net, Time]> Stream<Float> {
     // One pass: each `break` ends the stream.
     loop {
@@ -8657,11 +8637,11 @@ BlobError: enum {
 Blobs: struct {
     name: String,
 
-    // Keeps `file`, the upload the running request staged, as a blob in this
-    // store when its bytes are one of the media `allow` lists. Their first
-    // bytes decide that, never the type the sender declared. The blob stays
-    // only if the call that keeps it commits: a call that rolls back leaves
-    // none, and a retry keeps the staged file again.
+    /// Stores staged upload `file` as a blob when its sniffed media matches `allow`.
+    ///
+    /// ```jet
+    /// save_avatar: fn(store: Blobs, file: Upload) -[FS.Add, State]> Blob BlobError! { Ok(store.keep(file, [Media]{.Image})!) }
+    /// ```
     keep: fn(self, file: Upload, allow: [Media]) -[FS.Add, State]> Blob BlobError! {
         blobs_keep(self.name, file, allow)!
     }

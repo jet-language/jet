@@ -17,6 +17,28 @@ traced: fn(xs: [Int]) -> Iter<Int> {
     })
 }
 
+// Move-only state and move-only output: neither implements Copy, proving
+// `scan_emit` moves its initial state in and emits move-only values directly.
+#!Copy
+Ledger: struct {
+    total: Int,
+    steps: Int,
+}
+
+#!Copy
+Receipt: struct {
+    seq: Int,
+    running: Int,
+}
+
+record_receipt: fn(ledger: ^Ledger, amount: Int) -> Receipt? {
+    print("  move step {amount}")
+    if amount < 0 { return None }
+    ledger.total += amount
+    ledger.steps += 1
+    Val(Receipt{seq: ledger.steps, running: ledger.total})
+}
+
 // Labels each running total; stops once the budget would be exceeded.
 spend: fn(state: ^Balance, amount: Int) -> String? {
     print("  step {amount}")
@@ -39,6 +61,13 @@ run: fn() {
     ^count: 0
     loop _ in iter.scan_emit(traced([Int]{}), Balance{total: 0, steps: 0}, spend) { count += 1 }
     print("  {count} items")
+
+    // Move-only state and move-only output: initial state moves in without
+    // cloning, and stopping on negative consumes the trigger without reading
+    // later items.
+    print("move-only:")
+    ledger: Ledger{total: 0, steps: 0}
+    loop receipt in iter.scan_emit(traced([10, 25, -1, 99]), ledger, record_receipt) { print("  receipt #{receipt.seq}: {receipt.running}") }
 
     // A step that can fail answers a result as its item; the consumer
     // decides to stop at the first `Err`.

@@ -176,9 +176,12 @@ deferrable private `Syntax/*.jet` parts registered with empty `owns` in
   checked literal heads in `Core/` are the three numeric hypercomplex types
   `Complex`, `Complex32`, and `Quaternion` (`Core/Math/Math.jet:10203-10290`,
   backed by `Core/Math/DSL.jet:85-236`), kept hand-written as recorded below.
-- **SQL engine parser:** `Core/DB/Engine/Parse.jet` (`Step: Grammar{…}` with
+- **SQL engine and query parsers:** `Core/DB/Engine/Parse.jet` (`Step: Grammar{…}` with
   zero-copy `SQLSink` driving `SQLBuilder` / `ast.AST`; Lemon LALR tables in
-  `ParseTables.jet` and the hand-written lexer in `Tokenize.jet` deleted).
+  `ParseTables.jet` and the hand-written lexer in `Tokenize.jet` deleted),
+  and `Core/DB/SQL.jet` (`TokenStream` and `QueryStmt` grammars replacing
+  the hand-written `sql_tokens` and `parse_sql_query` readers, with
+  `Core/DB/Query.jet`'s `analytics_sql_columns` reading through `parse_sql_query`).
 - **Format and protocol grammars:** `Core/Net/Syntax/{MIME,IP}.jet`,
   `Core/Encoding/Syntax/{Ini,JSON,CSV,TOML,XML,JSON5}.jet`,
   `Core/Log/Syntax/Filter.jet`, `Core/Crypto/Syntax/{UUID,PEM}.jet`,
@@ -197,6 +200,7 @@ deferrable private `Syntax/*.jet` parts registered with empty `owns` in
 | `Core/Text/Parse.jet`, `Core/Math/Math.jet` (`decimal_parse`) | Primitive scalar number parsers called by grammar tree lowerers |
 | `Core/Files/Runtime/KernelPathComponents.jet` | Byte-level OS path separator and drive/UNC prefix splitting (`Path{…}` literals run on `Core/Files/Syntax/Path.jet`) |
 | `Core/Data/Data.jet` (`parse_format`) | Fixed format-name keyword lookup table, not a grammar |
+| `Core/DB/DB.jet` (`table_parse_policy_join`) | Compiler-emitted tab-delimited `__guard_plan` wire strings (`join\t…` / `table\t…` / `col\t…`), not user-written text |
 | `Core/Args/Args.jet` | Operates on already-split `[String]` argv lists, not raw text |
 | Binary format modules (`Core/Crypto/{ASN1,X509*,PKCS*,Jetc}`, `Core/Net/SSL/*`, `Core/Data/Parquet.jet`, `Core/Archive/*`, `Core/Encoding/{CBOR*,Binary,Eetf}`, `Core/DB/Engine/{Btree,Record}`, `Core/Image/*`, `Core/UI/Font.jet`) | Binary wire and container layouts, not text grammars |
 | `Core/Encoding/XMLEngine.jet`, `Core/Encoding/{JSON,TOML}.jet`, `Core/Regex/Regex.jet`, `Core/HTTP/{HTTP,Server}.jet`, `Core/Service/Service.jet`, `Core/UI/Xkb.jet`, `Core/Crypto/PEM.jet` | Lossless lexical/UTF-16/C14N/entity-policy engines, constant-time secret decoding, and diagnostic fallback paths retained where exact UTF-8 byte/scalar offsets, first-seen duplicate-key coordinates, or nesting beyond `GRAMMAR_MAX_DEPTH` are required alongside their checked `Syntax/*.jet` grammars |

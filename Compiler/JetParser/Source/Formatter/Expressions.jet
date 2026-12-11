@@ -1839,6 +1839,36 @@ jfmt_fmt_expr_node: fn(tables: ASTTables, own: ASTTables, f: ^JetFmt, expr: Expr
                 jfmt_fmt_guard_expr(tables, own, ^f, expr)
                 return
             }
+            if f.simplify {
+                if jfmt_if_parts(tables, own, expr) == .Val(first_parts) {
+                    if first_parts.else_body.len() == 0 && jfmt_is_if(tables, own, first_parts.else_value) && !jfmt_is_guard_expr(tables, own, f, first_parts.else_value) && !jfmt_value_was_braced(tables, own, f, first_parts.else_value) {
+                        compact: f.interp_depth > 0
+                        jfmt_write(^f, "if ")
+                        jfmt_table_open(^f, compact)
+                        ^arm: expr
+                        ^arm_index: 0
+                        loop {
+                            parts: jfmt_if_parts(tables, own, arm) ?? break
+                            if !compact && arm_index > 0 { jfmt_emit_leading(^f, parts.span.start) }
+                            jfmt_fmt_expr(tables, own, ^f, parts.cond, JFMT_PREC_OR_FALLBACK)
+                            jfmt_write(^f, " -> ")
+                            jfmt_fmt_guard_arm_value(tables, own, ^f, parts.then_body, parts.then_value)
+                            if parts.else_body.len() == 0 && jfmt_is_no_else(tables, own, parts.else_value) { break }
+                            jfmt_table_arm_break(^f, compact)
+                            if parts.else_body.len() == 0 && jfmt_is_if(tables, own, parts.else_value) && !jfmt_is_guard_expr(tables, own, f, parts.else_value) && !jfmt_value_was_braced(tables, own, f, parts.else_value) {
+                                arm = parts.else_value.copy()
+                                arm_index += 1
+                                skip
+                            }
+                            jfmt_write(^f, "else -> ")
+                            jfmt_fmt_guard_arm_value(tables, own, ^f, parts.else_body, parts.else_value)
+                            break
+                        }
+                        jfmt_table_close(^f, compact)
+                        return
+                    }
+                }
+            }
             // The whole chain shares one line shape.
             if {
                 jfmt_if_expr_chain_inlineable(tables, own, f, expr) -> {

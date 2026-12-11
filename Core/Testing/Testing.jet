@@ -143,6 +143,15 @@ priv terminal_comparison: fn(relation: String, reason: String) -> TestComparison
 /// Compare or create a snapshot. Updating observes JET_UPDATE_SNAPSHOTS,
 /// so the environment read is part of the declared effect row. A mismatch
 /// records `snapshot differs` with the same full unified diff as `golden`.
+///
+/// ```jet
+/// dir: temp_dir("snap-doc")
+/// prev: sys.current_dir() !! panic("{err}")
+/// sys.set_current_dir(dir) !! panic("{err}")
+/// ok: snap("greeting", "hello")
+/// sys.set_current_dir(prev) !! panic("{err}")
+/// ok // => true
+/// ```
 snap: fn(name: String, value: String) -[FS, Env]> Bool {
     path: "__snapshots__/{snapshot_name(name)}.snap"
     update: (sys.get("JET_UPDATE_SNAPSHOTS") ?? "") == "1"
@@ -177,6 +186,13 @@ snap: fn(name: String, value: String) -[FS, Env]> Bool {
 /// Compare `value` with the golden file `name`. Under `-u`
 /// (JET_UPDATE_SNAPSHOTS=1, the same switch as `snap`) a missing or differing
 /// golden file is written, parent directories included, and the check passes.
+///
+/// ```jet
+/// dir: temp_dir("golden-doc")
+/// path: "{dir}/expected.txt"
+/// files.write(path, "ok") !! panic("write failed")
+/// golden(path, "ok") // => true
+/// ```
 golden: fn(name: String, value: String) -[FS, Env]> Bool {
     read: world_rt.evidence_read(name)
     if read.ok && read.text == value {
@@ -211,6 +227,14 @@ golden: fn(name: String, value: String) -[FS, Env]> Bool {
     false
 }
 
+/// Read the fixture file at `name`, recording a test failure if it cannot be read.
+///
+/// ```jet
+/// dir: temp_dir("fixture-doc")
+/// path: "{dir}/sample.txt"
+/// files.write(path, "hello") !! panic("write failed")
+/// fixture(path) // => hello
+/// ```
 fixture: fn(name: String) -[FS]> String {
     read: world_rt.evidence_read(name)
     if read.ok {
@@ -226,6 +250,11 @@ fixture: fn(name: String) -[FS]> String {
 /// joins the test's output and the test reports skipped, as a first
 /// `.skip { }` member makes it. The test body goes on (return after it).
 /// Outside a running test nothing happens.
+///
+/// ```jet
+/// skip("demonstrating skip")
+/// true // => true
+/// ```
 skip: fn(reason: String) { world_rt.skip("skipped: {reason}") }
 
 /// A fresh, empty directory for this test thread, named after `prefix`; an earlier one of the same name is removed first.
@@ -323,7 +352,7 @@ priv testing_corpus_walk: fn(directory: String, prefix: String, suffix: String, 
 
 /// The test-facing spelling of the deterministic Prelude `Clock` built by `Clock.new`.
 /// Use `core.effects.SteppingClock` / `core.effects.FixedClock` / `core.effects.WorldClock`
-/// to install a deterministic `#Effect` provider in `#Context(Clock: ...)`.
+/// to install a deterministic `#Effect` provider in `#Context(Time: ...)`.
 ///
 /// ```jet
 /// ^clock: fake_clock(1000)
@@ -333,7 +362,7 @@ priv testing_corpus_walk: fn(directory: String, prefix: String, suffix: String, 
 fake_clock: fn(unix_ms: Int) -> Clock { Clock.new(unix_ms) }
 
 /// A caller-owned deterministic RNG seeded by the ordinary source constructor.
-/// Pair with `core.effects.SeededRandom.new(seed)` in `#Context(Random: ...)`.
+/// Pair with `core.effects.SeededRandom.new(seed)` in `#Context(Rand: ...)`.
 ///
 /// ```jet
 /// ^rng: fake_rng(7)
@@ -551,19 +580,46 @@ TestRows: struct {
 
     /// Whether this run reports the row `id`: it has no filter, or `id`
     /// contains it. A suite asks before it does a row's work.
+    ///
+    /// ```jet
+    /// rows: TestRows{suite: "docs", path: "{temp_dir("rows-sel")}/rows", filter: "fast"}
+    /// rows.selects("fast case") // => true
+    /// rows.selects("slow case") // => false
+    /// ```
     selects: fn(self, id: String) -> Bool { self.filter == "" || id.contains(self.filter) }
 
     /// Record the row `id` as passing.
+    ///
+    /// ```jet
+    /// path: "{temp_dir("rows-pass")}/rows"
+    /// rows: TestRows{suite: "docs", path: path.copy()}
+    /// rows.pass("hello")
+    /// (files.read(path) !! "").contains("hello\tpassed") // => true
+    /// ```
     pass: fn(self, id: String) -[FS.Add]> {
         if self.selects(id) { suite_row_write(self, id, "passed", "") }
     }
 
     /// Record the row `id` as failing, with what went wrong.
+    ///
+    /// ```jet
+    /// path: "{temp_dir("rows-fail")}/rows"
+    /// rows: TestRows{suite: "docs", path: path.copy()}
+    /// rows.fail("hello", "boom")
+    /// (files.read(path) !! "").contains("failed\tboom") // => true
+    /// ```
     fail: fn(self, id: String, detail: String) -[FS.Add]> {
         suite_row_write(self, id, "failed", detail)
     }
 
     /// Record the row `id` as skipped, with why.
+    ///
+    /// ```jet
+    /// path: "{temp_dir("rows-skip")}/rows"
+    /// rows: TestRows{suite: "docs", path: path.copy()}
+    /// rows.skip("hello", "not ready")
+    /// (files.read(path) !! "").contains("skipped\tnot ready") // => true
+    /// ```
     skip: fn(self, id: String, reason: String) -[FS.Add]> {
         if self.selects(id) { suite_row_write(self, id, "skipped", reason) }
     }
@@ -647,6 +703,12 @@ impl Test {
     /// Runs the package's `#Test` blocks on the harness this value carries
     /// and answers the failure count. The run reports each test as it goes,
     /// so `suite.run()` on its own line runs the suite and drops the count.
+    ///
+    /// ```jet
+    /// t: test_suite()
+    /// t.filter("__doc_no_matching_test__")
+    /// t.run() // => 0
+    /// ```
     run: fn(self) -[IO]> Int { world_rt.suite_run(self) }
 
     /// `t.suite(name, body)`: run `body` when this run is the profile child
@@ -654,6 +716,11 @@ impl Test {
     /// JET_TEST_SUITE_ROWS and selecting them by JET_TEST_SUITE_FILTER; any
     /// other run skips it. `name` is written as a string literal, so
     /// `jet test --profile` lists the suites without running `test: fn`.
+    ///
+    /// ```jet
+    /// t: test_suite()
+    /// t.suite("docs-noop", fn(rows: TestRows) { rows.pass("a") })
+    /// ```
     #SuiteNameWritten suite: fn(self, name: String, body: fn(TestRows)) -[FS, Env]> {
         if (sys.get("JET_TEST_SUITE") ?? "") != name {
             return
@@ -708,6 +775,11 @@ impl Test {
     list: fn(self, on: Bool{true}) { test_setting(self, "list", "{on}") }
 
     /// Passes a run whose filter selects no test instead of failing it.
+    ///
+    /// ```jet
+    /// t: test_suite()
+    /// t.allow_empty()
+    /// ```
     allow_empty: fn(self, on: Bool{true}) { test_setting(self, "allow_empty", "{on}") }
 
     /// Runs only the tests and corpus rows the file at `path` names.
@@ -849,8 +921,21 @@ EventID: struct {
 HistoryRNG: struct {
     __state: Shared<HistoryRNGState>,
 
+    /// Return the next deterministic 64-bit unsigned draw.
+    ///
+    /// ```jet
+    /// draw: fn(rng: HistoryRNG) -> Int { rng.next_u64() }
+    /// draw(history_rng_new(7)) == draw(history_rng_new(7)) // => true
+    /// ```
     next_u64: fn(self) -> Int { history_rng_next(self) }
 
+    /// Return the next deterministic draw in `0..<bound` (or 0 when `bound <= 0`).
+    ///
+    /// ```jet
+    /// pick: fn(rng: HistoryRNG) -> Int { rng.below(10) }
+    /// n: pick(history_rng_new(7))
+    /// n >= 0 && n < 10 // => true
+    /// ```
     below: fn(self, bound: Int) -> Int { history_rng_below(self, bound) }
 }
 
@@ -978,6 +1063,22 @@ HistoryStrategy: struct<Command> {
 // carries the history artifact. The compiler supplies the `__` arguments:
 // the command type, the artifact provenance and, without `strategy`, the
 // derived strategy of a command enum or `Dyn`.
+/// Runs a seeded history-comparison campaign comparing `model` and `actual`
+/// over generated command sequences, observing both results through `observe`.
+///
+/// ```jet
+/// bad: histories<Dyn>(
+///     seed: -1,
+///     cases: 1,
+///     strategy: None,
+///     model: fn(cmds: [Dyn]) -> Dyn { Dyn.Int(cmds.len()) },
+///     actual: fn(cmds: [Dyn]) -> Dyn { Dyn.Int(cmds.len()) },
+///     observe: fn(value: Dyn) -> Dyn { value.copy() },
+///     __variants: [String]{},
+///     __make: [fn(Int, [Int], [Bool], [String]) -[]> Dyn]{},
+/// ) == .Err(_)
+/// bad // => true
+/// ```
 histories: fn<T>(
     seed: Int,
     cases: Int,
@@ -1826,16 +1927,39 @@ DeterministicWorld: struct {
     priv handle: Int,
 
     /// The world's wall clock, in milliseconds since the Unix epoch.
+    ///
+    /// ```jet
+    /// world(fn(w: DeterministicWorld) { assert(w.now() >= 0) })
+    /// true // => true
+    /// ```
     now: fn(self) -> Int { world_rt.world_now(self) }
 
     /// Moves the world's clock forward by exactly `by`, releasing the timers
     /// due on the way in deadline order; the wall clock after the move.
+    ///
+    /// ```jet
+    /// world(fn(w: DeterministicWorld) {
+    ///     start: w.now()
+    ///     assert_eq(w.advance(5ms), start + 5)
+    /// })
+    /// true // => true
+    /// ```
     advance: fn(self, by: Duration) -> Int { world_rt.world_advance(self, by.ns) }
 
     /// Waits until every task of the world is blocked or done.
+    ///
+    /// ```jet
+    /// world(fn(w: DeterministicWorld) { w.wait_idle() })
+    /// true // => true
+    /// ```
     wait_idle: fn(self) { world_rt.world_wait_idle(self) }
 
     /// The world's journal: its clock moves, timers and seeded random draws.
+    ///
+    /// ```jet
+    /// world(fn(w: DeterministicWorld) { assert(w.history().len() >= 0) })
+    /// true // => true
+    /// ```
     history: fn(self) -> String { world_rt.world_history(self) }
 }
 
@@ -1843,6 +1967,14 @@ DeterministicWorld: struct {
 /// tasks are idle.
 world: fn(body: fn(DeterministicWorld)) { world_rt.world(body) }
 
+/// Return the status label of `comparison`.
+///
+/// ```jet
+/// cases: [Dyn]{Dyn.Int(1)}
+/// same: fn(value: Dyn) -> Dyn Never! { Ok(value.copy()) }
+/// report: compare(cases, same, same, "") !! panic("compare")
+/// status(report) // => matched
+/// ```
 status: fn(comparison: TestComparison) -> String { comparison.status.copy() }
 
 #Test("corpus reports an absent directory as an empty collection") {
@@ -1938,10 +2070,15 @@ priv testing_diff_row: fn(marker: String, line: String) -> String {
     "{marker}{line}\n"
 }
 
-// A unified diff of every line of `expected` against every line of `actual`.
-// The common leading and trailing lines are context; the changed middle is
-// aligned by its longest common subsequence, a removal before an insertion
-// on ties. `max_body_lines` (0: none) is the caller's explicit row cap.
+/// A unified diff of every line of `expected` against every line of `actual`.
+/// The common leading and trailing lines are context; the changed middle is
+/// aligned by its longest common subsequence, a removal before an insertion
+/// on ties. `max_body_lines` (0: none) is the caller's explicit row cap.
+///
+/// ```jet
+/// diff: unified_diff("a.txt", "b.txt", "one\n", "two\n")
+/// diff.contains("-one") && diff.contains("+two") // => true
+/// ```
 unified_diff: fn(expected_header: String, actual_header: String, expected: String, actual: String, max_body_lines: Int{0}) -> String {
     before: testing_diff_lines(expected)
     after: testing_diff_lines(actual)

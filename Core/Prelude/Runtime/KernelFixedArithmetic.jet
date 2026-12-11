@@ -34,6 +34,11 @@ JetFixedArithmeticError: enum {
     UnknownOperation,
 
     impl Display {
+        /// Caller-facing summary sentence for a fixed arithmetic error.
+        ///
+        /// ```jet
+        /// JetFixedArithmeticError.DivideZero.display() // => Division by zero.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .DivideZero -> "Division by zero."
@@ -45,10 +50,20 @@ JetFixedArithmeticError: enum {
     }
 
     impl Debug {
+        /// Detailed diagnostic text for a fixed arithmetic error.
+        ///
+        /// ```jet
+        /// JetFixedArithmeticError.DivideZero.debug() // => divided by zero
+        /// ```
         debug: fn(self) -> String { jet_fixed_arithmetic_error_message(self) }
     }
 }
 
+/// Detailed diagnostic message for `error`.
+///
+/// ```jet
+/// jet_fixed_arithmetic_error_message(JetFixedArithmeticError.DivideZero) // => divided by zero
+/// ```
 jet_fixed_arithmetic_error_message: fn(error: JetFixedArithmeticError) -> String {
     if error == {
         .AddOverflow -> "This addition overflows the value's type (the result is outside its range)"
@@ -131,14 +146,29 @@ JET_FIXED_MODE_SATURATING: 2
 
 JET_FIXED_MODE_CHECKED: 3
 
+/// Zero as a `FixedMagnitude`.
+///
+/// ```jet
+/// fixed_is_zero(fixed_zero()) // => true
+/// ```
 fixed_zero: fn() -> FixedMagnitude {
     FixedMagnitude{negative: false, high: U64{0}, low: U64{0}}
 }
 
+/// Small 64-bit magnitude with sign flag.
+///
+/// ```jet
+/// fixed_small(U64{5}, true).low // => 5
+/// ```
 fixed_small: fn(value: U64, negative: Bool) -> FixedMagnitude {
     FixedMagnitude{negative: negative && value != U64{0}, high: U64{0}, low: value}
 }
 
+/// Bit-cast a signed 64-bit integer to its two's-complement `U64` word.
+///
+/// ```jet
+/// fixed_word_bits(I64{7}) // => 7
+/// ```
 fixed_word_bits: fn(value: I64) -> U64 {
     if (value >= I64{0}) {
         return checked(U64{value}) ?? panic("nonnegative I64 conversion failed")
@@ -147,6 +177,11 @@ fixed_word_bits: fn(value: I64) -> U64 {
     wrapping(U64{0} - magnitude)
 }
 
+/// Bit-cast a `U64` two's-complement word to a signed `I64`.
+///
+/// ```jet
+/// fixed_word_signed(U64{7}) // => 7
+/// ```
 fixed_word_signed: fn(value: U64) -> I64 {
     if (value < U64{9223372036854775808}) {
         return checked(I64{value}) ?? panic("low I64 conversion failed")
@@ -157,6 +192,11 @@ fixed_word_signed: fn(value: U64) -> I64 {
     (I64{-9223372036854775807} - I64{1}) + low
 }
 
+/// Convert a two-word signed wide integer into sign-magnitude form.
+///
+/// ```jet
+/// fixed_magnitude(JetFixedWide{high: I64{0}, low: U64{9}}).low // => 9
+/// ```
 fixed_magnitude: fn(value: JetFixedWide) -> FixedMagnitude {
     high: fixed_word_bits(value.high)
     if (value.high >= I64{0}) { return FixedMagnitude{negative: false, high: high, low: value.low} }
@@ -165,29 +205,59 @@ fixed_magnitude: fn(value: JetFixedWide) -> FixedMagnitude {
     FixedMagnitude{negative: true, high: wrapping((high ~ U64{18446744073709551615}) + carry), low: low}
 }
 
+/// Exact integer value of a two-word wide operand for diagnostics.
+///
+/// ```jet
+/// fixed_wide_display(JetFixedWide{high: I64{0}, low: U64{12}}) // => 12
+/// ```
 fixed_wide_display: fn(value: JetFixedWide) -> Int {
     // Formatting alone uses the canonical exact-number owner; never the value path.
     (Int{value.high} << 64) + Int{value.low}
 }
 
+/// Report whether a sign-magnitude value is zero.
+///
+/// ```jet
+/// fixed_is_zero(fixed_zero()) // => true
+/// ```
 fixed_is_zero: fn(value: FixedMagnitude) -> Bool {
     value.high == U64{0} && value.low == U64{0}
 }
 
+/// Unsigned magnitude comparison `|a| < |b|`.
+///
+/// ```jet
+/// fixed_less_magnitude(fixed_small(U64{2}, false), fixed_small(U64{5}, false)) // => true
+/// ```
 fixed_less_magnitude: fn(a: FixedMagnitude, b: FixedMagnitude) -> Bool {
     a.high < b.high || (a.high == b.high && a.low < b.low)
 }
 
+/// Signed comparison `a < b`.
+///
+/// ```jet
+/// fixed_less(fixed_small(U64{3}, true), fixed_small(U64{1}, false)) // => true
+/// ```
 fixed_less: fn(a: FixedMagnitude, b: FixedMagnitude) -> Bool {
     if a.negative != b.negative { return a.negative }
     if a.negative { return fixed_less_magnitude(a: b, b: a) }
     fixed_less_magnitude(a, b)
 }
 
+/// Negate a sign-magnitude value while keeping zero non-negative.
+///
+/// ```jet
+/// fixed_negate(fixed_small(U64{4}, false)).negative // => true
+/// ```
 fixed_negate: fn(value: FixedMagnitude) -> FixedMagnitude {
     FixedMagnitude{negative: !value.negative && !fixed_is_zero(value), high: value.high, low: value.low}
 }
 
+/// Add two sign-magnitude values.
+///
+/// ```jet
+/// fixed_add(fixed_small(U64{3}, false), fixed_small(U64{4}, false)).low // => 7
+/// ```
 fixed_add: fn(a: FixedMagnitude, b: FixedMagnitude) -> FixedMagnitude {
     if a.negative == b.negative {
         low: wrapping(a.low + b.low)
@@ -201,17 +271,31 @@ fixed_add: fn(a: FixedMagnitude, b: FixedMagnitude) -> FixedMagnitude {
     FixedMagnitude{negative: a.negative && (high != U64{0} || low != U64{0}), high: high, low: low}
 }
 
+/// Low 64 two's-complement bits of a sign-magnitude value.
+///
+/// ```jet
+/// fixed_low_bits(fixed_small(U64{5}, false)) // => 5
+/// ```
 fixed_low_bits: fn(value: FixedMagnitude) -> U64 {
     if value.negative { return wrapping(U64{0} - value.low) }
     value.low
 }
 
+/// Low `bits`-wide all-ones mask.
+///
+/// ```jet
+/// fixed_mask(8) // => 255
+/// ```
 fixed_mask: fn(bits: Int) -> U64 {
     if bits == 64 { return U64{18446744073709551615} }
     (U64{1} << bits) - U64{1}
 }
 
-// Invalid widths trap independently of mode.
+/// Signed or unsigned bounds for an integer width in `1..=64`.
+///
+/// ```jet
+/// (bounds(false, 8) ?? panic("bounds")).upper.low // => 255
+/// ```
 bounds: fn(signed: Bool, bits: Int) -> FixedBounds? {
     if bits < 1 || bits > 64 { return None }
     if signed {
@@ -221,13 +305,21 @@ bounds: fn(signed: Bool, bits: Int) -> FixedBounds? {
     Val(FixedBounds{lower: fixed_zero(), upper: fixed_small(fixed_mask(bits), false)})
 }
 
-// Unsigned means truncate to low 64 bits.
+/// Widen a two-word integer according to signedness (unsigned clears high word).
+///
+/// ```jet
+/// jet_fixed_integer_widen(JetFixedWide{high: I64{-1}, low: U64{5}}, false).high // => 0
+/// ```
 jet_fixed_integer_widen: fn(value: JetFixedWide, signed: Bool) -> JetFixedWide {
     if signed { return value.copy() }
     JetFixedWide{high: I64{0}, low: value.low}
 }
 
-// Full64 never passes through exact Int.
+/// Narrow a wide word to `bits` bits, sign-extending when `signed` is true.
+///
+/// ```jet
+/// jet_fixed_integer_narrow(JetFixedWide{high: I64{0}, low: U64{255}}, true, 8) // => -1
+/// ```
 jet_fixed_integer_narrow: fn(value: JetFixedWide, signed: Bool, bits: Int) -> I64 {
     ^low: value.low & fixed_mask(bits)
     if (signed && bits < 64 && (low & (U64{1} << (bits - 1))) != U64{0}) {
@@ -236,15 +328,31 @@ jet_fixed_integer_narrow: fn(value: JetFixedWide, signed: Bool, bits: Int) -> I6
     fixed_word_signed(low)
 }
 
+/// Narrow a sign-magnitude value to `bits` bits as an `I64` bit carrier.
+///
+/// ```jet
+/// fixed_narrow(fixed_small(U64{10}, false), false, 8) // => 10
+/// ```
 fixed_narrow: fn(value: FixedMagnitude, signed: Bool, bits: Int) -> I64 {
     jet_fixed_integer_narrow(JetFixedWide{high: I64{0}, low: fixed_low_bits(value)}, signed, bits)
 }
 
+/// Map an error to `Absent` in checked mode or `Trap(error)` otherwise.
+///
+/// ```jet
+/// failure(JET_FIXED_MODE_CHECKED, JetFixedArithmeticError.DivideZero) == JetFixedArithmeticResult.Absent // => true
+/// ```
 failure: fn(mode: Int, error: JetFixedArithmeticError) -> JetFixedArithmeticResult {
     if mode == JET_FIXED_MODE_CHECKED { return JetFixedArithmeticResult.Absent }
     JetFixedArithmeticResult.Trap(error.copy())
 }
 
+/// Return narrowed `value` if within `range`, or report `error` under `mode`.
+///
+/// ```jet
+/// r: bounds(false, 8) ?? panic("bounds")
+/// checked_value(JET_FIXED_MODE_CHECKED, fixed_small(U64{5}, false), r, JetFixedArithmeticError.AddOverflow, false, 8) == JetFixedArithmeticResult.Value(I64{5}) // => true
+/// ```
 checked_value: fn(mode: Int, value: FixedMagnitude, range: FixedBounds, error: JetFixedArithmeticError, signed: Bool, bits: Int) -> JetFixedArithmeticResult {
     if fixed_less(value, range.lower) || fixed_less(range.upper, value) {
         return failure(mode, error)
@@ -252,20 +360,43 @@ checked_value: fn(mode: Int, value: FixedMagnitude, range: FixedBounds, error: J
     JetFixedArithmeticResult.Value(fixed_narrow(value, signed, bits))
 }
 
+/// Narrow `value` with two's-complement wraparound.
+///
+/// ```jet
+/// wrapping_value(fixed_small(U64{256}, false), false, 8) == JetFixedArithmeticResult.Value(I64{0}) // => true
+/// ```
 wrapping_value: fn(value: FixedMagnitude, signed: Bool, bits: Int) -> JetFixedArithmeticResult {
     JetFixedArithmeticResult.Value(fixed_narrow(value, signed, bits))
 }
 
+/// Clamp `value` into `[range.lower, range.upper]`.
+///
+/// ```jet
+/// r: bounds(false, 8) ?? panic("bounds")
+/// fixed_clamp(fixed_small(U64{300}, false), r).low // => 255
+/// ```
 fixed_clamp: fn(value: FixedMagnitude, range: FixedBounds) -> FixedMagnitude {
     if fixed_less(value, range.lower) { return range.lower }
     if fixed_less(range.upper, value) { return range.upper }
     value.copy()
 }
 
+/// Clamp `value` into `range` and narrow it.
+///
+/// ```jet
+/// r: bounds(false, 8) ?? panic("bounds")
+/// saturating_value(fixed_small(U64{300}, false), r, false, 8) == JetFixedArithmeticResult.Value(I64{255}) // => true
+/// ```
 saturating_value: fn(value: FixedMagnitude, range: FixedBounds, signed: Bool, bits: Int) -> JetFixedArithmeticResult {
     wrapping_value(fixed_clamp(value, range), signed, bits)
 }
 
+/// Finish a fixed-width value according to overflow `mode`.
+///
+/// ```jet
+/// r: bounds(false, 8) ?? panic("bounds")
+/// fixed_mode_value(fixed_small(U64{260}, false), JET_FIXED_MODE_WRAPPING, r, JetFixedArithmeticError.AddOverflow, false, 8) == JetFixedArithmeticResult.Value(I64{4}) // => true
+/// ```
 fixed_mode_value: fn(value: FixedMagnitude, mode: Int, range: FixedBounds, error: JetFixedArithmeticError, signed: Bool, bits: Int) -> JetFixedArithmeticResult {
     if mode == {
         1 -> wrapping_value(value, signed, bits)
@@ -275,8 +406,11 @@ fixed_mode_value: fn(value: FixedMagnitude, mode: Int, range: FixedBounds, error
     }
 }
 
-// Multiplication needs only low64 plus a range-overflow witness: every output
-// interval is <=64 bits. Nonzero high proves overflow; wrapping ignores it.
+/// Multiply two sign-magnitude values, setting `high = 1` on 64-bit overflow.
+///
+/// ```jet
+/// fixed_product(fixed_small(U64{6}, false), fixed_small(U64{7}, false)).low // => 42
+/// ```
 fixed_product: fn(a: FixedMagnitude, b: FixedMagnitude) -> FixedMagnitude {
     if fixed_is_zero(a) || fixed_is_zero(b) { return fixed_zero() }
     if (a.high == U64{0} && b.high == U64{0}) {
@@ -287,16 +421,31 @@ fixed_product: fn(a: FixedMagnitude, b: FixedMagnitude) -> FixedMagnitude {
     FixedMagnitude{negative: a.negative != b.negative, high: U64{1}, low: wrapping(a.low * b.low)}
 }
 
+/// Truncating quotient `left / right` for non-zero `right`.
+///
+/// ```jet
+/// fixed_quotient(fixed_small(U64{14}, false), fixed_small(U64{4}, false)).low // => 3
+/// ```
 fixed_quotient: fn(left: FixedMagnitude, right: FixedMagnitude) -> FixedMagnitude {
     if (right.high != U64{0}) { return fixed_zero() }
     fixed_small(left.low /% right.low, left.negative != right.negative)
 }
 
+/// Truncating remainder `left % right` for non-zero `right`.
+///
+/// ```jet
+/// fixed_remainder(fixed_small(U64{14}, false), fixed_small(U64{4}, false)).low // => 2
+/// ```
 fixed_remainder: fn(left: FixedMagnitude, right: FixedMagnitude) -> FixedMagnitude {
     if (right.high != U64{0}) { return left.copy() }
     fixed_small(left.low %% right.low, left.negative)
 }
 
+/// Floor-rounded quotient of `left` divided by `right`.
+///
+/// ```jet
+/// floor_div(fixed_small(U64{7}, true), fixed_small(U64{3}, false)).low // => 3
+/// ```
 floor_div: fn(left: FixedMagnitude, right: FixedMagnitude) -> FixedMagnitude {
     quotient: fixed_quotient(left, right)
     remainder: fixed_remainder(left, right)
@@ -306,6 +455,11 @@ floor_div: fn(left: FixedMagnitude, right: FixedMagnitude) -> FixedMagnitude {
     quotient
 }
 
+/// Floored modulus of `left` by `right`.
+///
+/// ```jet
+/// floored_mod(fixed_small(U64{7}, true), fixed_small(U64{3}, false)).low // => 2
+/// ```
 floored_mod: fn(left: FixedMagnitude, right: FixedMagnitude) -> FixedMagnitude {
     remainder: fixed_remainder(left, right)
     if !fixed_is_zero(remainder) && left.negative != right.negative {
@@ -314,6 +468,11 @@ floored_mod: fn(left: FixedMagnitude, right: FixedMagnitude) -> FixedMagnitude {
     remainder
 }
 
+/// Wrapping exponentiation modulo `2^bits`.
+///
+/// ```jet
+/// wrapping_pow(fixed_small(U64{2}, false), U64{8}, 8, false) // => 0
+/// ```
 wrapping_pow: fn(left: FixedMagnitude, exponent: U64, bits: Int, signed: Bool) -> I64 {
     ^base: fixed_low_bits(left) & fixed_mask(bits)
     ^result: U64{1} & fixed_mask(bits)
@@ -326,6 +485,12 @@ wrapping_pow: fn(left: FixedMagnitude, exponent: U64, bits: Int, signed: Bool) -
     jet_fixed_integer_narrow(JetFixedWide{high: I64{0}, low: result}, signed, bits)
 }
 
+/// Saturating exponentiation clamped to `range`.
+///
+/// ```jet
+/// r: bounds(false, 8) ?? panic("bounds")
+/// saturating_pow(fixed_small(U64{2}, false), U64{10}, r, false, 8) // => 255
+/// ```
 saturating_pow: fn(left: FixedMagnitude, exponent: U64, range: FixedBounds, signed: Bool, bits: Int) -> I64 {
     ^base: fixed_clamp(left, range)
     ^result: fixed_clamp(fixed_small(U64{1}, false), range)
@@ -340,7 +505,12 @@ saturating_pow: fn(left: FixedMagnitude, exponent: U64, range: FixedBounds, sign
     fixed_narrow(result, signed, bits)
 }
 
-// Huge exponents fail BEFORE selecting any mode.
+/// Fixed-width exponentiation under overflow `mode`.
+///
+/// ```jet
+/// r: bounds(false, 8) ?? panic("bounds")
+/// power(fixed_small(U64{3}, false), fixed_small(U64{4}, false), JET_FIXED_MODE_CHECKED, r, false, 8) == JetFixedArithmeticResult.Value(I64{81}) // => true
+/// ```
 power: fn(left: FixedMagnitude, right: FixedMagnitude, mode: Int, range: FixedBounds, signed: Bool, bits: Int) -> JetFixedArithmeticResult {
     if right.negative { return failure(mode, JetFixedArithmeticError.PowerNegative) }
     if (right.high != U64{0} || right.low > U64{4294967295}) {
@@ -373,8 +543,11 @@ power: fn(left: FixedMagnitude, right: FixedMagnitude, mode: Int, range: FixedBo
     checked_value(mode, result, range, JetFixedArithmeticError.PowerOverflow, signed, bits)
 }
 
-// The fixed arithmetic policy owner. Scalar leaf operations below must never
-// dispatch recursively through this policy owner in the compiled runtime.
+/// Execute a fixed-width arithmetic operation under the requested mode and width.
+///
+/// ```jet
+/// jet_fixed_arithmetic(I64{10}, JetFixedWide{high: I64{0}, low: U64{5}}, JET_FIXED_OP_ADD, JET_FIXED_MODE_CHECKED, false, 8, false) == JetFixedArithmeticResult.Value(I64{15}) // => true
+/// ```
 jet_fixed_arithmetic: fn(left: I64, right: JetFixedWide, op: Int, mode: Int, signed: Bool, bits: Int, right_signed: Bool) -> JetFixedArithmeticResult {
     range: bounds(signed, bits) ?? return JetFixedArithmeticResult.Trap(JetFixedArithmeticError.UnknownOperation)
     left_word: JetFixedWide{high: if (signed && left < I64{0}) { I64{-1} } else { I64{0} }, low: fixed_word_bits(left)}

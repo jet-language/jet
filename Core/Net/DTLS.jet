@@ -84,6 +84,14 @@ DTLSClientConfig: struct {
         Ok(client_config_with(self, self.alpn.copy(), trust.copy(), self.identity.copy(), self.mtu, self.retransmit_min_ms, self.retransmit_max_ms, self.anti_replay))
     }
 
+    /// The config presenting `identity` when a server asks for a client
+    /// certificate.
+    ///
+    /// ```jet
+    /// base: DTLSClientConfig{}
+    /// config: base.with_client_identity(ClientIdentity{}) !! panic("{err:Debug}")
+    /// config.identity != None // => true
+    /// ```
     with_client_identity: fn(self, identity: ClientIdentity) -> DTLSClientConfig IOError! {
         Ok(client_config_with(self, self.alpn.copy(), self.trust.copy(), Val(identity.copy()), self.mtu, self.retransmit_min_ms, self.retransmit_max_ms, self.anti_replay))
     }
@@ -145,7 +153,16 @@ DTLSServerConfig: struct {
     retransmit_max_ms: Int{60000},
     anti_replay: Bool{true},
 
-    // Validates a PEM certificate chain and the leaf's PEM private key eagerly.
+    /// Validates a PEM certificate chain and the leaf's PEM private key eagerly.
+    ///
+    /// ```jet
+    /// ^failed: false
+    /// _: DTLSServerConfig.from_pem("invalid".bytes(), "invalid".bytes()) !! {
+    ///     failed = true
+    ///     DTLSServerConfig{}
+    /// }
+    /// failed // => true
+    /// ```
     from_pem: fn(cert_chain: [U8], private_key: [U8]) -> DTLSServerConfig IOError! {
         validated: ClientIdentity.from_pem(cert_chain, private_key) !! return Err(dtls_config_error("DTLSServerConfig.from_pem", "{err:Debug}"))
         Ok(DTLSServerConfig{cert: validated.cert.copy(), key: validated.key.copy()})
@@ -165,6 +182,14 @@ DTLSServerConfig: struct {
         Ok(server_config_with(self, protocols.copy(), self.client_roots.copy(), self.require_client_cert, self.require_cookie, self.cookie_timeout_sec, self.mtu, self.retransmit_min_ms, self.retransmit_max_ms, self.anti_replay))
     }
 
+    /// The config verifying client certificates against `roots`, requiring one
+    /// when `required` holds.
+    ///
+    /// ```jet
+    /// base: DTLSServerConfig{}
+    /// config: base.with_client_roots(RootCertificates{}, required: true) !! panic("{err:Debug}")
+    /// config.require_client_cert // => true
+    /// ```
     with_client_roots: fn(self, roots: RootCertificates, /, *, required: Bool) -> DTLSServerConfig IOError! {
         Ok(server_config_with(self, self.alpn.copy(), Val(roots.copy()), required, self.require_cookie, self.cookie_timeout_sec, self.mtu, self.retransmit_min_ms, self.retransmit_max_ms, self.anti_replay))
     }
@@ -240,8 +265,14 @@ DTLSServerConfig: struct {
 DTLSSession: struct {
     priv state: Shared<DTLSState>?{None},
 
-    // Reads one decrypted DTLS datagram (up to `max_bytes`), or an empty list
-    // after the peer sent `close_notify`.
+    /// Reads one decrypted DTLS datagram (up to `max_bytes`), or an empty list
+    /// after the peer sent `close_notify`.
+    ///
+    /// ```jet
+    /// session: DTLSSession{}
+    /// bytes: session.read_bytes(64, deadline: 1s) !! [U8]{}
+    /// bytes.len() // => 0
+    /// ```
     read_bytes: fn(self, max_bytes: Int, /, *, deadline: Duration) -[Net, Time.Wait, State.Replace]> [U8] IOError! {
         if max_bytes <= 0 {
             return Err(IOError.InvalidInput(dtls_io_context(.Read, "DTLS read limit must be positive")))
@@ -252,8 +283,15 @@ DTLSSession: struct {
         dtls_read_locked(^guard.value, max_bytes, end_ns)!
     }
 
-    // Appends one decrypted DTLS datagram (up to `limit` bytes) to `buffer`
-    // and returns the count, or 0 after `close_notify`.
+    /// Appends one decrypted DTLS datagram (up to `limit` bytes) to `buffer`
+    /// and returns the count, or 0 after `close_notify`.
+    ///
+    /// ```jet
+    /// session: DTLSSession{}
+    /// ^buf: [U8]{}
+    /// count: session.read_into(^buf, 64, deadline: 1s) !! -1
+    /// count // => -1
+    /// ```
     read_into: fn(self, buffer: ^[U8], limit: Int, /, *, deadline: Duration) -[Net, Time.Wait, State.Replace]> Int IOError! {
         if limit <= 0 {
             return Err(IOError.InvalidInput(dtls_io_context(.Read, "DTLS read_into limit must be positive")))
@@ -264,7 +302,13 @@ DTLSSession: struct {
         dtls_read_into_locked(^guard.value, ^buffer, limit, end_ns)!
     }
 
-    // Reads one decrypted DTLS datagram as UTF-8 text.
+    /// Reads one decrypted DTLS datagram as UTF-8 text.
+    ///
+    /// ```jet
+    /// session: DTLSSession{}
+    /// text: session.read(64, deadline: 1s) !! "closed"
+    /// text // => closed
+    /// ```
     read: fn(self, max_bytes: Int, /, *, deadline: Duration) -[Net, Time.Wait, State.Replace]> String IOError! {
         bytes: self.read_bytes(max_bytes, deadline: deadline) !! return Err(err)
         if bytes.len() == 0 { return Ok("") }
@@ -272,7 +316,14 @@ DTLSSession: struct {
         Ok(text)
     }
 
-    // Sends `bytes` as one encrypted DTLS 1.2 application datagram.
+    /// Sends `bytes` as one encrypted DTLS 1.2 application datagram.
+    ///
+    /// ```jet
+    /// session: DTLSSession{}
+    /// ^failed: false
+    /// session.write_bytes("hi".bytes(), deadline: 1s) !! { failed = true }
+    /// failed // => true
+    /// ```
     write_bytes: fn(self, bytes: [U8], /, *, deadline: Duration) -[Net, Time.Wait, State.Replace]> IOError! {
         end_ns: dtls_deadline_end(deadline, "dtls write") !! return Err(dtls_net_to_io(err))
         state: session_state(self) ?? return Err(dtls_io_error(.Write, "DTLS session is closed"))
@@ -280,14 +331,27 @@ DTLSSession: struct {
         dtls_write_locked(^guard.value, bytes, end_ns)!
     }
 
-    // Sends `text` as one encrypted DTLS 1.2 application datagram.
+    /// Sends `text` as one encrypted DTLS 1.2 application datagram.
+    ///
+    /// ```jet
+    /// session: DTLSSession{}
+    /// ^failed: false
+    /// session.write("hi", deadline: 1s) !! { failed = true }
+    /// failed // => true
+    /// ```
     write: fn(self, text: String, /, *, deadline: Duration) -[Net, Time.Wait, State.Replace]> IOError! {
         self.write_bytes(text.bytes(), deadline: deadline)!
     }
 
-    // Sends `close_notify`, frees the engine, wipes its buffers, and closes
-    // the underlying UDP socket when the session owns it. Finishing an already
-    // finished session succeeds.
+    /// Sends `close_notify`, frees the engine, wipes its buffers, and closes
+    /// the underlying UDP socket when the session owns it. Finishing an already
+    /// finished session succeeds.
+    ///
+    /// ```jet
+    /// session: DTLSSession{}
+    /// session.finish() !! panic("{err:Debug}")
+    /// true // => true
+    /// ```
     finish: fn(self) -[Net, Time.Wait, State.Replace]> IOError! {
         state: session_state(self) ?? return Ok()
         ^guard: state.guard_edit()
@@ -302,8 +366,13 @@ DTLSSession: struct {
         Ok()
     }
 
-    // The verified peer identity (server certificate chain on clients, or
-    // verified client certificate chain on mTLS servers); empty when none.
+    /// The verified peer identity (server certificate chain on clients, or
+    /// verified client certificate chain on mTLS servers); empty when none.
+    ///
+    /// ```jet
+    /// session: DTLSSession{}
+    /// session.peer_identity().verified_server_name == "" // => true
+    /// ```
     peer_identity: fn(self) -> TLSPeerIdentity {
         state: session_state(self) ?? return dtls_empty_identity()
         guard: state.guard_edit()
@@ -311,7 +380,12 @@ DTLSSession: struct {
         dtls_empty_identity()
     }
 
-    // The remote UDP peer address, or None on a closed session.
+    /// The remote UDP peer address, or `None` on a closed session.
+    ///
+    /// ```jet
+    /// session: DTLSSession{}
+    /// session.peer_addr() == None // => true
+    /// ```
     peer_addr: fn(self) -> SocketAddr? {
         state: session_state(self) ?? return None
         guard: state.guard_edit()
@@ -319,7 +393,12 @@ DTLSSession: struct {
         Val(guard.value.peer_addr.copy())
     }
 
-    // The negotiated protocol version name ("DTLSv1.2"), or "" when closed.
+    /// The negotiated protocol version name (`"DTLSv1.2"`), or `""` when closed.
+    ///
+    /// ```jet
+    /// session: DTLSSession{}
+    /// session.protocol_version() == "" // => true
+    /// ```
     protocol_version: fn(self) -> String {
         state: session_state(self) ?? return ""
         guard: state.guard_edit()
@@ -327,7 +406,12 @@ DTLSSession: struct {
         guard.value.protocol.copy()
     }
 
-    // The negotiated IANA cipher suite name, or "" when closed.
+    /// The negotiated IANA cipher suite name, or `""` when closed.
+    ///
+    /// ```jet
+    /// session: DTLSSession{}
+    /// session.cipher_suite() == "" // => true
+    /// ```
     cipher_suite: fn(self) -> String {
         state: session_state(self) ?? return ""
         guard: state.guard_edit()
@@ -335,7 +419,12 @@ DTLSSession: struct {
         guard.value.suite.copy()
     }
 
-    // The negotiated ALPN protocol, if any.
+    /// The negotiated ALPN protocol, if any.
+    ///
+    /// ```jet
+    /// session: DTLSSession{}
+    /// session.alpn_protocol() == None // => true
+    /// ```
     alpn_protocol: fn(self) -> String? {
         state: session_state(self) ?? return None
         guard: state.guard_edit()
@@ -343,8 +432,13 @@ DTLSSession: struct {
         guard.value.alpn.copy()
     }
 
-    // Maximum application payload length for a single outgoing DTLS datagram,
-    // or 0 on a closed session or one whose MTU leaves no room for payload.
+    /// Maximum application payload length for a single outgoing DTLS datagram,
+    /// or `0` on a closed session or one whose MTU leaves no room for payload.
+    ///
+    /// ```jet
+    /// session: DTLSSession{}
+    /// session.max_payload() // => 0
+    /// ```
     max_payload: fn(self) -> Int {
         state: session_state(self) ?? return 0
         guard: state.guard_edit()
@@ -354,10 +448,16 @@ DTLSSession: struct {
         if room > 0 { room } else { 0 }
     }
 
-    // Frees the DTLS engine, wipes its buffers, and releases the session
-    // without failing. Call `finish()` first to send `close_notify` and
-    // observe I/O errors.
     impl Close {
+        /// Frees the DTLS engine, wipes its buffers, and releases the session
+        /// without failing. Call `finish()` first to send `close_notify` and
+        /// observe I/O errors.
+        ///
+        /// ```jet
+        /// session: DTLSSession{}
+        /// session.close()
+        /// true // => true
+        /// ```
         close: fn(^^self) {
             state: session_state(self) ?? return
             ^guard: state.guard_edit()
@@ -375,6 +475,17 @@ DTLSSession: struct {
 DTLSListener: struct {
     priv state: Shared<DTLSListenerState>?{None},
 
+    /// The local UDP address the listener is bound to.
+    ///
+    /// ```jet
+    /// listener: DTLSListener{}
+    /// ^failed: false
+    /// _: listener.local_addr() !! {
+    ///     failed = true
+    ///     net.socket_addr_parse("127.0.0.1:0") !! panic("{err:Debug}")
+    /// }
+    /// failed // => true
+    /// ```
     local_addr: fn(self) -[Net, State.Replace]> SocketAddr IOError! {
         state: listener_state(self) ?? return Err(dtls_io_error(.Accept, "DTLS listener is closed"))
         guard: state.guard_edit()
@@ -382,8 +493,18 @@ DTLSListener: struct {
         net.udp_local_addr(guard.value.socket) !! return Err(dtls_net_to_io(err))
     }
 
-    // Waits for a client handshake (performing HelloVerifyRequest cookie
-    // exchange when enabled) and returns the established DTLS 1.2 session.
+    /// Waits for a client handshake (performing HelloVerifyRequest cookie
+    /// exchange when enabled) and returns the established DTLS 1.2 session.
+    ///
+    /// ```jet
+    /// listener: DTLSListener{}
+    /// ^failed: false
+    /// _: listener.accept(deadline: 1s) !! {
+    ///     failed = true
+    ///     DTLSSession{}
+    /// }
+    /// failed // => true
+    /// ```
     accept: fn(self, /, *, deadline: Duration) -[Net, Time, Rand, FS.Read, State.Replace]> DTLSSession IOError! {
         end_ns: dtls_deadline_end(deadline, "dtls accept") !! return Err(dtls_net_to_io(err))
         state: listener_state(self) ?? return Err(dtls_io_error(.Accept, "DTLS listener is closed"))
@@ -391,7 +512,13 @@ DTLSListener: struct {
         dtls_accept_on(snap.socket, snap.config, snap.cookie, false, end_ns)!
     }
 
-    // Closes the listener's UDP socket and wipes the cookie key. Idempotent.
+    /// Closes the listener's UDP socket and wipes the cookie key. Idempotent.
+    ///
+    /// ```jet
+    /// listener: DTLSListener{}
+    /// listener.finish() !! panic("{err:Debug}")
+    /// true // => true
+    /// ```
     finish: fn(self) -[Net, State.Replace]> IOError! {
         state: listener_state(self) ?? return Ok()
         ^guard: state.guard_edit()
@@ -401,8 +528,14 @@ DTLSListener: struct {
         Ok()
     }
 
-    // Wipes the cookie key and releases the listener without failing.
     impl Close {
+        /// Wipes the cookie key and releases the listener without failing.
+        ///
+        /// ```jet
+        /// listener: DTLSListener{}
+        /// listener.close()
+        /// true // => true
+        /// ```
         close: fn(^^self) {
             state: listener_state(self) ?? return
             ^guard: state.guard_edit()
@@ -567,8 +700,18 @@ client_config: fn() -> DTLSClientConfig { DTLSClientConfig{} }
 /// ```
 version_name: fn() -> String { "DTLSv1.2" }
 
-// Binds an ephemeral UDP socket matching `address`'s family and performs a
-// DTLS 1.2 client handshake verifying `server_name` against `config.trust`.
+/// Binds an ephemeral UDP socket matching `address`'s family and performs a
+/// DTLS 1.2 client handshake verifying `server_name` against `config.trust`.
+///
+/// ```jet
+/// addr: net.socket_addr_parse("127.0.0.1:4433") !! panic("{err:Debug}")
+/// ^failed: false
+/// _: connect(addr, server_name: "localhost", config: DTLSClientConfig.default(), deadline: Duration{ns: -1}) !! {
+///     failed = true
+///     DTLSSession{}
+/// }
+/// failed // => true
+/// ```
 connect: fn(address: SocketAddr, /, *, server_name: String, config: DTLSClientConfig, deadline: Duration) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> DTLSSession IOError! {
     end_ns: dtls_deadline_end(deadline, "dtls connect") !! return Err(dtls_net_to_io(err))
     bind_addr: if net.socket_host(address).contains(":") { "[::]:0" } else { "0.0.0.0:0" }
@@ -576,8 +719,19 @@ connect: fn(address: SocketAddr, /, *, server_name: String, config: DTLSClientCo
     dtls_client_handshake(socket, address, server_name, config, true, end_ns)!
 }
 
-// Consumes a caller-bound UDP socket and performs a DTLS 1.2 client handshake
-// with `peer`, verifying `server_name` against `config.trust`.
+/// Consumes a caller-bound UDP socket and performs a DTLS 1.2 client handshake
+/// with `peer`, verifying `server_name` against `config.trust`.
+///
+/// ```jet
+/// socket: net.udp_bind("127.0.0.1:0") !! panic("{err:Debug}")
+/// peer: net.socket_addr_parse("127.0.0.1:4433") !! panic("{err:Debug}")
+/// ^failed: false
+/// _: client(socket, peer, server_name: "localhost", config: DTLSClientConfig.default(), deadline: Duration{ns: -1}) !! {
+///     failed = true
+///     DTLSSession{}
+/// }
+/// failed // => true
+/// ```
 client: fn(socket: ^^UDPSocket, peer: SocketAddr, /, *, server_name: String, config: DTLSClientConfig, deadline: Duration) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> DTLSSession IOError! {
     end_ns: dtls_deadline_end(deadline, "dtls client") !! {
         owned: socket.move()
@@ -588,8 +742,17 @@ client: fn(socket: ^^UDPSocket, peer: SocketAddr, /, *, server_name: String, con
     dtls_client_handshake(owned, peer, server_name, config, true, end_ns)!
 }
 
-// Validates `config` eagerly, binds a UDP listener on `addr`, and initializes
-// a stateless HMAC-SHA-256 DTLS cookie context from system entropy.
+/// Validates `config` eagerly, binds a UDP listener on `addr`, and initializes
+/// a stateless HMAC-SHA-256 DTLS cookie context from system entropy.
+///
+/// ```jet
+/// ^failed: false
+/// _: listen("127.0.0.1:0", DTLSServerConfig{}) !! {
+///     failed = true
+///     DTLSListener{}
+/// }
+/// failed // => true
+/// ```
 listen: fn(addr: String, config: DTLSServerConfig) -[Net, Rand, FS.Read, State.Replace]> DTLSListener IOError! {
     _: validate_server_config(config) !! return Err(if err.denied { dtls_setup_error(.Accept, err) } else { dtls_config_error("listen", err.message) })
     ^cookie: dtls_cookie_new(config.cookie_timeout_sec) !! return Err(dtls_io_error(.Accept, err.message))
@@ -600,8 +763,18 @@ listen: fn(addr: String, config: DTLSServerConfig) -[Net, Rand, FS.Read, State.R
     Ok(DTLSListener{state: Val(Shared{DTLSListenerState{socket: socket, config: config.copy(), cookie: Shared{cookie}, closed: false, socket_closed: false}})})
 }
 
-// Validates `config` eagerly, binds a UDP listener on `addr`, and initializes
-// a stateless HMAC-SHA-256 DTLS cookie context from system entropy.
+/// Validates `config` eagerly, binds a UDP listener on `addr`, and initializes
+/// a stateless HMAC-SHA-256 DTLS cookie context from system entropy.
+///
+/// ```jet
+/// addr: net.socket_addr_parse("127.0.0.1:0") !! panic("{err:Debug}")
+/// ^failed: false
+/// _: listen_addr(addr, DTLSServerConfig{}) !! {
+///     failed = true
+///     DTLSListener{}
+/// }
+/// failed // => true
+/// ```
 listen_addr: fn(addr: SocketAddr, config: DTLSServerConfig) -[Net, Rand, FS.Read, State.Replace]> DTLSListener IOError! {
     _: validate_server_config(config) !! return Err(if err.denied { dtls_setup_error(.Accept, err) } else { dtls_config_error("listen_addr", err.message) })
     ^cookie: dtls_cookie_new(config.cookie_timeout_sec) !! return Err(dtls_io_error(.Accept, err.message))
@@ -612,8 +785,18 @@ listen_addr: fn(addr: SocketAddr, config: DTLSServerConfig) -[Net, Rand, FS.Read
     Ok(DTLSListener{state: Val(Shared{DTLSListenerState{socket: socket, config: config.copy(), cookie: Shared{cookie}, closed: false, socket_closed: false}})})
 }
 
-// Consumes a caller-bound UDP socket and completes one DTLS 1.2 server
-// handshake on it.
+/// Consumes a caller-bound UDP socket and completes one DTLS 1.2 server
+/// handshake on it.
+///
+/// ```jet
+/// socket: net.udp_bind("127.0.0.1:0") !! panic("{err:Debug}")
+/// ^failed: false
+/// _: server(socket, DTLSServerConfig{}, deadline: Duration{ns: -1}) !! {
+///     failed = true
+///     DTLSSession{}
+/// }
+/// failed // => true
+/// ```
 server: fn(socket: ^^UDPSocket, config: DTLSServerConfig, /, *, deadline: Duration) -[Net, Time, Rand, FS.Read, State.Replace]> DTLSSession IOError! {
     owned: socket.move()
     end_ns: dtls_deadline_end(deadline, "dtls server") !! {
@@ -637,22 +820,54 @@ server: fn(socket: ^^UDPSocket, config: DTLSServerConfig, /, *, deadline: Durati
     Ok(result)
 }
 
+/// Reads up to `n` decrypted bytes from `session` without a deadline.
+///
+/// ```jet
+/// bytes: read_bytes(DTLSSession{}, 64) !! [U8]{}
+/// bytes.len() // => 0
+/// ```
 read_bytes: fn(session: DTLSSession, n: Int) -[Net, Time.Wait, State.Replace]> [U8] IOError! {
     session.read_bytes(n, deadline: dtls_forever())!
 }
 
+/// Reads up to `n` decrypted UTF-8 bytes from `session` without a deadline.
+///
+/// ```jet
+/// text: read(DTLSSession{}, 64) !! "closed"
+/// text // => closed
+/// ```
 read: fn(session: DTLSSession, n: Int) -[Net, Time.Wait, State.Replace]> String IOError! {
     session.read(n, deadline: dtls_forever())!
 }
 
+/// Sends `bytes` as one encrypted DTLS datagram without a deadline.
+///
+/// ```jet
+/// ^failed: false
+/// write_bytes(DTLSSession{}, "hi".bytes()) !! { failed = true }
+/// failed // => true
+/// ```
 write_bytes: fn(session: DTLSSession, bytes: [U8]) -[Net, Time.Wait, State.Replace]> IOError! {
     session.write_bytes(bytes, deadline: dtls_forever())!
 }
 
+/// Sends `text` as one encrypted DTLS datagram without a deadline.
+///
+/// ```jet
+/// ^failed: false
+/// write(DTLSSession{}, "hi") !! { failed = true }
+/// failed // => true
+/// ```
 write: fn(session: DTLSSession, text: String) -[Net, Time.Wait, State.Replace]> IOError! {
     session.write(text, deadline: dtls_forever())!
 }
 
+/// Finishes `session`, sending `close_notify` and releasing its resources.
+///
+/// ```jet
+/// close(DTLSSession{})
+/// true // => true
+/// ```
 close: fn(session: DTLSSession) -[Net, Time.Wait, State.Replace]> IOError! { session.finish()! }
 
 // ---- config helpers ---------------------------------------------------------

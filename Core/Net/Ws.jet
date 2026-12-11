@@ -124,6 +124,12 @@ WsConn: struct {
     priv io: WsIO,
 
     /// Sets how long each send and receive waits (30 s unless set).
+    ///
+    /// ```jet
+    /// configure: fn(conn: WsConn) -[State.Replace]> WsError! { conn.set_timeout(5s)! }
+    /// _f: configure
+    /// true // => true
+    /// ```
     set_timeout: fn(self, timeout: Duration) -[State.Replace]> WsError! {
         if timeout.ns <= 0 { return Err(WsError.IO{operation: "set timeout"}) }
         ^guard: self.io.shared.guard_edit()
@@ -131,6 +137,12 @@ WsConn: struct {
     }
 
     /// Sets the maximum WebSocket message size in bytes (1 MiB unless set).
+    ///
+    /// ```jet
+    /// configure: fn(conn: WsConn) -[State.Replace]> WsError! { conn.set_max_message(65536)! }
+    /// _f: configure
+    /// true // => true
+    /// ```
     set_max_message: fn(self, limit: Int) -[State.Replace]> WsError! {
         if limit <= 0 { return Err(WsError.IO{operation: "set max message"}) }
         ^guard: self.io.shared.guard_edit()
@@ -138,27 +150,57 @@ WsConn: struct {
     }
 
     /// Sends `text` as one text message.
+    ///
+    /// ```jet
+    /// greet: fn(conn: WsConn) -[Net, State.Replace]> WsError! { conn.send_text("hello")! }
+    /// _f: greet
+    /// true // => true
+    /// ```
     send_text: fn(self, text: String) -[Net, State.Replace]> WsError! { ws_send(self.io, C_OP_TEXT, text.bytes())! }
 
     /// Sends `bytes` as one binary message.
+    ///
+    /// ```jet
+    /// send_raw: fn(conn: WsConn) -[Net, State.Replace]> WsError! { conn.send_bytes("bin".bytes())! }
+    /// _f: send_raw
+    /// true // => true
+    /// ```
     send_bytes: fn(self, bytes: [U8]) -[Net, State.Replace]> WsError! { ws_send(self.io, C_OP_BINARY, bytes)! }
 
     /// The next whole message. A ping is answered and a pong dropped on the
     /// way. The peer's close is a message whose `is_close()` holds, with the
     /// peer's code and reason; it is echoed and the connection shut.
+    ///
+    /// ```jet
+    /// next_msg: fn(conn: WsConn) -[Net, State.Replace]> WsMessage WsError! { conn.recv()! }
+    /// _f: next_msg
+    /// true // => true
+    /// ```
     recv: fn(self) -[Net, State.Replace]> WsMessage WsError! { ws_recv(self.io)! }
 
     /// Sends a close frame with `code` (1000 when outside 1000 through 4999)
     /// and `reason` (cut to 123 bytes on a character boundary), then shuts
     /// the connection. A connection already closed is left as it is.
+    ///
+    /// ```jet
+    /// bye: fn(conn: WsConn) -[Net, State.Replace]> WsError! { conn.finish(1000, "done")! }
+    /// _f: bye
+    /// true // => true
+    /// ```
     finish: fn(self, code: Int{1000}, reason: String{""}) -[Net, State.Replace]> WsError! {
         ws_finish(self.io, code, reason)!
     }
 
-    /// Drops the connection from every live topic it watches. It sends no
-    /// close frame: call `finish(code, reason)` first for that. The socket
-    /// closes once nothing holds the connection.
     impl Close {
+        /// Drops the connection from every live topic it watches. It sends no
+        /// close frame: call `finish(code, reason)` first for that. The socket
+        /// closes once nothing holds the connection.
+        ///
+        /// ```jet
+        /// drop_conn: fn(conn: ^^WsConn) { conn.close() }
+        /// _f: drop_conn
+        /// true // => true
+        /// ```
         close: fn(^^self) { hub_leave(self.io) }
     }
 }
@@ -173,19 +215,52 @@ WsMessage: struct {
     // A close's code: the peer's, or 1005 when it sent none.
     priv code: Int,
 
+    /// True when the message is a text frame.
+    ///
+    /// ```jet
+    /// check: fn(msg: WsMessage) -> Bool { msg.is_text() }
+    /// _f: check
+    /// true // => true
+    /// ```
     is_text: fn(self) -> Bool { self.kind == .Text }
 
+    /// True when the message is a binary frame.
+    ///
+    /// ```jet
+    /// check: fn(msg: WsMessage) -> Bool { msg.is_binary() }
+    /// _f: check
+    /// true // => true
+    /// ```
     is_binary: fn(self) -> Bool { self.kind == .Binary }
 
+    /// True when the message is the peer's close frame.
+    ///
+    /// ```jet
+    /// check: fn(msg: WsMessage) -> Bool { msg.is_close() }
+    /// _f: check
+    /// true // => true
+    /// ```
     is_close: fn(self) -> Bool { self.kind == .Close }
 
     /// A text message's text; `WsError.Protocol` for any other kind.
+    ///
+    /// ```jet
+    /// read_text: fn(msg: WsMessage) -> String WsError! { msg.text()! }
+    /// _f: read_text
+    /// true // => true
+    /// ```
     text: fn(self) -> String WsError! {
         if self.kind != .Text { return Err(WsError.Protocol) }
         Ok(self.text_value.copy())
     }
 
     /// A binary message's bytes; `WsError.Protocol` for any other kind.
+    ///
+    /// ```jet
+    /// read_bytes: fn(msg: WsMessage) -> [U8] WsError! { msg.bytes()! }
+    /// _f: read_bytes
+    /// true // => true
+    /// ```
     bytes: fn(self) -> [U8] WsError! {
         if self.kind != .Binary { return Err(WsError.Protocol) }
         Ok(self.bytes_value.copy())
@@ -193,6 +268,12 @@ WsMessage: struct {
 
     /// A close's status code (1005 when the peer sent none); None for any
     /// other kind.
+    ///
+    /// ```jet
+    /// status: fn(msg: WsMessage) -> Int? { msg.close_code() }
+    /// _f: status
+    /// true // => true
+    /// ```
     close_code: fn(self) -> Int? {
         if self.kind != .Close { return None }
         Val(self.code)
@@ -200,6 +281,12 @@ WsMessage: struct {
 
     /// A close's reason, decoded with each invalid sequence replaced; None
     /// for any other kind.
+    ///
+    /// ```jet
+    /// reason: fn(msg: WsMessage) -> String? { msg.close_reason() }
+    /// _f: reason
+    /// true // => true
+    /// ```
     close_reason: fn(self) -> String? {
         if self.kind != .Close { return None }
         Val(self.text_value.copy())
@@ -315,6 +402,11 @@ connect_secure: fn(url_text: String, config: tls.ClientConfig{tls.ClientConfig.d
 /// taken yet. The 101 reply goes out here; the server sends nothing more on
 /// the connection, and ends it with 1001 as it stops. `app.websocket` routes
 /// through here after its Origin check; a custom server calls it itself.
+///
+/// ```jet
+/// req: http.parse("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
+/// upgrade(req) == .Err(.InvalidHandshake) // => true
+/// ```
 upgrade: fn(request: HTTPRequest) -[Net, Time.Wait, State.Replace]> WsConn WsError! {
     if handshake_status(request) != 0 { return Err(WsError.InvalidHandshake) }
     key: trim_ascii(request.header("sec-websocket-key") ?? "")

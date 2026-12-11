@@ -558,7 +558,7 @@ jet_cli_repl_raw_cursor_layout: fn(buffer: String, cursor: Int, first_prompt_w: 
 
 // Renders one indexed list pager frame (`10` rows starting at `offset`).
 jet_cli_repl_raw_render_pager: fn(items: [String], offset: Int) -> String {
-    ^out: " Idx │ Value   (j/k scroll, q close)\n"
+    ^out: " idx │ value   (j/k scroll, q close)\n"
     ^start: if offset < 0 { 0 } else { offset }
     max_start: if items.len() > 10 { items.len() - 10 } else { 0 }
     if start > max_start { start = max_start }
@@ -712,27 +712,60 @@ jet_cli_repl_raw_delete: fn(editor: ^JetCLIReplRawEditor) {
     editor.buffer = "{before}{after}"
 }
 
-// Reads the next byte chunk from `session.pending_raw_bytes` or raw stdin.
-jet_cli_repl_raw_next_bytes: fn(session: ^JetCLIReplSession) -> [U8]? {
-    if session.pending_raw_bytes.len() > 0 {
-        ^out: [U8]{}
-        loop b in session.pending_raw_bytes { out.push(b) }
-        session.pending_raw_bytes = [U8]{}
-        return Val(out)
-    }
+// Refills `session.pending_raw_bytes` from raw stdin when empty. Returns false
+// on EOF or read error.
+jet_cli_repl_raw_refill: fn(session: ^JetCLIReplSession) -> Bool {
+    if session.pending_raw_bytes.len() > 0 { return true }
     chunk: raw_rt.terminal8_take(64)
-    if chunk.read_error != None || chunk.bytes.len() == 0 { return None }
-    Val(chunk.bytes.copy())
+    if chunk.read_error != None || chunk.bytes.len() == 0 { return false }
+    loop b in chunk.bytes { session.pending_raw_bytes.push(b) }
+    true
+}
+
+// Removes the first `count` bytes from the FIFO queue `session.pending_raw_bytes`.
+jet_cli_repl_raw_pop_bytes: fn(session: ^JetCLIReplSession, count: Int) {
+    if count <= 0 {
+        return
+    }
+    ^rest: [U8]{}
+    if count < session.pending_raw_bytes.len() {
+        loop i in count..<session.pending_raw_bytes.len() {
+            rest.push(session.pending_raw_bytes[i])
+        }
+    }
+    session.pending_raw_bytes = rest
+}
+
+// Whether `bytes` begins with an incomplete escape sequence or multi-byte UTF-8
+// character that may have been split across PTY reads.
+jet_cli_repl_raw_needs_more: fn(bytes: [U8]) -> Bool {
+    len: bytes.len()
+    if len == 0 { return true }
+    b0: Int{bytes[0]}
+    if b0 == 27 {
+        if len == 1 { return true }
+        b1: Int{bytes[1]}
+        if b1 == 79 { return len < 3 }
+        if b1 == 91 {
+            if len < 3 { return true }
+            ^at: 2
+            loop at < len && (Int{bytes[at]}) >= 48 && (Int{bytes[at]}) <= 59 { at += 1 }
+            return at >= len
+        }
+        return false
+    }
+    if b0 >= 240 { return len < 4 }
+    if b0 >= 224 { return len < 3 }
+    if b0 >= 192 { return len < 2 }
+    false
 }
 
 // Reads a single `y`/`s`/Enter answer for raw-mode effect replay prompt.
 jet_cli_repl_raw_ask_effect: fn(session: ^JetCLIReplSession, turn_id: Int) -> Bool {
     jet_cli_repl_write_out(session, "Replay effect turn {turn_id}? [y] run / [s] skip and mark stale: ")
-    bytes: jet_cli_repl_raw_next_bytes(^session) ?? return false
-    if bytes.len() == 0 { return false }
-    first: Int{bytes[0]}
-    // Push any remaining bytes back onto pending buffer.
-    loop i in 1..<bytes.len() { session.pending_raw_bytes.push(bytes[i]) }
+    if !jet_cli_repl_raw_refill(^session) { return false }
+    first: Int{session.pending_raw_bytes[0]}
+    jet_cli_repl_raw_pop_bytes(^session, 1)
     jet_cli_repl_write_out(session, "\n")
     first == 121 || first == 89 || first == 13 || first == 10
 }
@@ -1143,21 +1176,22 @@ jet_cli_repl_raw_loop: fn(session: ^JetCLIReplSession) Err! {
     cols: jet_cli_repl_raw_cols()
     jet_cli_repl_raw_draw(^editor, session, cols)
     loop {
-        bytes: jet_cli_repl_raw_next_bytes(^session) ?? {
+        if !jet_cli_repl_raw_refill(^session) {
             jet_cli_repl_raw_commit_line(^editor)
             break
         }
-        ^offset: 0
-        ^running: true
-        loop offset < bytes.len() {
-            key: jet_cli_repl_raw_decode(bytes, offset)
-            if key.consumed <= 0 { break }
-            offset += key.consumed
-            if !jet_cli_repl_raw_step(^session, ^editor, key, jet_cli_repl_raw_cols())! {
-                running = false
-                break
-            }
+        loop jet_cli_repl_raw_needs_more(session.pending_raw_bytes) {
+            more: raw_rt.terminal8_take_within(64, 15000000)
+            if more.read_error != None || more.waited_out || more.bytes.len() == 0 { break }
+            loop b in more.bytes { session.pending_raw_bytes.push(b) }
         }
-        if !running || session.exit_requested { break }
+        key: jet_cli_repl_raw_decode(session.pending_raw_bytes, 0)
+        if key.consumed <= 0 {
+            jet_cli_repl_raw_commit_line(^editor)
+            break
+        }
+        jet_cli_repl_raw_pop_bytes(^session, key.consumed)
+        if !jet_cli_repl_raw_step(^session, ^editor, key, jet_cli_repl_raw_cols())! { break }
+        if session.exit_requested { break }
     }
 }

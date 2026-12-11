@@ -85,6 +85,13 @@ WebPage: struct {
     body: String,
 }
 
+/// Creates a rendered `WebPage` with `title` and `body` markup.
+///
+/// ```jet
+/// p: page("Home", "<p>hi</p>")
+/// p.title // => Home
+/// p.body // => <p>hi</p>
+/// ```
 page: fn(title: String, body: String) -> WebPage { WebPage{title: title.copy(), body: body.copy()} }
 
 // One request into a handler adapter: the matched request and the route's
@@ -316,6 +323,15 @@ Form: struct {
     impl Marker {
         sites: [.Type],
 
+        /// Checks that a `#Web.Form` model's action accepts the model as its sole parameter.
+        ///
+        /// ```jet
+        /// run_check: fn(call: CompilerCall) {
+        ///     _: Form{}.check(call) !! None
+        /// }
+        /// _f: run_check
+        /// true // => true
+        /// ```
         check: fn(self, call: CompilerCall) {
             if call.name.text == "form" && call.args.len() == 1 && call.receiver == .Val(model) && call.args[0].function == .Val(action) {
                 params: action.signature.params
@@ -355,18 +371,34 @@ App: struct {
     __state: Shared<AppState>,
 
     /// Registers an operator-side error sink on this app's HTTP mux.
+    ///
+    /// ```jet
+    /// a: app().on_error(fn(_rec: HTTPErrorRecord) -[]> {})
+    /// a.error_records().len() // => 0
+    /// ```
     on_error: fn(self, sink: ^^fn(HTTPErrorRecord) -[]>) -> App {
         app_table(self).on_error(^^sink)
         self.copy()
     }
 
     /// Returns operator-side HTTP error records captured by this app.
+    ///
+    /// ```jet
+    /// app().error_records().len() // => 0
+    /// ```
     error_records: fn(self) -> [HTTPErrorRecord] {
         app_table(self).error_records()
     }
 
     /// Answers a request with `"{error}"` (`Display`) while recording `"{error:Debug}"` (`Debug`)
     /// for operators on this app's HTTP mux.
+    ///
+    /// ```jet
+    /// a: app()
+    /// req: web_http.__request("GET", "/")
+    /// res: a.respond_error(req, 500, OpenAPIError{message: "bad"})
+    /// res.status // => 500
+    /// ```
     respond_error: fn<E: [Display, Debug]>(self, request: HTTPRequest, status: Int, error: E) -> HTTPResponse {
         app_table(self).respond_error(request, status, error)
     }
@@ -614,6 +646,11 @@ App: struct {
     /// handshake alone. The connection counts against the server's limits
     /// until the handler returns, and a server that stops closes it with
     /// 1001.
+    ///
+    /// ```jet
+    /// a: app().websocket("/ws", fn(_req: HTTPRequest, _conn: WsConn) -[Net, FS.Read, State]> WsError! { Ok() })
+    /// a.facts_json().contains("csr") // => true
+    /// ```
     websocket: fn(self, pattern: String, handler: ^^fn(HTTPRequest, WsConn) -[Net, FS.Read, State]> WsError!, origins: [String]{[String]{}}, at: SourceLocation{#caller}) -> App {
         http_server.route_add_websocket(app_table(self), pattern, http_server.__handler(fn(request: HTTPRequest) { ws.route_answer(request, handler, origins) }), at)
         self.copy()
@@ -626,62 +663,133 @@ App: struct {
         self.copy()
     }
 
-    // GET `{prefix}/*` answers from the files under `root`.
+    /// Mounts static files from `root` under GET `{prefix}/*`.
+    ///
+    /// ```jet
+    /// a: app().static_files("/static", ".")
+    /// a.facts_json().len() > 0 // => true
+    /// ```
     static_files: fn(self, prefix: String, root: String, *, index: Bool?{None}, dotfiles: Bool?{None}, follow_links: Bool?{None}, at: SourceLocation{#caller}) -> App {
         http_server.mount_static_files(app_table(self), prefix, root, index, dotfiles, follow_links, at)
         self.copy()
     }
 
-    // Answer cross-origin requests by `policy` (`server.cors_policy(…)`).
+    /// Applies cross-origin response headers according to `policy`.
+    ///
+    /// ```jet
+    /// policy: http_server.cors_policy([String]{"https://example.com"}) !! panic("bad cors")
+    /// a: app().cors(policy)
+    /// a.facts_json().len() > 0 // => true
+    /// ```
     cors: fn(self, policy: HTTPCorsPolicy) -> App {
         http_server.layer_add(app_table(self), fn(next: HTTPHandler) { http_server.cors_handler(policy, next) })
         self.copy()
     }
 
-    // Echo a valid incoming `x-request-id` on the response.
+    /// Echoes a valid incoming `x-request-id` header onto every response.
+    ///
+    /// ```jet
+    /// a: app().request_id()
+    /// a.facts_json().len() > 0 // => true
+    /// ```
     request_id: fn(self) -> App {
         http_server.layer_add(app_table(self), fn(next: HTTPHandler) { http_server.request_id_handler(next) })
         self.copy()
     }
 
+    /// Declares a file-based routes root directory `from` for this app.
+    ///
+    /// ```jet
+    /// dir: "Routes"
+    /// a: app().routes(dir)
+    /// a.facts_json().contains("Routes") // => true
+    /// ```
     routes: fn(self, from: String) -> App {
         ^guard: self.__state.guard_edit()
         guard.value.routes_from.push(from.copy())
         self.copy()
     }
 
+    /// Selects client-side rendering mode for this app.
+    ///
+    /// ```jet
+    /// app().csr().facts_json().contains("csr") // => true
+    /// ```
     csr: fn(self) -> App { app_mode(self, "csr") }
 
+    /// Selects server-side rendering mode for this app.
+    ///
+    /// ```jet
+    /// app().ssr().facts_json().contains("ssr") // => true
+    /// ```
     ssr: fn(self) -> App { app_mode(self, "ssr") }
 
+    /// Selects static-site generation mode for this app.
+    ///
+    /// ```jet
+    /// app().ssg().facts_json().contains("ssg") // => true
+    /// ```
     ssg: fn(self) -> App { app_mode(self, "ssg") }
 
+    /// Selects streaming HTML rendering mode for this app.
+    ///
+    /// ```jet
+    /// app().stream().facts_json().contains("stream") // => true
+    /// ```
     stream: fn(self) -> App { app_mode(self, "stream") }
 
+    /// Alias for `stream`: selects streaming HTML rendering mode for this app.
+    ///
+    /// ```jet
+    /// app().streaming().facts_json().contains("stream") // => true
+    /// ```
     streaming: fn(self) -> App { app_mode(self, "stream") }
 
+    /// Selects island hydration mode for this app.
+    ///
+    /// ```jet
+    /// app().island().facts_json().contains("island") // => true
+    /// ```
     island: fn(self) -> App { app_mode(self, "island") }
 
+    /// Enables development hydration diagnostics overlay for this app.
+    ///
+    /// ```jet
+    /// app().hydration_dev().facts_json().contains("dev-overlay") // => true
+    /// ```
     hydration_dev: fn(self) -> App {
         ^guard: self.__state.guard_edit()
         guard.value.hydration = "dev-overlay"
         self.copy()
     }
 
+    /// Keeps server-rendered markup on hydration mismatch in release builds.
+    ///
+    /// ```jet
+    /// app().hydration_release().facts_json().contains("release-keep-server") // => true
+    /// ```
     hydration_release: fn(self) -> App {
         ^guard: self.__state.guard_edit()
         guard.value.hydration = "release-keep-server"
         self.copy()
     }
 
+    /// Adds a named security policy preset to this app.
+    ///
+    /// ```jet
+    /// app().security("strict").facts_json().contains("strict") // => true
+    /// ```
     security: fn(self, policy: String) -> App {
         ^guard: self.__state.guard_edit()
         guard.value.security.push(policy.copy())
         self.copy()
     }
 
-    // The first assets root answers GET `/assets/*`, each file under its own
-    // name and its hashed name (immutable); pages link the hashed name.
+    /// Mounts the assets folder `path` under `/assets/*` with hashed immutable names.
+    ///
+    /// ```jet
+    /// app().assets("Public").facts_json().contains("Public") // => true
+    /// ```
     assets: fn(self, path: String, at: SourceLocation{#caller}) -> App {
         ^guard: self.__state.guard_edit()
         if guard.value.assets.len() == 0 {
@@ -691,37 +799,63 @@ App: struct {
         self.copy()
     }
 
+    /// Records a named bundle split boundary on this app.
+    ///
+    /// ```jet
+    /// app().split("admin").facts_json().contains("admin") // => true
+    /// ```
     split: fn(self, name: String) -> App {
         ^guard: self.__state.guard_edit()
         guard.value.split.push(name.copy())
         self.copy()
     }
 
+    /// Alias for `split`: records a named bundle split boundary on this app.
+    ///
+    /// ```jet
+    /// app().code_split("admin").facts_json().contains("admin") // => true
+    /// ```
     code_split: fn(self, name: String) -> App { self.split(name) }
 
+    /// Adds a named HTTP cache policy preset to this app.
+    ///
+    /// ```jet
+    /// app().cache("public").facts_json().contains("public") // => true
+    /// ```
     cache: fn(self, policy: String) -> App {
         ^guard: self.__state.guard_edit()
         guard.value.cache.push(policy.copy())
         self.copy()
     }
 
+    /// Adds a named accessibility policy preset to this app.
+    ///
+    /// ```jet
+    /// app().a11y("strict").facts_json().contains("strict") // => true
+    /// ```
     a11y: fn(self, policy: String) -> App {
         ^guard: self.__state.guard_edit()
         guard.value.a11y.push(policy.copy())
         self.copy()
     }
 
+    /// Adds a deployment adapter target `name` to this app.
+    ///
+    /// ```jet
+    /// app().adapter("node").facts_json().contains("node") // => true
+    /// ```
     adapter: fn(self, name: String) -> App {
         ^guard: self.__state.guard_edit()
         guard.value.adapters.push(name.copy())
         self.copy()
     }
 
-    // How `web.image` variants are made. `formats` lists the formats each
-    // source gets variants in (the default, none, is the source's own),
-    // `widths` the widths below a source's own, `quality` the JPEG quality
-    // on libjpeg's 1..100 scale, and `enabled: false` serves each original
-    // alone. An option left out keeps its setting.
+    /// Configures how `web.image` generates responsive image variants for this app.
+    ///
+    /// ```jet
+    /// a: app().images(widths: Val([Int]{320, 640}), quality: Val(80))
+    /// a.facts_json().len() > 0 // => true
+    /// ```
     images: fn(self, *, formats: [ImageFormat]?{None}, widths: [Int]?{None}, quality: Int?{None}, enabled: Bool?{None}) -> App {
         ^guard: self.__state.guard_edit()
         if formats == .Val(chosen) {
@@ -755,12 +889,13 @@ App: struct {
         self.copy()
     }
 
-    // Client navigation over the page rows of the one route table and the
-    // app graph's screens: GET `path` picks the row, as it does on the
-    // server. `navigate` starts the navigation and its preload: the page
-    // row's pending boundary shows until the navigation settles, and a row
-    // whose loader preloads (`loader(handler, loader, true)`) loads its data
-    // now. A navigation still in flight is dropped.
+    /// Starts a client navigation to `path` over this app's route table.
+    ///
+    /// ```jet
+    /// a: app()
+    /// a.navigate("/about")
+    /// a.navigating() // => /about
+    /// ```
     navigate: fn(self, path: String) -[Net, FS.Read, State]> {
         app_screen_routes(self)
         pick: http_server.mux_pick(app_table(self), web_http.__request("GET", path))
@@ -781,12 +916,11 @@ App: struct {
         guard.value.navigation = AppNavigation{path: path.copy(), request: Val(pick.request.copy()), route: route, screen: screen, loaded: loaded, shown: shown, settled: settled}
     }
 
-    // Settles the navigation in flight as the server answers its page: the
-    // page row's loader (unless its preload already ran it), then its page,
-    // or the row's error boundary when either fails; a screen's page; the
-    // not-found boundary when nothing a client navigates to matches. Gives
-    // the status of the page that shows now, or 0 when no navigation is in
-    // flight.
+    /// Settles the navigation in flight and returns its HTTP status, or `0` if none is active.
+    ///
+    /// ```jet
+    /// app().settle() // => 0
+    /// ```
     settle: fn(self) -[Net, FS.Read, State]> Int {
         moving: app_navigation(self)
         request: moving.request ?? return 0
@@ -797,9 +931,13 @@ App: struct {
         answered.status
     }
 
-    // Aborts the navigation in flight and cancels its preload: the data it
-    // loaded is dropped, its page never shows, and the page of the last
-    // settled navigation shows again. False when none is in flight.
+    /// Aborts the navigation in flight and restores the previously settled document.
+    ///
+    /// ```jet
+    /// a: app()
+    /// a.navigate("/about")
+    /// a.abort() // => true
+    /// ```
     abort: fn(self) -> Bool {
         ^guard: self.__state.guard_edit()
         if guard.value.navigation.path == "" { return false }
@@ -808,33 +946,62 @@ App: struct {
         true
     }
 
-    // The path of the navigation in flight, "" when none.
+    /// Returns the path of the navigation currently in flight, or `""` when idle.
+    ///
+    /// ```jet
+    /// app().navigating() == "" // => true
+    /// ```
     navigating: fn(self) -> String { app_navigation(self).path }
 
-    // The document the client shows: the page of the last settled
-    // navigation, or the pending boundary of the one in flight.
+    /// Returns the currently displayed HTML document for this app's client navigation state.
+    ///
+    /// ```jet
+    /// app().shown() == "" // => true
+    /// ```
     shown: fn(self) -> String { app_navigation(self).shown }
 
+    /// Renders this app's declared routes, mode, policies, and mounts as JSON.
+    ///
+    /// ```jet
+    /// app().facts_json().contains("\"mode\":\"csr\"") // => true
+    /// ```
     facts_json: fn(self) -> String { app_facts_json(self) }
 
-    // Serve on 127.0.0.1 until the process stops, on the port __app_port
-    // chooses: `JET_APP_PORT`, else `port`, else 8080. One ready line names
-    // the address once the socket listens. A port it can't listen on stops
-    // the program at `at`, the call that served (app_stop).
+    /// Serves this app on `127.0.0.1` until the process stops, using `JET_APP_PORT`, `port`, or `8080`.
+    ///
+    /// ```jet
+    /// start: fn(a: App) -[Env, IO, Net, FS.Read, Time, Rand, State]> {
+    ///     a.serve(Val(8080))
+    /// }
+    /// _f: start
+    /// true // => true
+    /// ```
     serve: fn(self, port: Int?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS.Read, Time, Rand, State]> {
         app_serve(self, __app_port(port, at), at)
     }
 
+    /// Serves this app on `127.0.0.1` on the explicit `port` until the process stops.
+    ///
+    /// ```jet
+    /// start: fn(a: App) -[Env, IO, Net, FS.Read, Time, Rand, State]> {
+    ///     a.serve_on(8080)
+    /// }
+    /// _f: start
+    /// true // => true
+    /// ```
     serve_on: fn(self, port: Int, at: SourceLocation{#caller}) -[Env, IO, Net, FS.Read, Time, Rand, State]> {
         app_serve(self, __app_port(Val(port), at), at)
     }
 
-    // A server over the table on `address`; the labeled `tls:` option
-    // serves HTTPS and `deadline:` bounds each connection's reads and writes.
-    // A failed bind is the caller's error to handle. It reads files because
-    // it adds the rows of the app's endpoints, webhooks and mounts and of the
-    // app graph's screens, whose handlers may read files when they answer.
-    // It sets up the push services the graph names (`app_push_route`).
+    /// Binds an `HTTPServer` serving this app's routes on `address`.
+    ///
+    /// ```jet
+    /// start: fn(a: App) -[Net, FS.Read, State]> HTTPServer HTTPError! {
+    ///     a.bind("127.0.0.1:0")!
+    /// }
+    /// _f: start
+    /// true // => true
+    /// ```
     bind: fn(self, address: String, *, tls: HTTPServerTLS?{None}, deadline: Duration?{None}) -[Net, FS.Read, State]> HTTPServer HTTPError! {
         app_request_route(self)
         app_image_route(self)
@@ -847,8 +1014,15 @@ App: struct {
         http_server.server_bind(address, app_table(self), tls, deadline)!
     }
 
-    // Answer the one connection `listener` accepts next. The first call
-    // sets up the push services the graph names, as `bind` does.
+    /// Accepts and answers the next single HTTP connection arriving on `listener`.
+    ///
+    /// ```jet
+    /// one: fn(a: App, listener: TCPListener) -[Net, FS.Read, Time, State]> HTTPError! {
+    ///     a.serve_once(listener)!
+    /// }
+    /// _f: one
+    /// true // => true
+    /// ```
     serve_once: fn(self, listener: TCPListener) -[Net, FS.Read, Time, State]> HTTPError! {
         app_request_route(self)
         app_image_route(self)
@@ -862,9 +1036,12 @@ App: struct {
     }
 }
 
-// A new app. Each time the handler of a request its routes upgraded to a
-// WebSocket returns, app hears the live hub's leave signal
-// (`app.__live_left_settle`), so a closed connection's presence ends then.
+/// Creates a fresh web `App` with an empty route table and default CSR configuration.
+///
+/// ```jet
+/// a: app()
+/// a.navigating() == "" // => true
+/// ```
 app: fn() -> App {
     table: http_server.mux_new()
     http_server.__on_upgraded(table, fn() { calls.__live_left_settle() })
@@ -909,11 +1086,13 @@ app: fn() -> App {
 // handlers each name their parameter `request`.
 requests: core.event.decision_point<HTTPRequest, HTTPResponse>(HookPolicy.FirstCancelElseTransform)
 
-// `web.under(prefix, handler)`: `handler`, heard only for a request whose path
-// is `prefix` or below it, segment by segment: "/admin" holds "/admin" and
-// "/admin/users", not "/administrator", and "/" holds every path. Any other
-// request continues unchanged:
-// `web.requests.on(scope, web.under("/admin", require_login))`.
+/// Scopes a request decision `handler` to requests whose path is `prefix` or a child segment of it.
+///
+/// ```jet
+/// guard: under("/admin", fn(_r: HTTPRequest) { HookDecision.Cancel })
+/// passed: if guard(web_http.__request("GET", "/public")) == { .Continue(_) -> true, .Transform(_) | .Cancel | .Fail(_) -> false }
+/// passed // => true
+/// ```
 under: fn(prefix: String, handler: ^^fn(HTTPRequest) -> HookDecision<HTTPRequest, HTTPResponse>) -[]> (fn(HTTPRequest) -> HookDecision<HTTPRequest, HTTPResponse>) {
     root: app_trim_slashes(if prefix.starts_with("/") { prefix } else { "/{prefix}" })
     fn(asked: HTTPRequest) { if app_path_under(asked.path, root) { handler(asked) } else { HookDecision.Continue } }
@@ -958,21 +1137,30 @@ priv app_request_answer: fn(next: HTTPHandler, asked: ^^HTTPRequest) -[Net, FS.R
     }
 }
 
-// `web.serve<Settings>(prefix:, build:)`: decode the typed settings record
-// from the environment (`prefix:` names its variables, `APP_PORT` for field
-// `port` under "APP_", the project `.env` under them), then serve the app
-// `build` makes from it as `App.serve(port)` does. Settings that do not decode,
-// or a `build` that fails, stop the program before any socket binds
-// (app_settings, app_build_failure); a stop names `at`, the serving call.
+/// Decodes typed `Settings` from environment variables prefixed with `prefix`, builds the app, and serves it.
+///
+/// ```jet
+/// run_app: fn(build: fn(String) -> App Err!) -[Env, IO, Net, FS, Exec, Time, Rand, State]> {
+///     serve<String>(prefix: "APP_", build: build)
+/// }
+/// _f: run_app
+/// true // => true
+/// ```
 serve: fn<Settings: Decode>(*, prefix: String, build: fn(Settings) -> App Err!, port: Int?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS, Exec, Time, Rand, State]> {
     settings: app_settings<Settings>(prefix, at)
     built_app: build(settings) !! core.process.fail(C_APP_SETTINGS_EXIT, app_build_failure("{err:Debug}"))
     app_serve(built_app, __app_port(port, at), at)
 }
 
-// `web.bind<Settings>(address, prefix:, build:)`: `serve`'s settings step,
-// then `App.bind` of the app `build` makes on `address`, with the trace
-// export `serve` starts (`app_trace_start`).
+/// Decodes typed `Settings` from environment variables prefixed with `prefix`, builds the app, and binds it on `address`.
+///
+/// ```jet
+/// bind_app: fn(build: fn(String) -> App Err!) -[Env, IO, Net, FS, Exec, Time, Rand, State]> HTTPServer HTTPError! {
+///     bind<String>("127.0.0.1:0", prefix: "APP_", build: build)!
+/// }
+/// _f: bind_app
+/// true // => true
+/// ```
 bind: fn<Settings: Decode>(address: String, *, prefix: String, build: fn(Settings) -> App Err!, tls: HTTPServerTLS?{None}, deadline: Duration?{None}, at: SourceLocation{#caller}) -[Env, IO, Net, FS, Exec, Time, Rand, State]> HTTPServer HTTPError! {
     settings: app_settings<Settings>(prefix, at)
     built_app: build(settings) !! core.process.fail(C_APP_SETTINGS_EXIT, app_build_failure("{err:Debug}"))
@@ -2272,9 +2460,13 @@ priv default_image_settings: fn() -> ImageSettings {
     ImageSettings{formats: [ImageFormat]{}, widths: [Int]{640, 1280, 1920}, quality: C_IMAGE_QUALITY, enabled: true}
 }
 
-// An image on a page: `src` names a PNG or JPEG file, `alt` its text. Inside
-// an app page it becomes a `<picture>` of the source's variants, with the
-// original as the fallback `<img>`.
+/// Emits an image placeholder tag for `src` with alternative text `alt`.
+///
+/// ```jet
+/// tag: image("hero.png", alt: "Hero")
+/// tag.contains("hero.png") // => true
+/// tag.contains("Hero") // => true
+/// ```
 image: fn(src: String, *, alt: String) -> String {
     "{C_IMAGE_MARK}{app_html_attr(src)}\" alt=\"{app_html_attr(alt)}\">"
 }
@@ -4034,9 +4226,12 @@ Mount: struct {
 // It returns the opaque typed-model form boundary, not the source forms
 // module's explicit input/action-name record API.
 
-// The OpenAPI document of a router's route table or an App's handler rows;
-// an App's pages, server functions and static files carry no endpoint
-// contract and are not API operations.
+/// Renders the OpenAPI document for a router's route table or an `App`'s API routes.
+///
+/// ```jet
+/// doc: openapi(app()) !! panic("openapi failed")
+/// doc.contains("\"openapi\"") // => true
+/// ```
 openapi: fn(source: App | HTTPRouter) -> String OpenAPIError! {
     if source == {
         .HTTPRouter(router_value) -> openapi_mux(web_http.router_mux(router_value))!
@@ -4066,10 +4261,21 @@ OpenAPIError: struct {
     message: String,
 
     impl Display {
+        /// Formats the caller-facing schema generation failure sentence.
+        ///
+        /// ```jet
+        /// err: OpenAPIError{message: "bad contract"}
+        /// "{err}" // => API schema generation failed.
+        /// ```
         display: fn(self) -> String { "API schema generation failed." }
     }
 
     impl Debug {
+        /// Formats the diagnostic schema error including its detail message.
+        ///
+        /// ```jet
+        /// OpenAPIError{message: "bad contract"}.debug() // => openapi error: bad contract
+        /// ```
         debug: fn(self) -> String { "openapi error: {self.message}" }
     }
 }

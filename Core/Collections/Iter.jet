@@ -352,16 +352,27 @@ cartesian_all: fn<T>(dimensions: ^^[[T]]) -> Stream<[T]> {
 // rule needs in a `Rank<K>` (Core's ordered set, so memory grows with the
 // distinct keys, not the items), and hands out first-encounter
 // representatives: of all items with one key, the first one pulled is the one
-// emitted, later ones are dropped. Output items come from `left` unless the
-// operation says otherwise, in left's pull order. Pulls of a source cannot
-// fail; a source of results is keyed item by item like any other source, and
-// the consumption rule below fixes how far each source has been read when an
-// item (or the consumer's stop) arrives.
+// emitted, later ones are dropped. Provenance: emitted items are the original
+// values moved straight from `left` (or from `right` in `union_by` for keys
+// `left` lacked), never rebuilt from keys; `Rank<K>` holds only the extracted
+// keys, so emitted items cannot mutate keys while indexed.
+//
+// Second-source errors: `Iter<T>` pulls cannot fail directly. When a source
+// carries failure items (`Result` or fault cases), `union_by` pulls `left`
+// lazily to its end before touching `right` (so stopping during `left` never
+// triggers a `right` error, and once `right` is reached a failure item with a
+// distinct key passes through on its turn). `intersection_by` and
+// `difference_by` drain `right` on the first demand solely to build the
+// membership key set and never emit `right`'s items; validate a fallible
+// `right` (for example with `try_collect`) before calling them so a
+// second-source error stops before `left` is pulled and before any output.
 
 /// Left's first representatives, then right's for keys left never had; each
 /// key appears once. `left` is pulled to its end before `right` is pulled at
-/// all, and `right` is then pulled one item per demand. Retains every
-/// distinct key of both sides.
+/// all, and `right` is then pulled one item per demand. Stopping early during
+/// `left` never pulls `right`; once `right` is reached, its items (including
+/// failure-carrying items with distinct keys) pass through on their turn.
+/// Retains every distinct key seen from both sides.
 ///
 /// ```jet
 /// same: fn(x: String) -> String { x.copy() }
@@ -392,8 +403,10 @@ union_by: fn<T, K: Comparable>(left: ^^Iter<T>, right: ^^Iter<T>, key: fn(T) -> 
 /// Left's first representatives whose key `right` has. `right` is the
 /// membership side: it is pulled to its end, all at once, on the first
 /// demand and before `left` is pulled, so it must be finite; `left` is then
-/// pulled one item per demand and may be unbounded. Retains right's distinct
-/// keys plus the keys already emitted.
+/// pulled one item per demand and may be unbounded. Only `left` items are
+/// emitted; validate a fallible `right` (such as with `try_collect`) first so
+/// a second-source error surfaces before `left` is pulled. Retains right's
+/// distinct keys plus the keys already emitted.
 ///
 /// ```jet
 /// same: fn(x: Int) -> Int { x }
@@ -418,9 +431,11 @@ intersection_by: fn<T, K: Comparable>(left: ^^Iter<T>, right: ^^Iter<T>, key: fn
     }
 }
 
-/// Left's first representatives whose key `right` lacks. Consumption and
-/// retained state follow `intersection_by`: `right` is drained on the first
-/// demand, then `left` is pulled one item per demand.
+/// Left's first representatives whose key `right` lacks. Consumption,
+/// provenance, second-source error handling and retained key state follow
+/// `intersection_by`: `right` is drained on the first demand (retaining its
+/// distinct keys plus keys already emitted from `left`), then `left` is pulled
+/// one item per demand.
 ///
 /// ```jet
 /// same: fn(x: Int) -> Int { x }
@@ -506,7 +521,7 @@ duplicates_by: fn<T, K: Comparable>(items: ^^Iter<T>, key: fn(T) -> K) -> Stream
 /// }
 /// collect(scan_emit([Int]{1, 2, 3}.lazy(), 0, running)) == [String]{"1", "3", "6"} // => true
 /// ```
-scan_emit: fn<T, S, U>(items: ^^Iter<T>, state: S, step: fn(^S, T) -> U?) -> Stream<U> {
+scan_emit: fn<T, S, U>(items: ^^Iter<T>, state: ^^S, step: fn(^S, T) -> U?) -> Stream<U> {
     ^source: items
     ^held: state
     loop {
@@ -585,28 +600,42 @@ KeyRun: struct<T, K: Equatable> {
     /// The run's next item, or `None` once the run has ended.
     ///
     /// ```jet
+    /// take_next: fn(run: KeyRun<Int, Int>) -> Int? { run.next() }
     /// same: fn(x: Int) -> Int { x }
     /// ^runs: chunk_by([Int]{7, 8}.lazy(), same)
-    /// shown: if runs.next() == .Val(run) { "{run.next() ?? 0} {run.next() ?? 0}" } else { "empty" }
+    /// shown: if runs.next() == .Val(run) { "{take_next(run) ?? 0} {take_next(run) ?? 0}" } else { "empty" }
     /// shown // => 7 0
     /// ```
-    next: fn(^self) -> T? {
-        self.cursor[0].take_in_run()
+    next: fn(self) -> T? {
+        key_run_take(self.cursor)
     }
 
     /// The run's remaining items as an owned list, which outlives the run.
     ///
     /// ```jet
+    /// drain_run: fn(run: KeyRun<Int, Int>) -> [Int] { run.collect() }
     /// same: fn(x: Int) -> Int { x }
     /// ^runs: chunk_by([Int]{1, 1, 2}.lazy(), same)
-    /// kept: if runs.next() == .Val(run) { run.collect() } else { [Int]{} }
+    /// kept: if runs.next() == .Val(run) { drain_run(run) } else { [Int]{} }
     /// kept == [Int]{1, 1} // => true
     /// ```
-    collect: fn(^self) -> [T] {
-        ^out: [T]{}
-        loop self.cursor[0].take_in_run() == .Val(item) { out.push(item) }
-        out
+    collect: fn(self) -> [T] {
+        key_run_collect(self.cursor)
     }
+}
+
+priv key_run_cursor_take: fn<T, K: Equatable>(cursor: ^KeyRunCursor<T, K>) -> T? {
+    cursor.take_in_run()
+}
+
+priv key_run_take: fn<T, K: Equatable>(cursor: ViewMut<KeyRunCursor<T, K>>) -> T? {
+    key_run_cursor_take(^cursor[0])
+}
+
+priv key_run_collect: fn<T, K: Equatable>(cursor: ViewMut<KeyRunCursor<T, K>>) -> [T] {
+    ^out: [T]{}
+    loop key_run_cursor_take(^cursor[0]) == .Val(item) { out.push(item) }
+    out
 }
 
 /// The runs `chunk_by` hands out, one at a time.

@@ -120,6 +120,17 @@ JetCLITestRowsDiff: struct {
     added: [String],
 }
 
+// Whether `jet_argv` (before `--`) enables `--checked-alloc` (last flag wins).
+jet_cli_test_checked_alloc: fn(jet_argv: [String]) -> Bool {
+    ^enabled: false
+    loop argument in jet_argv {
+        if argument == "--" { break }
+        if argument == "--checked-alloc" { enabled = true }
+        if argument == "--no-checked-alloc" { enabled = false }
+    }
+    enabled
+}
+
 // The profile plan of a `jet test`, None when this run is no profile run: a
 // child of one, `--show-default`, a `--profile` that names no test profile
 // (the build profile path reports it), or a package whose manifest doesn't
@@ -207,15 +218,17 @@ jet_cli_test_profile_plan: fn(jet_argv: [String], positionals: [String], show_de
     }
     // Each code suite is one child running test.jet's `test: fn`: in the first
     // shard of a sharded run, and never in a `list` run, which runs nothing.
+    checked_alloc: jet_cli_test_checked_alloc(jet_argv)
     if test_settings_shard_index(settings) == 1 && !test_settings_on(settings, "list") {
         loop suite in profile.suites {
             if !code_suites.contains(suite) { skip }
             ^args: [String]{"test", jet_cli_rooted_join(root, TEST_CODE_SUITES_FILE)}
+            if checked_alloc { args.push("--checked-alloc") }
             if color { args.extend([String]{"--color", "always"}) }
             runs.push(JetCLITestProfileRun{label: suite.copy(), rows_file: "{suite}.rows", args: args.move(), suite: suite})
         }
     }
-    Val(JetCLIPlan.TestProfile{profile: chosen.move(), root: root.move(), settings: settings.copy(), runs: runs, update: test_settings_on(settings, "update_snapshots"), quiet: quiet})
+    Val(JetCLIPlan.TestProfile{profile: chosen.move(), root: root.move(), settings: settings.copy(), runs: runs, update: test_settings_on(settings, "update_snapshots"), quiet: quiet, checked_alloc: checked_alloc})
 }
 
 // Runs a profile: its `tests` children (jet_cli_test_profile_runs), then its
@@ -223,12 +236,12 @@ jet_cli_test_profile_plan: fn(jet_argv: [String], positionals: [String], show_de
 // every run's rows as the one `results` document.
 // An empty `profile` is `jet test <file.case>`: `root` is that case
 // (jet_cli_test_case_file), run with the flag layer alone.
-jet_cli_test_profile: fn(profile: String, root: String, settings: [TestSetting], runs: [JetCLITestProfileRun], update: Bool, quiet: Bool) -> JetDriverVerbOutput Err! {
-    if profile == "" { return jet_cli_test_case_file(root, settings, update)! }
+jet_cli_test_profile: fn(profile: String, root: String, settings: [TestSetting], runs: [JetCLITestProfileRun], update: Bool, quiet: Bool, checked_alloc: Bool{false}) -> JetDriverVerbOutput Err! {
+    if profile == "" { return jet_cli_test_case_file(root, settings, update, checked_alloc)! }
     if !quiet { jet_cli_write_notice(jet_cli_test_settings_notice(settings)) }
     ^results: [KitCaseResult]{}
     ^output: if runs.len() > 0 { jet_cli_test_profile_runs(profile, root, settings, runs, update, quiet, jet_cli_test_profile_known(profile, root), ^results)! } else { JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK} }
-    corpus: jet_cli_test_profile_corpus(profile, root, settings, update, ^results)!
+    corpus: jet_cli_test_profile_corpus(profile, root, settings, update, ^results, checked_alloc)!
     if corpus.exit_code > output.exit_code { output.exit_code = corpus.exit_code }
     output.stderr = "{output.stderr}{corpus.stderr}"
     // A filter that selects no test in any suite fails the run: a pass would
@@ -279,7 +292,7 @@ jet_cli_test_profile_known: fn(profile: String, root: String) -> [String:String]
 // (`filter`, `cases`, `opt_in`, `shard`), the golden tiers (`optimize`), the
 // per-case time limit, the pool (`jobs`, `memory`), `list`, and
 // `diagnostic_coverage` (the ui suite's coverage entry instead of its rows).
-jet_cli_test_profile_corpus: fn(profile: String, root: String, settings: [TestSetting], update: Bool, results: ^[KitCaseResult]) -> JetDriverVerbOutput Err! {
+jet_cli_test_profile_corpus: fn(profile: String, root: String, settings: [TestSetting], update: Bool, results: ^[KitCaseResult], checked_alloc: Bool{false}) -> JetDriverVerbOutput Err! {
     done: JetDriverVerbOutput{stdout: "", stderr: "", exit_code: JET_DRIVER_EXIT_OK}
     site: "jet test: profile `{profile}`"
     manifest: jet_cli_rooted_join(root, JET_CLI_PACKAGE_FILE)
@@ -333,6 +346,7 @@ jet_cli_test_profile_corpus: fn(profile: String, root: String, settings: [TestSe
     options.sharded = options.shard_count > 1
     options.list = test_settings_on(settings, "list")
     options.coverage = test_settings_on(settings, "diagnostic_coverage")
+    options.checked_alloc = checked_alloc
     if test_settings_time_limit_ms(settings) == .Val(limit) {
         options.timeout = (limit + 999) /% 1000
     }
@@ -376,7 +390,7 @@ jet_cli_test_corpus_reports: fn(evidence: String, suites: [String]) -> [String:S
 // its package root, else its own directory, so it reads as a profile row
 // does. The flag layer chooses the per-case time limit, `jobs`, `memory`,
 // `compiler`, `jetpack` and `-u`.
-jet_cli_test_case_file: fn(path: String, settings: [TestSetting], update: Bool) -> JetDriverVerbOutput Err! {
+jet_cli_test_case_file: fn(path: String, settings: [TestSetting], update: Bool, checked_alloc: Bool{false}) -> JetDriverVerbOutput Err! {
     site: "jet test: `{path}`"
     file: cli_files.realpath(path) !! return JetDriverVerbOutput{stdout: "", stderr: "{site}: couldn't resolve the case: {jet_cli_io_error_text(err)}\n", exit_code: JET_DRIVER_EXIT_USER_ERROR}
     directory: jet_cli_parent(file) ?? "/"
@@ -403,6 +417,7 @@ jet_cli_test_case_file: fn(path: String, settings: [TestSetting], update: Bool) 
     options.filter = relative.copy()
     options.jobs = test_settings_number(settings, "jobs")
     options.memory = test_settings_number(settings, "memory")
+    options.checked_alloc = checked_alloc
     if test_settings_time_limit_ms(settings) == .Val(limit) {
         options.timeout = (limit + 999) /% 1000
     }
@@ -882,4 +897,12 @@ jet_cli_test_rows_report: fn(site: String, shown: String, count: Int, diff: JetC
     optimize: build_option_row("optimize") ?? panic("the build-option table has no optimize row")
     assert_eq(([loop tier in kit_golden_tiers() { tier.level.copy() }]), optimize.values)
     assert_eq(([loop level in optimize.values { kit_golden_tier_of_level(level) ?? "missing" }]), ([loop tier in kit_golden_tiers() { tier.name.copy() }]))
+}
+
+#Test("checked-alloc flag resolution honors last flag before --") {
+    assert(!jet_cli_test_checked_alloc([String]{"test", "Compiler", "--profile", "golden"}))
+    assert(jet_cli_test_checked_alloc([String]{"test", "Compiler", "--profile", "golden", "--checked-alloc"}))
+    assert(!jet_cli_test_checked_alloc([String]{"test", "Compiler", "--checked-alloc", "--no-checked-alloc"}))
+    assert(jet_cli_test_checked_alloc([String]{"test", "Compiler", "--no-checked-alloc", "--checked-alloc"}))
+    assert(!jet_cli_test_checked_alloc([String]{"test", "Compiler", "--", "--checked-alloc"}))
 }

@@ -5,11 +5,11 @@
 // (safe to inherit across spawned tasks), a `#FX(...)` machine ceiling, a
 // zero-field host default provider (`default: HostType`) used when no
 // `#Context` override is active, and a pure (`-[]>`) test fake so tests can
-// swap any service via `#Context(Clock: FixedClock{...}, ...)` and discharge
-// its effects statically. `parent:` names the service root each trait
-// provides: a row naming the root (`-[Time]>`) covers the trait, denying the
-// root (`-[!Time]>`) denies it, an uninstalled call is charged as the root,
-// and `--allow`/`--deny` accept the trait name as that root.
+// swap any service via `#Context(Time: FixedClock{...}, ...)` and discharge
+// its effects statically. Each trait shares the canonical name of the service
+// root it provides (`parent:`): a row naming the root (`-[Time]>`) covers the
+// trait, denying the root (`-[!Time]>`) denies it, and an uninstalled call is
+// charged as the root.
 use {
     ef_db: core.db
     ef_files: core.files
@@ -23,19 +23,19 @@ use {
 }
 
 // ---------------------------------------------------------------------------
-// Clock (`Time`)
+// Time
 // ---------------------------------------------------------------------------
 
 #FX(Time, State.Replace)
 #Effect(parent: Time, access: .Reads, action: "reads the clock", default: SystemClock)
-Clock: trait {
+Time: trait {
     now_ms: fn(self) -> Int,
     monotonic_ns: fn(self) -> Int,
 }
 
 // Host wall and monotonic clock backed by `core.time`.
 SystemClock: struct {
-    impl Clock {
+    impl Time {
         /// Wall-clock Unix milliseconds from the host.
         ///
         /// ```jet
@@ -53,12 +53,12 @@ SystemClock: struct {
     }
 }
 
-// Pure constant clock for deterministic tests (`-[Clock]> -> -[]>`).
+// Pure constant clock for deterministic tests (`-[Time]> -> -[]>`).
 FixedClock: struct {
     at_ms: Int,
     mono_ns: Int{0},
 
-    impl Clock {
+    impl Time {
         /// Always `at_ms`.
         ///
         /// ```jet
@@ -78,7 +78,7 @@ FixedClock: struct {
 
 // Pure manually-advanced clock backed by `Shared<Int>`. Mirrors
 // `testing.fake_clock`'s stepping surface (`now`, `set`, `tick`, `advance`)
-// while implementing `#Effect Clock` for `#Context(Clock: ...)` discharge.
+// while implementing `#Effect Time` for `#Context(Time: ...)` discharge.
 SteppingClock: struct {
     current_ms: Shared<Int>,
 
@@ -138,8 +138,8 @@ SteppingClock: struct {
         guard.value += delta_ms
     }
 
-    impl Clock {
-        /// The current reading, as the `Clock` effect reads it.
+    impl Time {
+        /// The current reading, as the `Time` effect reads it.
         ///
         /// ```jet
         /// SteppingClock.new(100).now_ms() // => 100
@@ -207,7 +207,7 @@ ReplayClock: struct {
         guard.value.cursor
     }
 
-    impl Clock {
+    impl Time {
         /// The next recorded sample, or the last once they run out; 0 with no samples.
         ///
         /// ```jet
@@ -237,24 +237,42 @@ ReplayClock: struct {
 }
 
 // Adapter installing a `core.testing.DeterministicWorld` as a
-// `#Context(Clock: WorldClock{world: w})` provider without TLS hooks.
+// `#Context(Time: WorldClock{world: w})` provider without TLS hooks.
 WorldClock: struct {
     world: ef_testing.DeterministicWorld,
 
-    impl Clock {
+    impl Time {
+        /// Current deterministic world timestamp in milliseconds.
+        ///
+        /// ```jet
+        /// ef_testing.world(fn(w: ef_testing.DeterministicWorld) {
+        ///     clock: WorldClock{world: w}
+        ///     assert(clock.now_ms() >= 0)
+        /// })
+        /// true // => true
+        /// ```
         now_ms: fn(self) -> Int { self.world.now() }
 
+        /// Current deterministic world monotonic timestamp in nanoseconds.
+        ///
+        /// ```jet
+        /// ef_testing.world(fn(w: ef_testing.DeterministicWorld) {
+        ///     clock: WorldClock{world: w}
+        ///     assert(clock.monotonic_ns() >= 0)
+        /// })
+        /// true // => true
+        /// ```
         monotonic_ns: fn(self) -> Int { self.world.now() * 1000000 }
     }
 }
 
 // ---------------------------------------------------------------------------
-// FileSystem (`FS`)
+// FS
 // ---------------------------------------------------------------------------
 
 #FX(FS, State.Replace)
 #Effect(parent: FS, access: .Replaces, irreversible: true, action: "reads and writes files", default: HostFS)
-FileSystem: trait {
+FS: trait {
     read_text: fn(self, path: String) -> String IOError!,
     write_text: fn(self, path: String, content: String) IOError!,
     exists: fn(self, path: String) -> Bool,
@@ -262,7 +280,7 @@ FileSystem: trait {
 
 // Host filesystem backed by `core.files`.
 HostFS: struct {
-    impl FileSystem {
+    impl FS {
         /// The file at `path` as text.
         ///
         /// ```jet
@@ -301,7 +319,7 @@ HostFS: struct {
     }
 }
 
-// Pure in-memory filesystem for deterministic tests (`-[FileSystem]> -> -[]>`).
+// Pure in-memory filesystem for deterministic tests (`-[FS]> -> -[]>`).
 MemoryFS: struct {
     entries: Shared<[String:String]>,
 
@@ -337,7 +355,7 @@ MemoryFS: struct {
         guard.value.copy()
     }
 
-    impl FileSystem {
+    impl FS {
         /// The text at `path`, or `NotFound`.
         ///
         /// ```jet
@@ -379,18 +397,18 @@ MemoryFS: struct {
 }
 
 // ---------------------------------------------------------------------------
-// Random (`Rand`)
+// Rand
 // ---------------------------------------------------------------------------
 
 #FX(Rand, State.Replace)
 #Effect(parent: Rand, access: .Reads, action: "draws random numbers", default: SystemRandom)
-Random: trait {
+Rand: trait {
     next_int: fn(self, bound: Int) -> Int
 }
 
 // Host entropy provider backed by `core.crypto.random`.
 SystemRandom: struct {
-    impl Random {
+    impl Rand {
         /// A host-random value in `0..<bound`; 0 when `bound` is at most 1.
         ///
         /// ```jet
@@ -421,7 +439,7 @@ SeededRandom: struct {
         SeededRandom{state: Shared{initial}}
     }
 
-    impl Random {
+    impl Rand {
         /// The next value of the seeded sequence in `0..<bound`; 0 when `bound` is at most 1.
         ///
         /// ```jet
@@ -439,18 +457,18 @@ SeededRandom: struct {
 }
 
 // ---------------------------------------------------------------------------
-// Environment (`Env`)
+// Env
 // ---------------------------------------------------------------------------
 
 #FX(Env)
 #Effect(parent: Env, access: .Reads, action: "reads environment variables", default: HostEnvironment)
-Environment: trait {
+Env: trait {
     get: fn(self, name: String) -> String?
 }
 
 // Host environment provider backed by `core.sys`.
 HostEnvironment: struct {
-    impl Environment {
+    impl Env {
         /// The host variable `name`, if set.
         ///
         /// ```jet
@@ -466,7 +484,7 @@ HostEnvironment: struct {
 MemoryEnvironment: struct {
     vars: [String:String],
 
-    impl Environment {
+    impl Env {
         /// The map's value for `name`, if any.
         ///
         /// ```jet
@@ -483,18 +501,18 @@ MemoryEnvironment: struct {
 }
 
 // ---------------------------------------------------------------------------
-// Console (`IO`)
+// IO
 // ---------------------------------------------------------------------------
 
 #FX(IO, State.Replace)
 #Effect(parent: IO, access: .Reads, action: "prints text or reads input", default: HostConsole)
-Console: trait {
+IO: trait {
     write_line: fn(self, line: String)
 }
 
 // Host standard-output console backed by `print`.
 HostConsole: struct {
-    impl Console {
+    impl IO {
         /// Prints `line` to standard output.
         ///
         /// ```jet
@@ -533,7 +551,7 @@ BufferConsole: struct {
         guard.value.copy()
     }
 
-    impl Console {
+    impl IO {
         /// Captures `line`.
         ///
         /// ```jet
@@ -549,18 +567,18 @@ BufferConsole: struct {
 }
 
 // ---------------------------------------------------------------------------
-// Logger (`Log`)
+// Log
 // ---------------------------------------------------------------------------
 
 #FX(Log, State.Replace)
 #Effect(parent: Log, access: .Reads, action: "writes logs", default: HostLogger)
-Logger: trait {
+Log: trait {
     log: fn(self, level: String, message: String)
 }
 
 // Host structured logger backed by `core.log`.
 HostLogger: struct {
-    impl Logger {
+    impl Log {
         /// Logs `message` at `level`: `debug`, `warn` and `error` by name, anything else as info.
         ///
         /// ```jet
@@ -602,7 +620,7 @@ BufferLogger: struct {
         guard.value.copy()
     }
 
-    impl Logger {
+    impl Log {
         /// Captures `[level] message`.
         ///
         /// ```jet
@@ -618,18 +636,18 @@ BufferLogger: struct {
 }
 
 // ---------------------------------------------------------------------------
-// Network (`Net`)
+// Net
 // ---------------------------------------------------------------------------
 
 #FX(Net, Time.Wait)
 #Effect(parent: Net, access: .Replaces, irreversible: true, action: "uses the network", default: HostNetwork)
-Network: trait {
+Net: trait {
     resolve: fn(self, host: String, port: Int) -> [String]
 }
 
 // Host resolver backed by `core.net`.
 HostNetwork: struct {
-    impl Network {
+    impl Net {
         /// The addresses `host` resolves to at `port`; none when it fails.
         ///
         /// ```jet
@@ -650,7 +668,7 @@ HostNetwork: struct {
 StubNetwork: struct {
     hosts: [String:[String]],
 
-    impl Network {
+    impl Net {
         /// The mapped addresses of `host`; none for an unknown host or a negative port.
         ///
         /// ```jet
@@ -668,19 +686,19 @@ StubNetwork: struct {
 }
 
 // ---------------------------------------------------------------------------
-// Database (`DB`)
+// DB
 // ---------------------------------------------------------------------------
 
 #FX(DB, State)
 #Effect(parent: DB, access: .Replaces, action: "uses a database", default: HostDatabase)
-Database: trait {
+DB: trait {
     get_row: fn(self, key: String) -> String?,
     put_row: fn(self, key: String, value: String) -> Bool,
 }
 
 // Host database provider opening an on-disk or memory store via `core.db`.
 HostDatabase: struct {
-    impl Database {
+    impl DB {
         /// Opens a memory store; no row is ever found.
         ///
         /// ```jet
@@ -731,7 +749,7 @@ MemoryDatabase: struct {
         guard.value.copy()
     }
 
-    impl Database {
+    impl DB {
         /// The row stored at `key`, if any.
         ///
         /// ```jet
@@ -760,18 +778,18 @@ MemoryDatabase: struct {
 }
 
 // ---------------------------------------------------------------------------
-// ProcessRunner (`Exec`)
+// Exec
 // ---------------------------------------------------------------------------
 
 #FX(Exec, Time.Wait, State.Replace)
 #Effect(parent: Exec, access: .Replaces, irreversible: true, action: "starts other programs", default: HostProcessRunner)
-ProcessRunner: trait {
+Exec: trait {
     run_status: fn(self, argv: [String]) -> Int IOError!
 }
 
 // Host child-process runner backed by `core.process`.
 HostProcessRunner: struct {
-    impl ProcessRunner {
+    impl Exec {
         /// Runs `argv` and returns its exit code.
         ///
         /// ```jet
@@ -811,7 +829,7 @@ StubProcessRunner: struct {
         guard.value.copy()
     }
 
-    impl ProcessRunner {
+    impl Exec {
         /// Records `argv` and answers `exit_code`.
         ///
         /// ```jet

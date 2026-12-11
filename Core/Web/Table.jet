@@ -13,6 +13,12 @@ WebTableError: enum {
     Invalid,
 
     impl Display {
+        /// The caller-facing sentence for each table error.
+        ///
+        /// ```jet
+        /// error: WebTableError.NotFound
+        /// "{error}" // => Table row not found.
+        /// ```
         display: fn(self) -> String {
             if self == {
                 .NotFound -> "Table row not found."
@@ -22,6 +28,11 @@ WebTableError: enum {
     }
 
     impl Debug {
+        /// The diagnostic description of each table error.
+        ///
+        /// ```jet
+        /// WebTableError.Invalid.debug() // => web table error: invalid operation
+        /// ```
         debug: fn(self) -> String {
             if self == {
                 .NotFound -> "web table error: row not found"
@@ -98,53 +109,138 @@ WebTable: struct<T> {
     // Zero or one typed server loader; `with_server_page` replaces it.
     server_page: [fn(WebTableState) -> WebTablePage<T> WebTableError!],
 
+    /// Appends a column projection to this table.
+    ///
+    /// ```jet
+    /// ^table: new<WebTableFilter>("filters", [WebTableFilter]{WebTableFilter{column: "city", value: "Rome"}})
+    /// table.with_column(column<WebTableFilter>("column", "Column", fn(r: WebTableFilter) -> String { r.column.copy() }))
+    /// table.columns.len() // => 1
+    /// ```
     with_column: fn(^self, col: ^^WebTableColumn<T>) { with_column<T>(^self, col) }
 
+    /// Sets this table's active page index and page size.
+    ///
+    /// ```jet
+    /// ^table: new<String>("items", [String]{"a", "b", "c"})
+    /// table.paginate(1, 2)
+    /// table.state.page_index // => 1
+    /// table.state.page_size // => 2
+    /// ```
     paginate: fn(^self, index: Int, size: Int) { paginate<T>(^self, index, size) }
 
+    /// Returns the current projected page of rows for this table.
+    ///
+    /// ```jet
+    /// ^table: new<String>("items", [String]{"a", "b", "c"})
+    /// table.paginate(0, 2)
+    /// current: table.page() !! panic("bad page")
+    /// current.rows.len() // => 2
+    /// current.page_count // => 2
+    /// ```
     page: fn(self) -> WebTablePage<T> WebTableError! { page_state<T>(self)! }
 }
 
-// A new table is named, has no columns, and keys its rows by position unless a
-// key function is given.
+/// Creates a named table whose rows are keyed by their position (`"0"`, `"1"`, …).
+///
+/// ```jet
+/// table: new<String>("items", [String]{"alpha", "beta"})
+/// table.name // => items
+/// table.rows.len() // => 2
+/// ```
 new: fn<T>(name: String, rows: [T]) -> WebTable<T> {
     ^keyed: [WebTableRow<T>]{}
     loop i in 0..<rows.len() { keyed.push(WebTableRow<T>{key: "{i}", value: rows[i].copy()}) }
     WebTable<T>{name: name.copy(), columns: [WebTableColumn<T>]{}, rows: keyed, state: default_state(), server_page: [fn(WebTableState) -> WebTablePage<T> WebTableError!]{}}
 }
 
+/// Creates a named table whose row keys are computed by `key_fn`.
+///
+/// ```jet
+/// table: new_keyed<String, WebTableError>("items", [String]{"alpha", "beta"}, fn(row: String) -> String WebTableError! { Ok("k:{row}") }) !! panic("bad keys")
+/// table.rows[0].key // => k:alpha
+/// ```
 new_keyed: fn<T, E>(name: String, rows: [T], key_fn: fn(T) -> String E!) -> WebTable<T> E! {
     ^keyed: [WebTableRow<T>]{}
     loop row in rows { keyed.push(WebTableRow<T>{key: key_fn(row)!, value: row.copy()}) }
     WebTable<T>{name: name.copy(), columns: [WebTableColumn<T>]{}, rows: keyed, state: default_state(), server_page: [fn(WebTableState) -> WebTablePage<T> WebTableError!]{}}
 }
 
+/// Defines a table column for a field of row type `T`.
+///
+/// ```jet
+/// col: column<WebTableFilter>("value", "Value", fn(r: WebTableFilter) -> String { r.value.copy() })
+/// col.name // => value
+/// col.label // => Value
+/// ```
 column: fn<T>(#ColumnOf name: String, label: String, project: ^^fn(T) -> String) -> WebTableColumn<T> {
     WebTableColumn<T>{name: name.copy(), label: label.copy(), project: project.move()}
 }
 
-// A table holds its columns' projection functions, which Jet cannot
-// duplicate, so configuring and mutating calls edit the table in place
-// through write access instead of returning a second table.
+/// Appends a column projection to `table` in place.
+///
+/// ```jet
+/// ^table: new<WebTableFilter>("filters", [WebTableFilter]{WebTableFilter{column: "city", value: "Rome"}})
+/// with_column<WebTableFilter>(^table, column<WebTableFilter>("column", "Column", fn(r: WebTableFilter) -> String { r.column.copy() }))
+/// table.columns.len() // => 1
+/// ```
 with_column: fn<T>(table: ^WebTable<T>, col: ^^WebTableColumn<T>) { table.columns.push(col) }
 
+/// Switches `table` to server-side paging backed by `fetch`.
+///
+/// ```jet
+/// ^table: new<String>("items", [String]{})
+/// with_server_page<String>(^table, fn(st: WebTableState) -> WebTablePage<String> WebTableError! {
+///     Ok(WebTablePage<String>{rows: [String]{"a"}, row_keys: [String]{"k0"}, total_rows: 1, page_index: st.page_index, page_size: st.page_size, page_count: 1})
+/// })
+/// loaded: page_state<String>(table) !! panic("bad server page")
+/// loaded.rows[0] // => a
+/// ```
 with_server_page: fn<T>(table: ^WebTable<T>, fetch: ^^fn(WebTableState) -> WebTablePage<T> WebTableError!) {
     table.server_page = [fn(WebTableState) -> WebTablePage<T> WebTableError!]{fetch.move()}
     table.state.page_mode = WebTablePageMode.Server
 }
 
+/// Returns a copy of `table`'s current sort, filter, selection, and paging state.
+///
+/// ```jet
+/// table: new<String>("items", [String]{"a"})
+/// st: state<String>(table)
+/// st.page_size // => 25
+/// ```
 state: fn<T>(table: WebTable<T>) -> WebTableState { table.state.copy() }
 
+/// Summarizes `table`'s row count and paging configuration as JSON.
+///
+/// ```jet
+/// table: new<String>("items", [String]{"a", "b"})
+/// facts<String>(table) // => {"rows":2,"page":0,"page_size":25}
+/// ```
 facts: fn<T>(table: WebTable<T>) -> String {
     "{{\"rows\":{table.rows.len()},\"page\":{table.state.page_index},\"page_size\":{table.state.page_size}}}"
 }
 
+/// Returns the keys of all rows currently in `table` in order.
+///
+/// ```jet
+/// table: new<String>("items", [String]{"a", "b"})
+/// ks: keys<String>(table) !! panic("keys failed")
+/// ks.join(",") // => 0,1
+/// ```
 keys: fn<T>(table: WebTable<T>) -> [String] WebTableError! {
     ^out: [String]{}
     loop row in table.rows { out.push(row.key.copy()) }
     Ok(out)
 }
 
+/// Computes the current page of rows after filtering and sorting (or via server loader).
+///
+/// ```jet
+/// ^table: new<String>("items", [String]{"a", "b", "c"})
+/// paginate<String>(^table, 0, 2)
+/// p: page_state<String>(table) !! panic("bad page")
+/// p.rows.join(",") // => a,b
+/// p.page_count // => 2
+/// ```
 page_state: fn<T>(table: WebTable<T>) -> WebTablePage<T> WebTableError! {
     if table.state.page_size < 1 || table.state.page_size > C_MAX_TABLE_PAGE_SIZE || table.state.page_index < 0 || table.state.page_index > C_MAX_TABLE_INDEX {
         return Err(WebTableError.Invalid)
@@ -179,6 +275,12 @@ page_state: fn<T>(table: WebTable<T>) -> WebTablePage<T> WebTableError! {
     Ok(WebTablePage<T>{rows: visible, row_keys: row_keys, page_index: table.state.page_index, page_size: table.state.page_size, total_rows: rows.len(), page_count: (rows.len() + table.state.page_size - 1) /% table.state.page_size})
 }
 
+/// Returns a copy of `rows` sorted by the string key produced by `key_fn`.
+///
+/// ```jet
+/// ordered: sort<String, WebTableError>([String]{"c", "a", "b"}, false, fn(s: String) -> String WebTableError! { Ok(s.copy()) }) !! panic("sort failed")
+/// ordered.join(",") // => a,b,c
+/// ```
 sort: fn<T, E>(rows: [T], descending: Bool, key_fn: fn(T) -> String E!) -> [T] E! {
     ^out: copy_values<T>(rows)
     n: out.len()
@@ -199,6 +301,12 @@ sort: fn<T, E>(rows: [T], descending: Bool, key_fn: fn(T) -> String E!) -> [T] E
     out
 }
 
+/// Returns a copy of `rows` containing only elements for which `predicate` returns `true`.
+///
+/// ```jet
+/// kept: filter<String, WebTableError>([String]{"a", "bb", "ccc"}, fn(s: String) -> Bool WebTableError! { Ok(s.len() >= 2) }) !! panic("filter failed")
+/// kept.join(",") // => bb,ccc
+/// ```
 filter: fn<T, E>(rows: [T], predicate: fn(T) -> Bool E!) -> [T] E! {
     ^out: [T]{}
     loop row in rows {
@@ -207,6 +315,13 @@ filter: fn<T, E>(rows: [T], predicate: fn(T) -> Bool E!) -> [T] E! {
     out
 }
 
+/// Slices `rows` into page `index` of length `size`.
+///
+/// ```jet
+/// p: page<String>([String]{"a", "b", "c"}, 1, 2) !! panic("bad page")
+/// p.rows.join(",") // => c
+/// p.page_count // => 2
+/// ```
 page: fn<T>(rows: [T], index: Int, size: Int) -> WebTablePage<T> WebTableError! {
     if size < 1 || size > C_MAX_TABLE_PAGE_SIZE || index < 0 || index > C_MAX_TABLE_INDEX {
         return Err(WebTableError.Invalid)
@@ -224,22 +339,54 @@ page: fn<T>(rows: [T], index: Int, size: Int) -> WebTablePage<T> WebTableError! 
     Ok(WebTablePage<T>{rows: out, row_keys: row_keys, page_index: index, page_size: size, total_rows: rows.len(), page_count: (rows.len() + size - 1) /% size})
 }
 
+/// Updates `table`'s active sort column and direction, resetting to page 0.
+///
+/// ```jet
+/// ^table: new<WebTableFilter>("filters", [WebTableFilter]{WebTableFilter{column: "b", value: "2"}, WebTableFilter{column: "a", value: "1"}})
+/// with_column<WebTableFilter>(^table, column<WebTableFilter>("column", "Column", fn(r: WebTableFilter) -> String { r.column.copy() }))
+/// sort_by<WebTableFilter>(^table, "column", WebTableSortDirection.Ascending)
+/// p: page_state<WebTableFilter>(table) !! panic("bad page")
+/// p.rows[0].column // => a
+/// ```
 sort_by: fn<T>(table: ^WebTable<T>, name: String, direction: WebTableSortDirection) {
     table.state.sort = WebTableSort{column: name.copy(), descending: direction == WebTableSortDirection.Descending}
     table.state.page_index = 0
 }
 
+/// Sets a substring filter on column `name` and resets to page 0.
+///
+/// ```jet
+/// ^table: new<WebTableFilter>("filters", [WebTableFilter]{WebTableFilter{column: "city", value: "Rome"}, WebTableFilter{column: "city", value: "Oslo"}})
+/// with_column<WebTableFilter>(^table, column<WebTableFilter>("value", "Value", fn(r: WebTableFilter) -> String { r.value.copy() }))
+/// filter_by<WebTableFilter>(^table, "value", "Om")
+/// table.state.filter.value // => Om
+/// ```
 filter_by: fn<T>(table: ^WebTable<T>, name: String, value: String) {
     table.state.filter = WebTableFilter{column: name.copy(), value: value.copy()}
     table.state.page_index = 0
 }
 
-// Keep every other state field and clamp the boundary.
+/// Sets `table`'s page index and size, clamping both to valid bounds.
+///
+/// ```jet
+/// ^table: new<String>("items", [String]{"a", "b", "c"})
+/// paginate<String>(^table, 1, 2)
+/// table.state.page_index // => 1
+/// table.state.page_size // => 2
+/// ```
 paginate: fn<T>(table: ^WebTable<T>, index: Int, size: Int) {
     table.state.page_index = page_index(index)
     table.state.page_size = page_size(size)
 }
 
+/// Replaces all rows in `table` and clears paging, selection, and focus state.
+///
+/// ```jet
+/// ^table: new<String>("items", [String]{"old"})
+/// set_rows<String>(^table, [String]{"x", "y"}) !! panic("set_rows failed")
+/// table.rows.len() // => 2
+/// table.rows[0].value // => x
+/// ```
 set_rows: fn<T>(table: ^WebTable<T>, rows: [T]) WebTableError! {
     if rows.len() > C_MAX_TABLE_ROWS { return Err(WebTableError.Invalid) }
     ^keyed: [WebTableRow<T>]{}
@@ -251,6 +398,13 @@ set_rows: fn<T>(table: ^WebTable<T>, rows: [T]) WebTableError! {
     return Ok()
 }
 
+/// Marks the row with `key` as selected (`on: true`) or unselected (`on: false`).
+///
+/// ```jet
+/// ^table: new<String>("items", [String]{"a", "b"})
+/// set_selected<String>(^table, "1", true) !! panic("select failed")
+/// selected_keys<String>(table).join(",") // => 1
+/// ```
 set_selected: fn<T>(table: ^WebTable<T>, key: String, on: Bool) WebTableError! {
     if !has_key<T>(table.rows, key) { return Err(WebTableError.NotFound) }
     ^selected: [String]{}
@@ -261,6 +415,17 @@ set_selected: fn<T>(table: ^WebTable<T>, key: String, on: Bool) WebTableError! {
     table.state.selected = selected
 }
 
+/// Toggles selection for the row with `key`.
+///
+/// ```jet
+/// ^table: new<String>("items", [String]{"a", "b"})
+/// toggle_selection<String>(^table, "0") !! panic("toggle failed")
+/// first: selected_keys<String>(table).len()
+/// toggle_selection<String>(^table, "0") !! panic("toggle failed")
+/// second: selected_keys<String>(table).len()
+/// first // => 1
+/// second // => 0
+/// ```
 toggle_selection: fn<T>(table: ^WebTable<T>, key: String) WebTableError! {
     ^enabled: true
     loop item in table.state.selected {
@@ -269,22 +434,70 @@ toggle_selection: fn<T>(table: ^WebTable<T>, key: String) WebTableError! {
     set_selected<T>(^table, key, enabled)!
 }
 
+/// Sets keyboard focus to the row identified by `key`.
+///
+/// ```jet
+/// ^table: new<String>("items", [String]{"a", "b"})
+/// focus<String>(^table, "1") !! panic("focus failed")
+/// focused_key<String>(table) ?? "" // => 1
+/// ```
 focus: fn<T>(table: ^WebTable<T>, key: String) WebTableError! {
     if !has_key<T>(table.rows, key) { return Err(WebTableError.NotFound) }
     table.state.focus = key.copy()
 }
 
+/// Clears the currently focused row key on `table`.
+///
+/// ```jet
+/// ^table: new<String>("items", [String]{"a"})
+/// focus<String>(^table, "0") !! panic("focus failed")
+/// clear_focus<String>(^table)
+/// focused_key<String>(table) == None // => true
+/// ```
 clear_focus: fn<T>(table: ^WebTable<T>) { table.state.focus = "" }
 
+/// Returns the focused row key, or `None` when no row is focused.
+///
+/// ```jet
+/// ^table: new<String>("items", [String]{"a"})
+/// before: focused_key<String>(table) == None
+/// focus<String>(^table, "0") !! panic("focus failed")
+/// after: focused_key<String>(table) ?? ""
+/// before // => true
+/// after // => 0
+/// ```
 focused_key: fn<T>(table: WebTable<T>) -> String? {
     if table.state.focus.len() == 0 { return None }
     Val(table.state.focus.copy())
 }
 
+/// Deselects all rows in `table`.
+///
+/// ```jet
+/// ^table: new<String>("items", [String]{"a"})
+/// set_selected<String>(^table, "0", true) !! panic("select failed")
+/// clear_selection<String>(^table)
+/// selected_keys<String>(table).len() // => 0
+/// ```
 clear_selection: fn<T>(table: ^WebTable<T>) { table.state.selected = [String]{} }
 
+/// Returns the keys of all selected rows in `table`.
+///
+/// ```jet
+/// ^table: new<String>("items", [String]{"a", "b"})
+/// set_selected<String>(^table, "0", true) !! panic("select failed")
+/// selected_keys<String>(table).join(",") // => 0
+/// ```
 selected_keys: fn<T>(table: WebTable<T>) -> [String] { table.state.selected.copy() }
 
+/// Returns the full `WebTableRow` records for all selected keys in `table`.
+///
+/// ```jet
+/// ^table: new<String>("items", [String]{"alpha", "beta"})
+/// set_selected<String>(^table, "1", true) !! panic("select failed")
+/// picked: selected_rows<String>(table) !! panic("selected_rows failed")
+/// picked[0].value // => beta
+/// ```
 selected_rows: fn<T>(table: WebTable<T>) -> [WebTableRow<T>] WebTableError! {
     ^out: [WebTableRow<T>]{}
     ^seen: [String]{}
@@ -301,6 +514,14 @@ selected_rows: fn<T>(table: WebTable<T>) -> [WebTableRow<T>] WebTableError! {
     Ok(out)
 }
 
+/// Appends `row` to `table` with a fresh unique key and returns that key.
+///
+/// ```jet
+/// ^table: new<String>("items", [String]{"a"})
+/// key: insert_row<String>(^table, "b") !! panic("insert failed")
+/// key // => 1
+/// table.rows.len() // => 2
+/// ```
 insert_row: fn<T>(table: ^WebTable<T>, row: T) -> String WebTableError! {
     if table.rows.len() >= C_MAX_TABLE_ROWS { return Err(WebTableError.Invalid) }
     ^key: "{table.rows.len()}"
@@ -312,6 +533,13 @@ insert_row: fn<T>(table: ^WebTable<T>, row: T) -> String WebTableError! {
     Ok(key)
 }
 
+/// Replaces the row identified by `key` with `row`.
+///
+/// ```jet
+/// ^table: new<String>("items", [String]{"a"})
+/// replace_row<String>(^table, "0", "z") !! panic("replace failed")
+/// table.rows[0].value // => z
+/// ```
 replace_row: fn<T>(table: ^WebTable<T>, key: String, row: T) WebTableError! {
     loop i in 0..<table.rows.len() {
         if table.rows[i].key == key {
@@ -322,6 +550,13 @@ replace_row: fn<T>(table: ^WebTable<T>, key: String, row: T) WebTableError! {
     return Err(WebTableError.NotFound)
 }
 
+/// Transforms the row identified by `key` in place using `transform`.
+///
+/// ```jet
+/// ^table: new<String>("items", [String]{"a"})
+/// update_row<String, WebTableError>(^table, "0", fn(v: String) -> String WebTableError! { Ok("{v}!") }) !! panic("update failed")
+/// table.rows[0].value // => a!
+/// ```
 update_row: fn<T, E>(table: ^WebTable<T>, key: String, transform: fn(T) -> T E!) (E | WebTableError)! {
     loop i in 0..<table.rows.len() {
         if table.rows[i].key == key {
@@ -333,6 +568,14 @@ update_row: fn<T, E>(table: ^WebTable<T>, key: String, transform: fn(T) -> T E!)
     return Err(WebTableError.NotFound)
 }
 
+/// Removes and returns the row identified by `key`, updating selection, focus, and page bounds.
+///
+/// ```jet
+/// ^table: new<String>("items", [String]{"a", "b"})
+/// removed: remove_row<String>(^table, "0") !! panic("remove failed")
+/// removed // => a
+/// table.rows.len() // => 1
+/// ```
 remove_row: fn<T>(table: ^WebTable<T>, key: String) -> T WebTableError! {
     if table.rows.len() == 0 { return Err(WebTableError.NotFound) }
     ^remaining: [WebTableRow<T>]{}
@@ -365,8 +608,24 @@ remove_row: fn<T>(table: ^WebTable<T>, key: String) -> T WebTableError! {
     Ok(removed)
 }
 
+/// Moves `table` to page 0.
+///
+/// ```jet
+/// ^table: new<String>("items", [String]{"a", "b", "c"})
+/// paginate<String>(^table, 1, 2)
+/// first_page<String>(^table)
+/// table.state.page_index // => 0
+/// ```
 first_page: fn<T>(table: ^WebTable<T>) { table.state.page_index = 0 }
 
+/// Advances `table` to the next page when one exists.
+///
+/// ```jet
+/// ^table: new<String>("items", [String]{"a", "b", "c"})
+/// paginate<String>(^table, 0, 2)
+/// next_page<String>(^table)
+/// table.state.page_index // => 1
+/// ```
 next_page: fn<T>(table: ^WebTable<T>) {
     if table.state.page_size < 1 { table.state.page_size = 25 }
     if table.state.page_size > C_MAX_TABLE_PAGE_SIZE {
@@ -378,6 +637,14 @@ next_page: fn<T>(table: ^WebTable<T>) {
     if table.state.page_index + 1 < pages { table.state.page_index += 1 }
 }
 
+/// Moves `table` to its final page.
+///
+/// ```jet
+/// ^table: new<String>("items", [String]{"a", "b", "c", "d", "e"})
+/// paginate<String>(^table, 0, 2)
+/// last_page<String>(^table) !! panic("last_page failed")
+/// table.state.page_index // => 2
+/// ```
 last_page: fn<T>(table: ^WebTable<T>) WebTableError! {
     if table.state.page_size < 1 || table.state.page_size > C_MAX_TABLE_PAGE_SIZE {
         return Err(WebTableError.Invalid)
@@ -388,6 +655,15 @@ last_page: fn<T>(table: ^WebTable<T>) WebTableError! {
     table.state.page_index = pages - 1
 }
 
+/// Returns the slice of projected rows covered by `plan`'s `[start, end)` window.
+///
+/// ```jet
+/// table: new<String>("items", [String]{"a", "b", "c"})
+/// plan: core.web.virtual.plan(3, 40, 400, 80, 40, 0)
+/// rows: visible_rows<String>(table, plan) !! panic("visible_rows failed")
+/// rows.len() // => 2
+/// rows[0].value // => b
+/// ```
 visible_rows: fn<T>(table: WebTable<T>, plan: WebVirtualPlan) -> [WebTableRow<T>] WebTableError! {
     projected: projected_rows<T>(table)
     ^start: plan.start

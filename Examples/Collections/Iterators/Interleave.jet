@@ -24,6 +24,22 @@ checked: fn(name: String, xs: [Reading]) -> Iter<Reading> {
     })
 }
 
+// A non-fused `Iter<String>`: `zip` does not fuse its left source after the
+// right side ends, so re-pulling after the first `None` pulls `after` from the
+// underlying source (logging every pull, including the `None` boundary and any
+// post-`None` pull).
+non_fused: fn(name: String, before: [String], after: [String]) -> Iter<String> {
+    ^all: before.copy()
+    all.push("<none>")
+    loop extra in after { all.push(extra.copy()) }
+    ^gates: [Int]{}
+    loop _ in 0..<before.len() { gates.push(1) }
+    all.lazy().map(fn(x: String) {
+        if x == "<none>" { print("  pull {name} -> None") } else { print("  pull {name} -> Val({x})") }
+        x
+    }).zip_short(gates.lazy()).map(fn(pair: {a: String, b: Int}) { pair.a })
+}
+
 show: fn(label: String, items: ^^Stream<String>) {
     print("{label}:")
     ^out: [String]{}
@@ -39,6 +55,19 @@ run: fn() {
     show("empty first, longest", iter.interleave(traced("a", [String]{}), traced("b", ["b1", "b2"])))
     show("empty first, shortest", iter.interleave(traced("a", [String]{}), traced("b", ["b1", "b2"]), end: .Shortest))
     show("empty second, shortest", iter.interleave(traced("a", ["a1", "a2"]), traced("b", [String]{}), end: .Shortest))
+
+    // Non-fused source: a direct re-pull after `None` still pulls `p-after`
+    // from the underlying source, proving it is not fused; `interleave` stops
+    // pulling a spent source after its first `None` under both `.Longest` and
+    // `.Shortest`.
+    print("non-fused direct probe:")
+    ^probe: non_fused("p", ["p1"], ["p-after"])
+    _: probe.next()
+    _: probe.next()
+    _: probe.next()
+    show("non-fused second, longest", iter.interleave(traced("a", ["a1", "a2", "a3"]), non_fused("b", ["b1"], ["b-after"])))
+    show("non-fused second, shortest", iter.interleave(traced("a", ["a1", "a2", "a3"]), non_fused("b", ["b1"], ["b-after"]), end: .Shortest))
+    show("non-fused empty first, longest", iter.interleave(non_fused("a", [String]{}, ["a-after"]), traced("b", ["b1", "b2"])))
 
     // A stopping consumer stops the pulls: nothing after the third item.
     print("take 3:")

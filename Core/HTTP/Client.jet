@@ -82,6 +82,10 @@ Client: struct {
     __pins: Shared<ClientPins>?{None},
 
     /// The client with every policy at its safe default.
+    ///
+    /// ```jet
+    /// Client.new().http2 // => true
+    /// ```
     new: fn() -> Client {
         Client{
             method: "",
@@ -107,6 +111,10 @@ Client: struct {
     }
 
     /// Keep cookies in `jar`, one bounded store the client's clones share.
+    ///
+    /// ```jet
+    /// Client.new().cookies(.Memory).cookie_jar == Val(.Memory) // => true
+    /// ```
     cookies: fn(self, jar: CookieJar) -> Client {
         ^out: self.copy()
         out.cookie_jar = Val(jar)
@@ -118,6 +126,10 @@ Client: struct {
     /// `.Follow` policy also says whether credentials survive a same-origin
     /// hop and where a hop may go, which the other policies leave as they
     /// were.
+    ///
+    /// ```jet
+    /// Client.new().redirects(.Disabled).redirects // => 0
+    /// ```
     redirects: fn(self, policy: RedirectPolicy) -> Client {
         ^out: self.copy()
         out.redirects = redirect_limit(policy, C_MAX_REDIRECTS)
@@ -136,6 +148,10 @@ Client: struct {
     /// rule holds for IP-literal hosts and every redirect hop; HTTPS still
     /// names the original host for SNI and the certificate. A hop a proxy
     /// would carry is Policy, as the proxy picks the address.
+    ///
+    /// ```jet
+    /// Client.new().destinations(.Loopback).destinations == .Loopback // => true
+    /// ```
     destinations: fn(self, rule: DestinationPolicy) -> Client {
         ^out: self.copy()
         out.destinations = rule
@@ -146,6 +162,10 @@ Client: struct {
     }
 
     /// Enable the HTTP/2, HTTP/1.1 and HTTP/3 protocol families.
+    ///
+    /// ```jet
+    /// Client.new().protocols(false, true, false).http2 // => false
+    /// ```
     protocols: fn(self, http2: Bool, http1: Bool, http3: Bool) -> Client {
         ^out: self.copy()
         out.http2 = http2
@@ -157,6 +177,10 @@ Client: struct {
     /// The budgets, in milliseconds, for connecting, each read, the whole
     /// exchange, DNS, the TLS handshake, each write and the first response
     /// byte.
+    ///
+    /// ```jet
+    /// Client.new().timeouts(1000, 2000, 5000, 500, 1000, 2000, 2000).timeouts.len() // => 7
+    /// ```
     timeouts: fn(self, connect: Int, read: Int, total: Int, dns: Int, tls: Int, write: Int, first_byte: Int) -> Client {
         ^out: self.copy()
         out.timeouts = [Int]{connect, read, total, dns, tls, write, first_byte}
@@ -164,6 +188,10 @@ Client: struct {
     }
 
     /// Keep a response's raw content encoding instead of decoding it.
+    ///
+    /// ```jet
+    /// Client.new().raw_encoding().keep_encoding // => true
+    /// ```
     raw_encoding: fn(self) -> Client {
         ^out: self.copy()
         out.keep_encoding = true
@@ -171,6 +199,10 @@ Client: struct {
     }
 
     /// Take the proxy from the environment or one URL; `None` is no proxy.
+    ///
+    /// ```jet
+    /// Client.new().proxy(None).proxy_from_environment // => false
+    /// ```
     proxy: fn(self, policy: ProxyPolicy?) -> Client {
         ^out: self.copy()
         if policy == {
@@ -191,6 +223,10 @@ Client: struct {
     }
 
     /// Trust and identify on HTTPS sends as `config` says.
+    ///
+    /// ```jet
+    /// Client.new().tls(build_tls.ClientConfig{}).tls_config != None // => true
+    /// ```
     tls: fn(self, config: build_tls.ClientConfig) -> Client {
         ^out: self.copy()
         out.tls_config = Val(config.copy())
@@ -198,6 +234,10 @@ Client: struct {
     }
 
     /// Whether a redirect may go from HTTPS to HTTP.
+    ///
+    /// ```jet
+    /// Client.new().allow_http_downgrade(true).downgrade // => true
+    /// ```
     allow_http_downgrade: fn(self, allow: Bool) -> Client {
         ^out: self.copy()
         out.downgrade = allow
@@ -206,6 +246,10 @@ Client: struct {
 
     /// Which requests one stale pooled-connection failure retries; `None`
     /// retries none.
+    ///
+    /// ```jet
+    /// Client.new().retries(Val(.Idempotent)).retry == Val(.Idempotent) // => true
+    /// ```
     retries: fn(self, policy: RetryPolicy?) -> Client {
         ^out: self.copy()
         out.retry = policy.copy()
@@ -216,6 +260,12 @@ Client: struct {
     /// header of the same name wins), redirect and credential policy,
     /// downgrade and retry policy, proxy, protocols, timeouts (a request's
     /// own timeouts win), body decoding, TLS policy and cookie jar.
+    ///
+    /// ```jet
+    /// c: Client.new()
+    /// bad: if c.send(request("GET", "")) == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
+    /// bad // => true
+    /// ```
     send: fn(self, req: HTTPRequest) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
         client_send(req, client_policy(self))!
     }
@@ -284,17 +334,31 @@ Session: struct {
     proxy: String,
 }
 
-// The public request names build the Jet message; `send` runs the Jet
-// HTTP/1.1 exchange over core.net and core.net.tls.
+/// Sends an HTTP `GET` request to `url`.
+///
+/// ```jet
+/// bad: if get("") == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
+/// bad // => true
+/// ```
 get: fn(url: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     http.__request("GET", url).send()!
 }
 
+/// Sends an HTTP `POST` request with `body` to `url`.
+///
+/// ```jet
+/// bad: if post("", "hi") == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
+/// bad // => true
+/// ```
 post: fn(url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     http.__request("POST", url).__with_body(body).send()!
 }
 
-// The target is the URL's text, written or parsed.
+/// Builds an `HTTPRequest` for `method` and `url` without sending it.
+///
+/// ```jet
+/// request("GET", "https://example.com").method // => GET
+/// ```
 request: fn(method: String, url: String | URL) -[Net, Time.Wait]> HTTPRequest {
     if url == {
         .String(text) -> http.__request(method, text)
@@ -302,20 +366,41 @@ request: fn(method: String, url: String | URL) -[Net, Time.Wait]> HTTPRequest {
     }
 }
 
+/// Sends `req` with default client settings.
+///
+/// ```jet
+/// bad: if send(request("GET", "")) == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
+/// bad // => true
+/// ```
 send: fn(req: HTTPRequest) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! { req.send()! }
 
+/// Appends a default request header `name: value` to `client`.
+///
+/// ```jet
+/// header(Client.new(), "X-Trace", "1").headers.len() // => 1
+/// ```
 header: fn(client: Client, name: http.HeaderName, value: http.HeaderValue) -> Client {
     ^out: client.copy()
     out.headers = append_header(client.headers, "{name}: {value}")
     out
 }
 
+/// Sets or replaces the default header `name` on `client`.
+///
+/// ```jet
+/// set_header(Client.new(), "Accept", "application/json").headers.len() // => 1
+/// ```
 set_header: fn(client: Client, name: http.HeaderName, value: http.HeaderValue) -> Client {
     ^out: client.copy()
     out.headers = set_header_line(client.headers, name.__text, value.__text)
     out
 }
 
+/// Configures `client` to send requests through `proxy`.
+///
+/// ```jet
+/// with_proxy(Client.new(), Proxy{url: "http://127.0.0.1:8080"}).proxy // => http://127.0.0.1:8080
+/// ```
 with_proxy: fn(client: Client, proxy: Proxy) -> Client {
     ^out: client.copy()
     out.proxy = proxy.url.copy()
@@ -323,6 +408,11 @@ with_proxy: fn(client: Client, proxy: Proxy) -> Client {
     out
 }
 
+/// Limits `client` to at most `n` followed redirects (clamped to `0..=10`).
+///
+/// ```jet
+/// timeout_redirects(Client.new(), 3).redirects // => 3
+/// ```
 timeout_redirects: fn(client: Client, n: Int) -> Client {
     ^out: client.copy()
     out.redirects = redirect_limit(.Limited, n)
@@ -394,6 +484,11 @@ priv set_cookie: fn(cookies: [String], cookie: String) -> [String] {
     out
 }
 
+/// Joins valid `name=value` cookie pairs into a `Cookie` header value.
+///
+/// ```jet
+/// cookie_header([String]{"a=1", "b=2"}) // => a=1; b=2
+/// ```
 cookie_header: fn(cookies: [String]) -> String {
     ^s: ""
     ^first: true
@@ -407,6 +502,13 @@ cookie_header: fn(cookies: [String]) -> String {
     s
 }
 
+/// Sends an HTTP request using `s`'s headers, cookies, auth, proxy, retry, and redirect settings.
+///
+/// ```jet
+/// s: session() !! panic("session")
+/// bad: if session_request(s, "GET", "", "") == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
+/// bad // => true
+/// ```
 session_request: fn(s: Session, method: String, url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     if !valid_method(method) { return Err(.InvalidMethod) }
     if !valid_url(url) { return Err(.InvalidURL) }
@@ -492,6 +594,13 @@ priv stale_connection_error: fn(error: HTTPError) -> Bool {
     }
 }
 
+/// Resolves a `RedirectPolicy` and `fallback` to a hop count clamped to `0..=10`.
+///
+/// ```jet
+/// redirect_limit(.Disabled, 5) // => 0
+/// redirect_limit(.Limited, 4) // => 4
+/// redirect_limit(.All, 1) // => 10
+/// ```
 redirect_limit: fn(policy: RedirectPolicy, fallback: Int) -> Int {
     limit: if policy == {
         .Disabled -> 0
@@ -504,36 +613,92 @@ redirect_limit: fn(policy: RedirectPolicy, fallback: Int) -> Int {
     limit
 }
 
+/// Sends a `GET` request through session `s`.
+///
+/// ```jet
+/// s: session() !! panic("session")
+/// bad: if session_get(s, "") == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
+/// bad // => true
+/// ```
 session_get: fn(s: Session, url: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     session_request(s, "GET", url, "")!
 }
 
+/// Sends a `POST` request with `body` through session `s`.
+///
+/// ```jet
+/// s: session() !! panic("session")
+/// bad: if session_post(s, "", "hi") == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
+/// bad // => true
+/// ```
 session_post: fn(s: Session, url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     session_request(s, "POST", url, body)!
 }
 
+/// Sends a `PUT` request with `body` through session `s`.
+///
+/// ```jet
+/// s: session() !! panic("session")
+/// bad: if session_put(s, "", "hi") == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
+/// bad // => true
+/// ```
 session_put: fn(s: Session, url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     session_request(s, "PUT", url, body)!
 }
 
+/// Sends a `PATCH` request with `body` through session `s`.
+///
+/// ```jet
+/// s: session() !! panic("session")
+/// bad: if session_patch(s, "", "hi") == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
+/// bad // => true
+/// ```
 session_patch: fn(s: Session, url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     session_request(s, "PATCH", url, body)!
 }
 
+/// Sends a `DELETE` request through session `s`.
+///
+/// ```jet
+/// s: session() !! panic("session")
+/// bad: if session_delete(s, "") == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
+/// bad // => true
+/// ```
 session_delete: fn(s: Session, url: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     session_request(s, "DELETE", url, "")!
 }
 
+/// Sends a `HEAD` request through session `s`.
+///
+/// ```jet
+/// s: session() !! panic("session")
+/// bad: if session_head(s, "") == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
+/// bad // => true
+/// ```
 session_head: fn(s: Session, url: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     session_request(s, "HEAD", url, "")!
 }
 
+/// Sends a JSON `POST` request with `Content-Type` and `Accept` set to `application/json`.
+///
+/// ```jet
+/// s: session() !! panic("session")
+/// bad: if session_json(s, "", "{{}}") == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
+/// bad // => true
+/// ```
 session_json: fn(s: Session, url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     h: session_plus_header(s, "Content-Type", "application/json")
     accept_session: session_plus_header(h, "Accept", "application/json")
     session_post(accept_session, url, body)!
 }
 
+/// Sends a form-encoded `POST` request with `Content-Type: application/x-www-form-urlencoded`.
+///
+/// ```jet
+/// s: session() !! panic("session")
+/// bad: if session_form(s, "", "a=1") == { .Err(.InvalidURL) -> true, .Ok(_) | .Err(_) -> false }
+/// bad // => true
+/// ```
 session_form: fn(s: Session, url: String, body: String) -[Net, Time, Rand, Env.Read, FS.Read, State]> HTTPResponse HTTPError! {
     h: session_plus_header(s, "Content-Type", "application/x-www-form-urlencoded")
     session_post(h, url, body)!
@@ -554,17 +719,36 @@ priv request_once: fn(s: Session, method: String, url: String, body: String, hea
     req.send()!
 }
 
+/// Sets the default `User-Agent` header on `client`.
+///
+/// ```jet
+/// user_agent(Client.new(), "jet-demo/1").headers.len() // => 1
+/// ```
 user_agent: fn(client: Client, name: http.HeaderValue) -> Client {
     set_header(client, "User-Agent", name)
 }
 
-// "Bearer " before a checked value is a checked value.
+/// Sets the default `Authorization: Bearer <token>` header on `client`.
+///
+/// ```jet
+/// bearer(Client.new(), "tok123").headers.len() // => 1
+/// ```
 bearer: fn(client: Client, token: http.HeaderValue) -> Client {
     set_header(client, "Authorization", http.HeaderValue{__text: http.bearer_auth(token.__text)})
 }
 
+/// Sets the default `Accept` header on `client`.
+///
+/// ```jet
+/// accept(Client.new(), "application/json").headers.len() // => 1
+/// ```
 accept: fn(client: Client, mime: http.HeaderValue) -> Client { set_header(client, "Accept", mime) }
 
+/// Sets the default `Content-Type` header on `client`.
+///
+/// ```jet
+/// content_type(Client.new(), "application/json").headers.len() // => 1
+/// ```
 content_type: fn(client: Client, mime: http.HeaderValue) -> Client {
     set_header(client, "Content-Type", mime)
 }
@@ -852,15 +1036,22 @@ priv BuildNumber: struct {
     big: Bool,
 }
 
-// The 4 or 16 network-order octets of each address `host` (one [..] pair
-// removed) resolves to on `port`, in resolver order, once the effect scopes
-// in force admit the host; else an Err whose message is the refusal or the
-// resolver's message. The build host resolves through it (JetCLI
-// BuildHTTPTransport, Jetpack Publication and PackageFetch).
+/// Resolves `host` and `port` into network-order IPv4/IPv6 byte arrays admitted by active effect scopes.
+///
+/// ```jet
+/// addrs: jet_http_build_resolve("127.0.0.1", 80) !! panic("resolve")
+/// addrs.len() >= 1 // => true
+/// ```
 jet_http_build_resolve: fn(host: String, port: Int) -[Net, Time.Wait]> [[U8]] Err! {
     net_rt.build_resolve(host, port)!
 }
 
+/// Performs a bounded HTTP/1.1 GET against pre-resolved `addresses` for build-time fetches.
+///
+/// ```jet
+/// bad: if jet_http_build_get("127.0.0.1", "127.0.0.1", "/", false, [[U8]]{}, -1, 100, 1024) == { .Err(_) -> true, .Ok(_) -> false }
+/// bad // => true
+/// ```
 jet_http_build_get: fn(host: String, authority: String, target: String, secure: Bool, addresses: [[U8]], port: Int, timeout_ms: Int, limit: Int) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> [[U8]] __BuildHTTPFailure! {
     if port < 0 || port > 65535 || timeout_ms < 0 || limit < 0 {
         return Err(build_fail("out of range integral type conversion attempted"))

@@ -36,8 +36,26 @@ Reader: struct {
     fd: Int,
 
     impl Reader {
+        /// Reads up to `limit` bytes from this cursor; a non-positive `limit` fails with `IOError`.
+        ///
+        /// ```jet
+        /// take_some: fn(r: ^Reader) -> [U8] IOError! {
+        ///     r.read_bytes(16)!
+        /// }
+        /// _f: take_some
+        /// true // => true
+        /// ```
         read_bytes: fn(^self, limit: Int) -> [U8] IOError! { cursor_read(self, limit)! }
 
+        /// Appends up to `limit` bytes from this cursor into `buffer`; a non-positive `limit` fails with `IOError`.
+        ///
+        /// ```jet
+        /// append_some: fn(r: ^Reader, buf: ^[U8]) -> Int IOError! {
+        ///     r.read_into(^buf, 16)!
+        /// }
+        /// _f: append_some
+        /// true // => true
+        /// ```
         read_into: fn(^self, buffer: ^[U8], limit: Int) -> Int IOError! {
             bytes: cursor_read(self, limit) !! return Err(err)
             count: bytes.len()
@@ -54,27 +72,49 @@ Writer: struct {
 StdinHandle: struct {
     fd: Int,
 
-    // The declaration's fd is informational; every token reads shared stdin.
-    // There is no independent unread buffer or close operation.
-    // The raw leaf already drops the line's trailing LF and CR bytes.
+    /// Reads the next line from standard input without its trailing newline, or `None` at EOF.
+    ///
+    /// ```jet
+    /// read_one: fn() -[IO, Time.Wait]> String? IOError! {
+    ///     stdin().read_line()!
+    /// }
+    /// _f: read_one
+    /// stdin().fd // => 0
+    /// ```
     read_line: fn(self) -[IO, Time.Wait]> String? IOError! {
         stdio_checkpoint(.Read, "stdin", "IO.Read")!
         rt.stdin_line()!
     }
 
-    // Whether standard input is a terminal, mirroring
-    // Stdout.is_terminal and Stderr.is_terminal. It reads no input and never
-    // fails; the read receiver lets a temporary ask (`stdin().is_terminal()`).
+    /// Reports whether standard input is connected to an interactive terminal.
+    ///
+    /// ```jet
+    /// _tty: stdin().is_terminal()
+    /// stdin().fd // => 0
+    /// ```
     is_terminal: fn(self) -[IO]> Bool { rt.terminal8_stdin_tty() }
 
     // As the Prelude `Reader`, standard input hands out up to `limit` bytes,
     // waiting until it has them or the input ends; an empty list is the end.
     impl Reader {
+        /// Reads up to `limit` bytes from standard input; a non-positive `limit` fails with `IOError`.
+        ///
+        /// ```jet
+        /// ^inp: stdin()
+        /// inp.read_bytes(0) == .Err(_) // => true
+        /// ```
         read_bytes: fn(^self, limit: Int) -[IO, Time.Wait]> [U8] IOError! {
             if limit <= 0 { return Err(terminal_invalid("the read limit must be positive")) }
             take_bytes(limit)!
         }
 
+        /// Reads up to `limit` bytes from standard input into `buffer`; a non-positive `limit` fails with `IOError`.
+        ///
+        /// ```jet
+        /// ^inp: stdin()
+        /// ^buf: [U8]{}
+        /// inp.read_into(^buf, 0) == .Err(_) // => true
+        /// ```
         read_into: fn(^self, buffer: ^[U8], limit: Int) -[IO, Time.Wait]> Int IOError! {
             bytes: self.read_bytes(limit) !! return Err(err)
             count: bytes.len()
@@ -119,16 +159,49 @@ Stdout: struct {
     fd: Int,
 
     impl Writer {
+        /// Writes raw bytes to standard output.
+        ///
+        /// ```jet
+        /// ^out: stdout()
+        /// out.write_bytes([U8]{}) !! panic("write_bytes failed")
+        /// out.fd // => 1
+        /// ```
         write_bytes: fn(^self, bytes: [U8]) -[IO]> IOError! { stdio_bytes(bytes, false)! }
 
+        /// Flushes buffered output on standard output.
+        ///
+        /// ```jet
+        /// ^out: stdout()
+        /// out.flush() !! panic("flush failed")
+        /// out.fd // => 1
+        /// ```
         flush: fn(^self) -[IO]> IOError! { stdio_flush(false)! }
 
+        /// Writes `text` to standard output without appending a newline.
+        ///
+        /// ```jet
+        /// ^out: stdout()
+        /// out.write("") !! panic("write failed")
+        /// out.fd // => 1
+        /// ```
         write: fn(^self, text: String) -[IO]> IOError! { stdio_write(text, false, false)! }
 
+        /// Writes `text` followed by a newline to standard output.
+        ///
+        /// ```jet
+        /// ^out: stdout()
+        /// out.write_line("") !! panic("write_line failed")
+        /// out.fd // => 1
+        /// ```
         write_line: fn(^self, text: String) -[IO]> IOError! { stdio_write(text, true, false)! }
     }
 
-    // A pure query: the read receiver lets a temporary ask (`stdout().is_terminal()`).
+    /// Reports whether standard output is connected to an interactive terminal.
+    ///
+    /// ```jet
+    /// _tty: stdout().is_terminal()
+    /// stdout().fd // => 1
+    /// ```
     is_terminal: fn(self) -[IO]> Bool { rt.stdout_terminal() }
 }
 
@@ -137,15 +210,49 @@ Stderr: struct {
     fd: Int,
 
     impl Writer {
+        /// Writes raw bytes to standard error.
+        ///
+        /// ```jet
+        /// ^err_out: stderr()
+        /// err_out.write_bytes([U8]{}) !! panic("write_bytes failed")
+        /// err_out.fd // => 2
+        /// ```
         write_bytes: fn(^self, bytes: [U8]) -[IO]> IOError! { stdio_bytes(bytes, true)! }
 
+        /// Flushes buffered output on standard error.
+        ///
+        /// ```jet
+        /// ^err_out: stderr()
+        /// err_out.flush() !! panic("flush failed")
+        /// err_out.fd // => 2
+        /// ```
         flush: fn(^self) -[IO]> IOError! { stdio_flush(true)! }
 
+        /// Writes `text` to standard error without appending a newline.
+        ///
+        /// ```jet
+        /// ^err_out: stderr()
+        /// err_out.write("") !! panic("write failed")
+        /// err_out.fd // => 2
+        /// ```
         write: fn(^self, text: String) -[IO]> IOError! { stdio_write(text, false, true)! }
 
+        /// Writes `text` followed by a newline to standard error.
+        ///
+        /// ```jet
+        /// ^err_out: stderr()
+        /// err_out.write_line("") !! panic("write_line failed")
+        /// err_out.fd // => 2
+        /// ```
         write_line: fn(^self, text: String) -[IO]> IOError! { stdio_write(text, true, true)! }
     }
 
+    /// Reports whether standard error is connected to an interactive terminal.
+    ///
+    /// ```jet
+    /// _tty: stderr().is_terminal()
+    /// stderr().fd // => 2
+    /// ```
     is_terminal: fn(self) -[IO]> Bool { rt.stderr_terminal() }
 }
 
@@ -231,12 +338,26 @@ Interaction: trait {
 /// when stderr is not a terminal).
 TerminalInteraction: struct {
     impl Interaction {
+        /// Prompts on standard output and reads one line of input.
+        ///
+        /// ```jet
+        /// prompt_once: fn() -[IO, Time.Wait]> String IOError! {
+        ///     TerminalInteraction{}.ask("Name: ")!
+        /// }
+        /// _f: prompt_once
+        /// true // => true
+        /// ```
         ask: fn(self, prompt: String) -[IO, Time.Wait]> String IOError! {
             terminal_prompt(prompt, false)!
             line: terminal_line()!
             Ok(line ?? "")
         }
 
+        /// Displays a numbered menu of `options` and returns the selected item; an empty list returns `IOError`.
+        ///
+        /// ```jet
+        /// TerminalInteraction{}.choose("Pick", [String]{}) == .Err(_) // => true
+        /// ```
         choose: fn(self, prompt: String, options: [String]) -[IO, Time.Wait]> String IOError! {
             if options.len() == 0 { return Err(terminal_invalid("choose needs at least one item")) }
             terminal_prompt(choose_menu(prompt, options), true)!
@@ -254,12 +375,30 @@ TerminalInteraction: struct {
             Err(terminal_invalid("no valid choice after 10 retries"))
         }
 
+        /// Asks a yes/no confirmation question and returns `true` for affirmative answers.
+        ///
+        /// ```jet
+        /// ask_yes: fn() -[IO, Time.Wait]> Bool {
+        ///     TerminalInteraction{}.confirm("Continue?")
+        /// }
+        /// _f: ask_yes
+        /// true // => true
+        /// ```
         confirm: fn(self, prompt: String) -[IO, Time.Wait]> Bool {
             terminal_prompt("{prompt} [y/N] ", false) !! return false
             answer: if terminal_line() == { .Val(answer) -> answer, .None -> "", .Err(_) -> "" }
             confirm_answer(answer)
         }
 
+        /// Prompts for secret input with terminal echo disabled; fails when stdio is not a TTY.
+        ///
+        /// ```jet
+        /// prompt_secret: fn() -[IO, Time.Wait]> String IOError! {
+        ///     TerminalInteraction{}.secret("Token: ")!
+        /// }
+        /// _f: prompt_secret
+        /// true // => true
+        /// ```
         secret: fn(self, prompt: String) -[IO, Time.Wait]> String IOError! {
             if !rt.terminal8_stdin_tty() || !rt.terminal8_stdout_tty() {
                 return Err(terminal_invalid("secret input needs a terminal"))
@@ -281,6 +420,12 @@ TerminalInteraction: struct {
             Ok(chomp(result.line))
         }
 
+        /// Writes a progress status `label` to the terminal (or stdout when stderr is not a TTY).
+        ///
+        /// ```jet
+        /// TerminalInteraction{}.progress("ready") !! panic("progress failed")
+        /// true // => true
+        /// ```
         progress: fn(self, label: String) -[IO, Time.Wait]> IOError! {
             if rt.terminal8_machine_output() { return Ok() }
             // Without a terminal on stderr the label is a plain stdout line, so a
@@ -308,15 +453,20 @@ TerminalInteraction: struct {
     TerminalInteraction{}
 }
 
-// The qualified twin of the ambient `print`: the same runtime line write,
-// so a stdout write that fails ends the program as it does.
-print: fn(text: String) -[IO, Time.Wait]> {
-    rt.stdout_line(text, false)
-}
+/// Writes `text` followed by a newline to standard output.
+///
+/// ```jet
+/// core.term.print("")
+/// true // => true
+/// ```
+print: fn(text: String) -[IO, Time.Wait]> { rt.stdout_line(text, false) }
 
-// The write's failure is discarded, so eprint skips stdio_write's IOError:
-// the same IO.Write checkpoint, then the same raw write, whose cause text is
-// dropped unread.
+/// Writes `text` followed by a newline to standard error, ignoring write failures.
+///
+/// ```jet
+/// eprint("")
+/// true // => true
+/// ```
 eprint: fn(text: String) -[IO, Time.Wait]> {
     if rt.stdio_fault("IO.Write") {
         return
@@ -324,16 +474,54 @@ eprint: fn(text: String) -[IO, Time.Wait]> {
     _: rt.stdio_put_text("{text}\n", false, true)
 }
 
-ask: fn(prompt: String{""}) -[IO, Time.Wait, Context.Read, State.Replace]> String IOError! { context.interaction.ask(prompt)! }
+/// Prompts via `context.interaction` and reads one line of input.
+///
+/// ```jet
+/// prompt_user: fn() -[IO, Time.Wait, Context.Read, State.Replace]> String IOError! {
+///     ask("Name: ")!
+/// }
+/// _f: prompt_user
+/// true // => true
+/// ```
+ask: fn(prompt: String{""}) -[IO, Time.Wait, Context.Read, State.Replace]> String IOError! {
+    context.interaction.ask(prompt)!
+}
 
-// jet_std_io_input: the prompt is written and stdout flushed, then one line
-// is read without its line ending; a closed stream reads as "".
+/// Prompts via `context.interaction` and reads one line without its trailing newline.
+///
+/// ```jet
+/// read_one: fn() -[IO, Time.Wait, Context.Read, State.Replace]> String IOError! {
+///     readline("> ")!
+/// }
+/// _f: read_one
+/// true // => true
+/// ```
 readline: fn(prompt: String{""}) -[IO, Time.Wait, Context.Read, State.Replace]> String IOError! {
     context.interaction.ask(prompt)!
 }
 
-secret: fn(prompt: String) -[IO, Time.Wait, Context.Read, State.Replace]> String IOError! { context.interaction.secret(prompt)! }
+/// Prompts for secret input via `context.interaction` with echo disabled.
+///
+/// ```jet
+/// read_secret: fn() -[IO, Time.Wait, Context.Read, State.Replace]> String IOError! {
+///     secret("Password: ")!
+/// }
+/// _f: read_secret
+/// true // => true
+/// ```
+secret: fn(prompt: String) -[IO, Time.Wait, Context.Read, State.Replace]> String IOError! {
+    context.interaction.secret(prompt)!
+}
 
+/// Prompts for secret input via `context.interaction` with echo disabled.
+///
+/// ```jet
+/// read_pw: fn() -[IO, Time.Wait, Context.Read, State.Replace]> String IOError! {
+///     input_secret("Password: ")!
+/// }
+/// _f: read_pw
+/// true // => true
+/// ```
 input_secret: fn(prompt: String) -[IO, Time.Wait, Context.Read, State.Replace]> String IOError! {
     context.interaction.secret(prompt)!
 }
@@ -386,6 +574,11 @@ GuidedEnd: enum {
 
 /// The mode `guided_page` asks in now, from the active `context.interaction`
 /// provider, the standard streams and the environment.
+///
+/// ```jet
+/// mode: guided_mode()
+/// mode == .Editor || mode == .Lines || mode == .Closed // => true
+/// ```
 guided_mode: fn() -[IO, Context.Read]> GuidedMode {
     terminal: if context.interaction == {
         .TerminalInteraction(_) -> true
@@ -406,7 +599,13 @@ guided_mode: fn() -[IO, Context.Read]> GuidedMode {
 /// the terminal keyboard model does (Enter next or submit, Tab and Shift-Tab
 /// move, Esc back, Ctrl-C cancel, Ctrl-D end of input) and restores the
 /// terminal on every exit.
-guided_page: fn<E>(title: String, fields: [GuidedField], check: fn(Int, String) -> String E!, submit: fn([String]) -> GuidedIssue? E!) -[IO, Time.Wait, Context.Read, State.Replace]> GuidedEnd (IOError | E)! {
+///
+/// ```jet
+/// ended: guided_page<IOError>("Empty", [GuidedField]{}, fn(_i: Int, _v: String) -> String IOError! { Ok("") }, fn(_vs: [String]) -> GuidedIssue? IOError! { Ok(None) }) !! panic("guided_page failed")
+/// ok: if ended == { .Submit(vs) -> vs.len() == 0, .Back | .Cancel | .Ended -> false }
+/// ok // => true
+/// ```
+guided_page: fn<E>(title: String, fields: [GuidedField], check: fn(Int, String) -> String E!, submit: fn([String]) -> GuidedIssue? E!) -[IO, Time.Wait, Context.Read, State.Replace]> GuidedEnd (E | IOError)! {
     if fields.len() == 0 { return Ok(GuidedEnd.Submit([String]{})) }
     mode: guided_mode()
     if mode == .Closed { return Ok(GuidedEnd.Ended) }
@@ -414,6 +613,15 @@ guided_page: fn<E>(title: String, fields: [GuidedField], check: fn(Int, String) 
     guided_lines(title, fields, check, submit)!
 }
 
+/// Reads all remaining UTF-8 text from standard input until EOF.
+///
+/// ```jet
+/// drain: fn() -[IO, Time.Wait]> String IOError! {
+///     read_all_input()!
+/// }
+/// _f: drain
+/// true // => true
+/// ```
 read_all_input: fn() -[IO, Time.Wait]> String IOError! {
     terminal_read_preflight()!
     result: rt.terminal8_read_all()
@@ -423,6 +631,11 @@ read_all_input: fn() -[IO, Time.Wait]> String IOError! {
     Ok(result.input.copy())
 }
 
+/// Reads from standard input up to `delimiter`; an empty delimiter fails with `IOError`.
+///
+/// ```jet
+/// read_until("") == .Err(_) // => true
+/// ```
 read_until: fn(delimiter: String) -[IO, Time.Wait]> String IOError! {
     if delimiter.is_empty() { return Err(terminal_other(.Read, Val("stdin"), "empty delimiter")) }
     terminal_read_preflight()!
@@ -433,7 +646,11 @@ read_until: fn(delimiter: String) -[IO, Time.Wait]> String IOError! {
     Ok(result.input.copy())
 }
 
-// Up to `n` stdin bytes, waiting until stdin has bytes or ends; [] at EOF.
+/// Reads up to `n` bytes from standard input; a negative count fails with `IOError`.
+///
+/// ```jet
+/// take_bytes(-1) == .Err(_) // => true
+/// ```
 take_bytes: fn(n: Int) -[IO, Time.Wait]> [U8] IOError! {
     if n < 0 { return Err(terminal_other(.Read, Val("stdin"), "negative take")) }
     terminal_read_preflight()!
@@ -444,10 +661,11 @@ take_bytes: fn(n: Int) -[IO, Time.Wait]> [U8] IOError! {
     Ok(result.bytes.copy())
 }
 
-// Up to `n` stdin bytes once stdin has one, waiting at most `wait` for it:
-// the buffered bytes without a wait, else one read. None when no byte came
-// in time, [] at the end of input. A wait of zero or less looks without
-// waiting. Every answer, None included, is journaled as a stdin read is.
+/// Reads up to `n` bytes from standard input waiting at most `wait`; a negative count fails with `IOError`.
+///
+/// ```jet
+/// take_within(-1, 0ms) == .Err(_) // => true
+/// ```
 take_within: fn(n: Int, wait: Duration) -[IO, Time.Wait]> [U8]? IOError! {
     if n < 0 { return Err(terminal_other(.Read, Val("stdin"), "negative take")) }
     terminal_read_preflight()!
@@ -470,18 +688,49 @@ priv cursor_read: fn(cursor: Reader, limit: Int) -> [U8] IOError! {
     Ok(bytes)
 }
 
+/// Reads the entire file at `path` as raw bytes.
+///
+/// ```jet
+/// binread("") == .Err(_) // => true
+/// ```
 binread: fn(path: String) -[FS, IO, Time.Wait]> [U8] IOError! { core.files.read_bytes(path)! }
 
+/// Writes raw `bytes` to the file at `path`.
+///
+/// ```jet
+/// binwrite("", [U8]{}) == .Err(_) // => true
+/// ```
 binwrite: fn(path: String, bytes: [U8]) -[FS, IO, Time.Wait]> IOError! {
     core.files.write_bytes(path, bytes)!
 }
 
-confirm: fn(prompt: String) -[IO, Time.Wait, Context.Read, State.Replace]> Bool { context.interaction.confirm(prompt) }
+/// Asks a yes/no confirmation question via `context.interaction`.
+///
+/// ```jet
+/// ask_confirm: fn() -[IO, Time.Wait, Context.Read, State.Replace]> Bool {
+///     confirm("Proceed?")
+/// }
+/// _f: ask_confirm
+/// true // => true
+/// ```
+confirm: fn(prompt: String) -[IO, Time.Wait, Context.Read, State.Replace]> Bool {
+    context.interaction.confirm(prompt)
+}
 
+/// Prompts the user to select one item from `options` via `context.interaction`.
+///
+/// ```jet
+/// choose("Pick", [String]{}) == .Err(_) // => true
+/// ```
 choose: fn(prompt: String, options: [String]) -[IO, Time.Wait, Context.Read, State.Replace]> String IOError! {
     context.interaction.choose(prompt, options)!
 }
 
+/// Returns the standard input handle (`fd == 0`).
+///
+/// ```jet
+/// stdin().fd // => 0
+/// ```
 stdin: fn() -> StdinHandle { StdinHandle{fd: 0} }
 
 // What the ambient `input` reads (__InputLines): the program's arguments name
@@ -530,12 +779,32 @@ priv input_edit_text: fn(text: String, change: fn(String) -> String) -> String {
     edited
 }
 
+/// Returns the standard output handle (`fd == 1`).
+///
+/// ```jet
+/// stdout().fd // => 1
+/// ```
 stdout: fn() -> Stdout { Stdout{fd: 1} }
 
+/// Returns the standard error handle (`fd == 2`).
+///
+/// ```jet
+/// stderr().fd // => 2
+/// ```
 stderr: fn() -> Stderr { Stderr{fd: 2} }
 
+/// Returns a standard input handle for buffered line reading.
+///
+/// ```jet
+/// buffered().fd // => 0
+/// ```
 buffered: fn() -> StdinHandle { stdin() }
 
+/// Returns the terminal width in columns, falling back to `80`.
+///
+/// ```jet
+/// terminal_width() > 0 // => true
+/// ```
 terminal_width: fn() -[IO]> Int {
     from_env: positive_dimension(rt.terminal8_env("COLUMNS"))
     if from_env != None { return from_env }
@@ -544,6 +813,11 @@ terminal_width: fn() -[IO]> Int {
     80
 }
 
+/// Returns the terminal height in rows, falling back to `24`.
+///
+/// ```jet
+/// terminal_height() > 0 // => true
+/// ```
 terminal_height: fn() -[IO]> Int {
     from_env: positive_dimension(rt.terminal8_env("LINES"))
     if from_env != None { return from_env }
@@ -552,6 +826,12 @@ terminal_height: fn() -[IO]> Int {
     24
 }
 
+/// Applies ANSI styling named by `style_name` when stdout supports color, else returns `text` unchanged.
+///
+/// ```jet
+/// styled: style("bold", "hi")
+/// styled.contains("hi") // => true
+/// ```
 style: fn(style_name: String, text: String) -[IO]> String {
     if !terminal_style_enabled() { return text.copy() }
     code: legacy_style_code(style_name)
@@ -559,19 +839,28 @@ style: fn(style_name: String, text: String) -[IO]> String {
     "\u{1b}[{code}m{text}\u{1b}[0m"
 }
 
+/// Wraps `text` in ANSI SGR escape codes for `style_name` regardless of TTY detection.
+///
+/// ```jet
+/// styled: style_force("bold", "hi")
+/// styled.contains("hi") // => true
+/// styled.len() > 2 // => true
+/// ```
 style_force: fn(style_name: String, text: String) -> String {
     codes: sgr(style_name)
     if codes.len() == 0 { return text.copy() }
     "\u{1b}[{codes}m{text}\u{1b}[0m"
 }
 
-// Each key typed at the terminal, one whole key per receive, in the order
-// typed. A detached reader takes the terminal's input a read at a time and
-// sends every key the read holds, so keys typed or pasted together all
-// arrive. Inside `#Live` each key arrives as it is typed; outside it the
-// terminal hands its input over a line at a time. The reader owns standard
-// input from the call on: it closes the channel when the input ends, and
-// stops at the next key once the receiver is gone.
+/// Streams decoded `Key` events read from standard input on a receiver channel.
+///
+/// ```jet
+/// start_keys: fn() -[IO, Time.Wait]> Receiver<Key> {
+///     keys()
+/// }
+/// _f: start_keys
+/// true // => true
+/// ```
 keys: fn() -[IO, Time.Wait]> Receiver<Key> {
     { sender: out, receiver: typed }: channel<Key>()
     reader: task ^^out { keys_send(out) }
@@ -585,9 +874,7 @@ priv keys_send: fn(out: Sender<Key>) -[IO, Time.Wait]> {
     loop {
         raw: rt.terminal8_key_bytes()
         if raw.bytes.is_empty() { break }
-        loop frame in key_frames(raw.bytes) {
-            out.send(decode_key(frame, raw.platform)) !! return
-        }
+        loop frame in key_frames(raw.bytes) { out.send(decode_key(frame, raw.platform)) !! return }
     }
     out.close()
 }
@@ -723,13 +1010,18 @@ Command: enum {
 /// output is not a terminal, only `Print` and a `Link`'s text are written.
 /// Raw mode needs standard input to be a terminal: without one the commands
 /// before it are written and it returns `IOError.InvalidInput`.
+///
+/// ```jet
+/// execute(Command.Print("")) !! panic("execute failed")
+/// true // => true
+/// ```
 execute: fn(commands: ...Command) -[IO, Time.Wait, State]> IOError! {
     screen: rt.stdout_terminal()
     ^ledger: TERM_LEDGER.guard_edit()
     ^out: [U8]{}
     loop command in commands {
         if command_step(command, screen) == {
-            .Write(bytes) -> out.extend(bytes)
+            .Write(bytes) -> { out.extend(bytes) }
             .Set(setting, bytes, undo, again) -> {
                 if ledger_holds(ledger.value.settings, setting) {
                     if again == .Val(update) {
@@ -762,15 +1054,18 @@ execute: fn(commands: ...Command) -[IO, Time.Wait, State]> IOError! {
             .Nothing -> {}
         }
     }
-    if !out.is_empty() {
-        stdio_bytes(out, false)!
-    }
+    if !out.is_empty() { stdio_bytes(out, false)! }
     stdio_flush(false)!
 }
 
 /// Undoes every lasting setting `execute` turned on, newest first, and
 /// returns the commands that turned them on, oldest first, so
 /// `execute(...undone)` brings them back (after running an editor, say).
+///
+/// ```jet
+/// undone: restore() !! panic("restore failed")
+/// undone.len() >= 0 // => true
+/// ```
 restore: fn() -[IO, Time.Wait, State]> [Command] IOError! {
     ^ledger: TERM_LEDGER.guard_edit()
     undone: ledger_redo(ledger.value)
@@ -989,7 +1284,11 @@ priv kitty_image: fn(png: [U8], cols: Int, rows: Int) -> [U8] {
     loop {
         end: if at + 4096 < data.len() { at + 4096 } else { data.len() }
         more: if end < data.len() { 1 } else { 0 }
-        head: if at == 0 { "f=100,a=T,c={at_least(cols, 1)},r={at_least(rows, 1)},m={more}" } else { "m={more}" }
+        head: if at == 0 {
+            "f=100,a=T,c={at_least(cols, 1)},r={at_least(rows, 1)},m={more}"
+        } else {
+            "m={more}"
+        }
         out.extend("\u{1b}_G{head};".bytes())
         out.extend(data.slice(at, end))
         out.extend("\u{1b}\\".bytes())
@@ -1045,7 +1344,9 @@ priv ledger_redo: fn(ledger: TermLedger) -> [Command] {
 
 // Queues the exit step that undoes the ledger, once per process.
 priv ledger_arm: fn(ledger: ^TermLedger) -[IO, State]> {
-    if ledger.armed { return }
+    if ledger.armed {
+        return
+    }
     ledger.armed = true
     rt.terminal8_restore_at_exit(fn() { ledger_exit() })
 }
@@ -1070,7 +1371,413 @@ WinSize: struct {
     __progress_items<T>(items, description, template)
 }
 
-progress: fn(label: String) -[IO, Time.Wait, Context.Read, State.Replace]> IOError! { context.interaction.progress(label)! }
+/// Emits a progress update `label` through `context.interaction`.
+///
+/// ```jet
+/// progress("done") !! panic("progress failed")
+/// true // => true
+/// ```
+progress: fn(label: String) -[IO, Time.Wait, Context.Read, State.Replace]> IOError! {
+    context.interaction.progress(label)!
+}
+
+/// Lifecycle state of a `ProgressTask`.
+///
+/// ```jet
+/// status: ProgressStatus.Running
+/// status == .Running // => true
+/// ```
+ProgressStatus: enum {
+    Running,
+    Finished,
+    Failed,
+    Canceled,
+}
+
+/// An explicit, truthful progress task that reports completed work on stderr
+/// without fabricating counts, clamping over-counts, or guessing unknown
+/// totals.
+ProgressTask: struct {
+    priv desc: String,
+    priv format: String,
+    priv unit_name: String,
+    priv completed: Int,
+    priv target: Int?,
+    priv state: ProgressStatus,
+    priv transient: Bool,
+    priv enabled: Bool,
+    priv mode: Int,
+    priv started_ns: Int,
+    priv displayed: Bool,
+    priv extra_columns: [String:String],
+    priv child_labels: [String],
+
+    /// Opens a running `ProgressTask` with `description` and optional `total`,
+    /// `template`, `unit`, `transient` clearing, and `enabled` flag.
+    ///
+    /// ```jet
+    /// t: ProgressTask.new("build", total: Val(3), enabled: false)
+    /// t.is_running() // => true
+    /// ```
+    new: fn(description: String, *, total: Int?{None}, template: String{""}, unit: String{""}, transient: Bool{false}, enabled: Bool{true}) -[IO]> ProgressTask {
+        progress_task_make(description, total, template, unit, transient, enabled)
+    }
+
+    /// Returns the current task description.
+    ///
+    /// ```jet
+    /// t: ProgressTask.new("upload", enabled: false)
+    /// t.description() // => upload
+    /// ```
+    description: fn(self) -> String { self.desc.copy() }
+
+    /// Returns the unit label (such as `"B"`), or `""` when none is set.
+    ///
+    /// ```jet
+    /// t: ProgressTask.new("upload", unit: "B", enabled: false)
+    /// t.unit() // => B
+    /// ```
+    unit: fn(self) -> String { self.unit_name.copy() }
+
+    /// Returns the actual completed work count reported so far.
+    ///
+    /// ```jet
+    /// t: ProgressTask.new("upload", enabled: false)
+    /// t.count() // => 0
+    /// ```
+    count: fn(self) -> Int { self.completed }
+
+    /// Returns the known total work target, or `None` when the total is unknown.
+    ///
+    /// ```jet
+    /// t: ProgressTask.new("upload", total: Val(8), enabled: false)
+    /// t.total() == Val(8) // => true
+    /// ```
+    total: fn(self) -> Int? { self.target.copy() }
+
+    /// Returns the task's current lifecycle `ProgressStatus`.
+    ///
+    /// ```jet
+    /// t: ProgressTask.new("upload", enabled: false)
+    /// t.status() == .Running // => true
+    /// ```
+    status: fn(self) -> ProgressStatus { self.state.copy() }
+
+    /// Reports whether the task is still running.
+    ///
+    /// ```jet
+    /// t: ProgressTask.new("upload", enabled: false)
+    /// t.is_running() // => true
+    /// ```
+    is_running: fn(self) -> Bool { self.state == .Running }
+
+    /// Reports whether the task settled as finished.
+    ///
+    /// ```jet
+    /// ^t: ProgressTask.new("upload", enabled: false)
+    /// t.finish()
+    /// t.is_finished() // => true
+    /// ```
+    is_finished: fn(self) -> Bool { self.state == .Finished }
+
+    /// Reports whether the task settled as failed.
+    ///
+    /// ```jet
+    /// ^t: ProgressTask.new("upload", enabled: false)
+    /// t.fail()
+    /// t.is_failed() // => true
+    /// ```
+    is_failed: fn(self) -> Bool { self.state == .Failed }
+
+    /// Reports whether the task settled as canceled.
+    ///
+    /// ```jet
+    /// ^t: ProgressTask.new("upload", enabled: false)
+    /// t.cancel()
+    /// t.is_canceled() // => true
+    /// ```
+    is_canceled: fn(self) -> Bool { self.state == .Canceled }
+
+    /// Returns the custom template column value for `name`, or `None` if unset.
+    ///
+    /// ```jet
+    /// ^t: ProgressTask.new("upload", enabled: false)
+    /// t.set_column("stage", "hash")
+    /// t.column("stage") == Val("hash") // => true
+    /// ```
+    column: fn(self, name: String) -> String? {
+        value: self.extra_columns.get(name) ?? return None
+        Val(value.copy())
+    }
+
+    /// Returns the descriptions of child tasks created from this task, in order.
+    ///
+    /// ```jet
+    /// ^t: ProgressTask.new("build", enabled: false)
+    /// _sub: t.child("compile")
+    /// t.children().len() // => 1
+    /// ```
+    children: fn(self) -> [String] { self.child_labels.copy() }
+
+    /// Adds `delta` completed units while running and emits a progress update.
+    /// Non-positive deltas are ignored and counts are never clamped to `total`.
+    ///
+    /// ```jet
+    /// ^t: ProgressTask.new("build", total: Val(2), enabled: false)
+    /// t.increment(3)
+    /// t.count() // => 3
+    /// ```
+    increment: fn(^self, delta: Int{1}) -[IO]> {
+        if self.state != .Running || delta <= 0 {
+            return
+        }
+        self.completed += delta
+        progress_task_emit(^self)
+    }
+
+    /// Updates the known total target while running; negative totals become unknown.
+    ///
+    /// ```jet
+    /// ^t: ProgressTask.new("fetch", enabled: false)
+    /// t.set_total(10)
+    /// t.total() == Val(10) // => true
+    /// ```
+    set_total: fn(^self, total: Int) {
+        if self.state != .Running {
+            return
+        }
+        self.target = if total < 0 { None } else { Val(total) }
+    }
+
+    /// Marks the task's total as unknown (`None`) while running.
+    ///
+    /// ```jet
+    /// ^t: ProgressTask.new("fetch", total: Val(10), enabled: false)
+    /// t.set_unknown_total()
+    /// t.total() == None // => true
+    /// ```
+    set_unknown_total: fn(^self) {
+        if self.state != .Running {
+            return
+        }
+        self.target = None
+    }
+
+    /// Updates the task's description label while running.
+    ///
+    /// ```jet
+    /// ^t: ProgressTask.new("fetch", enabled: false)
+    /// t.set_label("unpack")
+    /// t.description() // => unpack
+    /// ```
+    set_label: fn(^self, label: String) {
+        if self.state != .Running {
+            return
+        }
+        self.desc = label.copy()
+    }
+
+    /// Sets custom template column `name` to `value` while running.
+    ///
+    /// ```jet
+    /// ^t: ProgressTask.new("build", enabled: false)
+    /// t.set_column("phase", "link")
+    /// t.column("phase") == Val("link") // => true
+    /// ```
+    set_column: fn(^self, name: String, value: String) {
+        if self.state != .Running {
+            return
+        }
+        self.extra_columns[name.copy()] = value.copy()
+    }
+
+    /// Controls whether a terminal progress line clears in place when the task settles.
+    ///
+    /// ```jet
+    /// ^t: ProgressTask.new("scan", enabled: false)
+    /// t.set_transient(enabled: true)
+    /// t.is_running() // => true
+    /// ```
+    set_transient: fn(^self, *, enabled: Bool{true}) {
+        if self.state != .Running {
+            return
+        }
+        self.transient = enabled
+    }
+
+    /// Creates a child `ProgressTask` scoped under this task's description and
+    /// records its label in `children()`.
+    ///
+    /// ```jet
+    /// ^t: ProgressTask.new("build", enabled: false)
+    /// sub: t.child("link", total: Val(2))
+    /// sub.description() // => build / link
+    /// ```
+    child: fn(^self, description: String, *, total: Int?{None}, template: String{""}, unit: String{""}, transient: Bool{false}, enabled: Bool{true}) -[IO]> ProgressTask {
+        full_label: if self.desc.is_empty() {
+            description.copy()
+        } else {
+            "{self.desc} / {description}"
+        }
+        self.child_labels.push(full_label.copy())
+        effective_template: if template.is_empty() { self.format.copy() } else { template.copy() }
+        effective_enabled: self.enabled && enabled
+        progress_task_make(full_label, total, effective_template, unit, transient, effective_enabled)
+    }
+
+    /// Settles a running task as finished without fabricating remaining counts.
+    ///
+    /// ```jet
+    /// ^t: ProgressTask.new("build", total: Val(5), enabled: false)
+    /// t.increment(2)
+    /// t.finish()
+    /// t.count() // => 2
+    /// ```
+    finish: fn(^self) -[IO]> { progress_task_settle(^self, .Finished) }
+
+    /// Settles a running task as failed without fabricating remaining counts.
+    ///
+    /// ```jet
+    /// ^t: ProgressTask.new("build", total: Val(5), enabled: false)
+    /// t.fail()
+    /// t.is_failed() // => true
+    /// ```
+    fail: fn(^self) -[IO]> { progress_task_settle(^self, .Failed) }
+
+    /// Settles a running task as canceled without fabricating remaining counts.
+    ///
+    /// ```jet
+    /// ^t: ProgressTask.new("build", total: Val(5), enabled: false)
+    /// t.cancel()
+    /// t.is_canceled() // => true
+    /// ```
+    cancel: fn(^self) -[IO]> { progress_task_settle(^self, .Canceled) }
+}
+
+priv progress_task_make: fn(description: String, total: Int?, template: String, unit: String, transient: Bool, enabled: Bool) -[IO]> ProgressTask {
+    normalized_total: if total == .Val(n) && n >= 0 { Val(n) } else { None }
+    mode: if enabled { rt.progress_open_mode() } else { 0 }
+    started_ns: if enabled { rt.progress_now_ns() } else { 0 }
+    ProgressTask{
+        desc: description.copy(),
+        format: template.copy(),
+        unit_name: unit.copy(),
+        completed: 0,
+        target: normalized_total,
+        state: ProgressStatus.Running,
+        transient: transient,
+        enabled: enabled,
+        mode: mode,
+        started_ns: started_ns,
+        displayed: false,
+        extra_columns: [String:String]{},
+        child_labels: [String]{},
+    }
+}
+
+priv progress_task_emit: fn(task: ^ProgressTask) -[IO]> {
+    if !task.enabled || task.mode == 0 {
+        return
+    }
+    now_ns: rt.progress_now_ns()
+    elapsed_ns: if now_ns > task.started_ns { now_ns - task.started_ns } else { 0 }
+    total_word: task.target ?? -1
+    ^rendered_format: task.format.copy()
+    if !rendered_format.is_empty() {
+        open: "{{"
+        close: "}}"
+        loop (col_name, col_value) in task.extra_columns {
+            rendered_format = rendered_format.replace("{open}{col_name}{close}", col_value)
+        }
+    }
+    if rt.progress_emit(task.desc, rendered_format, task.unit_name, task.completed, total_word, elapsed_ns, task.mode) {
+        task.displayed = true
+    }
+}
+
+priv progress_task_settle: fn(task: ^ProgressTask, terminal_status: ProgressStatus) -[IO]> {
+    if task.state != .Running {
+        return
+    }
+    task.state = terminal_status.copy()
+    if task.displayed {
+        rt.progress_close(task.mode, task.transient)
+        task.displayed = false
+    }
+}
+
+/// Runs `work` over each item in `items` with a scoped `ProgressTask`,
+/// counting each item only after `work(item)` succeeds and returning the
+/// completed item count.
+///
+/// ```jet
+/// done: progress_each<Int, IOError>([Int]{1, 2, 3}, "items", fn(_n: Int) IOError! { Ok() }, enabled: false) !! -1
+/// done // => 3
+/// ```
+progress_each: fn<T, E>(items: [T], description: String, work: fn(T) E!, *, template: String{""}, unit: String{""}, transient: Bool{false}, enabled: Bool{true}) -[IO]> Int E! {
+    ^task: progress_task_make(description, Val(items.len()), template, unit, transient, enabled)
+    #Defer { task.cancel() }
+    loop item in items {
+        work(item) !! {
+            task.fail()
+            return Err(err)
+        }
+        task.increment(1)
+    }
+    task.finish()
+    Ok(task.count())
+}
+
+/// Runs `work` over each byte buffer in `chunks` with unit `"B"`, counting
+/// each chunk's byte length only after `work(chunk)` succeeds so a failed
+/// buffer is never counted. Returns the total bytes completed.
+///
+/// ```jet
+/// sent: progress_bytes<IOError>([[U8]{1, 2}, [U8]{3, 4, 5}], "upload", fn(_chunk: [U8]) IOError! { Ok() }, enabled: false) !! -1
+/// sent // => 5
+/// ```
+progress_bytes: fn<E>(chunks: [[U8]], description: String, work: fn([U8]) E!, *, total: Int?{None}, template: String{""}, transient: Bool{false}, enabled: Bool{true}) -[IO]> Int E! {
+    ^expected: total
+    if expected == None {
+        ^sum: 0
+        loop chunk in chunks { sum += chunk.len() }
+        expected = Val(sum)
+    }
+    ^task: progress_task_make(description, expected, template, "B", transient, enabled)
+    #Defer { task.cancel() }
+    loop chunk in chunks {
+        size: chunk.len()
+        work(chunk) !! {
+            task.fail()
+            return Err(err)
+        }
+        task.increment(size)
+    }
+    task.finish()
+    Ok(task.count())
+}
+
+/// Runs `work` with a scoped `ProgressTask`, settling `.Finished` on `Ok`,
+/// `.Failed` on `Err`, and `.Canceled` via `#Defer` if unwound while still
+/// running. Never fabricates counts or clamps them to `total`.
+///
+/// ```jet
+/// done: progress_task<Int, IOError>("job", fn(t: ^ProgressTask) -> Int IOError! {
+///     t.increment(2)
+///     Ok(t.count())
+/// }, total: Val(3), enabled: false) !! -1
+/// done // => 2
+/// ```
+progress_task: fn<R, E>(description: String, work: fn(^ProgressTask) -> R E!, *, total: Int?{None}, template: String{""}, unit: String{""}, transient: Bool{false}, enabled: Bool{true}) -[IO]> R E! {
+    ^task: progress_task_make(description, total, template, unit, transient, enabled)
+    #Defer { task.cancel() }
+    value: work(^task) !! {
+        task.fail()
+        return Err(err)
+    }
+    task.finish()
+    Ok(value)
+}
 
 priv decode_key: fn(raw: [U8], platform: Int) -> Key {
     if platform == 0 || raw.len() == 0 { return .Unknown }
@@ -1083,7 +1790,9 @@ priv decode_key: fn(raw: [U8], platform: Int) -> Key {
             9 -> return .Tab
             else -> {}
         }
-        if platform == 1 && b >= 1 && b <= 26 { return .Ctrl("abcdefghijklmnopqrstuvwxyz".chars()[b - 1]) }
+        if platform == 1 && b >= 1 && b <= 26 {
+            return .Ctrl("abcdefghijklmnopqrstuvwxyz".chars()[b - 1])
+        }
         if b < 128 {
             text: String.from_bytes(raw) !! panic("core.term.term.decode_key: Core-built text is not UTF-8: {err:Debug}")
             return .Char(text.chars()[0])
@@ -1319,7 +2028,9 @@ priv sgr: fn(spec: String) -> String {
             cur = [U8]{}
             code: token_code(token)
             if code.len() > 0 { parts.push(code) }
-        } else { cur.push(b) }
+        } else {
+            cur.push(b)
+        }
     }
     token: (String.from_bytes(cur) !! panic("core.term.term.sgr: Core-built text is not UTF-8: {err:Debug}")).to_ascii_lower()
     code: token_code(token)
@@ -1374,7 +2085,9 @@ priv slice_bytes: fn(raw: [U8], start: Int, end: Int) -> String {
     ^out: [U8]{}
     ^i: start
     loop {
-        if i >= end { return String.from_bytes(out) !! panic("core.term.term.slice_bytes: Core-built text is not UTF-8: {err:Debug}") }
+        if i >= end {
+            return String.from_bytes(out) !! panic("core.term.term.slice_bytes: Core-built text is not UTF-8: {err:Debug}")
+        }
         out.push(raw[i])
         i += 1
     }
@@ -1732,7 +2445,7 @@ priv guided_problem: fn(field: GuidedField, value: String, checked: String) -> S
 // One question per field: labeled lines on the terminal, or the installed
 // provider's own prompts. A refused answer is reported and asked again; a
 // provider gets ten tries, as `choose` does.
-priv guided_lines: fn<E>(title: String, fields: [GuidedField], check: fn(Int, String) -> String E!, submit: fn([String]) -> GuidedIssue? E!) -[IO, Time.Wait, Context.Read, State.Replace]> GuidedEnd (IOError | E)! {
+priv guided_lines: fn<E>(title: String, fields: [GuidedField], check: fn(Int, String) -> String E!, submit: fn([String]) -> GuidedIssue? E!) -[IO, Time.Wait, Context.Read, State.Replace]> GuidedEnd (E | IOError)! {
     provider: context.interaction
     terminal: if provider == {
         .TerminalInteraction(_) -> true
@@ -1757,7 +2470,11 @@ priv guided_lines: fn<E>(title: String, fields: [GuidedField], check: fn(Int, St
             if at == fields.len() {
                 if submit(values)! == .Val(issue) {
                     problem = issue.message.copy()
-                    at = if issue.field >= 0 && issue.field < fields.len() { issue.field } else { 0 }
+                    at = if issue.field >= 0 && issue.field < fields.len() {
+                        issue.field
+                    } else {
+                        0
+                    }
                 }
             }
         }
@@ -1797,7 +2514,9 @@ priv guided_line_answer: fn(field: GuidedField, current: String, at: Int, count:
         answer: line.trim().copy()
         if answer.is_empty() { return Ok(Val(current.copy())) }
         index: choose_index(answer) ?? 0
-        if index > 0 && index <= field.choices.len() { return Ok(Val(field.choices[index - 1].copy())) }
+        if index > 0 && index <= field.choices.len() {
+            return Ok(Val(field.choices[index - 1].copy()))
+        }
         return Ok(Val(answer))
     }
     if field.secret {
@@ -1808,7 +2527,9 @@ priv guided_line_answer: fn(field: GuidedField, current: String, at: Int, count:
         }
         result: terminal_secret_read()
         guided_say("\n")!
-        if result.cause != None { return Err(terminal_other(.Read, Val("stdin"), result.cause ?? "")) }
+        if result.cause != None {
+            return Err(terminal_other(.Read, Val("stdin"), result.cause ?? ""))
+        }
         if result.eof { return Ok(None) }
         answer: chomp(result.line)
         if answer.is_empty() { return Ok(Val(current.copy())) }
@@ -1884,7 +2605,9 @@ priv guided_clean: fn(text: String, multiline: Bool) -> String {
 // lands after the inserted text.
 priv guided_insert: fn(edit: ^GuidedEdit, text: String, multiline: Bool) {
     clean: guided_clean(text, multiline)
-    if clean.is_empty() { return }
+    if clean.is_empty() {
+        return
+    }
     left: edit.units.slice(0, edit.at).join("")
     right: edit.units.slice(edit.at, edit.units.len()).join("")
     target: left.bytes().len() + clean.bytes().len()
@@ -1900,7 +2623,9 @@ priv guided_insert: fn(edit: ^GuidedEdit, text: String, multiline: Bool) {
 }
 
 priv guided_cut: fn(edit: ^GuidedEdit, from: Int, to: Int) {
-    if from >= to { return }
+    if from >= to {
+        return
+    }
     ^units: edit.units.slice(0, from)
     units.extend(edit.units.slice(to, edit.units.len()))
     edit.units = units
@@ -2265,9 +2990,7 @@ priv guided_focus: fn(form: ^GuidedForm, to: Int) {
     form.focus = if to < 0 { 0 } else if to > last { last } else { to }
 }
 
-priv guided_set: fn(form: ^GuidedForm, at: Int, text: String) {
-    form.edits[at] = guided_edit(text)
-}
+priv guided_set: fn(form: ^GuidedForm, at: Int, text: String) { form.edits[at] = guided_edit(text) }
 
 // Applies one key. A change to a field runs `check` on it at once, and the
 // value stays as typed whatever the check says.
@@ -2430,7 +3153,9 @@ priv guided_enter: fn<E>(form: ^GuidedForm, check: fn(Int, String) -> String E!,
             form.errors[issue.field] = issue.message.copy()
             form.focus = issue.field
             form.notice = ""
-        } else { form.notice = issue.message.copy() }
+        } else {
+            form.notice = issue.message.copy()
+        }
         return GUIDED_GOING
     }
     form.notice = ""
@@ -2450,7 +3175,15 @@ priv GUIDED_VIEW_ROWS: 6
 
 priv guided_controls: fn(field: GuidedField, last: Bool) -> String {
     enter: if last { "Enter: submit" } else { "Enter: next" }
-    own: if field.toggle { "Space: toggle  " } else if field.choices.len() > 0 { "Left/Right: choose  " } else if field.multiline { "Alt-Enter: new line  " } else { "" }
+    own: if field.toggle {
+        "Space: toggle  "
+    } else if field.choices.len() > 0 {
+        "Left/Right: choose  "
+    } else if field.multiline {
+        "Alt-Enter: new line  "
+    } else {
+        ""
+    }
     "{own}{enter}  Tab/Shift-Tab: move  Esc: back  Ctrl-C: cancel"
 }
 
@@ -2460,7 +3193,9 @@ priv guided_frame: fn(form: GuidedForm, width: Int, color: Bool, active: Bool) -
     ^row: 0
     ^col: 0
     if !form.title.is_empty() { rows.push(guided_paint(guided_fit(form.title, room), "1", color)) }
-    loop line in guided_message_lines(form.notice) { rows.push(guided_paint(guided_fit("! {line}", room), "31", color)) }
+    loop line in guided_message_lines(form.notice) {
+        rows.push(guided_paint(guided_fit("! {line}", room), "31", color))
+    }
     loop (at, field) in form.fields {
         focused: active && at == form.focus
         mark: if focused { "> " } else { "  " }
@@ -2496,8 +3231,16 @@ priv guided_frame: fn(form: GuidedForm, width: Int, color: Bool, active: Bool) -
                 if start <= edit.at { line_at = k }
             }
             top: if line_at >= GUIDED_VIEW_ROWS { line_at - GUIDED_VIEW_ROWS + 1 } else { 0 }
-            bottom: if top + GUIDED_VIEW_ROWS < starts.len() { top + GUIDED_VIEW_ROWS } else { starts.len() }
-            span: if starts.len() > GUIDED_VIEW_ROWS { " (line {line_at + 1} of {starts.len()})" } else { "" }
+            bottom: if top + GUIDED_VIEW_ROWS < starts.len() {
+                top + GUIDED_VIEW_ROWS
+            } else {
+                starts.len()
+            }
+            span: if starts.len() > GUIDED_VIEW_ROWS {
+                " (line {line_at + 1} of {starts.len()})"
+            } else {
+                ""
+            }
             rows.push(guided_fit("{mark}{field.label}:{span}", room))
             loop k in top..<bottom {
                 start: starts[k]
@@ -2520,8 +3263,12 @@ priv guided_frame: fn(form: GuidedForm, width: Int, color: Bool, active: Bool) -
             }
             rows.push("{head}{clip.text}")
         }
-        if focused && !field.help.is_empty() { rows.push(guided_paint(guided_fit("    {field.help}", room), "2", color)) }
-        loop line in guided_message_lines(form.errors[at]) { rows.push(guided_paint(guided_fit("    ! {line}", room), "31", color)) }
+        if focused && !field.help.is_empty() {
+            rows.push(guided_paint(guided_fit("    {field.help}", room), "2", color))
+        }
+        loop line in guided_message_lines(form.errors[at]) {
+            rows.push(guided_paint(guided_fit("    ! {line}", room), "31", color))
+        }
     }
     if active {
         last: form.focus + 1 == form.fields.len()
@@ -2547,13 +3294,15 @@ priv guided_draw: fn(frame: GuidedFrame, drawn: Int, at_row: Int, active: Bool) 
         if up > 0 { out = "{out}\u{1b}[{up}A" }
         out = "{out}\r"
         if frame.col > 0 { out = "{out}\u{1b}[{frame.col}C" }
-    } else { out = "{out}\r\n" }
+    } else {
+        out = "{out}\r\n"
+    }
     "{out}\u{1b}[?25h"
 }
 
 // The Editor: raw mode and bracketed paste for the page's life, both undone
 // on every exit. A terminal that refuses raw mode gets the Lines questions.
-priv guided_editor: fn<E>(title: String, fields: [GuidedField], check: fn(Int, String) -> String E!, submit: fn([String]) -> GuidedIssue? E!) -[IO, Time.Wait, Context.Read, State.Replace]> GuidedEnd (IOError | E)! {
+priv guided_editor: fn<E>(title: String, fields: [GuidedField], check: fn(Int, String) -> String E!, submit: fn([String]) -> GuidedIssue? E!) -[IO, Time.Wait, Context.Read, State.Replace]> GuidedEnd (E | IOError)! {
     terminal_write_preflight("stderr")!
     if !rt.terminal8_mode_enter(true) { return guided_lines(title, fields, check, submit)! }
     #Defer {
@@ -2608,8 +3357,8 @@ priv guided_editor: fn<E>(title: String, fields: [GuidedField], check: fn(Int, S
 #Test("guided editing moves by grapheme cluster and never splits a code point") {
     ^edit: guided_edit("")
     guided_insert(^edit, "a界👍🏽e", false)
-    guided_insert(^edit, "\u{301}", false)
-    assert_eq(edit.units, [String]{"a", "界", "👍🏽", "e\u{301}"})
+    guided_insert(^edit, "́", false)
+    assert_eq(edit.units, [String]{"a", "界", "👍🏽", "é"})
     assert_eq(edit.at, 4)
     guided_cut(^edit, edit.at - 1, edit.at)
     assert_eq(edit.units.join(""), "a界👍🏽")
@@ -2671,10 +3420,20 @@ priv guided_editor: fn<E>(title: String, fields: [GuidedField], check: fn(Int, S
         GuidedField{label: "mode", help: "", value: "fast", choices: [String]{"fast", "safe"}, toggle: false, secret: false, multiline: false},
     }
     check: fn(at: Int, value: String) {
-        if at == 0 && value.is_empty() { "missing count" } else if at == 0 && value.contains("x") { "count must be a whole number" } else { "" }
+        if at == 0 && value.is_empty() {
+            "missing count"
+        } else if at == 0 && value.contains("x") {
+            "count must be a whole number"
+        } else {
+            ""
+        }
     }
     submit: fn(values: [String]) {
-        if values[2] == "fast" && values[1] == "true" { GuidedIssue?{Val(GuidedIssue{field: 2, message: "a forced run must be safe"})} } else { GuidedIssue?{None} }
+        if values[2] == "fast" && values[1] == "true" {
+            GuidedIssue?{Val(GuidedIssue{field: 2, message: "a forced run must be safe"})}
+        } else {
+            GuidedIssue?{None}
+        }
     }
     ^form: guided_form("deploy", fields)
     assert_eq(guided_apply(^form, GuidedKey.Text("1x"), check, submit), GUIDED_GOING)

@@ -28,11 +28,11 @@ WatTree: struct {
     nexts: [Int],
     lasts: [Int],
 
-    add: fn(^self, kind: Int, text: String, data: [U8], at: Int, parent: Int) -> Int {
+    add: fn(^self, kind: Int, text: ^^String, data: ^^[U8], at: Int, parent: Int) -> Int {
         id: self.kinds.len()
         self.kinds.push(kind)
-        self.texts.push(text.copy())
-        self.datas.push(data.copy())
+        self.texts.push(text)
+        self.datas.push(data)
         self.ats.push(at)
         self.firsts.push(-1)
         self.nexts.push(-1)
@@ -457,16 +457,21 @@ wat_valtype: fn(tree: WatTree, id: Int) -> Int WasmError! {
 
 // A type use: `(type x)?` then `(param ...)*` and `(result ...)*` starting at `from`.
 wat_signature: fn(m: ^WatModule, items: [Int], from: Int) -> WatSig WasmError! {
+    wat_signature_range(^m, items, from, items.len())!
+}
+
+// A type use: `(type x)?` then `(param ...)*` and `(result ...)*` in `items[from..<to]`.
+wat_signature_range: fn(m: ^WatModule, items: [Int], from: Int, to: Int) -> WatSig WasmError! {
     tree: m.tree
     ^sig: WatSig{type_index: -1, params: [Int]{}, names: [String]{}, results: [Int]{}, next: from}
     ^k: from
-    if k < items.len() && tree.head(items[k]) == "type" {
+    if k < to && tree.head(items[k]) == "type" {
         parts: tree.kids(items[k])
         if parts.len() != 2 { return Err(tree.fail(items[k], "expected `(type <index>)`")) }
         sig.type_index = m.index("type", parts[1])!
         k += 1
     }
-    loop k < items.len() && tree.head(items[k]) == "param" {
+    loop k < to && tree.head(items[k]) == "param" {
         parts: tree.kids(items[k])
         if {
             parts.len() >= 2 && tree.is_id(parts[1]) -> {
@@ -485,7 +490,7 @@ wat_signature: fn(m: ^WatModule, items: [Int], from: Int) -> WatSig WasmError! {
         }
         k += 1
     }
-    loop k < items.len() && tree.head(items[k]) == "result" {
+    loop k < to && tree.head(items[k]) == "result" {
         parts: tree.kids(items[k])
         loop j in 1..<parts.len() { sig.results.push(wat_valtype(tree, parts[j])!) }
         k += 1
@@ -1060,9 +1065,8 @@ wat_block_type: fn(m: ^WatModule, out: ^[U8], items: [Int], from: Int, to: Int) 
         out.push(U8{0x40})
         return
     }
-    window: items[from..<to]
-    sig: wat_signature(^m, window.copy(), 0)!
-    if sig.next != window.len() { return Err(m.fail(items[from], "malformed block type")) }
+    sig: wat_signature_range(^m, items, from, to)!
+    if sig.next != to { return Err(m.fail(items[from], "malformed block type")) }
     if sig.params.len() == 0 && sig.results.len() == 1 && m.tree.head(items[from]) != "type" {
         out.push(U8{sig.results[0]})
         return
@@ -1827,17 +1831,17 @@ wat_canon_options: fn(c: ^WatComponent, items: [Int], from: Int) -> [U8] WasmErr
     Ok(result)
 }
 
-wat_encode_component: fn(tree: WatTree, root: Int) -> [U8] WasmError! {
-    ^c: WatComponent{tree: tree.copy(), out: [U8]{0, 0x61, 0x73, 0x6d, 0x0d, 0, 0x01, 0}, names: WatNames{}, types: WatTypeSpace.new(false)}
-    fields: tree.kids(root)
+wat_encode_component: fn(tree: ^^WatTree, root: Int) -> [U8] WasmError! {
+    ^c: WatComponent{tree: tree, out: [U8]{0, 0x61, 0x73, 0x6d, 0x0d, 0, 0x01, 0}, names: WatNames{}, types: WatTypeSpace.new(false)}
+    fields: c.tree.kids(root)
     ^k: 1
-    if k < fields.len() && tree.is_id(fields[k]) { k += 1 }
+    if k < fields.len() && c.tree.is_id(fields[k]) { k += 1 }
     loop k < fields.len() {
         wat_component_field(^c, fields[k])!
         k += 1
     }
     c.flush_types()
-    Ok(c.out.copy())
+    Ok(c.out.move())
 }
 
 wat_component_field: fn(c: ^WatComponent, field: Int) WasmError! {

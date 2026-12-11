@@ -309,10 +309,12 @@ value and makes `jet dev` rebuild
 The value holds names only; read a file's bytes with `embed_bytes`.
 
 These Tier 1 inputs are ordinary effect-governed calls: `embed_file`,
-`embed_bytes` and `find` read `FS.Read`, and `net.fetch` reaches `Net`. A
-function that makes one carries that effect in its row, so a plain helper may
-call one, `jet explain effects` lists it, and a row that leaves it out or
-denies it (`-[IO]>`, `-[!Net]>`) refuses the call
+`embed_bytes` and `find` read `FS.Read.Include` (a child of `FS.Read`, so
+`deny: [FS]` and `deny: [FS.Read]` still refuse them, while a grant of
+`FS.Read.Include` admits confined includes without opening ambient `FS.Read`),
+and `net.fetch` reaches `Net`. A function that makes one carries that effect in
+its row, so a plain helper may call one, `jet explain effects` lists it, and a
+row that leaves it out or denies it (`-[IO]>`, `-[!Net]>`) refuses the call
 ([`build_io_net_denied.jet`](../../../Tests/UI/build_io_net_denied.jet),
 [`comptime_input_fs_read_denied.jet`](../../../Tests/UI/comptime_input_fs_read_denied.jet)).
 The compiler answers these calls only while it compiles, so code the running
@@ -1121,14 +1123,19 @@ load: fn() -> String { "ok" }
 `wrap` takes the marker's value and the marked body as a closure with no
 parameters, and returns what the body returns; it may be generic over the
 body's result and failure (`wrap: fn<R, F: Transient>(self, call: fn() -> R
-F!) -[Time.Wait]> R F!`). Any other shape is E0980, and a second `wrap` is
-E0105. The compiler lowers the marker into the target, so
-`load` is checked and built as `load: fn() -> String { Audit{topic:
-"users.load"}.wrap(fn() -> String { "ok" }) }`: every entry runs the wrap (a
-direct call, a method value, recursion), the function keeps its labels,
-defaults, effects and failures, and the wrap may call `call` once, many times
-or not at all. Markers wrap outer to inner in written order, and a group's
-wrap members wrap where the group is written, in its order.
+F!) -[Time.Wait]> R F!`). A single-attempt wrap may type its thunk as
+`#Once fn() -> R` or `#Once fn() -> R F!`: the compiler proves at the wrap
+declaration that `call` is invoked at most once (E0121 on a second or loop
+call, E0120 on storing it), and admits wrapped bodies that consume an owned
+parameter or captured value when every enclosing wrap types `call` as `#Once`
+(under a plain repeatable `fn()` wrap, moving a capture is E0121). Any other
+shape is E0980, and a second `wrap` is E0105. The compiler lowers the marker
+into the target, so `load` is checked and built as `load: fn() -> String {
+Audit{topic: "users.load"}.wrap(fn() -> String { "ok" }) }`: every entry runs
+the wrap (a direct call, a method value, recursion), the function keeps its
+labels, defaults, effects and failures, and a plain `fn()` wrap may call `call`
+once, many times or not at all. Markers wrap outer to inner in written order,
+and a group's wrap members wrap where the group is written, in its order.
 
 A wrap marker lists only sites with a body: `.Function`, `.Method`, `.Block`
 and `.Expression`. Another site, or an `inherits` or `jumps` setting, is
@@ -1265,10 +1272,9 @@ signature, or type.
 
 More powerful operations are effects, not a separate opt-in. The `Meta`
 effects in `core.compiler` (the role rungs `Note`, `Check`, `Generate` and
-`Wrap`; `Include`, which no operation performs yet; and the expert
-`Rewrite`, `Code` with its `Code.Types` and `Code.Raw`, and `Host`) are
-allowed unless a row denies them, except that an expert one is held only
-by the root package naming it, and reading the program needs
+`Wrap`; and the expert `Rewrite`, `Code` with its `Code.Types` and `Code.Raw`,
+and `Host`) are allowed unless a row denies them, except that an expert one is
+held only by the root package naming it, and reading the program needs
 none. Operations above checked generation also need the `Compiler` value,
 which only the root package's own build source makes (`b.compiler(app)`). A
 `b.compiler` call written in any other package is E0776, even when the root

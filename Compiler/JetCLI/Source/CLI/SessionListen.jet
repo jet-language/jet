@@ -8,13 +8,24 @@ use {
     cli_files: core.files
     cli_process: core.process
     cli_sys: core.sys
-    jet_driver.[JetDriverVerbOutput, JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USAGE]
+    jet_driver.[
+        JetDriverCompileMode,
+        JetDriverVerbOutput,
+        JET_DRIVER_EXIT_OK,
+        JET_DRIVER_EXIT_USAGE,
+        jet_driver_present_diagnostics,
+    ]
     jet_environment_names.[ENV_JET_DEV]
     jet_foundation.[
         compiler_service_array,
+        compiler_service_check_entry_request_from,
+        compiler_service_evaluate_request_from,
+        compiler_service_get,
         compiler_service_int,
+        compiler_service_module_values_fields,
         compiler_service_render,
         compiler_service_text,
+        diagnostic_from_registry,
     ]
 }
 
@@ -219,6 +230,87 @@ jet_cli_session_do_check: fn(state: ^JetSessionListenState, req_id: Int, seq: ^I
     ^_: jet_cli_session_send_line(1, jet_cli_session_event_line(req_id, seq, "check.finished", "{{\"ok\":{ok_text},\"exit\":{output.exit_code}}}"))
     status: if output.exit_code == 0 { "ok" } else { "failed" }
     ^_: jet_cli_session_send_line(1, jet_cli_session_response_line(Val(req_id), status, output.exit_code))
+}
+
+// Handle an `evaluate` session request on `fd`: evaluate a module-values
+// program through the one comptime evaluator (`jet_config_module_values`).
+// Refusals are emitted as standard `jet.report/v4` lines followed by a
+// `failed` response; successes carry `values` and `unreadable` on the
+// `ok` response line.
+jet_cli_session_do_evaluate: fn(fd: Int, req_id: Int, obj: Dyn) -> Bool {
+    fields: compiler_service_evaluate_request_from(obj) ?? {
+        report: jet_cli_session_report_line("E2104", "the `evaluate` request needs the text fields `program` and `base_dir`", jet_cli_why("E2104"), "send `program` and `base_dir` text fields on the `evaluate` request")
+        if !jet_cli_session_send_line(fd, report) { return false }
+        return jet_cli_session_send_line(fd, jet_cli_session_response_line(Val(req_id), "error", JET_DRIVER_EXIT_USAGE, "E2104", "invalid evaluate request"))
+    }
+    outcome: jet_config_module_values(fields.program, fields.base_dir)
+    if outcome.refused == .Val(diagnostic) {
+        report: jet_cli_report_json(diagnostic, None, "", fields.program, 0)
+        if !jet_cli_session_send_line(fd, report) { return false }
+        return jet_cli_session_send_line(fd, jet_cli_session_response_line(Val(req_id), "failed", 1))
+    }
+    extra: compiler_service_module_values_fields(outcome)
+    jet_cli_session_send_line(fd, jet_cli_session_response_line(Val(req_id), "ok", 0, "", "", extra))
+}
+
+// Handle a `check` session request carrying in-memory entry bytes (`file` +
+// `source`): runs `jet check`'s checker (`Program` mode) over the entry's
+// source root with the entry's bytes taken from the request, emitting every
+// presented diagnostic as a standard `jet.report/v4` line followed by a
+// `check.finished` event and terminal `response`.
+jet_cli_session_do_check_source: fn(fd: Int, req_id: Int, seq: ^Int, file: String, source: String) -> Bool {
+    compiled: jet_cli_compile_entry(file, false, None, JetDriverCompileMode.Program, Val(source.copy()), None) !! {
+        report: jet_cli_session_report_line("E2105", "the compiler could not finish checking `{file}`: {err:Debug}", jet_cli_why("E2105"), "report this compiler defect with the entry file attached")
+        if !jet_cli_session_send_line(fd, report) { return false }
+        seq += 1
+        if !jet_cli_session_send_line(fd, jet_cli_session_event_line(req_id, seq, "check.finished", "{{\"ok\":false,\"exit\":1}}")) {
+            return false
+        }
+        return jet_cli_session_send_line(fd, jet_cli_session_response_line(Val(req_id), "error", 1, "E2105", "internal check failure"))
+    }
+    if compiled == {
+        .Refused(refusal) -> {
+            ^emitted: false
+            if refusal.failure == .Val(failure) {
+                loop report in failure.reports {
+                    if !jet_cli_session_send_line(fd, jet_cli_report_json(report, None, "", "", 0)) { return false }
+                    emitted = true
+                }
+            }
+            if !emitted {
+                msg: if refusal.stderr.trim() != "" { refusal.stderr.trim() } else { "the entry `{file}` could not be checked" }
+                if !jet_cli_session_send_line(fd, jet_cli_session_report_line("E2105", msg, jet_cli_why("E2105"), "check that the entry file exists and is readable")) {
+                    return false
+                }
+            }
+            exit_code: if refusal.exit_code != 0 { refusal.exit_code } else { 1 }
+            seq += 1
+            if !jet_cli_session_send_line(fd, jet_cli_session_event_line(req_id, seq, "check.finished", "{{\"ok\":false,\"exit\":{exit_code}}}")) {
+                return false
+            }
+            return jet_cli_session_send_line(fd, jet_cli_session_response_line(Val(req_id), "error", exit_code, "E2105", refusal.stderr.trim()))
+        }
+        .Compiled(result, snapshot) -> {
+            ^diagnostics: jet_driver_present_diagnostics(result.diagnostics, snapshot, result.generated_source_files)
+            if jet_cli_errors(diagnostics).len() == 0 {
+                if result.internal_problem == .Val(problem) {
+                    diagnostics.push(diagnostic_from_registry("E2105", None, "the compiler could not finish checking `{file}`: {problem}", jet_cli_why("E2105"), "report this compiler defect with the entry file attached"))
+                }
+            }
+            loop report in jet_cli_reports_json(jet_cli_report_base(file), file, source, diagnostics) {
+                if !jet_cli_session_send_line(fd, report) { return false }
+            }
+            has_error: jet_cli_errors(diagnostics).len() > 0
+            exit_code: if has_error { 1 } else { 0 }
+            seq += 1
+            ok_text: if has_error { "false" } else { "true" }
+            if !jet_cli_session_send_line(fd, jet_cli_session_event_line(req_id, seq, "check.finished", "{{\"ok\":{ok_text},\"exit\":{exit_code}}}")) {
+                return false
+            }
+            status: if has_error { "failed" } else { "ok" }
+            return jet_cli_session_send_line(fd, jet_cli_session_response_line(Val(req_id), status, exit_code))
+        }
+    }
 }
 
 // Handle `build` / `update` on `jet build --listen -`: the request's
@@ -524,12 +616,32 @@ jet_cli_session_listen: fn(verb: String, raw: [String], color: Bool) -> JetDrive
                         if !jet_cli_session_send_line(1, jet_cli_session_response_line(Val(req_id), "canceled", 0)) { break }
                         skip
                     }
+                    "evaluate" -> {
+                        seq: 1
+                        if !jet_cli_session_send_line(1, jet_cli_session_event_line(req_id, seq, "request.started")) { break }
+                        if !jet_cli_session_do_evaluate(1, req_id, obj) { break }
+                        skip
+                    }
                     "update" | "check" | "build" | "test" | "run" | "dev.update" -> {
                         ^seq: 1
                         if !jet_cli_session_send_line(1, jet_cli_session_event_line(req_id, seq, "request.started")) { break }
                         effective: if op == "update" { state.verb.copy() } else { op }
                         if effective == {
-                            "check" -> jet_cli_session_do_check(^state, req_id, ^seq, jet_cli_session_text_list(obj, "selection"))
+                            "check" -> {
+                                if {
+                                    compiler_service_check_entry_request_from(obj) == .Val(entry) -> {
+                                        if !jet_cli_session_do_check_source(1, req_id, ^seq, entry.file, entry.source) { break }
+                                    }
+                                    compiler_service_get(obj, "file") != None || compiler_service_get(obj, "source") != None -> {
+                                        report: jet_cli_session_report_line("E2104", "the `check` request needs the text fields `file` and `source`", jet_cli_why("E2104"), "send both `file` and `source` text fields, or omit both to check by `selection`")
+                                        ^_: jet_cli_session_send_line(1, report)
+                                        if !jet_cli_session_send_line(1, jet_cli_session_response_line(Val(req_id), "error", JET_DRIVER_EXIT_USAGE, "E2104", "invalid check request")) { break }
+                                    }
+                                    else -> {
+                                        jet_cli_session_do_check(^state, req_id, ^seq, jet_cli_session_text_list(obj, "selection"))
+                                    }
+                                }
+                            }
                             "build" -> jet_cli_session_do_build(^state, req_id, ^seq, jet_cli_session_text_list(obj, "targets"), compiler_service_text(obj, "profile"))
                             "test" -> jet_cli_session_do_test(^state, req_id, ^seq, compiler_service_text(obj, "filter"))
                             "run" -> jet_cli_session_do_run_or_dev(^state, ^reader, req_id, ^seq, false)
@@ -543,7 +655,7 @@ jet_cli_session_listen: fn(verb: String, raw: [String], color: Bool) -> JetDrive
                     else -> {}
                 }
 
-                report: jet_cli_session_report_line("E2104", "unknown jet.session.v1 operation `{op}`", jet_cli_why("E2104"), "send `hello`, `update`, `cancel`, `exit`, or a typed verb request")
+                report: jet_cli_session_report_line("E2104", "unknown jet.session.v1 operation `{op}`", jet_cli_why("E2104"), "send `hello`, `update`, `evaluate`, `cancel`, `exit`, or a typed verb request")
                 ^_: jet_cli_session_send_line(1, report)
                 if !jet_cli_session_send_line(1, jet_cli_session_response_line(Val(req_id), "error", JET_DRIVER_EXIT_USAGE, "E2104", "unknown operation")) { break }
             }

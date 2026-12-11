@@ -184,6 +184,53 @@ test_fault_report: fn(outcome: I64, selector: I64, nth: I64) {
     outcome
 }
 
+// Outcome flag bit 4: per-test checked-allocator sweep completed.
+TEST_FLAG_CHECKED_SWEEP: I64{16}
+
+// Runs the per-test checked-allocator sweep against the spawned test handle
+// `handle` (holding its outcome) and harness roots `extra_root_a`/`extra_root_b`.
+// Marks TEST_FLAG_CHECKED_SWEEP on completion; if leaks were found, clears
+// bit 0 (`ok`) and appends the structured leak report to the outcome's error
+// text. Leaves TEST_FLAG_CHECKED_SWEEP unset if the sweep could not complete
+// so the host fails closed.
+#Export(c) jet_rt_test_checked_sweep: fn(handle: I64, extra_root_a: I64, extra_root_b: I64) {
+    if (handle == I64{0}) {
+        return
+    }
+    outcome: rt_text_word(handle)
+    if (outcome == I64{0}) {
+        return
+    }
+    report: jet_rt_alloc_check_test_sweep(handle, extra_root_a, extra_root_b)
+    if (report == I64{-1}) {
+        return
+    }
+    ^flags: trap_word(outcome) | TEST_FLAG_CHECKED_SWEEP
+    if (report != I64{0}) {
+        flags = flags &~ I64{1}
+        existing: trap_word(wrapping(outcome + I64{24}))
+        existing_len: rt_text_len(existing)
+        if (existing_len == I64{0}) {
+            test_text_drop(existing)
+            trap_store(wrapping(outcome + I64{24}), report)
+        } else {
+            report_len: rt_text_len(report)
+            need_nl: trap_byte(wrapping(wrapping(rt_text_data(existing) + existing_len) - I64{1})) != I64{10}
+            sep: if need_nl { I64{1} } else { I64{0} }
+            combined: test_text_new(existing_len + sep + report_len)
+            out: rt_text_data(combined)
+            test_copy_bytes(out, rt_text_data(existing), existing_len)
+            if need_nl { trap_put(wrapping(out + existing_len), I64{10}) }
+            test_copy_bytes(wrapping(out + existing_len + sep), rt_text_data(report), report_len)
+            trap_store(wrapping(combined + I64{8}), existing_len + sep + report_len)
+            test_text_drop(existing)
+            test_text_drop(report)
+            trap_store(wrapping(outcome + I64{24}), combined)
+        }
+    }
+    trap_store(outcome, flags)
+}
+
 // 1 after appending all of `text` to `path`, or 0 with the IOError in `error`.
 #Export(c) jet_rt_test_append: fn(path: I64, text: I64, error: I64) -> I64 {
     jet_files_append_bytes_os(path, rt_text_data(text), rt_text_len(text), error)

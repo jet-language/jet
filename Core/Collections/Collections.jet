@@ -1177,7 +1177,10 @@ Peekable: struct<T> {
     ///
     /// ```jet
     /// ^digits: [7, 8].lazy().peekable()
-    /// if digits.peek() == .Val(next) { next[0] } else { 0 } // => 7
+    /// first: fn(cursor: ^Peekable<Int>) -> Int {
+    ///     if cursor.peek() == .Val(next) { next[0] } else { 0 }
+    /// }
+    /// first(^digits) // => 7
     /// ```
     peek: fn(^self) -> View<T>? from self {
         self.fill()
@@ -1191,8 +1194,11 @@ Peekable: struct<T> {
     ///
     /// ```jet
     /// ^digits: [7, 8].lazy().peekable()
-    /// if digits.peek_mut() == .Val(slot) { slot[0] = 70 }
-    /// digits.next() == Val(70) // => true
+    /// update: fn(cursor: ^Peekable<Int>) -> Int {
+    ///     if cursor.peek_mut() == .Val(slot) { slot[0] = 70 }
+    ///     cursor.next() ?? 0
+    /// }
+    /// update(^digits) // => 70
     /// ```
     peek_mut: fn(^self) -> ViewMut<T>? from self {
         self.fill()
@@ -1205,7 +1211,10 @@ Peekable: struct<T> {
     ///
     /// ```jet
     /// ^digits: [1, 2].lazy().peekable()
-    /// digits.next_if(fn(n: Int) { n == 1 }) == Val(1) // => true
+    /// take_one: fn(cursor: ^Peekable<Int>) -> Bool {
+    ///     cursor.next_if(fn(n: Int) { n == 1 }) == Val(1)
+    /// }
+    /// take_one(^digits) // => true
     /// ```
     next_if: fn(^self, accept: fn(T) -> Bool) -> T? {
         self.fill()
@@ -1217,6 +1226,16 @@ Peekable: struct<T> {
     /// Hands the next item to `step`, which takes it (`Take(value)`, the
     /// call's result) or gives it back to stay next (`Keep(item)`, None).
     /// None at the end of the source, without calling `step`.
+    ///
+    /// ```jet
+    /// ^digits: [2, 3].lazy().peekable()
+    /// take_even: fn(cursor: ^Peekable<Int>) -> Int {
+    ///     cursor.next_if_map(fn(n: ^^Int) -> ReadStep<Int, Int> {
+    ///         if n % 2 == 0 { ReadStep.Take(n * 10) } else { ReadStep.Keep(n) }
+    ///     }) ?? 0
+    /// }
+    /// take_even(^digits) // => 20
+    /// ```
     next_if_map: fn<U>(^self, step: fn(^^T) -> ReadStep<T, U>) -> U? {
         self.fill()
         item: self.pending.pop() ?? return None
@@ -1232,6 +1251,17 @@ Peekable: struct<T> {
     /// Lets `step` change the next item in place: a value consumes the item
     /// and is the call's result, and None leaves the item, with `step`'s
     /// changes, next.
+    ///
+    /// ```jet
+    /// ^digits: [5, 6].lazy().peekable()
+    /// bump: fn(cursor: ^Peekable<Int>) -> Int {
+    ///     cursor.next_if_map_mut(fn(n: ^Int) -> Int? {
+    ///         n = n + 1
+    ///         Val(n)
+    ///     }) ?? 0
+    /// }
+    /// bump(^digits) // => 6
+    /// ```
     next_if_map_mut: fn<U>(^self, step: fn(^T) -> U?) -> U? {
         self.fill()
         if self.pending.len() == 0 { return None }
@@ -1243,6 +1273,13 @@ Peekable: struct<T> {
     impl Iterator {
         Item: T,
 
+        /// Consumes the buffered peeked item if present, or pulls the next item from the source.
+        ///
+        /// ```jet
+        /// ^digits: [4, 5].lazy().peekable()
+        /// pull: fn(cursor: ^Peekable<Int>) -> Int { cursor.next() ?? 0 }
+        /// pull(^digits) // => 4
+        /// ```
         next: fn(^self) -> T? {
             if self.pending.len() > 0 { return self.pending.pop() }
             self.source.next()
@@ -1311,6 +1348,15 @@ SliceIter: struct<T> {
     priv back: Int,
 
     /// The last unread item, or None when every item has been read.
+    ///
+    /// ```jet
+    /// values: [Int]{1, 2, 3}
+    /// ^cursor: values.iter()
+    /// take_back: fn(it: ^SliceIter<Int>) -> Int {
+    ///     if it.next_back() == .Val(last) { last[0] } else { 0 }
+    /// }
+    /// take_back(^cursor) // => 3
+    /// ```
     next_back: fn(^self) -> View<T>? from self.items {
         if self.front >= self.back { return None }
         self.back -= 1
@@ -1319,11 +1365,25 @@ SliceIter: struct<T> {
 
     /// The unread items, a read view into the source: every item neither
     /// `next` nor `next_back` has handed out.
+    ///
+    /// ```jet
+    /// values: [Int]{1, 2, 3}
+    /// cursor: values.iter()
+    /// left: fn(it: SliceIter<Int>) -> Int { it.remaining().len() }
+    /// left(cursor) // => 3
+    /// ```
     remaining: fn(self) -> View<T> from self.items { self.items[self.front..<self.back] }
 
     /// Every unread item as its own one-item read view, in order. The list
     /// holds views into the source, so no item is copied; the cursor does
     /// not move.
+    ///
+    /// ```jet
+    /// values: [Int]{10, 20}
+    /// cursor: values.iter()
+    /// count: fn(it: SliceIter<Int>) -> Int { it.to_views().len() }
+    /// count(cursor) // => 2
+    /// ```
     to_views: fn(self) -> [View<T>] from self.items {
         [loop index in self.front..<self.back { self.items[index..<index + 1] }]
     }
@@ -1331,6 +1391,16 @@ SliceIter: struct<T> {
     impl Iterator {
         Item: View<T>,
 
+        /// The next unread item as a one-item read view, or None at the end.
+        ///
+        /// ```jet
+        /// values: [Int]{10, 20}
+        /// ^cursor: values.iter()
+        /// take_front: fn(it: ^SliceIter<Int>) -> Int {
+        ///     if it.next() == .Val(first) { first[0] } else { 0 }
+        /// }
+        /// take_front(^cursor) // => 10
+        /// ```
         next: fn(^self) -> View<T>? {
             if self.front >= self.back { return None }
             start: self.front
@@ -1357,6 +1427,16 @@ SliceIterMut: struct<T> {
     priv back: Int,
 
     /// The next unread item as a one-item write view, or None at the end.
+    ///
+    /// ```jet
+    /// ^values: [Int]{1, 2, 3}
+    /// ^cursor: values.iter_mut()
+    /// bump: fn(it: ^SliceIterMut<Int>) {
+    ///     if it.next() == .Val(first) { first[0] = 10 }
+    /// }
+    /// bump(^cursor)
+    /// values[0] // => 10
+    /// ```
     next: fn(^self) -> ViewMut<T>? from self {
         if self.front >= self.back { return None }
         start: self.front
@@ -1366,6 +1446,16 @@ SliceIterMut: struct<T> {
     }
 
     /// The last unread item as a one-item write view, or None at the end.
+    ///
+    /// ```jet
+    /// ^values: [Int]{1, 2, 3}
+    /// ^cursor: values.iter_mut()
+    /// bump_back: fn(it: ^SliceIterMut<Int>) {
+    ///     if it.next_back() == .Val(last) { last[0] = 30 }
+    /// }
+    /// bump_back(^cursor)
+    /// values[2] // => 30
+    /// ```
     next_back: fn(^self) -> ViewMut<T>? from self {
         if self.front >= self.back { return None }
         self.back -= 1
@@ -1375,6 +1465,13 @@ SliceIterMut: struct<T> {
 
     /// The unread items as one write view. The cursor stays lent to it, so
     /// it cannot advance while the view is in use.
+    ///
+    /// ```jet
+    /// ^values: [Int]{1, 2, 3}
+    /// ^cursor: values.iter_mut()
+    /// left: fn(it: ^SliceIterMut<Int>) -> Int { it.remaining().len() }
+    /// left(^cursor) // => 3
+    /// ```
     remaining: fn(^self) -> ViewMut<T> from self {
         window: self.items[self.front..<self.back].in_place()
         window
@@ -1401,6 +1498,15 @@ SliceChunks: struct<T> {
 
     /// The piece at the far end from `next`'s, or None when every piece
     /// has been read.
+    ///
+    /// ```jet
+    /// values: [Int]{1, 2, 3, 4, 5}
+    /// ^pieces: values.rchunks(2)
+    /// take_back: fn(chunks: ^SliceChunks<Int>) -> Int {
+    ///     if chunks.next_back() == .Val(piece) { piece[0] } else { 0 }
+    /// }
+    /// take_back(^pieces) // => 1
+    /// ```
     next_back: fn(^self) -> View<T>? from self.items {
         if self.front >= self.back { return None }
         ^size: (self.back - self.front) % self.width
@@ -1417,6 +1523,13 @@ SliceChunks: struct<T> {
 
     /// Every unread piece as a read view, in `next` order. The cursor does
     /// not move.
+    ///
+    /// ```jet
+    /// values: [Int]{1, 2, 3, 4, 5}
+    /// pieces: values.rchunks(2)
+    /// count: fn(chunks: SliceChunks<Int>) -> Int { chunks.to_views().len() }
+    /// count(pieces) // => 3
+    /// ```
     to_views: fn(self) -> [View<T>] from self.items {
         ^front: self.front
         ^back: self.back
@@ -1440,6 +1553,16 @@ SliceChunks: struct<T> {
     impl Iterator {
         Item: View<T>,
 
+        /// The next unread piece as a read view, or None at the end.
+        ///
+        /// ```jet
+        /// values: [Int]{1, 2, 3, 4, 5}
+        /// ^pieces: values.rchunks(2)
+        /// take_front: fn(chunks: ^SliceChunks<Int>) -> Int {
+        ///     if chunks.next() == .Val(piece) { piece[0] } else { 0 }
+        /// }
+        /// take_front(^pieces) // => 4
+        /// ```
         next: fn(^self) -> View<T>? {
             if self.front >= self.back { return None }
             if self.from_back {
@@ -1476,6 +1599,15 @@ ExactChunks: struct<T> {
 
     /// The last unread full piece, or None when every full piece has been
     /// read.
+    ///
+    /// ```jet
+    /// values: [Int]{1, 2, 3, 4, 5, 6, 7}
+    /// ^pieces: values.chunks_exact(3)
+    /// take_back: fn(chunks: ^ExactChunks<Int>) -> Int {
+    ///     if chunks.next_back() == .Val(piece) { piece[0] } else { 0 }
+    /// }
+    /// take_back(^pieces) // => 4
+    /// ```
     next_back: fn(^self) -> View<T>? from self.items {
         if self.front >= self.back { return None }
         end: self.back
@@ -1485,16 +1617,37 @@ ExactChunks: struct<T> {
 
     /// The tail shorter than `width` that makes no full piece: empty when
     /// `width` divides the length.
+    ///
+    /// ```jet
+    /// values: [Int]{1, 2, 3, 4, 5, 6, 7}
+    /// pieces: values.chunks_exact(3)
+    /// tail: fn(chunks: ExactChunks<Int>) -> Int { chunks.remainder()[0] }
+    /// tail(pieces) // => 7
+    /// ```
     remainder: fn(self) -> View<T> from self.items {
         whole: self.items.len()
         self.items[whole - whole % self.width..<whole]
     }
 
     /// The unread full pieces as one read view into the source.
+    ///
+    /// ```jet
+    /// values: [Int]{1, 2, 3, 4, 5, 6, 7}
+    /// pieces: values.chunks_exact(3)
+    /// left: fn(chunks: ExactChunks<Int>) -> Int { chunks.remaining().len() }
+    /// left(pieces) // => 6
+    /// ```
     remaining: fn(self) -> View<T> from self.items { self.items[self.front..<self.back] }
 
     /// Every unread full piece as a read view, in order. The cursor does
     /// not move.
+    ///
+    /// ```jet
+    /// values: [Int]{1, 2, 3, 4, 5, 6, 7}
+    /// pieces: values.chunks_exact(3)
+    /// count: fn(chunks: ExactChunks<Int>) -> Int { chunks.to_views().len() }
+    /// count(pieces) // => 2
+    /// ```
     to_views: fn(self) -> [View<T>] from self.items {
         ^views: [View<T>]{}
         ^start: self.front
@@ -1508,6 +1661,16 @@ ExactChunks: struct<T> {
     impl Iterator {
         Item: View<T>,
 
+        /// The next unread full piece as a read view, or None at the end.
+        ///
+        /// ```jet
+        /// values: [Int]{1, 2, 3, 4, 5, 6, 7}
+        /// ^pieces: values.chunks_exact(3)
+        /// take_front: fn(chunks: ^ExactChunks<Int>) -> Int {
+        ///     if chunks.next() == .Val(piece) { piece[0] } else { 0 }
+        /// }
+        /// take_front(^pieces) // => 1
+        /// ```
         next: fn(^self) -> View<T>? {
             if self.front >= self.back { return None }
             start: self.front
@@ -1527,6 +1690,18 @@ SliceWindows: struct<T> {
     priv back: Int,
 
     /// The last unread window, or None when every window has been read.
+    ///
+    /// ```jet
+    /// values: [Int]{1, 2, 3, 4}
+    /// take_back: fn(w: ^SliceWindows<Int>) -> Int {
+    ///     if w.next_back() == .Val(win) { win[0] } else { 0 }
+    /// }
+    /// run_on: fn(window: View<Int>) -> Int {
+    ///     ^wins: window.windows(2)
+    ///     take_back(^wins)
+    /// }
+    /// run_on(values[0..<values.len()]) // => 3
+    /// ```
     next_back: fn(^self) -> View<T>? from self.items {
         if self.back - self.front < self.width { return None }
         end: self.back
@@ -1536,6 +1711,16 @@ SliceWindows: struct<T> {
 
     /// Every unread window as a read view, in order. The cursor does not
     /// move.
+    ///
+    /// ```jet
+    /// values: [Int]{1, 2, 3, 4}
+    /// count: fn(w: SliceWindows<Int>) -> Int { w.to_views().len() }
+    /// run_on: fn(window: View<Int>) -> Int {
+    ///     wins: window.windows(2)
+    ///     count(wins)
+    /// }
+    /// run_on(values[0..<values.len()]) // => 3
+    /// ```
     to_views: fn(self) -> [View<T>] from self.items {
         if self.back - self.front < self.width { return [View<T>]{} }
         [loop start in self.front..<self.back - self.width + 1 { self.items[start..<start + self.width] }]
@@ -1544,6 +1729,19 @@ SliceWindows: struct<T> {
     impl Iterator {
         Item: View<T>,
 
+        /// The next unread window as a read view, or None at the end.
+        ///
+        /// ```jet
+        /// values: [Int]{1, 2, 3, 4}
+        /// take_front: fn(w: ^SliceWindows<Int>) -> Int {
+        ///     if w.next() == .Val(win) { win[0] } else { 0 }
+        /// }
+        /// run_on: fn(window: View<Int>) -> Int {
+        ///     ^wins: window.windows(2)
+        ///     take_front(^wins)
+        /// }
+        /// run_on(values[0..<values.len()]) // => 1
+        /// ```
         next: fn(^self) -> View<T>? {
             if self.back - self.front < self.width { return None }
             start: self.front
@@ -1569,6 +1767,15 @@ ChunkBy: struct<T> {
     priv back: Int,
 
     /// The last unread run, or None when every run has been read.
+    ///
+    /// ```jet
+    /// values: [Int]{1, 2, 4, 5, 6}
+    /// ^runs: values.chunk_by(fn(a: Int, b: Int) { b == a + 1 })
+    /// take_back: fn(cb: ^ChunkBy<Int>) -> Int {
+    ///     if cb.next_back() == .Val(run) { run.len() } else { 0 }
+    /// }
+    /// take_back(^runs) // => 3
+    /// ```
     next_back: fn(^self) -> View<T>? from self.items {
         if self.front >= self.back { return None }
         end: self.back
@@ -1581,6 +1788,16 @@ ChunkBy: struct<T> {
     impl Iterator {
         Item: View<T>,
 
+        /// The next unread run as a read view, or None at the end.
+        ///
+        /// ```jet
+        /// values: [Int]{1, 2, 4, 5, 6}
+        /// ^runs: values.chunk_by(fn(a: Int, b: Int) { b == a + 1 })
+        /// take_front: fn(cb: ^ChunkBy<Int>) -> Int {
+        ///     if cb.next() == .Val(run) { run.len() } else { 0 }
+        /// }
+        /// take_front(^runs) // => 2
+        /// ```
         next: fn(^self) -> View<T>? {
             if self.front >= self.back { return None }
             start: self.front
@@ -1611,6 +1828,16 @@ SliceChunksMut: struct<T> {
     priv back: Int,
 
     /// The next piece as a write view, or None at the end.
+    ///
+    /// ```jet
+    /// ^values: [Int]{1, 2, 3, 4, 5}
+    /// ^pieces: values.chunks_mut(2)
+    /// clear_first: fn(chunks: ^SliceChunksMut<Int>) {
+    ///     if chunks.next() == .Val(piece) { piece[0] = 0 }
+    /// }
+    /// clear_first(^pieces)
+    /// values[0] // => 0
+    /// ```
     next: fn(^self) -> ViewMut<T>? from self {
         if self.front >= self.back { return None }
         start: self.front
@@ -1622,6 +1849,16 @@ SliceChunksMut: struct<T> {
     }
 
     /// The last piece as a write view, or None at the end.
+    ///
+    /// ```jet
+    /// ^values: [Int]{1, 2, 3, 4, 5}
+    /// ^pieces: values.chunks_mut(2)
+    /// clear_last: fn(chunks: ^SliceChunksMut<Int>) {
+    ///     if chunks.next_back() == .Val(piece) { piece[0] = 9 }
+    /// }
+    /// clear_last(^pieces)
+    /// values[4] // => 9
+    /// ```
     next_back: fn(^self) -> ViewMut<T>? from self {
         if self.front >= self.back { return None }
         ^size: (self.back - self.front) % self.width

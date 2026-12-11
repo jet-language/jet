@@ -1650,6 +1650,10 @@ sema_call_try_static_method: fn(type_delta: ^[InternerDelta], tables: ASTTables,
             if bound.handled { return bound }
         }
     }
+    if method == "from" && type_args.len() == 0 && args.len() == 1 && environment.generic_params.len() > 0 {
+        bound_from: sema_call_try_to_bound_from(^type_delta, tables, receiver, owner_type_args, args, span, expected, program, environment, ^check)
+        if bound_from.handled { return bound_from }
+    }
     static_owner: sema_call_static_source_owner(^type_delta, tables, receiver, method, owner_type_args, program, environment, check) ?? {
         if ast_over_expr_kind(tables, check.tables_own, receiver) == .Field {
             field_view: ast_over_expr_field(tables, check.tables_own, receiver)
@@ -1932,6 +1936,92 @@ sema_call_static_bound_method: fn(type_delta: ^[InternerDelta], tables: ASTTable
     facts: sema_call_facts(program.registration_graph.interner, ^type_delta, signature, [TypeID]{}, resolved_binding) ?? return failed
     return_view_facts: sema_call_return_view_facts(program.registration_graph.interner, type_delta, program.registration_graph.interner.names, tables, signature, None, checked_args, resolved_binding, ^check, span)
     checked: SemaCallChecked{value: checked_value, binding: resolved_binding, facts: facts, return_view_facts: return_view_facts}
+    check.context.call_return_views.push(SemaCallReturnView{span: span, facts: checked.return_view_facts.copy()})
+    if !sema_expr_record_call_fact(type_delta, program, environment, ^check, span, checked) { return failed }
+    SemaMethodSpecialCheck{handled: true, value: Val(checked.value.copy())}
+}
+
+// `Target.from(x)` (and `Target{x}`, which routes here) when `x`'s type is a
+// generic parameter bounded by `To(Target)` or `Target` is a generic parameter
+// bounded by `From(source)`: builds a trait-qualified `StaticCall` of
+// `From.from` that IR monomorphization resolves to either a concrete
+// `impl Target.From(Source)` or a built-in scalar/identity conversion.
+sema_call_try_to_bound_from: fn(type_delta: ^[InternerDelta], tables: ASTTables, receiver: ExprNode, owner_type_args: [TypeID], args: [CallArg], span: Span, expected: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> SemaMethodSpecialCheck {
+    unhandled: SemaMethodSpecialCheck{handled: false, value: None}
+    failed: SemaMethodSpecialCheck{handled: true, value: None}
+    if args.len() != 1 || args[0].label != None || args[0].spread { return unhandled }
+    graph: program.registration_graph
+    ^target_name: ""
+    ^target_type: type_none()
+    if ast_over_expr_kind(tables, check.tables_own, receiver) == .Ident {
+        ident_view: ast_over_expr_ident(tables, check.tables_own, receiver)
+        name_text: sema_name_text(program, check.context, ident_view.name)
+        if sema_scope_resolve_index(check.scopes, name_text) == .Val(slot) {
+            if sema_scope_binding_symbol(environment, check.scopes, slot).kind != SymbolKind.Type {
+                return unhandled
+            }
+        }
+        target_name = name_text.copy()
+        if owner_type_args.len() == 0 && sema_type_name_is_generic(environment.generic_params, name_text) {
+            target_type = types_make(graph.interner, ^type_delta, TypeView.Named{name: name_text.copy()})
+        } else if owner_type_args.len() == 0 && !type_is_none(sema_registration_builtin_scalar(graph.interner, ^type_delta, name_text)) {
+            target_type = sema_registration_builtin_scalar(graph.interner, ^type_delta, name_text)
+        } else if sema_call_static_source_owner(^type_delta, tables, receiver, "from", owner_type_args, program, environment, check) == .Val(owner) {
+            if owner.symbol.kind != SymbolKind.Type { return unhandled }
+            owner_ty: if owner.owner_type_args.len() > 0 {
+                types_make(graph.interner, ^type_delta, TypeView.Apply{name: name_text.copy(), args: owner.owner_type_args.copy()})
+            } else {
+                types_make(graph.interner, ^type_delta, TypeView.Named{name: name_text.copy()})
+            }
+            target_type = sema_call_resolved_type(^type_delta, owner_ty, environment, program)
+        } else {
+            return unhandled
+        }
+    } else if ast_over_expr_kind(tables, check.tables_own, receiver) == .Field {
+        field_view: ast_over_expr_field(tables, check.tables_own, receiver)
+        if ast_over_expr_kind(tables, check.tables_own, field_view.base) != .Ident { return unhandled }
+        owner: sema_call_static_source_owner(^type_delta, tables, receiver, "from", owner_type_args, program, environment, check) ?? return unhandled
+        if owner.symbol.kind != SymbolKind.Type { return unhandled }
+        qualified: "{sema_name_text(program, check.context, ast_over_expr_ident(tables, check.tables_own, field_view.base).name)}.{sema_name_text(program, check.context, field_view.member)}"
+        target_name = qualified.copy()
+        owner_ty: if owner.owner_type_args.len() > 0 {
+            types_make(graph.interner, ^type_delta, TypeView.Apply{name: qualified.copy(), args: owner.owner_type_args.copy()})
+        } else {
+            types_make(graph.interner, ^type_delta, TypeView.Named{name: qualified.copy()})
+        }
+        target_type = sema_call_resolved_type(^type_delta, owner_ty, environment, program)
+    } else {
+        return unhandled
+    }
+    if type_is_none(target_type) { return unhandled }
+    ^probe_diagnostics: [Diagnostic]{}
+    probed: sema_probe_expression(^type_delta, tables, args[0].expr, type_none(), program, environment, ^check, ^probe_diagnostics) ?? return unhandled
+    caller: sema_scope_caller_row(environment, graph)
+    function_name: check.scopes.location_function.copy() ?? environment.function_name.copy()
+    if !sema_type_param_has_to_bound(^type_delta, graph, probed.ty, target_type, caller, function_name, environment.generic_params) {
+        return unhandled
+    }
+    from_trait: sema_type_graph_trait_symbol_at(^type_delta, graph, caller, "From") ?? sema_type_builtin_trait_symbol("From") ?? return failed
+    from_method_sym: symbol_builtin_method("From", "from") ?? from_trait.id.copy()
+    reference: TMethodRef{symbol: from_method_sym, name: "from", mangled: false, trait_owner: Val(from_trait.id.copy()), operator_identity: None}
+    source_ty: sema_call_resolved_type(^type_delta, probed.ty, environment, program)
+    result_type: sema_call_resolved_type(^type_delta, target_type, environment, program)
+    metadata: FunctionCallMetadata{names: [String]{"value"}, defaults: [FunctionDefaultRef?]{None}, variadic: [Bool]{false}, conventions: [AccessConvention]{AccessConvention.Read}}
+    signature: types_make(graph.interner, ^type_delta, TypeView.Fn{params: [TypeID]{source_ty}, ret: result_type, effect_bound: None, param_contract: None, call_metadata: Val(metadata), return_view_provenance: None})
+    params: sema_call_params_from_type(graph.interner, type_delta, signature) ?? return failed
+    callee: "{target_name}.from"
+    ^checked_args: args
+    binding: sema_call_bind_direct(graph.interner, type_delta, graph.interner.names, ^check.context, tables, check.tables_own, callee, signature, ^checked_args, span, ^check.diagnostics) ?? return failed
+    {lowered, pins}: sema_call_check_bound_arguments_owned(^type_delta, tables, program, environment, ^check, callee, params, None, true, binding, ^checked_args, span) ?? return failed
+    if !sema_ownership_callable_denies_panic(graph.interner, type_delta, program, environment, reference.symbol, signature) {
+        sema_ownership_check_borrowed_gaps_call(check.state, callee, span, check.scopes, ^check.diagnostics)
+    }
+    call_value: sema_tree_node(graph.interner, type_delta, result_type, TExprKind.StaticCall{owner: TStaticOwner.User{name: target_name.copy()}, owner_type: result_type, method: reference.copy(), type_args: [TypeID]{}, args: lowered}, span)
+    value: sema_call_with_binder_pins(graph.interner, type_delta, pins, call_value, span)
+    checked_value: sema_expression_call_expected(^type_delta, value, expected, program, environment, ^check) ?? return failed
+    facts: sema_call_facts(graph.interner, ^type_delta, signature, [TypeID]{}, binding) ?? return failed
+    return_view_facts: sema_call_return_view_facts(graph.interner, type_delta, graph.interner.names, tables, signature, None, checked_args, binding, ^check, span)
+    checked: SemaCallChecked{value: checked_value, binding: binding, facts: facts, return_view_facts: return_view_facts}
     check.context.call_return_views.push(SemaCallReturnView{span: span, facts: checked.return_view_facts.copy()})
     if !sema_expr_record_call_fact(type_delta, program, environment, ^check, span, checked) { return failed }
     SemaMethodSpecialCheck{handled: true, value: Val(checked.value.copy())}

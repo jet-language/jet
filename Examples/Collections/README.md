@@ -10,6 +10,7 @@ Run a lesson from the repository root, for example `jet run Examples/Collections
 - [DynamicArrayView](DynamicArrayView.jet) — A bare range place is a checked read window, `^place` is an exclusive write window, and `place.copy()` makes independent owned storage.
 - [BorrowedCollect](BorrowedCollect.jet) — `to_views()` collects a borrowed cursor's unread items as a list of one-item read views into the source; `to_list()` still copies.
 - [BorrowedIteration](BorrowedIteration.jet) — Owned, shared and exclusive iteration, and borrowed `chunks`, `rchunks`, `chunks_exact`, `windows` and `chunks_mut` views that allocate nothing per piece.
+- [DestructiveIter](DestructiveIter.jet) — `drain`, `extract_if`, and `splice` remove or replace list items in place through a scoped exclusive borrow.
 - [FixedArrays](FixedArrays.jet)
 - [FnDispatchMap](FnDispatchMap.jet)
 - [GroupBy](GroupBy.jet) — `xs.group_by(key)` puts every item in the group of its key: a Map from key to the items with that key, in their source order.

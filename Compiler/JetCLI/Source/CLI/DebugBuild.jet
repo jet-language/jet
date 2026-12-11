@@ -80,31 +80,33 @@ JetCLIDebugBuildConsole: struct {
         Val(line)
     }
 
+    answer_word: fn(^self.refused, session: ^NativeBuild, word: String, rest: String) -> String? {
+        if word == {
+            "break" | "b" -> {
+                wanted: jet_cli_debug_break(rest) ?? {
+                    self.refused = true
+                    return Val("`break` takes <file.jet>:<line>, as `break tables.jet:12`.\n")
+                }
+                return Val(jet_cli_debug_build_added(^session, wanted))
+            }
+            "delete" | "d" -> {
+                number: Int.parse(rest) !! -1
+                if session.remove(number) { return Val("Deleted breakpoint {number}\n") }
+                self.refused = true
+                return Val("No breakpoint {rest}.\n")
+            }
+            else -> None
+        }
+    }
+
     // The answer to the command `given`, trimmed, which is not `run`,
     // `continue` or `quit`: a breakpoint set or taken out, or, at a stop,
     // what `stop` holds.
     answer: fn(^self, session: ^NativeBuild, given: String, stop: NativeBuildStop, stopped: Bool) -> String {
         command: given.trim()
-        if command.copy() == "" { return "" }
-        spaced: command.contains(" ")
-        word: if spaced { command.before(" ") } else { command.copy() }
-        rest: if spaced { command.after(" ").trim() } else { "" }
-        if word == {
-            "break" | "b" -> {
-                wanted: jet_cli_debug_break(rest) ?? {
-                    self.refused = true
-                    return "`break` takes <file.jet>:<line>, as `break tables.jet:12`.\n"
-                }
-                return jet_cli_debug_build_added(^session, wanted)
-            }
-            "delete" | "d" -> {
-                number: Int.parse(rest) !! -1
-                if session.remove(number) { return "Deleted breakpoint {number}\n" }
-                self.refused = true
-                return "No breakpoint {rest}.\n"
-            }
-            else -> {}
-        }
+        if command == "" { return "" }
+        replied: if command.contains(" ") { self.answer_word(^session, command.before(" "), command.after(" ").trim()) } else { self.answer_word(^session, command.copy(), "") }
+        if replied == .Val(reply) { return reply }
         if {
             stopped -> {
                 if command == {
@@ -114,7 +116,7 @@ JetCLIDebugBuildConsole: struct {
                     else -> {}
                 }
             }
-            command.copy() == "bt" || command.copy() == "backtrace" || command.copy() == "locals" || command.copy() == "steps" -> {
+            command == "bt" || command == "backtrace" || command == "locals" || command == "steps" -> {
                 self.refused = true
                 return "The build isn't stopped: `run` it, and `{command}` answers at its first stop.\n"
             }
@@ -509,8 +511,8 @@ jet_cli_debug_build_dap_breakpoints: fn(session: ^NativeBuild, dap: ^JetCLIDap, 
 jet_cli_debug_build_dap_frames: fn(stop: NativeBuildStop) -> String {
     ^rows: [String]{}
     loop (index, frame) in stop.frames {
-        path: if frame.path != "" { frame.path.copy() } else { frame.file.copy() }
-        rows.push("{{\"id\":{index + 1},\"name\":{foundation_json_quote(frame.function)},\"line\":{frame.line},\"column\":1,\"source\":{{\"name\":{foundation_json_quote(frame.file)},\"path\":{foundation_json_quote(path)}}}}}")
+        quoted_path: if frame.path != "" { foundation_json_quote(frame.path) } else { foundation_json_quote(frame.file) }
+        rows.push("{{\"id\":{index + 1},\"name\":{foundation_json_quote(frame.function)},\"line\":{frame.line},\"column\":1,\"source\":{{\"name\":{foundation_json_quote(frame.file)},\"path\":{quoted_path}}}}}")
     }
     "{{\"stackFrames\":[{rows.join(",")}],\"totalFrames\":{rows.len()}}}"
 }

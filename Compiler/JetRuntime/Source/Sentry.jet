@@ -64,10 +64,29 @@ SENTRY_MODE_COPY: I64{3}
     if (sentry_root != I64{0}) {
         return
     }
+    alloc_check_own_enter()
     root: jet_rt_alloc(SENTRY_ROOT_BYTES, I64{8})
+    alloc_check_own_leave()
     #Unsafe("runtime-init runs before any other thread exists") { sentry_root = root }
     thread_zero(sentry_root, SENTRY_ROOT_BYTES)
     sync_store(wrapping(sentry_root + I64{24}), I64{1})
+}
+
+// The leak witness (Alloc.jet alloc_check_witness_walk) hides sentry_root
+// while scanning writable segments so sentry's bookkeeping tables do not
+// keep leaked user allocations reachable.
+sentry_witness_hide: fn() -> I64 {
+    saved: sentry_root
+    #Unsafe("the leak witness runs once every task has ended and puts sentry_root back right after the segment scan") {
+        sentry_root = I64{0}
+    }
+    saved
+}
+
+sentry_witness_restore: fn(saved: I64) {
+    #Unsafe("restores sentry_root taken by sentry_witness_hide") {
+        sentry_root = saved
+    }
 }
 
 sentry_available: fn() -> Bool {
@@ -124,6 +143,7 @@ sentry_actor_row: fn(actor: I64) -> I64 {
     found: sentry_actor_find(actor)
     if (found != I64{0}) { return found }
     table: wrapping(sentry_root + I64{168})
+    alloc_check_own_enter()
     scheduler_words_push(table, actor)
     scheduler_words_push(table, sync_load(wrapping(sentry_root + I64{160})))
     ^at: I64{2}
@@ -131,6 +151,7 @@ sentry_actor_row: fn(actor: I64) -> I64 {
         scheduler_words_push(table, I64{0})
         at += I64{1}
     }
+    alloc_check_own_leave()
     wrapping(sync_load(wrapping(table + I64{16})) + wrapping(sync_load(table) - SENTRY_ACTOR_WORDS) * I64{8})
 }
 
@@ -217,7 +238,9 @@ sentry_sequence: fn() -> I64 {
 sentry_stack: fn() -> I64 {
     ^stack: sync_load(wrapping(thread_base() + I64{184}))
     if (stack == I64{0}) {
+        alloc_check_own_enter()
         stack = jet_rt_alloc(I64{24}, I64{8})
+        alloc_check_own_leave()
         thread_zero(stack, I64{24})
         sync_store(wrapping(thread_base() + I64{184}), stack)
     }
@@ -226,6 +249,7 @@ sentry_stack: fn() -> I64 {
 
 #Export(c) jet_rt_sentry_frame_enter: fn() -> I64 {
     if !sentry_available() { return I64{0} }
+    alloc_check_own_enter()
     frame: jet_rt_alloc(I64{32}, I64{8})
     thread_zero(frame, I64{32})
     sync_mutex_lock(sentry_root)
@@ -234,6 +258,7 @@ sentry_stack: fn() -> I64 {
     scheduler_words_push(wrapping(sentry_root + I64{88}), frame)
     sync_mutex_unlock(sentry_root)
     scheduler_words_push(sentry_stack(), frame)
+    alloc_check_own_leave()
     frame
 }
 
@@ -266,9 +291,11 @@ sentry_expire: fn(start: I64, length: I64, sequence: I64) {
         }
         at += I64{3}
     }
+    alloc_check_own_enter()
     scheduler_words_push(header, start)
     scheduler_words_push(header, length)
     scheduler_words_push(header, sequence)
+    alloc_check_own_leave()
 }
 
 #Export(c) jet_rt_sentry_frame_leave: fn(frame: I64) {
@@ -353,11 +380,13 @@ sentry_register: fn(owner: I64, frame: I64, start: I64, bytes: I64) {
     sequence: sentry_sequence()
     if (frame == I64{0}) {
         heap: wrapping(sentry_root + I64{40})
+        alloc_check_own_enter()
         scheduler_words_push(heap, start)
         scheduler_words_push(heap, length)
         scheduler_words_push(heap, I64{1})
         scheduler_words_push(heap, owner)
         scheduler_words_push(heap, sequence)
+        alloc_check_own_leave()
     } else {
         header: wrapping(frame + I64{8})
         buf_data: sync_load(wrapping(header + I64{16}))
@@ -371,9 +400,11 @@ sentry_register: fn(owner: I64, frame: I64, start: I64, bytes: I64) {
             }
             at += I64{3}
         }
+        alloc_check_own_enter()
         scheduler_words_push(header, start)
         scheduler_words_push(header, length)
         scheduler_words_push(header, sequence)
+        alloc_check_own_leave()
     }
     sync_mutex_unlock(sentry_root)
 }
@@ -393,17 +424,21 @@ sentry_register: fn(owner: I64, frame: I64, start: I64, bytes: I64) {
     }
     granules: wrapping(bytes + I64{7}) >> I64{3}
     size: granules * I64{40}
+    alloc_check_own_enter()
     shadow: jet_rt_alloc_try(size, I64{8})
+    alloc_check_own_leave()
     if (shadow == I64{0}) {
         return
     }
     thread_zero(shadow, size)
     sync_mutex_lock(sentry_root)
     rows: wrapping(sentry_root + I64{112})
+    alloc_check_own_enter()
     scheduler_words_push(rows, start)
     scheduler_words_push(rows, bytes)
     scheduler_words_push(rows, shadow)
     scheduler_words_push(rows, size)
+    alloc_check_own_leave()
     sync_mutex_unlock(sentry_root)
 }
 
@@ -570,7 +605,9 @@ sentry_shadow_mark: fn(row: I64, start: I64, end: I64) {
     }
     ^ring: sync_load(wrapping(sentry_root + I64{192}))
     if (ring == I64{0}) {
+        alloc_check_own_enter()
         made: jet_rt_alloc_try(SENTRY_PARK_SLOTS * I64{24}, I64{8})
+        alloc_check_own_leave()
         if (made != I64{0}) { thread_zero(made, SENTRY_PARK_SLOTS * I64{24}) }
         sync_mutex_lock(sentry_root)
         ring = sync_load(wrapping(sentry_root + I64{192}))
@@ -640,11 +677,13 @@ sentry_shadow_mark: fn(row: I64, start: I64, end: I64) {
             if tail {
                 owner: sync_load(wrapping(row + I64{24}))
                 sequence: sync_load(wrapping(row + I64{32}))
+                alloc_check_own_enter()
                 scheduler_words_push(heap, end)
                 scheduler_words_push(heap, wrapping(limit - end))
                 scheduler_words_push(heap, I64{1})
                 scheduler_words_push(heap, owner)
                 scheduler_words_push(heap, sequence)
+                alloc_check_own_leave()
             }
         } else {
             sync_store(row, end)
@@ -814,11 +853,13 @@ sentry_checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
     actor: sentry_actor()
     sync_mutex_lock(sentry_root)
     lends: wrapping(sentry_root + I64{136})
+    alloc_check_own_enter()
     scheduler_words_push(lends, start)
     scheduler_words_push(lends, sentry_range_end(start, if (bytes == I64{0}) { I64{1} } else { bytes }))
     scheduler_words_push(lends, actor)
     scheduler_words_push(lends, id)
     scheduler_words_push(lends, depth)
+    alloc_check_own_leave()
     sync_mutex_unlock(sentry_root)
     start
 }

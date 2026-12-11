@@ -44,6 +44,155 @@ compiler_fs_link_path: fn(path: I64, operation: I64, error: I64) -> Bool {
     compiler_fs_admit(path, operation, false, error)
 }
 
+// Stops with a located authority refusal naming `Jet.ApplicationAuthorityDenied`,
+// the refused FS right (`FS.Replace` for writes, `FS.Read` for reads), and the
+// original `path`. Uses the registered E0712 coded stop so the process exits
+// cleanly through the shared stop rail without hitting an inactive-row ICE.
+compiler_fs_repl_deny: fn(path: I64, operation: I64, root: I64, is_symlink: Bool, error: I64) {
+    right: if (operation == HOST_IO_OP_WRITE) {
+        rt_static_text("FS.Replace")
+    } else {
+        rt_static_text("FS.Read")
+    }
+    msg: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(msg, rt_static_text("Jet.ApplicationAuthorityDenied: `"))
+    jet_rt_string_builder_push(msg, right)
+    jet_rt_string_builder_push(
+        msg,
+        if is_symlink {
+            rt_static_text("` refused symlink component in path `")
+        } else {
+            rt_static_text("` refused path `")
+        },
+    )
+    rt_text_append(msg, rt_text_data(path), rt_text_len(path))
+    jet_rt_string_builder_push(
+        msg,
+        if is_symlink {
+            rt_static_text("` (project root `")
+        } else {
+            rt_static_text("` outside project root `")
+        },
+    )
+    rt_text_append(msg, rt_text_data(root), rt_text_len(root))
+    jet_rt_string_builder_push(msg, rt_static_text("`)"))
+    trap_located_stop(rt_static_text("E0712"), msg)
+    ^_: compiler_fs_error(HOST_IO_KIND_PERMISSION_DENIED, operation, path, I64{13}, msg, error)
+}
+
+// Canonicalizes `bytes[0..length]` into `out` (4096 bytes) via process_realpath,
+// falling back to lexical normalization when realpath fails.
+compiler_fs_repl_canon: fn(bytes: I64, length: I64, out: I64) -> I64 {
+    if (length <= I64{0} || length >= I64{4096}) { return I64{0} }
+    tmp: jet_rt_alloc(length + I64{1}, I64{1})
+    rt_text_bytes_copy(tmp, bytes, length)
+    rt_text_put(wrapping(tmp + length), I64{0})
+    errno: process_realpath(tmp, out)
+    jet_rt_free(tmp, length + I64{1}, I64{1})
+    if (errno == I64{0}) {
+        ^n: I64{0}
+        loop rt_text_byte(wrapping(out + n)) != (I64{0}) { n += I64{1} }
+        return n
+    }
+    authority_path_normal(bytes, length, out)
+}
+
+// Walks each path component of `full[0..full_len]` starting at `start_at` with
+// lstat(2), returning true if any existing component is a symbolic link.
+compiler_fs_repl_has_symlink: fn(full: I64, full_len: I64, start_at: I64) -> Bool {
+    scratch: jet_rt_alloc(I64{144}, I64{8})
+    ^at: start_at
+    ^found: false
+    loop at < full_len {
+        loop at < full_len && rt_text_byte(wrapping(full + at)) == (I64{47}) { at += I64{1} }
+        if (at >= full_len) { break }
+        loop at < full_len && rt_text_byte(wrapping(full + at)) != (I64{47}) { at += I64{1} }
+        saved: rt_text_byte(wrapping(full + at))
+        rt_text_put(wrapping(full + at), I64{0})
+        rc: host_sys_lstat(full, scratch)
+        rt_text_put(wrapping(full + at), saved)
+        if (rc == I64{0}) {
+            if ((rt_text_word(wrapping(scratch + I64{24})) & I64{61440}) == I64{40960}) {
+                found = true
+                break
+            }
+        } else if (rc == I64{-2} || rc == I64{-20}) {
+            break
+        }
+    }
+    jet_rt_free(scratch, I64{144}, I64{8})
+    found
+}
+
+// Enforces REPL project-root confinement when JET_REPL_FS_ROOT is set:
+// rejects any symlink component before open and rejects normalized paths
+// outside the canonical project root.
+compiler_fs_repl_confine: fn(path: I64, operation: I64, error: I64) -> Bool {
+    root: rt_env_get(env_name_jet_repl_fs_root())
+    if (root == I64{0}) { return true }
+    root_raw_len: rt_text_len(root)
+    if (root_raw_len == I64{0}) {
+        jet_rt_string_drop(root)
+        return true
+    }
+    root_buf: jet_rt_alloc(I64{4096}, I64{1})
+    root_len: compiler_fs_repl_canon(rt_text_data(root), root_raw_len, root_buf)
+    cwd_buf: jet_rt_alloc(I64{4096}, I64{1})
+    cur_dir: context_dir_current()
+    cwd_len: if (cur_dir != I64{0}) {
+        compiler_fs_repl_canon(rt_text_data(cur_dir), rt_text_len(cur_dir), cwd_buf)
+    } else {
+        dot: rt_static_text(".")
+        compiler_fs_repl_canon(rt_text_data(dot), I64{1}, cwd_buf)
+    }
+    path_data: rt_text_data(path)
+    path_len: rt_text_len(path)
+    is_abs: path_len > I64{0} && rt_text_byte(path_data) == I64{47}
+    full_cap: (if is_abs { path_len } else { cwd_len + I64{1} + path_len }) + I64{1}
+    full: jet_rt_alloc(full_cap, I64{1})
+    ^full_len: I64{0}
+    if is_abs {
+        rt_text_bytes_copy(full, path_data, path_len)
+        full_len = path_len
+    } else {
+        if (cwd_len > I64{0}) {
+            rt_text_bytes_copy(full, cwd_buf, cwd_len)
+            full_len = cwd_len
+        }
+        if (path_len > I64{0}) {
+            if (full_len == I64{0} || rt_text_byte(wrapping(wrapping(full + full_len) - I64{1})) != I64{47}) {
+                rt_text_put(wrapping(full + full_len), I64{47})
+                full_len += I64{1}
+            }
+            rt_text_bytes_copy(wrapping(full + full_len), path_data, path_len)
+            full_len += path_len
+        }
+    }
+    rt_text_put(wrapping(full + full_len), I64{0})
+    abs_under_root: is_abs && root_len > I64{0} && effect_scope_contains(root_buf, root_len, path_data, path_len)
+    start_at: if !is_abs { cwd_len } else if abs_under_root { root_len } else { I64{0} }
+    symlinked: compiler_fs_repl_has_symlink(full, full_len, start_at)
+    norm: jet_rt_alloc(full_len + I64{1}, I64{1})
+    norm_len: authority_path_normal(full, full_len, norm)
+    contained: root_len > I64{0} && effect_scope_contains(root_buf, root_len, norm, norm_len)
+    jet_rt_free(norm, full_len + I64{1}, I64{1})
+    jet_rt_free(full, full_cap, I64{1})
+    jet_rt_free(cwd_buf, I64{4096}, I64{1})
+    jet_rt_free(root_buf, I64{4096}, I64{1})
+    if symlinked {
+        compiler_fs_repl_deny(path, operation, root, true, error)
+        jet_rt_string_drop(root)
+        return false
+    }
+    if !contained {
+        compiler_fs_repl_deny(path, operation, root, false, error)
+        jet_rt_string_drop(root)
+        return false
+    }
+    jet_rt_string_drop(root)
+    true
+}
+
 compiler_fs_admit: fn(path: I64, operation: I64, follow: Bool, error: I64) -> Bool {
     ^at: I64{0}
     loop at < rt_text_len(path) {
@@ -53,6 +202,7 @@ compiler_fs_admit: fn(path: I64, operation: I64, follow: Bool, error: I64) -> Bo
         }
         at += I64{1}
     }
+    if !compiler_fs_repl_confine(path, operation, error) { return false }
     effect_scope_admit_path(path, follow, operation, error)
 }
 

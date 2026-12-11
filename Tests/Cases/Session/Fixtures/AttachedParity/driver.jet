@@ -18,7 +18,7 @@ scratch: fn(tag: String) -> {root: String, ws: String, xdg: String} {
     files.create_dir_all(ws) !! panic("create the workspace: {err}")
     files.create_dir_all(xdg) !! panic("create the runtime directory: {err}")
     files.set_mode(xdg, 0o700) !! panic("make the runtime directory private: {err}")
-    files.write("{ws}/package.jet", "name: \"session_{tag}\"\nversion: \"0.1.0\"\n") !! panic("write package.jet: {err}")
+    files.create_dir_all("{ws}/.git") !! panic("mark workspace root: {err}")
     {root: root, ws: ws, xdg: xdg}
 }
 
@@ -93,15 +93,15 @@ Outcome: struct {
 }
 
 build_once: fn(jet: String, ws: String, xdg: String, program: String, json: Bool, ice: Bool, session: String) -> Outcome {
-    bin_path: "{ws}/.jet/build/{program}"
+    bin_path: "{ws}/{program}/.jet/build/{program}"
     files.remove(bin_path).drop("no artifact from an earlier build")
-    ^args: [String]{"build", "{program}.jet", "--session", session}
+    ^args: [String]{"build", "{program}/{program}.jet", "--session", session}
     if json { args.push("--json") }
     ^spec: jet_in(jet, ws, xdg, args)
     if ice { spec = spec.env("JET_ICE_SELF_TEST", "1") }
     receipt: spec.run() !! panic("jet build {program}: {err}")
     bin: if files.exists(bin_path) { [U8]?{Val(files.read_bytes(bin_path) !! panic("read {bin_path}: {err}"))} } else { [U8]?{None} }
-    Outcome{code: receipt.code, out: receipt.output, err: receipt.errors, bin: bin}
+    Outcome{code: receipt.code, out: receipt.output.copy(), err: receipt.errors.copy(), bin: bin}
 }
 
 run: fn() {
@@ -109,16 +109,18 @@ run: fn() {
     dirs: scratch("parity")
     ws: dirs.ws
     xdg: dirs.xdg
-    sources: [{name: String, text: String}]{
-        {name: "ok_hello", text: "run: fn() {{\n    print(\"hello-parity\")\n}}\n"},
-        {name: "ok_loop", text: "Point: struct {{\n    x: Int,\n    y: Int,\n}}\n\nrun: fn() {{\n    ^total: 0\n    loop i in 0..<10 {{ total += i }}\n    p: Point{{x: total, y: 2}}\n    print(\"sum:{{p.x}} y:{{p.y}}\")\n}}\n"},
-        {name: "helper", text: "value: fn() -> Int {{ 40 }}\n"},
-        {name: "ok_import", text: "use \"helper\"\n\nrun: fn() {{\n    print(helper.value() + 2)\n}}\n"},
-        {name: "err_type", text: "run: fn() {{\n    print(missing_symbol_parity)\n}}\n"},
-        {name: "err_parse", text: "run: fn( {{\n"},
+    sources: [{dir: String, name: String, text: String}]{
+        {dir: "ok_hello", name: "ok_hello", text: "run: fn() {{\n    print(\"hello-parity\")\n}}\n"},
+        {dir: "ok_loop", name: "ok_loop", text: "Point: struct {{\n    x: Int,\n    y: Int,\n}}\n\nrun: fn() {{\n    ^total: 0\n    loop i in 0..<10 {{ total += i }}\n    p: Point{{x: total, y: 2}}\n    print(\"sum:{{p.x}} y:{{p.y}}\")\n}}\n"},
+        {dir: "ok_import", name: "helper", text: "value: fn() -> Int {{ 40 }}\n"},
+        {dir: "ok_import", name: "ok_import", text: "use \"helper\"\n\nrun: fn() {{\n    print(helper.value() + 2)\n}}\n"},
+        {dir: "err_type", name: "err_type", text: "run: fn() {{\n    print(missing_symbol_parity)\n}}\n"},
+        {dir: "err_parse", name: "err_parse", text: "run: fn( {{\n"},
     }
     loop source in sources {
-        files.write("{ws}/{source.name}.jet", source.text) !! panic("write {source.name}.jet: {err}")
+        dir: "{ws}/{source.dir}"
+        files.create_dir_all(dir) !! panic("create {dir}: {err}")
+        files.write("{dir}/{source.name}.jet", source.text) !! panic("write {source.dir}/{source.name}.jet: {err}")
     }
     // Every corpus program, plain and `--json`; the ICE rows force an internal error.
     cells: [{program: String, json: Bool, ice: Bool, success: Bool}]{

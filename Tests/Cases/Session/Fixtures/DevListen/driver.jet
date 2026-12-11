@@ -1,0 +1,26 @@
+// `jet dev --listen -` end to end: send hello, a malformed line, and `update`,
+// wait for the update run to print and finish before sending `cancel` and
+// `exit`, and forward every NDJSON line to stdout for the case assertions.
+use {
+    process: core.process
+    sys: core.sys
+}
+
+run: fn() {
+    jet: sys.get("JET_BIN") ?? "jet"
+    session: process.cmd([String]{jet, "dev", "App/main.jet", "--listen", "-"}).env("NO_COLOR", "1").stdin(.Stream).stdout(.Stream).stderr(.Capture).spawn() !! panic("spawn jet dev --listen -: {err}")
+    session.stdin.write("{{\"schema\":\"jet.session.v1\",\"kind\":\"hello\",\"id\":1}}\n") !! panic("send hello: {err}")
+    session.stdin.write("{{malformed-json-line\n") !! panic("send malformed line: {err}")
+    session.stdin.write("{{\"schema\":\"jet.session.v1\",\"kind\":\"request\",\"id\":2,\"op\":\"update\"}}\n") !! panic("send update: {err}")
+    ^sent_tail: false
+    loop line in session.stdout.lines() {
+        print(line)
+        if !sent_tail && line.contains("\"kind\":\"response\",\"id\":2,") {
+            sent_tail = true
+            session.stdin.write("{{\"schema\":\"jet.session.v1\",\"kind\":\"request\",\"id\":3,\"op\":\"cancel\"}}\n") !! panic("send cancel: {err}")
+            session.stdin.write("{{\"schema\":\"jet.session.v1\",\"kind\":\"request\",\"id\":4,\"op\":\"exit\"}}\n") !! panic("send exit: {err}")
+        }
+    }
+    receipt: session.wait() !! panic("wait for the session: {err}")
+    assert(receipt.code == 0, "the session exits 0, got {receipt.code}: {receipt.errors}")
+}

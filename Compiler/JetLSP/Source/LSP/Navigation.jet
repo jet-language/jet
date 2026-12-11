@@ -112,7 +112,7 @@ lsp_method_markdown: fn(view: LSPView, offset: Int) -> String? {
     if at < 2 || tokens[at - 1].kind != TOKEN_DOT || at + 1 >= tokens.len() || tokens[at + 1].kind != TOKEN_LPAREN {
         return None
     }
-    shown: lsp_method_receiver_shown(view, tokens[at - 2].span.start, tokens[at].span) ?? return None
+    shown: lsp_method_receiver_shown(view, tokens[at - 2], tokens[at].span) ?? return None
     name: token_text(view.lexed.tables, tokens[at])
     if name == "copy" || name == "move" {
         summary: if name == "copy" { "A new value equal to the receiver, which keeps its own." } else { "Takes the value out of the named place it is read from." }
@@ -148,14 +148,20 @@ lsp_method_markdown: fn(view: LSPView, offset: Int) -> String? {
 }
 
 // The type, spelled (type_name), of the receiver a method call's name at
-// `method_span` is called on: a one-name receiver ending at `receiver_at`
-// has its checked definition's type; any other receiver (a call, a chain)
-// has the type the check gave the receiver of the innermost checked method
-// call in the document's module that holds the name.
-lsp_method_receiver_shown: fn(view: LSPView, receiver_at: Int, method_span: Span) -> String? {
+// `method_span` is called on: a one-name receiver (`TOKEN_IDENT`) has its
+// checked definition's type; any other receiver (a call, a chain) has the
+// type the check gave the receiver of the innermost checked method call in
+// the document's module that holds the name.
+lsp_method_receiver_shown: fn(view: LSPView, receiver_token: Token, method_span: Span) -> String? {
     index: view.checked.index ?? return None
-    if lsp_target_at(view, receiver_at) == .Val(receiver) {
-        return Val(type_name(type_identity_unqualified_nominals(lsp_checked_type(lsp_definition_at(index, receiver) ?? return None) ?? return None)))
+    if receiver_token.kind == TOKEN_IDENT {
+        if lsp_target_at(view, receiver_token.span.start) == .Val(receiver) {
+            if lsp_definition_at(index, receiver) == .Val(def) {
+                if lsp_checked_type(def) == .Val(ty) {
+                    return Val(type_name(type_identity_unqualified_nominals(ty)))
+                }
+            }
+        }
     }
     module_path: view.module_path ?? return None
     module_index: lsp_module_index(view.checked, module_path) ?? return None
@@ -177,6 +183,7 @@ lsp_hover_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
     at: lsp_at(server, params) ?? return lsp_response(id, "null")
     // A compiler-declared marker hovers with its registered row and purpose.
     ^markdown: lsp_marker_markdown(at.view, at.offset)
+    ^symbol_hover: markdown != None
     if markdown == None && at.view.checked.index == .Val(index) {
         ^hovered: SemDef?{None}
         if lsp_target_at(at.view, at.offset) == .Val(target) {
@@ -195,12 +202,17 @@ lsp_hover_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
                     markdown = if markdown == .Val(shown) { Val("{shown}\n\n{origin}") } else { Val(origin) }
                 }
                 hovered = Val(def)
+                symbol_hover = true
             }
         }
         if markdown == None && lsp_declared_at(at.view, at.offset) == .Val(declared) {
             markdown = Val(lsp_declared_markdown(declared))
+            symbol_hover = true
         }
-        if markdown == None { markdown = lsp_method_markdown(at.view, at.offset) }
+        if markdown == None {
+            markdown = lsp_method_markdown(at.view, at.offset)
+            if markdown != None { symbol_hover = true }
+        }
         if markdown == None { markdown = lsp_keyword_hover(at.view, at.offset) }
         // How the check knows what is hovered, when its derivation says more
         // than that the definition checked.
@@ -233,10 +245,13 @@ lsp_hover_response: fn(server: LSPServer, params: Dyn?, id: Dyn) -> String {
     if lsp_choices_markdown(at) == .Val(choices) {
         markdown = if markdown == .Val(shown) { Val("{shown}\n\n{choices}") } else { Val(choices) }
     }
-    // On a selected range or compound block header, show the block's inferred
-    // read/write/take footprint (#7033 n3).
-    if lsp_footprint_hover_markdown(at, params) == .Val(footprint_note) {
-        markdown = if markdown == .Val(shown) { Val("{shown}\n\n{footprint_note}") } else { Val(footprint_note) }
+    // On a selected range or compound block header (when not hovering a
+    // specific symbol or method call), show the block's inferred
+    // read/write/take footprint.
+    if lsp_param(params, "range") != None || !symbol_hover {
+        if lsp_footprint_hover_markdown(at, params) == .Val(footprint_note) {
+            markdown = if markdown == .Val(shown) { Val("{shown}\n\n{footprint_note}") } else { Val(footprint_note) }
+        }
     }
     if at.view.doc.host_doc != None { return lsp_host_hover_response(at, markdown, id) }
     text: markdown ?? return lsp_response(id, "null")

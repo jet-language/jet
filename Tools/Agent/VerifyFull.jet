@@ -157,9 +157,15 @@ run: fn() {
     // JET_SAFETY_ARTIFACTS names admitted native artifacts, else its source leg
     // with this compiler as the exact-head checker.
     artifacts: process.env_nonempty("JET_SAFETY_ARTIFACTS") ?? ""
-    safety: if artifacts != "" { [String]{binary.copy(), "{root}/Tools/Agent/SafetyGate.jet", "{scratch}/safety", artifacts} } else { [String]{binary.copy(), "{root}/Tools/Agent/SafetyGate.jet", "--source", "{scratch}/safety", binary.copy()} }
+    safety: if artifacts != "" {
+        [String]{binary.copy(), "{root}/Tools/Agent/SafetyGate.jet", "{scratch}/safety", artifacts}
+    } else {
+        [String]{binary.copy(), "{root}/Tools/Agent/SafetyGate.jet", "--source", "{scratch}/safety", binary.copy()}
+    }
     safety_ran: run_child(^state, "safety-gate", safety)
     record(^state, safety_ran.row)
+    checked_evidence: "{evidence}/checked-alloc"
+    files.create_dir_all(checked_evidence) !! return abort("verify-full: checked-alloc evidence directory `{checked_evidence}` cannot be created: {err:Debug}")
     head: state.pin.copy() ?? ""
     loop suite in suites {
         if suite != "registries" {
@@ -171,6 +177,14 @@ run: fn() {
                 testkit_verdict(^ran.row, "{evidence}/{suite}.json", binary, suite)
             }
             record(^state, ran.row)
+            if suite == "golden" || suite == "cases" {
+                checked_scope: "{suite}-checked-alloc"
+                ^checked_ran: run_child_env(^state, checked_scope, [String]{binary.copy(), "test", "{root}/Compiler", "--profile", suite.copy(), "--checked-alloc", "--color", "never"}, [Setting]{Setting{name: "JET_CI_EVIDENCE_DIR", value: checked_evidence.copy()}})
+                if checked_ran.row.status == "PASS" {
+                    testkit_verdict(^checked_ran.row, "{checked_evidence}/{suite}.json", binary, suite)
+                }
+                record(^state, checked_ran.row)
+            }
             skip
         }
         output: "{scratch}/registries"
@@ -237,9 +251,7 @@ blocked_row: fn(scope: String, reason: String, log: String) -> Row {
     Row{scope: scope.copy(), status: "BLOCKED", ran: false, code: None, signal: None, reason: Val(reason.copy()), log: log.copy(), total: None, passed: None}
 }
 
-all_pass: fn(rows: [Row]) -> Bool {
-    rows.len() > 0 && rows.all(fn(row) { row.status == "PASS" })
-}
+all_pass: fn(rows: [Row]) -> Bool { rows.len() > 0 && rows.all(fn(row) { row.status == "PASS" }) }
 
 record: fn(state: ^Verify, row: Row) -[FS, Exec, IO]> () {
     state.rows.push(row.copy())
@@ -255,10 +267,15 @@ spawn: fn(spec: ProcessSpec) -[Env, Exec, FS, IO, Time, Time.Wait]> ProcessRecei
 // Run one child in the pinned source with the verification environment. Once a
 // child has been unsafe, nothing else runs: the row is BLOCKED.
 run_child: fn(state: ^Verify, scope: String, argv: [String]) -[Env, Exec, FS, IO, Time, Time.Wait]> Ran {
+    run_child_env(^state, scope, argv, [Setting]{})
+}
+
+run_child_env: fn(state: ^Verify, scope: String, argv: [String], extra_env: [Setting]) -[Env, Exec, FS, IO, Time, Time.Wait]> Ran {
     log: "{state.evidence}/{scope}.log"
     if state.unsafe != "" { return Ran{row: blocked_row(scope, state.unsafe, log), output: ""} }
     ^spec: process.cmd(argv).cwd(state.repo).timeout(time.duration_ms(state.timeout_ms)).output_limit(134217728)
     loop setting in state.env { spec = spec.env(setting.name, setting.value) }
+    loop setting in extra_env { spec = spec.env(setting.name, setting.value) }
     ^row: Row{scope: scope.copy(), status: "FAIL", ran: true, code: None, signal: None, reason: None, log: log.copy(), total: None, passed: None}
     receipt: spawn(spec) !! {
         state.unsafe = "unsafe child {err:Debug} in {scope}"
@@ -372,15 +389,17 @@ pinned_source_problem: fn(source: String, expected: String) -[FS]> String? {
         if !link && (!meta.is_file || executable(meta.mode) != (mode == "100755")) {
             return Val(changed)
         }
-        bytes: if link { (files.read_link(file) !! return Val(changed)).bytes() } else { files.read_bytes(file) !! return Val(changed) }
+        bytes: if link {
+            (files.read_link(file) !! return Val(changed)).bytes()
+        } else {
+            files.read_bytes(file) !! return Val(changed)
+        }
         if blob_hash(bytes) != text_field(entry, "blob") { return Val(changed) }
     }
     None
 }
 
-executable: fn(mode: Int) -> Bool {
-    mode % 2 == 1 || (mode /% 8) % 2 == 1 || (mode /% 64) % 2 == 1
-}
+executable: fn(mode: Int) -> Bool { mode % 2 == 1 || (mode /% 8) % 2 == 1 || (mode /% 64) % 2 == 1 }
 
 // Git's blob id: sha1 of `blob <length>\0<bytes>`.
 blob_hash: fn(bytes: [U8]) -> String {
@@ -419,7 +438,11 @@ testkit_verdict: fn(row: ^Row, report: String, binary: String, suite: String) -[
 registry_verdict: fn(row: ^Row, manifest_path: String, receipt_path: String?, head: String, root: String, binary: String) -[FS]> () {
     manifest: read_document(manifest_path) ?? return fail_row(^row, "registry manifest `{manifest_path}` is missing or not JSON")
     entries: array_field(manifest, "entries")
-    complete: if field(manifest, "completeCompilerRegistries") == .Bool(flag) { flag } else { false }
+    complete: if field(manifest, "completeCompilerRegistries") == .Bool(flag) {
+        flag
+    } else {
+        false
+    }
     if text_field(manifest, "head") != head || text_field(manifest, "repo") != root || !complete || entries.len() == 0 || entries.any(fn(entry) { text_field(entry, "status") == "BLOCKED" }) {
         return fail_row(^row, "registry manifest is missing, unpinned, incomplete or BLOCKED")
     }
@@ -530,7 +553,7 @@ publish: fn(state: Verify) -[FS, Exec, IO]> () {
 // only, never compiler or full-suite proof.
 FIXTURE_COMMIT: "0123456789012345678901234567890123456789"
 
-FIXTURE_JET: "#!/usr/bin/env bash\ncase \"$1\" in\n  */Tools/CI/TestShards.jet) printf 'golden\\nui\\ncases\\nregistries\\n'; exit 0 ;;\n  */Tools/Agent/CloseoutGate.jet) [[ $FIXTURE_MODE == closeout ]] && exit 3; exit 0 ;;\n  */Tools/Agent/ProofSource.jet) cat \"${{1%/Tools/Agent/ProofSource.jet}}/fixture-export.txt\"; exit 0 ;;\n  */Tools/Agent/CompilerRegistries.jet) if [[ $2 == manifest ]]; then mkdir -p \"$5\"; printf '{{\"head\":\"%s\",\"repo\":\"%s\",\"completeCompilerRegistries\":true,\"entries\":[{{\"id\":\"fixture\"}}]}}' \"$3\" \"$(pwd -P)\" >\"$5/manifest.json\"; else [[ $FIXTURE_MODE == registry ]] && exit 1; [[ $(<\"$6\") =~ \\\"head\\\":\\\"([0-9a-f]+)\\\" ]]; printf '{{\"status\":\"PASS\",\"head\":\"%s\",\"jet\":\"%s\",\"total\":1,\"passed\":1,\"blocked\":0,\"failed\":0,\"entries\":[{{\"id\":\"fixture\",\"status\":\"PASS\"}}]}}' \"${{BASH_REMATCH[1]}}\" \"$4\" >\"$8\"; fi; exit 0 ;;\n  */Tools/Agent/*.jet) exit 0 ;;\nesac\n[[ \"$1\" == test && \"$2\" == */Compiler && \"$3\" == --profile ]] || exit 64\nsuite=$4\n[[ $suite == golden && $FIXTURE_MODE == signal ]] && kill -TERM $$\n[[ $suite == golden && $FIXTURE_MODE == ordinary ]] && exit 17\nstatus=PASS\n[[ $suite == ui && $FIXTURE_MODE == refused ]] && status=REFUSED\n[[ $suite == ui && $FIXTURE_MODE == corrupt ]] && printf changed >>Tools/Agent/CoreModuleCheck.jet\nprintf '{{\"jet\":\"%s\",\"results\":[{{\"case\":\"%s\",\"suite\":\"%s\",\"tier\":\"o0\",\"status\":\"%s\"}}]}}' \"$JET\" \"$suite\" \"$suite\" \"$status\" >\"$JET_CI_EVIDENCE_DIR/$suite.json\"\n"
+FIXTURE_JET: "#!/usr/bin/env bash\ncase \"$1\" in\n  */Tools/CI/TestShards.jet) printf 'golden\\nui\\ncases\\nregistries\\n'; exit 0 ;;\n  */Tools/Agent/CloseoutGate.jet) [[ $FIXTURE_MODE == closeout ]] && exit 3; exit 0 ;;\n  */Tools/Agent/ProofSource.jet) cat \"${{1%/Tools/Agent/ProofSource.jet}}/fixture-export.txt\"; exit 0 ;;\n  */Tools/Agent/CompilerRegistries.jet) if [[ $2 == manifest ]]; then mkdir -p \"$5\"; printf '{{\"head\":\"%s\",\"repo\":\"%s\",\"completeCompilerRegistries\":true,\"entries\":[{{\"id\":\"fixture\"}}]}}' \"$3\" \"$(pwd -P)\" >\"$5/manifest.json\"; else [[ $FIXTURE_MODE == registry ]] && exit 1; [[ $(<\"$6\") =~ \\\"head\\\":\\\"([0-9a-f]+)\\\" ]]; printf '{{\"status\":\"PASS\",\"head\":\"%s\",\"jet\":\"%s\",\"total\":1,\"passed\":1,\"blocked\":0,\"failed\":0,\"entries\":[{{\"id\":\"fixture\",\"status\":\"PASS\"}}]}}' \"${{BASH_REMATCH[1]}}\" \"$4\" >\"$8\"; fi; exit 0 ;;\n  */Tools/Agent/*.jet) exit 0 ;;\nesac\n[[ \"$1\" == test && \"$2\" == */Compiler && \"$3\" == --profile ]] || exit 64\nsuite=$4\nchecked=0\n[[ \"$5\" == --checked-alloc ]] && checked=1\n[[ $suite == golden && $checked == 0 && $FIXTURE_MODE == signal ]] && kill -TERM $$\n[[ $suite == golden && $checked == 0 && $FIXTURE_MODE == ordinary ]] && exit 17\n[[ $suite == golden && $checked == 1 && $FIXTURE_MODE == checked-alloc ]] && exit 1\nstatus=PASS\n[[ $suite == ui && $FIXTURE_MODE == refused ]] && status=REFUSED\n[[ $suite == ui && $FIXTURE_MODE == corrupt ]] && printf changed >>Tools/Agent/CoreModuleCheck.jet\nprintf '{{\"jet\":\"%s\",\"results\":[{{\"case\":\"%s\",\"suite\":\"%s\",\"tier\":\"o0\",\"status\":\"%s\"}}]}}' \"$JET\" \"$suite\" \"$suite\" \"$status\" >\"$JET_CI_EVIDENCE_DIR/$suite.json\"\n"
 
 FIXTURE_GIT: "#!/usr/bin/env bash\n[[ $FIXTURE_MODE == pinned ]] && exit 19\nprintf '0123456789012345678901234567890123456789\\n'\n"
 
@@ -541,11 +564,13 @@ fixture_put: fn(tree: String, path: String, text: String) -[FS]> () {
     files.set_mode(file, 0o755) !! panic("fixture mode {file}: {err:Debug}")
 }
 
-// One fixture tree: this runner, the fake compiler and git, and the gate
-// sources. `export` is what the fake jet prints for ProofSource.jet.
-fixture_tree: fn(tree: String, runner: String, export: String) -[FS]> [String] {
+// One fixture tree: this runner, its Roots helper, the fake compiler and git,
+// and the gate sources. `export` is what the fake jet prints for ProofSource.jet.
+fixture_tree: fn(tree: String, runner: String, roots_src: String, roots_env: String, export: String) -[FS]> [String] {
     written: [{path: String, text: String}]{
         {path: "Tools/Agent/VerifyFull.jet", text: runner.copy()},
+        {path: "Tools/Agent/Roots.jet", text: roots_src.copy()},
+        {path: "Tools/Agent/roots.env", text: roots_env.copy()},
         {path: "Tools/Agent/CoreCoverage.jet", text: "// fixture gate: passes\n"},
         {path: "Tools/Agent/CoreModuleCheck.jet", text: "// fixture gate: passes\n"},
         {path: "Tools/Agent/SafetyGate.jet", text: "// fixture gate: passes\n"},
@@ -581,6 +606,8 @@ fixture_checkout: fn() -[FS, Env]> String {
     checkout: fixture_checkout()
     jet: process.env_nonempty("JET") ?? (process.which("jet") ?? panic("a jet on PATH or in JET runs the fixture runner"))
     runner: files.read("{checkout}/Tools/Agent/VerifyFull.jet") !! panic("runner source: {err:Debug}")
+    roots_src: files.read("{checkout}/Tools/Agent/Roots.jet") !! panic("roots source: {err:Debug}")
+    roots_env: files.read("{checkout}/Tools/Agent/roots.env") !! panic("roots env: {err:Debug}")
     base: process.env_nonempty("JET_TEST_SCRATCH_DIR") ?? scratch_root()
     container: "{base}/verify-full-fixture-{sys.pid()}-{time.unix_ns()}"
     external: "{container}-evidence"
@@ -589,10 +616,10 @@ fixture_checkout: fn() -[FS, Env]> String {
     // sibling source.manifest.json pins every file it holds.
     work: "{container}/work/source"
     pinned: "{container}/pinned/source"
-    modes: [String]{"pass", "ordinary", "refused", "signal", "registry", "corrupt", "closeout", "pinned"}
+    modes: [String]{"pass", "ordinary", "checked-alloc", "refused", "signal", "registry", "corrupt", "closeout", "pinned"}
     loop mode in modes {
-        fixture_tree(work, runner, pinned)
-        tracked: fixture_tree(pinned, runner, pinned)
+        fixture_tree(work, runner, roots_src, roots_env, pinned)
+        tracked: fixture_tree(pinned, runner, roots_src, roots_env, pinned)
         ^listed: [Dyn]{}
         loop path in tracked {
             bytes: files.read_bytes("{pinned}/{path}") !! panic("fixture bytes: {err:Debug}")
@@ -616,12 +643,22 @@ fixture_checkout: fn() -[FS, Env]> String {
         rows: array_field(report, "rows")
         status: fn(scope: String) -> String { text_field(fixture_row(rows, scope), "status") }
         if mode == {
-            "pass" -> assert(rows.all(fn(row) { text_field(row, "status") == "PASS" }))
+            "pass" -> {
+                assert(rows.all(fn(row) { text_field(row, "status") == "PASS" }))
+                assert_eq(status("golden-checked-alloc"), "PASS")
+                assert_eq(status("cases-checked-alloc"), "PASS")
+            }
             "ordinary" -> {
                 assert_eq(int_field(fixture_row(rows, "golden"), "code"), Val(17))
-                loop suite in ([String]{"ui", "cases", "registries"}) {
+                loop suite in
+                    ([String]{"golden-checked-alloc", "ui", "cases", "cases-checked-alloc", "registries"}) {
                     assert_eq(status(suite), "PASS")
                 }
+            }
+            "checked-alloc" -> {
+                assert_eq(status("golden"), "PASS")
+                assert_eq(status("golden-checked-alloc"), "FAIL")
+                assert_eq(status("cases-checked-alloc"), "PASS")
             }
             "refused" -> {
                 assert_eq(status("ui"), "FAIL")
@@ -630,7 +667,8 @@ fixture_checkout: fn() -[FS, Env]> String {
             }
             "signal" -> {
                 assert_eq(status("golden"), "FAIL")
-                loop suite in ([String]{"ui", "cases", "registries"}) {
+                loop suite in
+                    ([String]{"golden-checked-alloc", "ui", "cases", "cases-checked-alloc", "registries"}) {
                     assert_eq(status(suite), "BLOCKED")
                 }
             }

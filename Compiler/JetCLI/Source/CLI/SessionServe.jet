@@ -17,6 +17,7 @@ use {
         ENV_JET_TOOLCHAIN_ROOT,
     ]
     jet_foundation.[
+        compiler_service_check_entry_request_from,
         compiler_service_get,
         compiler_service_int,
         compiler_service_text,
@@ -339,6 +340,29 @@ jet_cli_session_serve_client: fn(owner: ^JetSessionOwner, client_fd: Int) {
                         if !jet_cli_session_send_line(client_fd, jet_cli_session_response_line(req_id, "ok", 0, "", "", extra)) { break }
                         skip
                     }
+                    "evaluate" -> {
+                        rid: req_id ?? 1
+                        seq: 1
+                        ^_: jet_cli_session_send_line(client_fd, jet_cli_session_event_line(rid, seq, "request.started"))
+                        if !jet_cli_session_do_evaluate(client_fd, rid, obj) { break }
+                        skip
+                    }
+                    "check" -> {
+                        rid: req_id ?? 1
+                        ^seq: 1
+                        ^_: jet_cli_session_send_line(client_fd, jet_cli_session_event_line(rid, seq, "request.started"))
+                        if compiler_service_check_entry_request_from(obj) == {
+                            .Val(entry) -> {
+                                if !jet_cli_session_do_check_source(client_fd, rid, ^seq, entry.file, entry.source) { break }
+                            }
+                            .None -> {
+                                report: jet_cli_session_report_line("E2104", "the `check` request needs the text fields `file` and `source`", jet_cli_why("E2104"), "send `file` and `source` text fields on the `check` request")
+                                ^_: jet_cli_session_send_line(client_fd, report)
+                                if !jet_cli_session_send_line(client_fd, jet_cli_session_response_line(Val(rid), "error", JET_DRIVER_EXIT_USAGE, "E2104", "invalid check request")) { break }
+                            }
+                        }
+                        skip
+                    }
                     "invoke" -> {
                         rid: req_id ?? 1
                         ^seq: 1
@@ -356,7 +380,7 @@ jet_cli_session_serve_client: fn(owner: ^JetSessionOwner, client_fd: Int) {
                     }
                     else -> {}
                 }
-                report: jet_cli_session_report_line("E2104", "unknown workspace session operation `{op}`", jet_cli_why("E2104"), "send `invoke`, `ping`, `cancel`, or `exit`")
+                report: jet_cli_session_report_line("E2104", "unknown workspace session operation `{op}`", jet_cli_why("E2104"), "send `invoke`, `evaluate`, `check`, `ping`, `cancel`, or `exit`")
                 ^_: jet_cli_session_send_line(client_fd, report)
                 if !jet_cli_session_send_line(client_fd, jet_cli_session_response_line(req_id, "error", JET_DRIVER_EXIT_USAGE, "E2104", "unknown operation")) { break }
             }
@@ -496,8 +520,9 @@ jet_cli_session_remote_invoke: fn(desc: JetSessionDescriptor, argv: [String], re
     ^exit_code: -1
     ^got_response: false
     loop {
+        buffered: jet_cli_session_line_buffered(^reader)
         if sig_fd >= 0 {
-            mask: jet_cli_session_poll3(fd, sig_fd, -1, 50)
+            mask: jet_cli_session_poll3(if buffered { -1 } else { fd }, sig_fd, -1, if buffered { 0 } else { 50 })
             if mask < 0 { break }
             if (mask & 2) != 0 {
                 // Propagate Ctrl-C / SIGTERM as cancellation to the owner.
@@ -506,7 +531,7 @@ jet_cli_session_remote_invoke: fn(desc: JetSessionDescriptor, argv: [String], re
                 jet_cli_session_close_fd(fd)
                 return Val(JetDriverVerbOutput{stdout: out_chunks.join(""), stderr: err_chunks.join(""), exit_code: 130})
             }
-            if (mask & 1) == 0 { skip }
+            if !buffered && (mask & 1) == 0 { skip }
         }
         line: jet_cli_session_read_line(^reader)
         if line == {

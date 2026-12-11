@@ -566,15 +566,37 @@ parser_report_module_member: fn(state: ^JetParserState) {
     parser_add_error(^state, token.span, "expected a function, struct, enum, or other item inside a module, found {found}", "an inline code module body may only contain top-level items", "example: `double: fn(n: Int) -> Int {{ return n * 2 }}`")
 }
 
-// The first letter of a written name is a capital.
-parser_module_word_upper: fn(text: String) -> Bool {
-    loop byte in text.bytes() { return Int{byte} >= 65 && Int{byte} <= 90 }
-    false
+// Whether a `[` after `:` in a generic module parameter opens a multi-trait
+// bound list `[A, B]` rather than a list, map, or fixed-list type (`[Int]`,
+// `[K: V]`, `[T#N]`). A single-element `[Trait]` parses as `Type.List` and
+// resolves in sema when its element names a declared trait.
+parser_generic_module_bound_list_ahead: fn(state: ^JetParserState) -> Bool {
+    if parser_current_kind(^state) != TOKEN_LBRACKET { return false }
+    ^depth: 0
+    ^angle: 0
+    ^offset: 0
+    loop {
+        kind: parser_kind_at(^state, offset)
+        if kind == TOKEN_EOF || kind == TOKEN_LBRACE || kind == TOKEN_RBRACE || kind == TOKEN_SEMI {
+            return false
+        }
+        if kind == TOKEN_LBRACKET { depth += 1 }
+        if kind == TOKEN_RBRACKET {
+            depth -= 1
+            if depth == 0 { return false }
+        }
+        if kind == TOKEN_LT { angle += 1 }
+        if kind == TOKEN_GT && angle > 0 { angle -= 1 }
+        if kind == TOKEN_SHR && angle > 0 { angle = if angle >= 2 { angle - 2 } else { 0 } }
+        if depth == 1 && angle == 0 && kind == TOKEN_COMMA { return true }
+        offset += 1
+    }
 }
 
 // `name: module<K: Hash, capacity: Int> { … }`: one comptime parameter list.
-// A capitalized parameter is a type, with an optional trait bound; a
-// lowercase one is a value and names its type.
+// Parameter kind comes from what follows `:` (none -> unbounded type/module
+// parameter; Tier-0 value type -> build-time value parameter; declared trait
+// or `[Traits]` -> bounded type/module parameter), resolved in sema.
 parser_parse_generic_module_after_name: fn(state: ^JetParserState, modifiers: ParsedItemModifiers, start: Span, name_head: NamedSpan) -> Item {
     ^params: [GenericModuleParam]{}
     parser_bump(^state)
@@ -584,22 +606,21 @@ parser_parse_generic_module_after_name: fn(state: ^JetParserState, modifiers: Pa
             skip
         }
         parameter: parser_expect_name(^state, "for a module parameter")
-        if {
-            parser_module_word_upper(parser_value(state, parameter)) -> {
-                ^bound: Type?{None}
-                if parser_current_kind(^state) == TOKEN_COLON {
-                    parser_bump(^state)
+        ^bound: Type?{None}
+        if parser_current_kind(^state) == TOKEN_COLON {
+            parser_bump(^state)
+            if {
+                parser_generic_module_bound_list_ahead(^state) -> {
+                    bounds: parser_parse_trait_bounds(^state, "in a module trait-bound list", "`]` after module bounds", "after `:` in a module parameter")
+                    bound = Val(Type.TraitObject{bounds: bounds})
+                }
+                else -> {
                     parsed: parser_parse_type(^state, 0)
                     bound = Val(parsed.ty.copy())
                 }
-                params.push(GenericModuleParam.Type{name: parameter.decoded.copy(), name_span: parameter.span.copy(), bound: bound})
-            }
-            else -> {
-                parser_expect(^state, TOKEN_COLON, "after a module value parameter name")
-                annotation: parser_parse_type(^state, 0)
-                params.push(GenericModuleParam.Value{name: parameter.decoded.copy(), name_span: parameter.span.copy(), ty: annotation.ty.copy()})
             }
         }
+        params.push(GenericModuleParam.Type{name: parameter.decoded.copy(), name_span: parameter.span.copy(), bound: bound})
         if parser_type_close_here(^state) { break }
         if parser_current_kind(^state) != TOKEN_COMMA {
             parser_add_error_here(^state, "expected `,` between module parameters", "module parameters are comma-separated", "add a comma or close the parameter list with `>`")
@@ -653,9 +674,10 @@ parser_parse_module_alias_after_name: fn(state: ^JetParserState, modifiers: Pars
                 skip
             }
             begin: parser_current(^state).span
+            is_value: parser_module_arg_is_value(^state)
             if {
                 // A comparison argument is parenthesized: `>` closes the list.
-                parser_module_arg_is_value(^state) -> {
+                is_value -> {
                     value: parser_parse_expression_restricted(^state, 6, 0, true, true)
                     args.push(ModuleArg.Value{expr: value.expr.copy(), span: parser_cover(begin, value.span)})
                 }
@@ -666,7 +688,10 @@ parser_parse_module_alias_after_name: fn(state: ^JetParserState, modifiers: Pars
             }
             if parser_type_close_here(^state) { break }
             if parser_current_kind(^state) != TOKEN_COMMA {
-                parser_add_error_here(^state, "expected `,` between module arguments", "module arguments are comma-separated", "add a comma or close the argument list with `>`")
+                if {
+                    is_value && parser_expression_precedence(parser_current_kind(^state)) == 5 -> parser_add_error_here(^state, "comparison inside a module argument must be parenthesized", "`>` closes the module argument list, so a bare comparison is ambiguous", "wrap the comparison in parentheses, e.g. `keyed<(1 < 2)>`")
+                    else -> parser_add_error_here(^state, "expected `,` between module arguments", "module arguments are comma-separated", "add a comma or close the argument list with `>`")
+                }
                 break
             }
             parser_bump(^state)
@@ -679,6 +704,12 @@ parser_parse_module_alias_after_name: fn(state: ^JetParserState, modifiers: Pars
     if state.position > 0 { end = parser_lookahead(^state, -1).span }
     if parser_current_kind(^state) == TOKEN_SEMI { end = parser_bump(^state).span }
     Item.Module{value: ModuleDef{name: name_head.name, name_span: name_head.span, is_pub: modifiers.is_pub, is_package_pub: modifiers.is_package_pub, target: target.name.copy(), target_span: target.span.copy(), args: args, span: parser_cover(start, end)}}
+}
+
+// Used only for dotted module argument lookahead (`Mode.Fast` vs `mod.Type`).
+parser_module_word_upper: fn(text: String) -> Bool {
+    loop byte in text.bytes() { return Int{byte} >= 65 && Int{byte} <= 90 }
+    false
 }
 
 // A module argument is a value when it opens like one: a literal, a sign, a

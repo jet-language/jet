@@ -850,6 +850,7 @@ ir_test_runner: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, units: [I
     ir_emit(^b.f, IROp.FunctionAddress, release, release_id, -1, -1, b.line)
     null: ir_temp(m, ^b, pointer_row)
     ir_emit(^b.f, IROp.Const, null, 0, -1, -1, b.line)
+    serial: harness.serial || p.checks.checked_alloc
     loop (index, test) in harness.tests {
         ir_emit(^b.f, IROp.Store, -1, tasks, index * 8, null, b.line)
         // Unfiltered, every test but an isolated one runs; filtered, only
@@ -867,12 +868,15 @@ ir_test_runner: fn(m: ^IRModule, p: IRProgram, harness: IRTestHarness, units: [I
         handle: ir_runtime(^m, ^b, "jet_rt_test_spawn", [Int]{null, code, release}, pointer_row)
         reset_args: ir_args(^b.f, [Int]{})
         ir_emit(^b.f, IROp.Call, -1, reset_id, reset_args, 0, b.line)
-        if harness.serial { ir_test_stream(p, ^m, ^b, handle, test.id, records_path, failed) } else {
+        if p.checks.checked_alloc {
+            _: ir_runtime(^m, ^b, "jet_rt_test_checked_sweep", [Int]{handle, records_path, selected}, -1)
+        }
+        if serial { ir_test_stream(p, ^m, ^b, handle, test.id, records_path, failed) } else {
             ir_emit(^b.f, IROp.Store, -1, tasks, index * 8, handle, b.line)
         }
         ir_end(^b.f, b.line)
     }
-    if !harness.serial {
+    if !serial {
         loop (index, test) in harness.tests {
             handle: ir_load_at(m, ^b, tasks, index * 8, pointer_row)
             exists: ir_test_present(p, ^m, ^b, handle)

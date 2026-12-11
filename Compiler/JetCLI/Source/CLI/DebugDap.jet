@@ -670,7 +670,7 @@ JetCLIDap: struct {
     // as `configurationDone` does: from its start, to the start of its
     // entry (NativeSession.program_entry) under `stopOnEntry`.
     start: fn(self, session: ^NativeSession, word: String) -[FS, Env, Exec, IO, Net, Time, FFI, State.Replace]> NativeSettled NativeDebugError! {
-        if word != "" { return session.run(word)! }
+        if word != "" { return if word == "s" { jet_cli_debug_step_in(^session)! } else { session.run(word)! } }
         if !self.stop_on_entry {
             first: session.launch(self.args) !! return Err(err)
             return session.settle_launch(first)!
@@ -831,8 +831,14 @@ JetCLIDap: struct {
         if path.starts_with(MODULE_CORE_PREFIX) {
             return "{{\"name\":{name},\"path\":{foundation_json_quote(path)},\"sourceReference\":{self.source_reference(path)}}}"
         }
-        found: session.source_file(path) !! path.copy()
-        "{{\"name\":{name},\"path\":{foundation_json_quote(dap_files.resolve(found) !! found)}}}"
+        quoted: if {
+            session.source_file(path) == .Ok(found) -> {
+                if dap_files.resolve(found) == .Ok(resolved) { foundation_json_quote(resolved) } else { foundation_json_quote(found) }
+            }
+            dap_files.resolve(path) == .Ok(resolved) -> foundation_json_quote(resolved)
+            else -> foundation_json_quote(path)
+        }
+        "{{\"name\":{name},\"path\":{quoted}}}"
     }
 
     // One instruction `disassemble` answers: its address, bytes, text and
@@ -1332,11 +1338,10 @@ jet_cli_dap_registers: fn(session: ^NativeSession, frame: Int) -> String NativeD
 // saved` for a register the frame doesn't hold.
 jet_cli_dap_register_value: fn(row: NativeRegisterRow) -> String {
     if !row.known { return "not saved" }
-    ^parts: [String]{"0x{native_panel_hex(row.value)}"}
+    hex: "0x{native_panel_hex(row.value)}"
     decimal: native_register_decimal(row)
-    if decimal != "" { parts.push(decimal) }
-    if row.label != "" { parts.push(row.label.copy()) }
-    parts.join("  ")
+    mid: if decimal != "" { "{hex}  {decimal}" } else { hex }
+    if row.label != "" { "{mid}  {row.label}" } else { mid }
 }
 
 // `readMemory` of `count` bytes from `address`: those up to the first that
@@ -1357,17 +1362,17 @@ jet_cli_dap_memory: fn(session: NativeSession, address: Int, count: Int) -> Stri
 // selected, as stepping needs.
 jet_cli_dap_evaluate: fn(session: ^NativeSession, text: String, frame: Int) -[FS, Env, Exec, IO, Net, Time, FFI, Rand, State]> String NativeEvalRefused! {
     if frame > 0 {
-        _: session.select_frame(frame) !! return Err(NativeEvalRefused{message: err.detail.copy()})
+        _: session.select_frame(frame) !! return Err(NativeEvalRefused{message: err.detail.move()})
     }
-    ^shown: {text: "", type_name: ""}
-    ^refusal: ""
-    if session.evaluate(text) == {
-        .Ok(value) -> { shown = {text: value.shown.copy(), type_name: value.type_name.copy()} }
-        .Err(failure) -> refusal = failure.message.copy()
+    body: if session.evaluate(text) == {
+        .Ok(value) -> "{{\"result\":{foundation_json_quote(value.shown)},\"type\":{foundation_json_quote(value.type_name)},\"variablesReference\":0}}"
+        .Err(failure) -> {
+            if frame > 0 { _: session.select_frame(0) !! return Err(NativeEvalRefused{message: err.detail.move()}) }
+            return Err(failure)
+        }
     }
-    if frame > 0 { _: session.select_frame(0) !! return Err(NativeEvalRefused{message: err.detail.copy()}) }
-    if refusal != "" { return Err(NativeEvalRefused{message: refusal}) }
-    Ok("{{\"result\":{foundation_json_quote(shown.text)},\"type\":{foundation_json_quote(shown.type_name)},\"variablesReference\":0}}")
+    if frame > 0 { _: session.select_frame(0) !! return Err(NativeEvalRefused{message: err.detail.move()}) }
+    Ok(body)
 }
 
 // Watch `name` in frame `frame` (an index in the stopped task's backtrace),

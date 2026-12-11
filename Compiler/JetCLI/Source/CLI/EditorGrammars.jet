@@ -4,8 +4,8 @@
 // (MARKER_INBODY_SEPARATOR) and Prelude/Markers.jet (its marker structs) are
 // the authority; there is no second token inventory. Which words tree-sitter
 // parses as anonymous literals comes from its generated src/node-types.json.
-// The tree-sitter section also carries the name character classes, written
-// from the identifier table this compiler was built with
+// The tree-sitter and TextMate/VSCode sections also carry the name character
+// classes, written from the identifier table this compiler was built with
 // (Names/IdentifierChars.jet).
 // The targets are rewritten relative to the current directory, from the start
 // marker's line through the end marker's line. Every section renders before
@@ -527,7 +527,29 @@ jet_cli_grammar_vscode_pattern: fn(scope: String, pattern: String) -> String {
     "        {{\n          \"name\": \"{scope}\",\n          \"match\": {foundation_json_quote(pattern)}\n        }}"
 }
 
+jet_cli_grammar_vscode_commented_pattern: fn(comment: String, scope: String, pattern: String) -> String {
+    "        {{\n          \"comment\": {foundation_json_quote(comment)},\n          \"name\": \"{scope}\",\n          \"match\": {foundation_json_quote(pattern)}\n        }}"
+}
+
+jet_cli_grammar_vscode_captures_pattern: fn(comment: String?, pattern: String, cap1: String, cap2: String) -> String {
+    head: if comment == .Val(text) { "          \"comment\": {foundation_json_quote(text)},\n" } else { "" }
+    "        {{\n{head}          \"match\": {foundation_json_quote(pattern)},\n          \"captures\": {{\n            \"1\": {{ \"name\": \"{cap1}\" }},\n            \"2\": {{ \"name\": \"{cap2}\" }}\n          }}\n        }}"
+}
+
+jet_cli_grammar_vscode_repo: fn(name: String, comment: String?, patterns: [String], end_marker: Bool) -> String {
+    head: if comment == .Val(text) { "      \"comment\": {foundation_json_quote(text)},\n" } else { "" }
+    if end_marker {
+        return "    \"{name}\": {{\n{head}      \"patterns\": [\n{patterns.join(",\n")}\n      ],\n      \"endComment\": \"{JET_CLI_GRAMMAR_END}\"\n"
+    }
+    "    \"{name}\": {{\n{head}      \"patterns\": [\n{patterns.join(",\n")}\n      ]\n    }}"
+}
+
 jet_cli_grammar_render_vscode: fn(tokens: [JetCLIGrammarToken]) -> String {
+    start_class: jet_cli_grammar_ident_class(IDENT_START_ASCII, IDENT_START_RANGES, IDENT_START_COUNT)
+    continue_class: jet_cli_grammar_ident_class(IDENT_CONTINUE_ASCII, IDENT_CONTINUE_RANGES, IDENT_CONTINUE_COUNT)
+    ident_name: "[{start_class}][{continue_class}]*"
+    lower_ident: "(?!\\p{{Lu}}){ident_name}"
+    upper_ident: "(?=\\p{{Lu}}){ident_name}"
     ^patterns: [String]{}
     loop (class_index, class) in JET_CLI_GRAMMAR_CLASSES {
         texts: jet_cli_grammar_class_texts(tokens, class.name)
@@ -563,10 +585,10 @@ jet_cli_grammar_render_vscode: fn(tokens: [JetCLIGrammarToken]) -> String {
             alternation: global.join("|")
             pattern: if {
                 // Applied rules are `#Error` / `#[Codable]` / `@allow`, not bare names.
-                class.name == "MarkerRule" -> "#\\[?({alternation})\\b"
-                class.name == "Builtin" -> "(?<![.A-Za-z0-9_])({alternation})(?=\\s*\\()"
-                class.keyword -> "(?<![.A-Za-z0-9_])({alternation})(?![A-Za-z0-9_])"
-                else -> "\\b({alternation})\\b"
+                class.name == "MarkerRule" -> "#\\[?({alternation})(?![{continue_class}])"
+                class.name == "Builtin" -> "(?<![.{continue_class}])({alternation})(?=\\s*\\()"
+                class.keyword -> "(?<![.{continue_class}])({alternation})(?![{continue_class}])"
+                else -> "(?<![{continue_class}])({alternation})(?![{continue_class}])"
             }
             patterns.push(jet_cli_grammar_vscode_pattern(scope, pattern))
         }
@@ -574,14 +596,14 @@ jet_cli_grammar_render_vscode: fn(tokens: [JetCLIGrammarToken]) -> String {
             // Identifier-like keywords must not steal ordinary names; color
             // only declaration shape.
             if contextual.contains("as") {
-                patterns.push(jet_cli_grammar_vscode_pattern(scope, "(?<![.A-Za-z0-9_])(as)(?=\\s+[A-Za-z_][A-Za-z0-9_]*)"))
+                patterns.push(jet_cli_grammar_vscode_pattern(scope, "(?<![.{continue_class}])(as)(?=\\s+{ident_name})"))
             }
             ^rest: [String]{}
             loop word in contextual {
                 if word != "as" { rest.push(word) }
             }
             if rest.len() > 0 {
-                patterns.push(jet_cli_grammar_vscode_pattern(scope, "(?<![.A-Za-z0-9_])({rest.join("|")})(?=\\s*(?:\\{{|[A-Za-z_][A-Za-z0-9_]*\\s*:))"))
+                patterns.push(jet_cli_grammar_vscode_pattern(scope, "(?<![.{continue_class}])({rest.join("|")})(?=\\s*(?:\\{{|{ident_name}\\s*:))"))
             }
         }
         if symbols.len() > 0 {
@@ -593,7 +615,40 @@ jet_cli_grammar_render_vscode: fn(tokens: [JetCLIGrammarToken]) -> String {
             patterns.push(jet_cli_grammar_vscode_pattern(scope, pattern))
         }
     }
-    "      \"comment\": \"{JET_CLI_GRAMMAR_START}\",\n      \"patterns\": [\n{patterns.join(",\n")}\n      ],\n      \"endComment\": \"{JET_CLI_GRAMMAR_END}\"\n"
+    effect_arrow_names: jet_cli_grammar_vscode_repo("effect-arrow-names", None, [String]{
+        jet_cli_grammar_vscode_pattern("keyword.declaration.jet", "(?<![{continue_class}])via(?![{continue_class}])"),
+        jet_cli_grammar_vscode_pattern("entity.name.type.jet", "(?<![{continue_class}])[{start_class}][.{continue_class}]*"),
+    }, false)
+    contextual_keyword_patterns: jet_cli_grammar_vscode_repo("contextual-keyword-patterns", None, [String]{
+        jet_cli_grammar_vscode_pattern("keyword.control.jet", "(?<![.{continue_class}])skip(?=\\s*(?:\\(\\s*{ident_name}\\s*\\))?\\s*(?:[;}}\\n]|$))"),
+        jet_cli_grammar_vscode_pattern("keyword.declaration.jet", "(?<![.{continue_class}])package(?=\\s*(?:(?://[^\\n]*(?:\\n|$)|/\\*(?:[^*]|\\*(?!/))*\\*/)\\s*)*\\{{)"),
+        jet_cli_grammar_vscode_commented_pattern("`States{{` opens a state list (core.states) only when the head touches its brace.", "keyword.other.dsl-head.jet", "(?<![.{continue_class}])States(?=\\{{)"),
+    }, false)
+    types: jet_cli_grammar_vscode_repo("types", None, [String]{
+        jet_cli_grammar_vscode_pattern("storage.type.builtin.jet", "(?<![{continue_class}])(Int|Float|Bool|String|Char|Err|Shared|I8|I16|I32|I64|U8|U16|U32|U64|F32|F64)(?![{continue_class}])"),
+        jet_cli_grammar_vscode_pattern("storage.type.collection.jet", "(?<![{continue_class}])(List|Map)(?![{continue_class}])(?=\\s*<)"),
+        jet_cli_grammar_vscode_pattern("storage.type.result.jet", "\\?"),
+        jet_cli_grammar_vscode_commented_pattern("User-defined types: uppercase-starting identifiers", "entity.name.type.jet", "(?<![{continue_class}]){upper_ident}(?![{continue_class}])"),
+    }, false)
+    constants: jet_cli_grammar_vscode_repo("constants", None, [String]{
+        jet_cli_grammar_vscode_pattern("constant.language.jet", "(?<![{continue_class}])(true|false)(?![{continue_class}])"),
+    }, false)
+    functions: jet_cli_grammar_vscode_repo("functions", None, [String]{
+        jet_cli_grammar_vscode_commented_pattern("Function definition name: `name: fn(…)`", "entity.name.function.jet", "(?<![{continue_class}])({lower_ident})(?=\\s*:\\s*fn(?![{continue_class}]))"),
+        jet_cli_grammar_vscode_commented_pattern("Method call: ident followed by (", "entity.name.function.call.jet", "(?<![{continue_class}])({lower_ident})(?=\\s*\\()"),
+    }, false)
+    operators: jet_cli_grammar_vscode_repo("operators", None, [String]{
+        jet_cli_grammar_vscode_captures_pattern(Val("Changeable binding: the mark and the name of `^name: value`, so a changeable name stands apart from a fixed one"), "(\\^)({lower_ident})(?=\\s*:(?!:))", "keyword.operator.binding.jet", "variable.other.changeable.jet"),
+        jet_cli_grammar_vscode_pattern("keyword.operator.jet", "\\?|->|&&|\\|\\||==|!=|<=|>=|[-+*/%]=|\\.{{2}}|[+\\-*/%<>&|^!]"),
+    }, false)
+    key_paths: jet_cli_grammar_vscode_repo("key-paths", Val("Leading-dot key paths and field selectors (`.field`, `.address.city`)"), [String]{
+        jet_cli_grammar_vscode_captures_pattern(None, "(?<![{continue_class}\\)])(\\.)({lower_ident})", "punctuation.accessor.jet", "variable.other.property.jet"),
+    }, false)
+    fields: jet_cli_grammar_vscode_repo("fields", Val("Field declarations and labels (structs, enum shared fields, brace-form variant payloads, named arguments)"), [String]{
+        jet_cli_grammar_vscode_pattern("variable.other.member.jet", "(?<![{continue_class}])({lower_ident})(?=\\s*:(?!:))"),
+    }, true)
+    repos: [String]{effect_arrow_names, contextual_keyword_patterns, types, constants, functions, operators, key_paths}
+    "      \"comment\": \"{JET_CLI_GRAMMAR_START}\",\n      \"patterns\": [\n{patterns.join(",\n")}\n      ]\n    }},\n{repos.join(",\n")},\n{fields}"
 }
 
 // The pattern for one symbol of class `class_index`. TextMate takes the first

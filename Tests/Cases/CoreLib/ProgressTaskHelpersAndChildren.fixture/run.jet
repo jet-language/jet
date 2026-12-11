@@ -1,0 +1,120 @@
+package: {
+    name: "progress_task_helpers_and_children"
+    authority: { allow: [IO] }
+}
+
+use term: core.term
+
+#Error
+WorkError: enum {
+    Boom,
+
+    impl Display {
+        display: fn(self) -> String { "boom" }
+    }
+
+    impl Debug {
+        debug: fn(self) -> String { "WorkError.Boom" }
+    }
+}
+
+run: fn() {
+    // 1. Explicit task with custom column, label change, and early finish (no count fabrication).
+    ^sync_task: term.ProgressTask.new("sync", total: Val(5), template: "{{description}} {{count}}/{{total}} [{{stage}}]")
+    sync_task.set_column("stage", "scan")
+    sync_task.increment(2)
+    sync_task.set_label("sync-2")
+    sync_task.set_column("stage", "apply")
+    sync_task.increment(1)
+    sync_task.finish()
+    // Settled task ignores further updates and transitions.
+    sync_task.increment(2)
+    sync_task.fail()
+    sync_task.cancel()
+    print("sync count={sync_task.count()} finished={sync_task.is_finished()} stage={sync_task.column("stage") ?? ""}")
+
+    // 2. Over-count is never clamped to total.
+    ^over_task: term.ProgressTask.new("over", total: Val(2), template: "{{description}} {{percent}}% {{count}}/{{total}}")
+    over_task.increment(3)
+    over_task.finish()
+    print("over count={over_task.count()} total={over_task.total() ?? -1}")
+
+    // 3. Unknown total -> known total -> unknown total -> cancel.
+    ^unk_task: term.ProgressTask.new("unk", template: "{{description}} {{percent}}% {{count}}/{{total}}")
+    unk_task.increment(1)
+    unk_task.set_total(4)
+    unk_task.increment(1)
+    unk_task.set_unknown_total()
+    unk_task.increment(1)
+    unk_task.cancel()
+    unk_task.increment(1)
+    print("unk count={unk_task.count()} canceled={unk_task.is_canceled()}")
+
+    // 4. Parent and child tasks.
+    ^parent: term.ProgressTask.new("build", total: Val(2), template: "{{description}} {{count}}/{{total}}")
+    ^fetch_child: parent.child("fetch", total: Val(2))
+    fetch_child.increment(2)
+    fetch_child.finish()
+    parent.increment(1)
+    ^verify_child: parent.child("verify", total: Val(1))
+    verify_child.fail()
+    parent.fail()
+    print("children={parent.children().join(",")} parent_failed={parent.is_failed()} verify_failed={verify_child.is_failed()}")
+
+    // 5. progress_each success and mid-stream failure.
+    each_ok: term.progress_each<String, WorkError>(
+        [String]{"a", "b"},
+        "each-ok",
+        fn(_item: String) WorkError! { Ok() },
+        template: "{{description}} {{count}}/{{total}}",
+    ) !! -1
+    each_err_failed: term.progress_each<String, WorkError>(
+        [String]{"a", "bad", "c"},
+        "each-err",
+        fn(item: String) WorkError! {
+            if item == "bad" { return Err(WorkError.Boom) }
+            Ok()
+        },
+        template: "{{description}} {{count}}/{{total}}",
+    ) == .Err(_)
+    print("each ok={each_ok} err={each_err_failed}")
+
+    // 6. progress_bytes counts each chunk only after work succeeds (failed chunk not counted).
+    bytes_ok: term.progress_bytes<WorkError>(
+        [[U8]{1, 2, 3}, [U8]{4, 5, 6, 7, 8}],
+        "bytes-ok",
+        fn(_chunk: [U8]) WorkError! { Ok() },
+        template: "{{description}} {{count}}/{{total}} {{unit}}",
+    ) !! -1
+    bytes_err_failed: term.progress_bytes<WorkError>(
+        [[U8]{1, 2, 3}, [U8]{4, 5, 6, 7, 8}, [U8]{9, 10}],
+        "bytes-err",
+        fn(chunk: [U8]) WorkError! {
+            if chunk.len() == 5 { return Err(WorkError.Boom) }
+            Ok()
+        },
+        template: "{{description}} {{count}}/{{total}} {{unit}}",
+    ) == .Err(_)
+    print("bytes ok={bytes_ok} err={bytes_err_failed}")
+
+    // 7. progress_task scoped Ok and Err outcomes.
+    scoped_ok: term.progress_task<Int, WorkError>(
+        "scoped-ok",
+        fn(t: ^term.ProgressTask) -> Int WorkError! {
+            t.increment(1)
+            Ok(t.count())
+        },
+        total: Val(4),
+        template: "{{description}} {{count}}/{{total}}",
+    ) !! -1
+    scoped_err_failed: term.progress_task<Int, WorkError>(
+        "scoped-err",
+        fn(t: ^term.ProgressTask) -> Int WorkError! {
+            t.increment(1)
+            Err(WorkError.Boom)
+        },
+        total: Val(4),
+        template: "{{description}} {{count}}/{{total}}",
+    ) == .Err(_)
+    print("scoped ok={scoped_ok} err={scoped_err_failed}")
+}

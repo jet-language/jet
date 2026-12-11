@@ -48,9 +48,17 @@ use {
     jet_driver.[JET_DRIVER_EXIT_OK, JET_DRIVER_EXIT_USAGE, JetDriverVerbOutput]
     jet_environment_names.[ENV_JET_COMPILER_IDENTITY, ENV_JET_ICE_SELF_TEST, ENV_JET_TOOLCHAIN_ROOT]
     jet_foundation.[
+        CtValue,
+        DIAGNOSTIC_ERROR,
+        Diagnostic,
+        JET_CONFIG_VALUE_NAME,
         compiler_service_array,
+        compiler_service_check_entry_request,
+        compiler_service_evaluate_request,
         compiler_service_get,
         compiler_service_int,
+        compiler_service_module_values_from_response,
+        compiler_service_report_diagnostic,
         compiler_service_text,
         sha256_hex,
     ]
@@ -621,6 +629,119 @@ session_test_strip_elapsed: fn(text: String) -> String {
                 assert(saw_main, "expected canonical main.jet origin + digest ({main_digest}) in session payload: {payload}")
                 assert(saw_helper, "expected canonical helper.jet origin + digest ({helper_digest}) in session payload: {payload}")
             }
+        }
+        jet_cli_session_owner_close(^owner)
+    }
+    session_test_env_end(env.root, env.prev_xdg)
+}
+
+// Send one raw `jet.session.v1` request line to `owner` over its Unix socket,
+// serve it synchronously, and return the decoded reports + terminal response.
+session_test_socket_request: fn(owner: ^JetSessionOwner, desc: JetSessionDescriptor, req_id: Int, request_line: String) -> {status: String, exit_code: Int, reports: [Diagnostic], response: Dyn} {
+    fd: jet_cli_session_unix_connect(desc.socket)
+    assert(fd >= 0, "connect to owner socket for session request")
+    assert(jet_cli_session_send_line(fd, jet_cli_session_client_hello_line(desc.toolchain, desc.nonce, sess_sys.getpid())))
+    assert(jet_cli_session_send_line(fd, request_line))
+    assert(jet_cli_session_send_line(fd, "{{\"schema\":\"{JET_SESSION_SCHEMA}\",\"kind\":\"request\",\"id\":{req_id + 1},\"op\":\"exit\"}}"))
+    assert(jet_cli_session_owner_wait(^owner, 5000), "owner_wait session request")
+    lines: session_test_read_all_lines(fd)
+    jet_cli_session_close_fd(fd)
+    assert(lines.len() >= 2, "expected hello + response lines")
+    hello_obj: jet_cli_session_parse_object(lines[0]) ?? panic("parse hello")
+    assert_eq(jet_cli_session_read_bool(hello_obj, "ok"), Val(true))
+    ^reports: [Diagnostic]{}
+    ^found: Dyn?{None}
+    loop idx in 1..<lines.len() {
+        obj: jet_cli_session_parse_object(lines[idx]) ?? skip
+        if compiler_service_report_diagnostic(obj) == .Val(diag) {
+            reports.push(diag)
+            skip
+        }
+        kind: compiler_service_text(obj, "kind") ?? ""
+        if kind == "response" && (compiler_service_int(obj, "id") ?? -1) == req_id {
+            found = Val(obj)
+        }
+    }
+    resp: found ?? panic("session request missing response for id {req_id}")
+    {
+        status: compiler_service_text(resp, "status") ?? "",
+        exit_code: compiler_service_int(resp, "exit") ?? -1,
+        reports: reports,
+        response: resp,
+    }
+}
+
+#Test("session: evaluate and check-entry ops speak jet.session.v1 and standard jet.report/v4") {
+    env: session_test_env_begin("service-ops")
+    entry_file: "{env.ws}/main.jet"
+    valid_source: "run: fn() {{ }}\n"
+    broken_source: "run: fn() {{ missing_job_symbol() }}\n"
+    sess_files.write(entry_file, valid_source) !! panic("write main.jet: {err:Debug}")
+
+    ^owner_opt: JetSessionOwner?{None}
+    if jet_cli_session_owner_acquire(env.ws, "dev") == .Owned(acquired) {
+        owner_opt = Val(acquired)
+    }
+    assert(owner_opt != None, "acquire workspace owner for service ops")
+    if owner_opt == .Val(owner_val) {
+        ^owner: owner_val
+        ^desc_opt: JetSessionDescriptor?{None}
+        if jet_cli_session_read_descriptor(env.ws) == .Found(found) {
+            desc_opt = Val(found)
+        }
+        assert(desc_opt != None, "read descriptor for service ops")
+        if desc_opt == .Val(desc) {
+            // 1. Valid `evaluate` returns module values on the session response.
+            eval_program: "PORT: #run {{ 8000 + 81 }}\n{JET_CONFIG_VALUE_NAME}: #run {{ 0 }}\n"
+            eval_ok: session_test_socket_request(^owner, desc, 10, compiler_service_evaluate_request(10, eval_program, env.ws.copy()))
+            assert_eq(eval_ok.status, "ok")
+            assert_eq(eval_ok.exit_code, JET_DRIVER_EXIT_OK)
+            assert_eq(eval_ok.reports.len(), 0)
+            decoded: compiler_service_module_values_from_response(eval_ok.response) ?? panic("decode evaluate module values")
+            ^saw_port: false
+            loop item in decoded.values {
+                if item.name == "PORT" && item.value == .Int(v) && v == 8081 { saw_port = true }
+            }
+            assert(saw_port, "expected PORT == 8081 from session evaluate")
+
+            // 2. Failing `evaluate` emits a standard `jet.report/v4` diagnostic and `failed` response.
+            eval_bad_prog: "PORT: #run {{ undefined_config_helper() }}\n{JET_CONFIG_VALUE_NAME}: #run {{ 0 }}\n"
+            eval_fail: session_test_socket_request(^owner, desc, 20, compiler_service_evaluate_request(20, eval_bad_prog, env.ws.copy()))
+            assert_eq(eval_fail.status, "failed")
+            assert(eval_fail.exit_code != JET_DRIVER_EXIT_OK)
+            assert(eval_fail.reports.len() >= 1, "expected standard jet.report/v4 diagnostic on evaluate failure")
+            assert_eq(eval_fail.reports[0].severity, DIAGNOSTIC_ERROR)
+
+            // 3. Invalid `evaluate` request shape refuses with E2104 usage error.
+            eval_usage: session_test_socket_request(^owner, desc, 30, "{{\"schema\":\"{JET_SESSION_SCHEMA}\",\"kind\":\"request\",\"id\":30,\"op\":\"evaluate\",\"program\":\"x\"}}")
+            assert_eq(eval_usage.status, "error")
+            assert_eq(eval_usage.exit_code, JET_DRIVER_EXIT_USAGE)
+            assert(eval_usage.reports.len() == 1 && eval_usage.reports[0].code == "E2104")
+
+            // 4. Valid `check` entry request succeeds with zero error diagnostics.
+            check_ok: session_test_socket_request(^owner, desc, 40, compiler_service_check_entry_request(40, entry_file.copy(), valid_source.copy()))
+            assert_eq(check_ok.status, "ok")
+            assert_eq(check_ok.exit_code, JET_DRIVER_EXIT_OK)
+            assert_eq(check_ok.reports.len(), 0)
+
+            // 5. Failing `check` entry request emits standard `jet.report/v4` diagnostics from the in-memory source.
+            check_fail: session_test_socket_request(^owner, desc, 50, compiler_service_check_entry_request(50, entry_file.copy(), broken_source.copy()))
+            assert_eq(check_fail.status, "failed")
+            assert(check_fail.exit_code != JET_DRIVER_EXIT_OK)
+            assert(check_fail.reports.len() >= 1, "expected jet.report/v4 diagnostic on broken entry source")
+            assert_eq(check_fail.reports[0].severity, DIAGNOSTIC_ERROR)
+
+            // 6. Unreadable entry path refuses with E2105.
+            check_missing: session_test_socket_request(^owner, desc, 60, compiler_service_check_entry_request(60, "/nonexistent/jetpack-session/main.jet", valid_source.copy()))
+            assert_eq(check_missing.status, "error")
+            assert(check_missing.exit_code != JET_DRIVER_EXIT_OK)
+            assert(check_missing.reports.len() >= 1 && check_missing.reports[0].code == "E2105")
+
+            // 7. Malformed `check` request refuses with E2104.
+            check_usage: session_test_socket_request(^owner, desc, 70, "{{\"schema\":\"{JET_SESSION_SCHEMA}\",\"kind\":\"request\",\"id\":70,\"op\":\"check\",\"file\":\"main.jet\"}}")
+            assert_eq(check_usage.status, "error")
+            assert_eq(check_usage.exit_code, JET_DRIVER_EXIT_USAGE)
+            assert(check_usage.reports.len() == 1 && check_usage.reports[0].code == "E2104")
         }
         jet_cli_session_owner_close(^owner)
     }
