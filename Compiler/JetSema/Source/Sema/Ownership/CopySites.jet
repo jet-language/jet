@@ -46,6 +46,7 @@ use jet_foundation.[
     name_empty,
     type_is_none,
     type_is_once_fn,
+    type_is_unique_fn,
     type_name,
     type_syntax,
     type_view,
@@ -393,7 +394,7 @@ sema_copy_site_pattern_binding: fn(condition: TIfCond, name: String) -> SemaCopy
 // (sema_copy_site_field_copy_diagnostic). True when `value` needs no mark.
 sema_copy_site_require_move_mark: fn(type_delta: ^[InternerDelta], tables: ASTTables, value: TExpr, program: SemaProgramTables, environment: SemaScopeEnvironment, check: ^SemaBodyCheck) -> Bool {
     root: sema_copy_site_owned_root(program.registration_graph.interner.names, tables, value, check) ?? return true
-    if sema_copy_scope_type_is_copy(^type_delta, value.ty, environment, program) { return true }
+    if sema_copy_is_copy(^type_delta, value.ty, environment, program, check.context.generic_params) { return true }
     field: value.kind == .Field(_, _)
     if !field && types_view(program.registration_graph.interner, type_delta, value.ty) == .String { return true }
     facts: sema_copy_classify(^type_delta, value.ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false)
@@ -738,7 +739,12 @@ sema_copy_site_refuse_borrowed_copy: fn(type_delta: ^[InternerDelta], tables: AS
     // An ExpiringSecret loan is refused where it is stored, by its own E0201.
     if sema_contains_expiring_secret_loan(program.registration_graph.interner, type_delta, site.ty) { return true }
     facts: sema_copy_classify(^type_delta, site.ty, SemaCopyIntent.Clone, environment, program, check.context.generic_params, false)
-    if !facts.complete || !facts.holds_resource { return true }
+    if !facts.complete || (facts.accepted && !facts.holds_resource) { return true }
+    loop reported in check.diagnostics {
+        if (reported.code == "E0201" || reported.code == "E0120") && reported.span == .Val(known) {
+            if sema_ownership_span_same(known, site.span) { return false }
+        }
+    }
     check.diagnostics.push(sema_copy_site_borrowed_diagnostic(program.registration_graph.interner, type_delta, site, consumer))
     false
 }
@@ -779,6 +785,10 @@ sema_copy_site_check_borrowed_binding: fn(type_delta: ^[InternerDelta], tables: 
         check.diagnostics.push(sema_copy_site_once_param_diagnostic(program.registration_graph.interner, type_delta, site, "the binding `{sema_name_text(program, check.context, binding.name)}`"))
         return
     }
+    if type_is_unique_fn(types_syntax(program.registration_graph.interner, type_delta, site.ty)) {
+        check.diagnostics.push(sema_copy_site_borrowed_diagnostic(program.registration_graph.interner, type_delta, site, "the binding `{sema_name_text(program, check.context, binding.name)}`"))
+        return
+    }
     sema_copy_site_push(^type_delta, sema_error("E0120", site.span, "`{site.name}` was not moved here, so it cannot be taken with `.move()`", "this function has read access only and does not own the value", "copy it instead: `{sema_name_text(program, check.context, binding.name)}: {site.name}.copy()`"), site, program, environment, ^check)
 }
 
@@ -794,6 +804,10 @@ sema_copy_site_check_borrowed_return: fn(type_delta: ^[InternerDelta], tables: A
     if sema_copy_is_copy(^type_delta, site.ty, environment, program, check.context.generic_params) { return }
     if type_is_once_fn(types_syntax(program.registration_graph.interner, type_delta, site.ty)) {
         check.diagnostics.push(sema_error("E0120", site.span, "`{site.name}` is a call-scoped `#Once` parameter and cannot be returned", "a plain `#Once` parameter may only be called once or passed to another plain `#Once` parameter during this call", "take ownership of the callback instead: `{site.name}: ^^{type_name(types_syntax(program.registration_graph.interner, type_delta, site.ty))}`"))
+        return
+    }
+    if type_is_unique_fn(types_syntax(program.registration_graph.interner, type_delta, site.ty)) {
+        check.diagnostics.push(sema_copy_site_borrowed_diagnostic(program.registration_graph.interner, type_delta, site, "the returned value"))
         return
     }
     site_ty_name: type_name(types_syntax(program.registration_graph.interner, type_delta, site.ty))

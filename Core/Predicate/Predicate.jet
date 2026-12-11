@@ -895,7 +895,8 @@ priv predicate_sql_bool: fn(expr: PredicateExpr, index: Int, prefix: String, val
         .StartsWith | .EndsWith | .Contains -> {
             column: predicate_sql_column(expr, node.left, prefix)!
             needle: expr.nodes[node.right]
-            if needle.kind != .Text && needle.kind != .Capture { return Err(predicate_sql_refuse(expr, node.right, "the text searched for must be a literal or a captured value")) }
+            if needle.kind == .Capture { return Err(predicate_sql_refuse(expr, node.right, "an unbound capture has no SQL value")) }
+            if needle.kind != .Text { return Err(predicate_sql_refuse(expr, node.right, "the text searched for must be a literal or a captured value")) }
             bind: needle.text.copy()
             if node.kind == .StartsWith {
                 values.push(bind)
@@ -968,10 +969,7 @@ priv predicate_sql_operand: fn(expr: PredicateExpr, index: Int, prefix: String, 
             values.push(if node.int == 1 { "true" } else { "false" })
             Ok("(? = 'true')")
         }
-        .Capture -> {
-            values.push(node.text.copy())
-            Ok("?")
-        }
+        .Capture -> Err(predicate_sql_refuse(expr, index, "an unbound capture has no SQL value"))
         .Add | .Sub | .Mul -> {
             a: predicate_sql_operand(expr, node.left, prefix, ^values)!
             b: predicate_sql_operand(expr, node.right, prefix, ^values)!
@@ -1047,17 +1045,29 @@ priv predicate_sql_inline: fn(condition: String, values: [String]) -> String {
 // suffix and substring rules give one `pattern`. Every rule also travels
 // whole as `x-jet-checks` (its source and message), which a Jet client reads.
 json_schema_field: fn(rules: [PredicateInfo], field: String) -> String {
-    ^members: [String]{}
+    ^keys: [String]{}
+    ^by_key: [String:{num: Float, text: String}]{}
     ^patterns: [String]{}
+    ^lookaheads: [String]{}
     ^checks: [String]{}
     loop rule in rules {
         if rule.path != field { skip }
         loop conjunct in predicate_conjuncts(rule.expr, rule.expr.root) {
-            predicate_json_keyword(rule.expr, conjunct, field, ^members, ^patterns)
+            predicate_json_keyword(rule.expr, conjunct, field, ^keys, ^by_key, ^patterns, ^lookaheads)
         }
         checks.push("{{\"source\":{predicate_json_quote(rule.source())},\"message\":{predicate_json_quote(rule.message)}}}")
     }
-    if patterns.len() > 0 { members.push("\"pattern\":{predicate_json_quote(patterns.join(""))}") }
+    ^members: [String]{}
+    loop key in keys {
+        if by_key.get(key) == .Val(entry) {
+            members.push("\"{key}\":{entry.text}")
+        }
+    }
+    if patterns.len() == 1 {
+        members.push("\"pattern\":{predicate_json_quote(patterns[0])}")
+    } else if patterns.len() > 1 {
+        members.push("\"pattern\":{predicate_json_quote("^{lookaheads.join("")}[\\s\\S]*$")}")
+    }
     if checks.len() > 0 { members.push("\"x-jet-checks\":[{checks.join(",")}]") }
     members.join(",")
 }
@@ -1066,7 +1076,17 @@ json_schema_field: fn(rules: [PredicateInfo], field: String) -> String {
 // the value itself (path `""`), such as `.end > .start`; `""` for none.
 json_schema_object: fn(rules: [PredicateInfo]) -> String { json_schema_field(rules, "") }
 
-priv predicate_json_keyword: fn(expr: PredicateExpr, index: Int, field: String, members: ^[String], patterns: ^[String]) {
+priv predicate_json_put_bound: fn(keys: ^[String], by_key: ^[String:{num: Float, text: String}], key: String, num: Float, text: String, keep_max: Bool) {
+    if by_key.get(key) == .Val(existing) {
+        replace: if keep_max { num > existing.num } else { num < existing.num }
+        if replace { by_key[key] = {num: num, text: text} }
+        return
+    }
+    keys.push(key.copy())
+    by_key[key] = {num: num, text: text}
+}
+
+priv predicate_json_keyword: fn(expr: PredicateExpr, index: Int, field: String, keys: ^[String], by_key: ^[String:{num: Float, text: String}], patterns: ^[String], lookaheads: ^[String]) {
     node: expr.nodes[index]
     if node.kind == .StartsWith || node.kind == .EndsWith || node.kind == .Contains {
         base: expr.nodes[node.left]
@@ -1074,9 +1094,18 @@ priv predicate_json_keyword: fn(expr: PredicateExpr, index: Int, field: String, 
         if base.kind != .Path || base.text != field || needle.kind != .Text { return }
         escaped: predicate_regex_escape(needle.text)
         if node.kind == {
-            .StartsWith -> patterns.push("^{escaped}")
-            .EndsWith -> patterns.push("{escaped}$")
-            .Path | .Int | .Float | .Text | .Bool | .Absent | .Capture | .Compare | .And | .Or | .Not | .Add | .Sub | .Mul | .Neg | .Len | .Contains | .Opaque -> patterns.push("(?=.*{escaped})")
+            .StartsWith -> {
+                patterns.push("^{escaped}")
+                lookaheads.push("(?={escaped})")
+            }
+            .EndsWith -> {
+                patterns.push("{escaped}$")
+                lookaheads.push("(?=[\\s\\S]*{escaped}$)")
+            }
+            .Path | .Int | .Float | .Text | .Bool | .Absent | .Capture | .Compare | .And | .Or | .Not | .Add | .Sub | .Mul | .Neg | .Len | .Contains | .Opaque -> {
+                patterns.push("(?=[\\s\\S]*{escaped})")
+                lookaheads.push("(?=[\\s\\S]*{escaped})")
+            }
         }
         return
     }
@@ -1091,13 +1120,26 @@ priv predicate_json_keyword: fn(expr: PredicateExpr, index: Int, field: String, 
     }
     if bound.kind != .Int && bound.kind != .Float { return }
     number: if bound.kind == .Int { "{bound.int}" } else { "{bound.float}" }
+    numeric_val: if bound.kind == .Int { Float{bound.int} } else { bound.float }
     if subject.kind == .Path && subject.text == field {
         if op == {
-            ">=" -> members.push("\"minimum\":{number}")
-            ">" -> members.push("\"exclusiveMinimum\":{number}")
-            "<=" -> members.push("\"maximum\":{number}")
-            "<" -> members.push("\"exclusiveMaximum\":{number}")
-            "==" -> members.push("\"const\":{number}")
+            ">=" -> predicate_json_put_bound(^keys, ^by_key, "minimum", numeric_val, number, true)
+            ">" -> predicate_json_put_bound(^keys, ^by_key, "exclusiveMinimum", numeric_val, number, true)
+            "<=" -> predicate_json_put_bound(^keys, ^by_key, "maximum", numeric_val, number, false)
+            "<" -> predicate_json_put_bound(^keys, ^by_key, "exclusiveMaximum", numeric_val, number, false)
+            "==" -> {
+                if by_key.get("const") == .Val(existing) {
+                    if existing.num != numeric_val {
+                        predicate_json_put_bound(^keys, ^by_key, "minimum", existing.num, existing.text.copy(), true)
+                        predicate_json_put_bound(^keys, ^by_key, "maximum", existing.num, existing.text.copy(), false)
+                        predicate_json_put_bound(^keys, ^by_key, "minimum", numeric_val, number.copy(), true)
+                        predicate_json_put_bound(^keys, ^by_key, "maximum", numeric_val, number, false)
+                        ^_: by_key.remove("const")
+                    }
+                } else {
+                    predicate_json_put_bound(^keys, ^by_key, "const", numeric_val, number, true)
+                }
+            }
             else -> {}
         }
         return
@@ -1108,10 +1150,31 @@ priv predicate_json_keyword: fn(expr: PredicateExpr, index: Int, field: String, 
         bytes: bound.int
         // n bytes hold at most n and at least n/4 code points.
         if op == {
-            "<=" -> members.push("\"maxLength\":{bytes}")
-            "<" -> members.push("\"maxLength\":{bytes - 1}")
-            ">=" -> members.push("\"minLength\":{(bytes + 3) / 4}")
-            ">" -> members.push("\"minLength\":{(bytes + 4) / 4}")
+            "<=" -> {
+                if bytes < 0 {
+                    predicate_json_put_bound(^keys, ^by_key, "minLength", Float{1}, "1", true)
+                    predicate_json_put_bound(^keys, ^by_key, "maxLength", Float{0}, "0", false)
+                } else {
+                    predicate_json_put_bound(^keys, ^by_key, "maxLength", Float{bytes}, "{bytes}", false)
+                }
+            }
+            "<" -> {
+                hi: bytes - 1
+                if hi < 0 {
+                    predicate_json_put_bound(^keys, ^by_key, "minLength", Float{1}, "1", true)
+                    predicate_json_put_bound(^keys, ^by_key, "maxLength", Float{0}, "0", false)
+                } else {
+                    predicate_json_put_bound(^keys, ^by_key, "maxLength", Float{hi}, "{hi}", false)
+                }
+            }
+            ">=" -> {
+                lo: if bytes > 0 { (bytes + 3) /% 4 } else { 0 }
+                predicate_json_put_bound(^keys, ^by_key, "minLength", Float{lo}, "{lo}", true)
+            }
+            ">" -> {
+                lo: if bytes >= 0 { (bytes + 4) /% 4 } else { 0 }
+                predicate_json_put_bound(^keys, ^by_key, "minLength", Float{lo}, "{lo}", true)
+            }
             else -> {}
         }
     }
@@ -1621,7 +1684,7 @@ priv predicate_bounds: fn(facts: [PredicateLinear], path: String) -> {low: Int?,
 #Test("schema lines, testgen domains and linear facts read the same rule") {
     rule: PredicateInfo.of(PredicateOrigin.Check, "", "", "m", "0 <= .score && .score < 100 && 2 * .end - .start > 3")
     assert_eq(schema_line(rule), "check *: 0 <= .score && .score < 100 && 2 * .end - .start > 3")
-    domain: int_domain([PredicateInfo]{rule}, "score", -1000, 1000)
+    domain: int_domain([PredicateInfo]{rule.copy()}, "score", -1000, 1000)
     assert_eq(domain.low, 0)
     assert_eq(domain.high, 99)
     facts: linear_facts(rule.expr)
@@ -1629,6 +1692,29 @@ priv predicate_bounds: fn(facts: [PredicateLinear], path: String) -> {low: Int?,
     assert_eq(facts[2].paths, [String]{"end", "start"})
     assert_eq(facts[2].coefficients, [Int]{2, -1})
     assert_eq(facts[2].constant, 3)
+    // Duplicate bounds tighten to one JSON key; multiple patterns use lookaheads.
+    tight: [PredicateInfo]{
+        PredicateInfo.of(PredicateOrigin.Range, "", "seats", "1 to 8", ".seats >= 1 && .seats <= 8"),
+        PredicateInfo.of(PredicateOrigin.Check, "", "seats", "at least 2", ".seats >= 2 && .seats <= 6"),
+        PredicateInfo.of(PredicateOrigin.Check, "tag", "tag", "bracketed", ".starts_with(\"A-\") && .ends_with(\"-Z\")"),
+    }
+    assert_eq(json_schema_field(tight, "seats"), "\"minimum\":2,\"maximum\":6,\"x-jet-checks\":[{{\"source\":\".seats >= 1 && .seats <= 8\",\"message\":\"1 to 8\"}},{{\"source\":\".seats >= 2 && .seats <= 6\",\"message\":\"at least 2\"}}]")
+    assert_eq(json_schema_field(tight, "tag"), "\"pattern\":\"^(?=A-)(?=[\\\\s\\\\S]*-Z$)[\\\\s\\\\S]*$\",\"x-jet-checks\":[{{\"source\":\".tag.starts_with(\\\"A-\\\") && .tag.ends_with(\\\"-Z\\\")\",\"message\":\"bracketed\"}}]")
+    conflict: [PredicateInfo]{
+        PredicateInfo.of(PredicateOrigin.Check, "", "code", "is 1", ".code == 1"),
+        PredicateInfo.of(PredicateOrigin.Check, "", "code", "is 2", ".code == 2"),
+        PredicateInfo.of(PredicateOrigin.Check, "", "s", "neg", ".s.len() < 0"),
+    }
+    assert_eq(json_schema_field(conflict, "code"), "\"minimum\":2,\"maximum\":1,\"x-jet-checks\":[{{\"source\":\".code == 1\",\"message\":\"is 1\"}},{{\"source\":\".code == 2\",\"message\":\"is 2\"}}]")
+    assert_eq(json_schema_field(conflict, "s"), "\"minLength\":1,\"maxLength\":0,\"x-jet-checks\":[{{\"source\":\".s.len() < 0\",\"message\":\"neg\"}}]")
+    if sql_where(lift(".price < max", "", None), "jet_row") == {
+        .Ok(_) -> panic("an unbound capture must not become SQL")
+        .Err(failure) -> assert_eq(failure.leaf, "max")
+    }
+    if sql_where(lift(".name.starts_with(prefix)", "", None), "jet_row") == {
+        .Ok(_) -> panic("an unbound string capture must not become SQL")
+        .Err(failure) -> assert_eq(failure.leaf, "prefix")
+    }
 }
 
 #Test("a predicate tests through its compiled function and combines") {
@@ -1646,7 +1732,7 @@ priv predicate_bounds: fn(facts: [PredicateLinear], path: String) -> {low: Int?,
 
 #Test("the prover decides literals, guards and affine fields, and nothing else") {
     adult: lift(".age >= 18 && .age < 150", "", None)
-    built: fn(field: String, value: String) -> [PredicateBinding] { [PredicateBinding]{PredicateBinding{field: field, value: lift(value, "", None)}} }
+    built: fn(field: String, value: String) -> [PredicateBinding] { [PredicateBinding]{PredicateBinding{field: field.copy(), value: lift(value, "", None)}} }
     assert_eq(prove(adult, built("age", "20"), [PredicateExpr]{}), PredicateVerdict.Holds)
     assert_eq(prove(adult, built("age", "12"), [PredicateExpr]{}), PredicateVerdict.Fails)
     assert_eq(prove(adult, built("age", "years"), [PredicateExpr]{lift("years >= 18 && years <= 149", "", None)}), PredicateVerdict.Holds)

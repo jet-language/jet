@@ -574,9 +574,8 @@ FunctionCallMetadata: struct {
     variadic: [Bool],
     conventions: [AccessConvention],
     once: Bool{false},
-    // A lambda that owns a captured value with no copy (spec
-    // `Unique<fn>`): the function value has no copy either. Not part of the
-    // type's identity, so the value fits every slot its plain shape fits.
+    // A `#!Copy fn(...)` type or a lambda that owns a non-copyable capture:
+    // repeatable and movable, never copyable (`fn` -> `#!Copy fn` -> `#Once fn`).
     unique: Bool{false},
 }
 
@@ -1609,7 +1608,7 @@ type_name: fn(ty: Type) -> String {
         // A callable type's surface spelling: `fn(T) -> U`, `fn(T) -[E]> U`,
         // and the unit-fallible `fn(T) IOError!` with no arrow before its contract.
         .Fn(params, ret, effect_bound, param_contract, call_metadata, _) -> {
-            prefix: if function_metadata_is_once(call_metadata) { "#Once fn(" } else { "fn(" }
+            prefix: if function_metadata_is_once(call_metadata) { "#Once fn(" } else if function_metadata_is_unique(call_metadata) { "#!Copy fn(" } else { "fn(" }
             ^out: "{prefix}{function_parameter_names(params, param_contract, call_metadata)})"
             ^shown_ret: ret.copy()
             if ret == .Val(value) && type_is_unit_callable_return(value) { shown_ret = None }
@@ -2040,7 +2039,7 @@ type_identity_equal: fn(left: Type, right: Type) -> Bool {
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Fn(_, _, _, _, _, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
         .Fn(params, ret, _, contract, metadata, _) -> if right == {
-            .Fn(other_params, other_ret, _, other_contract, other_metadata, _) -> type_array_identity_equal(params, other_params) && type_optional_identity_equal(ret, other_ret) && call_contract_identity_equal(contract, other_contract) && call_variadic_identity_equal(metadata, other_metadata) && call_once_identity_equal(metadata, other_metadata)
+            .Fn(other_params, other_ret, _, other_contract, other_metadata, _) -> type_array_identity_equal(params, other_params) && type_optional_identity_equal(ret, other_ret) && call_contract_identity_equal(contract, other_contract) && call_variadic_identity_equal(metadata, other_metadata) && call_once_identity_equal(metadata, other_metadata) && call_unique_identity_equal(metadata, other_metadata)
             .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
         }
         .Never -> right == Type.Never
@@ -2208,14 +2207,30 @@ function_metadata_is_once: fn(metadata: FunctionCallMetadata?) -> Bool {
     if metadata == .Val(row) { row.once } else { false }
 }
 
+function_metadata_is_unique: fn(metadata: FunctionCallMetadata?) -> Bool {
+    if metadata == .Val(row) { row.unique && !row.once } else { false }
+}
+
 call_once_identity_equal: fn(left: FunctionCallMetadata?, right: FunctionCallMetadata?) -> Bool {
     function_metadata_is_once(left) == function_metadata_is_once(right)
+}
+
+call_unique_identity_equal: fn(left: FunctionCallMetadata?, right: FunctionCallMetadata?) -> Bool {
+    function_metadata_is_unique(left) == function_metadata_is_unique(right)
 }
 
 type_is_once_fn: fn(ty: Type) -> Bool {
     if ty == {
         .Fn(_, _, _, _, metadata, _) -> function_metadata_is_once(metadata)
         .Tagged(_, inner) -> type_is_once_fn(inner)
+        .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+type_is_unique_fn: fn(ty: Type) -> Bool {
+    if ty == {
+        .Fn(_, _, _, _, metadata, _) -> function_metadata_is_unique(metadata)
+        .Tagged(_, inner) -> type_is_unique_fn(inner)
         .Int | .Float | .Bool | .String | .Char | .List(_) | .Map(_, _, _) | .Shared(_) | .Option(_) | .Result(_, _) | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .Tuple(_) | .FixedList(_, _) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }

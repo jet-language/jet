@@ -117,7 +117,7 @@ use {
     __core_math_trig_kernels.[acos_pi_accurate, acos_pi_div_pi, acos_refine, asin_core, asin_pi_acc, asin_pi_div_pi, asin_pi_round, asin_pi_small, asin_pi_tiny, asin_refine, atan2_accurate, atan2_pi_accurate, atan2_pi_fast, atan2_refine, atan2_special, atan_pi_refine, atan_pi_small, atan_refine, cos_large, cos_moderate, cos_pi_small, pi_trig_reduced, sin_large, sin_moderate, sin_pi_small, sincos_pi_coarse, sqrt_dd, tan_accurate, tan_fast, tan_pi_combine, tan_pi_hard, tan_pi_pole_or_zero]
     __core_math_exp_log_kernels.[dd_minus_one, dint_float, dint_from_float, dint_log, dint_mul, exp10_cr_accurate, exp10_m1_accurate_tiny, exp10_m1_fast, exp2_cr_accurate, exp2_cr_mulddd, exp2_m1_accurate_tiny, exp2_m1_fast, exp_cr_accurate, exp_cr_muldd, exp_cr_scale, exp_cr_subnormal, exp_dd_tail, exp_m1_cr_accurate, exp_m1_cr_opolyddd, exp_q2, ln_1p_cr_large, ln_1p_cr_refine, ln_1p_cr_small, ln_cr_tiny, log10_1p_accurate, log2_1p_accurate, log_1p_fast, log_1p_fast_small, log_cr_fast, log_cr_special, one_plus]
     __core_math_hyperbolic_kernels.[acosh_one, acosh_refine, ah_reduce, asinh_refine, asinh_zero, atanh_refine, atanh_zero, cosh_zero, hyp_exp_accurate, hyp_listed, sinh_cosh, sinh_zero, tanh_zero]
-    __core_math_special_kernels.[BESSEL_INVSQRTPI, BESSEL_SCALE, bessel_cr, bessel_high, bessel_j0, bessel_j1, bessel_y0, bessel_y1, erf_accurate, erf_fast, erfc_asympt_accurate, erfc_fast, gamma_log, gamma_polyddd, gamma_sin_pi, lgamma_accurate, lgamma_piece, lgamma_piece_poly, lgamma_sin_pi, tgamma_accurate, tgamma_exp, tgamma_lgamma_asym]
+    __core_math_special_kernels.[bessel_cr, bessel_cr_n, erf_accurate, erf_fast, erfc_asympt_accurate, erfc_fast, gamma_log, gamma_polyddd, gamma_sin_pi, lgamma_accurate, lgamma_piece, lgamma_piece_poly, lgamma_sin_pi, tgamma_accurate, tgamma_exp, tgamma_lgamma_asym]
     __core_math_pow_kernels.[bit_len, cbrt_step, compound_cr, float_parts, hypot_exact, isqrt_floor, log2_cr_refine, log2_cr_split, nearest_scaled, pow_big, pow_cr, pow_side, root_cr, round_scaled, rsqrt_exact]
     __core_math_f32_kernels.[add_odd, atan2_f32_tiny, div_odd, f32_listed, f32_midpoint, f32_narrow, f32_step, fma_odd, mul_odd, scaled_at, sqrt_odd]
     __core_math_bits.[bswap16, bswap32, bswap64, bytes_from_u16_raw, bytes_from_u32_raw, bytes_from_u64_raw, nan_pair, payload_bits, payload_bits_f32, remquo_exponent, remquo_significand, round_in_mode, total_order_key, total_order_key_f32, u16_raw_from_bytes, u32_raw_from_bytes, u64_raw_from_bytes]
@@ -672,31 +672,17 @@ atanh: fn(n: Float) -> Float {
     atanh_refine(n, z.hi, z.lo, Float{2.8853900817779268} * fabs(lh + ll))
 }
 
-// Bessel functions of the first and second kind of integer order: j0.c,
-// j1.c and jn.c from musl 1.2.5 (origin: FreeBSD msun e_j0.c, e_j1.c and
-// e_jn.c), which carry this notice:
-// ====================================================
-// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
-//
-// Developed at SunSoft, a Sun Microsystems, Inc. business.
-// Permission to use, copy, modify, and distribute this
-// software is freely granted, provided that this notice
-// is preserved.
-// ====================================================
-// Orders 0 and 1 (and -1) are correctly rounded by bessel_cr. Higher orders
-// recur from musl's orders 0 and 1, which below 2 are rational
-// approximations and from 2 are sqrt(2/(pi x)) (p cos(x - phase) -
-// q sin(x - phase)) with p and q rational in 1/x^2 on four intervals: upward
-// where x is above the order, else backward from a continued fraction. They
-// are not correctly rounded: near a zero of the function the error in ulps
-// is large, while the absolute error stays near 1e-16 times the function's
-// scale.
+// Bessel functions of the first and second kind of integer order.
+// Every integer order of J_n and Y_n is correctly rounded to nearest-even:
+// orders 0 and +-1 via bessel_cr, and |n| >= 2 via bessel_cr_n (ball
+// arithmetic over Int using power series, upward recurrence, and Hankel
+// asymptotic expansion with DLMF 10.17(iii) remainder bounds).
 
 /// J_n(x), the Bessel function of the first kind of integer order `n` (POSIX
-/// jn; j0 and j1 are orders 0 and 1): correctly rounded for orders 0 and +-1,
-/// from musl 1.2.5's jn.c above. J_-n(x) = (-1)^n J_n(x); J_0 is even with
-/// J_0(+-0) = 1, J_1 odd with J_1(+-0) = +-0; 0 at +-inf; and the NaN with
-/// bits 0x7FF8_0000_0000_0000 for a NaN.
+/// jn; j0 and j1 are orders 0 and 1): correctly rounded for every integer
+/// order. J_-n(x) = (-1)^n J_n(x); J_0 is even with J_0(+-0) = 1, odd orders
+/// are odd with J_n(+-0) = +-0; 0 at +-inf; and the NaN with bits
+/// 0x7FF8_0000_0000_0000 for a NaN.
 ///
 /// ```jet
 /// bessel_j(0, 0.0) // => 1.0
@@ -708,146 +694,32 @@ atanh: fn(n: Float) -> Float {
 bessel_j: fn(n: Int, x: Float) -> Float {
     if is_nan(x) { return from_bits(0x7FF8_0000_0000_0000) }
     if n == 0 { return bessel_cr(0, x, 53, -1022, 1023) }
-    // m = |n| - 1, and J_-n(x) = J_n(-x)
-    m: if n < 0 { -(n + 1) } else { n - 1 }
-    v: if n < 0 { -x } else { x }
-    if m == 0 { return bessel_cr(1, v, 53, -1022, 1023) }
-    // An odd order is odd in x, an even one even.
-    negative: sign_bit(v) && n & 1 == 1
-    ax: fabs(v)
-    ix: bessel_high(ax)
-    mf: Float{m}
-    nf: mf + 1.0
-    ^b: Float{0.0}
-    if ax == 0.0 || is_inf(ax) { b = 0.0 } else if mf < ax {
-        // Upward: J(k + 1, x) = 2k/x J(k, x) - J(k - 1, x) is stable.
-        if ix >= 0x52D0_0000 {
-            // x > 2^302: the leading term of the asymptotic expansion
-            phase: m & 3
-            ^t: cos(ax) + sin(ax)
-            if phase == {
-                0 -> t = -cos(ax) + sin(ax)
-                1 -> t = -cos(ax) - sin(ax)
-                2 -> t = cos(ax) - sin(ax)
-                else -> {}
-            }
-            b = BESSEL_INVSQRTPI * t / sqrt(ax)
-        } else {
-            ^a: bessel_j0(ax)
-            b = bessel_j1(ax)
-            loop i in 1..<(m + 1) {
-                t: b
-                b = b * (Float{2.0} * Float{i} / ax) - a
-                a = t
-            }
-        }
-    } else if ix < 0x3E10_0000 {
-        // x < 2^-29: the first Taylor term (x/2)^n / n!
-        if m > 32 { b = 0.0 } else {
-            half: ax * 0.5
-            b = half
-            ^factorial_value: Float{1.0}
-            loop i in 2..<(m + 2) {
-                factorial_value *= Float{i}
-                b *= half
-            }
-            b /= factorial_value
-        }
-    } else {
-        // Backward: J(n, x) / J(n - 1, x) is the continued fraction
-        // 1 / (w - 1 / (w + h - 1 / (w + 2h - ...))) with w = 2n/x and
-        // h = 2/x; its depth k is where Q(k) = (w + kh) Q(k - 1) - Q(k - 2)
-        // passes 1e9.
-        w: Float{2.0} * nf / ax
-        h: Float{2.0} / ax
-        ^z: w + h
-        ^q0: w
-        ^q1: w * z - 1.0
-        ^k: 1
-        loop q1 < 1.0e9 {
-            k += 1
-            z += h
-            next_q: z * q1 - q0
-            q0 = q1
-            q1 = next_q
-        }
-        ^t: Float{0.0}
-        ^i: k
-        loop i >= 0 {
-            t = Float{1.0} / (Float{2.0} * (Float{i} + nf) / ax - t)
-            i -= 1
-        }
-        ^a: t
-        b = 1.0
-        // When n ln(2n/x) passes ln(max) the recurrence may overflow, so b
-        // is scaled back whenever it passes 2^500.
-        scaled: nf * ln(fabs(w)) >= 709.782712893383973096
-        i = m
-        loop i > 0 {
-            u: b
-            b = b * (Float{2.0} * Float{i}) / ax - a
-            a = u
-            if scaled && b > BESSEL_SCALE {
-                a /= b
-                t /= b
-                b = 1.0
-            }
-            i -= 1
-        }
-        zero: bessel_j0(ax)
-        one: bessel_j1(ax)
-        b = if fabs(zero) >= fabs(one) { t * zero / b } else { t * one / a }
-    }
-    if negative { -b } else { b }
+    if n == 1 { return bessel_cr(1, x, 53, -1022, 1023) }
+    if n == -1 { return bessel_cr(1, -x, 53, -1022, 1023) }
+    bessel_cr_n(false, n, x, 53, -1022, 1023)
 }
 
 /// Y_n(x), the Bessel function of the second kind of integer order `n`
-/// (POSIX yn; y0 and y1 are orders 0 and 1): correctly rounded for orders 0
-/// and +-1, from musl 1.2.5's jn.c above. Y_-n(x) = (-1)^n Y_n(x); -inf at
-/// +-0; 0 at +inf; and the NaN with bits 0x7FF8_0000_0000_0000 below 0, at
-/// -inf and for a NaN.
+/// (POSIX yn; y0 and y1 are orders 0 and 1): correctly rounded for every
+/// integer order. Y_-n(x) = (-1)^n Y_n(x); -inf at +-0 (and +inf for odd
+/// negative orders); 0 at +inf; and the NaN with bits 0x7FF8_0000_0000_0000
+/// below 0, at -inf and for a NaN.
 ///
 /// ```jet
 /// bessel_y(0, 0.0) // => -inf
-/// bessel_y(0, 1.0) // => 0.08825696421567697
+/// bessel_y(0, 1.0) // => 0.08825696421567696
 /// bessel_y(1, INFINITY) // => 0.0
 /// is_nan(bessel_y(0, -1.0)) // => true
 /// ```
 bessel_y: fn(n: Int, x: Float) -> Float {
     if is_nan(x) || x < 0.0 { return from_bits(0x7FF8_0000_0000_0000) }
     if n == 0 { return bessel_cr(2, x, 53, -1022, 1023) }
-    m: if n < 0 { -(n + 1) } else { n - 1 }
-    negative: n < 0 && n & 1 == 1
-    if m == 0 {
-        one: bessel_cr(3, x, 53, -1022, 1023)
-        return if negative { -one } else { one }
+    if n == 1 { return bessel_cr(3, x, 53, -1022, 1023) }
+    if n == -1 {
+        if is_inf(x) { return 0.0 }
+        return -bessel_cr(3, x, 53, -1022, 1023)
     }
-    if is_inf(x) { return 0.0 }
-    ^b: Float{0.0}
-    if bessel_high(x) >= 0x52D0_0000 {
-        // x > 2^302: the leading term of the asymptotic expansion
-        phase: m & 3
-        ^t: sin(x) - cos(x)
-        if phase == {
-            0 -> t = -sin(x) - cos(x)
-            1 -> t = -sin(x) + cos(x)
-            2 -> t = sin(x) + cos(x)
-            else -> {}
-        }
-        b = BESSEL_INVSQRTPI * t / sqrt(x)
-    } else {
-        // Upward recurrence, which stops at -inf.
-        ^a: bessel_y0(x)
-        b = bessel_y1(x)
-        ^i: 0
-        loop i < m && (to_bits(b) >> 32) & 0xFFFF_FFFF != 0xFFF0_0000 {
-            i += 1
-            t: b
-            b = (Float{2.0} * Float{i} / x) * b - a
-            a = t
-        }
-    }
-    if negative { -b } else { b }
+    bessel_cr_n(true, n, x, 53, -1022, 1023)
 }
 
 /// The cube root of x, correctly rounded (CORE-MATH cbrt.c): odd in x, exact
@@ -6454,8 +6326,10 @@ set_payload_signaling: fn(payload: Float) -> Float? {
     assert_eq(to_bits(bessel_j(1, -INFINITY)), 0)
     assert_eq(to_bits(bessel_j(-1, INFINITY)), 0)
     assert_eq(to_bits(bessel_y(1, INFINITY)), 0)
+    assert_eq(to_bits(bessel_y(-1, INFINITY)), 0)
     assert_eq(bessel_y(0, -0.0), -INFINITY)
     assert_eq(bessel_y(-1, 0.0), INFINITY)
+    assert_eq(to_bits(bessel_j(1000, 1000.0)), 4586607190380449868)
 }
 
 // Keep fixed-size lane storage and ordered scalar arithmetic.

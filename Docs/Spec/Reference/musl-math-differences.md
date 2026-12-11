@@ -106,5 +106,6 @@ CORE-MATH in [`Core/Math/Math.jet`](../../../Core/Math/Math.jet). `lerp`,
 `degrees`, `radians`, `hypot3`, `log(n, base)` (`logbase.txt`), `cot`, `fsum`,
 `sumprod` and `dist` have no musl counterpart either; they are correctly rounded
 in `Core/Math/Math.jet` and checked against MPFR in the binary64 corpus.
-`bessel_j` and `bessel_y` of orders 2 and above (musl's `jn` and `yn`) are not
-correctly rounded.
+`bessel_j` and `bessel_y` are correctly rounded for every integer order `n`
+and checked against MPFR in the binary64 corpus (`j0`, `j1`, `y0`, `y1`, `jn`,
+and `yn`).

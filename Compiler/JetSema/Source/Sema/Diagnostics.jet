@@ -619,9 +619,25 @@ sema_once_fn_mismatch: fn(type_table: Interner, type_delta: [InternerDelta], req
     ))
 }
 
+// E0113: a `#!Copy fn(...)` value cannot be copied, so it cannot fill a plain
+// copyable `fn(...)` type.
+sema_unique_fn_mismatch: fn(type_table: Interner, type_delta: [InternerDelta], required: TypeID, offered: TypeID, span: Span) -> Diagnostic? {
+    if !sema_type_unique_fn_gap(type_table, type_delta, required, offered) { return None }
+    Val(sema_error(
+        "E0113",
+        span,
+        "this needs {sema_type_show(type_table, type_delta, required)}, but the value is {sema_type_show(type_table, type_delta, offered)}",
+        "a `#!Copy` function value cannot be copied, so it cannot fill a plain `fn(...)` type that promises copying",
+        "mark the expected function type `#!Copy fn(...)` or `#Once fn(...)`, or pass a function whose captures all copy",
+    ))
+}
+
 sema_type_mismatch: fn(type_delta: ^[InternerDelta], required: TypeID, offered: TypeID, span: Span, program: SemaProgramTables) -> Diagnostic {
     if sema_once_fn_mismatch(program.registration_graph.interner, type_delta, required, offered, span) == .Val(once_fn) {
         return once_fn
+    }
+    if sema_unique_fn_mismatch(program.registration_graph.interner, type_delta, required, offered, span) == .Val(unique_fn) {
+        return unique_fn
     }
     if sema_nested_fn_failure_mismatch(program.registration_graph.interner, ^type_delta, required, offered, span) == .Val(nested_fn) {
         return nested_fn
@@ -709,6 +725,9 @@ sema_trait_impl_fix: fn(name: String, bound: String) -> String {
 sema_slot_holds_mismatch: fn(type_table: Interner, type_delta: ^[InternerDelta], slot: String, holder: String, required: TypeID, offered: TypeID, span: Span) -> Diagnostic {
     if sema_once_fn_mismatch(type_table, type_delta, required, offered, span) == .Val(once_fn) {
         return once_fn
+    }
+    if sema_unique_fn_mismatch(type_table, type_delta, required, offered, span) == .Val(unique_fn) {
+        return unique_fn
     }
     if sema_nested_fn_failure_mismatch(type_table, ^type_delta, required, offered, span) == .Val(nested_fn) {
         return nested_fn

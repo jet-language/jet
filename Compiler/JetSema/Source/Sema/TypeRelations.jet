@@ -99,6 +99,7 @@ use jet_foundation.[
     foundation_number_family,
     foundation_size_alias,
     function_metadata_is_once,
+    function_metadata_is_unique,
     interner,
     ir_handle_laid_opaque,
     ir_host_value_name,
@@ -578,8 +579,11 @@ sema_function_types_compatible: fn(type_table: Interner, type_delta: [InternerDe
         .Fn(required_params, required_ret, required_effects, _, required_metadata, _) -> {
             if offered_normalized == {
                 .Fn(offered_params, offered_ret, offered_effects, _, offered_metadata, _) -> {
-                    // Any repeatable `fn(...)` widens to `#Once fn(...)`, never the reverse.
+                    // Callable copy/once order: `fn` -> `#!Copy fn` -> `#Once fn`, never the reverse.
                     if !function_metadata_is_once(required_metadata) && function_metadata_is_once(offered_metadata) {
+                        return false
+                    }
+                    if !function_metadata_is_once(required_metadata) && !function_metadata_is_unique(required_metadata) && function_metadata_is_unique(offered_metadata) {
                         return false
                     }
                     if required_params.len() != offered_params.len() { return false }
@@ -663,6 +667,53 @@ sema_type_once_fn_gap: fn(type_table: Interner, type_delta: [InternerDelta], req
         .FixedList(re, _) -> if types_view(type_table, type_delta, off) == .FixedList(oe, _) { sema_type_once_fn_gap(type_table, type_delta, re, oe) } else { false }
         .Case(rn, rp) -> if types_view(type_table, type_delta, off) == .Case(on, op) && rn == on { sema_type_once_fn_gap(type_table, type_delta, rp, op) } else { false }
         .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .Apply(_, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Quantity(_, _) | .Measure(_) -> false
+    }
+}
+
+// Whether `offered` tries to pass a `#!Copy fn(...)` where a plain copyable
+// `fn(...)` is required, at top level or nested inside a carrier.
+sema_type_unique_fn_gap: fn(type_table: Interner, type_delta: [InternerDelta], required: TypeID, offered: TypeID) -> Bool {
+    req: if types_view(type_table, type_delta, required) == .Tagged(_, inner) { inner } else { required }
+    off: if types_view(type_table, type_delta, offered) == .Tagged(_, inner) { inner } else { offered }
+    if types_view(type_table, type_delta, req) == {
+        .Fn(req_params, req_ret, _, _, req_meta, _) -> {
+            if types_view(type_table, type_delta, off) == .Fn(off_params, off_ret, _, _, off_meta, _) {
+                if !function_metadata_is_once(req_meta) && !function_metadata_is_unique(req_meta) && function_metadata_is_unique(off_meta) {
+                    return true
+                }
+                if req_params.len() == off_params.len() {
+                    loop index in 0..<req_params.len() {
+                        if sema_type_unique_fn_gap(type_table, type_delta, off_params[index], req_params[index]) { return true }
+                    }
+                }
+                if !type_is_none(req_ret) && !type_is_none(off_ret) { return sema_type_unique_fn_gap(type_table, type_delta, req_ret, off_ret) }
+            }
+            false
+        }
+        .Option(ri) -> if types_view(type_table, type_delta, off) == .Option(oi) { sema_type_unique_fn_gap(type_table, type_delta, ri, oi) } else { false }
+        .List(ri) -> if types_view(type_table, type_delta, off) == .List(oi) { sema_type_unique_fn_gap(type_table, type_delta, ri, oi) } else { false }
+        .Shared(ri) -> if types_view(type_table, type_delta, off) == .Shared(oi) { sema_type_unique_fn_gap(type_table, type_delta, ri, oi) } else { false }
+        .Result(rok, rerr) -> if types_view(type_table, type_delta, off) == .Result(ook, oerr) { sema_type_unique_fn_gap(type_table, type_delta, rok, ook) || sema_type_unique_fn_gap(type_table, type_delta, rerr, oerr) } else { false }
+        .Map(rk, _, rv) -> if types_view(type_table, type_delta, off) == .Map(ok, _, ov) { sema_type_unique_fn_gap(type_table, type_delta, rk, ok) || sema_type_unique_fn_gap(type_table, type_delta, rv, ov) } else { false }
+        .Tuple(rfields) -> {
+            if types_view(type_table, type_delta, off) == .Tuple(ofields) && rfields.len() == ofields.len() {
+                loop index in 0..<rfields.len() {
+                    if sema_type_unique_fn_gap(type_table, type_delta, rfields[index].ty, ofields[index].ty) { return true }
+                }
+            }
+            false
+        }
+        .FixedList(re, _) -> if types_view(type_table, type_delta, off) == .FixedList(oe, _) { sema_type_unique_fn_gap(type_table, type_delta, re, oe) } else { false }
+        .Case(rn, rp) -> if types_view(type_table, type_delta, off) == .Case(on, op) && rn == on { sema_type_unique_fn_gap(type_table, type_delta, rp, op) } else { false }
+        .Apply(rhead, rargs) -> {
+            if types_view(type_table, type_delta, off) == .Apply(ohead, oargs) && rhead == ohead && rargs.len() == oargs.len() {
+                loop index in 0..<rargs.len() {
+                    if sema_type_unique_fn_gap(type_table, type_delta, rargs[index], oargs[index]) { return true }
+                }
+            }
+            false
+        }
+        .Int | .Float | .Bool | .String | .Char | .Named(_) | .Never | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Tagged(_, _) | .Union(_) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 

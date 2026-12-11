@@ -24,6 +24,7 @@ use jet_foundation.[
     core_enum_payload_variants,
     core_enum_variant_payload,
     core_record_literal_fields,
+    function_metadata_is_unique,
     type_name,
     core_type_modules,
     type_nominal_heads_equal,
@@ -685,11 +686,11 @@ sema_copy_type_facts: fn(type_delta: ^[InternerDelta],
         // A plain function type promises its copy, which copies each capture
         // under its own law (spec: "Copying a function value copies its
         // captures"); a `#Once` value never copies, and neither does one
-        // whose lambda owns a captured value with no copy (spec
-        // `Unique<fn>`, FunctionCallMetadata `unique`).
+        // whose type or owned captures forbid copying (`#!Copy fn`,
+        // FunctionCallMetadata `unique`).
         .Fn(_, _, _, _, metadata, _) -> {
             copies: if metadata == .Val(call) { !call.once && !call.unique } else { true }
-            sema_copy_type_facts_known(false, copies, false, false, false, true)
+            sema_copy_facts_holding(sema_copy_type_facts_known(false, copies, false, false, false, true), !copies)
         }
         .TraitObject(_) -> sema_copy_type_facts_known(false, false, true, false, false, true)
         .Tuple(fields) -> {
@@ -1523,7 +1524,8 @@ sema_copy_holds_declared: fn(type_delta: ^[InternerDelta], ty: TypeID, graph: Se
             }
             false
         }
-        .Int | .Float | .Bool | .String | .Char | .Shared(_) | .Fn(_, _, _, _, _, _) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
+        .Fn(_, _, _, _, metadata, _) -> hook == MarkerHook.Copy && function_metadata_is_unique(metadata)
+        .Int | .Float | .Bool | .String | .Char | .Shared(_) | .TraitObject(_) | .IntN(_, _) | .InlineRange(_, _, _) | .Float32 | .Union(_) | .Case(_, _) | .Quantity(_, _) | .Measure(_) -> false
     }
 }
 
@@ -1601,10 +1603,12 @@ sema_copy_never_copy_field_why: fn(type_delta: ^[InternerDelta], holder: String,
         part: sema_inference_substitute_type_bindings(graph.interner, ^type_delta, member_type, bindings)
         ^seen: [String]{}
         if !sema_copy_holds_declared(^type_delta, part, graph, caller, ^seen, MarkerHook.Copy) { skip }
+        part_name: type_name(types_syntax(graph.interner, type_delta, part))
         what: if {
             sema_ownership_is_window_type(graph.interner, type_delta, part) -> "a mutable view"
-            sema_copy_declares_at(^type_delta, part, graph, caller, MarkerHook.Copy) -> "a `#!Copy` `{type_name(types_syntax(graph.interner, type_delta, part))}`"
-            else -> "a `{type_name(types_syntax(graph.interner, type_delta, part))}` that holds a `#!Copy` value"
+            types_view(graph.interner, type_delta, part) == .Fn(_, _, _, _, _, _) -> "a `{part_name}`"
+            sema_copy_declares_at(^type_delta, part, graph, caller, MarkerHook.Copy) -> "a `#!Copy` `{part_name}`"
+            else -> "a `{part_name}` that holds a `#!Copy` value"
         }
         return Val("`{holder}` holds field `{field.symbol.name}`, {what}, which moves and never copies")
     }
@@ -1613,9 +1617,10 @@ sema_copy_never_copy_field_why: fn(type_delta: ^[InternerDelta], holder: String,
 
 // Whether `ty` itself is declared with the marker that reaches `hook`: a
 // struct or enum by its own declaration, a builtin carrier by its Core one,
-// a tagged value by its type's.
+// a tagged value by its type's, or a `#!Copy fn(...)` type.
 sema_copy_declares_at: fn(type_delta: ^[InternerDelta], ty: TypeID, graph: SemaRegistrationGraph, caller: Int, hook: MarkerHook) -> Bool {
     if types_view(graph.interner, type_delta, ty) == .Tagged(_, inner) { return sema_copy_declares_at(^type_delta, inner, graph, caller, hook) }
+    if hook == MarkerHook.Copy && types_view(graph.interner, type_delta, ty) == .Fn(_, _, _, _, metadata, _) { return function_metadata_is_unique(metadata) }
     row: sema_copy_fork_row_at(^type_delta, ty, graph, caller) ?? return sema_copy_carrier_declares(graph.interner, type_delta, ty, hook)
     sema_copy_nominal_declares(graph.interner.names, graph.modules[row.module_index].nominals[row.row], hook)
 }
@@ -1625,6 +1630,9 @@ sema_copy_declares_at: fn(type_delta: ^[InternerDelta], ty: TypeID, graph: SemaR
 sema_copy_place_duty_why: fn(type_delta: ^[InternerDelta], ty: TypeID, program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> String {
     if sema_copy_holds_declared_in(^type_delta, ty, environment, program, MarkerHook.Linear) {
         return "it holds a `#Linear` value, whose one duty has one owner; this position takes an owned value, so the copy and the place would both owe that duty"
+    }
+    if sema_copy_holds_declared_in(^type_delta, ty, environment, program, MarkerHook.Copy) {
+        return "it is or holds a `#!Copy` value, which moves and never copies; this position takes an owned value"
     }
     "it holds a resource, which has one cleanup owner; this position takes an owned value, so the copy and the place would both close the same resource"
 }

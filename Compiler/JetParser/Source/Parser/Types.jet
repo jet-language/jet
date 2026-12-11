@@ -248,14 +248,35 @@ parser_type_starts: fn(kind: Int) -> Bool {
 // `#TagName Type`: a value-tag prefix on a type. The tag is a PascalCase name.
 // A `#[A, B] Type` list is the same tags written `#A #B Type`.
 parser_type_tag_ahead: fn(state: ^JetParserState) -> Bool {
-    if parser_current_kind(^state) != TOKEN_HASH { return false }
-    if parser_kind_at(^state, 1) == TOKEN_LBRACKET {
-        return parser_kind_at(^state, 2) == TOKEN_IDENT && parser_pascal_name(parser_value_at(^state, 2))
+    parser_type_tag_ahead_at(^state, 0)
+}
+
+parser_type_tag_ahead_at: fn(state: ^JetParserState, offset: Int) -> Bool {
+    if parser_kind_at(^state, offset) != TOKEN_HASH { return false }
+    if parser_kind_at(^state, offset + 1) == TOKEN_LBRACKET {
+        return parser_kind_at(^state, offset + 2) == TOKEN_IDENT && parser_pascal_name(parser_value_at(^state, offset + 2))
     }
-    if parser_kind_at(^state, 1) != TOKEN_IDENT {
+    if parser_kind_at(^state, offset + 1) != TOKEN_IDENT {
         return false
     }
-    parser_pascal_name(parser_value_at(^state, 1))
+    parser_pascal_name(parser_value_at(^state, offset + 1))
+}
+
+// Whether `#!Copy` starts a non-copyable function type (`#!Copy fn(...)`, or
+// the redundant `#!Copy #Once fn(...)` that `parser_parse_type_base` refuses).
+parser_unique_fn_type_ahead: fn(state: ^JetParserState) -> Bool {
+    parser_unique_fn_type_ahead_at(^state, 0)
+}
+
+parser_unique_fn_type_ahead_at: fn(state: ^JetParserState, offset: Int) -> Bool {
+    if parser_kind_at(^state, offset) != TOKEN_HASH || parser_kind_at(^state, offset + 1) != TOKEN_BANG || parser_kind_at(^state, offset + 2) != TOKEN_IDENT {
+        return false
+    }
+    pos: parser_lookahead(^state, offset).span.start
+    if !parser_marker_name_is_hook(state, parser_value_at(^state, offset + 2), pos, MarkerHook.Copy) { return false }
+    next: parser_kind_at(^state, offset + 3)
+    if next == TOKEN_KW_FN { return true }
+    next == TOKEN_HASH && parser_kind_at(^state, offset + 4) == TOKEN_IDENT && parser_kind_at(^state, offset + 5) == TOKEN_KW_FN && parser_marker_name_is_hook(state, parser_value_at(^state, offset + 4), pos, MarkerHook.Once)
 }
 
 parser_tokens_text: fn(state: JetParserState, first: Int, end: Int) -> String {
@@ -386,11 +407,44 @@ parser_parse_type_base: fn(state: ^JetParserState, depth: Int) -> ParsedType {
 
     // A site value such as `#build.target.os` is a value read, never a type tag.
     site_value: kind == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_site_value_ahead(^state)
-    if !site_value && kind == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_kind_at(^state, 2) == TOKEN_KW_FN && parser_marker_name_is_hook(state, parser_value_at(^state, 1), start.span.start, MarkerHook.Once) {
-        parser_bump(^state)
-        parser_bump(^state)
-        parser_bump(^state)
-        return parser_parse_function_type_with_once(^state, depth + 1, start.span, true)
+    if !site_value && kind == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_BANG && parser_kind_at(^state, 2) == TOKEN_IDENT && parser_marker_name_is_hook(state, parser_value_at(^state, 2), start.span.start, MarkerHook.Copy) {
+        if parser_kind_at(^state, 3) == TOKEN_KW_FN {
+            parser_bump(^state)
+            parser_bump(^state)
+            parser_bump(^state)
+            parser_bump(^state)
+            return parser_parse_function_type_with_caps(^state, depth + 1, start.span, false, true)
+        }
+        if parser_kind_at(^state, 3) == TOKEN_HASH && parser_kind_at(^state, 4) == TOKEN_IDENT && parser_kind_at(^state, 5) == TOKEN_KW_FN && parser_marker_name_is_hook(state, parser_value_at(^state, 4), start.span.start, MarkerHook.Once) {
+            bad_end: parser_lookahead(^state, 4).span
+            parser_add_type_mark_error(^state, "E0003", parser_cover(start.span, bad_end), "redundant `#!Copy` on a `#Once fn` type", "a `#Once` function value is already non-copyable because calling it consumes it", "write `#Once fn(...)` without `#!Copy`", "#Once")
+            parser_bump(^state)
+            parser_bump(^state)
+            parser_bump(^state)
+            parser_bump(^state)
+            parser_bump(^state)
+            parser_bump(^state)
+            return parser_parse_function_type_with_caps(^state, depth + 1, start.span, true, false)
+        }
+    }
+    if !site_value && kind == TOKEN_HASH && parser_kind_at(^state, 1) == TOKEN_IDENT && parser_marker_name_is_hook(state, parser_value_at(^state, 1), start.span.start, MarkerHook.Once) {
+        if parser_kind_at(^state, 2) == TOKEN_KW_FN {
+            parser_bump(^state)
+            parser_bump(^state)
+            parser_bump(^state)
+            return parser_parse_function_type_with_caps(^state, depth + 1, start.span, true, false)
+        }
+        if parser_kind_at(^state, 2) == TOKEN_HASH && parser_kind_at(^state, 3) == TOKEN_BANG && parser_kind_at(^state, 4) == TOKEN_IDENT && parser_marker_name_is_hook(state, parser_value_at(^state, 4), start.span.start, MarkerHook.Copy) && parser_kind_at(^state, 5) == TOKEN_KW_FN {
+            bad_end: parser_lookahead(^state, 4).span
+            parser_add_type_mark_error(^state, "E0003", parser_cover(start.span, bad_end), "redundant `#!Copy` on a `#Once fn` type", "a `#Once` function value is already non-copyable because calling it consumes it", "write `#Once fn(...)` without `#!Copy`", "#Once")
+            parser_bump(^state)
+            parser_bump(^state)
+            parser_bump(^state)
+            parser_bump(^state)
+            parser_bump(^state)
+            parser_bump(^state)
+            return parser_parse_function_type_with_caps(^state, depth + 1, start.span, true, false)
+        }
     }
     if !site_value && parser_type_tag_ahead(^state) {
         parser_flatten_marker_list(^state)
@@ -786,10 +840,10 @@ parser_parse_function_type: fn(state: ^JetParserState, depth: Int) -> ParsedType
 
 // A function type from its `(` on; `start` is where the type began.
 parser_parse_function_type_from: fn(state: ^JetParserState, depth: Int, start: Span) -> ParsedType {
-    parser_parse_function_type_with_once(^state, depth, start, false)
+    parser_parse_function_type_with_caps(^state, depth, start, false, false)
 }
 
-parser_parse_function_type_with_once: fn(state: ^JetParserState, depth: Int, start: Span, once: Bool) -> ParsedType {
+parser_parse_function_type_with_caps: fn(state: ^JetParserState, depth: Int, start: Span, once: Bool, unique: Bool) -> ParsedType {
     parser_expect(^state, TOKEN_LPAREN, "`(` after `fn` in a function type")
     ^params: [Type]{}
     ^names: [String]{}
@@ -927,16 +981,17 @@ parser_parse_function_type_with_once: fn(state: ^JetParserState, depth: Int, sta
         parser_report_expected(^state, "the end of the function type")
     }
     end = parser_lookahead(^state, -1).span
-    // A marked parameter or `#Once` carries call metadata; its names repeat the
+    // A marked parameter, `#Once`, or `#!Copy` carries call metadata; its names repeat the
     // contract's labels so the mark adds no label a plain function type lacks.
     ^call_metadata: FunctionCallMetadata?{None}
-    if marked || once {
+    if marked || once || unique {
         call_metadata = Val(FunctionCallMetadata{
             names: [loop index in 0..<zones.len() { if zones[index] == ParamZone.LabelOnly { names[index].copy() } else { "" } }],
             defaults: [loop _ in params { FunctionDefaultRef?{None} }],
             variadic: [loop _ in params { false }],
             conventions: conventions,
             once: once,
+            unique: unique,
         })
     }
     ty: Type.Fn{params: params, ret: returned, effect_bound: effect_bound, param_contract: param_contract, call_metadata: call_metadata, return_view_provenance: return_view}

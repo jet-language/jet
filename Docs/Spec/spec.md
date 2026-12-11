@@ -2373,7 +2373,7 @@ to a callee whose `#Task(.Group)` children or task combinator branches run it
 is **E0234**, since those calls could run at the same time as each other or
 as the caller; the call also lends what the lambda changes, so another
 argument of the same call can't reach it. A task
-takes a `Unique` or `#Once` function value it captures, which has no copy to
+takes a `#!Copy fn` or `#Once fn` function value it captures, which has no copy to
 give, so a later use is **E0121**; it copies a plain function value as it
 copies any other copyable capture.
 Self-recursion through the lambda's own binding is **E0804**; calling a
@@ -2387,11 +2387,12 @@ owner, with one
 more strong reference. Whether a function value copies is a fact of its type,
 not of a runtime tag. A plain function type (`fn(Int) -> Int`) promises the
 copy, so a lambda that captures a value with no copy (an open file or another
-resource) has type `Unique<fn(Int) -> Int>`. It can be called again and moved,
+resource) has type `#!Copy fn(Int) -> Int`. It can be called again and moved,
 but copying it is refused while compiling (**E0211**), even when it captures
-nothing. A `#Once` function value is never copied either. A conversion may
-only weaken these capabilities (plain to `Unique`, `Unique` to `#Once`), never
-give back repeated calls or copying. A copy is not a crossing proof: a copied
+nothing. A `#Once fn` value is never copied either, and writing both `#!Copy`
+and `#Once` on the same function type is refused as redundant. A conversion may
+only weaken these capabilities (`fn` to `#!Copy fn`, `#!Copy fn` to `#Once fn`),
+never give back repeated calls or copying. A copy is not a crossing proof: a copied
 callback that a task receives still passes the crossing and cycle checks for
 every `Shared`, `Cell` and nested callback it holds.
 
