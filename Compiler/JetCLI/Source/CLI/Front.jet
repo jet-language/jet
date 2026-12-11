@@ -56,6 +56,7 @@ use {
         JetCLIFlagSpec,
         jet_cli_control_of_flag,
         Diagnostic,
+        diagnostic_registry_row_by_lint_name,
         PolicyKey,
         TEST_SETTINGS_ENV,
         TEST_SETTINGS_PLAN_ENV,
@@ -640,6 +641,44 @@ jet_cli_option_value: fn(items: [String], flag: String) -> String? {
         value_next = jet_cli_value_flag(item)
     }
     found
+}
+
+// Every value of a repeated `--flag value` among `items` before `--`.
+jet_cli_option_values: fn(items: [String], flag: String) -> [String] {
+    ^found: [String]{}
+    ^value_next: false
+    loop (index, item) in items {
+        if value_next {
+            value_next = false
+            skip
+        }
+        if item == "--" { break }
+        if item == flag {
+            if index + 1 < items.len() && items[index + 1] != "--" {
+                found.push(items[index + 1].copy())
+            } else {
+                found.push("")
+            }
+            value_next = true
+            skip
+        }
+        value_next = jet_cli_value_flag(item)
+    }
+    found
+}
+
+// Validates `--rule <lint_name>` arguments against registered diagnostic lint
+// names. Returns a usage refusal (E2104) on an empty or unknown rule name.
+jet_cli_validate_lint_rules: fn(rules: [String], color: Bool) -> JetCLIPlan? {
+    loop rule in rules {
+        if rule == "" {
+            return Val(jet_cli_fail("E2104", "`--rule` needs a lint rule name", jet_cli_why("E2104"), "pass a registered snake_case lint name such as `--rule positional_bool_argument`", color, JET_DRIVER_EXIT_USAGE))
+        }
+        if diagnostic_registry_row_by_lint_name(rule) == None {
+            return Val(jet_cli_fail("E2104", "unknown lint rule `{rule}`", jet_cli_why("E2104"), "pass a registered snake_case lint name such as `--rule positional_bool_argument`", color, JET_DRIVER_EXIT_USAGE))
+        }
+    }
+    None
 }
 
 // The `jet help --sort` value; "frequency" when no order is asked for.
@@ -2824,6 +2863,8 @@ jet_cli_explain: fn(jet_argv: [String], args: [String], color: Bool, json: Bool,
 // gains `.jet`). Every category consumes checked Driver facts.
 jet_cli_lint: fn(jet_argv: [String], args: [String], color: Bool, quiet: Bool, json: Bool) -[FS, Env]> JetCLIPlan {
     if args.len() < 2 { return jet_cli_missing_target("lint", quiet) }
+    rules: jet_cli_option_values(jet_argv, "--rule")
+    if jet_cli_validate_lint_rules(rules, color) == .Val(refusal) { return refusal }
     a11y: jet_argv.contains("--a11y")
     api: jet_argv.contains("--api")
     complexity: jet_argv.contains("--complexity")
@@ -2833,8 +2874,8 @@ jet_cli_lint: fn(jet_argv: [String], args: [String], color: Bool, quiet: Bool, j
     if api { categories += 1 }
     if complexity { categories += 1 }
     if cost { categories += 1 }
-    if categories > 1 {
-        return jet_cli_fail("E2104", "usage: jet lint [--a11y|--api|--complexity|--cost] <file.jet>", "`lint` takes at most one category flag", "run `jet lint <file.jet>` for the reports, or one of `jet lint --a11y <file.jet>`, `jet lint --api <file.jet>`, `jet lint --complexity <file.jet>` and `jet lint --cost <file.jet>`", color, JET_DRIVER_EXIT_USAGE)
+    if categories > 1 || (categories > 0 && rules.len() > 0) {
+        return jet_cli_fail("E2104", "usage: jet lint [--a11y|--api|--complexity|--cost|--rule <name>] <file.jet>", "`lint` takes at most one category flag or `--rule` selection", "run `jet lint <file.jet>` for the reports, `jet lint --rule <name> <file.jet>`, or one of `--a11y`, `--api`, `--complexity` and `--cost`", color, JET_DRIVER_EXIT_USAGE)
     }
     target: args[1]
     ^file: target.copy()
@@ -3688,6 +3729,8 @@ jet_cli_plan_with: fn(raw: [String], discovery: ^WorkspaceDeclarationCache) -[FS
             }
             markers: jet_cli_option_value(jet_argv, "--markers") ?? ""
             edition: jet_cli_option_value(jet_argv, "--edition") ?? ""
+            rules: jet_cli_option_values(jet_argv, "--rule")
+            if jet_cli_validate_lint_rules(rules, color) == .Val(refusal) { return refusal }
             ^asked_markers: false
             ^asked_edition: false
             loop word in jet_argv {
@@ -3702,8 +3745,8 @@ jet_cli_plan_with: fn(raw: [String], discovery: ^WorkspaceDeclarationCache) -[FS
             }
             style: jet_argv.contains("--style")
             pin: jet_argv.contains("--pin-failures")
-            if (asked_markers && (style || pin)) || (style && pin) {
-                return jet_cli_fail("E2104", "`jet fix` takes one of `--markers`, `--style` and `--pin-failures`", jet_cli_why("E2104"), "run `jet fix` once for each of them", color, JET_DRIVER_EXIT_USAGE)
+            if (asked_markers && (style || pin || rules.len() > 0)) || (style && (pin || rules.len() > 0)) || (pin && rules.len() > 0) {
+                return jet_cli_fail("E2104", "`jet fix` takes one of `--markers`, `--style`, `--pin-failures` and `--rule`", jet_cli_why("E2104"), "run `jet fix` once for each of them", color, JET_DRIVER_EXIT_USAGE)
             }
             mode: if {
                 style -> JetCLIFixMode.Style
@@ -3735,7 +3778,8 @@ jet_cli_plan_with: fn(raw: [String], discovery: ^WorkspaceDeclarationCache) -[FS
                     file = "{target}.jet"
                 }
             }
-            return JetCLIPlan.Fix{file: file, dry_run: jet_argv.contains("--dry-run"), all: jet_argv.contains("--all"), markers: markers, mode: mode, color: color, quiet: quiet, json: json, notice: notice}
+            markers_or_rules: if rules.len() > 0 { "rule:{rules.join(",")}" } else { markers }
+            return JetCLIPlan.Fix{file: file, dry_run: jet_argv.contains("--dry-run"), all: jet_argv.contains("--all"), markers: markers_or_rules, mode: mode, color: color, quiet: quiet, json: json, notice: notice}
         }
         "remote" -> return JetCLIPlan.Remote{argv: argv, json: json, color: color}
         // `jet self toolchain`: read-only pin report.

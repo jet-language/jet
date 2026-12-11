@@ -253,6 +253,10 @@ priv QueueData: struct {
     driver: db.DBDriver,
 }
 
+#Job(.Dev) priv doc_queue_job: fn(payload: String) {
+    _: payload
+}
+
 JobQueue: struct {
     data: Shared<QueueData>,
     endpoint: ServiceEndpoint,
@@ -262,6 +266,19 @@ JobQueue: struct {
     /// Queues one run of the `#Job` function `job` with `payload`, encoded as
     /// canonical CBOR. A `key` makes the enqueue idempotent: a second enqueue
     /// with the same key answers the first receipt.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-enq-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// ^q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// first: q.enqueue(doc_queue_job, "hi", key: "k1") !! panic("{err:Debug}")
+    /// again: q.enqueue(doc_queue_job, "hi", key: "k1") !! panic("{err:Debug}")
+    /// files.remove_all(dir) !! ()
+    /// first.id == again.id // => true
+    /// ```
     #QueueJob enqueue: fn<T: Encode>(^self, job: fn(T), payload: T, key: String?{None}, job_type: String{#run (job.reflect()).name}) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
         encoded: queue_encoded_payload(job_type, payload) !! return Err(err)
         queue_enqueue_request(self, EnqueueRequest{job_type: job_type.copy(), payload: encoded, idempotency_key: key.copy(), request_id: None, delay_ms: 0})!
@@ -269,6 +286,18 @@ JobQueue: struct {
 
     /// Queues one run of the `#Job` function `job` with `payload`, claimable
     /// once `duration` has passed.
+    ///
+    /// ```jet
+    /// ^driver: db.__driver_open(":memory:") ?? panic("db")
+    /// dir: files.mkdtemp("jobs-doc-delay-") !! panic("dir")
+    /// ep: core.service.__active_endpoint("{dir}/jobs.db.key") !! panic("ep")
+    /// auth: core.service.__endpoint_authority(ep)
+    /// _: queue_initialize_on_driver(^driver, auth, "doc", 16) !! panic("init")
+    /// ^q: JobQueue{data: Shared{QueueData{driver: driver}}, endpoint: ep, authority: auth, name: "doc"}
+    /// receipt: q.delay(doc_queue_job, "later", for: 1s) !! panic("{err:Debug}")
+    /// files.remove_all(dir) !! ()
+    /// receipt.id.len() > 0 // => true
+    /// ```
     #QueueJob delay: fn<T: Encode>(^self, job: fn(T), payload: T, for duration: Duration, job_type: String{#run (job.reflect()).name}) -[DB, Time, State.Replace]> JobQueueReceipt ServiceError! {
         encoded: queue_encoded_payload(job_type, payload) !! return Err(err)
         millis: duration.ns /% 1000000

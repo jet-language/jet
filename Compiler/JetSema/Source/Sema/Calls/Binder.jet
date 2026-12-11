@@ -586,6 +586,13 @@ sema_call_bind_args: fn(type_table: Interner, type_delta: [InternerDelta], ast_n
         return None
     }
 
+    // L2404 (opt-in): check bare Bool literals passed by position before
+    // rewriting args or returning early on unresolved default refs, using
+    // original source order and spans.
+    if !context.suppress_positional_bool_lint && context.requested_lints.len() > 0 && context.requested_lints.contains("positional_bool_argument") {
+        sema_call_lint_positional_bool(type_table, type_delta, tables, own, callee, params, args, source_slots, ^diagnostics)
+    }
+
     unresolved: loop (parameter_index, param) in params {
         if slots[parameter_index].len() == 0 && param.default_ref != None && param.default == None {
             break true
@@ -617,6 +624,73 @@ sema_call_bind_args: fn(type_table: Interner, type_delta: [InternerDelta], ast_n
     }
     if binding.sources.len() > source_slots.len() { binding.rewrote = true }
     binding
+}
+
+// The index of the first bare `Bool` literal argument that binds a concrete
+// `Bool` parameter accepting a label, and the Safe label edits for that
+// argument and every later bare argument (keeping no bare argument after a
+// labeled one). None when no qualifying literal exists or any later bare
+// argument cannot take a label (positional-only `/`, variadic `...T`, or no
+// public label / source span).
+SemaCallPositionalBoolPlan: struct {
+    first_index: Int,
+    first_label: String,
+    edits: [TextEdit],
+    labels: [String?],
+}
+
+sema_call_positional_bool_plan: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, params: [SemaCallParam], args: [CallArg], source_slots: [Int]) -> SemaCallPositionalBoolPlan? {
+    ^first_index: -1
+    ^first_label: ""
+    loop idx in 0..<args.len() {
+        arg: args[idx]
+        if arg.label != None || arg.spread || arg.span.start >= arg.span.end { skip }
+        if ast_over_expr_kind(tables, own, arg.expr) != .Bool { skip }
+        slot: if idx < source_slots.len() { source_slots[idx] } else { -1 }
+        if slot < 0 || slot >= params.len() { skip }
+        param: params[slot]
+        if param.zone == ParamZone.PositionalOnly || param.variadic || param.label == "" { skip }
+        if types_view(type_table, type_delta, param.ty) != .Bool { skip }
+        first_index = idx
+        first_label = param.label.copy()
+        break
+    }
+    if first_index < 0 { return None }
+    ^edits: [TextEdit]{}
+    ^labels: [String?]{}
+    loop idx in 0..<args.len() {
+        if idx < first_index {
+            labels.push(None)
+            skip
+        }
+        arg: args[idx]
+        if arg.label != None {
+            labels.push(None)
+            skip
+        }
+        if arg.spread || arg.span.start >= arg.span.end { return None }
+        slot: if idx < source_slots.len() { source_slots[idx] } else { -1 }
+        if slot < 0 || slot >= params.len() { return None }
+        param: params[slot]
+        if param.zone == ParamZone.PositionalOnly || param.variadic || param.label == "" { return None }
+        edits.push(TextEdit{span: Span{start: arg.span.start, end: arg.span.start}, new_text: "{param.label}: "})
+        labels.push(Val(param.label.copy()))
+    }
+    if edits.len() == 0 { return None }
+    Val(SemaCallPositionalBoolPlan{first_index: first_index, first_label: first_label, edits: edits, labels: labels})
+}
+
+priv sema_call_lint_positional_bool: fn(type_table: Interner, type_delta: [InternerDelta], tables: ASTTables, own: ASTTables, callee: String, params: [SemaCallParam], args: [CallArg], source_slots: [Int], diagnostics: ^[Diagnostic]) {
+    plan: sema_call_positional_bool_plan(type_table, type_delta, tables, own, params, args, source_slots) ?? return
+    what: "Bare `Bool` literal passed by position for `{plan.first_label}` in call to `{callee}`."
+    why: "Positional boolean literals are easy to transpose at the call site; argument labels make the intent clear."
+    fix: "Label `{plan.first_label}` and any following bare arguments, or run `jet fix --rule positional_bool_argument`."
+    base: sema_lint("L2404", args[plan.first_index].span, what, why, fix)
+    ^diag: diagnostic_with_edit(base, plan.edits[0].copy())
+    loop edit_idx in 1..<plan.edits.len() {
+        diag.fix_edits.push(plan.edits[edit_idx].copy())
+    }
+    diagnostics.push(diag)
 }
 
 sema_call_bind_signature: fn(type_table: Interner, type_delta: [InternerDelta], ast_names: NameTable, context: ^SemaCheckContext, tables: ASTTables, own: ASTTables, callee: String, signature: TypeID, parameter_offset: Int, args: ^[CallArg], call_span: Span, diagnostics: ^[Diagnostic]) -> SemaCallBinding? {

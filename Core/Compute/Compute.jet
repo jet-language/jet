@@ -864,11 +864,28 @@ Accelerator: trait {
     launch: fn(self, kernel: String, buffers: [[Float]], shapes: [[Int]]) -[GPU]> [Float] ComputeError!,
 }
 
-// `provider` admitted as a device named by the provider: it implements
-// KERNEL_IR, and every kernel it lists gives the CPU oracle's answer on the
-// reference operands. A provider without KERNEL_IR, or listing a kernel the
-// IR lacks, is ComputeError.Unsupported; a wrong answer is
-// ComputeError.Device.
+priv DocAccelerator: struct {
+    impl Accelerator {
+        name: fn(self) -> String { "DocAdd" }
+        kind: fn(self) -> String { "cpu-sim" }
+        caps: fn(self) -> [String] { [String]{KERNEL_IR, "add"} }
+        launch: fn(self, kernel: String, buffers: [[Float]], shapes: [[Int]]) -[GPU]> [Float] ComputeError! {
+            if kernel != "add" { return Err(ComputeError.Unsupported) }
+            Ok([loop (i, x) in buffers[0] { x + buffers[1][i] }])
+        }
+    }
+}
+
+/// `provider` admitted as a device named by the provider: it implements
+/// KERNEL_IR, and every kernel it lists gives the CPU oracle's answer on the
+/// reference operands. A provider without KERNEL_IR, or listing a kernel the
+/// IR lacks, is ComputeError.Unsupported; a wrong answer is
+/// ComputeError.Device.
+///
+/// ```jet
+/// dev: accelerator(DocAccelerator{}) !! panic("{err}")
+/// dev.name // => DocAdd
+/// ```
 accelerator: fn<A: Accelerator>(provider: A) -[GPU]> ComputeDevice ComputeError! {
     caps: provider.caps()
     if !caps.contains(KERNEL_IR) { return Err(ComputeError.Unsupported) }
@@ -891,11 +908,19 @@ priv reference_matrix: fn(values: ^^[Float]) -> Tensor {
     Tensor{shape: [Int]{2, 2}, data: values, device: "CPU", numeric_profile: PROFILE_F64, requested: "CPU", reason: "", transfer: "", node: -1}
 }
 
-// `kernel` run by `provider` over `operands`, F64 tensors each on the CPU or
-// already on the provider's device. The result is on the provider's device
-// and is the CPU oracle's answer: a provider that gives another is
-// ComputeError.Device. A kernel the IR or the provider lacks is
-// ComputeError.Unsupported.
+/// `kernel` run by `provider` over `operands`, F64 tensors each on the CPU or
+/// already on the provider's device. The result is on the provider's device
+/// and is the CPU oracle's answer: a provider that gives another is
+/// ComputeError.Device. A kernel the IR or the provider lacks is
+/// ComputeError.Unsupported.
+///
+/// ```jet
+/// left: matrix(2, 2, 1.0) !! panic("{err}")
+/// right: matrix(2, 2, 2.0) !! panic("{err}")
+/// out: launch(DocAccelerator{}, "add", [Tensor]{left, right}) !! panic("{err}")
+/// device(out) // => DocAdd
+/// to_list(out)[0] // => 3.0
+/// ```
 launch: fn<A: Accelerator>(provider: A, kernel: String, operands: [Tensor]) -[GPU]> Tensor ComputeError! {
     arity: kernel_arity(kernel)
     if arity == 0 || !provider.caps().contains(kernel) { return Err(ComputeError.Unsupported) }

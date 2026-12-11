@@ -893,10 +893,10 @@ sema_stmt_check_binding: fn(type_delta: ^[InternerDelta], tables: ASTTables, bin
     if ast_over_expr_kind(tables, check.tables_own, binding.init) == .Lambda {
         lambda_view: ast_over_expr_lambda(tables, check.tables_own, binding.init)
         bound_lambda: lambda_view.lambda
-        sema_ownership_bind_once_lambda(^check.state, bound_lambda.span, key)
+        sema_ownership_bind_once_lambda(^check.state, bound_lambda.span, symbol.id)
     }
     if init.kind == .Lambda(checked_lambda) && checked_lambda.capture_facts.mutable.len() > 0 {
-        sema_ownership_bind_closure_writes(^check.state, key, checked_lambda.capture_facts.mutable)
+        sema_ownership_bind_closure_writes(^check.state, symbol.id, checked_lambda.capture_facts.mutable)
     }
     // A name bound once to a lambda keeps its ClosureInfo for `name.reflect()`,
     // its types made by the one Type maker in the registration graph.
@@ -912,7 +912,7 @@ sema_stmt_check_binding: fn(type_delta: ^[InternerDelta], tables: ASTTables, bin
         lambda_view: ast_over_expr_lambda(tables, check.tables_own, binding.init)
         captured_lambda: lambda_view.lambda
         if init.kind == .Lambda(viewing_lambda) {
-            sema_ownership_bind_closure_captures(program.registration_graph.interner, type_delta, ^check.state, key, captured_lambda.span, viewing_lambda.captures, viewing_lambda.capture_facts, check.scopes)
+            sema_ownership_bind_closure_captures(program.registration_graph.interner, type_delta, ^check.state, symbol.id, captured_lambda.span, viewing_lambda.captures, viewing_lambda.capture_facts, check.scopes)
         }
     }
     sema_linear_note_binding(^type_delta, program, environment, ^check, symbol)
@@ -1108,7 +1108,7 @@ sema_stmt_check_uninit_binding: fn(type_delta: ^[InternerDelta], binding: Bindin
         fixed = true
         fixed_len = measure_literal_value(length)
     }
-    sema_ownership_uninit_set(^check.state, SemaOwnershipUninitFact{key: key, name: sema_name_text(program, check.context, binding.name), fixed_len: fixed_len, initialized: [Int]{}})
+    sema_ownership_uninit_set(^check.state, SemaOwnershipUninitFact{id: id, fixed_len: fixed_len, initialized: [Int]{}})
     if !valid { return None }
     ^local: checked_symbol_local(sema_name_text(program, check.context, binding.name), binding.name_span, id, ty)
     local.mutable = true
@@ -1147,7 +1147,7 @@ sema_stmt_uninit_note_slot_write: fn(tables: ASTTables, own: ASTTables, state: ^
             return
         }
     }
-    sema_ownership_uninit_set(^state, SemaOwnershipUninitFact{key: fact.key.copy(), name: fact.name.copy(), fixed_len: fact.fixed_len.copy(), initialized: initialized})
+    sema_ownership_uninit_set(^state, SemaOwnershipUninitFact{id: fact.id, fixed_len: fact.fixed_len.copy(), initialized: initialized})
 }
 
 // A loop that writes every slot of a fixed `Type{ uninit }` list: its index
@@ -1159,12 +1159,12 @@ sema_stmt_uninit_fill_loop: fn(state: ^SemaOwnershipState, scopes: SemaScopeTabl
         return
     }
     binding: sema_scope_resolve_index(scopes, root) ?? return
-    key: scopes.bindings[binding].key
+    id: scopes.bindings[binding].symbol.id
     ^filled: false
     loop fact in state.uninit {
-        if fact.key == key && fact.fixed_len == (Val(count)) { filled = true }
+        if fact.id == id && fact.fixed_len == (Val(count)) { filled = true }
     }
-    if filled { ^_: sema_ownership_uninit_take(^state, key) }
+    if filled { ^_: sema_ownership_uninit_take(^state, id) }
 }
 
 // The list a pass writes: `statement` is a plain `root[index] = value` whose
@@ -1276,7 +1276,7 @@ sema_stmt_uninit_write_arg: fn(ast_names: NameTable, tables: ASTTables, arg: Cal
         ident_view: ast_over_expr_ident(tables, check.tables_own, arg.expr)
         name: ident_view.name
         span: ident_view.span
-        if sema_ownership_uninit_contains(check.state.uninit, check.scopes.bindings[index].key) {
+        if sema_ownership_uninit_contains(check.state.uninit, check.scopes.bindings[index].symbol.id) {
             check.diagnostics.push(sema_error("E0420", span, "`{sema_check_name_text(ast_names, check.context, name)}` may be read before it is given a value", "passing `{sema_check_name_text(ast_names, check.context, name)}` with write access does not prove that the callee initializes it", "write every value in `{sema_check_name_text(ast_names, check.context, name)}` here before passing it to another function"))
         }
     }
@@ -1290,7 +1290,7 @@ sema_stmt_uninit_fixed_over_take: fn(type_delta: ^[InternerDelta], tables: ASTTa
     if check.state.uninit.len() == 0 || sema_call_memory_static_role(^type_delta, tables, receiver, method, program, environment, check) != SEMA_CORE_ROLE_FIXED_OVER { return taken }
     loop arg in args {
         if ast_over_expr_kind(tables, check.tables_own, arg.expr) == .Ident && sema_scope_resolve_index(check.scopes, sema_name_text(program, check.context, ast_over_expr_ident(tables, check.tables_own, arg.expr).name)) == .Val(index) {
-            if sema_ownership_uninit_take(^check.state, check.scopes.bindings[index].key) == .Val(fact) {
+            if sema_ownership_uninit_take(^check.state, check.scopes.bindings[index].symbol.id) == .Val(fact) {
                 taken.push(fact)
             }
         }
@@ -1642,7 +1642,7 @@ sema_stmt_check_local_assignment: fn(type_delta: ^[InternerDelta], tables: ASTTa
     if op == None && sema_copy_site_check_assignment(^type_delta, tables, expr, program, environment, ^check) { return None }
     // A plain `name = …` gives a `Type{ uninit }`
     // binding its value; a compound update reads it first (E0420).
-    if sema_ownership_uninit_take(^check.state, binding.key) != None && op != None {
+    if sema_ownership_uninit_take(^check.state, binding.symbol.id) != None && op != None {
         check.diagnostics.push(sema_error("E0420", name_span, "`{name}` may be read before it is given a value", "`{name}+=` reads `{name}` first, but it was declared with `Type{{ uninit }}` and has no value yet", "give `{name}` a value with `{name} = …` before updating it"))
     }
     ^tree_op: BinOp?{None}

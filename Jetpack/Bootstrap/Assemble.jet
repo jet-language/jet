@@ -419,7 +419,7 @@ assemble: fn(config: Config, members: [String]) -> Assembled Err! {
         }
         text: if judged { imports_kept } else { allow_members(imports_kept) }
         if test_paths.get(entry.path) ?? false {
-            render_tests(text, entry.path, entry.section, ^claims, ^claim_seen) !! return Err(err.message)
+            render_tests(text, entry.path, entry.section, ^claims, ^claim_seen) !! return Err(err.message.copy())
         }
         body: text.bytes()
         body_bytes: body.len()
@@ -480,7 +480,7 @@ assemble: fn(config: Config, members: [String]) -> Assembled Err! {
     files.write("{project}/package.jet", PACKAGE_SOURCE) !! return Err("cannot write {project}/package.jet: {err:Debug}")
     map_text: json.to_string_pretty(source_map(config, mapped, embeds, claims)) !! return Err("the source map cannot be encoded: {err:Debug}")
     files.write("{config.scratch}/jetpack.map.json", "{map_text}\n") !! return Err("cannot write {config.scratch}/jetpack.map.json: {err:Debug}")
-    stage_toolchain(config.root, config.scratch, protected) !! return Err(err.message)
+    stage_toolchain(config.root, config.scratch, protected) !! return Err(err.message.copy())
     Assembled{units: units.len(), claims: claims.len(), skipped: skipped}
 }
 
@@ -751,14 +751,14 @@ section_header: fn(line: String) -> Header? {
 merged_manifest: fn(config: Config, working: String, name: String) -> String Err! {
     if !config.deps_from_head { return working.copy() }  // copy: the working text is the manifest
     own: config.own.copy() ?? ""
-    head_bytes: head_file(config.root, "Jetpack/Bootstrap/{name}") !! return Err(err.message)
+    head_bytes: head_file(config.root, "Jetpack/Bootstrap/{name}") !! return Err(err.message.copy())
     head_text: String.from_bytes(head_bytes) !! return Err("Jetpack/Bootstrap/{name} at HEAD is not valid UTF-8")
     ^head_sections: [String:[String]]{}
     ^current: ""
     ^inside: false
     loop line in split_lines(head_text) {
         if section_header(line.trim()) == .Val(header) {
-            current = header.name
+            current = header.name.copy()
             inside = true
             skip
         }
@@ -773,7 +773,7 @@ merged_manifest: fn(config: Config, working: String, name: String) -> String Err
     owned: config.own != None
     loop line in split_lines(working) {
         if section_header(line.trim()) == .Val(header) {
-            current = header.name
+            current = header.name.copy()
             inside = true
             out.push(line)
             if !owned || current != own { out.extend(head_sections.get(current) ?? [String]{}) }
@@ -798,7 +798,7 @@ head_file: fn(root: String, path: String) -> [U8] Err! {
 read_manifest: fn(config: Config, name: String, embeds: ^Embeds) -> [Entry] Err! {
     label: "Jetpack/Bootstrap/{name}"
     working: files.read("{config.root}/{label}") !! return Err("cannot read {label}: {err:Debug}")
-    text: merged_manifest(config, working, name) !! return Err(err.message)
+    text: merged_manifest(config, working, name) !! return Err(err.message.copy())
     ^entries: [Entry]{}
     ^misplaced: [String]{}
     // Section headers look like `# == PackageModel ==`; the name is the text
@@ -810,7 +810,7 @@ read_manifest: fn(config: Config, name: String, embeds: ^Embeds) -> [Entry] Err!
     loop (index, raw) in split_lines(text) {
         source_path: raw.trim()
         if section_header(source_path.copy()) == .Val(header) {
-            section = header.name
+            section = header.name.copy()
             in_section = true
             detail: header.detail.trim()
             folders = if detail.starts_with("folders:") { comma_list(detail.removeprefix("folders:")) } else { [String]{header.name.copy()} }  // copy: the section names it too
@@ -835,9 +835,9 @@ read_manifest: fn(config: Config, name: String, embeds: ^Embeds) -> [Entry] Err!
         // Dependency references have the same live/HEAD rule, never a
         // per-file fallback to a different implementation.
         owned: if config.own == .Val(own) { section == own } else { false }
-        bytes: if config.deps_from_head && !owned { head_file(config.root, source_path.copy()) !! return Err(err.message) } else { live_source(config.root, source_path.copy(), place) !! return Err(err.message) }
+        bytes: if config.deps_from_head && !owned { head_file(config.root, source_path.copy()) !! return Err(err.message.copy()) } else { live_source(config.root, source_path.copy(), place) !! return Err(err.message.copy()) }
         source_text: String.from_bytes(bytes) !! return Err("{source_path}: source is not valid UTF-8")
-        rebased: rebase_embeds(config.root, source_text, source_path.copy(), place, ^embeds) !! return Err(err.message)
+        rebased: rebase_embeds(config.root, source_text, source_path.copy(), place, ^embeds) !! return Err(err.message.copy())
         entries.push(Entry{path: source_path.copy(), bytes: bytes, text: rebased, place: place, section: section.copy()})  // copy: every entry of the section records it
     }
     if misplaced.len() > 0 { return Err(misplaced.join("\njetpack-bootstrap: ")) }
@@ -856,7 +856,7 @@ live_source: fn(root: String, path: String, place: String) -> [U8] Err! {
 jetpack_area: fn(path: String) -> String {
     if !path.starts_with("Jetpack/") { return "" }
     parts: path.removeprefix("Jetpack/").partition("/")
-    if parts.sep == "" || parts.head == "" { "" } else { parts.head }
+    if parts.sep == "" || parts.head == "" { "" } else { parts.head.copy() }
 }
 
 // `embed_file("rel")` is written relative to its own source file, as in any
@@ -932,7 +932,7 @@ stage_toolchain: fn(root: String, scratch: String, protected: [String]) Err! {
         if !files.is_dir("{root}/{tree}") {
             return Err("cannot stage the unit's toolchain tree: the source root has no {tree}/")
         }
-        copy_tree("{root}/{tree}", "{scratch}/{tree}") !! return Err(err.message)
+        copy_tree("{root}/{tree}", "{scratch}/{tree}") !! return Err(err.message.copy())
     }
     files.write("{scratch}/Compiler/package.jet", TOOLCHAIN_WORKSPACE) !! return Err("cannot write {scratch}/Compiler/package.jet: {err:Debug}")
     Ok()
@@ -966,7 +966,7 @@ copy_tree: fn(from: String, to: String) Err! {
         source: "{from}/{entry.name}"
         target: "{to}/{entry.name}"
         if entry.is_dir {
-            copy_tree(source, target) !! return Err(err.message)
+            copy_tree(source, target) !! return Err(err.message.copy())
             skip
         }
         if !files.is_file(source) { skip }
@@ -1101,7 +1101,7 @@ manifest_sections: fn(root: String, file: String) -> Sections Err! {
     loop raw in split_lines(text) {
         line: raw.trim()
         if section_header(line.copy()) == .Val(header) {
-            current = header.name
+            current = header.name.copy()
             inside = true
             if found.paths.get(current) == None { found.names.push(current.copy()) }  // copy: the map keys it too
             found.paths[current.copy()] = [String]{}  // copy: later lines file under it
@@ -1140,8 +1140,8 @@ area_graph: fn(root: String) -> AreaGraph Err! {
         deps[area.copy()] = direct  // copy: the order lists it too
         order.push(area)
     }
-    source_sections: manifest_sections(root, "sources.list") !! return Err(err.message)
-    test_sections: manifest_sections(root, "tests.list") !! return Err(err.message)
+    source_sections: manifest_sections(root, "sources.list") !! return Err(err.message.copy())
+    test_sections: manifest_sections(root, "tests.list") !! return Err(err.message.copy())
     loop area in source_sections.names {
         if deps.get(area) == None {
             return Err("sources.list section {area} is missing from areas.list")
@@ -1157,24 +1157,24 @@ area_graph: fn(root: String) -> AreaGraph Err! {
             return Err("areas.list names {area}, which has no sources.list section")
         }
     }
-    Ok(AreaGraph{order: order, deps: deps, sources: source_sections.paths})
+    Ok(AreaGraph{order: order, deps: deps, sources: source_sections.paths.copy()})
 }
 
 areas_command: fn(root: String, args: [String]) -> String Err! {
     if args.len() == 0 {
         return Err("usage: Assemble.jet areas closure <Area> | sources <Area> | populated")
     }
-    graph: area_graph(root) !! return Err(err.message)
+    graph: area_graph(root) !! return Err(err.message.copy())
     if args[0] == {
         "closure" -> {
             if args.len() != 2 { return Err("closure needs an area") }
-            closure: graph.closure(args[1]) !! return Err(err.message)
+            closure: graph.closure(args[1]) !! return Err(err.message.copy())
             Ok(closure.join(","))
         }
         "sources" -> {
             if args.len() != 2 { return Err("sources needs an area") }
             ^listed: [String]{}
-            loop area in graph.closure(args[1]) !! return Err(err.message) {
+            loop area in graph.closure(args[1]) !! return Err(err.message.copy()) {
                 listed.extend(graph.sources.get(area) ?? [String]{})
             }
             Ok(listed.join("\n"))
@@ -1229,7 +1229,7 @@ member_rows: fn(text: String) -> [String] {
 }
 
 slice_problems: fn(root: String, repo: String) -> [String] Err! {
-    members: compiler_members(root, repo) !! return Err(err.message)
+    members: compiler_members(root, repo) !! return Err(err.message.copy())
     Ok(slice_drift(root, members))
 }
 
@@ -1442,7 +1442,7 @@ declarations: fn(source: String) -> [Declaration] {
         }
         found: declaration_at(raw, at)
         if found.end > 0 {
-            out.push(Declaration{name: found.name, is_fn: found.is_fn})
+            out.push(Declaration{name: found.name.copy(), is_fn: found.is_fn})
             resume = found.end
         }
         at += 1
@@ -1595,13 +1595,14 @@ variant_names: fn(raw: [U8], start: Int, end: Int, names: ^[String]) {
 // its enums' variants.
 declared: fn(source: String) -> [String] {
     ^out: [String]{}
-    loop row in declarations(source) { out.push(row.name) }
+    loop row in declarations(source) { out.push(row.name.copy()) }
     out.extend(variants(source))
     out
 }
 
 // The words a file's code names, in first-use order, and the ones it calls.
-// A function is used only when called; a same-named local binding is not a use.
+// A function is used only when called; a same-named local binding or method
+// call (`receiver.name(...)`) is not a use of a top-level function.
 Referenced: struct {
     names: [String],
     called: [String:Bool],
@@ -1626,9 +1627,12 @@ referenced: fn(source: String) -> Referenced {
                 seen[name.copy()] = true  // copy: the name list keeps it
                 names.push(name.copy())  // copy: the call check reads it
             }
+            ^before: at
+            loop before > 0 && is_space(raw[before - 1]) { before -= 1 }
+            member_access: before > 0 && raw[before - 1] == (U8{46})
             ^paren: end
             loop paren < raw.len() && is_space(raw[paren]) { paren += 1 }
-            if paren < raw.len() && raw[paren] == (U8{40}) { called[name] = true }
+            if !member_access && paren < raw.len() && raw[paren] == (U8{40}) { called[name] = true }
         }
         at = end
     }
@@ -2283,7 +2287,7 @@ compiler_fixture: fn(items: String) -> String {
 }
 
 #Test("a raw string's text and an enum's own variants name no dependency") {
-    root: compiler_fixture("Marker: enum {{\n    Plain,\n    Export, Named(String),\n}}\nfront_marker: fn() -> Marker {{ Marker.Export }}\nfront_error: fn(message: String) -> Err {{ Err{{message: message}} }}\nNOTE: `calls wasm_size() with \"quotes\" and // slashes`\n")
+    root: compiler_fixture("Marker: enum {{\n    Plain,\n    Export, Named(String),\n}}\nBox: struct {{\n    wasm_size: fn(self) -> Int {{ 0 }}\n}}\nfront_marker: fn() -> Marker {{ Marker.Export }}\nfront_box: fn(b: Box) -> Int {{ b.wasm_size() }}\nfront_error: fn(message: String) -> Err {{ Err{{message: message}} }}\nNOTE: `calls wasm_size() with \"quotes\" and // slashes`\n")
     // The fixture's members as Tools/Agent/CompilerPackages.jet sources lists them.
     members: [String]{"Compiler/JetFront/Source/Items.jet", "Compiler/JetSema/Source/Derives.jet", "Compiler/JetWasm/Source/Module.jet"}
     assert_eq(slice_drift(root, members).join("\n"), "")

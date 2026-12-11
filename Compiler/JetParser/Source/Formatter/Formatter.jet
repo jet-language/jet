@@ -2502,36 +2502,25 @@ jfmt_func_rewrites: fn(tables: ASTTables, f: JetFmt, function: Func, rewrite: Jf
     }
 }
 
-// The source edits that write the old tail shapes of a value-returning
-// callable body (parser_value_tails, here in the tables spelled as tables,
-// braced arms included) in the current form: a table of returns followed by
-// a default return gains that default as its explicit `else` arm (the shape
-// `jet check` reports as L0513), and a last-line `return value`, of the
-// block itself or of an arm of its last-line table, ends in the value.
-// Early returns stay as written, as do the branches of a classic
-// `if cond { … } else { … }`, which cannot end in a value.
+// The source edits that write an old arm-table tail shape of a
+// value-returning callable body (parser_value_tails, here in the tables
+// spelled as tables, braced arms included) in the current form: a table of
+// returns followed by a default return gains that default as its explicit
+// `else` arm (the shape `jet check` reports as L0513). Redundant final returns
+// are cleaned up by `jet fix`, not by `jet fmt`.
 jfmt_value_tail_func_rewrites: fn(tables: ASTTables, f: JetFmt, function: Func, edits: ^[TextEdit]) -[]> {
     if !parser_return_type_has_value(function.return_type) {
         return
     }
     ^tails: [ParserValueTail]{}
     parser_value_tails(tables, function.body, ParserTailReach.SpelledTables, f.src_bytes, ^tails)
-    // The default return an `else` arm takes in is part of that arm's edit,
-    // and stays a `return` when that edit cannot be written: the table's
-    // miss falls through to it.
-    ^taken: -1
     loop tail in tails {
         if tail.kind == {
             .ElseArm -> {
-                taken = tail.keyword
                 edit: parser_else_arm_edit(f.src_bytes, tail.table, tail.returns, tail.keyword, tail.default) ?? skip
                 edits.push(edit)
             }
-            .FinalReturn -> {
-                if tail.keyword != taken {
-                    edits.push(parser_final_return_edit(tail.keyword, tail.value))
-                }
-            }
+            .FinalReturn -> {}
         }
     }
 }

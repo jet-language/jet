@@ -77,6 +77,23 @@ PRIVATE_MODULE: "priv module"
 
 PRIVATE_TYPE: "priv type"
 
+COMPILER_HOOK: "compiler hook"
+
+// Public Core functions that the compiler refuses to compile inside a `#Test`
+// body in their own file (E0644 module-level event points, E0776 root
+// `build.jet` only, E1264 `-[Secret]>` on `#Test`, and foreign-owned
+// `DataArrowBatch`). Each still requires a `/// ```text` doc example in its own
+// file AND runnable coverage under `Examples/` or `Tests/`.
+TEXT_DOC_ONLY: [String]{
+    "core.build.Build.compiler",
+    "core.crypto.vault.get",
+    "core.data.arrow.import",
+    "core.data.arrow.query",
+    "core.event.point",
+    "core.event.hook_point",
+    "core.event.decision_point",
+}
+
 // The token the lexer ends each interpolation expression with: no source token
 // holds a space, and the value an interpolation ends with is displayed.
 INTERPOLATION_END: "interpolation end"
@@ -698,7 +715,9 @@ compound_end: fn(tokens: [Token], start: Int) -> Int {
 
 inside_private: fn(scopes: [Owner]) -> Bool {
     loop scope in scopes {
-        if scope.kind == PRIVATE_MODULE || scope.kind == PRIVATE_TYPE { return true }
+        if scope.kind == PRIVATE_MODULE || scope.kind == PRIVATE_TYPE || scope.kind == COMPILER_HOOK {
+            return true
+        }
     }
     false
 }
@@ -706,6 +725,48 @@ inside_private: fn(scopes: [Owner]) -> Bool {
 // Whether the declaration named at `name` is `priv` or `priv(scope)`.
 declared_priv: fn(tokens: [Token], name: Int) -> Bool {
     token(tokens, name - 1) == "priv" || (token(tokens, name - 1) == ")" && token(tokens, name - 4) == "priv")
+}
+
+// Compiler-only hook trait impls (`impl Marker`, `impl Effect`, `impl Derive`,
+// dotted `impl T.Marker`/`T.Effect`/`T.Derive`, and `impl Literal.Text`) run
+// during compilation rather than as user-callable functions.
+is_compiler_hook_trait: fn(name: String) -> Bool {
+    name == "Marker" || name == "Effect" || name == "Derive"
+}
+
+is_compiler_hook_impl: fn(tokens: [Token], at: Int) -> Bool {
+    first: token(tokens, at + 1)
+    if is_compiler_hook_trait(first) { return true }
+    if token(tokens, at + 2) != "." { return false }
+    second: token(tokens, at + 3)
+    if is_compiler_hook_trait(second) { return true }
+    if first == "Literal" && second == "Text" { return true }
+    second == "Literal" && token(tokens, at + 4) == "." && token(tokens, at + 5) == "Text"
+}
+
+// Whether the declaration at `name` carries a kernel-only mapping builtin role
+// (`#[Builtin.Role(.InlineMapped)]` or `.InlineUnmapping`), refused to all
+// user callers outside the kernel mapping keepers.
+declared_kernel_mapping: fn(tokens: [Token], name: Int) -> Bool {
+    ^at: name - 1
+    loop token(tokens, at) == "]" {
+        ^depth: 1
+        ^open: at - 1
+        loop open >= 0 && depth > 0 {
+            if token(tokens, open) == "]" { depth += 1 }
+            if token(tokens, open) == "[" { depth -= 1 }
+            if depth > 0 { open -= 1 }
+        }
+        if open < 1 || token(tokens, open - 1) != "#" { return false }
+        loop k in open..<at {
+            if token(tokens, k) == "Builtin" && token(tokens, k + 1) == "." && token(tokens, k + 2) == "Role" && token(tokens, k + 3) == "(" && token(tokens, k + 4) == "." {
+                role: token(tokens, k + 5)
+                if role == "InlineMapped" || role == "InlineUnmapping" { return true }
+            }
+        }
+        at = open - 2
+    }
+    false
 }
 
 is_owner_kind: fn(value: String) -> Bool {
@@ -771,10 +832,17 @@ public_functions_in: fn(unit: String, path: String, source_text: String) -> [Fun
                 if token(tokens, i + 2) == "." && token(tokens, i + 3).starts_with("__") {
                     owner = "{owner}.{token(tokens, i + 3)}"
                 }
-                // Methods of a `priv` type, or of an impl of a `priv` trait, are
-                // no user's to call.
+                // Methods of a `priv` type, of an impl of a `priv` trait, or of
+                // a compiler-only hook impl (`Marker`, `Effect`, `Derive`,
+                // `Literal.Text`) are no user's to call.
                 private: private_types.has_key(token(tokens, i + 1)) || (token(tokens, i + 2) == "." && private_types.has_key(token(tokens, i + 3)))
-                pending = Owner{name: owner.copy(), kind: if private { PRIVATE_TYPE } else { "impl" }}
+                hook: is_compiler_hook_impl(tokens, i)
+                kind: if {
+                    private -> PRIVATE_TYPE
+                    hook -> COMPILER_HOOK
+                    else -> "impl"
+                }
+                pending = Owner{name: owner.copy(), kind: kind}
             }
             // `priv name: module {` or `priv(scope) name: module {`; the name may be dotted.
             "module" -> {
@@ -801,8 +869,9 @@ public_functions_in: fn(unit: String, path: String, source_text: String) -> [Fun
         opener: token(tokens, i + 1)
         if opener != "(" && opener != "<" { skip }
         if inside_private(scopes) { skip }
-        // A `priv` or `priv(scope)` declaration is no user-callable surface.
-        if declared_priv(tokens, i - 2) { skip }
+        // A `priv` or `priv(scope)` declaration, or a kernel-only mapping
+        // primitive, is no user-callable surface.
+        if declared_priv(tokens, i - 2) || declared_kernel_mapping(tokens, i - 2) { skip }
         ^owner: ""
         if scopes.len() > 0 {
             scope: scopes[scopes.len() - 1]
@@ -1286,6 +1355,9 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
         on_variant: if parts.len() > 2 { variant_owner(table, target.slice(0..<target.len() - leaf.len() - 1)) } else { "" }
         row: table.by_id.get(target) ?? table.by_id.get("{on_variant}.{leaf}") ?? -1
         if row >= 0 { calls.push(Call{index: row, offset: tokens[i].offset}) }
+        if leaf == "decode" {
+            credit_typed_decode(tokens, chain_end, tokens[i].offset, table, aliases, ^calls)
+        }
         ^close: at + 1
         ^depth: 1
         loop close < tokens.len() && depth > 0 {
@@ -1325,9 +1397,13 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
         // reserved method lowers keeps that type and credits no row.
         ^current: return_types[slot].copy()
         loop token(tokens, close + 1) == "." {
-            member: "{current}.{token(tokens, close + 2)}"
+            member_name: token(tokens, close + 2)
+            member: "{current}.{member_name}"
             at: after_generics(tokens, close + 3)
             if token(tokens, at) != "(" { break }
+            if member_name == "decode" {
+                credit_typed_decode(tokens, close + 3, tokens[close + 2].offset, table, aliases, ^calls)
+            }
             if !table.lowered.has_key(member) {
                 row: table.by_id.get(member) ?? break
                 calls.push(Call{index: row, offset: tokens[close + 2].offset})
@@ -1342,17 +1418,49 @@ call_sites: fn(source_text: String, table: Table, initial: [String:String]) -> [
             close -= 1
         }
     }
+    // `impl Err.From(E)` is invoked by `!` propagation inside a function
+    // returning `Err!`, never by a static `Err.from(...)` call.
+    if aliases.get("Err") == .Val(err_owner) {
+        if table.by_id.get("{err_owner}.from") == .Val(from_row) {
+            ^has_err_result: false
+            ^propagate_offset: -1
+            loop k in 0..<tokens.len() {
+                if token(tokens, k) == "Err" && token(tokens, k + 1) == "!" && token(tokens, k + 2) != "=" {
+                    has_err_result = true
+                }
+                if token(tokens, k) == ")" && token(tokens, k + 1) == "!" && token(tokens, k + 2) != "=" && propagate_offset < 0 {
+                    propagate_offset = tokens[k + 1].offset
+                }
+            }
+            if has_err_result && propagate_offset >= 0 {
+                calls.push(Call{index: from_row, offset: propagate_offset})
+            }
+        }
+    }
     calls
+}
+
+// A `.decode<T>()` call dispatches to `T.Decode.decode` when `T` has one.
+credit_typed_decode: fn(tokens: [Token], type_open: Int, offset: Int, table: Table, aliases: [String:String], calls: ^[Call]) {
+    if token(tokens, type_open) != "<" { return }
+    decoded: chain(tokens, type_open + 1)
+    if !decoded.found || after_generics(tokens, type_open) != decoded.end + 1 { return }
+    owner: expand(decoded.parts, aliases)
+    row: table.by_id.get("{owner}.decode") ?? -1
+    if row >= 0 { calls.push(Call{index: row, offset: offset}) }
 }
 
 // The fenced ```jet (or bare ```) programs of one doc block, via the shared
 // fence scanner in SpecBlocks.jet.
 fenced_programs: fn(block: String, programs: ^[String]) {
+    fenced_programs_for(block, false, ^programs)
+}
+
+fenced_programs_for: fn(block: String, text_only: Bool, programs: ^[String]) {
     loop fence in spec_blocks.scan_fences(block) {
         if !fence.closed { skip }
-        if fence.info == "" || fence.info == "jet" {
-            programs.push(fence.body.copy())
-        }
+        wanted: if text_only { fence.info == "text" } else { fence.info == "" || fence.info == "jet" }
+        if wanted { programs.push(fence.body.copy()) }
     }
 }
 
@@ -1380,6 +1488,16 @@ strip_stars: fn(raw: [U8]) -> String {
 // The fenced Jet programs of `///` doc blocks (consecutive doc lines, blank
 // lines between them allowed) and of `/** … */` blocks.
 doctest_programs: fn(source: String) -> [String] {
+    doctest_programs_for(source, false)
+}
+
+// The fenced `text` blocks of `///` doc blocks, used only to verify that
+// TEXT_DOC_ONLY compiler-context-restricted APIs still document an example.
+doctest_text_programs: fn(source: String) -> [String] {
+    doctest_programs_for(source, true)
+}
+
+doctest_programs_for: fn(source: String, text_only: Bool) -> [String] {
     ^programs: [String]{}
     ^block: ""
     ^open: false
@@ -1388,7 +1506,7 @@ doctest_programs: fn(source: String) -> [String] {
         trimmed: line.trim_start()
         if trimmed.starts_with("///") {
             if open && gap {
-                fenced_programs(block, ^programs)
+                fenced_programs_for(block, text_only, ^programs)
                 block = ""
             }
             ^content: trimmed.remove_prefix("///")
@@ -1401,7 +1519,7 @@ doctest_programs: fn(source: String) -> [String] {
         }
         if line.trim() != "" { gap = true }
     }
-    fenced_programs(block, ^programs)
+    fenced_programs_for(block, text_only, ^programs)
     raw: source.bytes()
     ^at: 0
     loop {
@@ -1409,7 +1527,7 @@ doctest_programs: fn(source: String) -> [String] {
         if opener < 0 { break }
         close: find_at(raw, opener + 3, raw.len(), "*/")
         if close < 0 { break }
-        fenced_programs(strip_stars(bytes_between(raw, opener + 3, close)), ^programs)
+        fenced_programs_for(strip_stars(bytes_between(raw, opener + 3, close)), text_only, ^programs)
         at = close + 2
     }
     programs
@@ -1708,6 +1826,24 @@ census: fn(root: String) -[FS]> Report CoverageError! {
         }
     }
     routed(root, ^functions, table) !! return Err(err)
+    loop index in 0..<paths.len() {
+        text_programs: doctest_text_programs(sources[index])
+        if text_programs.len() == 0 { skip }
+        initial: with_bare(initial_aliases(table, path_units[index]), bare)
+        loop at in 0..<text_programs.len() {
+            lines: newlines(text_programs[at].bytes())
+            loop call in call_sites(text_programs[at], table, initial) {
+                row: functions[call.index]
+                if row.file != paths[index] || !TEXT_DOC_ONLY.contains(row.id) { skip }
+                if row.examples.len() == 0 && row.tests.len() == 0 { skip }
+                evidence: "{paths[index]}#doctest-text-{at + 1}:{line_of(lines, call.offset)}"
+                key: "{DOCTESTS}\t{call.index}\t{evidence}"
+                if seen.has_key(key) { skip }
+                seen[key.copy()] = true
+                functions[call.index].doctests.push(evidence)
+            }
+        }
+    }
     ^units: [String]{}
     ^known: [String:Bool]{}
     loop row in functions {
@@ -2234,6 +2370,39 @@ function_ids: fn(rows: [Function]) -> [String] { rows.map(fn(row) { row.id.copy(
     assert_eq(function_ids(found), [String]{"core.demo.Reader.open"})
 }
 
+#Test("compiler-only hook impls and kernel mapping builtins are no user surface") {
+    found: public_functions("Core/Demo/Demo.jet", "Patchable: struct {{\n      impl Marker {{\n        expand: fn(self, target: Target) {{\n          #{{patch_name}}: struct {{\n            merge: fn(self) -> Int {{ 0 }}\n          }}\n        }}\n      }}\n    }}\n    DB: struct {{\n      impl Effect {{\n        access: fn(self) -> Int {{ 0 }}\n      }}\n    }}\n    impl Encode.Derive {{ expand: fn(target: Target) {{}} }}\n    impl Decode.Marker {{ check: fn(self) {{}} }}\n    impl Log.Effect {{ expert: fn(self) -> Bool {{ false }} }}\n    HeaderName: struct {{\n      parse: fn(text: String) -> HeaderName {{ HeaderName{{}} }}\n      impl Literal.Text {{\n        #run from_literal: fn(value: String) -> HeaderName {{ HeaderName{{}} }}\n      }}\n    }}\n    #[Builtin.Role(.InlineMapped), Unsafe(\"kernel\")]\n    mapped: fn(address: Int, bytes: Int) {{}}\n    #[Builtin.Role(.InlineUnmapping), Unsafe(\"kernel\")]\n    unmapping: fn(address: Int, bytes: Int) {{}}\n    keep: fn() -> Int {{ 1 }}\n  ")
+    assert_eq(function_ids(found), [String]{"core.demo.HeaderName.parse", "core.demo.keep"})
+}
+
+#Test("typed decode<T>() and Err! propagation credit their impl methods") {
+    enc: public_functions("Core/Encoding/Encoding.jet", "impl F32.Decode {{ decode: fn(tree: Dyn) -> F32 {{ F32{{0.0}} }} }}\nimpl Dyn.Decode {{ decode: fn(tree: Dyn) -> Dyn {{ tree }} }}\n")
+    enc_table: with_scalar_owners(table_of(enc))
+    ^enc_found: [String]{}
+    loop call in call_sites("Dyn.Float(1.5).decode<F32>()", enc_table, initial_aliases(enc_table, "core.encoding")) {
+        enc_found.push(enc_table.ids[call.index].copy())
+    }
+    assert(enc_found.contains("core.encoding.F32.decode"))
+    db_rows: public_functions("Core/DB/DB.jet", "impl Err.From(DBError) {{ from: fn(error: DBError) -> Err {{ Err(\"x\") }} }}\n")
+    db_table: table_of(db_rows)
+    ^db_found: [String]{}
+    loop call in call_sites("convert: fn() Err! {{ _: fail_db()! }}", db_table, initial_aliases(db_table, "core.db")) {
+        db_found.push(db_table.ids[call.index].copy())
+    }
+    assert_eq(db_found, [String]{"core.db.Err.from"})
+}
+
+#Test("TEXT_DOC_ONLY credits own-file text doc examples only when also tested in Examples or Tests") {
+    root: fixture_tree()
+    put(root, "Core/Event/Event.jet", "/// ```text\n/// clicked: point<Int>()\n/// other()\n/// ```\npoint: fn<T>() {{}}\nother: fn() {{}}\n")
+    put(root, "Tests/event_point.jet", "use event: core.event\nclicked: event.point<Int>()\n")
+    report: census(root) !! panic(err.message)
+    owed: without_doc_example(report)
+    assert(!owed.contains("core.event.point"))
+    assert(owed.contains("core.event.other"))
+    files.remove_all(root) !! ()
+}
+
 #Test("return types preserve builtin, prelude and compound spellings") {
     found: public_functions("Core/demo/demo.jet", "flag: fn() -> Bool {{ true }}\n    count: fn() -> Int {{ 1 }}\n    text: fn() -> String {{ \"\" }}\n    number: fn() -> Float {{ Float{{1.0}} }}\n    items: fn() -> [String] {{ [] }}\n    lookup: fn() -> [String: Int] {{ {{}} }}\n    maybe: fn() -> Int? {{ None }}\n    limits: fn() -> Duration {{ 1ms }}\n    pair: fn() -> {{name: String, n: Int}} {{ {{name: \"\", n: 1}} }}\n  ")
     assert_eq(found.map(fn(row) { row.return_type.copy() }), [String]{"Bool", "Int", "String", "Float", "[String]", "[String: Int]", "Int?", "Duration", "{{name: String, n: Int}}"})
@@ -2253,7 +2422,7 @@ function_ids: fn(rows: [Function]) -> [String] { rows.map(fn(row) { row.id.copy(
 }
 
 #Test("qualified types, typed receivers, inferred constructors, generic static calls and chained calls") {
-    assert_eq(ids("use crypto: core.crypto\n    use core.crypto.[Hasher]\n    run: fn(h: Hasher) {{\n      h.digest()\n      value: crypto.new()\n      value.digest()\n      Hasher.new().digest()\n      Hasher<Int>.new().digest()\n      unknown.digest()\n    }}", ""), [String]{"core.crypto.Hasher.digest", "core.crypto.new", "core.crypto.Hasher.digest", "core.crypto.Hasher.new", "core.crypto.Hasher.digest", "core.crypto.Hasher.new", "core.crypto.Hasher.digest"})
+    assert_eq(ids("use crypto: core.crypto\n    use core.crypto.[Hasher]\n    run: fn(h: Hasher) {{\n      h.digest()\n      value: crypto.new()\n      value.digest()\n      Hasher.new().digest()\n      Hasher<Int>.new().digest()\n      unknown.digest()\n    }}", ""), [String]{"core.crypto.Hasher.digest", "core.crypto.new", "core.crypto.Hasher.digest", "core.crypto.Hasher.new", "core.crypto.Hasher.new", "core.crypto.Hasher.digest", "core.crypto.Hasher.digest"})
 }
 
 #Test("a binding from a typed receiver's method or a generic result holds the declared type") {

@@ -5267,16 +5267,17 @@ unbuilt:
 
 ## Defined behavior
 
-A Jet program has no undefined behavior. Each operation below has one
+A Jet program has no undefined behavior. Each safe operation below has one
 result, the same on O0, O1, O2 and `--release` and on every platform: a
 value, a stop with a registered report and exit status 70, or a refusal
-while compiling. Raw-pointer checks inside `#Unsafe` stay on in every build,
-release included. The one place the language gives no meaning is an index
-inside an `#Unchecked(bounds)` block, which is valid only inside
-`#Unsafe("reason")` (see [Unchecked blocks](#unchecked-blocks)): on O1 and O2
-that index is not checked, so an index outside the list reads or writes
-memory the list does not own. No build option removes a check. Foreign code
-reached through `#Unsafe` is outside the promise, since Jet cannot check
+while compiling. Raw-pointer sentries inside `#Unsafe` run in dev and hardened
+builds (`--profile hardened`), while a plain release build leaves `#Unsafe`
+sentries out. Outside `#Unsafe`, no build option removes a check. The one
+place safe indexing gives up its bounds check is inside an `#Unchecked(bounds)`
+block, which is valid only inside `#Unsafe("reason")` (see [Unchecked
+blocks](#unchecked-blocks)): on O1 and O2 that index is not checked, so an
+index outside the list reads or writes memory the list does not own. Foreign
+code reached through `#Unsafe` is outside the promise, since Jet cannot check
 what it does. Each row links the case that runs it on O0, O1 and O2.
 
 | Operation | Result | Case |
@@ -5306,12 +5307,14 @@ what it does. Each row links the case that runs it on O0, O1 and O2.
 | A slice past the list's end | Stops: `can't slice 3 items from 1 to 9` | [`slice_range`](../../Tests/Cases/DefinedBehavior/slice_range.case) |
 | Recursion deeper than the stack | Stops: `Stack overflow in` the function; where depends on the machine unless `#MaxDepth(n)` is written | [`deep_recursion`](../../Tests/Cases/DefinedBehavior/deep_recursion.case) |
 | Argument evaluation | Left to right | [`argument_order`](../../Tests/Cases/DefinedBehavior/argument_order.case) |
+| Map iteration | Yields entries in ascending key order, regardless of insertion order | [`map_iteration`](../../Tests/Cases/DefinedBehavior/map_iteration.case) |
 | A read that may come before the first write | Refused while compiling (E0420) | [`uninit_read`](../../Tests/Cases/DefinedBehavior/uninit_read.case) |
 | Tasks that could change one local at the same time | Refused while compiling (E0234); shared state goes through `Shared<T>` | [`task_shared_write`](../../Tests/Cases/DefinedBehavior/task_shared_write.case) |
 | `String` length and positions | Count characters: `"héllo".len()` is 5 and `s[1..<2]` is `é` | [`string_characters`](../../Tests/Cases/DefinedBehavior/string_characters.case) |
-| A raw access outside every live allocation (`#Unsafe`) | Faults: R0801, in every build | [`raw_outside_allocation`](../../Tests/Cases/DefinedBehavior/raw_outside_allocation.case) |
-| A misaligned raw access (`#Unsafe`) | Faults: `Jet.MisalignedRawAccess`, in every build | [`raw_misaligned`](../../Tests/Cases/DefinedBehavior/raw_misaligned.case) |
-| A raw access after its storage's lifetime ended (`#Unsafe`) | Faults: R0802, in every build | [`raw_after_lifetime`](../../Tests/Cases/DefinedBehavior/raw_after_lifetime.case) |
+| A `String` slice past the text's end | Stops at the Jet call site: `can't slice 5 characters from 1 to 9 (exclusive)` | [`string_slice_range`](../../Tests/Cases/DefinedBehavior/string_slice_range.case) |
+| A raw access outside every live allocation (`#Unsafe`) | Faults: R0801, in dev and hardened builds (`--profile hardened`); a release build leaves `#Unsafe` sentries out | [`raw_outside_allocation`](../../Tests/Cases/DefinedBehavior/raw_outside_allocation.case) |
+| A misaligned raw access (`#Unsafe`) | Faults: R0803 (`Jet.MisalignedRawAccess`), in dev and hardened builds (`--profile hardened`); a release build leaves `#Unsafe` sentries out | [`raw_misaligned`](../../Tests/Cases/DefinedBehavior/raw_misaligned.case) |
+| A raw access after its storage's lifetime ended (`#Unsafe`) | Faults: R0802, in dev and hardened builds (`--profile hardened`); a release build leaves `#Unsafe` sentries out | [`raw_after_lifetime`](../../Tests/Cases/DefinedBehavior/raw_after_lifetime.case) |
 
 ## Imports and visibility
 

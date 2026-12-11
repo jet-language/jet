@@ -1207,6 +1207,17 @@ TarReader: struct<R: Reader> {
 
     /// Advance to the next archive entry, skipping any unread body bytes of the
     /// previous entry. Returns `None` once the archive's end marker is reached.
+    ///
+    /// ```jet
+    /// buf: Shared<[U8]>{[U8]{}}
+    /// ^tw: tar_writer(DocTarSink{buf: buf.copy()})
+    /// tw.add_file("hello.txt", "hi".bytes()) !! panic("{err}")
+    /// tw.finish() !! panic("{err}")
+    /// ^tr: tar_reader(DocTarSource{bytes: buf.guard_read().value.copy(), pos: 0})
+    /// first: (tr.next() !! panic("{err}")) ?? panic("missing entry")
+    /// first.name // => hello.txt
+    /// (tr.next() !! panic("{err}")) == None // => true
+    /// ```
     next: fn(^self) -> TarEntry? IOError! {
         if self.finished { return Ok(None) }
         if self.remaining > 0 {
@@ -1345,6 +1356,18 @@ TarReader: struct<R: Reader> {
     }
 
     impl Reader {
+        /// Read up to `limit` payload bytes of the current tar entry.
+        ///
+        /// ```jet
+        /// buf: Shared<[U8]>{[U8]{}}
+        /// ^tw: tar_writer(DocTarSink{buf: buf.copy()})
+        /// tw.add_file("msg.txt", "hello".bytes()) !! panic("{err}")
+        /// tw.finish() !! panic("{err}")
+        /// ^tr: tar_reader(DocTarSource{bytes: buf.guard_read().value.copy(), pos: 0})
+        /// _: tr.next() !! panic("{err}")
+        /// chunk: tr.read_bytes(16) !! panic("{err}")
+        /// String.from_bytes(chunk) !! panic("{err}") // => hello
+        /// ```
         read_bytes: fn(^self, limit: Int) -> [U8] IOError! {
             if limit <= 0 || self.remaining <= 0 { return Ok([U8]{}) }
             if !(self.fill(1)!) {
@@ -1359,6 +1382,20 @@ TarReader: struct<R: Reader> {
             Ok(out)
         }
 
+        /// Append up to `limit` payload bytes of the current tar entry into `buffer`.
+        ///
+        /// ```jet
+        /// buf: Shared<[U8]>{[U8]{}}
+        /// ^tw: tar_writer(DocTarSink{buf: buf.copy()})
+        /// tw.add_file("msg.txt", "hello".bytes()) !! panic("{err}")
+        /// tw.finish() !! panic("{err}")
+        /// ^tr: tar_reader(DocTarSource{bytes: buf.guard_read().value.copy(), pos: 0})
+        /// _: tr.next() !! panic("{err}")
+        /// ^out: [U8]{}
+        /// n: tr.read_into(^out, 16) !! panic("{err}")
+        /// n // => 5
+        /// String.from_bytes(out) !! panic("{err}") // => hello
+        /// ```
         read_into: fn(^self, buffer: ^[U8], limit: Int) -> Int IOError! {
             part: self.read_bytes(limit)!
             loop b in part { buffer.push(b) }
@@ -1369,6 +1406,16 @@ TarReader: struct<R: Reader> {
 
 /// Stream tar archive entries from any `Reader` (plain file, `gzip.reader`,
 /// `zstd.reader`, or a custom `Reader`).
+///
+/// ```jet
+/// buf: Shared<[U8]>{[U8]{}}
+/// ^tw: tar_writer(DocTarSink{buf: buf.copy()})
+/// tw.add_file("note.txt", "ok".bytes()) !! panic("{err}")
+/// tw.finish() !! panic("{err}")
+/// ^tr: tar_reader(DocTarSource{bytes: buf.guard_read().value.copy(), pos: 0})
+/// entry: (tr.next() !! panic("{err}")) ?? panic("missing")
+/// entry.name // => note.txt
+/// ```
 tar_reader: fn<R: Reader>(input: ^^R) -> TarReader<R> {
     TarReader<R>{
         input: input.move(),
@@ -1392,26 +1439,91 @@ TarWriter: struct<W: Writer> {
     priv output: W,
     priv finished: Bool,
 
+    /// Write a regular file entry named `name` with payload `data`.
+    ///
+    /// ```jet
+    /// buf: Shared<[U8]>{[U8]{}}
+    /// ^tw: tar_writer(DocTarSink{buf: buf.copy()})
+    /// tw.add_file("a.txt", "abc".bytes()) !! panic("{err}")
+    /// tw.finish() !! panic("{err}")
+    /// ^tr: tar_reader(DocTarSource{bytes: buf.guard_read().value.copy(), pos: 0})
+    /// entry: (tr.next() !! panic("{err}")) ?? panic("missing")
+    /// entry.size // => 3
+    /// ```
     add_file: fn(^self, name: String, data: [U8], mode: Int{420}) IOError! {
         self.write_entry(name, .File, mode, None, data)!
     }
 
+    /// Write a directory entry named `name`.
+    ///
+    /// ```jet
+    /// buf: Shared<[U8]>{[U8]{}}
+    /// ^tw: tar_writer(DocTarSink{buf: buf.copy()})
+    /// tw.add_dir("pkg") !! panic("{err}")
+    /// tw.finish() !! panic("{err}")
+    /// ^tr: tar_reader(DocTarSource{bytes: buf.guard_read().value.copy(), pos: 0})
+    /// entry: (tr.next() !! panic("{err}")) ?? panic("missing")
+    /// entry.kind == TarKind.Directory // => true
+    /// ```
     add_dir: fn(^self, name: String, mode: Int{493}) IOError! {
         self.write_entry(name, .Directory, mode, None, [U8]{})!
     }
 
+    /// Write a symbolic link entry named `name` pointing to `target`.
+    ///
+    /// ```jet
+    /// buf: Shared<[U8]>{[U8]{}}
+    /// ^tw: tar_writer(DocTarSink{buf: buf.copy()})
+    /// tw.add_symlink("latest", "v1") !! panic("{err}")
+    /// tw.finish() !! panic("{err}")
+    /// ^tr: tar_reader(DocTarSource{bytes: buf.guard_read().value.copy(), pos: 0})
+    /// entry: (tr.next() !! panic("{err}")) ?? panic("missing")
+    /// entry.link_target == Val("v1") // => true
+    /// ```
     add_symlink: fn(^self, name: String, target: String, mode: Int{511}) IOError! {
         self.write_entry(name, .Symlink, mode, Val(target), [U8]{})!
     }
 
+    /// Write a hard link entry named `name` pointing to `target`.
+    ///
+    /// ```jet
+    /// buf: Shared<[U8]>{[U8]{}}
+    /// ^tw: tar_writer(DocTarSink{buf: buf.copy()})
+    /// tw.add_hardlink("copy.txt", "orig.txt") !! panic("{err}")
+    /// tw.finish() !! panic("{err}")
+    /// ^tr: tar_reader(DocTarSource{bytes: buf.guard_read().value.copy(), pos: 0})
+    /// entry: (tr.next() !! panic("{err}")) ?? panic("missing")
+    /// entry.kind == TarKind.HardLink // => true
+    /// ```
     add_hardlink: fn(^self, name: String, target: String, mode: Int{420}) IOError! {
         self.write_entry(name, .HardLink, mode, Val(target), [U8]{})!
     }
 
+    /// Write a pre-built `TarEntry` and its payload `data`.
+    ///
+    /// ```jet
+    /// buf: Shared<[U8]>{[U8]{}}
+    /// ^tw: tar_writer(DocTarSink{buf: buf.copy()})
+    /// meta: TarEntry{name: "raw.txt", kind: TarKind.File, mode: 420, size: 2, link_target: None}
+    /// tw.add_entry(meta, "ok".bytes()) !! panic("{err}")
+    /// tw.finish() !! panic("{err}")
+    /// ^tr: tar_reader(DocTarSource{bytes: buf.guard_read().value.copy(), pos: 0})
+    /// entry: (tr.next() !! panic("{err}")) ?? panic("missing")
+    /// entry.name // => raw.txt
+    /// ```
     add_entry: fn(^self, entry: TarEntry, data: [U8]) IOError! {
         self.write_entry(entry.name, entry.kind, entry.mode, entry.link_target, data)!
     }
 
+    /// Write the 1024-byte zero end-of-archive marker and flush the underlying `Writer`.
+    ///
+    /// ```jet
+    /// buf: Shared<[U8]>{[U8]{}}
+    /// ^tw: tar_writer(DocTarSink{buf: buf.copy()})
+    /// tw.finish() !! panic("{err}")
+    /// ^tr: tar_reader(DocTarSource{bytes: buf.guard_read().value.copy(), pos: 0})
+    /// (tr.next() !! panic("{err}")) == None // => true
+    /// ```
     finish: fn(^self) IOError! {
         if self.finished { return }
         self.finished = true
@@ -1482,8 +1594,51 @@ TarWriter: struct<W: Writer> {
 }
 
 /// Create a deterministic streaming tar writer targeting any `Writer`.
+///
+/// ```jet
+/// buf: Shared<[U8]>{[U8]{}}
+/// ^tw: tar_writer(DocTarSink{buf: buf.copy()})
+/// tw.add_file("hi.txt", "ok".bytes()) !! panic("{err}")
+/// tw.finish() !! panic("{err}")
+/// buf.guard_read().value.len() > 0 // => true
+/// ```
 tar_writer: fn<W: Writer>(output: ^^W) -> TarWriter<W> {
     TarWriter<W>{output: output.move(), finished: false}
+}
+
+priv DocTarSink: struct {
+    buf: Shared<[U8]>,
+
+    impl Writer {
+        write_bytes: fn(^self, bytes: [U8]) IOError! {
+            ^guard: self.buf.guard_edit()
+            loop b in bytes { guard.value.push(b) }
+        }
+
+        flush: fn(^self) IOError! {}
+    }
+}
+
+priv DocTarSource: struct {
+    bytes: [U8],
+    pos: Int,
+
+    impl Reader {
+        read_bytes: fn(^self, limit: Int) -> [U8] IOError! {
+            if limit <= 0 || self.pos >= self.bytes.len() { return Ok([U8]{}) }
+            avail: self.bytes.len() - self.pos
+            take: if limit < avail { limit } else { avail }
+            out: self.bytes[self.pos..<self.pos + take].copy()
+            self.pos += take
+            Ok(out)
+        }
+
+        read_into: fn(^self, buffer: ^[U8], limit: Int) -> Int IOError! {
+            part: self.read_bytes(limit)!
+            loop b in part { buffer.push(b) }
+            Ok(part.len())
+        }
+    }
 }
 
 priv tar_is_ascii: fn(bytes: [U8]) -> Bool {

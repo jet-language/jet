@@ -100,7 +100,6 @@ use jet_foundation.[
     api_lint_constant_sibling,
     api_lint_long_positional,
     api_lint_positional_count,
-    api_lint_positional_bool,
 ]
 
 SemaFunctionHeaderMarkerGate: struct {
@@ -144,34 +143,11 @@ sema_function_header_lint_prelude_shadow: fn(function: Func, name: String, diagn
     diagnostics.push(sema_lint("L0510", function.name_span, what, why, "Rename `{name}` and its calls to a name the prelude does not open."))
 }
 
-// L2401: a public function or method with a `Bool` parameter a caller must
-// pass and may pass by position invites transposed `true`/`false` arguments
-// at the call site (api_lint_positional_bool). A program's entry file and a
-// dedicated test file have no outside callers, so the lint does not judge
-// them (sema_public_api_lint_exempt).
-sema_function_header_lint_positional_bools: fn(function: Func, is_method: Bool, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) {
-    if !function.is_pub || function.compiler_generated {
-        return
-    }
-    noun: if is_method { "method" } else { "function" }
-    name: sema_inline_member_source_name(sema_program_name_text(program, function.name))
-    ^judged: false
-    loop parameter in function.params {
-        if !api_lint_positional_bool(parameter) { skip }
-        // Decided only once a parameter would be reported.
-        if !judged {
-            if sema_public_api_lint_exempt(environment, program) { return }
-            judged = true
-        }
-        diagnostics.push(sema_lint("L2401", parameter.name_span, "Public {noun} `{name}` has a positional `Bool` parameter `{ast_name_text(program.registration_graph.interner.names, parameter.name)}`", "Positional booleans are easy to transpose at the call site", "Callers can write `{ast_name_text(program.registration_graph.interner.names, parameter.name)}: true` to make the intent clear"))
-    }
-}
-
 // The `api` group's declaration rules on a public function or method, judged
-// where L2401 is (sema_public_api_lint_exempt): L2402, a wrapper whose whole
-// body passes a private worker its parameters and constants, and L2403, a
-// list of more required positional parameters than a call can show clearly
-// (APILints.jet holds both rules).
+// under sema_public_api_lint_exempt: L2402, a wrapper whose whole body passes
+// a private worker its parameters and constants, and L2403, a list of more
+// required positional parameters than a call can show clearly (APILints.jet
+// holds both rules).
 sema_function_header_lint_api: fn(function: Func, is_method: Bool, tables: ASTTables, own: ASTTables, environment: SemaScopeEnvironment, program: SemaProgramTables, diagnostics: ^[Diagnostic]) {
     if !function.is_pub || function.compiler_generated {
         return
@@ -193,7 +169,7 @@ sema_function_header_lint_api: fn(function: Func, is_method: Bool, tables: ASTTa
     }
 }
 
-// The public-API lints (L2401, L2402, L2403, L2421) judge what a library promises its
+// The public-API lints (L2402, L2403, L2421) judge what a library promises its
 // callers. A program's entry file (its `run: fn` written, or generated from
 // top-level statements) and a dedicated test file (one holding `#Test` items
 // whose path names a test file) have no outside callers, so no public-API

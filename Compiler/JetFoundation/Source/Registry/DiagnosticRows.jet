@@ -362,6 +362,7 @@ diagnostic_source_tier: fn(name: String) -> DiagnosticTier? {
         "Error" -> Val(DiagnosticTier.Error)
         "Tidy" -> Val(DiagnosticTier.Tidy)
         "Report" -> Val(DiagnosticTier.Report)
+        "OptIn" -> Val(DiagnosticTier.OptIn)
         else -> None
     }
 }
@@ -509,9 +510,10 @@ diagnostic_source_row: fn(written: DiagnosticSourceType, problems: ^[String]) ->
     }
     // A tidy error is a lint about untidy code that still runs, so it keeps
     // its `.Lint` severity and its lint name; a `.Report` row is a lint whose
-    // advice only `jet lint <file>` lists.
+    // advice only `jet lint <file>` lists; an `.OptIn` row runs only when
+    // `--rule` or `policy.lints.deny` names its `lint_name`.
     tier_name: diagnostic_source_case_of(written, "tier", "Error", at, ^problems) ?? return None
-    tier: diagnostic_source_tier(tier_name) ?? return diagnostic_source_refused(^problems, "{at}: a compiler diagnostic's tier is `.Error`, `.Tidy` or `.Report`, not `.{tier_name}`")
+    tier: diagnostic_source_tier(tier_name) ?? return diagnostic_source_refused(^problems, "{at}: a compiler diagnostic's tier is `.Error`, `.Tidy`, `.Report` or `.OptIn`, not `.{tier_name}`")
     if tier_name != "Error" && severity != "Lint" {
         problems.push("{at}: only a `.Lint` diagnostic is on the `.{tier_name}` tier")
     }
@@ -689,7 +691,7 @@ diagnostic_source_sample_row: fn(source: String) -> DiagnosticRegistryRow {
     assert(diagnostic_source_problem_text("").contains("declares no diagnostic type"))
 }
 
-#Test("a row's tier is `.Error`, or `.Tidy` or `.Report` for a lint") {
+#Test("a row's tier is `.Error`, or `.Tidy`, `.Report` or `.OptIn` for a lint") {
     row: DIAGNOSTIC_SOURCE_SAMPLE
     code: DIAGNOSTIC_SOURCE_SAMPLE_CODE
     assert(diagnostic_source_sample_row(row).tier == DiagnosticTier.Error)
@@ -698,9 +700,12 @@ diagnostic_source_sample_row: fn(source: String) -> DiagnosticRegistryRow {
     assert_eq(tidy.lint_name ?? "", "bad_path")
     report: diagnostic_source_sample_row(row.replace(code, "{code}        severity: .Lint,\n        tier: .Report,\n        lint_name: \"bad_path\",\n"))
     assert(report.tier == DiagnosticTier.Report)
+    opt_in: diagnostic_source_sample_row(row.replace(code, "{code}        severity: .Lint,\n        tier: .OptIn,\n        lint_name: \"bad_path\",\n"))
+    assert(opt_in.tier == DiagnosticTier.OptIn && opt_in.severity == 2)
     assert(diagnostic_source_problem_text(row.replace(code, "{code}        tier: .Tidy,\n")).contains("only a `.Lint` diagnostic is on the `.Tidy` tier"))
     assert(diagnostic_source_problem_text(row.replace(code, "{code}        tier: .Report,\n")).contains("only a `.Lint` diagnostic is on the `.Report` tier"))
-    assert(diagnostic_source_problem_text(row.replace(code, "{code}        tier: .Advice,\n")).contains("tier is `.Error`, `.Tidy` or `.Report`"))
+    assert(diagnostic_source_problem_text(row.replace(code, "{code}        tier: .OptIn,\n")).contains("only a `.Lint` diagnostic is on the `.OptIn` tier"))
+    assert(diagnostic_source_problem_text(row.replace(code, "{code}        tier: .Advice,\n")).contains("tier is `.Error`, `.Tidy`, `.Report` or `.OptIn`"))
 }
 
 #Test("a placeholder Why or a decision ID in a row's text is refused, naming every code") {

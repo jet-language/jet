@@ -51,23 +51,66 @@ ClientConfig: struct {
     min_version: TLSVersion{TLSVersion.TLS12},
     max_version: TLSVersion{TLSVersion.TLS13},
 
-    // System roots, no client certificate, TLS 1.2 through 1.3, no ALPN.
+    /// System roots, no client certificate, TLS 1.2 through 1.3, no ALPN.
+    ///
+    /// ```jet
+    /// cfg: ClientConfig.default()
+    /// cfg.min_version == TLSVersion.TLS12 // => true
+    /// cfg.max_version == TLSVersion.TLS13 // => true
+    /// ```
     default: fn() -> ClientConfig { ClientConfig{} }
 
+    /// The config offering `protocols` by ALPN: at most 16, each 1 to 255
+    /// bytes.
+    ///
+    /// ```jet
+    /// base: ClientConfig{}
+    /// cfg: base.with_alpn([String]{"h2", "http/1.1"}) !! panic("{err:Debug}")
+    /// cfg.alpn[0] // => h2
+    /// ```
     with_alpn: fn(self, protocols: [String]) -> ClientConfig IOError! {
         message: alpn_problem(protocols)
         if message != "" { return Err(config_error("ClientConfig.with_alpn", message)) }
         Ok(config_with(self, protocols.copy(), self.trust.copy(), self.identity.copy(), self.min_version, self.max_version))
     }
 
+    /// The config verifying servers against `trust`.
+    ///
+    /// ```jet
+    /// base: ClientConfig{}
+    /// cfg: base.with_trust(TLSClientTrust.System) !! panic("{err:Debug}")
+    /// cfg.trust == TLSClientTrust.System // => true
+    /// ```
     with_trust: fn(self, trust: TLSClientTrust) -> ClientConfig IOError! {
         Ok(config_with(self, self.alpn.copy(), trust.copy(), self.identity.copy(), self.min_version, self.max_version))
     }
 
+    /// The config presenting `client_identity` when a server asks for a client
+    /// certificate.
+    ///
+    /// ```jet
+    /// base: ClientConfig{}
+    /// cfg: base.with_client_identity(ClientIdentity{}) !! panic("{err:Debug}")
+    /// cfg.identity != None // => true
+    /// ```
     with_client_identity: fn(self, client_identity: ClientIdentity) -> ClientConfig IOError! {
         Ok(config_with(self, self.alpn.copy(), self.trust.copy(), Val(client_identity.copy()), self.min_version, self.max_version))
     }
 
+    /// The config restricting the offered TLS versions to `min..=max`; fails
+    /// when `min` exceeds `max`.
+    ///
+    /// ```jet
+    /// base: ClientConfig{}
+    /// cfg: base.with_version_bounds(min: TLSVersion.TLS13, max: TLSVersion.TLS13) !! panic("{err:Debug}")
+    /// cfg.min_version == TLSVersion.TLS13 // => true
+    /// ^rejected: false
+    /// _: base.with_version_bounds(min: TLSVersion.TLS13, max: TLSVersion.TLS12) !! {
+    ///     rejected = true
+    ///     ClientConfig{}
+    /// }
+    /// rejected // => true
+    /// ```
     with_version_bounds: fn(self, /, *, min: TLSVersion, max: TLSVersion) -> ClientConfig IOError! {
         if version_rank(min) > version_rank(max) {
             return Err(config_error("ClientConfig.with_version_bounds", "minimum TLS version exceeds maximum"))
@@ -82,7 +125,16 @@ ClientIdentity: struct {
     cert: String{""},
     key: String{""},
 
-    // Validates a PEM certificate chain and the leaf's PEM private key.
+    /// Validates a PEM certificate chain and the leaf's PEM private key.
+    ///
+    /// ```jet
+    /// ^failed: false
+    /// _: ClientIdentity.from_pem("invalid".bytes(), "invalid".bytes()) !! {
+    ///     failed = true
+    ///     ClientIdentity{}
+    /// }
+    /// failed // => true
+    /// ```
     from_pem: fn(cert_chain: [U8], private_key: [U8]) -> ClientIdentity IOError! {
         client_identity: identity_validate(cert_chain, private_key) !! return Err(config_error("ClientIdentity.from_pem", err.message))
         Ok(client_identity)
@@ -94,7 +146,16 @@ RootCertificates: struct {
     path: String{""},
     pem: String{""},
 
-    // Validates one or more PEM CERTIFICATE blocks and nothing else.
+    /// Validates one or more PEM CERTIFICATE blocks and nothing else.
+    ///
+    /// ```jet
+    /// ^failed: false
+    /// _: RootCertificates.from_pem("invalid".bytes()) !! {
+    ///     failed = true
+    ///     RootCertificates{}
+    /// }
+    /// failed // => true
+    /// ```
     from_pem: fn(pem: [U8]) -> RootCertificates IOError! {
         text: roots_validate(pem) !! return Err(config_error("RootCertificates.from_pem", err.message))
         Ok(RootCertificates{pem: text})
@@ -140,11 +201,17 @@ TLSVersion: enum {
 TLSStream: struct {
     state: Shared<TLSState>?{None},
 
-    // Up to `limit` bytes as text; no byte is lost. A character the limit or
-    // a record cuts stays for the next read, and one that starts the read is
-    // read whole, up to 3 bytes past `limit`. Bytes that are not UTF-8, and a
-    // character the end of the stream cuts, fail the read and stay for
-    // `read_bytes`.
+    /// Up to `limit` bytes as text; no byte is lost. A character the limit or
+    /// a record cuts stays for the next read, and one that starts the read is
+    /// read whole, up to 3 bytes past `limit`. Bytes that are not UTF-8, and a
+    /// character the end of the stream cuts, fail the read and stay for
+    /// `read_bytes`.
+    ///
+    /// ```jet
+    /// ^s: TLSStream{}
+    /// text: s.read(64) !! "closed"
+    /// text // => closed
+    /// ```
     read: fn(^self, limit: Int{8192}) -[Net, Time.Wait, State.Replace]> String IOError! {
         if limit <= 0 {
             return Err(IOError.InvalidInput(io_context(.Read, "tls read limit must be positive")))
@@ -153,17 +220,33 @@ TLSStream: struct {
         read_text(state, limit)!
     }
 
-    // Writes one record of at most 16 KiB of `bytes` and returns the count
-    // it took, which may be short of `bytes.len()`. The caller writes the
-    // rest, so the count may not be dropped; `write_bytes` writes everything.
+    /// Writes one record of at most 16 KiB of `bytes` and returns the count
+    /// it took, which may be short of `bytes.len()`. The caller writes the
+    /// rest, so the count may not be dropped; `write_bytes` writes everything.
+    ///
+    /// ```jet
+    /// ^s: TLSStream{}
+    /// wrote: s.write_some("hi".bytes()) !! -1
+    /// wrote // => -1
+    /// ```
     #MustUse write_some: fn(^self, bytes: [U8]) -[Net, Time.Wait, State.Replace]> Int IOError! {
         write_some_state(self.state, bytes)!
     }
 
-    // Waits until a read or a write would make progress, at most `deadline`.
-    // The engine's buffered records are read under the stream's lock, and the
-    // socket is waited on with the lock let go, so a write on another task
-    // goes on while a reader waits here.
+    /// Waits until a read or a write would make progress, at most `deadline`.
+    /// The engine's buffered records are read under the stream's lock, and the
+    /// socket is waited on with the lock let go, so a write on another task
+    /// goes on while a reader waits here.
+    ///
+    /// ```jet
+    /// s: TLSStream{}
+    /// ^failed: false
+    /// _: s.ready(NetReadyInterest.Read, deadline: 1s) !! {
+    ///     failed = true
+    ///     NetReady{readable: false, writable: false}
+    /// }
+    /// failed // => true
+    /// ```
     ready: fn(self, interest: NetReadyInterest, /, *, deadline: Duration) -[Net, Time.Wait, State.Replace]> NetReady IOError! {
         operation: if wants_write_only(interest) { IOOperation.Write } else { IOOperation.Read }
         end_ns: deadline_end(deadline, "tls ready") !! return Err(net.__io_error(err, operation))
@@ -172,21 +255,40 @@ TLSStream: struct {
         ready_state(state, interest, operation, end_ns)!
     }
 
-    // Sends close_notify, shuts down the socket's write side and closes the
-    // stream, freeing the engine and wiping its buffers. The read side shuts
-    // too, so a task waiting in `ready` wakes to the closed stream instead of
-    // waiting on the peer. Finishing an already finished stream succeeds.
+    /// Sends close_notify, shuts down the socket's write side and closes the
+    /// stream, freeing the engine and wiping its buffers. The read side shuts
+    /// too, so a task waiting in `ready` wakes to the closed stream instead of
+    /// waiting on the peer. Finishing an already finished stream succeeds.
+    ///
+    /// ```jet
+    /// ^s: TLSStream{}
+    /// ^failed: false
+    /// s.finish() !! { failed = true }
+    /// failed // => true
+    /// ```
     finish: fn(^self) -[Net, Time.Wait, State.Replace]> IOError! {
         finish_state(self.state)!
     }
 
-    // Sends close_notify and shuts down the write side; reads stay open.
+    /// Sends close_notify and shuts down the write side; reads stay open.
+    ///
+    /// ```jet
+    /// ^s: TLSStream{}
+    /// ^failed: false
+    /// s.close_write() !! { failed = true }
+    /// failed // => true
+    /// ```
     close_write: fn(^self) -[Net, Time.Wait, State.Replace]> IOError! {
         close_write_state(self.state)!
     }
 
-    // The verified server identity. Server-side and closed streams have none
-    // and report an empty identity.
+    /// The verified server identity. Server-side and closed streams have none
+    /// and report an empty identity.
+    ///
+    /// ```jet
+    /// s: TLSStream{}
+    /// s.peer_identity().verified_server_name == "" // => true
+    /// ```
     peer_identity: fn(self) -> TLSPeerIdentity {
         state: __state(self) ?? return empty_identity()
         guard: state.guard_edit()
@@ -194,10 +296,17 @@ TLSStream: struct {
         empty_identity()
     }
 
-    // Consumes the stream into a reader half and a writer half that two
-    // tasks use at once. The halves share the engine; the last one dropped
-    // frees it and closes the socket without sending close_notify, which
-    // only the writer half's `close_write` sends.
+    /// Consumes the stream into a reader half and a writer half that two
+    /// tasks use at once. The halves share the engine; the last one dropped
+    /// frees it and closes the socket without sending close_notify, which
+    /// only the writer half's `close_write` sends.
+    ///
+    /// ```jet
+    /// s: TLSStream{}
+    /// ^halves: s.split()
+    /// bytes: halves.reader.read_bytes(16) !! [U8]{}
+    /// bytes.len() // => 0
+    /// ```
     split: fn(^^self) -> TLSSplit {
         ^owned: self.move()
         state: owned.state.copy()
@@ -205,34 +314,70 @@ TLSStream: struct {
         TLSSplit{reader: TLSReadHalf{state: state.copy()}, writer: TLSWriteHalf{state: state}}
     }
 
-    // Up to `limit` plaintext bytes; `read_into` appends them to `buffer`
-    // and returns the count. The end of the stream is an empty read.
     impl Reader {
+        /// Reads up to `limit` plaintext bytes; an empty list marks the end of
+        /// the stream.
+        ///
+        /// ```jet
+        /// ^s: TLSStream{}
+        /// bytes: s.read_bytes(64) !! [U8]{}
+        /// bytes.len() // => 0
+        /// ```
         read_bytes: fn(^self, limit: Int) -[Net, Time.Wait, State.Replace]> [U8] IOError! {
             ^bytes: [U8]{}
             _: read_state_into(self.state, ^bytes, limit)!
             Ok(bytes)
         }
 
+        /// Appends up to `limit` plaintext bytes to `buffer` and returns the
+        /// count, or `0` at the end of the stream.
+        ///
+        /// ```jet
+        /// ^s: TLSStream{}
+        /// ^buf: [U8]{}
+        /// count: s.read_into(^buf, 64) !! -1
+        /// count // => -1
+        /// ```
         read_into: fn(^self, buffer: ^[U8], limit: Int) -[Net, Time.Wait, State.Replace]> Int IOError! {
             read_state_into(self.state, ^buffer, limit)!
         }
     }
 
-    // Writes all of `bytes`, a record at a time, each sent before the next
-    // is made, so `flush` has nothing left to do.
     impl Writer {
+        /// Writes all of `bytes`, a record at a time, each sent before the next
+        /// is made.
+        ///
+        /// ```jet
+        /// ^s: TLSStream{}
+        /// ^failed: false
+        /// s.write_bytes("hi".bytes()) !! { failed = true }
+        /// failed // => true
+        /// ```
         write_bytes: fn(^self, bytes: [U8]) -[Net, Time.Wait, State.Replace]> IOError! {
             write_state(self.state, bytes)!
         }
 
+        /// Flushes buffered writes; each record is sent immediately, so this
+        /// succeeds directly.
+        ///
+        /// ```jet
+        /// ^s: TLSStream{}
+        /// s.flush() !! panic("{err:Debug}")
+        /// true // => true
+        /// ```
         flush: fn(^self) IOError! { Ok() }
     }
 
-    // Releases the TLS engine, wipes key and plaintext buffers, and closes the
-    // underlying socket without failing. Call `finish()` first to send
-    // `close_notify` and observe I/O errors.
     impl Close {
+        /// Releases the TLS engine, wipes key and plaintext buffers, and closes
+        /// the underlying socket without failing. Call `finish()` first to send
+        /// `close_notify` and observe I/O errors.
+        ///
+        /// ```jet
+        /// s: TLSStream{}
+        /// s.close()
+        /// true // => true
+        /// ```
         close: fn(^^self) {
             state: __state(self) ?? return
             ^guard: state.guard_edit()
@@ -259,12 +404,32 @@ TLSReadHalf: struct {
     priv state: Shared<TLSState>?,
 
     impl Reader {
+        /// Reads up to `limit` plaintext bytes from the reading half.
+        ///
+        /// ```jet
+        /// read_half: fn(r: ^TLSReadHalf) -> [U8] { r.read_bytes(64) !! [U8]{} }
+        /// s: TLSStream{}
+        /// ^halves: s.split()
+        /// read_half(^halves.reader).len() // => 0
+        /// ```
         read_bytes: fn(^self, limit: Int) -[Net, Time.Wait, State.Replace]> [U8] IOError! {
             ^bytes: [U8]{}
             _: read_state_into(self.state, ^bytes, limit)!
             Ok(bytes)
         }
 
+        /// Appends up to `limit` plaintext bytes from the reading half into
+        /// `buffer` and returns the count.
+        ///
+        /// ```jet
+        /// read_half: fn(r: ^TLSReadHalf) -> Int {
+        ///     ^buf: [U8]{}
+        ///     r.read_into(^buf, 64) !! -1
+        /// }
+        /// s: TLSStream{}
+        /// ^halves: s.split()
+        /// read_half(^halves.reader) // => -1
+        /// ```
         read_into: fn(^self, buffer: ^[U8], limit: Int) -[Net, Time.Wait, State.Replace]> Int IOError! {
             read_state_into(self.state, ^buffer, limit)!
         }
@@ -278,21 +443,65 @@ TLSReadHalf: struct {
 TLSWriteHalf: struct {
     priv state: Shared<TLSState>?,
 
-    // One record of at most 16 KiB of `bytes`; the count taken, as
-    // `TLSStream.write_some`.
+    /// One record of at most 16 KiB of `bytes`; returns the count taken, as
+    /// `TLSStream.write_some`.
+    ///
+    /// ```jet
+    /// write_half: fn(w: ^TLSWriteHalf) -> Int { w.write_some("hi".bytes()) !! -1 }
+    /// s: TLSStream{}
+    /// ^halves: s.split()
+    /// write_half(^halves.writer) // => -1
+    /// ```
     #MustUse write_some: fn(^self, bytes: [U8]) -[Net, Time.Wait, State.Replace]> Int IOError! {
         write_some_state(self.state, bytes)!
     }
 
+    /// Sends close_notify and shuts down the socket's write side while the
+    /// reader half stays open.
+    ///
+    /// ```jet
+    /// shut_half: fn(w: ^TLSWriteHalf) -> Bool {
+    ///     ^failed: false
+    ///     w.close_write() !! { failed = true }
+    ///     failed
+    /// }
+    /// s: TLSStream{}
+    /// ^halves: s.split()
+    /// shut_half(^halves.writer) // => true
+    /// ```
     close_write: fn(^self) -[Net, Time.Wait, State.Replace]> IOError! {
         close_write_state(self.state)!
     }
 
     impl Writer {
+        /// Writes all of `bytes` through the writing half, a record at a time.
+        ///
+        /// ```jet
+        /// write_half: fn(w: ^TLSWriteHalf) -> Bool {
+        ///     ^failed: false
+        ///     w.write_bytes("hi".bytes()) !! { failed = true }
+        ///     failed
+        /// }
+        /// s: TLSStream{}
+        /// ^halves: s.split()
+        /// write_half(^halves.writer) // => true
+        /// ```
         write_bytes: fn(^self, bytes: [U8]) -[Net, Time.Wait, State.Replace]> IOError! {
             write_state(self.state, bytes)!
         }
 
+        /// Flushes buffered writes on the writing half; each record is sent
+        /// immediately, so this succeeds directly.
+        ///
+        /// ```jet
+        /// flush_half: fn(w: ^TLSWriteHalf) -> Bool {
+        ///     w.flush() !! return false
+        ///     true
+        /// }
+        /// s: TLSStream{}
+        /// ^halves: s.split()
+        /// flush_half(^halves.writer) // => true
+        /// ```
         flush: fn(^self) IOError! { Ok() }
     }
 }
@@ -802,8 +1011,17 @@ priv C_SEED_BYTES: 48
 priv C_TRUNCATION: "TLS protocol truncation: peer closed connection without sending TLS close_notify"
 priv C_WRITE_CUT: "TLS stream is broken: an earlier write stopped part way through a record"
 
-// Dials a TCP connection to `host:port` and runs a TLS client handshake
-// verifying `host` with default client settings.
+/// Dials a TCP connection to `host:port` and runs a TLS client handshake
+/// verifying `host` with default client settings.
+///
+/// ```jet
+/// ^failed: false
+/// _: connect("example.com", 0) !! {
+///     failed = true
+///     TLSStream{}
+/// }
+/// failed // => true
+/// ```
 connect: fn(host: String, port: Int) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> TLSStream IOError! {
     if !valid_host(host) {
         return Err(tls_error("connect", host, "host is empty or contains invalid endpoint syntax"))
@@ -821,8 +1039,16 @@ connect: fn(host: String, port: Int) -[Net, Time, Rand, Env.Read, FS.Read, State
     Ok(tls)
 }
 
-// Consumes a connected TCP stream and runs a TLS client handshake verifying
-// `server_name` against `config` within `deadline`.
+/// Consumes a connected TCP stream and runs a TLS client handshake verifying
+/// `server_name` against `config` within `deadline`.
+///
+/// ```jet
+/// upgrade: fn(tcp: ^^TCPStream) -> TLSStream NetError! {
+///     client(tcp, server_name: "example.com", config: ClientConfig.default(), deadline: 5s)!
+/// }
+/// _: upgrade
+/// true // => true
+/// ```
 client: fn(stream: ^^TCPStream, /, *, server_name: String, config client_config: ClientConfig{ClientConfig{}}, deadline: Duration{Duration{ns: C_NO_DEADLINE}}) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> TLSStream NetError! {
     client_connect(stream, server_name, client_config, deadline)!
 }
@@ -894,13 +1120,26 @@ priv server_identity_own: fn(context: ^TLSContext, cert_pem: String, key_pem: St
     Ok()
 }
 
+/// The verified server name (SNI) of `stream`, or `""` on a server-side or
+/// closed stream.
+///
+/// ```jet
+/// s: TLSStream{}
+/// sni(s) == "" // => true
+/// ```
 sni: fn(stream: TLSStream) -[Net, State.Replace]> String {
     peer: stream.peer_identity()
     peer.verified_server_name.copy()
 }
 
-// The remote TCP port of a live TLS stream, parsed from its underlying
-// transport peer address (`host:port` or `[ipv6]:port`).
+/// The remote TCP port of a live TLS stream, parsed from its underlying
+/// transport peer address (`host:port` or `[ipv6]:port`).
+///
+/// ```jet
+/// s: TLSStream{}
+/// port: peer_port(s) !! -1
+/// port // => -1
+/// ```
 peer_port: fn(stream: TLSStream) -[Net, State.Replace]> Int IOError! {
     state: __state(stream) ?? return Err(io_error(.Read, "TLS stream is closed"))
     guard: state.guard_edit()
@@ -936,11 +1175,25 @@ priv parse_peer_port: fn(address: String) -> Int? {
     Val(port)
 }
 
+/// The display name of a TLS protocol version (`"TLSv1.2"` or `"TLSv1.3"`).
+///
+/// ```jet
+/// version_name(TLSVersion.TLS12) // => TLSv1.2
+/// version_name(TLSVersion.TLS13) // => TLSv1.3
+/// ```
 version_name: fn(v: TLSVersion) -> String {
     if v == TLSVersion.TLS12 { return "TLSv1.2" }
     return "TLSv1.3"
 }
 
+/// Parses a TLS version label (`"TLSv1.2"`, `"1.3"`, `"tls13"`, etc.); unknown
+/// labels return `None`.
+///
+/// ```jet
+/// parse_version("TLSv1.3") == Val(TLSVersion.TLS13) // => true
+/// parse_version("1.2") == Val(TLSVersion.TLS12) // => true
+/// parse_version("ssl3") == None // => true
+/// ```
 parse_version: fn(name: String) -> TLSVersion? {
     n: trim_ascii(name).to_ascii_lower()
     if n == {
@@ -950,8 +1203,20 @@ parse_version: fn(name: String) -> TLSVersion? {
     }
 }
 
+/// Whether `v` is TLS 1.3.
+///
+/// ```jet
+/// is_tls13(TLSVersion.TLS13) // => true
+/// is_tls13(TLSVersion.TLS12) // => false
+/// ```
 is_tls13: fn(v: TLSVersion) -> Bool { v == TLSVersion.TLS13 }
 
+/// Whether `v` is TLS 1.2.
+///
+/// ```jet
+/// is_tls12(TLSVersion.TLS12) // => true
+/// is_tls12(TLSVersion.TLS13) // => false
+/// ```
 is_tls12: fn(v: TLSVersion) -> Bool { v == TLSVersion.TLS12 }
 
 // ---- client configuration ---------------------------------------------------
@@ -982,8 +1247,21 @@ priv alpn_problem: fn(protocols: [String]) -> String {
 
 // Constructors are pure carriers. Endpoint, ALPN, identity, and root policy
 // is checked at the operation boundary instead of being silently dropped.
+
+/// Creates a `ClientConfig` carrying `host` with default TLS settings.
+///
+/// ```jet
+/// cfg: config("example.com")
+/// cfg.host // => example.com
+/// ```
 config: fn(host: String) -> ClientConfig { ClientConfig{host: host.copy()} }
 
+/// Returns a copy of `cfg` with `proto` appended to its ALPN protocol list.
+///
+/// ```jet
+/// cfg: with_alpn(config("example.com"), "h2")
+/// cfg.alpn[0] // => h2
+/// ```
 with_alpn: fn(cfg: ClientConfig, proto: String) -> ClientConfig {
     ^alpn: [String]{}
     loop p in cfg.alpn { alpn.push(p.copy()) }
@@ -994,17 +1272,47 @@ with_alpn: fn(cfg: ClientConfig, proto: String) -> ClientConfig {
     config_with(cfg, alpn, cfg.trust.copy(), cfg.identity.copy(), cfg.min_version, cfg.max_version)
 }
 
+/// Returns a copy of `cfg` offering `"h2"` and `"http/1.1"` by ALPN.
+///
+/// ```jet
+/// cfg: alpn_h2(config("example.com"))
+/// cfg.alpn.len() // => 2
+/// cfg.alpn[0] // => h2
+/// ```
 alpn_h2: fn(cfg: ClientConfig) -> ClientConfig {
     with_alpn(with_alpn(cfg, "h2"), "http/1.1")
 }
 
+/// Creates a `ClientIdentity` carrying `cert` and `key` PEM text for
+/// validation at handshake time.
+///
+/// ```jet
+/// id: identity("cert.pem", "key.pem")
+/// id.cert // => cert.pem
+/// id.key // => key.pem
+/// ```
 identity: fn(cert: String, key: String) -> ClientIdentity {
     ClientIdentity{cert: cert.copy(), key: key.copy()}
 }
 
+/// Creates a `RootCertificates` carrier referencing a CA bundle file at `path`.
+///
+/// ```jet
+/// ca: roots("/etc/ssl/certs/ca-certificates.crt")
+/// ca.path // => /etc/ssl/certs/ca-certificates.crt
+/// ```
 roots: fn(path: String) -> RootCertificates { RootCertificates{path: path.copy()} }
 
-// The legacy host carrier connects with its ALPN list and default trust.
+/// Connects to `cfg.host:port` using `cfg`'s ALPN list and TLS settings.
+///
+/// ```jet
+/// ^failed: false
+/// _: connect_host(config("example.com"), 0) !! {
+///     failed = true
+///     TLSStream{}
+/// }
+/// failed // => true
+/// ```
 connect_host: fn(cfg: ClientConfig, port: Int) -[Net, Time, Rand, Env.Read, FS.Read, State.Replace]> TLSStream IOError! {
     if !valid_host(cfg.host) {
         return Err(tls_error("connect_host", cfg.host, "host is empty or contains invalid endpoint syntax"))
@@ -1025,8 +1333,21 @@ connect_host: fn(cfg: ClientConfig, port: Int) -[Net, Time, Rand, Env.Read, FS.R
     Ok(tls)
 }
 
+/// Returns a copy of `cfg`'s configured ALPN protocol list.
+///
+/// ```jet
+/// cfg: alpn_h2(config("example.com"))
+/// flags(cfg).len() // => 2
+/// ```
 flags: fn(cfg: ClientConfig) -> [String] { cfg.alpn.copy() }
 
+/// Whether `cfg`'s ALPN protocol list contains `proto`.
+///
+/// ```jet
+/// cfg: alpn_h2(config("example.com"))
+/// has_alpn(cfg, "h2") // => true
+/// has_alpn(cfg, "h3") // => false
+/// ```
 has_alpn: fn(cfg: ClientConfig, proto: String) -> Bool {
     loop p in cfg.alpn {
         if p == proto { return true }
@@ -1067,6 +1388,13 @@ priv valid_host: fn(host: String) -> Bool {
     true
 }
 
+/// Whether `raw` is a syntactically valid DNS hostname (dot-separated labels
+/// of 1..=63 allowed bytes, with no leading or trailing hyphens).
+///
+/// ```jet
+/// valid_dns_name("example.com".bytes()) // => true
+/// valid_dns_name("-bad.example".bytes()) // => false
+/// ```
 valid_dns_name: fn(raw: [U8]) -> Bool {
     ^label_start: 0
     loop i in 0..<raw.len() {

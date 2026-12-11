@@ -274,6 +274,7 @@ use {
         Diagnostic,
         diagnostic_caused_by,
         diagnostic_is_report,
+        diagnostic_registry_row,
         ModuleID,
         ModuleTable,
         module_count,
@@ -579,7 +580,8 @@ jet_driver_summarize_dependency_reports: fn(load: JetDriverLoadResult, diagnosti
         if row >= 0 {
             deny: if roots[row] >= 0 { load.packages[roots[row]].policy_lints_deny.copy() } else { [String]{} }
             placed: jet_driver_root_displayed(diagnostic, entry_root, load, roots[row])
-            kept[row].push(if placed.severity == DIAGNOSTIC_LINT && pkg_lint_policy_is_denied(deny, placed.code) { pkg_lint_e1293(placed) } else { placed })
+            denied: placed.severity == DIAGNOSTIC_LINT && pkg_lint_policy_is_denied(deny, placed.code) && !jet_driver_lint_rule_preserved(load.preserve_rule_edits, placed.code)
+            kept[row].push(if denied { pkg_lint_e1293(placed) } else { placed })
             skip
         }
         if diagnostic.severity != DIAGNOSTIC_ERROR { skip }
@@ -605,6 +607,15 @@ jet_driver_summarize_dependency_reports: fn(load: JetDriverLoadResult, diagnosti
         }
     }
     kept
+}
+
+// Whether `code`'s snake_case lint name is preserved from E1293 wrapping
+// during `jet fix --rule`, so its own Safe edit reaches `advice`.
+priv jet_driver_lint_rule_preserved: fn(preserved: [String], code: String) -> Bool {
+    if preserved.len() == 0 { return false }
+    row: diagnostic_registry_row(code) ?? return false
+    if row.lint_name == .Val(name) { return preserved.contains(name) }
+    false
 }
 
 // Whether each package of `packages` is `root` or in its dependency closure.
@@ -1710,7 +1721,14 @@ jet_driver_build_facts: fn(load: JetDriverLoadResult, request: JetDriverCompileR
     ^package_manifest: ""
     ^purposes: [String]{}
     ^meta_denials: [SemaMetaDenial]{}
+    ^requested_lints: request.requested_lints.copy()
     loop package in load.packages {
+        is_root: package.identity == load.package_identity || load.co_roots.any(fn(root) { root.package_identity == package.identity })
+        if is_root {
+            loop denied_lint in package.policy_lints_deny {
+                if !requested_lints.contains(denied_lint) { requested_lints.push(denied_lint.copy()) }
+            }
+        }
         if package.identity != load.package_identity {
             package_settings.push(SemaPackageSettings{package_identity: package.identity.copy(), settings: jet_driver_build_settings(load, package, request)})
             skip
@@ -1770,6 +1788,7 @@ jet_driver_build_facts: fn(load: JetDriverLoadResult, request: JetDriverCompileR
         polymorph_depth: request.polymorph_depth,
         cpu_features: request.cpu_features.copy(),
         meta_denials: meta_denials.move(),
+        requested_lints: requested_lints.move(),
     }
 }
 
@@ -8270,6 +8289,9 @@ jet_driver_compile_loaded_stages: fn(request: JetDriverCompileRequest, core_cach
     if !comptime_batch { eval_probes = jet_driver_eval_probes(^load.compilation_names, request.eval_ask, registration_inputs) }
     loaded_names: load.compilation_names.move()
     load.compilation_names = jet_driver_empty_compilation_names()
+    if request.preserve_rule_edits && request.requested_lints.len() > 0 {
+        load.preserve_rule_edits = request.requested_lints.copy()
+    }
     ^td_reg: [InternerDelta]{}
     ^registration_graph: sema_registration_prepare_graph_with_hooks(
         registration_inputs,

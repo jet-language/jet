@@ -2784,12 +2784,12 @@ jet_cli_compile_file: fn(file: String, color: Bool, threads: Int?, mode: JetDriv
 // `target_machine` is the declared machine it checks for ("" for the
 // host; `jet check --target`); `hold_check_state` and `capture_cost_report`
 // as in jet_cli_compile_prepared.
-jet_cli_compile_entry: fn(file: String, color: Bool, threads: Int?, mode: JetDriverCompileMode, entry_source: String?, trace_sink: JetCLITraceSink?, settings: [BuildSettingOverride]{[BuildSettingOverride]{}}, profile: String{""}, target_machine: String{""}, hold_check_state: Bool{false}, capture_cost_report: Bool{false}, release_state_aside: Bool{false}) -> JetCLICompiled Err! {
+jet_cli_compile_entry: fn(file: String, color: Bool, threads: Int?, mode: JetDriverCompileMode, entry_source: String?, trace_sink: JetCLITraceSink?, settings: [BuildSettingOverride]{[BuildSettingOverride]{}}, profile: String{""}, target_machine: String{""}, hold_check_state: Bool{false}, capture_cost_report: Bool{false}, release_state_aside: Bool{false}, requested_lints: [String]{[String]{}}) -> JetCLICompiled Err! {
     ^overlays: [JetDriverSourceDocument]{}
     if entry_source == .Val(replacement) {
         overlays.push(JetDriverSourceDocument{path: file.copy(), source: replacement.copy()})
     }
-    jet_cli_compile_overlays(file, file, overlays, color, threads, mode, trace_sink, settings, profile, target_machine, hold_check_state: hold_check_state, capture_cost_report: capture_cost_report, release_state_aside: release_state_aside)!
+    jet_cli_compile_overlays(file, file, overlays, color, threads, mode, trace_sink, settings, profile, target_machine, hold_check_state: hold_check_state, capture_cost_report: capture_cost_report, release_state_aside: release_state_aside, requested_lints: requested_lints)!
 }
 
 // An overlay or entry path as the snapshot spells it: the canonical path of a
@@ -2889,11 +2889,11 @@ jet_cli_unread_file_what: fn(file: String) -[FS]> String {
 // walk is the `sources` span; the request carries `trace_sink` into the
 // driver's phases; `hold_check_state` and `capture_cost_report` as in
 // jet_cli_compile_prepared.
-jet_cli_compile_overlays: fn(anchor: String, entry: String, overlays: [JetDriverSourceDocument], color: Bool, threads: Int?, mode: JetDriverCompileMode, trace_sink: JetCLITraceSink?, settings: [BuildSettingOverride]{[BuildSettingOverride]{}}, profile: String{""}, target_machine: String{""}, hold_check_state: Bool{false}, capture_cost_report: Bool{false}, release_state_aside: Bool{false}) -> JetCLICompiled Err! {
+jet_cli_compile_overlays: fn(anchor: String, entry: String, overlays: [JetDriverSourceDocument], color: Bool, threads: Int?, mode: JetDriverCompileMode, trace_sink: JetCLITraceSink?, settings: [BuildSettingOverride]{[BuildSettingOverride]{}}, profile: String{""}, target_machine: String{""}, hold_check_state: Bool{false}, capture_cost_report: Bool{false}, release_state_aside: Bool{false}, requested_lints: [String]{[String]{}}) -> JetCLICompiled Err! {
     if trace_sink == .Val(sink) { sink.begin("sources", "", -1, -1) }
     prepared: jet_cli_prepare_overlays(anchor, entry, overlays, color, threads, mode)
     if trace_sink == .Val(sink) { sink.end("sources", jet_cli_prepared_file_count(prepared)) }
-    jet_cli_compile_prepared(prepared, trace_sink, settings, profile, target_machine: target_machine, hold_check_state: hold_check_state, capture_cost_report: capture_cost_report, release_state_aside: release_state_aside)!
+    jet_cli_compile_prepared(prepared, trace_sink, settings, profile, target_machine: target_machine, hold_check_state: hold_check_state, capture_cost_report: capture_cost_report, release_state_aside: release_state_aside, requested_lints: requested_lints)!
 }
 
 // How many source files a prepared compile authorizes; -1 for a refusal.
@@ -2918,7 +2918,7 @@ jet_cli_prepared_file_count: fn(prepared: JetCLIPrepared) -> Int {
 // entry package's `build: fn` generates load beside its sources
 // (jet_cli_generated_request), as under `jet run` and `jet build`; a library
 // check of `jet build` passes false, as it carries what its build generated.
-jet_cli_compile_prepared: fn(prepared: ^^JetCLIPrepared, trace_sink: JetCLITraceSink?, settings: [BuildSettingOverride]{[BuildSettingOverride]{}}, profile: String{""}, prelude: Bool{false}, every_core_body: Bool{false}, target_machine: String{""}, hold_check_state: Bool{false}, capture_cost_report: Bool{false}, release_state_aside: Bool{false}, load_generated: Bool{true}) -> JetCLICompiled Err! {
+jet_cli_compile_prepared: fn(prepared: ^^JetCLIPrepared, trace_sink: JetCLITraceSink?, settings: [BuildSettingOverride]{[BuildSettingOverride]{}}, profile: String{""}, prelude: Bool{false}, every_core_body: Bool{false}, target_machine: String{""}, hold_check_state: Bool{false}, capture_cost_report: Bool{false}, release_state_aside: Bool{false}, load_generated: Bool{true}, requested_lints: [String]{[String]{}}) -> JetCLICompiled Err! {
     if prepared.move() == {
         .Refused(output) -> JetCLICompiled.Refused{output: output}
         .Prepared(request, snapshot) -> {
@@ -2932,6 +2932,7 @@ jet_cli_compile_prepared: fn(prepared: ^^JetCLIPrepared, trace_sink: JetCLITrace
             selected.hold_check_state = hold_check_state
             selected.release_state_aside = release_state_aside
             selected.capture_cost_report = capture_cost_report
+            if requested_lints.len() > 0 { selected.requested_lints = requested_lints.copy() }
             // A Prelude source's check and `jet check Core` check no package
             // a build generates for.
             ^build_reports: [Diagnostic]{}

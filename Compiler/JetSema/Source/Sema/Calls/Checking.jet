@@ -32,6 +32,7 @@ use {
         Symbol,
         SymbolID,
         SymbolKind,
+        symbol_is_none,
         TagMarker,
         TLetTy,
         Type,
@@ -970,7 +971,7 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
     ^pin_arguments: !binding.source_ordered
     ^binder_site: span.start
     ^take_indices: [Int]{}
-    ^take_keys: [String]{}
+    ^take_ids: [SymbolID]{}
     // Every argument is checked, so each mismatched one is reported.
     ^complete: true
     call_diagnostics_start: check.diagnostics.len()
@@ -1345,9 +1346,9 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
         // eligible unmarked take argument at its last use.
         ^noted_take: false
         if !report_conventions && decision == SemaCallConventionDecision.NeedsImplicitClone && !has_binder_refs && !default_in_owner {
-            if sema_ownership_note_implicit_take(^type_delta, tables, check.tables_own, ^check.state, args[index].expr, value.ty, required, environment, program, check.context.generic_params, check.scopes) == .Val(key) {
+            if sema_ownership_note_implicit_take(^type_delta, tables, check.tables_own, ^check.state, args[index].expr, value.ty, required, environment, program, check.context.generic_params, check.scopes) == .Val(take_id) {
                 take_indices.push(index)
-                take_keys.push(key)
+                take_ids.push(take_id)
                 noted_take = true
             }
         }
@@ -1414,9 +1415,9 @@ sema_call_typecheck_bound_arguments: fn(type_delta: ^[InternerDelta], tables: AS
     reference_starts.push(check.context.name_references.len())
     // A name two take slots of one call receive has no last use in either.
     loop position in 0..<take_indices.len() {
-        ^twice: sema_call_key_named_elsewhere(take_keys[position], take_indices[position], reference_starts, program, environment, check)
+        ^twice: sema_call_key_named_elsewhere(take_ids[position], take_indices[position], reference_starts, check)
         loop earlier in 0..<position {
-            if take_keys[earlier] == take_keys[position] { twice = true }
+            if take_ids[earlier] == take_ids[position] { twice = true }
         }
         if twice {
             sema_ownership_note_implicit_take_twice(^check.state, ast_over_expr_span(tables, check.tables_own, args[take_indices[position]].expr))
@@ -1465,11 +1466,11 @@ sema_call_note_route_implicit_takes: fn(type_delta: ^[InternerDelta], tables: AS
         declared: params[index].ty
         if type_is_none(declared) { skip }
         required: sema_call_resolved_type(^type_delta, declared, environment, program)
-        key: sema_ownership_note_implicit_take(^type_delta, tables, check.tables_own, ^check.state, args[index].expr, values[index].ty, required, environment, program, check.context.generic_params, check.scopes) ?? skip
+        target: sema_ownership_note_implicit_take(^type_delta, tables, check.tables_own, ^check.state, args[index].expr, values[index].ty, required, environment, program, check.context.generic_params, check.scopes) ?? skip
+        if symbol_is_none(target) { skip }
         ^twice: false
-        target: sema_symbol_lookup(program, environment, check, key)
         loop reference in check.context.name_references {
-            if target != .Val(reference.symbol.id) { skip }
+            if reference.symbol.id != target { skip }
             loop other in index + 1..<args.len() {
                 other_span: ast_over_expr_span(tables, check.tables_own, args[other].expr)
                 if reference.span.start >= other_span.start && reference.span.end <= other_span.end {
@@ -1804,11 +1805,11 @@ sema_call_argument_replace_mismatch: fn(type_delta: ^[InternerDelta], tables: AS
     check.diagnostics[mismatch_index] = sema_call_argument_mismatch(^type_delta, tables, check.tables_own, callee, index, required, required_alias, offered_ty, value, shown_span, program)
 }
 
-// Whether an argument after `own` references the binding `key`: arguments
+// Whether an argument after `own` references the binding `target`: arguments
 // run in order, so an earlier one has read the name before the take.
 // `starts` holds each argument's first name reference and the end.
-sema_call_key_named_elsewhere: fn(key: String, own: Int, starts: [Int], program: SemaProgramTables, environment: SemaScopeEnvironment, check: SemaBodyCheck) -> Bool {
-    target: sema_symbol_lookup(program, environment, check, key) ?? return false
+sema_call_key_named_elsewhere: fn(target: SymbolID, own: Int, starts: [Int], check: SemaBodyCheck) -> Bool {
+    if symbol_is_none(target) { return false }
     loop other in own + 1..<starts.len() - 1 {
         loop index in starts[other]..<starts[other + 1] {
             if index < check.context.name_references.len() && check.context.name_references[index].symbol.id == target {

@@ -1,89 +1,126 @@
 // Capturing a runtime stop (E3010/E3012) at a sema worker task join turns that
 // item into a failed result carrying the stop as a compiler fault under
-// keep-going (no user diagnostic) so the rest of the check continues, while
+// keep-going (no user diagnostic) so the rest of the check continues and a
+// clean item checked after the stops on the same thread checks clean, while
 // without keep-going the same capture path ends the checking thread with the
 // stop.
 use {
-    jet_driver.[jet_driver_canonical_effect_module]
     jet_foundation.[
+        EffectModuleSource,
         InternerDelta,
+        Item,
+        ModuleTable,
         Span,
+        TTypeDef,
+        ast_program,
         compiler_threads_failure_text,
         compiler_threads_single,
         compiler_threads_try_join,
         effect_vocabulary_module,
         jet_target_machine_hosted,
         module_intern,
-        module_none,
         module_table,
     ]
     jet_parser.[parse_generated_source]
     jet_sema.[
+        JET_CANONICAL_EFFECT_MODULE_PATH,
+        JET_CANONICAL_EFFECT_PACKAGE_IDENTITY,
         SemaBodyClaim,
         SemaBodyJob,
         SemaBodyJobKind,
         SemaBodyPart,
         SemaBuildFacts,
+        SemaCheckPass,
         SemaClaimedBody,
+        SemaComptimeItemValue,
         SemaForeignProviderInput,
         SemaFunctionMemoryPlan,
+        SemaPassFacts,
         SemaProgramTables,
         SemaRegistrationForeignHandleFacts,
         SemaRegistrationImportEdge,
         SemaRegistrationModuleInput,
-        SemaScopeDeclaration,
         SemaScopeEnvironment,
         SemaSourceOrigin,
         SemaSourceSegment,
         sema_check_body_claim_checked,
-        sema_function_memory_plan_new,
+        sema_check_module_summary_scope_init,
+        sema_comptime_body_values_view,
+        sema_finalize_pass_open,
         sema_host_services_unavailable,
-        sema_program_tables_snapshot,
         sema_registration_prepare_graph,
-        sema_scope_environment_init,
-        sema_scope_init,
+        sema_scope_environment_enter_module,
     ]
 }
 
-keep_going_stop_program: fn(keep_going: Bool) -> SemaProgramTables? {
+// Builds the canonical effect module input from `effects` without depending on
+// jet_driver so the stop-capture test compiles against jet_sema alone.
+keep_going_stop_effect_module: fn(effects: EffectModuleSource, table: ^ModuleTable) -> SemaRegistrationModuleInput? {
+    if effects.decls.len() == 0 { return None }
+    ^program: ast_program()
+    loop declaration in effects.decls { program.items.push(Item.EffectDecl{value: declaration.copy()}) }
+    source_file: "jet:canonical-prelude/Prelude/Effects.jet"
+    package_identity: JET_CANONICAL_EFFECT_PACKAGE_IDENTITY
+    module_path: JET_CANONICAL_EFFECT_MODULE_PATH
+    module_identity: "module:{package_identity.len()}:{package_identity}:{module_path}"
+    Val(SemaRegistrationModuleInput{
+        package_identity: package_identity,
+        module_identity: module_intern(^table, module_identity),
+        module_name: "Effects",
+        core_source_alias: "",
+        module_path: module_path,
+        source_file: source_file.copy(),
+        source_segments: [
+            SemaSourceSegment{
+                generated: Span{start: 0, end: effects.source.count_bytes()},
+                source_file: source_file,
+                source_start: 0,
+                line_starts: effects.line_starts.copy(),
+                origin: SemaSourceOrigin.CompilerGenerated,
+            },
+        ],
+        source_origin: SemaSourceOrigin.CompilerGenerated,
+        program: program.move(),
+        foreign_handles: [SemaRegistrationForeignHandleFacts]{},
+    })
+}
+
+keep_going_stop_pass: fn(keep_going: Bool) -> SemaCheckPass? {
     ^table: module_table()
-    main_id: module_intern(^table, "stop_capture/main")
+    entry_id: module_intern(^table, "stop_capture/entry")
     source: `f_stop: fn() -> Int { 1 }
 f_after: fn() -> Int { 2 }
 `
     parsed: parse_generated_source(source.bytes())
     if parsed.diagnostics.len() != 0 { return None }
-    segment: SemaSourceSegment{generated: Span{start: 0, end: source.len()}, source_file: "main.jet", source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
-    main_input: SemaRegistrationModuleInput{package_identity: "stop_capture", module_identity: main_id, module_name: "main", core_source_alias: "", module_path: "main.jet", source_file: "main.jet", source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: parsed.program.move(), foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source.move()}
-    effects: jet_driver_canonical_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\nPanic: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? return None
+    segment: SemaSourceSegment{generated: Span{start: 0, end: source.len()}, source_file: "entry.jet", source_start: 0, line_starts: [Int]{0}, origin: SemaSourceOrigin.Snapshot}
+    entry_input: SemaRegistrationModuleInput{package_identity: "stop_capture", module_identity: entry_id, module_name: "entry", core_source_alias: "", module_path: "entry.jet", source_file: "entry.jet", source_segments: [SemaSourceSegment]{segment}, source_origin: SemaSourceOrigin.Snapshot, program: parsed.program.move(), foreign_handles: [SemaRegistrationForeignHandleFacts]{}, source: source.move()}
+    effects: keep_going_stop_effect_module(effect_vocabulary_module("IO: struct {{\n    impl Effect {{}}\n}}\nPanic: struct {{\n    impl Effect {{}}\n}}\n"), ^table) ?? return None
     effects_id: effects.module_identity
     facts: SemaBuildFacts{package_name: "stop_capture", package_version: "0.1.0", os: "linux", profile: "dev", stamp_git: None, stamp_dirty: false, stamp_toolchain: "fixture", stamp_at: ""}
     // The parse's names, which start with the compilation's well-known
     // prefix, are the compilation names the program's nodes carry.
-    ^graph: sema_registration_prepare_graph([SemaRegistrationModuleInput]{main_input, effects}, [SemaRegistrationImportEdge]{}, "stop_capture", main_id, effects_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single(), compilation_names: parsed.names.move()) !! return None
+    ^graph: sema_registration_prepare_graph([SemaRegistrationModuleInput]{entry_input, effects}, [SemaRegistrationImportEdge]{}, "stop_capture", entry_id, effects_id, table, [SemaForeignProviderInput]{}, jet_target_machine_hosted("x86_64-unknown-linux-gnu", "0.1.0"), facts, false, compiler_threads_single(), compilation_names: parsed.names.move()) !! return None
     graph.keep_going = keep_going
     ^type_delta: [InternerDelta]{}
-    ^program: sema_program_tables_snapshot(^type_delta)
-    program.registration_graph = graph.move()
-    Val(program.move())
+    ^carried: [SemaPassFacts]{}
+    ^pass: sema_finalize_pass_open(^type_delta, ^^graph, [SemaComptimeItemValue]{}, [TTypeDef]{}, compiler_threads_single(), None, ^carried)
+    entry_row: keep_going_stop_entry_row(pass.program)
+    if entry_row < 0 { return None }
+    scopes: sema_check_module_summary_scope_init(pass.environment, pass.program, entry_row)
+    body_values: sema_comptime_body_values_view(pass.environment.comptime_body_publication)
+    sema_scope_environment_enter_module(^pass.environment, pass.program, entry_row, body_values)
+    pass.environment.module_scope = Val(scopes.move())
+    Val(pass.move())
 }
 
-// The registration row of the fixture's `main` module, -1 when the graph
+// The registration row of the fixture's `entry` module, -1 when the graph
 // holds none.
-keep_going_stop_main_row: fn(program: SemaProgramTables) -> Int {
+keep_going_stop_entry_row: fn(program: SemaProgramTables) -> Int {
     loop (index, row) in program.registration_graph.modules {
-        if row.module_name == "main" { return index }
+        if row.module_name == "entry" { return index }
     }
     -1
-}
-
-// A pass environment of module row `module_row` holding an empty module
-// scope, for the claims' scope copies.
-keep_going_stop_environment: fn(module_row: Int) -> SemaScopeEnvironment {
-    ^environment: sema_scope_environment_init(module_none(), "", "", "", SemaSourceOrigin.Snapshot, [SemaSourceSegment]{}, [SemaScopeDeclaration]{})
-    environment.module_row = module_row
-    environment.module_scope = Val(sema_scope_init(module_none()))
-    environment
 }
 
 // A top-level claim past the module's items: its check stops with E3010.
@@ -91,10 +128,16 @@ keep_going_stop_claim: fn(position: Int) -> SemaBodyClaim {
     SemaBodyClaim{position: position, job: SemaBodyJob{kind: SemaBodyJobKind.TopLevel, owner: 99 + position}}
 }
 
+// Top-level claim for `f_after` (the second item in `entry.jet`).
+keep_going_after_claim: fn(position: Int) -> SemaBodyClaim {
+    SemaBodyClaim{position: position, job: SemaBodyJob{kind: SemaBodyJobKind.TopLevel, owner: 1}}
+}
+
 // One claim checked on a fresh part; how many bodies the part holds after.
 keep_going_strict_claim: fn(environment: SemaScopeEnvironment, program: SemaProgramTables, memory_plan: SemaFunctionMemoryPlan, claim: SemaBodyClaim) -> Int {
     ^type_delta: [InternerDelta]{}
-    ^part: SemaBodyPart{scopes: sema_scope_init(module_none()), bodies: [SemaClaimedBody]{}}
+    scopes: sema_check_module_summary_scope_init(environment, program, environment.module_row)
+    ^part: SemaBodyPart{scopes: scopes.move(), bodies: [SemaClaimedBody]{}}
     sema_check_body_claim_checked(^type_delta, environment, program, memory_plan, ^part, claim, environment.module_row, sema_host_services_unavailable())
     part.bodies.len()
 }
@@ -130,19 +173,19 @@ keep_going_trigger_e3012: fn() -> Int {
     }
     assert(e3012_reason != "", "E3012 task stop was captured at task join")
 
-    program: keep_going_stop_program(true) ?? {
+    pass: keep_going_stop_pass(true) ?? {
         assert(false, "failed to prepare stop capture fixture")
         return
     }
-    main_row: keep_going_stop_main_row(program)
-    assert(main_row >= 0, "the stop capture fixture registered no main module")
-    environment: keep_going_stop_environment(main_row)
-    memory_plan: sema_function_memory_plan_new()
+    entry_row: keep_going_stop_entry_row(pass.program)
+    assert(entry_row >= 0, "the stop capture fixture registered no entry module")
     ^type_delta: [InternerDelta]{}
-    ^part: SemaBodyPart{scopes: sema_scope_init(module_none()), bodies: [SemaClaimedBody]{}}
-    sema_check_body_claim_checked(^type_delta, environment, program, memory_plan, ^part, keep_going_stop_claim(0), main_row, sema_host_services_unavailable())
-    sema_check_body_claim_checked(^type_delta, environment, program, memory_plan, ^part, keep_going_stop_claim(1), main_row, sema_host_services_unavailable())
-    assert_eq(part.bodies.len(), 2)
+    initial_scopes: sema_check_module_summary_scope_init(pass.environment, pass.program, entry_row)
+    ^part: SemaBodyPart{scopes: initial_scopes.move(), bodies: [SemaClaimedBody]{}}
+    sema_check_body_claim_checked(^type_delta, pass.environment, pass.program, pass.memory_plan, ^part, keep_going_stop_claim(0), entry_row, sema_host_services_unavailable())
+    sema_check_body_claim_checked(^type_delta, pass.environment, pass.program, pass.memory_plan, ^part, keep_going_stop_claim(1), entry_row, sema_host_services_unavailable())
+    sema_check_body_claim_checked(^type_delta, pass.environment, pass.program, pass.memory_plan, ^part, keep_going_after_claim(2), entry_row, sema_host_services_unavailable())
+    assert_eq(part.bodies.len(), 3)
     loop at in 0..<2 {
         assert_eq(part.bodies[at].position, at)
         assert_eq(part.bodies[at].body.diagnostics.len(), 0)
@@ -151,14 +194,22 @@ keep_going_trigger_e3012: fn() -> Int {
             assert(checked.fault != None, "the stopped claim carries no compiler fault")
         } else { assert(false, "the stopped claim kept no failed result") }
     }
+    assert_eq(part.bodies[2].position, 2)
+    assert_eq(part.bodies[2].body.job_index, 1)
+    assert_eq(part.bodies[2].body.diagnostics.len(), 0)
+    if part.bodies[2].body.checked == .Val(after_checked) {
+        assert(after_checked.complete, "f_after did not check clean after the stopped claims")
+        assert(after_checked.fault == None, "f_after carried a compiler fault")
+        assert(after_checked.value != None, "f_after produced no checked body")
+    } else { assert(false, "f_after kept no checked result") }
 
-    strict_program: keep_going_stop_program(false) ?? {
+    strict_pass: keep_going_stop_pass(false) ?? {
         assert(false, "failed to prepare strict stop capture fixture")
         return
     }
     ^strict_reason: ""
     capture_strict: #Task(.Group) {
-        worker: #Task keep_going_strict_claim(environment, strict_program, memory_plan, keep_going_stop_claim(0))
+        worker: #Task keep_going_strict_claim(strict_pass.environment, strict_pass.program, strict_pass.memory_plan, keep_going_stop_claim(0))
         ^_: compiler_threads_try_join(worker) !! {
             strict_reason = compiler_threads_failure_text(err)
             0

@@ -25,17 +25,19 @@ one of several allowed results. Platform-defined behavior differs by target.
 | Float to int, out of range | UB | Panic in safe modes; UB in ReleaseFast | Saturates; NaN gives 0 | The overview does not say |
 | Read of uninitialized memory | UB | UB | Not possible | Zero by default; `---` leaves it unset |
 | Out-of-range index | UB | Panic in safe modes; UB in ReleaseFast | Panic | Panic; UB under `#no_bounds_check` |
+| Aliasing | Strict aliasing (type-punning) and `restrict` violations are UB | No strict-aliasing rule; `noalias` violations are UB | Not possible (borrow checker forbids overlapping `&mut`); UB in `unsafe` | No strict-aliasing rule; `#no_alias` violations are UB |
 | Data race | UB | UB | Not possible | Not defined |
 | Float contraction (fused multiply-add) | Allowed | Off unless `@mulAdd` | Off | Allowed |
 
 Sources:
 
-- C11 6.5p5 and 6.5.7.
-- The Zig 0.15 language reference, section "Illegal Behavior".
+- C11 6.5p5, 6.5p7, 6.5.7 and 6.7.3.1.
+- The Zig 0.15 language reference, sections "Illegal Behavior" and `noalias`.
 - The Rust Reference, "Behavior considered undefined".
 - The Odin overview (`https://odin-lang.org/docs/overview/`), in a text copy
   saved on 2026-10-30. Lines 1402-1426 cover integer and float operators,
-  line 1755 covers `---`, and lines 2176-2181 cover `#no_bounds_check`.
+  line 1755 covers `---`, lines 2176-2181 cover `#no_bounds_check`, and the
+  parameter attributes section covers `#no_alias`.
 
 Odin's claim covers arithmetic. It does not make memory errors defined. Its
 multi-pointer `[^]T` indexes with no bounds check (overview line 2898), and
@@ -80,6 +82,7 @@ runtime stop with a Jet report and exit status 70.
 | Argument evaluation order | `arg_order` | Left to right | Defined |
 | Map iteration | `map_order`, `map_order2` | Sorted by key: 12 scrambled `String` keys and 10 scrambled `Int` keys come out in ascending order. The spec does not state it. | Defined in practice |
 | Uninitialized read on some path | `uninit_read` | E0420 while compiling | Refused |
+| Aliasing during an active write window (`^T` / `#Unsafe`) | `Tests/Conformance/SpecRules/rules.tsv` (`E0204`, `E0220`), `Tests/Cases/Hardened/aliased_mutable_write.case` | Safe code refuses overlapping reads or writes during a `^` write window (`E0204` `UseWhileWriteActive`, `E0220` `ReadDuringWriteWindow`) with no type-based strict-aliasing UB; hardened builds fault on aliased raw writes to a lent `^` view (`R0807`) | Refused / Defined fault |
 | A task writes a captured variable | `race_mut` | The task gets its own copy: `inside 1`, then `after 0` | Defined, no race |
 | `String` length and index | `string_index` | Characters: `"héllo".len()` is 5, `s[1..<2]` is `é` | Defined |
 | Raw read through null, past the end, misaligned (`#Unsafe`) | `raw_null`, `raw_past_end`, `raw_misaligned` | Fault R0801, "raw `read` outside … storage", also in release builds | Defined fault |

@@ -1353,6 +1353,11 @@ SemaCheckContext: struct {
     // delta-local ids are not merged back, so only shared/well-known TypeIDs
     // escape onto TExprs.
     is_snapshot: Bool{false},
+    // Opt-in lint names enabled for this compile (`--rule` and `policy.lints.deny`).
+    requested_lints: [String]{[String]{}},
+    // Suppresses L2404 on a re-bind after generic inference or when an overload
+    // set would become ambiguous after labeling.
+    suppress_positional_bool_lint: Bool{false},
 }
 
 // A changeable local `id` an escaping lambda at `lambda` copied, made in the
@@ -2078,6 +2083,9 @@ sema_check_context_init: fn() -> SemaCheckContext {
 // delta (`tables_own`) extends them.
 sema_body_check_set_program_marks: fn(check: ^SemaBodyCheck, program: SemaProgramTables) {
     check.context.interner_marks = interner_marks(program.registration_graph.interner)
+    if program.registration_graph.build_facts.requested_lints.len() > 0 {
+        check.context.requested_lints = program.registration_graph.build_facts.requested_lints.copy()
+    }
 }
 
 sema_body_check_init: fn(tables: ASTTables) -> SemaBodyCheck {
@@ -2259,6 +2267,8 @@ sema_check_context_snapshot: fn(source: SemaCheckContext) -> SemaCheckContext {
         type_delta: sema_name_delta_clone(source.type_delta),
         interner_marks: InternerMarks{names: source.interner_marks.names, types: source.interner_marks.types, key_spans: source.interner_marks.key_spans, ranges: source.interner_marks.ranges, nodes: source.interner_marks.nodes},
         is_snapshot: true,
+        requested_lints: source.requested_lints.copy(),
+        suppress_positional_bool_lint: source.suppress_positional_bool_lint,
     }
     sema_comptime_body_sources_index(^snapshot)
     sema_comptime_body_work_count(source.comptime_body_values, SemaComptimeBodyWorkOperation.ContextSnapshot)

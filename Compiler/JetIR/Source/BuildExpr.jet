@@ -9788,11 +9788,13 @@ ir_lambda_box: fn(m: ^IRModule, p: IRProgram, b: ^IRBuilder, ty: TypeID, lambda:
         moved: lambda.capture_facts.moved.contains(capture.source) || lambda.capture_facts.moved.contains(capture.local.name)
         value_row: if binding.indirect >= 0 { binding.indirect } else { b.f.slot_type[binding.slot] }
         shares_cell: (task_body || !lambda.capture_facts.escapes) && !moved && ir_holds_atomic(^m, p, value_row)
-        // A scoped task's read loan (sema's lent captures) reads the owner's
-        // value untouched until the join: an aggregate holds its address
+        // A read loan (sema's lent captures — a scoped task's borrow until its
+        // join, or a non-escaping lambda's borrow of a guard it reads in place)
+        // reads the owner's value untouched: an aggregate holds its address
         // (`by_ref`), and a scalar or handle holds the borrowed value directly
-        // (`borrowed`) without cloning or dropping it.
-        lent_capture: !moved && lambda.capture_facts.lent.contains(index)
+        // (`borrowed`) without cloning, disowning, or dropping it.
+        guard_capture: !lambda.capture_facts.escapes && (lambda.capture_facts.guards.contains(capture.source) || lambda.capture_facts.guards.contains(capture.local.name))
+        lent_capture: !moved && (lambda.capture_facts.lent.contains(index) || guard_capture)
         lent: lent_capture && m.types[value_row].kind == .Aggregate
         by_ref: shares_cell || lent || (!moved && (!lambda.capture_facts.escapes || binding.write) && (lambda.capture_facts.mutable.contains(capture.source) || lambda.capture_facts.mutable.contains(capture.local.name)))
         borrowed: lent_capture && !by_ref

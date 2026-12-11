@@ -140,7 +140,41 @@ sema_trait_constants_check_impl: fn(type_delta: ^[InternerDelta], tables: ASTTab
             checked.push(TTraitConstantValue{name: sema_graph_name_text(graph, declaration.name), ty: ty, value: value, span: declaration.span.copy()})
         }
     }
+    if module_is_core(trait_module) && (name == "Diagnostic" || core_identity_is(name, "core.prelude", "Diagnostic")) {
+        sema_trait_constants_check_diagnostic_opt_in(owner, checked, type_span, ^diagnostics)
+    }
     checked
+}
+
+// E0941: an `.OptIn` diagnostic runs only when `--rule` or `policy.lints.deny`
+// names its `lint_name`, so it must set `severity: .Lint` and a non-empty
+// `lint_name`.
+priv sema_trait_constants_check_diagnostic_opt_in: fn(owner: String, checked: [TTraitConstantValue], fallback_span: Span, diagnostics: ^[Diagnostic]) {
+    ^is_opt_in: false
+    ^tier_span: fallback_span.copy()
+    ^is_lint: false
+    ^has_lint_name: false
+    loop item in checked {
+        if item.name == "tier" {
+            if item.value == .Enum(_, variant, _) && variant == "OptIn" {
+                is_opt_in = true
+                tier_span = item.span.copy()
+            }
+        } else if item.name == "severity" {
+            if item.value == .Enum(_, variant, _) && variant == "Lint" {
+                is_lint = true
+            }
+        } else if item.name == "lint_name" {
+            if item.value == .Present(inner) {
+                if inner == .String(text) && text != "" {
+                    has_lint_name = true
+                }
+            }
+        }
+    }
+    if is_opt_in && (!is_lint || !has_lint_name) {
+        diagnostics.push(sema_error("E0941", tier_span, "`{owner}` sets `tier: .OptIn` without `severity: .Lint` and a `lint_name`", "An opt-in diagnostic runs only when `--rule` or `policy.lints.deny` names its `lint_name`, so it must declare `severity: .Lint` and a non-empty `lint_name`", "Add `severity: .Lint` and `lint_name: \"...\"` to `impl {owner}.Diagnostic`, or change `tier` to `.Error`"))
+    }
 }
 
 // The report of a trait constant value that is not one: E0934 for a value of

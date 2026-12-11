@@ -974,18 +974,20 @@ jet_cli_repl_run_child: fn(session: ^JetCLIReplSession, binary: String) -> JetCL
         loop {
             done: child.exited() !! true
             if done { break }
-            // Check already-buffered type-ahead for Ctrl-C first, then poll stdin for 2ms.
+            // Consume only leading Ctrl-C (0x03) bytes from queued type-ahead or
+            // raw stdin (polling up to 2ms), stopping at the first non-0x03 byte
+            // so type-ahead input and any later turn's 0x03 stay intact.
             ^ctrl_c_count: 0
             ^kept_pending: [U8]{}
             loop b in session.pending_raw_bytes {
-                if b == (U8{3}) { ctrl_c_count += 1 } else { kept_pending.push(b) }
+                if kept_pending.len() == 0 && b == (U8{3}) { ctrl_c_count += 1 } else { kept_pending.push(b) }
             }
             session.pending_raw_bytes = kept_pending
             if ctrl_c_count == 0 {
                 chunk: repl_rt.terminal8_take_within(32, 2000000)
                 if chunk.read_error == None && !chunk.waited_out {
                     loop b in chunk.bytes {
-                        if b == (U8{3}) { ctrl_c_count += 1 } else { session.pending_raw_bytes.push(b) }
+                        if session.pending_raw_bytes.len() == 0 && b == (U8{3}) { ctrl_c_count += 1 } else { session.pending_raw_bytes.push(b) }
                     }
                 }
             }
