@@ -9101,6 +9101,1739 @@
       "comment": "Owner ratified Option D: #Unsafe opt-in at files.map_write open (symmetric with files.map_raw), bounds-checked MappedWrite with write_at/index/sync() (optional #Unsafe ptr()), loud SIGBUS fault report on external truncation, web IOError.Unsupported.",
       "ratifiedAt": "2026-12-03",
       "retiredAt": "2026-12-07T10:34:27.229Z"
+    },
+    {
+      "id": "D-ARRAY-INIT1",
+      "cardId": "c0s8gang",
+      "group": "core",
+      "title": "Inline fixed-array initialization",
+      "situation": "A fixed array is a row with an exact number of slots, written [Int#4] for four whole numbers, and it needs no extra heap storage. Today an ordinary literal lists every entry, like [Int#4]{0, 2, 4, 6}, which works when the size is a small number. When the size is a name, such as a module's capacity, plain data like numbers must use the expert uninit route: an unfilled array written slot by slot. Slots that own resources, such as open files, have no general way to be built when the size is a name. You decide whether fixed arrays get two fill helpers: filled(value) for one copied value, and from_fn(make) to build each slot from its position. We recommend both, which compiler and SIMD authors need most. They write straight into the array, refuse to copy anything that owns a resource, and clean up correctly if building fails halfway.",
+      "gist": "Should fixed arrays have inline filled/from_fn helpers, or keep today's literals and plain-data initialization?",
+      "lesson": "A fixed array [Int#4] has exactly four slots and needs no heap storage. A adds filled(7), which copies one value into every slot, and from_fn(make), which calls make once per position 0, 1, 2, 3. B keeps today's routes: literals that list every entry, plus the expert uninit route for plain data when the size is a name. Under B, owning slots with a named size cannot be built. Literals keep working under both.",
+      "explainer": "Plain words first. [Int#4] means a fixed array of exactly four Int slots. A list [Int] can grow and keeps its items in separate heap storage, while a fixed array keeps its slots inline. i -> i * 2 is a small function: given position i, it returns i * 2. A function value can be called any number of times in Jet; there is no call-once kind.\n\nCopy versus own. A plain number can be copied freely. A value that owns a resource, such as an open file or the Slot below, cannot. Its Close step must run exactly once, so four copies would close it four times. That is why filled refuses owning values. from_fn instead makes a fresh, separate owner for every slot.\n\nfilled(value) evaluates value once, like any argument, then copies it into every slot. For [Int#0], that one value is still evaluated and then dropped.\n\nfrom_fn(make) calls make for position 0, 1, 2 and so on, in order, once each. For [Int#0] it never calls make.\n\nWhen building fails. If make returns an error, from_fn stops. The slots built so far are closed once, newest first, by the existing automatic cleanup. Slots never built are never read or closed. The original error goes back to the caller unchanged. Here build returns the helper's result, and run sees the error:\n\n```jet\n#Error\nenum OpenError { Full }\n\nstruct Slot { id: Int }\nimpl Slot.Close { fn close(^self) { print(\"close {self.id}\") } }\n\nfn open_slot(i: Int) -> Slot OpenError! {\n    if i == 2 -> return Err(OpenError.Full)  // the third slot fails\n    return Ok(Slot{id: i})\n}\n\nfn build() -> [Slot#4] OpenError! {\n    [Slot#4].from_fn(open_slot)              // stops at position 2\n}\n\nfn run() {\n    if build() == {\n        .Ok(_) -> print(\"built\")\n        .Err(.Full) -> print(\"got OpenError.Full\")\n    }\n}\n// prints: close 1\n//         close 0\n//         got OpenError.Full\n```\n\nWith a known size, B builds the same four slots with four explicit open_slot calls and the same cleanup. B has no route only when the size is a name.\n\nA panic (a crash stop) or a cancellation uses the same cleanup. A hard process abort promises no cleanup, as everywhere else in Jet.",
+      "story": "Priya builds four lane values 0, 2, 4, 6 and four sevens without a temporary list. She also builds four resource slots, where opening the third one can fail, and needs the first two closed cleanly.",
+      "inWild": "// https://doc.rust-lang.org/std/array/fn.from_fn.html\nlet values:[i32;4]=std::array::from_fn(|i| (i*2) as i32);\nassert_eq!(values,[0,2,4,6]);",
+      "detail": "Code facts checked. S76/D-FIXARR1 (syntax-decisions.md:953-956; Examples/features/collections/fixed_arrays.jet) makes [T#N] a compile-time-length array lowered to a real stack array, with no heap. It widens to [T] only by copying, and .map preserves N. Typed literals are [U8#3]{255, 128, 0} (syntax-decisions.md:975).\n\nThe only existing route that fills an array without listing every entry is [U8#128]{ uninit } (D-UNINIT-SENTINEL2, syntax-decisions.md:3138-3146). It covers plain-data types only, needs use core.mem, and relies on a flow check that every slot is written before any read. Owning types with a named size have no route today. S47 (syntax-decisions.md:380-392) makes every function value callable any number of times. There is no call-once closure, so from_fn needs no special closure rule.\n\nClose is ^self (Examples/features/memory/release_defer_lifo.jet). A still-live Close local is closed once, in reverse declaration order, on early return and on a returned error (Examples/features/memory/scope_close_safety_net.jet). A plain fallible call inside a fallible function passes its failure to the caller (Examples/features/errors/propagation_journey_one_hop.jet).\n\nThe native need: SimdLanes.rs:371,448-459 uses Rust's std::array::from_fn and [value; N]. This ballot is card #4500's construction surface only. It changes no link meaning, array representation or allocator, and SIMD may use it only through its own ratified vote.\n\nWhy filled, not repeat. String.repeat(n) and lazy().repeat(n) already mean \"repeat the whole thing n times\". An array helper that takes one value is a different meaning, so it gets a different word.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Two checked fixed-array helpers",
+          "detail": "Add [T#N].filled(value) and [T#N].from_fn(make). Both write straight into the array's own slots, with no temporary list, no hidden copy of an owner and no second array kind. filled works only for types that can be copied freely; for owning types the compiler points you to from_fn.\n\nfrom_fn calls make once per position in order and reuses existing cleanup when it fails. Beginners keep writing [Int#4]{0, 2, 4, 6}; the helpers matter when the size is a name, such as a module's capacity.",
+          "technical": "[T#N].filled(value: T) -> [T#N] Never!, where T satisfies the ordinary copy law. Non-copy T is refused with a teaching error that names from_fn. The argument is evaluated once; N = 0 drops it.\n\n[T#N].from_fn(make: fn(Int) -[E]> T F!) -[E]> [T#N] F! calls make with read access for 0..<N in order, so N = 0 makes zero calls. On the first Err, initialized slots are dropped once in reverse order through existing cleanup frames, and that Err propagates unchanged. Panic and cancellation use the same frames, and no uninitialized slot is read or dropped. Constant evaluation follows the same order, effects and refusals. The exact [T#N] layout is returned on every tier.",
+          "code": "fn lanes() -> [Int#4] {\n    return [Int#4].from_fn(i -> i * 2)  // called for i = 0, 1, 2, 3\n}\nprint(lanes())                          // [0, 2, 4, 6]\nprint([Int#4].filled(7))                // [7, 7, 7, 7]\nprint([Int#4].from_fn(i -> i * 3))      // [0, 3, 6, 9]: change one number\nprint([Int#0].from_fn(i -> i))          // []: the function is never called\n// [Slot#4].filled(Slot{id: 1})         // refused: a Slot owns a resource; use from_fn\n\n// Slot, OpenError and open_slot as in the explainer.\nfn build() -> [Slot#4] OpenError! {\n    [Slot#4].from_fn(open_slot)         // stops at position 2\n}\nif build() == {\n    .Ok(_) -> print(\"built\")\n    .Err(.Full) -> print(\"got OpenError.Full\")\n}\n// prints: close 1, close 0, got OpenError.Full\n// [Slot#capacity].from_fn(open_slot) works the same when the size is a name"
+        },
+        {
+          "key": "B",
+          "name": "Existing literals and plain-data initialization",
+          "detail": "Add nothing. Known sizes write every entry: [Int#4]{0, 2, 4, 6}, or four explicit open_slot calls for owning slots. If the size is only a name, plain-data types can use the existing [T#N]{ uninit } form and write every slot before reading. That form needs use core.mem and is limited to plain data. Arrays of owning types, such as Slot, whose size is only a name, have no route and stay impossible.",
+          "technical": "No new statics. Known N uses typed literals, including literals of already-built owning values. Generic N with plain-data T uses D-UNINIT-SENTINEL2 with its E0420/E0423/E0424 flow proof. Generic N with non-plain-data T is not expressible.",
+          "code": "fn lanes() -> [Int#4] {\n    return [Int#4]{0, 2, 4, 6}          // every entry written by hand\n}\nprint(lanes())                          // [0, 2, 4, 6]\nprint([Int#4]{7, 7, 7, 7})              // [7, 7, 7, 7]\nprint([Int#4]{0, 3, 6, 9})              // [0, 3, 6, 9]: change four numbers\nprint([Int#0]{})                        // []\n\n// Slot, OpenError and open_slot as in the explainer.\nfn build() -> [Slot#4] OpenError! {\n    s0 :: open_slot(0)                  // a failure here goes to the caller\n    s1 :: open_slot(1)\n    s2 :: open_slot(2)                  // fails: s1, then s0 close automatically\n    s3 :: open_slot(3)\n    return Ok([Slot#4]{s0, s1, s2, s3})\n}\nif build() == {\n    .Ok(_) -> print(\"built\")\n    .Err(.Full) -> print(\"got OpenError.Full\")\n}\n// prints: close 1, close 0, got OpenError.Full\n// size known only as a name, plain data: [Int#capacity]{ uninit }, then write every slot\n// size known only as a name, owning Slot: no way to build it"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "Rust has [value; N] for copied values and array::from_fn for building each slot from its position.",
+          "code": "// https://doc.rust-lang.org/std/array/fn.from_fn.html\nlet values:[i32;4]=std::array::from_fn(|i| (i*2) as i32);\nassert_eq!(values,[0,2,4,6]);"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "rec": "A",
+        "why": "A fills fixed arrays of any size, including owning types, straight into their slots. It reuses existing cleanup and never copies an owner. Hand-written literals keep working.",
+        "gains": [
+          "Sizes known only by name work for every element type.",
+          "No temporary list, no hidden copy and no second array kind.",
+          "Failure halfway closes exactly the built slots, newest first, and returns the original error."
+        ],
+        "losses": [],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B handles known sizes, but it pushes plain data with a named size into the expert uninit route. Owning types with a named size become impossible to build."
+          }
+        ],
+        "tradeoff": "filled refuses owning values on purpose, because copying an owner would close it twice. The refusal message points to from_fn, which builds one fresh owner per slot."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 4,
+      "reviewPasses": {
+        "beginner": "Fresh agent: BallotRevBeginner3. Skill: rli5. The reader matched outputs but lacked [Int#4], callbacks, copy versus own, the N = 0 difference and a failure example. The revision defines each term, shows the i * 3 change, zero-size calls, a refused owner fill and a fail-at-2 cleanup trace.",
+        "adversarial": "Author model family: undisclosed. Adversarial model family: undisclosed. Fresh agent: BallotRevAdversary3, then BallotRevFinalE. Reviews found a speculative B, unclear closure rules, a cleanup example that swallowed its error and an opening that hid the uninit route. B now names the real routes, the example returns OpenError.Full to an invoked caller under both options, and the opening states the named-size limits."
+      },
+      "checkInstructions": "Test N = 0, 1, 4 and a large constant, plus a module capacity. Count from_fn calls and their order, and count how often filled evaluates its argument. Refuse filled on Slot with the from_fn hint.\n\nRun the build/run program under A and under B's four explicit calls. Expect close 1, then close 0, then got OpenError.Full in both. Repeat with panic and cancellation. Show no temporary allocation on every tier. Keep existing fixed-array, uninit and SIMD constructor tests unchanged.",
+      "surface": {
+        "situation": "A fixed array is a row with an exact number of slots, written [Int#4] for four whole numbers, and it needs no extra heap storage. Today an ordinary literal lists every entry, like [Int#4]{0, 2, 4, 6}, which works when the size is a small number. When the size is a name, such as a module's capacity, plain data like numbers must use the expert uninit route: an unfilled array written slot by slot. Slots that own resources, such as open files, have no general way to be built when the size is a name. You decide whether fixed arrays get two fill helpers: filled(value) for one copied value, and from_fn(make) to build each slot from its position. We recommend both, which compiler and SIMD authors need most. They write straight into the array, refuse to copy anything that owns a resource, and clean up correctly if building fails halfway.",
+        "gist": "Should fixed arrays have inline filled/from_fn helpers, or keep today's literals and plain-data initialization?",
+        "lesson": "[Int#4] is a fixed array of exactly four slots with no heap storage. A adds filled(7) to copy one value everywhere and from_fn(make) to build each slot from its position. B keeps literals plus the expert uninit route for plain data; owning slots with a named size cannot be built.",
+        "trio": {
+          "current": {
+            "note": "Today literals list every entry; a named size needs the expert uninit form.",
+            "code": "nums :: [Int#4]{0, 2, 4, 6}          // fine for a known size\nbuf := [U8#128]{ uninit }            // plain data only, needs use core.mem\n// owning types with a named size: no route\n// Rust provider: SimdLanes.rs:371 std::array::from_fn"
+          },
+          "wild": {
+            "lang": "Rust",
+            "note": "Rust copies with [value; N] and builds per position with array::from_fn.",
+            "code": "// https://doc.rust-lang.org/std/array/fn.from_fn.html\nlet values:[i32;4]=std::array::from_fn(|i| (i*2) as i32);\nassert_eq!(values,[0,2,4,6]);"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Two checked fixed-array helpers",
+            "gist": "filled(value) copies one value; from_fn(make) builds each slot in order.",
+            "gains": [
+              "Named sizes work for every element type.",
+              "No temporary list or hidden copy of an owner.",
+              "A halfway failure closes only the built slots."
+            ],
+            "losses": [],
+            "proposed": {
+              "code": "print([Int#4].from_fn(i -> i * 2))      // [0, 2, 4, 6]\nprint([Int#4].filled(7))                // [7, 7, 7, 7]\nprint([Int#0].from_fn(i -> i))          // []: never called\n// [Slot#4].filled(Slot{id: 1})  refused: owners can't be copied\nfn build() -> [Slot#4] OpenError! {\n    [Slot#4].from_fn(open_slot)         // open_slot(2) fails\n}\nif build() == {\n    .Ok(_) -> print(\"built\")\n    .Err(.Full) -> print(\"got OpenError.Full\")\n}\n// prints: close 1, close 0, got OpenError.Full"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Existing literals and plain-data initialization",
+            "gist": "List every entry; named sizes use the expert uninit route or stay impossible.",
+            "gains": [
+              "No new helpers to learn."
+            ],
+            "losses": [
+              "Owning types with a named size cannot be built.",
+              "Plain data with a named size needs the expert uninit form."
+            ],
+            "proposed": {
+              "code": "print([Int#4]{0, 2, 4, 6})              // every entry by hand\nprint([Int#4]{7, 7, 7, 7})              // [7, 7, 7, 7]\nfn build() -> [Slot#4] OpenError! {\n    s0 :: open_slot(0)\n    s1 :: open_slot(1)\n    s2 :: open_slot(2)                  // fails: s1, s0 close\n    s3 :: open_slot(3)\n    return Ok([Slot#4]{s0, s1, s2, s3})\n}\n// build(): close 1, close 0, then the caller gets OpenError.Full\n// named size, plain data: [Int#capacity]{ uninit }, write each slot\n// named size, owning Slot: no way to build it"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A fills fixed arrays of any size and element type straight into their slots. It reuses existing cleanup and never copies an owner.",
+          "gains": [
+            "Named sizes work for every element type.",
+            "No temporary list or second array kind.",
+            "Correct cleanup and the original error when building fails."
+          ],
+          "losses": [],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B leaves named sizes to the expert uninit route and makes owning types impossible."
+            }
+          ],
+          "tradeoff": "filled refuses owners on purpose and points to from_fn, which builds one fresh owner per slot."
+        }
+      },
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-10-04T08:18:05.996Z",
+      "outcome": "A",
+      "ratifiedAt": "2026-10-04",
+      "retiredAt": "2026-12-11T14:42:46.746Z"
+    },
+    {
+      "id": "D-SELFHOST-SCOPE1",
+      "cardId": "c0vthf2x",
+      "group": "architecture",
+      "title": "Unwired CLI files outside the self-hosted compiler build",
+      "situation": "The self-hosted compiler is built from Jet source, but some command files and their package-publication dependencies are left outside its assembly. Today package commands such as add are recognized but have empty actions, so users do not get the feature those names suggest. Wiring them would bring roughly 170 additional files into the build and deliberately expand its agreed boundary. You choose continued exclusion, wiring now, or deletion; we recommend keeping the files outside the build until their command wiring is designed.",
+      "gist": "Should unwired CLI files stay outside the self-hosted build until their commands are connected?",
+      "lesson": "Files can remain in the repository without being built. These package commands have no action today. A retains the files outside the build, B connects the commands and includes their dependencies, and C deletes the callers. A preserves the work but does not make the commands functional.",
+      "explainer": "Recognizing a command name is not evidence that the command works. The build boundary and the command wiring are separate obligations; retaining excluded source does not authorize calling unfinished package operations complete.",
+      "story": "Priya runs jet add to add a dependency. Today the name is recognized but nothing happens, and she needs the release to state that limitation plainly.",
+      "inWild": "# Cargo supports source retained behind disabled features and optional dependencies.\n# https://doc.rust-lang.org/cargo/reference/features.html\ncargo build --no-default-features\n# Go build constraints likewise control which source files enter a build.\n# https://pkg.go.dev/cmd/go#hdr-Build_constraints\n//go:build linux\n# These are build-scope precedents, not precedents for silent no-op commands.",
+      "detail": "The eight excluded CLI files are Jobs, Package/Bundle, Package/FlashAudit, Package/FlashPlan, Package/NativeBundle, Package/NativeFlash, Supply and ToolchainPin. Dependency.jet also stays outside assembly, with a 162-file fetch closure covering publication, providers, trust, registries and storage. Commands.jet has empty add/remove/fetch/update actions. The sandbox path remains wired through Host.jet:1528 to jet_cli_compile_sandbox. Closure receipt: $JET_STATE_ROOT/scratch/CliR12Fix/fetch-closure.json.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Keep excluded files until wiring is designed",
+          "detail": "Keep the eight CLI files, Dependency.jet and its publication closure outside assembly while preserving them in the repository. Keep package actions unfinished until separately designed wiring is ready. Explicitly label those commands unavailable.",
+          "technical": "Preserve the pre-merge assembly boundary. Commands.jet actions remain empty and Front.jet recognizes the names; the source files are retained, not deleted.",
+          "code": "jet add pkg\n# Name recognized; action not implemented in this build."
+        },
+        {
+          "key": "B",
+          "name": "Wire commands and include the closure now",
+          "detail": "Connect add, remove, fetch and update and the eight CLI files, then include the exact fetch closure. Expand the self-hosted build by roughly 170 files and cross the publication boundary deliberately.",
+          "technical": "Dispatch package dependency commands to jet_cli_package_dependency. Assemble the closure recorded in fetch-closure.json and check the expanded self-host assembly boundary.",
+          "code": "jet add pkg\n# Resolves the package and writes its lock entry."
+        },
+        {
+          "key": "C",
+          "name": "Delete excluded callers and commands",
+          "detail": "Delete the eight CLI files and Dependency.jet, remove their command rows and front-end names, and remove caller-specific tests. Do not delete shared Jetpack dependency files that other code may use.",
+          "technical": "Remove package/flash catalog rows depending on these callers. The Jetpack closure itself is not deleted.",
+          "code": "jet add pkg\n# Unknown command after removal."
+        }
+      ],
+      "comparisons": [],
+      "rec": "A",
+      "recommendation": {
+        "why": "A preserves the agreed self-hosted build boundary and retains the source while command wiring is designed separately.",
+        "gains": [
+          "No unexpected assembly growth or loss of retained command source."
+        ],
+        "losses": [
+          {
+            "loss": "Add, remove, fetch and update remain non-functional.",
+            "mitigation": "Label them unavailable and track their wiring separately with the exact closure receipt, without claiming those commands work."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B expands the publication boundary by roughly 170 files in one step before its dedicated review."
+          },
+          {
+            "key": "C",
+            "reason": "C discards existing caller code and removes user-facing commands the owner may still want."
+          }
+        ],
+        "tradeoff": "Keep the smaller build and retained source while explicitly acknowledging that these package commands remain unfinished."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 4,
+      "reviewPasses": null,
+      "checkInstructions": "Check the assembly excludes exactly the named callers and dependency closure while retaining the wired sandbox path. Document that recognized package names have no action. Do not count recognition as successful command execution.",
+      "surface": {
+        "gist": "Should unwired package commands stay outside the self-hosted build?",
+        "lesson": "Source can stay in the repository without entering a build. Package command names exist, but their actions are empty. A retains excluded source, B wires it and expands the build, and C deletes callers. A leaves the commands explicitly unfinished.",
+        "trio": {
+          "current": {
+            "note": "The command name exists but has no action.",
+            "code": "jet add pkg\n# Recognized, but does not add a package."
+          },
+          "wild": {
+            "lang": "Cargo",
+            "note": "Optional source and dependencies can stay outside a build; source is in the long form.",
+            "code": "cargo build --no-default-features"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Retain excluded source",
+            "gist": "Keep the current build boundary until wiring is designed.",
+            "gains": [
+              "Build stays small.",
+              "Existing source is retained."
+            ],
+            "losses": [
+              "Package commands remain non-functional."
+            ],
+            "proposed": {
+              "code": "jet add pkg\n# Still unavailable; retained for separate wiring."
+            }
+          },
+          {
+            "key": "B",
+            "name": "Wire and include now",
+            "gist": "Connect commands and include roughly 170 more files.",
+            "gains": [
+              "Package commands become functional."
+            ],
+            "losses": [
+              "Publication dependencies expand the build boundary."
+            ],
+            "proposed": {
+              "code": "jet add pkg\n# Resolves the package and updates its lock."
+            }
+          },
+          {
+            "key": "C",
+            "name": "Delete callers",
+            "gist": "Remove source callers and their command names.",
+            "gains": [
+              "No unfinished command names remain."
+            ],
+            "losses": [
+              "Existing caller code and planned commands are removed."
+            ],
+            "proposed": {
+              "code": "jet add pkg\n# Unknown command."
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "A preserves the build boundary and retained source without treating unfinished commands as delivered features.",
+          "gains": [
+            "No surprise build expansion."
+          ],
+          "losses": [
+            {
+              "loss": "Package commands remain unfinished.",
+              "mitigation": "Label them unavailable and track separate wiring with the recorded dependency closure."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B expands the build boundary before its separate review."
+            },
+            {
+              "key": "C",
+              "reason": "C discards callers and commands the owner may still want."
+            }
+          ],
+          "tradeoff": "Retain source and a smaller build while stating that package commands do not yet work."
+        }
+      },
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-10-10T10:41:40.205Z",
+      "outcome": "B",
+      "ratifiedAt": "2026-10-10",
+      "retiredAt": "2026-12-11T14:42:46.746Z"
+    },
+    {
+      "id": "D-CORE-VERSIONED1",
+      "cardId": "c07hz2zg",
+      "group": "architecture",
+      "title": "Treat signed Core bundles as an implicit, lockable package in the dependency graph",
+      "situation": "Jet's standard library, called Core, provides everyday tools like files, text, and networking, and ships as a signed bundle matching one compiler kernel number. Today the compiler hides Core outside the dependency graph, so project manifests cannot pin a patched Core bundle and lockfiles never record which Core version shipped. Teams need reproducible Core pinning and clear audit trails without adding manifest lines for ordinary scripts. This ballot chooses whether Core joins the dependency graph as an implicit package or uses a separate manifest field, recommending Option A.",
+      "gist": "Should signed Core bundles join the dependency graph as an implicit package or use a separate manifest field?",
+      "lesson": "Core ships as a signed standard-library bundle tied to one compiler kernel number so library fixes can land without a new compiler. A dependency graph tracks every package a build uses, with one Core version per program build. Whichever option wins, only release-signed Core bundles receive built-in native access, and moving private runtime namespaces remains owed.",
+      "explainer": "Every Jet program uses Core for basics like files, strings, and networking. Today the compiler injects Core privately behind the scenes, so lockfiles and inspection reports omit its version. Both options below keep zero boilerplate for normal projects while letting a root project pin a release-signed Core bundle in the lockfile. Option A makes Core an implicit node in the package graph, while Option B uses a separate top-level field.",
+      "story": "Nadia runs a production service that hits a bug in Core's HTTP parser. A patched signed Core bundle is already published for her compiler's kernel number, but her project manifest cannot pin it. Her lockfile also fails to record which Core version went into last week's release.",
+      "inWild": "// Kotlin injects kotlin-stdlib implicitly and lets builds pin it:\n// https://kotlinlang.org/docs/gradle-configure-project.html\ndependencies { implementation(\"org.jetbrains.kotlin:kotlin-stdlib:2.1.0\") }\n// Go pins toolchain outside dependencies in go.mod:\n// https://go.dev/doc/toolchain\ntoolchain go1.23.4",
+      "detail": "This ballot settles the package-graph and versioning half of Finding F15 (`Docs/Audits/2026-10-29-language-is-a-library-census.md:56`, ballot B15) for card `#6145`. The private `core.<area>.runtime` namespace half of F15 (`E1001`) stays assigned to `D-CORE-HELPERS1` and `D-EXTEND-ARCH1` per card `#6145 c2`.\n\nSettled rulings preserved by both options. `D-CORE-BOUNDARY1=A` (2026-10-05) established that Core ships as its own signed bundle tied to one kernel number, with no version ranges or shims. `D-BUILD-PREBUILT1=D` places release-signed runtime and Core objects under the `jet-release` writer root in the store. `D-LOCKFILE1=A` places `jet.lock` at the project root.\n\nExplicit `D-RT-NATIVE-CAP1=A` reading for post-compiler bundles. `D-RT-NATIVE-CAP1=A` restricts native access to an owner-ratified registry entry naming \"a bundled source unit\" or an exact outside hash. Core currently holds privileges F01 through F16 (F14 audited at `MarkerGroups.jet:222`, `Terminators.jet:558-560`, `Loader.jet`; live at `CoreUnits.jet:52`). To reconcile `D-CORE-BOUNDARY1=A` with `D-RT-NATIVE-CAP1=A`, this ballot defines \"a bundled source unit\" as a `jet-release`-signed Core bundle with a matching kernel number. Unsigned or local-path overrides remain refused.\n\nLive code state on dev (`156b8da6c76`). `Core/package.jet:1-19` declares `name: \"core\"`, `version: \"0.0.1\"`, `edition: \"2026\"`, `layers`, and `policy.memory`. However, `Identity.jet:227,258,351,784` feeds Core via `core_sources`, and `CoreUnits.jet:41,43,51,163` loads it with `root_index: -1` and `\"<corelib>\"`. `CoreLibrary.jet:1-19` builds Core's `.o`, `.exports`, `.facts`, `.seal`, `.bodies`, `.threads`, and `.interface` artifacts.\n\nPrebuilt speed and I9 across every tier. Each release-signed Core bundle carries its own signed prebuilt O2 artifacts in the Hangar store under the `jet-release` writer root (`D-BUILD-PREBUILT1=D`), keeping cold builds fast. Under `D-CORE-BOUNDARY1=A`, the compiler binary links its own pinned Core copy. Under `D-EXEC1=A` (amended by `D-CORE-BOUNDARY1=A`), `D-CORE-CHECK1=A`, and `Compiler/JetEval/Source/IR/Native.jet`, user `#run` code runs in the isolated comptime child against the selected bundle.\n\nCross-compilation and web parity. When cross-compiling without a host `.o`, the comptime child compiles needed bodies from the verified bundle's signed sources. Web builds (`jet build --target web`) read the selected signed bundle's Core source and interface through the web lowering path. Every tier (O0, O1, O2, comptime, and web) executes one exact Core bundle.\n\nManifest, store routing, and inline scripts. `deps` is parsed at `PackageParse.jet:230-231` and converted at `Convert.jet:12-26`; reserved empty blocks `dev_deps`, `patch`, and `workspace` stay untouched at `:273-278`. Under Option A, the reserved `core` key inside `deps` routes to the `jet-release` writer root instead of `DepSpec.Registry`. This stays distinct from Jetpack's `ProviderKind.Core` (`profile@core`) and `PublicationRegistryTier.Core` (`Docs/Spec/registry-tiers.md:10-12`).\n\nInline scripts. Option A adds a new rule at `Docs/Spec/spec.md:8519` forbidding inline `use core#1.2.1` in scripts. Scripts lock the toolchain's default signed Core bundle in `stats.jet.lock`.\n\nI8 trade-off. Option A puts Core in the dependency graph and `jet.lock`, at the honest I8 cost that `core` in `deps` carries special rules (implicit, root-only, signed, kernel-matched, non-transitive).\n\nResearch evidence. Kotlin injects `kotlin-stdlib` implicitly while letting builds pin it (`https://kotlinlang.org/docs/gradle-configure-project.html`, `https://kotlinlang.org/docs/compatibility-modes.html`), matching Option A. Go's `toolchain go1.x.y` (`https://go.dev/doc/toolchain`) and Rust's `rust-toolchain.toml` (`https://rust-lang.github.io/rustup/overrides.html`) match Option B. GHC split `base` from `ghc-internal` (`https://gitlab.haskell.org/ghc/ghc/-/wikis/split-base`), and Rust ships `core` with `rustc` (`https://doc.rust-lang.org/core/`).",
+      "options": [
+        {
+          "key": "A",
+          "name": "Implicit signed package in deps and graph",
+          "detail": "Every build implicitly includes the toolchain's default release-signed `core` bundle as a real node in the package graph, `jet.lock`, and `jet inspect structure`. Normal projects write zero manifest lines. A root manifest may pin another `jet-release`-signed `core` bundle matching the compiler's kernel number using `deps: { core: \"1.2.1\" }`, while transitive dependencies cannot override `core`.",
+          "technical": "Replaces `root_index: -1` and `<corelib>` side-channel loading (`CoreUnits.jet:41-52`) with an implicit `core` package node in `jet.lock` and `jet inspect structure`. Root `package.jet` `deps: { core: \"<exact-ver>\" }` (`PackageParse.jet:230-231`, `Convert.jet:12-26`) bypasses `DepSpec.Registry` and fetches a signed bundle from the `jet-release` writer root in the store (`D-BUILD-PREBUILT1=D`).\n\nDefines \"bundled source unit\" (`D-RT-NATIVE-CAP1=A`) as a `jet-release`-signed bundle matching the kernel number. Refuses transitive `core` entries, ranges, and unsigned overrides. Adds a new rule at `spec.md:8519` forbidding inline `use core#ver` in scripts.",
+          "code": "// Normal project: zero lines needed; core is locked automatically.\n// Root project manifest pinning a release-signed Core bundle:\ndeps: {\n    core: \"1.2.1\"\n}\n// jet.lock and `jet inspect structure` record core 1.2.1 and digest."
+        },
+        {
+          "key": "B",
+          "name": "Separate top-level core field outside deps",
+          "detail": "Keep `core` outside `deps` and the package dependency graph, and add an optional top-level root manifest field `core: \"1.2.1\"` (like Go's `toolchain` directive in `go.mod`). Normal projects still write zero manifest lines; the selected release-signed bundle and digest are recorded in `jet.lock` and shown by `jet inspect`.",
+          "technical": "Adds an optional root-only `core` manifest key in `PackageParse.jet` instead of overloading `deps` with special Core rules. `core` stays outside the package graph (`CoreUnits.jet:41-52` keeps `<corelib>` loading from the `jet-release` store root) while `jet.lock` gains a separate top-level `core` section beside `packages`.\n\nPreserves `D-CORE-BOUNDARY1=A`, `D-RT-NATIVE-CAP1=A`, prebuilt artifacts, and comptime/web I9 parity with zero special cases inside `deps`, while keeping Core outside unified dependency graphs.",
+          "code": "// Normal project: zero lines needed; root manifest may pin:\ncore: \"1.2.1\"\ndeps: {\n    httpkit: \"0.4.0\"\n}\n// jet.lock records core in a separate header section."
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Kotlin",
+          "note": "Kotlin's build plugins inject `kotlin-stdlib` implicitly while letting builds pin a compatible version checked against compiler metadata (`-api-version`). Closest match to Option A. Sources: https://kotlinlang.org/docs/gradle-configure-project.html and https://kotlinlang.org/docs/compatibility-modes.html.",
+          "code": "dependencies {\n    implementation(\"org.jetbrains.kotlin:kotlin-stdlib:2.1.0\")\n}"
+        },
+        {
+          "lang": "Go",
+          "note": "Go pins toolchain versions with a dedicated `toolchain go1.x.y` directive in `go.mod` outside `require` dependencies. Closest match to Option B. Source: https://go.dev/doc/toolchain.",
+          "code": "go 1.23\ntoolchain go1.23.4"
+        },
+        {
+          "lang": "Rust",
+          "note": "Rust ships `core` and `std` directly with `rustc` (`https://doc.rust-lang.org/core/`) and pins toolchains outside `Cargo.toml` via `rust-toolchain.toml` (`https://rust-lang.github.io/rustup/overrides.html`).",
+          "code": "[toolchain]\nchannel = \"1.84.0\""
+        },
+        {
+          "lang": "Haskell (GHC)",
+          "note": "GHC coupled `base` tightly to compiler releases, causing ecosystem upper-bound churn; GHC is splitting compiler internals into `ghc-internal` so `base` can version independently. Source: https://gitlab.haskell.org/ghc/ghc/-/wikis/split-base.",
+          "code": "build-depends: base >= 4.19 && < 4.21"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Option A puts Core cleanly in the unified dependency graph, `jet.lock`, and `jet inspect structure` under `deps` while preserving signed prebuilt speed and native safety via the `jet-release` store root.",
+        "gains": [
+          "Core appears directly in the package graph and jet.lock.",
+          "Signed overrides keep prebuilt speed and native safety."
+        ],
+        "losses": [
+          {
+            "loss": "A core entry inside deps carries special rules (implicit, root-only, signed, kernel-matched).",
+            "mitigation": "The special rules stay confined to the reserved core key and are checked at manifest load with clear errors."
+          },
+          {
+            "loss": "Unsigned Core forks cannot override via deps.",
+            "mitigation": "Keeps native access safe; compiler developers still test local Core through toolchain builds."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "Adds a second version-pinning field beside deps and leaves Core outside the unified package graph."
+          }
+        ],
+        "tradeoff": "Special rules on the reserved core key in deps in exchange for a unified dependency graph."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Gemini. Adversarial model family: Claude (Opus 5.5 High). Fresh agent: agy-opus55-v4-D-CORE-VERSIONED1. Verdict: PASS on 2026-12-01 against dev 156b8da6c76 and live Tower."
+      },
+      "checkInstructions": "Verify live citations on dev (`156b8da6c76`): `Core/package.jet:1-19`, `Identity.jet:227,258,351,784`, `Loader/CoreUnits.jet:41,43,51,52,163`, and `CLI/CoreLibrary.jet:1-19`.\n\nAlso check `PackageParse.jet:230-231,273-278`, `Convert.jet:12-26`, `Docs/Spec/registry-tiers.md:10-12`, `Docs/Spec/spec.md:8519`, and `Docs/Audits/2026-10-29-language-is-a-library-census.md:56`. Verify ratified `D-CORE-BOUNDARY1=A`, `D-RT-NATIVE-CAP1=A`, `D-BUILD-PREBUILT1=D`, `D-LOCKFILE1=A`, `D-EXEC1=A`, and `D-CORE-CHECK1=A`.\n\nAfter ratification, prove on O0, O1, O2, comptime, and web: implicit `core` appears in `jet.lock` and `jet inspect structure`. Prove root `deps: { core: \"<ver>\" }` resolves via `jet-release` store artifacts and runs `#run` against that bundle. Prove unsigned, local-path, kernel-mismatched, transitive, and inline `use core#ver` pins are refused.",
+      "surface": {
+        "gist": "Should signed Core bundles join the dependency graph as an implicit package or use a separate manifest field?",
+        "lesson": "Core ships as a signed standard-library bundle tied to one compiler kernel number so library fixes can land without a new compiler. A dependency graph tracks every package a build uses, with one Core version per build. Whichever option wins, only release-signed Core bundles receive built-in native access, and moving private runtime namespaces stays owed.",
+        "trio": {
+          "current": {
+            "note": "Core hides outside the dependency graph; manifests cannot pin a Core version.",
+            "code": "// package.jet cannot pin core; jet.lock omits core.\nuse files: core.files\nrun: fn() { print(files.exists(\"README.md\")) }"
+          },
+          "wild": {
+            "lang": "Kotlin",
+            "note": "Kotlin injects kotlin-stdlib implicitly; see https://kotlinlang.org/docs/gradle-configure-project.html.",
+            "code": "dependencies {\n    implementation(\"org.jetbrains.kotlin:kotlin-stdlib:2.1.0\")\n}"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Implicit signed package in deps",
+            "gist": "List Core in the graph and lockfile; root manifests pin signed bundles in deps.",
+            "gains": [
+              "One unified package graph and lockfile.",
+              "Signed bundles keep prebuilt fast builds."
+            ],
+            "losses": [
+              "Core key in deps has special root-only rules.",
+              "Unsigned Core forks cannot override via deps."
+            ],
+            "proposed": {
+              "code": "// Normal apps write nothing; root apps may pin:\ndeps: {\n    core: \"1.2.1\"\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Separate top-level core field",
+            "gist": "Add an optional root core field outside deps and record it in a lockfile header.",
+            "gains": [
+              "Keeps deps free of Core-specific special rules.",
+              "Zero boilerplate for normal projects."
+            ],
+            "losses": [
+              "Adds a second pinning field beside deps.",
+              "Leaves Core outside the package dependency graph."
+            ],
+            "proposed": {
+              "code": "// Normal apps write nothing; root apps may pin:\ncore: \"1.2.1\"\ndeps: {\n    httpkit: \"0.4.0\"\n}"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Puts Core in the unified package graph and lockfile under deps. Keeps prebuilt speed and native safety via the jet-release store root.",
+          "gains": [
+            "Core appears directly in the graph and lockfile.",
+            "Signed overrides keep prebuilt speed and safety."
+          ],
+          "losses": [
+            {
+              "loss": "Core key in deps carries special root-only rules.",
+              "mitigation": "Special rules stay confined to the reserved core key and fail clearly at manifest load."
+            },
+            {
+              "loss": "Unsigned Core forks cannot override via deps.",
+              "mitigation": "Keeps native access safe; compiler developers test local Core through toolchain builds."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "Adds a second pinning field beside deps and keeps Core outside the package graph."
+            }
+          ],
+          "tradeoff": "Special rules on the core key in deps for a unified dependency graph."
+        }
+      },
+      "designAway": [
+        {
+          "loss": "Overriding Core in a project manifest could have skipped prebuilt compilation and slowed cold builds.",
+          "attempts": [
+            "Attempt 1: compile overridden Core from source on every build. Rejected because it regresses cold build speed.",
+            "Attempt 2: allow local uncached Core builds in deps. Rejected under D-RT-NATIVE-CAP1=A and I1."
+          ],
+          "resolution": "Eliminated: every release-signed Core bundle ships its own prebuilt O2 `.o`, `.exports`, `.facts`, `.seal`, `.bodies`, `.threads`, and `.interface` artifacts under the `jet-release` writer root in the Hangar store."
+        },
+        {
+          "loss": "Unsigned Core forks cannot override `core` through `deps`.",
+          "attempts": [
+            "Attempt 1: allow unsigned local path overrides for `core` in `package.jet`. Rejected because it violates D-RT-NATIVE-CAP1=A and grants Core privileges (F07, F08, F14) by manifest name.",
+            "Attempt 2: strip all Core privileges from a local override. Rejected because Core cannot compile without its built-in native seams until F01-F16 finish."
+          ],
+          "resolution": "Mitigated: release-signed bundles preserve native safety for users, while compiler developers test local Core through toolchain builds."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "Claude Opus 5.5 (High) [agy-opus55-v4]",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-12-02T03:45:42.717Z",
+      "outcome": "B",
+      "comment": "Ratified directly from owner ruling in chat: separate top-level core field in root package.jet.",
+      "ratifiedAt": "2026-12-03",
+      "retiredAt": "2026-12-11T14:42:46.746Z"
+    },
+    {
+      "id": "D-CLOSE-MARKER1",
+      "cardId": "c08123r9",
+      "group": "ffi",
+      "title": "The #Close marker retires; binders emit impl Close on foreign handle types",
+      "situation": "",
+      "gist": "Should foreign binders emit ordinary Close implementations instead of the Close marker?",
+      "lesson": "Foreign cleanup still needs checked ownership. A has binders emit the same consuming, infallible Close contract as other resources. B keeps the marker only as sugar for that contract. Moving syntax out of the Prelude alone does not remove the compiler's ownership obligations.",
+      "explainer": "",
+      "story": "Jun wants an owned foreign handle released exactly once, without hiding release failures inside scope cleanup.",
+      "inWild": "// an owning foreign wrapper implements Drop; raw release stays internal",
+      "detail": "Compiler/Prelude/Traits.jet, Close, declares close: fn(^^self) Never!. Compiler/JetSema/Source/Sema/Registration/Checked.jet, sema_checked_foreign_close, checks matching single move-handle release signatures and emits E0702. Docs/Spec/spec.md:5782-5805 records the foreign declaration law. The ratified cleanup law is consuming and infallible; observable fallible shutdown remains an explicit operation, not a fallible destructor.\n\nThe older baseline accepts the marker declaration but rejects close(handle) in the foreign-close fixture with Jet.TraitNotImplemented. This is not proof that the newer dev compiler has the same gap. Neither option relies on baseline marker-to-trait parity.\n\nA must preserve an owned opaque handle wrapper, prevent copying ownership or using it after consumption, and release exactly once on every supported cleanup edge. A raw pointer with a generated method is not by itself such a proof. Vetted release internals retain the existing unsafe/foreign boundary; generation must not pretend they are pure. Borrowed handles must not gain ownership cleanup.\n\nMultiple acquisitions, conflicting release functions and existing manual Close impls require resolution, not duplicate impls. B is a viable shorthand for this same contract, not a separate cleanup mechanism. Libraries can provide wrappers, while the compiler still checks ordinary ownership and traits. This ballot does not relax those checks or promise a universal automatic rewrite.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Binders emit ordinary Close",
+          "detail": "Remove the marker after binder and hand-binding migration to checked owning wrappers and ordinary Close. Preserve consuming Never! cleanup, effect boundaries and explicit fallible shutdown.",
+          "code": "// proposed generated wrapper implements close: fn(^^self) Never!"
+        },
+        {
+          "key": "B",
+          "name": "Keep marker sugar",
+          "detail": "Retain marker syntax solely as lowering to the same wrapper and Close semantics, with identical ownership, release and effect checks.",
+          "code": "// proposed: #Close(release) lowers to the ordinary Close contract"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Rust",
+          "note": "The Rustonomicon's destructors section says ownership handed off by foreign libraries requires destructor-based release. It does not establish Jet ownership or infallibility. https://doc.rust-lang.org/nomicon/ffi.html#destructors",
+          "code": "// an owning foreign wrapper implements Drop; raw release stays internal"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Generation can use the ordinary cleanup contract without a dedicated marker.",
+        "gains": [
+          "One visible cleanup declaration."
+        ],
+        "losses": [
+          {
+            "loss": "Not every existing marker can be migrated automatically.",
+            "mitigation": "Generate an edit only after proving ownership, release identity and effect compatibility; flag conflicting releases or manual wrappers for review."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B can be sound as sugar, but retains another surface declaration for the same meaning."
+          }
+        ],
+        "tradeoff": "More generated wrapper code buys one cleanup spelling."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should foreign binders emit ordinary Close implementations instead of the Close marker?",
+        "lesson": "Foreign cleanup still needs checked ownership. A has binders emit the same consuming, infallible Close contract as other resources. B keeps the marker only as sugar for that contract. Moving syntax out of the Prelude alone does not remove the compiler's ownership obligations.",
+        "trio": {
+          "current": {
+            "note": "The marker names a release function for a returned foreign resource.",
+            "code": "// foreign acquisition declaration carries #Close(release)\n// release must consume the matching handle"
+          },
+          "wild": {
+            "lang": "Rust",
+            "note": "The Rustonomicon recommends destructors for owned foreign resources.",
+            "code": "// an owning wrapper implements Drop; raw release stays internal"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Binders emit ordinary Close",
+            "gist": "Remove the marker and generate a checked owning wrapper with a Close implementation.",
+            "gains": [
+              "One cleanup contract without special marker syntax."
+            ],
+            "losses": [
+              "Bindings and ownership metadata need migration."
+            ],
+            "proposed": {
+              "code": "// proposed generated wrapper implements close: fn(^^self) Never!"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Keep marker sugar",
+            "gist": "Keep the marker as shorthand that lowers to the same checked wrapper and Close contract.",
+            "gains": [
+              "Compact hand-written bindings."
+            ],
+            "losses": [
+              "Two surface spellings for the same cleanup contract."
+            ],
+            "proposed": {
+              "code": "// proposed: #Close(release) lowers to the ordinary Close contract"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Generation can use the ordinary cleanup contract without a dedicated marker.",
+          "gains": [
+            "One visible cleanup declaration."
+          ],
+          "losses": [
+            {
+              "loss": "Not every existing marker can be migrated automatically.",
+              "mitigation": "Generate an edit only after proving ownership, release identity and effect compatibility; flag conflicting releases or manual wrappers for review."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B can be sound as sugar, but retains another surface declaration for the same meaning."
+            }
+          ],
+          "tradeoff": "More generated wrapper code buys one cleanup spelling."
+        }
+      },
+      "reports": [
+        {
+          "title": "Unified #Defer marker pre-build review",
+          "path": "Docs/Audits/2026-11-27-unified-defer-marker-review.md",
+          "note": "Section 7 and section 9, ballot B5."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "BallotReview3",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-28T04:00:07.765Z",
+      "outcome": "A",
+      "comment": "4C moved #Close to the C binder, which emits impl Close. Applied on the owner's instruction 2026-11-28: 'If I decided in chat, then use my decision from chat even if it reverses the recommended option you made on these ballots.' Source: owner's Antigravity chat of 2026-11-27.",
+      "ratifiedAt": "2026-11-28",
+      "retiredAt": "2026-12-11T14:42:46.746Z"
+    },
+    {
+      "id": "D-DEFER-SPELL1",
+      "cardId": "c08123r9",
+      "group": "syntax",
+      "title": "#Defer takes a when case first and a scope: case from a fixed menu",
+      "situation": "The proposed cleanup marker chooses an outcome and a target scope. We recommend block and function targets without loop-label targets, accepting that moving cleanup outward is not always equivalent. Ratify this ballot together with transaction targeting: that ballot independently determines the transaction target under every answer here. All shown #Defer syntax is proposed, not an already-working compiler feature.",
+      "gist": "Should proposed #Defer support fixed scope targets only, an explicit loop-target case, or bare loop labels?",
+      "lesson": "The proposed marker defaults to `.Always` at `.Block`; `.Ok` and `.Err` select outcomes, and `.Fn` selects function exit. This ballot chooses only whether and how loop labels are supported. The paired transaction ballot independently supplies its transaction-target form. A loses direct cleanup registration against an outer loop from a nested block.",
+      "explainer": "",
+      "story": "Pat writes cleanup inside a nested loop and wants it to run when the outer loop's pass ends.",
+      "inWild": "defer f.close();\nerrdefer rollback();",
+      "detail": "Compiler/JetIR/Source/BuildTransact.jet, ir_defer:252-262, stores a deferred body and reads visible locals at exit. A baseline deferred a local, changed it from 1 to 2, and printed 2. This older executable does not establish that proposed #Defer works in newer dev.\n\nEvery option introduces #Defer with defaults when=.Always and scope=.Block. For ordinary block/function targets, Ok means normal departure, including return, break and skip; Err means failure or stop. Transaction targets use their own commit/rollback outcome. Registration is conditional on reaching the marker. Ratify with the capture-law and cleanup-order ballots. Capture A transfers inner owned locals at block end, B rejects early-dying captures, and C snapshots them at registration. Never suggest moving registration without proving equivalent control flow and capture facts.\n\nRatify with transaction targeting. This ballot selects no loop targets (A), .Loop(label) (B), or bare lexical loop labels (C). Its companion independently selects .Transact (A), .Transact(name) with retained names (B), or contextual .Block (C). Thus fixed-menu A permits named transactions if the companion chooses them. Loop-label C does not add transaction names. Labels and names must resolve to enclosing lexical targets, never runtime strings. The parameterized descriptors are proposed, not current syntax.\n\nCleanup-order A migrates hooks into unified lexical ordering, with checked fixes or author-reviewed reorders. Cleanup-order B retains the old hook API and its after-cleanup phase, regardless of this ballot's label answer. No combination may silently delete that phase while claiming compatibility. The movable scope.guard carrier is already retired by a ratified ruling, so no option here keeps it.\n\nZig errdefer is current-block error-return cleanup. It does not prove outer-loop targeting unnecessary.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Fixed menu of cases",
+          "detail": "Permit block/function targets plus the transaction form selected by the paired ballot. Do not permit loop-label targets. Register outward only when that preserves conditional registration and capture lifetimes.",
+          "code": "#Defer { close(f) }\n#Defer(.Err) { undo() }\n#Defer(.Ok, scope: .Fn) { log_done() }"
+        },
+        {
+          "key": "B",
+          "name": "Cases plus .Loop(name)",
+          "detail": "Add the proposed lexical scope descriptor `.Loop(label)` for an enclosing labeled loop, plus the transaction form selected by the paired ballot. The label is checked at compile time, not evaluated as a runtime value.",
+          "code": "#Defer(scope: .Loop(outer)) { flush() }"
+        },
+        {
+          "key": "C",
+          "name": "Case or bare label",
+          "detail": "Permit a bare enclosing loop label alongside fixed targets and the independently selected transaction form. The parser and sema must resolve lexical targets, never arbitrary marker values.",
+          "code": "#Defer(scope: outer) { flush() }"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Zig",
+          "note": "Zig defer runs at scope exit in reverse registration order; errdefer runs only on an error-return path from its block. Neither has a target-scope argument. https://ziglang.org/documentation/0.15.2/#defer and https://ziglang.org/documentation/0.15.2/#errdefer",
+          "code": "defer f.close();\nerrdefer rollback();"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Keep the scope vocabulary small and explicit. This trades away outer-loop registration, not merely compiler implementation work.",
+        "gains": [
+          "No loop-label spelling.",
+          "Smallest scope vocabulary."
+        ],
+        "losses": [
+          {
+            "loss": "No cleanup aimed at an outer loop's pass.",
+            "mitigation": "Move registration outward only if control flow and captured lifetimes are unchanged; otherwise keep an explicit outer-owned resource collection and clean it there."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B honestly preserves outer-loop registration, but adds another lexical target form."
+          },
+          {
+            "key": "C",
+            "reason": "C is shortest, but hides whether a name denotes a lexical target or an ordinary value."
+          }
+        ],
+        "tradeoff": "Losing label targets buys a small, fixed scope menu."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: BallotReview3. Verified defer lowering, executed live-local cleanup and checked versioned Zig documentation; outer hoisting is not assumed equivalent. A remains recommended with the paired capture, ordering and transaction choices preserved."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should proposed #Defer support fixed scope targets only, an explicit loop-target case, or bare loop labels?",
+        "lesson": "The proposed marker defaults to `.Always` at `.Block`; `.Ok` and `.Err` select outcomes, and `.Fn` selects function exit. This ballot chooses only whether and how loop labels are supported. The paired transaction ballot independently supplies its transaction-target form. A loses direct cleanup registration against an outer loop from a nested block.",
+        "trio": {
+          "current": {
+            "note": "Today `defer` is a statement, `scope.guard` a closure, and transactions use hooks.",
+            "code": "defer close(f)\nguard: scope.guard(fn() { reset() })"
+          },
+          "wild": {
+            "lang": "Zig",
+            "note": "Zig documents scope-exit defer and error-return-only errdefer, with no lexical target argument.",
+            "code": "defer f.close();\nerrdefer rollback();"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Fixed menu of cases",
+            "gist": "Use block/function targets and the paired transaction winner; no loop-label target.",
+            "gains": [
+              "No loop-label spelling to learn.",
+              "Targets remain an explicit menu."
+            ],
+            "losses": [
+              "Cleanup cannot target an outer loop's pass."
+            ],
+            "proposed": {
+              "code": "#Defer { close(f) }\n#Defer(.Err) { undo() }\n#Defer(.Ok, scope: .Fn) { log_done() }"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Cases plus .Loop(name)",
+            "gist": "Add proposed `scope: .Loop(name)` for a lexically enclosing labeled loop.",
+            "gains": [
+              "Can target any labeled loop."
+            ],
+            "losses": [
+              "A fourth scope form to learn."
+            ],
+            "proposed": {
+              "code": "#Defer(scope: .Loop(outer)) { flush() }"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Case or bare label",
+            "gist": "`scope:` takes a case or a bare loop label, as the card wrote it.",
+            "gains": [
+              "Shortest label form."
+            ],
+            "losses": [
+              "Loop labels and fixed targets have different surface forms."
+            ],
+            "proposed": {
+              "code": "#Defer(scope: outer) { flush() }"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Keep the scope vocabulary small and explicit. This trades away outer-loop registration, not merely compiler implementation work.",
+          "gains": [
+            "No loop-label spelling.",
+            "Smallest scope vocabulary."
+          ],
+          "losses": [
+            {
+              "loss": "No cleanup aimed at an outer loop's pass.",
+              "mitigation": "Move registration outward only if control flow and captured lifetimes are unchanged; otherwise keep an explicit outer-owned resource collection and clean it there."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B honestly preserves outer-loop registration, but adds another lexical target form."
+            },
+            {
+              "key": "C",
+              "reason": "C is shortest, but hides whether a name denotes a lexical target or an ordinary value."
+            }
+          ],
+          "tradeoff": "Losing label targets buys a small, fixed scope menu."
+        }
+      },
+      "reports": [
+        {
+          "title": "Unified #Defer marker pre-build review",
+          "path": "Docs/Audits/2026-11-27-unified-defer-marker-review.md",
+          "note": "Section 7 marker schema and ratification gap, and section 9, ballot B6."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "BallotReview3",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-28T04:00:10.411Z",
+      "outcome": "C",
+      "comment": "The approved design is #Defer(when:, scope: .Block|.Fn|label). Applied on the owner's instruction 2026-11-28: 'If I decided in chat, then use my decision from chat even if it reverses the recommended option you made on these ballots.' Source: owner's Antigravity chat of 2026-11-27.",
+      "ratifiedAt": "2026-11-28",
+      "retiredAt": "2026-12-11T14:42:46.746Z"
+    },
+    {
+      "id": "D-DEFER-TXSCOPE1",
+      "cardId": "c08123r9",
+      "group": "syntax",
+      "title": "A #Defer names the enclosing transaction as scope: .Transact",
+      "situation": "Commit and rollback cleanup must target a transaction, not an intervening if block. We recommend an explicit `.Transact` target for the nearest transaction wall, while acknowledging that it cannot directly name a farther wall. Named targets preserve that ability at the cost of retaining names. Ratify this ballot with cleanup spelling; loop-label support is independent of the transaction choice.",
+      "gist": "How should a `#Defer` name the transaction it belongs to: `scope: .Transact`, the transaction's name, or a context-dependent `.Block`?",
+      "lesson": "Transaction-targeted cleanup follows that transaction's outcome, not function success or an intervening block exit. A chooses the nearest transaction; B retains names and can choose an outer one; C changes `.Block` inside transactions. Loop labels are controlled only by the paired cleanup-spelling ballot. Implicit nested regions and explicit transaction walls must not be conflated.",
+      "explainer": "",
+      "story": "Gus sends a receipt only when an order commits. His `#Defer(.Ok)` sits inside an `if` in the transaction, and must not fire when the `if` ends.",
+      "inWild": "errdefer rollback(); // on leaving this block with an error",
+      "detail": "Compiler/Prelude/Markers.jet, Transact:635-639, declares an optional name. Compiler/JetIR/Source/BuildTransact.jet, ir_transact:186-233, creates a named handle and commits at the generated wall exit. Compiler/JetSema/Source/Sema/Statements/Assignments.jet, sema_stmt_check_transaction:682-720, flattens a nested region only when implicit and transaction_depth>0. Explicit walls are distinct. The audit overgeneralized that predicate; A cannot rely on every nested transaction sharing the outermost commit.\n\nA targets the nearest actual wall; flattened implicit regions resolve to their owning wall. B keeps names and adds proposed .Transact(name), including direct outer-wall targeting. C redirects default/explicit .Block to the nearest actual wall inside a transaction, losing plain-block targeting there. Fn still follows the function outcome. All transaction targets run Ok only on their wall's commit and Err on its rollback.\n\nAn inner wall's commit does not prove an outer wall commits. Tooling must show the selected wall; atomic outer publication must target that outer wall. Existing hooks must migrate to their actual wall, not a convenient nearest wall. Where A cannot represent an outer target at the registration site, moving registration needs control-flow and capture-equivalence proof or an author-reviewed restructure.\n\nRatify with cleanup spelling. Its A/B/C selects no loop labels, .Loop(label), or bare loop labels. This ballot independently selects .Transact, .Transact(name), or contextual .Block. All nine combinations are defined. Named transaction B remains valid with fixed-menu A; loop-label C never makes transaction targets bare names.\n\nRatify also with cleanup order and capture laws. Unified-order A migrates hooks with explicit ordering checks; preserve-phase B retains old hook APIs and their later phase. Neither spelling ballot may erase that choice. Zig errdefer follows current-block error return, not a function target.",
+      "options": [
+        {
+          "key": "A",
+          "name": "scope: .Transact",
+          "detail": "Add proposed `.Transact`, resolving to the nearest actual transaction wall and rejecting use outside one. A flattened implicit region resolves to its owning wall. No direct outer-wall target is provided.",
+          "code": "#Transact {\n    stock -= 1\n    if paid {\n        #Defer(.Ok, scope: .Transact) { send_receipt() }\n    }\n}"
+        },
+        {
+          "key": "B",
+          "name": "Transaction name",
+          "detail": "Keep named transactions and add proposed `.Transact(name)` for a lexically enclosing named wall. This transaction form is independent of loop-label policy in the paired ballot.",
+          "code": "#Transact(order) {\n    #Defer(.Ok, scope: .Transact(order)) { send_receipt() }\n}"
+        },
+        {
+          "key": "C",
+          "name": "Contextual .Block",
+          "detail": "Inside a transaction, `.Block` resolves to the nearest transaction body rather than the declaring block.",
+          "code": "#Transact {\n    if paid {\n        #Defer(.Ok) { send_receipt() }   // transaction\n    }\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Zig",
+          "note": "Zig documents errdefer as running if and only if the function returns an error from the block. It can capture that error but does not target a transaction. https://ziglang.org/documentation/0.15.2/#errdefer",
+          "code": "errdefer rollback(); // on leaving this block with an error"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "`.Transact` is one case with one meaning. It works for unnamed transactions and needs no handle. It never makes `.Block` mean something different inside a transaction.",
+        "gains": [
+          "Commit and rollback cleanup attach to the right scope.",
+          "No handle names."
+        ],
+        "losses": [
+          {
+            "loss": "An outer transaction cannot be named past an inner one.",
+            "mitigation": "Register in the intended outer transaction when lifetimes and control flow permit; otherwise use B. Explicit nested transaction walls are not all flattened."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B is necessary for direct outer-wall targeting, but retains transaction names and a parameterized target."
+          },
+          {
+            "key": "C",
+            "reason": "C gives `.Block` two meanings depending on context."
+          }
+        ],
+        "tradeoff": "One new scope case buys exact transaction cleanup."
+      },
+      "hybrid": null,
+      "ballotMode": "full",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": {
+        "adversarial": "Author model family: Claude. Adversarial model family: GPT. Fresh agent: BallotReview3. Verified that only implicit nested regions flatten, read wall lowering and checked Zig's error-return cleanup contract. A remains recommended while B retains the real advantage of naming an outer transaction wall."
+      },
+      "checkInstructions": null,
+      "surface": {
+        "gist": "How should a `#Defer` name the transaction it belongs to: `scope: .Transact`, the transaction's name, or a context-dependent `.Block`?",
+        "lesson": "Transaction-targeted cleanup follows that transaction's outcome, not function success or an intervening block exit. A chooses the nearest transaction; B retains names and can choose an outer one; C changes `.Block` inside transactions. Loop labels are controlled only by the paired cleanup-spelling ballot. Implicit nested regions and explicit transaction walls must not be conflated.",
+        "trio": {
+          "current": {
+            "note": "Today a named transaction exposes `on_commit` and `on_rollback` hooks.",
+            "code": "#Transact {\n    stock -= 1\n}\n// a named transaction exposes on_commit and on_rollback"
+          },
+          "wild": {
+            "lang": "Zig",
+            "note": "Zig errdefer runs only on an error-return path from its block; it is not a transaction commit/rollback primitive.",
+            "code": "errdefer rollback(); // on leaving this block with an error"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "scope: .Transact",
+            "gist": "A new scope case meaning the innermost enclosing transaction.",
+            "gains": [
+              "Works with unnamed transactions.",
+              "One word, one meaning."
+            ],
+            "losses": [
+              "One more scope case to learn."
+            ],
+            "proposed": {
+              "code": "#Transact {\n    stock -= 1\n    if paid {\n        #Defer(.Ok, scope: .Transact) { send_receipt() }\n    }\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Transaction name",
+            "gist": "`scope: .Transact(name)` targets a retained enclosing transaction name.",
+            "gains": [
+              "Can name an outer transaction directly."
+            ],
+            "losses": [
+              "Keeps transaction names the card drops.",
+              "A named transaction target form must be learned."
+            ],
+            "proposed": {
+              "code": "#Transact(order) {\n    #Defer(.Ok, scope: .Transact(order)) { send_receipt() }\n}"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Contextual .Block",
+            "gist": "`.Block` means the transaction body whenever a transaction encloses it.",
+            "gains": [
+              "No new word."
+            ],
+            "losses": [
+              "`.Block` changes meaning by context."
+            ],
+            "proposed": {
+              "code": "#Transact {\n    if paid {\n        #Defer(.Ok) { send_receipt() }   // transaction\n    }\n}"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "`.Transact` is one case with one meaning. It works for unnamed transactions and needs no handle. It never makes `.Block` mean something different inside a transaction.",
+          "gains": [
+            "Commit and rollback cleanup attach to the right scope.",
+            "No handle names."
+          ],
+          "losses": [
+            {
+              "loss": "An outer transaction cannot be named past an inner one.",
+              "mitigation": "Register in the intended outer transaction when lifetimes and control flow permit; otherwise use B. Explicit nested transaction walls are not all flattened."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B is necessary for direct outer-wall targeting, but retains transaction names and a parameterized target."
+            },
+            {
+              "key": "C",
+              "reason": "C gives `.Block` two meanings depending on context."
+            }
+          ],
+          "tradeoff": "One new scope case buys exact transaction cleanup."
+        }
+      },
+      "reports": [
+        {
+          "title": "Unified #Defer marker pre-build review",
+          "path": "Docs/Audits/2026-11-27-unified-defer-marker-review.md",
+          "note": "Section 6 and section 9, ballot B3."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "BallotReview3",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-28T04:00:12.936Z",
+      "outcome": "A",
+      "ratifiedAt": "2026-11-28",
+      "retiredAt": "2026-12-11T14:42:46.746Z"
+    },
+    {
+      "id": "D-CLEANUP-FAIL1",
+      "cardId": "c08123r9",
+      "group": "language",
+      "title": "A failing cleanup never hides another failure or skips later cleanup: the program still stops, with every failure reported",
+      "situation": "",
+      "gist": "When a cleanup body itself panics, should Jet run the remaining cleanup and report both failures, or end the process at once?",
+      "lesson": "Cleanup code such as `#Defer { … }` can fail too, for example by panicking while a file is flushed. Rollback cleanup in a transaction already handles this: the failure is reported and the rest of the cleanup still runs. Ordinary cleanup instead ends the process at once and loses the first failure. Now that rollback is ordinary `#Defer(when: .Err)` cleanup, Jet needs one rule for both.",
+      "explainer": "A stop is how a panic, trap, cancel or deadline unwinds: cleanup runs on the way out, and a panic is never turned into a recoverable error. A transaction's rollback steps were once separate hooks. The ratified cleanup-order ruling makes them `#Defer(when: .Err)` cleanup, which runs in the same reverse order as every other cleanup.",
+      "story": "Sam's request handler panics on bad input. While unwinding, a `#Defer` that flushes a log also panics. Today the process ends at once, the later cleanup that releases a lock never runs, and the report names only the flush panic.\n\nUnder A the lock is released, the program still stops, and the report shows the bad-input panic first. The flush panic follows it under 'while cleaning up, this also failed'.",
+      "inWild": "Go runs the remaining deferred calls after a deferred call panics, and prints both panics.\nJava's try-with-resources closes every resource and attaches later failures to the first as suppressed.\nRust unwinds on a first panic, even one in a destructor, and aborts if a destructor panics during unwinding.",
+      "detail": "Receipts. Probes ran on the dev compiler jet a0.0.46-dev (sha256 68ae0126b192). Probe ce2 has two defers, one printing 'remaining' and one panicking, under a primary panic. It reports only `panic: cleanup`, exit 70, and 'remaining' never prints. Probe ce1 has the same defers on a normal return. It prints 'body done', then dies with SIGILL, exit 132, and 'remaining' never prints.\n\nToday's rollback law. A rollback hook runs under a root control of its own, masked from the stop that is unwinding (Compiler/JetRuntime/Source/SharedTransactions.jet:313-345). A failure inside it stops only the hook. With a primary report, it is appended as secondary. With none, after an error return, it prints and the program goes on (lines 347-350).\n\nToday's cleanup law. A second panic during stopped cleanup is process-fatal and runs no further cleanup (Docs/Spec/spec.md:2398-2400). A defer body is built with stop points switched off (Compiler/JetIR/Source/BuildTransact.jet:264-277), so its own panic has no edge to the remaining cleanup, as ce1 shows.\n\nWhy one law is owed. The ratified cleanup-order ruling turns rollback hooks into `#Defer(when: .Err)`. One marker cannot follow both laws. The defer review (section 5) recommends the hook law everywhere.\n\nA, the stop path. While a stop unwinds, each cleanup body runs inside today's hook enter and leave calls: masked, with a root control and a 56-byte frame (SharedTransactions.jet:324-334). A failure inside it is appended under the primary report, and the remaining cleanup runs. That cost is paid only while a stop is unwinding.\n\nA, the ordinary path. A cleanup body's own panic or trap gets a stop edge, like any other body, while outside cancellation still cannot interrupt it. On a normal exit, that panic becomes the primary stop. The scope's remaining cleanup then runs on the stop path above, and enclosing scopes unwind as for any stop. The normal path adds no runtime call or allocation.\n\nA, outcomes. Each scope's outcome is fixed before its cleanup starts, as ratified. In ce1 under A, the scope keeps `.Ok`, so 'remaining' prints, then the panic stops the program. Enclosing scopes are left by that stop, so their `.Err` cleanup and transaction rollback run.\n\nA, the hook change. A rollback step that panics after an error return no longer prints and continues; it starts a stop. Jet never recovers a panic, and today's hook rule was the one place a panic was swallowed.\n\nA, failing softly. A failure cannot leave a cleanup body (E0512, Compiler/JetSema/Source/Sema/Statements/Assignments.jet:888-889), so a step that may fail handles it inside with `!!`. For example, `#Defer(when: .Err) { restore(path) !! print(\"restore failed\") }` reports and goes on without a stop.\n\nA, the budget. Each masked cleanup keeps today's 5-second hook deadline. Like every Jet deadline it is cooperative, checked at wait points (SharedTransactions.jet:319-320). A cleanup that waits is cut at its next wait after 5 seconds. A loop that never waits is not interrupted, under A, B or today.\n\nA, total time. Several waiting cleanups can cost 5 seconds each; non-waiting ones such as an unlock finish at once. A `#Deadline` inside a cleanup takes the earlier deadline. A leaves the ratified one-second exit grace for background tasks unchanged, so their cleanup may still be cut at process exit.\n\nWhat stays excluded. Host kills, aborts and failures outside the supported stop boundary promise no cleanup (spec.md:2389-2390).\n\nB follows Rust. A cleanup panic on a normal exit is an ordinary first panic: it unwinds, and the scope's remaining cleanup runs. A cleanup panic while a stop already unwinds ends the process at once, printing both reports. B needs the same stop edge as A, but no hook frame.\n\nB's cost. Rollback steps lose their masking, so a step that panics during a rollback ends the process and skips the remaining steps. The first failure is kept in the report, but the transaction's promised rollback is not finished.\n\nSources. Go defer and panic: https://go.dev/blog/defer-panic-and-recover. Java suppressed exceptions: https://docs.oracle.com/javase/tutorial/essential/exceptions/tryResourceClose.html. Rust drop panics: https://doc.rust-lang.org/std/ops/trait.Drop.html#panics.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Report and keep cleaning up",
+          "detail": "A failing cleanup is reported under the first failure, and the remaining cleanup still runs. The program still stops. During a stop each cleanup is masked, with a cooperative 5-second deadline. On a normal exit, a cleanup panic becomes the stop, and the scope's other cleanup runs.",
+          "technical": "Give defer bodies a stop edge for their own failures; wrap each body in the hook enter and leave calls on the stop path only. Rewrite spec.md:2398-2400 and the hook's no-primary rule. Goldens on O0, O1, O2 and web: ce1 and ce2, a later failing cleanup, and an outer transaction rolling back.",
+          "code": "handle: fn(req: Request) {\n    #Defer { unlock(req) }\n    #Defer { flush_log() }     // panics while unwinding\n    parse(req)                 // panics first\n}\n// both cleanups run; report: parse panic, then flush panic"
+        },
+        {
+          "key": "B",
+          "name": "First panic unwinds; a panic during unwinding ends the process",
+          "detail": "As in Rust: a cleanup panic on a normal exit unwinds like any panic, and the remaining cleanup runs. A cleanup panic while a stop already unwinds ends the process at once with both reports. This becomes the rule for `#Defer(when: .Err)` rollback too.",
+          "technical": "Give defer bodies the same stop edge as A, with no hook frame. Delete the hook masking and budget, and apply the second-panic rule to every cleanup, rollback included. State the reduced transaction guarantee in the spec.",
+          "code": "handle: fn(req: Request) {\n    #Defer { unlock(req) }     // never runs\n    #Defer { flush_log() }     // panics while unwinding: process ends\n    parse(req)                 // panics first\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Java",
+          "note": "Every resource closes; later failures attach to the first as suppressed. https://docs.oracle.com/javase/tutorial/essential/exceptions/tryResourceClose.html",
+          "code": "try (Lock l = lock(); Log g = log()) {\n    parse(req);   // first failure; close failures suppressed\n}"
+        },
+        {
+          "lang": "Rust",
+          "note": "A panic in a destructor during unwinding aborts the process. https://doc.rust-lang.org/std/ops/trait.Drop.html#panics",
+          "code": "impl Drop for Log {\n    fn drop(&mut self) { flush().unwrap(); }   // abort if unwinding\n}"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "A keeps the first failure, runs the remaining cleanup, and still stops the program. It is the rule rollback already ships, extended to the one cleanup marker, at no cost on normal exits.",
+        "gains": [
+          "The first failure is never lost.",
+          "Unlock and rollback steps after a failing cleanup still run."
+        ],
+        "losses": [
+          {
+            "loss": "A rollback step's panic after an error return now stops the program.",
+            "mitigation": "A step that may fail handles it inside with `!!`, such as `restore(path) !! print(\"restore failed\")`."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B ends the process on a second panic, skipping unlock and the rollback steps the transaction promised."
+          }
+        ],
+        "tradeoff": "Masked cleanup during a stop buys complete cleanup and complete reports."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": null,
+      "surface": {
+        "gist": "When cleanup code itself panics, should Jet finish the remaining cleanup and report both failures, or end at once?",
+        "lesson": "Cleanup such as `#Defer { … }` can fail too. Rollback already reports the failure and keeps cleaning up. Ordinary cleanup ends the process and loses the first failure. Rollback is now ordinary cleanup, so Jet needs one rule.",
+        "trio": {
+          "current": {
+            "note": "Today a second panic ends the process; unlock never runs.",
+            "code": "#Defer { unlock(req) }\n#Defer { flush_log() }     // panics: process ends\nparse(req)                 // first panic lost"
+          },
+          "wild": {
+            "lang": "Java",
+            "note": "Every resource closes; later failures are suppressed.",
+            "code": "try (Lock l = lock(); Log g = log()) {\n    parse(req);\n}"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Report and continue",
+            "gist": "Remaining cleanup runs; both failures are reported.",
+            "gains": [
+              "First failure kept.",
+              "Unlock still runs."
+            ],
+            "losses": [
+              "Rollback panics now stop."
+            ],
+            "proposed": {
+              "code": "#Defer { unlock(req) }     // runs\n#Defer { flush_log() }     // reported second\nparse(req)                 // reported first"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Rust's rule",
+            "gist": "A first panic unwinds; a panic during unwinding ends the process.",
+            "gains": [
+              "Matches Rust; no masking."
+            ],
+            "losses": [
+              "Rollback steps can be skipped."
+            ],
+            "proposed": {
+              "code": "#Defer { unlock(req) }     // never runs\n#Defer { flush_log() }     // second panic: process ends"
+            }
+          }
+        ],
+        "recommendation": {
+          "why": "A keeps the first failure, runs the remaining cleanup, and still stops. It is rollback's shipped rule, for one marker.",
+          "gains": [
+            "Unlock and rollback steps still run."
+          ],
+          "losses": [
+            {
+              "loss": "A rollback panic after an error return now stops.",
+              "mitigation": "A step that may fail handles it inside with `!!`."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B ends the process on a second panic, skipping rollback."
+            }
+          ],
+          "tradeoff": "Masked cleanup during a stop buys complete cleanup and reports.",
+          "rec": "A"
+        }
+      },
+      "reports": [
+        {
+          "title": "Unified defer marker review",
+          "path": "Docs/Audits/2026-11-27-unified-defer-marker-review.md",
+          "note": "Section 5, stops and masking, and section 9."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "BallotReview4",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-28T04:32:37.955Z",
+      "outcome": "A",
+      "ratifiedAt": "2026-11-28",
+      "retiredAt": "2026-12-11T14:42:46.746Z"
+    },
+    {
+      "id": "D-DEFER-LOOP1",
+      "cardId": "c08123r9",
+      "group": "memory",
+      "title": "A #Defer inside an unbounded loop that targets an outer scope is refused",
+      "situation": "",
+      "gist": "Should a `#Defer` in an unbounded loop targeting an outer scope be refused, or allowed with a heap cost and lint?",
+      "lesson": "Repeated registration targeting an outer lifetime may need one record per pass and keep resources alive until that target exits. A rejects registration without a static bound. B allows dynamic records with allocation and a warning. Per-pass cleanup avoids that retention.",
+      "explainer": "",
+      "story": "Dev opens a file on each pass of a loop and registers its close for function exit. With ten thousand paths, ten thousand files stay open.",
+      "inWild": "for _, p := range paths {\n    f, _ := os.Open(p)\n    defer f.Close() // all close at return\n}",
+      "detail": "Compiler/JetIR/Source/BuildTransact.jet, ir_defer, registers lexical block cleanup; the baseline loop/defer capture probe confirms live capture rather than registration-time snapshot. The proposed outer-target cleanup is new, so its repeated registrations need an explicit storage law.\n\nA rejects sites whose outstanding registration count is not statically bounded. A static bound permits fixed registration storage; it does not prove captured values allocate nothing or that every bound is a practical stack size. B permits a dynamic registration stack, charges allocation through the context allocator, and diagnoses retention risk.\n\nBoth options preserve reverse registration order, captures, early exits and allocation-failure cleanup. Collecting resources into one owner is guidance, not a universally safe mechanical fix. Register a live-owner cleanup before the loop if it must cover partial construction, and close in reverse order. The capture and cleanup-order ballots govern whether that rewrite is valid.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Refuse unbounded registration",
+          "detail": "Reject unbounded outstanding outer-target registrations. Suggest per-pass cleanup or an owned resource collection; auto-rewrite only with proved equivalent capture, failure and reverse-order behavior.",
+          "code": "^files: [File]{}\n#Defer(scope: .Fn) { close_all_reverse(files) }\nloop path in paths { files.push(open(path)) }"
+        },
+        {
+          "key": "B",
+          "name": "Allow with Mem.Alloc and a lint",
+          "detail": "Allow a dynamic registration stack charged to the context allocator, with a retention warning. Preserve registered cleanup on allocation failure and retain reverse registration order.",
+          "code": "loop path in paths {\n    f: open(path)\n    #Defer(scope: .Fn) { close(f) }   // lint\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Go",
+          "note": "Go defers run at function return, so a defer in a loop keeps every file open until then. See https://go.dev/doc/effective_go#defer.",
+          "code": "for _, p := range paths {\n    f, _ := os.Open(p)\n    defer f.Close() // all close at return\n}"
+        },
+        {
+          "lang": "Zig",
+          "note": "Zig defers are block-scoped only; function-wide cleanup over many items is an explicit list. See https://ziglang.org/documentation/master/#defer.",
+          "code": "for (paths) |p| {\n    const f = try open(p);\n    defer f.close(); // end of this pass\n}"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "Unbounded cleanup records hide heap use and keep resources open, the Go leak. Refusing them costs only an explicit list in rare code, and allowing them later stays possible.",
+        "gains": [
+          "Cleanup never allocates in secret.",
+          "No Go-style resource leak."
+        ],
+        "losses": [
+          {
+            "loss": "Rare loops need an explicit list.",
+            "mitigation": "The error's fix writes the list form, and B can be added later by its own ballot."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B keeps the Go leak and an unbounded hidden allocation behind a lint."
+          }
+        ],
+        "tradeoff": "An explicit list in rare code buys allocation-free cleanup."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should a `#Defer` in an unbounded loop targeting an outer scope be refused, or allowed with a heap cost and lint?",
+        "lesson": "Repeated registration targeting an outer lifetime may need one record per pass and keep resources alive until that target exits. A rejects registration without a static bound. B allows dynamic records with allocation and a warning. Per-pass cleanup avoids that retention.",
+        "trio": {
+          "current": {
+            "note": "Today `defer` is block-scoped, so a cleanup in a loop runs at the end of each pass.",
+            "code": "loop path in paths {\n    f: open(path)\n    defer close(f)   // runs at the end of this pass\n}"
+          },
+          "wild": {
+            "lang": "Go",
+            "note": "Go defers run at function return, so a defer in a loop keeps every file open until then. See https://go.dev/doc/effective_go#defer.",
+            "code": "for _, p := range paths {\n    f, _ := os.Open(p)\n    defer f.Close() // all close at return\n}"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Refuse unbounded registration",
+            "gist": "An unbounded loop that registers outer-scope cleanup is an error; the fix uses one list.",
+            "gains": [
+              "No hidden heap use in cleanup.",
+              "No files left open until return."
+            ],
+            "losses": [
+              "The rare real case needs a list."
+            ],
+            "proposed": {
+              "code": "^files: [File]{}\n#Defer(scope: .Fn) { close_all_reverse(files) }\nloop path in paths {\n    files.push(open(path))\n}"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Allow with Mem.Alloc and a lint",
+            "gist": "Each pass adds a heap record, charged as `Mem.Alloc`, with a tidy lint at the site.",
+            "gains": [
+              "The card's form works unchanged."
+            ],
+            "losses": [
+              "Unbounded memory in cleanup.",
+              "Resources stay open until return."
+            ],
+            "proposed": {
+              "code": "loop path in paths {\n    f: open(path)\n    #Defer(scope: .Fn) { close(f) }   // lint\n}"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Unbounded cleanup records hide heap use and keep resources open, the Go leak. Refusing them costs only an explicit list in rare code, and allowing them later stays possible.",
+          "gains": [
+            "Cleanup never allocates in secret.",
+            "No Go-style resource leak."
+          ],
+          "losses": [
+            {
+              "loss": "Rare loops need an explicit list.",
+              "mitigation": "The error's fix writes the list form, and B can be added later by its own ballot."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B keeps the Go leak and an unbounded hidden allocation behind a lint."
+            }
+          ],
+          "tradeoff": "An explicit list in rare code buys allocation-free cleanup."
+        }
+      },
+      "reports": [
+        {
+          "title": "Unified #Defer marker pre-build review",
+          "path": "Docs/Audits/2026-11-27-unified-defer-marker-review.md",
+          "note": "Section 3 and section 9, ballot B1."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "BallotReview4",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-28T04:32:41.508Z",
+      "outcome": "B",
+      "comment": "The approved design allows loop-nested outer cleanup charged to Mem.Alloc with a tidy lint (card #7063 c1/c2). Applied on the owner's instruction 2026-11-28: 'If I decided in chat, then use my decision from chat even if it reverses the recommended option you made on these ballots.' Source: owner's Antigravity chat of 2026-11-27.",
+      "ratifiedAt": "2026-11-28",
+      "retiredAt": "2026-12-11T14:42:46.746Z"
+    },
+    {
+      "id": "D-ROLLBACK-KEEP1",
+      "cardId": "c08123r9",
+      "group": "library",
+      "title": "The Rollback trait stays as the per-type snapshot strategy; the spec opt-out sentence goes",
+      "situation": "",
+      "gist": "Should the `Rollback` trait stay as each type's snapshot strategy for transactions, instead of being deleted as the card says?",
+      "lesson": "Rollback customizes the snapshot and restore strategy; it is not a cleanup callback. Removing it need not add an opt-out marker: transactions can instead reject writes to values they cannot snapshot automatically. That is simpler but loses useful custom strategies.",
+      "explainer": "",
+      "story": "Ida keeps a large grid in a transaction. Her `Rollback` impl records only changed cells, and she needs it to keep working.",
+      "inWild": "atomically $ modifyTVar grid (setCell 3 4 1)",
+      "detail": "Current law. Compiler/Prelude/Traits.jet, Rollback (lines 314-319), declares Snapshot, snapshot and restore. Compiler/JetSema/Source/Sema/Statements/Assignments.jet collects snapshot roots from every assignment in the body (sema_stmt_transaction_collect_roots, line 129). It builds their snapshots in sema_stmt_transaction_snapshots (line 236). Compiler/JetIR/Source/BuildTransact.jet restores recorded snapshots before walking rollback hooks. The older executable ran Examples/ErrorsAndEffects/Errors/RollbackTrait.jet and restored balances to 60 and 40 after an overdraft.\n\nThe stale sentence is ratified text. Docs/Spec/spec.md lines 2894-2896 say an on_rollback hook takes control of undo for its value, so that value is not snapshotted. That sentence carries a spec-only ratified import. The unified defer review (Docs/Audits/2026-11-27-unified-defer-marker-review.md, lines 77-82, divergence D1) found that code never excludes such values. Both options therefore amend that sentence to match the code; neither adds an opt-out.\n\nA keeps custom strategies. This does not promise every arbitrary value has a legal snapshot. B deletes custom strategies and permits transactional writes only for values supported by ordinary automatic snapshots. No new opt-out spelling or guessed manual-restore detection is added.\n\nA handwritten cleanup can still perform ordinary work, but does not silently replace the transaction engine's snapshot strategy. Explicit and implicit transaction-wall rules remain those of the transaction-scope ballot.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Keep Rollback",
+          "detail": "Keep `Rollback` unchanged. Delete the spec sentence about `on_rollback` opting a value out. Reword card criterion 3.",
+          "code": "impl Grid.Rollback { … }   // custom snapshot and restore"
+        },
+        {
+          "key": "B",
+          "name": "Delete Rollback",
+          "detail": "Remove custom Rollback strategies. Keep automatic snapshots where supported and reject unsupported transactional writes. Do not add an unspecified opt-out spelling.",
+          "code": "// custom strategies disappear; unsupported transactional writes fail"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Haskell",
+          "note": "GHC's STM records each transactional variable it writes and discards the writes on retry, with no user hook. See https://hackage.haskell.org/package/stm/docs/Control-Concurrent-STM.html.",
+          "code": "atomically $ modifyTVar grid (setCell 3 4 1)"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "A keeps custom snapshots, a different role from cleanup, without an extra opt-out mechanism.",
+        "gains": [
+          "Custom snapshot capability remains.",
+          "No new opt-out spelling."
+        ],
+        "losses": [
+          {
+            "loss": "The card keeps one trait it meant to delete.",
+            "mitigation": "Criterion 3 is reworded, and the spec's stale sentence is deleted in the same batch."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B is simpler and concrete, but loses custom strategies and rejects unsupported transactional writes."
+          }
+        ],
+        "tradeoff": "A retained strategy trait preserves useful transactional writes."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should the `Rollback` trait stay as each type's snapshot strategy for transactions, instead of being deleted as the card says?",
+        "lesson": "Rollback customizes the snapshot and restore strategy; it is not a cleanup callback. Removing it need not add an opt-out marker: transactions can instead reject writes to values they cannot snapshot automatically. That is simpler but loses useful custom strategies.",
+        "trio": {
+          "current": {
+            "note": "Today a type can customize the snapshot a transaction takes.",
+            "code": "impl Grid.Rollback { … }   // custom snapshot and restore"
+          },
+          "wild": {
+            "lang": "Haskell",
+            "note": "GHC's STM records each transactional variable it writes and discards the writes on retry, with no user hook. See https://hackage.haskell.org/package/stm/docs/Control-Concurrent-STM.html.",
+            "code": "atomically $ modifyTVar grid (setCell 3 4 1)"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Keep Rollback",
+            "gist": "Keep the trait as the snapshot strategy and delete the spec's opt-out sentence.",
+            "gains": [
+              "Custom snapshot strategies remain available.",
+              "Spec and code agree."
+            ],
+            "losses": [
+              "The card's deletion list shrinks by one."
+            ],
+            "proposed": {
+              "code": "impl Grid.Rollback { … }   // custom snapshot and restore"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Delete Rollback",
+            "gist": "Remove custom strategies; permit transactional writes only when ordinary automatic snapshots are supported.",
+            "gains": [
+              "One fewer Prelude trait."
+            ],
+            "losses": [
+              "Custom cheap snapshots disappear.",
+              "Values without an automatic snapshot cannot be written transactionally."
+            ],
+            "proposed": {
+              "code": "// no custom Rollback impl; unsupported transactional writes are errors"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "Snapshot strategy and cleanup are different roles. A preserves custom snapshots without adding a new opt-out mechanism.",
+          "gains": [
+            "Custom snapshot capability remains.",
+            "No new opt-out spelling."
+          ],
+          "losses": [
+            {
+              "loss": "The card keeps one trait it meant to delete.",
+              "mitigation": "Criterion 3 is reworded, and the spec's stale sentence is deleted in the same batch."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B is concrete and adds no opt-out syntax, but loses custom snapshots and rejects unsupported transactional writes."
+            }
+          ],
+          "tradeoff": "One retained trait preserves custom snapshot strategies."
+        }
+      },
+      "reports": [
+        {
+          "title": "Unified #Defer marker pre-build review",
+          "path": "Docs/Audits/2026-11-27-unified-defer-marker-review.md",
+          "note": "Section 6 and section 9, ballot B4."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "BallotReview4",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-28T04:32:44.240Z",
+      "outcome": "B",
+      "comment": "The approved #Defer design deletes on_rollback/on_commit/Rollback (card #7063 c3). Applied on the owner's instruction 2026-11-28: 'If I decided in chat, then use my decision from chat even if it reverses the recommended option you made on these ballots.' Source: owner's Antigravity chat of 2026-11-27.",
+      "ratifiedAt": "2026-11-28",
+      "retiredAt": "2026-12-11T14:42:46.746Z"
+    },
+    {
+      "id": "D-DEFER-CAPTURE1",
+      "cardId": "c08123r9",
+      "group": "memory",
+      "title": "A cleanup aimed past a local's block takes that local into one owned slot when its block ends; every other name is read live at the target's exit",
+      "situation": "",
+      "gist": "When `#Defer(scope: .Fn)` names a local that dies before the function ends, should the cleanup take it over then?",
+      "lesson": "`#Defer` runs cleanup when a scope ends. The ratified `scope:` argument can aim past the current block, for example to the end of the function, even from inside a loop. A local made inside that loop dies each pass, long before the function ends. The cleanup still needs it. This ballot decides how the cleanup keeps it, without changing how ordinary cleanup reads names.",
+      "explainer": "`#Defer { … }` runs at the end of its block. Under the ratified spelling, `scope: .Fn` aims it at the function's end, `scope: .Transact` at the transaction, and a loop label at that loop; dev does not accept `scope:` yet. Today a cleanup reads names live where it runs. `close(w)` is Jet's universal resource close, and it takes `w`.",
+      "story": "Raj opens one report writer per path inside a loop and wants every writer flushed and closed only when the whole function ends. He writes two cleanups aimed at the function and keeps using `w` for the rest of the pass.\n\nUnder A, when each pass ends, its `w` moves into one slot that both cleanups share. At the function's exit, the flush runs, then the close, newest pass first.",
+      "inWild": "Go evaluates a deferred call's arguments when the defer line runs, and runs it at function exit.\nRust's scopeguard captures values when the guard is made, like any closure.\nSwift and Zig `defer` run only at block end, so names are always alive.",
+      "detail": "Receipts. Probes ran on the dev compiler jet a0.0.46-dev (sha256 68ae0126b192). Probe df1, `^n: 1`, `#Defer { print(n) }`, `n = 2`, prints 2: cleanup reads names live. Probe df2, `#Defer(scope: .Fn)` inside a loop, fails with Jet.MarkerArgumentMismatch against `Defer()`. The outward spelling is ratified, not built.\n\nToday's lowering. A defer body is a binding entry that runs where the block's bindings drop, reading names as they are there (Compiler/JetIR/Source/BuildTransact.jet:252-262). Block cleanup is always safe, because its names outlive it.\n\nWhat was ratified. The marker is `#Defer(when:, scope: .Block | .Fn | label)` plus `.Transact`. A cleanup aimed outward from an unbounded loop is allowed, charged to `Mem.Alloc` with a retention lint. All cleanup runs in one reverse order. So a loop-local name under `.Fn` is ratified usage, and this ballot gives it a capture rule.\n\nA, the two sets (the defer review's law C). Names declared in the target scope or outside it are read live at the target's exit, exactly as today. An owned name declared in a block strictly inside the target is handed over when its own block ends, so it stays usable until then. For `.Block` that second set is empty, and A is today's defer unchanged.\n\nA, one owner. Each handed-over local instance moves into one slot, one per pass. The slot lives in the frame of the outermost target among the cleanups naming it, and every such cleanup shares it. Naming a field such as `w.file` hands over the whole `w`. The hand-over always happens at the local's own block end.\n\nA, access inside cleanups. A cleanup uses the slot by the ordinary conventions: it may read `w`, call a `^self` method such as `w.flush()`, rebind it, or take it with `close(w)`. The slot's automatic close runs once, after the last cleanup naming it, unless a cleanup took it.\n\nA, run order. Cleanups run at their targets' exits, nearest target first, and within one target newest first. So a `.Transact` cleanup runs before a `.Fn` cleanup, whatever their line order. Taking `w` is legal only in a cleanup that runs last, on every path, among those naming it.\n\nA, the order check. Inside one target, `close(w)` registered before `w.flush()` is legal: the flush runs first, then the close. `close(w)` registered after the flush is refused at the close line, because it would run first. A `.Transact` cleanup taking `w` while a `.Fn` cleanup still reads it is refused the same way.\n\nA, outcomes. `#Defer(when: .Ok)` and `#Defer(when: .Err)` cleanups on one target never both run, so each may take `w`. On each exit the slot is closed exactly once: by the cleanup that took it, or automatically through a drop flag.\n\nA, conditional cleanup. A `#Defer` inside an `if` hands over only on paths that reach it. On other paths the local drops at its block end as usual, through the drop flag every conditional move already uses. So no value is closed twice or leaked.\n\nA, refusals with site fixes. A value that cannot outlive its block, such as a borrowed view, a guard or a region value, is refused. The fix copies it when it is cloneable and not a resource, or aims at `.Block`. A later take in the block, such as `send(w)`, conflicts with the hand-over. The fixes remove the cleanup when it only closes `w`, or pass `w.copy()` when that is legal; neither is marked behavior-preserving.\n\nA, the cutover. The `Defer` marker row gains `scope:` and `when:` (Compiler/Prelude/Markers.jet). Ownership extends the deferred-move facts (Compiler/JetSema/Source/Sema/Ownership/Checks.jet:158, 1222) with hand-over slots and the order check. IR moves outward records into the target frame. Fixtures cover reverse-order closes, an outer counter's final value, flush then close, refused close before flush, `.Transact` with `.Fn`, and conditional hand-over, on O0, O1, O2 and web.\n\nB makes the cleanup a lambda made at its line, so every name is captured then, as Rust's scopeguard does. That is one law, but today's live reads change: probe df1 would print 1, not 2. C allows only names alive at the target, which refuses the ratified loop example.\n\nSources. Go defer: https://go.dev/ref/spec#Defer_statements. Rust scopeguard: https://docs.rs/scopeguard.",
+      "options": [
+        {
+          "key": "A",
+          "name": "Hand over into one slot at the local's block end",
+          "detail": "Names that live to the target are read live at its exit, as today. An owned local from an inner block moves into one shared slot when its own block ends, so it stays usable until then. Cleanups use the slot in reverse order; only the last may take it.",
+          "technical": "Add `scope:` and `when:` to the Defer marker row. Extend the deferred-move facts with one hand-over slot per local instance, a conditional drop flag, and an order check for taking cleanups. Add registered refusals for unmovable values and later takes, with site fixes. IR records live in the target frame.",
+          "code": "loop path in paths {\n    w: start(path)\n    #Defer(scope: .Fn) { close(w) }    // registered first, runs last\n    #Defer(scope: .Fn) { w.flush() }   // runs first\n    w.add(\"ok\")                        // w is usable until the pass ends\n}"
+        },
+        {
+          "key": "B",
+          "name": "Capture every name at the #Defer line",
+          "detail": "The cleanup captures like a lambda made on its line. Inner owned names move then, so they can't be used later in the block. Outer names are captured then too, so later changes are not seen.",
+          "technical": "Lower each `#Defer` as a lambda record and check it with the lambda capture law. Rewrite the existing block defers whose reads see later writes.",
+          "code": "loop path in paths {\n    w: start(path)\n    #Defer(scope: .Fn) { close(w) }\n    w.add(\"ok\")          // error: w moved into the cleanup\n}"
+        },
+        {
+          "key": "C",
+          "name": "Only names alive at the target",
+          "detail": "A cleanup may name only locals that live until its target ends. A loop local under `scope: .Fn` is an error whose fix declares it outside or aims at `.Block`.",
+          "technical": "Add one refusal for inner-lifetime names. No hand-over facts.",
+          "code": "loop path in paths {\n    w: start(path)\n    #Defer(scope: .Fn) { close(w) }   // error: w dies first\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Go",
+          "note": "Deferred call arguments are evaluated at the defer line; the call runs at function exit. https://go.dev/ref/spec#Defer_statements",
+          "code": "for _, p := range paths {\n    w := start(p)\n    defer finish(w)\n}"
+        },
+        {
+          "lang": "Swift",
+          "note": "defer runs at block end only, so its names are always alive. https://docs.swift.org/swift-book/documentation/the-swift-programming-language/statements/#Defer-Statement",
+          "code": "for p in paths {\n    let w = start(p)\n    defer { finish(w) }\n}"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "A gives the ratified outward cleanup one owner per local and leaves every existing block cleanup exactly as it is. A local stays usable for its whole block.",
+        "gains": [
+          "Today's block cleanup is unchanged.",
+          "Loop-local cleanup to the function end is safe, closed exactly once."
+        ],
+        "losses": [
+          {
+            "loss": "A handed-over local can't be taken later in its block.",
+            "mitigation": "The error names the cleanup and offers removing it or passing a copy, from the site's facts."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B changes every existing cleanup's live reads and ends locals at the cleanup line."
+          },
+          {
+            "key": "C",
+            "reason": "C refuses the ratified loop cleanup example."
+          }
+        ],
+        "tradeoff": "One hand-over point at block end buys safe outer cleanup with unchanged block cleanup."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": null,
+      "surface": {
+        "gist": "When a cleanup aimed at the function's end names a loop local, should it take the local over when its pass ends?",
+        "lesson": "The ratified `#Defer(scope: .Fn)` runs cleanup when the function ends, even from inside a loop. A loop local dies each pass, long before that. The cleanup still needs it, without changing how ordinary cleanup reads names.",
+        "trio": {
+          "current": {
+            "note": "Today a cleanup reads names live where it runs.",
+            "code": "^n: 1\n#Defer { print(n) }\nn = 2                 // prints 2"
+          },
+          "wild": {
+            "lang": "Go",
+            "note": "Go evaluates deferred arguments at the defer line.",
+            "code": "for _, p := range paths {\n    w := start(p)\n    defer finish(w)\n}"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "Hand over at block end",
+            "gist": "A loop local moves into one cleanup slot when its pass ends.",
+            "gains": [
+              "Block cleanup unchanged.",
+              "Local usable all pass."
+            ],
+            "losses": [
+              "No later take in the block."
+            ],
+            "proposed": {
+              "code": "w: start(path)\n#Defer(scope: .Fn) { close(w) }\nw.add(\"ok\")          // still usable"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Capture at the line",
+            "gist": "Every name is captured when `#Defer` runs.",
+            "gains": [
+              "Matches lambda capture."
+            ],
+            "losses": [
+              "Changes today's live reads."
+            ],
+            "proposed": {
+              "code": "#Defer(scope: .Fn) { close(w) }\nw.add(\"ok\")              // error: w moved"
+            }
+          },
+          {
+            "key": "C",
+            "name": "Long-lived names only",
+            "gist": "Loop locals can't be named.",
+            "gains": [
+              "No hand-over rule."
+            ],
+            "losses": [
+              "Refuses the ratified loop cleanup."
+            ],
+            "proposed": {
+              "code": "#Defer(scope: .Fn) { close(w) }   // error: w dies first"
+            }
+          }
+        ],
+        "recommendation": {
+          "why": "A gives loop cleanup one owner per local and leaves block cleanup exactly as it is.",
+          "gains": [
+            "Loop-local cleanup to the function end is safe."
+          ],
+          "losses": [
+            {
+              "loss": "A handed-over local can't be taken later in its block.",
+              "mitigation": "The error offers removing the cleanup or passing a copy."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B changes existing cleanups' live reads."
+            },
+            {
+              "key": "C",
+              "reason": "C refuses the ratified loop cleanup."
+            }
+          ],
+          "tradeoff": "One hand-over point buys safe outer cleanup.",
+          "rec": "A"
+        }
+      },
+      "reports": [
+        {
+          "title": "Unified defer marker review",
+          "path": "Docs/Audits/2026-11-27-unified-defer-marker-review.md",
+          "note": "Section 4, capture safety across iterations, law C."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "BallotReview4",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-28T04:32:46.828Z",
+      "outcome": "A",
+      "ratifiedAt": "2026-11-28",
+      "retiredAt": "2026-12-11T14:42:46.746Z"
+    },
+    {
+      "id": "D-DEFER-ORDER1",
+      "cardId": "c08123r9",
+      "group": "language",
+      "title": "Transaction commit and rollback cleanup joins the one reverse cleanup order",
+      "situation": "",
+      "gist": "Should commit and rollback callbacks run in the same reverse order as other cleanup, or keep running after it?",
+      "lesson": "A transaction's commit and rollback callbacks run today after all of the block's other cleanup. The new cleanup marker can do the same job inline. A runs every cleanup of a block in one reverse order, so some existing code changes order and must be migrated with review. B keeps callbacks in a later phase of their own.",
+      "explainer": "",
+      "story": "Omar's checkout transaction sends a receipt on commit and closes a temporary file. He needs to know which happens first.",
+      "inWild": "transaction.on_commit(send_receipt)  # Django: runs after the outermost commit",
+      "detail": "Current law. Compiler/JetIR/Source/BuildTransact.jet, ir_transaction_hook (lines 931-959), builds a closure when on_commit or on_rollback is called and puts it on the front of the handle's list. ir_transaction_drop_body (lines 91-114) walks those lists when the handle drops. ir_transact (lines 183-233) binds the handle at the start of the scope, so it drops after later bindings and their defers.\n\nThe spec (Docs/Spec/spec.md, lines 2887-2916) says rollback hooks run in reverse registration order in the same cleanup as the frame's closes and guards. It does not say how they interleave with defers. On the older supplied executable, a defer printing defer followed by an on_commit hook printing hook printed defer, then hook. That is a baseline observation, not proof that newer dev matches it.\n\nWhy a ballot. The unified marker review (Docs/Audits/2026-11-27-unified-defer-marker-review.md, sections 5 and 6) proposes one reverse order that interleaves cleanup bodies, value drops and migrated hooks. Its order-migration note shows that a defer followed by an on_commit flips from defer-then-hook to hook-then-defer. It says either the fix hoists migrated hooks or the card ballots the change.\n\nHoisting is not always equivalent: a conditional registration or a capture of a value that does not exist yet cannot move. No ratified ruling fixes this interleaving; the ratified general-defer ruling orders defers within a block in reverse.\n\nA in full. Handed-over records from inner blocks anchor at the statement of the target scope that contains them and run in reverse hand-over order there. The transaction outcome is fixed before outcome-filtered cleanup runs. Explicit inner transaction walls keep their own outcome. B keeps two phases and the hook API.\n\nCompanions. The #Defer and `.Transact` spellings shown are proposed in the open spelling and transaction-target ballots. Under A those ballots remove the hook API with checked migrations; under B they must keep it. No combination silently loses the after-cleanup capability.",
+      "options": [
+        {
+          "key": "A",
+          "name": "One reverse order",
+          "detail": "Adopt the audit's exit law. The exit route is chosen and inner scopes unwind first. A transaction then commits or restores, which fixes its outcome. Next the scope's cleanup bodies, value closes and handed-over records run strictly last-registered first, filtered by outcome. Commit and rollback callbacks migrate to outcome cleanup targeting the transaction. A fix may move a registration to keep the old order only when control flow and captured values are provably unchanged. Otherwise it reports the pair for an author-reviewed reorder.",
+          "code": "#Transact {\n    #Defer(.Ok, scope: .Transact) { send_receipt() }\n}"
+        },
+        {
+          "key": "B",
+          "name": "Keep a later phase",
+          "detail": "Keep the named-transaction callback API and its phase: ordinary block cleanup runs first, then commit callbacks or rollback callbacks in reverse registration order. Under B the spelling ballot cannot delete that API.",
+          "code": "#Transact(t) {\n    t.on_commit(fn() { send_receipt() })\n}"
+        }
+      ],
+      "comparisons": [
+        {
+          "lang": "Python (Django)",
+          "note": "Django's on_commit registers a callback that runs after the transaction successfully commits; inside nested atomic blocks it waits for the outermost commit. That is option B's separate later phase. See https://docs.djangoproject.com/en/stable/topics/db/transactions/#performing-actions-after-commit.",
+          "code": "with transaction.atomic():\n    transaction.on_commit(send_receipt)"
+        },
+        {
+          "lang": "Zig",
+          "note": "Zig runs defer and errdefer in reverse order at the end of their block, with no separate callback phase. That is option A's single reverse order. See https://ziglang.org/documentation/master/#defer.",
+          "code": "defer a();\nerrdefer b();"
+        }
+      ],
+      "rec": "A",
+      "recommendation": {
+        "why": "A follows the audit's single exit law, so one rule predicts every cleanup. It does not pretend an automatic hoist is always safe.",
+        "gains": [
+          "One scheduling rule for cleanup and transaction outcomes."
+        ],
+        "losses": [
+          {
+            "loss": "Changed order needs review in some migrated code.",
+            "mitigation": "Diagnose affected registrations and auto-fix only with a control-flow and capture equivalence proof."
+          }
+        ],
+        "whyNot": [
+          {
+            "key": "B",
+            "reason": "B keeps a second scheduling phase beside the new marker."
+          }
+        ],
+        "tradeoff": "Unified order with explicit migration."
+      },
+      "hybrid": null,
+      "ballotMode": "short",
+      "shortAuthorizedBy": null,
+      "ballotProcessVersion": 5,
+      "reviewPasses": null,
+      "checkInstructions": null,
+      "surface": {
+        "gist": "Should transaction callbacks run in the one reverse cleanup order, or after other cleanup?",
+        "lesson": "Today callbacks run after the block's other cleanup. A puts every cleanup in one reverse order. B keeps the later callback phase. Moving a line to keep an old order is not always safe.",
+        "trio": {
+          "current": {
+            "note": "On the older executable this printed defer, then hook.",
+            "code": "#Transact(t) {\n    defer { print(\"defer\") }\n    t.on_commit(fn() { print(\"hook\") })\n}"
+          },
+          "wild": {
+            "lang": "Python (Django)",
+            "note": "Django runs on_commit callbacks after the outermost transaction commits, in a separate later phase.",
+            "code": "with transaction.atomic():\n    transaction.on_commit(send_receipt)"
+          }
+        },
+        "options": [
+          {
+            "key": "A",
+            "name": "One reverse order",
+            "gist": "All cleanup in a block runs last-registered first.",
+            "gains": [
+              "One ordering rule for every cleanup."
+            ],
+            "losses": [
+              "Some existing callbacks change order."
+            ],
+            "proposed": {
+              "code": "#Transact {\n    #Defer { print(\"defer\") }\n    #Defer(.Ok, scope: .Transact) { print(\"hook\") }\n}\n// prints hook, then defer"
+            }
+          },
+          {
+            "key": "B",
+            "name": "Keep a later phase",
+            "gist": "Block cleanup runs first, then transaction callbacks.",
+            "gains": [
+              "Existing order never changes."
+            ],
+            "losses": [
+              "Two ordering rules remain.",
+              "The callback API stays."
+            ],
+            "proposed": {
+              "code": "#Transact(t) {\n    #Defer { print(\"defer\") }\n    t.on_commit(fn() { print(\"hook\") })\n}\n// prints defer, then hook"
+            }
+          }
+        ],
+        "recommendation": {
+          "rec": "A",
+          "why": "One reverse order is what every cleanup reader already expects, and the migration that changes order is shown, not hidden.",
+          "gains": [
+            "One ordering rule."
+          ],
+          "losses": [
+            {
+              "loss": "Some migrated callbacks change order.",
+              "mitigation": "The fix keeps order only when it can prove equivalence, and otherwise flags the pair for review."
+            }
+          ],
+          "whyNot": [
+            {
+              "key": "B",
+              "reason": "B keeps a second cleanup phase and the callback API next to the new marker."
+            }
+          ],
+          "tradeoff": "A reviewed one-time migration buys a single cleanup order."
+        }
+      },
+      "reports": [
+        {
+          "title": "Unified defer marker review",
+          "path": "Docs/Audits/2026-11-27-unified-defer-marker-review.md",
+          "note": "Sections 5 and 6, including the order migration hazard."
+        }
+      ],
+      "draftedBy": "Orchestrator",
+      "reviewedBy": "BallotReview4",
+      "draft": false,
+      "status": "ratified",
+      "created": "2026-11-28T04:32:49.313Z",
+      "outcome": "A",
+      "comment": "Commit/rollback callbacks become #Defer(.Ok)/#Defer(.Err) in the one reverse order. Applied on the owner's instruction 2026-11-28: 'If I decided in chat, then use my decision from chat even if it reverses the recommended option you made on these ballots.' Source: owner's Antigravity chat of 2026-11-27.",
+      "ratifiedAt": "2026-11-28",
+      "retiredAt": "2026-12-11T14:42:46.746Z"
     }
   ]
 }
